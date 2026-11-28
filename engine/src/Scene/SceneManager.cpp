@@ -35,6 +35,12 @@ int SceneManager::AddScene(const std::string& path) {
 }
 
 const std::vector<std::string>& SceneManager::Scenes() { return list(); }
+bool SceneManager::SetScenePath(int index, const std::string& path) {
+    auto& l = list();
+    if (index < 0 || index >= (int)l.size()) return false;
+    l[index] = path;
+    return true;
+}
 int SceneManager::SceneCount() { return (int)list().size(); }
 
 int SceneManager::IndexOf(const std::string& nameOrPath) {

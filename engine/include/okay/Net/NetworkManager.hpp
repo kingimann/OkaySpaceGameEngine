@@ -158,6 +158,27 @@ public:
     /// its own (the player sets these from the signed-in OkaySpace account).
     static void SetDefaultIdentity(const std::string& token, const std::string& name);
 
+    // ---- Live Updates: versions checked at the join (shared/ContentPolicy.hpp CheckCompat) ----------
+    /// What this peer runs. Off (the default): nothing is sent or checked, joins are exactly as before. On: the client sends its
+    /// versions in its Join and the server refuses a client it cannot play with ("The server has newer content (version 7) than this
+    /// game (version 6). Update the content and join again."); the server also sends its own in the Welcome, so a client refuses an
+    /// incompatible server that does not check. A server that checks refuses a client that sends no versions.
+    struct LiveVersions {
+        bool enabled = false;
+        std::string game;                 ///< this game's version ("1.4.2"; "" = unknown)
+        std::uint64_t content = 0;        ///< the content version it shows (0 = only the installed files)
+        std::uint32_t protocol = 1, minProtocol = 0;   ///< the game's own network protocol range (its scripts' messages)
+        int gameRule = 0;                 ///< 0 = the same game version, 1 = the same major.minor, 2 = any
+        std::uint64_t contentBehind = 0;  ///< a client may be this many content versions behind the server
+        bool allowClientAhead = false;
+    };
+    /// This manager's own versions; when not enabled, the program-wide default below is used (read at each join, so a content
+    /// update applied while the game runs is what the next join reports).
+    LiveVersions liveVersions;
+    static void SetDefaultLiveVersions(const LiveVersions& v);
+    static const LiveVersions& DefaultLiveVersions();
+    const LiveVersions& EffectiveLiveVersions() const { return liveVersions.enabled ? liveVersions : DefaultLiveVersions(); }
+
     // ---- Join gate (session tickets) -------------------------------------
     /// What a client must do before it joins: called at the start of StartClient / JoinViaRelay (so also for a launcher join, a
     /// reconnect and a script's net_join), before any socket is opened or key made. The gate may fetch a session ticket

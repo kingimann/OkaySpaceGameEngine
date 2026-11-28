@@ -483,7 +483,12 @@ public:
     /// Make the version that an earlier stageOnly run left in staged.txt visible, with no network: the staged manifest's signature and
     /// every file's size and SHA-256 are checked again (the files sat on disk), then the same commit as Run. A problem clears the staged
     /// version (the next sync starts it again) and leaves the visible version as it was.
-    SyncResult ApplyStaged() {
+    /// `checkHashes` false skips the SHA-256 pass (sizes and the signature are still checked): only for a version this same process
+    /// staged moments ago on its background job, so a hot apply between frames does not hash gigabytes on the game's thread.
+    /// The `validate` hook runs here on every script, dialogue, data and config file, on the CALLER's thread: the game's background
+    /// job stages without it (the engine's graph and script parsers are not made for other threads) and the game thread validates at
+    /// apply time. A version the validator refuses is recorded in rolled-back.txt, so it is not downloaded again; a newer one is.
+    SyncResult ApplyStaged(bool checkHashes = true) {
         SyncResult r;
         std::uint64_t v = 0;
         std::string game, sha;
@@ -504,12 +509,20 @@ public:
         int skipped = 0;
         std::uint64_t total = 0;
         for (const Entry& e : SelectEntries(man, m_cfg, skipped)) {
-            if (!detail::FileHasSizeAndHash(m_sp.TmpTree(man.version) / detail::P(e.path), e, /*hash=*/true)) {
+            if (!detail::FileHasSizeAndHash(m_sp.TmpTree(man.version) / detail::P(e.path), e, checkHashes)) {
                 ClearStaged(v);
                 ++r.corruptRejected;
                 return Fail(r, Reason::FileCorrupt, "The waiting file '" + e.path + "' changed on disk. Nothing was applied; it will be downloaded again.");
             }
             total += e.size;
+            if (m_cfg.validate && (e.kind == Kind::Script || e.kind == Kind::Dialogue || e.kind == Kind::Data || e.kind == Kind::Config)) {
+                const std::string bad = m_cfg.validate(e, (m_sp.TmpTree(man.version) / detail::P(e.path)).string());
+                if (!bad.empty()) {
+                    ClearStaged(v);
+                    AddRolledBack(m_sp, man.version);
+                    return Fail(r, Reason::Validation, "The file '" + e.path + "' was refused: " + bad);
+                }
+            }
         }
         r.filesSkipped = skipped;
         return CommitVersion(man, manText, sigText, sha, haveCur, cur, floor, total, r);

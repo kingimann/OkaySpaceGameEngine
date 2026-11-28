@@ -1750,6 +1750,12 @@ private:
                     if (!pt || pt->kind != Type::Kind::Struct) continue;
                     const Type* pc = canonOf(pt);
                     if (rc && pc && (rc->tag == pc->tag || derivedFrom(*rc, *pc))) fits = true;
+                    // A parameter class that a converting constructor makes from the right
+                    // operand ([over.best.ics] p4, [class.conv.ctor]): tp + seconds(30) with
+                    // time_point::operator+(const nanoseconds &) and duration's converting
+                    // constructor template, beside a non-member operator+ of <string>.
+                    if (!fits && userConvertible(*f.type->params[0].type, rt)) fits = true;
+                    if (!fits && pc && rc && oneArgCtorTemplate(*pc)) fits = true;
                 }
                 if (!fits) found = false;
             }
@@ -2496,10 +2502,27 @@ private:
             if (!a0) continue;
             const Type* a0v = a0->kind == Type::Kind::Reference && a0->inner ? a0->inner.get() : a0;
             if (a0v->kind == Type::Kind::Struct && a0v->tag == cls->tag) continue;  // copy and move
-            if (a0v->kind == Type::Kind::Struct) continue;  // (one conversion only, [over.best.ics] p4)
+            if (a0v->kind == Type::Kind::Struct) {
+                // C(const D &) given a D, or a class derived from D; one conversion only, so not
+                // a D made from the argument by another constructor ([over.best.ics] p4).
+                if (arg.type->kind == Type::Kind::Struct && (sameType(*a0v, *arg.type) || derivedFrom(*arg.type, *a0v)))
+                    return true;
+                continue;
+            }
             if (fitScore(*a0, arg) >= 0) return true;
         }
         return false;
+    }
+    // const C& given an object of another class D that a converting constructor of C takes: a
+    // temporary C binds ([dcl.init.ref] p5.4, [over.ics.user]), worse than any standard conversion
+    // ([over.ics.rank] p2). -1 when there is none.
+    int classConversion(const Type& param, const ET& arg) {
+        if (!param.inner || !param.inner->cnst || param.inner->kind != Type::Kind::Struct || !arg.type ||
+            arg.type->kind != Type::Kind::Struct)
+            return -1;
+        const Type* pc = canonOf(param.inner.get());
+        if (pc && (userConvertible(param, arg) || oneArgCtorTemplate(*pc))) return 6;
+        return -1;
     }
     int fitScore(const Type& param, const ET& arg) {
         if (arg.bad || !arg.type) return 0;
@@ -2523,11 +2546,11 @@ private:
             // A temporary binds to const T& ([dcl.init.ref]; const is not tracked, so any T&),
             // worse than to T&&.
             if (!arg.lvalue)
-                return sameType(*param.inner, *arg.type) || derivedFrom(*arg.type, *param.inner) ? 2 : -1;
+                return sameType(*param.inner, *arg.type) || derivedFrom(*arg.type, *param.inner) ? 2 : classConversion(param, arg);
             if (arg.type->cnst && !param.inner->cnst) return -1;  // a const object does not bind to B&
-            if (arg.xvalue) return sameType(*param.inner, *arg.type) ? 2 : -1;  // T& for a moved value: worse than T&&
+            if (arg.xvalue) return sameType(*param.inner, *arg.type) ? 2 : classConversion(param, arg);  // T& for a moved value: worse than T&&
             if (sameType(*param.inner, *arg.type)) return 0;
-            return derivedFrom(*arg.type, *param.inner) ? 1 : -1;
+            return derivedFrom(*arg.type, *param.inner) ? 1 : classConversion(param, arg);
         }
         if (sameType(param, *arg.type)) return 0;
         // A class parameter given an object of a class derived from it: a derived-to-base
@@ -4838,13 +4861,16 @@ private:
     // the elements are the arguments ([over.match.list] p1.2): std::vector<std::string>{first,
     // last} of two istream_iterators is the vector of the range. (Conservative: anything not
     // known to fail fits.)
-    bool classElementsFit(const Type& EC, const Expr& list) {
-        bool ctorTemplate = false;
-        for (const Param& q : EC.params)
+    // A constructor template that may take a single argument (a converting one, unless explicit).
+    bool oneArgCtorTemplate(const Type& C) {
+        for (const Param& q : C.params)
             if (q.name == "<ctor>" && q.mangled.compare(0, 7, "\x01" "mtmpl:") == 0 && q.type &&
                 (q.type->params.size() == 1 || fitsWithDefaults(*q.type, 1)))
-                ctorTemplate = true;  // (one that may take a single argument)
-        if (ctorTemplate) return true;
+                return true;
+        return false;
+    }
+    bool classElementsFit(const Type& EC, const Expr& list) {
+        if (oneArgCtorTemplate(EC)) return true;
         for (const auto& k : list.kids) {
             if (!k || k->kind == Expr::Kind::Brace) continue;
             ++quiet_;

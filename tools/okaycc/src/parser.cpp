@@ -8662,9 +8662,19 @@ private:
                 auto n = ex(Expr::Kind::Member, op);
                 n->text = op.text;
                 n->kids.push_back(std::move(e));
-                n->kids.push_back(leafName(cur()));
                 Token at = cur();
                 advance();
+                if (at.text == "operator" && !atEnd() && cur().kind == Tok::Punct && !isP("(")) {
+                    // x.operator+(y), p->operator[](i): the operator function named in full
+                    // ([over.oper] p1, [expr.ref]); the same name a member operator is declared by.
+                    at.text += cur().text;
+                    advance();
+                    if (at.text == "operator[" && eatP("]")) at.text = "operator[]";
+                } else if (at.text == "operator" && isP("(") && i_ + 1 < toks_.size() && isP(toks_[i_ + 1], ")")) {
+                    i_ += 2;  // x.operator()(args)
+                    at.text = "operator()";
+                }
+                n->kids.push_back(leafName(at));
                 if (isP("<")) {
                     // obj.f<T>(..) with f a member function template ([temp.arg.explicit]): the
                     // arguments travel as carriers on the name; the checker deduces the rest.

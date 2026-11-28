@@ -939,8 +939,37 @@ void focusRing(float x, float y, float w, float h, float rad) {
 // presses the focused control; Escape hides the ring.
 NavState g_nav;
 namespace {
+// The control the keys just moved to (Tab, Shift+Tab, the arrows), at y..y+h on screen: brought into view in what scrolls it, the
+// innermost of a scrolling child region, a modal taller than the display, or the window (round 8: Tab into a scrolled dialog left
+// the focused control out of sight; only rows walked with the arrows inside a child were brought into view).
+void navReveal(float y, float h) {
+    auto fit = [&](float top, float bottom, float scroll) {   // the new scroll that puts y..y+h between top and bottom
+        if (y < top) return scroll - (top - y);
+        if (y + h > bottom) return scroll + std::min(y + h - bottom, y - top);   // (a control taller than the view: its top stays in view)
+        return scroll;
+    };
+    const int childBase = g_popupTop > 0 ? g_popupStack[g_popupTop - 1].childTop : 0;
+    if (g_childTop > childBase) {   // inside a scrolling child: scroll by what is out of its clip
+        if (g_clipTop > g_clipBase) { const auto& c = g_clipStack[g_clipTop - 1]; SetScrollY(fit((float)c.y, (float)(c.y + c.h), GetScrollY())); }
+        return;
+    }
+    if (g_popupTop > 0) {
+        const PopupCtx& c = g_popupStack[g_popupTop - 1];
+        if (!c.scrolls) return;
+        float* sc = floatState(c.id ^ 0x9093, 0.0f);   // the modal's scroll (beginPopupBody clamps it next frame)
+        const float top = c.y + c.padY, bottom = top + c.boxH;
+        *sc = std::max(0.0f, fit(top, bottom, *sc));
+        return;
+    }
+    if (g_curWin.valid && g_we.open && g_we.scrolls && g_we.slot >= 0) {
+        WinSlot& w = g_wins[g_we.slot];
+        const float top = g_we.y + g_we.titleH + g_we.menuBarH, bottom = g_we.y + g_we.h;
+        w.scroll = std::max(0.0f, fit(top, bottom, w.scroll));   // (Begin clamps it to what the content allows next frame)
+    }
+}
 // Shared by every kind: is this control in the Tab order here (not disabled, not in a window or child that keeps the keys), and its entry.
-bool navEntry(int id, NavKind kind, NavEntry& e) {
+// One the keys just moved to is brought into view (navReveal).
+bool navEntry(int id, NavKind kind, NavEntry& e, float y, float h) {
     if (!id || g_disCount > 0 || !g_lay.active) return false;
     if (g_popupTop == 0 && g_curWin.valid && g_curWin.noNav) return false;            // a window that keeps the keys for itself
     const int childBase = g_popupTop > 0 ? g_popupStack[g_popupTop - 1].childTop : 0;   // (a popup opened from such a child is not one)
@@ -954,6 +983,7 @@ bool navEntry(int id, NavKind kind, NavEntry& e) {
     NavState& n = g_nav;
     if (n.nNow < NavState::kMax) n.now[n.nNow++] = e;
     if (g_active == id && g_pressed) n.id = id;   // a click: the focus goes there, without the ring
+    if (n.reveal == id && n.visible && n.id == id) { n.reveal = 0; navReveal(y, h); }
     return true;
 }
 bool isRow(NavKind k) { return k == NavKind::Row || k == NavKind::Tree; }
@@ -967,14 +997,14 @@ bool navKeyRepeat(int k) {
 }   // namespace
 bool navItem(int id, float x, float y, float w, float h, float rad, bool text) {
     NavEntry e;
-    if (!navEntry(id, text ? NavKind::Text : NavKind::Control, e)) return false;
+    if (!navEntry(id, text ? NavKind::Text : NavKind::Control, e, y, h)) return false;
     const NavState& n = g_nav;
     if (n.visible && n.id == id && !text) focusRing(x, y, w, h, rad);   // (a text field draws its own ring while it has the keyboard)
     return n.activate == id && !text;
 }
 int navValue(int id, float x, float y, float w, float h, float rad) {
     NavEntry e;
-    if (!navEntry(id, NavKind::Value, e)) return 0;
+    if (!navEntry(id, NavKind::Value, e, y, h)) return 0;
     const NavState& n = g_nav;
     if (!(n.visible && n.id == id)) return 0;
     if (g_active != id) focusRing(x, y, w, h, rad);
@@ -983,17 +1013,9 @@ int navValue(int id, float x, float y, float w, float h, float rad) {
 bool navRow(int id, float x, float y, float w, float h, float rad, NavKind kind, int* step) {
     if (step) *step = 0;
     NavEntry e;
-    if (!navEntry(id, kind, e)) return false;
+    if (!navEntry(id, kind, e, y, h)) return false;
     NavState& n = g_nav;
     if (!(n.visible && n.id == id)) return false;
-    if (n.reveal == id) {   // moved to with the arrows: bring it into view in its scrolling window
-        n.reveal = 0;
-        if (g_childTop > 0 && g_clipTop > g_clipBase) {   // inside a scrolling child: scroll by what is out of its clip
-            const auto& c = g_clipStack[g_clipTop - 1];
-            if (y < (float)c.y) SetScrollY(GetScrollY() - ((float)c.y - y));
-            else if (y + h > (float)(c.y + c.h)) SetScrollY(GetScrollY() + (y + h - (float)(c.y + c.h)));
-        }
-    }
     (void)x; (void)w; (void)rad;
     if (step) *step = n.step;
     return n.activate == id;
@@ -1001,6 +1023,15 @@ bool navRow(int id, float x, float y, float w, float h, float rad, NavKind kind,
 void navRowRing(int id, float x, float y, float w, float h, float rad) {
     const NavState& n = g_nav;
     if (n.visible && n.id == id && id != 0) focusRing(x + 4.0f, y + 4.0f, w - 8.0f, h - 8.0f, rad);   // inside the row: rows touch, a ring outside would cover the next one
+}
+void defaultFocusHere() {
+    if (g_popupTop <= 0 || !g_lastId || g_focus != 0 || g_disCount > 0) return;
+    PopupSlot* p = popupSlot(g_popupStack[g_popupTop - 1].id, false);
+    if (!p || !p->open || !p->modal || p->defFocusFor == p->opened || g_frameCount > p->opened + 2) return;   // a modal, while it appears, once
+    p->defFocusFor = p->opened;
+    NavState& n = g_nav;
+    n.back = n.visible ? n.id : 0;
+    n.id = g_lastId; n.visible = true; n.reveal = g_lastId; n.fromDefault = g_lastId;
 }
 void navFrameStart() {
     NavState& n = g_nav;
@@ -1016,6 +1047,8 @@ void navFrameStart() {
         if (cur >= 0) n.id = n.back;
         n.back = 0;
     }
+    if (cur < 0 && n.id != 0 && n.id == n.fromDefault && n.nPrev > 0) { n.visible = false; n.id = 0; }   // its modal closed: nothing keeps the keys
+    if (cur >= 0 && n.id != n.fromDefault) n.fromDefault = 0;
     if (tab && n.nPrev > 0) {
         // where the focus is now: a text field with the keyboard, else the last control focused; a field that is not in the Tab order
         // (a multi-line field, one that completes on Tab, a code editor) keeps Tab for itself
@@ -1048,7 +1081,7 @@ void navFrameStart() {
                 const bool back = g_io.keyShift;
                 const int pos = at < 0 ? (back ? cnt - 1 : 0) : (at + (back ? cnt - 1 : 1)) % cnt;
                 const NavEntry& t = n.prev[idx[pos]];
-                n.id = t.id; n.visible = true; n.reveal = isRow(t.kind) ? t.id : 0;
+                n.id = t.id; n.visible = true; n.reveal = t.id;   // every kind is brought into view (round 8; it was rows only)
                 if (t.text) { if (g_focus != 0 && g_focus != t.id) g_focusLostEnd = g_focus; g_focus = t.id; g_focusClaimed = true; n.selectAll = t.id; }
                 else if (g_focus != 0) { g_focusLostEnd = g_focus; g_focus = 0; }
             }
@@ -1452,7 +1485,11 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
     }
     // A field wholly outside the clip (a row of a long list scrolled out of view) that neither has the keyboard nor is about to
     // get it: the mouse cannot reach it and nothing of it would be drawn, so its caret, text and box are not worked out at all.
-    if (g_focus != id && g_active != id && !g_focusNextField && clippedAway(x, y, x + w, y + h)) { g_lastId = id; return false; }
+    // It stays in the Tab order (round 8: Tab skipped a field scrolled out of sight, so it could not be reached and brought into view).
+    if (g_focus != id && g_active != id && !g_focusNextField && clippedAway(x, y, x + w, y + h)) {
+        if (!(flags & (InputText_CallbackCompletion | InputText_AllowTabInput))) navItem(id, x, y, w, h, rnd(), true);
+        g_lastId = id; return false;
+    }
     int len = cstrlen(buf);
     const bool readOnly = (flags & InputText_ReadOnly) != 0;
     TextSlot* ts = textSlot(id);
@@ -1641,7 +1678,10 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
         caretX = px + preCaretW;
     } else {
         drawText(tx, ty, buf + ts->first, s, g_theme.text);
-        if (len == 0 && g_hintText && g_hintText[0]) drawText(tx, ty, g_hintText, s, pick(Col_TextDisabled, g_theme.textFaint));   // the placeholder, while the field is empty
+        if (len == 0 && g_hintText && g_hintText[0]) {   // the placeholder, while the field is empty; one too wide ends in "..." (round 8)
+            char hint[256]; fitWithDots(g_hintText, innerW - 2.0f, hint, sizeof hint);
+            drawText(tx, ty, hint, s, pick(Col_TextDisabled, g_theme.textFaint));
+        }
     }
     // Blinking caret (steady when Theme::caretBlink is off, which tests use).
     if (focused && (!g_theme.caretBlink || (g_frame / 30u) % 2u == 0u)) quad(caretX, ty, 2.0f, th, g_theme.text);

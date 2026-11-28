@@ -5691,3 +5691,7 @@ target_include_directories(test_browser_plugins PRIVATE ${CMAKE_SOURCE_DIR}/edit
 if(TARGET Threads::Threads)
     target_link_libraries(test_browser_plugins PRIVATE Threads::Threads)
 endif()
+add_executable(test_editor_preview_framing test_editor_preview_framing.cpp)   # editor/PreviewFraming.hpp: thumbnail and Animation preview framing
+target_include_directories(test_editor_preview_framing PRIVATE ${CMAKE_SOURCE_DIR}/editor)
+target_link_libraries(test_editor_preview_framing PRIVATE okay::engine)
+add_test(NAME editor_preview_framing COMMAND test_editor_preview_framing)

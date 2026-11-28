@@ -12,6 +12,9 @@
 #include "okay/Render/DxfReader.hpp"
 #include "okay/Render/LwoReader.hpp"
 #include "okay/Core/Log.hpp"
+#include <iterator>
+#include "okay/Core/BuildPipeline.hpp"
+#include "okay/Core/Paths.hpp"
 #include <cstdlib>
 #include <cstring>
 #include "okay/Core/ImportSidecar.hpp"
@@ -1270,6 +1273,31 @@ static GameObject* ImportFbxSceneGraph(Scene& scene, const std::string& path, bo
     return nullptr;
 }
 
+std::string WriteEmbeddedImage(const std::string& modelPath, int index, const std::string& ext, const unsigned char* data, std::size_t size) {
+    if (!data || size == 0) return {};
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path abs = fs::absolute(fs::u8path(modelPath), ec);
+    if (ec) abs = fs::u8path(modelPath);
+    char key[17]; std::snprintf(key, sizeof key, "%016llx", (unsigned long long)buildpipe::HashText(abs.lexically_normal().generic_u8string()));
+    const fs::path dir = fs::u8path(Paths::Join(Paths::CacheDir(), "embedded")) / key;
+    if (!Paths::EnsureDir(dir.u8string())) return {};
+    fs::path out = dir / fs::u8path(modelPath).stem(); out += "_tex" + std::to_string(index) + ext;
+    bool same = false;   // the file from an earlier import, with the same bytes: kept as it is
+    if (fs::file_size(out, ec) == size && !ec) {
+        std::ifstream in(out, std::ios::binary);
+        std::string have((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        same = have.size() == size && std::memcmp(have.data(), data, size) == 0;
+    }
+    if (!same) {
+        std::ofstream of(out, std::ios::binary | std::ios::trunc);
+        if (!of) return {};
+        of.write((const char*)data, (std::streamsize)size);
+        if (!of) return {};
+    }
+    return out.u8string();
+}
+
 // ============================================================================
 // FBX via OUR reader (okay::fbx, Render/FbxReader): the hierarchy, per-material
 // meshes, skins, blend shapes and baked clips the rest of the engine uses.
@@ -1302,13 +1330,7 @@ std::string OwnTexturePath(const fbx::Texture* tex, const std::string& modelPath
     if (!tex->content.empty()) {
         std::string ext = fs::path(tex->fileName).extension().string();
         if (ext.empty()) ext = (tex->content.size() > 2 && tex->content[0] == 0xFF && tex->content[1] == 0xD8) ? ".jpg" : ".png";
-        fs::path out = dir / fs::u8path(modelPath).stem(); out += "_tex" + std::to_string(serial) + ext;
-        if (!fs::exists(out, ec)) {
-            std::ofstream of(out, std::ios::binary);
-            if (!of) return {};
-            of.write((const char*)tex->content.data(), (std::streamsize)tex->content.size());
-        }
-        return out.u8string();
+        return WriteEmbeddedImage(modelPath, serial, ext, tex->content.data(), tex->content.size());   // (in the cache, not beside the model)
     }
     return {};
 }

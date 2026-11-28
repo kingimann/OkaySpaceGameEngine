@@ -414,7 +414,7 @@ public:
         }
         if (!conds_.empty()) {
             const Token& at = directiveAt_;
-            diags_.error(at.file.empty() ? path : at.file, at.line ? at.line : 1, at.column ? at.column : 1,
+            diags_.error(at.file.empty() ? path : at.file.str(), at.line ? at.line : 1, at.column ? at.column : 1,
                          "unclosed #if");
         }
         return out;
@@ -945,7 +945,7 @@ private:
     Token expandSpecial(const Token& t) {
         if (t.text == "__LINE__") return makeNum(static_cast<std::uint64_t>(t.line), t);
         std::string body;
-        for (char c : t.file) {
+        for (char c : t.file.str()) {
             if (c == '\\' || c == '"') body.push_back('\\');
             body.push_back(c);
         }

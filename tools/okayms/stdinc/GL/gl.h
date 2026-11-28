@@ -4,8 +4,22 @@
 // opengl32.dll, which exports the 1.1 functions on Windows. Newer functions are not here: the engine loads them itself
 // (wglGetProcAddress) and defines their enumerants. No text from the Windows SDK, MinGW, Mesa or Khronos headers.
 // Add a name here when an engine file needs it. The functions live in opengl32.dll.
+// One header for both of our compilers (rule 19c): okay-cc (Linux, ELF) reads it through
+// tools/okaycc/include/GL/gl.h, where there is no windows.h, no dllimport and no stdcall
+// (the System V ABI has one calling convention), and the functions come from libGL.
 #pragma once
+#if defined(_WIN32)
 #include "../windows.h"
+#define OKAY_GL_IMPORT extern "C" __declspec(dllimport)
+#define OKAY_GL_CALL WINAPI
+#else
+#ifdef __cplusplus
+#define OKAY_GL_IMPORT extern "C"
+#else
+#define OKAY_GL_IMPORT extern
+#endif
+#define OKAY_GL_CALL
+#endif
 
 typedef unsigned int GLenum;
 typedef unsigned char GLboolean;
@@ -122,39 +136,37 @@ typedef double GLclampd;
 #define GL_TEXTURE_WRAP_T 0x2803
 #define GL_REPEAT 0x2901
 
-#define OKAY_GL_IMPORT extern "C" __declspec(dllimport)
-
-OKAY_GL_IMPORT void WINAPI glBindTexture(GLenum target, GLuint texture);
-OKAY_GL_IMPORT void WINAPI glBlendFunc(GLenum source, GLenum destination);
-OKAY_GL_IMPORT void WINAPI glClear(GLbitfield mask);
-OKAY_GL_IMPORT void WINAPI glClearColor(GLclampf red, GLclampf green, GLclampf blue, GLclampf alpha);
-OKAY_GL_IMPORT void WINAPI glClearDepth(GLclampd depth);
-OKAY_GL_IMPORT void WINAPI glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha);
-OKAY_GL_IMPORT void WINAPI glCullFace(GLenum face);
-OKAY_GL_IMPORT void WINAPI glDeleteTextures(GLsizei count, const GLuint* textures);
-OKAY_GL_IMPORT void WINAPI glDepthFunc(GLenum func);
-OKAY_GL_IMPORT void WINAPI glDepthMask(GLboolean flag);
-OKAY_GL_IMPORT void WINAPI glDisable(GLenum capability);
-OKAY_GL_IMPORT void WINAPI glDrawArrays(GLenum mode, GLint first, GLsizei count);
-OKAY_GL_IMPORT void WINAPI glDrawBuffer(GLenum buffer);
-OKAY_GL_IMPORT void WINAPI glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid* indices);
-OKAY_GL_IMPORT void WINAPI glEnable(GLenum capability);
-OKAY_GL_IMPORT void WINAPI glFinish(void);
-OKAY_GL_IMPORT void WINAPI glFlush(void);
-OKAY_GL_IMPORT void WINAPI glGenTextures(GLsizei count, GLuint* textures);
-OKAY_GL_IMPORT GLenum WINAPI glGetError(void);
-OKAY_GL_IMPORT void WINAPI glGetFloatv(GLenum name, GLfloat* values);
-OKAY_GL_IMPORT void WINAPI glGetIntegerv(GLenum name, GLint* values);
-OKAY_GL_IMPORT const GLubyte* WINAPI glGetString(GLenum name);
-OKAY_GL_IMPORT void WINAPI glPixelStorei(GLenum name, GLint value);
-OKAY_GL_IMPORT void WINAPI glReadBuffer(GLenum buffer);
-OKAY_GL_IMPORT void WINAPI glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type,
+OKAY_GL_IMPORT void OKAY_GL_CALL glBindTexture(GLenum target, GLuint texture);
+OKAY_GL_IMPORT void OKAY_GL_CALL glBlendFunc(GLenum source, GLenum destination);
+OKAY_GL_IMPORT void OKAY_GL_CALL glClear(GLbitfield mask);
+OKAY_GL_IMPORT void OKAY_GL_CALL glClearColor(GLclampf red, GLclampf green, GLclampf blue, GLclampf alpha);
+OKAY_GL_IMPORT void OKAY_GL_CALL glClearDepth(GLclampd depth);
+OKAY_GL_IMPORT void OKAY_GL_CALL glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha);
+OKAY_GL_IMPORT void OKAY_GL_CALL glCullFace(GLenum face);
+OKAY_GL_IMPORT void OKAY_GL_CALL glDeleteTextures(GLsizei count, const GLuint* textures);
+OKAY_GL_IMPORT void OKAY_GL_CALL glDepthFunc(GLenum func);
+OKAY_GL_IMPORT void OKAY_GL_CALL glDepthMask(GLboolean flag);
+OKAY_GL_IMPORT void OKAY_GL_CALL glDisable(GLenum capability);
+OKAY_GL_IMPORT void OKAY_GL_CALL glDrawArrays(GLenum mode, GLint first, GLsizei count);
+OKAY_GL_IMPORT void OKAY_GL_CALL glDrawBuffer(GLenum buffer);
+OKAY_GL_IMPORT void OKAY_GL_CALL glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid* indices);
+OKAY_GL_IMPORT void OKAY_GL_CALL glEnable(GLenum capability);
+OKAY_GL_IMPORT void OKAY_GL_CALL glFinish(void);
+OKAY_GL_IMPORT void OKAY_GL_CALL glFlush(void);
+OKAY_GL_IMPORT void OKAY_GL_CALL glGenTextures(GLsizei count, GLuint* textures);
+OKAY_GL_IMPORT GLenum OKAY_GL_CALL glGetError(void);
+OKAY_GL_IMPORT void OKAY_GL_CALL glGetFloatv(GLenum name, GLfloat* values);
+OKAY_GL_IMPORT void OKAY_GL_CALL glGetIntegerv(GLenum name, GLint* values);
+OKAY_GL_IMPORT const GLubyte* OKAY_GL_CALL glGetString(GLenum name);
+OKAY_GL_IMPORT void OKAY_GL_CALL glPixelStorei(GLenum name, GLint value);
+OKAY_GL_IMPORT void OKAY_GL_CALL glReadBuffer(GLenum buffer);
+OKAY_GL_IMPORT void OKAY_GL_CALL glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type,
                                         GLvoid* pixels);
-OKAY_GL_IMPORT void WINAPI glScissor(GLint x, GLint y, GLsizei width, GLsizei height);
-OKAY_GL_IMPORT void WINAPI glTexImage2D(GLenum target, GLint level, GLint internal_format, GLsizei width, GLsizei height,
+OKAY_GL_IMPORT void OKAY_GL_CALL glScissor(GLint x, GLint y, GLsizei width, GLsizei height);
+OKAY_GL_IMPORT void OKAY_GL_CALL glTexImage2D(GLenum target, GLint level, GLint internal_format, GLsizei width, GLsizei height,
                                         GLint border, GLenum format, GLenum type, const GLvoid* pixels);
-OKAY_GL_IMPORT void WINAPI glTexParameteri(GLenum target, GLenum name, GLint value);
-OKAY_GL_IMPORT void WINAPI glTexParameterf(GLenum target, GLenum name, GLfloat value);
-OKAY_GL_IMPORT void WINAPI glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height,
+OKAY_GL_IMPORT void OKAY_GL_CALL glTexParameteri(GLenum target, GLenum name, GLint value);
+OKAY_GL_IMPORT void OKAY_GL_CALL glTexParameterf(GLenum target, GLenum name, GLfloat value);
+OKAY_GL_IMPORT void OKAY_GL_CALL glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height,
                                            GLenum format, GLenum type, const GLvoid* pixels);
-OKAY_GL_IMPORT void WINAPI glViewport(GLint x, GLint y, GLsizei width, GLsizei height);
+OKAY_GL_IMPORT void OKAY_GL_CALL glViewport(GLint x, GLint y, GLsizei width, GLsizei height);

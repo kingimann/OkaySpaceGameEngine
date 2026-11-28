@@ -8,8 +8,7 @@
 #include <initializer_list>
 #include <utility>
 namespace std {
-template <typename T> const T &min(const T &a, const T &b) { return b < a ? b : a; }
-template <typename T> const T &max(const T &a, const T &b) { return a < b ? b : a; }
+// The two-argument min and max are in <utility> (Round 38), which this header includes.
 // min({a, b, c}) and max({a, b, c}) ([alg.min.max] 3, 11): the first smallest and the first largest of the list.
 template <typename T> T min(initializer_list<T> list) {
     const T* best = list.begin();

@@ -513,7 +513,12 @@ bool Parser::parse_lambda(Node* out) {
         if (!c.src.empty() || local_visible(c.name) || outer_member(c.name)) list.push_back(c);
     if (default_value || default_ref) {
         for (size_t i = body_at; i < body_end; ++i) {
-            if (tokens[i].kind != TIdent || !local_visible(tokens[i].text) || tokens[i].text == "this") continue;
+            // A name the lambda around this one captured is captured from it too (Round 38, StreamingGrid.cpp:128:
+            // `[&] { return along([&](const Vec3& p) { return Priority(p, dir, c); }); }`; [expr.prim.lambda.capture]
+            // 10). Before, only named captures were taken from the outer closure: "unknown name dir".
+            if (tokens[i].kind != TIdent || (!local_visible(tokens[i].text) && !outer_member(tokens[i].text)) ||
+                tokens[i].text == "this")
+                continue;
             if (i > 0 && (tokens[i - 1].kind == TDot || tokens[i - 1].kind == TArrow || tokens[i - 1].kind == TColonColon))
                 continue;
             bool is_param = false;
@@ -567,17 +572,25 @@ bool Parser::parse_lambda(Node* out) {
         def.lam_scope = structs[static_cast<size_t>(cur_class)].lam_scope;
     int offset = 0;
     int align = 1;
+    // `this` in a lambda written in a lambda that captured it is the member function's object, not the outer closure
+    // ([expr.prim.lambda.capture] 10, [expr.prim.this]): the closure takes the outer closure's captured pointer (Round 38,
+    // StreamingGrid.cpp:127; before, `this->Reach(p, c)` looked for Reach in the outer closure: "unknown field").
+    const bool this_from_outer = cap_this && cur_class >= 0 &&
+                                 structs[static_cast<size_t>(cur_class)].name.compare(0, 5, "__lam") == 0 &&
+                                 structs[static_cast<size_t>(cur_class)].lam_outer >= 0;
+    const int this_class = this_from_outer ? structs[static_cast<size_t>(cur_class)].lam_outer : cur_class;
     if (cap_this) {
         Field field;
         field.name = "__this";
         field.type.base = 3;
-        field.type.struct_id = cur_class;
+        field.type.struct_id = this_class;
         field.type.pointers = 1;
         field.offset = 0;
         offset = 8;
         align = 8;
         def.fields.push_back(field);
-        def.lam_outer = cur_class;
+        def.lam_outer = this_class;
+        if (this_from_outer) def.lam_scope = structs[static_cast<size_t>(cur_class)].lam_scope;
     }
     for (const Cap& c : list) {
         Node probe = cap_value(c);
@@ -838,7 +851,16 @@ bool Parser::parse_lambda(Node* out) {
         assign.op = TAssign;
         assign.number = 1;
         assign.kids.push_back(std::move(target));
-        assign.kids.push_back(node_name("this"));
+        if (this_from_outer) {
+            Node outer_this;
+            outer_this.kind = Node::Field;
+            outer_this.op = TArrow;
+            outer_this.text = "__this";
+            outer_this.kids.push_back(node_name("this"));
+            assign.kids.push_back(std::move(outer_this));
+        } else {
+            assign.kids.push_back(node_name("this"));
+        }
         Node stmt;
         stmt.kind = Node::ExprStmt;
         stmt.kids.push_back(std::move(assign));

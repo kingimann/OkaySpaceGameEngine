@@ -471,19 +471,33 @@ public:
 };
 
 enum class file_type { none, not_found, regular, directory, symlink, block, character, fifo, socket, unknown };
+// The permission bits with the values [fs.enum.perms] Table 122 gives them (POSIX's octal values); a bitmask type
+// ([bitmask.types]), so &, |, ^ and ~ work on it (Round 38: SceneSerializer.cpp tests the write bits).
 enum class perms : unsigned { none = 0, owner_read = 0400, owner_write = 0200, owner_exec = 0100, owner_all = 0700,
-                              group_all = 070, others_all = 07, all = 0777, unknown = 0xFFFF };
+                              group_read = 040, group_write = 020, group_exec = 010, group_all = 070,
+                              others_read = 04, others_write = 02, others_exec = 01, others_all = 07, all = 0777,
+                              set_uid = 04000, set_gid = 02000, sticky_bit = 01000, mask = 07777, unknown = 0xFFFF };
+inline perms operator&(perms a, perms b) { return static_cast<perms>(static_cast<unsigned>(a) & static_cast<unsigned>(b)); }
+inline perms operator|(perms a, perms b) { return static_cast<perms>(static_cast<unsigned>(a) | static_cast<unsigned>(b)); }
+inline perms operator^(perms a, perms b) { return static_cast<perms>(static_cast<unsigned>(a) ^ static_cast<unsigned>(b)); }
+inline perms operator~(perms a) { return static_cast<perms>(~static_cast<unsigned>(a) & 07777u); }
+inline perms& operator&=(perms& a, perms b) { return a = a & b; }
+inline perms& operator|=(perms& a, perms b) { return a = a | b; }
 enum class perm_options { replace = 1, add = 2, remove = 4, nofollow = 8 };
 enum class copy_options { none = 0, skip_existing = 1, overwrite_existing = 2, update_existing = 4, recursive = 8 };
 enum class directory_options { none = 0, follow_directory_symlink = 1, skip_permission_denied = 2 };
 
 class file_status {
     file_type type_;
+    perms perms_;
 
 public:
-    file_status() : type_(file_type::none) {}
-    explicit file_status(file_type t) : type_(t) {}
+    file_status() : type_(file_type::none), perms_(perms::unknown) {}
+    explicit file_status(file_type t, perms p = perms::unknown) : type_(t), perms_(p) {}
     file_type type() const { return type_; }
+    perms permissions() const { return perms_; }  // [fs.file.status.obs]
+    void type(file_type t) { type_ = t; }
+    void permissions(perms p) { perms_ = p; }
 };
 
 struct space_info {

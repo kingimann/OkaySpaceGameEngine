@@ -1613,6 +1613,24 @@ void TestFrameBorder() {
     int edge = 0;
     for (int x = (int)rb.x + 8; x < (int)(rb.x + rb.w) - 8; ++x) if (PixelAt(b, x, (int)rb.y) == red) ++edge;
     CHECK(edge > 150);                                   // the top edge is red
+    UI::Rect rc{};
+    {   // a clear button (the editor's Delete GameObject: no fill, red text on an outline) is an outline, not a block of the outline colour
+        auto clear = [&] {
+            UI::SetNextWindowPos(V(10, 10), UI::Cond_Always); UI::SetNextWindowSize(V(300, 180), UI::Cond_Always);
+            if (UI::Begin("B", nullptr, 0)) {
+                UI::PushStyleColor(UI::Col_Border, UI::Vec4{1.0f, 0.0f, 0.0f, 1.0f});
+                UI::PushStyleColor(UI::Col_Bg, UI::Vec4{0.0f, 0.0f, 0.0f, 0.0f});
+                UI::PushStyleVar(UI::StyleVar_FrameBorderSize, 1.0f);
+                UI::Button("##clear", V(200, 0)); rc = UI::GetItemRect();
+                UI::PopStyleVar(); UI::PopStyleColor(2);
+            }
+            UI::End();
+        };
+        sim.Frames(2, clear);
+        const Bitmap& bc = sim.Draw(0, 0, 0);
+        CHECK(PixelAt(bc, (int)(rc.x + rc.w * 0.5f), (int)rc.y) == red);
+        CHECK(PixelAt(bc, (int)(rc.x + rc.w * 0.5f), (int)(rc.y + rc.h * 0.5f)) != red);
+    }
     int plain = 0;
     for (int x = (int)rw.x + 8; x < (int)(rw.x + rw.w) - 8; ++x) if (PixelAt(b, x, (int)rw.y) == red) ++plain;
     CHECK(plain == 0);                                   // popped: the next button has none

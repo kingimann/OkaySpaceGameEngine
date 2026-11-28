@@ -1081,6 +1081,11 @@ void navFrameStart() {
 void controlBox(float x, float y, float w, float h, float rad, const unsigned char* fill) {
     const float b = g_theme.borderPx;
     if ((g_theme.controlBorders || g_frameBorder) && w > 2.0f * b && h > 2.0f * b) {
+        if (fill[3] < 255) {   // a see-through fill (a clear button): the outline is a ring, not a block of the outline colour under the fill
+            rrect(x, y, w, h, rad, fill);
+            ringRect(x, y, w, h, rad, b, g_theme.border);
+            return;
+        }
         rrect(x, y, w, h, rad, g_theme.border);
         rrect(x + b, y + b, w - 2.0f * b, h - 2.0f * b, rad > b ? rad - b : 0.0f, fill);
         return;

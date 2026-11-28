@@ -6353,100 +6353,108 @@ private:
              ((userCtors_.count(base->tag) || (classOf(base->tag)->needCtor && bodyDepth_ == 0)) &&
               (isP(toks_[gEnd + 1], "{") ||
                (isP(toks_[gEnd + 1], "=") && gEnd + 2 < toks_.size() && isP(toks_[gEnd + 2], "{")))))) {
-            Parsed gd;
-            gd.name = gQual.empty() ? cur().text : gQual;
-            gd.line = cur().line;
-            gd.col = cur().column;
-            gd.file = cur().file;
-            i_ = gEnd + 1;
-            std::vector<std::unique_ptr<Expr>> args;
-            std::unique_ptr<Expr> copyInit;  // G g = e; (copy-initialization, [dcl.init] p17.6)
-            if (isP("{") || (isP("=") && i_ + 1 < toks_.size() && isP(toks_[i_ + 1], "{"))) {
-                eatP("=");
-                auto list = parseInitializer();
-                bool listCtor = hasListCtor(*classOf(base->tag));
-                if (list && list->kind == Expr::Kind::Brace && listCtor && !list->kids.empty()) {
-                    list->ival = 5;  // the whole list to the initializer-list constructor
-                    args.push_back(std::move(list));
-                } else if (list && list->kind == Expr::Kind::Brace && !userCtors_.count(base->tag)) {
-                    copyInit = braceTemp(*base, std::move(list->kids), Pos{gd.line, gd.col, gd.file});
-                } else if (list && list->kind == Expr::Kind::Brace) {
-                    args = std::move(list->kids);
-                } else if (list) {
-                    copyInit = std::move(list);
+            for (;;) {
+                Parsed gd;
+                gd.name = gQual.empty() ? cur().text : gQual;
+                gd.line = cur().line;
+                gd.col = cur().column;
+                gd.file = cur().file;
+                i_ = gEnd + 1;
+                std::vector<std::unique_ptr<Expr>> args;
+                std::unique_ptr<Expr> copyInit;  // G g = e; (copy-initialization, [dcl.init] p17.6)
+                if (isP("{") || (isP("=") && i_ + 1 < toks_.size() && isP(toks_[i_ + 1], "{"))) {
+                    eatP("=");
+                    auto list = parseInitializer();
+                    bool listCtor = hasListCtor(*classOf(base->tag));
+                    if (list && list->kind == Expr::Kind::Brace && listCtor && !list->kids.empty()) {
+                        list->ival = 5;  // the whole list to the initializer-list constructor
+                        args.push_back(std::move(list));
+                    } else if (list && list->kind == Expr::Kind::Brace && !userCtors_.count(base->tag)) {
+                        copyInit = braceTemp(*base, std::move(list->kids), Pos{gd.line, gd.col, gd.file});
+                    } else if (list && list->kind == Expr::Kind::Brace) {
+                        args = std::move(list->kids);
+                    } else if (list) {
+                        copyInit = std::move(list);
+                    }
+                } else if (eatP("(")) {
+                    if (!eatP(")")) {
+                        args.push_back(parseAssign());
+                        while (eatP(",")) args.push_back(parseAssign());
+                        expectP(")", ")");
+                    }
+                } else if (eatP("=")) {
+                    copyInit = parseAssign();
                 }
-            } else if (eatP("(")) {
-                if (!eatP(")")) {
-                    args.push_back(parseAssign());
-                    while (eatP(",")) args.push_back(parseAssign());
-                    expectP(")", ")");
+                // const Color kA{..}, kB{..}; ([dcl.decl] p3: each declarator on its own)
+                const bool more = isP(",") && i_ + 1 < toks_.size() && toks_[i_ + 1].kind == Tok::Ident;
+                if (!more) expectP(";", ";");
+                Pos gp{gd.line, gd.col, gd.file};
+                std::string tag = base->tag;
+                auto decl = makeDecl(gd, cloneType(*base), nullptr);
+                decl->isStatic = st;
+                gd.name = decl->name;  // namespace-qualified: the init and fini functions are at file scope
+                std::string guard;
+                if (inlVar && !st) {
+                    // An inline variable of class type ([dcl.inline] p6): one object in the program
+                    // (a weak symbol), built by the first file's __okay_init_ to run, which sets a
+                    // weak guard flag (Itanium C++ ABI 2.8 guard variables, our own spelling).
+                    decl->isInline = true;
+                    guard = "__okay_ig_";
+                    for (char ch : decl->name) guard += std::isalnum(static_cast<unsigned char>(ch)) ? ch : '_';
+                    auto gf = std::make_unique<Decl>();
+                    gf->name = guard;
+                    gf->line = gd.line;
+                    gf->col = gd.col;
+                    gf->file = gd.file;
+                    gf->type = ty(Type::Kind::Int);
+                    gf->isInline = true;
+                    tu.decls.push_back(std::move(gf));
                 }
-            } else if (eatP("=")) {
-                copyInit = parseAssign();
-            }
-            expectP(";", ";");
-            Pos gp{gd.line, gd.col, gd.file};
-            std::string tag = base->tag;
-            auto decl = makeDecl(gd, cloneType(*base), nullptr);
-            decl->isStatic = st;
-            gd.name = decl->name;  // namespace-qualified: the init and fini functions are at file scope
-            std::string guard;
-            if (inlVar && !st) {
-                // An inline variable of class type ([dcl.inline] p6): one object in the program
-                // (a weak symbol), built by the first file's __okay_init_ to run, which sets a
-                // weak guard flag (Itanium C++ ABI 2.8 guard variables, our own spelling).
-                decl->isInline = true;
-                guard = "__okay_ig_";
-                for (char ch : decl->name) guard += std::isalnum(static_cast<unsigned char>(ch)) ? ch : '_';
-                auto gf = std::make_unique<Decl>();
-                gf->name = guard;
-                gf->line = gd.line;
-                gf->col = gd.col;
-                gf->file = gd.file;
-                gf->type = ty(Type::Kind::Int);
-                gf->isInline = true;
-                tu.decls.push_back(std::move(gf));
-            }
-            tu.decls.push_back(std::move(decl));
-            if (!guard.empty()) {
-                auto thenB = sBlock(gp);
-                thenB->stmts.push_back(sExpr(eAssign(eName(guard, gp), eInt(1, gp), gp), gp));
-                if (copyInit) {
+                tu.decls.push_back(std::move(decl));
+                if (!guard.empty()) {
+                    auto thenB = sBlock(gp);
+                    thenB->stmts.push_back(sExpr(eAssign(eName(guard, gp), eInt(1, gp), gp), gp));
+                    if (copyInit) {
+                        std::vector<std::unique_ptr<Expr>> a;
+                        a.push_back(eAddr(eName(gd.name, gp), gp));
+                        a.push_back(std::move(copyInit));
+                        thenB->stmts.push_back(sExpr(eCall(eName("\x01" "cinit:" + tag, gp), std::move(a), gp), gp));
+                    } else if (classOf(tag)->needCtor) {
+                        thenB->stmts.push_back(sExpr(ctorCall(tag, eAddr(eName(gd.name, gp), gp), std::move(args), gp), gp));
+                    }
+                    auto notG = eName(guard, gp);
+                    auto iff = std::make_unique<Stmt>();
+                    iff->kind = Stmt::Kind::If;
+                    iff->line = gp.line;
+                    iff->col = gp.col;
+                    iff->file = gp.file;
+                    auto neg = std::make_unique<Expr>();
+                    neg->kind = Expr::Kind::Unary;
+                    neg->text = "!";
+                    neg->line = gp.line;
+                    neg->col = gp.col;
+                    neg->file = gp.file;
+                    neg->kids.push_back(std::move(notG));
+                    iff->expr = std::move(neg);
+                    iff->thenS = std::move(thenB);
+                    globalInit_.push_back(std::move(iff));
+                } else if (copyInit) {
+                    // The checker chooses: the copy constructor for an object of the class, else the
+                    // constructor that takes the value ("\x01cinit:", as for a local "T x = e;").
                     std::vector<std::unique_ptr<Expr>> a;
                     a.push_back(eAddr(eName(gd.name, gp), gp));
                     a.push_back(std::move(copyInit));
-                    thenB->stmts.push_back(sExpr(eCall(eName("\x01" "cinit:" + tag, gp), std::move(a), gp), gp));
+                    globalInit_.push_back(sExpr(eCall(eName("\x01" "cinit:" + tag, gp), std::move(a), gp), gp));
                 } else if (classOf(tag)->needCtor) {
-                    thenB->stmts.push_back(sExpr(ctorCall(tag, eAddr(eName(gd.name, gp), gp), std::move(args), gp), gp));
+                    globalInit_.push_back(sExpr(ctorCall(tag, eAddr(eName(gd.name, gp), gp), std::move(args), gp), gp));
                 }
-                auto notG = eName(guard, gp);
-                auto iff = std::make_unique<Stmt>();
-                iff->kind = Stmt::Kind::If;
-                iff->line = gp.line;
-                iff->col = gp.col;
-                iff->file = gp.file;
-                auto neg = std::make_unique<Expr>();
-                neg->kind = Expr::Kind::Unary;
-                neg->text = "!";
-                neg->line = gp.line;
-                neg->col = gp.col;
-                neg->file = gp.file;
-                neg->kids.push_back(std::move(notG));
-                iff->expr = std::move(neg);
-                iff->thenS = std::move(thenB);
-                globalInit_.push_back(std::move(iff));
-            } else if (copyInit) {
-                // The checker chooses: the copy constructor for an object of the class, else the
-                // constructor that takes the value ("\x01cinit:", as for a local "T x = e;").
-                std::vector<std::unique_ptr<Expr>> a;
-                a.push_back(eAddr(eName(gd.name, gp), gp));
-                a.push_back(std::move(copyInit));
-                globalInit_.push_back(sExpr(eCall(eName("\x01" "cinit:" + tag, gp), std::move(a), gp), gp));
-            } else if (classOf(tag)->needCtor) {
-                globalInit_.push_back(sExpr(ctorCall(tag, eAddr(eName(gd.name, gp), gp), std::move(args), gp), gp));
+                if (classOf(tag)->needDtor) globalObjs_.push_back(DVar{gd.name, tag, 0, guard});
+                ++globalCount_;
+                if (!more) break;
+                advance();  // the ',': the next declarator names the next object
+                gEnd = i_;
+                gQual.clear();
             }
-            if (classOf(tag)->needDtor) globalObjs_.push_back(DVar{gd.name, tag, 0, guard});
-            ++globalCount_;
             flushExtras(tu);
             return;
         }

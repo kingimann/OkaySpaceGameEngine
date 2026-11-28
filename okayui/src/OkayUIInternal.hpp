@@ -94,7 +94,8 @@ struct PopupSlot { int id = 0; bool open = false; bool used = false; float x = 0
                    char name[48] = {0};              // the name it was opened or begun with (empty when opened by id only)
                    bool combo = false; float boxTop = 0, boxRight = 0;
                    float fixedH = 0.0f;
-                   bool leastW = false; float shownW = 0.0f; };   // shownW: the width it was drawn at last frame   // an auto-resizing modal given a width: that width is its least (BeginPopupModal, beginPopupBody)   // a modal given a height (SetNextWindowSize): its box is that tall and GetContentRegionAvail ends at it   // a combo's list: placed around its box as Dear ImGui places one
+                   bool leastW = false; float shownW = 0.0f;
+                   unsigned long long defFocusFor = ~0ull; };   // defFocusFor: the opening (its `opened` frame) SetItemDefaultFocus already gave the focus for   // shownW: the width it was drawn at last frame   // an auto-resizing modal given a width: that width is its least (BeginPopupModal, beginPopupBody)   // a modal given a height (SetNextWindowSize): its box is that tall and GetContentRegionAvail ends at it   // a combo's list: placed around its box as Dear ImGui places one
 // Every combo box and menu keeps a slot. When all are taken (an editor with many hosted panels has more combos than slots), the closed
 // slot that was asked for longest ago is given to the new id: a closed popup has nothing worth keeping but its last place.
 PopupSlot* popupSlot(int id, bool create);
@@ -396,6 +397,7 @@ struct NavState {
     int step = 0;          // -1 / +1: Left / Right on the focused value control or tree row this frame
     int reveal = 0;        // the row the arrows just moved to: scrolled into view when it is drawn
     int back = 0;          // what had the focus before the arrows went into a popup: it gets the focus back when the popup closes
+    int fromDefault = 0;   // the control SetItemDefaultFocus gave the focus to in a modal: let go of when it is no longer drawn (the modal closed)
     bool visible = false;
     int nPrev = 0, nNow = 0;
     NavEntry prev[kMax], now[kMax];
@@ -410,6 +412,9 @@ bool navRow(int id, float x, float y, float w, float h, float rad, NavKind kind,
 // The ring of a focused row, drawn by the row after its own fill (inside its edge: rows touch).
 void navRowRing(int id, float x, float y, float w, float h, float rad);
 void navFrameStart();
+// SetItemDefaultFocus (OkayUICompat.hpp): in a modal that is appearing, the last item gets the keyboard focus and its ring, once per opening,
+// unless a text field has the keyboard; Enter or Space then presses it (round 8: the editor's Save / Cancel dialogs had no default button).
+void defaultFocusHere();
 void controlBox(float x, float y, float w, float h, float rad, const unsigned char* fill);
 const unsigned char* mixColor(const unsigned char a[4], const unsigned char b[4], float t, unsigned char out[4]);
 void animFrame(double now);

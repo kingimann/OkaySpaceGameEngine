@@ -100,6 +100,7 @@
 #include "ModelingEasyUi.hpp"                // the simple (beginner) view of the Modeling window
 #include "ModelingHighlight.hpp"            // button wrappers: outline matches of the tool search
 #include "ModelingSidebarUi.hpp"            // the Modeling window's page list: fold state, widths (ModelingSidebar.hpp) and drawing
+#include "PreviewFraming.hpp"               // the centre and radius a 3D picture frames (thumbnails, Animation preview)
 #include "ModelingToolIndex.hpp"            // the advanced Modeling window as data: pages by job, search, hints
 #include "ModelingStarters.hpp"               // one-click ready-made models
 #include "okay/Modeling/PolyOps.hpp"         // edge-loop tools: loop cut, slide, bevel, knife...
@@ -1571,14 +1572,12 @@ static bool GetMaterialSwatch(const std::string& path, ImVec4& out) {
 // Render one auto-framed 128px snapshot of `root` inside `sc` (3/4 camera,
 // editor sun/ambient) and upload it as a texture. Shared by the prefab and
 // model thumbnails. Returns nullptr if nothing visible rendered (pure 2D/UI).
-static void AnimFocusBounds(GameObject* go, Vec3& center, float& radius);   // defined with the Animation tab
-static float FramedNearClip(float radius, float dist);                      // defined with it
 static okay::ui2d::Tex RenderFramedThumb(okay::Scene& sc, const Vec3& center, float radius);
 static okay::ui2d::Tex RenderObjectThumb(okay::Scene& sc, GameObject* root) {
     if (!root || !g_sdlRenderer) return nullptr;
     sc.Update(0.0f);          // flush any deferred adoption (dt 0 = no simulation)
     Vec3 center; float radius;
-    AnimFocusBounds(root, center, radius);
+    { const oked::Framing fr_ = oked::FrameObject(root); center = fr_.center; radius = fr_.radius; }
     return RenderFramedThumb(sc, center, radius);
 }
 // The picture itself (RGBA, 128 x 128, transparent where nothing was drawn); an invalid Image when nothing is visible.
@@ -1587,11 +1586,11 @@ static okay::Image RenderFramedImage(okay::Scene& sc, const Vec3& center, float 
     Vec3 dir{0.62f, 0.5f, 0.62f};
     float dm = std::sqrt(Vec3::Dot(dir, dir));
     dir = dir * (1.0f / dm);
-    // 3 radii away: a 40 degree view shows 1.09 radii either side of the centre, so the whole bounding sphere fits with a small margin
+    // kThumbDistanceRadii (3) away in a kThumbFovDegrees (40) view: the whole bounding sphere fits (PreviewFraming.hpp)
     // (at 2.5 it showed 0.91 radii and a model framed by its own bounds ran off the tile's edges)
-    Vec3 eye = center + dir * (radius * 3.0f);
+    Vec3 eye = center + dir * (radius * oked::kThumbDistanceRadii);
     const int W = 128, H = 128;
-    Mat4 vp = Mat4::Perspective(40.0f, 1.0f, FramedNearClip(radius, radius * 3.0f), std::max(4000.0f, radius * 20.0f)) *
+    Mat4 vp = Mat4::Perspective(oked::kThumbFovDegrees, 1.0f, oked::FramedNearClip(radius, radius * oked::kThumbDistanceRadii), std::max(4000.0f, radius * 20.0f)) *
               Mat4::LookAt(eye, center, Vec3::Up);
     // A 128 px tile does not need shadow maps (three 2048 x 2048 cascades), ambient occlusion, bloom, FXAA or depth of field: with
     // them a thumbnail cost about as much as a full Scene view frame (tests/test_thumbnail_render_cost.cpp). The scope also keeps
@@ -1629,7 +1628,7 @@ static okay::Image RenderPrefabImage(const std::string& path) {
     if (!root) return okay::Image();
     sc.Update(0.0f);
     Vec3 center; float radius;
-    AnimFocusBounds(root, center, radius);
+    { const oked::Framing fr_ = oked::FrameObject(root); center = fr_.center; radius = fr_.radius; }
     return RenderFramedImage(sc, center, radius);
 }
 static okay::Image RenderSceneImage(const std::string& path) {
@@ -1646,7 +1645,7 @@ static okay::Image RenderSceneImage(const std::string& path) {
     for (const auto& up : sc.Objects()) {
         if (!up || !up->transform || up->transform->Parent()) continue;
         Vec3 c2; float r2;
-        AnimFocusBounds(up.get(), c2, r2);
+        { const oked::Framing fr_ = oked::FrameObject(up.get()); c2 = fr_.center; r2 = fr_.radius; }
         parts.push_back({c2, r2});
         center = center + c2; ++n;
     }
@@ -1669,7 +1668,7 @@ static okay::Image RenderModelImage(const std::string& path) {
     if (!root || !okm) return okay::Image();
     sc.Update(0.0f);
     Vec3 center; float radius;
-    AnimFocusBounds(root, center, radius);
+    { const oked::Framing fr_ = oked::FrameObject(root); center = fr_.center; radius = fr_.radius; }
     return RenderFramedImage(sc, center, radius);
 }
 static okay::Image RenderMeshFileImage(const std::string& path) {   // a .okaymesh file on its own
@@ -1681,7 +1680,7 @@ static okay::Image RenderMeshFileImage(const std::string& path) {   // a .okayme
     mr->mesh = m;
     sc.Update(0.0f);
     Vec3 center; float radius;
-    AnimFocusBounds(g, center, radius);
+    { const oked::Framing fr_ = oked::FrameObject(g); center = fr_.center; radius = fr_.radius; }
     return RenderFramedImage(sc, center, radius);
 }
 static okay::Image RenderMaterialImage(const std::string& path) {   // the material on a sphere
@@ -1694,7 +1693,7 @@ static okay::Image RenderMaterialImage(const std::string& path) {   // the mater
     m.ApplyTo(*mr);
     sc.Update(0.0f);
     Vec3 center; float radius;
-    AnimFocusBounds(g, center, radius);
+    { const oked::Framing fr_ = oked::FrameObject(g); center = fr_.center; radius = fr_.radius; }
     return RenderFramedImage(sc, center, radius);
 }
 // A scene's picture for other windows (the Scene Manager): the Project panel's cached one. Null while it is not made yet.
@@ -17214,56 +17213,7 @@ static void DrawCharacterAnim(EditorState& ed, GameObject* go, Character* ch, in
     }
 }
 
-// Frame an object (and its whole subtree — a rig's parts) for the preview camera:
-// the centroid of every node + a radius that encloses their mesh bounds.
-static void AnimFocusBounds(GameObject* go, Vec3& center, float& radius) {
-    std::vector<GameObject*> all;
-    std::function<void(GameObject*)> collect = [&](GameObject* g) {
-        if (!g) return;
-        all.push_back(g);
-        if (g->transform) for (Transform* c : g->transform->Children()) if (c) collect(c->gameObject);
-    };
-    collect(go);
-    // With meshes: the box around them in WORLD space (each mesh's bounds corners transformed: imported meshes are often authored in
-    // cm with the unit fix on an ANCESTOR's scale), its centre and half its diagonal. A small model is framed by its own size (round
-    // 7: the 2 cm cube of cube_compressed_arrays.fbx was framed as if 1 m across, a speck in its Project picture), and objects with
-    // nothing to draw (an empty root, a light) do not pull the frame off the model.
-    Vec3 lo{0, 0, 0}, hi{0, 0, 0}; bool any = false;
-    for (GameObject* g : all) {
-        auto* mr = g->transform ? g->GetComponent<MeshRenderer>() : nullptr;
-        if (!mr || mr->mesh.vertices.empty()) continue;
-        Vec3 ml, mh; mr->DisplayMesh().Bounds(ml, mh);
-        const Mat4 l2w = g->transform->LocalToWorldMatrix();
-        for (int c = 0; c < 8; ++c) {
-            const Vec3 w = l2w.MultiplyPoint({c & 1 ? mh.x : ml.x, c & 2 ? mh.y : ml.y, c & 4 ? mh.z : ml.z});
-            if (!std::isfinite(w.x) || !std::isfinite(w.y) || !std::isfinite(w.z)) continue;
-            if (!any) { lo = hi = w; any = true; continue; }
-            lo = Vec3{std::min(lo.x, w.x), std::min(lo.y, w.y), std::min(lo.z, w.z)};
-            hi = Vec3{std::max(hi.x, w.x), std::max(hi.y, w.y), std::max(hi.z, w.z)};
-        }
-    }
-    if (any) {
-        center = (lo + hi) * 0.5f;
-        const Vec3 half = (hi - lo) * 0.5f;
-        radius = std::max(0.001f, std::sqrt(Vec3::Dot(half, half)));
-        return;
-    }
-    // No mesh: the objects' pivots, each with a small reach.
-    center = Vec3{0, 0, 0}; int n = 0;
-    for (GameObject* g : all) if (g->transform) { center = center + g->transform->Position(); ++n; }
-    if (n == 0) { center = go && go->transform ? go->transform->Position() : Vec3{0, 0, 0}; radius = 1.0f; return; }
-    center = center * (1.0f / n);
-    radius = 0.0f;
-    for (GameObject* g : all) {
-        if (!g->transform) continue;
-        Vec3 d = g->transform->Position() - center;
-        radius = std::max(radius, std::sqrt(Vec3::Dot(d, d)) + 0.3f);
-    }
-    if (radius < 0.5f) radius = 0.5f;
-}
-// The near clip distance for a camera framing something `radius` across from `dist` away: close enough for a 2 cm model, far enough
-// for depth precision on a large one.
-static float FramedNearClip(float radius, float dist) { return std::clamp(std::min(radius * 0.05f, dist * 0.25f), 0.0005f, 0.05f); }
+// Framing (the centre and radius around what an object draws, the near clip): PreviewFraming.hpp.
 
 // A live, auto-framed 3D preview of the object being animated, embedded right in the
 // Animation tab (drag to orbit, wheel to zoom). It renders the live scene — so it
@@ -17281,7 +17231,7 @@ static void DrawAnimPreview(EditorState& ed, GameObject* go,
     ImVec2& yp = orbit[(void*)go];
     float&  zm = zoomMul[(void*)go]; if (zm < 0.05f) zm = 1.0f;
 
-    Vec3 center; float radius; AnimFocusBounds(go, center, radius);
+    Vec3 center; float radius; { const oked::Framing fr_ = oked::FrameObject(go); center = fr_.center; radius = fr_.radius; }
     float dist = radius * 2.6f * zm;
     float yaw = yp.x * 0.01745329f, pitch = yp.y * 0.01745329f;
     Vec3 dir{ std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw) };
@@ -17292,7 +17242,7 @@ static void DrawAnimPreview(EditorState& ed, GameObject* go,
     float h = w * 0.6f;
     if (size.x > 0.0f && size.y > 0.0f) { w = std::max(80.0f, size.x); h = std::max(60.0f, size.y); }
     Mat4 view = Mat4::LookAt(eye, center, Vec3::Up);
-    Mat4 proj = Mat4::Perspective(45.0f, w / h, FramedNearClip(radius, dist), std::max(4000.0f, dist * 8.0f));
+    Mat4 proj = Mat4::Perspective(45.0f, w / h, oked::FramedNearClip(radius, dist), std::max(4000.0f, dist * 8.0f));
     // Show ONLY the object being animated: temporarily hide everything outside its
     // subtree (lights stay on so the shading matches the scene), render, restore.
     static GameObject* s_lastGo = nullptr;

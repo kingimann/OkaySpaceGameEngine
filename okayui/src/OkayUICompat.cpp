@@ -55,7 +55,7 @@ void SetScrollX(float) {}
 
 void SetNextWindowSizeConstraints(Vec2 minSize, Vec2) { ResizableNextWindow(Finite(minSize.x), Finite(minSize.y)); }
 
-void SetItemDefaultFocus() {}
+void SetItemDefaultFocus() { ui_core::defaultFocusHere(); }   // a modal's default button: focused as it appears (Enter presses it)
 void SetNextItemAllowOverlap() {}
 
 } // namespace OkayUI

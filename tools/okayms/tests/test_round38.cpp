@@ -447,6 +447,142 @@ int entry(void) {
 )OKMS", 0);
 }
 
+// A constructor destroys its by-value parameters when it returns ([expr.call] 7; the callee does it in the Microsoft x64
+// convention, as for other functions since Round 36). Round 37 put their destructors after the constructor's own
+// `return this`, so they never ran: `Keep(std::shared_ptr<int> p) : k(std::move(p))` left one count too many and
+// `Holder(C x)` left x alive (exit 1). Found by linking the Visual Script value type (linktests/link_vs_values.cpp).
+static void r38_ctor_by_value_params(Tally& tally) {
+    std::printf("r38_ctor_by_value_params\n");
+    okayms_test::run_both(kRunEh, tally, "ctor_by_value_params", R"OKMS(
+#include <memory>
+#include <utility>
+static int g_live = 0;
+struct C { int v; C(int x) : v(x) { ++g_live; } C(const C& o) : v(o.v) { ++g_live; } ~C() { --g_live; } };
+struct Holder { C c; Holder(C x) : c(x) {} };
+struct Plain { int n; explicit Plain(C x) : n(x.v) {} };
+struct Init { C c; Init(C x) : c(std::move(x)) {} };
+int entry(void) {
+  {
+    C a(1);
+    Holder h(a);
+    if (g_live != 2) return 1;
+    Plain p(a);
+    if (!(g_live == 2 && p.n == 1)) return 2;
+    Init i(a);
+    if (g_live != 3) return 3;
+  }
+  if (g_live != 0) return 4;
+  std::shared_ptr<int> s = std::make_shared<int>(5);
+  struct Keep { std::shared_ptr<int> k; Keep(std::shared_ptr<int> p) : k(std::move(p)) {} };
+  Keep k(s);
+  if (s.use_count() != 2) return 5;
+  return 0;
+}
+)OKMS", 0);
+}
+
+// std::get_if in a member function returning a class, at /O2. The /O2 inliner copied a callee's `if (...) return 0;`
+// into the caller, where it returned from the caller: "not an address: a constant" here, and silent wrong code in
+// r38_inline_nested_return.
+static void r38_variant_get_if_o2(Tally& tally) {
+    std::printf("r38_variant_get_if_o2\n");
+    okayms_test::run_both(kRunEh, tally, "variant_get_if_o2", R"OKMS(
+#include <variant>
+struct Col { float r = 0, g = 0, b = 0, a = 1; };
+struct V3 { float x = 0, y = 0, z = 0; };
+struct Val {
+  std::variant<float, V3, Col> d;
+  Val() : d(0.0f) {}
+  Val(Col c) : d(c) {}
+  Val(V3 v) : d(v) {}
+  Col AsColor() const {
+    if (auto* c = std::get_if<Col>(&d)) return *c;
+    if (auto* v = std::get_if<V3>(&d)) return Col{v->x, v->y, v->z, 1.0f};
+    return Col{};
+  }
+};
+int entry(void) {
+  Val a(Col{0.5f, 0.25f, 0, 1});
+  Val b(V3{1, 2, 3});
+  Val c;
+  if (!(a.AsColor().g == 0.25f && b.AsColor().b == 3.0f && c.AsColor().a == 1.0f)) return 1;
+  return 0;
+}
+)OKMS", 0);
+}
+
+// At /O2 a call `x = pick(-3);` of `int pick(int v) { if (v < 0) return 100; return v * 2; }` was inlined with its
+// nested return copied as it was, so the caller itself returned 100 ([stmt.return] 1: a return leaves the function it
+// is in). Round 37: exit 100 at /O2 (the /O0 and /O1 builds were right).
+static void r38_inline_nested_return(Tally& tally) {
+    std::printf("r38_inline_nested_return\n");
+    okayms_test::run_both(kRunEh, tally, "inline_nested_return", R"OKMS(
+static int pick(int v) { if (v < 0) return 100; return v * 2; }
+static int* first(int* p) { if (p == 0) return 0; return p + 1; }
+static int g_calls = 0;
+static void bump(int v) { if (v > 5) return; ++g_calls; }
+int entry(void) {
+  int x = 0;
+  x = pick(-3);
+  int y = 0;
+  y = pick(4);
+  if (!(x == 100 && y == 8)) return 1;
+  int arr[3] = {1, 2, 3};
+  int* q = 0;
+  q = first(arr);
+  if (*q != 2) return 2;
+  bump(9);
+  bump(1);
+  if (g_calls != 1) return 3;
+  return 0;
+}
+)OKMS", 0);
+}
+
+// std::to_string of float and double ([string.conversions] 7, "%f": six digits after the point; before Round 38 the int
+// overload took them: to_string(2.5f) was "2"), and a class template instance made while a class it holds was being
+// defined (pair<std::string, Node> made inside Node by its std::map) laid out again once that class is complete
+// (Round 37: sizeof the pair was the string's alone, exit 5, and the map wrote past its storage).
+static void r38_to_string_and_layout(Tally& tally) {
+    std::printf("r38_to_string_and_layout\n");
+    okayms_test::run_both(kRunEh, tally, "to_string_and_layout", R"OKMS(
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+struct Node {
+  using Map = std::map<std::string, Node>;
+  using MapRef = std::shared_ptr<Map>;
+  std::string text;
+  long long n = 0;
+  MapRef kids;
+};
+int entry(void) {
+  if (std::to_string(2.5f) != "2.500000" || std::to_string(-0.125) != "-0.125000") return 1;
+  if (std::to_string(1e20) != "100000000000000000000.000000" || std::to_string(123456.0000004) != "123456.000000") return 2;
+  if (std::to_string(0.0000005) != "0.000000" && std::to_string(0.0000005) != "0.000001") return 3;
+  long L = -7;
+  unsigned long UL = 9;
+  if (std::to_string(L) != "-7" || std::to_string(UL) != "9" || std::to_string(1.75) != "1.750000") return 4;
+  if (sizeof(std::pair<std::string, Node>) < sizeof(std::string) + sizeof(Node)) return 5;
+  Node root;
+  root.kids = std::make_shared<Node::Map>();
+  (*root.kids)["b"].text = "second, long enough to be on the heap";
+  (*root.kids)["a"].n = 5;
+  (*root.kids)["c"].text = "third, also long enough to be on the heap";
+  std::string keys;
+  for (auto& kv : *root.kids) keys += kv.first;
+  if (!(keys == "abc" && (*root.kids)["b"].text[0] == 's' && (*root.kids)["c"].text[0] == 't' && (*root.kids)["a"].n == 5)) return 6;
+  std::vector<std::pair<std::string, Node>> list;
+  for (int i = 0; i < 9; ++i) list.push_back(std::make_pair(std::string(1, (char)('a' + i)), Node{}));
+  list.insert(list.begin(), std::make_pair(std::string("z"), Node{}));
+  if (!(list.size() == 10 && list[0].first == "z" && list[9].first == "i")) return 7;
+  return 0;
+}
+)OKMS", 0);
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -463,5 +599,9 @@ int main(int argc, char** argv) {
     r38_brace_elision_members(tally);
     r38_lambdas(tally);
     r38_names(tally);
-    return tally.finish(12);
+    r38_ctor_by_value_params(tally);
+    r38_variant_get_if_o2(tally);
+    r38_inline_nested_return(tally);
+    r38_to_string_and_layout(tally);
+    return tally.finish(16);
 }

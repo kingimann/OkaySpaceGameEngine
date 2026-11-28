@@ -66,6 +66,15 @@ struct Tracked {
     ~Tracked() { std::printf("~Tracked %d %s\n", id, name.c_str()); }
 };
 inline Tracked g_tracked{7};
+// Static data members of a class type written inline: in the class, and outside it (Vec2.hpp's `inline const Vec2
+// Vec2::Zero{0, 0};`). One object each in the program, made once.
+struct Palette {
+    static inline std::string name = std::string("pal") + "ette";
+    static const Palette Default;
+    int hue;
+    explicit Palette(int h) : hue(h) { StartCalls(); }
+};
+inline const Palette Palette::Default{12};
 inline Tracked& SharedTracked() {
     static Tracked t(9);
     return t;

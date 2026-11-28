@@ -31,7 +31,8 @@ std::string GreetingFromPart() {
 int StartupFromPart() {
     g_text += "+part";
     g_tracked.name += "-p";
+    Palette::name += "!";
     SharedTracked().id += 1;
-    return g_started + StartCalls();
+    return g_started + StartCalls() + Palette::Default.hue;
 }
 }  // namespace part

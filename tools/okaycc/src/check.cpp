@@ -2227,6 +2227,15 @@ private:
         checkVar(d);
         return true;
     }
+    // The declared type of the local x in a placeholder call p(&x) ("dtorref:", "dtorptr:"), or null.
+    const Type* localTypeOfAddrArg(const Expr& e) {
+        if (e.kids.size() != 2 || !e.kids[1] || e.kids[1]->kind != Expr::Kind::Unary || e.kids[1]->text != "&" ||
+            e.kids[1]->kids.empty() || !e.kids[1]->kids[0] || e.kids[1]->kids[0]->kind != Expr::Kind::Name)
+            return nullptr;
+        const std::string& rn = e.kids[1]->kids[0]->text;
+        int at = scopeOf(rn);
+        return at >= 0 ? scopes_[static_cast<std::size_t>(at)][rn].type.get() : nullptr;
+    }
     // e, a call of the placeholder c0 ("dtorauto:", "dtorref:") with an object's address: the
     // destructor of class cls when it has one, else nothing (the call becomes 0).
     ET dtorOrNothing(Expr& e, Expr& c0, const Type* cls) {
@@ -3903,26 +3912,14 @@ private:
         } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "dtorref:") {
             // The end of a reference local's block: if it was bound to a temporary (which then
             // became the local itself, materializeRef), that object's destructor; else nothing.
-            const Type* rt = nullptr;
-            if (e.kids.size() == 2 && e.kids[1] && e.kids[1]->kind == Expr::Kind::Unary && e.kids[1]->text == "&" &&
-                !e.kids[1]->kids.empty() && e.kids[1]->kids[0] && e.kids[1]->kids[0]->kind == Expr::Kind::Name) {
-                const std::string& rn = e.kids[1]->kids[0]->text;
-                int at = scopeOf(rn);
-                rt = at >= 0 ? scopes_[static_cast<std::size_t>(at)][rn].type.get() : nullptr;
-            }
+            const Type* rt = localTypeOfAddrArg(e);
             return dtorOrNothing(e, c0, rt);
         } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "dtorptr:") {
             // The unwinding record of an "auto x = e;" or reference local ([except.ctor] p2): the
             // address of the destructor of the object the local is (its deduced class, or the
             // temporary a reference became, materializeRef), or 0: a reference bound to another
             // object destroys nothing.
-            const Type* rt = nullptr;
-            if (e.kids.size() == 2 && e.kids[1] && e.kids[1]->kind == Expr::Kind::Unary && e.kids[1]->text == "&" &&
-                !e.kids[1]->kids.empty() && e.kids[1]->kids[0] && e.kids[1]->kids[0]->kind == Expr::Kind::Name) {
-                const std::string& rn = e.kids[1]->kids[0]->text;
-                int at = scopeOf(rn);
-                rt = at >= 0 ? scopes_[static_cast<std::size_t>(at)][rn].type.get() : nullptr;
-            }
+            const Type* rt = localTypeOfAddrArg(e);
             const Param* dt = nullptr;
             if (rt && rt->kind == Type::Kind::Struct)
                 if (const Type* st = canonOf(rt))

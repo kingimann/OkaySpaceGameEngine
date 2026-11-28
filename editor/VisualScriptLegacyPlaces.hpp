@@ -377,6 +377,7 @@ inline VsPlace VsLegacyPlaceForApi(const char* apiType, const char* member) {
     if (VsIs(apiType, "Time")) return VsAt("Time");
     if (VsIs(apiType, "Debug") || VsIs(apiType, "Automation")) return VsAt("Debug");   // Automation.Call: script.run only
     if (VsIs(apiType, "Audio")) return VsAt("Audio");
+    if (VsIs(apiType, "LiveUpdate")) return VsAt("Online");
     if (VsIs(apiType, "SaveGame")) return VsAt("Variables", "Saved");
     if (VsIs(apiType, "Localization")) return VsAt("Text", "Language");
     if (VsIs(apiType, "Sequence")) return VsAt("Animation", "Cutscenes");

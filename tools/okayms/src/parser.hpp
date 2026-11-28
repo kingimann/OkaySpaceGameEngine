@@ -2355,12 +2355,13 @@ struct Parser {
         if (count <= 1) return first;
         // The class's own name inside it (the injected-class-name, [class.pre] 2): a local `struct Cell` whose
         // operator== takes `const Cell&` is that Cell, not another file's (Round 38, MeshModifiers.cpp:656; before
-        // "unknown field x").
-        for (size_t k = open_structs.size(); k-- > 0;) {
+        // "unknown field x"). Not for a name written with its namespaces (`a::c::H impl_;` inside a::d::H).
+        const bool written_qualified = at < tokens.size() && tokens[at].text == name && tokens[at].nsq;
+        for (size_t k = open_structs.size(); k-- > 0 && !written_qualified;) {
             const int c = open_structs[k];
             if (c >= 0 && static_cast<size_t>(c) < structs.size() && structs[static_cast<size_t>(c)].name == name) return c;
         }
-        if (cur_class >= 0 && static_cast<size_t>(cur_class) < structs.size() &&
+        if (!written_qualified && cur_class >= 0 && static_cast<size_t>(cur_class) < structs.size() &&
             structs[static_cast<size_t>(cur_class)].name == name)
             return cur_class;
         // A local class of the function being read, or of a function around the lambda being read ([class.local],
@@ -7261,10 +7262,26 @@ struct Parser {
         // value) goes right before that call (Round 31). Before, it stayed in stmt_pre and ran after the constructor
         // calls, so the member was made from a temporary that did not exist yet: `m(w + "!")` gave an empty string.
         const size_t ctor_pre_base = stmt_pre.size();
+        const size_t ctor_temps_base = stmt_temps.size();
+        // The temporaries a member initializer made end once that member is made ([class.temporary] 4: the
+        // initializer is a full-expression). Round 38: they were left in the statement's list and never destroyed; with
+        // their records for unwinding (add_stmt_temp) a record of the constructor's frame stayed on the list after it
+        // returned (a `filesystem_error("copy", ec)` then hung the program).
+        auto end_ctor_temps = [&](std::vector<Node>* into) {
+            for (size_t ti = stmt_temps.size(); ti-- > ctor_temps_base;) {
+                Node end;
+                if (!temp_end_call(stmt_temps[ti], &end)) return false;
+                into->push_back(std::move(end));
+            }
+            if (stmt_temps.size() > ctor_temps_base) stmt_temps.resize(ctor_temps_base);
+            return true;
+        };
+        bool temps_ok = true;
         auto push_ctor_call = [&](Node call) {
             for (size_t h = ctor_pre_base; h < stmt_pre.size(); ++h) pre.push_back(std::move(stmt_pre[h]));
             stmt_pre.resize(ctor_pre_base);
             pre.push_back(std::move(call));
+            if (!end_ctor_temps(&pre)) temps_ok = false;
         };
         struct Init {
             std::string name;
@@ -7716,6 +7733,11 @@ struct Parser {
                 post.push_back(std::move(call));
             }
         }
+        // What is still there (an initializer stored without a constructor call: `x(f().y)`) runs and ends before the
+        // body.
+        for (size_t h = ctor_pre_base; h < stmt_pre.size(); ++h) pre.push_back(std::move(stmt_pre[h]));
+        if (stmt_pre.size() > ctor_pre_base) stmt_pre.resize(ctor_pre_base);
+        if (!temps_ok || !end_ctor_temps(&pre)) return false;
         Node block;
         block.kind = Node::Block;
         block.text = "scope";
@@ -10339,6 +10361,16 @@ struct Parser {
         }
         // A temporary made by C(args) (hidden name __bt) is the exception object itself: no copy.
         const bool prvalue = force_prvalue || (value.kind == Node::Name && value.text.compare(0, 4, "__bt") == 0);
+        if (prvalue && value.kind == Node::Name) {
+            // The temporary becomes the exception object (its bytes are thrown): its statement record, if it has one
+            // (add_stmt_temp, Round 38), is marked handed over, so unwinding does not destroy it (before this,
+            // `throw invalid_argument("stod")` left the caught object with freed text).
+            for (Temp& tp : stmt_temps)
+                if (tp.name == value.text && !tp.rec.empty() && !tp.handed) {
+                    block.kids.push_back(rec_store(tp.rec, 1, int_node(5)));
+                    tp.handed = true;
+                }
+        }
         if (named && !prvalue && is_obj && class_has_copy(t.struct_id)) {
             // __okay_eh_alloc, then the copy constructor builds the object in that storage.
             Type obj_ptr = t;

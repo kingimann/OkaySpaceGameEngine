@@ -4423,6 +4423,10 @@ private:
                 for (std::size_t k = 0; k < keep; ++k) q += ns_[k] + "::";
                 if (memberConst(q + e.text, out)) return true;
             }
+            // a constant of a namespace named by a using-directive ([namespace.udir] p2):
+            // `using namespace q3bsp;` then Lump lump[kLumpCount];
+            for (const std::string& u : usingNs_)
+                if (memberConst(u + "::" + e.text, out)) return true;
             return false;
         }
         case Expr::Kind::Unary: {
@@ -6954,7 +6958,8 @@ private:
                   std::vector<std::unique_ptr<Expr>> ctorArgs, bool haveCtorArgs) {
         std::string name = decl->name;
         localConstAt_.erase(localNames_.size());
-        if (decl->type && decl->init && !decl->isStatic &&
+        // (also static const int K = 8;: a constant expression where it is seen, [expr.const] p4)
+        if (decl->type && decl->init && (!decl->isStatic || decl->type->cnst) &&
             (decl->type->kind == Type::Kind::Int || decl->type->kind == Type::Kind::Long ||
              decl->type->kind == Type::Kind::Short || decl->type->kind == Type::Kind::Char)) {
             const Expr* v = decl->init.get();

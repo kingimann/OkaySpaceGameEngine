@@ -122,6 +122,12 @@ private:
     Rep __r;
 };
 
+// [time.duration.nonmember] p6: a number times a duration (2 * period).
+template <typename Rep, typename Period>
+duration<Rep, Period> operator*(long k, const duration<Rep, Period> &d) {
+    return duration<Rep, Period>(d.count() * k);
+}
+
 typedef duration<long, nano> nanoseconds;
 typedef duration<long, micro> microseconds;
 typedef duration<long, milli> milliseconds;

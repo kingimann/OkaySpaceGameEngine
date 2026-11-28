@@ -3177,7 +3177,7 @@ private:
         }
         const TemplateSig& sig = it->second;
         if (sig.fn->params.size() != e.kids.size() - firstArg) {
-            err(e.line, e.col, "wrong number of arguments");
+            err(e.line, e.col, "wrong number of arguments" + (std::getenv("OKDBG") ? " (member template " + key + ")" : std::string()));
             return {};
         }
         std::vector<std::unique_ptr<Type>> bound(sig.names.size());
@@ -3899,7 +3899,8 @@ private:
         if (c0.kind == Expr::Kind::Name && c0.text.compare(0, kTmpl.size(), kTmpl) == 0 && c0.kids.empty() &&
             tmplQual.empty() && scopeOf(c0.text.substr(kTmpl.size())) > 0)
             c0.text = c0.text.substr(kTmpl.size());  // a local of that name (a lambda) hides the templates
-        if (c0.kind == Expr::Kind::Name && c0.text.compare(0, kTmpl.size(), kTmpl) == 0 && c0.kids.empty() && method_) {
+        if (c0.kind == Expr::Kind::Name && c0.text.compare(0, kTmpl.size(), kTmpl) == 0 && c0.kids.empty() && method_ &&
+            tmplQual.empty()) {  // (N::f names N's template, whatever members the class has)
             // Inside a member function a member of the class hides a namespace function template of
             // the same name ([basic.lookup.unqual], [class.member.lookup]): std::string::find
             // calling find(...) means this->find, not std::find.
@@ -4516,10 +4517,26 @@ private:
             // (okay::CraftingStation finds okay::InventoryInteractable).
             for (std::string sc = inNs_; it == canonStructs().end() && !sc.empty(); sc = outerScope(sc))
                 it = canonStructs().find(sc + "::" + prefix);
-            if (it != canonStructs().end() && it->second) {
+            // C::f() means this->C::f() only for the member function's own class or a base of it
+            // ([class.mfct.non.static] p2, [expr.prim.id.qual]); for any other class C, and when only
+            // a static member of C fits the arguments, it is C's static member function.
+            const Type* self = canonOf(method_);
+            const bool ownOrBase = it != canonStructs().end() && it->second && self &&
+                                   (self->tag == it->second->tag || derivedFrom(*self, *it->second));
+            if (ownOrBase) {
                 std::vector<const Param*> cands;
                 for (const Param& f : it->second->params)
                     if (f.name == fname && !f.mangled.empty() && !isSpecialName(f.name)) cands.push_back(&f);
+                const std::size_t nargs = e.kids.size() - 1;
+                const bool staticToo = scopes_.front().count(it->second->tag + "::" + fname) > 0;
+                if (staticToo) {
+                    bool fits = false;
+                    for (const Param* c : cands)
+                        if (c->type && (c->type->params.size() == nargs || fitsWithDefaults(*c->type, nargs) ||
+                                        (c->type->variadic && nargs >= c->type->params.size())))
+                            fits = true;
+                    if (!fits) cands.clear();
+                }
                 if (!cands.empty()) {
                     const Param* pick = pickOverload(cands, e, 1);
                     if (pick->type) addDefaults(e, *pick->type, 0, it->second->tag);
@@ -4670,7 +4687,10 @@ private:
                 return bad(e.line, e.col);
             }
         } else if (nargs != fn.params.size()) {
-            err(e.line, e.col, "wrong number of arguments");
+            err(e.line, e.col, "wrong number of arguments" +
+                                   (std::getenv("OKDBG") ? " (" + std::to_string(nargs) + " for " +
+                                                               std::to_string(fn.params.size()) + ": " + exprStr(*e.kids[0]) + ")"
+                                                         : std::string()));
             return bad(e.line, e.col);
         }
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
@@ -5077,8 +5097,63 @@ private:
         add(d.name, cloneType(*d.type), true, d.line, d.col);
     }
     // A call by name of an overloaded function: choose by the arguments.
+    // f(args) with a using-directive in effect: the functions f of the nominated namespaces join
+    // those of the innermost enclosing namespace that declares f, and overload resolution chooses
+    // among all of them ([namespace.udir] p2, [over.match.funcs]): inside ParseRichText, `using
+    // namespace richtext_detail;` makes richtext_detail::ParseColor(s, style) a candidate beside
+    // an okay::ParseColor(s) of the same file. True when it chose (e's callee is renamed).
+    bool usingOverload(Expr& e, std::string name) {
+        if (!tu_ || tu_->usingNs.empty() || scopeOf(name) > 0) return false;
+        if (std::size_t cut = name.rfind("::"); cut != std::string::npos) {
+            // (the parser names a function of an enclosing namespace by its qualified name)
+            const std::string pre = name.substr(0, cut);
+            bool enclosing = false;
+            for (std::string sc = inNs_; !sc.empty(); sc = outerScope(sc))
+                if (sc == pre) enclosing = true;
+            if (!enclosing) return false;
+            name = name.substr(cut + 2);
+        }
+        std::vector<std::unique_ptr<Param>> singles;
+        std::vector<const Param*> cands;
+        std::set<std::string> seen;
+        auto addFrom = [&](const std::string& q) {
+            if (!seen.insert(q).second) return false;
+            auto ov = overloads_.find(q);
+            if (ov != overloads_.end()) {
+                for (const Param& p : ov->second) cands.push_back(&p);
+                return true;
+            }
+            auto f = scopes_.front().find(q);
+            if (f == scopes_.front().end() || !f->second.func || !f->second.type) return false;
+            auto one = std::make_unique<Param>();
+            one->name = q;
+            one->mangled = q;
+            one->type = cloneType(*f->second.type);
+            cands.push_back(one.get());
+            singles.push_back(std::move(one));
+            return true;
+        };
+        std::size_t sources = 0;
+        for (std::string sc = inNs_;;) {
+            if (addFrom(sc.empty() ? name : sc + "::" + name)) {
+                ++sources;
+                break;
+            }
+            if (sc.empty()) break;
+            sc = outerScope(sc);
+        }
+        for (const std::string& u : tu_->usingNs)
+            if (addFrom(u + "::" + name)) ++sources;
+        if (sources < 2) return false;
+        const Param* pick = pickOverload(cands, e, 1);
+        if (!pick) return false;
+        e.kids[0]->text = pick->mangled;
+        return true;
+    }
     void resolveOverload(Expr& e) {
-        if (overloads_.empty() || e.kids.empty() || !e.kids[0] || e.kids[0]->kind != Expr::Kind::Name) return;
+        if (e.kids.empty() || !e.kids[0] || e.kids[0]->kind != Expr::Kind::Name) return;
+        if (usingOverload(e, e.kids[0]->text)) return;
+        if (overloads_.empty()) return;
         std::string name = e.kids[0]->text;
         auto it = overloads_.find(name);
         if (name.find("::") == std::string::npos && scopeOf(name) <= 0 && !inNs_.empty()) {

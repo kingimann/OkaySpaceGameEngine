@@ -1749,6 +1749,17 @@ private:
                     const Type* pt = f.type->params[0].type.get();
                     while (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
                     if (!pt || pt->kind != Type::Kind::Struct) continue;
+                    if (f.mangled.compare(0, 7, "\x01" "mtmpl:") == 0 && pt->tag.find('\x02') != std::string::npos &&
+                        rc && (pt->tag[0] == '\x02' || (pt->tag.find('<') != std::string::npos &&
+                                                        rc->tag.compare(0, pt->tag.find('<') + 1, pt->tag, 0,
+                                                                        pt->tag.find('<') + 1) == 0))) {
+                        // A member operator template whose parameter is the right operand's class
+                        // template, or a template parameter itself (duration::operator<(const
+                        // duration<R2, P2> &) for d < milliseconds(5000), with <string>'s
+                        // non-member operator< also declared): it deduces, so it is a candidate.
+                        fits = true;
+                        continue;
+                    }
                     const Type* pc = canonOf(pt);
                     if (rc && pc && (rc->tag == pc->tag || derivedFrom(*rc, *pc))) fits = true;
                     // A parameter class that a converting constructor makes from the right

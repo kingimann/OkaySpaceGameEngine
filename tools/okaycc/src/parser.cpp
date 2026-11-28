@@ -8635,6 +8635,25 @@ private:
         return eCastTo(std::move(pmT), eAddr(eName(thunk, p), p), p);
     }
 
+    // T{} and T{e} for a scalar type T ([expr.type.conv] p2, [dcl.init.list] p3.9-p3.11): zero, or e
+    // converted to T (a narrowing conversion is not diagnosed).
+    std::unique_ptr<Expr> scalarBraceCast(std::unique_ptr<Type> t, const Token& at) {
+        expectP("{", "{");
+        std::unique_ptr<Expr> inner;
+        if (isP("}")) {
+            inner = leafInt(at);
+            inner->ival = 0;
+        } else {
+            inner = parseAssign();
+            eatP(",");
+        }
+        expectP("}", "}");
+        auto e = ex(Expr::Kind::Cast, at);
+        e->ty = std::move(t);
+        e->kids.push_back(std::move(inner));
+        return e;
+    }
+
     std::unique_ptr<Expr> parseUnary() {
         if (atEnd()) {
             err("expected an expression");
@@ -9178,6 +9197,21 @@ private:
             advance();
             return e;
         }
+        if (nextIs("{") && (isKw("int") || isKw("double") || isKw("float") || isKw("char") || isKw("bool") ||
+                            isKw("long") || isKw("short") || isKw("unsigned") || isKw("signed") ||
+                            (cur().kind == Tok::Ident && !isLocalName(cur().text) && typeNameHere(cur().text) &&
+                             (typeNameHere(cur().text)->kind == Type::Kind::Int ||
+                              typeNameHere(cur().text)->kind == Type::Kind::Long ||
+                              typeNameHere(cur().text)->kind == Type::Kind::Short ||
+                              typeNameHere(cur().text)->kind == Type::Kind::Char ||
+                              typeNameHere(cur().text)->kind == Type::Kind::Bool ||
+                              typeNameHere(cur().text)->kind == Type::Kind::Float ||
+                              typeNameHere(cur().text)->kind == Type::Kind::Double ||
+                              typeNameHere(cur().text)->kind == Type::Kind::Pointer)))) {
+            Token at = cur();
+            auto tyName = parseBase();
+            return scalarBraceCast(std::move(tyName), at);
+        }
         if (nextIs("(") && (isKw("int") || isKw("double") || isKw("float") || isKw("char") || isKw("bool") ||
                             isKw("long") || isKw("short") || isKw("unsigned") || isKw("signed") ||
                             (cur().kind == Tok::Ident && typeNameHere(cur().text) &&
@@ -9213,6 +9247,8 @@ private:
                     auto list = parseInitializer();
                     return braceTemp(*tyName, std::move(list->kids), pos);
                 }
+                if (tyName->kind != Type::Kind::Struct && tyName->kind != Type::Kind::Union && isP("{"))
+                    return scalarBraceCast(std::move(tyName), at);  // std::int32_t{0}
                 if (tyName->kind != Type::Kind::Struct && tyName->kind != Type::Kind::Union && eatP("(")) {
                     std::unique_ptr<Expr> inner;
                     if (isP(")")) {

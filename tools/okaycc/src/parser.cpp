@@ -6282,6 +6282,11 @@ private:
                         classConsts_[qualify(d.name)] = cv;
                     }
                 }
+                // A constexpr object is const ([dcl.constexpr] p10): its name is a constant where
+                // it is read (an element of a braced list at namespace scope, const Row k[] = {{kM}}).
+                if (cexpr && type && init &&
+                    (isIntish(*type) || type->kind == Type::Kind::Float || type->kind == Type::Kind::Double))
+                    type->cnst = true;
                 auto decl = makeDecl(d, std::move(type), std::move(init));
                 if (ext && !decl->init) decl->isExtern = true;
                 // A constexpr variable at namespace scope has internal linkage ([basic.link] p3); an

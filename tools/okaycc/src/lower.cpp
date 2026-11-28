@@ -821,7 +821,10 @@ private:
                      x->kids[0]->kind == Expr::Kind::Name) {
                 if (Sym* g = find(x->kids[0]->text); g && g->global) target = g->gname.empty() ? x->kids[0]->text : g->gname;
             } else if (x->kind == Expr::Kind::Name) {
-                if (Sym* g = find(x->text); g && g->global && g->func) target = g->gname.empty() ? x->text : g->gname;
+                // A function's name, or a global array's: its first element's address ([conv.array]),
+                // const char *const *list = kNames in a table of tables.
+                if (Sym* g = find(x->text); g && g->global && (g->func || g->array))
+                    target = g->gname.empty() ? x->text : g->gname;
             }
             if (!target.empty()) {
                 putAt(b, off, 0, 8);
@@ -900,6 +903,7 @@ private:
             if (g.size < 0) g.size = 0;
             g.bytes.assign(static_cast<std::size_t>(g.size), 0);
             fillRelocs_ = &g.relocs;
+            if (!d.file.empty()) file_ = d.file;  // (a message names the global's own file)
             fillInit(d.type.get(), d.init.get(), g.bytes, 0);
             fillRelocs_ = nullptr;
             if (static_cast<int>(g.bytes.size()) < g.size) g.bytes.resize(static_cast<std::size_t>(g.size));

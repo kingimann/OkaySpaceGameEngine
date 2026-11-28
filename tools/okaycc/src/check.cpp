@@ -6094,6 +6094,10 @@ private:
                 for (auto& k : d.init->kids)
                     if (k && k->kind != Expr::Kind::Brace) convertTo(*k, d.type->inner.get());
             checkBraceKids(*d.init);
+            // const Row kRows[] = {{kVendor, 0x028E, Fam::A}}: a name of a namespace-scope constant
+            // in a braced list at namespace scope is its value, as for a scalar initializer, so the
+            // whole list stays a constant initializer ([basic.start.static] p2, [expr.const]).
+            if (scopes_.size() == 1 && foldConstNames(*d.init)) checkBraceKids(*d.init);
             if (d.type->kind == Type::Kind::Array && d.type->inner && d.type->inner->kind == Type::Kind::Pointer)
                 for (auto& k : d.init->kids)
                     if (k) constantClosurePointer(*k);

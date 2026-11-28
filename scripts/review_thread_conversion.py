@@ -32,6 +32,9 @@ MAP = [(r'\bSDL_CreateThread\b', 'okay::thr::CreateThread'), (r'\bSDL_DetachThre
        (r'\bSDL_mutex\b', 'okay::thr::Mutex'), (r'\bSDL_atomic_t\b', 'okay::thr::AtomicInt')]
 # Changed by hand, on purpose: SDL_AtomicIncRef / DecRef (result unused at every site) became AtomicAdd(+1 / -1).
 ALLOWED = [(r'SDL_AtomicIncRef\(&(\w+)\)', r'okay::thr::AtomicAdd(&\1, 1)'), (r'SDL_AtomicDecRef\(&(\w+)\)', r'okay::thr::AtomicAdd(&\1, -1)')]
+# okay::thr names used after the move, on purpose, that had no SDL call before them (they are not part of the converted code).
+# ThreadFinishedHook: a finished background job wakes the idle wait at once (performance work, #1400).
+ADDED_SINCE = {'launcher/main.cpp': {'okay::thr::ThreadFinishedHook': 1}}
 TOKEN = re.compile(r'okay::thr::\w+|SDL_(Create|Detach|Wait|Destroy|Lock|Unlock)(Thread|Mutex)\b|SDL_Atomic\w*|SDL_atomic_t|SDL_mutex\b|SDL_Thread\b')
 NEW_NAMES = re.compile(r'okay::thr::(\w+)')
 
@@ -65,7 +68,8 @@ def main():
         new = read_group(f)
         left = [m.group(0) for m in re.finditer(r'SDL_(Create|Detach|Wait|Destroy|Lock|Unlock)(Thread|Mutex)\b|SDL_Atomic\w*|SDL_atomic_t|SDL_mutex\b|SDL_Thread\b', new)]
         if left: print('%s: SDL thread names still present: %s' % (f, sorted(set(left)))); bad += 1
-        want, have = base[f], counts_new(new)
+        want, have = dict(base[f]), counts_new(new)
+        for k, n in ADDED_SINCE.get(f, {}).items(): want[k] = want.get(k, 0) + n
         for k in sorted(set(want) | set(have)):
             if want.get(k, 0) != have.get(k, 0):
                 print('%s: %s: baseline %d, now %d' % (f, k, want.get(k, 0), have.get(k, 0))); bad += 1

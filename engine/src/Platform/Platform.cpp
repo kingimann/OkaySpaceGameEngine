@@ -271,25 +271,7 @@ void DelayMs(uint32_t ms) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
-namespace {
-std::atomic<bool> g_wakeWanted{false};
-}
-void NoteWake() { g_wakeWanted.store(true); }
-bool TakeWake() { return g_wakeWanted.exchange(false); }
-
-// The portable wait: short sleeps, each followed by a look at the system's queue and the wake flag, so an event is
-// picked up within a slice (2 ms) and the loop never spins.
-bool Backend::WaitEvents(uint32_t timeoutMs) {
-    const uint64_t f = PerfFrequency(), t0 = PerfCounter();
-    for (;;) {
-        PumpEvents();
-        if (TakeWake() || HasPendingEvents()) return true;
-        const uint64_t spentMs = f ? (PerfCounter() - t0) * 1000ull / f : timeoutMs;
-        if (spentMs >= timeoutMs) return false;
-        DelayMs((uint32_t)std::min<uint64_t>(2, timeoutMs - spentMs));
-    }
-}
-void Backend::WakeWait() { NoteWake(); }
+// NoteWake, TakeWake and the portable Backend::WaitEvents / WakeWait are in BackendWait.cpp (shared with the Xbox UWP build).
 
 void WakeMainLoop() {
     NoteWake();

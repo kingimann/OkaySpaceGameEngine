@@ -5900,7 +5900,12 @@ private:
             for (const Param& q : type->params) lastParams_.push_back(q.name);
             std::string savedTag = memberTag_;
             memberTag_ = mt.tag;
+            // The class's members hide the namespace's types of their names in the body, as in a
+            // member function read with its class ([class.member.lookup], [basic.lookup.unqual]
+            // p8): Log::Emit's Stamp() calls Log::Stamp, not a class okay::Stamp declared later.
+            std::size_t memberMark = pushMemberNames(classOf(mt.tag));
             decl->body = parseBody(ret);
+            dropLocals(memberMark);
             memberTag_ = savedTag;
             decl->type = std::move(type);
             flushExtras(tu);

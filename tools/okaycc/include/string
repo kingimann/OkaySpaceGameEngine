@@ -194,6 +194,14 @@ public:
         if (pos > v.size()) pos = v.size();
         return assign(v.data() + pos, v.size() - pos < n ? v.size() - pos : n);
     }
+    string &assign(string_view v) { return assign(v.data(), v.size()); }
+    // [string.assign] p13: from an iterator range (two pointers, istreambuf_iterators, ..).
+    template <typename It>
+    string &assign(It first, It last) {
+        string t(first, last);
+        swap(t);
+        return *this;
+    }
     string &assign(unsigned long n, char c) {
         string t(n, c);
         swap(t);

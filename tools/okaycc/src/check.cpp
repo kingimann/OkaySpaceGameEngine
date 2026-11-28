@@ -867,6 +867,15 @@ private:
                 r.type = cloneType(*a.type);  // (a probe: the real check names the temporary, above)
                 return r;
             }
+            if (a.type && b.type && isIntish(*a.type) && isIntish(*b.type) && a.type->kind == b.type->kind &&
+                a.type->unsign == b.type->unsign && a.type->kind != Type::Kind::Long && sameType(*a.type, *b.type)) {
+                // Two branches of one type (bool and bool, char and char, one enumeration): the
+                // result has that type, unpromoted ([expr.cond] p6: no conversion is needed).
+                // (c ? flag : true was an int, so V{c ? flag : true} called V(int), not V(bool).)
+                r.type = cloneType(*a.type);
+                r.type.mut()->cnst = false;
+                return r;
+            }
             if (a.type && b.type && isIntish(*a.type) && isIntish(*b.type)) {
                 // The usual arithmetic conversions ([expr.cond] p7.3, [expr.arith.conv]): a long
                 // branch makes the result long (unsigned when that long is), else int, unsigned when
@@ -940,11 +949,28 @@ private:
                 ET from = decay(copyET(aCls ? b : a));
                 if (from.type && convertingTemp(*e.kids[other], *from.type, aCls ? *a.type : *b.type))
                     return checkExprBody(e);
+                // ... or the class branch converts to the other's type by its conversion function
+                // when no constructor converts the other way (g ? g->active : false with an
+                // ActiveFlag that has an explicit constructor and operator bool; [expr.cond] p4.3).
+                if (scalar(aCls ? *b.type : *a.type)) {
+                    Expr& k = *e.kids[aCls ? 1 : 2];
+                    const Expr::Kind before = k.kind;
+                    convertIfNeeded(k);
+                    if (k.kind != before) return checkExprBody(e);
+                }
             }
             if (a.type && b.type && quiet_ && (a.type->kind == Type::Kind::Struct) != (b.type->kind == Type::Kind::Struct)) {
                 // A probe leaves the tree as it is: the result is an object of the class (the real
-                // check converts the other branch, above).
-                r.type = cloneType(a.type->kind == Type::Kind::Struct ? *a.type : *b.type);
+                // check converts the other branch, above), or the scalar when no constructor of the
+                // class takes it and the class converts to it (above: ActiveFlag and bool).
+                const bool aCls = a.type->kind == Type::Kind::Struct;
+                const Type& cls = aCls ? *a.type : *b.type;
+                ET from = decay(copyET(aCls ? b : a));
+                if (from.type && scalar(*from.type) && !convertsByCtor(*from.type, cls) && hasConversionFn(cls)) {
+                    r.type = cloneType(*from.type);
+                    return r;
+                }
+                r.type = cloneType(cls);
                 return r;
             }
             if (a.type && b.type && a.type->kind == Type::Kind::Struct && b.type->kind == Type::Kind::Struct &&
@@ -2177,6 +2203,14 @@ private:
     void convertTo(Expr& e, const Type* want) {
         if (!genericToPointer(e, want)) convertIfNeeded(e);
     }
+    // The class has a conversion function (operator T, [class.conv.fct]).
+    bool hasConversionFn(const Type& cls) {
+        const Type* st = canonOf(&cls);
+        if (!st) return false;
+        for (const Param& f : st->params)
+            if (f.name.compare(0, 9, "operator ") == 0 && !f.mangled.empty()) return true;
+        return false;
+    }
     void convertIfNeeded(Expr& e) {
         auto isCall = [](const Expr& x) {
             return x.kind == Expr::Kind::Call || (x.kind == Expr::Kind::Unary && x.text == "*" && !x.kids.empty() &&
@@ -2620,6 +2654,17 @@ private:
         // conversion, of Conversion rank ([over.best.ics] p6).
         if (param.kind == Type::Kind::Struct && arg.type->kind == Type::Kind::Struct && derivedFrom(*arg.type, param))
             return 3;
+        if (param.kind == Type::Kind::Struct && arg.type->kind == Type::Kind::Struct) {
+            // A class parameter given an object of another class: a user-defined conversion (a
+            // converting constructor of the parameter's class, std::function's from a closure, or
+            // a conversion function of the argument's), as a const T& would take it
+            // ([over.best.ics] p4, [over.ics.user]); none, and the candidate is not viable (an
+            // initializer_list<H> parameter given a JobOptions).
+            auto ref = prim(Type::Kind::Reference);
+            ref->inner = cloneType(param);
+            ref->inner->cnst = true;
+            return classConversion(*ref, arg);
+        }
         if (!canAssign(param, arg)) return -1;
         // [over.ics.rank]: a promotion (float to double, a small integer or bool to int) beats a
         // conversion (float to int, int to long, ...).
@@ -3156,12 +3201,17 @@ private:
     }
     // An argument of another type for a class parameter: if the class has a constructor of one
     // parameter (not its copy constructor) that takes it, the argument becomes T(arg), a temporary.
-    bool convertingTemp(Expr& arg, const Type& from, const Type& want) {
+    // A converting constructor of class 'want' takes a 'from' ([class.conv.ctor]): not the copy
+    // constructor, not an explicit one.
+    bool convertsByCtor(const Type& from, const Type& want) {
         const Type* T = canonOf(&want);
         if (!T || T->kind != Type::Kind::Struct || T->tag.empty()) return false;
         bool ok = false;
         for (const Param& p : T->params) {
             if (p.name != "<ctor>" || !p.type || p.type->params.size() != 1 || !p.type->params[0].type) continue;
+            // (every use is a copy-initialization: an explicit constructor is not a converting one,
+            // [class.conv.ctor] p1, [over.match.copy] p1)
+            if (explicitCtors().count(p.mangled)) continue;
             const Type* pt = p.type->params[0].type.get();
             if (pt->kind == Type::Kind::Reference && pt->inner && pt->inner->kind == Type::Kind::Struct &&
                 pt->inner->tag == T->tag)
@@ -3192,7 +3242,11 @@ private:
                 if (want0 && have && (want0->tag == have->tag || derivedFrom(*have, *want0))) ok = true;
             }
         }
-        if (!ok) return false;
+        return ok;
+    }
+    bool convertingTemp(Expr& arg, const Type& from, const Type& want) {
+        if (!convertsByCtor(from, want)) return false;
+        const Type* T = canonOf(&want);
         std::string tmp = "__cv" + std::to_string(tempN_++);
         auto call = mkE(Expr::Kind::Call, arg);
         call->kids.push_back(mkName("\x01" "ctor:" + T->tag, arg));
@@ -4737,7 +4791,7 @@ private:
                 }
             }
             if (fn.params[i].type && !canAssign(*fn.params[i].type, arg)) {
-                err(e.line, e.col, "cannot assign argument" + std::string(getenv("OKDBG") ? " " + typeStr(*fn.params[i].type) + " <- " + (arg.type ? typeStr(*arg.type) : "?") : ""));
+                err(e.line, e.col, "cannot assign argument" + std::string(getenv("OKDBG") ? " " + typeStr(*fn.params[i].type) + " <- " + (arg.type ? typeStr(*arg.type) : "?") + " " + exprStr(*e.kids[i + 1]) : ""));
                 return bad(e.line, e.col);
             }
             if (fn.params[i].type && toBaseSubobject(e.kids[i + 1], arg.type.get(), fn.params[i].type.get()) &&

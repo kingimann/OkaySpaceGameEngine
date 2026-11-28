@@ -35,6 +35,10 @@ static Sample SampleFor(const ScriptApiParam& p) {
     if (p.name == "volume") return Sample{"0.25", "0.25f"};
     if (p.name == "command") return str("scene.info");   // automation_call_json: refused the same way outside script.run
     if (p.name == "params") return str("{}");
+    if (p.name == "playing") return Sample{"false", "false"};                       // live_update_set_in_match
+    if (p.name == "fallback" && p.type == ScriptApiType::String) return str("fb");  // live_config
+    if (p.name == "fallback" && p.type == ScriptApiType::Float) return Sample{"1.5", "1.5f"};
+    if (p.name == "fallback" && p.type == ScriptApiType::Bool) return Sample{"true", "true"};
     if (p.type == ScriptApiType::Vector3) return Sample{"vec3(1, 2, 3)", "new Vector3(1, 2, 3)"};
     return Sample{"", "", false};
 }
@@ -139,7 +143,10 @@ int main() {
 
     // ---- Every shared entry: both languages, the same result and the same effect ----
     int entries = 0, calls = 0;
-    for (const ScriptApiEntry& e : ScriptApis()) {
+    // By index and by copy: the first script run registers the modules' entries (AddScriptApi), which can grow the table and move
+    // its entries, so a reference into it would dangle (it did once the Live Updates entries made the table cross a capacity step).
+    for (std::size_t k = 0; k < ScriptApis().size(); ++k) {
+        const ScriptApiEntry e = ScriptApis()[k];
         if (e.typedType.empty()) continue;   // OkayScript-only (a module's own function)
         ++entries;
         for (const ScriptApiParam& p : e.params)

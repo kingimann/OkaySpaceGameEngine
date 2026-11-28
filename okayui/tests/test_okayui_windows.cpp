@@ -1551,6 +1551,42 @@ void TestNextItemWidthMinusOne() {
     CHECK(std::fabs(rp.w - 150.0f) < 1.0f);
 }
 
+// Round 7: a modal whose content is taller than the display (the launcher's game details on a short window, with the cover art) is as
+// tall as the display allows and scrolls with the wheel; what is scrolled out of the box is not drawn there and cannot be clicked.
+void TestTallModalScrolls() {
+    RUN_SUITE("windows: a modal taller than the display is capped and scrolls");
+    Reset();
+    Sim sim(480, 300);
+    int clicks = 0;
+    UI::Rect first{}, last{};
+    auto ui = [&] {
+        UI::OpenPopup("Tall##m");
+        if (UI::BeginPopupModal("Tall##m", nullptr, UI::Window_AlwaysAutoResize)) {
+            for (int i = 0; i < 40; ++i) {
+                char b[32]; std::snprintf(b, sizeof b, "Row %d", i);
+                if (i == 39) { if (UI::Button("Last")) ++clicks; last = UI::GetItemRect(); }
+                else { UI::Text("%s", b); if (i == 0) first = UI::GetItemRect(); }
+            }
+            UI::EndPopup();
+        }
+    };
+    sim.Frames(4, ui);
+    {   // the box ends 8 pixels above the display's bottom: the dimmed page shows below it, the dialog just above
+        const Bitmap& b = sim.Draw(0, 0, 0);
+        CHECK(PixelAt(b, 240, 297) == PixelAt(b, 2, 297) && PixelAt(b, 240, 288) != PixelAt(b, 2, 288));
+    }
+    CHECK(last.y > 300.0f);                                                      // the last row is below it for now
+    // a click where the last button would be if the box were not capped does nothing (it is outside the box anyway)
+    const float firstY = first.y;
+    sim.Move(240, 150);
+    for (int i = 0; i < 40; ++i) { sim.wheel = -1.0f; sim.Frame(ui); }
+    sim.Frames(2, ui);
+    CHECK(first.y < firstY - 50.0f);                                             // the content moved up
+    CHECK(last.y + last.h <= 300.0f - 8.0f + 0.5f && last.y >= 8.0f);           // and the last row is in the box
+    sim.Click(last.x + last.w * 0.5f, last.y + last.h * 0.5f, ui);
+    CHECK(clicks == 1);
+}
+
 // Round 7: StyleVar_FrameBorderSize draws an outline in Col_Border around framed controls (a button) even when the design draws none
 // (the editor's "Delete GameObject" outline, the New Project form's red outline on a bad name, did not show); WindowBorderSize does not.
 void TestFrameBorder() {
@@ -1676,6 +1712,7 @@ int main() {
     TestLabelColumn();
     TestLabelColumnSameLine();
     TestFrameBorder();
+    TestTallModalScrolls();
     TestNextItemWidthMinusOne();
     TestTextAlignment();
     TestManyOpenStates();

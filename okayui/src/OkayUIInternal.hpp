@@ -489,6 +489,7 @@ struct ChildSave {
 extern ChildSave g_childStack[8];
 constexpr float kScrollbarW = 10.0f;
 struct PopupCtx { LayoutState lay; int id; float x, y, w; float* hSlot; float* wSlot; float padX, padY; bool exact;
+                  bool scrolls = false; float boxH = 0, scroll = 0;   // a modal taller than the display: the content height shown and how far it is scrolled
                   float subX0 = 0, subY0 = 0, subX1 = 0, subY1 = 0;
                   int clipBase = 0;      // (clipBase: g_clipBase before the popup began) the sub-menu lists opened from its rows this frame (a press there is inside)
                   bool menu = false, wasOverlay = false;   // menu: the body of an open menu's list (CurMenu::body); wasOverlay: g_toOverlay before it

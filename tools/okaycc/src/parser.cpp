@@ -3712,6 +3712,14 @@ private:
             sbinds_.push_back(b);
         }
     }
+    // The end of a scope: its locals go, and with them its structured bindings. (A binding left
+    // behind matched a later local of its name declared at the same place in localNames_: int id
+    // after a for (auto &[id, rec] : m) loop read the loop's binding, "not lowered: sb:..".)
+    void dropLocals(std::size_t mark) {
+        localNames_.resize(mark);
+        while (!sbinds_.empty() && sbinds_.back().pos >= mark && sbinds_.back().classDepth == classBodies_)
+            sbinds_.pop_back();
+    }
     const SBind* boundName(const std::string& n) const {
         // the innermost local of that name must be the binding itself (a later local hides it), and
         // a class body read meanwhile (an instance made inside the function) does not see it
@@ -3779,7 +3787,7 @@ private:
             if (bodyDepth_ > 0) localClassFloor_ = localNames_.size();
             std::size_t memberMark = pushMemberNames(cx.t);
             auto body = parseBody(db.ret.get());
-            localNames_.resize(memberMark);
+            dropLocals(memberMark);
             localClassFloor_ = savedFloor;
             if (db.kind == 0) cx.dtorBody = std::move(body);
             else if (db.kind == 1 && db.index < cx.ctors.size()) cx.ctors[db.index].body = std::move(body);
@@ -3807,7 +3815,7 @@ private:
         for (const std::string& n : lastParams_) localNames_.push_back(n);
         lastParams_.clear();
         auto b = parseCompound();
-        localNames_.resize(localMark);
+        dropLocals(localMark);
         --bodyDepth_;
         if (bodyDepth_ == 0) fnStatics_.clear();
         curRet_ = savedRet;
@@ -6516,7 +6524,7 @@ private:
                 bodyClass_ = clsTag;  // its class's enumerators and constants (Input::GamepadButtonLabel)
                 decl->body = parseBody(ret);
                 bodyClass_ = savedBody;
-                localNames_.resize(memberMark);
+                dropLocals(memberMark);
                 extras_.push_back(std::move(decl));
                 flushExtras(tu);
                 return;
@@ -6538,7 +6546,7 @@ private:
                     bodyClass_ = clsTag;
                     std::size_t memberMark = pushMemberNames(classOf(clsTag));
                     decl->body = parseBody(type->inner.get());
-                    localNames_.resize(memberMark);
+                    dropLocals(memberMark);
                     bodyClass_ = savedBody;
                     extras_.push_back(std::move(decl));
                 }
@@ -7211,7 +7219,7 @@ private:
         }
         if (!dscopes_.empty()) dscopes_.pop_back();
         if (!tscopes_.empty()) tscopes_.pop_back();
-        localNames_.resize(localMark);
+        dropLocals(localMark);
         return s;
     }
 
@@ -7435,7 +7443,7 @@ private:
         for (auto& d : ds) block->stmts.push_back(std::move(d));
         dscopes_.pop_back();
         tscopes_.pop_back();
-        localNames_.resize(localMark);
+        dropLocals(localMark);
         return block;
     }
 
@@ -7544,7 +7552,7 @@ private:
             for (auto& d : ds) block->stmts.push_back(std::move(d));
             dscopes_.pop_back();
             tscopes_.pop_back();
-            localNames_.resize(localMark);
+            dropLocals(localMark);
             loopBases_.pop_back();
             brkBases_.pop_back();
             s->body = std::move(block);
@@ -7969,7 +7977,7 @@ private:
         std::size_t sbMark = localNames_.size();
         if (!sbNames.empty()) bindNames(sbNames, d.name);
         body->stmts.push_back(parseStmt());
-        if (!sbNames.empty()) localNames_.resize(sbMark);
+        if (!sbNames.empty()) dropLocals(sbMark);
         {
             auto ds = pendingDtors(dscopes_.size() - 1, pos);
             for (auto& st : ds) body->stmts.push_back(std::move(st));

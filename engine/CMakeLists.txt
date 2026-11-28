@@ -222,6 +222,7 @@ add_library(okay_engine
     src/Net/PhotonTransport.cpp
     src/VisualScript/NodeGraph.cpp
     src/VisualScript/VsNodeRegistry.cpp
+    src/VisualScript/VsCustomNodes.cpp
     src/VisualScript/VsTypes.cpp
     src/VisualScript/VsApi.cpp
     src/VisualScript/VsBuiltins.cpp
@@ -888,6 +889,7 @@ target_sources(okay_engine PRIVATE
 target_sources(okay_engine PRIVATE
     src/Core/FrameRecord.cpp
     src/Core/FrameStats.cpp
+    src/Core/Memory.cpp
     src/Core/FrameOverlay.cpp
     src/Core/TimeSnapshot.cpp
     src/Core/LoopConsole.cpp

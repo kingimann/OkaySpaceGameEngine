@@ -4229,6 +4229,19 @@ private:
         decl->init = std::move(init);
         decl->function = decl->type && decl->type->kind == Type::Kind::Function;
         if (bodyDepth_ == 0) decl->name = qualify(decl->name);  // a local is never a namespace member
+        if (bodyDepth_ == 0 && !ns_.empty() && decl->name.find("::") != std::string::npos && instFnName_.empty()) {
+            // void N::f() {..} inside namespace M, with N a namespace of M: the member M::N::f
+            // defined outside its namespace ([namespace.memdef] p2), named as declared there.
+            const std::string pre = decl->name.substr(0, decl->name.rfind("::"));
+            for (std::size_t keep = ns_.size(); keep > 0; --keep) {
+                std::string q;
+                for (std::size_t k = 0; k < keep; ++k) q += (k ? "::" : "") + ns_[k];
+                if (knownNs_.count(q + "::" + pre) && !knownNs_.count(pre)) {
+                    decl->name = q + "::" + decl->name;
+                    break;
+                }
+            }
+        }
         if (!instFnName_.empty() && decl->function) {
             decl->name = instFnName_;
             instFnName_.clear();
@@ -9504,6 +9517,7 @@ private:
         // arguments; `bool forward` or `count = 0` is an ordinary name (a variable of that name).
         if (cur().kind == Tok::Ident && ftmpl_.count(cur().text) && (nextIs("(") || nextIs("<")) &&
             (viaNs || !isLocalName(cur().text))) {
+            if (!viaNs) tmplQual_.clear();  // (an N:: read before, not this name's: f() is unqualified)
             std::string name = cur().text;
             Token at = cur();
             TDecl td = ftmpl_[name];

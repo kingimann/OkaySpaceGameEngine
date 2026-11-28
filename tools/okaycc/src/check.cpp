@@ -3957,7 +3957,7 @@ private:
                     return checkCall(e);
                 }
                 if (!funcTemplateSigs().count(name)) err(e.line, e.col, "unknown function template '" + name + "'");
-                else err(e.line, e.col, "wrong number of arguments");
+                else err(e.line, e.col, "wrong number of arguments" + (std::getenv("OKDBG") ? " (function template " + name + ")" : std::string()));
                 return bad(e.line, e.col);
             }
             std::vector<ET> argTypes;

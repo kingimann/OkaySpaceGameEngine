@@ -2738,14 +2738,34 @@ private:
             return 3;
         if (param.kind == Type::Kind::Struct && arg.type->kind == Type::Kind::Struct) {
             // A class parameter given an object of another class: a user-defined conversion (a
-            // converting constructor of the parameter's class, std::function's from a closure, or
-            // a conversion function of the argument's), as a const T& would take it
-            // ([over.best.ics] p4, [over.ics.user]); none, and the candidate is not viable (an
-            // initializer_list<H> parameter given a JobOptions).
-            auto ref = prim(Type::Kind::Reference);
-            ref->inner = cloneType(param);
-            ref->inner->cnst = true;
-            return classConversion(*ref, arg);
+            // converting constructor of the parameter's class that takes the argument, a template
+            // one whose parameter deduces from it, std::function's from a closure, or a conversion
+            // function of the argument's to the class), [over.best.ics] p4, [over.ics.user]; none,
+            // and the candidate is not viable (an initializer_list<H> parameter given a JobOptions,
+            // a shared_ptr<T> given an ActiveFlag).
+            if (convertsByCtor(*arg.type, param)) return 6;
+            if (const Type* ac = canonOf(arg.type.get()))
+                for (const Param& f : ac->params) {
+                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner) continue;
+                    const Type* rt = f.type->inner.get();
+                    if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+                    if (rt->kind == Type::Kind::Struct && sameType(*rt, param)) return 6;
+                }
+            return -1;
+        }
+        if (arg.type->kind == Type::Kind::Struct && param.kind != Type::Kind::Struct && param.kind != Type::Kind::Pointer &&
+            param.kind != Type::Kind::Function && param.kind != Type::Kind::Array && param.kind != Type::Kind::Union &&
+            param.kind != Type::Kind::Void) {
+            // A number parameter given an object whose class converts to a number (operator bool,
+            // operator int): a user-defined conversion ([over.ics.user]), the worst rank.
+            if (const Type* ac = canonOf(arg.type.get()))
+                for (const Param& f : ac->params) {
+                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner) continue;
+                    const Type* rt = f.type->inner.get();
+                    if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+                    if (rt->kind != Type::Kind::Struct && rt->kind != Type::Kind::Pointer) return 6;
+                }
+            return -1;
         }
         if (!canAssign(param, arg)) return -1;
         // [over.ics.rank]: a promotion (float to double, a small integer or bool to int) beats a

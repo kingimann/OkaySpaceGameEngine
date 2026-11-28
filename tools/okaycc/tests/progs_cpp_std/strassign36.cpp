@@ -1,6 +1,6 @@
 // std::string::assign from an iterator range and from a string_view ([string.assign] p13 and
 // p9): expanded.assign(src, at) with two const char * (Render/GLRendererShaders.cpp),
-// text.assign(istreambuf_iterator, istreambuf_iterator) (Browser/Profile.cpp).
+// text.assign(istreambuf_iterator, istreambuf_iterator) (Browser/Profile.cpp), and operator=(string_view).
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -22,5 +22,11 @@ int main() {
     std::printf("[%s]\n", a.c_str());
     a.assign(3, '-');
     std::printf("[%s]\n", a.c_str());
+    // operator=(string_view) ([string.cons] p30): b.name = tk[1] with a vector<string_view> tk
+    // (Render/SmdReader.cpp).
+    std::vector<std::string_view> tk{"a", "bone1"};
+    std::string name;
+    name = tk[1];
+    std::printf("[%s]\n", name.c_str());
     return 0;
 }

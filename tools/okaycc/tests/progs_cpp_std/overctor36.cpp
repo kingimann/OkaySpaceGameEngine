@@ -5,8 +5,23 @@
 #include <cstdio>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <vector>
+// ... and a class with a conversion function to bool given to Value{..} with bool and shared_ptr
+// constructors: the bool one (the shared_ptr<T>(Y *) template does not take it;
+// Scripting/OkayScriptVM_Gameplay.cpp's Value{g->active}).
+struct Flag {
+    explicit Flag(bool on) : on(on) {}
+    operator bool() const { return on; }
+    bool on;
+};
+struct Value {
+    int kind;
+    Value(bool) : kind(1) {}
+    Value(float) : kind(2) {}
+    Value(std::shared_ptr<std::vector<int>>) : kind(3) {}
+};
 struct H { int id = 0; };
 struct O { std::string name; int prio = 0; };
 struct S {
@@ -28,5 +43,9 @@ int main() {
     std::printf("%d\n", s.Submit([&] { ++k; }, v));
     std::printf("%d\n", s.Submit([&] { ++k; }, o, v));
     std::printf("%d\n", k);
+    Flag fl(true);
+    Value val{fl};
+    Value list{std::make_shared<std::vector<int>>()};
+    std::printf("%d %d\n", val.kind, list.kind);
     return 0;
 }

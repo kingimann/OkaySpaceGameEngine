@@ -442,19 +442,58 @@ bool expandPrimaryClass(const std::vector<Token>& toks, std::size_t i, std::size
     return true;
 }
 
-// The most arguments any parenthesized list of the file holds (its top-level commas plus one), at
+// The most arguments of a call of a variadic function template of the file (one declared with a
+// parameter pack: its name is the identifier before the first '(' after its template header), at
 // most kMaxCallPack. A function pack is copied up to that length when it is more than kMaxPack:
 // Log::Warning("..", a, "..", b, ..) with ten arguments has a pack of ten, and its forwarding call
 // Emit(level, tag, nullptr, args...) a pack of ten too ([temp.variadic] p5; a pack is never longer
-// than the longest call that fills it, as it is deduced from or forwarded by a call).
+// than the longest call that fills it, as it is deduced from or forwarded by a call). Calls of
+// other functions do not count (a 34-argument PlaceThirdPersonOrbit(..) made every pack of the
+// file 32 long, which ran out of memory).
 const int kMaxCallPack = 32;
 int longestArgList(const std::vector<Token>& toks) {
-    std::vector<int> commas;  // per open bracket: its top-level commas, or -1 for '[' and '{'
+    std::set<std::string> names;
+    for (std::size_t i = 0; i + 1 < toks.size(); ++i) {
+        if (!(isWord(toks[i], "template") && isPunct(toks[i + 1], "<"))) continue;
+        std::size_t gt = angleEnd(toks, i + 1);
+        if (gt == 0) continue;
+        bool pack = false;
+        for (std::size_t k = i + 2; k < gt; ++k)
+            if (isPunct(toks[k], "...")) pack = true;
+        if (!pack) continue;
+        for (std::size_t k = gt + 1; k < toks.size(); ++k) {
+            if (isPunct(toks[k], ";") || isPunct(toks[k], "{")) break;  // a class template, or no call
+            if (isPunct(toks[k], "(")) {
+                if (k > 0 && toks[k - 1].isName()) names.insert(toks[k - 1].text);
+                break;
+            }
+        }
+    }
+    // The callee of the list that opens at toks[k]: the name before it, or before its <..>.
+    auto callee = [&](std::size_t k) -> std::string {
+        if (k == 0) return {};
+        std::size_t b = k - 1;
+        if (isPunct(toks[b], ">")) {
+            int depth = 0;
+            for (std::size_t q = b + 1; q-- > 0;) {
+                if (isPunct(toks[q], ">")) ++depth;
+                else if (isPunct(toks[q], ">>")) depth += 2;
+                else if (isPunct(toks[q], "<") && --depth == 0) {
+                    b = q == 0 ? 0 : q - 1;
+                    break;
+                }
+                if (isPunct(toks[q], ";") || isPunct(toks[q], "{") || isPunct(toks[q], "}")) return {};
+            }
+        }
+        return toks[b].isName() ? toks[b].text : std::string();
+    };
+    std::vector<int> commas;  // per open bracket: its top-level commas, -1 for '[' and '{', -2 not a call
     int most = 0;
-    for (const Token& t : toks) {
+    for (std::size_t k = 0; k < toks.size(); ++k) {
+        const Token& t = toks[k];
         if (t.kind != Tok::Punct) continue;
         if (t.text == "(") {
-            commas.push_back(0);
+            commas.push_back(names.count(callee(k)) ? 0 : -2);
         } else if (t.text == "[" || t.text == "{") {
             commas.push_back(-1);
         } else if (isClose(t)) {

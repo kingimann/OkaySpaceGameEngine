@@ -2909,13 +2909,16 @@ private:
         if (s.expr) emitBr(material(lowerExpr(*s.expr)), bL, eL);
         else emitJmp(bL);
         startBlock(bL);
-        loops_.push_back(Loop{s.expr2 ? sL : cL, eL});
+        // (A step with temporaries is a block, in elseS: the checker's.)
+        const bool step = s.expr2 || s.elseS;
+        loops_.push_back(Loop{step ? sL : cL, eL});
         if (s.body) lowerStmt(*s.body);
         loops_.pop_back();
-        emitJmp(s.expr2 ? sL : cL);
-        if (s.expr2) {
+        emitJmp(step ? sL : cL);
+        if (step) {
             startBlock(sL);
-            lowerExpr(*s.expr2);
+            if (s.expr2) lowerExpr(*s.expr2);
+            if (s.elseS) lowerStmt(*s.elseS);
             emitJmp(cL);
         }
         startBlock(eL);

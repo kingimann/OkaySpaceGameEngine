@@ -6820,8 +6820,34 @@ private:
             temps_.clear();
             if (s.expr) checkCond(*s.expr);
             std::vector<TempInfo> condTemps = std::move(temps_);
+            if (s.expr2) {
+                // The step's temporaries (++i, d = d.parent_path() with a class result) live for one
+                // step ([class.temporary] p4): the step becomes a block of its own, kept in elseS
+                // (unused by a for), { decls; step; dtors }. They were declared before the loop in a
+                // scope the loop had already left (undeclared '__cfN', Core/BuildPipeline.cpp).
+                temps_.clear();
+                checkExpr(*s.expr2);
+                std::vector<TempInfo> stepTemps = std::move(temps_);
+                temps_.clear();
+                if (!stepTemps.empty()) {
+                    auto blk = std::make_unique<Stmt>();
+                    blk->kind = Stmt::Kind::Block;
+                    blk->line = s.line;
+                    blk->col = s.col;
+                    blk->file = s.file;
+                    declareTemps(blk->stmts, stepTemps);
+                    auto es = std::make_unique<Stmt>();
+                    es->kind = Stmt::Kind::Expr;
+                    es->line = s.line;
+                    es->col = s.col;
+                    es->file = s.file;
+                    es->expr = std::move(s.expr2);
+                    blk->stmts.push_back(std::move(es));
+                    for (auto& dt : dtorStmts(stepTemps, s.line, s.col, s.file)) blk->stmts.push_back(std::move(dt));
+                    s.elseS = std::move(blk);
+                }
+            }
             temps_ = std::move(outer);
-            if (s.expr2) checkExpr(*s.expr2);
             ++loops_;
             if (s.body) checkStmt(*s.body);
             --loops_;

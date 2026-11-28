@@ -340,6 +340,32 @@ int entry(void) {
 )OKMS", 0);
 }
 
+// A for loop's step that is a comma expression with a class temporary (`p = p.parent_path(), ++depth`; [expr.comma] 1,
+// [class.temporary] 4): the new Windows-survey blocker shared/ProjectDelete.hpp gave NetworkManager.cpp after #1409.
+// Round 39: "a temporary with a destructor in a loop condition is not supported here".
+static void r40_comma_step(Tally& tally) {
+    std::printf("r40_comma_step\n");
+    okayms_test::run_both(kRunEh, tally, "comma_step", R"OKMS(
+#include <string>
+struct P { std::string s; P() {} P(const std::string& x) : s(x) {} P parent() const { return s.empty() ? P() : P(s.substr(1)); } bool empty() const { return s.empty(); } };
+static int walk(const P& start) {
+  int depth = 0;
+  for (P p = start; !p.empty() && depth < 32; p = p.parent(), ++depth) { }
+  return depth;
+}
+static int walk2(const P& start) {
+  int depth = 0;
+  for (P p = start; !p.empty(); p = p.parent()) ++depth;
+  return depth;
+}
+int entry(void) {
+  CK(1, walk(P("abcd")) == 4);
+  CK(2, walk2(P("abc")) == 3);
+  return 0;
+}
+)OKMS", 0);
+}
+
 // What is refused, with a message rather than wrong code: a cast from a virtual base down to a class derived from it
 // ([expr.static.cast] 11 makes it ill-formed), and a pointer to a member of a virtual base (own limit).
 static void r40_refused(Tally& tally) {
@@ -365,6 +391,7 @@ int main(int argc, char** argv) {
     r40_rtti_and_mixed(tally);
     r40_diamond_silent(tally);
     r40_float_literals(tally);
+    r40_comma_step(tally);
     r40_refused(tally);
-    return tally.finish(9);
+    return tally.finish(10);
 }

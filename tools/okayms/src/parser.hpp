@@ -3128,6 +3128,15 @@ struct Parser {
         }
         return parts;
     }
+    // An initializer that is already an object of the class `part` (a variable, or a call returning one) initializes
+    // that element or member itself; braces are elided only for one that is not ([dcl.init.aggr] 4.2, 16). Round 38:
+    // `std::array<Vec3, 3> t = {P(i), P(j), P(k)}` put P(i) into the first Vec3's x and P(j) into its y.
+    bool same_class_value(const Type& part, const Node& item) const {
+        if (!(part.base == 3 && part.pointers == 0 && !part.is_array() && part.struct_id >= 0)) return false;
+        Type it;
+        if (!static_type(item, &it)) return false;
+        return it.base == 3 && it.pointers == 0 && !it.is_array() && it.struct_id == part.struct_id;
+    }
     Node fill_aggregate(const Type& t, const std::vector<Node>& items, size_t* pos) const {
         Node list;
         list.kind = Node::Block;
@@ -3141,7 +3150,7 @@ struct Parser {
             if (braced) {
                 ++*pos;
                 list.kids.push_back(is_aggregate_type(part) ? elide_braces(part, item) : item);
-            } else if (is_aggregate_type(part) && item.kind != Node::StringLit) {
+            } else if (is_aggregate_type(part) && item.kind != Node::StringLit && !same_class_value(part, item)) {
                 list.kids.push_back(fill_aggregate(part, items, pos));
             } else {
                 list.kids.push_back(item);

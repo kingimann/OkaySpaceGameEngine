@@ -1067,7 +1067,7 @@ bool Gen::gen_expr(const Node& node) {
                 hidden = current->sret_off;
                 hidden_ptr = true;
             } else {
-                error = "large struct return has no destination";
+                error = "large struct return has no destination: a call of " + node.text;
                 return false;
             }
         }

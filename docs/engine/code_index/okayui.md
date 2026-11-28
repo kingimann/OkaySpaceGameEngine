@@ -304,45 +304,45 @@ Back to the [code index](../code_index.md). 12 headers, 688 names.
 - `IsKeyDown` function, line 1396: Named key state from Input::keyDown. IsKeyPressed is true on the frame a key goes down and, with 'repeat', again every 0.05 s
 - `IsKeyPressed` function, line 1397
 - `IsKeyReleased` function, line 1398
-- `StyleVar` enum, line 1429: Temporarily change a style value until the matching PopStyleVar (they nest; up to 32 deep; an unbalanced push is undone at the
-- `PushStyleVar` function, line 1437
-- `LabelColumnWidth` function, line 1442: With StyleVar_LabelColumn: the label column's width for a field that would start a line here (0 when there is none: off, after
-- `PopStyleVar` function, line 1443
-- `IsMouseHoveringRect` function, line 1444
-- `GetWindowPos` function, line 1448: About the window between Begin and End (zeros / false outside one). IsWindowHovered: the pointer is over it and no window above it
-- `GetWindowSize` function, line 1449
-- `GetWindowWidth` function, line 1450
-- `GetWindowHeight` function, line 1451
-- `IsWindowHovered` function, line 1452
-- `IsWindowFocused` function, line 1453
-- `IsWindowAppearing` function, line 1454
-- `SetWindowFocus` function, line 1455
-- `SetWindowFontScale` function, line 1457: Scale the text (and with it every row height) of the current window until its End; 1 = unchanged, kept between 0.25 and 8.
-- `MouseCursor` enum, line 1460: The mouse cursor shape the UI wants this frame; the host reads GetMouseCursor() after the frame and shows the matching system
-- `SetMouseCursor` function, line 1462
-- `GetMouseCursor` function, line 1463
-- `IO` struct, line 1467: Read-only facts about the frame, filled by BeginFrame: pointer, wheel, display size, modifier keys, the frame time, and whether
-- `Composition` struct, line 1512: ---- Input method (IME) support: API only, no operating-system code. See Input::composition and Input::commit. -----------
-- `GetComposition` function, line 1513
-- `ImeRect` struct, line 1517: Where the focused text input's caret is on screen (pixels), and the span of the preedit (zero width when not composing). A host puts
-- `GetImeRect` function, line 1518
-- `SetImeRect` function, line 1519
-- `SetNextWindowPos` function, line 1521: Where / how big the next ImGui-style window is (see Cond and the Begin below); the Begin that takes the title and flags.
-- `SetNextWindowSize` function, line 1522
-- `BeginDisabled` function, line 1531: Widgets between BeginDisabled(true) and EndDisabled() take no input and draw with their colours halfway to the panel colour. Pairs nest; with
-- `EndDisabled` function, line 1532
-- `IsDisabled` function, line 1533
-- `Style` function, line 1536: The active theme (mutable — tweak colors/sizes in place).
-- `PushStyleColor` function, line 1567: Temporarily override a theme color (RGBA 0..255). Every PushStyleColor must be
-- `PopStyleColor` function, line 1571
-- `SetStyleColor` function, line 1573: Set a colour until ResetStyleColor (or the next UseLauncherLook), outside the push / pop stack.
-- `ResetStyleColor` function, line 1574
-- `GetStyleColorVec4` function, line 1577: What the colour is now, as RGBA floats 0..1: the pushed / set value, or the base theme's value for a colour never set.
-- `GetStyleColorName` function, line 1578
-- `ColorConvertU32ToFloat4` function, line 1580: Dear ImGui style colour conversions (all components 0..1; hue wraps).
-- `ColorConvertFloat4ToU32` function, line 1581
-- `ColorConvertRGBtoHSV` function, line 1582
-- `ColorConvertHSVtoRGB` function, line 1583
+- `StyleVar` enum, line 1432: Temporarily change a style value until the matching PopStyleVar (they nest; up to 32 deep; an unbalanced push is undone at the
+- `PushStyleVar` function, line 1440
+- `LabelColumnWidth` function, line 1445: With StyleVar_LabelColumn: the label column's width for a field that would start a line here (0 when there is none: off, after
+- `PopStyleVar` function, line 1446
+- `IsMouseHoveringRect` function, line 1447
+- `GetWindowPos` function, line 1451: About the window between Begin and End (zeros / false outside one). IsWindowHovered: the pointer is over it and no window above it
+- `GetWindowSize` function, line 1452
+- `GetWindowWidth` function, line 1453
+- `GetWindowHeight` function, line 1454
+- `IsWindowHovered` function, line 1455
+- `IsWindowFocused` function, line 1456
+- `IsWindowAppearing` function, line 1457
+- `SetWindowFocus` function, line 1458
+- `SetWindowFontScale` function, line 1460: Scale the text (and with it every row height) of the current window until its End; 1 = unchanged, kept between 0.25 and 8.
+- `MouseCursor` enum, line 1463: The mouse cursor shape the UI wants this frame; the host reads GetMouseCursor() after the frame and shows the matching system
+- `SetMouseCursor` function, line 1465
+- `GetMouseCursor` function, line 1466
+- `IO` struct, line 1470: Read-only facts about the frame, filled by BeginFrame: pointer, wheel, display size, modifier keys, the frame time, and whether
+- `Composition` struct, line 1515: ---- Input method (IME) support: API only, no operating-system code. See Input::composition and Input::commit. -----------
+- `GetComposition` function, line 1516
+- `ImeRect` struct, line 1520: Where the focused text input's caret is on screen (pixels), and the span of the preedit (zero width when not composing). A host puts
+- `GetImeRect` function, line 1521
+- `SetImeRect` function, line 1522
+- `SetNextWindowPos` function, line 1524: Where / how big the next ImGui-style window is (see Cond and the Begin below); the Begin that takes the title and flags.
+- `SetNextWindowSize` function, line 1525
+- `BeginDisabled` function, line 1534: Widgets between BeginDisabled(true) and EndDisabled() take no input and draw with their colours halfway to the panel colour. Pairs nest; with
+- `EndDisabled` function, line 1535
+- `IsDisabled` function, line 1536
+- `Style` function, line 1539: The active theme (mutable — tweak colors/sizes in place).
+- `PushStyleColor` function, line 1570: Temporarily override a theme color (RGBA 0..255). Every PushStyleColor must be
+- `PopStyleColor` function, line 1574
+- `SetStyleColor` function, line 1576: Set a colour until ResetStyleColor (or the next UseLauncherLook), outside the push / pop stack.
+- `ResetStyleColor` function, line 1577
+- `GetStyleColorVec4` function, line 1580: What the colour is now, as RGBA floats 0..1: the pushed / set value, or the base theme's value for a colour never set.
+- `GetStyleColorName` function, line 1581
+- `ColorConvertU32ToFloat4` function, line 1583: Dear ImGui style colour conversions (all components 0..1; hue wraps).
+- `ColorConvertFloat4ToU32` function, line 1584
+- `ColorConvertRGBtoHSV` function, line 1585
+- `ColorConvertHSVtoRGB` function, line 1586
 
 ## `okayui/include/okay/UI/OkayUICapture.hpp`
 
@@ -594,27 +594,27 @@ Back to the [code index](../code_index.md). 12 headers, 688 names.
 
 - `DockSide` enum, line 25
 - `DockLayout` class, line 27
-- `GetDockLayout` function, line 145: ---- the dock space in the OkayUI context ---------------------------------------------------------------------------
-- `DockAdoptTitle` function, line 149: Dear ImGui's "###" rule for dock windows: a title "Text###id" names the same window whatever its text, so a layout entry with the same
-- `DockReset` function, line 151: Forget the layout and any drag in progress (OkayUI::ResetState calls this).
-- `DockSpace` function, line 155: Lay the dock out in 'area' (clipped to the display when the host gave Input::displayW/H), draw the node backgrounds, tab strips
-- `DockBegin` function, line 159: Like Begin(title, p_open, flags). A docked window has no title bar of its own and fills its node's content area; only the
-- `DockEnd` function, line 160
-- `SetDockAwareBegin` function, line 165: Dock-aware Begin / End for code written for Dear ImGui (SetDockAwareBegin(true), off by default): a 'Begin(title, &open, flags)' whose title is a window of the
-- `DockAwareBegin` function, line 166
-- `DockClosedPending` function, line 167
-- `DockInsideBegin` function, line 168
-- `DockSaveLayout` function, line 170: Layout text for saving and loading (see DockLayout::Save / Load).
-- `DockLoadLayout` function, line 171
-- `DockTabInfo` struct, line 177: One tab of the last DockSpace, for hosts that draw over the strips or ask where a tab is (the node, its place in the node, its rectangle in
-- `GetDockTabs` function, line 178
-- `GetDockArea` function, line 180: The area given to the last DockSpace (zero size before the first one) and the height of a tab strip.
-- `GetDockTabHeight` function, line 181
-- `SetDockTrailingReserve` function, line 184: Leave 'width' pixels free at the right end of the leaf's strip from the next DockSpace on (for a button the host puts there with
-- `GetDockStripRect` function, line 186: The rectangle of a leaf's tab strip (the last DockSpace); empty for an unknown leaf or one without a strip.
-- `DockDropInfo` struct, line 191: What a drag in progress would do now (for hosts and tests): the node, the side and the preview rectangle.
-- `DockDragging` function, line 194: Is a tab or a floating window being dragged with the dock (a drop target or a float is shown)?
-- `GetDockDrop` function, line 195
+- `GetDockLayout` function, line 152: ---- the dock space in the OkayUI context ---------------------------------------------------------------------------
+- `DockAdoptTitle` function, line 156: Dear ImGui's "###" rule for dock windows: a title "Text###id" names the same window whatever its text, so a layout entry with the same
+- `DockReset` function, line 158: Forget the layout and any drag in progress (OkayUI::ResetState calls this).
+- `DockSpace` function, line 162: Lay the dock out in 'area' (clipped to the display when the host gave Input::displayW/H), draw the node backgrounds, tab strips
+- `DockBegin` function, line 166: Like Begin(title, p_open, flags). A docked window has no title bar of its own and fills its node's content area; only the
+- `DockEnd` function, line 167
+- `SetDockAwareBegin` function, line 172: Dock-aware Begin / End for code written for Dear ImGui (SetDockAwareBegin(true), off by default): a 'Begin(title, &open, flags)' whose title is a window of the
+- `DockAwareBegin` function, line 173
+- `DockClosedPending` function, line 174
+- `DockInsideBegin` function, line 175
+- `DockSaveLayout` function, line 177: Layout text for saving and loading (see DockLayout::Save / Load).
+- `DockLoadLayout` function, line 178
+- `DockTabInfo` struct, line 185: One tab of the last DockSpace, for hosts that draw over the strips or ask where a tab is (the node, its place in the node, its rectangle in
+- `GetDockTabs` function, line 186
+- `GetDockArea` function, line 188: The area given to the last DockSpace (zero size before the first one) and the height of a tab strip.
+- `GetDockTabHeight` function, line 189
+- `SetDockTrailingReserve` function, line 192: Leave 'width' pixels free at the right end of the leaf's strip from the next DockSpace on (for a button the host puts there with
+- `GetDockStripRect` function, line 194: The rectangle of a leaf's tab strip (the last DockSpace); empty for an unknown leaf or one without a strip.
+- `DockDropInfo` struct, line 199: What a drag in progress would do now (for hosts and tests): the node, the side and the preview rectangle.
+- `DockDragging` function, line 202: Is a tab or a floating window being dragged with the dock (a drop target or a float is shown)?
+- `GetDockDrop` function, line 203
 
 ## `okayui/include/okay/UI/OkayUIDockBuilder.hpp`
 

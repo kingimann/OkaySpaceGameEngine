@@ -1,6 +1,24 @@
 #include "token.hpp"
 
+#include <unordered_set>
+
 namespace okaycc {
+
+// (Node-based: the strings never move, so the pointers stay good for the whole run.)
+static std::unordered_set<std::string>& fileNames() {
+    static std::unordered_set<std::string> names;
+    return names;
+}
+const std::string* FileName::none() {
+    static const std::string* empty = &*fileNames().insert(std::string()).first;
+    return empty;
+}
+const std::string* FileName::intern(const std::string& s) {
+    if (s.empty()) return none();
+    return &*fileNames().insert(s).first;
+}
+FileName::FileName(const std::string& s) : p_(intern(s)) {}
+FileName::FileName(const char* s) : p_(intern(s ? std::string(s) : std::string())) {}
 
 bool isKeywordSpelling(const std::string& spelling) {
     // C17 6.4.1, plus the C++ words this subset accepts. Alphabetical.

@@ -720,6 +720,27 @@ private:
                         break;
                     }
         }
+        if (!localOuter_.empty() && bodyDepth_ > 0 && !isLocalName(t.text) && e->text == t.text && !toks_.empty() &&
+            &t >= &toks_[0] && &t < &toks_[0] + toks_.size()) {
+            // In a local class of a member function, a static member of that function's class by
+            // its bare name ([class.local] p1): Holder() : js(kAuto) is JobSystem::kAuto.
+            const std::size_t k = static_cast<std::size_t>(&t - &toks_[0]);
+            const bool member = k > 0 && (isP(toks_[k - 1], ".") || isP(toks_[k - 1], "->") || isP(toks_[k - 1], "::"));
+            const bool qual = k + 1 < toks_.size() && isP(toks_[k + 1], "::");
+            bool own = false;  // (a member of the local class itself comes first)
+            for (auto it = classStack_.rbegin(); it != classStack_.rend() && !own; ++it)
+                if (*it)
+                    for (const Param& f : (*it)->params)
+                        if (f.name == t.text) own = true;
+            if (!member && !qual && !own)
+                for (auto it = localOuter_.rbegin(); it != localOuter_.rend(); ++it) {
+                    auto sf = staticFns_.find(*it);
+                    if (classConsts_.count(*it + "::" + t.text) || (sf != staticFns_.end() && sf->second.count(t.text))) {
+                        e->text = *it + "::" + t.text;
+                        break;
+                    }
+                }
+        }
         return e;
     }
     std::unique_ptr<Expr> leafInt(const Token& t) {
@@ -3295,6 +3316,17 @@ private:
             ~ClassScope() { v.pop_back(); }
         } classScope{classStack_};
         classStack_.push_back(nullptr);
+        // A local class in a member function body sees the names of that function's class (its
+        // static constants: Holder() : js(kAuto) in JobSystem::Global, [class.local] p1,
+        // [basic.lookup.unqual] p8).
+        struct OuterBack {
+            std::vector<std::string>& v;
+            bool pushed;
+            ~OuterBack() {
+                if (pushed) v.pop_back();
+            }
+        } outerBack{localOuter_, bodyDepth_ > 0 && !bodyClass_.empty()};
+        if (outerBack.pushed) localOuter_.push_back(bodyClass_);
         ClassCtx cx;
         cx.tag = tag;
         cx.t = t.get();
@@ -4588,10 +4620,12 @@ private:
     }
     std::string bodyClass_;                    // the class of the out-of-class member function being parsed
     // N inside a class or one of its member functions: Class::N, then the enclosing classes.
+    std::vector<std::string> localOuter_;  // the member function classes around local classes
     bool classConst(const std::string& name, long& out) {
         std::vector<std::string> tags;
         for (auto it = classStack_.rbegin(); it != classStack_.rend(); ++it)
             if (*it && !(*it)->tag.empty()) tags.push_back((*it)->tag);
+        for (auto it = localOuter_.rbegin(); it != localOuter_.rend(); ++it) tags.push_back(*it);
         for (std::string t = bodyClass_; !t.empty();) {
             tags.push_back(t);
             std::size_t cut = t.rfind("::");
@@ -6413,6 +6447,7 @@ private:
         advance();
         advance();
         advance();
+        enterMemberScope(tag);  // C::~C() { std::vector<Drain> d; }: the member types, as for C::C
         expectP("(", "(");
         expectP(")", ")");
         skipNoexcept();

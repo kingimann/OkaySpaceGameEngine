@@ -6288,6 +6288,15 @@ private:
                         classConsts_[qualify(d.name)] = cv;
                     }
                 }
+                // Running g_run[Input::kMaxGamepads]; at namespace scope: a length that names a
+                // class's or namespace's integer constant is its value ([dcl.array] p1).
+                for (Type* at = type.get(); at && at->kind == Type::Kind::Array; at = at->inner.get())
+                    if (at->bound && at->bound->kind != Expr::Kind::Int) {
+                        boundConsts(*at->bound);
+                        long bv = 0;
+                        if (at->bound->kind != Expr::Kind::Int && evalConst(*at->bound, bv) && bv >= 0)
+                            at->bound = eInt(static_cast<std::uint64_t>(bv), here());
+                    }
                 // A constexpr object is const ([dcl.constexpr] p10): its name is a constant where
                 // it is read (an element of a braced list at namespace scope, const Row k[] = {{kM}}).
                 if (cexpr && type && init &&
@@ -6647,13 +6656,21 @@ private:
         case Expr::Kind::Float:
         case Expr::Kind::String: return true;
         case Expr::Kind::Unary:
-            if (e.text == "&") return true;  // an address constant (&g; as before)
+            // An address constant (&g, &g.f, &a[2]); not &f(), the address of what a call returns
+            // (static Clipboard *current = &DefaultClipboard();, Core/Clipboard.cpp).
+            if (e.text == "&") return !e.kids.empty() && e.kids[0] && !hasCallIn(*e.kids[0]);
             return (e.text == "-" || e.text == "+" || e.text == "~" || e.text == "!") && !e.kids.empty() && e.kids[0] &&
                    constantInit(*e.kids[0]);
         case Expr::Kind::Cast: return !e.kids.empty() && e.kids[0] && constantInit(*e.kids[0]);
         case Expr::Kind::Brace: return true;  // (left as before)
         default: return false;
         }
+    }
+    static bool hasCallIn(const Expr& e) {
+        if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Comma) return true;
+        for (const auto& k : e.kids)
+            if (k && hasCallIn(*k)) return true;
+        return false;
     }
     static bool deepConstant(const Expr& e) {
         if (e.kind != Expr::Kind::Brace) return constantInit(e) || e.kind == Expr::Kind::Name;  // (names as before)
@@ -6730,7 +6747,12 @@ private:
         p.col = decl->col;
         p.file = decl->file;
         if (decl->isStatic && decl->type && decl->type->kind == Type::Kind::Struct && !decl->type->tag.empty() &&
-            classOf(decl->type->tag) && (classOf(decl->type->tag)->needCtor || classOf(decl->type->tag)->needDtor) &&
+            classOf(decl->type->tag) &&
+            (classOf(decl->type->tag)->needCtor || classOf(decl->type->tag)->needDtor ||
+             // a class that needs no constructor, from a value that is not a constant (static const
+             // std::array<float, 256> t = [] {..}();, Graphics/ColorVision.cpp): copied in the
+             // first time through, as for an object with a constructor
+             (decl->init && bodyDepth_ > 0 && decl->init->kind != Expr::Kind::Brace && hasCallIn(*decl->init))) &&
             !name.empty()) {
             // A static local object: a real global plus a guard flag. The local name is a reference
             // to the global; the constructor runs the first time control passes the declaration and

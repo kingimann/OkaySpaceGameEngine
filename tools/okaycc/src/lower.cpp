@@ -2769,6 +2769,7 @@ private:
             d.type->kind == Type::Kind::Union) {
             int bytes = sizeOf(d.type.get());
             if (bytes <= 0) {
+                if (!d.file.empty()) file_ = d.file;
                 err(d.line, d.col, "array length is not a constant");
                 bytes = 8;
             }

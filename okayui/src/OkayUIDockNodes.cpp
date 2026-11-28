@@ -282,13 +282,26 @@ DockNodeRef* DockNodeGetRootNode(const DockNodeRef* node) {
     for (int guard = 0; node && node->ParentNode && guard < 128; ++guard) node = node->ParentNode;
     return const_cast<DockNodeRef*>(node);
 }
+DockId BoundDockSpaceId();   // OkayUIDockBuilder.cpp: the id the host gave DockSpace (0: none yet)
+bool DockBuilderHasPlans();  // OkayUIDockBuilder.cpp: the builder has made nodes (then the layout is the builder's, not loaded text)
 DockNodeRef* DockBuilderGetNode(DockId id) {
     if (id == 0) return nullptr;
     Sync();
     Table& t = T();
     for (int i = 0; i < t.nodeCount; ++i) if (t.nodes[(size_t)i].ID == id) return &t.nodes[(size_t)i];
     const DockNodeInfo info = DockBuilderGetNodeInfo(id);
-    if (!info.found) return nullptr;
+    if (!info.found) {
+        // No dock space has been given an id yet (the host's first frame, before its DockSpace call) and the layout holds windows (loaded
+        // from the saved text): this id is the host's dock space. The editor asks for its dock space here to choose between the saved
+        // arrangement and its Default layout; it got nothing and rebuilt the Default at every start (round 7).
+        const DockLayout& L = GetDockLayout();
+        const DockLayout::Node* root = L.Find(L.Root());
+        if (BoundDockSpaceId() != 0 || DockBuilderHasPlans() || (id > kDockDerivedBase && id <= kDockDerivedBase + (DockId)DockLayout::kMaxNodes * 64u) || !root || (!root->IsSplit() && root->tabs.empty())) return nullptr;
+        SetDockSpaceId(id);
+        Sync(true);   // the root answers to `id` now (DockNodeIdOf)
+        for (int i = 0; i < t.nodeCount; ++i) if (t.nodes[(size_t)i].ID == id) return &t.nodes[(size_t)i];
+        return nullptr;
+    }
     // a plan node that is not in the live layout: windows from the plan, geometry from the plan, no strip
     DockNodeRef& d = t.planNodes[t.planNext]; t.planNext = (t.planNext + 1) & 3;
     d = DockNodeRef();

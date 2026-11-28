@@ -388,5 +388,18 @@ int main() {
         CHECK(UI::DockBuilderGetNode(kSpace) == nullptr);
     }
 
+    {   // Round 7: a layout loaded from the saved text (the editor's imgui.ini) is found by the host's dock space id on the first frame, before
+        // DockSpace has been called with that id: the editor asks DockBuilderGetNode(dockId) to decide whether to keep the saved arrangement
+        // or build its Default layout, and got nothing, so every start threw the saved arrangement away.
+        Reset();
+        const std::string blob = "okaydock 1\nroot 1\nnode 1 split h 0.35 2 3\nnode 2 leaf 0 Hierarchy\nnode 3 leaf 1 Inspector Stats\n";
+        CHECK(UI::DockLoadLayout(blob));
+        const std::string loaded = UI::DockSaveLayout();
+        DockNodeRef* root = UI::DockBuilderGetNode(0xBEEFu);
+        CHECK(root && root->IsSplitNode() && root->IsDockSpace());
+        CHECK(root && root->ID == 0xBEEFu);
+        CHECK(UI::DockSaveLayout() == loaded);   // untouched
+        CHECK(UI::DockBuilderGetNode(0xF00Du) == nullptr);   // once one id is the dock space, another unknown id is nothing
+    }
     TEST_MAIN_RESULT();
 }

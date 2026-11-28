@@ -127,6 +127,11 @@ public:
         work_.push_back(std::move(c));
         runWork(tu);
         flushExtras(tu);
+        // A using-directive or using-declaration in the instance's body (using namespace
+        // convex2d_detail; in a function template, include/okay/Physics/ConvexContact2D.hpp) is seen
+        // by the checker as one read in the file is ([namespace.udir] p2).
+        tu.usingNs = usingNs_;
+        tu.usingDecl = usingDecl_;
         for (auto& li : lambdas_) tu.lambdas.push_back(std::move(li));
         lambdas_.clear();
         lamBase_ = tu.lambdas.size();

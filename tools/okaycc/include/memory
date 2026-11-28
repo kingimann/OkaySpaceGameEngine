@@ -364,5 +364,31 @@ shared_ptr<T> static_pointer_cast(const shared_ptr<U> &s) {
     if (r.__c) r.__c->__add_use();
     return r;
 }
+// [util.smartptr.shared.cast]: the object as a T if it is one (dynamic_cast), sharing ownership;
+// an empty pointer otherwise. const_pointer_cast and reinterpret_pointer_cast in the same way.
+template <typename T, typename U>
+shared_ptr<T> dynamic_pointer_cast(const shared_ptr<U> &s) {
+    shared_ptr<T> r;
+    T *p = dynamic_cast<T *>(s.__p);
+    if (!p) return r;
+    r.__p = p;
+    r.__c = s.__c;
+    if (r.__c) r.__c->__add_use();
+    return r;
+}
+template <typename T, typename U>
+shared_ptr<T> const_pointer_cast(const shared_ptr<U> &s) {
+    shared_ptr<T> r;
+    r.__p = const_cast<T *>(s.__p);
+    r.__c = s.__c;
+    if (r.__c) r.__c->__add_use();
+    return r;
+}
+// [specialized.addressof]: the address of r. okay-cc has no unary operator& overloads, so the
+// built-in & is the object's address.
+template <typename T>
+T *addressof(T &r) {
+    return &r;
+}
 
 }  // namespace std

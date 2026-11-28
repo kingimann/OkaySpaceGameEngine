@@ -16,7 +16,10 @@ constexpr uint32_t kMaxSections = 32767;
 // claims (the range check after the header), so the bound only limits the memory a hostile count could ask for.
 constexpr uint32_t kMaxSymbolRecords = 4u * 1024u * 1024u;
 constexpr uint32_t kMaxSectionBytes = 32u * 1024u * 1024u;
-constexpr uint32_t kMaxStringBytes = 16u * 1024u * 1024u;
+// The string table of names longer than 8 bytes. 16 MiB until Round 39: SceneSerializerWrite.cpp's 184000 symbols (the
+// members of hundreds of vector and map instances, each with its unwind record) need 17 MiB. The size field is 32 bits;
+// this bound only limits what one object may hold.
+constexpr uint32_t kMaxStringBytes = 64u * 1024u * 1024u;
 // PE Format, Section Flags: IMAGE_SCN_LNK_NRELOC_OVFL, "the section contains extended relocations". A section with more
 // relocations than the 16-bit NumberOfRelocations field can hold sets it, writes 0xFFFF in that field and stores the
 // real count in the VirtualAddress field of a first relocation record. That first record is counted too (the count

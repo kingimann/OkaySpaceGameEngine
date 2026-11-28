@@ -54,6 +54,9 @@ struct Token {
     // The namespace names that were dropped in front of it ("okay::crypto" for okay::crypto::Sha256): used to choose
     // between classes of one name in different namespaces.
     std::string qual;
+    // A scoped enumerator `E::X` (one token) written `C::E::X`: C (Round 39). Two enumerations named E in two classes
+    // keep their own values (Parser::scoped_enumerator_value).
+    std::string enum_owner;
     // `thread_local` was written here: the token is `static` and the variable gets storage per thread.
     bool tls = false;
     // `explicit` was written in front of this name (a constructor's name; Round 35): the constructor is not used for
@@ -81,6 +84,10 @@ struct Type {
     int array_len = -1;
     // Dimensions after the first. int a[2][3][4][5] stores 3, 4, 5 here.
     std::vector<int> more;
+    // A pointer to an array ([dcl.ptr], [dcl.array]; Round 39): `T (*p)[N][M]` has pointers 1 and pdims {N, M}. The
+    // dimensions belong to what the innermost pointer points at: peeling the last pointer gives the array T[N][M]
+    // (peel_array), and a two-dimensional array used as a value is a pointer to its first row (array_decay).
+    std::vector<int> pdims;
     int struct_id = -1;
     int func_id = -1;
     // A class template argument pattern while a template's parameter types are read (index into
@@ -339,6 +346,10 @@ struct StructDef {
     // Any lambda's closure class written in a member function: that class. Its static members are found from the body
     // without a capture ([expr.prim.lambda.closure] 13, names are looked up in the enclosing scopes).
     int lam_scope = -1;
+    // A lambda's closure class: the token of its '['. A function whose result is deduced is read twice (once to learn the
+    // type of its first return, then for real), so a lambda it returns makes two closure classes from the same tokens and
+    // with the same members (Round 39: see Parser::same_lambda_closure).
+    int lam_tok = -1;
 };
 
 struct Global {
@@ -392,6 +403,27 @@ inline Type peel_array(const Type& type) {
         return elem;
     }
     if (elem.pointers > 0) --elem.pointers;
+    if (elem.pointers == 0 && !elem.pdims.empty()) {
+        // *p of `T (*p)[N][M]`: the array T[N][M].
+        elem.array_len = elem.pdims.front();
+        elem.more.assign(elem.pdims.begin() + 1, elem.pdims.end());
+        elem.pdims.clear();
+    }
+    return elem;
+}
+
+// An array used as a value ([conv.array] 1): a pointer to its first element. The first element of `T a[N][M]` is the
+// row T[M], so the result is `T (*)[M]` (Round 39; before, the row's length stayed on the pointer type and its size was
+// that of M pointers).
+inline Type array_decay(const Type& type) {
+    Type elem = peel_array(type);
+    if (elem.is_array() && elem.pointers == 0 && elem.pdims.empty()) {
+        elem.pdims.push_back(elem.array_len);
+        elem.pdims.insert(elem.pdims.end(), elem.more.begin(), elem.more.end());
+        elem.array_len = -1;
+        elem.more.clear();
+    }
+    elem.pointers += 1;
     return elem;
 }
 

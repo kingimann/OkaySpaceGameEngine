@@ -63,6 +63,7 @@ struct Parser {
     size_t ns_types_scanned_ = 0;                       // classes looked at so far for those names
     static bool same_type_(const Type& a, const Type& b) {
         return a.pointers == b.pointers && a.base == b.base && a.array_len == b.array_len && a.more == b.more &&
+               a.pdims == b.pdims &&
                a.struct_id == b.struct_id && a.func_id == b.func_id && a.is_unsigned == b.is_unsigned &&
                a.is_const == b.is_const && a.is_ref == b.is_ref && a.rref == b.rref && a.is_bool == b.is_bool &&
                a.wide == b.wide && a.enum_id == b.enum_id && a.memptr == b.memptr && a.memfn == b.memfn && a.tpat == b.tpat;
@@ -505,6 +506,7 @@ struct Parser {
         // The closing parentheses of rewritten casts still to be written, by the index of the token after which each
         // goes (innermost last): static_cast<T>(x)->m is ((T)(x))->m, not (T)((x)->m).
         std::vector<size_t> cast_closers;
+        std::string pending_enum_owner;  // C of `C::E::X`, for the token E::X that follows
         Token closer;
         closer.kind = TRParen;
         closer.text = ")";
@@ -823,7 +825,9 @@ struct Parser {
                 tokens[i + 2].kind == TIdent && scoped.count(tokens[i + 2].text) > 0 && tokens[i + 3].kind == TColonColon &&
                 tokens[i + 4].kind == TIdent && is_enumerator(tokens[i + 2].text, tokens[i + 4].text)) {
                 // Input::PadFamily::Xbox: a scoped enumerator named through the class (or namespace) that declares the
-                // enumeration. Enumerators are kept in one table here, so the outer qualifier is dropped.
+                // enumeration. Enumerators are kept in one table here, so the outer qualifier is dropped; the joined
+                // token keeps it (Token::enum_owner).
+                pending_enum_owner = t.text;
                 ++i;
                 continue;
             }
@@ -853,6 +857,8 @@ struct Parser {
                 tokens[i + 2].kind == TIdent && is_enumerator(t.text, tokens[i + 2].text)) {
                 Token n = t;
                 n.text = t.text + "::" + tokens[i + 2].text;
+                n.enum_owner = pending_enum_owner;
+                pending_enum_owner.clear();
                 out.push_back(n);
                 i += 2;
                 continue;
@@ -2031,7 +2037,25 @@ struct Parser {
             std::vector<Node> args;
             if (i < static_cast<int>(init.kids.size())) {
                 Node& item = init.kids[static_cast<size_t>(i)];
-                if (item.kind == Node::Block && item.text == "init") {
+                Type list_type;
+                const bool by_list = item.kind == Node::Block && item.text == "init" && item.number > 0 &&
+                                     item.number < tokens.size() && tokens[item.number].kind == TLBrace &&
+                                     cur_locals != nullptr && !is_list_aggregate(sid) &&
+                                     init_list_ctor_at_pos(sid, static_cast<size_t>(item.number), &list_type);
+                if (by_list) {
+                    // An element `{"idle", "stand"}` of an array of a class with an initializer-list constructor
+                    // (std::vector<std::string> kWords[6] = {{...}, ...}; ModelImportCharacter.cpp; Round 39): that
+                    // constructor takes the list ([over.match.list] 1, [dcl.init.list] 3.7). Before, the items were the
+                    // arguments of a constructor of that many parameters (vector(first, last) for two strings). The
+                    // list is read again from its tokens; its temporaries end with the statement.
+                    const size_t saved = at;
+                    at = static_cast<size_t>(item.number);
+                    Node list;
+                    const bool ok = init_list_temp(list_type, &list);
+                    at = saved;
+                    if (!ok) return false;
+                    args.push_back(std::move(list));
+                } else if (item.kind == Node::Block && item.text == "init") {
                     for (Node& a : item.kids) args.push_back(std::move(a));
                 } else {
                     args.push_back(std::move(item));
@@ -2221,6 +2245,48 @@ struct Parser {
     // C::name (or ns::C::name) where C is a class and name an enumerator: its value.
     // The value comes from the class's own member table (the flat enum_values keeps only the last enumerator of a
     // name, so A::Size would read B's). A name that is not an enumerator of that class (or its bases) is not taken here.
+    // A scoped enumerator `E::X` when more than one enumeration is named E (A::Stance and B::Stance; Round 39): the value
+    // of the one the name means, found from the class written in front of it (Token::enum_owner), else from the class
+    // being read and the classes around it. Before, the flat table gave the last one read: `FP::Stance::Prone` was
+    // TP::Stance::Prone's value (silent wrong code). False when the name is not such an enumerator or no class decides.
+    bool scoped_enumerator_value(const std::string& name, size_t name_tok, Node* out) const {
+        const size_t colons = name.find("::");
+        if (colons == std::string::npos || name.find("::", colons + 2) != std::string::npos) return false;
+        const std::string en = name.substr(0, colons);
+        int named = 0;
+        for (const std::string& e : enum_names())
+            if (e == en) ++named;
+        if (named < 2) return false;
+        std::vector<int> classes;
+        if (name_tok < tokens.size() && !tokens[name_tok].enum_owner.empty()) {
+            const int owner = find_struct(tokens[name_tok].enum_owner);
+            if (owner >= 0) classes.push_back(owner);
+            const auto td = typedefs.find(tokens[name_tok].enum_owner);
+            if (td != typedefs.end() && td->second.base == 3 && td->second.pointers == 0 && td->second.struct_id >= 0)
+                classes.push_back(td->second.struct_id);
+        }
+        for (int c = cur_class; c >= 0 && c < static_cast<int>(structs.size());) {
+            classes.push_back(c);
+            const StructDef& d = structs[static_cast<size_t>(c)];
+            if (d.lam_scope >= 0 && d.lam_scope != c) classes.push_back(d.lam_scope);
+            if (d.lam_outer >= 0 && d.lam_outer != c) classes.push_back(d.lam_outer);
+            c = d.parent == c ? -1 : d.parent;
+        }
+        for (int c : classes) {
+            const StructDef& d = structs[static_cast<size_t>(c)];
+            const auto td = d.tdefs.find(en);
+            if (td == d.tdefs.end() || td->second.enum_id < 0) continue;
+            const auto v = enum_by_id.find({td->second.enum_id, name});
+            if (v == enum_by_id.end()) continue;
+            *out = Node{};
+            out->kind = Node::IntLit;
+            out->number = v->second;
+            out->type.base = 1;
+            out->type.enum_id = td->second.enum_id;
+            return true;
+        }
+        return false;
+    }
     bool class_enumerator(const std::string& name, uint64_t* value) const {
         const size_t last = name.rfind("::");
         if (last == std::string::npos || local_visible(name)) return false;
@@ -3048,6 +3114,7 @@ struct Parser {
                 if (!parse_const(&next_value, "an enumerator value")) return false;
             }
             enum_values[name] = next_value;
+            if (cur_enum_id >= 0) enum_by_id[{cur_enum_id, name}] = next_value;
             if (cur_enum_id >= 0) enum_of[name] = cur_enum_id;
             else enum_of.erase(name);
             enums_declared.push_back(name);  // the class being read gets it as a member (parse_struct_body)
@@ -3272,6 +3339,10 @@ struct Parser {
     // its enumeration ([dcl.enum] 5), so a template deduces the enumeration from it.
     int cur_enum_id = -1;
     std::map<std::string, int> enum_of{};
+    // Each enumeration's own enumerators (Round 39): (its index in enum_names(), the enumerator as enum_values keys it)
+    // to the value. The flat tables keep only the last of two enumerations of one name (A::Stance and B::Stance);
+    // a name reached through a type (`S::Crouch` with `using S = typename T::Stance;`) reads this one.
+    std::map<std::pair<int, std::string>, uint64_t> enum_by_id{};
     int enum_id_of(const std::string& name) const {
         const auto it = enum_of.find(name);
         return it == enum_of.end() ? -1 : it->second;
@@ -3430,12 +3501,10 @@ struct Parser {
                 pname = cur().text;
                 next();
                 if (!expect(TRParen, "')'")) return false;
-                if (stars == 1 && is(TLBrack)) {
-                    // T (*p)[N]: a pointer to an array of N (ImageDecode.cpp's `const std::uint8_t (*pal)[3]`; Round 32).
-                    // A parameter `T p[][N]` has this type too ([dcl.fct] 5), and okay-ms already reads that one:
-                    // the parameter is made the same.
-                    if (!add_dim(&pt, 0) || !parse_brackets(&pt)) return false;
-                    pt.is_ref = true;  // as T p[][N] below
+                if (is(TLBrack)) {
+                    // T (*p)[N]: a pointer to an array of N ([dcl.fct] 5; Round 39: a real pointer, before it was held
+                    // as a reference to the array).
+                    if (!read_pointer_to_array(stars, &pt)) return false;
                     out->params.push_back(pt);
                     out->param_names.push_back(pname);
                     continue;
@@ -3499,12 +3568,13 @@ struct Parser {
             if (pt.array_len >= 0 && pt.more.empty()) {  // T a[] and T a[16] as a parameter are T *a ([dcl.fct])
                 pt.array_len = -1;
                 ++pt.pointers;
-            } else if (pt.array_len >= 0) {
+            } else if (pt.array_len >= 0 && pt.pointers == 0 && pt.pdims.empty()) {
                 // T a[][N] (and T a[M][N]) as a parameter is T (*a)[N] ([dcl.fct] 5): the argument is the address of the
-                // first row. Here it is held as a reference to the array, so that a[i][j] reads through the address the
-                // caller passed (Round 32: the array was read from the parameter's own slot, silent wrong values).
-                // Own difference: the parameter cannot be moved (a = b, ++a) and sizeof(a) is not that of a pointer.
-                pt.array_len = 0;
+                // first row (Round 39: a real pointer to an array; Round 32 held it as a reference to the array, so it
+                // could not be moved and sizeof(a) was not that of a pointer).
+                pt = array_decay(pt);
+            } else if (pt.array_len >= 0) {
+                pt.array_len = 0;  // an array of pointers of more than one dimension: a reference to the array, as before
                 pt.is_ref = true;
             }
             const size_t param_index = out->params.size();
@@ -3585,6 +3655,20 @@ struct Parser {
         return expect(TRParen, "')'");
     }
 
+    // After `T (*name)` (or `T (**name)`) at a '[': the array's dimensions, and the type becomes a pointer to that array.
+    bool read_pointer_to_array(int stars, Type* type) {
+        Type dims;
+        if (!parse_brackets(&dims)) return false;
+        if (type->pointers > 0 || type->is_array() || !type->pdims.empty() || type->func_id >= 0 || stars < 1 ||
+            dims.array_len <= 0) {
+            error = "a pointer to an array of pointers or of unknown length is not supported";
+            return false;
+        }
+        type->pointers = stars;
+        type->pdims.push_back(dims.array_len);
+        type->pdims.insert(type->pdims.end(), dims.more.begin(), dims.more.end());
+        return true;
+    }
     bool parse_declarator(Type base, Declarator* out) {
         {
             // R* (*f)(A) and R& (*f)(A): the '*' and '&' before the parenthesis belong to the return type.
@@ -3620,6 +3704,13 @@ struct Parser {
             }
             out->name = cur().text;
             next();
+            if (is(TRParen) && at + 1 < tokens.size() && tokens[at + 1].kind == TLBrack) {
+                // T (*p)[N] (and [N][M]): a pointer to an array ([dcl.ptr], [dcl.array]; Round 39; ImageDecode.cpp's
+                // `const std::uint8_t (*pal)[3]`, AseReader.cpp's `const double (*m)[3] = a.m;`).
+                next();
+                if (!read_pointer_to_array(stars, &out->type)) return false;
+                return true;
+            }
             if (!parse_brackets(&out->type)) return false;
             if (!expect(TRParen, "')'")) return false;
             if (!expect(TLParen, "'('")) return false;
@@ -3756,6 +3847,9 @@ struct Parser {
     // class Grid declared in the function, though the class also has a member function Grid), so it is not hidden.
     bool member_hides(const std::string& name, Tok next = TEnd) const {
         if (cur_class < 0 || static_cast<size_t>(cur_class) >= structs.size()) return false;
+        // A type name declared in an enclosing block of the function hides a member of that name (a lambda's capture
+        // of an outer `S` is a member of its closure; Round 39).
+        if (tdef_hides_seq_.count(name) > 0) return false;
         if (next == TIdent) return false;
         const StructDef& d = structs[static_cast<size_t>(cur_class)];
         if (find_field_named(d, name) >= 0) return true;
@@ -3901,6 +3995,7 @@ struct Parser {
     }
 
     bool local_visible(const std::string& name) const;
+    bool assign_address(Node* inner);
     bool static_type(const Node& node, Type* out) const;
     bool parse_call_args(std::vector<Node>* args);
     bool expand_pack_arg(Node arg, std::vector<Node>* args);
@@ -3972,7 +4067,28 @@ struct Parser {
                 ++count;
                 found = &m;
             }
+        if (count > 1) {
+            // C::f of an overloaded static member function without a call ([over.over] 1; Round 39, ScriptApiCore.cpp's
+            // `&InputActions::Get` for a `bool (*)(const std::string&, int)` parameter): every overload's address, and
+            // the target type picks one (pick_overload).
+            Node set;
+            set.kind = Node::Block;
+            set.text = "<overload-set>";
+            for (const Method& m : structs[static_cast<size_t>(sid)].methods) {
+                if (m.name != name) continue;
+                if (!m.is_static) return false;
+                Node one;
+                if (!static_fn_node(m, &one)) return false;
+                set.kids.push_back(std::move(one));
+            }
+            *out = std::move(set);
+            return true;
+        }
         if (count != 1 || !found->is_static) return false;
+        return static_fn_node(*found, out);
+    }
+    bool static_fn_node(const Method& m, Node* out) {
+        const Method* found = &m;
         FuncType ft;
         ft.ret = found->ret;
         ft.params = found->params;
@@ -4317,6 +4433,24 @@ struct Parser {
                 else if ((kk == TRParen || kk == TRBrace || kk == TRBrack) && depth > 0) --depth;
                 else if (depth == 0 && (kk == TComma || kk == TRBrace)) break;
             }
+            {
+                // A plain number (`-1`, `2.5`) for a class element: it fits only through a converting constructor of one
+                // argument that is not a class ([over.ics.list] 5, [dcl.init.list] 3; Round 39: SceneTextDetail.cpp's
+                // `anchors.insert(anchors.begin(), {-1, -1})` for a vector of pairs took the list overload).
+                size_t num = item;
+                if (num < k && (tokens[num].kind == TMinus || tokens[num].kind == TPlus)) ++num;
+                if (num + 1 == k && tokens[num].kind == TNumber && e.base == 3 && e.pointers == 0 && e.struct_id >= 0 &&
+                    !e.is_array()) {
+                    bool fits = has_ctor_template_taking(e.struct_id, 1);
+                    for (const Method& c : structs[static_cast<size_t>(e.struct_id)].methods) {
+                        if (c.name != "<ctor>" || c.params.empty() || c.is_explicit ||
+                            required_args(c.defaults, c.params.size()) > 1)
+                            continue;
+                        if (c.params[0].base != 3 || c.params[0].pointers > 0) fits = true;
+                    }
+                    if (!fits) return true;
+                }
+            }
             if (tokens[item].kind == TIdent && !local_visible(tokens[item].text)) {
                 const std::string& n = tokens[item].text;
                 size_t after = item + 1;
@@ -4523,8 +4657,7 @@ struct Parser {
         if (!static_type(value, &from)) return false;
         from.is_ref = false;
         if (from.is_array()) {
-            from = peel_array(from);
-            from.pointers += 1;
+            from = array_decay(from);
         }
         if (from.pointers != to.pointers || from.func_id >= 0 || from.memptr >= 0 || from.memfn >= 0) return false;
         auto arith = [](const Type& t) {
@@ -4558,7 +4691,78 @@ struct Parser {
     // A value converted to `to`, a pointer to a class: when the value is a pointer to a class derived from it and the
     // base is not at offset 0, the address moves to the base subobject ([conv.ptr] 3). With `down`, a pointer to a
     // base converted to a pointer to a derived class moves back ([expr.static.cast] 11).
+    // Two closure classes made from one lambda's tokens with the same members (StructDef::lam_tok; the probe read of a
+    // function with a deduced result, then the real one): one type for a return statement.
+    bool same_lambda_closure(int a, int b) const {
+        if (a < 0 || b < 0 || a == b || a >= static_cast<int>(structs.size()) || b >= static_cast<int>(structs.size()))
+            return false;
+        const StructDef& x = structs[static_cast<size_t>(a)];
+        const StructDef& y = structs[static_cast<size_t>(b)];
+        if (x.lam_tok < 0 || x.lam_tok != y.lam_tok || x.size != y.size || x.fields.size() != y.fields.size()) return false;
+        for (size_t k = 0; k < x.fields.size(); ++k)
+            if (x.fields[k].name != y.fields[k].name || x.fields[k].offset != y.fields[k].offset ||
+                !same_type_(x.fields[k].type, y.fields[k].type))
+                return false;
+        return true;
+    }
+    // [over.over]: an overload set (static_method_ref) converted to a pointer to a function takes the overload of that
+    // function type. True when one was picked.
+    static bool is_overload_set(const Node& n) { return n.kind == Node::Block && n.text == "<overload-set>"; }
+    int overload_for(const Node& set, const Type& to) const {
+        Type t = to;
+        t.is_ref = false;
+        if (!is_overload_set(set) || t.pointers != 1 || t.func_id < 0 || t.memfn >= 0) return -1;
+        for (size_t k = 0; k < set.kids.size(); ++k)
+            if (set.kids[k].type.func_id >= 0 && same_signature(set.kids[k].type.func_id, t.func_id))
+                return static_cast<int>(k);
+        return -1;
+    }
+    // The free function of an overloaded name that has the function type of `to` (a function pointer): its internal
+    // name, or "" ([over.over] 1; Round 39: `calc(&twice, twice)` with twice(int) and twice(int, int) passed the first
+    // one for both).
+    std::string free_overload_for(const Node& value, const Type& to) const {
+        Type t = to;
+        t.is_ref = false;
+        if (value.kind != Node::Name || !value.kids.empty() || t.pointers != 1 || t.func_id < 0 || t.memfn >= 0 ||
+            t.func_id >= static_cast<int>(func_types.size()) || local_visible(value.text))
+            return std::string();
+        const auto it = ovl.find(value.text);
+        if (it == ovl.end() || it->second.size() < 2) return std::string();
+        const FuncType& want = func_types[static_cast<size_t>(t.func_id)];
+        auto norm = [&](Type x) {
+            if (x.is_ref) {
+                x.is_ref = false;
+                x.rref = false;
+                x.pointers += 1;
+            }
+            x.pconst = false;
+            x.is_const = false;
+            return cxx_type(x, &structs);
+        };
+        for (const OvFn& f : it->second) {
+            if (f.vararg != want.vararg || f.params.size() != want.params.size()) continue;
+            bool same = true;
+            for (size_t i = 0; i < f.params.size() && same; ++i) same = norm(f.params[i]) == norm(want.params[i]);
+            if (same) return f.internal;
+        }
+        return std::string();
+    }
+    bool pick_overload(Node* value, const Type& to) const {
+        {
+            const std::string free = free_overload_for(*value, to);
+            if (!free.empty()) {
+                value->text = free;
+                return true;
+            }
+        }
+        const int k = overload_for(*value, to);
+        if (k < 0) return false;
+        Node keep = value->kids[static_cast<size_t>(k)];
+        *value = std::move(keep);
+        return true;
+    }
     void class_ptr_convert(Node* value, const Type& to, bool down = false) {
+        if (pick_overload(value, to)) return;
         if (to.memptr >= 0 && to.pointers == 0 && !to.is_ref) {
             if (memptr_null_constant(*value)) {
                 *value = memptr_null(to);
@@ -4860,6 +5064,8 @@ struct Parser {
         return n <= members || n == 0;
     }
     int arg_score(const Node& arg, Type p) const {
+        if (is_overload_set(arg)) return overload_for(arg, p) >= 0 ? 0 : -1;  // [over.over]
+        if (!free_overload_for(arg, p).empty()) return 0;
         if (arg.kind == Node::Block && arg.text == "tokbrace") {
             // A braced list argument ([over.ics.list]): a class parameter takes it by a constructor or as an
             // aggregate (a user-defined conversion); a pointer or a number takes {} or {x} only. Before (Round 28),
@@ -4871,7 +5077,7 @@ struct Parser {
             if (q.base != 3) return n <= 1 ? 0 : -1;
             // A std::initializer_list<T> parameter takes any braced list ([over.ics.list] 5; Round 37: v.insert(pos, {a,
             // b, c}) was not viable, and a member template insert of the same name was tried instead).
-            if (is_init_list_class(q)) return 0;
+            if (is_init_list_class(q)) return list_items_misfit(static_cast<size_t>(arg.number), q) ? -1 : 0;
             return class_takes_list(q.struct_id, n) ? 4 : -1;
         }
         Type a;
@@ -4884,8 +5090,7 @@ struct Parser {
         p.is_ref = false;
         if (want_rref && p.pointers == 0 && p.base == 3 && !is_rvalue(arg)) return -1;
         if (a.is_array()) {
-            a = peel_array(a);
-            a.pointers += 1;
+            a = array_decay(a);
         }
         if (p.pointers > 0) {
             // A function (or pointer to one) for a function pointer parameter: the signatures decide ([over.ics.scs]),
@@ -5422,6 +5627,7 @@ struct Parser {
                 if (!ok) return false;
                 arg = std::move(made);
             }
+            pick_overload(&arg, pt);  // &C::f of overloaded static members: the one of the parameter's type
             {
                 // A class object for a number parameter: its conversion function makes the value ([over.ics.user],
                 // [class.conv.fct]; Round 34: `take(g)` with `operator int` passed the object's bytes as the int, a
@@ -5887,6 +6093,29 @@ struct Parser {
         if (block_tdefs_.empty()) return;
         const auto old = typedefs.find(name);
         block_tdefs_.back().push_back({name, {old != typedefs.end(), old != typedefs.end() ? old->second : Type{}}});
+    }
+    // A type name a block declared hides the locals of that name declared before it ([basic.scope.hiding] 1;
+    // Round 39: `using S = ...;` in a lambda inside a function with a parameter `ParseSession& S`,
+    // SceneSerializerParse.cpp, read `(S)(st)` as a call of the parameter). name -> the local count (local_seq) when the
+    // type was declared; local_visible does not see a local of that name with a number not above it. Taken back with
+    // the block (block_tdef_seqs_ holds what each block replaced).
+    std::map<std::string, int> tdef_hides_seq_{};
+    std::vector<std::vector<std::pair<std::string, int>>> block_tdef_seqs_{};
+    void declare_block_tdef(const std::string& name) {
+        save_block_tdef(name);
+        if (block_tdef_seqs_.empty()) return;
+        const auto old = tdef_hides_seq_.find(name);
+        block_tdef_seqs_.back().push_back({name, old == tdef_hides_seq_.end() ? -1 : old->second});
+        tdef_hides_seq_[name] = local_seq;
+    }
+    void end_block_tdef_seqs() {
+        if (block_tdef_seqs_.empty()) return;
+        auto& saved = block_tdef_seqs_.back();
+        for (auto it = saved.rbegin(); it != saved.rend(); ++it) {
+            if (it->second < 0) tdef_hides_seq_.erase(it->first);
+            else tdef_hides_seq_[it->first] = it->second;
+        }
+        block_tdef_seqs_.pop_back();
     }
     void hide_block_tdef(const std::string& name) {
         if (block_tdefs_.empty() || typedefs.count(name) == 0) return;
@@ -9784,8 +10013,7 @@ struct Parser {
                         }
                         literal_type(call_args[j], &t);
                         if (t.is_array()) {
-                            t = peel_array(t);
-                            t.pointers += 1;
+                            t = array_decay(t);
                             t.array_len = -1;
                         }
                         t.is_ref = false;
@@ -9868,8 +10096,7 @@ struct Parser {
                 at_type.array_len = -1;
                 at_type.more.clear();
             } else if (at_type.is_array()) {
-                at_type = peel_array(at_type);
-                at_type.pointers += 1;
+                at_type = array_decay(at_type);
                 at_type.array_len = -1;
             }
             at_type.is_ref = false;
@@ -10331,8 +10558,7 @@ struct Parser {
             return false;
         }
         if (t.is_array()) {
-            t = peel_array(t);
-            t.pointers += 1;
+            t = array_decay(t);
             t.array_len = -1;
         }
         t.is_ref = false;

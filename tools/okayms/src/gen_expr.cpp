@@ -200,8 +200,7 @@ bool Gen::gen_expr(const Node& node) {
             if (local->is_static) {
                 if (local->type.is_array()) {  // a static array used as a value is the address of its first element
                     if (!gen_addr(node)) return false;
-                    last_type = element_type(local->type);
-                    last_type.pointers += 1;
+                    last_type = array_decay(local->type);
                     return true;
                 }
                 const int size = size_of(local->type);
@@ -240,8 +239,7 @@ bool Gen::gen_expr(const Node& node) {
             }
             if (local->type.is_array()) {
                 if (!gen_addr(node)) return false;
-                last_type = element_type(local->type);
-                last_type.pointers += 1;
+                last_type = array_decay(local->type);
                 return true;
             }
             load_typed(local->offset, local->type);
@@ -252,8 +250,7 @@ bool Gen::gen_expr(const Node& node) {
         if (Global* global = find_global(node.text)) {
             if (global->type.is_array()) {
                 if (!gen_addr(node)) return false;
-                last_type = element_type(global->type);
-                last_type.pointers += 1;
+                last_type = array_decay(global->type);
                 return true;
             }
             if (global->tls) {
@@ -314,8 +311,7 @@ bool Gen::gen_expr(const Node& node) {
         if (!gen_addr(node)) return false;
         if (last_type.is_array()) {
             // An array member (or a row of a 2-D array) used as a value is the address of its first element.
-            last_type = element_type(last_type);
-            last_type.pointers += 1;
+            last_type = array_decay(last_type);
             return true;
         }
         const int size = std::max(1, size_of(last_type));
@@ -508,8 +504,7 @@ bool Gen::gen_expr(const Node& node) {
             last_type.base = pointed.base;
             last_type.struct_id = pointed.struct_id;
             if (pointed.is_array()) {
-                last_type = element_type(pointed);
-                last_type.pointers += 1;
+                last_type = array_decay(pointed);
             }
             return true;
         }
@@ -561,6 +556,11 @@ bool Gen::gen_expr(const Node& node) {
         }
         if (node.op == TStar) {
             const Type elem = element_type(last_type);
+            if (elem.is_array()) {
+                // *p of a pointer to an array (Round 39): the array, used as a value, is the address of its first element.
+                last_type = array_decay(elem);
+                return true;
+            }
             last_type = elem;
             if (load_float_from_rax(elem)) return true;
             load_from_rax(std::max(1, size_of(elem)), elem.is_unsigned);
@@ -1328,8 +1328,7 @@ bool Gen::gen_expr(const Node& node) {
             --temp_depth;
             last_type = left_type;
             if (last_type.is_array()) {
-                last_type = element_type(last_type);
-                last_type.pointers += 1;
+                last_type = array_decay(last_type);
                 last_type.array_len = -1;
             }
             return true;
@@ -1356,8 +1355,7 @@ bool Gen::gen_expr(const Node& node) {
             --temp_depth;
             last_type = left_type;
             if (last_type.is_array()) {
-                last_type = element_type(last_type);
-                last_type.pointers += 1;
+                last_type = array_decay(last_type);
                 last_type.array_len = -1;
             }
             return true;

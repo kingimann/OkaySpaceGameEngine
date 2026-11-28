@@ -9,6 +9,7 @@ namespace okayms {
 namespace compiler {
 bool Parser::parse_init(Node* out) {
     if (is(TLBrace)) {
+        out->number = static_cast<uint64_t>(at);  // where the list starts (array_init_calls may read it again)
         next();
         out->kind = Node::Block;
         out->text = "init";
@@ -136,11 +137,13 @@ bool Parser::parse_block(Node* out, std::vector<Local>* locals) {
     push_scope();
     dscopes.emplace_back();
     block_tdefs_.emplace_back();
+    block_tdef_seqs_.emplace_back();
     struct TdefScope {
         Parser& p;
         ~TdefScope() {
             p.unbind_class_tdefs(p.block_tdefs_.back());
             p.block_tdefs_.pop_back();
+            p.end_block_tdef_seqs();
         }
     } tdef_scope{*this};
     while (!is(TRBrace) && !is(TEnd)) {
@@ -867,8 +870,7 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
                     seen.is_ref = false;
                     seen.pconst = false;
                     if (seen.is_array()) {
-                        seen = peel_array(seen);
-                        seen.pointers += 1;
+                        seen = array_decay(seen);
                     }
                     lam_probe_type = seen;
                     lam_probe_seen = true;
@@ -883,6 +885,43 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
                     return false;
                 }
                 class_ptr_convert(&value, cur_ret);  // return derived; as a Base* (Round 29)
+            }
+            if (!braced_ret && !cur_ret_ref && cur_ret.base == 3 && cur_ret.pointers == 0 && !cur_ret.is_array() &&
+                value.kind == Node::Assign && value.op == TAssign && has_effects(value.kids[0])) {
+                // `return sAnim[x] = S(p) * q;` of a class (ModelImportCharacter.cpp; Round 39): the result is copied
+                // from the assigned object, reached through a pointer so the map is looked up once ([expr.ass] 1,
+                // [stmt.return] 2). Before, "not an address: an assignment".
+                Node chain = value;
+                if (assign_address(&chain)) {
+                    Node star;
+                    star.kind = Node::Unary;
+                    star.op = TStar;
+                    star.kids.push_back(std::move(chain));
+                    value = std::move(star);
+                }
+            }
+            {
+                // `return [lookup](...) {...};` in a lambda whose result is deduced (Round 39, OkayScriptVM_Tween.cpp's
+                // `setting`): the result type is the closure class the first read of the body made, the value is the
+                // one this read made from the same tokens. They are one type ([expr.prim.lambda.closure] 1): the value
+                // is read as an object of the result's class and copied from (before, the value was taken as an
+                // aggregate initializer of the result class, element by element: "cannot deduce template arguments").
+                Type vt;
+                if (!braced_ret && !cur_ret_ref && cur_ret.base == 3 && cur_ret.pointers == 0 && !cur_ret.is_array() &&
+                    cur_ret.struct_id >= 0 && static_type(value, &vt) && vt.base == 3 && vt.pointers == 0 &&
+                    !vt.is_array() && same_lambda_closure(vt.struct_id, cur_ret.struct_id)) {
+                    vt.is_ref = false;
+                    if (value.kind != Node::Name && cur_locals != nullptr) value = node_name(materialize_temp(vt, std::move(value)));
+                    Type rp = cur_ret;
+                    rp.is_ref = false;
+                    rp.is_const = false;
+                    rp.pointers = 1;
+                    Node star;
+                    star.kind = Node::Unary;
+                    star.op = TStar;
+                    star.kids.push_back(cast_node(rp, node_addr(std::move(value))));
+                    value = std::move(star);
+                }
             }
             Type value_type;
             // return 0; or return nullptr; or return p; for a class result: copy-initialization of the result from a
@@ -1054,8 +1093,7 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
             t.is_ref = false;
             t.pconst = false;
             if (t.is_array()) {
-                t = peel_array(t);
-                t.pointers += 1;
+                t = array_decay(t);
             }
             if (tokens[at_declarator].kind == TStar && t.pointers > 0) t.pointers -= 1;
             at = at_declarator;
@@ -1210,7 +1248,7 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
     }
     if (is_typedef) {
         decl.type.is_const = is_const;
-        save_block_tdef(decl.name);
+        declare_block_tdef(decl.name);
         typedefs[decl.name] = decl.type;
         return end_decl(more);
     }
@@ -1857,8 +1895,7 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
             }
             elem_type.is_ref = false;
             if (elem_type.is_array()) {
-                elem_type = peel_array(elem_type);
-                elem_type.pointers += 1;
+                elem_type = array_decay(elem_type);
             }
         } else {
             bool imp = false;
@@ -2169,16 +2206,12 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
     out->kind = Node::Block;
     out->text = "scope";
     if (braced_range && braced_class) {
-        for (size_t i = 0; i < list_init.kids.size(); ++i) {
-            Node slot;
-            slot.kind = Node::Index;
-            slot.kids.push_back(range);
-            slot.kids.push_back(int_node(static_cast<long long>(i)));
-            std::vector<Node> cargs;
-            cargs.push_back(std::move(list_init.kids[i]));
-            Node call;
-            if (!special_call(braced_sid, "<ctor>", node_addr(std::move(slot)), std::move(cargs), &call)) return false;
-            out->kids.push_back(std::move(call));
+        // Each element made from its value, or from its own braced list (`{"walk", &b}` after a first
+        // `std::pair<const char*, const std::string*>{...}`, ModelImportCharacter.cpp; Round 39: before, the list was one
+        // argument and no constructor matched), as the elements of a local array are (array_init_calls).
+        if (range.kind != Node::Name || !array_init_calls(range.text, range_type, list_init, &out->kids)) {
+            if (error.empty()) error = "cannot make the range's list";
+            return false;
         }
         // The temporaries the list's values needed (T(a), a + "!") end with the range's initializer, once the array's
         // objects are made from them ([class.temporary] 4), so a return in the body does not leave them alive.

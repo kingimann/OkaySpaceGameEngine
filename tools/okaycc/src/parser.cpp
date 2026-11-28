@@ -3943,15 +3943,27 @@ private:
         return d;
     }
 
+    // Whether the tokens from k are C::* or N::C::* (the start of a pointer-to-member declarator).
+    bool memberPtrAt(std::size_t k) const {
+        bool any = false;
+        while (k + 1 < toks_.size() && toks_[k].kind == Tok::Ident && isP(toks_[k + 1], "::")) {
+            k += 2;
+            any = true;
+        }
+        return any && k < toks_.size() && isP(toks_[k], "*");
+    }
     Parsed parseDirect(bool needName) {
         Parsed d;
         // In an abstract declarator a '(' before ')' or a type starts a parameter list, not a
         // grouping ([dcl.ambig.res] p2): the int(int, char) of function<int(int, char)>.
         bool params = !needName && isP("(") && i_ + 1 < toks_.size() &&
-                      (isP(toks_[i_ + 1], ")") || isP(toks_[i_ + 1], "...") || isTypeKw(toks_[i_ + 1]));
+                      (isP(toks_[i_ + 1], ")") || isP(toks_[i_ + 1], "...") || isTypeKw(toks_[i_ + 1])) &&
+                      !memberPtrAt(i_ + 1);  // (C::*fn)(..), (N::C::*)(..): a pointer to member ([dcl.mptr])
+        bool grouped = false;
         if (!params && eatP("(")) {
             d = parseDeclarator(needName);
             expectP(")", ")");
+            grouped = true;
         } else if (!atEnd() && cur().kind == Tok::Ident) {
             d.name = cur().text;
             d.line = cur().line;
@@ -4013,6 +4025,11 @@ private:
                 Mod m;
                 m.kind = Mod::Kind::Func;
                 m.variadic = parseParams(m.params);
+                // R (C::*pf)(A) const, R (C::*)(A) &: the qualifiers of the member function a pointer
+                // to member names ([dcl.fct] p1, p6); read, not part of the type here.
+                if (grouped)
+                    while (eatKw("const") || eatKw("volatile") || eatP("&") || eatP("&&")) {
+                    }
                 std::size_t back = i_;
                 skipNoexcept();
                 if (eatP("->")) m.trailing = parseTypeName();  // auto f(int a) -> decltype(a * 2)
@@ -8524,7 +8541,8 @@ private:
         const Param* f = nullptr;
         for (const Param& q : T->params)
             if (isDataField(q) && q.name == toks_[j].text) f = &q;
-        if (!f || f->bits >= 0 || f->type->kind == Type::Kind::Reference) return nullptr;
+        if (!f) return memberFunctionPointer(cls, *T, j);
+        if (f->bits >= 0 || f->type->kind == Type::Kind::Reference) return nullptr;
         Pos p = here();
         std::string field = f->name;
         auto pmT = ty(Type::Kind::Pointer);
@@ -8544,6 +8562,73 @@ private:
         plus->kids.push_back(eCastTo(ty(Type::Kind::Long), std::move(at), p));
         plus->kids.push_back(eInt(1, p));
         return eCastTo(std::move(pmT), std::move(plus), p);
+    }
+
+    // &C::f for a non-static member function f of class C ([expr.unary.op] p3, [dcl.mptr]): a pointer
+    // to member function, R (C::*)(A...). okay-cc keeps it as the address of a function of its own,
+    // R __okay_pmf_<f>(C *self, A... a) { return self->f(a...); } (made once, weak), so a call
+    // (o->*pf)(args) is pf(o, args) and a virtual f is reached through self's vtable. It is one
+    // pointer (eight bytes), not the Itanium C++ ABI's pair of a pointer and an adjustment (2.3):
+    // okay-cc has single inheritance only, where the adjustment is always zero. An f with overloads
+    // is not handled here (the target type would choose; [over.over]).
+    std::set<std::string> pmfMade_;
+    std::unique_ptr<Expr> memberFunctionPointer(const std::string& cls, const Type& T, std::size_t j) {
+        const std::string& fname = toks_[j].text;
+        const Param* m = nullptr;
+        int count = 0;
+        for (const Param& q : T.params)
+            if (q.name == fname && !q.mangled.empty() && q.type && q.type->kind == Type::Kind::Function) {
+                m = &q;
+                ++count;
+            }
+        if (!m || count != 1 || staticFns_[cls].count(fname)) return nullptr;
+        Pos p = here();
+        const std::string thunk = "__okay_pmf_" + m->mangled;
+        if (!pmfMade_.count(thunk)) {
+            pmfMade_.insert(thunk);
+            auto fn = std::make_unique<Decl>();
+            fn->name = thunk;
+            fn->function = true;
+            fn->isInline = true;
+            fn->line = p.line;
+            fn->col = p.col;
+            fn->file = p.file;
+            auto ft = ty(Type::Kind::Function);
+            ft->inner = cloneType(*m->type->inner);
+            Param self;
+            self.name = "__pmself";
+            self.type = ptrToTag(cls);
+            ft->params.push_back(std::move(self));
+            std::vector<std::unique_ptr<Expr>> args;
+            for (std::size_t k = 0; k < m->type->params.size(); ++k) {
+                Param a;
+                a.name = "__pma" + std::to_string(k);
+                a.type = cloneType(*m->type->params[k].type);
+                ft->params.push_back(std::move(a));
+                args.push_back(eName("__pma" + std::to_string(k), p));
+            }
+            ft->variadic = m->type->variadic;
+            fn->type = std::move(ft);
+            auto call = eCall(eArrow(eName("__pmself", p), fname, p), std::move(args), p);
+            fn->body = sBlock(p);
+            auto ret = std::make_unique<Stmt>();
+            ret->line = p.line;
+            ret->col = p.col;
+            ret->file = p.file;
+            if (m->type->inner && m->type->inner->kind == Type::Kind::Void) {
+                ret->kind = Stmt::Kind::Expr;
+            } else {
+                ret->kind = Stmt::Kind::Return;
+            }
+            ret->expr = std::move(call);
+            fn->body->stmts.push_back(std::move(ret));
+            beforeDecls_.push_back(std::move(fn));
+        }
+        i_ = j + 1;
+        auto pmT = ty(Type::Kind::Pointer);
+        pmT->inner = cloneType(*m->type);
+        pmT->memberOf = cls;
+        return eCastTo(std::move(pmT), eAddr(eName(thunk, p), p), p);
     }
 
     std::unique_ptr<Expr> parseUnary() {

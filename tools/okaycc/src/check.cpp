@@ -1990,6 +1990,37 @@ private:
 
     // a.*pm and p->*pm with pm a pointer to a data member (T C::*, kept as offset + 1):
     // *(T *)((char *)&a + (long)pm - 1) ([expr.mptr.oper]).
+    // (o.*pf)(args) and (p->*pf)(args) with pf a pointer to member function, R (C::*)(A...): pf is
+    // the address of the parser's __okay_pmf_ function for the member (memberFunctionPointer), so
+    // the call is ((R (*)(C *, A...))pf)(&o or p, args) ([expr.mptr.oper] p6).
+    void callMemberFunctionPointer(Expr& e) {
+        Expr& b = *e.kids[0];
+        ++quiet_;
+        ET pm = checkExpr(*b.kids[1]);
+        --quiet_;
+        const Type* pt = pm.type.get();
+        if (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
+        if (pm.bad || !pt || pt->kind != Type::Kind::Pointer || pt->memberOf.empty() || !pt->inner ||
+            pt->inner->kind != Type::Kind::Function)
+            return;
+        auto fnT = cloneType(*pt->inner);
+        Param self;
+        self.name = "__pmself";
+        auto cls = prim(Type::Kind::Struct);
+        cls->tag = pt->memberOf;
+        self.type = ptrTo(std::move(cls));
+        fnT->params.insert(fnT->params.begin(), std::move(self));
+        auto cast = mkE(Expr::Kind::Cast, b);
+        cast->ty = ptrTo(std::move(fnT));
+        cast->kids.push_back(std::move(b.kids[1]));
+        std::unique_ptr<Expr> obj = std::move(b.kids[0]);
+        if (b.text == ".*") obj = eUnary("&", std::move(obj), b);
+        std::vector<std::unique_ptr<Expr>> kids;
+        kids.push_back(std::move(cast));
+        kids.push_back(std::move(obj));
+        for (std::size_t i = 1; i < e.kids.size(); ++i) kids.push_back(std::move(e.kids[i]));
+        e.kids = std::move(kids);
+    }
     void rewriteMemberPointer(Expr& e) {
         ++quiet_;
         ET pm = checkExpr(*e.kids[1]);
@@ -2301,6 +2332,10 @@ private:
             e.kids[1]->kind == Expr::Kind::Brace)
             braceAssign(e);
         if (e.kind == Expr::Kind::Member && e.text == "->" && e.kids.size() == 2 && e.kids[0]) rewriteArrow(e);
+        if (e.kind == Expr::Kind::Call && !e.kids.empty() && e.kids[0] && e.kids[0]->kind == Expr::Kind::Bin &&
+            (e.kids[0]->text == ".*" || e.kids[0]->text == "->*") && e.kids[0]->kids.size() == 2 &&
+            e.kids[0]->kids[0] && e.kids[0]->kids[1])
+            callMemberFunctionPointer(e);
         if (e.kind == Expr::Kind::Bin && (e.text == ".*" || e.text == "->*") && e.kids.size() == 2 && e.kids[0] &&
             e.kids[1])
             rewriteMemberPointer(e);

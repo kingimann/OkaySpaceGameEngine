@@ -6877,6 +6877,20 @@ private:
         out.push_back(declStmt(std::move(decl)));
         if (autoLocal && !dscopes_.empty()) dscopes_.back().push_back(DVar{name, "\x03" "auto", 0, "", 0});
         if (refLocal && !dscopes_.empty()) dscopes_.back().push_back(DVar{name, "\x03" "ref", 0, "", 0});
+        if ((autoLocal || refLocal) && eh_ && !dscopes_.empty()) {
+            // Its unwinding record, as for an object of a known class: the checker puts in the
+            // destructor of what the local turned out to be, or 0 ("dtorptr", [except.ctor] p2).
+            std::string rec = "__eh" + std::to_string(newN_++);
+            out.push_back(ehRecordDecl(rec, p));
+            out.push_back(sExpr(eAssign(eIndex(rec, 1, p), eInt(0, p), p), p));
+            out.push_back(sExpr(eAssign(eIndex(rec, 2, p), eCastTo(ty(Type::Kind::Long), eAddr(eName(name, p), p), p), p), p));
+            std::vector<std::unique_ptr<Expr>> da;
+            da.push_back(eAddr(eName(name, p), p));
+            out.push_back(sExpr(eAssign(eIndex(rec, 3, p), eCall(eName("\x01" "dtorptr:", p), std::move(da), p), p), p));
+            std::vector<std::unique_ptr<Expr>> a;
+            a.push_back(eName(rec, p));
+            out.push_back(sExpr(ehCall("__okay_eh_push", std::move(a), p), p));
+        }
         if (!cls || name.empty()) return;
         if (arrayCount > 0) {
             if (cls->needCtor)
@@ -7231,10 +7245,9 @@ private:
                 auto call = dtorCall(vars[i].tag, viaAlias ? eName(vars[i].alias, p) : eAddr(eName(vars[i].name, p), p), p);
                 const bool had = call != nullptr;
                 if (had) out.push_back(sExpr(std::move(call), p));
-                // (An "auto x = e;" local has no unwinding record: no pop for it. Popping one
-                // anyway dropped the record of the object declared before it, so a later return
-                // unwound the stack of records past the function's own.)
-                if (had && eh_ && vars[i].guard.empty() && vars[i].tag != "\x03" "auto" && vars[i].tag != "\x03" "ref")
+                // (An "auto x = e;" or reference local has an unwinding record too, whose
+                // destructor may be none: popped the same way.)
+                if (had && eh_ && vars[i].guard.empty())
                     out.push_back(sExpr(ehCall("__okay_eh_pop", {}, p), p));
             }
         }

@@ -3911,6 +3911,36 @@ private:
                 rt = at >= 0 ? scopes_[static_cast<std::size_t>(at)][rn].type.get() : nullptr;
             }
             return dtorOrNothing(e, c0, rt);
+        } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "dtorptr:") {
+            // The unwinding record of an "auto x = e;" or reference local ([except.ctor] p2): the
+            // address of the destructor of the object the local is (its deduced class, or the
+            // temporary a reference became, materializeRef), or 0: a reference bound to another
+            // object destroys nothing.
+            const Type* rt = nullptr;
+            if (e.kids.size() == 2 && e.kids[1] && e.kids[1]->kind == Expr::Kind::Unary && e.kids[1]->text == "&" &&
+                !e.kids[1]->kids.empty() && e.kids[1]->kids[0] && e.kids[1]->kids[0]->kind == Expr::Kind::Name) {
+                const std::string& rn = e.kids[1]->kids[0]->text;
+                int at = scopeOf(rn);
+                rt = at >= 0 ? scopes_[static_cast<std::size_t>(at)][rn].type.get() : nullptr;
+            }
+            const Param* dt = nullptr;
+            if (rt && rt->kind == Type::Kind::Struct)
+                if (const Type* st = canonOf(rt))
+                    for (const Param& q : st->params)
+                        if (q.name == "<dtor>" && !q.mangled.empty()) dt = &q;
+            e.kids.clear();
+            e.text.clear();
+            if (!dt) {
+                e.kind = Expr::Kind::Int;
+                e.ival = 0;
+                return checkExpr(e);
+            }
+            auto fn = mkE(Expr::Kind::Name, e);
+            fn->text = dt->mangled;
+            e.kind = Expr::Kind::Cast;
+            e.ty = prim(Type::Kind::Long);
+            e.kids.push_back(std::move(fn));
+            return checkExpr(e);
         } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "dtorauto:") {
             // The end of an "auto x = e;" local: its class's destructor, if it has one.
             std::unique_ptr<Type> cls;

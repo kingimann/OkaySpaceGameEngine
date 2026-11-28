@@ -3753,15 +3753,21 @@ struct Parser {
             if (k >= tokens.size() || tokens[k].kind != TGt) return false;
             ++k;
         }
-        if (k >= tokens.size() || tokens[k].kind != TLParen) return false;
+        // T(args).f() and, from Round 38, T{args}.f() and T{args}(x) (SceneSerializerWrite.cpp:493,
+        // `KvOut{out}.b("on", ...)("count", ...)`; before "expected a name"): an expression ([stmt.ambig] 1 decides for a
+        // declaration only when the whole statement can be one, and `T{a}.f()` cannot).
+        if (k >= tokens.size() || (tokens[k].kind != TLParen && tokens[k].kind != TLBrace)) return false;
+        const bool braced = tokens[k].kind == TLBrace;
+        const Tok open = braced ? TLBrace : TLParen;
+        const Tok close = braced ? TRBrace : TRParen;
         int depth = 0;
         for (; k < tokens.size() && tokens[k].kind != TEnd; ++k) {
-            if (tokens[k].kind == TLParen) ++depth;
-            else if (tokens[k].kind == TRParen && --depth == 0) break;
+            if (tokens[k].kind == open) ++depth;
+            else if (tokens[k].kind == close && --depth == 0) break;
         }
         if (k + 1 >= tokens.size()) return false;
         const Tok after = tokens[k + 1].kind;
-        if (after != TDot && after != TArrow) return false;
+        if (after != TDot && after != TArrow && !(braced && after == TLParen)) return false;
         return (typedefs.find(cur().text) != typedefs.end()) || is_class_name() || is_template_name_at(at);
     }
     bool is_decl_start() const {

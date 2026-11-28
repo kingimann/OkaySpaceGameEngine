@@ -46,7 +46,7 @@ const std::string kDir = "/tmp/okayms-el-" + std::to_string(static_cast<long>(ge
 bool build_runtime(Tally& tally, const std::string& cl, const std::string& root) {
     const std::string rt = root + "/tools/okayms/runtime";
     okayms::Archive archive;
-    for (const char* name : {"string", "printf", "startup", "mem", "eh"}) {
+    for (const char* name : {"string", "printf", "startup", "mem", "eh", "env"}) {
         const std::string obj = std::string(kDir) + "/rt_" + name + ".obj";
         const int rc = run(cl + " /I" + rt + " /c /Fo" + obj + " " + rt + "/" + name + ".c", std::string(kDir) + "/rt.log");
         CHECK(tally, rc == 0);
@@ -72,7 +72,7 @@ bool build_runtime(Tally& tally, const std::string& cl, const std::string& root)
                              // Round 36: the engine's lock (CoreThreads.hpp) in StringId.cpp
                              "InitializeCriticalSection", "EnterCriticalSection", "LeaveCriticalSection",
                              "DeleteCriticalSection",
-                             // Round 40: getenv (runtime/startup.c)
+                             // Round 40: getenv (runtime/env.c)
                              "GetEnvironmentVariableA"}) {
         okayms::ArchiveMember member;
         member.name = name;

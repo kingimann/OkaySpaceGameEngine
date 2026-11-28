@@ -14,48 +14,11 @@ __declspec(dllimport) void *GetStdHandle(unsigned int n);
 __declspec(dllimport) int WriteFile(void *h, void *buf, unsigned int n, unsigned int *wrote, void *ov);
 
 
-/* A big unsigned integer: little-endian 32-bit words. 100 words hold any binary64 value times 10^340. */
-#define OKAY_BN 100
-
-static void fbn_mul_small(unsigned int *a, int *n, unsigned int m) {
-    unsigned long long carry;
-    int i;
-    carry = 0;
-    for (i = 0; i < *n; i = i + 1) {
-        carry = carry + (unsigned long long)a[i] * m;
-        a[i] = (unsigned int)carry;
-        carry = carry >> 32;
-    }
-    if (carry != 0 && *n < OKAY_BN) {
-        a[*n] = (unsigned int)carry;
-        *n = *n + 1;
-    }
-}
-
-static void fbn_shl(unsigned int *a, int *n, int bits) {
-    int words;
-    int k;
-    int i;
-    words = bits / 32;
-    k = bits % 32;
-    if (*n == 0) return;
-    if (k != 0) {
-        unsigned int top;
-        top = a[*n - 1] >> (32 - k);
-        for (i = *n - 1; i > 0; i = i - 1) a[i] = (a[i] << k) | (a[i - 1] >> (32 - k));
-        a[0] = a[0] << k;
-        if (top != 0 && *n < OKAY_BN) {
-            a[*n] = top;
-            *n = *n + 1;
-        }
-    }
-    if (words > 0) {
-        if (*n + words > OKAY_BN) words = OKAY_BN - *n;
-        for (i = *n - 1; i >= 0; i = i - 1) a[i + words] = a[i];
-        for (i = 0; i < words; i = i + 1) a[i] = 0;
-        *n = *n + words;
-    }
-}
+/* A big unsigned integer: little-endian 32-bit words, at most 160 (string.c's OKAY_BN_LIMBS; any binary64 value times
+ * 10^340 fits). Multiplying and shifting left are string.c's (strtod uses them too). */
+#define OKAY_BN 160
+void __okay_bn_mul_add(unsigned int *a, int *n, unsigned int m, unsigned int add);
+void __okay_bn_shl(unsigned int *a, int *n, int bits);
 
 /* a >>= bits; *rest gets 0 when the bits shifted out were all zero, 1 when below half, 2 exactly half, 3 above. */
 static void fbn_shr(unsigned int *a, int *n, int bits, int *rest) {
@@ -135,15 +98,15 @@ static int okay_scaled_digits(unsigned long long m, int e, int s, int nearest, c
     int up;
     int len;
     int i;
-    char rev[400];
+    char rev[700];
     n = 0;
     if (m != 0) {
         a[0] = (unsigned int)m;
         a[1] = (unsigned int)(m >> 32);
         n = a[1] != 0 ? 2 : 1;
     }
-    if (e > 0) fbn_shl(a, &n, e);
-    for (i = 0; i < s; i = i + 1) fbn_mul_small(a, &n, 10);
+    if (e > 0) __okay_bn_shl(a, &n, e);
+    for (i = 0; i < s; i = i + 1) __okay_bn_mul_add(a, &n, 10, 0);
     rest = 0;
     if (e < 0) fbn_shr(a, &n, -e, &rest);
     k = s < 0 ? -s : 0;
@@ -216,7 +179,7 @@ static int okay_format_float(double v, char spec, int prec, int alt, char *out) 
     int n;
     int i;
     int x;
-    char digits[400];
+    char digits[700];
     int nd;
     int upper;
     int gstyle;

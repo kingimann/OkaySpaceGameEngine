@@ -4665,20 +4665,7 @@ struct Parser {
         to.struct_id = to_sid;
         to.pointers = 1;
         Node assign;
-        if (has_effects(p) && cur_locals != nullptr) {
-            Type held;
-            if (!static_type(p, &held)) held = void_ptr();
-            held.is_ref = false;
-            Local hidden;
-            hidden.name = "__vbp" + std::to_string(tmp_count++);
-            hidden.type = held;
-            place_local(cur_locals, hidden);
-            assign.kind = Node::Assign;
-            assign.op = TAssign;
-            assign.kids.push_back(node_name(hidden.name));
-            assign.kids.push_back(std::move(p));
-            p = node_name(hidden.name);
-        }
+        read_once(&p, &assign, "__vbp");
         Type bytes;
         bytes.base = 2;
         bytes.pointers = 1;
@@ -4720,14 +4707,7 @@ struct Parser {
             tern.kids.push_back(cast_node(to, int_node(0)));
             result = std::move(tern);
         }
-        if (assign.kind != Node::Assign) return result;
-        Node comma;
-        comma.kind = Node::Binary;
-        comma.op = TComma;
-        comma.type = to;
-        comma.kids.push_back(std::move(assign));
-        comma.kids.push_back(std::move(result));
-        return comma;
+        return after_assign(std::move(assign), std::move(result), to);
     }
     // A pointer p to class sid as a pointer to its base `base`, wherever that base is (a fixed offset or through a
     // virtual base); not checked for null. p itself when base is not a base of sid.
@@ -4794,32 +4774,41 @@ struct Parser {
         to.struct_id = sid;
         to.pointers = 1;
         Node assign;
-        if (has_effects(p) && cur_locals != nullptr) {
-            Type held;
-            if (!static_type(p, &held)) held = void_ptr();
-            held.is_ref = false;
-            Local hidden;
-            hidden.name = "__up" + std::to_string(tmp_count++);
-            hidden.type = held;
-            place_local(cur_locals, hidden);
-            assign.kind = Node::Assign;
-            assign.op = TAssign;
-            assign.kids.push_back(node_name(hidden.name));
-            assign.kids.push_back(std::move(p));
-            p = node_name(hidden.name);
-        }
+        read_once(&p, &assign, "__up");
         Node tern;
         tern.kind = Node::Ternary;
         tern.kids.push_back(p);
         tern.kids.push_back(offset_ptr(p, off, sid));
         tern.kids.push_back(cast_node(to, int_node(0)));
-        if (assign.kind != Node::Assign) return tern;
+        return after_assign(std::move(assign), std::move(tern), to);
+    }
+    // For a value the caller reads twice: when *p has side effects (and there is a function to hold a local), the store
+    // of its value into a hidden local (named from prefix) goes to *assign and *p becomes that local's name, so it is
+    // computed once ([expr.call] 7 and the like). *assign is left as it is otherwise.
+    void read_once(Node* p, Node* assign, const char* prefix) {
+        if (!has_effects(*p) || cur_locals == nullptr) return;
+        Type held;
+        if (!static_type(*p, &held)) held = void_ptr();
+        held.is_ref = false;
+        Local hidden;
+        hidden.name = prefix + std::to_string(tmp_count++);
+        hidden.type = held;
+        place_local(cur_locals, hidden);
+        assign->kind = Node::Assign;
+        assign->op = TAssign;
+        assign->kids.push_back(node_name(hidden.name));
+        assign->kids.push_back(std::move(*p));
+        *p = node_name(hidden.name);
+    }
+    // `(assign, value)` of type t when read_once made a store, else value.
+    static Node after_assign(Node assign, Node value, const Type& t) {
+        if (assign.kind != Node::Assign) return value;
         Node comma;
         comma.kind = Node::Binary;
         comma.op = TComma;
-        comma.type = to;
+        comma.type = t;
         comma.kids.push_back(std::move(assign));
-        comma.kids.push_back(std::move(tern));
+        comma.kids.push_back(std::move(value));
         return comma;
     }
     // True when `value` is a pointer (or an array) to one arithmetic type and `to` a pointer to another, so no implicit

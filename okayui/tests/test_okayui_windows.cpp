@@ -1427,6 +1427,15 @@ void TestTabBarSlides() {
 // Round 6: the label column (StyleVar_LabelColumn, the Inspector's labels on the left): every labelled field that starts a line has its
 // label in a column at the left and the field after it, so the fields line up; the item's rectangle covers the label; a press on the
 // label does not act on the field; a long label is cut before the field; a field after SameLine keeps the plain layout.
+// The window the label-column tests draw in: framed widgets, a 120-pixel label column, 420 x 400 at (20, 20). EndFieldsWindow closes it.
+bool BeginFieldsWindow() {
+    UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);
+    UI::PushStyleVar(UI::StyleVar_LabelColumn, 120.0f);
+    UI::SetNextWindowPos(V(20, 20), UI::Cond_Always); UI::SetNextWindowSize(V(420, 400), UI::Cond_Always);
+    return UI::Begin("Fields", nullptr, 0);
+}
+void EndFieldsWindow() { UI::End(); UI::PopStyleVar(2); }
+
 void TestLabelColumn() {
     RUN_SUITE("windows: the label column puts labels on the left and lines the fields up");
     Reset();
@@ -1436,10 +1445,7 @@ void TestLabelColumn() {
     UI::Rect rp{}, ra{}, re{}, rk{}, rn{}, rt{}, rlong{}, rsame{};
     float left = 0.0f, right = 0.0f;
     auto ui = [&] {
-        UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);
-        UI::PushStyleVar(UI::StyleVar_LabelColumn, 120.0f);
-        UI::SetNextWindowPos(V(20, 20), UI::Cond_Always); UI::SetNextWindowSize(V(420, 400), UI::Cond_Always);
-        if (UI::Begin("Fields", nullptr, 0)) {
+        if (BeginFieldsWindow()) {
             left = UI::GetCursorScreenPos().x; right = left + UI::GetContentRegionAvail().x;
             UI::DragFloat3("Position", pos, 0.1f, 0.0f, 0.0f, "%.2f"); rp = UI::GetItemRect();
             UI::SliderFloat("Amount", &amount, 0.0f, 1.0f, "%.2f");    ra = UI::GetItemRect();
@@ -1450,8 +1456,7 @@ void TestLabelColumn() {
             UI::Checkbox("A label far too long for the column", &other); rlong = UI::GetItemRect();
             UI::TextUnformatted("Then"); UI::SameLine(); UI::Checkbox("Beside", &other); rsame = UI::GetItemRect();
         }
-        UI::End();
-        UI::PopStyleVar(2);
+        EndFieldsWindow();
     };
     sim.Frames(3, ui);
     const UI::Rect rows[6] = {rp, ra, re, rk, rn, rt};
@@ -1481,6 +1486,162 @@ void TestLabelColumn() {
     for (int x = (int)(left + 114.0f); x < (int)(left + 119.0f); ++x)
         for (int y = (int)rlong.y + 2; y < (int)(rlong.y + rlong.h) - 2; ++y) clear = clear && PixelAt(b, x, y) == bg;
     CHECK(clear);
+}
+
+// Round 7: a labelled field put with SameLine after a field whose label is in the column (the Mesh Renderer's Cast Shadows, then Receive
+// Shadows) gets a row of its own with its label in the column too; a field after SameLine on a row the column did not start keeps the
+// plain layout (its label on the right), and so does one with no visible label.
+void TestLabelColumnSameLine() {
+    RUN_SUITE("windows: a field after SameLine on a label-column row gets its own row in the column");
+    Reset();
+    Sim sim(640, 480);
+    bool cast = true, receive = true, other = false; float health = 1.0f, maxv = 2.0f, hidden = 0.0f;
+    UI::Rect rc{}, rr{}, rh{}, rm{}, rx{}, rb{}, rafter{};
+    float left = 0.0f;
+    auto ui = [&] {
+        if (BeginFieldsWindow()) {
+            left = UI::GetCursorScreenPos().x;
+            UI::Checkbox("Cast Shadows", &cast);    rc = UI::GetItemRect();
+            UI::SameLine();
+            UI::Checkbox("Receive Shadows", &receive); rr = UI::GetItemRect();
+            UI::DragFloat("Health", &health);       rh = UI::GetItemRect();
+            UI::SameLine(); UI::SetNextItemWidth(60.0f);
+            UI::DragFloat("##hidden", &hidden);     rx = UI::GetItemRect();   // no visible label: stays on the row
+            UI::SameLine();
+            UI::DragFloat("Max", &maxv);            rm = UI::GetItemRect();   // after another item of the same row: its own row too
+            UI::Button("Reset");                    rb = UI::GetItemRect();
+            UI::SameLine();
+            UI::Checkbox("Uniform", &other);        rafter = UI::GetItemRect();   // the row began with a button: plain
+        }
+        EndFieldsWindow();
+    };
+    sim.Frames(3, ui);
+    CHECK(rr.y > rc.y + rc.h - 0.5f);                          // Receive Shadows is below Cast Shadows
+    CHECK(std::fabs(rr.x - left) < 0.5f);                      // and its rectangle starts at the left, its label in the column
+    CHECK(std::fabs(rx.y - rh.y) < 0.5f && rx.x > rh.x + 100.0f);   // a field with no visible label stays beside
+    CHECK(rm.y > rh.y + rh.h - 0.5f && std::fabs(rm.x - left) < 0.5f);
+    CHECK(std::fabs(rafter.y - rb.y) < 0.5f && rafter.x > rb.x + rb.w);   // after a button: the plain layout
+    // ticking the box of the moved field works (its box is after the column)
+    sim.Move(left + 120.0f + 6.0f, CenterY(rr)); sim.Frame(ui); sim.Down(); sim.Frame(ui); sim.Up(); sim.Frame(ui);
+    CHECK(!receive && cast);
+}
+
+// Round 7: SetNextItemWidth(-1) is Dear ImGui's "up to the right edge" even while a width is pushed (the editor's Inspector pushes its
+// value column's width; the object name field stopped short of the edge, as -1 was OkayUI's own "nothing set" mark).
+void TestNextItemWidthMinusOne() {
+    RUN_SUITE("windows: SetNextItemWidth(-1) reaches the right edge over a pushed width");
+    Reset();
+    Sim sim(640, 480);
+    char name[32] = "Cube";
+    UI::Rect rn{}, rp{};
+    float right = 0.0f;
+    auto ui = [&] {
+        UI::SetNextWindowPos(V(20, 20), UI::Cond_Always); UI::SetNextWindowSize(V(400, 300), UI::Cond_Always);
+        if (UI::Begin("W", nullptr, 0)) {
+            right = UI::GetCursorScreenPos().x + UI::GetContentRegionAvail().x;
+            UI::PushItemWidth(150.0f);
+            UI::SetNextItemWidth(-1.0f);
+            UI::InputText("##name", name, (int)sizeof name); rn = UI::GetItemRect();
+            UI::InputText("##plain", name, (int)sizeof name); rp = UI::GetItemRect();   // the pushed width again
+            UI::PopItemWidth();
+        }
+        UI::End();
+    };
+    sim.Frames(2, ui);
+    CHECK(rn.x + rn.w > right - 2.5f);
+    CHECK(std::fabs(rp.w - 150.0f) < 1.0f);
+}
+
+// Round 7: a modal whose content is taller than the display (the launcher's game details on a short window, with the cover art) is as
+// tall as the display allows and scrolls with the wheel; what is scrolled out of the box is not drawn there and cannot be clicked.
+void TestTallModalScrolls() {
+    RUN_SUITE("windows: a modal taller than the display is capped and scrolls");
+    Reset();
+    Sim sim(480, 300);
+    int clicks = 0;
+    UI::Rect first{}, last{};
+    auto ui = [&] {
+        UI::OpenPopup("Tall##m");
+        if (UI::BeginPopupModal("Tall##m", nullptr, UI::Window_AlwaysAutoResize)) {
+            for (int i = 0; i < 40; ++i) {
+                char b[32]; std::snprintf(b, sizeof b, "Row %d", i);
+                if (i == 39) { if (UI::Button("Last")) ++clicks; last = UI::GetItemRect(); }
+                else { UI::Text("%s", b); if (i == 0) first = UI::GetItemRect(); }
+            }
+            UI::EndPopup();
+        }
+    };
+    sim.Frames(4, ui);
+    {   // the box ends 8 pixels above the display's bottom: the dimmed page shows below it, the dialog just above
+        const Bitmap& b = sim.Draw(0, 0, 0);
+        CHECK(PixelAt(b, 240, 297) == PixelAt(b, 2, 297) && PixelAt(b, 240, 288) != PixelAt(b, 2, 288));
+    }
+    CHECK(last.y > 300.0f);                                                      // the last row is below it for now
+    // a click where the last button would be if the box were not capped does nothing (it is outside the box anyway)
+    const float firstY = first.y;
+    sim.Move(240, 150);
+    for (int i = 0; i < 40; ++i) { sim.wheel = -1.0f; sim.Frame(ui); }
+    sim.Frames(2, ui);
+    CHECK(first.y < firstY - 50.0f);                                             // the content moved up
+    CHECK(last.y + last.h <= 300.0f - 8.0f + 0.5f && last.y >= 8.0f);           // and the last row is in the box
+    sim.Click(last.x + last.w * 0.5f, last.y + last.h * 0.5f, ui);
+    CHECK(clicks == 1);
+}
+
+// Round 7: StyleVar_FrameBorderSize draws an outline in Col_Border around framed controls (a button) even when the design draws none
+// (the editor's "Delete GameObject" outline, the New Project form's red outline on a bad name, did not show); WindowBorderSize does not.
+void TestFrameBorder() {
+    RUN_SUITE("windows: FrameBorderSize outlines a button in Col_Border");
+    Reset();
+    Sim sim(320, 200);
+    UI::Rect rb{}, rw{};
+    bool frame = true;
+    auto ui = [&] {
+        UI::SetNextWindowPos(V(10, 10), UI::Cond_Always); UI::SetNextWindowSize(V(300, 180), UI::Cond_Always);
+        if (UI::Begin("B", nullptr, 0)) {
+            UI::PushStyleColor(UI::Col_Border, UI::Vec4{1.0f, 0.0f, 0.0f, 1.0f});
+            UI::PushStyleVar(frame ? UI::StyleVar_FrameBorderSize : UI::StyleVar_WindowBorderSize, 1.0f);
+            UI::Button("Delete", V(200, 0)); rb = UI::GetItemRect();
+            UI::PopStyleVar(); UI::PopStyleColor();
+            UI::Button("Plain", V(200, 0)); rw = UI::GetItemRect();
+        }
+        UI::End();
+    };
+    UI::Style().controlBorders = false;   // a design with no outlines on controls (the editor's)
+    sim.Frames(2, ui);
+    const Bitmap& b = sim.Draw(0, 0, 0);
+    const unsigned red = Rgba(255, 0, 0);
+    int edge = 0;
+    for (int x = (int)rb.x + 8; x < (int)(rb.x + rb.w) - 8; ++x) if (PixelAt(b, x, (int)rb.y) == red) ++edge;
+    CHECK(edge > 150);                                   // the top edge is red
+    UI::Rect rc{};
+    {   // a clear button (the editor's Delete GameObject: no fill, red text on an outline) is an outline, not a block of the outline colour
+        auto clear = [&] {
+            UI::SetNextWindowPos(V(10, 10), UI::Cond_Always); UI::SetNextWindowSize(V(300, 180), UI::Cond_Always);
+            if (UI::Begin("B", nullptr, 0)) {
+                UI::PushStyleColor(UI::Col_Border, UI::Vec4{1.0f, 0.0f, 0.0f, 1.0f});
+                UI::PushStyleColor(UI::Col_Bg, UI::Vec4{0.0f, 0.0f, 0.0f, 0.0f});
+                UI::PushStyleVar(UI::StyleVar_FrameBorderSize, 1.0f);
+                UI::Button("##clear", V(200, 0)); rc = UI::GetItemRect();
+                UI::PopStyleVar(); UI::PopStyleColor(2);
+            }
+            UI::End();
+        };
+        sim.Frames(2, clear);
+        const Bitmap& bc = sim.Draw(0, 0, 0);
+        CHECK(PixelAt(bc, (int)(rc.x + rc.w * 0.5f), (int)rc.y) == red);
+        CHECK(PixelAt(bc, (int)(rc.x + rc.w * 0.5f), (int)(rc.y + rc.h * 0.5f)) != red);
+    }
+    int plain = 0;
+    for (int x = (int)rw.x + 8; x < (int)(rw.x + rw.w) - 8; ++x) if (PixelAt(b, x, (int)rw.y) == red) ++plain;
+    CHECK(plain == 0);                                   // popped: the next button has none
+    frame = false;
+    Reset(); UI::Style().controlBorders = false;
+    sim.Frames(2, ui);
+    const Bitmap& b2 = sim.Draw(0, 0, 0);
+    int win = 0;
+    for (int x = (int)rb.x + 8; x < (int)(rb.x + rb.w) - 8; ++x) if (PixelAt(b2, x, (int)rb.y) == red) ++win;
+    CHECK(win == 0);                                     // WindowBorderSize is the window's, not the button's
 }
 
 // Round 6 audit: with Dear ImGui's text rows, AlignTextToFramePadding puts a label on the text line of the framed field after it (it did
@@ -1568,6 +1729,10 @@ int main() {
     TestNavRows();
     TestTabBarSlides();
     TestLabelColumn();
+    TestLabelColumnSameLine();
+    TestFrameBorder();
+    TestTallModalScrolls();
+    TestNextItemWidthMinusOne();
     TestTextAlignment();
     TestManyOpenStates();
     TestDragAcrossWindows();

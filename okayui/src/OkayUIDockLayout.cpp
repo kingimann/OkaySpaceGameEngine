@@ -283,8 +283,28 @@ bool DockLayout::SetActive(const std::string& w) {
     const int id = NodeOf(w);
     if (!id) return false;
     Node* n = Mut(id);
-    for (size_t i = 0; i < n->tabs.size(); ++i) if (n->tabs[i] == w) { if (n->active != (int)i) { n->active = (int)i; ++version_; } return true; }
+    for (size_t i = 0; i < n->tabs.size(); ++i) if (n->tabs[i] == w) { n->held.clear(); if (n->active != (int)i) { n->active = (int)i; ++version_; } return true; }
     return false;
+}
+
+bool DockLayout::ShowInstead(const std::string& w) {
+    const int id = NodeOf(w);
+    if (!id) return false;
+    Node* n = Mut(id);
+    for (size_t i = 0; i < n->tabs.size(); ++i) {
+        if (n->tabs[i] != w) continue;
+        if (n->held.empty() && n->active != (int)i && n->active >= 0 && n->active < (int)n->tabs.size()) n->held = n->tabs[(size_t)n->active];
+        if (n->active != (int)i) { n->active = (int)i; ++version_; }
+        return true;
+    }
+    return false;
+}
+
+std::string DockLayout::ChosenHeld(int leaf) const {
+    const Node* n = Find(leaf);
+    if (!n || n->held.empty()) return std::string();
+    for (const std::string& t : n->tabs) if (t == n->held) return t;
+    return std::string();
 }
 
 bool DockLayout::SetNoTabBar(int leaf, bool on) {
@@ -611,7 +631,9 @@ std::string DockLayout::Save() const {
             std::snprintf(buf, sizeof buf, "%.9g", (double)n.ratio);
             s += "node " + std::to_string(n.id) + " split " + (n.horizontal ? "h " : "v ") + buf + " " + std::to_string(n.child[0]) + " " + std::to_string(n.child[1]) + "\n";
         } else {
-            s += "node " + std::to_string(n.id) + " leaf " + std::to_string(n.active);
+            int act = n.active;   // the person's choice: a tab shown only in its place (ShowInstead) is not saved
+            for (size_t k = 0; k < n.tabs.size() && !n.held.empty(); ++k) if (n.tabs[k] == n.held) act = (int)k;
+            s += "node " + std::to_string(n.id) + " leaf " + std::to_string(act);
             for (const std::string& t : n.tabs) s += " " + Escape(t);
             s += "\n";
         }

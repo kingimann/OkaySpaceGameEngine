@@ -429,6 +429,7 @@ bool g_framedWidgets = false;
 // the same line sits on the field's text line (the New Project form's "Name" and "Location" sat above their fields' text). Any item
 // placed clears it (place()), so it never reaches a text further down.
 bool g_alignFrameNext = false;
+bool g_frameBorder = false;   // StyleVar_FrameBorderSize above 0: buttons and fields are outlined in Col_Border (controlBox, text fields)
 float g_labelCol = 0.0f;   // StyleVar_LabelColumn: 0 off, else the label column's width (below 1: a share of the row); see LabelColumn
 float g_childRounding = -1.0f;   // StyleVar_ChildRounding / GetStyle().ChildRounding: the corners of children (< 0: the frame rounding)
 // A pushed StyleVar_WindowPadding (y; < 0 = none pushed): a framed or padded child (the flags form of BeginChild) then pads its content by
@@ -441,14 +442,15 @@ float g_childPadY = -1.0f;
 // Item-width override: SetNextItemWidth (one-shot) / PushItemWidth (scoped). availW()
 // returns this instead of the full remaining width when set, so callers can size a
 // widget explicitly. Always clamped to what actually remains on the line.
-float g_nextItemW = -1.0f;
+float g_nextItemW = kItemWUnset;
 float g_itemWStack[16];
 int   g_itemWTop = 0;
 int   g_winItemWDepth = 0;   // item-width stack height just above the default SetWindowItemWidthDefault pushed (0: none pushed)
 // Remaining width from the next item's left edge to the content's right edge.
 float availW() {
     float real = g_lay.ox + g_lay.contentW - cursorX();
-    float over = g_nextItemW > 0.0f ? g_nextItemW : (g_itemWTop > 0 ? g_itemWStack[g_itemWTop - 1] : -1.0f);
+    // a negative one-shot width (SetNextItemWidth(-1)) reaches the right edge whatever width is pushed (CalcItemWidth takes its margin off)
+    float over = g_nextItemW > 0.0f ? g_nextItemW : (g_nextItemW != kItemWUnset ? -1.0f : (g_itemWTop > 0 ? g_itemWStack[g_itemWTop - 1] : -1.0f));
     if (over > 0.0f && over < real) return over;
     return real;
 }
@@ -491,7 +493,7 @@ void place(float w, float h, float& x, float& y) {
     // item after a tall one on the same line used to let the next line overlap the tall one).
     const float bottom = y + h + g_lay.spacingY;
     g_lay.cy = (sameLine && g_lay.cy > bottom) ? g_lay.cy : bottom;
-    g_nextItemW = -1.0f;   // a one-shot SetNextItemWidth applies to just this item
+    g_nextItemW = kItemWUnset;   // a one-shot SetNextItemWidth applies to just this item
 }
 
 
@@ -527,22 +529,32 @@ void quad(float x, float y, float w, float h, const unsigned char c[4]) {
 
 // A textured quad: binds `tex`, samples uv [u0,v0]..[u1,v1], modulated by `tint`
 // (use white for the raw image). Reverts to the untextured state afterward so the
-// next flat quad starts a new span. Textured geometry always goes to the main batch.
+// next flat quad starts a new span. It goes to the batch that is active, like a flat quad: inside a popup
+// body that is the overlay, so a picture in a popup is drawn over the popup's background (round 7: it went
+// to the main batch, under the popup, and never showed).
 void texQuad(float x, float y, float w, float h, Tex tex,
              float u0, float v0, float u1, float v1, const unsigned char tint[4]) {
-    if (g_cullRow) return;
-    setTexture(tex);
-    if (g_nv + 4 > kMaxVerts || g_ni + 6 > kMaxIdx) { noteDrop(); setTexture(g_defTex); return; }
+    const Vec2 p[4] = { Vec2{x, y}, Vec2{x + w, y}, Vec2{x + w, y + h}, Vec2{x, y + h} };
+    const Vec2 uv[4] = { Vec2{u0, v0}, Vec2{u1, v0}, Vec2{u1, v1}, Vec2{u0, v1} };
+    texPoly(tex, p, uv, 4, tint);
+}
+// A textured convex polygon: a fan from point 0, each point with its own texture coordinate, in the batch that is active (see texQuad).
+void texPoly(Tex tex, const Vec2* p, const Vec2* uv, int n, const unsigned char tint[4]) {
+    if ((g_cullRow && !g_toOverlay) || n < 3) return;
+    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
+    int*        I = g_toOverlay ? g_ovIdx   : g_idx;
+    int&        nv = g_toOverlay ? g_onv : g_nv;
+    int&        ni = g_toOverlay ? g_oni : g_ni;
+    if (nv + n > kMaxVerts || ni + (n - 2) * 3 > kMaxIdx) { noteDrop(); return; }
+    bindTexture(tex);
     const VtxColor sc = toColor(tint);
-    const int base = g_nv;
-    BatchVertex v; v.color = sc;
-    v.position.x = x;     v.position.y = y;     v.tex_coord.x = u0; v.tex_coord.y = v0; g_verts[g_nv++] = v;
-    v.position.x = x + w; v.position.y = y;     v.tex_coord.x = u1; v.tex_coord.y = v0; g_verts[g_nv++] = v;
-    v.position.x = x + w; v.position.y = y + h; v.tex_coord.x = u1; v.tex_coord.y = v1; g_verts[g_nv++] = v;
-    v.position.x = x;     v.position.y = y + h; v.tex_coord.x = u0; v.tex_coord.y = v1; g_verts[g_nv++] = v;
-    g_idx[g_ni++] = base + 0; g_idx[g_ni++] = base + 1; g_idx[g_ni++] = base + 2;
-    g_idx[g_ni++] = base + 0; g_idx[g_ni++] = base + 2; g_idx[g_ni++] = base + 3;
-    setTexture(g_defTex);
+    const int base = nv;
+    for (int i = 0; i < n; ++i) {
+        BatchVertex v; v.color = sc; v.position.x = p[i].x; v.position.y = p[i].y; v.tex_coord.x = uv[i].x; v.tex_coord.y = uv[i].y;
+        V[nv++] = v;
+    }
+    for (int i = 1; i + 1 < n; ++i) { I[ni++] = base; I[ni++] = base + i; I[ni++] = base + i + 1; }
+    bindTexture(g_defTex);
 }
 
 // A quad from four arbitrary corners (for rotated/skewed shapes and thick lines).
@@ -1068,7 +1080,12 @@ void navFrameStart() {
 // A control's box: the design's outline when it has one (Theme::controlBorders), then the fill.
 void controlBox(float x, float y, float w, float h, float rad, const unsigned char* fill) {
     const float b = g_theme.borderPx;
-    if (g_theme.controlBorders && w > 2.0f * b && h > 2.0f * b) {
+    if ((g_theme.controlBorders || g_frameBorder) && w > 2.0f * b && h > 2.0f * b) {
+        if (fill[3] < 255) {   // a see-through fill (a clear button): the outline is a ring, not a block of the outline colour under the fill
+            rrect(x, y, w, h, rad, fill);
+            ringRect(x, y, w, h, rad, b, g_theme.border);
+            return;
+        }
         rrect(x, y, w, h, rad, g_theme.border);
         rrect(x + b, y + b, w - 2.0f * b, h - 2.0f * b, rad > b ? rad - b : 0.0f, fill);
         return;
@@ -1311,7 +1328,7 @@ void BeginFrame(const Input& in) {
     g_colTop = 0;
     while (g_textScaleTop > 0) PopTextScale();   // an unbalanced PushTextScale never leaks into the next frame
     g_ncards = 0;                        // reset card stack (BeginCard reserves per frame)
-    g_nextItemW = -1.0f; g_itemWTop = 0; g_winItemWDepth = 0;   // reset item-width overrides
+    g_nextItemW = kItemWUnset; g_itemWTop = 0; g_winItemWDepth = 0;   // reset item-width overrides
     g_nspans = 0; g_clipTop = 0; g_clipBase = 0;           // reset draw spans/stack
     g_curClipOn = false; g_curTex = g_defTex;
     g_childTop = 0;                        // reset child-region stack
@@ -1557,7 +1574,10 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
     // Rounded box (focused gets an accent border hint). With Dear ImGui's framed look (StyleVar_FramedWidgets) a frame has no border, as
     // with the editor's FrameBorderSize of 0: only the frame colour, lighter when hovered and while it has the keyboard.
     const float rd = rnd();
-    if (g_framedWidgets) rrect(x, y, w, h, rd, pick(focused ? Col_FrameBgActive : (inside ? Col_FrameBgHovered : Col_FrameBg), g_theme.field));
+    if (g_framedWidgets) {
+        rrect(x, y, w, h, rd, pick(focused ? Col_FrameBgActive : (inside ? Col_FrameBgHovered : Col_FrameBg), g_theme.field));
+        if (g_frameBorder) ringRect(x, y, w, h, rd, std::max(1.0f, b), g_theme.border);   // FrameBorderSize: Dear ImGui's frame border
+    }
     else {
         // The design's field: the field colour (a touch lighter under the pointer), an outline when the design has them or the
         // field has the keyboard (then in the accent), and the focus ring around it while it has the keyboard.
@@ -1565,7 +1585,7 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
         mixColor(g_theme.field, g_theme.ink, 0.04f, hv);
         const unsigned char* fill = stateColor(id, inside && !focused, false, pick(Col_FrameBg, g_theme.field), pick(Col_FrameBgHovered, hv), hv, st);
         if (focused) fill = pick(Col_FrameBgActive, g_theme.field);
-        const bool edge = focused || g_theme.controlBorders;
+        const bool edge = focused || g_theme.controlBorders || g_frameBorder;
         if (edge && w > 2.0f * b && h > 2.0f * b) {
             rrect(x, y, w, h, rd, focused ? g_theme.accent : g_theme.border);
             rrect(x + b, y + b, w - 2.0f * b, h - 2.0f * b, rd > b ? rd - b : 0.0f, fill);
@@ -2469,6 +2489,8 @@ void PushStyleVar(StyleVar var, Vec2 value) {
                                      g_framePadX = std::isfinite(value.x) ? std::min(std::max(value.x, 0.0f), 64.0f) : -1.0f; break;
         case StyleVar_ScrollbarSize: s.a = g_sbSize; g_sbSize = std::isfinite(value.x) && value.x >= 4.0f ? std::min(value.x, 64.0f) : -1.0f; break;
         case StyleVar_FramedWidgets: s.a = g_framedWidgets ? 1.0f : 0.0f; g_framedWidgets = std::isfinite(value.x) && value.x != 0.0f; break;
+        case StyleVar_FrameBorderSize: s.a = g_theme.borderPx; s.b = g_frameBorder ? 1.0f : 0.0f;
+                                     g_theme.borderPx = value.x; g_frameBorder = std::isfinite(value.x) && value.x > 0.0f; break;
         case StyleVar_LabelColumn:   s.a = g_labelCol; g_labelCol = std::isfinite(value.x) && value.x > 0.0f ? std::min(value.x, 4096.0f) : 0.0f; break;
         case StyleVar_ButtonTextAlign: s.a = g_btnAlignX; g_btnAlignX = std::isfinite(value.x) ? std::min(1.0f, std::max(0.0f, value.x)) : 0.5f; break;
         case StyleVar_TextRowHeight: s.a = g_textRowH; g_textRowH = !std::isfinite(value.x) ? 0.0f : (value.x > 0.0f ? std::min(value.x, 4096.0f) : (value.x < 0.0f ? -1.0f : 0.0f)); break;
@@ -2498,6 +2520,7 @@ void PopStyleVar(int count) {
             case StyleVar_ScrollbarSize: g_sbSize = s.a; break;
             case StyleVar_FramedWidgets: g_framedWidgets = s.a != 0.0f; break;
             case StyleVar_LabelColumn:   g_labelCol = s.a; break;
+            case StyleVar_FrameBorderSize: g_theme.borderPx = s.a; g_frameBorder = s.b != 0.0f; break;
             case StyleVar_CellPadding:   g_cellPadX = s.a; g_cellPadY = s.b; break;
             case StyleVar_PopupPadding:  g_popupPadX = s.a; g_popupPadY = s.b; break;
             case StyleVar_PopupWidth:    g_popupW = s.a; break;
@@ -2517,10 +2540,29 @@ static float labelColumnHere() {
     return col < 40.0f || row - col < 40.0f ? 0.0f : col;   // too narrow for a column: the plain layout
 }
 float LabelColumnWidth() { return labelColumnHere(); }
+void ui_core::fitWithDots(const char* text, float room, char* out, std::size_t cap) {
+    if (!out || cap < 4) { if (out && cap) out[0] = 0; return; }
+    std::snprintf(out, cap, "%s", text ? text : "");
+    if (labelW(out) <= room) return;
+    std::size_t n = std::strlen(out);
+    if (n + 4 > cap) n = cap - 4;
+    while (n > 0) {
+        do { --n; } while (n > 0 && ((unsigned char)out[n] & 0xC0) == 0x80);   // back to a character's first byte
+        std::memcpy(out + n, "...", 4);
+        if (labelW(out) <= room) return;
+    }
+    std::memcpy(out, "...", 4);
+}
 LabelColumn::LabelColumn(const char* label) {
     if (!label) return;
     const VisLabel vis(label);
     if (!vis.b[0]) return;
+    // A labelled field put with SameLine on a row that a column field started (Cast Shadows, then Receive Shadows) gets a row of its own,
+    // its label in the column too: one label column down the panel, no label on the right of a box (round 7).
+    if (g_labelCol > 0.0f && g_lay.active && g_lay.pendingSameLine && !g_posOverride && g_lay.colRowFrame == GetFrameCount() &&
+        g_lay.colRowSeed == g_lay.seed && (g_lay.hasLineTop ? g_lay.lineTopY : g_lay.prevY) == g_lay.colRowY) {
+        g_lay.pendingSameLine = false; g_lay.sameLineAbs = false; g_lay.sameLineSpacing = -1.0f;
+    }
     const float col = labelColumnHere();
     if (col <= 0.0f) return;
     on = true; this->col = col; savedIndent = g_lay.indent; left = leftEdge();
@@ -2530,19 +2572,11 @@ LabelColumn::LabelColumn(const char* label) {
 void LabelColumn::placed(float y, float h) {
     if (!on || done) return;
     done = true;
+    g_lay.colRowY = y; g_lay.colRowSeed = g_lay.seed; g_lay.colRowFrame = GetFrameCount();
     g_lay.indent = savedIndent;
     // the label, cut to the column (less a gap) with "..." on whole characters
-    const float room = col - 8.0f;
     char shown[sizeof text + 4];
-    std::snprintf(shown, sizeof shown, "%s", text);
-    if (labelW(shown) > room) {
-        std::size_t n = std::strlen(shown);
-        while (n > 0) {
-            do { --n; } while (n > 0 && ((unsigned char)shown[n] & 0xC0) == 0x80);   // back to a character's first byte
-            std::memcpy(shown + n, "...", 4);
-            if (labelW(shown) <= room) break;
-        }
-    }
+    fitWithDots(text, col - 8.0f, shown, sizeof shown);
     drawText(left, y + (h - textH()) * 0.5f, shown, g_theme.textScale, g_theme.text);
 }
 void LabelColumn::finish() {
@@ -3977,8 +4011,8 @@ bool IsItemDeactivatedAfterEdit() {
 // Transform's three axis cells, ran over the label column and cut "Position" to "Pos"). -1 is "the whole row" (OkayUI's unset mark).
 float CalcItemWidth() {
     if (!g_lay.active) return 0.0f;
-    const float over = g_nextItemW != -1.0f && g_nextItemW < 0.0f ? g_nextItemW : (g_nextItemW > 0.0f ? 0.0f : (g_itemWTop > 0 ? g_itemWStack[g_itemWTop - 1] : 0.0f));
-    if (over < 0.0f && over != -1.0f && std::isfinite(over)) return std::max(1.0f, realAvailW() + over);
+    const float over = g_nextItemW != kItemWUnset && g_nextItemW < 0.0f ? g_nextItemW : (g_nextItemW > 0.0f ? 0.0f : (g_itemWTop > 0 ? g_itemWStack[g_itemWTop - 1] : 0.0f));
+    if (over < 0.0f && (over != -1.0f || g_nextItemW == -1.0f) && std::isfinite(over)) return std::max(1.0f, realAvailW() + over);
     return availW();
 }
 bool BeginPopupContextWindow(const char* id) {
@@ -4052,7 +4086,7 @@ void ResetState() {
     g_sortSpecsFor = 0; g_sortSpecsOut = nullptr;
     g_childTop = g_popupTop = g_colTop = g_idTop = g_idSkipped = g_itemWTop = g_clipTop = g_clipBase = 0;
     g_textScaleTop = 0; g_ncards = 0; g_ntoasts = 0;
-    g_idSeed = 0; g_nextItemW = -1.0f; g_pinNext = false; g_bareNext = false; g_resizeNext = false; g_noTitleNext = false;
+    g_idSeed = 0; g_nextItemW = kItemWUnset; g_pinNext = false; g_bareNext = false; g_resizeNext = false; g_noTitleNext = false;
     DockReset();
     StateStorageReset();
     ColorPickerReset();
@@ -4510,6 +4544,7 @@ OKAYUI_CONTEXT_STATE(
     OKAYUI_CTX_VAR(ui_core::g_childRounding),
     OKAYUI_CTX_VAR(ui_core::g_framedWidgets),
     OKAYUI_CTX_VAR(ui_core::g_labelCol),
+    OKAYUI_CTX_VAR(ui_core::g_frameBorder),
     OKAYUI_CTX_VAR(ui_core::g_alignFrameNext),
     OKAYUI_CTX_VAR(ui_core::g_framePadX),
     OKAYUI_CTX_VAR(ui_core::g_styleIndent),

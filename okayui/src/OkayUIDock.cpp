@@ -30,6 +30,11 @@ std::string Display(const std::string& name) {
 
 struct TabRect { std::string name; int node = 0; int index = 0; Rect r, close; float ideal = 0.0f; float shownX = 0.0f; };   // shownX: where it is drawn (DockTabInfo::shown)
 
+float TabTextInset();
+// The room a tab's label has (before its close box), and whether the label is longer than that (it is drawn ending in "...").
+float TabLabelRoom(const TabRect& t) { return t.r.w - t.close.w - TabTextInset(); }
+bool TabLabelCut(const TabRect& t) { return ui_core::labelW(Display(t.name).c_str()) > TabLabelRoom(t); }
+
 struct Ctx {
     DockLayout layout;
     long long spaceFrame = -10;
@@ -315,13 +320,19 @@ void DockSpace(Rect area) {
     for (size_t i = c.reserve.size(); i-- > 0;) if (!c.layout.Find(c.reserve[i].first)) c.reserve.erase(c.reserve.begin() + (std::ptrdiff_t)i);
     if (c.seen.size() > 256)   // (titles with counts in them come and go: forget names not seen for a while)
         for (auto it = c.seen.begin(); it != c.seen.end();) { if (it->second < frame - 600) it = c.seen.erase(it); else ++it; }
-    {   // a leaf whose chosen window is not submitted shows its first submitted one instead, as Dear ImGui's dock does
-        std::vector<std::string> pick;
+    {   // a leaf whose chosen window is not submitted shows its first submitted one instead, as Dear ImGui's dock does; the choice is held
+        // (saved as the leaf's choice) and comes back once that window is drawn again (round 7: a panel drawn only after a project opens
+        // lost its place as the shown side tab at every restart)
+        std::vector<std::string> pick, back;
         for (const DockLayout::Node& n : c.layout.Nodes()) {
-            if (n.IsSplit() || n.tabs.empty() || c.Submitted(n.tabs[(size_t)n.active])) continue;
+            if (n.IsSplit() || n.tabs.empty()) continue;
+            const std::string held = c.layout.ChosenHeld(n.id);
+            if (!held.empty() && c.Submitted(held)) { back.push_back(held); continue; }
+            if (c.Submitted(n.tabs[(size_t)n.active])) continue;
             for (const std::string& t : n.tabs) if (c.Submitted(t)) { pick.push_back(t); break; }
         }
-        for (const std::string& t : pick) c.layout.SetActive(t);
+        for (const std::string& t : back) c.layout.SetActive(t);
+        for (const std::string& t : pick) c.layout.ShowInstead(t);
     }
     Rebuild(c);
 
@@ -490,9 +501,13 @@ void DockSpace(Rect area) {
         const bool chosen = n && n->active == t.index, overTab = !underFloat && c.kind == Ctx::None && In(t.r, m);
         const bool dragged = c.kind == Ctx::TabDrag && c.dragWin == t.name;
         {   // the label, clipped to the tab minus its close box: the chosen tab and the one under the pointer in the text colour, the others dimmer
-            const Vec2 ts = CalcTextSize(label.c_str());
+            // a label longer than the room before the close box ends in "..." (round 7: narrow strips at 150% cut "Problems" to "Problen")
+            char shown[160];
+            ui_core::fitWithDots(label.c_str(), TabLabelRoom(t), shown, sizeof shown);
+            if (overTab && !dragged && c.kind == Ctx::None && std::strcmp(shown, label.c_str()) != 0) SetTooltip("%s", label.c_str());   // the whole name
+            const Vec2 ts = CalcTextSize(shown);
             PushClipRect(t.r.x, t.r.y, std::max(1.0f, t.r.w - t.close.w), t.r.h);
-            dl.AddText(V(t.r.x + TabTextInset(), t.r.y + (t.r.h - ts.y) * 0.5f), (chosen || overTab) && !dragged ? txt : dim, label.c_str());
+            dl.AddText(V(t.r.x + TabTextInset(), t.r.y + (t.r.h - ts.y) * 0.5f), (chosen || overTab) && !dragged ? txt : dim, shown);
             PopClipRect();
         }
         if (dragged) dl.AddRectFilled(V(t.r.x, t.r.y), V(t.r.x + t.r.w, t.r.y + t.r.h), ColorMulAlpha(track, 0.55f));   // its place while it is dragged away
@@ -593,6 +608,7 @@ std::vector<DockTabInfo> GetDockTabs() {
         DockTabInfo i; i.window = t.name; i.node = t.node; i.index = t.index; i.rect = t.r; i.idealWidth = t.ideal; i.shown = t.r; i.shown.x = t.shownX;
         i.selected = n && n->active == t.index;
         i.held = c.kind == Ctx::TabPress && c.moving && t.name == c.dragWin;
+        i.cut = TabLabelCut(t);
         out.push_back(i);
     }
     return out;

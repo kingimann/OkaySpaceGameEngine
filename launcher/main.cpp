@@ -16247,15 +16247,15 @@ int main(int argc, char** argv) {
             auto drawDetails = [&](const PL::PlayGame& g, float w, bool inPopup) {
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 const ImVec2 p0 = ImGui::GetCursorScreenPos();
-                // (No art in the popup: a cover drawn in an OkayUI popup did not show under Xvfb on 2026-11-28; cause not found.)
-                const float artH = inPopup ? 0.0f : std::floor(w * 0.5625f), r = UiPx(12.0f);
-                if (!inPopup) DrawGameArt(dl, g.path, g.name, p0, ImVec2(p0.x + w, p0.y + artH), r);
+                // The art in the popup too (round 7: a picture in an OkayUI popup was drawn under the popup's background; fixed in OkayUI).
+                const float artH = std::floor(w * 0.5625f), r = UiPx(12.0f);
+                DrawGameArt(dl, g.path, g.name, p0, ImVec2(p0.x + w, p0.y + artH), r);
                 if (!inPopup) {
                     const float cd = UiPx(28.0f);
                     ImGui::SetCursorScreenPos(ImVec2(p0.x + w - cd - UiPx(8.0f), p0.y + UiPx(8.0f)));
                     if (RoundIconButton("##closesheet", kRibClose, cd, okaytheme::Shade(150), okaytheme::Shade(210), okaytheme::OnColorU32(0.95f), "Close (Esc)")) s_playSel.clear();
                 }
-                ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + artH + (inPopup ? 0.0f : UiPx(14.0f))));
+                ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + artH + UiPx(14.0f)));
                 ImGui::SetWindowFontScale(1.30f);
                 const std::string nm = FitText(g.name, w);
                 ImGui::TextUnformatted(nm.c_str());

@@ -327,23 +327,8 @@ void DrawList::AddText(Vec2 pos, Color32 col, const char* text, float scale) con
 
 void DrawList::AddImage(Tex tex, Vec2 mn, Vec2 mx, Vec2 uv0, Vec2 uv1, Color32 tint) const {
     if (!tex || !finite2(mn) || !finite2(mx) || mx.x <= mn.x || mx.y <= mn.y) return;
-    ListScope s(false, bottomHost); unsigned char c[4]; unpack(tint, c);   // textured geometry always goes to the main batch
+    ListScope s(false, bottomHost); unsigned char c[4]; unpack(tint, c);   // in the batch the widgets around it use (a popup's: the overlay)
     texQuad(mn.x, mn.y, mx.x - mn.x, mx.y - mn.y, tex, uv0.x, uv0.y, uv1.x, uv1.y, c);
-}
-
-// A textured convex polygon: a fan from point 0, each point with its own texture coordinate.
-static void texPoly(Tex tex, const Vec2* p, const Vec2* uv, int n, const unsigned char tint[4]) {
-    if (g_cullRow || n < 3) return;
-    setTexture(tex);
-    if (g_nv + n > kMaxVerts || g_ni + (n - 2) * 3 > kMaxIdx) { noteDrop(); setTexture(g_defTex); return; }
-    const VtxColor sc = toColor(tint);
-    const int base = g_nv;
-    for (int i = 0; i < n; ++i) {
-        BatchVertex v; v.color = sc; v.position.x = p[i].x; v.position.y = p[i].y; v.tex_coord.x = uv[i].x; v.tex_coord.y = uv[i].y;
-        g_verts[g_nv++] = v;
-    }
-    for (int i = 1; i + 1 < n; ++i) { g_idx[g_ni++] = base; g_idx[g_ni++] = base + i; g_idx[g_ni++] = base + i + 1; }
-    setTexture(g_defTex);
 }
 
 Vec2 Font::CalcTextSizeA(float size, float, float, const char* text, const char** remaining) const {

@@ -116,6 +116,36 @@ inline Outcome StageFromUrls(const std::string& name, const std::vector<std::str
     return last;
 }
 
+// ---- the tool programs (owner, 2026-11-28: "Browser is not installed") ----------------------------------------------------------
+// OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe and OkaySpaceVisualScript.exe (okayversions::kToolAssets) ship in Tools/ beside the editor.
+// An update installs each one the version list has with a valid SHA-256, by the same Stage / CommitAll rules as the player. A list from
+// before they were published (or a tool without a usable checksum) is no error: that tool is simply not installed. A repair (same version)
+// downloads only the tools that are missing.
+
+struct ToolDownload {
+    std::string name;                    ///< the name in versions.json and on the server ("OkaySpaceBrowser.exe")
+    fs::path dest;                       ///< where it goes: where it is now (Tools/ first, then beside the launcher), else <launcherDir>/Tools
+    const okayversions::FileInfo* check = nullptr;   ///< the entry's size and SHA-256 (points into `entry`)
+};
+
+/// The tool programs to download for `entry` into the install at `launcherDir`. `repair`: only the ones that are not there.
+inline std::vector<ToolDownload> PlanTools(const okayversions::Entry* entry, const fs::path& launcherDir, bool repair) {
+    std::vector<ToolDownload> out;
+    if (!entry) return out;
+    std::error_code ec;
+    for (okayversions::Asset a : okayversions::kToolAssets) {
+        const std::string name = okayversions::IndexName(a);
+        const auto it = entry->files.find(name);
+        if (it == entry->files.end() || !RequireChecksum(name, &it->second).empty()) continue;   // not published with this version
+        fs::path found;
+        for (const fs::path& d : {launcherDir / okayver::ToolsDirName(), launcherDir})
+            if (fs::is_regular_file(d / name, ec)) { found = d / name; break; }
+        if (repair && !found.empty()) continue;
+        out.push_back({name, found.empty() ? launcherDir / okayver::ToolsDirName() / name : found, &it->second});
+    }
+    return out;
+}
+
 /// One file of a multi-file update.
 struct CommitItem {
     std::string name;

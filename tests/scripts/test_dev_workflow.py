@@ -35,6 +35,10 @@ REL = os.path.join(ROOT, ".github", "workflows", "release.yml")
 fails = []
 
 
+# The programs of their own every test build ships in Tools/ (scripts/build-windows-dist.sh, launcher/UpdaterCore.hpp PlanTools).
+TOOL_EXES = ("OkaySpaceBrowser.exe", "OkaySpaceScriptEditor.exe", "OkaySpaceVisualScript.exe")
+
+
 def check(cond, what):
     if not cond:
         fails.append(what)
@@ -290,6 +294,9 @@ with tempfile.TemporaryDirectory() as tmp:
             f.write(b"MZ\x90\x00 [v" + mark.encode() + b"]\x00")
         with open(os.path.join(w, "build-win-dist", "Tools", "OkaySpacePlayer.exe"), "wb") as f:
             f.write(b"MZ\x90\x00 player")
+        for tool in TOOL_EXES:
+            with open(os.path.join(w, "build-win-dist", "Tools", tool), "wb") as f:
+                f.write(b"MZ\x90\x00 " + tool.encode())
         for rel_ in ("build-win-dist/VERSION.txt", "build-win-dist/Tools/VERSION.txt"):
             with open(os.path.join(w, rel_), "w") as f:
                 f.write("2.876.0\n")
@@ -307,6 +314,26 @@ with tempfile.TemporaryDirectory() as tmp:
             f.write(data)
     rc6, out6, _, _ = run_step("Check the programs carry the test version", {"VER": "2.876.0.17"}, w, None, True)
     check(rc6 != 0 and "not a Windows program" in out6, "a program that is not a Windows exe stops the run")
+
+    # ---- the Browser, Script Editor and Visual Script programs ship with every test build (owner, 2026-11-28: "Browser is not installed")
+    for missing in TOOL_EXES:
+        w = os.path.join(tmp, "notool-" + missing)
+        os.makedirs(os.path.join(w, "build-win-dist", "Tools"))
+        for rel_ in ["OkaySpace.exe", "Tools/OkayEngine.exe", "Tools/OkaySpacePlayer.exe"] + ["Tools/" + t for t in TOOL_EXES if t != missing]:
+            with open(os.path.join(w, "build-win-dist", rel_), "wb") as f:
+                f.write(b"MZ 2.876.0.17")
+        rc9, out9, _, _ = run_step("Check the programs carry the test version", {"VER": "2.876.0.17"}, w, None, True)
+        check(rc9 != 0 and missing in out9, "a build without %s stops the run: %s" % (missing, out9[-200:]))
+        rc10, out10, _, _ = run_step("Collect the files for the publish job", {"VER": "2.876.0.17"}, w, None, True)
+        check(rc10 != 0, "the collect step refuses a build without %s" % missing)
+    w = os.path.join(tmp, "collect")
+    os.makedirs(os.path.join(w, "build-win-dist", "Tools"))
+    for rel_ in ["OkaySpace.exe", "Tools/OkayEngine.exe", "Tools/OkaySpacePlayer.exe"] + ["Tools/" + t for t in TOOL_EXES]:
+        with open(os.path.join(w, "build-win-dist", rel_), "wb") as f:
+            f.write(b"MZ 2.876.0.17")
+    rc11, out11, _, _ = run_step("Collect the files for the publish job", {"VER": "2.876.0.17"}, w, None, True)
+    check(rc11 == 0 and all(os.path.isfile(os.path.join(w, "dev-dist", "Tools", t)) for t in TOOL_EXES + ("OkayEngine.exe", "OkaySpacePlayer.exe"))
+          and os.path.isfile(os.path.join(w, "dev-dist", "OkaySpace.exe")), "the collect step keeps the launcher, the editor, the player and the three tools: %s" % out11[-200:])
 
     # ---- the guard and the key check
     w = os.path.join(tmp, "guard")

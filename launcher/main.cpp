@@ -240,6 +240,7 @@ static int  g_afterEditor = 0;
 static long long g_suLastCheckEpoch = 0;   // when the last start-up check began (unix seconds, persisted: stops a restart loop)
 static bool g_suLocked = false;   // the start-up screen is installing an update: no editor or game may start (set each frame by StartupUpdateFrame)
 static okay::thr::AtomicInt g_upCommitting;       // the worker is swapping the program files in right now: nothing may start
+static okay::thr::AtomicInt g_programsInstalled;  // an update just put programs in place: the Create page's Tools look for them again at once
 static okay::thr::AtomicInt g_programsRunning;    // the editor or a game is running (main thread writes each frame, the update worker reads before it swaps files)
 static okay::thr::AtomicInt g_upReachedInstall;   // the worker got as far as downloading (set by the worker, so a fast Downloading -> Failed is never missed)
 static bool g_suRestartFailed = false;    // the restart helper could not start after the update
@@ -1123,8 +1124,7 @@ int RunUpdateCheck(void*) {
     SetState(Up_Downloading);
     bool ok = true;
     bool launcherOk = false;
-    // Three download steps: engine, player, launcher.
-    const int kSteps = 3;
+    // The download steps: engine, player, the tool programs the version list has (okayupdater::PlanTools), launcher.
     // versions.json lists the size and SHA-256 of every file and the update REQUIRES them: no index, no entry for this version or a
     // file without a checksum is a refusal with a reason (never "skip the check"). See launcher/UpdaterCore.hpp.
     const okayversions::Index vindex = target.test ? target.devIndex : okayversions::LoadIndex(VersionSources(), FetchTextFile);
@@ -1135,6 +1135,10 @@ int RunUpdateCheck(void*) {
         const auto it = ventry->files.find(name);
         return it == ventry->files.end() ? nullptr : &it->second;
     };
+    // The Browser, Script Editor and Visual Script programs: each one this version lists with a checksum (a repair: each one that is missing).
+    // An older list without them installs without them, never an error.
+    const std::vector<okayupdater::ToolDownload> tools = okayupdater::PlanTools(ventry, dir, repair);
+    const int kSteps = 3 + (int)tools.size();
     if (const std::string why = okayupdater::IndexProblem(vindex, ventry, latest); !why.empty()) {
         UpFail(why);
         if (newer) RecordSelfUpdate(local, latest, false, why);
@@ -1179,11 +1183,20 @@ int RunUpdateCheck(void*) {
             if (StageFile("OkaySpacePlayer.exe", base + "OkaySpacePlayer.exe", d, true, checkFor("OkaySpacePlayer.exe"))) items.push_back({"OkaySpacePlayer.exe", d, false});
             else ok = false;
         }
+        for (std::size_t i = 0; ok && i < tools.size(); ++i) {   // the tool programs, by the same rules as the player
+            const okayupdater::ToolDownload& t = tools[i];
+            SetUpMsg("Downloading " + t.name + " v" + latest + "...");
+            SetUpStep("Downloading " + t.name, 2 + (int)i, kSteps);
+            std::error_code dec;
+            fs::create_directories(t.dest.parent_path(), dec);   // (a fresh Tools folder; a failure shows as the download's own reason)
+            if (StageFile(t.name, base + t.name, t.dest, true, t.check)) items.push_back({t.name, t.dest, false});
+            else ok = false;
+        }
     }
     // Only self-update the launcher on a genuine version bump.
     if (ok && newer) {
         SetUpMsg("Updating launcher...");
-        SetUpStep("Updating launcher (OkaySpace)", 2, kSteps);
+        SetUpStep("Updating launcher (OkaySpace)", kSteps - 1, kSteps);
         const fs::path selfExe = SelfProgramPath();
         if (selfExe.empty()) {
             UpFail("Could not find the launcher's own file to update. Nothing was installed and your current version is unchanged.");
@@ -1224,6 +1237,7 @@ int RunUpdateCheck(void*) {
     }
 
     if (ok) {
+        okay::thr::AtomicSet(&g_programsInstalled, 1);   // (CommandLineHost re-finds the Browser, Script Editor and Visual Script on its next frame)
         std::ofstream(dir / "VERSION.txt") << latest << "\n";
         if (target.test) {   // which test build is installed, for About (a hint for the person, nothing depends on it)
             okay::testbuild::Marker m;
@@ -1254,7 +1268,7 @@ int RunUpdateCheck(void*) {
             ? "Updated to v" + latest + okay::testbuild::Suffix(latest) + " — restart the launcher to finish."
             : (newer ? "Updated engine & player to v" + latest + "."
                      : !skewed.empty() ? "Replaced the programs that were another version: everything is " + okay::testbuild::DisplayVersion(local) + " now."
-                                       : "Downloaded the missing runtime (v" + local + ").")) +
+                                       : "Downloaded the missing programs (v" + local + ").")) +
                  (behindNote.empty() ? std::string() : " " + behindNote) + (keepNote.empty() ? std::string() : " " + keepNote));
         SetState(Up_Updated);
     } else {
@@ -12376,8 +12390,9 @@ static const okaylcli::Host& CommandLineHost() {
     static std::uint32_t builtAt = 0;
     const std::uint32_t now = okay::platform::TicksMs32();
     if (!h.toast) h.toast = [](const std::string& m, int kind) { Toast(m, kind); };
-    if (builtAt == 0 || now - builtAt > 2000) {
+    if (builtAt == 0 || now - builtAt > 2000 || okay::thr::AtomicGet(&g_programsInstalled)) {   // (and at once after an update put programs in place)
         builtAt = now;
+        okay::thr::AtomicSet(&g_programsInstalled, 0);
         h.okayExe = FindExe({"okay.exe", "okay"});
         h.toolsDir = h.okayExe.empty() ? std::string() : fs::path(h.okayExe).parent_path().string();
         h.programs = okaylcli::FindPrograms(okaylcli::ProgramDirs(g_exeDir));   // browser, Script Editor, Visual Script
@@ -16232,15 +16247,15 @@ int main(int argc, char** argv) {
             auto drawDetails = [&](const PL::PlayGame& g, float w, bool inPopup) {
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 const ImVec2 p0 = ImGui::GetCursorScreenPos();
-                // (No art in the popup: a cover drawn in an OkayUI popup did not show under Xvfb on 2026-11-28; cause not found.)
-                const float artH = inPopup ? 0.0f : std::floor(w * 0.5625f), r = UiPx(12.0f);
-                if (!inPopup) DrawGameArt(dl, g.path, g.name, p0, ImVec2(p0.x + w, p0.y + artH), r);
+                // The art in the popup too (round 7: a picture in an OkayUI popup was drawn under the popup's background; fixed in OkayUI).
+                const float artH = std::floor(w * 0.5625f), r = UiPx(12.0f);
+                DrawGameArt(dl, g.path, g.name, p0, ImVec2(p0.x + w, p0.y + artH), r);
                 if (!inPopup) {
                     const float cd = UiPx(28.0f);
                     ImGui::SetCursorScreenPos(ImVec2(p0.x + w - cd - UiPx(8.0f), p0.y + UiPx(8.0f)));
                     if (RoundIconButton("##closesheet", kRibClose, cd, okaytheme::Shade(150), okaytheme::Shade(210), okaytheme::OnColorU32(0.95f), "Close (Esc)")) s_playSel.clear();
                 }
-                ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + artH + (inPopup ? 0.0f : UiPx(14.0f))));
+                ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + artH + UiPx(14.0f)));
                 ImGui::SetWindowFontScale(1.30f);
                 const std::string nm = FitText(g.name, w);
                 ImGui::TextUnformatted(nm.c_str());

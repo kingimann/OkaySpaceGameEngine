@@ -42,14 +42,7 @@ bool Button(int id, float x, float y, float w, float h, const char* label) {
         const float tw = visW(label);
         const float th = fH() * s;
         if (tw > w + 16.0f) {   // a label much wider than its button is shortened with "..." (a clip rectangle does not reach the overlay layer that popups draw in)
-            char cut[160]; const VisLabel vl(label); std::size_t n = 0;
-            while (vl.b[n] && n < sizeof cut - 4) {
-                std::size_t m = n + 1; while (vl.b[m] && ((unsigned char)vl.b[m] & 0xC0) == 0x80) ++m;   // whole UTF-8 characters
-                std::memcpy(cut, vl.b, m); cut[m] = '.'; cut[m + 1] = '.'; cut[m + 2] = '.'; cut[m + 3] = 0;
-                if (labelW(cut) > w - 8.0f) break;
-                n = m;
-            }
-            std::memcpy(cut, vl.b, n); cut[n] = '.'; cut[n + 1] = '.'; cut[n + 2] = '.'; cut[n + 3] = 0;
+            char cut[160]; fitWithDots(VisLabel(label).b, w - 8.0f, cut, sizeof cut);
             drawText(x + 4.0f, y + (h - th) * 0.5f, cut, s, g_theme.text);
         } else {
             // StyleVar_ButtonTextAlign is honoured with StyleVar_FramedWidgets (Dear ImGui's look); OkayUI's own buttons centre their label

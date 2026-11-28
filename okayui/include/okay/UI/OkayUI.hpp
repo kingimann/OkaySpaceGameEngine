@@ -1425,14 +1425,17 @@ bool IsKeyReleased(KeyId key);
 /// the rest of the row, so every field of a panel starts at the same x (an Inspector's label column). A label longer than the column
 /// is cut with "..."; the item's rectangle covers the label too (a tooltip on the label shows). A field after SameLine, one placed
 /// with SetCursorScreenPos and one with no visible label keep the plain layout. The column is at least 40 pixels and at most 60% of
-/// the row, and is left out when the row is too narrow for it.
+/// the row, and is left out when the row is too narrow for it. A labelled field put with SameLine on a row a column field started gets a
+/// row of its own with its label in the column too (round 7: Cast Shadows / Receive Shadows).
+/// FrameBorderSize (Dear ImGui's name; round 7 its own variable, it was BorderSize): the border width as BorderSize does, and while it is
+/// above 0 buttons and fields draw an outline in Col_Border even in a design without outlines on controls (Dear ImGui's frame border).
 enum StyleVar : int {
     StyleVar_Alpha = 0, StyleVar_WindowPadding, StyleVar_WindowRounding, StyleVar_FramePadding, StyleVar_FrameRounding,
     StyleVar_ItemSpacing, StyleVar_ItemInnerSpacing, StyleVar_ChildRounding, StyleVar_BorderSize, StyleVar_ButtonTextAlign,
     StyleVar_SelectableTextAlign, StyleVar_ScrollbarSize, StyleVar_GrabMinSize, StyleVar_TextRowHeight, StyleVar_CellPadding, StyleVar_PopupPadding,
-    StyleVar_PopupWidth, StyleVar_FramedWidgets, StyleVar_LabelColumn, StyleVar_COUNT,
+    StyleVar_PopupWidth, StyleVar_FramedWidgets, StyleVar_LabelColumn, StyleVar_FrameBorderSize, StyleVar_COUNT,
     // Names ported code uses for the border sizes (BorderSize sets all three, as before).
-    StyleVar_WindowBorderSize = StyleVar_BorderSize, StyleVar_FrameBorderSize = StyleVar_BorderSize, StyleVar_ChildBorderSize = StyleVar_BorderSize
+    StyleVar_WindowBorderSize = StyleVar_BorderSize, StyleVar_ChildBorderSize = StyleVar_BorderSize
 };
 void PushStyleVar(StyleVar var, float value);
 void PushStyleVar(StyleVar var, Vec2 value);

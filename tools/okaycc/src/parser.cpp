@@ -709,37 +709,31 @@ private:
     std::unique_ptr<Expr> leafName(const Token& t) {
         auto e = ex(Expr::Kind::Name, t);
         e->text = t.text;
-        if (!icRenames_.empty() && !toks_.empty() && &t >= &toks_[0] && &t < &toks_[0] + toks_.size()) {
-            const std::size_t k = static_cast<std::size_t>(&t - &toks_[0]);
-            const bool member = k > 0 && (isP(toks_[k - 1], ".") || isP(toks_[k - 1], "->") || isP(toks_[k - 1], "::"));
-            const bool qual = k + 1 < toks_.size() && isP(toks_[k + 1], "::");
-            if (!member && !qual)
-                for (std::size_t r = icRenames_.size(); r-- > 0;)
-                    if (icRenames_[r].first == t.text) {
-                        e->text = icRenames_[r].second;
-                        break;
-                    }
-        }
-        if (!localOuter_.empty() && bodyDepth_ > 0 && !isLocalName(t.text) && e->text == t.text && !toks_.empty() &&
-            &t >= &toks_[0] && &t < &toks_[0] + toks_.size()) {
+        if (toks_.empty() || &t < &toks_[0] || &t >= &toks_[0] + toks_.size()) return e;
+        // A bare name in the stream: not after '.', '->' or '::' and not before '::'.
+        const std::size_t k = static_cast<std::size_t>(&t - &toks_[0]);
+        const bool member = k > 0 && (isP(toks_[k - 1], ".") || isP(toks_[k - 1], "->") || isP(toks_[k - 1], "::"));
+        const bool qual = k + 1 < toks_.size() && isP(toks_[k + 1], "::");
+        if (member || qual) return e;
+        for (std::size_t r = icRenames_.size(); r-- > 0;)
+            if (icRenames_[r].first == t.text) {
+                e->text = icRenames_[r].second;
+                return e;
+            }
+        if (!localOuter_.empty() && bodyDepth_ > 0 && !isLocalName(t.text)) {
             // In a local class of a member function, a static member of that function's class by
             // its bare name ([class.local] p1): Holder() : js(kAuto) is JobSystem::kAuto.
-            const std::size_t k = static_cast<std::size_t>(&t - &toks_[0]);
-            const bool member = k > 0 && (isP(toks_[k - 1], ".") || isP(toks_[k - 1], "->") || isP(toks_[k - 1], "::"));
-            const bool qual = k + 1 < toks_.size() && isP(toks_[k + 1], "::");
-            bool own = false;  // (a member of the local class itself comes first)
-            for (auto it = classStack_.rbegin(); it != classStack_.rend() && !own; ++it)
+            for (auto it = classStack_.rbegin(); it != classStack_.rend(); ++it)
                 if (*it)
                     for (const Param& f : (*it)->params)
-                        if (f.name == t.text) own = true;
-            if (!member && !qual && !own)
-                for (auto it = localOuter_.rbegin(); it != localOuter_.rend(); ++it) {
-                    auto sf = staticFns_.find(*it);
-                    if (classConsts_.count(*it + "::" + t.text) || (sf != staticFns_.end() && sf->second.count(t.text))) {
-                        e->text = *it + "::" + t.text;
-                        break;
-                    }
+                        if (f.name == t.text) return e;  // (a member of the local class itself comes first)
+            for (auto it = localOuter_.rbegin(); it != localOuter_.rend(); ++it) {
+                auto sf = staticFns_.find(*it);
+                if (classConsts_.count(*it + "::" + t.text) || (sf != staticFns_.end() && sf->second.count(t.text))) {
+                    e->text = *it + "::" + t.text;
+                    break;
                 }
+            }
         }
         return e;
     }

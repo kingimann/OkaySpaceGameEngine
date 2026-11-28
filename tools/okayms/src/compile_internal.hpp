@@ -299,6 +299,9 @@ struct StructDef {
     // A lambda's closure class: the captured variables kept by reference. The field holds the address; a use of
     // the name reads through it.
     std::set<std::string> ref_caps;
+    // Arrays a closure captured by reference (Round 38): the member holds the first element's address, and this is the
+    // array's own type, so a range for over the name in the lambda knows its length ([expr.prim.lambda.capture] 12).
+    std::map<std::string, Type> ref_arrays;
     std::set<std::string> ref_members;  // `T& name;` members: also in ref_caps (the field holds an address)
     // The class template and the arguments of an instance, for deduction through Node<T>.
     std::string tmpl;

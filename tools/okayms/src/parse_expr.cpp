@@ -638,6 +638,7 @@ bool Parser::parse_lambda(Node* out) {
         field.type.pconst = false;
         if (c.ref) {
             if (vt.is_array()) {
+                def.ref_arrays[c.name] = field.type;
                 field.type = peel_array(field.type);
                 field.type.pointers += 1;
             } else {

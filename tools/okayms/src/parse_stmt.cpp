@@ -1899,6 +1899,13 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
         error = "a range for needs an array of known length";
         return false;
     }
+    if (!braced_range && range.kind == Node::Field && range_type.pointers > 0 && !range_type.is_array() &&
+        cur_class >= 0) {
+        // An array the lambda captured by reference (WebFont.cpp:248, `[&] { for (std::int16_t& v : box) ... }`): the
+        // member is the first element's address, and the array's length is the captured array's (Round 38).
+        const auto ra = structs[static_cast<size_t>(cur_class)].ref_arrays.find(range.text);
+        if (ra != structs[static_cast<size_t>(cur_class)].ref_arrays.end()) range_type = ra->second;
+    }
     if (!braced_range && range.kind == Node::Call && range_type.base == 3 && range_type.pointers == 0 &&
         !range_type.is_array() && range_type.struct_id >= 0 && cur_locals != nullptr) {
         // for (x : f()): the object the call returns goes into a hidden local before the loop and is destroyed after it.

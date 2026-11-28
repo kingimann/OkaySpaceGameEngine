@@ -33,6 +33,22 @@ template <typename It, typename V> It find(It first, It last, const V &value) {
         if (*first == value) return first;
     return last;
 }
+// adjacent_find ([alg.adjacent.find], Round 38): the first of two neighbours that are equal (or for which pred holds),
+// or last.
+template <typename It> It adjacent_find(It first, It last) {
+    if (first == last) return last;
+    It next = first;
+    for (++next; next != last; ++first, ++next)
+        if (*first == *next) return first;
+    return last;
+}
+template <typename It, typename P> It adjacent_find(It first, It last, P pred) {
+    if (first == last) return last;
+    It next = first;
+    for (++next; next != last; ++first, ++next)
+        if (pred(*first, *next)) return first;
+    return last;
+}
 template <typename It, typename P> It find_if(It first, It last, P pred) {
     for (; first != last; ++first)
         if (pred(*first)) return first;

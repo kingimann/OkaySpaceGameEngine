@@ -1877,6 +1877,34 @@ struct Parser {
         return element_loop(std::string(), count, reverse, field.type.struct_id, which, out, nullptr, &base);
     }
 
+    // Every element of an array lvalue `whole` of type ft (all its dimensions), in order: whole[0][0], whole[0][1], ...
+    // (Round 38: the implicit copy and move members take arrays of objects element by element, [class.copy.ctor] 14,
+    // [class.copy.assign] 12.)
+    static std::vector<Node> array_elements(const Node& whole, const Type& ft) {
+        std::vector<int> dims{ft.array_len};
+        for (int d : ft.more) dims.push_back(d);
+        std::vector<Node> out;
+        std::vector<int> ix(dims.size(), 0);
+        for (int d : dims)
+            if (d <= 0) return out;
+        for (;;) {
+            Node e = whole;
+            for (int k : ix) {
+                Node n;
+                n.kind = Node::Index;
+                n.kids.push_back(std::move(e));
+                n.kids.push_back(int_node(k));
+                e = std::move(n);
+            }
+            out.push_back(std::move(e));
+            size_t d = dims.size();
+            while (d-- > 0) {
+                if (++ix[d] < dims[d]) break;
+                ix[d] = 0;
+                if (d == 0) return out;
+            }
+        }
+    }
     // C a[N] = { x, { y, z } }: element i is built by a constructor given its item (a brace is a
     // list of arguments); elements without an item use the default constructor.
     // An aggregate ([dcl.init.aggr] 1: no constructor written, no base, no virtual function) whose members can be set
@@ -5016,7 +5044,7 @@ struct Parser {
             const Field& f = def.fields[fi];
             if (f.name.compare(0, 6, "__vptr") == 0) continue;
             const Type& ft = f.type;
-            if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && ft.struct_id >= 0 && ft.struct_id != self && ft.more.empty())
+            if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && ft.struct_id >= 0 && ft.struct_id != self)
                 out.push_back(ft.struct_id);
             else
                 out.push_back(-1);
@@ -5029,7 +5057,6 @@ struct Parser {
     // Before Round 37 `a = b;` for a struct with a std::string member copied the string's bytes (both then owned one
     // buffer), and moving a struct with a unique_ptr member left the source owning the object too.
     bool implicit_special_members(StructDef* def, int self, bool user_copy, bool has_dtor) {
-        if (def->local_fn) return true;  // own limit: not for local classes
         bool user_copy_assign = false;
         bool user_move_assign = false;
         bool user_move = false;
@@ -6479,8 +6506,9 @@ struct Parser {
                 if (class_has_copy(bi.sid)) part_copies = true;
             for (size_t fi = def.base_fields; fi < def.fields.size(); ++fi) {
                 const Type& ft = def.fields[fi].type;
-                if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && !ft.is_array() && ft.struct_id >= 0 &&
-                    ft.struct_id != self && class_has_copy(ft.struct_id))
+                // An array of objects with a copy constructor counts too (Round 38; its bytes were copied before).
+                if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && (!ft.is_array() || ft.array_len > 0) &&
+                    ft.struct_id >= 0 && ft.struct_id != self && class_has_copy(ft.struct_id))
                     part_copies = true;
             }
             if (!has_ctor && class_needs_ctor(structs[static_cast<size_t>(self)]) && parts_default_constructible(def, self)) {
@@ -6978,21 +7006,15 @@ struct Parser {
             if (field.name.compare(0, 6, "__vptr") == 0) continue;
             const Type& ft = field.type;
             const bool obj = ft.base == 3 && ft.pointers == 0 && !ft.is_ref && ft.struct_id >= 0 && ft.struct_id != cls &&
-                             ft.more.empty() && has_any_assign(ft.struct_id);
+                             has_any_assign(ft.struct_id);
             if (obj && !ft.is_array()) {
                 if (!call_assign(ft.struct_id, node_this_field(field.name), source_part(other_field(field.name)))) return false;
             } else if (obj && ft.array_len > 0) {
-                for (int k = 0; k < ft.array_len; ++k) {
-                    Node t;
-                    t.kind = Node::Index;
-                    t.kids.push_back(node_this_field(field.name));
-                    t.kids.push_back(int_node(k));
-                    Node o;
-                    o.kind = Node::Index;
-                    o.kids.push_back(other_field(field.name));
-                    o.kids.push_back(int_node(k));
-                    if (!call_assign(ft.struct_id, std::move(t), source_part(std::move(o)))) return false;
-                }
+                // Each element in order, of every dimension (Round 38; a T a[2][3] member was copied by its bytes).
+                std::vector<Node> mine = array_elements(node_this_field(field.name), ft);
+                std::vector<Node> theirs = array_elements(other_field(field.name), ft);
+                for (size_t k = 0; k < mine.size(); ++k)
+                    if (!call_assign(ft.struct_id, std::move(mine[k]), source_part(std::move(theirs[k])))) return false;
             } else {
                 byte_copy(node_this_field(field.name), other_field(field.name));
             }
@@ -7160,6 +7182,23 @@ struct Parser {
                     if (!special_call(ft.struct_id, "<ctor>", node_addr(node_this_field(field.name)), std::move(args), &call))
                         return false;
                     push_ctor_call(std::move(call));
+                } else if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && ft.is_array() && ft.array_len > 0 &&
+                           ft.struct_id >= 0 && (class_has_copy(ft.struct_id) || (cur_implicit_move && has_move_ctor(ft.struct_id)))) {
+                    // An array of objects: each element is made from the source's element, by its move constructor
+                    // in the implicit move constructor, else by its copy constructor ([class.copy.ctor] 14: "each
+                    // element is direct-initialized with the corresponding subobject"). Before Round 38 the array's
+                    // bytes were copied: `struct S { std::string s[2]; }` copies then shared their text buffers.
+                    std::vector<Node> mine = array_elements(node_this_field(field.name), ft);
+                    std::vector<Node> theirs = array_elements(other_field(field.name), ft);
+                    const bool by_move = cur_implicit_move && has_move_ctor(ft.struct_id);
+                    for (size_t k = 0; k < mine.size(); ++k) {
+                        std::vector<Node> args;
+                        args.push_back(by_move ? xvalue_of(node_addr(std::move(theirs[k]))) : std::move(theirs[k]));
+                        Node call;
+                        if (!special_call(ft.struct_id, "<ctor>", node_addr(std::move(mine[k])), std::move(args), &call))
+                            return false;
+                        push_ctor_call(std::move(call));
+                    }
                 } else if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && !ft.is_array() && ft.struct_id >= 0 &&
                     class_has_copy(ft.struct_id)) {
                     std::vector<Node> args;

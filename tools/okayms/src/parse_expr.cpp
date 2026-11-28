@@ -2658,7 +2658,10 @@ bool Parser::parse_unary(Node* out) {
             if (is(TAmp) || is(TAndAnd)) {
                 // (T&)x, (const T&)x, (T&&)x, and static_cast<const Base&>(derived), which is read as that: the object x
                 // seen as a T ([expr.static.cast] 2, [expr.cast]), here *(T*)&x. When x already has type T (and is not
-                // an lvalue, such as a call result) it is x itself.
+                // an lvalue, such as a call result) it is x itself. (T&&)x and static_cast<T&&>(x) are xvalues
+                // ([expr.static.cast] 3, [basic.lval] 4.3): a move constructor or `T&&` overload takes them (Round 38;
+                // before, the copy was chosen).
+                const bool to_rref = is(TAndAnd);
                 next();
                 if (!expect(TRParen, "')'")) return false;
                 Node inner;
@@ -2685,6 +2688,7 @@ bool Parser::parse_unary(Node* out) {
                 *out = Node{};
                 out->kind = Node::Unary;
                 out->op = TStar;
+                if (to_rref) out->text = "xval";
                 out->kids.push_back(std::move(cast));
                 return parse_postfix(out);
             }

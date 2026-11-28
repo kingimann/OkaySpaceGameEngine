@@ -198,6 +198,8 @@ int main(int argc, char** argv) {
         check_program(tally, root, {"link_core_slice", {"engine/src/Core/CommandLine.cpp", "engine/src/Core/StringId.cpp"}});
         // Round 37: the editor's undo history (virtual commands, unique_ptr, deque, std::function listeners).
         check_program(tally, root, {"link_undo", {"engine/src/Core/Undo.cpp"}});
+        // Round 38: the Visual Script value type (std::variant, shared lists and maps) and the variable maps.
+        check_program(tally, root, {"link_vs_values", {"engine/src/VisualScript/VsVariables.cpp"}});
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.
     if (tally.fail == 0) std::system(("rm -rf " + kDir).c_str());

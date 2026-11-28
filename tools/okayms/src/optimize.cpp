@@ -244,6 +244,15 @@ bool no_loop(const Node& node) {
     return true;
 }
 
+// Whether a return statement sits inside a statement other than a block (an if, a label's statement).
+bool nested_return(const Node& node, bool inside) {
+    if (node.kind == Node::Return) return inside;
+    const bool deeper = inside || node.kind != Node::Block;
+    for (const Node& kid : node.kids)
+        if (nested_return(kid, deeper)) return true;
+    return false;
+}
+
 void rename_names(Node* node, const std::map<std::string, std::string>& ren) {
     if (node->kind == Node::Name) {
         const auto found = ren.find(node->text);
@@ -321,6 +330,11 @@ bool try_inline_stmt(Node* stmt, FuncDecl* caller, const std::vector<FuncDecl>& 
         if (!is_param_name && !hidden_local.name.empty() && hidden_local.name[0] == '_') return false;
     }
     if (!no_loop(fn->body) || contains_call(fn->body)) return false;
+    // A return inside an if (`if (v < 0) return 100;`) would return from the caller once copied there; only a body whose
+    // returns are its own statements (not inside another statement) is inlined, unless the call is itself returned
+    // (Round 38: `x = pick(-3);` at /O2 made the caller return 100, and std::get_if in a function returning a class
+    // gave "not an address: a constant").
+    if (!is_return && nested_return(fn->body, false)) return false;
     std::map<std::string, std::string> ren;
     Node block;
     block.kind = Node::Block;

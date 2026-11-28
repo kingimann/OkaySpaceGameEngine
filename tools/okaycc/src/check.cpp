@@ -215,7 +215,7 @@ private:
     int quiet_ = 0;  // above 0: a probing check that must not report
     void err(int line, int col, const std::string& msg) {
         if (quiet_ > 0) return;
-        diags_.error(file_.empty() ? "t.c" : file_, line, col, msg);
+        diags_.error(file_.empty() ? "t.c" : file_, line, col, msg + (std::getenv("OKDBG") && curFn_ ? " [in " + curFn_->name + "]" : std::string()));
     }
 
     std::unique_ptr<Type> prim(Type::Kind k) {
@@ -275,6 +275,7 @@ private:
     // auto locals whose initializer has no type until the file is read again with new instances
     // (deduceAuto): until then a use has no type either.
     std::set<std::string> pendingAuto_;
+    std::map<std::string, Decl *> slAuto_;  // globals of "static auto x = e;" locals, typed by slauto:
     ET lookup(const std::string& name, int line, int col, bool quiet = false) {
         if (!pendingAuto_.empty() && instDirty() && pendingAuto_.count(name)) return bad(line, col);
         if (!deferredAuto_.empty()) {
@@ -1765,7 +1766,10 @@ private:
                              (e.kind == Expr::Kind::Call && lhs.kind == Expr::Kind::Index) ||
                              (lhs.kind == Expr::Kind::Unary && lhs.text == "*" && !lhs.kids.empty() && lhs.kids[0] &&
                               (lhs.kids[0]->kind == Expr::Kind::Call || lhs.kids[0]->kind == Expr::Kind::Cast ||
-                               lhs.kids[0]->kind == Expr::Kind::Cond));  // *(c ? &x : &y)
+                               lhs.kids[0]->kind == Expr::Kind::Cond ||  // *(c ? &x : &y)
+                               // *f() with f returning a class whose operator* the probe called:
+                               // *(tmp = f(), &tmp.operator*()), an lvalue ((*v.AsMap())[k]).
+                               lhs.kids[0]->kind == Expr::Kind::Comma));
         if (!simple && found && !probe.lvalue && subobjectOfTemp(*e.kids[lhsAt])) {
             // f().m op x: m is a member of the hidden object of f(), destroyed with it at the end
             // of the full expression; the operator is called on m in place, *(.., &tmp.m). (A copy
@@ -3938,6 +3942,35 @@ private:
             e.ty = prim(Type::Kind::Long);
             e.kids.push_back(std::move(fn));
             return checkExpr(e);
+        } else if (c0.kind == Expr::Kind::Name && c0.text.compare(0, 8, "\x01" "slauto:") == 0 && e.kids.size() == 2 &&
+                   e.kids[1]) {
+            // static auto x = e; ([dcl.type.auto.deduct] p4, [stmt.dcl] p3): the hidden global
+            // takes e's type (decayed, without the reference) and is copy-initialized from e.
+            const std::string g = c0.text.substr(8);
+            auto it = slAuto_.find(g);
+            int at = scopeOf(g);
+            ET src = decay(checkExpr(*e.kids[1]));
+            if (src.bad || !src.type || it == slAuto_.end() || !it->second || at < 0) return bad(e.line, e.col);
+            std::unique_ptr<Type> t = cloneType(*src.type);
+            if (t->kind == Type::Kind::Reference && t->inner) t = cloneType(*t->inner);
+            t->cnst = false;
+            it->second->type = cloneType(*t);
+            scopes_[static_cast<std::size_t>(at)][g].type = cloneType(*t);
+            std::unique_ptr<Expr> init = std::move(e.kids[1]);
+            e.kids.clear();
+            if (t->kind == Type::Kind::Struct) {
+                e.kind = Expr::Kind::Call;
+                e.kids.push_back(mkName("\x01" "cinit:" + t->tag, e));
+                e.kids.push_back(eUnary("&", mkName(g, e), e));
+                e.kids.push_back(std::move(init));
+                return checkExpr(e);
+            }
+            e.kind = Expr::Kind::Assign;
+            e.text = "=";
+            e.ival = 3;  // an initialization
+            e.kids.push_back(mkName(g, e));
+            e.kids.push_back(std::move(init));
+            return checkExpr(e);
         } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "dtorauto:") {
             // The end of an "auto x = e;" local: its class's destructor, if it has one.
             std::unique_ptr<Type> cls;
@@ -6081,6 +6114,15 @@ private:
         if (hasDecltype(d.type.get()) && !d.function && !resolveDecltype(d.type)) {
             err(d.line, d.col, "decltype of an expression that has no type");
             d.type = prim(Type::Kind::Int);
+        }
+        if (scopes_.size() == 1 && !d.init && d.name.compare(0, 4, "__sl") == 0 &&
+            (isAuto(d.type.get()) || (d.type->kind == Type::Kind::Pointer && isAuto(d.type->inner.get())))) {
+            // The global of "static auto x = e;" in a function: its type comes from e when the
+            // function's "slauto:" placeholder is checked (the parser's addLocal).
+            slAuto_[d.name] = &d;
+            d.type = prim(Type::Kind::Int);
+            add(d.name, cloneType(*d.type), false, d.line, d.col);
+            return;
         }
         if (deduceAuto(d)) return;
         if (d.type->kind == Type::Kind::Reference) {

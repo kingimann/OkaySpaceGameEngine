@@ -852,6 +852,30 @@ private:
 
     // [captures](params) mutable -> ret { body }. See LambdaInfo in ast.hpp.
     std::deque<LambdaInfo> lambdas_;
+    // The template instance being read (a class instance's tag, a function instance's name), and how
+    // many lambdas each place in each instance has had: a lambda's name is stable from one round to
+    // the next (parseLambda).
+    std::string lamCtx_;
+    std::map<std::string, unsigned> lamSeen_;
+    struct LamCtxGuard {
+        std::string& ctx;
+        std::string saved;
+        LamCtxGuard(std::string& c, const std::string& now) : ctx(c), saved(c) { ctx = now; }
+        ~LamCtxGuard() { ctx = saved; }
+    };
+    // A short name for the n-th lambda written at 'where': FNV-1a (64 bits) of the text, in hex.
+    static std::string lamKey(const std::string& where, unsigned n) {
+        std::uint64_t h = 14695981039346656037ull;
+        for (unsigned char ch : where) {
+            h ^= ch;
+            h *= 1099511628211ull;
+        }
+        static const char* digits = "0123456789abcdef";
+        std::string out;
+        for (int k = 60; k >= 0; k -= 4) out += digits[(h >> k) & 15];
+        if (n) out += "_" + std::to_string(n);
+        return out;
+    }
     std::size_t lamBase_ = 0;  // the index of lambdas_[0] in the file's list (Tu::lambdas)
     // The parameters of each lambda's function (with __self), by closure class: kept after the
     // checker takes the lambdas (is_invocable in an instance made on demand).
@@ -928,9 +952,17 @@ private:
         const std::size_t slot = lambdas_.size();
         const std::size_t idx = lamBase_ + slot;  // (the file's lambdas before an instance made on demand)
         lambdas_.emplace_back();
-        li.tag = "__closure_" + sfx + "_" + std::to_string(idx);
+        // The closure's name comes from where the lambda is written and the template instance being
+        // read (lamCtx_), not from how many lambdas came before it: each round reads the file again,
+        // and an instance asked for in an earlier round (std::function's holder of a closure) names
+        // the closure class of that round. With a count, more instances read earlier in the next round
+        // gave the name to another lambda, and the stale instance called it with the wrong arguments.
+        const std::string where = lamCtx_ + "|" + std::string(pos.file.c_str()) + ":" + std::to_string(pos.line) + ":" +
+                                  std::to_string(pos.col);
+        const std::string lamId = lamKey(where, lamSeen_[where]++);
+        li.tag = "__closure_" + sfx + "_" + lamId;
         auto fn = std::make_unique<Decl>();
-        fn->name = "__lambda_" + sfx + "_" + std::to_string(idx);
+        fn->name = "__lambda_" + sfx + "_" + lamId;
         fn->function = true;
         fn->isStatic = true;
         fn->line = pos.line;
@@ -5526,6 +5558,7 @@ private:
             tag += argMangle(args[i]);
         }
         tag += ">";
+        LamCtxGuard lamCtx{lamCtx_, tag};
         if (tag.find('\x02') != std::string::npos && !structs_.count(tag)) {
             // An instance that depends on template parameters (tuple<T &...> in tie's prototype,
             // tuple<H, T...> in a partial specialization's pattern): only the tag is needed, for
@@ -5798,6 +5831,7 @@ private:
     }
 
     void replayFunction(Tu& tu, const InstReq& r) {
+        LamCtxGuard lamCtx{lamCtx_, r.name};
         auto mit = memberTmpl_.find(r.tmpl);
         if (mit != memberTmpl_.end()) {
             replayMember(tu, r, mit->second);
@@ -6857,6 +6891,36 @@ private:
             if (a->kind == Type::Kind::Pointer && a->inner) a = a->inner.get();
             if (a->kind == Type::Kind::Struct && a->tag == "\x03" "auto")
                 if (const Type* nt = newExprType(*decl->init)) decl->type = cloneType(*nt);
+        }
+        if (decl->isStatic && decl->init && decl->type && !name.empty() && bodyDepth_ > 0 &&
+            ((decl->type->kind == Type::Kind::Struct && decl->type->tag == "\x03" "auto" && !decl->type->variadic) ||
+             (decl->type->kind == Type::Kind::Pointer && decl->type->inner &&
+              decl->type->inner->kind == Type::Kind::Struct && decl->type->inner->tag == "\x03" "auto")) &&
+            decl->init->kind != Expr::Kind::Brace &&
+            // (&k of a local, also a static one, is not an address constant here: k is a reference)
+            (!constantInit(*decl->init) ||
+             (decl->init->kind == Expr::Kind::Unary && decl->init->text == "&" && !decl->init->kids.empty() &&
+              decl->init->kids[0] && decl->init->kids[0]->kind == Expr::Kind::Name &&
+              isLocalName(decl->init->kids[0]->text)))) {
+            // static auto x = e; static const auto t = clock::now(); with e not a constant: the
+            // type is e's ([dcl.type.auto.deduct] p4), known only to the checker. The global
+            // __slN is declared with the auto type and no initializer; "slauto:__slN"(e), run the
+            // first time control passes the declaration ([stmt.dcl] p3), gives it e's type and
+            // copy-initializes it. The reference local x is declared after that, so its type is
+            // known; the object is destroyed at program end if it was built (dtorauto).
+            std::string gname;
+            std::string guard;
+            auto thenB = staticGuarded(out, name, *decl->type, p, gname, guard);
+            std::unique_ptr<Stmt> refStmt = std::move(out.back());
+            out.pop_back();
+            if (refStmt->decl && refStmt->decl->type) refStmt->decl->type->inner = autoType();  // auto &x = __slN
+            std::vector<std::unique_ptr<Expr>> a;
+            a.push_back(std::move(decl->init));
+            thenB->stmts.push_back(sExpr(eCall(eName("\x01" "slauto:" + gname, p), std::move(a), p), p));
+            out.push_back(guardIf(guard, std::move(thenB), p));
+            out.push_back(std::move(refStmt));
+            staticObjs_.push_back(DVar{gname, "\x03" "auto", 0, guard});
+            return;
         }
         if (decl->isStatic && decl->init && decl->type && !name.empty() && bodyDepth_ > 0 &&
             (decl->type->kind == Type::Kind::Bool || decl->type->kind == Type::Kind::Char ||

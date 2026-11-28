@@ -278,8 +278,95 @@ int fcntl(int fd, int cmd, ...) {
 int fsync(int fd) { return (int)sysResult(syscall(74, (long)fd, 0, 0)); }
 int ftruncate(int fd, long len) { return (int)sysResult(syscall(77, (long)fd, len, 0)); }
 int unlink(char *path) { return (int)sysResult(syscall(87, (long)path, 0, 0)); }
+int rmdir(char *path) { return (int)sysResult(syscall(84, (long)path, 0, 0)); }
 int access(char *path, int mode) { return (int)sysResult(syscall(21, (long)path, (long)mode, 0)); }
 int getpid(void) { return (int)syscall(39, 0, 0, 0); }
+
+/* POSIX <sys/stat.h>, <poll.h>, <dirent.h> and <dlfcn.h>: stat 4, fstat 5, lstat 6, poll 7, mkdir 83,
+ * chmod 90, fchmod 91, umask 95 and getdents64 217 (the x86-64 Linux system call table). The stat
+ * buffer is the kernel's struct stat, as include/sys/stat.h lays it out. */
+int stat(char *path, char *buf) { return (int)sysResult(syscall(4, (long)path, (long)buf, 0)); }
+int fstat(int fd, char *buf) { return (int)sysResult(syscall(5, (long)fd, (long)buf, 0)); }
+int lstat(char *path, char *buf) { return (int)sysResult(syscall(6, (long)path, (long)buf, 0)); }
+int poll(char *fds, unsigned long n, int timeout) { return (int)sysResult(syscall(7, (long)fds, (long)n, (long)timeout)); }
+int mkdir(char *path, unsigned int mode) { return (int)sysResult(syscall(83, (long)path, (long)mode, 0)); }
+int chmod(char *path, unsigned int mode) { return (int)sysResult(syscall(90, (long)path, (long)mode, 0)); }
+int fchmod(int fd, unsigned int mode) { return (int)sysResult(syscall(91, (long)fd, (long)mode, 0)); }
+unsigned int umask(unsigned int mask) { return (unsigned int)syscall(95, (long)mask, 0, 0); }
+/* A directory stream: its descriptor and a buffer of getdents64 records (each: inode 8 bytes,
+ * offset 8, record length 2, type 1, then the name and its zero), read from at pos up to len. */
+struct __okay_dir {
+    int fd;
+    int pos;
+    int len;
+    char buf[4096];
+};
+struct __okay_dir *opendir(char *path) {
+    struct __okay_dir *d;
+    long fd;
+    fd = sysResult(syscall(2, (long)path, 0200000 | 02000000, 0)); /* O_RDONLY | O_DIRECTORY | O_CLOEXEC */
+    if (fd < 0) return 0;
+    d = (struct __okay_dir *)malloc((int)sizeof(struct __okay_dir));
+    if (!d) {
+        syscall(3, fd, 0, 0);
+        return 0;
+    }
+    d->fd = (int)fd;
+    d->pos = 0;
+    d->len = 0;
+    return d;
+}
+char *readdir(struct __okay_dir *d) {
+    char *ent;
+    unsigned short reclen;
+    if (d->pos >= d->len) {
+        long n;
+        n = sysResult(syscall(217, (long)d->fd, (long)d->buf, (long)sizeof(d->buf)));
+        if (n <= 0) return 0;
+        d->pos = 0;
+        d->len = (int)n;
+    }
+    ent = d->buf + d->pos;
+    reclen = *(unsigned short *)(ent + 16);
+    d->pos = d->pos + reclen;
+    return ent;
+}
+int closedir(struct __okay_dir *d) {
+    int r;
+    r = (int)sysResult(syscall(3, (long)d->fd, 0, 0));
+    free((char *)d);
+    return r;
+}
+void rewinddir(struct __okay_dir *d) {
+    syscall(8, (long)d->fd, 0, 0);
+    d->pos = 0;
+    d->len = 0;
+}
+int dirfd(struct __okay_dir *d) { return d->fd; }
+/* Static programs have no dynamic loader: dlopen fails and dlerror says so once ([dlopen] in POSIX:
+ * a null handle on failure, and dlerror returns null when there is no error to report). */
+static int gDlErr = 0;
+char *dlopen(char *file, int mode) {
+    (void)file;
+    (void)mode;
+    gDlErr = 1;
+    return 0;
+}
+char *dlsym(char *handle, char *name) {
+    (void)handle;
+    (void)name;
+    gDlErr = 1;
+    return 0;
+}
+int dlclose(char *handle) {
+    (void)handle;
+    return 0;
+}
+char *dlerror(void) {
+    if (!gDlErr) return 0;
+    gDlErr = 0;
+    return "okay-cc programs are static: no shared libraries can be loaded";
+}
 struct __okay_timespec {
     long sec;
     long nsec;

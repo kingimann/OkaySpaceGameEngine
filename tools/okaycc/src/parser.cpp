@@ -362,6 +362,20 @@ private:
             (old->second->kind != Type::Kind::Struct && old->second->kind != Type::Kind::Union) ||
             old->second->tag == type.tag)
             return;
+        // The class that held the bare name keeps it inside its own namespace, which may be
+        // nested in this one: okay::ui2d::Painter stays Painter inside okay::ui2d after class
+        // okay::Painter takes the name ([basic.lookup.unqual]: the innermost scope first).
+        if (old->second->kind == Type::Kind::Struct || old->second->kind == Type::Kind::Union) {
+            const std::string& ot = old->second->tag;
+            std::size_t cut = ot.rfind("::");
+            if (cut != std::string::npos && ot.find('<') == std::string::npos) {
+                const std::string opre = ot.substr(0, cut + 2);
+                if (opre != pre && !nsOwn_[opre].count(name)) {
+                    nsOwn_[opre].insert(name);
+                    nsTypedefs_[opre + name] = cloneType(*old->second);
+                }
+            }
+        }
         nsShadow_.push_back({name, std::move(old->second)});
         nsOwn_[pre].insert(name);
         ownedNames_.insert(name);

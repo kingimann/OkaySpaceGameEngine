@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 83 headers, 543 names.
+Back to the [code index](../code_index.md). 84 headers, 545 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -379,6 +379,11 @@ Back to the [code index](../code_index.md). 83 headers, 543 names.
 - `Escape` function, line 249: Append 's' (UTF-8) to 'out' as a JSON string, with its quotes: '"' and '\\' escaped, \n, \r and \t, other control characters
 - `WriteNumber` function, line 270: Append a number as RFC 8259 section 6 writes it: a whole number below 2^53 without a fraction ("3", "-12"), anything
 - `Write` function, line 293: Append 'v' as compact JSON text (no white space; object keys in their stored order). Parse reads it back to an equal
+
+## `engine/include/okay/Core/LiveUpdates.hpp`
+
+- `Hooks` struct, line 13
+- `Current` function, line 27: The one set of hooks of this program.
 
 ## `engine/include/okay/Core/LocCheck.hpp`
 

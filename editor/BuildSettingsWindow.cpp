@@ -129,6 +129,24 @@ bool DrawBuildPageExtra(BuildWindowCtx& c, int page) {
         Tip("Written into the game's config and its start-up log line.");
         Text("Environment variables##env", b.envVars, "NAME=VALUE;OTHER=VALUE", 420);
         Tip("Set before the game starts, separated by semicolons. Variables that change which programs or libraries load (PATH, LD_PRELOAD ...) are refused.");
+        Header("Live Updates");
+        Text("Address##liveurl", b.liveUrl, "off (for example https://... or file:///folder)", 420);
+        Tip("Where the shipped game looks for new content (models, textures, scenes, scripts, live settings) while it runs.\nEmpty = off. Updates are downloaded into the player's save folder, never into the game folder, and need no new build.");
+        Text("Game id##livegame", b.liveGame, "for example mygame", 220);
+        Tip("The name your content updates are published under (a-z, 0-9, . _ -). The game takes only updates with this id.");
+        Text("Public key##livekeys", b.liveKeys, "64 hex characters (two with a comma when changing keys)", 420);
+        Tip("The PUBLIC key your updates are signed with (okay-content pubkey). An update without a valid signature is refused.\nNever put the signing key (the seed) here: it stays with whoever publishes.");
+        {
+            static const char* when[] = {"At the next start", "Immediately", "At the next scene load", "Between matches"};
+            ImGui::SetNextItemWidth(220);
+            ImGui::Combo("Apply updates##liveapply", &b.liveApply, when, 4);
+            b.liveApply = std::max(0, std::min(3, b.liveApply));
+            Tip("When a downloaded update shows, if its publisher did not say. Between matches waits for the game's scripts to say a match ended\n(LiveUpdate.SetInMatch, LiveUpdate.ApplyPending).");
+        }
+        ImGui::SetNextItemWidth(220);
+        ImGui::InputInt("Check every (minutes)##livecheck", &b.liveCheckMinutes);
+        b.liveCheckMinutes = std::max(0, std::min(100000, b.liveCheckMinutes));
+        Tip("How often the running game looks for a newer version in the background. 0 = only once, when it starts.");
         return true;
     }
     if (page == kAdvanced) {

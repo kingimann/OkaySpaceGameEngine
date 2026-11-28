@@ -199,6 +199,42 @@ struct MemStorage : okay::backend::Storage {
     std::string PublicUrl(const std::string& b, const std::string& p) const override { return "mem://" + b + "/" + p; }
 };
 
+
+// The game's storage provider for LiveUpdates (which owns its Transport): forwards to a provider the test keeps, and can go offline.
+struct Forward : Transport {
+    Transport& inner; bool offline = false;
+    explicit Forward(Transport& t) : inner(t) {}
+    GetResult Get(const std::string& n, std::uint64_t from, std::uint64_t maxBytes, const GetHandlers& h) override {
+        if (offline) { GetResult r; r.error = "no network"; return r; }
+        return inner.Get(n, from, maxBytes, h);
+    }
+    const char* Describe() const override { return "forward"; }
+};
+
+// One run of the exported game against the local folder provider: what LiveUpdates sets, what the game would read.
+struct GameRun {
+    LiveUpdates lu;
+    Overlay ov;
+    LiveConfig lc;
+    std::map<std::string, std::string> cvars;   // what reached the game's settings (ApplyTo)
+    std::vector<std::string> logs;
+    Forward* fwd = nullptr;
+    StartOutcome Start(const Env& env, const LiveFolder& lf, Transport& store, ApplyWhen gameDefault = ApplyWhen::NextLaunch,
+                       LiveUpdates::ValidateFn validate = nullptr, std::uint64_t now = 1000) {
+        GameContentConfig gc; gc.url = "file:///unused"; gc.game = lf.game; gc.keys = PubHex(lf.seed); gc.apply = gameDefault; gc.checkMinutes = 0;
+        LiveUpdates::Options o;
+        o.contentRoot = env.Root(); o.installRoot = env.Install() + "/"; o.appVersion = "2.900.0"; o.gameVersion = "1.0.0";
+        o.validate = std::move(validate);
+        o.log = [this](const std::string& l) { logs.push_back(l); };
+        o.applyConfig = [this](const std::string& k, const std::string& v) { cvars[k] = v; return true; };
+        auto f = std::make_unique<Forward>(store); fwd = f.get(); o.transport = std::move(f);
+        o.overlay = &ov; o.liveConfig = &lc; o.goodAfterSeconds = 5.0f;
+        return lu.Start(gc, std::move(o), now);
+    }
+    // one background check, as the frames would run it: the Tick that starts it, then the result taken
+    void Check() { lu.CheckNow(); lu.Tick(0.0f, 1000); lu.WaitForCheck(); }
+    std::string Read(const std::string& rel) { return Slurp(lu.Resolve(rel)); }
+};
 }  // namespace
 
 int main() {
@@ -1127,6 +1163,178 @@ int main() {
         CHECK(pr.ok && pr.uploaded == 1 && mem.uploads == up + 3);   // one file, the signature, the manifest
         r = Sync(cfg, store).Run();
         CHECK(r.status == Status::Updated && r.version == 2 && r.filesDownloaded == 1);
+    }
+
+    // ================================================================ Live Updates in the running game (shared/GameContent.hpp LiveUpdates)
+    {
+        RUN_SUITE("live game: publish v1, run, publish v2, background download, every apply policy");
+        Env env("live_game");
+        LiveFolder lf; lf.dir = env.dir / "work";
+        FileTransport store((env.dir / "store").string());
+        WriteFile(fs::path(env.Install()) / "data/a.okaydata", "a=shipped\n");
+        auto publish = [&](std::uint64_t v, const std::string& a, ApplyWhen when) {
+            WriteFile(lf.dir / "data/a.okaydata", a);
+            WriteFile(lf.dir / "live/game.okaylive", "okay-live 1\nset\tgame.speed\t" + std::to_string(v * 10) + "\t-\t-\n");
+            Manifest m = lf.Make(v, nullptr); m.apply = when;
+            CHECK(PublishVersion(store, lf.dir.string(), m, MakeSignatureFile(Serialize(m), lf.seed)).ok);
+        };
+        publish(1, "a=1\n", ApplyWhen::GameDefault);
+        {   // first start: nothing downloaded yet, the shipped files are used; the check runs in the background
+            GameRun g;
+            StartOutcome o = g.Start(env, lf, store);
+            CHECK(o.enabled && !o.synced && g.lu.Version() == 0 && g.Read("data/a.okaydata") == "a=shipped\n");
+            g.lu.Tick(0.0f, 1000);
+            CHECK(g.lu.Checking() && g.lu.State() == LiveState::Checking);
+            g.lu.WaitForCheck();
+            CHECK(g.lu.State() == LiveState::Ready && g.lu.PendingVersion() == 1 && g.lu.Policy() == ApplyWhen::NextLaunch);
+            LiveApplied a = g.lu.Tick(0.1f, 1000);   // the game's default is next launch: nothing changes while it runs
+            CHECK(!a.applied && g.lu.Version() == 0 && g.Read("data/a.okaydata") == "a=shipped\n");
+            CHECK(!g.lu.ApplyNow(1000) && g.lu.Version() == 0);   // a next-launch version is not applied at a safe point either
+        }
+        {   // second start: the waiting version is applied before anything loads; the live config reaches the game's settings
+            GameRun g;
+            g.Start(env, lf, store);
+            CHECK(g.lu.Version() == 1 && g.Read("data/a.okaydata") == "a=1\n" && g.cvars["game.speed"] == "10" && g.lc.Get("game.speed", 1000) == "10");
+            // v2, published "immediately": downloaded in the background, applied between two frames
+            publish(2, "a=2\n", ApplyWhen::Immediately);
+            g.Check();
+            CHECK(g.lu.PendingVersion() == 2 && g.lu.Version() == 1 && g.Read("data/a.okaydata") == "a=1\n");   // downloaded, not yet visible
+            LiveApplied a = g.lu.Tick(0.016f, 1000);
+            CHECK(a.applied && a.from == 1 && a.to == 2 && a.Changed(Kind::Data) && a.Changed(Kind::Config) && g.lu.Version() == 2);
+            CHECK(g.Read("data/a.okaydata") == "a=2\n" && g.cvars["game.speed"] == "20" && g.lu.PendingVersion() == 0);
+            // v3 "loading-screen": waits through frames, applied when a scene loads
+            publish(3, "a=3\n", ApplyWhen::AtLoadingScreen);
+            g.Check();
+            CHECK(!g.lu.Tick(0.016f, 1000).applied && g.lu.Version() == 2);
+            a = g.lu.AtLoad(1000);
+            CHECK(a.applied && a.to == 3 && g.Read("data/a.okaydata") == "a=3\n" && g.cvars["game.speed"] == "30");
+            // v4 "between-matches": waits while a match runs, applied when the game says it ended
+            publish(4, "a=4\n", ApplyWhen::BetweenMatches);
+            g.lu.SetInMatch(true);
+            g.Check();
+            CHECK(!g.lu.Tick(0.016f, 1000).applied && !g.lu.AtLoad(1000).applied && g.lu.Version() == 3);   // a level load inside a match: still waits
+            g.lu.SetInMatch(false);
+            a = g.lu.Tick(0.016f, 1000);
+            CHECK(a.applied && a.to == 4 && g.Read("data/a.okaydata") == "a=4\n");
+            // v5 "between-matches" in a game that never reports matches: only the script's apply call applies it
+            publish(5, "a=5\n", ApplyWhen::BetweenMatches);
+        }
+        {
+            GameRun g;
+            g.Start(env, lf, store);   // v5 is not staged yet: this run downloads it
+            CHECK(g.lu.Version() == 4);
+            g.Check();
+            CHECK(g.lu.PendingVersion() == 5 && !g.lu.Tick(0.016f, 1000).applied);
+            LiveApplied a;
+            CHECK(g.lu.ApplyNow(1000, &a) && a.to == 5 && g.Read("data/a.okaydata") == "a=5\n");
+            // v6 "next-launch": the script's apply call does not apply it; the next start does
+            publish(6, "a=6\n", ApplyWhen::NextLaunch);
+            g.Check();
+            CHECK(g.lu.PendingVersion() == 6 && !g.lu.ApplyNow(1000) && !g.lu.AtLoad(1000).applied && g.lu.Version() == 5);
+            // the start counts as good after five seconds of play
+            g.lu.Tick(3.0f, 1000); g.lu.Tick(3.0f, 1000);
+            CHECK(LastGoodVersion(StorePaths{env.Root()}) == 5);
+        }
+        {
+            GameRun g;
+            g.Start(env, lf, store);
+            CHECK(g.lu.Version() == 6 && g.Read("data/a.okaydata") == "a=6\n");
+        }
+    }
+    {
+        RUN_SUITE("live game: corrupt download, bad signature, offline: the game keeps what it shows");
+        Env env("live_game_bad");
+        LiveFolder lf; lf.dir = env.dir / "work";
+        FileTransport store((env.dir / "store").string());
+        WriteFile(lf.dir / "data/a.okaydata", "a=1\n");
+        Manifest v1 = lf.Make(1, nullptr);
+        CHECK(PublishVersion(store, lf.dir.string(), v1, MakeSignatureFile(Serialize(v1), lf.seed)).ok);
+        { GameRun g; g.Start(env, lf, store); g.Check(); }
+        GameRun g;
+        g.Start(env, lf, store, ApplyWhen::Immediately);
+        CHECK(g.lu.Version() == 1);
+        // v2's file is damaged on the server after publishing: refused, nothing waits, v1 stays
+        WriteFile(lf.dir / "data/a.okaydata", "a=2\n");
+        Manifest v2 = lf.Make(2, nullptr);
+        CHECK(PublishVersion(store, lf.dir.string(), v2, MakeSignatureFile(Serialize(v2), lf.seed)).ok);
+        WriteFile(env.dir / "store" / "data/a.okaydata", "a=X\n");
+        g.Check();
+        CHECK(g.lu.State() == LiveState::Failed && g.lu.PendingVersion() == 0 && !g.lu.Tick(0.016f, 1000).applied && g.lu.Version() == 1 && g.Read("data/a.okaydata") == "a=1\n");
+        // a manifest signed by someone else: refused
+        WriteFile(env.dir / "store" / "data/a.okaydata", "a=2\n");
+        WriteFile(env.dir / "store" / kSigName, MakeSignatureFile(Serialize(v2), MakeSeed(9)));
+        g.Check();
+        CHECK(g.lu.State() == LiveState::Failed && g.lu.PendingVersion() == 0 && g.lu.Version() == 1 && g.lu.Message().find("not taken") != std::string::npos);
+        // offline: says so, keeps v1
+        g.fwd->offline = true;
+        g.Check();
+        CHECK(g.lu.State() == LiveState::Offline && g.lu.Version() == 1 && g.Read("data/a.okaydata") == "a=1\n" && g.lu.Message().find("offline") != std::string::npos);
+        // back online with a good signature: taken and applied (the game default here is immediately)
+        g.fwd->offline = false;
+        WriteFile(env.dir / "store" / kSigName, MakeSignatureFile(Serialize(v2), lf.seed));
+        g.Check();
+        CHECK(g.lu.Tick(0.016f, 1000).applied && g.lu.Version() == 2 && g.Read("data/a.okaydata") == "a=2\n");
+    }
+    {
+        RUN_SUITE("live game: a script refused at apply time, and a crash loop rolls back by itself");
+        Env env("live_game_crash");
+        LiveFolder lf; lf.dir = env.dir / "work";
+        FileTransport store((env.dir / "store").string());
+        WriteFile(lf.dir / "data/a.okaydata", "a=1\n");
+        Manifest v1 = lf.Make(1, nullptr);
+        CHECK(PublishVersion(store, lf.dir.string(), v1, MakeSignatureFile(Serialize(v1), lf.seed)).ok);
+        auto refuseBad = [](const Entry&, const std::string& path) { return Slurp(path).find("BAD") != std::string::npos ? std::string("contains BAD") : std::string(); };
+        { GameRun g; g.Start(env, lf, store); g.Check(); }
+        { GameRun g; g.Start(env, lf, store, ApplyWhen::Immediately, refuseBad); CHECK(g.lu.Version() == 1); g.lu.Tick(6.0f, 1000); }   // v1 started fine
+        // v2 carries a script the game's validator refuses: downloaded, then refused on the game thread; v1 stays; never taken again
+        WriteFile(lf.dir / "scripts/s.okayscript", "BAD\n");
+        Manifest v2 = lf.Make(2, nullptr);
+        CHECK(PublishVersion(store, lf.dir.string(), v2, MakeSignatureFile(Serialize(v2), lf.seed)).ok);
+        {
+            GameRun g; g.Start(env, lf, store, ApplyWhen::Immediately, refuseBad);
+            g.Check();
+            CHECK(g.lu.PendingVersion() == 2);
+            LiveApplied a = g.lu.Tick(0.016f, 1000);
+            CHECK(!a.applied && a.failed && g.lu.Version() == 1 && ReadRolledBack(StorePaths{env.Root()}).count(2));
+            g.Check();
+            CHECK(g.lu.PendingVersion() == 0 && g.lu.Version() == 1);
+        }
+        // v3 is fine for the validator but the game crashes with it every time it starts
+        WriteFile(lf.dir / "scripts/s.okayscript", "print(1)\n");
+        Manifest v3 = lf.Make(3, nullptr);
+        CHECK(PublishVersion(store, lf.dir.string(), v3, MakeSignatureFile(Serialize(v3), lf.seed)).ok);
+        { GameRun g; g.Start(env, lf, store, ApplyWhen::NextLaunch, refuseBad); g.Check(); CHECK(g.lu.PendingVersion() == 3); }
+        { GameRun g; g.Start(env, lf, store, ApplyWhen::NextLaunch, refuseBad); CHECK(g.lu.Version() == 3); }   // crash before 5 s of play
+        { GameRun g; g.Start(env, lf, store, ApplyWhen::NextLaunch, refuseBad); CHECK(g.lu.Version() == 3); }   // and again
+        {
+            GameRun g; g.Start(env, lf, store, ApplyWhen::NextLaunch, refuseBad);
+            CHECK(g.lu.Version() == 1 && g.Read("data/a.okaydata") == "a=1\n" && ReadRolledBack(StorePaths{env.Root()}).count(3));
+            bool said = false; for (const std::string& l : g.logs) if (l.find("rolled back to version 1") != std::string::npos) said = true;
+            CHECK(said);
+        }
+    }
+    {
+        RUN_SUITE("live game: scheduled live config values reach the game when they start and end");
+        Env env("live_game_cfg");
+        LiveFolder lf; lf.dir = env.dir / "work";
+        FileTransport store((env.dir / "store").string());
+        WriteFile(lf.dir / "live/game.okaylive", "okay-live 1\nset\tevent.double_xp\toff\t-\t-\nset\tevent.double_xp\ton\t2000\t3000\n");
+        Manifest v1 = lf.Make(1, nullptr);
+        CHECK(PublishVersion(store, lf.dir.string(), v1, MakeSignatureFile(Serialize(v1), lf.seed)).ok);
+        { GameRun g; g.Start(env, lf, store); g.Check(); }
+        GameRun g; g.Start(env, lf, store);
+        CHECK(g.cvars["event.double_xp"] == "off");
+        g.lu.Tick(0.016f, 1999); CHECK(g.cvars["event.double_xp"] == "off");
+        g.lu.Tick(0.016f, 2000); CHECK(g.cvars["event.double_xp"] == "on" && g.lc.IsOn("event.double_xp", 2000));
+        g.lu.Tick(0.016f, 3000); CHECK(g.cvars["event.double_xp"] == "off");
+        // the content config file round-trips through Build Game's writer
+        GameContentConfig w; w.url = "https://cdn.example/game/"; w.game = "testgame"; w.keys = PubHex(lf.seed); w.apply = ApplyWhen::AtLoadingScreen; w.checkMinutes = 30;
+        GameContentConfig back; std::string why;
+        CHECK(ParseConfigText(WriteConfigText(w), back, &why) && back.url == w.url && back.game == w.game && back.keys == w.keys &&
+              back.apply == ApplyWhen::AtLoadingScreen && back.checkMinutes == 30 && !back.syncAtStart);
+        // a game with no content address: LiveUpdates is off and does nothing
+        LiveUpdates off; LiveUpdates::Options oo; oo.contentRoot = (env.dir / "never").string();
+        CHECK(!off.Start(GameContentConfig(), std::move(oo), 1000).enabled && !off.Enabled() && off.State() == LiveState::Off && !off.Tick(1.0f, 1000).applied && !fs::exists(env.dir / "never"));
     }
 
     TEST_MAIN_RESULT();

@@ -140,7 +140,7 @@ here now, so "where does my script start?" has one answer. The test checks it.
 | **Online** | Multiplayer | Host or join, rooms and invites, browse servers, matchmaking, messages, synced objects, players and matches. | Hosting & Joining, Online Rooms & Invites, Server Browser, Matchmaking & Relay, Messages & RPC, Synced Objects & Variables, Players & Matches |
 |  | Steam | Steam achievements, stats, lobbies, friends, cloud files and the workshop. | Achievements & Stats, Lobbies & Friends, Cloud & Workshop |
 |  | Server Security | Anti-cheat: validate what clients send, rate limits, kicks and budgets. |  |
-|  | Accounts & Online Saves | Log in, cloud saves, leaderboards and PlayFab. | Accounts, Cloud Saves, Leaderboards & PlayFab |
+|  | Accounts & Online Saves | Log in, cloud saves, leaderboards, PlayFab and live updates. | Accounts, Cloud Saves, Leaderboards & PlayFab, Live Updates |
 | **Your Nodes** | Custom | Nodes you made yourself in a script, and your custom versions of built-in blocks. |  |
 | **Debugging** | Debug | Messages for you while building, not for the player. |  |
 <!-- topics:end -->

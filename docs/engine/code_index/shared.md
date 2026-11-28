@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 76 headers, 1101 names.
+Back to the [code index](../code_index.md). 76 headers, 1109 names.
 
 ## `shared/AntiCheatAdminTools.hpp`
 
@@ -256,7 +256,7 @@ Back to the [code index](../code_index.md). 76 headers, 1101 names.
 
 ## `shared/ContentOverlay.hpp`
 
-- `Overlay` class, line 22
+- `Overlay` class, line 23
 
 ## `shared/ContentPolicy.hpp`
 
@@ -266,9 +266,11 @@ Back to the [code index](../code_index.md). 76 headers, 1101 names.
 - `UpdateSide` enum, line 42
 - `Compat` struct, line 44
 - `CheckCompat` function, line 61
-- `GameMoment` struct, line 99: What the game is doing right now (the game fills this in each time it asks).
-- `ApplyDecision` struct, line 105
-- `DecideApply` function, line 114: 'published' is the manifest's 'apply' (GameDefault = none given); 'gameDefault' is the game's own setting (GameDefault there means
+- `EncodePeerVersions` function, line 99: One line a peer sends at the multiplayer join (NetworkManager: the client in its Join, the server in its Welcome):
+- `DecodePeerVersions` function, line 105: Strict read of that line (at most 256 bytes); false for anything else.
+- `GameMoment` struct, line 130: What the game is doing right now (the game fills this in each time it asks).
+- `ApplyDecision` struct, line 136
+- `DecideApply` function, line 145: 'published' is the manifest's 'apply' (GameDefault = none given); 'gameDefault' is the game's own setting (GameDefault there means
 
 ## `shared/ContentPublish.hpp`
 
@@ -665,14 +667,19 @@ Back to the [code index](../code_index.md). 76 headers, 1101 names.
 
 ## `shared/GameContent.hpp`
 
-- `GameContentConfig` struct, line 35
-- `RealEnv` function, line 45
-- `Trim` function, line 47
-- `SplitGroups` function, line 53
-- `ParseConfigText` function, line 61: Read content.okayconfig text. Unknown keys and bad numbers are reported in 'why' and make it return false (a typo should not quietly
-- `ResolveConfig` function, line 83: Build the configuration: file text first, then the environment over it, then the compiled-in key over everything.
-- `SlurpFile` function, line 96
-- `StartOutcome` struct, line 103
+- `GameContentConfig` struct, line 39
+- `RealEnv` function, line 53
+- `Trim` function, line 55
+- `SplitGroups` function, line 61
+- `ParseConfigText` function, line 69: Read content.okayconfig text. Unknown keys and bad numbers are reported in 'why' and make it return false (a typo should not quietly
+- `WriteConfigText` function, line 95: The content.okayconfig text for a configuration (Build Game writes it from the project's Live Updates settings; ParseConfigText
+- `ResolveConfig` function, line 109: Build the configuration: file text first, then the environment over it, then the compiled-in key over everything.
+- `SlurpFile` function, line 124
+- `StartOutcome` struct, line 131
+- `LiveApplied` struct, line 194: What an apply changed, for the game to reload what it can.
+- `LiveState` enum, line 207
+- `LiveStateName` function, line 208
+- `LiveUpdates` class, line 221
 
 ## `shared/GameContentValidators.hpp`
 
@@ -856,20 +863,21 @@ Back to the [code index](../code_index.md). 76 headers, 1101 names.
 
 ## `shared/OkayThreads.hpp`
 
-- `AtomicInt` struct, line 34: ---- atomics ----
-- `AtomicSet` function, line 40
-- `AtomicGet` function, line 41
-- `AtomicAdd` function, line 42
-- `AtomicCAS` function, line 43
-- `Mutex` struct, line 46: ---- recursive mutex ----
-- `CreateMutex` function, line 53
-- `DestroyMutex` function, line 66
-- `LockMutex` function, line 76: 0 on success (like SDL_LockMutex); locking a null mutex does nothing and succeeds.
-- `UnlockMutex` function, line 85
-- `Thread` struct, line 97
-- `CreateThread` function, line 127: Start 'fn(data)' on a new thread. 'name' is only for humans (kept for the call shape; not used). Null when the system refuses.
-- `WaitThread` function, line 141: Wait for the thread to end, store its return value in '*status' (when given) and free the record.
-- `DetachThread` function, line 153: Let the thread run on its own; its record is freed when it ends. Do not use the pointer afterwards.
+- `AtomicInt` struct, line 35: ---- atomics ----
+- `AtomicSet` function, line 41
+- `AtomicGet` function, line 42
+- `AtomicAdd` function, line 43
+- `AtomicCAS` function, line 44
+- `Mutex` struct, line 47: ---- recursive mutex ----
+- `CreateMutex` function, line 54
+- `DestroyMutex` function, line 67
+- `LockMutex` function, line 77: 0 on success (like SDL_LockMutex); locking a null mutex does nothing and succeeds.
+- `UnlockMutex` function, line 86
+- `Thread` struct, line 98
+- `CreateThread` function, line 128: Start 'fn(data)' on a new thread. 'name' is only for humans (kept for the call shape; not used). Null when the system refuses.
+- `WaitThread` function, line 142: Wait for the thread to end, store its return value in '*status' (when given) and free the record.
+- `DetachThread` function, line 154: Let the thread run on its own; its record is freed when it ends. Do not use the pointer afterwards.
+- `SleepMs` function, line 166: ---- sleep ----
 
 ## `shared/OkayUIAppKit.hpp`
 

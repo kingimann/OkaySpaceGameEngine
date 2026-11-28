@@ -1996,6 +1996,13 @@ private:
         return Val{Operand::vreg(dst), 0, 0};
     }
 
+    // (x, f()): a sequence whose value is a call's result, as an element set from a closure called at
+    // once is (the closure object is built first): the result is stored as a call's, not copied
+    // from an address the call does not have.
+    static bool endsInCall(const Expr& e) {
+        return e.kind == Expr::Kind::Comma && !e.kids.empty() && e.kids.back() &&
+               (e.kids.back()->kind == Expr::Kind::Call || endsInCall(*e.kids.back()));
+    }
     Val storeCall(Sym& dst, Expr& call) {
         int sz = dst.objSize > 0 ? dst.objSize : dst.width;
         Operand addr = addrOf(dst);
@@ -2118,7 +2125,7 @@ private:
             }
         }
         if (lhs.kind != Expr::Kind::Name && lhs.checked && lhs.checked->kind == Type::Kind::Struct &&
-            e.kids[1]->kind != Expr::Kind::Call) {
+            e.kids[1]->kind != Expr::Kind::Call && !endsInCall(*e.kids[1])) {
             // struct = struct through a pointer, a field or an index: copy the bytes.
             Expr& r = *e.kids[1];
             if (r.kind == Expr::Kind::Assign && r.kids.size() == 2 && r.kids[0] && plainPlace(*r.kids[0])) {
@@ -2233,7 +2240,8 @@ private:
         Addr a = lowerAddr(lhs);
         if (!a.ok) return {};
         if (lhs.checked && lhs.checked->kind == Type::Kind::Struct) {
-            storeAggregate(a.op, sizeOf(lhs.checked.get()), rhs, e.kids[1]->kind == Expr::Kind::Call);
+            storeAggregate(a.op, sizeOf(lhs.checked.get()), rhs,
+                           e.kids[1]->kind == Expr::Kind::Call || endsInCall(*e.kids[1]));
             return rhs;
         }
         if (a.bitWidth > 0) {
@@ -2804,6 +2812,13 @@ private:
                 Sym* me = find(d.name);
                 if (d.init->kind == Expr::Kind::Call && me) {
                     storeCall(*me, *d.init);
+                } else if (d.init->kind == Expr::Kind::Comma && d.init->kids.size() >= 2 && d.init->kids.back() &&
+                           d.init->kids.back()->kind == Expr::Kind::Call && me) {
+                    // auto q = [s]() { return s + "q"; }(); the closure is built first (a hidden
+                    // object), then its call's result is made in q itself, as for T x = f();
+                    for (std::size_t k = 0; k + 1 < d.init->kids.size(); ++k)
+                        if (d.init->kids[k]) lowerExpr(*d.init->kids[k]);
+                    storeCall(*me, *d.init->kids.back());
                 } else {
                     Addr src = lowerAddr(*d.init);
                     if (src.ok) copyMem(Operand::vreg(addr), src.op, bytes);

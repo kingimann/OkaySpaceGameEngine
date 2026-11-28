@@ -1,4 +1,4 @@
-# Live Updates: design note (foundations, 2026-11-28)
+# Live Updates: design note (foundations and the running game, 2026-11-28)
 
 Internal record. Owner request 2026-11-28: a native Live Update System, integrated with OkayBackend, with a replaceable storage
 provider. This round builds the foundations only. Feature map: 18.11 (system "Live Updates"); remote config: 49.4.
@@ -49,6 +49,40 @@ What is new (no older code did these): `ContentPublish.hpp` (publish only what c
 * **Compatibility.** `CheckCompat(server, client, rules)`: protocol ranges must meet; game version exact, same major.minor, or any;
   content equal by default, a client may be N versions behind; a client ahead is refused unless allowed. Says who has to update.
 
+## In the running game (round 2)
+
+`okaycontent::LiveUpdates` (`shared/GameContent.hpp`) is the exported game's part; `player/main.cpp` owns one (`Global()`). It is the
+existing start-up wiring extended, not a second one: `StartGameContent` stays as its optional blocking sync (`sync-at-start=1`).
+
+* **Start** (game thread, before content loads): `BeginLaunch`; a version staged last time is applied (`ApplyStaged`, full re-hash: the
+  files sat on disk); the overlay and the live config are loaded; the config goes to the Cvars (again after the standard cvars are
+  registered). If the version changed, `BeginLaunch` runs again so this start counts for the version it really runs.
+* **Background check**: one `okay::thr` thread runs `Sync` with `stageOnly` and nothing else. It writes only `trees/<n>.tmp`, `staging/`
+  and `staged.txt`, uses the Transport alone, and queues its log lines (the game thread writes them). The game thread never applies while
+  a check runs; an apply asked for meanwhile waits for it. Every `check-minutes` (default 10; 0 = once at start).
+* **Validation on the game thread**: the engine's graph and script parsers are not made for other threads, so the thread stages without
+  the validator and `ApplyStaged` runs it at apply time. A refused version is recorded in `rolled-back.txt` (never downloaded again).
+  A version staged by this same process is applied without the SHA-256 pass (sizes and signature still checked), so an apply between
+  frames does not hash gigabytes on the game thread.
+* **When it applies** (`DecideApply`): `Immediately` in the next `Tick`; `AtLoadingScreen` at the next scene load (`Scene::BeforeFileLoad`,
+  a hook run just before a requested load replaces the scene; the scene then comes from the new version); `BetweenMatches` when the game
+  said a match ended (`LiveUpdate.SetInMatch(false)`) or calls `LiveUpdate.ApplyPending()`; `NextLaunch` only at start. A game that never
+  reports matches gets `BetweenMatches` versions only from its own `ApplyPending` call.
+* **What reloads**: the live config at once (and again when a scheduled value starts or ends); the scene build list is re-pointed at the
+  new version (`SceneManager::SetScenePath`). Scenes, graphs, models, textures and sounds that changed are read from the new version at the
+  next scene load. Nothing is reloaded in place yet (no texture or mesh hot swap, the running scene is not reloaded).
+* **Start-up guard after a hot apply**: `BeginLaunch` runs for the new version, so a crash right after it counts against it; the start is
+  marked good after 5 s of play.
+* **Scripts**: `LiveUpdate.*` / `live_update_*` in the shared script table (one binding for every language and the Visual Script Engine
+  API nodes) over hooks in `okay/Core/LiveUpdates.hpp` that the game fills; the engine never includes the shared/ Live Updates code.
+* **Multiplayer**: `NetworkManager::LiveVersions` (off by default; the exported game turns it on with Live Updates and keeps the content
+  version current). The client sends a version line after its resume token (0 when it has none, so an older server reads the same
+  fields); the server refuses with `CheckCompat`'s words and sends its own line and rules in the Welcome (flag bit 7), so the client
+  judges it with the same rules. A checking server refuses a client that sends nothing.
+* **Build Game**: Build Settings > Game > Live Updates writes `content.okayconfig` (address, game id, public key, apply default, check
+  interval; `WriteConfigText`, read back by `ParseConfigText`) into the data folder; problems that would make every update fail are
+  build-report warnings. Content is downloaded into the save folder, never into the game folder.
+
 ## Not done yet (next rounds)
 
 1. Editor Live Updates window: publish, schedule, monitor, pause, roll back (on top of `ScanFolder`, `PublishVersion`, `Diff`).
@@ -56,13 +90,11 @@ What is new (no older code did these): `ContentPublish.hpp` (publish only what c
    signed-in account; server-side scheduling.
 3. Store files under their SHA-256 on CDN storage, so a cache can never serve old bytes under a changed file's name (today the sync
    refuses such bytes and the update waits).
-4. Background download in the running game (a job running `Sync` with `stageOnly`) and a progress display.
-5. Hot-apply in a running game: scenes, Visual Script graphs, assets reloaded after `ApplyStaged`; a failed reload calls `Rollback`.
-6. Player integration: `stageOnly` / `ApplyStaged` at the `DecideApply` moments, `BeginLaunch` before content loads and
-   `MarkLaunchGood` after the first scene, `gameVersion` from the build, `LiveConfig` loaded from the overlay and `ApplyTo` the Cvar
-   registry, `CheckCompat` in the multiplayer join step (NetworkManager), the loaders still listed as "not wired" in
-   `docs/release/content_delivery.md`.
+4. A progress display in the game (the numbers are there: `LiveUpdate.progress`, `status`).
+5. Hot-apply in place: textures and meshes reloaded from the new version, the running scene reloaded when the publisher asks; a failed
+   reload calls `Rollback`. The loaders still listed as "not wired" in `docs/release/content_delivery.md`.
+6. The player reading from an OkayBackend Storage provider directly (it reads http(s):// and file:// addresses today).
 7. Cleaning removed files off the server after every client has moved on.
 
-Unverified: everything on Windows (rename over an existing file, hard links, file locking) and against a real storage bucket; the
-OkayBackend provider was tested with an in-memory Storage only.
+Unverified: everything on Windows (rename over an existing file, hard links, file locking, the background thread) and against a real
+storage bucket; the OkayBackend provider was tested with an in-memory Storage only; the player was not run on screen with Live Updates.

@@ -93,6 +93,37 @@ inline Compat CheckCompat(const PeerVersions& server, const PeerVersions& client
     return c;
 }
 
+/// One line a peer sends at the multiplayer join (NetworkManager: the client in its Join, the server in its Welcome):
+/// "okay-live-versions 1 <game or -> <content> <protocol> <minProtocol> <exact|major-minor|any> <behind> <ahead 0|1>".
+/// The rules travel too, so the client judges the server with the server's own rules and both say the same thing.
+inline std::string EncodePeerVersions(const PeerVersions& v, const CompatRules& r) {
+    const char* g = r.game == CompatRules::Game::Exact ? "exact" : r.game == CompatRules::Game::SameMajorMinor ? "major-minor" : "any";
+    return "okay-live-versions 1 " + (v.game.empty() ? std::string("-") : v.game) + " " + std::to_string(v.content) + " " + std::to_string(v.protocol) + " " +
+           std::to_string(v.minProtocol) + " " + g + " " + std::to_string(r.contentBehind) + " " + (r.allowClientAhead ? "1" : "0");
+}
+/// Strict read of that line (at most 256 bytes); false for anything else.
+inline bool DecodePeerVersions(const std::string& line, PeerVersions& v, CompatRules& r) {
+    if (line.size() > 256) return false;
+    const std::vector<std::string> w = detail::Split(line, ' ');
+    if (w.size() != 9 || w[0] != "okay-live-versions" || w[1] != "1") return false;
+    PeerVersions pv; CompatRules cr;
+    pv.game = w[2] == "-" ? std::string() : w[2];
+    if (!pv.game.empty() && !detail::VersionOk(pv.game)) return false;
+    std::uint64_t n = 0;
+    if (!detail::Digits(w[3], pv.content, 1ull << 53)) return false;
+    if (!detail::Digits(w[4], n, 0xFFFFFFFFull)) return false; pv.protocol = static_cast<std::uint32_t>(n);
+    if (!detail::Digits(w[5], n, 0xFFFFFFFFull)) return false; pv.minProtocol = static_cast<std::uint32_t>(n);
+    if (w[6] == "exact") cr.game = CompatRules::Game::Exact;
+    else if (w[6] == "major-minor") cr.game = CompatRules::Game::SameMajorMinor;
+    else if (w[6] == "any") cr.game = CompatRules::Game::Any;
+    else return false;
+    if (!detail::Digits(w[7], cr.contentBehind, 1ull << 53)) return false;
+    if (w[8] != "0" && w[8] != "1") return false;
+    cr.allowClientAhead = w[8] == "1";
+    v = pv; r = cr;
+    return true;
+}
+
 // ---- When a downloaded version may become visible --------------------------------------------------------------------------------
 
 /// What the game is doing right now (the game fills this in each time it asks).

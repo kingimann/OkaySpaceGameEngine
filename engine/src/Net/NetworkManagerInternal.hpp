@@ -2,6 +2,7 @@
 // Private to engine/src/Net/NetworkManager*.cpp: the message types, constants and small packet helpers every
 // part of NetworkManager uses. They sit in an anonymous namespace, so each .cpp keeps its own file-local copy
 // (they hold no state). Moved unchanged from NetworkManager.cpp (docs/engine/modularization_plan.md, batch N1).
+#include "okay/Net/NetworkManager.hpp"
 #include "okay/Net/Packet.hpp"
 #include "okay/Net/RelayProtocol.hpp"
 #include "okay/Net/UdpSocket.hpp"
@@ -11,6 +12,17 @@
 #include <vector>
 
 namespace okay {
+
+// Live Updates at the join (NetworkManager::LiveVersions; the rules are shared/ContentPolicy.hpp CheckCompat). Defined in
+// NetworkManager.cpp, the one file of these that sees shared/ContentPolicy.hpp's helpers for both sides.
+namespace netlive {
+/// The line this peer sends ("" when its versions are off).
+std::string Line(const NetworkManager::LiveVersions& v);
+/// Server side: why a joining client is refused ("" = it may join). `clientLine` is what it sent ("" = nothing).
+std::string RefuseClient(const NetworkManager::LiveVersions& server, const std::string& clientLine);
+/// Client side: why the server we joined cannot be played with ("" = fine, or the server sent nothing).
+std::string RefuseServer(const std::string& serverLine, const NetworkManager::LiveVersions& client);
+}  // namespace netlive
 
 namespace {
     enum Msg : std::uint8_t {

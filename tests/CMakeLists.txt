@@ -2697,6 +2697,13 @@ target_link_libraries(test_content_delivery PRIVATE okay::crypto)
 target_include_directories(test_content_delivery PRIVATE ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)
 add_test(NAME content_delivery COMMAND test_content_delivery)
 
+# Live Updates where the engine meets it: the LiveUpdate.* script entries, the scene-load hook, and multiplayer joins refusing
+# incompatible game / content versions on loopback sockets (the download and apply logic is in content_delivery).
+add_executable(test_live_updates_game test_live_updates_game.cpp)
+target_link_libraries(test_live_updates_game PRIVATE okay::engine)
+target_include_directories(test_live_updates_game PRIVATE ${PROJECT_SOURCE_DIR}/shared)
+add_test(NAME live_updates_game COMMAND test_live_updates_game)
+
 # The script / graph checks that downloaded content passes before it is visible (shared/GameContentValidators.hpp), with the real engine parsers.
 add_executable(test_content_validators test_content_validators.cpp)
 target_compile_features(test_content_validators PRIVATE cxx_std_17)

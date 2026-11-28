@@ -5,6 +5,7 @@
 // With no argument it loads "game.okayscene" next to the executable. The editor's
 // "Build Game" writes that file and copies this player beside it, so a shipped
 // game is just <Game>.exe + game.okayscene (+ any assets).
+#include <ctime>
 #include <cstdint>
 #include "OwnStack.hpp"            // the OKAY_OWN_STACK=1 dogfood switch and the one-line startup stack report
 #include "okay/Platform/Platform.hpp"   // okay::platform: window, GL context, events, input, timers, audio, controllers
@@ -32,6 +33,7 @@
 #include "okay/Core/GameLoop.hpp"        // the per-frame driver (clamp, smoothing, Time, update, quit)
 #include "okay/Core/ConsoleHost.hpp"     // the ` console: typed line, --cvar, standard cvars (game.speed, r.vsync, debug.*)
 #include "okay/Core/Cvar.hpp"
+#include "okay/Core/LiveUpdates.hpp"   // the script hooks of Live Updates (LiveUpdate.* / live_update_*)
 #include "okay/Core/LoopConsole.hpp"     // time.stats, time.scale ... on the run's GameLoop
 #include "okay/Net/DedicatedServer.hpp"
 #if !defined(_WIN32)
@@ -1487,30 +1489,87 @@ int main(int argc, char** argv) {
     if (!cfg.extra.logFile.empty()) okay::Log::OpenFile(saveDir + cfg.extra.logFile);
     if (!cfg.extra.description.empty()) pb->Log("game: " + cfg.title + " - " + cfg.extra.description);
 
-    // Optional downloaded content (docs/release/content_delivery.md): OFF unless a content URL is set (content.okayconfig beside the game, or the
-    // environment variable OKAY_CONTENT_URL). With no URL nothing below does anything and the game is exactly as before. With one, the game
-    // brings its content folder up to date from the signed manifest (data and scripts only, never code), then looks for each file there first
-    // and in the installed game files second. A failed or offline update keeps serving the last good content.
+    // Live Updates (docs/design/live_updates.md, feature map 18.11): OFF unless a content address is set (content.okayconfig beside the game,
+    // which Build Game writes from the project's Live Updates settings, or OKAY_CONTENT_URL). With none, nothing below does anything and the
+    // game is exactly as before. With one: the start-up guard (a content version the game keeps failing to start with is rolled back), a
+    // version downloaded last time is applied before anything loads, then the game looks for each file in the shown content first and in
+    // the installed files second, and a background thread looks for newer versions while it runs (applied by Tick, a scene load or a
+    // script, by the version's policy). Data and scripts only, never code; a failed or offline check keeps the last good content.
+    okaycontent::LiveUpdates& live = okaycontent::LiveUpdates::Global();
+    auto unixNow = [] { const std::time_t t = std::time(nullptr); return t > 0 ? static_cast<std::uint64_t>(t) : 0ull; };
     {
         std::string cfgWhy;
         const okaycontent::GameContentConfig gcc = okaycontent::ResolveConfig(okaycontent::SlurpFile(baseDir + "content.okayconfig"), okaycontent::RealEnv(), &cfgWhy);
         if (!cfgWhy.empty()) pb->Log("content: " + cfgWhy);
-        if (gcc.Enabled()) {
-            const okaycontent::StartOutcome oc = okaycontent::StartGameContent(
-                gcc, saveDir + "content/", okay::BuildInfo::Version(), okaycontent::ValidateContentFile,
-                [pb](int ms) { pb->DelayMs(static_cast<uint32_t>(ms)); }, [pb](const std::string& l) { pb->Log(l); });
-            (void)oc;   // the one status line was logged by StartGameContent
-        }
+        okaycontent::LiveUpdates::Options lo;
+        lo.contentRoot = saveDir + "content/";
+        lo.installRoot = baseDir;
+        lo.appVersion = okay::BuildInfo::Version();
+        lo.gameVersion = cfg.version;
+        lo.validate = okaycontent::ValidateContentFile;
+        lo.log = [pb](const std::string& l) { pb->Log(l); };
+        lo.applyConfig = [](const std::string& k, const std::string& v) { okay::Cvar* c = okay::Cvars::Find(k); return c && c->Set(v); };
+        lo.sleepMs = [](int ms) { okay::thr::SleepMs(ms); };
+        live.Start(gcc, std::move(lo), unixNow());   // the one status line is logged by Start
     }
-    // A file of the game: the downloaded content first (when there is any), else beside the game.
+    // A file of the game: the shown content version first (when there is one), else beside the game.
     auto contentPath = [&baseDir](const std::string& rel) {
         const std::string d = okaycontent::Overlay::Global().Find(rel);
         return d.empty() ? baseDir + rel : d;
     };
+    // What the scripts see (okay/Core/LiveUpdates.hpp: LiveUpdate.* / live_update_*), and the versions a multiplayer join reports.
+    auto liveNetVersions = [&live, &cfg] {
+        okay::NetworkManager::LiveVersions v;
+        v.enabled = live.Enabled();
+        v.game = cfg.version;
+        v.content = live.Version();
+        okay::NetworkManager::SetDefaultLiveVersions(v);
+    };
+    liveNetVersions();
+    {
+        okay::liveupdates::Hooks& h = okay::liveupdates::Current();
+        h.state = [&live] { return std::string(okaycontent::LiveStateName(live.State())); };
+        h.progress = [&live] { return live.Progress(); };
+        h.version = [&live] { return static_cast<double>(live.Version()); };
+        h.pending = [&live] { return static_cast<double>(live.PendingVersion()); };
+        h.message = [&live] { return live.Message(); };
+        h.checkNow = [&live] { live.CheckNow(); };
+        h.setInMatch = [&live](bool m) { live.SetInMatch(m); };
+        h.value = [unixNow](const std::string& k, const std::string& fb) { return okaycontent::LiveConfig::Global().Get(k, unixNow(), fb); };
+        h.isOn = [unixNow](const std::string& k, bool fb) { return okaycontent::LiveConfig::Global().IsOn(k, unixNow(), fb); };
+        // applyNow is set below, once the scene list exists (an apply re-points it at the new version)
+    }
 
     // Register the build's scenes so scripts can load_scene_index / load_next.
     SceneManager::ClearScenes();
-    for (const std::string& s : cfg.scenes) SceneManager::AddScene(contentPath(s));
+    std::vector<std::string> sceneNames;   // build index -> game file name, to re-point the list after a Live Updates apply
+    for (const std::string& s : cfg.scenes) {
+        const int at = SceneManager::AddScene(contentPath(s));
+        if (at >= (int)sceneNames.size()) sceneNames.resize(at + 1);
+        sceneNames[at] = s;
+    }
+    // After a Live Updates apply: the scene list and the multiplayer versions follow the new version; the live config was handed over
+    // by the apply. Scenes, graphs, models, textures and sounds that changed are read from the new version at the next scene load.
+    auto onLiveApplied = [&](const okaycontent::LiveApplied& a) {
+        if (!a.applied) return;
+        for (int i = 0; i < (int)sceneNames.size(); ++i) if (!sceneNames[i].empty()) SceneManager::SetScenePath(i, contentPath(sceneNames[i]));
+        liveNetVersions();
+        const bool more = !a.delta.added.empty() || !a.delta.changed.empty() || !a.delta.removed.empty();
+        if (more) pb->Log("content: version " + std::to_string(a.to) + " is shown; changed scenes and assets are read from it at the next scene load");
+    };
+    okay::liveupdates::Current().applyNow = [&live, &onLiveApplied, unixNow] {
+        okaycontent::LiveApplied a;
+        const bool ok = live.ApplyNow(unixNow(), &a);
+        onLiveApplied(a);
+        return ok;
+    };
+    // A scene load is the "loading screen" moment: a version published for it is applied first, and the scene comes from it.
+    okay::Scene::BeforeFileLoad() = [&live, &onLiveApplied, &contentPath, unixNow](const std::string& path) {
+        if (!live.Enabled()) return path;
+        const std::string name = live.NameOf(path);
+        onLiveApplied(live.AtLoad(unixNow()));
+        return name.empty() ? path : contentPath(name);
+    };
 
     // Resolve the scene path: CLI arg > config startup > game.okayscene.
     std::string scenePath;
@@ -1639,6 +1698,9 @@ int main(int argc, char** argv) {
             serverOpts.game = !cfg.title.empty() && cfg.title != "OkaySpace Game" ? cfg.title : scene.Name();
         scene.interpolatePhysics = false;   // nothing is drawn; snapshots send the real physics poses
         const int rc = okay::RunDedicatedServer(scene, serverOpts);
+        okay::Scene::BeforeFileLoad() = nullptr;
+        okay::liveupdates::Current() = okay::liveupdates::Hooks();
+        live.Stop();
         Prefs::Save(prefsPath);
         pb->Shutdown();
         return rc;
@@ -1918,6 +1980,7 @@ int main(int argc, char** argv) {
     okay::LoopConsole loopCmds(loop);
     const bool consoleAllowed = okay::consolehost::PlayerConsoleAllowed(devPanels, pcl.GetBool("console"), std::getenv("OKAY_CONSOLE"));
     for (const std::string& w : okay::consolehost::ApplyCvarArgs(pcl, consoleAllowed)) std::fprintf(stderr, "warning: %s\n", w.c_str());   // shipped games: ignored
+    live.ApplyConfigNow(unixNow());   // the live config again, now that the standard cvars exist (`--cvar` above still wins until a value changes)
     bool consoleOpen = false;
     okay::ConsoleInput consoleLine;
     scene.Start();
@@ -2376,6 +2439,7 @@ int main(int argc, char** argv) {
 #endif
         okay::consolehost::SyncFromEngine();   // the Settings screen's vsync and a script's time scale show in the console
         okay::Prof().BeginFrame();
+        onLiveApplied(live.Tick(tick ? measuredDt : 0.0f, unixNow()));   // Live Updates between frames: a finished check, an apply, the live config
         if (!loop.BeginFrame(tick ? (double)measuredDt : 0.0)) running = false;   // false: a PauseMenu / script asked to quit
         if (acGuard.Tick()) {   // only ever true in enforce mode
             running = false;
@@ -3096,6 +3160,9 @@ int main(int argc, char** argv) {
     AudioMixer::SaveSettings();
     okay::devlog::Stop();
     Prefs::Save(prefsPath); // persist any prefs the game set this session
+    okay::Scene::BeforeFileLoad() = nullptr;
+    okay::liveupdates::Current() = okay::liveupdates::Hooks();
+    live.Stop();   // a background check that is still running ends here (its partial download stays for next time)
 
     if (mesh3DTex) renderer->DestroyTexture(mesh3DTex);
     if (bootTex) renderer->DestroyTexture(bootTex);   // the painter frees the textures it cached itself

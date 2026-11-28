@@ -50,6 +50,8 @@ public:
     bool Active() const { return !m_tree.empty(); }
     std::uint64_t Version() const { return m_version; }
     std::size_t FileCount() const { return m_files.size(); }
+    /// The folder of the shown version ("" when inactive): Live Updates maps a file the game opened back to its game file name.
+    const std::string& TreeDir() const { return m_tree; }
 
     /// The downloaded file for `rel`, or "" (not downloaded, unsafe name, not a regular file).
     std::string Find(const std::string& rel) const {

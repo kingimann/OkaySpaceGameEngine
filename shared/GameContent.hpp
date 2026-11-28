@@ -240,7 +240,10 @@ public:
     };
 
     LiveUpdates() : m_mu(okay::thr::CreateMutex()) {}
-    ~LiveUpdates() { Stop(); okay::thr::DestroyMutex(m_mu); }
+    ~LiveUpdates() {   // at program exit: join a running check, but write nothing (the game's log may be gone already)
+        if (m_thread) { okay::thr::AtomicSet(&m_cancel, 1); okay::thr::WaitThread(m_thread, nullptr); m_thread = nullptr; }
+        okay::thr::DestroyMutex(m_mu);
+    }
     LiveUpdates(const LiveUpdates&) = delete;
     LiveUpdates& operator=(const LiveUpdates&) = delete;
 
@@ -362,6 +365,23 @@ public:
         if (m_opt.overlay) { const std::string d = m_opt.overlay->Find(rel); if (!d.empty()) return d; }
         return m_opt.installRoot + rel;
     }
+
+    /// The game file name ("levels/a.okayscene") of a path the game opened from the shown content version or the installed files, or
+    /// "" when it is neither. The game maps paths back with it before an apply and resolves them again after.
+    std::string NameOf(const std::string& path) const {
+        auto gen = [](std::string x) { for (char& ch : x) if (ch == '\\') ch = '/'; return x; };
+        const std::string p = gen(path);
+        auto under = [&](std::string root) {
+            root = gen(root);
+            if (root.empty()) return std::string();
+            if (root.back() != '/') root += '/';
+            return p.compare(0, root.size(), root) == 0 ? p.substr(root.size()) : std::string();
+        };
+        if (m_opt.overlay && m_opt.overlay->Active()) { const std::string r = under(m_opt.overlay->TreeDir()); if (!r.empty()) return r; }
+        return under(m_opt.installRoot);
+    }
+    /// Hand the live config to the game again now (the game calls it once its settings are registered).
+    void ApplyConfigNow(std::uint64_t nowUnix) { if (m_enabled) ApplyConfig(nowUnix); }
 
     /// Stop a running check and wait for it (game exit, tests).
     void Stop() {

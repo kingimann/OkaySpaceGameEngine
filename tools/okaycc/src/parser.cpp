@@ -346,10 +346,13 @@ private:
         }
         tscopes_.back()[name] = std::move(type);
     }
-    // (Classes only: an alias that takes a bare name keeps it, as before.) Called before the
+    // (Classes and enumerations only: an alias that takes a bare name keeps it, as before.) Called before the
     // namespace-scope entry of 'name' (tscopes_[0]) is replaced by a class declared in ns_.
+    bool enumName_ = false;  // addTypedef of an enumeration's name
     void shadowBareName(const std::string& name, const Type& type) {
-        if (ns_.empty() || tscopes_.empty() || (type.kind != Type::Kind::Struct && type.kind != Type::Kind::Union)) return;
+        if (ns_.empty() || tscopes_.empty() ||
+            (type.kind != Type::Kind::Struct && type.kind != Type::Kind::Union && !enumName_))
+            return;
         std::string pre;
         for (const std::string& part : ns_) pre += part + "::";
         auto mine = nsOwn_.find(pre);
@@ -1240,7 +1243,14 @@ private:
             advance();
         }
         if (eatP(":")) parseBase();  // the underlying type: read, the enum stays an int
-        if (!ename.empty()) addTypedef(ename, ty(Type::Kind::Int));
+        if (!ename.empty()) {
+            // An enumeration of a namespace that takes the bare name of another namespace's class
+            // (enum class Result in okay::scriptbind after struct okay::automation::Result) holds
+            // it only to the end of its namespace, as a class does (shadowBareName).
+            enumName_ = true;
+            addTypedef(ename, ty(Type::Kind::Int));
+            enumName_ = false;
+        }
         if (!ename.empty() && bodyDepth_ == 0 && !classStack_.empty() && classStack_.back() &&
             !classStack_.back()->tag.empty())
             memberTypes_[classStack_.back()->tag + "::" + ename] = ty(Type::Kind::Int);  // C::E ([class.qual])
@@ -1548,7 +1558,21 @@ private:
     std::set<std::string> userCtors_;
     // Names of functions declared at namespace scope: a function hides a class of the same name
     // ([class.name] p2), so sigaction(..) calls the function, not struct sigaction's constructor.
-    std::set<std::string> fnNames_;
+    // The namespaces each namespace-scope function name was declared in: a function hides a type of its name
+    // in T(args) only where unqualified lookup can see it ([basic.lookup.unqual]).
+    std::map<std::string, std::set<std::string>> fnNs_;
+    bool fnVisibleHere(const std::string& name) const {
+        auto it = fnNs_.find(name);
+        if (it == fnNs_.end()) return false;
+        std::string here;
+        for (std::size_t k = 0; k < ns_.size(); ++k) here += (k ? "::" : "") + ns_[k];
+        for (const std::string& n : it->second) {
+            if (n.empty() || n == here || (here.size() > n.size() && here.compare(0, n.size() + 2, n + "::") == 0))
+                return true;
+            if (std::find(usingNs_.begin(), usingNs_.end(), n) != usingNs_.end()) return true;
+        }
+        return false;
+    }
     std::set<std::string> deletedFns_;  // symbols of special members declared "= delete"
     std::vector<Type*> classStack_;  // classes whose body is being parsed, innermost last
     // An aggregate ([dcl.init.aggr] p1: no constructor of its own, no base, no virtual function)
@@ -6490,16 +6514,16 @@ private:
                     neg->kids.push_back(std::move(notG));
                     iff->expr = std::move(neg);
                     iff->thenS = std::move(thenB);
-                    globalInit_.push_back(std::move(iff));
+                    globalInit_.push_back(nsInit(std::move(iff), gp));
                 } else if (copyInit) {
                     // The checker chooses: the copy constructor for an object of the class, else the
                     // constructor that takes the value ("\x01cinit:", as for a local "T x = e;").
                     std::vector<std::unique_ptr<Expr>> a;
                     a.push_back(eAddr(eName(gd.name, gp), gp));
                     a.push_back(std::move(copyInit));
-                    globalInit_.push_back(sExpr(eCall(eName("\x01" "cinit:" + tag, gp), std::move(a), gp), gp));
+                    globalInit_.push_back(nsInit(sExpr(eCall(eName("\x01" "cinit:" + tag, gp), std::move(a), gp), gp), gp));
                 } else if (classOf(tag)->needCtor) {
-                    globalInit_.push_back(sExpr(ctorCall(tag, eAddr(eName(gd.name, gp), gp), std::move(args), gp), gp));
+                    globalInit_.push_back(nsInit(sExpr(ctorCall(tag, eAddr(eName(gd.name, gp), gp), std::move(args), gp), gp), gp));
                 }
                 if (classOf(tag)->needDtor) globalObjs_.push_back(DVar{gd.name, tag, 0, guard});
                 ++globalCount_;
@@ -6543,8 +6567,11 @@ private:
                 return;
             }
         }
-        if (!td && type && type->kind == Type::Kind::Function && d.name.find("::") == std::string::npos)
-            fnNames_.insert(d.name);
+        if (!td && type && type->kind == Type::Kind::Function && d.name.find("::") == std::string::npos) {
+            std::string here;
+            for (std::size_t k = 0; k < ns_.size(); ++k) here += (k ? "::" : "") + ns_[k];
+            fnNs_[d.name].insert(here);
+        }
         if (!td && type && type->kind == Type::Kind::Function && isP("{")) {
             std::size_t cc = d.name.rfind("::");
             std::string prefix = cc == std::string::npos ? "" : d.name.substr(0, cc);
@@ -6690,6 +6717,28 @@ private:
         auto thenB = sBlock(p);
         thenB->stmts.push_back(sExpr(eAssign(eName(guard, p), eInt(1, p), p), p));
         return thenB;
+    }
+    // The construction of a namespace-scope object, as a statement of __okay_init_<file>: inside a
+    // namespace it goes in a function of that namespace (__okay_ninit_N, internal), so the names in
+    // its initializer are looked up from there ([basic.lookup.unqual] p4 / [basic.start.dynamic]):
+    // const Param kObject = Arg(..); in okay::automation calls okay::automation::Arg.
+    std::unique_ptr<Stmt> nsInit(std::unique_ptr<Stmt> st, const Pos& p) {
+        if (ns_.empty() || !st) return st;
+        auto fnT = ty(Type::Kind::Function);
+        fnT->inner = ty(Type::Kind::Void);
+        auto init = std::make_unique<Decl>();
+        init->name = qualify("__okay_ninit_" + std::to_string(newN_++));
+        init->function = true;
+        init->isStatic = true;
+        init->line = p.line;
+        init->col = p.col;
+        init->file = p.file;
+        init->type = std::move(fnT);
+        init->body = sBlock(p);
+        init->body->stmts.push_back(std::move(st));
+        auto call = sExpr(eCall(eName(init->name, p), {}, p), p);
+        extras_.push_back(std::move(init));
+        return call;
     }
     // if (!guard) { ... }
     std::unique_ptr<Stmt> guardIf(const std::string& guard, std::unique_ptr<Stmt> thenB, const Pos& p) {
@@ -9289,6 +9338,11 @@ private:
                     return e;
                 }
                 for (const std::string& q : prefixes) {
+                    // A class of that name in a nearer namespace hides an enumeration further out
+                    // ([basic.lookup.qual] p1: the name before :: is looked up first): Result::Ok
+                    // is the static member of okay::automation::Result there, not the enumerator
+                    // of okay::scriptbind::Result (whose E::e is also kept under its bare name).
+                    if (!q.empty() && structs_.count(q + cur().text) && !enums_.count(q + chain)) break;
                     auto hit = enums_.find(q + chain);
                     if (hit == enums_.end()) continue;
                     auto e = ex(Expr::Kind::Int, cur());
@@ -9350,7 +9404,7 @@ private:
                 // T(args) for a class T: a temporary, constructed in a hidden local declared before
                 // the statement. Its destructor does not run (see the plan: temporaries).
                 const Type* td = instTd ? instTd.get() : typeNameHere(cur().text);
-                if (td && !instTd && (fnNames_.count(cur().text) || isLocalName(cur().text))) td = nullptr;  // (a local or member hides it)
+                if (td && !instTd && (fnVisibleHere(cur().text) || isLocalName(cur().text))) td = nullptr;  // (a local or member hides it)
                 if (td && td->kind == Type::Kind::Struct && !td->tag.empty()) {
                     Token at = cur();
                     if (!instTd) advance();

@@ -314,6 +314,32 @@ int entry(void) {
 )OKMS", 0);
 }
 
+// Floating literals are correctly rounded ([lex.fcon] 3, IEEE 754 binary64 and binary32, ties to even), subnormals
+// included, every digit counted. Found by the linked printf suite (linktests/link_text_readers.cpp): the Round 39
+// compiler read 4.9e-324 and 1e-310 as 0, cut the significand at 38 digits (the 55-digit halfway cases came out the same)
+// and scaled it in 128 bits [exit 1].
+static void r40_float_literals(Tally& tally) {
+    std::printf("r40_float_literals\n");
+    okayms_test::run_both(kRunEh, tally, "float_literals", R"OKMS(
+#include <cstring>
+static unsigned long long B(double d) { unsigned long long u; std::memcpy(&u, &d, 8); return u; }
+static unsigned int F(float f) { unsigned int u; std::memcpy(&u, &f, 4); return u; }
+int entry(void) {
+  CK(1, B(4.9e-324) == 0x1ull && B(2.4703282292062328e-324) == 0x1ull && B(2.4703282292062327e-324) == 0ull);
+  CK(2, B(2.2250738585072009e-308) == 0xfffffffffffffull && B(1e-310) == 0x12688b70e62bull);
+  CK(3, B(1.00000000000000011102230246251565404236316680908203126) == 0x3ff0000000000001ull);
+  CK(4, B(1.00000000000000011102230246251565404236316680908203125) == 0x3ff0000000000000ull);
+  CK(5, B(1.7976931348623157e308) == 0x7fefffffffffffffull && B(1.7976931348623158e308) == 0x7fefffffffffffffull);
+  CK(6, B(0.1) == 0x3fb999999999999aull && B(123456789012345678901234567890e-10) == 0x43e56a95319d63e1ull);
+  CK(7, F(1.4e-45f) == 1u && F(7.0e-46f) == 0u && F(1.17549435e-38f) == 0x800000u && F(3.4028235e38f) == 0x7f7fffffu);
+  CK(8, F(0.1f) == 0x3dcccccdu && B(-0.0) == 0x8000000000000000ull && B(1e-400) == 0ull);
+  CK(9, B(9007199254740993.0) == 0x4340000000000000ull && B(9007199254740995.0) == 0x4340000000000002ull);
+  CK(10, B(0.000000000000000000000000000000000000000000000000000000001) == 0x34191bc08eac9a41ull);
+  return 0;
+}
+)OKMS", 0);
+}
+
 // What is refused, with a message rather than wrong code: a cast from a virtual base down to a class derived from it
 // ([expr.static.cast] 11 makes it ill-formed), and a pointer to a member of a virtual base (own limit).
 static void r40_refused(Tally& tally) {
@@ -338,6 +364,7 @@ int main(int argc, char** argv) {
     r40_overriders(tally);
     r40_rtti_and_mixed(tally);
     r40_diamond_silent(tally);
+    r40_float_literals(tally);
     r40_refused(tally);
-    return tally.finish(8);
+    return tally.finish(9);
 }

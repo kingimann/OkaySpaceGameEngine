@@ -89,6 +89,43 @@ void TestSscanf() {
     CHECK(n == 2 && sh == -300 && uc == 200);
     std::printf("sscanf done %d %d\n", a, b);
 }
+// snprintf of floating values (Round 40): the binary64 value converted exactly and rounded half to even, in every
+// conversion of ISO/IEC 9899 7.21.6.1 (f F e E g G with the flags, widths and precisions), and the length snprintf
+// returns when the text does not fit (7.21.6.5). Before, okay-ms's runtime truncated ("%.4f" of 0.12345 was 0.1234),
+// read the whole part as an int and had no %e or %g; the text here must be the same as MinGW's.
+void TestPrintf() {
+    RUN_SUITE("printf");
+    static const double kValues[] = {0.0, -0.0, 1.0, -1.0, 0.5, 1.5, 2.5, 0.125, 0.12345, 2.675, 1.0 / 3.0, 2.0 / 3.0,
+                                     123.456, 1e10, 3000000000.0, 9007199254740993.0, 1e21, 1.7976931348623157e308,
+                                     -1e-7, 4.9e-324, 2.2250738585072014e-308, 0.1, 0.3, 99.995, 999999.5, 1e-5,
+                                     123456789.0, 6.02214076e23, 1e100, 0.000123456};
+    static const char* const kFormats[] = {"%f", "%.0f", "%.2f", "%.4f", "%.10f", "%e", "%.0e", "%.3e", "%E", "%g",
+                                           "%.0g", "%.3g", "%.10g", "%.17g", "%G", "%#g", "%#.0f", "%+.2e", "% .3f",
+                                           "%12.4f", "%-12.3e|", "%012.3f", "%+g"};
+    char buf[512];
+    for (const char* f : kFormats) {
+        std::printf("%-6s", f);
+        for (double v : kValues) {
+            std::snprintf(buf, sizeof(buf), f, v);
+            std::printf(" %s", buf);
+        }
+        std::printf("\n");
+    }
+    std::snprintf(buf, sizeof(buf), "%.3f", 1e308);
+    std::printf("big %s\n", buf);
+    std::snprintf(buf, sizeof(buf), "%.30e", 4.9e-324);
+    std::printf("tiny %s\n", buf);
+    const double inf = 1e308 * 10.0;
+    std::snprintf(buf, sizeof(buf), "%f %e %g %F %E %G %8.2f|", inf, -inf, inf, inf, -inf, inf, inf);
+    std::printf("inf %s\n", buf);
+    char small[8];
+    const int n = std::snprintf(small, sizeof(small), "%d and %.3f", 123456, 2.5);
+    std::printf("cut %d [%s]\n", n, small);
+    CHECK(n == 16 && std::strcmp(small, "123456 ") == 0);
+    std::snprintf(buf, sizeof(buf), "%.4f %.0f %.2f %g %e", 0.12345, 2.5, 99.995, 100000.0, 0.0);
+    std::printf("%s\n", buf);
+    CHECK(std::strcmp(buf, "0.1235 2 100.00 100000 0.000000e+00") == 0);
+}
 }  // namespace
 
 int main() {
@@ -173,5 +210,6 @@ int main() {
     CHECK_NEAR(area, 3.0, 1e-9);
     std::printf("area %lld\n", mini::Micro(area));
     TestSscanf();
+    TestPrintf();
     TEST_MAIN_RESULT();
 }

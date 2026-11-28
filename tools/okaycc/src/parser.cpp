@@ -1001,7 +1001,10 @@ private:
             lambdas_[slot] = std::move(li);
             return zeroAt();
         }
+        const std::size_t savedLamFloor = lamFloor_;
+        lamFloor_ = localNames_.size();
         fn->body = parseBody(fn->type->inner.get());
+        lamFloor_ = savedLamFloor;
         lamArity_[li.tag] = fn->type->params.size();
         li.fn = std::move(fn);
         lambdas_[slot] = std::move(li);
@@ -4733,12 +4736,16 @@ private:
     };
     std::vector<FnStatic> fnStatics_;
     std::size_t localClassFloor_ = static_cast<std::size_t>(-1);  // localNames_ from here: a local class's own
-    std::string enclosingStatic(const std::string& name) {
-        for (std::size_t k = localClassFloor_; k < localNames_.size(); ++k)
+    // (also for a lambda's body, from lamFloor_: a static local is not captured, it is named,
+    // [expr.prim.lambda.capture] p7; static const std::unordered_set<..> kWeb in Browser/Script.cpp)
+    std::size_t lamFloor_ = static_cast<std::size_t>(-1);
+    std::string enclosingStatic(const std::string& name) { return enclosingStatic(name, localClassFloor_); }
+    std::string enclosingStatic(const std::string& name, std::size_t floor) {
+        for (std::size_t k = floor; k < localNames_.size(); ++k)
             if (localNames_[k] == name) return name;  // its own member, parameter or local
         for (std::size_t k = fnStatics_.size(); k-- > 0;) {
             FnStatic& s = fnStatics_[k];
-            if (s.name != name || s.at >= localClassFloor_ || s.at >= localNames_.size() || localNames_[s.at] != name)
+            if (s.name != name || s.at >= floor || s.at >= localNames_.size() || localNames_[s.at] != name)
                 continue;
             if (s.global.empty() && s.decl && s.decl->type) {
                 s.global = "__slc" + std::to_string(newN_++) + "_" + name;
@@ -9651,6 +9658,8 @@ private:
                 if (td && td->tag != prefix) e->text = td->tag + e->text.substr(last);
             } else if (localClassFloor_ != static_cast<std::size_t>(-1) && !fnStatics_.empty()) {
                 e->text = enclosingStatic(e->text);  // a static local of the function around a local class
+            } else if (lamFloor_ != static_cast<std::size_t>(-1) && !fnStatics_.empty()) {
+                e->text = enclosingStatic(e->text, lamFloor_);  // ... or around a lambda
             }
             return e;
         }

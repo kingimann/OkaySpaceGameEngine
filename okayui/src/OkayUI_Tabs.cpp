@@ -226,7 +226,7 @@ bool TabItemButton(const char* label, int flags) {
     if (g_amend.on && g_lay.active && !g_tabBar.active && label) {
         const int id = (hashLabel(label) ^ 0x7bc) | 1;
         const float w = g_nextItemW > 0.0f ? g_nextItemW : visW(label) + 20.0f, gap = g_look ? 6.0f : 2.0f;
-        g_nextItemW = -1.0f;
+        g_nextItemW = kItemWUnset;
         const float x = g_amend.x + g_amend.w - g_amend.used - w;
         g_amend.used += w + gap;
         if (w < 1.0f || x < g_amend.x) return false;

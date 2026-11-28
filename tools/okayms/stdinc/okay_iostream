@@ -86,6 +86,18 @@ public:
     virtual streampos seek(streamoff off, int dir, unsigned which) { (void)off; (void)dir; (void)which; return -1; }
     virtual streampos tell(unsigned which) { (void)which; return -1; }
     virtual void sync() {}
+    // The public positioning members ([streambuf.pub.pos], Round 38: SceneSerializerHelpers.cpp asks the buffer, not
+    // tellg, for the position): they call the device's own seek.
+    streampos pubseekoff(streamoff off, ios_base::seekdir dir, ios_base::openmode which = ios_base::in | ios_base::out) {
+        return seek(off, dir, which);
+    }
+    streampos pubseekpos(streampos pos, ios_base::openmode which = ios_base::in | ios_base::out) {
+        return seek((streamoff)pos, ios_base::beg, which);
+    }
+    int pubsync() {
+        sync();
+        return 0;
+    }
 };
 
 // What a stream asks of a locale's num_get and num_put facets (<locale>). The facets are templates on the iterator
@@ -130,6 +142,19 @@ public:
         return old;
     }
     streambuf* rdbuf() const { return buf_; }
+    // copyfmt ([basic.ios.members] 15-18): the formatting of `rhs` (flags, width, precision, fill and the locale's
+    // number facets), not its state or its device. Round 38: SceneSerializer.cpp copies an ostream's format into an
+    // ostringstream.
+    ios& copyfmt(const ios& rhs) {
+        if (this == &rhs) return *this;
+        flags_ = rhs.flags_;
+        precision_ = rhs.precision_;
+        width_ = rhs.width_;
+        fill_ = rhs.fill_;
+        nget_ = rhs.nget_;
+        nput_ = rhs.nput_;
+        return *this;
+    }
     // imbue(locale) ([ios.base.locales]): the stream keeps the locale's number facets (std::locale, in <locale>).
     template <typename L>
     void imbue(const L& loc) {

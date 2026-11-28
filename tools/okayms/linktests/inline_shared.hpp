@@ -3,6 +3,7 @@
 // in the whole program, so what one file puts there the other sees. okay-cl gives each such object (and its guard) a
 // COMDAT section of its own, named the same in both objects, and the linker keeps one.
 #pragma once
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -49,8 +50,39 @@ inline int LambdaTicks() {
     return tick();
 }
 
+// Round 38: inline variables with a value computed at startup or a constructor ([dcl.inline] 6, [basic.start.dynamic] 1:
+// one object, initialized once), and a shared static local and inline variable with a destructor, which must run once
+// when the program ends (its line is printed once; the g++ build prints it once too).
+inline int StartCalls() {
+    static int calls = 0;
+    return ++calls;
+}
+inline int g_started = 40 + StartCalls();
+inline std::string g_text = std::string("start") + "-up";
+struct Tracked {
+    int id;
+    std::string name;
+    explicit Tracked(int i) : id(i), name("tracked") { StartCalls(); }
+    ~Tracked() { std::printf("~Tracked %d %s\n", id, name.c_str()); }
+};
+inline Tracked g_tracked{7};
+// Static data members of a class type written inline: in the class, and outside it (Vec2.hpp's `inline const Vec2
+// Vec2::Zero{0, 0};`). One object each in the program, made once.
+struct Palette {
+    static inline std::string name = std::string("pal") + "ette";
+    static const Palette Default;
+    int hue;
+    explicit Palette(int h) : hue(h) { StartCalls(); }
+};
+inline const Palette Palette::Default{12};
+inline Tracked& SharedTracked() {
+    static Tracked t(9);
+    return t;
+}
+
 namespace part {
 int InlineVarsFromPart();  // inline_part.cpp
+int StartupFromPart();     // inline_part.cpp
 int AddFromPart(const char* name);  // inline_part.cpp
 int CounterFromPart();
 std::string GreetingFromPart();

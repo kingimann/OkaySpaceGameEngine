@@ -292,6 +292,8 @@ int DockLayoutNodeOf(DockId id) {
     return 0;
 }
 void SetDockSpaceId(DockId id) { S().spaceId = id; }
+DockId BoundDockSpaceId() { return S().spaceId; }
+bool DockBuilderHasPlans() { return !S().nodes.empty(); }
 
 void DockBuilderDropNext() { S().pending = false; }
 

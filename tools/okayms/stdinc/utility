@@ -4,6 +4,12 @@
 // address of its argument and the call is marked as an rvalue.
 #pragma once
 namespace std {
+// min(a, b) and max(a, b) ([alg.min.max] 1, 9) are also declared here (Round 38): the C++ library of Microsoft's
+// compiler, which okay-ms stands in for, gives them to every header that includes its common utility part, and
+// OkayShader.cpp calls std::min with only <chrono>, <sstream>, <filesystem> and <unordered_map> included ([res.on.headers]
+// 1 lets a header include others). <algorithm> includes this header.
+template <typename T> const T &min(const T &a, const T &b) { return b < a ? b : a; }
+template <typename T> const T &max(const T &a, const T &b) { return a < b ? b : a; }
 template <typename A, typename B>
 struct pair {
     A first;

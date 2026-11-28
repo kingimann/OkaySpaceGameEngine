@@ -105,6 +105,7 @@ cmake --build "$BUILD_DIR" -j "$JOBS"
 #   Tools/
 #     OkayEngine.exe         (the editor)
 #     OkaySpacePlayer.exe    (standalone game runtime)
+#     OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkaySpaceBrowser.exe   (the programs of their own)
 #     okayspace-relay.exe    (multiplayer NAT relay, if built)
 #     VERSION.txt
 rm -rf "$OUT_DIR"
@@ -113,15 +114,14 @@ mkdir -p "$OUT_DIR/Tools"
 # Top level: the launcher.
 cp "$BUILD_DIR/bin/OkaySpace.exe" "$OUT_DIR/"
 
-# Tools/: the editor, player and relay (if present).
-cp "$BUILD_DIR/bin/OkayEngine.exe" \
-   "$BUILD_DIR/bin/OkaySpacePlayer.exe" \
-   "$OUT_DIR/Tools/"
+# Tools/: the editor, the player, and the programs of their own the launcher's Create and Browser pages start: the Script Editor
+# (scripteditor/), Visual Script (visualscript/) and the Browser (browser/). All five are REQUIRED: a missing one stops the build here,
+# because test builds and releases publish them with their checksums (publish-supabase*.sh) and the launcher's updater installs them.
+for f in OkayEngine.exe OkaySpacePlayer.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkaySpaceBrowser.exe; do
+    [ -s "$BUILD_DIR/bin/$f" ] || { echo "error: $BUILD_DIR/bin/$f was not built; the Windows package needs it (is OkayUI on?)" >&2; exit 1; }
+    cp "$BUILD_DIR/bin/$f" "$OUT_DIR/Tools/"
+done
 [ -f "$BUILD_DIR/bin/okayspace-relay.exe" ] && cp "$BUILD_DIR/bin/okayspace-relay.exe" "$OUT_DIR/Tools/"
-# The Script Editor program (scripteditor/, the editor shows the same one in View > Editors & Tools > Script Editor (Files)).
-[ -f "$BUILD_DIR/bin/OkaySpaceScriptEditor.exe" ] && cp "$BUILD_DIR/bin/OkaySpaceScriptEditor.exe" "$OUT_DIR/Tools/"
-# The Visual Script program (visualscript/, the editor shows the same one in View > Editors & Tools > Visual Script).
-[ -f "$BUILD_DIR/bin/OkaySpaceVisualScript.exe" ] && cp "$BUILD_DIR/bin/OkaySpaceVisualScript.exe" "$OUT_DIR/Tools/"
 # Bytes of the player per engine module (made after the player links; the editor's Build report shows them).
 [ -f "$BUILD_DIR/bin/module_sizes.txt" ] && cp "$BUILD_DIR/bin/module_sizes.txt" "$OUT_DIR/Tools/"
 # okay-content: builds, signs, checks and fetches downloadable game content (docs/release/content_delivery.md); a small command-line tool.
@@ -129,8 +129,6 @@ cp "$BUILD_DIR/bin/OkayEngine.exe" \
 # okay: the engine's command line (tools/okay-cli): new, open, play, build, test, and version control with git (okay vc).
 # It sits beside the editor and the player so it finds them.
 [ -f "$BUILD_DIR/bin/okay.exe" ] && cp "$BUILD_DIR/bin/okay.exe" "$OUT_DIR/Tools/"
-# OkaySpaceBrowser.exe: the browser in a window of its own (browser/; the launcher's Command line page has a button for it when it is here).
-[ -f "$BUILD_DIR/bin/OkaySpaceBrowser.exe" ] && cp "$BUILD_DIR/bin/OkaySpaceBrowser.exe" "$OUT_DIR/Tools/"
 # okay-texture.exe: our texture tool (mips, atlas, compress to DDS); examples\texture shows how to use it.
 [ -f "$BUILD_DIR/bin/okay-texture.exe" ] && cp "$BUILD_DIR/bin/okay-texture.exe" "$OUT_DIR/Tools/"
 # OkayUI's standalone Direct3D 11 demo: a raw DX11 app rendering OkayUI.

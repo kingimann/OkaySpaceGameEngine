@@ -28,6 +28,15 @@ int main() {
     CHECK(ticks == 2);
     CHECK(g_inlineCount == 15 && part::g_scale == 2.5f && !Settings::visible && Settings::levels[2] == 30);
     CHECK(part::g_label[0] == 'p');
+    // Round 38: one startup value, one constructed object, one destructor call at the end for each.
+    CHECK(g_started == 41);
+    CHECK(SharedTracked().id == 9);
+    const int started = part::StartupFromPart();
+    CHECK(started == 41 + 5 + 12);
+    CHECK(Palette::name == "palette!" && &Palette::Default.hue != nullptr && Palette::Default.hue == 12);
+    CHECK(g_text == "start-up+part" && g_tracked.name == "tracked-p" && SharedTracked().id == 10);
+    std::printf("startup %d %s %s %d %s\n", g_started, g_text.c_str(), g_tracked.name.c_str(), SharedTracked().id,
+                Palette::name.c_str());
     std::printf("names %d counter %d greeting %s\n", (int)Registry::Names().size(), Counter(), Greeting().c_str());
     std::printf("inline vars %d %d %d %s ticks %d\n", g_inlineCount, (int)(part::g_scale * 10), Settings::levels[2],
                 part::g_label, LambdaTicks());

@@ -143,6 +143,9 @@ struct LayoutState {
     float sameLineSpacing = -1.0f;
     bool  sameLineAbs = false; float sameLineX = 0;   // SameLine(offsetFromStartX): the next item starts exactly at sameLineX (left of the last item too)
     float indent = 0.0f;            // TreeNode indentation of the content's left edge
+    // StyleVar_LabelColumn: the row a field with its label in the column started (window seed and frame too), so a labelled field put
+    // after it with SameLine goes to a row of its own with its label in the column as well (LabelColumn)
+    float colRowY = 0.0f; int colRowSeed = 0; long long colRowFrame = -1;
     float bottom = 0.0f;            // bottom of the visible content area (GetContentRegionAvail)
     float maxRight = 0.0f;          // right edge of the furthest item placed (window auto-resize measures it)
     int   seed = 0;                 // window id, mixed into label->id hashing
@@ -249,6 +252,9 @@ inline float labelW(const char* s) { return s && *s ? fMeasure(s) * g_theme.text
 // Item-width override: SetNextItemWidth (one-shot) / PushItemWidth (scoped). availW()
 // returns this instead of the full remaining width when set, so callers can size a
 // widget explicitly. Always clamped to what actually remains on the line.
+// SetNextItemWidth's one-shot width; kItemWUnset when none was set (not -1: SetNextItemWidth(-1) is Dear ImGui's "to the right edge",
+// round 7: it read as unset and a pushed item width applied instead, the Inspector's object name stopped short of the edge)
+constexpr float kItemWUnset = -3.0e38f;
 extern float g_nextItemW;
 // Remaining width from the next item's left edge to the content's right edge.
 float availW();
@@ -267,6 +273,7 @@ void quad(float x, float y, float w, float h, const unsigned char c[4]);
 // (use white for the raw image). Reverts to the untextured state afterward so the
 // next flat quad starts a new span. Textured geometry always goes to the main batch.
 void texQuad(float x, float y, float w, float h, Tex tex, float u0, float v0, float u1, float v1, const unsigned char tint[4]);
+void texPoly(Tex tex, const Vec2* p, const Vec2* uv, int n, const unsigned char tint[4]);   // a textured convex fan, in the active batch
 // A quad from four arbitrary corners (for rotated/skewed shapes and thick lines).
 void quadPts(float ax, float ay, float bx, float by, float cx, float cy, float dx, float dy, const unsigned char c[4]);
 // An axis-aligned quad whose four corners each have their own color; the GPU
@@ -331,6 +338,7 @@ void regionReset();   // OkayUI_Windows.cpp: regions left open are forgotten (Be
 extern int g_menuDepth;
 extern bool g_framedWidgets;
 extern float g_labelCol;
+extern bool g_frameBorder;   // StyleVar_FrameBorderSize above 0 (controlBox and text fields draw an outline)
 extern bool g_alignFrameNext;   // AlignTextToFramePadding: the next text line is a frame tall (cleared by place())
 // StyleVar_LabelColumn (see OkayUI.hpp): made at the start of a labelled field, before its place(). When the column applies (`on`) the
 // field is placed after the column and draws no label of its own; placed(y, h), called right after place(), draws the label in the
@@ -481,6 +489,7 @@ struct ChildSave {
 extern ChildSave g_childStack[8];
 constexpr float kScrollbarW = 10.0f;
 struct PopupCtx { LayoutState lay; int id; float x, y, w; float* hSlot; float* wSlot; float padX, padY; bool exact;
+                  bool scrolls = false; float boxH = 0, scroll = 0;   // a modal taller than the display: the content height shown and how far it is scrolled
                   float subX0 = 0, subY0 = 0, subX1 = 0, subY1 = 0;
                   int clipBase = 0;      // (clipBase: g_clipBase before the popup began) the sub-menu lists opened from its rows this frame (a press there is inside)
                   bool menu = false, wasOverlay = false;   // menu: the body of an open menu's list (CurMenu::body); wasOverlay: g_toOverlay before it
@@ -513,6 +522,9 @@ struct VisLabel {
 };
 
 inline float visW(const char* s) { return s && *s ? labelW(VisLabel(s).b) : 0.0f; }
+/// `text` into `out` (cap bytes), cut on whole UTF-8 characters and ended with "..." so that it is at most `room` wide (labelW); the whole
+/// text when it fits, "..." alone when nothing else does. One rule for buttons, the label column and dock tabs.
+void fitWithDots(const char* text, float room, char* out, std::size_t cap);
 inline float leftEdge() { return g_lay.ox + g_lay.indent; }
 inline float fullW()    { return g_lay.contentW - g_lay.indent; }
 // Where the next item's left edge will land (honors a pending SameLine).

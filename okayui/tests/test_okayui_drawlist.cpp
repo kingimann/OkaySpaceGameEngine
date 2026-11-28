@@ -221,6 +221,60 @@ void ForegroundTests() {
     CHECK(Count(f, kPixGreen) == 200 && Count(f, kPixRed) == 600);
 }
 
+// A picture drawn inside a popup (the launcher's narrow Play page shows a game's cover in its details popup) is drawn on top of the
+// popup's own background, not under it: its command comes after every flat command that covers its rectangle. Before round 7 a
+// texture always went to the main batch, which the popup layer (the overlay) covers, so the picture never showed.
+int CmdIndexWithTexture(const UI::DrawData& d, const void* tex) {
+    for (int i = 0; i < d.cmdCount; ++i) if (d.cmds[i].texture == tex) return i;
+    return -1;
+}
+// The last command (in draw order) with a flat triangle covering the point.
+int LastFlatCmdCovering(const UI::DrawData& d, float px, float py) {
+    const auto* v = static_cast<const UI::DrawVertex*>(d.vertices);
+    int last = -1;
+    for (int c = 0; c < d.cmdCount; ++c) {
+        if (d.cmds[c].texture) continue;
+        for (int i = d.cmds[c].idxOffset; i + 2 < d.cmds[c].idxOffset + d.cmds[c].idxCount; i += 3) {
+            const UI::DrawVertex& a = v[d.indices[i]]; const UI::DrawVertex& b = v[d.indices[i + 1]]; const UI::DrawVertex& e = v[d.indices[i + 2]];
+            const auto side = [&](const UI::DrawVertex& p, const UI::DrawVertex& q) { return (q.x - p.x) * (py - p.y) - (q.y - p.y) * (px - p.x); };
+            const float s0 = side(a, b), s1 = side(b, e), s2 = side(e, a);
+            if (a.a > 0 && ((s0 >= 0 && s1 >= 0 && s2 >= 0) || (s0 <= 0 && s1 <= 0 && s2 <= 0))) { last = c; break; }
+        }
+    }
+    return last;
+}
+void PopupImageTests() {
+    Sim sim(400, 300);
+    static int texA = 0, texB = 0, texC = 0;   // any host pointer is a texture to OkayUI
+    Vec2 a{}, b{}, imgAt{};
+    auto ui = [&] {
+        if (UI::Begin("Behind", 0, 0, 400, 300)) {
+            UI::OpenPopup("##pic");
+            if (UI::BeginPopup("##pic")) {
+                const Vec2 p = UI::GetCursorScreenPos();
+                a = p; b = Vec2{p.x + 60, p.y + 40};
+                UI::GetWindowDrawList().AddImage(&texA, a, b);                                         // a plain picture
+                UI::GetWindowDrawList().AddImageRounded(&texB, Vec2{a.x, b.y + 4}, Vec2{b.x, b.y + 44}, Vec2{0, 0}, Vec2{1, 1}, kRed, 8.0f);   // rounded corners
+                UI::Dummy(60, 90);
+                imgAt = UI::GetCursorScreenPos();
+                UI::Image(&texC, 30, 20);                                                                 // the widget
+                UI::EndPopup();
+            }
+        }
+        UI::End();
+    };
+    Reset();
+    sim.Frames(3, ui);
+    const UI::DrawData& d = UI::GetDrawData();
+    const int ia = CmdIndexWithTexture(d, &texA), ib = CmdIndexWithTexture(d, &texB), ic = CmdIndexWithTexture(d, &texC);
+    CHECK(ia >= 0 && ib >= 0 && ic >= 0);
+    const int bgA = LastFlatCmdCovering(d, a.x + 30, a.y + 20), bgB = LastFlatCmdCovering(d, a.x + 30, b.y + 24), bgC = LastFlatCmdCovering(d, imgAt.x + 15, imgAt.y + 10);
+    CHECK(bgA >= 0 && bgB >= 0 && bgC >= 0);   // the popup's background is under them
+    CHECK(ia > bgA);   // drawn after (on top of) the popup background
+    CHECK(ib > bgB);
+    CHECK(ic > bgC);
+}
+
 void HostileInputTests() {
     Sim sim(100, 100);
     const UI::DrawList& dl = UI::GetWindowDrawList();
@@ -607,6 +661,7 @@ int main() {
     PathTests();
     TextAndClipTests();
     ForegroundTests();
+    PopupImageTests();
     HostileInputTests();
     LargeDrawListTests();
     MeasureTests();

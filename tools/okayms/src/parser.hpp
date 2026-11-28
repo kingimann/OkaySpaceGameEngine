@@ -1420,6 +1420,73 @@ struct Parser {
 
     // A class with no constructor written by the programmer, none of its own bases, and a braced list of members:
     // an aggregate whose members have default initializers.
+    // A class template instance made while a class it holds by value was still being defined (VsValue.hpp's
+    // `using Map = std::map<std::string, VsValue>;` inside VsValue makes pair<std::string, VsValue> there, [temp.inst] 2
+    // would make it only where a complete type is needed): its members were laid out with that class's size unknown.
+    // When the class is complete, such instances are laid out again, and the instances that hold them, before any
+    // member body of theirs is read (they wait for the outermost class, see define_class). Round 38: sizeof(pair<
+    // std::string, VsValue>) was 32, not 64, and std::map<std::string, VsValue> wrote past its storage.
+    void relayout_users(int done) {
+        std::vector<int> work{done};
+        for (size_t w = 0; w < work.size() && w < 4096; ++w) {
+            const int c = work[w];
+            for (size_t si = 0; si < structs.size(); ++si) {
+                StructDef& sd = structs[si];
+                if (static_cast<int>(si) == c || sd.targs.empty() || sd.incomplete || sd.is_union || sd.base >= 0 ||
+                    !sd.bases.empty())
+                    continue;
+                bool holds = false;
+                for (const Field& f : sd.fields)
+                    if (f.type.base == 3 && f.type.pointers == 0 && !f.type.is_ref && f.type.struct_id == c) holds = true;
+                if (!holds) continue;
+                int offset = 0;
+                int align = 1;
+                bool bits = false;
+                std::vector<int> offsets;
+                for (const Field& f : sd.fields) {
+                    if (f.type.bits >= 0) bits = true;
+                    const int fa = std::max(1, align_of(f.type));
+                    const int fs = std::max(1, size_of(f.type));
+                    offset = (offset + fa - 1) & ~(fa - 1);
+                    offsets.push_back(offset);
+                    offset += fs;
+                    align = std::max(align, fa);
+                }
+                if (bits) continue;
+                const int size = (offset + align - 1) & ~(align - 1);
+                bool changed = size != sd.size || align != sd.align;
+                for (size_t fi = 0; fi < sd.fields.size(); ++fi)
+                    if (sd.fields[fi].offset != offsets[fi]) changed = true;
+                if (!changed) continue;
+                for (size_t fi = 0; fi < sd.fields.size(); ++fi) sd.fields[fi].offset = offsets[fi];
+                sd.size = size;
+                sd.align = align;
+                work.push_back(static_cast<int>(si));
+            }
+        }
+    }
+    // `slot = value` for an element of type elem made earlier (its default constructor ran): a class with its own
+    // operator= assigns through it, anything else is stored (Round 38, brace-elided array members).
+    bool element_store(const Type& elem, Node slot, Node value, Node* stmt) {
+        if (obj_needs_ctor(elem) || obj_needs_dtor(elem)) {
+            Node lhs = slot;
+            Node rhs = value;
+            bool done = false;
+            if (!operator_binary(TAssign, &lhs, &rhs, &done)) return false;
+            if (done) {
+                stmt->kids.push_back(std::move(lhs));
+                return true;
+            }
+        }
+        Node assign;
+        assign.kind = Node::Assign;
+        assign.op = TAssign;
+        assign.number = obj_needs_ctor(elem) || obj_needs_dtor(elem) ? 0 : 1;
+        assign.kids.push_back(std::move(slot));
+        assign.kids.push_back(std::move(value));
+        stmt->kids.push_back(std::move(assign));
+        return true;
+    }
     bool aggregate_with_defaults(int sid, const std::vector<Node>& args) const {
         const StructDef& sd = structs[static_cast<size_t>(sid)];
         if (sd.poly || sd.base >= 0 || sd.fields.empty() || has_ctor_template(sid)) return false;
@@ -1492,6 +1559,28 @@ struct Parser {
                     at = saved_at;
                     if (!ok) return false;
                     args[k] = std::move(made);
+                }
+                if (f.type.is_array() && f.type.more.empty() && f.type.pointers == 0 && f.type.array_len > 0 &&
+                    sd.ref_members.count(f.name) == 0) {
+                    // An array member without its own braces (std::array<Vec3, 3>{a, b, c} with a Vec3 that has default
+                    // member initializers): the items that follow are its elements ([dcl.init.aggr] 16, brace
+                    // elision; Round 38, ColliderShapes3D.cpp:391). Before, the first item was stored into the whole
+                    // array.
+                    Type whole;
+                    if (!(static_type(args[k], &whole) && whole.is_array())) {
+                        const Type elem = peel_array(f.type);
+                        for (int e = 0; e < f.type.array_len && k < args.size(); ++e, ++k) {
+                            Node slot;
+                            slot.kind = Node::Index;
+                            slot.kids.push_back(fn);
+                            slot.kids.push_back(int_node(e));
+                            Node st;
+                            st.kind = Node::ExprStmt;
+                            if (!element_store(elem, std::move(slot), std::move(args[k]), &st)) return false;
+                            steps.push_back(std::move(st));
+                        }
+                        continue;
+                    }
                 }
                 if (sd.ref_members.count(f.name) > 0) {
                     // A reference member is bound to its item: the field keeps the item's address ([dcl.init.aggr] 4.2,
@@ -1877,6 +1966,34 @@ struct Parser {
         return element_loop(std::string(), count, reverse, field.type.struct_id, which, out, nullptr, &base);
     }
 
+    // Every element of an array lvalue `whole` of type ft (all its dimensions), in order: whole[0][0], whole[0][1], ...
+    // (Round 38: the implicit copy and move members take arrays of objects element by element, [class.copy.ctor] 14,
+    // [class.copy.assign] 12.)
+    static std::vector<Node> array_elements(const Node& whole, const Type& ft) {
+        std::vector<int> dims{ft.array_len};
+        for (int d : ft.more) dims.push_back(d);
+        std::vector<Node> out;
+        std::vector<int> ix(dims.size(), 0);
+        for (int d : dims)
+            if (d <= 0) return out;
+        for (;;) {
+            Node e = whole;
+            for (int k : ix) {
+                Node n;
+                n.kind = Node::Index;
+                n.kids.push_back(std::move(e));
+                n.kids.push_back(int_node(k));
+                e = std::move(n);
+            }
+            out.push_back(std::move(e));
+            size_t d = dims.size();
+            while (d-- > 0) {
+                if (++ix[d] < dims[d]) break;
+                ix[d] = 0;
+                if (d == 0) return out;
+            }
+        }
+    }
     // C a[N] = { x, { y, z } }: element i is built by a constructor given its item (a brace is a
     // list of arguments); elements without an item use the default constructor.
     // An aggregate ([dcl.init.aggr] 1: no constructor written, no base, no virtual function) whose members can be set
@@ -2236,6 +2353,17 @@ struct Parser {
                 ++count;
             }
         if (count <= 1) return first;
+        // The class's own name inside it (the injected-class-name, [class.pre] 2): a local `struct Cell` whose
+        // operator== takes `const Cell&` is that Cell, not another file's (Round 38, MeshModifiers.cpp:656; before
+        // "unknown field x"). Not for a name written with its namespaces (`a::c::H impl_;` inside a::d::H).
+        const bool written_qualified = at < tokens.size() && tokens[at].text == name && tokens[at].nsq;
+        for (size_t k = open_structs.size(); k-- > 0 && !written_qualified;) {
+            const int c = open_structs[k];
+            if (c >= 0 && static_cast<size_t>(c) < structs.size() && structs[static_cast<size_t>(c)].name == name) return c;
+        }
+        if (!written_qualified && cur_class >= 0 && static_cast<size_t>(cur_class) < structs.size() &&
+            structs[static_cast<size_t>(cur_class)].name == name)
+            return cur_class;
         // A local class of the function being read, or of a function around the lambda being read ([class.local],
         // [basic.lookup.unqual] 1; Round 34: ShadowSetup.hpp's `struct Cand` named in a sort's lambda was Mesh.hpp's
         // `struct Cand` of another function, "unknown field key"). The latest defined wins (an earlier function's body
@@ -3100,6 +3228,15 @@ struct Parser {
         }
         return parts;
     }
+    // An initializer that is already an object of the class `part` (a variable, or a call returning one) initializes
+    // that element or member itself; braces are elided only for one that is not ([dcl.init.aggr] 4.2, 16). Round 38:
+    // `std::array<Vec3, 3> t = {P(i), P(j), P(k)}` put P(i) into the first Vec3's x and P(j) into its y.
+    bool same_class_value(const Type& part, const Node& item) const {
+        if (!(part.base == 3 && part.pointers == 0 && !part.is_array() && part.struct_id >= 0)) return false;
+        Type it;
+        if (!static_type(item, &it)) return false;
+        return it.base == 3 && it.pointers == 0 && !it.is_array() && it.struct_id == part.struct_id;
+    }
     Node fill_aggregate(const Type& t, const std::vector<Node>& items, size_t* pos) const {
         Node list;
         list.kind = Node::Block;
@@ -3113,7 +3250,7 @@ struct Parser {
             if (braced) {
                 ++*pos;
                 list.kids.push_back(is_aggregate_type(part) ? elide_braces(part, item) : item);
-            } else if (is_aggregate_type(part) && item.kind != Node::StringLit) {
+            } else if (is_aggregate_type(part) && item.kind != Node::StringLit && !same_class_value(part, item)) {
                 list.kids.push_back(fill_aggregate(part, items, pos));
             } else {
                 list.kids.push_back(item);
@@ -3662,15 +3799,21 @@ struct Parser {
             if (k >= tokens.size() || tokens[k].kind != TGt) return false;
             ++k;
         }
-        if (k >= tokens.size() || tokens[k].kind != TLParen) return false;
+        // T(args).f() and, from Round 38, T{args}.f() and T{args}(x) (SceneSerializerWrite.cpp:493,
+        // `KvOut{out}.b("on", ...)("count", ...)`; before "expected a name"): an expression ([stmt.ambig] 1 decides for a
+        // declaration only when the whole statement can be one, and `T{a}.f()` cannot).
+        if (k >= tokens.size() || (tokens[k].kind != TLParen && tokens[k].kind != TLBrace)) return false;
+        const bool braced = tokens[k].kind == TLBrace;
+        const Tok open = braced ? TLBrace : TLParen;
+        const Tok close = braced ? TRBrace : TRParen;
         int depth = 0;
         for (; k < tokens.size() && tokens[k].kind != TEnd; ++k) {
-            if (tokens[k].kind == TLParen) ++depth;
-            else if (tokens[k].kind == TRParen && --depth == 0) break;
+            if (tokens[k].kind == open) ++depth;
+            else if (tokens[k].kind == close && --depth == 0) break;
         }
         if (k + 1 >= tokens.size()) return false;
         const Tok after = tokens[k + 1].kind;
-        if (after != TDot && after != TArrow) return false;
+        if (after != TDot && after != TArrow && !(braced && after == TLParen)) return false;
         return (typedefs.find(cur().text) != typedefs.end()) || is_class_name() || is_template_name_at(at);
     }
     bool is_decl_start() const {
@@ -4022,6 +4165,9 @@ struct Parser {
         const auto st = def.statics.find(name);
         if (st == def.statics.end()) return false;
         const Type& t = st->second.type;
+        // A function pointer too (Scene.hpp's `static inline WorldPointerFilter worldPointerFilter`; Round 38): the call
+        // goes through the pointer it holds ([expr.call] 1).
+        if (t.func_id >= 0 && t.pointers == 1 && !t.is_array() && t.memfn < 0) return true;
         return t.base == 3 && t.pointers == 0 && t.struct_id >= 0 && !st->second.has_const;
     }
     bool class_name_text(const std::string& text) const {
@@ -5016,7 +5162,7 @@ struct Parser {
             const Field& f = def.fields[fi];
             if (f.name.compare(0, 6, "__vptr") == 0) continue;
             const Type& ft = f.type;
-            if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && ft.struct_id >= 0 && ft.struct_id != self && ft.more.empty())
+            if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && ft.struct_id >= 0 && ft.struct_id != self)
                 out.push_back(ft.struct_id);
             else
                 out.push_back(-1);
@@ -5029,7 +5175,6 @@ struct Parser {
     // Before Round 37 `a = b;` for a struct with a std::string member copied the string's bytes (both then owned one
     // buffer), and moving a struct with a unique_ptr member left the source owning the object too.
     bool implicit_special_members(StructDef* def, int self, bool user_copy, bool has_dtor) {
-        if (def->local_fn) return true;  // own limit: not for local classes
         bool user_copy_assign = false;
         bool user_move_assign = false;
         bool user_move = false;
@@ -5148,13 +5293,38 @@ struct Parser {
         // A by-value argument the caller made (Round 37): its exception record. At the end of the statement the record
         // is taken off the list, and the object is destroyed only if the call it was made for was never reached
         // (`c && f(C(1))`); otherwise the callee owns and destroys it.
+        // Round 38: every statement temporary with a destructor made in a file that throws or catches has a record
+        // (add_stmt_temp), so unwinding destroys it when a later part of the statement throws ([except.ctor] 2).
         std::string rec{};
+        bool handed = false;  // the record belongs to a by-value argument that a call takes over
+        bool kept = false;    // the object outlives the statement (return of a temporary): only the record ends
     };
+    // A temporary of class sid, made by the last statement in stmt_pre, that the end of the statement destroys
+    // (stmt_temps). In a file with exceptions it is recorded right after it is made (Round 38; before, `f().g()` with g
+    // throwing and `h(C(1), boom())` left the temporary alive).
+    void add_stmt_temp(const std::string& name, int sid) {
+        Temp t{name, sid};
+        if (eh_ && cur_locals != nullptr && find_method(sid, "<dtor>", 0) != nullptr) {
+            const int before = eh_count;
+            if (!eh_push_object(&stmt_pre, node_addr(node_name(name)), sid, 0, cur_locals)) return;
+            if (eh_count > before) t.rec = "__eh" + std::to_string(eh_count - 1);
+        }
+        stmt_temps.push_back(std::move(t));
+    }
+    // The end actions of `temps`, latest first, appended to `out`.
+    bool temp_ends(const std::vector<Temp>& temps, std::vector<Node>* out) {
+        for (size_t ti = temps.size(); ti-- > 0;) {
+            Node end;
+            if (!temp_end_call(temps[ti], &end)) return false;
+            out->push_back(std::move(end));
+        }
+        return true;
+    }
     // The statement-end action for a temporary: its destructor, or for a handed-over argument the runtime's
     // __okay_eh_end_arg.
     bool temp_end_call(const Temp& t, Node* out) {
         if (!t.rec.empty()) {
-            *out = eh_call("__okay_eh_end_arg", {node_name(t.rec)});
+            *out = eh_call(t.kept ? "__okay_eh_unlink" : "__okay_eh_end_arg", {node_name(t.rec)});
             return true;
         }
         return special_call(t.sid, "<dtor>", node_addr(node_name(t.name)), {}, out);
@@ -5166,7 +5336,13 @@ struct Parser {
         for (size_t i = stmt_temps.size(); i-- > 0;) {
             Temp& t = stmt_temps[i];
             if (t.name != arg->text) continue;
-            if (t.sid != pt.struct_id || !t.rec.empty()) return false;
+            if (t.sid != pt.struct_id || t.handed) return false;
+            if (!t.rec.empty()) {
+                // Recorded when it was made (add_stmt_temp): the call takes the same record over.
+                t.handed = true;
+                arg->handoff = t.rec;
+                return true;
+            }
             if (!eh_) {
                 stmt_temps.erase(stmt_temps.begin() + static_cast<std::ptrdiff_t>(i));
                 return true;
@@ -5179,6 +5355,7 @@ struct Parser {
             stmt_pre.push_back(rec_store(rec, 3, node_name(dm->qname)));
             stmt_pre.push_back(eh_call("__okay_eh_push", {node_name(rec)}));
             t.rec = rec;
+            t.handed = true;
             arg->handoff = rec;
             return true;
         }
@@ -5188,6 +5365,8 @@ struct Parser {
     std::vector<Node> stmt_pre{};
     bool keep_cond_value(Node* cond, const std::vector<Temp>& temps, std::vector<Local>* locals, std::vector<Node>* stmts,
                          std::string* hidden_name);
+    bool branch_ternary(Node* out, Node* mid, Node* els, std::vector<Node>* mid_pre, std::vector<Temp>* mid_temps,
+                        std::vector<Node>* els_pre, std::vector<Temp>* els_temps, bool* handled);
     int tmp_count = 0;
 
     // A hidden local of type t given `value` before the statement (stmt_pre), destroyed after it when its class has a
@@ -5210,7 +5389,7 @@ struct Parser {
         stmt_pre.push_back(std::move(stmt));
         if (destroy && t.base == 3 && t.pointers == 0 && t.struct_id >= 0 &&
             class_needs_dtor(structs[static_cast<size_t>(t.struct_id)]))
-            stmt_temps.push_back(Temp{hidden.name, t.struct_id});
+            add_stmt_temp(hidden.name, t.struct_id);
         return hidden.name;
     }
     // Arguments for a call: a reference parameter gets the address of its argument, a class
@@ -5309,7 +5488,7 @@ struct Parser {
                     stmt_pre.push_back(std::move(call));
                     // A by-value parameter is destroyed by the callee (see below); a reference's temporary here.
                     const bool dtor = class_needs_dtor(structs[static_cast<size_t>(pt.struct_id)]);
-                    if (pt.is_ref && dtor) stmt_temps.push_back(Temp{hidden.name, pt.struct_id});
+                    if (pt.is_ref && dtor) add_stmt_temp(hidden.name, pt.struct_id);
                     arg = pt.is_ref ? node_addr(node_name(hidden.name)) : node_name(hidden.name);
                     if (!pt.is_ref && dtor && eh_) {
                         // Until the call it belongs to the caller: unwinding destroys it if an argument evaluated
@@ -5322,7 +5501,7 @@ struct Parser {
                             const std::string rec = "__eh" + std::to_string(eh_count - 1);
                             for (Node& n : rec_nodes) stmt_pre.push_back(std::move(n));
                             arg.handoff = rec;
-                            stmt_temps.push_back(Temp{hidden.name, pt.struct_id, rec});
+                            stmt_temps.push_back(Temp{hidden.name, pt.struct_id, rec, true});
                         }
                     }
                     continue;
@@ -5414,7 +5593,7 @@ struct Parser {
                     Node pushed = eh_call_value("__okay_eh_push_at", {node_name(rec), std::move(call)}, cm->ret);
                     deref.kids.push_back(std::move(pushed));
                     deref.handoff = rec;
-                    stmt_temps.push_back(Temp{hidden.name, pt.struct_id, rec});
+                    stmt_temps.push_back(Temp{hidden.name, pt.struct_id, rec, true});
                 } else {
                     deref.kids.push_back(std::move(call));
                 }
@@ -5675,19 +5854,25 @@ struct Parser {
     // ([temp.inst] 3, [temp.point]), with the instance's template arguments bound again. Before, they were compiled at
     // once, while the argument had no members and no size (a copy of a path was a plain memory copy, its destructor
     // was never called).
-    bool names_open_struct(const std::vector<TArg>& args) const {
+    // Whether a template argument is a class still being defined, or a class template instance whose own arguments
+    // name one (Round 38: vector<pair<std::string, VsValue>>, made inside VsValue by its std::map; its members were
+    // read while pair's size was not known, and push_back's local `T copy` overlapped another local).
+    bool names_open_struct(const std::vector<TArg>& args, int depth = 0) const {
+        auto open = [&](const Type& t) {
+            if (t.base != 3 || t.pointers != 0 || t.struct_id < 0) return false;
+            if (std::find(open_structs.begin(), open_structs.end(), t.struct_id) != open_structs.end()) return true;
+            return depth < 8 && static_cast<size_t>(t.struct_id) < structs.size() &&
+                   !structs[static_cast<size_t>(t.struct_id)].targs.empty() &&
+                   names_open_struct(structs[static_cast<size_t>(t.struct_id)].targs, depth + 1);
+        };
         for (const TArg& a : args) {
             if (a.is_value) continue;
             if (a.is_pack) {
                 for (const Type& t : a.pack)
-                    if (t.base == 3 && t.pointers == 0 &&
-                        std::find(open_structs.begin(), open_structs.end(), t.struct_id) != open_structs.end())
-                        return true;
+                    if (open(t)) return true;
                 continue;
             }
-            if (a.type.base == 3 && a.type.pointers == 0 &&
-                std::find(open_structs.begin(), open_structs.end(), a.type.struct_id) != open_structs.end())
-                return true;
+            if (open(a.type)) return true;
         }
         return false;
     }
@@ -5695,6 +5880,19 @@ struct Parser {
     // without being inside its braces (a member defined outside the class, [basic.scope.class]; a nested class defined
     // outside its class). unbind_class_tdefs puts back what they hid.
     using TdefSaves = std::vector<std::pair<std::string, std::pair<bool, Type>>>;
+    // The type names a block declared (typedef, using, or a local class hiding one), put back when the block ends
+    // (Round 38: a `using Cell = ...;` in one function's block stayed for the rest of the file).
+    std::vector<TdefSaves> block_tdefs_{};
+    void save_block_tdef(const std::string& name) {
+        if (block_tdefs_.empty()) return;
+        const auto old = typedefs.find(name);
+        block_tdefs_.back().push_back({name, {old != typedefs.end(), old != typedefs.end() ? old->second : Type{}}});
+    }
+    void hide_block_tdef(const std::string& name) {
+        if (block_tdefs_.empty() || typedefs.count(name) == 0) return;
+        save_block_tdef(name);
+        typedefs.erase(name);
+    }
     TdefSaves bind_class_tdefs(int sid) {
         TdefSaves saved;
         if (sid < 0) return saved;
@@ -5761,6 +5959,10 @@ struct Parser {
         if (def.parent < 0 && pending_sym.empty() && cur_locals != nullptr) {
             def.local_fn = true;
             def.local_body = cur_locals;
+            // A local class hides a type name of the same spelling from an outer scope for the rest of its block
+            // ([basic.scope.block], [basic.lookup.unqual]; Round 38): MeshModifiers.cpp's local `struct Cell` after
+            // another function's `using Cell = std::tuple<...>`.
+            hide_block_tdef(name);
         }
         def.in_anon = anon_depth > 0;
         if (pending_sym.empty() && def.parent < 0 && name.compare(0, 6, "__anon") != 0 && name.compare(0, 5, "__lam") != 0 &&
@@ -6249,34 +6451,78 @@ struct Parser {
                     if (object_init) {
                         // static inline std::atomic<bool> s_quit{false}; static inline C c = value; ([dcl.inline],
                         // [class.static.data]): an object made by its constructor at startup and destroyed at the end,
-                        // like a namespace-scope one. Own simplification: each file keeps its own copy (internal symbol).
+                        // like a namespace-scope one. From Round 38 it is one object in the program (a guarded COMDAT
+                        // object and guard, shared_static_object), unless the class is local or in an unnamed namespace;
+                        // its value is read as start-up code (`std::string("pal") + "ette"` makes a temporary there).
                         std::vector<Node> cargs;
+                        std::vector<Local>* arg_saved_locals = cur_locals;
+                        const int arg_saved_depth = scope_depth;
+                        const size_t arg_pre_base = stmt_pre.size();
+                        const size_t arg_temps_base = stmt_temps.size();
+                        cur_locals = &init_locals;
+                        scope_depth = 0;
+                        bool args_ok = true;
                         const bool braced = accept(TAssign) ? is(TLBrace) : true;
                         if (braced) {
-                            if (!expect(TLBrace, "'{'")) return false;
-                            while (!is(TRBrace) && !is(TEnd)) {
+                            args_ok = expect(TLBrace, "'{'");
+                            while (args_ok && !is(TRBrace) && !is(TEnd)) {
                                 Node a;
-                                if (!parse_expr(1, &a)) return false;
+                                if (!parse_expr(1, &a)) {
+                                    args_ok = false;
+                                    break;
+                                }
                                 cargs.push_back(std::move(a));
                                 if (!accept(TComma)) break;
                             }
-                            if (!expect(TRBrace, "'}'")) return false;
+                            if (args_ok) args_ok = expect(TRBrace, "'}'");
                         } else {
                             Node a;
-                            if (!parse_expr(1, &a)) return false;
+                            args_ok = parse_expr(1, &a);
                             cargs.push_back(std::move(a));
                         }
+                        cur_locals = arg_saved_locals;
+                        scope_depth = arg_saved_depth;
+                        if (!args_ok) return false;
+                        std::vector<Node> arg_pre(std::make_move_iterator(stmt_pre.begin() + static_cast<std::ptrdiff_t>(arg_pre_base)),
+                                                  std::make_move_iterator(stmt_pre.end()));
+                        stmt_pre.resize(arg_pre_base);
+                        std::vector<Temp> arg_temps(stmt_temps.begin() + static_cast<std::ptrdiff_t>(arg_temps_base),
+                                                    stmt_temps.end());
+                        stmt_temps.resize(arg_temps_base);
+                        std::vector<Node> arg_ends;
+                        if (!temp_ends(arg_temps, &arg_ends)) return false;
+                        const bool own_file = class_in_one_file(def);
                         sm.symbol = static_symbol(def, field.name, sm.type);
-                        Global g;
-                        g.name = sm.symbol;
-                        g.type = sm.type;
-                        g.bss = true;
-                        g.is_static = true;
-                        globals.push_back(g);
-                        if (!register_global_object(sm.symbol, sm.type, std::move(cargs))) return false;
+                        if (!shared_static_object(sm.symbol, sm.type, std::move(cargs), !own_file, std::move(arg_pre),
+                                                  std::move(arg_ends)))
+                            return false;
                     } else if (accept(TAssign)) {
                         Node init;
-                        if (!parse_init(&init)) return false;
+                        // A member of a class type is made at startup (below): its value is read as start-up code, so
+                        // what it makes before it goes there (Round 38, `static inline std::string name =
+                        // std::string("pal") + "ette";`).
+                        const bool startup_object = obj_needs_ctor(sm.type) || obj_needs_dtor(sm.type);
+                        std::vector<Local>* init_saved_locals = cur_locals;
+                        const int init_saved_depth = scope_depth;
+                        const size_t init_pre_base = stmt_pre.size();
+                        const size_t init_temps_base = stmt_temps.size();
+                        if (startup_object) {
+                            cur_locals = &init_locals;
+                            scope_depth = 0;
+                        }
+                        const bool init_ok = parse_init(&init);
+                        cur_locals = init_saved_locals;
+                        scope_depth = init_saved_depth;
+                        if (!init_ok) return false;
+                        std::vector<Node> member_pre;
+                        std::vector<Temp> member_temps;
+                        if (startup_object) {
+                            member_pre.assign(std::make_move_iterator(stmt_pre.begin() + static_cast<std::ptrdiff_t>(init_pre_base)),
+                                              std::make_move_iterator(stmt_pre.end()));
+                            stmt_pre.resize(init_pre_base);
+                            member_temps.assign(stmt_temps.begin() + static_cast<std::ptrdiff_t>(init_temps_base), stmt_temps.end());
+                            stmt_temps.resize(init_temps_base);
+                        }
                         if (sm.type.is_const && scalar) {
                             std::vector<uint8_t> bytes;
                             if (!flatten_init(sm.type, init, &bytes, 0)) return false;
@@ -6297,9 +6543,23 @@ struct Parser {
                             // AudioMixer::masterVolume); a value computed at startup, or a member of a local class or of
                             // a class in an anonymous namespace, stays one copy per file (an internal symbol).
                             if (obj_needs_ctor(sm.type) || obj_needs_dtor(sm.type)) {
-                                error = "an in-class initialized static member of a class with a constructor is not supported";
-                                return false;
-                            }
+                                // static inline Vec3 listener = Vec3::Zero; (AudioMixer.hpp; Round 38, before "not
+                                // supported"): the object is made at startup from the value by a constructor, once in the
+                                // program (a guarded COMDAT object, as an inline variable at namespace scope).
+                                const bool own_file = class_in_one_file(def);
+                                sm.symbol = static_symbol(def, field.name, sm.type);
+                                std::vector<Node> cargs;
+                                if (init.kind == Node::Block && init.text == "init") {
+                                    for (Node& a : init.kids) cargs.push_back(std::move(a));
+                                } else {
+                                    cargs.push_back(std::move(init));
+                                }
+                                std::vector<Node> ends;
+                                if (!temp_ends(member_temps, &ends)) return false;
+                                if (!shared_static_object(sm.symbol, sm.type, std::move(cargs), !own_file, std::move(member_pre),
+                                                          std::move(ends)))
+                                    return false;
+                            } else {
                             if (!fix_unsized(&sm.type, init)) return false;
                             sm.symbol = static_symbol(def, field.name, sm.type);
                             Global g;
@@ -6309,16 +6569,14 @@ struct Parser {
                             g.is_static = true;
                             std::vector<DynLeaf> leaves;
                             if (!flatten_dyn(sm.type, init, &g, &leaves)) return false;
-                            bool own_file = def.local_fn || def.in_anon || anon_depth > 0;
-                            for (int up = def.parent; up >= 0; up = structs[static_cast<size_t>(up)].parent)
-                                if (structs[static_cast<size_t>(up)].in_anon || structs[static_cast<size_t>(up)].local_fn)
-                                    own_file = true;
+                            const bool own_file = class_in_one_file(def);
                             if (leaves.empty() && !own_file) {
                                 g.is_static = false;
                                 g.comdat = true;
                             }
                             globals.push_back(g);
                             add_init_stmts(dyn_leaf_stmts(g.name, g.type, &leaves));
+                            }
                         }
                     } else {
                         sm.symbol = static_symbol(def, field.name, sm.type);
@@ -6456,8 +6714,9 @@ struct Parser {
                 if (class_has_copy(bi.sid)) part_copies = true;
             for (size_t fi = def.base_fields; fi < def.fields.size(); ++fi) {
                 const Type& ft = def.fields[fi].type;
-                if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && !ft.is_array() && ft.struct_id >= 0 &&
-                    ft.struct_id != self && class_has_copy(ft.struct_id))
+                // An array of objects with a copy constructor counts too (Round 38; its bytes were copied before).
+                if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && (!ft.is_array() || ft.array_len > 0) &&
+                    ft.struct_id >= 0 && ft.struct_id != self && class_has_copy(ft.struct_id))
                     part_copies = true;
             }
             if (!has_ctor && class_needs_ctor(structs[static_cast<size_t>(self)]) && parts_default_constructible(def, self)) {
@@ -6537,6 +6796,7 @@ struct Parser {
         }
         structs[static_cast<size_t>(self)] = def;
         *out_id = self;
+        relayout_users(self);
         open_guard.close();  // complete now: its member bodies may make instances that need it
         // Member function bodies are compiled now that the class is complete,
         // so a body may use members declared after it. A nested class is complete before its enclosing class is, and
@@ -6955,21 +7215,15 @@ struct Parser {
             if (field.name.compare(0, 6, "__vptr") == 0) continue;
             const Type& ft = field.type;
             const bool obj = ft.base == 3 && ft.pointers == 0 && !ft.is_ref && ft.struct_id >= 0 && ft.struct_id != cls &&
-                             ft.more.empty() && has_any_assign(ft.struct_id);
+                             has_any_assign(ft.struct_id);
             if (obj && !ft.is_array()) {
                 if (!call_assign(ft.struct_id, node_this_field(field.name), source_part(other_field(field.name)))) return false;
             } else if (obj && ft.array_len > 0) {
-                for (int k = 0; k < ft.array_len; ++k) {
-                    Node t;
-                    t.kind = Node::Index;
-                    t.kids.push_back(node_this_field(field.name));
-                    t.kids.push_back(int_node(k));
-                    Node o;
-                    o.kind = Node::Index;
-                    o.kids.push_back(other_field(field.name));
-                    o.kids.push_back(int_node(k));
-                    if (!call_assign(ft.struct_id, std::move(t), source_part(std::move(o)))) return false;
-                }
+                // Each element in order, of every dimension (Round 38; a T a[2][3] member was copied by its bytes).
+                std::vector<Node> mine = array_elements(node_this_field(field.name), ft);
+                std::vector<Node> theirs = array_elements(other_field(field.name), ft);
+                for (size_t k = 0; k < mine.size(); ++k)
+                    if (!call_assign(ft.struct_id, std::move(mine[k]), source_part(std::move(theirs[k])))) return false;
             } else {
                 byte_copy(node_this_field(field.name), other_field(field.name));
             }
@@ -7000,6 +7254,22 @@ struct Parser {
         // value) goes right before that call (Round 31). Before, it stayed in stmt_pre and ran after the constructor
         // calls, so the member was made from a temporary that did not exist yet: `m(w + "!")` gave an empty string.
         const size_t ctor_pre_base = stmt_pre.size();
+        const size_t ctor_temps_base = stmt_temps.size();
+        // The temporaries the member initializers made end once the members are made, before the body (own
+        // simplification of [class.temporary] 4, where each initializer is its own full-expression: the initializers'
+        // arguments are read before the first member is made). Round 38: they were left in the statement's list and
+        // never destroyed; with
+        // their records for unwinding (add_stmt_temp) a record of the constructor's frame stayed on the list after it
+        // returned (a `filesystem_error("copy", ec)` then hung the program).
+        auto end_ctor_temps = [&](std::vector<Node>* into) {
+            for (size_t ti = stmt_temps.size(); ti-- > ctor_temps_base;) {
+                Node end;
+                if (!temp_end_call(stmt_temps[ti], &end)) return false;
+                into->push_back(std::move(end));
+            }
+            if (stmt_temps.size() > ctor_temps_base) stmt_temps.resize(ctor_temps_base);
+            return true;
+        };
         auto push_ctor_call = [&](Node call) {
             for (size_t h = ctor_pre_base; h < stmt_pre.size(); ++h) pre.push_back(std::move(stmt_pre[h]));
             stmt_pre.resize(ctor_pre_base);
@@ -7137,6 +7407,23 @@ struct Parser {
                     if (!special_call(ft.struct_id, "<ctor>", node_addr(node_this_field(field.name)), std::move(args), &call))
                         return false;
                     push_ctor_call(std::move(call));
+                } else if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && ft.is_array() && ft.array_len > 0 &&
+                           ft.struct_id >= 0 && (class_has_copy(ft.struct_id) || (cur_implicit_move && has_move_ctor(ft.struct_id)))) {
+                    // An array of objects: each element is made from the source's element, by its move constructor
+                    // in the implicit move constructor, else by its copy constructor ([class.copy.ctor] 14: "each
+                    // element is direct-initialized with the corresponding subobject"). Before Round 38 the array's
+                    // bytes were copied: `struct S { std::string s[2]; }` copies then shared their text buffers.
+                    std::vector<Node> mine = array_elements(node_this_field(field.name), ft);
+                    std::vector<Node> theirs = array_elements(other_field(field.name), ft);
+                    const bool by_move = cur_implicit_move && has_move_ctor(ft.struct_id);
+                    for (size_t k = 0; k < mine.size(); ++k) {
+                        std::vector<Node> args;
+                        args.push_back(by_move ? xvalue_of(node_addr(std::move(theirs[k]))) : std::move(theirs[k]));
+                        Node call;
+                        if (!special_call(ft.struct_id, "<ctor>", node_addr(std::move(mine[k])), std::move(args), &call))
+                            return false;
+                        push_ctor_call(std::move(call));
+                    }
                 } else if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && !ft.is_array() && ft.struct_id >= 0 &&
                     class_has_copy(ft.struct_id)) {
                     std::vector<Node> args;
@@ -7438,6 +7725,11 @@ struct Parser {
                 post.push_back(std::move(call));
             }
         }
+        // What is still there (an initializer stored without a constructor call: `x(f().y)`) runs and ends before the
+        // body.
+        for (size_t h = ctor_pre_base; h < stmt_pre.size(); ++h) pre.push_back(std::move(stmt_pre[h]));
+        if (stmt_pre.size() > ctor_pre_base) stmt_pre.resize(ctor_pre_base);
+        if (!end_ctor_temps(&pre)) return false;
         Node block;
         block.kind = Node::Block;
         block.text = "scope";
@@ -7661,7 +7953,13 @@ struct Parser {
             if (ok) {
                 fn->body.kids.insert(fn->body.kids.begin(), std::make_move_iterator(param_records.begin()),
                                      std::make_move_iterator(param_records.end()));
-                for (Node& n : param_dtors) fn->body.kids.push_back(std::move(n));
+                // A constructor's body ends with its `return this` (parse_special_body): the parameters are destroyed
+                // before it (Round 38; before, the destructors came after the return and never ran, so `Keep(shared_ptr
+                // p) : k(std::move(p))` left one count too many and a by-value class parameter alive).
+                size_t at_end = fn->body.kids.size();
+                if (special == 1 && at_end > 0 && fn->body.kids[at_end - 1].kind == Node::Return) --at_end;
+                fn->body.kids.insert(fn->body.kids.begin() + static_cast<std::ptrdiff_t>(at_end),
+                                     std::make_move_iterator(param_dtors.begin()), std::make_move_iterator(param_dtors.end()));
             }
         }
         fn->end_line = at > 0 ? tokens[at - 1].line : 0;
@@ -9856,6 +10154,7 @@ struct Parser {
         add("__okay_throw_built", v, {p, i, cp, p});
         add("__okay_eh_push_at", p, {p, p});
         add("__okay_eh_end_arg", v, {p});
+        add("__okay_eh_unlink", v, {p});
     }
 
     static bool contains_return(const Node& n) {
@@ -10054,6 +10353,16 @@ struct Parser {
         }
         // A temporary made by C(args) (hidden name __bt) is the exception object itself: no copy.
         const bool prvalue = force_prvalue || (value.kind == Node::Name && value.text.compare(0, 4, "__bt") == 0);
+        if (prvalue && value.kind == Node::Name) {
+            // The temporary becomes the exception object (its bytes are thrown): its statement record, if it has one
+            // (add_stmt_temp, Round 38), is marked handed over, so unwinding does not destroy it (before this,
+            // `throw invalid_argument("stod")` left the caught object with freed text).
+            for (Temp& tp : stmt_temps)
+                if (tp.name == value.text && !tp.rec.empty() && !tp.handed) {
+                    block.kids.push_back(rec_store(tp.rec, 1, int_node(5)));
+                    tp.handed = true;
+                }
+        }
         if (named && !prvalue && is_obj && class_has_copy(t.struct_id)) {
             // __okay_eh_alloc, then the copy constructor builds the object in that storage.
             Type obj_ptr = t;
@@ -10219,6 +10528,97 @@ struct Parser {
         init_relocs = nullptr;
         if (leaves->size() > before) g->dynamic = true;
         return ok;
+    }
+    // The symbol of an inline variable at namespace scope: the same in every object (Round 37).
+    std::string inline_var_symbol(const std::string& name) const {
+        std::string cname = "__okay_iv_";
+        for (char c : ns_mangled + "@" + name)
+            cname += (std::isalnum(static_cast<unsigned char>(c)) || c == '_') ? c : '$';
+        return cname;
+    }
+    // An inline variable with a startup value or a constructor (Round 38, [dcl.inline] 6, [basic.start.dynamic] 1: its
+    // initialization is "partially-ordered", once in the program): the object and a guard flag are both COMDAT symbols
+    // ("any"), and what init_body got from `from` on runs only while the flag is 0, then sets it. Each file's startup
+    // code has the test, so whichever file starts first makes the object and the others leave it alone.
+    void guard_inline_init(size_t from, const std::string& symbol) {
+        Global guard;
+        guard.name = symbol + "_guard";
+        guard.type.base = 1;
+        guard.bss = true;
+        guard.comdat = true;
+        globals.push_back(guard);
+        if (init_body.kids.size() <= from) return;
+        Node then_block;
+        then_block.kind = Node::Block;
+        Node set;
+        set.kind = Node::Assign;
+        set.op = TAssign;
+        set.kids.push_back(node_name(guard.name));
+        set.kids.push_back(int_node(1));
+        Node set_stmt;
+        set_stmt.kind = Node::ExprStmt;
+        set_stmt.kids.push_back(std::move(set));
+        then_block.kids.push_back(std::move(set_stmt));
+        for (size_t i = from; i < init_body.kids.size(); ++i) then_block.kids.push_back(std::move(init_body.kids[i]));
+        init_body.kids.resize(from);
+        Node not_set;
+        not_set.kind = Node::Unary;
+        not_set.op = TNot;
+        not_set.kids.push_back(node_name(guard.name));
+        Node test;
+        test.kind = Node::If;
+        test.kids.push_back(std::move(not_set));
+        test.kids.push_back(std::move(then_block));
+        init_body.kind = Node::Block;
+        init_body.kids.push_back(std::move(test));
+        init_used = true;
+    }
+    // A class whose static members stay one copy per file: a local class, one in an unnamed namespace, or one nested in
+    // such a class.
+    bool class_in_one_file(const StructDef& def) const {
+        if (def.local_fn || def.in_anon || anon_depth > 0) return true;
+        for (int up = def.parent; up >= 0; up = structs[static_cast<size_t>(up)].parent)
+            if (structs[static_cast<size_t>(up)].in_anon || structs[static_cast<size_t>(up)].local_fn) return true;
+        return false;
+    }
+    // A static data member of a class type made at startup by its constructor from `args`: one per file, or with
+    // `shared` one in the program (Round 38: a COMDAT object and guard, guard_inline_init; the destructor runs once).
+    // `before` runs first (what the arguments need) and `after` once the object is made (their temporaries' ends).
+    bool shared_static_object(const std::string& symbol, const Type& type, std::vector<Node> args, bool shared,
+                              std::vector<Node> before = {}, std::vector<Node> after = {}) {
+        Global g;
+        g.name = symbol;
+        g.type = type;
+        g.bss = true;
+        g.is_static = !shared;
+        g.comdat = shared;
+        globals.push_back(g);
+        const size_t init_from = init_body.kids.size();
+        const size_t objs_from = global_objs.size();
+        add_init_stmts(std::move(before));
+        if (args.size() == 1 && class_prvalue(type, args[0])) {
+            // A value of the class that is not an object (a call, `std::string("pal") + "ette"`): it is made in place
+            // ([dcl.init] 17.6.1), and only the destructor is registered, as for `C g = f();` at namespace scope.
+            std::vector<DynLeaf> one(1);
+            one[0].type = type;
+            one[0].value = std::move(args[0]);
+            add_init_stmts(dyn_leaf_stmts(symbol, type, &one));
+            if (obj_needs_dtor(type)) {
+                GlobalObj go;
+                go.name = symbol;
+                go.sid = type.struct_id;
+                global_objs.push_back(std::move(go));
+            }
+        } else if (!register_global_object(symbol, type, std::move(args))) {
+            return false;
+        }
+        add_init_stmts(std::move(after));
+        if (shared) {
+            guard_inline_init(init_from, symbol);
+            for (size_t i = objs_from; i < global_objs.size(); ++i)
+                if (global_objs[i].name == symbol) global_objs[i].guard = symbol + "_guard";
+        }
+        return true;
     }
     void add_init_stmts(std::vector<Node> stmts) {
         if (stmts.empty()) return;
@@ -10514,10 +10914,25 @@ struct Parser {
                     return false;
                 }
                 if (!g.guard.empty()) {
+                    // The flag is cleared before the destructor runs (Round 38): a shared static local or inline
+                    // variable (COMDAT, one object for the program) is in every file's list, and only the first
+                    // file's __okay_fini destroys it. Before, each file that used it destroyed it again.
+                    Node clear;
+                    clear.kind = Node::Assign;
+                    clear.op = TAssign;
+                    clear.kids.push_back(node_name(g.guard));
+                    clear.kids.push_back(int_node(0));
+                    Node clear_stmt;
+                    clear_stmt.kind = Node::ExprStmt;
+                    clear_stmt.kids.push_back(std::move(clear));
+                    Node then_block;
+                    then_block.kind = Node::Block;
+                    then_block.kids.push_back(std::move(clear_stmt));
+                    then_block.kids.push_back(std::move(call));
                     Node test;
                     test.kind = Node::If;
                     test.kids.push_back(node_name(g.guard));
-                    test.kids.push_back(std::move(call));
+                    test.kids.push_back(std::move(then_block));
                     call = std::move(test);
                 }
                 body.kids.push_back(std::move(call));
@@ -10827,7 +11242,9 @@ struct Parser {
                 // GpuTimer.cpp's `CpuFenceGpuTimer::CpuFenceGpuTimer(Fence fence, Clock clock)`), as for a member
                 // function defined outside the class.
                 const TdefSaves ctor_names = bind_class_tdefs(sid);
+                open_structs.push_back(sid);
                 const bool ctor_params_ok = parse_param_list(&decl);
+                open_structs.pop_back();
                 unbind_class_tdefs(ctor_names);
                 if (!ctor_params_ok) return false;
                 StructDef& owner = structs[static_cast<size_t>(sid)];
@@ -10945,6 +11362,14 @@ struct Parser {
                             } while (accept(TComma));
                         }
                         if (!expect(TRBrace, "'}'") || !expect(TSemi, "';'")) return false;
+                        if (written_inline(decl_begin)) {
+                            // `inline` (Vec2.hpp, included by many files; Round 38, before "duplicate symbol
+                            // ?Zero@Vec2@@2UVec2@@B" when two objects were linked): one object in the program.
+                            for (size_t gi = globals.size(); gi-- > 0;)
+                                if (globals[gi].name == sm->second.symbol) globals.erase(globals.begin() + static_cast<std::ptrdiff_t>(gi));
+                            if (!shared_static_object(sm->second.symbol, sm->second.type, std::move(sargs), true)) return false;
+                            continue;
+                        }
                         if (!register_global_object(sm->second.symbol, sm->second.type, std::move(sargs))) return false;
                         continue;
                     }
@@ -10981,8 +11406,13 @@ struct Parser {
                 }
                 next();
                 Declarator decl;
+                // The class's nested classes are names in the parameter list too ([basic.scope.class] 1; Round 38,
+                // TimerDebug.cpp's `TimerDebug::Capture(const Scheduler&, const Options&)` took Scheduler::Options for
+                // Options and so defined the other overload).
                 const TdefSaves class_names = bind_class_tdefs(sid);
+                open_structs.push_back(sid);
                 const bool params_ok = parse_param_list(&decl);
+                open_structs.pop_back();
                 unbind_class_tdefs(class_names);
                 if (!params_ok) return false;
                 const bool def_const = accept(TConst);
@@ -11125,6 +11555,36 @@ struct Parser {
             if (inline_var) is_static = true;
         next_class_object:  // C a{1}, b{2}; : each declarator after a comma comes back here (Round 32)
             if (!decl.is_function && (obj_needs_ctor(decl.type) || obj_needs_dtor(decl.type))) {
+                // An inline variable of a class type (`inline std::atomic<int> g_done{0};`, `inline Config g_cfg;`):
+                // one object in the program (Round 38, [dcl.inline] 6; before, one per file). Its name becomes the
+                // shared symbol, and when this declarator is finished (any way out of this branch) the object and its
+                // guard are COMDAT and the startup code it added runs once (guard_inline_init); the destructor runs
+                // once too (the guard is cleared by the first __okay_fini).
+                struct SharedInline {
+                    Parser* p = nullptr;
+                    std::string symbol;
+                    size_t init_from = 0;
+                    size_t objs_from = 0;
+                    ~SharedInline() {
+                        if (p == nullptr) return;
+                        for (Global& g : p->globals)
+                            if (g.name == symbol) {
+                                g.comdat = true;
+                                g.is_static = false;
+                            }
+                        p->guard_inline_init(init_from, symbol);
+                        for (size_t i = objs_from; i < p->global_objs.size(); ++i)
+                            if (p->global_objs[i].name == symbol) p->global_objs[i].guard = symbol + "_guard";
+                    }
+                } shared_inline;
+                if (inline_var && anon_depth == 0 && !decl_tls && cur_class < 0) {
+                    shared_inline.symbol = inline_var_symbol(decl.name);
+                    global_alias[decl.name] = shared_inline.symbol;
+                    decl.name = shared_inline.symbol;
+                    shared_inline.init_from = init_body.kids.size();
+                    shared_inline.objs_from = global_objs.size();
+                    shared_inline.p = this;
+                }
                 if (decl_tls) {
                     // thread_local C t; for a class whose only constructor is the implicit one and whose default member
                     // initializers are constants (Jobs.cpp's ThreadCtx): constant initialization ([basic.start.static]
@@ -11155,6 +11615,7 @@ struct Parser {
                 TlsListSwap tls_swap(*this, decl_tls);
                 Node ginit;
                 bool has_ginit = false;
+                std::vector<Temp> gvalue_temps;  // `C g = value;`: the value's temporaries, ended after the constructor
                 Type gil_type;
                 if (!decl.type.is_array() && !gctor_args && is(TLBrace) &&
                     !(tokens[at + 1].kind != TRBrace && has_init_list_ctor(decl.type.struct_id, &gil_type))) {
@@ -11231,7 +11692,32 @@ struct Parser {
                     // constructor) runs at startup.
                     next();
                     Node value;
-                    if (!parse_expr(1, &value)) return false;
+                    // Read as start-up code (Round 38): what the value makes before it (`std::string("a") + "b"`
+                    // takes the left operand's temporary) goes into __okay_init, and those temporaries are destroyed
+                    // there once g is made. Before, "not an address: a binary operator (in __okay_init)".
+                    std::vector<Local>* value_saved_locals = cur_locals;
+                    const int value_saved_depth = scope_depth;
+                    cur_locals = &init_locals;
+                    scope_depth = 0;
+                    const size_t value_pre_base = stmt_pre.size();
+                    const size_t value_temps_base = stmt_temps.size();
+                    const bool value_ok = parse_expr(1, &value);
+                    cur_locals = value_saved_locals;
+                    scope_depth = value_saved_depth;
+                    if (!value_ok) return false;
+                    std::vector<Node> value_pre(std::make_move_iterator(stmt_pre.begin() + static_cast<std::ptrdiff_t>(value_pre_base)),
+                                                std::make_move_iterator(stmt_pre.end()));
+                    stmt_pre.resize(value_pre_base);
+                    std::vector<Temp> value_temps(stmt_temps.begin() + static_cast<std::ptrdiff_t>(value_temps_base),
+                                                  stmt_temps.end());
+                    stmt_temps.resize(value_temps_base);
+                    if (!class_prvalue(decl.type, value)) {
+                        // A constructor argument: its statements run first, its temporaries end after the constructor.
+                        add_init_stmts(std::move(value_pre));
+                        value_pre.clear();
+                        gvalue_temps = std::move(value_temps);
+                        value_temps.clear();
+                    }
                     if (class_prvalue(decl.type, value)) {
                         // C g = f(); : f writes g at startup; only the destructor is registered.
                         if (!expect(TSemi, "';'")) return false;
@@ -11243,10 +11729,14 @@ struct Parser {
                         global.tls = decl_tls;
                         globals.push_back(global);
                         {
+                            add_init_stmts(std::move(value_pre));
                             std::vector<DynLeaf> one(1);
                             one[0].type = decl.type;
                             one[0].value = std::move(value);
                             add_init_stmts(dyn_leaf_stmts(decl.name, decl.type, &one));
+                            std::vector<Node> ends;
+                            if (!temp_ends(value_temps, &ends)) return false;
+                            add_init_stmts(std::move(ends));
                         }
                         if (obj_needs_dtor(decl.type)) {
                             GlobalObj g;
@@ -11263,6 +11753,10 @@ struct Parser {
                         error = error.empty() ? "a global object with a constructor takes arguments in parentheses" : error;
                         return false;
                     }
+                    // C a[] = {...}: the list gives the length ([dcl.init.aggr] 5; Round 38, DisplaySettings.cpp's
+                    // kStandard of a struct with default member initializers; before "too many initializers").
+                    if (decl.type.array_len == 0 && ginit.kind == Node::Block && ginit.text == "init")
+                        decl.type.array_len = static_cast<int>(ginit.kids.size());
                     has_ginit = true;
                 }
                 if (!is(TComma) && !expect(TSemi, "';'")) return false;
@@ -11275,6 +11769,12 @@ struct Parser {
                 globals.push_back(global);
                 if (!register_global_object(decl.name, decl.type, std::move(gargs), has_ginit ? &ginit : nullptr))
                     return false;
+                if (!gvalue_temps.empty()) {
+                    std::vector<Node> ends;
+                    if (!temp_ends(gvalue_temps, &ends)) return false;
+                    add_init_stmts(std::move(ends));
+                    gvalue_temps.clear();
+                }
                 if (accept(TComma)) {
                     // `std::atomic<int> g_pending{0}, g_finished{0};` (MatchResults.cpp): every declarator of a class
                     // type is an object of its own, made at startup in order ([dcl.decl] 3, [basic.start.dynamic]).
@@ -11348,14 +11848,13 @@ struct Parser {
                         if (decl_extern) global.is_static = false;
                         for (const Global& earlier : globals)
                             if (earlier.name == global.name) taken = true;
-                        if (inline_var && anon_depth == 0 && !decl_tls && dyn_leaves_here.empty()) {
+                        if (inline_var && anon_depth == 0 && !decl_tls) {
                             // [dcl.inline] 6: an inline variable with external linkage is the same object in every
                             // file. A COMDAT section ("any") named from its namespaces and name, the same in every
                             // object, so the linker keeps one (Round 37; before, each file had its own copy and a change
                             // made by one file was not seen by another).
-                            std::string cname = "__okay_iv_";
-                            for (char c : ns_mangled + "@" + decl.name)
-                                cname += (std::isalnum(static_cast<unsigned char>(c)) || c == '_') ? c : '$';
+                            // A value computed at startup is guarded (guard_inline_init, Round 38).
+                            const std::string cname = inline_var_symbol(decl.name);
                             global.name = cname;
                             global.is_static = false;
                             global.comdat = true;
@@ -11368,7 +11867,12 @@ struct Parser {
                         }
                     }
                     globals.push_back(global);
-                    add_init_stmts(dyn_leaf_stmts(global.name, global.type, &dyn_leaves_here));
+                    {
+                        const bool shared_dyn = global.comdat && !dyn_leaves_here.empty();
+                        const size_t init_from = init_body.kids.size();
+                        add_init_stmts(dyn_leaf_stmts(global.name, global.type, &dyn_leaves_here));
+                        if (shared_dyn) guard_inline_init(init_from, global.name);
+                    }
                     if (!accept(TComma)) break;
                     decl = Declarator{};
                     if (!parse_declarator(type, &decl)) return false;

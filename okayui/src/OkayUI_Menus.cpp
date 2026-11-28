@@ -728,27 +728,49 @@ bool ui_core::beginPopupBody(int id) {
     // Kept inside the display (Input::displayW/H), as Dear ImGui keeps a popup inside its viewport: moved left and up as needed.
     if (!placed && g_framedWidgets && g_dispW > 0.0f && px + w > g_dispW) px = std::max(0.0f, g_dispW - w);
     if (!placed && g_framedWidgets && g_dispH > 0.0f && py + *hSlot + padY * 2.0f > g_dispH) py = std::max(0.0f, g_dispH - (*hSlot + padY * 2.0f));
+    // A modal taller than the display (round 7: the launcher's game details with its cover on a short window ran off the bottom, its
+    // Close button out of reach): the box is as tall as the display allows (less 16 pixels), and its content scrolls with the wheel, cut
+    // to the box, with a thin bar at the right showing where it is.
+    float boxH = *hSlot, scroll = 0.0f;
+    const bool scrolls = p->modal && !(p->fixedH > 0.0f) && g_dispH > 64.0f && *hSlot > g_dispH - 16.0f - 2.0f * padY + 0.5f;
+    if (scrolls) {
+        boxH = g_dispH - 16.0f - 2.0f * padY;
+        float* sc = floatState(id ^ 0x9093, 0.0f);
+        if (g_in.wheel != 0.0f && !g_wheelUsed && pointIn(g_in.mouseX, g_in.mouseY, px, py, w, boxH + 2.0f * padY)) { *sc -= g_in.wheel * rowH() * 2.0f; g_wheelUsed = true; }
+        *sc = std::clamp(*sc, 0.0f, *hSlot - boxH);
+        scroll = *sc;
+        if (py + boxH + 2.0f * padY > g_dispH) py = std::max(0.0f, g_dispH - (boxH + 2.0f * padY));
+    }
     // Frame (overlay so it sits above everything). Height is last frame's content.
-    registerOverlay(px, py, w, *hSlot + padY * 2.0f, true);
+    registerOverlay(px, py, w, boxH + padY * 2.0f, true);
     g_toOverlay = true;
-    popoverBox(px, py, w, *hSlot + padY * 2.0f, pick(Col_PopupBg, pick(Col_WindowBg, g_theme.overlay)));
+    popoverBox(px, py, w, boxH + padY * 2.0f, pick(Col_PopupBg, pick(Col_WindowBg, g_theme.overlay)));
+    if (scrolls) {   // the bar: a track inside the right padding and a thumb as long as the share shown
+        const float tx = px + w - 6.0f, ty = py + 6.0f, th = boxH + 2.0f * padY - 12.0f;
+        const float thumbH = std::max(24.0f, th * boxH / std::max(1.0f, *hSlot)), thumbY = ty + (th - thumbH) * (scroll / std::max(1.0f, *hSlot - boxH));
+        unsigned char tr[4], tb[4];
+        rrect(tx, ty, 3.0f, th, 1.5f, withAlpha(g_theme.ink, 0.06f, tr));
+        rrect(tx, thumbY, 3.0f, thumbH, 1.5f, withAlpha(g_theme.ink, 0.35f, tb));
+    }
     // Save parent layout; set up the popup's inner layout.
     PopupCtx& c = g_popupStack[g_popupTop++];
     c.lay = g_lay; c.id = id; c.x = px; c.y = py; c.w = w; c.hSlot = hSlot; c.wSlot = wSlot;
     // A popup is a top-level window: the clips of what it was opened over do not cut it; a child region inside it clips in the overlay.
     c.clipBase = g_clipBase; g_clipBase = g_clipTop; overlayClipOff();
     c.padX = padX; c.padY = padY; c.exact = g_popupPadY >= 0.0f; c.childTop = g_childTop; c.capped = capped && p->modal;
+    c.scrolls = scrolls; c.boxH = boxH; c.scroll = scroll;
     c.subX0 = c.subY0 = c.subX1 = c.subY1 = 0.0f;
     g_lay.active = true;
     g_lay.ox = px + padX; g_lay.oy = py + padY;
-    g_lay.winX = px; g_lay.winY = py; g_lay.winW = w; g_lay.winH = *hSlot + padY * 2.0f; g_lay.baseX = px; g_lay.baseY = py;
-    g_lay.cx = g_lay.ox; g_lay.cy = g_lay.oy;
+    g_lay.winX = px; g_lay.winY = py; g_lay.winW = w; g_lay.winH = boxH + padY * 2.0f; g_lay.baseX = px; g_lay.baseY = py - scroll;
+    g_lay.cx = g_lay.ox; g_lay.cy = g_lay.oy - scroll;
     g_lay.contentW = w - 2.0f * padX;
     g_lay.indent = 0.0f; g_lay.seed = id;
     g_lay.pendingSameLine = false;
     g_lay.prevX = g_lay.ox; g_lay.prevY = g_lay.oy; g_lay.prevW = 0.0f; g_lay.prevH = 0.0f;
     g_lay.maxRight = px;   // measure how far the content reaches
     if (p->fixedH > 0.0f) g_lay.bottom = py + *hSlot + padY;   // GetContentRegionAvail ends at the box's inner bottom
+    if (scrolls) PushClipRect(px, py + 1.0f, w, boxH + 2.0f * padY - 2.0f);   // the content is cut to the box (EndPopup pops it)
     return true;
 }
 
@@ -757,10 +779,11 @@ void EndPopup() {
     PopupCtx& c = g_popupStack[--g_popupTop];
     PopupSlot* fixedP = popupSlot(c.id, false);
     if (!(fixedP && fixedP->fixedH > 0.0f)) {
-        *c.hSlot = g_lay.cy - (c.y + c.padY) - (c.exact ? g_lay.spacingY : 0.0f);   // measured content height for next frame
+        *c.hSlot = g_lay.cy + c.scroll - (c.y + c.padY) - (c.exact ? g_lay.spacingY : 0.0f);   // measured content height for next frame (unscrolled)
         if (*c.hSlot < 0.0f) *c.hSlot = 0.0f;
     }
     *c.wSlot = g_lay.maxRight > c.x ? (g_lay.maxRight - c.x) + c.padX : 0.0f;   // and the width it needs, plus padding
+    const float shownH = c.scrolls ? c.boxH : *c.hSlot;   // the box's content height as drawn
     while (g_clipTop > g_clipBase) PopClipRect();   // a child left open inside the popup
     g_clipBase = c.clipBase;
     g_toOverlay = g_popupTop > 0;   // back in the popup this one was opened from: still on top
@@ -776,16 +799,16 @@ void EndPopup() {
         g_escapeUsed = true;
     }
     if (p && p->open && !p->modal && g_pressed && g_openPopupThisFrame != c.id) {
-        const bool inside = pointIn(g_in.mouseX, g_in.mouseY, c.x, c.y, c.w, *c.hSlot + c.padY * 2.0f);
+        const bool inside = pointIn(g_in.mouseX, g_in.mouseY, c.x, c.y, c.w, shownH + c.padY * 2.0f);
         const bool inSub = c.subX1 > c.subX0 && pointIn(g_in.mouseX, g_in.mouseY, c.subX0, c.subY0, c.subX1 - c.subX0, c.subY1 - c.subY0);
         if (!inside && !inSub) p->open = false;
     }
-    if (p && p->open && g_popCurN < 8) g_popCur[g_popCurN++] = PopRect{c.x, c.y, c.w, *c.hSlot + c.padY * 2.0f, g_popupTop + 1};
+    if (p && p->open && g_popCurN < 8) g_popCur[g_popCurN++] = PopRect{c.x, c.y, c.w, shownH + c.padY * 2.0f, g_popupTop + 1};
     // A popup opened from inside another one (a right-click menu on a row of an open list): a press in it is inside its parent too,
     // so the parent stays open while it is used, as in Dear ImGui.
     if (p && p->open && g_popupTop > 0) {
         PopupCtx& pc = g_popupStack[g_popupTop - 1];
-        const float x0 = c.x, y0 = c.y, x1 = c.x + c.w, y1 = c.y + *c.hSlot + c.padY * 2.0f;
+        const float x0 = c.x, y0 = c.y, x1 = c.x + c.w, y1 = c.y + shownH + c.padY * 2.0f;
         if (pc.subX1 <= pc.subX0) { pc.subX0 = x0; pc.subY0 = y0; pc.subX1 = x1; pc.subY1 = y1; }
         else { pc.subX0 = std::min(pc.subX0, x0); pc.subY0 = std::min(pc.subY0, y0); pc.subX1 = std::max(pc.subX1, x1); pc.subY1 = std::max(pc.subY1, y1); }
     }
@@ -857,7 +880,8 @@ bool BeginPopupModal(const char* name, bool* open) {
     const float titleH = rowH() + 4.0f;
     if (g_dispW > 0.0f && g_dispH > 0.0f) {   // centre it, using last frame's measured height
         p->x = (g_dispW - p->w) * 0.5f;
-        p->y = (g_dispH - (*hSlot + pad * 2.0f)) * 0.5f;
+        const float shown = (p->fixedH > 0.0f || g_dispH <= 64.0f) ? *hSlot : std::min(*hSlot, g_dispH - 16.0f - 2.0f * pad);   // a taller one scrolls (beginPopupBody)
+        p->y = (g_dispH - (shown + pad * 2.0f)) * 0.5f;
         if (p->y < 0.0f) p->y = 0.0f;
     }
     // Dim and block everything behind it.

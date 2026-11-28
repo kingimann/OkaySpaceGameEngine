@@ -8,7 +8,7 @@
 #     the bucket root, never touches the bucket itself; the real release files are byte for byte what they were;
 #   * the list goes up before DEV.txt, DEV.txt is last, an unsigned list is a warning and a signed one verifies;
 #   * a version that exists, a version whose folder has leftovers, a damaged list, a stale base release, a three-number version, a missing file,
-#     a bad branch / commit / key / setting are refused with NOTHING written;
+#     a missing Browser / Script Editor / Visual Script program, a bad branch / commit / key / setting are refused with NOTHING written;
 #   * only the newest DEV_KEEP builds stay; old ones and leftovers of a half publish are deleted, only under dev/v<ver>/, and stay listed as gone;
 #   * the key and the signing seed never appear in any output, log or object;
 #   * scripts/publish-supabase.sh refuses CHANNEL=dev and a four-number version.
@@ -32,6 +32,8 @@ for _ in $(seq 1 100); do [ -s "$T/port" ] && break; sleep 0.1; done
 export SUPABASE_URL="http://127.0.0.1:$(cat "$T/port")"
 
 REL="$T/store/releases"
+# The programs of their own every build ships in Tools/ and publishes with a checksum (launcher/UpdaterCore.hpp PlanTools installs them).
+TOOLS="OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe"
 SHA=0123456789abcdef0123456789abcdef01234567
 
 # ---- helpers -------------------------------------------------------------------------------------------------------------------------
@@ -50,6 +52,7 @@ mkdist() {   # mkdist <version> : a fake build output
     printf 'MZ launcher %s' "$1" > "$T/dist/OkaySpace.exe"
     printf 'MZ editor %s %s' "$1" "$(head -c 300 /dev/zero | tr '\0' x)" > "$T/dist/Tools/OkayEngine.exe"
     printf 'MZ player %s' "$1" > "$T/dist/Tools/OkaySpacePlayer.exe"
+    for n in $TOOLS; do printf 'MZ tool %s %s' "$n" "$1" > "$T/dist/Tools/$n"; done
     printf '%s\n' "$1" > "$T/dist/VERSION.txt"
 }
 fp_all()    { ( cd "$T/store" && find . -type f | LC_ALL=C sort | xargs -r sha256sum | sha256sum | cut -c1-64 ); }
@@ -81,7 +84,8 @@ before="$(fp_all)"
 code="$(publish -u SUPABASE_SERVICE_KEY DRY_RUN=1)"
 [ "$code" = 0 ] || bad "dry run: exit $code ($(out | tail -3 | tr '\n' '|'))"
 out | grep -qF "DRY_RUN would write, and only these:" || bad "dry run: no list of what would be written"
-for want in "dev/v2.876.0.17/OkaySpace.exe" "dev/v2.876.0.17/OkayEngine.exe" "dev/v2.876.0.17/OkaySpacePlayer.exe" "dev/versions.json" "dev/NOTES-DEV.txt" "dev/DEV.txt"; do
+for want in "dev/v2.876.0.17/OkaySpace.exe" "dev/v2.876.0.17/OkayEngine.exe" "dev/v2.876.0.17/OkaySpacePlayer.exe" "dev/versions.json" "dev/NOTES-DEV.txt" "dev/DEV.txt" \
+            "dev/v2.876.0.17/OkaySpaceBrowser.exe" "dev/v2.876.0.17/OkaySpaceScriptEditor.exe" "dev/v2.876.0.17/OkaySpaceVisualScript.exe"; do
     out | grep -qF "  $want" || bad "dry run: '$want' is not in the list"
 done
 out | sed -n '/would write/,$p' | grep -E '^  ' | grep -vE '^  (dev/|\(delete\) dev/)' && bad "dry run: it lists a path outside dev/"
@@ -96,7 +100,8 @@ code="$(publish)"
 out | grep -qF "UNSIGNED" || bad "first publish: no warning that the list is unsigned"
 out | grep -qF "Test build of walk-vs-run (0123456)" || bad "first publish: the title is not said"
 [ "$(fp_stable)" = "$stable_before" ] || bad "first publish: a REAL release file changed"
-for f in dev/v2.876.0.17/OkaySpace.exe dev/v2.876.0.17/OkayEngine.exe dev/v2.876.0.17/OkaySpacePlayer.exe dev/versions.json dev/NOTES-DEV.txt dev/DEV.txt; do
+for f in dev/v2.876.0.17/OkaySpace.exe dev/v2.876.0.17/OkayEngine.exe dev/v2.876.0.17/OkaySpacePlayer.exe dev/versions.json dev/NOTES-DEV.txt dev/DEV.txt \
+         dev/v2.876.0.17/OkaySpaceBrowser.exe dev/v2.876.0.17/OkaySpaceScriptEditor.exe dev/v2.876.0.17/OkaySpaceVisualScript.exe; do
     [ -s "$REL/$f" ] || bad "first publish: $f was not written"
 done
 [ "$(cat "$REL/dev/DEV.txt" 2>/dev/null)" = "2.876.0.17" ] || bad "first publish: DEV.txt does not say 2.876.0.17"
@@ -117,7 +122,9 @@ j = json.load(open(sys.argv[1])); d = sys.argv[2]
 assert j["schema"] == 1 and j["dev"] == "2.876.0.17" and "latest" not in j and "lts" not in j and "archive" not in j, j
 e = j["versions"][0]
 assert e["version"] == "2.876.0.17" and e["channel"] == "dev" and e["inBucket"] is True and e["branch"] == "claude/walk-vs-run" and e["sha"] == "0123456789abcdef0123456789abcdef01234567", e
-for name, rel in (("OkaySpace.exe", "OkaySpace.exe"), ("OkayEngine.exe", "Tools/OkayEngine.exe"), ("OkaySpacePlayer.exe", "Tools/OkaySpacePlayer.exe")):
+for name, rel in (("OkaySpace.exe", "OkaySpace.exe"), ("OkayEngine.exe", "Tools/OkayEngine.exe"), ("OkaySpacePlayer.exe", "Tools/OkaySpacePlayer.exe"),
+                  ("OkaySpaceBrowser.exe", "Tools/OkaySpaceBrowser.exe"), ("OkaySpaceScriptEditor.exe", "Tools/OkaySpaceScriptEditor.exe"),
+                  ("OkaySpaceVisualScript.exe", "Tools/OkaySpaceVisualScript.exe")):
     data = open(os.path.join(d, rel), "rb").read()
     assert e["files"][name] == {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}, name
 PY
@@ -181,6 +188,10 @@ for badver in 2.876.0 2.876.0.0 2.876.0.5.1 v2.876.0.5 2.876.0.030; do
     mkdist "$badver"; refuse_case "the version $badver" "FOUR numbers"
 done
 mkdist 2.876.0.30;  rm "$T/dist/Tools/OkayEngine.exe"; refuse_case "a missing program (no checksum)" "missing"
+for n in $TOOLS; do   # a build without the Browser, Script Editor or Visual Script program never goes out (the launcher would say "not installed")
+    mkdist 2.876.0.30; rm "$T/dist/Tools/$n"; refuse_case "a missing $n" "missing $T/dist/Tools/$n"
+done
+mkdist 2.876.0.30;  printf 'not a program' > "$T/dist/Tools/OkaySpaceBrowser.exe"; refuse_case "a tool that is not a Windows program" "isn't a Windows program"
 mkdist 2.876.0.30;  printf 'not a program' > "$T/dist/OkaySpace.exe"; refuse_case "a file that is not a Windows program" "isn't a Windows program"
 mkdist 2.876.0.30;  refuse_case "a bad branch" "refused" DEV_BRANCH='a b;rm -rf /'
 refuse_case "an empty branch" "refused" DEV_BRANCH=
@@ -250,6 +261,17 @@ out | grep -qE "bad version|cannot compute|checksum" || bad "publish-supabase.sh
 env DIST_DIR="$T/dist" CHANNEL=lts SUPABASE_SERVICE_KEY="$KEY" DRY_RUN=1 bash "$REPO/scripts/publish-supabase.sh" > "$T/out.txt" 2>&1
 [ $? -ne 0 ] || bad "publish-supabase.sh accepted a four-number version as an LTS patch"
 [ -z "$(writes)" ] && [ "$(fp_all)" = "$fp" ] || bad "the release publisher wrote something while refusing"
+# The release publisher needs the three tool programs too (a dry run: nothing is written either way).
+mkdist 2.877.0
+env DIST_DIR="$T/dist" CHANNEL=latest SUPABASE_SERVICE_KEY="$KEY" DRY_RUN=1 bash "$REPO/scripts/publish-supabase.sh" > "$T/out.txt" 2>&1
+[ $? -eq 0 ] || bad "publish-supabase.sh: a full release build is refused in a dry run ($(out | tail -2 | tr '\n' '|'))"
+for n in $TOOLS; do
+    mkdist 2.877.0; rm "$T/dist/Tools/$n"
+    env DIST_DIR="$T/dist" CHANNEL=latest SUPABASE_SERVICE_KEY="$KEY" DRY_RUN=1 bash "$REPO/scripts/publish-supabase.sh" > "$T/out.txt" 2>&1
+    [ $? -ne 0 ] || bad "publish-supabase.sh accepted a release without $n"
+    out | grep -qF "missing $T/dist/Tools/$n" || bad "publish-supabase.sh: a release without $n is refused without saying why ($(out | tail -2 | tr '\n' '|'))"
+done
+[ -z "$(writes)" ] && [ "$(fp_all)" = "$fp" ] || bad "the release publisher wrote something in a dry run"
 
 [ "$fail" = 0 ] && echo "dev_publish: ok"
 exit "$fail"

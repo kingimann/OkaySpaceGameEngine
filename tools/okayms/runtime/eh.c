@@ -46,20 +46,32 @@ static void destroy_object(void *obj, void *dtor);
 
 /* The end of the statement of a by-value argument: its record is taken off the list (it is usually the
  * top one). The object is destroyed only if the call never took it (kind still 0). */
+/* Takes a record off the list wherever it is (usually the top one). Returns 0 when it is not on the list. */
+static int unlink_record(void **r) {
+    void **at;
+    if (__okay_eh_top == (void *)r) {
+        __okay_eh_top = r[0];
+        return 1;
+    }
+    at = (void **)__okay_eh_top;
+    while (at != (void **)0 && at[0] != (void *)r) at = (void **)at[0];
+    if (at == (void **)0) return 0;
+    at[0] = r[0];
+    return 1;
+}
+
+/* The end of the statement of a by-value argument or a statement temporary (Round 38): the object is destroyed only
+ * if no call took it over (kind still 0). */
 void __okay_eh_end_arg(void *rec) {
     void **r;
-    void **at;
     r = (void **)rec;
-    if (__okay_eh_top == rec) {
-        __okay_eh_top = r[0];
-    } else {
-        at = (void **)__okay_eh_top;
-        while (at != (void **)0 && at[0] != rec) at = (void **)at[0];
-        if (at == (void **)0) return;
-        at[0] = r[0];
-    }
+    if (!unlink_record(r)) return;
     if ((int)r[1] == 0) destroy_object(r[2], r[3]);
 }
+
+/* A statement temporary that outlives the statement (the object a return statement gives back): only the record
+ * ends. */
+void __okay_eh_unlink(void *rec) { unlink_record((void **)rec); }
 
 static void terminate_now(void) {
     char *msg;

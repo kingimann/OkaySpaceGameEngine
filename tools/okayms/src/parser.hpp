@@ -1420,6 +1420,28 @@ struct Parser {
 
     // A class with no constructor written by the programmer, none of its own bases, and a braced list of members:
     // an aggregate whose members have default initializers.
+    // `slot = value` for an element of type elem made earlier (its default constructor ran): a class with its own
+    // operator= assigns through it, anything else is stored (Round 38, brace-elided array members).
+    bool element_store(const Type& elem, Node slot, Node value, Node* stmt) {
+        if (obj_needs_ctor(elem) || obj_needs_dtor(elem)) {
+            Node lhs = slot;
+            Node rhs = value;
+            bool done = false;
+            if (!operator_binary(TAssign, &lhs, &rhs, &done)) return false;
+            if (done) {
+                stmt->kids.push_back(std::move(lhs));
+                return true;
+            }
+        }
+        Node assign;
+        assign.kind = Node::Assign;
+        assign.op = TAssign;
+        assign.number = obj_needs_ctor(elem) || obj_needs_dtor(elem) ? 0 : 1;
+        assign.kids.push_back(std::move(slot));
+        assign.kids.push_back(std::move(value));
+        stmt->kids.push_back(std::move(assign));
+        return true;
+    }
     bool aggregate_with_defaults(int sid, const std::vector<Node>& args) const {
         const StructDef& sd = structs[static_cast<size_t>(sid)];
         if (sd.poly || sd.base >= 0 || sd.fields.empty() || has_ctor_template(sid)) return false;
@@ -1492,6 +1514,28 @@ struct Parser {
                     at = saved_at;
                     if (!ok) return false;
                     args[k] = std::move(made);
+                }
+                if (f.type.is_array() && f.type.more.empty() && f.type.pointers == 0 && f.type.array_len > 0 &&
+                    sd.ref_members.count(f.name) == 0) {
+                    // An array member without its own braces (std::array<Vec3, 3>{a, b, c} with a Vec3 that has default
+                    // member initializers): the items that follow are its elements ([dcl.init.aggr] 16, brace
+                    // elision; Round 38, ColliderShapes3D.cpp:391). Before, the first item was stored into the whole
+                    // array.
+                    Type whole;
+                    if (!(static_type(args[k], &whole) && whole.is_array())) {
+                        const Type elem = peel_array(f.type);
+                        for (int e = 0; e < f.type.array_len && k < args.size(); ++e, ++k) {
+                            Node slot;
+                            slot.kind = Node::Index;
+                            slot.kids.push_back(fn);
+                            slot.kids.push_back(int_node(e));
+                            Node st;
+                            st.kind = Node::ExprStmt;
+                            if (!element_store(elem, std::move(slot), std::move(args[k]), &st)) return false;
+                            steps.push_back(std::move(st));
+                        }
+                        continue;
+                    }
                 }
                 if (sd.ref_members.count(f.name) > 0) {
                     // A reference member is bound to its item: the field keeps the item's address ([dcl.init.aggr] 4.2,

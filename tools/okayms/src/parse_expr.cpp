@@ -261,6 +261,38 @@ bool Parser::braced_temp(int bsid, Node* out) {
                 } else if (is(TLBrace)) {
                     error = "a nested list for a member of this type is not supported";
                     return false;
+                } else if (f.type.is_array() && f.type.more.empty() && f.type.pointers == 0 && f.type.array_len > 0) {
+                    // An array member without its own braces (std::array<Vec3, 3>{a, b, c}): the items that follow are
+                    // its elements, one each ([dcl.init.aggr] 16, brace elision). Round 38, ColliderShapes3D.cpp:391;
+                    // before, the first item was assigned to the whole array ("large struct return has no destination").
+                    const Type elem = peel_array(f.type);
+                    for (int e = 0; e < f.type.array_len && !is(TRBrace); ++e) {
+                        Node value;
+                        if (is(TLBrace) && elem.base == 3 && elem.pointers == 0 && elem.struct_id >= 0) {
+                            if (!braced_temp(elem.struct_id, &value)) return false;
+                        } else {
+                            if (!parse_expr(1, &value)) return false;
+                            if (elem.base != 3 && elem.base != 0 && elem.pointers == 0 && !convert_class(&value, elem))
+                                return false;
+                        }
+                        Node fld;
+                        fld.kind = Node::Field;
+                        fld.op = TDot;
+                        fld.text = f.name;
+                        fld.kids.push_back(node_name(hidden.name));
+                        Node slot;
+                        slot.kind = Node::Index;
+                        slot.kids.push_back(std::move(fld));
+                        slot.kids.push_back(int_node(e));
+                        Node st;
+                        st.kind = Node::ExprStmt;
+                        if (!element_store(elem, std::move(slot), std::move(value), &st)) return false;
+                        stmt_pre.push_back(std::move(st));
+                        if (e + 1 < f.type.array_len && !accept(TComma)) break;
+                    }
+                    ++k;
+                    if (!accept(TComma)) break;
+                    continue;
                 } else {
                     if (!parse_expr(1, &item)) return false;
                     if (f.type.base != 3 && f.type.base != 0 && f.type.pointers == 0 && !f.type.is_array() &&

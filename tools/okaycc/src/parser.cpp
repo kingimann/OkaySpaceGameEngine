@@ -6771,6 +6771,31 @@ private:
             out.push_back(guardIf(guard, std::move(thenB), p));
             return;
         }
+        if (decl->isStatic && decl->init && decl->type && decl->type->kind == Type::Kind::Reference &&
+            decl->type->inner && !name.empty() && bodyDepth_ > 0 &&
+            !(decl->type->inner->kind == Type::Kind::Struct && decl->type->inner->tag == "\x03" "auto")) {
+            // static T &r = e; ([stmt.dcl] p3): bound the first time control passes it. A static
+            // T *__slN (null at first) takes &e under a guard flag, and r is a plain reference
+            // local to *__slN (static auto &m = []() -> auto & {..}(); in Render/CameraStack.hpp).
+            auto pt = ty(Type::Kind::Pointer);
+            pt->inner = cloneType(*decl->type->inner);
+            std::string gname;
+            std::string guard;
+            auto thenB = staticGuarded(out, "__sr_" + name, *pt, p, gname, guard);
+            thenB->stmts.push_back(sExpr(eAssign(eName(gname, p), eAddr(std::move(decl->init), p), p), p));
+            out.push_back(guardIf(guard, std::move(thenB), p));
+            auto deref = std::make_unique<Expr>();
+            deref->kind = Expr::Kind::Unary;
+            deref->text = "*";
+            deref->line = p.line;
+            deref->col = p.col;
+            deref->file = p.file;
+            deref->kids.push_back(eName(gname, p));
+            decl->isStatic = false;
+            decl->init = std::move(deref);
+            out.push_back(declStmt(std::move(decl)));
+            return;
+        }
         if (decl->isStatic && decl->init && decl->type && bodyDepth_ > 0) {
             // static auto *s = new T(..); the global made for it needs the type now: T *.
             const Type* a = decl->type.get();

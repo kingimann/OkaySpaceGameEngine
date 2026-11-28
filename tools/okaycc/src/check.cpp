@@ -117,7 +117,7 @@ private:
     // takes a lambda is checked at its first call (deferredAuto_).
     void checkEarly(Decl& d) {
         if (early_.count(&d)) return;
-        if (d.function && !d.fromInstance && d.body && d.type && isAuto(d.type->inner.get()) && d.isInline) {
+        if (d.function && !d.fromInstance && d.body && d.type && isAutoRet(d.type->inner.get()) && d.isInline) {
             early_.insert(&d);
             // One that takes a lambda (a closure parameter, F &&f) is checked when its first
             // call is, after the lambda: f() needs the lambda's own function.
@@ -4325,7 +4325,7 @@ private:
                         if (target.empty()) return bad(e.line, e.col);
                         // An instance with a deduced return type asked for in this round: its type is
                         // known once the file is read again with it (as for function templates).
-                        if (f.type && isAuto(f.type->inner.get()) && !scopes_.front().count(target) &&
+                        if (f.type && isAutoRet(f.type->inner.get()) && !scopes_.front().count(target) &&
                             !overloads_.count(target))
                             return bad(e.line, e.col);
                     }
@@ -5578,7 +5578,7 @@ private:
         auto it = canonStructs().find(tag);
         if (it == canonStructs().end() || !it->second || !fn.type || !fn.type->inner || fn.type->params.empty()) return;
         auto ret = cloneType(*fn.type->inner);
-        if (isAuto(ret.get())) return;
+        if (isAutoRet(ret.get())) return;
         for (const Param& q : fn.type->params) {  // a generic lambda (auto parameters): none
             const Type* t = q.type.get();
             while (t && (t->kind == Type::Kind::Reference || t->kind == Type::Kind::Pointer) && t->inner) t = t->inner.get();
@@ -5873,6 +5873,10 @@ private:
         return checkExprBody(e);
     }  // hidden range-for pointers to an array: its length
     static bool isAuto(const Type* t) { return t && t->kind == Type::Kind::Struct && t->tag == "\x03" "auto"; }
+    // A deduced return type: auto, or auto &, const auto & and auto && ([dcl.spec.auto.general] p3).
+    static bool isAutoRet(const Type* t) {
+        return isAuto(t) || (t && t->kind == Type::Kind::Reference && isAuto(t->inner.get()));
+    }
 
     // decltype(e) in a type ([dcl.type.decltype] p1): a name or member access gives its declared
     // type; another lvalue gives a reference to its type, any other expression its type. The
@@ -6622,6 +6626,26 @@ private:
                 break;
             }
             if (s.expr && s.expr->kind == Expr::Kind::Name && voidRv_.count(s.expr->text)) s.expr.reset();
+            if (ret_->kind == Type::Kind::Reference && isAuto(ret_->inner.get()) && curFn_ && curFn_->type && s.expr) {
+                // auto &f(), const auto &, auto && ([dcl.type.auto.deduct] p4: deduced as for a
+                // reference variable): T& of the returned lvalue's type, const when either is; an
+                // rvalue for auto && gives T&&. Then checked as a written reference return type.
+                ++quiet_;
+                ET raw = checkExpr(*s.expr);
+                --quiet_;
+                if (!raw.bad && raw.type) {
+                    const Type* vt = raw.type.get();
+                    if (vt->kind == Type::Kind::Reference && vt->inner) vt = vt->inner.get();
+                    auto r = prim(Type::Kind::Reference);
+                    r->rref = ret_->rref && (!raw.lvalue || raw.xvalue);
+                    r->inner = cloneType(*vt);
+                    r->inner->cnst = vt->cnst || ret_->inner->cnst;
+                    curFn_->type->inner = std::move(r);
+                    ret_ = curFn_->type->inner.get();
+                    if (scopes_.front().count(curFn_->name))
+                        scopes_.front()[curFn_->name].type = cloneType(*curFn_->type);
+                }
+            }
             if (isAuto(ret_) && curFn_ && curFn_->type) {
                 // A deduced return type ([dcl.spec.auto]): the type of the first return.
                 ET v;

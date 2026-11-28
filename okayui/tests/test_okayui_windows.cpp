@@ -1427,6 +1427,15 @@ void TestTabBarSlides() {
 // Round 6: the label column (StyleVar_LabelColumn, the Inspector's labels on the left): every labelled field that starts a line has its
 // label in a column at the left and the field after it, so the fields line up; the item's rectangle covers the label; a press on the
 // label does not act on the field; a long label is cut before the field; a field after SameLine keeps the plain layout.
+// The window the label-column tests draw in: framed widgets, a 120-pixel label column, 420 x 400 at (20, 20). EndFieldsWindow closes it.
+bool BeginFieldsWindow() {
+    UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);
+    UI::PushStyleVar(UI::StyleVar_LabelColumn, 120.0f);
+    UI::SetNextWindowPos(V(20, 20), UI::Cond_Always); UI::SetNextWindowSize(V(420, 400), UI::Cond_Always);
+    return UI::Begin("Fields", nullptr, 0);
+}
+void EndFieldsWindow() { UI::End(); UI::PopStyleVar(2); }
+
 void TestLabelColumn() {
     RUN_SUITE("windows: the label column puts labels on the left and lines the fields up");
     Reset();
@@ -1436,10 +1445,7 @@ void TestLabelColumn() {
     UI::Rect rp{}, ra{}, re{}, rk{}, rn{}, rt{}, rlong{}, rsame{};
     float left = 0.0f, right = 0.0f;
     auto ui = [&] {
-        UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);
-        UI::PushStyleVar(UI::StyleVar_LabelColumn, 120.0f);
-        UI::SetNextWindowPos(V(20, 20), UI::Cond_Always); UI::SetNextWindowSize(V(420, 400), UI::Cond_Always);
-        if (UI::Begin("Fields", nullptr, 0)) {
+        if (BeginFieldsWindow()) {
             left = UI::GetCursorScreenPos().x; right = left + UI::GetContentRegionAvail().x;
             UI::DragFloat3("Position", pos, 0.1f, 0.0f, 0.0f, "%.2f"); rp = UI::GetItemRect();
             UI::SliderFloat("Amount", &amount, 0.0f, 1.0f, "%.2f");    ra = UI::GetItemRect();
@@ -1450,8 +1456,7 @@ void TestLabelColumn() {
             UI::Checkbox("A label far too long for the column", &other); rlong = UI::GetItemRect();
             UI::TextUnformatted("Then"); UI::SameLine(); UI::Checkbox("Beside", &other); rsame = UI::GetItemRect();
         }
-        UI::End();
-        UI::PopStyleVar(2);
+        EndFieldsWindow();
     };
     sim.Frames(3, ui);
     const UI::Rect rows[6] = {rp, ra, re, rk, rn, rt};
@@ -1494,10 +1499,7 @@ void TestLabelColumnSameLine() {
     UI::Rect rc{}, rr{}, rh{}, rm{}, rx{}, rb{}, rafter{};
     float left = 0.0f;
     auto ui = [&] {
-        UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);
-        UI::PushStyleVar(UI::StyleVar_LabelColumn, 120.0f);
-        UI::SetNextWindowPos(V(20, 20), UI::Cond_Always); UI::SetNextWindowSize(V(420, 400), UI::Cond_Always);
-        if (UI::Begin("Fields", nullptr, 0)) {
+        if (BeginFieldsWindow()) {
             left = UI::GetCursorScreenPos().x;
             UI::Checkbox("Cast Shadows", &cast);    rc = UI::GetItemRect();
             UI::SameLine();
@@ -1511,8 +1513,7 @@ void TestLabelColumnSameLine() {
             UI::SameLine();
             UI::Checkbox("Uniform", &other);        rafter = UI::GetItemRect();   // the row began with a button: plain
         }
-        UI::End();
-        UI::PopStyleVar(2);
+        EndFieldsWindow();
     };
     sim.Frames(3, ui);
     CHECK(rr.y > rc.y + rc.h - 0.5f);                          // Receive Shadows is below Cast Shadows

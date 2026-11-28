@@ -23,6 +23,15 @@ void BuildTwo() {
     UI::DockBuilderDockWindow("Alpha", a); UI::DockBuilderDockWindow("Beta", a); UI::DockBuilderDockWindow("Gamma###g", b);
     UI::DockBuilderFinish(kSpace);
 }
+// One frame of BuildTwo's windows with the dock: Alpha, Beta only when `drawBeta`, and Gamma; counts the frames Alpha and Beta are shown.
+void FrameAlphaBetaGamma(Sim& s, bool drawBeta, int& aShown, int& bShown) {
+    s.Frame([&] {
+        UI::DockSpace(UI::Rect{0, 0, 800, 500});
+        if (UI::Begin("Alpha", nullptr, 0)) ++aShown; UI::End();
+        if (drawBeta) { if (UI::Begin("Beta", nullptr, 0)) ++bShown; UI::End(); }
+        if (UI::Begin("Gamma###g", nullptr, 0)) {} UI::End();
+    });
+}
 }
 
 int main() {
@@ -124,12 +133,7 @@ int main() {
         Reset(); Sim s(800, 500); BuildTwo(); UI::SetDockAwareBegin(true);
         UI::GetDockLayout().SetActive("Beta");
         bool betaOn = false; int aShown = 0, bShown = 0;
-        auto f = [&] { s.Frame([&] {
-            UI::DockSpace(UI::Rect{0, 0, 800, 500});
-            if (UI::Begin("Alpha", nullptr, 0)) ++aShown; UI::End();
-            if (betaOn) { if (UI::Begin("Beta", nullptr, 0)) ++bShown; UI::End(); }
-            if (UI::Begin("Gamma###g", nullptr, 0)) {} UI::End();
-        }); };
+        auto f = [&] { FrameAlphaBetaGamma(s, betaOn, aShown, bShown); };
         for (int i = 0; i < 4; ++i) f();
         bool betaTab = false; for (const UI::DockTabInfo& t : UI::GetDockTabs()) betaTab |= t.window == "Beta";
         CHECK(!betaTab && aShown >= 2 && bShown == 0);   // no tab for Beta; Alpha fills the leaf
@@ -312,14 +316,7 @@ int main() {
         Reset(); Sim s(800, 500); BuildTwo();
         UI::SetDockAwareBegin(true);
         bool drawBeta = true; int aShown = 0, bShown = 0;
-        auto frame = [&] {
-            s.Frame([&] {
-                UI::DockSpace(UI::Rect{0, 0, 800, 500});
-                if (UI::Begin("Alpha", nullptr, 0)) ++aShown; UI::End();
-                if (drawBeta) { if (UI::Begin("Beta", nullptr, 0)) ++bShown; UI::End(); }
-                if (UI::Begin("Gamma###g", nullptr, 0)) {} UI::End();
-            });
-        };
+        auto frame = [&] { FrameAlphaBetaGamma(s, drawBeta, aShown, bShown); };
         frame(); frame();
         UI::GetDockLayout().SetActive("Beta"); frame(); frame();
         const std::string chosen = UI::GetDockLayout().Save();

@@ -365,6 +365,7 @@ bool Parser::braced_temp(int bsid, Node* out) {
 // local of that class whose fields are filled before the statement. The return type is the written one, or the
 // type of the first `return e;` (the body is read once to find it), or void.
 bool Parser::parse_lambda(Node* out) {
+    const int lam_tok = static_cast<int>(at);
     next();  // '['
     struct Cap {
         std::string name;
@@ -374,6 +375,7 @@ bool Parser::parse_lambda(Node* out) {
         std::string src{};
     };
     std::vector<Cap> caps;
+    std::vector<std::pair<std::string, StaticMem>> lam_consts;  // constant locals the body reads without a capture
     bool default_value = false;
     bool default_ref = false;
     bool cap_this = false;
@@ -419,8 +421,7 @@ bool Parser::parse_lambda(Node* out) {
                 t.is_const = false;
                 t.pconst = false;
                 if (t.is_array()) {
-                    t = peel_array(t);
-                    t.pointers += 1;
+                    t = array_decay(t);
                 }
                 Local hidden;
                 hidden.name = "__bt" + std::to_string(tmp_count++);
@@ -581,6 +582,33 @@ bool Parser::parse_lambda(Node* out) {
             Type lt;
             if (!static_type(node_name(tokens[i].text), &lt)) continue;
             if (!lt.is_const || lt.is_ref || lt.pointers != 0 || lt.is_array() || lt.base == 3 || lt.base == 0) continue;
+            {
+                // A constant (its value known here): a static constant member of the closure, so the lambda still
+                // captures nothing and converts to a function pointer ([expr.prim.lambda.closure] 8; Round 39: the
+                // Round 38 copy made the closure an object, and `int (*f)(int) = [](int x) { return x + k; };` failed).
+                const Local* known = nullptr;
+                for (size_t li = cur_locals->size(); li-- > 0;) {
+                    const Local& l = (*cur_locals)[li];
+                    if (l.name == tokens[i].text && scope_visible(l.scope)) {
+                        known = &l;
+                        break;
+                    }
+                }
+                if (known != nullptr && (known->has_cval || known->float_cval)) {
+                    bool dup = false;
+                    for (const auto& cs : lam_consts)
+                        if (cs.first == tokens[i].text) dup = true;
+                    if (!dup) {
+                        StaticMem sm;
+                        sm.type = known->type;
+                        sm.type.is_const = true;
+                        sm.has_const = true;
+                        sm.cval = static_cast<long long>(known->cval);
+                        lam_consts.push_back({tokens[i].text, sm});
+                    }
+                    continue;
+                }
+            }
             list.push_back(Cap{tokens[i].text, false});
         }
     }
@@ -597,6 +625,8 @@ bool Parser::parse_lambda(Node* out) {
     StructDef def;
     def.name = "__lam" + std::to_string(lambda_count++);
     def.cxx = true;
+    def.lam_tok = lam_tok;
+    for (const auto& cs : lam_consts) def.statics[cs.first] = cs.second;
     if (cur_fn_inline) def.inline_key = cur_fn_symbol + "$lam" + std::to_string(fn_lambda_seq++);
     // The class around: the member function's class, or for a lambda in a lambda the class around that one.
     def.lam_scope = cur_class;
@@ -639,8 +669,7 @@ bool Parser::parse_lambda(Node* out) {
         if (c.ref) {
             if (vt.is_array()) {
                 def.ref_arrays[c.name] = field.type;
-                field.type = peel_array(field.type);
-                field.type.pointers += 1;
+                field.type = array_decay(field.type);
             } else {
                 field.type.pointers += 1;
                 def.ref_caps.insert(c.name);
@@ -935,9 +964,11 @@ bool Parser::parse_lambda(Node* out) {
 
 bool Parser::local_visible(const std::string& name) const {
     if (cur_locals == nullptr) return false;
+    const auto hidden = tdef_hides_seq_.find(name);
     for (int i = static_cast<int>(cur_locals->size()) - 1; i >= 0; --i) {
         const Local& local = (*cur_locals)[static_cast<size_t>(i)];
-        if (local.name == name && scope_visible(local.scope)) return true;
+        if (local.name == name && scope_visible(local.scope))
+            return hidden == tdef_hides_seq_.end() || local.seq > hidden->second;  // else a block's type name hides it
     }
     return false;
 }
@@ -1556,6 +1587,45 @@ bool Parser::parse_delete(Node* out) {
     return true;
 }
 
+// a = b, an assignment (plain or byte-copied) whose left operand is an lvalue ([expr.ass] 1): replaced by a pointer to
+// that operand, the target's address kept in a hidden pointer and the assignment made through it: (p = &a, *p = b, p),
+// so the target is worked out once (Round 38 in parse_unary; Round 39 also for `return m[k] = v;` of a class).
+bool Parser::assign_address(Node* inner) {
+    if (inner->kind != Node::Assign || inner->op != TAssign || inner->kids.size() != 2 || cur_locals == nullptr)
+        return false;
+    Type tt;
+    if (!static_type(inner->kids[0], &tt) || tt.is_array()) return false;
+    tt.is_ref = false;
+    tt.is_const = false;
+    tt.pointers += 1;
+    Local hidden;
+    hidden.name = "__ap" + std::to_string(tmp_count++);
+    hidden.type = tt;
+    place_local(cur_locals, hidden);
+    Node keep;
+    keep.kind = Node::Assign;
+    keep.op = TAssign;
+    keep.kids.push_back(node_name(hidden.name));
+    keep.kids.push_back(node_addr(std::move(inner->kids[0])));
+    Node through;
+    through.kind = Node::Unary;
+    through.op = TStar;
+    through.kids.push_back(node_name(hidden.name));
+    inner->kids[0] = std::move(through);
+    Node tail;
+    tail.kind = Node::Binary;
+    tail.op = TComma;
+    tail.kids.push_back(std::move(*inner));
+    tail.kids.push_back(node_name(hidden.name));
+    Node chain;
+    chain.kind = Node::Binary;
+    chain.op = TComma;
+    chain.kids.push_back(std::move(keep));
+    chain.kids.push_back(std::move(tail));
+    *inner = std::move(chain);
+    return true;
+}
+
 bool Parser::parse_unary(Node* out) {
     if (is(TIdent) && cur().text == "new") {
         if (!parse_new(out)) return false;
@@ -1590,6 +1660,29 @@ bool Parser::parse_unary(Node* out) {
         return parse_typeid(out) && parse_postfix(out);
     if (is(TIdent) && cur().text.compare(0, 5, "__is_") == 0 && at + 1 < tokens.size() && tokens[at + 1].kind == TLParen)
         return parse_type_trait(out);
+    if (is(TIdent) && cur().text == "alignof" && at + 1 < tokens.size() && tokens[at + 1].kind == TLParen) {
+        // alignof(type-id) ([expr.alignof]; Round 39, Memory.hpp's `alignof(std::max_align_t)`): a size_t constant; of a
+        // reference type, the referenced type's alignment, of an array, its element's.
+        next();
+        next();
+        Type ty;
+        bool imp = false;
+        bool exp = false;
+        if (!parse_type(&ty, &imp, &exp)) return false;
+        while (accept(TStar)) ++ty.pointers;
+        if (accept(TAmp) || accept(TAndAnd)) ty.is_ref = true;
+        if (!parse_brackets(&ty)) return false;
+        if (!expect(TRParen, "')'")) return false;
+        ty.is_ref = false;
+        ty.rref = false;
+        *out = Node{};
+        out->kind = Node::IntLit;
+        out->number = static_cast<uint64_t>(std::max(1, align_of(ty)));
+        out->type.base = 1;
+        out->type.wide = true;
+        out->type.is_unsigned = true;
+        return parse_postfix(out);
+    }
     if (is(TSizeof)) {
         next();
         // sizeof unary-expression has no parentheses ([expr.sizeof]); sizeof ( type ) has them.
@@ -1689,8 +1782,7 @@ bool Parser::parse_unary(Node* out) {
             return false;
         }
         if (vt.is_array()) {
-            vt = peel_array(vt);
-            vt.pointers += 1;
+            vt = array_decay(vt);
             vt.array_len = -1;
         }
         vt.is_ref = false;
@@ -1984,6 +2076,9 @@ bool Parser::parse_unary(Node* out) {
                 std::string open = current_ns;
                 while (!open.empty()) {
                     outer.push_back(open);
+                    // `using namespace ogre;` in a function of namespace okay names okay::ogre ([namespace.udir] 2):
+                    // bm::ReadSubmesh is then okay::ogre::bm::ReadSubmesh (Round 39, OgreXmlReader.cpp).
+                    for (const std::string& u : using_namespaces) outer.push_back(open + "::" + u);
                     const size_t cut = open.rfind("::");
                     open = cut == std::string::npos ? std::string() : open.substr(0, cut);
                 }
@@ -2071,6 +2166,22 @@ bool Parser::parse_unary(Node* out) {
             }
             const auto ev = enum_values.find(member);
             const int member_enum = ev == enum_values.end() ? -1 : enum_id_of(member);
+            if (want_enum >= 0 && want_enum < static_cast<int>(enum_names().size()) && member_enum != want_enum) {
+                // S::Prone with `using S = typename std::remove_pointer_t<decltype(c)>::Stance;` (Round 39,
+                // SceneSerializerParse.cpp): the enumerator of that enumeration, also a scoped one (kept as
+                // "Stance::Prone") and also when another enumeration of the same name declared it too.
+                auto own = enum_by_id.find({want_enum, member});
+                if (own == enum_by_id.end())
+                    own = enum_by_id.find({want_enum, enum_names()[static_cast<size_t>(want_enum)] + "::" + member});
+                if (own != enum_by_id.end()) {
+                    *out = Node{};
+                    out->kind = Node::IntLit;
+                    out->number = own->second;
+                    out->type.base = 1;
+                    out->type.enum_id = want_enum;
+                    return parse_postfix(out);
+                }
+            }
             // The alias was already replaced by the enumeration's own name here (Kind::Key): an enumeration of that
             // name that declares the enumerator.
             if (want_enum < 0 && member_enum >= 0 && member_enum < static_cast<int>(enum_names().size()) &&
@@ -2163,8 +2274,43 @@ bool Parser::parse_unary(Node* out) {
                 scope_sid = nested;
                 member = member.substr(step + 2);
             }
-            if (member.find("::") == std::string::npos && !is(TLParen) && !is(TLt) && enum_values.count(member) > 0 &&
-                !static_member_expr(scope_sid, member, out)) {
+            // A scoped enumerator `E::X` (one token) of an enumeration nested in the class reached through a member
+            // typedef (`std::remove_pointer_t<decltype(fp)>::Stance::Stand`, SceneSerializerWrite.cpp; Round 39) is
+            // taken too: the part before its "::" names an enumeration.
+            const size_t enum_colons = member.find("::");
+            const bool scoped_enumerator =
+                enum_colons != std::string::npos && member.find("::", enum_colons + 2) == std::string::npos &&
+                std::find(enum_names().begin(), enum_names().end(), member.substr(0, enum_colons)) != enum_names().end();
+            if (scoped_enumerator && !is(TLParen) && !is(TLt) && at > 0 && tokens[at - 1].text == member) {
+                // `X<T>::type::Stance::Stand`: the joined token E::X keeps the member typedef in front (`type`) as its
+                // owner; the enumeration is the one of the class that typedef names (Round 39).
+                int cls = scope_sid;
+                const std::string& owner = tokens[at - 1].enum_owner;
+                if (!owner.empty()) {
+                    const StructDef& sd = structs[static_cast<size_t>(scope_sid)];
+                    const auto td = sd.tdefs.find(owner);
+                    if (td != sd.tdefs.end() && td->second.base == 3 && td->second.pointers == 0 && td->second.struct_id >= 0)
+                        cls = td->second.struct_id;
+                    for (size_t k = 0; k < structs.size(); ++k)
+                        if (structs[k].name == owner && structs[k].parent == scope_sid) cls = static_cast<int>(k);
+                }
+                const StructDef& cd = structs[static_cast<size_t>(cls)];
+                const auto et = cd.tdefs.find(member.substr(0, enum_colons));
+                if (et != cd.tdefs.end() && et->second.enum_id >= 0) {
+                    const auto v = enum_by_id.find({et->second.enum_id, member});
+                    if (v != enum_by_id.end()) {
+                        error.clear();
+                        *out = Node{};
+                        out->kind = Node::IntLit;
+                        out->number = v->second;
+                        out->type.base = 1;
+                        out->type.enum_id = et->second.enum_id;
+                        return parse_postfix(out);
+                    }
+                }
+            }
+            if ((enum_colons == std::string::npos || scoped_enumerator) && !is(TLParen) && !is(TLt) &&
+                enum_values.count(member) > 0 && !static_member_expr(scope_sid, member, out)) {
                 error.clear();
                 *out = Node{};
                 out->kind = Node::IntLit;
@@ -2633,6 +2779,8 @@ bool Parser::parse_unary(Node* out) {
                 if (known.ret_ref) *out = reference_result(std::move(*out), true, known.ret.rref);
                 break;
             }
+        } else if (scoped_enumerator_value(name, name_tok, out)) {
+            // (A::Stance::Prone beside B::Stance::Prone: the value of the enumeration the name means, Round 39.)
         } else if (enum_values.find(name) != enum_values.end()) {
             out->kind = Node::IntLit;
             out->number = enum_values[name];
@@ -2952,49 +3100,17 @@ bool Parser::parse_unary(Node* out) {
         const Tok uop = out->op;
         if (uop == TNot) memptr_truth(&inner);  // !pm: pm == -1 (Round 31)
         if (uop == TAmp && ((inner.kind == Node::Name && inner.kids.empty() && names_function(inner.text)) ||
-                            (inner.kind == Node::Unary && inner.op == TEnd && inner.text == "<static-fn>"))) {
+                            (inner.kind == Node::Unary && inner.op == TEnd && inner.text == "<static-fn>") ||
+                            is_overload_set(inner))) {
             // &f of a function ([expr.unary.op] 3): the function's address, which the name alone already is ([conv.func]).
             *out = std::move(inner);
             return parse_postfix(out);
         }
-        if (uop == TAmp && inner.kind == Node::Assign && inner.op == TAssign && inner.kids.size() == 2 &&
-            cur_locals != nullptr) {
-            // &(a = b) for a plain or byte-copied assignment ([expr.ass] 1: the result is the left operand, an lvalue):
-            // the target's address is kept in a hidden pointer, then the assignment goes through it, and the pointer is
-            // the value: (p = &a, *p = b, p). Round 38, TtfFont.cpp's `return &(m_extra[cp] = g);` (before "not an
-            // address: an assignment"); the target is worked out once.
-            Type tt;
-            if (static_type(inner.kids[0], &tt) && !tt.is_array()) {
-                tt.is_ref = false;
-                tt.is_const = false;
-                tt.pointers += 1;
-                Local hidden;
-                hidden.name = "__ap" + std::to_string(tmp_count++);
-                hidden.type = tt;
-                place_local(cur_locals, hidden);
-                Node keep;
-                keep.kind = Node::Assign;
-                keep.op = TAssign;
-                keep.kids.push_back(node_name(hidden.name));
-                keep.kids.push_back(node_addr(std::move(inner.kids[0])));
-                Node through;
-                through.kind = Node::Unary;
-                through.op = TStar;
-                through.kids.push_back(node_name(hidden.name));
-                inner.kids[0] = std::move(through);
-                Node tail;
-                tail.kind = Node::Binary;
-                tail.op = TComma;
-                tail.kids.push_back(std::move(inner));
-                tail.kids.push_back(node_name(hidden.name));
-                Node chain;
-                chain.kind = Node::Binary;
-                chain.op = TComma;
-                chain.kids.push_back(std::move(keep));
-                chain.kids.push_back(std::move(tail));
-                *out = std::move(chain);
-                return parse_postfix(out);
-            }
+        if (uop == TAmp && assign_address(&inner)) {
+            // &(a = b) for a plain or byte-copied assignment ([expr.ass] 1: the result is the left operand, an lvalue).
+            // Round 38, TtfFont.cpp's `return &(m_extra[cp] = g);` (before "not an address: an assignment").
+            *out = std::move(inner);
+            return parse_postfix(out);
         }
         if (uop == TMinus || uop == TNot || uop == TTilde || uop == TStar) {
             bool done = false;

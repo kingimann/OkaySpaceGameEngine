@@ -5,8 +5,7 @@
 // - make_move_iterator returns the iterator itself, so an element is copied where the standard moves it (okay-ms's
 //   containers copy an element that has no move constructor anyway).
 // - istreambuf_iterator reads through okay-ms's own streambuf (get and peek); include a stream header before using it.
-// - begin, end and size take a container only: okay-ms cannot read a parameter that is a reference to an array
-//   (T (&a)[N]) yet.
+// - begin, end and size take a container or (Round 39) an array ([iterator.range] 2-3: T (&a)[N]).
 // - reverse_iterator (Round 29, [reverse.iterators]) is there; no insert_iterator, front_insert_iterator or
 //   ostream_iterator. istream_iterator is in the stream headers (Round 33).
 // - ostreambuf_iterator writes through okay-ms's own streambuf (put); include a stream header before using it.
@@ -71,6 +70,11 @@ template <typename It> long long distance(It first, It last) {
     }
 }
 
+// The array forms first: of two templates that both deduce, okay-ms takes the one declared first (it has no SFINAE for
+// a return type that names a missing member).
+template <typename T, size_t N> T* begin(T (&a)[N]) { return a; }
+template <typename T, size_t N> T* end(T (&a)[N]) { return a + N; }
+template <typename T, size_t N> size_t size(const T (&a)[N]) { return N; }
 template <typename C> typename C::iterator begin(C& c) { return c.begin(); }
 template <typename C> typename C::const_iterator begin(const C& c) { return c.begin(); }
 template <typename C> typename C::iterator end(C& c) { return c.end(); }

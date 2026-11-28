@@ -200,6 +200,9 @@ int main(int argc, char** argv) {
         check_program(tally, root, {"link_undo", {"engine/src/Core/Undo.cpp"}});
         // Round 38: the Visual Script value type (std::variant, shared lists and maps) and the variable maps.
         check_program(tally, root, {"link_vs_values", {"engine/src/VisualScript/VsVariables.cpp"}});
+        // Round 39: the model readers' shared text helpers (number parsing with the exact fast decimal reader, UTF-16,
+        // token splitting, bone ordering, polygon triangulation; header-only, compiled into the test's own object).
+        check_program(tally, root, {"link_text_readers", {}});
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.
     if (tally.fail == 0) std::system(("rm -rf " + kDir).c_str());

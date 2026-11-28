@@ -501,6 +501,29 @@ OKAY_WIN32_IMPORT HWND CreateWindowExW(DWORD ex_style, LPCWSTR class_name, LPCWS
 OKAY_WIN32_IMPORT BOOL DestroyWindow(HWND hwnd);
 OKAY_WIN32_IMPORT LRESULT DefWindowProcW(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 OKAY_WIN32_IMPORT BOOL PeekMessageW(LPMSG msg, HWND hwnd, UINT first, UINT last, UINT remove);
+// MsgWaitForMultipleObjectsEx (Round 39, OwnWin32.cpp's idle wait): the queue-status bits of dwWakeMask and the
+// MWMO_ flags, with the values the reference page lists.
+#define QS_KEY 0x0001
+#define QS_MOUSEMOVE 0x0002
+#define QS_MOUSEBUTTON 0x0004
+#define QS_POSTMESSAGE 0x0008
+#define QS_TIMER 0x0010
+#define QS_PAINT 0x0020
+#define QS_SENDMESSAGE 0x0040
+#define QS_HOTKEY 0x0080
+#define QS_ALLPOSTMESSAGE 0x0100
+#define QS_RAWINPUT 0x0400
+#define QS_TOUCH 0x0800
+#define QS_POINTER 0x1000
+#define QS_MOUSE (QS_MOUSEMOVE | QS_MOUSEBUTTON)
+#define QS_INPUT (QS_MOUSE | QS_KEY | QS_RAWINPUT | QS_TOUCH | QS_POINTER)
+#define QS_ALLEVENTS (QS_INPUT | QS_POSTMESSAGE | QS_TIMER | QS_PAINT | QS_HOTKEY)
+#define QS_ALLINPUT (QS_INPUT | QS_POSTMESSAGE | QS_TIMER | QS_PAINT | QS_HOTKEY | QS_SENDMESSAGE)
+#define MWMO_WAITALL 0x0001
+#define MWMO_ALERTABLE 0x0002
+#define MWMO_INPUTAVAILABLE 0x0004
+OKAY_WIN32_IMPORT DWORD MsgWaitForMultipleObjectsEx(DWORD count, const HANDLE* handles, DWORD milliseconds, DWORD wake_mask,
+                                                    DWORD flags);
 OKAY_WIN32_IMPORT BOOL GetMessageW(LPMSG msg, HWND hwnd, UINT first, UINT last);
 OKAY_WIN32_IMPORT BOOL TranslateMessage(const MSG* msg);
 OKAY_WIN32_IMPORT LRESULT DispatchMessageW(const MSG* msg);

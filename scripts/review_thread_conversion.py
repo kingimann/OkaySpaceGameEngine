@@ -34,7 +34,9 @@ MAP = [(r'\bSDL_CreateThread\b', 'okay::thr::CreateThread'), (r'\bSDL_DetachThre
 ALLOWED = [(r'SDL_AtomicIncRef\(&(\w+)\)', r'okay::thr::AtomicAdd(&\1, 1)'), (r'SDL_AtomicDecRef\(&(\w+)\)', r'okay::thr::AtomicAdd(&\1, -1)')]
 # okay::thr names used after the move, on purpose, that had no SDL call before them (they are not part of the converted code).
 # ThreadFinishedHook: a finished background job wakes the idle wait at once (performance work, #1400).
-ADDED_SINCE = {'launcher/main.cpp': {'okay::thr::ThreadFinishedHook': 1}}
+# g_programsInstalled: an update put the Browser, Script Editor and Visual Script in place; the Tools page looks again (#1406).
+ADDED_SINCE = {'launcher/main.cpp': {'okay::thr::ThreadFinishedHook': 1, 'okay::thr::AtomicInt': 1, 'okay::thr::AtomicGet': 1,
+                                     'okay::thr::AtomicSet': 2}}
 TOKEN = re.compile(r'okay::thr::\w+|SDL_(Create|Detach|Wait|Destroy|Lock|Unlock)(Thread|Mutex)\b|SDL_Atomic\w*|SDL_atomic_t|SDL_mutex\b|SDL_Thread\b')
 NEW_NAMES = re.compile(r'okay::thr::(\w+)')
 

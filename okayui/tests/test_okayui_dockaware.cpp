@@ -340,5 +340,25 @@ int main() {
         std::string why; CHECK(UI::GetDockLayout().Validate(&why));
         UI::SetDockAwareBegin(false);
     }
+    {   // Round 7: a tab narrower than its label shows it ending in "..." (DockTabInfo::cut); at 150% the editor's bottom strip cut
+        // "Problems" to "Problen" with no sign that it was cut. A strip with room shows whole labels.
+        Reset(); Sim s(1600, 400);
+        UI::SetDockAwareBegin(true);
+        const char* names[] = {"Console Output", "Problems and Warnings", "Project Browser", "Script Editor Window"};
+        auto frame = [&](float w) {
+            s.Frame([&] {
+                UI::DockSpace(UI::Rect{0, 0, w, 300});
+                for (const char* n : names) { if (UI::Begin(n, nullptr, 0)) {} UI::End(); }
+            });
+        };
+        CHECK(UI::DockLoadLayout("okaydock 1\nroot 1\nnode 1 leaf 0 Console%20Output Problems%20and%20Warnings Project%20Browser Script%20Editor%20Window\n"));
+        frame(1600); frame(1600); frame(1600);
+        int cutWide = 0; for (const UI::DockTabInfo& t : UI::GetDockTabs()) cutWide += t.cut ? 1 : 0;
+        CHECK(UI::GetDockTabs().size() == 4 && cutWide == 0);
+        frame(300); frame(300); frame(300);
+        int cutNarrow = 0; for (const UI::DockTabInfo& t : UI::GetDockTabs()) cutNarrow += t.cut ? 1 : 0;
+        CHECK(cutNarrow >= 3);
+        UI::SetDockAwareBegin(false);
+    }
     TEST_MAIN_RESULT();
 }

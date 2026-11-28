@@ -2509,6 +2509,19 @@ static float labelColumnHere() {
     return col < 40.0f || row - col < 40.0f ? 0.0f : col;   // too narrow for a column: the plain layout
 }
 float LabelColumnWidth() { return labelColumnHere(); }
+void ui_core::fitWithDots(const char* text, float room, char* out, std::size_t cap) {
+    if (!out || cap < 4) { if (out && cap) out[0] = 0; return; }
+    std::snprintf(out, cap, "%s", text ? text : "");
+    if (labelW(out) <= room) return;
+    std::size_t n = std::strlen(out);
+    if (n + 4 > cap) n = cap - 4;
+    while (n > 0) {
+        do { --n; } while (n > 0 && ((unsigned char)out[n] & 0xC0) == 0x80);   // back to a character's first byte
+        std::memcpy(out + n, "...", 4);
+        if (labelW(out) <= room) return;
+    }
+    std::memcpy(out, "...", 4);
+}
 LabelColumn::LabelColumn(const char* label) {
     if (!label) return;
     const VisLabel vis(label);
@@ -2531,17 +2544,8 @@ void LabelColumn::placed(float y, float h) {
     g_lay.colRowY = y; g_lay.colRowSeed = g_lay.seed; g_lay.colRowFrame = GetFrameCount();
     g_lay.indent = savedIndent;
     // the label, cut to the column (less a gap) with "..." on whole characters
-    const float room = col - 8.0f;
     char shown[sizeof text + 4];
-    std::snprintf(shown, sizeof shown, "%s", text);
-    if (labelW(shown) > room) {
-        std::size_t n = std::strlen(shown);
-        while (n > 0) {
-            do { --n; } while (n > 0 && ((unsigned char)shown[n] & 0xC0) == 0x80);   // back to a character's first byte
-            std::memcpy(shown + n, "...", 4);
-            if (labelW(shown) <= room) break;
-        }
-    }
+    fitWithDots(text, col - 8.0f, shown, sizeof shown);
     drawText(left, y + (h - textH()) * 0.5f, shown, g_theme.textScale, g_theme.text);
 }
 void LabelColumn::finish() {

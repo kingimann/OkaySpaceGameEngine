@@ -522,6 +522,9 @@ struct VisLabel {
 };
 
 inline float visW(const char* s) { return s && *s ? labelW(VisLabel(s).b) : 0.0f; }
+/// `text` into `out` (cap bytes), cut on whole UTF-8 characters and ended with "..." so that it is at most `room` wide (labelW); the whole
+/// text when it fits, "..." alone when nothing else does. One rule for buttons, the label column and dock tabs.
+void fitWithDots(const char* text, float room, char* out, std::size_t cap);
 inline float leftEdge() { return g_lay.ox + g_lay.indent; }
 inline float fullW()    { return g_lay.contentW - g_lay.indent; }
 // Where the next item's left edge will land (honors a pending SameLine).

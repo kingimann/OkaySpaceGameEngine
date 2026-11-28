@@ -30,6 +30,11 @@ std::string Display(const std::string& name) {
 
 struct TabRect { std::string name; int node = 0; int index = 0; Rect r, close; float ideal = 0.0f; float shownX = 0.0f; };   // shownX: where it is drawn (DockTabInfo::shown)
 
+float TabTextInset();
+// The room a tab's label has (before its close box), and whether the label is longer than that (it is drawn ending in "...").
+float TabLabelRoom(const TabRect& t) { return t.r.w - t.close.w - TabTextInset(); }
+bool TabLabelCut(const TabRect& t) { return ui_core::labelW(Display(t.name).c_str()) > TabLabelRoom(t); }
+
 struct Ctx {
     DockLayout layout;
     long long spaceFrame = -10;
@@ -496,9 +501,13 @@ void DockSpace(Rect area) {
         const bool chosen = n && n->active == t.index, overTab = !underFloat && c.kind == Ctx::None && In(t.r, m);
         const bool dragged = c.kind == Ctx::TabDrag && c.dragWin == t.name;
         {   // the label, clipped to the tab minus its close box: the chosen tab and the one under the pointer in the text colour, the others dimmer
-            const Vec2 ts = CalcTextSize(label.c_str());
+            // a label longer than the room before the close box ends in "..." (round 7: narrow strips at 150% cut "Problems" to "Problen")
+            char shown[160];
+            ui_core::fitWithDots(label.c_str(), TabLabelRoom(t), shown, sizeof shown);
+            if (overTab && !dragged && c.kind == Ctx::None && std::strcmp(shown, label.c_str()) != 0) SetTooltip("%s", label.c_str());   // the whole name
+            const Vec2 ts = CalcTextSize(shown);
             PushClipRect(t.r.x, t.r.y, std::max(1.0f, t.r.w - t.close.w), t.r.h);
-            dl.AddText(V(t.r.x + TabTextInset(), t.r.y + (t.r.h - ts.y) * 0.5f), (chosen || overTab) && !dragged ? txt : dim, label.c_str());
+            dl.AddText(V(t.r.x + TabTextInset(), t.r.y + (t.r.h - ts.y) * 0.5f), (chosen || overTab) && !dragged ? txt : dim, shown);
             PopClipRect();
         }
         if (dragged) dl.AddRectFilled(V(t.r.x, t.r.y), V(t.r.x + t.r.w, t.r.y + t.r.h), ColorMulAlpha(track, 0.55f));   // its place while it is dragged away
@@ -599,6 +608,7 @@ std::vector<DockTabInfo> GetDockTabs() {
         DockTabInfo i; i.window = t.name; i.node = t.node; i.index = t.index; i.rect = t.r; i.idealWidth = t.ideal; i.shown = t.r; i.shown.x = t.shownX;
         i.selected = n && n->active == t.index;
         i.held = c.kind == Ctx::TabPress && c.moving && t.name == c.dragWin;
+        i.cut = TabLabelCut(t);
         out.push_back(i);
     }
     return out;

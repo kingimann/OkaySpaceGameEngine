@@ -33,5 +33,17 @@ struct array {
         return true;
     }
     bool operator!=(const array<T, N> &o) const { return !(*this == o); }
+    // <, >, <= and >= in lexicographical order ([array.syn], [alg.lex.comparison]); members, as
+    // in <vector>, so a map keyed by std::array<int, 3> finds them through std::less.
+    bool operator<(const array<T, N> &o) const {
+        for (unsigned long i = 0; i < N; ++i) {
+            if (__e[i] < o.__e[i]) return true;
+            if (o.__e[i] < __e[i]) return false;
+        }
+        return false;
+    }
+    bool operator>(const array<T, N> &o) const { return o < *this; }
+    bool operator<=(const array<T, N> &o) const { return !(o < *this); }
+    bool operator>=(const array<T, N> &o) const { return !(*this < o); }
 };
 }  // namespace std

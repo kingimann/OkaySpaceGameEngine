@@ -20,6 +20,8 @@ struct tm {
     char *tm_zone;
 };
 
+/* POSIX clock_gettime: the system call itself (seconds and nanoseconds in ts), -1 on an error. */
+int clock_gettime(int clk, long *ts) { return syscall(228, (long)clk, (long)ts, 0) == 0 ? 0 : -1; }
 /* Nanoseconds on the clock 'clk' (0 realtime, 1 monotonic, 2 process CPU time). */
 long __okay_clock_ns(int clk) {
     long ts[2];

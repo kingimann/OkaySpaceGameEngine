@@ -27,6 +27,9 @@ struct pair {
     bool operator==(const pair<A, B> &o) const { return first == o.first && second == o.second; }
     bool operator!=(const pair<A, B> &o) const { return !(*this == o); }
     bool operator<(const pair<A, B> &o) const { return first < o.first || (!(o.first < first) && second < o.second); }
+    bool operator>(const pair<A, B> &o) const { return o < *this; }
+    bool operator<=(const pair<A, B> &o) const { return !(o < *this); }
+    bool operator>=(const pair<A, B> &o) const { return !(*this < o); }
 };
 template <typename A, typename B>
 pair<A, B> make_pair(A a, B b) {

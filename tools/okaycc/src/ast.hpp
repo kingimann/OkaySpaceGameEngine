@@ -196,6 +196,7 @@ struct Tu {
     // references to others (checkLambda).
     std::deque<LambdaInfo> lambdas;
     std::vector<std::string> usingNs;                 // using namespace N; (qualified names)
+    std::set<std::string> explicitInst;  // template class X<A>; ([temp.explicit]): every member made
     std::map<std::string, std::string> usingDecl;     // using N::f;  f -> N::f
     std::string unitSfx;  // the unit's file name as a symbol part (__okay_init_<unitSfx>)
 };

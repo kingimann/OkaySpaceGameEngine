@@ -50,6 +50,7 @@ private:
     bool digitSep(bool hex);
     void lexChar(Token& t, const std::string& prefix, int width);
     void lexString(Token& t, const std::string& prefix, int width);
+    void lexRawString(Token& t, const std::string& prefix, int width);
     bool tryPunct(Token& t);
 
     struct Esc {

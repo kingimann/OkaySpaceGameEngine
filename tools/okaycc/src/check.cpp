@@ -449,6 +449,11 @@ private:
                 r.type.mut()->unsign = true;            // as the parser spells bool
                 return r;
             }
+            if (e.ty && !e.ty->enumOf.empty()) {
+                // An enumerator: of its enumeration's type ([dcl.enum] p5; the parser's tagEnumerator).
+                r.type = cloneType(*e.ty);
+                return r;
+            }
             if (e.litRank > 0) r.type = prim(Type::Kind::Long);
             else if (!e.litUnsigned && e.ival > 0x7fffffffull) r.type = prim(Type::Kind::Long);
             else r.type = prim(Type::Kind::Int);
@@ -1944,6 +1949,8 @@ private:
             if (t.bad || !t.type) return false;
             types.push_back(std::move(t));
             if (types.back().type && types.back().type->kind == Type::Kind::Struct) anyClass = true;
+            // (an operand of an enumeration type finds operator functions too, [over.match.oper] p1)
+            if (types.back().type && !types.back().type->enumOf.empty()) anyClass = true;
         }
         if (!anyClass) return false;
         auto bare = [](const Type* t) {
@@ -1963,9 +1970,20 @@ private:
                     const Type* a = canonOf(at);
                     const Type* b = canonOf(pt);
                     if (!a || !b || (a->tag != b->tag && !derivedFrom(*a, *b))) return false;
+                } else if (!pt->enumOf.empty() || !at->enumOf.empty()) {
+                    // an enumeration parameter takes only its own enumeration; a number parameter
+                    // an unscoped enumeration's value (enumFit)
+                    if (enumFit(*pt, *at) == -1) return false;
                 }
             }
-            return true;
+            // A candidate with no class or enumeration parameter is no operator function for
+            // these operands ([over.match.oper] p3.2).
+            bool own = false;
+            for (std::size_t i = 0; i < arity; ++i) {
+                const Type* pt = bare(fn->params[i].type.get());
+                if (pt && (pt->kind == Type::Kind::Struct || !pt->enumOf.empty())) own = true;
+            }
+            return own;
         };
         std::vector<std::string> names;
         auto addScopes = [&](std::string scope) {
@@ -1978,6 +1996,12 @@ private:
         };
         addScopes(inNs_);
         for (const ET& t : types) {
+            if (t.type && !t.type->enumOf.empty()) {
+                // the enumeration's namespace (argument-dependent lookup, [basic.lookup.argdep] p2)
+                std::size_t cut = t.type->enumOf.rfind("::");
+                if (cut != std::string::npos) addScopes(t.type->enumOf.substr(0, cut));
+                continue;
+            }
             if (!t.type || t.type->kind != Type::Kind::Struct) continue;
             const Type* c = canonOf(t.type.get());
             std::string tag = c ? c->tag : t.type->tag;
@@ -2390,6 +2414,14 @@ private:
             rewriteMemberPointer(e);
         if (!rewriteOperator(e)) rewriteFreeOperator(e);
         ET r = checkExprBody(e);
+        if (r.type && !r.type->enumOf.empty() && !r.bad &&
+            ((e.kind == Expr::Kind::Bin && e.text != ",") ||
+             (e.kind == Expr::Kind::Unary && (e.text == "+" || e.text == "-" || e.text == "~")))) {
+            // A built-in operator on an enumeration's value gives a number of the promoted type,
+            // not the enumeration ([expr.arith.conv], [conv.prom] p3): a | b is an int.
+            r.type.mut()->enumOf.clear();
+            r.lvalue = false;
+        }
         // (an object of a finished class is kept by name: its members are the class's, canonOf)
         markChecked(e, r);
         remember(e, r);
@@ -2621,8 +2653,33 @@ private:
         if (pc && (userConvertible(param, arg) || oneArgCtorTemplate(*pc))) return 6;
         return -1;
     }
+    // An enumeration on either side of an argument's conversion ([over.ics.scs], [conv.prom] p3,
+    // [conv.integral] p1): a number or another enumeration does not convert to an enumeration; an
+    // unscoped enumeration promotes to int (its underlying type's promotion) and converts to the
+    // other arithmetic types; a scoped one converts to none. -2: no enumeration is involved, or
+    // both are the same one.
+    static int enumFit(const Type& p, const Type& a) {
+        const bool pe = !p.enumOf.empty(), ae = !a.enumOf.empty();
+        if (!pe && !ae) return -2;
+        if (pe && ae && p.enumOf == a.enumOf) return -2;
+        const bool arith = [](const Type& t) {
+            using K = Type::Kind;
+            return t.kind == K::Char || t.kind == K::Short || t.kind == K::Int || t.kind == K::Long ||
+                   t.kind == K::Bool || t.kind == K::Float || t.kind == K::Double;
+        }(pe ? a : p);
+        if (!arith) return -2;
+        if (pe) return -1;
+        if (scopedEnums().count(a.enumOf)) return -1;
+        return p.kind == Type::Kind::Int && !p.unsign && p.enumOf.empty() ? 1 : 4;
+    }
     int fitScore(const Type& param, const ET& arg) {
         if (arg.bad || !arg.type) return 0;
+        {
+            const Type* pv = &param;
+            if (pv->kind == Type::Kind::Reference && pv->inner && (pv->inner->cnst || pv->rref)) pv = pv->inner.get();
+            const int ef = pv->kind == Type::Kind::Reference ? -2 : enumFit(*pv, *arg.type);
+            if (ef != -2) return ef;
+        }
         if (param.kind == Type::Kind::Reference && param.inner && param.rref) {
             // T&& prefers an rvalue or the result of std::move; an lvalue fits only as a last resort
             // (a forwarding reference in a template instance takes it).

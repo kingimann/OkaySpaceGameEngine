@@ -1265,21 +1265,44 @@ private:
             ename = cur().text;
             advance();
         }
-        if (eatP(":")) parseBase();  // the underlying type: read, the enum stays an int
+        // The enumeration is a distinct type whose values and size are its underlying type's
+        // ([dcl.enum] p5, p7): the type after ':', else int (okay-cc does not widen an enumeration
+        // without one whose values do not fit an int). A named one carries its name (enumOf).
+        std::unique_ptr<Type> et = ty(Type::Kind::Int);
+        if (eatP(":")) {
+            auto under = parseBase();
+            if (under && (under->kind == Type::Kind::Char || under->kind == Type::Kind::Short ||
+                          under->kind == Type::Kind::Int || under->kind == Type::Kind::Long ||
+                          under->kind == Type::Kind::Bool)) {
+                et = cloneType(*under);
+                et->cnst = false;
+                et->enumOf.clear();
+            }
+        }
+        const bool memberEnum = bodyDepth_ == 0 && !classStack_.empty() && classStack_.back() &&
+                                !classStack_.back()->tag.empty();
+        if (!ename.empty()) et->enumOf = memberEnum ? classStack_.back()->tag + "::" + ename : qualify(ename);
+        if (scoped && !et->enumOf.empty()) scopedEnums().insert(et->enumOf);
         if (!ename.empty()) {
             // An enumeration of a namespace that takes the bare name of another namespace's class
             // (enum class Result in okay::scriptbind after struct okay::automation::Result) holds
             // it only to the end of its namespace, as a class does (shadowBareName).
             enumName_ = true;
-            addTypedef(ename, ty(Type::Kind::Int));
+            addTypedef(ename, cloneType(*et));
             enumName_ = false;
         }
-        if (!ename.empty() && bodyDepth_ == 0 && !classStack_.empty() && classStack_.back() &&
-            !classStack_.back()->tag.empty())
-            memberTypes_[classStack_.back()->tag + "::" + ename] = ty(Type::Kind::Int);  // C::E ([class.qual])
-        if (!eatP("{")) return ty(Type::Kind::Int);
+        if (!ename.empty() && memberEnum)
+            memberTypes_[classStack_.back()->tag + "::" + ename] = cloneType(*et);  // C::E ([class.qual])
+        if (!eatP("{")) return et;
+        // The type of each enumerator's name, by the same keys as enums_ ([dcl.enum] p5: after
+        // the '}' an enumerator has the enumeration's type).
+        auto setEnumTy = [&](const std::string& key) {
+            if (et->enumOf.empty()) enumTy_.erase(key);
+            else enumTy_[key] = cloneType(*et);
+        };
         std::int64_t next = 0;
         std::vector<EnumSave> scopedSaved;
+        std::map<std::string, std::unique_ptr<Type>> scopedTy;
         while (!atEnd() && !isP("}")) {
             if (cur().kind != Tok::Ident) {
                 err("expected an enumerator");
@@ -1296,6 +1319,8 @@ private:
             if (!scoped) {
                 enums_[name] = next;
                 enums_[qualify(name)] = next;
+                setEnumTy(name);
+                setEnumTy(qualify(name));
                 if (bodyDepth_ == 0 && !classStack_.empty() && classStack_.back() && !classStack_.back()->tag.empty())
                     enumOwners_[name].insert(classStack_.back()->tag);
                 else
@@ -1315,16 +1340,26 @@ private:
                 }
                 enums_[name] = next;
                 enumListNames_.insert(name);
+                // (inside its own list: of the underlying type, p5; an outer one's type comes back)
+                auto ot = enumTy_.find(name);
+                if (ot != enumTy_.end()) {
+                    if (!scopedTy.count(name)) scopedTy[name] = std::move(ot->second);
+                    enumTy_.erase(ot);
+                }
             }
             if (!ename.empty()) {
                 enums_[ename + "::" + name] = next;
                 enums_[qualify(ename) + "::" + name] = next;
+                setEnumTy(ename + "::" + name);
+                setEnumTy(qualify(ename) + "::" + name);
             }
             if (bodyDepth_ == 0 && !classStack_.empty() && classStack_.back() && !classStack_.back()->tag.empty()) {
                 // A member enumeration: C::E::e and (unscoped) C::e ([class.qual], [dcl.enum] p11).
                 const std::string& ct = classStack_.back()->tag;
                 if (!ename.empty()) enums_[ct + "::" + ename + "::" + name] = next;
                 if (!scoped) enums_[ct + "::" + name] = next;
+                if (!ename.empty()) setEnumTy(ct + "::" + ename + "::" + name);
+                if (!scoped) setEnumTy(ct + "::" + name);
             }
             ++next;
             if (!eatP(",")) break;
@@ -1334,9 +1369,20 @@ private:
             else enums_.erase(es.name);
             enumListNames_.erase(es.name);
         }
+        for (auto& kv : scopedTy) enumTy_[kv.first] = std::move(kv.second);
         expectP("}", "}");
         enumDef_ = true;
-        return ty(Type::Kind::Int);
+        return et;
+    }
+    // Give an enumerator expression made from enums_[key] its enumeration's type (e->ty, read by
+    // the checker), unless the name is a template parameter bound to a value.
+    std::map<std::string, std::unique_ptr<Type>> enumTy_;
+    void tagEnumerator(Expr& e, const std::string& key, const std::string& bare) {
+        auto it = enumTy_.find(key);
+        if (it == enumTy_.end() || !it->second) return;
+        for (const auto& sc : tscopes_)
+            if (sc.count(bare)) return;
+        e.ty = cloneType(*it->second);
     }
 
     // ---- C++ classes: single inheritance, constructors, destructors, virtual functions ----
@@ -9513,6 +9559,7 @@ private:
             if (it != enums_.end() && !nextIs("::") && enumeratorVisible(cur().text)) {
                 auto e = ex(Expr::Kind::Int, cur());
                 e->ival = static_cast<std::uint64_t>(it->second);
+                tagEnumerator(*e, cur().text, cur().text);
                 advance();
                 return e;
             }
@@ -9536,6 +9583,7 @@ private:
                 if (ea != enumAlias_.end() && enums_.count(ea->second + chain.substr(cur().text.size()))) {
                     auto e = ex(Expr::Kind::Int, cur());
                     e->ival = static_cast<std::uint64_t>(enums_[ea->second + chain.substr(cur().text.size())]);
+                    tagEnumerator(*e, ea->second + chain.substr(cur().text.size()), "");
                     i_ = j;
                     return e;
                 }
@@ -9547,6 +9595,7 @@ private:
                         if (ma != enumAlias_.end() && enums_.count(ma->second + chain.substr(cut))) {
                             auto e = ex(Expr::Kind::Int, cur());
                             e->ival = static_cast<std::uint64_t>(enums_[ma->second + chain.substr(cut)]);
+                            tagEnumerator(*e, ma->second + chain.substr(cut), "");
                             i_ = j;
                             return e;
                         }
@@ -9562,6 +9611,7 @@ private:
                 if (!viaClass.empty() && enums_.count(viaClass)) {
                     auto e = ex(Expr::Kind::Int, cur());
                     e->ival = static_cast<std::uint64_t>(enums_[viaClass]);
+                    tagEnumerator(*e, viaClass, "");
                     i_ = j;
                     return e;
                 }
@@ -9591,6 +9641,7 @@ private:
                     if (hit == enums_.end()) continue;
                     auto e = ex(Expr::Kind::Int, cur());
                     e->ival = static_cast<std::uint64_t>(hit->second);
+                    tagEnumerator(*e, q + chain, "");
                     i_ = j;
                     return e;
                 }

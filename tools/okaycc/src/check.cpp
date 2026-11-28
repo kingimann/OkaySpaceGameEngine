@@ -117,7 +117,7 @@ private:
     // takes a lambda is checked at its first call (deferredAuto_).
     void checkEarly(Decl& d) {
         if (early_.count(&d)) return;
-        if (d.function && !d.fromInstance && d.body && d.type && isAuto(d.type->inner.get()) && d.isInline) {
+        if (d.function && !d.fromInstance && d.body && d.type && isAutoRet(d.type->inner.get()) && d.isInline) {
             early_.insert(&d);
             // One that takes a lambda (a closure parameter, F &&f) is checked when its first
             // call is, after the lambda: f() needs the lambda's own function.
@@ -1750,6 +1750,12 @@ private:
                     if (!pt || pt->kind != Type::Kind::Struct) continue;
                     const Type* pc = canonOf(pt);
                     if (rc && pc && (rc->tag == pc->tag || derivedFrom(*rc, *pc))) fits = true;
+                    // A parameter class that a converting constructor makes from the right
+                    // operand ([over.best.ics] p4, [class.conv.ctor]): tp + seconds(30) with
+                    // time_point::operator+(const nanoseconds &) and duration's converting
+                    // constructor template, beside a non-member operator+ of <string>.
+                    if (!fits && userConvertible(*f.type->params[0].type, rt)) fits = true;
+                    if (!fits && pc && rc && oneArgCtorTemplate(*pc)) fits = true;
                 }
                 if (!fits) found = false;
             }
@@ -2221,6 +2227,15 @@ private:
         checkVar(d);
         return true;
     }
+    // The declared type of the local x in a placeholder call p(&x) ("dtorref:", "dtorptr:"), or null.
+    const Type* localTypeOfAddrArg(const Expr& e) {
+        if (e.kids.size() != 2 || !e.kids[1] || e.kids[1]->kind != Expr::Kind::Unary || e.kids[1]->text != "&" ||
+            e.kids[1]->kids.empty() || !e.kids[1]->kids[0] || e.kids[1]->kids[0]->kind != Expr::Kind::Name)
+            return nullptr;
+        const std::string& rn = e.kids[1]->kids[0]->text;
+        int at = scopeOf(rn);
+        return at >= 0 ? scopes_[static_cast<std::size_t>(at)][rn].type.get() : nullptr;
+    }
     // e, a call of the placeholder c0 ("dtorauto:", "dtorref:") with an object's address: the
     // destructor of class cls when it has one, else nothing (the call becomes 0).
     ET dtorOrNothing(Expr& e, Expr& c0, const Type* cls) {
@@ -2496,10 +2511,27 @@ private:
             if (!a0) continue;
             const Type* a0v = a0->kind == Type::Kind::Reference && a0->inner ? a0->inner.get() : a0;
             if (a0v->kind == Type::Kind::Struct && a0v->tag == cls->tag) continue;  // copy and move
-            if (a0v->kind == Type::Kind::Struct) continue;  // (one conversion only, [over.best.ics] p4)
+            if (a0v->kind == Type::Kind::Struct) {
+                // C(const D &) given a D, or a class derived from D; one conversion only, so not
+                // a D made from the argument by another constructor ([over.best.ics] p4).
+                if (arg.type->kind == Type::Kind::Struct && (sameType(*a0v, *arg.type) || derivedFrom(*arg.type, *a0v)))
+                    return true;
+                continue;
+            }
             if (fitScore(*a0, arg) >= 0) return true;
         }
         return false;
+    }
+    // const C& given an object of another class D that a converting constructor of C takes: a
+    // temporary C binds ([dcl.init.ref] p5.4, [over.ics.user]), worse than any standard conversion
+    // ([over.ics.rank] p2). -1 when there is none.
+    int classConversion(const Type& param, const ET& arg) {
+        if (!param.inner || !param.inner->cnst || param.inner->kind != Type::Kind::Struct || !arg.type ||
+            arg.type->kind != Type::Kind::Struct)
+            return -1;
+        const Type* pc = canonOf(param.inner.get());
+        if (pc && (userConvertible(param, arg) || oneArgCtorTemplate(*pc))) return 6;
+        return -1;
     }
     int fitScore(const Type& param, const ET& arg) {
         if (arg.bad || !arg.type) return 0;
@@ -2523,11 +2555,11 @@ private:
             // A temporary binds to const T& ([dcl.init.ref]; const is not tracked, so any T&),
             // worse than to T&&.
             if (!arg.lvalue)
-                return sameType(*param.inner, *arg.type) || derivedFrom(*arg.type, *param.inner) ? 2 : -1;
+                return sameType(*param.inner, *arg.type) || derivedFrom(*arg.type, *param.inner) ? 2 : classConversion(param, arg);
             if (arg.type->cnst && !param.inner->cnst) return -1;  // a const object does not bind to B&
-            if (arg.xvalue) return sameType(*param.inner, *arg.type) ? 2 : -1;  // T& for a moved value: worse than T&&
+            if (arg.xvalue) return sameType(*param.inner, *arg.type) ? 2 : classConversion(param, arg);  // T& for a moved value: worse than T&&
             if (sameType(*param.inner, *arg.type)) return 0;
-            return derivedFrom(*arg.type, *param.inner) ? 1 : -1;
+            return derivedFrom(*arg.type, *param.inner) ? 1 : classConversion(param, arg);
         }
         if (sameType(param, *arg.type)) return 0;
         // A class parameter given an object of a class derived from it: a derived-to-base
@@ -2678,6 +2710,24 @@ private:
             if (k) qualifyNames(*k, ns);
     }
 
+    // Of two bindings that both fit, the one that adds less const is better ([over.ics.rank] p3.2.5
+    // and p3.2.6): f(std::string &) for a plain lvalue, f(const std::string &) for a temporary or a
+    // const object, g(int *) for an int * and g(const int *) for a const int *. Counted below one
+    // step of fitScore, so it only breaks ties; a binding the standard forbids (a temporary to a
+    // non-const reference, a const int * to int *) costs more but is not dropped, as const is not
+    // tracked everywhere (const written after the type name).
+    static int cvPenalty(const Type& param, const ET& arg) {
+        if (arg.bad || !arg.type || !param.inner) return 0;
+        if (param.kind == Type::Kind::Reference && !param.rref) {
+            if (!arg.lvalue || arg.xvalue) return param.inner->cnst ? 0 : 3;
+            if (param.inner->cnst == arg.type->cnst) return 0;
+            return param.inner->cnst ? 1 : 3;
+        }
+        if (param.kind == Type::Kind::Pointer && arg.type->kind == Type::Kind::Pointer && arg.type->inner &&
+            param.inner->cnst != arg.type->inner->cnst)
+            return param.inner->cnst ? 1 : 3;
+        return 0;
+    }
     const Param* pickOverload(const std::vector<const Param*>& cands, Expr& call, std::size_t firstArg) {
         std::size_t nargs = call.kids.size() - firstArg;
         std::vector<const Param*> same;
@@ -2713,7 +2763,7 @@ private:
                 if (st == funcTemplateSigs().end()) continue;
                 tsig = &st->second;
                 tb.resize(tsig->names.size());
-                total = 1;  // scores count twice: a template loses only a tie
+                total = 2;  // scores count four times: a template loses only a tie
             }
             std::vector<std::size_t> deduced;  // template parameters scored once deduced
             for (std::size_t i = 0; i < nargs && i < c->type->params.size(); ++i) {
@@ -2754,12 +2804,12 @@ private:
                         break;
                     }
                     if (pt->kind == Type::Kind::Struct || pt->kind == Type::Kind::Array) {
-                        total += isInitListType(pt) ? 0 : 2;
+                        total += isInitListType(pt) ? 0 : 4;
                     } else if (ak->kids.size() > 1) {
                         ok = false;
                         break;
                     } else {
-                        total += 2;
+                        total += 4;
                     }
                     continue;
                 }
@@ -2768,7 +2818,7 @@ private:
                     ok = false;
                     break;
                 }
-                total += 2 * sc;
+                total += 4 * sc + cvPenalty(*c->type->params[i].type, ets[i]);
             }
             for (std::size_t k = 0; tsig && ok && k < tb.size(); ++k)
                 if (!tb[k]) ok = false;  // a parameter no argument deduces: not viable
@@ -2785,7 +2835,7 @@ private:
                 for (std::size_t i : deduced) {
                     auto pt = substType(*c->type->params[i].type, *tsig, targs);
                     int sc = pt ? fitScore(*pt, ets[i]) : 0;
-                    if (sc > 0) total += 2 * sc;
+                    if (sc > 0) total += 4 * sc;
                 }
             }
             if (ok && total < bestScore) {
@@ -3862,14 +3912,32 @@ private:
         } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "dtorref:") {
             // The end of a reference local's block: if it was bound to a temporary (which then
             // became the local itself, materializeRef), that object's destructor; else nothing.
-            const Type* rt = nullptr;
-            if (e.kids.size() == 2 && e.kids[1] && e.kids[1]->kind == Expr::Kind::Unary && e.kids[1]->text == "&" &&
-                !e.kids[1]->kids.empty() && e.kids[1]->kids[0] && e.kids[1]->kids[0]->kind == Expr::Kind::Name) {
-                const std::string& rn = e.kids[1]->kids[0]->text;
-                int at = scopeOf(rn);
-                rt = at >= 0 ? scopes_[static_cast<std::size_t>(at)][rn].type.get() : nullptr;
-            }
+            const Type* rt = localTypeOfAddrArg(e);
             return dtorOrNothing(e, c0, rt);
+        } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "dtorptr:") {
+            // The unwinding record of an "auto x = e;" or reference local ([except.ctor] p2): the
+            // address of the destructor of the object the local is (its deduced class, or the
+            // temporary a reference became, materializeRef), or 0: a reference bound to another
+            // object destroys nothing.
+            const Type* rt = localTypeOfAddrArg(e);
+            const Param* dt = nullptr;
+            if (rt && rt->kind == Type::Kind::Struct)
+                if (const Type* st = canonOf(rt))
+                    for (const Param& q : st->params)
+                        if (q.name == "<dtor>" && !q.mangled.empty()) dt = &q;
+            e.kids.clear();
+            e.text.clear();
+            if (!dt) {
+                e.kind = Expr::Kind::Int;
+                e.ival = 0;
+                return checkExpr(e);
+            }
+            auto fn = mkE(Expr::Kind::Name, e);
+            fn->text = dt->mangled;
+            e.kind = Expr::Kind::Cast;
+            e.ty = prim(Type::Kind::Long);
+            e.kids.push_back(std::move(fn));
+            return checkExpr(e);
         } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "dtorauto:") {
             // The end of an "auto x = e;" local: its class's destructor, if it has one.
             std::unique_ptr<Type> cls;
@@ -4254,7 +4322,7 @@ private:
                         if (target.empty()) return bad(e.line, e.col);
                         // An instance with a deduced return type asked for in this round: its type is
                         // known once the file is read again with it (as for function templates).
-                        if (f.type && isAuto(f.type->inner.get()) && !scopes_.front().count(target) &&
+                        if (f.type && isAutoRet(f.type->inner.get()) && !scopes_.front().count(target) &&
                             !overloads_.count(target))
                             return bad(e.line, e.col);
                     }
@@ -4739,7 +4807,7 @@ private:
         // Quat::Euler(v), [over.load].)
         bool plain = it == sc.end() || !it->second.func || !it->second.type || (!d.methodTag.empty() && !d.staticMember) ||
                      d.name.compare(0, 2, "_Z") == 0 || cFile;
-        if (!overloads_.count(d.name) && (plain || sameType(*it->second.type, *d.type))) {
+        if (!overloads_.count(d.name) && (plain || sameSignature(*it->second.type, *d.type))) {
             add(d.name, cloneType(*d.type), true, d.line, d.col);  // C: a conflicting type stays an error
             return;
         }
@@ -4753,7 +4821,7 @@ private:
             set.push_back(std::move(first));
         }
         for (const Param& p : set)
-            if (p.type && sameType(*p.type, *d.type)) {
+            if (p.type && sameSignature(*p.type, *d.type)) {
                 d.name = p.mangled;  // another declaration (or the definition) of one overload
                 if (p.mangled != base) d.asmName = mangleFunc(base, *d.type);
                 add(d.name, cloneType(*d.type), true, d.line, d.col);
@@ -4820,13 +4888,16 @@ private:
     // the elements are the arguments ([over.match.list] p1.2): std::vector<std::string>{first,
     // last} of two istream_iterators is the vector of the range. (Conservative: anything not
     // known to fail fits.)
-    bool classElementsFit(const Type& EC, const Expr& list) {
-        bool ctorTemplate = false;
-        for (const Param& q : EC.params)
+    // A constructor template that may take a single argument (a converting one, unless explicit).
+    bool oneArgCtorTemplate(const Type& C) {
+        for (const Param& q : C.params)
             if (q.name == "<ctor>" && q.mangled.compare(0, 7, "\x01" "mtmpl:") == 0 && q.type &&
                 (q.type->params.size() == 1 || fitsWithDefaults(*q.type, 1)))
-                ctorTemplate = true;  // (one that may take a single argument)
-        if (ctorTemplate) return true;
+                return true;
+        return false;
+    }
+    bool classElementsFit(const Type& EC, const Expr& list) {
+        if (oneArgCtorTemplate(EC)) return true;
         for (const auto& k : list.kids) {
             if (!k || k->kind == Expr::Kind::Brace) continue;
             ++quiet_;
@@ -5504,7 +5575,7 @@ private:
         auto it = canonStructs().find(tag);
         if (it == canonStructs().end() || !it->second || !fn.type || !fn.type->inner || fn.type->params.empty()) return;
         auto ret = cloneType(*fn.type->inner);
-        if (isAuto(ret.get())) return;
+        if (isAutoRet(ret.get())) return;
         for (const Param& q : fn.type->params) {  // a generic lambda (auto parameters): none
             const Type* t = q.type.get();
             while (t && (t->kind == Type::Kind::Reference || t->kind == Type::Kind::Pointer) && t->inner) t = t->inner.get();
@@ -5799,6 +5870,10 @@ private:
         return checkExprBody(e);
     }  // hidden range-for pointers to an array: its length
     static bool isAuto(const Type* t) { return t && t->kind == Type::Kind::Struct && t->tag == "\x03" "auto"; }
+    // A deduced return type: auto, or auto &, const auto & and auto && ([dcl.spec.auto.general] p3).
+    static bool isAutoRet(const Type* t) {
+        return isAuto(t) || (t && t->kind == Type::Kind::Reference && isAuto(t->inner.get()));
+    }
 
     // decltype(e) in a type ([dcl.type.decltype] p1): a name or member access gives its declared
     // type; another lvalue gives a reference to its type, any other expression its type. The
@@ -6050,6 +6125,10 @@ private:
                 for (auto& k : d.init->kids)
                     if (k && k->kind != Expr::Kind::Brace) convertTo(*k, d.type->inner.get());
             checkBraceKids(*d.init);
+            // const Row kRows[] = {{kVendor, 0x028E, Fam::A}}: a name of a namespace-scope constant
+            // in a braced list at namespace scope is its value, as for a scalar initializer, so the
+            // whole list stays a constant initializer ([basic.start.static] p2, [expr.const]).
+            if (scopes_.size() == 1 && foldConstNames(*d.init)) checkBraceKids(*d.init);
             if (d.type->kind == Type::Kind::Array && d.type->inner && d.type->inner->kind == Type::Kind::Pointer)
                 for (auto& k : d.init->kids)
                     if (k) constantClosurePointer(*k);
@@ -6544,6 +6623,26 @@ private:
                 break;
             }
             if (s.expr && s.expr->kind == Expr::Kind::Name && voidRv_.count(s.expr->text)) s.expr.reset();
+            if (ret_->kind == Type::Kind::Reference && isAuto(ret_->inner.get()) && curFn_ && curFn_->type && s.expr) {
+                // auto &f(), const auto &, auto && ([dcl.type.auto.deduct] p4: deduced as for a
+                // reference variable): T& of the returned lvalue's type, const when either is; an
+                // rvalue for auto && gives T&&. Then checked as a written reference return type.
+                ++quiet_;
+                ET raw = checkExpr(*s.expr);
+                --quiet_;
+                if (!raw.bad && raw.type) {
+                    const Type* vt = raw.type.get();
+                    if (vt->kind == Type::Kind::Reference && vt->inner) vt = vt->inner.get();
+                    auto r = prim(Type::Kind::Reference);
+                    r->rref = ret_->rref && (!raw.lvalue || raw.xvalue);
+                    r->inner = cloneType(*vt);
+                    r->inner->cnst = vt->cnst || ret_->inner->cnst;
+                    curFn_->type->inner = std::move(r);
+                    ret_ = curFn_->type->inner.get();
+                    if (scopes_.front().count(curFn_->name))
+                        scopes_.front()[curFn_->name].type = cloneType(*curFn_->type);
+                }
+            }
             if (isAuto(ret_) && curFn_ && curFn_->type) {
                 // A deduced return type ([dcl.spec.auto]): the type of the first return.
                 ET v;
@@ -6718,8 +6817,34 @@ private:
             temps_.clear();
             if (s.expr) checkCond(*s.expr);
             std::vector<TempInfo> condTemps = std::move(temps_);
+            if (s.expr2) {
+                // The step's temporaries (++i, d = d.parent_path() with a class result) live for one
+                // step ([class.temporary] p4): the step becomes a block of its own, kept in elseS
+                // (unused by a for), { decls; step; dtors }. They were declared before the loop in a
+                // scope the loop had already left (undeclared '__cfN', Core/BuildPipeline.cpp).
+                temps_.clear();
+                checkExpr(*s.expr2);
+                std::vector<TempInfo> stepTemps = std::move(temps_);
+                temps_.clear();
+                if (!stepTemps.empty()) {
+                    auto blk = std::make_unique<Stmt>();
+                    blk->kind = Stmt::Kind::Block;
+                    blk->line = s.line;
+                    blk->col = s.col;
+                    blk->file = s.file;
+                    declareTemps(blk->stmts, stepTemps);
+                    auto es = std::make_unique<Stmt>();
+                    es->kind = Stmt::Kind::Expr;
+                    es->line = s.line;
+                    es->col = s.col;
+                    es->file = s.file;
+                    es->expr = std::move(s.expr2);
+                    blk->stmts.push_back(std::move(es));
+                    for (auto& dt : dtorStmts(stepTemps, s.line, s.col, s.file)) blk->stmts.push_back(std::move(dt));
+                    s.elseS = std::move(blk);
+                }
+            }
             temps_ = std::move(outer);
-            if (s.expr2) checkExpr(*s.expr2);
             ++loops_;
             if (s.body) checkStmt(*s.body);
             --loops_;

@@ -9,6 +9,7 @@ public:
     explicit Lowerer(Diagnostics& diags) : diags_(diags) {}
 
     Module run(Tu& tu) {
+        sizeMemo().clear();  // (keyed by the finished classes, which are each file's own)
         for (const auto& kv : canonStructs())
             if (kv.second) layoutOf(kv.second.get());
         for (auto& d : tu.decls)
@@ -821,7 +822,10 @@ private:
                      x->kids[0]->kind == Expr::Kind::Name) {
                 if (Sym* g = find(x->kids[0]->text); g && g->global) target = g->gname.empty() ? x->kids[0]->text : g->gname;
             } else if (x->kind == Expr::Kind::Name) {
-                if (Sym* g = find(x->text); g && g->global && g->func) target = g->gname.empty() ? x->text : g->gname;
+                // A function's name, or a global array's: its first element's address ([conv.array]),
+                // const char *const *list = kNames in a table of tables.
+                if (Sym* g = find(x->text); g && g->global && (g->func || g->array))
+                    target = g->gname.empty() ? x->text : g->gname;
             }
             if (!target.empty()) {
                 putAt(b, off, 0, 8);
@@ -900,6 +904,7 @@ private:
             if (g.size < 0) g.size = 0;
             g.bytes.assign(static_cast<std::size_t>(g.size), 0);
             fillRelocs_ = &g.relocs;
+            if (!d.file.empty()) file_ = d.file;  // (a message names the global's own file)
             fillInit(d.type.get(), d.init.get(), g.bytes, 0);
             fillRelocs_ = nullptr;
             if (static_cast<int>(g.bytes.size()) < g.size) g.bytes.resize(static_cast<std::size_t>(g.size));
@@ -1991,6 +1996,13 @@ private:
         return Val{Operand::vreg(dst), 0, 0};
     }
 
+    // (x, f()): a sequence whose value is a call's result, as an element set from a closure called at
+    // once is (the closure object is built first): the result is stored as a call's, not copied
+    // from an address the call does not have.
+    static bool endsInCall(const Expr& e) {
+        return e.kind == Expr::Kind::Comma && !e.kids.empty() && e.kids.back() &&
+               (e.kids.back()->kind == Expr::Kind::Call || endsInCall(*e.kids.back()));
+    }
     Val storeCall(Sym& dst, Expr& call) {
         int sz = dst.objSize > 0 ? dst.objSize : dst.width;
         Operand addr = addrOf(dst);
@@ -2113,7 +2125,7 @@ private:
             }
         }
         if (lhs.kind != Expr::Kind::Name && lhs.checked && lhs.checked->kind == Type::Kind::Struct &&
-            e.kids[1]->kind != Expr::Kind::Call) {
+            e.kids[1]->kind != Expr::Kind::Call && !endsInCall(*e.kids[1])) {
             // struct = struct through a pointer, a field or an index: copy the bytes.
             Expr& r = *e.kids[1];
             if (r.kind == Expr::Kind::Assign && r.kids.size() == 2 && r.kids[0] && plainPlace(*r.kids[0])) {
@@ -2124,6 +2136,17 @@ private:
                 Addr to = lowerAddr(lhs);
                 if (!from.ok || !to.ok) return {};
                 copyMem(to.op, from.op, sizeOf(lhs.checked.get()));
+                return Val{to.op, 0, 0};
+            }
+            if (r.kind == Expr::Kind::Assign && r.text == "=" && r.kids.size() == 2 && r.kids[0] && r.kids[1] &&
+                r.kids[0]->kind != Expr::Kind::Name && r.kids[1]->kind != Expr::Kind::Call && r.kids[0]->checked &&
+                r.kids[0]->checked->kind == Type::Kind::Struct) {
+                // m->a = m->b = v with m a class whose operator-> is called: the inner left operand
+                // is not read twice; the inner assignment (this same branch) gives its address.
+                Val inner = lowerExpr(r);
+                Addr to = lowerAddr(lhs);
+                if (!to.ok) return {};
+                copyMem(to.op, inner.op, sizeOf(lhs.checked.get()));
                 return Val{to.op, 0, 0};
             }
             Addr src = lowerAddr(*e.kids[1]);
@@ -2217,7 +2240,8 @@ private:
         Addr a = lowerAddr(lhs);
         if (!a.ok) return {};
         if (lhs.checked && lhs.checked->kind == Type::Kind::Struct) {
-            storeAggregate(a.op, sizeOf(lhs.checked.get()), rhs, e.kids[1]->kind == Expr::Kind::Call);
+            storeAggregate(a.op, sizeOf(lhs.checked.get()), rhs,
+                           e.kids[1]->kind == Expr::Kind::Call || endsInCall(*e.kids[1]));
             return rhs;
         }
         if (a.bitWidth > 0) {
@@ -2753,6 +2777,7 @@ private:
             d.type->kind == Type::Kind::Union) {
             int bytes = sizeOf(d.type.get());
             if (bytes <= 0) {
+                if (!d.file.empty()) file_ = d.file;
                 err(d.line, d.col, "array length is not a constant");
                 bytes = 8;
             }
@@ -2787,6 +2812,13 @@ private:
                 Sym* me = find(d.name);
                 if (d.init->kind == Expr::Kind::Call && me) {
                     storeCall(*me, *d.init);
+                } else if (d.init->kind == Expr::Kind::Comma && d.init->kids.size() >= 2 && d.init->kids.back() &&
+                           d.init->kids.back()->kind == Expr::Kind::Call && me) {
+                    // auto q = [s]() { return s + "q"; }(); the closure is built first (a hidden
+                    // object), then its call's result is made in q itself, as for T x = f();
+                    for (std::size_t k = 0; k + 1 < d.init->kids.size(); ++k)
+                        if (d.init->kids[k]) lowerExpr(*d.init->kids[k]);
+                    storeCall(*me, *d.init->kids.back());
                 } else {
                     Addr src = lowerAddr(*d.init);
                     if (src.ok) copyMem(Operand::vreg(addr), src.op, bytes);
@@ -2877,13 +2909,16 @@ private:
         if (s.expr) emitBr(material(lowerExpr(*s.expr)), bL, eL);
         else emitJmp(bL);
         startBlock(bL);
-        loops_.push_back(Loop{s.expr2 ? sL : cL, eL});
+        // (A step with temporaries is a block, in elseS: the checker's.)
+        const bool step = s.expr2 || s.elseS;
+        loops_.push_back(Loop{step ? sL : cL, eL});
         if (s.body) lowerStmt(*s.body);
         loops_.pop_back();
-        emitJmp(s.expr2 ? sL : cL);
-        if (s.expr2) {
+        emitJmp(step ? sL : cL);
+        if (step) {
             startBlock(sL);
-            lowerExpr(*s.expr2);
+            if (s.expr2) lowerExpr(*s.expr2);
+            if (s.elseS) lowerStmt(*s.elseS);
             emitJmp(cL);
         }
         startBlock(eL);
@@ -3196,16 +3231,18 @@ Module lowerProgram(const std::string& source, Diagnostics& diags, const std::st
         if (!raw.back().file.empty()) file = raw.back().file;
     }
     std::vector<Token> toks;
+    toks.reserve(raw.size() + 1);
     for (Token& t : raw) {
         if (t.kind != Tok::Newline) toks.push_back(std::move(t));
     }
+    std::vector<Token>().swap(raw);  // (memory: one array of the file's tokens at a time)
     Token end;
     end.kind = Tok::End;
     end.file = std::move(file);
     end.line = line;
     end.column = col;
     toks.push_back(std::move(end));
-    Tu tu = frontEnd(toks, diags);
+    Tu tu = frontEnd(std::move(toks), diags);
     if (!diags.ok()) return {};
     Lowerer lowerer(diags);
     return lowerer.run(tu);

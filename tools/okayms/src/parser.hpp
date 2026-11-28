@@ -5311,6 +5311,15 @@ struct Parser {
         }
         stmt_temps.push_back(std::move(t));
     }
+    // The end actions of `temps`, latest first, appended to `out`.
+    bool temp_ends(const std::vector<Temp>& temps, std::vector<Node>* out) {
+        for (size_t ti = temps.size(); ti-- > 0;) {
+            Node end;
+            if (!temp_end_call(temps[ti], &end)) return false;
+            out->push_back(std::move(end));
+        }
+        return true;
+    }
     // The statement-end action for a temporary: its destructor, or for a handed-over argument the runtime's
     // __okay_eh_end_arg.
     bool temp_end_call(const Temp& t, Node* out) {
@@ -6481,15 +6490,8 @@ struct Parser {
                                                     stmt_temps.end());
                         stmt_temps.resize(arg_temps_base);
                         std::vector<Node> arg_ends;
-                        for (size_t ti = arg_temps.size(); ti-- > 0;) {
-                            Node end;
-                            if (!temp_end_call(arg_temps[ti], &end)) return false;
-                            arg_ends.push_back(std::move(end));
-                        }
-                        bool own_file = def.local_fn || def.in_anon || anon_depth > 0;
-                        for (int up = def.parent; up >= 0; up = structs[static_cast<size_t>(up)].parent)
-                            if (structs[static_cast<size_t>(up)].in_anon || structs[static_cast<size_t>(up)].local_fn)
-                                own_file = true;
+                        if (!temp_ends(arg_temps, &arg_ends)) return false;
+                        const bool own_file = class_in_one_file(def);
                         sm.symbol = static_symbol(def, field.name, sm.type);
                         if (!shared_static_object(sm.symbol, sm.type, std::move(cargs), !own_file, std::move(arg_pre),
                                                   std::move(arg_ends)))
@@ -6544,10 +6546,7 @@ struct Parser {
                                 // static inline Vec3 listener = Vec3::Zero; (AudioMixer.hpp; Round 38, before "not
                                 // supported"): the object is made at startup from the value by a constructor, once in the
                                 // program (a guarded COMDAT object, as an inline variable at namespace scope).
-                                bool own_file = def.local_fn || def.in_anon || anon_depth > 0;
-                                for (int up = def.parent; up >= 0; up = structs[static_cast<size_t>(up)].parent)
-                                    if (structs[static_cast<size_t>(up)].in_anon || structs[static_cast<size_t>(up)].local_fn)
-                                        own_file = true;
+                                const bool own_file = class_in_one_file(def);
                                 sm.symbol = static_symbol(def, field.name, sm.type);
                                 std::vector<Node> cargs;
                                 if (init.kind == Node::Block && init.text == "init") {
@@ -6556,11 +6555,7 @@ struct Parser {
                                     cargs.push_back(std::move(init));
                                 }
                                 std::vector<Node> ends;
-                                for (size_t ti = member_temps.size(); ti-- > 0;) {
-                                    Node end;
-                                    if (!temp_end_call(member_temps[ti], &end)) return false;
-                                    ends.push_back(std::move(end));
-                                }
+                                if (!temp_ends(member_temps, &ends)) return false;
                                 if (!shared_static_object(sm.symbol, sm.type, std::move(cargs), !own_file, std::move(member_pre),
                                                           std::move(ends)))
                                     return false;
@@ -6574,10 +6569,7 @@ struct Parser {
                             g.is_static = true;
                             std::vector<DynLeaf> leaves;
                             if (!flatten_dyn(sm.type, init, &g, &leaves)) return false;
-                            bool own_file = def.local_fn || def.in_anon || anon_depth > 0;
-                            for (int up = def.parent; up >= 0; up = structs[static_cast<size_t>(up)].parent)
-                                if (structs[static_cast<size_t>(up)].in_anon || structs[static_cast<size_t>(up)].local_fn)
-                                    own_file = true;
+                            const bool own_file = class_in_one_file(def);
                             if (leaves.empty() && !own_file) {
                                 g.is_static = false;
                                 g.comdat = true;
@@ -10581,6 +10573,14 @@ struct Parser {
         init_body.kids.push_back(std::move(test));
         init_used = true;
     }
+    // A class whose static members stay one copy per file: a local class, one in an unnamed namespace, or one nested in
+    // such a class.
+    bool class_in_one_file(const StructDef& def) const {
+        if (def.local_fn || def.in_anon || anon_depth > 0) return true;
+        for (int up = def.parent; up >= 0; up = structs[static_cast<size_t>(up)].parent)
+            if (structs[static_cast<size_t>(up)].in_anon || structs[static_cast<size_t>(up)].local_fn) return true;
+        return false;
+    }
     // A static data member of a class type made at startup by its constructor from `args`: one per file, or with
     // `shared` one in the program (Round 38: a COMDAT object and guard, guard_inline_init; the destructor runs once).
     // `before` runs first (what the arguments need) and `after` once the object is made (their temporaries' ends).
@@ -11735,11 +11735,7 @@ struct Parser {
                             one[0].value = std::move(value);
                             add_init_stmts(dyn_leaf_stmts(decl.name, decl.type, &one));
                             std::vector<Node> ends;
-                            for (size_t ti = value_temps.size(); ti-- > 0;) {
-                                Node end;
-                                if (!temp_end_call(value_temps[ti], &end)) return false;
-                                ends.push_back(std::move(end));
-                            }
+                            if (!temp_ends(value_temps, &ends)) return false;
                             add_init_stmts(std::move(ends));
                         }
                         if (obj_needs_dtor(decl.type)) {
@@ -11775,11 +11771,7 @@ struct Parser {
                     return false;
                 if (!gvalue_temps.empty()) {
                     std::vector<Node> ends;
-                    for (size_t ti = gvalue_temps.size(); ti-- > 0;) {
-                        Node end;
-                        if (!temp_end_call(gvalue_temps[ti], &end)) return false;
-                        ends.push_back(std::move(end));
-                    }
+                    if (!temp_ends(gvalue_temps, &ends)) return false;
                     add_init_stmts(std::move(ends));
                     gvalue_temps.clear();
                 }

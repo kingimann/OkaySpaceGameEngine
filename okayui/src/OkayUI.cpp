@@ -4596,6 +4596,8 @@ OKAYUI_CONTEXT_STATE(
     OKAYUI_CTX_VAR(ui_core::g_curMenu),
     OKAYUI_CTX_VAR(ui_core::g_cursor),
     OKAYUI_CTX_VAR(ui_core::g_curTex),
+    OKAYUI_CTX_VAR(ui_core::g_fontRuns),
+    OKAYUI_CTX_VAR(ui_core::g_nFontRuns),
     OKAYUI_CTX_VAR(ui_core::g_dblClick),
     OKAYUI_CTX_VAR(ui_core::g_dd),
     OKAYUI_CTX_VAR(ui_core::g_defTex),

@@ -10283,6 +10283,50 @@ struct Parser {
         if (leaves->size() > before) g->dynamic = true;
         return ok;
     }
+    // The symbol of an inline variable at namespace scope: the same in every object (Round 37).
+    std::string inline_var_symbol(const std::string& name) const {
+        std::string cname = "__okay_iv_";
+        for (char c : ns_mangled + "@" + name)
+            cname += (std::isalnum(static_cast<unsigned char>(c)) || c == '_') ? c : '$';
+        return cname;
+    }
+    // An inline variable with a startup value or a constructor (Round 38, [dcl.inline] 6, [basic.start.dynamic] 1: its
+    // initialization is "partially-ordered", once in the program): the object and a guard flag are both COMDAT symbols
+    // ("any"), and what init_body got from `from` on runs only while the flag is 0, then sets it. Each file's startup
+    // code has the test, so whichever file starts first makes the object and the others leave it alone.
+    void guard_inline_init(size_t from, const std::string& symbol) {
+        Global guard;
+        guard.name = symbol + "_guard";
+        guard.type.base = 1;
+        guard.bss = true;
+        guard.comdat = true;
+        globals.push_back(guard);
+        if (init_body.kids.size() <= from) return;
+        Node then_block;
+        then_block.kind = Node::Block;
+        Node set;
+        set.kind = Node::Assign;
+        set.op = TAssign;
+        set.kids.push_back(node_name(guard.name));
+        set.kids.push_back(int_node(1));
+        Node set_stmt;
+        set_stmt.kind = Node::ExprStmt;
+        set_stmt.kids.push_back(std::move(set));
+        then_block.kids.push_back(std::move(set_stmt));
+        for (size_t i = from; i < init_body.kids.size(); ++i) then_block.kids.push_back(std::move(init_body.kids[i]));
+        init_body.kids.resize(from);
+        Node not_set;
+        not_set.kind = Node::Unary;
+        not_set.op = TNot;
+        not_set.kids.push_back(node_name(guard.name));
+        Node test;
+        test.kind = Node::If;
+        test.kids.push_back(std::move(not_set));
+        test.kids.push_back(std::move(then_block));
+        init_body.kind = Node::Block;
+        init_body.kids.push_back(std::move(test));
+        init_used = true;
+    }
     void add_init_stmts(std::vector<Node> stmts) {
         if (stmts.empty()) return;
         init_body.kind = Node::Block;
@@ -10577,10 +10621,25 @@ struct Parser {
                     return false;
                 }
                 if (!g.guard.empty()) {
+                    // The flag is cleared before the destructor runs (Round 38): a shared static local or inline
+                    // variable (COMDAT, one object for the program) is in every file's list, and only the first
+                    // file's __okay_fini destroys it. Before, each file that used it destroyed it again.
+                    Node clear;
+                    clear.kind = Node::Assign;
+                    clear.op = TAssign;
+                    clear.kids.push_back(node_name(g.guard));
+                    clear.kids.push_back(int_node(0));
+                    Node clear_stmt;
+                    clear_stmt.kind = Node::ExprStmt;
+                    clear_stmt.kids.push_back(std::move(clear));
+                    Node then_block;
+                    then_block.kind = Node::Block;
+                    then_block.kids.push_back(std::move(clear_stmt));
+                    then_block.kids.push_back(std::move(call));
                     Node test;
                     test.kind = Node::If;
                     test.kids.push_back(node_name(g.guard));
-                    test.kids.push_back(std::move(call));
+                    test.kids.push_back(std::move(then_block));
                     call = std::move(test);
                 }
                 body.kids.push_back(std::move(call));
@@ -11188,6 +11247,36 @@ struct Parser {
             if (inline_var) is_static = true;
         next_class_object:  // C a{1}, b{2}; : each declarator after a comma comes back here (Round 32)
             if (!decl.is_function && (obj_needs_ctor(decl.type) || obj_needs_dtor(decl.type))) {
+                // An inline variable of a class type (`inline std::atomic<int> g_done{0};`, `inline Config g_cfg;`):
+                // one object in the program (Round 38, [dcl.inline] 6; before, one per file). Its name becomes the
+                // shared symbol, and when this declarator is finished (any way out of this branch) the object and its
+                // guard are COMDAT and the startup code it added runs once (guard_inline_init); the destructor runs
+                // once too (the guard is cleared by the first __okay_fini).
+                struct SharedInline {
+                    Parser* p = nullptr;
+                    std::string symbol;
+                    size_t init_from = 0;
+                    size_t objs_from = 0;
+                    ~SharedInline() {
+                        if (p == nullptr) return;
+                        for (Global& g : p->globals)
+                            if (g.name == symbol) {
+                                g.comdat = true;
+                                g.is_static = false;
+                            }
+                        p->guard_inline_init(init_from, symbol);
+                        for (size_t i = objs_from; i < p->global_objs.size(); ++i)
+                            if (p->global_objs[i].name == symbol) p->global_objs[i].guard = symbol + "_guard";
+                    }
+                } shared_inline;
+                if (inline_var && anon_depth == 0 && !decl_tls && cur_class < 0) {
+                    shared_inline.symbol = inline_var_symbol(decl.name);
+                    global_alias[decl.name] = shared_inline.symbol;
+                    decl.name = shared_inline.symbol;
+                    shared_inline.init_from = init_body.kids.size();
+                    shared_inline.objs_from = global_objs.size();
+                    shared_inline.p = this;
+                }
                 if (decl_tls) {
                     // thread_local C t; for a class whose only constructor is the implicit one and whose default member
                     // initializers are constants (Jobs.cpp's ThreadCtx): constant initialization ([basic.start.static]
@@ -11218,6 +11307,7 @@ struct Parser {
                 TlsListSwap tls_swap(*this, decl_tls);
                 Node ginit;
                 bool has_ginit = false;
+                std::vector<Temp> gvalue_temps;  // `C g = value;`: the value's temporaries, ended after the constructor
                 Type gil_type;
                 if (!decl.type.is_array() && !gctor_args && is(TLBrace) &&
                     !(tokens[at + 1].kind != TRBrace && has_init_list_ctor(decl.type.struct_id, &gil_type))) {
@@ -11294,7 +11384,32 @@ struct Parser {
                     // constructor) runs at startup.
                     next();
                     Node value;
-                    if (!parse_expr(1, &value)) return false;
+                    // Read as start-up code (Round 38): what the value makes before it (`std::string("a") + "b"`
+                    // takes the left operand's temporary) goes into __okay_init, and those temporaries are destroyed
+                    // there once g is made. Before, "not an address: a binary operator (in __okay_init)".
+                    std::vector<Local>* value_saved_locals = cur_locals;
+                    const int value_saved_depth = scope_depth;
+                    cur_locals = &init_locals;
+                    scope_depth = 0;
+                    const size_t value_pre_base = stmt_pre.size();
+                    const size_t value_temps_base = stmt_temps.size();
+                    const bool value_ok = parse_expr(1, &value);
+                    cur_locals = value_saved_locals;
+                    scope_depth = value_saved_depth;
+                    if (!value_ok) return false;
+                    std::vector<Node> value_pre(std::make_move_iterator(stmt_pre.begin() + static_cast<std::ptrdiff_t>(value_pre_base)),
+                                                std::make_move_iterator(stmt_pre.end()));
+                    stmt_pre.resize(value_pre_base);
+                    std::vector<Temp> value_temps(stmt_temps.begin() + static_cast<std::ptrdiff_t>(value_temps_base),
+                                                  stmt_temps.end());
+                    stmt_temps.resize(value_temps_base);
+                    if (!class_prvalue(decl.type, value)) {
+                        // A constructor argument: its statements run first, its temporaries end after the constructor.
+                        add_init_stmts(std::move(value_pre));
+                        value_pre.clear();
+                        gvalue_temps = std::move(value_temps);
+                        value_temps.clear();
+                    }
                     if (class_prvalue(decl.type, value)) {
                         // C g = f(); : f writes g at startup; only the destructor is registered.
                         if (!expect(TSemi, "';'")) return false;
@@ -11306,10 +11421,18 @@ struct Parser {
                         global.tls = decl_tls;
                         globals.push_back(global);
                         {
+                            add_init_stmts(std::move(value_pre));
                             std::vector<DynLeaf> one(1);
                             one[0].type = decl.type;
                             one[0].value = std::move(value);
                             add_init_stmts(dyn_leaf_stmts(decl.name, decl.type, &one));
+                            std::vector<Node> ends;
+                            for (size_t ti = value_temps.size(); ti-- > 0;) {
+                                Node end;
+                                if (!temp_end_call(value_temps[ti], &end)) return false;
+                                ends.push_back(std::move(end));
+                            }
+                            add_init_stmts(std::move(ends));
                         }
                         if (obj_needs_dtor(decl.type)) {
                             GlobalObj g;
@@ -11338,6 +11461,16 @@ struct Parser {
                 globals.push_back(global);
                 if (!register_global_object(decl.name, decl.type, std::move(gargs), has_ginit ? &ginit : nullptr))
                     return false;
+                if (!gvalue_temps.empty()) {
+                    std::vector<Node> ends;
+                    for (size_t ti = gvalue_temps.size(); ti-- > 0;) {
+                        Node end;
+                        if (!temp_end_call(gvalue_temps[ti], &end)) return false;
+                        ends.push_back(std::move(end));
+                    }
+                    add_init_stmts(std::move(ends));
+                    gvalue_temps.clear();
+                }
                 if (accept(TComma)) {
                     // `std::atomic<int> g_pending{0}, g_finished{0};` (MatchResults.cpp): every declarator of a class
                     // type is an object of its own, made at startup in order ([dcl.decl] 3, [basic.start.dynamic]).
@@ -11411,14 +11544,13 @@ struct Parser {
                         if (decl_extern) global.is_static = false;
                         for (const Global& earlier : globals)
                             if (earlier.name == global.name) taken = true;
-                        if (inline_var && anon_depth == 0 && !decl_tls && dyn_leaves_here.empty()) {
+                        if (inline_var && anon_depth == 0 && !decl_tls) {
                             // [dcl.inline] 6: an inline variable with external linkage is the same object in every
                             // file. A COMDAT section ("any") named from its namespaces and name, the same in every
                             // object, so the linker keeps one (Round 37; before, each file had its own copy and a change
                             // made by one file was not seen by another).
-                            std::string cname = "__okay_iv_";
-                            for (char c : ns_mangled + "@" + decl.name)
-                                cname += (std::isalnum(static_cast<unsigned char>(c)) || c == '_') ? c : '$';
+                            // A value computed at startup is guarded (guard_inline_init, Round 38).
+                            const std::string cname = inline_var_symbol(decl.name);
                             global.name = cname;
                             global.is_static = false;
                             global.comdat = true;
@@ -11431,7 +11563,12 @@ struct Parser {
                         }
                     }
                     globals.push_back(global);
-                    add_init_stmts(dyn_leaf_stmts(global.name, global.type, &dyn_leaves_here));
+                    {
+                        const bool shared_dyn = global.comdat && !dyn_leaves_here.empty();
+                        const size_t init_from = init_body.kids.size();
+                        add_init_stmts(dyn_leaf_stmts(global.name, global.type, &dyn_leaves_here));
+                        if (shared_dyn) guard_inline_init(init_from, global.name);
+                    }
                     if (!accept(TComma)) break;
                     decl = Declarator{};
                     if (!parse_declarator(type, &decl)) return false;

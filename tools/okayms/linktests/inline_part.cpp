@@ -27,4 +27,11 @@ std::string GreetingFromPart() {
     Greeting() += "!";
     return Greeting();
 }
+// Round 38: the startup values were made once, by whichever file started first.
+int StartupFromPart() {
+    g_text += "+part";
+    g_tracked.name += "-p";
+    SharedTracked().id += 1;
+    return g_started + StartCalls();
+}
 }  // namespace part

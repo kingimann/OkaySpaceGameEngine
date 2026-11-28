@@ -299,6 +299,11 @@ then this file gets updated. Keep this file short and true.
     sits behind a CMake option that is OFF by default, and code must keep compiling with the MinGW release compiler (rule
     21a). Only the public SDK: no GDK, GDKX or other restricted or separately licensed Microsoft SDKs without asking. Say
     "unverified" for anything not built and run on Windows. Rule 19a still holds for everything else.
+24e. **okay-ms may have our own COM headers for DirectX and Windows audio** (owner 2026-11-28: "just write it", choosing to
+    allow them). `<d3d11.h>`, `<d3d12.h>`, `<dxgi.h>`, the Windows audio COM headers and the like are typed by us in
+    `tools/okayms/include/`. Their interface facts (method names and order, interface IDs, structure layouts, constants)
+    must match Microsoft's for programs to work; they are taken from Microsoft's public documentation pages, never by
+    opening or copying the SDK's header files, and recorded in `docs/status/THIRD_PARTY.md`. Rule 19a holds otherwise.
 25. **Claude 2 and Claude 3 report their usage.** With each result each of them posts `Usage: about N% left` on issue #422, and
     `HANDOFF SOON` at about 20% and `HANDOFF NOW` at about 5%, naming its branches and what is unfinished, so the
     coordinator can take its branches over. Each pushes only its own lane's branches (`claude2/*` or `claude3/*`), and starts a

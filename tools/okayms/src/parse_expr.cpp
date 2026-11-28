@@ -2956,6 +2956,45 @@ bool Parser::parse_unary(Node* out) {
             *out = std::move(inner);
             return parse_postfix(out);
         }
+        if (uop == TAmp && inner.kind == Node::Assign && inner.op == TAssign && inner.kids.size() == 2 &&
+            cur_locals != nullptr) {
+            // &(a = b) for a plain or byte-copied assignment ([expr.ass] 1: the result is the left operand, an lvalue):
+            // the target's address is kept in a hidden pointer, then the assignment goes through it, and the pointer is
+            // the value: (p = &a, *p = b, p). Round 38, TtfFont.cpp's `return &(m_extra[cp] = g);` (before "not an
+            // address: an assignment"); the target is worked out once.
+            Type tt;
+            if (static_type(inner.kids[0], &tt) && !tt.is_array()) {
+                tt.is_ref = false;
+                tt.is_const = false;
+                tt.pointers += 1;
+                Local hidden;
+                hidden.name = "__ap" + std::to_string(tmp_count++);
+                hidden.type = tt;
+                place_local(cur_locals, hidden);
+                Node keep;
+                keep.kind = Node::Assign;
+                keep.op = TAssign;
+                keep.kids.push_back(node_name(hidden.name));
+                keep.kids.push_back(node_addr(std::move(inner.kids[0])));
+                Node through;
+                through.kind = Node::Unary;
+                through.op = TStar;
+                through.kids.push_back(node_name(hidden.name));
+                inner.kids[0] = std::move(through);
+                Node tail;
+                tail.kind = Node::Binary;
+                tail.op = TComma;
+                tail.kids.push_back(std::move(inner));
+                tail.kids.push_back(node_name(hidden.name));
+                Node chain;
+                chain.kind = Node::Binary;
+                chain.op = TComma;
+                chain.kids.push_back(std::move(keep));
+                chain.kids.push_back(std::move(tail));
+                *out = std::move(chain);
+                return parse_postfix(out);
+            }
+        }
         if (uop == TMinus || uop == TNot || uop == TTilde || uop == TStar) {
             bool done = false;
             if (!operator_unary(uop, false, &inner, &done)) return false;

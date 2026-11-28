@@ -135,6 +135,14 @@ bool Parser::parse_block(Node* out, std::vector<Local>* locals) {
     out->text = "scope";
     push_scope();
     dscopes.emplace_back();
+    block_tdefs_.emplace_back();
+    struct TdefScope {
+        Parser& p;
+        ~TdefScope() {
+            p.unbind_class_tdefs(p.block_tdefs_.back());
+            p.block_tdefs_.pop_back();
+        }
+    } tdef_scope{*this};
     while (!is(TRBrace) && !is(TEnd)) {
         Node stmt;
         if (!parse_stmt(&stmt, locals)) return false;
@@ -1202,6 +1210,7 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
     }
     if (is_typedef) {
         decl.type.is_const = is_const;
+        save_block_tdef(decl.name);
         typedefs[decl.name] = decl.type;
         return end_decl(more);
     }

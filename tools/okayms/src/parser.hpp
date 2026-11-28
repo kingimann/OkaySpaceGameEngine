@@ -2308,6 +2308,16 @@ struct Parser {
                 ++count;
             }
         if (count <= 1) return first;
+        // The class's own name inside it (the injected-class-name, [class.pre] 2): a local `struct Cell` whose
+        // operator== takes `const Cell&` is that Cell, not another file's (Round 38, MeshModifiers.cpp:656; before
+        // "unknown field x").
+        for (size_t k = open_structs.size(); k-- > 0;) {
+            const int c = open_structs[k];
+            if (c >= 0 && static_cast<size_t>(c) < structs.size() && structs[static_cast<size_t>(c)].name == name) return c;
+        }
+        if (cur_class >= 0 && static_cast<size_t>(cur_class) < structs.size() &&
+            structs[static_cast<size_t>(cur_class)].name == name)
+            return cur_class;
         // A local class of the function being read, or of a function around the lambda being read ([class.local],
         // [basic.lookup.unqual] 1; Round 34: ShadowSetup.hpp's `struct Cand` named in a sort's lambda was Mesh.hpp's
         // `struct Cand` of another function, "unknown field key"). The latest defined wins (an earlier function's body
@@ -5803,6 +5813,19 @@ struct Parser {
     // without being inside its braces (a member defined outside the class, [basic.scope.class]; a nested class defined
     // outside its class). unbind_class_tdefs puts back what they hid.
     using TdefSaves = std::vector<std::pair<std::string, std::pair<bool, Type>>>;
+    // The type names a block declared (typedef, using, or a local class hiding one), put back when the block ends
+    // (Round 38: a `using Cell = ...;` in one function's block stayed for the rest of the file).
+    std::vector<TdefSaves> block_tdefs_{};
+    void save_block_tdef(const std::string& name) {
+        if (block_tdefs_.empty()) return;
+        const auto old = typedefs.find(name);
+        block_tdefs_.back().push_back({name, {old != typedefs.end(), old != typedefs.end() ? old->second : Type{}}});
+    }
+    void hide_block_tdef(const std::string& name) {
+        if (block_tdefs_.empty() || typedefs.count(name) == 0) return;
+        save_block_tdef(name);
+        typedefs.erase(name);
+    }
     TdefSaves bind_class_tdefs(int sid) {
         TdefSaves saved;
         if (sid < 0) return saved;
@@ -5869,6 +5892,10 @@ struct Parser {
         if (def.parent < 0 && pending_sym.empty() && cur_locals != nullptr) {
             def.local_fn = true;
             def.local_body = cur_locals;
+            // A local class hides a type name of the same spelling from an outer scope for the rest of its block
+            // ([basic.scope.block], [basic.lookup.unqual]; Round 38): MeshModifiers.cpp's local `struct Cell` after
+            // another function's `using Cell = std::tuple<...>`.
+            hide_block_tdef(name);
         }
         def.in_anon = anon_depth > 0;
         if (pending_sym.empty() && def.parent < 0 && name.compare(0, 6, "__anon") != 0 && name.compare(0, 5, "__lam") != 0 &&

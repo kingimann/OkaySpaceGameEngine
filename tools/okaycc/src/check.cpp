@@ -47,10 +47,11 @@ public:
                 Decl* d = tu.decls[next].get();
                 if (!d) continue;
                 if (early_.count(d)) continue;
-                if (d->function && d->fromInstance) {
+                if (d->function && d->fromInstance && !(tu.explicitInst.count(d->methodTag))) {
                     waiting.push_back(d);
                     continue;
                 }
+                if (d->function && d->fromInstance) done.insert(d);  // (an explicit instantiation's member)
                 if (d->function) checkFunction(*d);
                 else checkVar(*d);
             }

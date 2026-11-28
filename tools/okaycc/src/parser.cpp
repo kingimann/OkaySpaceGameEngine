@@ -103,6 +103,7 @@ public:
         tu.lambdas = std::move(lambdas_);
         tu.usingNs = usingNs_;
         tu.usingDecl = usingDecl_;
+        tu.explicitInst = explicitInst_;
         lambdas_.clear();
         ehActive() = eh_;
         return tu;
@@ -5312,9 +5313,26 @@ private:
         if (!tscopes_.empty()) tscopes_.pop_back();
     }
 
+    // template class X<A>; and template struct N::X<A>; ([temp.explicit] p1, p10): an explicit
+    // instantiation definition. The instance is made and every member function of it is kept, used
+    // or not (Scripting/OkayScriptVM.cpp: template class okayscript::BasicRuntime<VsValue>;).
+    std::set<std::string> explicitInst_;
+    bool explicitInstantiation() {
+        if (!(isKw("class") || isKw("struct")) || i_ + 1 >= toks_.size() || toks_[i_ + 1].kind != Tok::Ident) return false;
+        std::size_t k = i_ + 1;
+        while (k + 2 < toks_.size() && toks_[k].kind == Tok::Ident && isP(toks_[k + 1], "::")) k += 2;
+        if (k + 1 >= toks_.size() || !isP(toks_[k + 1], "<")) return false;
+        advance();  // class
+        auto t = parseBase();
+        if (t && t->kind == Type::Kind::Struct && !t->tag.empty()) explicitInst_.insert(t->tag);
+        else err("an explicit instantiation needs a class template instance");
+        expectP(";", ";");
+        return true;
+    }
     // Returns true when it declared a constructor template of the class being parsed.
     bool parseTemplate() {
         advance();
+        if (!isP("<") && explicitInstantiation()) return false;
         if (!eatP("<")) {
             err("expected '<' after 'template'");
             syncSemi();

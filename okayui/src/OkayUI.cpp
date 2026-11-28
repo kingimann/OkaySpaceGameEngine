@@ -70,6 +70,49 @@ Tex fallbackTex(okay::TtfFont* f) {
     g_fbFonts[g_nfb++] = f;
     return (Tex)(void*)f;
 }
+// Text drawn with a TrueType face divides its glyphs' pixel corners by the face's atlas size at that moment; a later string in the
+// same frame can bake new glyphs and make that atlas bigger (it widens, then grows down, and every glyph keeps its pixel spot). Each
+// run of such text remembers its vertices and the size it used, and fixFontRuns rescales the runs whose atlas grew before the frame
+// is handed out (round 9: without it the first frame of a new size or new letters drew the earlier text from the wrong place).
+namespace {
+struct FontRun { const okay::TtfFont* face; int v0, v1; float aw, ah; bool overlay; };
+constexpr int kMaxFontRuns = 4096;
+FontRun g_fontRuns[kMaxFontRuns];
+int g_nFontRuns = 0;
+}   // namespace
+void fontRunsRewind(bool overlay, int nv) {   // vertices from `nv` on were taken back: forget what was noted about them
+    int k = 0;
+    for (int i = 0; i < g_nFontRuns; ++i) {
+        FontRun r = g_fontRuns[i];
+        if (r.overlay == overlay) { if (r.v0 >= nv) continue; if (r.v1 > nv) r.v1 = nv; }
+        g_fontRuns[k++] = r;
+    }
+    g_nFontRuns = k;
+}
+void fontRunsReset() { g_nFontRuns = 0; }
+namespace {
+void noteFontRun(const okay::TtfFont* face, int v0, int v1, float aw, float ah, bool overlay) {
+    if (v1 <= v0) return;
+    fontRunsRewind(overlay, v0);   // anything noted past here was rewound and drawn over
+    if (g_nFontRuns > 0) {
+        FontRun& l = g_fontRuns[g_nFontRuns - 1];
+        if (l.face == face && l.overlay == overlay && l.v1 == v0 && l.aw == aw && l.ah == ah) { l.v1 = v1; return; }
+    }
+    if (g_nFontRuns < kMaxFontRuns) g_fontRuns[g_nFontRuns++] = FontRun{face, v0, v1, aw, ah, overlay};
+}
+void fixFontRuns() {
+    for (int i = 0; i < g_nFontRuns; ++i) {
+        const FontRun& r = g_fontRuns[i];
+        const float w = (float)r.face->Atlas().Width(), h = (float)r.face->Atlas().Height();
+        if (w <= 0.0f || h <= 0.0f || (w == r.aw && h == r.ah)) continue;
+        const float sx = r.aw / w, sy = r.ah / h;
+        BatchVertex* V = r.overlay ? g_ovVerts : g_verts;
+        const int end = r.overlay ? (r.v1 < g_onv ? r.v1 : g_onv) : (r.v1 < g_nv ? r.v1 : g_nv);
+        for (int v = r.v0; v < end; ++v) { V[v].tex_coord.x *= sx; V[v].tex_coord.y *= sy; }
+    }
+    g_nFontRuns = 0;
+}
+}   // namespace
 
 DrawSpan g_spans[kMaxSpans];
 int      g_nspans = 0;
@@ -762,6 +805,7 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
     int&        nv = g_toOverlay ? g_onv : g_nv;
     int&        ni = g_toOverlay ? g_oni : g_ni;
     bindTexture(tex);
+    const int runStart = nv;
     float pen = x;
     for (const char* p = str; *p;) {
         const unsigned cp = fontatlas::NextCodepoint(&p);
@@ -794,6 +838,7 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
         }
         pen += g->xadvance * k;
     }
+    noteFontRun(face, runStart, nv, aw, ah, g_toOverlay);
     bindTexture(g_defTex);
 }
 
@@ -1354,6 +1399,7 @@ void BeginFrame(const Input& in) {
     ++g_frame;
     g_nv = 0; g_ni = 0; g_dropped = 0;
     g_onv = 0; g_oni = 0; g_toOverlay = false; g_novSpans = 0;
+    fontRunsReset();
     g_inMenuBar = false; menuBarReset(); regionReset(); g_popupSubOpen = 0; g_curMenu.active = false; g_menuDepth = 0; tabBarsReset();
     g_idSeed = 0; g_idTop = 0; g_idSkipped = 0;   // reset the ID stack each frame
     // Restore any colors left pushed by an imbalanced previous frame, then clear.
@@ -1759,6 +1805,7 @@ void finalizeFrame() {
     } else if (!g_in.mouseDown) { g_dd.active = false; g_dd.armed = false; g_tdd.active = false; g_tdd.armed = false; g_tdd.hasPayload = false; g_tdd.preview[0] = 0; }
     flushTooltip();                                  // the frame's tooltip, over everything
     reorderWindows();                                // windows in stacking order, then the overlay on top
+    fixFontRuns();                                   // text drawn before its face's atlas grew this frame (all text is in by now)
     mergeOverlay();
     // Fail loudly: a full batch means shapes are missing from the picture. Say so on stderr (the first few
     // frames only, so a permanently too-big UI does not flood the log) and in DrawData::dropped.
@@ -4134,7 +4181,7 @@ void ResetState() {
     g_popCurN = g_popPrevN = 0;
     g_wCurN = g_wPrevN = 0; g_zCounter = 0; g_nwrec = 0; g_wrecOpen = -1; g_hitWinOn = false; g_we = WinEnd(); g_wheelUsed = false; g_wflagsNext = 0;
     g_ime = ImeRect();
-    g_nv = g_ni = g_onv = g_oni = g_novSpans = g_nspans = 0; g_toOverlay = false; g_dropped = 0;
+    g_nv = g_ni = g_onv = g_oni = g_novSpans = g_nspans = 0; g_toOverlay = false; g_dropped = 0; fontRunsReset();
     g_styleHanded = false; g_fontGlobalApplied = 1.0f; g_io.FontGlobalScale = 1.0f; g_childRounding = -1.0f; g_imguiCoords = false;
 }
 

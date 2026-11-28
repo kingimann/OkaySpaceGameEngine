@@ -3863,3 +3863,16 @@ the same three scales. Pictures are outside the repository.
   the running editor (the Tab order itself is covered by the headless tests above).
 
 **Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU.
+
+## 40. Round 9: the editor's text at 150%, text drawn before its atlas grows (2026-11-28)
+
+| Item | What was wrong | Change | Test |
+|---|---|---|---|
+| At 150% most of the editor's text was faint (software painter) or not drawn (OpenGL); round 8 found it, section 39 | the painter keeps one texture per font face (`okay::platform::Painter::FontAtlas`), shared by OkayUI's `FrameDrawer` and the engine's own UI text (`engine/src/UI/UIRenderer.cpp`). The engine text sets that texture's colour and alpha mod to its text colour and leaves them; `FrameDrawer` then drew OkayUI's text through the leftover mod. At 150% both draw with the same face (Roboto baked at 24 px); at 100% and 125% OkayUI's text comes from its own prebuilt atlas, so it did not show | `FrameDrawer` sets a font texture's colour and alpha mod to white before drawing with it: OkayUI's text is tinted by its vertex colours only | `okayui_painter` "a font texture's leftover mod" (2.4% of the picture changed before); in the running editor at 150% (Xvfb, OpenGL and software painter) the text is drawn |
+| The first frame that draws a new size or new letters drew the earlier text of that frame from the wrong place | text drawn with a TrueType face divides each glyph's pixel corners by the face's atlas size at that moment; a later string that bakes new glyphs can make the atlas bigger (wider, then taller; glyphs keep their pixel spot) | each run of such text notes its vertices and the atlas size it used (`noteFontRun`); before the overlay is merged at the end of the frame, runs whose atlas grew have their texture coordinates rescaled (`fixFontRuns`). The places that take the vertex batch back (a hidden window's measuring pass, `EndCapture`, a discarded tooltip) forget the notes past that point (`fontRunsRewind`) | `okayui_windows` `TestTextBeforeAtlasGrowth` (5909 pixels differed between the first and second frame before) |
+
+**Audit (Linux, Xvfb 1280 x 800, the own platform backend, OpenGL on Mesa's software rasteriser and the software painter).**
+In progress: the launcher pages after sign-in and the editor with a project open, at 100%, 125% and 150%.
+
+**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU. `EndCapture` hands out its vertices before the
+end of the frame, so captured text drawn before a growth in the same frame is not rescaled (the next frame is right).

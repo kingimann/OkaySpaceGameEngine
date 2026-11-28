@@ -8,6 +8,7 @@
 #include "AnimatorPreview.hpp"       // apreview::Stop: a build ships the edited scene, not the running one
 #include "AntiCheatIntegrity.hpp"    // Data/manifest.json (opt-in anti-cheat)
 #include "BuildSettingsModel.hpp"    // bsm::ExtraFrom, the pre / post build commands, the exclude list
+#include "GameContent.hpp"           // shared/: Live Updates, the content.okayconfig format
 #include "ConsolePanel.hpp"          // ConsoleLog
 #include "LocalizationWindow.hpp"    // CopyLocalizationFiles: strings.okayloc and its fonts go into the build
 #include "ModulesModel.hpp"          // okaymod::Selection / UsedButOff / UsageInScene: Build warns about modules in use but off
@@ -25,6 +26,31 @@ namespace oked {
 // A shipped game is just <Game>.exe (a copy of the player runtime) + a
 // game.okayscene sitting beside it. Double-clicking the exe runs the scene.
 namespace builder {
+
+// Build Settings > Game > Live Updates -> content.okayconfig (shared/GameContent.hpp writes and reads the one format). "" when off.
+std::string LiveUpdatesConfigText(const Options& o) {
+    if (o.liveUrl.empty()) return std::string();
+    okaycontent::GameContentConfig c;
+    c.url = o.liveUrl; c.game = o.liveGame; c.keys = o.liveKeys; c.checkMinutes = o.liveCheckMinutes;
+    static const okaycontent::ApplyWhen kApply[] = {okaycontent::ApplyWhen::NextLaunch, okaycontent::ApplyWhen::Immediately,
+                                                   okaycontent::ApplyWhen::AtLoadingScreen, okaycontent::ApplyWhen::BetweenMatches};
+    c.apply = kApply[o.liveApply < 0 || o.liveApply > 3 ? 0 : o.liveApply];
+    return okaycontent::WriteConfigText(c);
+}
+// What would make the shipped game refuse every update (said in the build report; the build goes on).
+std::vector<std::string> LiveUpdatesProblems(const Options& o) {
+    std::vector<std::string> out;
+    if (o.liveUrl.empty()) return out;
+    if (o.liveUrl.rfind("https://", 0) != 0 && o.liveUrl.rfind("http://", 0) != 0 && o.liveUrl.rfind("file://", 0) != 0)
+        out.push_back("Live Updates: the address must start with https://, http:// or file:// (the game will not look for updates)");
+    if (!okaycontent::detail::IdOk(o.liveGame, 64)) out.push_back("Live Updates: the game id must be 1 to 64 of a-z 0-9 . _ - (the game will not look for updates)");
+    if (o.liveKeys.empty()) out.push_back("Live Updates: no public key, so every update will be refused (signed content only)");
+    else {
+        for (const std::string& k : okaycontent::detail::Split(o.liveKeys, ','))
+            if (!okaycontent::detail::IsLowerHex(okaycontent::Trim(k), 64)) { out.push_back("Live Updates: a public key is not 64 lowercase hex characters"); break; }
+    }
+    return out;
+}
 namespace fs = std::filesystem;
 
 #if defined(_WIN32)
@@ -205,7 +231,7 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
         std::error_code ce;
         fs::remove_all(dir / "Data", ce);
         fs::remove_all(dir / (plan.safeName + "_Data"), ce);
-        for (const char* f : {"game.okayscene", "game.okayconfig", "game.okayprefs"})
+        for (const char* f : {"game.okayscene", "game.okayconfig", "game.okayprefs", "content.okayconfig"})
             fs::remove(dir / f, ce);
         // Drop any *.okayscene left at the root by an older flat-layout build.
         for (auto& e : fs::directory_iterator(dir, ce))
@@ -431,6 +457,17 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
         std::ofstream out((data / "game.okayconfig").string());
         out << settingsText;
         why[relRoot(data / "game.okayconfig")] = "window, graphics and scene list settings";
+    }
+    // 1c) Live Updates: where the shipped game looks for signed content updates. Content stays apart from the programs: it is
+    // downloaded into the player's save folder (content/), never into the game folder, and needs no new build.
+    {
+        const std::string liveText = LiveUpdatesConfigText(opt);
+        if (!liveText.empty()) {
+            std::ofstream lc((data / "content.okayconfig").string(), std::ios::binary | std::ios::trunc);
+            lc << liveText;
+            why[relRoot(data / "content.okayconfig")] = "Live Updates: where the game looks for signed content updates";
+        }
+        for (const std::string& w : LiveUpdatesProblems(opt)) R.r.Warn(w);
     }
 
     // Optional: obfuscate the shipped scenes + config so they can't be read or
@@ -704,6 +741,7 @@ Options OptionsFromSettings(const BuildSettings& g, const ProjectSettings& pr) {
     o.layout = g.layout; o.stripAssets = g.stripAssets; o.compress = g.compress; o.zipAlso = g.zipAfter && g.layout != 2;
     o.buildNumber = g.buildNumber; o.archiveName = g.archiveName;
     o.extra = oked::bsm::ExtraFrom(g); o.excludeList = g.excludeList;
+    o.liveUrl = g.liveUrl; o.liveGame = g.liveGame; o.liveKeys = g.liveKeys; o.liveApply = g.liveApply; o.liveCheckMinutes = g.liveCheckMinutes;
     o.allowCommands = g.allowBuildCommands; o.preCommand = g.preBuildCommand; o.postCommand = g.postBuildCommand;
     return o;
 }

@@ -137,6 +137,12 @@ struct BuildSettings {
     float gamepadDeadzone = 0.18f;         // stick dead zone
     int   sampleRate = 0;                  // 0 = 44100
     char  excludeList[1024] = "";          // project files left out of the build: "Assets/a.png;Assets/Old/" (a trailing / is a whole folder)
+    // ---- Live Updates (docs/design/live_updates.md): where the shipped game looks for signed content updates; never a secret ----
+    char  liveUrl[512] = "";               // the storage provider's address: https://... or file:///folder ("" = off)
+    char  liveGame[65] = "";               // the game id the content manifest carries ([a-z0-9._-])
+    char  liveKeys[160] = "";              // the PUBLIC key(s) updates must be signed with (64 hex, two with a comma when rotating)
+    int   liveApply = 0;                   // when an update shows if its publisher says nothing: 0 next start, 1 immediately, 2 next scene load, 3 between matches
+    int   liveCheckMinutes = 10;           // minutes between checks while the game runs (0 = only at start)
 };
 // ---- Build profiles -------------
 // Persist the full Build Settings under named profiles in the project's
@@ -230,6 +236,8 @@ inline void WriteBuildProfileBlock(std::ostream& o, const BuildProfile& p) {
     o << "renderer=" << b.renderer << "\n" << "particleCap=" << b.particleCap << "\n";
     o << "gamepadDeadzone=" << FloatText(b.gamepadDeadzone) << "\n" << "sampleRate=" << b.sampleRate << "\n";
     o << "exclude=" << EscapeProfileValue(b.excludeList) << "\n";
+    o << "liveUrl=" << EscapeProfileValue(b.liveUrl) << "\n" << "liveGame=" << EscapeProfileValue(b.liveGame) << "\n";
+    o << "liveKeys=" << EscapeProfileValue(b.liveKeys) << "\n" << "liveApply=" << b.liveApply << "\n" << "liveCheck=" << b.liveCheckMinutes << "\n";
     for (const BuildScene& sc : b.scenes) o << "scene=" << (sc.on ? 1 : 0) << "|" << EscapeProfileValue(sc.path) << "\n";
 }
 
@@ -328,6 +336,11 @@ inline void ApplyBuildProfileKV(BuildProfile& p, const std::string& k, const std
     else if (k == "renderer")  b.renderer = std::max(0, std::min(3, I()));
     else if (k == "particleCap") b.particleCap = std::max(0, I());
     else if (k == "gamepadDeadzone") b.gamepadDeadzone = F();
+    else if (k == "liveUrl")   S(b.liveUrl, sizeof(b.liveUrl));
+    else if (k == "liveGame")  S(b.liveGame, sizeof(b.liveGame));
+    else if (k == "liveKeys")  S(b.liveKeys, sizeof(b.liveKeys));
+    else if (k == "liveApply") b.liveApply = std::max(0, std::min(3, I()));
+    else if (k == "liveCheck") b.liveCheckMinutes = std::max(0, std::min(100000, I()));
     else if (k == "sampleRate") b.sampleRate = I();
     else if (k == "exclude")   S(b.excludeList, sizeof(b.excludeList));
 }

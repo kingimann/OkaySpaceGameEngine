@@ -297,13 +297,24 @@ private:
     }
     const Type* findTypedef(const std::string& name) const {
         for (int i = static_cast<int>(tscopes_.size()) - 1; i >= 0; --i) {
-            if (i == 0 && !ns_.empty() && ownedNames_.count(name)) {
+            if (i == 0 && ownedNames_.count(name)) {
                 // A bare name two namespaces declare (shadowBareName): the one of the innermost
                 // namespace around that declares it ([basic.lookup.unqual]); also in a template
                 // instance read at the end of the file inside its own namespace.
                 for (std::size_t keep = ns_.size(); keep > 0; --keep) {
                     std::string pre;
                     for (std::size_t k = 0; k < keep; ++k) pre += ns_[k] + "::";
+                    auto own = nsOwn_.find(pre);
+                    if (own == nsOwn_.end() || !own->second.count(name)) continue;
+                    auto nt = nsTypedefs_.find(pre + name);
+                    if (nt != nsTypedefs_.end() && nt->second) return nt->second.get();
+                }
+                // Then a namespace a using-directive names ([namespace.udir] p2): using namespace
+                // script_vm; makes its Value (an alias) the one found, not another namespace's
+                // class Value that held the bare name before (okay::uivars::Value, the first
+                // error of the OkayScript VM files).
+                for (std::size_t u = usingNs_.size(); u-- > 0;) {
+                    const std::string pre = usingNs_[u] + "::";
                     auto own = nsOwn_.find(pre);
                     if (own == nsOwn_.end() || !own->second.count(name)) continue;
                     auto nt = nsTypedefs_.find(pre + name);

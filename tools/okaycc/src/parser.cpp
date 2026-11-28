@@ -8198,6 +8198,21 @@ private:
                 deduced->tag = "\x03" "decltype";
                 deduced->bound = cloneExpr(*range->kids[0]);
                 et = deduced.get();
+            } else if (autoPtr && first && first->kind == Expr::Kind::Name) {
+                // for (const auto *row : {re, im}) with arrays re and im: each decays to a pointer to
+                // its first element ([conv.array], [dcl.type.auto.deduct] p4), decltype(&re[0])
+                // (Modeling/UVUnwrap.cpp).
+                deduced = ty(Type::Kind::Struct);
+                deduced->tag = "\x03" "decltype";
+                auto at0 = std::make_unique<Expr>();
+                at0->kind = Expr::Kind::Index;
+                at0->line = first->line;
+                at0->col = first->col;
+                at0->file = first->file;
+                at0->kids.push_back(cloneExpr(*first));
+                at0->kids.push_back(eInt(0, Pos{first->line, first->col, first->file}));
+                deduced->bound = eAddr(std::move(at0), Pos{first->line, first->col, first->file});
+                et = deduced.get();
             } else if (autoVal && first && first->kind == Expr::Kind::String) {
                 // for (auto s : {"a", "b"}): const char * ([dcl.type.auto.deduct] p4, the array decays)
                 deduced = ty(Type::Kind::Pointer);

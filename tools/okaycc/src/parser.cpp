@@ -888,10 +888,10 @@ private:
     };
     // A short name for the n-th lambda written at 'where': FNV-1a (64 bits) of the text, in hex.
     static std::string lamKey(const std::string& where, unsigned n) {
-        std::uint64_t h = 14695981039346656037ull;
+        std::uint64_t h = 14695981039346656037ull;  // dup-allow: okay-cc is standalone (rule 24a), no engine code
         for (unsigned char ch : where) {
             h ^= ch;
-            h *= 1099511628211ull;
+            h *= 1099511628211ull;  // dup-allow: as above
         }
         static const char* digits = "0123456789abcdef";
         std::string out;

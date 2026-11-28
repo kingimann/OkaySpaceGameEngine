@@ -2005,16 +2005,20 @@ private:
     // (o.*pf)(args) and (p->*pf)(args) with pf a pointer to member function, R (C::*)(A...): pf is
     // the address of the parser's __okay_pmf_ function for the member (memberFunctionPointer), so
     // the call is ((R (*)(C *, A...))pf)(&o or p, args) ([expr.mptr.oper] p6).
+    // The pointer-to-member type T C::* of a checked operand (also through a reference), or null.
+    static const Type* memberPointerOf(const ET& pm) {
+        const Type* pt = pm.type.get();
+        if (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
+        if (pm.bad || !pt || pt->kind != Type::Kind::Pointer || pt->memberOf.empty() || !pt->inner) return nullptr;
+        return pt;
+    }
     void callMemberFunctionPointer(Expr& e) {
         Expr& b = *e.kids[0];
         ++quiet_;
         ET pm = checkExpr(*b.kids[1]);
         --quiet_;
-        const Type* pt = pm.type.get();
-        if (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
-        if (pm.bad || !pt || pt->kind != Type::Kind::Pointer || pt->memberOf.empty() || !pt->inner ||
-            pt->inner->kind != Type::Kind::Function)
-            return;
+        const Type* pt = memberPointerOf(pm);
+        if (!pt || pt->inner->kind != Type::Kind::Function) return;
         auto fnT = cloneType(*pt->inner);
         Param self;
         self.name = "__pmself";
@@ -2037,9 +2041,8 @@ private:
         ++quiet_;
         ET pm = checkExpr(*e.kids[1]);
         --quiet_;
-        const Type* pt = pm.type.get();
-        if (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
-        if (pm.bad || !pt || pt->kind != Type::Kind::Pointer || pt->memberOf.empty() || !pt->inner) {
+        const Type* pt = memberPointerOf(pm);
+        if (!pt) {
             err(e.line, e.col, "the right operand of '" + e.text + "' is not a pointer to a data member");
             return;
         }

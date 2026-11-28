@@ -1483,6 +1483,86 @@ void TestLabelColumn() {
     CHECK(clear);
 }
 
+// Round 7: a labelled field put with SameLine after a field whose label is in the column (the Mesh Renderer's Cast Shadows, then Receive
+// Shadows) gets a row of its own with its label in the column too; a field after SameLine on a row the column did not start keeps the
+// plain layout (its label on the right), and so does one with no visible label.
+void TestLabelColumnSameLine() {
+    RUN_SUITE("windows: a field after SameLine on a label-column row gets its own row in the column");
+    Reset();
+    Sim sim(640, 480);
+    bool cast = true, receive = true, other = false; float health = 1.0f, maxv = 2.0f, hidden = 0.0f;
+    UI::Rect rc{}, rr{}, rh{}, rm{}, rx{}, rb{}, rafter{};
+    float left = 0.0f;
+    auto ui = [&] {
+        UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);
+        UI::PushStyleVar(UI::StyleVar_LabelColumn, 120.0f);
+        UI::SetNextWindowPos(V(20, 20), UI::Cond_Always); UI::SetNextWindowSize(V(420, 400), UI::Cond_Always);
+        if (UI::Begin("Fields", nullptr, 0)) {
+            left = UI::GetCursorScreenPos().x;
+            UI::Checkbox("Cast Shadows", &cast);    rc = UI::GetItemRect();
+            UI::SameLine();
+            UI::Checkbox("Receive Shadows", &receive); rr = UI::GetItemRect();
+            UI::DragFloat("Health", &health);       rh = UI::GetItemRect();
+            UI::SameLine(); UI::SetNextItemWidth(60.0f);
+            UI::DragFloat("##hidden", &hidden);     rx = UI::GetItemRect();   // no visible label: stays on the row
+            UI::SameLine();
+            UI::DragFloat("Max", &maxv);            rm = UI::GetItemRect();   // after another item of the same row: its own row too
+            UI::Button("Reset");                    rb = UI::GetItemRect();
+            UI::SameLine();
+            UI::Checkbox("Uniform", &other);        rafter = UI::GetItemRect();   // the row began with a button: plain
+        }
+        UI::End();
+        UI::PopStyleVar(2);
+    };
+    sim.Frames(3, ui);
+    CHECK(rr.y > rc.y + rc.h - 0.5f);                          // Receive Shadows is below Cast Shadows
+    CHECK(std::fabs(rr.x - left) < 0.5f);                      // and its rectangle starts at the left, its label in the column
+    CHECK(std::fabs(rx.y - rh.y) < 0.5f && rx.x > rh.x + 100.0f);   // a field with no visible label stays beside
+    CHECK(rm.y > rh.y + rh.h - 0.5f && std::fabs(rm.x - left) < 0.5f);
+    CHECK(std::fabs(rafter.y - rb.y) < 0.5f && rafter.x > rb.x + rb.w);   // after a button: the plain layout
+    // ticking the box of the moved field works (its box is after the column)
+    sim.Move(left + 120.0f + 6.0f, CenterY(rr)); sim.Frame(ui); sim.Down(); sim.Frame(ui); sim.Up(); sim.Frame(ui);
+    CHECK(!receive && cast);
+}
+
+// Round 7: StyleVar_FrameBorderSize draws an outline in Col_Border around framed controls (a button) even when the design draws none
+// (the editor's "Delete GameObject" outline, the New Project form's red outline on a bad name, did not show); WindowBorderSize does not.
+void TestFrameBorder() {
+    RUN_SUITE("windows: FrameBorderSize outlines a button in Col_Border");
+    Reset();
+    Sim sim(320, 200);
+    UI::Rect rb{}, rw{};
+    bool frame = true;
+    auto ui = [&] {
+        UI::SetNextWindowPos(V(10, 10), UI::Cond_Always); UI::SetNextWindowSize(V(300, 180), UI::Cond_Always);
+        if (UI::Begin("B", nullptr, 0)) {
+            UI::PushStyleColor(UI::Col_Border, UI::Vec4{1.0f, 0.0f, 0.0f, 1.0f});
+            UI::PushStyleVar(frame ? UI::StyleVar_FrameBorderSize : UI::StyleVar_WindowBorderSize, 1.0f);
+            UI::Button("Delete", V(200, 0)); rb = UI::GetItemRect();
+            UI::PopStyleVar(); UI::PopStyleColor();
+            UI::Button("Plain", V(200, 0)); rw = UI::GetItemRect();
+        }
+        UI::End();
+    };
+    UI::Style().controlBorders = false;   // a design with no outlines on controls (the editor's)
+    sim.Frames(2, ui);
+    const Bitmap& b = sim.Draw(0, 0, 0);
+    const unsigned red = Rgba(255, 0, 0);
+    int edge = 0;
+    for (int x = (int)rb.x + 8; x < (int)(rb.x + rb.w) - 8; ++x) if (PixelAt(b, x, (int)rb.y) == red) ++edge;
+    CHECK(edge > 150);                                   // the top edge is red
+    int plain = 0;
+    for (int x = (int)rw.x + 8; x < (int)(rw.x + rw.w) - 8; ++x) if (PixelAt(b, x, (int)rw.y) == red) ++plain;
+    CHECK(plain == 0);                                   // popped: the next button has none
+    frame = false;
+    Reset(); UI::Style().controlBorders = false;
+    sim.Frames(2, ui);
+    const Bitmap& b2 = sim.Draw(0, 0, 0);
+    int win = 0;
+    for (int x = (int)rb.x + 8; x < (int)(rb.x + rb.w) - 8; ++x) if (PixelAt(b2, x, (int)rb.y) == red) ++win;
+    CHECK(win == 0);                                     // WindowBorderSize is the window's, not the button's
+}
+
 // Round 6 audit: with Dear ImGui's text rows, AlignTextToFramePadding puts a label on the text line of the framed field after it (it did
 // nothing: the New Project form's "Name" sat above its field's text), and a bullet is centred on the first line of the text after it
 // (the launcher's What's New list had square dots below their lines).
@@ -1568,6 +1648,8 @@ int main() {
     TestNavRows();
     TestTabBarSlides();
     TestLabelColumn();
+    TestLabelColumnSameLine();
+    TestFrameBorder();
     TestTextAlignment();
     TestManyOpenStates();
     TestDragAcrossWindows();

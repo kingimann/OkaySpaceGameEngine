@@ -429,6 +429,7 @@ bool g_framedWidgets = false;
 // the same line sits on the field's text line (the New Project form's "Name" and "Location" sat above their fields' text). Any item
 // placed clears it (place()), so it never reaches a text further down.
 bool g_alignFrameNext = false;
+bool g_frameBorder = false;   // StyleVar_FrameBorderSize above 0: buttons and fields are outlined in Col_Border (controlBox, text fields)
 float g_labelCol = 0.0f;   // StyleVar_LabelColumn: 0 off, else the label column's width (below 1: a share of the row); see LabelColumn
 float g_childRounding = -1.0f;   // StyleVar_ChildRounding / GetStyle().ChildRounding: the corners of children (< 0: the frame rounding)
 // A pushed StyleVar_WindowPadding (y; < 0 = none pushed): a framed or padded child (the flags form of BeginChild) then pads its content by
@@ -527,22 +528,32 @@ void quad(float x, float y, float w, float h, const unsigned char c[4]) {
 
 // A textured quad: binds `tex`, samples uv [u0,v0]..[u1,v1], modulated by `tint`
 // (use white for the raw image). Reverts to the untextured state afterward so the
-// next flat quad starts a new span. Textured geometry always goes to the main batch.
+// next flat quad starts a new span. It goes to the batch that is active, like a flat quad: inside a popup
+// body that is the overlay, so a picture in a popup is drawn over the popup's background (round 7: it went
+// to the main batch, under the popup, and never showed).
 void texQuad(float x, float y, float w, float h, Tex tex,
              float u0, float v0, float u1, float v1, const unsigned char tint[4]) {
-    if (g_cullRow) return;
-    setTexture(tex);
-    if (g_nv + 4 > kMaxVerts || g_ni + 6 > kMaxIdx) { noteDrop(); setTexture(g_defTex); return; }
+    const Vec2 p[4] = { Vec2{x, y}, Vec2{x + w, y}, Vec2{x + w, y + h}, Vec2{x, y + h} };
+    const Vec2 uv[4] = { Vec2{u0, v0}, Vec2{u1, v0}, Vec2{u1, v1}, Vec2{u0, v1} };
+    texPoly(tex, p, uv, 4, tint);
+}
+// A textured convex polygon: a fan from point 0, each point with its own texture coordinate, in the batch that is active (see texQuad).
+void texPoly(Tex tex, const Vec2* p, const Vec2* uv, int n, const unsigned char tint[4]) {
+    if ((g_cullRow && !g_toOverlay) || n < 3) return;
+    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
+    int*        I = g_toOverlay ? g_ovIdx   : g_idx;
+    int&        nv = g_toOverlay ? g_onv : g_nv;
+    int&        ni = g_toOverlay ? g_oni : g_ni;
+    if (nv + n > kMaxVerts || ni + (n - 2) * 3 > kMaxIdx) { noteDrop(); return; }
+    bindTexture(tex);
     const VtxColor sc = toColor(tint);
-    const int base = g_nv;
-    BatchVertex v; v.color = sc;
-    v.position.x = x;     v.position.y = y;     v.tex_coord.x = u0; v.tex_coord.y = v0; g_verts[g_nv++] = v;
-    v.position.x = x + w; v.position.y = y;     v.tex_coord.x = u1; v.tex_coord.y = v0; g_verts[g_nv++] = v;
-    v.position.x = x + w; v.position.y = y + h; v.tex_coord.x = u1; v.tex_coord.y = v1; g_verts[g_nv++] = v;
-    v.position.x = x;     v.position.y = y + h; v.tex_coord.x = u0; v.tex_coord.y = v1; g_verts[g_nv++] = v;
-    g_idx[g_ni++] = base + 0; g_idx[g_ni++] = base + 1; g_idx[g_ni++] = base + 2;
-    g_idx[g_ni++] = base + 0; g_idx[g_ni++] = base + 2; g_idx[g_ni++] = base + 3;
-    setTexture(g_defTex);
+    const int base = nv;
+    for (int i = 0; i < n; ++i) {
+        BatchVertex v; v.color = sc; v.position.x = p[i].x; v.position.y = p[i].y; v.tex_coord.x = uv[i].x; v.tex_coord.y = uv[i].y;
+        V[nv++] = v;
+    }
+    for (int i = 1; i + 1 < n; ++i) { I[ni++] = base; I[ni++] = base + i; I[ni++] = base + i + 1; }
+    bindTexture(g_defTex);
 }
 
 // A quad from four arbitrary corners (for rotated/skewed shapes and thick lines).
@@ -1068,7 +1079,7 @@ void navFrameStart() {
 // A control's box: the design's outline when it has one (Theme::controlBorders), then the fill.
 void controlBox(float x, float y, float w, float h, float rad, const unsigned char* fill) {
     const float b = g_theme.borderPx;
-    if (g_theme.controlBorders && w > 2.0f * b && h > 2.0f * b) {
+    if ((g_theme.controlBorders || g_frameBorder) && w > 2.0f * b && h > 2.0f * b) {
         rrect(x, y, w, h, rad, g_theme.border);
         rrect(x + b, y + b, w - 2.0f * b, h - 2.0f * b, rad > b ? rad - b : 0.0f, fill);
         return;
@@ -1557,7 +1568,10 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
     // Rounded box (focused gets an accent border hint). With Dear ImGui's framed look (StyleVar_FramedWidgets) a frame has no border, as
     // with the editor's FrameBorderSize of 0: only the frame colour, lighter when hovered and while it has the keyboard.
     const float rd = rnd();
-    if (g_framedWidgets) rrect(x, y, w, h, rd, pick(focused ? Col_FrameBgActive : (inside ? Col_FrameBgHovered : Col_FrameBg), g_theme.field));
+    if (g_framedWidgets) {
+        rrect(x, y, w, h, rd, pick(focused ? Col_FrameBgActive : (inside ? Col_FrameBgHovered : Col_FrameBg), g_theme.field));
+        if (g_frameBorder) ringRect(x, y, w, h, rd, std::max(1.0f, b), g_theme.border);   // FrameBorderSize: Dear ImGui's frame border
+    }
     else {
         // The design's field: the field colour (a touch lighter under the pointer), an outline when the design has them or the
         // field has the keyboard (then in the accent), and the focus ring around it while it has the keyboard.
@@ -1565,7 +1579,7 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
         mixColor(g_theme.field, g_theme.ink, 0.04f, hv);
         const unsigned char* fill = stateColor(id, inside && !focused, false, pick(Col_FrameBg, g_theme.field), pick(Col_FrameBgHovered, hv), hv, st);
         if (focused) fill = pick(Col_FrameBgActive, g_theme.field);
-        const bool edge = focused || g_theme.controlBorders;
+        const bool edge = focused || g_theme.controlBorders || g_frameBorder;
         if (edge && w > 2.0f * b && h > 2.0f * b) {
             rrect(x, y, w, h, rd, focused ? g_theme.accent : g_theme.border);
             rrect(x + b, y + b, w - 2.0f * b, h - 2.0f * b, rd > b ? rd - b : 0.0f, fill);
@@ -2438,6 +2452,8 @@ void PushStyleVar(StyleVar var, Vec2 value) {
                                      g_framePadX = std::isfinite(value.x) ? std::min(std::max(value.x, 0.0f), 64.0f) : -1.0f; break;
         case StyleVar_ScrollbarSize: s.a = g_sbSize; g_sbSize = std::isfinite(value.x) && value.x >= 4.0f ? std::min(value.x, 64.0f) : -1.0f; break;
         case StyleVar_FramedWidgets: s.a = g_framedWidgets ? 1.0f : 0.0f; g_framedWidgets = std::isfinite(value.x) && value.x != 0.0f; break;
+        case StyleVar_FrameBorderSize: s.a = g_theme.borderPx; s.b = g_frameBorder ? 1.0f : 0.0f;
+                                     g_theme.borderPx = value.x; g_frameBorder = std::isfinite(value.x) && value.x > 0.0f; break;
         case StyleVar_LabelColumn:   s.a = g_labelCol; g_labelCol = std::isfinite(value.x) && value.x > 0.0f ? std::min(value.x, 4096.0f) : 0.0f; break;
         case StyleVar_ButtonTextAlign: s.a = g_btnAlignX; g_btnAlignX = std::isfinite(value.x) ? std::min(1.0f, std::max(0.0f, value.x)) : 0.5f; break;
         case StyleVar_TextRowHeight: s.a = g_textRowH; g_textRowH = !std::isfinite(value.x) ? 0.0f : (value.x > 0.0f ? std::min(value.x, 4096.0f) : (value.x < 0.0f ? -1.0f : 0.0f)); break;
@@ -2467,6 +2483,7 @@ void PopStyleVar(int count) {
             case StyleVar_ScrollbarSize: g_sbSize = s.a; break;
             case StyleVar_FramedWidgets: g_framedWidgets = s.a != 0.0f; break;
             case StyleVar_LabelColumn:   g_labelCol = s.a; break;
+            case StyleVar_FrameBorderSize: g_theme.borderPx = s.a; g_frameBorder = s.b != 0.0f; break;
             case StyleVar_CellPadding:   g_cellPadX = s.a; g_cellPadY = s.b; break;
             case StyleVar_PopupPadding:  g_popupPadX = s.a; g_popupPadY = s.b; break;
             case StyleVar_PopupWidth:    g_popupW = s.a; break;
@@ -2490,6 +2507,12 @@ LabelColumn::LabelColumn(const char* label) {
     if (!label) return;
     const VisLabel vis(label);
     if (!vis.b[0]) return;
+    // A labelled field put with SameLine on a row that a column field started (Cast Shadows, then Receive Shadows) gets a row of its own,
+    // its label in the column too: one label column down the panel, no label on the right of a box (round 7).
+    if (g_labelCol > 0.0f && g_lay.active && g_lay.pendingSameLine && !g_posOverride && g_lay.colRowFrame == GetFrameCount() &&
+        g_lay.colRowSeed == g_lay.seed && (g_lay.hasLineTop ? g_lay.lineTopY : g_lay.prevY) == g_lay.colRowY) {
+        g_lay.pendingSameLine = false; g_lay.sameLineAbs = false; g_lay.sameLineSpacing = -1.0f;
+    }
     const float col = labelColumnHere();
     if (col <= 0.0f) return;
     on = true; this->col = col; savedIndent = g_lay.indent; left = leftEdge();
@@ -2499,6 +2522,7 @@ LabelColumn::LabelColumn(const char* label) {
 void LabelColumn::placed(float y, float h) {
     if (!on || done) return;
     done = true;
+    g_lay.colRowY = y; g_lay.colRowSeed = g_lay.seed; g_lay.colRowFrame = GetFrameCount();
     g_lay.indent = savedIndent;
     // the label, cut to the column (less a gap) with "..." on whole characters
     const float room = col - 8.0f;
@@ -4479,6 +4503,7 @@ OKAYUI_CONTEXT_STATE(
     OKAYUI_CTX_VAR(ui_core::g_childRounding),
     OKAYUI_CTX_VAR(ui_core::g_framedWidgets),
     OKAYUI_CTX_VAR(ui_core::g_labelCol),
+    OKAYUI_CTX_VAR(ui_core::g_frameBorder),
     OKAYUI_CTX_VAR(ui_core::g_alignFrameNext),
     OKAYUI_CTX_VAR(ui_core::g_framePadX),
     OKAYUI_CTX_VAR(ui_core::g_styleIndent),

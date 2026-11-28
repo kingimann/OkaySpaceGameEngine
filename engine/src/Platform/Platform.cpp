@@ -1,5 +1,6 @@
 // Backend registry and the timer fallbacks of okay::platform.
 #include "okay/Platform/Platform.hpp"
+#include <algorithm>
 #include <atomic>
 #include "Internal.hpp"
 #include <chrono>
@@ -268,6 +269,14 @@ uint64_t PerfFrequency() {
 void DelayMs(uint32_t ms) {
     if (Backend* b = Default()) { b->DelayMs(ms); return; }
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+// NoteWake, TakeWake and the portable Backend::WaitEvents / WakeWait are in BackendWait.cpp (shared with the Xbox UWP build).
+
+void WakeMainLoop() {
+    NoteWake();
+    if (BackendsShutDown()) return;   // (a worker ending after the backend has gone)
+    if (Backend* b = Default()) b->WakeWait();
 }
 
 void Log(const std::string& line) {

@@ -49,13 +49,21 @@ fi
 
 OUT="${1:-$S/result.txt}"
 [[ "$OUT" = /* ]] || OUT="$OLDPWD/$OUT"
-: > "$OUT"
-find engine/src -name '*.cpp' | sort | while read -r f; do
-  err=$(timeout 30 "$CC" --obj "$S/o.o" "${ENGINC[@]}" -I "$INC" "$f" 2>&1 >/dev/null; echo "rc=$?")
+# Each file gets SURVEY_CPU CPU seconds (default 30) and SURVEY_MEM kilobytes of address space
+# (default 3 GB), and SURVEY_JOBS files run at a time (default 1). CPU time, not wall time, so a
+# busy machine does not turn files into timeouts.
+CPU="${SURVEY_CPU:-30}"; MEM="${SURVEY_MEM:-3000000}"; JOBS="${SURVEY_JOBS:-1}"
+one() {
+  local f=$1 o
+  o=$(mktemp "$S/o.XXXXXX")
+  err=$( (ulimit -t "$CPU" -v "$MEM"; exec "$CC" --obj "$o" "${ENGINC[@]}" -I "$INC" "$f") 2>&1 >/dev/null; echo "rc=$?")
+  rm -f "$o"
   rc=${err##*rc=}; err=$(echo "$err" | grep -v '^rc=' | head -1)
   if [[ $rc != 0 && -z "$err" ]]; then err="exit $rc (timeout or crash)"; fi
-  if [[ -z "$err" ]]; then echo "OK|$f" >> "$OUT"; else echo "ERR|$f|$err" >> "$OUT"; fi
-done
+  if [[ -z "$err" ]]; then echo "OK|$f"; else echo "ERR|$f|$err"; fi
+}
+export -f one; export CC INC CPU MEM S; export ENGINC_S="${ENGINC[*]}"
+find engine/src -name '*.cpp' | sort | xargs -P "$JOBS" -I{} bash -c 'ENGINC=($ENGINC_S); one "$1"' _ {} | sort -t'|' -k2,2 > "$OUT"
 echo "total $(wc -l < "$OUT") ok $(grep -c '^OK' "$OUT")"
 echo "first missing headers:"
 grep '^ERR' "$OUT" | grep -o 'cannot find header "[^"]*"' | sort | uniq -c | sort -rn | head -15

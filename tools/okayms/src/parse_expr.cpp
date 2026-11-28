@@ -525,6 +525,28 @@ bool Parser::parse_lambda(Node* out) {
             if (!is_param && !known) list.push_back(Cap{tokens[i].text, default_ref});
         }
     }
+    if (cur_locals != nullptr) {
+        // A const local of a number type that the body names, with no capture written for it (Volume.cpp's
+        // `constexpr float inf = ...; [](...) { return inf; }`): [expr.prim.lambda.capture] 7 and [basic.def.odr] 5 let
+        // the body read its value without capturing it (it is a constant). okay-ms keeps such a local as a variable,
+        // so the closure gets a copy of it, which reads the same value (Round 38; before "unknown name inf").
+        for (size_t i = body_at; i < body_end; ++i) {
+            if (tokens[i].kind != TIdent || !local_visible(tokens[i].text) || tokens[i].text == "this") continue;
+            if (i > 0 && (tokens[i - 1].kind == TDot || tokens[i - 1].kind == TArrow || tokens[i - 1].kind == TColonColon))
+                continue;
+            if (i + 1 < tokens.size() && tokens[i + 1].kind == TLParen) continue;
+            bool skip = false;
+            for (const std::string& pn : decl.param_names)
+                if (pn == tokens[i].text) skip = true;
+            for (const Cap& c : list)
+                if (c.name == tokens[i].text) skip = true;
+            if (skip) continue;
+            Type lt;
+            if (!static_type(node_name(tokens[i].text), &lt)) continue;
+            if (!lt.is_const || lt.is_ref || lt.pointers != 0 || lt.is_array() || lt.base == 3 || lt.base == 0) continue;
+            list.push_back(Cap{tokens[i].text, false});
+        }
+    }
     // `this` is captured when named, or by a default capture ([=] or [&]) in a member function ([expr.prim.lambda.capture]).
     if ((default_value || default_ref) && cur_class >= 0 && local_visible("this")) cap_this = true;
     if (cap_this && (cur_class < 0 || !local_visible("this"))) {
@@ -1975,6 +1997,39 @@ bool Parser::parse_unary(Node* out) {
                 return parse_postfix(out);
             }
         }
+        // K::Key with `using K = BtParamDef::Kind;` for an unscoped enumeration ([dcl.enum] 11: an enumerator may be
+        // named through its enumeration; [dcl.typedef] 2): the enumerator, also inside a member function of a class
+        // with a member named Key (BehaviorTree.cpp:715, Round 38; before, the member function was found: "expected a
+        // case value").
+        if (colons != std::string::npos && scope_sid < 0 && !is(TLParen) && !is(TLt) &&
+            name.find("::", colons + 2) == std::string::npos) {
+            const std::string qual = name.substr(0, colons);
+            const std::string member = name.substr(colons + 2);
+            const auto td = typedefs.find(qual);
+            int want_enum = -1;
+            if (td != typedefs.end() && td->second.pointers == 0 && td->second.base != 3) want_enum = td->second.enum_id;
+            if (want_enum < 0 && cur_class >= 0) {
+                const auto ct = structs[static_cast<size_t>(cur_class)].tdefs.find(qual);
+                if (ct != structs[static_cast<size_t>(cur_class)].tdefs.end() && ct->second.pointers == 0 &&
+                    ct->second.base != 3)
+                    want_enum = ct->second.enum_id;
+            }
+            const auto ev = enum_values.find(member);
+            const int member_enum = ev == enum_values.end() ? -1 : enum_id_of(member);
+            // The alias was already replaced by the enumeration's own name here (Kind::Key): an enumeration of that
+            // name that declares the enumerator.
+            if (want_enum < 0 && member_enum >= 0 && member_enum < static_cast<int>(enum_names().size()) &&
+                enum_names()[static_cast<size_t>(member_enum)] == qual && typedefs.count(qual) == 0 && find_struct(qual) < 0)
+                want_enum = member_enum;
+            if (want_enum >= 0 && ev != enum_values.end() && member_enum == want_enum) {
+                *out = Node{};
+                out->kind = Node::IntLit;
+                out->number = ev->second;
+                out->type.base = 1;
+                out->type.enum_id = want_enum;
+                return parse_postfix(out);
+            }
+        }
         // E::k, a scoped enumerator (lower_cxx_spellings joined `L::Type::Hinge` to `Type::Hinge`): it is the enumerator
         // even when a class of the enumeration's plain name exists elsewhere (sc::Type beside IKJointLimit::Type in
         // JointLimit.hpp:114; Round 31). Before, `Type` was taken as that class and `Hinge` as its member function.
@@ -2369,7 +2424,10 @@ bool Parser::parse_unary(Node* out) {
         }
         const bool plain_beats_template = is(TLParen) && func_templates.count(name) > 0 && ovl.count(name) > 0 &&
                                           !func_template_takes(name, call_arg_count_at(at));  // see std::remove above
-        if (func_templates.count(name) > 0 && (is(TLt) || is(TLParen)) && !local_visible(name) && !plain_beats_template) {
+        // std::sort(...) where a local or parameter is named sort (SaveFramework.cpp:682, Round 38): the qualified name is
+        // the namespace's function template, never the local ([basic.lookup.qual]).
+        if (func_templates.count(name) > 0 && (is(TLt) || is(TLParen)) && (!local_visible(name) || qualified_fn) &&
+            !plain_beats_template) {
             std::vector<TArg> targs;
             if (is(TLt) && !parse_func_template_args(name, &targs)) return false;
             if (!is(TLParen) && !targs.empty()) {

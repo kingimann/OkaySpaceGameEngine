@@ -4050,6 +4050,9 @@ struct Parser {
         const auto st = def.statics.find(name);
         if (st == def.statics.end()) return false;
         const Type& t = st->second.type;
+        // A function pointer too (Scene.hpp's `static inline WorldPointerFilter worldPointerFilter`; Round 38): the call
+        // goes through the pointer it holds ([expr.call] 1).
+        if (t.func_id >= 0 && t.pointers == 1 && !t.is_array() && t.memfn < 0) return true;
         return t.base == 3 && t.pointers == 0 && t.struct_id >= 0 && !st->second.has_const;
     }
     bool class_name_text(const std::string& text) const {

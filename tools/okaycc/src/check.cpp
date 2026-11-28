@@ -2261,7 +2261,9 @@ private:
     void convertIfNeeded(Expr& e) {
         auto isCall = [](const Expr& x) {
             return x.kind == Expr::Kind::Call || (x.kind == Expr::Kind::Unary && x.text == "*" && !x.kids.empty() &&
-                                                  x.kids[0] && x.kids[0]->kind == Expr::Kind::Call);  // *f(): T&
+                                                  x.kids[0] && x.kids[0]->kind == Expr::Kind::Call) ||  // *f(): T&
+                   // T(args), a temporary of a class (if (std::ofstream(p)) .., [conv] p4)
+                   (x.kind == Expr::Kind::Comma && (x.ival == 7 || x.ival == 9) && !x.text.empty());
         };
         // An operator expression (in >> x in "while (in >> x)") may be an operator call on a class:
         // the probe below rewrites it into one.

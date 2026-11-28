@@ -79,6 +79,8 @@ existing start-up wiring extended, not a second one: `StartGameContent` stays as
   version current). The client sends a version line after its resume token (0 when it has none, so an older server reads the same
   fields); the server refuses with `CheckCompat`'s words and sends its own line and rules in the Welcome (flag bit 7), so the client
   judges it with the same rules. A checking server refuses a client that sends nothing.
+* **Dedicated server**: no frame loop, so no background checks: it takes the newest content with one sync before it opens
+  (`syncAtStart`), reports that content version at every join, and counts its start as good when it stops cleanly (`MarkGood`).
 * **Build Game**: Build Settings > Game > Live Updates writes `content.okayconfig` (address, game id, public key, apply default, check
   interval; `WriteConfigText`, read back by `ParseConfigText`) into the data folder; problems that would make every update fail are
   build-report warnings. Content is downloaded into the save folder, never into the game folder.

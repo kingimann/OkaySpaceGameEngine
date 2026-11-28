@@ -236,6 +236,7 @@ public:
         Overlay* overlay = &Overlay::Global();
         LiveConfig* liveConfig = &LiveConfig::Global();
         float goodAfterSeconds = 5.0f;    ///< play time after which this start counts as good (MarkLaunchGood)
+        bool backgroundChecks = true;     ///< false: no checks while running (a dedicated server takes updates at start: syncAtStart)
         int maxFailedStarts = 2;
     };
 
@@ -292,7 +293,7 @@ public:
         std::string line = "content: ";
         line += o.overlayActive ? "showing downloaded content version " + std::to_string(m_opt.overlay->Version()) : std::string("using the installed files");
         if (o.synced) line += o.sync.status == Status::Failed ? " (start-up sync failed: " + o.sync.message + ")" : " (" + o.sync.message + ")";
-        line += "; checking for updates in the background";
+        if (m_opt.backgroundChecks) line += "; checking for updates in the background";
         o.line = line;
         Log(line);
         // 5. the first background check, at once
@@ -322,7 +323,7 @@ public:
             }
         }
         if (nowUnix >= m_nextConfigChange) ApplyConfig(nowUnix);
-        if (!m_thread) {
+        if (!m_thread && m_opt.backgroundChecks) {
             m_nextCheck -= dt;
             if (m_nextCheck <= 0.0f && (m_checks == 0 || m_cfg.checkMinutes > 0 || m_forceCheck)) StartCheck();
         }
@@ -346,6 +347,9 @@ public:
         if (out) *out = a;
         return a.applied;
     }
+
+    /// This start went well (a program with no frame loop, such as a dedicated server, says so when it ends cleanly).
+    void MarkGood() { if (m_enabled && !m_goodMarked) { MarkLaunchGood(StorePaths{m_opt.contentRoot}); m_goodMarked = true; } }
 
     void CheckNow() { if (m_enabled) { m_nextCheck = 0.0f; m_forceCheck = true; } }
     void SetInMatch(bool playing) { m_inMatch = playing; m_matchKnown = true; }

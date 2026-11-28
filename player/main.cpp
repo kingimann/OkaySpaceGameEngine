@@ -1499,8 +1499,9 @@ int main(int argc, char** argv) {
     auto unixNow = [] { const std::time_t t = std::time(nullptr); return t > 0 ? static_cast<std::uint64_t>(t) : 0ull; };
     {
         std::string cfgWhy;
-        const okaycontent::GameContentConfig gcc = okaycontent::ResolveConfig(okaycontent::SlurpFile(baseDir + "content.okayconfig"), okaycontent::RealEnv(), &cfgWhy);
+        okaycontent::GameContentConfig gcc = okaycontent::ResolveConfig(okaycontent::SlurpFile(baseDir + "content.okayconfig"), okaycontent::RealEnv(), &cfgWhy);
         if (!cfgWhy.empty()) pb->Log("content: " + cfgWhy);
+        if (dedicatedServer) gcc.syncAtStart = true;   // a server has no frames to apply in: it takes the newest content before it opens
         okaycontent::LiveUpdates::Options lo;
         lo.contentRoot = saveDir + "content/";
         lo.installRoot = baseDir;
@@ -1510,6 +1511,7 @@ int main(int argc, char** argv) {
         lo.log = [pb](const std::string& l) { pb->Log(l); };
         lo.applyConfig = [](const std::string& k, const std::string& v) { okay::Cvar* c = okay::Cvars::Find(k); return c && c->Set(v); };
         lo.sleepMs = [](int ms) { okay::thr::SleepMs(ms); };
+        lo.backgroundChecks = !dedicatedServer;
         live.Start(gcc, std::move(lo), unixNow());   // the one status line is logged by Start
     }
     // A file of the game: the shown content version first (when there is one), else beside the game.
@@ -1698,6 +1700,7 @@ int main(int argc, char** argv) {
             serverOpts.game = !cfg.title.empty() && cfg.title != "OkaySpace Game" ? cfg.title : scene.Name();
         scene.interpolatePhysics = false;   // nothing is drawn; snapshots send the real physics poses
         const int rc = okay::RunDedicatedServer(scene, serverOpts);
+        if (rc == 0) live.MarkGood();   // the server ran and stopped cleanly: its content version is trusted (start-up guard)
         okay::Scene::BeforeFileLoad() = nullptr;
         okay::liveupdates::Current() = okay::liveupdates::Hooks();
         live.Stop();

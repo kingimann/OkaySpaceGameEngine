@@ -3655,6 +3655,18 @@ private:
 
     ET checkCall(Expr& e) {
         if (e.kids.empty() || !e.kids[0]) return bad(e.line, e.col);
+        for (std::size_t i = 1; i < e.kids.size(); ++i) {
+            // T{a, b, ..} of an aggregate that needs brace elision (std::array<float, 4>{x, 0, 0, 0},
+            // made by the parser as a list that knows its type) is a prvalue of type T
+            // ([expr.type.conv] p2), not a braced list: it is built here, so a function template
+            // deduces T from it ([temp.deduct.call] p1) and overloads see its class.
+            Expr* a = e.kids[i].get();
+            if (!a || a->kind != Expr::Kind::Brace || a->ival != 11 || !a->ty) continue;
+            auto want = cloneType(*a->ty);
+            a->ty.reset();
+            a->ival = 0;
+            braceToTemp(*a, *want);
+        }
         if (e.kids[0]->kind == Expr::Kind::Name && e.kids[0]->text == "\x01" "typeid") return checkTypeid(e);
         if (e.kids[0]->kind == Expr::Kind::Name && e.kids[0]->text == "\x01" "dyncast") return checkDyncast(e);
         if (e.kids[0]->kind == Expr::Kind::Name && e.kids[0]->text == "\x01" "zero:" && e.kids.size() == 2 &&
@@ -3718,24 +3730,42 @@ private:
             // function, with &f first. The type decides, so a callee already rewritten counts.
             const Type* ft = nullptr;
             std::unique_ptr<Type> probed;
+            bool probedLvalue = true;
             if (e.kids[0]->kind == Expr::Kind::Name) {
                 int at = scopeOf(e.kids[0]->text);
                 if (at >= 0) ft = scopes_[static_cast<std::size_t>(at)][e.kids[0]->text].type.get();
                 else if (!lamStack_.empty()) ft = nullptr;
-            } else if (e.kids[0]->kind == Expr::Kind::Unary || e.kids[0]->kind == Expr::Kind::Member) {
+            } else if (e.kids[0]->kind == Expr::Kind::Unary || e.kids[0]->kind == Expr::Kind::Member ||
+                       e.kids[0]->kind == Expr::Kind::Call || e.kids[0]->kind == Expr::Kind::Index) {
+                // (also mk(1)(2) with mk returning a lambda, and v[i](args): [expr.call] p1)
                 ++quiet_;
                 ET t = checkExpr(*e.kids[0]);
                 --quiet_;
                 if (!t.bad && t.type) probed = cloneType(*t.type);
+                probedLvalue = t.lvalue;
                 ft = probed.get();
             }
-            if (ft && ft->kind == Type::Kind::Reference && ft->inner) ft = ft->inner.get();
+            if (ft && ft->kind == Type::Kind::Reference && ft->inner) {
+                ft = ft->inner.get();
+                probedLvalue = true;
+            }
             if (ft && ft->kind == Type::Kind::Struct && closureFn_.count(ft->tag)) {
                 const std::string tag = ft->tag;
                 std::string fname = closureFn_[tag];
                 auto obj = std::move(e.kids[0]);
+                std::unique_ptr<Expr> self;
+                if (obj->kind == Expr::Kind::Call && !probedLvalue) {
+                    // A closure that is a call's result (mk(1)(2)): it goes into a hidden local,
+                    // destroyed at the end of the full expression ([class.temporary] p4), and is
+                    // called there.
+                    std::string tmp = newTemp(*ft, e, true);
+                    auto assign = withFlag(eAssignNode(mkName(tmp, e), std::move(obj), e), e);
+                    self = eCommaNode(std::move(assign), eUnary("&", mkName(tmp, e), e), e);
+                } else {
+                    self = eUnary("&", std::move(obj), e);
+                }
                 e.kids[0] = mkName(fname, e);
-                e.kids.insert(e.kids.begin() + 1, eUnary("&", std::move(obj), e));
+                e.kids.insert(e.kids.begin() + 1, std::move(self));
                 if (generic_.count(tag)) {
                     // a generic lambda: the instance for these arguments
                     std::string inst = genericInstance(tag, e);
@@ -3756,7 +3786,7 @@ private:
             }
         }
         if (c0.kind == Expr::Kind::Name && c0.text.compare(0, kTmpl.size(), kTmpl) == 0 && c0.kids.empty() &&
-            scopeOf(c0.text.substr(kTmpl.size())) > 0)
+            tmplQual.empty() && scopeOf(c0.text.substr(kTmpl.size())) > 0)
             c0.text = c0.text.substr(kTmpl.size());  // a local of that name (a lambda) hides the templates
         if (c0.kind == Expr::Kind::Name && c0.text.compare(0, kTmpl.size(), kTmpl) == 0 && c0.kids.empty() && method_) {
             // Inside a member function a member of the class hides a namespace function template of

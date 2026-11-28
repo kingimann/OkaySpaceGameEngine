@@ -9259,6 +9259,7 @@ private:
                 return e;
             }
         }
+        bool viaNs = false;  // N::f: a local named f does not hide it ([basic.lookup.qual])
         if (cur().kind == Tok::Ident && nextIs("::")) {
             // std::find(...), std::vector<int>(...): the template's bare name.
             std::size_t ti = tmplAfterNs(i_, false);
@@ -9274,7 +9275,10 @@ private:
                 ti = tmplAfterNs(i_, true);
                 if (ti && !(ti + 1 < toks_.size() && isP(toks_[ti + 1], "<"))) ti = 0;
             }
-            if (ti) i_ = ti;
+            if (ti) {
+                i_ = ti;
+                viaNs = true;
+            }
         }
         if (cur().kind == Tok::Ident && aliasTmpl_.count(cur().text) && nextIs("<") && !isLocalName(cur().text)) {
             // conditional_t<B, X, Y>::value: a static member of the class the alias names.
@@ -9443,7 +9447,7 @@ private:
         // A function template's name is a template only where it is called or given template
         // arguments; `bool forward` or `count = 0` is an ordinary name (a variable of that name).
         if (cur().kind == Tok::Ident && ftmpl_.count(cur().text) && (nextIs("(") || nextIs("<")) &&
-            !isLocalName(cur().text)) {
+            (viaNs || !isLocalName(cur().text))) {
             std::string name = cur().text;
             Token at = cur();
             TDecl td = ftmpl_[name];

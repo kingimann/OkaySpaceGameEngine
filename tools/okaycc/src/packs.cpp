@@ -442,6 +442,32 @@ bool expandPrimaryClass(const std::vector<Token>& toks, std::size_t i, std::size
     return true;
 }
 
+// The most arguments any parenthesized list of the file holds (its top-level commas plus one), at
+// most kMaxCallPack. A function pack is copied up to that length when it is more than kMaxPack:
+// Log::Warning("..", a, "..", b, ..) with ten arguments has a pack of ten, and its forwarding call
+// Emit(level, tag, nullptr, args...) a pack of ten too ([temp.variadic] p5; a pack is never longer
+// than the longest call that fills it, as it is deduced from or forwarded by a call).
+const int kMaxCallPack = 32;
+int longestArgList(const std::vector<Token>& toks) {
+    std::vector<int> commas;  // per open bracket: its top-level commas, or -1 for '[' and '{'
+    int most = 0;
+    for (const Token& t : toks) {
+        if (t.kind != Tok::Punct) continue;
+        if (t.text == "(") {
+            commas.push_back(0);
+        } else if (t.text == "[" || t.text == "{") {
+            commas.push_back(-1);
+        } else if (isClose(t)) {
+            if (commas.empty()) continue;
+            if (commas.back() >= 0 && commas.back() + 1 > most) most = commas.back() + 1;
+            commas.pop_back();
+        } else if (t.text == "," && !commas.empty() && commas.back() >= 0) {
+            ++commas.back();
+        }
+    }
+    return most < kMaxCallPack ? most : kMaxCallPack;
+}
+
 }  // namespace
 
 std::vector<Token> expandPacks(std::vector<Token> toks) {
@@ -450,6 +476,7 @@ std::vector<Token> expandPacks(std::vector<Token> toks) {
         if (isPunct(toks[i], "...") && i > 0 && (isWord(toks[i - 1], "typename") || isWord(toks[i - 1], "class")))
             any = true;
     if (!any) return toks;
+    const int longest = longestArgList(toks);
     std::vector<Token> out;
     out.reserve(toks.size());
     std::size_t i = 0;
@@ -498,10 +525,10 @@ std::vector<Token> expandPacks(std::vector<Token> toks) {
         }
         std::size_t end = declEnd(toks, gt + 1);
         std::vector<Token> decl(toks.begin() + static_cast<long>(i), toks.begin() + static_cast<long>(end));
-        int most = kMaxPack;
+        int most = longest > kMaxPack ? longest : kMaxPack;
         for (std::size_t k = 0; k + 1 < decl.size(); ++k)
             if (decl[k].kind == Tok::Ident && isPunct(decl[k + 1], "<") && primaryArity.count(decl[k].text))
-                most = kMaxClassPack;
+                if (most < kMaxClassPack) most = kMaxClassPack;
         for (int k = most; k >= 0; --k) {
             Expander ex(packs, k);
             std::vector<Token> copy = ex.run(decl);

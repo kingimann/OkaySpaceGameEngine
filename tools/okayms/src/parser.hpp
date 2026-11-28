@@ -10952,7 +10952,9 @@ struct Parser {
                 // GpuTimer.cpp's `CpuFenceGpuTimer::CpuFenceGpuTimer(Fence fence, Clock clock)`), as for a member
                 // function defined outside the class.
                 const TdefSaves ctor_names = bind_class_tdefs(sid);
+                open_structs.push_back(sid);
                 const bool ctor_params_ok = parse_param_list(&decl);
+                open_structs.pop_back();
                 unbind_class_tdefs(ctor_names);
                 if (!ctor_params_ok) return false;
                 StructDef& owner = structs[static_cast<size_t>(sid)];
@@ -11106,8 +11108,13 @@ struct Parser {
                 }
                 next();
                 Declarator decl;
+                // The class's nested classes are names in the parameter list too ([basic.scope.class] 1; Round 38,
+                // TimerDebug.cpp's `TimerDebug::Capture(const Scheduler&, const Options&)` took Scheduler::Options for
+                // Options and so defined the other overload).
                 const TdefSaves class_names = bind_class_tdefs(sid);
+                open_structs.push_back(sid);
                 const bool params_ok = parse_param_list(&decl);
+                open_structs.pop_back();
                 unbind_class_tdefs(class_names);
                 if (!params_ok) return false;
                 const bool def_const = accept(TConst);

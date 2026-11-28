@@ -709,7 +709,11 @@ bool ui_core::beginPopupBody(int id) {
     // A modal with a least width grows to its content in the frames after it opens; later only for a line that is clearly longer (more than
     // 24 px over): a control sized from the space left (a field filling the row, a suffix after it) would otherwise widen it a little every frame.
     const bool mayGrow = !p->leastW || g_frameCount <= p->opened + 3 || *wSlot > w + 24.0f;
-    if (!p->fixedW && !(g_popupW > 0.0f) && *wSlot > w && mayGrow) w = *wSlot;   // a pushed StyleVar_PopupWidth is the width (the Dear ImGui-looking menus); a popup with a width asked for (SetNextWindowSize before a modal) keeps it: items that fill the width would make it grow every frame
+    if (!p->fixedW && !(g_popupW > 0.0f) && *wSlot > w && mayGrow) w = *wSlot;
+    // A modal given a width keeps it, unless its content clearly does not fit (more than 24 px over, so a field filling the row cannot
+    // widen it): then it is as wide as its content (round 8: at 150% the editor's 460-wide sign-in dialog had its "Forgot password?"
+    // button past its right edge). The display cap below still holds.
+    else if (p->fixedW && p->modal && !(g_popupW > 0.0f) && *wSlot > w + 24.0f) w = *wSlot;   // a pushed StyleVar_PopupWidth is the width (the Dear ImGui-looking menus); a popup with a width asked for (SetNextWindowSize before a modal) keeps it: items that fill the width would make it grow every frame
     bool capped = false;   // as wide as the display allows: a longer line of text wraps (it used to run past the dialog's edge)
     if (g_dispW > 32.0f && w >= g_dispW - 16.5f) { w = std::min(w, g_dispW - 16.0f); capped = true; }   // (grown there, or kept there from before)
     if (p->modal && g_dispW > 0.0f) { p->x = (g_dispW - w) * 0.5f; if (!p->fixedW) p->w = w; }

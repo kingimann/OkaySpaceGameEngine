@@ -3842,5 +3842,24 @@ keyboard and the focus.
 | With an accent the person chose, the focus ring could disappear (a yellow or white accent on a light scheme: 1.1:1) | the ring is the accent | a ring under 3:1 on any surface a control sits on (WCAG 2.x non-text contrast) is moved toward the scheme's text colour until it is clear; the built-in accents are unchanged | `okayui_design` `TestFocusRingEveryDesign` (107 failures before, every design, scheme and four accents) |
 | Importing an .fbx wrote `<name>_tex0.png` next to the person's file (a glTF with images in a buffer did the same) | the embedded picture was written beside the model so the renderer could load it by path | it is written to the per-user cache, `Paths::CacheDir()/embedded/<key of the model's path>/`, again only when its bytes changed; one function for both readers (`WriteEmbeddedImage`, `ModelImport.hpp`) | `fbx_route` `EmbeddedPicturesGoToTheCache` (2 failures before) |
 | The thumbnail framing could not be tested (round 7 left it in `editor/main.cpp`) and repeated `Scene::WorldBounds` | | `editor/PreviewFraming.hpp`: `FrameObject` on `Scene::WorldBounds`, `FramePivots`, `FramedNearClip`, the thumbnail distance and view angle; objects switched off no longer count | `editor_preview_framing` (new) |
+| At 150% the editor's sign-in dialog (460 wide, `NoResize`) had its "Forgot password?" button past its right edge | a modal given a width never grew, whatever its content | a modal given a width grows to content that is more than 24 px wider than it (a field filling the row cannot widen it), still kept inside the display | `okayui_windows` `TestFixedModalFitsRow` (failed first); in the running editor the three buttons are inside the dialog |
+
+
+**Audit (Linux, Xvfb 1600 x 900, the own platform backend, OpenGL on Mesa's software rasteriser, empty settings folders).** The editor
+at 100%, 125% and 150% (`OKAY_APPEARANCE_FILE` with `uiScale`), with and without the sign-in dialog; the launcher's sign-in page at
+the same three scales. Pictures are outside the repository.
+
+- 100% and 125%: nothing cut, overlapping or out of reach in what was shown (the Open a project dialog, the docked panels, the
+  launcher sign-in page).
+- **Found, not fixed: at 150% most of the editor's text is not drawn** (menu bar, dock tab titles, the Open a project dialog's labels;
+  boxes and buttons are drawn, and text low in the window is). The draw data is right: every text command has a sensible clip
+  rectangle and texture coordinates inside the 2048 x 512 glyph texture of the size-24 face; the glyph atlas grows twice at start
+  and then stays. So the loss is in the OpenGL painter's drawing of that texture. The launcher at 150% (same painter, same font
+  code) draws all its text, so it is the editor's path (its own Roboto faces added through `AddToAtlas`). Next round: reproduce
+  with `test_okayui_render_gl` and the editor's font set.
+- The editor's software screenshot path (`OKAY_UI_SHOT` without `OKAY_UI_GPU`) draws no text at any scale: the software painter
+  skips the per-size font textures (a known gap of the software painter).
+- Not reached: the launcher's pages after sign-in (needs an account), the editor with a project open, Tab through the Inspector in
+  the running editor (the Tab order itself is covered by the headless tests above).
 
 **Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU.

@@ -1871,6 +1871,88 @@ void TestDialogDefaultButton() {
     CHECK(saved == 2);                             // a second opening has its default focus again
 }
 
+// Round 8 audit: at 150% the editor's sign-in dialog (SetNextWindowSize 460 wide, NoResize) kept its width while its row of buttons grew,
+// so "Forgot password?" ran past the dialog's right edge. A modal given a width grows to content that clearly does not fit (kept inside
+// the display); a field that fills the row does not make it grow.
+void TestFixedModalFitsRow() {
+    RUN_SUITE("windows: a modal given a width grows to a row of buttons wider than it");
+    Reset();
+    Sim sim(1400, 500);   // (the test font is 16 px a letter: the row is about 960 px)
+    UI::Rect last{}, field{}; UI::Vec2 wp{}, ws{};
+    auto ui = [&] {
+        UI::UseImGuiCoordinates(true);   // as the editor runs (GetWindowPos / Size of the dialog itself; buttons as wide as their labels)
+        UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);
+        UI::OpenPopup("Sign in##fx");
+        UI::SetNextWindowSize(V(300, 0), UI::Cond_Always);
+        if (UI::BeginPopupModal("Sign in##fx", nullptr, UI::Window_NoResize)) {
+            wp = UI::GetWindowPos(); ws = UI::GetWindowSize();
+            UI::SetNextItemWidth(-1); static char b[16] = ""; UI::InputText("##e", b, (int)sizeof b); field = UI::GetItemRect();
+            UI::Button("Sign in with a long label", V(160, 30)); UI::SameLine();
+            UI::Button("Create account"); UI::SameLine();
+            UI::Button("Forgot password?"); last = UI::GetItemRect();
+            UI::EndPopup();
+        }
+        UI::PopStyleVar();
+        UI::UseImGuiCoordinates(false);
+    };
+    sim.Frames(6, ui);
+    CHECK(last.x + last.w <= wp.x + ws.x - 4.0f);          // the last button is inside the box (it ran past its right edge)
+    CHECK(ws.x <= 1400.0f - 16.0f + 0.5f);                   // and the box is inside the display
+    const float w1 = ws.x;
+    sim.Frames(6, ui);
+    CHECK(std::fabs(ws.x - w1) < 0.5f);                      // it does not keep growing (the field fills the new width)
+    CHECK(field.x + field.w <= wp.x + ws.x);
+    Reset();   // a modal whose content fits keeps the width it was given
+    Sim s2(900, 500);
+    auto small = [&] {
+        UI::UseImGuiCoordinates(true);
+        UI::OpenPopup("Small##fx");
+        UI::SetNextWindowSize(V(300, 0), UI::Cond_Always);
+        if (UI::BeginPopupModal("Small##fx", nullptr, UI::Window_NoResize)) { ws = UI::GetWindowSize(); UI::SetNextItemWidth(-1); static char c[8] = ""; UI::InputText("##f", c, 8); UI::Button("OK"); UI::EndPopup(); }
+        UI::UseImGuiCoordinates(false);
+    };
+    s2.Frames(6, small);
+    CHECK(std::fabs(ws.x - 300.0f) < 0.5f);
+}
+
+// Round 8 audit: at 150% the editor's "Open a project" dialog is taller than the window, so it scrolls (round 7), and its text was not
+// drawn (boxes and buttons were): text in a scrolling modal must show.
+void TestTallModalText() {
+    RUN_SUITE("windows: text in a modal taller than the display is drawn");
+    Reset();
+    Sim sim(480, 300);
+    UI::Rect first{};
+    bool imgui = false;
+    auto ui = [&] {
+        if (imgui) { UI::UseImGuiCoordinates(true); UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f); }
+        UI::OpenPopup("TallText##m");
+        if (imgui) UI::SetNextWindowSize(V(400, 0), UI::Cond_Always);
+        if (UI::BeginPopupModal("TallText##m", nullptr, imgui ? UI::Window_NoResize : UI::Window_AlwaysAutoResize)) {
+            for (int i = 0; i < 40; ++i) {
+                if (imgui) UI::TextWrapped("Line %d of the dialog", i); else UI::Text("Line %d of the dialog", i);
+                if (i == 0) first = UI::GetItemRect();
+            }
+            UI::EndPopup();
+        }
+        if (imgui) { UI::PopStyleVar(); UI::UseImGuiCoordinates(false); }
+    };
+    for (int pass = 0; pass < 4; ++pass) {
+    imgui = pass == 1 || pass == 3;
+    Reset();
+    if (pass >= 2) { UI::UseLauncherLook(true); UI::Style().textScale = pass == 3 ? 3.0f : 2.5f; }   // TrueType text at 125% and 150%
+    sim.Frames(4, ui);
+    const Bitmap& b = sim.Draw(0, 0, 0);
+    const unsigned under = PixelAt(b, (int)(first.x + first.w + 20.0f), (int)(first.y + first.h * 0.5f));   // the dialog's fill beside the line
+    int ink = 0;
+    for (int y = (int)first.y; y < (int)(first.y + first.h); ++y)
+        for (int x = (int)first.x; x < (int)(first.x + first.w); ++x) if (PixelAt(b, x, y) != under) ++ink;
+    CHECK(first.y > 0.0f && first.y < 300.0f);
+    CHECK(ink > 40);   // the first line's letters are there
+    if (ink <= 40) std::fprintf(stderr, "  pass %d: line at %.0f,%.0f %.0fx%.0f, %d ink pixels\n", pass, first.x, first.y, first.w, first.h, ink);
+    if (pass >= 2) UI::UseLauncherLook(false);
+    }
+}
+
 int main() {
     TestOcclusion();
     TestDrawOrder();
@@ -1911,5 +1993,7 @@ int main() {
     TestHintEndsInDots();
     TestTabRevealsScrolled();
     TestDialogDefaultButton();
+    TestFixedModalFitsRow();
+    TestTallModalText();
     TEST_MAIN_RESULT();
 }

@@ -7211,7 +7211,8 @@ private:
         for (;;) {
             // "T x(args);" for a class: constructor arguments, not a function declarator.
             if (classBase && !atEnd() && cur().kind == Tok::Ident && nextIs("(") && i_ + 2 < toks_.size() &&
-                !isP(toks_[i_ + 2], ")") && (!isTypeKw(toks_[i_ + 2]) || typeThenValue(i_ + 2))) {
+                !isP(toks_[i_ + 2], ")") &&
+                (!isTypeKw(toks_[i_ + 2]) || typeThenValue(i_ + 2) || listHasValue(i_ + 1))) {
                 Parsed d;
                 d.name = cur().text;
                 d.line = cur().line;
@@ -8063,6 +8064,25 @@ private:
                 deduced->tag = "\x03" "decltype";
                 deduced->bound = cloneExpr(*range->kids[0]);
                 et = deduced.get();
+            } else if (autoVal && first && first->kind == Expr::Kind::String) {
+                // for (auto s : {"a", "b"}): const char * ([dcl.type.auto.deduct] p4, the array decays)
+                deduced = ty(Type::Kind::Pointer);
+                deduced->inner = ty(Type::Kind::Char);
+                deduced->inner->cnst = true;
+                et = deduced.get();
+            } else if (autoVal && first && first->kind != Expr::Kind::Brace && first->kind != Expr::Kind::Name) {
+                // for (const auto &c : {std::make_pair("NONE", 0), ..}), for (auto [l, c] :
+                // {std::pair<A, B>{..}, {..}}): the first element is a call or a temporary, a prvalue,
+                // so its decltype is the element type ([dcl.init.list] p5; Browser/Script.cpp,
+                // Render/ModelImportCharacter.cpp).
+                if (first->kind == Expr::Kind::Comma && first->ty) {
+                    deduced = cloneType(*first->ty);  // a temporary T{..} or T(..) carries its type
+                } else {
+                    deduced = ty(Type::Kind::Struct);
+                    deduced->tag = "\x03" "decltype";
+                    deduced->bound = cloneExpr(*range->kids[0]);
+                }
+                et = deduced.get();
             }
             if (!et || (et->kind == Type::Kind::Struct && et->tag == "\x03" "auto")) {
                 err("a range-for over a braced list needs a named element type here");
@@ -8467,6 +8487,31 @@ private:
     // At toks_[k] a type name (N::T, T<args>) followed by '(' and a literal or by '{': a temporary
     // of that type, so W a(std::string("x")); declares an object, not a function
     // ([dcl.ambig.res] p1: it cannot be a parameter declaration).
+    // At toks_[k] a '(': some top-level item of the list is not a parameter declaration (it starts
+    // with a literal or another token no declaration starts with, or is T(literal)), so the whole is
+    // an expression list: std::vector<std::uint8_t> lens(std::size_t(n), 0); ([dcl.ambig.res] p1).
+    bool listHasValue(std::size_t k) const {
+        if (k >= toks_.size() || !isP(toks_[k], "(")) return false;
+        int depth = 0;
+        bool itemStart = true;
+        for (std::size_t j = k; j < toks_.size(); ++j) {
+            const Token& t = toks_[j];
+            if (depth == 1 && itemStart && !isP(t, ")")) {
+                if (!isTypeKw(t) && !isP(t, "...") && !isP(t, "::")) return true;
+                if (typeThenValue(j)) return true;
+            }
+            itemStart = false;
+            if (isP(t, "(") || isP(t, "{") || isP(t, "[")) ++depth;
+            else if (isP(t, ")") || isP(t, "}") || isP(t, "]")) {
+                if (--depth == 0) return false;
+            } else if (isP(t, ";")) {
+                return false;
+            } else if (depth == 1 && isP(t, ",")) {
+                itemStart = true;
+            }
+        }
+        return false;
+    }
     bool typeThenValue(std::size_t k) const {
         k = afterTypeName(k);
         if (k + 1 >= toks_.size()) return false;

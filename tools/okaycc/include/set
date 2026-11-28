@@ -104,6 +104,11 @@ public:
     pair<iterator, bool> emplace(A &&a) {
         return insert(K(std::forward<A>(a)));
     }
+    // a.insert(i, j) ([associative.reqmts], [unord.req]): each element of the range.
+    template <typename It>
+    void insert(It first, It last) {
+        for (; first != last; ++first) insert(*first);
+    }
     unsigned long erase(const K &k) {
         __tree_node<K, char> *x = __t.findNode(k);
         if (!x) return 0;

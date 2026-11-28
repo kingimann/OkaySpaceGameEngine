@@ -279,6 +279,7 @@ int fsync(int fd) { return (int)sysResult(syscall(74, (long)fd, 0, 0)); }
 int ftruncate(int fd, long len) { return (int)sysResult(syscall(77, (long)fd, len, 0)); }
 int unlink(char *path) { return (int)sysResult(syscall(87, (long)path, 0, 0)); }
 int rmdir(char *path) { return (int)sysResult(syscall(84, (long)path, 0, 0)); }
+long readlink(char *path, char *buf, unsigned long n) { return sysResult(syscall(89, (long)path, (long)buf, (long)n)); }
 int access(char *path, int mode) { return (int)sysResult(syscall(21, (long)path, (long)mode, 0)); }
 int getpid(void) { return (int)syscall(39, 0, 0, 0); }
 
@@ -343,6 +344,13 @@ void rewinddir(struct __okay_dir *d) {
     d->len = 0;
 }
 int dirfd(struct __okay_dir *d) { return d->fd; }
+/* Linux inotify (inotify(7)): inotify_init1 294, inotify_add_watch 254, inotify_rm_watch 255. */
+int inotify_init1(int flags) { return (int)sysResult(syscall(294, (long)flags, 0, 0)); }
+int inotify_init(void) { return inotify_init1(0); }
+int inotify_add_watch(int fd, char *path, unsigned int mask) {
+    return (int)sysResult(syscall(254, (long)fd, (long)path, (long)mask));
+}
+int inotify_rm_watch(int fd, int wd) { return (int)sysResult(syscall(255, (long)fd, (long)wd, 0)); }
 /* Static programs have no dynamic loader: dlopen fails and dlerror says so once ([dlopen] in POSIX:
  * a null handle on failure, and dlerror returns null when there is no error to report). */
 static int gDlErr = 0;

@@ -9778,6 +9778,30 @@ static std::vector<Token> dropAttributesAndInlineNamespaces(const std::vector<To
                 continue;
             }
         }
+        if (word(in[i], "alignas") && i + 1 < in.size() && punct(in[i + 1], "(") &&
+            !(!out.empty() && (word(out.back(), "struct") || word(out.back(), "class") || word(out.back(), "union")))) {
+            // alignas(X) before a byte buffer, alignas(inotify_event) char buf[4096]
+            // ([dcl.align]): the specifier only asks for a stricter address. okay-cc does not
+            // align objects beyond their type yet; x86-64 reads a misaligned object correctly, so
+            // it is dropped before char, signed char, unsigned char, std::uint8_t and std::byte
+            // (where it changes no layout okay-cc and g++ give a class of ours other than that
+            // padding). Elsewhere (a class, another type) it stays and is refused.
+            std::size_t k = i + 1;
+            int depth = 0;
+            for (; k < in.size() && in[k].kind != Tok::End; ++k) {
+                if (punct(in[k], "(")) ++depth;
+                else if (punct(in[k], ")") && --depth == 0) break;
+            }
+            std::size_t n = k + 1;
+            while (n < in.size() && (word(in[n], "static") || word(in[n], "const") || word(in[n], "thread_local"))) ++n;
+            if (n + 2 < in.size() && word(in[n], "std") && punct(in[n + 1], "::")) n += 2;
+            const bool bytes = n < in.size() && (word(in[n], "char") || word(in[n], "unsigned") || word(in[n], "signed") ||
+                                                 word(in[n], "uint8_t") || word(in[n], "byte"));
+            if (k < in.size() && depth == 0 && bytes) {
+                i = k;
+                continue;
+            }
+        }
         if (word(in[i], "inline") && i + 3 < in.size() && word(in[i + 1], "namespace") && in[i + 2].kind == Tok::Ident &&
             punct(in[i + 3], "{")) {
             names.insert(in[i + 2].text);

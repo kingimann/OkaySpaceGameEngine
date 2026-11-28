@@ -1313,14 +1313,17 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
         if (has_init && !decl.type.is_array()) {
             // Base* p = derived; and Base& r = derived; with several bases (Round 29): the base subobject.
             Type from;
+            int vk = 0;
+            int vrel = 0;
             if (decl.type.is_ref && decl.type.base == 3 && decl.type.pointers == 0 && decl.type.struct_id >= 0 &&
                 static_type(init, &from) && from.base == 3 && from.pointers == 0 && !from.is_array() &&
-                base_offset(from.struct_id, decl.type.struct_id) > 0) {
+                (base_offset(from.struct_id, decl.type.struct_id) > 0 ||
+                 vbase_route(from.struct_id, decl.type.struct_id, &vk, &vrel))) {
+                // (Round 40: through a virtual base, the subobject is found through the object's table.)
                 Node sub;
                 sub.kind = Node::Unary;
                 sub.op = TStar;
-                sub.kids.push_back(offset_ptr(node_addr(std::move(init)), base_offset(from.struct_id, decl.type.struct_id),
-                                              decl.type.struct_id));
+                sub.kids.push_back(base_subobject(node_addr(std::move(init)), from.struct_id, decl.type.struct_id));
                 init = std::move(sub);
             } else if (!decl.type.is_ref) {
                 std::string what;

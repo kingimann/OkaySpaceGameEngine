@@ -284,6 +284,38 @@ void TestGalleries() {
 
 } // namespace
 
+
+// Round 8: the keyboard focus ring can be seen in every design and scheme, and with an accent the person chose themselves: at least
+// 2 pixels thick and 3:1 against the surfaces a control sits on (WCAG 2.x non-text contrast), its own alpha blended over them.
+D::Rgba Over(D::Rgba top, D::Rgba under) {
+    const float a = top.a / 255.0f;
+    auto m = [&](int t, int u) { return (std::uint8_t)std::lround(t * a + u * (1.0f - a)); };
+    return D::Rgba{m(top.r, under.r), m(top.g, under.g), m(top.b, under.b), 255};
+}
+void TestFocusRingEveryDesign() {
+    RUN_SUITE("design: the focus ring shows in every design, scheme and accent");
+    const D::Rgba accents[] = {{250, 220, 30, 255}, {40, 40, 40, 255}, {235, 235, 235, 255}, {128, 128, 128, 255}};
+    for (int i = 0; i < D::DesignCount(); ++i) {
+        const D::Design& d = D::DesignAt(i);
+        for (int sc = 0; sc < 2; ++sc) {
+            if (sc == 0 ? !d.hasDark : !d.hasLight) continue;
+            for (int ac = -1; ac < 4; ++ac) {
+                D::Options o = Named(d.name, sc ? D::Scheme::Light : D::Scheme::Dark);
+                if (ac >= 0) { o.customAccent = true; o.accent = accents[ac]; }
+                const D::Tokens t = D::Resolve(o);
+                CHECK(t.shape.focusRingPx >= 2.0f);
+                for (const D::Rgba& surf : {t.c.base, t.c.raised, t.c.overlay, t.c.sunken}) {
+                    const D::Rgba under = D::WithAlpha(surf, 255);
+                    const float k = D::Contrast(Over(t.focusRing, under), under);
+                    CHECK(k >= 3.0f);
+                    if (k < 3.0f) std::fprintf(stderr, "  %s %s accent %d: ring (%d,%d,%d,%d) %.2f on (%d,%d,%d)\n", d.name, sc ? "light" : "dark", ac,
+                                               t.focusRing.r, t.focusRing.g, t.focusRing.b, t.focusRing.a, (double)k, under.r, under.g, under.b);
+                }
+            }
+        }
+    }
+}
+
 int main() {
     TestPalettes();
     TestResolve();
@@ -292,6 +324,7 @@ int main() {
     TestSetKeepsProgramState();
     TestMotion();
     TestFocusRing();
+    TestFocusRingEveryDesign();
     TestGalleries();
     TEST_MAIN_RESULT();
 }

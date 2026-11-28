@@ -44,6 +44,8 @@ file does not exist yet: other agents are merging the copies into it. Until it l
 | Deflate (compress) | `Core/ImageWrite.hpp` | `ImageWrite::Deflate`, `ImageWrite::ZlibCompress` | `auto z = ImageWrite::ZlibCompress(p, n);` |
 | Zip writing and listing | `Core/BuildPipeline.hpp` | `okay::buildpipe::WriteZip`, `buildpipe::ReadZipDirectory` | `buildpipe::WriteZip("out.zip", folder, true);` |
 | Zip reading (inside the engine) | `engine/src/Render/ZipLite.hpp` | `Archive::Open`, `Archive::Extract` | `Archive a; a.Open(bytes); a.Extract(0, text);` |
+| Write a picture stored inside a model file (FBX, glTF) where the renderer can load it | `Render/ModelImport.hpp` | `okay::WriteEmbeddedImage` (per-user cache, never next to the model) | `auto p = WriteEmbeddedImage(model, 0, ".png", bytes, n);` |
+| Frame an object for a small 3D picture (thumbnail, preview camera) | `editor/PreviewFraming.hpp` | `oked::FrameObject`, `FramePivots`, `FramedNearClip` | `const oked::Framing f = oked::FrameObject(root);` |
 | PNG writing | `Core/ImageWrite.hpp` | `ImageWrite::WritePNG`, `ImageWrite::EncodePNG` | `ImageWrite::WritePNG("shot.png", w, h, 4, rgba);` |
 | BMP writing | `Platform/BmpWriter.hpp` | `okay::platform::WriteBmp32`, `WriteBmp32Bgra` | `platform::WriteBmp32("shot.bmp", rgba, w, h);` |
 | Network tests: a script's or graph's variable, an overlay line | `tests/net_test_util.hpp` | `nettest::ScriptVar`, `nettest::GraphVar`, `nettest::HasLine` | `CHECK(nettest::ScriptVar(go, "code") == "K7Q29X");` |

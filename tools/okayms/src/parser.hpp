@@ -5241,6 +5241,8 @@ struct Parser {
     std::vector<Node> stmt_pre{};
     bool keep_cond_value(Node* cond, const std::vector<Temp>& temps, std::vector<Local>* locals, std::vector<Node>* stmts,
                          std::string* hidden_name);
+    bool branch_ternary(Node* out, Node* mid, Node* els, std::vector<Node>* mid_pre, std::vector<Temp>* mid_temps,
+                        std::vector<Node>* els_pre, std::vector<Temp>* els_temps, bool* handled);
     int tmp_count = 0;
 
     // A hidden local of type t given `value` before the statement (stmt_pre), destroyed after it when its class has a
@@ -11459,6 +11461,10 @@ struct Parser {
                         error = error.empty() ? "a global object with a constructor takes arguments in parentheses" : error;
                         return false;
                     }
+                    // C a[] = {...}: the list gives the length ([dcl.init.aggr] 5; Round 38, DisplaySettings.cpp's
+                    // kStandard of a struct with default member initializers; before "too many initializers").
+                    if (decl.type.array_len == 0 && ginit.kind == Node::Block && ginit.text == "init")
+                        decl.type.array_len = static_cast<int>(ginit.kids.size());
                     has_ginit = true;
                 }
                 if (!is(TComma) && !expect(TSemi, "';'")) return false;

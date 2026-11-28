@@ -73,17 +73,19 @@ scripts/build-windows-dist.sh
 VER=$(cat build-win-dist/VERSION.txt)
 [ -n "$VER" ] || die "no version in build-win-dist/VERSION.txt"
 say "Built version $VER"
-for f in OkaySpace.exe Tools/OkayEngine.exe Tools/OkaySpacePlayer.exe VERSION.txt; do
+TOOL_EXES="Tools/OkaySpaceBrowser.exe Tools/OkaySpaceScriptEditor.exe Tools/OkaySpaceVisualScript.exe"   # (the launcher installs them too)
+for f in OkaySpace.exe Tools/OkayEngine.exe Tools/OkaySpacePlayer.exe $TOOL_EXES VERSION.txt; do
   [ -s "build-win-dist/$f" ] || die "build output missing: $f"
 done
-for f in OkaySpace.exe Tools/OkayEngine.exe Tools/OkaySpacePlayer.exe; do
+for f in OkaySpace.exe Tools/OkayEngine.exe Tools/OkaySpacePlayer.exe $TOOL_EXES; do
   [ "$(head -c2 "build-win-dist/$f")" = "MZ" ] || die "$f is not a Windows executable"
 done
 [ -f build-win-dist/CHANGELOG.txt ] || cp dist/CHANGELOG.txt build-win-dist/CHANGELOG.txt
 
 # Authenticode-sign our programs before they are zipped, installed or checksummed (skipped with a warning when
 # WINDOWS_SIGN_PFX_BASE64 is not set; see docs/release/packaging.md "Code signing").
-scripts/sign-windows.sh build-win-dist/OkaySpace.exe build-win-dist/Tools/OkayEngine.exe build-win-dist/Tools/OkaySpacePlayer.exe
+scripts/sign-windows.sh build-win-dist/OkaySpace.exe build-win-dist/Tools/OkayEngine.exe build-win-dist/Tools/OkaySpacePlayer.exe \
+  build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe build-win-dist/Tools/OkaySpaceVisualScript.exe
 
 OUT="$PWD/release-out"; rm -rf "$OUT"; mkdir -p "$OUT"
 NAME="OkaySpace-windows-v${VER}"

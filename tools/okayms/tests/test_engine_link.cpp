@@ -71,7 +71,9 @@ bool build_runtime(Tally& tally, const std::string& cl, const std::string& root)
                              "CreateThread", "WaitForSingleObject", "CloseHandle",
                              // Round 36: the engine's lock (CoreThreads.hpp) in StringId.cpp
                              "InitializeCriticalSection", "EnterCriticalSection", "LeaveCriticalSection",
-                             "DeleteCriticalSection"}) {
+                             "DeleteCriticalSection",
+                             // Round 40: getenv (runtime/startup.c)
+                             "GetEnvironmentVariableA"}) {
         okayms::ArchiveMember member;
         member.name = name;
         member.is_import = true;
@@ -203,6 +205,12 @@ int main(int argc, char** argv) {
         // Round 39: the model readers' shared text helpers (number parsing with the exact fast decimal reader, UTF-16,
         // token splitting, bone ordering, polygon triangulation; header-only, compiled into the test's own object).
         check_program(tally, root, {"link_text_readers", {}});
+        // Round 40: the image code, PNG writer and deflate compressor with the image readers (inflate, PNG, BMP, TGA, PNM,
+        // the SVG rasterizer); sscanf and getenv joined okay-ms's runtime for it.
+        check_program(tally, root, {"link_images",
+                                    {"engine/src/Core/ImageWrite.cpp", "engine/src/Core/ImageDecode.cpp",
+                                     "engine/src/Core/ImageDecodeJpeg.cpp", "engine/src/Core/ImageDecodeSvg.cpp",
+                                     "engine/src/Core/ImageDecodeWebp.cpp"}});
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.
     if (tally.fail == 0) std::system(("rm -rf " + kDir).c_str());

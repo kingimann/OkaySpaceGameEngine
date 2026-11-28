@@ -246,6 +246,290 @@ int snprintf(char *buf, unsigned int cap, char *fmt, ...) {
     return count;
 }
 
+/* sscanf (Round 40), written from the fscanf conversion description in ISO/IEC 9899 7.21.6.2: white space in the format
+ * matches any amount of white space (none too); another ordinary character must match itself; a conversion skips white
+ * space first (not %c, %[ and %n), reads at most its width of characters (all that fit, without a width), and stores
+ * through the next pointer unless it is written %*. Conversions d i u o x X (with hh h l ll j z t), a e f g E G (with l
+ * and L: float, double), s c [ (a scan set, ^ and ranges), n and %%. The result is the number of items stored, or -1
+ * when the input ends before the first conversion. Own limits: no wide characters (%ls, %lc) and no %p.
+ */
+unsigned long long strtoull(char *s, char **end, int base);
+double strtod(char *s, char **end);
+
+static int scan_space(int c) { return c == 32 || (c >= 9 && c <= 13); }
+
+static int scan_in_set(char *set, char *set_end, int c) {
+    int negate;
+    int found;
+    char *p;
+    negate = 0;
+    found = 0;
+    p = set;
+    if (p < set_end && *p == '^') {
+        negate = 1;
+        p = p + 1;
+    }
+    while (p < set_end) {
+        if (p + 2 < set_end && p[1] == '-' && p != set + negate) {
+            if (c >= (unsigned char)p[0] && c <= (unsigned char)p[2]) found = 1;
+            p = p + 3;
+        } else {
+            if (c == (unsigned char)p[0]) found = 1;
+            p = p + 1;
+        }
+    }
+    return negate ? !found : found;
+}
+
+int sscanf(char *str, char *fmt, ...) {
+    va_list ap;
+    char *in;
+    int stored;
+    int any;
+    va_start(ap, fmt);
+    in = str;
+    stored = 0;
+    any = 0;
+    while (*fmt != 0) {
+        int suppress;
+        int width;
+        int size;
+        char spec;
+        if (scan_space((unsigned char)*fmt)) {
+            while (scan_space((unsigned char)*fmt)) fmt = fmt + 1;
+            while (scan_space((unsigned char)*in)) in = in + 1;
+            continue;
+        }
+        if (*fmt != '%' || fmt[1] == '%') {
+            if (*fmt == '%') {
+                fmt = fmt + 1;
+                while (scan_space((unsigned char)*in)) in = in + 1;
+            }
+            if (*in == 0) {
+                if (!any) stored = -1;
+                break;
+            }
+            if (*in != *fmt) break;
+            in = in + 1;
+            fmt = fmt + 1;
+            continue;
+        }
+        fmt = fmt + 1;
+        suppress = 0;
+        if (*fmt == '*') {
+            suppress = 1;
+            fmt = fmt + 1;
+        }
+        width = 0;
+        while (*fmt >= '0' && *fmt <= '9') {
+            width = width * 10 + (*fmt - '0');
+            fmt = fmt + 1;
+        }
+        /* size: 1 char, 2 short, 4 int (and float), 8 long long (and double), 16 long double (a double here) */
+        size = 4;
+        if (*fmt == 'h') {
+            size = 2;
+            fmt = fmt + 1;
+            if (*fmt == 'h') {
+                size = 1;
+                fmt = fmt + 1;
+            }
+        } else if (*fmt == 'l') {
+            size = 8;
+            fmt = fmt + 1;
+            if (*fmt == 'l') fmt = fmt + 1;
+        } else if (*fmt == 'j' || *fmt == 'z' || *fmt == 't' || *fmt == 'L') {
+            size = *fmt == 'L' ? 16 : 8;
+            fmt = fmt + 1;
+        }
+        spec = *fmt;
+        if (spec == 0) break;
+        fmt = fmt + 1;
+        if (spec == 'n') {
+            if (!suppress) {
+                int *np;
+                np = va_arg(ap, int *);
+                *np = (int)(in - str);
+            }
+            continue;
+        }
+        if (spec != 'c' && spec != '[')
+            while (scan_space((unsigned char)*in)) in = in + 1;
+        if (*in == 0) {
+            if (!any) stored = -1;
+            break;
+        }
+        any = 1;
+        if (spec == 'c') {
+            int k;
+            char *dst;
+            if (width == 0) width = 1;
+            dst = suppress ? 0 : va_arg(ap, char *);
+            for (k = 0; k < width; k = k + 1) {
+                if (in[0] == 0) break;
+                if (dst) dst[k] = in[0];
+                in = in + 1;
+            }
+            if (k < width) break;
+            if (!suppress) stored = stored + 1;
+            continue;
+        }
+        if (spec == 's' || spec == '[') {
+            char *set;
+            char *set_end;
+            char *dst;
+            int k;
+            set = fmt;
+            set_end = fmt;
+            if (spec == '[') {
+                /* ']' right after '[' or '[^' is a member of the set */
+                if (*set_end == '^') set_end = set_end + 1;
+                if (*set_end == ']') set_end = set_end + 1;
+                while (*set_end != 0 && *set_end != ']') set_end = set_end + 1;
+                if (*set_end == 0) break;
+                fmt = set_end + 1;
+            }
+            dst = suppress ? 0 : va_arg(ap, char *);
+            k = 0;
+            while (in[0] != 0 && (width == 0 || k < width)) {
+                if (spec == 's' && scan_space((unsigned char)in[0])) break;
+                if (spec == '[' && !scan_in_set(set, set_end, (unsigned char)in[0])) break;
+                if (dst) dst[k] = in[0];
+                k = k + 1;
+                in = in + 1;
+            }
+            if (k == 0) break;
+            if (dst) dst[k] = 0;
+            if (!suppress) stored = stored + 1;
+            continue;
+        }
+        {
+            /* A number: the longest prefix that has the form of one (7.21.6.2 p9), at most `width` characters, copied
+             * out and read by strtoull or strtod. */
+            char buf[80];
+            int n;
+            int limit;
+            int is_float;
+            int base;
+            char *end;
+            limit = width > 0 && width < 79 ? width : 79;
+            n = 0;
+            is_float = spec == 'a' || spec == 'e' || spec == 'f' || spec == 'g' || spec == 'E' || spec == 'G' ||
+                       spec == 'A' || spec == 'F';
+            base = spec == 'o' ? 8 : (spec == 'x' || spec == 'X') ? 16 : spec == 'i' ? 0 : 10;
+            if (!is_float && spec != 'd' && spec != 'i' && spec != 'u' && spec != 'o' && spec != 'x' && spec != 'X')
+                break;
+            if (n < limit && (in[n] == '-' || in[n] == '+')) {
+                buf[n] = in[n];
+                n = n + 1;
+            }
+            if (is_float) {
+                int digits;
+                digits = 0;
+                while (n < limit && in[n] >= '0' && in[n] <= '9') {
+                    buf[n] = in[n];
+                    n = n + 1;
+                    digits = 1;
+                }
+                if (n < limit && in[n] == '.') {
+                    buf[n] = in[n];
+                    n = n + 1;
+                    while (n < limit && in[n] >= '0' && in[n] <= '9') {
+                        buf[n] = in[n];
+                        n = n + 1;
+                        digits = 1;
+                    }
+                }
+                if (digits && n < limit && (in[n] == 'e' || in[n] == 'E')) {
+                    int mark;
+                    mark = n;
+                    buf[n] = in[n];
+                    n = n + 1;
+                    if (n < limit && (in[n] == '-' || in[n] == '+')) {
+                        buf[n] = in[n];
+                        n = n + 1;
+                    }
+                    if (n < limit && in[n] >= '0' && in[n] <= '9') {
+                        while (n < limit && in[n] >= '0' && in[n] <= '9') {
+                            buf[n] = in[n];
+                            n = n + 1;
+                        }
+                    } else {
+                        n = mark;
+                    }
+                }
+                if (!digits) break;
+            } else {
+                int digits;
+                digits = 0;
+                if ((base == 16 || base == 0) && n + 1 < limit && in[n] == '0' && (in[n + 1] == 'x' || in[n + 1] == 'X')) {
+                    buf[n] = in[n];
+                    buf[n + 1] = in[n + 1];
+                    n = n + 2;
+                    base = 16;
+                } else if (base == 0) {
+                    base = in[n] == '0' ? 8 : 10;
+                }
+                while (n < limit) {
+                    int c;
+                    int d;
+                    c = (unsigned char)in[n];
+                    d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'z' ? c - 'a' + 10 : c >= 'A' && c <= 'Z' ? c - 'A' + 10 : 99;
+                    if (d >= base) break;
+                    buf[n] = in[n];
+                    n = n + 1;
+                    digits = 1;
+                }
+                if (!digits) break;
+            }
+            buf[n] = 0;
+            in = in + n;
+            if (suppress) continue;
+            if (is_float) {
+                double dv;
+                dv = strtod(buf, &end);
+                if (size == 4) {
+                    float *fp;
+                    fp = va_arg(ap, float *);
+                    *fp = (float)dv;
+                } else {
+                    double *dp;
+                    dp = va_arg(ap, double *);
+                    *dp = dv;
+                }
+            } else {
+                unsigned long long uv;
+                int neg;
+                char *digits_at;
+                neg = buf[0] == '-';
+                digits_at = buf[0] == '-' || buf[0] == '+' ? buf + 1 : buf;
+                uv = strtoull(digits_at, &end, base);
+                if (neg) uv = 0 - uv;
+                if (size == 1) {
+                    char *cp;
+                    cp = va_arg(ap, char *);
+                    *cp = (char)uv;
+                } else if (size == 2) {
+                    short *sp;
+                    sp = va_arg(ap, short *);
+                    *sp = (short)uv;
+                } else if (size == 4) {
+                    int *ip;
+                    ip = va_arg(ap, int *);
+                    *ip = (int)uv;
+                } else {
+                    long long *lp;
+                    lp = va_arg(ap, long long *);
+                    *lp = (long long)uv;
+                }
+            }
+            stored = stored + 1;
+        }
+    }
+    va_end(ap);
+    return stored;
+}
+
 int puts(char *s) { return printf("%s\n", s); }
 
 /* The C runtime's three standard streams (Round 36), for programs that write to stderr or stdout through a FILE:

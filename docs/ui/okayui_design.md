@@ -96,7 +96,9 @@ info. Tooltip bg and text. Radii: small (check boxes, chips, row highlights), me
 - Keyboard focus (rounds 5 and 6): the focus ring goes round the focused button, check box, combo, slider or drag cell, 2 px outside;
   on a list, menu or tree row it is drawn inside the row (rows touch). A list is one Tab stop; the arrows walk its rows.
 - Label column (round 6, `StyleVar_LabelColumn`, used by the editor's Inspector): labels on the left in one column, every field's box
-  starting at the same x; a label longer than the column ends in "...".
+  starting at the same x; a label longer than the column ends in "...". A labelled field put after SameLine on such a row gets its
+  own row in the column (round 7), so no label sits on the right of a box.
+- Dialogs (round 7): a modal taller than the display is capped to it and scrolls; pictures draw inside popups.
 - Text (round 6): every size is rasterised at the size it is drawn and placed on whole pixels, so 125% and 150% are as sharp as 100%.
 
 ## Left

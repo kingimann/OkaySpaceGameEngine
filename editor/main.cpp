@@ -1570,6 +1570,7 @@ static bool GetMaterialSwatch(const std::string& path, ImVec4& out) {
 // editor sun/ambient) and upload it as a texture. Shared by the prefab and
 // model thumbnails. Returns nullptr if nothing visible rendered (pure 2D/UI).
 static void AnimFocusBounds(GameObject* go, Vec3& center, float& radius);   // defined with the Animation tab
+static float FramedNearClip(float radius, float dist);                      // defined with it
 static okay::ui2d::Tex RenderFramedThumb(okay::Scene& sc, const Vec3& center, float radius);
 static okay::ui2d::Tex RenderObjectThumb(okay::Scene& sc, GameObject* root) {
     if (!root || !g_sdlRenderer) return nullptr;
@@ -1584,9 +1585,11 @@ static okay::Image RenderFramedImage(okay::Scene& sc, const Vec3& center, float 
     Vec3 dir{0.62f, 0.5f, 0.62f};
     float dm = std::sqrt(Vec3::Dot(dir, dir));
     dir = dir * (1.0f / dm);
-    Vec3 eye = center + dir * (radius * 2.5f);
+    // 3 radii away: a 40 degree view shows 1.09 radii either side of the centre, so the whole bounding sphere fits with a small margin
+    // (at 2.5 it showed 0.91 radii and a model framed by its own bounds ran off the tile's edges)
+    Vec3 eye = center + dir * (radius * 3.0f);
     const int W = 128, H = 128;
-    Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.05f, 4000.0f) *
+    Mat4 vp = Mat4::Perspective(40.0f, 1.0f, FramedNearClip(radius, radius * 3.0f), std::max(4000.0f, radius * 20.0f)) *
               Mat4::LookAt(eye, center, Vec3::Up);
     // A 128 px tile does not need shadow maps (three 2048 x 2048 cascades), ambient occlusion, bloom, FXAA or depth of field: with
     // them a thumbnail cost about as much as a full Scene view frame (tests/test_thumbnail_render_cost.cpp). The scope also keeps
@@ -17219,6 +17222,31 @@ static void AnimFocusBounds(GameObject* go, Vec3& center, float& radius) {
         if (g->transform) for (Transform* c : g->transform->Children()) if (c) collect(c->gameObject);
     };
     collect(go);
+    // With meshes: the box around them in WORLD space (each mesh's bounds corners transformed: imported meshes are often authored in
+    // cm with the unit fix on an ANCESTOR's scale), its centre and half its diagonal. A small model is framed by its own size (round
+    // 7: the 2 cm cube of cube_compressed_arrays.fbx was framed as if 1 m across, a speck in its Project picture), and objects with
+    // nothing to draw (an empty root, a light) do not pull the frame off the model.
+    Vec3 lo{0, 0, 0}, hi{0, 0, 0}; bool any = false;
+    for (GameObject* g : all) {
+        auto* mr = g->transform ? g->GetComponent<MeshRenderer>() : nullptr;
+        if (!mr || mr->mesh.vertices.empty()) continue;
+        Vec3 ml, mh; mr->DisplayMesh().Bounds(ml, mh);
+        const Mat4 l2w = g->transform->LocalToWorldMatrix();
+        for (int c = 0; c < 8; ++c) {
+            const Vec3 w = l2w.MultiplyPoint({c & 1 ? mh.x : ml.x, c & 2 ? mh.y : ml.y, c & 4 ? mh.z : ml.z});
+            if (!std::isfinite(w.x) || !std::isfinite(w.y) || !std::isfinite(w.z)) continue;
+            if (!any) { lo = hi = w; any = true; continue; }
+            lo = Vec3{std::min(lo.x, w.x), std::min(lo.y, w.y), std::min(lo.z, w.z)};
+            hi = Vec3{std::max(hi.x, w.x), std::max(hi.y, w.y), std::max(hi.z, w.z)};
+        }
+    }
+    if (any) {
+        center = (lo + hi) * 0.5f;
+        const Vec3 half = (hi - lo) * 0.5f;
+        radius = std::max(0.001f, std::sqrt(Vec3::Dot(half, half)));
+        return;
+    }
+    // No mesh: the objects' pivots, each with a small reach.
     center = Vec3{0, 0, 0}; int n = 0;
     for (GameObject* g : all) if (g->transform) { center = center + g->transform->Position(); ++n; }
     if (n == 0) { center = go && go->transform ? go->transform->Position() : Vec3{0, 0, 0}; radius = 1.0f; return; }
@@ -17226,26 +17254,14 @@ static void AnimFocusBounds(GameObject* go, Vec3& center, float& radius) {
     radius = 0.0f;
     for (GameObject* g : all) {
         if (!g->transform) continue;
-        Vec3 p = g->transform->Position();
-        float r = 0.3f;
-        if (auto* mr = g->GetComponent<MeshRenderer>(); mr && !mr->mesh.vertices.empty()) {
-            // Measure in WORLD space (transform the bounds corners): imported
-            // meshes are often authored in cm with the unit fix parked on an
-            // ANCESTOR's scale — using the raw mesh size framed the camera ~100x
-            // too far away and the preview showed nothing but fog/void.
-            Vec3 lo, hi; mr->DisplayMesh().Bounds(lo, hi);
-            Mat4 l2w = g->transform->LocalToWorldMatrix();
-            for (int c = 0; c < 8; ++c) {
-                Vec3 wpt = l2w.MultiplyPoint({c & 1 ? hi.x : lo.x, c & 2 ? hi.y : lo.y, c & 4 ? hi.z : lo.z});
-                Vec3 dd = wpt - p;
-                r = std::max(r, std::sqrt(Vec3::Dot(dd, dd)));
-            }
-        }
-        Vec3 d = p - center;
-        radius = std::max(radius, std::sqrt(Vec3::Dot(d, d)) + r);
+        Vec3 d = g->transform->Position() - center;
+        radius = std::max(radius, std::sqrt(Vec3::Dot(d, d)) + 0.3f);
     }
     if (radius < 0.5f) radius = 0.5f;
 }
+// The near clip distance for a camera framing something `radius` across from `dist` away: close enough for a 2 cm model, far enough
+// for depth precision on a large one.
+static float FramedNearClip(float radius, float dist) { return std::clamp(std::min(radius * 0.05f, dist * 0.25f), 0.0005f, 0.05f); }
 
 // A live, auto-framed 3D preview of the object being animated, embedded right in the
 // Animation tab (drag to orbit, wheel to zoom). It renders the live scene — so it
@@ -17274,7 +17290,7 @@ static void DrawAnimPreview(EditorState& ed, GameObject* go,
     float h = w * 0.6f;
     if (size.x > 0.0f && size.y > 0.0f) { w = std::max(80.0f, size.x); h = std::max(60.0f, size.y); }
     Mat4 view = Mat4::LookAt(eye, center, Vec3::Up);
-    Mat4 proj = Mat4::Perspective(45.0f, w / h, 0.05f, 4000.0f);
+    Mat4 proj = Mat4::Perspective(45.0f, w / h, FramedNearClip(radius, dist), std::max(4000.0f, dist * 8.0f));
     // Show ONLY the object being animated: temporarily hide everything outside its
     // subtree (lights stay on so the shading matches the scene), render, restore.
     static GameObject* s_lastGo = nullptr;
@@ -23355,25 +23371,11 @@ void DrawInspector(EditorState& ed) {
     char nameBuf[128];
     std::strncpy(nameBuf, go->name.c_str(), sizeof(nameBuf) - 1);
     nameBuf[sizeof(nameBuf) - 1] = '\0';
-    // Leave room on the right for the Static + Lock toggles.
-    float staticW = ImGui::CalcTextSize("Static").x + ImGui::CalcTextSize("Lock").x +
-                    ImGui::GetFrameHeight() * 2.0f +
-                    (ImGui::GetStyle().ItemInnerSpacing.x + ImGui::GetStyle().ItemSpacing.x) * 2.0f;
-    // Narrow Inspector: the name gets the whole row and Static / Lock drop below it.
-    const bool narrowHdr = ImGui::GetContentRegionAvail().x - staticW < 120.0f;
-    ImGui::SetNextItemWidth(narrowHdr ? -1.0f : ImGui::GetContentRegionAvail().x - staticW);
+    // The name fills the row. Static and Lock come after Tag and Layer (Save as Prefab at the right of Lock's row), each on a row of its own with its label in the Inspector's label
+    // column (round 7: they sat after the name with their labels on the right of their boxes).
+    ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::InputText("##name", nameBuf, sizeof(nameBuf))) { go->name = nameBuf; ed.dirty = true; }
     oked::FieldTip("##name");
-    if (!narrowHdr) ImGui::SameLine();
-    if (ImGui::Checkbox("Static", &go->isStatic)) ed.dirty = true;
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Marks the object as non-moving (saved with the scene)");
-    ImGui::SameLine();
-    {
-        bool lk = go->editorLocked;
-        if (ImGui::Checkbox("Lock", &lk)) { ed.PushUndo(); SetLockedRecursive(go, lk); ed.dirty = true; }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Lock this object in the Scene view: it (and its children) can't be click-selected there");
-    }
 
     // Row 2: Tag dropdown + Save-as-Prefab.
     // The project's tag list (okay::Tags: the built-ins, then the custom tags saved in project.okayproj),
@@ -23447,8 +23449,16 @@ void DrawInspector(EditorState& ed) {
         }
         ImGui::EndCombo();
     }
+    if (ImGui::Checkbox("Static", &go->isStatic)) ed.dirty = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Marks the object as non-moving (saved with the scene)");
+    {
+        bool lk = go->editorLocked;
+        if (ImGui::Checkbox("Lock", &lk)) { ed.PushUndo(); SetLockedRecursive(go, lk); ed.dirty = true; }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Lock this object in the Scene view: it (and its children) can't be click-selected there");
+    }
     float btnW = ImGui::CalcTextSize("Save as Prefab").x + ImGui::GetStyle().FramePadding.x * 2;
-    {   // right-aligned, on the Layer row when it fits, else on its own row
+    {   // right-aligned, on the Lock row when it fits, else on its own row
         const bool same = SameLineOrWrap(btnW);
         float avail = ImGui::GetContentRegionAvail().x;
         if (avail > btnW) {

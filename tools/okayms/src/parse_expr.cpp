@@ -60,7 +60,7 @@ bool Parser::init_list_temp(const Type& list_type, Node* out) {
             if (!special_call(elem.struct_id, "<ctor>", node_addr(node_name(name)), std::move(cargs), &ctor_stmt))
                 return false;
             stmt_pre.push_back(std::move(ctor_stmt));
-            if (has_dtor) stmt_temps.push_back(Temp{name, elem.struct_id});
+            if (has_dtor) add_stmt_temp(name, elem.struct_id);
         }
         Local hidden;
         hidden.name = "__ilo" + std::to_string(tmp_count++);
@@ -322,7 +322,7 @@ bool Parser::braced_temp(int bsid, Node* out) {
             stmt.kids.push_back(std::move(assign));
             stmt_pre.push_back(std::move(stmt));
         }
-        if (class_needs_dtor(structs[static_cast<size_t>(bsid)])) stmt_temps.push_back(Temp{hidden.name, bsid});
+        if (class_needs_dtor(structs[static_cast<size_t>(bsid)])) add_stmt_temp(hidden.name, bsid);
     *out = node_name(hidden.name);
     return true;
 }
@@ -405,7 +405,7 @@ bool Parser::parse_lambda(Node* out) {
                     if (t.base != 3 && !convert_class(&init, t)) return false;
                     stmt_pre.push_back(make_in_place_stmt(hidden.name, std::move(init)));
                 }
-                if (obj_needs_dtor(t)) stmt_temps.push_back(Temp{hidden.name, t.struct_id});
+                if (obj_needs_dtor(t)) add_stmt_temp(hidden.name, t.struct_id);
                 c.src = hidden.name;
             }
             caps.push_back(c);
@@ -2362,7 +2362,7 @@ bool Parser::parse_unary(Node* out) {
                 if (!special_call(csid, "<ctor>", node_addr(node_name(hidden.name)), std::move(cargs), &ctor_stmt))
                     return false;
                 stmt_pre.push_back(std::move(ctor_stmt));
-                if (class_needs_dtor(structs[static_cast<size_t>(csid)])) stmt_temps.push_back(Temp{hidden.name, csid});
+                if (class_needs_dtor(structs[static_cast<size_t>(csid)])) add_stmt_temp(hidden.name, csid);
                 *out = node_name(hidden.name);
                 return parse_postfix(out);
             }
@@ -3134,7 +3134,7 @@ bool Parser::parse_postfix(Node* out) {
                     stmt.kids.push_back(std::move(assign));
                     stmt_pre.push_back(std::move(stmt));
                     if (class_needs_dtor(structs[static_cast<size_t>(call_type.struct_id)]))
-                        stmt_temps.push_back(Temp{hidden.name, call_type.struct_id});
+                        add_stmt_temp(hidden.name, call_type.struct_id);
                     *out = node_name(hidden.name);
                 }
             }
@@ -3329,7 +3329,7 @@ bool Parser::parse_expr(int min_prec, Node* out) {
                     // A class with a destructor: the hidden object is destroyed after the full expression, like any
                     // temporary ([class.temporary]).
                     if (class_needs_dtor(structs[static_cast<size_t>(ta.struct_id)]))
-                        stmt_temps.push_back(Temp{hidden.name, ta.struct_id});
+                        add_stmt_temp(hidden.name, ta.struct_id);
                     *out = node_name(hidden.name);
                     continue;
                 }

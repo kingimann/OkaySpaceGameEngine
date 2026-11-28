@@ -5148,13 +5148,29 @@ struct Parser {
         // A by-value argument the caller made (Round 37): its exception record. At the end of the statement the record
         // is taken off the list, and the object is destroyed only if the call it was made for was never reached
         // (`c && f(C(1))`); otherwise the callee owns and destroys it.
+        // Round 38: every statement temporary with a destructor made in a file that throws or catches has a record
+        // (add_stmt_temp), so unwinding destroys it when a later part of the statement throws ([except.ctor] 2).
         std::string rec{};
+        bool handed = false;  // the record belongs to a by-value argument that a call takes over
+        bool kept = false;    // the object outlives the statement (return of a temporary): only the record ends
     };
+    // A temporary of class sid, made by the last statement in stmt_pre, that the end of the statement destroys
+    // (stmt_temps). In a file with exceptions it is recorded right after it is made (Round 38; before, `f().g()` with g
+    // throwing and `h(C(1), boom())` left the temporary alive).
+    void add_stmt_temp(const std::string& name, int sid) {
+        Temp t{name, sid};
+        if (eh_ && cur_locals != nullptr && find_method(sid, "<dtor>", 0) != nullptr) {
+            const int before = eh_count;
+            if (!eh_push_object(&stmt_pre, node_addr(node_name(name)), sid, 0, cur_locals)) return;
+            if (eh_count > before) t.rec = "__eh" + std::to_string(eh_count - 1);
+        }
+        stmt_temps.push_back(std::move(t));
+    }
     // The statement-end action for a temporary: its destructor, or for a handed-over argument the runtime's
     // __okay_eh_end_arg.
     bool temp_end_call(const Temp& t, Node* out) {
         if (!t.rec.empty()) {
-            *out = eh_call("__okay_eh_end_arg", {node_name(t.rec)});
+            *out = eh_call(t.kept ? "__okay_eh_unlink" : "__okay_eh_end_arg", {node_name(t.rec)});
             return true;
         }
         return special_call(t.sid, "<dtor>", node_addr(node_name(t.name)), {}, out);
@@ -5166,7 +5182,13 @@ struct Parser {
         for (size_t i = stmt_temps.size(); i-- > 0;) {
             Temp& t = stmt_temps[i];
             if (t.name != arg->text) continue;
-            if (t.sid != pt.struct_id || !t.rec.empty()) return false;
+            if (t.sid != pt.struct_id || t.handed) return false;
+            if (!t.rec.empty()) {
+                // Recorded when it was made (add_stmt_temp): the call takes the same record over.
+                t.handed = true;
+                arg->handoff = t.rec;
+                return true;
+            }
             if (!eh_) {
                 stmt_temps.erase(stmt_temps.begin() + static_cast<std::ptrdiff_t>(i));
                 return true;
@@ -5179,6 +5201,7 @@ struct Parser {
             stmt_pre.push_back(rec_store(rec, 3, node_name(dm->qname)));
             stmt_pre.push_back(eh_call("__okay_eh_push", {node_name(rec)}));
             t.rec = rec;
+            t.handed = true;
             arg->handoff = rec;
             return true;
         }
@@ -5210,7 +5233,7 @@ struct Parser {
         stmt_pre.push_back(std::move(stmt));
         if (destroy && t.base == 3 && t.pointers == 0 && t.struct_id >= 0 &&
             class_needs_dtor(structs[static_cast<size_t>(t.struct_id)]))
-            stmt_temps.push_back(Temp{hidden.name, t.struct_id});
+            add_stmt_temp(hidden.name, t.struct_id);
         return hidden.name;
     }
     // Arguments for a call: a reference parameter gets the address of its argument, a class
@@ -5309,7 +5332,7 @@ struct Parser {
                     stmt_pre.push_back(std::move(call));
                     // A by-value parameter is destroyed by the callee (see below); a reference's temporary here.
                     const bool dtor = class_needs_dtor(structs[static_cast<size_t>(pt.struct_id)]);
-                    if (pt.is_ref && dtor) stmt_temps.push_back(Temp{hidden.name, pt.struct_id});
+                    if (pt.is_ref && dtor) add_stmt_temp(hidden.name, pt.struct_id);
                     arg = pt.is_ref ? node_addr(node_name(hidden.name)) : node_name(hidden.name);
                     if (!pt.is_ref && dtor && eh_) {
                         // Until the call it belongs to the caller: unwinding destroys it if an argument evaluated
@@ -5322,7 +5345,7 @@ struct Parser {
                             const std::string rec = "__eh" + std::to_string(eh_count - 1);
                             for (Node& n : rec_nodes) stmt_pre.push_back(std::move(n));
                             arg.handoff = rec;
-                            stmt_temps.push_back(Temp{hidden.name, pt.struct_id, rec});
+                            stmt_temps.push_back(Temp{hidden.name, pt.struct_id, rec, true});
                         }
                     }
                     continue;
@@ -5414,7 +5437,7 @@ struct Parser {
                     Node pushed = eh_call_value("__okay_eh_push_at", {node_name(rec), std::move(call)}, cm->ret);
                     deref.kids.push_back(std::move(pushed));
                     deref.handoff = rec;
-                    stmt_temps.push_back(Temp{hidden.name, pt.struct_id, rec});
+                    stmt_temps.push_back(Temp{hidden.name, pt.struct_id, rec, true});
                 } else {
                     deref.kids.push_back(std::move(call));
                 }
@@ -9856,6 +9879,7 @@ struct Parser {
         add("__okay_throw_built", v, {p, i, cp, p});
         add("__okay_eh_push_at", p, {p, p});
         add("__okay_eh_end_arg", v, {p});
+        add("__okay_eh_unlink", v, {p});
     }
 
     static bool contains_return(const Node& n) {

@@ -922,7 +922,11 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
                     value.text.compare(0, 4, "__tn") == 0) {  // __tn: the chosen value of c ? a : b
                     for (size_t ti = 0; ti < stmt_temps.size(); ++ti)
                         if (stmt_temps[ti].name == value.text) {
-                            stmt_temps.erase(stmt_temps.begin() + static_cast<std::ptrdiff_t>(ti));
+                            // Recorded for unwinding (Round 38): the record still ends with the statement.
+                            if (!stmt_temps[ti].rec.empty() && !stmt_temps[ti].handed)
+                                stmt_temps[ti].kept = true;
+                            else
+                                stmt_temps.erase(stmt_temps.begin() + static_cast<std::ptrdiff_t>(ti));
                             break;
                         }
                 } else {

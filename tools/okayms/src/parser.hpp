@@ -7602,6 +7602,28 @@ struct Parser {
             stmt_pre.resize(ctor_pre_base);
             pre.push_back(std::move(call));
         };
+        // Reads a default member initializer's list at token `brace` with `read`, on statement lists of its own: what
+        // the reading put before it goes to `pre`, and the ends of its temporaries to `after` (to follow the member's
+        // construction). False when `read` failed (or a temporary's end could not be made).
+        auto read_list_at = [&](size_t brace, std::vector<Node>* after, const std::function<bool()>& read) {
+            const size_t saved_at = at;
+            std::vector<Node> keep_pre = std::move(stmt_pre);
+            std::vector<Temp> keep_temps = std::move(stmt_temps);
+            stmt_pre.clear();
+            stmt_temps.clear();
+            at = brace;
+            bool ok = read();
+            at = saved_at;
+            for (Node& n : stmt_pre) pre.push_back(std::move(n));
+            for (size_t ti = stmt_temps.size(); ok && ti-- > 0;) {
+                Node dt;
+                if (!temp_end_call(stmt_temps[ti], &dt)) ok = false;
+                else after->push_back(std::move(dt));
+            }
+            stmt_pre = std::move(keep_pre);
+            stmt_temps = std::move(keep_temps);
+            return ok;
+        };
         struct Init {
             std::string name;
             std::vector<Node> args;
@@ -7897,25 +7919,8 @@ struct Parser {
                         init_list_ctor_at_pos(field.type.struct_id, brace, &list_type)) {
                         // std::vector<std::string> options{"a", "b"}; as a default member initializer: the constructor
                         // that takes an initializer_list ([over.match.list], [class.base.init] 9).
-                        const size_t saved_at = at;
-                        std::vector<Node> keep_pre = std::move(stmt_pre);
-                        std::vector<Temp> keep_temps = std::move(stmt_temps);
-                        stmt_pre.clear();
-                        stmt_temps.clear();
-                        at = brace;
                         Node list;
-                        const bool ok = init_list_temp(list_type, &list);
-                        at = saved_at;
-                        for (Node& n : stmt_pre) pre.push_back(std::move(n));
-                        for (size_t ti = stmt_temps.size(); ok && ti-- > 0;) {
-                            Node dt;
-                            if (!temp_end_call(stmt_temps[ti], &dt))
-                                return false;
-                            after.push_back(std::move(dt));
-                        }
-                        stmt_pre = std::move(keep_pre);
-                        stmt_temps = std::move(keep_temps);
-                        if (!ok) return false;
+                        if (!read_list_at(brace, &after, [&]() { return init_list_temp(list_type, &list); })) return false;
                         args.push_back(std::move(list));
                     } else if (init == nullptr && field.init_at >= 0 && field.init_aggr && field.type.is_array() &&
                                field.type.more.empty() && field.type.base == 3 && tokens[brace].kind == TLBrace &&
@@ -7923,27 +7928,13 @@ struct Parser {
                         // `Vec2 uv[3] = {{0, 0}, {0, 0}, {0, 0}};` as a default member initializer (Ac3dReader.cpp's
                         // OTri; Round 39): each element made from its item or its own list, as a local array's are
                         // ([dcl.init.aggr] 4, [class.base.init] 9). Before, "expected an expression" at the inner '{'.
-                        const size_t saved_at = at;
-                        std::vector<Node> keep_pre = std::move(stmt_pre);
-                        std::vector<Temp> keep_temps = std::move(stmt_temps);
-                        stmt_pre.clear();
-                        stmt_temps.clear();
-                        at = brace;
-                        Node list;
-                        bool ok = parse_init(&list);
-                        at = saved_at;
                         std::vector<Node> calls;
                         const Node member = node_this_field(field.name);
-                        if (ok) ok = array_init_calls(field.name, field.type, list, &calls, &member);
-                        for (Node& n : stmt_pre) pre.push_back(std::move(n));
-                        for (size_t ti = stmt_temps.size(); ok && ti-- > 0;) {
-                            Node dt;
-                            if (!temp_end_call(stmt_temps[ti], &dt)) return false;
-                            after.push_back(std::move(dt));
-                        }
-                        stmt_pre = std::move(keep_pre);
-                        stmt_temps = std::move(keep_temps);
-                        if (!ok) return false;
+                        if (!read_list_at(brace, &after, [&]() {
+                                Node list;
+                                return parse_init(&list) && array_init_calls(field.name, field.type, list, &calls, &member);
+                            }))
+                            return false;
                         for (Node& c : calls) push_ctor_call(std::move(c));
                         for (Node& d : after) pre.push_back(std::move(d));
                         continue;

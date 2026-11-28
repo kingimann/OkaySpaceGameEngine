@@ -13,7 +13,7 @@
 #include "okay/Render/LwoReader.hpp"
 #include "okay/Core/Log.hpp"
 #include <iterator>
-#include "okay/Core/BuildPipeline.hpp"
+#include "okay/Core/StringId.hpp"
 #include "okay/Core/Paths.hpp"
 #include <cstdlib>
 #include <cstring>
@@ -1279,7 +1279,7 @@ std::string WriteEmbeddedImage(const std::string& modelPath, int index, const st
     std::error_code ec;
     fs::path abs = fs::absolute(fs::u8path(modelPath), ec);
     if (ec) abs = fs::u8path(modelPath);
-    char key[17]; std::snprintf(key, sizeof key, "%016llx", (unsigned long long)buildpipe::HashText(abs.lexically_normal().generic_u8string()));
+    char key[17]; std::snprintf(key, sizeof key, "%016llx", (unsigned long long)StringId::HashOf(abs.lexically_normal().generic_u8string()));
     const fs::path dir = fs::u8path(Paths::Join(Paths::CacheDir(), "embedded")) / key;
     if (!Paths::EnsureDir(dir.u8string())) return {};
     fs::path out = dir / fs::u8path(modelPath).stem(); out += "_tex" + std::to_string(index) + ext;

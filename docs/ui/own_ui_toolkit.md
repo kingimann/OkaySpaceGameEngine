@@ -3827,3 +3827,20 @@ Play page at 900 x 760 with an exported game that has a cover. Pictures are outs
 
 **Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU, the editor at 125% and 150% for this round's
 changes.
+
+## 39. Round 8: cut hints, Tab into scrolled dialogs, default buttons, a focus ring with any accent (2026-11-28)
+
+The coordinator's round 8 list: round 7's leftovers, an audit of the editor and the launcher at 100%, 125% and 150%, then the
+keyboard and the focus.
+
+| Item | What was wrong | Change | Test |
+|---|---|---|---|
+| The Console's command hint was cut mid-word with no sign | an empty field drew its hint as it was, cut by the field's clip | the hint ends in "..." when it does not fit (`ui_core::fitWithDots`, the cutting rule buttons and dock tabs use) | `okayui_windows` `TestHintEndsInDots` (2 failures before); `okayui_port_scenemanager` golden updated ("Filter scen" is now "Filter ...") |
+| Tab into a scrolled dialog left the focused control out of sight | only rows walked with the arrows inside a child region were brought into view | the control Tab, Shift+Tab or the arrows move to is brought into view in what scrolls it: a scrolling child, a modal taller than the display, or the window (`navReveal`) | `okayui_windows` `TestTabRevealsScrolled` (5 failures before) |
+| Tab skipped a text field scrolled out of sight | a field wholly outside the clip returned before it joined the Tab order | it joins the Tab order before returning | same test (the field part) |
+| Enter did nothing in the editor's Save / Cancel dialogs | `SetItemDefaultFocus` was an empty call | in a modal that is appearing, the item before it gets the keyboard focus and its ring, once per opening, unless a text field has the keyboard; Enter or Space presses it; the keys are let go once the modal closes. Escape stays the dialog's own (the editor's dialogs call Cancel on it) | `okayui_windows` `TestDialogDefaultButton` (4 failures before) |
+| With an accent the person chose, the focus ring could disappear (a yellow or white accent on a light scheme: 1.1:1) | the ring is the accent | a ring under 3:1 on any surface a control sits on (WCAG 2.x non-text contrast) is moved toward the scheme's text colour until it is clear; the built-in accents are unchanged | `okayui_design` `TestFocusRingEveryDesign` (107 failures before, every design, scheme and four accents) |
+| Importing an .fbx wrote `<name>_tex0.png` next to the person's file (a glTF with images in a buffer did the same) | the embedded picture was written beside the model so the renderer could load it by path | it is written to the per-user cache, `Paths::CacheDir()/embedded/<key of the model's path>/`, again only when its bytes changed; one function for both readers (`WriteEmbeddedImage`, `ModelImport.hpp`) | `fbx_route` `EmbeddedPicturesGoToTheCache` (2 failures before) |
+| The thumbnail framing could not be tested (round 7 left it in `editor/main.cpp`) and repeated `Scene::WorldBounds` | | `editor/PreviewFraming.hpp`: `FrameObject` on `Scene::WorldBounds`, `FramePivots`, `FramedNearClip`, the thumbnail distance and view angle; objects switched off no longer count | `editor_preview_framing` (new) |
+
+**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU.

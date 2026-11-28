@@ -8264,6 +8264,27 @@ private:
             c->file = cur().file;
             if (eatKw("case")) {
                 c->expr = parseExpr();
+                // case KeyShift: in a member function defined outside its class, KeyShift a static
+                // constexpr member: a case label is a constant expression ([stmt.label] p2,
+                // [expr.const]), so the class's constant is its value (the class's member names
+                // are among the function's names there, pushMemberNames).
+                long cv = 0;
+                if (c->expr && c->expr->kind != Expr::Kind::Int && evalConst(*c->expr, cv)) {
+                    Pos cp{c->expr->line, c->expr->col, c->expr->file};
+                    auto lit = eInt(static_cast<std::uint64_t>(cv < 0 ? -cv : cv), cp);
+                    if (cv < 0) {
+                        // KeyCmd = static_cast<char>(153), -103 with a signed char: -(103)
+                        auto neg = std::make_unique<Expr>();
+                        neg->kind = Expr::Kind::Unary;
+                        neg->text = "-";
+                        neg->line = cp.line;
+                        neg->col = cp.col;
+                        neg->file = cp.file;
+                        neg->kids.push_back(std::move(lit));
+                        lit = std::move(neg);
+                    }
+                    c->expr = std::move(lit);
+                }
                 expectP(":", ":");
             } else if (eatKw("default")) {
                 expectP(":", ":");

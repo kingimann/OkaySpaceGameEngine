@@ -6,6 +6,6 @@
 
 namespace okaycc {
 namespace compiler {
-std::vector<Token> expandPacks(const std::vector<Token>& toks);
+std::vector<Token> expandPacks(std::vector<Token> toks);
 }  // namespace compiler
 }  // namespace okaycc

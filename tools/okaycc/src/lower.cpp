@@ -9,6 +9,7 @@ public:
     explicit Lowerer(Diagnostics& diags) : diags_(diags) {}
 
     Module run(Tu& tu) {
+        sizeMemo().clear();  // (keyed by the finished classes, which are each file's own)
         for (const auto& kv : canonStructs())
             if (kv.second) layoutOf(kv.second.get());
         for (auto& d : tu.decls)
@@ -3200,16 +3201,18 @@ Module lowerProgram(const std::string& source, Diagnostics& diags, const std::st
         if (!raw.back().file.empty()) file = raw.back().file;
     }
     std::vector<Token> toks;
+    toks.reserve(raw.size() + 1);
     for (Token& t : raw) {
         if (t.kind != Tok::Newline) toks.push_back(std::move(t));
     }
+    std::vector<Token>().swap(raw);  // (memory: one array of the file's tokens at a time)
     Token end;
     end.kind = Tok::End;
     end.file = std::move(file);
     end.line = line;
     end.column = col;
     toks.push_back(std::move(end));
-    Tu tu = frontEnd(toks, diags);
+    Tu tu = frontEnd(std::move(toks), diags);
     if (!diags.ok()) return {};
     Lowerer lowerer(diags);
     return lowerer.run(tu);

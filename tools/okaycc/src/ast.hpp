@@ -94,7 +94,7 @@ struct Expr {
     int litRank = 0;
     int line = 1;
     int col = 1;
-    std::string file;
+    FileName file;
     std::vector<std::unique_ptr<Expr>> kids;
     std::unique_ptr<Type> ty;
     SharedType checked;  // the type the checker gave the node (shared with its result)
@@ -151,7 +151,7 @@ struct Decl {
     std::vector<std::string> vt;  // vtable image: symbol per 8-byte slot ("" = zero)
     int line = 1;
     int col = 1;
-    std::string file;
+    FileName file;
     Decl();
     ~Decl();
 };
@@ -161,7 +161,7 @@ struct Stmt {
         Kind::Empty;
     int line = 1;
     int col = 1;
-    std::string file;
+    FileName file;
     std::vector<std::unique_ptr<Stmt>> stmts;
     std::unique_ptr<Expr> expr;
     std::unique_ptr<Expr> expr2;
@@ -385,7 +385,7 @@ int memberOffset(const std::string& tag, const std::string& field);
 int typeSize(const Type& t);
 
 // parser.cpp
-Tu frontEnd(const std::vector<Token>& toks, Diagnostics& diags);
+Tu frontEnd(std::vector<Token> toks, Diagnostics& diags);
 
 }  // namespace compiler
 }  // namespace okaycc

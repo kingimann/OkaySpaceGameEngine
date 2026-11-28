@@ -444,7 +444,7 @@ bool expandPrimaryClass(const std::vector<Token>& toks, std::size_t i, std::size
 
 }  // namespace
 
-std::vector<Token> expandPacks(const std::vector<Token>& toks) {
+std::vector<Token> expandPacks(std::vector<Token> toks) {
     bool any = false;
     for (std::size_t i = 0; i + 1 < toks.size() && !any; ++i)
         if (isPunct(toks[i], "...") && i > 0 && (isWord(toks[i - 1], "typename") || isWord(toks[i - 1], "class")))

@@ -41,7 +41,7 @@ struct Parsed {
     std::string name;
     int line = 1;
     int col = 1;
-    std::string file;
+    FileName file;
     std::vector<Mod> mods;
 };
 
@@ -151,7 +151,7 @@ public:
             {"__okay_eh_resume", 0, {}}, {"__okay_eh_rethrow", 0, {}}, {"__okay_throw", 0, {2, 5, 2}},
             {"__okay_setjmp", 2, {4}},  {"__okay_alloc", 3, {2}},
         };
-        Pos p{1, 1, toks_.empty() ? std::string() : toks_[0].file};
+        Pos p{1, 1, toks_.empty() ? FileName() : toks_[0].file};
         auto make = [&](int code) -> std::unique_ptr<Type> {
             switch (code) {
             case 0: return ty(Type::Kind::Void);
@@ -197,7 +197,7 @@ public:
         for (char ch : unitFile()) sfx += std::isalnum(static_cast<unsigned char>(ch)) ? ch : '_';
         tu.unitSfx = sfx;
         if (globalInit_.empty() && globalObjs_.empty()) return;
-        Pos p{1, 1, toks_.empty() ? std::string() : toks_[0].file};
+        Pos p{1, 1, toks_.empty() ? FileName() : toks_[0].file};
         auto mk = [&](const std::string& name, std::unique_ptr<Stmt> body) {
             auto d = std::make_unique<Decl>();
             d->name = name;
@@ -1263,7 +1263,7 @@ private:
     struct Pos {
         int line = 1;
         int col = 1;
-        std::string file;
+        FileName file;
     };
     Pos here() const {
         Pos p;
@@ -9630,14 +9630,27 @@ static std::vector<Token> hoistFriends(const std::vector<Token>& in) {
 // Parse and check. A function template called without explicit arguments is only known after the
 // checker has deduced them, so the file is parsed again with the new instance requests until none
 // are new (at most eight rounds).
-Tu frontEnd(const std::vector<Token>& raw, Diagnostics& diags) {
+Tu frontEnd(std::vector<Token> raw, Diagnostics& diags) {
     instRequests().clear();
-    const std::vector<Token> toks = expandPacks(hoistFriends(threadLocalsAsStatic(expandNamespaceAliases(dropAttributesAndInlineNamespaces(raw)))));
+
+    // The token passes one after another, each array freed once the next is made: at most two
+    // arrays of the file's tokens at a time, and one while the file is parsed and checked (a
+    // nested call kept all six alive to its end, and the caller's two stayed for the whole check).
+    raw = dropAttributesAndInlineNamespaces(raw);
+    raw = expandNamespaceAliases(raw);
+    raw = threadLocalsAsStatic(raw);
+    raw = hoistFriends(raw);
+    const std::vector<Token> toks = expandPacks(std::move(raw));
     Tu result;
     for (int round = 0; round < 8; ++round) {
         Diagnostics local;
         instDirty() = false;
         specChecks().clear();
+        // The finished classes are this round's own: each round parses the file again and
+        // registers them anew, and a class of an earlier round, or of an earlier file compiled in
+        // the same process (the tests compile many), must not answer for one of this one's (a copy
+        // of a finished class keeps only its name: cloneType).
+        canonStructs().clear();
         const std::clock_t t0 = std::clock();
         Parser parser(toks, local);
         Tu tu = parser.parseTu();
@@ -9729,7 +9742,8 @@ void checkSource(const std::string& source, Diagnostics& diags, const std::strin
     end.line = line;
     end.column = col;
     toks.push_back(std::move(end));
-    Tu tu = frontEnd(toks, diags);
+    std::vector<Token>().swap(raw);
+    Tu tu = frontEnd(std::move(toks), diags);
     (void)tu;
 }
 

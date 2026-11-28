@@ -97,6 +97,11 @@ bool finishedClassCopy(const Type& t) {
 }
 
 std::unique_ptr<Type> cloneType(const Type& t, bool withDefaults) {
+    // A copy of a finished class (a variable's, a field's or an expression's class type) keeps its
+    // name and facts only, as pointers to it already did: its members are read from the finished
+    // class (canonOf). A full copy at every object of a class was most of the compiler's memory on
+    // the engine's largest files (a class with a hundred member functions, copied with each value).
+    if (t.kind == Type::Kind::Struct && finishedClassCopy(t)) return classByName(t);
     auto n = std::make_unique<Type>();
     n->kind = t.kind;
     n->tag = t.tag;

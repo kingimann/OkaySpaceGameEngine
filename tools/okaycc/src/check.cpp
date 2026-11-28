@@ -215,7 +215,7 @@ private:
     int quiet_ = 0;  // above 0: a probing check that must not report
     void err(int line, int col, const std::string& msg) {
         if (quiet_ > 0) return;
-        diags_.error(file_.empty() ? "t.c" : file_, line, col, msg + (std::getenv("OKDBG") && curFn_ ? " [in " + curFn_->name + "]" : std::string()));
+        diags_.error(file_.empty() ? "t.c" : file_, line, col, msg + (std::getenv("OKDBG") && curFn_ ? " [in " + curFn_->name + " at line " + std::to_string(stmtLine_) + "]" : std::string()));
     }
 
     std::unique_ptr<Type> prim(Type::Kind k) {
@@ -3805,9 +3805,21 @@ private:
             }
             std::vector<ET> argTypes;
             std::vector<bool> braced;  // f({a, b}): the list's first element stands for it below
+            std::set<std::size_t> emptyList;  // f({}): those arguments
             for (std::size_t i = 1; i < e.kids.size(); ++i) {
                 const Expr& k = *e.kids[i];
                 const bool list = k.kind == Expr::Kind::Brace && !k.kids.empty() && k.kids[0];
+                if (k.kind == Expr::Kind::Brace && k.kids.empty()) {
+                    // f({}): an empty list deduces nothing, not even an initializer_list<T>
+                    // ([temp.deduct.call] p1); it initializes a non-deduced parameter (std::vector<Type>
+                    // given {}, Script/EngineApiInternal.hpp's method).
+                    ET none;
+                    none.type = prim(Type::Kind::Void);
+                    argTypes.push_back(std::move(none));
+                    braced.push_back(true);
+                    emptyList.insert(i - 1);
+                    continue;
+                }
                 ++quiet_;
                 ET a = list ? checkExpr(*k.kids[0]) : ET{};
                 --quiet_;
@@ -3838,6 +3850,10 @@ private:
                         const Type* pt = cand.fn->params[i].type.get();
                         if (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
                         std::string elem;
+                        if (pt && isInitListType(pt) && emptyList.count(i)) {
+                            ok = false;
+                            continue;
+                        }
                         if (pt && isInitListType(pt)) {
                             std::size_t lt = pt->tag.find('<');
                             elem = pt->tag.substr(lt + 1, pt->tag.size() - lt - 2);
@@ -6676,7 +6692,9 @@ private:
     }
 
     std::set<std::string> voidRv_;  // hidden return values (__rvN) of a void call: dropped
+    int stmtLine_ = 0;  // the line of the statement being checked (for OKDBG messages)
     void checkStmt(Stmt& s) {
+        stmtLine_ = s.line;
         // Kept results (memo_) are only for the statement being checked.
         if (s.kind != Stmt::Kind::Block) {
             memo_.clear();

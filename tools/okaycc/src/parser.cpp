@@ -3063,12 +3063,14 @@ private:
             }
         }
         std::string tplShort;
+        bool localRenamed = false;  // a local class given a tag of its own (its name is still the short one)
         if (!tag.empty() && bodyDepth_ > 0 && classStack_.empty() && (isP("{") || isP(":")) && structs_.count(tag) &&
             structs_[tag] && !structs_[tag]->params.empty()) {
             // A local class ([class.local]) whose name another function's local class already has
             // (each instance of a template defines its own): a tag of its own, the name as written.
             tplShort = shortName(tag);
             tag += "__local" + std::to_string(localClassN_++);
+            localRenamed = true;
         }
         if (tag.empty() && !isUnion && (bodyDepth_ > 0 || !classStack_.empty()) && isP("{") && [&] {
                 // only one with a declarator after its body (an anonymous member, struct { .. };,
@@ -3644,7 +3646,9 @@ private:
                     // ([class.nest] p1): UISkeleton::Bar made gx::Bar(..) a cast, Random::State
                     // took the place of lua::State.
                     const bool nested = classStack_.size() > 1 && classStack_[classStack_.size() - 2];
-                    if (tplShort.empty() && !nested && classOuter_ < tscopes_.size()) {
+                    if ((tplShort.empty() || localRenamed) && !nested && classOuter_ < tscopes_.size()) {
+                        // (a second function's local class Cand, tagged Cand__localN, is Cand in its
+                        // own block too: std::vector<Cand> there, [class.local] p1)
                         if (classOuter_ == 0 && bodyDepth_ == 0) shadowBareName(shortTag, *t);
                         tscopes_[classOuter_][shortTag] = cloneType(*t);
                     }

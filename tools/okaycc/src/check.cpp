@@ -700,6 +700,29 @@ private:
             if (e.text == "&") {
                 ET inner = checkExpr(*e.kids[0]);
                 if (inner.bad) return bad(e.line, e.col);
+                Expr& k0 = *e.kids[0];
+                if (!inner.lvalue && (k0.kind == Expr::Kind::Assign || k0.kind == Expr::Kind::Pre) && !k0.kids.empty() &&
+                    k0.kids[0] && (k0.kind == Expr::Kind::Pre || (k0.kids.size() == 2 && k0.kids[1]))) {
+                    // &(x = v), &(m[k] = g), &++x: a built-in assignment or prefix ++ is an lvalue,
+                    // its left operand ([expr.ass] p1, [expr.pre.incr] p1). The left operand is
+                    // evaluated once: (p = &x, *p = v, p) with a hidden pointer p.
+                    ET lhs = checkExpr(*k0.kids[0]);
+                    if (!lhs.bad && lhs.lvalue && lhs.type && lhs.type->kind != Type::Kind::Reference &&
+                        lhs.type->kind != Type::Kind::Function) {
+                        std::string ptr = newTemp(*ptrTo(cloneType(*lhs.type)), e, false);
+                        auto setP = eAssignNode(mkName(ptr, e), eUnary("&", std::move(k0.kids[0]), e), e);
+                        k0.kids[0] = eUnary("*", mkName(ptr, e), e);
+                        k0.checked.reset();
+                        auto first = eCommaNode(std::move(setP), std::move(e.kids[0]), e);
+                        auto all = eCommaNode(std::move(first), mkName(ptr, e), e);
+                        e.kind = Expr::Kind::Comma;
+                        e.text.clear();
+                        e.ival = 0;
+                        e.kids = std::move(all->kids);
+                        e.checked.reset();
+                        return checkExprBody(e);
+                    }
+                }
                 if (!inner.lvalue && !(inner.type && inner.type->kind == Type::Kind::Function)) {
                     err(e.line, e.col, "operand of '&' is not an lvalue");
                     return bad(e.line, e.col);

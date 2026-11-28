@@ -8555,7 +8555,9 @@ private:
         if (!eatP("?")) return e;
         auto a = parseExpr();
         expectP(":", ":");
-        auto b = parseCond();
+        // The third operand is an assignment-expression ([expr.cond], [gram.expr]): c ? x = 1 : y = 2
+        // is c ? (x = 1) : (y = 2), not (c ? x = 1 : y) = 2 as in C.
+        auto b = parseAssign();
         auto c = std::make_unique<Expr>();
         c->kind = Expr::Kind::Cond;
         c->line = e->line;

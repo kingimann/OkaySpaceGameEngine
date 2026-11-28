@@ -1631,6 +1631,29 @@ bool Parser::parse_unary(Node* out) {
         return parse_typeid(out) && parse_postfix(out);
     if (is(TIdent) && cur().text.compare(0, 5, "__is_") == 0 && at + 1 < tokens.size() && tokens[at + 1].kind == TLParen)
         return parse_type_trait(out);
+    if (is(TIdent) && cur().text == "alignof" && at + 1 < tokens.size() && tokens[at + 1].kind == TLParen) {
+        // alignof(type-id) ([expr.alignof]; Round 39, Memory.hpp's `alignof(std::max_align_t)`): a size_t constant; of a
+        // reference type, the referenced type's alignment, of an array, its element's.
+        next();
+        next();
+        Type ty;
+        bool imp = false;
+        bool exp = false;
+        if (!parse_type(&ty, &imp, &exp)) return false;
+        while (accept(TStar)) ++ty.pointers;
+        if (accept(TAmp) || accept(TAndAnd)) ty.is_ref = true;
+        if (!parse_brackets(&ty)) return false;
+        if (!expect(TRParen, "')'")) return false;
+        ty.is_ref = false;
+        ty.rref = false;
+        *out = Node{};
+        out->kind = Node::IntLit;
+        out->number = static_cast<uint64_t>(std::max(1, align_of(ty)));
+        out->type.base = 1;
+        out->type.wide = true;
+        out->type.is_unsigned = true;
+        return parse_postfix(out);
+    }
     if (is(TSizeof)) {
         next();
         // sizeof unary-expression has no parentheses ([expr.sizeof]); sizeof ( type ) has them.
@@ -2024,6 +2047,9 @@ bool Parser::parse_unary(Node* out) {
                 std::string open = current_ns;
                 while (!open.empty()) {
                     outer.push_back(open);
+                    // `using namespace ogre;` in a function of namespace okay names okay::ogre ([namespace.udir] 2):
+                    // bm::ReadSubmesh is then okay::ogre::bm::ReadSubmesh (Round 39, OgreXmlReader.cpp).
+                    for (const std::string& u : using_namespaces) outer.push_back(open + "::" + u);
                     const size_t cut = open.rfind("::");
                     open = cut == std::string::npos ? std::string() : open.substr(0, cut);
                 }

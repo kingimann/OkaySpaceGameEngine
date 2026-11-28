@@ -3,6 +3,9 @@
 namespace std {
 typedef unsigned long long size_t;
 typedef long long ptrdiff_t;
+// [support.types.layout] 5: a type whose alignment is that of every scalar type. Here double (8 bytes on x64, as the
+// compiler okay-ms stands in for has it; Round 39, Memory.hpp's `alignas(std::max_align_t)`).
+typedef double max_align_t;
 }
 // offsetof(type, member) ([support.types.layout] 1, ISO/IEC 9899 7.19 3): the member's offset in bytes, read as the
 // address of the member of an object placed at address 0 (Round 37, GLPainter.cpp's vertex attribute offsets).

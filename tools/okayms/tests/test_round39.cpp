@@ -232,6 +232,180 @@ int entry(void) {
 )OKMS", 0);
 }
 
+
+// Classes and members ([temp.inst] 3: the members of vector<Sel> made while Sel was only declared wait until it is
+// defined, Css.cpp; [dcl.init.aggr] 4 and [class.base.init] 9: an array member's default initializer with a list per
+// element, Ac3dReader.cpp's `Vec2 uv[3] = {{0, 0}, ...}`, and the silent wrong code it showed: a member
+// `std::vector<std::string> w[2] = {{"a", "b"}, {"c"}}` was read as one list of strings for the whole array and hung;
+// [dcl.align] and [expr.alignof], Memory.hpp; [dcl.init.aggr] 16 brace elision counted for overload choice,
+// GuidedHuman.cpp's `idx.assign(n, {0, 0, 0, 0})`). Round 38: "variable moved has the incomplete type Sel", "expected an
+// expression", "expected a field name", "not an address" (and the hang).
+static void r39_classes(Tally& tally) {
+    std::printf("r39_classes\n");
+    okayms_test::run_both(kRunEh, tally, "classes", R"OKMS(
+#include <array>
+#include <cstddef>
+#include <string>
+#include <vector>
+struct Sel;
+struct Pseudo { int kind = 0; std::vector<Sel> list; };
+struct Comp { std::string tag; std::vector<Pseudo> pseudos; };
+struct Sel { std::vector<Comp> parts; int spec = 0; };
+static bool parse_one(const std::string& t, Sel& s) { Comp c; c.tag = t; s.parts.push_back(c); s.spec = (int)t.size(); return true; }
+static bool parse_list(const std::string& text, std::vector<Sel>& out) {
+  for (int i = 0; i < 3; ++i) { Sel sel; if (!parse_one(text + std::to_string(i), sel)) return false; out.push_back(std::move(sel)); }
+  return !out.empty();
+}
+struct V2 { float x = 1, y = 2; };
+struct Named { std::string n; int k; Named(const char* s, int kk) : n(s), k(kk) {} };
+struct OTri { unsigned p[3] = {0, 0, 0}; V2 uv[3] = {{0, 0}, {5, 6}, {7, 8}}; int mat = 3; };
+struct Holder { Named items[2] = {{"first-long-name-on-heap", 1}, {"b", 2}}; std::vector<std::string> w[2] = {{"a", "b"}, {"c"}};
+  std::vector<int> nums[2] = {{1, 2}, {3}}; };
+struct alignas(16) Chunk { Chunk* next; std::size_t size; };
+struct M { char c; alignas(8) unsigned char data[3]; int k; };
+template <typename T> struct Slot { char tag; alignas(T) unsigned char data[sizeof(T)]; };
+struct alignas(32) Big { int x; };
+struct HasBig { char c; Big b; };
+int entry(void) {
+  std::vector<Sel> v;
+  CK(1, parse_list("div", v) && v.size() == 3 && v[2].parts[0].tag == "div2" && v[1].spec == 4);
+  Pseudo ps;
+  CK(2, parse_list("p", ps.list) && ps.list.size() == 3 && ps.list[0].parts[0].tag == "p0");
+  OTri t;
+  CK(3, t.uv[0].x == 0 && t.uv[1].y == 6 && t.uv[2].x == 7 && t.mat == 3 && t.p[2] == 0);
+  Holder h;
+  CK(4, h.items[0].n == "first-long-name-on-heap" && h.items[1].k == 2 && h.w[0].size() == 2 && h.w[0][1] == "b" &&
+        h.w[1][0] == "c" && h.nums[0].size() == 2 && h.nums[1][0] == 3);
+  CK(5, sizeof(Chunk) == 16 && alignof(Chunk) == 16 && sizeof(M) == 16 && alignof(M) == 8);
+  M m;
+  CK(6, (char*)&m.data[0] - (char*)&m == 8 && (char*)&m.k - (char*)&m == 12);
+  CK(7, sizeof(Slot<double>) == 16 && alignof(Slot<double>) == 8 && sizeof(Slot<char>) == 2);
+  CK(8, sizeof(Big) == 32 && alignof(Big) == 32 && sizeof(HasBig) == 64 && alignof(int) == 4 && alignof(char&) == 1);
+  std::vector<std::array<int, 4>> idx;
+  idx.assign(3, {1, 2, 3, 4});
+  CK(9, idx.size() == 3 && idx[2][3] == 4 && idx[0][0] == 1);
+  return 0;
+}
+)OKMS", 0);
+}
+
+// Functions and names: a reference to an array used as a value is the array's address ([conv.array]; silent wrong code
+// found here: the first element was read and used as the address), a template value parameter deduced from an array's
+// length ([temp.deduct.type] 8) with std::begin, std::end and std::size of arrays (FbxLegacy.hpp), the next function
+// template of the name when the first does not deduce, a call through a namespace nested in one a block's `using
+// namespace` names (OgreXmlReader.cpp), a pointer-to-class value in a loop condition with a temporary
+// (VsCustomNodes.cpp), a call with 51 arguments (SoftwareRendererMeshes.cpp) and GNU __attribute__((...)) passed over.
+// Round 38: exit 3 for the reference, "cannot deduce template argument N", "typename names no member type", "unknown
+// function bm::ReadGeom", "a temporary with a destructor in a loop condition is not supported here", "expression is
+// too deep", "expected a type".
+static void r39_functions(Tally& tally) {
+    std::printf("r39_functions\n");
+    okayms_test::run_both(kRunEh, tally, "functions", R"OKMS(
+#include <iterator>
+#include <string>
+#include <vector>
+static int* first(int (&a)[5]) { return a; }
+static int* mid(int (&a)[5]) { int* p = a; return p + 2; }
+template <typename T, std::size_t N> std::size_t cnt(T (&a)[N]) { return N; }
+struct Prop { std::string s; int n; };
+namespace okay {
+namespace {
+namespace ogre {
+struct Rd { int v = 3; };
+namespace bm {
+constexpr int kSub = 7;
+bool ReadGeom(Rd& r, int& out) { out = r.v; return true; }
+bool ReadSub(Rd& r, int& out) { out = r.v * 2; return true; }
+}  // namespace bm
+}  // namespace ogre
+}  // namespace
+static int Impl() {
+  using namespace ogre;
+  Rd r;
+  int a = 0, b = 0;
+  if (bm::kSub == 7 && bm::ReadGeom(r, a) && bm::ReadSub(r, b)) return a + b;
+  return -1;
+}
+}  // namespace okay
+struct Def { int id; };
+static Def g_defs[3] = {{1}, {2}, {3}};
+static const Def* Find(const std::string& name) { return name.size() < 6 ? &g_defs[name.size() % 3] : nullptr; }
+static const char* Prefix() { return "ab"; }
+static inline __attribute__((always_inline)) int twice(int x) { return 2 * x; }
+static long long many(int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, int a9, int b0, int b1, int b2,
+    int b3, int b4, int b5, int b6, int b7, int b8, int b9, int c0, int c1, int c2, int c3, int c4, int c5, int c6, int c7,
+    int c8, int c9, int d0, int d1, int d2, int d3, int d4, int d5, int d6, int d7, int d8, int d9, int e0, int e1, int e2,
+    int e3, int e4, int e5, int e6, int e7, int e8, int e9, int f0) {
+  return (long long)a0 + a9 * 2 + b5 * 3 + c9 * 5 + d4 * 7 + e8 * 11 + f0 * 13;
+}
+int entry(void) {
+  int v[5] = {1, 2, 3, 4, 5};
+  CK(1, first(v) == v && mid(v) == v + 2 && *mid(v) == 3);
+  const double d[2] = {1.5, 2.5};
+  CK(2, cnt(v) == 5 && cnt(d) == 2);
+  const Prop sp[] = {{"LocalStart", 1}, {"KTime", 2}, {"Time-long-enough-for-the-heap", 3}};
+  std::vector<Prop> span;
+  span.assign(std::begin(sp), std::end(sp));
+  CK(3, span.size() == 3 && span[2].s == "Time-long-enough-for-the-heap" && span[1].n == 2);
+  int sum = 0;
+  for (int* p = std::begin(v); p != std::end(v); ++p) sum += *p;
+  std::vector<int> w{1, 2};
+  CK(4, sum == 15 && std::size(v) == 5 && std::size(sp) == 3 && std::end(w) - std::begin(w) == 2);
+  CK(5, okay::Impl() == 9);
+  std::string n = "x", u = n;
+  int k = 2;
+  for (; Find(std::string(Prefix()) + u); ++k) u = n + "_" + std::to_string(k);
+  CK(6, k == 11 && u == "x_10");
+  CK(7, twice(21) == 42);
+  CK(8, many(1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 5, 0, 0, 0,
+           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 7) == 1 + 4 + 9 + 20 + 35 + 66 + 91);
+  return 0;
+}
+)OKMS", 0);
+}
+
+// Our own Win32 declarations added this round (Microsoft's public reference pages): the heap walk (GetProcessHeaps,
+// HeapLock, HeapWalk, PROCESS_HEAP_ENTRY; Memory.cpp), GetProcessTimes, and MsgWaitForMultipleObjectsEx with the QS_ and
+// MWMO_ values (OwnWin32.cpp). The layout and values must also hold with MinGW's headers (the g++ half), and the calls
+// are made for real under Wine. Round 38: "unknown function", "expected a field name".
+static void r39_win32_heap(Tally& tally) {
+    std::printf("r39_win32_heap\n");
+    const okayms_test::ProgramRun run{"r39", {"GetProcessHeaps", "HeapLock", "HeapUnlock", "HeapWalk", "GetCurrentProcess",
+                                              "GetProcessTimes", "GetSystemTimeAsFileTime", "GetProcessHeap",
+                                              "user32.dll:MsgWaitForMultipleObjectsEx"}};
+    okayms_test::run_both(run, tally, "win32_heap", R"OKMS(
+#include <windows.h>
+#define OFF(T, m) ((int)((char*)&((T*)0x1000)->m - (char*)0x1000))
+int entry(void) {
+  CK(1, sizeof(PROCESS_HEAP_ENTRY) == 40 && OFF(PROCESS_HEAP_ENTRY, cbData) == 8 && OFF(PROCESS_HEAP_ENTRY, wFlags) == 14 &&
+        OFF(PROCESS_HEAP_ENTRY, Block.hMem) == 16 && OFF(PROCESS_HEAP_ENTRY, Region.lpLastBlock) == 32);
+  CK(2, PROCESS_HEAP_ENTRY_BUSY == 4 && QS_ALLINPUT == 0x1CFF && QS_INPUT == 0x1C07 && MWMO_INPUTAVAILABLE == 4);
+  HANDLE heaps[64];
+  const DWORD n = GetProcessHeaps(64, heaps);
+  CK(3, n >= 1);
+  HANDLE h = GetProcessHeap();
+  CK(4, HeapLock(h));
+  PROCESS_HEAP_ENTRY e;
+  e.lpData = 0;
+  int busy = 0, regions = 0;
+  while (HeapWalk(h, &e)) {
+    if (e.wFlags & PROCESS_HEAP_ENTRY_BUSY) ++busy;
+    if (e.wFlags & PROCESS_HEAP_REGION) ++regions;
+  }
+  HeapUnlock(h);
+  CK(5, busy + regions > 0);
+  FILETIME created, exited, kernel, user, now;
+  CK(6, GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user));
+  GetSystemTimeAsFileTime(&now);
+  const unsigned long long c = ((unsigned long long)created.dwHighDateTime << 32) | created.dwLowDateTime;
+  const unsigned long long t = ((unsigned long long)now.dwHighDateTime << 32) | now.dwLowDateTime;
+  CK(7, c > 0 && t >= c);
+  CK(8, MsgWaitForMultipleObjectsEx(0, 0, 0, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_TIMEOUT);
+  return 0;
+}
+)OKMS", 0);
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -241,5 +415,8 @@ int main(int argc, char** argv) {
     r39_names(tally);
     r39_overload_address(tally);
     r39_returned_closure(tally);
-    return tally.finish(5);
+    r39_classes(tally);
+    r39_functions(tally);
+    r39_win32_heap(tally);
+    return tally.finish(8);
 }

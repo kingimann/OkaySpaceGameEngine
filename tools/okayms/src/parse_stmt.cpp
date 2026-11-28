@@ -1811,7 +1811,9 @@ bool Parser::fold_loop_expr(size_t pre_from, size_t temps_from, Node* e) {
         }
     }
     if (!temps.empty()) {
-        if (!typed || vt.base == 3 || vt.is_array() || vt.base >= 5) {
+        // (A pointer to a class is a number like any other pointer: `for (; Find(std::string(p) + u); ++k)` with Find
+        // returning `const Entry*`, VsCustomNodes.cpp; Round 39.)
+        if (!typed || (vt.base == 3 && vt.pointers == 0) || vt.is_array() || (vt.base >= 5 && vt.pointers == 0)) {
             error = "a temporary with a destructor in a loop condition is not supported here";
             return false;
         }

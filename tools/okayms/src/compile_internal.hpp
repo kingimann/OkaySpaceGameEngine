@@ -88,6 +88,10 @@ struct Type {
     // dimensions belong to what the innermost pointer points at: peeling the last pointer gives the array T[N][M]
     // (peel_array), and a two-dimensional array used as a value is a pointer to its first row (array_decay).
     std::vector<int> pdims;
+    // While a function template's parameter types are read (a pattern): the first array length written as a value
+    // parameter, `T (&a)[N]`, as that parameter's index; -1 otherwise. A call deduces N from the argument's length
+    // ([temp.deduct.type] 8, `T[i]`; Round 39: std::begin and std::end of an array).
+    int len_marker = -1;
     int struct_id = -1;
     int func_id = -1;
     // A class template argument pattern while a template's parameter types are read (index into
@@ -177,6 +181,8 @@ struct Field {
     bool init_zero = false;
     // `T x = {a, b};`: init_at is the '{' itself; an array or aggregate member is filled element by element.
     bool init_aggr = false;
+    // `alignas(N) T x;` ([dcl.align]; Round 39): the member's alignment is at least N. 0 when none was written.
+    int align_req = 0;
 };
 
 struct Node;
@@ -350,6 +356,8 @@ struct StructDef {
     // type of its first return, then for real), so a lambda it returns makes two closure classes from the same tokens and
     // with the same members (Round 39: see Parser::same_lambda_closure).
     int lam_tok = -1;
+    // `struct alignas(N) C { ... };` ([dcl.align]; Round 39): the class's alignment is at least N. 0 when none.
+    int align_req = 0;
 };
 
 struct Global {

@@ -178,6 +178,13 @@ bool Gen::gen_expr(const Node& node) {
                 load_slot(local->offset, true);
                 Type referred = local->type;
                 referred.is_ref = false;
+                if (referred.is_array()) {
+                    // A reference to an array used as a value (`int* p = a;` for `int (&a)[5]`, [conv.array] 1): the
+                    // array's address, which the slot holds (Round 39; before, the first element was read and taken as
+                    // the address: silent wrong code).
+                    last_type = array_decay(referred);
+                    return true;
+                }
                 const int size = std::max(1, size_of(referred));
                 last_type = referred;
                 if (load_float_from_rax(referred)) return true;

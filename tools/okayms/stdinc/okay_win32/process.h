@@ -4,6 +4,7 @@
 // OpenProcess, the process creation flags and access rights). Structure layouts are the documented x64 ones.
 #pragma once
 #include "base.h"
+#include "files.h"  // FILETIME (GetProcessTimes)
 
 typedef DWORD (WINAPI* PTHREAD_START_ROUTINE)(LPVOID parameter);
 typedef PTHREAD_START_ROUTINE LPTHREAD_START_ROUTINE;
@@ -13,6 +14,9 @@ OKAY_WIN32_IMPORT HANDLE CreateThread(LPSECURITY_ATTRIBUTES attributes, SIZE_T s
 OKAY_WIN32_IMPORT HANDLE GetCurrentThread(void);
 OKAY_WIN32_IMPORT DWORD GetCurrentThreadId(void);
 OKAY_WIN32_IMPORT HANDLE GetCurrentProcess(void);
+// GetProcessTimes (Round 39, Memory.cpp's ProcessAgeMs): creation, exit, kernel and user times as FILETIMEs.
+OKAY_WIN32_IMPORT BOOL GetProcessTimes(HANDLE process, LPFILETIME creation, LPFILETIME exit, LPFILETIME kernel,
+                                       LPFILETIME user);
 OKAY_WIN32_IMPORT DWORD GetCurrentProcessId(void);
 OKAY_WIN32_IMPORT void Sleep(DWORD milliseconds);
 OKAY_WIN32_IMPORT DWORD SleepEx(DWORD milliseconds, BOOL alertable);

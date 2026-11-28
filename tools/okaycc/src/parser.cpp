@@ -806,6 +806,12 @@ private:
         if (chain.empty() || j >= toks_.size() || !isP(toks_[j], ";")) return;
         auto it = enumAlias_.find(chain);
         if (it != enumAlias_.end()) chain = it->second;
+        // using C = SM::Cond; with SM itself an alias of a class (using SM = AnimStateMachine;):
+        // the enumeration is the aliased class's member ([dcl.typedef] p2, [basic.lookup.qual]).
+        if (std::size_t cc = chain.find("::"); cc != std::string::npos && it == enumAlias_.end())
+            if (const Type* head = findTypedef(chain.substr(0, cc));
+                head && head->kind == Type::Kind::Struct && !head->tag.empty() && head->tag.find('<') == std::string::npos)
+                chain = head->tag + chain.substr(cc);
         std::vector<std::string> prefixes;  // the classes around, the namespaces around, the ones used
         // (using I = Transition::Interrupt; in a member function: the class's own member types first)
         std::string c = !bodyClass_.empty() ? bodyClass_ : deferredClass_;

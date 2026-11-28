@@ -2131,6 +2131,17 @@ private:
                 copyMem(to.op, from.op, sizeOf(lhs.checked.get()));
                 return Val{to.op, 0, 0};
             }
+            if (r.kind == Expr::Kind::Assign && r.text == "=" && r.kids.size() == 2 && r.kids[0] && r.kids[1] &&
+                r.kids[0]->kind != Expr::Kind::Name && r.kids[1]->kind != Expr::Kind::Call && r.kids[0]->checked &&
+                r.kids[0]->checked->kind == Type::Kind::Struct) {
+                // m->a = m->b = v with m a class whose operator-> is called: the inner left operand
+                // is not read twice; the inner assignment (this same branch) gives its address.
+                Val inner = lowerExpr(r);
+                Addr to = lowerAddr(lhs);
+                if (!to.ok) return {};
+                copyMem(to.op, inner.op, sizeOf(lhs.checked.get()));
+                return Val{to.op, 0, 0};
+            }
             Addr src = lowerAddr(*e.kids[1]);
             Addr dst = lowerAddr(lhs);
             if (!src.ok || !dst.ok) return {};

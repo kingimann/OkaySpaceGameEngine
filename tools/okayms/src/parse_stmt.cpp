@@ -1429,6 +1429,11 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
         local.has_cval = true;
         local.cval = init.number;
     }
+    if (local.is_const && has_init && init.kind == Node::IntLit && (init.type.base == 5 || init.type.base == 6) &&
+        decl.type.pointers == 0 && !decl.type.is_array() && !decl.type.is_ref && decl.type.base == init.type.base) {
+        local.float_cval = true;
+        local.cval = init.number;
+    }
     bool static_dyn = false;
     std::vector<DynLeaf> static_leaves;
     if (is_static) {
@@ -1479,6 +1484,7 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
         // What the initializer taught: a constant's value (`const int k = 8;`).
         Local& placed = (*locals)[placed_at];
         placed.has_cval = local.has_cval;
+        placed.float_cval = local.float_cval;
         placed.cval = local.cval;
         placed.is_const = local.is_const;
     }

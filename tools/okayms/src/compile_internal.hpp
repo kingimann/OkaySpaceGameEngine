@@ -481,6 +481,9 @@ struct Local {
     // length or template argument; cval is its value in the type's width.
     bool has_cval = false;
     uint64_t cval = 0;
+    // `const float k = 0.5f;` / `constexpr double d = 2.0;`: a floating constant (Round 39), its bits in cval. Only a
+    // lambda that reads it without a capture uses this (it stays a variable everywhere else).
+    bool float_cval = false;
     // When it was declared: the parser's running count of declared locals (place_local), 0 for one made otherwise.
     // A name read before it (Node::vis) does not mean it (Round 30).
     int seq = 0;

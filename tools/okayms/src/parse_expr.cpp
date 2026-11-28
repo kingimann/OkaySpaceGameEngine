@@ -375,6 +375,7 @@ bool Parser::parse_lambda(Node* out) {
         std::string src{};
     };
     std::vector<Cap> caps;
+    std::vector<std::pair<std::string, StaticMem>> lam_consts;  // constant locals the body reads without a capture
     bool default_value = false;
     bool default_ref = false;
     bool cap_this = false;
@@ -581,6 +582,33 @@ bool Parser::parse_lambda(Node* out) {
             Type lt;
             if (!static_type(node_name(tokens[i].text), &lt)) continue;
             if (!lt.is_const || lt.is_ref || lt.pointers != 0 || lt.is_array() || lt.base == 3 || lt.base == 0) continue;
+            {
+                // A constant (its value known here): a static constant member of the closure, so the lambda still
+                // captures nothing and converts to a function pointer ([expr.prim.lambda.closure] 8; Round 39: the
+                // Round 38 copy made the closure an object, and `int (*f)(int) = [](int x) { return x + k; };` failed).
+                const Local* known = nullptr;
+                for (size_t li = cur_locals->size(); li-- > 0;) {
+                    const Local& l = (*cur_locals)[li];
+                    if (l.name == tokens[i].text && scope_visible(l.scope)) {
+                        known = &l;
+                        break;
+                    }
+                }
+                if (known != nullptr && (known->has_cval || known->float_cval)) {
+                    bool dup = false;
+                    for (const auto& cs : lam_consts)
+                        if (cs.first == tokens[i].text) dup = true;
+                    if (!dup) {
+                        StaticMem sm;
+                        sm.type = known->type;
+                        sm.type.is_const = true;
+                        sm.has_const = true;
+                        sm.cval = static_cast<long long>(known->cval);
+                        lam_consts.push_back({tokens[i].text, sm});
+                    }
+                    continue;
+                }
+            }
             list.push_back(Cap{tokens[i].text, false});
         }
     }
@@ -598,6 +626,7 @@ bool Parser::parse_lambda(Node* out) {
     def.name = "__lam" + std::to_string(lambda_count++);
     def.cxx = true;
     def.lam_tok = lam_tok;
+    for (const auto& cs : lam_consts) def.statics[cs.first] = cs.second;
     if (cur_fn_inline) def.inline_key = cur_fn_symbol + "$lam" + std::to_string(fn_lambda_seq++);
     // The class around: the member function's class, or for a lambda in a lambda the class around that one.
     def.lam_scope = cur_class;

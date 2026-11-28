@@ -406,6 +406,76 @@ int entry(void) {
 )OKMS", 0);
 }
 
+// Round 38's two known limits. A lambda that reads a constant local without a capture captures nothing, so it still
+// converts to a function pointer ([expr.prim.lambda.capture] 7, [expr.prim.lambda.closure] 8): the constant is a static
+// constant member of the closure (Round 38 copied it into the closure; with the Round 38 compiler the converted pointer
+// was garbage: exit 5). And each member initializer is its own full-expression ([class.base.init] 7, [class.temporary]
+// 4): its temporaries end right after its member is made, also when a later initializer throws (Round 38 ended them all
+// after the last member: exit 2).
+static void r39_lambda_consts_and_member_temps(Tally& tally) {
+    std::printf("r39_lambda_consts_and_member_temps\n");
+    okayms_test::run_both(kRunEh, tally, "lambda_consts_member_temps", R"OKMS(
+#include <string>
+static int g_live = 0;
+static int g_order[16];
+static int g_n = 0;
+struct T { int v; T(int x) : v(x) { ++g_live; g_order[g_n++] = 100 + x; } T(const T& o) : v(o.v) { ++g_live; } ~T() { --g_live; g_order[g_n++] = 200 + v; } };
+struct A { int got; A(const T& t) : got(t.v) { g_order[g_n++] = 300 + t.v + g_live * 10; } };
+static T make(int x) { return T(x); }
+struct Two { A a; A b; std::string s; Two() : a(make(1)), b(T(2)), s(std::string("x") + "y") {} };
+struct Thrower { T keep; A bad; static int boom(int k) { if (k) throw k; return 0; } Thrower() : keep(5), bad(T(boom(7))) {} };
+int entry(void) {
+  const int k = 8;
+  constexpr float half = 0.5f;
+  constexpr double big = 1e10;
+  int (*f)(int) = [](int x) { return x + k; };
+  float (*g)(float) = [](float x) { return x * half; };
+  double (*h)() = [] { return big / 2; };
+  CK(1, f(2) == 10 && g(4.0f) == 2.0f && h() == 5e9);
+  int j = 3;
+  auto both = [j](int x) { return x + j + k; };
+  auto nested = [](int x) { return [](int y) { return y * k; }(x) + 1; };
+  CK(2, both(1) == 12 && nested(2) == 17);
+  { Two t; CK(3, t.a.got == 1 && t.b.got == 2 && t.s == "xy" && g_live == 0); }
+  CK(4, g_n == 6 && g_order[0] == 101 && g_order[1] == 311 && g_order[2] == 201 && g_order[3] == 102 &&
+        g_order[4] == 312 && g_order[5] == 202);
+  int caught = 0;
+  try { Thrower th; (void)th; } catch (int e) { caught = e; }
+  CK(5, caught == 7 && g_live == 0);
+  return 0;
+}
+)OKMS", 0);
+}
+
+// okay-ms's own strtod (runtime/string.c) is correctly rounded (ISO/IEC 9899 7.22.1.3, IEEE 754 binary64 round to
+// nearest even, subnormals). Found by linking the model readers' number helpers (linktests/link_text_readers.cpp): the
+// Round 38 strtod summed the digits in double arithmetic, so 999999999999999.9 was one unit off and 4.9e-324 was zero
+// (exit 1 with it).
+static void r39_strtod(Tally& tally) {
+    std::printf("r39_strtod\n");
+    okayms_test::run_both(kRunEh, tally, "strtod", R"OKMS(
+#include <cstdlib>
+#include <cstring>
+static unsigned long long B(const char* s) { double d = std::strtod(s, 0); unsigned long long u; std::memcpy(&u, &d, 8); return u; }
+int entry(void) {
+  CK(1, B("999999999999999.9") == 0x430c6bf52633ffffull);
+  CK(2, B("4.9e-324") == 1ull && B("2.4703282292062328e-324") == 1ull && B("2.4703282292062327e-324") == 0ull);
+  CK(3, B("2.2250738585072014e-308") == 0x0010000000000000ull && B("2.2250738585072011e-308") == 0x000fffffffffffffull);
+  CK(4, B("1.7976931348623157e308") == 0x7fefffffffffffffull && B("1.8e308") == 0x7ff0000000000000ull);
+  CK(5, B("0.1") == 0x3fb999999999999aull && B("-0.3") == 0xbfd3333333333333ull);
+  CK(6, B("9007199254740993") == 0x4340000000000000ull && B("9007199254740995") == 0x4340000000000002ull);
+  CK(7, B("1.00000000000000011102230246251565404236316680908203125") == 0x3ff0000000000000ull &&
+        B("1.00000000000000011102230246251565404236316680908203126") == 0x3ff0000000000001ull);
+  CK(8, B("0") == 0 && B("-0") == 0x8000000000000000ull && B("1e-400") == 0 && B("6.02214076e23") == 0x44dfe185ca57c517ull);
+  char* end = 0;
+  const char* text = "  12.5e2xyz";
+  double v = std::strtod(text, &end);
+  CK(9, v == 1250.0 && end == text + 8);
+  return 0;
+}
+)OKMS", 0);
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -418,5 +488,7 @@ int main(int argc, char** argv) {
     r39_classes(tally);
     r39_functions(tally);
     r39_win32_heap(tally);
-    return tally.finish(8);
+    r39_lambda_consts_and_member_temps(tally);
+    r39_strtod(tally);
+    return tally.finish(10);
 }

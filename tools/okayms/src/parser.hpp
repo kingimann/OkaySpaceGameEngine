@@ -7605,8 +7605,41 @@ struct Parser {
         struct Init {
             std::string name;
             std::vector<Node> args;
+            // What the initializer's arguments need before them, and the temporaries they made (Round 39): each
+            // mem-initializer is its own full-expression ([class.base.init] 7, [intro.execution] 5, [class.temporary]
+            // 4), so they run right before that base or member is made and end right after it. Before, every
+            // initializer's statements ran before the first member and all the temporaries ended after the last.
+            std::vector<Node> pre;
+            std::vector<Temp> temps;
+            // stmt_temps' size when its base or member started: what the call made after it (an argument made into a
+            // temporary for a `const T&` parameter) ends with it too.
+            size_t mark = static_cast<size_t>(-1);
         };
         std::vector<Init> inits;
+        auto begin_init = [&](Init* in) {
+            if (in == nullptr) return;
+            for (Node& n : in->pre) pre.push_back(std::move(n));
+            in->pre.clear();
+            if (in->mark == static_cast<size_t>(-1)) in->mark = stmt_temps.size();
+        };
+        auto finish_init = [&](Init* in) {
+            if (in == nullptr) return true;
+            if (in->mark != static_cast<size_t>(-1) && in->mark >= ctor_temps_base) {
+                for (size_t ti = stmt_temps.size(); ti-- > in->mark;) {
+                    Node end;
+                    if (!temp_end_call(stmt_temps[ti], &end)) return false;
+                    pre.push_back(std::move(end));
+                }
+                if (stmt_temps.size() > in->mark) stmt_temps.resize(in->mark);
+            }
+            for (size_t ti = in->temps.size(); ti-- > 0;) {
+                Node end;
+                if (!temp_end_call(in->temps[ti], &end)) return false;
+                pre.push_back(std::move(end));
+            }
+            in->temps.clear();
+            return true;
+        };
         if (special == 1 && !implicit && accept(TColon)) {
             do {
                 if (!is(TIdent)) {
@@ -7642,6 +7675,7 @@ struct Parser {
                     next();
                 }
                 const size_t hoist_from = stmt_pre.size();
+                const size_t temps_from = stmt_temps.size();
                 if (accept(TLBrace)) {
                     // m{} and m{a, b} ([class.base.init] 3, [dcl.init.list]): {} value-initializes (zero for a scalar or
                     // an array), {a, b} passes the values as m(a, b) would. Own simplification: a class's
@@ -7657,10 +7691,12 @@ struct Parser {
                     if (!expect(TLParen, "'('")) return false;
                     if (!parse_call_args(&init.args)) return false;
                 }
-                // Statements an argument needs before it (`p(new int(k))`: the allocation and the store) run before
-                // the members are made.
-                for (size_t h = hoist_from; h < stmt_pre.size(); ++h) pre.push_back(std::move(stmt_pre[h]));
+                // Statements an argument needs before it (`p(new int(k))`: the allocation and the store) run right
+                // before its base or member is made, and its temporaries end after it (Init::pre, Init::temps).
+                for (size_t h = hoist_from; h < stmt_pre.size(); ++h) init.pre.push_back(std::move(stmt_pre[h]));
                 stmt_pre.resize(hoist_from);
+                for (size_t h = temps_from; h < stmt_temps.size(); ++h) init.temps.push_back(stmt_temps[h]);
+                if (stmt_temps.size() > temps_from) stmt_temps.resize(temps_from);
                 inits.push_back(std::move(init));
             } while (accept(TComma));
         }
@@ -7771,34 +7807,46 @@ struct Parser {
             // C() : C(42) {} : a delegating constructor ([class.base.init] 6): the target constructor makes the whole
             // object (base, table pointer, members), then this body runs.
             Node call;
+            begin_init(&inits[0]);
             if (!special_call(cls, "<ctor>", node_name("this"), std::move(inits[0].args), &call)) return false;
             push_ctor_call(std::move(call));
+            if (!finish_init(&inits[0])) return false;
         } else if (special == 1) {
             // The bases in declaration order ([class.base.init] 13), each with the arguments of its initializer.
             for (const StructDef::BaseInfo& bi : def.bases) {
                 if (!class_needs_ctor(structs[static_cast<size_t>(bi.sid)])) continue;
                 std::vector<Node> args;
+                Init* base_init = nullptr;
                 for (Init& init : inits)
                     if (init.name == structs[static_cast<size_t>(bi.sid)].name ||
                         (!structs[static_cast<size_t>(bi.sid)].tmpl.empty() && init.name == structs[static_cast<size_t>(bi.sid)].tmpl &&
-                         def.bases.size() > 1))
+                         def.bases.size() > 1)) {
                         args = std::move(init.args);
+                        base_init = &init;
+                    }
                 const Node sub = bi.off == 0 ? node_name("this") : offset_ptr(node_name("this"), bi.off, bi.sid);
                 Node call;
+                begin_init(base_init);
                 if (!special_call(bi.sid, "<ctor>", sub, std::move(args), &call)) return false;
                 push_ctor_call(std::move(call));
+                if (!finish_init(base_init)) return false;
                 if (eh_ && class_needs_dtor(structs[static_cast<size_t>(bi.sid)])) {
                     eh_push_object(&pre, sub, bi.sid, 0, locals);
                     ++eh_held;
                 }
             }
             vptr_stores(def, &pre);
+            Init* pending_init = nullptr;  // the member made last: its temporaries end before the next one starts
             for (size_t fi = def.base_fields; fi < def.fields.size(); ++fi) {
+                if (!finish_init(pending_init)) return false;
+                pending_init = nullptr;
                 const Field& field = def.fields[fi];
                 if (field.name.compare(0, 6, "__vptr") == 0) continue;
                 Init* init = nullptr;
                 for (Init& candidate : inits)
                     if (candidate.name == field.name) init = &candidate;
+                begin_init(init);
+                pending_init = init;
                 if (def.ref_members.count(field.name) > 0) {
                     // r(x) for a reference member: the field is bound to x, it keeps x's address.
                     if (init == nullptr && implicit) {
@@ -8009,7 +8057,9 @@ struct Parser {
                     pre.push_back(std::move(stmt));
                 }
             }
+            if (!finish_init(pending_init)) return false;
             for (Init& init : inits) {
+                begin_init(&init);  // (an initializer not matched above: its statements before its use below)
                 bool known = false;
                 for (const StructDef::BaseInfo& bi : def.bases)
                     if (init.name == structs[static_cast<size_t>(bi.sid)].name ||
@@ -8084,6 +8134,10 @@ struct Parser {
         }
         // What is still there (an initializer stored without a constructor call: `x(f().y)`) runs and ends before the
         // body.
+        for (Init& in : inits) {  // whatever no base or member took (its temporaries still end before the body)
+            begin_init(&in);
+            if (!finish_init(&in)) return false;
+        }
         for (size_t h = ctor_pre_base; h < stmt_pre.size(); ++h) pre.push_back(std::move(stmt_pre[h]));
         if (stmt_pre.size() > ctor_pre_base) stmt_pre.resize(ctor_pre_base);
         if (!end_ctor_temps(&pre)) return false;

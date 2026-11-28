@@ -7,7 +7,7 @@
 namespace okay::platform {
 std::unique_ptr<Backend> CreateOwnBackend();    // OwnLinux.cpp / OwnWin32.cpp / WebBackend.cpp (OKAY_PLATFORM_HAVE_OWN)
 
-/// The WakeWait flag every backend shares (Platform.cpp): NoteWake sets it, TakeWake reads and clears it. A backend whose
+/// The WakeWait flag every backend shares (BackendWait.cpp): NoteWake sets it, TakeWake reads and clears it. A backend whose
 /// WaitEvents blocks in the system also gets a system wake (a pipe write, an event handle) from its own WakeWait.
 void NoteWake();
 bool TakeWake();

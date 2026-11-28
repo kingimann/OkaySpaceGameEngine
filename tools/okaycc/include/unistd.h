@@ -22,6 +22,8 @@ off_t lseek(int fd, off_t off, int whence);
 int fsync(int fd);
 int ftruncate(int fd, off_t len);
 int unlink(const char *path);
+int rmdir(const char *path);
+ssize_t readlink(const char *path, char *buf, size_t n);
 int access(const char *path, int mode);
 pid_t getpid(void);
 int usleep(unsigned int us);

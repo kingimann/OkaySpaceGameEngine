@@ -1,6 +1,8 @@
 // okay-ms own Win32 header, part of <windows.h>: global memory blocks (used by the clipboard), virtual memory and the
 // process heap. Written in our own words from Microsoft's public Win32 documentation of GlobalAlloc, GlobalLock,
-// VirtualAlloc, VirtualProtect, GetProcessHeap and HeapAlloc (flags and protection constants).
+// VirtualAlloc, VirtualProtect, GetProcessHeap and HeapAlloc (flags and protection constants), and of GetProcessHeaps,
+// HeapLock, HeapUnlock, HeapWalk and the PROCESS_HEAP_ENTRY structure (members in the order the reference page lists
+// them; Round 39, Memory.cpp's HeapInUseBytes).
 #pragma once
 #include "base.h"
 
@@ -36,5 +38,34 @@ OKAY_WIN32_IMPORT HANDLE GetProcessHeap(void);
 OKAY_WIN32_IMPORT LPVOID HeapAlloc(HANDLE heap, DWORD flags, SIZE_T bytes);
 OKAY_WIN32_IMPORT LPVOID HeapReAlloc(HANDLE heap, DWORD flags, LPVOID memory, SIZE_T bytes);
 OKAY_WIN32_IMPORT BOOL HeapFree(HANDLE heap, DWORD flags, LPVOID memory);
+#define PROCESS_HEAP_REGION 0x0001
+#define PROCESS_HEAP_UNCOMMITTED_RANGE 0x0002
+#define PROCESS_HEAP_ENTRY_BUSY 0x0004
+#define PROCESS_HEAP_SEG_ALLOC 0x0008
+#define PROCESS_HEAP_ENTRY_MOVEABLE 0x0010
+#define PROCESS_HEAP_ENTRY_DDESHARE 0x0020
+typedef struct _PROCESS_HEAP_ENTRY {
+    PVOID lpData;
+    DWORD cbData;
+    BYTE cbOverhead;
+    BYTE iRegionIndex;
+    WORD wFlags;
+    union {
+        struct {
+            HANDLE hMem;
+            DWORD dwReserved[3];
+        } Block;
+        struct {
+            DWORD dwCommittedSize;
+            DWORD dwUnCommittedSize;
+            LPVOID lpFirstBlock;
+            LPVOID lpLastBlock;
+        } Region;
+    };
+} PROCESS_HEAP_ENTRY, *LPPROCESS_HEAP_ENTRY, *PPROCESS_HEAP_ENTRY;
+OKAY_WIN32_IMPORT DWORD GetProcessHeaps(DWORD count, PHANDLE heaps);
+OKAY_WIN32_IMPORT BOOL HeapLock(HANDLE heap);
+OKAY_WIN32_IMPORT BOOL HeapUnlock(HANDLE heap);
+OKAY_WIN32_IMPORT BOOL HeapWalk(HANDLE heap, LPPROCESS_HEAP_ENTRY entry);
 
 OKAY_WIN32_IMPORT BOOL ReadProcessMemory(HANDLE process, LPCVOID address, LPVOID buffer, SIZE_T size, SIZE_T* read);

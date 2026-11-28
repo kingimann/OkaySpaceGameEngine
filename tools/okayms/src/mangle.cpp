@@ -57,7 +57,24 @@ std::string cxx_type(const Type& type, const std::vector<StructDef>* structs) {
     if (type.pointers > 0) {
         Type inner = type;
         --inner.pointers;
-        return std::string(type.pconst && type.pointers == 1 ? "PEB" : "PEA") + cxx_type(inner, structs);
+        const std::string ptr = type.pconst && type.pointers == 1 ? "PEB" : "PEA";
+        if (inner.pointers == 0 && !inner.pdims.empty()) {
+            // A pointer to an array (Round 39): Y, the number of dimensions, each dimension, then the element type
+            // (numbers in the public decoration form: 1 to 10 as one digit 0 to 9, others as hexadecimal digits A to P
+            // and '@'). Written from the public decoration rules; not compared with MSVC output.
+            auto num = [](long long v) {
+                if (v >= 1 && v <= 10) return std::string(1, static_cast<char>('0' + v - 1));
+                std::string hex;
+                for (unsigned long long u = static_cast<unsigned long long>(v); u != 0; u >>= 4)
+                    hex.insert(hex.begin(), static_cast<char>('A' + (u & 15u)));
+                return hex + "@";
+            };
+            std::string out = ptr + "Y" + num(static_cast<long long>(inner.pdims.size()));
+            for (int d : inner.pdims) out += num(d);
+            inner.pdims.clear();
+            return out + cxx_type(inner, structs);
+        }
+        return ptr + cxx_type(inner, structs);
     }
     if (type.base == 0) return "X";
     if (type.base == 2) return type.is_bool ? "_N" : type.is_unsigned ? "E" : type.signed_char ? "C" : "D";

@@ -152,8 +152,9 @@ struct Gen {
         u32(value);
     }
     // Room for spilled values below the locals (Round 30: 16 before; a call with 35 arguments, ThirdPersonController's
-    // PlaceThirdPersonOrbit, needed more). emit.cpp sizes the frame with it.
-    static constexpr int kTempSlots = 48;
+    // PlaceThirdPersonOrbit, needed more; Round 39: 64, SoftwareRendererMeshes.cpp's TrianglePhong call has 51 arguments
+    // and the object). emit.cpp sizes the frame with it.
+    static constexpr int kTempSlots = 64;
     int spill() {
         if (temp_depth >= kTempSlots) {
             error = "expression is too deep";

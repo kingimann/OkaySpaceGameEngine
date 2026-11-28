@@ -8,14 +8,15 @@
 // standard: (the counts are atomic since round 27, see __sp_count); no custom
 // deleter or allocator, no array form; make_shared makes the object and the block separately; okay-ms reads nullptr as
 // the number 0, so the constructor and the comparisons for nullptr take an int; shared_from_this() on an object no
-// shared_ptr owns gives an empty pointer instead of throwing bad_weak_ptr; dynamic_pointer_cast is not here (the
-// compiler has no dynamic_cast yet).
+// shared_ptr owns gives an empty pointer instead of throwing bad_weak_ptr. dynamic_pointer_cast (Round 39) uses the
+// compiler's dynamic_cast, which needs <typeinfo>.
 #pragma once
 #include <cstddef>
 #include <cstdlib>
 #include <intrin.h>
 #include <new>
 #include <type_traits>
+#include <typeinfo>
 #include <utility>
 namespace std {
 // addressof ([specialized.addressof]): the address of an object even when its class has an operator& (Round 36,
@@ -309,5 +310,11 @@ template <typename T, typename U> shared_ptr<T> static_pointer_cast(const shared
 }
 template <typename T, typename U> shared_ptr<T> const_pointer_cast(const shared_ptr<U>& o) {
     return shared_ptr<T>(o, const_cast<T*>(o.get()));
+}
+// [util.smartptr.shared.cast] 6-7: shares ownership with o when the object is a T, else empty.
+template <typename T, typename U> shared_ptr<T> dynamic_pointer_cast(const shared_ptr<U>& o) {
+    T* p = dynamic_cast<T*>(o.get());
+    if (p) return shared_ptr<T>(o, p);
+    return shared_ptr<T>();
 }
 }

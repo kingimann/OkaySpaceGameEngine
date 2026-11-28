@@ -327,6 +327,19 @@ bool equal(It first, It last, It2 first2, It2 last2) {
         if (!(*first == *first2)) return false;
     return first == last && first2 == last2;
 }
+// [mismatch]: the first position where the ranges differ, as a pair of iterators.
+template <typename It, typename It2>
+pair<It, It2> mismatch(It first, It last, It2 first2) {
+    for (; first != last && *first == *first2; ++first, ++first2) {
+    }
+    return pair<It, It2>(first, first2);
+}
+template <typename It, typename It2>
+pair<It, It2> mismatch(It first, It last, It2 first2, It2 last2) {
+    for (; first != last && first2 != last2 && *first == *first2; ++first, ++first2) {
+    }
+    return pair<It, It2>(first, first2);
+}
 template <typename It, typename V>
 bool binary_search(It first, It last, const V &value) {
     It p = lower_bound(first, last, value);

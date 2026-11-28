@@ -1953,6 +1953,32 @@ void TestTallModalText() {
     }
 }
 
+// Round 9: the editor at 150% drew most of its text faint (software painter) or not at all (OpenGL). A TrueType face drawn sharp is
+// baked at the size it is drawn; its first frame bakes glyphs as the text arrives, and when a later string needs more room the atlas
+// grows. Text drawn before the growth had its UVs divided by the old atlas size, so it sampled the wrong place. The first frame at a
+// size never drawn before must look exactly like the second.
+void TestTextBeforeAtlasGrowth() {
+    RUN_SUITE("windows: text drawn before the glyph atlas grows in the same frame keeps its letters");
+    Reset();
+    Sim sim(900, 520);
+    UI::UseLauncherLook(true);
+    UI::Style().textScale = 2.37f;   // a size no other test draws: its face is baked fresh in the first frame
+    auto ui = [&] {
+        UI::Text("First line, drawn before the atlas grows");
+        for (int i = 0; i < 9; ++i)   // many new characters and pen phases: the atlas has to grow while the frame is built
+            UI::Text("%d QWERTYUIOP asdfghjkl ZXCVBNM 0123456789 !?#%%&*()[]{} qwertyuiop ASDFGHJKL zxcvbnm %d", i, i * 7919);
+    };
+    sim.Frame(ui);
+    const Bitmap first = sim.Draw(0, 0, 0);
+    sim.Frame(ui);
+    const Bitmap& second = sim.Draw(0, 0, 0);
+    int differ = 0;
+    for (int y = 0; y < first.h; ++y) for (int x = 0; x < first.w; ++x) if (PixelAt(first, x, y) != PixelAt(second, x, y)) ++differ;
+    CHECK(differ == 0);
+    if (differ) std::fprintf(stderr, "  %d pixels differ between the first and the second frame\n", differ);
+    UI::UseLauncherLook(false);
+}
+
 int main() {
     TestOcclusion();
     TestDrawOrder();
@@ -1995,5 +2021,6 @@ int main() {
     TestDialogDefaultButton();
     TestFixedModalFitsRow();
     TestTallModalText();
+    TestTextBeforeAtlasGrowth();
     TEST_MAIN_RESULT();
 }

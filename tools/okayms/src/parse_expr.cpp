@@ -60,7 +60,7 @@ bool Parser::init_list_temp(const Type& list_type, Node* out) {
             if (!special_call(elem.struct_id, "<ctor>", node_addr(node_name(name)), std::move(cargs), &ctor_stmt))
                 return false;
             stmt_pre.push_back(std::move(ctor_stmt));
-            if (has_dtor) stmt_temps.push_back(Temp{name, elem.struct_id});
+            if (has_dtor) add_stmt_temp(name, elem.struct_id);
         }
         Local hidden;
         hidden.name = "__ilo" + std::to_string(tmp_count++);
@@ -261,6 +261,38 @@ bool Parser::braced_temp(int bsid, Node* out) {
                 } else if (is(TLBrace)) {
                     error = "a nested list for a member of this type is not supported";
                     return false;
+                } else if (f.type.is_array() && f.type.more.empty() && f.type.pointers == 0 && f.type.array_len > 0) {
+                    // An array member without its own braces (std::array<Vec3, 3>{a, b, c}): the items that follow are
+                    // its elements, one each ([dcl.init.aggr] 16, brace elision). Round 38, ColliderShapes3D.cpp:391;
+                    // before, the first item was assigned to the whole array ("large struct return has no destination").
+                    const Type elem = peel_array(f.type);
+                    for (int e = 0; e < f.type.array_len && !is(TRBrace); ++e) {
+                        Node value;
+                        if (is(TLBrace) && elem.base == 3 && elem.pointers == 0 && elem.struct_id >= 0) {
+                            if (!braced_temp(elem.struct_id, &value)) return false;
+                        } else {
+                            if (!parse_expr(1, &value)) return false;
+                            if (elem.base != 3 && elem.base != 0 && elem.pointers == 0 && !convert_class(&value, elem))
+                                return false;
+                        }
+                        Node fld;
+                        fld.kind = Node::Field;
+                        fld.op = TDot;
+                        fld.text = f.name;
+                        fld.kids.push_back(node_name(hidden.name));
+                        Node slot;
+                        slot.kind = Node::Index;
+                        slot.kids.push_back(std::move(fld));
+                        slot.kids.push_back(int_node(e));
+                        Node st;
+                        st.kind = Node::ExprStmt;
+                        if (!element_store(elem, std::move(slot), std::move(value), &st)) return false;
+                        stmt_pre.push_back(std::move(st));
+                        if (e + 1 < f.type.array_len && !accept(TComma)) break;
+                    }
+                    ++k;
+                    if (!accept(TComma)) break;
+                    continue;
                 } else {
                     if (!parse_expr(1, &item)) return false;
                     if (f.type.base != 3 && f.type.base != 0 && f.type.pointers == 0 && !f.type.is_array() &&
@@ -322,7 +354,7 @@ bool Parser::braced_temp(int bsid, Node* out) {
             stmt.kids.push_back(std::move(assign));
             stmt_pre.push_back(std::move(stmt));
         }
-        if (class_needs_dtor(structs[static_cast<size_t>(bsid)])) stmt_temps.push_back(Temp{hidden.name, bsid});
+        if (class_needs_dtor(structs[static_cast<size_t>(bsid)])) add_stmt_temp(hidden.name, bsid);
     *out = node_name(hidden.name);
     return true;
 }
@@ -405,7 +437,7 @@ bool Parser::parse_lambda(Node* out) {
                     if (t.base != 3 && !convert_class(&init, t)) return false;
                     stmt_pre.push_back(make_in_place_stmt(hidden.name, std::move(init)));
                 }
-                if (obj_needs_dtor(t)) stmt_temps.push_back(Temp{hidden.name, t.struct_id});
+                if (obj_needs_dtor(t)) add_stmt_temp(hidden.name, t.struct_id);
                 c.src = hidden.name;
             }
             caps.push_back(c);
@@ -513,7 +545,12 @@ bool Parser::parse_lambda(Node* out) {
         if (!c.src.empty() || local_visible(c.name) || outer_member(c.name)) list.push_back(c);
     if (default_value || default_ref) {
         for (size_t i = body_at; i < body_end; ++i) {
-            if (tokens[i].kind != TIdent || !local_visible(tokens[i].text) || tokens[i].text == "this") continue;
+            // A name the lambda around this one captured is captured from it too (Round 38, StreamingGrid.cpp:128:
+            // `[&] { return along([&](const Vec3& p) { return Priority(p, dir, c); }); }`; [expr.prim.lambda.capture]
+            // 10). Before, only named captures were taken from the outer closure: "unknown name dir".
+            if (tokens[i].kind != TIdent || (!local_visible(tokens[i].text) && !outer_member(tokens[i].text)) ||
+                tokens[i].text == "this")
+                continue;
             if (i > 0 && (tokens[i - 1].kind == TDot || tokens[i - 1].kind == TArrow || tokens[i - 1].kind == TColonColon))
                 continue;
             bool is_param = false;
@@ -523,6 +560,28 @@ bool Parser::parse_lambda(Node* out) {
             for (const Cap& c : list)
                 if (c.name == tokens[i].text) known = true;
             if (!is_param && !known) list.push_back(Cap{tokens[i].text, default_ref});
+        }
+    }
+    if (cur_locals != nullptr) {
+        // A const local of a number type that the body names, with no capture written for it (Volume.cpp's
+        // `constexpr float inf = ...; [](...) { return inf; }`): [expr.prim.lambda.capture] 7 and [basic.def.odr] 5 let
+        // the body read its value without capturing it (it is a constant). okay-ms keeps such a local as a variable,
+        // so the closure gets a copy of it, which reads the same value (Round 38; before "unknown name inf").
+        for (size_t i = body_at; i < body_end; ++i) {
+            if (tokens[i].kind != TIdent || !local_visible(tokens[i].text) || tokens[i].text == "this") continue;
+            if (i > 0 && (tokens[i - 1].kind == TDot || tokens[i - 1].kind == TArrow || tokens[i - 1].kind == TColonColon))
+                continue;
+            if (i + 1 < tokens.size() && tokens[i + 1].kind == TLParen) continue;
+            bool skip = false;
+            for (const std::string& pn : decl.param_names)
+                if (pn == tokens[i].text) skip = true;
+            for (const Cap& c : list)
+                if (c.name == tokens[i].text) skip = true;
+            if (skip) continue;
+            Type lt;
+            if (!static_type(node_name(tokens[i].text), &lt)) continue;
+            if (!lt.is_const || lt.is_ref || lt.pointers != 0 || lt.is_array() || lt.base == 3 || lt.base == 0) continue;
+            list.push_back(Cap{tokens[i].text, false});
         }
     }
     // `this` is captured when named, or by a default capture ([=] or [&]) in a member function ([expr.prim.lambda.capture]).
@@ -545,17 +604,25 @@ bool Parser::parse_lambda(Node* out) {
         def.lam_scope = structs[static_cast<size_t>(cur_class)].lam_scope;
     int offset = 0;
     int align = 1;
+    // `this` in a lambda written in a lambda that captured it is the member function's object, not the outer closure
+    // ([expr.prim.lambda.capture] 10, [expr.prim.this]): the closure takes the outer closure's captured pointer (Round 38,
+    // StreamingGrid.cpp:127; before, `this->Reach(p, c)` looked for Reach in the outer closure: "unknown field").
+    const bool this_from_outer = cap_this && cur_class >= 0 &&
+                                 structs[static_cast<size_t>(cur_class)].name.compare(0, 5, "__lam") == 0 &&
+                                 structs[static_cast<size_t>(cur_class)].lam_outer >= 0;
+    const int this_class = this_from_outer ? structs[static_cast<size_t>(cur_class)].lam_outer : cur_class;
     if (cap_this) {
         Field field;
         field.name = "__this";
         field.type.base = 3;
-        field.type.struct_id = cur_class;
+        field.type.struct_id = this_class;
         field.type.pointers = 1;
         field.offset = 0;
         offset = 8;
         align = 8;
         def.fields.push_back(field);
-        def.lam_outer = cur_class;
+        def.lam_outer = this_class;
+        if (this_from_outer) def.lam_scope = structs[static_cast<size_t>(cur_class)].lam_scope;
     }
     for (const Cap& c : list) {
         Node probe = cap_value(c);
@@ -571,6 +638,7 @@ bool Parser::parse_lambda(Node* out) {
         field.type.pconst = false;
         if (c.ref) {
             if (vt.is_array()) {
+                def.ref_arrays[c.name] = field.type;
                 field.type = peel_array(field.type);
                 field.type.pointers += 1;
             } else {
@@ -816,7 +884,16 @@ bool Parser::parse_lambda(Node* out) {
         assign.op = TAssign;
         assign.number = 1;
         assign.kids.push_back(std::move(target));
-        assign.kids.push_back(node_name("this"));
+        if (this_from_outer) {
+            Node outer_this;
+            outer_this.kind = Node::Field;
+            outer_this.op = TArrow;
+            outer_this.text = "__this";
+            outer_this.kids.push_back(node_name("this"));
+            assign.kids.push_back(std::move(outer_this));
+        } else {
+            assign.kids.push_back(node_name("this"));
+        }
         Node stmt;
         stmt.kind = Node::ExprStmt;
         stmt.kids.push_back(std::move(assign));
@@ -1975,6 +2052,39 @@ bool Parser::parse_unary(Node* out) {
                 return parse_postfix(out);
             }
         }
+        // K::Key with `using K = BtParamDef::Kind;` for an unscoped enumeration ([dcl.enum] 11: an enumerator may be
+        // named through its enumeration; [dcl.typedef] 2): the enumerator, also inside a member function of a class
+        // with a member named Key (BehaviorTree.cpp:715, Round 38; before, the member function was found: "expected a
+        // case value").
+        if (colons != std::string::npos && scope_sid < 0 && !is(TLParen) && !is(TLt) &&
+            name.find("::", colons + 2) == std::string::npos) {
+            const std::string qual = name.substr(0, colons);
+            const std::string member = name.substr(colons + 2);
+            const auto td = typedefs.find(qual);
+            int want_enum = -1;
+            if (td != typedefs.end() && td->second.pointers == 0 && td->second.base != 3) want_enum = td->second.enum_id;
+            if (want_enum < 0 && cur_class >= 0) {
+                const auto ct = structs[static_cast<size_t>(cur_class)].tdefs.find(qual);
+                if (ct != structs[static_cast<size_t>(cur_class)].tdefs.end() && ct->second.pointers == 0 &&
+                    ct->second.base != 3)
+                    want_enum = ct->second.enum_id;
+            }
+            const auto ev = enum_values.find(member);
+            const int member_enum = ev == enum_values.end() ? -1 : enum_id_of(member);
+            // The alias was already replaced by the enumeration's own name here (Kind::Key): an enumeration of that
+            // name that declares the enumerator.
+            if (want_enum < 0 && member_enum >= 0 && member_enum < static_cast<int>(enum_names().size()) &&
+                enum_names()[static_cast<size_t>(member_enum)] == qual && typedefs.count(qual) == 0 && find_struct(qual) < 0)
+                want_enum = member_enum;
+            if (want_enum >= 0 && ev != enum_values.end() && member_enum == want_enum) {
+                *out = Node{};
+                out->kind = Node::IntLit;
+                out->number = ev->second;
+                out->type.base = 1;
+                out->type.enum_id = want_enum;
+                return parse_postfix(out);
+            }
+        }
         // E::k, a scoped enumerator (lower_cxx_spellings joined `L::Type::Hinge` to `Type::Hinge`): it is the enumerator
         // even when a class of the enumeration's plain name exists elsewhere (sc::Type beside IKJointLimit::Type in
         // JointLimit.hpp:114; Round 31). Before, `Type` was taken as that class and `Hinge` as its member function.
@@ -2362,14 +2472,17 @@ bool Parser::parse_unary(Node* out) {
                 if (!special_call(csid, "<ctor>", node_addr(node_name(hidden.name)), std::move(cargs), &ctor_stmt))
                     return false;
                 stmt_pre.push_back(std::move(ctor_stmt));
-                if (class_needs_dtor(structs[static_cast<size_t>(csid)])) stmt_temps.push_back(Temp{hidden.name, csid});
+                if (class_needs_dtor(structs[static_cast<size_t>(csid)])) add_stmt_temp(hidden.name, csid);
                 *out = node_name(hidden.name);
                 return parse_postfix(out);
             }
         }
         const bool plain_beats_template = is(TLParen) && func_templates.count(name) > 0 && ovl.count(name) > 0 &&
                                           !func_template_takes(name, call_arg_count_at(at));  // see std::remove above
-        if (func_templates.count(name) > 0 && (is(TLt) || is(TLParen)) && !local_visible(name) && !plain_beats_template) {
+        // std::sort(...) where a local or parameter is named sort (SaveFramework.cpp:682, Round 38): the qualified name is
+        // the namespace's function template, never the local ([basic.lookup.qual]).
+        if (func_templates.count(name) > 0 && (is(TLt) || is(TLParen)) && (!local_visible(name) || qualified_fn) &&
+            !plain_beats_template) {
             std::vector<TArg> targs;
             if (is(TLt) && !parse_func_template_args(name, &targs)) return false;
             if (!is(TLParen) && !targs.empty()) {
@@ -2658,7 +2771,10 @@ bool Parser::parse_unary(Node* out) {
             if (is(TAmp) || is(TAndAnd)) {
                 // (T&)x, (const T&)x, (T&&)x, and static_cast<const Base&>(derived), which is read as that: the object x
                 // seen as a T ([expr.static.cast] 2, [expr.cast]), here *(T*)&x. When x already has type T (and is not
-                // an lvalue, such as a call result) it is x itself.
+                // an lvalue, such as a call result) it is x itself. (T&&)x and static_cast<T&&>(x) are xvalues
+                // ([expr.static.cast] 3, [basic.lval] 4.3): a move constructor or `T&&` overload takes them (Round 38;
+                // before, the copy was chosen).
+                const bool to_rref = is(TAndAnd);
                 next();
                 if (!expect(TRParen, "')'")) return false;
                 Node inner;
@@ -2685,12 +2801,23 @@ bool Parser::parse_unary(Node* out) {
                 *out = Node{};
                 out->kind = Node::Unary;
                 out->op = TStar;
+                if (to_rref) out->text = "xval";
                 out->kids.push_back(std::move(cast));
                 return parse_postfix(out);
             }
             if (!expect(TRParen, "')'")) return false;
             Node inner;
             if (!parse_unary(&inner)) return false;
+            if (ty.base == 0 && ty.pointers == 0 && !ty.is_array() && cur_locals != nullptr) {
+                // (void)f() with f returning a class: the discarded value is still an object ([expr.static.cast] 6,
+                // [class.temporary] 2), made in a hidden local and destroyed at the end of the statement (Round 38,
+                // AccessibilitySettings.cpp's `(void)s.toggleActions.insert(action)`; before "large struct return has
+                // no destination").
+                Type it;
+                if (inner.kind == Node::Call && static_type(inner, &it) && it.base == 3 && it.pointers == 0 &&
+                    !it.is_ref && !it.is_array() && it.struct_id >= 0)
+                    inner = node_name(materialize_temp(it, std::move(inner)));
+            }
             if (ty.base != 3 && ty.base != 0 && !ty.is_array() && !convert_class(&inner, ty)) return false;
             if (inner.kind == Node::IntLit && ty.pointers == 0 && !ty.is_array() && !ty.is_ref && ty.base >= 5 &&
                 ty.base <= 6) {
@@ -2829,6 +2956,45 @@ bool Parser::parse_unary(Node* out) {
             // &f of a function ([expr.unary.op] 3): the function's address, which the name alone already is ([conv.func]).
             *out = std::move(inner);
             return parse_postfix(out);
+        }
+        if (uop == TAmp && inner.kind == Node::Assign && inner.op == TAssign && inner.kids.size() == 2 &&
+            cur_locals != nullptr) {
+            // &(a = b) for a plain or byte-copied assignment ([expr.ass] 1: the result is the left operand, an lvalue):
+            // the target's address is kept in a hidden pointer, then the assignment goes through it, and the pointer is
+            // the value: (p = &a, *p = b, p). Round 38, TtfFont.cpp's `return &(m_extra[cp] = g);` (before "not an
+            // address: an assignment"); the target is worked out once.
+            Type tt;
+            if (static_type(inner.kids[0], &tt) && !tt.is_array()) {
+                tt.is_ref = false;
+                tt.is_const = false;
+                tt.pointers += 1;
+                Local hidden;
+                hidden.name = "__ap" + std::to_string(tmp_count++);
+                hidden.type = tt;
+                place_local(cur_locals, hidden);
+                Node keep;
+                keep.kind = Node::Assign;
+                keep.op = TAssign;
+                keep.kids.push_back(node_name(hidden.name));
+                keep.kids.push_back(node_addr(std::move(inner.kids[0])));
+                Node through;
+                through.kind = Node::Unary;
+                through.op = TStar;
+                through.kids.push_back(node_name(hidden.name));
+                inner.kids[0] = std::move(through);
+                Node tail;
+                tail.kind = Node::Binary;
+                tail.op = TComma;
+                tail.kids.push_back(std::move(inner));
+                tail.kids.push_back(node_name(hidden.name));
+                Node chain;
+                chain.kind = Node::Binary;
+                chain.op = TComma;
+                chain.kids.push_back(std::move(keep));
+                chain.kids.push_back(std::move(tail));
+                *out = std::move(chain);
+                return parse_postfix(out);
+            }
         }
         if (uop == TMinus || uop == TNot || uop == TTilde || uop == TStar) {
             bool done = false;
@@ -3134,7 +3300,7 @@ bool Parser::parse_postfix(Node* out) {
                     stmt.kids.push_back(std::move(assign));
                     stmt_pre.push_back(std::move(stmt));
                     if (class_needs_dtor(structs[static_cast<size_t>(call_type.struct_id)]))
-                        stmt_temps.push_back(Temp{hidden.name, call_type.struct_id});
+                        add_stmt_temp(hidden.name, call_type.struct_id);
                     *out = node_name(hidden.name);
                 }
             }
@@ -3189,9 +3355,37 @@ bool Parser::parse_expr(int min_prec, Node* out) {
         if (op == TQuestion) {
             Node mid;
             Node els;
+            // What each branch needs before it (a temporary made by a call: `t ? f().x : 7`) runs only in that branch
+            // ([expr.cond] 1: only the chosen operand is evaluated). Round 38; before, both branches' statements ran
+            // before the whole statement, so f() was called even when t was false.
+            auto take_branch = [&](size_t pre0, size_t t0, std::vector<Node>* pre, std::vector<Temp>* temps) {
+                pre->assign(std::make_move_iterator(stmt_pre.begin() + static_cast<std::ptrdiff_t>(pre0)),
+                            std::make_move_iterator(stmt_pre.end()));
+                stmt_pre.resize(pre0);
+                temps->assign(stmt_temps.begin() + static_cast<std::ptrdiff_t>(t0), stmt_temps.end());
+                stmt_temps.resize(t0);
+            };
+            std::vector<Node> mid_pre, els_pre;
+            std::vector<Temp> mid_temps, els_temps;
+            size_t pre0 = stmt_pre.size();
+            size_t t0 = stmt_temps.size();
             if (!parse_expr(1, &mid)) return false;
+            take_branch(pre0, t0, &mid_pre, &mid_temps);
             if (!expect(TColon, "':'")) return false;
+            pre0 = stmt_pre.size();
+            t0 = stmt_temps.size();
             if (!parse_expr(p, &els)) return false;
+            take_branch(pre0, t0, &els_pre, &els_temps);
+            if (!mid_pre.empty() || !mid_temps.empty() || !els_pre.empty() || !els_temps.empty()) {
+                bool handled = false;
+                if (!branch_ternary(out, &mid, &els, &mid_pre, &mid_temps, &els_pre, &els_temps, &handled)) return false;
+                if (handled) continue;
+                // Not a form handled here: the branches' statements run first, as before Round 38.
+                for (Node& n : mid_pre) stmt_pre.push_back(std::move(n));
+                for (Node& n : els_pre) stmt_pre.push_back(std::move(n));
+                for (Temp& t : mid_temps) stmt_temps.push_back(std::move(t));
+                for (Temp& t : els_temps) stmt_temps.push_back(std::move(t));
+            }
             Node tern;
             tern.kind = Node::Ternary;
             if (!convert_class(out, bool_type())) return false;
@@ -3329,7 +3523,7 @@ bool Parser::parse_expr(int min_prec, Node* out) {
                     // A class with a destructor: the hidden object is destroyed after the full expression, like any
                     // temporary ([class.temporary]).
                     if (class_needs_dtor(structs[static_cast<size_t>(ta.struct_id)]))
-                        stmt_temps.push_back(Temp{hidden.name, ta.struct_id});
+                        add_stmt_temp(hidden.name, ta.struct_id);
                     *out = node_name(hidden.name);
                     continue;
                 }
@@ -3920,5 +4114,105 @@ bool Parser::apply_member_pointer(Node object, bool arrow, Node* out) {
     *out = std::move(deref);
     return true;
 }
+// c ? a : b where a branch needs statements before it (Round 38; see the ternary in parse_binary): the value goes into a
+// hidden local in a statement before this one, and each branch's statements and temporaries stay in its own arm:
+//   if (c) { a's statements; h = a; a's temporaries destroyed } else { b's statements; h = b; ... }
+// A class result is made in h by a copy (an lvalue operand) or in place (a call); a void result has no h. Sets *handled
+// to false, changing nothing, for a form not handled here (a result that is a reference or an lvalue of a class).
+bool Parser::branch_ternary(Node* out, Node* mid, Node* els, std::vector<Node>* mid_pre, std::vector<Temp>* mid_temps,
+                            std::vector<Node>* els_pre, std::vector<Temp>* els_temps, bool* handled) {
+    *handled = false;
+    if (cur_locals == nullptr) return true;
+    Type ta, tb;
+    if (!static_type(*mid, &ta) || !static_type(*els, &tb)) return true;
+    ta.is_ref = false;
+    tb.is_ref = false;
+    const bool a_class = ta.base == 3 && ta.pointers == 0 && !ta.is_array() && ta.struct_id >= 0;
+    const bool b_class = tb.base == 3 && tb.pointers == 0 && !tb.is_array() && tb.struct_id >= 0;
+    if (a_class != b_class || ta.is_array() || tb.is_array() || ta.memptr >= 0 || tb.memptr >= 0) return true;
+    if (a_class && ta.struct_id != tb.struct_id) return true;
+    Type rt;
+    if (a_class) {
+        rt = ta;
+    } else {
+        Node probe;
+        probe.kind = Node::Ternary;
+        probe.kids.push_back(int_node(1));
+        probe.kids.push_back(*mid);
+        probe.kids.push_back(*els);
+        if (!static_type(probe, &rt)) return true;
+        if (rt.base == 3 && rt.pointers == 0) return true;
+    }
+    rt.is_ref = false;
+    rt.rref = false;
+    rt.is_const = false;
+    const bool is_void = rt.base == 0 && rt.pointers == 0;
+    if (!convert_class(out, bool_type())) return false;
+    std::string hidden_name;
+    if (!is_void) {
+        Local hidden;
+        hidden.name = "__tn" + std::to_string(tmp_count++);
+        hidden.type = rt;
+        place_local(cur_locals, hidden);
+        hidden_name = hidden.name;
+    }
+    const auto lvalue = [](const Node& n) {
+        return n.kind == Node::Name || n.kind == Node::Field || n.kind == Node::Index || (n.kind == Node::Unary && n.op == TStar);
+    };
+    auto arm = [&](Node* value, std::vector<Node>* pre, std::vector<Temp>* temps, Node* block) {
+        block->kind = Node::Block;
+        for (Node& n : *pre) block->kids.push_back(std::move(n));
+        if (is_void) {
+            Node st;
+            st.kind = Node::ExprStmt;
+            st.kids.push_back(std::move(*value));
+            block->kids.push_back(std::move(st));
+        } else if (a_class && lvalue(*value) && class_has_copy(rt.struct_id)) {
+            Node copy;
+            std::vector<Node> cargs;
+            cargs.push_back(std::move(*value));
+            if (!special_call(rt.struct_id, "<ctor>", node_addr(node_name(hidden_name)), std::move(cargs), &copy))
+                return false;
+            block->kids.push_back(std::move(copy));
+        } else {
+            Node assign;
+            assign.kind = Node::Assign;
+            assign.op = TAssign;
+            if (a_class) assign.number = 1;  // made in place (a call's result) or its bytes (no copy constructor)
+            assign.kids.push_back(node_name(hidden_name));
+            assign.kids.push_back(std::move(*value));
+            Node st;
+            st.kind = Node::ExprStmt;
+            st.kids.push_back(std::move(assign));
+            block->kids.push_back(std::move(st));
+        }
+        for (size_t i = temps->size(); i-- > 0;) {
+            Node end;
+            if (!temp_end_call((*temps)[i], &end)) return false;
+            block->kids.push_back(std::move(end));
+        }
+        return true;
+    };
+    Node chosen;
+    chosen.kind = Node::If;
+    chosen.kids.push_back(std::move(*out));
+    Node then_block, else_block;
+    if (!arm(mid, mid_pre, mid_temps, &then_block) || !arm(els, els_pre, els_temps, &else_block)) return false;
+    chosen.kids.push_back(std::move(then_block));
+    chosen.kids.push_back(std::move(else_block));
+    stmt_pre.push_back(std::move(chosen));
+    if (a_class && class_needs_dtor(structs[static_cast<size_t>(rt.struct_id)])) add_stmt_temp(hidden_name, rt.struct_id);
+    if (is_void) {
+        Type vt;
+        vt.base = 0;
+        *out = cast_node(vt, int_node(0));
+    } else {
+        *out = node_name(hidden_name);
+    }
+    *handled = true;
+    return true;
+}
+
 }  // namespace compiler
 }  // namespace okayms
+

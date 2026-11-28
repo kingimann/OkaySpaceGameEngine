@@ -8,8 +8,7 @@
 #include <initializer_list>
 #include <utility>
 namespace std {
-template <typename T> const T &min(const T &a, const T &b) { return b < a ? b : a; }
-template <typename T> const T &max(const T &a, const T &b) { return a < b ? b : a; }
+// The two-argument min and max are in <utility> (Round 38), which this header includes.
 // min({a, b, c}) and max({a, b, c}) ([alg.min.max] 3, 11): the first smallest and the first largest of the list.
 template <typename T> T min(initializer_list<T> list) {
     const T* best = list.begin();
@@ -32,6 +31,22 @@ template <typename T> void swap(T &a, T &b) { T t = a; a = b; b = t; }
 template <typename It, typename V> It find(It first, It last, const V &value) {
     for (; first != last; ++first)
         if (*first == value) return first;
+    return last;
+}
+// adjacent_find ([alg.adjacent.find], Round 38): the first of two neighbours that are equal (or for which pred holds),
+// or last.
+template <typename It> It adjacent_find(It first, It last) {
+    if (first == last) return last;
+    It next = first;
+    for (++next; next != last; ++first, ++next)
+        if (*first == *next) return first;
+    return last;
+}
+template <typename It, typename P> It adjacent_find(It first, It last, P pred) {
+    if (first == last) return last;
+    It next = first;
+    for (++next; next != last; ++first, ++next)
+        if (pred(*first, *next)) return first;
     return last;
 }
 template <typename It, typename P> It find_if(It first, It last, P pred) {

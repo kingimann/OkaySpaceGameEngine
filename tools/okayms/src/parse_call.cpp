@@ -362,7 +362,7 @@ bool Parser::method_call(Node* out, Node object, bool arrow, const std::string& 
         stmt.kind = Node::ExprStmt;
         stmt.kids.push_back(std::move(assign));
         stmt_pre.push_back(std::move(stmt));
-        if (class_needs_dtor(structs[static_cast<size_t>(sid)])) stmt_temps.push_back(Temp{hidden.name, sid});
+        if (class_needs_dtor(structs[static_cast<size_t>(sid)])) add_stmt_temp(hidden.name, sid);
         object = node_name(hidden.name);
     }
     std::vector<Node> args;
@@ -690,7 +690,7 @@ bool Parser::operator_binary(Tok op, Node* left, Node* right, bool* done) {
                 }
                 stmt_pre.push_back(std::move(call));
                 if (class_needs_dtor(structs[static_cast<size_t>(lt.struct_id)]))
-                    stmt_temps.push_back(Temp{hidden.name, lt.struct_id});
+                    add_stmt_temp(hidden.name, lt.struct_id);
                 *right = node_name(hidden.name);
             }
             return true;

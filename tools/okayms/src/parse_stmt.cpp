@@ -135,6 +135,14 @@ bool Parser::parse_block(Node* out, std::vector<Local>* locals) {
     out->text = "scope";
     push_scope();
     dscopes.emplace_back();
+    block_tdefs_.emplace_back();
+    struct TdefScope {
+        Parser& p;
+        ~TdefScope() {
+            p.unbind_class_tdefs(p.block_tdefs_.back());
+            p.block_tdefs_.pop_back();
+        }
+    } tdef_scope{*this};
     while (!is(TRBrace) && !is(TEnd)) {
         Node stmt;
         if (!parse_stmt(&stmt, locals)) return false;
@@ -922,7 +930,11 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
                     value.text.compare(0, 4, "__tn") == 0) {  // __tn: the chosen value of c ? a : b
                     for (size_t ti = 0; ti < stmt_temps.size(); ++ti)
                         if (stmt_temps[ti].name == value.text) {
-                            stmt_temps.erase(stmt_temps.begin() + static_cast<std::ptrdiff_t>(ti));
+                            // Recorded for unwinding (Round 38): the record still ends with the statement.
+                            if (!stmt_temps[ti].rec.empty() && !stmt_temps[ti].handed)
+                                stmt_temps[ti].kept = true;
+                            else
+                                stmt_temps.erase(stmt_temps.begin() + static_cast<std::ptrdiff_t>(ti));
                             break;
                         }
                 } else {
@@ -1198,6 +1210,7 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
     }
     if (is_typedef) {
         decl.type.is_const = is_const;
+        save_block_tdef(decl.name);
         typedefs[decl.name] = decl.type;
         return end_decl(more);
     }
@@ -1885,6 +1898,13 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
     } else if (!braced_range && !static_type(range, &range_type)) {
         error = "a range for needs an array of known length";
         return false;
+    }
+    if (!braced_range && range.kind == Node::Field && range_type.pointers > 0 && !range_type.is_array() &&
+        cur_class >= 0) {
+        // An array the lambda captured by reference (WebFont.cpp:248, `[&] { for (std::int16_t& v : box) ... }`): the
+        // member is the first element's address, and the array's length is the captured array's (Round 38).
+        const auto ra = structs[static_cast<size_t>(cur_class)].ref_arrays.find(range.text);
+        if (ra != structs[static_cast<size_t>(cur_class)].ref_arrays.end()) range_type = ra->second;
     }
     if (!braced_range && range.kind == Node::Call && range_type.base == 3 && range_type.pointers == 0 &&
         !range_type.is_array() && range_type.struct_id >= 0 && cur_locals != nullptr) {

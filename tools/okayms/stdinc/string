@@ -668,6 +668,62 @@ inline string to_string(long long v) {
 }
 inline string to_string(int v) { return to_string((long long)v); }
 inline string to_string(unsigned v) { return to_string((unsigned long long)v); }
+inline string to_string(long v) { return to_string((long long)v); }
+inline string to_string(unsigned long v) { return to_string((unsigned long long)v); }
+// to_string of a floating-point value ([string.conversions] 7: the text sprintf's "%f" gives, six digits after the point).
+// Before Round 38 there was none, and to_string(2.5f) took the int overload and gave "2" (the Visual Script value type's
+// FormatNumber, linked and run in linktests/link_vs_values.cpp). Own method: the whole part of a value below 2^53 is an
+// exact integer and the fraction is scaled by 10^6 and rounded to nearest, ties to even; above 2^53 the value is a whole
+// number whose digits come from its binary mantissa and exponent exactly (IEEE 754 binary64). Own limit: when the
+// fraction times 10^6 lies within one double rounding step of a half, the last digit can differ from printf's exact
+// rounding.
+inline string __okay_fixed6(double v) {
+    if (v != v) return "nan";
+    string sign;
+    if (v < 0 || (v == 0 && 1.0 / v < 0)) {
+        sign = "-";
+        v = -v;
+    }
+    if (v > 1.7976931348623157e308) return sign + "inf";
+    if (v < 9007199254740992.0) {
+        unsigned long long ip = (unsigned long long)v;
+        const double frac = v - (double)ip;
+        double scaled = frac * 1000000.0;
+        unsigned long long q = (unsigned long long)scaled;
+        const double rest = scaled - (double)q;
+        if (rest > 0.5 || (rest == 0.5 && (q & 1) != 0)) ++q;
+        if (q >= 1000000ull) {
+            q -= 1000000ull;
+            ++ip;
+        }
+        string digits = to_string(q);
+        while (digits.size() < 6) digits = string(1, '0') + digits;
+        return sign + to_string(ip) + "." + digits;
+    }
+    unsigned long long bits = 0;
+    const unsigned char* raw = (const unsigned char*)&v;
+    for (int i = 7; i >= 0; --i) bits = (bits << 8) | raw[i];
+    const int exp = (int)((bits >> 52) & 0x7FF) - 1075;  // v = mant * 2^exp, exp > 0 here
+    const unsigned long long mant = (bits & 0xFFFFFFFFFFFFFull) | 0x10000000000000ull;
+    char dec[400];  // least significant digit first
+    int n = 0;
+    for (unsigned long long m = mant; m != 0; m /= 10) dec[n++] = (char)(m % 10);
+    for (int k = 0; k < exp; ++k) {
+        int carry = 0;
+        for (int i = 0; i < n; ++i) {
+            const int d = dec[i] * 2 + carry;
+            dec[i] = (char)(d % 10);
+            carry = d / 10;
+        }
+        if (carry != 0 && n < 400) dec[n++] = (char)carry;
+    }
+    string out = sign;
+    while (n > 0) out.push_back((char)('0' + dec[--n]));
+    return out + ".000000";
+}
+inline string to_string(double v) { return __okay_fixed6(v); }
+inline string to_string(float v) { return __okay_fixed6((double)v); }
+inline string to_string(long double v) { return __okay_fixed6((double)v); }
 
 // stoi, stol, stoll, stoul, stoull, stof and stod ([string.conversions] 1-6), on strtol and its siblings: idx gets the
 // number of characters read. Text that is not a number throws invalid_argument, and stoi and stol (long is 32 bits on

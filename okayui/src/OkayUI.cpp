@@ -1047,7 +1047,7 @@ void navFrameStart() {
         if (cur >= 0) n.id = n.back;
         n.back = 0;
     }
-    if (cur < 0 && n.id != 0 && n.id == n.fromDefault && n.nPrev > 0) { n.visible = false; n.id = 0; }   // its modal closed: nothing keeps the keys
+    if (cur < 0 && n.id != 0 && n.id == n.fromDefault) { n.visible = false; n.id = 0; n.fromDefault = 0; }   // its modal closed: nothing keeps the keys
     if (cur >= 0 && n.id != n.fromDefault) n.fromDefault = 0;
     if (tab && n.nPrev > 0) {
         // where the focus is now: a text field with the keyboard, else the last control focused; a field that is not in the Tab order

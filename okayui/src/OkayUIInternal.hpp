@@ -252,6 +252,9 @@ inline float labelW(const char* s) { return s && *s ? fMeasure(s) * g_theme.text
 // Item-width override: SetNextItemWidth (one-shot) / PushItemWidth (scoped). availW()
 // returns this instead of the full remaining width when set, so callers can size a
 // widget explicitly. Always clamped to what actually remains on the line.
+// SetNextItemWidth's one-shot width; kItemWUnset when none was set (not -1: SetNextItemWidth(-1) is Dear ImGui's "to the right edge",
+// round 7: it read as unset and a pushed item width applied instead, the Inspector's object name stopped short of the edge)
+constexpr float kItemWUnset = -3.0e38f;
 extern float g_nextItemW;
 // Remaining width from the next item's left edge to the content's right edge.
 float availW();

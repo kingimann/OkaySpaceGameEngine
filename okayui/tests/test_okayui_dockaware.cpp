@@ -306,5 +306,39 @@ int main() {
         }
         UI::SetDockAwareBegin(false);
     }
+    {   // Round 7: a chosen tab whose window is not drawn for a while (the editor's Stats panel before a project opens) is shown in its place
+        // by another tab of the leaf, but stays the leaf's choice: the layout text saves it, and it is shown again once it is drawn. The
+        // editor's side tabs came back on the Inspector at every restart.
+        Reset(); Sim s(800, 500); BuildTwo();
+        UI::SetDockAwareBegin(true);
+        bool drawBeta = true; int aShown = 0, bShown = 0;
+        auto frame = [&] {
+            s.Frame([&] {
+                UI::DockSpace(UI::Rect{0, 0, 800, 500});
+                if (UI::Begin("Alpha", nullptr, 0)) ++aShown; UI::End();
+                if (drawBeta) { if (UI::Begin("Beta", nullptr, 0)) ++bShown; UI::End(); }
+                if (UI::Begin("Gamma###g", nullptr, 0)) {} UI::End();
+            });
+        };
+        frame(); frame();
+        UI::GetDockLayout().SetActive("Beta"); frame(); frame();
+        const std::string chosen = UI::GetDockLayout().Save();
+        CHECK(chosen.find("leaf 1 Alpha Beta") != std::string::npos);
+        drawBeta = false;                       // Beta is not drawn: Alpha shows in its place
+        const int a0 = aShown; frame(); frame(); frame();
+        CHECK(aShown > a0);
+        CHECK(UI::GetDockLayout().Save() == chosen);   // and the saved choice is still Beta
+        drawBeta = true;                        // drawn again: Beta is shown again
+        const int b0 = bShown; frame(); frame(); frame();
+        CHECK(bShown > b0);
+        CHECK(UI::GetDockLayout().Save() == chosen);
+        // the person's own choice while a tab is shown in place of another one replaces the held choice
+        drawBeta = false; frame(); frame();
+        UI::GetDockLayout().SetActive("Alpha"); frame();
+        drawBeta = true; frame(); frame();
+        CHECK(UI::GetDockLayout().Save().find("leaf 0 Alpha Beta") != std::string::npos);
+        std::string why; CHECK(UI::GetDockLayout().Validate(&why));
+        UI::SetDockAwareBegin(false);
+    }
     TEST_MAIN_RESULT();
 }

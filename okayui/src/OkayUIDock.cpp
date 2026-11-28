@@ -315,13 +315,19 @@ void DockSpace(Rect area) {
     for (size_t i = c.reserve.size(); i-- > 0;) if (!c.layout.Find(c.reserve[i].first)) c.reserve.erase(c.reserve.begin() + (std::ptrdiff_t)i);
     if (c.seen.size() > 256)   // (titles with counts in them come and go: forget names not seen for a while)
         for (auto it = c.seen.begin(); it != c.seen.end();) { if (it->second < frame - 600) it = c.seen.erase(it); else ++it; }
-    {   // a leaf whose chosen window is not submitted shows its first submitted one instead, as Dear ImGui's dock does
-        std::vector<std::string> pick;
+    {   // a leaf whose chosen window is not submitted shows its first submitted one instead, as Dear ImGui's dock does; the choice is held
+        // (saved as the leaf's choice) and comes back once that window is drawn again (round 7: a panel drawn only after a project opens
+        // lost its place as the shown side tab at every restart)
+        std::vector<std::string> pick, back;
         for (const DockLayout::Node& n : c.layout.Nodes()) {
-            if (n.IsSplit() || n.tabs.empty() || c.Submitted(n.tabs[(size_t)n.active])) continue;
+            if (n.IsSplit() || n.tabs.empty()) continue;
+            const std::string held = c.layout.ChosenHeld(n.id);
+            if (!held.empty() && c.Submitted(held)) { back.push_back(held); continue; }
+            if (c.Submitted(n.tabs[(size_t)n.active])) continue;
             for (const std::string& t : n.tabs) if (c.Submitted(t)) { pick.push_back(t); break; }
         }
-        for (const std::string& t : pick) c.layout.SetActive(t);
+        for (const std::string& t : back) c.layout.SetActive(t);
+        for (const std::string& t : pick) c.layout.ShowInstead(t);
     }
     Rebuild(c);
 

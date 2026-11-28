@@ -1525,6 +1525,32 @@ void TestLabelColumnSameLine() {
     CHECK(!receive && cast);
 }
 
+// Round 7: SetNextItemWidth(-1) is Dear ImGui's "up to the right edge" even while a width is pushed (the editor's Inspector pushes its
+// value column's width; the object name field stopped short of the edge, as -1 was OkayUI's own "nothing set" mark).
+void TestNextItemWidthMinusOne() {
+    RUN_SUITE("windows: SetNextItemWidth(-1) reaches the right edge over a pushed width");
+    Reset();
+    Sim sim(640, 480);
+    char name[32] = "Cube";
+    UI::Rect rn{}, rp{};
+    float right = 0.0f;
+    auto ui = [&] {
+        UI::SetNextWindowPos(V(20, 20), UI::Cond_Always); UI::SetNextWindowSize(V(400, 300), UI::Cond_Always);
+        if (UI::Begin("W", nullptr, 0)) {
+            right = UI::GetCursorScreenPos().x + UI::GetContentRegionAvail().x;
+            UI::PushItemWidth(150.0f);
+            UI::SetNextItemWidth(-1.0f);
+            UI::InputText("##name", name, (int)sizeof name); rn = UI::GetItemRect();
+            UI::InputText("##plain", name, (int)sizeof name); rp = UI::GetItemRect();   // the pushed width again
+            UI::PopItemWidth();
+        }
+        UI::End();
+    };
+    sim.Frames(2, ui);
+    CHECK(rn.x + rn.w > right - 2.5f);
+    CHECK(std::fabs(rp.w - 150.0f) < 1.0f);
+}
+
 // Round 7: StyleVar_FrameBorderSize draws an outline in Col_Border around framed controls (a button) even when the design draws none
 // (the editor's "Delete GameObject" outline, the New Project form's red outline on a bad name, did not show); WindowBorderSize does not.
 void TestFrameBorder() {
@@ -1650,6 +1676,7 @@ int main() {
     TestLabelColumn();
     TestLabelColumnSameLine();
     TestFrameBorder();
+    TestNextItemWidthMinusOne();
     TestTextAlignment();
     TestManyOpenStates();
     TestDragAcrossWindows();

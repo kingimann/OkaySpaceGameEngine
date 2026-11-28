@@ -442,14 +442,15 @@ float g_childPadY = -1.0f;
 // Item-width override: SetNextItemWidth (one-shot) / PushItemWidth (scoped). availW()
 // returns this instead of the full remaining width when set, so callers can size a
 // widget explicitly. Always clamped to what actually remains on the line.
-float g_nextItemW = -1.0f;
+float g_nextItemW = kItemWUnset;
 float g_itemWStack[16];
 int   g_itemWTop = 0;
 int   g_winItemWDepth = 0;   // item-width stack height just above the default SetWindowItemWidthDefault pushed (0: none pushed)
 // Remaining width from the next item's left edge to the content's right edge.
 float availW() {
     float real = g_lay.ox + g_lay.contentW - cursorX();
-    float over = g_nextItemW > 0.0f ? g_nextItemW : (g_itemWTop > 0 ? g_itemWStack[g_itemWTop - 1] : -1.0f);
+    // a negative one-shot width (SetNextItemWidth(-1)) reaches the right edge whatever width is pushed (CalcItemWidth takes its margin off)
+    float over = g_nextItemW > 0.0f ? g_nextItemW : (g_nextItemW != kItemWUnset ? -1.0f : (g_itemWTop > 0 ? g_itemWStack[g_itemWTop - 1] : -1.0f));
     if (over > 0.0f && over < real) return over;
     return real;
 }
@@ -492,7 +493,7 @@ void place(float w, float h, float& x, float& y) {
     // item after a tall one on the same line used to let the next line overlap the tall one).
     const float bottom = y + h + g_lay.spacingY;
     g_lay.cy = (sameLine && g_lay.cy > bottom) ? g_lay.cy : bottom;
-    g_nextItemW = -1.0f;   // a one-shot SetNextItemWidth applies to just this item
+    g_nextItemW = kItemWUnset;   // a one-shot SetNextItemWidth applies to just this item
 }
 
 
@@ -1322,7 +1323,7 @@ void BeginFrame(const Input& in) {
     g_colTop = 0;
     while (g_textScaleTop > 0) PopTextScale();   // an unbalanced PushTextScale never leaks into the next frame
     g_ncards = 0;                        // reset card stack (BeginCard reserves per frame)
-    g_nextItemW = -1.0f; g_itemWTop = 0; g_winItemWDepth = 0;   // reset item-width overrides
+    g_nextItemW = kItemWUnset; g_itemWTop = 0; g_winItemWDepth = 0;   // reset item-width overrides
     g_nspans = 0; g_clipTop = 0; g_clipBase = 0;           // reset draw spans/stack
     g_curClipOn = false; g_curTex = g_defTex;
     g_childTop = 0;                        // reset child-region stack
@@ -3970,8 +3971,8 @@ bool IsItemDeactivatedAfterEdit() {
 // Transform's three axis cells, ran over the label column and cut "Position" to "Pos"). -1 is "the whole row" (OkayUI's unset mark).
 float CalcItemWidth() {
     if (!g_lay.active) return 0.0f;
-    const float over = g_nextItemW != -1.0f && g_nextItemW < 0.0f ? g_nextItemW : (g_nextItemW > 0.0f ? 0.0f : (g_itemWTop > 0 ? g_itemWStack[g_itemWTop - 1] : 0.0f));
-    if (over < 0.0f && over != -1.0f && std::isfinite(over)) return std::max(1.0f, realAvailW() + over);
+    const float over = g_nextItemW != kItemWUnset && g_nextItemW < 0.0f ? g_nextItemW : (g_nextItemW > 0.0f ? 0.0f : (g_itemWTop > 0 ? g_itemWStack[g_itemWTop - 1] : 0.0f));
+    if (over < 0.0f && (over != -1.0f || g_nextItemW == -1.0f) && std::isfinite(over)) return std::max(1.0f, realAvailW() + over);
     return availW();
 }
 bool BeginPopupContextWindow(const char* id) {
@@ -4045,7 +4046,7 @@ void ResetState() {
     g_sortSpecsFor = 0; g_sortSpecsOut = nullptr;
     g_childTop = g_popupTop = g_colTop = g_idTop = g_idSkipped = g_itemWTop = g_clipTop = g_clipBase = 0;
     g_textScaleTop = 0; g_ncards = 0; g_ntoasts = 0;
-    g_idSeed = 0; g_nextItemW = -1.0f; g_pinNext = false; g_bareNext = false; g_resizeNext = false; g_noTitleNext = false;
+    g_idSeed = 0; g_nextItemW = kItemWUnset; g_pinNext = false; g_bareNext = false; g_resizeNext = false; g_noTitleNext = false;
     DockReset();
     StateStorageReset();
     ColorPickerReset();

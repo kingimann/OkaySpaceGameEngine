@@ -43,6 +43,7 @@ public:
         std::vector<std::string> tabs;    // leaf only
         int active = 0;                   // leaf only: index of the chosen tab
         bool noTabBar = false;            // leaf only: no tab strip (SetNoTabBar); never saved, the host sets it again each frame
+        std::string held;                 // leaf only: the tab the person chose while another is shown in its place (ShowInstead); Save writes it
         Rect rect;                        // from the last Compute
         bool IsSplit() const { return child[0] != 0; }
     };
@@ -81,6 +82,12 @@ public:
     /// Remove the window from the layout altogether (a closed tab).
     bool Close(const std::string& window);
     bool SetActive(const std::string& window);       // choose its tab
+    /// Show `window`'s tab in place of the chosen one for now (the chosen window is not drawn this frame, e.g. while a program starts):
+    /// the chosen one is held, Save writes it as the leaf's choice, and ChosenHeld gives it back. A later SetActive (the person's choice)
+    /// drops it. Round 7: the side tabs came back on the Inspector after a restart because this replaced the saved choice.
+    bool ShowInstead(const std::string& window);
+    /// The tab held by ShowInstead in `leaf` (empty for none or when it left the leaf).
+    std::string ChosenHeld(int leaf) const;
     /// Give a window a new name in place (its tab, floating entry and minimum size keep their places). False when `from` is unknown, `to` is
     /// not a good name or is already in the layout.
     bool Rename(const std::string& from, const std::string& to);

@@ -1932,7 +1932,7 @@ private:
     bool sameParamTypes(const Type& a, const Type& b) {
         if (a.params.size() != b.params.size()) return false;
         for (std::size_t i = 0; i < a.params.size(); ++i) {
-            if (!a.params[i].type || !b.params[i].type || !sameType(*a.params[i].type, *b.params[i].type))
+            if (!a.params[i].type || !b.params[i].type || !sameSignature(*a.params[i].type, *b.params[i].type))
                 return false;
         }
         return true;

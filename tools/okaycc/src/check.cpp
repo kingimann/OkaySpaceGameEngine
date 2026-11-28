@@ -2678,6 +2678,24 @@ private:
             if (k) qualifyNames(*k, ns);
     }
 
+    // Of two bindings that both fit, the one that adds less const is better ([over.ics.rank] p3.2.5
+    // and p3.2.6): f(std::string &) for a plain lvalue, f(const std::string &) for a temporary or a
+    // const object, g(int *) for an int * and g(const int *) for a const int *. Counted below one
+    // step of fitScore, so it only breaks ties; a binding the standard forbids (a temporary to a
+    // non-const reference, a const int * to int *) costs more but is not dropped, as const is not
+    // tracked everywhere (const written after the type name).
+    static int cvPenalty(const Type& param, const ET& arg) {
+        if (arg.bad || !arg.type || !param.inner) return 0;
+        if (param.kind == Type::Kind::Reference && !param.rref) {
+            if (!arg.lvalue || arg.xvalue) return param.inner->cnst ? 0 : 3;
+            if (param.inner->cnst == arg.type->cnst) return 0;
+            return param.inner->cnst ? 1 : 3;
+        }
+        if (param.kind == Type::Kind::Pointer && arg.type->kind == Type::Kind::Pointer && arg.type->inner &&
+            param.inner->cnst != arg.type->inner->cnst)
+            return param.inner->cnst ? 1 : 3;
+        return 0;
+    }
     const Param* pickOverload(const std::vector<const Param*>& cands, Expr& call, std::size_t firstArg) {
         std::size_t nargs = call.kids.size() - firstArg;
         std::vector<const Param*> same;
@@ -2713,7 +2731,7 @@ private:
                 if (st == funcTemplateSigs().end()) continue;
                 tsig = &st->second;
                 tb.resize(tsig->names.size());
-                total = 1;  // scores count twice: a template loses only a tie
+                total = 2;  // scores count four times: a template loses only a tie
             }
             std::vector<std::size_t> deduced;  // template parameters scored once deduced
             for (std::size_t i = 0; i < nargs && i < c->type->params.size(); ++i) {
@@ -2754,12 +2772,12 @@ private:
                         break;
                     }
                     if (pt->kind == Type::Kind::Struct || pt->kind == Type::Kind::Array) {
-                        total += isInitListType(pt) ? 0 : 2;
+                        total += isInitListType(pt) ? 0 : 4;
                     } else if (ak->kids.size() > 1) {
                         ok = false;
                         break;
                     } else {
-                        total += 2;
+                        total += 4;
                     }
                     continue;
                 }
@@ -2768,7 +2786,7 @@ private:
                     ok = false;
                     break;
                 }
-                total += 2 * sc;
+                total += 4 * sc + cvPenalty(*c->type->params[i].type, ets[i]);
             }
             for (std::size_t k = 0; tsig && ok && k < tb.size(); ++k)
                 if (!tb[k]) ok = false;  // a parameter no argument deduces: not viable
@@ -2785,7 +2803,7 @@ private:
                 for (std::size_t i : deduced) {
                     auto pt = substType(*c->type->params[i].type, *tsig, targs);
                     int sc = pt ? fitScore(*pt, ets[i]) : 0;
-                    if (sc > 0) total += 2 * sc;
+                    if (sc > 0) total += 4 * sc;
                 }
             }
             if (ok && total < bestScore) {
@@ -4739,7 +4757,7 @@ private:
         // Quat::Euler(v), [over.load].)
         bool plain = it == sc.end() || !it->second.func || !it->second.type || (!d.methodTag.empty() && !d.staticMember) ||
                      d.name.compare(0, 2, "_Z") == 0 || cFile;
-        if (!overloads_.count(d.name) && (plain || sameType(*it->second.type, *d.type))) {
+        if (!overloads_.count(d.name) && (plain || sameSignature(*it->second.type, *d.type))) {
             add(d.name, cloneType(*d.type), true, d.line, d.col);  // C: a conflicting type stays an error
             return;
         }
@@ -4753,7 +4771,7 @@ private:
             set.push_back(std::move(first));
         }
         for (const Param& p : set)
-            if (p.type && sameType(*p.type, *d.type)) {
+            if (p.type && sameSignature(*p.type, *d.type)) {
                 d.name = p.mangled;  // another declaration (or the definition) of one overload
                 if (p.mangled != base) d.asmName = mangleFunc(base, *d.type);
                 add(d.name, cloneType(*d.type), true, d.line, d.col);

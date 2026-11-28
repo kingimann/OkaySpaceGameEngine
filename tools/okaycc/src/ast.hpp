@@ -264,6 +264,7 @@ std::string typeStr(const Type& t);
 std::string mangleNested(const std::string& qualified);
 std::map<std::string, std::unique_ptr<Type>>& canonStructs();
 bool sameType(const Type& a, const Type& b);
+bool sameSignature(const Type& a, const Type& b);  // and the const under pointers and references
 
 // ---- Templates ----
 // A function or class template is kept as a range of tokens. An instance is made by parsing those

@@ -451,6 +451,22 @@ bool sameType(const Type& a, const Type& b) {
     return true;
 }
 
+// sameType and also the const below the top level: a pointer to const or a reference to const is
+// another type than a pointer or reference to the plain type, so f(const std::string &) and
+// f(std::string &) are two overloads ([over.load] p3; [dcl.fct] p5 drops only the top-level const
+// of a parameter, which sameType already ignores).
+bool sameSignature(const Type& a, const Type& b) {
+    if (!sameType(a, b)) return false;
+    if ((a.kind == Type::Kind::Pointer || a.kind == Type::Kind::Array || a.kind == Type::Kind::Reference) && a.inner &&
+        b.inner)
+        return a.inner->cnst == b.inner->cnst && sameSignature(*a.inner, *b.inner);
+    if (a.kind == Type::Kind::Function) {
+        for (std::size_t i = 0; i < a.params.size(); ++i)
+            if (!sameSignature(*a.params[i].type, *b.params[i].type)) return false;
+    }
+    return true;
+}
+
 bool isSpecialName(const std::string& n) { return n == "<ctor>" || n == "<dtor>" || n == "<dtor0>"; }
 
 const Param* findSpecial(const Type* t, const char* name) {

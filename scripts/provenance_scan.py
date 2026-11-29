@@ -30,6 +30,14 @@ Every mode is read only and prints file:line leads, never another project's text
       code reads (never a value) and the schema in docs/sql. --summary prints only the counts per service and per
       program; --tests also lists the call sites inside tests. It never prints a source line, so a key that sits
       on the same line cannot leak. This is the re-runnable part of docs/platform/okay_backend_audit.md (OkayBackend).
+  python3 scripts/provenance_scan.py scancode RESULT.json [RESULT.json ...] [--strip N]
+      Reads ScanCode Toolkit's JSON results (run by .github/workflows/scancode.yml; the owner allowed ScanCode as a
+      scan tool on GitHub on 2026-11-29) and prints a Markdown report: every file in which ScanCode found a licence
+      or a copyright line that is not ours, grouped as leads (our own code), docs, and known third-party folders.
+      It prints paths, line numbers, licence names and holders, never the matched text. ScanCode finds licence
+      texts, notices and tags that travelled with copied code; it does not compare our code with other projects,
+      so code copied without its notice is not found. --strip drops the first N path parts (default 1: the folder
+      ScanCode was pointed at).
   python3 scripts/provenance_scan.py check
       The guard for findings that were fixed (provenance audit 2026-11-26): exits 1 when one comes back, for
       example a shipped file that states a licence other than ours. Quick; scripts/precheck.sh runs it.
@@ -551,6 +559,70 @@ def backend(summary, with_tests):
     print("%-36s %3d %3d %3d %3d %3d %3d" % (("total",) + tuple(tot)))
 
 
+
+# ---- scancode: read ScanCode Toolkit JSON results -------------------------------------------------------------
+OUR_HOLDER = re.compile(r"OkaySpace", re.I)          # the holder in our own LICENSE ("Copyright (c) 2026 OkaySpaceGameEngine")
+THIRD_PARTY_DIRS = SKIP + ("tests/wycheproof",)      # folders docs/status/THIRD_PARTY.md already lists as not ours
+
+
+def _sc_licences(f):
+    """(spdx expression, [(start, end)]) pairs of one ScanCode file record; ScanCode 32+ and the older layout."""
+    out = []
+    for d in f.get("license_detections") or []:
+        spans = [(m.get("start_line"), m.get("end_line")) for m in d.get("matches") or []]
+        out.append((d.get("license_expression_spdx") or d.get("license_expression") or "?", spans))
+    if not out:
+        for d in f.get("licenses") or []:   # before ScanCode 32: one entry per match
+            out.append((d.get("spdx_license_key") or d.get("key") or "?", [(d.get("start_line"), d.get("end_line"))]))
+    return out
+
+
+def _sc_ours(expr):
+    e = expr.lower()
+    return "proprietary" in e or e.startswith("licenseref-scancode-unknown-license-reference")
+
+
+def scancode(results, strip):
+    import json
+    rows, scanned, errors = [], 0, 0
+    for r in results:
+        with open(r, errors="replace") as fh: data = json.load(fh)
+        for f in data.get("files", []):
+            if f.get("type") != "file": continue
+            scanned += 1
+            errors += 1 if f.get("scan_errors") else 0
+            path = "/".join(f.get("path", "").split("/")[strip:])
+            if path == "LICENSE": continue   # our own licence
+            lic = [(e, sp) for e, sp in _sc_licences(f) if not _sc_ours(e)]
+            hold = sorted({h.get("holder", "") for h in f.get("holders") or [] if not OUR_HOLDER.search(h.get("holder", ""))})
+            if not lic and not hold: continue
+            group = ("third-party" if path.startswith(THIRD_PARTY_DIRS) else
+                     "docs" if path.startswith("docs/") or path.endswith((".md", ".txt")) else "lead")
+            rows.append((group, path, lic, hold))
+    order = {"lead": 0, "docs": 1, "third-party": 2}
+    rows.sort(key=lambda x: (order[x[0]], x[1]))
+    n = {g: sum(1 for x in rows if x[0] == g) for g in order}
+    print("# ScanCode report\n")
+    print("Files scanned: %d (with scan errors: %d). Files with a licence or copyright that is not ours: %d "
+          "(leads in our code: %d, docs and text files: %d, known third-party folders: %d).\n"
+          % (scanned, errors, len(rows), n["lead"], n["docs"], n["third-party"]))
+    print("ScanCode finds licence texts, notices and tags. It does not compare our code with other projects, so code "
+          "copied without its notice is not found here. A row is a lead to read, not a verdict: a file that talks "
+          "about a licence (a notice list, a test of licence text) is listed too.\n")
+    titles = {"lead": "Leads: our own code (read these first)", "docs": "Docs and text files",
+              "third-party": "Known third-party and test-data folders (expected; see docs/status/THIRD_PARTY.md)"}
+    for g in order:
+        print("## %s (%d)\n" % (titles[g], n[g]))
+        if not n[g]: print("None.\n"); continue
+        print("| File | Licence found (lines) | Copyright holders not ours |\n|---|---|---|")
+        for gg, path, lic, hold in rows:
+            if gg != g: continue
+            ls = "; ".join("%s (%s)" % (e, ", ".join("%s-%s" % sp for sp in spans[:4]) + (" ..." if len(spans) > 4 else ""))
+                           for e, spans in lic) or "-"
+            hs = "; ".join(h.replace("|", "/") for h in hold[:5]) + (" ..." if len(hold) > 5 else "") or "-"
+            print("| `%s` | %s | %s |" % (path, ls.replace("|", "/"), hs or "-"))
+        print()
+
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[:1] == ["backend"]: backend("--summary" in a, "--tests" in a); sys.exit(0)
@@ -560,6 +632,9 @@ if __name__ == "__main__":
     elif a[:1] == ["marks"]: marks()
     elif a[:1] == ["assets"]: assets()
     elif a[:1] == ["check"]: sys.exit(check())
+    elif a[:1] == ["scancode"] and len(a) > 1:
+        st = int(a[a.index("--strip") + 1]) if "--strip" in a else 1
+        scancode([x for i, x in enumerate(a[1:], 1) if x != "--strip" and a[i - 1] != "--strip"], st)
     elif a[:1] == ["overlap"] and len(a) > 1:
         mn, mr, refs, k = 12, 3, [], 1
         while k < len(a):

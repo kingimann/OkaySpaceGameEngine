@@ -20,7 +20,7 @@ Design, plan and decisions: `../design/modular_gameplay_contracts.md` (sections 
   what exists, what each requires (`TransitiveRequires`, `DependencyOrder`) and what is wrong with the list (`Validate`).
   Every module is on in this stage. A module's `engine/modules/<name>/register.cpp` (none yet) gets a `ModuleContext`
   through `Register_<name>`, called in dependency order on first use.
-- The player logs `[okay] modules: 40 modules, 40 on` at start.
+- The player logs `[okay] modules: 39 modules, 39 on` at start.
 - `scripts/check_modules.py` (the dependency check): a file of module A may include a header of B only if B is A, core,
   or in A's requirements; core includes no module; no requirement cycles; manifest patterns, components and records
   exist; engine code does not include `Okay.hpp`. Today's ~800 forbidden includes (the serializer, the script VM and the
@@ -47,7 +47,7 @@ Design, plan and decisions: `../design/modular_gameplay_contracts.md` (sections 
 - Code: `editor/ModulesModel.hpp` (no drawing; test `modules_model`), `editor/ModulesPanelUI.hpp` (drawing).
 
 ## Stage 3, step 2: modules in the New Project form
-- File > New Project (and the project chooser): under the template list, a folded "Modules: N of 40 modules are on
+- File > New Project (and the project chooser): under the template list, a folded "Modules: N of 39 modules are on
   (preset)" line opens the same presets and ticks. The 2D Scene template starts with the 2D set, First and Third Person
   and Third Person Shooter with 3D action, Sandbox with Survival, every other template with every module (so nothing its
   scene uses is off). The choice is saved as `modules=` in the new project.okayproj. A project made by the launcher's

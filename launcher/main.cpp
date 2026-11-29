@@ -24,12 +24,12 @@
 #include "CrashUpload.hpp"    // scrub + send crash reports (docs/online/crash_reports.md)
 #include "OfficialGame.hpp"   // the official game: manifest, diff and the safe update swap (Play page)
 #include "OfficialAdmin.hpp"  // the Official game admin tab's requests (releases bucket, official/)
-#include "AntiCheatIntegrity.hpp"   // opt-in anti-cheat: check a game against its Data/manifest.json before it starts
-#include "AntiCheatBackend.hpp"     // anti-cheat reports / bans / appeals (Admin > Anti-cheat, the ban banner)
-#include "AntiCheatAdminTools.hpp"  // linked accounts, ban with devices, report evidence (Admin > Anti-cheat)
+#include "okay/AntiCheat/AntiCheatIntegrity.hpp"   // opt-in anti-cheat: check a game against its Data/manifest.json before it starts
+#include "okay/AntiCheat/AntiCheatBackend.hpp"     // anti-cheat reports / bans / appeals (Admin > Anti-cheat, the ban banner)
+#include "okay/AntiCheat/AntiCheatAdminTools.hpp"  // linked accounts, ban with devices, report evidence (Admin > Anti-cheat)
 #include "UserReports.hpp"          // "Report" for players, messages, posts, listings, servers (Admin > Reports)
-#include "AntiCheatHardware.hpp"    // the salted hardware hash sent with appeals
-#include "TicketClient.hpp"         // session tickets: the ban / ticket check before a game is started to join a server
+#include "okay/AntiCheat/AntiCheatHardware.hpp"    // the salted hardware hash sent with appeals
+#include "okay/AntiCheat/TicketClient.hpp"         // session tickets: the ban / ticket check before a game is started to join a server
 #include "ProjectDelete.hpp"  // Create page: which folders "Delete project" may remove
 #include "ProjectList.hpp"    // Create page: the project list, "Remove from list", prefs lines
 #include "LibraryScan.hpp"    // Play / Community: the library scan, each scene once; IsExportedGame (only exported games play)
@@ -694,7 +694,7 @@ bool DownloadProgress(const std::string& url, const fs::path& out) {
     const std::uint32_t t0 = okay::platform::TicksMs32();
     std::uint32_t lastGrow = t0; long long lastSize = -1;
     while (okay::thr::AtomicGet(&d->done) == 0) {
-        std::error_code ec; auto sz = fs::file_size(out, ec);   // (the PowerShell / wget last resort writes the file directly)
+        std::error_code ec; auto sz = fs::file_size(out, ec);   // (the seam writes the file only when it is complete, so the byte count below is the live figure)
         const long long cur = std::max<long long>(ec ? 0 : (long long)sz, (long long)okay::thr::AtomicGet(&d->bytes));
         okay::thr::AtomicSet(&g_upBytesNow, (int)cur);
         const std::uint32_t now = okay::platform::TicksMs32();
@@ -17729,7 +17729,7 @@ int main(int argc, char** argv) {
                 {"Privacy & Safety",     3,           "Who can reach you, what others see, and who you've blocked."},
                 {"Voice & Audio",        kIcoChat,    "Microphone, speakers and voice calls."},
                 {"Crash reports",        kIcoAlert,   "What went wrong when the editor closed unexpectedly."},
-                {"Experimental",         kIcoRefresh, "Try our own code instead of the third-party parts. All off by default."},
+                {"Experimental",         kIcoRefresh, "Switches for new parts of our own code. Each starts on; untick one to turn it off."},
             };
             static const int kSetOrder[] = {0, 1, 7, 8, 2, 3, 4, 10, 5, 9, 6};   // rail order (new pages sit with Chat)
             const int nCats = (int)(sizeof(kSetCats) / sizeof(kSetCats[0]));

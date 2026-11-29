@@ -25,7 +25,7 @@ Release 2.851.0 is live (tag `v2.851.0`, 2026-11-09); the 2.852.0 release PR (#5
 - **Docs:** `docs/release/packaging.md`
 - **Tests:** none as ctest; the `windows-cross` CI job builds it on every PR (18.3) and the release workflow builds the installer (18.4)
 - **Status:** Works - built by CI on every PR and by the release workflow on every release
-- **Open:** the old dist binaries are gone (`*.exe` is git-ignored), but `dist/VERSION.txt` still says 2.412.0; `build-windows-exe.sh` copies the sandbox demo as `dist/OkaySpace.exe`, which is not the launcher (possible stale script); the Windows build is never executed in CI beyond six test exes (18.3.4)
+- **Open:** the old dist binaries are gone (`*.exe` is git-ignored) and the stale `dist/VERSION.txt` was deleted (2026-11-29); `build-windows-exe.sh` copies the sandbox demo as `dist/OkaySpace.exe`, which is not the launcher (possible stale script); the Windows build is never executed in CI beyond six test exes (18.3.4)
 - **Related:** 18.4, 18.5, 41.2, 41.3, 19.6
 - **Words:** Windows build, MinGW, cross-compile, build-win-dist, distribution, dist, installer, NSIS, OkaySpace-Setup.exe, Tools folder, symbols, OkayEngine.debug
 - **Seen as:** the installer asks to close OkaySpace; the editor exe is huge; "no MinGW" errors
@@ -98,7 +98,7 @@ Release 2.851.0 is live (tag `v2.851.0`, 2026-11-09); the 2.852.0 release PR (#5
 - **Docs:** `docs/release/releasing.md`, `docs/release/packaging.md`
 - **Tests:** none in the workflow (no ctest); `publish_supabase_checks` tests the publish script
 - **Status:** Works - the workflow file is read in full; 2.851.0 is the latest release (published 2026-11-09)
-- **Open:** the header comment says the manual run releases "the version in dist/VERSION.txt" but the code uses `build-win-dist/VERSION.txt` (stale comment; `dist/VERSION.txt` says 2.412.0); the release runs no tests of its own; real Steamworks is not built in; a missing `OKAY_AC_TRUSTED_KEYS` is only a warning (planned to become a failure); the 2.852.0 release (PR #588) is not cut yet
+- **Open:** the release runs no tests of its own; real Steamworks is not built in; a missing `OKAY_AC_TRUSTED_KEYS` is only a warning (planned to become a failure); the 2.852.0 release (PR #588) is not cut yet
 - **Related:** 18.5, 18.1, 41.8, 41.9, 39.7
 - **Words:** release, release.yml, tag, v2.848.0, GitHub Release, installer, changelog, softprops, Run workflow, linux-server, CHANGELOG.txt, ROADMAP
 - **Seen as:** a release has no installer or is missing an exe the updater wants; the changelog in the launcher is empty; the Linux server asset is missing

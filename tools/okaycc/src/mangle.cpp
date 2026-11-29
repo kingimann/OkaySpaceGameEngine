@@ -30,10 +30,10 @@ std::string mangleType(const Type& t) {
     switch (t.kind) {
     case Type::Kind::Void: return "v";
     case Type::Kind::Bool: return "b";
-    case Type::Kind::Char: return t.unsign ? "h" : "c";
+    case Type::Kind::Char: return t.unsign ? "h" : t.signedChar ? "a" : "c";
     case Type::Kind::Short: return t.unsign ? "t" : "s";
     case Type::Kind::Int: return t.unsign ? "j" : "i";
-    case Type::Kind::Long: return t.unsign ? "m" : "l";
+    case Type::Kind::Long: return t.unsign ? (t.longLong ? "y" : "m") : (t.longLong ? "x" : "l");
     case Type::Kind::Float: return "f";
     case Type::Kind::Double: return "d";
     // A const pointee is K<type> ([mangle.qualified-type]); top-level const is not mangled.

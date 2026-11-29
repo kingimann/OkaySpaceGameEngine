@@ -51,7 +51,7 @@ public:
     // which saves copying every token of the file each round.
     Parser(const std::vector<Token>& toks, Diagnostics& diags) : toks_(toks), diags_(diags) {
         dmi_.clear();
-        explicitCtors().clear();
+        explicitMembers().clear();
     }
     Parser(std::vector<Token>&& toks, Diagnostics& diags) : own_(std::move(toks)), toks_(own_), diags_(diags) {}
     Parser(const Parser&) = delete;
@@ -224,9 +224,18 @@ public:
         if (!globalObjs_.empty()) {
             auto body = sBlock(p);
             for (std::size_t i = globalObjs_.size(); i-- > 0;) {
-                auto call = dtorCall(globalObjs_[i].tag, eAddr(eName(globalObjs_[i].name, p), p), p);
-                if (!call) continue;
-                std::unique_ptr<Stmt> st = sExpr(std::move(call), p);
+                std::unique_ptr<Stmt> st;
+                if (globalObjs_[i].count > 0) {
+                    // an array of objects (a static local array): last element first
+                    if (!dtorCall(globalObjs_[i].tag, eAddr(eName(globalObjs_[i].name, p), p), p)) continue;
+                    const std::string tag = globalObjs_[i].tag;
+                    st = elementLoop(globalObjs_[i].name, globalObjs_[i].count, true, p,
+                                     [&](std::unique_ptr<Expr> at) { return dtorCall(tag, eAddr(std::move(at), p), p); });
+                } else {
+                    auto call = dtorCall(globalObjs_[i].tag, eAddr(eName(globalObjs_[i].name, p), p), p);
+                    if (!call) continue;
+                    st = sExpr(std::move(call), p);
+                }
                 if (!globalObjs_[i].guard.empty()) {
                     // Built objects only, and once: the flag is cleared, so an inline variable
                     // that every file's __okay_fini_ sees is destroyed by the first.
@@ -757,11 +766,14 @@ private:
     }
 
     // using X = T;  using namespace N;  using N::name;  ([dcl.typedef], [namespace.udir],
-    // [namespace.udecl]). An alias is a typedef. A using-directive is kept for the rest of the file
-    // (not only to the end of the block: a simplification) and searched after the scopes that
-    // contain a name; the checker searches it too. A using-declaration of a type is a typedef; of
-    // anything else, the checker maps the short name to the qualified one.
+    // [namespace.udecl]). An alias is a typedef. A using-directive at namespace scope is kept for
+    // the rest of the file (also before it: a simplification); one in a block holds to the end of
+    // the block ([namespace.udir] p1, [basic.scope.block]: parseCompound drops it, and the
+    // statement usingMarker leaves tells the checker). Both are searched after the scopes that
+    // contain a name. A using-declaration of a type is a typedef; of anything else, the checker
+    // maps the short name to the qualified one.
     std::vector<std::string> usingNs_;
+    std::vector<std::string> blockUsing_;  // the block-scope using-directives in force, outermost first
     std::map<std::string, std::string> usingDecl_;
     void parseUsing() {
         advance();  // using
@@ -784,7 +796,10 @@ private:
                 }
             }
             if (!knownNs_.count(full)) err("unknown namespace '" + name + "'");
-            else if (std::find(usingNs_.begin(), usingNs_.end(), full) == usingNs_.end()) usingNs_.push_back(full);
+            else if (std::find(usingNs_.begin(), usingNs_.end(), full) == usingNs_.end()) {
+                usingNs_.push_back(full);
+                if (bodyDepth_ > 0) blockUsing_.push_back(full);
+            }
             return;
         }
         if (!atEnd() && cur().kind == Tok::Ident && nextIs("=")) {
@@ -1103,6 +1118,7 @@ private:
         bool sawChar = false;
         bool sawVoid = false;
         bool uns = false;
+        bool sgn = false;  // `signed` written: signed char is not char ([basic.fundamental] p7)
         bool any = false;
         bool qualOnly = false;  // const or volatile seen; a class or typedef name may follow
         while (!atEnd()) {
@@ -1112,6 +1128,7 @@ private:
                 continue;
             }
             if (eatKw("signed")) {
+                sgn = true;
                 any = true;
                 continue;
             }
@@ -1185,6 +1202,8 @@ private:
                 return ty(Type::Kind::Int);
             }
             t->unsign = uns;
+            if (t->kind == Type::Kind::Char) t->signedChar = sgn && !uns;
+            if (t->kind == Type::Kind::Long) t->longLong = longs >= 2;
             return t;
         }
         if (!atEnd() && cur().kind == Tok::Ident && nextIs("::")) {
@@ -1281,9 +1300,11 @@ private:
             advance();
         }
         // The enumeration is a distinct type whose values and size are its underlying type's
-        // ([dcl.enum] p5, p7): the type after ':', else int (okay-cc does not widen an enumeration
-        // without one whose values do not fit an int). A named one carries its name (enumOf).
+        // ([dcl.enum] p5, p7): the type after ':', else int; an unscoped one without a fixed type
+        // is widened after its list when a value does not fit an int (below). A named one carries
+        // its name (enumOf).
         std::unique_ptr<Type> et = ty(Type::Kind::Int);
+        const bool fixedType = isP(":");
         if (eatP(":")) {
             auto under = parseBase();
             if (under && (under->kind == Type::Kind::Char || under->kind == Type::Kind::Short ||
@@ -1311,11 +1332,17 @@ private:
         if (!eatP("{")) return et;
         // The type of each enumerator's name, by the same keys as enums_ ([dcl.enum] p5: after
         // the '}' an enumerator has the enumeration's type).
+        std::vector<std::string> typedKeys;  // the enumTy_ keys this list set
         auto setEnumTy = [&](const std::string& key) {
             if (et->enumOf.empty()) enumTy_.erase(key);
-            else enumTy_[key] = cloneType(*et);
+            else {
+                enumTy_[key] = cloneType(*et);
+                typedKeys.push_back(key);
+            }
         };
         std::int64_t next = 0;
+        std::int64_t lowest = 0, highest = 0;
+        bool anyValue = false;
         std::vector<EnumSave> scopedSaved;
         std::map<std::string, std::unique_ptr<Type>> scopedTy;
         while (!atEnd() && !isP("}")) {
@@ -1331,6 +1358,9 @@ private:
                 if (e && evalConst(*e, v)) next = static_cast<std::int64_t>(v);
                 else err("enumerator is not a constant");
             }
+            if (!anyValue || next < lowest) lowest = next;
+            if (!anyValue || next > highest) highest = next;
+            anyValue = true;
             if (!scoped) {
                 enums_[name] = next;
                 enums_[qualify(name)] = next;
@@ -1387,6 +1417,35 @@ private:
         for (auto& kv : scopedTy) enumTy_[kv.first] = std::move(kv.second);
         expectP("}", "}");
         enumDef_ = true;
+        if (!fixedType && !scoped && anyValue && (lowest < -2147483647LL - 1 || highest > 2147483647LL)) {
+            // [dcl.enum] p7: an underlying type that can represent every value, not larger than int
+            // unless one does not fit an int or an unsigned int: unsigned int for 0 .. 2^32 - 1,
+            // else long (64 bits here, so every value read fits).
+            const bool uint32 = lowest >= 0 && highest <= 4294967295LL;
+            auto widen = [&](Type* t) {
+                if (!t) return;
+                t->kind = uint32 ? Type::Kind::Int : Type::Kind::Long;
+                t->unsign = uint32;
+            };
+            const std::string own = et->enumOf;
+            widen(et.get());
+            for (const std::string& k : typedKeys) {
+                auto it = enumTy_.find(k);
+                if (it != enumTy_.end()) widen(it->second.get());
+            }
+            if (!ename.empty()) {
+                if (!tscopes_.empty()) {
+                    auto it = tscopes_.back().find(ename);
+                    if (it != tscopes_.back().end() && it->second && it->second->enumOf == own) widen(it->second.get());
+                }
+                auto nt = nsTypedefs_.find(qualify(ename));
+                if (nt != nsTypedefs_.end() && nt->second && nt->second->enumOf == own) widen(nt->second.get());
+                if (memberEnum) {
+                    auto mt = memberTypes_.find(classStack_.back()->tag + "::" + ename);
+                    if (mt != memberTypes_.end()) widen(mt->second.get());
+                }
+            }
+        }
         return et;
     }
     // Give an enumerator expression made from enums_[key] its enumeration's type (e->ty, read by
@@ -1639,6 +1698,21 @@ private:
             }
         return false;
     }
+    // std::initializer_list<E> itself ([support.initlist]): {a, b} makes the list (in the checker).
+    static bool isInitListTag(const std::string& tag) {
+        return tag.compare(0, 22, "std::initializer_list<") == 0 || tag.compare(0, 17, "initializer_list<") == 0;
+    }
+    // static T x = {a, b}; or static T x{a, b}; in a function, T std::initializer_list<E> or a class
+    // with an initializer-list constructor: the list goes to the static object's construction
+    // (addLocal) as it is, not through a T{..} temporary, whose hidden array would be in the stack
+    // frame of the first call ([dcl.init.list] p6).
+    bool staticListInit(bool isStatic, const Type& t, const Expr& list) {
+        if (!isStatic || bodyDepth_ == 0 || list.kind != Expr::Kind::Brace || list.kids.empty() ||
+            t.kind != Type::Kind::Struct || t.tag.empty())
+            return false;
+        const Type* T = classOf(t.tag);
+        return T && userCtors_.count(t.tag) && (isInitListTag(t.tag) || hasListCtor(*T));
+    }
     std::set<std::string> userCtors_;
     // Names of functions declared at namespace scope: a function hides a class of the same name
     // ([class.name] p2), so sigaction(..) calls the function, not struct sigaction's constructor.
@@ -1704,7 +1778,7 @@ private:
         comma->ival = 7;
         comma->text = tmp;
         comma->ty = cloneType(td);
-        bool listCtor = T && hasListCtor(*T);
+        bool listCtor = T && (hasListCtor(*T) || (isInitListTag(tag) && !args.empty()));
         if (T && userCtors_.count(tag) && listCtor) {
             // An initializer-list constructor takes the whole list (the checker builds it).
             auto br = mk(Expr::Kind::Brace);
@@ -3533,7 +3607,7 @@ private:
                 cp.name = "<ctor>";
                 auto fn = fnTypeOf(cd.params);
                 cp.mangled = mangleSpecial(tag, "C1", *fn);
-                if (isExplicit) explicitCtors().insert(cp.mangled);
+                if (isExplicit) explicitMembers().insert(cp.mangled);
                 cp.type = std::move(fn);
                 t->params.push_back(std::move(cp));
                 if (isP("{")) {
@@ -3662,6 +3736,7 @@ private:
                 }
                 field.vslot = slot;
                 field.pure = pure;
+                if (isExplicit && d.name.compare(0, 9, "operator ") == 0) explicitMembers().insert(field.mangled);
                 t->params.push_back(std::move(field));
                 if (isP("{")) {
                     auto decl = newMethodDecl(tag, t->params.back().mangled, *fieldType, fieldType->params,
@@ -3981,6 +4056,15 @@ private:
         for (const std::string& n : lastParams_) localNames_.push_back(n);
         lastParams_.clear();
         auto b = parseCompound();
+        if (b && bodyDepth_ > 1 && !blockUsing_.empty()) {
+            // A lambda's body is in the enclosing blocks: their using-directives hold in it, and it
+            // is checked as a function of its own, so it says so first.
+            Pos bp{b->line, b->col, b->file};
+            std::vector<std::unique_ptr<Stmt>> all;
+            for (const std::string& u : blockUsing_) all.push_back(usingMarker(u, bp));
+            for (auto& st : b->stmts) all.push_back(std::move(st));
+            b->stmts = std::move(all);
+        }
         dropLocals(localMark);
         --bodyDepth_;
         if (bodyDepth_ == 0) fnStatics_.clear();
@@ -6604,7 +6688,7 @@ private:
                 if (isP("{") || (isP("=") && i_ + 1 < toks_.size() && isP(toks_[i_ + 1], "{"))) {
                     eatP("=");
                     auto list = parseInitializer();
-                    bool listCtor = hasListCtor(*classOf(base->tag));
+                    bool listCtor = hasListCtor(*classOf(base->tag)) || isInitListTag(base->tag);
                     if (list && list->kind == Expr::Kind::Brace && listCtor && !list->kids.empty()) {
                         list->ival = 5;  // the whole list to the initializer-list constructor
                         args.push_back(std::move(list));
@@ -7033,7 +7117,14 @@ private:
             // static T x = e; and static T x{a, b}; ([stmt.dcl] p3): built the first time through,
             // by the constructor the initializer chooses.
             std::unique_ptr<Expr> copyInit;
-            if (decl->init && decl->init->kind == Expr::Kind::Brace) {
+            if (decl->init && decl->init->kind == Expr::Kind::Brace && !decl->init->kids.empty() &&
+                (hasListCtor(*classOf(decl->type->tag)) || isInitListTag(decl->type->tag))) {
+                // static std::vector<int> v = {1, 2}; static std::initializer_list<E> l = {..};:
+                // the whole list to the initializer-list constructor ([dcl.init.list] p3.6), or
+                // the list itself
+                decl->init->ival = 5;
+                ctorArgs.push_back(std::move(decl->init));
+            } else if (decl->init && decl->init->kind == Expr::Kind::Brace) {
                 for (auto& k : decl->init->kids) ctorArgs.push_back(std::move(k));
                 decl->init.reset();
             } else if (decl->init) {
@@ -7171,16 +7262,31 @@ private:
                 given <= ty0->bound->ival) {
                 arrayCount = ty0->bound->ival;
                 ty0 = ty0->inner.get();
-                if (decl->init) {
+                const bool staticArr = decl->isStatic && bodyDepth_ > 0 && !name.empty();
+                if (decl->init || staticArr) {
                     // T a[3] = {x, y}: element i is copy-initialized from initializer i and the rest
                     // are value-initialized ([dcl.init.aggr] p4-5): x and y are copied, a[2] is T().
-                    std::vector<std::unique_ptr<Expr>> elems = std::move(decl->init->kids);
+                    // A static local array (static const std::vector<std::string> kWords[6] = {..};,
+                    // Render/ModelImportCharacter.cpp) is a hidden global built the first time
+                    // control passes the declaration and destroyed at the end of the program, last
+                    // element first ([stmt.dcl] p3, [basic.start.term] p3), as a static object.
+                    std::vector<std::unique_ptr<Expr>> elems;
+                    if (decl->init) elems = std::move(decl->init->kids);
                     decl->init.reset();
                     std::string etag = ty0->tag;
                     Type* ecls = classOf(etag);
-                    out.push_back(declStmt(std::move(decl)));
+                    std::string arr = name;
+                    std::string guard;
+                    std::unique_ptr<Stmt> thenB;
+                    if (staticArr) {
+                        decl->isStatic = false;
+                        thenB = staticGuarded(out, name, *decl->type, p, arr, guard);
+                    } else {
+                        out.push_back(declStmt(std::move(decl)));
+                    }
+                    std::vector<std::unique_ptr<Stmt>>& into = thenB ? thenB->stmts : out;
                     for (std::uint64_t k = 0; k < arrayCount; ++k) {
-                        auto at = eAddr(eIndex(name, k, p), p);
+                        auto at = eAddr(eIndex(arr, k, p), p);
                         if (k < elems.size() && elems[k] && elems[k]->kind == Expr::Kind::Brace &&
                             !userCtors_.count(etag)) {
                             // {x, y} for an aggregate element (no constructor of its own, but a member
@@ -7189,17 +7295,30 @@ private:
                             std::vector<std::unique_ptr<Expr>> a;
                             a.push_back(std::move(at));
                             a.push_back(braceTemp(*ty0, std::move(elems[k]->kids), p));
-                            out.push_back(sExpr(eCall(eName("\x01" "cinit:" + etag, p), std::move(a), p), p));
+                            into.push_back(sExpr(eCall(eName("\x01" "cinit:" + etag, p), std::move(a), p), p));
+                        } else if (k < elems.size() && elems[k] && elems[k]->kind == Expr::Kind::Brace &&
+                                   !elems[k]->kids.empty() && ecls && hasListCtor(*ecls)) {
+                            // {a, b} for an element whose class has an initializer-list constructor:
+                            // the whole list to it ([dcl.init.list] p3.6, [over.match.list] p1.1)
+                            std::vector<std::unique_ptr<Expr>> a;
+                            elems[k]->ival = 5;
+                            a.push_back(std::move(elems[k]));
+                            into.push_back(sExpr(ctorCall(etag, std::move(at), std::move(a), p), p));
                         } else if (k < elems.size() && elems[k] && elems[k]->kind == Expr::Kind::Brace) {
-                            out.push_back(sExpr(ctorCall(etag, std::move(at), std::move(elems[k]->kids), p), p));
+                            into.push_back(sExpr(ctorCall(etag, std::move(at), std::move(elems[k]->kids), p), p));
                         } else if (k < elems.size()) {
                             std::vector<std::unique_ptr<Expr>> a;
                             a.push_back(std::move(at));
                             a.push_back(std::move(elems[k]));
-                            out.push_back(sExpr(eCall(eName("\x01" "cinit:" + etag, p), std::move(a), p), p));
+                            into.push_back(sExpr(eCall(eName("\x01" "cinit:" + etag, p), std::move(a), p), p));
                         } else if (ecls && ecls->needCtor) {
-                            out.push_back(sExpr(ctorCall(etag, std::move(at), {}, p), p));
+                            into.push_back(sExpr(ctorCall(etag, std::move(at), {}, p), p));
                         }
+                    }
+                    if (thenB) {
+                        out.push_back(guardIf(guard, std::move(thenB), p));
+                        if (ecls && ecls->needDtor) staticObjs_.push_back(DVar{arr, etag, arrayCount, guard});
+                        return;
                     }
                     if (ecls && ecls->needDtor && !dscopes_.empty()) {
                         if (eh_) ehPushObject(out, eName(name, p), etag, arrayCount, p);
@@ -7373,7 +7492,7 @@ private:
                     // constructor as T x{a, b} does ([dcl.init.list]/3).
                     // An aggregate whose members construct is built member by member, as T x{a, b}.
                     if (init && init->kind == Expr::Kind::Brace && type && type->kind == Type::Kind::Struct &&
-                        !type->tag.empty() &&
+                        !type->tag.empty() && !staticListInit(st, *type, *init) &&
                         (userCtors_.count(type->tag) || (classOf(type->tag) && aggregateInPlace(*classOf(type->tag)))))
                         init = braceTemp(*type, std::move(init->kids), bp);
                 } else if (isP("{") && type && type->kind != Type::Kind::Function) {
@@ -7381,7 +7500,9 @@ private:
                     // a scalar from its one value, an array from the list.
                     Pos bp = here();
                     auto list = parseInitializer();
-                    if (type->kind == Type::Kind::Struct && !type->tag.empty())
+                    if (type->kind == Type::Kind::Struct && !type->tag.empty() && list && staticListInit(st, *type, *list))
+                        init = std::move(list);  // built in place by addLocal
+                    else if (type->kind == Type::Kind::Struct && !type->tag.empty())
                         init = braceTemp(*type, std::move(list->kids), bp);
                     else if (type->kind != Type::Kind::Array && list->kids.size() == 1)
                         init = std::move(list->kids[0]);
@@ -7466,6 +7587,10 @@ private:
         return false;
     }
 
+    // "\x01usingns:N" as a statement: the checker sees namespace N from here to the end of the block.
+    std::unique_ptr<Stmt> usingMarker(const std::string& ns, const Pos& p) {
+        return sExpr(eName("\x01" "usingns:" + ns, p), p);
+    }
     std::unique_ptr<Stmt> parseCompound() {
         Guard nest(*this);
         if (!nest) {
@@ -7477,6 +7602,7 @@ private:
         expectP("{", "{");
         tscopes_.emplace_back();
         std::size_t localMark = localNames_.size();
+        const std::size_t usingMark = usingNs_.size(), blockUsingMark = blockUsing_.size();
         auto s = std::make_unique<Stmt>();
         s->kind = Stmt::Kind::Block;
         s->line = saved.line;
@@ -7489,7 +7615,10 @@ private:
                 err("'" + cur().text + "' is not in this subset");
                 syncSemi();
             } else if (isKw("using")) {
+                Pos up = here();
+                const std::size_t had = blockUsing_.size();
                 parseUsing();
+                if (blockUsing_.size() > had) s->stmts.push_back(usingMarker(blockUsing_.back(), up));
             } else if (!atEnd() && isTypeKw(cur()) && !typeThenExprStmt(i_)) {
                 parseDeclInto(s->stmts, false);
             } else {
@@ -7508,6 +7637,11 @@ private:
         if (!dscopes_.empty()) dscopes_.pop_back();
         if (!tscopes_.empty()) tscopes_.pop_back();
         dropLocals(localMark);
+        if (blockUsing_.size() > blockUsingMark) {
+            // the block's using-directives end with it
+            blockUsing_.resize(blockUsingMark);
+            if (usingNs_.size() > usingMark) usingNs_.resize(usingMark);
+        }
         return s;
     }
 

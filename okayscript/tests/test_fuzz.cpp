@@ -28,15 +28,6 @@ struct Rng {
     std::size_t Below(std::size_t n) { return n ? (std::size_t)(Next() % n) : 0; }
 };
 
-void FixHeader(std::string& b) {
-    if (b.size() < okayscript::kBytecodeHeaderSize) return;
-    const std::uint32_t len = (std::uint32_t)(b.size() - okayscript::kBytecodeHeaderSize);
-    for (int i = 0; i < 4; ++i) b[24 + (std::size_t)i] = (char)((len >> (8 * i)) & 0xFF);
-    for (int i = 0; i < 4; ++i) b[28 + (std::size_t)i] = 0;
-    const std::uint32_t crc = okayscript::Crc32(reinterpret_cast<const unsigned char*>(b.data()), b.size());
-    for (int i = 0; i < 4; ++i) b[28 + (std::size_t)i] = (char)((crc >> (8 * i)) & 0xFF);
-}
-
 std::string Damage(const std::string& seed, Rng& r) {
     std::string b = seed;
     const std::size_t lo = r.Below(4) == 0 ? 0 : okayscript::kBytecodeHeaderSize;   // mostly past the header
@@ -60,7 +51,7 @@ std::string Damage(const std::string& seed, Rng& r) {
             default: { const std::size_t i = at(); b[i] = (char)(r.Next() & 0x0F); break; }   // small numbers: often in range
         }
     }
-    if (r.Below(8) != 0) FixHeader(b);   // usually: get past the checksum to the deeper checks
+    if (r.Below(8) != 0) oktest::FixBytecodeHeader(b);   // usually: get past the checksum to the deeper checks
     return b;
 }
 
@@ -151,7 +142,7 @@ int main() {
         std::string b = seeds[0].substr(0, okayscript::kBytecodeHeaderSize);
         const std::size_t n = r.Below(400);
         for (std::size_t k = 0; k < n; ++k) b.push_back((char)r.Next());
-        FixHeader(b);
+        oktest::FixBytecodeHeader(b);
         Totals one;
         TryOne(b, one);
         CHECK_EQ(one.ran, 0L);

@@ -60,7 +60,7 @@ void* operator new[](std::size_t n) {
     if (void* p = CountedAlloc(n ? n : 1)) return p;
     throw std::bad_alloc();
 }
-void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return CountedAlloc(n ? n : 1); }
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return CountedAlloc(n ? n : 1); }   // dup-allow: the CLI's memory meter; it links no test or engine code
 void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { return CountedAlloc(n ? n : 1); }
 void operator delete(void* p) noexcept { CountedFree(p); }
 void operator delete[](void* p) noexcept { CountedFree(p); }

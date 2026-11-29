@@ -648,7 +648,7 @@ public:
 std::uint32_t CrcTableEntry(std::uint32_t i) {
     // The reflected IEEE 802.3 polynomial x^32 + x^26 + x^23 + ... + 1 (0xEDB88320 bit-reversed form).
     std::uint32_t c = i;
-    for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+    for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;   // dup-allow: okayscript links no engine code (okayscript_no_engine), so it can't use okay::ImageWrite::Crc32
     return c;
 }
 const std::uint32_t* CrcTable() {

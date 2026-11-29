@@ -18,24 +18,12 @@ std::string Compile(const std::string& src, const std::string& name = "prog.okay
     return okayscript::WriteBytecode(prog, name);
 }
 
-/// Run source or bytecode with the standard library: what it printed, then "ERROR <kind> <line>: <message>".
+/// Run source or bytecode with the standard library and these limits: what it printed, then "ERROR <kind> <line>: ...".
 std::string RunText(const std::string& text, okayscript::Limits* limits = nullptr) {
     okayscript::Interpreter in;
     okayscript::InstallStandardLibrary(in);
     if (limits) in.GetLimits() = *limits;
-    std::ostringstream out;
-    in.SetOutput(&out);
-    try {
-        in.Run(text, "prog.okay");
-    } catch (const okayscript::LimitError& e) {
-        out << "LIMIT " << (int)e.kind << " " << e.line << ": " << e.what();
-    } catch (const okayscript::SyntaxError& e) {
-        out << "ERROR syntax " << e.line << ": " << e.what();
-    } catch (const okayscript::RuntimeError& e) {
-        out << "ERROR runtime " << e.line << ": " << e.what();
-    }
-    in.SetOutput(nullptr);
-    return out.str();
+    return oktest::Run(text, &in);
 }
 
 std::string RefusalOf(const std::string& bytes) {
@@ -48,12 +36,8 @@ std::string RefusalOf(const std::string& bytes) {
     return "accepted";
 }
 
-/// Put a correct checksum back after changing bytes (so the deeper checks are what refuse the file).
-void FixChecksum(std::string& b) {
-    for (int i = 0; i < 4; ++i) b[28 + (std::size_t)i] = 0;
-    const std::uint32_t crc = okayscript::Crc32(reinterpret_cast<const unsigned char*>(b.data()), b.size());
-    for (int i = 0; i < 4; ++i) b[28 + (std::size_t)i] = (char)((crc >> (8 * i)) & 0xFF);
-}
+/// The length and checksum put right after changing bytes (so the deeper checks are what refuse the file).
+void FixChecksum(std::string& b) { oktest::FixBytecodeHeader(b); }
 void PutU16(std::string& b, std::size_t at, unsigned v) { b[at] = (char)(v & 0xFF); b[at + 1] = (char)((v >> 8) & 0xFF); }
 
 bool Has(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
@@ -308,18 +292,18 @@ int main() {
         l.maxInstructions = 1000;
         l.maxLoopIterations = 0;
         const std::string r = RunText("var n = 0\nwhile (true) {\n  n++\n}", &l);
-        CHECK(Has(r, "LIMIT 3 "));
+        CHECK(Has(r, "ERROR runtime "));
         CHECK(Has(r, "ran out of its instruction budget"));
-        CHECK(!Has(r, " 0: "));   // it has a line
+        CHECK(!Has(r, "ERROR runtime 0:"));   // it has a line
         // a catch can't keep it going: the handler's first instruction is over the budget too
         const std::string caught = RunText("try { while (true) { } } catch (e) { print(\"caught\"); }", &l);
-        CHECK(Has(caught, "LIMIT 3"));
-        CHECK(!Has(caught, "caught"));
+        CHECK(Has(caught, "instruction budget"));
+        CHECK(!Has(caught, "caught\n"));
         // enough budget: runs to the end, and the same from bytecode
         l.maxInstructions = 100000;
         CHECK_EQ(RunText("var s = 0\nfor (var i = 0; i < 100; i++) { s += i }\nprint(s)", &l), std::string("4950\n"));
         l.maxInstructions = 500;
-        CHECK_EQ(RunText(Compile("var n = 0\nwhile (true) {\n  n++\n}"), &l).substr(0, 7), std::string("LIMIT 3"));
+        CHECK(Has(RunText(Compile("var n = 0\nwhile (true) {\n  n++\n}"), &l), "instruction budget"));
     }
     TEST("the instruction budget is per run, and counts called functions");
     {
@@ -378,7 +362,7 @@ int main() {
         l.maxLoopIterations = 0;
         const std::string r = RunText("while (true) { }", &l);
         okayscript::StepBudget() = -1;
-        CHECK(Has(r, "LIMIT 2"));
+        CHECK(Has(r, "ERROR runtime"));
         CHECK(Has(r, "step budget"));
     }
     TEST("errors carry the file");

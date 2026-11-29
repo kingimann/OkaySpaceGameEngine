@@ -10,6 +10,8 @@
 
 namespace okay::js {
 
+void InstallIteratorLib(Runtime& rt);   // JsLibIterator.cpp: Iterator, the iterator helpers, Array.fromAsync
+
 namespace {
 
 Value ArrayIterNextFn(Runtime& rt, CallArgs& a);
@@ -788,6 +790,11 @@ void InstallCollectionsLib(Runtime& rt) {
         }
         return Value::Obj(p);
     }, 1);
+    InstallIteratorLib(rt);   // Iterator and Array.fromAsync need the iterator prototype and the promise jobs above
+}
+
+void PromiseReact(Runtime& rt, PromiseObj* p, const Value& onFulfilled, const Value& onRejected) {
+    AddReaction(rt, p, onFulfilled, onRejected, nullptr, nullptr);
 }
 
 // ============================================================ WeakMap, WeakSet (24.3, 24.4), WeakRef, FinalizationRegistry (26.1, 26.2)

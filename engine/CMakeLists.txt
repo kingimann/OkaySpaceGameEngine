@@ -53,6 +53,7 @@ add_library(okay_js STATIC
     src/JavaScript/JsLibNumber.cpp
     src/JavaScript/JsLibJson.cpp
     src/JavaScript/JsLibCollections.cpp
+    src/JavaScript/JsLibIterator.cpp
     src/JavaScript/JsRegExp.cpp
 )
 target_include_directories(okay_js PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

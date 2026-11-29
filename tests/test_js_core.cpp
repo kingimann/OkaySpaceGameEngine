@@ -689,6 +689,159 @@ void TypedArrays() {
 }
 
 // 10.5 proxy exotic objects (every trap and its invariant checks), 28.2 Proxy, 28.1 Reflect
+// 27.1.3 Iterator, 27.1.4 Iterator.prototype and 27.1.2 the iterator helper objects (expected values worked out by hand)
+void IteratorHelpers() {
+    // a hand-made iterator that counts how often it was closed
+    const std::string counter = R"JS(
+        let closed = 0;
+        function counting(limit) {
+          let i = 0;
+          return { next() { return i < limit ? { value: i++, done: false } : { value: undefined, done: true }; },
+                   return() { closed++; return {}; }, __proto__: Iterator.prototype };
+        }
+    )JS";
+    Expect("console.log(typeof Iterator, typeof Iterator.from, Iterator.length, Iterator.from.length, Iterator.name)", "function function 0 1 Iterator");
+    Expect("console.log(Iterator.prototype === Object.getPrototypeOf(Object.getPrototypeOf([].values())), Object.getPrototypeOf(Iterator.prototype) === Object.prototype,"
+           "Object.getPrototypeOf(Object.getPrototypeOf(new Map().keys())) === Iterator.prototype, Iterator.prototype.constructor === Iterator,"
+           "Iterator.prototype[Symbol.toStringTag])", "true true true true Iterator");
+    Expect("function* g() { yield 1; } console.log(Object.getPrototypeOf(Object.getPrototypeOf(Object.getPrototypeOf(g()))) === Iterator.prototype, g() instanceof Iterator, [].values() instanceof Iterator)",
+           "true true true");
+    // the abstract constructor (27.1.3.1)
+    ExpectError("new Iterator()", "TypeError");
+    ExpectError("Iterator()", "TypeError");
+    Expect("class A extends Iterator { next() { return { done: true }; } } const a = new A(); console.log(a instanceof Iterator, a instanceof A, [...a].length)", "true true 0");
+    // the weak accessors on Iterator.prototype (27.1.4.1, 27.1.4.14, SetterThatIgnoresPrototypeProperties)
+    Expect("const o = Object.create(Iterator.prototype); o.constructor = 5; o[Symbol.toStringTag] = 'mine';"
+           "console.log(Object.hasOwn(o, 'constructor'), o.constructor, o[Symbol.toStringTag], Iterator.prototype.constructor === Iterator, Iterator.prototype[Symbol.toStringTag])",
+           "true 5 mine true Iterator");
+    ExpectError("Iterator.prototype.constructor = 1", "TypeError");
+    ExpectError("Iterator.prototype[Symbol.toStringTag] = 'x'", "TypeError");
+    // map / filter with the counter
+    Expect("console.log([1, 2, 3].values().map(x => x * 2).toArray().join(), ['a', 'b'].values().map((v, i) => v + i).toArray().join(),"
+           "[1, 2, 3, 4].values().filter(x => x % 2 === 0).toArray().join(), [5, 6, 7].values().filter((v, i) => i !== 1).toArray().join())",
+           "2,4,6 a0,b1 2,4 5,7");
+    Expect("console.log(Object.prototype.toString.call([].values().map(x => x)), typeof [].values().map(x => x).next, [1].values().map(x => x).next().value,"
+           "JSON.stringify([1].values().map(x => x + 1).next()), Object.getPrototypeOf(Object.getPrototypeOf([].values().map(x => x))) === Iterator.prototype)",
+           "[object Iterator Helper] function 1 {\"value\":2,\"done\":false} true");
+    // take / drop
+    Expect("console.log([1, 2, 3, 4, 5].values().take(2).toArray().join(), [1, 2, 3, 4, 5].values().drop(3).toArray().join(), [1, 2].values().take(9).toArray().join(),"
+           "[1, 2].values().drop(9).toArray().length, [1, 2, 3].values().take(Infinity).toArray().length, [1, 2, 3].values().take(1.9).toArray().join(), [1, 2, 3].values().drop(0).toArray().length)",
+           "1,2 4,5 1,2 0 3 1 3");
+    Expect(counter + "const t = counting(10).take(2); console.log(t.next().value, t.next().value, t.next().done, closed, t.next().done, closed)", "0 1 true 1 true 1");
+    Expect(counter + "const t = counting(10).take(0); console.log(t.next().done, closed)", "true 1");
+    ExpectError("[].values().take(-1)", "RangeError");
+    ExpectError("[].values().take(NaN)", "RangeError");
+    ExpectError("[].values().take('x')", "RangeError");
+    ExpectError("[].values().drop(-1)", "RangeError");
+    ExpectError("[].values().drop(undefined)", "RangeError");
+    // flatMap
+    Expect("console.log([1, 2].values().flatMap(x => [x, x * 10]).toArray().join(), [1, 2].values().flatMap(x => [].values()).toArray().length,"
+           "[1, 2].values().flatMap((x, i) => new Set([x + i])).toArray().join())", "1,10,2,20 0 1,3");
+    ExpectError("[1].values().flatMap(x => 'ab').toArray()", "TypeError");   // strings are rejected
+    ExpectError("[1].values().flatMap(x => 5).toArray()", "TypeError");
+    Expect("let ci = 0, co = 0;"
+           "const outer = { i: 0, next() { return { value: this.i++, done: false }; }, return() { co++; return {}; }, __proto__: Iterator.prototype };"
+           "const inner = { next() { return { value: 7, done: false }; }, return() { ci++; return {}; }, [Symbol.iterator]() { return this; } };"
+           "const h = outer.flatMap(() => inner); console.log(h.next().value, h.next().value, ci, co); h.return(); console.log(ci, co); console.log(h.next().done)",
+           "7 7 0 0\n1 1\ntrue");
+    // reduce, forEach, some, every, find, toArray
+    Expect("console.log([1, 2, 3].values().reduce((a, b) => a + b), [1, 2, 3].values().reduce((a, b) => a + b, 10), ['a', 'b', 'c'].values().reduce((acc, v, i) => acc + i, 0),"
+           "[].values().reduce((a, b) => a + b, 'z'))", "6 16 3 z");
+    ExpectError("[].values().reduce((a, b) => a + b)", "TypeError");
+    Expect("const seen = []; const r = [4, 5].values().forEach((v, i) => seen.push(v + ':' + i)); console.log(seen.join(), r)", "4:0,5:1 undefined");
+    Expect(counter + "console.log(counting(10).some(x => x === 3), closed, counting(2).some(x => x === 9), closed)", "true 1 false 1");
+    Expect(counter + "console.log(counting(10).every(x => x < 2), closed, counting(2).every(x => true), closed)", "false 1 true 1");
+    Expect(counter + "console.log(counting(10).find(x => x > 4), closed, counting(2).find(x => x > 4), closed)", "5 1 undefined 1");
+    Expect("console.log([1, 2].values().some((v, i) => i === 1), [1, 2].values().every((v, i) => i < 5), [7, 8].values().find((v, i) => i === 1))", "true true 8");
+    Expect("console.log(Iterator.prototype.toArray.call({ next() { return { done: true }; } }).length)", "0");
+    // closing on errors and bad arguments
+    Expect(counter + "try { counting(5).map(x => { throw new Error('boom'); }).next(); } catch (e) { console.log(e.message, closed); }", "boom 1");
+    Expect(counter + "try { counting(5).forEach(x => { throw new Error('f'); }); } catch (e) { console.log(e.message, closed); }", "f 1");
+    Expect(counter + "try { counting(5).map(1); } catch (e) { console.log(e instanceof TypeError, closed); }"
+                     "try { counting(5).take(-1); } catch (e) { console.log(e instanceof RangeError, closed); }"
+                     "try { counting(5).reduce(null); } catch (e) { console.log(e instanceof TypeError, closed); }",
+           "true 1\ntrue 2\ntrue 3");
+    ExpectError("Iterator.prototype.map.call(5, x => x)", "TypeError");
+    ExpectError("Iterator.prototype.map.call(undefined, x => x)", "TypeError");
+    ExpectError("Iterator.prototype.toArray.call({ next() { return 5; } })", "TypeError");
+    // helper objects: return() before the first step, after the end, and re-entry
+    Expect(counter + "const h = counting(5).map(x => x); const r = h.return(); console.log(JSON.stringify(r), closed, h.next().done, h.return().done, closed)", "{\"done\":true} 1 true true 1");
+    Expect(counter + "const h = counting(5).map(x => x); h.next(); h.return(); console.log(closed, h.next().done)", "1 true");
+    Expect("let h; h = [1, 2].values().map(x => h.next()); try { h.next(); } catch (e) { console.log(e instanceof TypeError); }", "true");
+    ExpectError("[1].values().map(x => x).next.call({})", "TypeError");
+    // the built-in iterators, generators and for-of
+    Expect("function* g() { yield 1; yield 2; yield 3; } console.log(g().map(x => x + 1).toArray().join(), new Map([[1, 2]]).entries().map(([k, v]) => k + v).toArray().join(),"
+           "new Set([4, 5]).values().drop(1).toArray().join(), 'a\\u{1F600}b'[Symbol.iterator]().map(c => c.length).toArray().join(), [...[1, 2, 3].values().map(x => -x)].join())",
+           "2,3,4 3 5 1,2,1 -1,-2,-3");
+    Expect("let fin = 0; function* nat() { try { let i = 0; while (true) yield i++; } finally { fin++; } }"
+           "console.log(nat().map(x => x * x).take(3).toArray().join(), fin)", "0,1,4 1");
+    Expect(counter + "for (const x of counting(9).map(x => x * 2)) { if (x > 2) break; } console.log(closed)", "1");
+    Expect("console.log([3, 1, 2].values().map(x => x * 2).filter(x => x > 2).drop(1).take(5).toArray().join())", "4");
+    // Iterator.from (27.1.3.2.1): iterables, plain iterators wrapped, strings accepted, the rest refused
+    Expect("console.log(Iterator.from([1, 2]).toArray().join(), Iterator.from('ab').toArray().join(), Iterator.from(new Set([3])).map(x => x + 1).toArray().join())", "1,2 a,b 4");
+    Expect("const it = [1].values(); console.log(Iterator.from(it) === it)", "true");
+    Expect("let n = 0; const plain = { next() { return n < 2 ? { value: n++, done: false } : { done: true }; } };"
+           "const w = Iterator.from(plain); console.log(w !== plain, w instanceof Iterator, Object.getPrototypeOf(w) !== Iterator.prototype, w.toArray().join(), JSON.stringify(w.return()))",
+           "true true true 0,1 {\"done\":true}");
+    Expect("let r = 0; const plain = { next() { return { done: true }; }, return() { r++; return { value: 'bye', done: true }; } };"
+           "const w = Iterator.from(plain); console.log(w.return().value, r, w.next().done)", "bye 1 true");
+    ExpectError("Iterator.from(5)", "TypeError");
+    ExpectError("Iterator.from(null)", "TypeError");
+    ExpectError("Iterator.from({ [Symbol.iterator]() { return 1; } })", "TypeError");
+    Expect("console.log(typeof Iterator.prototype.map, Iterator.prototype.map.length, Iterator.prototype.reduce.length, Iterator.prototype.take.name, Iterator.prototype.toArray.length,"
+           "Object.keys(Iterator.prototype).length, typeof Iterator.prototype[Symbol.iterator])", "function 1 1 take 0 0 function");
+}
+
+// 23.1.2.2 Array.fromAsync
+void ArrayFromAsync() {
+    Expect("console.log(typeof Array.fromAsync, Array.fromAsync.length, Array.fromAsync([]) instanceof Promise);"
+           "Array.fromAsync([1, Promise.resolve(2), 3]).then(a => console.log(a.join())); console.log('sync')",
+           "function 1 true\nsync\n1,2,3");
+    Expect("async function* g() { yield 1; yield 2; } Array.fromAsync(g()).then(a => console.log(Array.isArray(a), a.join()))", "true 1,2");
+    Expect("Array.fromAsync([1, 2], async x => x * 2).then(a => { console.log(a.join());"
+           "return Array.fromAsync(['a', 'b'], function (v, k) { return v + k + this.s; }, { s: '!' }); }).then(a => console.log(a.join()))", "2,4\na0!,b1!");
+    Expect("Array.fromAsync({ length: 2, 0: Promise.resolve('x'), 1: 'y' }).then(a => { console.log(a.join(), a.length);"
+           "return Array.fromAsync({ length: 2, 0: 1, 1: 2 }, x => x + 1); }).then(a => console.log(a.join()))", "x,y 2\n2,3");
+    Expect("Array.fromAsync([]).then(a => { console.log(a.length); return Array.fromAsync('ab'); }).then(a => console.log(a.join()))", "0\na,b");
+    Expect("Array.fromAsync([], 1).then(() => console.log('no'), e => console.log(e instanceof TypeError))"
+           ".then(() => Array.fromAsync(null)).then(() => console.log('no'), e => console.log(e instanceof TypeError))"
+           ".then(() => Array.fromAsync([Promise.reject(new Error('x'))])).then(() => console.log('no'), e => console.log(e.message))", "true\ntrue\nx");
+    Expect("class C extends Array {} C.fromAsync([1, 2]).then(a => { console.log(a instanceof C, a.length, a[1]);"
+           "return Array.fromAsync.call(function () { return { custom: 1 }; }, [5]); }).then(a => console.log(a.custom, a[0], a.length))", "true 2 2\n1 5 1");
+    Expect("let r = 0; const src = { [Symbol.asyncIterator]() { let n = 0; return { next() { return Promise.resolve({ value: n++, done: n > 3 }); },"
+           "return() { r++; return Promise.resolve({}); } }; } };"
+           "Array.fromAsync(src).then(a => { console.log(a.join(), r); return Array.fromAsync(src, () => { throw new Error('boom'); }); })"
+           ".catch(e => console.log(e.message, r))", "0,1,2 0\nboom 1");
+    Expect("const order = []; Array.fromAsync([1, 2], x => { order.push('map' + x); return x; }).then(() => console.log(order.join()));"
+           "order.push('after'); ", "after,map1,map2");
+    Expect("const slow = { [Symbol.asyncIterator]() { let n = 0; return { next() { return new Promise(res => queueMicrotask(() => res({ value: n, done: n++ >= 2 }))); } }; } };"
+           "Array.fromAsync(slow).then(a => console.log(a.join()))", "0,1");
+    Expect("Array.fromAsync({ [Symbol.iterator]() { throw new RangeError('it'); } }).catch(e => console.log(e.name))", "RangeError");
+}
+
+// the helpers keep what they hold across callbacks: the same scripts with a collection at every safe point give the same output
+void IteratorStress() {
+    const char* const scripts[] = {
+        "const r = [1, 2, 3, 4].values().map(x => ({ v: [x, String(x)] })).filter(o => o.v[0] % 2 === 0).flatMap(o => [o.v[1], { k: o }]).toArray(); console.log(JSON.stringify(r))",
+        "console.log(JSON.stringify([1, 2, 3].values().reduce((acc, x) => ({ sum: acc.sum + x, list: [...acc.list, 'v' + x] }), { sum: 0, list: [] })))",
+        "function* g() { for (let i = 0; i < 20; i++) yield { i, s: 'n' + i }; } console.log(g().drop(3).take(5).map(o => o.s + o.i).toArray().join())",
+        "const w = Iterator.from({ i: 0, next() { return this.i < 5 ? { value: { n: this.i++ }, done: false } : { done: true }; } }); console.log(w.map(o => o.n * 2).toArray().join(), w.next().done)",
+        "console.log([1, 2, 3].values().some(x => { const junk = new Array(50).fill(x); return junk[0] === 3; }), [5, 6].values().find(x => [x].length && x === 6))",
+        "Array.fromAsync([1, 2, 3].map(x => Promise.resolve({ x })), o => ({ y: o.x + 1 })).then(a => console.log(JSON.stringify(a)))",
+        "async function* ag() { yield 'a'; yield 'b'; } Array.fromAsync(ag(), s => s + s).then(a => console.log(a.join()))",
+        "Array.fromAsync({ length: 3, 0: 'p', 1: Promise.resolve('q'), 2: 'r' }, async s => s.toUpperCase()).then(a => console.log(a.join()))",
+    };
+    for (const char* src : scripts) {
+        Options stress;
+        stress.stress = true;
+        const std::string plain = Run(src, Options{});
+        const std::string got = Run(src, stress);
+        const bool same = got == plain && plain.find("ERROR") == std::string::npos && !plain.empty();
+        if (!same) std::cerr << "  script: " << src << "\n  plain: " << plain << "  stress: " << got << "\n";
+        CHECK(same);
+    }
+}
+
 void Proxies() {
     Expect("const log = []; const t = {a: 1}; const p = new Proxy(t, { get(o, k, r) { log.push('get ' + String(k)); return k === 'b' ? 42 : Reflect.get(o, k, r); },"
            "set(o, k, v, r) { log.push('set ' + k); o[k] = v * 2; return true; }, has(o, k) { return k === 'z' || k in o; },"
@@ -1295,6 +1448,9 @@ int main() {
     UriFunctions();
     WeakCollections();
     TypedArrays();
+    IteratorHelpers();
+    ArrayFromAsync();
+    IteratorStress();
     Proxies();
     PrivateMembers();
     Modules();

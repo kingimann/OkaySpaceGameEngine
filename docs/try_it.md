@@ -109,6 +109,7 @@ release job or the installer build for this change.
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pe1 | Physics: one physics path (our own physics engine core runs every 3D scene), ball and cone-twist joints with drives | Open `examples\physics_engine\physics_engine.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; the editor menus and the feel on Windows are unverified |
 | pm1 | Physics Material: how a surface feels (14 presets, .okayphysmat files, Physics Surface component) | Open `examples\physics_materials\physics_materials.okayscene` and press Play; or select an object, Add Component > Physics 3D > Physics Surface | Tested headless on Linux; the Inspector rows were compiled, not opened |
+| projfmt | Project format: no upgrade question and no backup copy after an editor update | Open any older project; File > Project Upgrade...; example `examples\old_project` | Tested headless (project_version, project_upgrade, editor_hooks, templates_work); the editor window and Windows not run |
 | pt1 | Physics toys: Conveyor Belt, Force Field, Gravity Zone, Turntable, Moving Platform, Explosion, Breakable | Open `examples\physics_toys\physics_toys.okayscene` and press Play; Add Component > Physics 3D | Tested headless on Linux; menu entry under GameObject not built |
 | pu1 | Physics upgrade: steady towers at any step rate, fast bodies, heavy ropes, callbacks that set speed | Open `examples\physics\physics_upgrade.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; nothing run on Windows or on a screen |
 | security-sec1 | Security plan SEC1: script file paths, update signature status, relay caps, reactions SQL | examples\security_paths\script_paths.okayscene (Play, read Console); Settings > About and Help > About line; SQL and relay are owner steps | Tests on Linux only; editor/launcher lines not run; nothing on Windows or real Supabase |
@@ -1502,12 +1503,12 @@ have, so the page and the clipboard line were not seen. The software renderer wa
 **Steps.**
 1. Copy the folder `examples\old_project` somewhere you can write (for example your Desktop). It is a small project made by an old version (`engine_version=2.1.0`).
 2. In the launcher, open the Projects page and use "Open a project folder" on the copy. The card shows an "older" badge.
-3. The editor opens and asks to upgrade. Press **Upgrade**, wait for "Done", press **Continue**.
+3. The editor opens it without a question (since entry `projfmt`, an older version in the same project format needs no upgrade). Save once (Ctrl+S).
 4. Go back to the launcher window (leave it open the whole time). Within about a second the card's version changes to this editor's version and the "older" badge goes away.
-5. In the editor open **File > Project Upgrade...**. It says "Up to date." Close the editor and press Open on the card again: no question is asked.
+5. In the editor open **File > Project Upgrade...**. It says "Up to date: same project format." Close the editor and press Open on the card again: no question is asked.
 6. Optional: open a scene from another folder (File > Open), then File > Project Upgrade... Before the fix this did nothing or touched the wrong project. It now works on the project shown in the Project panel.
 
-**What you should see.** The card, the "Last saved by" line in the upgrade window and the next Open all agree, with no restart of the launcher. A backup folder "old_project (backup v2.1.0)" appears next to the project.
+**What you should see.** The card, the "Last saved with" line in the upgrade window and the next Open all agree, with no restart of the launcher. No backup folder appears (a backup is made only before a project format upgrade).
 
 **Status.** The version logic is covered by tests that run on the build machine (`test_project_version`, `test_project_upgrade`, `test_project_state`). The launcher and editor windows were not run here and Windows was not run: unverified.
 
@@ -2199,6 +2200,25 @@ on a pad of that material: it bounces high on Trampoline and Bouncy Ball, hardly
 **Status.** Tested headless on Linux (`tests/test_physics_materials.cpp`: file round trip, presets, ice slides / rubber holds, still grip, bounce height, density to mass, change at run time,
 contact reports the material pair, mud slows). Unverified: the editor (the Physics Surface Inspector row comes from the generic property list; the dropdown of presets and the "+ New material" button are
 NOT built yet: type the name), Windows, the character controller and vehicles do not yet read the ground material.
+
+## projfmt. Project format: no upgrade question and no backup copy after an editor update
+
+**What it is.** Projects now carry a project format number (`project_format=1` in `ProjectSettings/project.okayproj`), separate from the version that last saved them. The editor asks to upgrade only when the FORMAT is older, so an editor update no longer asks, and no longer makes a full "(backup v...)" copy of the project every time. Old projects (no format line) are format 1, worked out from the version that saved them. The old backup folders are kept and listed, and are deleted only when you say so. Design: `docs/editor/project_upgrade.md` (step 1).
+
+**Steps.**
+1. Copy `examples\old_project` somewhere you can write (it was made by `2.1.0`), or use one of your own projects that already has "(backup v...)" folders next to it.
+2. Open it from the launcher ("Open a project folder", or its card).
+3. File > Project Upgrade...
+4. In "Backups next to this project", press **Delete...** on one old backup, then **Cancel**; then **Delete...** again and **Delete**.
+
+**What you should see.**
+- Step 2: the project opens at once. No "Project version" question, and no new "(backup v...)" folder appears next to it.
+- After you save (Ctrl+S), `ProjectSettings\project.okayproj` holds `engine_version=<this version>` and `project_format=1`.
+- Step 3: "Project format 1", "Up to date: same project format. Nothing to upgrade, and no backup is needed.", and the Upgrade button greyed out. Old backup folders are listed with their file count and size.
+- Step 4: Cancel keeps the folder; Delete removes that one folder (the project is untouched). A folder you named "(backup ...)" yourself can't be deleted from here.
+- The launcher card may still show an "older" badge: badges by format are a later step.
+
+**Status.** Tested on the build machine only (`test_project_version`, `test_project_upgrade`, `test_editor_hooks`, `test_templates_work`). The editor window was compiled, not seen; Windows was not run; no real old project of the owner was opened. A project in an older format can't be tried on a release yet: no format bump exists (every release writes format 1), so the upgrade question only appears in the tests.
 
 ## pt1. Physics toys: ready-made physics for no-code games
 

@@ -699,13 +699,13 @@ int RunDedicatedServer(Scene& scene, const DedicatedServerOptions& opts) {
         auto started = std::chrono::steady_clock::now();
         // OkayAntiCheat's evidence log too: every decision above "log" (at most 120 an hour from this server).
         auto sentAt = std::make_shared<std::deque<double>>();
-        net->SetAntiCheatIncidentSink([sentAt, started](const std::string& path, const std::string& method, const std::string& body,
-                                                        const std::string& header) {
+        net->SetAntiCheatIncidentSink([sentAt, started, kickReporter](const std::string& path, const std::string& method,
+                                                                      const std::string& body, const std::string& header) {
             const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
             while (!sentAt->empty() && now - sentAt->front() >= 3600.0) sentAt->pop_front();
             if (sentAt->size() >= 120) return;
             sentAt->push_back(now);
-            std::thread([=] { Account::Api(path, method, body, header); }).detach();   // never stalls the tick
+            kickReporter->Send(path, method, body, header);   // the same account and the same non-blocking sender as the kick reports
         });
         net->SetAntiCheatKickHandler([kickReporter, started](const NetworkManager::AntiCheatKick& k) {
             const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();

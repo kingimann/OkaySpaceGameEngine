@@ -113,6 +113,10 @@ public:
     bool includeIdentifiers = false;
     /// The evidence JSON File() would attach for `k` ("" = none).
     std::string EvidenceFor(const NetworkManager::AntiCheatKick& k) const;
+    /// Send any other request with this reporter's sender (OkayAntiCheat's evidence-log rows).
+    void Send(const std::string& path, const std::string& method, const std::string& body, const std::string& header) const {
+        if (m_send) m_send(path, method, body, header);
+    }
 private:
     std::string m_game;
     Sender m_send;

@@ -108,7 +108,7 @@ then this file gets updated. Keep this file short and true.
     touch files another open claim or another lane owns without an `Agree:` reply from that lane; meet the readiness checklist
     before asking for a review. Every agent brief starts from `docs/process/agent_brief_template.md` with the current
     rules pasted in, so no agent works from stale rules. The checks are automatic: `scripts/collision_check.py`
-    (in the live work board), `branch-lint` on every push, and the PR "How to try it" check.
+    (in the live work board), `branch-lint` on every push, and the PR-body check (`scripts/check_pr_body.py`; "How to try it" is no longer required, rule 4a).
 
 ## Releases
 

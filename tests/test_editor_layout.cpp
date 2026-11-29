@@ -316,6 +316,17 @@ int main() {
         bool seenHidden = false; for (bool s : off.shown) { if (!s) seenHidden = true; else CHECK(!seenHidden); }
         CHECK(PlanToolbar({}, 100, true, 2, 10, 40).overflowed == 0);
     }
+    {   // the Console's search row (round 10 audit): at 150% in the default layout its tools ran past the panel
+        // 150%: a 36 px frame, Clear 36, the category list 192, three pills 47 each, Collapse 100, "..." 36, five gaps of 6
+        const float toolsW = 36 + 192 + 3 * 47 + 100 + 36 + 5 * 6, avail = 560, searchMin = 24 * 7;
+        const float oldSearch = std::max(avail - toolsW - 6, 36.0f * 3);   // the old rule: the box never under three frames
+        CHECK(oldSearch + 6 + toolsW > avail);                              // ... so the row was wider than the panel
+        const SearchRow r = PlanSearchRow(avail, toolsW, 6, searchMin);
+        CHECK(r.ownRow && r.searchW == avail && toolsW <= avail);           // now the box has its own row and the tools fit under it
+        const SearchRow wide = PlanSearchRow(1200, toolsW, 6, searchMin);    // a wide panel: one row, the box takes the rest
+        CHECK(!wide.ownRow && std::fabs(wide.searchW + 6 + toolsW - 1200) < 0.01f);
+        CHECK(PlanSearchRow(0, toolsW, 6, searchMin).searchW == 0);         // a panel with no room: nothing negative
+    }
 
     {   // Maximize: enter stores, leave returns it exactly, double enter / leave are refused.
         MaximizeState s;

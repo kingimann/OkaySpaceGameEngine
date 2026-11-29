@@ -4,6 +4,7 @@
 #include "ConsolePanel.hpp"
 #include <atomic>
 #include "EditorWidgets.hpp"
+#include "EditorLayoutMath.hpp"     // PlanSearchRow: the search box gets its own row when the tools need the width
 #include "MainShared.hpp"
 #include "ProblemsPanel.hpp"
 #include "ConsoleScriptLink.hpp"   // shared/: which script and line an entry points to (also used by the OkayUI port)
@@ -266,9 +267,7 @@ void DrawConsole() {
         }
         if (catSel < 0 || catSel >= (int)cats.size()) catSel = 0;
 
-        if (IconButton("##cclear", TbIcon::Clear, "Clear the console")) { ConsoleClear(); selectedSeq = ~0ull; }
-        ImGui::SameLine();
-        const float catW = 128.0f;
+        const float catW = ImGui::GetFontSize() * 8.0f;   // (128 at 100%; it grows with the UI scale as its text does)
         auto pillW = [&](int count) {
             char b[16]; std::snprintf(b, sizeof(b), "%d", count);
             return ImGui::CalcTextSize(b).x + ImGui::GetFontSize() * 0.9f + cst.FramePadding.x * 2.0f;
@@ -277,9 +276,16 @@ void DrawConsole() {
                        cst.ItemSpacing.x * 0.5f * 2.0f;
         float moreW = ImGui::GetFrameHeight();
         const float collapseW = ImGui::CalcTextSize("Collapse").x + cst.FramePadding.x * 2.0f;
-        SearchField("##cfilter", filter, sizeof(filter), "Search log",
-                    -(pillsW + collapseW + moreW + catW + cst.ItemSpacing.x * 4.0f));
+        // The search box takes what the tools leave; when that is too little to read its hint it gets a row of its own above them
+        // (okay::edlayout::PlanSearchRow: the tools ran past the panel's right edge at 125% and 150%).
+        const float clearW = ImGui::GetFrameHeight();
+        const float toolsW = clearW + catW + pillsW + collapseW + moreW + cst.ItemSpacing.x * 4.0f;
+        const okay::edlayout::SearchRow sr = okay::edlayout::PlanSearchRow(ImGui::GetContentRegionAvail().x, toolsW, cst.ItemSpacing.x,
+                                                                          ImGui::GetFontSize() * 7.0f);
+        if (sr.ownRow) SearchField("##cfilter", filter, sizeof(filter), "Search log", sr.searchW);
+        if (IconButton("##cclear", TbIcon::Clear, "Clear the console")) { ConsoleClear(); selectedSeq = ~0ull; }
         ImGui::SameLine();
+        if (!sr.ownRow) { SearchField("##cfilter", filter, sizeof(filter), "Search log", sr.searchW); ImGui::SameLine(); }
         ImGui::SetNextItemWidth(catW);
         if (ImGui::BeginCombo("##ccat", cats[catSel].c_str())) {
             for (int i = 0; i < (int)cats.size(); ++i) {

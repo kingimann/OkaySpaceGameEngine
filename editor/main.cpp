@@ -6968,12 +6968,15 @@ void DrawMenuAndToolbar(EditorState& ed) {
         if (ImGui::BeginPopup("##layoutdd")) { DrawLayoutMenuItems(); ImGui::EndPopup(); }
     }
     ImGui::SameLine(statusX);
+    // The dot and the text are centred on the bar's row (a frame tall, like the Layout button beside them): they sat at the
+    // row's top, higher than the menu names and the Layout label (round 10 audit, every UI scale).
     ImVec2 dp = ImGui::GetCursorScreenPos();
     ImGui::GetWindowDrawList()->AddCircleFilled(
-        ImVec2(dp.x + dotR + 1.0f, dp.y + ImGui::GetTextLineHeight() * 0.5f),
+        ImVec2(dp.x + dotR + 1.0f, dp.y + ImGui::GetFrameHeight() * 0.5f),
         dotR, ImGui::GetColorU32(dotCol));
-    ImGui::Dummy(ImVec2(dotW - 6.0f, ImGui::GetTextLineHeight()));
+    ImGui::Dummy(ImVec2(dotW - 6.0f, ImGui::GetFrameHeight()));
     ImGui::SameLine(0, 6);
+    ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ed.isPlaying() ? ImVec4(0.75f, 0.9f, 0.78f, 1) : ImVec4(0.70f, 0.70f, 0.70f, 1),
                        "%s", status);
     ImGui::EndMenuBar();
@@ -7214,11 +7217,14 @@ void DrawDockSpace(EditorState& ed) {
     }
     // Reserve one row at the bottom for the status bar, then draw it there. With
     // side tabs on, a vertical tab strip sits beside the dockspace at that edge.
-    const float dockH = ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeight();
+    // The reserve is the bar's height plus the gap after an item: with the height alone the bar started that gap lower and
+    // ran past the window's bottom, its text cut at every UI scale (round 10 audit).
+    const float barReserve = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+    const float dockH = ImGui::GetContentRegionAvail().y - barReserve;
     if (g_sideTabs == 1) { DrawSideTabStrip(dockH); ImGui::SameLine(0, 0); }
     {
         TabPaddingScope tabPad;   // room for the panel icons on the tabs (see TabPaddingScope)
-        ImGui::DockSpace(dockId, ImVec2(g_sideTabs == 2 ? -SideStripWidth() : 0.0f, -ImGui::GetFrameHeight()), ImGuiDockNodeFlags_None);
+        ImGui::DockSpace(dockId, ImVec2(g_sideTabs == 2 ? -SideStripWidth() : 0.0f, -barReserve), ImGuiDockNodeFlags_None);
     }
     if (g_sideTabs == 2) { ImGui::SameLine(0, 0); DrawSideTabStrip(dockH); }
     DrawStatusBar(ed);

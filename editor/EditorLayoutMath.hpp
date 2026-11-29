@@ -9,7 +9,7 @@
 //     selected object's name sits just above the object, clear of the gizmo's handles
 //   - Density metrics: Compact / Comfortable spacing for the Inspector, and the width the
 //     value column gets at the Inspector's narrow widths
-//   - Toolbar planning: icons only or icons + text, and what moves into the "..." menu
+//   - Toolbar planning: icons only or icons + text, and what moves into the "..." menu; a search box that takes its own row
 //   - Maximize: Shift+Space keeps the layout to come back to
 //   - The view preferences those features save in okay_settings.txt
 // No <mutex> / <thread> here and no names that clash with the Windows headers.
@@ -379,6 +379,21 @@ inline ToolbarPlan PlanToolbar(const std::vector<ToolbarItem>& items, float avai
     for (std::size_t i = n; i < items.size(); ++i) { p.shown[i] = false; ++p.overflowed; }
     p.used = widthOf(p.labelCount, n, &p.dividerBefore);
     return p;
+}
+
+// ---- A tool row that starts with a search box --------------------------------------------------
+
+/// The Console's top row: a search box that takes what the other tools (`toolsW`, their gaps included) leave of `avail`.
+/// When that is less than `searchMin` the box gets a row of its own, the full width, and the tools go on the row under it:
+/// shrinking the box past its smallest width pushed the last tools (Collapse, the "..." menu) past the panel's right edge at
+/// 125% and 150% (round 10 audit). `gap` is the space between the box and the first tool.
+struct SearchRow { bool ownRow = false; float searchW = 0; };
+inline SearchRow PlanSearchRow(float avail, float toolsW, float gap, float searchMin) {
+    SearchRow r;
+    const float left = avail - toolsW - gap;
+    if (left >= searchMin) { r.searchW = left; return r; }
+    r.ownRow = true; r.searchW = avail > 0.0f ? avail : 0.0f;
+    return r;
 }
 
 // ---- Maximize the viewport ------------------------------------------------------------------------

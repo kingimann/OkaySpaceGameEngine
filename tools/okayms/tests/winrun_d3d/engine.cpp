@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -71,10 +72,6 @@ std::string Literal(const std::string& src, const std::string& name) {
     return out;
 }
 
-std::string Replace(std::string s, const std::string& from, const std::string& to) {
-    for (size_t p = s.find(from); p != std::string::npos; p = s.find(from, p + to.size())) s.replace(p, from.size(), to);
-    return s;
-}
 
 const char kWinePrelude[] =
     "float okw_acos(float x) { float a = abs(x); float r = sqrt(1.0 - a) * (1.5707288 + a * (-0.2121144 + a * (0.0742610 + a * -0.0187293))); return x < 0.0 ? 3.14159265 - r : r; }\n"
@@ -143,8 +140,8 @@ std::vector<Pair> Pairs(const std::string& root) {
 bool CompileOne(const std::string& text, const std::string& entry, const std::string& target, const std::string& path, bool wine) {
     std::string src = text;
     if (wine) {
-        src = Replace(Replace(src, "[unroll]", ""), "[loop]", "");
-        src = Replace(src, "[id]", "[(int)id]");
+        src = std::regex_replace(src, std::regex("\\[(unroll|loop)\\]"), "");
+        src = std::regex_replace(src, std::regex("\\[id\\]"), "[(int)id]");
         src = std::string(kWinePrelude) + src;
     }
     ID3DBlob* code = nullptr;

@@ -467,10 +467,11 @@ int Unlink(const std::string& path) {
 int MSABI Remove(const char* path) { return path ? Unlink(LinuxPathFromAnsi(path)) : (Errno() = kEINVAL, -1); }
 int MSABI WRemove(const wchar* path) { return path ? Unlink(LinuxPathFromWide(path)) : (Errno() = kEINVAL, -1); }
 
-// rename: Windows refuses to replace an existing file (EACCES); Linux would replace it.
+// rename: Windows refuses to replace an existing file (EEXIST, as Wine shows; Microsoft's page names EACCES); Linux
+// would replace it.
 int RenamePath(const std::string& from, const std::string& to) {
     struct stat st;
-    if (lstat(to.c_str(), &st) == 0) { Errno() = kEACCES; return -1; }
+    if (lstat(to.c_str(), &st) == 0) { Errno() = kEEXIST; return -1; }
     return rename(from.c_str(), to.c_str()) == 0 ? 0 : FailFromLinux();
 }
 int MSABI Rename(const char* from, const char* to) {

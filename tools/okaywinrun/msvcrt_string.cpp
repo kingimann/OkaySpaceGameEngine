@@ -16,6 +16,7 @@
 
 #include <cerrno>
 #include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwctype>
@@ -85,6 +86,7 @@ unsigned short WideClass(unsigned c) {
     if (c < 128) {
         unsigned short k = ByteClass(static_cast<int>(c));
         if (k & (kUpper | kLower)) k |= kAlphaBit;
+        if (c == '\t') k |= kBlank;  // the wide table counts a tab as blank; the byte table does not
         return k;
     }
     for (char16_t start : kDigitBlocks)
@@ -325,7 +327,12 @@ size_t MSABI Strxfrm(char* d, const char* s, size_t n) {
     if (d && len < n) Copy(d, s);
     return len;
 }
-char* MSABI Strerror(int e) { return const_cast<char*>(ErrorText(e)); }
+// strerror: one buffer per thread, which the next call overwrites (as documented).
+char* MSABI Strerror(int e) {
+    static thread_local char buf[96];
+    std::snprintf(buf, sizeof buf, "%s", ErrorText(e));
+    return buf;
+}
 
 size_t MSABI Wcslen(const wchar* s) { return Len(s); }
 size_t MSABI Wcsnlen(const wchar* s, size_t n) { size_t i = 0; while (i < n && s[i]) ++i; return i; }

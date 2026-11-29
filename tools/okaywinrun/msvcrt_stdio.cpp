@@ -39,6 +39,20 @@ struct MsFile {
 };
 static_assert(sizeof(MsFile) == 48, "Microsoft's FILE is 48 bytes on x64");
 
+// A stream fopen makes is a FILE followed by a CRITICAL_SECTION (40 bytes on x64): MinGW's own _lock_file locks a
+// stream outside the __iob_func array by calling EnterCriticalSection on the bytes right after its FILE, and the
+// standard streams with _lock(16 + index). The critical section is made and destroyed with our own kernel32's
+// functions.
+struct MsFileX {
+    MsFile file;
+    uint8_t lock[40];
+};
+
+using CsFn = void(MSABI*)(void*);
+void CallCs(const char* name, void* cs) {
+    if (auto fn = reinterpret_cast<CsFn>(FindExport("kernel32.dll", name))) fn(cs);
+}
+
 // _flag bits (Microsoft's stdio.h).
 constexpr int kIoRead = 0x1, kIoWrt = 0x2, kIoNbf = 0x4, kIoEof = 0x10, kIoErr = 0x20, kIoRw = 0x80;
 constexpr int kIoFbfMode = 0x0000, kIoLbfMode = 0x0040, kIoNbfMode = 0x0004;  // setvbuf's modes
@@ -212,7 +226,9 @@ bool ParseMode(const char* mode, int& flags, bool& text) {
 MsFile* Attach(int fd, int flags, bool text, bool ownsFd) {
     InitStd();
     auto* s = new Stream;
-    auto* f = new MsFile{};
+    auto* fx = new MsFileX{};
+    CallCs("InitializeCriticalSection", fx->lock);
+    MsFile* f = &fx->file;
     s->file = f;
     s->fd = fd;
     s->canRead = (flags & 3) != kOWrOnly;
@@ -270,7 +286,11 @@ int CloseStream(MsFile* f) {
     std::lock_guard<std::mutex> lock(TableLock());
     Streams().erase(f);
     delete s;
-    if (!standard) delete f;
+    if (!standard) {
+        auto* fx = reinterpret_cast<MsFileX*>(f);
+        CallCs("DeleteCriticalSection", fx->lock);
+        delete fx;
+    }
     return ok ? 0 : -1;
 }
 

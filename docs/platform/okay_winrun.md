@@ -1,6 +1,6 @@
 # okay-winrun: our own runner for Windows programs on Linux (replaces Wine)
 
-Last checked: 2026-11-29 (branch `claude2/okay-winrun`).
+Last checked: 2026-11-29 (branch `claude2/okay-wasapi`: sound through our own WASAPI; before it `claude2/okay-winrun-3`, round 3, the engine's player).
 
 The owner asked on 2026-11-29: "Can we create our own wine or tool chain", then "Keep going then, no limits".
 `okay-winrun` (`tools/okaywinrun/`) loads a 64-bit Windows program and runs it on Linux x86-64 with our own code in
@@ -21,8 +21,28 @@ sh tools/okaywinrun/build.sh okay-winrun   # its own files plus our engine's pla
 OKAY_WINRUN_STRICT=1 ./okay-winrun program.exe    # refuse before start when an import is missing (as Windows does)
 OKAY_WINRUN_RELOCATE=1 ./okay-winrun program.exe  # never use the preferred address (tests the relocation path)
 OKAY_WINRUN_TRACE_SEH=1 ./okay-winrun program.exe # print every frame the exception dispatch and unwind visit
+OKAY_WINRUN_DEBUG_STRINGS=1 ./okay-winrun p.exe   # print OutputDebugString text on stderr (else it goes nowhere)
 DISPLAY=:0 ./okay-winrun game.exe                 # a program with windows needs an X display (Xvfb works)
+OKAY_WINRUN_AUDIO=null ./okay-winrun game.exe    # the program's sound plays into the engine's null device (no sound card)
+OKAY_WINRUN_AUDIO=none ./okay-winrun game.exe    # no audio device at all (the program sees a Windows without sound)
 ```
+
+Run our own Windows player on it (round 3; a developer check, not something the owner's Windows release needs):
+
+```
+cmake -S . -B build-winplayer -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake \
+      -DCMAKE_BUILD_TYPE=Release -DOKAY_BUILD_TESTS=OFF -DOKAY_BUILD_SANDBOX=OFF -DOKAY_BUILD_LAUNCHER=OFF \
+      -DOKAY_BUILD_PLAYER=ON -DOKAY_USE_SODIUM=OFF -DCMAKE_FIND_ROOT_PATH=/usr/x86_64-w64-mingw32
+ninja -C build-winplayer -j2 okay-player            # about 40 minutes on 2 jobs
+Xvfb :97 -screen 0 1280x800x24 +extension GLX +render &
+mkdir run && cp build-winplayer/bin/OkaySpacePlayer.exe run/ && cp -r examples/lighting run/ && cd run
+DISPLAY=:97 ../okay-winrun OkaySpacePlayer.exe --log player.log lighting/sunny_day.okayscene
+```
+
+Expect a 960x600 window with the sunny-day scene; F3 shows "renderer: OpenGL (GPU)". The log is in `player.log`.
+With a sound card (ALSA's default device works), the player's sound comes out of the speakers, and `player.log` has
+`okay-winrun: sound output opened (44100 Hz, 2 channels, float, platform audio)` (the player sends okay-winrun's
+stderr into its log). Without one, the log says `okay-winrun: no sound output (...)` and the player runs silent.
 
 okay-ms's suite runs its programs with it instead of Wine: `OKAYMS_RUNNER=own sh tools/okayms/build.sh`
 (`build.sh` always builds `okay-winrun`; with that setting it is put first on PATH under the command name the tests
@@ -53,7 +73,12 @@ import points at a small trap, and if the program calls it, okay-winrun prints
 | Windows and messages | `user32.cpp`, `gui.hpp` | A Windows window is one of our engine's own platform windows (`okay::platform`: X11 and GLX, opened at run time), so okay-winrun writes no X11 code. Window classes, `CreateWindowEx` (`WM_NCCREATE`, `WM_CREATE`, the first `WM_SIZE` when first shown), `DefWindowProc`, the message queue (`Peek`/`Get`/`Translate`/`DispatchMessage`, `Post`/`SendMessage`, `WM_QUIT`, `MsgWaitForMultipleObjectsEx`), platform events as `WM_*` messages (keys with virtual-key and scan codes from the engine's `Win32Keys.hpp`, text as `WM_CHAR`, mouse buttons and wheel, size, focus, close), window geometry with Windows 10's frame sizes (8-pixel sizing border, 23-pixel caption), window longs, DCs, key and cursor state, `GetSystemMetrics`, message boxes on stderr. |
 | Pixel formats | `gdi32.cpp` | One pixel format (RGBA8, depth 24, stencil 8, double-buffered), `SwapBuffers`, `GetDeviceCaps`. |
 | OpenGL | `opengl32.cpp`, `opengl_functions.inc` | wgl contexts (also `WGL_ARB_create_context`, swap control, `WGL_ARB_pixel_format`) and 507 OpenGL functions: each an adapter whose type comes from the system's `<GL/gl.h>` / `<GL/glext.h>` prototype, so the compiler converts between the Microsoft and System V calling conventions (they pass floating-point arguments differently). |
-| Tool help, WinHTTP | `kernel32_modules.cpp`, `winhttp.cpp` | `CreateToolhelp32Snapshot` of modules with `Module32FirstW` / `Module32NextW`; `GetModuleFileNameW` / `A`; `WinHttpCrackUrl` (RFC 3986 parts). |
+| Tool help, WinHTTP | `kernel32_modules.cpp`, `winhttp.cpp` | `CreateToolhelp32Snapshot` of modules with `Module32FirstW` / `Module32NextW`; `GetModuleFileNameW` / `A`; `WinHttpCrackUrl` (RFC 3986 parts); sessions, connections and requests of an offline machine (`WinHttpSendRequest` fails with `ERROR_WINHTTP_CANNOT_CONNECT`). |
+| kernel32: thread control and system | `kernel32_threads.cpp`, `kernel32_system.cpp` | `GetCurrentThread`'s pseudo handle; `SuspendThread` / `ResumeThread` / `GetThreadContext` / `SetThreadContext` (a suspended thread waits in a signal handler that keeps its registers as a CONTEXT); thread priority (kept, not applied) and times; semaphores; `DuplicateHandle` within the process; `GetHandleInformation`; `OpenProcess`; `IsDebuggerPresent` / `CheckRemoteDebuggerPresent` (no debugger); `OutputDebugString`; console modes (a terminal only); the Windows folder (`C:\windows`); `GetUserDefaultLocaleName` (from `LANG`); affinity masks; `GetSystemTimeAdjustment`; `SetSystemTime` (refused: `ERROR_PRIVILEGE_NOT_HELD`, the Linux clock is never changed); `VirtualLock`; `GetOverlappedResult` / `CancelIoEx` (nothing is ever pending); `ReadDirectoryChangesW` (`ERROR_INVALID_FUNCTION`); `AddVectoredExceptionHandler` (in `seh.cpp`, called before frame handlers). |
+| The desktop | `user32_desktop.cpp`, `shell32.cpp`, `gdi32.cpp` | Clipboard text through the platform's clipboard (`CF_UNICODETEXT`, `CF_TEXT`; a hidden 1x1 platform window holds the X11 selection when the program has no window); monitors (`EnumDisplayMonitors`, `MonitorFrom*`, `GetMonitorInfo*`, device names `\\.\DISPLAYn`) and `EnumDisplaySettingsW` from the platform's displays and modes; `WindowFromPoint`; `GetAncestor`; `FlashWindowEx`; `CreateIconIndirect` / `DestroyIcon` and `WM_SETICON` setting the platform window's icon; `CreateBitmap`, `CreateDIBSection`, `DeleteObject`, `StretchDIBits` (shown with the platform window's `PresentPixels`); `DragAcceptFiles`, `DragQueryFileW`, `DragFinish` (dropped files come as one `WM_DROPFILES` with an HDROP). |
+| Not available | `not_available.cpp`, `user32_desktop.cpp`, `winhttp.cpp` | What Windows answers without the hardware or service, so a program takes its fallback: `D3D11CreateDevice` / `D3D12CreateDevice` (`DXGI_ERROR_UNSUPPORTED`; the player then uses OpenGL), `D3DCompile` (`E_FAIL`), raw input (no devices), HID (`HIDP_STATUS_INVALID_PREPARSED_DATA`), imm32 (no input context), `RegGetValueW` (`ERROR_FILE_NOT_FOUND`), WinHTTP sending (`ERROR_WINHTTP_CANNOT_CONNECT`). `SystemFunction036` (RtlGenRandom) is real, on `getrandom` (`bcrypt.cpp`). |
+| COM | `ole32.cpp`, `com.hpp` | Our own COM core (from branch `claude2/okay-com`): `CoInitializeEx`, `CoCreateInstance` over our own class table (an unknown class gets `REGDB_E_CLASSNOTREG`, as on a Windows without that component), task memory, `PropVariantClear`, GUID text. |
+| Sound (WASAPI) | `mmdevapi.cpp` | Our own `MMDeviceEnumerator` class and what it leads to: `IMMDeviceEnumerator` (`GetDefaultAudioEndpoint`, `EnumAudioEndpoints`, `GetDevice`, notification callbacks kept but never called), `IMMDeviceCollection`, `IMMDevice` (`Activate` for `IAudioClient`, `OpenPropertyStore` with the friendly name "Speakers (okay-winrun)", `GetId`, `GetState`), `IPropertyStore` (read only), `IAudioClient` (mix format 32-bit float 48 kHz stereo; `IsFormatSupported`; shared-mode `Initialize` with event callback; other formats need `AUTOCONVERTPCM`, as on Windows, then 8/16/24/32-bit PCM and float play; `GetBufferSize`, `GetCurrentPadding`, `GetDevicePeriod` 10 ms / 3 ms, `GetStreamLatency`, `SetEventHandle`, `Start` / `Stop` / `Reset`, `GetService`) and `IAudioRenderClient` (`GetBuffer` / `ReleaseBuffer`, `AUDCLNT_BUFFERFLAGS_SILENT`). The sound goes out through our engine's own platform audio (`okay::platform` `OpenAudio`: ALSA on Linux) at the program's own rate, channels and sample type; the platform's audio thread takes one 10 ms period at a time, lowers the padding and signals the program's event (`SignalEventObject` in `kernel32_threads.cpp`). When the platform's default output does not open, there is no endpoint (`E_NOTFOUND`), as on a Windows without sound. No capture endpoint, no exclusive mode, no loopback, no `IAudioClock` or volume services (`E_NOINTERFACE`). Written from Microsoft's WASAPI and MMDevice API documentation; interface IDs and method order checked against the declaration order in MinGW's headers. |
 
 ## The path rule (`paths.hpp`)
 
@@ -74,8 +99,51 @@ import points at a small trap, and if the program calls it, okay-winrun prints
 - `FormatMessage` uses the texts in Microsoft's "System Error Codes" page ("The system cannot find the file
   specified."); Wine's are shorter ("File not found.").
 - `mktime` normalises the fields it is given, as Microsoft documents (Wine left them as given).
+- `CancelIoEx` with nothing pending fails with `ERROR_NOT_FOUND`, as Microsoft documents (Wine returns TRUE).
+- WASAPI shared mode takes only the mix format (32-bit float, 48 kHz, stereo) unless the program passes
+  `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`, as Microsoft documents: `IsFormatSupported` of another format gives `S_FALSE`
+  and the mix format as the closest match, and `Initialize` gives `AUDCLNT_E_UNSUPPORTED_FORMAT`. Wine (on ALSA)
+  accepts other formats directly (`S_OK`).
 
 ## Results (2026-11-29)
+
+- **Sound: our own WASAPI (branch `claude2/okay-wasapi`).** New `test_winrun_com` (okay-ms's suite): 4 tests, 12
+  checks, 0 failures. `tests/winrun_com/core.c` gives Wine's exact output and exit code (it was not run by any test
+  before). `tests/winrun_com/audio.c` (MinGW-built: enumerator, endpoint, property store, an event-driven client
+  playing a 440 Hz sine for half a second with one silent packet, a 16-bit mono 44.1 kHz client with `AUTOCONVERTPCM`
+  driven by polling): without a sound card (this container has none) its output and exit code are Wine's, byte for
+  byte (both answer `E_NOTFOUND`); with `OKAY_WINRUN_AUDIO=null` 51 of 51 checks pass; with ALSA's `file` PCM as the
+  default device (so the sound goes through the engine's real ALSA output into a raw file) 51 of 51 pass, the file
+  holds the 16-bit client's sine (4,409 non-zero samples, peak 5,999, about 655 Hz by zero crossings; it wrote
+  4,410 samples, peak 6,000, 660 Hz), and okay-winrun passes all 48 checks Wine passes on the same device (Wine fails
+  3: it accepts a non-mix format without `AUTOCONVERTPCM`, and its ALSA null device plays faster than real time).
+- **The player's sound reaches ALSA.** The MinGW-built `OkaySpacePlayer.exe` under okay-winrun on Xvfb, with ALSA's
+  `file` PCM as the default device: its log says `okay-winrun: sound output opened (44100 Hz, 2 channels, float,
+  platform audio)` (the engine's WASAPI code asked for 44.1 kHz float with `AUTOCONVERTPCM`), and the file filled at
+  real time (29.4 s of 44.1 kHz stereo float in a 30 s run; silent, `sunny_day` has no sound). A test scene
+  (`sunny_day` plus one looping `AudioSource` playing a 2 s 440 Hz WAV, made by hand for the check, not shipped) put
+  the right sound in the file (441 Hz, peak 0.244 = the WAV's 8000/32768, both channels the same), but in 71 ms
+  bursts about 0.2 s apart: the player mixes `freq / 14` (71 ms) of sound per frame in its main loop, and under
+  Xvfb's software OpenGL it ran about 5 frames a second. That gap is the player's frame rate, not WASAPI; at 30
+  frames a second or more it would be continuous (not measured here).
+
+- **Round 3: our own engine player runs.** `OkaySpacePlayer.exe`, built here from our own source with MinGW (only the
+  player target; `OKAY_USE_SODIUM=OFF`, so its crypto line says `crypto=own(no libsodium)`: a test build, never a
+  release), runs under okay-winrun on Xvfb (1280x800) with the shipped example `examples/lighting/sunny_day.okayscene`.
+  It loads the scene, Direct3D 11 reports "device creation failed" (our `DXGI_ERROR_UNSUPPORTED`), it falls back to
+  OpenGL, reaches its main loop and draws frames into its 960x600 window: trees, red roofs, a path and sky, with
+  shadows, and "Click to capture the cursor". F3 (sent with xdotool) opened the performance overlay: "renderer: OpenGL
+  (GPU)" (Mesa's software OpenGL in Xvfb), about 6 frames a second. It ran 40 seconds until stopped, with no crash.
+  Its log: `[scene] loaded 'lighting/sunny_day.okayscene'`, `2D painter: software`, `[d3d11] device creation failed`,
+  `[okay] stack: platform=own http=winhttp ...`. Before the COM core was merged it stopped at `CoInitializeEx`
+  (the engine's WASAPI audio); with `OKAY_AUDIO_DEVICE=null` (the engine's own switch) it skipped COM and drew too.
+- `test_winrun_crt` with round 3's `sys.c` (threads, suspend and registers, semaphores, handles, debugger, console,
+  folders, affinity, locked pages, RtlGenRandom, `RegGetValueW`, `_putenv_s`, `ungetwc`, `WSAIoctl`): **37 of 37 runs
+  give Wine's exact output and exit code; 189 checks, 0 failures.**
+- New `test_winrun_gui` (its own Xvfb): `tests/winrun_gui/desktop.c` checks monitors, display modes, the clipboard,
+  `WindowFromPoint`, `GetAncestor`, flashing, icons, DIB sections, `StretchDIBits`, HDROP reading and the not-available
+  answers against Microsoft's documented results: **57 of 57 checks pass** (4 test checks, 0 failures). Wine is not
+  compared here (its own monitors, clipboard and Direct3D).
 
 - **okay-ms's whole suite with `OKAYMS_RUNNER=own`, round 2 (last full run, on this branch with main merged):
   5,703 checks pass, 12 fail, in 86 test programs.** Of the 12: 3 are `com_wine_calls`, which calls Wine's own DirectX
@@ -121,8 +189,11 @@ Earlier results, kept for the record:
 3. **Done:** programs built by MinGW's g++: our own C runtime `msvcrt.dll`, and their C++ exceptions.
 4. Next: the engine's Windows test programs, so the Windows test run can also run on Linux.
 5. **Started:** windows, input and OpenGL (`user32`, `gdi32`, `opengl32`) on our engine's own platform layer. A MinGW
-   OpenGL program runs (window, context, clear, read-back, messages, quit); next the engine's player, then the editor.
-6. Sound (WASAPI through COM), COM itself, Direct3D, and the rest.
+   OpenGL program runs (window, context, clear, read-back, messages, quit).
+   **Player: done (round 3).** The engine's Windows player reaches its main loop and draws a shipped example scene with
+   OpenGL (Results). Next: the editor, then the launcher.
+6. **Started:** COM itself (our own ole32) and sound (WASAPI render through the engine's platform audio). Next:
+   capture (microphone), Direct3D, and the rest.
 
 ## Not done / unverified
 
@@ -143,7 +214,21 @@ Earlier results, kept for the record:
 - Only x64 programs; no 32-bit, no ARM64.
 - Windows: one message queue for the process (not one per thread); the frame is not drawn (the platform window is the
   client area, with Windows 10's frame sizes kept in every rectangle); child windows are not shown; no raw input, no
-  clipboard, no menus, no GDI drawing (only what OpenGL programs need). The engine's player and editor have not been run
-  on it yet.
-- No sound (WASAPI through COM), no COM at all (`ole32`), no Direct3D, no registry. okay-ms's `com_wine_calls` test
-  calls Wine's own DirectX and audio DLLs on purpose, so it cannot pass without them.
+  menus, no GDI drawing beyond bitmaps and `StretchDIBits`. The editor has not been run on it yet.
+- Round 3, not done or unverified: dropping a file on a window (`WM_DROPFILES`) was not tried with a real drag (Xvfb
+  has no file manager; `DragQueryFileW` is checked on a hand-made HDROP); the window icon from `WM_SETICON` was not
+  looked at (Xvfb has no title bar); clipboard text was checked inside one program, not with another Linux program;
+  `SetThreadPriority` keeps the value but does not change scheduling; a thread suspended while inside okay-winrun's
+  own code reports those Linux registers; named semaphores are not shared between processes; `ReadDirectoryChangesW`
+  is not available (the engine's asset folder watch falls back); the player was tried with one example scene, with
+  the mouse and most keys untried (only F3), and without libsodium.
+- Sound, not done or unverified: no real speaker was heard (this container has no sound card: the checks used the
+  engine's null device and ALSA's `null` and `file` PCMs); no capture endpoint (a program that wants a microphone
+  gets `E_NOTFOUND`); no exclusive mode, loopback, `IAudioClock`, `IAudioClient2` / `3` or volume services; one
+  endpoint only, so device-change notifications never come; formats are not converted to the mix format (the
+  platform output opens at the program's own rate and channel count, and ALSA's own conversion does the rest); with
+  a real ALSA card that cannot open the program's rate, `Initialize` fails with `AUDCLNT_E_ENDPOINT_CREATE_FAILED`.
+  ALSA itself prints its "cannot find card '0'" lines on stderr when there is no card. okay-ms's whole suite was
+  not re-run with `OKAYMS_RUNNER=own` for this change.
+- No Direct3D, no registry values. okay-ms's `com_wine_calls` test calls Wine's own DirectX and audio DLLs on
+  purpose, so it cannot pass without them.

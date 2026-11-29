@@ -23,6 +23,18 @@ struct KernelObject {
     virtual void Acquire() {}
 };
 
+// A process: OpenProcess, and DuplicateHandle of GetCurrentProcess()'s pseudo handle. Signalled once the process has
+// ended (as a process handle is on Windows).
+struct ProcessObject : KernelObject {
+    int pid = 0;
+    bool Signalled() const override;
+};
+// The pseudo handles of GetCurrentProcess() and GetCurrentThread(): (HANDLE)-1 and (HANDLE)-2, as documented.
+inline void* CurrentProcessPseudoHandle() { return reinterpret_cast<void*>(static_cast<intptr_t>(-1)); }
+inline void* CurrentThreadPseudoHandle() { return reinterpret_cast<void*>(static_cast<intptr_t>(-2)); }
+// Whether `h` names this process: its pseudo handle, or a ProcessObject handle for our own process id.
+bool IsCurrentProcess(void* h);
+
 // Gives the program a new handle for `object`; null when the table is full.
 void* NewHandle(std::shared_ptr<KernelObject> object);
 // The object behind `h`, or null when `h` is not a live handle.
@@ -33,6 +45,12 @@ std::shared_ptr<T> HandleAs(void* h) {
 }
 // Removes the handle; the object lives on while another handle or a running thread holds it. False for a bad handle.
 bool CloseHandleImpl(void* h);
+
+// The event object behind `h` (CreateEvent's), or null when `h` is not an event. Holding the pointer keeps the event
+// alive after the program closes its handle.
+std::shared_ptr<KernelObject> EventObjectOf(void* h);
+// SetEvent on an event object from EventObjectOf, safe from any Linux thread (it never touches a thread's last error).
+void SignalEventObject(const std::shared_ptr<KernelObject>& event);
 
 // The lock and condition variable every wait and every signalling change uses (see the header comment).
 std::mutex& WaitLock();

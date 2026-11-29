@@ -38,7 +38,9 @@ constexpr uint32_t WM_CREATE = 0x0001, WM_DESTROY = 0x0002, WM_SIZE = 0x0005, WM
                    WM_KEYUP = 0x0101, WM_CHAR = 0x0102, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105,
                    WM_SYSCOMMAND = 0x0112, WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202,
                    WM_RBUTTONDOWN = 0x0204, WM_RBUTTONUP = 0x0205, WM_MBUTTONDOWN = 0x0207, WM_MBUTTONUP = 0x0208,
-                   WM_MOUSEWHEEL = 0x020A, WM_XBUTTONDOWN = 0x020B, WM_XBUTTONUP = 0x020C, WM_MOUSEHWHEEL = 0x020E;
+                   WM_MOUSEWHEEL = 0x020A, WM_XBUTTONDOWN = 0x020B, WM_XBUTTONUP = 0x020C, WM_MOUSEHWHEEL = 0x020E,
+                   WM_SETICON = 0x0080, WM_GETICON = 0x007F, WM_DROPFILES = 0x0233;
+constexpr uint32_t WS_EX_ACCEPTFILES = 0x00000010;
 constexpr uint64_t SC_CLOSE = 0xF060;
 constexpr uint32_t WS_VISIBLE = 0x10000000, WS_THICKFRAME = 0x00040000, WS_CHILD = 0x40000000;
 constexpr int CW_USEDEFAULT = static_cast<int>(0x80000000);
@@ -223,6 +225,9 @@ void Pump() {
     P::Backend* b = GuiBackend();
     if (!b) return;
     P::Event e;
+    // Files dropped in one go become one WM_DROPFILES per window (the platform gives one event per file).
+    std::vector<std::pair<GuiWindow*, std::vector<std::string>>> drops;
+    int dropX = 0, dropY = 0;
     while (b->PollEvent(e)) {
         GuiWindow* w = WindowById(e.windowId);
         if (!w) {
@@ -298,9 +303,18 @@ void Pump() {
                 }
                 break;
             }
+            case P::EventType::DropFile: {
+                if (!w->acceptsFiles && !(w->exStyle & WS_EX_ACCEPTFILES)) break;
+                if (drops.empty() || drops.back().first != w) drops.push_back({w, {}});
+                drops.back().second.push_back(e.text);
+                b->MouseState(&dropX, &dropY);
+                break;
+            }
             default: break;
         }
     }
+    for (const auto& d : drops)
+        if (void* drop = NewDropHandle(d.second, dropX, dropY)) Post(d.first, WM_DROPFILES, reinterpret_cast<uint64_t>(drop), 0);
 }
 
 bool Matches(const Message& m, void* hwnd, uint32_t lo, uint32_t hi) {
@@ -442,6 +456,11 @@ int64_t WINAPI DefWindowProcW(void* hwnd, uint32_t msg, uint64_t wParam, int64_t
         case WM_NCCREATE: return 1;
         case WM_CLOSE: DestroyWindow(hwnd); return 0;
         case WM_ERASEBKGND: return 1;
+        case WM_SETICON: return SetWindowIcon(WindowOf(hwnd), wParam, reinterpret_cast<void*>(lParam));
+        case WM_GETICON: {
+            GuiWindow* w = WindowOf(hwnd);
+            return w && wParam <= 1 ? reinterpret_cast<int64_t>(w->icons[wParam]) : 0;
+        }
         case WM_SYSCOMMAND: if ((wParam & 0xFFF0) == SC_CLOSE) SendTo(WindowOf(hwnd), WM_CLOSE, 0, 0); return 0;
         default: return 0;
     }
@@ -783,6 +802,8 @@ int WINAPI GetSystemMetrics(int index) {
         case 1: case 79: return have ? d.h : 1080;
         case 80: return b ? std::max(1, b->DisplayCount()) : 1;
         case 4: return 23;           // SM_CYCAPTION
+        case 11: case 12: return 32; // SM_CXICON, SM_CYICON
+        case 49: case 50: return 16; // SM_CXSMICON, SM_CYSMICON
         case 5: case 6: return 1;    // SM_CXBORDER, SM_CYBORDER
         case 32: case 33: return 4;  // SM_CXSIZEFRAME, SM_CYSIZEFRAME
         case 92: return 4;           // SM_CXPADDEDBORDER
@@ -894,6 +915,14 @@ P::Backend* GuiBackend() {
         return b;
     }();
     return backend;
+}
+
+std::vector<GuiWindow*> LiveWindows() {
+    std::lock_guard<std::recursive_mutex> lock(GuiLock());
+    std::vector<GuiWindow*> out;
+    for (GuiWindow* w : Windows())
+        if (!w->destroyed) out.push_back(w);
+    return out;
 }
 
 GuiWindow* WindowOf(void* hwnd) {

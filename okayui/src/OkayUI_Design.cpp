@@ -3,6 +3,7 @@
 // 4.5:1 on its surfaces, see test_okayui_design); the shapes follow a 4-pixel grid. Nothing here comes from another project.
 #include "okay/UI/OkayUIDesign.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -329,6 +330,11 @@ Tokens Resolve(const Options& in) {
     const bool light = SchemeIsLight(o);
     t.c = light ? d.light : d.dark;
     t.c.light = light;
+    {   // Hints, placeholders and disabled labels: 4.5:1 (WCAG AA for text) on the surfaces they sit on, moved toward the body text only as far as that takes
+        auto worst = [&](Rgba c) { float w = 99.0f; for (const Rgba& s : {t.c.base, t.c.raised, t.c.field}) w = std::min(w, Contrast(c, s)); return w; };
+        const Rgba from = t.c.textFaint;
+        for (int i = 1; i <= 20 && worst(t.c.textFaint) < 4.5f; ++i) t.c.textFaint = Mix(from, t.c.text, i / 20.0f);
+    }
     if (o.customAccent) {
         t.c.accent = WithAlpha(o.accent, 255);
         // Text on the person's accent: whichever of white and near-black reads better on it.

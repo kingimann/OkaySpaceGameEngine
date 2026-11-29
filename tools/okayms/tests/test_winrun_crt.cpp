@@ -1,11 +1,12 @@
 // okay-winrun (tools/okaywinrun) with programs built by MinGW: its own C runtime (msvcrt.dll: printf and wprintf,
 // scanf, setjmp, files, strings, time, ...), kernel32's file, text,
-// time and system functions, ws2_32 and bcrypt. Each program in tests/winrun_crt is built with MinGW (C programs three
+// time and system functions, threads, semaphores and handles (sys.c), advapi32, ws2_32 and bcrypt. Each program in tests/winrun_crt is built with MinGW (C programs three
 // ways: against msvcrt's printf, the same fully static, and with MinGW's own printf; the C++ program static, as the
 // suite's reference programs are), run under Wine and under okay-winrun in the same folder, and the two runs must give
 // the same stdout, stderr and exit code, byte for byte. Without Wine, only okay-winrun's exit codes are checked. Without
 // MinGW the test is skipped. refused.c checks what okay-winrun does differently on purpose (no Wine comparison).
 #include "check.hpp"
+#include "winrun_check.hpp"
 
 #include <climits>
 #include <cstdlib>
@@ -20,25 +21,6 @@ using namespace okayms_test;
 namespace {
 
 const std::string kDir = "/tmp/okayms-winrun-crt";
-
-int Shell(const std::string& cmd) {
-    const int rc = std::system(cmd.c_str());
-    if (rc == -1 || !WIFEXITED(rc)) return -1;
-    return WEXITSTATUS(rc);
-}
-
-std::string Slurp(const std::string& path) {
-    std::ifstream in(path.c_str(), std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-}
-
-// The real Wine, never okay-winrun itself (OKAYMS_RUNNER=own puts okay-winrun first on PATH under the name "wine").
-std::string FindWine() {
-    for (const char* c : {"/usr/lib/wine/wine64", "/usr/lib/x86_64-linux-gnu/wine/wine64", "/usr/bin/wine64"}) {
-        if (Shell(std::string("test -x ") + c) == 0) return c;
-    }
-    return "";
-}
 
 struct Program {
     const char* source;    // in tests/winrun_crt
@@ -61,6 +43,7 @@ const Program kPrograms[] = {
     {"k32.c", "", 0, false, ""},
     {"net.c", "", 0, false, " -lws2_32 -lbcrypt"},
     {"cpp.cpp", "", 4, true, ""},
+    {"sys.c", "", 0, false, " -lws2_32"},
 };
 
 // TMPDIR is left out for Wine (it crashed at start with it set in a sandbox, program_check.hpp). time.c leaves out %Z:
@@ -79,9 +62,8 @@ int main() {
         std::printf("skipping: MinGW is not installed\n");
         return tally.finish(0);
     }
-    char real[PATH_MAX];
-    CHECK(tally, realpath("build/okay-winrun", real) != nullptr);
-    const std::string runner = real;
+    const std::string runner = OwnRunnerPath();
+    CHECK(tally, !runner.empty());
     Shell("rm -rf " + kDir + " && mkdir -p " + kDir);
     const std::string wine = FindWine();
     if (wine.empty()) std::printf("Wine is not installed: only okay-winrun's exit codes are checked\n");
@@ -126,7 +108,8 @@ int main() {
     }
     if (!wine.empty()) std::printf("%d of %d runs give the same output and exit code as Wine\n", same, compared);
 
-    // What okay-winrun does differently on purpose: "%n" stores nothing, and the ANSI code page is UTF-8.
+    // What okay-winrun does differently on purpose: "%n" stores nothing, the ANSI code page is UTF-8, and CancelIoEx with
+    // nothing pending fails (ERROR_NOT_FOUND) as Microsoft documents.
     {
         ++tests;
         const std::string exe = kDir + "/refused.exe";
@@ -135,7 +118,7 @@ int main() {
         CHECK(tally, built == 0);
         if (built == 0) {
             CHECK(tally, Run(runner, exe, "", "refused") == 0);
-            CHECK(tally, Slurp(kDir + "/refused.out") == "abcd\r\nn=5 acp=65001\r\n");
+            CHECK(tally, Slurp(kDir + "/refused.out") == "abcd\r\nn=5 acp=65001\r\ncancel=0 err=1168\r\n");
         }
     }
     return tally.finish(tests);

@@ -2,8 +2,13 @@
 // documentation of WinHttpCrackUrl and URL_COMPONENTS (its x64 layout, INTERNET_SCHEME_*, the default ports, and the
 // rule for each part: a non-zero length with a null pointer asks for a pointer into the URL and the part's length; a
 // pointer with a length asks for a copy into that buffer; a zero length skips the part) and the generic URI syntax of
-// RFC 3986 (scheme "://" [user [":" password] "@"] host [":" port] path ["?" query]). Our own code. The rest of
-// WinHTTP (sessions, requests) is not written; the engine talks HTTP through its own client.
+// RFC 3986 (scheme "://" [user [":" password] "@"] host [":" port] path ["?" query]). Our own code.
+//
+// Sessions and requests answer as an offline Windows machine does: WinHttpOpen, WinHttpConnect and WinHttpOpenRequest
+// make their handles (they touch no network on Windows either), and WinHttpSendRequest fails with
+// ERROR_WINHTTP_CANNOT_CONNECT, so a program sees "no connection" and takes its offline path; the calls that need an
+// answer then fail with ERROR_WINHTTP_INCORRECT_HANDLE_STATE. Written from Microsoft's page of each function and the
+// WinHTTP error codes (12000 + n). okay-winrun has no TLS, so it does not reach the network at all.
 #include "handles.hpp"
 #include "winrun.hpp"
 
@@ -119,10 +124,89 @@ BOOL WINAPI WinHttpCrackUrl(const char16_t* url, DWORD urlLength, DWORD /*flags*
     return 1;
 }
 
-const Export kWinHttpExports[] = {
-    {"winhttp.dll", "WinHttpCrackUrl", reinterpret_cast<void*>(&WinHttpCrackUrl)},
+// ---- sessions, connections and requests: an offline machine ----
+constexpr uint32_t kErrorCannotConnect = 12029, kErrorIncorrectHandleType = 12018, kErrorIncorrectHandleState = 12019;
+
+struct InternetObject : KernelObject {
+    enum Kind { Session, Connection, Request } kind = Session;
+    uint32_t timeouts[4] = {0, 60000, 30000, 30000};  // resolve, connect, send, receive (the documented defaults)
 };
-const RegisterExports<1> gWinHttpExports(kWinHttpExports);
+
+void* NewInternet(InternetObject::Kind kind) {
+    auto o = std::make_shared<InternetObject>();
+    o->kind = kind;
+    return NewHandle(o);
+}
+std::shared_ptr<InternetObject> InternetOf(void* h, int kind = -1) {
+    auto o = HandleAs<InternetObject>(h);
+    if (!o) { SetLastErrorValue(kErrorInvalidHandle); return nullptr; }
+    if (kind >= 0 && o->kind != kind) { SetLastErrorValue(kErrorIncorrectHandleType); return nullptr; }
+    return o;
+}
+
+void* WINAPI WinHttpOpen(const char16_t*, DWORD, const char16_t*, const char16_t*, DWORD) {
+    return NewInternet(InternetObject::Session);
+}
+void* WINAPI WinHttpConnect(void* session, const char16_t* server, uint16_t, DWORD) {
+    if (!InternetOf(session, InternetObject::Session)) return nullptr;
+    if (!server || !*server) { SetLastErrorValue(kErrorInvalidUrl); return nullptr; }
+    return NewInternet(InternetObject::Connection);
+}
+void* WINAPI WinHttpOpenRequest(void* connection, const char16_t*, const char16_t*, const char16_t*, const char16_t*,
+                                const char16_t* const*, DWORD) {
+    if (!InternetOf(connection, InternetObject::Connection)) return nullptr;
+    return NewInternet(InternetObject::Request);
+}
+BOOL WINAPI WinHttpSendRequest(void* request, const char16_t*, DWORD, void*, DWORD, DWORD, uint64_t) {
+    if (!InternetOf(request, InternetObject::Request)) return 0;
+    SetLastErrorValue(kErrorCannotConnect);
+    return 0;
+}
+// Every call that needs the server's answer: there is none, because sending failed.
+BOOL NoAnswer(void* request) {
+    if (!InternetOf(request, InternetObject::Request)) return 0;
+    SetLastErrorValue(kErrorIncorrectHandleState);
+    return 0;
+}
+BOOL WINAPI WinHttpReceiveResponse(void* request, void*) { return NoAnswer(request); }
+BOOL WINAPI WinHttpQueryHeaders(void* request, DWORD, const char16_t*, void*, DWORD*, DWORD*) { return NoAnswer(request); }
+BOOL WINAPI WinHttpQueryDataAvailable(void* request, DWORD* bytes) {
+    if (bytes) *bytes = 0;
+    return NoAnswer(request);
+}
+BOOL WINAPI WinHttpReadData(void* request, void*, DWORD, DWORD* read) {
+    if (read) *read = 0;
+    return NoAnswer(request);
+}
+BOOL WINAPI WinHttpCloseHandle(void* h) {
+    if (!HandleAs<InternetObject>(h)) { SetLastErrorValue(kErrorInvalidHandle); return 0; }
+    CloseHandleImpl(h);
+    return 1;
+}
+// Options are accepted and not used (nothing is ever sent); asking for one gives ERROR_WINHTTP_INCORRECT_HANDLE_STATE.
+BOOL WINAPI WinHttpSetOption(void* h, DWORD, void*, DWORD) { return InternetOf(h) ? 1 : 0; }
+BOOL WINAPI WinHttpQueryOption(void* h, DWORD, void*, DWORD*) {
+    if (!InternetOf(h)) return 0;
+    SetLastErrorValue(kErrorIncorrectHandleState);
+    return 0;
+}
+BOOL WINAPI WinHttpSetTimeouts(void* h, int resolve, int connect, int send, int receive) {
+    auto o = InternetOf(h);
+    if (!o) return 0;
+    if (resolve < -1 || connect < -1 || send < -1 || receive < -1) { SetLastErrorValue(kErrorInvalidParameter); return 0; }
+    const int v[4] = {resolve, connect, send, receive};
+    for (int i = 0; i < 4; ++i) o->timeouts[i] = v[i] == -1 ? 0xFFFFFFFFu : static_cast<uint32_t>(v[i]);
+    return 1;
+}
+
+#define X(name) {"winhttp.dll", #name, reinterpret_cast<void*>(&name)}
+const Export kWinHttpExports[] = {
+    X(WinHttpCrackUrl), X(WinHttpOpen), X(WinHttpConnect), X(WinHttpOpenRequest), X(WinHttpSendRequest),
+    X(WinHttpReceiveResponse), X(WinHttpQueryHeaders), X(WinHttpQueryDataAvailable), X(WinHttpReadData),
+    X(WinHttpCloseHandle), X(WinHttpSetOption), X(WinHttpQueryOption), X(WinHttpSetTimeouts),
+};
+#undef X
+const RegisterExports<sizeof(kWinHttpExports) / sizeof(kWinHttpExports[0])> gWinHttpExports(kWinHttpExports);
 
 }  // namespace
 }  // namespace okaywinrun

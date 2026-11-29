@@ -11,6 +11,7 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace okaywinrun {
 
@@ -41,7 +42,30 @@ struct GuiWindow {
     bool destroyed = false;
     bool sizeSent = false;   // the first WM_SIZE comes when the window is first shown (as on Windows)
     GuiGLContext* glCurrentOwner = nullptr;
+    bool acceptsFiles = false;           // DragAcceptFiles (or WS_EX_ACCEPTFILES): dropped files come as WM_DROPFILES
+    void* icons[2] = {nullptr, nullptr};  // WM_SETICON: ICON_SMALL (0) and ICON_BIG (1)
+    bool flashing = false;               // FlashWindowEx's state
+    std::vector<uint8_t> canvas;         // StretchDIBits' picture of the client area (RGBA), shown with PresentPixels
 };
+
+// A GDI bitmap (gdi32.cpp): CreateBitmap's device-dependent bitmap or CreateDIBSection's, with its pixels in memory.
+struct GdiBitmap {
+    int width = 0, height = 0, bitsPerPixel = 0;
+    int stride = 0;          // bytes per row
+    bool topDown = false;    // row 0 is the top row (a negative biHeight, or CreateBitmap)
+    std::vector<uint8_t> bits;
+};
+// The bitmap behind an HBITMAP, or null.
+GdiBitmap* BitmapOf(void* hbitmap);
+
+// The windows that exist and have not been destroyed, in creation order (user32.cpp).
+std::vector<GuiWindow*> LiveWindows();
+// WM_SETICON as DefWindowProc does it: keeps the icon, shows the big one on the platform window, returns the previous
+// icon of that size (user32_desktop.cpp).
+int64_t SetWindowIcon(GuiWindow* w, uint64_t which, void* icon);
+// A new HDROP (a DROPFILES block in GlobalAlloc memory) naming `linuxPaths` as the program sees them, dropped at client
+// point (x, y) (shell32.cpp).
+void* NewDropHandle(const std::vector<std::string>& linuxPaths, int x, int y);
 
 // The engine's platform backend, brought up with video on first use; null when there is no display (then window
 // functions fail with a plain message on stderr, once).

@@ -3938,3 +3938,68 @@ drawn docked window has a tab inside its leaf. The random-frames part runs the s
 **Unverified:** Windows (not built with MinGW or run there) and a real mouse in the running editor. A panel drawn again into a leaf
 with no room shows (room, tab and content) from the next frame: laying the dock out again halfway through a frame would leave the
 windows begun before it in their old places for that frame (`okayui_windows_fuzz` caught that overlap).
+
+## 42. Round 10: smooth edges, sharp text at every size, no wrong textures, the editor at 125% and 150% (2026-11-29)
+
+Owner, 2026-11-29: "Improve okay ui ... It still needs ton of work". Round 10 finished the sharpness work started on another branch
+(it had never been fully built), then audited the editor with a project open. Try it: `docs/try_it/okayui-round10.md`.
+
+**The sharpness work** (one commit, picked from `claude/dreamy-newton-5vql42`). Written from the coverage idea of anti-aliasing
+(a pixel takes the share of it a shape covers, approximated by a one-pixel linear ramp centred on the true edge), our own code:
+
+| Piece | Change | Test |
+|---|---|---|
+| Anti-aliased edges | circles, rings, rounded corners, slanted lines, triangles, polygons and strokes get a one-pixel ramp centred on their outline (`fillConvexAA`, `strokePathAA` in `OkayUI.cpp`); the area stays the shape's; whole-pixel rectangles and separators stay hard | `okayui_drawlist` `AntiAliasTests` (coverage = area at 100% and 150%, soft rim pixels, hard grid lines) |
+| Launcher icons follow the UI scale | the 15 px icon set is drawn through a pen that scales points and stroke widths together (`launcher/NavIcons.cpp`) | screenshot of the launcher at 100% and 150% |
+| Pictures smoothed | cover art, avatars and chat pictures are made with bilinear sampling and from a copy averaged to about the drawn size | none (launcher drawing code) |
+| Sharp text at every size | the launcher look draws every size from the font baked at that size (also its baked 16 and 20 px), with the stem darkening the engine's UI text has (thin strokes at 9 to 14 px are not washed out) | `okayui_fonts` sharp-text case (every glyph quad 1:1 and on the pixel grid) |
+| Readable hints | hints, placeholders and disabled labels reach 4.5:1 on the surfaces they sit on, moved toward the body text only that far | `okayui_design` `TestHintsReadable` |
+
+Three tests probed pixels that the soft edges now touch (a tick's edge reaching a check box's centre, the colour picker's marker
+ring, a hexagon's tip pixel); their probes moved clear of the edge. `okayui_render` counts two uploaded textures for the launcher
+look (the atlas and the face its text is baked in).
+
+**Found while checking the goldens, fixed in OkayUI:**
+
+| Problem | Cause | Change | Test |
+|---|---|---|---|
+| Garbled letters on a busy screen (the browser's product grid page: 5 of its 6 products missing, the 6th's text scrambled) | the span table (one entry per clip or texture change) held 1,024; past that, changes were dropped and later geometry was drawn with the last entry's texture and clip. Sharp text adds two changes per run of text, so busy screens reached it | 8,192 spans; the last 130 are kept for merging the overlay (popups, tooltips); if the table still runs out, what follows is dropped and counted in `DrawData::dropped` (and on stderr), never drawn with a wrong texture or clip (`g_spanLostAt`, `dropLostSpans`) | `okayui_drawlist` `SpanOverflowTests` (900 and 6,000 rectangles each followed by text: 4,656 and 65,856 indices drawn with a wrong texture before) |
+| Text not drawn at all after many sizes (zooming, web pages) | the table of font textures held 32 faces for the whole run, never cleared; a new size after that drew nothing | 1,024 faces (a face lives as long as its font; about 130 per font), searched newest first | `okayui_fonts` "sharp after many sizes" (0 glyphs drawn before) |
+
+**Golden pictures.** 145 changed. Each was compared with its picture on `main` (side by side, a difference image, a blurred
+difference that hides edge and text sharpness but shows any moved layout, a mean-colour difference, and a count of strongly
+changed pixels), and looked at: in all but one the change is softer round edges and slightly darker, evenly spaced text (the
+largest blurred difference 0.7%, mean colour within 0.35 of 255). `page_product_grid` now shows the whole page (the span fix).
+Pictures are outside the repository.
+
+**Audit: the editor with `examples/lighting` open (Linux, Xvfb 1280 x 800, OpenGL on Mesa's software rasteriser, `OKAY_UI_SHOT`,
+`OKAY_APPEARANCE_FILE` with `uiScale` 1.0, 1.25 and 1.5).**
+
+| Place | Problem | Where | Fixed |
+|---|---|---|---|
+| Status bar | cut at the window's bottom at every scale; its right half (small buttons) 3 px off the left half's line | the dock space left the bar's height but not the gap after an item (`editor/main.cpp`); `SmallButton` after `SameLine` was not centred on the item before it (`OkayUI.cpp`) | yes: the dock space leaves height + item spacing; a small button is centred on the item before it on its line, and text after it is centred on it. `okayui_windows` `TestStatusBarRow` (failed first: 6 px past the window, buttons 3 px off) |
+| Menu bar, top right | the dot, version, EDIT and FPS sat at the row's top, above the menu names | `DrawMenuAndToolbar` (not the menus) | yes: a frame-tall dot and `AlignTextToFramePadding`; checked by screenshot |
+| Console toolbar at 125% and 150% | Collapse and the "..." button ran past the panel's right edge | the search box never shrank below three frames, and the category list was a fixed 128 px (`editor/ConsolePanel.cpp`) | yes: `okay::edlayout::PlanSearchRow` (`editor/EditorLayoutMath.hpp`) gives the search box its own row when the tools need the width; the list grows with the text. `editor_layout` |
+| Hierarchy | the visibility and warning icons stay 100% size at 150%; the rows start 40 px in with no arrow to explain it | `shared/HierarchyPanelModel.hpp` icons, `editor/EditorWidgets.*` (another branch) | no (left to that branch) |
+| Inspector | "Show technical names" is cut to "Show technic..." at 150% with half the panel empty to its right | `editor/InspectorPanel.*` (other work) | no |
+| Console at 125% and 150% in the default layout | with the search box on its own row the 1280 x 800 window leaves no room for a log row (one before) | the default layout's bottom row height | no |
+| Dock tabs at 125% and 150% | titles cut ("Consol...", "Pr...") | the panels are narrow at that window size; the cutting is the intended one | no (as designed) |
+| Launcher at 150% | icons scale and are smooth; nothing cut on the Create page | | nothing to fix |
+
+**Code review fixes (PR #1434).** Each has a test that failed before the fix.
+
+| Finding | Change | Test |
+|---|---|---|
+| A cover or avatar replaced on disk stayed on every card that drew it small | covers and avatars are cached per drawn size (`path#512`, `url#64` ...), but dropping one removed only the plain key. `launcher/PictureCache.hpp`: `PictureCacheKey` builds the keys, `DropPicture` removes the plain key and every size copy in both render slots and frees each texture with its own slot's renderer; the Official card's cover drop and the profile save both use `DropPictureEverywhere` (`launcher/main.cpp`) | `launcher_draw_kit` (new) |
+| 1-px lines at whole coordinates were two rows at half strength | an axis-aligned line with a whole-pixel thickness is a rectangle with its edges rounded to the pixel grid (`line` in `OkayUI.cpp`); `AddLine({x0,10},{x1,10},col,1)` is the one row 10..11 at full strength again | `okayui_drawlist` `ReviewEdgeTests` |
+| Lighter seams in shapes built from triangles (the launcher's gold star) | chosen: one polygon with the ramp on its outline only. `fillPolyAA` fills given triangles plain and rings the outline once; `AddConcavePolyFilled` clips ears and fills them as one outline. The five stars that were fans of triangles (`launcher/NavIcons.cpp` twice, `launcher/ChatText.cpp`, the editor's preset icon in `editor/main.cpp`) are one `AddConcavePolyFilled` each. A stand-alone `AddTriangleFilled` keeps its soft edges | `okayui_drawlist` `ReviewEdgeTests` (a star: no inner pixel lighter than the fill, area kept, soft rim) |
+| The lost-span marker pointed at the wrong geometry after channels moved it | a channel saves where the span table ran out relative to the split (`Chan::lostRel`), `cutBack` clears a marker that went with the cut, and laying the run down sets it again at its new place | `okayui_drawlist` `SpanOverflowChannelTests` (a split while the table is nearly full: channel 0's rectangles all drawn, nothing with a wrong texture) |
+| A small button after a plain text on a window's first row stuck out above the window | centring never moves it above its row's top (`SmallButton`) | `okayui_windows` `TestSmallButtonFirstRow`; `TestStatusBarRow` still passes |
+| Thick small translucent rings had a dark spot | a ring with `th >= radius - 0.5` is drawn as a filled circle (its stroke's inner ramp passed the centre and blended twice) | `okayui_drawlist` `ReviewEdgeTests` (`AddCircle(c, 4, alpha 128, 0, 3.75)`: no pixel past one blend) |
+| An explicit segment count of 8 or more was raised to a smooth circle | only an automatic count (`segments < 3`) is raised (`smoothSegments`); OkayUI's own widget circles keep the raise | `okayui_drawlist` `ReviewEdgeTests` (an 8-segment circle has an octagon's area, filled and as a ring) |
+| A 400-px Console at 150% still ran past its edge | `PlanSearchRow` now also plans the row under the search box: the level pills and Collapse go into the "..." menu from the right when they do not fit (as `PlanToolbar` does; it is used for it); the menu lists them as check items | `editor_layout` (400 px at 150%: the error pill and Collapse move, the row fits) |
+| Icon outlines past 16 points were cut silently | `IconPen` (moved to `launcher/IconPen.hpp`) maps an outline of any length into a growing buffer | `launcher_draw_kit` (6, 16, 17 and 40 points through the pen draw what they draw directly) |
+
+**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU, a real display at 125% or 150% (the scale was
+set through the appearance file). Not run: the launcher's other pages after this round, the `launcher_*` and other `editor_*` tests
+besides `editor_layout`.

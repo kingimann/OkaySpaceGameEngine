@@ -795,6 +795,13 @@ const RegisterExports<sizeof(kStdio) / sizeof(kStdio[0])> gStdio(kStdio);
 
 }  // namespace
 
+int ReadStreamChar(void* file) { return Fgetc(static_cast<MsFile*>(file)); }
+void UnreadStreamChar(void* file, int c) { Ungetc(c, static_cast<MsFile*>(file)); }
+void* StandardStream(int index) {
+    InitStd();
+    return &gIob[index];
+}
+
 void FlushAllStreams() {
     InitStd();
     std::vector<Stream*> all;

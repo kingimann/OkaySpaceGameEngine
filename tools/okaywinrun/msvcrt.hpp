@@ -56,6 +56,12 @@ bool WriteAll(int fd, const char* data, size_t count);
 // Writes out every stream's buffer (exit, _cexit, fflush(NULL)).
 void FlushAllStreams();
 
+// One character from a FILE (text-mode translation included), -1 at the end; and its push-back (scanf, msvcrt_scan.cpp).
+int ReadStreamChar(void* file);
+void UnreadStreamChar(void* file, int c);
+// stdin (0), stdout (1) or stderr (2) as a FILE*.
+void* StandardStream(int index);
+
 // ---- formatter (msvcrt_format.cpp) ----
 struct Sink {
     virtual ~Sink() = default;

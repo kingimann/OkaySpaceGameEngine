@@ -20,6 +20,7 @@
 - [Profiling and debugging tools (data layer)](debug_tools.md): The profiling and debugging tools data layer (headers in `engine/include/okay/Debug/`, sources in `engine/src/Debug/`).
 - [Display settings](display_settings.md): `okay::DisplaySettings` (`okay/Core/DisplaySettings.hpp`) holds what the Settings screen changes about the window and the picture: the **window mode**, the **resolution**, **vsync** and the **quality preset**.
 - [Input](input.md): Where the input code is, what is missing, and the input audit.
+- [OkayInput Driver](okayinput_driver.md): design of the optional virtual controller driver (protocol, security, signing); designed, not built, blocked on signing.
 - [Localization](localization.md): The string table, the localization tools, and the formats / typed Prefs / fixed timestep record.
 - [Loop and time](loop_and_time.md): How a frame runs and how the engine keeps time.
 - [Math, geometry, noise and RNG](math_geometry.md): Header-only additions to the core math library.

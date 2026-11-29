@@ -3,7 +3,7 @@
 One input system (owner, 2026-11-23: "combine it so you have one"): polled keyboard, mouse, gamepad and touch state, ONE
 table of named actions with ONE rebinding store (the `.okayinput` asset plus the actions code defines; `InputActions`, the
 typed `ActionSet` calls, local players and both Controls screens all read and change it), cursor lock, rumble and gameplay
-input blocking. Code is `engine/include/okay/Input/*` (22 headers) and `engine/src/Input/*` (18 files, about 5,400 lines); `player/main.cpp` and
+input blocking. Code is `engine/include/okay/Input/*` (24 headers) and `engine/src/Input/*` (18 files, about 5,400 lines); `player/main.cpp` and
 `editor/main.cpp` feed platform events in (`okay::platform`). Doc: `docs/engine/input.md`. Merged: #571 (F-keys, left/right modifiers, input contexts,
 dead zones, several controllers; in 2.849.0) and #574 (remap model for a Controls screen; in 2.850.0). Input wiring (`claude/input-wiring-1`, test `input_wiring`): a built game loads the project's `Assets/input.okayinput`, bound gestures drive actions, mouse side buttons and the sideways wheel, the Guide button, punctuation / numpad / lock keys, eight controllers, controller toasts. The editor's Play feeds the same keys and every controller (`PlatformKeys`, `PadSet`); it does not feed the mouse side buttons or the sideways wheel yet.
 
@@ -159,3 +159,23 @@ dead zones, several controllers; in 2.849.0) and #574 (remap model for a Control
 - **Words:** input buffer, jump buffer, coyote, double tap, hold to confirm, chord, combo, Ctrl+Z, mouse wheel binding, dead zone, response curve, sensitivity, invert Y, local multiplayer, two players, controller glyphs, PlayStation buttons, record input, replay input, input debugger, one-handed, typing moves the player
 - **Seen as:** a very quick tap is lost; typing in a text field also moves the player; W A S D dead on a Russian keyboard; Ctrl+Z also crouches; a rebound Move stops working; jump pressed just before landing is ignored
 - **Ask me like:** "buffer the jump so it still works just before landing"; "show PlayStation button pictures when a PlayStation pad is used"; "record my input so I can replay a bug"
+
+### 8.8 OkayInput Driver: virtual controller output (designed, not built)
+- **System:** Input
+- **What:** The seam for an optional, future driver of our own that shows virtual controllers (HID pad, joystick, wheel; Xbox-style later) to other programs. Designed and blocked on Microsoft driver signing; everything else in OkayInput and the engine works without it, and the default backend says plainly why virtual output is unavailable.
+- **Parts:**
+  - 8.8.1 VirtualPad interface - `Input/VirtualPad` - `VirtualPadBackend` (capabilities, `Create`, `Pump`, `TurnOffAll` kill switch) and `VirtualPad` (`Submit`, output callback for rumble and LEDs)
+  - 8.8.2 Unavailable default - `Input/VirtualPad` - `UnavailableVirtualPadBackend`, `MakeVirtualPadBackend()`, `VirtualPadReasonText`; `OKAY_VIRTUALPAD=off`
+  - 8.8.3 Fake backend - `Input/VirtualPad` - `FakeVirtualPadBackend` for tests and UI work; runs every request through the protocol checks
+  - 8.8.4 Driver protocol 1.0 - `Input/VirtualPadProtocol` - IOCTL codes, message layouts pinned by static_asserts, status codes, `ValidateRequest`, `CheckCreate`, `CheckSubmit`, `ValidateReply`; kernel-safe header
+- **Code:** `Input/VirtualPad`, `Input/VirtualPadProtocol`
+- **API:** `okay::MakeVirtualPadBackend`, `okay::VirtualPadBackend`, `okay::VirtualPad`, `okay::vpadproto::ValidateRequest`
+- **Editor:** none
+- **Docs:** `docs/engine/okayinput_driver.md`
+- **Tests:** `okayinput_driver`
+- **Status:** Designed; seam built and tested headless on Linux (270 checks, 200,000 fuzz cases). No driver exists: blocked on signing (the owner's EV certificate and Hardware Dev Center account). Nothing run on Windows
+- **Open:** the driver itself (KMDF with the Virtual HID Framework), its INF and installer component, the Windows backend that opens it, the remapping engine's VirtualPad sink and the app's toggle; XInput-visible devices need a separate owner decision; the documented user-mode `InputInjector` route is untested
+- **Related:** 8.2, 8.6, 8.7
+- **Words:** virtual controller, virtual gamepad, virtual joystick, virtual wheel, emulate controller, controller emulation, XInput emulation, driver, kernel driver, VHF, virtual HID, OkayInput Driver, driver signing, attestation signing
+- **Seen as:** "Virtual controller output" is greyed out in OkayInput; a game that only reads Xbox controllers does not see my remapped pad
+- **Ask me like:** "make my pad show up as a virtual controller"; "why is virtual controller output greyed out?"

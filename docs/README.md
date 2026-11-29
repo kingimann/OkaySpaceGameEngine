@@ -6,8 +6,8 @@
 > **Status:** rewritten on 2026-11-23 at the owner's request ("update the read me and the docs more in depth and
 > detail"). It is grouped by who reads it. Each folder still has its own `README.md` with every page, one line each.
 >
-> **Last checked:** 2026-11-24, against `main` (version 2.903.9 in `CMakeLists.txt`). Links checked; every page in a
-> folder is listed in that folder's `README.md` or here.
+> **Last checked:** 2026-11-29, against `main` (version 2.904.1 in `CMakeLists.txt`). Links checked; every hand-written page is
+> listed in its folder's `README.md` or here (three missing pages added; feature map pages and `verification/steps/` are listed by folder).
 
 ## What OkaySpace is
 
@@ -17,8 +17,9 @@ OkaySpace is a game engine written in C++. It has three programs:
 - the **editor** (`OkayEngine.exe`), where you build scenes, add scripts and press Play;
 - the **player** (`OkaySpacePlayer.exe`), which runs a finished game (and a dedicated server, with no window).
 
-Releases are for Windows only for now. The goal is to write every part ourselves. A few outside libraries are still
-used while our own versions are built (SDL2, Dear ImGui, Assimp, curl as the last HTTP fallback, libsodium; ufbx, ImGuiColorTextEdit and `SDL_LoadWAV` were replaced and deleted on 2026-11-23). The overview of every system
+Releases are for Windows only for now. The goal is to write every part ourselves. One outside library is still
+used: libsodium for encryption (rule 18). The others were replaced by our own code and deleted: ufbx, ImGuiColorTextEdit and
+`SDL_LoadWAV` (2026-11-23), Assimp (2026-11-24), curl (2026-11-25), SDL2 and Dear ImGui (2026-11-27). The overview of every system
 is in the repository's [README](../README.md).
 
 **What changed lately:** every release in plain words is in [dist/CHANGELOG.txt](../dist/CHANGELOG.txt), and the
@@ -54,7 +55,7 @@ How to build a game with the editor and the ready-made parts.
 - [Undo, autosave, crash recovery and backups](editor/undo_recovery.md) and [Editor undo](editor/editor_undo.md).
 - [Project versions and upgrading a project](editor/project_upgrade.md).
 - [Level tools](editor/level_tools.md): foliage, terrain layers, decals, cables, measuring.
-- [Modeling](editor/modeling.md) and [Guided modeling](editor/guided_modeling.md): the built-in mesh editor.
+- [Modeling](editor/modeling.md) and [Guided modeling](editor/guided_modeling.md): the built-in mesh editor; [modeling_sidebar.md](modeling_sidebar.md): audit of the Modeling window's page list.
 - [Editor plugins](editor/editor-plugins.md): extend the editor with OkayScript.
 
 **Scenes, objects and data**
@@ -98,15 +99,15 @@ How the code is built, how the work is shared, and the replacement work.
 **How the work is done**
 - [../CLAUDE.md](../CLAUDE.md): the owner's standing rules for every session and agent.
 - [How the three Claudes work together](process/collaboration.md) and [lanes.json](lanes.json): lanes, branches, claims.
-- [Claude 3: start here](process/claude3_start.md), [Agent brief template](process/agent_brief_template.md).
+- [Claude 3: start here](process/claude3_start.md) (history: Claude 3 is out since 2026-11-27), [Agent brief template](process/agent_brief_template.md).
 - [No duplicate code](process/no_duplicates.md) and [Shared code](engine/shared_code.md): look here before writing a helper.
 - [Automated testing](process/automated_testing.md), [okay_run](process/okay_run.md), [Templates check](process/templates_check.md), [QA workflow](process/qa_workflow.md), [Review log](process/review_log.md).
 
 **How the engine is put together**
-- [Architecture](engine/architecture.md): layers, the nine subsystems, which folders belong where.
+- [Architecture](engine/architecture.md): layers, the nine subsystems, which folders belong where. [Project folder layout](engine/project_layout.md): where a project keeps its scenes, assets and settings (audit and rules).
 - [Modularization plan](engine/modularization_plan.md): splitting big files, starting with `editor/main.cpp`.
 - [Core runtime](engine/core_runtime.md), [Loop and time](engine/loop_and_time.md), [Core tools](engine/core_tools.md), [Logging and profiling](engine/core_logging_profiling.md).
-- [Properties (reflection)](engine/properties.md), [Asset database](engine/asset_database.md), [Asset manager](engine/asset_manager.md), [Asset streaming (design note)](engine/asset_streaming.md), [Scene serializer](engine/scene_serializer.md), [Scene diff and merge](engine/scene_diff_merge.md), [Scene hierarchy and validation](engine/scene_hierarchy_search.md).
+- [Automation and the MCP server (design note)](engine/automation.md), [Properties (reflection)](engine/properties.md), [Asset database](engine/asset_database.md), [Asset manager](engine/asset_manager.md), [Asset streaming (design note)](engine/asset_streaming.md), [Scene serializer](engine/scene_serializer.md), [Scene diff and merge](engine/scene_diff_merge.md), [Scene hierarchy and validation](engine/scene_hierarchy_search.md).
 - [Input](engine/input.md), [Math and geometry](engine/math_geometry.md), [Debug tools](engine/debug_tools.md), [Optimization tools](engine/optimization_tools.md), [Performance log](engine/perf_log.md), [Editor speed](editor/editor_performance.md).
 - [Our own physics core](physics/physics_core.md): `okay::phys`, what each file was written from.
 - [Script API registry](scripting/script_api_registry.md): one table of engine functions for every script language.
@@ -117,7 +118,7 @@ How the code is built, how the work is shared, and the replacement work.
 **Our own replacements for outside code**
 - [own_code_roadmap.md](status/own_code_roadmap.md): the plan and state for each library.
 - [THIRD_PARTY.md](status/THIRD_PARTY.md): what is ours and what is still outside code or assets.
-- [own_flip_proposal.md](status/own_flip_proposal.md) and [own_stack_rollout.md](status/own_stack_rollout.md): which own parts became the default, and in what order.
+- [own_flip_proposal.md](status/own_flip_proposal.md) and [own_stack_rollout.md](status/own_stack_rollout.md): which own parts became the default, and in what order (history now: every flip in them is done except crypto).
 - UI: [OkayUI toolkit](ui/own_ui_toolkit.md), [OkayUI designs](ui/okayui_design.md), [OkayUI code editor](ui/own_ui_code_editor.md), [imgui_port_report.md](imgui_port_report.md).
 - Platform: [Platform layer](platform/platform_layer.md), [SDL removal plan](platform/sdl_removal_plan.md), [sdl_inventory.md](sdl_inventory.md), [Own HTTP client](platform/own_http.md), [OkayBackend design](platform/okay_backend.md), [OkayBackend audit](platform/okay_backend_audit.md), [OkayBackend admin dashboard design](platform/okay_backend_admin.md).
 - Tools: [Own build tool](platform/own_build_plan.md), [okay-cc](platform/own_compiler_plan.md), [okay-ms](platform/own_msvc_plan.md).
@@ -183,7 +184,7 @@ Each folder has a `README.md` that lists every page with one line each.
 | [content/](content/README.md) | Getting models in: import, our own model readers, real-file tests. |
 | [release/](release/README.md) | Getting builds to players: build pipeline, packaging, releasing, channels, the updater, installing, downloadable content. |
 | [verification/](verification/README.md) | The owner's test checklists for the Windows release (generated). |
-| [design/](design/modular_gameplay_contracts.md) | The modular engine: [the design](design/modular_gameplay_contracts.md) and [the state of each stage](design/modular_status.md) (no folder README). |
+| [design/](design/modular_gameplay_contracts.md) | The modular engine: [the design](design/modular_gameplay_contracts.md) and [the state of each stage](design/modular_status.md); Live Updates: [the foundations](design/live_updates.md); [the editor redesign plan](design/editor_redesign.md) (2026-11-29) (no folder README). |
 | [feature_map/](feature_map/README.md) | The hand-written feature map pages, one per area; the source of FEATURE_MAP.md and SYSTEMS.md. |
 | [try_it/](try_it/) | Old "how to try it" entries, the source of try_it.md. |
 

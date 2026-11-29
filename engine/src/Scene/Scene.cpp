@@ -51,6 +51,12 @@
 
 namespace okay {
 
+std::function<std::string(const std::string&)>& Scene::BeforeFileLoad() {
+    static std::function<std::string(const std::string&)> hook;
+    return hook;
+}
+
+
 Scene::Scene(std::string name) : m_name(std::move(name)) {
     static std::atomic<std::uint64_t> s_nextUid{1};
     m_uid = s_nextUid.fetch_add(1);
@@ -530,6 +536,7 @@ void Scene::Update(float deltaTime) {
     // iteration is done, so it's safe to replace the whole scene.
     if (m_hasPendingLoad) {
         std::string path = m_pendingLoad;
+        if (BeforeFileLoad()) { const std::string p = BeforeFileLoad()(path); if (!p.empty()) path = p; }   // Live Updates (Scene.hpp)
         auto done = std::move(m_pendingLoadDone);
         m_hasPendingLoad = false;
         m_pendingLoad.clear();
@@ -788,7 +795,9 @@ void Scene::DispatchPointer() {
     // camera ray against 3D colliders so OnMouse* fires on meshes; in
     // a 2D (orthographic) scene we pick by SpriteRenderer / BoxCollider2D bounds.
     GameObject* hit = nullptr;
-    if (mainCamera && mainCamera->projection == Camera::Projection::Perspective) {
+    if (worldPointerFilter && worldPointerFilter(*this)) {
+        // The pointer is over UI and the scene's Event System keeps those clicks off the world: no world object is hit.
+    } else if (mainCamera && mainCamera->projection == Camera::Projection::Perspective) {
         Vec3 ro, rd;
         mainCamera->ScreenPointToRay(mp.x, mp.y, w, h, ro, rd);
         Physics3D phys;

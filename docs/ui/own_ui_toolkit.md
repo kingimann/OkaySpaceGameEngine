@@ -4,7 +4,19 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `ui/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (repo paths against main; sections 0 to 32 are a dated log and were not rewritten).
+>
+> **Reading the older sections (checked 2026-11-29).** Dear ImGui left the repository on 2026-11-27 (section 33), and the UI toolkit
+> (OkayUI) is the only UI code of the launcher and the editor. Files that sections 0 to 32 name for hosting OkayUI inside Dear ImGui,
+> for the Dear ImGui reference bodies or for comparing against them no longer exist; sections 33, 35 and 36 list them as deleted:
+> `editor/OkayUIHost*.cpp`, `editor/EditorPanelViews.cpp`, `shared/OkayUIImGuiEmbed.hpp`, `shared/OkayUIHostImGui.hpp`,
+> `shared/OkayUIHostMode.hpp`, `shared/OkayUIHostState.hpp`, `shared/ImGuiPainterRenderer.hpp`, `shared/OkayUIImGuiBackendShim.cpp`,
+> `okayui/probe/backends/`, `shared/OkayUIBackend.hpp` (with `tests/test_ui_backend.cpp`), `shared/InspectorFieldsModel.hpp`, the
+> `*_imgui` tests, `tests/test_okayui_host_layering.cpp`, `okayui/tests/test_okayui_inspector.cpp` and its `Inspector*Fixtures.hpp`, and
+> the picture tools `tests/modeling_*_shot.cpp`, `tools/project_menu_shots.cpp`, `tools/input_shots.*`. Also gone, not listed in
+> those sections: the SDL renderer host of section 7.8 (`okayui/include/okay/UI/OkayUIRenderSDL.hpp`,
+> `okayui/render/OkayUIRender_SDL.cpp`, `okayui/tests/test_okayui_render_sdlhost.cpp`; the renderers left are D3D11, GL, Painter and
+> Soft in `okayui/render/`), `editor/VsIdeCanvas.hpp`, `tests/okayui_compare_rig.hpp`, and `docs/images/` (rule 4b).
 
 Part of the plan in `docs/status/own_code_roadmap.md` (Dear ImGui row). Section 4 holds the current HAVE and GAP table by feature family and what each gap-closing step built (sections 4.2 to 4.36); sections 1 and 3 are the earlier per-function audit (rows closed since are marked "Done in step 1").
 
@@ -1040,7 +1052,7 @@ Closes the "per-draw heading and code fonts" gap of 6.18 (test `okayui_fonts`, 7
 - **Draw data.** The glyph atlas is a fallback-font texture: `FallbackFontOf(cmd.texture)` returns the font, and a backend uploads it the way it already does for the launcher look's fallback fonts (`DrawData` is unchanged). At most 8 such atlases per frame in all (the existing limit), so five user fonts leave room for the launcher look's own fallbacks.
 - **io.Fonts.** `AddFontFromMemoryTTF(bytes, size, px)`, `AddFontFromFileTTF(path, px)` and `AddFontFromMemoryCompressedBase85TTF(array, px)` now return these real fonts (and are still recorded in `FontRequests()`); `AddFontDefault` returns a copy of the default font.
 - **The base-85 arrays are gone.** The editor and launcher no longer use Dear ImGui's compressed base-85 font arrays: every program reads the fonts from our own OKF1 data through `shared/EmbeddedFonts.hpp` (`okf::RobotoMediumTtf`, `okf::JetBrainsMonoTtf`, and `okf::AddToAtlas`, which calls `AddFontFromMemoryTTF`). So the launcher and editor built on OkayUI now get the real Roboto and JetBrains Mono through `AddFontFromMemoryTTF`. `AddFontFromMemoryCompressedBase85TTF` and `RegisterBase85FontSource` stay in the compatibility layer for code that still calls them (an unmapped array gives the default font).
-- **Not done:** font fallback chains and merge mode (`MergeMode` is recorded, not applied; the editor's `MergeLocalizationFonts` for CJK would map to the existing fallback-font mechanism), kerning, and a font atlas size choice (bake height is 48 px, like `okay::TtfFont`'s default).
+- **Not done:** font fallback chains and merge mode (`MergeMode` is recorded and loads nothing; CJK and emoji text is drawn by the fallback font, `okay::FontForText`. The editor's `MergeLocalizationFonts` and the launcher's `MergeEmojiFallback` were removed on claude/memory-1: each loaded a 10 to 20 MB system font two or three times that nothing drew), kerning, and a font atlas size choice (bake height is 48 px, like `okay::TtfFont`'s default).
 
 ### 6.24 Window mode: the plan to run the editor on OkayUI alone (round 8)
 
@@ -3659,3 +3671,239 @@ Unverified: Windows (the changed files and `editor/main.cpp` were syntax-checked
 real GPU or window manager. Still to do: the Inspector bodies that exist twice (a Dear ImGui-API body and an OkayUI-screen body, both
 OkayUI now: feature map 40.10) and the UI backend switch that chooses between them; `Event::native` in the platform seam (its only
 consumer, `imgui_impl_sdl2`, is gone).
+
+## 34. Round 4: right-click on tabs, the menu bar, tab drag and dock, hover, dialogs, the Project panel (2026-11-27)
+
+Owner, 2026-11-27: "Okay ui needs a ton of more work", "I can't right click on tabs, the top bar where file is, I gotta click, hovering
+over them doesn't anything", "Dragging tabs and placing them needs more work", "project tab needs work". Each fix is in OkayUI where it
+could be (every program gets it) and has a headless test; the ones marked "failed first" were run against the code before the fix.
+
+| Problem a person saw | Cause | Fix | Test |
+|---|---|---|---|
+| Right-click on a dock tab opened nothing | the editor's dock space sits in a full-window host; that host was `g.HoveredWindow` over the strips, so the editor's tab menu (it needs `node->HostWindow`) never opened | over the dock area the dock host is hovered (`OkayUIDockNodes.cpp`) | `okayui_docknodes` (failed first) |
+| ... and on a tab that was never the chosen one the menu closed at once; Close Other Tabs was greyed | `FindWindowByName` / `FindWindowByID` did not know a docked window whose `Begin` never ran | they fall back to the window table for docked windows | `okayui_docknodes` (failed first) |
+| Closable tabs (`BeginTabItem` with an open flag) had no menu | none existed | Close, Close Others, Close Tabs to the Right, Close All, unless the program opens its own menu | `okayui_widgets` (failed first) |
+| The menu bar needed a click per menu | no menu-bar state across buttons | while a menu of a bar is open, the pointer on another button opens it; Left / Right go to the neighbour; a tap of Alt alone opens the first menu (not Alt in a chord) | `okayui_windows` (failed first) |
+| Hover was hard to see | hover tints were 1.05-1.10:1 from rest | at least 1.18:1 (fields 1.10:1) in every design and scheme | `launcher_theme` (failed first: 29 weak pairs) |
+| Tab drag floated the window at once, no cancel, unclear target | the old drag floated on leaving the strip | the window stays docked until release; a ghost tab follows the pointer; guide tiles (five over the leaf, four at the dock area's edges) and the exact drop area are shown; a release away from every target floats it; Escape or the right button cancels; its own single-tab leaf is no target | `okayui_dock` (new behaviour test; the old test changed with it) |
+| Inspector labels cut off ("Pos", "Rot", "Sca") | `PushItemWidth(-labelColumn)` was ignored by `CalcItemWidth` | negative widths are "that far before the right edge" | `okayui_calls` (failed first) |
+| "Close OkaySpace?" was 820 x 680 around one line | a closed modal did not use up `SetNextWindowSize`; auto-resize modals had a 320 floor; modals had 6 px padding | closed popups use up the next-window data; `AlwaysAutoResize` fits; modals take the window padding | `okayui_windows` (failed first) |
+| "You're up to date": the logo covered the text | a group begun at `SetCursorScreenPos` did not lock its left edge | it does | `okayui_widgets` (failed first) |
+| Tree and list rows looked like Dear ImGui (square fills, filled triangles) | Dear ImGui's look drew them | same places and sizes, drawn rounded with chevrons, eased hover, an accent bar on the selection | `okayui_widgets` (`TestHoverEverywhere`), goldens |
+| Data tables: the eye lost the row | no row hover | striped or sortable tables light the row under the pointer | `okayui_tables` (failed first) |
+| Long popup rows touched the edge ("Find References in Scene") | popup rows did not report their width | they do; the popup grows to fit | goldens |
+
+**Editor (not OkayUI):** the Project panel's toolbar is one row (back / forward, Assets with a list of Favourites and Recent, the breadcrumb;
+then +, Import, the type filter sized to its longest choice, the view toggle, "..." with Layout (one or two columns), Search in (folder or
+project), Sort, tile size; then search); the list view's rows are taller (a readable icon or thumbnail), the Type, Size and Date columns
+follow the name column (about half the row), their borders are dragged to resize (kept for the session), the sorted column has a chevron
+(up for A to Z, down for biggest or newest first); every model format the build imports is a "Model" with a cube icon (an .fbx was a
+"File"); every docked tab has its panel icon, chosen or not; the tab menu has Close All Tabs in Group; the Game view's size and "Edit mode"
+labels are quiet chips. These were checked by running the editor headless (below), not by a unit test.
+
+**How it was checked.** Linux, Xvfb, the own platform backend, `-O1`, the editor and the launcher built with test hooks; scripted runs:
+hover and click the menu bar and move across it, right-click the chosen and unchosen tabs of each strip, drag Problems onto the Scene group
+(guides, drop), drag Scene and press Escape (nothing moved), import an .fbx, a .glb and three textures by file drops and look at the
+Project panel in grid and list view, the launcher's close dialog and its Software Update dialog (`OKAY_UI_DEMO_UPDATE_VIEW=uptodate`).
+Pictures are outside the repository. All 65 `okayui_*`, `launcher_theme` and `launcher_page_layout` tests pass.
+
+**Unverified:** Windows (changed OkayUI files syntax-checked with MinGW, using a stand-in SDL config header; never built or run there), a
+real GPU, 125% / 150% scale. "Remy_tex1000..." textures that showed as flat purple squares were not reproduced (no such files here; they
+may be normal maps, which are lavender at a glance).
+
+**Left (ranked):** the two copies of the Inspector bodies and the switch in `shared/OkayUIBackend.hpp` (rule 19d; about 117 call sites);
+labels on the left of Inspector fields; Tab-key focus through every control with the focus ring; sticky table headers; text that runs past
+fixed-width dialogs (the Project panel's Delete dialog); multi-OS-window panels; Project Settings opens floating rather than docked (a
+decision, unchanged); list-view column widths are not saved.
+
+## 35. Round 5: one Inspector body, tabs that slide, Tab-key focus, dialogs that grow, a list header that stays (2026-11-27)
+
+Owner, 2026-11-27: "Okay ui needs a ton of more work". Round 4's "Left" list, worked in the coordinator's order.
+
+| Item | What was wrong | Change | Test |
+|---|---|---|---|
+| Two copies of the Inspector bodies and the switch (rule 19d) | since round 3 the OkayUI-screen copies (112 `Draw*WithOkayUI` functions in `editor/main.cpp`, the row builders in the Navigation, Behavior Tree, First Person Hands and terrain files, the generic card's copy) called draw stubs that always returned false: they never drew, and the component bar's copy took the bar's tooltip before falling back, so those tooltips never showed | deleted, with `shared/OkayUIBackend.hpp`, its test `ui_backend`, the Settings > Experimental items "OkayUI screens" (`OKAY_UI_BACKEND`) and "OkayUI Inspector" (`OKAY_UI_INSPECTOR`), the editor's `uibackend` setting and the stubs in `editor/OkayPanels.*`; old `uibackend`, `off=okayui` and `off=inspector` lines are ignored; the stack line says `ui=okayui`. The editor now does what it did with the switch unticked | `own_switches` (6 failures first), `own_stack` |
+| Tabs jumped while one was dragged along its strip | the strip was drawn at the new order at once | the held tab is drawn under the pointer (where it was grabbed, inside the strip) and on top; the others ease from where they were drawn to their slots (about 90% in 0.13 s); clicks use the slot (`DockTabInfo::rect`), the drawing `DockTabInfo::shown`, and a host's `DockTabItemRect` is the drawn one (the editor's panel icons move with their tabs) | `okayui_dock` `TestTabsSlide` (2 failures first) |
+| No keyboard focus | none existed | buttons, check boxes, combo boxes and single-line text fields are in the Tab order of their window or popup; Tab / Shift+Tab (wrapping), the focus ring, Space / Enter press, a text field reached with Tab takes the keyboard with its text selected; a field that completes on Tab keeps Tab; a click hides the ring; `Window_NoNav` / `Window_NoNavInputs` windows and child regions are left out (the editor's Scene and Game views, where Tab and Space are the view's keys; the Project panel's tree and tiles already had it) | `okayui_windows` `TestTabFocus` (written with the code; 11 failures with it switched off on purpose) |
+| Text ran past fixed-width dialogs (the Project panel's Delete dialog) | an `AlwaysAutoResize` modal kept a width given with `SetNextWindowSize` as a cage | that width is the least width; a longer line makes the dialog grow (up to the display less 16 px) in the frames after it opens, later only for a line more than 24 px longer (a field that fills the row would otherwise widen it every frame), and it keeps the width it grew to while open; an `InputText` with no visible label honours a negative width (the name prompt's ".okaymat" was outside the dialog) | `okayui_windows` (2 failures first); goldens `port_project_*` (six, checked one by one); the editor's Delete dialog seen fitting its text |
+| The list view's header scrolled away; its column widths were lost on restart | the header was drawn inside the scrolling list; the widths were statics | the header is drawn above the scrolling list (the geometry is worked out for the list's width with its scrollbar); the widths are saved in `okay_projectview.txt` (`listname`, `listtype`, `listsize`, `listdate`, clamped as the drag clamps them) | run in the editor (below) |
+| Launcher "You're up to date": the heading and the notes box sat at the dialog's edge | the after-picture was taken before round 4's "modals take the window padding" change | nothing more needed: rendered again, the logo, the heading and the box all start 24 px in, the box ends 24 px before the right edge | picture outside the repository (`OKAY_UI_DEMO_UPDATE_VIEW=uptodate`) |
+
+**Not done in this round:** labels on the left of Inspector fields (a label column): each OkayUI widget draws its own label after its
+box, so this needs a label-column mode in about twenty widgets and a check of every Inspector body in a running editor; not started. Text
+sharpness at 125% and 150%: read, not measured or changed. The built-in atlas bakes the UI font at 13, 16, 20, 26, 34 and 46 px
+(`OkayUI_FontAtlas.cpp`) and `drawText` snaps glyphs to whole pixels only when the wanted size is within 3% of a baked one: 16 px text at
+125% (20 px) hits a baked size, at 150% (24 px) it is the 26 px glyphs scaled down and not snapped, which is likely to look soft; a loaded
+TrueType font (`drawTextWith`) is scaled from its bake height and never snapped. Both fixes are in the font and glyph-atlas code, which was
+off limits this round (the paused memory work). Tab order for sliders, drags, selectables, tree rows and menu items, and arrow keys inside
+a window, are not done. The library's own Inspector views (feature map 40.10) have no editor caller now.
+
+**How it was checked.** Linux, Xvfb, the own platform backend, `-O1`, the editor and the launcher built with test hooks, scripted runs
+(`scripts/run_app_script.sh`): Tab, Tab, Tab and Shift+Tab in the editor's "Open a project" dialog (the ring on "Open a project folder...",
+then Name with its text selected, then Location, then back to Name); five files dropped into a new project, the Project panel made taller,
+list view, scrolled (the header stayed), a border dragged (the file got `listtype 187`), Delete on a texture (the dialog fits its text);
+the Console tab dragged along the bottom strip past Problems (Problems slid to the first place with its icon, Console under the pointer);
+the launcher's Software Update dialog (`OKAY_UI_DEMO_UPDATE_VIEW=uptodate`). Pictures are outside the repository. 89 tests (every
+`okayui_*`, `launcher_*` and `editor_*` test, `own_switches`, `own_stack`, `imgui_platform_feed`) pass.
+
+**Seen and left for the next round (worst first):** the Inspector's import settings for a texture: the grey help lines under each setting
+are cut on the left ("igger pictures are made smaller when / oaded"); while a tab is dragged over its neighbour, the neighbour's panel icon
+(drawn by the editor after the strip) shows on top of the dragged tab; in the list view a hovered .fbx row has no model icon; a dialog
+whose text is wider than the whole display is capped at the display and the text still runs past it (it is not wrapped).
+
+**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU, 125% / 150% scale, the list column widths coming
+back in a picture after a restart (the file is written and read; the test project lives in a temporary folder).
+
+## 36. Round 6: sharp text at every scale, the keyboard on every control, a label column, one Inspector body (2026-11-28)
+
+Owner, 2026-11-27: "Okay ui needs a ton of more work". The coordinator's round 6 list in its order, then our own audit.
+
+| Item | What was wrong | Change | Test |
+|---|---|---|---|
+| Round 5 audit: import help lines "cut on the left" | not a bug: round 5's picture had the Delete dialog open, and its right edge (x 880) covered the first letter of the lines beside it | none; a picture without the dialog shows whole lines | run in the editor |
+| Round 5 audit: the next tab's icon over the dragged tab | the editor draws panel icons after the strip, every icon on top | `DockTabInfo::held` names the dragged tab; the editor draws its icon last and a neighbour's icon only beside it | run in the editor (Console dragged over Project: no Project icon on it) |
+| Round 5 audit: the .fbx row in the list view had no picture | its model picture is opaque but drawn on the dark row it could not be seen | a row's picture sits on a light chip; a picture with nothing drawn in it is no picture (the icon shows) | run in the editor; the .fbx's own picture is still a plain grey square (why its render is that plain is not found) |
+| Round 5 audit: text wider than the whole display ran past a capped dialog | an auto-sized modal stops at the display less 16 px, its text was not wrapped | a modal at that cap wraps a text line longer than it, and keeps its width (no flicker) | `okayui_windows` (failed first) |
+| Text soft at 125% and 150% (and at 100% in the editor) | a user font (the editor's Roboto, `AddFontTtf`) was its 48-pixel bake scaled to every size, not placed on pixels; the launcher look drew sizes between its baked ones (24 px at 150%) with the next baked size scaled | text is drawn from a face baked at the size drawn (`okay::TtfFont::ForDeviceSize`, quarter-pixel steps up to 16 px, half-pixel to 32), the baseline on a whole pixel, each glyph's left edge on a whole pixel with the copy rendered for the pen's quarter pixel (`GlyphForPhase`): one atlas pixel to one screen pixel. Fonts for other scripts (possibly megabytes) keep their single bake. Up to 32 font textures a frame (was 8) | `okayui_fonts` sharp-text case, measured: every glyph quad 1:1 and on the pixel grid, and the mean difference from the font's own rasterisation at that size, 0 of 255 at 16, 20 and 24 px (18.8, 18.3, 10.8 and the launcher look's 15.8 before) |
+| Tab focus only on buttons, check boxes, combos, text fields | none for the rest | sliders and drags (Left / Right step them: a hundredth of a slider's range or one whole number, a drag's speed but at least the step its format shows; Shift: ten steps), selectable rows, popup menu rows, tree rows and collapsing headers. A run of rows is one Tab stop; Up / Down walk the window's rows (scrolled into view); Right / Left open and close a tree row; in an open popup Down / Up go to its first / last row, and when it closes the focus goes back to what opened it; Space / Enter act. A row's ring is drawn inside it (rows touch). `ResetState` clears the focus | `okayui_windows` `TestNavRows` in both looks (written with the code: 16 failures with the arrow keys switched off) |
+| Reorderable tab bars jumped | only the dock's strips slid | `BeginTabItem` on a `TabBar_Reorderable` bar: the dragged tab follows the pointer, the others ease to their places, a tab drawn after the dragged one is clipped to beside it; the easing and the held position are one pair of functions (`tabSlideX`, `tabHeldX`) used by both | `okayui_windows` `TestTabBarSlides` (failed with the slide off); `okayui_dock` 381 / 0 |
+| The library's Inspector views had no caller | since round 5 the editor's one body draws every component | deleted (rule 19d): about 2,000 lines of `OkayUIEditorPanels.cpp`, `shared/InspectorFieldsModel.hpp`, most of `shared/InspectorPanelModel.hpp`, the test `okayui_inspector` with its fixtures and 41 pictures. Chosen over making them the body because it leaves far less code and changes nothing the person sees (making them the body meant rewriting about 120 bodies) | `okayui_frame_budget` measures a window of framed widgets instead |
+| Labels on the right of Inspector fields | each widget draws its label after its box (Dear ImGui's way) | `StyleVar_LabelColumn` (OkayUI's own): a labelled drag, slider, check box, combo, text or colour field that starts a line has its label in a column at the left (cut with "..." to it) and its box after it; the item rectangle covers the label (tooltips on labels still show). `LabelColumnWidth()` for rows a host builds itself (the editor's `oked::LeadLabel`: the Transform's three cells, the generic card's fields). The editor's Inspector pushes it with the label width its layout already worked out | `okayui_windows` `TestLabelColumn` (failed with the column off); every Inspector body seen in the running editor (below) |
+| Audit: labels above their fields' text | `AlignTextToFramePadding` did nothing | in Dear ImGui's text rows the next text is a frame tall, its line centred (the New Project form's Name and Location) | `okayui_windows` `TestTextAlignment` (failed first) |
+| Audit: the launcher's What's New dots sat below their lines | `Bullet` was a square in a whole row's height | a round dot, the item one text line tall in Dear ImGui's text rows | the same test; picture of the launcher's update dialog |
+| Audit: every combo of an Inspector drew its list open after many components had been shown | the open / closed states had 128 slots and then one shared fallback; once a header opened with `SetNextItemOpen` had set the fallback, every later combo and tree node read it as open | 1,024 slots; when full, the one used longest ago (not this frame) is reused; the last resort is this call's own default | `okayui_windows` `TestManyOpenStates` (failed with the old table); the Inspector pass below |
+| Audit: the generic component card's fields ran past the panel with their labels cut | the card draws a field, then its label after it with SameLine; the field took the whole row | with the label column the card draws its label first (`oked::LeadLabel`, shared with the Transform rows) and the field in the rest of the row | the Inspector pass below |
+| Audit: fixed-width buttons cut their label at 150% | a pixel width wins over the label | a button given a width its label does not fit grows to hold it (8 px each side) as far as the row allows | picture at 150% |
+| Audit: the New Project form at 150% | its label column was 84 px, "Location" ran into its field | the widest label and a gap, at least 84 px | picture at 150% |
+
+**Owner's Inspector notes (2026-11-28, a Windows test build's Event System and the bottom of the Inspector).** (1) Body text flush at
+the panel's edge: with the label column every body's labels and plain lines start at the same x, the Event System's lines included
+(seen in the running editor). (2) A "Remove" button inside 187 component bodies (in `editor/main.cpp`, `NavigationWindow.cpp`,
+`WindTools.cpp`, `VolumeTools.cpp`, `BehaviorTreeWindow.cpp`) duplicated the header's "..." menu: deleted, Remove Component is in the
+header menu only (the inline buttons that remove an item of a list, not the component, stay). (3) "Delete GameObject" was a full-width
+bright red bar under a 260-pixel Add Component (owner: "the delete gameobject is bigger then the add compinent"): Add Component is now
+the main button, the full width of the panel's content and 32 pixels tall; Delete GameObject is quiet red text on a clear button, 18
+pixels below it, and asks first ("Delete ... and its children? Ctrl+Z brings it back." with Delete and Cancel; it had no question
+before, only undo). (4) A gap, a divider and a gap end the component list before the buttons. Pictures before and after are outside
+the repository.
+
+**Golden pictures.** 91 were made again, each compared with its old picture (old, new and the difference side by side, outside the
+repository): the text is the same words in the same places, drawn sharp (and the draw-list rasteriser the goldens use now samples font
+atlases: text drawn sharp at a size the launcher look does not bake had been left out of those pictures), the launcher's What's New
+dots are round, and the Project panel's Delete, Broken references and Move dialogs wrap their long line inside the dialog instead of
+running past it. `okayui_imcompat` takes its reordered-tab picture after the tabs have slid to their places.
+
+**How it was checked.** Linux, Xvfb, the own platform backend, `-O1`, test hooks on (`scripts/run_app_script.sh`): the editor's Inspector
+with the label column; five files dropped into a project and the Project panel in list view; the Console tab dragged over Project; Tab and
+the arrows in the "Open a project" dialog (the ring on a template row inside the list); the editor at 150% (`OKAY_APPEARANCE_FILE` with
+`uiScale` 1.5); the launcher's Software Update dialog (`OKAY_UI_DEMO_UPDATE_VIEW=uptodate`); and every Inspector body: the dev hook
+`OKAY_UI_INSPECTALL=<folder>` makes one object per component type the property registry knows and saves a picture of the editor with
+each selected (95 of the 120 types got their picture in the run's time; an earlier run reached all 120 and showed the open-combo bug
+above). Pictures are outside the repository. Tests: every `okayui_*`, `launcher_*` and `editor_*` test and `own_switches`, `own_stack`,
+`imgui_platform_feed` (87) pass, run again after the branch was moved onto `origin/main` (with SDL2 removed).
+
+**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU (the software painter samples like one), a real
+display at 125% or 150% (the scale was set through the appearance file), and an input method. **Not done:** fields placed after
+SameLine keep the plain layout (Cast Shadows / Receive Shadows on one line, the header card's Static and Lock); the Transform's custom
+rows were moved to the column by hand, other custom rows that draw their own label after their fields were not all found.
+
+## 37. Performance helpers (claude/memory-1, 2026-11-28)
+
+- `OkayUI::DrawDataHash(DrawData)`: a 64-bit fingerprint of the frame's vertices, indices, draw ranges, clips and textures.
+  With `okay::platform::PainterTextureChanges()` (bumped by every painter on texture create, free, upload and render-target
+  use) a host can tell that the picture has not changed; the launcher drops to 20 fps then (`okay::SettledPicture`,
+  `okay::UiFrameRate` in `okay/Core/FramePacing.hpp`; test `frame_pacing`).
+- The compatibility `CalcTextSize(text, textEnd, hideAfterHash, wrap)` measures a whole label in place instead of copying it
+  into a `std::string` first (one heap allocation per label over 15 bytes, every frame). `okayui_frame_budget` checks that
+  1000 calls allocate nothing and measure the same.
+- `OkayUI::UserFontMemoryBytes()`: the memory the AddFontTtf fonts hold, for the memory report.
+
+## 38. Round 7: pictures in popups, one label column, side tabs that remember, scrolling dialogs (2026-11-28)
+
+The coordinator's round 7 list in its order, then our own audit of the editor and the launcher.
+
+| Item | What was wrong | Change | Test |
+|---|---|---|---|
+| Fields after SameLine kept their label on the right (Mesh Renderer's Cast Shadows / Receive Shadows, and about 160 such pairs in the editor's bodies) | the label column applied only to a field that starts a row | with `StyleVar_LabelColumn`, a labelled field put with SameLine on a row a column field started gets a row of its own, its label in the column (`LabelColumn`, `LayoutState::colRowY`); a field with no visible label, or after a button, keeps the plain layout | `okayui_windows` `TestLabelColumnSameLine` (4 failures before) |
+| The header card's Static and Lock sat after the name with their labels on the right | the name field left room for them | the name fills its row; Static and Lock are rows of the label column after Tag and Layer, Save as Prefab at the right of Lock's row | running editor (picture) |
+| The object name stopped about 60 pixels short of the card's edge | `SetNextItemWidth(-1)` (Dear ImGui's "to the right edge") was read as "nothing set", -1 being OkayUI's own unset mark, so the Inspector's pushed value width applied | the unset mark is its own value (`kItemWUnset`); a negative one-shot width wins over a pushed one | `okayui_windows` `TestNextItemWidthMinusOne` (failed first) |
+| The Delete GameObject outline did not show (nor the New Project form's red outline on a bad name, nor the launcher's check outline) | `FrameBorderSize` was the same variable as the window border size and a button drew an outline only in designs with control outlines | `StyleVar_FrameBorderSize` is its own variable: while above 0, buttons and fields draw an outline in `Col_Border` in every design; with a see-through fill (Delete GameObject's clear button) the outline is a ring, not a block of the outline colour | `okayui_windows` `TestFrameBorder` (failed first, both parts) |
+| The .fbx row's own picture was a plain grey square | not an empty render: `cube_compressed_arrays.fbx` is a 2 cm cube (its unit scale is in the file), and the framing gave every mesh at least 0.3 m of reach and the frame at least 0.5 m, so the cube was a speck on the light chip | thumbnails and the Animation preview frame the world-space box around the meshes (centre and half diagonal), objects with nothing to draw do not pull the frame, the near clip follows the size, and the camera is 3 radii away so the whole box fits | running editor (the cube now fills its tile); no unit test (the framing is in `editor/main.cpp`) |
+| A picture inside an OkayUI popup did not draw (the launcher's narrow Play page showed no cover in its details popup) | textured geometry always went to the main batch; a popup draws in the overlay batch, on top of the main one, so its background covered the picture | `texQuad` / `texPoly` write to the batch that is active, as flat geometry does; the launcher shows the cover in the popup again | `okayui_drawlist` `PopupImageTests` (3 failures before) |
+| The details popup with its cover was taller than an 800 x 760 window: its Close button was out of reach | a modal grew with its content past the display | a modal taller than the display is as tall as the display allows, its content cut to the box and scrolled with the wheel, a thin bar showing where it is | `okayui_windows` `TestTallModalScrolls` (3 failures before) |
+| Side tabs came back on the Inspector after a restart | two causes. (1) The editor threw the whole saved dock arrangement away at every start and built its Default layout: on its first frame it asks `DockBuilderGetNode(dockId)` for the saved tree before `DockSpace(dockId)` has bound that id, and got nothing (a saved 0.35 left column came back as 0.20 too). (2) On a close, a panel that was not drawn for a frame gave its place to the first tab and that was saved | (1) while no dock space has an id, the builder has no plans and the loaded layout holds windows, an unknown id is the host's dock space; (2) the dock holds the chosen tab while another stands in (`DockLayout::ShowInstead`, `ChosenHeld`): it is saved as the choice and shown again once drawn; the person's own choice drops it | `okayui_docknodes` first-frame block and `okayui_dockaware` held-choice block (3 failures before each); in the running editor a 0.30 left column and the Stats side tab survive a restart |
+
+**How it was checked.** Linux, Xvfb, the own platform backend, `-O1`, test hooks on: the editor's Inspector (header card, Mesh
+Renderer), the Project panel's model pictures, side tabs across two runs that keep the editor's settings folder, and the launcher's
+Play page at 900 x 760 with an exported game that has a cover. Pictures are outside the repository.
+
+**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU, the editor at 125% and 150% for this round's
+changes.
+
+## 39. Round 8: cut hints, Tab into scrolled dialogs, default buttons, a focus ring with any accent (2026-11-28)
+
+The coordinator's round 8 list: round 7's leftovers, an audit of the editor and the launcher at 100%, 125% and 150%, then the
+keyboard and the focus.
+
+| Item | What was wrong | Change | Test |
+|---|---|---|---|
+| The Console's command hint was cut mid-word with no sign | an empty field drew its hint as it was, cut by the field's clip | the hint ends in "..." when it does not fit (`ui_core::fitWithDots`, the cutting rule buttons and dock tabs use) | `okayui_windows` `TestHintEndsInDots` (2 failures before); `okayui_port_scenemanager` golden updated ("Filter scen" is now "Filter ...") |
+| Tab into a scrolled dialog left the focused control out of sight | only rows walked with the arrows inside a child region were brought into view | the control Tab, Shift+Tab or the arrows move to is brought into view in what scrolls it: a scrolling child, a modal taller than the display, or the window (`navReveal`) | `okayui_windows` `TestTabRevealsScrolled` (5 failures before) |
+| Tab skipped a text field scrolled out of sight | a field wholly outside the clip returned before it joined the Tab order | it joins the Tab order before returning | same test (the field part) |
+| Enter did nothing in the editor's Save / Cancel dialogs | `SetItemDefaultFocus` was an empty call | in a modal that is appearing, the item before it gets the keyboard focus and its ring, once per opening, unless a text field has the keyboard; Enter or Space presses it; the keys are let go once the modal closes. Escape stays the dialog's own (the editor's dialogs call Cancel on it) | `okayui_windows` `TestDialogDefaultButton` (4 failures before) |
+| With an accent the person chose, the focus ring could disappear (a yellow or white accent on a light scheme: 1.1:1) | the ring is the accent | a ring under 3:1 on any surface a control sits on (WCAG 2.x non-text contrast) is moved toward the scheme's text colour until it is clear; the built-in accents are unchanged | `okayui_design` `TestFocusRingEveryDesign` (107 failures before, every design, scheme and four accents) |
+| Importing an .fbx wrote `<name>_tex0.png` next to the person's file (a glTF with images in a buffer did the same) | the embedded picture was written beside the model so the renderer could load it by path | it is written to the per-user cache, `Paths::CacheDir()/embedded/<key of the model's path>/`, again only when its bytes changed; one function for both readers (`WriteEmbeddedImage`, `ModelImport.hpp`) | `fbx_route` `EmbeddedPicturesGoToTheCache` (2 failures before) |
+| The thumbnail framing could not be tested (round 7 left it in `editor/main.cpp`) and repeated `Scene::WorldBounds` | | `editor/PreviewFraming.hpp`: `FrameObject` on `Scene::WorldBounds`, `FramePivots`, `FramedNearClip`, the thumbnail distance and view angle; objects switched off no longer count | `editor_preview_framing` (new) |
+| At 150% the editor's sign-in dialog (460 wide, `NoResize`) had its "Forgot password?" button past its right edge | a modal given a width never grew, whatever its content | a modal given a width grows to content that is more than 24 px wider than it (a field filling the row cannot widen it), still kept inside the display | `okayui_windows` `TestFixedModalFitsRow` (failed first); in the running editor the three buttons are inside the dialog |
+
+
+**Audit (Linux, Xvfb 1600 x 900, the own platform backend, OpenGL on Mesa's software rasteriser, empty settings folders).** The editor
+at 100%, 125% and 150% (`OKAY_APPEARANCE_FILE` with `uiScale`), with and without the sign-in dialog; the launcher's sign-in page at
+the same three scales. Pictures are outside the repository.
+
+- 100% and 125%: nothing cut, overlapping or out of reach in what was shown (the Open a project dialog, the docked panels, the
+  launcher sign-in page).
+- **Found, not fixed: at 150% most of the editor's text is not drawn** (menu bar, dock tab titles, the Open a project dialog's labels;
+  boxes and buttons are drawn, and text low in the window is). The draw data is right: every text command has a sensible clip
+  rectangle and texture coordinates inside the 2048 x 512 glyph texture of the size-24 face; the glyph atlas grows twice at start
+  and then stays. So the loss is in the OpenGL painter's drawing of that texture. The launcher at 150% (same painter, same font
+  code) draws all its text, so it is the editor's path (its own Roboto faces added through `AddToAtlas`). Next round: reproduce
+  with `test_okayui_render_gl` and the editor's font set.
+- The editor's software screenshot path (`OKAY_UI_SHOT` without `OKAY_UI_GPU`) draws no text at any scale: the software painter
+  skips the per-size font textures (a known gap of the software painter).
+- Not reached: the launcher's pages after sign-in (needs an account), the editor with a project open, Tab through the Inspector in
+  the running editor (the Tab order itself is covered by the headless tests above).
+
+**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU.
+
+## 40. Round 9: the editor's text at 150%, text drawn before its atlas grows (2026-11-28)
+
+| Item | What was wrong | Change | Test |
+|---|---|---|---|
+| At 150% most of the editor's text was faint (software painter) or not drawn (OpenGL); round 8 found it, section 39 | the painter keeps one texture per font face (`okay::platform::Painter::FontAtlas`), shared by OkayUI's `FrameDrawer` and the engine's own UI text (`engine/src/UI/UIRenderer.cpp`). The engine text sets that texture's colour and alpha mod to its text colour and leaves them; `FrameDrawer` then drew OkayUI's text through the leftover mod. At 150% both draw with the same face (Roboto baked at 24 px); at 100% and 125% OkayUI's text comes from its own prebuilt atlas, so it did not show | `FrameDrawer` sets a font texture's colour and alpha mod to white before drawing with it: OkayUI's text is tinted by its vertex colours only | `okayui_painter` "a font texture's leftover mod" (2.4% of the picture changed before); in the running editor at 150% (Xvfb, OpenGL and software painter) the text is drawn |
+| The first frame that draws a new size or new letters drew the earlier text of that frame from the wrong place | text drawn with a TrueType face divides each glyph's pixel corners by the face's atlas size at that moment; a later string that bakes new glyphs can make the atlas bigger (wider, then taller; glyphs keep their pixel spot) | each run of such text notes its vertices and the atlas size it used (`noteFontRun`); before the overlay is merged at the end of the frame, runs whose atlas grew have their texture coordinates rescaled (`fixFontRuns`). The places that take the vertex batch back (a hidden window's measuring pass, `EndCapture`, a discarded tooltip) forget the notes past that point (`fontRunsRewind`) | `okayui_windows` `TestTextBeforeAtlasGrowth` (5909 pixels differed between the first and second frame before) |
+
+**Audit (Linux, Xvfb 1280 x 800, the own platform backend, OpenGL on Mesa's software rasteriser and the software painter).**
+The editor at 150% (OpenGL and the software painter): every label is drawn after the fix. The launcher's 18 pages after sign-in
+(the demo user, `OKAY_UI_DEMO_USER`, `OKAY_UI_DEMO_TAB`) at 100%, 125% and 150%: at 150% six places ran past the right edge and
+were fixed in the launcher (below); 100% and 125% were clean before and after.
+
+| Launcher place at 150% | What was wrong | Change |
+|---|---|---|
+| Account: the hero's stat chips | the row was wider than the card; the friend code ran off it | measured first and fitted with `okay::launcherlayout::FitChipRow` (`launcher/PageLayout.hpp`); a narrowed chip cuts its small line with "..." (`okaypanels::HierEllipsize`); `test_launcher_page_layout` failed first |
+| Versions, Command line: the page description | `sectionHeader` drew it on one line, cut mid-word | wrapped at the page's edge |
+| Settings > Appearance: the design note | one line, cut mid-word | wrapped |
+| Admin: the sub-tabs | one hand-drawn row past the page | `okay::launcherlayout::Flow`: a second row |
+| Multiplayer: the header, party card, friend rows, match bar, server buttons | fixed offsets (`right - 566`, `- 290`, `- 360`, `- 236`, `- 410`) and two unscaled button sizes | the rows are placed by their `FitButtonW` widths (`okl::ButtonRowW`, `launcher/NavIcons.hpp`); the header goes under the title when it does not fit (`SplitHeader`) |
+
+The launcher's wrap and placement changes have no unit test of their own (they are drawing code inside the page functions); they
+were checked by pictures before and after at the three scales. Fixed offsets that place only short labels or counters were left
+(`launcher/main.cpp` lines with `GetContentRegionMax().x - 70 .. - 250`).
+
+Also in this round, asked by the owner: the Script Editor, Visual Script and Browser programs carry the OkaySpace icon on their window
+(`okayuihost::platform::OpenWindow` calls `okay::SetAppIcon`; test `program_window_icon`, failed first) and in their Windows exe
+(`okay_win_version(... ICON ...)`, unverified until the Windows build); the Visual Script window's Add Block list is the Blocks tab
+of its right pane, which is roomier (feature map 14.1.12).
+
+**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU. `EndCapture` hands out its vertices before the
+end of the frame, so captured text drawn before a growth in the same frame is not rescaled (the next frame is right).

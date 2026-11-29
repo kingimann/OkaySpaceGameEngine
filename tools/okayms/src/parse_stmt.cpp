@@ -3,10 +3,13 @@
 #include "compile_internal.hpp"
 #include "parser.hpp"
 
+#include <iterator>
+
 namespace okayms {
 namespace compiler {
 bool Parser::parse_init(Node* out) {
     if (is(TLBrace)) {
+        out->number = static_cast<uint64_t>(at);  // where the list starts (array_init_calls may read it again)
         next();
         out->kind = Node::Block;
         out->text = "init";
@@ -133,6 +136,16 @@ bool Parser::parse_block(Node* out, std::vector<Local>* locals) {
     out->text = "scope";
     push_scope();
     dscopes.emplace_back();
+    block_tdefs_.emplace_back();
+    block_tdef_seqs_.emplace_back();
+    struct TdefScope {
+        Parser& p;
+        ~TdefScope() {
+            p.unbind_class_tdefs(p.block_tdefs_.back());
+            p.block_tdefs_.pop_back();
+            p.end_block_tdef_seqs();
+        }
+    } tdef_scope{*this};
     while (!is(TRBrace) && !is(TEnd)) {
         Node stmt;
         if (!parse_stmt(&stmt, locals)) return false;
@@ -158,8 +171,15 @@ bool Parser::static_guard_block(const std::string& symbol, Node* then_block) {
     guard.type.base = 1;
     guard.bss = true;
     guard.is_static = true;
-    for (const Global& g : globals)
-        if (g.name == symbol) guard.tls = g.tls;  // each thread initializes its own copy once ([stmt.dcl] 3)
+    for (const Global& g : globals) {
+        if (g.name != symbol) continue;
+        guard.tls = g.tls;  // each thread initializes its own copy once ([stmt.dcl] 3)
+        if (g.comdat) {
+            // The guard of a shared static local is shared too (Round 36): it is made once in the program.
+            guard.comdat = true;
+            guard.is_static = false;
+        }
+    }
     globals.push_back(guard);
     then_block->kind = Node::Block;
     for (Node& n : stmt_pre) then_block->kids.push_back(std::move(n));
@@ -171,7 +191,7 @@ void Parser::finish_static_guard(Node* then_block, Node init_stmt, const std::st
     if (!(init_stmt.kind == Node::Block && init_stmt.kids.empty())) then_block->kids.push_back(std::move(init_stmt));
     for (size_t i = stmt_temps.size(); i-- > 0;) {
         Node call;
-        if (special_call(stmt_temps[i].sid, "<dtor>", node_addr(node_name(stmt_temps[i].name)), {}, &call))
+        if (temp_end_call(stmt_temps[i], &call))
             then_block->kids.push_back(std::move(call));
     }
     stmt_temps.clear();
@@ -279,6 +299,41 @@ bool Parser::parse_stmt(Node* out, std::vector<Local>* locals) {
     return true;
 }
 
+// A condition that made temporaries: its value goes to a hidden local, the temporaries are destroyed (latest first),
+// and *cond becomes the hidden local's name ([class.temporary] 4: they die at the end of the full-expression). The
+// assignment and the destructor calls are appended to stmts.
+bool Parser::keep_cond_value(Node* cond, const std::vector<Temp>& temps, std::vector<Local>* locals, std::vector<Node>* stmts,
+                             std::string* hidden_name) {
+    Local hidden;
+    hidden.name = "__cv" + std::to_string(rv_count++);
+    Type ct;
+    ct.base = 1;
+    if (!static_type(*cond, &ct) || ct.base == 3 || ct.is_array()) {
+        ct = Type{};
+        ct.base = 1;
+    }
+    ct.is_ref = false;
+    hidden.type = ct;
+    place_local(locals, hidden);
+    Node assign;
+    assign.kind = Node::Assign;
+    assign.op = TAssign;
+    assign.kids.push_back(node_name(hidden.name));
+    assign.kids.push_back(std::move(*cond));
+    Node assign_stmt;
+    assign_stmt.kind = Node::ExprStmt;
+    assign_stmt.kids.push_back(std::move(assign));
+    stmts->push_back(std::move(assign_stmt));
+    for (size_t i = temps.size(); i-- > 0;) {
+        Node call;
+        if (!temp_end_call(temps[i], &call)) return false;
+        stmts->push_back(std::move(call));
+    }
+    *cond = node_name(hidden.name);
+    *hidden_name = hidden.name;
+    return true;
+}
+
 bool Parser::parse_stmt_core(Node* out, std::vector<Local>* locals) {
     const int stmt_line = cur().line;
     std::vector<Temp> outer = std::move(stmt_temps);
@@ -292,36 +347,12 @@ bool Parser::parse_stmt_core(Node* out, std::vector<Local>* locals) {
         // The copies made in a condition die once the condition is evaluated: the value is kept
         // in a hidden local, the copies are destroyed, then the branch (or, for a loop, the body
         // or the exit) is chosen. A loop becomes while (1) { c = cond; dtors; if (!c) break; body }.
-        Local hidden;
-        hidden.name = "__cv" + std::to_string(rv_count++);
-        Type ct;
-        ct.base = 1;
-        if (!static_type(out->kids[0], &ct) || ct.base == 3 || ct.is_array()) {
-            ct = Type{};
-            ct.base = 1;
-        }
-        ct.is_ref = false;
-        hidden.type = ct;
-        place_local(locals, hidden);
-        Node assign;
-        assign.kind = Node::Assign;
-        assign.op = TAssign;
-        assign.kids.push_back(node_name(hidden.name));
-        assign.kids.push_back(std::move(out->kids[0]));
-        Node assign_stmt;
-        assign_stmt.kind = Node::ExprStmt;
-        assign_stmt.kids.push_back(std::move(assign));
         Node block;
         block.kind = Node::Block;
         block.line = stmt_line;
-        block.kids.push_back(std::move(assign_stmt));
-        for (size_t i = mine.size(); i-- > 0;) {
-            Node call;
-            if (!special_call(mine[i].sid, "<dtor>", node_addr(node_name(mine[i].name)), {}, &call)) return false;
-            block.kids.push_back(std::move(call));
-        }
+        std::string hidden_name;
+        if (!keep_cond_value(&out->kids[0], mine, locals, &block.kids, &hidden_name)) return false;
         if (out->kind == Node::If) {
-            out->kids[0] = node_name(hidden.name);
             block.kids.push_back(std::move(*out));
         } else {
             Node inner;
@@ -332,7 +363,7 @@ bool Parser::parse_stmt_core(Node* out, std::vector<Local>* locals) {
             Node not_c;
             not_c.kind = Node::Unary;
             not_c.op = TNot;
-            not_c.kids.push_back(node_name(hidden.name));
+            not_c.kids.push_back(node_name(hidden_name));
             Node stop;
             stop.kind = Node::If;
             stop.kids.push_back(std::move(not_c));
@@ -363,7 +394,7 @@ bool Parser::parse_stmt_core(Node* out, std::vector<Local>* locals) {
     wrapped.kids.push_back(std::move(*out));
     for (size_t i = mine.size(); i-- > 0;) {
         Node call;
-        if (!special_call(mine[i].sid, "<dtor>", node_addr(node_name(mine[i].name)), {}, &call)) return false;
+        if (!temp_end_call(mine[i], &call)) return false;
         wrapped.kids.push_back(std::move(call));
     }
     *out = std::move(wrapped);
@@ -499,7 +530,22 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
             Node cond;
             Node cond_decl;
             bool cond_scoped = false;
+            // What the condition makes before it (a temporary: `e && !Trim(e).empty()`) goes after the init statement,
+            // inside the scope, and is destroyed once the condition's value is kept, as for a plain if (Round 34,
+            // AntiCheatIntegrity.hpp:333; before, it went before the whole scope: "unknown name __bt...").
+            const size_t cond_pre_from = stmt_pre.size();
+            const size_t cond_temps_from = stmt_temps.size();
             if (!parse_condition(&cond, &cond_decl, &cond_scoped, locals)) return false;
+            std::vector<Node> cond_pre(std::make_move_iterator(stmt_pre.begin() + static_cast<std::ptrdiff_t>(cond_pre_from)),
+                                       std::make_move_iterator(stmt_pre.end()));
+            stmt_pre.resize(cond_pre_from);
+            const std::vector<Temp> cond_temps(stmt_temps.begin() + static_cast<std::ptrdiff_t>(cond_temps_from),
+                                               stmt_temps.end());
+            stmt_temps.resize(cond_temps_from);
+            if (!cond_temps.empty()) {
+                std::string hidden_name;
+                if (!keep_cond_value(&cond, cond_temps, locals, &cond_pre, &hidden_name)) return false;
+            }
             Node then_s;
             if (!parse_stmt(&then_s, locals)) return false;
             if_s.kind = Node::If;
@@ -515,6 +561,7 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
             out->kind = Node::Block;
             out->text = "scope";
             out->kids.push_back(std::move(init_s));
+            for (Node& n : cond_pre) out->kids.push_back(std::move(n));
             out->kids.push_back(std::move(if_s));
             std::vector<Node> dt;
             if (!dtor_nodes(dscopes.size() - 1, &dt)) return false;
@@ -620,7 +667,12 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
             if (!parse_stmt(&decl_init, locals)) return false;
         } else {
             if (!is(TSemi)) {
+                // The init expression's own statements (`t = sc.Next()` with the implicit operator= of a class result;
+                // Round 37, Md5Reader.cpp) go into it, as the condition's and the step's do.
+                const size_t ipre = stmt_pre.size();
+                const size_t itemps = stmt_temps.size();
                 if (!parse_expr(0, &init)) return false;
+                if (!fold_loop_expr(ipre, itemps, &init)) return false;
             }
             if (!expect(TSemi, "';'")) return false;
         }
@@ -773,7 +825,7 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
             hidden.type = cur_ret;
             place_local(locals, hidden);
             Type ret_list;
-            if (obj_needs_ctor(cur_ret) && tokens[at + 1].kind != TRBrace && has_init_list_ctor(cur_ret.struct_id, &ret_list)) {
+            if (obj_needs_ctor(cur_ret) && tokens[at + 1].kind != TRBrace && init_list_ctor_at(cur_ret.struct_id, &ret_list)) {
                 // return {a, b, c}; for a class with an initializer-list constructor (a vector): that constructor is
                 // preferred for a list that is not empty ([over.match.list]).
                 Node list;
@@ -801,16 +853,7 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
             } else {
                 Node init;
                 if (!parse_init(&init)) return false;
-                Node assign;
-                assign.kind = Node::Assign;
-                assign.op = TAssign;
-                assign.number = 1;
-                assign.kids.push_back(node_name(hidden.name));
-                assign.kids.push_back(std::move(init));
-                Node stmt;
-                stmt.kind = Node::ExprStmt;
-                stmt.kids.push_back(std::move(assign));
-                stmt_pre.push_back(std::move(stmt));
+                stmt_pre.push_back(make_in_place_stmt(hidden.name, std::move(init)));
             }
             value = node_name(hidden.name);
             braced_ret = true;
@@ -827,8 +870,7 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
                     seen.is_ref = false;
                     seen.pconst = false;
                     if (seen.is_array()) {
-                        seen = peel_array(seen);
-                        seen.pointers += 1;
+                        seen = array_decay(seen);
                     }
                     lam_probe_type = seen;
                     lam_probe_seen = true;
@@ -836,14 +878,62 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
             }
             if (!braced_ret && cur_ret.base != 3 && cur_ret.base != 0 && !cur_ret_ref && !convert_class(&value, cur_ret))
                 return false;
-            if (!braced_ret && !cur_ret_ref) class_ptr_convert(&value, cur_ret);  // return derived; as a Base* (Round 29)
+            if (!braced_ret && !cur_ret_ref) {
+                std::string what;
+                if (cur_ret.deduce == 0 && arith_ptr_mismatch(value, cur_ret, &what)) {  // [stmt.return] 2 (Round 37)
+                    error = what;
+                    return false;
+                }
+                class_ptr_convert(&value, cur_ret);  // return derived; as a Base* (Round 29)
+            }
+            if (!braced_ret && !cur_ret_ref && cur_ret.base == 3 && cur_ret.pointers == 0 && !cur_ret.is_array() &&
+                value.kind == Node::Assign && value.op == TAssign && has_effects(value.kids[0])) {
+                // `return sAnim[x] = S(p) * q;` of a class (ModelImportCharacter.cpp; Round 39): the result is copied
+                // from the assigned object, reached through a pointer so the map is looked up once ([expr.ass] 1,
+                // [stmt.return] 2). Before, "not an address: an assignment".
+                Node chain = value;
+                if (assign_address(&chain)) {
+                    Node star;
+                    star.kind = Node::Unary;
+                    star.op = TStar;
+                    star.kids.push_back(std::move(chain));
+                    value = std::move(star);
+                }
+            }
+            {
+                // `return [lookup](...) {...};` in a lambda whose result is deduced (Round 39, OkayScriptVM_Tween.cpp's
+                // `setting`): the result type is the closure class the first read of the body made, the value is the
+                // one this read made from the same tokens. They are one type ([expr.prim.lambda.closure] 1): the value
+                // is read as an object of the result's class and copied from (before, the value was taken as an
+                // aggregate initializer of the result class, element by element: "cannot deduce template arguments").
+                Type vt;
+                if (!braced_ret && !cur_ret_ref && cur_ret.base == 3 && cur_ret.pointers == 0 && !cur_ret.is_array() &&
+                    cur_ret.struct_id >= 0 && static_type(value, &vt) && vt.base == 3 && vt.pointers == 0 &&
+                    !vt.is_array() && same_lambda_closure(vt.struct_id, cur_ret.struct_id)) {
+                    vt.is_ref = false;
+                    if (value.kind != Node::Name && cur_locals != nullptr) value = node_name(materialize_temp(vt, std::move(value)));
+                    Type rp = cur_ret;
+                    rp.is_ref = false;
+                    rp.is_const = false;
+                    rp.pointers = 1;
+                    Node star;
+                    star.kind = Node::Unary;
+                    star.op = TStar;
+                    star.kids.push_back(cast_node(rp, node_addr(std::move(value))));
+                    value = std::move(star);
+                }
+            }
             Type value_type;
             // return 0; or return nullptr; or return p; for a class result: copy-initialization of the result from a
             // value that is not an object, by the converting constructor ([stmt.return] 2, [dcl.init] 17.6.3).
             const bool by_conversion =
                 !braced_ret && !cur_ret_ref && cur_ret.base == 3 && cur_ret.pointers == 0 && !cur_ret.is_ref &&
                 !cur_ret.is_array() && cur_ret.struct_id >= 0 && obj_needs_ctor(cur_ret) && static_type(value, &value_type) &&
-                !(value_type.base == 3 && value_type.pointers == 0 && !value_type.is_array());
+                !(value_type.base == 3 && value_type.pointers == 0 && !value_type.is_array() &&
+                  (value_type.struct_id == cur_ret.struct_id || derives_from(value_type.struct_id, cur_ret.struct_id)));
+            // (An object of another class is converted too, Round 33: `return [a](int k) { ... };` in a function that
+            // returns std::function copied the closure's bytes into the function object: silent wrong code, a call read
+            // whatever was in its holder pointer.)
             // return s; of an object that is not this function's own local and not a temporary (a reference parameter,
             // a member, a global, *p, a[i]): the result is copy-initialized from it ([stmt.return] 2,
             // [class.copy.ctor]) by the copy constructor. Before Round 31 its bytes were copied: the result shared the
@@ -879,7 +969,11 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
                     value.text.compare(0, 4, "__tn") == 0) {  // __tn: the chosen value of c ? a : b
                     for (size_t ti = 0; ti < stmt_temps.size(); ++ti)
                         if (stmt_temps[ti].name == value.text) {
-                            stmt_temps.erase(stmt_temps.begin() + static_cast<std::ptrdiff_t>(ti));
+                            // Recorded for unwinding (Round 38): the record still ends with the statement.
+                            if (!stmt_temps[ti].rec.empty() && !stmt_temps[ti].handed)
+                                stmt_temps[ti].kept = true;
+                            else
+                                stmt_temps.erase(stmt_temps.begin() + static_cast<std::ptrdiff_t>(ti));
                             break;
                         }
                 } else {
@@ -897,7 +991,7 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
             std::vector<Node> tdt;
             for (size_t i = stmt_temps.size(); i-- > 0;) {
                 Node call;
-                if (!special_call(stmt_temps[i].sid, "<dtor>", node_addr(node_name(stmt_temps[i].name)), {}, &call))
+                if (!temp_end_call(stmt_temps[i], &call))
                     return false;
                 tdt.push_back(std::move(call));
             }
@@ -999,8 +1093,7 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
             t.is_ref = false;
             t.pconst = false;
             if (t.is_array()) {
-                t = peel_array(t);
-                t.pointers += 1;
+                t = array_decay(t);
             }
             if (tokens[at_declarator].kind == TStar && t.pointers > 0) t.pointers -= 1;
             at = at_declarator;
@@ -1071,7 +1164,26 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
     bool have_ctor_args = false;
     Node paren_init;
     bool have_paren_init = false;
-    if (!is_typedef && obj_needs_ctor(type) && is(TIdent) && at + 1 < tokens.size() &&
+    const bool init_list_copy = !is_typedef && type.pointers == 0 && is_init_list_class(type) && is(TIdent) &&
+                                at + 2 < tokens.size() && tokens[at + 1].kind == TAssign && tokens[at + 2].kind == TLBrace;
+    // static const std::initializer_list<const char*> names = {"long", "short"}; (Round 33, JsLibNumber.cpp): own
+    // simplification, the list and its array are made again each time control passes the declaration (an automatic
+    // object), which reads the same as one static list while the elements are constants; only their addresses differ
+    // from one pass to the next.
+    if (init_list_copy) is_static = false;
+    if (init_list_copy) {
+        // std::initializer_list<T> x = {a, b, c}; ([dcl.init.list] 3.10, [support.initlist]): x refers to an array of
+        // the elements. Before Round 33 the braces were read as the list's own two members (x.size() was 5 for {4, 5,
+        // 6}): the list is made as for an argument and x is copied from it.
+        decl.name = cur().text;
+        decl.type = type;
+        next();
+        next();
+        Node list;
+        if (!init_list_temp(type, &list)) return false;
+        ctor_args.push_back(std::move(list));
+        have_ctor_args = true;
+    } else if (!is_typedef && obj_needs_ctor(type) && is(TIdent) && at + 1 < tokens.size() &&
         (tokens[at + 1].kind == TLParen || tokens[at + 1].kind == TLBrace)) {
         // C x(args); and C x{args}; the arguments go to a constructor.
         decl.name = cur().text;
@@ -1079,7 +1191,7 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
         next();
         const bool braced_args = is(TLBrace);
         Type list_type;
-        if (braced_args && tokens[at + 1].kind != TRBrace && has_init_list_ctor(type.struct_id, &list_type)) {
+        if (braced_args && tokens[at + 1].kind != TRBrace && init_list_ctor_at(type.struct_id, &list_type)) {
             Node list;
             if (!init_list_temp(list_type, &list)) return false;
             ctor_args.push_back(std::move(list));
@@ -1136,6 +1248,7 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
     }
     if (is_typedef) {
         decl.type.is_const = is_const;
+        declare_block_tdef(decl.name);
         typedefs[decl.name] = decl.type;
         return end_decl(more);
     }
@@ -1180,7 +1293,7 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
         } else if (have_paren_init) {
             init = std::move(paren_init);
         } else if (is(TLBrace) && !decl.type.is_array() && obj_needs_ctor(decl.type) &&
-                   tokens[at + 1].kind != TRBrace && has_init_list_ctor(decl.type.struct_id, &list_type_local)) {
+                   tokens[at + 1].kind != TRBrace && init_list_ctor_at(decl.type.struct_id, &list_type_local)) {
             // C x = {a, b}; for a class with an initializer-list constructor.
             Node list;
             if (!init_list_temp(list_type_local, &list)) return false;
@@ -1200,17 +1313,77 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
         if (has_init && !decl.type.is_array()) {
             // Base* p = derived; and Base& r = derived; with several bases (Round 29): the base subobject.
             Type from;
+            int vk = 0;
+            int vrel = 0;
             if (decl.type.is_ref && decl.type.base == 3 && decl.type.pointers == 0 && decl.type.struct_id >= 0 &&
                 static_type(init, &from) && from.base == 3 && from.pointers == 0 && !from.is_array() &&
-                base_offset(from.struct_id, decl.type.struct_id) > 0) {
+                (base_offset(from.struct_id, decl.type.struct_id) > 0 ||
+                 vbase_route(from.struct_id, decl.type.struct_id, &vk, &vrel))) {
+                // (Round 40: through a virtual base, the subobject is found through the object's table.)
                 Node sub;
                 sub.kind = Node::Unary;
                 sub.op = TStar;
-                sub.kids.push_back(offset_ptr(node_addr(std::move(init)), base_offset(from.struct_id, decl.type.struct_id),
-                                              decl.type.struct_id));
+                sub.kids.push_back(base_subobject(node_addr(std::move(init)), from.struct_id, decl.type.struct_id));
                 init = std::move(sub);
             } else if (!decl.type.is_ref) {
+                std::string what;
+                if (arith_ptr_mismatch(init, decl.type, &what)) {
+                    error = what;
+                    return false;
+                }
                 class_ptr_convert(&init, decl.type);
+            }
+        }
+        if (has_init && !is_static && decl.type.is_ref && decl.type.base == 3 && decl.type.pointers == 0 &&
+            !decl.type.is_array() && decl.type.struct_id >= 0) {
+            // const T& k = f(); with f returning a T: the temporary lives as long as the reference ([class.temporary] 6;
+            // Round 33, ActionList.cpp's `const std::string& k = Str(c, i);`, before "not an address"). It is a hidden
+            // local of the block, made in place by the call (or moved from the statement's temporary) and destroyed at
+            // the end of the block like a named object; the reference is bound to it.
+            Type from;
+            const bool prvalue_call = init.kind == Node::Call && static_type(init, &from) && from.base == 3 &&
+                                      from.pointers == 0 && !from.is_ref && !from.is_array() && from.struct_id == decl.type.struct_id;
+            const bool stmt_temp = init.kind == Node::Name && init.text.compare(0, 4, "__bt") == 0 && static_type(init, &from) &&
+                                   from.base == 3 && from.pointers == 0 && !from.is_array() && from.struct_id == decl.type.struct_id;
+            if (prvalue_call || stmt_temp) {
+                Local held;
+                held.name = "__lx" + std::to_string(tmp_count++);
+                held.type = decl.type;
+                held.type.is_ref = false;
+                held.type.rref = false;
+                held.type.is_const = false;
+                held.type.pconst = false;
+                place_local(locals, held);
+                if (prvalue_call) {
+                    Node made;
+                    made.kind = Node::Assign;
+                    made.op = TAssign;
+                    made.number = 1;
+                    made.kids.push_back(node_name(held.name));
+                    made.kids.push_back(std::move(init));
+                    Node st;
+                    st.kind = Node::ExprStmt;
+                    st.kids.push_back(std::move(made));
+                    out->kids.push_back(std::move(st));
+                } else {
+                    std::vector<Node> margs;
+                    margs.push_back(std::move(init));
+                    Node call;
+                    if (!special_call(held.type.struct_id, "<ctor>", node_addr(node_name(held.name)), std::move(margs), &call))
+                        return false;
+                    out->kids.push_back(std::move(call));
+                }
+                if (obj_needs_dtor(held.type)) {
+                    std::vector<Node> rec_nodes;
+                    eh_push_object(&rec_nodes, node_addr(node_name(held.name)), held.type.struct_id, 0, locals);
+                    for (Node& n : rec_nodes) out->kids.push_back(std::move(n));
+                    DObj obj;
+                    obj.name = held.name;
+                    obj.sid = held.type.struct_id;
+                    if (dscopes.empty()) dscopes.emplace_back();
+                    dscopes.back().push_back(std::move(obj));
+                }
+                init = node_name(held.name);
             }
         }
         if (init.kind == Node::Block && init.text == "init" && decl.type.array_len != 0) init = elide_braces(decl.type, init);
@@ -1259,6 +1432,11 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
         local.has_cval = true;
         local.cval = init.number;
     }
+    if (local.is_const && has_init && init.kind == Node::IntLit && (init.type.base == 5 || init.type.base == 6) &&
+        decl.type.pointers == 0 && !decl.type.is_array() && !decl.type.is_ref && decl.type.base == init.type.base) {
+        local.float_cval = true;
+        local.cval = init.number;
+    }
     bool static_dyn = false;
     std::vector<DynLeaf> static_leaves;
     if (is_static) {
@@ -1281,6 +1459,25 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
             has_init = false;
         }
         global.tls = local_decl_tls;
+        if (cur_fn_inline && !global.tls) {
+            // A static local of an inline function: one object in the program ([dcl.inline] 6), in a COMDAT section
+            // named from the function's symbol, the variable's name and its number among the function's static locals
+            // of that name, the same in every file (Round 36; Global::comdat).
+            std::string base = "__okay_sl_";
+            for (char c : cur_fn_symbol) base += (std::isalnum(static_cast<unsigned char>(c)) || c == '_') ? c : '$';
+            base += "_" + decl.name + "_";
+            int k = 0;
+            while (true) {
+                bool used = false;
+                for (const Global& g : globals)
+                    if (g.name == base + std::to_string(k)) used = true;
+                if (!used) break;
+                ++k;
+            }
+            global.name = base + std::to_string(k);
+            global.is_static = false;
+            global.comdat = true;
+        }
         local.symbol = global.name;
         globals.push_back(global);
     }
@@ -1290,6 +1487,7 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
         // What the initializer taught: a constant's value (`const int k = 8;`).
         Local& placed = (*locals)[placed_at];
         placed.has_cval = local.has_cval;
+        placed.float_cval = local.float_cval;
         placed.cval = local.cval;
         placed.is_const = local.is_const;
     }
@@ -1363,18 +1561,14 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
     }
     if (obj_needs_ctor(decl.type) || obj_needs_dtor(decl.type)) {
         const int sid = decl.type.struct_id;
-        if (decl.type.is_array() && !decl.type.more.empty()) {
-            error = "an array of objects needs one dimension";
-            return false;
-        }
         if (is_static) {
             // A static local object: built the first time control reaches the declaration (a
             // guard flag in a hidden global), destroyed by the program end function.
             if (decl.type.is_array()) {
                 // static C a[N]; or static C a[] = {...}; ([stmt.dcl] 3): every element is made the first time control
                 // passes the declaration, under the guard, and the whole array is destroyed at the program end.
-                if (!decl.type.more.empty()) {
-                    error = "a static local array of objects needs one dimension";
+                if (!decl.type.more.empty() && has_init) {
+                    error = "a static local array of objects of more than one dimension takes no initializer";
                     return false;
                 }
                 Node then_block;
@@ -1538,6 +1732,33 @@ static bool flatten_expr_stmts(const Node& n, std::vector<Node>* out) {
             if (!flatten_expr_stmts(k, out)) return false;
         return true;
     }
+    if (n.kind == Node::If && n.kids.size() == 2) {
+        // `if (h) { e1; e2; }` (the right operand of && or || that needs statements; Round 37) becomes the expression
+        // `h ? (e1, e2, 0) : 0`.
+        std::vector<Node> inner;
+        if (!flatten_expr_stmts(n.kids[1], &inner)) return false;
+        Node zero;
+        zero.kind = Node::IntLit;
+        zero.type.base = 1;
+        Node chain = zero;
+        for (size_t i = inner.size(); i-- > 0;) {
+            Node comma;
+            comma.kind = Node::Binary;
+            comma.op = TComma;
+            comma.type.base = 1;
+            comma.kids.push_back(std::move(inner[i]));
+            comma.kids.push_back(std::move(chain));
+            chain = std::move(comma);
+        }
+        Node tern;
+        tern.kind = Node::Ternary;
+        tern.type.base = 1;
+        tern.kids.push_back(n.kids[0]);
+        tern.kids.push_back(std::move(chain));
+        tern.kids.push_back(std::move(zero));
+        out->push_back(std::move(tern));
+        return true;
+    }
     return false;
 }
 
@@ -1553,10 +1774,64 @@ bool Parser::fold_loop_expr(size_t pre_from, size_t temps_from, Node* e) {
     std::vector<Temp> temps(stmt_temps.begin() + static_cast<std::ptrdiff_t>(temps_from), stmt_temps.end());
     stmt_temps.resize(temps_from);
     Type vt;
-    const bool typed = static_type(*e, &vt);
+    bool typed = static_type(*e, &vt);
     Node value = std::move(*e);
+    if (value.kind == Node::Binary && value.op == TComma && value.kids.size() == 2) {
+        // `p = p.parent_path(), ++depth` as a for loop's step (Round 40, shared/ProjectDelete.hpp through
+        // NetworkManager.cpp): a comma expression has the type of its right operand ([expr.comma] 1).
+        Type rt;
+        if (static_type(value.kids[1], &rt)) {
+            vt = rt;
+            typed = true;
+        }
+    }
+    // `hidden = v`, then the destructors of the expression's temporaries, as parts of the comma chain.
+    auto store_then_end_temps = [&](const std::string& hidden, Node v) {
+        Node assign;
+        assign.kind = Node::Assign;
+        assign.op = TAssign;
+        assign.kids.push_back(node_name(hidden));
+        assign.kids.push_back(std::move(v));
+        parts.push_back(std::move(assign));
+        for (size_t i = temps.size(); i-- > 0;) {
+            Node call;
+            if (!temp_end_call(temps[i], &call)) return false;
+            if (!flatten_expr_stmts(call, &parts)) {
+                error = "a temporary with a destructor in a loop condition is not supported here";
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!temps.empty() && typed && vt.base == 3 && vt.pointers == 0 && !vt.is_array() && value.kind == Node::Unary &&
+        value.op == TStar && !value.kids.empty()) {
+        // `t = sc.Next()` as a for loop's step (Round 37, Md5Reader.cpp): the implicit operator= returns the object it
+        // assigned to, an lvalue; its address is kept while the temporaries are destroyed, and the value is read
+        // through it.
+        Node addr = std::move(value.kids[0]);
+        Type pt;
+        if (static_type(addr, &pt) && pt.pointers > 0) {
+            pt.is_ref = false;
+            pt.is_const = false;
+            Local hidden;
+            hidden.name = "__lc" + std::to_string(tmp_count++);
+            hidden.type = pt;
+            place_local(cur_locals, hidden);
+            if (!store_then_end_temps(hidden.name, std::move(addr))) return false;
+            temps.clear();
+            Node deref;
+            deref.kind = Node::Unary;
+            deref.op = TStar;
+            deref.kids.push_back(node_name(hidden.name));
+            value = std::move(deref);
+        } else {
+            value.kids[0] = std::move(addr);
+        }
+    }
     if (!temps.empty()) {
-        if (!typed || vt.base == 3 || vt.is_array() || vt.base >= 5) {
+        // (A pointer to a class is a number like any other pointer: `for (; Find(std::string(p) + u); ++k)` with Find
+        // returning `const Entry*`, VsCustomNodes.cpp; Round 39.)
+        if (!typed || (vt.base == 3 && vt.pointers == 0) || vt.is_array() || (vt.base >= 5 && vt.pointers == 0)) {
             error = "a temporary with a destructor in a loop condition is not supported here";
             return false;
         }
@@ -1566,20 +1841,7 @@ bool Parser::fold_loop_expr(size_t pre_from, size_t temps_from, Node* e) {
         hidden.type.is_ref = false;
         hidden.type.is_const = false;
         place_local(cur_locals, hidden);
-        Node assign;
-        assign.kind = Node::Assign;
-        assign.op = TAssign;
-        assign.kids.push_back(node_name(hidden.name));
-        assign.kids.push_back(std::move(value));
-        parts.push_back(std::move(assign));
-        for (size_t i = temps.size(); i-- > 0;) {
-            Node call;
-            if (!special_call(temps[i].sid, "<dtor>", node_addr(node_name(temps[i].name)), {}, &call)) return false;
-            if (!flatten_expr_stmts(call, &parts)) {
-                error = "a temporary with a destructor in a loop condition is not supported here";
-                return false;
-            }
-        }
+        if (!store_then_end_temps(hidden.name, std::move(value))) return false;
         value = node_name(hidden.name);
     }
     parts.push_back(std::move(value));
@@ -1629,9 +1891,13 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
     Node range;
     Node list_init;
     bool braced_range = false;
+    bool braced_class = false;
+    int braced_sid = -1;
+    size_t list_temps_from = 0;
     Type range_type;
     if (is(TLBrace)) {
         // for (T x : {a, b, c}): the list is stored in a hidden array that the loop runs over ([stmt.ranged]).
+        list_temps_from = stmt_temps.size();
         if (!parse_init(&list_init)) return false;
         if (!expect(TRParen, "')'")) return false;
         if (list_init.kids.empty()) {
@@ -1649,8 +1915,7 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
             }
             elem_type.is_ref = false;
             if (elem_type.is_array()) {
-                elem_type = peel_array(elem_type);
-                elem_type.pointers += 1;
+                elem_type = array_decay(elem_type);
             }
         } else {
             bool imp = false;
@@ -1668,15 +1933,35 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
         range = node_name(array_local.name);
         range_type = array_local.type;
         braced_range = true;
+        // for (const std::string& p : {org, app}): elements of a class are made by their constructors from the
+        // list's values (copy-initialization, [dcl.init.list] 5) and destroyed after the loop (Round 37; before,
+        // "initializer must be a constant", 3 files).
+        braced_class = elem_type.base == 3 && elem_type.pointers == 0 && !elem_type.is_array() && elem_type.struct_id >= 0 &&
+                       (obj_needs_ctor(elem_type) || obj_needs_dtor(elem_type));
+        braced_sid = elem_type.struct_id;
     } else if (!parse_expr(0, &range)) {
         return false;
     } else if (!expect(TRParen, "')'")) {
         return false;
     }
     const size_t after_range = at;
-    if (!braced_range && !static_type(range, &range_type)) {
+    if (!braced_range && range.kind == Node::StringLit) {
+        // for (char16_t c : u"dgimsuy") ([stmt.ranged], [lex.string] 6; Round 33, JsRegExp.cpp): a string literal is an
+        // array of its code units and the zero after them.
+        range_type = range.type;
+        range_type.pointers = 0;
+        const int unit = range_type.base == 2 ? 1 : range_type.base == 4 ? 2 : 4;
+        range_type.array_len = static_cast<int>((range.text.size() + 1) / static_cast<size_t>(unit));
+    } else if (!braced_range && !static_type(range, &range_type)) {
         error = "a range for needs an array of known length";
         return false;
+    }
+    if (!braced_range && range.kind == Node::Field && range_type.pointers > 0 && !range_type.is_array() &&
+        cur_class >= 0) {
+        // An array the lambda captured by reference (WebFont.cpp:248, `[&] { for (std::int16_t& v : box) ... }`): the
+        // member is the first element's address, and the array's length is the captured array's (Round 38).
+        const auto ra = structs[static_cast<size_t>(cur_class)].ref_arrays.find(range.text);
+        if (ra != structs[static_cast<size_t>(cur_class)].ref_arrays.end()) range_type = ra->second;
     }
     if (!braced_range && range.kind == Node::Call && range_type.base == 3 && range_type.pointers == 0 &&
         !range_type.is_array() && range_type.struct_id >= 0 && cur_locals != nullptr) {
@@ -1824,6 +2109,17 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
         if (!parse_type(&declared, &imp, &exp)) return false;
     }
     const int saved_depth = scope_depth;
+    if (braced_class) {
+        // The list's objects live around the loop: a return or a throw in the body destroys them too.
+        dscopes.emplace_back();
+        if (class_needs_dtor(structs[static_cast<size_t>(braced_sid)])) {  // (a Vec2 has nothing to destroy)
+            DObj list_obj;
+            list_obj.name = range.text;
+            list_obj.sid = braced_sid;
+            list_obj.count = range_type.array_len;
+            dscopes.back().push_back(list_obj);
+        }
+    }
     push_scope();
     dscopes.emplace_back();
     Local index;
@@ -1929,7 +2225,23 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
     *out = Node{};
     out->kind = Node::Block;
     out->text = "scope";
-    if (braced_range) {
+    if (braced_range && braced_class) {
+        // Each element made from its value, or from its own braced list (`{"walk", &b}` after a first
+        // `std::pair<const char*, const std::string*>{...}`, ModelImportCharacter.cpp; Round 39: before, the list was one
+        // argument and no constructor matched), as the elements of a local array are (array_init_calls).
+        if (range.kind != Node::Name || !array_init_calls(range.text, range_type, list_init, &out->kids)) {
+            if (error.empty()) error = "cannot make the range's list";
+            return false;
+        }
+        // The temporaries the list's values needed (T(a), a + "!") end with the range's initializer, once the array's
+        // objects are made from them ([class.temporary] 4), so a return in the body does not leave them alive.
+        for (size_t i = stmt_temps.size(); i-- > list_temps_from;) {
+            Node call;
+            if (!temp_end_call(stmt_temps[i], &call)) return false;
+            out->kids.push_back(std::move(call));
+        }
+        if (stmt_temps.size() > list_temps_from) stmt_temps.resize(list_temps_from);
+    } else if (braced_range) {
         Node store;
         store.kind = Node::Assign;
         store.number = 1;
@@ -1954,6 +2266,12 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
         out->kids.push_back(std::move(stmt));
     }
     out->kids.push_back(std::move(loop));
+    if (braced_class) {
+        std::vector<Node> list_dt;
+        if (!dtor_nodes(dscopes.size() - 1, &list_dt)) return false;
+        for (Node& n : list_dt) out->kids.push_back(std::move(n));
+        dscopes.pop_back();
+    }
     if (iter_class && obj_needs_dtor(iter_type)) {
         for (const std::string& n : {range_end.name, index.name}) {
             Node call;

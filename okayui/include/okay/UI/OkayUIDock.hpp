@@ -43,6 +43,7 @@ public:
         std::vector<std::string> tabs;    // leaf only
         int active = 0;                   // leaf only: index of the chosen tab
         bool noTabBar = false;            // leaf only: no tab strip (SetNoTabBar); never saved, the host sets it again each frame
+        std::string held;                 // leaf only: the tab the person chose while another is shown in its place (ShowInstead); Save writes it
         Rect rect;                        // from the last Compute
         bool IsSplit() const { return child[0] != 0; }
     };
@@ -58,6 +59,10 @@ public:
     const std::vector<Floating>& FloatingWindows() const { return floating_; }
     int NodeOf(const std::string& window) const;     // the leaf holding the window, 0 when it floats or is unknown
     bool Contains(const std::string& window) const;
+    /// The name the layout holds for `window`: the name itself, or one with the same "###" id (Dear ImGui's rule: "Console  [x 3]###Console" and
+    /// "Console###Console" are one window whose title text changes). Empty when the layout does not hold it. Every edit that adds a window
+    /// renames such an entry instead of adding a second one, and Load drops a second entry of one id.
+    std::string SameWindowName(const std::string& window) const;
     bool IsFloating(const std::string& window) const;
     const Floating* FindFloating(const std::string& window) const;
     std::vector<std::string> Windows() const;        // every window, docked first (tree order) then floating
@@ -77,6 +82,12 @@ public:
     /// Remove the window from the layout altogether (a closed tab).
     bool Close(const std::string& window);
     bool SetActive(const std::string& window);       // choose its tab
+    /// Show `window`'s tab in place of the chosen one for now (the chosen window is not drawn this frame, e.g. while a program starts):
+    /// the chosen one is held, Save writes it as the leaf's choice, and ChosenHeld gives it back. A later SetActive (the person's choice)
+    /// drops it. Round 7: the side tabs came back on the Inspector after a restart because this replaced the saved choice.
+    bool ShowInstead(const std::string& window);
+    /// The tab held by ShowInstead in `leaf` (empty for none or when it left the leaf).
+    std::string ChosenHeld(int leaf) const;
     /// Give a window a new name in place (its tab, floating entry and minimum size keep their places). False when `from` is unknown, `to` is
     /// not a good name or is already in the layout.
     bool Rename(const std::string& from, const std::string& to);
@@ -119,6 +130,7 @@ private:
     int NewId();
     bool RemoveWindowFromTree(const std::string& window, int* sourceLeaf);
     void CollapseIfEmpty(int leaf);
+    void AdoptSameId(const std::string& window);   // an added window whose "###" id the layout holds under another title: that entry takes the title
     bool Rebuild(Raw& raw, int* repairs);
     float MinWOf(const std::string& w) const;
     float MinHOf(const std::string& w) const;
@@ -166,7 +178,11 @@ std::string DockSaveLayout();
 bool DockLoadLayout(const std::string& blob, int* repairs = nullptr);
 /// One tab of the last DockSpace, for hosts that draw over the strips or ask where a tab is (the node, its place in the node, its rectangle in
 /// screen pixels, the width it would like when the strip is not squeezed, and whether it is the chosen tab). Empty before the first DockSpace.
-struct DockTabInfo { std::string window; int node = 0; int index = 0; Rect rect; float idealWidth = 0.0f; bool selected = false; };
+/// `shown` is where the tab is drawn: while a tab is dragged along its strip it follows the pointer and the others slide to their new places
+/// over a few frames (`rect` is where each one belongs at once, and what clicks and hosts use).
+// held: the tab is being dragged along its strip (it is drawn over the others, under the pointer; a host drawing on tabs draws on it last).
+/// cut: the tab is narrower than its label, which ends in "..." (the dock shows the whole name in a tooltip over it).
+struct DockTabInfo { std::string window; int node = 0; int index = 0; Rect rect; float idealWidth = 0.0f; bool selected = false; Rect shown; bool held = false; bool cut = false; };
 std::vector<DockTabInfo> GetDockTabs();
 /// The area given to the last DockSpace (zero size before the first one) and the height of a tab strip.
 Rect GetDockArea();
@@ -177,7 +193,13 @@ void SetDockTrailingReserve(int leaf, float width);
 /// The rectangle of a leaf's tab strip (the last DockSpace); empty for an unknown leaf or one without a strip.
 Rect GetDockStripRect(int leaf);
 /// What a drag in progress would do now (for hosts and tests): the node, the side and the preview rectangle.
-struct DockDropInfo { bool active = false; bool rootEdge = false; int node = 0; DockSide side = DockSide_Center; Rect preview; std::string window; };
+// The drop a drag would make now: `active` with the node and side it docks to (`preview`: the area the window would fill), or, while a
+// docked tab is dragged away from every target, `floats` with `preview` the rectangle it would float in. `cancelled`: the drag was
+// cancelled (Escape or the right button) and waits for the left button to come up.
+struct DockDropInfo { bool active = false; bool rootEdge = false; int node = 0; DockSide side = DockSide_Center; Rect preview; std::string window;
+                      bool floats = false; bool fromTab = false; };
+/// Is a tab or a floating window being dragged with the dock (a drop target or a float is shown)?
+bool DockDragging();
 DockDropInfo GetDockDrop();
 
 } // namespace OkayUI

@@ -288,3 +288,13 @@ char *getenv(char *name) {
 /* errno (ISO C 7.5): one int for the program (one thread). <cerrno> makes errno (*__okay_errno()). */
 int __okay_errno_value;
 int *__okay_errno(void) { return &__okay_errno_value; }
+
+/* rand and srand (ISO C 7.22.2): the linear congruential generator of the example in ISO C 7.22.2.2
+ * p5 (next = next * 1103515245 + 12345, the result bits 16 to 30), RAND_MAX 32767; seed 1 when srand
+ * was not called. The sequence is not glibc's (the standard leaves it to the implementation). */
+static unsigned long gRandNext = 1;
+int rand(void) {
+    gRandNext = gRandNext * 1103515245 + 12345; /* dup-allow: our libc for compiled programs, ISO C's example */
+    return (int)((unsigned int)(gRandNext / 65536) % 32768);
+}
+void srand(unsigned int seed) { gRandNext = seed; }

@@ -1,7 +1,8 @@
 // <cstdlib> for okay-cc (ISO/IEC 14882 [cstdlib.syn], ISO C 7.22). Our own header: the memory and
 // number functions of lib/alloc.c, lib/exit.c, lib/str.c and lib/extra.c (atoi, atol, atoll, the strtol
-// family, strtod, strtof, atof), getenv (lib/extra.c) and abs for the integer types.
+// family, strtod, strtof, atof), getenv, rand and srand (lib/extra.c) and abs for the integer types.
 #pragma once
+#define RAND_MAX 32767
 extern "C" {
 void *malloc(unsigned long n);
 void *calloc(unsigned long n, unsigned long size);
@@ -20,6 +21,8 @@ double strtod(const char *s, char **end);
 float strtof(const char *s, char **end);
 double atof(const char *s);
 char *getenv(const char *name);
+int rand(void);
+void srand(unsigned int seed);
 }
 namespace std {
 extern "C" {
@@ -40,9 +43,12 @@ double strtod(const char *s, char **end);
 float strtof(const char *s, char **end);
 double atof(const char *s);
 char *getenv(const char *name);
+int rand(void);
+void srand(unsigned int seed);
 }
 typedef unsigned long size_t;
 inline int abs(int x) { return x < 0 ? -x : x; }
 inline long abs(long x) { return x < 0 ? -x : x; }
 inline long labs(long x) { return x < 0 ? -x : x; }
+inline long long llabs(long long x) { return x < 0 ? -x : x; }  // (C 7.22.6.1)
 }  // namespace std

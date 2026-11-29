@@ -8,7 +8,6 @@ Areas: 6, 9, 52. Rows ids start `V-PH-`. `V-PH-S<area>` rows are smoke tests bui
 
 - [ ] **V-PH-001** Vehicle (get in and drive) template (steps unverified)
   - **Map:** 6, 4. **Where:** editor, File > New Project...
-  - **Needs:** a release that contains PR #887 (not merged when this was written); on older releases use V-PH-002
   - **Steps:** (steps unverified: could not be confirmed against the code)
     1. Choose **File > New Project...** and the template Vehicle (get in and drive) (group Game kits).
     2. Press Play. Walk to the left door of the red car with W A S D; a prompt says Drive. Press E.
@@ -24,7 +23,7 @@ Areas: 6, 9, 52. Rows ids start `V-PH-`. `V-PH-S<area>` rows are smoke tests bui
     1. Choose **File > Open...** and open `examples/vehicle/vehicle_test.okayscene` (in the release, the `examples` folder next to `OkaySpace.exe` if it is shipped; see try_it.md).
     2. Press Play and use E, W A S D and Space as in V-PH-001.
   - **You should see (expected, not yet seen on Windows):** the same get-in, drive, get-out and ride behaviour.
-  - **Known partial:** the release may not ship the `examples` folder yet (PR #887); then open the scene from a source checkout. The headless test `vehicle_seat` covers the logic.
+  - **Known partial:** the headless test `vehicle_seat` covers the logic; not run in a real window by us.
   - **More:** [../../try_it.md](../try_it.md)
 
 - [ ] **V-PH-003** Vehicle (3D) template with suspension
@@ -103,7 +102,7 @@ Areas: 6, 9, 52. Rows ids start `V-PH-`. `V-PH-S<area>` rows are smoke tests bui
   - **Steps:** (steps unverified: taken from the map, not clicked) open the program or window named for each sub-area below and try its main action.
     - 9.1 Nav mesh bake and queries [Works]. Where: View > Editors & Tools > Navigation (Add Nav Mesh Surface, Bake, Clear); Scene view mesh overlay; Add...
     - 9.2 Nav agents and obstacles [Works]. Where: Add Component > Gameplay > Nav Mesh Agent and Nav Mesh Obstacle (box or capsule, Carve fields, red carve...
-    - 9.3 Grid pathfinding (part of Navigation) [Works]. Where: Add Component > Gameplay > Grid Path Agent (2D), Grid Movement Costs, Grid Obstacle (2D) (listed with the Nav...
+    - 9.3 Grid pathfinding (older) [Works]. Where: Add Component > Gameplay > Grid Path Agent (2D), Grid Movement Costs, Grid Obstacle (2D). Inspector labels...
     - 9.4 Behavior trees [Works]. Where: View > Editors & Tools > Behavior Tree; Add Component > Gameplay > Behavior Tree Runner; double-click a...
     - 9.5 NPCs and perception [Works]. Where: Add Component > Gameplay > NPC Controller; Inspector groups for movement, perception, aggression, combat
     - 9.6 Nav areas and off-mesh links [Works]. Where: Add Component > Gameplay > Nav Mesh Modifier and Nav Mesh Link; Nav Mesh Agent > Area Mask; Navigation window...

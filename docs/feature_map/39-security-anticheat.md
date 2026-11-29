@@ -74,7 +74,7 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Docs:** `docs/online/anticheat.md` (P2: session tickets, The ticket service)
 - **Tests:** `net_anticheat_p2` (verifies tickets the TypeScript signer made, per docs), `anticheat_backend`, `ticket_client` (scripted service plus a real local HTTP service, a real ticket-requiring server and the join gate), CI job `ticket-and-script-tests` (`ticket_test.ts` on Node 22)
 - **Status:** Partial - the whole flow is wired and tested against a fake local service (player and launcher call the ticket request before joining; banned answers refresh `ac_my_bans`); the function is not deployed, so it has never run against the real service
-- **Open:** deploy the function and create the key pair (the owner's step, ROADMAP "Waiting on Iman"), then put an `okay_tickets.cfg` with `mode required` next to each game that joins ticket servers; the join waits for the ticket request (up to about 12 s, no repaint meanwhile); a server does not announce that it needs tickets, so the client goes by its own config (without the file a game joins without a ticket and the server refuses it); the launcher's early ban check runs only when the config is beside the launcher or the scene; the Windows native HTTP path has no per-request timeout of its own
+- **Open:** deploy the function and create the key pair (the owner's step, ROADMAP "Waiting on the owner"), then put an `okay_tickets.cfg` with `mode required` next to each game that joins ticket servers; the join waits for the ticket request (up to about 12 s, no repaint meanwhile); a server does not announce that it needs tickets, so the client goes by its own config (without the file a game joins without a ticket and the server refuses it); the launcher's early ban check runs only when the config is beside the launcher or the scene; the Windows native HTTP path has no per-request timeout of its own
 - **Related:** 39.6, 39.7, 17.2, 41.6
 - **Words:** session ticket, okt1, ed25519, ticket service, Edge function, Supabase, ticketKey, ticketAudience, cnf, key binding, ban at ticket issue, OKAY_TICKET_SEED
 - **Seen as:** "server misconfigured: ticketKey without ticketAudience"; a banned player can still join a server that doesn't require tickets; a ticket rejected as expired
@@ -168,7 +168,7 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Ask me like:** "add a second trusted key for rotation", "why does my configure fail on the key list?"
 
 ### 39.8 Relay hardening
-- **System:** Relay
+- **System:** Relay Server
 - **What:** The relay is reachable from the internet, so it trusts nothing: it forwards only host to client within one session, hands out unguessable slots, makes a spoofed hello useless, and caps everything.
 - **Parts:**
   - 39.8.1 Session isolation - `Net/RelayServer` - data flows only between a session's host and its other peers, never peer to peer or across sessions (#254)

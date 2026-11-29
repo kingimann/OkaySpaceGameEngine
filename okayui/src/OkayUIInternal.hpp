@@ -2,7 +2,8 @@
 // Private shared state and helpers of the OkayUI toolkit (okayui/src/OkayUI*.cpp). The toolkit keeps its state in file-scope
 // variables; the families that were split out of OkayUI.cpp (tooltips, tables, draw list; O1 in docs/engine/modularization_plan.md) reach it through these
 // declarations. Not part of the public API (that is okay/UI/OkayUI.hpp). Definitions stay in OkayUI.cpp.
-#include <SDL.h>
+#include <cmath>
+#include <cstdint>
 #include <functional>
 #include "okay/UI/OkayUI.hpp"
 #include "okay/Graphics/Font.hpp"
@@ -10,6 +11,14 @@
 #include "okay/Graphics/TtfFont.hpp"   // okay::TtfFont: the fallback fonts g_fbFonts
 
 namespace OkayUI {
+
+// The batch's own vertex, colour and rectangle types (the public DrawVertex has the same 20-byte layout; see the
+// static_asserts in OkayUI.cpp).
+struct VtxPoint { float x, y; };
+struct VtxColor { unsigned char r, g, b, a; };
+struct BatchVertex { VtxPoint position; VtxColor color; VtxPoint tex_coord; };
+struct PxRect { int x, y, w, h; };
+
 namespace ui_core {
 
 // Fixed-capacity geometry batch. Text is drawn as one small quad per lit font
@@ -22,13 +31,13 @@ extern int g_dropped;
 extern bool g_rowClipper;
 extern bool g_cullRow;
 inline void noteDrop() { ++g_dropped; }
-extern SDL_Vertex g_verts[kMaxVerts];
+extern BatchVertex g_verts[kMaxVerts];
 extern int g_nv;
 extern int g_idx[kMaxIdx];
 extern int g_ni;
 // Overlay batch: popups (Combo lists) and tooltips draw here, then it's appended
 // AFTER the main batch each frame so it composites on top of later widgets.
-extern SDL_Vertex g_ovVerts[kMaxVerts];
+extern BatchVertex g_ovVerts[kMaxVerts];
 extern int g_onv;
 extern int g_ovIdx[kMaxIdx];
 extern int g_oni;
@@ -37,12 +46,12 @@ extern bool g_toOverlay;
 // solid-white patch, so shapes + text share one texture (and one draw call). Spans
 // carry kAtlasTex as a placeholder; EndFrame swaps in the renderer's real texture.
 extern bool g_look;
-extern SDL_Texture* g_defTex;
+extern Tex g_defTex;
 extern float g_whiteU, g_whiteV;
 // Texture changes inside the overlay batch (fallback-font text in toasts and
 // popups): the overlay index each starts at. mergeOverlay turns them into spans.
 // An overlay span carries its texture and, since popups may hold clipped child regions (a scrolling list in a modal), its clip rectangle.
-struct OverlaySpan { int startIdx; SDL_Texture* tex; bool clipOn = false; int clipX = 0, clipY = 0, clipW = 0, clipH = 0; };
+struct OverlaySpan { int startIdx; Tex tex; bool clipOn = false; int clipX = 0, clipY = 0, clipW = 0, clipH = 0; };
 constexpr int kMaxOvSpans = 128;
 extern OverlaySpan g_ovSpans[kMaxOvSpans];
 extern int g_clipBase;
@@ -53,21 +62,21 @@ extern int g_novSpans;
 // clip state and a texture, so scrolling child regions can clip and Image() can bind a
 // texture. A span records the index where a state begins; EndFrame draws each range
 // with the matching clip rect + texture. The overlay batch is never clipped.
-struct DrawSpan { int startIdx; bool on; SDL_Rect rect; SDL_Texture* tex; };
+struct DrawSpan { int startIdx; bool on; PxRect rect; Tex tex; };
 constexpr int kMaxSpans = 1024;   // 128 before window z-order, then 256: reordering adds a span per window segment (the editor's frame went past 256 and was left unordered)
 extern DrawSpan g_spans[kMaxSpans];
 extern int g_nspans;
-extern SDL_Rect g_clipStack[16];
+extern PxRect g_clipStack[16];
 extern int g_clipTop;
 // Current draw state; a span is emitted whenever clip or texture changes.
 extern bool g_curClipOn;
-extern SDL_Rect g_curClipRect;
-extern SDL_Texture* g_curTex;
+extern PxRect g_curClipRect;
+extern Tex g_curTex;
 // Record a span at the current index position (coalescing if no geometry was added
 // since the previous span).
 void pushSpan();
 // Switch the bound texture for subsequent geometry (nullptr = untextured/flat color).
-void setTexture(SDL_Texture* t);
+void setTexture(Tex t);
 extern Input g_in;
 // Item state for the IsItem* queries: the id of the last widget that registered itself, and which id was
 // active when the frame began (so "activated" and "deactivated" are edges). place() clears g_lastId.
@@ -84,7 +93,9 @@ struct PopupSlot { int id = 0; bool open = false; bool used = false; float x = 0
                    unsigned long long opened = 0, drawn = 0;   // the frame it was last opened, and the last frame its body was begun (ListOpenPopups)
                    char name[48] = {0};              // the name it was opened or begun with (empty when opened by id only)
                    bool combo = false; float boxTop = 0, boxRight = 0;
-                   float fixedH = 0.0f; };   // a modal given a height (SetNextWindowSize): its box is that tall and GetContentRegionAvail ends at it   // a combo's list: placed around its box as Dear ImGui places one
+                   float fixedH = 0.0f;
+                   bool leastW = false; float shownW = 0.0f;
+                   unsigned long long defFocusFor = ~0ull; };   // defFocusFor: the opening (its `opened` frame) SetItemDefaultFocus already gave the focus for   // shownW: the width it was drawn at last frame   // an auto-resizing modal given a width: that width is its least (BeginPopupModal, beginPopupBody)   // a modal given a height (SetNextWindowSize): its box is that tall and GetContentRegionAvail ends at it   // a combo's list: placed around its box as Dear ImGui places one
 // Every combo box and menu keeps a slot. When all are taken (an editor with many hosted panels has more combos than slots), the closed
 // slot that was asked for longest ago is given to the new id: a closed popup has nothing worth keeping but its last place.
 PopupSlot* popupSlot(int id, bool create);
@@ -133,6 +144,9 @@ struct LayoutState {
     float sameLineSpacing = -1.0f;
     bool  sameLineAbs = false; float sameLineX = 0;   // SameLine(offsetFromStartX): the next item starts exactly at sameLineX (left of the last item too)
     float indent = 0.0f;            // TreeNode indentation of the content's left edge
+    // StyleVar_LabelColumn: the row a field with its label in the column started (window seed and frame too), so a labelled field put
+    // after it with SameLine goes to a row of its own with its label in the column as well (LabelColumn)
+    float colRowY = 0.0f; int colRowSeed = 0; long long colRowFrame = -1;
     float bottom = 0.0f;            // bottom of the visible content area (GetContentRegionAvail)
     float maxRight = 0.0f;          // right edge of the furthest item placed (window auto-resize measures it)
     int   seed = 0;                 // window id, mixed into label->id hashing
@@ -239,13 +253,16 @@ inline float labelW(const char* s) { return s && *s ? fMeasure(s) * g_theme.text
 // Item-width override: SetNextItemWidth (one-shot) / PushItemWidth (scoped). availW()
 // returns this instead of the full remaining width when set, so callers can size a
 // widget explicitly. Always clamped to what actually remains on the line.
+// SetNextItemWidth's one-shot width; kItemWUnset when none was set (not -1: SetNextItemWidth(-1) is Dear ImGui's "to the right edge",
+// round 7: it read as unset and a pushed item width applied instead, the Inspector's object name stopped short of the edge)
+constexpr float kItemWUnset = -3.0e38f;
 extern float g_nextItemW;
 // Remaining width from the next item's left edge to the content's right edge.
 float availW();
 void place(float w, float h, float& x, float& y);
 extern bool g_prevInOverlay;   // the last item is a row of an open menu list: IsItemHovered asks the overlay rule (place() clears it)
-inline SDL_Color toColor(const unsigned char c[4]) {
-    SDL_Color sc; sc.r = c[0]; sc.g = c[1]; sc.b = c[2]; sc.a = c[3];
+inline VtxColor toColor(const unsigned char c[4]) {
+    VtxColor sc; sc.r = c[0]; sc.g = c[1]; sc.b = c[2]; sc.a = c[3];
     if (g_disCount > 0 && !g_rawDraw) {   // inside BeginDisabled: halfway to the panel colour, alpha kept
         const unsigned char* p = g_theme.panel;   // (so stacked layers of one widget do not blend through each other)
         sc.r = (unsigned char)((sc.r + p[0]) / 2); sc.g = (unsigned char)((sc.g + p[1]) / 2); sc.b = (unsigned char)((sc.b + p[2]) / 2);
@@ -256,7 +273,8 @@ void quad(float x, float y, float w, float h, const unsigned char c[4]);
 // A textured quad: binds `tex`, samples uv [u0,v0]..[u1,v1], modulated by `tint`
 // (use white for the raw image). Reverts to the untextured state afterward so the
 // next flat quad starts a new span. Textured geometry always goes to the main batch.
-void texQuad(float x, float y, float w, float h, SDL_Texture* tex, float u0, float v0, float u1, float v1, const unsigned char tint[4]);
+void texQuad(float x, float y, float w, float h, Tex tex, float u0, float v0, float u1, float v1, const unsigned char tint[4]);
+void texPoly(Tex tex, const Vec2* p, const Vec2* uv, int n, const unsigned char tint[4]);   // a textured convex fan, in the active batch
 // A quad from four arbitrary corners (for rotated/skewed shapes and thick lines).
 void quadPts(float ax, float ay, float bx, float by, float cx, float cy, float dx, float dy, const unsigned char c[4]);
 // An axis-aligned quad whose four corners each have their own color; the GPU
@@ -277,7 +295,7 @@ void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int 
 void rrect(float x, float y, float w, float h, float rad, const unsigned char c[4]);
 // Text with characters the atlas lacks: every glyph from the engine font `f`, bound
 // to its atlas (a span of its own; in the overlay, an overlay span).
-void bindTexture(SDL_Texture* t);
+void bindTexture(Tex t);
 // Draw a C string from the 8x8 bitmap font, each lit pixel a `s`x`s` quad.
 void drawText(float x, float y, const char* str, float s, const unsigned char c[4]);
 // `c` with its alpha scaled (0..1), into `out`.
@@ -320,6 +338,25 @@ void menuBarReset();
 void regionReset();   // OkayUI_Windows.cpp: regions left open are forgotten (BeginFrame, ResetState)   // a BeginMenuBar left without EndMenuBar is forgotten (BeginFrame, ResetState)
 extern int g_menuDepth;
 extern bool g_framedWidgets;
+extern float g_labelCol;
+extern bool g_frameBorder;   // StyleVar_FrameBorderSize above 0 (controlBox and text fields draw an outline)
+extern bool g_alignFrameNext;   // AlignTextToFramePadding: the next text line is a frame tall (cleared by place())
+// StyleVar_LabelColumn (see OkayUI.hpp): made at the start of a labelled field, before its place(). When the column applies (`on`) the
+// field is placed after the column and draws no label of its own; placed(y, h), called right after place(), draws the label in the
+// column; at the end of the field the item's rectangle is widened over the label.
+struct LabelColumn {
+    bool on = false;
+    explicit LabelColumn(const char* label);
+    void placed(float y, float h);
+    void finish();   // widen the item's rectangle now (before a popup body begins, which has its own layout); the destructor then does nothing
+    ~LabelColumn();
+    LabelColumn(const LabelColumn&) = delete;
+    LabelColumn& operator=(const LabelColumn&) = delete;
+private:
+    bool done = false;
+    float left = 0.0f, col = 0.0f, savedIndent = 0.0f;
+    char text[128] = {0};
+};
 extern bool g_escapeUsed;
 extern bool g_dblClick;
 extern float g_popupPadX, g_popupPadY, g_popupW, g_innerX;
@@ -344,6 +381,40 @@ void softShadow(float x, float y, float w, float h, float rad);
 void elevation(float x, float y, float w, float h, float rad, int depth);
 void ringRect(float x, float y, float w, float h, float rad, float t, const unsigned char c[4]);
 void focusRing(float x, float y, float w, float h, float rad);
+// Keyboard focus moved with Tab and Shift+Tab (docs/ui/own_ui_toolkit.md section 35). Each focusable control calls navItem with its box
+// every frame it is drawn; the list of one frame is the Tab order of the next (submission order, one window or popup at a time). The
+// control with the keyboard focus gets the focus ring while the keyboard was used last; Space or Enter acts on it (navItem returns true).
+// A text field reached with Tab takes the keyboard (g_focus) with its text selected.
+// Round 6: sliders and drags (NavKind::Value: Left / Right step the value), selectable rows, menu rows in popups and tree rows (NavKind::Row
+// and NavKind::Tree: Up / Down move along the rows of the window, Left / Right close and open a tree row) are in it too. A run of rows next
+// to each other is one Tab stop (a list is reached with Tab, walked with the arrows); in an open popup with nothing focused, Down and Up
+// go to its first and last row.
+enum class NavKind : unsigned char { Control, Text, Value, Row, Tree };
+struct NavEntry { int id = 0, win = 0; float wx = 0, wy = 0, ww = 0, wh = 0; bool text = false; NavKind kind = NavKind::Control; bool popup = false; };
+struct NavState {
+    static constexpr int kMax = 512;
+    int id = 0, activate = 0, selectAll = 0;
+    int step = 0;          // -1 / +1: Left / Right on the focused value control or tree row this frame
+    int reveal = 0;        // the row the arrows just moved to: scrolled into view when it is drawn
+    int back = 0;          // what had the focus before the arrows went into a popup: it gets the focus back when the popup closes
+    int fromDefault = 0;   // the control SetItemDefaultFocus gave the focus to in a modal: let go of when it is no longer drawn (the modal closed)
+    bool visible = false;
+    int nPrev = 0, nNow = 0;
+    NavEntry prev[kMax], now[kMax];
+    bool childOff[8] = {};   // per open child region (g_childStack): begun with Window_NoNav / Window_NoNavInputs
+};
+extern NavState g_nav;
+bool navItem(int id, float x, float y, float w, float h, float rad, bool text = false);
+// A value control (slider, drag) in the Tab order: -1 / +1 when Left / Right is pressed on it (held: repeats), else 0.
+int navValue(int id, float x, float y, float w, float h, float rad);
+// A row (kind Row or Tree) in the Tab order and the arrow-key walk: true when Space or Enter acts on it; *step is Left / Right on it.
+bool navRow(int id, float x, float y, float w, float h, float rad, NavKind kind, int* step = nullptr);
+// The ring of a focused row, drawn by the row after its own fill (inside its edge: rows touch).
+void navRowRing(int id, float x, float y, float w, float h, float rad);
+void navFrameStart();
+// SetItemDefaultFocus (OkayUICompat.hpp): in a modal that is appearing, the last item gets the keyboard focus and its ring, once per opening,
+// unless a text field has the keyboard; Enter or Space then presses it (round 8: the editor's Save / Cancel dialogs had no default button).
+void defaultFocusHere();
 void controlBox(float x, float y, float w, float h, float rad, const unsigned char* fill);
 const unsigned char* mixColor(const unsigned char a[4], const unsigned char b[4], float t, unsigned char out[4]);
 void animFrame(double now);
@@ -381,6 +452,13 @@ struct CurMenu {
     // popup's row height and padding (Dear ImGui's menu rows: one text line plus the item spacing), so it matches the popup.
     float rowH = 0.0f, textInset = 10.0f;
     bool  fromPopup = false;
+    // A chain of sub-menus opened from a popup's row: the lists are drawn in the order they are submitted, so the popup's later rows would
+    // be drawn over a list that lies on it (the editor's tab menu: "Add Tab > World & Gameplay" turned back onto the menu and both were
+    // unreadable). [chainX0, chainX1) is the width the popup's row and the open lists of the chain take; a new list goes beside all of
+    // them, on the side the chain was going (`leftward`: it turned left for want of room), and only overlaps them when neither side has room.
+    // `anchorR`: a list placed to the left ends there (it keeps that edge when it widens).
+    bool  leftward = false;
+    float chainX0 = 0.0f, chainX1 = 0.0f, anchorR = 0.0f;
     // Kept inside the display: the list starts higher when last frame's height would run past the bottom; when it is taller than the
     // display it shows the band [clipY0, clipY1) and scrolls by whole rows (the wheel over it, or the keyboard highlight).
     float clipY0 = 0.0f, clipY1 = 0.0f;
@@ -416,10 +494,12 @@ struct ChildSave {
 extern ChildSave g_childStack[8];
 constexpr float kScrollbarW = 10.0f;
 struct PopupCtx { LayoutState lay; int id; float x, y, w; float* hSlot; float* wSlot; float padX, padY; bool exact;
+                  bool scrolls = false; float boxH = 0, scroll = 0;   // a modal taller than the display: the content height shown and how far it is scrolled
                   float subX0 = 0, subY0 = 0, subX1 = 0, subY1 = 0;
                   int clipBase = 0;      // (clipBase: g_clipBase before the popup began) the sub-menu lists opened from its rows this frame (a press there is inside)
-                  bool menu = false, wasOverlay = false;
-                  int childTop = 0; };   // g_childTop when it began: a child region begun inside it is deeper   // menu: the body of an open menu's list (CurMenu::body); wasOverlay: g_toOverlay before it
+                  bool menu = false, wasOverlay = false;   // menu: the body of an open menu's list (CurMenu::body); wasOverlay: g_toOverlay before it
+                  int childTop = 0;      // g_childTop when it began: a child region begun inside it is deeper
+                  bool capped = false; };   // a modal as wide as the display allows: a text line too long for it wraps
 constexpr int kPopupStackMax = 8;   // popups and open menu lists, nested
 extern PopupCtx g_popupStack[kPopupStackMax];
 extern int g_popupTop;
@@ -429,6 +509,7 @@ struct WinSlot { int id = 0; float x = 0, y = 0; bool used = false; float w = 0,
                  float scroll = 0, maxScroll = 0;   // content scroll and the most it could scroll last frame
                  float autoW = 0, autoH = 0; bool measured = false;   // AlwaysAutoResize: the content's size from last frame
                  int fitAxes = 0; float fitW = 0, fitH = 0;  // SetNextWindowSize with a 0 axis: 1 = fit the width, 2 = the height, to the content once (the other axis is fitW / fitH)
+                 bool pivPending = false; float pivAtX = 0, pivAtY = 0, pivX = 0, pivY = 0;   // a pivot position kept once, taken while the window was still being measured: placed again with the measured size
                };
 extern WinSlot g_wins[64];
 struct NextCollapse { bool set = false; bool value = false; int cond = 0; };
@@ -446,6 +527,9 @@ struct VisLabel {
 };
 
 inline float visW(const char* s) { return s && *s ? labelW(VisLabel(s).b) : 0.0f; }
+/// `text` into `out` (cap bytes), cut on whole UTF-8 characters and ended with "..." so that it is at most `room` wide (labelW); the whole
+/// text when it fits, "..." alone when nothing else does. One rule for buttons, the label column and dock tabs.
+void fitWithDots(const char* text, float room, char* out, std::size_t cap);
 inline float leftEdge() { return g_lay.ox + g_lay.indent; }
 inline float fullW()    { return g_lay.contentW - g_lay.indent; }
 // Where the next item's left edge will land (honors a pending SameLine).
@@ -496,7 +580,7 @@ inline void registerWindowRect(int id, unsigned long long z, float x, float y, f
     if (g_wCurN < 64) g_wCur[g_wCurN++] = WinRect{id, z, x, y, w, h};
 }
 // Geometry of each window of the frame: its index range, and what is needed to drop it again (a hidden measuring frame).
-struct WinRec { int id; unsigned long long z; int i0, i1, v0, ns0; bool clipOn; SDL_Rect clip; SDL_Texture* tex; };
+struct WinRec { int id; unsigned long long z; int i0, i1, v0, ns0; bool clipOn; PxRect clip; Tex tex; };
 constexpr int kMaxWinRecs = 256;   // windows' geometry runs of a frame (a window drawn in pieces, the dock host's late drawing, has several)
 constexpr int kDockHostRecId = 0x0d0c4057;   // the record id of geometry drawn on the dock host's list
 extern WinRec g_wrec[kMaxWinRecs]; extern int g_nwrec; extern int g_wrecOpen;
@@ -514,7 +598,7 @@ inline bool hitOverlay(float x, float y, float w, float h) {
 inline bool inClip() {
     if (g_clipTop <= g_clipBase) return true;   // no clip of its own (none at all, or a popup body with no clipped child in it)
     if (g_toOverlay && g_popupTop == 0) return true;   // an overlay drawn outside any popup body (a tooltip, a menu list): never clipped
-    const SDL_Rect& c = g_clipStack[g_clipTop - 1];
+    const PxRect& c = g_clipStack[g_clipTop - 1];
     return pointIn(g_in.mouseX, g_in.mouseY, (float)c.x, (float)c.y, (float)c.w, (float)c.h);
 }
 inline int clampPx(float v, int nan) {
@@ -524,7 +608,8 @@ inline int clampPx(float v, int nan) {
     return (int)v;
 }
 
-struct CurWin { bool valid = false; int id = 0; float x = 0, y = 0, w = 0, h = 0; bool appearing = false; unsigned long long z = 0; char title[96] = {0}; };
+struct CurWin { bool valid = false; int id = 0; float x = 0, y = 0, w = 0, h = 0; bool appearing = false; unsigned long long z = 0; char title[96] = {0};
+                bool noNav = false; };   // noNav: begun with Window_NoNav or Window_NoNavInputs (its controls are not in the Tab order)
 extern CurWin g_curWin;
 struct WinEnd { bool open = false, laid = false, scrolls = false, showBar = false, autoSize = false, hidden = false;
                 int slot = -1, id = 0; float x = 0, y = 0, w = 0, h = 0, titleH = 0, pad = 0, ox = 0, oy = 0;
@@ -534,15 +619,28 @@ extern WinEnd g_we;
 constexpr int kWinFlagStyle = 1 << 30;   // set by Begin(title, p_open, flags): the window is an ImGui-style one
 struct NextWin { bool set = false; float x = 0, y = 0; int cond = 0; float pivX = 0, pivY = 0; };
 extern NextWin g_nextWinPos, g_nextWinSize;
+// Drops what the SetNextWindow* calls left for the next window (position, size, focus, collapse, background alpha). Called by a Begin
+// that does not open a window this frame (a popup or modal that is not open, a null title), as Dear ImGui documents: what was set
+// before it is used up there and must not move or size the window begun after it.
+void clearNextWindowData();
 extern int g_wflagsNext;
 extern int g_focusWin;
 extern bool g_pinNext, g_bareNext, g_noTitleNext, g_resizeNext;
 extern bool g_dockAware, g_dockRouted;
 struct TabSel { int bar = 0; int sel = 0; };
 // The remembered order and widths of a Reorderable tab bar's tabs (the tabs are placed from last frame's widths, so a drag can swap them).
-struct TabOrder { int bar = 0; int n = 0; int ids[32] = {}; float w[32] = {}; unsigned long long lastFrame = 0; };
+// A reorderable bar's order (ids and widths by place) and where each tab was drawn last frame (shown, by place; shownFrame: that frame),
+// so tabs that make room for a dragged one slide (tabSlideX); grab: where in the held tab the pointer took it.
+struct TabOrder { int bar = 0; int n = 0; int ids[32] = {}; float w[32] = {}; unsigned long long lastFrame = 0;
+                  float shown[32] = {}; unsigned long long shownFrame[32] = {}; float grab = 0; };
+// heldX / heldW: the dragged tab of a reorderable bar, once drawn this frame (the tabs drawn after it leave its place uncovered).
 struct TabBarCtx { bool active = false; int id = 0; float x = 0, y = 0, w = 0, h = 0, cx = 0, tr = 0; int* sel = nullptr; bool seenSel = false; int firstId = 0;
-                   int flags = 0; TabOrder* ord = nullptr; int seen[32] = {}; int nSeen = 0; bool fresh = false; };
+                   int flags = 0; TabOrder* ord = nullptr; int seen[32] = {}; int nSeen = 0; bool fresh = false; bool held = false; float heldX = 0, heldW = 0; };
+// Tabs moved along their strip (the dock's strips and reorderable tab bars share these): a tab whose slot moved eases from where it was
+// drawn last frame to the slot, about 90% of the way in 0.13 s, and is at the slot once within half a pixel; a held tab follows the
+// pointer where it was grabbed, kept inside its strip.
+float tabSlideX(float lastX, float slotX);
+float tabHeldX(float mouseX, float grab, float stripX, float stripW, float tabW);
 struct ColorSave { unsigned char* field; unsigned char prev[4]; int ext = -1; bool prevSet = false; };   // ext >= 0: a colour of Theme::colors
 struct DragDrop {
     bool  active = false;
@@ -567,9 +665,12 @@ extern int g_nextOpen;
 extern int g_toggledId;
 extern bool g_mPressed;
 extern float g_pressX, g_pressY;
-extern SDL_Texture* const kAtlasTex;
+extern Tex const kAtlasTex;
 extern int g_nfb;
-extern okay::TtfFont* g_fbFonts[8];
+constexpr int kMaxFallbackFonts = 32;   // fonts (and the sized faces of fonts drawn sharp) a frame can draw text with
+extern okay::TtfFont* g_fbFonts[kMaxFallbackFonts];
+void fontRunsRewind(bool overlay, int nv);   // the vertex batch was taken back to `nv` (main or overlay layer)
+void fontRunsReset();
 extern unsigned g_frame;
 extern ColorSave g_colStack[64];
 extern int g_colTop;

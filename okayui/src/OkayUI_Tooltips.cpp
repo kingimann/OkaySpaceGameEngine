@@ -117,7 +117,7 @@ bool BeginTooltip() {
     g_toOverlay = true;
     bindTexture(g_defTex);               // the box (drawn last, placed first) is flat: a flat span at the start of the tooltip
     t.startV = g_onv; t.startI = g_oni;
-    g_in.blocked = true; g_posOverride = false; g_nextItemW = -1.0f;
+    g_in.blocked = true; g_posOverride = false; g_nextItemW = kItemWUnset;
     for (int k = 0; k < 4; ++k) { t.text[k] = g_theme.text[k]; g_theme.text[k] = g_theme.tooltipText[k]; }
     const float pad = g_look ? 8.0f : 6.0f;
     const float maxW = g_in.displayW > 0.0f ? std::max(120.0f, std::min(480.0f, g_in.displayW - 40.0f)) : 480.0f;
@@ -139,6 +139,7 @@ void EndTooltip() {
     const float pad = g_look ? 8.0f : 6.0f;
     if (!box.any || t.discard) {         // nothing to show: drop whatever was drawn
         g_onv = t.startV; g_oni = t.startI; g_novSpans = t.spanBase;
+        fontRunsRewind(true, g_onv);
     } else {
         // A text row is rowH tall (the text plus padding of its own), so the vertical inset is what is left of `pad` after that
         // padding: a one-line tooltip then has the same box as SetTooltip.

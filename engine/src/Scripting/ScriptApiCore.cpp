@@ -5,6 +5,7 @@
 // the two copies it replaces (OkayScriptVM's builtins and Script/EngineApi); no outside code.
 #include "okay/Scripting/ScriptApiRegistry.hpp"
 #include "okay/Audio/AudioMixer.hpp"
+#include "okay/Core/LiveUpdates.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Core/SaveGame.hpp"
 #include "okay/Core/Time.hpp"
@@ -16,7 +17,12 @@
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 #include <cmath>
+#include <cstdlib>
 #include <utility>
+
+namespace okay::automation::detail {
+void AddScriptRunApi(std::vector<ScriptApiEntry>& out);   // engine/src/Automation/ScriptRun.cpp
+}
 
 namespace okay::detail {
 
@@ -98,6 +104,7 @@ int GroupArg(const Args& a) {
 
 void RegisterCoreScriptApis(std::vector<ScriptApiEntry>& out) {
     auto add = [&out](ScriptApiEntry e) { out.push_back(std::move(e)); };
+    okay::automation::detail::AddScriptRunApi(out);   // automation_call (engine/src/Automation/ScriptRun.cpp): only inside script.run
 
     // ---- Input: keys (the "game" reads: a typing key is off while a text field has the keyboard) ----
     {
@@ -216,6 +223,66 @@ void RegisterCoreScriptApis(std::vector<ScriptApiEntry>& out) {
         "Seconds since the game started."));
     add(Prop("frame_count", "Time", "frameCount", T::Int, [](GameObject*, Args&) { return V((float)Time::FrameCount()); },
         "Frames since the game started."));
+    // ---- Live Updates (okay/Core/LiveUpdates.hpp): the exported game fills the hooks; elsewhere they answer "off" ----
+    {
+        using liveupdates::Current;
+        auto pureFn = [&](ScriptApiEntry e) { e.pure = true; add(std::move(e)); };
+        pureFn(Prop("live_update_status", "LiveUpdate", "status", T::String,
+            [](GameObject*, Args&) { return V(Current().state ? Current().state() : std::string("off")); },
+            "Live Updates state: \"off\", \"up-to-date\", \"checking\", \"downloading\", \"ready\" (a new version waits), \"offline\" or \"failed\"."));
+        pureFn(Prop("live_update_progress", "LiveUpdate", "progress", T::Float,
+            [](GameObject*, Args&) { return V(Current().progress ? Current().progress() : 1.0f); },
+            "How far the content download is, 0 to 1 (1 when nothing is downloading)."));
+        pureFn(Prop("live_update_version", "LiveUpdate", "version", T::Int,
+            [](GameObject*, Args&) { return V((float)(Current().version ? Current().version() : 0.0)); },
+            "The content version the game shows (0 = only the installed files)."));
+        pureFn(Prop("live_update_pending", "LiveUpdate", "pendingVersion", T::Int,
+            [](GameObject*, Args&) { return V((float)(Current().pending ? Current().pending() : 0.0)); },
+            "A downloaded and checked content version waiting to be applied (0 = none)."));
+        pureFn(Prop("live_update_message", "LiveUpdate", "message", T::String,
+            [](GameObject*, Args&) { return V(Current().message ? Current().message() : std::string()); },
+            "The last Live Updates status line, in plain words."));
+        ScriptApiEntry apply = Fn("live_update_apply_now", "LiveUpdate", "ApplyPending", {}, T::Bool,
+            [](GameObject*, Args&) { return V(Current().applyNow ? Current().applyNow() : false); },
+            "Call between matches or on a menu: apply a waiting content version now (unless it was published for the next start). "
+            "True if it was applied.");
+        apply.boolAsNumber = true;
+        add(apply);
+        add(Fn("live_update_check", "LiveUpdate", "CheckNow", {}, T::Void,
+            [](GameObject*, Args&) { if (Current().checkNow) Current().checkNow(); return V(); },
+            "Look for a new content version now (it downloads in the background)."));
+        add(Fn("live_update_set_in_match", "LiveUpdate", "SetInMatch", {P("playing", T::Bool)}, T::Void,
+            [](GameObject*, Args& a) { if (Current().setInMatch) Current().setInMatch(a[0].AsBool()); return V(); },
+            "Tell Live Updates a match is (true) or is not (false) being played; \"between-matches\" updates wait for false."));
+        ScriptApiEntry val = Fn("live_config", "LiveUpdate", "GetValue", {P("key", T::String), Opt("fallback", T::String, V(""))}, T::String,
+            [](GameObject*, Args& a) {
+                const std::string k = a[0].AsString(), fb = a[1].AsString();
+                return V(Current().value ? Current().value(k, fb) : fb);
+            }, "A live config value now (remote settings and scheduled events), or the fallback when there is none.");
+        val.typedMinParams = 1;
+        pureFn(val);
+        ScriptApiEntry num = Fn("live_config_number", "LiveUpdate", "GetNumber", {P("key", T::String), Opt("fallback", T::Float, V(0.0f))}, T::Float,
+            [](GameObject*, Args& a) {
+                const std::string k = a[0].AsString();
+                const float fb = a[1].AsFloat();
+                if (!Current().value) return V(fb);
+                const std::string v = Current().value(k, std::string());
+                char* end = nullptr;
+                const float x = v.empty() ? fb : std::strtof(v.c_str(), &end);
+                return V((end && *end == '\0' && std::isfinite(x)) ? x : fb);
+            }, "A live config number now, or the fallback when there is none or it is not a number.");
+        num.typedMinParams = 1;
+        pureFn(num);
+        ScriptApiEntry on = Fn("live_feature", "LiveUpdate", "IsOn", {P("key", T::String), Opt("fallback", T::Bool, V(false))}, T::Bool,
+            [](GameObject*, Args& a) {
+                const std::string k = a[0].AsString();
+                const bool fb = a[1].AsBool();
+                return V(Current().isOn ? Current().isOn(k, fb) : fb);
+            }, "Whether a live feature toggle is on now (1, true, on, yes), or the fallback when it is not set.");
+        on.typedMinParams = 1;
+        on.boolAsNumber = true;
+        pureFn(on);
+    }
 }
 
 } // namespace okay::detail

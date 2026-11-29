@@ -14,7 +14,7 @@
 > It is a part of OkayBackend (feature map 17.19.6), not a new system. The OkayBackend design is [okay_backend.md](okay_backend.md)
 > and its audit [okay_backend_audit.md](okay_backend_audit.md).
 >
-> **Last checked:** 2026-11-26 (branch `claude/okay-backend-admin-1`, from main at `378f24f1e`). Read from the code only.
+> **Last checked:** 2026-11-29 (status: still A1 and A2 only; `supabase/functions/okay-admin/` does not exist yet; `tests/scripts/test_admin_sql.sh` runs in CI's SQL job). Before that: 2026-11-26 (branch `claude/okay-backend-admin-1`, from main at `378f24f1e`). Read from the code only.
 > Nothing was sent to the live Supabase project or to its management API. No key or token was read or printed.
 > What this page says about Supabase's own APIs is **from memory of Supabase's public documentation**: supabase.com could not
 > be reached from this session, so each such line is marked *(docs, not re-checked)* and is re-checked before round A3 codes it.

@@ -54,6 +54,10 @@ std::set<std::string>& explicitCtors() {
     static std::set<std::string> s;
     return s;
 }
+std::set<std::string>& scopedEnums() {
+    static std::set<std::string> s;
+    return s;
+}
 
 bool plainConstant(const Expr& e) {
     switch (e.kind) {

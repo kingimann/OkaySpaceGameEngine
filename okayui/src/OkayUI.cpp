@@ -13,18 +13,16 @@
 #include "okay/UI/OkayUIDesign.hpp"   // the design in force (DefaultTheme)
 #include "OkayUI_FontAtlas.hpp"     // the launcher font (TrueType) for UseLauncherLook()
 #include "okay/Graphics/TtfFont.hpp" // fallback fonts for characters the atlas lacks
-#include <SDL.h>
-#include "okay/Platform/Platform.hpp"   // okay::platform: timers (and the SDL seam)
+#include "okay/Platform/Platform.hpp"   // okay::platform: timers and the system clipboard
 #include <cstddef>  // offsetof
 #include <cstdarg>
 #include <cstring>
 #include <string>
 #include <cstdio>   // snprintf for numeric widgets (C library, not STL)
 
-// All rendering goes through SDL_RenderGeometry (SDL >= 2.0.18), which is exactly
-// the call Dear ImGui's SDL_Renderer backend uses — so OkayUI shares ImGui's GPU
-// pipeline (Direct3D 11 on Windows, Metal on macOS, OpenGL on Linux) and can never
-// conflict with it. No STL is used here: fixed C arrays, C strings, plain ints.
+// OkayUI builds the frame's geometry (GetDrawData); a backend draws it: okay::platform::Painter through
+// OkayUI::soft::FrameDrawer (okayui/soft), or a render backend (okayui/render). No STL is used here:
+// fixed C arrays, C strings, plain ints.
 
 namespace OkayUI {
 void DockReset();   // okayui/src/OkayUIDock.cpp: ResetState forgets the dock layout too
@@ -37,14 +35,14 @@ namespace ui_core {
 int g_dropped = 0;
 bool g_rowClipper = true;   // the table row clipper (SetTableRowClipping)
 bool g_cullRow = false;   // a table row wholly outside the clip: its geometry is skipped, not emitted (see TableNextRow)
-SDL_Vertex g_verts[kMaxVerts];
+BatchVertex g_verts[kMaxVerts];
 int        g_nv = 0;
 int        g_idx[kMaxIdx];
 int        g_ni = 0;
 
 // Overlay batch: popups (Combo lists) and tooltips draw here, then it's appended
 // AFTER the main batch each frame so it composites on top of later widgets.
-SDL_Vertex g_ovVerts[kMaxVerts];
+BatchVertex g_ovVerts[kMaxVerts];
 int        g_onv = 0;
 int        g_ovIdx[kMaxIdx];
 int        g_oni = 0;
@@ -52,36 +50,78 @@ bool       g_toOverlay = false;   // route quad()/drawText() to the overlay batc
 
 // The launcher look: text comes from a TrueType atlas, and flat shapes sample its
 // solid-white patch, so shapes + text share one texture (and one draw call). Spans
-// carry kAtlasTex as a placeholder; EndFrame swaps in the renderer's real texture.
+// carry kAtlasTex as a placeholder; the backend swaps in its own texture (DrawData::atlasTexture).
 bool g_look = false;
 const fontatlas::Atlas* g_ttf = nullptr;            // set while the look is on and the atlas built
-SDL_Texture* const kAtlasTex = (SDL_Texture*)(void*)&g_ttf;   // placeholder (never dereferenced)
-SDL_Texture* g_defTex = nullptr;                    // texture for flat geometry (nullptr / kAtlasTex)
+Tex const kAtlasTex = (Tex)(void*)&g_ttf;   // placeholder (never dereferenced)
+Tex g_defTex = nullptr;                    // texture for flat geometry (nullptr / kAtlasTex)
 float g_whiteU = 0.0f, g_whiteV = 0.0f;             // uv of an opaque texel for flat geometry
-SDL_Texture*  g_atlasTex = nullptr;                 // the atlas on g_atlasR
-SDL_Renderer* g_atlasR = nullptr;
 // Engine fonts drawing text the atlas lacks (fontatlas::FallbackFont). Their spans
 // carry the font's address as a placeholder; EndFrame binds the font's atlas.
-okay::TtfFont* g_fbFonts[8];
+// (32: a font drawn sharp is one face per drawn size, okay::TtfFont::ForDeviceSize, so the UI font takes a few of them.)
+okay::TtfFont* g_fbFonts[kMaxFallbackFonts];
 int            g_nfb = 0;
 OverlaySpan g_ovSpans[kMaxOvSpans];
 int g_clipBase = 0;
 int         g_novSpans = 0;
-SDL_Texture* fallbackTex(okay::TtfFont* f) {
-    for (int i = 0; i < g_nfb; ++i) if (g_fbFonts[i] == f) return (SDL_Texture*)(void*)f;
-    if (g_nfb == 8) return nullptr;
+Tex fallbackTex(okay::TtfFont* f) {
+    for (int i = 0; i < g_nfb; ++i) if (g_fbFonts[i] == f) return (Tex)(void*)f;
+    if (g_nfb == kMaxFallbackFonts) return nullptr;
     g_fbFonts[g_nfb++] = f;
-    return (SDL_Texture*)(void*)f;
+    return (Tex)(void*)f;
 }
+// Text drawn with a TrueType face divides its glyphs' pixel corners by the face's atlas size at that moment; a later string in the
+// same frame can bake new glyphs and make that atlas bigger (it widens, then grows down, and every glyph keeps its pixel spot). Each
+// run of such text remembers its vertices and the size it used, and fixFontRuns rescales the runs whose atlas grew before the frame
+// is handed out (round 9: without it the first frame of a new size or new letters drew the earlier text from the wrong place).
+namespace {
+struct FontRun { const okay::TtfFont* face; int v0, v1; float aw, ah; bool overlay; };
+constexpr int kMaxFontRuns = 4096;
+FontRun g_fontRuns[kMaxFontRuns];
+int g_nFontRuns = 0;
+}   // namespace
+void fontRunsRewind(bool overlay, int nv) {   // vertices from `nv` on were taken back: forget what was noted about them
+    int k = 0;
+    for (int i = 0; i < g_nFontRuns; ++i) {
+        FontRun r = g_fontRuns[i];
+        if (r.overlay == overlay) { if (r.v0 >= nv) continue; if (r.v1 > nv) r.v1 = nv; }
+        g_fontRuns[k++] = r;
+    }
+    g_nFontRuns = k;
+}
+void fontRunsReset() { g_nFontRuns = 0; }
+namespace {
+void noteFontRun(const okay::TtfFont* face, int v0, int v1, float aw, float ah, bool overlay) {
+    if (v1 <= v0) return;
+    fontRunsRewind(overlay, v0);   // anything noted past here was rewound and drawn over
+    if (g_nFontRuns > 0) {
+        FontRun& l = g_fontRuns[g_nFontRuns - 1];
+        if (l.face == face && l.overlay == overlay && l.v1 == v0 && l.aw == aw && l.ah == ah) { l.v1 = v1; return; }
+    }
+    if (g_nFontRuns < kMaxFontRuns) g_fontRuns[g_nFontRuns++] = FontRun{face, v0, v1, aw, ah, overlay};
+}
+void fixFontRuns() {
+    for (int i = 0; i < g_nFontRuns; ++i) {
+        const FontRun& r = g_fontRuns[i];
+        const float w = (float)r.face->Atlas().Width(), h = (float)r.face->Atlas().Height();
+        if (w <= 0.0f || h <= 0.0f || (w == r.aw && h == r.ah)) continue;
+        const float sx = r.aw / w, sy = r.ah / h;
+        BatchVertex* V = r.overlay ? g_ovVerts : g_verts;
+        const int end = r.overlay ? (r.v1 < g_onv ? r.v1 : g_onv) : (r.v1 < g_nv ? r.v1 : g_nv);
+        for (int v = r.v0; v < end; ++v) { V[v].tex_coord.x *= sx; V[v].tex_coord.y *= sy; }
+    }
+    g_nFontRuns = 0;
+}
+}   // namespace
 
 DrawSpan g_spans[kMaxSpans];
 int      g_nspans = 0;
-SDL_Rect g_clipStack[16];
+PxRect g_clipStack[16];
 int      g_clipTop = 0;
 // Current draw state; a span is emitted whenever clip or texture changes.
 bool         g_curClipOn = false;
-SDL_Rect     g_curClipRect = { 0, 0, 0, 0 };
-SDL_Texture* g_curTex = nullptr;
+PxRect     g_curClipRect = { 0, 0, 0, 0 };
+Tex g_curTex = nullptr;
 // Record a span at the current index position (coalescing if no geometry was added
 // since the previous span).
 void pushSpan() {
@@ -92,9 +132,9 @@ void pushSpan() {
     if (g_nspans < kMaxSpans) g_spans[g_nspans++] = DrawSpan{ g_ni, g_curClipOn, g_curClipRect, g_curTex };
 }
 // Backwards-compatible helper used by the clip API.
-void pushClipSpan(bool on, SDL_Rect rect) { g_curClipOn = on; g_curClipRect = rect; pushSpan(); }
+void pushClipSpan(bool on, PxRect rect) { g_curClipOn = on; g_curClipRect = rect; pushSpan(); }
 // Switch the bound texture for subsequent geometry (nullptr = untextured/flat color).
-void setTexture(SDL_Texture* t) { if (t != g_curTex) { g_curTex = t; pushSpan(); } }
+void setTexture(Tex t) { if (t != g_curTex) { g_curTex = t; pushSpan(); } }
 
 Input g_in;                      // this frame's input
 // Item state for the IsItem* queries: the id of the last widget that registered itself, and which id was
@@ -288,12 +328,20 @@ DragDrop g_dd;
 WinSlot g_wins[64];   // 64: a dock space (OkayUIDock) can hold many windows
 
 // Per-widget open/closed state (CollapsingHeader, Combo), persisted by id.
-struct OpenSlot { int id = 0; bool open = false; bool used = false; };
-OpenSlot g_opens[128];
+// Open / closed state of tree nodes, collapsing headers and combos, by id. When every slot is taken, the one used longest ago (not this
+// frame) is given to the new id. (It was 128 slots and then one shared fallback: an editor that had shown many components ran out, and
+// once a default-open header had set the shared one, every combo past the table drew its list open, seen in round 6's Inspector pass.)
+struct OpenSlot { int id = 0; bool open = false; bool used = false; unsigned long long seen = 0; };
+OpenSlot g_opens[1024];
 bool* openState(int id, bool dflt) {
-    for (OpenSlot& s : g_opens) if (s.used && s.id == id) return &s.open;
-    for (OpenSlot& s : g_opens) if (!s.used) { s.used = true; s.id = id; s.open = dflt; return &s.open; }
-    static bool sink = false; return &sink;   // table full: harmless fallback
+    for (OpenSlot& s : g_opens) if (s.used && s.id == id) { s.seen = g_frameCount; return &s.open; }
+    OpenSlot* pick = nullptr;
+    for (OpenSlot& s : g_opens) {
+        if (!s.used) { pick = &s; break; }
+        if (s.seen != g_frameCount && (!pick || s.seen < pick->seen)) pick = &s;
+    }
+    if (pick) { pick->used = true; pick->id = id; pick->open = dflt; pick->seen = g_frameCount; return &pick->open; }
+    static bool sink = false; sink = dflt; return &sink;   // all 1024 used this very frame: this frame's default
 }
 // Per-id float state (child-region scroll offsets), persisted across frames.
 struct FloatSlot { int id = 0; float v = 0.0f; bool used = false; };
@@ -420,6 +468,12 @@ float g_framePadX = -1.0f;
 float g_sbSize = -1.0f;
 // StyleVar_FramedWidgets (OkayUI's own; 0 = off): check boxes as a frame with a check mark, combos as a field with a square arrow button.
 bool g_framedWidgets = false;
+// AlignTextToFramePadding (Dear ImGui's rows): the next text is a frame tall, its line centred in it, so a label before a framed field on
+// the same line sits on the field's text line (the New Project form's "Name" and "Location" sat above their fields' text). Any item
+// placed clears it (place()), so it never reaches a text further down.
+bool g_alignFrameNext = false;
+bool g_frameBorder = false;   // StyleVar_FrameBorderSize above 0: buttons and fields are outlined in Col_Border (controlBox, text fields)
+float g_labelCol = 0.0f;   // StyleVar_LabelColumn: 0 off, else the label column's width (below 1: a share of the row); see LabelColumn
 float g_childRounding = -1.0f;   // StyleVar_ChildRounding / GetStyle().ChildRounding: the corners of children (< 0: the frame rounding)
 // A pushed StyleVar_WindowPadding (y; < 0 = none pushed): a framed or padded child (the flags form of BeginChild) then pads its content by
 // the window padding (x, y) instead of 6 pixels each way.
@@ -431,14 +485,15 @@ float g_childPadY = -1.0f;
 // Item-width override: SetNextItemWidth (one-shot) / PushItemWidth (scoped). availW()
 // returns this instead of the full remaining width when set, so callers can size a
 // widget explicitly. Always clamped to what actually remains on the line.
-float g_nextItemW = -1.0f;
+float g_nextItemW = kItemWUnset;
 float g_itemWStack[16];
 int   g_itemWTop = 0;
 int   g_winItemWDepth = 0;   // item-width stack height just above the default SetWindowItemWidthDefault pushed (0: none pushed)
 // Remaining width from the next item's left edge to the content's right edge.
 float availW() {
     float real = g_lay.ox + g_lay.contentW - cursorX();
-    float over = g_nextItemW > 0.0f ? g_nextItemW : (g_itemWTop > 0 ? g_itemWStack[g_itemWTop - 1] : -1.0f);
+    // a negative one-shot width (SetNextItemWidth(-1)) reaches the right edge whatever width is pushed (CalcItemWidth takes its margin off)
+    float over = g_nextItemW > 0.0f ? g_nextItemW : (g_nextItemW != kItemWUnset ? -1.0f : (g_itemWTop > 0 ? g_itemWStack[g_itemWTop - 1] : -1.0f));
     if (over > 0.0f && over < real) return over;
     return real;
 }
@@ -449,6 +504,7 @@ float availW() {
 // to the next line (SameLine() keeps it on the current line instead).
 bool g_prevInOverlay = false;
 void place(float w, float h, float& x, float& y) {
+    g_alignFrameNext = false;
     g_prevInOverlay = false;
     bool sameLine = false;
     const float lineH = g_lay.prevH;   // the item before, for CenterNextOnLine
@@ -480,7 +536,7 @@ void place(float w, float h, float& x, float& y) {
     // item after a tall one on the same line used to let the next line overlap the tall one).
     const float bottom = y + h + g_lay.spacingY;
     g_lay.cy = (sameLine && g_lay.cy > bottom) ? g_lay.cy : bottom;
-    g_nextItemW = -1.0f;   // a one-shot SetNextItemWidth applies to just this item
+    g_nextItemW = kItemWUnset;   // a one-shot SetNextItemWidth applies to just this item
 }
 
 
@@ -490,21 +546,21 @@ void place(float w, float h, float& x, float& y) {
 // a scrolling child, a section scrolled out of view). The overlay batch has no clip and is never culled.
 inline bool clippedAway(float x0, float y0, float x1, float y1) {
     if (g_toOverlay || !g_curClipOn) return false;
-    const SDL_Rect& r = g_curClipRect;
+    const PxRect& r = g_curClipRect;
     return x1 <= (float)r.x || y1 <= (float)r.y || x0 >= (float)(r.x + r.w) || y0 >= (float)(r.y + r.h);
 }
 void quad(float x, float y, float w, float h, const unsigned char c[4]) {
     if (clippedAway(x, y, x + w, y + h)) return;
-    SDL_Vertex* V = g_toOverlay ? g_ovVerts : g_verts;
+    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
     int*        I = g_toOverlay ? g_ovIdx   : g_idx;
     int&        nv = g_toOverlay ? g_onv : g_nv;
     int&        ni = g_toOverlay ? g_oni : g_ni;
     if (g_cullRow && !g_toOverlay) return;
     if (nv + 4 > kMaxVerts || ni + 6 > kMaxIdx) { noteDrop(); return; }   // batch full: counted and reported
-    const SDL_Color sc = toColor(c);
+    const VtxColor sc = toColor(c);
     const int base = nv;
-    SDL_FPoint uv; uv.x = g_whiteU; uv.y = g_whiteV;
-    SDL_Vertex v;
+    VtxPoint uv; uv.x = g_whiteU; uv.y = g_whiteV;
+    BatchVertex v;
     v.color = sc; v.tex_coord = uv;
     v.position.x = x;     v.position.y = y;     V[nv++] = v;
     v.position.x = x + w; v.position.y = y;     V[nv++] = v;
@@ -516,37 +572,47 @@ void quad(float x, float y, float w, float h, const unsigned char c[4]) {
 
 // A textured quad: binds `tex`, samples uv [u0,v0]..[u1,v1], modulated by `tint`
 // (use white for the raw image). Reverts to the untextured state afterward so the
-// next flat quad starts a new span. Textured geometry always goes to the main batch.
-void texQuad(float x, float y, float w, float h, SDL_Texture* tex,
+// next flat quad starts a new span. It goes to the batch that is active, like a flat quad: inside a popup
+// body that is the overlay, so a picture in a popup is drawn over the popup's background (round 7: it went
+// to the main batch, under the popup, and never showed).
+void texQuad(float x, float y, float w, float h, Tex tex,
              float u0, float v0, float u1, float v1, const unsigned char tint[4]) {
-    if (g_cullRow) return;
-    setTexture(tex);
-    if (g_nv + 4 > kMaxVerts || g_ni + 6 > kMaxIdx) { noteDrop(); setTexture(g_defTex); return; }
-    const SDL_Color sc = toColor(tint);
-    const int base = g_nv;
-    SDL_Vertex v; v.color = sc;
-    v.position.x = x;     v.position.y = y;     v.tex_coord.x = u0; v.tex_coord.y = v0; g_verts[g_nv++] = v;
-    v.position.x = x + w; v.position.y = y;     v.tex_coord.x = u1; v.tex_coord.y = v0; g_verts[g_nv++] = v;
-    v.position.x = x + w; v.position.y = y + h; v.tex_coord.x = u1; v.tex_coord.y = v1; g_verts[g_nv++] = v;
-    v.position.x = x;     v.position.y = y + h; v.tex_coord.x = u0; v.tex_coord.y = v1; g_verts[g_nv++] = v;
-    g_idx[g_ni++] = base + 0; g_idx[g_ni++] = base + 1; g_idx[g_ni++] = base + 2;
-    g_idx[g_ni++] = base + 0; g_idx[g_ni++] = base + 2; g_idx[g_ni++] = base + 3;
-    setTexture(g_defTex);
+    const Vec2 p[4] = { Vec2{x, y}, Vec2{x + w, y}, Vec2{x + w, y + h}, Vec2{x, y + h} };
+    const Vec2 uv[4] = { Vec2{u0, v0}, Vec2{u1, v0}, Vec2{u1, v1}, Vec2{u0, v1} };
+    texPoly(tex, p, uv, 4, tint);
+}
+// A textured convex polygon: a fan from point 0, each point with its own texture coordinate, in the batch that is active (see texQuad).
+void texPoly(Tex tex, const Vec2* p, const Vec2* uv, int n, const unsigned char tint[4]) {
+    if ((g_cullRow && !g_toOverlay) || n < 3) return;
+    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
+    int*        I = g_toOverlay ? g_ovIdx   : g_idx;
+    int&        nv = g_toOverlay ? g_onv : g_nv;
+    int&        ni = g_toOverlay ? g_oni : g_ni;
+    if (nv + n > kMaxVerts || ni + (n - 2) * 3 > kMaxIdx) { noteDrop(); return; }
+    bindTexture(tex);
+    const VtxColor sc = toColor(tint);
+    const int base = nv;
+    for (int i = 0; i < n; ++i) {
+        BatchVertex v; v.color = sc; v.position.x = p[i].x; v.position.y = p[i].y; v.tex_coord.x = uv[i].x; v.tex_coord.y = uv[i].y;
+        V[nv++] = v;
+    }
+    for (int i = 1; i + 1 < n; ++i) { I[ni++] = base; I[ni++] = base + i; I[ni++] = base + i + 1; }
+    bindTexture(g_defTex);
 }
 
 // A quad from four arbitrary corners (for rotated/skewed shapes and thick lines).
 void quadPts(float ax, float ay, float bx, float by, float cx, float cy,
              float dx, float dy, const unsigned char c[4]) {
-    SDL_Vertex* V = g_toOverlay ? g_ovVerts : g_verts;
+    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
     int*        I = g_toOverlay ? g_ovIdx   : g_idx;
     int&        nv = g_toOverlay ? g_onv : g_nv;
     int&        ni = g_toOverlay ? g_oni : g_ni;
     if (g_cullRow && !g_toOverlay) return;
     if (nv + 4 > kMaxVerts || ni + 6 > kMaxIdx) { noteDrop(); return; }
-    const SDL_Color sc = toColor(c);
+    const VtxColor sc = toColor(c);
     const int base = nv;
-    SDL_FPoint uv; uv.x = g_whiteU; uv.y = g_whiteV;
-    SDL_Vertex v; v.color = sc; v.tex_coord = uv;
+    VtxPoint uv; uv.x = g_whiteU; uv.y = g_whiteV;
+    BatchVertex v; v.color = sc; v.tex_coord = uv;
     v.position.x = ax; v.position.y = ay; V[nv++] = v;
     v.position.x = bx; v.position.y = by; V[nv++] = v;
     v.position.x = cx; v.position.y = cy; V[nv++] = v;
@@ -560,15 +626,15 @@ void quadPts(float ax, float ay, float bx, float by, float cx, float cy,
 void gradQuad(float x, float y, float w, float h,
               const unsigned char tl[4], const unsigned char tr[4],
               const unsigned char br[4], const unsigned char bl[4]) {
-    SDL_Vertex* V = g_toOverlay ? g_ovVerts : g_verts;
+    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
     int*        I = g_toOverlay ? g_ovIdx   : g_idx;
     int&        nv = g_toOverlay ? g_onv : g_nv;
     int&        ni = g_toOverlay ? g_oni : g_ni;
     if (g_cullRow && !g_toOverlay) return;
     if (nv + 4 > kMaxVerts || ni + 6 > kMaxIdx) { noteDrop(); return; }
     const int base = nv;
-    SDL_FPoint uv; uv.x = g_whiteU; uv.y = g_whiteV;
-    SDL_Vertex v; v.tex_coord = uv;
+    VtxPoint uv; uv.x = g_whiteU; uv.y = g_whiteV;
+    BatchVertex v; v.tex_coord = uv;
     v.position.x = x;     v.position.y = y;     v.color = toColor(tl); V[nv++] = v;
     v.position.x = x + w; v.position.y = y;     v.color = toColor(tr); V[nv++] = v;
     v.position.x = x + w; v.position.y = y + h; v.color = toColor(br); V[nv++] = v;
@@ -582,7 +648,7 @@ void line(float x0, float y0, float x1, float y1, float th, const unsigned char 
     float dx = x1 - x0, dy = y1 - y0;
     float len = dx * dx + dy * dy;
     if (len <= 0.0001f) { quad(x0 - th * 0.5f, y0 - th * 0.5f, th, th, c); return; }
-    len = 1.0f / SDL_sqrtf(len);
+    len = 1.0f / std::sqrt(len);
     // Perpendicular unit vector * half thickness.
     float px = -dy * len * th * 0.5f, py = dx * len * th * 0.5f;
     quadPts(x0 + px, y0 + py, x1 + px, y1 + py, x1 - px, y1 - py, x0 - px, y0 - py, c);
@@ -590,16 +656,16 @@ void line(float x0, float y0, float x1, float y1, float th, const unsigned char 
 
 // A single filled triangle.
 void tri(float ax, float ay, float bx, float by, float cx, float cy, const unsigned char c[4]) {
-    SDL_Vertex* V = g_toOverlay ? g_ovVerts : g_verts;
+    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
     int*        I = g_toOverlay ? g_ovIdx   : g_idx;
     int&        nv = g_toOverlay ? g_onv : g_nv;
     int&        ni = g_toOverlay ? g_oni : g_ni;
     if (g_cullRow && !g_toOverlay) return;
     if (nv + 3 > kMaxVerts || ni + 3 > kMaxIdx) { noteDrop(); return; }
-    const SDL_Color sc = toColor(c);
+    const VtxColor sc = toColor(c);
     const int base = nv;
-    SDL_FPoint uv; uv.x = g_whiteU; uv.y = g_whiteV;
-    SDL_Vertex v; v.color = sc; v.tex_coord = uv;
+    VtxPoint uv; uv.x = g_whiteU; uv.y = g_whiteV;
+    BatchVertex v; v.color = sc; v.tex_coord = uv;
     v.position.x = ax; v.position.y = ay; V[nv++] = v;
     v.position.x = bx; v.position.y = by; V[nv++] = v;
     v.position.x = cx; v.position.y = cy; V[nv++] = v;
@@ -613,7 +679,7 @@ const float* unitCircle(int n) {
     if (!table[n]) {
         float* t = new float[(std::size_t)n * 2];
         const float step = 6.2831853f / n;
-        for (int i = 1; i <= n; ++i) { const float a = step * i; t[(i - 1) * 2] = SDL_cosf(a); t[(i - 1) * 2 + 1] = SDL_sinf(a); }
+        for (int i = 1; i <= n; ++i) { const float a = step * i; t[(i - 1) * 2] = std::cos(a); t[(i - 1) * 2 + 1] = std::sin(a); }
         table[n] = t;
     }
     return table[n];
@@ -623,14 +689,14 @@ const float* unitCircle(int n) {
 void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments) {
     if (segments < 3) segments = 3;
     if (segments > 128) segments = 128;
-    SDL_Vertex* V = g_toOverlay ? g_ovVerts : g_verts;
+    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
     int*        I = g_toOverlay ? g_ovIdx   : g_idx;
     int&        nv = g_toOverlay ? g_onv : g_nv;
     int&        ni = g_toOverlay ? g_oni : g_ni;
     if (g_cullRow && !g_toOverlay) return;
     if (nv + segments + 2 > kMaxVerts || ni + segments * 3 > kMaxIdx) { noteDrop(); return; }
     const float* u = unitCircle(segments);
-    SDL_Vertex v; v.color = toColor(c); v.tex_coord.x = g_whiteU; v.tex_coord.y = g_whiteV;
+    BatchVertex v; v.color = toColor(c); v.tex_coord.x = g_whiteU; v.tex_coord.y = g_whiteV;
     const int base = nv;
     v.position.x = cx; v.position.y = cy; V[nv++] = v;
     v.position.x = cx + radius; v.position.y = cy; V[nv++] = v;   // angle 0
@@ -647,20 +713,20 @@ struct CornerTable {
         const float a0[4] = {PI, 1.5f * PI, 0.0f, 0.5f * PI}, a1[4] = {1.5f * PI, 2.0f * PI, 0.5f * PI, PI};
         for (int q = 0; q < 4; ++q) {
             const float step = (a1[q] - a0[q]) / 5;
-            for (int i = 0; i <= 5; ++i) { const float a = i == 0 ? a0[q] : a0[q] + step * i; c[q][i] = SDL_cosf(a); s[q][i] = SDL_sinf(a); }
+            for (int i = 0; i <= 5; ++i) { const float a = i == 0 ? a0[q] : a0[q] + step * i; c[q][i] = std::cos(a); s[q][i] = std::sin(a); }
         }
     }
 };
 // One corner as a fan that shares its centre and rim points (7 vertices, 5 triangles): the same triangles arcFan emits.
 void cornerFan(float cx, float cy, float r, int q, const unsigned char c[4]) {
     static const CornerTable T;
-    SDL_Vertex* V = g_toOverlay ? g_ovVerts : g_verts;
+    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
     int*        I = g_toOverlay ? g_ovIdx   : g_idx;
     int&        nv = g_toOverlay ? g_onv : g_nv;
     int&        ni = g_toOverlay ? g_oni : g_ni;
     if (g_cullRow && !g_toOverlay) return;
     if (nv + 7 > kMaxVerts || ni + 15 > kMaxIdx) { noteDrop(); return; }
-    SDL_Vertex v; v.color = toColor(c); v.tex_coord.x = g_whiteU; v.tex_coord.y = g_whiteV;
+    BatchVertex v; v.color = toColor(c); v.tex_coord.x = g_whiteU; v.tex_coord.y = g_whiteV;
     const int base = nv;
     v.position.x = cx; v.position.y = cy; V[nv++] = v;
     for (int i = 0; i <= 5; ++i) { v.position.x = cx + r * T.c[q][i]; v.position.y = cy + r * T.s[q][i]; V[nv++] = v; }
@@ -685,7 +751,7 @@ void rrect(float x, float y, float w, float h, float rad, const unsigned char c[
 
 // Text with characters the atlas lacks: every glyph from the engine font `f`, bound
 // to its atlas (a span of its own; in the overlay, an overlay span).
-void bindTexture(SDL_Texture* t) {
+void bindTexture(Tex t) {
     if (!g_toOverlay) { setTexture(t); return; }
     if (g_novSpans > 0 && g_ovSpans[g_novSpans - 1].startIdx == g_oni) { g_ovSpans[g_novSpans - 1].tex = t; return; }
     OverlaySpan s = g_novSpans > 0 ? g_ovSpans[g_novSpans - 1] : OverlaySpan{g_oni, t};   // the clip in force goes on
@@ -710,31 +776,59 @@ void overlayClipToStack() {
     const auto& r = g_clipStack[g_clipTop - 1];
     overlayClipSet(true, r.x, r.y, r.w, r.h);
 }
-void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, const unsigned char c[4]) {
+// Text with a TrueType font: one textured quad per glyph. With `sharp` (the UI fonts: small files) the glyphs come from a face baked at
+// the size the text is drawn (okay::TtfFont::ForDeviceSize), placed on whole pixels: the baseline is rounded, and each glyph's left
+// edge is the whole pixel left of the pen with a copy rendered for the quarter pixel the pen is past it (GlyphForPhase), so every
+// glyph is copied one atlas pixel to one screen pixel, with no blur from scaling a 48-pixel bake down or from a fractional position.
+// Without it (a fallback font for a script, which can be megabytes) the glyphs are its bake, scaled.
+void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, const unsigned char c[4], bool sharp) {
     if (g_cullRow && !g_toOverlay) return;
-    SDL_Texture* tex = fallbackTex(f);
+    const float px = fH() * s;
+    okay::TtfFont* face = f;
+    if (sharp && px >= 4.0f && px <= 256.0f) {
+        okay::TtfFont* d = f->ForDeviceSize(px, false);
+        if (d && d->Valid()) face = d;
+    }
+    Tex tex = fallbackTex(face);
+    if (!tex && face != f) { face = f; tex = fallbackTex(f); }   // every texture slot taken: the font's own bake, scaled
     if (!tex) return;
-    f->Prepare(str);   // bake its new characters before reading the atlas size
-    const float px = fH() * s, k = px / f->BakeHeight();
-    const float aw = (float)f->Atlas().Width(), ah = (float)f->Atlas().Height();
-    const float base = y + f->Ascent(px);
-    const SDL_Color sc = toColor(c);
-    SDL_Vertex* V = g_toOverlay ? g_ovVerts : g_verts;
+    face->Prepare(str);   // bake its new characters before reading the atlas size
+    const float k = px / face->BakeHeight();
+    const bool snap = face != f || std::fabs(k - 1.0f) < 0.02f;
+    if (snap)   // the quarter-pixel copies too, before the atlas size is read (baking one can make the atlas bigger)
+        for (const char* p = str; *p;) { const unsigned cp = fontatlas::NextCodepoint(&p); if (cp > ' ') for (int ph = 1; ph < okay::TtfFont::kPhases; ++ph) face->GlyphForPhase(cp, ph); }
+    const float aw = (float)face->Atlas().Width(), ah = (float)face->Atlas().Height();
+    const float base = snap ? std::floor(y + face->Ascent(px) + 0.5f) : y + face->Ascent(px);
+    const VtxColor sc = toColor(c);
+    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
     int*        I = g_toOverlay ? g_ovIdx   : g_idx;
     int&        nv = g_toOverlay ? g_onv : g_nv;
     int&        ni = g_toOverlay ? g_oni : g_ni;
     bindTexture(tex);
+    const int runStart = nv;
     float pen = x;
     for (const char* p = str; *p;) {
-        const okay::TtfFont::Glyph* g = f->GlyphFor(fontatlas::NextCodepoint(&p));
+        const unsigned cp = fontatlas::NextCodepoint(&p);
+        const okay::TtfFont::Glyph* g = face->GlyphFor(cp);
         if (!g) continue;
         if (g->x1 > g->x0 && g->y1 > g->y0 && !(nv + 4 <= kMaxVerts && ni + 6 <= kMaxIdx)) noteDrop();
         if (g->x1 > g->x0 && g->y1 > g->y0 && nv + 4 <= kMaxVerts && ni + 6 <= kMaxIdx) {
-            const float x0 = pen + g->xoff * k, y0 = base + g->yoff * k;
-            const float x1 = x0 + (g->x1 - g->x0) * k, y1 = y0 + (g->y1 - g->y0) * k;
-            const float u0 = g->x0 / aw, v0 = g->y0 / ah, u1 = g->x1 / aw, v1 = g->y1 / ah;
+            const okay::TtfFont::Glyph* q = g;   // the bitmap drawn (a quarter-pixel copy when snapped)
+            float x0, y0, x1, y1;
+            if (snap) {
+                float whole = std::floor(pen);
+                int phase = (int)std::floor((pen - whole) * (float)okay::TtfFont::kPhases + 0.5f);
+                if (phase >= okay::TtfFont::kPhases) { phase = 0; whole += 1.0f; }
+                if (phase > 0) { const okay::TtfFont::Glyph* ph = face->GlyphForPhase(cp, phase); if (ph) q = ph; }
+                x0 = whole + std::floor(g->xoff + 0.5f); y0 = base + std::floor(g->yoff + 0.5f);
+                x1 = x0 + (float)(q->x1 - q->x0); y1 = y0 + (float)(q->y1 - q->y0);
+            } else {
+                x0 = pen + g->xoff * k; y0 = base + g->yoff * k;
+                x1 = x0 + (g->x1 - g->x0) * k; y1 = y0 + (g->y1 - g->y0) * k;
+            }
+            const float u0 = q->x0 / aw, v0 = q->y0 / ah, u1 = q->x1 / aw, v1 = q->y1 / ah;
             const int b0 = nv;
-            SDL_Vertex v; v.color = sc;
+            BatchVertex v; v.color = sc;
             v.position.x = x0; v.position.y = y0; v.tex_coord.x = u0; v.tex_coord.y = v0; V[nv++] = v;
             v.position.x = x1; v.position.y = y0; v.tex_coord.x = u1; v.tex_coord.y = v0; V[nv++] = v;
             v.position.x = x1; v.position.y = y1; v.tex_coord.x = u1; v.tex_coord.y = v1; V[nv++] = v;
@@ -744,6 +838,7 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
         }
         pen += g->xadvance * k;
     }
+    noteFontRun(face, runStart, nv, aw, ah, g_toOverlay);
     bindTexture(g_defTex);
 }
 
@@ -751,21 +846,25 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
 void drawText(float x, float y, const char* str, float s, const unsigned char c[4]) {
     if (!str || (g_cullRow && !g_toOverlay)) return;
     { const float lh = fH() * s; if (clippedAway(x - lh, y - lh, 1e30f, y + 2.0f * lh)) return; }   // a line above, below or right of the clip
-    if (g_font->ttf) { drawTextWith(const_cast<okay::TtfFont*>(static_cast<const okay::TtfFont*>(g_font->ttf)), x, y, str, s, c); return; }
+    if (g_font->ttf) { drawTextWith(const_cast<okay::TtfFont*>(static_cast<const okay::TtfFont*>(g_font->ttf)), x, y, str, s, c, true); return; }
     if (g_ttf && (!g_toOverlay || g_novSpans < 30))
-        if (okay::TtfFont* f = fontatlas::FallbackFont(str)) { drawTextWith(f, x, y, str, s, c); return; }
+        if (okay::TtfFont* f = fontatlas::FallbackFont(str)) { drawTextWith(f, x, y, str, s, c, f == okay::BuiltinUIFont()); return; }
     if (g_ttf) {   // TrueType: one textured quad per glyph from the atlas (same texture as shapes)
         const float px = fH() * s;
         const fontatlas::Size& z = g_ttf->Pick(px);
         const float k = px / z.px;
         const bool exact = k > 0.97f && k < 1.03f;
-        float pen = exact ? SDL_floorf(x + 0.5f) : x;
-        const float base = exact ? SDL_floorf(y + z.ascent * k + 0.5f) : y + z.ascent * k;
-        SDL_Vertex* V = g_toOverlay ? g_ovVerts : g_verts;
+        // A size between the baked ones (16 px text at 150% is 24 px, between 20 and 26): the same font (Roboto, okay::BuiltinUIFont) baked
+        // at that size and placed on whole pixels, not the next baked size scaled down and blurred.
+        if (!exact && (!g_toOverlay || g_novSpans < 30))
+            if (okay::TtfFont* ui = okay::BuiltinUIFont(); ui && ui->Valid()) { drawTextWith(ui, x, y, str, s, c, true); return; }
+        float pen = exact ? std::floor(x + 0.5f) : x;
+        const float base = exact ? std::floor(y + z.ascent * k + 0.5f) : y + z.ascent * k;
+        BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
         int*        I = g_toOverlay ? g_ovIdx   : g_idx;
         int&        nv = g_toOverlay ? g_onv : g_nv;
         int&        ni = g_toOverlay ? g_oni : g_ni;
-        const SDL_Color sc = toColor(c);
+        const VtxColor sc = toColor(c);
         for (const char* p = str; *p;) {
             const fontatlas::Glyph* g = asciiGlyph(z, p); if (!g) g = z.Find('?');
             if (!g) continue;
@@ -773,7 +872,7 @@ void drawText(float x, float y, const char* str, float s, const unsigned char c[
             if (g->x1 > g->x0 && nv + 4 <= kMaxVerts && ni + 6 <= kMaxIdx) {
                 const float x0 = pen + g->x0 * k, y0 = base + g->y0 * k, x1 = pen + g->x1 * k, y1 = base + g->y1 * k;
                 const int b0 = nv;
-                SDL_Vertex v; v.color = sc;
+                BatchVertex v; v.color = sc;
                 v.position.x = x0; v.position.y = y0; v.tex_coord.x = g->u0; v.tex_coord.y = g->v0; V[nv++] = v;
                 v.position.x = x1; v.position.y = y0; v.tex_coord.x = g->u1; v.tex_coord.y = g->v0; V[nv++] = v;
                 v.position.x = x1; v.position.y = y1; v.tex_coord.x = g->u1; v.tex_coord.y = g->v1; V[nv++] = v;
@@ -880,10 +979,191 @@ void focusRing(float x, float y, float w, float h, float rad) {
     const float t = g_theme.focusRingPx, gap = 2.0f;
     ringRect(x - gap - t, y - gap - t, w + 2.0f * (gap + t), h + 2.0f * (gap + t), rad > 0.0f ? rad + gap + t : 0.0f, t, g_theme.focusRing);
 }
+// ---- Keyboard focus with Tab (see NavState in OkayUIInternal.hpp). Written from the usual desktop rules: Tab goes to the next control of the
+// window, Shift+Tab to the one before, both wrap round; a click puts the focus on what was clicked without showing the ring; Space or Enter
+// presses the focused control; Escape hides the ring.
+NavState g_nav;
+namespace {
+// The control the keys just moved to (Tab, Shift+Tab, the arrows), at y..y+h on screen: brought into view in what scrolls it, the
+// innermost of a scrolling child region, a modal taller than the display, or the window (round 8: Tab into a scrolled dialog left
+// the focused control out of sight; only rows walked with the arrows inside a child were brought into view).
+void navReveal(float y, float h) {
+    auto fit = [&](float top, float bottom, float scroll) {   // the new scroll that puts y..y+h between top and bottom
+        if (y < top) return scroll - (top - y);
+        if (y + h > bottom) return scroll + std::min(y + h - bottom, y - top);   // (a control taller than the view: its top stays in view)
+        return scroll;
+    };
+    const int childBase = g_popupTop > 0 ? g_popupStack[g_popupTop - 1].childTop : 0;
+    if (g_childTop > childBase) {   // inside a scrolling child: scroll by what is out of its clip
+        if (g_clipTop > g_clipBase) { const auto& c = g_clipStack[g_clipTop - 1]; SetScrollY(fit((float)c.y, (float)(c.y + c.h), GetScrollY())); }
+        return;
+    }
+    if (g_popupTop > 0) {
+        const PopupCtx& c = g_popupStack[g_popupTop - 1];
+        if (!c.scrolls) return;
+        float* sc = floatState(c.id ^ 0x9093, 0.0f);   // the modal's scroll (beginPopupBody clamps it next frame)
+        const float top = c.y + c.padY, bottom = top + c.boxH;
+        *sc = std::max(0.0f, fit(top, bottom, *sc));
+        return;
+    }
+    if (g_curWin.valid && g_we.open && g_we.scrolls && g_we.slot >= 0) {
+        WinSlot& w = g_wins[g_we.slot];
+        const float top = g_we.y + g_we.titleH + g_we.menuBarH, bottom = g_we.y + g_we.h;
+        w.scroll = std::max(0.0f, fit(top, bottom, w.scroll));   // (Begin clamps it to what the content allows next frame)
+    }
+}
+// Shared by every kind: is this control in the Tab order here (not disabled, not in a window or child that keeps the keys), and its entry.
+// One the keys just moved to is brought into view (navReveal).
+bool navEntry(int id, NavKind kind, NavEntry& e, float y, float h) {
+    if (!id || g_disCount > 0 || !g_lay.active) return false;
+    if (g_popupTop == 0 && g_curWin.valid && g_curWin.noNav) return false;            // a window that keeps the keys for itself
+    const int childBase = g_popupTop > 0 ? g_popupStack[g_popupTop - 1].childTop : 0;   // (a popup opened from such a child is not one)
+    for (int i = childBase; i < g_childTop && i < 8; ++i) if (g_nav.childOff[i]) return false;   // ... or a child region of one
+    e.id = id; e.kind = kind; e.text = kind == NavKind::Text;
+    if (g_popupTop > 0) {   // inside a popup or a modal: its own Tab order
+        const PopupCtx& c = g_popupStack[g_popupTop - 1];
+        e.win = c.id; e.wx = c.x; e.wy = c.y; e.ww = c.w; e.wh = (c.hSlot ? *c.hSlot : 0.0f) + 2.0f * c.padY; e.popup = true;
+    } else if (g_curWin.valid) { e.win = g_curWin.id; e.wx = g_curWin.x; e.wy = g_curWin.y; e.ww = g_curWin.w; e.wh = g_curWin.h; }
+    else { e.win = 0; e.wx = 0.0f; e.wy = 0.0f; e.ww = g_dispW; e.wh = g_dispH; }
+    NavState& n = g_nav;
+    if (n.nNow < NavState::kMax) n.now[n.nNow++] = e;
+    if (g_active == id && g_pressed) n.id = id;   // a click: the focus goes there, without the ring
+    if (n.reveal == id && n.visible && n.id == id) { n.reveal = 0; navReveal(y, h); }
+    return true;
+}
+bool isRow(NavKind k) { return k == NavKind::Row || k == NavKind::Tree; }
+// A key pressed this frame, or held and due to repeat (the rate IsKeyPressed repeats at)
+bool navKeyRepeat(int k) {
+    if (!g_keyNow[k]) return false;
+    if (!g_keyPrev[k]) return true;
+    if (g_clock >= g_keyNextRepeat[k]) { g_keyNextRepeat[k] = g_clock + 0.05; return true; }
+    return false;
+}
+}   // namespace
+bool navItem(int id, float x, float y, float w, float h, float rad, bool text) {
+    NavEntry e;
+    if (!navEntry(id, text ? NavKind::Text : NavKind::Control, e, y, h)) return false;
+    const NavState& n = g_nav;
+    if (n.visible && n.id == id && !text) focusRing(x, y, w, h, rad);   // (a text field draws its own ring while it has the keyboard)
+    return n.activate == id && !text;
+}
+int navValue(int id, float x, float y, float w, float h, float rad) {
+    NavEntry e;
+    if (!navEntry(id, NavKind::Value, e, y, h)) return 0;
+    const NavState& n = g_nav;
+    if (!(n.visible && n.id == id)) return 0;
+    if (g_active != id) focusRing(x, y, w, h, rad);
+    return n.step;
+}
+bool navRow(int id, float x, float y, float w, float h, float rad, NavKind kind, int* step) {
+    if (step) *step = 0;
+    NavEntry e;
+    if (!navEntry(id, kind, e, y, h)) return false;
+    NavState& n = g_nav;
+    if (!(n.visible && n.id == id)) return false;
+    (void)x; (void)w; (void)rad;
+    if (step) *step = n.step;
+    return n.activate == id;
+}
+void navRowRing(int id, float x, float y, float w, float h, float rad) {
+    const NavState& n = g_nav;
+    if (n.visible && n.id == id && id != 0) focusRing(x + 4.0f, y + 4.0f, w - 8.0f, h - 8.0f, rad);   // inside the row: rows touch, a ring outside would cover the next one
+}
+void defaultFocusHere() {
+    if (g_popupTop <= 0 || !g_lastId || g_focus != 0 || g_disCount > 0) return;
+    PopupSlot* p = popupSlot(g_popupStack[g_popupTop - 1].id, false);
+    if (!p || !p->open || !p->modal || p->defFocusFor == p->opened || g_frameCount > p->opened + 2) return;   // a modal, while it appears, once
+    p->defFocusFor = p->opened;
+    NavState& n = g_nav;
+    n.back = n.visible ? n.id : 0;
+    n.id = g_lastId; n.visible = true; n.reveal = g_lastId; n.fromDefault = g_lastId;
+}
+void navFrameStart() {
+    NavState& n = g_nav;
+    for (int i = 0; i < n.nNow; ++i) n.prev[i] = n.now[i];
+    n.nPrev = n.nNow; n.nNow = 0; n.activate = 0; n.step = 0;
+    if (g_pressed) { n.visible = false; n.id = 0; }
+    auto edgeOf = [](int k) { return g_keyNow[k] && !g_keyPrev[k]; };
+    const bool tab = edgeOf(KeyId_Tab) && !g_io.keyCtrl && !g_io.keyAlt;
+    int cur = -1;   // the focused entry of last frame's list
+    for (int i = 0; i < n.nPrev; ++i) if (n.prev[i].id == n.id) cur = i;
+    if (cur < 0 && n.back != 0 && n.id != 0) {   // the focused row was in a popup that closed: the focus goes back to what opened it
+        for (int i = 0; i < n.nPrev; ++i) if (n.prev[i].id == n.back) cur = i;
+        if (cur >= 0) n.id = n.back;
+        n.back = 0;
+    }
+    if (cur < 0 && n.id != 0 && n.id == n.fromDefault) { n.visible = false; n.id = 0; n.fromDefault = 0; }   // its modal closed: nothing keeps the keys
+    if (cur >= 0 && n.id != n.fromDefault) n.fromDefault = 0;
+    if (tab && n.nPrev > 0) {
+        // where the focus is now: a text field with the keyboard, else the last control focused; a field that is not in the Tab order
+        // (a multi-line field, one that completes on Tab, a code editor) keeps Tab for itself
+        bool own = true;
+        if (g_focus != 0) { own = false; cur = -1; for (int i = 0; i < n.nPrev; ++i) if (n.prev[i].id == g_focus) { cur = i; own = n.prev[i].text; } }
+        int win = 0; bool haveWin = cur >= 0;
+        if (haveWin) win = n.prev[cur].win;
+        else {   // nothing focused yet: the window or popup under the pointer (the last one listed there is in front)
+            for (int i = 0; i < n.nPrev; ++i) {
+                const NavEntry& q = n.prev[i];
+                if (pointIn(g_in.mouseX, g_in.mouseY, q.wx, q.wy, q.ww, q.wh)) { win = q.win; haveWin = true; }
+            }
+        }
+        if (own && haveWin) {
+            // the stops: every control, and the first row of each run of rows (a list is one stop); the focused row stands for its run
+            int idx[NavState::kMax]; int cnt = 0, at = -1;
+            int prevInWin = -1;
+            for (int i = 0; i < n.nPrev; ++i) {
+                if (n.prev[i].win != win) continue;
+                const bool runGoesOn = isRow(n.prev[i].kind) && prevInWin >= 0 && isRow(n.prev[prevInWin].kind);
+                prevInWin = i;
+                if (runGoesOn) {
+                    if (i == cur && cnt > 0) { idx[cnt - 1] = i; at = cnt - 1; }   // the run's stop is the row that has the focus
+                    continue;
+                }
+                if (i == cur) at = cnt;
+                idx[cnt++] = i;
+            }
+            if (cnt > 0) {
+                const bool back = g_io.keyShift;
+                const int pos = at < 0 ? (back ? cnt - 1 : 0) : (at + (back ? cnt - 1 : 1)) % cnt;
+                const NavEntry& t = n.prev[idx[pos]];
+                n.id = t.id; n.visible = true; n.reveal = t.id;   // every kind is brought into view (round 8; it was rows only)
+                if (t.text) { if (g_focus != 0 && g_focus != t.id) g_focusLostEnd = g_focus; g_focus = t.id; g_focusClaimed = true; n.selectAll = t.id; }
+                else if (g_focus != 0) { g_focusLostEnd = g_focus; g_focus = 0; }
+            }
+        }
+    } else if (g_focus == 0 && !g_io.keyCtrl && !g_io.keyAlt && n.nPrev > 0) {
+        const bool up = navKeyRepeat(KeyId_Up), down = !up && navKeyRepeat(KeyId_Down);
+        const bool left = navKeyRepeat(KeyId_Left), right = !left && navKeyRepeat(KeyId_Right);
+        // the popup in front (the last one listed): with nothing of it focused, Down and Up go to its first and last row
+        int front = -1;
+        for (int i = n.nPrev - 1; i >= 0 && front < 0; --i) if (n.prev[i].popup) front = i;
+        const bool inFront = cur >= 0 && front >= 0 && n.prev[cur].win == n.prev[front].win;
+        if ((up || down) && front >= 0 && !inFront) {
+            const int win = n.prev[front].win;
+            int pick = -1;
+            for (int i = 0; i < n.nPrev; ++i) if (n.prev[i].win == win && isRow(n.prev[i].kind) && (pick < 0 || up)) pick = i;
+            if (pick >= 0) { n.back = n.visible ? n.id : 0; n.id = n.prev[pick].id; n.visible = true; n.reveal = n.id; }
+        } else if (n.visible && cur >= 0 && isRow(n.prev[cur].kind) && (up || down)) {   // along the rows of the window
+            const int win = n.prev[cur].win;
+            for (int i = cur + (up ? -1 : 1); i >= 0 && i < n.nPrev; i += up ? -1 : 1)
+                if (n.prev[i].win == win && isRow(n.prev[i].kind)) { n.id = n.prev[i].id; n.reveal = n.id; break; }
+        }
+        if (n.visible && cur >= 0 && n.prev[cur].id == n.id && (n.prev[cur].kind == NavKind::Value || n.prev[cur].kind == NavKind::Tree) && (left || right))
+            n.step = left ? -1 : 1;
+    }
+    if (n.visible && n.id != 0 && g_focus == 0 && (edgeOf(KeyId_Space) || edgeOf(KeyId_Enter) || g_in.enter)) n.activate = n.id;
+    if (n.visible && g_focus == 0 && (edgeOf(KeyId_Escape) || g_in.escape)) n.visible = false;
+    if (n.visible && n.id != 0) g_io.wantCaptureKeyboard = true;   // the keys go to the focused control, not to the program's shortcuts
+}
 // A control's box: the design's outline when it has one (Theme::controlBorders), then the fill.
 void controlBox(float x, float y, float w, float h, float rad, const unsigned char* fill) {
     const float b = g_theme.borderPx;
-    if (g_theme.controlBorders && w > 2.0f * b && h > 2.0f * b) {
+    if ((g_theme.controlBorders || g_frameBorder) && w > 2.0f * b && h > 2.0f * b) {
+        if (fill[3] < 255) {   // a see-through fill (a clear button): the outline is a ring, not a block of the outline colour under the fill
+            rrect(x, y, w, h, rad, fill);
+            ringRect(x, y, w, h, rad, b, g_theme.border);
+            return;
+        }
         rrect(x, y, w, h, rad, g_theme.border);
         rrect(x + b, y + b, w - 2.0f * b, h - 2.0f * b, rad > b ? rad - b : 0.0f, fill);
         return;
@@ -977,7 +1257,7 @@ void reorderWindows() {
     static DrawSpan nsp[kMaxSpans];
     int nn = 0, nns = 0;
     bool fail = false;
-    auto stateAt = [&](int idx) { DrawSpan st{0, false, SDL_Rect{0, 0, 0, 0}, g_defTex}; for (int k = 0; k < g_nspans && g_spans[k].startIdx <= idx; ++k) st = g_spans[k]; return st; };
+    auto stateAt = [&](int idx) { DrawSpan st{0, false, PxRect{0, 0, 0, 0}, g_defTex}; for (int k = 0; k < g_nspans && g_spans[k].startIdx <= idx; ++k) st = g_spans[k]; return st; };
     auto emit = [&](int a, int b) {
         if (b <= a || fail) return;
         int inner = 0;   // the spans that start inside [a, b): exactly what this run adds besides its first
@@ -1090,6 +1370,7 @@ void BeginFrame(const Input& in) {
         g_keyNow[k] = in.keyDown[k] || (k == KeyId_Ctrl && in.ctrl) || (k == KeyId_Shift && in.shift);
         if (g_keyNow[k] && !g_keyPrev[k]) { g_keySince[k] = g_clock; g_keyNextRepeat[k] = g_clock + 0.5; }
     }
+    navFrameStart();   // Tab / Shift+Tab, Space / Enter on the focused control (after the keys and g_pressed of this frame)
     g_dblClick = false;
     if (g_pressed) {
         const float dx = in.mouseX - g_lastPressX, dy = in.mouseY - g_lastPressY;
@@ -1118,6 +1399,7 @@ void BeginFrame(const Input& in) {
     ++g_frame;
     g_nv = 0; g_ni = 0; g_dropped = 0;
     g_onv = 0; g_oni = 0; g_toOverlay = false; g_novSpans = 0;
+    fontRunsReset();
     g_inMenuBar = false; menuBarReset(); regionReset(); g_popupSubOpen = 0; g_curMenu.active = false; g_menuDepth = 0; tabBarsReset();
     g_idSeed = 0; g_idTop = 0; g_idSkipped = 0;   // reset the ID stack each frame
     // Restore any colors left pushed by an imbalanced previous frame, then clear.
@@ -1125,7 +1407,7 @@ void BeginFrame(const Input& in) {
     g_colTop = 0;
     while (g_textScaleTop > 0) PopTextScale();   // an unbalanced PushTextScale never leaks into the next frame
     g_ncards = 0;                        // reset card stack (BeginCard reserves per frame)
-    g_nextItemW = -1.0f; g_itemWTop = 0; g_winItemWDepth = 0;   // reset item-width overrides
+    g_nextItemW = kItemWUnset; g_itemWTop = 0; g_winItemWDepth = 0;   // reset item-width overrides
     g_nspans = 0; g_clipTop = 0; g_clipBase = 0;           // reset draw spans/stack
     g_curClipOn = false; g_curTex = g_defTex;
     g_childTop = 0;                        // reset child-region stack
@@ -1249,7 +1531,11 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
     }
     // A field wholly outside the clip (a row of a long list scrolled out of view) that neither has the keyboard nor is about to
     // get it: the mouse cannot reach it and nothing of it would be drawn, so its caret, text and box are not worked out at all.
-    if (g_focus != id && g_active != id && !g_focusNextField && clippedAway(x, y, x + w, y + h)) { g_lastId = id; return false; }
+    // It stays in the Tab order (round 8: Tab skipped a field scrolled out of sight, so it could not be reached and brought into view).
+    if (g_focus != id && g_active != id && !g_focusNextField && clippedAway(x, y, x + w, y + h)) {
+        if (!(flags & (InputText_CallbackCompletion | InputText_AllowTabInput))) navItem(id, x, y, w, h, rnd(), true);
+        g_lastId = id; return false;
+    }
     int len = cstrlen(buf);
     const bool readOnly = (flags & InputText_ReadOnly) != 0;
     TextSlot* ts = textSlot(id);
@@ -1279,6 +1565,9 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
     // SetKeyboardFocusHere / a typed number: applied after the click handling above, so the same-frame click on the box
     // cannot undo the caret or the select-all.
     if (g_focusNextField) { g_focusNextField = false; g_focus = id; g_focusClaimed = true; ts->caret = len; ts->anchor = (g_focusSelectAll || (flags & InputText_AutoSelectAll)) ? 0 : len; g_focusSelectAll = false; }   // AutoSelectAll also when the focus is given with SetKeyboardFocusHere
+    // In the Tab order unless it keeps Tab for itself (completion or Tab input); reached with Tab, its text is selected
+    if (!(flags & (InputText_CallbackCompletion | InputText_AllowTabInput))) navItem(id, x, y, w, h, rnd(), true);
+    if (g_nav.selectAll == id && g_focus == id) { g_nav.selectAll = 0; ts->anchor = 0; ts->caret = len; }
     if (g_disCount > 0 && g_focus == id) g_focus = 0;   // a disabled field gives up the keyboard
     bool focused = (g_focus == id);
     if (focused) { g_fieldFocus = id; g_fieldFocusSeen = true; }
@@ -1368,7 +1657,10 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
     // Rounded box (focused gets an accent border hint). With Dear ImGui's framed look (StyleVar_FramedWidgets) a frame has no border, as
     // with the editor's FrameBorderSize of 0: only the frame colour, lighter when hovered and while it has the keyboard.
     const float rd = rnd();
-    if (g_framedWidgets) rrect(x, y, w, h, rd, pick(focused ? Col_FrameBgActive : (inside ? Col_FrameBgHovered : Col_FrameBg), g_theme.field));
+    if (g_framedWidgets) {
+        rrect(x, y, w, h, rd, pick(focused ? Col_FrameBgActive : (inside ? Col_FrameBgHovered : Col_FrameBg), g_theme.field));
+        if (g_frameBorder) ringRect(x, y, w, h, rd, std::max(1.0f, b), g_theme.border);   // FrameBorderSize: Dear ImGui's frame border
+    }
     else {
         // The design's field: the field colour (a touch lighter under the pointer), an outline when the design has them or the
         // field has the keyboard (then in the accent), and the focus ring around it while it has the keyboard.
@@ -1376,7 +1668,7 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
         mixColor(g_theme.field, g_theme.ink, 0.04f, hv);
         const unsigned char* fill = stateColor(id, inside && !focused, false, pick(Col_FrameBg, g_theme.field), pick(Col_FrameBgHovered, hv), hv, st);
         if (focused) fill = pick(Col_FrameBgActive, g_theme.field);
-        const bool edge = focused || g_theme.controlBorders;
+        const bool edge = focused || g_theme.controlBorders || g_frameBorder;
         if (edge && w > 2.0f * b && h > 2.0f * b) {
             rrect(x, y, w, h, rd, focused ? g_theme.accent : g_theme.border);
             rrect(x + b, y + b, w - 2.0f * b, h - 2.0f * b, rd > b ? rd - b : 0.0f, fill);
@@ -1432,7 +1724,10 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
         caretX = px + preCaretW;
     } else {
         drawText(tx, ty, buf + ts->first, s, g_theme.text);
-        if (len == 0 && g_hintText && g_hintText[0]) drawText(tx, ty, g_hintText, s, pick(Col_TextDisabled, g_theme.textFaint));   // the placeholder, while the field is empty
+        if (len == 0 && g_hintText && g_hintText[0]) {   // the placeholder, while the field is empty; one too wide ends in "..." (round 8)
+            char hint[256]; fitWithDots(g_hintText, innerW - 2.0f, hint, sizeof hint);
+            drawText(tx, ty, hint, s, pick(Col_TextDisabled, g_theme.textFaint));
+        }
     }
     // Blinking caret (steady when Theme::caretBlink is off, which tests use).
     if (focused && (!g_theme.caretBlink || (g_frame / 30u) % 2u == 0u)) quad(caretX, ty, 2.0f, th, g_theme.text);
@@ -1455,7 +1750,7 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
 namespace {
 // Append the overlay batch after the main batch so popups/tooltips draw on top.
 void mergeOverlay() {
-    if (g_oni > 0) { setTexture(g_defTex); pushClipSpan(false, SDL_Rect{ 0, 0, 0, 0 }); }  // overlay: no clip/tex
+    if (g_oni > 0) { setTexture(g_defTex); pushClipSpan(false, PxRect{ 0, 0, 0, 0 }); }  // overlay: no clip/tex
     const int base = g_nv;
     for (int i = 0; i < g_onv && g_nv < kMaxVerts; ++i) g_verts[g_nv++] = g_ovVerts[i];
     const int fit = g_nv - base;   // overlay vertices that made it in
@@ -1510,6 +1805,7 @@ void finalizeFrame() {
     } else if (!g_in.mouseDown) { g_dd.active = false; g_dd.armed = false; g_tdd.active = false; g_tdd.armed = false; g_tdd.hasPayload = false; g_tdd.preview[0] = 0; }
     flushTooltip();                                  // the frame's tooltip, over everything
     reorderWindows();                                // windows in stacking order, then the overlay on top
+    fixFontRuns();                                   // text drawn before its face's atlas grew this frame (all text is in by now)
     mergeOverlay();
     // Fail loudly: a full batch means shapes are missing from the picture. Say so on stderr (the first few
     // frames only, so a permanently too-big UI does not flood the log) and in DrawData::dropped.
@@ -1522,10 +1818,10 @@ void finalizeFrame() {
 }
 } // namespace
 
-static_assert(sizeof(DrawVertex) == sizeof(SDL_Vertex), "DrawVertex must match SDL_Vertex");
-static_assert(offsetof(DrawVertex, x) == offsetof(SDL_Vertex, position), "DrawVertex layout");
-static_assert(offsetof(DrawVertex, r) == offsetof(SDL_Vertex, color), "DrawVertex layout");
-static_assert(offsetof(DrawVertex, u) == offsetof(SDL_Vertex, tex_coord), "DrawVertex layout");
+static_assert(sizeof(DrawVertex) == sizeof(BatchVertex), "DrawVertex must match BatchVertex");
+static_assert(offsetof(DrawVertex, x) == offsetof(BatchVertex, position), "DrawVertex layout");
+static_assert(offsetof(DrawVertex, r) == offsetof(BatchVertex, color), "DrawVertex layout");
+static_assert(offsetof(DrawVertex, u) == offsetof(BatchVertex, tex_coord), "DrawVertex layout");
 
 namespace {
 // The span list as backend-neutral commands: the same index ranges, clip rectangles
@@ -1534,14 +1830,14 @@ namespace {
 DrawCmd g_cmds[kMaxSpans + 2];
 int buildCmds() {
     int n = 0;
-    auto add = [&](int from, int to, bool on, const SDL_Rect& r, SDL_Texture* tex) {
+    auto add = [&](int from, int to, bool on, const PxRect& r, Tex tex) {
         if (to <= from || n >= kMaxSpans + 2) return;
         DrawCmd& c = g_cmds[n++];
         c.idxOffset = from; c.idxCount = to - from;
         c.clipOn = on; c.clipX = r.x; c.clipY = r.y; c.clipW = r.w; c.clipH = r.h;
         c.texture = (const void*)tex;
     };
-    const SDL_Rect none = { 0, 0, 0, 0 };
+    const PxRect none = { 0, 0, 0, 0 };
     if (g_nspans == 0) { add(0, g_ni, false, none, g_defTex); return n; }
     add(0, g_spans[0].startIdx, false, none, g_defTex);
     for (int s = 0; s < g_nspans; ++s)
@@ -1552,6 +1848,37 @@ int buildCmds() {
 } // namespace
 
 int DroppedGeometry() { return g_dropped; }
+
+// Eight bytes at a time: multiply and rotate (a plain 64-bit mixing hash written for this; not a published function's constants
+// beyond the 64-bit golden-ratio odd number). Not for security: only "did the picture change".
+static std::uint64_t MixBytes(std::uint64_t h, const void* data, std::size_t n) {
+    const unsigned char* p = static_cast<const unsigned char*>(data);
+    const std::uint64_t k = 0x9E3779B97F4A7C15ull;
+    for (; n >= 8; n -= 8, p += 8) {
+        std::uint64_t w; std::memcpy(&w, p, 8);
+        h = ((h ^ w) * k); h ^= h >> 29;
+    }
+    std::uint64_t tail = 0;
+    for (std::size_t i = 0; i < n; ++i) tail |= (std::uint64_t)p[i] << (8 * i);
+    h = ((h ^ tail ^ ((std::uint64_t)n << 56)) * k); h ^= h >> 29;
+    return h;
+}
+std::uint64_t DrawDataHash(const DrawData& d) {
+    std::uint64_t h = 0x243F6A8885A308D3ull;
+    const int counts[3] = {d.vertexCount, d.indexCount, d.cmdCount};
+    h = MixBytes(h, counts, sizeof counts);
+    if (d.vertices && d.vertexCount > 0) h = MixBytes(h, d.vertices, (std::size_t)d.vertexCount * (std::size_t)(d.vertexStride > 0 ? d.vertexStride : (int)sizeof(DrawVertex)));
+    if (d.indices && d.indexCount > 0) h = MixBytes(h, d.indices, (std::size_t)d.indexCount * sizeof(int));
+    for (int i = 0; d.cmds && i < d.cmdCount; ++i) {
+        const DrawCmd& c = d.cmds[i];
+        const std::int64_t f[7] = {c.idxOffset, c.idxCount, c.clipOn ? 1 : 0, c.clipX, c.clipY, c.clipW, c.clipH};
+        h = MixBytes(h, f, sizeof f);
+        const std::uintptr_t t = (std::uintptr_t)c.texture;
+        h = MixBytes(h, &t, sizeof t);
+    }
+    const std::uintptr_t atlas[2] = {(std::uintptr_t)d.atlasTexture, (std::uintptr_t)d.atlasRgba};
+    return MixBytes(h, atlas, sizeof atlas);
+}
 
 DrawData GetDrawData() {
     DrawData d;
@@ -1614,32 +1941,12 @@ okay::TtfFont* FallbackFontOf(const void* texture) {
 
 void EndFrameData() { finalizeFrame(); }
 
-// The real texture behind a span's texture (kAtlasTex -> this renderer's atlas).
-SDL_Texture* resolveTex(SDL_Renderer* r, SDL_Texture* t) {
-    for (int i = 0; i < g_nfb; ++i)
-        if (t == (SDL_Texture*)(void*)g_fbFonts[i]) return fontatlas::FallbackTexture(r, g_fbFonts[i]);
-    if (t != kAtlasTex) return t;
-    if (!g_ttf || !g_ttf->ok) return nullptr;
-    if (!g_atlasTex || g_atlasR != r) {
-        g_atlasTex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, g_ttf->w, g_ttf->h);
-        g_atlasR = r;
-        if (g_atlasTex) {
-            SDL_UpdateTexture(g_atlasTex, nullptr, g_ttf->rgba, g_ttf->w * 4);
-            SDL_SetTextureBlendMode(g_atlasTex, SDL_BLENDMODE_BLEND);
-#if SDL_VERSION_ATLEAST(2, 0, 12)
-            SDL_SetTextureScaleMode(g_atlasTex, SDL_ScaleModeLinear);
-#endif
-        }
-    }
-    return g_atlasTex;
-}
-
 // Toasts: a few short messages stacked in the bottom-right corner (see Toast()).
-struct ToastSlot { char text[160]; int kind; Uint32 until; Uint32 born; };
+struct ToastSlot { char text[160]; int kind; std::uint32_t until; std::uint32_t born; };
 ToastSlot g_toasts[4];
 int       g_ntoasts = 0;
 void drawToasts(float screenW, float screenH) {
-    const Uint32 now = okay::platform::TicksMs32();
+    const std::uint32_t now = okay::platform::TicksMs32();
     int k = 0;
     for (int i = 0; i < g_ntoasts; ++i) if (g_toasts[i].until > now) g_toasts[k++] = g_toasts[i];
     g_ntoasts = k;
@@ -1676,46 +1983,6 @@ void drawToasts(float screenW, float screenH) {
 void EndFrameData(int outputWidth, int outputHeight) {
     if (g_ntoasts && outputWidth > 0 && outputHeight > 0) drawToasts((float)outputWidth, (float)outputHeight);
     finalizeFrame();
-}
-
-void EndFrame(SDL_Renderer* r) {
-    if (r && g_ntoasts) { int ow = 0, oh = 0; SDL_GetRendererOutputSize(r, &ow, &oh); drawToasts((float)ow, (float)oh); }
-    finalizeFrame();
-    DrawFinishedFrame(r);
-}
-
-void DrawFinishedFrame(SDL_Renderer* r) {
-    if (!r || g_nv == 0 || g_ni == 0) return;
-    SDL_Texture* const defTex = resolveTex(r, g_defTex);
-    // Save/restore the renderer's blend mode so we never disturb ImGui or anything
-    // else that draws through the same SDL_Renderer.
-    SDL_BlendMode prev = SDL_BLENDMODE_NONE;
-    SDL_GetRenderDrawBlendMode(r, &prev);
-    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
-    if (g_nspans == 0) {
-        SDL_RenderGeometry(r, defTex, g_verts, g_nv, g_idx, g_ni);   // fast path: no clipping
-    } else {
-        // Draw each contiguous index range under its clip rect. Ranges run from one
-        // span's startIdx to the next span's (last extends to g_ni).
-        SDL_bool hadClip = SDL_RenderIsClipEnabled(r);
-        SDL_Rect savedClip; SDL_RenderGetClipRect(r, &savedClip);
-        // Geometry before the first span (window frames drawn pre-clip) is unclipped.
-        if (g_spans[0].startIdx > 0) {
-            SDL_RenderSetClipRect(r, nullptr);
-            SDL_RenderGeometry(r, defTex, g_verts, g_nv, &g_idx[0], g_spans[0].startIdx);
-        }
-        for (int s = 0; s < g_nspans; ++s) {
-            int from = g_spans[s].startIdx;
-            int to   = (s + 1 < g_nspans) ? g_spans[s + 1].startIdx : g_ni;
-            if (to <= from) continue;
-            if (g_spans[s].on) SDL_RenderSetClipRect(r, &g_spans[s].rect);
-            else               SDL_RenderSetClipRect(r, nullptr);
-            SDL_RenderGeometry(r, resolveTex(r, g_spans[s].tex), g_verts, g_nv, &g_idx[from], to - from);
-        }
-        // Restore the renderer's prior clip state.
-        SDL_RenderSetClipRect(r, hadClip ? &savedClip : nullptr);
-    }
-    SDL_SetRenderDrawBlendMode(r, prev);
 }
 
 namespace { float g_userSavedScale = 0.0f; }   // textScale before a user font set its own (0: none active)
@@ -1903,13 +2170,13 @@ void PopItemWidth()            { if (g_itemWTop > 0) --g_itemWTop; }
 
 void PushClipRect(Vec2 mn, Vec2 mx, bool) { PushClipRect(mn.x, mn.y, mx.x - mn.x, mx.y - mn.y); }
 bool BeginChild(unsigned id, Vec2 size, int childFlags, int windowFlags) { char name[24]; std::snprintf(name, sizeof name, "##%u", id); return BeginChild(name, size, childFlags, windowFlags); }
-bool ImageButton(const char* id, SDL_Texture* tex, Vec2 size, Vec2, Vec2, Vec4, Vec4) { return ImageButton(id, tex, size.x, size.y); }
+bool ImageButton(const char* id, Tex tex, Vec2 size, Vec2, Vec2, Vec4, Vec4) { return ImageButton(id, tex, size.x, size.y); }
 void Render() { EndFrameData(); }
 void PushClipRect(float x, float y, float w, float h) {
-    SDL_Rect r; r.x = clampPx(x, 0); r.y = clampPx(y, 0); r.w = clampPx(w < 0 ? 0 : w, 0); r.h = clampPx(h < 0 ? 0 : h, 0);
+    PxRect r; r.x = clampPx(x, 0); r.y = clampPx(y, 0); r.w = clampPx(w < 0 ? 0 : w, 0); r.h = clampPx(h < 0 ? 0 : h, 0);
     // Intersect with the enclosing clip so nested regions never draw outside a parent.
     if (g_clipTop > g_clipBase) {
-        SDL_Rect& p = g_clipStack[g_clipTop - 1];
+        PxRect& p = g_clipStack[g_clipTop - 1];
         int x0 = r.x > p.x ? r.x : p.x, y0 = r.y > p.y ? r.y : p.y;
         int x1 = (r.x + r.w) < (p.x + p.w) ? (r.x + r.w) : (p.x + p.w);
         int y1 = (r.y + r.h) < (p.y + p.h) ? (r.y + r.h) : (p.y + p.h);
@@ -1924,7 +2191,7 @@ void PopClipRect() {
     if (g_clipTop > g_clipBase) --g_clipTop;
     if (g_toOverlay) { overlayClipToStack(); return; }
     if (g_clipTop > 0) pushClipSpan(true, g_clipStack[g_clipTop - 1]);   // (back in the main batch: the window's clips below the base count again)
-    else               pushClipSpan(false, SDL_Rect{ 0, 0, 0, 0 });
+    else               pushClipSpan(false, PxRect{ 0, 0, 0, 0 });
 }
 
 void Spacing(float h) {
@@ -1956,7 +2223,8 @@ namespace ui_core { float g_popupPadX = -1.0f, g_popupPadY = -1.0f, g_popupW = -
 namespace ui_core {
 inline float boxSize() { return textH() + (g_framePadY >= 0.0f ? 2.0f * g_framePadY : 6.0f); }
 void textLine(const char* s, const unsigned char* col, float rowHeight = -1.0f) {
-    const float h = rowHeight > 0.0f ? rowHeight : (g_textRowH > 0.0f ? g_textRowH : (g_textRowH < 0.0f ? textH() : rowH()));
+    float h = rowHeight > 0.0f ? rowHeight : (g_textRowH > 0.0f ? g_textRowH : (g_textRowH < 0.0f ? textH() : rowH()));
+    if (g_alignFrameNext && rowHeight <= 0.0f) h = std::max(h, rowH());   // AlignTextToFramePadding: a frame tall, the text centred in it
     const bool after = g_lay.pendingSameLine && !g_posOverride;
     const float prevH = g_lay.prevH;
     const bool onText = after && g_lay.hasLineTop;   // after a centred text: on that text's line (one baseline), the line's top kept
@@ -2119,6 +2387,10 @@ void textBlock(const char* s, const unsigned char* col) {
         para.Done();
     } else if (s && g_textRowH != 0.0f && std::strchr(s, '\n')) {   // Dear ImGui's text rows: a line break starts a new line under the first (no '?' glyph)
         wrapLines(s, 1.0e9f, col, 1.0e9f);
+    } else if (s && g_popupTop > 0 && g_popupStack[g_popupTop - 1].capped && g_childTop == g_popupStack[g_popupTop - 1].childTop && labelW(s) > availW()) {
+        const float right = cursorX() + availW();
+        wrapLines(s, availW(), col, fullW());   // a dialog as wide as the display: a longer line wraps inside it instead of running past its edge
+        if (right > g_lay.maxRight) g_lay.maxRight = right;   // and it still needs the whole width (the dialog stays at its widest, no flicker)
     } else textLine(s, col);
 }
 } // namespace
@@ -2126,10 +2398,13 @@ void textBlock(const char* s, const unsigned char* col) {
 void BeginGroup() {
     if (!g_lay.active || g_grpTop >= 8) return;
     GroupBox g;
-    if (!g_posOverride) {   // (a group started at SetCursorScreenPos keeps the old rule: its start is only known when its first item is placed)
-        // Where the group's first item goes (the same rule as place()): beside the item before it after SameLine, else at the left edge.
+    {
+        // Where the group's first item goes (the same rule as place()): at a position SetCursorScreenPos gave (the launcher's update
+        // dialog: a logo drawn at the left, the cursor moved past it; its second line started under the logo), beside the item before it
+        // after SameLine, else at the left edge.
         float x = leftEdge(), y = g_lay.cy;
-        if (g_lay.pendingSameLine) {
+        if (g_posOverride) { x = g_posX; y = g_posY; }
+        else if (g_lay.pendingSameLine) {
             const float sp = g_lay.sameLineSpacing >= 0.0f ? g_lay.sameLineSpacing : g_lay.spacingX;
             x = g_lay.sameLineAbs ? g_lay.sameLineX : g_lay.prevX + g_lay.prevW + sp;
             y = g_lay.hasLineTop ? g_lay.lineTopY : g_lay.prevY;
@@ -2215,19 +2490,26 @@ void Unindent(float w) {
     if (g_lay.indent < 0.0f) g_lay.indent = 0.0f;
 }
 
+// A bullet: a round dot, centred on the text line it starts. With Dear ImGui's text rows (StyleVar_TextRowHeight) the item is one text line
+// tall, so text placed after it with SameLine (the launcher's What's New list: Bullet, SameLine, a wrapped text in a group) has its first
+// line on the dot; it was a square in a whole row's height and sat below the line it marked.
+static float bulletRowH() { return g_textRowH > 0.0f ? g_textRowH : (g_textRowH < 0.0f ? textH() : rowH()); }
+static void bulletDot(float x, float y, float h, float d) {
+    fillCircle(x + d * 0.5f, y + h * 0.5f, d * 0.5f, g_theme.text, 16);
+}
 void Bullet() {
     if (!g_lay.active) return;
-    const float d = textH() * 0.35f, h = rowH();
+    const float d = std::max(4.0f, std::round(textH() * 0.35f)), h = bulletRowH();
     float x, y; place(d, h, x, y);
-    quad(x, y + (h - d) * 0.5f, d, d, g_theme.text);
+    bulletDot(x, y, h, d);
 }
 
 void BulletText(const char* s) {
     if (!g_lay.active) return;
-    const float d = textH() * 0.35f, h = rowH();
+    const float d = std::max(4.0f, std::round(textH() * 0.35f)), h = bulletRowH();
     const float w = d + 8.0f + (s && *s ? labelW(s) : 0.0f);
     float x, y; place(w, h, x, y);
-    quad(x, y + (h - d) * 0.5f, d, d, g_theme.text);
+    bulletDot(x, y, h, d);
     if (s && *s) drawText(x + d + 8.0f, y + (h - textH()) * 0.5f, s, g_theme.textScale, g_theme.text);
 }
 
@@ -2252,7 +2534,10 @@ static float sizeOr(float v, float automatic) { return (v > 0.0f && std::isfinit
 bool Button(const char* label, Vec2 size) {
     if (!g_lay.active) return false;
     const float sx = std::isfinite(size.x) ? size.x : 0.0f, sy = std::isfinite(size.y) ? size.y : 0.0f;
-    const float w = sx > 0.0f ? sx : (sx < 0.0f ? availW() : visW(label) + 24.0f), h = sy > 0.0f ? sy : rowH();
+    float w = sx > 0.0f ? sx : (sx < 0.0f ? availW() : visW(label) + 24.0f), h = sy > 0.0f ? sy : rowH();
+    // A width given in pixels that its label does not fit (the editor's 220-pixel "Open a project folder..." at 150%): the button grows to
+    // hold the label with 8 pixels each side, as far as the row has room, instead of the label running out of it.
+    if (sx > 0.0f) { const float need = visW(label); if (need > 0.0f && need + 16.0f > w) w = std::max(w, std::min(need + 16.0f, realAvailW())); }
     float x, y; place(w, h, x, y);
     return Button(hashLabel(label), x, y, w, h, label);
 }
@@ -2291,6 +2576,9 @@ void PushStyleVar(StyleVar var, Vec2 value) {
                                      g_framePadX = std::isfinite(value.x) ? std::min(std::max(value.x, 0.0f), 64.0f) : -1.0f; break;
         case StyleVar_ScrollbarSize: s.a = g_sbSize; g_sbSize = std::isfinite(value.x) && value.x >= 4.0f ? std::min(value.x, 64.0f) : -1.0f; break;
         case StyleVar_FramedWidgets: s.a = g_framedWidgets ? 1.0f : 0.0f; g_framedWidgets = std::isfinite(value.x) && value.x != 0.0f; break;
+        case StyleVar_FrameBorderSize: s.a = g_theme.borderPx; s.b = g_frameBorder ? 1.0f : 0.0f;
+                                     g_theme.borderPx = value.x; g_frameBorder = std::isfinite(value.x) && value.x > 0.0f; break;
+        case StyleVar_LabelColumn:   s.a = g_labelCol; g_labelCol = std::isfinite(value.x) && value.x > 0.0f ? std::min(value.x, 4096.0f) : 0.0f; break;
         case StyleVar_ButtonTextAlign: s.a = g_btnAlignX; g_btnAlignX = std::isfinite(value.x) ? std::min(1.0f, std::max(0.0f, value.x)) : 0.5f; break;
         case StyleVar_TextRowHeight: s.a = g_textRowH; g_textRowH = !std::isfinite(value.x) ? 0.0f : (value.x > 0.0f ? std::min(value.x, 4096.0f) : (value.x < 0.0f ? -1.0f : 0.0f)); break;
         case StyleVar_PopupPadding:  s.a = g_popupPadX; s.b = g_popupPadY;
@@ -2318,6 +2606,8 @@ void PopStyleVar(int count) {
             case StyleVar_FramePadding:  g_framePadY = s.a; g_framePadX = s.b; break;
             case StyleVar_ScrollbarSize: g_sbSize = s.a; break;
             case StyleVar_FramedWidgets: g_framedWidgets = s.a != 0.0f; break;
+            case StyleVar_LabelColumn:   g_labelCol = s.a; break;
+            case StyleVar_FrameBorderSize: g_theme.borderPx = s.a; g_frameBorder = s.b != 0.0f; break;
             case StyleVar_CellPadding:   g_cellPadX = s.a; g_cellPadY = s.b; break;
             case StyleVar_PopupPadding:  g_popupPadX = s.a; g_popupPadY = s.b; break;
             case StyleVar_PopupWidth:    g_popupW = s.a; break;
@@ -2327,13 +2617,72 @@ void PopStyleVar(int count) {
     }
 }
 
+// ---- The label column (StyleVar_LabelColumn) -------------------------------------------------------------------------------------
+// The column's width for a field that starts a line here (0: no column: off, after SameLine, or the row too narrow).
+static float labelColumnHere() {
+    if (!(g_labelCol > 0.0f) || !g_lay.active || g_lay.pendingSameLine || g_posOverride) return 0.0f;
+    const float row = fullW();
+    float col = g_labelCol < 1.0f ? g_labelCol * row : g_labelCol;
+    col = std::floor(std::min(col, row * 0.6f));
+    return col < 40.0f || row - col < 40.0f ? 0.0f : col;   // too narrow for a column: the plain layout
+}
+float LabelColumnWidth() { return labelColumnHere(); }
+void ui_core::fitWithDots(const char* text, float room, char* out, std::size_t cap) {
+    if (!out || cap < 4) { if (out && cap) out[0] = 0; return; }
+    std::snprintf(out, cap, "%s", text ? text : "");
+    if (labelW(out) <= room) return;
+    std::size_t n = std::strlen(out);
+    if (n + 4 > cap) n = cap - 4;
+    while (n > 0) {
+        do { --n; } while (n > 0 && ((unsigned char)out[n] & 0xC0) == 0x80);   // back to a character's first byte
+        std::memcpy(out + n, "...", 4);
+        if (labelW(out) <= room) return;
+    }
+    std::memcpy(out, "...", 4);
+}
+LabelColumn::LabelColumn(const char* label) {
+    if (!label) return;
+    const VisLabel vis(label);
+    if (!vis.b[0]) return;
+    // A labelled field put with SameLine on a row that a column field started (Cast Shadows, then Receive Shadows) gets a row of its own,
+    // its label in the column too: one label column down the panel, no label on the right of a box (round 7).
+    if (g_labelCol > 0.0f && g_lay.active && g_lay.pendingSameLine && !g_posOverride && g_lay.colRowFrame == GetFrameCount() &&
+        g_lay.colRowSeed == g_lay.seed && (g_lay.hasLineTop ? g_lay.lineTopY : g_lay.prevY) == g_lay.colRowY) {
+        g_lay.pendingSameLine = false; g_lay.sameLineAbs = false; g_lay.sameLineSpacing = -1.0f;
+    }
+    const float col = labelColumnHere();
+    if (col <= 0.0f) return;
+    on = true; this->col = col; savedIndent = g_lay.indent; left = leftEdge();
+    std::snprintf(text, sizeof text, "%s", vis.b);
+    g_lay.indent += col;   // the field is placed after the column
+}
+void LabelColumn::placed(float y, float h) {
+    if (!on || done) return;
+    done = true;
+    g_lay.colRowY = y; g_lay.colRowSeed = g_lay.seed; g_lay.colRowFrame = GetFrameCount();
+    g_lay.indent = savedIndent;
+    // the label, cut to the column (less a gap) with "..." on whole characters
+    char shown[sizeof text + 4];
+    fitWithDots(text, col - 8.0f, shown, sizeof shown);
+    drawText(left, y + (h - textH()) * 0.5f, shown, g_theme.textScale, g_theme.text);
+}
+void LabelColumn::finish() {
+    if (!on) return;
+    if (!done) g_lay.indent = savedIndent;
+    else if (g_lay.prevX > left) { g_lay.prevW += g_lay.prevX - left; g_lay.prevX = left; }   // the item's rectangle covers its label
+    on = false;
+}
+LabelColumn::~LabelColumn() { finish(); }
+
 static bool Checkbox_raw(const char* label, bool* value) {
     if (!g_lay.active || !value) return false;
     const VisLabel vis(label);   // "##" and what follows only name the widget
+    LabelColumn lc(label);       // StyleVar_LabelColumn: the label in the column, the box after it
     const float sz = boxSize(), h = std::max(rowH(), sz);
-    const float w = sz + ((vis.b[0] || !g_framedWidgets) ? 8.0f + labelW(vis.b) : 0.0f);   // no label with StyleVar_FramedWidgets: just the box (Dear ImGui's: no gap after it either)
+    const float w = sz + (!lc.on && (vis.b[0] || !g_framedWidgets) ? 8.0f + labelW(vis.b) : 0.0f);   // no label with StyleVar_FramedWidgets: just the box (Dear ImGui's: no gap after it either)
     float x, y; place(w, h, x, y);
-    return Checkbox(hashLabel(label), x, y + (h - sz) * 0.5f, sz, vis.b, value);
+    lc.placed(y, h);
+    return Checkbox(hashLabel(label), x, y + (h - sz) * 0.5f, sz, lc.on ? "" : vis.b, value);
 }
 
 static bool RadioButton_raw(const char* label, int* value, int option) {
@@ -2463,9 +2812,11 @@ static bool SliderFloat_raw(const char* label, float* value, float minV, float m
     const NextNumber nn = takeNextNumber();
     noteNumberText(0, "");
     const float h = rowH();
-    const float lw = visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
+    LabelColumn lc(label);   // StyleVar_LabelColumn: the label in the column, the field after it
+    const float lw = !lc.on && visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
     const float w = availW();
     float x, y; place(w, h, x, y);
+    lc.placed(y, h);
     float ctrlW = w - lw; if (ctrlW < 24.0f) ctrlW = 24.0f;
     int decs = -1;
     if (nn.has) { char probe[8]; FormatNumber(probe, sizeof probe, nn.fmt, 0.0, isInt, &decs); }
@@ -2519,6 +2870,8 @@ static bool SliderInt_raw(const char* label, int* value, int minV, int maxV) {
     float f = (float)*value;
     // Reuse the float slider, then snap to the nearest integer.
     bool ch = SliderFloat_raw(label, &f, (float)minV, (float)maxV, true);
+    // Left / Right moved it less than one: still one whole step (a hundredth of a small range rounds back to the same number)
+    if (g_nav.visible && g_nav.id == hashLabel(label) && g_nav.step != 0 && (int)(f + (f >= 0.0f ? 0.5f : -0.5f)) == *value) f = (float)(*value + g_nav.step);
     int iv = (int)(f + (f >= 0.0f ? 0.5f : -0.5f));
     if (iv < minV) iv = minV;
     if (iv > maxV) iv = maxV;
@@ -2580,7 +2933,7 @@ static bool Knob_raw(const char* label, float* value, float minV, float maxV, fl
     fillCircle(cx, cy, rad * 0.82f, g_theme.panel);
     float span = maxV - minV; float t = span != 0.0f ? clamp01((*value - minV) / span) : 0.0f;
     const float a = 2.35619f + t * 4.71239f;   // 135deg + t*270deg (radians)
-    line(cx, cy, cx + SDL_cosf(a) * rad, cy + SDL_sinf(a) * rad, 2.5f, g_theme.accent);
+    line(cx, cy, cx + std::cos(a) * rad, cy + std::sin(a) * rad, 2.5f, g_theme.accent);
     if (lw > 0.0f) drawText(x + d + 8.0f, y + (d - textH()) * 0.5f, VisLabel(label).b, g_theme.textScale, g_theme.text);
     return changed;
 }
@@ -2667,14 +3020,14 @@ void LabelText(const char* label, const char* value) {
     }
 }
 
-void DrawTexture(SDL_Texture* tex, float x, float y, float w, float h,
+void DrawTexture(Tex tex, float x, float y, float w, float h,
                  unsigned char r, unsigned char g, unsigned char b, unsigned char a) {
     if (!tex) return;
     const unsigned char tint[4] = { r, g, b, a };
     texQuad(x, y, w, h, tex, 0.0f, 0.0f, 1.0f, 1.0f, tint);
 }
 
-void Image(SDL_Texture* tex, float w, float h,
+void Image(Tex tex, float w, float h,
            unsigned char r, unsigned char g, unsigned char b, unsigned char a) {
     if (!g_lay.active) return;
     if (w <= 0.0f) w = rowH() * 2.0f;
@@ -2683,7 +3036,7 @@ void Image(SDL_Texture* tex, float w, float h,
     DrawTexture(tex, x, y, w, h, r, g, b, a);
 }
 
-bool ImageButton(const char* id, SDL_Texture* tex, float w, float h) {
+bool ImageButton(const char* id, Tex tex, float w, float h) {
     if (!g_lay.active) return false;
     const int hid = hashLabel(id);
     if (w <= 0.0f) w = rowH() * 2.0f;
@@ -2705,10 +3058,14 @@ bool ImageButton(const char* id, SDL_Texture* tex, float w, float h) {
 static bool InputText_raw(const char* label, char* buf, int cap, unsigned flags) {
     if (!g_lay.active || !buf) return false;
     const VisLabel vis(label);
+    LabelColumn lc(label);   // StyleVar_LabelColumn: the label in the column, the field after it
     const float h = rowH();
-    const float lw = labelW(vis.b) > 0.0f ? labelW(vis.b) + 8.0f : 0.0f;
-    const float w = availW();
+    const float lw = !lc.on && labelW(vis.b) > 0.0f ? labelW(vis.b) + 8.0f : 0.0f;
+    // A field with no visible label honours a negative width (SetNextItemWidth(-n): end n pixels before the right edge, Dear ImGui's rule, as
+    // CalcItemWidth does): the Project panel's name prompt leaves room for the file type after the field (".okaymat" ran past the dialog)
+    const float w = lw == 0.0f && !lc.on ? CalcItemWidth() : availW();
     float x, y; place(w, h, x, y);
+    lc.placed(y, h);
     float ctrlW = w - lw; if (ctrlW < 24.0f) ctrlW = 24.0f;
     const bool ch = TextField(hashLabel(label), x, y, ctrlW, h, buf, cap, flags);
     if (lw > 0.0f) drawText(x + ctrlW + 8.0f, y + (h - textH()) * 0.5f, vis.b, g_theme.textScale, g_theme.text);
@@ -2720,9 +3077,11 @@ static bool InputInt_raw(const char* label, int* value, int step) {
     const bool steppers = step > 0;   // Dear ImGui's rule: a step of 0 (or less) is a plain number field
     const int id = hashLabel(label);
     const float h = rowH();
-    const float lw = visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
+    LabelColumn lc(label);   // StyleVar_LabelColumn: the label in the column, the field after it
+    const float lw = !lc.on && visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
     const float w = availW();
     float x, y; place(w, h, x, y);
+    lc.placed(y, h);
     if (g_framedWidgets) {   // Dear ImGui's look: a field in the frame colours with the value FramePadding.x in, then the two square
                              // steppers, StyleVar_ItemInnerSpacing (x, default 4) apart and before the label
         const VisLabel vis(label);   // "##" and what follows only name the widget
@@ -2840,7 +3199,7 @@ namespace {
 // the current window, else the display; always cut to the display when the host gave one.
 void visibleSpanY(float& top, float& bottom) {
     top = -1e30f; bottom = 1e30f;
-    if (g_clipTop > g_clipBase) { const SDL_Rect& r = g_clipStack[g_clipTop - 1]; top = (float)r.y; bottom = (float)(r.y + r.h); }
+    if (g_clipTop > g_clipBase) { const PxRect& r = g_clipStack[g_clipTop - 1]; top = (float)r.y; bottom = (float)(r.y + r.h); }
     else if (g_curWin.valid) { top = g_curWin.y; bottom = g_curWin.y + g_curWin.h; }
     if (g_dispH > 0.0f) { top = std::max(top, 0.0f); bottom = std::min(bottom, g_dispH); }
 }
@@ -2909,7 +3268,7 @@ void TextUnformatted(const char* text, const char* textEnd) {
     textBlock(buf, g_theme.text);
 }
 
-void AlignTextToFramePadding() {}   // text in a row is already vertically centred with framed widgets
+void AlignTextToFramePadding() { if (g_lay.active && g_textRowH != 0.0f) g_alignFrameNext = true; }   // (OkayUI's own rows: text is already a frame tall)
 
 Vec2 GetItemRectMin() { const Rect r = GetItemRect(); return Vec2{ r.x, r.y }; }
 Vec2 GetItemRectMax() { const Rect r = GetItemRect(); return Vec2{ r.x + r.w, r.y + r.h }; }
@@ -2974,12 +3333,14 @@ static bool Combo_raw(const char* label, const char* const* items, int count, in
     const int id = hashLabel(label);
     bool* open = openState(id, false);
     const VisLabel vis(label);
+    LabelColumn lc(label);   // StyleVar_LabelColumn: the label in the column, the box after it
     const float h = rowH(), s = g_theme.textScale, b = g_theme.borderPx;
-    const float lw = labelW(vis.b) > 0.0f ? labelW(vis.b) + 8.0f : 0.0f;
+    const float lw = !lc.on && labelW(vis.b) > 0.0f ? labelW(vis.b) + 8.0f : 0.0f;
     float w = availW();
     // an explicit width is the box's; the label is extra (with StyleVar_FramedWidgets the views pass the whole row's width, label included)
     if (lw > 0.0f && widthOverridden() && !g_framedWidgets) { const float room = realAvailW(); w = w + lw < room ? w + lw : room; }
     float x, y; place(w, h, x, y);
+    lc.placed(y, h);
     float boxW = w - lw; if (boxW < 48.0f) boxW = 48.0f;
 
     // An open list of another combo (last frame's overlays) lying over this box takes the press: without this, a combo under a long
@@ -2992,6 +3353,7 @@ static bool Combo_raw(const char* label, const char* const* items, int count, in
     g_lastId = id; if (insideBox) g_hot = id;
     if (g_active == id) { if (g_released) { if (insideBox) *open = !*open; g_active = 0; } }
     else if (insideBox && g_pressed) g_active = id;
+    if (navItem(id, x, y, boxW, h, rnd())) *open = !*open;   // Tab reaches it; Space or Enter opens its list
 
     const char* cur = (*current >= 0 && *current < count) ? items[*current] : "";
     if (g_framedWidgets) framedComboBox(x, y, boxW, h, insideBox, cur);
@@ -3027,12 +3389,21 @@ static bool Combo_raw(const char* label, const char* const* items, int count, in
     return changed;
 }
 
+// The value one Left / Right press adds to a float drag: its drag speed, but at least the smallest step its format shows (0.01 for "%.2f"),
+// so a press always changes what is shown. `decimals` < 0: unknown (then the speed, or 0.001 for a speed of 0).
+static float navDragStep(float speed, int decimals) {
+    const float shown = decimals >= 0 && decimals < 10 ? std::pow(10.0f, (float)-decimals) : 0.0f;
+    const float s = std::isfinite(speed) ? std::fabs(speed) : 0.0f;
+    const float step = std::max(s, shown);
+    return step > 0.0f ? step : 0.001f;
+}
 // Shared body for the drag widgets: returns the pixels dragged this frame (0 unless
 // this id is the active drag). Draws the box; the caller formats/places the value.
 namespace {
-bool dragBox(int id, float x, float y, float w, float h, bool inside, float& outDelta) {
+bool dragBox(int id, float x, float y, float w, float h, bool inside, float& outDelta, int* navStep = nullptr) {
     outDelta = 0.0f;
     g_lastId = id; if (inside) g_hot = id;
+    { const int st = navValue(id, x, y, w, h, rnd()); if (navStep) *navStep = st * (g_io.keyShift ? 10 : 1); }   // Tab reaches it; Left / Right step it
     bool dragging = false;
     if (g_active == id) {
         if (!g_in.mouseDown) g_active = 0;
@@ -3057,9 +3428,11 @@ static bool DragFloat_raw(const char* label, float* v, float speed, float minV, 
     const int id = hashLabel(label);
     const VisLabel vis(label);
     const float h = rowH(), s = g_theme.textScale;
-    const float lw = visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
+    LabelColumn lc(label);   // StyleVar_LabelColumn: the label in the column, the field after it
+    const float lw = !lc.on && visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
     const float w = availW();
     float x, y; place(w, h, x, y);
+    lc.placed(y, h);
     float ctrlW = w - lw; if (ctrlW < 32.0f) ctrlW = 32.0f;
     const bool inside = hit(x, y, ctrlW, h);
     if (!nn.noInput) {   // Ctrl+click: type a number
@@ -3072,10 +3445,12 @@ static bool DragFloat_raw(const char* label, float* v, float speed, float minV, 
             return false;
         }
     }
-    float delta; dragBox(id, x, y, ctrlW, h, inside, delta);
+    float delta; int nav = 0; dragBox(id, x, y, ctrlW, h, inside, delta, &nav);
     bool changed = false;
+    float perPx = speed;   // the value change per pixel dragged; a Left / Right step counts as one pixel of a step's size
+    if (nav != 0) { delta = (float)nav; perPx = navDragStep(speed, decs); }
     if (delta != 0.0f) {
-        float nv = *v + delta * speed;
+        float nv = *v + delta * perPx;
         if (minV < maxV) nv = nv < minV ? minV : (nv > maxV ? maxV : nv);
         if (nv != *v) { *v = nv; changed = true; }
     }
@@ -3092,9 +3467,11 @@ static bool DragInt_raw(const char* label, int* v, float speed, int minV, int ma
     const int id = hashLabel(label);
     const VisLabel vis(label);
     const float h = rowH(), s = g_theme.textScale;
-    const float lw = visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
+    LabelColumn lc(label);   // StyleVar_LabelColumn: the label in the column, the field after it
+    const float lw = !lc.on && visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
     const float w = availW();
     float x, y; place(w, h, x, y);
+    lc.placed(y, h);
     float ctrlW = w - lw; if (ctrlW < 32.0f) ctrlW = 32.0f;
     const bool inside = hit(x, y, ctrlW, h);
     if (!nn.noInput) {   // Ctrl+click: type a number
@@ -3106,8 +3483,10 @@ static bool DragInt_raw(const char* label, int* v, float speed, int minV, int ma
             return false;
         }
     }
-    float delta; dragBox(id, x, y, ctrlW, h, inside, delta);
+    float delta; int nav = 0; dragBox(id, x, y, ctrlW, h, inside, delta, &nav);
     bool changed = false;
+    if (nav != 0) { long long nv = (long long)*v + nav; if (minV < maxV) nv = nv < minV ? minV : (nv > maxV ? maxV : nv);   // one per Left / Right
+                    if (nv != *v) { *v = (int)nv; changed = true; } }
     if (delta != 0.0f) {
         g_dragAccum += delta * speed;          // accumulate sub-unit motion
         int step = (int)g_dragAccum;
@@ -3137,9 +3516,11 @@ static bool dragCells_ed(const char* label, float* fv, int* iv, int n, float spe
     const int base = hashLabel(label);
     const VisLabel vis(label);
     const float h = rowH(), s = g_theme.textScale;
-    const float lw = visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
+    LabelColumn lc(label);   // StyleVar_LabelColumn: the label in the column, the field after it
+    const float lw = !lc.on && visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
     const float w = availW();
     float x, y; place(w, h, x, y);
+    lc.placed(y, h);
     const float gap = 4.0f;
     float ctrlW = w - lw; if (ctrlW < 32.0f * (float)n) ctrlW = 32.0f * (float)n;
     const float cw = (ctrlW - gap * (float)(n - 1)) / (float)n;
@@ -3166,23 +3547,28 @@ static bool dragCells_ed(const char* label, float* fv, int* iv, int n, float spe
             }
             if (e == 1) continue;
         }
-        float delta; dragBox(id, cx, y, cw, h, inside, delta);
-        if (delta != 0.0f && std::isfinite(delta) && std::isfinite(speed)) {
-            if (fv) {
-                float nv = fv[i] + delta * speed;
+        float delta; int nav = 0; dragBox(id, cx, y, cw, h, inside, delta, &nav);
+        float perPx = speed;   // the value change per pixel dragged (a Left / Right step counts as one pixel of its own size)
+        if (nav != 0 && fv) { delta = (float)nav; perPx = navDragStep(speed, -1); }
+        if (fv) {
+            if (delta != 0.0f && std::isfinite(delta) && std::isfinite(perPx)) {
+                float nv = fv[i] + delta * perPx;
                 if (minV < maxV) nv = nv < minV ? minV : (nv > maxV ? maxV : nv);
                 if (range && n == 2) { if (i == 0 && nv > fv[1]) nv = fv[1]; if (i == 1 && nv < fv[0]) nv = fv[0]; }
                 if (std::isfinite(nv) && nv != fv[i]) { fv[i] = nv; changed = true; }
-            } else {
+            }
+        } else {
+            int step = nav;   // Left / Right: one whole step; a drag: its accumulated whole steps
+            if (step == 0 && delta != 0.0f && std::isfinite(delta) && std::isfinite(speed)) {
                 g_dragAccum += delta * speed;
-                const int step = (int)g_dragAccum;
-                if (step != 0) {
-                    g_dragAccum -= (float)step;
-                    int nv = iv[i] + step;
-                    if (minV < maxV) { const int lo = (int)minV, hi = (int)maxV; nv = nv < lo ? lo : (nv > hi ? hi : nv); }
-                    if (range && n == 2) { if (i == 0 && nv > iv[1]) nv = iv[1]; if (i == 1 && nv < iv[0]) nv = iv[0]; }
-                    if (nv != iv[i]) { iv[i] = nv; changed = true; }
-                }
+                step = (int)g_dragAccum;
+                g_dragAccum -= (float)step;
+            }
+            if (step != 0) {
+                long long nv = (long long)iv[i] + step;
+                if (minV < maxV) { const int lo = (int)minV, hi = (int)maxV; nv = nv < lo ? lo : (nv > hi ? hi : nv); }
+                if (range && n == 2) { if (i == 0 && nv > iv[1]) nv = iv[1]; if (i == 1 && nv < iv[0]) nv = iv[0]; }
+                if (nv != iv[i]) { iv[i] = (int)nv; changed = true; }
             }
         }
         char buf[64];
@@ -3237,9 +3623,11 @@ static bool sliderCells_ed(const char* label, float* v, int n, float minV, float
     if (!g_lay.active || !v || n < 2 || n > 4) return false;
     const int base = hashLabel(label);
     const float h = rowH();
-    const float lw = visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
+    LabelColumn lc(label);   // StyleVar_LabelColumn: the label in the column, the field after it
+    const float lw = !lc.on && visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
     const float w = availW();
     float x, y; place(w, h, x, y);
+    lc.placed(y, h);
     const float gap = 4.0f;
     float ctrlW = w - lw; if (ctrlW < 24.0f * (float)n) ctrlW = 24.0f * (float)n;
     const float cw = (ctrlW - gap * (float)(n - 1)) / (float)n;
@@ -3267,9 +3655,11 @@ static bool InputFloat_raw(const char* label, float* value, float step) {
     const NextNumber nn = takeNextNumber();
     const int id = hashLabel(label);
     const float h = rowH();
-    const float lw = visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
+    LabelColumn lc(label);   // StyleVar_LabelColumn: the label in the column, the field after it
+    const float lw = !lc.on && visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
     const float w = availW();
     float x, y; place(w, h, x, y);
+    lc.placed(y, h);
     const float btnW = h;
     float fieldW = w - lw - btnW * 2.0f - 8.0f;
     if (fieldW < 24.0f) fieldW = 24.0f;
@@ -3366,7 +3756,8 @@ static bool colorEditPicker(int id, bool swatchClicked, float sx, float sy, floa
 static bool colorEditFramed(const char* label, float* c, int n, int flags) {
     const int id = hashLabel(label);
     const float h = rowH(), gap = g_innerX >= 0.0f ? g_innerX : 4.0f;
-    const bool showLabel = !(flags & ColorEdit_NoLabel) && visW(label) > 0.0f;
+    LabelColumn lc(!(flags & ColorEdit_NoLabel) ? label : nullptr);   // StyleVar_LabelColumn: the label in the column, the cells after it
+    const bool showLabel = !lc.on && !(flags & ColorEdit_NoLabel) && visW(label) > 0.0f;
     const float lw = showLabel ? visW(label) + gap : 0.0f;
     const float w = availW(), swatch = h;
     float cellsW = w - lw - swatch - gap; if (cellsW < 24.0f * (float)n) cellsW = 24.0f * (float)n;
@@ -3378,6 +3769,7 @@ static bool colorEditFramed(const char* label, float* c, int n, int flags) {
     bool changed = fmtDragCells(cellsId, v, n, asFloat ? 0.01f : 1.0f, 0.0f, (flags & ColorEdit_HDR) ? 0.0f : (asFloat ? 1.0f : 255.0f), asFloat ? "%.3f" : "%.0f", false);
     if (changed) for (int i = 0; i < n; ++i) c[i] = asFloat ? v[i] : clamp01(std::floor(v[i] + 0.5f) / 255.0f);
     const float x = g_lay.prevX, y = g_lay.prevY;
+    lc.placed(y, h);
     const float cw = (cellsW - gap * (float)(n - 1)) / (float)n;
     static const unsigned char kMarker[4][4] = {{230, 70, 70, 255}, {90, 200, 90, 255}, {80, 130, 240, 255}, {200, 200, 200, 255}};
     for (int i = 0; i < n; ++i) quad(x + (float)i * (cw + gap), y, 3.0f, h, kMarker[i]);
@@ -3482,7 +3874,7 @@ void Toast(const char* text, int kind, float seconds) {
     t.text[i] = 0;
     t.kind = kind;
     t.born = okay::platform::TicksMs32();
-    t.until = t.born + (Uint32)((seconds > 0.5f ? seconds : 0.5f) * 1000.0f);
+    t.until = t.born + (std::uint32_t)((seconds > 0.5f ? seconds : 0.5f) * 1000.0f);
 }
 
 
@@ -3520,19 +3912,19 @@ void SetClipboardText(const char* text) {
     std::size_t n = std::strlen(text); if (n > (std::size_t)kClipboardMax - 1) n = (std::size_t)kClipboardMax - 1;
     std::memcpy(g_clip, text, n); g_clip[n] = 0;
     trimPartialChar(g_clip);
-    if (PlatformClipboardSet(g_clip)) return;          // a platform feed owns the clipboard (no SDL)
-    SDL_SetClipboardText(g_clip);                      // fails quietly with no video: the copy above is enough
+    if (PlatformClipboardSet(g_clip)) return;          // a platform feed owns the clipboard
+    if (okay::platform::Backend* b = okay::platform::Default()) b->SetClipboardText(g_clip);   // fails quietly with no window system: the copy above is enough
 }
 const char* GetClipboardText() {
     bool installed = false;
     if (const char* pc = PlatformClipboardGet(&installed)) { std::size_t n = std::strlen(pc); if (n > (std::size_t)kClipboardMax - 1) n = (std::size_t)kClipboardMax - 1; std::memcpy(g_clip, pc, n); g_clip[n] = 0; trimPartialChar(g_clip); return g_clip; }
     if (installed) { g_clip[0] = 0; return g_clip; }   // a platform feed owns the clipboard and it is empty (another program emptied it): paste nothing, as Dear ImGui does
-    if (char* sys = SDL_GetClipboardText()) {          // someone else may have copied something since
-        if (sys[0] && std::strcmp(sys, g_clip) != 0) {
-            std::size_t n = std::strlen(sys); if (n > (std::size_t)kClipboardMax - 1) n = (std::size_t)kClipboardMax - 1;
-            std::memcpy(g_clip, sys, n); g_clip[n] = 0; trimPartialChar(g_clip);
+    if (okay::platform::Backend* b = okay::platform::Default()) {   // someone else may have copied something since
+        const std::string sys = b->GetClipboardText();
+        if (!sys.empty() && std::strcmp(sys.c_str(), g_clip) != 0) {
+            std::size_t n = sys.size(); if (n > (std::size_t)kClipboardMax - 1) n = (std::size_t)kClipboardMax - 1;
+            std::memcpy(g_clip, sys.data(), n); g_clip[n] = 0; trimPartialChar(g_clip);
         }
-        SDL_free(sys);
     }
     return g_clip;
 }
@@ -3546,9 +3938,9 @@ const char* GetClipboardText() {
 // where they are. Switching channel saves the current run, cuts the batch back to the split point and lays the other channel's run down
 // again; a merge lays all runs down in channel order. Clip and texture state at the split is the state every channel starts from.
 namespace {
-struct SpanSave { int rel; bool on; SDL_Rect rect; SDL_Texture* tex; };
-struct Chan { std::vector<int> idx; std::vector<SpanSave> spans; bool started = false; bool eOn = false; SDL_Rect eRect{0, 0, 0, 0}; SDL_Texture* eTex = nullptr; };
-struct SplitState { bool on = false; int count = 1, cur = 0, baseIdx = 0, baseSpans = 0; bool bOn = false; SDL_Rect bRect{0, 0, 0, 0}; SDL_Texture* bTex = nullptr; Chan ch[8]; };
+struct SpanSave { int rel; bool on; PxRect rect; Tex tex; };
+struct Chan { std::vector<int> idx; std::vector<SpanSave> spans; bool started = false; bool eOn = false; PxRect eRect{0, 0, 0, 0}; Tex eTex = nullptr; };
+struct SplitState { bool on = false; int count = 1, cur = 0, baseIdx = 0, baseSpans = 0; bool bOn = false; PxRect bRect{0, 0, 0, 0}; Tex bTex = nullptr; Chan ch[8]; };
 SplitState g_split;
 void saveChan(Chan& c) {
     c.idx.assign(g_idx + g_split.baseIdx, g_idx + g_ni);
@@ -3682,13 +4074,13 @@ bool IsAnyItemActive()   { return g_active != 0; }                              
 bool IsItemVisible() {                                                                // the last item overlaps the current clip rectangle
     if (!g_lay.active) return false;
     float x0 = 0.0f, y0 = 0.0f, x1 = 1e9f, y1 = 1e9f;
-    if (g_clipTop > g_clipBase) { const SDL_Rect& c = g_clipStack[g_clipTop - 1]; x0 = (float)c.x; y0 = (float)c.y; x1 = (float)(c.x + c.w); y1 = (float)(c.y + c.h); }
+    if (g_clipTop > g_clipBase) { const PxRect& c = g_clipStack[g_clipTop - 1]; x0 = (float)c.x; y0 = (float)c.y; x1 = (float)(c.x + c.w); y1 = (float)(c.y + c.h); }
     return g_lay.prevX < x1 && g_lay.prevX + g_lay.prevW > x0 && g_lay.prevY < y1 && g_lay.prevY + g_lay.prevH > y0;
 }
 bool IsRectVisible(Vec2 min, Vec2 max) {
     if (!g_lay.active) return false;
     float x0 = 0.0f, y0 = 0.0f, x1 = 1e9f, y1 = 1e9f;
-    if (g_clipTop > g_clipBase) { const SDL_Rect& c = g_clipStack[g_clipTop - 1]; x0 = (float)c.x; y0 = (float)c.y; x1 = (float)(c.x + c.w); y1 = (float)(c.y + c.h); }
+    if (g_clipTop > g_clipBase) { const PxRect& c = g_clipStack[g_clipTop - 1]; x0 = (float)c.x; y0 = (float)c.y; x1 = (float)(c.x + c.w); y1 = (float)(c.y + c.h); }
     return min.x < x1 && max.x > x0 && min.y < y1 && max.y > y0;
 }
 bool IsRectVisible(Vec2 size) { const Vec2 p = GetCursorScreenPos(); return IsRectVisible(p, Vec2{p.x + size.x, p.y + size.y}); }
@@ -3701,7 +4093,15 @@ bool IsItemDeactivatedAfterEdit() {
     if (g_lastId == 0 || g_edStickyId != g_lastId) return false;
     return IsItemDeactivated() || (g_focusAtFrameStart == g_lastId && g_focus != g_lastId) || g_focusLostPrev == g_lastId;
 }
-float CalcItemWidth() { return g_lay.active ? availW() : 0.0f; }
+// Dear ImGui's CalcItemWidth: a width pushed or set as a negative number means "up to that far before the right edge" (the editor's
+// Inspector pushes -labelColumn so the label column stays free; rows that size their own cells from CalcItemWidth, such as the
+// Transform's three axis cells, ran over the label column and cut "Position" to "Pos"). -1 is "the whole row" (OkayUI's unset mark).
+float CalcItemWidth() {
+    if (!g_lay.active) return 0.0f;
+    const float over = g_nextItemW != kItemWUnset && g_nextItemW < 0.0f ? g_nextItemW : (g_nextItemW > 0.0f ? 0.0f : (g_itemWTop > 0 ? g_itemWStack[g_itemWTop - 1] : 0.0f));
+    if (over < 0.0f && (over != -1.0f || g_nextItemW == -1.0f) && std::isfinite(over)) return std::max(1.0f, realAvailW() + over);
+    return availW();
+}
 bool BeginPopupContextWindow(const char* id) {
     const int pid = hashLabel(id);
     // A right click on the window's own background (over the window, not over any item or a window above) opens it at the pointer.
@@ -3761,6 +4161,7 @@ void ResetState() {
     g_popupPadX = g_popupPadY = g_popupW = g_innerX = g_childPadY = -1.0f;
     g_wrapPos = -1.0f; g_hintText = nullptr; g_focusNextField = false; g_focusSelectAll = false; g_editId = 0; g_grpTop = 0; g_nextOpen = -1; g_toggledId = 0;
     g_openPopupThisFrame = 0;
+    g_nav = NavState(); g_labelCol = 0.0f; g_alignFrameNext = false;   // no keyboard focus carried over (round 6: a test's focus leaked into the next)
     for (PopupSlot& p : g_popups) p = PopupSlot();
     for (WinSlot& w : g_wins) w = WinSlot();
     for (OpenSlot& o : g_opens) o = OpenSlot();
@@ -3772,7 +4173,7 @@ void ResetState() {
     g_sortSpecsFor = 0; g_sortSpecsOut = nullptr;
     g_childTop = g_popupTop = g_colTop = g_idTop = g_idSkipped = g_itemWTop = g_clipTop = g_clipBase = 0;
     g_textScaleTop = 0; g_ncards = 0; g_ntoasts = 0;
-    g_idSeed = 0; g_nextItemW = -1.0f; g_pinNext = false; g_bareNext = false; g_resizeNext = false; g_noTitleNext = false;
+    g_idSeed = 0; g_nextItemW = kItemWUnset; g_pinNext = false; g_bareNext = false; g_resizeNext = false; g_noTitleNext = false;
     DockReset();
     StateStorageReset();
     ColorPickerReset();
@@ -3780,7 +4181,7 @@ void ResetState() {
     g_popCurN = g_popPrevN = 0;
     g_wCurN = g_wPrevN = 0; g_zCounter = 0; g_nwrec = 0; g_wrecOpen = -1; g_hitWinOn = false; g_we = WinEnd(); g_wheelUsed = false; g_wflagsNext = 0;
     g_ime = ImeRect();
-    g_nv = g_ni = g_onv = g_oni = g_novSpans = g_nspans = 0; g_toOverlay = false; g_dropped = 0;
+    g_nv = g_ni = g_onv = g_oni = g_novSpans = g_nspans = 0; g_toOverlay = false; g_dropped = 0; fontRunsReset();
     g_styleHanded = false; g_fontGlobalApplied = 1.0f; g_io.FontGlobalScale = 1.0f; g_childRounding = -1.0f; g_imguiCoords = false;
 }
 
@@ -3950,10 +4351,12 @@ bool fmtDragCells(const char* label, float* v, int n, float speed, float minV, f
     static double s_logT = 0.0;   // the held drag's place on the logarithmic scale (kept so rounding to the format does not stop it)
     const VisLabel vis(label);
     const int base = hashLabel(label);
+    LabelColumn lc(label);   // StyleVar_LabelColumn: the label in the column at the left, the cells after it
     const float h = rowH(), gap = g_innerX >= 0.0f ? g_innerX : 4.0f, lgap = g_innerX >= 0.0f ? g_innerX : 8.0f;
-    const float lw = labelW(vis.b) > 0.0f ? labelW(vis.b) + lgap : 0.0f;
+    const float lw = !lc.on && labelW(vis.b) > 0.0f ? labelW(vis.b) + lgap : 0.0f;
     const float w = availW();
     float x, y; place(w, h, x, y);
+    lc.placed(y, h);
     float ctrlW = w - lw; if (ctrlW < 24.0f * (float)n) ctrlW = 24.0f * (float)n;
     const float cw = (ctrlW - gap * (float)(n - 1)) / (float)n;
     bool changed = false;
@@ -3968,6 +4371,11 @@ bool fmtDragCells(const char* label, float* v, int n, float speed, float minV, f
         if (e == 2) { const float nv = (float)typed; if (std::isfinite(nv) && nv != v[i]) { v[i] = nv; changed = true; } }
         if (e != 0) continue;
         g_lastId = id; if (inside) g_hot = id;
+        if (const int st = navValue(id, cx, y, cw, h, rnd())) {   // Tab reaches the cell; Left / Right step it (Shift: ten steps)
+            float nv = v[i] + (float)(st * (g_io.keyShift ? 10 : 1)) * navDragStep(speed, formatDecimals(format));
+            if (minV < maxV) nv = nv < minV ? minV : (nv > maxV ? maxV : nv);
+            if (std::isfinite(nv) && nv != v[i]) { v[i] = nv; changed = true; }
+        }
         // Dear ImGui's drag threshold: the value follows the pointer only once it has moved 3 pixels from the press (half of
         // io.MouseDragThreshold), so a click does not nudge it; from then on every pixel counts.
         static bool s_pastThreshold = false;
@@ -4018,6 +4426,14 @@ bool fmtSliderBox(int id, float x, float y, float ctrlW, float h, double* v, boo
         if (isInt && range < 1e6) grab = std::max(grab, track / (float)(range + 1.0));
         grab = std::min(grab, track);
         g_lastId = id; if (inside) g_hot = id;
+        if (const int st = navValue(id, x, y, ctrlW, h, rnd())) {   // Tab reaches it; Left / Right step it: one for whole numbers, else a
+            // hundredth of the range (a logarithmic one in equal factors); Shift: ten steps
+            const double k = g_io.keyShift ? 10.0 : 1.0;
+            double nv = logScale ? *v * std::pow(maxV / minV, (double)st * k / 100.0) : *v + (double)st * k * (isInt ? 1.0 : range / 100.0);
+            if (isInt) nv = std::floor(nv + 0.5);
+            nv = std::min(maxV, std::max(minV, nv));
+            if (nv != *v) { *v = nv; changed = true; }
+        }
         auto fromMouse = [&] {
             const float t = track > grab ? clamp01((g_in.mouseX - x - pad - grab * 0.5f) / (track - grab)) : 0.0f;
             double nv = logScale ? minV * std::pow(maxV / minV, (double)t) : minV + (double)t * range;
@@ -4048,10 +4464,12 @@ bool fmtSlider(const char* label, double* v, bool isInt, double minV, double max
     if (!g_lay.active || !v || !(maxV > minV)) return false;
     const VisLabel vis(label);
     const int id = hashLabel(label);
+    LabelColumn lc(label);
     const float h = rowH(), lgap = g_innerX >= 0.0f ? g_innerX : 8.0f;
-    const float lw = labelW(vis.b) > 0.0f ? labelW(vis.b) + lgap : 0.0f;
+    const float lw = !lc.on && labelW(vis.b) > 0.0f ? labelW(vis.b) + lgap : 0.0f;
     const float w = availW();
     float x, y; place(w, h, x, y);
+    lc.placed(y, h);
     float ctrlW = w - lw; if (ctrlW < 32.0f) ctrlW = 32.0f;
     const bool changed = fmtSliderBox(id, x, y, ctrlW, h, v, isInt, minV, maxV, format, logScale);
     if (lw > 0.0f) drawText(x + ctrlW + lgap, y + (h - textH()) * 0.5f, vis.b, g_theme.textScale, g_theme.text);
@@ -4062,10 +4480,12 @@ bool fmtSliderCells(const char* label, float* v, int n, float minV, float maxV, 
     if (!g_lay.active || !v || n < 2 || n > 4 || !(maxV > minV)) return false;
     const VisLabel vis(label);
     const int base = hashLabel(label);
+    LabelColumn lc(label);
     const float h = rowH(), gap = g_innerX >= 0.0f ? g_innerX : 4.0f, lgap = g_innerX >= 0.0f ? g_innerX : 8.0f;
-    const float lw = labelW(vis.b) > 0.0f ? labelW(vis.b) + lgap : 0.0f;
+    const float lw = !lc.on && labelW(vis.b) > 0.0f ? labelW(vis.b) + lgap : 0.0f;
     const float w = availW();
     float x, y; place(w, h, x, y);
+    lc.placed(y, h);
     float ctrlW = w - lw; if (ctrlW < 32.0f * (float)n) ctrlW = 32.0f * (float)n;
     const float cw = (ctrlW - gap * (float)(n - 1)) / (float)n;
     bool changed = false;
@@ -4176,6 +4596,8 @@ OKAYUI_CONTEXT_STATE(
     OKAYUI_CTX_VAR(ui_core::g_curMenu),
     OKAYUI_CTX_VAR(ui_core::g_cursor),
     OKAYUI_CTX_VAR(ui_core::g_curTex),
+    OKAYUI_CTX_VAR(ui_core::g_fontRuns),
+    OKAYUI_CTX_VAR(ui_core::g_nFontRuns),
     OKAYUI_CTX_VAR(ui_core::g_dblClick),
     OKAYUI_CTX_VAR(ui_core::g_dd),
     OKAYUI_CTX_VAR(ui_core::g_defTex),
@@ -4198,6 +4620,7 @@ OKAYUI_CONTEXT_STATE(
     OKAYUI_CTX_VAR(ui_core::g_fieldPadR),
     OKAYUI_CTX_VAR(ui_core::g_floats),
     OKAYUI_CTX_VAR(ui_core::g_focus),
+    OKAYUI_CTX_VAR(ui_core::g_nav),
     OKAYUI_CTX_VAR(ui_core::g_focusAtFrameStart),
     OKAYUI_CTX_VAR(ui_core::g_focusClaimed),
     OKAYUI_CTX_VAR(ui_core::g_focusLostEnd),
@@ -4209,6 +4632,9 @@ OKAYUI_CONTEXT_STATE(
     OKAYUI_CTX_VAR(ui_core::g_frameCount),
     OKAYUI_CTX_VAR(ui_core::g_childRounding),
     OKAYUI_CTX_VAR(ui_core::g_framedWidgets),
+    OKAYUI_CTX_VAR(ui_core::g_labelCol),
+    OKAYUI_CTX_VAR(ui_core::g_frameBorder),
+    OKAYUI_CTX_VAR(ui_core::g_alignFrameNext),
     OKAYUI_CTX_VAR(ui_core::g_framePadX),
     OKAYUI_CTX_VAR(ui_core::g_styleIndent),
     OKAYUI_CTX_VAR(ui_core::g_framePadY),

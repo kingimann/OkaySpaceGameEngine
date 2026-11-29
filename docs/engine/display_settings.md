@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `engine/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (paths, the display helper and the backend; the rest of the text was not re-checked against the code).
 
 `okay::DisplaySettings` (`okay/Core/DisplaySettings.hpp`) holds what the Settings screen
 changes about the window and the picture: the **window mode**, the **resolution**, **vsync**
@@ -27,7 +27,7 @@ the host writes the prefs file as it does for the other settings.
 
 ## Window modes
 
-| `WindowMode` | Meaning | SDL flag a host uses |
+| `WindowMode` | Meaning | SDL flag a host used (history: SDL was removed on 2026-11-27) |
 | --- | --- | --- |
 | `Windowed` | a normal window of the chosen size | none |
 | `Borderless` | a borderless window over the whole desktop | `SDL_WINDOW_FULLSCREEN_DESKTOP` |
@@ -107,32 +107,13 @@ dropped, a quality outside 0 to 2 is clamped.
 
 The player reads `Generation()` each frame and applies fullscreen, vsync and quality; it now
 calls `Restore()` at start. A host that wants the window mode and size applies them in the same
-place:
+place.
 
-```cpp
-const okay::DisplayResolution r = okay::DisplaySettings::EffectiveResolution();
-switch (okay::DisplaySettings::Mode()) {
-    case okay::WindowMode::Windowed:
-        SDL_SetWindowFullscreen(window, 0);
-        if (r.Valid()) SDL_SetWindowSize(window, r.width, r.height);
-        break;
-    case okay::WindowMode::Borderless:
-        SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
-        break;
-    case okay::WindowMode::Fullscreen: {
-        SDL_DisplayMode want{0, r.width, r.height, 0, nullptr}, got;
-        if (r.Valid() && SDL_GetClosestDisplayMode(0, &want, &got)) SDL_SetWindowDisplayMode(window, &got);
-        SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN);
-        break;
-    }
-}
-```
-
-The player and the editor do this with `shared/SdlDisplays.hpp` (`okay::sdldisplay::ListMonitors`
-and `Apply`). That helper talks to SDL directly. It is not the `okay::platform` seam, and it
-does not turn the own-code window backend on. SDL stays the default. A host that is not on
-SDL (the own backend, chosen only with `OKAY_PLATFORM_BACKEND=own`) still toggles borderless
-fullscreen and does not get a monitor list.
+The player and the editor do this with `shared/PlatformDisplays.hpp` (`okay::platformdisplay::ListMonitors` and
+`Apply`), which goes through the `okay::platform` seam. It replaced `shared/SdlDisplays.hpp`, which called SDL
+directly; SDL left the programs on 2026-11-27 and our own platform backend is the only one
+(`BackendKind::Own`). `Apply` sets the windowed size, borderless desktop fullscreen, or exclusive fullscreen at a
+listed mode (desktop fullscreen where the backend cannot change the video mode).
 
 ## Monitors and refresh rate
 

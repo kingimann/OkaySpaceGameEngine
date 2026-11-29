@@ -4,7 +4,7 @@
 >
 > **Status:** combined on 2026-11-20 from 2 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-20, paths and links against main.
+> **Last checked:** 2026-11-29 (paths against main; the planned files `scripts/test_installer_wine.sh` and `shared/UserPaths.hpp` do not exist yet; facts not re-checked).
 
 ## Contents
 

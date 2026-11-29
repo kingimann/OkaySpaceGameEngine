@@ -10,7 +10,8 @@
 //   * Names go through okay::pathsafety first (no "..", no absolute path, no drive letter, no device name); a name that fails is not
 //     found in either layer. Symbolic links that point out of a folder are refused (StaysInside).
 //   * Load() verifies the manifest signature again, so content that is not signed by a trusted key is never served.
-// Set up once at start-up (Load), before loaders run; after that it is read-only, so there is no lock and no <mutex>.
+// Loaded at start-up (Load), before loaders run, and again by Live Updates on the game thread between frames when a new version is
+// applied (GameContent.hpp LiveUpdates). There is no lock and no <mutex>: only the game thread may call it.
 #include <filesystem>
 #include <string>
 #include <unordered_map>
@@ -50,6 +51,8 @@ public:
     bool Active() const { return !m_tree.empty(); }
     std::uint64_t Version() const { return m_version; }
     std::size_t FileCount() const { return m_files.size(); }
+    /// The folder of the shown version ("" when inactive): Live Updates maps a file the game opened back to its game file name.
+    const std::string& TreeDir() const { return m_tree; }
 
     /// The downloaded file for `rel`, or "" (not downloaded, unsafe name, not a regular file).
     std::string Find(const std::string& rel) const {

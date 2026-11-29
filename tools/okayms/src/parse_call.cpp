@@ -233,6 +233,26 @@ bool Parser::pack_expansion_items(bool allow_bare, std::vector<Node>* items, boo
     return true;
 }
 
+// A braced list as an argument, f({1, 2}) or f({}): what it makes depends on the parameter, so its position is kept
+// and adjust_args reads it once the parameter is known. Also an item of a braced list given to a constructor
+// (pair{name, {line, col}}; Round 33).
+bool Parser::braced_arg(Node* arg) {
+    arg->kind = Node::Block;
+    arg->text = "tokbrace";
+    arg->number = at;
+    int depth = 0;
+    do {
+        if (is(TLBrace)) ++depth;
+        else if (is(TRBrace)) --depth;
+        else if (is(TEnd)) {
+            error = "expected '}'";
+            return false;
+        }
+        next();
+    } while (depth > 0);
+    return true;
+}
+
 bool Parser::parse_call_args(std::vector<Node>* args) {
     if (accept(TRParen)) return true;
     do {
@@ -244,21 +264,7 @@ bool Parser::parse_call_args(std::vector<Node>* args) {
         }
         Node arg;
         if (is(TLBrace)) {
-            // A braced list as an argument, f({1, 2}) or f({}): what it makes depends on the parameter, so its
-            // position is kept and adjust_args reads it once the parameter is known.
-            arg.kind = Node::Block;
-            arg.text = "tokbrace";
-            arg.number = at;
-            int depth = 0;
-            do {
-                if (is(TLBrace)) ++depth;
-                else if (is(TRBrace)) --depth;
-                else if (is(TEnd)) {
-                    error = "expected '}'";
-                    return false;
-                }
-                next();
-            } while (depth > 0);
+            if (!braced_arg(&arg)) return false;
             args->push_back(std::move(arg));
             continue;
         }
@@ -310,12 +316,10 @@ bool Parser::qualified_call(Node* out, int cls, const std::string& name, std::ve
         Node self;
         self.kind = Node::Name;
         self.text = "this";
-        // Base::f() from a class with several bases (Round 29): the base subobject of this.
-        const int to_owner = cur_class >= 0 && method_owner != cur_class && base_offset(cur_class, method_owner) > 0
-                                 ? base_offset(cur_class, method_owner)
-                                 : 0;
-        if (to_owner + m->this_adj != 0)
-            self = offset_ptr(std::move(self), to_owner + m->this_adj, m->this_sid >= 0 ? m->this_sid : m->owner);
+        // Base::f() from a class with several bases (Round 29): the base subobject of this; through a virtual base
+        // (Round 40), found through the object's table.
+        if (cur_class >= 0 && method_owner != cur_class) self = base_subobject(std::move(self), cur_class, method_owner);
+        self = method_this(std::move(self), method_owner, *m);
         call.kids.push_back(std::move(self));
     }
     for (Node& arg : args) call.kids.push_back(std::move(arg));
@@ -356,7 +360,7 @@ bool Parser::method_call(Node* out, Node object, bool arrow, const std::string& 
         stmt.kind = Node::ExprStmt;
         stmt.kids.push_back(std::move(assign));
         stmt_pre.push_back(std::move(stmt));
-        if (class_needs_dtor(structs[static_cast<size_t>(sid)])) stmt_temps.push_back(Temp{hidden.name, sid});
+        if (class_needs_dtor(structs[static_cast<size_t>(sid)])) add_stmt_temp(hidden.name, sid);
         object = node_name(hidden.name);
     }
     std::vector<Node> args;
@@ -400,8 +404,10 @@ bool Parser::method_call(Node* out, Node object, bool arrow, const std::string& 
     const int owner_off = method_owner != sid && base_offset(sid, method_owner) > 0 ? base_offset(sid, method_owner) : 0;
     if (!dynamic) {
         call.text = m->qname;
-        if (!m->is_static && owner_off + m->this_adj != 0)
-            self = offset_ptr(std::move(self), owner_off + m->this_adj, m->this_sid >= 0 ? m->this_sid : m->owner);
+        if (!m->is_static) {
+            if (method_owner != sid) self = base_subobject(std::move(self), sid, method_owner);
+            self = method_this(std::move(self), method_owner, *m);
+        }
     } else {
         if (has_effects(self)) {
             // p->f() where p is an expression with effects (sp->f() through a smart pointer's operator->): its value
@@ -436,13 +442,19 @@ bool Parser::method_call(Node* out, Node object, bool arrow, const std::string& 
                 stmt_pre.push_back(std::move(stmt));
             }
         }
-        if (owner_off + m->vt_adj != 0)
+        if (m->vt_vb >= 0) {
+            // The slot is in a virtual base's table (Round 40): that subobject, found through the object's table.
+            if (method_owner != sid) self = base_subobject(std::move(self), sid, method_owner);
+            self = base_subobject(std::move(self), method_owner, m->vt_vb);
+            self = offset_ptr(std::move(self), m->vt_rel, m->vt_sid >= 0 ? m->vt_sid : m->owner);  // (0: a cast)
+        } else if (owner_off + m->vt_adj != 0) {
             self = offset_ptr(std::move(self), owner_off + m->vt_adj, m->vt_sid >= 0 ? m->vt_sid : m->owner);
+        }
         FuncType ft;
         ft.ret = m->ret;
         Type self_ptr;
         self_ptr.base = 3;
-        self_ptr.struct_id = m->vt_adj != 0 && m->vt_sid >= 0 ? m->vt_sid : m->owner;
+        self_ptr.struct_id = (m->vt_adj != 0 || m->vt_vb >= 0) && m->vt_sid >= 0 ? m->vt_sid : m->owner;
         self_ptr.pointers = 1;
         ft.params.push_back(self_ptr);
         // A reference parameter is passed as its address (adjust_args took it), as for a direct call: the pointer
@@ -649,11 +661,46 @@ bool Parser::operator_binary(Tok op, Node* left, Node* right, bool* done) {
     if (!operator_name(op, &name)) return true;
     if (!lc && !rc) return true;
     if (op == TAssign && lc) {
-        // Only a user-written operator= is called; without one the members are copied as before.
+        // A user-written operator=, or the implicit one the compiler made (Round 37, implicit_special_members), is called;
+        // without one the members are copied as bytes.
         std::vector<Node> args;
         args.push_back(*right);
         const Method* m = find_method(lt.struct_id, name, 1, &args);
-        if (m == nullptr || m->implicit || m->is_static) return true;
+        if (m == nullptr || (m->implicit && !m->implicit_assign) || m->is_static) {
+            // obj = value with a value that is not a class object (`v = !b;`, `v = i;`, `v = "text";`): the implicit
+            // copy assignment takes `const C&`, so the value is first made into a temporary C by a converting
+            // constructor ([over.match.oper] 3, [class.copy.assign], [over.ics.user]); the temporary is destroyed after
+            // the statement. Round 36: before, `!x`, comparisons, constants and casts were "not an address".
+            Type from;
+            const StructDef& sd = structs[static_cast<size_t>(lt.struct_id)];
+            if (!rc && cur_locals != nullptr && class_needs_ctor(sd) && static_type(*right, &from) &&
+                !(from.base == 0 && from.pointers == 0) && converts_by_ctor(lt.struct_id, *right, from)) {
+                Local hidden;
+                hidden.name = "__bt" + std::to_string(tmp_count++);
+                hidden.type = lt;
+                hidden.type.is_ref = false;
+                hidden.type.rref = false;
+                hidden.type.is_const = false;
+                hidden.type.pconst = false;
+                place_local(cur_locals, hidden);
+                std::vector<Node> cargs;
+                cargs.push_back(std::move(*right));
+                Node call;
+                ++conv_depth;
+                const bool made = conv_depth <= 1 &&
+                                  special_call(lt.struct_id, "<ctor>", node_addr(node_name(hidden.name)), std::move(cargs), &call);
+                --conv_depth;
+                if (!made) {
+                    if (error.empty()) error = "no conversion to " + sd.name + " for the assignment";
+                    return false;
+                }
+                stmt_pre.push_back(std::move(call));
+                if (class_needs_dtor(structs[static_cast<size_t>(lt.struct_id)]))
+                    add_stmt_temp(hidden.name, lt.struct_id);
+                *right = node_name(hidden.name);
+            }
+            return true;
+        }
         Node result;
         if (!method_call(&result, std::move(*left), false, name, {}, &args)) return false;
         *left = std::move(result);

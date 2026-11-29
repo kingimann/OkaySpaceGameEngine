@@ -18,6 +18,7 @@
 namespace OkayUI {
 
 DockId DockNodeIdOf(int layoutNode);
+bool DockWindowSubmitted(const std::string& name);   // OkayUIDock.cpp: the window has a tab (its DockBegin ran this frame or the one before)
 
 namespace {
 
@@ -54,6 +55,7 @@ struct Table {
     DockNodeRef planNodes[4]; int planNext = 0;
     // an amended strip
     DockNodeRef* amend = nullptr; int amendLayout = 0; bool amendBegan = false;
+    unsigned spaceOwner = 0; int spaceOwnerFrame = -1;   // the window DockSpace(id, ...) was called in (the editor's ##OkayDockHost), and when
     Table() { wins.resize(kMaxWin); winLastFlags.assign(kMaxWin, 0); winLastDockId.assign(kMaxWin, 0); nodes.resize(kMaxNode); bars.resize(kMaxNode); nodeSizeRefHanded.assign(kMaxNode, Vec2{}); nodeFirstWinHanded.assign(kMaxNode, 0u); nodeLayoutId.assign(kMaxNode, 0); }
 };
 Table& T() { static Table t; return t; }
@@ -195,6 +197,7 @@ void Rebuild(Table& t) {
         for (int k = 0; k < 2; ++k) if (n.child[k]) { auto it = slotOf.find(n.child[k]); if (it != slotOf.end()) d.ChildNodes[k] = &t.nodes[(size_t)it->second]; }
         if (!n.IsSplit()) {
             for (size_t k = 0; k < n.tabs.size(); ++k) {
+                if (!DockWindowSubmitted(n.tabs[k])) continue;   // a closed window has no tab and is not one of the node's windows
                 WindowRef* w = Slot(t, n.tabs[k]);
                 if (!w) continue;
                 d.Windows.push_back(w);
@@ -214,7 +217,7 @@ void Rebuild(Table& t) {
                     item.Offset = ti.rect.x - strip.x; item.Width = ti.rect.w; item.ContentWidth = ti.idealWidth;
                     bar.Tabs.push_back(item);
                     ideal += ti.idealWidth;
-                    if (item.Window) { FillRect(item.Window->DC.DockTabItemRect, Vec2{ti.rect.x, ti.rect.y}, Vec2{ti.rect.w, ti.rect.h}); }
+                    if (item.Window) { FillRect(item.Window->DC.DockTabItemRect, Vec2{ti.shown.x, ti.shown.y}, Vec2{ti.shown.w, ti.shown.h}); }   // where the tab is drawn (it slides while one is dragged): a host's icon goes with it
                     if (ti.selected) bar.VisibleTabId = bar.SelectedTabId = item.ID;
                 }
                 bar.WidthAllTabsIdeal = ideal;
@@ -279,13 +282,26 @@ DockNodeRef* DockNodeGetRootNode(const DockNodeRef* node) {
     for (int guard = 0; node && node->ParentNode && guard < 128; ++guard) node = node->ParentNode;
     return const_cast<DockNodeRef*>(node);
 }
+DockId BoundDockSpaceId();   // OkayUIDockBuilder.cpp: the id the host gave DockSpace (0: none yet)
+bool DockBuilderHasPlans();  // OkayUIDockBuilder.cpp: the builder has made nodes (then the layout is the builder's, not loaded text)
 DockNodeRef* DockBuilderGetNode(DockId id) {
     if (id == 0) return nullptr;
     Sync();
     Table& t = T();
     for (int i = 0; i < t.nodeCount; ++i) if (t.nodes[(size_t)i].ID == id) return &t.nodes[(size_t)i];
     const DockNodeInfo info = DockBuilderGetNodeInfo(id);
-    if (!info.found) return nullptr;
+    if (!info.found) {
+        // No dock space has been given an id yet (the host's first frame, before its DockSpace call) and the layout holds windows (loaded
+        // from the saved text): this id is the host's dock space. The editor asks for its dock space here to choose between the saved
+        // arrangement and its Default layout; it got nothing and rebuilt the Default at every start (round 7).
+        const DockLayout& L = GetDockLayout();
+        const DockLayout::Node* root = L.Find(L.Root());
+        if (BoundDockSpaceId() != 0 || DockBuilderHasPlans() || (id > kDockDerivedBase && id <= kDockDerivedBase + (DockId)DockLayout::kMaxNodes * 64u) || !root || (!root->IsSplit() && root->tabs.empty())) return nullptr;
+        SetDockSpaceId(id);
+        Sync(true);   // the root answers to `id` now (DockNodeIdOf)
+        for (int i = 0; i < t.nodeCount; ++i) if (t.nodes[(size_t)i].ID == id) return &t.nodes[(size_t)i];
+        return nullptr;
+    }
     // a plan node that is not in the live layout: windows from the plan, geometry from the plan, no strip
     DockNodeRef& d = t.planNodes[t.planNext]; t.planNext = (t.planNext + 1) & 3;
     d = DockNodeRef();
@@ -334,6 +350,11 @@ DockId DockSpace(DockId id, Vec2 size, int flags) {
     float w = size.x > 0.0f ? size.x : av.x + size.x, h = size.y > 0.0f ? size.y : av.y + size.y;
     w = std::isfinite(w) ? std::max(1.0f, w) : 1.0f; h = std::isfinite(h) ? std::max(1.0f, h) : 1.0f;
     SetDockSpaceId(id);
+    {   // the window the dock space sits in: over the dock area it is not the hovered window, the dock host is (FillContextFromWindowTable)
+        const CurrentWindow cw = GetCurrentWindow();
+        Table& t = T();
+        t.spaceOwner = cw.valid ? cw.id : 0u; t.spaceOwnerFrame = GetFrameCount();
+    }
     Dummy(Vec2{w, h});
     if (flags & DockNode_NoTabBar) {   // the strips of the whole tree
         DockLayout& L = GetDockLayout();
@@ -350,10 +371,13 @@ void FillContextFromWindowTable(Context& c, unsigned hoveredId, unsigned activeI
     Table& t = T();
     auto byId = [&](unsigned id) -> WindowRef* { if (!id) return nullptr; for (int i = 0; i < g_winCount; ++i) if (t.wins[(size_t)i].ID == id) return &t.wins[(size_t)i]; return nullptr; };
     c.HoveredWindow = byId(hoveredId);
-    if (!c.HoveredWindow && t.host.Size.x > 0.0f && !GetFrameInput().blocked) {   // over the dock space (its strips and empty nodes): the host
-        const Vec2 m = GetMousePos();
-        if (m.x >= t.host.Pos.x && m.y >= t.host.Pos.y && m.x < t.host.Pos.x + t.host.Size.x && m.y < t.host.Pos.y + t.host.Size.y) c.HoveredWindow = &t.host;
-    }
+    // The window the dock space was drawn in (a full-window host, as the editor's) is the topmost window under the strips and the empty
+    // nodes: there the dock host is hovered, as in Dear ImGui (the editor's tab menu checks g.HoveredWindow == node->HostWindow).
+    const ImRect hostRc = t.host.Rect();
+    const Vec2 m = GetMousePos();
+    const bool overDock = hostRc.Max.x > hostRc.Min.x && m.x >= hostRc.Min.x && m.y >= hostRc.Min.y && m.x < hostRc.Max.x && m.y < hostRc.Max.y;
+    if (c.HoveredWindow && t.spaceOwner != 0 && c.HoveredWindow->ID == t.spaceOwner && t.spaceOwnerFrame + 1 >= GetFrameCount() && overDock) c.HoveredWindow = nullptr;
+    if (!c.HoveredWindow && overDock && !GetFrameInput().blocked) c.HoveredWindow = &t.host;   // over the dock space (its strips and empty nodes): the host
     c.ActiveIdWindow = byId(activeId);
     c.CurrentWindow = byId(currentId);
     c.NavWindow = byId(focusedId);

@@ -359,6 +359,52 @@ void Lexer::lexString(Token& t, const std::string& prefix, int width) {
     t.litWidth = width;
 }
 
+// A raw string literal ([lex.string] p1, p4): R"delim( characters )delim", with the prefixes u8R,
+// uR, UR and LR. The characters are taken as they are in the source: no escapes, and a backslash at
+// the end of a line is not a splice ([lex.pptoken] p3.1); a line break in the source is a new-line.
+// The delimiter is at most 16 characters, none of them a space, '(', ')', '\\' or a control character.
+void Lexer::lexRawString(Token& t, const std::string& prefix, int width) {
+    const int sl = t.line;
+    const int sc = t.column;
+    std::string spelling = prefix;
+    spelling.push_back(getPhys());  // "
+    std::string delim;
+    while (true) {
+        char c = peekPhys();
+        if (c == '(') break;
+        if (eof() || c == ' ' || c == ')' || c == '\\' || c == '\t' || c == '\n' || c == '\r' || c == '\v' ||
+            c == '\f' || delim.size() >= 16) {
+            errAt(sl, sc, "invalid raw string delimiter");
+            t.kind = Tok::StringLit;
+            t.text = spelling + delim;
+            t.litWidth = width;
+            return;
+        }
+        delim.push_back(getPhys());
+    }
+    spelling += delim;
+    spelling.push_back(getPhys());  // (
+    const std::string close = ")" + delim + "\"";
+    std::string body;
+    while (true) {
+        if (eof()) {
+            errAt(sl, sc, "unterminated raw string literal");
+            break;
+        }
+        if (src_.compare(i_, close.size(), close) == 0) {
+            for (std::size_t k = 0; k < close.size(); ++k) getPhys();
+            break;
+        }
+        body.push_back(getPhys());  // (\r\n comes back as \n)
+    }
+    spelling += body + close;
+    t.kind = Tok::StringLit;
+    t.text = std::move(spelling);
+    t.decoded = body;
+    t.rawInside = std::move(body);
+    t.litWidth = width;
+}
+
 void Lexer::lexIdent(Token& t) {
     std::string s;
     while (true) {
@@ -721,6 +767,14 @@ Token Lexer::next() {
         unsigned char u = static_cast<unsigned char>(logical);
         if (isIdentStart(u) || u == '\\') {
             lexIdent(t);
+            if ((t.text == "R" || t.text == "u8R" || t.text == "uR" || t.text == "UR" || t.text == "LR") &&
+                peekPhys() == '"') {
+                int width = 1;
+                if (t.text == "uR") width = 2;
+                else if (t.text == "UR" || t.text == "LR") width = 4;
+                lexRawString(t, t.text, width);
+                return t;
+            }
             if ((t.text == "u" || t.text == "U" || t.text == "L" || t.text == "u8") &&
                 (peekLogical() == '"' || peekLogical() == '\'')) {
                 int width = 1;

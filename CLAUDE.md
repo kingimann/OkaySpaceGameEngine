@@ -21,6 +21,8 @@ then this file gets updated. Keep this file short and true.
      the `editor/main.cpp` split (was Claude 2); the Build window and game export, streaming and LOD, the Steam/Epic Store
      Kit, C# and Lua (was Claude 3). No `Agree:` from them is needed; their entries stay in `docs/lanes.json` so old
      branch names still check. Rules 2a, 25 and the hand-over parts of 26 apply again only if the owner brings them back.
+   - **Claude 2 came back on 2026-11-29** and took over the stopped coordinator session's branches (its claims on #422).
+     Until `docs/lanes.json` is changed, it works by claims: no session touches files another open claim holds.
    - **No duplicate features, in either lane.** Before building anything, search the feature map and the code
      (`python3 scripts/find_existing.py <keywords>`), then extend and finish what already exists instead of writing a
      second copy, and say in every claim what exists and what the gap is. (Owner, 2026-11-15: "make sure Claude 2 is
@@ -106,7 +108,7 @@ then this file gets updated. Keep this file short and true.
     touch files another open claim or another lane owns without an `Agree:` reply from that lane; meet the readiness checklist
     before asking for a review. Every agent brief starts from `docs/process/agent_brief_template.md` with the current
     rules pasted in, so no agent works from stale rules. The checks are automatic: `scripts/collision_check.py`
-    (in the live work board), `branch-lint` on every push, and the PR "How to try it" check.
+    (in the live work board), `branch-lint` on every push, and the PR-body check (`scripts/check_pr_body.py`; "How to try it" is no longer required, rule 4a).
 
 ## Releases
 
@@ -155,7 +157,7 @@ then this file gets updated. Keep this file short and true.
     exception (rule 18). Why on (owner, 2026-11-23): "if it's not on, I can't find bugs". Our own parts are on in every
     build the owner runs, so their bugs show up in normal use and get fixed; the Settings > Experimental switches start
     ticked and the person can untick one to go back.
-18. **Cryptography cannot be replaced on our word.** It needs an outside review first. The owner has decided not to hire a reviewer (2026-11-14), so libsodium stays the default in every release and `okay::crypto` stays off by default. AI reviews (an internal agent, a second AI such as Grok through the `claude/crypto-review-grok` branch) are extra assurance and are reported as "not independently reviewed"; they do not unlock the switch. Releases refuse own-crypto builds.
+18. **Cryptography cannot be replaced on our word.** It needs an outside review first. The owner has decided not to hire a reviewer (2026-11-14; again 2026-11-28: "use libsodium, i dont see me hiring anyone soon"), so libsodium stays the default in every release, new signing and checking (for example Live Updates) uses it, and `okay::crypto` stays off by default. AI reviews (an internal agent, a second AI such as Grok through the `claude/crypto-review-grok` branch) are extra assurance and are reported as "not independently reviewed"; they do not unlock the switch. Releases refuse own-crypto builds.
 19. Do not switch to an own version until its tests show it is finished; finish it rather than leave it off. Say honestly how close each one is.
 
 19a. **Code: write everything yourself. Assets and data: only with permission.**
@@ -188,6 +190,9 @@ then this file gets updated. Keep this file short and true.
       is asked for one by one and recorded. Agents do not install or run other projects' programs or libraries (node,
       ffmpeg, Pillow, CairoSVG and so on), not even to compare outputs in the scratchpad: check against the spec and hand-worked
       values instead.
+    - **ScanCode Toolkit is allowed as a scan tool on GitHub only** (owner, 2026-11-29: "could you run scancode on
+      github"). `.github/workflows/scancode.yml` runs it weekly and by hand; `scripts/provenance_scan.py scancode`
+      writes the report. It is not part of the engine, the build, the precheck or a release, and is not run here.
     - **Flag possible IP conflicts.** (Owner, 2026-11-26: "Implement systems independently using publicly documented
       standards, mathematical principles and technical specifications. Do not copy proprietary source code or incorporate
       third-party code without identifying its source and license. Flag potential intellectual property conflicts.")
@@ -236,6 +241,13 @@ then this file gets updated. Keep this file short and true.
     and are listed as aliases. A new system or a new top-level folder gets its registry entry in the same change.
     `scripts/dup_lint.py check` refuses a new file or folder with a banned word and a new system folder with no registry
     entry. The rule and the names that still break it: `docs/engine/architecture.md#naming`.
+
+19f. **Names people see** (owner, 2026-11-29): name things based on what they do; use everyday language wherever
+    possible; never sacrifice accuracy for simplicity. A plain label that would be wrong or misleading keeps the accurate
+    word and explains it in the tooltip. This covers every label, menu, tooltip and description in the editor, launcher
+    and player. Internal names (classes, file keys, script API) do not change for it (rule 19e). The owner's chosen
+    editor words are in `docs/design/editor_redesign.md` (Object, Objects, Object Settings, Part, Object Template,
+    Position, Rotation & Size, Files, Export Game, Messages, Fixed Object).
 
 ## Machine and agents
 

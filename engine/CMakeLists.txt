@@ -217,6 +217,7 @@ add_library(okay_engine
     src/Net/PhotonTransport.cpp
     src/VisualScript/NodeGraph.cpp
     src/VisualScript/VsNodeRegistry.cpp
+    src/VisualScript/VsCustomNodes.cpp
     src/VisualScript/VsTypes.cpp
     src/VisualScript/VsApi.cpp
     src/VisualScript/VsBuiltins.cpp
@@ -296,6 +297,7 @@ add_library(okay_engine
     src/Components/UIDocument.cpp
     src/Components/UILayoutGroup.cpp
     src/Components/UIListView.cpp
+    src/Components/EventSystem.cpp
     src/Components/UIModal.cpp
     src/Components/UIContextMenu.cpp
     src/Components/UIKeybindField.cpp
@@ -520,6 +522,11 @@ add_library(okay_engine
     src/Testing/SceneValidator.cpp
     src/Testing/Regression.cpp
     src/Testing/GoldenImage.cpp
+    src/Automation/Automation.cpp      # the automation command table (okay/Automation/Automation.hpp, docs/engine/automation.md)
+    src/Automation/EngineCommands.cpp  # its engine commands: reflection, scene, components, physics, animation, screenshots, log
+    src/Automation/Mcp.cpp             # the table served over MCP (JSON-RPC 2.0); okay mcp and the editor's link use it
+    src/Automation/ScriptRun.cpp       # script.run: OkayScript, Lua or JavaScript run inside the host, with automation_call
+    src/Automation/Link.cpp            # the editor's automation link: 127.0.0.1 only, a per-session token (okay mcp's bridge)
     src/Render/FbxReader.cpp
     src/Render/FbxScene.cpp
     src/Render/FbxSceneClips.cpp
@@ -741,15 +748,9 @@ endif()
 include(${CMAKE_SOURCE_DIR}/cmake/OkayPlatform.cmake)
 okay_add_platform_library()
 target_link_libraries(okay_engine PUBLIC okay_platform)
-# okay::platform::Painter (the 2D drawing surface of a window): the shared part and the sdl2 implementation.
-# The software implementation lives in okayui/soft (okay_ui_soft). Own code, not ready, off by default.
-target_sources(okay_engine PRIVATE src/Platform/Painter.cpp src/Platform/SdlPainter.cpp src/Platform/GLPainter.cpp)
-if(OKAY_PLATFORM_SDL_INCLUDES)
-    target_include_directories(okay_engine PRIVATE ${OKAY_PLATFORM_SDL_INCLUDES})
-endif()
-if(OKAY_PLATFORM_SDL_OPTIONS)
-    set_source_files_properties(src/Platform/SdlPainter.cpp PROPERTIES COMPILE_OPTIONS "${OKAY_PLATFORM_SDL_OPTIONS}")
-endif()
+# okay::platform::Painter (the 2D drawing surface of a window): the shared part and the OpenGL painter (also the web player's,
+# on WebGL 2); the software painter lives in okayui/soft (okay_ui_soft).
+target_sources(okay_engine PRIVATE src/Platform/Painter.cpp src/Platform/GLPainter.cpp)
 
 # The model reader defaults below (OKAY_OWN_<FMT>_DEFAULT) are read by ModelImport.cpp only, so they are put on that one
 # file: switching a reader's default rebuilds one file, not the whole engine. Every model reader is our own (Assimp was
@@ -909,6 +910,7 @@ target_sources(okay_engine PRIVATE
 target_sources(okay_engine PRIVATE
     src/Core/FrameRecord.cpp
     src/Core/FrameStats.cpp
+    src/Core/Memory.cpp
     src/Core/FrameOverlay.cpp
     src/Core/TimeSnapshot.cpp
     src/Core/LoopConsole.cpp

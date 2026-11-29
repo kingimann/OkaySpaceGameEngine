@@ -1,3 +1,4 @@
+#include <unordered_map>
 #include "okayms/coff.hpp"
 
 #include <cstring>
@@ -5,10 +6,20 @@
 namespace okayms {
 namespace {
 
-constexpr uint32_t kMaxSections = 96;
-constexpr uint32_t kMaxSymbolRecords = 100000;
+// An object file's sections: the section number in a symbol record is a signed 16-bit one-based index (PE/COFF
+// specification, "Section Number Values"), so at most 32767 here. Round 36: before, 96 (the Windows loader's limit for an
+// image, not an object's), and an object with a COMDAT section per shared static local passed it.
+constexpr uint32_t kMaxSections = 32767;
+// The COFF header's NumberOfSymbols is 32 bits (PE Format, COFF File Header); this is our own bound on what one object
+// may hold, 18 bytes a record (72 MiB). It was 100000 until Round 34: Script/EngineApi.cpp and the OkayScriptVM files,
+// whose builtins are hundreds of lambdas, need more ("too many symbols"). A file read must hold every record it
+// claims (the range check after the header), so the bound only limits the memory a hostile count could ask for.
+constexpr uint32_t kMaxSymbolRecords = 4u * 1024u * 1024u;
 constexpr uint32_t kMaxSectionBytes = 32u * 1024u * 1024u;
-constexpr uint32_t kMaxStringBytes = 16u * 1024u * 1024u;
+// The string table of names longer than 8 bytes. 16 MiB until Round 39: SceneSerializerWrite.cpp's 184000 symbols (the
+// members of hundreds of vector and map instances, each with its unwind record) need 17 MiB. The size field is 32 bits;
+// this bound only limits what one object may hold.
+constexpr uint32_t kMaxStringBytes = 64u * 1024u * 1024u;
 // PE Format, Section Flags: IMAGE_SCN_LNK_NRELOC_OVFL, "the section contains extended relocations". A section with more
 // relocations than the 16-bit NumberOfRelocations field can hold sets it, writes 0xFFFF in that field and stores the
 // real count in the VirtualAddress field of a first relocation record. That first record is counted too (the count
@@ -51,19 +62,15 @@ bool has_embedded_nul(const std::string& name) {
 // string starts at offset 4. Identical names share one entry.
 class StringTable {
 public:
+    // Round 33: found through a map of the names already written (the walk over the whole table at each name took a
+    // seventh of a heavy file's compile time). The same offsets as before.
     uint32_t intern(const std::string& text) {
-        size_t at = 0;
-        while (at < bytes_.size()) {
-            const size_t end = bytes_.find('\0', at);
-            if (end == std::string::npos) break;
-            if (bytes_.compare(at, end - at, text) == 0) {
-                return static_cast<uint32_t>(4 + at);
-            }
-            at = end + 1;
-        }
+        const auto found = offsets_.find(text);
+        if (found != offsets_.end()) return found->second;
         const uint32_t offset = static_cast<uint32_t>(4 + bytes_.size());
         bytes_ += text;
         bytes_.push_back('\0');
+        offsets_.emplace(text, offset);
         return offset;
     }
 
@@ -71,6 +78,7 @@ public:
 
 private:
     std::string bytes_;
+    std::unordered_map<std::string, uint32_t> offsets_;
 };
 
 std::string read_cstring(const uint8_t* table, uint32_t table_size, uint32_t offset, std::string* error) {

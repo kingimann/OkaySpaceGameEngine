@@ -9,10 +9,11 @@
 #
 # What it uploads (public bucket "releases"; created on first use):
 #   v<ver>/OkaySpace.exe, v<ver>/OkayEngine.exe, v<ver>/OkaySpacePlayer.exe,
+#   v<ver>/OkaySpaceBrowser.exe, v<ver>/OkaySpaceScriptEditor.exe, v<ver>/OkaySpaceVisualScript.exe,
 #   v<ver>/CHANGELOG.txt     the version's files, in their own folder
 #   NOTES.txt                "what's new" bullet lines (the launcher's card)
 #   versions.json            index of every released version with sizes and SHA-256 of OkayEngine.exe,
-#                            OkaySpacePlayer.exe and OkaySpace.exe (scripts/versions_index.py). The launcher
+#                            OkaySpacePlayer.exe, OkaySpace.exe and the three tool programs (scripts/versions_index.py). The launcher
 #                            REFUSES to update a file that has no checksum there, so the publish FAILS if any
 #                            checksum cannot be written or does not read back from the bucket (checked before
 #                            VERSION.txt goes out, so nobody is offered a version they cannot install)
@@ -75,11 +76,16 @@ VER="$(head -n1 "$DIST_DIR/VERSION.txt" 2>/dev/null | tr -d '\r ' || true)"   # 
 [[ "$VER" =~ ^[0-9]+(\.[0-9]+)+$ ]] || die "no version in $DIST_DIR/VERSION.txt (run scripts/build-windows-dist.sh first)"
 
 # name in the bucket -> file on disk
-declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe)
+# The editor, the player, the launcher, and the programs of their own the launcher's Create and Browser pages start (launcher/UpdaterCore.hpp
+# PlanTools installs them into Tools/). Every one is required here, with its size and SHA-256 in versions.json.
+declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe)
 declare -A SRC=(
     [OkaySpace.exe]="$DIST_DIR/OkaySpace.exe"
     [OkayEngine.exe]="$DIST_DIR/Tools/OkayEngine.exe"
     [OkaySpacePlayer.exe]="$DIST_DIR/Tools/OkaySpacePlayer.exe"
+    [OkaySpaceBrowser.exe]="$DIST_DIR/Tools/OkaySpaceBrowser.exe"
+    [OkaySpaceScriptEditor.exe]="$DIST_DIR/Tools/OkaySpaceScriptEditor.exe"
+    [OkaySpaceVisualScript.exe]="$DIST_DIR/Tools/OkaySpaceVisualScript.exe"
 )
 for n in "${NAMES[@]}"; do
     f="${SRC[$n]}"

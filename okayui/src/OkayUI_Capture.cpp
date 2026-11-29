@@ -6,7 +6,6 @@
 #include <cstring>
 #include <cstdlib>
 #include <string>
-#include <SDL.h>
 #include "OkayUIInternal.hpp"
 #include "okay/UI/OkayUI.hpp"
 #include "okay/UI/OkayUICompat.hpp"
@@ -26,7 +25,7 @@ struct CaptureMark {
     long long frame = -1;                 // the frame it began in (a capture left open does not reach into the next frame)
     int nv = 0, ni = 0, nspans = 0;       // the main batch
     bool haveLast = false; DrawSpan last{};   // the span before, which pushSpan may overwrite in place
-    bool clipOn = false; SDL_Rect clip{0, 0, 0, 0}; SDL_Texture* tex = nullptr;
+    bool clipOn = false; PxRect clip{0, 0, 0, 0}; Tex tex = nullptr;
     int nwrec = 0, wrecOpen = -1;
     int onv = 0, oni = 0, novSpans = 0;   // the overlay batch
     bool haveOvLast = false; OverlaySpan ovLast{};
@@ -62,7 +61,7 @@ void EndCapture(CapturedGeometry& out) {
         DrawVertex d; std::memcpy(&d, &g_verts[i], sizeof d);
         out.vertices.push_back(d);
     }
-    auto addCmd = [&](int from, int to, bool on, const SDL_Rect& r, SDL_Texture* t) {
+    auto addCmd = [&](int from, int to, bool on, const PxRect& r, Tex t) {
         if (to <= from) return;
         DrawCmd c;
         c.idxOffset = from; c.idxCount = to - from;
@@ -72,7 +71,7 @@ void EndCapture(CapturedGeometry& out) {
     };
     {
         // the state at i0: the last span starting at or before it (before every span: no clip, the flat texture)
-        bool on = false; SDL_Rect r{0, 0, 0, 0}; SDL_Texture* t = g_defTex;
+        bool on = false; PxRect r{0, 0, 0, 0}; Tex t = g_defTex;
         int k = 0;
         for (; k < g_nspans && g_spans[k].startIdx <= i0; ++k) { on = g_spans[k].on; r = g_spans[k].rect; t = g_spans[k].tex; }
         int from = i0;
@@ -102,10 +101,10 @@ void EndCapture(CapturedGeometry& out) {
             DrawVertex d; std::memcpy(&d, &g_ovVerts[i], sizeof d);
             out.vertices.push_back(d);
         }
-        SDL_Texture* t = g_defTex;
+        Tex t = g_defTex;
         int k = 0;
         for (; k < g_novSpans && g_ovSpans[k].startIdx <= oi0; ++k) t = g_ovSpans[k].tex;
-        const SDL_Rect none{0, 0, 0, 0};
+        const PxRect none{0, 0, 0, 0};
         int from = oi0;
         auto flushTo = [&](int to) {
             const int a = (int)out.indices.size();
@@ -126,11 +125,13 @@ void EndCapture(CapturedGeometry& out) {
     }
     // ---- rewind the frame to where BeginCapture found it
     g_nv = g_cap.nv; g_ni = g_cap.ni; g_nspans = g_cap.nspans;
+    fontRunsRewind(false, g_nv);
     if (g_cap.haveLast && g_nspans > 0) g_spans[g_nspans - 1] = g_cap.last;
     g_curClipOn = g_cap.clipOn; g_curClipRect = g_cap.clip; g_curTex = g_cap.tex;
     g_nwrec = g_cap.nwrec; g_wrecOpen = g_cap.wrecOpen;
     if (!g_cap.keepOverlay) {
         g_onv = g_cap.onv; g_oni = g_cap.oni; g_novSpans = g_cap.novSpans;
+        fontRunsRewind(true, g_onv);
         if (g_cap.haveOvLast && g_novSpans > 0) g_ovSpans[g_novSpans - 1] = g_cap.ovLast;
     }
 }

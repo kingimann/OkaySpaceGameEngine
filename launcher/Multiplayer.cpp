@@ -7,6 +7,7 @@
 #include "AntiCheatPages.hpp"     // TicketPreflightHolds
 #include "CoverArtAvatars.hpp"    // DrawAvatar
 #include "NavIcons.hpp"
+#include "PageLayout.hpp"          // okay::launcherlayout::SplitHeader: the header's buttons beside the title or under it
 #include "OkayTheme.hpp"
 #include "DesktopNotify.hpp"        // InviteTabKey: one Notifications row per invite record
 #include "JoinPlan.hpp"             // okay::joinplan::PlanJoin: which program a join starts
@@ -31,7 +32,7 @@ namespace okl {
 // inviting friends, and the server browser's data. The running game reports to
 // us through okay/Platform/GameIpc.hpp files.
 // ============================================================================
-SDL_Window* g_launcherWindow = nullptr;   // brought forward when a game asks for the invite window
+okay::platform::Window* g_launcherWindow = nullptr;   // brought forward when a game asks for the invite window
 
 struct MyGame {
     bool running = false;
@@ -59,12 +60,12 @@ std::string MpGameTitle() { return g_myGame.running ? g_myGame.title : std::stri
 // Only built (exported) games count in multiplayer — the same rule as the Play page.
 struct MpLibGame { std::string title, scene; };
 static std::vector<MpLibGame> MpLibrary(bool refresh = false) {
-    static std::vector<MpLibGame> cache; static Uint32 at = 0;
+    static std::vector<MpLibGame> cache; static std::uint32_t at = 0;
     if (refresh || cache.empty() || okay::platform::TicksMs32() - at > 15000) {
         cache.clear(); at = okay::platform::TicksMs32();
         std::set<std::string> seen;
         for (const auto& sc : FindScenes()) {
-            if (!IsBuiltGame(sc)) continue;   // exported games only, not editor projects / loose scenes
+            if (!IsExportedGame(sc)) continue;   // exported games only, not editor projects / loose scenes
             const std::string t = GameTitleFromPath(sc.string());
             std::string low = t; for (auto& c : low) c = (char)std::tolower((unsigned char)c);
             if (seen.insert(low).second) cache.push_back({t, sc.string()});
@@ -173,7 +174,7 @@ void MpLaunch(const okay::JoinLink& in) {
     if (!g) { g_mpPickLink = link; g_mpPickReq = true; return; }
     const std::string player = FindExe({"OkaySpacePlayer.exe", "okay-player.exe", "okay-player"});
     if (player.empty()) { Toast("The OkaySpace player isn't installed next to the launcher.", 2); return; }
-    if (!AntiCheatAllowsSceneLaunch(g->scene)) return;
+    if (!PlayerMayRun(g->scene) || !AntiCheatAllowsSceneLaunch(g->scene)) return;
     // A server that needs a session ticket: ask the ticket service first (off the UI thread). A banned answer refreshes the ban banner and
     // the game is not started; "required" without an answer doesn't start it either. When it passes, this runs again and goes through.
     if (TicketPreflightHolds(l, g->scene)) return;
@@ -211,7 +212,7 @@ static void MpFindMatch(const std::string& game, const std::string& mode, int pl
     if (!mode.empty()) args += " \"" + mode + "\"";
     args += " --match-players " + std::to_string(players) + (players > 2 ? " --match-min 2" : "");
     if (!region.empty()) args += " --region \"" + region + "\"";
-    if (!AntiCheatAllowsSceneLaunch(g->scene)) return;
+    if (!PlayerMayRun(g->scene) || !AntiCheatAllowsSceneLaunch(g->scene)) return;
     if (SpawnTracked(player, args, "game:" + g->title, g->title)) {
         RecordPlayed(g->scene); SavePrefs();
         Toast("Starting " + g->title + " \xE2\x80\x94 finding a match", 1);
@@ -264,9 +265,9 @@ static int MpPublishWorker(void* p) {
     return 0;
 }
 void PumpMultiplayer() {
-    static Uint32 next = 0, lastPub = 0;
+    static std::uint32_t next = 0, lastPub = 0;
     static std::string pubText = "\x01", pubJoin;   // last published (impossible start value)
-    const Uint32 now = okay::platform::TicksMs32();
+    const std::uint32_t now = okay::platform::TicksMs32();
     if (now < next) return;
     next = now + 1000;
     if (!g_presMutex) g_presMutex = okay::thr::CreateMutex();
@@ -405,7 +406,7 @@ static void MpRefresh(int tab) {
 }
 // Kick a background Friends refresh (the invite window / Friends tab need the list).
 static void MpFetchFriends() {
-    static Uint32 last = 0;   // an empty list stays empty: don't refetch every frame
+    static std::uint32_t last = 0;   // an empty list stays empty: don't refetch every frame
     if (g_frFetching || !g_presenceAccount || !g_presenceAccount->IsLoggedIn()) return;
     if (last && okay::platform::TicksMs32() - last < 30000) return;
     last = okay::platform::TicksMs32();
@@ -433,9 +434,9 @@ static std::vector<std::pair<std::string, std::string>> g_partyPendingInvites;  
 static bool PartyDemo() { return std::getenv("OKAY_MP_DEMO") != nullptr; }
 
 static int PartyPollWorker(void*) {
-    Uint32 next = 0;
+    std::uint32_t next = 0;
     while (g_partyPollRun) {
-        const Uint32 now = okay::platform::TicksMs32();
+        const std::uint32_t now = okay::platform::TicksMs32();
         if (now >= next || g_partyForce) {
             g_partyForce = false;
             bool inParty = false;
@@ -570,7 +571,7 @@ void PumpParty() {
     }
     if (!g_party.Valid()) return;
 
-    static Uint32 lastSync = 0;
+    static std::uint32_t lastSync = 0;
     if (PartyIsLeader()) {   // members follow whatever session I'm in
         const std::string game = MpCanInvite() ? g_myGame.title : std::string();
         const std::string link = MpCanInvite() ? g_myGame.invite : std::string();
@@ -620,7 +621,7 @@ static std::vector<okay::Friend> MpFriends() {
 // "Maya invited you to play Star Arena  [Join] [Later]" — bottom-right pop-ups for
 // invites that arrive while the chat is closed (Steam's invite toast).
 static void DrawInvitePopups() {
-    struct Pop { PendingInvite inv; Uint32 shownAt = 0; };
+    struct Pop { PendingInvite inv; std::uint32_t shownAt = 0; };
     static std::vector<Pop> pops;
     std::vector<PendingInvite> fresh;
     if (g_pollMutex) { okay::thr::LockMutex(g_pollMutex); fresh.swap(g_pollInvites); okay::thr::UnlockMutex(g_pollMutex); }
@@ -911,10 +912,11 @@ static void DrawPartyCard() {
         ImGui::SetWindowFontScale(1.0f);
         ImGui::TextUnformatted("Play together with friends");
         ImGui::TextDisabled("The party leader picks the game and server \xE2\x80\x94 everyone in the party joins with them.");
-        ImGui::SetCursorPos(ImVec2(right - 290, 18));
-        if (PrimaryButton("Create party", ImVec2(okl::FitButtonW("Create party", okl::UiPx(140.0f)), okl::UiPx(32.0f)))) PartyRun(kPartyCreate);
+        const float wCreate = okl::FitButtonW("Create party", okl::UiPx(140.0f)), wInvite = okl::FitButtonW("Invite to party", okl::UiPx(140.0f));
+        ImGui::SetCursorPos(ImVec2(right - okl::ButtonRowW({wCreate, wInvite}), 18));
+        if (PrimaryButton("Create party", ImVec2(wCreate, okl::UiPx(32.0f)))) PartyRun(kPartyCreate);
         ImGui::SameLine();
-        if (ImGui::Button("Invite to party", ImVec2(okl::FitButtonW("Invite to party", okl::UiPx(140.0f)), okl::UiPx(32.0f)))) { g_inviteMode = 1; g_inviteOpenReq = true; }
+        if (ImGui::Button("Invite to party", ImVec2(wInvite, okl::UiPx(32.0f)))) { g_inviteMode = 1; g_inviteOpenReq = true; }
         ImGui::EndChild(); ImGui::PopStyleVar(); ImGui::PopStyleColor();
         return;
     }
@@ -928,21 +930,24 @@ static void DrawPartyCard() {
     std::string what = !g_party.game.empty() ? (leader ? "You're playing " : (lead ? lead->Name() : std::string("The leader")) + " is playing ") + g_party.game
                      : leader ? std::string("Start a match \xE2\x80\x94 your party joins you") : (lead ? lead->Name() : std::string("The leader")) + " hasn't started a game yet";
     ImGui::TextUnformatted(what.c_str());
-    ImGui::SetCursorPos(ImVec2(right - 360, 16));
-    if (ImGui::Button("Invite", ImVec2(okl::FitButtonW("Invite", okl::UiPx(100.0f)), okl::UiPx(30.0f)))) { g_inviteMode = 1; g_inviteOpenReq = true; }
+    const float wPInvite = okl::FitButtonW("Invite", okl::UiPx(100.0f));
+    const float wReady = std::max(okl::FitButtonW("Ready", okl::UiPx(110.0f)), okl::FitButtonW("Not ready", okl::UiPx(110.0f)));
+    const float wLeave = okl::FitButtonW("Leave", okl::UiPx(110.0f)), partyRowW = okl::ButtonRowW({wPInvite, wReady, wLeave});
+    ImGui::SetCursorPos(ImVec2(right - partyRowW, 16));
+    if (ImGui::Button("Invite", ImVec2(wPInvite, okl::UiPx(30.0f)))) { g_inviteMode = 1; g_inviteOpenReq = true; }
     ImGui::SameLine();
     const bool ready = me && me->ready;
-    if (ImGui::Button(ready ? "Ready" : "Not ready", ImVec2(110, 30))) PartyRun(kPartyReady, {}, {}, !ready);
+    if (ImGui::Button(ready ? "Ready" : "Not ready", ImVec2(wReady, okl::UiPx(30.0f)))) PartyRun(kPartyReady, {}, {}, !ready);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip(ready ? "You're ready. Click to un-ready." : "Let the party know you're ready.");
     ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_Text, okaytheme::Current().danger);
-    if (ImGui::Button("Leave", ImVec2(okl::FitButtonW("Leave", okl::UiPx(110.0f)), okl::UiPx(30.0f)))) PartyRun(kPartyLeave);
+    if (ImGui::Button("Leave", ImVec2(wLeave, okl::UiPx(30.0f)))) PartyRun(kPartyLeave);
     ImGui::PopStyleColor();
     if (!leader && !g_party.joinLink.empty()) {   // jump in now (e.g. after turning Follow off)
-        ImGui::SetCursorPos(ImVec2(right - 360, 52));
+        ImGui::SetCursorPos(ImVec2(right - partyRowW, 52));
         ImGui::PushStyleColor(ImGuiCol_Button, okaytheme::SuccessFill());
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, okaytheme::SuccessFill());
-        if (ImGui::Button("Join the leader", ImVec2(okl::FitButtonW("Join the leader", okl::UiPx(342.0f)), okl::UiPx(26.0f)))) MpJoin(g_party.joinLink, lead ? lead->Name() : std::string());
+        if (ImGui::Button("Join the leader", ImVec2(std::max(partyRowW, okl::FitButtonW("Join the leader", 0.0f)), okl::UiPx(26.0f)))) MpJoin(g_party.joinLink, lead ? lead->Name() : std::string());
         ImGui::PopStyleColor(2);
     }
     ImGui::Dummy(ImVec2(0, 6));
@@ -1183,7 +1188,7 @@ static std::string MrDuration(long secs) {
 static void DrawRecentPlayers(bool signedIn, bool reload) {
     struct Row { std::string uid, username, name, avatar, game; long when = 0; int matches = 0; bool fromServer = false; };
     static std::vector<okay::PlayedWith> local;
-    static Uint32 localAt = 0;
+    static std::uint32_t localAt = 0;
     static bool asked = false;
     if (reload || !localAt || okay::platform::TicksMs32() - localAt > 5000) { local = okay::GameIpc::ReadPlayedWith(); localAt = okay::platform::TicksMs32(); }
     if (signedIn && (reload || !asked) && !MpDemo()) { asked = true; MrQueue(0); }
@@ -1254,7 +1259,7 @@ static void DrawRecentPlayers(bool signedIn, bool reload) {
         ImGui::EndGroup();
         if (!r.uid.empty()) {
             const float right = ImGui::GetContentRegionMax().x;
-            ImGui::SameLine(right - 236);
+            ImGui::SameLine(right - okl::ButtonRowW({okl::FitButtonW("Invite", okl::UiPx(110.0f)), okl::FitButtonW("Profile", okl::UiPx(110.0f))}));
             const float by = ImGui::GetCursorPosY() + 4;
             ImGui::SetCursorPosY(by);
             ImGui::BeginDisabled(!canInvite);
@@ -1424,14 +1429,23 @@ void DrawMultiplayerPage(bool signedIn) {
         const ImVec2 tsz = ImGui::GetItemRectSize();
         ImGui::SetWindowFontScale(1.0f);
         ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(tp.x, tp.y + tsz.y + 5), ImVec2(tp.x + tsz.x, tp.y + tsz.y + 7.5f), ImGui::GetColorU32(kAccent), 1.5f);
-        const float right = ImGui::GetContentRegionMax().x;
-        ImGui::SameLine(right - 566);
+        // The four buttons on the right, measured at the UI scale in force (round 9: a fixed 566 px put them past the page's right
+        // edge at 150%); beside the title when they fit, on the next line when they do not (okay::launcherlayout::SplitHeader).
+        const float right = ImGui::GetContentRegionMax().x, sp = ImGui::GetStyle().ItemSpacing.x;
+        const float wFind = okl::FitButtonW("Find match", okl::UiPx(130.0f));
+        const float wQuick = std::max(okl::FitButtonW("Quick Play", okl::UiPx(130.0f)), okl::FitButtonW("Finding\xE2\x80\xA6", 0.0f));
+        const float wConnect = okl::FitButtonW("Connect to server\xE2\x80\xA6", okl::UiPx(170.0f));
+        const float wRefresh = std::max(okl::FitButtonW("Refresh", okl::UiPx(110.0f)), okl::FitButtonW("Refreshing\xE2\x80\xA6", 0.0f));
+        const float rowW = wFind + wQuick + wConnect + wRefresh + 3.0f * sp;
+        const float availW = right - ImGui::GetCursorStartPos().x;   // the page's content width
+        if (okay::launcherlayout::SplitHeader(availW, tsz.x + okl::UiPx(16.0f), rowW, okl::UiPx(16.0f)).sameRow) ImGui::SameLine(right - rowW);
+        else ImGui::Dummy(ImVec2(0, okl::UiPx(4.0f)));
     {   // Find match (matchmaking queue) + Quick Play (best open server).
         static int fmPlayers = 2, fmGame = 0;
         static char fmMode[40] = "", fmRegion[24] = "";
         const auto lib = MpLibrary();
         ImGui::BeginDisabled(lib.empty() || !signedIn);
-        if (ImGui::Button("Find match", ImVec2(okl::FitButtonW("Find match", okl::UiPx(130.0f)), okl::UiPx(32.0f)))) { fmGame = gameFilter > 0 ? gameFilter - 1 : 0; ImGui::OpenPopup("##findmatch"); }
+        if (ImGui::Button("Find match", ImVec2(wFind, okl::UiPx(32.0f)))) { fmGame = gameFilter > 0 ? gameFilter - 1 : 0; ImGui::OpenPopup("##findmatch"); }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("%s", !signedIn ? "Sign in to use matchmaking." : lib.empty() ? "Build a game first: only exported games can be played online."
@@ -1458,7 +1472,7 @@ void DrawMultiplayerPage(bool signedIn) {
         PumpQuickPlay();
         ImGui::SameLine();
         ImGui::BeginDisabled(g_mpQuickBusy);
-        if (PrimaryButton(g_mpQuickBusy ? "Finding\xE2\x80\xA6" : "Quick Play", ImVec2(130, 32)))
+        if (PrimaryButton(g_mpQuickBusy ? "Finding\xE2\x80\xA6" : "Quick Play", ImVec2(wQuick, okl::UiPx(32.0f))))
             MpQuickPlay(gameFilter > 0 ? lib[gameFilter - 1].title : std::string());
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -1466,10 +1480,10 @@ void DrawMultiplayerPage(bool signedIn) {
                                                    : "Join the best open server for any game in your library");
     }
         ImGui::SameLine();
-        if (ImGui::Button("Connect to server\xE2\x80\xA6", ImVec2(okl::FitButtonW("Connect to server\xE2\x80\xA6", okl::UiPx(170.0f)), okl::UiPx(32.0f)))) g_mpConnectReq = true;
+        if (ImGui::Button("Connect to server\xE2\x80\xA6", ImVec2(wConnect, okl::UiPx(32.0f)))) g_mpConnectReq = true;
         ImGui::SameLine();
         ImGui::BeginDisabled(g_mpBusy);
-        if (ImGui::Button(g_mpBusy ? "Refreshing\xE2\x80\xA6" : "Refresh", ImVec2(110, 32))) shownTab = -1;
+        if (ImGui::Button(g_mpBusy ? "Refreshing\xE2\x80\xA6" : "Refresh", ImVec2(wRefresh, okl::UiPx(32.0f)))) shownTab = -1;
         ImGui::EndDisabled();
         ImGui::Dummy(ImVec2(0, 6));
         ImGui::TextDisabled("Join friends, find servers and invite people into your game.");
@@ -1500,7 +1514,7 @@ void DrawMultiplayerPage(bool signedIn) {
         if (cur.maxPlayers > 0) st += "  \xC2\xB7  " + std::to_string(cur.players) + "/" + std::to_string(cur.maxPlayers) + " players";
         ImGui::TextDisabled("%s", st.c_str());
         ImGui::EndGroup();
-        const float bx = ImGui::GetContentRegionMax().x - 290;
+        const float bx = ImGui::GetContentRegionMax().x - okl::ButtonRowW({okl::FitButtonW("Invite friends", okl::UiPx(150.0f)), okl::FitButtonW("Copy join link", okl::UiPx(130.0f))});
         ImGui::SetCursorScreenPos(ImVec2(ImGui::GetWindowPos().x + bx, p.y + (tile - 32) * 0.5f));
         const bool can = !cur.invite.empty();
         ImGui::BeginDisabled(!can);
@@ -1726,16 +1740,20 @@ void DrawMultiplayerPage(bool signedIn) {
         ImGui::TextDisabled("%s", det.c_str());
         ImGui::EndGroup();
         const float right = ImGui::GetContentRegionMax().x;
-        ImGui::SameLine(right - 410);
-        if (ImGui::Button("Players", ImVec2(okl::FitButtonW("Players", okl::UiPx(110.0f)), okl::UiPx(36.0f)))) MpOpenInfo(*sr);
+        const float wPlayers = okl::FitButtonW("Players", okl::UiPx(110.0f));
+        const float wFav = std::max(okl::FitButtonW("Favorite", okl::UiPx(110.0f)), okl::FitButtonW("Unfavorite", okl::UiPx(110.0f)));
+        const float wJoin = std::max(okl::FitButtonW("Join", okl::UiPx(170.0f)), okl::FitButtonW("Join (full)", okl::UiPx(170.0f)));
+        const float sp = ImGui::GetStyle().ItemSpacing.x;
+        ImGui::SameLine(right - okl::ButtonRowW({wPlayers, wFav, wJoin}));
+        if (ImGui::Button("Players", ImVec2(wPlayers, okl::UiPx(36.0f)))) MpOpenInfo(*sr);
         if (!sr->relayed && !sr->info.host.empty()) {
-            ImGui::SameLine(right - 290);
+            ImGui::SameLine(right - wFav - sp - wJoin);
             const bool fav = MpIsFav(sr->info.Address());
-            if (ImGui::Button(fav ? "Unfavorite" : "Favorite", ImVec2(110, 36))) MpToggleFav(sr->info.Address(), sr->game, sr->info.name);
+            if (ImGui::Button(fav ? "Unfavorite" : "Favorite", ImVec2(wFav, okl::UiPx(36.0f)))) MpToggleFav(sr->info.Address(), sr->game, sr->info.name);
         }
-        ImGui::SameLine(right - 170);
+        ImGui::SameLine(right - wJoin);
         const bool full = sr->info.maxPlayers > 0 && sr->info.players >= sr->info.maxPlayers;
-        if (PrimaryButton(full ? "Join (full)" : "Join", ImVec2(170, 36))) joinRow(*sr);
+        if (PrimaryButton(full ? "Join (full)" : "Join", ImVec2(wJoin, okl::UiPx(36.0f)))) joinRow(*sr);
     } else {
         ImGui::TextDisabled("Double-click a server to join it. Right-click for players, favorites and links.");
     }

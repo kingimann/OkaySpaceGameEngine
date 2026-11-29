@@ -144,7 +144,7 @@ Back to the [code index](../code_index.md). 52 headers, 518 names.
 
 ## `engine/include/okay/Render/Gltf.hpp`
 
-- `LoadGLTF` function, line 628: Load a glTF/GLB file into one merged Mesh. 'ok' (optional) reports success;
+- `LoadGLTF` function, line 622: Load a glTF/GLB file into one merged Mesh. 'ok' (optional) reports success;
 
 ## `engine/include/okay/Render/GpuTexture.hpp`
 
@@ -342,23 +342,23 @@ Back to the [code index](../code_index.md). 52 headers, 518 names.
 
 ## `engine/include/okay/Render/ModelImport.hpp`
 
-- `ImportableExtensions` function, line 25: Space-separated, lower-case list of extensions this build can import
-- `ImportModel` function, line 29: Import a model file into one merged Mesh, routing by extension (see header notes).
-- `ImportModelScene` function, line 37: Import a model into the SCENE as a node hierarchy: one GameObject per glTF node
-- `ModelReport` struct, line 43: What an imported model came in with, for the editor's import message:
-- `AnalyzeModel` function, line 54
-- `ModelBounds` function, line 71: World-space bounds of every mesh under 'root' as currently posed (skinned
-- `FindCharacterModelRoot` function, line 75: The imported model shown as 'player''s body: a child holding meshes
-- `FitCharacterCollider` function, line 85: Fit the player's Box/Capsule collider around its model (adding a capsule
-- `AttachCharacterModelRoot` function, line 98: The same, for a model that is already in the scene (not read from a file): a character the engine built itself, such as a
-- `IsPlayableAvatar` function, line 102: True when 'go' reads player input (a person controller). An NPC or a bare
-- `CharacterModelInfo` struct, line 117: What drives a player's imported model: which locomotion slots (Idle, Walk,
-- `CharacterAnimationSourceName` function, line 134
-- `DescribeCharacterModel` function, line 136: Read how 'player''s imported model is animated. False when it has none.
-- `SettleCharacterLocomotion` function, line 140: After a locomotion slot's clip changed on a retargeted model: clips drive the
-- `FixCharacterAnimations` function, line 144: Re-run the clip auto-mapping on 'player''s model and switch the built-in
-- `AutoMapLocomotion` function, line 157: Add the animation clips stored in 'path' (Mixamo "without skin" downloads,
-- `SuggestUnassignedSlot` function, line 160: The clip name AutoMap would put in an empty slot, or "" if nothing matches.
+- `ImportableExtensions` function, line 33: Space-separated, lower-case list of extensions this build can import
+- `ImportModel` function, line 37: Import a model file into one merged Mesh, routing by extension (see header notes).
+- `ImportModelScene` function, line 45: Import a model into the SCENE as a node hierarchy: one GameObject per glTF node
+- `ModelReport` struct, line 51: What an imported model came in with, for the editor's import message:
+- `AnalyzeModel` function, line 62
+- `ModelBounds` function, line 79: World-space bounds of every mesh under 'root' as currently posed (skinned
+- `FindCharacterModelRoot` function, line 83: The imported model shown as 'player''s body: a child holding meshes
+- `FitCharacterCollider` function, line 93: Fit the player's Box/Capsule collider around its model (adding a capsule
+- `AttachCharacterModelRoot` function, line 106: The same, for a model that is already in the scene (not read from a file): a character the engine built itself, such as a
+- `IsPlayableAvatar` function, line 110: True when 'go' reads player input (a person controller). An NPC or a bare
+- `CharacterModelInfo` struct, line 125: What drives a player's imported model: which locomotion slots (Idle, Walk,
+- `CharacterAnimationSourceName` function, line 142
+- `DescribeCharacterModel` function, line 144: Read how 'player''s imported model is animated. False when it has none.
+- `SettleCharacterLocomotion` function, line 148: After a locomotion slot's clip changed on a retargeted model: clips drive the
+- `FixCharacterAnimations` function, line 152: Re-run the clip auto-mapping on 'player''s model and switch the built-in
+- `AutoMapLocomotion` function, line 165: Add the animation clips stored in 'path' (Mixamo "without skin" downloads,
+- `SuggestUnassignedSlot` function, line 168: The clip name AutoMap would put in an empty slot, or "" if nothing matches.
 
 ## `engine/include/okay/Render/ModelImportProblem.hpp`
 

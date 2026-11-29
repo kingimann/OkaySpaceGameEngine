@@ -2,6 +2,7 @@
 #include "okay/Net/NetSim.hpp"
 #include "okay/Net/SessionTicket.hpp"
 #include "okay/AntiCheat/AntiCheatCrypto.hpp"   // ed25519 for the host identity (#269)
+#include "ContentPolicy.hpp"     // shared/: Live Updates version rules (CheckCompat) for the join
 #include "OfficialGame.hpp"      // shared/: SafeRelPath / ResolveInside for network prefab paths
 #include "okay/Components/NetworkPlayerSpawner.hpp"
 #include <cstdio>
@@ -544,6 +545,40 @@ bool NetworkManager::LaunchedToJoin() { return g_launchedToJoin; }
 void NetworkManager::SetDefaultIdentity(const std::string& token, const std::string& name) {
     g_defaultToken = token; g_defaultName = name;
 }
+namespace { NetworkManager::LiveVersions g_defaultLive; }
+
+namespace netlive {
+namespace {
+okaycontent::PeerVersions Peer(const NetworkManager::LiveVersions& v) {
+    okaycontent::PeerVersions p; p.game = v.game; p.content = v.content; p.protocol = v.protocol; p.minProtocol = v.minProtocol;
+    return p;
+}
+okaycontent::CompatRules Rules(const NetworkManager::LiveVersions& v) {
+    okaycontent::CompatRules r;
+    r.game = v.gameRule == 1 ? okaycontent::CompatRules::Game::SameMajorMinor : v.gameRule == 2 ? okaycontent::CompatRules::Game::Any : okaycontent::CompatRules::Game::Exact;
+    r.contentBehind = v.contentBehind; r.allowClientAhead = v.allowClientAhead;
+    return r;
+}
+}  // namespace
+std::string Line(const NetworkManager::LiveVersions& v) { return v.enabled ? okaycontent::EncodePeerVersions(Peer(v), Rules(v)) : std::string(); }
+std::string RefuseClient(const NetworkManager::LiveVersions& server, const std::string& clientLine) {
+    if (!server.enabled) return std::string();
+    okaycontent::PeerVersions c; okaycontent::CompatRules ignored;
+    if (!okaycontent::DecodePeerVersions(clientLine, c, ignored))
+        return "This game does not say which game and content version it runs, and the server needs it. Update the game.";
+    const okaycontent::Compat k = okaycontent::CheckCompat(Peer(server), c, Rules(server));
+    return k.Accepts() ? std::string() : k.message;
+}
+std::string RefuseServer(const std::string& serverLine, const NetworkManager::LiveVersions& client) {
+    if (!client.enabled || serverLine.empty()) return std::string();
+    okaycontent::PeerVersions s; okaycontent::CompatRules r;
+    if (!okaycontent::DecodePeerVersions(serverLine, s, r)) return std::string();   // a line we cannot read: the server judged us already
+    const okaycontent::Compat k = okaycontent::CheckCompat(s, Peer(client), r);
+    return k.Accepts() ? std::string() : k.message;
+}
+}  // namespace netlive
+void NetworkManager::SetDefaultLiveVersions(const LiveVersions& v) { g_defaultLive = v; }
+const NetworkManager::LiveVersions& NetworkManager::DefaultLiveVersions() { return g_defaultLive; }
 
 bool NetworkManager::JoinByLink(const std::string& text) {
     JoinLink l;

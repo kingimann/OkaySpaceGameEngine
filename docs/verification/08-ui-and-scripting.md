@@ -54,9 +54,9 @@ Areas: 12, 13, 14, 31, 32. Rows ids start `V-UI-`. `V-UI-S<area>` rows are smoke
   - **Steps:**
     1. Open **View > Editors & Tools > Script Editor**.
     2. Choose **New Script...** and type a few lines; press Ctrl+S.
-    3. Try Ctrl+F (**Find / Replace**), Ctrl+/ (**Toggle Comment**) and Ctrl+Alt+L (**Format Document**).
+    3. Try Ctrl+F (**Find...**), Ctrl+/ (**Toggle Comment**) and Ctrl+Alt+L (**Format Document**).
   - **You should see (expected, not yet seen on Windows):** syntax colours, find and replace work, and the file is saved.
-  - **Known partial:** this is the Dear ImGui text editor; our own OkayUI editor widget is built but not used (see V-OC-010).
+  - **Known partial:** the text widget is our own `OkayUI::CodeEdit` (the Dear ImGui text editor was deleted on 2026-11-23; see V-OC-010); not run in a real window by us.
   - **More:** [../../scripting.md](../scripting/scripting.md#okayscript-1)
 
 - [ ] **V-UI-007** Run a script in Play (steps unverified)
@@ -115,28 +115,30 @@ Areas: 12, 13, 14, 31, 32. Rows ids start `V-UI-`. `V-UI-S<area>` rows are smoke
     - 12.9 Mobile scaling [Works]. Where: Game view resolution/device menu, Portrait/Landscape, Safe area toggle; Canvas "Add Safe Area"
     - 12.10 UI editing in the editor [Partial]. Where: Scene view (UI button, "..." menu toggle for the overlay), UI tab, Inspector
     - 12.11 UI renderer, painters and batching [Works]. Where: Game view and Scene UI preview draw through it (via 'UIPreviewPainter')
-    - 12.12 UI input, focus and navigation [Works]. Where: Event System inspector header; the UI view uses the same rects for click-to-select
+    - 12.12 UI input, focus and navigation [Works]. Where: Event System inspector: settings with tooltips, live pointer / hovered / pressed / selected / last event...
     - 12.13 Data binding, UI animation and script control [Partial]. Where: Inspector headers UI Text Bind, UI Bar Bind, UI Animation; the prebuilt HUD wires hp, score and loading...
   - **You should see:** each listed thing opens and does what its name says (expected, not yet seen on Windows).
   - **Known gaps:** see [docs/feature_map/12-ingame-ui.md](../feature_map/12-ingame-ui.md) (area 12, sections 12.1, 12.2, 12.3, 12.4, 12.5, 12.6, 12.7, 12.8, 12.9, 12.10, 12.11, 12.12, 12.13): the Open line of each section. Not copied here so it cannot go stale.
   - **Ask me like:** "work on 12.1.3, convert old anchored widgets to UI Frames"; "the pause menu is cropped on a portrait phone"
 
 - [ ] **V-UI-S13** Area 13: Scripting (smoke test, steps unverified)
-  - **Map:** [13](../feature_map/13-scripting.md), 7 sub-areas, 7 built.
+  - **Map:** [13](../feature_map/13-scripting.md), 9 sub-areas, 9 built.
   - **Steps:** (steps unverified: taken from the map, not clicked) open the program or window named for each sub-area below and try its main action.
     - 13.1 OkayScript VM [Works]. Where: Script Editor (13.5); Inspector header "Script (name)" with the script's public fields; Console shows runtime...
     - 13.2 C#-style language core [Partial]. Where: the Script Editor runs this checker for scripts whose language is 'okayscript-next' (inline errors and...
-    - 13.3 Removed Lua and C# (Mono) backends [Works]. Where: '.lua' and '.cs' files still show as scripts in the Project Browser; opening one loads it with the "no longer...
+    - 13.3 Lua scripts (our own interpreter) and the removed C# (Mono)... [Partial]. Where: Script Editor language picker and New Script offer Lua; '.lua' files open in the Script Editor with Lua...
     - 13.4 Script components and script UI [Works]. Where: Add Component > Scripts (every '.okay' file in the project, New Script...); Inspector header "Script (name)"...
-    - 13.5 Script editor: autocomplete, errors, rename, format [Works]. Where: View > Editors & Tools > Script Editor; Help > Scripting Reference; Layout preset "Scripting"
+    - 13.5 Script editor: autocomplete, errors, rename, format [Works]. Where: View > Editors & Tools > Script Editor; Help > Scripting Reference; Layout preset "Scripting"; the program...
     - 13.6 Engine API and generated docs [Works]. Where: Script Editor autocomplete list; visual-script palette "Engine API" nodes (14.7)
     - 13.7 Built-in function library [Works]. Where: Help > Scripting Reference; Script Editor autocomplete; Insert > API Command
+    - 13.8 Standalone OkayScript language and CLI [Partial].
+    - 13.9 JavaScript scripts (our own engine) [Partial]. Where: Script Editor language picker and New Script offer JavaScript; '.js' files open in the Script Editor with...
   - **You should see:** each listed thing opens and does what its name says (expected, not yet seen on Windows).
-  - **Known gaps:** see [docs/feature_map/13-scripting.md](../feature_map/13-scripting.md) (area 13, sections 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.7): the Open line of each section. Not copied here so it cannot go stale.
+  - **Known gaps:** see [docs/feature_map/13-scripting.md](../feature_map/13-scripting.md) (area 13, sections 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.7, 13.8, 13.9): the Open line of each section. Not copied here so it cannot go stale.
   - **Ask me like:** "work on 13.1.3, coroutine bugs"; "script says unknown function, which part is that"
 
 - [ ] **V-UI-S14** Area 14: Visual scripting (smoke test, steps unverified)
-  - **Map:** [14](../feature_map/14-visual-scripting.md), 8 sub-areas, 8 built.
+  - **Map:** [14](../feature_map/14-visual-scripting.md), 9 sub-areas, 9 built.
   - **Steps:** (steps unverified: taken from the map, not clicked) open the program or window named for each sub-area below and try its main action.
     - 14.1 Graph editor [Works]. Where: View > Editors & Tools > Visual Script; Inspector header "Visual Script"; Project panel '.okayvs' files
     - 14.2 Typed pins, variables and scopes, object references [Works]. Where: pin colours and wire refusal in the graph editor; problems list in the toolbar; Play logs graph errors and...
@@ -146,8 +148,9 @@ Areas: 12, 13, 14, 31, 32. Rows ids start `V-UI-`. `V-UI-S<area>` rows are smoke
     - 14.6 Action framework [Works]. Where: Inspector "Actions" card, View > Editors & Tools > Custom Actions, the graph editor's Action / Actions nodes
     - 14.7 Engine API nodes [Works]. Where: each engine-API node sits in the topic it belongs to (Position, Numbers, Forces & Velocity, Keyboard ...)...
     - 14.8 Converting between graphs and scripts [Works]. Where: Visual Script window preview panel; Inspector Actions card
+    - 14.9 Visual Script app and program [Partial]. Where: View > Editors & Tools > Visual Script; the program 'okay-visual-script' ('Tools/OkaySpaceVisualScript.exe')
   - **You should see:** each listed thing opens and does what its name says (expected, not yet seen on Windows).
-  - **Known gaps:** see [docs/feature_map/14-visual-scripting.md](../feature_map/14-visual-scripting.md) (area 14, sections 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 14.8): the Open line of each section. Not copied here so it cannot go stale.
+  - **Known gaps:** see [docs/feature_map/14-visual-scripting.md](../feature_map/14-visual-scripting.md) (area 14, sections 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 14.8, 14.9): the Open line of each section. Not copied here so it cannot go stale.
   - **Ask me like:** "work on 14.1.1, node snapping on the canvas"; "my graph saved and now a wire is missing"
 
 - [ ] **V-UI-S31** Area 31: Localization tools (Medium) (smoke test, steps unverified)

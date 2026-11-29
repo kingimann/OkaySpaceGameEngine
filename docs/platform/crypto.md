@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `platform/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (`OKAY_OWN_CRYPTO` OFF and `OKAY_USE_SODIUM` ON in `CMakeLists.txt`; SHA-256 is the header-only `Crypto/Sha256.hpp`; the rest was not re-checked).
 
 > **UNREVIEWED. NOT THE DEFAULT.** This code was written from the RFCs by the engine team. No outside
 > cryptographer has reviewed it. It must **not** become the default, and libsodium must **not** be removed,

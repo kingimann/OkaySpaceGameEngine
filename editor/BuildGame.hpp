@@ -56,6 +56,10 @@ struct Options {
     std::string archiveName = "{name}-{version}-{platform}";
     std::vector<std::string> sceneList;     // Scenes In Build, in order (empty = the open scene)
     okay::buildpipe::ExtraConfig extra;     // Build Settings > Game: speed, start volumes, language, logging, environment (game.okayconfig)
+    // Build Settings > Game > Live Updates: written to content.okayconfig beside the game data (only when an address is set)
+    std::string liveUrl, liveGame, liveKeys;
+    int liveApply = 0;                      // 0 next start, 1 immediately, 2 next scene load, 3 between matches
+    int liveCheckMinutes = 10;
     std::string excludeList;                // Build Settings > Output > Files left out of the build ("Assets/a.png;Assets/Old/")
     bool allowCommands = false;             // Build Settings > Advanced: run the two commands below (off = never)
     std::string preCommand, postCommand;    // run before the build (a failure stops it) / after a good build
@@ -70,6 +74,7 @@ struct Options {
     std::string splashImage;     // startup logo PNG
     float splashTime = 2.0f;
     float splashBg[3] = {0.05f, 0.05f, 0.06f};
+
     // ---- Boot splash (branded loading frame; the project's custom loading
     // screen carried into the shipped game so it matches the editor/launcher) ----
     std::string bootLogo;        // optional PNG (copied into the build)
@@ -79,6 +84,11 @@ struct Options {
     float bootAccent[3] = {0.235f, 0.475f, 0.800f};
     bool  bootBar = true;
 };
+
+/// Build Settings > Game > Live Updates as the text of content.okayconfig ("" when no address is set: no file is written).
+std::string LiveUpdatesConfigText(const Options& o);
+/// Live Updates settings that would make the shipped game refuse every update (build report warnings).
+std::vector<std::string> LiveUpdatesProblems(const Options& o);
 
 // A per-file size breakdown of the finished build, for the result popup.
 enum BuildCat { CAT_EXE = 0, CAT_LIB = 1, CAT_DATA = 2, CAT_ASSET = 3 };

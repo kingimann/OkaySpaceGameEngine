@@ -244,9 +244,11 @@ void NetworkManager::ServerTick(float dt) {
             // Trailing: the join version byte (sealed joins only), then, from a client
             // that is rejoining, the resume token its last Welcome gave it.
             std::uint64_t resumeToken = 0;
+            std::string clientLive;   // Live Updates: the client's versions, after the resume token (none from an older client)
             if (!existed && p.Ok()) {
                 if (viaPending) p.ReadU8();
                 if (p.Remaining() >= 8) { const std::uint64_t t = ReadU64(p); if (p.Ok()) resumeToken = t; }
+                if (p.Ok() && p.Remaining() >= 4) { const std::string l = p.ReadString(); if (p.Ok()) clientLive = l; }
             }
             std::string userId;
             const bool acOn = anticheat.settings.enabled;
@@ -268,7 +270,7 @@ void NetworkManager::ServerTick(float dt) {
                 // checked in the clear), then the password, then identity;
                 // refuse politely.
                 const char* why = nullptr;
-                std::string ticketWhy, banWhy;
+                std::string ticketWhy, banWhy, liveWhy;
                 const std::string addrIdent = "a:" + std::to_string(from.address);
                 auto kickedRecently = [&](const std::string& ident) {
                     const float left = KickBanLeft(ident);
@@ -289,6 +291,7 @@ void NetworkManager::ServerTick(float dt) {
                     why = net::SecureChannel::Available() ? kNeedsEncryption
                                                           : "encryption required, but this server was built without libsodium";
                 else if (!password.empty() && pass != password) why = "wrong password";
+                else if (!(liveWhy = netlive::RefuseClient(EffectiveLiveVersions(), clientLive)).empty()) why = liveWhy.c_str();
                 else if (acOn && !anticheat.settings.ticketKey.empty()) {
                     // A signed session ticket names the account; it takes the
                     // place of the token verifiers. It must be for this server
@@ -432,10 +435,13 @@ void NetworkManager::ServerTick(float dt) {
             if (c.cookie) welcomeFlags |= 16;                    // bit 4: a session cookie (u64) follows
             if (c.resumeToken) welcomeFlags |= 32;               // bit 5: a resume token (u64) follows
             if (c.resumed) welcomeFlags |= 64;                   // bit 6: your old state was restored (also on a resent Welcome)
+            const std::string liveLine = netlive::Line(EffectiveLiveVersions());
+            if (!liveLine.empty()) welcomeFlags |= 128;          // bit 7: our Live Updates versions (a string) follow
             if (welcomeFlags) w.Write(welcomeFlags);
             if (welcomeFlags & 2) w.Write(HostTickRate());
             if (welcomeFlags & 16) WriteU64(w, c.cookie);
             if (welcomeFlags & 32) WriteU64(w, c.resumeToken);
+            if (welcomeFlags & 128) w.Write(liveLine);
             // A sealed joiner already has the keys; a plaintext joiner gets them here.
             SendDatagram(from, w.Data(), w.Size(), /*allowEncrypt=*/c.sealedJoin);
             if (isNew) {

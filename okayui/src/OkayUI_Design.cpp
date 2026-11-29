@@ -345,7 +345,7 @@ Tokens Resolve(const Options& in) {
     t.textSize = o.textSize;
     const Palette& p = t.c;
     const Rgba white = C(255, 255, 255), black = C(0, 0, 0);
-    t.controlHover = Mix(p.control, WithAlpha(p.ink, 255), p.light ? 0.06f : 0.08f);
+    t.controlHover = Mix(p.control, WithAlpha(p.ink, 255), p.light ? 0.10f : 0.14f);   // clearly lit under the pointer (owner: "hovering doesn't anything")
     // Pressed: a step toward the deepest surface (a control pushed in); where that is too close to see (light schemes, flat black or
     // white controls) a stronger ink tint instead.
     t.controlPressed = Mix(p.control, p.deep, 0.45f);
@@ -355,6 +355,21 @@ Tokens Resolve(const Options& in) {
     t.accentPressed = Mix(p.accent, black, 0.15f);
     t.selection = WithAlpha(p.accent, 102);
     t.focusRing = p.light ? WithAlpha(p.accent, 230) : WithAlpha(Mix(p.accent, white, 0.25f), 220);
+    // The ring must show on every surface a control sits on, 3:1 (WCAG 2.x non-text contrast), also with an accent the person chose
+    // (round 8: a yellow or white accent on a light scheme gave a ring of 1.1:1, which could not be seen): too faint, it is moved
+    // toward the scheme's text colour (7:1 on those surfaces) until it is clear.
+    auto worst = [&](Rgba ring) {
+        float k = 1e9f;
+        for (const Rgba& sf : {p.base, p.raised, p.overlay, p.sunken}) {
+            const Rgba under = WithAlpha(sf, 255), shown = WithAlpha(Mix(under, WithAlpha(ring, 255), ring.a / 255.0f), 255);
+            k = std::min(k, Contrast(shown, under));
+        }
+        return k;
+    };
+    if (worst(t.focusRing) < 3.0f) {
+        const Rgba from = t.focusRing;
+        for (int i = 1; i <= 10 && worst(t.focusRing) < 3.0f; ++i) t.focusRing = WithAlpha(Mix(from, WithAlpha(p.text, 255), i / 10.0f), 235);
+    }
     t.shadowCol = C(0, 0, 0, p.light ? 40 : 96);
     return t;
 }

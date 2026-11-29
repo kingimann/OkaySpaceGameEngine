@@ -6,7 +6,6 @@
 #include <cstring>
 #include <cstdlib>
 #include <string>
-#include <SDL.h>
 #include "OkayUIInternal.hpp"
 #include "okay/UI/OkayUI.hpp"
 #include "okay/UI/OkayUICompat.hpp"
@@ -51,6 +50,16 @@ int* tabSelSlot(int bar) {
 // until the inner one ends, as Dear ImGui's tab bars nest.
 TabBarCtx g_tabBarOuter[4];
 int g_tabBarOuterTop = 0;
+// The right-click menu of closable tabs (BeginTabItem with an open flag) that the program gives no menu of its own: Close, Close Others,
+// Close All, Close Tabs to the Right. A right press on such a tab asks for it (`ask*`); the bar opens it at EndTabBar unless the program
+// opened a popup that frame (its own BeginPopupContextItem); the chosen action is carried out on the bar's tabs in the next frame.
+struct TabMenuState {
+    int askBar = 0, askTab = 0; unsigned long long askFrame = 0;   // the tab right-clicked this frame
+    int bar = 0, tab = 0;                                          // the tab the open menu is about
+    int doBar = 0, doTab = 0, action = 0;                          // to do in the bar's next frame: 1 close, 2 others, 3 all, 4 to the right
+    bool pastTarget = false;                                       // (while doing 4) the target tab has been met this frame
+};
+TabMenuState g_tabMenu;
 } // namespace
 void ui_core::tabBarsReset() { g_tabBar.active = false; g_tabBarOuterTop = 0; }
 
@@ -82,6 +91,17 @@ bool BeginTabBar(const char* id, int tabBarFlags) {
     return true;
 }
 bool BeginTabBar(const char* id) { return BeginTabBar(id, 0); }
+
+float ui_core::tabSlideX(float lastX, float slotX) {
+    if (!std::isfinite(lastX)) return slotX;
+    const float dt = std::isfinite(g_io.deltaTime) ? std::clamp(g_io.deltaTime, 0.0f, 0.1f) : 0.0f;
+    const float x = lastX + (slotX - lastX) * (1.0f - std::exp(-dt * 18.0f));
+    return std::fabs(x - slotX) < 0.5f ? slotX : x;
+}
+float ui_core::tabHeldX(float mouseX, float grab, float stripX, float stripW, float tabW) {
+    const float x = std::isfinite(mouseX) && std::isfinite(grab) ? mouseX - grab : stripX;
+    return std::max(stripX, std::min(x, stripX + stripW - tabW));
+}
 
 int TabDragTarget(const float* widths, int n, int from, float left, float gap, float mouseX) {
     if (!widths || n <= 0 || from < 0 || from >= n) return from;
@@ -122,23 +142,60 @@ bool BeginTabItem(const char* label, bool* open, int flags) {
     if (tb.firstId == 0) tb.firstId = id;
     if (*tb.sel == 0) *tb.sel = id;                  // nothing chosen yet: the first tab
     if (flags & Tab_SetSelected) *tb.sel = id;
+    // A reorderable bar: the tab held and dragged follows the pointer (where it was grabbed); the others slide to their places instead of
+    // jumping (tabSlideX, shared with the dock's strips). A tab drawn after the held one leaves the held one's place uncovered.
+    const bool reorders = tb.ord && ordIdx >= 0 && !(flags & (Tab_Trailing | TabItem_NoReorder));
+    bool clipped = false;
+    if (reorders) {
+        TabOrder& o = *tb.ord;
+        const float slot = x;
+        if (g_active == id && g_in.mouseDown && IsMouseDragging(0, 4.0f)) { x = tabHeldX(g_in.mouseX, o.grab, tb.x, tb.w, w); tb.held = true; tb.heldX = x; tb.heldW = w; }
+        else if (o.shownFrame[ordIdx] + 1 >= g_frameCount && o.shownFrame[ordIdx] != 0) x = tabSlideX(o.shown[ordIdx], slot);
+        o.shown[ordIdx] = x; o.shownFrame[ordIdx] = g_frameCount;
+        if (tb.held && tb.heldX != x) {   // the held tab is drawn: show this one only beside it
+            const float l = std::max(x, std::min(tb.heldX, x + w)), r = std::min(x + w, std::max(tb.heldX + tb.heldW, x));
+            const float leftPart = l - x, rightPart = x + w - r;
+            if (leftPart < w || rightPart < w) {
+                if (leftPart >= rightPart) PushClipRect(x, tb.y, leftPart, tb.h); else PushClipRect(r, tb.y, rightPart, tb.h);
+                clipped = true;
+            }
+        }
+    }
     Tab(id, x, tb.y, w, tb.h, label, tb.sel, id);
+    if (reorders && g_pressed && g_active == id) tb.ord->grab = g_in.mouseX - x;   // where the pointer took it
     g_lay.prevX = x; g_lay.prevY = tb.y; g_lay.prevW = w; g_lay.prevH = tb.h;   // the item rect / hover queries that follow are about this tab's header
     if (flags & TabItem_UnsavedDocument) {            // a small dot after the label
         const float dx = x + w - closeW - 9.0f, dy = tb.y + tb.h * 0.5f - 2.0f;
         fillCircle(dx + 2.0f, dy + 2.0f, 3.0f, g_theme.accent, 16);
     }
-    if (tb.ord && ordIdx >= 0 && !(flags & (Tab_Trailing | TabItem_NoReorder)) && g_active == id && IsMouseDragging(0, 4.0f) && g_in.mouseDown) {
-        TabOrder& o = *tb.ord;   // dragging: the tab goes where the pointer is
+    if (reorders && g_active == id && IsMouseDragging(0, 4.0f) && g_in.mouseDown) {
+        TabOrder& o = *tb.ord;   // dragging: the tab goes where the pointer is (its drawn place and the slide state go with the ids)
         const int to = TabDragTarget(o.w, o.n, ordIdx, tb.x, gap, g_in.mouseX);
         if (to != ordIdx) {
-            const int tid = o.ids[ordIdx]; const float tw = o.w[ordIdx];
-            if (to > ordIdx) for (int i = ordIdx; i < to; ++i) { o.ids[i] = o.ids[i + 1]; o.w[i] = o.w[i + 1]; }
-            else for (int i = ordIdx; i > to; --i) { o.ids[i] = o.ids[i - 1]; o.w[i] = o.w[i - 1]; }
-            o.ids[to] = tid; o.w[to] = tw;
+            const int tid = o.ids[ordIdx]; const float tw = o.w[ordIdx], ts = o.shown[ordIdx]; const unsigned long long tf = o.shownFrame[ordIdx];
+            auto take = [&](int dst, int src) { o.ids[dst] = o.ids[src]; o.w[dst] = o.w[src]; o.shown[dst] = o.shown[src]; o.shownFrame[dst] = o.shownFrame[src]; };
+            if (to > ordIdx) for (int i = ordIdx; i < to; ++i) take(i, i + 1);
+            else for (int i = ordIdx; i > to; --i) take(i, i - 1);
+            o.ids[to] = tid; o.w[to] = tw; o.shown[to] = ts; o.shownFrame[to] = tf;
         }
     }
     bool visible = (*tb.sel == id);
+    if (open && *open) {                              // the built-in tab menu: a right press asks for it, its choice closes tabs
+        TabMenuState& m = g_tabMenu;
+        if (g_rPressed && hit(x, tb.y, w, tb.h)) { m.askBar = tb.id; m.askTab = id; m.askFrame = g_frameCount; }
+        if (m.action && m.doBar == tb.id) {
+            const bool target = id == m.doTab;
+            bool close = false;
+            switch (m.action) {
+                case 1: close = target; break;
+                case 2: close = !target; break;
+                case 3: close = true; break;
+                case 4: close = m.pastTarget; break;
+            }
+            if (target) m.pastTarget = true;
+            if (close) *open = false;
+        }
+    }
     if (open) {                                       // a small x on the right closes the tab
         const float cx = x + w - closeW, cy = tb.y + (tb.h - textH()) * 0.5f;
         const int cid = id ^ 0x7ab;
@@ -154,6 +211,7 @@ bool BeginTabItem(const char* label, bool* open, int flags) {
         if (g_mPressed && !(flags & TabItem_NoCloseWithMiddleMouseButton) && !(tb.flags & TabBar_NoCloseWithMiddleMouseButton) && hit(x, tb.y, w, tb.h)) *open = false;
         if (!*open) visible = false;
     }
+    if (clipped) PopClipRect();
     if (visible) tb.seenSel = true;
     return visible;
 }
@@ -168,7 +226,7 @@ bool TabItemButton(const char* label, int flags) {
     if (g_amend.on && g_lay.active && !g_tabBar.active && label) {
         const int id = (hashLabel(label) ^ 0x7bc) | 1;
         const float w = g_nextItemW > 0.0f ? g_nextItemW : visW(label) + 20.0f, gap = g_look ? 6.0f : 2.0f;
-        g_nextItemW = -1.0f;
+        g_nextItemW = kItemWUnset;
         const float x = g_amend.x + g_amend.w - g_amend.used - w;
         g_amend.used += w + gap;
         if (w < 1.0f || x < g_amend.x) return false;
@@ -189,6 +247,29 @@ bool TabItemButton(const char* label, int flags) {
 
 void EndTabBar() {
     if (!g_tabBar.active) return;
+    {   // the built-in tab menu (see TabMenuState)
+        TabMenuState& m = g_tabMenu;
+        if (m.action && m.doBar == g_tabBar.id) { m.action = 0; m.pastTarget = false; }
+        char pid[40]; std::snprintf(pid, sizeof pid, "##okayui.tabmenu.%x", (unsigned)g_tabBar.id);
+        if (m.askBar == g_tabBar.id && m.askFrame == g_frameCount && g_openPopupThisFrame == 0) {
+            m.bar = m.askBar; m.tab = m.askTab; m.askBar = 0;
+            OpenPopup(pid);
+        }
+        if (m.bar == g_tabBar.id) {
+            const TabBarCtx saved = g_tabBar;
+            g_tabBar.active = false;   // the menu's rows are not tabs of this bar
+            if (BeginPopup(pid)) {
+                int act = 0;
+                if (MenuItem("Close")) act = 1;
+                if (MenuItem("Close Others")) act = 2;
+                if (MenuItem("Close Tabs to the Right")) act = 4;
+                if (MenuItem("Close All")) act = 3;
+                if (act) { m.doBar = m.bar; m.doTab = m.tab; m.action = act; m.pastTarget = false; m.bar = 0; CloseCurrentPopup(); }
+                EndPopup();
+            } else m.bar = 0;
+            g_tabBar = saved;
+        }
+    }
     // The chosen tab vanished (closed or removed): fall back to the first.
     if (!g_tabBar.seenSel && g_tabBar.firstId != 0) *g_tabBar.sel = g_tabBar.firstId;
     if (g_tabBar.ord) {   // forget tabs that were not shown this frame (closed or removed), so no gap is left
@@ -196,7 +277,7 @@ void EndTabBar() {
         for (int i = 0; i < o.n; ++i) {
             bool seen = false;
             for (int j = 0; j < g_tabBar.nSeen; ++j) if (g_tabBar.seen[j] == o.ids[i]) { seen = true; break; }
-            if (seen) { o.ids[k] = o.ids[i]; o.w[k] = o.w[i]; ++k; }
+            if (seen) { o.ids[k] = o.ids[i]; o.w[k] = o.w[i]; o.shown[k] = o.shown[i]; o.shownFrame[k] = o.shownFrame[i]; ++k; }
         }
         o.n = k;
     }
@@ -210,6 +291,7 @@ void EndTabBar() {
 namespace OkayUI {
 OKAYUI_CONTEXT_STATE(
     OKAYUI_CTX_VAR(g_amend),
+    OKAYUI_CTX_VAR(g_tabMenu),
     OKAYUI_CTX_VAR(g_tabBarOuter),
     OKAYUI_CTX_VAR(g_tabBarOuterTop))
 } // namespace OkayUI

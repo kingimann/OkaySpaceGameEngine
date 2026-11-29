@@ -4,6 +4,7 @@
 // Also the launcher's page kit (one copy for every page): the search pill, filter chips, the centred empty state,
 // loading placeholders and the small-caps section label. Where they go is worked out in PageLayout.hpp.
 #include "LauncherShared.hpp"
+#include <initializer_list>
 #include <string>
 
 namespace okl {
@@ -68,4 +69,7 @@ void DrawRailDivider(ImVec2 a, ImVec2 b);
 /// A plain button exactly as wide as its label needs (UI-scaled padding), at least `minW`.
 bool FitButton(const char* label, float h, float minW = 0.0f, bool primary = false);
 float FitButtonW(const char* label, float minW = 0.0f);   // the width FitButton will take
+/// The width of buttons side by side (`widths`, with the style's item spacing between them): where a right-aligned row starts
+/// is `right - ButtonRowW({...})`, at any UI scale (round 9: fixed offsets such as `right - 290` pushed rows past the edge at 150%).
+float ButtonRowW(std::initializer_list<float> widths);
 } // namespace okl

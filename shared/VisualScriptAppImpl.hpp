@@ -4,6 +4,7 @@
 // (okay::editor::vsed::Session(), editor/VisualScriptModel.hpp). Written for this project.
 #include "VisualScriptApp.hpp"
 #include "VisualScriptModel.hpp"
+#include "VisualScriptCustomNodes.hpp"   // Edit node, Make a custom version (feature map 24.3)
 #include "OkayUIAppKit.hpp"         // the colours, the dialog box, the tab strip
 #include "HierarchyPanelModel.hpp"   // okaypanels::HierEllipsize: text cut to a width with an ellipsis
 #include "okay/UI/OkayUI.hpp"
@@ -71,7 +72,10 @@ struct VisualScriptApp::Impl {
     char navBuf[160] = "";                        // the Navigator's search text
 
     // ---- the Add Block list ----
-    bool palOpen = false, palFocus = false;
+    bool palOpen = false, palFocus = false;   // palOpen: the pane on the right shows its Blocks tab (the Add Block list)
+    bool palPlaced = false;   // the list was opened at a spot (Space, a dropped wire): the pick goes there; else in the middle of the view
+    int palPicks = 0;
+    bool sideDrag = false;    // the Details / Blocks pane's left edge is being dragged         // picks without a spot in a row: each one a little lower, so they do not cover each other
     char palBuf[96] = "";
     int palSel = 0;
     float palX = 0, palY = 0;                     // where it opens on screen
@@ -193,6 +197,7 @@ struct VisualScriptApp::Impl {
     void drawMenu(float X, float Y, float W, float h);
     void drawTabs(float X, float Y, float W, float h, bool modal);
     void drawDetails(float X, float Y, float W, float H, bool modal);
+    void drawSidePane(float X, float Y, float W, float H, bool modal);   // the Details and Blocks tabs on the right
     void drawPanel(float X, float Y, float W, float H, bool modal);
     void drawStatus(float X, float Y, float W, float h);
     void drawOpenBox(float X, float Y, float W, float H);
@@ -207,6 +212,13 @@ struct VisualScriptApp::Impl {
     void drawCanvas(float X, float Y, float W, float H, bool modal);
     void drawPalette(float X, float Y, float W, float H);
     void drawNodeMenu();
+    std::vector<std::pair<std::string, std::string>> nodeMenuItems(int id);   // the block menu's (title, command) rows
+    void runNodeMenu(int id, const std::string& command);
+    bool editCustomNode(int id);
+    bool makeCustomVersion(int id, const std::string& language);
+    void followCustomNodes(bool rescan);   // the project's custom-node scripts: found, and reloaded when saved
+    std::string lastScriptOpened;          // "path:line" of the last Edit node / Make a custom version
+    double customScanAt = -1.0;
     void openPalette(float sx, float sy, float wx, float wy);
     void buildPalette();
     bool pickPalette(std::size_t index);

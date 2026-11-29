@@ -13,13 +13,17 @@
 
 -
 
-## How to try it
+## Precheck
 
-<!-- CLAUDE.md rule 4a: the owner must be able to try this in the Windows release (zip or installer).
-     Exact steps: what to open, click or press, and what you should see. Add a file docs/try_it/<id>-<slug>.md
-     (python3 scripts/gen_try_it.py --new ID "Title"); do not edit the generated docs/try_it.md.
-     If it cannot be tried on a release build yet, say so and say what is missing. Not applicable only
-     for CI, docs and test-only changes: write "n/a" and why. -->
+<!-- CLAUDE.md rule 6: paste the summary lines of `bash scripts/precheck.sh --build <build folder> --tests`
+     (docs-only changes: `bash scripts/precheck.sh`). Say what was run and what was not (rule 4). -->
+
+-
+
+## Possible IP conflicts
+
+<!-- CLAUDE.md rule 19a: what each new file was written from, and anything that could be a copyright, licence,
+     patent or trademark conflict. "None found" if none. -->
 
 -
 

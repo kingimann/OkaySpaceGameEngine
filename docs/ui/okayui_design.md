@@ -12,7 +12,7 @@ colour), density (compact 0.75, comfortable 1, spacious 1.3), corner roundness (
 reduce motion. `design::Resolve(options)` gives the **tokens** every program draws from:
 
 - OkayUI: `design::ThemeFor(tokens)` fills `Theme` (`Style()`); `design::Set` restyles live and keeps pushed colours.
-- Dear ImGui (launcher, editor): `okaytheme::ApplyDesign(style, tokens)` in `shared/OkayTheme.hpp` sets the palette tokens the
+- Code written in Dear ImGui's names (launcher, editor; since 2026-11-27 compiled against OkayUI's compatibility layer `okayui/probe`, as Dear ImGui left the repository): `okaytheme::ApplyDesign(style, tokens)` in `shared/OkayTheme.hpp` sets the palette tokens the
   page code uses (`kRaised`, `Ink`, `TextU32`...), the colours, rounding and borders; `ApplyDensity` scales paddings.
 - The options live in one per-user file, `<config>/appearance.json` (Windows `%APPDATA%/OkaySpace/config/appearance.json`;
   `OKAY_APPEARANCE_FILE` overrides it). Programs call `design::FollowUserFile()` at start and `design::Poll(time)` each frame
@@ -81,7 +81,26 @@ info. Tooltip bg and text. Radii: small (check boxes, chips, row highlights), me
 - First start with designs: the launcher's old theme maps Slate to Graphite (the new default), Midnight to Midnight, Light to
   Slate's light scheme; a non-default accent preset becomes a custom accent; the editor's light mode becomes the light scheme.
 
-## Left for round 2
+## Round 4 (2026-11-27, `docs/ui/own_ui_toolkit.md` section 34)
 
-Tables (row hover, sticky headers), docking tabs and splitters, CodeEdit chrome, Tab-key keyboard navigation so the focus ring
-shows on every control (OkayUI has keyboard focus only for text fields today), a design editor for custom designs.
+- Hover must read on an ordinary monitor: the hovered colour is at least 1.18:1 (luminance contrast) from the resting one for buttons,
+  rows, tabs and scroll bar thumbs and 1.10:1 for fields, in every design and scheme (`launcher_theme` checks all of them). The design's
+  `controlHover` is the control mixed 14% (dark) or 10% (light) toward the ink; OkayTheme's Dear ImGui colours follow the same rule.
+- Rows in Dear ImGui's look (Selectable, tree nodes, popup menu rows) keep Dear ImGui's places and sizes but draw OkayUI's way: a rounded
+  highlight (the small radius) that eases in, a chevron instead of a filled triangle, and a 2-pixel accent bar on a selected row.
+- Data tables (striped or sortable) light the row under the pointer across all its columns.
+- Dock tabs: the label is dim unless the tab is chosen or under the pointer; the close cross shows on those two only. A dragged tab
+  leaves a dimmed place, follows the pointer as a raised chip, and the area it would fill is shown before release (guide tiles: five over
+  the leaf, four at the dock area's edges).
+
+- Keyboard focus (rounds 5 and 6): the focus ring goes round the focused button, check box, combo, slider or drag cell, 2 px outside;
+  on a list, menu or tree row it is drawn inside the row (rows touch). A list is one Tab stop; the arrows walk its rows.
+- Label column (round 6, `StyleVar_LabelColumn`, used by the editor's Inspector): labels on the left in one column, every field's box
+  starting at the same x; a label longer than the column ends in "...". A labelled field put after SameLine on such a row gets its
+  own row in the column (round 7), so no label sits on the right of a box.
+- Dialogs (round 7): a modal taller than the display is capped to it and scrolls; pictures draw inside popups.
+- Text (round 6): every size is rasterised at the size it is drawn and placed on whole pixels, so 125% and 150% are as sharp as 100%.
+
+## Left
+
+CodeEdit chrome, a design editor for custom designs.

@@ -1,5 +1,6 @@
 // Emitting the object file: every function's code, symbols, relocations, line table and unwind data.
 // Moved out of compile.cpp unchanged (docs/engine/modularization_plan.md, batch T1).
+#include <unordered_map>
 #include "compile_internal.hpp"
 #include "gen.hpp"
 
@@ -27,12 +28,13 @@ struct Sym {
     uint8_t storage = kClassExternal;
 };
 
-int struct_arg_space(const Node& node, const std::vector<FuncDecl>& funcs, const Gen& gen) {
+// by_name: each function's last entry by internal name (Round 33: this walk scanned every function at every call node,
+// a fifth of a heavy file's compile time).
+int struct_arg_space(const Node& node, const std::unordered_map<std::string, const FuncDecl*>& by_name, const Gen& gen) {
     int best = 0;
     if (node.kind == Node::Call && !node.text.empty()) {
-        const FuncDecl* fn = nullptr;
-        for (const FuncDecl& item : funcs)
-            if (item.name == node.text) fn = &item;
+        const auto found = by_name.find(node.text);
+        const FuncDecl* fn = found == by_name.end() ? nullptr : found->second;
         if (fn != nullptr) {
             int sum = 0;
             const int n = std::min(static_cast<int>(node.kids.size()), static_cast<int>(fn->params.size()));
@@ -44,7 +46,7 @@ int struct_arg_space(const Node& node, const std::vector<FuncDecl>& funcs, const
             best = sum;
         }
     }
-    for (const Node& kid : node.kids) best = std::max(best, struct_arg_space(kid, funcs, gen));
+    for (const Node& kid : node.kids) best = std::max(best, struct_arg_space(kid, by_name, gen));
     return best;
 }
 
@@ -57,6 +59,8 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
                     int opt_level, const LineSource& line_source, std::string* error, CompileOutput* out) {
     Gen gen(funcs);
     gen.debug_lines = line_source.enabled;
+    std::unordered_map<std::string, const FuncDecl*> by_name;  // the last entry of each name, as the old scan found
+    for (const FuncDecl& item : funcs) by_name[item.name] = &item;
     gen.structs = &structs;
     gen.globals = &globals;
     gen.func_types = &func_types;
@@ -160,7 +164,7 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         int max_args = count_args(fn.body);
         const int outgoing = max_args > 0 ? 32 + 8 * std::max(0, max_args - 4) : 0;
         const int local_end = fn.locals.empty() ? 0 : -fn.locals.back().offset;
-        const int copy_bytes = struct_arg_space(fn.body, funcs, gen);
+        const int copy_bytes = struct_arg_space(fn.body, by_name, gen);
         int frame = local_end + 8 * Gen::kTempSlots + copy_bytes + outgoing;
         frame = (frame + 15) & ~15;
         if (frame < 0x20) frame = 0x20;
@@ -193,6 +197,37 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
                 for (const Node& kid : node.kids) walk(kid);
             };
             walk(fn.body);
+            // A loop runs its condition and body again ([stmt.iter]): a variable named anywhere in a loop is live for
+            // the whole loop, from before its first statement to after its last, or the next pass reads a register
+            // that a later variable was given (Round 34: `for (int i = 0; i < n; i++) { short h = p[i]; ... }` gave h
+            // the register of n, whose last use in the walk order is the condition; silent wrong results at /O1). A
+            // label makes a loop through goto: then every variable is live for the whole function.
+            std::vector<std::pair<int, int>> loops;
+            bool has_label = false;
+            const std::function<void(const Node&)> find_loops = [&](const Node& node) {
+                const int before = stamp;
+                if (node.kind == Node::Name) ++stamp;
+                if (node.kind == Node::Label || node.kind == Node::Goto) has_label = true;
+                for (const Node& kid : node.kids) find_loops(kid);
+                if (node.kind == Node::While || node.kind == Node::For || node.kind == Node::Do)
+                    loops.push_back({before, stamp - 1});
+            };
+            stamp = 0;
+            find_loops(fn.body);
+            if (has_label) loops.push_back({0, stamp});
+            for (bool changed = true; changed;) {
+                changed = false;
+                for (auto& entry : range)
+                    for (const auto& loop : loops) {
+                        std::pair<int, int>& r = entry.second;
+                        if (r.second < loop.first || r.first > loop.second) continue;  // not named in the loop
+                        if (r.first > loop.first || r.second < loop.second) {
+                            r.first = std::min(r.first, loop.first);
+                            r.second = std::max(r.second, loop.second);
+                            changed = true;
+                        }
+                    }
+            }
             struct Span {
                 int index;
                 int start;
@@ -407,11 +442,14 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
             if (local.reg == 0) continue;
             const int src = p + (fn.sret ? 1 : 0);
             if (src >= 4) {
-                gen.load_reg_local(local.reg, local.offset);  // a parameter kept in a register: from its stack copy
+                gen.load_local_reg(local);  // a parameter kept in a register: from its stack copy
                 continue;
             }
             const int machine = src == 0 ? 1 : src == 1 ? 2 : src == 2 ? 8 : 9;
             gen.mov_regs(local.reg, machine);
+            // The upper bits of a char or short argument are not defined by the x64 calling convention.
+            const int width = gen.slot_width(local);
+            if (width < 4) gen.extend_reg(local.reg, width, local.type.is_unsigned);
         }
         gen.stmt_line = 0;
         if (!gen.gen_stmt(fn.body)) {
@@ -480,7 +518,13 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         return (value + align - 1u) & ~(align - 1u);
     };
     int next_section = 2;
+    std::vector<const Global*> own_sections;  // globals with a section of their own, in order (Round 35)
     for (const Global& global : globals) {
+        if (!global.external && (!global.section.empty() || global.comdat)) {
+            own_sections.push_back(&global);
+            add_sym(global.name, 0, 0, global.is_static ? kClassStatic : kClassExternal, 0);
+            continue;
+        }
         if (global.external) {
             add_sym(global.name, 0, 0, kClassExternal, 0);  // defined in another object
             continue;
@@ -503,7 +547,9 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
                     gen.relocs.push_back({1, at + static_cast<uint32_t>(i * 8), global.slots[i], kRelAmd64Addr64});
                 for (int k = 0; k < 8; ++k) gen.rdata.push_back(0);
             }
-            add_sym(global.name, at, 0, kClassExternal, 0);
+            // finish_program marks every virtual table internal (each file that needs one keeps its own copy); before Round
+            // 35 the symbol was written external all the same, and two objects of one program clashed on ??_7exception@@6B@.
+            add_sym(global.name, at, 0, global.is_static ? kClassStatic : kClassExternal, 0);
             continue;
         }
         const int size = std::max(1, gen.size_of(global.type));
@@ -558,9 +604,13 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
     if (!gen.xdata.empty()) xdata_section = next_section++;
     if (!gen.pdata.empty()) pdata_section = next_section++;
     if (!tls_bytes.empty()) tls_section = next_section++;
+    const int own_first = next_section;
+    next_section += static_cast<int>(own_sections.size());
     for (Sym& sym : symbols) {
+        for (size_t k = 0; k < own_sections.size(); ++k)
+            if (sym.name == own_sections[k]->name) sym.section = static_cast<int16_t>(own_first + static_cast<int>(k));
         for (const Global& global : globals) {
-            if (sym.name != global.name || global.external) continue;
+            if (sym.name != global.name || global.external || !global.section.empty() || global.comdat) continue;
             sym.section = static_cast<int16_t>(global.vtable ? rdata_section
                                                : global.tls ? tls_section
                                                : global.bss ? bss_section
@@ -616,6 +666,55 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         tls.data = std::move(tls_bytes);
         tls.characteristics = kScnCntInitData | kScnMemRead | kScnMemWrite | kScnAlign8;
         object.sections.push_back(std::move(tls));
+    }
+    // The section symbols of the COMDAT sections (Round 36), written after the others: storage class static, the
+    // section's name, and one auxiliary record whose byte 14 is the selection (PE/COFF specification, "Auxiliary Format
+    // 5: Section Definitions"; 2 = any: the linker keeps one of the sections of that symbol and drops the others).
+    struct ComdatSym {
+        std::string name;
+        int16_t section;
+        std::vector<uint8_t> aux;
+    };
+    std::vector<ComdatSym> comdat_syms;
+    for (const Global* global : own_sections) {
+        // Read-only initialized data, 8-byte aligned, so that pointer tables of several objects meet without a gap.
+        // A COMDAT static local (Round 36) is writable data of its own, 16-byte aligned.
+        Section own;
+        own.name = global->comdat ? ".data" : global->section;
+        if (!global->bss) own.data = global->init_bytes;
+        if (!global->bss && own.data.empty()) {
+            for (int k = 0; k < 4; ++k) own.data.push_back(static_cast<uint8_t>(global->init >> (8 * k)));
+        }
+        own.data.resize(std::max<size_t>(own.data.size(), static_cast<size_t>(std::max(1, gen.size_of(global->type)))), 0);
+        own.virtual_size = static_cast<uint32_t>(own.data.size());
+        own.characteristics = kScnCntInitData | kScnMemRead | kScnAlign8;
+        if (global->comdat) {
+            own.characteristics = kScnCntInitData | kScnMemRead | kScnMemWrite | kScnLnkComdat | kScnAlign16;
+            ComdatSym cs;
+            cs.name = ".data";
+            cs.section = static_cast<int16_t>(object.sections.size() + 1);
+            cs.aux.assign(18, 0);
+            const uint32_t length = static_cast<uint32_t>(own.data.size());
+            for (int k = 0; k < 4; ++k) cs.aux[static_cast<size_t>(k)] = static_cast<uint8_t>(length >> (8 * k));
+            const uint16_t nrel = static_cast<uint16_t>(global->addr_relocs.size());
+            cs.aux[4] = static_cast<uint8_t>(nrel);
+            cs.aux[5] = static_cast<uint8_t>(nrel >> 8);
+            cs.aux[14] = 2;
+            comdat_syms.push_back(std::move(cs));
+        }
+        for (const auto& slot : global->addr_relocs) {
+            const auto found = index.find(slot.second);
+            if (found == index.end()) {
+                *error = "missing symbol " + slot.second;
+                return false;
+            }
+            Relocation reloc;
+            reloc.offset = slot.first;
+            reloc.symbol = found->second;
+            reloc.type = kRelAmd64Addr64;
+            own.relocations.push_back(reloc);
+        }
+        object.sections.push_back(std::move(own));
     }
     int debug_index = -1;
     if (line_source.enabled && line_source.origin != nullptr && line_source.files != nullptr) {
@@ -751,6 +850,14 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         out_sym.section = sym.section;
         out_sym.type = sym.type;
         out_sym.storage = sym.storage;
+        object.symbols.push_back(std::move(out_sym));
+    }
+    for (ComdatSym& cs : comdat_syms) {
+        Symbol out_sym;
+        out_sym.name = cs.name;
+        out_sym.section = cs.section;
+        out_sym.storage = kClassStatic;
+        out_sym.aux = std::move(cs.aux);
         object.symbols.push_back(std::move(out_sym));
     }
     out->object = std::move(object);

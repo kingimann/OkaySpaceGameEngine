@@ -1,6 +1,11 @@
 # Modular engine: modules, shared contracts, per-project stripping
 
 Status: design only, no code. Written against origin/main a73fdb22.
+Checked 2026-11-29: section 11 describes branches (`claude/modular-1`, `claude2/modular-2`), not main. What is on main now is in
+`modular_status.md` (top note); in particular `RegisterModelReader`, `model_import/register.cpp`, `OKAY_MODULES`,
+`.github/workflows/preset-players.yml` and `scripts/preset_modules.py` are not on main. Paths in sections 2 to 9 such as
+`engine/modules.cmake`, `engine/modules/_template/` and `tests/integration/matrix.txt` are planned files (the build part became
+`cmake/OkayModules.cmake`).
 Goal: the WHOLE engine is a set of modules (rendering features, physics, animation, audio, UI, AI, gameplay,
 networking, scripting, tools) with a manifest each. A project turns modules on and off; off means the code is
 not in the exported game. Modules work together by default through a few shared contracts (health, damage,
@@ -64,8 +69,8 @@ Consequences, all verified:
   events `on_fire/on_reload/on_reloaded/on_empty`. Ammo is a plain int, not drawn from `Inventory`.
 - `ThirdPersonShooterController`: aim camera, only calls the sibling script's `on_fire()`. No damage, ammo,
   reload (verified: its header says it calls the script). Used by `SceneTemplates::AddThirdPersonShooterPlayer`
-  (`SceneTemplates.hpp:314`), editor GameObject menu (`editor/main.cpp:6426`) and the "Third Person Shooter"
-  project template (`editor/main.cpp:17918`).
+  (`SceneTemplates.hpp`), editor GameObject menu (`DrawCreateSlot` in `editor/main.cpp`) and the "Third Person Shooter"
+  project template (`editor/TemplateTable.hpp`, `shared/ProjectCreate.hpp`).
 - `FirstPersonController`: no weapon code found (hands exist: `FirstPersonHands`).
 - `Projectile3D` (`Components/Projectile3D.hpp`): swept ray, pierce, bounce, `owner`, pool reuse.
 - `MeleeAttacker`: NPC targets only.
@@ -584,7 +589,7 @@ Launcher/editor New Project dialog gets a second step "What do you want in this 
   pre-tick the list; the user can change any tick. Ticking a row ticks its requires (shown), unticking a required one is
   blocked with the reason.
 - Templates (the existing project templates such as "Third Person Shooter", "Main Menu", "Inventory",
-  `editor/main.cpp:17918`) carry `needs_modules`; choosing a template pre-ticks and locks those rows (can be unlocked
+  `editor/TemplateTable.hpp`, `shared/ProjectCreate.hpp`) carry `needs_modules`; choosing a template pre-ticks and locks those rows (can be unlocked
   with a warning because the template would not run).
 - Stored in `project.okayproj` as `modules=health_damage,weapons,...` (`ProjectSettings` gains `modules`,
   `ParseProjectSettings` ignores it in older editors). An existing project without the key = all modules on until the

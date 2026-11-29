@@ -4,8 +4,10 @@
 #include "test_framework.hpp"
 #include "OkayUITestKit.hpp"
 #include "okay/UI/OkayUICompat.hpp"   // GetStyle, GetTreeNodeToLabelSpacing
+#include "okay/UI/OkayUIInternals.hpp"   // ListOpenPopups
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -518,6 +520,68 @@ void TestFuzz() {
 
 } // namespace
 
+// A context menu opened near the right edge (the editor's tab menu, owner's report 2026-11-28): "Add Tab" has no room on the right, so its list
+// opens to the left; its "World & Gameplay" sub-menu must keep going left, not open to the right of its row, on top of the menu it came from
+// (the menu's later rows were drawn over that list and both were unreadable). One right-click opens one popup.
+void TestPopupSubMenuChainNoOverlap() {
+    RUN_SUITE("a sub-menu chain that turned left keeps going left (never over the menus it came from)");
+    Rig r(1000, 420);
+    UI::Rect popupRows{}, addRow{}, catRow{}, listItem{}, subItem{}; bool openReq = false, listShown = false, subShown = false;
+    auto grow = [](UI::Rect& a, const UI::Rect& b) {
+        if (b.w <= 0.0f) return;
+        if (a.w <= 0.0f) { a = b; return; }
+        const float x0 = std::min(a.x, b.x), y0 = std::min(a.y, b.y), x1 = std::max(a.x + a.w, b.x + b.w), y1 = std::max(a.y + a.h, b.y + b.h);
+        a = UI::Rect{x0, y0, x1 - x0, y1 - y0};
+    };
+    r.body = [&] {
+        UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f); UI::PushStyleVar(UI::StyleVar_TextRowHeight, -1.0f);
+        if (openReq) { openReq = false; UI::OpenPopup("##tabmenu"); }
+        listShown = subShown = false;
+        popupRows = UI::Rect{};
+        if (UI::BeginPopup("##tabmenu")) {
+            UI::TextDisabled("Hierarchy"); grow(popupRows, UI::GetItemRect());
+            UI::Separator();
+            if (UI::BeginMenu("Add Tab")) {
+                listShown = true;
+                if (UI::BeginMenu("Main")) { UI::MenuItem("Scene"); UI::EndMenu(); }
+                if (UI::BeginMenu("World & Gameplay")) {
+                    subShown = true;
+                    UI::MenuItem("Scene Manager"); subItem = UI::GetItemRect();
+                    UI::MenuItem("Lighting"); UI::MenuItem("Audio Mixer"); UI::MenuItem("Navigation");
+                    UI::EndMenu();
+                }
+                catRow = UI::GetItemRect();
+                UI::MenuItem("More"); listItem = UI::GetItemRect();
+                UI::EndMenu();
+            }
+            addRow = UI::GetItemRect(); grow(popupRows, addRow);
+            UI::Separator();
+            UI::MenuItem("Close Tab", "Middle-click"); grow(popupRows, UI::GetItemRect());
+            UI::MenuItem("Close Other Tabs"); grow(popupRows, UI::GetItemRect());
+            UI::MenuItem("Float (undock)"); grow(popupRows, UI::GetItemRect());
+            UI::MenuItem("Show Group as Side Tabs"); grow(popupRows, UI::GetItemRect());
+            UI::EndPopup();
+        }
+        UI::PopStyleVar(2);
+    };
+    r.Frames(3);
+    r.sim.Move(840, 60); r.Frame(); openReq = true; r.Frames(3);   // opened at the pointer, close to the right edge
+    UI::PopupSlotInfo pops[4];
+    CHECK(UI::ListOpenPopups(pops, 4) == 1);
+    r.sim.Move(addRow.x + 20.0f, addRow.y + addRow.h * 0.5f); r.Frames(3);        // hover "Add Tab": its list opens
+    CHECK(listShown);
+    r.sim.Move(catRow.x + 20.0f, catRow.y + catRow.h * 0.5f); r.Frames(3);        // hover "World & Gameplay"
+    CHECK(listShown && subShown);
+    auto overlaps = [](const UI::Rect& a, const UI::Rect& b) { return a.x < b.x + b.w - 0.5f && b.x < a.x + a.w - 0.5f && a.y < b.y + b.h - 0.5f && b.y < a.y + a.h - 0.5f; };
+    const UI::Rect subCol{subItem.x, 0.0f, subItem.w, 420.0f}, popCol{popupRows.x, 0.0f, popupRows.w, 420.0f}, listCol{listItem.x, 0.0f, listItem.w, 420.0f};
+    if (overlaps(subCol, popCol)) std::fprintf(stderr, "  the third list (x %.0f..%.0f) is drawn over the context menu (x %.0f..%.0f)\n", subItem.x, subItem.x + subItem.w, popupRows.x, popupRows.x + popupRows.w);
+    CHECK(listItem.x + listItem.w <= popupRows.x + 0.5f);   // "Add Tab"'s list: to the left of the menu (no room on the right)
+    CHECK(!overlaps(subCol, popCol));                       // the third list is beside the menu, not on it
+    CHECK(!overlaps(subCol, listCol));                      // nor on the list it opened from
+    CHECK(subItem.x >= -0.5f);
+    CHECK(UI::ListOpenPopups(pops, 4) == 1);                 // still one popup
+}
+
 // Dear ImGui's look (StyleVar_FramedWidgets with StyleVar_TextRowHeight -1, how the editor and launcher on OkayUI draw every frame):
 // an unframed tree node is one text line tall (the editor's Hierarchy rows were a whole frame tall), its label starts
 // GetTreeNodeToLabelSpacing() from its left edge (the editor draws each row's type icon at that spacing's arrow part: the icon covered
@@ -620,6 +684,110 @@ void TestNestedTabBars() {
     CHECK(bShown && !innerShown);
 }
 
+// Closable tabs (BeginTabItem with an open flag) get a right-click menu when the program gives none (owner, 2026-11-27: "I can't right
+// click on tabs"): Close, Close Others, Close Tabs to the Right, Close All. A program's own BeginPopupContextItem on the tab wins.
+void TestTabRightClickMenu() {
+    RUN_SUITE("closable tabs have a right-click menu");
+    Rig r; bool open[4] = {true, true, true, true}; UI::Rect tab[4]{}; bool own = false, ownShown = false;
+    const char* names[4] = {"One", "Two", "Three", "Four"};
+    r.body = [&] {
+        UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);
+        if (UI::BeginTabBar("docs")) {
+            for (int i = 0; i < 4; ++i) {
+                if (!open[i]) continue;
+                const bool shown = UI::BeginTabItem(names[i], &open[i], 0);
+                tab[i] = UI::GetItemRect();
+                if (own && i == 0 && UI::BeginPopupContextItem("own menu")) { ownShown = true; UI::MenuItem("Rename"); UI::EndPopup(); }
+                if (shown) { UI::Text(names[i]); UI::EndTabItem(); }
+            }
+            UI::EndTabBar();
+        }
+        UI::PopStyleVar(1);
+    };
+    auto rclick = [&](const UI::Rect& t) { r.Frames(3); r.sim.Move(t.x + 8, CenterY(t)); r.Frame(); r.sim.rdown = true; r.Frame(); r.sim.rdown = false; r.Frames(2); };
+    auto pick = [&](const char* row) {   // the menu opens at the pointer: its rows are found by their text in the popup list
+        UI::PopupSlotInfo pops[4]; const int n = UI::ListOpenPopups(pops, 4);
+        CHECK(n == 1);
+        if (n != 1) return;
+        static const char* rows[4] = {"Close", "Close Others", "Close Tabs to the Right", "Close All"};
+        int k = 0; for (int i = 0; i < 4; ++i) if (std::strcmp(rows[i], row) == 0) k = i;
+        const float rowH = UI::GetTextLineHeightWithSpacing();
+        const float y = pops[0].pos.y + UI::GetStyle().WindowPadding.y + rowH * ((float)k + 0.5f);
+        r.Click(pops[0].pos.x + 30, y);
+        r.Frames(2);
+    };
+    r.Frames(3);
+    rclick(tab[1]);
+    pick("Close");
+    CHECK(open[0] && !open[1] && open[2] && open[3]);
+    open[1] = true; r.Frames(3);
+    rclick(tab[1]);
+    pick("Close Tabs to the Right");
+    CHECK(open[0] && open[1] && !open[2] && !open[3]);
+    open[2] = open[3] = true; r.Frames(3);
+    rclick(tab[2]);
+    pick("Close Others");
+    CHECK(!open[0] && !open[1] && open[2] && !open[3]);
+    open[0] = open[1] = open[3] = true; r.Frames(3);
+    rclick(tab[0]);
+    pick("Close All");
+    CHECK(!open[0] && !open[1] && !open[2] && !open[3]);
+    // a tab with the program's own context menu shows that one, not the built-in menu
+    for (bool& o : open) o = true;
+    own = true; r.Frames(3);
+    rclick(tab[0]);
+    CHECK(ownShown);
+    UI::PopupSlotInfo pops[4];
+    const int n = UI::ListOpenPopups(pops, 4);
+    CHECK(n == 1 && std::strcmp(pops[0].name, "own menu") == 0);
+}
+
+// Every interactive item reacts to the pointer, in Dear ImGui's look as the editor and launcher draw (owner, 2026-11-27: "hovering over
+// them doesn't anything"): a button, a check box, a list row, a tree row, a tab, a combo box, a collapsing header. For each, the pixels
+// of its box are compared at rest and under the pointer; at least an eighth of them must change, by a clear amount.
+void TestHoverEverywhere() {
+    RUN_SUITE("every interactive item reacts to hover (Dear ImGui's look)");
+    Rig r; UI::Rect rc[8]{}; bool chk = false; int cur = 0; const char* items[2] = {"alpha", "beta"};
+    const char* names[8] = {"button", "check box", "list row", "tree row", "tab (not chosen)", "combo", "header", "selected row"};
+    r.body = [&] {
+        UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f); UI::PushStyleVar(UI::StyleVar_TextRowHeight, -1.0f);
+        UI::Button("Press me"); rc[0] = UI::GetItemRect();
+        UI::Checkbox("Tick", &chk); rc[1] = UI::GetItemRect();
+        UI::Selectable("A list row"); rc[2] = UI::GetItemRect();
+        if (UI::TreeNodeEx("A tree row", 0)) UI::TreePop();
+        rc[3] = UI::GetItemRect();
+        if (UI::BeginTabBar("bar")) {
+            if (UI::BeginTabItem("First")) UI::EndTabItem();
+            if (UI::BeginTabItem("Second")) UI::EndTabItem();
+            rc[4] = UI::GetItemRect();
+            UI::EndTabBar();
+        }
+        UI::Combo("Pick", &cur, items, 2); rc[5] = UI::GetItemRect();
+        UI::CollapsingHeader("A section"); rc[6] = UI::GetItemRect();
+        UI::Selectable("A chosen row", true); rc[7] = UI::GetItemRect();
+        UI::PopStyleVar(2);
+    };
+    r.Frames(3);
+    for (int i = 0; i < 8; ++i) {
+        const UI::Rect& b = rc[i];
+        r.sim.Move(480, 380); r.Frames(2);
+        const Bitmap rest = r.sim.Draw(12, 14, 20);
+        r.sim.Move(b.x + std::min(6.0f, b.w * 0.25f), b.y + b.h * 0.5f); r.Frames(2);
+        const Bitmap hov = r.sim.Draw(12, 14, 20);
+        int total = 0, changed = 0;
+        for (int y = (int)b.y; y < (int)(b.y + b.h); ++y)
+            for (int x = (int)b.x; x < (int)(b.x + b.w); ++x) {
+                ++total;
+                const unsigned a = PixelAt(rest, x, y), c = PixelAt(hov, x, y);
+                const int d = std::abs((int)(a >> 24) - (int)(c >> 24)) + std::abs((int)((a >> 16) & 255) - (int)((c >> 16) & 255)) + std::abs((int)((a >> 8) & 255) - (int)((c >> 8) & 255));
+                if (d >= 18) ++changed;
+            }
+        const bool ok = total > 0 && changed * 8 >= total;
+        if (!ok) std::fprintf(stderr, "  no visible hover: %s (%d of %d pixels changed)\n", names[i], changed, total);
+        CHECK(ok);
+    }
+}
+
 // Dear ImGui's Selectable in its look: a text line tall, the highlight and hit box reach half the item spacing past it, so rows touch (the
 // Behavior Tree palette's rows were a whole frame tall each, with dead gaps between them).
 void TestImGuiLookSelectable() {
@@ -699,6 +867,31 @@ void TestGroupLocksStartX() {
     r.Frames(2);
     CHECK(std::fabs(l1.y - pic.y) < 0.5f);
     CHECK(l2.y >= l1.y + l1.h - 0.5f && std::fabs(l2.x - l1.x) < 0.5f);
+    // The launcher's "You're up to date" dialog: a logo drawn at the left, the cursor moved past it, a group with the title and a wrapped
+    // line under it, in Dear ImGui's coordinates and look. The wrapped line started at the window's left edge, under the logo (owner,
+    // 2026-11-27: "the planet logo overlaps the text").
+    for (int wrapped = 0; wrapped < 2; ++wrapped) {
+        UI::Rect title{}, sub{}; UI::Vec2 start{};
+        r.body = [&] {
+            UI::UseImGuiCoordinates(true);
+            UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f); UI::PushStyleVar(UI::StyleVar_TextRowHeight, -1.0f);
+            const UI::Vec2 hp = UI::GetCursorScreenPos();
+            start = UI::Vec2{hp.x + 58.0f, hp.y};
+            UI::SetCursorScreenPos(start);
+            UI::BeginGroup();
+            UI::Text("You're up to date"); title = UI::GetItemRect();
+            if (wrapped) { UI::PushTextWrapPos(UI::GetCursorPosX() + 300.0f); UI::TextDisabled("OkaySpace v2.904.0.284 is the newest version, and this line is long enough to wrap twice over."); UI::PopTextWrapPos(); }
+            else UI::TextDisabled("OkaySpace v2.904.0.284 is the newest version.");
+            sub = UI::GetItemRect();
+            UI::EndGroup();
+            UI::PopStyleVar(2);
+            UI::UseImGuiCoordinates(false);
+        };
+        r.Frames(2);
+        CHECK(std::fabs(title.x - start.x) < 0.5f);
+        CHECK(sub.x >= start.x - 0.5f);                     // the line under the title starts with it, right of the logo
+        CHECK(sub.y >= title.y + title.h - 0.5f);
+    }
 }
 
 int main() {
@@ -709,6 +902,9 @@ int main() {
     TestImGuiLookTree();
     TestImGuiLookColorEdit();
     TestNestedTabBars();
+    TestTabRightClickMenu();
+    TestPopupSubMenuChainNoOverlap();
+    TestHoverEverywhere();
     TestImGuiLookSelectable();
     TestDragPreviewIsTooltip();
     TestGroupLocksStartX();

@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `editor/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (the files, `DrawProject` and the five tests in "How it is built" exist; the picture tool is gone; the menu text was not re-checked).
 
 The Project panel is the editor's asset browser: a folder tree on the left, the folder's contents on the right
 (tiles or a list), a path bar with Back and Forward, search, and a strip at the bottom for the selected asset.
@@ -159,9 +159,9 @@ cannot see; **Show Dependencies** lists them and a click shows each one), a *Loc
 made empty). *Read-only package folders* do not exist in a project today, so nothing is greyed for them.
 
 **Pictures.** a picture folder (pictures are no longer stored in the repository) holds renders of these menus. They are **not screenshots of the editor window**: the real item
-lists (`ProjectContextModel.hpp`) are drawn by the real menu code (`ProjectMenuDraw.cpp`) with Dear ImGui into a software surface, using
-ImGui's default dark look and built-in font (made by `tools/project_menu_shots.cpp`, steps in its first lines), so colours and fonts differ
-from the editor's skin. The items, their order, what is greyed and the tooltips are the real ones.
+lists (`ProjectContextModel.hpp`) were drawn by the real menu code (`ProjectMenuDraw.cpp`) with Dear ImGui into a software surface, using
+ImGui's default dark look and built-in font (made by `tools/project_menu_shots.cpp`, deleted with Dear ImGui on 2026-11-27), so colours and fonts differ
+from the editor's skin. The table below is kept as a list of the menu states; its pictures are gone. The items, their order, what is greyed and the tooltips are the real ones.
 
 | Picture | What it shows |
 |---|---|
@@ -195,7 +195,7 @@ spaces and non-English letters are fine; names the operating system would refuse
 - `editor/ProjectPanelUI.hpp/.cpp`: the name prompt, delete confirmation, references list, import-settings editor, the **Move to...** folder
   picker and the **Properties** window.
 - `editor/ProjectMenuDraw.cpp`: `DrawContextMenu` (draws a menu list with ticks, shortcuts, submenus and the tooltips) and `DrawPropertyRows`;
-  ImGui only, so the screenshots below are drawn with this very code.
+  written in Dear ImGui's names, compiled against the UI toolkit (OkayUI)'s compatibility layer since Dear ImGui left (2026-11-27).
 - `editor/ProjectContextModel.hpp`: the right-click menus as plain data (header-only, no window code), plus the pure helpers behind them:
   Copy Text, the `Assets/...` path, which file types run code, the Move to... rule, Set as Start Scene and the Properties rows. These checks
   only decide what is greyed: the file operations check every path again, with links resolved, before they touch anything.

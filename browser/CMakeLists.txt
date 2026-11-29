@@ -19,7 +19,7 @@ target_include_directories(okay-browser PRIVATE
     ${CMAKE_SOURCE_DIR}/okayui/screens)
 target_link_libraries(okay-browser PRIVATE okay_ui_screens okay_ui_soft okay_browser okay::engine)
 target_compile_features(okay-browser PRIVATE cxx_std_17)
-okay_win_version(okay-browser "OkaySpace Browser" "OkaySpaceBrowser.exe")
+okay_win_version(okay-browser "OkaySpace Browser" "OkaySpaceBrowser.exe" ICON "${CMAKE_SOURCE_DIR}/launcher/okayspace.ico")
 set_target_properties(okay-browser PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 if(WIN32)
     set_target_properties(okay-browser PROPERTIES OUTPUT_NAME "OkaySpaceBrowser" WIN32_EXECUTABLE TRUE)

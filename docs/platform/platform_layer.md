@@ -1,10 +1,10 @@
 # The platform layer (`okay::platform`) and our own backend
 
-> **What this is:** Stage 1 of replacing SDL2 with our own code (see the roadmap: seam first, own backend side by side and non-default, SDL2 stays).
+> **What this is:** The platform layer. SDL2 left the desktop programs and then the web player on 2026-11-27; our own backend is the only one (see "Choosing a backend").
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `platform/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 ("Choosing a backend" against `Platform.hpp`, `Painter.hpp`, `cmake/OkayPlatform.cmake` and the `sdl_ratchet` test; the history rounds were not re-checked).
 
 Stage 1 of replacing SDL2 with our own code (see the roadmap: seam first, own backend side by side and
 non-default, SDL2 stays). This page is the audit of what the engine takes from SDL2, what is behind the
@@ -17,16 +17,16 @@ launcher off SDL2: `docs/platform/sdl_removal_plan.md`.
 
 ## Choosing a backend
 
-| | |
-|---|---|
-| `-DOKAY_PLATFORM_BACKEND=own` | **default on Linux since 2026-11-25** (round 15). `okay::platform::Default()` is our own backend. SDL2 is still linked (the sdl2 backend stays as the way back). |
-| `-DOKAY_PLATFORM_BACKEND=sdl2` | default on Windows (the Win32 backend has never run on real Windows) and the web (no own backend). `Default()` is the SDL2 backend. |
+Since 2026-11-27 there is nothing to choose: our own backend is the only one, on Windows, Linux and the web.
+`BackendKind` has one value (`Own`) and `PainterKind` has `Software` and `OpenGL`; `sdl2` is no longer a backend name
+(`ParseBackendName("sdl2")` is false). `OKAY_PLATFORM_BACKEND` (CMake and environment) is kept as a name only: always `own`.
+The desktop left SDL2 on `claude/no-sdl2-2`, the web player on `claude/web-backend-1` (`SdlBackend.cpp`, `SdlPainter.cpp` and
+`-sUSE_SDL=2` deleted). `scripts/sdl_inventory.py --ratchet` (ctest `sdl_ratchet`) fails if an SDL header include, a CMake
+search for SDL2 or Emscripten's SDL2 port option comes back anywhere. The rounds below are history: many files they name
+(`SdlGamepad.hpp`, `UIPainterSDL.hpp`, `SdlPainter.cpp`, `shared/SdlClipboard.hpp`, `shared/SdlDisplays.cpp`, `shared/WindowHandles.hpp`,
+`shared/ImGuiPainterRenderer.hpp`, `test_painter_bridge_vs_sdl.cpp`, the four SDL-era picture tools) are deleted now.
 
-The environment variable `OKAY_PLATFORM_BACKEND=sdl2|own` set when a program starts overrides the build's choice for that
-process (a value that is neither is ignored), so one binary can be tried on either backend. It changes nothing unless set.
-
-Both backends are built whenever they can be, and `okay::platform::Get(BackendKind::Sdl2 | Own)` returns either one, so
-a test can run the same checks on each. `Default()` falls back to the other backend if the chosen one is not compiled in.
+The web backend (`engine/src/Platform/WebBackend.cpp`) and what was and was not run: `docs/platform/sdl_removal_plan.md`, top section.
 
 ## What the audit found (origin/main before this change)
 
@@ -395,6 +395,7 @@ What the seam gained (each with a default, so a backend that cannot do it says s
 | API | sdl2 | own Linux / own Windows |
 |---|---|---|
 | `Backend::PumpEvents()` | `SDL_PumpEvents` | reads waiting input into the backend's queue; the next `PollEvent` returns it, in order, nothing lost |
+| `Backend::WaitEvents(ms)` / `WakeWait()` / `WakeMainLoop()` | (none: `SDL_WaitEventTimeout` was never used) | sleeps until an event is queued, `WakeWait` is called from any thread, or the time is up. Linux: `poll` on the X connection and a wake pipe; Windows: `MsgWaitForMultipleObjectsEx` on the message queue and a wake event; the web and the fallback: 2 ms slices. The editor's idle throttle sleeps in it (`tests/test_platform_wait.cpp`) |
 | `Backend::PushEvent(Event)` | `SDL_PushEvent` for Quit, WindowClose, focus gained / lost, KeyDown / Up, TextInput, MouseMove, button down / up, wheel, DropFile | queues any event type except `NoEvent` and `Other` |
 | `Event::native` | `const SDL_Event*` of the event just returned (valid until the next poll) | null |
 | `Backend::ReportUnmappedEvents(bool)` and `EventType::Other` | with `true`, events the seam has no type for (pointer enter / leave, display changes, IME composition ...) come back as `Other` with `native` set, so imgui_impl_sdl2 still sees every event | nothing to report |
@@ -750,6 +751,12 @@ code that does not need `SDL_Renderer`.
 * **Audio: ALSA through `dlopen("libasound.so.2")`**, no ALSA headers (only `snd_pcm_open/set_params/writei/readi/recover` are
   declared by hand). One thread per device, queue and callback mode, playback and capture, device listing. PulseAudio is
   not used: ALSA's `default` device is routed to PulseAudio / PipeWire on desktops that run them. `OKAY_ALSA_DEVICE` overrides the device name.
+* **Null audio device, every backend** (`NullAudio.cpp`): `OKAY_AUDIO_DEVICE=null` makes `OpenAudio` on Linux, Windows and
+  the web open a device that needs no sound card (CI runners, servers; it replaces SDL's `SDL_AUDIODRIVER=dummy`). It runs
+  at the spec's real rate on its own timer thread: the callback is called one period every `frames / freq` seconds, queued
+  playback drains at `freq` frames a second, capture delivers silence; it starts paused, Pause stops the clock, closing joins
+  the thread. The device list is then one device, `null`. Tested by `platform_null_audio` (Linux, and Windows in the Windows
+  test job).
 * **Controllers: evdev** (`/dev/input/event*`, kernel header `linux/input.h` only): detection by `BTN_GAMEPAD` + `ABS_X`,
   Xbox-style mapping, normalised axes, triggers from axes or `BTN_TL2/TR2`, d-pad from hat or buttons, force-feedback rumble, hot-plug rescan once a second.
 

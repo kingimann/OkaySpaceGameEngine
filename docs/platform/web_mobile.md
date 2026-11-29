@@ -4,7 +4,14 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `platform/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (against `player/CMakeLists.txt`, `player/main.cpp` and `scripts/build-web.sh`).
+>
+> **Mostly outdated (2026-11-29):** SDL2 left every program on 2026-11-27. The web player now runs on our own web backend
+> (`engine/src/Platform/WebBackend.cpp`) and draws with the OpenGL painter on WebGL 2 (`-sMAX_WEBGL_VERSION=2`, no `-sUSE_SDL=2`):
+> see `docs/platform/sdl_removal_plan.md`, top section. `emscripten_set_main_loop` and `scripts/build-web.sh` are still used. The
+> **Mobile** section below (SDL2 Android / iOS templates, `engine/third_party`) no longer applies: there is no SDL2 and no
+> `engine/third_party`, and no Android or iOS backend exists (Linux and macOS are parked too, CLAUDE.md rule 14). The editor is no
+> longer a Dear ImGui app (OkayUI). The rest is kept as history.
 
 The OkaySpace **player** (`player/`) is plain C++17 + SDL2 with a frame-callback
 loop, so it ports to the web and mobile the same way any SDL2 app does. The game

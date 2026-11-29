@@ -319,7 +319,7 @@ bool BeginChild(const char* id, Vec2 size, int childFlags = Child_None, int wind
 /// By numeric id (a GetID value): the same child as the one named "##<id>".
 bool BeginChild(unsigned id, Vec2 size, int childFlags = Child_None, int windowFlags = 0);
 /// Dear ImGui's ImageButton: a size vector, uv corners, a background and a tint (uv, background and tint are ignored; the picture fills the button).
-bool ImageButton(const char* id, SDL_Texture* tex, Vec2 size, Vec2 uv0 = Vec2{0, 0}, Vec2 uv1 = Vec2{1, 1}, Vec4 bg = Vec4{}, Vec4 tint = Vec4{1, 1, 1, 1});
+bool ImageButton(const char* id, Tex tex, Vec2 size, Vec2 uv0 = Vec2{0, 0}, Vec2 uv1 = Vec2{1, 1}, Vec4 bg = Vec4{}, Vec4 tint = Vec4{1, 1, 1, 1});
 /// PushClipRect with corners (min, max) and the intersect flag (always intersects).
 void PushClipRect(Vec2 min, Vec2 max, bool intersectWithCurrent);
 /// Finish the frame's drawing calls (Dear ImGui's Render): EndFrameData() without an output size. GetDrawData() then converts to an ImDrawData.
@@ -330,7 +330,7 @@ void Render();
 
 /// A packed colour from a float colour (what GetColorU32(ImVec4) does in Dear ImGui); components are clamped to 0..1.
 Color32 GetColorU32(Vec4 color);
-/// A texture handle as ported code spells it: the SDL texture pointer AddImage takes.
+/// A texture handle as ported code spells it: the painter texture AddImage takes.
 
 /// An id (what GetID returns).
 typedef unsigned ImGuiID;
@@ -438,7 +438,8 @@ PlatformIO& GetPlatformIO();
 /// io.Fonts: Dear ImGui hosts ask the atlas for fonts at start-up. OkayUI loads none here: each Add* call is RECORDED (what, how big, where from) in a
 /// list the host reads with FontRequests(), and returns a stable ImFont* that works with PushFont / PopFont (it is a copy of the default font; the
 /// size asked for is kept in `FontRequest::px`). A host that wants those faces builds them itself (the launcher look's atlas, UseLauncherLook) and
-/// maps the returned pointers. Compressed base-85 TTF data is not decoded.
+/// maps the returned pointers. Compressed base-85 TTF data is not decoded. A MergeMode request (ImFontConfig::MergeMode) is recorded and
+/// loads nothing: OkayUI does not merge fonts (a character the font lacks is drawn by the fallback font), so a merged face would be an unused copy.
 struct FontRequest { enum Kind { Default, FromMemoryTTF, FromCompressedBase85, FromFile } kind = Default; float px = 0.0f; const void* data = nullptr; int dataSize = 0; char file[260] = {0}; bool merge = false; ImFont* font = nullptr; };
 /// ---- Real fonts (a multi-font store) ----
 /// Register a TrueType font from bytes (copied) at a pixel size: the returned Font works with SetFont, PushFont / PopFont and DrawList::AddText(font, size, ...),
@@ -447,6 +448,12 @@ struct FontRequest { enum Kind { Default, FromMemoryTTF, FromCompressedBase85, F
 /// Draw data: the glyph atlas is a fallback-font texture (FallbackFontOf(texture)), uploaded by the backend like the launcher look's fallback fonts.
 Font* AddFontTtf(const unsigned char* data, std::size_t size, float px, const char* name = nullptr);
 Font* AddFontTtfFile(const char* path, float px);
+/// The memory the fonts above hold (their file bytes and glyph atlases, okay::TtfFont::MemoryBytes, and the file bytes
+/// AddFontTtfFile keeps), for the memory report.
+std::size_t UserFontMemoryBytes();
+/// Registers the memory report's counters every OkayUI program has (okay/Core/Memory.hpp): every painter's textures, the engine
+/// font cache and the fonts above. The editor and the launcher call it when OKAY_MEMORY_REPORT is set.
+void AddMemoryReportCounters();
 /// Dear ImGui hosts load the editor's two faces from base-85 compressed arrays. OkayUI has no decoder for that format (the engine dropped it on purpose;
 /// the same fonts ship as our own OKF1 data, decoded by okay::EmbeddedUIFontData). A host maps each array to the decoded TTF bytes once, and
 /// AddFontFromMemoryCompressedBase85TTF(array, px) then registers that font. An array that was not mapped gives the default font (and is recorded).

@@ -5,6 +5,7 @@
 #include "okayms/compile.hpp"
 #include "okayms/unwind.hpp"
 
+#include <array>
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -12,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <unordered_map>
 
 namespace okayms {
 namespace compiler {
@@ -37,6 +39,9 @@ struct Token {
     int real = 0;
     // Type of an integer literal ([lex.icc]): 0 int, 1 unsigned int, 2 long long, 3 unsigned long long.
     int ity = 0;
+    // An integer literal with one `l` suffix that fits 32 bits (2L, 5ul): of type long or unsigned long ([lex.icon] 3;
+    // Round 35).
+    bool long_lit = false;
     // Line of the preprocessed text, counted from 1.
     int line = 0;
     // A '>' written directly after another '>' (no space), used to read '>>' and '>>='.
@@ -50,8 +55,14 @@ struct Token {
     // The namespace names that were dropped in front of it ("okay::crypto" for okay::crypto::Sha256): used to choose
     // between classes of one name in different namespaces.
     std::string qual;
+    // A scoped enumerator `E::X` (one token) written `C::E::X`: C (Round 39). Two enumerations named E in two classes
+    // keep their own values (Parser::scoped_enumerator_value).
+    std::string enum_owner;
     // `thread_local` was written here: the token is `static` and the variable gets storage per thread.
     bool tls = false;
+    // `explicit` was written in front of this name (a constructor's name; Round 35): the constructor is not used for
+    // implicit conversions ([class.conv.ctor] 1).
+    bool expl = false;
 };
 
 // The names of the enumerations read so far (Type::enum_id indexes it).
@@ -74,6 +85,14 @@ struct Type {
     int array_len = -1;
     // Dimensions after the first. int a[2][3][4][5] stores 3, 4, 5 here.
     std::vector<int> more;
+    // A pointer to an array ([dcl.ptr], [dcl.array]; Round 39): `T (*p)[N][M]` has pointers 1 and pdims {N, M}. The
+    // dimensions belong to what the innermost pointer points at: peeling the last pointer gives the array T[N][M]
+    // (peel_array), and a two-dimensional array used as a value is a pointer to its first row (array_decay).
+    std::vector<int> pdims;
+    // While a function template's parameter types are read (a pattern): the first array length written as a value
+    // parameter, `T (&a)[N]`, as that parameter's index; -1 otherwise. A call deduces N from the argument's length
+    // ([temp.deduct.type] 8, `T[i]`; Round 39: std::begin and std::end of an array).
+    int len_marker = -1;
     int struct_id = -1;
     int func_id = -1;
     // A class template argument pattern while a template's parameter types are read (index into
@@ -94,6 +113,12 @@ struct Type {
     bool is_bool = false;
     // long long, unsigned long long, __int64: a base 1 integer that is 8 bytes wide and lives in rax.
     bool wide = false;
+    // Written `long` (one `long`, not long long; Round 35): a 32-bit integer on Windows x64 (LLP64) as int is, but a type
+    // of its own for decorated names (J and K; MSVC writes H and I for int and unsigned int).
+    bool long_word = false;
+    // Written `signed char` (Round 35): a type of its own beside char and unsigned char ([basic.fundamental] 1), decorated
+    // C (char is D, unsigned char E).
+    bool signed_char = false;
     // An enumeration (its values are int here): its index in enum_names(), or -1. The decorated name of the type is
     // W4 name @@ (the public MSVC rule), so a template instance for an enumeration is not the one for int.
     int enum_id = -1;
@@ -157,6 +182,13 @@ struct Field {
     bool init_zero = false;
     // `T x = {a, b};`: init_at is the '{' itself; an array or aggregate member is filled element by element.
     bool init_aggr = false;
+    // `alignas(N) T x;` ([dcl.align]; Round 39): the member's alignment is at least N. 0 when none was written.
+    int align_req = 0;
+    // A member of a virtual base (Round 40, [class.mi] 4): its index in the class's StructDef::vbases, and its offset in
+    // that base's subobject (vb_rel). `offset` is then its place in a complete object of the class only; the code
+    // generator finds the subobject through the object's virtual base table (vbptr). -1: not one.
+    int vb = -1;
+    int vb_rel = 0;
 };
 
 struct Node;
@@ -193,8 +225,19 @@ struct Method {
     // A constructor or destructor the compiler made because a member or base
     // needs one. It has no tokens.
     bool implicit = false;
+    // An `explicit` constructor ([class.conv.ctor] 1; Round 35): not a converting constructor.
+    bool is_explicit = false;
     // The implicit copy constructor: copies the base and each member.
     bool implicit_copy = false;
+    // The implicit move constructor (Round 37, [class.copy.ctor] 8, 14): implicit_copy is set too, and each base and
+    // member is made from an rvalue of the source's part (its move constructor when it has one).
+    bool implicit_move = false;
+    // The implicit copy or move assignment operator (Round 37, [class.copy.assign] 2, 4, 12): each base and member is
+    // assigned by its own operator= (from an rvalue for the move form, params[0].rref), the others by their bytes.
+    bool implicit_assign = false;
+    // An inherited constructor (Round 34, [class.inhctor.init]): the base inherit_sid is made by its constructor
+    // with these parameters, then the other members as the implicit default constructor makes them.
+    int inherit_sid = -1;
     // A static member function: no this, decorated with S/C/K instead of the Q/A/I letters.
     bool is_static = false;
     // The decorated spelling of a member function template instance's name ("$add@H"), else empty.
@@ -209,6 +252,13 @@ struct Method {
     int this_sid = -1;
     int vt_adj = 0;
     int vt_sid = -1;
+    // Round 40, virtual bases ([class.mi] 4): a function reached through a virtual base subobject. this_vb (a class id,
+    // -1: none) is the virtual base whose subobject a direct call starts from (this_adj is then the offset inside it); vt_vb
+    // the one whose subobject's table holds the slot of a virtual call (vt_rel the offset of that table pointer inside
+    // it). Where that subobject is depends on the whole object, so a call finds it through the virtual base table.
+    int this_vb = -1;
+    int vt_vb = -1;
+    int vt_rel = 0;
 };
 
 // A static data member, or a constant (static const integral, an enumerator) of a class.
@@ -257,11 +307,29 @@ struct StructDef {
         std::vector<std::string> slots;
         int dtor_slot = -1;
         std::string sym;
+        // Round 40: a table inside a virtual base's subobject (vb: that base's class id, vb_rel: the table pointer's
+        // offset inside it; off is set when the class is complete). Its slots that a class outside that base overrides
+        // keep their final overrider here (ovr, one per slot; an empty target keeps the base's own entry), so a class
+        // derived further makes the adjustor thunks again for its own layout.
+        int vb = -1;
+        int vb_rel = 0;
+        struct Ovr {
+            std::string target;  // the overrider's symbol (empty: none)
+            int owner = -1;      // its class (thunk names, access)
+            int x_vb = -1;       // the virtual base its object is in (-1: the class's non-virtual part)
+            int rel = 0;         // its object's offset there
+            char access = 'Q';
+            bool rdx = false;    // returns a class through memory
+        };
+        std::vector<Ovr> ovr;
     };
     std::vector<SecTable> sec_tables;
     size_t base_fields = 0;
     bool poly = false;
     std::vector<Method> methods;
+    // The bases named by `using Base::Base;` in the class body (Round 34, [class.inhctor.init]): their constructors
+    // are inherited when the class is complete.
+    std::vector<std::string> inherit_ctors;
     // Symbol of the function in each virtual slot. Empty for a pure virtual.
     std::vector<std::string> vtable;
     std::string vtable_sym;
@@ -272,6 +340,9 @@ struct StructDef {
     // A lambda's closure class: the captured variables kept by reference. The field holds the address; a use of
     // the name reads through it.
     std::set<std::string> ref_caps;
+    // Arrays a closure captured by reference (Round 38): the member holds the first element's address, and this is the
+    // array's own type, so a range for over the name in the lambda knows its length ([expr.prim.lambda.capture] 12).
+    std::map<std::string, Type> ref_arrays;
     std::set<std::string> ref_members;  // `T& name;` members: also in ref_caps (the field holds an address)
     // The class template and the arguments of an instance, for deduction through Node<T>.
     std::string tmpl;
@@ -294,6 +365,14 @@ struct StructDef {
     int local_in = -1;
     // A class defined in a function body (Round 30): its member functions name the function's static locals.
     bool local_fn = false;
+    // Declared in an anonymous namespace ([namespace.unnamed]): its members are this file's own (Round 36).
+    bool in_anon = false;
+    // A lambda's closure class written in an inline function (Round 37): the enclosing function's symbol and the
+    // lambda's number in it, the same in every file. Its member functions' static locals are then one object in the
+    // program ([dcl.inline] 6, [expr.prim.lambda.closure] 1-2), named from this. Empty otherwise.
+    std::string inline_key;
+    // A local class: the locals of the function body it was defined in (Round 34; only compared, never read).
+    const void* local_body = nullptr;
     // A lambda's closure class that captured `this` ([expr.prim.lambda.capture] 10): the class of the member function the
     // lambda was written in. The pointer is the closure's field "__this"; names of that class's members used in the
     // body are read through it.
@@ -301,6 +380,26 @@ struct StructDef {
     // Any lambda's closure class written in a member function: that class. Its static members are found from the body
     // without a capture ([expr.prim.lambda.closure] 13, names are looked up in the enclosing scopes).
     int lam_scope = -1;
+    // A lambda's closure class: the token of its '['. A function whose result is deduced is read twice (once to learn the
+    // type of its first return, then for real), so a lambda it returns makes two closure classes from the same tokens and
+    // with the same members (Round 39: see Parser::same_lambda_closure).
+    int lam_tok = -1;
+    // `struct alignas(N) C { ... };` ([dcl.align]; Round 39): the class's alignment is at least N. 0 when none.
+    int align_req = 0;
+    // Virtual bases (Round 40, [class.mi] 4-6, [class.base.init] 13): every virtual base of the class, direct or
+    // reached through any base, once each, in the order they are made (depth first, left to right). Not in `bases`.
+    // A class with any has a pointer of its own to a virtual base table (vbptr, the field "__vptrvb" at offset vbptr):
+    // entry 0 is minus vbptr, entry k + 1 the offset from the vbptr to vbases[k] (Microsoft's public description of the
+    // vbtable; own layout otherwise). vb_off[k] is where vbases[k] is in a complete object; nv_size and nv_align are the
+    // size and alignment of the rest, which is what a class derived from this one holds of it.
+    std::vector<int> vbases;
+    std::vector<int> direct_vbases;
+    std::vector<int> vb_off;
+    int vbptr = -1;
+    int nv_size = 0;
+    int nv_align = 1;
+    // The table pointers a constructor of a complete object stores first: (offset in the object, table symbol).
+    std::vector<std::pair<int, std::string>> vbptr_stores;
 };
 
 struct Global {
@@ -331,6 +430,16 @@ struct Global {
     // `extern T name;` ([basic.def] 2.3): declared here, defined in another file; no storage, an undefined symbol. A
     // definition later in the same file takes its place.
     bool external = false;
+    // A section of its own (Round 35): the variable's bytes go into a section of this name, one per variable
+    // (".CRT$XCU": a pointer to the file's start-up function, found by the program's main through the .CRT$XCA and
+    // .CRT$XCZ markers; PE/COFF specification, "Grouped Sections"). Empty for the usual .data, .bss or .tls$.
+    std::string section;
+    // One object for the whole program (Round 36): a static local of an inline function and its guard. It goes into a
+    // COMDAT section of its own ("pick any", selection 2; PE/COFF specification, "COMDAT Sections"), named the same in
+    // every object, so the linker keeps one copy and every file's code uses it ([dcl.inline] 6: "a static local
+    // variable in an inline function with external linkage always refers to the same object"). Before, each object had
+    // its own (Tags::Custom() changed in one file was not seen from another).
+    bool comdat = false;
 };
 
 inline Type peel_array(const Type& type) {
@@ -344,6 +453,27 @@ inline Type peel_array(const Type& type) {
         return elem;
     }
     if (elem.pointers > 0) --elem.pointers;
+    if (elem.pointers == 0 && !elem.pdims.empty()) {
+        // *p of `T (*p)[N][M]`: the array T[N][M].
+        elem.array_len = elem.pdims.front();
+        elem.more.assign(elem.pdims.begin() + 1, elem.pdims.end());
+        elem.pdims.clear();
+    }
+    return elem;
+}
+
+// An array used as a value ([conv.array] 1): a pointer to its first element. The first element of `T a[N][M]` is the
+// row T[M], so the result is `T (*)[M]` (Round 39; before, the row's length stayed on the pointer type and its size was
+// that of M pointers).
+inline Type array_decay(const Type& type) {
+    Type elem = peel_array(type);
+    if (elem.is_array() && elem.pointers == 0 && elem.pdims.empty()) {
+        elem.pdims.push_back(elem.array_len);
+        elem.pdims.insert(elem.pdims.end(), elem.more.begin(), elem.more.end());
+        elem.array_len = -1;
+        elem.more.clear();
+    }
+    elem.pointers += 1;
     return elem;
 }
 
@@ -364,6 +494,11 @@ struct Node {
     // A name read by the parser: the parser's count of declared locals (Local::seq) at that point, or -1. Of two locals
     // of one name the code generator takes one declared before the name was read ([basic.scope.pdecl], Round 30).
     int vis = -1;
+    // An argument of a call that is a by-value class object the caller made (Round 37): the name of the exception record
+    // that destroys it if an exception leaves the statement before the call. Once every argument is evaluated, just
+    // before the call, the code generator marks the record handed over (kind 5): from then on the callee owns the
+    // object and destroys it ([expr.call] 7; Microsoft's x64 convention).
+    std::string handoff;
     std::vector<Node> kids;
 };
 
@@ -388,6 +523,9 @@ struct Local {
     // length or template argument; cval is its value in the type's width.
     bool has_cval = false;
     uint64_t cval = 0;
+    // `const float k = 0.5f;` / `constexpr double d = 2.0;`: a floating constant (Round 39), its bits in cval. Only a
+    // lambda that reads it without a capture uses this (it stays a variable everywhere else).
+    bool float_cval = false;
     // When it was declared: the parser's running count of declared locals (place_local), 0 for one made otherwise.
     // A name read before it (Node::vis) does not mean it (Round 30).
     int seq = 0;
@@ -402,6 +540,10 @@ struct FuncDecl {
     bool exported = false;
     bool defined = false;
     bool is_static = false;
+    // An inline function ([dcl.inline] 6: one function in every file that defines it; a member written in its class, a
+    // function written `inline`, a template instance), not one with internal linkage (`static`, an anonymous namespace):
+    // its static locals are one object in the program (Round 36; see Global::comdat).
+    bool is_inline = false;
     bool vararg = false;
     bool sret = false;
     // Default arguments, as for Method::defaults.

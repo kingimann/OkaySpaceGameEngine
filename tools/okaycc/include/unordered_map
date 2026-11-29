@@ -53,9 +53,25 @@ public:
     bool contains(const K &k) const { return __t.findNode(k) != nullptr; }
     V &operator[](const K &k) { return __t.get(k)->kv.second; }
     V &at(const K &k) const { return __t.findNode(k)->kv.second; }
+    // [unord.req.general] p242: equal when of one size and each element's key is in the other with
+    // an equal value.
+    bool operator==(const unordered_map &o) const {
+        if (size() != o.size()) return false;
+        for (iterator it = begin(); it != end(); ++it) {
+            node *x = o.__t.findNode(it->first);
+            if (!x || !(x->kv.second == it->second)) return false;
+        }
+        return true;
+    }
+    bool operator!=(const unordered_map &o) const { return !(*this == o); }
     pair<iterator, bool> insert(const value_type &kv) {
         pair<node *, bool> r = __t.insertValue(kv);
         return pair<iterator, bool>(__t.at(r.first), r.second);
+    }
+    // a.insert(i, j) ([associative.reqmts], [unord.req]): each element of the range.
+    template <typename It>
+    void insert(It first, It last) {
+        for (; first != last; ++first) insert(*first);
     }
     template <typename A, typename B>
     pair<iterator, bool> emplace(A &&a, B &&b) {

@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `rendering/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (repo paths, code names in backticks, `OKAY_*` variables and links checked against the tree; the text itself was not re-checked).
 
 Mipmaps, atlases, format conversion, block compression and a streaming planner, written by us. It adds
 capability that was missing, so it is on wherever it only adds (nothing is replaced, nothing is switched off by

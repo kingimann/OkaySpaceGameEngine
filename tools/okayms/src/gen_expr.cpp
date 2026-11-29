@@ -178,6 +178,13 @@ bool Gen::gen_expr(const Node& node) {
                 load_slot(local->offset, true);
                 Type referred = local->type;
                 referred.is_ref = false;
+                if (referred.is_array()) {
+                    // A reference to an array used as a value (`int* p = a;` for `int (&a)[5]`, [conv.array] 1): the
+                    // array's address, which the slot holds (Round 39; before, the first element was read and taken as
+                    // the address: silent wrong code).
+                    last_type = array_decay(referred);
+                    return true;
+                }
                 const int size = std::max(1, size_of(referred));
                 last_type = referred;
                 if (load_float_from_rax(referred)) return true;
@@ -200,8 +207,7 @@ bool Gen::gen_expr(const Node& node) {
             if (local->is_static) {
                 if (local->type.is_array()) {  // a static array used as a value is the address of its first element
                     if (!gen_addr(node)) return false;
-                    last_type = element_type(local->type);
-                    last_type.pointers += 1;
+                    last_type = array_decay(local->type);
                     return true;
                 }
                 const int size = size_of(local->type);
@@ -240,8 +246,7 @@ bool Gen::gen_expr(const Node& node) {
             }
             if (local->type.is_array()) {
                 if (!gen_addr(node)) return false;
-                last_type = element_type(local->type);
-                last_type.pointers += 1;
+                last_type = array_decay(local->type);
                 return true;
             }
             load_typed(local->offset, local->type);
@@ -252,8 +257,7 @@ bool Gen::gen_expr(const Node& node) {
         if (Global* global = find_global(node.text)) {
             if (global->type.is_array()) {
                 if (!gen_addr(node)) return false;
-                last_type = element_type(global->type);
-                last_type.pointers += 1;
+                last_type = array_decay(global->type);
                 return true;
             }
             if (global->tls) {
@@ -314,8 +318,7 @@ bool Gen::gen_expr(const Node& node) {
         if (!gen_addr(node)) return false;
         if (last_type.is_array()) {
             // An array member (or a row of a 2-D array) used as a value is the address of its first element.
-            last_type = element_type(last_type);
-            last_type.pointers += 1;
+            last_type = array_decay(last_type);
             return true;
         }
         const int size = std::max(1, size_of(last_type));
@@ -508,8 +511,7 @@ bool Gen::gen_expr(const Node& node) {
             last_type.base = pointed.base;
             last_type.struct_id = pointed.struct_id;
             if (pointed.is_array()) {
-                last_type = element_type(pointed);
-                last_type.pointers += 1;
+                last_type = array_decay(pointed);
             }
             return true;
         }
@@ -561,6 +563,11 @@ bool Gen::gen_expr(const Node& node) {
         }
         if (node.op == TStar) {
             const Type elem = element_type(last_type);
+            if (elem.is_array()) {
+                // *p of a pointer to an array (Round 39): the array, used as a value, is the address of its first element.
+                last_type = array_decay(elem);
+                return true;
+            }
             last_type = elem;
             if (load_float_from_rax(elem)) return true;
             load_from_rax(std::max(1, size_of(elem)), elem.is_unsigned);
@@ -599,6 +606,10 @@ bool Gen::gen_expr(const Node& node) {
                 if (local->reg != 0 && !is_bool_type(local->type)) {
                     if (!gen_expr(node.kids[1])) return false;
                     convert(last_type, local->type);
+                    // `unsigned char c = p[i];` kept in a register: the value is cut to the local's width, as a store to
+                    // its slot does (Round 34; before, 0xFF read as -1 stayed -1 at /O1 and /O2: silent wrong sums).
+                    const int width = slot_width(*local);
+                    if (width < 4) extend_reg(0, width, local->type.is_unsigned);
                     mov_reg_eax(local->reg);
                     return true;
                 }
@@ -739,7 +750,11 @@ bool Gen::gen_expr(const Node& node) {
             const int mark_depth = temp_depth;
             if (!gen_addr(node.kids[0])) return false;
             const Type target = last_type;
-            if (target.base == 3 && target.pointers == 0 && !target.is_array() && !fits_register(target)) {
+            // An array member copied whole (the implicit copy constructor's `this->f = o.f` for `bool f[3]`; Round 33):
+            // its bytes, as for a big struct. Before, nothing useful was stored (silent wrong copies).
+            const bool array_copy = target.is_array() && target.pointers == 0 && !target.is_ref && node.number == 1 &&
+                                    node.kids[1].kind != Node::Call;
+            if (array_copy || (target.base == 3 && target.pointers == 0 && !target.is_array() && !fits_register(target))) {
                 const int dest = spill_addr();
                 if (!error.empty()) return false;
                 if (node.kids[1].kind == Node::Call) {
@@ -957,7 +972,17 @@ bool Gen::gen_expr(const Node& node) {
         }
         Local* fp_local = node.text.empty() ? nullptr : find_local(node);
         if (fp_local != nullptr && fp_local->type.func_id < 0) fp_local = nullptr;
-        const bool indirect = node.text.empty() || fp_local != nullptr;
+        // A global (or namespace-scope) variable that holds a function pointer, called by its name ([expr.call] 1;
+        // Round 33, BehaviorTreeRunner.cpp's `g_pauseHook(*this, nodeId)`): its value is the target. Before, "unknown
+        // function".
+        Global* fp_global = nullptr;
+        if (fp_local == nullptr && !node.text.empty() && find_func(node.text) == nullptr) {
+            fp_global = find_global(node.text);
+            if (fp_global != nullptr && !(fp_global->type.func_id >= 0 && fp_global->type.pointers == 1 &&
+                                          !fp_global->type.is_array()))
+                fp_global = nullptr;
+        }
+        const bool indirect = node.text.empty() || fp_local != nullptr || fp_global != nullptr;
         FuncDecl* fn = nullptr;
         FuncType sig;
         int callee_slot = 0;
@@ -979,6 +1004,18 @@ bool Gen::gen_expr(const Node& node) {
                 return false;
             }
             sig = (*func_types)[static_cast<size_t>(fp_local->type.func_id)];
+            callee_slot = spill();
+            if (!error.empty()) return false;
+        } else if (fp_global != nullptr) {
+            Node name;
+            name.kind = Node::Name;
+            name.text = node.text;
+            if (!gen_expr(name)) return false;
+            if (func_types == nullptr || static_cast<size_t>(fp_global->type.func_id) >= func_types->size()) {
+                error = "call target is not a function";
+                return false;
+            }
+            sig = (*func_types)[static_cast<size_t>(fp_global->type.func_id)];
             callee_slot = spill();
             if (!error.empty()) return false;
         } else if (indirect) {
@@ -1037,7 +1074,7 @@ bool Gen::gen_expr(const Node& node) {
                 hidden = current->sret_off;
                 hidden_ptr = true;
             } else {
-                error = "large struct return has no destination";
+                error = "large struct return has no destination: a call of " + node.text;
                 return false;
             }
         }
@@ -1072,6 +1109,22 @@ bool Gen::gen_expr(const Node& node) {
             saved_types.push_back(last_type);
             saved.push_back(spill());
             if (!error.empty()) return false;
+        }
+        // Every argument is evaluated: the by-value objects the caller made are handed over to the callee, whose own
+        // record destroys them from here on (Node::handoff; Round 37). mov qword [rbp+record+8], 5.
+        for (size_t arg_i = 0; arg_i < nargs; ++arg_i) {
+            const Node& a = node.kids[arg0 + arg_i];
+            if (a.handoff.empty()) continue;
+            Local* rec = find_local(a.handoff);
+            if (rec == nullptr) {
+                error = "the exception record of an argument was not found";
+                return false;
+            }
+            b(0x48);
+            b(0xC7);
+            b(0x85);
+            disp(rec->offset + 8);
+            u32(5);
         }
         const int reg_base = sret ? 1 : 0;
         for (int i = static_cast<int>(saved.size()) - 1; i >= 0; --i) {
@@ -1282,8 +1335,7 @@ bool Gen::gen_expr(const Node& node) {
             --temp_depth;
             last_type = left_type;
             if (last_type.is_array()) {
-                last_type = element_type(last_type);
-                last_type.pointers += 1;
+                last_type = array_decay(last_type);
                 last_type.array_len = -1;
             }
             return true;
@@ -1310,8 +1362,7 @@ bool Gen::gen_expr(const Node& node) {
             --temp_depth;
             last_type = left_type;
             if (last_type.is_array()) {
-                last_type = element_type(last_type);
-                last_type.pointers += 1;
+                last_type = array_decay(last_type);
                 last_type.array_len = -1;
             }
             return true;

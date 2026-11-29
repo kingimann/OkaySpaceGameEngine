@@ -140,7 +140,8 @@ here now, so "where does my script start?" has one answer. The test checks it.
 | **Online** | Multiplayer | Host or join, rooms and invites, browse servers, matchmaking, messages, synced objects, players and matches. | Hosting & Joining, Online Rooms & Invites, Server Browser, Matchmaking & Relay, Messages & RPC, Synced Objects & Variables, Players & Matches |
 |  | Steam | Steam achievements, stats, lobbies, friends, cloud files and the workshop. | Achievements & Stats, Lobbies & Friends, Cloud & Workshop |
 |  | Server Security | Anti-cheat: validate what clients send, rate limits, kicks and budgets. |  |
-|  | Accounts & Online Saves | Log in, cloud saves, leaderboards and PlayFab. | Accounts, Cloud Saves, Leaderboards & PlayFab |
+|  | Accounts & Online Saves | Log in, cloud saves, leaderboards, PlayFab and live updates. | Accounts, Cloud Saves, Leaderboards & PlayFab, Live Updates |
+| **Your Nodes** | Custom | Nodes you made yourself in a script, and your custom versions of built-in blocks. |  |
 | **Debugging** | Debug | Messages for you while building, not for the player. |  |
 <!-- topics:end -->
 
@@ -251,7 +252,7 @@ the keys and `tests/test_vs_categories.cpp` checks the format.
 - `extra` — more search words, or `""`
 - pin arrays only for pins whose words change (`Old` becomes `Previous`)
 
-`Registry()` in `editor/VisualScriptEditor.hpp` applies this table when the
+`VsBuiltinRegistry()` (read through `Registry()`) in `editor/VisualScriptModel.hpp` applies this table when the
 editor starts. Do not paste the friendly title into the big registry list;
 that list is the file token and the fallback. The table is the name people see.
 
@@ -363,5 +364,5 @@ sound). Online nodes run with no session and must report or return a value; the
 ones that would open a connection are built only. Event nodes are fired by what
 raises them. A node that does none of this fails the test, so it has to be fixed
 or hidden from the Add Node menu (its factory stays so old graphs still load).
-Ten online nodes are hidden that way for now, in `kHiddenUntilTested` in `editor/VisualScriptPalette.hpp` with a reason each: `Fn.net_join_link`, `Fn.net_pin_host` and the eight PlayFab `Fn.pf_*` nodes. The registry test asserts that list, so it cannot grow quietly.
+Ten online nodes are hidden that way for now, in `kHiddenUntilTested` in `editor/VisualScriptPaletteModel.hpp` with a reason each: `Fn.net_join_link`, `Fn.net_pin_host` and the eight PlayFab `Fn.pf_*` nodes. The registry test asserts that list, so it cannot grow quietly.
 `tests/vs_registry_known_gaps.inc` is the list of exceptions and is empty.

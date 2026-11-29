@@ -169,6 +169,10 @@ public:
         m_hasPendingText = false; m_pendingText.clear(); m_pendingTextAfter = {};
     }
     bool HasPendingLoad() const { return m_hasPendingLoad; }
+    /// A program-wide hook run at the end of a frame just before a requested file load (RequestLoad) replaces a scene: it gets the
+    /// path and returns the path to load (the same one, or another). Empty = no hook. Live Updates sets it in the exported game: a
+    /// scene load is the "loading screen" moment where a waiting content version may be applied, and the scene then comes from it.
+    static std::function<std::string(const std::string& path)>& BeforeFileLoad();
     /// Why the last RequestLoad / RequestLoadText applied by Update failed (it was also
     /// printed to stderr); empty after a load that worked. The scene is untouched by a failed load.
     const std::string& LastLoadError() const { return m_lastLoadError; }
@@ -384,6 +388,11 @@ public:
             if (T* c = go->GetComponent<T>()) return c;
         return nullptr;
     }
+
+    /// Set by the UI kit's Event System when one runs: true while the pointer is over UI that keeps its clicks
+    /// from world objects. DispatchPointer then sends no mouse messages to world objects. Null: never.
+    using WorldPointerFilter = bool (*)(Scene& scene);
+    static inline WorldPointerFilter worldPointerFilter = nullptr;
 
     /// The camera used for rendering. Set automatically by Camera::Awake.
     Camera* mainCamera = nullptr;

@@ -37,7 +37,7 @@ void ResizableNextWindow(float minW, float minH) { g_resizeNext = true; g_resize
 // SetNextWindowBgAlpha: scale the alpha of the body geometry a window just drew (vertices from `from` on); the title bar and the content are drawn after and are not touched.
 static void scaleBodyAlpha(int from, float a) {
     if (!(a >= 0.0f) || a >= 1.0f || g_toOverlay) return;
-    for (int i = from; i < g_nv; ++i) g_verts[i].color.a = (Uint8)(g_verts[i].color.a * a + 0.5f);
+    for (int i = from; i < g_nv; ++i) g_verts[i].color.a = (unsigned char)(g_verts[i].color.a * a + 0.5f);
 }
 
 namespace {
@@ -195,6 +195,7 @@ bool Begin(const char* title, float x, float y, float w, float h, bool* p_open) 
     if (!g_in.blocked && !hidden && pointIn(g_in.mouseX, g_in.mouseY, wx, wy, w, bodyH)) g_ptrOverWindow = true;
     g_curWin = CurWin{true, id, wx, wy, w, bodyH, slot != nullptr && (slot->lastFrame == 0 || slot->lastFrame + 1 < g_frameCount)};   // appearing: never drawn, or not on the frame before
     g_curWin.z = slot ? slot->z : 0;
+    g_curWin.noNav = (wf & (Window_NoNav | Window_NoNavInputs)) != 0;   // a canvas that keeps Tab and the arrows for itself (the Scene view)
     if (title) std::snprintf(g_curWin.title, sizeof g_curWin.title, "%s", title);
     if (slot) { slot->lastFrame = g_frameCount; if (title) std::snprintf(slot->title, sizeof slot->title, "%s", title); }
     if (!hidden) registerWindowRect(id, g_curWin.z, wx, wy, w, bodyH);
@@ -352,6 +353,7 @@ void End() {
         if (g_we.hidden && g_nwrec > 0 && g_wrec[g_nwrec - 1].id == g_we.id) {   // the measuring frame leaves no trace
             const WinRec& r = g_wrec[--g_nwrec];
             g_nv = r.v0; g_ni = r.i0; g_nspans = r.ns0; g_curClipOn = r.clipOn; g_curClipRect = r.clip; g_curTex = r.tex;
+            fontRunsRewind(false, g_nv);
         }
         g_we = WinEnd();
     }
@@ -369,6 +371,7 @@ void SetNextWindowPos(Vec2 pos, Cond cond, Vec2 pivot) {
     g_nextWinPos = NextWin{true, pos.x, pos.y, (int)cond, px, py};
 }
 void SetNextWindowSize(Vec2 size, Cond cond) { g_nextWinSize = NextWin{true, size.x, size.y, (int)cond}; }
+void ui_core::clearNextWindowData() { g_nextWinPos.set = g_nextWinSize.set = false; g_nextWinFocus = false; g_nextCollapse = NextCollapse(); g_nextBgAlpha = -1.0f; }
 
 // A window's id is hashed from a fixed seed (as Begin does), whatever widget ids were being built before.
 static int windowId(const char* title) { const auto saved = g_lay.seed; g_lay.seed = 0; const int id = hashLabel(title); g_lay.seed = saved; return id; }
@@ -384,17 +387,17 @@ bool Begin(const char* title, bool* p_open, int flags) {
         if (g_nextWinFocus) { g_nextWinFocus = false; SetWindowFocus(title); }   // SetNextWindowFocus on a docked window: its tab is chosen first
         g_dockRouted = true; return DockBegin(title, p_open, flags);
     }
-    if (!title) { g_nextWinPos.set = g_nextWinSize.set = false; g_nextWinFocus = false; g_nextCollapse = NextCollapse(); g_nextBgAlpha = -1.0f; return false; }
+    if (!title) { clearNextWindowData(); return false; }
     const int id = windowId(title);
     WinSlot* slot = nullptr; bool created = false;
     for (WinSlot& ws : g_wins) if (ws.used && ws.id == id) { slot = &ws; break; }
     if (!slot) for (WinSlot& ws : g_wins) if (!ws.used) { created = true; ws.used = true; ws.id = id; ws.x = 60.0f; ws.y = 60.0f; ws.w = 320.0f; ws.h = 240.0f; ws.sized = true; slot = &ws; break; }
     NextWin np = g_nextWinPos, ns = g_nextWinSize;
     g_nextWinPos.set = g_nextWinSize.set = false;
-    if (np.set && (np.pivX != 0.0f || np.pivY != 0.0f)) {   // SetNextWindowPos with a pivot: move the point of the window that sits at the position
-        const float pw = ns.set ? ns.x : (slot && slot->sized ? slot->w : 320.0f), ph = ns.set ? ns.y : (slot && slot->sized ? slot->h : 240.0f);
-        np.x -= np.pivX * pw; np.y -= np.pivY * ph;
-    }
+    // SetNextWindowPos with a pivot: the point at (pivX, pivY) of the window's size sits at the position. With a slot the size is the one
+    // the window is drawn at this frame, worked out below once it is known; without one, the asked size.
+    const bool pivot = np.set && (np.pivX != 0.0f || np.pivY != 0.0f);
+    if (pivot && !slot) { np.x -= np.pivX * (ns.set ? ns.x : 320.0f); np.y -= np.pivY * (ns.set ? ns.y : 240.0f); }
     bool pin = false;
     if (slot) {
         const bool appearing = (slot->lastFrame == 0 || slot->lastFrame + 1 < g_frameCount);      // not drawn on the frame before
@@ -404,7 +407,8 @@ bool Begin(const char* title, bool* p_open, int flags) {
             if (take) init = true;
             return take;
         };
-        if (apply(np, slot->posInit)) { slot->x = np.x; slot->y = np.y; pin = (np.cond == Cond_Always); }
+        const bool posTaken = apply(np, slot->posInit);
+        if (posTaken) { slot->x = np.x; slot->y = np.y; pin = (np.cond == Cond_Always); }
         if (apply(ns, slot->sizeInit)) {
             slot->w = ns.x; slot->h = ns.y; slot->sized = true;
             // Dear ImGui's documented rule: an axis of 0 asks for an auto-fit on that axis. The window is measured once (its first frame
@@ -429,6 +433,20 @@ bool Begin(const char* title, bool* p_open, int flags) {
         if (created) slot->posInit = slot->sizeInit = true;            // a window that exists has had its first use (FirstUseEver / Once are spent)
         if (flags & Window_NoMove) pin = true;
         if (!slot->sized) { slot->w = 320.0f; slot->h = 240.0f; slot->sized = true; }
+        // The pivot with the size the window is drawn at: an auto-resizing window that was measured takes its content's size in the core
+        // Begin (slot->w / h still hold last frame's, or a SetNextWindowSize that auto-resize overrides). One still to be measured is not
+        // shown this frame; a position kept only once (Once, FirstUseEver, Appearing) is placed again when the measured size is known.
+        const bool autoRes = (flags & Window_AlwaysAutoResize) != 0;
+        const bool measuring = (autoRes && !slot->measured) || slot->fitAxes != 0;
+        const float drawW = autoRes && slot->measured ? slot->autoW : slot->w, drawH = autoRes && slot->measured ? slot->autoH : slot->h;
+        if (posTaken && pivot) {
+            slot->x = np.x - np.pivX * drawW; slot->y = np.y - np.pivY * drawH;
+            slot->pivPending = measuring; slot->pivAtX = np.x; slot->pivAtY = np.y; slot->pivX = np.pivX; slot->pivY = np.pivY;
+        } else if (posTaken) slot->pivPending = false;
+        else if (slot->pivPending && !measuring) {
+            slot->x = slot->pivAtX - slot->pivX * drawW; slot->y = slot->pivAtY - slot->pivY * drawH;
+            slot->pivPending = false;
+        }
     }
     const float x = slot ? slot->x : (np.set ? np.x : 60.0f), y = slot ? slot->y : (np.set ? np.y : 60.0f);
     const float w = slot ? slot->w : (ns.set ? ns.x : 320.0f), h = slot ? slot->h : (ns.set ? ns.y : 240.0f);
@@ -548,6 +566,8 @@ WindowInfo FindWindowByID(unsigned id) {
         std::snprintf(wi.Name, sizeof wi.Name, "%s", ws.title); wi.Pos = wi.pos; wi.Size = wi.size; wi.ID = (unsigned)ws.id;
         break;
     }
+    if (!wi.found)   // a docked tab never drawn yet: the window table knows it from the dock layout (FindWindowByName does the same)
+        if (const WindowRef* r = FindWindowRefByID(id); r && r->Name[0] && IsWindowDocked(r->Name)) { wi = FindWindowByName(r->Name); wi.ID = id; }
     return wi;
 }
 bool AnyWindowFocused() { return g_focusWin != 0; }
@@ -582,8 +602,16 @@ bool BeginChild(const char* id, float w, float h, bool border) {
 // the content one frame behind (a positive size.y is the smallest height), the other flags are accepted. The Dear ImGui-faithful form below
 // is used while StyleVar_FramedWidgets is pushed.
 static bool beginChildFlagsImGui(const char* id, Vec2 size, int flags);
-bool BeginChild(const char* id, Vec2 size, int childFlags, int /*windowFlags*/) {
-    if (g_framedWidgets) return beginChildFlagsImGui(id, size, childFlags);
+static bool beginChildFlags(const char* id, Vec2 size, int childFlags);
+bool BeginChild(const char* id, Vec2 size, int childFlags, int windowFlags) {
+    const int depth = g_childTop;
+    const bool shown = g_framedWidgets ? beginChildFlagsImGui(id, size, childFlags) : beginChildFlags(id, size, childFlags);
+    // Window_NoNav / Window_NoNavInputs on a child: its controls are left out of the Tab order (the Project panel's tree and tiles keep
+    // the arrow keys for themselves)
+    if (g_childTop == depth + 1 && depth < 8) g_nav.childOff[depth] = (windowFlags & (Window_NoNav | Window_NoNavInputs)) != 0;
+    return shown;
+}
+static bool beginChildFlags(const char* id, Vec2 size, int childFlags) {
     if (!id || !g_lay.active) return false;
     float h = std::isfinite(size.y) ? size.y : 0.0f;
     float w = std::isfinite(size.x) ? size.x : 0.0f;

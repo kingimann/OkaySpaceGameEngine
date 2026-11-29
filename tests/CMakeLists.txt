@@ -5778,3 +5778,20 @@ add_executable(test_editor_preview_framing test_editor_preview_framing.cpp)   # 
 target_include_directories(test_editor_preview_framing PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 target_link_libraries(test_editor_preview_framing PRIVATE okay::engine)
 add_test(NAME editor_preview_framing COMMAND test_editor_preview_framing)
+
+# OkayLive round 1 (module:stream, docs/engine/okaylive_plan.md): the event model, the simulator, the command parser,
+# cooldowns and moderation, the viewer table, the hub, and a 100k-message stress run. Pure logic: built from the stream
+# sources alone (not okay::engine), so these tests build in seconds.
+set(OKAY_STREAM_TEST_SOURCES
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamEvents.cpp ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamText.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamCommands.cpp ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamModeration.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/ViewerTable.cpp ${PROJECT_SOURCE_DIR}/engine/src/Stream/SimProvider.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamHub.cpp)
+add_library(okay_stream_testlib STATIC ${OKAY_STREAM_TEST_SOURCES})
+target_compile_features(okay_stream_testlib PUBLIC cxx_std_17)
+target_include_directories(okay_stream_testlib PUBLIC ${PROJECT_SOURCE_DIR}/engine/include)
+foreach(_okl events sim parser rules viewers hub stress)
+    add_executable(test_okaylive_${_okl} test_okaylive_${_okl}.cpp)
+    target_link_libraries(test_okaylive_${_okl} PRIVATE okay_stream_testlib)
+    add_test(NAME okaylive_${_okl} COMMAND test_okaylive_${_okl})
+endforeach()

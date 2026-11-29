@@ -66,7 +66,7 @@ file does not exist yet: other agents are merging the copies into it. Until it l
 | Health of any object | `Components/Damage.hpp` (body in `engine/src/Components/Damage.cpp`) | `okay::HealthOf`, `DealDamage` | `float h, m; if (HealthOf(go, h, m)) ...` |
 | Typed events | `Core/EventBus.hpp` | `okay::EventBus` (`Subscribe`, `Publish`) | `bus.Subscribe<PlayerDied>(fn); bus.Publish(PlayerDied{id});` |
 | Messages to ActionLists | planned one broadcast helper next to `Components/ActionList.hpp` (dedup in progress). Do not write another `FindObjectsOfType<ActionList>` + `ReceiveMessage` loop | `ActionList::ReceiveMessage` | planned |
-| String helpers (Trim, split, lower case) | `Core/StringUtil.hpp` (ASCII only) | `okay::str::Trim`, `SplitTrimmed`, `LowerAscii`, `UpperAscii`, `EqualsNoCaseAscii`, `HexDigitValue` | `auto parts = str::SplitTrimmed("a, b,,c", ',');  // {"a", "b", "c"}` |
+| String helpers (Trim, split, lower case) | `Core/StringUtil.hpp` (ASCII only) | `okay::str::Trim`, `SplitTrimmed`, `SplitLines` (keeps each line as written), `LowerAscii`, `UpperAscii`, `EqualsNoCaseAscii`, `HexDigitValue` | `auto parts = str::SplitTrimmed("a, b,,c", ',');  // {"a", "b", "c"}` |
 | Two-bone IK | `Math/TwoBoneIK.hpp` | `okay::SolveTwoBoneIK`, `SolveTwoBoneIKSoft` | `SolveTwoBoneIK(root, upper, lower, target, pole, mid, end);` |
 | Swing and twist split, joint limits | `Animation/JointLimit.hpp` | `okay::TwistAbout` | `float deg; Quat twist = TwistAbout(q, axis, deg);` |
 | Convex contact (GJK, EPA) | `Physics/ConvexContact.hpp` | `okay::ConvexContact`, `convex_detail::Epa` | `ConvexHit hit = ConvexContact(supportA, supportB);` |

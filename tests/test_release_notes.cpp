@@ -11,6 +11,12 @@ namespace R = okay::relnotes;
 
 int main() {
     RUN_SUITE("release notes parser");
+    {   // the shared line splitter the reader uses (okay::str::SplitLines): lines kept as written, no line after a final newline
+        const std::vector<std::string> a = okay::str::SplitLines("a\n  b\n"), b = okay::str::SplitLines("x\r\n\ny"), c = okay::str::SplitLines("");
+        CHECK(a.size() == 2 && a[0] == "a" && a[1] == "  b");
+        CHECK(b.size() == 3 && b[0] == "x\r" && b[1].empty() && b[2] == "y");
+        CHECK(c.empty());
+    }
     {   // a release with no section words: one list, no heading
         const R::Notes n = R::Parse({"Browser: our own web browser", "Editor: Command Line panel", "Voice chat uses shared code"});
         CHECK(n.sections.size() == 1);

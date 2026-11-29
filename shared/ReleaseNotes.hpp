@@ -38,16 +38,7 @@ namespace detail {
 
 using okay::str::LowerAscii;   // the shared string helpers (Core/StringUtil.hpp, rule 19c)
 using okay::str::Trim;
-inline std::vector<std::string> SplitLines(const std::string& t) {
-    std::vector<std::string> out;
-    for (std::size_t s = 0; s <= t.size();) {
-        std::size_t e = t.find('\n', s);
-        if (e == std::string::npos) { if (s < t.size()) out.push_back(t.substr(s)); break; }
-        out.push_back(t.substr(s, e - s));
-        s = e + 1;
-    }
-    return out;
-}
+using okay::str::SplitLines;
 inline std::string CutBullet(std::string s) {
     if (s.size() <= kMaxBulletBytes) return s;
     std::size_t cut = kMaxBulletBytes;

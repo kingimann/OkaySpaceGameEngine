@@ -60,6 +60,19 @@ inline std::vector<std::string> SplitTrimmed(const std::string& s, char sep) {
     return out;
 }
 
+// `text` cut into its lines at each '\n', each line kept exactly as written (indent kept, a trailing '\r' too); no line after a
+// final '\n': "a\n  b\n" -> {"a", "  b"}. For readers that care about indentation (the release notes' wrapped bullets).
+inline std::vector<std::string> SplitLines(const std::string& text) {
+    std::vector<std::string> out;
+    for (std::size_t a = 0; a <= text.size();) {
+        const std::size_t b = text.find('\n', a);
+        if (b == std::string::npos) { if (a < text.size()) out.push_back(text.substr(a)); break; }
+        out.push_back(text.substr(a, b - a));
+        a = b + 1;
+    }
+    return out;
+}
+
 // The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
 inline int HexDigitValue(char c) {
     if (c >= '0' && c <= '9') return c - '0';

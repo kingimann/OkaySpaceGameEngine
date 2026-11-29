@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace okayms {
@@ -23,10 +24,16 @@ struct ImportedSymbol {
     std::string dll;
     std::string name;
     uint16_t hint = 0;
+    // A variable (an import library's DATA or CONST member): only __imp_<name> is defined, no call stub.
+    bool data = false;
 };
 
 struct LinkOptions {
+    // The entry point symbol. Empty: link_with_libraries picks one like link.exe does (mainCRTStartup,
+    // WinMainCRTStartup or _DllMainCRTStartup by subsystem, or GNU's DllMainCRTStartup), or "entry" when an object
+    // defines that (okay-ms's own programs).
     std::string entry = "entry";
+    bool no_entry = false;  // /NOENTRY: AddressOfEntryPoint is zero (a DLL with no DllMain)
     std::vector<ImportedSymbol> imports;
     uint64_t image_base = 0x140000000ULL;
     uint32_t section_alignment = 0x1000;
@@ -51,6 +58,23 @@ struct LinkOptions {
     // When set, the image gets one IMAGE_DEBUG_DIRECTORY of type
     // IMAGE_DEBUG_TYPE_CODEVIEW (2) and a small RSDS record. There is no PDB.
     bool debug = false;
+    // Directories searched for the libraries that objects name with /DEFAULTLIB in their .drectve section.
+    std::vector<std::string> library_paths;
+    bool no_default_libraries = false;            // /NODEFAULTLIB
+    std::vector<std::string> no_default_library;  // /NODEFAULTLIB:name
+    std::vector<std::string> includes;            // /INCLUDE:symbol: symbols that must be linked in
+    // /ALTERNATENAME:from=to: a symbol still undefined at the end takes the definition of another.
+    std::vector<std::pair<std::string, std::string>> alternate_names;
+    // Alignments of common symbols asked for by GNU's .drectve "-aligncomm:name,log2" (name, bytes).
+    std::vector<std::pair<std::string, uint32_t>> common_alignments;
+    // When set, /VERBOSE: which archive member was pulled in and why, the default libraries opened, the .drectve
+    // options that were ignored.
+    std::string* verbose = nullptr;
+    // When set, receives the export list as linked: the given exports plus the /EXPORT options in objects' .drectve
+    // sections (GNU's __declspec(dllexport) writes those). The driver writes the import library from it.
+    std::vector<std::string>* exports_out = nullptr;
+    // When set, warnings (things link.exe also warns about) are appended here, one per line.
+    std::string* warnings = nullptr;
 };
 
 // map_text, when not null, receives a text map: the preferred base, each

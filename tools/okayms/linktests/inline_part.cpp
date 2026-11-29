@@ -27,6 +27,12 @@ std::string GreetingFromPart() {
     Greeting() += "!";
     return Greeting();
 }
+// Round 41: the out-of-class inline static members are the main file's objects.
+int LogLikeFromPart() {
+    LogLike::level += 4;
+    LogLike::tag += "-part";
+    return LogLike::level;
+}
 // Round 38: the startup values were made once, by whichever file started first.
 int StartupFromPart() {
     g_text += "+part";

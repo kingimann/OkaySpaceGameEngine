@@ -41,6 +41,18 @@ if [ -d cmd ]; then
   done
 fi
 
+# OKAYMS_RUNNER=own: run the test programs with our own okay-winrun (tools/okaywinrun) instead of Wine. The tests call
+# `wine <program>`; okay-winrun is put first on PATH under that command name, so no test changes. A program that imports
+# a function okay-winrun does not have is refused with exit 127 and the list of what is missing.
+cc -O2 -pthread -I ../../engine/include ../okaywinrun/*.cpp -o build/okay-winrun
+if [ "${OKAYMS_RUNNER:-wine}" = "own" ]; then
+  mkdir -p build/runner
+  ln -sf ../okay-winrun build/runner/wine
+  PATH="$(pwd)/build/runner:$PATH"
+  export PATH
+  echo "test programs run with okay-winrun (OKAYMS_RUNNER=own)"
+fi
+
 # The tests write their programs to fixed folders under /tmp (/tmp/okayms-el, /tmp/okayms-r30, ...). Two suites run at
 # once on one machine (two worktrees) overwrote each other's files there: test_engine_link then read a half-written
 # output file and reported "output differs from g++" (Round 31). One suite at a time: the others wait for this lock.

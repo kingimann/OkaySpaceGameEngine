@@ -32,7 +32,7 @@ This page builds on what exists: the editor split process (Part B, `scripts/chec
 and `docs/SYSTEMS.md` (the named systems), the code index (`docs/engine/code_index.md`), the shared-code table
 (`docs/engine/shared_code.md`) and the engine modules of PR #1158 (`engine/modules/*/module.okaymodule`,
 `cmake/OkayModules.cmake`, `scripts/check_modules.py`, its page `docs/engine/modular_engine.md`; on `main`
-since, 40 modules on 2026-11-29). It does not add a second process: every batch below is a "move" in the sense of Part B.
+since, 39 modules on 2026-11-29 after the empty `ecs` module was deleted). It does not add a second process: every batch below is a "move" in the sense of Part B.
 
 # Part A: the whole engine
 
@@ -161,7 +161,7 @@ Include lines from one top folder into another (tests left out of the "bad" colu
 | launcher | shared 48, engine 26, okayui 6 | yes; never includes `editor/` |
 | player | engine 33, shared 13, okayui 1 | yes |
 | shared | engine 38, okayui 20 | yes; never includes a program folder |
-| **engine** | **shared 7** (15 lines in 9 files on 2026-11-29, after the N1 split; `shared/ContentPolicy.hpp` is new in the list) | no: `Net/NetworkManager.cpp`, `Net/DedicatedServer.cpp`, `Net/ClockCheck.cpp`, `Net/RelayServer.cpp` include `shared/AntiCheat*.hpp` and `shared/OfficialGame.hpp`; `Graphics/EmbeddedFont.cpp` includes `shared/EmbeddedFonts.hpp` (with `OkfDecode.hpp` and `RobotoFont.h`). The engine includes no `editor/`, `launcher/` or `player/` file. |
+| **engine** | **shared 7** (15 lines in 9 files on 2026-11-29, after the N1 split; `shared/ContentPolicy.hpp` is new in the list) | no: `Net/NetworkManager.cpp`, `Net/DedicatedServer.cpp`, `AntiCheat/ClockCheck.cpp`, `Net/RelayServer.cpp` include `okay/AntiCheat/` headers that need `shared/OfficialGame.hpp`; `Graphics/EmbeddedFont.cpp` includes `shared/EmbeddedFonts.hpp` (with `OkfDecode.hpp` and `RobotoFont.h`). The engine includes no `editor/`, `launcher/` or `player/` file. |
 | **okayui** (library part) | engine 23, shared 22 (tests), editor 24 (tests), launcher 1 (test) | partly: `okayui/src`, `render`, `soft` include `Platform/Painter.hpp`, `Platform/Platform.hpp`, `Graphics/TtfFont.hpp`, `Graphics/Font.hpp` (base layers, fine) and `UI/UIPainterSDL.hpp` (the engine's in-game UI: one layer too high); `okayui/screens` includes `Debug/ConsoleModel.hpp` and `shared/` (it is program-level code living in the library folder) |
 | tools | engine 20, editor 3, shared 1 | tools may include anything |
 
@@ -240,7 +240,7 @@ most are fine, such as `Is`, `At`, `Id`, `Of`; these are not):
 | `engine/src/Core/FrameRecord.cpp:128` | `F(fmt, v)` | formats one number with a printf format into a string |
 | `engine/src/Input/InputAsset.cpp:35` | `F(float)` | writes a float as `%g` text |
 | `engine/src/Script/EngineApiInternal.hpp:73` | `F(const Value&)` | reads a script value as a float |
-| `shared/AntiCheatBackend.hpp:405` | `B(o, k)` | reads the yes/no field `k` of a JSON object |
+| `engine/include/okay/AntiCheat/AntiCheatBackend.hpp:405` | `B(o, k)` | reads the yes/no field `k` of a JSON object |
 | `engine/include/okay/Components/SurvivalSystems.hpp:165-166` | `P(k, v)`, `G(k, def)` | save and load one float setting in Prefs |
 | `engine/include/okay/Components/VehicleControlScheme.hpp:30-34` | `K`, `M`, `B`, `A`, `T` | make a key, mouse, pad button, pad axis and trigger binding |
 | `editor/ProjectBrowser.cpp:21-22` | `P(s)`, `U(p)` | text to a file path, and a file path to UTF-8 text |
@@ -273,7 +273,7 @@ command line, or players' settings. Changing one breaks old projects or tools. A
 | Command-line flags | 45 | editor 25, launcher 8, player 12 (`"--..."` in each `main`) | `--selftest`, `--build-game`, `--join` |
 | Environment variables | about 302 | `getenv("...")` and `"OKAY_..."` strings | `OKAY_UI_BACKEND` |
 | Saved settings keys | 63 literal keys (more built at run time) | `Prefs::Set*/Get*("...")` | survival settings |
-| Engine include paths and module names | 726 headers, 40 modules | `okay/<Folder>/<File>.hpp`; `engine/modules/*` (PR #1158) | `okay/Render/Mesh.hpp` |
+| Engine include paths and module names | 726 headers, 39 modules | `okay/<Folder>/<File>.hpp`; `engine/modules/*` (PR #1158) | `okay/Render/Mesh.hpp` |
 
 Also frozen and not counted: network message layouts, the Supabase table and column names (`docs/sql/`), the keys
 of `versions.json` and other release files, save game files, and the CMake option names (`OKAY_BUILD_EDITOR`...).

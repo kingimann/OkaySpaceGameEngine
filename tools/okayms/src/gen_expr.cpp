@@ -301,10 +301,14 @@ bool Gen::gen_expr(const Node& node) {
             return true;
         }
         if (FuncDecl* fn = find_func(node.text)) {
+            // lea rax, [rip+f]; an imported function's address is the value in its import slot ("dllimport, dllexport":
+            // the address of a dllimport function is read through __imp_f; Round 41, before "missing symbol f"):
+            // mov rax, [rip+__imp_f].
+            const std::string sym = fn->symbol.empty() ? fn->name : fn->symbol;
             b(0x48);
-            b(0x8D);
+            b(fn->imported ? 0x8B : 0x8D);
             b(0x05);
-            relocs.push_back({0, static_cast<uint32_t>(text.size()), fn->symbol.empty() ? fn->name : fn->symbol, kRelAmd64Rel32});
+            relocs.push_back({0, static_cast<uint32_t>(text.size()), fn->imported ? "__imp_" + sym : sym, kRelAmd64Rel32});
             u32(0);
             last_type = Type{};
             last_type.pointers = 1;
@@ -486,9 +490,17 @@ bool Gen::gen_expr(const Node& node) {
                 if (!error.empty()) return false;
             }
             if (w64) b(0x48);
-            b(0x83);
-            b(node.op == TPlusPlus ? 0xC0 : 0xE8);
-            b(static_cast<uint8_t>(step));
+            if (step >= -128 && step <= 127) {
+                b(0x83);  // add/sub eax or rax, imm8 (sign-extended)
+                b(node.op == TPlusPlus ? 0xC0 : 0xE8);
+                b(static_cast<uint8_t>(step));
+            } else {
+                // add/sub eax or rax, imm32. Round 41: a pointer to a class of 128 bytes or more stepped by the low byte
+                // of its size as a signed imm8 (224 became -32; a range-for over std::vector<BodyData>, 352 bytes, in
+                // engine/src/Physics/Core/World.cpp stepped 96 bytes and ran past the end).
+                b(node.op == TPlusPlus ? 0x05 : 0x2D);
+                u32(static_cast<uint32_t>(step));
+            }
             b(0x48);
             b(0x8B);
             b(0x8D);
@@ -580,7 +592,23 @@ bool Gen::gen_expr(const Node& node) {
     if (node.kind == Node::Assign) {
         if (node.kids.size() == 2 && node.kids[1].kind == Node::Block && node.kids[1].text == "init" &&
             node.kids[0].kind == Node::Name) {
-            if (Local* local = find_local(node.kids[0])) return store_init(local->type, local->offset, node.kids[1]);
+            if (Local* local = find_local(node.kids[0])) {
+                const Type& t = local->type;
+                if (t.array_len < 0 && !(t.base == 3 && t.pointers == 0) && !t.is_ref && node.kids[1].kids.size() <= 1) {
+                    // `int k{7};` and `int v{};` ([dcl.init.list] 3.10, 3.11): a plain assignment of the value (or of 0),
+                    // so a local kept in a register gets it there (Round 41: /O1 stored it to the stack slot only).
+                    Node plain = node;
+                    if (node.kids[1].kids.empty()) {
+                        plain.kids[1] = Node{};
+                        plain.kids[1].kind = Node::IntLit;
+                        plain.kids[1].type.base = 1;
+                    } else {
+                        plain.kids[1] = node.kids[1].kids[0];
+                    }
+                    return gen_expr(plain);
+                }
+                return store_init(local->type, local->offset, node.kids[1]);
+            }
             error = "initializer is not a local";
             return false;
         }
@@ -915,7 +943,7 @@ bool Gen::gen_expr(const Node& node) {
                 error = "va_start parameter was not found";
                 return false;
             }
-            const int slot = index + (current->sret ? 1 : 0);
+            const int slot = current->slot_of(index);
             const int home = 16 + (slot + 1) * 8;
             if (!gen_addr(node.kids[0])) return false;
             b(0x48);
@@ -1038,6 +1066,7 @@ bool Gen::gen_expr(const Node& node) {
             sig.ret = fn->ret;
             sig.params = fn->params;
             sig.vararg = fn->vararg;
+            sig.member = fn->member;
         }
         // A reference parameter of a pointer's signature is passed as its address (the parser took it), and a reference
         // result comes back as one.
@@ -1061,9 +1090,16 @@ bool Gen::gen_expr(const Node& node) {
             error = "too few arguments to " + node.text;
             return false;
         }
-        const bool sret = sig.ret.base == 3 && sig.ret.pointers == 0 && !fits_register(sig.ret);
+        // Microsoft's rule for a class result (class_result, Round 41): a member function takes the hidden pointer after
+        // `this`, also for a class that fits a register; that one is read back from a temporary slot after the call.
+        const ClassResult result = class_result(sig.ret, sig.member, fits_register(sig.ret));
+        const bool sret = result.mem;
         int hidden = 0;
         bool hidden_ptr = false;
+        if (result.small) {
+            hidden = spill();
+            if (!error.empty()) return false;
+        }
         if (sret) {
             if (sret_dest_set) {
                 hidden = sret_dest_off;
@@ -1126,9 +1162,8 @@ bool Gen::gen_expr(const Node& node) {
             disp(rec->offset + 8);
             u32(5);
         }
-        const int reg_base = sret ? 1 : 0;
         for (int i = static_cast<int>(saved.size()) - 1; i >= 0; --i) {
-            const int reg = i + reg_base;
+            const int reg = arg_slot(i, result.hidden(), sig.member);
             if (reg < 4) continue;
             b(0x48);
             b(0x8B);
@@ -1201,14 +1236,15 @@ bool Gen::gen_expr(const Node& node) {
         }
         reload_reg(6);
         reload_reg(7);
-        if (sret) {
+        if (result.hidden()) {
+            // lea (or mov, for the function's own hidden pointer) rcx or rdx, [rbp+hidden].
             b(0x48);
             b(hidden_ptr ? 0x8B : 0x8D);
-            b(0x8D);
+            b(hidden_slot(sig.member) == 0 ? 0x8D : 0x95);
             disp(hidden);
         }
         for (int i = 0; i < static_cast<int>(saved.size()); ++i) {
-            const int reg = i + reg_base;
+            const int reg = arg_slot(i, result.hidden(), sig.member);
             const Type& at = saved_types[static_cast<size_t>(i)];
             const bool fp = at.pointers == 0 && (at.base == 5 || at.base == 6);
             if (fp && reg >= 0 && reg < 4) {
@@ -1224,7 +1260,7 @@ bool Gen::gen_expr(const Node& node) {
         }
         if (sig.vararg) {
             for (int i = 0; i < static_cast<int>(saved.size()); ++i) {
-                const int reg = i + reg_base;
+                const int reg = arg_slot(i, result.hidden(), sig.member);
                 const Type& at = saved_types[static_cast<size_t>(i)];
                 if (at.pointers != 0 || (at.base != 5 && at.base != 6) || reg < 0 || reg >= 4) continue;
                 b(0x66);
@@ -1286,6 +1322,19 @@ bool Gen::gen_expr(const Node& node) {
             b(hidden_ptr ? 0x8B : 0x8D);
             b(0x85);
             disp(hidden);
+        } else if (result.small) {
+            // The small class's bytes from the slot the callee filled: movzx eax, byte/word; mov eax; mov rax.
+            const int bytes = size_of(sig.ret);
+            if (bytes == 8) b(0x48);
+            if (bytes <= 2) {
+                b(0x0F);
+                b(bytes == 1 ? 0xB6 : 0xB7);
+            } else {
+                b(0x8B);
+            }
+            b(0x85);
+            disp(hidden);
+            promote(&last_type);
         } else {
             promote(&last_type);
         }

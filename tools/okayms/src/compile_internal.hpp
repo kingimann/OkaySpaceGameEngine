@@ -164,7 +164,32 @@ struct FuncType {
     Type ret{};
     std::vector<Type> params;
     bool vararg = false;
+    bool member = false;  // a non-static member function's signature: params[0] is `this` (FuncDecl::member)
 };
+
+// How a function gives back a class result (Microsoft's "x64 calling convention" page, return values; Round 41).
+// A function that is not a member (or a static member) returns a class of 1, 2, 4 or 8 bytes in RAX and a bigger one
+// through a hidden pointer, the first argument. A non-static member function returns every class through a hidden
+// pointer passed after `this`, the second argument. Either way the function gives the pointer back in RAX.
+// mem: the result goes through memory and the code treats it as an object there (the function's sret).
+// small: a member function's class that fits a register: the code computes it in RAX as any small class, and only the
+// call and the return go through the hidden pointer (the function's sret_small).
+struct ClassResult {
+    bool mem = false;
+    bool small = false;
+    bool hidden() const { return mem || small; }
+};
+inline ClassResult class_result(const Type& ret, bool member, bool fits) {
+    ClassResult r;
+    if (ret.base != 3 || ret.pointers != 0 || ret.is_ref) return r;
+    r.mem = !fits;
+    r.small = fits && member;
+    return r;
+}
+// The argument slot (0 is RCX, 1 RDX, ...) of the hidden result pointer, and of parameter p (params[0] is `this` for
+// a member function).
+inline int hidden_slot(bool member) { return member ? 1 : 0; }
+inline int arg_slot(int p, bool hidden, bool member) { return hidden && p >= hidden_slot(member) ? p + 1 : p; }
 
 struct MemFnType {
     Type cls{};
@@ -322,7 +347,6 @@ struct StructDef {
             int x_vb = -1;       // the virtual base its object is in (-1: the class's non-virtual part)
             int rel = 0;         // its object's offset there
             char access = 'Q';
-            bool rdx = false;    // returns a class through memory
         };
         std::vector<Ovr> ovr;
     };
@@ -548,7 +572,12 @@ struct FuncDecl {
     // its static locals are one object in the program (Round 36; see Global::comdat).
     bool is_inline = false;
     bool vararg = false;
+    // A non-static member function: params[0] is `this` (Round 41: its class result goes through a hidden pointer
+    // passed after `this`, class_result).
+    bool member = false;
     bool sret = false;
+    // A member function's class result that fits a register (ClassResult::small): sret_off holds the hidden pointer.
+    bool sret_small = false;
     // Default arguments, as for Method::defaults.
     std::vector<Node> defaults;
     std::string symbol;
@@ -567,15 +596,21 @@ struct FuncDecl {
     // First and last line of the body (the braces), for the line table.
     int line = 0;
     int end_line = 0;
-    // An adjustor thunk (Round 29): no body; the code subtracts thunk_adj from the register that holds `this` (rcx, or
-    // rdx when the target returns a class through memory) and jumps to thunk_target.
+    // An adjustor thunk (Round 29): no body; the code subtracts thunk_adj from rcx, which holds `this` (also when the
+    // target returns a class through memory: its hidden pointer comes after `this`, Round 41), and jumps to thunk_target.
     std::string thunk_target;
     int thunk_adj = 0;
-    bool thunk_rdx = false;
     // A virtual call thunk (Round 31, the value of &C::f for a virtual f): the code reads the table pointer at
-    // thunk_vptr in the object (rcx, or rdx as above) and jumps to the function in slot thunk_vslot. -1: not one.
+    // thunk_vptr in the object (rcx) and jumps to the function in slot thunk_vslot. -1: not one.
     int thunk_vslot = -1;
     int thunk_vptr = 0;
+    // fits: the result type fits a register (fits_register).
+    void set_result(bool fits) {
+        const ClassResult r = class_result(ret, member, fits);
+        sret = r.mem;
+        sret_small = r.small;
+    }
+    int slot_of(int p) const { return arg_slot(p, sret || sret_small, member); }
 };
 
 // Where the lines of the preprocessed text came from, for the line table.

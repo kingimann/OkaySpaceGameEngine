@@ -1,0 +1,5 @@
+; Import library source for okay-lib (Round 41): the d3d11.dll function okay-ms's stdinc/d3d11.h declares.
+; Make it with: okay-lib /DEF:d3d11.def /OUT:d3d11.lib
+LIBRARY d3d11.dll
+EXPORTS
+    D3D11CreateDevice

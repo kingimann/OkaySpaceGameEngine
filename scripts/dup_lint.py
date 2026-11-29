@@ -112,21 +112,21 @@ RULES = [
          allowed=["engine/src/Core/ImageWrite.cpp"], use="okay::ImageWrite::Crc32 (Core/ImageWrite.hpp)"),
     dict(id="base64", what="Base64 alphabet or decode table", fams=ALL,
          rx=r"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789|-\s*'a'\s*\+\s*26\b",
-         allowed=["engine/include/okay/Core/Base64.hpp"], use="Core/Base64.hpp (planned; dedup in progress)"),
+         allowed=["engine/include/okay/Core/Base64.hpp"], use="okay::base64 (Core/Base64.hpp)"),
     dict(id="actionlist-broadcast", what="hand-written FindObjectsOfType<ActionList> + ReceiveMessage loop", fams={"c"},
          rx=r"FindObjectsOfType<\s*ActionList\s*>\s*\(\s*\)[^;]{0,200}?ReceiveMessage\s*\(",
          allowed=["engine/src/Components/ActionList.cpp", "engine/src/Components/ActionListOps.cpp"], use="one ActionList broadcast helper (planned; dedup in progress)"),
     dict(id="string-helper", what="hand-made Trim / ToLower / ToUpper / Split function", fams={"c"},
          rx=r"(?m)^[ \t]*(?:(?:static|inline|constexpr)\s+)*(?:std::)?(?:string|wstring|string_view|vector\s*<\s*(?:std::)?string(?:_view)?\s*>|void|char)\s*[&*]?\s+"
             r"(?:\w+::)?[A-Za-z]*_?(?:[Tt]rim|[Ll]ower|[Uu]pper|[Ss]plit)(?:[A-Z0-9]\w*)?\s*\([^;{}]*\)\s*(?:const\s*)?(?:noexcept\s*)?\{",
-         allowed=["engine/include/okay/Core/StringUtil.hpp"], use="Core/StringUtil.hpp (planned; dedup in progress)"),
+         allowed=["engine/include/okay/Core/StringUtil.hpp"], use="okay::str (Core/StringUtil.hpp: Trim, LowerAscii, UpperAscii, SplitTrimmed)"),
     dict(id="perlin", what="Perlin permutation table or the 6t^5-15t^4+10t^3 fade", fams=ALL,
          rx=r"\b151\s*,\s*160\s*,\s*137\s*,\s*91\s*,\s*90\s*,\s*15\b|\*\s*6(?:\.0*)?f?\s*-\s*15(?:\.0*)?f?\s*\)\s*\+\s*10(?:\.0*)?f?\b",
          allowed=["engine/include/okay/Math/Noise.hpp"], use="okay::NoiseField (Math/Noise.hpp)"),
     dict(id="json-escape", what="a JSON escape function", fams=ALL,
          rx=r"(?m)^[ \t]*(?:(?:static|inline|export|async)\s+)*(?:(?:std::string|void|bool)\s*&?\s+(?:\w+::)?|def\s+|function\s+)"
             r"\w*(?:[Jj]son\w*[Ee]scape|[Ee]scape\w*[Jj]son|[Jj]son[Ss]tr(?:ing)?\b|[Jj]son[Qq]uote|[Qq]uote[Jj]son)\w*\s*\(|s/\"/\\\\\"/g",
-         allowed=["engine/include/okay/Core/Json.hpp", "engine/src/Scripting/OkayScriptVM.cpp"], use="Core/Json.hpp (planned; until then JsonEscape in Scripting/OkayScriptVM.cpp; json.dumps in Python, JSON.stringify in JS, jq in shell)"),
+         allowed=["engine/include/okay/Core/Json.hpp", "engine/src/Scripting/OkayScriptVM.cpp"], use="okay::json::Escape / Quoted (Core/Json.hpp); json.dumps in Python, JSON.stringify in JS, jq in shell"),
     dict(id="two-bone-ik", what="a hand-made law-of-cosines solve (a*a + b*b - c*c) / (2*a*b)", fams={"c"},
          rx=r"\(\s*(\w+(?:\.\w+)?)\s*\*\s*\1\s*\+\s*(\w+(?:\.\w+)?)\s*\*\s*\2\s*-\s*(\w+(?:\.\w+)?)\s*\*\s*\3\s*\)\s*/\s*\(\s*2(?:\.0*)?f?\s*\*",
          allowed=["engine/include/okay/Math/TwoBoneIK.hpp"], use="okay::SolveTwoBoneIK (Math/TwoBoneIK.hpp)"),
@@ -339,6 +339,16 @@ def git(root, *args):
     if p.returncode:
         raise RuntimeError(f"git {' '.join(args)}: {p.stderr.decode(errors='replace').strip()}")
     return p.stdout.decode("utf-8", errors="replace")
+
+
+def renamed_paths(root, base, head):
+    """{new path: old path} for the files git sees as moved between base and head (git mv, content mostly the same)."""
+    out = {}
+    for line in git(root, "diff", "-M", "--name-status", "--diff-filter=R", f"{base}...{head}").split("\n"):
+        f = line.split("\t")
+        if len(f) == 3 and f[0].startswith("R"):
+            out[f[2]] = f[1]
+    return out
 
 
 def code_paths(root, rev):
@@ -1157,9 +1167,12 @@ def run_check(a, root):
         old_txt = read_blob(root, a.base, BASELINE)
         if old_txt:
             old = baseline_counts(json.loads(old_txt))
+            moved = renamed_paths(root, a.base, a.head)
             for rid, by in base.items():
                 for path, c in by.items():
                     o = old.get(rid, {}).get(path, 0)
+                    if c > o and path in moved:   # a moved file (git mv) keeps its old count under its new name
+                        o += old.get(rid, {}).get(moved[path], 0)
                     if c > o:
                         out.emit("error", BASELINE, 1, "baseline grew",
                                  f"raises {rid} for {path} ({o} -> {c}). The baseline may only shrink: use the shared code, "

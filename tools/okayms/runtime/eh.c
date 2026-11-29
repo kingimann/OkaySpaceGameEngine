@@ -14,10 +14,13 @@ void free(void *p);
 int __okay_setjmp(void *buf);
 void __okay_longjmp(void *buf);
 
-void *__okay_eh_top;
-void *__okay_exc_obj;
-char *__okay_exc_types;
-void *__okay_exc_dtor;
+/* Each thread has its own list and its own exception in flight ([except.throw] 4, [basic.stc.thread]; Round 41: they
+ * were one list for the process, and two threads that made by-value arguments or temporaries with destructors at the
+ * same time linked records of each other's stacks: tests/test_random_extras.cpp crashed in a std::thread). */
+thread_local void *__okay_eh_top;
+thread_local void *__okay_exc_obj;
+thread_local char *__okay_exc_types;
+thread_local void *__okay_exc_dtor;
 
 void __okay_eh_push(void *rec) {
     void **r;

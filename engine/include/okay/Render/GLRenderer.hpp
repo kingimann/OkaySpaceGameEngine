@@ -8,10 +8,10 @@
 // returns a w*h RGBA8 buffer (same shape as RenderMeshesSS), so the host can feed
 // it into the exact same texture-upload path it already uses. The renderer lives
 // on its own OpenGL context (created by the host on a hidden window), so it never
-// interferes with the editor's SDL_Renderer UI.
+// interferes with the editor's 2D painter (okay::pb).
 //
 // Loading: gl.h / opengl32 only guarantee GL 1.1, so every modern entry point is
-// resolved at runtime through the host's GetProcAddress (e.g. SDL_GL_GetProcAddress).
+// resolved at runtime through the host's GetProcAddress (okay::platform's Backend::GLProcAddress).
 // Because EVERY GL call goes through a loaded pointer, the engine library has no
 // link-time GL dependency — headless unit tests never touch GL.
 //

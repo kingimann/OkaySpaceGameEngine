@@ -11,13 +11,10 @@
 // slot of every method the engine calls, the interface identifiers and the structure sizes against numbers written by
 // hand.
 //
-// A method that returns a structure (ID3D12DescriptorHeap::GetCPUDescriptorHandleForHeapStart, GetDesc, ...): on x64
-// Microsoft's compiler returns a class from a non-static member function through a hidden pointer that the caller
-// passes after `this` (the "x64 calling convention" page: only global and static member functions may return a small
-// structure in RAX), and the function returns that pointer. okay-ms returns an 8-byte structure in RAX from every
-// function, so the table entry is declared here in its real shape (`T* F(T* result)`, one slot) and the documented
-// call `F()` is an inline function beside it that passes the place for the result. A program calls these as the
-// documentation shows; only a class that implements one of these interfaces itself would see the difference.
+// A method that returns a structure (ID3D12DescriptorHeap::GetCPUDescriptorHandleForHeapStart, GetDesc, ...) is
+// declared as documented. On x64 a non-static member function returns every class through a hidden pointer that the
+// caller passes after `this`, and gives that pointer back (the "x64 calling convention" page); okay-ms follows that rule
+// since Round 41, so the table entries need no special shape.
 //
 // Other differences from the SDK's header, on purpose: array parameters (`const FLOAT ColorRGBA[4]`) are written as
 // pointers, the same parameter in C++ ([dcl.fct] 5); the SDK's C++ helper classes (CD3DX12_..., in d3dx12.h anyway) and
@@ -891,12 +888,7 @@ struct ID3D12CommandSignature;
 OKAY_COM_INTERFACE(ID3D12Resource, "696442be-a72e-4059-bc79-5b5c98040fad") : public ID3D12Pageable {
     virtual HRESULT STDMETHODCALLTYPE Map(UINT subresource, const D3D12_RANGE* read_range, void** data) = 0;
     virtual void STDMETHODCALLTYPE Unmap(UINT subresource, const D3D12_RANGE* written_range) = 0;
-    virtual D3D12_RESOURCE_DESC* STDMETHODCALLTYPE GetDesc(D3D12_RESOURCE_DESC* result) = 0;  // returns a structure: see the top
-    D3D12_RESOURCE_DESC GetDesc() {
-        D3D12_RESOURCE_DESC r;
-        GetDesc(&r);
-        return r;
-    }
+    virtual D3D12_RESOURCE_DESC STDMETHODCALLTYPE GetDesc() = 0;
     virtual D3D12_GPU_VIRTUAL_ADDRESS STDMETHODCALLTYPE GetGPUVirtualAddress() = 0;
     virtual HRESULT STDMETHODCALLTYPE WriteToSubresource(UINT dst_subresource, const D3D12_BOX* dst_box, const void* src,
                                                          UINT src_row_pitch, UINT src_depth_pitch) = 0;
@@ -924,24 +916,9 @@ OKAY_COM_INTERFACE(ID3D12PipelineState, "765a30f3-f624-4c6f-a828-ace948622445") 
 
 // ID3D12DescriptorHeap: slots 8 to 10, each returning a structure (see the top).
 OKAY_COM_INTERFACE(ID3D12DescriptorHeap, "8efb471d-616c-4f49-90f7-127bb763fa51") : public ID3D12Pageable {
-    virtual D3D12_DESCRIPTOR_HEAP_DESC* STDMETHODCALLTYPE GetDesc(D3D12_DESCRIPTOR_HEAP_DESC* result) = 0;
-    virtual D3D12_CPU_DESCRIPTOR_HANDLE* STDMETHODCALLTYPE GetCPUDescriptorHandleForHeapStart(D3D12_CPU_DESCRIPTOR_HANDLE* result) = 0;
-    virtual D3D12_GPU_DESCRIPTOR_HANDLE* STDMETHODCALLTYPE GetGPUDescriptorHandleForHeapStart(D3D12_GPU_DESCRIPTOR_HANDLE* result) = 0;
-    D3D12_DESCRIPTOR_HEAP_DESC GetDesc() {
-        D3D12_DESCRIPTOR_HEAP_DESC r;
-        GetDesc(&r);
-        return r;
-    }
-    D3D12_CPU_DESCRIPTOR_HANDLE GetCPUDescriptorHandleForHeapStart() {
-        D3D12_CPU_DESCRIPTOR_HANDLE r;
-        GetCPUDescriptorHandleForHeapStart(&r);
-        return r;
-    }
-    D3D12_GPU_DESCRIPTOR_HANDLE GetGPUDescriptorHandleForHeapStart() {
-        D3D12_GPU_DESCRIPTOR_HANDLE r;
-        GetGPUDescriptorHandleForHeapStart(&r);
-        return r;
-    }
+    virtual D3D12_DESCRIPTOR_HEAP_DESC STDMETHODCALLTYPE GetDesc() = 0;
+    virtual D3D12_CPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE GetCPUDescriptorHandleForHeapStart() = 0;
+    virtual D3D12_GPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE GetGPUDescriptorHandleForHeapStart() = 0;
 };
 
 // ID3D12CommandList: slot 8.
@@ -1040,12 +1017,7 @@ OKAY_COM_INTERFACE(ID3D12CommandQueue, "0ec870a6-5d7e-4c22-8cfc-5baae07616ed") :
     virtual HRESULT STDMETHODCALLTYPE Wait(ID3D12Fence* fence, UINT64 value) = 0;
     virtual HRESULT STDMETHODCALLTYPE GetTimestampFrequency(UINT64* frequency) = 0;
     virtual HRESULT STDMETHODCALLTYPE GetClockCalibration(UINT64* gpu_timestamp, UINT64* cpu_timestamp) = 0;
-    virtual D3D12_COMMAND_QUEUE_DESC* STDMETHODCALLTYPE GetDesc(D3D12_COMMAND_QUEUE_DESC* result) = 0;  // see the top
-    D3D12_COMMAND_QUEUE_DESC GetDesc() {
-        D3D12_COMMAND_QUEUE_DESC r;
-        GetDesc(&r);
-        return r;
-    }
+    virtual D3D12_COMMAND_QUEUE_DESC STDMETHODCALLTYPE GetDesc() = 0;
 };
 
 // ID3D12Device: 37 methods of its own, slots 7 to 43.
@@ -1082,11 +1054,9 @@ OKAY_COM_INTERFACE(ID3D12Device, "189819f1-1db6-4b57-be54-1821339b85f7") : publi
                                                    D3D12_DESCRIPTOR_HEAP_TYPE type) = 0;
     virtual void STDMETHODCALLTYPE CopyDescriptorsSimple(UINT count, D3D12_CPU_DESCRIPTOR_HANDLE dest, D3D12_CPU_DESCRIPTOR_HANDLE src,
                                                          D3D12_DESCRIPTOR_HEAP_TYPE type) = 0;
-    virtual D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE GetResourceAllocationInfo(D3D12_RESOURCE_ALLOCATION_INFO* result,
-                                                                                         UINT visible_mask, UINT desc_count,
-                                                                                         const D3D12_RESOURCE_DESC* descs) = 0;
-    virtual D3D12_HEAP_PROPERTIES* STDMETHODCALLTYPE GetCustomHeapProperties(D3D12_HEAP_PROPERTIES* result, UINT node_mask,
-                                                                            D3D12_HEAP_TYPE type) = 0;
+    virtual D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo(UINT visible_mask, UINT desc_count,
+                                                                                        const D3D12_RESOURCE_DESC* descs) = 0;
+    virtual D3D12_HEAP_PROPERTIES STDMETHODCALLTYPE GetCustomHeapProperties(UINT node_mask, D3D12_HEAP_TYPE type) = 0;
     virtual HRESULT STDMETHODCALLTYPE CreateCommittedResource(const D3D12_HEAP_PROPERTIES* heap_properties, D3D12_HEAP_FLAGS heap_flags,
                                                               const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES initial_state,
                                                               const D3D12_CLEAR_VALUE* optimized_clear, REFIID riid,
@@ -1119,22 +1089,7 @@ OKAY_COM_INTERFACE(ID3D12Device, "189819f1-1db6-4b57-be54-1821339b85f7") : publi
     virtual void STDMETHODCALLTYPE GetResourceTiling(ID3D12Resource* tiled, UINT* tile_count, D3D12_PACKED_MIP_INFO* packed_mips,
                                                      D3D12_TILE_SHAPE* tile_shape, UINT* subresource_tiling_count,
                                                      UINT first_subresource_tiling, D3D12_SUBRESOURCE_TILING* tilings) = 0;
-    virtual LUID* STDMETHODCALLTYPE GetAdapterLuid(LUID* result) = 0;  // returns a structure: see the top
-    D3D12_RESOURCE_ALLOCATION_INFO GetResourceAllocationInfo(UINT visible_mask, UINT desc_count, const D3D12_RESOURCE_DESC* descs) {
-        D3D12_RESOURCE_ALLOCATION_INFO r;
-        GetResourceAllocationInfo(&r, visible_mask, desc_count, descs);
-        return r;
-    }
-    D3D12_HEAP_PROPERTIES GetCustomHeapProperties(UINT node_mask, D3D12_HEAP_TYPE type) {
-        D3D12_HEAP_PROPERTIES r;
-        GetCustomHeapProperties(&r, node_mask, type);
-        return r;
-    }
-    LUID GetAdapterLuid() {
-        LUID r;
-        GetAdapterLuid(&r);
-        return r;
-    }
+    virtual LUID STDMETHODCALLTYPE GetAdapterLuid() = 0;
 };
 
 // d3d12.dll.

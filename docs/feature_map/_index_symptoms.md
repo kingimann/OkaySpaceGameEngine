@@ -112,6 +112,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a feature exists in OkayUI but not in the scene UI (or the reverse) | [40.5](40-okayui-library.md#405-how-okayui-relates-to-scene-ui) How OkayUI relates to scene UI |
 | a feature looks different on OpenGL and Direct3D | [38.12](38-render-backends.md#3812-rendering-hardware-interface-rhi) Rendering hardware interface (RHI) |
 | a feature missing on the web build (networking relay, encryption) | [18.2](18-build-export-release.md#182-web-and-mobile-export) Web and mobile export |
+| a feature needs AVX2 or D3D12 and does not know if it is there | [17.21](17-launcher-platform.md#1721-hardware-capability-detection-okayhw) Hardware capability detection (`okay::hw`) |
 | a fence changed height but one post did not | [3.11](03-modeling-import.md#311-guided-creation-templates-parts-safe-regeneration) Guided creation (templates, parts, safe regeneration) |
 | a field does not show in the Inspector | [13.1](13-scripting.md#131-okayscript-vm) OkayScript VM |
 | a fighting game feels laggy | [16.15](16-networking.md#1615-the-easy-layer-one-call-or-one-node-per-action) The easy layer: one call or one node per action |
@@ -797,6 +798,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | no way to see what is different | [21.4](20-35-planned.md#214-overrides) Overrides |
 | no way to share a replay | [46.3](43-proposals.md#463-replay-files-and-viewer) Replay files and viewer |
 | no way to take a picture of my game | [50.1](43-proposals.md#501-screenshots) Screenshots |
+| nobody knows what graphics card or Windows version a player has | [17.21](17-launcher-platform.md#1721-hardware-capability-detection-okayhw) Hardware capability detection (`okay::hw`) |
 | nodes do not light up in Play | [9.4](09-ai-navigation.md#94-behavior-trees) Behavior trees |
 | nodes missing from the palette | [14.1](14-visual-scripting.md#141-graph-editor) Graph editor |
 | normal maps look wrong because they are treated as colour | [20.4](20-35-planned.md#204-import-settings) Import settings |
@@ -1092,6 +1094,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the game looks blurry on a scaled display | [37.1](37-platform-windowing.md#371-window-fullscreen-and-display-settings) Window, fullscreen and display settings |
 | the game looks different on another machine | [38.1](38-render-backends.md#381-renderer-interface-and-backend-selection) Renderer interface and backend selection |
 | the game pauses (or does not) when minimized | [37.2](37-platform-windowing.md#372-focus-cursor-and-clipboard) Focus, cursor and clipboard |
+| the game picks the wrong quality for a PC | [17.21](17-launcher-platform.md#1721-hardware-capability-detection-okayhw) Hardware capability detection (`okay::hw`) |
 | the game plays faster or slower at 30 and 240 FPS | [6.4](06-physics.md#64-fixed-step-with-render-interpolation-pose-history) Fixed step with render interpolation, pose history |
 | The game refuses to start" after editing a file | [39.4](39-security-anticheat.md#394-client-integrity-signed-manifest-and-launch-check) Client integrity: signed manifest and launch check |
 | the game runs at low FPS in the editor | [2.1](02-rendering-world.md#21-renderers) Renderers |

@@ -72,6 +72,13 @@ struct RunOptions {
 int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& args, std::string& error,
              const RunOptions& options = RunOptions());
 
+// The program's command line as okay-winrun was given it (the program's path first), for msvcrt's __getmainargs.
+std::vector<std::string>& ProgramArguments();
+// Work to do when the process ends (msvcrt writes out its stream buffers, as its DLL_PROCESS_DETACH does on Windows):
+// ExitProcess and a returning entry point run every hook once, in the reverse order of registration.
+void AddProcessExitHook(void (*hook)());
+void RunProcessExitHooks();
+
 // ---- Loaded images: the program and the DLL files it uses (kernel32_modules.cpp: LoadLibrary, GetProcAddress) ----
 struct Module {
     std::string name;   // the file name in lower case ("math.dll")

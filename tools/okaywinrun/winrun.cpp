@@ -6,6 +6,7 @@
 #include "winrun.hpp"
 
 #include <asm/prctl.h>
+#include <atomic>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -573,9 +574,30 @@ bool AttachDlls(const std::vector<Module*>& fresh, std::string& error) {
     return true;
 }
 
+std::vector<std::string>& ProgramArguments() {
+    static std::vector<std::string> args;
+    return args;
+}
+
+namespace {
+std::vector<void (*)()>& ExitHooks() {
+    static std::vector<void (*)()> hooks;
+    return hooks;
+}
+}  // namespace
+
+void AddProcessExitHook(void (*hook)()) { ExitHooks().push_back(hook); }
+
+void RunProcessExitHooks() {
+    static std::atomic<bool> ran{false};
+    if (ran.exchange(true)) return;
+    for (size_t i = ExitHooks().size(); i-- > 0;) ExitHooks()[i]();
+}
+
 int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& args, std::string& error,
              const RunOptions& options) {
     CurrentOptions() = &options;
+    ProgramArguments() = args;
     if (!args.empty()) {
         const size_t cut = args[0].find_last_of('/');
         ProgramFolder() = cut == std::string::npos ? "." : args[0].substr(0, cut);
@@ -597,6 +619,7 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
     if (!AttachDlls(fresh, error)) return 127;
     using Entry = uint32_t(__attribute__((ms_abi)) *)(void*);
     const uint32_t code = reinterpret_cast<Entry>(main->base + main->info.entryRva)(ProcessBlock());
+    RunProcessExitHooks();
     return static_cast<int>(code);  // an entry point that returns ends the process with its value, as ExitProcess does
 }
 

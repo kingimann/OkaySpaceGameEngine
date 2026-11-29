@@ -2937,6 +2937,9 @@ if(UNIX)
     # docs/sql/chat_invites.sql (client ids, chat limits, friends-only invites, game_invites) on a LOCAL Postgres, same opt-in.
     add_test(NAME chat_invites_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_chat_invites_sql.sh)
     set_tests_properties(chat_invites_sql PROPERTIES SKIP_RETURN_CODE 77)
+    # docs/sql/friend_extras.sql (mutual_friend_count) on a LOCAL Postgres, same opt-in.
+    add_test(NAME friend_extras_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_friend_extras_sql.sh)
+    set_tests_properties(friend_extras_sql PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 add_executable(test_tween test_tween.cpp)
@@ -5694,6 +5697,11 @@ target_compile_features(test_launcher_friends PRIVATE cxx_std_17)
 target_include_directories(test_launcher_friends PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/engine/include)
 target_compile_definitions(test_launcher_friends PRIVATE OKAY_LAUNCHER_MAIN="${CMAKE_SOURCE_DIR}/launcher/main.cpp")
 add_test(NAME launcher_friends COMMAND test_launcher_friends)
+# Message runs, the New messages divider and jump button, and friend notes (launcher/ChatTimeline.hpp).
+add_executable(test_chat_timeline test_chat_timeline.cpp)
+target_compile_features(test_chat_timeline PRIVATE cxx_std_17)
+target_include_directories(test_chat_timeline PRIVATE ${CMAKE_SOURCE_DIR}/launcher)
+add_test(NAME chat_timeline COMMAND test_chat_timeline)
 set_tests_properties(launcher_friends PROPERTIES TIMEOUT 60)
 
 # Browser (page engine, engine/include/okay/Browser/): the HTML reader's trees, the CSS cascade, layout positions and line

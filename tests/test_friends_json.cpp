@@ -1,5 +1,6 @@
 #include "test_framework.hpp"
 #include "okay/Platform/Friends.hpp"
+#include "okay/Platform/Profiles.hpp"
 
 #include <string>
 #include <vector>
@@ -49,6 +50,13 @@ int main() {
     const std::string bio = "Two\nlines with \"quotes\", a \\ and {braces}";
     objs = F::SplitObjects("[{\"bio\":" + F::JStr(bio) + "}]");
     CHECK(objs.size() == 1 && F::Field(objs[0], "bio") == bio);
+
+    // The mutual-friends answer (docs/sql/friend_extras.sql): a bare number, anything else means "not available".
+    using P = okay::Profiles;
+    CHECK(P::ParseCount("3") == 3 && P::ParseCount(" 12\n") == 12 && P::ParseCount("0") == 0);
+    CHECK(P::ParseCount("") == -1 && P::ParseCount("null") == -1 && P::ParseCount("[{\"a\":1}]") == -1);
+    CHECK(P::ParseCount("-1") == -1 && P::ParseCount("1.5") == -1 && P::ParseCount("12345678901") == -1);
+    CHECK(okay::ProfileBundle().mutualFriends == -1);   // unknown until the server answers: the page shows nothing
 
     TEST_MAIN_RESULT();
 }

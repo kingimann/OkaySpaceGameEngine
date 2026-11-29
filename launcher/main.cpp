@@ -117,6 +117,7 @@
 #include "VersionsUI.hpp"
 #include "CommandLineUI.hpp"   // Create > Command line: run okay inside the launcher, and "Open command line"
 #include "ChatPlacement.hpp"    // chat inside the launcher or popped out: the decisions (tested by launcher_tray)
+#include "ChatTimeline.hpp"      // message runs, the New messages divider and jump button, friend notes (tested by chat_timeline)
 #include "FriendsList.hpp"      // the chat window's Friends list and your own status: the decisions (tested by launcher_friends)
 #include "TrayWin32.hpp"       // the system tray: TrayLogic.hpp decisions + the Win32 shell (Settings > Behavior)
 #include "DesktopNotify.hpp"   // desktop notifications: the decisions and the queue (Settings > Chat & Notifications)
@@ -2144,6 +2145,7 @@ fs::path CommunityItemRoot(const fs::path& scenePath) {
 // name you see (Discord/Steam-style; only you see it).
 std::set<std::string>              g_favFriends;   // favorited friend uids
 std::map<std::string,std::string>  g_friendNicks;  // uid -> private nickname
+std::map<std::string,std::string>  g_friendNotes;  // uid -> private note about a friend (okaychat::CleanNote); only you see it
 // Chat conversation state (client-side, persisted): pinned float to the top,
 // muted never raise an unread badge, archived hide until you show archived.
 std::set<std::string>              g_pinnedChats;
@@ -3628,6 +3630,7 @@ void LoadPrefs() {
         else if (k == "forums_sections_folded") g_foSectionsFolded = (v != "0");
         else if (k == "market_rail_folded") g_mktRailFolded = (v != "0");
         else if (k == "nick" && !v.empty()) { auto bar = v.find('|'); if (bar != std::string::npos && bar + 1 < v.size()) g_friendNicks[v.substr(0, bar)] = v.substr(bar + 1); }
+        else if (k == "note") { std::string nu, nt; if (okaychat::DecodeNote(v, nu, nt)) g_friendNotes[nu] = nt; }
         else if (k == "recent" && !v.empty()) g_recent.push_back(v);
         else if (k == "libdir" && !v.empty()) g_libraryDirs.push_back(v);
         else if (k == "wish" && !v.empty()) { try { g_wishlist.push_back(std::stol(v)); } catch (...) {} }
@@ -3763,6 +3766,7 @@ void SavePrefs() {
     f << "forums_sections_folded=" << (g_foSectionsFolded ? 1 : 0) << "\n";
     f << "market_rail_folded=" << (g_mktRailFolded ? 1 : 0) << "\n";
     for (const auto& kv : g_friendNicks) if (!kv.second.empty()) f << "nick=" << kv.first << "|" << kv.second << "\n";
+    for (const auto& kv : g_friendNotes) { const std::string nl = okaychat::EncodeNote(kv.first, kv.second); if (!nl.empty()) f << "note=" << nl << "\n"; }
     for (const auto& p : g_recent)       f << "recent=" << p << "\n";
     for (const auto& p : g_libraryDirs)  f << "libdir=" << p << "\n";
     for (long id : g_wishlist)           f << "wish=" << id << "\n";
@@ -6938,8 +6942,11 @@ static void DrawChatFriendsColumn(ChatFriendsColumn& c) {
                 else if (p.kind != Kind::Friend) OpenPublicProfile(p.id, p.username, p.name, p.avatar);
             }
             const bool hov = ImGui::IsItemHovered();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && p.kind == Kind::Friend)
-                ImGui::SetTooltip("%s\n@%s", p.name.c_str(), p.username.c_str());
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && p.kind == Kind::Friend) {
+                const auto nt = g_friendNotes.find(p.id);
+                if (nt != g_friendNotes.end()) ImGui::SetTooltip("%s\n@%s\nNote: %s", p.name.c_str(), p.username.c_str(), nt->second.c_str());
+                else ImGui::SetTooltip("%s\n@%s", p.name.c_str(), p.username.c_str());
+            }
             {   // dev screenshot hook: OKAY_CHAT_DEMO_FRIENDS=menu opens one friend's menu
                 static bool demoMenu = c.demo && std::getenv("OKAY_CHAT_DEMO_FRIENDS") && std::strcmp(std::getenv("OKAY_CHAT_DEMO_FRIENDS"), "menu") == 0;
                 if (demoMenu && p.id == "u-maya") { demoMenu = false; ImGui::OpenPopup("##frmenu"); }
@@ -8312,6 +8319,24 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     if (ImGui::Button("Clear##nick")) { g_friendNicks.erase(selUid); nickBuf[0] = '\0'; SavePrefs(); }
                     ImGui::EndMenu();
                 }
+                if (ImGui::BeginMenu("Note")) {   // a private note about this person (kept on this PC)
+                    static char noteBuf[256] = ""; static std::string noteFor;
+                    if (noteFor != selUid) {
+                        noteFor = selUid;
+                        auto nt = g_friendNotes.find(selUid);
+                        std::snprintf(noteBuf, sizeof(noteBuf), "%s", nt != g_friendNotes.end() ? nt->second.c_str() : "");
+                    }
+                    ImGui::SetNextItemWidth(220);
+                    ImGui::InputTextWithHint("##note", "Note (only you see it)", noteBuf, sizeof(noteBuf));
+                    if (ImGui::Button("Save##note")) {
+                        const std::string cleaned = okaychat::CleanNote(noteBuf);
+                        if (!cleaned.empty()) g_friendNotes[selUid] = cleaned; else g_friendNotes.erase(selUid);
+                        SavePrefs(); ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Clear##note")) { g_friendNotes.erase(selUid); noteBuf[0] = '\0'; SavePrefs(); }
+                    ImGui::EndMenu();
+                }
                 if (MpCanInvite() && ImGui::MenuItem(("Invite to " + MpGameTitle()).c_str())) MpInviteUser(selUid, selName);
                 if (ImGui::MenuItem(MpPartyId().empty() ? "Start a party with them" : "Invite to party")) MpPartyInvite(selUid, selName);
                 if (ImGui::MenuItem("Starred messages")) openStarred = true;
@@ -8489,10 +8514,8 @@ void DrawChatWindow(okay::account::AccountService& account) {
             // lets the poller mark it read and tell the peer we're in the chat.
             if (!selUid.empty() && lw::AnyKeyboardFocus()) g_chatViewMs = okay::platform::TicksMs32();
             // Mark everything seen locally (clears the unread dot for this chat).
-            long firstUnread = 0;
-            for (const auto& m : log) {
-                if (!m.mine && m.id > seenId[selUid] && firstUnread == 0) firstUnread = m.id;
-            }
+            const long firstUnread = okaychat::FirstUnreadId(log, seenId[selUid]);
+            const int unreadNow = okaychat::UnreadAfter(log, seenId[selUid]);
             for (const auto& m : log) if (!m.mine && m.id > seenId[selUid]) seenId[selUid] = m.id;
             // id -> message, for rendering reply quotes.
             std::map<long, const okay::DirectMessage*> byId;
@@ -8559,6 +8582,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 }
             }
             long prevDay = 0; bool prevMine = false; long prevWhen = 0; bool first = true;
+            bool dividerDrawn = false; float dividerY = 0.0f;   // where "New messages" was drawn this frame (for the jump button)
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const float avatarW = 28.0f, avatarGap = 6.0f, padX = 14.0f, padY = 8.0f;
             int matches = 0;
@@ -8590,6 +8614,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 if (firstUnread != 0 && m.id == firstUnread) {
                     ImGui::SetCursorPosX(baseX); ImGui::Dummy(ImVec2(0, 4));
                     ImVec2 up = ImGui::GetCursorScreenPos(); float uw = ImGui::GetContentRegionAvail().x;
+                    dividerDrawn = true; dividerY = up.y;
                     ImU32 uc = ImGui::GetColorU32(kAccent);
                     const char* ul = "New messages"; float ulw = ImGui::CalcTextSize(ul).x;
                     float uy = up.y + ImGui::GetTextLineHeight()*0.5f;
@@ -8598,8 +8623,9 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     ImGui::SetCursorPosX(baseX + (uw-ulw)*0.5f);
                     ImGui::PushStyleColor(ImGuiCol_Text, uc); ImGui::TextUnformatted(ul); ImGui::PopStyleColor();
                     ImGui::SetCursorPosX(baseX); ImGui::Dummy(ImVec2(0, 2));
+                    first = true;   // a run does not continue across the divider
                 }
-                bool grouped = !first && prevMine == m.mine && (m.when - prevWhen) < 300 && (m.when > 0);
+                bool grouped = okaychat::ContinuesRun(first, prevMine == m.mine, prevWhen, m.when);
                 ImGui::Dummy(ImVec2(0, grouped ? 2.0f : 9.0f));
 
                 int ecount = 0; bool emojiOnly = IsEmojiOnly(mb, ecount);
@@ -9026,6 +9052,22 @@ void DrawChatWindow(okay::account::AccountService& account) {
             // Floating "jump to latest" button while scrolled up. It's the LAST
             // child of the log, so it renders above the message bubbles (each
             // bubble is itself a child window and would otherwise cover it).
+            if (okaychat::ShowJumpToUnread(dividerDrawn, dividerY, logRectMin.y) && msFilt.empty()) {
+                // "N new messages" at the top while the divider is scrolled off above: one click scrolls to it.
+                ImVec2 keep = ImGui::GetCursorPos();
+                const std::string jl = okaychat::NewMessagesLabel(std::max(unreadNow, 1)) + "  \xE2\x80\xA2  Jump";
+                const float jw = ImGui::CalcTextSize(jl.c_str()).x + 28.0f;
+                ImGui::SetCursorScreenPos(ImVec2(logRectMin.x + (logRectMax.x - logRectMin.x - jw) * 0.5f, logRectMin.y + 8.0f));
+                ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 14.0f);
+                if (ImGui::Button((jl + "##jumpunread").c_str(), ImVec2(jw, 26.0f))) {
+                    ImGui::SetScrollY(okaychat::ScrollForDivider(ImGui::GetScrollY(), logRectMin.y, dividerY, 36.0f));
+                    stickBottom = 0; wantScrollBottom = false;
+                }
+                ImGui::PopStyleVar(); ImGui::PopStyleColor();
+                ImGui::SetCursorPos(keep);
+                ImGui::Dummy(ImVec2(0, 0));
+            }
             if (scrolledUp) {
                 ImVec2 keep = ImGui::GetCursorPos();
                 float sbw = ImGui::GetStyle().ScrollbarSize;

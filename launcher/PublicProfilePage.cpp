@@ -823,7 +823,9 @@ PfPageOut DrawPublicProfilePage(okay::account::AccountService& account, int from
             if (playSecs + editorSecs > 0) std::snprintf(v3s, sizeof(v3s), "%ld", (playSecs + editorSecs) / 3600);
             else std::snprintf(v3s, sizeof(v3s), "\xE2\x80\x94");
             const char* vals[4] = {v0s, v1s, v2s, v3s};
-            const char* labs[4] = {"FRIENDS", s_b.followSupported ? "FOLLOWERS" : "GAMES PUBLISHED", "ACHIEVEMENT POINTS", "HOURS PLAYED"};
+            char friendsLab[40] = "FRIENDS";   // someone else's profile: "FRIENDS \xC2\xB7 2 IN COMMON" once friend_extras.sql has run
+            if (!me && s_b.mutualFriends >= 0) std::snprintf(friendsLab, sizeof(friendsLab), "FRIENDS  \xC2\xB7  %d IN COMMON", s_b.mutualFriends);
+            const char* labs[4] = {friendsLab, s_b.followSupported ? "FOLLOWERS" : "GAMES PUBLISHED", "ACHIEVEMENT POINTS", "HOURS PLAYED"};
             const float tw = W / statCols;
             for (int i = 0; i < 4; ++i) {
                 float tx = hp.x + (i % statCols) * tw, ty = sy + 3.0f + (i / statCols) * statRowH;

@@ -566,6 +566,7 @@ void NetworkManager::ServerTick(float dt) {
             } else if (pawn != c.pawn) {
                 continue;
             }
+            c.lastSeen = 0.0f;   // its own player's inputs: the client is alive (before, a client that sent only inputs timed out after 5 s)
             const float rate = HostTickRate();
             for (std::uint8_t i = 0; i < n; ++i) {
                 const std::uint32_t tick = p.ReadU32(), seq = p.ReadU32();

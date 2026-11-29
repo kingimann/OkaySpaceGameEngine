@@ -12,6 +12,7 @@
 - [Input wiring](#input-wiring) (2026-11-24)
 - [Input (internal record)](#input-internal-record) (was `docs/input.md`)
 - [Input audit](#input-audit) (was `docs/input_audit.md`)
+- The 2026-11-29 unified input audit and round plan: [input_plan.md](input_plan.md)
 
 ## One input system
 

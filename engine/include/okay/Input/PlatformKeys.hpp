@@ -138,4 +138,24 @@ inline int InputMouseButton(int platformButton) {
     }
 }
 
+/// Feed one MouseWheel event to Input: both axes (the sideways wheel too), in the operating system's own scrolling
+/// direction (an OS set to "natural" scrolling gets its flipped wheel back, as the game's UI expects). The one copy used by
+/// the player and the editor's Play.
+inline void FeedMouseWheelEvent(const platform::Event& e) {
+    if (e.type != platform::EventType::MouseWheel) return;
+    Input::FeedMouseWheel(e.wheelFlipped ? -e.wheelY : e.wheelY);
+    Input::FeedMouseWheelX(e.wheelFlipped ? -e.wheelX : e.wheelX);
+}
+
+/// The mouse buttons a game shown inside a bigger window gets (the editor's Game view), as Input::FeedMouse bits (0 left,
+/// 1 right, 2 middle, 3 and 4 the side buttons). A button counts only when it went down over the game, and then stays
+/// held until it is let go, even if the pointer leaves the view: clicking Stop or the Inspector during Play does not also
+/// click in the game, and a drag begun in the game keeps its button. `down` = held now, `pressed` = went down this frame,
+/// `fromGame` = the state kept between frames (start at 0).
+inline unsigned GameViewButtons(unsigned down, unsigned pressed, bool overGame, unsigned& fromGame) {
+    fromGame &= down;                                                   // a button let go forgets where it began
+    fromGame = (fromGame & ~pressed) | (overGame ? (pressed & down) : 0u);
+    return fromGame;
+}
+
 } // namespace okay

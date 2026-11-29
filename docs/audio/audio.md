@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `audio/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (the deleted `OKAY_OWN_WAV` switch line fixed; class and member names spot-checked in `engine/include/okay/Audio/`; the rest of the text was not re-checked).
 
 Sound in OkaySpace comes from **AudioSource** components, mixed by the engine into
 stereo output at the device's rate. This page covers the source settings, the mixer
@@ -14,7 +14,7 @@ and its groups, music, the player's volume settings, and scripting.
 
 An AudioSource plays a **WAV, OGG, MP3 or FLAC** file. Set its file in the Inspector
 
-(Opt-in, off by default: `OKAY_OWN_WAV=1` makes WAV loading use our own decoder, which also reads MS ADPCM, IMA ADPCM, A-law, mu-law, 64-bit float and extensible files and refuses oversized or damaged ones; see `docs/audio/own_wav_decoder.md`.)
+(WAV files are read by our own decoder, the only WAV reader since 2026-11-23 (the `OKAY_OWN_WAV` switch was deleted); it also reads MS ADPCM, IMA ADPCM, A-law, mu-law, 64-bit float and extensible files and refuses oversized or damaged ones; see `docs/audio/own_wav_decoder.md`.)
 (Browse or type a path relative to the project). Files are decoded once when Play
 starts, resampled to the output rate, and shared between every source that uses
 them: sources on the same file hold the one decoded clip (`AudioSource::UseSharedClip`,

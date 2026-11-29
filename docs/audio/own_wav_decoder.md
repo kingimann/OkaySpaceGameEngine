@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `audio/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (the switch is gone: `check_wav_seam_wiring.cmake` and `test_own_switches.cpp`; test names and fixture paths).
 
 Status: **the only WAV reader (2026-11-23), streamed WAV too (2026-11-25).** `SDL_LoadWAV` / `SDL_FreeWAV`, the engine's older, narrower `AudioClip::LoadWAV` path, the `OKAY_OWN_WAV` switch and the older streaming header parser (`ParseWav`, `ConvertWavFrames`, `WavInfo`) were deleted. Part of `docs/status/own_code_roadmap.md`.
 
@@ -39,7 +39,7 @@ Input over 1 GiB, more than 32 channels, a rate over 768,000 Hz or 0, more than 
 
 ## The playback seam (launcher voice clips)
 
-The launcher's only WAV load (`VoiceClipFor`, voice clips) goes through `okay::wav::LoadWavForSdl` in `shared/WavPlayback.hpp`. It calls `okay::wav::LoadForPlayback` (`engine/include/okay/Audio/WavPlayback.hpp`, no SDL in the header): `DecodeWav`, then our own conversion to the device format the call site plays: 32-bit float stays native float, every other encoding (PCM 8/24/32, A-law, mu-law, ADPCM) becomes native 16-bit via `ToS16`; channels and rate are kept. No `SDL_ConvertAudio`. PCM16 mono and stereo come out byte for byte the same as `SDL_LoadWAV` did (checked side by side while both existed; now checked against the file's data bytes); 8-bit and 32-bit PCM arrive as 16-bit instead of U8/S32 (the call site converted them to 16-bit anyway). Failures (truncated, zero length, bad header, over budget, missing file) return false with a message and no samples. Written from the `okay::wav` output and the call site's needs only. `tests/check_wav_seam_wiring.cmake` (`ctest -R wav_seam_wiring`) fails if `SDL_LoadWAV`, `SDL_FreeWAV`, `OwnWavEnabled` or `OKAY_OWN_WAV` appears in code in launcher/, shared/, editor/, player/, engine/, tools/, okayui/, platform/ or the top CMakeLists.txt. Tests: `ctest -R wav_playback` (own path, hostile and zero-length input, and with SDL2 present the launcher seam against the file's bytes). The test WAVs are built in memory (no WAV fixtures are checked in).
+The launcher's only WAV load (`VoiceClipFor`, voice clips) goes through `okay::wav::LoadWavClip` in `shared/WavPlayback.hpp` (was `LoadWavForSdl`; it fills an `okay::platform::AudioSpec` now, no SDL). It calls `okay::wav::LoadForPlayback` (`engine/include/okay/Audio/WavPlayback.hpp`, no SDL in the header): `DecodeWav`, then our own conversion to the device format the call site plays: 32-bit float stays native float, every other encoding (PCM 8/24/32, A-law, mu-law, ADPCM) becomes native 16-bit via `ToS16`; channels and rate are kept. No `SDL_ConvertAudio`. PCM16 mono and stereo come out byte for byte the same as `SDL_LoadWAV` did (checked side by side while both existed; now checked against the file's data bytes); 8-bit and 32-bit PCM arrive as 16-bit instead of U8/S32 (the call site converted them to 16-bit anyway). Failures (truncated, zero length, bad header, over budget, missing file) return false with a message and no samples. Written from the `okay::wav` output and the call site's needs only. `tests/check_wav_seam_wiring.cmake` (`ctest -R wav_seam_wiring`) fails if `SDL_LoadWAV`, `SDL_FreeWAV`, `OwnWavEnabled` or `OKAY_OWN_WAV` appears in code in launcher/, shared/, editor/, player/, engine/, tools/, okayui/, platform/ or the top CMakeLists.txt. Tests: `ctest -R wav_playback` (own path, hostile and zero-length input, and with SDL2 present the launcher seam against the file's bytes). The test WAVs are built in memory (no WAV fixtures are checked in).
 
 ## Specifications used (rule 19a)
 
@@ -63,5 +63,5 @@ Hand-computed expected values: every PCM width, left-justified 12-in-16, stereo 
 ## Not done
 
 - `RF64` / `BW64` (files over 4 GiB), `LIST` metadata, loop points (`smpl`) and cue points are not read. GSM, MP3-in-WAV and other tags are refused.
-- Not added to `OKAY_OWN_STACK`, so the startup line does not show it and no CI job runs with it on (Step 0.3 of `docs/status/own_flip_proposal.md` adds it). The default loader it would replace plays A-law and mu-law files as loud noise and 64-bit float as silence (Grok finding 19, issue #888).
+- (History, no longer a gap: this decoder is the only WAV reader since 2026-11-23, so there is no switch to add to `OKAY_OWN_STACK`. The old loader that played A-law and mu-law files as loud noise and 64-bit float as silence, Grok finding 19 on issue #888, was deleted.)
 - `AudioClip::SaveWAV` is unchanged (16-bit PCM).

@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `audio/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (deploy files, relay port 45100, the launcher's "No voice server" message; the setup steps were not run).
 
 Voice calls (friend calls, group calls and server voice rooms) go through the
 OkaySpace **relay**: every caller connects *out* to it over UDP and it forwards

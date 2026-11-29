@@ -12,6 +12,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | 1 item / 2 items" reads wrong | [1.8](01-core-scene.md#18-localization) Localization |
 | 2D enemies cut through walls or cannot find a route on a tilemap | [9.3](09-ai-navigation.md#93-grid-pathfinding-older) Grid pathfinding (older) |
 | 3D looks different in the editor and the player | [2.1](02-rendering-world.md#21-renderers) Renderers |
+| [anti-cheat] rules: accepted version N` and `[anti-cheat] finding: <rule> ...` in `anticheat.log | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
 | [okay] modules: 39 modules, 39 on` in the player log | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |
 | a "Modules" warning on a pushed branch | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |
 | a "Test build of ..." message in the launcher | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
@@ -558,6 +559,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | enemies ignore a ramp | [9.1](09-ai-navigation.md#91-nav-mesh-bake-and-queries) Nav mesh bake and queries |
 | enemies stack on each other | [9.5](09-ai-navigation.md#95-npcs-and-perception) NPCs and perception |
 | enemies walk straight into walls or cannot find a way around | [9.1](09-ai-navigation.md#91-nav-mesh-bake-and-queries) Nav mesh bake and queries |
+| enforce who=<tag> rule=...` in the server audit log | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
 | engine_api.md differs from the code | [13.6](13-scripting.md#136-engine-api-and-generated-docs) Engine API and generated docs |
 | Enter does not submit | [12.3](12-ingame-ui.md#123-input-widgets-slider-toggle-input-field-dropdown-stepper-keybind) Input widgets: slider, toggle, input field, dropdown, stepper, keybind |
 | equipped armor does not show on my imported character | [30.3](20-35-planned.md#303-clothing) Clothing |
@@ -818,6 +820,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | objects vanish at screen edges | [2.8](02-rendering-world.md#28-culling-and-skinning) Culling and skinning |
 | odd files named `x` or `map` at the repo root | [19.6](19-docs-tests-health.md#196-repository-hygiene) Repository hygiene |
 | okay mcp does not see my open editor | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
+| okay_anticheat_incidents.log` next to a dedicated server | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
 | okayscript: can't read | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
 | OkaySpace crashed" box | [22.3](20-35-planned.md#223-crash-recovery) Crash recovery |
 | OkayUI draws under ImGui or the game | [40.3](40-okayui-library.md#403-backends-and-frame-loop) Backends and frame loop |

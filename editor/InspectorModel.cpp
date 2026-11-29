@@ -1,4 +1,5 @@
 #include "InspectorModel.hpp"
+#include "okay/Scene/DisplayNames.hpp"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -577,8 +578,57 @@ std::string FieldTooltip(const std::string& typeName, const std::string& label) 
     while (!l.empty() && l.back() == ' ') l.pop_back();
     l = Lower(l);
     for (const PropertyDesc& d : info->properties)
-        if (Lower(PrettyName(d.name)) == l || Lower(d.name) == l) return TooltipFor(typeName, d);
+        if (Lower(PrettyName(d.name)) == l || Lower(d.name) == l || (!d.label.empty() && Lower(d.label) == l)) return TooltipFor(typeName, d);
     return {};
+}
+
+std::string PlainFieldLabel(const PropertyDesc& d, bool technical) {
+    if (technical) return d.name;
+    return d.label.empty() ? PrettyName(d.name) : d.label;
+}
+
+std::string PlainFieldTooltip(const std::string& typeName, const PropertyDesc& d) {
+    std::string tip = TooltipFor(typeName, d);
+    return tip + (tip.empty() ? "" : "\n") + "Technical name: " + d.name;
+}
+
+FieldSplit SplitFields(const ComponentTypeInfo& info, bool playing) {
+    FieldSplit out;
+    std::vector<const PropertyDesc*> all;
+    for (const PropertyDesc& d : info.properties) {
+        if (d.IsHidden() || d.level == PropertyLevel::Hidden || d.name == "enabled") continue;
+        if (d.IsRuntimeOnly() && !playing) continue;
+        all.push_back(&d);
+    }
+    for (const PropertyDesc* d : all) (d->level == PropertyLevel::Simple ? out.basic : out.advanced).push_back(d);
+    if (out.basic.empty()) { out.basic = std::move(out.advanced); out.advanced.clear(); }
+    return out;
+}
+
+bool SplitsHandWrittenPanel(const ComponentTypeInfo& info) {
+    const okay::displaynames::ComponentWords* w = okay::displaynames::ForType(info.name);
+    if (!w || w->basic.empty()) return false;
+    for (const std::string& b : w->basic)
+        if (const PropertyDesc* d = info.Find(b)) if (!d->IsHidden() && d->level == PropertyLevel::Simple) return true;
+    return false;
+}
+
+bool AdvancedOpenState::Apply(const std::string& key, int value) {
+    static const std::string kPrefix = "advopen.";
+    if (key.compare(0, kPrefix.size(), kPrefix) != 0 || key.size() == kPrefix.size()) return false;
+    Set(key.substr(kPrefix.size()), value != 0);
+    return true;
+}
+
+std::string AdvancedOpenState::Write() const {
+    std::string o;
+    for (const auto& kv : open) if (kv.second) o += "advopen." + kv.first + " 1\n";
+    return o;
+}
+
+AdvancedOpenState& AdvancedOpen() {
+    static AdvancedOpenState s;
+    return s;
 }
 
 std::vector<std::string> MixedPropertyNames(const std::vector<GameObject*>& objs, const std::string& typeName, int index) {

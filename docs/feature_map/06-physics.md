@@ -23,7 +23,7 @@ Since #575 (scene hierarchy) both step functions skip bodies under an inactive p
 - **Status:** Works - headless on Linux only; covered by the tests above (a 10-crate stack at 30, 60 and 120 steps a second, waking on lost support, heavy on light, a fast ball at a thin wall, friction, spin, tilemap strips, NaN and freed-pointer safety)
 - **Open:** 2D joints are the Joint2D component (6.3), solved by the core; no 2D slider joint; the debug view draws no 2D bodies or joints; not run in the editor or on Windows
 - **Related:** 6.3, 6.4, 6.5, 6.7, 2.6, 4.3
-- **Words:** physics, gravity, 2D physics, Rigidbody2D, BoxCollider2D, CircleCollider2D, CapsuleCollider2D, PolygonCollider2D, EdgeCollider2D, one-way platform, trigger, TilemapCollider2D, sleeping, friction, bounce, restitution, Box2D-style
+- **Words:** physics, gravity, 2D physics, Rigidbody2D, BoxCollider2D, CircleCollider2D, CapsuleCollider2D, PolygonCollider2D, EdgeCollider2D, one-way platform, trigger, Detect Only, Physics Body 2D, Collision Box 2D, Collision Line 2D, TilemapCollider2D, sleeping, friction, bounce, restitution, Box2D-style
 - **Seen as:** a sprite falls through the floor; a box jitters or never comes to rest; a ball does not bounce; a platform cannot be jumped up through; tilemap tiles do not block the player; a body spins when it should stay upright
 - **Ask me like:** "make a one-way platform you can jump up through"; "why does my 2D ball not bounce off the wall?"
 
@@ -50,7 +50,7 @@ Since #575 (scene hierarchy) both step functions skip bodies under an inactive p
 - **Status:** Works - Physics3D::Step, Rigidbody3D and the collider headers read; sleeping, terrain follow and spin covered by the tests above
 - **Open:** the header says bodies must be top-level (un-parented) Transforms; the navmesh bake still treats a MeshCollider3D as its bounds box; Improved is 3D only and off for old scenes; a dense sleeping pile still costs the contact test each step
 - **Related:** 6.1, 6.3, 6.4, 6.5, 6.8, 2.6, 4.1
-- **Words:** Rigidbody, Rigidbody3D, BoxCollider3D, SphereCollider3D, CapsuleCollider3D, CylinderCollider3D, MeshCollider3D, collider fit, autoFit, Fit to Object, SAT, gravity, terrain collision, sleeping, kinematic, triangle mesh, BVH, concave collider, static mesh, convex hull, ConvexContact
+- **Words:** Rigidbody, Rigidbody3D, Physics Body, Collision Box, Collision Ball, Collision Capsule, Collision Model, BoxCollider3D, SphereCollider3D, CapsuleCollider3D, CylinderCollider3D, MeshCollider3D, collider fit, autoFit, Fit to Object, SAT, gravity, terrain collision, sleeping, kinematic, triangle mesh, BVH, concave collider, static mesh, convex hull, ConvexContact
 - **Seen as:** objects fall through a thin floor; a box stands on its corner or never settles; a collider is bigger or smaller than the mesh; a character sinks into terrain; a parented object does not collide
 - **Ask me like:** "the collider does not match my model"; "make this crate stop sliding on the ramp"
 
@@ -71,7 +71,7 @@ Since #575 (scene hierarchy) both step functions skip bodies under an inactive p
 - **Status:** Works - joint solver pass in Physics3D::Step and the two headers read; distance, spring, pin and hinge covered by the tests above
 - **Open:** Joint2D's header still says "no angular/hinge yet" and its Add Component row still says "(distance/spring/pin)" although a Hinge mode exists; joints connect by body name, not by object reference
 - **Related:** 6.1, 6.2, 5.8
-- **Words:** joint, hinge, spring, rope, rod, pin, weld, fixed joint, revolute, motor, connectedBody, breakForce, ragdoll joint
+- **Words:** joint, Connector, hinge, spring, rope, rod, pin, weld, fixed joint, revolute, motor, connectedBody, breakForce, ragdoll joint
 - **Seen as:** a rope or pendulum stretches or explodes; a door does not swing about its hinge; a spring never settles; a joint snaps unexpectedly
 - **Ask me like:** "add a swinging door on a hinge"; "hang a lamp from the ceiling on a spring"
 
@@ -124,7 +124,7 @@ Since #575 (scene hierarchy) both step functions skip bodies under an inactive p
   - 6.6.4 Projectile - `Components/Projectile3D` - velocity, gravity, pierce, bounce, impact force, damage to the nearest HealthStat (`DamageGameObject`)
 - **Code:** `Components/Destructible`, `Components/Projectile3D`, `editor/main.cpp` (Destructible and Projectile 3D inspectors)
 - **API:** `Destructible`, `TimedDestroy`, `Projectile3D`, `DamageGameObject`, `BreakBlock`, `BreakAt`, `CollapseUnsupported`
-- **Editor:** Add Component > "Destructible (Chaos)" and "Projectile 3D"
+- **Editor:** Add Part > "Smashable Blocks" (was Destructible) and "Projectile" (was Projectile 3D)
 - **Docs:** -
 - **Tests:** `destructible`
 - **Status:** Works for destructibles (Destructible.hpp read; covered by the 175-line `destructible` test); Basic for projectiles (Projectile3D.hpp read; only exercised inside `shooter25d`, area 4's test)

@@ -386,11 +386,11 @@ These are "-style" subsets, not the real languages: code written for the real Lu
 
 ### 39. Security & anti-cheat
 
-| [39.3](../feature_map/39-security-anticheat.md#393-session-tickets-and-the-ticket-service) | Session tickets and the ticket service | Partial | deploy the function and create the key pair (the owner's step, ROADMAP "Waiting on the owner"); wire the launcher or game to fetch a... |
+| [39.3](../feature_map/39-security-anticheat.md#393-session-tickets-and-the-ticket-service) | Session tickets and the ticket service | Partial | deploy the function and create the key pair (the owner's step, ROADMAP "Waiting on the owner"); the player and launcher already ask for a ticket before joining (checked 2026-11-29); a server does not announce that it needs tickets; the join waits up to about 12 s for the service |
 | [39.4](../feature_map/39-security-anticheat.md#394-client-integrity-signed-manifest-and-launch-check) | Client integrity: signed manifest and launch check | Partial | set `OKAY_AC_TRUSTED_KEYS` so the check becomes a failure (planned in `release.yml`); hashing every file costs time on big games... |
 | [39.5](../feature_map/39-security-anticheat.md#395-runtime-checks-and-the-clock-heartbeat) | Runtime checks and the clock heartbeat | Partial | no kernel driver, memory scanning or obfuscation (by design); older clients never answer the heartbeat, so turn `maxClockDrift`... |
-| [39.11](../feature_map/39-security-anticheat.md#3911-account-backend-and-updater-hardening) | Account, backend and updater hardening | Partial | possible weaknesses: the local password hash is a hand-made chain of SHA-256 rather than a standard KDF, and its salt comes from... |
-| [39.13](../feature_map/39-security-anticheat.md#3913-cheat-simulator-and-hardening-audit) | Cheat simulator and hardening audit | Partial | the `macro` step feeds the detector directly; packets are plain, so encryption is not exercised; never run on Windows or a real network; bans of anonymous players are by address; edits to the ban file are read at the next restart |
+| [39.11](../feature_map/39-security-anticheat.md#3911-account-backend-and-updater-hardening) | Account, backend and updater hardening | Partial | no update-signing key exists yet, so the feed is unsigned; a signed feed can be replayed (no expiry); executables are not code-signed. (The local password hash is already PBKDF2-HMAC-SHA256 with 600,000 rounds and old hashes are upgraded at sign-in: checked 2026-11-29) |
+| [39.13](../feature_map/39-security-anticheat.md#3913-cheat-simulator-and-hardening-audit) | Cheat simulator and hardening audit | Partial | the cheating steps send plain packets (only the `bans` step uses sealed joins); never run on Windows or a real network; automatic bans of anonymous players are by address (admins can now add address-range and device bans, 2026-11-29) |
 
 ### 40. OkayUI standalone library
 

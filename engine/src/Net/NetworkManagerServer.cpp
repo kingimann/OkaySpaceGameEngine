@@ -3,6 +3,7 @@
 // The class is declared in okay/Net/NetworkManager.hpp; file-local helpers shared by the parts are in
 // NetworkManagerInternal.hpp.
 #include "okay/Net/NetworkManager.hpp"
+#include "okay/AntiCheat/BanMatch.hpp"
 #include "okay/Net/NetSim.hpp"
 #include "okay/Net/SessionTicket.hpp"
 #include "okay/AntiCheat/AntiCheatCrypto.hpp"   // ed25519 for the host identity (#269)
@@ -40,6 +41,18 @@
 
 namespace okay {
 
+namespace {
+// The server password, compared in time that doesn't depend on where the first wrong character is (a guesser can't
+// learn the password a character at a time from how fast the refusal comes back). The length is not hidden.
+bool SamePassword(const std::string& a, const std::string& b) {
+    unsigned char diff = a.size() == b.size() ? 0 : 1;
+    const std::size_t n = std::max(a.size(), b.size());
+    for (std::size_t i = 0; i < n; ++i)
+        diff |= (unsigned char)((i < a.size() ? (unsigned char)a[i] : 0) ^ (i < b.size() ? (unsigned char)b[i] : 0));
+    return diff == 0;
+}
+} // namespace
+
 void NetworkManager::ServerTick(float dt) {
     if (!m_protectionsLogged) {   // on the first tick: the scene's AntiCheatConfig has applied by then
         m_protectionsLogged = true;
@@ -54,7 +67,7 @@ void NetworkManager::ServerTick(float dt) {
     m_serverTime += dt;
     m_acClockMs += static_cast<double>(dt) * 1000.0;
     ++m_tickCount;
-    if (anticheat.settings.enabled) anticheat.Tick(dt);
+    if (anticheat.settings.enabled) { anticheat.Tick(dt); BanFileWatch(dt); }
     // The detection engine's kick / ban request for a player: acted on here too, once a tick. Before, only some
     // message paths (inputs, RPCs, hit claims, SyncVars) noticed it, so a player who only sent positions (State
     // packets) could reach the kick rung and stay in the game.
@@ -245,10 +258,17 @@ void NetworkManager::ServerTick(float dt) {
             // that is rejoining, the resume token its last Welcome gave it.
             std::uint64_t resumeToken = 0;
             std::string clientLive;   // Live Updates: the client's versions, after the resume token (none from an older client)
+            std::string device;       // bans: the client's device id (sealed joins only)
             if (!existed && p.Ok()) {
                 if (viaPending) p.ReadU8();
                 if (p.Remaining() >= 8) { const std::uint64_t t = ReadU64(p); if (p.Ok()) resumeToken = t; }
                 if (p.Ok() && p.Remaining() >= 4) { const std::string l = p.ReadString(); if (p.Ok()) clientLive = l; }
+                // The device id: read only from a sealed join (it was encrypted end to end); one in a plaintext
+                // join is ignored, so a device ban is never decided on something anyone on the path could read.
+                if (viaPending && p.Ok() && p.Remaining() >= 4) {
+                    const std::string d = p.ReadString();
+                    if (p.Ok() && banmatch::ValidDevice(d)) device = d;
+                }
             }
             std::string userId;
             const bool acOn = anticheat.settings.enabled;
@@ -290,7 +310,7 @@ void NetworkManager::ServerTick(float dt) {
                     // The password and ticket must not travel in the clear.
                     why = net::SecureChannel::Available() ? kNeedsEncryption
                                                           : "encryption required, but this server was built without libsodium";
-                else if (!password.empty() && pass != password) why = "wrong password";
+                else if (!password.empty() && !SamePassword(pass, password)) why = "wrong password";
                 else if (!(liveWhy = netlive::RefuseClient(EffectiveLiveVersions(), clientLive)).empty()) why = liveWhy.c_str();
                 else if (acOn && !anticheat.settings.ticketKey.empty()) {
                     // A signed session ticket names the account; it takes the
@@ -332,7 +352,9 @@ void NetworkManager::ServerTick(float dt) {
                 // On the server's ban list (a file an admin can read and edit).
                 if (!why && acOn) {
                     const std::string who = userId.empty() ? addrIdent : "u:" + userId;
-                    if (BannedByList(who, banWhy)) { why = banWhy.c_str(); AcAudit("join_refused", who, "banned"); }
+                    BanQuery q;
+                    q.userId = userId; q.hasV4 = true; q.v4 = from.address; q.device = device;
+                    if (BannedByList(q, banWhy)) { why = banWhy.c_str(); AcAudit("join_refused", who, "banned"); }
                 }
                 if (why) {
                     // A refusal is an attempt; a wrong password counts double
@@ -389,6 +411,7 @@ void NetworkManager::ServerTick(float dt) {
                 c.room = room;
                 c.joinedAt = m_serverTime;
                 c.userId = userId;
+                c.device = device;
                 // A join that got in costs this address nothing (its key
                 // exchange is given back): players behind one address still
                 // all get in, a flood that never finishes doesn't.
@@ -446,6 +469,11 @@ void NetworkManager::ServerTick(float dt) {
             SendDatagram(from, w.Data(), w.Size(), /*allowEncrypt=*/c.sealedJoin);
             if (isNew) {
                 OKAY_INFO("net: client ", c.id, " '", c.name, "' joined from ", from.ToString());
+                if (acOn) {   // what an admin bans with (--ban, AddBan): the account, the address, the device id (a salted hash)
+                    std::string ids;
+                    for (const std::string& id : BanIdentsOf(c.id)) ids += (ids.empty() ? "" : "  ") + id;
+                    OKAY_INFO("anti-cheat: client ", c.id, " can be banned by: ", ids);
+                }
                 m_rosterBurst = 3;   // everyone (the newcomer too) hears the new player list now, not in a second
                 // Who holds what, for a player coming back after a host migration (PlayersTick
                 // sends the table to new players; this one is not new to the game).

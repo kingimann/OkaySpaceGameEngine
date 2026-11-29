@@ -1601,7 +1601,9 @@ int main(int argc, char** argv) {
     okay::DisplaySettings::Restore();   // the player's saved fullscreen, vsync and quality apply on the first frame (the watcher below)
     // What this PC is (CPU, memory, OS, drives, graphics cards) and which quality profile applies: logged as "[hw]" lines and
     // shown on the F3 overlay. OKAY_QUALITY=low|medium|high|auto sets the level for this run. Nothing leaves the machine.
-    okay::hwstartup::Begin({{"game", baseDir}, {"saves", saveDir}}, true);
+    // Build Settings > Graphics > "Pick quality for this PC on first run" (on by default): a player who never chose a level starts
+    // at the automatic pick, saved as "Auto" (round H3).
+    okay::hwstartup::Begin({{"game", baseDir}, {"saves", saveDir}}, true, cfg.extra.autoQuality);
     DataAsset::SetBaseDir(baseDir);   // read-only .okaydata assets stay beside the game
     Character::SetAssetBaseDir(baseDir);   // a Character's relative clips file, too
     AntiCheatConfig::SetAssetBaseDir(baseDir);   // a relative anti-cheat rules file (.okayac) is looked for in the data folder

@@ -430,9 +430,12 @@ Risk: determinism breaks silently; the hash test on Windows CI is the only guard
 
 Status (2026-11-29): **H1 and H2 built** on branch `claude2/infra-hw` and tested on Linux (`ctest -R hardware`); the
 Windows code is compiled with MinGW only and has not run. The interface is `okay::hw::Snapshot` / `okay::hw::Current()`
-(not `Capabilities`); see [hardware_detection.md](hardware_detection.md). Part of H3 landed with it: the pick itself,
-`OKAY_QUALITY` for one run, and the "(recommended)" label; applying the pick on a first run does not (it waits for the
-owner). H4 not started.
+(not `Capabilities`); see [hardware_detection.md](hardware_detection.md). **H3 built** (branch `claude2/infra-hw3`,
+owner approval 2026-11-29): a game applies the pick on its first run and saves it as "Auto" (Settings shows "Auto
+(High)" and a way back to it); the player's choice, a level in an older settings file and `OKAY_QUALITY` still win; the
+software renderer gives Low for the run; Build Settings > Graphics can turn it off per game (on by default). Tested on
+Linux; unverified on Windows. H4 not started (worker count and texture budget looked at and left; reasons in
+hardware_detection.md "What is not done").
 
 | Round | What lands | Tests | How the owner tries it |
 |---|---|---|---|

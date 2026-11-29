@@ -4,6 +4,7 @@
 #include "test_framework.hpp"
 #include "okay/Platform/Hardware.hpp"
 #include "okay/Platform/Platform.hpp"
+#include "okay/Core/BuildConfigExtra.hpp"
 #include "okay/Core/DisplaySettings.hpp"
 #include "okay/Core/FrameOverlay.hpp"
 #include "okay/Core/HardwareStartup.hpp"
@@ -324,6 +325,97 @@ int main() {
         RendererInfo soft; soft.backend = "Software"; soft.gpu = false;
         hwstartup::NoteRenderer(soft);
         CHECK(Current().renderer.backend == "Software" && hwstartup::Resolved().automatic.profile == Profile::Low);
+        DisplaySettings::ResetToDefaults();
+        Prefs::Clear();
+    }
+
+    {   // Round H3: the automatic pick applied on a game's first run (owner approval 2026-11-29).
+        SetEnv("OKAY_QUALITY", nullptr);
+        auto restart = [] {   // a new start of the game: the in-memory settings are rebuilt from the saved prefs
+            DisplaySettings::ResetToDefaults();
+            DisplaySettings::Restore();
+        };
+        // 1. First run, never chosen: the pick is applied and saved, marked as Auto.
+        Prefs::Clear();
+        restart();
+        ResolvedProfile r = hwstartup::Begin({}, true, true);
+        const int pick = (int)r.automatic.profile;
+        CHECK(r.source == ProfileSource::Auto && (int)r.profile == pick);
+        CHECK(DisplaySettings::QualityChosen() && DisplaySettings::QualityAuto() && DisplaySettings::Quality() == pick);
+        CHECK(!DisplaySettings::QualityForThisRun() && DisplaySettings::AutoQualityEnabled());
+        CHECK(Prefs::GetInt("video.quality", -1) == pick && Prefs::GetInt("video.quality.auto", 0) == 1);
+        CHECK(DisplaySettings::Preset(pick).shadows == ShadowsEnabled());   // the preset is in force
+        CHECK(hwstartup::ProfileText(r) == std::string(ProfileName(r.automatic.profile)) + " (auto)");
+        // 2. The software renderer: Low for this run, the saved Auto level kept for the next run.
+        RendererInfo soft; soft.backend = "Software"; soft.gpu = false;
+        hwstartup::NoteRenderer(soft);
+        CHECK(DisplaySettings::Quality() == 0 && DisplaySettings::QualityForThisRun() && !ShadowsEnabled());
+        DisplaySettings::Save();
+        CHECK(Prefs::GetInt("video.quality", -1) == pick && Prefs::GetInt("video.quality.auto", 0) == 1);
+        // 3. The next start (a GPU renderer this time): still Auto, the same pick, nothing new to apply.
+        restart();
+        r = hwstartup::Begin({}, true, true);
+        CHECK(r.source == ProfileSource::Auto && DisplaySettings::QualityAuto() && DisplaySettings::Quality() == pick);
+        CHECK(!DisplaySettings::QualityForThisRun());
+        // 4. A saved Auto level from another PC (or an older pick): picked again and saved.
+        const int other = pick == 2 ? 0 : 2;
+        Prefs::SetInt("video.quality", other);
+        restart();
+        CHECK(DisplaySettings::Quality() == other && DisplaySettings::QualityAuto());
+        hwstartup::Begin({}, true, true);
+        CHECK(DisplaySettings::Quality() == pick && DisplaySettings::QualityAuto() && Prefs::GetInt("video.quality", -1) == pick);
+        // 5. The player's own choice wins, next start too.
+        DisplaySettings::SetQuality(other);
+        CHECK(!DisplaySettings::QualityAuto() && !Prefs::Has("video.quality.auto"));
+        restart();
+        r = hwstartup::Begin({}, true, true);
+        CHECK(r.source == ProfileSource::Saved && (int)r.profile == other && DisplaySettings::Quality() == other && !DisplaySettings::QualityAuto());
+        hwstartup::NoteRenderer(soft);                           // the software renderer does not override the player's choice
+        CHECK(DisplaySettings::Quality() == other && !DisplaySettings::QualityForThisRun());
+        // 6. Back to Auto (Settings): the pick again, marked as Auto.
+        DisplaySettings::UseAutoQuality();
+        CHECK(DisplaySettings::QualityAuto() && DisplaySettings::Quality() == DisplaySettings::DetectedQuality());
+        CHECK(Prefs::GetInt("video.quality.auto", 0) == 1);
+        // 7. OKAY_QUALITY wins over a first run and saves nothing.
+        Prefs::Clear();
+        restart();
+        SetEnv("OKAY_QUALITY", "medium");
+        r = hwstartup::Begin({}, true, true);
+        CHECK(r.source == ProfileSource::Override && r.profile == Profile::Medium);
+        CHECK(DisplaySettings::Quality() == 1 && DisplaySettings::QualityForThisRun() && !DisplaySettings::QualityChosen());
+        DisplaySettings::Save();
+        CHECK(!Prefs::Has("video.quality") && !Prefs::Has("video.quality.auto"));
+        // ... and over a saved Auto level (which stays saved).
+        DisplaySettings::ResetToDefaults();
+        DisplaySettings::SetQualityAuto(other);
+        restart();
+        SetEnv("OKAY_QUALITY", "low");
+        r = hwstartup::Begin({}, true, true);
+        CHECK(r.source == ProfileSource::Override && DisplaySettings::Quality() == 0 && DisplaySettings::QualityForThisRun());
+        CHECK(Prefs::GetInt("video.quality", -1) == other && Prefs::GetInt("video.quality.auto", 0) == 1);
+        SetEnv("OKAY_QUALITY", nullptr);
+        // 8. A settings file from before H3 (a level, no Auto mark) counts as the player's choice.
+        Prefs::Clear();
+        Prefs::SetInt("video.quality", 1);
+        restart();
+        r = hwstartup::Begin({}, true, true);
+        CHECK(r.source == ProfileSource::Saved && DisplaySettings::Quality() == 1 && !DisplaySettings::QualityAuto());
+        CHECK(!Prefs::Has("video.quality.auto"));
+        // 9. The game turned the first-run pick off (Build Settings): nothing applied or saved, as before H3.
+        Prefs::Clear();
+        restart();
+        r = hwstartup::Begin({}, true, false);
+        CHECK(r.source == ProfileSource::Auto && !DisplaySettings::QualityChosen() && !DisplaySettings::AutoQualityEnabled());
+        CHECK(!Prefs::Has("video.quality"));
+        // The editor (no override, no pick) never applies anything either.
+        r = hwstartup::Begin({}, false, true);
+        CHECK(!DisplaySettings::QualityChosen() && !DisplaySettings::AutoQualityEnabled());
+        // 10. The switch in game.okayconfig: on by default (no line written), "auto_quality=0" turns it off.
+        buildpipe::ExtraConfig ec;
+        CHECK(ec.autoQuality && buildpipe::WriteExtraConfig(ec).find("auto_quality") == std::string::npos);
+        CHECK(buildpipe::ApplyExtraKey(ec, "auto_quality", "0") && !ec.autoQuality);
+        CHECK(buildpipe::WriteExtraConfig(ec).find("auto_quality=0\n") != std::string::npos);
+        CHECK(buildpipe::ApplyExtraKey(ec, "auto_quality", "1") && ec.autoQuality);
         DisplaySettings::ResetToDefaults();
         Prefs::Clear();
     }

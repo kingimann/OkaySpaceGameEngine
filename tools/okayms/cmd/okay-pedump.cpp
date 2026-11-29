@@ -71,11 +71,6 @@ struct Image {
     }
 };
 
-std::string lower(std::string s) {
-    for (char& c : s) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
-    return s;
-}
-
 Facts read_facts(const std::string& path) {
     Facts f;
     Image img;
@@ -130,7 +125,7 @@ Facts read_facts(const std::string& path) {
             if (at == SIZE_MAX || !img.in(at, 20)) break;
             const uint32_t ilt = img.u32(at), name = img.u32(at + 12), iat = img.u32(at + 16);
             if (ilt == 0 && name == 0 && iat == 0) break;
-            const std::string dll = lower(img.str(name));
+            const std::string dll = okayms::lower_ascii(img.str(name));
             const uint32_t table = ilt != 0 ? ilt : iat;
             for (uint32_t k = 0; k < 65536; ++k) {
                 const size_t e = img.off(table + k * 8u);

@@ -23,15 +23,9 @@
 namespace {
 
 using okayms::file_exists;
+using okayms::lower_ascii;
 using okayms::read_file;
 using okayms::write_file;
-
-std::string lower_copy(std::string text) {
-    for (char& c : text) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return text;
-}
 
 void fail(const std::string& message) {
     // Each line of a long message (the list of undefined symbols) gets the tool's name, like link.exe's LNK lines.
@@ -112,14 +106,14 @@ int main(int argc, char** argv) {
         }
         std::string body = arg;
         while (!body.empty() && (body[0] == '/' || body[0] == '-')) body.erase(body.begin());
-        const std::string flag = lower_copy(body);
+        const std::string flag = lower_ascii(body);
         if (flag == "dll") {
             options.dll = true;
             if (options.image_base == 0x140000000ULL) options.image_base = 0x180000000ULL;
             continue;
         }
         if (flag == "debug" || flag.compare(0, 6, "debug:") == 0) {
-            options.debug = lower_copy(body.substr(flag.size() > 5 ? 6 : 5)) != "none";
+            options.debug = lower_ascii(body.substr(flag.size() > 5 ? 6 : 5)) != "none";
             continue;
         }
         if (flag == "verbose" || flag.compare(0, 8, "verbose:") == 0) {
@@ -168,7 +162,7 @@ int main(int argc, char** argv) {
         } else if (key == "entry") {
             options.entry = value;
         } else if (key == "subsystem") {
-            const std::string sub = lower_copy(value.substr(0, value.find(',')));
+            const std::string sub = lower_ascii(value.substr(0, value.find(',')));
             if (sub == "console") options.subsystem = okayms::kSubsystemConsole;
             else if (sub == "windows") options.subsystem = okayms::kSubsystemWindowsGui;
             else {
@@ -201,7 +195,7 @@ int main(int argc, char** argv) {
         } else if (key == "heap" && parse_number(value.substr(0, value.find(',')), &number)) {
             options.heap_reserve = number;
         } else if (key == "machine") {
-            const std::string machine = lower_copy(value);
+            const std::string machine = lower_ascii(value);
             if (machine != "x64" && machine != "amd64") {
                 fail("only /MACHINE:X64 is supported (ARM64 is planned)");
                 return 1;
@@ -354,7 +348,7 @@ int main(int argc, char** argv) {
             okayms::DefExport e;
             const std::string head = spec.substr(0, spec.find(','));
             e.name = head.substr(0, head.find('='));
-            const std::string rest = lower_copy(spec.find(',') == std::string::npos ? std::string() : spec.substr(spec.find(',')));
+            const std::string rest = lower_ascii(spec.find(',') == std::string::npos ? std::string() : spec.substr(spec.find(',')));
             e.data = rest.find(",data") != std::string::npos;
             e.noname = rest.find(",noname") != std::string::npos;
             e.is_private = rest.find(",private") != std::string::npos;

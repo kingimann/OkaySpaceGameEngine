@@ -1,6 +1,7 @@
 #include "okayms/link.hpp"
 
 #include "okayms/archive.hpp"
+#include "okayms/file_io.hpp"
 #include "okayms/link_target.hpp"
 
 #include <algorithm>
@@ -247,16 +248,11 @@ Placement place_section(const std::string& name) {
 
 namespace {
 
-std::string lower(std::string text) {
-    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return text;
-}
-
 // The file name part of a path, lower case, with ".lib" added when there is no extension: how two library names are
 // compared (/DEFAULTLIB:LIBCMT and libcmt.lib are one library).
 std::string library_key(const std::string& path) {
     const size_t slash = path.find_last_of("/\\");
-    std::string base = lower(slash == std::string::npos ? path : path.substr(slash + 1));
+    std::string base = lower_ascii(slash == std::string::npos ? path : path.substr(slash + 1));
     if (base.find('.') == std::string::npos) base += ".lib";
     return base;
 }
@@ -360,7 +356,7 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
                 }
                 const std::string body = word.substr(1);
                 const size_t colon = body.find(':');
-                const std::string key = lower(body.substr(0, colon));
+                const std::string key = lower_ascii(body.substr(0, colon));
                 const std::string value = colon == std::string::npos ? std::string() : body.substr(colon + 1);
                 if (key == "defaultlib" && !value.empty()) {
                     pending_libs.push_back(value);

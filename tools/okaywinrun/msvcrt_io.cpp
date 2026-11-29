@@ -11,6 +11,7 @@
 // the Linux calls underneath. File names follow paths.hpp's rule. C runtime descriptors are the Linux descriptor
 // numbers themselves.
 #include "files.hpp"
+#include "handles.hpp"
 #include "msvcrt.hpp"
 #include "paths.hpp"
 #include "text.hpp"
@@ -589,14 +590,25 @@ intptr_t FindFirst(const std::string& linuxSpec, MsFindData64<Char>* out) {
         delete f;
         return -1;
     }
-    if (!Fill(*f, out)) { delete f; Errno() = 2; return -1; }  // ENOENT: nothing matches
+    if (!Fill(*f, out)) {  // ENOENT: nothing matches; Win32's last error as FindFirstFile leaves it
+        delete f;
+        Errno() = 2;
+        SetLastErrorValue(2);  // ERROR_FILE_NOT_FOUND
+        return -1;
+    }
     return reinterpret_cast<intptr_t>(f);
 }
 
 template <typename Char>
 int FindNext(intptr_t handle, MsFindData64<Char>* out) {
     if (handle == -1 || handle == 0 || !out) { Errno() = kEINVAL; return -1; }
-    if (!Fill(*reinterpret_cast<FindState*>(handle), out)) { Errno() = 2; return -1; }
+    if (!Fill(*reinterpret_cast<FindState*>(handle), out)) {
+        // The end: errno ENOENT (documented), and Win32's last error ERROR_NO_MORE_FILES, which the FindNextFile call
+        // underneath Microsoft's _findnext leaves. MinGW's readdir reads it to tell the end from a failure.
+        Errno() = 2;
+        SetLastErrorValue(18);
+        return -1;
+    }
     return 0;
 }
 

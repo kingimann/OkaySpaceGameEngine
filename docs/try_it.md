@@ -108,6 +108,7 @@ release job or the installer build for this change.
 | one-input | One input system: one action table and one rebinding store for the built-in controllers, scripts (`action*` and `ia_*`), both Controls screens and local players | Editor: File > Open `examples\input\input_playground.okayscene`, Play, press 6 (station E); or a scene with GameObject > Player and GameObject > UI > Layout & Overlays > Keybind Field (Input Action = Jump) | Tested headless on Linux (30 input, UI and controller suites); nothing run on Windows, in a real editor window or with a real controller |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
+| pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
 | pe1 | Physics: one physics path (our own physics engine core runs every 3D scene), ball and cone-twist joints with drives | Open `examples\physics_engine\physics_engine.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; the editor menus and the feel on Windows are unverified |
 | pm1 | Physics Material: how a surface feels (14 presets, .okayphysmat files, Physics Surface component) | Open `examples\physics_materials\physics_materials.okayscene` and press Play; or select an object, Add Component > Physics 3D > Physics Surface | Tested headless on Linux; the Inspector rows were compiled, not opened |
 | projfmt | Project format: no upgrade question and no backup copy after an editor update | Open any older project; File > Project Upgrade...; example `examples\old_project` | Tested headless (project_version, project_upgrade, editor_hooks, templates_work); the editor window and Windows not run |
@@ -2177,6 +2178,23 @@ Tested on Linux: the `own_switches` test (no file = all on, `off=wav` = only wav
 all on / all off, an environment variable you set winning, the default reaching the OkayUI screens and Inspector without `OKAY_DEV`,
 items hidden where they cannot work) and the `own_stack` test (the `switches=` part of the line).
 Unverified: the Settings page and the editor menu were compiled but not looked at on a desktop; Windows not run.
+
+## pausemenu-save. The Pause Menu keeps its settings after save and reopen
+
+Before this fix the editor had no rows for four Pause Menu settings, and saving a scene threw them away: the **hint** line, **Show Restart**, **Show Volume** and the
+**Restart Scene**. A game with a Restart button lost it the next time the scene was opened.
+
+What to do (editor, `Tools\OkayEngine.exe`):
+
+1. Open or make a scene, add a **Pause Menu** to an object (Add Part, search "Pause Menu").
+2. In its settings (new rows: they were missing from the editor before) tick **Restart button**, type a scene in **Restart Scene**
+   (for example `main.okayscene`), untick **Volume sliders** and type a **Hint**. On a menu that already has its `PauseMenu UI`, delete
+   `PauseMenu UI` and press **Create Editable Menu UI** so the buttons are made again.
+3. **File > Save**, then close the scene and open it again (**File > Open Scene...**).
+4. You should see the same four settings, and when you press Play and then Escape, the menu shows its Restart button and no volume sliders.
+
+Scenes saved by older versions still open; their Pause Menus get the default values for these four settings.
+Test: `pausemenu_save` (it failed on main before the fix). The editor steps are unverified on Windows.
 
 ## pe1. Physics: one physics path, our own physics engine
 

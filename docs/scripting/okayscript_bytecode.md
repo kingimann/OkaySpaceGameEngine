@@ -207,6 +207,23 @@ instruction budget uses the counting one. The memory check is one pointer test a
 meter is the host's: the CLI counts every allocation of its process (its own `operator new`); the engine sets none yet,
 so the cap is off there. A single builtin call (a large `range`) can go over before the next check sees it.
 
+## Speed (the okayscript_bench)
+
+Callgrind instruction counts inside `OkayScriptVM::Load` (`tests/bench_okayscript.cpp`, the engine's value, Release,
+GCC 13, Linux; 2026-11-29), the branch base before and VM1/VM2 after, same build tree:
+
+| Case | Before | After | Change | Baseline limit (+10%) |
+|---|---|---|---|---|
+| arith | 57,653,825 | 58,158,038 | +0.9% | 61,770,241 |
+| calls | 72,918,780 | 74,424,725 | +2.1% | 75,205,020 |
+| deep | 9,317,221 | 9,508,982 | +2.1% | 9,951,890 |
+| list | 82,936,092 | 82,944,769 | +0.0% | 88,391,191 |
+| text | 816,177,456 | 816,192,191 | +0.0% | 896,567,730 |
+
+The `okayscript_bench` test passes. The cost is per call (the instruction-budget check on entering a chunk, the memory
+check per step): about 30 machine instructions per script call. `calls` is close to its limit because the stored
+baseline is already 6.7% under what this machine measures for the base; the next speed work should start there.
+
 ## How to try it
 
 `docs/try_it/vm1-okayscript-bytecode.md` (in the release: `Tools\okayscript.exe` and `examples\okayscript_bytecode`).

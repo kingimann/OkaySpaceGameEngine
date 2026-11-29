@@ -141,7 +141,8 @@ engine's `OkayScriptVM::Load` accepts a bytecode file. Tests: all recorded progr
 `.okbc` saved again; every CLI case from bytecode; `okayscript_lang_bytecode`; `okayscript_lang_fuzz` (also run under
 ASan/UBSan). Differences from the table above: the "old version refused" message and the fuzz test are in; native calls
 are **not** resolved to table indexes yet (still by name with the per-site cache); the engine has no memory meter or
-instruction budget setting yet. Windows: unverified.
+instruction budget setting yet. Windows: unverified. Bench (callgrind, before -> after): arith 57.65M -> 58.16M,
+calls 72.92M -> 74.42M, deep 9.32M -> 9.51M, list 82.94M -> 82.94M, text 816.18M -> 816.19M; `okayscript_bench` passes.
 
 ### Decisions for the owner
 

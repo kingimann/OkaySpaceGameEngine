@@ -1,6 +1,6 @@
 # okay-winrun: our own runner for Windows programs on Linux (replaces Wine)
 
-Last checked: 2026-11-29 (branch `claude2/okay-winrun-4`, round 4: our own HLSL compiler and root signatures, okay-ms's whole suite with no failures, the first engine unit tests; before it `claude2/okay-wasapi`, sound through our own WASAPI).
+Last checked: 2026-11-29 (branch `claude2/okay-winrun-5`, round 5: the engine library built with MinGW and its Windows test list run on okay-winrun and Wine; shader model 5.0 / 5.1 and the rest of what the engine's shaders need in our HLSL compiler, every engine shader drawn under Wine's Direct3D 11; before it round 4, `claude2/okay-winrun-4`: our own HLSL compiler and root signatures).
 
 The owner asked on 2026-11-29: "Can we create our own wine or tool chain", then "Keep going then, no limits".
 `okay-winrun` (`tools/okaywinrun/`) loads a 64-bit Windows program and runs it on Linux x86-64 with our own code in
@@ -58,6 +58,23 @@ sh tools/okaywinrun/engine_tests.sh     # builds 23 tests (each with only the en
 Expect `23 passed, 0 failed`, one line per test such as `sib_reader: okay-winrun exit 0, 33307 checks, 0 failures;
 same as Wine`. It takes about 20 minutes on 2 jobs and needs about 100 MB, deleted at the end (`KEEP=1` keeps it).
 
+The whole Windows test list on it (round 5), from a MinGW build of the engine library:
+
+```
+cmake -S . -B bwt -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DCMAKE_C_FLAGS_RELEASE="-O1 -DNDEBUG" -DOKAY_BUILD_TESTS=ON \
+      -DOKAY_BUILD_SANDBOX=OFF -DOKAY_BUILD_LAUNCHER=OFF -DOKAY_BUILD_PLAYER=OFF -DOKAY_BUILD_EDITOR=OFF \
+      -DOKAY_USE_SODIUM=OFF -DCMAKE_FIND_ROOT_PATH=/usr/x86_64-w64-mingw32
+ninja -C bwt -j2 okay_engine                      # the library only (about 100 MB of objects, hours on a busy machine)
+WINEPREFIX=$PWD/my-wine python3 tools/okaywinrun/engine_ctest.py bwt ./okay-winrun --wine /usr/lib/wine/wine64
+```
+
+`engine_ctest.py` reads the test list from the build's `CTestTestfile.cmake` files, builds the programs eight at a time,
+runs each under okay-winrun and under Wine (`--wine`; leave it out to run okay-winrun only), deletes it again, and
+prints `name, okay-winrun exit code, seconds, Wine exit code, same output / output differs` per test (also into
+`engine_ctest.tsv`; each run's output in `engine_ctest_logs/`). `--only REGEX` / `--skip REGEX` pick tests; it stops
+when the disk has less than 3 GB free.
+
 A missing function does not stop a program from starting (MinGW programs import many functions they never call): its
 import points at a small trap, and if the program calls it, okay-winrun prints
 `the program called kernel32.dll!Name, which okay-winrun does not have yet` and ends it with exit code 127.
@@ -90,7 +107,7 @@ import points at a small trap, and if the program calls it, okay-winrun prints
 | Not available | `not_available.cpp`, `user32_desktop.cpp`, `winhttp.cpp` | What Windows answers without the hardware or service, so a program takes its fallback: `D3D11CreateDevice` / `D3D12CreateDevice` (`DXGI_ERROR_UNSUPPORTED`; the player then uses OpenGL), raw input (no devices), HID (`HIDP_STATUS_INVALID_PREPARSED_DATA`), imm32 (no input context), `RegGetValueW` (`ERROR_FILE_NOT_FOUND`), WinHTTP sending (`ERROR_WINHTTP_CANNOT_CONNECT`). `SystemFunction036` (RtlGenRandom) is real, on `getrandom` (`bcrypt.cpp`). |
 | COM | `ole32.cpp`, `com.hpp` | Our own COM core (from branch `claude2/okay-com`): `CoInitializeEx`, `CoCreateInstance` over our own class table (an unknown class gets `REGDB_E_CLASSNOTREG`, as on a Windows without that component), task memory, `PropVariantClear`, GUID text. |
 | Sound (WASAPI) | `mmdevapi.cpp` | Our own `MMDeviceEnumerator` class and what it leads to: `IMMDeviceEnumerator` (`GetDefaultAudioEndpoint`, `EnumAudioEndpoints`, `GetDevice`, notification callbacks kept but never called), `IMMDeviceCollection`, `IMMDevice` (`Activate` for `IAudioClient`, `OpenPropertyStore` with the friendly name "Speakers (okay-winrun)", `GetId`, `GetState`), `IPropertyStore` (read only), `IAudioClient` (mix format 32-bit float 48 kHz stereo; `IsFormatSupported`; shared-mode `Initialize` with event callback; other formats need `AUTOCONVERTPCM`, as on Windows, then 8/16/24/32-bit PCM and float play; `GetBufferSize`, `GetCurrentPadding`, `GetDevicePeriod` 10 ms / 3 ms, `GetStreamLatency`, `SetEventHandle`, `Start` / `Stop` / `Reset`, `GetService`) and `IAudioRenderClient` (`GetBuffer` / `ReleaseBuffer`, `AUDCLNT_BUFFERFLAGS_SILENT`). The sound goes out through our engine's own platform audio (`okay::platform` `OpenAudio`: ALSA on Linux) at the program's own rate, channels and sample type; the platform's audio thread takes one 10 ms period at a time, lowers the padding and signals the program's event (`SignalEventObject` in `kernel32_threads.cpp`). When the platform's default output does not open, there is no endpoint (`E_NOTFOUND`), as on a Windows without sound. No capture endpoint, no exclusive mode, no loopback, no `IAudioClock` or volume services (`E_NOINTERFACE`). Written from Microsoft's WASAPI and MMDevice API documentation; interface IDs and method order checked against the declaration order in MinGW's headers. |
-| Shader compiler | `hlsl.cpp`, `hlsl.hpp`, `d3dcompiler.cpp`, `blob.hpp` | Our own HLSL compiler behind `D3DCompile` (round 4), plus `D3DCreateBlob` and the `ID3DBlob` object. It compiles the HLSL small shaders use to shader model 4 (`vs_4_0`, `ps_4_0`, `vs_4_1`, `ps_4_1`) in a DXBC container (RDEF, ISGN, OSGN, SHDR chunks and the checksum): a preprocessor (`#define` with arguments, `#if` / `#ifdef` / `#elif`, `#pragma pack_matrix`, `pDefines`), scalars, vectors, matrices (column-major in constant buffers, `row_major`), structs, constant buffers with Microsoft's packing rules and arrays (constant and computed indices), `$Globals`, `static` globals, `Texture2D` with `Sample`, `SampleLevel`, `SampleCmpLevelZero`, `Load` (texel offsets too), samplers, semantics and system values (`SV_Position`, `SV_Target`n, `SV_Depth`, `SV_VertexID`, `SV_InstanceID`, `SV_IsFrontFace`, `SV_PrimitiveID`), interpolation modifiers, `if` / `else`, `for` / `while` / `do`, `break` / `continue`, early `return` anywhere (a flag and guards), `discard` / `clip`, `?:`, every arithmetic, comparison, logic and bit operator with HLSL's conversions, user functions (inlined, with `out` / `inout`), and about 50 intrinsics (`mul` in every form, `dot`, `cross`, `normalize`, `lerp`, `smoothstep`, `pow`, `sin` / `cos`, `saturate`, `clamp`, ...; `acos`, `asin`, `atan` and `atan2`, which shader model 4 has no instruction for, from Abramowitz and Stegun's polynomial approximations 4.4.45 and 4.4.47, errors at most 6.7e-5 and 1e-5). It compiles all 17 entry points of the engine's own Direct3D 11 shaders (`D3D11Hlsl.hpp`, `D3D11OverlayHlsl.hpp`). Errors come in fxc's form (`name(line,col): error X3000: ...`); what it does not have yet is an error that says so, never wrong code. Written from Microsoft's HLSL reference, the shader model 4 assembly reference and the token format Microsoft publishes with the WDK; the container layout and checksum (MD5's rounds with the container's own last block) were worked out from Wine's output as a black box. |
+| Shader compiler | `hlsl.cpp`, `hlsl.hpp`, `d3dcompiler.cpp`, `blob.hpp` | Our own HLSL compiler behind `D3DCompile` (rounds 4 and 5), plus `D3DCreateBlob` and the `ID3DBlob` object. It compiles to shader model 4 and 5 (`vs_4_0`, `ps_4_0`, `vs_4_1`, `ps_4_1`, `vs_5_0`, `ps_5_0`, `vs_5_1`, `ps_5_1`) in a DXBC container (RDEF, ISGN, OSGN, SHDR or, for 5.x, SHEX, and the checksum): a preprocessor (`#define` with arguments, `#if` / `#ifdef` / `#elif`, `#include` through the program's `ID3DInclude` or `D3D_COMPILE_STANDARD_FILE_INCLUDE`, `#pragma pack_matrix`, `pDefines`), scalars, vectors, matrices (column-major in constant buffers, `row_major`), structs, constant buffers with Microsoft's packing rules, arrays and structs (and arrays of structs) in them, `$Globals`, `static` globals, arrays outside constant buffers (local and static, with initializer lists, computed indices: indexable temps `x#`), shader model 5.1's register spaces and resource ranges (`register(t0, space1)`), every texture type (`Texture1D`, `Texture1DArray`, `Texture2D`, `Texture2DArray`, `Texture2DMS`, `Texture3D`, `TextureCube`, `TextureCubeArray`, typed as `Texture2D<uint4>`) with `Sample`, `SampleLevel`, `SampleBias`, `SampleGrad`, `SampleCmp`, `SampleCmpLevelZero`, `Load` (texel offsets too) and `GetDimensions`, samplers, semantics and system values (`SV_Position`, `SV_Target`n, `SV_Depth`, `SV_VertexID`, `SV_InstanceID`, `SV_IsFrontFace`, `SV_PrimitiveID`), interpolation modifiers, `if` / `else`, `switch` / `case` / `default`, `for` / `while` / `do`, `break` / `continue`, early `return` anywhere (a flag and guards), `discard` / `clip`, `?:`, every arithmetic, comparison, logic and bit operator with HLSL's conversions, user functions (inlined, with `out` / `inout`, overloads picked by argument types), and about 50 intrinsics (`acos`, `asin`, `atan`, `atan2`, which shader model 4 has no instruction for, from Abramowitz and Stegun's polynomial approximations 4.4.45 and 4.4.47). It compiles every shader the engine compiles at run time (below). Errors come in fxc's form (`name(line,col): error X3000: ...`); what it does not have yet is an error that says so, never wrong code. Written from Microsoft's HLSL reference, the shader model 4 and 5 assembly references and the token format Microsoft publishes with the WDK; the container layout and checksum, shader model 5's reflection header and entry sizes, and how a value after a struct is packed were worked out from Wine's output as a black box. |
 | Root signatures | `d3d12.cpp` | `D3D12SerializeRootSignature` (version 1.0): tables and their ranges, 32-bit constants, root CBV / SRV / UAV, static samplers, in an RTS0 container. Written from Microsoft's documentation of the structures; the layout checked byte for byte against Wine's. |
 
 ## The path rule (`paths.hpp`)
@@ -124,6 +141,58 @@ import points at a small trap, and if the program calls it, okay-winrun prints
   accepts other formats directly (`S_OK`).
 
 ## Results (2026-11-29)
+
+- **Round 5: the engine's Windows test list on okay-winrun.** The engine library (`okay_engine` and its parts) was built
+  with MinGW once (Release, `-O1`, no debug information, `ninja -j2`, about 100 MB of objects, `OKAY_USE_SODIUM=OFF`),
+  and `tools/okaywinrun/engine_ctest.py` built the test programs a few at a time and ran each under okay-winrun and
+  under Wine (a Wine prefix of its own). **Of the first 200 tests of the list, 189 were built and all 189 pass on
+  okay-winrun; 188 give Wine's exact output, and the other (`audio_feed`) differs only in a measured audio queue length
+  (a timing). Wine passes the same 189.** The other 11 do not build with MinGW at all (their test code uses Linux
+  headers such as `dlfcn.h`, `sys/resource.h`, `setenv`, or names `windows.h` defines as macros): a problem of those
+  tests, not of okay-winrun. The table, one line per test: `okay_winrun_engine_tests.md`. No okay-winrun gap was hit,
+  so nothing needed fixing for these; the run was stopped after 200 of the 1,074 tests for time (about one test a minute
+  on this busy machine, building each program being the slow part).
+- **Round 5: our HLSL compiler has shader model 5.** `vs_5_0` / `ps_5_0` (SHEX chunk, the "RD11" reflection header and
+  shader model 5's longer variable and type entries) and `vs_5_1` / `ps_5_1` (resource ranges with an ID, a first and
+  last register and a register space, `register(b0, space1)`, three-index constant buffer operands, 40-byte binding
+  entries). New in the language: `switch` / `case` / `default` (`break` inside, `return` inside, inside loops),
+  arrays outside constant buffers (local and `static`, initializer lists, computed indices: indexable temps `x#`),
+  structs and arrays of structs in constant buffers, every texture type with `Sample`, `SampleLevel`, `SampleBias`,
+  `SampleGrad`, `SampleCmp`, `Load` and `GetDimensions`, typed textures (`Texture2D<uint4>`), `#include` (the program's
+  `ID3DInclude` or `D3D_COMPILE_STANDARD_FILE_INCLUDE`), and overloads picked by argument types. Two round 4 bugs were
+  found and fixed on the way: functions overloaded with the same number of parameters always used the first one (the
+  engine's custom-surface shaders from `.okayshader` files overload `ok_mod`, `ok_smooth` and `ok_norm` for float to
+  float4, so their float3 calls were cut to one component), and `$Globals` put every uniform global in a register of
+  its own instead of packing them.
+- **Judged by Wine (`test_winrun_d3d`, 8 tests, 79 checks, 0 failures).** Nine new cases in `cases.h` (switch, arrays,
+  a vertex shader indexing const arrays by `SV_VertexID` like the Xbox triangle, structs in a constant buffer, the
+  texture types, texture queries, `#include`, overloads, `$Globals`). For shader model 4.0 and for 5.0, **17 of 17
+  cases draw the same pixels** from our blobs as from Wine's (difference 0); `overload` (Wine's compiler has no
+  overload resolution) is within 5e-6 of the values the test works out, `trig` within 1.3e-5. Wine's `D3DReflect` gives
+  the same bindings, layouts (struct members too) and signatures for 4.0 and 5.0. Shader model 5.1 (Wine's compiler
+  has none, and there is no Direct3D 12 here: no Vulkan driver): **38 of 38 blobs are read by Wine's disassembler and are
+  their 5.0 code** once 5.1's operand forms are written the 5.0 way; Wine's `D3DReflect` also reads the 5.1 reflection
+  data (checked by hand, not in the test).
+- **Every engine shader compiles, and the engine's shaders draw the same as Wine's.** `tests/winrun_d3d/engine.cpp`
+  compiles everything the engine compiles at run time: the Direct3D 11 renderer's 19 entry points (`D3D11Hlsl.hpp`
+  with the Xbox overlay pair), the custom-surface variant for each of the three shipped `examples/shaders/*.okayshader`,
+  the RHI bloom pass (vertex shader and three pixel shaders), the Direct3D 12 renderer's shader as written (`VSMain`,
+  `PSMain`, `VSDepth` for `vs_5_1` / `ps_5_1`) and as 5.0, and the Xbox triangle (`tri_vs.hlsl`, `tri_ps.hlsl`): **50 of
+  50**. Wine's Direct3D 11 then draws 23 vertex / pixel pairs: **20 of 20 pairs Wine's compiler can compile give the same
+  pixels from our blobs as from Wine's (largest difference 0)** (Wine's copy of the text has `[unroll]` removed, an
+  inverse-trigonometry prelude and `(int)id` in the Xbox triangle: Wine 9.0's compiler has no `[unroll]`, no `acos`,
+  and stops on an assertion with a uint index into a const array); the three custom surfaces (Wine cannot compile
+  overloads) are accepted and drawn; the three Direct3D 12 5.1 blobs are their 5.0 code. This closes round 4's "never
+  drawn with" for the Direct3D 11 renderer's shaders, with one limit: the inputs are made-up numbers, and the lit
+  material path of `PSMain` came out one flat colour over the triangle, so not every branch of it ran.
+- **Hostile text still cannot crash it.** 6,000 damaged shader texts built from the new cases and the engine's shaders
+  (cuts, insertions, stray brackets, an include handler handing back pieces of the text), under AddressSanitizer and
+  UndefinedBehaviorSanitizer, for 4.0, 5.0 and 5.1: errors or code, never a crash.
+- **okay-ms's whole suite with `OKAYMS_RUNNER=own`** (round 5, on commit 6e0ee1665): 90 test programs, 6,013 checks
+  passed, 1 failed. The one failure was Wine's, not ours: in `test_winrun_crt`, Wine's reference run of `k32.c` crashed
+  at start ("Unhandled page fault ... starting debugger", seen now and then when several Wine programs share a prefix),
+  so its stderr differed while both outputs were the same. That program run again alone: **194 of 194 checks, 38 of
+  38 runs the same as Wine.** The round 4 engine tests (`engine_tests.sh`) still give 23 of 23.
 
 - **Round 4: okay-ms's whole suite runs on okay-winrun with no failures** (`OKAYMS_RUNNER=own sh tools/okayms/build.sh`,
   on commit 1a25d6381 (this branch with main merged in): **90 test programs, 5,956 checks passed, 0 failed**, exit code 0 (before the merge, on 88a68415e: 89 programs, 5,803 checks, 0 failed)). Before this round the same run had 6 failures, all in two
@@ -240,22 +309,50 @@ Earlier results, kept for the record:
   (10); a 4-thread program with a critical section, TLS slots, `thread_local`, `LoadLibrary` and `GetProcAddress`
   (three runs).
 
+## Design: a Direct3D 11 device on OpenGL (round 5; designed, not built)
+
+Today `D3D11CreateDevice` answers `DXGI_ERROR_UNSUPPORTED` and the engine's player falls back to its OpenGL renderer.
+The next step is a real Direct3D 11 device inside okay-winrun, drawn with OpenGL through the same `okay::platform` GL
+context `opengl32.cpp` already uses. The plan, written from Microsoft's Direct3D 11 documentation:
+
+1. **Objects.** `ID3D11Device`, `ID3D11DeviceContext` (immediate only), `IDXGISwapChain` (from
+   `D3D11CreateDeviceAndSwapChain` and `IDXGIFactory::CreateSwapChain`) on our COM core (`com.hpp`). Feature level 11_0.
+   Buffers become GL buffer objects; `Texture1D/2D/3D` (arrays, cubes) become GL textures; views are records that
+   point at them; sampler, rasterizer, blend and depth-stencil states are kept as plain structs and applied at draw
+   time. `Map` of a dynamic buffer writes through `glMapBufferRange`; of a staging texture, `glGetTexImage` into memory.
+2. **Shaders.** `CreateVertexShader` / `CreatePixelShader` take the DXBC our compiler (or any compiler) makes and turn
+   its shader model 4 / 5 tokens into GLSL 3.30 text: one line of GLSL per instruction, temps as `vec4 r[N]`,
+   indexable temps as arrays, constant buffers as uniform blocks bound by register, textures as sampler uniforms
+   (one GL texture unit per t#, sampler objects per s#), inputs and outputs from the ISGN / OSGN chunks by register.
+   The token reader is the one `hlsl.cpp` writes for (the WDK's token format); it is a reader, so it also gets the
+   hostile-input limits the compiler has. Clip space: Direct3D's z is 0..1 and y points up in NDC as in GL, so the
+   vertex shader ends with `gl_Position.z = 2 * z - w`; the viewport's y is flipped when drawing to the window.
+3. **Drawing.** `IASetInputLayout` / `IASetVertexBuffers` become a vertex array object per (layout, buffers);
+   `Draw`, `DrawIndexed`, `DrawInstanced` map directly; `OMSetRenderTargets` binds a framebuffer object;
+   `Present` blits the back buffer to the window and calls `SwapBuffers`.
+4. **How it is tested.** The same pairs `tests/winrun_d3d/draw.c` and `engine.cpp` draw under Wine are drawn under
+   okay-winrun, and the pixels compared with Wine's (Wine is the judge, as for the compiler). Then the engine's player
+   on Xvfb: it tries Direct3D 11 first, so it would draw with this device instead of falling back to OpenGL, and its
+   picture is compared with the OpenGL one.
+
+Not started: nothing of this is written yet. The shader translator is the largest part (about 120 instructions).
+
 ## The plan ("no limits")
 
 1. **Done:** okay-ms console programs.
 2. **Done:** what okay-ms's tests import: threads, locks, waits, DLLs, memory, exceptions, files, time, text
    conversion, environment, sockets, `bcrypt`, tool help, `WinHttpCrackUrl`.
 3. **Done:** programs built by MinGW's g++: our own C runtime `msvcrt.dll`, and their C++ exceptions.
-4. **Started (round 4):** the engine's Windows test programs, so the Windows test run can also run on Linux: 23 unit
-   tests built by MinGW pass on okay-winrun (`engine_tests.sh`). Next: build the engine library itself with MinGW
-   (needs more free disk than this machine had) and run the whole Windows test list.
+4. **Started (rounds 4 and 5):** the engine's Windows test programs, so the Windows test run can also run on Linux:
+   round 5 built the engine library with MinGW and ran its Windows test list with `engine_ctest.py` (Results). Next:
+   the rest of the list (the run was stopped part way, for time), then make it a nightly job.
 5. **Started:** windows, input and OpenGL (`user32`, `gdi32`, `opengl32`) on our engine's own platform layer. A MinGW
    OpenGL program runs (window, context, clear, read-back, messages, quit).
    **Player: done (round 3).** The engine's Windows player reaches its main loop and draws a shipped example scene with
    OpenGL (Results). Next: the editor, then the launcher.
 6. **Started:** COM itself (our own ole32), sound (WASAPI render through the engine's platform audio), and (round 4)
-   our own HLSL compiler and root signatures. Next: capture (microphone), a Direct3D 11 device that runs our shaders on
-   OpenGL, and the rest.
+   our own HLSL compiler and root signatures; (round 5) shader model 5.0 / 5.1 and every engine shader. Next: capture
+   (microphone), a Direct3D 11 device that runs shaders on OpenGL (designed above, not built), and the rest.
 7. **Done (round 4):** okay-ms's whole suite runs on okay-winrun with no failures. Next: make `OKAYMS_RUNNER=own`
    okay-ms's default runner (the owner's decision), so Wine is no longer needed for okay-ms.
 
@@ -294,14 +391,22 @@ Earlier results, kept for the record:
   a real ALSA card that cannot open the program's rate, `Initialize` fails with `AUDCLNT_E_ENDPOINT_CREATE_FAILED`.
   ALSA itself prints its "cannot find card '0'" lines on stderr when there is no card. okay-ms's whole suite was
   not re-run with `OKAYMS_RUNNER=own` for this change.
-- No Direct3D device and no registry values. (okay-ms's `com_wine_calls`, which called Wine's own d3dcompiler and
+- No Direct3D device (designed in "Design: a Direct3D 11 device on OpenGL", not built) and no registry values. (okay-ms's `com_wine_calls`, which called Wine's own d3dcompiler and
   audio DLLs, now passes on our own `D3DCompile` and WASAPI.)
-- The HLSL compiler (round 4), not done: shader model 5 targets (`vs_5_0`, `ps_5_0`; the engine's Direct3D 12 path
-  asks for `vs_5_1`), geometry / hull / domain / compute shaders, `switch`, arrays outside constant buffers, structs in
-  constant buffers, `#include`, texture types other than `Texture2D`, `packoffset`. Each gives a clear error. The
-  engine's own shaders compile but were never drawn with (above). The code is correct but not
-  optimised (every value gets its own temp register, inputs are copied first); no warnings are given. Only Wine judged
-  it: no real Windows, Microsoft compiler or GPU driver has seen our bytecode, so the checksum and chunk layouts are
-  checked against Wine only.
-- Engine unit tests (round 4): 23 run; most of the engine's tests need the whole engine library, which was not built
-  (MinGW build of the library not tried: the machine had 5 to 8 GB free).
+- The HLSL compiler (rounds 4 and 5), not done: geometry / hull / domain / compute shaders, UAVs and structured
+  buffers, arrays of textures, arrays of arrays, arrays of structs outside constant buffers, arrays in structs,
+  `packoffset`, `continue` inside a `switch` (refused, as Wine's compiler does), a case that falls through into the next
+  after statements (refused). Each gives a clear error. The code is correct but not optimised (every value gets its own
+  temp register, inputs are copied first; the Direct3D 11 renderer's `PSMain` is 59,820 bytes); no warnings are given.
+  Only Wine judged it: no real Windows, Microsoft compiler or GPU driver has seen our bytecode, so the checksum and
+  chunk layouts are checked against Wine only. **Unverified:** shader model 5.1 was never run (no Direct3D 12 here:
+  Wine's needs Vulkan); its layout follows Microsoft's D3D12 reflection structures and Wine's disassembler and
+  `D3DReflect` read it, nothing more. How a value after a struct in a constant buffer is packed follows Wine (it shares
+  the struct's last register); Microsoft's documentation was not at hand to confirm it. Wine's `D3DReflect` reports an
+  array of structs as type "float" (ours says void, as for a single struct); the test leaves the type of structs out.
+  The custom-surface variants were drawn but not compared with anything (Wine's compiler has no overloads); the
+  `overload` case is what checks overload choice.
+- Engine unit tests (round 5): 200 of the 1,074 tests in the Windows list were run (189 built, all pass); the other
+  874 were not run (time). 11 of the 200 do not build with MinGW (test code, listed in `okay_winrun_engine_tests.md`).
+  Tests that need a GPU, a window or the network were not singled out: they ran like the others, and those that ran
+  passed.

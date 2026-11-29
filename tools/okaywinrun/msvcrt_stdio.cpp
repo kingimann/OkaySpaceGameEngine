@@ -721,9 +721,12 @@ void FlushAllStreams() {
         std::lock_guard<std::mutex> lock(TableLock());
         for (auto& kv : Streams()) all.push_back(kv.second);
     }
+    // A thread that ended inside a stream call (killed by ExitProcess) may still hold its lock: wait a little, then
+    // leave that stream rather than hang the exit.
     for (Stream* s : all) {
-        std::lock_guard<std::recursive_mutex> lock(s->lock);
-        FlushOut(*s);
+        std::unique_lock<std::recursive_mutex> lock(s->lock, std::defer_lock);
+        for (int tries = 0; tries < 200 && !lock.try_lock(); ++tries) usleep(1000);
+        if (lock.owns_lock()) FlushOut(*s);
     }
 }
 

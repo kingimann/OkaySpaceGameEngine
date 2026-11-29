@@ -75,6 +75,15 @@ struct Palette {
     explicit Palette(int h) : hue(h) { StartCalls(); }
 };
 inline const Palette Palette::Default{12};
+// Round 41: static data members declared in the class and defined outside it with `inline` and `=` (Log.hpp's `inline
+// Log::Level Log::minLevel = Log::Level::Trace;` and `inline Log::Sink Log::sink = nullptr;`): one object each in the
+// program. Before, every object that included the header defined the symbol ("duplicate symbol").
+struct LogLike {
+    static int level;
+    static std::string tag;
+};
+inline int LogLike::level = 3;
+inline std::string LogLike::tag = "log";
 inline Tracked& SharedTracked() {
     static Tracked t(9);
     return t;
@@ -83,6 +92,7 @@ inline Tracked& SharedTracked() {
 namespace part {
 int InlineVarsFromPart();  // inline_part.cpp
 int StartupFromPart();     // inline_part.cpp
+int LogLikeFromPart();     // inline_part.cpp
 int AddFromPart(const char* name);  // inline_part.cpp
 int CounterFromPart();
 std::string GreetingFromPart();

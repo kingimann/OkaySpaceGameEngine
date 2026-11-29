@@ -46,7 +46,7 @@ const std::string kDir = "/tmp/okayms-el-" + std::to_string(static_cast<long>(ge
 bool build_runtime(Tally& tally, const std::string& cl, const std::string& root) {
     const std::string rt = root + "/tools/okayms/runtime";
     okayms::Archive archive;
-    for (const char* name : {"string", "printf", "startup", "mem", "eh", "env"}) {
+    for (const char* name : {"string", "printf", "startup", "mem", "eh", "env", "file"}) {
         const std::string obj = std::string(kDir) + "/rt_" + name + ".obj";
         const int rc = run(cl + " /I" + rt + " /c /Fo" + obj + " " + rt + "/" + name + ".c", std::string(kDir) + "/rt.log");
         CHECK(tally, rc == 0);
@@ -73,7 +73,12 @@ bool build_runtime(Tally& tally, const std::string& cl, const std::string& root)
                              "InitializeCriticalSection", "EnterCriticalSection", "LeaveCriticalSection",
                              "DeleteCriticalSection",
                              // Round 40: getenv (runtime/env.c)
-                             "GetEnvironmentVariableA"}) {
+                             "GetEnvironmentVariableA",
+                             // Round 41: the file streams (runtime/file.c) and the engine tests' std::thread
+                             "CreateFileA", "ReadFile", "SetFilePointerEx", "AcquireSRWLockExclusive",
+                             "ReleaseSRWLockExclusive", "TryAcquireSRWLockExclusive", "SleepConditionVariableSRW",
+                             "WakeConditionVariable", "WakeAllConditionVariable", "GetCurrentThreadId", "Sleep",
+                             "SwitchToThread", "GetSystemInfo"}) {
         okayms::ArchiveMember member;
         member.name = name;
         member.is_import = true;
@@ -92,6 +97,9 @@ struct Program {
     // g++ builds the reference with exceptions (an engine header throws in a function the program does not call;
     // okay-cl's objects then name the exception runtime only from functions that cannot run; Round 35).
     bool gpp_exceptions = false;
+    // The test program, relative to the repository root: one of the engine's own unit tests (tests/test_*.cpp, with
+    // tests/test_framework.hpp's CHECK and its iostream output; Round 41). Empty: tools/okayms/linktests/<name>.cpp.
+    std::string test_source;
 };
 
 // The text the program printed, with the carriage returns that a MinGW text-mode stdout adds taken out.
@@ -111,7 +119,8 @@ void check_program(Tally& tally, const std::string& root, const Program& program
     const std::string dir = kDir;
     const std::string includes = " /I" + root + "/tools/okayms/linktests /I" + root + "/engine/include /I" + root +
                                  "/engine/src /I" + root + "/shared /I" + root + "/tests /I" + root + "/tools/okayms/stdinc";
-    const std::string test_src = root + "/tools/okayms/linktests/" + program.name + ".cpp";
+    const std::string test_src = program.test_source.empty() ? root + "/tools/okayms/linktests/" + program.name + ".cpp"
+                                                             : root + "/" + program.test_source;
     std::string reference_text;
     bool have_reference = false;
     const bool mingw = run("command -v x86_64-w64-mingw32-g++", dir + "/which.log") == 0;
@@ -211,6 +220,12 @@ int main(int argc, char** argv) {
                                     {"engine/src/Core/ImageWrite.cpp", "engine/src/Core/ImageDecode.cpp",
                                      "engine/src/Core/ImageDecodeJpeg.cpp", "engine/src/Core/ImageDecodeSvg.cpp",
                                      "engine/src/Core/ImageDecodeWebp.cpp"}});
+        // Round 41: two of the engine's own unit tests, unchanged, with the files they test: the Brotli decoder (RFC 7932
+        // tables, the RFC's examples, hand-built streams, 40,000 random and mutated inputs) and the random helpers
+        // (shuffle bags, weighted picks, noise, the per-thread generator used from std::thread).
+        check_program(tally, root, {"link_brotli", {"engine/src/Core/Brotli.cpp"}, true, "tests/test_brotli.cpp"});
+        check_program(tally, root,
+                      {"link_random_extras", {"engine/src/Core/RandomExtras.cpp"}, true, "tests/test_random_extras.cpp"});
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.
     if (tally.fail == 0) std::system(("rm -rf " + kDir).c_str());

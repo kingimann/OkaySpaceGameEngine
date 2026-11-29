@@ -5177,6 +5177,18 @@ struct Parser {
     static bool arith_type(const Type& t) {
         return t.pointers == 0 && !t.is_array() && t.base != 3 && t.base != 0 && t.func_id < 0;
     }
+    // A reference parameter of an arithmetic type that a const or rvalue reference binds through a temporary when the
+    // argument (an lvalue) is of another arithmetic type or is a bit-field ([dcl.init.ref] 5.4.2; Round 41).
+    bool converted_ref_arg(const Type& pt, const Node& arg) {
+        Type want = pt;
+        want.is_ref = false;
+        want.rref = false;
+        Type from;
+        if (!arith_type(want) || !(pt.is_const || pt.pconst || pt.rref) || !static_type(arg, &from) || !arith_type(from))
+            return false;
+        return from.base != want.base || from.wide != want.wide || from.is_unsigned != want.is_unsigned ||
+               from.is_bool != want.is_bool || from.bits >= 0;
+    }
     // The conversion function of class sid that yields an arithmetic type like p (or a pointer, for bool), or null.
     // implicit_only leaves out an `explicit` one (named "operator conv:explicit:...").
     const Method* conv_for(int sid, const Type& p, bool implicit_only = false) const {
@@ -6002,6 +6014,33 @@ struct Parser {
                 // holding its address.
                 const bool object = (arg.kind == Node::Name && !names_function(arg.text)) || arg.kind == Node::Field ||
                                     arg.kind == Node::Index || (arg.kind == Node::Unary && arg.op == TStar);
+                if (object && cur_locals != nullptr && converted_ref_arg(pt, arg)) {
+                    // `const int&` (or `int&&`) given an lvalue of another arithmetic type, or a bit-field: the reference
+                    // is bound to a temporary of its own type made from the value ([dcl.init.ref] 5.4.2). Made where the
+                    // argument is evaluated ((__bt = x), &__bt). Round 41: the object's own address was passed, and the
+                    // callee read four bytes of a one-byte uint8_t (`std::vector<int>::push_back(b)`, brotli_writer.hpp).
+                    Local hidden;
+                    hidden.name = "__bt" + std::to_string(tmp_count++);
+                    hidden.type = pt;
+                    hidden.type.is_ref = false;
+                    hidden.type.rref = false;
+                    hidden.type.is_const = false;
+                    hidden.type.pconst = false;
+                    place_local(cur_locals, hidden);
+                    Node assign;
+                    assign.kind = Node::Assign;
+                    assign.op = TAssign;
+                    assign.number = 1;
+                    assign.kids.push_back(node_name(hidden.name));
+                    assign.kids.push_back(std::move(arg));
+                    Node both;
+                    both.kind = Node::Binary;
+                    both.op = TComma;
+                    both.kids.push_back(std::move(assign));
+                    both.kids.push_back(node_addr(node_name(hidden.name)));
+                    arg = std::move(both);
+                    continue;
+                }
                 if (!object && cur_locals != nullptr) {
                     // A reference bound to a temporary: the value goes into a hidden local first.
                     Type held = pt;
@@ -11755,6 +11794,15 @@ struct Parser {
             if (structs[static_cast<size_t>(up)].in_anon || structs[static_cast<size_t>(up)].local_fn) return true;
         return false;
     }
+    // The out-of-class definition of a static data member of a class type, made at startup from `args`. Written
+    // `inline` (`inline const V V::Zero{0, 0};`, Vec2.hpp, Round 38; `inline Log::Sink Log::sink = nullptr;`, Log.hpp,
+    // Round 41 (before "duplicate symbol ?sink@Log@@...")): one object in the program, whatever the initializer.
+    bool static_member_object(const std::string& symbol, const Type& type, std::vector<Node> args, size_t decl_begin) {
+        if (!written_inline(decl_begin)) return register_global_object(symbol, type, std::move(args));
+        for (size_t gi = globals.size(); gi-- > 0;)
+            if (globals[gi].name == symbol) globals.erase(globals.begin() + static_cast<std::ptrdiff_t>(gi));
+        return shared_static_object(symbol, type, std::move(args), true);
+    }
     // A static data member of a class type made at startup by its constructor from `args`: one per file, or with
     // `shared` one in the program (Round 38: a COMDAT object and guard, guard_inline_init; the destructor runs once).
     // `before` runs first (what the arguments need) and `after` once the object is made (their temporaries' ends).
@@ -12546,15 +12594,8 @@ struct Parser {
                             } while (accept(TComma));
                         }
                         if (!expect(TRBrace, "'}'") || !expect(TSemi, "';'")) return false;
-                        if (written_inline(decl_begin)) {
-                            // `inline` (Vec2.hpp, included by many files; Round 38, before "duplicate symbol
-                            // ?Zero@Vec2@@2UVec2@@B" when two objects were linked): one object in the program.
-                            for (size_t gi = globals.size(); gi-- > 0;)
-                                if (globals[gi].name == sm->second.symbol) globals.erase(globals.begin() + static_cast<std::ptrdiff_t>(gi));
-                            if (!shared_static_object(sm->second.symbol, sm->second.type, std::move(sargs), true)) return false;
-                            continue;
-                        }
-                        if (!register_global_object(sm->second.symbol, sm->second.type, std::move(sargs))) return false;
+                        if (!static_member_object(sm->second.symbol, sm->second.type, std::move(sargs), decl_begin))
+                            return false;
                         continue;
                     }
                     if (accept(TAssign) || is(TLBrace)) {
@@ -12565,7 +12606,7 @@ struct Parser {
                     if (sm->second.has_const) continue;  // const P::k; the value is already known
                     if (!has_init && obj_needs_ctor(sm->second.type) && !sm->second.type.is_array()) {
                         // std::string C::name; : the default constructor runs at startup.
-                        if (!register_global_object(sm->second.symbol, sm->second.type, {})) return false;
+                        if (!static_member_object(sm->second.symbol, sm->second.type, {}, decl_begin)) return false;
                         continue;
                     }
                     if (has_init && obj_needs_ctor(sm->second.type) && !sm->second.type.is_array() &&
@@ -12573,17 +12614,29 @@ struct Parser {
                         // std::string C::name = "x"; : a constructor with that value.
                         std::vector<Node> sargs;
                         sargs.push_back(std::move(sinit));
-                        if (!register_global_object(sm->second.symbol, sm->second.type, std::move(sargs))) return false;
+                        if (!static_member_object(sm->second.symbol, sm->second.type, std::move(sargs), decl_begin))
+                            return false;
                         continue;
                     }
                     std::vector<DynLeaf> leaves;
                     Type gtype;
+                    const bool shared = written_inline(decl_begin);
                     for (Global& g : globals)
-                        if (g.name == sm->second.symbol && has_init) {
-                            g.bss = false;
-                            g.init_bytes.clear();
-                            gtype = g.type;
-                            if (!flatten_dyn(g.type, sinit, &g, &leaves)) return false;
+                        if (g.name == sm->second.symbol && (has_init || shared)) {
+                            if (has_init) {
+                                g.bss = false;
+                                g.init_bytes.clear();
+                                gtype = g.type;
+                                if (!flatten_dyn(g.type, sinit, &g, &leaves)) return false;
+                            }
+                            if (shared) {
+                                // `inline T C::m = v;` (Log.hpp's `inline Log::Level Log::minLevel = ...`, included by
+                                // many files; Round 41, before "duplicate symbol ?minLevel@Log@@2W4Level@@A"): one
+                                // object in the program when the value is a constant (COMDAT), one per file when it is
+                                // computed at startup, as for an inline variable ([dcl.inline] 6, Round 37).
+                                g.comdat = leaves.empty();
+                                g.is_static = !leaves.empty();
+                            }
                         }
                     add_init_stmts(dyn_leaf_stmts(sm->second.symbol, gtype, &leaves));
                     continue;

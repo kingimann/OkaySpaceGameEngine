@@ -6,8 +6,9 @@
 //   standard's overflow/underflow protocol.
 // - The string streams are complete for these operations. The file streams (ifstream, ofstream, fstream, in
 //   okay_fstream) and the console objects (cout, cerr, clog, in <iostream>) reach the operating system through
-//   functions that are declared and not defined (__okay_file_*, __okay_console_write): a program that includes
-//   <fstream> or <iostream> links only against a library that defines them; okay-ms's runtime does not yet.
+//   functions that are declared here (__okay_file_*, __okay_console_write): okay-ms's runtime defines
+//   __okay_console_write (runtime/printf.c, Round 41); a program that uses <fstream> links only against a library that
+//   defines __okay_file_*, which the runtime does not yet.
 // - Numbers are written by our own code: integers exactly; floating values with the precision in significant digits
 //   (default 6, like %g) or, with fixed / scientific, digits after the point. The digits come from repeated
 //   multiplication by ten, so the last digit can differ from a correctly rounded result.

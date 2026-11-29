@@ -16,6 +16,15 @@ using okayms_test::Tally;
 // Only okay-ms builds the member-return program: it calls code of the Microsoft shape written by hand (a C function
 // that takes `this`, then the place for the result), which MinGW g++ does not follow for member functions.
 const okayms_test::ProgramRun kRunOkay{"r41", {}, false, false, true};
+const okayms_test::ProgramRun kRunEh{"r41", {}, false, true};  // own heap and exception runtime, compared with g++
+const okayms_test::ProgramRun kRunThreads{
+    "r41",
+    {"AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "TryAcquireSRWLockExclusive", "SleepConditionVariableSRW",
+     "WakeConditionVariable", "WakeAllConditionVariable", "CreateThread", "WaitForSingleObject", "CloseHandle",
+     "GetCurrentThreadId", "Sleep", "SwitchToThread", "GetSystemInfo", "QueryPerformanceCounter",
+     "QueryPerformanceFrequency", "GetSystemTimeAsFileTime"},
+    false,
+    true};
 }  // namespace
 
 // Microsoft's "x64 calling convention" page (return values): a non-static member function returns every class through
@@ -170,11 +179,239 @@ int entry(void) {
     }
 }
 
+// A scalar from braces ([dcl.init.list] 3.10 and 3.11, [dcl.init] 8): `T v{};` is zero, `T v{x};` is x. Round 40:
+// "initializer does not match the type" for `int v{};` (RandomExtras.hpp's ShuffleBag::Draw, `T v{};` with T int).
+static void r41_scalar_braces(Tally& tally) {
+    std::printf("r41_scalar_braces\n");
+    okayms_test::run_both(kRunEh, tally, "scalar_braces", R"OKMS(
+template <class T> T made() { T v{}; return v; }
+static int dirty() { volatile int junk[32]; for (int i = 0; i < 32; ++i) junk[i] = 0x5A5A5A5A; return junk[3]; }
+static int use() {
+  int a{}; long long b{}; double d{}; char c{}; int* p{}; int k{7}; unsigned char u{200};
+  return (a == 0) + (b == 0) * 2 + (d == 0.0) * 4 + (c == 0) * 8 + (p == 0) * 16 + (k == 7) * 32 + (u == 200) * 64;
+}
+int entry(void) {
+  dirty();
+  CK(1, use() == 127);
+  dirty();
+  CK(2, made<int>() == 0 && made<unsigned char>() == 0 && made<float>() == 0.0f && made<long long>() == 0);
+  return 0;
+}
+)OKMS", 0);
+}
+
+// A const (or rvalue) reference of an arithmetic type bound to an lvalue of another arithmetic type, or to a
+// bit-field, refers to a temporary of its own type made from the value ([dcl.init.ref] 5.4.2), for a parameter and
+// for a local reference. Round 40 bound it to the object itself: `std::vector<int>::push_back(b)` with a uint8_t b
+// stored b and three bytes after it (tests/test_brotli.cpp's writer, found while linking it); `const int& r = b;`
+// read four bytes of b.
+static void r41_ref_conversion(Tally& tally) {
+    std::printf("r41_ref_conversion\n");
+    okayms_test::run_both(kRunEh, tally, "ref_conversion", R"OKMS(
+#include <vector>
+struct BF { unsigned a : 3; unsigned b : 5; };
+static int take(const int& x) { return x; }
+static double half(const double& d) { return d / 2; }
+static long long wide(const long long& x) { return x; }
+static int bits(const unsigned& x) { return (int)x; }
+static void fill() { volatile unsigned char junk[64]; for (int i = 0; i < 64; ++i) junk[i] = 0xA5; }
+int entry(void) {
+  fill();
+  unsigned char b = 200; short s = -3; int i = 7; BF f; f.a = 5; f.b = 17;
+  CK(1, take(b) == 200 && take(s) == -3);
+  CK(2, half(i) == 3.5);
+  CK(3, wide(s) == -3 && wide(b) == 200);
+  CK(4, bits(f.b) == 17 && bits(f.a) == 5);
+  const int& r = b;
+  const double& d = i;
+  const long long& w = s;
+  b = 1;
+  CK(5, r == 200 && d == 7.0 && w == -3);
+  std::vector<int> v;
+  std::vector<unsigned char> lit;
+  lit.push_back(97); lit.push_back(98); lit.push_back(99);
+  for (unsigned char c : lit) v.push_back(c);
+  CK(6, v.size() == 3 && v[0] == 97 && v[1] == 98 && v[2] == 99);
+  int&& rr = s;
+  CK(7, rr == -3);
+  return 0;
+}
+)OKMS", 0);
+}
+
+// E1 = E2 and E1 op= E2: the right operand is sequenced before the left one ([expr.ass] 1, C++17). Round 40 evaluated
+// the left operand's address first: `m[next() % n] ^= (unsigned char)(1u << (next() % 8))` (tests/test_brotli.cpp's
+// mutated streams) drew the index and the bit in the other order than g++, a different stream.
+static void r41_assign_order(Tally& tally) {
+    std::printf("r41_assign_order\n");
+    okayms_test::run_both(kRunEh, tally, "assign_order", R"OKMS(
+static unsigned g = 1;
+static unsigned next() { g = g * 1103515245u + 12345u; return g >> 8; }
+int entry(void) {
+  unsigned char m[16] = {0};
+  unsigned char want[16] = {0};
+  for (int i = 0; i < 40; ++i) m[next() % 16] ^= (unsigned char)(1u << (next() % 8));
+  g = 1;
+  for (int i = 0; i < 40; ++i) { const unsigned bit = next(); const unsigned at = next(); want[at % 16] ^= (unsigned char)(1u << (bit % 8)); }
+  for (int i = 0; i < 16; ++i) CK(1, m[i] == want[i]);
+  int a[4] = {9, 9, 9, 9};
+  int k = 0;
+  a[k++] = k;
+  CK(2, a[0] == 0 && k == 1);
+  int* p = a;
+  *p++ += next() % 2 + 1;
+  CK(3, p == a + 1 && a[0] >= 1 && a[0] <= 2);
+  return 0;
+}
+)OKMS", 0);
+}
+
+// A conditional lvalue assigned or incremented ([expr.cond] 4): `(two ? found2 : found3) += 1` (tests/test_brotli.cpp).
+// Round 40 at /O2 put the known value of the locals in place of the names: "not an address: a constant".
+static void r41_ternary_target(Tally& tally) {
+    std::printf("r41_ternary_target\n");
+    okayms_test::run_both(kRunEh, tally, "ternary_target", R"OKMS(
+static int count(const char* s) {
+  int two = 0, other = 0;
+  for (; *s; ++s) (*s == 'b' ? two : other) += 1;
+  return two * 100 + other;
+}
+int entry(void) {
+  int x = 5, y = 9;
+  int c = 1;
+  (c ? x : y) += 3;
+  (c ? x : y)++;
+  --(c ? y : x);
+  (c ? y : x) = (c ? y : x) * 2;
+  CK(1, x == 9 && y == 16);
+  CK(2, count("abba") == 202);
+  return 0;
+}
+)OKMS", 0);
+}
+
+// Two threads that make by-value arguments of a class with a destructor at the same time: each thread has its own list
+// of exception records (runtime/eh.c, thread_local). Round 40 kept one list for the process, and one thread unlinked
+// or walked records on the other's stack (tests/test_random_extras.cpp crashed in a std::thread).
+static void r41_eh_threads(Tally& tally) {
+    std::printf("r41_eh_threads\n");
+    okayms_test::run_both(kRunThreads, tally, "eh_threads", R"OKMS(
+#include <string>
+#include <thread>
+static int g_bad[2];
+static int len_of(std::string s) { return (int)s.size(); }
+static void work(int id) {
+  int bad = 0;
+  for (int i = 0; i < 20000; ++i) {
+    std::string t(1 + (i % 7), 'x');
+    if (len_of(t) != 1 + (i % 7)) ++bad;
+    if (i % 1000 == 0) { try { throw i; } catch (int v) { if (v != i) ++bad; } }
+  }
+  g_bad[id] = bad;
+}
+int entry(void) {
+  g_bad[0] = g_bad[1] = -1;
+  std::thread a([] { work(0); });
+  std::thread b([] { work(1); });
+  a.join();
+  b.join();
+  CK(1, g_bad[0] == 0 && g_bad[1] == 0);
+  return 0;
+}
+)OKMS", 0);
+}
+
+// __FILE__ ([cpp.predefined] 1): the source file's name as a string literal. Round 40: "unknown name __FILE__" (the
+// engine tests' CHECK macro, tests/test_framework.hpp).
+static void r41_file_macro(Tally& tally) {
+    std::printf("r41_file_macro\n");
+    okayms_test::run_both(kRunEh, tally, "file_macro", R"OKMS(
+#define WHERE __FILE__
+static int length(const char* s) { int n = 0; while (s[n]) ++n; return n; }
+int entry(void) {
+  const char* f = __FILE__;
+  CK(1, f != 0 && length(f) > 0 && length(WHERE) == length(f));
+  CK(2, sizeof(__FILE__) == (unsigned)length(f) + 1);
+  const int l1 = __LINE__;
+  const int l2 = __LINE__;
+  CK(3, l2 == l1 + 1);
+  return 0;
+}
+)OKMS", 0);
+}
+
+// ++ and -- on a pointer to an object of 128 bytes or more ([expr.pre.incr] 1, [expr.add] 4: the pointer moves by one
+// object). Round 40 encoded the step as a sign-extended imm8 of its low byte: 224 became -32 and 352 became 96 (a
+// range-for over std::vector<BodyData> in engine/src/Physics/Core/World.cpp ran past the end of the vector).
+static void r41_big_step(Tally& tally) {
+    std::printf("r41_big_step\n");
+    okayms_test::run_both(kRunEh, tally, "big_step", R"OKMS(
+struct Big { int a[56]; };
+struct Huge { char c[352]; };
+struct Vast { double d[2000]; };
+static Vast g_vast[3];
+int entry(void) {
+  Big arr[4];
+  Huge h[3];
+  Big* p = arr;
+  ++p;
+  CK(1, p == arr + 1);
+  p++;
+  CK(2, p == &arr[2]);
+  --p;
+  CK(3, p == &arr[1]);
+  Huge* q = &h[2];
+  q--;
+  CK(4, q == &h[1]);
+  int n = 0;
+  for (Big* it = arr; it != arr + 4; ++it) ++n;
+  CK(5, n == 4);
+  Big* pp[1] = {arr};
+  ++pp[0];
+  CK(6, pp[0] == arr + 1);
+  Vast* v = g_vast;
+  v++;
+  CK(7, v == &g_vast[1]);
+  return 0;
+}
+)OKMS", 0);
+}
+
+// A std::chrono::duration made from a duration of another unit or count type ([time.duration.cons] 3). Round 40's
+// <chrono> had no such constructor and okay-ms copied the other object's bytes: `duration<double, milli>(ns)` read the
+// integer count's bits as a double (tests/test_physcore_world.cpp printed 6.2e-320 ms per step).
+static void r41_chrono_convert(Tally& tally) {
+    std::printf("r41_chrono_convert\n");
+    okayms_test::run_both(kRunEh, tally, "chrono_convert", R"OKMS(
+#include <chrono>
+int entry(void) {
+  std::chrono::nanoseconds ns(2500000);
+  std::chrono::duration<double, std::milli> ms(ns);
+  CK(1, ms.count() == 2.5);
+  std::chrono::duration<double> s = std::chrono::milliseconds(7);
+  CK(2, s.count() > 0.00699 && s.count() < 0.00701);
+  std::chrono::microseconds us = std::chrono::milliseconds(3);
+  CK(3, us.count() == 3000);
+  std::chrono::nanoseconds same(ns);
+  CK(4, same.count() == 2500000);
+  return 0;
+}
+)OKMS", 0);
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
     Tally tally;
     r41_member_return(tally);
     r41_com_import_libraries(tally);
-    return tally.finish(2);
+    r41_scalar_braces(tally);
+    r41_ref_conversion(tally);
+    r41_assign_order(tally);
+    r41_ternary_target(tally);
+    r41_eh_threads(tally);
+    r41_file_macro(tally);
+    r41_big_step(tally);
+    r41_chrono_convert(tally);
+    return tally.finish(10);
 }

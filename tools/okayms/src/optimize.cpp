@@ -14,9 +14,32 @@ bool address_taken(const Node& node, const std::string& name) {
     return false;
 }
 
+// The locals a conditional lvalue can name when it is assigned or incremented: `(c ? a : b) += 1` changes a or b
+// through its address ([expr.cond] 4; Round 41, tests/test_brotli.cpp: /O2 put the constant of a in its place, "not an
+// address: a constant").
+bool ternary_target_names(const Node& target, const std::string& name) {
+    if (target.kind != Node::Ternary || target.kids.size() != 3) return false;
+    for (size_t i = 1; i < 3; ++i) {
+        const Node& side = target.kids[i];
+        if ((side.kind == Node::Name && side.text == name) || ternary_target_names(side, name)) return true;
+    }
+    return false;
+}
+void forget_ternary_targets(const Node& target, std::map<std::string, uint64_t>* known) {
+    if (target.kind != Node::Ternary || target.kids.size() != 3) return;
+    for (size_t i = 1; i < 3; ++i) {
+        if (target.kids[i].kind == Node::Name) known->erase(target.kids[i].text);
+        forget_ternary_targets(target.kids[i], known);
+    }
+}
+bool changes_target(const Node& node) {
+    return node.kind == Node::Assign || (node.kind == Node::Unary && (node.op == TPlusPlus || node.op == TMinusMinus));
+}
+
 // True when the name is incremented, decremented or changed by a compound assignment: those go through the
 // variable's address, so it cannot live in a register.
 bool modified_in_place(const Node& node, const std::string& name) {
+    if (changes_target(node) && !node.kids.empty() && ternary_target_names(node.kids[0], name)) return true;
     if (node.kind == Node::Unary && (node.op == TPlusPlus || node.op == TMinusMinus) && !node.kids.empty() &&
         node.kids[0].kind == Node::Name && node.kids[0].text == name)
         return true;
@@ -42,6 +65,7 @@ Node* statement_value(Node* node) {
 
 // Forgets every name that is assigned, incremented or decremented anywhere inside the node.
 void kill_assigned(const Node& node, std::map<std::string, uint64_t>* known) {
+    if (changes_target(node) && !node.kids.empty()) forget_ternary_targets(node.kids[0], known);
     if (node.kind == Node::Assign && !node.kids.empty() && node.kids[0].kind == Node::Name) known->erase(node.kids[0].text);
     if (node.kind == Node::Unary && (node.op == TPlusPlus || node.op == TMinusMinus) && !node.kids.empty() &&
         node.kids[0].kind == Node::Name)
@@ -142,6 +166,13 @@ void prop_node(Node* node, std::map<std::string, uint64_t>* known, const std::se
         return;
     }
     if (node->kind == Node::Unary && node->op == TAmp && !node->kids.empty() && node->kids[0].kind == Node::Name) return;
+    if (changes_target(*node) && !node->kids.empty() && node->kids[0].kind == Node::Ternary && node->kids[0].kids.size() == 3) {
+        // (c ? a : b) op= e: only the condition and e are read; a and b keep their names and are forgotten.
+        prop_node(&node->kids[0].kids[0], known, shadowed, ltypes);
+        for (size_t i = 1; i < node->kids.size(); ++i) prop_node(&node->kids[i], known, shadowed, ltypes);
+        forget_ternary_targets(node->kids[0], known);
+        return;
+    }
     if (node->kind == Node::Name && known->count(node->text) != 0 &&
         (shadowed == nullptr || shadowed->count(node->text) == 0)) {
         const uint64_t value = (*known)[node->text];

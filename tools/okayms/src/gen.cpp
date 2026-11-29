@@ -356,6 +356,16 @@ bool Gen::bytes_copyable(int sid) const {
 }
 
 bool Gen::store_init(const Type& type, int offset, const Node& node) {
+    if (node.kind == Node::Block && node.text == "init" && type.array_len < 0 && !(type.base == 3 && type.pointers == 0) &&
+        node.kids.size() <= 1) {
+        // A scalar from braces ([dcl.init.list] 3.10 and 3.11): `T v{};` is value-initialized, zero ([dcl.init] 8), and
+        // `T v{x};` is x. Round 41: `int v{};` (RandomExtras.hpp's ShuffleBag::Draw) gave "initializer does not match".
+        if (node.kids.size() == 1) return store_init(type, offset, node.kids[0]);
+        Node zero;
+        zero.kind = Node::IntLit;
+        zero.type.base = 1;
+        return store_init(type, offset, zero);
+    }
     if (node.kind == Node::Block && node.text == "init") {
         // A scalar item where a member or element is itself an aggregate: the braces were left out (elided).
         bool elided = false;

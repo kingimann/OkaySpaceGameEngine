@@ -490,9 +490,17 @@ bool Gen::gen_expr(const Node& node) {
                 if (!error.empty()) return false;
             }
             if (w64) b(0x48);
-            b(0x83);
-            b(node.op == TPlusPlus ? 0xC0 : 0xE8);
-            b(static_cast<uint8_t>(step));
+            if (step >= -128 && step <= 127) {
+                b(0x83);  // add/sub eax or rax, imm8 (sign-extended)
+                b(node.op == TPlusPlus ? 0xC0 : 0xE8);
+                b(static_cast<uint8_t>(step));
+            } else {
+                // add/sub eax or rax, imm32. Round 41: a pointer to a class of 128 bytes or more stepped by the low byte
+                // of its size as a signed imm8 (224 became -32; a range-for over std::vector<BodyData>, 352 bytes, in
+                // engine/src/Physics/Core/World.cpp stepped 96 bytes and ran past the end).
+                b(node.op == TPlusPlus ? 0x05 : 0x2D);
+                u32(static_cast<uint32_t>(step));
+            }
             b(0x48);
             b(0x8B);
             b(0x8D);
@@ -584,7 +592,23 @@ bool Gen::gen_expr(const Node& node) {
     if (node.kind == Node::Assign) {
         if (node.kids.size() == 2 && node.kids[1].kind == Node::Block && node.kids[1].text == "init" &&
             node.kids[0].kind == Node::Name) {
-            if (Local* local = find_local(node.kids[0])) return store_init(local->type, local->offset, node.kids[1]);
+            if (Local* local = find_local(node.kids[0])) {
+                const Type& t = local->type;
+                if (t.array_len < 0 && !(t.base == 3 && t.pointers == 0) && !t.is_ref && node.kids[1].kids.size() <= 1) {
+                    // `int k{7};` and `int v{};` ([dcl.init.list] 3.10, 3.11): a plain assignment of the value (or of 0),
+                    // so a local kept in a register gets it there (Round 41: /O1 stored it to the stack slot only).
+                    Node plain = node;
+                    if (node.kids[1].kids.empty()) {
+                        plain.kids[1] = Node{};
+                        plain.kids[1].kind = Node::IntLit;
+                        plain.kids[1].type.base = 1;
+                    } else {
+                        plain.kids[1] = node.kids[1].kids[0];
+                    }
+                    return gen_expr(plain);
+                }
+                return store_init(local->type, local->offset, node.kids[1]);
+            }
             error = "initializer is not a local";
             return false;
         }

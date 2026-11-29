@@ -464,6 +464,49 @@ static void TestTooltipsMixedAndSlot() {
     fs::remove_all(dir);
 }
 
+// The "More settings" fold-out (step 5): its remembered state, the Show all settings switch, and the dot for a changed value.
+static void TestMoreSettings() {
+    RUN_SUITE("more settings fold-out");
+    RegisterBuiltinProperties();
+    // closed until opened; Show all settings opens every fold-out without writing anything to the settings file
+    AdvancedOpenState st;
+    CHECK(!st.IsOpen("Light"));
+    st.showAll = true;
+    CHECK(st.IsOpen("Light") && st.IsOpen("Rigidbody3D"));
+    CHECK(st.Write().empty());
+    st.Set("Light", true);
+    st.showAll = false;
+    CHECK(st.IsOpen("Light") && !st.IsOpen("Rigidbody3D"));   // what the person opened by hand is still remembered
+    CHECK(st.Write() == "advopen.Light 1\n");
+    // the title: the plain word with the count, the id stays per type
+    CHECK(MoreSettingsLabel("Light", 3) == "More settings (3 more)###adv_Light");
+    CHECK(MoreSettingsLabel("Light", 0) == "More settings (all settings)###adv_Light");
+
+    // a value that differs from a freshly made part is "changed"
+    Scene s("more");
+    GameObject* g = s.CreateGameObject("Lamp");
+    Light* l = g->AddComponent<Light>();
+    auto info = PropertyRegistry::FindByName("Light");
+    CHECK(info != nullptr);
+    CHECK(ChangedSettings(*info, *l, false).empty());
+    const PropertyDesc* inten = info->Find("intensity");
+    CHECK(inten && !SettingChanged(*info, *inten, *l));
+    l->intensity = l->intensity + 3.0f;
+    CHECK(SettingChanged(*info, *inten, *l));
+    const auto changed = ChangedSettings(*info, *l, false);
+    CHECK(changed.size() == 1 && changed[0]->name == "intensity");
+    l->intensity = l->intensity - 3.0f;
+    CHECK(ChangedSettings(*info, *l, false).empty());   // back to the default: the dot goes away
+    // the dot on the fold-out's title counts only what is inside the fold-out
+    const FieldSplit split = SplitFields(*info, false);
+    l->intensity += 1.0f;
+    const bool inBasic = std::find(split.basic.begin(), split.basic.end(), inten) != split.basic.end();
+    CHECK(ChangedInMoreSettings(*info, *l, false) == !inBasic);
+    // the position, rotation and size block never gets a dot (almost every object differs from the default there)
+    auto tinfo = PropertyRegistry::FindByName("Transform");
+    CHECK(tinfo && ChangedSettings(*tinfo, *g->transform, false).empty());
+}
+
 int main() {
     TestFilter();
     TestDrop();
@@ -474,5 +517,6 @@ int main() {
     TestEditUndo();
     TestLabelsAndKinds();
     TestTooltipsMixedAndSlot();
+    TestMoreSettings();
     TEST_MAIN_RESULT();
 }

@@ -1304,6 +1304,10 @@ target_include_directories(test_display_names PRIVATE ${PROJECT_SOURCE_DIR}/edit
 target_link_libraries(test_display_names PRIVATE okay::engine)
 target_compile_definitions(test_display_names PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME display_names COMMAND test_display_names)
+add_executable(test_editor_context test_editor_context.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+target_include_directories(test_editor_context PRIVATE ${PROJECT_SOURCE_DIR}/editor)
+target_link_libraries(test_editor_context PRIVATE okay::engine)
+add_test(NAME editor_context COMMAND test_editor_context)
 
 # The editor's undo (EditorState + SceneUndo.hpp on okay::UndoStack): every kind of edit does / undoes / redoes to the same scene text, merging, delete restores GUIDs, limits, new scene / Play, saved tracking.
 add_executable(test_editor_undo test_editor_undo.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)

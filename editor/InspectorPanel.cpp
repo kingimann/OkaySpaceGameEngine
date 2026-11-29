@@ -341,6 +341,13 @@ unsigned FloatRow(const char* id, float* v, int n, const std::vector<bool>& mixe
 
 } // namespace
 
+// A small dot at the left edge of the last item: its value differs from a freshly made part's (the changed-value dot).
+static void DrawChangedDot() {
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    const float x = ImGui::GetWindowPos().x + ImGui::GetStyle().WindowPadding.x * 0.5f;
+    ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(x, (mn.y + mx.y) * 0.5f), 2.5f, IM_COL32(110, 170, 250, 255), 10);
+}
+
 // Draws one property of the component `typeName` (index `idx`) on all `targets`. True when something was written.
 static bool PropertyField(okay::editor::EditorState& ed, const std::vector<GameObject*>& targets,
                           const std::string& typeName, int idx, const PropertyDesc& d) {
@@ -466,6 +473,7 @@ static bool PropertyField(okay::editor::EditorState& ed, const std::vector<GameO
     if (led) ImGui::PopItemWidth();
     g_ledLabel = false;
     PrefabFieldMark(PrettyName(d.name).c_str());   // a prefab instance's overridden property (matched by the property's own name)
+    if (!mixed) if (auto cinfo = PropertyRegistry::FindByName(typeName)) if (ValueChangedFromDefault(*cinfo, d, st.value)) DrawChangedDot();   // differs from a new part
     if (ro) ImGui::EndDisabled();
     ImGui::PopID();
     if (wrote) ed.dirty = true;
@@ -513,7 +521,7 @@ void DrawFallbackInspector(okay::editor::EditorState& ed, okay::GameObject* go, 
         }
     };
     drawList(shown);
-    if (split.HasAdvanced() && AdvancedToggle(info->name, (int)split.advanced.size())) drawList(split.advanced);
+    if (split.HasAdvanced() && AdvancedToggle(info->name, (int)split.advanced.size(), ChangedInMoreSettings(*info, *comp, playing))) drawList(split.advanced);
     ImGui::Spacing();
 }
 
@@ -521,19 +529,23 @@ void DrawFallbackInspector(okay::editor::EditorState& ed, okay::GameObject* go, 
 
 bool& InspectorTechnicalNames() { static bool on = false; return on; }
 
-bool AdvancedToggle(const std::string& typeName, int count) {
+bool AdvancedToggle(const std::string& typeName, int count, bool changed) {
     AdvancedOpenState& st = AdvancedOpen();
-    const bool was = st.IsOpen(typeName);
-    char text[96];
-    if (count > 0) std::snprintf(text, sizeof text, "Advanced (%d more)###adv_%s", count, typeName.c_str());
-    else std::snprintf(text, sizeof text, "Advanced (all settings)###adv_%s", typeName.c_str());
+    const bool was = st.IsOpen(typeName);   // Show all settings: every fold-out reads as open
+    const std::string text = MoreSettingsLabel(typeName, count);
     ImGui::SetNextItemOpen(was, ImGuiCond_Always);
-    const bool open = ImGui::TreeNodeEx(text, ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
+    const bool open = ImGui::TreeNodeEx(text.c_str(), ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
+    if (changed) {   // something inside differs from the usual value: a dot on the title, so a closed fold-out hides nothing unseen
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(mx.x - 10.0f, (mn.y + mx.y) * 0.5f), 3.0f, IM_COL32(110, 170, 250, 255), 10);
+    }
     if (ImGui::IsItemHovered()) {
         const okay::displaynames::EditorWord* w = okay::displaynames::FindWord("Advanced");
-        ImGui::SetTooltip("%s", w ? w->tooltip.c_str() : "Settings most games never change.");
+        std::string tip = w ? w->tooltip : "Settings most games never change.";
+        if (changed) tip += "\nThe dot: a setting inside differs from the usual value.";
+        ImGui::SetTooltip("%s", tip.c_str());
     }
-    if (open != was) { st.Set(typeName, open); SaveSettings(); }   // remembered per part type, also after a restart
+    if (open != was && !st.showAll) { st.Set(typeName, open); SaveSettings(); }   // remembered per part type, also after a restart
     return open;
 }
 
@@ -558,7 +570,7 @@ bool PartBodyGate(okay::Component* comp) {
     auto info = PropertyRegistry::FindFor(*comp);
     if (!info || !SplitsHandWrittenPanel(*info)) return true;                  // drawn as before
     const FieldSplit split = SplitFields(*info, s_ed->isPlaying());
-    if (AdvancedOpen().IsOpen(info->name)) { AdvancedToggle(info->name, 0); return true; }   // open: the whole panel
+    if (AdvancedOpen().IsOpen(info->name)) { AdvancedToggle(info->name, 0, ChangedInMoreSettings(*info, *comp, s_ed->isPlaying())); return true; }   // open: the whole panel
     std::vector<GameObject*> targets;
     for (GameObject* g : s_ed->MultiSelection()) if (g) targets.push_back(g);
     if (std::find(targets.begin(), targets.end(), comp->gameObject) == targets.end()) targets = {comp->gameObject};
@@ -567,7 +579,7 @@ bool PartBodyGate(okay::Component* comp) {
     for (const PropertyDesc* d : split.basic) PropertyField(*s_ed, targets, info->name, idx, *d);
     ImGui::PopID();
     SetTipComponent(comp);
-    return AdvancedToggle(info->name, 0);   // closed: the hand-written panel stays folded away
+    return AdvancedToggle(info->name, 0, ChangedInMoreSettings(*info, *comp, s_ed->isPlaying()));   // closed: the hand-written panel stays folded away
 }
 
 // ---- Tooltips and mixed values for hand-written Inspectors ------------------------------------------------------------------

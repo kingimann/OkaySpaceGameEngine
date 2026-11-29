@@ -55,6 +55,7 @@ struct ImageInfo {
     uint32_t relocRva = 0, relocSize = 0;
     uint32_t tlsRva = 0, tlsSize = 0;
     uint32_t exportRva = 0, exportSize = 0;
+    uint32_t pdataRva = 0, pdataSize = 0;  // the exception directory: RUNTIME_FUNCTION entries
     bool isDll = false;  // IMAGE_FILE_DLL in the COFF characteristics
 };
 

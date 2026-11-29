@@ -57,6 +57,7 @@ struct ImageInfo {
     uint32_t exportRva = 0, exportSize = 0;
     uint32_t pdataRva = 0, pdataSize = 0;  // the exception directory: RUNTIME_FUNCTION entries
     bool isDll = false;  // IMAGE_FILE_DLL in the COFF characteristics
+    uint64_t stackReserve = 0;  // SizeOfStackReserve: the main thread's stack size
 };
 
 // Reads the headers of `bytes`; false and a plain reason in `error` when it is not an x64 PE32+ program.

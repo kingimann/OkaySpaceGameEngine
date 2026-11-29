@@ -2,6 +2,7 @@
 // Each follows Microsoft's public documentation of the function; the code is our own, on the loader in winrun.cpp.
 // Our own DLLs (kernel32.dll, msvcrt.dll, ...) have fake handles (BuiltinDllHandle) and are never read from disk.
 #include "handles.hpp"
+#include "paths.hpp"
 #include "text.hpp"
 #include "winrun.hpp"
 
@@ -119,7 +120,48 @@ BOOL WINAPI GetModuleHandleExA(DWORD flags, const char* name, void** out) {
     return GetModuleHandleExW(flags, name ? wide.c_str() : nullptr, out);
 }
 
+// GetModuleFileNameW: the image's full path in the program's form (Z:\...); a module of ours gets a path under
+// C:\windows\system32, as on Windows. Documented truncation: when the buffer is too small, the path is cut to size - 1
+// characters plus the zero, the size is returned, and the last error is ERROR_INSUFFICIENT_BUFFER (122).
+std::u16string ModulePath(void* module) {
+    Module* m = module ? ModuleAt(module) : ModuleAt(MainImage());
+    if (m) return WidePathFromLinux(AbsoluteLinuxPath(m->path));
+    const std::string dll = BuiltinDllName(module);
+    if (!dll.empty()) return Utf8ToUtf16("C:\\windows\\system32\\" + dll);
+    return std::u16string();
+}
+DWORD WINAPI GetModuleFileNameW(void* module, char16_t* out, DWORD size) {
+    const std::u16string path = ModulePath(module);
+    if (path.empty()) { SetLastErrorValue(kErrorModNotFound); return 0; }
+    if (!out || size == 0) { SetLastErrorValue(122); return 0; }
+    if (path.size() + 1 > size) {
+        std::memcpy(out, path.data(), (size - 1) * sizeof(char16_t));
+        out[size - 1] = 0;
+        SetLastErrorValue(122);
+        return size;
+    }
+    std::memcpy(out, path.c_str(), (path.size() + 1) * sizeof(char16_t));
+    SetLastErrorValue(0);
+    return static_cast<DWORD>(path.size());
+}
+DWORD WINAPI GetModuleFileNameA(void* module, char* out, DWORD size) {
+    const std::string path = Utf16ToUtf8(ModulePath(module).c_str());
+    if (path.empty()) { SetLastErrorValue(kErrorModNotFound); return 0; }
+    if (!out || size == 0) { SetLastErrorValue(122); return 0; }
+    if (path.size() + 1 > size) {
+        std::memcpy(out, path.data(), size - 1);
+        out[size - 1] = 0;
+        SetLastErrorValue(122);
+        return size;
+    }
+    std::memcpy(out, path.c_str(), path.size() + 1);
+    SetLastErrorValue(0);
+    return static_cast<DWORD>(path.size());
+}
+
 const Export kModuleExports[] = {
+    {"kernel32.dll", "GetModuleFileNameW", reinterpret_cast<void*>(&GetModuleFileNameW)},
+    {"kernel32.dll", "GetModuleFileNameA", reinterpret_cast<void*>(&GetModuleFileNameA)},
     {"kernel32.dll", "LoadLibraryA", reinterpret_cast<void*>(&LoadLibraryA)},
     {"kernel32.dll", "LoadLibraryW", reinterpret_cast<void*>(&LoadLibraryW)},
     {"kernel32.dll", "LoadLibraryExA", reinterpret_cast<void*>(&LoadLibraryExA)},

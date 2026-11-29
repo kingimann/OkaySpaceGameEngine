@@ -16,7 +16,9 @@
 #include "winrun.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <vector>
 #include <unistd.h>
 
 #define WINAPI __attribute__((ms_abi))
@@ -71,6 +73,23 @@ constexpr int kDispositionContinueExecution = 0, kDispositionContinueSearch = 1;
 constexpr uint32_t kUnwFlagEHandler = 0x1, kUnwFlagUHandler = 0x2, kUnwFlagChainInfo = 0x4;
 constexpr uint32_t kStatusNoncontinuable = 0xC0000025;
 constexpr uint32_t kStatusInvalidDisposition = 0xC0000026;
+
+// OKAY_WINRUN_TRACE_SEH=1: one line per frame visited, on stderr (for finding where a walk goes wrong).
+bool TraceSeh() {
+    static const bool on = [] { const char* v = std::getenv("OKAY_WINRUN_TRACE_SEH"); return v && *v == '1'; }();
+    return on;
+}
+
+// Where a walk goes on when it reaches okay-winrun's own code. Our dispatcher and unwinder are Linux code with no
+// Windows unwind tables, so a handler's RtlUnwindEx cannot walk through them as it walks through ntdll's frames on
+// Windows. Whenever our code calls a language handler, it records the context the walk must continue from: the
+// exception's own context (the dispatcher: the walk continues where the exception was raised), or the frame the outer
+// unwind is on (a nested unwind: Windows' collided unwind continues there too).
+thread_local std::vector<uint8_t*> tResume;
+struct ResumeScope {
+    explicit ResumeScope(uint8_t* ctx) { tResume.push_back(ctx); }
+    ~ResumeScope() { tResume.pop_back(); }
+};
 
 using LanguageHandler = int(WINAPI*)(ExceptionRecord*, uint64_t, uint8_t*, DispatcherContext*);
 using UnhandledFilter = long(WINAPI*)(void*);
@@ -384,6 +403,7 @@ __asm__(
 void Dispatch(ExceptionRecord* record, uint8_t* original) {
     alignas(16) uint8_t ctx[kContextSize];
     std::memcpy(ctx, original, kContextSize);
+    size_t resumeLeft = tResume.size();  // each layer of our own code is passed once, innermost first
     for (int depth = 0; depth < 100000; ++depth) {
         alignas(16) uint8_t before[kContextSize];
         std::memcpy(before, ctx, kContextSize);
@@ -392,7 +412,17 @@ void Dispatch(ExceptionRecord* record, uint8_t* original) {
         uint64_t establisher = 0, imageBase = 0;
         RuntimeFunction* fn = nullptr;
         const uint64_t pc = Rip(ctx);
-        if (!StepFrame(ctx, kUnwFlagEHandler, &handler, &handlerData, &establisher, &fn, &imageBase)) break;
+        const bool stepped = StepFrame(ctx, kUnwFlagEHandler, &handler, &handlerData, &establisher, &fn, &imageBase);
+        if (TraceSeh()) std::fprintf(stderr, "seh dispatch: pc %p fn %p handler %p frame %p -> next pc %p rsp %p\n", reinterpret_cast<void*>(pc),
+                                     static_cast<void*>(fn), handler, reinterpret_cast<void*>(establisher), reinterpret_cast<void*>(Rip(ctx)), reinterpret_cast<void*>(Rsp(ctx)));
+        if (!stepped) {
+            // Raised inside a handler our own unwinder called: go on from the frame that unwind is on.
+            if (resumeLeft > 0) {
+                std::memcpy(ctx, tResume[--resumeLeft], kContextSize);
+                continue;
+            }
+            break;
+        }
         if (handler) {
             DispatcherContext dc{};
             dc.controlPc = pc;
@@ -403,7 +433,11 @@ void Dispatch(ExceptionRecord* record, uint8_t* original) {
             dc.languageHandler = handler;
             dc.handlerData = handlerData;
             // The handler gets the context of the exception itself; the dispatcher context carries this frame's.
-            const int disposition = reinterpret_cast<LanguageHandler>(handler)(record, establisher, original, &dc);
+            int disposition;
+            {
+                ResumeScope resume(original);
+                disposition = reinterpret_cast<LanguageHandler>(handler)(record, establisher, original, &dc);
+            }
             if (disposition == kDispositionContinueExecution) {
                 if (record->flags & kExceptionNoncontinuable) {
                     ExceptionRecord nested{};
@@ -462,6 +496,7 @@ extern "C" void okaywinrun_unwind(uint8_t* ctx) {
     }
     record->flags |= kExceptionUnwinding;
     if (!targetFrame) record->flags |= kExceptionExitUnwind;
+    size_t resumeLeft = tResume.size();  // each layer of our own code is passed once, innermost first
     for (int depth = 0; depth < 100000; ++depth) {
         alignas(16) uint8_t before[kContextSize];
         std::memcpy(before, ctx, kContextSize);
@@ -470,7 +505,17 @@ extern "C" void okaywinrun_unwind(uint8_t* ctx) {
         uint64_t establisher = 0, imageBase = 0;
         RuntimeFunction* fn = nullptr;
         const uint64_t pc = Rip(ctx);
-        if (!StepFrame(ctx, kUnwFlagUHandler, &handler, &handlerData, &establisher, &fn, &imageBase)) break;
+        const bool stepped = StepFrame(ctx, kUnwFlagUHandler, &handler, &handlerData, &establisher, &fn, &imageBase);
+        if (TraceSeh()) std::fprintf(stderr, "seh unwind: pc %p fn %p handler %p frame %p (target %p) -> next pc %p\n", reinterpret_cast<void*>(pc),
+                                     static_cast<void*>(fn), handler, reinterpret_cast<void*>(establisher), reinterpret_cast<void*>(targetFrame), reinterpret_cast<void*>(Rip(ctx)));
+        if (!stepped) {
+            // Reached our own code (the dispatcher or an outer unwind that called this handler): go on from there.
+            if (resumeLeft > 0) {
+                std::memcpy(ctx, tResume[--resumeLeft], kContextSize);
+                continue;
+            }
+            break;
+        }
         const bool isTarget = targetFrame && establisher == targetFrame;
         if (handler) {
             if (isTarget) record->flags |= kExceptionTargetUnwind;
@@ -483,6 +528,7 @@ extern "C" void okaywinrun_unwind(uint8_t* ctx) {
             dc.contextRecord = before;
             dc.languageHandler = handler;
             dc.handlerData = handlerData;
+            ResumeScope resume(before);
             reinterpret_cast<LanguageHandler>(handler)(record, establisher, before, &dc);
         }
         if (isTarget) {

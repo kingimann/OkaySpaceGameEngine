@@ -208,6 +208,7 @@ bool ReadImage(const std::vector<uint8_t>& bytes, ImageInfo& info, std::string& 
     info.sizeOfImage = r.u32(opt + 56);
     info.sizeOfHeaders = r.u32(opt + 60);
     info.subsystem = r.u16(opt + 68);
+    info.stackReserve = r.u64(opt + 72);
     const uint32_t nDirs = r.u32(opt + 108);
     auto dir = [&](int i, uint32_t& rva, uint32_t& size) {
         rva = size = 0;
@@ -608,18 +609,39 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
     const uint64_t imageBase = reinterpret_cast<uint64_t>(main->base);
     std::memcpy(static_cast<uint8_t*>(ProcessBlock()) + 0x10, &imageBase, 8);  // PEB.ImageBaseAddress
 
-    void* teb = NewThreadBlock();
-    if (!teb || !EnterThreadBlock(teb)) { error = "could not point GS at the thread block"; return 127; }
-    CatchCrashes();
-
-    // TLS callbacks with DLL_PROCESS_ATTACH (1), the DLLs' DllMain (dependencies first), then the program's entry
-    // point; all in the Microsoft x64 convention.
-    RunTlsCallbacks(1);
-    if (!AttachDlls(fresh, error)) return 127;
-    using Entry = uint32_t(__attribute__((ms_abi)) *)(void*);
-    const uint32_t code = reinterpret_cast<Entry>(main->base + main->info.entryRva)(ProcessBlock());
-    RunProcessExitHooks();
-    return static_cast<int>(code);  // an entry point that returns ends the process with its value, as ExitProcess does
+    // The program runs on a thread of its own, as on Windows: a fresh, zero-filled stack of the size its header asks
+    // for (SizeOfStackReserve; at least 1 MiB), not the loader's used stack.
+    struct Start {
+        Module* main;
+        std::vector<Module*>* fresh;
+        std::string* error;
+        int code;
+    } start{main, &fresh, &error, 127};
+    auto body = [](void* arg) -> void* {
+        auto* st = static_cast<Start*>(arg);
+        void* teb = NewThreadBlock();
+        if (!teb || !EnterThreadBlock(teb)) { *st->error = "could not point GS at the thread block"; return nullptr; }
+        CatchCrashes();
+        // TLS callbacks with DLL_PROCESS_ATTACH (1), the DLLs' DllMain (dependencies first), then the program's entry
+        // point; all in the Microsoft x64 convention.
+        RunTlsCallbacks(1);
+        if (!AttachDlls(*st->fresh, *st->error)) return nullptr;
+        using Entry = uint32_t(__attribute__((ms_abi)) *)(void*);
+        const uint32_t code = reinterpret_cast<Entry>(st->main->base + st->main->info.entryRva)(ProcessBlock());
+        RunProcessExitHooks();
+        st->code = static_cast<int>(code);
+        return nullptr;
+    };
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    const uint64_t want = main->info.stackReserve > (1u << 20) ? main->info.stackReserve : (1u << 20);
+    pthread_attr_setstacksize(&attr, static_cast<size_t>(want < (1ull << 30) ? want : (1ull << 30)));
+    pthread_t t;
+    if (pthread_create(&t, &attr, body, &start) != 0) { pthread_attr_destroy(&attr); error = "could not start the program's thread"; return 127; }
+    pthread_attr_destroy(&attr);
+    pthread_join(t, nullptr);
+    const int code = start.code;
+    return code;  // an entry point that returns ends the process with its value, as ExitProcess does
 }
 
 }  // namespace okaywinrun

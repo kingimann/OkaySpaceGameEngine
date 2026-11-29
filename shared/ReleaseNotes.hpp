@@ -13,6 +13,7 @@
 // boundary, so a broken notes file cannot fill the page).
 #include <cstddef>
 #include <map>
+#include "okay/Core/StringUtil.hpp"   // okay::str::Trim, LowerAscii
 #include <string>
 #include <vector>
 
@@ -35,13 +36,8 @@ struct ChangelogBlock { std::string version, date; std::vector<std::string> line
 
 namespace detail {
 
-inline std::string Lower(std::string s) { for (char& c : s) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a'); return s; }
-inline std::string Trim(const std::string& s) {
-    std::size_t a = 0, b = s.size();
-    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r')) ++a;
-    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r')) --b;
-    return s.substr(a, b - a);
-}
+using okay::str::LowerAscii;   // the shared string helpers (Core/StringUtil.hpp, rule 19c)
+using okay::str::Trim;
 inline std::vector<std::string> SplitLines(const std::string& t) {
     std::vector<std::string> out;
     for (std::size_t s = 0; s <= t.size();) {
@@ -70,7 +66,7 @@ inline bool IsHeading(const std::string& t, Kind& k) {
     while (a < t.size() && (t[a] == '#' || t[a] == ' ')) ++a;
     std::size_t b = t.size();
     while (b > a && (t[b - 1] == ':' || t[b - 1] == ' ')) --b;
-    const std::string w = Lower(t.substr(a, b - a));
+    const std::string w = LowerAscii(t.substr(a, b - a));
     if (w == "new" || w == "added" || w == "what's new") k = Kind::New;
     else if (w == "improved" || w == "improvements" || w == "changed") k = Kind::Improved;
     else if (w == "fixed" || w == "fixes" || w == "bug fixes") k = Kind::Fixed;
@@ -81,7 +77,7 @@ inline bool IsHeading(const std::string& t, Kind& k) {
 inline Kind Classify(std::string& text) {
     std::size_t e = 0;
     while (e < text.size() && text[e] != ' ' && text[e] != ':' && text[e] != ',') ++e;
-    const std::string w = Lower(text.substr(0, e));
+    const std::string w = LowerAscii(text.substr(0, e));
     Kind k = Kind::Other;
     if (w == "new" || w == "added" || w == "add" || w == "adds") k = Kind::New;
     else if (w == "improved" || w == "improves" || w == "faster" || w == "better" || w == "smoother") k = Kind::Improved;
@@ -179,8 +175,8 @@ inline std::string SummaryLine(const Notes& n) {
 
 /// The search box: `hay` contains `needle` ignoring case; an empty (or blank) needle matches everything.
 inline bool Matches(const std::string& hay, const std::string& needle) {
-    const std::string n = detail::Lower(detail::Trim(needle));
-    return n.empty() || detail::Lower(hay).find(n) != std::string::npos;
+    const std::string n = detail::LowerAscii(detail::Trim(needle));
+    return n.empty() || detail::LowerAscii(hay).find(n) != std::string::npos;
 }
 
 /// A whole CHANGELOG.txt: a version line at the left edge ("v2.904.1", "v2.904.0 (2026-11-20)", "v2.903.2 - 2026-11-18") starts a block.

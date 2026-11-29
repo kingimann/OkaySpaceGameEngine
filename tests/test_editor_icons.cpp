@@ -44,13 +44,13 @@ int main() {
     RUN_SUITE("editor icons");
 
     // Every name of the old toolbar set (TbIcon) and the old Hierarchy set (HierIcon) is still an icon.
-    const char* oldToolbar[] = {"More", "Plus", "Move", "Rotate", "Scale", "Global", "Local", "Snap", "Frame", "Search", "Clear",
+    const char* oldToolbar[] = {   // dup-allow: the required icon names, spelled out on purpose so a renamed icon fails this test"More", "Plus", "Move", "Rotate", "Scale", "Global", "Local", "Snap", "Frame", "Search", "Clear",
                                 "Expand", "Collapse", "Sort", "Folder", "Grid", "List", "Star", "Shapes", "Steps", "Spin", "Bend",
                                 "Brush", "Sparkle", "Import", "PanelLeft"};
-    const char* oldHierarchy[] = {"Dot", "Camera", "Light", "Canvas", "Button", "Toggle", "Bar", "Field", "Dropdown", "Image", "Panel",
+    const char* oldHierarchy[] = {   // dup-allow: the required icon names, spelled out on purpose so a renamed icon fails this test"Dot", "Camera", "Light", "Canvas", "Button", "Toggle", "Bar", "Field", "Dropdown", "Image", "Panel",
                                   "Radial", "EventSystem", "Mesh", "Text", "Particles", "Tilemap", "Sprite", "Audio", "Group"};   // Group was "Folder"
     // The icons the redesign plan lists (section 3.3).
-    const char* planned[] = {"Play", "Stop", "Pause", "Step", "Undo", "Redo", "Save", "Saved", "Export", "Add", "Objects", "Files",
+    const char* planned[] = {   // dup-allow: the required icon names, spelled out on purpose so a renamed icon fails this test"Play", "Stop", "Pause", "Step", "Undo", "Redo", "Save", "Saved", "Export", "Add", "Objects", "Files",
                              "Messages", "Problems", "Settings", "Help", "Pose", "Show", "Hide", "Lock", "Pin", "ShowOnly", "Layout",
                              "FoldRight", "View2D", "View3D", "EditScreen", "Player", "Vehicle", "Look", "PhysicsBody", "CollisionShape",
                              "DetectionZone", "Script", "VisualScript", "Animation", "Terrain", "ObjectTemplate", "Keyboard"};

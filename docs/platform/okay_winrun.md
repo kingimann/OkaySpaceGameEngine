@@ -1,6 +1,6 @@
 # okay-winrun: our own runner for Windows programs on Linux (replaces Wine)
 
-Last checked: 2026-11-29 (branch `claude2/okay-wasapi`: sound through our own WASAPI; before it `claude2/okay-winrun-3`, round 3, the engine's player).
+Last checked: 2026-11-29 (branch `claude2/okay-winrun-4`, round 4: our own HLSL compiler and root signatures, okay-ms's whole suite with no failures, the first engine unit tests; before it `claude2/okay-wasapi`, sound through our own WASAPI).
 
 The owner asked on 2026-11-29: "Can we create our own wine or tool chain", then "Keep going then, no limits".
 `okay-winrun` (`tools/okaywinrun/`) loads a 64-bit Windows program and runs it on Linux x86-64 with our own code in
@@ -46,7 +46,17 @@ stderr into its log). Without one, the log says `okay-winrun: no sound output (.
 
 okay-ms's suite runs its programs with it instead of Wine: `OKAYMS_RUNNER=own sh tools/okayms/build.sh`
 (`build.sh` always builds `okay-winrun`; with that setting it is put first on PATH under the command name the tests
-call, so no test file changes).
+call, so no test file changes). Since round 4 that run has no failures.
+
+Some of the engine's own unit tests, built for Windows by MinGW and run on it (round 4):
+
+```
+sh tools/okaywinrun/engine_tests.sh     # builds 23 tests (each with only the engine files it needs), runs each on
+                                        # okay-winrun and, when installed, Wine; prints one line per test
+```
+
+Expect `23 passed, 0 failed`, one line per test such as `sib_reader: okay-winrun exit 0, 33307 checks, 0 failures;
+same as Wine`. It takes about 20 minutes on 2 jobs and needs about 100 MB, deleted at the end (`KEEP=1` keeps it).
 
 A missing function does not stop a program from starting (MinGW programs import many functions they never call): its
 import points at a small trap, and if the program calls it, okay-winrun prints
@@ -76,9 +86,11 @@ import points at a small trap, and if the program calls it, okay-winrun prints
 | Tool help, WinHTTP | `kernel32_modules.cpp`, `winhttp.cpp` | `CreateToolhelp32Snapshot` of modules with `Module32FirstW` / `Module32NextW`; `GetModuleFileNameW` / `A`; `WinHttpCrackUrl` (RFC 3986 parts); sessions, connections and requests of an offline machine (`WinHttpSendRequest` fails with `ERROR_WINHTTP_CANNOT_CONNECT`). |
 | kernel32: thread control and system | `kernel32_threads.cpp`, `kernel32_system.cpp` | `GetCurrentThread`'s pseudo handle; `SuspendThread` / `ResumeThread` / `GetThreadContext` / `SetThreadContext` (a suspended thread waits in a signal handler that keeps its registers as a CONTEXT); thread priority (kept, not applied) and times; semaphores; `DuplicateHandle` within the process; `GetHandleInformation`; `OpenProcess`; `IsDebuggerPresent` / `CheckRemoteDebuggerPresent` (no debugger); `OutputDebugString`; console modes (a terminal only); the Windows folder (`C:\windows`); `GetUserDefaultLocaleName` (from `LANG`); affinity masks; `GetSystemTimeAdjustment`; `SetSystemTime` (refused: `ERROR_PRIVILEGE_NOT_HELD`, the Linux clock is never changed); `VirtualLock`; `GetOverlappedResult` / `CancelIoEx` (nothing is ever pending); `ReadDirectoryChangesW` (`ERROR_INVALID_FUNCTION`); `AddVectoredExceptionHandler` (in `seh.cpp`, called before frame handlers). |
 | The desktop | `user32_desktop.cpp`, `shell32.cpp`, `gdi32.cpp` | Clipboard text through the platform's clipboard (`CF_UNICODETEXT`, `CF_TEXT`; a hidden 1x1 platform window holds the X11 selection when the program has no window); monitors (`EnumDisplayMonitors`, `MonitorFrom*`, `GetMonitorInfo*`, device names `\\.\DISPLAYn`) and `EnumDisplaySettingsW` from the platform's displays and modes; `WindowFromPoint`; `GetAncestor`; `FlashWindowEx`; `CreateIconIndirect` / `DestroyIcon` and `WM_SETICON` setting the platform window's icon; `CreateBitmap`, `CreateDIBSection`, `DeleteObject`, `StretchDIBits` (shown with the platform window's `PresentPixels`); `DragAcceptFiles`, `DragQueryFileW`, `DragFinish` (dropped files come as one `WM_DROPFILES` with an HDROP). |
-| Not available | `not_available.cpp`, `user32_desktop.cpp`, `winhttp.cpp` | What Windows answers without the hardware or service, so a program takes its fallback: `D3D11CreateDevice` / `D3D12CreateDevice` (`DXGI_ERROR_UNSUPPORTED`; the player then uses OpenGL), `D3DCompile` (`E_FAIL`), raw input (no devices), HID (`HIDP_STATUS_INVALID_PREPARSED_DATA`), imm32 (no input context), `RegGetValueW` (`ERROR_FILE_NOT_FOUND`), WinHTTP sending (`ERROR_WINHTTP_CANNOT_CONNECT`). `SystemFunction036` (RtlGenRandom) is real, on `getrandom` (`bcrypt.cpp`). |
+| Not available | `not_available.cpp`, `user32_desktop.cpp`, `winhttp.cpp` | What Windows answers without the hardware or service, so a program takes its fallback: `D3D11CreateDevice` / `D3D12CreateDevice` (`DXGI_ERROR_UNSUPPORTED`; the player then uses OpenGL), raw input (no devices), HID (`HIDP_STATUS_INVALID_PREPARSED_DATA`), imm32 (no input context), `RegGetValueW` (`ERROR_FILE_NOT_FOUND`), WinHTTP sending (`ERROR_WINHTTP_CANNOT_CONNECT`). `SystemFunction036` (RtlGenRandom) is real, on `getrandom` (`bcrypt.cpp`). |
 | COM | `ole32.cpp`, `com.hpp` | Our own COM core (from branch `claude2/okay-com`): `CoInitializeEx`, `CoCreateInstance` over our own class table (an unknown class gets `REGDB_E_CLASSNOTREG`, as on a Windows without that component), task memory, `PropVariantClear`, GUID text. |
 | Sound (WASAPI) | `mmdevapi.cpp` | Our own `MMDeviceEnumerator` class and what it leads to: `IMMDeviceEnumerator` (`GetDefaultAudioEndpoint`, `EnumAudioEndpoints`, `GetDevice`, notification callbacks kept but never called), `IMMDeviceCollection`, `IMMDevice` (`Activate` for `IAudioClient`, `OpenPropertyStore` with the friendly name "Speakers (okay-winrun)", `GetId`, `GetState`), `IPropertyStore` (read only), `IAudioClient` (mix format 32-bit float 48 kHz stereo; `IsFormatSupported`; shared-mode `Initialize` with event callback; other formats need `AUTOCONVERTPCM`, as on Windows, then 8/16/24/32-bit PCM and float play; `GetBufferSize`, `GetCurrentPadding`, `GetDevicePeriod` 10 ms / 3 ms, `GetStreamLatency`, `SetEventHandle`, `Start` / `Stop` / `Reset`, `GetService`) and `IAudioRenderClient` (`GetBuffer` / `ReleaseBuffer`, `AUDCLNT_BUFFERFLAGS_SILENT`). The sound goes out through our engine's own platform audio (`okay::platform` `OpenAudio`: ALSA on Linux) at the program's own rate, channels and sample type; the platform's audio thread takes one 10 ms period at a time, lowers the padding and signals the program's event (`SignalEventObject` in `kernel32_threads.cpp`). When the platform's default output does not open, there is no endpoint (`E_NOTFOUND`), as on a Windows without sound. No capture endpoint, no exclusive mode, no loopback, no `IAudioClock` or volume services (`E_NOINTERFACE`). Written from Microsoft's WASAPI and MMDevice API documentation; interface IDs and method order checked against the declaration order in MinGW's headers. |
+| Shader compiler | `hlsl.cpp`, `hlsl.hpp`, `d3dcompiler.cpp`, `blob.hpp` | Our own HLSL compiler behind `D3DCompile` (round 4), plus `D3DCreateBlob` and the `ID3DBlob` object. It compiles the HLSL small shaders use to shader model 4 (`vs_4_0`, `ps_4_0`, `vs_4_1`, `ps_4_1`) in a DXBC container (RDEF, ISGN, OSGN, SHDR chunks and the checksum): a preprocessor (`#define` with arguments, `#if` / `#ifdef` / `#elif`, `#pragma pack_matrix`, `pDefines`), scalars, vectors, matrices (column-major in constant buffers, `row_major`), structs, constant buffers with Microsoft's packing rules and arrays (constant and computed indices), `$Globals`, `static` globals, `Texture2D` with `Sample`, `SampleLevel`, `SampleCmpLevelZero`, `Load` (texel offsets too), samplers, semantics and system values (`SV_Position`, `SV_Target`n, `SV_Depth`, `SV_VertexID`, `SV_InstanceID`, `SV_IsFrontFace`, `SV_PrimitiveID`), interpolation modifiers, `if` / `else`, `for` / `while` / `do`, `break` / `continue`, early `return` anywhere (a flag and guards), `discard` / `clip`, `?:`, every arithmetic, comparison, logic and bit operator with HLSL's conversions, user functions (inlined, with `out` / `inout`), and about 50 intrinsics (`mul` in every form, `dot`, `cross`, `normalize`, `lerp`, `smoothstep`, `pow`, `sin` / `cos`, `saturate`, `clamp`, ...; `acos`, `asin`, `atan` and `atan2`, which shader model 4 has no instruction for, from Abramowitz and Stegun's polynomial approximations 4.4.45 and 4.4.47, errors at most 6.7e-5 and 1e-5). It compiles all 17 entry points of the engine's own Direct3D 11 shaders (`D3D11Hlsl.hpp`, `D3D11OverlayHlsl.hpp`). Errors come in fxc's form (`name(line,col): error X3000: ...`); what it does not have yet is an error that says so, never wrong code. Written from Microsoft's HLSL reference, the shader model 4 assembly reference and the token format Microsoft publishes with the WDK; the container layout and checksum (MD5's rounds with the container's own last block) were worked out from Wine's output as a black box. |
+| Root signatures | `d3d12.cpp` | `D3D12SerializeRootSignature` (version 1.0): tables and their ranges, 32-bit constants, root CBV / SRV / UAV, static samplers, in an RTS0 container. Written from Microsoft's documentation of the structures; the layout checked byte for byte against Wine's. |
 
 ## The path rule (`paths.hpp`)
 
@@ -97,7 +109,12 @@ import points at a small trap, and if the program calls it, okay-winrun prints
 - `setlocale` knows only the "C" locale (`setlocale(LC_ALL, "")` answers "C"; Wine answers
   "English_United States.1252" and accepts other names).
 - `FormatMessage` uses the texts in Microsoft's "System Error Codes" page ("The system cannot find the file
-  specified."); Wine's are shorter ("File not found.").
+  specified."); Wine's are shorter ("File not found."). So `std::error_code(0).message()` is "The operation completed
+  successfully" here and "Success" under Wine.
+- The engine's `test_file_copy` passes all 42 checks here; under Wine one fails (copying onto a file with a non-ASCII
+  name).
+- `D3DCompile`'s messages are in Microsoft's compiler's form (`name(line,col): error X3000: ...`); Wine's compiler
+  writes `name:line:col: E5000: ...`.
 - `mktime` normalises the fields it is given, as Microsoft documents (Wine left them as given).
 - `CancelIoEx` with nothing pending fails with `ERROR_NOT_FOUND`, as Microsoft documents (Wine returns TRUE).
 - WASAPI shared mode takes only the mix format (32-bit float, 48 kHz, stereo) unless the program passes
@@ -106,6 +123,47 @@ import points at a small trap, and if the program calls it, okay-winrun prints
   accepts other formats directly (`S_OK`).
 
 ## Results (2026-11-29)
+
+- **Round 4: okay-ms's whole suite runs on okay-winrun with no failures** (`OKAYMS_RUNNER=own sh tools/okayms/build.sh`,
+  on commit 1a25d6381 (this branch with main merged in): **90 test programs, 5,956 checks passed, 0 failed**, exit code 0 (before the merge, on 88a68415e: 89 programs, 5,803 checks, 0 failed)). Before this round the same run had 6 failures, all in two
+  programs that compile a vertex shader with `D3DCompile`: `com_wine_calls` (test_com, 3 checks: it called Wine's own
+  d3dcompiler, which okay-winrun did not have) and `r41_com_import_libraries` (test_round41, 3 checks: `D3DCompile`
+  and `D3D12SerializeRootSignature`). Both now pass with our own code (test_com 86 of 86 checks, test_round41 169 of
+  169). Nothing in the suite was weakened or skipped.
+- **Our own HLSL compiler, judged by Wine's Direct3D 11.** New `test_winrun_d3d` (4 tests, 21 checks, 0 failures):
+  `tests/winrun_d3d/compile.c` under okay-winrun compiles 10 shader pairs (`cases.h`: a vertex buffer, interpolation,
+  constant buffers with matrices, arrays, a computed index, `int` / `uint` and a `row_major` matrix, textures and
+  samplers, about 40 intrinsics, loops / early returns / `discard` / integer division and bit operations, local
+  matrices and `transpose`, structs, `out` / `inout`, macros and `#if`, `Texture2D.Load` and texel offsets, inverse
+  trigonometry) and checks the blob object and the failures (31 of 31 checks). `draw.c` then draws each case under
+  Wine's Direct3D 11 on Xvfb (in a Wine virtual desktop of its own), once from our blobs and once from the blobs Wine's
+  own compiler made of the same text: **9 of 9 cases give the same pixels** (an 8x8 float target, all 256 values,
+  difference 0). The tenth (`acos`, `asin`, `atan`, `atan2`: Wine's compiler has none) is within 1.3e-5 of the values
+  the test works out with `<cmath>` (allowed 1e-4). `reflect.c` runs Wine's `D3DReflect` on both: the same bindings, constant buffer layouts
+  (offsets, sizes, types) and signatures. `rootsig.c` gives the same bytes from okay-winrun as from Wine, checksums
+  included (one of them exercises the checksum's second last-block form).
+- **The engine's own Direct3D 11 shaders compile.** All 17 entry points the engine's renderer compiles at start
+  (`ShaderBundle.hpp`'s list: `VSMain`, `PSMain`, the depth, skinning, quad, sky, post and ambient-occlusion shaders
+  and the overlay pair) compile with our compiler, and Wine's Direct3D 11 accepts every blob (`CreateVertexShader` /
+  `CreatePixelShader`). For the overlay pair `D3DReflect` gives the same as for Wine's compiler; Wine's compiler cannot
+  compile the other 15 at all (it has no `[unroll]`), so there is nothing to compare them with. **Not run:** Wine
+  turns a shader into OpenGL only when it draws, and no engine scene was drawn with them (okay-winrun has no
+  Direct3D 11 device, and the engine's Direct3D 11 renderer was not run under Wine), so their results are unverified.
+  `PSMain` is 59,820 bytes: the code is not optimised.
+- **Hostile text cannot crash it.** 5,300 damaged shader texts (random cuts, insertions and copies, under
+  AddressSanitizer and UndefinedBehaviorSanitizer) gave errors or code, never a crash. Nesting deeper than 400 levels
+  (in expressions, statements, `#if` or macros) and code over 16 MB (inlining that doubles at each level) stop with an
+  error instead of exhausting the stack or memory.
+- **The engine's own unit tests on okay-winrun (first ones).** `tools/okaywinrun/engine_tests.sh` builds 23 of them
+  with MinGW (each test with only the engine files it needs; the whole engine library was not built) and runs them:
+  **23 of 23 pass, 22 with Wine's exact stdout and exit code** (timings aside), and `test_file_copy` passes its 42
+  checks where Wine fails one. They are: math, base64, lightmap, inventory_arbiter, net_packet_layout,
+  decimal_to_double, account_data, camera_math, tick_pacer, platform_xdnd, file_copy, log, core_log_profiler,
+  profiler_export (job threads), image_svg, and the model readers raw, sib, iqm, ogre, xgl, mdc, csm and
+  own_readers_sweep (664,905 checks). One gap was found and fixed: `_findnext64` did not leave Win32's last error at
+  `ERROR_NO_MORE_FILES` at the end of a listing, so MinGW's `readdir` took the end for a failure and every
+  `std::filesystem` directory iterator threw (`test_log`). New checks in `test_winrun_crt` (`files.c` prints the last
+  error, new `fs.cpp` uses `std::filesystem`): 38 of 38 runs give Wine's output; they fail on the old okay-winrun.
 
 - **Sound: our own WASAPI (branch `claude2/okay-wasapi`).** New `test_winrun_com` (okay-ms's suite): 4 tests, 12
   checks, 0 failures. `tests/winrun_com/core.c` gives Wine's exact output and exit code (it was not run by any test
@@ -187,13 +245,18 @@ Earlier results, kept for the record:
 2. **Done:** what okay-ms's tests import: threads, locks, waits, DLLs, memory, exceptions, files, time, text
    conversion, environment, sockets, `bcrypt`, tool help, `WinHttpCrackUrl`.
 3. **Done:** programs built by MinGW's g++: our own C runtime `msvcrt.dll`, and their C++ exceptions.
-4. Next: the engine's Windows test programs, so the Windows test run can also run on Linux.
+4. **Started (round 4):** the engine's Windows test programs, so the Windows test run can also run on Linux: 23 unit
+   tests built by MinGW pass on okay-winrun (`engine_tests.sh`). Next: build the engine library itself with MinGW
+   (needs more free disk than this machine had) and run the whole Windows test list.
 5. **Started:** windows, input and OpenGL (`user32`, `gdi32`, `opengl32`) on our engine's own platform layer. A MinGW
    OpenGL program runs (window, context, clear, read-back, messages, quit).
    **Player: done (round 3).** The engine's Windows player reaches its main loop and draws a shipped example scene with
    OpenGL (Results). Next: the editor, then the launcher.
-6. **Started:** COM itself (our own ole32) and sound (WASAPI render through the engine's platform audio). Next:
-   capture (microphone), Direct3D, and the rest.
+6. **Started:** COM itself (our own ole32), sound (WASAPI render through the engine's platform audio), and (round 4)
+   our own HLSL compiler and root signatures. Next: capture (microphone), a Direct3D 11 device that runs our shaders on
+   OpenGL, and the rest.
+7. **Done (round 4):** okay-ms's whole suite runs on okay-winrun with no failures. Next: make `OKAYMS_RUNNER=own`
+   okay-ms's default runner (the owner's decision), so Wine is no longer needed for okay-ms.
 
 ## Not done / unverified
 
@@ -230,5 +293,14 @@ Earlier results, kept for the record:
   a real ALSA card that cannot open the program's rate, `Initialize` fails with `AUDCLNT_E_ENDPOINT_CREATE_FAILED`.
   ALSA itself prints its "cannot find card '0'" lines on stderr when there is no card. okay-ms's whole suite was
   not re-run with `OKAYMS_RUNNER=own` for this change.
-- No Direct3D, no registry values. okay-ms's `com_wine_calls` test calls Wine's own DirectX and audio DLLs on
-  purpose, so it cannot pass without them.
+- No Direct3D device and no registry values. (okay-ms's `com_wine_calls`, which called Wine's own d3dcompiler and
+  audio DLLs, now passes on our own `D3DCompile` and WASAPI.)
+- The HLSL compiler (round 4), not done: shader model 5 targets (`vs_5_0`, `ps_5_0`; the engine's Direct3D 12 path
+  asks for `vs_5_1`), geometry / hull / domain / compute shaders, `switch`, arrays outside constant buffers, structs in
+  constant buffers, `#include`, texture types other than `Texture2D`, `packoffset`. Each gives a clear error. The
+  engine's own shaders compile but were never drawn with (above). The code is correct but not
+  optimised (every value gets its own temp register, inputs are copied first); no warnings are given. Only Wine judged
+  it: no real Windows, Microsoft compiler or GPU driver has seen our bytecode, so the checksum and chunk layouts are
+  checked against Wine only.
+- Engine unit tests (round 4): 23 run; most of the engine's tests need the whole engine library, which was not built
+  (MinGW build of the library not tried: the machine had 5 to 8 GB free).

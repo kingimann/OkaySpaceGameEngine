@@ -13,14 +13,15 @@
 
 OkaySpace is a game engine written in C++. It has three programs:
 
-- the **launcher** (`OkaySpace.exe`), where you sign in, find projects, play games and update;
-- the **editor** (`OkayEngine.exe`), where you build scenes, add scripts and press Play;
-- the **player** (`OkaySpacePlayer.exe`), which runs a finished game (and a dedicated server, with no window).
+- **OkayLauncher**, the launcher (`OkaySpace.exe`), where you sign in, find projects, play games and update;
+- **OkayEditor**, the editor (`OkayEngine.exe`; the file keeps this name for now), where you build scenes, add scripts and press Play;
+- **OkayPlayer**, the game player (`OkaySpacePlayer.exe`), which runs a finished game (and a dedicated server, with no window).
 
 Releases are for Windows only for now. The goal is to write every part ourselves. One outside library is still
 used: libsodium for encryption (rule 18). The others were replaced by our own code and deleted: ufbx, ImGuiColorTextEdit and
 `SDL_LoadWAV` (2026-11-23), Assimp (2026-11-24), curl (2026-11-25), SDL2 and Dear ImGui (2026-11-27). The overview of every system
-is in the repository's [README](../README.md).
+is in the repository's [README](../README.md). Each major system has an Okay family name (OkayEngine for the engine,
+OkayRender for rendering, OkayGuard for anti-cheat, ...): the list is [engine/okay_names.md](engine/okay_names.md).
 
 **What changed lately:** every release in plain words is in [dist/CHANGELOG.txt](../dist/CHANGELOG.txt), and the
 releases and plans are in [ROADMAP.md](../ROADMAP.md). **What is being worked on now:** the live work board, which
@@ -104,11 +105,12 @@ How the code is built, how the work is shared, and the replacement work.
 - [Automated testing](process/automated_testing.md), [okay_run](process/okay_run.md), [Templates check](process/templates_check.md), [QA workflow](process/qa_workflow.md), [Review log](process/review_log.md).
 
 **How the engine is put together**
+- [Okay names](engine/okay_names.md): the Okay family name of each major system (OkayRender, OkayInput, OkayGuard, ...) and its plain name.
 - [Architecture](engine/architecture.md): layers, the nine subsystems, which folders belong where. [Project folder layout](engine/project_layout.md): where a project keeps its scenes, assets and settings (audit and rules).
 - [Modularization plan](engine/modularization_plan.md): splitting big files, starting with `editor/main.cpp`.
 - [Core runtime](engine/core_runtime.md), [Loop and time](engine/loop_and_time.md), [Core tools](engine/core_tools.md), [Logging and profiling](engine/core_logging_profiling.md).
 - [Automation and the MCP server (design note)](engine/automation.md), [Properties (reflection)](engine/properties.md), [Asset database](engine/asset_database.md), [Asset manager](engine/asset_manager.md), [Asset streaming (design note)](engine/asset_streaming.md), [Scene serializer](engine/scene_serializer.md), [Scene diff and merge](engine/scene_diff_merge.md), [Scene hierarchy and validation](engine/scene_hierarchy_search.md).
-- [Input](engine/input.md), [Math and geometry](engine/math_geometry.md), [Debug tools](engine/debug_tools.md), [Optimization tools](engine/optimization_tools.md), [Performance log](engine/perf_log.md), [Editor speed](editor/editor_performance.md).
+- [Input](engine/input.md) (OkayInput), [Math and geometry](engine/math_geometry.md), [Debug tools](engine/debug_tools.md) (OkayDebug), [Optimization tools](engine/optimization_tools.md), [Performance log](engine/perf_log.md), [Editor speed](editor/editor_performance.md).
 - [Our own physics core](physics/physics_core.md): `okay::phys`, what each file was written from.
 - [Script API registry](scripting/script_api_registry.md): one table of engine functions for every script language.
 - [Script bindings](scripting/script_bindings.md): every component class, method and property reachable from scripts (generated), and the gap audit.
@@ -121,10 +123,10 @@ How the code is built, how the work is shared, and the replacement work.
 - [own_flip_proposal.md](status/own_flip_proposal.md) and [own_stack_rollout.md](status/own_stack_rollout.md): which own parts became the default, and in what order (history now: every flip in them is done except crypto).
 - UI: [OkayUI toolkit](ui/own_ui_toolkit.md), [OkayUI designs](ui/okayui_design.md), [OkayUI code editor](ui/own_ui_code_editor.md), [imgui_port_report.md](imgui_port_report.md).
 - Platform: [Platform layer](platform/platform_layer.md), [SDL removal plan](platform/sdl_removal_plan.md), [sdl_inventory.md](sdl_inventory.md), [Own HTTP client](platform/own_http.md), [OkayBackend design](platform/okay_backend.md), [OkayBackend audit](platform/okay_backend_audit.md), [OkayBackend admin dashboard design](platform/okay_backend_admin.md).
-- Tools: [Own build tool](platform/own_build_plan.md), [okay-cc](platform/own_compiler_plan.md), [okay-ms](platform/own_msvc_plan.md).
+- Tools: [OkayBuild, our own build tool](platform/own_build_plan.md), [OkayCC (okay-cc)](platform/own_compiler_plan.md), [OkayMS (okay-ms)](platform/own_msvc_plan.md).
 - Models: [Model import](content/model_import.md), [Own model readers](content/model_readers.md), [Real-file tests](content/model_corpus.md), [Speed](content/own_readers_speed.md), [What is left](content/own_readers_remaining.md).
 - Sound and pictures: [Own WAV decoder](audio/own_wav_decoder.md), [Own texture library](rendering/own_texture_library.md).
-- Crypto (off by default, unreviewed): [crypto](platform/crypto.md), [review package](platform/crypto_review_package.md), [review request](platform/crypto_review_request.md).
+- OkayCrypto, our own crypto (off by default, unreviewed): [crypto](platform/crypto.md), [review package](platform/crypto_review_package.md), [review request](platform/crypto_review_request.md).
 
 **Status and audits**
 - [UNFINISHED.md](status/UNFINISHED.md), [unfinished_engine.md](status/unfinished_engine.md), [unfinished_launcher.md](status/unfinished_launcher.md).

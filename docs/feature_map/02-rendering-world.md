@@ -1,14 +1,14 @@
-# 2. Rendering & world
+# 2. Rendering & world (OkayRender, OkayWorld)
 
 What you see in a scene beyond the backends themselves: materials and meshes, lights and shadows, sky, fog, weather, post-processing, terrain and water, particles, lines and splines, sprites, text and fonts, cameras and culling.
 Covers `engine/include/okay/Render` (everything except the backend classes, which are area 38), `Graphics`, `Environment`, and about 20 headers in `Components/` (Camera, Light, MeshRenderer, Terrain, ParticleSystem, Spline and friends).
 Mostly on main and tested. Nothing is open: #574 added the optimization tools (LOD, occlusion, batching, streaming) and GPU and render stats as engine-side library code that no renderer calls yet (areas 23 and 27), and #575 made all four renderers skip children of an inactive parent; the old shader and material editor plan is area 26.
 
-## 2. Rendering & world
+## 2. Rendering & world (OkayRender, OkayWorld)
 
 ### 2.1 Renderers
 - **System:** Renderer - Picks the drawing backend (OpenGL, Direct3D, software) and gets each finished frame onto the screen.
-  Home: `engine/include/okay/Render/`, `engine/src/Render/`. Entry: `engine/include/okay/Render/Renderer.hpp`. Also called: renderer interface, rendering, backend selection, present.
+  Home: `engine/include/okay/Render/`, `engine/src/Render/`. Entry: `engine/include/okay/Render/Renderer.hpp`. Also called: OkayRender, renderer interface, rendering, backend selection, present.
 - **What:** The common face of rendering: the small `IRenderer` interface, the colour type, the console renderer, and the map of which backend draws a frame. The backends themselves (OpenGL, Direct3D 11 and 12, software, web) now live in area 38 so each can be targeted.
 - **Parts:**
   - 2.1.1 Renderer interface - `Render/Renderer` - `IRenderer` (BeginFrame, EndFrame, SetCamera, DrawQuad, GetViewport) and `Viewport`; only `ConsoleRenderer` implements it and `SpriteRenderer::OnRender` is the only caller of `DrawQuad`
@@ -125,7 +125,7 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
 
 ### 2.6 Terrain and water
 - **System:** Terrain and Water - Landscapes you can sculpt, paint and dig, plants and decals on them, and animated water.
-  Home: `engine/include/okay/Components/Terrain.hpp`, `engine/include/okay/Components/Water.hpp`. Entry: `engine/include/okay/Components/Terrain.hpp`. Also called: Terrain, VoxelTerrain, Water, foliage, vegetation.
+  Home: `engine/include/okay/Components/Terrain.hpp`, `engine/include/okay/Components/Water.hpp`. Entry: `engine/include/okay/Components/Terrain.hpp`. Also called: OkayWorld, Terrain, VoxelTerrain, Water, foliage, vegetation.
 - **What:** World-building components: sculptable heightmap terrain, cave-capable voxel terrain, runtime digging, animated water with buoyancy, world streaming by cells, and 2D tilemaps.
 - **Parts:**
   - 2.6.1 Heightmap terrain - `Components/Terrain` - square height grid, brushes (raise, smooth, flatten, noise, erode), generators, hydraulic and thermal erosion, terrace, heightmap PNG import and export; builds the sibling MeshRenderer's mesh

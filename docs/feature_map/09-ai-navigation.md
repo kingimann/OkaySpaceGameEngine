@@ -1,15 +1,15 @@
-# 9. AI & navigation
+# 9. AI & navigation (OkayAI)
 
 Baked navigation meshes with agents and obstacles, the older probe grid and 2D grid A*, behavior trees with a blackboard, and
 the NPC Controller with built-in perception. Code is `engine/include/okay/AI/*` (7 headers), `engine/src/AI/*` (about 4.5k lines),
 seven navigation components and two editor windows. Docs: `docs/gameplay/navigation.md`, `docs/gameplay/behavior_trees.md`, `docs/gameplay/npcs_and_crafting.md`.
 The `nav_*`, `grid_*`, `bt_*` and `npc_*` script builtins live in `Scripting/OkayScriptVM` (area 13).
 
-## 9. AI & navigation
+## 9. AI & navigation (OkayAI)
 
 ### 9.1 Nav mesh bake and queries
 - **System:** Navigation - Works out where characters can walk and walks them to a goal around walls and each other.
-  Home: `engine/include/okay/AI/`, `engine/src/AI/`. Entry: `engine/include/okay/AI/Navigation.hpp`. Also called: NavMesh, NavMeshAgent, pathfinding, NavGrid3D, crowds.
+  Home: `engine/include/okay/AI/`, `engine/src/AI/`. Entry: `engine/include/okay/AI/Navigation.hpp`. Also called: OkayAI, NavMesh, NavMeshAgent, pathfinding, NavGrid3D, crowds.
 - **What:** Bakes the scene's static colliders and terrain into a mesh of walkable polygons (on a background thread), saves it to a `.okaynav` file, and answers path, nearest-point, raycast, random-point and height queries through one facade that falls back to a probe grid when no mesh was baked.
 - **Parts:**
   - 9.1.1 Bake - `AI/NavMeshBake` - copies colliders (a Mesh Collider as its world triangles) and heightmap terrains, rasterizes them into a heightfield, applies slope, step, head room and agent radius, merges cells into rectangles; runs on a worker thread with progress

@@ -21,6 +21,10 @@ std::string LinuxPathFromAnsi(const char* path);
 // A Linux path (UTF-8) as the program sees it (UTF-16).
 std::u16string WidePathFromLinux(const std::string& path);
 
+// An absolute Linux path for `linuxPath`: relative to the current directory, with "." and ".." resolved by name (the
+// file need not exist; links are not followed), no doubled slashes, and a trailing slash kept.
+std::string AbsoluteLinuxPath(const std::string& linuxPath);
+
 // Windows wildcard matching, without regard to case: '*' any run of characters, '?' one; "*.*" matches every name.
 bool WildcardMatch(const char* pattern, const char* name);
 // The names in a directory that match the last part of `linuxSpec` ("dir/*.txt"), in directory order with "." and

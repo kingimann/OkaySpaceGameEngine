@@ -3,15 +3,11 @@
 
 #include "text.hpp"
 
+#include "okay/Browser/Encoding.hpp"
+
 namespace okaywinrun {
 namespace {
 
-// Unicode values of bytes 0x80..0x9F in code page 1252; the five bytes the code page leaves out map to the C1 control
-// of the same number, as Windows' table does. 0xA0..0xFF are the same as Unicode.
-const char16_t k1252High[32] = {
-    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
-    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
-};
 // Unicode values of bytes 0x80..0xFF in code page 437.
 const char16_t k437High[128] = {
     0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7, 0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5,
@@ -28,8 +24,10 @@ const char16_t k437High[128] = {
 char16_t SingleByte(uint32_t cp, unsigned char b) {
     if (b < 0x80) return b;
     if (cp == 437) return k437High[b - 0x80];
-    if (cp == 1252 && b < 0xA0) return k1252High[b - 0x80];
-    return b;  // 1252's upper half, and ISO 8859-1 (28591)
+    // 1252: the engine's table (the WHATWG one, which is Windows' own: the five bytes 1252 leaves out map to the C1
+    // control of the same number).
+    if (cp == 1252) return static_cast<char16_t>(okay::browser::SingleByteCodePoint(okay::browser::TextEncoding::Windows1252, b));
+    return b;  // ISO 8859-1 (28591)
 }
 
 }  // namespace

@@ -521,28 +521,7 @@ wchar* MSABI WGetcwd(wchar* buffer, int size) {
 }
 
 // _fullpath: an absolute Windows path, with "." and ".." resolved by name (the file need not exist).
-std::u16string FullPath(const std::string& linuxPath) {
-    std::string p = linuxPath;
-    if (p.empty() || p[0] != '/') {
-        std::vector<char> buf(PATH_MAX);
-        if (!getcwd(buf.data(), buf.size())) return std::u16string();
-        p = std::string(buf.data()) + "/" + p;
-    }
-    std::vector<std::string> parts;
-    size_t i = 0;
-    while (i <= p.size()) {
-        const size_t j = p.find('/', i);
-        const std::string part = p.substr(i, j == std::string::npos ? std::string::npos : j - i);
-        if (part == "..") { if (!parts.empty()) parts.pop_back(); }
-        else if (!part.empty() && part != ".") parts.push_back(part);
-        if (j == std::string::npos) break;
-        i = j + 1;
-    }
-    std::string out;
-    for (const std::string& part : parts) out += "/" + part;
-    if (out.empty()) out = "/";
-    return WidePathFromLinux(out);
-}
+std::u16string FullPath(const std::string& linuxPath) { return WidePathFromLinux(AbsoluteLinuxPath(linuxPath)); }
 
 char* MSABI FullPathA(char* buffer, const char* path, size_t size) {
     const std::u16string w = FullPath(path && *path ? LinuxPathFromAnsi(path) : std::string("."));

@@ -11,5 +11,5 @@ ${CXX:-g++} -std=c++17 -O2 -Wall -Wextra -pthread \
   -DOKAY_PLATFORM_HAVE_OWN -DOKAY_PLATFORM_X11_HEADERS -I "$root/engine/include" -I "$p" \
   "$here"/*.cpp \
   "$p/Platform.cpp" "$p/BackendWait.cpp" "$p/OwnLinux.cpp" "$p/OwnLinuxX11.cpp" "$p/OwnLinuxEvdev.cpp" \
-  "$p/OwnLinuxAudio.cpp" "$p/NullAudio.cpp" \
+  "$p/OwnLinuxAudio.cpp" "$p/NullAudio.cpp" "$root/engine/src/Browser/Encoding.cpp" \
   -o "$out" -ldl

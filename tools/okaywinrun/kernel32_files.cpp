@@ -557,23 +557,7 @@ std::string Cwd() {
 
 DWORD WINAPI GetFullPathNameW(const wchar* name, DWORD size, wchar* buffer, wchar** filePart) {
     if (!name || !*name) { SetLastErrorValue(kErrorInvalidParameter); return 0; }
-    std::string p = LinuxPathFromWide(name);
-    if (p.empty() || p[0] != '/') p = Cwd() + "/" + p;
-    // "." and ".." are resolved by name; the file need not exist.
-    std::vector<std::string> parts;
-    size_t i = 0;
-    for (;;) {
-        const size_t j = p.find('/', i);
-        const std::string part = p.substr(i, j == std::string::npos ? std::string::npos : j - i);
-        if (part == "..") { if (!parts.empty()) parts.pop_back(); }
-        else if (!part.empty() && part != ".") parts.push_back(part);
-        if (j == std::string::npos) break;
-        i = j + 1;
-    }
-    std::string full;
-    for (const std::string& part : parts) full += "/" + part;
-    const bool trailing = p.size() > 1 && p.back() == '/';
-    if (full.empty() || trailing) full += "/";
+    const std::string full = AbsoluteLinuxPath(LinuxPathFromWide(name));  // "." and ".." by name; need not exist
     const std::u16string w = WidePathFromLinux(full);
     const DWORD r = PutWide(w, buffer, size);
     if (filePart && buffer && r < size) {

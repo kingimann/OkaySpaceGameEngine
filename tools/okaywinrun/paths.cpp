@@ -5,7 +5,9 @@
 
 #include <cctype>
 #include <cstring>
+#include <climits>
 #include <dirent.h>
+#include <unistd.h>
 
 namespace okaywinrun {
 namespace {
@@ -32,6 +34,27 @@ std::u16string WidePathFromLinux(const std::string& path) {
     for (char16_t& c : w) if (c == u'/') c = u'\\';
     if (!w.empty() && w[0] == u'\\') w.insert(0, u"Z:");
     return w;
+}
+
+std::string AbsoluteLinuxPath(const std::string& linuxPath) {
+    std::string p = linuxPath;
+    if (p.empty() || p[0] != '/') {
+        std::vector<char> buf(PATH_MAX);
+        p = std::string(getcwd(buf.data(), buf.size()) ? buf.data() : "/") + "/" + p;
+    }
+    std::vector<std::string> parts;
+    for (size_t i = 0;;) {
+        const size_t j = p.find('/', i);
+        const std::string part = p.substr(i, j == std::string::npos ? std::string::npos : j - i);
+        if (part == "..") { if (!parts.empty()) parts.pop_back(); }
+        else if (!part.empty() && part != ".") parts.push_back(part);
+        if (j == std::string::npos) break;
+        i = j + 1;
+    }
+    std::string out;
+    for (const std::string& part : parts) out += "/" + part;
+    if (out.empty() || (p.size() > 1 && p.back() == '/')) out += "/";
+    return out;
 }
 
 bool WildcardMatch(const char* pat, const char* name) {

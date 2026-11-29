@@ -5,7 +5,8 @@
 // CP_ACP (the program's "ANSI" page) is UTF-8 here, not 1252 as on an English Windows (Wine reports 1252): Linux file
 // names, the environment and our own programs' text are UTF-8, and Windows itself lets a program choose UTF-8 as its
 // ANSI page. 1252, 437, 28591 (ISO 8859-1) and 20127 (US-ASCII) are there when a program names them.
-// Written from Microsoft's published code page tables for 1252 (Windows Latin 1) and 437 (OEM United States).
+// Written from Microsoft's published code page table for 437 (OEM United States); 1252 is the engine's table
+// (engine/src/Browser/Encoding.cpp).
 #include <cstddef>
 #include <cstdint>
 #include <string>

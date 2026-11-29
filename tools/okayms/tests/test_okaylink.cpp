@@ -167,6 +167,13 @@ void test_mingw_static_library(Tally& tally) {
     compare_runs(tally, "static library", g_dir, "lib-ref.exe", "lib-our.exe", 25);
 }
 
+// The reference: GNU ld links the test DLL (with dll_lib.def and its import library) and an EXE that uses it, in `dir`.
+bool gnu_reference_dll(const std::string& dir, const std::string& lib, const std::string& main_o) {
+    return sh("x86_64-w64-mingw32-gcc -shared -o " + dir + "/okdll.dll " + lib + " " + src("dll_lib.def") +
+              " -Wl,--out-implib," + dir + "/libokdll.a && x86_64-w64-mingw32-gcc -o " + dir + "/main.exe " + main_o + " " +
+              dir + "/libokdll.a") == 0;
+}
+
 // A DLL of MinGW objects (exports from __declspec(dllexport), which gcc writes as .drectve -export:, and from a .def
 // file), with okay-link's import library, and a MinGW EXE that imports from it (mixing that short-form import library
 // with MinGW's long-form ones).
@@ -176,9 +183,7 @@ void test_mingw_dll(Tally& tally) {
     if (!compile_mingw(tally, "dll_lib.c", lib) || !compile_mingw(tally, "dll_main.c", main_o)) return;
     const std::string ref = g_dir + "/dll-ref", our = g_dir + "/dll-our";
     sh("rm -rf " + ref + " " + our + " && mkdir -p " + ref + " " + our);
-    CHECK(tally, sh("x86_64-w64-mingw32-gcc -shared -o " + ref + "/okdll.dll " + lib + " " + src("dll_lib.def") +
-                    " -Wl,--out-implib," + ref + "/libokdll.a && x86_64-w64-mingw32-gcc -o " + ref + "/main.exe " +
-                    main_o + " " + ref + "/libokdll.a") == 0);
+    CHECK(tally, gnu_reference_dll(ref, lib, main_o));
     std::string c_libs;
     for (const char* name : {"libmingw32.a", "libgcc.a", "libgcc_eh.a", "libmoldname.a", "libmingwex.a", "libmsvcrt.a",
                              "libkernel32.a", "libadvapi32.a", "libshell32.a", "libuser32.a"})
@@ -748,9 +753,7 @@ void test_auto_import(Tally& tally) {
     const std::string drv = driver_dir();
     const std::string ref = g_dir + "/ai-ref", our = g_dir + "/ai-our", mix = g_dir + "/ai-mix";
     sh("rm -rf " + ref + " " + our + " " + mix + " && mkdir -p " + ref + " " + our + " " + mix);
-    CHECK(tally, sh("x86_64-w64-mingw32-gcc -shared -o " + ref + "/okdll.dll " + lib + " " + src("dll_lib.def") +
-                    " -Wl,--out-implib," + ref + "/libokdll.a && x86_64-w64-mingw32-gcc -o " + ref + "/main.exe " + main_o +
-                    " " + ref + "/libokdll.a") == 0);
+    CHECK(tally, gnu_reference_dll(ref, lib, main_o));
     const std::string log = g_dir + "/ai-link.txt";
     const int dll = sh("x86_64-w64-mingw32-gcc -B" + drv + " -shared -o " + our + "/okdll.dll " + lib + " " + src("dll_lib.def") +
                        " -Wl,--out-implib," + our + "/libokdll.a >" + log + " 2>&1");

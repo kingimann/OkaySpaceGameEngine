@@ -483,6 +483,8 @@ inline string to_string(unsigned long v) {
     snprintf(b, sizeof(b), "%lu", v);
     return string(b);
 }
+inline string to_string(long long v) { return to_string((long)v); }
+inline string to_string(unsigned long long v) { return to_string((unsigned long)v); }
 inline string to_string(double v) {
     char b[400];
     snprintf(b, sizeof(b), "%f", v);
@@ -496,14 +498,14 @@ inline long stol(const string &s, unsigned long *idx = nullptr, int base = 10) {
     return v;
 }
 inline int stoi(const string &s, unsigned long *idx = nullptr, int base = 10) { return (int)stol(s, idx, base); }
-inline long stoll(const string &s, unsigned long *idx = nullptr, int base = 10) { return stol(s, idx, base); }
+inline long long stoll(const string &s, unsigned long *idx = nullptr, int base = 10) { return stol(s, idx, base); }
 inline unsigned long stoul(const string &s, unsigned long *idx = nullptr, int base = 10) {
     char *end = nullptr;
     unsigned long v = strtoul(s.c_str(), &end, base);
     if (idx) *idx = (unsigned long)(end - s.c_str());
     return v;
 }
-inline unsigned long stoull(const string &s, unsigned long *idx = nullptr, int base = 10) { return stoul(s, idx, base); }
+inline unsigned long long stoull(const string &s, unsigned long *idx = nullptr, int base = 10) { return stoul(s, idx, base); }
 inline double stod(const string &s, unsigned long *idx = nullptr) {
     char *end = nullptr;
     double v = strtod(s.c_str(), &end);

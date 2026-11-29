@@ -79,6 +79,19 @@ inline from_chars_result from_chars(const char *first, const char *last, unsigne
     if (r.ec == errc()) value = m;
     return r;
 }
+// long long and unsigned long long have the same width as long here ([basic.fundamental] p2).
+inline from_chars_result from_chars(const char *first, const char *last, long long &value, int base = 10) {
+    long v = 0;
+    from_chars_result r = from_chars(first, last, v, base);
+    if (r.ec == errc()) value = v;
+    return r;
+}
+inline from_chars_result from_chars(const char *first, const char *last, unsigned long long &value, int base = 10) {
+    unsigned long v = 0;
+    from_chars_result r = from_chars(first, last, v, base);
+    if (r.ec == errc()) value = v;
+    return r;
+}
 inline from_chars_result from_chars(const char *first, const char *last, double &value,
                                     chars_format fmt = chars_format::general) {
     from_chars_result r;
@@ -147,6 +160,12 @@ inline to_chars_result to_chars(char *first, char *last, unsigned int value, int
 }
 inline to_chars_result to_chars(char *first, char *last, unsigned long value, int base = 10) {
     return __to_chars_uint(first, last, value, false, base);
+}
+inline to_chars_result to_chars(char *first, char *last, long long value, int base = 10) {
+    return to_chars(first, last, (long)value, base);
+}
+inline to_chars_result to_chars(char *first, char *last, unsigned long long value, int base = 10) {
+    return to_chars(first, last, (unsigned long)value, base);
 }
 // The plain form ([charconv.to.chars] p2): the fewest significant digits that read back to the same
 // value, written as %f or %e, whichever is shorter (%f on a tie).

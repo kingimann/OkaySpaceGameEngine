@@ -497,7 +497,7 @@ bool ParseManifestJson(const std::string& text, BuildManifest& out, std::string*
         else if (key == "date") m.dateUtc = str(v);
         else if (key == "platform") m.platform = str(v);
         else if (key == "layout") m.layout = str(v);
-        else if (key == "development") m.development = flag(v);
+        else if (key == "development") m.development = flag(v);   // dup-allow: same table as above (the build manifest keys)
         else if (key == "strippedAssets") m.stripped = flag(v);
         else if (key == "compressed") m.compressed = flag(v);
         else if (key == "settingsHash") m.settingsHash = str(v);

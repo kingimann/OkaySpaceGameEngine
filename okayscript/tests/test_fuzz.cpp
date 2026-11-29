@@ -126,7 +126,7 @@ int main() {
     long rounds = 4000;
     if (const char* e = std::getenv("OKS_FUZZ_ROUNDS")) rounds = std::atol(e);
     std::uint64_t seed = 0x9E3779B97F4A7C15ull;
-    if (const char* e = std::getenv("OKS_FUZZ_SEED")) seed = std::strtoull(e, nullptr, 10) | 1;
+    if (const char* e = std::getenv("OKS_FUZZ_SEED")) seed = std::strtoull(e, nullptr, 10) * 2 + 1;   // odd and different for every value
     Rng r{seed};
     Totals t;
     TEST("every undamaged seed loads and runs");

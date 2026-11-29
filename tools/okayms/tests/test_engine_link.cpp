@@ -46,11 +46,13 @@ const std::string kDir = "/tmp/okayms-el-" + std::to_string(static_cast<long>(ge
 bool build_runtime(Tally& tally, const std::string& cl, const std::string& root) {
     const std::string rt = root + "/tools/okayms/runtime";
     okayms::Archive archive;
-    // Round 42: stdio.c (the C file streams), time.c (the C time functions) and fs.cpp (the std::filesystem operations,
-    // C++ compiled with okay-ms's own headers).
-    for (const char* name : {"string", "printf", "startup", "mem", "eh", "env", "file", "stdio", "time", "fs"}) {
+    // Round 42: stdio.c (the C file streams), time.c (the C time functions), process.c (system), and in C++ compiled
+    // with okay-ms's own headers fs.cpp (the std::filesystem operations) and eh_ptr.cpp (std::current_exception and
+    // std::rethrow_exception).
+    for (const char* name :
+         {"string", "printf", "startup", "mem", "eh", "env", "file", "stdio", "time", "process", "fs", "eh_ptr"}) {
         const std::string obj = std::string(kDir) + "/rt_" + name + ".obj";
-        const bool cxx = std::string(name) == "fs";
+        const bool cxx = std::string(name) == "fs" || std::string(name) == "eh_ptr";
         const int rc = run(cl + " /I" + rt + (cxx ? " /I" + root + "/tools/okayms/stdinc" : std::string()) + " /c /Fo" +
                                obj + " " + rt + "/" + name + (cxx ? ".cpp" : ".c"),
                            std::string(kDir) + "/rt.log");
@@ -90,7 +92,9 @@ bool build_runtime(Tally& tally, const std::string& cl, const std::string& root)
                              "FindFirstFileW", "FindNextFileW", "FindClose", "CreateFileW", "SetFileTime",
                              "SetFileAttributesW", "CreateHardLinkW", "GetDiskFreeSpaceExW", "GetLastError",
                              "FlushFileBuffers", "FileTimeToLocalFileTime", "LocalFileTimeToFileTime",
-                             "GetTimeZoneInformation"}) {
+                             "GetTimeZoneInformation", "CreateProcessA", "GetExitCodeProcess",
+                             // Round 42: Core/Jobs.cpp's waits
+                             "SleepConditionVariableCS", "InitializeConditionVariable"}) {
         okayms::ArchiveMember member;
         member.name = name;
         member.is_import = true;
@@ -248,6 +252,17 @@ int main(int argc, char** argv) {
                        "tests/test_backup.cpp"});
         check_program(tally, root,
                       {"link_frame_pacing", {"engine/src/Core/FramePacing.cpp"}, true, "tests/test_frame_pacing.cpp"});
+        // Round 42: the debug tools: the memory hooks (the test replaces the global operator new and delete, so every
+        // allocation, the containers' too, is counted), the frame history with the job system (its exception is kept
+        // with std::exception_ptr and thrown again on the waiting thread) and the console model (local times).
+        check_program(tally, root,
+                      {"link_memory_hooks", {"engine/src/Debug/MemoryTracker.cpp"}, true,
+                       "tests/test_debug_memory_hooks.cpp"});
+        check_program(tally, root,
+                      {"link_frame_history", {"engine/src/Debug/FrameHistory.cpp", "engine/src/Core/Jobs.cpp"}, true,
+                       "tests/test_debug_frame_history.cpp"});
+        check_program(tally, root,
+                      {"link_debug_console", {"engine/src/Debug/ConsoleModel.cpp"}, true, "tests/test_debug_console.cpp"});
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.
     if (tally.fail == 0) std::system(("rm -rf " + kDir).c_str());

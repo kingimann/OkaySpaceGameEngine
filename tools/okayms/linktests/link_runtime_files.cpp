@@ -1,5 +1,5 @@
 // Link-and-run test of okay-ms's own runtime for files and time (Round 42): the std::filesystem operations
-// (runtime/fs.cpp), the C file streams (runtime/stdio.c) and the C time functions (runtime/time.c). Before Round 42 the
+// (runtime/fs.cpp), the C file streams (runtime/stdio.c), the C time functions (runtime/time.c), and printf's '*'. Before Round 42 the
 // runtime defined none of them: a program that called one did not link ("undefined symbol
 // ?temp_directory_path@filesystem@std@@...", "_wfopen", "_localtime64_s"), which kept most engine unit tests from linking.
 // Built by okay-cl (/O0 /O1 /O2) and by MinGW g++, run under Wine; the printed text must agree. Only facts that are the
@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <exception>
+#include <stdexcept>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -151,5 +153,33 @@ int main() {
     std::mktime(&spill);
     CHECK(spill.tm_year == 124 && spill.tm_mon == 0 && spill.tm_mday == 1);
     CHECK(std::time(nullptr) > 1600000000 && std::difftime(10, 4) == 6.0);
+
+    // A '*' width or precision is read from the arguments (ISO/IEC 9899 7.21.6.1 5; the engine's AppendNum writes
+    // "%.*f"). Before Round 42 okay-ms's printf did not read '*' and took the precision's int as the value.
+    char line[128];
+    std::snprintf(line, sizeof(line), "[%.*f|%*d|%-*d|%.*s|%.*f]", 3, 32000.0, 6, 42, 5, 7, 2, "abcdef", -1, 0.5);
+    std::printf("star %s\n", line);
+    CHECK(std::strcmp(line, "[32000.000|    42|7    |ab|0.500000]") == 0);
+
+    // std::current_exception and std::rethrow_exception ([propagation]; runtime/eh_ptr.cpp): Core/Jobs.cpp keeps a job's
+    // exception and throws it again on the waiting thread. Before Round 42 the runtime did not define them.
+    std::exception_ptr kept;
+    CHECK(!std::current_exception());
+    try {
+        throw std::runtime_error("kept");
+    } catch (...) {
+        kept = std::current_exception();
+    }
+    CHECK(kept);
+    std::string what;
+    for (int round = 0; round < 2; ++round) {
+        try {
+            std::rethrow_exception(kept);
+        } catch (const std::runtime_error& e) {
+            what += e.what();
+        }
+    }
+    std::printf("rethrown %s\n", what.c_str());
+    CHECK(what == "keptkept");
     TEST_MAIN_RESULT();
 }

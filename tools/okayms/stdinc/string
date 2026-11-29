@@ -10,6 +10,7 @@
 #include <utility>
 #include <iterator>
 #include <cwchar>
+#include <new>  // ::operator new and delete hold the text (Round 42)
 // <cctype> too: engine files call std::toupper with only <string> included (JsLibNumber.cpp; Round 33), as MSVC's
 // <string> makes it visible.
 #include <cctype>
@@ -207,10 +208,10 @@ class string {
         if (want <= cap_ && data_ != 0) return;
         size_t cap = cap_ < 15 ? 15 : cap_;
         while (cap < want) cap = cap * 2;
-        char* fresh = (char*)malloc(cap + 1);
+        char* fresh = (char*)::operator new(cap + 1);
         for (size_t i = 0; i < size_; ++i) fresh[i] = data_[i];
         fresh[size_] = 0;
-        if (data_) free(data_);
+        if (data_) ::operator delete(data_);
         data_ = fresh;
         cap_ = cap;
     }
@@ -252,7 +253,7 @@ public:
         other.reserve_exact(0);
     }
     ~string() {
-        if (data_) free(data_);
+        if (data_) ::operator delete(data_);
     }
     string& operator=(const string& other) {
         if (this != &other) assign(other.data_, other.size_);
@@ -260,7 +261,7 @@ public:
     }
     string& operator=(string&& other) {
         if (this == &other) return *this;
-        if (data_) free(data_);
+        if (data_) ::operator delete(data_);
         data_ = other.data_;
         size_ = other.size_;
         cap_ = other.cap_;
@@ -284,10 +285,10 @@ public:
         if (n > cap_ || data_ == 0) {
             size_t cap = cap_ < 15 ? 15 : cap_;
             while (cap < n) cap = cap * 2;
-            char* fresh = (char*)malloc(cap + 1);
+            char* fresh = (char*)::operator new(cap + 1);
             for (size_t i = 0; i < n; ++i) fresh[i] = s[i];
             fresh[n] = 0;
-            if (data_) free(data_);
+            if (data_) ::operator delete(data_);
             data_ = fresh;
             cap_ = cap;
         } else {

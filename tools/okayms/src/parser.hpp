@@ -408,7 +408,18 @@ struct Parser {
                 continue;
             }
             if (n.kind == TIdent && (n.text == "new" || n.text == "delete")) {
-                out.push_back(t);
+                // `operator new`, `operator delete[]` (Round 42): one name, as the other operators are, so a program can
+                // declare and define the global allocation functions ([replacement.functions], [new.delete]). Before,
+                // the two words stayed apart and such a definition stopped with "expected ';'".
+                Token op = t;
+                op.text = "operator " + n.text;
+                size_t used_words = 1;
+                if (i + 3 < tokens.size() && tokens[i + 2].kind == TLBrack && tokens[i + 3].kind == TRBrack) {
+                    op.text += "[]";
+                    used_words = 3;
+                }
+                out.push_back(op);
+                i += used_words;
                 continue;
             }
             // A conversion function: the type runs up to the '('.
@@ -602,8 +613,10 @@ struct Parser {
                         }
                 continue;
             }
-            // new (std::nothrow) T ([new.delete.single]): here `new` calls malloc and never throws, so the tag is dropped
-            // and it is a plain new. Own simplification: the constructor still runs when malloc returns null.
+            // new (std::nothrow) T ([new.delete.single]): the tag is dropped and it is a plain new, which calls the global
+            // `operator new(size_t)` (malloc unless the program replaced it; Round 42). Own simplification: the
+            // non-throwing `operator new(size_t, const nothrow_t&)` is not the one called, and the constructor still runs
+            // when the allocation returns null.
             if (t.kind == TIdent && t.text == "new" && i + 3 < tokens.size() && tokens[i + 1].kind == TLParen) {
                 size_t k = i + 2;
                 if (k + 1 < tokens.size() && tokens[k].kind == TIdent && tokens[k].text == "std" && tokens[k + 1].kind == TColonColon)
@@ -4164,7 +4177,7 @@ struct Parser {
     bool try_fold(Node* out, bool* folded);
     bool parse_new(Node* out);
     std::string hold_new_pointer(Node made);
-    Node malloc_of(const Type& ty) const;
+    Node malloc_of(const Type& ty);
     bool ensure_vector_helpers(int sid);
     bool parse_delete(Node* out);
     bool method_call(Node* out, Node object, bool arrow, const std::string& name, std::vector<TArg> targs = {},
@@ -7914,8 +7927,15 @@ struct Parser {
         block.kids.push_back(std::move(call));
         Node release;
         release.kind = Node::Call;
-        release.text = "free";
+        // The deleting destructor frees through operator delete (Round 42), the aligned form for a class aligned to more
+        // than 16 bytes.
+        Type self_type;
+        self_type.base = 3;
+        self_type.struct_id = sid;
+        const int self_align = align_of(self_type);
+        release.text = global_alloc(self_align > 16 ? 6 : 2);
         release.kids.push_back(node_name("this"));
+        if (self_align > 16) release.kids.push_back(int_node(self_align));
         Node release_stmt;
         release_stmt.kind = Node::ExprStmt;
         release_stmt.kids.push_back(std::move(release));
@@ -11320,6 +11340,60 @@ struct Parser {
         n.type.base = 1;
         return n;
     }
+    // The global allocation function a new- or delete-expression calls ([expr.new] 9, [expr.delete] 10): kind 0
+    // `operator new(size_t)`, 1 `operator new[](size_t)`, 2 `operator delete(void*)`, 3 `operator delete[](void*)`.
+    // Round 42: before, the expressions called malloc and free themselves, so a program that replaced the allocation
+    // functions ([replacement.functions]; the engine's memory hooks and the allocation-budget tests) was never called.
+    // The call goes to an internal declaration whose symbol is Microsoft's decorated name (??2@YAPEAX_K@Z, ...),
+    // written as a weak external with malloc or free as its alternate: a program that defines the function (in any of
+    // its objects) gets its own, and every other program keeps calling malloc and free, also one without a C runtime.
+    // Kinds 4 to 7 are the aligned forms of the same four, `operator new(size_t, align_val_t)` and so on, called for a
+    // type aligned to more than 16 bytes ([expr.new] 19, [expr.delete] 10); their alternates are the runtime's aligned
+    // block functions (runtime/mem.c). The alignment is passed as a 64-bit number.
+    std::string global_alloc(int kind) {
+        static const char* const names[8] = {"__okay_global_new",         "__okay_global_new_array",
+                                             "__okay_global_delete",      "__okay_global_delete_array",
+                                             "__okay_global_new_aligned", "__okay_global_new_array_aligned",
+                                             "__okay_global_delete_aligned", "__okay_global_delete_array_aligned"};
+        static const char* const symbols[8] = {"??2@YAPEAX_K@Z",
+                                               "??_U@YAPEAX_K@Z",
+                                               "??3@YAXPEAX@Z",
+                                               "??_V@YAXPEAX@Z",
+                                               "??2@YAPEAX_KW4align_val_t@@@Z",
+                                               "??_U@YAPEAX_KW4align_val_t@@@Z",
+                                               "??3@YAXPEAXW4align_val_t@@@Z",
+                                               "??_V@YAXPEAXW4align_val_t@@@Z"};
+        const std::string name = names[kind];
+        if (first_func(name) != nullptr) return name;
+        FuncDecl fn;
+        fn.name = name;
+        fn.symbol = symbols[kind];
+        const bool alloc = kind % 4 < 2;
+        const bool aligned = kind >= 4;
+        fn.weak_default = aligned ? (alloc ? "__okay_aligned_alloc" : "__okay_aligned_free") : (alloc ? "malloc" : "free");
+        Type size;
+        size.base = 1;
+        size.wide = true;
+        size.is_unsigned = true;
+        if (alloc) {
+            fn.ret = void_ptr();
+            fn.params.push_back(size);
+            fn.param_names.push_back("n");
+        } else {
+            fn.ret = Type{};
+            fn.ret.base = 0;
+            fn.params.push_back(void_ptr());
+            fn.param_names.push_back("p");
+        }
+        if (aligned) {
+            fn.params.push_back(size);
+            fn.param_names.push_back("al");
+        }
+        finish_signature(&fn);
+        fn.nparams = static_cast<int>(fn.params.size());
+        funcs.push_back(std::move(fn));
+        return name;
+    }
     static Type void_ptr() {
         Type t;
         t.base = 0;
@@ -13223,6 +13297,11 @@ struct Parser {
                             if (earlier.name == e.internal && earlier.symbol.empty() && !earlier.imported)
                                 earlier.symbol = e.symbol;
                 }
+                // A second declaration of an imported function with other parameter types (<chrono>'s
+                // `QueryPerformanceCounter(long long*)` beside <windows.h>'s `QueryPerformanceCounter(LARGE_INTEGER*)`)
+                // still imports the function by its own name. Round 42: before, it was imported as
+                // "__imp_QueryPerformanceCounter#PEA_J" (the internal overload name) and did not link (Core/Jobs.cpp).
+                if (imported && fn.symbol.empty() && fn.name != decl.name && current_ns.empty()) fn.symbol = decl.name;
             }
             fn.ret = decl.type;
             fn.params = decl.params;

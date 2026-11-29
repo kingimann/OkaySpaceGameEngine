@@ -502,6 +502,9 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
     };
     for (const PlacedFn& fn : placed)
         add_sym(fn.name, fn.start, 1, fn.is_static ? kClassStatic : kClassExternal, 0x20);
+    // Weak externals (Round 42, FuncDecl::weak_default): the symbol and its alternate, written after every other
+    // symbol below.
+    std::vector<std::pair<std::string, std::string>> weak_syms;
     for (const FuncDecl& fn : funcs) {
         if (fn.defined) continue;
         int lk_op = 0;
@@ -509,6 +512,40 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         if (interlocked_intrinsic(fn.name, &lk_op, &lk_width)) continue;  // compiled inline, never called
         // A call names the decorated symbol when the function has one (a namespace function).
         const std::string extern_name = fn.symbol.empty() ? fn.name : fn.symbol;
+        std::string weak_default = fn.weak_default;
+        // A program's own declaration of a global allocation function (<new>'s, called as `::operator new(n)`) is weak
+        // in the same way, so the call links whether or not the program replaces the function.
+        // The nothrow forms (okay-ms leaves std:: out of the decorated name of nothrow_t, `AEBUnothrow_t@@`; Microsoft
+        // writes `AEBUnothrow_t@std@@`) and the sized deletes pass extra arguments the alternate does not read (x64:
+        // they are in registers, the callee may ignore them).
+        static const char* const to_malloc[] = {"??2@YAPEAX_K@Z", "??_U@YAPEAX_K@Z", "??2@YAPEAX_KAEBUnothrow_t@@@Z",
+                                                "??_U@YAPEAX_KAEBUnothrow_t@@@Z", "??2@YAPEAX_KAEBUnothrow_t@std@@@Z",
+                                                "??_U@YAPEAX_KAEBUnothrow_t@std@@@Z"};
+        static const char* const to_free[] = {"??3@YAXPEAX@Z", "??_V@YAXPEAX@Z", "??3@YAXPEAX_K@Z", "??_V@YAXPEAX_K@Z",
+                                              "??3@YAXPEAXAEBUnothrow_t@@@Z", "??_V@YAXPEAXAEBUnothrow_t@@@Z",
+                                              "??3@YAXPEAXAEBUnothrow_t@std@@@Z", "??_V@YAXPEAXAEBUnothrow_t@std@@@Z"};
+        for (const char* m : to_malloc)
+            if (weak_default.empty() && extern_name == m) weak_default = "malloc";
+        for (const char* f : to_free)
+            if (weak_default.empty() && extern_name == f) weak_default = "free";
+        // The aligned forms: the runtime's aligned block functions (runtime/mem.c).
+        static const char* const to_aligned_alloc[] = {"??2@YAPEAX_KW4align_val_t@@@Z", "??_U@YAPEAX_KW4align_val_t@@@Z",
+                                                       "??2@YAPEAX_KW4align_val_t@std@@@Z",
+                                                       "??_U@YAPEAX_KW4align_val_t@std@@@Z"};
+        static const char* const to_aligned_free[] = {
+            "??3@YAXPEAXW4align_val_t@@@Z", "??_V@YAXPEAXW4align_val_t@@@Z", "??3@YAXPEAX_KW4align_val_t@@@Z",
+            "??_V@YAXPEAX_KW4align_val_t@@@Z", "??3@YAXPEAXW4align_val_t@std@@@Z", "??_V@YAXPEAXW4align_val_t@std@@@Z",
+            "??3@YAXPEAX_KW4align_val_t@std@@@Z", "??_V@YAXPEAX_KW4align_val_t@std@@@Z"};
+        for (const char* m : to_aligned_alloc)
+            if (weak_default.empty() && extern_name == m) weak_default = "__okay_aligned_alloc";
+        for (const char* f : to_aligned_free)
+            if (weak_default.empty() && extern_name == f) weak_default = "__okay_aligned_free";
+        if (!weak_default.empty() && !fn.imported) {
+            bool have = false;
+            for (const auto& w : weak_syms) have = have || w.first == extern_name;
+            if (!have) weak_syms.push_back({extern_name, weak_default});
+            continue;
+        }
         if (fn.imported) add_sym("__imp_" + extern_name, 0, 0, kClassExternal, 0);
         else add_sym(extern_name, 0, 0, kClassExternal, 0);
     }
@@ -625,6 +662,36 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         add_sym("unwind_" + placed[i].name, unwind_offs[i], static_cast<int16_t>(xdata_section), kClassStatic, 0);
     }
 
+    {
+        // A weak external is left out when this object defines the symbol (the program's own `operator new`) or already
+        // names it as an ordinary external (a declaration that was called); otherwise its alternate is made sure of
+        // (an ordinary external unless this object defines it) and the weak symbols go last, after every alternate, so
+        // that the alternate's index in the file is its index here (no auxiliary record comes before it).
+        std::vector<std::pair<std::string, std::string>> keep;
+        for (const auto& w : weak_syms) {
+            bool named = false;
+            for (Sym& sym : symbols)
+                if (sym.name == w.first) {
+                    named = true;
+                    // A plain declaration and the weak one of one symbol: the weak form covers both references.
+                    if (sym.section == 0 && sym.storage == kClassExternal) sym.name.clear();
+                    else break;
+                }
+            bool defined_here = false;
+            for (const Sym& sym : symbols) defined_here = defined_here || (sym.name == w.first && sym.section != 0);
+            if (defined_here) continue;
+            (void)named;
+            keep.push_back(w);
+        }
+        symbols.erase(std::remove_if(symbols.begin(), symbols.end(), [](const Sym& sym) { return sym.name.empty(); }),
+                      symbols.end());
+        for (const auto& w : keep) {
+            bool have = false;
+            for (const Sym& sym : symbols) have = have || sym.name == w.second;
+            if (!have) add_sym(w.second, 0, 0, kClassExternal, 0);
+        }
+        for (const auto& w : keep) add_sym(w.first, 0, 0, kClassWeakExternal, 0x20);
+    }
     std::map<std::string, uint32_t> index;
     for (size_t i = 0; i < symbols.size(); ++i) index[symbols[i].name] = static_cast<uint32_t>(i);
 
@@ -853,6 +920,22 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         out_sym.section = sym.section;
         out_sym.type = sym.type;
         out_sym.storage = sym.storage;
+        if (sym.storage == kClassWeakExternal) {
+            // Auxiliary Format 3: the alternate's symbol table index, then IMAGE_WEAK_EXTERN_SEARCH_LIBRARY (2: a library
+            // member that defines the symbol is taken before the alternate). No record with an auxiliary entry comes
+            // before an alternate (see above), so its index here is its index in the file.
+            out_sym.aux.assign(18, 0);
+            std::string alternate;
+            for (const auto& w : weak_syms)
+                if (w.first == sym.name) alternate = w.second;
+            const auto alt = index.find(alternate);
+            if (alt == index.end()) {
+                *error = "missing symbol " + alternate;
+                return false;
+            }
+            for (int k = 0; k < 4; ++k) out_sym.aux[static_cast<size_t>(k)] = static_cast<uint8_t>(alt->second >> (8 * k));
+            out_sym.aux[4] = 2;
+        }
         object.symbols.push_back(std::move(out_sym));
     }
     for (ComdatSym& cs : comdat_syms) {

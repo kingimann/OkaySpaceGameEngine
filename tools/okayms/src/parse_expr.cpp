@@ -1192,15 +1192,25 @@ bool Parser::static_type(const Node& node, Type* out) const {
 // declares malloc and free itself (the runtime provides them). Written from ISO/IEC 14882
 // [expr.new].
 // malloc(sizeof(T)): the storage of one new object.
-Node Parser::malloc_of(const Type& ty) const {
+// Round 42: through the global `operator new` (global_alloc), whose default is malloc.
+Node Parser::malloc_of(const Type& ty) {
     Node size;
     size.kind = Node::IntLit;
     size.number = static_cast<uint64_t>(size_of(ty));
     size.type.base = 1;
     Node alloc;
     alloc.kind = Node::Call;
-    alloc.text = "malloc";
+    // A type aligned to more than 16 bytes gets the aligned form with its alignment ([expr.new] 19).
+    const int al = align_of(ty);
+    alloc.text = global_alloc(al > 16 ? 4 : 0);
     alloc.kids.push_back(std::move(size));
+    if (al > 16) {
+        Node align;
+        align.kind = Node::IntLit;
+        align.number = static_cast<uint64_t>(al);
+        align.type.base = 1;
+        alloc.kids.push_back(std::move(align));
+    }
     return alloc;
 }
 
@@ -1277,8 +1287,16 @@ bool Parser::parse_new(Node* out) {
         bytes.kids.push_back(std::move(size));
         Node alloc;
         alloc.kind = Node::Call;
-        alloc.text = "malloc";
+        const int al = align_of(ty);
+        alloc.text = global_alloc(al > 16 ? 5 : 1);  // operator new[] (Round 42; its default is malloc)
         alloc.kids.push_back(std::move(bytes));
+        if (al > 16) {
+            Node align;
+            align.kind = Node::IntLit;
+            align.number = static_cast<uint64_t>(al);
+            align.type.base = 1;
+            alloc.kids.push_back(std::move(align));
+        }
         Node cast;
         cast.kind = Node::Unary;
         cast.type = ty;
@@ -1593,8 +1611,18 @@ bool Parser::parse_delete(Node* out) {
         }
         Node release;
         release.kind = Node::Call;
-        release.text = "free";
+        Type pointee = ot;
+        pointee.pointers -= 1;
+        const int al = align_of(pointee);
+        release.text = global_alloc((vec ? 3 : 2) + (al > 16 ? 4 : 0));  // operator delete / delete[] (Round 42)
         release.kids.push_back(target);
+        if (al > 16) {
+            Node align;
+            align.kind = Node::IntLit;
+            align.number = static_cast<uint64_t>(al);
+            align.type.base = 1;
+            release.kids.push_back(std::move(align));
+        }
         Node stmt;
         stmt.kind = Node::ExprStmt;
         stmt.kids.push_back(std::move(release));

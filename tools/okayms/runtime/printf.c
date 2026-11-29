@@ -353,6 +353,17 @@ int format_out(char *buf, unsigned int cap, char *fmt, va_list ap) {
                     if (fmt[0] == ' ') space = 1;
                     fmt = fmt + 1;
                 }
+                /* A '*' takes the width or the precision from the next int argument (7.21.6.1 5; Round 42: before, '*'
+                 * was not read, so "%.*f" took the precision's int as the value: the engine's AppendNum printed
+                 * garbage). A negative width is the '-' flag and its size; a negative precision is as if none. */
+                if (fmt[0] == '*') {
+                    width = va_arg(ap, int);
+                    if (width < 0) {
+                        left = 1;
+                        width = -width;
+                    }
+                    fmt = fmt + 1;
+                }
                 while (fmt[0] >= '0' && fmt[0] <= '9') {
                     width = width * 10 + (fmt[0] - '0');
                     fmt = fmt + 1;
@@ -361,6 +372,14 @@ int format_out(char *buf, unsigned int cap, char *fmt, va_list ap) {
                     has_prec = 1;
                     prec = 0;
                     fmt = fmt + 1;
+                    if (fmt[0] == '*') {
+                        prec = va_arg(ap, int);
+                        if (prec < 0) {
+                            has_prec = 0;
+                            prec = 6;
+                        }
+                        fmt = fmt + 1;
+                    }
                     while (fmt[0] >= '0' && fmt[0] <= '9') {
                         prec = prec * 10 + (fmt[0] - '0');
                         fmt = fmt + 1;

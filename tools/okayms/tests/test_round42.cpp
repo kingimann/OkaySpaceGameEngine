@@ -157,6 +157,84 @@ int entry(void) {
 )OKMS", 0);
 }
 
+// The global allocation functions replaced by the program ([replacement.functions] 2, [new.delete]): every new- and
+// delete-expression calls the program's own `operator new`, `operator delete`, `operator new[]` and `operator delete[]`,
+// also those made inside the library (std::string, std::vector) and a deleting destructor. Before this round the
+// definitions stopped with "expected ';'" (two words `operator new`), and the expressions called malloc and free
+// themselves, so the engine's memory hooks (MemoryHooks.hpp) and the allocation-budget tests (tests/AllocHook.hpp) were
+// never called. Without a replacement the calls still reach malloc and free (a weak external; every other test).
+static void r42_replace_new(Tally& tally) {
+    std::printf("r42_replace_new\n");
+    okayms_test::run_both(kRunEh, tally, "replace_new", R"OKMS(
+#include <cstddef>
+#include <cstdlib>
+#include <string>
+#include <vector>
+static int news = 0, deletes = 0, array_news = 0, array_deletes = 0;
+void* operator new(std::size_t n) { ++news; return std::malloc(n ? n : 1); }
+void operator delete(void* p) noexcept { if (p) ++deletes; std::free(p); }
+void* operator new[](std::size_t n) { ++array_news; return std::malloc(n ? n : 1); }
+void operator delete[](void* p) noexcept { if (p) ++array_deletes; std::free(p); }
+struct Base { int a = 1; virtual ~Base() {} };
+struct Derived : Base { int b = 2; };
+struct Counted { int v = 3; ~Counted() {} };
+int entry(void) {
+  int* p = new int(5);
+  CK(1, news == 1 && *p == 5);
+  delete p;
+  CK(2, deletes == 1);
+  Base* b = new Derived;
+  delete b;  /* through the virtual destructor (the deleting destructor frees) */
+  CK(3, news == 2 && deletes == 2);
+  int* a = new int[8];
+  Counted* c = new Counted[3];
+  CK(4, array_news == 2 && c[2].v == 3);
+  delete[] a;
+  delete[] c;
+  CK(5, array_deletes == 2);
+  const int before = news;
+  {
+    std::vector<int> v;
+    for (int i = 0; i < 100; ++i) v.push_back(i);
+    CK(6, v[99] == 99);
+  }
+  (void)before;
+  CK(7, news - deletes == 0);
+  void* raw = ::operator new(16);
+  ::operator delete(raw);
+  CK(8, news - deletes == 0);
+  return 0;
+}
+)OKMS", 0);
+}
+
+// One imported function declared twice with other parameter types ([dcl.link] 6 for C functions; here <chrono>'s own
+// `QueryPerformanceCounter(long long*)` beside <windows.h>'s `QueryPerformanceCounter(LARGE_INTEGER*)`): both calls import
+// the one function by its name. Before this round the second declaration was imported as
+// "__imp_QueryPerformanceCounter#PEA_J" (okay-ms's internal overload name), and Core/Jobs.cpp did not link.
+static void r42_import_two_decls(Tally& tally) {
+    std::printf("r42_import_two_decls\n");
+    const okayms_test::ProgramRun run{
+        "r42", {"QueryPerformanceCounter", "QueryPerformanceFrequency", "GetSystemTimeAsFileTime"}, false, true};
+    okayms_test::run_both(run, tally, "import_two_decls", R"OKMS(
+#include <windows.h>
+#include <chrono>
+int entry(void) {
+  LARGE_INTEGER c;
+  c.QuadPart = 0;
+  CK(1, QueryPerformanceCounter(&c) != 0 && c.QuadPart != 0);
+  const auto t = std::chrono::steady_clock::now();
+  CK(2, t.time_since_epoch().count() != 0);
+  FILETIME ft;
+  ft.dwHighDateTime = 0;
+  GetSystemTimeAsFileTime(&ft);
+  CK(3, ft.dwHighDateTime != 0);
+  CK(4, std::chrono::system_clock::now().time_since_epoch().count() != 0);
+  return 0;
+}
+)OKMS", 0);
+}
+
 // Library pieces the engine tests needed ([c.math] nan, [new.handler], [unord.map.cnstr] 3, [time.point.special]).
 static void r42_library(Tally& tally) {
     std::printf("r42_library\n");
@@ -196,6 +274,8 @@ int main(int argc, char** argv) {
     r42_brace_items(tally);
     r42_member_type_cast(tally);
     r42_typedef_cast_float(tally);
+    r42_replace_new(tally);
+    r42_import_two_decls(tally);
     r42_library(tally);
-    return tally.finish(6);
+    return tally.finish(8);
 }

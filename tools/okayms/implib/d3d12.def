@@ -1,0 +1,7 @@
+; Import library source for okay-lib (Round 41): the d3d12.dll functions okay-ms's stdinc/d3d12.h declares.
+; Make it with: okay-lib /DEF:d3d12.def /OUT:d3d12.lib
+LIBRARY d3d12.dll
+EXPORTS
+    D3D12CreateDevice
+    D3D12GetDebugInterface
+    D3D12SerializeRootSignature

@@ -1288,8 +1288,10 @@ bool Parser::parse_new(Node* out) {
         return true;
     }
     std::vector<Node> args;
+    bool empty_parens = false;  // new T(): value-initialization ([expr.new] 18.2, [dcl.init] 8)
     if (accept(TLParen)) {
         if (!parse_call_args(&args)) return false;
+        empty_parens = args.empty();
     } else if (is(TLBrace) && !has_place) {
         // new T{a, b} ([expr.new], [dcl.init.list]): a class with a constructor takes the list as constructor
         // arguments; an aggregate gets its members in order, and the members after the last one given are zero; a
@@ -1411,6 +1413,15 @@ bool Parser::parse_new(Node* out) {
     cast.type = ty;
     cast.type.pointers += 1;
     cast.kids.push_back(has_place ? std::move(place) : malloc_of(ty));
+    if (!ctor && empty_parens && !obj && cur_locals != nullptr) {
+        // new (p) float() and new int(): a number or pointer value-initialized is zero (Round 41: nothing was stored, so
+        // std::variant<float, ...>'s default constructor, `new (store) T()`, left the float as whatever the storage held;
+        // found by the coordinator's runner on a stack filled with a pattern, tests/test_round25.cpp "variant").
+        Node zero;
+        zero.kind = Node::IntLit;
+        zero.type.base = 1;
+        args.push_back(std::move(zero));
+    }
     if (!ctor && !args.empty()) {
         // new (p) int(v): the value is stored in a statement before this one, and the pointer is the result.
         const std::string held = hold_new_pointer(std::move(cast));
@@ -1522,6 +1533,7 @@ bool Parser::parse_delete(Node* out) {
         FuncType ft;
         ft.ret.base = 0;
         ft.ret.pointers = 1;
+        ft.member = true;
         Type self_ptr;
         self_ptr.base = 3;
         self_ptr.struct_id = vsid;
@@ -2656,6 +2668,7 @@ bool Parser::parse_unary(Node* out) {
                 FuncType ft;
                 ft.ret = known->ret;
                 ft.params = known->params;
+                ft.member = known->member;
                 for (size_t i = 0; i < ft.params.size() && i < known->param_ref.size(); ++i)
                     if (known->param_ref[i]) {
                         ft.params[i].pointers -= 1;
@@ -3798,6 +3811,29 @@ bool Parser::parse_expr(int min_prec, Node* out) {
         const bool compound = is_compound_op(op);
         bin.kind = op == TAssign || compound ? Node::Assign : Node::Binary;
         bin.op = op;
+        if (bin.kind == Node::Assign && cur_locals != nullptr && has_effects(*out) && has_effects(right)) {
+            // E1 = E2 and E1 op= E2: the right operand is sequenced before the left one ([expr.ass] 1, C++17). The code
+            // generator works out the left operand's address first, so a right operand that changes something the left
+            // one reads goes into a hidden local before it: (__sq = E2, E1 op= __sq). Round 41: `m[Rng(rs) % n] ^=
+            // uint8_t(1u << (Rng(rs) % 8))` (tests/test_brotli.cpp) drew the two numbers in the other order than g++.
+            Type lt;
+            Type rt;
+            const auto scalar = [](const Type& t) { return t.base != 3 && t.base != 0 && !t.is_array() && t.func_id < 0; };
+            if (static_type(*out, &lt) && static_type(right, &rt) && (scalar(lt) || lt.pointers > 0) &&
+                (scalar(rt) || rt.pointers > 0) && !rt.is_array() && lt.memptr < 0 && rt.memptr < 0) {
+                rt.bits = -1;
+                const std::string held = held_local("__sq", rt, cur_locals);
+                bin.kids.push_back(std::move(*out));
+                bin.kids.push_back(node_name(held));
+                Node both;
+                both.kind = Node::Binary;
+                both.op = TComma;
+                both.kids.push_back(init_assign(held, std::move(right)));
+                both.kids.push_back(std::move(bin));
+                *out = std::move(both);
+                continue;
+            }
+        }
         bin.kids.push_back(std::move(*out));
         bin.kids.push_back(std::move(right));
         if (bin.kind == Node::Binary && bin.kids[0].kind == Node::IntLit && bin.kids[1].kind == Node::IntLit &&

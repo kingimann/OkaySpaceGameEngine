@@ -113,6 +113,7 @@ release job or the installer build for this change.
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
 | pe1 | Physics: one physics path (our own physics engine core runs every 3D scene), ball and cone-twist joints with drives | Open `examples\physics_engine\physics_engine.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; the editor menus and the feel on Windows are unverified |
+| play-stop-cursor | The mouse pointer comes back after Play > Stop in the editor | Editor Play mode with a first- or third-person controller | Built and tested on Linux (platform test under Xvfb); the Windows part compiled only, not run |
 | pm1 | Physics Material: how a surface feels (14 presets, .okayphysmat files, Physics Surface component) | Open `examples\physics_materials\physics_materials.okayscene` and press Play; or select an object, Add Component > Physics 3D > Physics Surface | Tested headless on Linux; the Inspector rows were compiled, not opened |
 | projfmt | Project format: no upgrade question and no backup copy after an editor update | Open any older project; File > Project Upgrade...; example `examples\old_project` | Tested headless (project_version, project_upgrade, editor_hooks, templates_work); the editor window and Windows not run |
 | pt1 | Physics toys: Conveyor Belt, Force Field, Gravity Zone, Turntable, Moving Platform, Explosion, Breakable | Open `examples\physics_toys\physics_toys.okayscene` and press Play; Add Component > Physics 3D | Tested headless on Linux; menu entry under GameObject not built |
@@ -2359,6 +2360,26 @@ ragdolls (**Ball** and **Cone Twist** with a drive that holds a pose). Plain exp
 **If it looks wrong.** Save an old scene and look at the file: its `physicsquality` line is the same as before (the
 value is kept but does nothing). Unverified: the editor menus, the Inspector fields and the
 look on Windows; everything above was checked headless on Linux by `physics_engine_mode`, `physics_examples` and `physics_one_path`.
+
+## The mouse pointer comes back after Play > Stop
+
+**What changed.** In the editor, a game that captures the mouse (a first-person or third-person controller locks and hides
+it for mouse-look) left the pointer hidden after you pressed **Stop**. The editor hid the system pointer during Play but
+never showed it again, and on Windows locking the mouse also changed Windows' hide/show counter on every call, so one
+"show" was not enough to bring it back. Now Stop always shows the pointer, and the Windows mouse lock only changes that
+counter when the lock really turns on or off.
+
+**Try it (Windows release, after this change ships):**
+
+1. Start the editor and open a scene with a player that has a **FirstPersonController** or **ThirdPersonController**
+   (for example a new project from the first-person template).
+2. Press **Play** and click in the Game view. **You should see** the pointer disappear and the mouse turn the camera.
+3. Press **Esc** to free the pointer if needed, then press **Stop** (or Ctrl+P).
+   **You should see** the mouse pointer right away, over the whole editor. Before, it stayed hidden until you restarted
+   the editor.
+4. Repeat Play and Stop a few times. The pointer must come back every time.
+5. Also try: during Play, click into a text field of the game's UI (if the scene has one). The pointer shows while the
+   field has the keyboard.
 
 ## pm1. Physics Material: how a surface feels
 

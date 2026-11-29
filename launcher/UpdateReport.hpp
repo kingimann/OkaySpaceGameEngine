@@ -6,6 +6,7 @@
 #pragma once
 #include "okay/Core/StringUtil.hpp"
 #include "ProjectVersion.hpp"   // okayver::CompareVersions
+#include "ReleaseNotes.hpp"     // okay::relnotes: the one CHANGELOG.txt reader (shared with What's New)
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -16,28 +17,17 @@ namespace okay::updateview {
 // ---- the What's New text of every version between the two ----------------------------------------------------------------------
 struct ChangeBlock { std::string version, title; std::vector<std::string> lines; };
 
-/// dist/CHANGELOG.txt (also published as v<ver>/CHANGELOG.txt): "v2.904.1", a title line, then "- bullet" lines (a bullet may continue
-/// on the next, more indented line). Text before the first version line is ignored.
+/// dist/CHANGELOG.txt (also published as v<ver>/CHANGELOG.txt), read by the one changelog reader the What's New page uses
+/// (shared/ReleaseNotes.hpp: SplitChangelog finds the version blocks, Parse the summary line and the bullets). Version without its "v".
 inline std::vector<ChangeBlock> ParseChangelog(const std::string& text) {
     std::vector<ChangeBlock> out;
-    auto isVersion = [](const std::string& s) {
-        if (s.size() < 3 || s[0] != 'v') return false;
-        bool dot = false;
-        for (std::size_t i = 1; i < s.size(); ++i) { if (s[i] == '.') dot = true; else if (s[i] < '0' || s[i] > '9') return false; }
-        return dot && s.back() != '.';
-    };
-    for (std::size_t p = 0; p < text.size();) {
-        std::size_t e = text.find('\n', p); if (e == std::string::npos) e = text.size();
-        std::string ln = text.substr(p, e - p); p = e + 1;
-        while (!ln.empty() && (ln.back() == '\r' || ln.back() == ' ')) ln.pop_back();
-        if (ln.empty()) continue;
-        if (isVersion(ln)) { out.push_back({ln.substr(1), "", {}}); continue; }
-        if (out.empty()) continue;
-        const std::string t = ln.substr(ln.find_first_not_of(' '));
-        ChangeBlock& b = out.back();
-        if (t.rfind("- ", 0) == 0) b.lines.push_back(t.substr(2));
-        else if (b.lines.empty() && b.title.empty()) b.title = t;
-        else if (!b.lines.empty()) b.lines.back() += " " + t;   // a bullet that wraps
+    for (const okay::relnotes::ChangelogBlock& cb : okay::relnotes::SplitChangelog(text)) {
+        const okay::relnotes::Notes n = okay::relnotes::Parse(cb.lines);
+        ChangeBlock b;
+        b.version = (!cb.version.empty() && cb.version[0] == 'v') ? cb.version.substr(1) : cb.version;
+        b.title = n.summary;
+        for (const okay::relnotes::Section& sec : n.sections) for (const std::string& l : sec.bullets) b.lines.push_back(l);
+        out.push_back(std::move(b));
     }
     return out;
 }

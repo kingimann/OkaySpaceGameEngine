@@ -120,6 +120,10 @@ struct Type {
     // A Pointer that is a pointer to a data member of this class (T C::*, [dcl.mptr]). Its value is
     // the member's offset plus one, so a null one is 0 (our own choice; Itanium keeps the offset and -1).
     std::string memberOf;
+    // An integral type that is an enumeration ([dcl.enum] p5: a distinct type with an underlying
+    // type): the enumeration's qualified name, or "" for every other type. Overloads, mangling and
+    // sameType tell two enumerations (and an enumeration and int) apart by it.
+    std::string enumOf;
     std::vector<Param> params;
     // Class facts (Itanium C++ ABI layout of a single-inheritance class).
     std::string base;                // tag of the one base class, or empty
@@ -356,6 +360,9 @@ bool plainConstant(const Expr& e);
 // The symbols of the constructors declared explicit ([class.conv.ctor] p1) in the current round:
 // they make no implicit conversion.
 std::set<std::string>& explicitCtors();
+// The names (Type::enumOf) of the scoped enumerations, enum class E ([dcl.enum] p2): their values
+// convert to no other type implicitly ([conv.prom] p3 is for unscoped ones only).
+std::set<std::string>& scopedEnums();
 bool& ehActive();
 bool& forceExceptions();
 bool& instDirty();

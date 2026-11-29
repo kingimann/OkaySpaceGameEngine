@@ -119,6 +119,13 @@ public:
         return append(s, n);
     }
     basic_string<C> &assign(const basic_string<C> &o) { return *this = o; }
+    // [string.append] p3: at most n characters of o from pos.
+    basic_string<C> &append(const basic_string<C> &o, unsigned long pos, unsigned long n = (unsigned long)-1) {
+        if (pos > o.size()) pos = o.size();
+        if (n > o.size() - pos) n = o.size() - pos;
+        basic_string<C> part(o.data() + pos, n);  // o may be this string
+        return append(part.data(), n);
+    }
     basic_string<C> &append(unsigned long n, C c) {
         for (unsigned long i = 0; i < n; ++i) push_back(c);
         return *this;

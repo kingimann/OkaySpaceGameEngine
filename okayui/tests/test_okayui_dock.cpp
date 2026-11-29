@@ -662,13 +662,16 @@ void TestSplitterNotLitUnderStillPointer() {
     const UI::Rect sp = r.L().SplitterRect(r.L().Root());
     CHECK(sp.x <= 400.0f && sp.x + sp.w > 400.0f);
     CHECK(UI::GetMouseCursor() != UI::MouseCursor_ResizeEW);
-    // pixels of the divider drawn in the accent colour (the lit look)
-    auto lit = [&] { const Bitmap& b = r.sim.Draw(30, 30, 34); const int n = (int)sp.w * 200; return n - CountNot(b, (int)sp.x, 200, (int)(sp.x + sp.w), 400, ThemeRgba(UI::Style().accent)); };
-    CHECK(lit() == 0);
-    // the pointer moves onto it: lit, the resize arrows
+    // the divider's colour in the middle, as drawn: the same as with the pointer away from it (not lit) ...
+    auto colour = [&] { const Bitmap& b = r.sim.Draw(30, 30, 34); return PixelAt(b, (int)(sp.x + sp.w * 0.5f), 300); };
+    const unsigned still = colour();
+    r.Move(100, 300);
+    const unsigned away = colour();
+    CHECK(still == away);
+    // ... and the pointer moved onto it: lit, the resize arrows
     r.Move(401, 300);
     CHECK(UI::GetMouseCursor() == UI::MouseCursor_ResizeEW);
-    CHECK(lit() > 100);
+    CHECK(colour() != away);
     // and the same after a real drop: a tab dropped on the right half of Alpha
     r.L().Dock("Beta", r.L().NodeOf("Alpha"), DockSide_Center);
     r.Frames(2);

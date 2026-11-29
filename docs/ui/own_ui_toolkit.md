@@ -3863,3 +3863,25 @@ the same three scales. Pictures are outside the repository.
   the running editor (the Tab order itself is covered by the headless tests above).
 
 **Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU.
+
+## 40. Moving dock tabs: no empty area, no lit line left behind (owner's report on v2.904.0.361, 2026-11-29)
+
+The owner's picture: after a tab was dragged to another pane, the bottom row kept an empty area with a bare tab strip, and a purple
+(accent) line stayed lit. Written from our own dock code (`okayui/src/OkayUIDock.cpp`, `OkayUIDockLayout.cpp`); nothing copied.
+
+| Symptom | Cause | Change | Test |
+|---|---|---|---|
+| An empty area with a bare tab strip stays after a tab is moved | the leaf still held the tabs of closed panels (the editor keeps them so a reopened panel goes back to its group). Those tabs are not drawn, so once the last drawn tab left, the leaf was an empty box that still took its share of the split | a leaf none of whose windows is drawn (this frame or the one before) is hidden (`DockLayout::SetHidden`, never saved): it takes no room, its sibling gets the whole split, and no splitter is drawn or dragged there. Worked out at every rebuild, so the drop that empties a leaf hides it in the same frame. When one of its windows is drawn again the leaf comes back at its old share (the ratio is kept), also after a restart. With every window closed, the whole dock is one "Drop windows here" target | `okayui_dock` `TestLeafWithNothingDrawn` |
+| A lit line stays after the drop | after a drop the new split's divider can land under the pointer; the divider was lit on hover, so with the pointer standing still it looked like a drag still going on | a divider is lit (and the resize arrows shown) only after the pointer has moved since the dividers last moved | `okayui_dock` `TestSplitterNotLitUnderStillPointer` |
+| Reordering a strip with a closed tab in it put the tab in the wrong place | the count of drawn tabs left of the pointer was used as the place among all tabs, closed ones included | the place is worked out among the drawn tabs, then mapped to the leaf's full list | `okayui_dock` `TestReorderWithClosedTab` |
+| Dragging the only drawn tab of a leaf that also holds closed tabs offered that leaf as a target | the "only tab in its leaf" rule counted closed tabs | it counts drawn tabs | same tests |
+
+**Fuzz.** `okayui_dock_fuzz` has a new part, random tab drags: seven windows in random groups, some closed by the program, and a drawn
+tab dragged to a random place (along a strip, into a leaf's middle or near its sides, onto the dock's edge tiles, outside the dock),
+then let go. After every drag, with the pointer standing still, it checks that the layout is valid, no leaf with nothing drawn has
+room, a leaf with a drawn window has room, the leaves fill each split exactly, no splitter is shown beside a half with no room,
+nothing is left lit (no drag, no drop preview, no splitter lit unless the pointer was already over that same splitter), and every
+drawn docked window has a tab inside its leaf. The random-frames part runs the same layout check after every frame.
+
+**Unverified:** Windows (not built with MinGW or run there) and a real mouse in the running editor. A panel drawn again gets its
+room the same frame, but its tab shows one frame later.

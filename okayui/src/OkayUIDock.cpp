@@ -125,7 +125,22 @@ void BuildTabs(Ctx& c) {
         }
     }
 }
-void Rebuild(Ctx& c) { c.layout.Compute(c.area, c.tabH); BuildTabs(c); }
+// A leaf none of whose windows is drawn (closed panels kept in the layout so they come back to their group) takes no room: its sibling has
+// the whole split, and it comes back in its place when one of them is drawn again. Owner, 2026-11-29: after a tab was moved out of such a
+// leaf, an empty area with a bare tab strip was left in the bottom row. Worked out at every rebuild, so a drop that empties a leaf hides it
+// in the same frame. Until the dock has run two frames in a row nothing is known closed (DockSpace comes before the first DockBegin).
+void UpdateHidden(Ctx& c) {
+    const bool know = c.runFrames >= 2;
+    std::vector<std::pair<int, bool>> hide;
+    for (const DockLayout::Node& n : c.layout.Nodes()) {
+        if (n.IsSplit()) continue;
+        bool drawn = !know || n.tabs.empty();
+        for (const std::string& t : n.tabs) if (c.Submitted(t)) { drawn = true; break; }
+        hide.push_back({n.id, !drawn});
+    }
+    for (const auto& h : hide) c.layout.SetHidden(h.first, h.second);
+}
+void Rebuild(Ctx& c) { UpdateHidden(c); c.layout.Compute(c.area, c.tabH); BuildTabs(c); }
 // A window opened again after its tab was closed goes back into the group it was closed from (when one of that group's tabs is still
 // docked), chosen. True when it did.
 bool ReturnHome(Ctx& c, const std::string& name) {
@@ -349,19 +364,6 @@ void DockSpace(Rect area) {
         }
         for (const std::string& t : back) c.layout.SetActive(t);
         for (const std::string& t : pick) c.layout.ShowInstead(t);
-    }
-    {   // a leaf none of whose windows was drawn last frame (closed panels kept in the layout so they come back to their group, as in Dear
-        // ImGui) takes no room: its sibling has the whole split, and it comes back in its place when one of them is drawn again. Owner,
-        // 2026-11-29: after a tab was moved out of such a leaf, an empty area with a bare tab strip was left in the bottom row.
-        const bool know = c.runFrames >= 2;
-        std::vector<std::pair<int, bool>> hide;
-        for (const DockLayout::Node& n : c.layout.Nodes()) {
-            if (n.IsSplit()) continue;
-            bool drawn = !know || n.tabs.empty();
-            for (const std::string& t : n.tabs) if (c.Submitted(t)) { drawn = true; break; }
-            hide.push_back({n.id, !drawn});
-        }
-        for (const auto& h : hide) c.layout.SetHidden(h.first, h.second);
     }
     Rebuild(c);
 
@@ -614,7 +616,8 @@ bool DockBegin(const char* title, bool* p_open, int flags) {
         const float k = (float)(c.layout.FloatingWindows().size() % 8) * 26.0f;
         if (!c.layout.AddFloating(name, Rect{c.area.x + 40.0f + k, c.area.y + 40.0f + k, 320.0f, 240.0f})) return false;   // layout full
     }
-    const int node = c.layout.NodeOf(name);
+    int node = c.layout.NodeOf(name);
+    if (node && c.layout.Find(node)->hidden) { Rebuild(c); node = c.layout.NodeOf(name); }   // drawn again: its leaf takes its room back now
     if (node) {
         const DockLayout::Node* n = c.layout.Find(node);
         if (!n || n->tabs.empty() || n->tabs[(size_t)n->active] != name) return false;   // not the chosen tab

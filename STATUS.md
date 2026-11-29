@@ -1,0 +1,124 @@
+# OkaySpace status: what needs work
+
+Last updated: 2026-11-29 (after #1448)
+
+This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
+links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
+Whoever merges a PR that changes a line here updates this page in the same PR.
+
+## Waiting on you (the owner)
+
+We cannot check the GitHub variables or Supabase from here, so items 1 to 3 are "not done as far as we know". Tell us
+when one is done and we take it off.
+
+1. **Update signing key** (makes the launcher refuse a fake update list). On your PC: `python3 scripts/sign_index.py
+   genkey`. Put the public key in the repository variable `OKAY_UPDATE_TRUSTED_KEYS` (GitHub > Settings > Secrets and
+   variables > Actions > Variables). Keep the private seed in your password manager. Steps:
+   [updater.md "Owner steps"](docs/release/updater.md#signed-releases).
+2. **Anti-cheat keys.**
+   - Rule-pack key (signs the cheat-detection rules games download): make it with the three `openssl` lines, set the
+     variable `OKAY_AC_RULES_KEYS` (public key) and, only if CI should sign, the secret `OKAY_AC_RULES_SIGNING_KEY`.
+     Steps: [okay_anticheat.md 12.8](docs/online/okay_anticheat.md#128-the-owners-steps).
+   - Game-file key (proves a shipped game was not edited): set the variable `OKAY_AC_TRUSTED_KEYS`. Until then the
+     check only reports. Steps: [anticheat.md "Keys: setup for the owner"](docs/online/anticheat.md#keys-setup-for-the-owner).
+3. **Deploy the join-ticket function** (so banned players cannot join): `deno run
+   supabase/functions/session-ticket/make_key.ts`, then `supabase secrets set OKAY_TICKET_SEED=... OKAY_TICKET_PUBLIC_KEY=...`,
+   then `supabase functions deploy session-ticket`. Steps: [anticheat.md](docs/online/anticheat.md) "Nothing is deployed. To go live".
+4. **Smaller server steps, if not done yet** (each one switches on a launcher feature that is already built):
+   - chat invites and blocking: run `docs/sql/chat_invites.sql`, then run `docs/sql/blocks.sql` again;
+   - crash reports into GitHub issues: run `docs/sql/crash_reports.sql`, set the variable `CRASH_ISSUES_ENABLED` to
+     `true` ([try it 7f](docs/try_it/7f-crash-reports-detailed-report-sending-gi.md));
+   - voice calls: run the voice relay on a public machine and type its address in Settings > Chat
+     ([voice-server.md](docs/audio/voice-server.md));
+   - nightly clean-up of old anti-cheat records: turn on the `pg_cron` extension in Supabase (until then run
+     `select public.ac_purge_old();` by hand).
+5. **Try the next test build on Windows.** Since SDL2 and Dear ImGui were removed (2026-11-27), the editor and the
+   launcher run on our own window layer and our own UI. We have only run them on Linux. Please open the launcher and
+   the editor and tell us what is wrong ([try it 7v](docs/try_it/7v-test-builds-try-a-branch-before-it-is-re.md)).
+6. **Decisions still open.** We use the default until you say otherwise:
+   - okay-winrun replaces Wine as okay-ms's test runner (`OKAYMS_RUNNER=own`)? Default: **no**, Wine stays.
+   - The 15 infrastructure choices (script JIT off, plugins not sandboxed, named pipes, ...): defaults in
+     [infrastructure_plan.md](docs/engine/infrastructure_plan.md#decisions-the-owner-is-asked-for-with-the-default-used-until-told-otherwise).
+   - Anti-cheat D2 to D9 and D11 (ban scope per game, retention 90 days, children's mode on, ...): defaults in
+     [okay_anticheat.md section 9](docs/online/okay_anticheat.md#9-owner-decisions).
+   - Later, yours: Windows code signing, a privacy text check by a lawyer, a patent check before anti-cheat goes wide.
+
+## Works today (try it)
+
+Status words: "tested" means automated tests pass on Linux. **Windows unverified** means nobody has run it on a
+Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/try_it.md).
+
+| Area | Where in the Windows release | Try it |
+|---|---|---|
+| Launcher: sign in, projects, Versions, chat | `OkaySpace.exe` (Windows unverified since the UI change) | [okayui-round10](docs/try_it/okayui-round10.md), [7g](docs/try_it/7g-install-uninstall-and-versions-look-at-t.md) |
+| Editor basics: menus, Objects, Object Settings, plain part names | `Tools\OkayEngine.exe` (Windows unverified) | [16](docs/try_it/16-main-menu-bar-cleaned-up.md), [names1](docs/try_it/names1-plain-part-names.md) |
+| Templates and example scenes | New Project; the `examples` folder (File > Open Scene) | [7e](docs/try_it/7e-every-template-is-tested-and-what-was-fi.md) |
+| Build a game (Build Settings) | Editor: File > Build Settings (Ctrl+B) (Windows unverified) | [bs2](docs/try_it/bs2-build-settings-search-game-and-advanced-.md) |
+| Visual Script | Editor: View > Editors & Tools > Visual Script | [vsclarity](docs/try_it/vsclarity-visual-script-nodes-explain-themselves.md) |
+| OkayScript and C# scripts | A script on an object | [oscript](docs/try_it/oscript-one-table-of-script-functions.md) |
+| Physics, materials, toys | `examples\physics\...`, `examples\physics_toys\...` | [pe1](docs/try_it/pe1-physics-engine-quality-our-own-engine-core.md), [pt1](docs/try_it/pt1-physics-toys-conveyor-force-field-gravit.md) |
+| Player controller, input | New Project > First / Third Person; `examples\input\input_playground` | [one-controller](docs/try_it/one-controller-one-player-controller-for-first-and-thir.md), [one-input](docs/try_it/one-input-one-input-system.md) |
+| Cars and boats | New Project > Driving World; `examples\boat\boat_lake` | [vehicle-1](docs/try_it/vehicle-1-open-world-driving-cars-presets-driving-.md), [boat1](docs/try_it/boat1-water-waves-floating-things-and-a-boat-t.md) |
+| Cameras, lighting, water, wind | `examples\camera`, View > Lighting, `examples\water`, `examples\wind` | [cam-up](docs/try_it/cam-up-camera-rigs-and-effects.md), [7lit](docs/try_it/7lit-lighting-upgrade-presets-soft-shadows-ma.md), [water1](docs/try_it/water1-water-that-is-never-flat-presets-sea-sta.md) |
+| Guided modeling (fences, buildings, cars, characters) | Modeling window > Guided | [7zg](docs/try_it/7zg-guided-modeling-a-fence-from-designs-the.md) |
+| Model import (our own readers, Assimp gone) | Drag a model file into the Project panel | [8](docs/try_it/8-own-model-readers.md) |
+| Sound | Any scene with sound; low frame rates no longer stutter | [audio-slow-frames](docs/try_it/audio-slow-frames-no-gaps.md) |
+| Anti-cheat: bans, rule packs, cheat simulator | `Tools\OkaySpacePlayer.exe --server --cheat-sim` | [ac-cheat-sim](docs/try_it/ac-cheat-sim-anti-cheat-watch-the-server-catch-a-chea.md), [ac-bans](docs/try_it/ac-bans-anti-cheat-account-address-and-device-bans.md), [ac-detect](docs/try_it/ac-detect-okayac-rules-detectors-enforcement.md) |
+| Hardware detection | Editor: Help > System Information; player: F3 (Windows unverified) | [hw](docs/try_it/hw-hardware-detection.md) |
+| Test builds of a branch | Launcher: Settings > Behavior > Get test builds | [7v](docs/try_it/7v-test-builds-try-a-branch-before-it-is-re.md) |
+
+## Being worked on now
+
+| What | How far | Next |
+|---|---|---|
+| okay-ms (our own Microsoft-style C++ compiler) | round 42: 523 of 526 engine files compile | link and run more engine tests ([own_msvc_plan.md](docs/platform/own_msvc_plan.md)) |
+| okay-cc (our own GCC-style C++ compiler) | round 37: 471 of 523 engine files compile; not in the build | more files ([own_compiler_plan.md](docs/platform/own_compiler_plan.md)) |
+| OkayLink (our own linker) | round 2: the player links and runs the same as with GNU ld; off, releases refuse it | link the launcher and editor; run the link.exe CI job ([okaylink.md](docs/platform/okaylink.md)) |
+| okay-winrun (our own Wine replacement, a developer tool) | round 4: okay-ms's tests all pass, the player runs, 23 engine tests | the editor, Direct3D 11, the whole Windows test list ([okay_winrun.md](docs/platform/okay_winrun.md)) |
+| Script VM (OkayScript saved as bytecode files) | rounds 1-2 of 5 in PR #1443 (not merged) | debugger, precompiled scripts in games ([infrastructure_plan.md](docs/engine/infrastructure_plan.md)) |
+| Hardware detection | rounds 1-2 of 4 merged (#1444) | round 3 being built: apply the recommended quality on a game's first run (you said yes, 2026-11-29), then other systems read it |
+| OkayAntiCheat | detection rounds D1-D7 merged (#1446) | the Anti-cheat section in Build Settings, the C SDK, your key steps ([okay_anticheat.md](docs/online/okay_anticheat.md)) |
+| Editor redesign (simpler editor) | plan done (#1416), plain part names done (#1425) | the six build steps: menus, icons, layout, ... ([editor_redesign.md](docs/design/editor_redesign.md) section 8) |
+| Editor on OkayUI (our own UI) | the only UI; tested on Linux only | panels in their own windows; a Windows run (item 5) |
+| Splitting `editor/main.cpp` into files | about 58.8k lines left | next move ([modularization_plan.md](docs/engine/modularization_plan.md)) |
+| Live Updates (games update their content while running) | rounds 1-2 done | the editor's Live Updates window ([live_updates.md](docs/design/live_updates.md)) |
+| Project versions (no backup on every editor update) | step 1 done | next steps in [project_upgrade.md](docs/editor/project_upgrade.md) |
+| OkayBackend (one layer over Supabase, plus a local backend) | round 6 of 17; no open branch seen | round 7 ([okay_backend.md](docs/platform/okay_backend.md)) |
+| Our own browser | step 1: our pages open from chat links | [browser_plan.md](docs/platform/browser_plan.md) |
+| Modular engine | stage 0 (module list, report-only check) | [modular_status.md](docs/design/modular_status.md) |
+| Script editor IDE, JavaScript, Lua, web export, Xbox (experimental) | first rounds built, tested on Linux | see [UNFINISHED.md](docs/status/UNFINISHED.md) |
+
+Everything else that is partly built (141 feature-map areas) is listed in [UNFINISHED.md](docs/status/UNFINISHED.md).
+
+## Not started yet
+
+- Infrastructure: JIT and AOT for scripts, process sandbox, IPC between our programs, distributed builds, engine-wide
+  deterministic replay, hot reload of models and sounds ([infrastructure_plan.md](docs/engine/infrastructure_plan.md)).
+- Direct3D 12 post-processing (plan written).
+- OkayInput Driver (virtual controllers): designed and its plug-in point tested; the driver itself is not built and
+  waits on your signing steps ([okayinput_driver.md](docs/engine/okayinput_driver.md)). Everything else in OkayInput works without it.
+- Replay files and killcam, mod support, photo mode and video, cloth and soft bodies, large worlds, C++ plugins,
+  visual shader graphs, performance budgets in CI (feature map areas 24 to 58, rows marked Planned in
+  [UNFINISHED.md](docs/status/UNFINISHED.md)).
+- OkayLive: stream overlay games played through Twitch and YouTube chat. Plan written, nothing built
+  ([okaylive_plan.md](docs/engine/okaylive_plan.md)).
+- Linux and macOS releases (parked by you).
+
+## Third-party code still in the engine
+
+| What | Replaced by | How close |
+|---|---|---|
+| libsodium (encryption) | `okay::crypto` | Written and tested, but **stays off**: your decision (no outside review, rule 18) |
+| MinGW GCC, its runtime and GNU ld (build the Windows programs) | okay-ms, okay-cc, OkayLink | Far: compilers compile most engine files; the linker links the player only |
+| CMake and Ninja (build tools) | okay-build | Built, kept out of the build and CI for now |
+| Wine (CI test runner) | okay-winrun | okay-ms's tests pass on it; the engine's tests not yet |
+| Emscripten (web player only) | none planned yet | - |
+
+SDL2, Dear ImGui, Assimp, ufbx, stb and curl are gone. Details: [own_code_roadmap.md](docs/status/own_code_roadmap.md).
+
+## Known problems
+
+- **Main CI red:** the account-deletion check after the bans PR, `command_line_panel`, and the sanitizer job. Being fixed.
+- No release since 2.904.0: 2.904.1 is on main but waits for a green main.
+- The editor and launcher have not been run on a Windows PC since the UI change (item 5).
+- Open bugs and checklists: the "Verify:" issues #892 to #904 on GitHub.

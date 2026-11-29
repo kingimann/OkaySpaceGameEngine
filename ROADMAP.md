@@ -1,5 +1,7 @@
 # OkaySpace roadmap
 
+**Start here: [STATUS.md](STATUS.md)** - the one short page with what needs work; this file is the release history and plan.
+
 What is being worked on right now and what comes next. Kept current by the main
 (coordinating) Claude session; each item links its PR once one exists. A PR is
 checked before the push (`scripts/precheck.sh`), merges once its GitHub checks

@@ -385,7 +385,12 @@ void NetworkManager::AntiCheatAfterRefusal(std::uint32_t peer) {
         {
             const std::string ident = IdentOfPeer(peer);
             if (!ident.empty()) {
-                if (m_acKickCounts.size() > 4096) m_acKickCounts.clear();   // can't grow without end
+                if (m_acKickCounts.size() > 4096) {   // can't grow without end; repeat offenders are kept
+                    // (Clearing everything let a flood of one-off kicks wipe a cheater's count before banAfterKicks.)
+                    for (auto it = m_acKickCounts.begin(); it != m_acKickCounts.end();)
+                        it = it->second <= 1 ? m_acKickCounts.erase(it) : std::next(it);
+                    if (m_acKickCounts.size() > 4096) m_acKickCounts.clear();
+                }
                 const int kicks = ++m_acKickCounts[ident];
                 const AntiCheatSettings& s = anticheat.settings;
                 const bool requested = s.banOnRequest && anticheat.DetectOn() && anticheat.detector.BanRequested(peer);

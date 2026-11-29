@@ -5,7 +5,10 @@
 > **Status:** Internal record. The two 2026-11-27 sections are current; everything below them is the plan as it was written and
 > is kept as history (Dear ImGui, which steps 4 and 5 talk about, was deleted the same day, #1375).
 >
-> **Last checked:** 2026-11-27 (`claude/web-backend-1`).
+> **Last checked:** 2026-11-29 (SDL words in code: `scripts/sdl_inventory.py --ref HEAD` finds 0 files; the "Left, not SDL" list).
+
+**2026-11-29 check.** `scripts/sdl_inventory.py --ref HEAD` (commit `301005ea`) finds no file with an SDL word in code; 30 files
+mention SDL only in comments. No `#include <SDL...>` and no `find_package(SDL2)` remain outside `tools/okaybuild`.
 
 ## 2026-11-27: SDL2 left the web player too (`claude/web-backend-1`): no program uses SDL2
 
@@ -44,8 +47,9 @@ stand-in of the API's declarations. Its first build and run are CI's web job (`s
 `tests/scripts/test_web_player.js` in headless Chromium: first frame, Space, right-click, gamepad, saves, no scrolling, high-DPI).
 Not done: a text field on a phone opens no on-screen keyboard; files dropped on the page are not read; no WebGL 1 fallback.
 
-**Left, not SDL.** `.github/workflows/integration.yml` and `README.md` still install `libsdl2-dev` on Linux; nothing links it, but
-it pulls in the X11 and GL headers the Linux backend compiles against, so it should become `libx11-dev libgl-dev` after a check.
+**Left, not SDL.** `README.md` (and the older `docs/editor/editor.md`, `docs/process/qa_workflow.md`) still name `libsdl2-dev` for Linux;
+nothing links it, but it pulls in the X11 and GL headers the Linux backend compiles against, so it should become `libx11-dev libgl-dev`
+after a check. (`.github/workflows/integration.yml` no longer installs it, 2026-11-29.)
 `tools/okaybuild` (our own build tool, outside CMake and CI) still names `OKAY_PLATFORM_HAVE_SDL2` and `/usr/include/SDL2` in the
 engine build file it writes and in its tests.
 
@@ -120,7 +124,7 @@ The inventory's section 4 ranks every GAP. The platform GAPs are small; the real
 **What.** The branch `origin/claude/platform-gaps2` (tip `33da9e1d`, 2026-11-14, no pull request, contains `claude/platform-gaps`) holds about 6,500 added
 lines of seam work that is not on main: X11 drag-and-drop receive, RandR monitors and `Xft.dpi`, cursor shapes, the urgency hint (taskbar flash), an
 X11 message box, input-method preedit, Win32 clipboard formats, an OLE drop target, `FlashWindowEx`, IME composition events, `DisplayInfo` and
-`DisplayCount`, a pad mapping table, `docs/own_platform_status.md`, and tests. A dry-run merge into `05feef3b` conflicts only in the generated
+`DisplayCount`, a pad mapping table, `docs/own_platform_status.md` (not on main), and tests. A dry-run merge into `05feef3b` conflicts only in the generated
 `docs/feature_map/_index_az.md`. It was **not built or run by us**; its own page says Windows ran only under Wine.
 **Why first.** It is the GAP list's answer for displays, flash, cursors, IME events and drop begin / complete, and the next steps need those.
 **Size.** Small to medium: merge main into it, regenerate the feature map, build, run its tests under Xvfb and Wine, get CI green, one PR.

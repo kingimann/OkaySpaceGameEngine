@@ -4,11 +4,17 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-25 (round 18 added: the engine library and 20 engine test programs built with okay-build and compared with CMake+Ninja+CTest; the older rounds were not re-checked).
+> **Last checked:** 2026-11-29 (current state: still outside CMake and CI; stale SDL2 and `engine/third_party` words in the tool; the rounds were not re-checked).
 
 Internal note, not a guide. Owner, 2026-11-17: start, do not replace CMake tomorrow. OFF: not in CMake, CI or releases.
 Written from general knowledge of build systems (action graph, compiler depfiles, content hashes, worker pool).
 No code from CMake, Ninja, Make, Meson, Bazel, MSBuild, ccache or sccache was read or used (rule 19a).
+
+**Now (2026-11-29).** The newest round in this note is 19 (2026-11-25, below). `CMakeLists.txt`, `cmake/` and `.github/` still do not
+name okay-build. Out of date in the tool since then: SDL2 and Dear ImGui left the repository on 2026-11-27 and `engine/third_party/` is
+gone, but the engine build file `okay-build.cpp` writes still has `/usr/include/SDL2`, `OKAY_PLATFORM_HAVE_SDL2` and
+`engine/third_party/stb` / `ufbx` (and `test_okaybuild.cpp` checks for them). Rounds below that mention SDL2 or the fetched Dear ImGui are history.
+Names such as `tests/test_math` below are build targets; `okayscript/.../Parser.hpp` and `engine/.../Platform.hpp` are shortened paths.
 
 ## Audit, re-done at cf85d6db and updated for claude/okaybuild-2 (owner brief: 12 subsystems, one build system)
 Read of `tools/okaybuild/okay-build.cpp` (about 2800 lines) and `test_okaybuild.cpp` on `grok/okaybuild-1` at `cf85d6db`, then each claim checked by running the tool (`sh tools/okaybuild/build.sh`: 194 checks passed before this branch's changes). One executable, one manifest format (`build.okay`), one state file (`.okaybuild/state`, binary OKB1). Nothing is wired into CMake, CI or releases. No Windows machine was used: Windows code is only cross-compiled with MinGW (a test does that) and, where Wine exists, run under Wine.

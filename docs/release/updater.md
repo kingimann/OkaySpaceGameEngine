@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `release/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (the export-runtime row against `editor/BuildGame.cpp` and `editor/Updater.cpp`; the other rows were not re-checked).
 
 How the launcher (and the editor) replace their own files, what is checked before anything is replaced, what the person sees when it
 does not work, and what is still open. The Versions page (installing other editors next to the running one) is described in
@@ -72,7 +72,7 @@ Test builds (an opt-in feed for the owner): `shared/TestBuild.hpp`, `LoadDevInde
 | Hostile index inputs | `ParseIndex` is tolerant and strict (schema, sizes, hex) | Not tested against an attacker's index for the updater's invariant | Test: any text, `PlanInstall` ok implies a checksum and size for every download |
 | Windows CI | `windows-restart` job runs `app_restart` | New process-level cases are inside `app_restart`; the job also builds and runs `self_update` now | **Not run by the author** (no Windows runner here); CI will be the first run |
 | Signing | none | `versions.json` is plain JSON from the same bucket | **Built** (ed25519, [Signed releases](#signed-releases)); off until the owner creates a key, so today's feed is still unsigned |
-| Editor: server and cross-OS export runtimes | none | `okay-server-linux-x64` and `SDL2.dll` are fetched from GitHub's latest release with a size check only; they are not in `versions.json` | Open: they would need to be published with checksums first |
+| Editor: server and cross-OS export runtimes | none | `okay-server-linux-x64` and `SDL2.dll` were fetched from GitHub's latest release with a size check only; they are not in `versions.json` | Partly: they now come from the releases bucket (`updater::RawUrl`, never GitHub; the server through `publish-supabase-downloads.sh`), and `SDL2.dll` is no longer used (2026-11-27). Still a size check only: open until they are published with checksums |
 | Release on GitHub only | launcher says it cannot update in place | no `versions.json` there | Unchanged by design (refusal is the safe behaviour) |
 
 ## Known gaps

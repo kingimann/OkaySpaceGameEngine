@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `online/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (`AccountService::ResetPasswordWithCode` exists and the launcher calls it; `pages.yml` is gone).
 
 **Since 2026-11-20 the reset happens inside the launcher, with a code, and needs no web page** (owner: "I don't want any one to
 depend on GitHub"; the page used to be on GitHub Pages, and `.github/workflows/pages.yml` was removed). "Forgot password?" asks

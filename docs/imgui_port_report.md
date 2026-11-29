@@ -5,16 +5,20 @@ shared code use from Dear ImGui and checks each name against the OkayUI headers 
 by name: a call counts as available when OkayUI declares a function of that name (argument types differ in places, see
 `docs/ui/own_ui_toolkit.md` section 6). Comments and string literals are not counted; third-party sources are skipped.
 
+> **Dated record:** regenerated 2026-11-29 from commit `301005ea`. Dear ImGui itself left the repository on 2026-11-27: these are
+> calls written in Dear ImGui's names that compile against OkayUI through `okayui/probe/imgui.h`. `git grep -l 'ImGui::'` finds 90
+> files that day (52 in `editor/`, 13 in `launcher/`, 9 in `docs/`).
+
 ## Totals
 
 | What | Distinct | Call sites | Available in OkayUI | Coverage of call sites |
 |---|---:|---:|---:|---:|
-| `ImGui::` calls | 267 | 28857 | 28857 | 100.0% |
-| ImGui types, flags, enums | 373 | 12744 | 12739 | 100.0% |
-| Draw-list methods | 26 | 2439 | 2439 | 100.0% |
+| `ImGui::` calls | 258 | 27294 | 27294 | 100.0% |
+| ImGui types, flags, enums | 370 | 12447 | 12445 | 100.0% |
+| Draw-list methods | 26 | 2757 | 2757 | 100.0% |
 
-Distinct calls available: 267 of 267.
-Distinct types, flags and enums available: 370 of 373.
+Distinct calls available: 258 of 258.
+Distinct types, flags and enums available: 368 of 370.
 
 ## Missing `ImGui::` calls, ranked by use
 
@@ -27,9 +31,8 @@ Missing draw-list methods: none.
 
 | # | Name | Uses | Files |
 |---:|---|---:|---:|
-| 1 | `ImGuiBackendFlags_RendererHasTextures` | 2 | 1 |
-| 2 | `ImGuiBackendFlags_RendererHasVtxOffset` | 2 | 1 |
-| 3 | `ImGuiDialogs` | 1 | 1 |
+| 1 | `ImGuiDialogs` | 1 | 1 |
+| 2 | `ImGuiSlotUI` | 1 | 1 |
 
 ## Coverage per file
 
@@ -37,58 +40,71 @@ Missing draw-list methods: none.
 
 | File | Calls | Available | Coverage | Missing calls (distinct) |
 |---|---:|---:|---:|---|
-| `shared/ImGuiPainterRenderer.hpp` | 1 | 1 | 100.0% |  |
+| `launcher/NavIcons.hpp` | 1 | 1 | 100.0% |  |
 | `editor/UIPreviewPainter.cpp` | 2 | 2 | 100.0% |  |
-| `editor/ScriptEditorWidget.hpp` | 5 | 5 | 100.0% |  |
-| `editor/ScriptingDensityUi.hpp` | 5 | 5 | 100.0% |  |
+| `editor/VisualScriptAppHost.cpp` | 2 | 2 | 100.0% |  |
+| `editor/ScriptEditorWidget.hpp` | 3 | 3 | 100.0% |  |
+| `editor/ModalGuard.hpp` | 6 | 6 | 100.0% |  |
+| `editor/ScriptEditorAppHost.cpp` | 6 | 6 | 100.0% |  |
 | `shared/ImGuiPlatformFeed.hpp` | 6 | 6 | 100.0% |  |
-| `editor/VsGraphShot.cpp` | 7 | 7 | 100.0% |  |
-| `editor/MenuEntriesUI.hpp` | 11 | 11 | 100.0% |  |
-| `editor/OkayPanels.cpp` | 11 | 11 | 100.0% |  |
-| `editor/VisualScriptStartDraw.hpp` | 16 | 16 | 100.0% |  |
+| `editor/ProblemsPanel.cpp` | 11 | 11 | 100.0% |  |
+| `launcher/CoverArtAvatars.cpp` | 13 | 13 | 100.0% |  |
+| `shared/ImGuiDropdown.hpp` | 13 | 13 | 100.0% |  |
+| `editor/OkayPanels.cpp` | 17 | 17 | 100.0% |  |
+| `editor/MenuEntriesUI.hpp` | 18 | 18 | 100.0% |  |
 | `editor/AnimatorPreview.hpp` | 23 | 23 | 100.0% |  |
-| `editor/NetSimPanel.cpp` | 26 | 26 | 100.0% |  |
+| `editor/ControllerInspectorUi.hpp` | 26 | 26 | 100.0% |  |
 | `editor/ProjectMenuDraw.cpp` | 26 | 26 | 100.0% |  |
-| `editor/VisualScriptGuideDraw.hpp` | 41 | 41 | 100.0% |  |
-| `editor/InputDebugger.hpp` | 42 | 42 | 100.0% |  |
+| `editor/AutomationPanel.cpp` | 27 | 27 | 100.0% |  |
+| `editor/ModelingSidebarUi.cpp` | 41 | 41 | 100.0% |  |
 | `editor/VehicleEditorUi.hpp` | 43 | 43 | 100.0% |  |
+| `editor/ModulesPanelUI.hpp` | 46 | 46 | 100.0% |  |
 | `editor/AntiCheatSetupUi.cpp` | 47 | 47 | 100.0% |  |
-| `editor/EditorWidgets.cpp` | 55 | 55 | 100.0% |  |
-| `editor/ProblemsPanel.cpp` | 56 | 56 | 100.0% |  |
+| `shared/AppearanceUI.hpp` | 48 | 48 | 100.0% |  |
+| `launcher/MemberModerationUI.cpp` | 52 | 52 | 100.0% |  |
 | `editor/UIInspectorOverlay.cpp` | 56 | 56 | 100.0% |  |
-| `editor/VolumeTools.cpp` | 71 | 71 | 100.0% |  |
+| `editor/PluginsWindow.cpp` | 58 | 58 | 100.0% |  |
+| `editor/VsVariablePanel.hpp` | 59 | 59 | 100.0% |  |
+| `editor/VolumeTools.cpp` | 70 | 70 | 100.0% |  |
 | `editor/UIInspectorLayout.cpp` | 77 | 77 | 100.0% |  |
+| `editor/AssetManagerWindow.cpp` | 82 | 82 | 100.0% |  |
 | `editor/WeaponEditor.cpp` | 83 | 83 | 100.0% |  |
-| `editor/InputActionsWindow.hpp` | 86 | 86 | 100.0% |  |
+| `launcher/ChatText.cpp` | 83 | 83 | 100.0% |  |
 | `shared/FileDialogUI.cpp` | 90 | 90 | 100.0% |  |
-| `editor/WindTools.cpp` | 96 | 96 | 100.0% |  |
-| `editor/ModelingEasyUi.cpp` | 106 | 106 | 100.0% |  |
-| `editor/ConsolePanel.cpp` | 107 | 107 | 100.0% |  |
+| `editor/WindTools.cpp` | 92 | 92 | 100.0% |  |
+| `editor/ScriptAssist.cpp` | 93 | 93 | 100.0% |  |
+| `editor/ConsolePanel.cpp` | 100 | 100 | 100.0% |  |
+| `editor/EditorWidgets.cpp` | 106 | 106 | 100.0% |  |
+| `launcher/NavIcons.cpp` | 112 | 112 | 100.0% |  |
 | `editor/UIInspectorWidgetsMore.cpp` | 114 | 114 | 100.0% |  |
 | `editor/UIRuntimeTools.cpp` | 117 | 117 | 100.0% |  |
+| `editor/ModelingEasyUi.cpp` | 121 | 121 | 100.0% |  |
 | `editor/SceneManagerPanel.cpp` | 123 | 123 | 100.0% |  |
 | `editor/SplineTools.cpp` | 123 | 123 | 100.0% |  |
-| `editor/VsVariablePanel.hpp` | 125 | 125 | 100.0% |  |
-| `editor/BuildSettingsWindow.cpp` | 130 | 130 | 100.0% |  |
 | `editor/UIGalleryWindow.cpp` | 130 | 130 | 100.0% |  |
-| `editor/LevelTools.cpp` | 132 | 132 | 100.0% |  |
+| `editor/LevelTools.cpp` | 133 | 133 | 100.0% |  |
+| `editor/BuildSettingsWindow.cpp` | 134 | 134 | 100.0% |  |
+| `launcher/CommandLineUI.cpp` | 141 | 141 | 100.0% |  |
 | `editor/FpHandsWindow.cpp` | 148 | 148 | 100.0% |  |
-| `editor/ProjectUpgradeUI.cpp` | 164 | 164 | 100.0% |  |
-| `editor/NavigationWindow.cpp` | 169 | 169 | 100.0% |  |
-| `editor/ProjectPanelUI.cpp` | 200 | 200 | 100.0% |  |
-| `launcher/VersionsUI.cpp` | 208 | 208 | 100.0% |  |
+| `launcher/AntiCheatPages.cpp` | 160 | 160 | 100.0% |  |
+| `editor/ProjectPanelUI.cpp` | 163 | 163 | 100.0% |  |
+| `editor/NavigationWindow.cpp` | 164 | 164 | 100.0% |  |
+| `editor/ProjectUpgradeUI.cpp` | 209 | 209 | 100.0% |  |
+| `launcher/VersionsUI.cpp` | 229 | 229 | 100.0% |  |
 | `editor/TimelineWindow.cpp` | 243 | 243 | 100.0% |  |
-| `editor/LocalizationWindow.cpp` | 255 | 255 | 100.0% |  |
-| `editor/VisualScriptPalette.hpp` | 264 | 264 | 100.0% |  |
 | `editor/GuidedPanel.cpp` | 265 | 265 | 100.0% |  |
+| `launcher/PublicProfilePage.cpp` | 265 | 265 | 100.0% |  |
+| `editor/LocalizationWindow.cpp` | 274 | 274 | 100.0% |  |
 | `editor/ContentEditors.cpp` | 281 | 281 | 100.0% |  |
-| `editor/InspectorPanel.cpp` | 336 | 336 | 100.0% |  |
-| `editor/BehaviorTreeWindow.cpp` | 507 | 507 | 100.0% |  |
-| `editor/DialogueWindow.cpp` | 663 | 663 | 100.0% |  |
+| `launcher/GroupConversation.cpp` | 336 | 336 | 100.0% |  |
+| `editor/InspectorPanel.cpp` | 355 | 355 | 100.0% |  |
+| `launcher/AdminPage.cpp` | 374 | 374 | 100.0% |  |
+| `editor/BehaviorTreeWindow.cpp` | 506 | 506 | 100.0% |  |
+| `launcher/Multiplayer.cpp` | 536 | 536 | 100.0% |  |
+| `editor/DialogueWindow.cpp` | 678 | 678 | 100.0% |  |
 | `editor/AnimatorWindow.cpp` | 739 | 739 | 100.0% |  |
-| `editor/VisualScriptEditor.hpp` | 756 | 756 | 100.0% |  |
-| `launcher/main.cpp` | 7240 | 7240 | 100.0% |  |
-| `editor/main.cpp` | 14230 | 14230 | 100.0% |  |
+| `launcher/main.cpp` | 5791 | 5791 | 100.0% |  |
+| `editor/main.cpp` | 12804 | 12804 | 100.0% |  |
 
 ## Smallest screens by call count that are fully or almost fully coverable
 
@@ -97,292 +113,284 @@ available. Flags and types are listed too: a screen is only a quick port when th
 
 | # | Screen (function) | File:line | Calls | Coverage | Missing calls | Missing types/flags |
 |---:|---|---|---:|---:|---|---|
-| 1 | `DrawTimeline` | `editor/TimelineWindow.cpp:1430` | 30 | 100.0% | none | none |
-| 2 | `ChatMsgToolbar` | `launcher/main.cpp:6705` | 30 | 100.0% | none | none |
-| 3 | `DrawPluginsMenu` | `editor/main.cpp:10222` | 31 | 100.0% | none | none |
-| 4 | `DrawUpdatePopup` | `editor/main.cpp:20692` | 31 | 100.0% | none | none |
-| 5 | `DrawAvailable` | `launcher/VersionsUI.cpp:557` | 31 | 100.0% | none | none |
-| 6 | `LocKeyInput` | `editor/LocalizationWindow.cpp:939` | 32 | 100.0% | none | none |
-| 7 | `DrawExampleMenuItems` | `editor/main.cpp:7121` | 32 | 100.0% | none | none |
-| 8 | `ChatLayoutTokens` | `launcher/main.cpp:3056` | 32 | 100.0% | none | none |
-| 9 | `DialogueRunnerInspector` | `editor/DialogueWindow.cpp:1786` | 33 | 100.0% | none | none |
-| 10 | `StoryStateInspector` | `editor/DialogueWindow.cpp:1953` | 33 | 100.0% | none | none |
+| 1 | `DrawTimeline` | `editor/TimelineWindow.cpp:1431` | 30 | 100.0% | none | none |
+| 2 | `ChatMsgToolbar` | `launcher/main.cpp:5724` | 30 | 100.0% | none | none |
+| 3 | `DrawPluginsMenu` | `editor/PluginsWindow.cpp:384` | 31 | 100.0% | none | none |
+| 4 | `DrawUpdatePopup` | `editor/main.cpp:13481` | 31 | 100.0% | none | none |
+| 5 | `LocKeyInput` | `editor/LocalizationWindow.cpp:979` | 32 | 100.0% | none | none |
+| 6 | `DrawExampleMenuItems` | `editor/main.cpp:6085` | 32 | 100.0% | none | none |
+| 7 | `ChatLayoutTokens` | `launcher/ChatText.cpp:309` | 32 | 100.0% | none | none |
+| 8 | `RenderJoinRequest` | `launcher/main.cpp:6149` | 32 | 100.0% | none | none |
+| 9 | `StoryStateInspector` | `editor/DialogueWindow.cpp:1983` | 33 | 100.0% | none | none |
+| 10 | `DrawLookSections` | `editor/main.cpp:10720` | 33 | 100.0% | none | none |
 
 ## Screens already ported (opt-in OkayUI backend)
 
 | Screen | Where | ImGui:: calls in the Dear ImGui version | Coverage by name |
 |---|---|---:|---:|
 | Console | `editor/ConsolePanel.cpp` `DrawConsole` | 97 | 100.0% |
-| Crash Log | `editor/main.cpp` `DrawCrashLog` | 40 | 100.0% |
-| Audio Mixer | `editor/main.cpp` `DrawAudioMixer` | 45 | 100.0% |
+| Crash Log | `editor/main.cpp` `DrawCrashLog` | 0 | n/a |
+| Audio Mixer | `editor/main.cpp` `DrawAudioMixer` | 0 | n/a |
 | What's New | `launcher/main.cpp` (a page inside `main`) | n/a | n/a |
 | Tips | `launcher/main.cpp` (a page inside `main`) | n/a | n/a |
 
-The ported functions above hold 182 of the 28857 `ImGui::` call sites counted (0.6%); the launcher pages are not in that figure.
+The ported functions above hold 97 of the 27294 `ImGui::` call sites counted (0.4%); the launcher pages are not in that figure.
 
 ## Coverage per screen (functions with 15 or more calls)
 
 | Screen | File:line | Calls | Coverage | Missing calls |
 |---|---|---:|---:|---|
+| `ToggleChip` | `editor/EditorWidgets.cpp:325` | 15 | 100.0% |  |
 | `DrawLevelViewMenu` | `editor/LevelTools.cpp:365` | 15 | 100.0% |  |
-| `DrawCheck` | `editor/LocalizationWindow.cpp:726` | 15 | 100.0% |  |
+| `DrawCheck` | `editor/LocalizationWindow.cpp:758` | 15 | 100.0% |  |
+| `DrawOutsideSave` | `editor/ProjectUpgradeUI.cpp:586` | 15 | 100.0% |  |
 | `ShotInspector` | `editor/TimelineWindow.cpp:1000` | 15 | 100.0% |  |
 | `TransformKeyInspector` | `editor/TimelineWindow.cpp:1047` | 15 | 100.0% |  |
-| `DrawVolumeGameObjectMenu` | `editor/VolumeTools.cpp:517` | 15 | 100.0% |  |
-| `AnimGlyphButton` | `editor/main.cpp:23350` | 15 | 100.0% |  |
-| `DrawNewProjectDialog` | `editor/main.cpp:20172` | 15 | 100.0% |  |
-| `EaseCombo` | `editor/main.cpp:27793` | 15 | 100.0% |  |
+| `DrawVolumeGameObjectMenu` | `editor/VolumeTools.cpp:516` | 15 | 100.0% |  |
+| `AnimGlyphButton` | `editor/main.cpp:15717` | 15 | 100.0% |  |
+| `DrawNewProjectDialog` | `editor/main.cpp:13036` | 15 | 100.0% |  |
+| `EaseCombo` | `editor/main.cpp:20199` | 15 | 100.0% |  |
+| `DrawOkayTab` | `launcher/CommandLineUI.cpp:140` | 15 | 100.0% |  |
+| `DrawRailIcon` | `launcher/NavIcons.cpp:456` | 15 | 100.0% |  |
+| `DrawChatModeSwitch` | `launcher/main.cpp:6728` | 15 | 100.0% |  |
 | `ClipCombo` | `editor/AnimatorWindow.cpp:1191` | 16 | 100.0% |  |
 | `DrawBuildNav` | `editor/BuildSettingsWindow.cpp:35` | 16 | 100.0% |  |
-| `SearchField` | `editor/EditorWidgets.cpp:229` | 16 | 100.0% |  |
+| `SearchField` | `editor/EditorWidgets.cpp:287` | 16 | 100.0% |  |
 | `DrawLanguages` | `editor/LocalizationWindow.cpp:336` | 16 | 100.0% |  |
-| `VsDrawStartScreen` | `editor/VisualScriptStartDraw.hpp:27` | 16 | 100.0% |  |
 | `WeaponReferenceField` | `editor/WeaponEditor.cpp:98` | 16 | 100.0% |  |
-| `DrawErrorPopup` | `editor/main.cpp:19897` | 16 | 100.0% |  |
-| `FlowOpPalettePopup` | `editor/main.cpp:26497` | 16 | 100.0% |  |
-| `ItemPicker` | `editor/main.cpp:1470` | 16 | 100.0% |  |
-| `DrawRequestBanner` | `launcher/VersionsUI.cpp:252` | 16 | 100.0% |  |
-| `RenderChatBodyText` | `launcher/main.cpp:3399` | 16 | 100.0% |  |
-| `RenderJoinRequest` | `launcher/main.cpp:7128` | 16 | 100.0% |  |
+| `FlowOpPalettePopup` | `editor/main.cpp:18828` | 16 | 100.0% |  |
+| `ItemPicker` | `editor/main.cpp:1500` | 16 | 100.0% |  |
+| `RenderChatBodyText` | `launcher/ChatText.cpp:630` | 16 | 100.0% |  |
+| `DrawRequestBanner` | `launcher/VersionsUI.cpp:269` | 16 | 100.0% |  |
 | `DrawTransport` | `editor/AnimatorPreview.hpp:589` | 17 | 100.0% |  |
 | `DrawTreeSlot` | `editor/BehaviorTreeWindow.cpp:1190` | 17 | 100.0% |  |
-| `DrawBuildSummary` | `editor/BuildSettingsWindow.cpp:238` | 17 | 100.0% |  |
+| `DrawBuildSummary` | `editor/BuildSettingsWindow.cpp:256` | 17 | 100.0% |  |
 | `ItemDropdown` | `editor/ContentEditors.cpp:381` | 17 | 100.0% |  |
 | `DrawPropertyRows` | `editor/ProjectMenuDraw.cpp:38` | 17 | 100.0% |  |
-| `SaveAsCustomButton` | `editor/main.cpp:2795` | 17 | 100.0% |  |
-| `DrawAcReportPopup` | `launcher/main.cpp:14553` | 17 | 100.0% |  |
-| `DrawSocialLinksEditor` | `launcher/main.cpp:13301` | 17 | 100.0% |  |
-| `DrawVoiceRecorderBar` | `launcher/main.cpp:5676` | 17 | 100.0% |  |
+| `DrawActionPrompt` | `editor/main.cpp:43316` | 17 | 100.0% |  |
+| `SaveAsCustomButton` | `editor/main.cpp:2762` | 17 | 100.0% |  |
+| `DrawAcReportPopup` | `launcher/AdminPage.cpp:409` | 17 | 100.0% |  |
+| `EmptyState` | `launcher/NavIcons.cpp:350` | 17 | 100.0% |  |
+| `DrawSocialLinksEditor` | `launcher/main.cpp:10078` | 17 | 100.0% |  |
+| `DrawVoiceRecorderBar` | `launcher/main.cpp:4627` | 17 | 100.0% |  |
 | `DrawIkCurve` | `editor/AnimatorWindow.cpp:1562` | 18 | 100.0% |  |
 | `DrawProblems` | `editor/AnimatorWindow.cpp:2439` | 18 | 100.0% |  |
 | `DrawPalette` | `editor/BehaviorTreeWindow.cpp:990` | 18 | 100.0% |  |
 | `DetailWidget` | `editor/GuidedPanel.cpp:304` | 18 | 100.0% |  |
-| `AssetPathPicker` | `editor/InspectorPanel.cpp:244` | 18 | 100.0% |  |
-| `VsDrawChoice` | `editor/VisualScriptEditor.hpp:3640` | 18 | 100.0% |  |
-| `DrawDataAssetEditor` | `editor/main.cpp:12605` | 18 | 100.0% |  |
-| `DrawScriptClosePrompt` | `editor/main.cpp:15825` | 18 | 100.0% |  |
-| `EmptyState` | `editor/main.cpp:2509` | 18 | 100.0% |  |
-| `ObjNamePicker` | `editor/main.cpp:27018` | 18 | 100.0% |  |
-| `SceneObjectDragChipAt` | `editor/main.cpp:44751` | 18 | 100.0% |  |
-| `TreeNote` | `editor/main.cpp:9485` | 18 | 100.0% |  |
-| `RenderPartyInvite` | `launcher/main.cpp:7201` | 18 | 100.0% |  |
+| `DrawImportConfirm` | `editor/LocalizationWindow.cpp:694` | 18 | 100.0% |  |
+| `EmptyState` | `editor/main.cpp:2450` | 18 | 100.0% |  |
+| `ObjNamePicker` | `editor/main.cpp:19349` | 18 | 100.0% |  |
+| `SceneObjectDragChipAt` | `editor/main.cpp:37338` | 18 | 100.0% |  |
+| `TreeNote` | `editor/main.cpp:8185` | 18 | 100.0% |  |
+| `ModDrawBanned` | `launcher/MemberModerationUI.cpp:182` | 18 | 100.0% |  |
+| `RenderPartyInvite` | `launcher/main.cpp:6224` | 18 | 100.0% |  |
 | `DrawBuildPageHeader` | `editor/BuildSettingsWindow.cpp:69` | 19 | 100.0% |  |
-| `DrawBuildProfileExtras` | `editor/BuildSettingsWindow.cpp:278` | 19 | 100.0% |  |
-| `DrawActionPrompt` | `editor/main.cpp:50658` | 19 | 100.0% |  |
-| `ScriptEditorNewScriptPopup` | `editor/main.cpp:15740` | 19 | 100.0% |  |
-| `DrawChatGameBar` | `launcher/main.cpp:7155` | 19 | 100.0% |  |
+| `DrawBuildProfileExtras` | `editor/BuildSettingsWindow.cpp:296` | 19 | 100.0% |  |
+| `DrawCustomShaderFields` | `editor/main.cpp:20056` | 19 | 100.0% |  |
+| `DrawChatLinkConfirm` | `launcher/main.cpp:4133` | 19 | 100.0% |  |
 | `DrawLayerTab` | `editor/AnimatorWindow.cpp:2382` | 20 | 100.0% |  |
 | `DrawAntiCheatChecklist` | `editor/AntiCheatSetupUi.cpp:95` | 20 | 100.0% |  |
-| `HandSection` | `editor/FpHandsWindow.cpp:56` | 20 | 100.0% |  |
-| `PrefabFieldMark` | `editor/InspectorPanel.cpp:636` | 20 | 100.0% |  |
-| `DrawWindSettingsSection` | `editor/WindTools.cpp:397` | 20 | 100.0% |  |
-| `DrawQuitPrompt` | `editor/main.cpp:13503` | 20 | 100.0% |  |
-| `ComposerPlusButton` | `launcher/main.cpp:7072` | 20 | 100.0% |  |
-| `DrawAcBanBanner` | `launcher/main.cpp:14246` | 20 | 100.0% |  |
+| `HandSection` | `editor/FpHandsWindow.cpp:55` | 20 | 100.0% |  |
+| `AssetPathPicker` | `editor/InspectorPanel.cpp:273` | 20 | 100.0% |  |
+| `PrefabFieldMark` | `editor/InspectorPanel.cpp:679` | 20 | 100.0% |  |
+| `DrawWindSettingsSection` | `editor/WindTools.cpp:393` | 20 | 100.0% |  |
+| `DrawAcBanBanner` | `launcher/AntiCheatPages.cpp:611` | 20 | 100.0% |  |
+| `ComposerPlusButton` | `launcher/main.cpp:6093` | 20 | 100.0% |  |
 | `DrawAnyInspector` | `editor/AnimatorWindow.cpp:2032` | 21 | 100.0% |  |
 | `DrawTransitionPreview` | `editor/AnimatorWindow.cpp:1716` | 21 | 100.0% |  |
-| `AreasUI` | `editor/NavigationWindow.cpp:195` | 21 | 100.0% |  |
-| `DrawSceneOverlayMenuItems` | `editor/main.cpp:7220` | 21 | 100.0% |  |
-| `DrawModals` | `launcher/VersionsUI.cpp:646` | 21 | 100.0% |  |
-| `DrawEditHistoryPopup` | `launcher/main.cpp:6276` | 21 | 100.0% |  |
-| `DrawToastOverlay` | `launcher/main.cpp:16668` | 21 | 100.0% |  |
-| `RenderChatInvite` | `launcher/main.cpp:5134` | 21 | 100.0% |  |
+| `AreasUI` | `editor/NavigationWindow.cpp:198` | 21 | 100.0% |  |
+| `DrawPrefabLeavePrompt` | `editor/main.cpp:43193` | 21 | 100.0% |  |
+| `DrawQuitPrompt` | `editor/main.cpp:11210` | 21 | 100.0% |  |
+| `DrawRecoveryPopup` | `editor/main.cpp:13226` | 21 | 100.0% |  |
+| `DrawSceneOverlayMenuItems` | `editor/main.cpp:6184` | 21 | 100.0% |  |
+| `ModDialog` | `launcher/MemberModerationUI.cpp:148` | 21 | 100.0% |  |
+| `DrawModals` | `launcher/VersionsUI.cpp:685` | 21 | 100.0% |  |
+| `DrawEditHistoryPopup` | `launcher/main.cpp:5296` | 21 | 100.0% |  |
+| `DrawToastOverlay` | `launcher/main.cpp:10754` | 21 | 100.0% |  |
 | `DrawGraphTab` | `editor/DialogueWindow.cpp:681` | 22 | 100.0% |  |
-| `KeyPicker` | `editor/VisualScriptEditor.hpp:908` | 22 | 100.0% |  |
-| `DrawFindInFiles` | `editor/main.cpp:8564` | 22 | 100.0% |  |
-| `DrawLayoutPopups` | `editor/main.cpp:5978` | 22 | 100.0% |  |
-| `IKJointLimitUI` | `editor/main.cpp:27678` | 22 | 100.0% |  |
-| `DrawThisVersion` | `launcher/VersionsUI.cpp:282` | 22 | 100.0% |  |
-| `ModDialog` | `launcher/main.cpp:7402` | 22 | 100.0% |  |
-| `StartupUpdateFrame` | `launcher/main.cpp:1432` | 22 | 100.0% |  |
+| `StateButton` | `editor/EditorWidgets.cpp:351` | 22 | 100.0% |  |
+| `AboutCard` | `editor/ModelingEasyUi.cpp:100` | 22 | 100.0% |  |
+| `DrawChecklist` | `editor/ModulesPanelUI.hpp:52` | 22 | 100.0% |  |
+| `DrawLayoutPopups` | `editor/main.cpp:4901` | 22 | 100.0% |  |
+| `IKJointLimitUI` | `editor/main.cpp:20009` | 22 | 100.0% |  |
 | `DrawContentEditors` | `editor/ContentEditors.cpp:1100` | 23 | 100.0% |  |
 | `DrawSelected` | `editor/LocalizationWindow.cpp:479` | 23 | 100.0% |  |
-| `DrawPrefabLeavePrompt` | `editor/main.cpp:50536` | 23 | 100.0% |  |
-| `DrawIncomingCall` | `launcher/main.cpp:8521` | 23 | 100.0% |  |
+| `DrawIncomingCall` | `launcher/main.cpp:6520` | 23 | 100.0% |  |
 | `DrawConflict` | `editor/GuidedPanel.cpp:364` | 24 | 100.0% |  |
-| `UIStyleBar` | `editor/main.cpp:6520` | 24 | 100.0% |  |
+| `DrawDockSpace` | `editor/main.cpp:7138` | 24 | 100.0% |  |
+| `UIStyleBar` | `editor/main.cpp:5522` | 24 | 100.0% |  |
 | `DrawKeyMap` | `editor/BehaviorTreeWindow.cpp:1232` | 25 | 100.0% |  |
-| `DrawPanelSwitcher` | `editor/main.cpp:6362` | 25 | 100.0% |  |
-| `ParticleGradientEditor` | `editor/main.cpp:27914` | 25 | 100.0% |  |
-| `TriggerFilterFields` | `editor/main.cpp:2424` | 25 | 100.0% |  |
-| `DrawNetPanel` | `editor/NetSimPanel.cpp:9` | 26 | 100.0% |  |
-| `DrawImportSettings` | `editor/ProjectPanelUI.cpp:506` | 26 | 100.0% |  |
-| `DrawDockSpace` | `editor/main.cpp:8238` | 26 | 100.0% |  |
-| `DrawPerfOverlay` | `editor/main.cpp:49675` | 26 | 100.0% |  |
+| `DrawPanelSwitcher` | `editor/main.cpp:5331` | 25 | 100.0% |  |
+| `DrawSavePrompt` | `editor/main.cpp:12806` | 25 | 100.0% |  |
+| `ParticleGradientEditor` | `editor/main.cpp:20320` | 25 | 100.0% |  |
+| `DrawSimple` | `editor/ControllerInspectorUi.hpp:27` | 26 | 100.0% |  |
+| `DrawProjectSettings` | `editor/main.cpp:13378` | 26 | 100.0% |  |
+| `TriggerFilterFields` | `editor/main.cpp:2359` | 26 | 100.0% |  |
+| `DrawConnectPanel` | `editor/AutomationPanel.cpp:11` | 27 | 100.0% |  |
 | `DrawRunnerTab` | `editor/BehaviorTreeWindow.cpp:1540` | 27 | 100.0% |  |
 | `DrawPartRow` | `editor/GuidedPanel.cpp:402` | 27 | 100.0% |  |
-| `DrawTerrainLayersUI` | `editor/LevelTools.cpp:522` | 27 | 100.0% |  |
 | `FoliageInspector` | `editor/LevelTools.cpp:405` | 27 | 100.0% |  |
 | `DrawGrid` | `editor/TimelineWindow.cpp:787` | 27 | 100.0% |  |
-| `DrawDocRecoveryPopup` | `editor/main.cpp:50727` | 27 | 100.0% |  |
-| `DrawSavePrompt` | `editor/main.cpp:19942` | 27 | 100.0% |  |
-| `ChatPollWidth` | `launcher/main.cpp:6938` | 27 | 100.0% |  |
-| `DrawInvitePopups` | `launcher/main.cpp:11789` | 27 | 100.0% |  |
-| `PollCreatorPopup` | `launcher/main.cpp:7031` | 27 | 100.0% |  |
+| `DrawInvitePopups` | `launcher/Multiplayer.cpp:623` | 27 | 100.0% |  |
+| `ChatPollWidth` | `launcher/main.cpp:5959` | 27 | 100.0% |  |
+| `PollCreatorPopup` | `launcher/main.cpp:6052` | 27 | 100.0% |  |
 | `DrawClipsTab` | `editor/AnimatorWindow.cpp:2474` | 28 | 100.0% |  |
 | `DrawTransitionFields` | `editor/AnimatorWindow.cpp:1636` | 28 | 100.0% |  |
 | `DrawTransitionInspector` | `editor/AnimatorWindow.cpp:1978` | 28 | 100.0% |  |
 | `ConditionEditor` | `editor/DialogueWindow.cpp:481` | 28 | 100.0% |  |
-| `CharacterModelTools` | `editor/main.cpp:9023` | 28 | 100.0% |  |
-| `DrawBoneMap` | `editor/main.cpp:10347` | 28 | 100.0% |  |
-| `ScriptRecipePicker` | `editor/main.cpp:23045` | 28 | 100.0% |  |
-| `RenderChatVoice` | `launcher/main.cpp:5582` | 28 | 100.0% |  |
-| `DrawAnimationEditor` | `editor/main.cpp:25489` | 29 | 100.0% |  |
-| `DrawSideTabStrip` | `editor/main.cpp:6294` | 29 | 100.0% |  |
-| `DrawTabOverflow` | `editor/main.cpp:6193` | 29 | 100.0% |  |
-| `HandleShortcuts` | `editor/main.cpp:18556` | 29 | 100.0% |  |
-| `DrawReportPopup` | `launcher/main.cpp:14329` | 29 | 100.0% |  |
-| `DrawTimeline` | `editor/TimelineWindow.cpp:1430` | 30 | 100.0% |  |
-| `ChatMsgToolbar` | `launcher/main.cpp:6705` | 30 | 100.0% |  |
-| `DrawPluginsMenu` | `editor/main.cpp:10222` | 31 | 100.0% |  |
-| `DrawUpdatePopup` | `editor/main.cpp:20692` | 31 | 100.0% |  |
-| `DrawAvailable` | `launcher/VersionsUI.cpp:557` | 31 | 100.0% |  |
-| `LocKeyInput` | `editor/LocalizationWindow.cpp:939` | 32 | 100.0% |  |
-| `DrawExampleMenuItems` | `editor/main.cpp:7121` | 32 | 100.0% |  |
-| `ChatLayoutTokens` | `launcher/main.cpp:3056` | 32 | 100.0% |  |
-| `DialogueRunnerInspector` | `editor/DialogueWindow.cpp:1786` | 33 | 100.0% |  |
-| `StoryStateInspector` | `editor/DialogueWindow.cpp:1953` | 33 | 100.0% |  |
-| `DrawMaterialEditor` | `editor/main.cpp:12770` | 33 | 100.0% |  |
-| `DrawMpInfoPopup` | `launcher/main.cpp:12168` | 33 | 100.0% |  |
-| `DrawScheduledStrip` | `launcher/main.cpp:6461` | 33 | 100.0% |  |
-| `PumpScheduled` | `launcher/main.cpp:6368` | 33 | 100.0% |  |
+| `DrawTerrainLayersUI` | `editor/LevelTools.cpp:584` | 28 | 100.0% |  |
+| `CharacterModelTools` | `editor/main.cpp:7723` | 28 | 100.0% |  |
+| `DrawLoadingScreen` | `launcher/main.cpp:1369` | 28 | 100.0% |  |
+| `RenderChatVoice` | `launcher/main.cpp:4533` | 28 | 100.0% |  |
+| `DrawAnimationEditor` | `editor/main.cpp:17820` | 29 | 100.0% |  |
+| `DrawSideTabStrip` | `editor/main.cpp:5263` | 29 | 100.0% |  |
+| `DrawTabOverflow` | `editor/main.cpp:5162` | 29 | 100.0% |  |
+| `HandleShortcuts` | `editor/main.cpp:11365` | 29 | 100.0% |  |
+| `DrawReportPopup` | `launcher/AdminPage.cpp:185` | 29 | 100.0% |  |
+| `ChipRow` | `launcher/NavIcons.cpp:297` | 29 | 100.0% |  |
+| `DrawTimeline` | `editor/TimelineWindow.cpp:1431` | 30 | 100.0% |  |
+| `ChatMsgToolbar` | `launcher/main.cpp:5724` | 30 | 100.0% |  |
+| `DrawPluginsMenu` | `editor/PluginsWindow.cpp:384` | 31 | 100.0% |  |
+| `DrawUpdatePopup` | `editor/main.cpp:13481` | 31 | 100.0% |  |
+| `LocKeyInput` | `editor/LocalizationWindow.cpp:979` | 32 | 100.0% |  |
+| `DrawExampleMenuItems` | `editor/main.cpp:6085` | 32 | 100.0% |  |
+| `ChatLayoutTokens` | `launcher/ChatText.cpp:309` | 32 | 100.0% |  |
+| `RenderJoinRequest` | `launcher/main.cpp:6149` | 32 | 100.0% |  |
+| `StoryStateInspector` | `editor/DialogueWindow.cpp:1983` | 33 | 100.0% |  |
+| `DrawLookSections` | `editor/main.cpp:10720` | 33 | 100.0% |  |
+| `DrawMpInfoPopup` | `launcher/Multiplayer.cpp:1031` | 33 | 100.0% |  |
+| `DrawScheduledStrip` | `launcher/main.cpp:5481` | 33 | 100.0% |  |
+| `PumpScheduled` | `launcher/main.cpp:5388` | 33 | 100.0% |  |
 | `DrawMachineInspector` | `editor/AnimatorWindow.cpp:2083` | 34 | 100.0% |  |
-| `AssetPickerPopup` | `editor/InspectorPanel.cpp:110` | 35 | 100.0% |  |
+| `DrawThisVersion` | `launcher/VersionsUI.cpp:293` | 34 | 100.0% |  |
+| `AssetPickerPopup` | `editor/InspectorPanel.cpp:139` | 35 | 100.0% |  |
 | `DrawTracks` | `editor/TimelineWindow.cpp:739` | 35 | 100.0% |  |
-| `DrawInstalled` | `launcher/VersionsUI.cpp:470` | 35 | 100.0% |  |
-| `DrawFpHandsPreviewWindow` | `editor/FpHandsWindow.cpp:348` | 36 | 100.0% |  |
-| `FloatRow` | `editor/InspectorPanel.cpp:284` | 36 | 100.0% |  |
-| `DrawChannel` | `launcher/VersionsUI.cpp:346` | 36 | 100.0% |  |
-| `OutboxDiscard` | `launcher/main.cpp:6792` | 36 | 100.0% |  |
-| `DrawInputDebugger` | `editor/InputDebugger.hpp:34` | 37 | 100.0% |  |
+| `DrawTerminal` | `launcher/CommandLineUI.cpp:289` | 35 | 100.0% |  |
+| `DrawAvailable` | `launcher/VersionsUI.cpp:600` | 35 | 100.0% |  |
+| `DrawInstalled` | `launcher/VersionsUI.cpp:519` | 35 | 100.0% |  |
+| `DrawFpHandsPreviewWindow` | `editor/FpHandsWindow.cpp:347` | 36 | 100.0% |  |
+| `DrawPageList` | `editor/ModelingSidebarUi.cpp:46` | 36 | 100.0% |  |
+| `DrawVolumeInspector` | `editor/VolumeTools.cpp:396` | 36 | 100.0% |  |
+| `OutboxDiscard` | `launcher/main.cpp:5811` | 36 | 100.0% |  |
+| `Customization` | `shared/AppearanceUI.hpp:118` | 36 | 100.0% |  |
+| `FloatRow` | `editor/InspectorPanel.cpp:319` | 37 | 100.0% |  |
 | `DrawTable` | `editor/LocalizationWindow.cpp:386` | 37 | 100.0% |  |
-| `VsDrawDocBody` | `editor/VisualScriptPalette.hpp:84` | 37 | 100.0% |  |
-| `DrawVolumeInspector` | `editor/VolumeTools.cpp:396` | 37 | 100.0% |  |
-| `DrawHistory` | `editor/main.cpp:8476` | 37 | 100.0% |  |
-| `DrawLayoutMenuItems` | `editor/main.cpp:5922` | 37 | 100.0% |  |
-| `DrawPluginManager` | `editor/main.cpp:10412` | 37 | 100.0% |  |
-| `ObjectField` | `editor/InspectorPanel.cpp:183` | 38 | 100.0% |  |
-| `VsNodeTooltip` | `editor/VisualScriptPalette.hpp:141` | 38 | 100.0% |  |
-| `DrawPrefabModeBar` | `editor/main.cpp:50565` | 38 | 100.0% |  |
-| `DrawRecentPlayers` | `launcher/main.cpp:12325` | 38 | 100.0% |  |
+| `DrawLayoutMenuItems` | `editor/main.cpp:4845` | 37 | 100.0% |  |
+| `ObjectField` | `editor/InspectorPanel.cpp:212` | 38 | 100.0% |  |
+| `DrawPrefabModeBar` | `editor/main.cpp:43222` | 38 | 100.0% |  |
+| `DrawRecentPlayers` | `launcher/Multiplayer.cpp:1188` | 38 | 100.0% |  |
+| `DrawBehaviorTreeInspector` | `editor/BehaviorTreeWindow.cpp:1820` | 39 | 100.0% |  |
 | `ParamField` | `editor/BehaviorTreeWindow.cpp:1028` | 39 | 100.0% |  |
 | `DrawUIThemeWindowBody` | `editor/UIRuntimeTools.cpp:163` | 39 | 100.0% |  |
-| `AnchorCombo` | `editor/main.cpp:21969` | 39 | 100.0% |  |
-| `DrawBehaviorTreeInspector` | `editor/BehaviorTreeWindow.cpp:1820` | 40 | 100.0% |  |
+| `AnchorCombo` | `editor/main.cpp:14623` | 39 | 100.0% |  |
+| `DrawProjectGate` | `editor/main.cpp:13065` | 39 | 100.0% |  |
 | `DrawToolbar` | `editor/BehaviorTreeWindow.cpp:1611` | 40 | 100.0% |  |
-| `DrawBuildPageExtra` | `editor/BuildSettingsWindow.cpp:95` | 40 | 100.0% |  |
 | `DrawCreate` | `editor/GuidedPanel.cpp:459` | 40 | 100.0% |  |
-| `DrawInspector` | `editor/VehicleEditorUi.hpp:43` | 40 | 100.0% |  |
-| `DrawCrashLog` | `editor/main.cpp:8399` | 40 | 100.0% |  |
-| `DrawProjectGate` | `editor/main.cpp:20200` | 40 | 100.0% |  |
+| `DrawInspector` | `editor/VehicleEditorUi.hpp:44` | 40 | 100.0% |  |
+| `DrawSignInGate` | `editor/main.cpp:43684` | 40 | 100.0% |  |
+| `DrawStatusDialog` | `launcher/main.cpp:5585` | 40 | 100.0% |  |
+| `RenderChatInvite` | `launcher/main.cpp:4050` | 40 | 100.0% |  |
 | `DrawToolbar` | `editor/TimelineWindow.cpp:1327` | 41 | 100.0% |  |
-| `VsDrawHelpCard` | `editor/VisualScriptGuideDraw.hpp:27` | 41 | 100.0% |  |
-| `DrawStatusDialog` | `launcher/main.cpp:6565` | 41 | 100.0% |  |
 | `DrawToolbar` | `editor/AnimatorWindow.cpp:2609` | 42 | 100.0% |  |
 | `DrawBehaviorTreeWindow` | `editor/BehaviorTreeWindow.cpp:1710` | 42 | 100.0% |  |
-| `DrawLocalizationWindow` | `editor/LocalizationWindow.cpp:770` | 42 | 100.0% |  |
-| `DrawPanelTabMenu` | `editor/main.cpp:6037` | 42 | 100.0% |  |
+| `DrawAboutPopup` | `editor/main.cpp:13274` | 42 | 100.0% |  |
+| `DrawPanelTabMenu` | `editor/main.cpp:4960` | 43 | 100.0% |  |
+| `DrawChannel` | `launcher/VersionsUI.cpp:380` | 43 | 100.0% |  |
 | `DrawAnimatorGraph` | `editor/AnimatorWindow.cpp:2714` | 44 | 100.0% |  |
 | `DrawBlackboardTab` | `editor/BehaviorTreeWindow.cpp:1409` | 44 | 100.0% |  |
-| `DrawAboutPopup` | `editor/main.cpp:20378` | 44 | 100.0% |  |
-| `DrawPlaybackSpeedControls` | `editor/main.cpp:6960` | 44 | 100.0% |  |
+| `DrawBuildPageExtra` | `editor/BuildSettingsWindow.cpp:95` | 44 | 100.0% |  |
+| `DrawLocalizationWindow` | `editor/LocalizationWindow.cpp:802` | 44 | 100.0% |  |
+| `DrawDocRecoveryPopup` | `editor/main.cpp:43384` | 44 | 100.0% |  |
+| `DrawPlaybackSpeedControls` | `editor/main.cpp:5923` | 44 | 100.0% |  |
 | `DrawBlend1D` | `editor/AnimatorWindow.cpp:1323` | 45 | 100.0% |  |
 | `DrawNodeInspector` | `editor/BehaviorTreeWindow.cpp:1288` | 45 | 100.0% |  |
 | `DrawRuntimeUIComponentInspector` | `editor/UIRuntimeTools.cpp:303` | 45 | 100.0% |  |
-| `DrawAudioMixer` | `editor/main.cpp:8344` | 45 | 100.0% |  |
-| `DrawReportsAdmin` | `launcher/main.cpp:14447` | 46 | 100.0% |  |
-| `DrawNavigationWindow` | `editor/NavigationWindow.cpp:338` | 47 | 100.0% |  |
-| `QuestLogInspector` | `editor/DialogueWindow.cpp:1850` | 48 | 100.0% |  |
-| `DrawPrefabChanges` | `editor/InspectorPanel.cpp:832` | 48 | 100.0% |  |
-| `DrawProblems` | `editor/ProblemsPanel.cpp:298` | 49 | 100.0% |  |
-| `VsDrawQuickField` | `editor/VisualScriptEditor.hpp:3407` | 49 | 100.0% |  |
-| `DrawStats` | `editor/main.cpp:12843` | 49 | 100.0% |  |
-| `PhysicsMaterialFields` | `editor/main.cpp:2340` | 49 | 100.0% |  |
-| `SceneAddMenuTick` | `editor/main.cpp:44887` | 49 | 100.0% |  |
+| `DrawRenderingMenuItems` | `editor/main.cpp:6264` | 45 | 100.0% |  |
+| `DrawReportsAdmin` | `launcher/AdminPage.cpp:303` | 45 | 100.0% |  |
+| `DrawNavigationWindow` | `editor/NavigationWindow.cpp:341` | 47 | 100.0% |  |
+| `DialogueRunnerInspector` | `editor/DialogueWindow.cpp:1786` | 48 | 100.0% |  |
+| `QuestLogInspector` | `editor/DialogueWindow.cpp:1880` | 48 | 100.0% |  |
+| `DrawPrefabChanges` | `editor/InspectorPanel.cpp:893` | 48 | 100.0% |  |
+| `SceneAddMenuTick` | `editor/main.cpp:37474` | 49 | 100.0% |  |
 | `DrawDialogueTab` | `editor/DialogueWindow.cpp:1326` | 50 | 100.0% |  |
-| `DrawFpHandsBody` | `editor/FpHandsWindow.cpp:175` | 50 | 100.0% |  |
+| `DrawFpHandsBody` | `editor/FpHandsWindow.cpp:174` | 50 | 100.0% |  |
 | `DrawPopups` | `editor/LocalizationWindow.cpp:533` | 50 | 100.0% |  |
-| `DrawTagsAndLayersSettings` | `editor/main.cpp:20446` | 50 | 100.0% |  |
-| `DrawPinnedBar` | `launcher/main.cpp:6173` | 50 | 100.0% |  |
-| `DrawRenderingMenuItems` | `editor/main.cpp:7299` | 51 | 100.0% |  |
+| `main` | `editor/main.cpp:765` | 50 | 100.0% |  |
+| `DrawPinnedBar` | `launcher/main.cpp:5193` | 50 | 100.0% |  |
 | `DrawQuestsTab` | `editor/DialogueWindow.cpp:1596` | 52 | 100.0% |  |
-| `main` | `editor/main.cpp:746` | 53 | 100.0% |  |
+| `PhysicsMaterialFields` | `editor/main.cpp:2272` | 53 | 100.0% |  |
 | `DrawBlend2D` | `editor/AnimatorWindow.cpp:1461` | 54 | 100.0% |  |
-| `DrawGatePrompt` | `editor/ProjectUpgradeUI.cpp:167` | 54 | 100.0% |  |
 | `EditLines` | `editor/UIInspectorOverlay.cpp:30` | 54 | 100.0% |  |
+| `DrawNavigationInspector` | `editor/NavigationWindow.cpp:583` | 56 | 100.0% |  |
 | `DrawItemTab` | `editor/ContentEditors.cpp:426` | 58 | 100.0% |  |
-| `VsTypeCombo` | `editor/VsVariablePanel.hpp:40` | 59 | 100.0% |  |
+| `VsTypeCombo` | `editor/VsVariablePanel.hpp:17` | 59 | 100.0% |  |
+| `DrawWindInspector` | `editor/WindTools.cpp:180` | 60 | 100.0% |  |
 | `DrawTest` | `editor/DialogueWindow.cpp:769` | 61 | 100.0% |  |
-| `DrawNavigationInspector` | `editor/NavigationWindow.cpp:580` | 61 | 100.0% |  |
 | `DrawUIFrameConvertButtons` | `editor/UIInspectorLayout.cpp:62` | 61 | 100.0% |  |
 | `DrawStateInspector` | `editor/AnimatorWindow.cpp:1779` | 62 | 100.0% |  |
 | `DrawNodeInspector` | `editor/DialogueWindow.cpp:539` | 62 | 100.0% |  |
-| `DrawPartyCard` | `launcher/main.cpp:12043` | 62 | 100.0% |  |
+| `DrawGameLeaderboards` | `launcher/Multiplayer.cpp:1287` | 62 | 100.0% |  |
+| `DrawPartyCard` | `launcher/Multiplayer.cpp:902` | 62 | 100.0% |  |
 | `QuestDefEditor` | `editor/DialogueWindow.cpp:1421` | 63 | 100.0% |  |
-| `DrawUVEditor` | `editor/main.cpp:28578` | 63 | 100.0% |  |
-| `DrawGameLeaderboards` | `launcher/main.cpp:12422` | 63 | 100.0% |  |
-| `DrawWindInspector` | `editor/WindTools.cpp:180` | 64 | 100.0% |  |
-| `CharacterModelPanel` | `editor/main.cpp:9137` | 64 | 100.0% |  |
-| `VsDrawVariableDecls` | `editor/VsVariablePanel.hpp:239` | 66 | 100.0% |  |
+| `DrawUVEditor` | `editor/main.cpp:20983` | 63 | 100.0% |  |
+| `CharacterModelPanel` | `editor/main.cpp:7837` | 64 | 100.0% |  |
 | `DrawWeaponEditor` | `editor/WeaponEditor.cpp:162` | 66 | 100.0% |  |
-| `DrawProfiler` | `editor/main.cpp:49744` | 66 | 100.0% |  |
 | `DrawParameters` | `editor/AnimatorWindow.cpp:2158` | 68 | 100.0% |  |
-| `DrawSaveManager` | `editor/main.cpp:12642` | 68 | 100.0% |  |
-| `DrawLookSections` | `editor/main.cpp:12980` | 69 | 100.0% |  |
-| `DrawPrefabHeader` | `editor/InspectorPanel.cpp:686` | 71 | 100.0% |  |
-| `DrawUpgradeWindow` | `editor/ProjectUpgradeUI.cpp:316` | 72 | 100.0% |  |
+| `DrawNotificationsPage` | `launcher/main.cpp:12779` | 68 | 100.0% |  |
+| `DrawPrefabHeader` | `editor/InspectorPanel.cpp:747` | 71 | 100.0% |  |
+| `DrawUpgradeWindow` | `editor/ProjectUpgradeUI.cpp:389` | 72 | 100.0% |  |
 | `DrawRecipeTab` | `editor/ContentEditors.cpp:852` | 73 | 100.0% |  |
 | `DrawSplineInspector` | `editor/SplineTools.cpp:598` | 73 | 100.0% |  |
-| `DrawOfficialCard` | `launcher/main.cpp:17294` | 74 | 100.0% |  |
-| `DrawNewProjectForm` | `editor/main.cpp:20068` | 83 | 100.0% |  |
-| `DrawProjectSettings` | `editor/main.cpp:20550` | 83 | 100.0% |  |
-| `DrawSpriteEditor` | `editor/main.cpp:49456` | 83 | 100.0% |  |
-| `DrawScriptDocs` | `editor/main.cpp:13659` | 85 | 100.0% |  |
-| `DrawInputActionsWindow` | `editor/InputActionsWindow.hpp:21` | 86 | 100.0% |  |
+| `DrawOfficialCard` | `launcher/main.cpp:11565` | 74 | 100.0% |  |
+| `DrawPage` | `launcher/CommandLineUI.cpp:541` | 75 | 100.0% |  |
+| `DrawAssetManager` | `editor/AssetManagerWindow.cpp:118` | 82 | 100.0% |  |
+| `DrawSpriteEditor` | `editor/main.cpp:42173` | 83 | 100.0% |  |
+| `DrawScriptDocs` | `editor/ScriptAssist.cpp:21` | 85 | 100.0% |  |
+| `DrawGatePrompt` | `editor/ProjectUpgradeUI.cpp:177` | 86 | 100.0% |  |
+| `DrawNewProjectForm` | `editor/main.cpp:12930` | 86 | 100.0% |  |
 | `DrawLootTab` | `editor/ContentEditors.cpp:612` | 87 | 100.0% |  |
-| `DrawCreateSlot` | `editor/main.cpp:7538` | 90 | 100.0% |  |
+| `DrawCommunityShowcase` | `launcher/main.cpp:12507` | 87 | 100.0% |  |
+| `DrawEasyModeling` | `editor/ModelingEasyUi.cpp:129` | 90 | 100.0% |  |
 | `DrawBuiltin` | `shared/FileDialogUI.cpp:25` | 90 | 100.0% |  |
-| `DrawAssetManager` | `editor/main.cpp:9680` | 91 | 100.0% |  |
 | `BuildUIVisibleIf` | `editor/UIInspectorWidgetsMore.cpp:327` | 92 | 100.0% |  |
-| `DrawSimpleRules` | `editor/main.cpp:26670` | 95 | 100.0% |  |
-| `DrawConsole` | `editor/ConsolePanel.cpp:186` | 97 | 100.0% |  |
-| `DrawEasyModeling` | `editor/ModelingEasyUi.cpp:95` | 97 | 100.0% |  |
-| `DrawMenuAndToolbar` | `editor/main.cpp:7897` | 99 | 100.0% |  |
-| `ParticleCurveEditor` | `editor/main.cpp:27997` | 100 | 100.0% |  |
-| `DrawGameView` | `editor/main.cpp:50002` | 104 | 100.0% |  |
-| `DrawStatusBar` | `editor/main.cpp:8082` | 106 | 100.0% |  |
-| `DrawServices` | `editor/main.cpp:12401` | 108 | 100.0% |  |
-| `DrawMpDialogs` | `launcher/main.cpp:11863` | 109 | 100.0% |  |
+| `DrawCreateSlot` | `editor/main.cpp:6483` | 93 | 100.0% |  |
+| `DrawSimpleRules` | `editor/main.cpp:19001` | 95 | 100.0% |  |
+| `DrawConsole` | `editor/ConsolePanel.cpp:230` | 97 | 100.0% |  |
+| `DrawMenuAndToolbar` | `editor/main.cpp:6797` | 99 | 100.0% |  |
+| `ParticleCurveEditor` | `editor/main.cpp:20403` | 99 | 100.0% |  |
+| `DrawStatusBar` | `editor/main.cpp:6982` | 106 | 100.0% |  |
+| `DrawGameView` | `editor/main.cpp:42581` | 107 | 100.0% |  |
+| `DrawServices` | `editor/main.cpp:10334` | 108 | 100.0% |  |
 | `DrawUIGalleryWindow` | `editor/UIGalleryWindow.cpp:216` | 118 | 100.0% |  |
-| `DrawSceneManager` | `editor/SceneManagerPanel.cpp:277` | 123 | 100.0% |  |
-| `DrawModelAnim` | `editor/main.cpp:25046` | 126 | 100.0% |  |
+| `DrawWelcomeScreen` | `launcher/main.cpp:13083` | 119 | 100.0% |  |
+| `DrawChatFriendsColumn` | `launcher/main.cpp:6778` | 121 | 100.0% |  |
+| `DrawSceneManager` | `editor/SceneManagerPanel.cpp:278` | 123 | 100.0% |  |
+| `DrawModelAnim` | `editor/main.cpp:17377` | 126 | 100.0% |  |
+| `DrawMpDialogs` | `launcher/Multiplayer.cpp:697` | 129 | 100.0% |  |
 | `DrawCanvas` | `editor/DialogueWindow.cpp:857` | 136 | 100.0% |  |
 | `DrawCustomise` | `editor/GuidedPanel.cpp:550` | 138 | 100.0% |  |
-| `DrawAntiCheatAdmin` | `launcher/main.cpp:13791` | 142 | 100.0% |  |
+| `DrawAntiCheatAdmin` | `launcher/AntiCheatPages.cpp:157` | 140 | 100.0% |  |
 | `DrawCanvas` | `editor/AnimatorWindow.cpp:594` | 143 | 100.0% |  |
 | `DrawCanvas` | `editor/BehaviorTreeWindow.cpp:435` | 148 | 100.0% |  |
-| `DrawDialogs` | `editor/ProjectPanelUI.cpp:231` | 148 | 100.0% |  |
-| `DrawSceneSettings` | `editor/main.cpp:13128` | 154 | 100.0% |  |
-| `ExpandCustomEmoji` | `launcher/main.cpp:4037` | 163 | 100.0% |  |
-| `CameraPreviewRect` | `editor/main.cpp:45480` | 181 | 100.0% |  |
-| `DrawMultiplayerPage` | `launcher/main.cpp:12549` | 181 | 100.0% |  |
-| `VectorFields` | `editor/main.cpp:27140` | 183 | 100.0% |  |
-| `DrawHierarchy` | `editor/main.cpp:21312` | 187 | 100.0% |  |
-| `VsPaletteWantedSize` | `editor/VisualScriptPalette.hpp:357` | 189 | 100.0% |  |
-| `DrawOfficialAdmin` | `launcher/main.cpp:17773` | 207 | 100.0% |  |
-| `DrawViewport` | `editor/main.cpp:48658` | 250 | 100.0% |  |
-| `DrawPublicProfilePage` | `launcher/main.cpp:15309` | 272 | 100.0% |  |
-| `DrawAdminPage` | `launcher/main.cpp:14578` | 277 | 100.0% |  |
-| `DrawObjectAnimTimeline` | `editor/main.cpp:25664` | 300 | 100.0% |  |
-| `ModDrawBanned` | `launcher/main.cpp:7436` | 366 | 100.0% |  |
-| `DrawProject` | `editor/main.cpp:10687` | 383 | 100.0% |  |
-| `DrawCharacterAnim` | `editor/main.cpp:23547` | 518 | 100.0% |  |
-| `DrawScriptEditor` | `editor/main.cpp:15856` | 608 | 100.0% |  |
-| `Draw` | `editor/VisualScriptEditor.hpp:3708` | 661 | 100.0% |  |
-| `DrawFileDialogs` | `editor/main.cpp:18690` | 686 | 100.0% |  |
-| `DrawChatWindow` | `launcher/main.cpp:8655` | 715 | 100.0% |  |
-| `DrawModeling` | `editor/main.cpp:28925` | 906 | 100.0% |  |
-| `main` | `launcher/main.cpp:18191` | 3587 | 100.0% |  |
-| `DrawInspector` | `editor/main.cpp:30754` | 6155 | 100.0% |  |
+| `DrawDialogs` | `editor/ProjectPanelUI.cpp:237` | 148 | 100.0% |  |
+| `DrawSceneSettings` | `editor/main.cpp:10836` | 154 | 100.0% |  |
+| `ExpandCustomEmoji` | `launcher/main.cpp:3142` | 156 | 100.0% |  |
+| `VectorFields` | `editor/main.cpp:19471` | 183 | 100.0% |  |
+| `DrawMultiplayerPage` | `launcher/Multiplayer.cpp:1414` | 183 | 100.0% |  |
+| `CameraPreviewRect` | `editor/main.cpp:38067` | 184 | 100.0% |  |
+| `DrawHierarchy` | `editor/main.cpp:13967` | 187 | 100.0% |  |
+| `DrawOfficialAdmin` | `launcher/main.cpp:11949` | 207 | 100.0% |  |
+| `DrawViewport` | `editor/main.cpp:41375` | 250 | 100.0% |  |
+| `DrawPublicProfilePage` | `launcher/PublicProfilePage.cpp:325` | 261 | 100.0% |  |
+| `DrawAdminPage` | `launcher/AdminPage.cpp:433` | 277 | 100.0% |  |
+| `DrawObjectAnimTimeline` | `editor/main.cpp:17995` | 300 | 100.0% |  |
+| `(file scope)` | `launcher/GroupConversation.cpp:1` | 336 | 100.0% |  |
+| `DrawProject` | `editor/main.cpp:8566` | 396 | 100.0% |  |
+| `DrawCharacterAnim` | `editor/main.cpp:15914` | 532 | 100.0% |  |
+| `DrawFileDialogs` | `editor/main.cpp:11502` | 717 | 100.0% |  |
+| `DrawChatWindow` | `launcher/main.cpp:7059` | 718 | 100.0% |  |
+| `DrawModeling` | `editor/main.cpp:21330` | 891 | 100.0% |  |
+| `main` | `launcher/main.cpp:13394` | 3486 | 100.0% |  |
+| `DrawInspector` | `editor/main.cpp:23207` | 6135 | 100.0% |  |
 
-Of 260 screens listed: 260 are fully covered by name, 260 are at least 90% covered.
+Of 252 screens listed: 252 are fully covered by name, 252 are at least 90% covered.

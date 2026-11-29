@@ -4,11 +4,16 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-28 (round 36 added; earlier rounds not re-checked against the code).
+> **Last checked:** 2026-11-29 (current state against main's latest okay-cc round, #1414; test paths; still outside CMake and CI; earlier rounds not re-checked).
 
 Internal note. Not a user guide. It stays off by default: not in the engine CMake, not in CI, and not in releases. The engine does not include it. Built only by `tools/okaycc/build.sh`. This is our own compiler. It is meant to replace GCC and Clang in the long run (owner, 2026-11-23); it is far from ready for that.
 
 Every line is written here from the documents named below. No copied compiler source, no third-party libraries, no cryptography.
+
+**Now (2026-11-29).** The latest merged round is 36 (#1414): 470 of 523 engine files compile (was 436), and the same fourteen
+engine parts compile unchanged and print the same as g++. `CMakeLists.txt`, `cmake/` and
+`.github/` do not name okay-cc. Test paths below (`tests/...`) are under `tools/okaycc/` (for example
+`tools/okaycc/tests/test_cppdiff.cpp`, `tools/okaycc/tests/progs_cpp_engine/`); `build/survey` is a build output, not a tracked file.
 
 ## Status
 

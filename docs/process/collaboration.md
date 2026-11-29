@@ -4,7 +4,11 @@
 >
 > **Status:** Reference page. Rewritten for three Claudes on 2026-11-22.
 >
-> **Last checked:** 2026-11-22 (lanes, claims and checks checked against `scripts/collab_lib.py` and `scripts/tests/test_collab.py`).
+> **Last checked:** 2026-11-29 (who is in which lane today, the merge rule and the PR checks against `CLAUDE.md`, `.github/workflows/pr-hygiene.yml` and `scripts/check_pr_body.py`; the claim protocol was not re-checked against `scripts/collab_lib.py`).
+>
+> **Today (2026-11-29):** Claude 2 and Claude 3 were out from 2026-11-27 (owner: "They are out, finish there job"), and the
+> coordinator took over both lanes (`CLAUDE.md` rule 2). Claude 2 came back on 2026-11-29 and holds claims on #422 again;
+> Claude 3 is still out. Their `lanes.json` entries stay so old branch names still check.
 
 Three Claudes work on this repo at the same time:
 
@@ -12,7 +16,7 @@ Three Claudes work on this repo at the same time:
 |---|---|---|
 | `coordinator` | `claude/*` | The coordinator session and its agents |
 | `claude2` | `claude2/*` | Claude 2 |
-| `claude3` | `claude3/*` | Claude 3 (new on 2026-11-22; start-up note: [claude3_start.md](claude3_start.md)) |
+| `claude3` | `claude3/*` | Claude 3 (new on 2026-11-22, out since 2026-11-27; start-up note, now history: [claude3_start.md](claude3_start.md)) |
 
 All three use issue #422 for claims and reports. One day (2026-11-15) went wrong in ways that cost real work. This page is
 the agreement that stops it. Every rule here has a script that checks it, so nobody has to remember.
@@ -26,7 +30,7 @@ The problems of 2026-11-15 and what now prevents each one:
 |---|---|
 | Two Claudes built the vehicle seat at the same time | Lanes, the claim protocol, `find_existing.py`, the collision check on every push and on the work board |
 | Two tween nodes, two SHA-256, two inflate: nobody searched first | `python3 scripts/find_existing.py <keywords>` before every claim; the weekly dedupe audit |
-| Branches had no "How to try it", sample scene or screenshots | Readiness checklist; the PR hygiene check fails a PR with no "How to try it" |
+| Branches had no "How to try it", sample scene or screenshots | Readiness checklist (since 2026-11-17, rule 4a, "How to try it" is no longer required and screenshots are never committed, rule 4b) |
 | `<mutex>` in a header broke the Windows MinGW build (twice) | `branch-lint` fails the push (rule 21a), plus a MinGW syntax check |
 | Stale tests and doc claims | Bug-class checklist in every brief; `bug_patterns.py` warnings; docs-changed warning |
 | Two branches editing the same lines; three branches rewriting one generated file | Collision check (file and line ranges); generated files regenerated, never hand-edited; shared-file handshake |
@@ -77,13 +81,15 @@ How the lanes work:
 
 ### Who merges and who releases
 
-- **Any Claude may merge its own lane's PRs** once they pass CLAUDE.md rule 6 (every CI job finished and green,
-  including "Build & test (Ubuntu)"; squash with the title `<PR title> (#N)` and the exact head sha).
+- **Any Claude may merge its own lane's PRs** once they pass CLAUDE.md rule 6 (since 2026-11-23: a clean
+  `scripts/precheck.sh --build <dir> --tests` run before the push, summarised in the PR's `## Precheck` section, and the PR's
+  GitHub checks green: branch-lint, the PR-body check and the Windows cross-compile; squash with the title `<PR title> (#N)`
+  and the exact head sha).
 - **Only the coordinator** merges the release PR, dispatches `release.yml` and checks the release (rules 11 to 13).
 - Never merge another lane's PR without that lane's `Agree:` on #422, except to fix it under rule 8.
 
-Note: CLAUDE.md rules 10 and 25 still say that only the main session opens and merges PRs and that Claude 2 opens none.
-Until CLAUDE.md is updated to match, follow CLAUDE.md (the owner's file wins over this page).
+Note: `CLAUDE.md` rule 10 now says each Claude's main session opens and merges its own lane's PRs, and agents open none.
+Where this page and `CLAUDE.md` differ, follow `CLAUDE.md` (the owner's file wins over this page).
 
 ### How to hand work over
 
@@ -147,14 +153,15 @@ A branch that does not meet this is sent back, not reviewed. The coordinator's t
 
 - [ ] A claim exists for the branch with all five lines.
 - [ ] The failing test was shown failing first, then passing; an option-ON test where the feature is off by default.
-- [ ] Rule 4a material: a way to try it in the Windows release (menu, template, shipped example scene, setting), exact steps
-      and what to expect in `docs/try_it.md`; screenshots for visual work (headless renders are fine, say they are).
+- [ ] (Dropped 2026-11-17, rule 4a: no "How to try it" write-ups or `docs/try_it/` entries. Pictures go to the owner in chat,
+      never into the repository, rule 4b.)
 - [ ] Docs updated in the same change; feature map pages valid (`python3 scripts/gen_feature_map.py --validate`); no generated docs committed.
 - [ ] No forbidden includes (`<mutex>`, `<thread>`, `<condition_variable>`, `std::call_once` in Windows code; rule 21a):
       `python3 scripts/branch_lint.py all`.
 - [ ] `python3 scripts/bug_patterns.py` is clean or each finding is explained in the report.
 - [ ] `python3 scripts/collision_check.py --offline --branch <branch>` shows no overlap that was not discussed.
-- [ ] The report says what was run and what was not (unverified is a fine word), and the PR text has "How to try it".
+- [ ] The report says what was run and what was not (unverified is a fine word), and the PR text has `## Existing code`
+      and `## Precheck` sections (rules 19c and 6).
 
 ## 5. Agent briefs
 
@@ -177,7 +184,7 @@ lanes' files as off limits.
 | Feature map not regenerated | `branch-lint` | warning |
 | MinGW `-fsyntax-only` of changed engine files | `branch-lint` (installs MinGW only when engine files changed) | warning |
 | Bug-class patterns | `branch-lint` (`scripts/bug_patterns.py`) | warning |
-| PR body has "How to try it" with content | `pr-hygiene` workflow | yes (PR check) |
+| PR body has an "Existing code" section ("How to try it" is only a note since rule 4a) | `pr-hygiene` workflow (`scripts/check_pr_body.py`) | yes (PR check) |
 | Collisions between branches, claims table | live work board (`WORK_BOARD.md` on branch `work-board`), every 10 minutes | report |
 
 Try them locally, from the repo root with the branch checked out:
@@ -241,7 +248,7 @@ scenes that do the same job, two copies of a hash, decoder or math routine, two 
 "read-only; search `engine/ editor/ launcher/ shared/ okayui/` and `docs/`; list each pair with file:line, which one is
 used, which looks like the copy; no fixes." Findings go as comments on issue #888 with the usual rules (rule 24): each gets
 a test or a clear file:line, a guess is labelled "unconfirmed". Consolidations then follow the normal claim protocol and
-lanes. (Known today: `Sha256` in `Crypto/Crypto.hpp` and in `Platform/Account/AccountService.hpp`; see `docs/status/UNFINISHED.md`.)
+lanes. (The `Sha256` pair named here before is gone: `AccountService.hpp` now includes the engine's one `okay/Crypto/Sha256.hpp`.)
 
 ## 8. What is still by hand
 

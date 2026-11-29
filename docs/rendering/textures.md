@@ -7,7 +7,7 @@
 > **Status:** built on branch `claude2/texture-system` (2026-11-22). Software and OpenGL paths tested on Linux;
 > Direct3D 11 and 12 compile-checked with MinGW only. See "What ran" below.
 >
-> **Last checked:** 2026-11-22.
+> **Last checked:** 2026-11-29 (repo paths, code names in backticks, `OKAY_*` variables and links checked against the tree; the text itself was not re-checked).
 
 ## Before
 

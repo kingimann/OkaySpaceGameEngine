@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `release/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (`OKAY_WITH_STEAM` / `STEAMWORKS_SDK_PATH` in `engine/CMakeLists.txt`, `SteamworksService.cpp`, `SteamManager`, `dist/steam_appid.txt`, the demo achievements). The Steamworks SDK hook is an optional third-party SDK: off unless `OKAY_WITH_STEAM=ON`, and not extended (CLAUDE.md rule 19a).
 
 OkaySpace has Steam built in via `ISteamService` (achievements, stats, rich
 presence, identity). By default it uses an in-memory **simulation** backend so

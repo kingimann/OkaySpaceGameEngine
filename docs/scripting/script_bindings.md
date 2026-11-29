@@ -20,7 +20,7 @@ calls a function of that name anywhere.
 Still out of reach (not done):
 - 793 methods take or return a type a script value cannot carry: references used as out-parameters, containers
   (`std::vector`, maps), callbacks (`std::function`), raw pointers other than `GameObject*` and component pointers,
-  engine structs (`RaycastHit`, `NavPath`, ...).
+  engine structs (`RaycastHit3D`, `RaycastHit2D`, ...).
 - 758 are static methods or engine callbacks (`Update`, `OnCollisionEnter`, ...). Static engine systems (`Physics3D`,
   `Input`, `Audio`) are still reached only through the hand-written builtins.
 - `GameObject`'s own methods are not generated; objects still go through the hand-written object members.

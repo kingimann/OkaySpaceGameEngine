@@ -4,7 +4,7 @@
 >
 > **Status:** combined on 2026-11-20 from 2 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-20, paths and links against main.
+> **Last checked:** 2026-11-29 (paths, test names, and which "missing" items now exist).
 
 ## Contents
 
@@ -344,15 +344,15 @@ ray / unproject math, `DataPack` encode / decode.
 
 ### Missing engine features, most useful first
 
-1. **Physical key codes and rebindable function / modifier keys.** The key layer is one `char`: no F1-F12, no left / right Shift / Ctrl / Alt, no keypad, no keyboard-layout-independent (scancode) bindings. Rebinding UIs need them.
-2. **Input contexts / action maps** (gameplay, menu, vehicle) with a stack, and consume-on-use so a menu eats "Jump". `GameInput` blocks are a coarse substitute.
-3. **Gamepad dead zones and response curves** per stick in the Input layer, plus device ids for local multiplayer: `Input` exposes one pad and passes the raw axis through (the runtime may filter before `FeedGamepad`; not checked).
+1. **Physical key codes and rebindable function / modifier keys.** The key layer is one `char`: no F1-F12, no left / right Shift / Ctrl / Alt, no keypad, no keyboard-layout-independent (scancode) bindings. Rebinding UIs need them. (2026-11-29: F1-F12 exist now, `Input::KeyF1`..`KeyF12`, with the navigation block in `Input/PlatformKeys.hpp`; the rest not re-checked.)
+2. **Input contexts / action maps** (gameplay, menu, vehicle) with a stack, and consume-on-use so a menu eats "Jump". `GameInput` blocks are a coarse substitute. (Done since: `ActionSet` maps with `PushMap` / `PopMap` and `Consumed`; see [input.md](input.md).)
+3. **Gamepad dead zones and response curves** per stick in the Input layer, plus device ids for local multiplayer: `Input` exposes one pad and passes the raw axis through (the runtime may filter before `FeedGamepad`; not checked). (2026-11-29: dead zones and curves exist now, the stick `deadZone` in `Input/Input.hpp` and the `ActionSet` processors; device ids not re-checked.)
 4. ~~ECS command buffer~~ Dropped: the separate `okay::ecs` object store was removed on 2026-11-22 (nothing used it; Scenes and Objects are the one object model).
 5. ~~ECS delta snapshots~~ Dropped: the separate `okay::ecs` object store was removed on 2026-11-22 (nothing used it; Scenes and Objects are the one object model).
-6. **Resource / asset manager with handles**: a single `Assets::Load<T>(path)` with reference counting, async load, hot reload, and a normalized virtual path (`assets://`) instead of `DataAsset::BaseDir` plus ad-hoc string joins. The engine has no central asset registry; paths are resolved in each loader.
+6. **Resource / asset manager with handles**: a single `Assets::Load<T>(path)` with reference counting, async load, hot reload, and a normalized virtual path (`assets://`) instead of `DataAsset::BaseDir` plus ad-hoc string joins. The engine has no central asset registry; paths are resolved in each loader. (Partly done since: `okay::AssetManager` and `AssetHandle<T>` in `Core/AssetManager.hpp`, see [asset_manager.md](asset_manager.md).)
 7. **Camera**: a camera stack with per-camera render targets and priorities, and a multi-camera `ResolveMainCamera` that honours `depth` live.
-8. **Math**: a public `Mat4::Decompose` (TRS), `Quat::ToAngleAxis`, `Vec3::OrthoNormalize`, general `Plane` / `Ray` types with `Bounds::IntersectRay` in the Math headers (a frustum lives in `Render/Culling.hpp`), and double-precision variants for large worlds. (Checked by header search only.)
-9. **Layers**: a layer collision matrix as a project setting (today a mask is built per query) and named tags with an editor list (tags are free strings). (Engine side done in the scene graph wave: matrix presets, layer names and the tag list persisted by `ProjectLists`; see `layers_tags_cameras.md`. The editor is not wired yet.)
+8. **Math**: a public `Mat4::Decompose` (TRS), `Quat::ToAngleAxis`, `Vec3::OrthoNormalize`, general `Plane` / `Ray` types with `Bounds::IntersectRay` in the Math headers (a frustum lives in `Render/Culling.hpp`), and double-precision variants for large worlds. (Checked by header search only. 2026-11-29: `Mat4::Decompose` and `Quat::ToAngleAxis` exist now; `Vec3::OrthoNormalize` and `Bounds::IntersectRay` do not.)
+9. **Layers**: a layer collision matrix as a project setting (today a mask is built per query) and named tags with an editor list (tags are free strings). (Engine side done in the scene graph wave: matrix presets, layer names and the tag list persisted by `ProjectLists`; see "Layers, tags and the camera stack" in [../gameplay/cameras.md](../gameplay/cameras.md). The editor is not wired yet: not re-checked.)
 
 ### Scene graph audit (feature map 1.3)
 

@@ -73,7 +73,7 @@ Open bugs: <links to the bug comments, or none>
 ## Building and testing (Linux container)
 
 ```bash
-sudo apt-get install -y cmake g++ ninja-build libsdl2-dev libsodium-dev xvfb xdotool imagemagick
+sudo apt-get install -y cmake g++ ninja-build libx11-dev libxrandr-dev libgl-dev libasound2-dev libsodium-dev xvfb xdotool imagemagick
 cmake -S . -B build-tests -G Ninja -DCMAKE_BUILD_TYPE=Release
 ninja -C build-tests && ctest --test-dir build-tests -j4 --output-on-failure
 cmake -S . -B build-editor -G Ninja -DCMAKE_BUILD_TYPE=Release \

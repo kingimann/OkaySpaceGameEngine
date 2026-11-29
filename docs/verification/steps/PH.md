@@ -3,7 +3,6 @@
 ### V-PH-001 Vehicle (get in and drive) template
 - **Map:** 6, 4
 - **Where:** editor, File > New Project...
-- **Needs:** a release that contains PR #887 (not merged when this was written); on older releases use V-PH-002
 - **Steps:**
   1. Choose **File > New Project...** and the template Vehicle (get in and drive) (group Game kits).
   2. Press Play. Walk to the left door of the red car with W A S D; a prompt says Drive. Press E.
@@ -21,7 +20,7 @@
   1. Choose **File > Open...** and open `examples/vehicle/vehicle_test.okayscene` (in the release, the `examples` folder next to `OkaySpace.exe` if it is shipped; see try_it.md).
   2. Press Play and use E, W A S D and Space as in V-PH-001.
 - **See:** the same get-in, drive, get-out and ride behaviour.
-- **Partial:** the release may not ship the `examples` folder yet (PR #887); then open the scene from a source checkout. The headless test `vehicle_seat` covers the logic.
+- **Partial:** the headless test `vehicle_seat` covers the logic; not run in a real window by us.
 - **Link:** [../../try_it.md](../../try_it.md)
 
 ### V-PH-003 Vehicle (3D) template with suspension

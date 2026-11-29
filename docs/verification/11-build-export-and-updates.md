@@ -68,10 +68,10 @@ Areas: 18, 19, 28, 33, 41, 56, 57, 58. Rows ids start `V-BX-`. `V-BX-S<area>` ro
   - **Known partial:** a release without checksums must not become "latest" (CLAUDE.md rule 13).
 
 - [ ] **V-BX-S18** Area 18: Build, export & release (smoke test, steps unverified)
-  - **Map:** [18](../feature_map/18-build-export-release.md), 11 sub-areas, 11 built.
+  - **Map:** [18](../feature_map/18-build-export-release.md), 12 sub-areas, 12 built.
   - **Steps:** (steps unverified: taken from the map, not clicked) open the program or window named for each sub-area below and try its main action.
     - 18.1 Windows build and installer [Works].
-    - 18.2 Web and mobile export [Partial]. Where: File > Build Settings > Platform: Web (WebGL / WASM), Android (project)
+    - 18.2 Web and mobile export [Partial]. Where: File > Build Settings > Platform: Web (WebGL / WASM): web build sizes, Run in browser, Stop; Android (project)
     - 18.3 CI jobs [Works].
     - 18.4 Release workflow [Works].
     - 18.5 Update feed [Works]. Where: Help > Check for Updates... (editor updater dialog with the changelog)
@@ -80,24 +80,25 @@ Areas: 18, 19, 28, 33, 41, 56, 57, 58. Rows ids start `V-BX-`. `V-BX-S<area>` ro
     - 18.8 Steam release (SteamPipe) [Basic].
     - 18.9 Test builds (the dev channel) [Basic]. Where: Help > About and the window title say "(test build)"; the launcher has Settings > Behavior > Startup &...
     - 18.10 Xbox One export (experimental, Developer Mode, UWP) [Basic]. Where: File > Build Settings > Xbox (exp.)
-    - 18.11 Downloadable game content (content delivery) [Basic].
+    - 18.11 Live Updates (downloadable game content, content delivery) [Basic]. Where: File > Build Settings > Game > Live Updates (address, game id, public key, when to apply, check interval)...
+    - 18.12 okay.js web library (the engine's script API in a plain web... [Basic].
   - **You should see:** each listed thing opens and does what its name says (expected, not yet seen on Windows).
-  - **Known gaps:** see [docs/feature_map/18-build-export-release.md](../feature_map/18-build-export-release.md) (area 18, sections 18.1, 18.2, 18.3, 18.4, 18.5, 18.6, 18.7, 18.8, 18.9, 18.10, 18.11): the Open line of each section. Not copied here so it cannot go stale.
+  - **Known gaps:** see [docs/feature_map/18-build-export-release.md](../feature_map/18-build-export-release.md) (area 18, sections 18.1, 18.2, 18.3, 18.4, 18.5, 18.6, 18.7, 18.8, 18.9, 18.10, 18.11, 18.12): the Open line of each section. Not copied here so it cannot go stale.
   - **Ask me like:** "build the Windows folder locally", "why does the installer skip the folder question?"
 
 - [ ] **V-BX-S19** Area 19: Docs, tests & code health (smoke test, steps unverified)
-  - **Map:** [19](../feature_map/19-docs-tests-health.md), 7 sub-areas, 6 built.
+  - **Map:** [19](../feature_map/19-docs-tests-health.md), 7 sub-areas, 7 built.
   - **Steps:** (steps unverified: taken from the map, not clicked) open the program or window named for each sub-area below and try its main action.
     - 19.1 README and docs [Works].
     - 19.2 Test suite [Works].
     - 19.3 QA workflow, rig sweep test [Works].
+    - 19.4 Splitting the largest files, subsystem boundaries and... [Partial].
     - 19.5 Roadmap and PR template [Partial].
     - 19.6 Repository hygiene [Basic].
     - 19.7 Compiler warnings and sanitizers [Works].
   - **You should see:** each listed thing opens and does what its name says (expected, not yet seen on Windows).
-  - **Known gaps:** see [docs/feature_map/19-docs-tests-health.md](../feature_map/19-docs-tests-health.md) (area 19, sections 19.1, 19.2, 19.3, 19.5, 19.6, 19.7): the Open line of each section. Not copied here so it cannot go stale.
+  - **Known gaps:** see [docs/feature_map/19-docs-tests-health.md](../feature_map/19-docs-tests-health.md) (area 19, sections 19.1, 19.2, 19.3, 19.4, 19.5, 19.6, 19.7): the Open line of each section. Not copied here so it cannot go stale.
   - **Ask me like:** "which doc explains the relay?", "add the missing pages to the docs index"
-  - **Not built yet (skip):** 19.4
 
 - [ ] **V-BX-S28** Area 28: Version control integration (High) (smoke test, steps unverified)
   - **Map:** [28](../feature_map/20-35-planned.md), 4 sub-areas, 3 built.
@@ -121,7 +122,7 @@ Areas: 18, 19, 28, 33, 41, 56, 57, 58. Rows ids start `V-BX-`. `V-BX-S<area>` ro
   - **Ask me like:** "write a play-test that checks the door opens"; "add a Test Runner window"
 
 - [ ] **V-BX-S41** Area 41: Build, tools & infrastructure (smoke test, steps unverified)
-  - **Map:** [41](../feature_map/41-build-tools-infra.md), 12 sub-areas, 12 built.
+  - **Map:** [41](../feature_map/41-build-tools-infra.md), 16 sub-areas, 16 built.
   - **Steps:** (steps unverified: taken from the map, not clicked) open the program or window named for each sub-area below and try its main action.
     - 41.1 CMake project layout and options [Works].
     - 41.2 CMake modules, Windows resources and toolchain [Works].
@@ -135,8 +136,12 @@ Areas: 18, 19, 28, 33, 41, 56, 57, 58. Rows ids start `V-BX-`. `V-BX-S<area>` ro
     - 41.10 Dependencies and pinned versions [Works].
     - 41.11 Own-stack dogfood switch and startup line [Works]. Where: Help > About OkaySpace (the stack line); View > Rendering & Performance > Experimental: try our own code...
     - 41.12 Collaboration tooling (lanes, claims, find-existing... [Works].
+    - 41.13 Engine modules (stage 0: groups, test labels, module list... [Partial].
+    - 41.14 okay command line (with Git underneath) [Partial]. Where: View > Panels > Command Line (the commands run inside the editor, in the open project); otherwise a separate...
+    - 41.15 Engine automation commands and the MCP server [Partial]. Where: View > Automation Link (the Connect to Claude panel: the link, Allow scripts from Automation, Set up Claude...
+    - 41.16 Our own build tool and compilers (off, not used by the... [Partial].
   - **You should see:** each listed thing opens and does what its name says (expected, not yet seen on Windows).
-  - **Known gaps:** see [docs/feature_map/41-build-tools-infra.md](../feature_map/41-build-tools-infra.md) (area 41, sections 41.1, 41.2, 41.3, 41.4, 41.5, 41.6, 41.7, 41.8, 41.9, 41.10, 41.11, 41.12): the Open line of each section. Not copied here so it cannot go stale.
+  - **Known gaps:** see [docs/feature_map/41-build-tools-infra.md](../feature_map/41-build-tools-infra.md) (area 41, sections 41.1, 41.2, 41.3, 41.4, 41.5, 41.6, 41.7, 41.8, 41.9, 41.10, 41.11, 41.12, 41.13, 41.14, 41.15, 41.16): the Open line of each section. Not copied here so it cannot go stale.
   - **Ask me like:** "which CMake flag builds the editor?", "add my new source file to the engine build"
 
 - [ ] **V-BX-S56** Area 56: Platform targets and store packaging (smoke test, steps unverified)

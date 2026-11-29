@@ -98,6 +98,15 @@ def safe_stdout(stream=None):
     return stream
 
 
+def failure_lines(text, limit=40):
+    """The lines of a test's output that say what failed, from anywhere in it (a long test's last 25 lines often
+    hold only its summary, so asset_streaming_stress on 2026-11-29 showed its timing table but not the failing check).
+    Matches the test framework's "FAIL:" lines, golden-image mismatches and sanitizer/assert reports."""
+    keys = ("FAIL:", "FAILED", "golden ", "Assertion", "ERROR: AddressSanitizer", "runtime error:", "terminate called")
+    out = [l for l in text.splitlines() if any(k in l for k in keys)]
+    return out[:limit]
+
+
 def run_one(item, default_timeout, dll_dir):
     name, argv, cwd, env, to, _, will_fail = item[:7]
     e = dict(os.environ); e.update(env)
@@ -145,6 +154,8 @@ def main(argv=None):
     failed = [r for r in results if r[1] != "passed"]
     for n, st, _, t in sorted(failed):  # show why in the job log itself (artifacts are not always reachable)
         print("##### FAILED %s: %s" % (n, st))
+        for line in failure_lines(t):
+            print("  ! " + line[:300])
         for line in t.splitlines()[-25:]:
             print("  | " + line[:300])
     sys.stdout.flush()
@@ -215,6 +226,10 @@ def self_test():
     print("  | path '\u00e4\u65e5\u672c'", file=cp1252)
     cp1252.flush()
     assert b"path" in raw.getvalue(), raw.getvalue()
+    t = "\n".join(["start"] + ["row %d" % i for i in range(60)] + ["  FAIL: x < y  (a.cpp:12)"] + ["tail %d" % i for i in range(30)])
+    fl = failure_lines(t)
+    assert fl == ["  FAIL: x < y  (a.cpp:12)"], fl
+    assert "FAIL:" not in "\n".join(t.splitlines()[-25:]), "the case this guards: the FAIL line is outside the last 25 lines"
     print("run_windows_tests self-test: ok")
     return 0
 

@@ -178,10 +178,10 @@ Areas: 17, 25, 48, 49. Rows ids start `V-LA-`. `V-LA-S<area>` rows are smoke tes
   - **Known partial:** needs an admin account; smoke level only.
 
 - [ ] **V-LA-S17** Area 17: Launcher & platform (smoke test, steps unverified)
-  - **Map:** [17](../feature_map/17-launcher-platform.md), 17 sub-areas, 17 built.
+  - **Map:** [17](../feature_map/17-launcher-platform.md), 20 sub-areas, 20 built.
   - **Steps:** (steps unverified: taken from the map, not clicked) open the program or window named for each sub-area below and try its main action.
     - 17.1 Launcher shell and updater [Works].
-    - 17.2 Accounts and sign-in [Works].
+    - 17.2 Accounts and sign-in [Works]. Where: the sign-in gate window when the editor starts without a confirmed session (17.2.9); the account page itself...
     - 17.3 Friends, following, parties [Works].
     - 17.4 Chat: DMs, groups, voice notes, calls, polls, GIFs, emoji [Works].
     - 17.5 Forums [Works].
@@ -192,13 +192,16 @@ Areas: 17, 25, 48, 49. Rows ids start `V-LA-`. `V-LA-S<area>` rows are smoke tes
     - 17.10 Steam and PlayFab [Works]. Where: View > Panels > Services (Steam: backend live or simulation, achievements, stats, leaderboard, cloud...
     - 17.11 Security plan SEC1 [Partial]. Where: Help > About (update signature line), launcher Settings > About
     - 17.12 Create page: projects, templates and Git [Works]. Where: the project opens in the editor; the starter templates are 1.6
-    - 17.13 Play page: library, web games, collections, playtime [Works].
+    - 17.13 Play page: library, web games, collections, playtime [Works]. Where: File > Build Game makes what the Play page lists
     - 17.14 Official game: install, update, publish [Works]. Where: File > Build Settings (Windows) builds the folder that gets published
     - 17.15 Multiplayer page and game link [Works].
     - 17.16 Crash reports (launcher side) [Partial]. Where: the editor writes the reports (15.9, 22.3.2)
     - 17.17 Platform layer ('okay::platform') and the own backend [Works].
+    - 17.18 Browser: our own web browser (page engine, the browser... [Basic].
+    - 17.19 OkayBackend: one backend layer for every program (Supabase... [Partial].
+    - 17.20 Site check: real sites through our own browser, failures... [Basic].
   - **You should see:** each listed thing opens and does what its name says (expected, not yet seen on Windows).
-  - **Known gaps:** see [docs/feature_map/17-launcher-platform.md](../feature_map/17-launcher-platform.md) (area 17, sections 17.1, 17.2, 17.3, 17.4, 17.5, 17.6, 17.7, 17.8, 17.9, 17.10, 17.11, 17.12, 17.13, 17.14, 17.15, 17.16, 17.17): the Open line of each section. Not copied here so it cannot go stale.
+  - **Known gaps:** see [docs/feature_map/17-launcher-platform.md](../feature_map/17-launcher-platform.md) (area 17, sections 17.1, 17.2, 17.3, 17.4, 17.5, 17.6, 17.7, 17.8, 17.9, 17.10, 17.11, 17.12, 17.13, 17.14, 17.15, 17.16, 17.17, 17.18, 17.19, 17.20): the Open line of each section. Not copied here so it cannot go stale.
   - **Ask me like:** "add a Tips card for the new feature", "the launcher says up to date but a newer release exists"
 
 - [ ] **V-LA-S25** Area 25: Project management (High) (smoke test, steps unverified)
@@ -206,7 +209,7 @@ Areas: 17, 25, 48, 49. Rows ids start `V-LA-`. `V-LA-S<area>` rows are smoke tes
   - **Steps:** (steps unverified: taken from the map, not clicked) open the program or window named for each sub-area below and try its main action.
     - 25.1 Templates [Works]. Where: File > New, launcher Create
     - 25.2 Project settings [Partial]. Where: Project Settings window, Build Settings dialog
-    - 25.3 Migration [Partial].
+    - 25.3 Migration [Partial]. Where: the version question when a project is opened; File > Project Upgrade... (upgrade again, Restore a backup)...
   - **You should see:** each listed thing opens and does what its name says (expected, not yet seen on Windows).
   - **Known gaps:** see [docs/feature_map/20-35-planned.md](../feature_map/20-35-planned.md) (area 25, sections 25.1, 25.2, 25.3): the Open line of each section. Not copied here so it cannot go stale.
   - **Ask me like:** "let users save their project as a template"; "add a Roguelike template to the Create page"

@@ -682,7 +682,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "add a What to look at note to each template"
 
 ### 51.2 Guided tutorials in the editor
-- **System:** Docs
+- **System:** Documentation
 - **What:** Step-by-step lessons inside the editor that highlight the thing to click and check that it was done.
 - **Parts:**
   - 51.2.1 Written guide - `docs/gameplay/making_a_game.md` - first game from an empty editor to a shipped one
@@ -703,7 +703,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "add a guided first lesson that checks my steps"
 
 ### 51.3 Welcome screen and tips
-- **System:** Docs
+- **System:** Documentation
 - **What:** A first-run screen with what to do next, recent projects and tips, and hints shown at the right moment.
 - **Parts:**
   - 51.3.1 Splash and Console welcome - `editor/main.cpp` - a splash screen and a "Welcome to OkaySpace" log line; per-project splash is customizable (25.2)
@@ -724,7 +724,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "add a Getting Started panel to empty projects"
 
 ### 51.4 Contextual help
-- **System:** Docs
+- **System:** Documentation
 - **What:** Open the right documentation page from any component or window.
 - **Parts:**
   - 51.4.1 Help menu - `editor/main.cpp` - Scripting Reference, Keyboard Shortcuts, About; node help in the visual script editor
@@ -913,8 +913,8 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 ## 54. Debug draw, gizmos, dev console and cheats
 
 ### 54.1 Debug draw API
-- **System:** Debug Draw and Dev Console - Lines and shapes drawn to show what the game is thinking, component gizmos, and an in-game console for commands.
-  Home: `engine/include/okay/Debug/`, `engine/include/okay/Core/DebugOverlay.hpp`. Entry: `engine/include/okay/Debug/Debug.hpp`. Also called: debug draw, gizmos, dev console, cheats, DebugOverlay. Fix: Move Core/DebugOverlay.hpp into Debug/ with a forwarding header.
+- **System:** Debug Drawing and Console - Lines and shapes drawn to show what the game is thinking, component gizmos, and an in-game console for typing commands and cheats.
+  Home: `engine/include/okay/Debug/`, `engine/include/okay/Core/DebugOverlay.hpp`. Entry: `engine/include/okay/Debug/Debug.hpp`. Also called: Debug Draw and Dev Console, debug draw, gizmos, dev console, cheats, DebugOverlay. Fix: Move Core/DebugOverlay.hpp into Debug/ with a forwarding header.
 - **What:** Draw lines, boxes, spheres and text in the world from code or scripts for a moment, to see what the game is thinking.
 - **Parts:**
   - 54.1.1 Physics debug records - `Physics/PhysicsDebug` - the physics step records contacts and query rays for the editor overlay when `Collect()` is on
@@ -935,7 +935,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "add a debug draw API and draw_line script builtin"
 
 ### 54.2 Gizmos for components
-- **System:** Debug Draw and Dev Console
+- **System:** Debug Drawing and Console
 - **What:** Components draw their own helper shapes in the Scene view (ranges, directions, areas), selected or always.
 - **Parts:**
   - 54.2.1 Hard-coded gizmos - `editor/main.cpp` - the editor draws helpers for specific components in its own code (selection outline, camera and light shapes under the View option "Gizmos", IK target helpers, spline handles)
@@ -956,7 +956,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "let components draw their own gizmos in the Scene view"
 
 ### 54.3 In-game dev console
-- **System:** Debug Draw and Dev Console
+- **System:** Debug Drawing and Console
 - **What:** A console inside the running game to type commands, change settings and print values.
 - **Parts:**
   - 54.3.1 Console and cvar model (merged #571) - `Core/Console`, `Core/Cvar` - command registry (`help`, `list`, `set`, `get`, `toggle`, `reset`, `history`, `echo`), cvars with ranges and change callbacks, saved persistent values, command-line `--cvar`
@@ -977,7 +977,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "add an in-game console toggled with the tilde key"
 
 ### 54.4 Cheats and debug commands
-- **System:** Debug Draw and Dev Console
+- **System:** Debug Drawing and Console
 - **What:** Commands such as god mode, give item, teleport, set time, available in development builds.
 - **Parts:**
   - 54.4.1 Cvar convention - `Core/Cvar` - the docs use `cheat.god` as an example name; no cheat is implemented
@@ -1137,7 +1137,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Docs:** -
 - **Tests:** none
 - **Status:** Planned - nothing for consoles exists.
-- **Exists today:** Renderers are software, OpenGL, Direct3D 11 and Direct3D 12 (Windows only); input is SDL.
+- **Exists today:** Renderers are software, OpenGL, Direct3D 11 and Direct3D 12 (Windows only); input and windows are our own `okay::platform` layer (SDL2 left on 2026-11-27).
 - **Suggested priority:** Low - console SDKs are under platform agreements and need dedicated work; listed only for completeness.
 - **Open:** first step: none until the owner decides; keeping platform code behind the `Platform/*` interfaces helps.
 - **Related:** 56.1, 8.2
@@ -1148,7 +1148,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 ## 57. Documentation website
 
 ### 57.1 Static documentation site
-- **System:** Docs
+- **System:** Documentation
 - **What:** A searchable website built from the Markdown docs, with navigation by topic, versions and links.
 - **Parts:**
   - 57.1.1 Markdown docs - `docs/README.md` - 59 Markdown pages in `docs/` grouped by task, with an index
@@ -1169,7 +1169,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "publish the docs folder as a searchable site"
 
 ### 57.2 Generated API reference
-- **System:** Docs
+- **System:** Documentation
 - **What:** Reference pages for C++ and script APIs that are always in step with the code.
 - **Parts:**
   - 57.2.1 Engine API from the binding table - `Script/EngineApi`, `docs/engine_api.md` - one entry per script property and method
@@ -1190,7 +1190,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "generate the builtins reference from the code"
 
 ### 57.3 Docs inside the editor
-- **System:** Docs
+- **System:** Documentation
 - **What:** Search and read documentation without leaving the editor.
 - **Parts:**
   - 57.3.1 Scripting Reference window - `editor/ScriptAssist.cpp` - reference and tutorial for scripts
@@ -1257,7 +1257,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "add benchmark scenes for objects, lights and agents"
 
 ### 58.3 Performance regression guard in CI
-- **System:** CI
+- **System:** Automatic Checks (CI)
 - **What:** CI compares benchmark results with a baseline and fails or warns when something gets slower.
 - **Parts:**
   - 58.3.1 CI jobs - `.github/workflows/ci.yml` - five jobs run tests, sanitizers, Windows cross-build, export check and web build; none records timings

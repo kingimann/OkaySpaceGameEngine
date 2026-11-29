@@ -19,7 +19,7 @@
   2. Open **View > Editors & Tools > Timeline (cutscenes)**.
   3. Press Play on the scene.
 - **See:** the camera sequence of the intro plays; the Timeline window shows its tracks.
-- **Partial:** the release may not ship `examples` yet (PR #887).
+- **Partial:** none known (the release ships the `examples` folder since PR #887, checked in `scripts/build-windows-dist.sh` on 2026-11-29).
 - **Link:** [cutscenes.md](../../gameplay/cutscenes.md)
 
 ### V-GP-003 Behavior tree example
@@ -29,7 +29,7 @@
   1. Open `examples/behavior_trees/subtree_demo.okayscene`.
   2. Open **View > Editors & Tools > Behavior Tree** and press Play.
 - **See:** the tree runs and the window shows which node is active.
-- **Partial:** the release may not ship `examples` yet (PR #887).
+- **Partial:** none known (the release ships the `examples` folder since PR #887, checked in `scripts/build-windows-dist.sh` on 2026-11-29).
 - **Link:** [behavior_trees.md](../../gameplay/behavior_trees.md)
 
 ### V-GP-004 Weapons window and arena
@@ -40,7 +40,7 @@
   2. Open **View > Editors & Tools > Weapons**.
   3. Press Play and fire.
 - **See:** the weapon from `weapons.okayweapon` fires; the Weapons window edits its numbers.
-- **Partial:** the release may not ship `examples` yet (PR #887).
+- **Partial:** none known (the release ships the `examples` folder since PR #887, checked in `scripts/build-windows-dist.sh` on 2026-11-29).
 - **Link:** [../../try_it.md](../../try_it.md)
 
 ### V-GP-005 Items, loot and recipes

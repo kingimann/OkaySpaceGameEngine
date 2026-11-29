@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `online/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (the file paths and links it names exist on main; the text itself was not re-checked against the code).
 
 Any OkaySpace game can run as its own **headless, authoritative game server**:
 the same player executable, with no window, GPU or audio. Players connect to it

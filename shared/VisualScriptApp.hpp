@@ -46,6 +46,7 @@ struct AppSettings {
     bool showHint = true;        ///< the one-line next-step hint at the bottom of the canvas
     int density = -1;            ///< View > Density in the program (0 Compact .. 2 Spacious; -1 not chosen). The editor keeps its own.
     int panel = 0;               ///< the panel under the canvas: 0 none, 1 Problems, 2 Navigator, 3 OkayScript, 4 Compare
+    int sideWidth = 0;           ///< the Details / Blocks pane's width in pixels, dragged by its left edge (0 = the default)
     std::string lastFolder;      ///< the folder that was open last (the program opens it again with no argument)
     std::vector<std::string> recentFiles;   ///< most recent first, at most 10
 
@@ -125,6 +126,10 @@ public:
     /// Open the Add Block list; a block picked from it goes at (worldX, worldY) in the graph's units.
     void OpenPalette(float worldX, float worldY);
     bool PaletteOpen() const;
+    /// The pane on the right has two tabs: 0 Details (the selected block's fields) and 1 Blocks (the Add Block list). Opening the
+    /// list (Space, Graph > Add Block..., a wire dropped on empty space) shows the Blocks tab; ShowSideTab(0) goes back to Details.
+    int SideTab() const;
+    void ShowSideTab(int tab);
     /// The list's search text, its rows as shown (titles) and taking one (Enter or a click does the same).
     void SetPaletteQuery(const std::string& query);
     /// Browse one topic of the list (as clicking it in the sidebar does): "Custom" lists the project's own nodes. False for no such topic.

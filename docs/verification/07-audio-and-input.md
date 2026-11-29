@@ -13,7 +13,7 @@ Areas: 7, 8. Rows ids start `V-AU-`. `V-AU-S<area>` rows are smoke tests built f
     2. In its section press **Beep** (a generated tone) or choose an audio file; tick **Play On Awake** and **Loop**.
     3. Press Play (Ctrl+P). Press **Stop** in the section, or stop the game.
   - **You should see (expected, not yet seen on Windows):** you hear a tone when the game starts, and it loops until stopped.
-  - **Known partial:** no log line says which decoder was used.
+  - **Known partial:** none known (there is one decoder per format, our own).
 
 - [ ] **V-AU-002** Audio Mixer
   - **Map:** 7. **Where:** editor, View menu
@@ -31,7 +31,7 @@ Areas: 7, 8. Rows ids start `V-AU-`. `V-AU-S<area>` rows are smoke tests built f
     1. Open `examples/spatial_audio/spatial_audio.okayscene` (the `examples` folder next to the launcher if your release ships it).
     2. Press Play and walk around the sources.
   - **You should see (expected, not yet seen on Windows):** the sound gets louder and pans left or right as you move. Play starts without a pause, and a second Play starts at once. There is no log line that shows sharing of the decoded clip.
-  - **Known partial:** the release may not ship `examples` yet (PR #887).
+  - **Known partial:** none known (the release ships the `examples` folder since PR #887, checked in `scripts/build-windows-dist.sh` on 2026-11-29).
   - **More:** [../../try_it.md](../try_it.md)
 
 - [ ] **V-AU-004** Keyboard, mouse and gamepad in Play (steps unverified)
@@ -40,7 +40,7 @@ Areas: 7, 8. Rows ids start `V-AU-`. `V-AU-S<area>` rows are smoke tests built f
     1. Open **Help > Keyboard Shortcuts** and read the list of default keys.
     2. Press Play on a Third Person scene and move with W A S D and the mouse; plug in a gamepad and use its sticks.
   - **You should see (expected, not yet seen on Windows):** the character moves with keys, mouse look and a gamepad.
-  - **Known partial:** gamepad support was only exercised through SDL on other machines; steps beyond the menu are unverified.
+  - **Known partial:** gamepads are read by our own platform backend (XInput / HID on Windows) since SDL2 left on 2026-11-27, never with a real pad on Windows by us; steps beyond the menu are unverified.
 
 - [ ] **V-AU-005** Touch controls on screen
   - **Map:** 8, 12. **Where:** editor, GameObject menu
@@ -65,7 +65,7 @@ Areas: 7, 8. Rows ids start `V-AU-`. `V-AU-S<area>` rows are smoke tests built f
   - **Map:** [8](../feature_map/08-input.md), 7 sub-areas, 7 built.
   - **Steps:** (steps unverified: taken from the map, not clicked) open the program or window named for each sub-area below and try its main action.
     - 8.1 Keyboard and mouse [Works].
-    - 8.2 Gamepad (SDL) [Works].
+    - 8.2 Gamepad [Works].
     - 8.3 Input actions and rebinding UI [Works]. Where: Add Component > UI > UI Keybind Field (Input Action, Gamepad and Direction Key fields)
     - 8.4 Cursor and touch [Works].
     - 8.5 Gameplay input blocking [Works].

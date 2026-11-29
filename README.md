@@ -12,10 +12,10 @@ OkaySpace is a game engine written in C++17. It comes as four parts:
 Releases are for **Windows** only for now. Linux and macOS builds are parked until the owner says otherwise (see
 [Platforms](#platforms)).
 
-The goal is to write every part ourselves. Most of the engine already is our own code. A few outside libraries are
-still in use while our replacements are finished (see [Our own code](#our-own-code)).
+The goal is to write every part ourselves. Almost all of the engine is our own code; the one outside library left in
+the build is libsodium, for encryption (see [Our own code](#our-own-code)).
 
-**Version on `main` when this page was written:** 2.903.3 (from `CMakeLists.txt`, 2026-11-23). What changed in each
+**Version on `main` when this page was last checked:** 2.904.1 (from `CMakeLists.txt`, 2026-11-29; the latest published release is 2.904.0). What changed in each
 release, in plain words: [dist/CHANGELOG.txt](dist/CHANGELOG.txt).
 
 ## Contents
@@ -111,15 +111,15 @@ keys and buttons) and on-screen touch controls. Docs: [input](docs/engine/input.
   [Visual Script format](docs/scripting/visual_scripting.md), [node list](docs/visual_scripting_nodes.md).
 - **Action Lists**: no-code rules, "when this happens, if this is true, do these steps".
 
-The old optional Lua and Mono C# backends were removed. A project that names them still loads; those scripts just do
-not run and say so. New C# (on the .NET runtime) and Lua (our own) are planned as alternatives next to OkayScript
-(`CLAUDE.md` rule 24c); neither is on main yet.
+The old optional Lua and Mono C# backends were removed. Their replacements are written by us: **Lua** scripts run on
+our own Lua 5.4 interpreter (`engine/src/Lua/`, [Lua](docs/scripting/lua.md)) and **JavaScript** scripts on our own
+JavaScript engine (`engine/src/JavaScript/`, [JavaScript](docs/scripting/javascript.md)), as alternatives next to
+OkayScript. Hosted C# on the .NET runtime (`CLAUDE.md` rule 24c) is not on main yet.
 
 **UI.** Two separate things. **Game UI** is the interface inside your game: a canvas with buttons, bars and the usual
 widgets, keyboard and gamepad focus, HTML/CSS-style documents, in-world UI and localization
-([in-game UI](docs/ui/in_game_ui.md)). **OkayUI** (`okayui/`) is our own UI toolkit that is replacing Dear ImGui in the
-editor and launcher: the Crash Log, Audio Mixer and History windows and the script editor's code view are OkayUI only,
-most other screens are still Dear ImGui ([OkayUI](docs/ui/own_ui_toolkit.md), [catalogue](docs/ui_catalogue.md)).
+([in-game UI](docs/ui/in_game_ui.md)). **OkayUI** (`okayui/`) is our own UI toolkit. Since 2026-11-27 it draws the whole
+editor and launcher; Dear ImGui is deleted ([OkayUI](docs/ui/own_ui_toolkit.md), [catalogue](docs/ui_catalogue.md)).
 
 **Audio.** AudioSource components mixed into stereo, mixer groups, WAV, OGG and MP3, music, 3D sound with echo,
 pitch that follows speed and muffling through walls. WAV files are read by our own decoder. Docs:
@@ -169,21 +169,21 @@ what is still outside code: [docs/status/THIRD_PARTY.md](docs/status/THIRD_PARTY
 
 **Ours and on by default:** the engine core, physics, our glTF and OBJ readers, our own readers for many other model
 formats (switched on 2026-11-17, and the only model readers since Assimp was removed on 2026-11-24), our own FBX reader (the only FBX
-reader since ufbx was deleted; it reads FBX 6.0 to 7.x), the texture library, and since 2.903.3 the OkayUI screens
-and Inspector and the OkayUI renderer (Settings > Experimental starts with every box ticked; untick one to go back), and
+reader since ufbx was deleted; it reads FBX 6.0 to 7.x), the texture library, OkayUI (the only UI toolkit of the editor and launcher since 2026-11-27), our own platform layer
+(window, input, audio, GL context; the only one since SDL2 was removed on 2026-11-27, desktop and web; the Win32 backend
+is cross-compiled and not yet run on real Windows), our own HTTP client on Linux (WinHTTP, part of Windows, on Windows), and
 our own WAV decoder (the only WAV reader since 2026-11-23).
 
-**Deleted on 2026-11-23:** ufbx, `SDL_LoadWAV` and the vendored ImGuiColorTextEdit text editor widget (the script
-editor uses our own `OkayUI::CodeEdit`).
+**Deleted:** ufbx, `SDL_LoadWAV` and the vendored ImGuiColorTextEdit text editor widget (2026-11-23; the script editor
+uses our own `OkayUI::CodeEdit`), Assimp (2026-11-24), curl (2026-11-25), SDL2 and Dear ImGui (2026-11-27).
 
-**HTTP:** every download and web call goes through one seam: WinHTTP (part of Windows) on Windows, our own HTTP client on
-Linux when switched on, and curl only as the last fallback.
+**HTTP:** every download and web call goes through one seam (`okay/Platform/NativeFetch.hpp`): WinHTTP on Windows, our
+own HTTP client on Linux. No program runs curl any more.
 
-**Ours but not the default yet:** the platform layer that replaces SDL2 (the Linux backend is tested, the Windows one
-is not yet), our own build tool `okay-build` (replaces CMake) and our own compiler work (outside CMake, CI and releases).
+**Ours but not the default yet:** our own build tool `okay-build` (to replace CMake) and our own compilers `okay-cc` and
+`okay-ms` (outside CMake, CI and releases, rule 24a).
 
-**Outside code still in use:** SDL2, Dear ImGui, curl (last HTTP fallback) and libsodium (Assimp was deleted on
-2026-11-24, ufbx and the vendored text editor widget on 2026-11-23). No new outside libraries or SDKs may be added.
+**Outside code still in use:** libsodium only. No new outside libraries or SDKs may be added.
 
 **The crypto exception.** Encryption cannot be replaced on our word: it needs an outside review first, and the owner
 decided on 2026-11-14 not to hire one. So **libsodium stays the default in every release**, our own `okay::crypto`
@@ -191,7 +191,8 @@ stays off, and release builds refuse to configure with our own crypto. Docs: [cr
 
 ## Download and update
 
-1. Download the latest Windows build from the GitHub Releases page (an installer or a zip).
+1. Download the latest Windows build (an installer or a zip; players get it from our own Supabase project, not GitHub,
+   `CLAUDE.md` rule 19b).
 2. Run **`OkaySpace.exe`**, the launcher. Everything else is in a `Tools/` folder next to it.
 3. Create a project, make a scene, press **Play**, then **File > Build Settings…** (Ctrl+B) to export a game.
 
@@ -219,7 +220,7 @@ repository's scripts and CI use; check `.github/workflows/ci.yml` for the curren
 **Linux development build and tests** (what CI's "Build & test (Ubuntu)" job runs):
 
 ```bash
-sudo apt-get install -y cmake g++ ninja-build libsdl2-dev
+sudo apt-get install -y cmake g++ ninja-build libx11-dev libxrandr-dev libgl-dev libasound2-dev
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOKAY_BUILD_SANDBOX=OFF -DOKAY_BUILD_LAUNCHER=OFF
 cmake --build build -j2
 ctest --test-dir build --output-on-failure -j4 --timeout 300
@@ -244,11 +245,11 @@ cmake --build build-editor -j2
 
 ```bash
 sudo apt-get install -y mingw-w64 cmake ninja-build
-export SDL2_MINGW_PREFIX=/path/to/SDL2-<ver>/x86_64-w64-mingw32   # from SDL2-devel-<ver>-mingw.tar.gz
+export OKAY_SODIUM_MINGW_PREFIX="$(scripts/fetch-libsodium-mingw.sh <dir>)"   # the pinned libsodium prebuilt (required)
 ./scripts/build-windows-dist.sh
 ```
 
-The output goes to `build-win-dist/`: `OkaySpace.exe` and `SDL2.dll` at the top, the rest in `Tools/`. The script's
+The output goes to `build-win-dist/`: `OkaySpace.exe` at the top, the rest in `Tools/` (no third-party DLL is bundled). The script's
 header lists its other settings.
 
 **Useful CMake options** (all in the top `CMakeLists.txt`):
@@ -258,11 +259,11 @@ header lists its other settings.
 | `OKAY_BUILD_TESTS` | ON | The unit tests (CTest). |
 | `OKAY_BUILD_SANDBOX` | ON | The sandbox demo game. |
 | `OKAY_BUILD_LAUNCHER` | ON | The self-updating launcher. |
-| `OKAY_BUILD_EDITOR` | OFF | The editor (needs SDL2 and OpenGL). |
-| `OKAY_BUILD_PLAYER` | OFF | The game player runtime (needs SDL2). |
+| `OKAY_BUILD_EDITOR` | OFF | The editor (needs OpenGL; on Linux the X11 development headers). |
+| `OKAY_BUILD_PLAYER` | OFF | The game player runtime. |
 | `OKAY_USE_SODIUM` | ON | Packet encryption with libsodium. |
 | `OKAY_OWN_CRYPTO` | OFF | Our own crypto instead of libsodium. Unreviewed; keep off. |
-| `OKAY_OWN_<FORMAT>` | mostly ON | Our own reader for one model or sound format. |
+| `OKAY_OWN_<FORMAT>` | ON (all but `OKAY_OWN_NDO`) | Our own reader for one model format; OFF means that format is not read. |
 
 `./launch.sh` (Linux) builds the launcher once and hands off to it. The other build scripts are in `scripts/`
 (web: `build-web.sh`, Xbox: `build-xbox-uwp.ps1` on Windows).

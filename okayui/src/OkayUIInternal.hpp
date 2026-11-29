@@ -669,6 +669,8 @@ extern Tex const kAtlasTex;
 extern int g_nfb;
 constexpr int kMaxFallbackFonts = 32;   // fonts (and the sized faces of fonts drawn sharp) a frame can draw text with
 extern okay::TtfFont* g_fbFonts[kMaxFallbackFonts];
+void fontRunsRewind(bool overlay, int nv);   // the vertex batch was taken back to `nv` (main or overlay layer)
+void fontRunsReset();
 extern unsigned g_frame;
 extern ColorSave g_colStack[64];
 extern int g_colTop;

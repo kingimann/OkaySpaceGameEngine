@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `online/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (`OKAY_WITH_PHOTON` is OFF in `engine/CMakeLists.txt`; a third-party SDK hook: stays off and is not extended, CLAUDE.md rule 19a).
 
 > Extension point only. It works only in a C++ build you make yourself with
 > Photon's SDK, and nothing in the editor or the scripts selects it. See

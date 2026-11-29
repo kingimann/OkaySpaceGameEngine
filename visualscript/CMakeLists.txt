@@ -23,7 +23,7 @@ add_executable(okay-visual-script
     ${CMAKE_SOURCE_DIR}/shared/FileDialog.cpp)   # File > Open > Browse...: the system's file dialog
 target_link_libraries(okay-visual-script PRIVATE okay_visual_script_app okay_ui_soft okay::engine)
 target_compile_features(okay-visual-script PRIVATE cxx_std_17)
-okay_win_version(okay-visual-script "OkaySpace Visual Script" "OkaySpaceVisualScript.exe")
+okay_win_version(okay-visual-script "OkaySpace Visual Script" "OkaySpaceVisualScript.exe" ICON "${CMAKE_SOURCE_DIR}/launcher/okayspace.ico")
 set_target_properties(okay-visual-script PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 if(WIN32)
     set_target_properties(okay-visual-script PROPERTIES OUTPUT_NAME "OkaySpaceVisualScript" WIN32_EXECUTABLE TRUE)

@@ -4,7 +4,7 @@
 >
 > **Status:** combined on 2026-11-20 from 4 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-20, paths and links against main.
+> **Last checked:** 2026-11-29 (paths, links and the code names in backticks exist on main; the behaviour text was not re-checked).
 
 ## Contents
 
@@ -474,7 +474,7 @@ loose limit (5 s) so it is not flaky.
 
 - Motorcycles still use the old rough generator (next in the order).
 - Characters: organic body exists from Medium up; styles, proportion sliders and clothing parts are not finished.
-- The silhouette limit is a floor, not proof that every style looks good. Pictures: a picture folder (pictures are no longer stored in the repository)
-  and `cars_three_quarter.png` (headless software renders).
+- The silhouette limit is a floor, not proof that every style looks good. The headless software renders made for this check
+  (`cars_three_quarter.png` among them) were never kept in the repository (rule 4b).
 - Parts that touch are tested by bounding boxes, not by exact surfaces.
 - Mesh and draw-call counts, caching by parameter hash and instancing are not done yet.

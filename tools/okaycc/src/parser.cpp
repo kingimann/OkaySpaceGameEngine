@@ -51,7 +51,7 @@ public:
     // which saves copying every token of the file each round.
     Parser(const std::vector<Token>& toks, Diagnostics& diags) : toks_(toks), diags_(diags) {
         dmi_.clear();
-        explicitCtors().clear();
+        explicitMembers().clear();
     }
     Parser(std::vector<Token>&& toks, Diagnostics& diags) : own_(std::move(toks)), toks_(own_), diags_(diags) {}
     Parser(const Parser&) = delete;
@@ -766,11 +766,14 @@ private:
     }
 
     // using X = T;  using namespace N;  using N::name;  ([dcl.typedef], [namespace.udir],
-    // [namespace.udecl]). An alias is a typedef. A using-directive is kept for the rest of the file
-    // (not only to the end of the block: a simplification) and searched after the scopes that
-    // contain a name; the checker searches it too. A using-declaration of a type is a typedef; of
-    // anything else, the checker maps the short name to the qualified one.
+    // [namespace.udecl]). An alias is a typedef. A using-directive at namespace scope is kept for
+    // the rest of the file (also before it: a simplification); one in a block holds to the end of
+    // the block ([namespace.udir] p1, [basic.scope.block]: parseCompound drops it, and the
+    // statement usingMarker leaves tells the checker). Both are searched after the scopes that
+    // contain a name. A using-declaration of a type is a typedef; of anything else, the checker
+    // maps the short name to the qualified one.
     std::vector<std::string> usingNs_;
+    std::vector<std::string> blockUsing_;  // the block-scope using-directives in force, outermost first
     std::map<std::string, std::string> usingDecl_;
     void parseUsing() {
         advance();  // using
@@ -793,7 +796,10 @@ private:
                 }
             }
             if (!knownNs_.count(full)) err("unknown namespace '" + name + "'");
-            else if (std::find(usingNs_.begin(), usingNs_.end(), full) == usingNs_.end()) usingNs_.push_back(full);
+            else if (std::find(usingNs_.begin(), usingNs_.end(), full) == usingNs_.end()) {
+                usingNs_.push_back(full);
+                if (bodyDepth_ > 0) blockUsing_.push_back(full);
+            }
             return;
         }
         if (!atEnd() && cur().kind == Tok::Ident && nextIs("=")) {
@@ -1112,6 +1118,7 @@ private:
         bool sawChar = false;
         bool sawVoid = false;
         bool uns = false;
+        bool sgn = false;  // `signed` written: signed char is not char ([basic.fundamental] p7)
         bool any = false;
         bool qualOnly = false;  // const or volatile seen; a class or typedef name may follow
         while (!atEnd()) {
@@ -1121,6 +1128,7 @@ private:
                 continue;
             }
             if (eatKw("signed")) {
+                sgn = true;
                 any = true;
                 continue;
             }
@@ -1194,6 +1202,8 @@ private:
                 return ty(Type::Kind::Int);
             }
             t->unsign = uns;
+            if (t->kind == Type::Kind::Char) t->signedChar = sgn && !uns;
+            if (t->kind == Type::Kind::Long) t->longLong = longs >= 2;
             return t;
         }
         if (!atEnd() && cur().kind == Tok::Ident && nextIs("::")) {
@@ -1290,9 +1300,11 @@ private:
             advance();
         }
         // The enumeration is a distinct type whose values and size are its underlying type's
-        // ([dcl.enum] p5, p7): the type after ':', else int (okay-cc does not widen an enumeration
-        // without one whose values do not fit an int). A named one carries its name (enumOf).
+        // ([dcl.enum] p5, p7): the type after ':', else int; an unscoped one without a fixed type
+        // is widened after its list when a value does not fit an int (below). A named one carries
+        // its name (enumOf).
         std::unique_ptr<Type> et = ty(Type::Kind::Int);
+        const bool fixedType = isP(":");
         if (eatP(":")) {
             auto under = parseBase();
             if (under && (under->kind == Type::Kind::Char || under->kind == Type::Kind::Short ||
@@ -1320,11 +1332,17 @@ private:
         if (!eatP("{")) return et;
         // The type of each enumerator's name, by the same keys as enums_ ([dcl.enum] p5: after
         // the '}' an enumerator has the enumeration's type).
+        std::vector<std::string> typedKeys;  // the enumTy_ keys this list set
         auto setEnumTy = [&](const std::string& key) {
             if (et->enumOf.empty()) enumTy_.erase(key);
-            else enumTy_[key] = cloneType(*et);
+            else {
+                enumTy_[key] = cloneType(*et);
+                typedKeys.push_back(key);
+            }
         };
         std::int64_t next = 0;
+        std::int64_t lowest = 0, highest = 0;
+        bool anyValue = false;
         std::vector<EnumSave> scopedSaved;
         std::map<std::string, std::unique_ptr<Type>> scopedTy;
         while (!atEnd() && !isP("}")) {
@@ -1340,6 +1358,9 @@ private:
                 if (e && evalConst(*e, v)) next = static_cast<std::int64_t>(v);
                 else err("enumerator is not a constant");
             }
+            if (!anyValue || next < lowest) lowest = next;
+            if (!anyValue || next > highest) highest = next;
+            anyValue = true;
             if (!scoped) {
                 enums_[name] = next;
                 enums_[qualify(name)] = next;
@@ -1396,6 +1417,35 @@ private:
         for (auto& kv : scopedTy) enumTy_[kv.first] = std::move(kv.second);
         expectP("}", "}");
         enumDef_ = true;
+        if (!fixedType && !scoped && anyValue && (lowest < -2147483647LL - 1 || highest > 2147483647LL)) {
+            // [dcl.enum] p7: an underlying type that can represent every value, not larger than int
+            // unless one does not fit an int or an unsigned int: unsigned int for 0 .. 2^32 - 1,
+            // else long (64 bits here, so every value read fits).
+            const bool uint32 = lowest >= 0 && highest <= 4294967295LL;
+            auto widen = [&](Type* t) {
+                if (!t) return;
+                t->kind = uint32 ? Type::Kind::Int : Type::Kind::Long;
+                t->unsign = uint32;
+            };
+            const std::string own = et->enumOf;
+            widen(et.get());
+            for (const std::string& k : typedKeys) {
+                auto it = enumTy_.find(k);
+                if (it != enumTy_.end()) widen(it->second.get());
+            }
+            if (!ename.empty()) {
+                if (!tscopes_.empty()) {
+                    auto it = tscopes_.back().find(ename);
+                    if (it != tscopes_.back().end() && it->second && it->second->enumOf == own) widen(it->second.get());
+                }
+                auto nt = nsTypedefs_.find(qualify(ename));
+                if (nt != nsTypedefs_.end() && nt->second && nt->second->enumOf == own) widen(nt->second.get());
+                if (memberEnum) {
+                    auto mt = memberTypes_.find(classStack_.back()->tag + "::" + ename);
+                    if (mt != memberTypes_.end()) widen(mt->second.get());
+                }
+            }
+        }
         return et;
     }
     // Give an enumerator expression made from enums_[key] its enumeration's type (e->ty, read by
@@ -3557,7 +3607,7 @@ private:
                 cp.name = "<ctor>";
                 auto fn = fnTypeOf(cd.params);
                 cp.mangled = mangleSpecial(tag, "C1", *fn);
-                if (isExplicit) explicitCtors().insert(cp.mangled);
+                if (isExplicit) explicitMembers().insert(cp.mangled);
                 cp.type = std::move(fn);
                 t->params.push_back(std::move(cp));
                 if (isP("{")) {
@@ -3686,6 +3736,7 @@ private:
                 }
                 field.vslot = slot;
                 field.pure = pure;
+                if (isExplicit && d.name.compare(0, 9, "operator ") == 0) explicitMembers().insert(field.mangled);
                 t->params.push_back(std::move(field));
                 if (isP("{")) {
                     auto decl = newMethodDecl(tag, t->params.back().mangled, *fieldType, fieldType->params,
@@ -4005,6 +4056,15 @@ private:
         for (const std::string& n : lastParams_) localNames_.push_back(n);
         lastParams_.clear();
         auto b = parseCompound();
+        if (b && bodyDepth_ > 1 && !blockUsing_.empty()) {
+            // A lambda's body is in the enclosing blocks: their using-directives hold in it, and it
+            // is checked as a function of its own, so it says so first.
+            Pos bp{b->line, b->col, b->file};
+            std::vector<std::unique_ptr<Stmt>> all;
+            for (const std::string& u : blockUsing_) all.push_back(usingMarker(u, bp));
+            for (auto& st : b->stmts) all.push_back(std::move(st));
+            b->stmts = std::move(all);
+        }
         dropLocals(localMark);
         --bodyDepth_;
         if (bodyDepth_ == 0) fnStatics_.clear();
@@ -7527,6 +7587,10 @@ private:
         return false;
     }
 
+    // "\x01usingns:N" as a statement: the checker sees namespace N from here to the end of the block.
+    std::unique_ptr<Stmt> usingMarker(const std::string& ns, const Pos& p) {
+        return sExpr(eName("\x01" "usingns:" + ns, p), p);
+    }
     std::unique_ptr<Stmt> parseCompound() {
         Guard nest(*this);
         if (!nest) {
@@ -7538,6 +7602,7 @@ private:
         expectP("{", "{");
         tscopes_.emplace_back();
         std::size_t localMark = localNames_.size();
+        const std::size_t usingMark = usingNs_.size(), blockUsingMark = blockUsing_.size();
         auto s = std::make_unique<Stmt>();
         s->kind = Stmt::Kind::Block;
         s->line = saved.line;
@@ -7550,7 +7615,10 @@ private:
                 err("'" + cur().text + "' is not in this subset");
                 syncSemi();
             } else if (isKw("using")) {
+                Pos up = here();
+                const std::size_t had = blockUsing_.size();
                 parseUsing();
+                if (blockUsing_.size() > had) s->stmts.push_back(usingMarker(blockUsing_.back(), up));
             } else if (!atEnd() && isTypeKw(cur()) && !typeThenExprStmt(i_)) {
                 parseDeclInto(s->stmts, false);
             } else {
@@ -7569,6 +7637,11 @@ private:
         if (!dscopes_.empty()) dscopes_.pop_back();
         if (!tscopes_.empty()) tscopes_.pop_back();
         dropLocals(localMark);
+        if (blockUsing_.size() > blockUsingMark) {
+            // the block's using-directives end with it
+            blockUsing_.resize(blockUsingMark);
+            if (usingNs_.size() > usingMark) usingNs_.resize(usingMark);
+        }
         return s;
     }
 

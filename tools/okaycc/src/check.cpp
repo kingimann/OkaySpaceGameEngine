@@ -457,8 +457,9 @@ private:
             if (e.litRank > 0) r.type = prim(Type::Kind::Long);
             else if (!e.litUnsigned && e.ival > 0x7fffffffull) r.type = prim(Type::Kind::Long);
             else r.type = prim(Type::Kind::Int);
-            if (e.litUnsigned || (e.litRank == 0 && e.ival > 0xffffffffull)) r.type.mut()->unsign = true;
+            if (e.litUnsigned || (e.litRank == 0 && e.ival > 0x7fffffffffffffffull)) r.type.mut()->unsign = true;
             if (e.litUnsigned && e.ival > 0xffffffffull) r.type.mut()->kind = Type::Kind::Long;
+            if (e.litRank == 2) r.type.mut()->longLong = true;  // 1LL, 1ULL ([lex.icon] p3)
             r.nullc = e.ival == 0;
             return r;
         case Expr::Kind::Float:
@@ -632,7 +633,7 @@ private:
                         }
                     }
                 }
-                for (const std::string& u : tu_->usingNs) {
+                for (const std::string& u : usingList()) {
                     ET hit2 = lookup(u + "::" + e.text, e.line, e.col, true);
                     if (!hit2.bad) {
                         e.text = u + "::" + e.text;
@@ -677,7 +678,8 @@ private:
             // sizeof(type) has no operand: only its type (it was taken for an error that was not
             // reported, which stopped the check of the arguments after it).
             if (!need(0) && !(e.text == "sizeof" && e.ty)) return bad(e.line, e.col);
-            if (e.text == "!" || e.text == "-" || e.text == "+" || e.text == "~") convertIfNeeded(*e.kids[0]);
+            if (e.text == "!") convertIfNeeded(*e.kids[0], nullptr, Conv::ToBool);
+            else if (e.text == "-" || e.text == "+" || e.text == "~") convertIfNeeded(*e.kids[0]);
             if (e.text == "sizeof") {
                 if (e.ty && hasDecltype(e.ty.get()) && !resolveDecltype(e.ty)) return bad(e.line, e.col);
                 if (e.ty) {
@@ -821,7 +823,7 @@ private:
             return checkAssign(e);
         case Expr::Kind::Cond: {
             if (!need(0) || !need(1) || !need(2)) return bad(e.line, e.col);
-            convertIfNeeded(*e.kids[0]);
+            convertIfNeeded(*e.kids[0], nullptr, Conv::ToBool);
             ET c = decay(checkExpr(*e.kids[0]));
             ET a = decay(checkExpr(*e.kids[1]));
             ET b = decay(checkExpr(*e.kids[2]));
@@ -914,6 +916,7 @@ private:
                 auto rt = prim(al || bl ? Type::Kind::Long : Type::Kind::Int);
                 if (al || bl) rt->unsign = (al && at->unsign) || (bl && bt->unsign);
                 else rt->unsign = (at->kind == Type::Kind::Int && at->unsign) || (bt->kind == Type::Kind::Int && bt->unsign);
+                rt->longLong = (al && at->longLong) || (bl && bt->longLong);  // [conv.rank] p1.4
                 if (rt->kind == Type::Kind::Long)
                     for (int bi = 1; bi <= 2; ++bi) {
                         const Type* t = bi == 1 ? at : bt;
@@ -1219,7 +1222,19 @@ private:
             }
             // (int)obj for a class with a conversion function: obj.operator int() first
             // ([expr.cast], [class.conv.fct]).
-            if (e.ty->kind != Type::Kind::Struct && e.ty->kind != Type::Kind::Void) convertTo(*e.kids[0], e.ty.get());
+            if (e.ty->kind != Type::Kind::Struct && e.ty->kind != Type::Kind::Void)
+                convertTo(*e.kids[0], e.ty.get(), Conv::Explicit);
+            if (e.ty->kind == Type::Kind::Struct && !e.ty->tag.empty()) {
+                // static_cast<std::string>(w) with W's (explicit) operator std::string ([expr.static.cast]
+                // p4, [class.conv.fct] p2): w.operator std::string(), then the cast of a string.
+                ++quiet_;
+                ET src = decay(checkExpr(*e.kids[0]));
+                --quiet_;
+                const Type* sc = !src.bad && src.type && src.type->kind == Type::Kind::Struct ? canonOf(src.type.get()) : nullptr;
+                const Type* tc = canonOf(e.ty.get());
+                if (sc && tc && sc->tag != tc->tag && !derivedFrom(*sc, *tc))
+                    convertIfNeeded(*e.kids[0], e.ty.get(), Conv::Explicit);
+            }
             ET inner = decay(checkExpr(*e.kids[0]));
             if (inner.bad) return bad(e.line, e.col);
             // (B *)d and (D *)b with B a base after the primary one: the address moves
@@ -2063,6 +2078,26 @@ private:
                     const Type* pt = cand.fn->params[i].type.get();
                     if (pt && !deduceArg(*pt, types[i], cand, b)) ok = false;
                     if (pt && ok && !hasPlaceholder(*pt) && fitScore(*pt, decay(copyET(types[i]))) < 0) ok = false;
+                    // A parameter of a class template (const basic_string<C> &) takes only a class:
+                    // a number gives no deduction for it ([temp.deduct.call] p4), so x + 1 with x
+                    // of a class that converts to int is no use of operator+(C, const basic_string<C> &).
+                    const Type* pb = bare(pt);
+                    const Type* ab = bare(types[i].type.get());
+                    // (and only an instance of that template, or a class with a base, which may be one)
+                    if (pt && ok && pb && pb->kind == Type::Kind::Struct && !pb->tag.empty() && pb->tag[0] != '\x02' &&
+                        pb->tag.find('\x02') != std::string::npos && pb->tag.find('<') != std::string::npos) {
+                        const Type* ac = ab && ab->kind == Type::Kind::Struct ? canonOf(ab) : nullptr;
+                        if (!ac) {
+                            ok = false;
+                        } else if (ac->base.empty()) {
+                            const std::string name = pb->tag.substr(0, pb->tag.find('<') + 1);
+                            const std::string& at = ac->tag;
+                            const std::size_t lt = at.find('<');
+                            const std::size_t start = lt == std::string::npos ? std::string::npos : at.rfind("::", lt);
+                            const std::size_t from = start == std::string::npos ? 0 : start + 2;
+                            if (lt == std::string::npos || at.compare(from, name.size(), name) != 0) ok = false;
+                        }
+                    }
                 }
                 for (std::size_t i = 0; i < b.size() && ok; ++i)
                     if (!b[i]) ok = false;
@@ -2247,9 +2282,14 @@ private:
         e.checked.reset();
         return true;
     }
+    // How an object is converted ([class.conv.fct] p2): implicitly (copy-initialization, an
+    // argument, an operand), contextually to bool (a condition, !, &&, ||, the first operand of
+    // ?:, [conv] p4), or explicitly (a cast). An explicit conversion function counts only for the
+    // last two.
+    enum class Conv { Implicit, ToBool, Explicit };
     // convertIfNeeded, or genericToPointer when the wanted type is a pointer to a function.
-    void convertTo(Expr& e, const Type* want) {
-        if (!genericToPointer(e, want)) convertIfNeeded(e);
+    void convertTo(Expr& e, const Type* want, Conv how = Conv::Implicit) {
+        if (!genericToPointer(e, want)) convertIfNeeded(e, want, how);
     }
     // The class has a conversion function (operator T, [class.conv.fct]).
     bool hasConversionFn(const Type& cls) {
@@ -2259,7 +2299,7 @@ private:
             if (f.name.compare(0, 9, "operator ") == 0 && !f.mangled.empty()) return true;
         return false;
     }
-    void convertIfNeeded(Expr& e) {
+    void convertIfNeeded(Expr& e, const Type* want = nullptr, Conv how = Conv::Implicit) {
         auto isCall = [](const Expr& x) {
             return x.kind == Expr::Kind::Call || (x.kind == Expr::Kind::Unary && x.text == "*" && !x.kids.empty() &&
                                                   x.kids[0] && x.kids[0]->kind == Expr::Kind::Call) ||  // *f(): T&
@@ -2289,12 +2329,24 @@ private:
         if (probe.bad || !probe.type || probe.type->kind != Type::Kind::Struct || (!probe.lvalue && !call)) return;
         const Type* st = canonOf(probe.type.get());
         if (!st) return;
+        // The conversion function: of those that count here, one whose type is the wanted one
+        // (bool for a condition), else the first ([over.match.conv] p1; the ranking of the others
+        // is not done).
+        if (want && want->kind == Type::Kind::Reference && want->inner) want = want->inner.get();
         const Param* conv = nullptr;
-        for (const Param& f : st->params)
-            if (f.name.compare(0, 9, "operator ") == 0 && !f.mangled.empty()) {
-                conv = &f;
-                break;
-            }
+        const Param* exact = nullptr;
+        for (const Param& f : st->params) {
+            if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty()) continue;
+            if (how == Conv::Implicit && explicitMembers().count(f.mangled)) continue;
+            if (!conv) conv = &f;
+            const Type* rt = f.type ? f.type->inner.get() : nullptr;
+            if (rt && rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+            if (!exact && rt &&
+                ((want && sameType(*rt, *want)) || (!want && how == Conv::ToBool && rt->kind == Type::Kind::Bool)))
+                exact = &f;
+        }
+        if (exact) conv = exact;
+        else if (want && want->kind == Type::Kind::Struct) return;  // a class only from its own conversion
         if (!conv) return;
         auto self = std::make_unique<Expr>();
         self->kind = e.kind;
@@ -2456,8 +2508,11 @@ private:
 
     ET checkBin(Expr& e) {
         if (e.kids.size() < 2 || !e.kids[0] || !e.kids[1]) return bad(e.line, e.col);
-        convertIfNeeded(*e.kids[0]);
-        convertIfNeeded(*e.kids[1]);
+        {
+            const Conv how = e.text == "&&" || e.text == "||" ? Conv::ToBool : Conv::Implicit;
+            convertIfNeeded(*e.kids[0], nullptr, how);
+            convertIfNeeded(*e.kids[1], nullptr, how);
+        }
         ET a = decay(checkExpr(*e.kids[0]));
         ET b = decay(checkExpr(*e.kids[1]));
         if (a.bad || b.bad || !a.type || !b.type) return bad(e.line, e.col);
@@ -2492,11 +2547,15 @@ private:
             auto t = prim(xl || yl ? Type::Kind::Long : Type::Kind::Int);
             if (xl || yl) t->unsign = (xl && x.unsign) || (yl && y.unsign);
             else t->unsign = (xi && x.unsign) || (yi && y.unsign);
+            // long long has the greater rank ([conv.rank] p1.4): long + long long is long long,
+            // and unsigned long + long long is unsigned long long ([expr.arith.conv] p1.5.5).
+            t->longLong = (xl && x.longLong) || (yl && y.longLong);
             return t;
         };
         auto promoted = [&](const Type& x) {
             auto t = prim(x.kind == Type::Kind::Long ? Type::Kind::Long : Type::Kind::Int);
             t->unsign = (x.kind == Type::Kind::Long || x.kind == Type::Kind::Int) && x.unsign;
+            t->longLong = x.kind == Type::Kind::Long && x.longLong;
             return t;
         };
         if (op == "+" ) {
@@ -2651,7 +2710,7 @@ private:
         const Type* cls = canonOf(p);
         if (!cls) return false;
         for (const Param& c : cls->params) {
-            if (c.name != "<ctor>" || !c.type || c.type->params.empty() || explicitCtors().count(c.mangled)) continue;
+            if (c.name != "<ctor>" || !c.type || c.type->params.empty() || explicitMembers().count(c.mangled)) continue;
             if (!fitsWithDefaults(*c.type, 1) && c.type->params.size() != 1) continue;
             const Type* a0 = c.type->params[0].type.get();
             if (!a0) continue;
@@ -2747,7 +2806,9 @@ private:
             if (convertsByCtor(*arg.type, param)) return 6;
             if (const Type* ac = canonOf(arg.type.get()))
                 for (const Param& f : ac->params) {
-                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner) continue;
+                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner ||
+                        explicitMembers().count(f.mangled))  // not an implicit conversion ([class.conv.fct] p2)
+                        continue;
                     const Type* rt = f.type->inner.get();
                     if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
                     if (rt->kind == Type::Kind::Struct && sameType(*rt, param)) return 6;
@@ -2761,7 +2822,9 @@ private:
             // operator int): a user-defined conversion ([over.ics.user]), the worst rank.
             if (const Type* ac = canonOf(arg.type.get()))
                 for (const Param& f : ac->params) {
-                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner) continue;
+                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner ||
+                        explicitMembers().count(f.mangled))  // not an implicit conversion ([class.conv.fct] p2)
+                        continue;
                     const Type* rt = f.type->inner.get();
                     if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
                     if (rt->kind != Type::Kind::Struct && rt->kind != Type::Kind::Pointer) return 6;
@@ -3290,7 +3353,7 @@ private:
         if (!T || from.kind != Type::Kind::Struct) return false;
         for (const Param& p : T->params) {
             if (p.name != "<ctor>" || !p.type || p.type->params.size() != 1 || !p.type->params[0].type ||
-                explicitCtors().count(p.mangled))
+                explicitMembers().count(p.mangled))
                 continue;
             if (p.mangled.compare(0, 7, "\x01" "mtmpl:") == 0) return true;
             const Type* pt = p.type->params[0].type.get();
@@ -3314,7 +3377,7 @@ private:
             if (p.name != "<ctor>" || !p.type || p.type->params.size() != 1 || !p.type->params[0].type) continue;
             // (every use is a copy-initialization: an explicit constructor is not a converting one,
             // [class.conv.ctor] p1, [over.match.copy] p1)
-            if (explicitCtors().count(p.mangled)) continue;
+            if (explicitMembers().count(p.mangled)) continue;
             const Type* pt = p.type->params[0].type.get();
             if (pt->kind == Type::Kind::Reference && pt->inner && pt->inner->kind == Type::Kind::Struct &&
                 pt->inner->tag == T->tag)
@@ -5213,7 +5276,7 @@ private:
     // namespace richtext_detail;` makes richtext_detail::ParseColor(s, style) a candidate beside
     // an okay::ParseColor(s) of the same file. True when it chose (e's callee is renamed).
     bool usingOverload(Expr& e, std::string name) {
-        if (!tu_ || tu_->usingNs.empty() || scopeOf(name) > 0) return false;
+        if (!tu_ || usingList().empty() || scopeOf(name) > 0) return false;
         if (std::size_t cut = name.rfind("::"); cut != std::string::npos) {
             // (the parser names a function of an enclosing namespace by its qualified name)
             const std::string pre = name.substr(0, cut);
@@ -5252,7 +5315,7 @@ private:
             if (sc.empty()) break;
             sc = outerScope(sc);
         }
-        for (const std::string& u : tu_->usingNs)
+        for (const std::string& u : usingList())
             if (addFrom(u + "::" + name)) ++sources;
         if (sources < 2) return false;
         const Param* pick = pickOverload(cands, e, 1);
@@ -5290,8 +5353,9 @@ private:
         if (it == overloads_.end() && tu_ && name.find("::") == std::string::npos && scopeOf(name) < 0) {
             auto ud = tu_->usingDecl.find(name);
             if (ud != tu_->usingDecl.end()) it = overloads_.find(ud->second);
-            for (std::size_t k = 0; it == overloads_.end() && k < tu_->usingNs.size(); ++k)
-                it = overloads_.find(tu_->usingNs[k] + "::" + name);
+            const std::vector<std::string> ul = usingList();
+            for (std::size_t k = 0; it == overloads_.end() && k < ul.size(); ++k)
+                it = overloads_.find(ul[k] + "::" + name);
         }
         if (it == overloads_.end()) return;
         if (scopeOf(name) > 0) return;  // a local of that name hides the functions
@@ -6756,9 +6820,12 @@ private:
         temps_.clear();
         std::vector<LamCtx> savedLam = std::move(lamStack_);
         lamStack_.clear();
+        std::vector<std::string> savedUsing = std::move(blockUsing_);
+        blockUsing_.clear();
         const int savedLoops = loops_, savedSwitches = switches_, savedQuiet = quiet_, savedBase = quietBase_;
         loops_ = switches_ = quiet_ = quietBase_ = 0;
         body();
+        blockUsing_ = std::move(savedUsing);
         loops_ = savedLoops;
         switches_ = savedSwitches;
         quiet_ = savedQuiet;
@@ -6844,7 +6911,7 @@ private:
     }
 
     void checkCond(Expr& e) {
-        convertIfNeeded(e);
+        convertIfNeeded(e, nullptr, Conv::ToBool);
         ET c = decay(checkExpr(e));
         if (!c.bad && c.type && !scalar(*c.type)) err(e.line, e.col, "condition is not a scalar");
     }
@@ -7017,11 +7084,32 @@ private:
         for (auto& dt : dtors) out.push_back(std::move(dt));
     }
 
-    // The statements of a block, in the scope the caller opened.
+    // The namespaces of the using-directives in force ([namespace.udir] p2): those at namespace
+    // scope (the parser's list) and then those of the enclosing blocks (the parser's "usingns:"
+    // statements, blockUsing_, ended with their block).
+    // (A copy: a lookup made while one list is walked may ask again.)
+    std::vector<std::string> blockUsing_;
+    std::vector<std::string> usingList() const {
+        if (!tu_) return {};
+        std::vector<std::string> all = tu_->usingNs;
+        for (const std::string& u : blockUsing_)
+            if (std::find(all.begin(), all.end(), u) == all.end()) all.push_back(u);
+        return all;
+    }
+    // The statements of a block, in the scope the caller opened. Its using-directives end with it.
     void checkStmts(Stmt& block) {
         std::vector<std::unique_ptr<Stmt>> out;
+        const std::size_t usingMark = blockUsing_.size();
         for (auto& st : block.stmts) {
             if (!st) continue;
+            if (st->kind == Stmt::Kind::Expr && st->expr && st->expr->kind == Expr::Kind::Name &&
+                st->expr->text.compare(0, 9, "\x01" "usingns:") == 0) {
+                blockUsing_.push_back(st->expr->text.substr(9));
+                st->kind = Stmt::Kind::Empty;
+                st->expr.reset();
+                out.push_back(std::move(st));
+                continue;
+            }
             std::vector<TempInfo> outer = std::move(temps_);
             temps_.clear();
             checkStmt(*st);
@@ -7034,6 +7122,7 @@ private:
             flushTemps(out, std::move(st), mine);
         }
         block.stmts = std::move(out);
+        blockUsing_.resize(usingMark);
     }
 
     std::set<std::string> voidRv_;  // hidden return values (__rvN) of a void call: dropped

@@ -351,6 +351,11 @@ int PutEnvUtf8(const std::string& entry) {
     return rc == 0 ? 0 : FailFromLinux();
 }
 int MSABI PutEnv(const char* entry) { return entry ? PutEnvUtf8(entry) : (Errno() = kEINVAL, -1); }
+// _putenv_s(name, value): returns an errno value (0 on success); an empty value removes the variable.
+int MSABI PutEnvS(const char* name, const char* value) {
+    if (!name || !value || !*name || std::strchr(name, '=')) { Errno() = kEINVAL; return kEINVAL; }
+    return PutEnvUtf8(std::string(name) + "=" + value) == 0 ? 0 : Errno();
+}
 int MSABI WPutEnv(const char16_t* entry) { return entry ? PutEnvUtf8(Utf16ToUtf8(entry)) : (Errno() = kEINVAL, -1); }
 
 // ---- locale: only the "C" locale exists ----
@@ -531,7 +536,7 @@ const Export kStart[] = {
     X("_assert", &Assert), X("_wassert", &WAssert), X("signal", &Signal), X("raise", &Raise),
     X("malloc", &Malloc), X("calloc", &Calloc), X("realloc", &Realloc), X("free", &Free),
     X("_aligned_malloc", &AlignedMalloc), X("_aligned_free", &Free),
-    X("getenv", &GetEnv), X("_wgetenv", &WGetEnv), X("_putenv", &PutEnv), X("_wputenv", &WPutEnv),
+    X("getenv", &GetEnv), X("_wgetenv", &WGetEnv), X("_putenv", &PutEnv), X("_putenv_s", &PutEnvS), X("_wputenv", &WPutEnv),
     X("localeconv", &LocaleConv), X("setlocale", &SetLocale), X("_wsetlocale", &WSetLocale),
     X("___lc_codepage_func", &LcCodepage), X("___mb_cur_max_func", &MbCurMax), X("__mb_cur_max", &gMbCurMax),
     X("_lock", &Lock), X("_unlock", &Unlock),

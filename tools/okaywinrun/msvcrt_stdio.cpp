@@ -445,6 +445,11 @@ uint16_t MSABI Fgetwc(MsFile* f) {
     const int c = Fgetc(f);
     return c < 0 ? 0xFFFF : static_cast<uint16_t>(c);
 }
+// ungetwc: puts one character back; on a narrow stream it must fit in one byte (the "C" locale), as fgetwc read it.
+uint16_t MSABI Ungetwc(uint16_t c, MsFile* f) {
+    if (c == 0xFFFF || c > 0xFF) return 0xFFFF;
+    return Ungetc(c, f) < 0 ? 0xFFFF : c;
+}
 int MSABI Fputws(const char16_t* text, MsFile* f) {
     if (!text) { Errno() = kEINVAL; return -1; }
     for (; *text; ++text)
@@ -778,7 +783,7 @@ const Export kStdio[] = {
     X("fputs", &Fputs), X("puts", &Puts), X("putchar", &Putchar), X("_fputchar", &Putchar), X("fgetc", &Fgetc),
     X("getc", &Fgetc), X("getchar", &Getchar), X("_fgetchar", &Getchar), X("fgets", &Fgets), X("ungetc", &Ungetc),
     X("_filbuf", &Filbuf), X("_flsbuf", &Flsbuf), X("fputwc", &Fputwc), X("putwc", &Fputwc), X("fgetwc", &Fgetwc),
-    X("getwc", &Fgetwc), X("fputws", &Fputws),
+    X("getwc", &Fgetwc), X("ungetwc", &Ungetwc), X("fputws", &Fputws),
     X("fseek", &Fseek), X("_fseeki64", &FseekI64), X("ftell", &Ftell), X("_ftelli64", &FtellI64),
     X("fgetpos", &Fgetpos), X("fsetpos", &Fsetpos), X("rewind", &Rewind), X("feof", &Feof), X("ferror", &Ferror),
     X("clearerr", &Clearerr), X("_fileno", &Fileno), X("fflush", &Fflush), X("_flushall", &FlushAll),

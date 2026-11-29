@@ -322,6 +322,34 @@ int WINAPI IoctlSocket(SOCKET s, int32_t cmd, uint32_t* arg) {
     return Fail();
 }
 
+// WSAIoctl: FIONBIO and FIONREAD as ioctlsocket does them (a 4-byte input or output), and SIO_UDP_CONNRESET
+// (0x9800000C, a 4-byte BOOL): whether a UDP socket reports a port-unreachable reply as WSAECONNRESET on its next
+// receive. An unconnected Linux UDP socket never reports one, which is the "off" setting programs ask for; asking for
+// "on" is accepted too (the report only exists on Windows). Overlapped calls are not supported. Other codes:
+// WSAEOPNOTSUPP. Written from Microsoft's WSAIoctl and "Winsock IOCTLs" pages.
+int WINAPI WSAIoctl(SOCKET s, uint32_t code, void* in, uint32_t inLen, void* out, uint32_t outLen, uint32_t* returned,
+                    void* overlapped, void* completion) {
+    if (Fd(s) < 0) { errno = EBADF; return Fail(); }
+    if (overlapped || completion) { SetLastErrorValue(10045); return kSocketError; }  // WSAEOPNOTSUPP
+    if (returned) *returned = 0;
+    if (code == 0x8004667Eu) {  // FIONBIO
+        if (!in || inLen < 4) { errno = EFAULT; return Fail(); }
+        return IoctlSocket(s, static_cast<int32_t>(code), static_cast<uint32_t*>(in));
+    }
+    if (code == 0x4004667Fu) {  // FIONREAD
+        if (!out || outLen < 4) { errno = EFAULT; return Fail(); }
+        const int rc = IoctlSocket(s, static_cast<int32_t>(code), static_cast<uint32_t*>(out));
+        if (rc == 0 && returned) *returned = 4;
+        return rc;
+    }
+    if (code == 0x9800000Cu) {  // SIO_UDP_CONNRESET
+        if (!in || inLen < 4) { errno = EFAULT; return Fail(); }
+        return Ok(0);
+    }
+    SetLastErrorValue(10045);
+    return kSocketError;
+}
+
 // Windows' fd_set: a count, then up to 64 SOCKETs. struct timeval: two 32-bit longs.
 struct WinFdSet {
     uint32_t fd_count;
@@ -498,7 +526,7 @@ const Export kWinsock[] = {
     X("connect", &Connect), X("listen", &Listen), X("accept", &Accept), X("send", &Send), X("recv", &Recv),
     X("sendto", &SendTo), X("recvfrom", &RecvFrom), X("getsockname", &GetSockName), X("getpeername", &GetPeerName),
     X("shutdown", &Shutdown), X("setsockopt", &SetSockOpt), X("getsockopt", &GetSockOpt),
-    X("ioctlsocket", &IoctlSocket), X("select", &Select), X("__WSAFDIsSet", &WSAFDIsSet), X("htons", &Htons),
+    X("ioctlsocket", &IoctlSocket), X("WSAIoctl", &WSAIoctl), X("select", &Select), X("__WSAFDIsSet", &WSAFDIsSet), X("htons", &Htons),
     X("ntohs", &Ntohs), X("htonl", &Htonl), X("ntohl", &Ntohl), X("inet_addr", &InetAddr), X("inet_ntoa", &InetNtoa),
     X("inet_pton", &InetPton), X("inet_ntop", &InetNtop), X("gethostname", &GetHostName),
     X("getaddrinfo", &GetAddrInfo), X("freeaddrinfo", &FreeAddrInfo),

@@ -4,7 +4,7 @@
 >
 > **Status:** combined on 2026-11-20 from 2 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-23, after the input systems were combined into one (section below).
+> **Last checked:** 2026-11-29 (paths, test names, `OKAY_` variables and the SDL notes; the input systems were combined into one on 2026-11-23, section below).
 
 ## Contents
 
@@ -98,7 +98,7 @@ pieces existed but were not connected. Nothing here was run on Windows, in a rea
    (`MouseWheelX`, `FeedMouseWheelX`). Bindings: `mouse:x1`, `mouse:x2` ("Mouse 4", "Mouse 5"), `wheel:left`,
    `wheel:right`. The player feeds them (`InputMouseMask`, `InputMouseButton` in `PlatformKeys.hpp`); the Keybind Field
    captures a side button. The editor's Play builds its own mask and still feeds three buttons and no sideways wheel
-   (the editor is Claude 2's lane). The input recorder keeps the side buttons (they are in the mask) but not the
+   (the editor was Claude 2's lane then). The input recorder keeps the side buttons (they are in the mask) but not the
    sideways wheel.
 4. **Guide button.** `Input::PadGuide` (16, after RT; the old ids did not move), `pad:guide` (also `pad:home`), fed by
    `FeedPadAt` from `platform::GamepadButton::Guide` or a mapping's `LBtGuide`. Names: "PS", "Home", "Steam", "Guide".
@@ -125,7 +125,7 @@ Not a guide. Where things are and what is missing; the details are in the header
 
 ### What exists
 - Raw input and actions: `engine/include/okay/Input/Input.hpp`, `InputActions.hpp` (contexts, chords, response, timing, per player), `RemapModel.hpp`, `InputRecorder`, `InputDebug`, `Haptics`.
-- Controllers: `GamepadInfo` (family from USB ids / name / host type), `ControllerMapping` (generic layout, Controller Setup, saved mapping), `PadProfiles`, `PadSlots`, `PlatformGamepad.hpp` (`PadSet`), optional `platform::Gamepad` extras (SDL backend: ids, raw axes, battery, lightbar, trigger rumble, touchpad, gyro). `OKAY_GENERIC_PADS=0` stops opening unmapped joysticks.
+- Controllers: `GamepadInfo` (family from USB ids / name / host type), `ControllerMapping` (generic layout, Controller Setup, saved mapping), `PadProfiles`, `PadSlots`, `PlatformGamepad.hpp` (`PadSet`), optional `platform::Gamepad` extras (ids, raw axes, battery, lightbar, trigger rumble, touchpad, gyro; written for the SDL backend, which was removed on 2026-11-27: which of them our own backend fills is unverified). (`OKAY_GENERIC_PADS`, which stopped opening unmapped joysticks, is no longer in the code.)
 - Typed actions: `ActionSet` (value types, composites, processors, schemes, interactions with phases, maps with priority / consume, rebinding overrides), `InputAsset` (.okayinput text, default asset, migration of `InputActions`), `PlayerInput` (local players), `InputRuntime` + `ia_*` script calls, `InputBuffer` (buffer, coyote time), `ActionEditor` (logic of the editor window).
 - Components / UI / scripts: `LocalPlayerInput` (Add Component > Player Input; record `playerinput`), `Input.Player*` / `Input.SetActionMapEnabled` / `Input.MyPlayer` engine-API nodes and `ia_my_player()` (palette: Gamepad & Controls > Local Players), `UIGallery::AddControlsScreen` (UI > Prebuilt Screens > Controls; `UIKeybindField` on "ia:<action>@<player>").
 - Editor: `editor/InputActionsWindow.hpp` (View > Editors & Tools > Input Actions), `editor/InputDebugger.hpp` (Input panel). New Project writes `Assets/input.okayinput`.
@@ -216,8 +216,8 @@ All in `tests/test_input_deep.cpp` as `audit_*` cases.
 
 * **Real windows and real devices.** Stuck keys when the window loses focus, key repeat, mouse capture and relative
   motion, high-DPI scaling, controller hot-plug in the real backend, and every real keyboard layout need a real
-  machine. The code paths were read, not run. SDL clears its key state on focus loss, so a stuck key is not
-  expected; this was not tried.
+  machine. The code paths were read, not run. SDL cleared its key state on focus loss; SDL was removed on 2026-11-27 and what our own
+  backend does on focus loss was not checked.
 * **Input during a loading screen and in the editor Play view versus the Scene view.** The editor feeds the game
   only while it plays and only when the pointer decision says so (`DecidePlayPointer`, covered by earlier tests);
   the new tap and text-focus hooks sit inside that same branch. Not run in a real editor window.

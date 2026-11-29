@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `engine/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (paths, links, test names, `OKAY_` variables and the names in backticks checked against the tree; the text itself was not re-read against the code).
 
 Feature map 1.3 - 1.5. Everything here is additive: old scene files load unchanged.
 
@@ -140,7 +140,7 @@ validator where there is no scene. What they share:
 ## What changed: scene graph audit (1.3)
 
 Tests: `deep_hierarchy`, `transform_graph`, `scene_graph_audit`, `scene_spawn`,
-`mover_spinner_lifetime`, `layers_tags_project` (see `layers_tags_cameras.md` for the last one).
+`mover_spinner_lifetime`, `layers_tags_project` (see "Layers, tags and the camera stack" in [../gameplay/cameras.md](../gameplay/cameras.md) for the last one).
 Everything is additive: scene files from before load unchanged.
 
 ### Bugs fixed
@@ -151,7 +151,7 @@ Everything is additive: scene files from before load unchanged.
 | `ActiveInHierarchy()` stopped looking after 4096 parents and answered "active". | Walks the whole chain. |
 | `GetComponentInChildren` and `SceneSerializer::SerializeObject` (every `Instantiate`) recursed per level. | Explicit stacks. |
 | `RemoveComponent` held an iterator across `OnDisable` / `OnDestroy`. A handler that removed another component or added one made it erase the wrong element or crash; a handler that asked to remove its own component recursed without end. | The position is looked up again after the callbacks, and a component that is already being removed answers false. |
-| `go->tag.clear()`, `+=`, `append` ... left `FindWithTag` returning the object under its old tag. | See `layers_tags_cameras.md`. |
+| `go->tag.clear()`, `+=`, `append` ... left `FindWithTag` returning the object under its old tag. | See [../gameplay/cameras.md](../gameplay/cameras.md). |
 | Reordering root objects (`SetSiblingIndex`, `ReorderSibling`) did not move `StructureVersion()`, so caches keyed on it (UI draw order) kept the old order. | Bumped. |
 | An object parented to another during its `OnDestroy` stayed under the frozen shell, inactive for good. | Becomes a root at the pose it had. |
 | `SetParent` accepted a destroyed parent and a parent of another scene (a dangling pointer once either scene went). | Both refused (false). A destroyed object cannot be given a parent either. |

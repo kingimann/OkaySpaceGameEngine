@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `engine/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (paths, links, test names, `OKAY_` variables and the names in backticks checked against the tree; the text itself was not re-read against the code).
 
 `okay::AssetManager` (`okay/Core/AssetManager.hpp`) is an opt-in central registry for
 files loaded from disk. Textures use it (`Render/TextureAsset`, a `TextureAsset` loader, every renderer; see

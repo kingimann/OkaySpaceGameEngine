@@ -6,6 +6,7 @@
 // AMD64 Architecture Programmer's Manual vol. 3, appendix E (function 8000_0001h: LZCNT/ABM, SSE4A, XOP, FMA4, LM).
 // The profile rules are our own (docs/engine/hardware_detection.md).
 #include "okay/Platform/Hardware.hpp"
+#include "okay/Core/StringUtil.hpp"   // okay::str::Trim, LowerAscii
 #include <cstdio>
 #include <cstring>
 
@@ -28,23 +29,17 @@ void AppendRegChars(std::string& s, std::uint32_t r) {
     for (int i = 0; i < 4; ++i) s.push_back((char)((r >> (8 * i)) & 0xFFu));   // little-endian: the low byte first
 }
 
-std::string Trim(const std::string& s) {
-    std::size_t b = 0, e = s.size();
-    while (b < e && (s[b] == ' ' || s[b] == '\0' || s[b] == '\t')) ++b;
-    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\0' || s[e - 1] == '\t')) --e;
+// cpuid text pads with NUL bytes and runs of spaces (the brand string, in the middle on some CPUs): NULs become spaces,
+// runs become one space, then the ends are trimmed with okay::str::Trim.
+std::string RegisterText(const std::string& raw) {
     std::string out;
     bool space = false;
-    for (std::size_t i = b; i < e; ++i) {   // the brand string pads with runs of spaces in the middle on some CPUs
-        const char c = s[i] == '\0' ? ' ' : s[i];
+    for (char c : raw) {
+        if (c == '\0' || c == '\t') c = ' ';
         if (c == ' ') { if (!space) out.push_back(' '); space = true; }
         else { out.push_back(c); space = false; }
     }
-    return out;
-}
-
-std::string Lower(std::string s) {
-    for (char& c : s) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
-    return s;
+    return str::Trim(out);
 }
 } // namespace
 
@@ -59,7 +54,7 @@ void DecodeCpuid(const CpuidDump& d, CpuInfo& out) {
     AppendRegChars(out.vendor, d.leaf0.b);   // the vendor string is EBX, EDX, ECX in that order
     AppendRegChars(out.vendor, d.leaf0.d);
     AppendRegChars(out.vendor, d.leaf0.c);
-    out.vendor = Trim(out.vendor);
+    out.vendor = RegisterText(out.vendor);
     const std::uint32_t maxBasic = d.leaf0.a;
 
     std::uint64_t isa = 0;
@@ -112,7 +107,7 @@ void DecodeCpuid(const CpuidDump& d, CpuInfo& out) {
     if (maxExt >= 0x80000004u) {
         std::string b;
         for (const CpuidRegs& r : d.brand) { AppendRegChars(b, r.a); AppendRegChars(b, r.b); AppendRegChars(b, r.c); AppendRegChars(b, r.d); }
-        out.brand = Trim(b);
+        out.brand = RegisterText(b);
     }
     out.isa = isa;
 }
@@ -202,11 +197,7 @@ const char* ProfileName(Profile p) {
 }
 
 bool ParseProfile(const std::string& text, Profile& out) {
-    std::string t = Lower(text);
-    while (!t.empty() && (t.back() == ' ' || t.back() == '\t')) t.pop_back();
-    std::size_t b = 0;
-    while (b < t.size() && (t[b] == ' ' || t[b] == '\t')) ++b;
-    t = t.substr(b);
+    const std::string t = str::LowerAscii(str::Trim(text));
     if (t == "low" || t == "0") { out = Profile::Low; return true; }
     if (t == "medium" || t == "mid" || t == "1") { out = Profile::Medium; return true; }
     if (t == "high" || t == "2") { out = Profile::High; return true; }
@@ -290,7 +281,7 @@ ResolvedProfile ResolveProfile(const Snapshot& s, int savedLevel, const char* en
     if (envOverride && *envOverride) {
         Profile p;
         if (ParseProfile(envOverride, p)) { r.profile = p; r.source = ProfileSource::Override; return r; }
-        if (Lower(envOverride) == "auto") { r.source = ProfileSource::Override; return r; }   // force the automatic pick
+        if (str::LowerAscii(str::Trim(envOverride)) == "auto") { r.source = ProfileSource::Override; return r; }   // force the automatic pick
     }
     if (savedLevel >= 0 && savedLevel <= 2) { r.profile = (Profile)savedLevel; r.source = ProfileSource::Saved; }
     return r;

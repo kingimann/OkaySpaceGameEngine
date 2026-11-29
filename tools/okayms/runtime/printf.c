@@ -826,6 +826,15 @@ unsigned long long fwrite(void *data, unsigned long long size, unsigned long lon
     return wrote / size;
 }
 
+/* The console objects of okay-ms's <iostream> (cout is 1, cerr and clog 2) write through this (Round 41): the same
+ * standard handles, unbuffered. Returns the bytes written. */
+long long __okay_console_write(int which, char *data, long long n) {
+    unsigned int wrote = 0;
+    if (n <= 0) return 0;
+    WriteFile(GetStdHandle(which == 2 ? 0xFFFFFFF4 : 0xFFFFFFF5), data, (unsigned int)n, &wrote, 0);
+    return (long long)wrote;
+}
+
 int fputs(char *s, void *stream) {
     unsigned int wrote;
     WriteFile(okay_stream_handle(stream), s, strlen(s), &wrote, 0);

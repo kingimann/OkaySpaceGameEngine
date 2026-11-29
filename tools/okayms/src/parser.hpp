@@ -1240,7 +1240,6 @@ struct Parser {
         std::string symbol;
         std::string target;
         int adj = 0;
-        bool rdx = false;
         int vslot = -1;  // a virtual call thunk (Round 31): the slot, and the table pointer's offset in the object
         int vptr = 0;
     };
@@ -1267,6 +1266,7 @@ struct Parser {
         ft.params.push_back(self);
         for (const Type& p : params) ft.params.push_back(p);
         ft.vararg = vararg;
+        ft.member = true;
         Type t;
         t.base = 1;
         t.pointers = 1;
@@ -1338,7 +1338,6 @@ struct Parser {
         t.vslot = m.slot;
         const int vf = find_field_named(def, "__vptr");
         t.vptr = vf >= 0 ? def.fields[static_cast<size_t>(vf)].offset : 0;
-        t.rdx = m.ret.base == 3 && m.ret.pointers == 0 && !m.ret.is_ref && !m.ret.is_array() && !fits_register(m.ret);
         thunks.push_back(t);
         return sym;
     }
@@ -5178,6 +5177,18 @@ struct Parser {
     static bool arith_type(const Type& t) {
         return t.pointers == 0 && !t.is_array() && t.base != 3 && t.base != 0 && t.func_id < 0;
     }
+    // A reference parameter of an arithmetic type that a const or rvalue reference binds through a temporary when the
+    // argument (an lvalue) is of another arithmetic type or is a bit-field ([dcl.init.ref] 5.4.2; Round 41).
+    bool converted_ref_arg(const Type& pt, const Node& arg) {
+        Type want = pt;
+        want.is_ref = false;
+        want.rref = false;
+        Type from;
+        if (!arith_type(want) || !(pt.is_const || pt.pconst || pt.rref) || !static_type(arg, &from) || !arith_type(from))
+            return false;
+        return from.base != want.base || from.wide != want.wide || from.is_unsigned != want.is_unsigned ||
+               from.is_bool != want.is_bool || from.bits >= 0;
+    }
     // The conversion function of class sid that yields an arithmetic type like p (or a pointer, for bool), or null.
     // implicit_only leaves out an `explicit` one (named "operator conv:explicit:...").
     const Method* conv_for(int sid, const Type& p, bool implicit_only = false) const {
@@ -5842,21 +5853,40 @@ struct Parser {
     // A hidden local of type t given `value` before the statement (stmt_pre), destroyed after it when its class has a
     // destructor (stmt_temps). Returns its name.
     // destroy = false: the object is handed to a callee as a by-value argument, which destroys it (see adjust_args).
+    // `name = value;` as the initialization of a hidden local (Assign with number 1), and that as a statement.
+    Node init_assign(const std::string& name, Node value) const {
+        Node assign;
+        assign.kind = Node::Assign;
+        assign.op = TAssign;
+        assign.number = 1;
+        assign.kids.push_back(node_name(name));
+        assign.kids.push_back(std::move(value));
+        return assign;
+    }
+    Node init_stmt(const std::string& name, Node value) const {
+        Node stmt;
+        stmt.kind = Node::ExprStmt;
+        stmt.kids.push_back(init_assign(name, std::move(value)));
+        return stmt;
+    }
+    // A hidden local of the block holding a value of t without its reference and const (what a reference is bound to).
+    std::string held_local(const char* prefix, const Type& t, std::vector<Local>* locals) {
+        Local held;
+        held.name = prefix + std::to_string(tmp_count++);
+        held.type = t;
+        held.type.is_ref = false;
+        held.type.rref = false;
+        held.type.is_const = false;
+        held.type.pconst = false;
+        place_local(locals, held);
+        return held.name;
+    }
     std::string materialize_temp(const Type& t, Node value, bool destroy = true) {
         Local hidden;
         hidden.name = "__bt" + std::to_string(tmp_count++);
         hidden.type = t;
         place_local(cur_locals, hidden);
-        Node assign;
-        assign.kind = Node::Assign;
-        assign.op = TAssign;
-        assign.number = 1;
-        assign.kids.push_back(node_name(hidden.name));
-        assign.kids.push_back(std::move(value));
-        Node stmt;
-        stmt.kind = Node::ExprStmt;
-        stmt.kids.push_back(std::move(assign));
-        stmt_pre.push_back(std::move(stmt));
+        stmt_pre.push_back(init_stmt(hidden.name, std::move(value)));
         if (destroy && t.base == 3 && t.pointers == 0 && t.struct_id >= 0 &&
             class_needs_dtor(structs[static_cast<size_t>(t.struct_id)]))
             add_stmt_temp(hidden.name, t.struct_id);
@@ -6003,6 +6033,20 @@ struct Parser {
                 // holding its address.
                 const bool object = (arg.kind == Node::Name && !names_function(arg.text)) || arg.kind == Node::Field ||
                                     arg.kind == Node::Index || (arg.kind == Node::Unary && arg.op == TStar);
+                if (object && cur_locals != nullptr && converted_ref_arg(pt, arg)) {
+                    // `const int&` (or `int&&`) given an lvalue of another arithmetic type, or a bit-field: the reference
+                    // is bound to a temporary of its own type made from the value ([dcl.init.ref] 5.4.2). Made where the
+                    // argument is evaluated ((__bt = x), &__bt). Round 41: the object's own address was passed, and the
+                    // callee read four bytes of a one-byte uint8_t (`std::vector<int>::push_back(b)`, brotli_writer.hpp).
+                    const std::string held = held_local("__bt", pt, cur_locals);
+                    Node both;
+                    both.kind = Node::Binary;
+                    both.op = TComma;
+                    both.kids.push_back(init_assign(held, std::move(arg)));
+                    both.kids.push_back(node_addr(node_name(held)));
+                    arg = std::move(both);
+                    continue;
+                }
                 if (!object && cur_locals != nullptr) {
                     // A reference bound to a temporary: the value goes into a hidden local first.
                     Type held = pt;
@@ -6307,7 +6351,7 @@ struct Parser {
                 const int obj = (o.x_vb < 0 ? 0 : off_of(o.x_vb)) + o.rel;
                 const std::string& owner_sym =
                     o.owner == self ? def->symname() : structs[static_cast<size_t>(o.owner)].symname();
-                st.slots[j] = st.off == obj ? o.target : adjustor_thunk_for(owner_sym, o.access, o.target, st.off - obj, o.rdx);
+                st.slots[j] = st.off == obj ? o.target : adjustor_thunk_for(owner_sym, o.access, o.target, st.off - obj);
             }
         }
         def->vbptr_stores.clear();
@@ -6446,8 +6490,6 @@ struct Parser {
                     o.target = target;
                     o.owner = self;
                     o.access = m.access;
-                    o.rdx = m.name != "<dtor>" && m.ret.base == 3 && m.ret.pointers == 0 && !m.ret.is_ref &&
-                            !m.ret.is_array() && !fits_register(m.ret);
                 }
         for (const auto& ov : sec_overrides)
             for (StructDef::SecTable& st : def->sec_tables)
@@ -6463,17 +6505,14 @@ struct Parser {
     // subobject at `adj`; the thunk subtracts adj and jumps to `target`, the function of the whole class. Its name is
     // the target's with the access letter replaced by W (public), O (protected) or G (private) and the adjustment as a
     // decorated number, as Microsoft decorates virtual adjustor thunks. One per file (an internal symbol).
+    // `this` is always the first argument (RCX): a member function's hidden result pointer comes after it (Round 41).
     std::string adjustor_thunk(const StructDef& def, const Method& m, const std::string& target, int adj) {
-        // A class result returned through memory: its address is the first argument and this the second.
-        const bool rdx = m.name != "<dtor>" && m.ret.base == 3 && m.ret.pointers == 0 && !m.ret.is_ref &&
-                         !m.ret.is_array() && !fits_register(m.ret);
-        return adjustor_thunk_for(def.symname(), m.access, target, adj, rdx);
+        return adjustor_thunk_for(def.symname(), m.access, target, adj);
     }
     // The same from the parts (Round 40: a virtual base's slot is made again by each class derived further, where only
     // the overrider's class, access and symbol are kept). A negative adjustment (the overrider's object is after the
     // table's subobject, as a virtual base can be) is decorated with '?' in front, as Microsoft writes a negative number.
-    std::string adjustor_thunk_for(const std::string& owner_sym, char member_access, const std::string& target, int adj,
-                                   bool rdx) {
+    std::string adjustor_thunk_for(const std::string& owner_sym, char member_access, const std::string& target, int adj) {
         std::string sym = target;
         const std::string scope = "@" + owner_sym + "@@";
         const size_t at_scope = sym.find(scope);
@@ -6499,7 +6538,6 @@ struct Parser {
         t.symbol = sym;
         t.target = target;
         t.adj = adj;
-        t.rdx = rdx;
         thunks.push_back(t);
         return sym;
     }
@@ -7721,6 +7759,7 @@ struct Parser {
         if (!m.is_static) {
             fn.params.push_back(self_ptr);
             fn.param_names.push_back("this");
+            fn.member = true;
         }
         for (size_t i = 0; i < m.params.size(); ++i) {
             fn.params.push_back(m.params[i]);
@@ -7789,6 +7828,7 @@ struct Parser {
         self_ptr.pointers = 1;
         fn.params.push_back(self_ptr);
         fn.param_names.push_back("this");
+        fn.member = true;
         Type flag;
         flag.base = 1;
         flag.is_unsigned = true;
@@ -8902,6 +8942,7 @@ struct Parser {
         probe.ret.base = 0;
         probe.ret_ref = false;
         probe.sret = false;
+        probe.sret_small = false;
         const bool saved_probe = lam_probe;
         const bool saved_seen = lam_probe_seen;
         const Type saved_type = lam_probe_type;
@@ -8956,7 +8997,7 @@ struct Parser {
                 fr.is_ref = true;
             }
         }
-        fn->sret = fn->ret.base == 3 && fn->ret.pointers == 0 && !fits_register(fn->ret);
+        fn->set_result(fits_register(fn->ret));
         return true;
     }
 
@@ -9014,7 +9055,7 @@ struct Parser {
         scope_parent.push_back(0);
         cur_class = cls;
         std::vector<Local> locals;
-        if (fn->sret) {
+        if (fn->sret || fn->sret_small) {
             Local hidden;
             hidden.name = "__sret";
             hidden.type.pointers = 1;
@@ -9148,9 +9189,10 @@ struct Parser {
                 ft.params[i].is_ref = true;
             }
         ft.vararg = fn->vararg;
+        ft.member = fn->member;
         fn->func_id = static_cast<int>(func_types.size());
         func_types.push_back(ft);
-        fn->sret = fn->ret.base == 3 && fn->ret.pointers == 0 && !fits_register(fn->ret);
+        fn->set_result(fits_register(fn->ret));
     }
 
 
@@ -11758,6 +11800,15 @@ struct Parser {
             if (structs[static_cast<size_t>(up)].in_anon || structs[static_cast<size_t>(up)].local_fn) return true;
         return false;
     }
+    // The out-of-class definition of a static data member of a class type, made at startup from `args`. Written
+    // `inline` (`inline const V V::Zero{0, 0};`, Vec2.hpp, Round 38; `inline Log::Sink Log::sink = nullptr;`, Log.hpp,
+    // Round 41 (before "duplicate symbol ?sink@Log@@...")): one object in the program, whatever the initializer.
+    bool static_member_object(const std::string& symbol, const Type& type, std::vector<Node> args, size_t decl_begin) {
+        if (!written_inline(decl_begin)) return register_global_object(symbol, type, std::move(args));
+        for (size_t gi = globals.size(); gi-- > 0;)
+            if (globals[gi].name == symbol) globals.erase(globals.begin() + static_cast<std::ptrdiff_t>(gi));
+        return shared_static_object(symbol, type, std::move(args), true);
+    }
     // A static data member of a class type made at startup by its constructor from `args`: one per file, or with
     // `shared` one in the program (Round 38: a COMDAT object and guard, guard_inline_init; the destructor runs once).
     // `before` runs first (what the arguments need) and `after` once the object is made (their temporaries' ends).
@@ -11937,6 +11988,7 @@ struct Parser {
                 if (!m.is_static) {
                     fn.params.push_back(self_ptr);
                     fn.param_names.push_back("this");
+                    fn.member = true;
                 }
                 for (size_t i = 0; i < m.params.size(); ++i) {
                     fn.params.push_back(m.params[i]);
@@ -12007,7 +12059,6 @@ struct Parser {
             fn.is_static = true;
             fn.thunk_target = t.target;
             fn.thunk_adj = t.adj;
-            fn.thunk_rdx = t.rdx;
             fn.thunk_vslot = t.vslot;
             fn.thunk_vptr = t.vptr;
             funcs.push_back(std::move(fn));
@@ -12549,15 +12600,8 @@ struct Parser {
                             } while (accept(TComma));
                         }
                         if (!expect(TRBrace, "'}'") || !expect(TSemi, "';'")) return false;
-                        if (written_inline(decl_begin)) {
-                            // `inline` (Vec2.hpp, included by many files; Round 38, before "duplicate symbol
-                            // ?Zero@Vec2@@2UVec2@@B" when two objects were linked): one object in the program.
-                            for (size_t gi = globals.size(); gi-- > 0;)
-                                if (globals[gi].name == sm->second.symbol) globals.erase(globals.begin() + static_cast<std::ptrdiff_t>(gi));
-                            if (!shared_static_object(sm->second.symbol, sm->second.type, std::move(sargs), true)) return false;
-                            continue;
-                        }
-                        if (!register_global_object(sm->second.symbol, sm->second.type, std::move(sargs))) return false;
+                        if (!static_member_object(sm->second.symbol, sm->second.type, std::move(sargs), decl_begin))
+                            return false;
                         continue;
                     }
                     if (accept(TAssign) || is(TLBrace)) {
@@ -12568,7 +12612,7 @@ struct Parser {
                     if (sm->second.has_const) continue;  // const P::k; the value is already known
                     if (!has_init && obj_needs_ctor(sm->second.type) && !sm->second.type.is_array()) {
                         // std::string C::name; : the default constructor runs at startup.
-                        if (!register_global_object(sm->second.symbol, sm->second.type, {})) return false;
+                        if (!static_member_object(sm->second.symbol, sm->second.type, {}, decl_begin)) return false;
                         continue;
                     }
                     if (has_init && obj_needs_ctor(sm->second.type) && !sm->second.type.is_array() &&
@@ -12576,17 +12620,29 @@ struct Parser {
                         // std::string C::name = "x"; : a constructor with that value.
                         std::vector<Node> sargs;
                         sargs.push_back(std::move(sinit));
-                        if (!register_global_object(sm->second.symbol, sm->second.type, std::move(sargs))) return false;
+                        if (!static_member_object(sm->second.symbol, sm->second.type, std::move(sargs), decl_begin))
+                            return false;
                         continue;
                     }
                     std::vector<DynLeaf> leaves;
                     Type gtype;
+                    const bool shared = written_inline(decl_begin);
                     for (Global& g : globals)
-                        if (g.name == sm->second.symbol && has_init) {
-                            g.bss = false;
-                            g.init_bytes.clear();
-                            gtype = g.type;
-                            if (!flatten_dyn(g.type, sinit, &g, &leaves)) return false;
+                        if (g.name == sm->second.symbol && (has_init || shared)) {
+                            if (has_init) {
+                                g.bss = false;
+                                g.init_bytes.clear();
+                                gtype = g.type;
+                                if (!flatten_dyn(g.type, sinit, &g, &leaves)) return false;
+                            }
+                            if (shared) {
+                                // `inline T C::m = v;` (Log.hpp's `inline Log::Level Log::minLevel = ...`, included by
+                                // many files; Round 41, before "duplicate symbol ?minLevel@Log@@2W4Level@@A"): one
+                                // object in the program when the value is a constant (COMDAT), one per file when it is
+                                // computed at startup, as for an inline variable ([dcl.inline] 6, Round 37).
+                                g.comdat = leaves.empty();
+                                g.is_static = !leaves.empty();
+                            }
                         }
                     add_init_stmts(dyn_leaf_stmts(sm->second.symbol, gtype, &leaves));
                     continue;

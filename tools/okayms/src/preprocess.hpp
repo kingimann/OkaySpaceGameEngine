@@ -327,6 +327,7 @@ struct Preprocessor {
 
     // The line of the file that is being expanded: what __LINE__ stands for.
     int current_line = 0;
+    int current_file = 0;  // its file (an index of files): what __FILE__ stands for
     std::string expand(const std::string& line, int nest) {
         if (nest > 20) {
             error = "macro expansion is too deep";
@@ -357,6 +358,21 @@ struct Preprocessor {
                 const std::string word = line.substr(i, j - i);
                 if (word == "__LINE__" && macros.find(word) == macros.end()) {
                     out += std::to_string(current_line);
+                    i = j;
+                    continue;
+                }
+                if (word == "__FILE__" && macros.find(word) == macros.end()) {
+                    // The presumed name of the source file, as a string literal ([cpp.predefined] 1; Round 41, before
+                    // "unknown name __FILE__" in the engine tests' CHECK macro).
+                    const std::string name = current_file >= 0 && static_cast<size_t>(current_file) < files.size()
+                                                 ? files[static_cast<size_t>(current_file)]
+                                                 : std::string();
+                    out += '"';
+                    for (char ch : name) {
+                        if (ch == '\\' || ch == '"') out += '\\';
+                        out += ch;
+                    }
+                    out += '"';
                     i = j;
                     continue;
                 }
@@ -886,6 +902,7 @@ struct Preprocessor {
                 continue;
             }
             current_line = ln;
+            current_file = file;
             // A call of a function-like macro whose arguments go on over the next lines ([cpp.replace] 10: the
             // arguments may span lines): those lines are joined to this one, and each joined line leaves a blank line
             // behind so that every output line keeps its origin.

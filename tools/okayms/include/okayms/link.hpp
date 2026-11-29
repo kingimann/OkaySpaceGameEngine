@@ -129,4 +129,11 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
                                                  LinkOptions options,
                                                  std::string* map_text = nullptr);
 
+// The same, for a caller that hands its libraries over (okay-link's driver): members that are pulled are moved into the
+// program instead of copied (round 3, for the speed of large links).
+Result<std::vector<uint8_t>> link_with_owned_libraries(std::vector<ObjectFile> objects,
+                                                       std::vector<Archive>&& libraries,
+                                                       LinkOptions options,
+                                                       std::string* map_text = nullptr);
+
 }  // namespace okayms

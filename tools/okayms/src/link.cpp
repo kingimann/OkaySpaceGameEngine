@@ -314,6 +314,10 @@ std::string relocation_place(const ObjectFile& object, const Section& section) {
 
 }  // namespace
 
+namespace {
+Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, LinkOptions options, std::string* map_text);
+}  // namespace
+
 // Pulling archive members, like link.exe's documented library search: every symbol still undefined is looked up in
 // the libraries in the order they were given (then the /DEFAULTLIB libraries in the order objects named them), and the
 // first member that defines it is added, with what that member needs in turn. A short import member becomes an import
@@ -323,8 +327,26 @@ std::string relocation_place(const ObjectFile& object, const Section& section) {
 // library provides looks for X instead (link.exe's "locally defined symbol imported": the linker then makes the
 // pointer __imp_X itself). Our own code, from the PE Format's archive and .drectve sections and Microsoft's
 // documentation of the link.exe options.
+namespace {
+Result<std::vector<uint8_t>> link_libraries_impl(std::vector<ObjectFile> objects, const std::vector<Archive>& libraries,
+                                                 bool may_move, LinkOptions options, std::string* map_text);
+}  // namespace
+
 Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects, const std::vector<Archive>& libraries,
                                                  LinkOptions options, std::string* map_text) {
+    return link_libraries_impl(std::move(objects), libraries, false, std::move(options), map_text);
+}
+
+Result<std::vector<uint8_t>> link_with_owned_libraries(std::vector<ObjectFile> objects, std::vector<Archive>&& libraries,
+                                                       LinkOptions options, std::string* map_text) {
+    const std::vector<Archive> owned = std::move(libraries);
+    return link_libraries_impl(std::move(objects), owned, true, std::move(options), map_text);
+}
+
+namespace {
+// may_move: the libraries belong to this call, so a member that is pulled is moved into the program instead of copied.
+Result<std::vector<uint8_t>> link_libraries_impl(std::vector<ObjectFile> objects, const std::vector<Archive>& libraries,
+                                                 bool may_move, LinkOptions options, std::string* map_text) {
     std::vector<const Archive*> libs;
     std::vector<std::unique_ptr<Archive>> loaded;  // /DEFAULTLIB libraries read here
     std::set<std::string> lib_keys;
@@ -527,7 +549,11 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
                         return Result<std::vector<uint8_t>>::fail("archive member " + lib_name + "(" + member.name +
                                                                   ") is not for AMD64");
                     }
-                    objects.push_back(member.object);
+                    // A library read here (/DEFAULTLIB) or handed over by the caller is ours: its member is moved.
+                    if (may_move || at.first >= libraries.size())
+                        objects.push_back(std::move(const_cast<ArchiveMember&>(member).object));
+                    else
+                        objects.push_back(member.object);
                     objects.back().origin = lib_name + "(" + member.name + ")";
                     if (gnu_order) {
                         // A /DEFAULTLIB library (not on the command line) counts after everything given.
@@ -591,8 +617,9 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
         objects = std::move(sorted);
     }
     if (options.exports_out != nullptr) *options.exports_out = options.exports;
-    return link_executable(std::move(objects), options, map_text);
+    return link_image(std::move(objects), std::move(options), map_text);
 }
+}  // namespace
 
 namespace {
 // Thread-local storage ([basic.stc.thread]; PE/COFF specification, "The .tls Section" and "The TLS Directory"). When
@@ -959,7 +986,13 @@ ObjectFile pseudo_reloc_list(const std::vector<ObjectFile>& objects, const std::
 
 Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& objects_in, const LinkOptions& options_in,
                                              std::string* map_text) {
-    LinkOptions options = options_in;
+    return link_image(objects_in, options_in, map_text);
+}
+
+namespace {
+// The linker proper. It owns its objects (round 3: link_with_libraries hands them over instead of the linker copying
+// every object, section and symbol of the program once more), and adds its own objects to the end of them.
+Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, LinkOptions options, std::string* map_text) {
     // Objects the linker adds: the TLS directory, GNU's constructor and destructor lists and import directory end,
     // common symbols, __imp_ pointers to local definitions, and (when GNU's import objects are present) the imports
     // of short import members in the same long form.
@@ -995,8 +1028,9 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         if (any_resources) extra.push_back(build_resource_object(std::move(leaves), options.warnings));
     }
     if (make_tls || !extra.empty()) {
-        objects_tls = objects_in;
-        if (make_tls) objects_tls.push_back(tls_directory(tls_callback_name(objects_in)));
+        objects_tls = std::move(objects_in);
+        objects_in.clear();
+        if (make_tls) objects_tls.push_back(tls_directory(tls_callback_name(objects_tls)));
         if (any_resources)
             for (ObjectFile& object : objects_tls)
                 for (Section& section : object.sections)
@@ -2462,5 +2496,6 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
     }
     return Result<std::vector<uint8_t>>::success(std::move(image));
 }
+}  // namespace
 
 }  // namespace okayms

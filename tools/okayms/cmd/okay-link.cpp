@@ -419,7 +419,7 @@ int run_job(Job& job) {
     std::vector<std::string> linked_exports;
     options.exports_out = &linked_exports;
     std::string map_text;
-    const auto image = okayms::link_with_libraries(std::move(objects), libraries, options,
+    const auto image = okayms::link_with_owned_libraries(std::move(objects), std::move(libraries), options,
                                                    map_path.empty() ? nullptr : &map_text);
     if (!verbose_text.empty()) std::cout << verbose_text;
     if (!warning_text.empty()) {

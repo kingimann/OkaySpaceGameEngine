@@ -197,6 +197,9 @@ Follow-up on `claude/anticheat-1` (status table: `docs/online/anticheat.md`): a 
 - **SQL and Edge-function changes in the hardening plan** need the owner's OK before they merge: PR 5 (#350, bans checked in `session-ticket`), PR 6 (#360, tickets bound to one server and client), and PR 14 when it's up.
 - **Join tickets (anti-cheat 3e).** The `session-ticket` edge function needs a
   signing key that the owner creates and adds to Supabase.
+- **Address and device bans in the backend (2026-11-29).** Run `docs/sql/anticheat_bans.sql` in the Supabase SQL
+  editor (after `anticheat.sql`), then deploy the `session-ticket` function again (it now sends `hw_parts` and the
+  caller's addresses to `ac_ban_check`). The game server's own bans (`--ban`, `okay_bans.txt`) work without this.
 - **"server_check" report kind.** A one-word addition to `anticheat.sql`.
 - **Nightly clean-up of old anti-cheat records.** Needs the pg_cron extension
   turned on in Supabase. Until then, run `select public.ac_purge_old();` by hand.

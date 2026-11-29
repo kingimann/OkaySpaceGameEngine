@@ -574,9 +574,10 @@ set_source_files_properties(src/Core/BuildInfo.cpp PROPERTIES COMPILE_DEFINITION
 # The network layer signs its key exchange with #269's ed25519 (okay/AntiCheat/AntiCheatCrypto.hpp)
 # and runs its clock heartbeat (okay/AntiCheat/AntiCheatChecks.hpp); the dedicated server
 # files anti-cheat kicks with #270's request builder (okay/AntiCheat/AntiCheatBackend.hpp);
-# the relay makes its hello cookies with HmacSha256 (okay/AntiCheat/AntiCheatChecks.hpp).
+# the relay makes its hello cookies with HmacSha256 (okay/AntiCheat/AntiCheatChecks.hpp); the cheat simulator makes
+# made-up device ids with okayac::DeviceId (okay/AntiCheat/AntiCheatHardware.hpp).
 # Those headers include the updater's file helpers (shared/OfficialGame.hpp), hence shared/.
-set_source_files_properties(src/Net/NetworkManager.cpp src/AntiCheat/ClockCheck.cpp src/Net/DedicatedServer.cpp
+set_source_files_properties(src/Net/NetworkManager.cpp src/AntiCheat/ClockCheck.cpp src/AntiCheat/CheatSim.cpp src/Net/DedicatedServer.cpp
                             src/Net/RelayServer.cpp src/Net/NetworkManagerSync.cpp src/Net/NetworkManagerAuthority.cpp
                             src/Net/NetworkManagerServer.cpp src/Net/NetworkManagerClient.cpp PROPERTIES
     INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../shared)

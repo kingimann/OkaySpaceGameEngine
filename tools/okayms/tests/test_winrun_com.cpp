@@ -47,14 +47,9 @@ std::vector<std::string> Lines(const std::string& text) {
 
 int main() {
     Tally tally;
-    std::printf("okay-winrun: MinGW programs using COM (ole32, WASAPI audio)\n");
-    if (Shell("command -v x86_64-w64-mingw32-gcc >/dev/null") != 0) {
-        std::printf("skipping: MinGW is not installed\n");
-        return tally.finish(0);
-    }
-    const std::string runner = OwnRunnerPath();
-    CHECK(tally, !runner.empty());
-    Shell("rm -rf " + kDir + " && mkdir -p " + kDir + "/home");
+    std::string runner;
+    if (!StartWinrunTest(tally, "okay-winrun: MinGW programs using COM (ole32, WASAPI audio)", kDir, runner)) return tally.finish(0);
+    Shell("mkdir -p " + kDir + "/home");
     const std::string wine = FindWine();
     if (wine.empty()) std::printf("Wine is not installed: only okay-winrun is checked\n");
     int tests = 0;

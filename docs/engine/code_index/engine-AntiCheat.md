@@ -2,7 +2,7 @@
 
 # Code index: engine-AntiCheat
 
-Back to the [code index](../code_index.md). 14 headers, 179 names.
+Back to the [code index](../code_index.md). 15 headers, 194 names.
 
 ## `engine/include/okay/AntiCheat/AntiCheat.hpp`
 
@@ -27,47 +27,47 @@ Back to the [code index](../code_index.md). 14 headers, 179 names.
 
 ## `engine/include/okay/AntiCheat/AntiCheatBackend.hpp`
 
-- `Request` struct, line 19
-- `SendTimed` function, line 29: Send through the signed-in account: a server function through its Functions, a table request through its Api. 'timeoutSec'
-- `Send` function, line 33
-- `IsUuid` function, line 36: ---- Values ------------------------------------------------------------------
-- `IsHwHash` function, line 45
-- `Text` function, line 50: Free text for the server: trimmed, control characters dropped, capped.
-- `JStr` function, line 53
-- `JStrOrNull` function, line 54
-- `DaysFromCivil` function, line 58: Days since 1970-01-01 for a civil date, and back (Howard Hinnant's algorithms):
-- `IsoTime` function, line 66
-- `ParseTime` function, line 85: "2026-10-25T12:00:00.123456+00:00" (PostgREST), "...Z", "... 12:00:00": seconds
-- `ExpiryFor` function, line 101: The ban lengths the Admin page offers: 0 permanent, 1 a day, 2 a week, 3 30 days, 4 a year.
-- `ValidStatus` function, line 107
-- `ValidEvidence` function, line 129: True when 'json' can ride in a report's evidence column: a JSON object within the cap.
-- `RedactPaths` function, line 175: What leaves the machine in a client_check report: every absolute path cut
-- `MyBans` function, line 223: My anti-cheat bans (by account, or by this machine's hash), with each one's latest appeal.
-- `FileAppeal` function, line 231
-- `ListReports` function, line 244: ---- Admin calls ---------------------------------------------------------------
-- `SetReportStatus` function, line 253
-- `Unban` function, line 284: Lift a ban (it stays on record; the server stamps who and when).
-- `ListBans` function, line 294
-- `ListAppeals` function, line 302
-- `DecideAppeal` function, line 311: Accepting an appeal lifts its ban (a trigger on the server).
-- `UserByName` function, line 322: A player by exact username (Admin > Anti-cheat > "Ban a player").
-- `Usernames` function, line 328
-- `SessionTicket` function, line 336: A session ticket for one game server (supabase/functions/session-ticket). The
-- `IsTicketAudience` function, line 344: What the ticket service accepts as a server id ("aud") and as a key binding ("cnf"): supabase/functions/session-ticket/index.ts, ticket.ts.
-- `IsKeyBinding` function, line 349
-- `Report` struct, line 368: ---- Rows ----------------------------------------------------------------------
-- `Ban` struct, line 374
-- `Appeal` struct, line 381
-- `MyBan` struct, line 387: One of my bans (rpc ac_my_bans): what I'm told, and where my appeal stands.
-- `ParseReports` function, line 418
-- `ParseBans` function, line 436
-- `ParseAppeals` function, line 454
-- `ParseMyBans` function, line 471
-- `ParseUsernames` function, line 488
-- `TicketReply` struct, line 501: The ticket service's answer: a ticket, or banned (403 {"error":"banned"}: the
-- `IsBannedReply` function, line 502
-- `ParseTicket` function, line 507
-- `ErrorText` function, line 520: A failed call, in words for a toast.
+- `Request` struct, line 20
+- `SendTimed` function, line 30: Send through the signed-in account: a server function through its Functions, a table request through its Api. 'timeoutSec'
+- `Send` function, line 34
+- `IsUuid` function, line 37: ---- Values ------------------------------------------------------------------
+- `IsHwHash` function, line 46
+- `Text` function, line 51: Free text for the server: trimmed, control characters dropped, capped.
+- `JStr` function, line 54
+- `JStrOrNull` function, line 55
+- `DaysFromCivil` function, line 59: Days since 1970-01-01 for a civil date, and back (Howard Hinnant's algorithms):
+- `IsoTime` function, line 67
+- `ParseTime` function, line 86: "2026-10-25T12:00:00.123456+00:00" (PostgREST), "...Z", "... 12:00:00": seconds
+- `ExpiryFor` function, line 102: The ban lengths the Admin page offers: 0 permanent, 1 a day, 2 a week, 3 30 days, 4 a year.
+- `ValidStatus` function, line 108
+- `ValidEvidence` function, line 130: True when 'json' can ride in a report's evidence column: a JSON object within the cap.
+- `RedactPaths` function, line 176: What leaves the machine in a client_check report: every absolute path cut
+- `MyBans` function, line 224: My anti-cheat bans (by account, or by this machine's hash), with each one's latest appeal.
+- `FileAppeal` function, line 232
+- `ListReports` function, line 245: ---- Admin calls ---------------------------------------------------------------
+- `SetReportStatus` function, line 254
+- `Unban` function, line 285: Lift a ban (it stays on record; the server stamps who and when).
+- `ListBans` function, line 295
+- `ListAppeals` function, line 303
+- `DecideAppeal` function, line 312: Accepting an appeal lifts its ban (a trigger on the server).
+- `UserByName` function, line 323: A player by exact username (Admin > Anti-cheat > "Ban a player").
+- `Usernames` function, line 329
+- `SessionTicket` function, line 337: A session ticket for one game server (supabase/functions/session-ticket). The
+- `IsTicketAudience` function, line 345: What the ticket service accepts as a server id ("aud") and as a key binding ("cnf"): supabase/functions/session-ticket/index.ts, ticket.ts.
+- `IsKeyBinding` function, line 350
+- `Report` struct, line 383: ---- Rows ----------------------------------------------------------------------
+- `Ban` struct, line 389
+- `Appeal` struct, line 396
+- `MyBan` struct, line 402: One of my bans (rpc ac_my_bans): what I'm told, and where my appeal stands.
+- `ParseReports` function, line 433
+- `ParseBans` function, line 451
+- `ParseAppeals` function, line 469
+- `ParseMyBans` function, line 486
+- `ParseUsernames` function, line 503
+- `TicketReply` struct, line 516: The ticket service's answer: a ticket, or banned (403 {"error":"banned"}: the
+- `IsBannedReply` function, line 517
+- `ParseTicket` function, line 522
+- `ErrorText` function, line 535: A failed call, in words for a toast.
 
 ## `engine/include/okay/AntiCheat/AntiCheatChecks.hpp`
 
@@ -116,6 +116,9 @@ Back to the [code index](../code_index.md). 14 headers, 179 names.
 - `HardwareHash` function, line 90: "" (no hash at all) unless there's a real machine GUID / machine-id. The
 - `CollectHardware` function, line 140: This machine's parts (raw: they're hashed by HardwareHash and go nowhere else).
 - `MachineHash` function, line 174: This machine's hash for this deployment ("" if the platform offers nothing).
+- `DevicePart` function, line 189: ---- Device id for bans (owner request 2026-11-29; docs/online/anticheat.md "Bans: account, address, device") ----
+- `DeviceId` function, line 195
+- `MachineDeviceId` function, line 208: This machine's device id for one game ("" when the platform offers no machine id).
 
 ## `engine/include/okay/AntiCheat/AntiCheatIntegrity.hpp`
 
@@ -149,10 +152,25 @@ Back to the [code index](../code_index.md). 14 headers, 179 names.
 
 ## `engine/include/okay/AntiCheat/AntiCheatLog.hpp`
 
-- `BanEntry` struct, line 27
-- `BanList` class, line 34
-- `AuditLog` class, line 68
-- `UtcTimeText` function, line 94: "2026-11-16T18:31:28Z" for a unix time.
+- `BanEntry` struct, line 35
+- `BanQuery` struct, line 44: Who is joining, for BanList::Check: everything the server knows about the connection.
+- `BanKindName` function, line 53: "account", "address", "device" or "ban" for an identity's kind (the words a banned player is shown).
+- `BanList` class, line 55
+- `AuditLog` class, line 94
+- `UtcTimeText` function, line 120: "2026-11-16T18:31:28Z" for a unix time.
+
+## `engine/include/okay/AntiCheat/BanMatch.hpp`
+
+- `Addr` struct, line 24
+- `FromV4` function, line 30: An IPv4 address given as the engine's address number (first octet in the high byte, as in net::Endpoint).
+- `ParseAddr` function, line 112: One address, IPv4 dotted or IPv6 text.
+- `ParseNet` function, line 128: "address" or "address/prefix". 'prefix' comes back in the 128-bit space (an IPv4 /24 is 120); a bare address
+- `Contains` function, line 145: Does the range (net, prefix in the 128-bit space) hold 'a'?
+- `TooWide` function, line 155: A range wide enough to be a mistake: shorter than /8 for IPv4 or /16 for IPv6 (the SQL file has the same rule).
+- `IsPart` function, line 158: ---- Device ids --------------------------------------------------------------------------------------------
+- `SplitDevice` function, line 166: Split "<machine>.<volume>.<cpu>"; false unless it is exactly that shape. A usable id has the machine part, or
+- `ValidDevice` function, line 174
+- `DeviceMatch` function, line 177: Same machine: the machine part matches, or at least two of the three parts do. A missing part ("-") never counts.
 
 ## `engine/include/okay/AntiCheat/CheatDetect.hpp`
 
@@ -176,11 +194,11 @@ Back to the [code index](../code_index.md). 14 headers, 179 names.
 
 ## `engine/include/okay/AntiCheat/CheatSim.hpp`
 
-- `CheatSimOptions` struct, line 26
-- `CheatSimResult` struct, line 38
-- `CheatSimReport` struct, line 46
-- `RunCheatSim` function, line 56
-- `CheatSimDefaultRules` function, line 59: The built-in rules the simulator's servers use.
+- `CheatSimOptions` struct, line 28
+- `CheatSimResult` struct, line 40
+- `CheatSimReport` struct, line 48
+- `RunCheatSim` function, line 58
+- `CheatSimDefaultRules` function, line 61: The built-in rules the simulator's servers use.
 
 ## `engine/include/okay/AntiCheat/ClockCheck.hpp`
 
@@ -209,14 +227,14 @@ Back to the [code index](../code_index.md). 14 headers, 179 names.
 - `Result` struct, line 60
 - `Options` struct, line 72
 - `Client` class, line 99
-- `JoinTarget` struct, line 209: ---- What a join needs to decide -----------------------------------------------------------------------------------------------
-- `Config` struct, line 221: Client-side ticket settings, one file next to the game / launcher (okay_tickets.cfg), 'key value' per line, # comments:
-- `ParseConfig` function, line 228
-- `LoadConfig` function, line 249
-- `AudienceFor` function, line 260: The server id to ask for: the server's own line, else the config's audience, else the address itself when it is a valid id.
-- `Decision` struct, line 268
-- `Hooks` struct, line 276
-- `Decide` function, line 283: The one decision: may this join go ahead, and with what token? 'cnf' = the connection's key binding ("" = unbound).
+- `JoinTarget` struct, line 210: ---- What a join needs to decide -----------------------------------------------------------------------------------------------
+- `Config` struct, line 222: Client-side ticket settings, one file next to the game / launcher (okay_tickets.cfg), 'key value' per line, # comments:
+- `ParseConfig` function, line 229
+- `LoadConfig` function, line 250
+- `AudienceFor` function, line 261: The server id to ask for: the server's own line, else the config's audience, else the address itself when it is a valid id.
+- `Decision` struct, line 269
+- `Hooks` struct, line 277
+- `Decide` function, line 285: The one decision: may this join go ahead, and with what token? 'cnf' = the connection's key binding ("" = unbound).
 
 ## `engine/include/okay/AntiCheat/TicketJoin.hpp`
 

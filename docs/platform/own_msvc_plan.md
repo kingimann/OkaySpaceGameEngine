@@ -1547,3 +1547,9 @@ Not done / unverified (COM headers):
 - Only the parts the four engine files use are written: no IDXGI interfaces (factory, adapter, swap chain), no D3D11.1+ or D3D12 later interfaces (ID3D12Device1+, ID3D12GraphicsCommandList1+), no D3D11 unordered-access/query/counter descriptions, no IMMNotificationClient body, DXGI_FORMAT stops at 99.
 - `__declspec(uuid)` is read after `struct`/`class` only (not on a typedef); `__uuidof` of a class without one is an error, as in MSVC. `#pragma pack` inside a class body applies from the next class defined (no per-member change in the middle of a class); bit-fields in a packed class are not checked.
 - `PropVariantClear`, `CoTaskMemFree` and the D3D entry points are declared as imports; linking an engine program needs okay-lib import libraries for ole32, d3d11, d3d12 and d3dcompiler_47 (not made here).
+
+### Running the test programs without Wine: okay-winrun (2026-11-29)
+
+okay-ms's test programs can run with our own `okay-winrun` instead of Wine: `OKAYMS_RUNNER=own sh tools/okayms/build.sh`.
+The tool, how it works, its results and its limits: `docs/platform/okay_winrun.md`. Wine stays the default runner until
+okay-winrun runs the whole suite (the MinGW-built reference programs need its C runtime, in progress).

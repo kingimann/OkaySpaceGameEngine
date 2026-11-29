@@ -142,7 +142,7 @@ void EndCapture(CapturedGeometry& out) {
     }
     // ---- rewind the frame to where BeginCapture found it
     g_nv = g_cap.nv; g_ni = g_cap.ni; g_nspans = g_cap.nspans;
-    fontRunsRewind(false, g_nv);
+    fontRunsRewind(false, g_nv); spanLostRewind(g_ni);
     if (g_cap.haveLast && g_nspans > 0) g_spans[g_nspans - 1] = g_cap.last;
     g_curClipOn = g_cap.clipOn; g_curClipRect = g_cap.clip; g_curTex = g_cap.tex;
     g_nwrec = g_cap.nwrec; g_wrecOpen = g_cap.wrecOpen;

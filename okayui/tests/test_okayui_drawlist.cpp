@@ -84,6 +84,41 @@ void AntiAliasTests() {
     }
 }
 
+// More clip and texture changes in a frame than the span table holds (round 10: a browser page drew a product card's text with the
+// shapes' texture, garbled letters). Every run of sharp text has the font's own texture, so each item below is two changes. Nothing may
+// be drawn with another texture than its own: what does not fit is dropped and counted in DrawData::dropped, never drawn wrong.
+void SpanOverflowTests() {
+    Reset(); UI::UseLauncherLook(true); UI::Style().caretBlink = false;
+    for (const int items : {900, 6000}) {
+        Sim sim(640, 480);
+        sim.Frame([&] {
+            const UI::DrawList& dl = UI::GetWindowDrawList();
+            for (int i = 0; i < items; ++i) {
+                const float x = (float)(i % 20) * 30.0f, y = (float)((i / 20) % 30) * 15.0f;
+                dl.AddRectFilled({x, y}, {x + 4, y + 4}, kRed);   // the shapes' texture (its white texel)
+                dl.AddText({x + 6, y}, kGreen, "Ag");               // the font face's own texture
+            }
+        });
+        const UI::DrawData d = UI::GetDrawData();
+        const UI::DrawVertex* v = static_cast<const UI::DrawVertex*>(d.vertices);
+        int wrong = 0, glyphIdx = 0;
+        for (int c = 0; c < d.cmdCount; ++c) {
+            const bool font = UI::FallbackFontOf(d.cmds[c].texture) != nullptr;
+            for (int k = d.cmds[c].idxOffset; k < d.cmds[c].idxOffset + d.cmds[c].idxCount; ++k) {
+                const UI::DrawVertex& p = v[d.indices[k]];
+                const bool text = p.g == 255 && p.r == 0;
+                if (text && font) ++glyphIdx;
+                if (text != font) ++wrong;
+            }
+        }
+        CHECK(wrong == 0);
+        if (wrong) std::fprintf(stderr, "  %d items: %d indices drawn with another texture than their own\n", items, wrong);
+        if (items == 900) CHECK(glyphIdx == items * 2 * 6 && d.dropped == 0);   // 1,800 changes: all fit
+        else CHECK(glyphIdx > 0 && d.dropped > 0);                              // 12,000: the rest is dropped and counted
+    }
+    UI::UseLauncherLook(false);
+}
+
 void ShapeTests() {
     Sim sim(160, 120);
     const UI::DrawList& dl = UI::GetWindowDrawList();
@@ -701,6 +736,7 @@ int main() {
     ColourTests();
     ShapeTests();
     AntiAliasTests();
+    SpanOverflowTests();
     PathTests();
     TextAndClipTests();
     ForegroundTests();

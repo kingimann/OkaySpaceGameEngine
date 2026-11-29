@@ -63,9 +63,18 @@ extern int g_novSpans;
 // texture. A span records the index where a state begins; EndFrame draws each range
 // with the matching clip rect + texture. The overlay batch is never clipped.
 struct DrawSpan { int startIdx; bool on; PxRect rect; Tex tex; };
-constexpr int kMaxSpans = 1024;   // 128 before window z-order, then 256: reordering adds a span per window segment (the editor's frame went past 256 and was left unordered)
+constexpr int kMaxSpans = 8192;   // 128 before window z-order, then 256, then 1024: reordering adds a span per window segment, and every run of text
+                                  // drawn from a font's own texture adds two (round 10: a browser page and the launcher look's sharp text went past 1024)
+// What the frame's drawing and the window reordering may use; the rest is kept for merging the overlay (popups, tooltips) on top.
+constexpr int kMainSpans = kMaxSpans - kMaxOvSpans - 2;
 extern DrawSpan g_spans[kMaxSpans];
 extern int g_nspans;
+// The first index drawn after the span table ran out with a different clip or texture than the last span's (-1: none this frame).
+// Everything from there on would be drawn with the wrong texture (garbled glyphs, round 10) or clip, so finalizeFrame drops it and
+// counts it in DrawData::dropped instead.
+extern int g_spanLostAt;
+inline void noteSpanLost(int at) { if (g_spanLostAt < 0 || at < g_spanLostAt) g_spanLostAt = at; }
+inline void spanLostRewind(int ni) { if (g_spanLostAt >= ni) g_spanLostAt = -1; }   // indices from `ni` on were taken back
 extern PxRect g_clipStack[16];
 extern int g_clipTop;
 // Current draw state; a span is emitted whenever clip or texture changes.
@@ -73,8 +82,8 @@ extern bool g_curClipOn;
 extern PxRect g_curClipRect;
 extern Tex g_curTex;
 // Record a span at the current index position (coalescing if no geometry was added
-// since the previous span).
-void pushSpan();
+// since the previous span). `cap`: how many spans the table may hold for this call (the overlay merge may use the reserve).
+void pushSpan(int cap = kMainSpans);
 // Switch the bound texture for subsequent geometry (nullptr = untextured/flat color).
 void setTexture(Tex t);
 extern Input g_in;
@@ -671,7 +680,7 @@ extern bool g_mPressed;
 extern float g_pressX, g_pressY;
 extern Tex const kAtlasTex;
 extern int g_nfb;
-constexpr int kMaxFallbackFonts = 32;   // fonts (and the sized faces of fonts drawn sharp) a frame can draw text with
+constexpr int kMaxFallbackFonts = 1024;   // fonts and sized faces text has been drawn with in this run (a face is one font at one drawn size: okay::TtfFont::ForDeviceSize keeps about 130 per font; round 10: 32 filled up after a few zoom steps or web pages and new sizes drew no text)
 extern okay::TtfFont* g_fbFonts[kMaxFallbackFonts];
 void fontRunsRewind(bool overlay, int nv);   // the vertex batch was taken back to `nv` (main or overlay layer)
 void fontRunsReset();

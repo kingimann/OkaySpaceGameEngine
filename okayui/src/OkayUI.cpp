@@ -58,16 +58,19 @@ Tex g_defTex = nullptr;                    // texture for flat geometry (nullptr
 float g_whiteU = 0.0f, g_whiteV = 0.0f;             // uv of an opaque texel for flat geometry
 // Engine fonts drawing text the atlas lacks (fontatlas::FallbackFont). Their spans
 // carry the font's address as a placeholder; EndFrame binds the font's atlas.
-// (32: a font drawn sharp is one face per drawn size, okay::TtfFont::ForDeviceSize, so the UI font takes a few of them.)
+// A font drawn sharp is one face per drawn size (okay::TtfFont::ForDeviceSize), and faces live as long as their font, so the list keeps
+// every face text was drawn with in this run (it is not cleared per frame: a renderer may still ask about last frame's textures).
 okay::TtfFont* g_fbFonts[kMaxFallbackFonts];
 int            g_nfb = 0;
+int            g_fbLast = 0;   // the slot found last: text mostly comes in runs of one face
 OverlaySpan g_ovSpans[kMaxOvSpans];
 int g_clipBase = 0;
 int         g_novSpans = 0;
 Tex fallbackTex(okay::TtfFont* f) {
-    for (int i = 0; i < g_nfb; ++i) if (g_fbFonts[i] == f) return (Tex)(void*)f;
+    if (g_fbLast < g_nfb && g_fbFonts[g_fbLast] == f) return (Tex)(void*)f;
+    for (int i = g_nfb - 1; i >= 0; --i) if (g_fbFonts[i] == f) { g_fbLast = i; return (Tex)(void*)f; }
     if (g_nfb == kMaxFallbackFonts) return nullptr;
-    g_fbFonts[g_nfb++] = f;
+    g_fbLast = g_nfb; g_fbFonts[g_nfb++] = f;
     return (Tex)(void*)f;
 }
 // Text drawn with a TrueType face divides its glyphs' pixel corners by the face's atlas size at that moment; a later string in the
@@ -129,12 +132,27 @@ PxRect     g_curClipRect = { 0, 0, 0, 0 };
 Tex g_curTex = nullptr;
 // Record a span at the current index position (coalescing if no geometry was added
 // since the previous span).
-void pushSpan() {
+int g_spanLostAt = -1;
+void pushSpan(int cap) {
     if (g_nspans > 0 && g_spans[g_nspans - 1].startIdx == g_ni) {   // overwrite empty span
         g_spans[g_nspans - 1].on = g_curClipOn; g_spans[g_nspans - 1].rect = g_curClipRect;
         g_spans[g_nspans - 1].tex = g_curTex; return;
     }
-    if (g_nspans < kMaxSpans) g_spans[g_nspans++] = DrawSpan{ g_ni, g_curClipOn, g_curClipRect, g_curTex };
+    if (g_nspans < cap) { g_spans[g_nspans++] = DrawSpan{ g_ni, g_curClipOn, g_curClipRect, g_curTex }; return; }
+    // The table is full: what follows can only be drawn right if it has the last span's clip and texture.
+    const DrawSpan& l = g_spans[g_nspans - 1];
+    const bool same = l.tex == g_curTex && l.on == g_curClipOn && (!l.on || (l.rect.x == g_curClipRect.x && l.rect.y == g_curClipRect.y &&
+                      l.rect.w == g_curClipRect.w && l.rect.h == g_curClipRect.h));
+    if (!same) noteSpanLost(g_ni);
+}
+// Drop what was drawn after the span table ran out (it would show with the wrong texture or clip), before the windows are reordered.
+void dropLostSpans() {
+    if (g_spanLostAt < 0 || g_spanLostAt >= g_ni) { g_spanLostAt = -1; return; }
+    g_dropped += (g_ni - g_spanLostAt) / 3 > 0 ? (g_ni - g_spanLostAt) / 3 : 1;
+    g_ni = g_spanLostAt;
+    while (g_nspans > 0 && g_spans[g_nspans - 1].startIdx >= g_ni) --g_nspans;
+    for (int i = 0; i < g_nwrec; ++i) { if (g_wrec[i].i0 > g_ni) g_wrec[i].i0 = g_ni; if (g_wrec[i].i1 > g_ni) g_wrec[i].i1 = g_ni; }
+    g_spanLostAt = -1;
 }
 // Backwards-compatible helper used by the clip API.
 void pushClipSpan(bool on, PxRect rect) { g_curClipOn = on; g_curClipRect = rect; pushSpan(); }
@@ -1356,7 +1374,7 @@ void reorderWindows() {
         if (b <= a || fail) return;
         int inner = 0;   // the spans that start inside [a, b): exactly what this run adds besides its first
         for (int k = 0; k < g_nspans; ++k) if (g_spans[k].startIdx > a && g_spans[k].startIdx < b) ++inner;
-        if (nns + 1 + inner > kMaxSpans) { fail = true; return; }
+        if (nns + 1 + inner > kMainSpans) { fail = true; return; }   // (the reserve stays free for the overlay)
         DrawSpan st = stateAt(a); st.startIdx = nn;
         if (nns > 0 && nsp[nns - 1].startIdx == nn) nsp[nns - 1] = st; else nsp[nns++] = st;
         for (int k = 0; k < g_nspans; ++k) {
@@ -1502,7 +1520,7 @@ void BeginFrame(const Input& in) {
     while (g_textScaleTop > 0) PopTextScale();   // an unbalanced PushTextScale never leaks into the next frame
     g_ncards = 0;                        // reset card stack (BeginCard reserves per frame)
     g_nextItemW = kItemWUnset; g_itemWTop = 0; g_winItemWDepth = 0;   // reset item-width overrides
-    g_nspans = 0; g_clipTop = 0; g_clipBase = 0;           // reset draw spans/stack
+    g_nspans = 0; g_spanLostAt = -1; g_clipTop = 0; g_clipBase = 0;           // reset draw spans/stack
     g_curClipOn = false; g_curTex = g_defTex;
     g_childTop = 0;                        // reset child-region stack
     g_col.active = false;                  // reset column layout
@@ -1844,7 +1862,7 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
 namespace {
 // Append the overlay batch after the main batch so popups/tooltips draw on top.
 void mergeOverlay() {
-    if (g_oni > 0) { setTexture(g_defTex); pushClipSpan(false, PxRect{ 0, 0, 0, 0 }); }  // overlay: no clip/tex
+    if (g_oni > 0) { g_curTex = g_defTex; g_curClipOn = false; g_curClipRect = PxRect{ 0, 0, 0, 0 }; pushSpan(kMaxSpans); }  // overlay: no clip/tex
     const int base = g_nv;
     for (int i = 0; i < g_onv && g_nv < kMaxVerts; ++i) g_verts[g_nv++] = g_ovVerts[i];
     const int fit = g_nv - base;   // overlay vertices that made it in
@@ -1857,8 +1875,9 @@ void mergeOverlay() {
         while (sp < g_novSpans && g_ovSpans[sp].startIdx <= j) {
             const OverlaySpan& s = g_ovSpans[sp++];
             g_curClipOn = s.clipOn; g_curClipRect.x = s.clipX; g_curClipRect.y = s.clipY; g_curClipRect.w = s.clipW; g_curClipRect.h = s.clipH;
-            g_curTex = s.tex; pushSpan();
+            g_curTex = s.tex; pushSpan(kMaxSpans);
         }
+        if (g_spanLostAt >= 0) { noteDrop(); break; }   // (cannot happen: the reserve holds every overlay span; never draw with a wrong state)
         if (g_ovIdx[j] >= fit || g_ovIdx[j + 1] >= fit || g_ovIdx[j + 2] >= fit) { noteDrop(); continue; }
         g_idx[g_ni++] = base + g_ovIdx[j]; g_idx[g_ni++] = base + g_ovIdx[j + 1]; g_idx[g_ni++] = base + g_ovIdx[j + 2];
     }
@@ -1898,6 +1917,7 @@ void finalizeFrame() {
         g_tddExtSeen = false; g_tddExtReleased = false;
     } else if (!g_in.mouseDown) { g_dd.active = false; g_dd.armed = false; g_tdd.active = false; g_tdd.armed = false; g_tdd.hasPayload = false; g_tdd.preview[0] = 0; }
     flushTooltip();                                  // the frame's tooltip, over everything
+    dropLostSpans();                                 // nothing is drawn with the wrong texture or clip when the span table ran out
     reorderWindows();                                // windows in stacking order, then the overlay on top
     fixFontRuns();                                   // text drawn before its face's atlas grew this frame (all text is in by now)
     mergeOverlay();
@@ -1906,8 +1926,8 @@ void finalizeFrame() {
     static int reports = 0;
     if (g_dropped > 0 && reports < 5) {
         ++reports;
-        std::fprintf(stderr, "OkayUI: the draw batch is full (%d vertices, %d indices): %d shape(s) were dropped this frame\n",
-                     kMaxVerts, kMaxIdx, g_dropped);
+        std::fprintf(stderr, "OkayUI: the draw batch is full (%d vertices, %d indices, %d clip / texture changes): %d shape(s) were dropped this frame\n",
+                     kMaxVerts, kMaxIdx, kMaxSpans, g_dropped);
     }
 }
 } // namespace
@@ -2029,7 +2049,7 @@ DrawData::operator ImDrawData*() const {
 }
 
 okay::TtfFont* FallbackFontOf(const void* texture) {
-    for (int i = 0; i < g_nfb; ++i) if (texture == (const void*)g_fbFonts[i]) return g_fbFonts[i];
+    for (int i = g_nfb - 1; i >= 0; --i) if (texture == (const void*)g_fbFonts[i]) return g_fbFonts[i];   // (newest first: the sizes in use)
     return nullptr;
 }
 
@@ -4047,7 +4067,7 @@ void layChan(const Chan& c) {   // append a saved run at the end of the batch
     if (g_ni + (int)c.idx.size() > kMaxIdx) { noteDrop(); return; }
     for (size_t k = 0; k < c.idx.size(); ++k) g_idx[g_ni++] = c.idx[k];
     for (const SpanSave& sp : c.spans) {
-        if (g_nspans >= kMaxSpans) break;
+        if (g_nspans >= kMainSpans) { noteSpanLost(at + sp.rel); break; }
         if (g_nspans > 0 && g_spans[g_nspans - 1].startIdx == at + sp.rel) { g_spans[g_nspans - 1] = DrawSpan{at + sp.rel, sp.on, sp.rect, sp.tex}; continue; }
         g_spans[g_nspans++] = DrawSpan{at + sp.rel, sp.on, sp.rect, sp.tex};
     }
@@ -4275,6 +4295,7 @@ void ResetState() {
     g_popCurN = g_popPrevN = 0;
     g_wCurN = g_wPrevN = 0; g_zCounter = 0; g_nwrec = 0; g_wrecOpen = -1; g_hitWinOn = false; g_we = WinEnd(); g_wheelUsed = false; g_wflagsNext = 0;
     g_ime = ImeRect();
+    g_spanLostAt = -1;
     g_nv = g_ni = g_onv = g_oni = g_novSpans = g_nspans = 0; g_toOverlay = false; g_dropped = 0; fontRunsReset();
     g_styleHanded = false; g_fontGlobalApplied = 1.0f; g_io.FontGlobalScale = 1.0f; g_childRounding = -1.0f; g_imguiCoords = false;
 }

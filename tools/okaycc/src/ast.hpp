@@ -124,6 +124,11 @@ struct Type {
     // type): the enumeration's qualified name, or "" for every other type. Overloads, mangling and
     // sameType tell two enumerations (and an enumeration and int) apart by it.
     std::string enumOf;
+    // A Char written `signed char`, and a Long written `long long`: types distinct from plain
+    // `char` and `long` with the same size and values here ([basic.fundamental] p1-p2, p7), so
+    // overloads, specializations and mangling ('a', 'x', 'y') tell them apart.
+    bool signedChar = false;
+    bool longLong = false;
     std::vector<Param> params;
     // Class facts (Itanium C++ ABI layout of a single-inheritance class).
     std::string base;                // tag of the one base class, or empty
@@ -357,9 +362,9 @@ std::map<std::string, std::map<std::string, std::unique_ptr<Expr>>>& memberDefau
 // A value made of literals only (numbers, characters, strings, braced lists and casts of them):
 // one that means the same wherever it is copied to.
 bool plainConstant(const Expr& e);
-// The symbols of the constructors declared explicit ([class.conv.ctor] p1) in the current round:
-// they make no implicit conversion.
-std::set<std::string>& explicitCtors();
+// The symbols of the constructors and conversion functions declared explicit ([class.conv.ctor]
+// p1, [class.conv.fct] p2) in the current round: they make no implicit conversion.
+std::set<std::string>& explicitMembers();
 // The names (Type::enumOf) of the scoped enumerations, enum class E ([dcl.enum] p2): their values
 // convert to no other type implicitly ([conv.prom] p3 is for unscoped ones only).
 std::set<std::string>& scopedEnums();

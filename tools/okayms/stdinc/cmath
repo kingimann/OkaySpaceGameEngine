@@ -291,6 +291,10 @@ inline float tanh(float x) {
 inline bool isnan(double x) { return x != x; }
 inline bool isfinite(double x) { return x <= 1.7976931348623157e+308 && x >= -1.7976931348623157e+308; }
 inline bool isinf(double x) { return x > 1.7976931348623157e+308 || x < -1.7976931348623157e+308; }
+// nan and nanf (ISO/IEC 9899 7.12.11.2; Round 42, tests/test_loc_runtime.cpp): a quiet NaN. Own simplification: the text,
+// which may choose the payload, is not read; the result is the quiet NaN with an empty payload (sign 0, top fraction bit).
+inline double nan(const char*) { return okay_math::nan_d(); }
+inline float nanf(const char*) { return (float)okay_math::nan_d(); }
 // The double versions of the functions above (Round 33). Before, std::sqrt(double) and the others went to the float
 // function: the result had float precision (JsLibNumber.cpp's Math functions, std::acosh and the like, did not exist at
 // all). Each works in double with the series above (a few units in the last place of double, not correctly rounded);

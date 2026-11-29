@@ -1192,15 +1192,25 @@ bool Parser::static_type(const Node& node, Type* out) const {
 // declares malloc and free itself (the runtime provides them). Written from ISO/IEC 14882
 // [expr.new].
 // malloc(sizeof(T)): the storage of one new object.
-Node Parser::malloc_of(const Type& ty) const {
+// Round 42: through the global `operator new` (global_alloc), whose default is malloc.
+Node Parser::malloc_of(const Type& ty) {
     Node size;
     size.kind = Node::IntLit;
     size.number = static_cast<uint64_t>(size_of(ty));
     size.type.base = 1;
     Node alloc;
     alloc.kind = Node::Call;
-    alloc.text = "malloc";
+    // A type aligned to more than 16 bytes gets the aligned form with its alignment ([expr.new] 19).
+    const int al = align_of(ty);
+    alloc.text = global_alloc(al > 16 ? 4 : 0);
     alloc.kids.push_back(std::move(size));
+    if (al > 16) {
+        Node align;
+        align.kind = Node::IntLit;
+        align.number = static_cast<uint64_t>(al);
+        align.type.base = 1;
+        alloc.kids.push_back(std::move(align));
+    }
     return alloc;
 }
 
@@ -1277,8 +1287,16 @@ bool Parser::parse_new(Node* out) {
         bytes.kids.push_back(std::move(size));
         Node alloc;
         alloc.kind = Node::Call;
-        alloc.text = "malloc";
+        const int al = align_of(ty);
+        alloc.text = global_alloc(al > 16 ? 5 : 1);  // operator new[] (Round 42; its default is malloc)
         alloc.kids.push_back(std::move(bytes));
+        if (al > 16) {
+            Node align;
+            align.kind = Node::IntLit;
+            align.number = static_cast<uint64_t>(al);
+            align.type.base = 1;
+            alloc.kids.push_back(std::move(align));
+        }
         Node cast;
         cast.kind = Node::Unary;
         cast.type = ty;
@@ -1593,8 +1611,18 @@ bool Parser::parse_delete(Node* out) {
         }
         Node release;
         release.kind = Node::Call;
-        release.text = "free";
+        Type pointee = ot;
+        pointee.pointers -= 1;
+        const int al = align_of(pointee);
+        release.text = global_alloc((vec ? 3 : 2) + (al > 16 ? 4 : 0));  // operator delete / delete[] (Round 42)
         release.kids.push_back(target);
+        if (al > 16) {
+            Node align;
+            align.kind = Node::IntLit;
+            align.number = static_cast<uint64_t>(al);
+            align.type.base = 1;
+            release.kids.push_back(std::move(align));
+        }
         Node stmt;
         stmt.kind = Node::ExprStmt;
         stmt.kids.push_back(std::move(release));
@@ -1644,6 +1672,31 @@ bool Parser::assign_address(Node* inner) {
     *inner = std::move(chain);
     return true;
 }
+
+namespace {
+// Binds one type name in the parser's table of type names until the end of the scope, then puts back what was there
+// (Round 42: `C::type(x)`, a member typedef of a class used as a functional cast, is read as `type(x)` with this name
+// bound to the member's type).
+struct TypedefBind {
+    std::map<std::string, Type>* table = nullptr;
+    std::string name;
+    bool had = false;
+    Type old{};
+    void bind(std::map<std::string, Type>* t, const std::string& n, const Type& ty) {
+        table = t;
+        name = n;
+        const auto it = t->find(n);
+        had = it != t->end();
+        if (had) old = it->second;
+        (*t)[n] = ty;
+    }
+    ~TypedefBind() {
+        if (table == nullptr) return;
+        if (had) (*table)[name] = old;
+        else table->erase(name);
+    }
+};
+}  // namespace
 
 bool Parser::parse_unary(Node* out) {
     if (is(TIdent) && cur().text == "new") {
@@ -2012,6 +2065,7 @@ bool Parser::parse_unary(Node* out) {
                 return parse_postfix(out);
             }
         }
+        TypedefBind tdef_bind;  // C::type(x): the member type bound to its plain name (Round 42)
         int scope_sid = -1;
         if (is(TLt) && class_templates.count(name) > 0 && !local_visible(name) && !(!tokens[at - 1].nsq && member_hides(name, cur().kind))) {
             // Box<int>::member in an expression.
@@ -2268,6 +2322,20 @@ bool Parser::parse_unary(Node* out) {
                 if (m.name == member) member_fn = true;
             int tmpl_owner = -1;
             if (find_member_tmpl(scope_sid, member, &tmpl_owner) != nullptr) member_fn = true;
+            if (!member_fn && is(TLParen) && cur_locals != nullptr && member.find("::") == std::string::npos &&
+                !local_visible(member) && first_func(member) == nullptr) {
+                // `file_time_type::duration(t)` and `Plain::dd(4)`: a member typedef of the named class followed by '(' is
+                // a functional cast or a temporary of that type ([class.qual] 2, [expr.type.conv] 1). Before Round 42,
+                // "no member function duration". The type is bound to its plain name while the rest is read, and the
+                // plain T(x) and C(args) paths below make the value.
+                const auto td = structs[static_cast<size_t>(scope_sid)].tdefs.find(member);
+                if (td != structs[static_cast<size_t>(scope_sid)].tdefs.end()) {
+                    tdef_bind.bind(&typedefs, member, td->second);
+                    name = member;
+                    colons = std::string::npos;
+                    scope_sid = -1;
+                }
+            }
             if (!member_fn && member.find("::") == std::string::npos && find_struct(member) >= 0 &&
                 typedefs.count(member) == 0) {
                 name = member;
@@ -2758,7 +2826,11 @@ bool Parser::parse_unary(Node* out) {
                 return false;
             }
             if (!convert_class(&inner, ty)) return false;
-            if (inner.kind == Node::IntLit && ty.pointers == 0 && ty.base == 1 && !ty.is_bool) {
+            // An integer literal is folded here; a floating one (base 5 or 6, its number holds the bits of the float or
+            // double) is converted by the cast below ([conv.fpint] 1). Round 42: before, `myint(2.75)` with
+            // `typedef int myint;` folded the double's bits as an integer and gave 0, and `myint(-7.5f)` -1058013184.
+            if (inner.kind == Node::IntLit && inner.type.base == 1 && inner.type.pointers == 0 && ty.pointers == 0 &&
+                ty.base == 1 && !ty.is_bool) {
                 inner.number = const_norm(inner.number, ty);
                 inner.type = Type{};
                 inner.type.base = 1;

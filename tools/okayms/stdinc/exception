@@ -2,7 +2,8 @@
 // library's exceptions with its virtual what(), bad_exception, terminate handlers, uncaught_exceptions and
 // exception_ptr. okay-ms's exceptions are its own frame-list scheme (tools/okayms/runtime/eh.c), so:
 // - bad_alloc is here, not in <new> (see below): include <exception> or <stdexcept> to name it.
-// - exception_ptr is a handle the runtime would fill; current_exception(), rethrow_exception(), terminate(),
+// - exception_ptr is a handle the runtime fills: current_exception() and rethrow_exception() are defined by okay-ms's
+//   runtime (Round 42, runtime/eh_ptr.cpp and eh.c; a kept exception lives to the end of the program). terminate(),
 //   set_terminate(), get_terminate() and uncaught_exceptions() are declared here and not defined by the runtime yet,
 //   so a program that calls one links only against a library that defines it. make_exception_ptr is not here.
 #pragma once

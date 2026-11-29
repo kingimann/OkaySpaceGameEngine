@@ -358,9 +358,28 @@ static int walk2(const P& start) {
   for (P p = start; !p.empty(); p = p.parent()) ++depth;
   return depth;
 }
+// The class assignment as the right operand (`++i, d = d.parent_path()`, BuildPipeline.cpp): the value of the step is
+// the assigned object; with Round 40's first form "a temporary with a destructor in a loop condition is not supported".
+static int walk3(const P& start) {
+  int n = 0;
+  P p = start;
+  for (int i = 0; i < 3 && !p.empty(); ++i, p = p.parent()) n += i + 1;
+  return n * 10 + (int)p.s.size();
+}
+struct Q { std::string s; Q() {} Q(const std::string& x) : s(x) {} Q& operator=(const Q& o) { s = o.s + ""; return *this; }
+           Q parent() const { return s.empty() ? Q() : Q(s.substr(1)); } };
+static int walk4(const Q& start) {
+  int n = 0;
+  Q q = start;
+  for (int i = 0; !q.s.empty(); ++i, q = q.parent(), ++n) { }
+  return n;
+}
 int entry(void) {
   CK(1, walk(P("abcd")) == 4);
   CK(2, walk2(P("abc")) == 3);
+  CK(3, walk3(P("abcdef")) == 63);
+  CK(4, walk3(P("ab")) == 30);
+  CK(5, walk4(Q("abcde")) == 5);
   return 0;
 }
 )OKMS", 0);

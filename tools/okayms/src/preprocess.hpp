@@ -531,6 +531,50 @@ struct Preprocessor {
         return out;
     }
 
+    // #pragma pack: the value in force (0 is the default) and the values saved by push.
+    int pack_now = 0;
+    std::vector<int> pack_saved;
+    bool pragma_pack(const std::string& args) {
+        std::vector<std::string> parts;
+        std::string cur;
+        size_t k = 0;
+        while (k < args.size() && (args[k] == ' ' || args[k] == '\t')) ++k;
+        if (k >= args.size() || args[k] != '(') return false;
+        for (++k; k < args.size() && args[k] != ')'; ++k) {
+            const char c = args[k];
+            if (c == ' ' || c == '\t') continue;
+            if (c == ',') {
+                parts.push_back(cur);
+                cur.clear();
+            } else {
+                cur.push_back(c);
+            }
+        }
+        if (k >= args.size()) return false;
+        if (!cur.empty() || !parts.empty()) parts.push_back(cur);
+        auto value = [](const std::string& t, int* v) {
+            if (t != "1" && t != "2" && t != "4" && t != "8" && t != "16") return false;
+            *v = std::stoi(t);
+            return true;
+        };
+        if (parts.empty()) {
+            pack_now = 0;
+            return true;
+        }
+        if (parts[0] == "push") {
+            pack_saved.push_back(pack_now);
+            if (parts.size() == 1) return true;
+            return parts.size() == 2 && value(parts[1], &pack_now);
+        }
+        if (parts[0] == "pop") {
+            if (parts.size() != 1 || pack_saved.empty()) return false;
+            pack_now = pack_saved.back();
+            pack_saved.pop_back();
+            return true;
+        }
+        return parts.size() == 1 && value(parts[0], &pack_now);
+    }
+
     // Files named by '#pragma once' (by the path they were found at).
     std::set<std::string> once_files;
     // The path of each file being read, innermost last (the main source has none).
@@ -804,10 +848,16 @@ struct Preprocessor {
                     if (what.compare(0, 4, "once") == 0) {
                         if (!path_stack.empty()) once_files.insert(path_stack.back());
                     } else if (what.compare(0, 4, "pack") == 0) {
-                        // Ignoring it would change the layout of a struct without a word.
-                        error = "#pragma pack is not supported";
-                        --depth;
-                        return "";
+                        // #pragma pack(n), pack(push[, n]), pack(pop) and pack() (Microsoft's "pack pragma" page: n is 1,
+                        // 2, 4, 8 or 16; a member is aligned to the smaller of n and its own alignment). The value in
+                        // force is handed to the lexer as a marker word on this directive's blank line (__okay_pack_N,
+                        // 0 for the default), and the lexer stamps it on the tokens that follow (Token::pack).
+                        if (!pragma_pack(what.substr(4))) {
+                            error = "bad #pragma pack: " + what;
+                            --depth;
+                            return "";
+                        }
+                        out.insert(out.size() - 1, "__okay_pack_" + std::to_string(pack_now));
                     }
                     // Any other pragma (warning, comment, ...) has no effect on the code made here.
                 } else if (rest.empty() || word("line")) {

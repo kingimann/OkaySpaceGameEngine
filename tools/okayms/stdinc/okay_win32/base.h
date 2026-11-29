@@ -32,6 +32,10 @@ typedef unsigned short USHORT;
 typedef int INT;
 typedef unsigned int UINT;
 typedef unsigned int UINT32;
+typedef unsigned char UINT8;
+typedef unsigned short UINT16;
+typedef signed char INT8;
+typedef short INT16;
 typedef int INT32;
 typedef long LONG;
 typedef unsigned long ULONG;
@@ -183,6 +187,12 @@ inline bool IsEqualGUID(REFGUID a, REFGUID b) {
         if (a.Data4[i] != b.Data4[i]) return false;
     return true;
 }
+
+// A locally unique identifier (an adapter's, for example): 64 bits as two halves.
+typedef struct _LUID {
+    DWORD LowPart;
+    LONG HighPart;
+} LUID, *PLUID;
 
 typedef struct _SECURITY_ATTRIBUTES {
     DWORD nLength;

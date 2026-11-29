@@ -54,6 +54,9 @@ struct ProgramRun {
     // (runtime/eh.c, mem.c and string.c, so the program does not use bump_alloc), and g++ builds the reference with
     // exceptions.
     bool eh = false;
+    // Only okay-ms builds and runs the program (test_com.cpp: a program that includes okay-ms's own COM headers, which
+    // must not be compared with another project's headers, CLAUDE.md rule 24e). The wanted exit code is then the check.
+    bool okay_only = false;
 };
 
 // Compiles one file of okay-ms's own C runtime (tools/okayms/runtime, read from the folder the tests run in).
@@ -152,6 +155,7 @@ inline void run_both(const ProgramRun& run, Tally& tally, const std::string& nam
         CHECK(tally, code == want);
         if (code != want) std::fprintf(stderr, "  %s /O%d: okay exit %d, wanted %d\n", name.c_str(), level, code, want);
     }
+    if (run.okay_only) return;
     if (run_shell("command -v x86_64-w64-mingw32-g++ >/dev/null") != 0) {
         std::printf("skipping g++ comparison: MinGW g++ is not installed\n");
         return;

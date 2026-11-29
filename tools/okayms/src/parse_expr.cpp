@@ -1665,6 +1665,8 @@ bool Parser::parse_unary(Node* out) {
     }
     if (is(TIdent) && cur().text == "typeid" && at + 1 < tokens.size() && tokens[at + 1].kind == TLParen)
         return parse_typeid(out) && parse_postfix(out);
+    if (is(TIdent) && cur().text == "__uuidof" && at + 1 < tokens.size() && tokens[at + 1].kind == TLParen)
+        return parse_uuidof(out) && parse_postfix(out);
     if (is(TIdent) && cur().text.compare(0, 5, "__is_") == 0 && at + 1 < tokens.size() && tokens[at + 1].kind == TLParen)
         return parse_type_trait(out);
     if (is(TIdent) && cur().text == "alignof" && at + 1 < tokens.size() && tokens[at + 1].kind == TLParen) {
@@ -3818,6 +3820,99 @@ bool Parser::parse_expr(int min_prec, Node* out) {
 }
 
 
+// The operand of typeid or __uuidof, up to its ')': a type-id (with its '*', '&' and array bounds) or an expression,
+// whose static type is given. *was_expr tells which; *inner holds the expression.
+bool Parser::parse_type_or_expr_operand(const char* what, Type* ty, Node* inner, bool* was_expr) {
+    *was_expr = false;
+    const bool plain_struct = is(TIdent) && find_struct(cur().text) >= 0 && !local_visible(cur().text) &&
+                              at + 1 < tokens.size() &&
+                              (tokens[at + 1].kind == TRParen || tokens[at + 1].kind == TStar || tokens[at + 1].kind == TAmp);
+    if ((is_decl_start() || plain_struct) && !is(TStatic)) {
+        bool imp = false;
+        bool exp = false;
+        if (plain_struct) {
+            *ty = Type{};
+            ty->base = 3;
+            ty->struct_id = find_struct(cur().text);
+            next();
+        } else if (!parse_type(ty, &imp, &exp)) {
+            return false;
+        }
+        while (accept(TStar)) ++ty->pointers;
+        if (accept(TAmp)) ty->is_ref = true;
+        else if (accept(TAndAnd)) ty->is_ref = true;
+        return parse_brackets(ty);
+    }
+    *was_expr = true;
+    if (!parse_expr(1, inner)) return false;
+    if (!static_type(*inner, ty)) {
+        error = std::string(what) + " of an expression whose type is not known";
+        return false;
+    }
+    return true;
+}
+
+// __uuidof(type) and __uuidof(expression) (Microsoft's "__uuidof operator" page): an lvalue of the GUID structure that
+// holds the identifier given to the class by __declspec(uuid("...")). Of a pointer, reference or array the class it
+// names; of an expression its type. The object is a read-only constant of this file named _GUID_ and the identifier's
+// digits (one per identifier), so `&__uuidof(T)` is the same address everywhere in the file.
+bool Parser::parse_uuidof(Node* out) {
+    next();  // __uuidof
+    next();  // (
+    const int guid_sid = find_struct("_GUID");
+    if (guid_sid < 0) {
+        error = "__uuidof needs the GUID structure (#include <windows.h>)";
+        return false;
+    }
+    Type ty;
+    Node inner;
+    bool was_expr = false;
+    if (!parse_type_or_expr_operand("__uuidof", &ty, &inner, &was_expr)) return false;
+    if (!expect(TRParen, "')'")) return false;
+    if (ty.base != 3 || ty.struct_id < 0) {
+        error = "__uuidof needs a class with __declspec(uuid)";
+        return false;
+    }
+    const auto found = class_uuids_.find(structs[static_cast<size_t>(ty.struct_id)].name);
+    if (found == class_uuids_.end()) {
+        error = "__uuidof: " + structs[static_cast<size_t>(ty.struct_id)].name + " has no __declspec(uuid)";
+        return false;
+    }
+    std::string sym = "_GUID_";
+    for (char c : found->second) {
+        if (c == '{' || c == '}') continue;
+        sym += c == '-' ? '_' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    bool have = false;
+    for (const Global& g : globals) have = have || g.name == sym;
+    if (!have) {
+        Global g;
+        g.name = sym;
+        g.is_static = true;
+        g.bss = false;
+        g.type.base = 3;
+        g.type.struct_id = guid_sid;
+        g.type.is_const = true;
+        uint8_t bytes[16];
+        guid_bytes(found->second, bytes);
+        g.init_bytes.assign(bytes, bytes + 16);
+        globals.push_back(g);
+    }
+    Type guid_ptr;
+    guid_ptr.base = 3;
+    guid_ptr.struct_id = guid_sid;
+    guid_ptr.pointers = 1;
+    Node ptr;
+    ptr.kind = Node::Unary;
+    ptr.type = guid_ptr;
+    ptr.kids.push_back(node_addr(node_name(sym)));
+    *out = Node{};
+    out->kind = Node::Unary;
+    out->op = TStar;
+    out->kids.push_back(std::move(ptr));
+    return true;
+}
+
 // typeid(type) and typeid(expression) ([expr.typeid]): an lvalue of std::type_info (from <typeinfo>). For an object of a
 // class with virtual functions (named, a member, an element or *p) the type is read at run time from the slot before
 // its virtual table; otherwise it is the static type, with references, top-level const and the array of a name kept
@@ -3837,30 +3932,9 @@ bool Parser::parse_typeid(Node* out) {
     Type ty;
     Node inner;
     bool dynamic = false;
-    const bool plain_struct = is(TIdent) && find_struct(cur().text) >= 0 && !local_visible(cur().text) &&
-                              at + 1 < tokens.size() &&
-                              (tokens[at + 1].kind == TRParen || tokens[at + 1].kind == TStar || tokens[at + 1].kind == TAmp);
-    if ((is_decl_start() || plain_struct) && !is(TStatic)) {
-        bool imp = false;
-        bool exp = false;
-        if (plain_struct) {
-            ty = Type{};
-            ty.base = 3;
-            ty.struct_id = find_struct(cur().text);
-            next();
-        } else if (!parse_type(&ty, &imp, &exp)) {
-            return false;
-        }
-        while (accept(TStar)) ++ty.pointers;
-        if (accept(TAmp)) ty.is_ref = true;
-        else if (accept(TAndAnd)) ty.is_ref = true;
-        if (!parse_brackets(&ty)) return false;
-    } else {
-        if (!parse_expr(1, &inner)) return false;
-        if (!static_type(inner, &ty)) {
-            error = "typeid of an expression whose type is not known";
-            return false;
-        }
+    bool was_expr = false;
+    if (!parse_type_or_expr_operand("typeid", &ty, &inner, &was_expr)) return false;
+    if (was_expr) {
         const bool object = inner.kind == Node::Name || inner.kind == Node::Field || inner.kind == Node::Index ||
                             (inner.kind == Node::Unary && inner.op == TStar);
         dynamic = object && ty.base == 3 && ty.pointers == 0 && !ty.is_array() && ty.struct_id >= 0 &&

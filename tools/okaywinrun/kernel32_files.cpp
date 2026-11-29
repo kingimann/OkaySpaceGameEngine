@@ -54,6 +54,25 @@ void* NewFileHandle(int fd, bool owns, const std::string& path) {
     return NewHandle(f);
 }
 
+// ---- memory blocks (files.hpp): GlobalAlloc / LocalAlloc; fixed memory, so the handle is the pointer ----
+// Each block starts with a 16-byte header holding its size, for GlobalSize / LocalSize.
+// GMEM_ZEROINIT and LMEM_ZEROINIT: 0x40.
+void* AllocBlock(uint32_t flags, uint64_t bytes) {
+    auto* p = static_cast<uint8_t*>((flags & 0x40u) ? std::calloc(1, bytes + 16) : std::malloc(bytes + 16));
+    if (!p) { SetLastErrorValue(kErrorNotEnoughMemory); return nullptr; }
+    std::memcpy(p, &bytes, 8);
+    return p + 16;
+}
+void* FreeBlock(void* h) {
+    if (h) std::free(static_cast<uint8_t*>(h) - 16);
+    return nullptr;  // documented: null on success
+}
+uint64_t BlockSize(void* h) {
+    uint64_t n = 0;
+    if (h) std::memcpy(&n, static_cast<uint8_t*>(h) - 16, 8);
+    return n;
+}
+
 namespace {
 
 using BOOL = int;
@@ -532,6 +551,12 @@ BOOL WINAPI CreateDirectoryW(const wchar* name, void* /*security*/) {
     return 1;
 }
 
+BOOL WINAPI CreateDirectoryA(const char* name, void* /*security*/) {
+    if (!name) return Fail(kErrorInvalidParameter);
+    if (mkdir(LinuxPathFromAnsi(name).c_str(), 0777) != 0) return errno == ENOENT ? Fail(kErrorPathNotFound) : FailErrno();
+    return 1;
+}
+
 BOOL WINAPI RemoveDirectoryW(const wchar* name) {
     if (!name) return Fail(kErrorInvalidParameter);
     const std::string path = LinuxPathFromWide(name);
@@ -773,26 +798,7 @@ BOOL WINAPI FreeEnvironmentStringsW(wchar* block) {
     return 1;
 }
 
-// ---- memory blocks: GlobalAlloc / LocalAlloc (fixed memory: the handle is the pointer) ----
-
-// Each block starts with a 16-byte header holding its size, for GlobalSize / LocalSize.
-constexpr DWORD kZeroInit = 0x40;  // GMEM_ZEROINIT and LMEM_ZEROINIT
-
-void* AllocBlock(DWORD flags, uint64_t bytes) {
-    auto* p = static_cast<uint8_t*>((flags & kZeroInit) ? std::calloc(1, bytes + 16) : std::malloc(bytes + 16));
-    if (!p) { SetLastErrorValue(kErrorNotEnoughMemory); return nullptr; }
-    std::memcpy(p, &bytes, 8);
-    return p + 16;
-}
-void* FreeBlock(void* h) {
-    if (h) std::free(static_cast<uint8_t*>(h) - 16);
-    return nullptr;  // documented: null on success
-}
-uint64_t BlockSize(void* h) {
-    uint64_t n = 0;
-    if (h) std::memcpy(&n, static_cast<uint8_t*>(h) - 16, 8);
-    return n;
-}
+// ---- memory blocks: GlobalAlloc / LocalAlloc on AllocBlock (above) ----
 
 void* WINAPI GlobalAlloc(DWORD flags, uint64_t bytes) { return AllocBlock(flags, bytes); }
 void* WINAPI GlobalFree(void* h) { return FreeBlock(h); }
@@ -1116,6 +1122,7 @@ const Export kFiles[] = {
     X("GetFileInformationByHandle", &GetFileInformationByHandle), X("DeleteFileW", &DeleteFileW),
     X("DeleteFileA", &DeleteFileA), X("MoveFileExW", &MoveFileExW), X("MoveFileW", &MoveFileW),
     X("CreateHardLinkW", &CreateHardLinkW), X("CreateDirectoryW", &CreateDirectoryW),
+    X("CreateDirectoryA", &CreateDirectoryA),
     X("RemoveDirectoryW", &RemoveDirectoryW), X("GetFullPathNameW", &GetFullPathNameW),
     X("GetTempPathW", &GetTempPathW), X("GetCurrentDirectoryW", &GetCurrentDirectoryW),
     X("SetCurrentDirectoryW", &SetCurrentDirectoryW), X("GetDiskFreeSpaceExW", &GetDiskFreeSpaceExW),

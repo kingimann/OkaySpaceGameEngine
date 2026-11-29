@@ -23,6 +23,18 @@ struct KernelObject {
     virtual void Acquire() {}
 };
 
+// A process: OpenProcess, and DuplicateHandle of GetCurrentProcess()'s pseudo handle. Signalled once the process has
+// ended (as a process handle is on Windows).
+struct ProcessObject : KernelObject {
+    int pid = 0;
+    bool Signalled() const override;
+};
+// The pseudo handles of GetCurrentProcess() and GetCurrentThread(): (HANDLE)-1 and (HANDLE)-2, as documented.
+inline void* CurrentProcessPseudoHandle() { return reinterpret_cast<void*>(static_cast<intptr_t>(-1)); }
+inline void* CurrentThreadPseudoHandle() { return reinterpret_cast<void*>(static_cast<intptr_t>(-2)); }
+// Whether `h` names this process: its pseudo handle, or a ProcessObject handle for our own process id.
+bool IsCurrentProcess(void* h);
+
 // Gives the program a new handle for `object`; null when the table is full.
 void* NewHandle(std::shared_ptr<KernelObject> object);
 // The object behind `h`, or null when `h` is not a live handle.

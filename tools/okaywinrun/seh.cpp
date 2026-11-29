@@ -638,6 +638,7 @@ const Export kSehExports[] = {
     {"ntdll.dll", "RtlRestoreContext", reinterpret_cast<void*>(&RtlRestoreContext)},
     {"ntdll.dll", "RtlRaiseException", reinterpret_cast<void*>(&okaywinrun_rtl_raise_stub)},
     {"ntdll.dll", "__C_specific_handler", reinterpret_cast<void*>(&CSpecificHandler)},
+    {"kernel32.dll", "__C_specific_handler", reinterpret_cast<void*>(&CSpecificHandler)},
     {"msvcrt.dll", "__C_specific_handler", reinterpret_cast<void*>(&CSpecificHandler)},
 };
 const RegisterExports<sizeof(kSehExports) / sizeof(kSehExports[0])> gSehExports(kSehExports);

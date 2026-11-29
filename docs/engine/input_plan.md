@@ -231,8 +231,7 @@ checked against the owner's pad, defaults are used and the row stays "unverified
   fixture that plays the reports back through the same protocol driver in CI. Captures contain only button and stick
   bytes (and the pad's serial, which the capture tool blanks).
 - Windows-only behaviour (XInput, Raw Input, `WM_POINTER`, focus) can only be compiled in CI (MinGW cross-compile).
-  Each stage lists the exact steps for the owner to try it on the Windows release, and what stays unverified until he
-  does.
+  Each stage says what stays unverified until the owner runs it on Windows.
 - Steam, when running, can grab PlayStation and Switch pads and show them as virtual Xbox pads. Then our drivers never
   see them. This is expected; the doc and the toast will say so.
 
@@ -333,7 +332,7 @@ them through the same drivers and the remapping engine. Virtual output is tested
 
 ## 13. Stage plan (merged)
 
-Each stage is one finished PR that compiles, passes its tests and has a "How to try it" step on the Windows release.
+Each stage is one finished PR that compiles and passes its tests, and says plainly what was run and what stays unverified (CLAUDE.md rules 4 and 4a: no "How to try it" write-ups).
 Docs updated in the same PR (this page, input.md, feature map section 8, `docs/status/UNFINISHED.md`, `docs/try_it/`).
 
 | Stage | Goal | Main work | Tests | How the owner tries it |

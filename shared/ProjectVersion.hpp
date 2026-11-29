@@ -6,11 +6,15 @@
 //   ParseVersion / FormatVersion / CompareVersions   "2.855.0", "v2.855", "dev", "" and garbage, never throwing
 //   LineOf / SameLine / LineLabel                    the release line: the first two numbers ("2.850"); a patch release
 //                                                    (2.850.1) stays on its line
-//   Decide(projectVersion, runningVersion)           Same, SamePatchLine, Older, Newer, Unknown or DevBuild
+//   Decide(projectVersion, runningVersion)           Same, SamePatchLine, Older, Newer, Unknown or DevBuild (words only:
+//                                                    whether a project opens is DecideFormat's)
+//   kProjectFormat / FormatChanges / DecideFormat    the project format: this build's number, the table of changes that
+//                                                    raised it, and Same / Older / Newer for a project
+//   FormatOfVersion / ReadsFormat / NewestReadingFormat   which format a version writes; which installed editor reads one
 //   ResolveKeepTarget                                which installed editor "Keep" starts: the newest of the project's line
 //   ReadProjectStamp / ReadProjectVersion            the `engine_version` line of <project>/project.okayproj
 //   RefreshStamp                                     re-read a remembered stamp (a list that stays open while the editor upgrades)
-//   WriteProjectVersion                              change only that line (every other byte of the file stays)
+//   WriteProjectVersion / WriteProjectFormat         change only that line (every other byte of the file stays)
 //   SetStampInText / FindStampInText                 the same on the text, for callers that write the file whole
 //   KeepUnknownLines                                 lines of an existing file a writer does not know, to carry over
 //   Versions folder helpers                          where the launcher keeps editors of other versions

@@ -6333,9 +6333,12 @@ static void DrawRenderingMenuItems(EditorState& ed) {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Frame rate limit")) {
-        const int caps[] = {0, 60, 90, 120, 144, 240};
+        // 5 and 10 are for testing a slow game (the sound must keep playing smoothly in Play mode, docs/audio/audio.md).
+        const int caps[] = {0, 5, 10, 60, 90, 120, 144, 240};
         for (int c : caps) {
-            char lb[32]; if (c == 0) std::snprintf(lb, sizeof(lb), "Off (as fast as it goes)"); else std::snprintf(lb, sizeof(lb), "%d FPS", c);
+            char lb[48]; if (c == 0) std::snprintf(lb, sizeof(lb), "Off (as fast as it goes)");
+            else if (c < 30) std::snprintf(lb, sizeof(lb), "%d FPS (test a slow game)", c);
+            else std::snprintf(lb, sizeof(lb), "%d FPS", c);
             if (ImGui::MenuItem(lb, nullptr, g_fpsCapEditor == c)) { g_fpsCapEditor = c; SaveSettings(); }
         }
         ImGui::TextDisabled("A limit makes the editor sleep, which frees the GPU and CPU.");
@@ -44235,6 +44238,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<okay::platform::AudioDevice> audioDev;
     if (okay::platform::Backend* pb = okay::platform::Default()) audioDev = pb->OpenAudio(want, false, nullptr, &have);
     if (audioDev) { AudioMixer::sampleRate = have.freq; audioDev->Pause(false); }
+    AudioFeed audioFeed;   // tops the device queue up each frame in Play mode (shared with the player)
 
     // Create the window HIDDEN so the OS never composites a black, uninitialized
     // rectangle during the window + renderer setup. We paint the first splash
@@ -45344,28 +45348,19 @@ int main(int argc, char** argv) {
         }
         SyncProjectFiles(ed);   // project + build settings follow their edits to disk
 
-        // Pump audio while playing (stereo float, queued). Top the queue up to a
-        // fixed ~70 ms rather than rendering dt worth, which drifts against the
-        // sound card and crackles.
+        // Pump audio while playing through the shared feed (the player uses the same one): it tops the queue up to a
+        // lead that follows the frame time, so slow frames in Play mode do not run the sound card dry.
         if (audioDev) {
             if (ed.isPlaying()) {
-                const int ch = have.channels >= 2 ? 2 : 1;
-                const int target = have.freq / 14;
-                const int queued = (int)(audioDev->QueuedBytes() / (sizeof(float) * ch));
-                const int n = std::min(target - queued, 8192);
-                if (n > 0) {
-                    // Listener = the scene's main camera (for 3D/spatial sources).
-                    if (Camera* mc = SceneCamera(ed.scene())) {
-                        Transform* lt = mc->gameObject->transform;
-                        AudioMixer::SetListener(lt->Position(), lt->Right());
-                    }
-                    std::vector<float> st((size_t)n * 2);
-                    AudioMixer::RenderStereo(ed.scene(), st.data(), n);
-                    if (ch == 1) for (int i = 0; i < n; ++i) st[i] = 0.5f * (st[2 * i] + st[2 * i + 1]);
-                    audioDev->Queue(st.data(), (uint32_t)((size_t)n * ch * sizeof(float)));
+                // Listener = the scene's main camera (for 3D/spatial sources).
+                if (Camera* mc = SceneCamera(ed.scene())) {
+                    Transform* lt = mc->gameObject->transform;
+                    AudioMixer::SetListener(lt->Position(), lt->Right());
                 }
+                audioFeed.Pump(ed.scene(), *audioDev);
             } else {
                 audioDev->ClearQueued();
+                audioFeed.Reset();
                 AudioMixer::ResetSpatial();
             }
         }

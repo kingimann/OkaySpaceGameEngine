@@ -254,7 +254,7 @@ Details for every sub-area and numbered part: [docs/feature_map/06-physics.md](f
 ## 7. Audio
 
 Software stereo mixer, WAV/OGG/MP3 clips (mono or stereo) and streamed long sounds, audio sources with 3D falloff, doppler, occlusion and distance muffling, reverb zones, a music player and saved volume settings. Code is
-`engine/include/okay/Audio/*` (7 headers), `engine/src/Audio/*` and two components; the host programs
+`engine/include/okay/Audio/*` (12 headers), `engine/src/Audio/*` and two components; the host programs
 (`player/main.cpp`, `editor/main.cpp`) open the sound device. Doc: `docs/audio/audio.md`. Nothing is in flight; #574 added a captions
 model (`Core/Subtitles`, see 10.1 and 32.2) that audio does not feed yet.
 

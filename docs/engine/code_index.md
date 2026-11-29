@@ -12,7 +12,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-AI | 8 | 41 | [code_index/engine-AI.md](code_index/engine-AI.md) |
 | engine-Animation | 13 | 118 | [code_index/engine-Animation.md](code_index/engine-Animation.md) |
 | engine-AntiCheat | 14 | 179 | [code_index/engine-AntiCheat.md](code_index/engine-AntiCheat.md) |
-| engine-Audio | 11 | 35 | [code_index/engine-Audio.md](code_index/engine-Audio.md) |
+| engine-Audio | 12 | 36 | [code_index/engine-Audio.md](code_index/engine-Audio.md) |
 | engine-Automation | 3 | 35 | [code_index/engine-Automation.md](code_index/engine-Automation.md) |
 | engine-Backend | 8 | 39 | [code_index/engine-Backend.md](code_index/engine-Backend.md) |
 | engine-Browser | 15 | 206 | [code_index/engine-Browser.md](code_index/engine-Browser.md) |

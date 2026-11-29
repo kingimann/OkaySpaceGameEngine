@@ -2,7 +2,7 @@
 
 # Code index: engine-Audio
 
-Back to the [code index](../code_index.md). 11 headers, 35 names.
+Back to the [code index](../code_index.md). 12 headers, 36 names.
 
 ## `engine/include/okay/Audio/AudioByteSource.hpp`
 
@@ -11,6 +11,10 @@ Back to the [code index](../code_index.md). 11 headers, 35 names.
 ## `engine/include/okay/Audio/AudioClip.hpp`
 
 - `AudioClip` struct, line 16: PCM audio data (samples in [-1, 1]) plus its sample rate. Clips are mono
+
+## `engine/include/okay/Audio/AudioFeed.hpp`
+
+- `AudioFeed` class, line 21: Keeps a queue-mode sound device fed with AudioMixer::RenderStereo from the game loop. The player (and so every
 
 ## `engine/include/okay/Audio/AudioLoad.hpp`
 

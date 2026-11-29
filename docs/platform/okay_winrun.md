@@ -42,10 +42,43 @@ import points at a small trap, and if the program calls it, okay-winrun prints
 | kernel32: threads | `kernel32_threads.cpp` | `CreateThread` (with `CREATE_SUSPENDED`), exit codes, thread ids, `Sleep`, TLS slots, critical sections, SRW locks and condition variables on futexes (zero-initialised ones work), events, `WaitForSingleObject` / `WaitForMultipleObjects`. |
 | kernel32: modules | `kernel32_modules.cpp` | `LoadLibrary*`, `GetProcAddress` (names and ordinals), `GetModuleHandle*`, `FreeLibrary`. Our own DLLs get fake handles. |
 | kernel32: memory | `kernel32_memory.cpp` | `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `VirtualQuery`. |
+| kernel32: files and system | `kernel32_files.cpp`, `files.hpp` | Files on the handle table (`CreateFileW`, `ReadFile`, `SetFilePointer(Ex)`, `SetEndOfFile`, sizes, types, attributes, `GetFileInformationByHandle`, delete, move, hard links, directories, `FindFirstFileW`, `GetFullPathNameW`, `GetTempPathW`, disk space, the one volume); `MultiByteToWideChar` / `WideCharToMultiByte`; environment; `FormatMessage`; system time, local time, time zone, performance counter, tick counts; `GetSystemInfo`, `GlobalMemoryStatusEx`, `GetProcessTimes`; `GlobalAlloc` / `LocalAlloc`; heap lock and walk; `GetLastError` / `SetLastError`. |
+| C runtime (`msvcrt.dll`) | `msvcrt_*.cpp`, `msvcrt.hpp` | What MinGW programs import: start-up (`__getmainargs`, `_initterm`, `_onexit`, `exit`, the `_fmode` / `_commode` data), `FILE` streams in Microsoft's layout with text mode (LF written as CR LF), our own `printf` / `wprintf` formatter reading Microsoft's `va_list`, `scanf`, `setjmp` / `longjmp`, file descriptors, `_stat64`, `_findfirst64`, directories, strings, character classes, wide characters (16-bit), number parsing, `qsort`, `rand`, math, time and `strftime`, `signal` / `raise`, `_beginthreadex`, the "C" locale. |
+| Sockets, random | `ws2_32.cpp`, `bcrypt.cpp` | Windows Sockets on Linux sockets (address families, option numbers, `fd_set` and error codes translated); `BCryptGenRandom` on `getrandom`. |
+| Paths, code pages | `paths.cpp`, `codepage.cpp` | The path rule (below); code pages 1252 and 437 (from the engine's tables plus our own rows), UTF-8 for `CP_ACP`. |
 | Exceptions | `seh.cpp` | `RaiseException` with the documented two-phase dispatch through the program's unwind tables, `RtlUnwindEx`, `RtlVirtualUnwind` (every unwind code, chained info, frame registers, prolog and epilog rules), `RtlLookupFunctionEntry`, `RtlCaptureContext`, `RtlRestoreContext`, `SetUnhandledExceptionFilter`. An unhandled exception ends the program with its code. |
 | Text | `text.cpp` | UTF-16 and UTF-8, for every wide-character function. |
 
+## The path rule (`paths.hpp`)
+
+- Program to Linux: `\\?\` in front is dropped; a drive letter with a colon is dropped, so the rest is an absolute
+  Linux path (`C:\tmp\a.txt` and `Z:\tmp\a.txt` are both `/tmp/a.txt`); `C:name` (drive-relative) is relative;
+  backslashes become slashes; a relative path stays relative to the current directory, so a program's own relative
+  paths work unchanged.
+- Linux to program: `/a/b` is `Z:\a\b` (Wine's drive for the whole Linux tree), so `argv[0]`, `_getcwd` and
+  `GetFullPathNameW` look as they do under Wine.
+- Names keep their case: Linux file names are case-sensitive, so a program must use a file's real case.
+
+## On purpose different from Wine
+
+- `printf("%n")` stores nothing (Microsoft's current runtime refuses it too; Wine stores the count).
+- The ANSI code page (`CP_ACP`, `GetACP`) is UTF-8 (65001), not 1252: Linux names and our own programs' text are UTF-8.
+- `setlocale` knows only the "C" locale (`setlocale(LC_ALL, "")` answers "C"; Wine answers
+  "English_United States.1252" and accepts other names).
+- `FormatMessage` uses the texts in Microsoft's "System Error Codes" page ("The system cannot find the file
+  specified."); Wine's are shorter ("File not found.").
+- `mktime` normalises the fields it is given, as Microsoft documents (Wine left them as given).
+
 ## Results (2026-11-29)
+
+- `test_winrun_crt` (okay-ms's suite): 13 programs built by MinGW (C three ways: msvcrt's printf, fully static,
+  MinGW's own printf; one C++ program): 34 of 34 runs give the same stdout, stderr and exit code as Wine, byte for
+  byte; 174 checks, 0 failures. Covered: printf (exact digits, Microsoft's infinity forms, 3-digit exponents), wprintf,
+  scanf, setjmp, files and text mode, stat, find, strings, character classes, numbers, sorting, time and strftime,
+  atexit, threads, signals, kernel32 files / text / time / system information, code pages 437 and 1252, UDP and TCP
+  sockets, `BCryptGenRandom`, and iostream / fstream in C++.
+- okay-ms's whole suite with `OKAYMS_RUNNER=own` after the C runtime (`claude2/okay-winrun-crt`): 5459 checks pass,
+  35 fail (before: 4862 and 503); MinGW reference programs that could not start (exit 127): 2 (before: 320).
 
 - `test_winrun` (okay-ms's suite): 26 checks, 0 failures: output, exit code, relocated load, exceptions through
   okay-ms's own runtime, a missing import, damaged files.
@@ -71,6 +104,16 @@ import points at a small trap, and if the program calls it, okay-winrun prints
 6. Sound (WASAPI through COM) and the rest.
 
 ## Not done / unverified
+
+- The C runtime has no `system` or `_spawn*`, no wide `scanf` family, and no locales other than "C". A program that
+  calls a missing function stops with the "does not have yet" message.
+- `longjmp` puts the saved registers back but does not run the termination handlers or C++ destructors of the frames
+  it leaves (Microsoft's own does).
+- `HeapWalk` shows one region and one block standing for the heap: the host's allocator cannot be walked.
+- `strftime`'s `%Z` / `%z` give "Greenwich Standard Time" under UTC (as Wine does) and the host's abbreviation in other
+  zones; Windows would give its own long zone name.
+- `_stat64` and friends report `st_ino` 0 and the Z: drive number, as msvcrt does; file names are not matched without
+  regard to case.
 
 - **Unverified:** the exception dispatch (`seh.cpp`) has not yet run a MinGW C++ program (that needs `msvcrt.dll`).
   okay-ms's own programs use okay-ms's own exception runtime, which does not go through it.

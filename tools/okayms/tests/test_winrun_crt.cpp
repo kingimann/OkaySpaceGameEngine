@@ -1,4 +1,5 @@
-// okay-winrun (tools/okaywinrun) with programs built by MinGW: its own C runtime (msvcrt.dll), kernel32's file, text,
+// okay-winrun (tools/okaywinrun) with programs built by MinGW: its own C runtime (msvcrt.dll: printf and wprintf,
+// scanf, setjmp, files, strings, time, ...), kernel32's file, text,
 // time and system functions, ws2_32 and bcrypt. Each program in tests/winrun_crt is built with MinGW (C programs three
 // ways: against msvcrt's printf, the same fully static, and with MinGW's own printf; the C++ program static, as the
 // suite's reference programs are), run under Wine and under okay-winrun in the same folder, and the two runs must give
@@ -49,6 +50,9 @@ struct Program {
 
 const Program kPrograms[] = {
     {"print.c", "", 0, false, ""},
+    {"wide.c", "", 0, false, ""},
+    {"scan.c", "", 0, false, ""},
+    {"jmp.c", "", 3, false, ""},
     {"strings.c", "", 0, false, ""},
     {"files.c", "", 0, false, ""},
     {"time.c", "", 0, false, ""},

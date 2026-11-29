@@ -824,10 +824,38 @@ BOOL WINAPI HeapUnlock(HANDLE heap) {
     HeapMutex().unlock();
     return 1;
 }
-// The heap's blocks live in the host's allocator, which cannot be walked: the walk ends at once (ERROR_NO_MORE_ITEMS,
-// the documented end of a walk).
+// HeapWalk over PROCESS_HEAP_ENTRY (40 bytes: lpData, cbData, cbOverhead, iRegionIndex, wFlags, then the Block or
+// Region union). The heap's blocks live in the host's allocator, which cannot be walked, so the walk is a summary: one
+// region (PROCESS_HEAP_REGION, 0x1) standing for the heap, then one busy block (PROCESS_HEAP_ENTRY_BUSY, 0x4) inside
+// it, then the documented end (ERROR_NO_MORE_ITEMS). Start with lpData null, as documented.
+alignas(16) uint8_t gWalkArea[64];
 BOOL WINAPI HeapWalk(HANDLE heap, void* entry) {
     if (heap != ProcessHeap() || !entry) return Fail(kErrorInvalidParameter);
+    auto* e = static_cast<uint8_t*>(entry);
+    void* data;
+    std::memcpy(&data, e, 8);
+    uint8_t* const region = gWalkArea;
+    uint8_t* const block = gWalkArea + 16;
+    std::memset(e + 8, 0, 32);
+    if (!data) {
+        const DWORD size = sizeof gWalkArea, committed = sizeof gWalkArea;
+        const uint16_t flags = 0x1;
+        std::memcpy(e, &region, 8);
+        std::memcpy(e + 8, &size, 4);
+        std::memcpy(e + 14, &flags, 2);
+        std::memcpy(e + 16, &committed, 4);
+        std::memcpy(e + 24, &block, 8);
+        std::memcpy(e + 32, &block, 8);
+        return 1;
+    }
+    if (data == region) {
+        const DWORD size = 16;
+        const uint16_t flags = 0x4;
+        std::memcpy(e, &block, 8);
+        std::memcpy(e + 8, &size, 4);
+        std::memcpy(e + 14, &flags, 2);
+        return 1;
+    }
     return Fail(kErrorNoMoreItems);
 }
 DWORD WINAPI GetProcessHeaps(DWORD count, HANDLE* heaps) {

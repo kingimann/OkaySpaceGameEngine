@@ -142,6 +142,10 @@ int RunProgram(const std::string& source, const std::string& file, const std::st
     } catch (const okayscript::ExitRequest& e) {
         std::cout.flush();
         return e.code;
+    } catch (const okayscript::BytecodeError& e) {   // the file itself can't be read: name the file, not its source
+        std::cout.flush();
+        std::cerr << okayscript::FormatError(file, e) << "\n";
+        return 2;
     } catch (const okayscript::SyntaxError& e) {
         std::cout.flush();
         std::cerr << okayscript::FormatError(shown, e) << "\n";

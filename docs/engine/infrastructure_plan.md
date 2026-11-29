@@ -42,7 +42,7 @@ the existing part. "Incomplete" = what the owner asked for that is not there.
 
 | # | System | Exists | Upgrade or new | Tested | Incomplete (main gaps) |
 |---|---|---|---|---|---|
-| 1 | OkayScript bytecode VM | **Partial.** A real compiler and stack VM is the only way OkayScript runs (`okayscript/`, ~8,800 lines) | Upgrade | Yes: ~110 recorded programs, bench with a 10% guard | Bytecode is in memory only and points into the syntax tree: no file format, no version, no verifier, no step debugger, no cycle collector |
+| 1 | OkayScript bytecode VM | **Partial.** A real compiler and stack VM is the only way OkayScript runs (`okayscript/`, ~8,800 lines). **VM1 and VM2 built** on `claude2/infra-vm` (2026-11-29, not merged): self-contained bytecode, `.okbc` files, verifier, limits | Upgrade | Yes: ~110 recorded programs (also from `.okbc`), bench with a 10% guard, format/verifier/limit tests, a fuzz test | No step debugger (VM3), no precompiled scripts in exported games (VM4), no cycle collector (VM5) |
 | 2 | JIT | **Missing.** Two x64 code generators exist in our C/C++ compilers (okay-ms, okay-cc), none at run time | New (reuses an encoder) | No | Everything |
 | 3 | AOT | **Missing** for scripts. Our linker OkayLink exists, off and not in production | New | OkayLink: yes | Everything on the script side |
 | 4 | Process sandbox | **Seeds only.** A child-process helper with a Windows job object (kill tree), the crash handler, in-language budgets for OkayScript / Lua / JS | Upgrade the process helper, new sandbox | Process helper and crash handler: yes | No limits, no restricted token / AppContainer, no host process, no permissions |
@@ -119,14 +119,29 @@ Upgrade, not replace. The IR is the existing bytecode made self-contained: the "
 
 | Round | What lands | Tests and bench | How the owner tries it |
 |---|---|---|---|
-| VM1 | Self-contained chunks: a constant pool, a name table and operand records replace every `p` pointer; `okayscript --compile a.okay -o a.okbc` and `okayscript a.okbc`; a versioned header (magic, format version, language version, value kind) | Every `vm_expected` program compiled, saved, loaded and run gives the same output; old version refused with a clear message; bench must not regress | Release zip: `Tools\okayscript.exe --compile examples\...\x.okay -o x.okbc`, then run `x.okbc`; same output as the `.okay` |
-| VM2 | Verifier (stack heights, jump targets, pool indexes, slot counts) and limits: instruction budget, memory cap, call depth; one error type with file and line | Fuzz test of random and truncated `.okbc` files (never crash); limit tests | Run a damaged `.okbc`: a plain error, no crash |
+| VM1 **(built, `claude2/infra-vm`)** | Self-contained chunks: a constant pool, a name table and operand records replace every `p` pointer; `okayscript --compile a.okay -o a.okbc` and `okayscript a.okbc`; a versioned header (magic, format version, language version, value kind) | Every `vm_expected` program compiled, saved, loaded and run gives the same output; old version refused with a clear message; bench must not regress | Release zip: `Tools\okayscript.exe --compile examples\...\x.okay -o x.okbc`, then run `x.okbc`; same output as the `.okay` |
+| VM2 **(built, `claude2/infra-vm`)** | Verifier (stack heights, jump targets, pool indexes, slot counts) and limits: instruction budget, memory cap, call depth; one error type with file and line | Fuzz test of random and truncated `.okbc` files (never crash); limit tests | Run a damaged `.okbc`: a plain error, no crash |
 | VM3 | Debug hooks in the VM (line events, breakpoints, step in/over/out, locals and globals view) and the Script Editor step debugger | Headless debugger tests on recorded programs | Editor: set a breakpoint in a script, press Play, step, see variables |
 | VM4 | Exported games carry precompiled `.okbc` (Build Settings "Precompile scripts", off by default); the player loads them, falls back to source | Export test: game runs the same with and without | Build a game with the switch on; it runs; `okay_log.txt` says "scripts: precompiled" |
 | VM5 | Cycle collector for maps, lists and closure boxes (mark and sweep from the roots) | Leak tests (self-capturing lambda freed), bench | Memory panel stays flat in an example scene that made the leak |
 
 Native interop stays `ScriptApiRegistry` (one table for every language); VM1 resolves native calls to table indexes at
 load time instead of by name.
+
+**Progress (2026-11-29, branch `claude2/infra-vm`, not merged).** VM1 and VM2 are built; guide:
+[okayscript_bytecode.md](../scripting/okayscript_bytecode.md), try it: `docs/try_it/vm1-okayscript-bytecode.md`.
+What landed: every operand is a number or an index into the chunk's pools (strings, ints, key lists, lambdas), so no
+instruction points into the syntax tree; lambdas are compiled with the code that makes them; `WriteBytecode` /
+`ReadBytecode` / `LoadProgram` with a header (magic, format 1.0, language 1, value kind, flags, CRC-32) and tagged
+sections; a verifier on every loaded chunk (indexes, jump targets, stack heights, try depth, text types, role shape);
+`Limits::maxInstructions` (a counting copy of the machine runs only while a budget is set) and `maxMemoryBytes` with the
+host's meter, next to the call-depth, loop and step limits, all `LimitError` with a line and the file; the CLI
+`--compile`, `--verify`, `--disasm`, `--max-instructions`, `--max-memory`, `--max-depth`, now shipped in `Tools\`; the
+engine's `OkayScriptVM::Load` accepts a bytecode file. Tests: all recorded programs from source, from `.okbc` and from
+`.okbc` saved again; every CLI case from bytecode; `okayscript_lang_bytecode`; `okayscript_lang_fuzz` (also run under
+ASan/UBSan). Differences from the table above: the "old version refused" message and the fuzz test are in; native calls
+are **not** resolved to table indexes yet (still by name with the per-site cache); the engine has no memory meter or
+instruction budget setting yet. Windows: unverified.
 
 ### Decisions for the owner
 

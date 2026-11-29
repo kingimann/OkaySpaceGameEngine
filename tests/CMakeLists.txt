@@ -1262,6 +1262,13 @@ foreach(_n IN LISTS _oks_names)
                          -DCASE=${_n} -DBYTECODE=ON -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
     endif()
 endforeach()
+# The shipped example (examples/okayscript_bytecode, docs/try_it/vm1-okayscript-bytecode.md): the same output from source and
+# from its bytecode file, as the try-it steps promise.
+foreach(_bc OFF ON)
+    add_test(NAME okayscript_example_bytecode_demo_${_bc}
+             COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${PROJECT_SOURCE_DIR}/examples/okayscript_bytecode
+                     -DCASE=bytecode_demo -DBYTECODE=${_bc} -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
+endforeach()
 # The language and its CLI do not depend on the engine: no engine include in okayscript/, no engine library anywhere in
 # the link closure of okayscript_lang or the CLI.
 add_test(NAME okayscript_no_engine

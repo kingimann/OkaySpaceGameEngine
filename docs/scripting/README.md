@@ -16,6 +16,7 @@
 - [Lua scripts (okay::lua)](lua.md): Our own Lua 5.4 interpreter for `.lua` scripts: what it supports, how scripts bind to the engine, and what each file was written from.
 - [JavaScript scripts (okay::js)](javascript.md): Our own JavaScript engine (ECMA-262) for `.js` scripts: what it supports and does not, the sandbox and budget, how scripts bind to the engine, and what each file was written from.
 - [OkayScript bytecode machine](okayscript_vm.md): Design note for the compiler and stack machine that run OkayScript.
+- [OkayScript bytecode files and the instruction set](okayscript_bytecode.md): The instruction set, the `.okbc` file format, the verifier and the run limits (VM1 and VM2); `okayscript --compile`.
 - [Visual Script clarity](visual_script_clarity.md): How visual-script nodes explain themselves, and the audit behind it.
 - [OkayVS — the visual scripting text format](visual_scripting.md): A visual script is a graph of **nodes** wired by **execution** links (control flow) and **data** links (values).
 - [okay.js](okayjs.md): Design note for our own browser library (`web/okayjs/`): maths, scene graph, WebGL renderer, input and game loop with the engine's script API, so one game script runs in the engine and in a web page.

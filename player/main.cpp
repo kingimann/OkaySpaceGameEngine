@@ -1921,6 +1921,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<okay::platform::AudioDevice> audioDev;
     if (okay::platform::Backend* pb = okay::platform::Default()) audioDev = pb->OpenAudio(want, false, nullptr, &have);
     if (audioDev) { AudioMixer::sampleRate = have.freq; audioDev->Pause(false); }
+    AudioFeed audioFeed;   // tops the device queue up each frame (shared with the editor's Play mode)
     AudioMixer::masterVolume = cfg.volume;   // global mix scale from build settings
     AudioMixer::groupVolume[(int)AudioGroup::Music] = cfg.extra.musicVolume;   // Build Settings > Game: starting group volumes
     AudioMixer::groupVolume[(int)AudioGroup::SFX] = cfg.extra.sfxVolume;
@@ -2454,22 +2455,14 @@ int main(int argc, char** argv) {
         NavigateUI(scene);
 
         if (audioDev) {
-            // Top the queue up to a fixed ~70 ms instead of rendering dt worth:
-            // dt drifts against the sound card, which starves or piles up audio.
-            const int ch = have.channels >= 2 ? 2 : 1;
-            const int target = have.freq / 14;
-            const int queued = (int)(audioDev->QueuedBytes() / (sizeof(float) * ch));
-            const int n = std::min(target - queued, 8192);
-            if (n > 0) {
-                if (scene.mainCamera) {   // listener for 3D/spatial audio sources
-                    Transform* lt = scene.mainCamera->gameObject->transform;
-                    AudioMixer::SetListener(lt->Position(), lt->Right());
-                }
-                std::vector<float> st((size_t)n * 2);
-                { OKAY_PROFILE("Audio.Mix"); AudioMixer::RenderStereo(scene, st.data(), n); }
-                if (ch == 1) for (int i = 0; i < n; ++i) st[i] = 0.5f * (st[2 * i] + st[2 * i + 1]);
-                audioDev->Queue(st.data(), (uint32_t)((size_t)n * ch * sizeof(float)));
+            // Keep the queue topped up to a lead that follows the frame time (AudioFeed: ~71 ms at normal frame rates,
+            // more when frames are slow, at most 0.5 s), so slow frames no longer leave the sound card empty.
+            if (scene.mainCamera) {   // listener for 3D/spatial audio sources
+                Transform* lt = scene.mainCamera->gameObject->transform;
+                AudioMixer::SetListener(lt->Position(), lt->Right());
             }
+            OKAY_PROFILE("Audio.Mix");
+            audioFeed.Pump(scene, *audioDev);
         }
 
         okay::textures::Pump();   // shared texture library: hot reload (OKAY_TEXTURE_HOT_RELOAD=1), memory budget, F3 numbers

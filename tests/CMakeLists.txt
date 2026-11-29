@@ -179,6 +179,12 @@ add_executable(test_audio_mixer test_audio_mixer.cpp)
 target_link_libraries(test_audio_mixer PRIVATE okay::engine)
 add_test(NAME audio_mixer COMMAND test_audio_mixer)
 
+# The shared audio feed (AudioFeed, used by the player and the editor's Play mode): the queue lead follows slow frames
+# (no gaps at 5 fps), stays about 71 ms at 60 fps and never passes 0.5 s; a simulated device and the null device.
+add_executable(test_audio_feed test_audio_feed.cpp)
+target_link_libraries(test_audio_feed PRIVATE okay::engine)
+add_test(NAME audio_feed COMMAND test_audio_feed)
+
 add_executable(test_spatial_audio test_spatial_audio.cpp)
 target_link_libraries(test_spatial_audio PRIVATE okay::engine)
 target_compile_definitions(test_spatial_audio PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

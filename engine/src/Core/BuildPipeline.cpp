@@ -492,7 +492,7 @@ bool ParseManifestJson(const std::string& text, BuildManifest& out, std::string*
         else if (key == "company") m.company = str(v);
         else if (key == "bundleId") m.bundleId = str(v);
         else if (key == "version") m.version = str(v);
-        else if (key == "buildNumber") m.buildNumber = (int)num(v);
+        else if (key == "buildNumber") m.buildNumber = (int)num(v);   // dup-allow: a key-to-field table of the build manifest, not a copy of the restart request reader
         else if (key == "engineVersion") m.engineVersion = str(v);
         else if (key == "date") m.dateUtc = str(v);
         else if (key == "platform") m.platform = str(v);

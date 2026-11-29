@@ -973,8 +973,14 @@ struct Parser {
             if (tokens[i].kind == TIdent && aliases.count(tokens[i].text) > 0 && i + 1 < tokens.size() &&
                 tokens[i + 1].kind == TColonColon && !(i > 0 && (tokens[i - 1].kind == TColonColon ||
                                                                  tokens[i - 1].kind == TDot || tokens[i - 1].kind == TArrow))) {
+                bool first = true;
                 for (Token t : aliases[tokens[i].text]) {
                     t.line = tokens[i].line;
+                    // `inline fs::path f()`: the mark of the word inline stays on the name that replaces the alias, so the
+                    // function is still inline (Round 42; before, AccountService.hpp's DefaultConfigDir was an external
+                    // symbol in every file, "duplicate symbol ?DefaultConfigDir@account@okay@@...").
+                    if (first) t.inl = tokens[i].inl;
+                    first = false;
                     out.push_back(t);
                 }
                 ++i;  // the alias's own `::` is in the replacement
@@ -1362,6 +1368,38 @@ struct Parser {
                     else ++fixed;
                 }
                 if (pack ? n >= fixed : n == fixed) return true;
+            }
+        }
+        return false;
+    }
+    // Whether a one-argument constructor template of class sid can be deduced from an argument of type a
+    // ([temp.deduct.call] 4): a parameter written as a class template instance (`const duration<R2, P2>&`) is deduced
+    // only from a class, so a number or a pointer is not converted through it ([over.ics.user]). Round 42: before, every
+    // constructor template was taken to accept any argument, so with duration's converting constructor `d / 5` chose
+    // the member `operator/(const duration&)`. Own simplification: a class argument is still taken to fit.
+    bool ctor_template_may_take(int sid, const Type& a) const {
+        const bool class_arg = a.base == 3 && a.pointers == 0 && !a.is_array();
+        for (const auto& all : member_tmpl_all) {
+            if (all.first.first != sid) continue;
+            for (const MemberTmpl& mt : all.second) {
+                if (all.first.second != mt.owner) continue;
+                const Type* first = nullptr;
+                size_t fixed = 0;
+                bool pack = false;
+                for (const Type& t : mt.td.proto) {
+                    if (t.pack) {
+                        pack = true;
+                        if (first == nullptr) first = &t;
+                    } else {
+                        if (first == nullptr) first = &t;
+                        ++fixed;
+                    }
+                }
+                if (!(pack ? 1 >= fixed : 1 == fixed)) continue;
+                if (first == nullptr) return true;
+                const bool class_pattern = first->tpat >= 0 && first->pointers == 0 && !first->is_array();
+                if (class_pattern && !class_arg) continue;
+                return true;
             }
         }
         return false;
@@ -4170,6 +4208,8 @@ struct Parser {
         const int id = find_struct(text);
         if (id < 0) return -1;
         if (structs[static_cast<size_t>(id)].cxx) return id;
+        // A plain struct with member types is a scope for them ([class.qual] 1; Round 42, `Plain::num(2.5)`).
+        if (!structs[static_cast<size_t>(id)].tdefs.empty()) return id;
         // A plain struct (no base, no member functions) is a scope too when a class is nested in it ([class.nest];
         // Round 33, JsInternal.hpp's MapObj::Entry{k, v, true}).
         for (const StructDef& sd : structs)
@@ -5229,7 +5269,7 @@ struct Parser {
         if (sid < 0 || sid >= static_cast<int>(structs.size())) return false;
         // A constructor template (std::function's) is taken to accept the argument; its instance is made by the call.
         if (templates && has_ctor_template_taking(sid, 1) &&
-            !(a.base == 3 && a.pointers == 0 && !a.is_array() && a.struct_id == sid))
+            !(a.base == 3 && a.pointers == 0 && !a.is_array() && a.struct_id == sid) && ctor_template_may_take(sid, a))
             return true;
         for (const Method& m : structs[static_cast<size_t>(sid)].methods) {
             if (m.name != "<ctor>" || m.params.empty() || required_args(m.defaults, m.params.size()) > 1) continue;
@@ -7392,6 +7432,13 @@ struct Parser {
                         g.name = sm.symbol;
                         g.type = sm.type;
                         g.bss = true;
+                        // `static T name;` in the class is a declaration, not a definition ([class.static.data] 3, [basic.def]
+                        // 2.4): the object is defined by `T C::name;` in one file, so here it is an undefined symbol until
+                        // such a definition is read (define_static_member). Round 42: before, every file that included the
+                        // class defined it, and two objects of one program clashed ("duplicate symbol
+                        // ?s_current@Input@@...", Input.hpp in tests/test_action_set.cpp and Input/ActionSet.cpp). A class
+                        // local to this file (anonymous namespace, local class) keeps a definition of its own here.
+                        g.external = !class_in_one_file(def);
                         globals.push_back(g);
                     }
                     def.statics[field.name] = sm;
@@ -9884,7 +9931,16 @@ struct Parser {
         for (const OolStatic& os : defs->second) {
             auto it = structs[static_cast<size_t>(id)].statics.find(os.member);
             if (os.spec_key != inst_spec_key) continue;
-            if (it == structs[static_cast<size_t>(id)].statics.end() || it->second.has_const || os.init_at == 0) continue;
+            if (it == structs[static_cast<size_t>(id)].statics.end() || it->second.has_const) continue;
+            // `template <class T> X C<T>::m;` defines the member of every instance ([temp.static] 1); an instance's member
+            // may be made in many files, so it is one object in the program (a COMDAT, as an inline variable; Round 42).
+            const bool one_file = class_in_one_file(structs[static_cast<size_t>(id)]);
+            for (Global& g : globals)
+                if (g.name == it->second.symbol) {
+                    g.external = false;
+                    if (!one_file) g.comdat = true;
+                }
+            if (os.init_at == 0) continue;
             const auto bound = bind_params(os.td, inst_bind_args());
             const size_t saved_at = at;
             at = os.init_at;
@@ -12576,6 +12632,10 @@ struct Parser {
                         error = "no static member " + mname + " in the class";
                         return false;
                     }
+                    // This is the member's definition ([class.static.data] 3): the symbol is defined in this file.
+                    if (!sm->second.has_const)
+                        for (Global& g : globals)
+                            if (g.name == sm->second.symbol) g.external = false;
                     // T C::a[N] = {...}; an array member: the bounds were given in the class ([class.static.data] 3;
                     // Round 36, Input.cpp's `Input::s_padFamily[Input::kMaxGamepads] = {};`), so they are passed over.
                     while (is(TLBrack)) {

@@ -46,9 +46,14 @@ const std::string kDir = "/tmp/okayms-el-" + std::to_string(static_cast<long>(ge
 bool build_runtime(Tally& tally, const std::string& cl, const std::string& root) {
     const std::string rt = root + "/tools/okayms/runtime";
     okayms::Archive archive;
-    for (const char* name : {"string", "printf", "startup", "mem", "eh", "env", "file"}) {
+    // Round 42: stdio.c (the C file streams), time.c (the C time functions) and fs.cpp (the std::filesystem operations,
+    // C++ compiled with okay-ms's own headers).
+    for (const char* name : {"string", "printf", "startup", "mem", "eh", "env", "file", "stdio", "time", "fs"}) {
         const std::string obj = std::string(kDir) + "/rt_" + name + ".obj";
-        const int rc = run(cl + " /I" + rt + " /c /Fo" + obj + " " + rt + "/" + name + ".c", std::string(kDir) + "/rt.log");
+        const bool cxx = std::string(name) == "fs";
+        const int rc = run(cl + " /I" + rt + (cxx ? " /I" + root + "/tools/okayms/stdinc" : std::string()) + " /c /Fo" +
+                               obj + " " + rt + "/" + name + (cxx ? ".cpp" : ".c"),
+                           std::string(kDir) + "/rt.log");
         CHECK(tally, rc == 0);
         if (rc != 0) {
             std::fprintf(stderr, "%s\n", slurp(std::string(kDir) + "/rt.log").c_str());
@@ -78,7 +83,14 @@ bool build_runtime(Tally& tally, const std::string& cl, const std::string& root)
                              "CreateFileA", "ReadFile", "SetFilePointerEx", "AcquireSRWLockExclusive",
                              "ReleaseSRWLockExclusive", "TryAcquireSRWLockExclusive", "SleepConditionVariableSRW",
                              "WakeConditionVariable", "WakeAllConditionVariable", "GetCurrentThreadId", "Sleep",
-                             "SwitchToThread", "GetSystemInfo"}) {
+                             "SwitchToThread", "GetSystemInfo",
+                             // Round 42: runtime/fs.cpp, stdio.c and time.c
+                             "GetFileAttributesExW", "CreateDirectoryW", "RemoveDirectoryW", "DeleteFileW", "MoveFileExW",
+                             "CopyFileW", "GetFullPathNameW", "GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetTempPathW",
+                             "FindFirstFileW", "FindNextFileW", "FindClose", "CreateFileW", "SetFileTime",
+                             "SetFileAttributesW", "CreateHardLinkW", "GetDiskFreeSpaceExW", "GetLastError",
+                             "FlushFileBuffers", "FileTimeToLocalFileTime", "LocalFileTimeToFileTime",
+                             "GetTimeZoneInformation"}) {
         okayms::ArchiveMember member;
         member.name = name;
         member.is_import = true;
@@ -226,6 +238,16 @@ int main(int argc, char** argv) {
         check_program(tally, root, {"link_brotli", {"engine/src/Core/Brotli.cpp"}, true, "tests/test_brotli.cpp"});
         check_program(tally, root,
                       {"link_random_extras", {"engine/src/Core/RandomExtras.cpp"}, true, "tests/test_random_extras.cpp"});
+        // Round 42: okay-ms's own runtime for files and time (the std::filesystem operations, the C file streams, the C
+        // time functions), then two more of the engine's unit tests that need them: the backup manager with the save
+        // file writer (binary content, atomic writes, folders listed and removed) and the frame pacing clock (durations
+        // converted between units).
+        check_program(tally, root, {"link_runtime_files", {}, true});
+        check_program(tally, root,
+                      {"link_backup", {"engine/src/Core/Backup.cpp", "engine/src/Core/SaveFile.cpp"}, true,
+                       "tests/test_backup.cpp"});
+        check_program(tally, root,
+                      {"link_frame_pacing", {"engine/src/Core/FramePacing.cpp"}, true, "tests/test_frame_pacing.cpp"});
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.
     if (tally.fail == 0) std::system(("rm -rf " + kDir).c_str());

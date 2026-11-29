@@ -70,6 +70,12 @@ public:
     unordered_map(initializer_list<pair<K, V> > list) {
         for (const pair<K, V>* p = list.begin(); p != list.end(); ++p) insert(*p);
     }
+    // The elements of [first, last), a key seen again kept as first given ([unord.map.cnstr] 3; Round 42,
+    // tests/test_js_core.cpp's `unordered_map<string, string> srcs(files.begin(), files.end())`).
+    template <typename It>
+    unordered_map(It first, It last) {
+        for (; first != last; ++first) insert(*first);
+    }
     size_t size() const { return items_.size(); }
     bool empty() const { return items_.empty(); }
     pair<K, V>* begin() { return items_.data(); }
@@ -166,6 +172,8 @@ public:
     typedef const pair<K, V>* const_iterator;
     unordered_map() {}
     unordered_map(initializer_list<pair<K, V> > list) : items_(list) {}
+    template <typename It>
+    unordered_map(It first, It last) : items_(first, last) {}  // [unord.map.cnstr] 3 (Round 42)
     size_t size() const { return items_.size(); }
     bool empty() const { return items_.empty(); }
     pair<K, V>* begin() { return items_.begin(); }

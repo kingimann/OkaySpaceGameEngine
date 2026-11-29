@@ -798,32 +798,64 @@ int puts(char *s) { return printf("%s\n", s); }
  * streams only, no buffering (fflush does nothing), and nothing is read from stdin. Written from ISO/IEC 9899 7.21.
  */
 unsigned int strlen(char *s);
+void *malloc(unsigned long long n);
+void free(void *p);
 static int okay_streams[3] = {0, 1, 2};
 
 void *__acrt_iob_func(unsigned int index) { return index < 3 ? (void *)&okay_streams[index] : 0; }
 
-static void *okay_stream_handle(void *stream) {
-    int which = stream ? *(int *)stream : 1;
-    return GetStdHandle(which == 2 ? 0xFFFFFFF4 : 0xFFFFFFF5);
+/* A stream opened by fopen (runtime/stdio.c, Round 42) starts with this head: `which` is 3, and its own write and flush
+ * functions are reached through it, so this file does not name stdio.c's functions (a program that only prints does not
+ * import the file functions). The three standard streams are the ints 0, 1 and 2 above. */
+struct okay_stream_head {
+    int which;
+    long long (*write)(void *stream, char *data, unsigned long long n);
+    int (*flush)(void *stream);
+};
+
+/* Writes n bytes to a stream; the count written. */
+static long long okay_stream_out(void *stream, char *data, unsigned long long n) {
+    int which;
+    unsigned int wrote;
+    which = stream ? *(int *)stream : 1;
+    if (which == 3) return ((struct okay_stream_head *)stream)->write(stream, data, n);
+    wrote = 0;
+    if (n == 0) return 0;
+    WriteFile(GetStdHandle(which == 2 ? 0xFFFFFFF4 : 0xFFFFFFF5), data, (unsigned int)n, &wrote, 0);
+    return (long long)wrote;
 }
 
+/* Round 42: a text longer than the 1024-byte buffer is formatted again into one of its full length (before, it was cut
+ * at 1023 bytes). */
 int fprintf(void *stream, char *fmt, ...) {
     char out[1024];
-    unsigned int wrote;
+    char *big;
     int count;
     va_list ap;
     va_start(ap, fmt);
     count = format_out(out, 1024, fmt, ap);
     va_end(ap);
-    WriteFile(okay_stream_handle(stream), out, count < 1024 ? count : 1023, &wrote, 0);
+    if (count < 0) return count;
+    if (count < 1024) {
+        okay_stream_out(stream, out, (unsigned long long)count);
+        return count;
+    }
+    big = (char *)malloc((unsigned long long)count + 1);
+    if (!big) return -1;
+    va_start(ap, fmt);
+    format_out(big, (unsigned int)count + 1, fmt, ap);
+    va_end(ap);
+    okay_stream_out(stream, big, (unsigned long long)count);
+    free(big);
     return count;
 }
 
 unsigned long long fwrite(void *data, unsigned long long size, unsigned long long count, void *stream) {
-    unsigned int wrote = 0;
+    long long wrote;
     if (size == 0 || count == 0) return 0;
-    WriteFile(okay_stream_handle(stream), data, (unsigned int)(size * count), &wrote, 0);
-    return wrote / size;
+    wrote = okay_stream_out(stream, (char *)data, size * count);
+    if (wrote <= 0) return 0;
+    return (unsigned long long)wrote / size;
 }
 
 /* The console objects of okay-ms's <iostream> (cout is 1, cerr and clog 2) write through this (Round 41): the same
@@ -836,17 +868,21 @@ long long __okay_console_write(int which, char *data, long long n) {
 }
 
 int fputs(char *s, void *stream) {
-    unsigned int wrote;
-    WriteFile(okay_stream_handle(stream), s, strlen(s), &wrote, 0);
-    return 0;
+    unsigned long long n;
+    n = strlen(s);
+    if (n == 0) return 0;
+    return okay_stream_out(stream, s, n) == (long long)n ? 0 : -1;
 }
 
 int fputc(int c, void *stream) {
     char one = (char)c;
-    unsigned int wrote;
-    WriteFile(okay_stream_handle(stream), &one, 1, &wrote, 0);
-    return c & 255;
+    return okay_stream_out(stream, &one, 1) == 1 ? (c & 255) : -1;
 }
 
-int fflush(void *stream) { return 0; }
+int putc(int c, void *stream) { return fputc(c, stream); }
+
+int fflush(void *stream) {
+    if (stream && *(int *)stream == 3) return ((struct okay_stream_head *)stream)->flush(stream);
+    return 0;
+}
 

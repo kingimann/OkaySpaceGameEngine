@@ -1645,6 +1645,31 @@ bool Parser::assign_address(Node* inner) {
     return true;
 }
 
+namespace {
+// Binds one type name in the parser's table of type names until the end of the scope, then puts back what was there
+// (Round 42: `C::type(x)`, a member typedef of a class used as a functional cast, is read as `type(x)` with this name
+// bound to the member's type).
+struct TypedefBind {
+    std::map<std::string, Type>* table = nullptr;
+    std::string name;
+    bool had = false;
+    Type old{};
+    void bind(std::map<std::string, Type>* t, const std::string& n, const Type& ty) {
+        table = t;
+        name = n;
+        const auto it = t->find(n);
+        had = it != t->end();
+        if (had) old = it->second;
+        (*t)[n] = ty;
+    }
+    ~TypedefBind() {
+        if (table == nullptr) return;
+        if (had) (*table)[name] = old;
+        else table->erase(name);
+    }
+};
+}  // namespace
+
 bool Parser::parse_unary(Node* out) {
     if (is(TIdent) && cur().text == "new") {
         if (!parse_new(out)) return false;
@@ -2012,6 +2037,7 @@ bool Parser::parse_unary(Node* out) {
                 return parse_postfix(out);
             }
         }
+        TypedefBind tdef_bind;  // C::type(x): the member type bound to its plain name (Round 42)
         int scope_sid = -1;
         if (is(TLt) && class_templates.count(name) > 0 && !local_visible(name) && !(!tokens[at - 1].nsq && member_hides(name, cur().kind))) {
             // Box<int>::member in an expression.
@@ -2268,6 +2294,20 @@ bool Parser::parse_unary(Node* out) {
                 if (m.name == member) member_fn = true;
             int tmpl_owner = -1;
             if (find_member_tmpl(scope_sid, member, &tmpl_owner) != nullptr) member_fn = true;
+            if (!member_fn && is(TLParen) && cur_locals != nullptr && member.find("::") == std::string::npos &&
+                !local_visible(member) && first_func(member) == nullptr) {
+                // `file_time_type::duration(t)` and `Plain::dd(4)`: a member typedef of the named class followed by '(' is
+                // a functional cast or a temporary of that type ([class.qual] 2, [expr.type.conv] 1). Before Round 42,
+                // "no member function duration". The type is bound to its plain name while the rest is read, and the
+                // plain T(x) and C(args) paths below make the value.
+                const auto td = structs[static_cast<size_t>(scope_sid)].tdefs.find(member);
+                if (td != structs[static_cast<size_t>(scope_sid)].tdefs.end()) {
+                    tdef_bind.bind(&typedefs, member, td->second);
+                    name = member;
+                    colons = std::string::npos;
+                    scope_sid = -1;
+                }
+            }
             if (!member_fn && member.find("::") == std::string::npos && find_struct(member) >= 0 &&
                 typedefs.count(member) == 0) {
                 name = member;
@@ -2758,7 +2798,11 @@ bool Parser::parse_unary(Node* out) {
                 return false;
             }
             if (!convert_class(&inner, ty)) return false;
-            if (inner.kind == Node::IntLit && ty.pointers == 0 && ty.base == 1 && !ty.is_bool) {
+            // An integer literal is folded here; a floating one (base 5 or 6, its number holds the bits of the float or
+            // double) is converted by the cast below ([conv.fpint] 1). Round 42: before, `myint(2.75)` with
+            // `typedef int myint;` folded the double's bits as an integer and gave 0, and `myint(-7.5f)` -1058013184.
+            if (inner.kind == Node::IntLit && inner.type.base == 1 && inner.type.pointers == 0 && ty.pointers == 0 &&
+                ty.base == 1 && !ty.is_bool) {
                 inner.number = const_norm(inner.number, ty);
                 inner.type = Type{};
                 inner.type.base = 1;

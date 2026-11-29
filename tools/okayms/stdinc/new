@@ -9,6 +9,17 @@
 void *malloc(unsigned long long n);
 void free(void *p);
 namespace std {
+// The new handler ([new.handler], [set.new.handler], [get.new.handler]; Round 42, MemoryHooks.hpp's AllocateOrThrow calls
+// get_new_handler): one pointer for the program, kept in an inline variable. okay-ms's own `new` does not call it (it calls
+// malloc); code that allocates by itself and asks for the handler, as the engine's memory hooks do, gets what was set.
+typedef void (*new_handler)();
+inline new_handler __okay_new_handler = nullptr;
+inline new_handler set_new_handler(new_handler h) {
+    new_handler old = __okay_new_handler;
+    __okay_new_handler = h;
+    return old;
+}
+inline new_handler get_new_handler() { return __okay_new_handler; }
 // The tag of the non-throwing new ([new.syn]): `new (std::nothrow) T` is read by the compiler itself.
 struct nothrow_t {
     explicit nothrow_t() {}

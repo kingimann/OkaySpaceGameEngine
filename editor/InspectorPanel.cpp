@@ -528,7 +528,7 @@ bool AdvancedToggle(const std::string& typeName, int count) {
     if (count > 0) std::snprintf(text, sizeof text, "Advanced (%d more)###adv_%s", count, typeName.c_str());
     else std::snprintf(text, sizeof text, "Advanced (all settings)###adv_%s", typeName.c_str());
     ImGui::SetNextItemOpen(was, ImGuiCond_Always);
-    const bool open = ImGui::TreeNodeEx(text, ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding);
+    const bool open = ImGui::TreeNodeEx(text, ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
     if (ImGui::IsItemHovered()) {
         const okay::displaynames::EditorWord* w = okay::displaynames::FindWord("Advanced");
         ImGui::SetTooltip("%s", w ? w->tooltip.c_str() : "Settings most games never change.");

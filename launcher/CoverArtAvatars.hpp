@@ -21,11 +21,11 @@ extern std::set<std::string> g_avatarFailed;         // URLs that failed (don't 
 struct AvatarDl { std::string url, path; };
 int AvatarDlWorker(void* p);                         // thread body: download one AvatarDl, then delete it
 
-okay::ui2d::Tex GameCover(const std::string& gamePath);                                // a game's cover texture, or nullptr
+okay::ui2d::Tex GameCover(const std::string& gamePath, float drawPx = 0.0f);                                // a game's cover texture, or nullptr
 void DrawGameIcon(const std::string& gamePath, const std::string& name, float size); // the cover, else the initial tile
 void DrawCoverFill(ImDrawList* dl, okay::ui2d::Tex tex, ImVec2 a, ImVec2 b, float rounding, int flags = 0);   // a picture cropped to fill a..b
 void DrawCoverPlaceholder(ImDrawList* dl, const std::string& name, ImVec2 a, ImVec2 b, float rounding, int flags = 0);   // the no-cover art
 void DrawGameArt(ImDrawList* dl, const std::string& gamePath, const std::string& name, ImVec2 a, ImVec2 b, float rounding, int flags = 0);   // the cover, else the placeholder art
-okay::ui2d::Tex AvatarTexture(const std::string& url);                                 // an avatar texture (downloads in the background)
+okay::ui2d::Tex AvatarTexture(const std::string& url, float drawPx = 0.0f);                                 // an avatar texture (downloads in the background)
 void DrawAvatar(const std::string& url, const std::string& name, float size);       // a round avatar, else a coloured initial
 } // namespace okl

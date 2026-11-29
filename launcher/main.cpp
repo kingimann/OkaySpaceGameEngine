@@ -147,10 +147,11 @@
 #include "GroupConversation.hpp"   // the open group conversation
 #include "Multiplayer.hpp"         // joining, inviting, presence, server browser, parties, the Multiplayer page
 
-// An RGBA8 picture (w * h * 4 bytes, top row first) as a texture of `renderer` (static, alpha blended, nearest sampling); null
-// when it cannot be made. Free it with okay::pb::DestroyTexture.
+// An RGBA8 picture (w * h * 4 bytes, top row first) as a texture of `renderer` (static, alpha blended, bilinear sampling: cover
+// art, avatars and chat pictures are drawn at other sizes than their own, and nearest sampling made them blocky); null when it
+// cannot be made. Free it with okay::pb::DestroyTexture.
 okay::ui2d::Tex TextureFromRgba(okay::pb::Renderer* renderer, const unsigned char* rgba, int w, int h) {
-    return okay::pb::CreateTexture(renderer, w, h, okay::pb::Access::Static, true, false, rgba);
+    return okay::pb::CreateTexture(renderer, w, h, okay::pb::Access::Static, true, true, rgba);
 }
 
 #if defined(_WIN32)

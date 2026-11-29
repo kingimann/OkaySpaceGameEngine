@@ -282,6 +282,10 @@ void quadPts(float ax, float ay, float bx, float by, float cx, float cy, float d
 void gradQuad(float x, float y, float w, float h, const unsigned char tl[4], const unsigned char tr[4], const unsigned char br[4], const unsigned char bl[4]);
 // A straight line of thickness `th` between two points, as a thin rotated quad.
 void line(float x0, float y0, float x1, float y1, float th, const unsigned char c[4]);
+// A convex polygon filled with a one-pixel anti-aliasing ramp on its edge (either winding), and a polyline stroked the same way
+// (no repeated points). See the note above `line` in OkayUI.cpp.
+void fillConvexAA(const Vec2* p, int n, const unsigned char c[4]);
+void strokePathAA(const Vec2* p, int m, bool closed, float th, const unsigned char c[4]);
 // A single filled triangle.
 void tri(float ax, float ay, float bx, float by, float cx, float cy, const unsigned char c[4]);
 // The rim of a unit circle cut into n wedges: (cos, sin) of step * i for i = 1..n, worked out once per n (the same float

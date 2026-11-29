@@ -671,6 +671,8 @@ constexpr int kMaxFallbackFonts = 32;   // fonts (and the sized faces of fonts d
 extern okay::TtfFont* g_fbFonts[kMaxFallbackFonts];
 void fontRunsRewind(bool overlay, int nv);   // the vertex batch was taken back to `nv` (main or overlay layer)
 void fontRunsReset();
+int fontRunsCount();   // the text runs noted this frame (OkayUI_Capture.cpp copies those it cuts out)
+void fontRunAt(int i, const okay::TtfFont*& face, int& v0, int& v1, float& aw, float& ah, bool& overlay);
 extern unsigned g_frame;
 extern ColorSave g_colStack[64];
 extern int g_colTop;

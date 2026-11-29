@@ -1,5 +1,7 @@
 # OkaySpace Game Engine
 
+**Start here: [STATUS.md](STATUS.md)** - one short page with what needs work, what needs the owner and what works.
+
 OkaySpace is a game engine written in C++17. It comes as four parts:
 
 | Part | Program | What you do with it |

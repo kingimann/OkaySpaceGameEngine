@@ -4,7 +4,7 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-20 (moved into `platform/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (still no outside reviewer: the owner said again on 2026-11-28 "use libsodium", CLAUDE.md rule 18; paths exist; the text was not re-checked).
 
 > **Update (2026-11-14): the owner decided not to hire a reviewer.** libsodium stays the default and `okay::crypto` stays off by default. This page and the package stay in case that changes. A second AI can be used for extra, non-independent assurance with `review/CRYPTO_REVIEW_REQUEST.md` on branch `claude/crypto-review-grok`.
 >

@@ -5,12 +5,15 @@
 > applications should communicate through OkayBackend rather than directly with Supabase-specific APIs", keep Supabase as
 > production, no extra hosting costs, audit first. The audit is [okay_backend_audit.md](okay_backend_audit.md).
 >
-> **Status:** Rounds 1 (audit and design), 2 (core types and Auth), 3 (Database) and 4 (Storage and Functions) are done;
-> sections 15, 16 and 17 say what rounds 2 to 4 built. Every
+> **Status:** Rounds 1 (audit and design), 2 (core types and Auth), 3 (Database), 4 (Storage and Functions), 5 and 6 (community
+> headers, parts 1 and 2) are done; sections 15 to 19 say what rounds 2 to 6 built (ctests `okay_backend_golden_*`). Every
 > "will" below for later rounds is still a plan. Owner decisions that change the plan are in section 13, each with the
 > default this plan uses until the owner says otherwise.
 >
-> **Last checked:** 2026-11-26 (branch `claude/okay-backend-4`).
+> **Last checked:** 2026-11-29 (the rounds done, against the round 2 to 6 tests in `tests/CMakeLists.txt`; the planned files of rounds 7 on do not exist yet).
+>
+> **Note:** the plan for rounds 7 and 9 still names `engine/src/Backend/`, but section 15 put OkayBackend header-only in
+> `engine/include/okay/Backend/` and `engine/src/Backend/` is not used: read those paths as that folder.
 >
 > **Admin dashboard:** the audit and design of the OkayBackend administration dashboard (owner request 2026-11-26: our own
 > Admin API, roles and permissions, audit log, what is native and what is still Supabase) is

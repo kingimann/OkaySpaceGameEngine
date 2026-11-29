@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `release/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (the download address and SDL2.dll notes against `launcher/VersionsManager.cpp`; the rest was not re-checked).
 
 The launcher keeps other versions of the editor next to the one you are running, so every project can be opened with the version it
 was made with. This page is the other half of [project_upgrade.md](../editor/project_upgrade.md) (the editor's question when it opens a project of
@@ -32,7 +32,8 @@ open that project with its own version. Install v2.850.1 below.") and the matchi
 ```
 <launcher dir>/Versions/<version>/Tools/OkayEngine.exe          <version> is canonical: 2.850.1
                                        /OkaySpacePlayer.exe
-                                       /SDL2.dll
+                                       /OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe (when listed)
+                                       /SDL2.dll (only versions from before 2026-11-27)
 <launcher dir>/Versions/<version>/install.txt                   source=kept | installed, date
 <launcher dir>/Versions/.partial-<version>-N/                   scratch while a version is being made (never listed)
 <launcher dir>/Versions/.removing-<version>-N/                  scratch while one is being deleted (never listed)
@@ -51,13 +52,13 @@ once or not at all. Leftover scratch folders from a crash are deleted when the l
 2. The index can lag (it is written after the files, and a failure there only warns), so the heads are checked against
    `<bucket>/VERSION.txt` and `LTS.txt`: a newer head there is listed, but **it cannot be installed** until `versions.json` carries its
    checksums (the row says "no checksum: can't be installed here" and the install says why).
-3. **Download address**: `<bucket>/<bucketPath>` when the version is `inBucket`, then (and when it is not) the `archive` GitHub address
-   with the same file names. If the bucket copy fails or does not match its checksum, the GitHub copy is tried.
+3. **Download address**: `<bucket>/<bucketPath>` when the version is `inBucket`. The `archive` GitHub address is ignored (the programs
+   never use GitHub, rule 19b; `IsGitHubUrl` refuses one). (**Outdated:** older text said the GitHub copy was tried after the bucket.)
 4. **Every file's size and SHA-256 must match the index before it is moved into place.** Nothing that failed is ever kept or run.
-5. `SDL2.dll` is not in the index today: it is copied from the launcher's own `Tools/` (same SDL 2.x), with a note in
-   [release_channels.md](release_channels.md) asking the release tooling to publish it.
+5. `SDL2.dll` is needed only by editors from before 2026-11-27 (SDL2 left the programs then). When the index does not list it, it is
+   copied from the launcher's own `Tools/` if one is there.
 
-**No index at all** (offline bucket, old server): the heads of `VERSION.txt` (bucket and GitHub, the newest wins) and `LTS.txt` give a short
+**No index at all** (offline bucket, old server): the heads of `VERSION.txt` (bucket only) and `LTS.txt` give a short
 list without checksums, and the page says so. **Nothing in that list can be installed**: there is no "install anyway" (the old "Install
 without a checksum?" question is gone). The row says "no checksum: can't be installed here", and trying it explains that versions.json
 could not be read from the release server and what to do. With nothing reachable the page says "Couldn't reach the version list" with
@@ -155,7 +156,7 @@ Open with choices, command-line quoting for both platforms and unicode/space/quo
 
 * **Rename into place.** The only atomic step common to every file system the launcher runs on is renaming a folder: everything else is
   prepared beside it.
-* **The index is the root of trust** (checksums and the GitHub address come from it), so a version that is not in it can only be installed
+* **The index is the root of trust** (the checksums come from it), so a version that is not in it can only be installed
   with a typed confirmation.
 * **LTS never falls back to Latest.** Offline, or with no LTS published, choosing LTS changes nothing; a silent move to a newer line would
   be the one thing a person on LTS does not want.

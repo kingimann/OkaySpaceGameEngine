@@ -4,7 +4,9 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `release/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (against `release.yml`, `dev-build.yml`, `test-build-on-push.yml`, `scripts/versions_index.py` and `launcher/VersionsManager.cpp`; the LTS steps were not re-checked).
+>
+> **When:** test builds are automatic; a release is made only when the owner says so (CLAUDE.md rule 11).
 
 OkaySpace ships on two channels.
 
@@ -29,7 +31,7 @@ became GitHub's "latest" before that list had it, launchers saw the new version 
 (this happened with 2.866.0: the CI step that publishes to Supabase is skipped when the repository has no
 `SUPABASE_SERVICE_KEY` secret). So the release workflow now creates the GitHub release as **not latest**, publishes to
 Supabase, checks that `versions.json` really lists the version with a checksum for each program, and only then marks it
-latest (job "Make the release visible (latest)"). Without the secret that job fails with a message instead of letting the
+latest (the last steps of the Windows job, "Check the checksums are published, then mark the release latest"). Without the secret that job fails with a message instead of letting the
 release out unchecked: publish with `scripts/publish-supabase.sh` (or `scripts/release-local.sh`), then run
 `gh release edit v<version> --latest`. `scripts/release-local.sh` follows the same order.
 
@@ -37,7 +39,7 @@ release out unchecked: publish with `scripts/publish-supabase.sh` (or `scripts/r
 
 | Place | What | Kept |
 |---|---|---|
-| GitHub Releases | Every version's `OkayEngine.exe`, `OkaySpacePlayer.exe`, `OkaySpace.exe`, installer and zip. | Forever. The long-term archive. |
+| GitHub Releases | Every version's `OkayEngine.exe`, `OkaySpacePlayer.exe`, `OkaySpace.exe`, installer and zip. | Forever. Our internal record: the programs never download from GitHub (rule 19b). |
 | Update bucket (Supabase, `releases`) | `v<version>/` folders for fast updates and "stay on LTS". | The newest `KEEP` (3) latest versions, plus **every version of the LTS line**. |
 
 Files at the root of the bucket:
@@ -51,8 +53,7 @@ Files at the root of the bucket:
 | `versions.json` | every publish | The index below. A failure to update it only warns. |
 | `versions.json.sig` | every publish made with a signing key | The ed25519 signature of `versions.json` (see [Signed releases](#signed-releases)). |
 
-An LTS patch never writes `VERSION.txt` or `NOTES.txt`, never becomes GitHub's "latest release" (the in-app updater
-downloads `releases/latest/download/<name>`), and never prunes anything. The `dev/` folder (test builds, below) is not part of this list: no
+An LTS patch never writes `VERSION.txt` or `NOTES.txt`, never becomes GitHub's "latest release", and never prunes anything. The `dev/` folder (test builds, below) is not part of this list: no
 release publish reads or writes it.
 
 ## versions.json (what the launcher reads)
@@ -62,7 +63,6 @@ release publish reads or writes it.
   "schema": 1,
   "latest": "2.856.0",
   "lts": "2.850.1",
-  "archive": "https://github.com/OWNER/REPO/releases/download/v{version}/{file}",
   "bucketPath": "v{version}/{file}",
   "versions": [
     { "version": "2.856.0", "channel": "latest", "date": "2026-11-10", "inBucket": true,
@@ -73,19 +73,20 @@ release publish reads or writes it.
 }
 ```
 
-- `versions` is sorted newest first. A version stays in the list after it leaves the bucket (`inBucket: false`); it is then
-  only on GitHub, at the `archive` address, with the same file names.
-- To install a version: use `<bucket>/<bucketPath>` when `inBucket` is true, otherwise the `archive` address; download to a
-  temporary file, compare size and SHA-256 with the index, and only then move it into place. Never run an unchecked file.
+- `versions` is sorted newest first. A version stays in the list after it leaves the bucket (`inBucket: false`); the launcher then
+  says it can no longer be downloaded. (**Outdated:** older lists had an `archive` GitHub address; `versions_index.py` no longer
+  writes it and the launcher ignores it, because the programs never use GitHub.)
+- To install a version: use `<bucket>/<bucketPath>` when `inBucket` is true; download to a temporary file, compare size and SHA-256
+  with the index, and only then move it into place. Never run an unchecked file.
 - `channel` is the channel a version was published on. `latest` and `lts` at the top are the two channel heads.
-- Versions published before this index existed are not listed; they are only on GitHub.
+- Versions published before this index existed are not listed (their files are only in GitHub's internal record).
 - The index is maintained by `scripts/versions_index.py` (self-test: `python3 scripts/versions_index.py --self-test`, also
   run by ctest as `versions_index`).
 
 ## What the launcher does with it
 
 The launcher's **Versions** page ([launcher_versions.md](launcher_versions.md)) reads `versions.json` and installs a version next to the
-running one: `<bucket>/<bucketPath>` when `inBucket`, then the `archive` address with the same file names; the size and SHA-256 of every file
+running one: `<bucket>/<bucketPath>` when `inBucket` (no GitHub address is used); the size and SHA-256 of every file
 must match before it is used. It also checks the launcher's own updates against the list when the version is in it. Without a usable index it
 falls back to the heads in `VERSION.txt` / `LTS.txt` (no checksums, so it refuses unless the size matches and the person confirms).
 Choosing the **LTS** channel makes the in-place updater follow `LTS.txt`: only patches of the LTS line, never a downgrade of the launcher (an
@@ -93,13 +94,12 @@ LTS editor is installed next to a newer launcher instead), and nothing at all wh
 
 What the launcher still wants from the release tooling:
 
-* **`SDL2.dll` in `files`** (and in the bucket at `v<version>/SDL2.dll`). A side-by-side copy needs it next to the editor; the GitHub release
-  has it, the bucket and the index do not. Until it is published the launcher copies its own `SDL2.dll` (same SDL 2.x) and cannot check it.
+* **`SDL2.dll` in `files`**: only for editors from before 2026-11-27 (SDL2 left the programs then; newer versions need no DLL). The
+  launcher still copies its own `SDL2.dll` for such an old version when the list has none (`launcher/VersionsManager.cpp`).
 * **The index before the heads.** `versions.json` should be uploaded before `VERSION.txt` / `LTS.txt` (they are the "this version is
   complete" signal). The launcher copes with an index that lags by adding the newer head without checksums, but then the version cannot be
   checked.
-* Keep the `archive` GitHub address stable and every asset (`OkayEngine.exe`, `OkaySpacePlayer.exe`, `OkaySpace.exe`, `SDL2.dll`) on
-  every release forever: versions that left the bucket come from there.
+* (**Outdated:** "keep the `archive` GitHub address stable"; the programs no longer download from GitHub.)
 
 ## Cutting an LTS
 
@@ -129,7 +129,8 @@ A **test build** is a build of one branch (or tag, or commit) that the owner can
 request, without a GitHub Release and without a normal release. It exists so the owner can test unmerged work faster ("send releases directly through
 Supabase without waiting for GitHub"). It is **not** a third channel: nobody gets one unless they switch it on, and it never touches "latest" or LTS.
 
-**Who starts one.** The coordinator, when the owner asks ("ask the coordinator to start a test build of walk-vs-run"). Anyone who can run workflows can:
+**Who starts one.** Mostly nobody by hand: `.github/workflows/test-build-on-push.yml` dispatches one of `main` on every push to main, and one of a
+pull request's branch whenever that PR's CI run finishes green. For anything else, anyone who can run workflows can:
 
 ```bash
 gh workflow run dev-build.yml --ref main -f ref=claude/walk-vs-run -f note="try the new run speed"
@@ -139,7 +140,8 @@ or Actions > **Test build (dev channel)** > Run workflow > *Use workflow from: m
 `main` (the reviewed copy of the workflow; a run started from another branch stops at once and says so). The workflow file has to be on `main` before it
 can be started at all (GitHub only starts workflows from the default branch). One test build at a time publishes; a second waits.
 
-**What happens.** (1) The build job checks out the ref, numbers it, and builds the Windows launcher, editor and player exactly like the release job.
+**What happens.** (1) The build job checks out the ref, numbers it, and builds the Windows launcher, editor and player (and, since #1406, the Browser, Script
+Editor and Visual Script programs) exactly like the release job.
 (2) The publish job uploads them to the `dev/` folder of the release bucket and writes the list. (3) The run page says in plain words which version, which
 branch and what the owner does next. There is no GitHub Release, no tag, no installer, no Linux server, no zip and no Windows code signing.
 
@@ -162,7 +164,7 @@ release whatever branch it was made from (an `lts/` branch included). Shared rul
 
 | Path (bucket `releases`) | Written by | What |
 |---|---|---|
-| `dev/v<version>/OkaySpace.exe`, `OkayEngine.exe`, `OkaySpacePlayer.exe` | a test build | The programs. Uploaded without overwrite: the storage service itself refuses to replace one. |
+| `dev/v<version>/OkaySpace.exe`, `OkayEngine.exe`, `OkaySpacePlayer.exe` (and `OkaySpaceBrowser.exe`, `OkaySpaceScriptEditor.exe`, `OkaySpaceVisualScript.exe`) | a test build | The programs. Uploaded without overwrite: the storage service itself refuses to replace one. |
 | `dev/versions.json` | a test build | The list of test builds with the size and SHA-256 of the three programs, and the branch, commit and note of each. The only file the launcher trusts. Same format as `versions.json`, no `latest`, `lts` or `archive`. |
 | `dev/versions.json.sig` | a test build made with a signing key | The same ed25519 signature rule as the real list ([Signed releases](#signed-releases)). |
 | `dev/NOTES-DEV.txt` | a test build | "Test build of walk-vs-run (abc1234)", the note, the base release: the launcher's "what's new" lines. |
@@ -238,8 +240,9 @@ it replaces a test build by itself.
 | The real publisher refuses `CHANNEL=dev` and four-number versions | `dev_publish_script` |
 | The workflow has no write permission, no release or tag, no secret in the build job, publishes with the reviewed scripts, and its build steps equal `release.yml`'s | `dev_workflow_lint` |
 
-**Not verified:** the workflow has never run on GitHub, the publisher has never written to the real Supabase storage (only to a fake that mimics the
-calls the release publisher already uses), and nothing in the launcher or the editor was run on Windows. See `docs/status/UNFINISHED.md`.
+**Not verified (as first written):** the workflow had not run on GitHub, the publisher had not written to the real Supabase storage (only to a fake
+that mimics the calls the release publisher already uses), and nothing in the launcher or the editor was run on Windows. Test builds have run since
+(the 2.903.8.126 / .127 numbers above are real ones); this page was not re-checked against those runs. See `docs/status/UNFINISHED.md`.
 
 **Written from** (CLAUDE.md rule 19a): this repository's own release scripts and docs (`release.yml`, `publish-supabase.sh`, `versions_index.py`,
 `sign_index.py`, `updater.md`) and the storage calls they already make. No code, tests or text from another project; no new library or action (every

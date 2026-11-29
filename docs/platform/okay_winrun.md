@@ -15,11 +15,13 @@ from.
 ## Use it
 
 ```
-g++ -std=c++17 -O2 -pthread -I engine/include tools/okaywinrun/*.cpp -o okay-winrun
+sh tools/okaywinrun/build.sh okay-winrun   # its own files plus our engine's platform layer (windows, OpenGL)
 ./okay-winrun program.exe            # runs it; the exit code is the program's
 ./okay-winrun --info program.exe     # sections, imports, and which imports okay-winrun does not have
 OKAY_WINRUN_STRICT=1 ./okay-winrun program.exe    # refuse before start when an import is missing (as Windows does)
 OKAY_WINRUN_RELOCATE=1 ./okay-winrun program.exe  # never use the preferred address (tests the relocation path)
+OKAY_WINRUN_TRACE_SEH=1 ./okay-winrun program.exe # print every frame the exception dispatch and unwind visit
+DISPLAY=:0 ./okay-winrun game.exe                 # a program with windows needs an X display (Xvfb works)
 ```
 
 okay-ms's suite runs its programs with it instead of Wine: `OKAYMS_RUNNER=own sh tools/okayms/build.sh`
@@ -46,8 +48,12 @@ import points at a small trap, and if the program calls it, okay-winrun prints
 | C runtime (`msvcrt.dll`) | `msvcrt_*.cpp`, `msvcrt.hpp` | What MinGW programs import: start-up (`__getmainargs`, `_initterm`, `_onexit`, `exit`, the `_fmode` / `_commode` data), `FILE` streams in Microsoft's layout with text mode (LF written as CR LF), our own `printf` / `wprintf` formatter reading Microsoft's `va_list`, `scanf`, `setjmp` / `longjmp`, file descriptors, `_stat64`, `_findfirst64`, directories, strings, character classes, wide characters (16-bit), number parsing, `qsort`, `rand`, math, time and `strftime`, `signal` / `raise`, `_beginthreadex`, the "C" locale. |
 | Sockets, random | `ws2_32.cpp`, `bcrypt.cpp` | Windows Sockets on Linux sockets (address families, option numbers, `fd_set` and error codes translated); `BCryptGenRandom` on `getrandom`. |
 | Paths, code pages | `paths.cpp`, `codepage.cpp` | The path rule (below); code pages 1252 and 437 (from the engine's tables plus our own rows), UTF-8 for `CP_ACP`. |
-| Exceptions | `seh.cpp` | `RaiseException` with the documented two-phase dispatch through the program's unwind tables, `RtlUnwindEx`, `RtlVirtualUnwind` (every unwind code, chained info, frame registers, prolog and epilog rules), `RtlLookupFunctionEntry`, `RtlCaptureContext`, `RtlRestoreContext`, `SetUnhandledExceptionFilter`. An unhandled exception ends the program with its code. |
+| Exceptions | `seh.cpp` | `RaiseException` with the documented two-phase dispatch through the program's unwind tables, `RtlUnwindEx`, `RtlVirtualUnwind` (every unwind code in order, `SET_FPREG` resetting RSP from the frame register, chained info, prolog and epilog rules), `RtlLookupFunctionEntry`, `RtlCaptureContext`, `RtlRestoreContext`, `__C_specific_handler` (C's `__try` / `__except` / `__finally` scope tables), `SetUnhandledExceptionFilter`. Our dispatcher is Linux code without Windows unwind tables, so each call of a language handler records where a walk continues when it reaches our code (the exception's own context, or the frame an outer unwind is on: Windows' collided unwind), innermost first. An unhandled exception ends the program with its code. |
 | Text | `text.cpp` | UTF-16 and UTF-8, for every wide-character function. |
+| Windows and messages | `user32.cpp`, `gui.hpp` | A Windows window is one of our engine's own platform windows (`okay::platform`: X11 and GLX, opened at run time), so okay-winrun writes no X11 code. Window classes, `CreateWindowEx` (`WM_NCCREATE`, `WM_CREATE`, the first `WM_SIZE` when first shown), `DefWindowProc`, the message queue (`Peek`/`Get`/`Translate`/`DispatchMessage`, `Post`/`SendMessage`, `WM_QUIT`, `MsgWaitForMultipleObjectsEx`), platform events as `WM_*` messages (keys with virtual-key and scan codes from the engine's `Win32Keys.hpp`, text as `WM_CHAR`, mouse buttons and wheel, size, focus, close), window geometry with Windows 10's frame sizes (8-pixel sizing border, 23-pixel caption), window longs, DCs, key and cursor state, `GetSystemMetrics`, message boxes on stderr. |
+| Pixel formats | `gdi32.cpp` | One pixel format (RGBA8, depth 24, stencil 8, double-buffered), `SwapBuffers`, `GetDeviceCaps`. |
+| OpenGL | `opengl32.cpp`, `opengl_functions.inc` | wgl contexts (also `WGL_ARB_create_context`, swap control, `WGL_ARB_pixel_format`) and 507 OpenGL functions: each an adapter whose type comes from the system's `<GL/gl.h>` / `<GL/glext.h>` prototype, so the compiler converts between the Microsoft and System V calling conventions (they pass floating-point arguments differently). |
+| Tool help, WinHTTP | `kernel32_modules.cpp`, `winhttp.cpp` | `CreateToolhelp32Snapshot` of modules with `Module32FirstW` / `Module32NextW`; `GetModuleFileNameW` / `A`; `WinHttpCrackUrl` (RFC 3986 parts). |
 
 ## The path rule (`paths.hpp`)
 
@@ -70,6 +76,21 @@ import points at a small trap, and if the program calls it, okay-winrun prints
 - `mktime` normalises the fields it is given, as Microsoft documents (Wine left them as given).
 
 ## Results (2026-11-29)
+
+- **okay-ms's whole suite with `OKAYMS_RUNNER=own`, round 2 (last full run, on this branch with main merged):
+  5,703 checks pass, 12 fail, in 86 test programs.** Of the 12: 3 are `com_wine_calls`, which calls Wine's own DirectX
+  and audio DLLs on purpose (no COM here yet); the other 9 came from two MinGW-built programs that called
+  `ExitThread`, added after that run. Run by hand afterwards, both give Wine's exact output and exit code
+  (`eh_threads`, and `link_random_extras`: our engine's `RandomExtras.cpp` with `tests/test_random_extras.cpp` built
+  by MinGW g++, 37,947 checks, 0 failures, output byte for byte the same as Wine). Not re-run as a whole after that.
+- **C++ exceptions of MinGW programs:** 17 of 17 programs (the suite's g++ exception programs and our own tests) give
+  Wine's output and exit code, an uncaught throw included (`std::terminate`, exit 3).
+- **Windows and OpenGL:** a MinGW program (class, window, pixel format, context, clear, `glReadPixels`, `SwapBuffers`,
+  messages, `DestroyWindow`, `WM_QUIT`) on Xvfb gives Wine's pixel (51 102 153 255) and exit code; a hidden window gets
+  no `WM_SIZE` until shown, as under Wine; a shown 320x200 window's client area is 304x161, Windows 10's frame (Wine's
+  own frame gives 312x166).
+
+Earlier results, kept for the record:
 
 - `test_winrun_crt` (okay-ms's suite): 13 programs built by MinGW (C three ways: msvcrt's printf, fully static,
   MinGW's own printf; one C++ program): 34 of 34 runs give the same stdout, stderr and exit code as Wine, byte for
@@ -95,13 +116,13 @@ import points at a small trap, and if the program calls it, okay-winrun prints
 ## The plan ("no limits")
 
 1. **Done:** okay-ms console programs.
-2. **Done (my part) / in progress:** what okay-ms's tests import: threads, locks, waits, DLLs, memory, exceptions
-   (done); files, time, text conversion, environment, sockets, `bcrypt` (being written, `claude2/okay-winrun-crt`).
-3. **In progress:** programs built by MinGW's g++: the C runtime `msvcrt.dll` (`claude2/okay-winrun-crt`). Then the
-   whole okay-ms suite runs without Wine.
-4. The engine's Windows test programs, so the Windows test run can also run on Linux.
-5. Windows, input and OpenGL (`user32`, `gdi32`, `opengl32`) on our own X11 platform layer: the player, then the editor.
-6. Sound (WASAPI through COM) and the rest.
+2. **Done:** what okay-ms's tests import: threads, locks, waits, DLLs, memory, exceptions, files, time, text
+   conversion, environment, sockets, `bcrypt`, tool help, `WinHttpCrackUrl`.
+3. **Done:** programs built by MinGW's g++: our own C runtime `msvcrt.dll`, and their C++ exceptions.
+4. Next: the engine's Windows test programs, so the Windows test run can also run on Linux.
+5. **Started:** windows, input and OpenGL (`user32`, `gdi32`, `opengl32`) on our engine's own platform layer. A MinGW
+   OpenGL program runs (window, context, clear, read-back, messages, quit); next the engine's player, then the editor.
+6. Sound (WASAPI through COM), COM itself, Direct3D, and the rest.
 
 ## Not done / unverified
 
@@ -115,11 +136,14 @@ import points at a small trap, and if the program calls it, okay-winrun prints
 - `_stat64` and friends report `st_ino` 0 and the Z: drive number, as msvcrt does; file names are not matched without
   regard to case.
 
-- **Unverified:** the exception dispatch (`seh.cpp`) has not yet run a MinGW C++ program (that needs `msvcrt.dll`).
-  okay-ms's own programs use okay-ms's own exception runtime, which does not go through it.
 - A DLL loaded by `LoadLibrary` while other threads already run: only the calling thread gets that DLL's TLS copy.
 - `FreeLibrary` does not unload (no reference counts).
 - Hardware exceptions (an access violation inside the program) are not turned into Windows exceptions yet: the
   program ends with a one-line crash message and exit code 128 + the signal number.
 - Only x64 programs; no 32-bit, no ARM64.
-- Nothing graphical, no sound, no COM, no registry.
+- Windows: one message queue for the process (not one per thread); the frame is not drawn (the platform window is the
+  client area, with Windows 10's frame sizes kept in every rectangle); child windows are not shown; no raw input, no
+  clipboard, no menus, no GDI drawing (only what OpenGL programs need). The engine's player and editor have not been run
+  on it yet.
+- No sound (WASAPI through COM), no COM at all (`ole32`), no Direct3D, no registry. okay-ms's `com_wine_calls` test
+  calls Wine's own DirectX and audio DLLs on purpose, so it cannot pass without them.

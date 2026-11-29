@@ -1593,5 +1593,6 @@ Not done / unverified / differences (Round 41):
 ### Running the test programs without Wine: okay-winrun (2026-11-29)
 
 okay-ms's test programs can run with our own `okay-winrun` instead of Wine: `OKAYMS_RUNNER=own sh tools/okayms/build.sh`.
-The tool, how it works, its results and its limits: `docs/platform/okay_winrun.md`. Wine stays the default runner until
-okay-winrun runs the whole suite (the MinGW-built reference programs need its C runtime, in progress).
+The tool, how it works, its results and its limits: `docs/platform/okay_winrun.md`. After its round 2 (the C runtime,
+C++ exceptions, windows and OpenGL) everything in the suite passes under it except `com_wine_calls`, which calls Wine's own
+COM DLLs on purpose. Wine stays the default runner until the owner approves switching (rule 17).

@@ -47,9 +47,7 @@ stand-in of the API's declarations. Its first build and run are CI's web job (`s
 `tests/scripts/test_web_player.js` in headless Chromium: first frame, Space, right-click, gamepad, saves, no scrolling, high-DPI).
 Not done: a text field on a phone opens no on-screen keyboard; files dropped on the page are not read; no WebGL 1 fallback.
 
-**Left, not SDL.** `README.md` (and the older `docs/editor/editor.md`, `docs/process/qa_workflow.md`) still name `libsdl2-dev` for Linux;
-nothing links it, but it pulls in the X11 and GL headers the Linux backend compiles against, so it should become `libx11-dev libgl-dev`
-after a check. (`.github/workflows/integration.yml` no longer installs it, 2026-11-29.)
+**Left, not SDL.** Done 2026-11-29: `README.md`, `docs/editor/editor.md` and `docs/process/qa_workflow.md` now name the packages CI installs (`libx11-dev libxrandr-dev libgl-dev libasound2-dev`) instead of `libsdl2-dev`, and `.github/workflows/integration.yml` no longer installs it.
 `tools/okaybuild` (our own build tool, outside CMake and CI) still names `OKAY_PLATFORM_HAVE_SDL2` and `/usr/include/SDL2` in the
 engine build file it writes and in its tests.
 

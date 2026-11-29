@@ -42,7 +42,7 @@ The editor is **off by default** (it needs SDL2 + OpenGL dev libs and, at
 configure time, network access to fetch Dear ImGui):
 
 ```bash
-# Debian/Ubuntu: sudo apt-get install libsdl2-dev libgl1-mesa-dev
+# Debian/Ubuntu: sudo apt-get install libx11-dev libxrandr-dev libgl-dev libasound2-dev
 cmake -S . -B build -DOKAY_BUILD_EDITOR=ON
 cmake --build build -j
 ./build/bin/OkayEngine

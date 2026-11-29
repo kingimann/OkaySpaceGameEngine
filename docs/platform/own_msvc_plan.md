@@ -1546,7 +1546,6 @@ Not done / unverified (COM headers):
 - okay-ms itself returns an 8-byte class from a non-static member function in RAX and puts a hidden result pointer before `this` (Microsoft puts it after `this`, and uses it for every class result of a member function). Within okay-ms programs this is consistent; against code built by Microsoft's compiler or a Windows DLL it is wrong. The D3D12 headers work around it for their structure-returning methods; the compiler is not fixed. (Fixed in Round 41: the compiler follows Microsoft's rule and the workaround is gone.)
 - Only the parts the four engine files use are written: no IDXGI interfaces (factory, adapter, swap chain), no D3D11.1+ or D3D12 later interfaces (ID3D12Device1+, ID3D12GraphicsCommandList1+), no D3D11 unordered-access/query/counter descriptions, no IMMNotificationClient body, DXGI_FORMAT stops at 99.
 - `__declspec(uuid)` is read after `struct`/`class` only (not on a typedef); `__uuidof` of a class without one is an error, as in MSVC. `#pragma pack` inside a class body applies from the next class defined (no per-member change in the middle of a class); bit-fields in a packed class are not checked.
-<<<<<<< HEAD
 - `PropVariantClear`, `CoTaskMemFree` and the D3D entry points are declared as imports; linking an engine program needs okay-lib import libraries for ole32, d3d11, d3d12 and d3dcompiler_47 (not made here; Round 41 added their .def files in `tools/okayms/implib`).
 
 ### Round 41: Microsoft's rule for a class returned by a member function, COM import libraries, two engine unit tests linked and run, and seven silent wrong-code bugs
@@ -1590,12 +1589,9 @@ Not done / unverified / differences (Round 41):
 - The runtime does not define the `std::filesystem` operations or `std::exception_ptr` / `current_exception` / `rethrow_exception`; most engine unit tests need one of them, so they do not link yet.
 - `<iostream>` writes floats by repeated multiplication by ten (the last digit can differ from a correctly rounded result); the physics test's values happened to agree with g++'s. `runtime/file.c` does no text-mode translation ("\n" stays one byte; Microsoft's runtime writes "\r\n") and gives the path to CreateFileA unconverted (not UTF-8).
 - The assignment-order fix covers scalar and pointer targets; a class assignment through an overloaded `operator=` keeps the old order.
-=======
-- `PropVariantClear`, `CoTaskMemFree` and the D3D entry points are declared as imports; linking an engine program needs okay-lib import libraries for ole32, d3d11, d3d12 and d3dcompiler_47 (not made here).
 
 ### Running the test programs without Wine: okay-winrun (2026-11-29)
 
 okay-ms's test programs can run with our own `okay-winrun` instead of Wine: `OKAYMS_RUNNER=own sh tools/okayms/build.sh`.
 The tool, how it works, its results and its limits: `docs/platform/okay_winrun.md`. Wine stays the default runner until
 okay-winrun runs the whole suite (the MinGW-built reference programs need its C runtime, in progress).
->>>>>>> origin/main

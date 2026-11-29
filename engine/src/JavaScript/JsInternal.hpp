@@ -124,6 +124,7 @@ struct FuncInfo {
     std::unordered_set<std::u16string> innerRefs;   ///< names used inside nested functions
     bool usesThis = false, usesArguments = false, usesSuper = false, usesNewTarget = false;   ///< here or in nested arrows
     bool hasSuperCall = false;
+    bool superInArrow = false;   ///< a derived constructor with a super() call inside an arrow function (13.3.7.1 via GetThisEnvironment)
     FuncInfo* fields = nullptr;  ///< class constructor: the instance field initializer function
 };
 
@@ -214,6 +215,7 @@ enum Op : std::uint16_t {
     OP_Arguments, OP_RestArgs, OP_CheckCoercible, OP_Debugger, OP_SetName, OP_NewRegExp,
     OP_SetProtoLit, OP_TemplateObj, OP_GetAsyncIter, OP_AsyncIterNext, OP_AsyncIterValue, OP_SetHome, OP_ImportCall,
     OP_NewPrivate, OP_GetPrivate, OP_SetPrivate, OP_DefPrivate, OP_HasPrivate, OP_UpToLocal,
+    OP_IterCloseQuiet, OP_ResumeKind, OP_SuperCallEx, OP_ThisBound,
     OP_Count
 };
 

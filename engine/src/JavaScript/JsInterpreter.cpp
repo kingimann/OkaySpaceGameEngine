@@ -24,6 +24,24 @@ namespace {
 
 using M_t = Runtime::Impl;
 
+// A binding read while still empty: the hidden %this of a derived constructor says so in its own words.
+[[noreturn]] void ThrowUninitialized(Runtime& rt, const std::string& name) {
+    if (name == "%this") rt.ThrowError(ErrorType::ReferenceError, "'this' is used before super() was called");
+    rt.ThrowError(ErrorType::ReferenceError, "'" + name + "' is used before it is initialized");
+}
+
+// IterStep for a destructuring pattern: when next() (or reading its result) throws, the iterator counts as done, so the
+// pattern's own close on an exception does not call return() (8.6.2 IteratorBindingInitialization: IteratorStep abrupt
+// sets [[Done]] to true).
+bool IterStepMarking(Runtime& rt, IterRec* r, Value& out) {
+    try {
+        return IterStep(rt, r, out);
+    } catch (const JsThrow&) {
+        r->done = true;
+        throw;
+    }
+}
+
 std::string Describe(const Value& v) {
     switch (v.t) {
         case Tag::Undefined: return "undefined";
@@ -644,7 +662,7 @@ Value Execute(Runtime& rt, int entry) {
                     case OP_GetCell: *SP++ = static_cast<Cell*>(base[I.a].p)->v; break;
                     case OP_GetCellChk: {
                         const Value& v = static_cast<Cell*>(base[I.a].p)->v;
-                        if (v.IsEmpty()) rt.ThrowError(ErrorType::ReferenceError, "'" + ConstText(cl->code, I.b) + "' is used before it is initialized");
+                        if (v.IsEmpty()) ThrowUninitialized(rt, ConstText(cl->code, I.b));
                         *SP++ = v;
                         break;
                     }
@@ -663,11 +681,7 @@ Value Execute(Runtime& rt, int entry) {
                     case OP_GetUp: *SP++ = cl->ups[(std::size_t)I.a]->v; break;
                     case OP_GetUpChk: {
                         const Value& v = cl->ups[(std::size_t)I.a]->v;
-                        if (v.IsEmpty()) {
-                            std::string n = ConstText(cl->code, I.b);
-                            if (n == "%this") rt.ThrowError(ErrorType::ReferenceError, "'this' is used before super() was called");
-                            rt.ThrowError(ErrorType::ReferenceError, "'" + n + "' is used before it is initialized");
-                        }
+                        if (v.IsEmpty()) ThrowUninitialized(rt, ConstText(cl->code, I.b));
                         *SP++ = v;
                         break;
                     }
@@ -1363,15 +1377,35 @@ Value Execute(Runtime& rt, int entry) {
                         --SP;
                         break;
                     }
-                    case OP_RunFields: {
-                        Value thisv = SP[-1];
-                        if (cl->fields) {
+                    case OP_RunFields: {   // [this] (this constructor's fields), or a = 1: [this, constructor]
+                        Closure* owner = I.a ? static_cast<Closure*>(SP[-1].O()) : cl;
+                        Value thisv = I.a ? SP[-2] : SP[-1];
+                        if (owner->fields) {
                             f->pc = pc;
-                            rt.Call(Value::Obj(cl->fields), thisv, nullptr, 0);
+                            rt.Call(Value::Obj(owner->fields), thisv, nullptr, 0);
                         }
-                        --SP;
+                        SP -= I.a ? 2 : 1;
                         break;
                     }
+                    case OP_SuperCallEx: {   // [constructor, new.target, args...] -> [result]; a = -1: the arguments are one array
+                        int argc;
+                        if (I.a < 0) {
+                            Value arr = *--SP;
+                            argc = SpreadOnto(rt, arr);
+                        } else argc = I.a;
+                        Value* args = SP - argc;
+                        Object* parent = args[-2].O()->proto;
+                        if (!parent || !rt.IsConstructor(Value::Obj(parent))) rt.ThrowType("the class's parent is not a constructor");
+                        Object* nt = args[-1].IsObj() ? args[-1].O() : nullptr;
+                        std::vector<Value> av(args, args + argc);
+                        Value r = rt.Construct(Value::Obj(parent), av.data(), argc, nt);
+                        SP = args - 2;
+                        *SP++ = r;
+                        break;
+                    }
+                    case OP_ThisBound:   // 9.1.1.3.1 BindThisValue: the this binding of a constructor can be set once
+                        if (!(*--SP).IsEmpty()) rt.ThrowError(ErrorType::ReferenceError, "super() was already called in this constructor");
+                        break;
                     case OP_LoadThis: *SP++ = base[-1].IsEmpty() ? Value() : base[-1]; break;
                     case OP_LoadThisChk:
                         if (base[-1].IsEmpty()) rt.ThrowError(ErrorType::ReferenceError, "'this' is used before super() was called");
@@ -1591,14 +1625,14 @@ Value Execute(Runtime& rt, int entry) {
                     case OP_IterValue: {
                         IterRec* r = static_cast<IterRec*>(SP[-1].O());
                         Value v;
-                        if (!IterStep(rt, r, v)) v = Value();
+                        if (!IterStepMarking(rt, r, v)) v = Value();
                         SP[-1] = v;
                         break;
                     }
                     case OP_IterStep: {
                         IterRec* r = static_cast<IterRec*>(SP[-1].O());
                         Value v;
-                        IterStep(rt, r, v);
+                        IterStepMarking(rt, r, v);
                         --SP;
                         break;
                     }
@@ -1608,7 +1642,7 @@ Value Execute(Runtime& rt, int entry) {
                         SP[-1] = Value::Obj(a);
                         *SP++ = Value::Obj(r);
                         Value v;
-                        while (IterStep(rt, r, v)) rt.DefineIndex(a, a->length, v);
+                        while (IterStepMarking(rt, r, v)) rt.DefineIndex(a, a->length, v);
                         --SP;
                         break;
                     }
@@ -1618,20 +1652,50 @@ Value Execute(Runtime& rt, int entry) {
                         --SP;
                         break;
                     }
-                    case OP_IterSend: {
-                        IterRec* r = static_cast<IterRec*>(SP[-2].O());
-                        Value res;
-                        if (r->fast) {   // yield* over an array or a string: step it like any iterator
-                            Value v;
-                            bool more = IterStep(rt, r, v);
-                            res = MakeIterResult(rt, v, !more);
-                        } else {
-                            Value arg = SP[-1];
-                            res = rt.Call(r->next, r->iter, &arg, 1);
-                            if (!res.IsObj()) rt.ThrowType("an iterator's next() must return an object");
+                    case OP_IterCloseQuiet: {   // IteratorClose with a throw completion (7.4.11): return()'s own error is dropped
+                        IterRec* r = static_cast<IterRec*>(SP[-1].O());
+                        --SP;   // the exception below it stays on the stack, so it stays rooted
+                        try {
+                            IterClose(rt, r);
+                        } catch (const JsThrow&) {
+                            rt.exception = Value();
                         }
-                        SP[-2] = res;
-                        --SP;
+                        break;
+                    }
+                    case OP_IterSend: {   // [iterator, received, kind] -> [result]; 15.5.5 yield*
+                        IterRec* r = static_cast<IterRec*>(SP[-3].O());
+                        const int kind = (int)SP[-1].n;
+                        Value arg = SP[-2];
+                        Value res;
+                        if (kind == 0) {
+                            if (r->fast) {   // yield* over an array or a string: step it like any iterator
+                                Value v;
+                                bool more = IterStep(rt, r, v);
+                                res = MakeIterResult(rt, v, !more);
+                            } else {
+                                res = rt.Call(r->next, r->iter, &arg, 1);
+                                if (!res.IsObj()) rt.ThrowType("an iterator's next() must return an object");
+                            }
+                        } else if (kind == 1) {   // throw: forward it, or close the iterator and say it can not take one
+                            Value m = r->fast ? Value() : rt.Get(r->iter, rt.Intern("throw"));
+                            if (m.IsNullish()) {
+                                IterClose(rt, r);
+                                rt.ThrowType("the iterator does not have a throw method");
+                            }
+                            if (!rt.IsCallable(m)) rt.ThrowType("the iterator's throw is not a function");
+                            res = rt.Call(m, r->iter, &arg, 1);
+                            if (!res.IsObj()) rt.ThrowType("an iterator's throw() must return an object");
+                        } else {   // return: forward it; with no return method the outer generator just returns the value
+                            Value m = r->fast ? Value() : rt.Get(r->iter, rt.atoms->ret);
+                            if (m.IsNullish()) res = MakeIterResult(rt, arg, true);
+                            else {
+                                if (!rt.IsCallable(m)) rt.ThrowType("the iterator's return is not a function");
+                                res = rt.Call(m, r->iter, &arg, 1);
+                                if (!res.IsObj()) rt.ThrowType("an iterator's return() must return an object");
+                            }
+                        }
+                        SP[-3] = res;
+                        SP -= 2;
                         break;
                     }
                     case OP_ForInPrep: {
@@ -1736,6 +1800,11 @@ Value Execute(Runtime& rt, int entry) {
                         }
                         *SP++ = r;
                         LOAD();
+                        break;
+                    }
+                    case OP_ResumeKind: {   // how this generator was resumed (0 next, 1 throw, 2 return), for yield*
+                        *SP++ = Value::Num((double)M.resumeMode);
+                        M.resumeMode = 0;
                         break;
                     }
                     case OP_ResumeCheck: {

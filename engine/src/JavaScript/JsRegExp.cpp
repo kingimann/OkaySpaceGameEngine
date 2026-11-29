@@ -2,7 +2,7 @@
 // 22.2.1 (disjunctions, alternatives, assertions ^ $ \b \B and lookahead, quantifiers
 // greedy and lazy with {n,m}, atoms, escapes, character classes, capturing,
 // non-capturing and named groups, backreferences), the flags of 22.2.3 (d g i m s u
-// y; d is accepted, match indices are not made), 22.2.7.2 RegExpBuiltinExec with
+// y; d makes the match indices of 22.2.7.8), 22.2.7.2 RegExpBuiltinExec with
 // lastIndex, and the String methods that take a RegExp (22.1.3 match, matchAll,
 // replace, replaceAll, search, split with 22.1.3.19.1 GetSubstitution).
 //
@@ -47,7 +47,7 @@ struct RegexProg {
     std::vector<std::u16string> names;   ///< group names by group index ("" = unnamed)
     int groups = 1;                      ///< including group 0
     int regs = 0;                        ///< loop registers
-    bool icase = false, multiline = false, dotAll = false, unicode = false, global = false, sticky = false;
+    bool icase = false, multiline = false, dotAll = false, unicode = false, global = false, sticky = false, hasIndices = false;
     int firstChar = -1;                  ///< a literal first character to scan for, or -1
 };
 
@@ -719,8 +719,7 @@ std::shared_ptr<RegexProg> CompilePattern(const std::u16string& pattern, const s
     auto prog = std::make_shared<RegexProg>();
     for (char16_t f : flags) {
         bool* slot = f == u'i' ? &prog->icase : f == u'm' ? &prog->multiline : f == u's' ? &prog->dotAll : f == u'u' ? &prog->unicode
-                   : f == u'g' ? &prog->global : f == u'y' ? &prog->sticky : nullptr;
-        if (f == u'd') continue;
+                   : f == u'g' ? &prog->global : f == u'y' ? &prog->sticky : f == u'd' ? &prog->hasIndices : nullptr;
         if (f == u'v') { err = "the v flag (unicode sets) is not supported"; return nullptr; }
         if (!slot) { err = "unknown regular expression flag '" + Utf16To8(std::u16string(1, f)) + "'"; return nullptr; }
         if (*slot) { err = "the flag '" + Utf16To8(std::u16string(1, f)) + "' is given twice"; return nullptr; }
@@ -775,6 +774,11 @@ RegExpObj* ThisRegExp(Runtime& rt, const Value& v, const char* m) {
     return static_cast<RegExpObj*>(v.O());
 }
 
+Value FlagValue(Runtime& rt, const Value& v, const char* name, bool RegexProg::*flag) {
+    if (v.IsObj() && v.O() == rt.regexpProto) return Value();
+    return Value::Bool(ThisRegExp(rt, v, name)->prog.get()->*flag);
+}
+
 RegExpObj* NewRegExp(Runtime& rt, const std::u16string& pattern, const std::u16string& flags, Object* proto) {
     std::shared_ptr<RegexProg> p = Compiled(rt, pattern, flags);
     RegExpObj* r = rt.Alloc<RegExpObj>();
@@ -820,6 +824,38 @@ std::size_t LastIndexOf(Runtime& rt, RegExpObj* r) {
 }
 void SetLastIndex(Runtime& rt, RegExpObj* r, std::size_t v) { rt.Put(Value::Obj(r), rt.atoms->lastIndex, Value::Num((double)v)); }
 
+// 22.2.7.8 MakeMatchIndicesIndexPairArray: [start, end] per group (undefined for one that did not take part), and
+// `groups` (an object with no prototype, or undefined when the pattern has no named group).
+Value MatchIndices(Runtime& rt, const RegexProg& p, const std::vector<int>& caps) {
+    ArrayObj* ia = rt.NewArray((std::size_t)p.groups);
+    Value iv = Value::Obj(ia);
+    rt.Keep(iv);
+    Object* groups = nullptr;
+    for (int g = 0; g < p.groups; ++g) {
+        int b = caps[(std::size_t)g * 2], e = caps[(std::size_t)g * 2 + 1];
+        Value pair;
+        if (b >= 0 && e >= 0) {
+            ArrayObj* pa = rt.NewArray(2);
+            pa->elems.push_back(Value::Num(b));
+            pa->elems.push_back(Value::Num(e));
+            pa->length = 2;
+            pair = Value::Obj(pa);
+            rt.Keep(pair);
+        }
+        ia->elems.push_back(pair);
+        if (g < (int)p.names.size() && !p.names[(std::size_t)g].empty()) {
+            if (!groups) {
+                groups = rt.NewObject(nullptr);
+                rt.Keep(Value::Obj(groups));
+            }
+            rt.DefineData(groups, rt.Intern(p.names[(std::size_t)g]), pair);
+        }
+    }
+    ia->length = (std::uint32_t)ia->elems.size();
+    rt.DefineData(ia, rt.Intern("groups"), groups ? Value::Obj(groups) : Value());
+    return iv;
+}
+
 // 22.2.7.2 RegExpBuiltinExec: the match array or null.
 Value Exec(Runtime& rt, RegExpObj* r, String* str) {
     const RegexProg& p = *r->prog;
@@ -853,6 +889,7 @@ Value Exec(Runtime& rt, RegExpObj* r, String* str) {
     rt.DefineData(a, rt.atoms->index, Value::Num(caps[0]));
     rt.DefineData(a, rt.atoms->input, Value::Str(str));
     rt.DefineData(a, rt.Intern("groups"), groups ? Value::Obj(groups) : Value());
+    if (p.hasIndices) rt.DefineData(a, rt.Intern("indices"), MatchIndices(rt, p, caps));
     return av;
 }
 
@@ -1075,12 +1112,14 @@ void InstallRegExpLib(Runtime& rt) {
     }, 0);
     DefGetter(rt, rp, "source", [](Runtime& rt, CallArgs& a) { return Value::Str(ThisRegExp(rt, a.thisv, "source")->source); });
     DefGetter(rt, rp, "flags", [](Runtime& rt, CallArgs& a) { return Value::Str(ThisRegExp(rt, a.thisv, "flags")->flags); });
-    DefGetter(rt, rp, "global", [](Runtime& rt, CallArgs& a) { return Value::Bool(ThisRegExp(rt, a.thisv, "global")->prog->global); });
-    DefGetter(rt, rp, "ignoreCase", [](Runtime& rt, CallArgs& a) { return Value::Bool(ThisRegExp(rt, a.thisv, "ignoreCase")->prog->icase); });
-    DefGetter(rt, rp, "multiline", [](Runtime& rt, CallArgs& a) { return Value::Bool(ThisRegExp(rt, a.thisv, "multiline")->prog->multiline); });
-    DefGetter(rt, rp, "dotAll", [](Runtime& rt, CallArgs& a) { return Value::Bool(ThisRegExp(rt, a.thisv, "dotAll")->prog->dotAll); });
-    DefGetter(rt, rp, "unicode", [](Runtime& rt, CallArgs& a) { return Value::Bool(ThisRegExp(rt, a.thisv, "unicode")->prog->unicode); });
-    DefGetter(rt, rp, "sticky", [](Runtime& rt, CallArgs& a) { return Value::Bool(ThisRegExp(rt, a.thisv, "sticky")->prog->sticky); });
+    // 22.2.6.4 and its siblings: a flag getter says undefined for RegExp.prototype itself and throws for any other non-RegExp
+    DefGetter(rt, rp, "hasIndices", [](Runtime& rt, CallArgs& a) { return FlagValue(rt, a.thisv, "hasIndices", &RegexProg::hasIndices); });
+    DefGetter(rt, rp, "global", [](Runtime& rt, CallArgs& a) { return FlagValue(rt, a.thisv, "global", &RegexProg::global); });
+    DefGetter(rt, rp, "ignoreCase", [](Runtime& rt, CallArgs& a) { return FlagValue(rt, a.thisv, "ignoreCase", &RegexProg::icase); });
+    DefGetter(rt, rp, "multiline", [](Runtime& rt, CallArgs& a) { return FlagValue(rt, a.thisv, "multiline", &RegexProg::multiline); });
+    DefGetter(rt, rp, "dotAll", [](Runtime& rt, CallArgs& a) { return FlagValue(rt, a.thisv, "dotAll", &RegexProg::dotAll); });
+    DefGetter(rt, rp, "unicode", [](Runtime& rt, CallArgs& a) { return FlagValue(rt, a.thisv, "unicode", &RegexProg::unicode); });
+    DefGetter(rt, rp, "sticky", [](Runtime& rt, CallArgs& a) { return FlagValue(rt, a.thisv, "sticky", &RegexProg::sticky); });
 }
 
 Value MakeRegExpLiteral(Runtime& rt, String* pattern, String* flags) {

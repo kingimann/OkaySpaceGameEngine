@@ -1278,6 +1278,192 @@ void Fuzz() {
     std::cout << "  recombined: " << combos << " programs ran\n";
 }
 
+// 15.5.5 yield* (throw and return forwarding), 14.7.5.7 / 7.4.x IteratorClose on an exception, 8.6.2 / 13.15.5.5
+// (array patterns close the iterator), 15.7.10 computed field names, 13.3.7.1 super() in arrows, 13.15.2 super.x op=,
+// 22.2.7.8 RegExp indices. Expected values are worked out by hand from the spec.
+void LanguageGaps() {
+    const std::string it = "const mk = (log, thr) => ({ [Symbol.iterator]() { return this; }, next() { return { value: log.u ? undefined : 1, done: false }; },"
+                           " return() { log.push('ret'); if (thr) throw new Error('retfail'); return {}; } });\n";
+    // yield*: throw reaches the inner iterator's throw
+    Expect("function* inner() { try { yield 1; } catch (e) { console.log('inner caught', e); yield 'x'; } return 'r'; }"
+           "function* outer() { const r = yield* inner(); console.log('r', r); }"
+           "const g = outer(); g.next(); console.log(g.throw('boom').value); console.log(g.next().done);",
+           "inner caught boom\nx\nr r\ntrue");
+    // yield*: return reaches the inner iterator (finally blocks run, inside out)
+    Expect("function* inner() { try { yield 1; } finally { console.log('inner fin'); } }"
+           "function* outer() { try { yield* inner(); } finally { console.log('outer fin'); } }"
+           "const g = outer(); g.next(); console.log(JSON.stringify(g.return(7)));",
+           "inner fin\nouter fin\n{\"value\":7,\"done\":true}");
+    // yield*: an inner iterator with no throw method is closed, then a TypeError
+    Expect("const inner = { [Symbol.iterator]() { return this; }, next() { return { value: 1, done: false }; }, return() { console.log('closed'); return {}; } };"
+           "function* outer() { yield* inner; } const g = outer(); g.next();"
+           "try { g.throw(new Error('e')); } catch (e) { console.log(e instanceof TypeError); } console.log(g.next().done);",
+           "closed\ntrue\ntrue");
+    // yield*: a throw the inner generator does not catch comes out of it, and the outer can catch it
+    Expect("function* inner() { yield 1; } function* outer() { try { yield* inner(); } catch (e) { console.log('outer caught', e); } yield 'after'; }"
+           "const g = outer(); g.next(); console.log(g.throw('t').value);",
+           "outer caught t\nafter");
+    // yield*: a plain iterator's throw result is used (done: true ends the yield*)
+    Expect("const inner = { [Symbol.iterator]() { return this; }, next() { return { value: 1, done: false }; }, throw(e) { return { value: 'thrown ' + e, done: true }; } };"
+           "function* outer() { const v = yield* inner; console.log('v', v); yield 'z'; } const g = outer(); g.next(); console.log(g.throw('q').value);",
+           "v thrown q\nz");
+
+    // for-of: an exception in the body calls return, the body's exception wins over a throwing return
+    Expect(it + "const log = []; try { for (const x of mk(log)) throw new Error('body'); } catch (e) { console.log(e.message, log.join()); }",
+           "body ret");
+    Expect(it + "const log = []; try { for (const x of mk(log, true)) throw new Error('body'); } catch (e) { console.log(e.message, log.join()); }",
+           "body ret");
+    // break: a throwing return is the error that comes out
+    Expect(it + "const log = []; try { for (const x of mk(log, true)) break; } catch (e) { console.log(e.message, log.join()); }",
+           "retfail ret");
+    // for-of over a generator: the finally block runs when the body throws
+    Expect("function* g() { try { yield 1; yield 2; } finally { console.log('fin'); } }"
+           "try { for (const x of g()) throw new Error('b'); } catch (e) { console.log(e.message); }",
+           "fin\nb");
+    // an exception from next itself does not call return
+    Expect("const log = []; const bad = { [Symbol.iterator]() { return this; }, next() { throw new Error('nx'); }, return() { log.push('ret'); return {}; } };"
+           "try { for (const x of bad) {} } catch (e) { console.log(e.message, log.length); }",
+           "nx 0");
+    // an exception the body catches itself does not close
+    Expect(it + "const log = []; let n = 0; for (const x of mk(log)) { try { throw 1; } catch (e) { n++; } if (n == 3) break; } console.log(n, log.join());",
+           "3 ret");
+    // nested loops: the exception closes both, inner first
+    Expect("const log = []; const m = (n) => ({ [Symbol.iterator]() { return this; }, next() { return { value: 1, done: false }; }, return() { log.push(n); return {}; } });"
+           "try { for (const a of m('o')) for (const b of m('i')) throw 0; } catch (e) { console.log(log.join()); }",
+           "i,o");
+    // for head with an outer variable
+    Expect(it + "const log = []; let q; try { for (q of mk(log)) throw new Error('b'); } catch (e) { console.log(e.message, log.join()); }",
+           "b ret");
+    // a return that is not callable is a TypeError on break
+    Expect("const o = { [Symbol.iterator]() { return this; }, next() { return { value: 1, done: false }; }, return: 5 };"
+           "try { for (const x of o) break; } catch (e) { console.log(e instanceof TypeError); }",
+           "true");
+    // a return that gives a non-object is a TypeError after a break, but the body's exception still wins
+    Expect("const o = { [Symbol.iterator]() { return this; }, next() { return { value: 1, done: false }; }, return() { return 1; } };"
+           "try { for (const x of o) break; } catch (e) { console.log(e instanceof TypeError); }"
+           "try { for (const x of o) throw new Error('b'); } catch (e) { console.log(e.message); }",
+           "true\nb");
+    // for await closes with the exception too
+    Expect("const log = []; const o = { [Symbol.asyncIterator]() { return this; }, next() { return Promise.resolve({ value: 1, done: false }); }, return() { log.push('aret'); return Promise.resolve({}); } };"
+           "(async () => { try { for await (const x of o) throw new Error('b'); } catch (e) { console.log(e.message, log.join()); } })();",
+           "b aret");
+
+    // array destructuring closes an iterator that is not used up, and one whose default throws
+    Expect(it + "const log = []; const [a] = mk(log); console.log(a, log.join());", "1 ret");
+    Expect(it + "const log = []; log.u = true; try { const [a, b = (() => { throw new Error('d'); })()] = mk(log); } catch (e) { console.log(e.message, log.join()); }",
+           "d ret");
+    // ... and the throwing return does not hide the original error
+    Expect(it + "const log = []; log.u = true; try { const [a, b = (() => { throw new Error('d'); })()] = mk(log, true); } catch (e) { console.log(e.message, log.join()); }",
+           "d ret");
+    // an assignment pattern whose target throws closes the iterator too
+    Expect(it + "const log = []; const o = { set p(v) { throw new Error('set'); } }; try { [o.p] = mk(log); } catch (e) { console.log(e.message, log.join()); }",
+           "set ret");
+    // a rest element drains the iterator: no close; an iterator that reports done is not closed
+    Expect("const log = []; const o = { [Symbol.iterator]() { return this; }, i: 0, next() { return this.i < 2 ? { value: this.i++, done: false } : { done: true }; }, return() { log.push('ret'); return {}; } };"
+           "const [x, ...r] = o; console.log(x, r.join(), log.length); o.i = 0; const [p, q, s] = o; console.log(p, q, s, log.length);",
+           "0 1 0\n0 1 undefined 0");
+    // a function parameter pattern closes as well
+    Expect(it + "const log = []; (function ([a]) { console.log(a, log.join()); })(mk(log));", "1 ret");
+
+    // computed class field names: evaluated once, at definition time, in order with the other computed keys
+    Expect("const log = []; const k = (n) => { log.push('k' + n); return 'f' + n; };"
+           "class A { [k(1)] = 1; static [k(2)] = 2; [k(3)] = log.push('init3'); m() {} [k(4)]() {} }"
+           "console.log(log.join()); const a = new A(); console.log(a.f1, A.f2, a.f3, log.join()); new A(); console.log(log.length);",
+           "k1,k2,k3,k4\n1 2 5 k1,k2,k3,k4,init3\n6");
+    // the key is converted with ToPropertyKey once (not per instance)
+    Expect("let n = 0; const key = { toString() { n++; return 'kk'; } }; class A { [key] = 7; } new A(); new A(); const a = new A(); console.log(n, a.kk);",
+           "1 7");
+    // symbols, numbers
+    Expect("const s = Symbol('s'); class A { [s] = 1; [1 + 1] = 'two'; static [s] = 9; } const a = new A(); console.log(a[s], a[2], A[s], Object.keys(a).join());",
+           "1 two 9 2");
+    // a computed key may not use the class's own binding (TDZ)
+    Expect("try { class C { [C.name] = 1; } } catch (e) { console.log(e.name); }", "ReferenceError");
+    // a computed key throwing stops the definition
+    Expect("try { class C { [(() => { throw new Error('k'); })()] = 1; } } catch (e) { console.log(e.message); }", "k");
+    // the instance field value sees this; the static value sees the class as this; fields keep definition order
+    Expect("class A { ['a' + 'b'] = this.constructor.name; static ['s' + 1] = this.name; ['c'] = 3; } const a = new A(); console.log(a.ab, A.s1, Object.keys(a).join());",
+           "A A ab,c");
+    // an anonymous function value takes the computed key as its name
+    Expect("const k = 'fn'; class A { [k] = function () {}; static [k + 's'] = () => {}; } console.log(new A().fn.name, A.fns.name);", "fn fns");
+    // computed fields beside private fields and computed accessors
+    Expect("const k = 'v'; class A { #p = 1; [k] = this.#p + 1; get [k + 'g']() { return this[k] * 10; } } console.log(new A().vg);", "20");
+
+    // super() inside an arrow in a derived constructor
+    Expect("class B { constructor() { this.b = 1; this.nt = new.target.name; } } class D extends B { constructor() { const f = () => super(); f(); this.d = 2; } }"
+           "const d = new D(); console.log(d.b, d.d, d.nt);",
+           "1 2 D");
+    Expect("class B { constructor(x) { this.x = x; } } class D extends B { constructor() { const f = () => () => super(41); f()(); this.y = this.x + 1; } }"
+           "console.log(new D().y);",
+           "42");
+    Expect("class B {} class D extends B { constructor() { const f = () => { super(); return this; }; const g = () => this; const r = f(); console.log(r === g()); } } new D();",
+           "true");
+    // calling it twice is a ReferenceError (this is already bound); using this before is one too
+    Expect("class B {} class D extends B { constructor() { const f = () => super(); f(); try { f(); } catch (e) { console.log(e.name); } } } new D();",
+           "ReferenceError");
+    Expect("class B {} class D extends B { constructor() { const f = () => this; try { f(); } catch (e) { console.log(e.name); } super(); } } new D();",
+           "ReferenceError");
+    // a constructor that never calls super is still an error
+    Expect("class B {} class D extends B { constructor() { const f = () => super(); } } try { new D(); } catch (e) { console.log(e.name); }",
+           "ReferenceError");
+    Expect("class B { constructor() { this.z = 3; } } class D extends B { constructor() { (() => super())(); } } console.log(new D().z, new D() instanceof D);",
+           "3 true");
+    // super() outside a derived constructor is a syntax error
+    ExpectError("class B {} class D extends B { m() { const f = () => super(); } }", "super");
+    ExpectError("function f() { return () => super(); }", "super");
+
+    // super.x with compound assignment and update, through getters and setters (receiver is this)
+    Expect("class P { get x() { return this._x; } set x(v) { this._x = v; this.setBy = 'P'; } }"
+           "class C extends P { m() { super.x = 5; super.x += 3; const r = super.x++; return [this._x, r, this.setBy, Object.hasOwn(this, 'x')]; } }"
+           "console.log(new C().m().join());",
+           "9,8,P,false");
+    Expect("class P { get x() { return this._x; } set x(v) { this._x = v; } }"
+           "class C extends P { m() { this._x = 2; const a = ++super.x; const b = super.x--; const c = (super.x *= 7); const d = (super.x **= 2); return [a, b, c, d, this._x]; } }"
+           "console.log(new C().m().join());",
+           "3,3,14,196,196");
+    // a data property on the prototype is read through it and written on the receiver
+    Expect("class P {} P.prototype.y = 10; class C extends P { m() { super.y += 1; return [this.y, P.prototype.y, Object.hasOwn(this, 'y')]; } }"
+           "console.log(new C().m().join());",
+           "11,10,true");
+    // computed key evaluated once; logical assignments short-circuit
+    Expect("const log = []; class P { get v() { log.push('get'); return 0; } set v(x) { log.push('set' + x); } } const key = () => { log.push('key'); return 'v'; };"
+           "class C extends P { m() { super[key()] += 5; super[key()] ||= 7; super[key()] &&= 1; super[key()] ??= 9; } } new C().m(); console.log(log.join());",
+           "key,get,set5,key,get,set7,key,get,key,get");
+    // static methods: super is the parent class
+    Expect("class P { static get s() { return this._s; } static set s(v) { this._s = v; } } class C extends P { static m() { this._s = 1; super.s += 4; return this._s; } }"
+           "console.log(C.m(), Object.hasOwn(C, '_s'), Object.hasOwn(P, '_s'));",
+           "5 true false");
+    // object literal methods: super is the object's prototype, this the object
+    Expect("const base = { get g() { return this.q; }, set g(v) { this.q = v; } }; const o = { __proto__: base, q: 1, m() { super.g += 10; return this.q; } }; console.log(o.m());",
+           "11");
+    // inside an arrow in a method
+    Expect("class P { get x() { return this._x; } set x(v) { this._x = v; } } class C extends P { m() { this._x = 3; const f = () => { super.x += 1; return super.x++; }; return [f(), this._x]; } }"
+           "console.log(new C().m().join());",
+           "4,5");
+    // a read-only data property on the prototype: the set is a TypeError in strict code
+    Expect("class P {} Object.defineProperty(P.prototype, 'r', { value: 1, writable: false }); class C extends P { m() { try { super.r += 1; } catch (e) { console.log(e.name); } } } new C().m();",
+           "TypeError");
+
+    // RegExp d flag
+    Expect("const m = /a(b)?(?<n>c)/d.exec('xac'); console.log(JSON.stringify(m.indices), m.indices.groups.n.join(), Array.isArray(m.indices), m.index);",
+           "[[1,3],null,[2,3]] 2,3 true 1");
+    Expect("const m = /a(b)/.exec('ab'); console.log(m.indices, /a/d.hasIndices, /a/.hasIndices, /a/gd.flags, /a/dgimsuy.flags);",
+           "undefined true false dg dgimsuy");
+    Expect("const m = /(a)/d.exec('a'); console.log('groups' in m.indices, m.indices.groups, m.indices.length);", "true undefined 2");
+    Expect("const m = /(?<x>a)|(?<y>b)/d.exec('b'); console.log(JSON.stringify(m.indices), m.indices.groups.x, m.indices.groups.y.join(), Object.keys(m.indices.groups).join());",
+           "[[0,1],null,[0,1]] undefined 0,1 x,y");
+    Expect("const r = /(?<=x)(\\w)/dg; r.lastIndex = 2; const m = r.exec('axbxc'); console.log(JSON.stringify(m.indices), r.lastIndex);",
+           "[[2,3],[2,3]] 3");
+    Expect("const m = /()/d.exec('ab'); console.log(JSON.stringify(m.indices));", "[[0,0],[0,0]]");
+    Expect("const m = /(\\u{1F600})(b)/du.exec('x\\u{1F600}b'); console.log(JSON.stringify(m.indices), m.index);", "[[1,4],[1,3],[3,4]] 1");
+    Expect("const re = /(?<w>b+)/dg; const all = [...'abbcb'.matchAll(re)].map(m => JSON.stringify(m.indices) + m.indices.groups.w.join('-')); console.log(all.join(' '));",
+           "[[1,3],[1,3]]1-3 [[4,5],[4,5]]4-5");
+    Expect("const m = /(?<n>a)/d.exec('a'); console.log(Object.getPrototypeOf(m.indices.groups), Object.getPrototypeOf(m.indices) === Array.prototype, Object.keys(m).join());",
+           "null true 0,1,index,input,groups,indices");
+    Expect("console.log(RegExp.prototype.hasIndices); try { Object.getOwnPropertyDescriptor(RegExp.prototype, 'hasIndices').get.call({}); } catch (e) { console.log(e.name); }",
+           "undefined\nTypeError");
+    Expect("console.log(/a/d.exec('b'));", "null");
+}
+
 } // namespace
 
 int main() {
@@ -1288,6 +1474,7 @@ int main() {
     Library();
     Exceptions();
     Generators();
+    LanguageGaps();
     SyntaxErrors();
     ForInHeads();
     ProtoLiteral();

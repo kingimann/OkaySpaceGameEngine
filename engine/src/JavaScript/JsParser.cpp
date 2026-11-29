@@ -1484,10 +1484,16 @@ struct Parser {
                 if (!home || !(home->method || home->classCtor || home->fieldInit))
                     Fail("'super' is only allowed inside methods and class constructors");
                 if (call && !home->derived) Fail("super() is only allowed in the constructor of a class that extends another");
-                if (call && Fn()->arrow) Fail("super() inside an arrow function is not supported");
                 Next();
                 if (!call) UseSuper();
-                else UseThis();
+                else {
+                    UseThis();
+                    if (Fn()->arrow) {   // the arrow reaches the constructor's this binding, function and new.target
+                        home->superInArrow = true;
+                        Ref(u"%func");
+                        Ref(u"%newtarget");
+                    }
+                }
                 return N(NK::Super, t);
             }
             if (Eq(s, "new")) return NewExpr();
@@ -1955,13 +1961,28 @@ struct Parser {
             }
             // a field
             if (accessor || isAsync || isGen) Unexpected("'('");
-            if (m->flags & NF_Computed) FailAt(kt, "computed class field names are not supported yet");
             if (isCtorName) FailAt(kt, "a class field can not be named 'constructor'");
             if (isStatic && Eq(m->str, "prototype")) FailAt(kt, "a class can not have a static member named 'prototype'");
             if (isStatic) StaticInit(ci, kt);
             FuncInfo* init = FieldInit(isStatic ? ci->staticFields : ci->instFields, kt);
             Node* f = ast.NewNode(NK::ClassField, kt.line, kt.col);
             f->str = m->str;
+            if (m->flags & NF_Computed) {
+                // 15.7.10 ClassFieldDefinitionEvaluation: the key is evaluated once, with the class's other computed keys
+                // (the class definition stores it in a hidden binding), and the initializer reads it from there
+                std::u16string hidden = u"%fk";
+                for (char c : std::to_string(ci->privHidden.size())) hidden += (char16_t)c;
+                ci->privHidden.push_back(hidden);
+                f->flags |= NF_Computed;
+                f->c = ast.NewNode(NK::Ident, kt.line, kt.col);
+                f->c->str = hidden;
+                m->op = 3;   // a field entry in the class's key list
+                m->str = hidden;
+                n->list.push_back(m);
+                PushFunc(init);
+                Ref(hidden);
+                PopFunc();
+            }
             if (m->flags & NF_Private) {
                 f->flags |= NF_Private;
                 DeclarePrivate(ci, f->str, PK_Field | (isStatic ? PK_Static : 0), kt);
@@ -1977,7 +1998,7 @@ struct Parser {
                 CheckCover();
                 cover.swap(savedCover);
                 PopFunc();
-                if (f->a->k == NK::Func || f->a->k == NK::Class) NameAnon(f->a, f->str);
+                if (!(m->flags & NF_Computed) && (f->a->k == NK::Func || f->a->k == NK::Class)) NameAnon(f->a, f->str);
             }
             init->body->list.push_back(f);
             Semicolon();

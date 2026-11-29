@@ -1,6 +1,6 @@
 // okay-ms own standard header (ISO/IEC 14882 [ctime.syn], ISO/IEC 9899 7.27): the types and the declarations of the C
-// time functions. Declarations only: okay-ms's runtime (tools/okayms/runtime) does not define them yet, so a program
-// that calls one links only against a library that does. time_t is 64 bits, as on Windows x64. The functions are
+// time functions. okay-ms's runtime defines them in tools/okayms/runtime/time.c (Round 42: time, difftime, clock,
+// gmtime, localtime, _gmtime64_s, _localtime64_s, mktime, _mkgmtime64, strftime); the POSIX ones below are not defined. time_t is 64 bits, as on Windows x64. The functions are
 // extern "C" so they link by their plain names. std::time_t and std::tm name the global types (a std:: in front of a type is dropped by okay-ms).
 #pragma once
 #include <cstddef>

@@ -23,12 +23,12 @@ class vector {
         if (want <= cap_) return;
         size_t cap = cap_ == 0 ? 4 : cap_;
         while (cap < want) cap = cap * 2;
-        T* fresh = (T*)malloc(cap * sizeof(T));
+        T* fresh = (T*)::operator new(cap * sizeof(T));
         for (size_t i = 0; i < size_; ++i) {
             new (fresh + i) T(std::move(data_[i]));
             data_[i].~T();
         }
-        if (data_) free(data_);
+        if (data_) ::operator delete(data_);
         data_ = fresh;
         cap_ = cap;
     }
@@ -67,7 +67,7 @@ public:
     }
     ~vector() {
         clear();
-        if (data_) free(data_);
+        if (data_) ::operator delete(data_);
     }
     vector& operator=(const vector& other) {
         if (this == &other) return *this;
@@ -80,7 +80,7 @@ public:
     vector& operator=(vector&& other) {
         if (this == &other) return *this;
         clear();
-        if (data_) free(data_);
+        if (data_) ::operator delete(data_);
         data_ = other.data_;
         size_ = other.size_;
         cap_ = other.cap_;
@@ -144,12 +144,12 @@ public:
     // standard makes it a non-binding request; here it is always done). An empty vector frees its storage.
     void shrink_to_fit() {
         if (cap_ == size_) return;
-        T* fresh = size_ == 0 ? (T*)0 : (T*)malloc(size_ * sizeof(T));
+        T* fresh = size_ == 0 ? (T*)0 : (T*)::operator new(size_ * sizeof(T));
         for (size_t i = 0; i < size_; ++i) {
             new (fresh + i) T(std::move(data_[i]));
             data_[i].~T();
         }
-        if (data_) free(data_);
+        if (data_) ::operator delete(data_);
         data_ = fresh;
         cap_ = size_;
     }

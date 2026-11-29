@@ -726,6 +726,29 @@ int main() {
     CHECK(vs::ExpandQuickBlocks(AfterStart("QbAddToScore", Defaults(2, {"7"}))).find("default 1000100 0 7") != std::string::npos ||
           vs::ExpandQuickBlocks(AfterStart("QbAddToScore", Defaults(2, {"7"}))).find(" 0 7") != std::string::npos);
 
+    {   // Vector fields (Push, Spot, Amount): saved as one text "a,b,c", shown as labelled boxes, a summary line in words.
+        using vs::QbKind;
+        const vs::QuickBlock* launch = vs::FindQuickBlock("QbLaunch");
+        CHECK(launch && vs::QbAllFields(*launch)[0].kind == QbKind::Direction);
+        const vs::QuickBlock* tele = vs::FindQuickBlock("QbTeleportTo");
+        CHECK(tele && vs::QbAllFields(*tele)[0].kind == QbKind::Position);
+        CHECK(std::string(vs::QbVectorLabel(QbKind::Direction, 0)) == "Right" && std::string(vs::QbVectorLabel(QbKind::Direction, 1)) == "Up" &&
+              std::string(vs::QbVectorLabel(QbKind::Direction, 2)) == "Forward");
+        CHECK(std::string(vs::QbVectorLabel(QbKind::Position, 0)) == "X" && std::string(vs::QbVectorLabel(QbKind::Position, 2)) == "Z");
+        CHECK(vs::QbVectorTip(QbKind::Direction, 1) == "Up (Y)" && vs::QbVectorTip(QbKind::Position, 2) == "Z");   // the axis letter is in the tooltip
+        const auto p = vs::QbVectorParts(" 1, 2.5 ,-3");
+        CHECK(p.size() == 3 && p[0] == "1" && p[1] == "2.5" && p[2] == "-3");
+        CHECK(vs::QbVectorParts("4,5").size() == 3 && vs::QbVectorParts("4,5")[2] == "0");   // a missing part is 0
+        CHECK(vs::QbVectorParts("1,2,3,4").empty() && vs::QbVectorParts("").empty());
+        CHECK(vs::QbVectorJoin("0", "8", "0") == "0,8,0");   // the saved form is unchanged
+        CHECK(vs::QbVectorSummary("Push", QbKind::Direction, "0,8,0") == "Push: Right 0, Up 8, Forward 0");
+        CHECK(vs::QbVectorSummary("Spot", QbKind::Position, "5,0,0") == "Spot: X 5, Y 0, Z 0");
+        CHECK(vs::QbVectorSummary("Push", QbKind::Direction, "0,8,0", 20) == "Push: R 0, U 8, F 0");   // shortened when narrow
+        CHECK(vs::QbVectorSummary("Push", QbKind::Direction, "0,8,0", 14) == "Push: 0, 8, 0");
+        CHECK(vs::QbVectorSummary("Push", QbKind::Direction, "oops") == "Push: oops");
+        CHECK(vs::QbValidate(QbKind::Direction, "0,8,0") && vs::QbValidate(QbKind::Position, "1, 2") && !vs::QbValidate(QbKind::Direction, "a,b,c"));
+    }
+
     okay::Log::sink = sink;
     TEST_MAIN_RESULT();
 }

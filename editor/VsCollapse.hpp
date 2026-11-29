@@ -10,10 +10,20 @@
 // one block, flow leaving to more than one place, or leaving from a block that also continues inside (a Sequence's
 // first output, a loop's Body). Arguments are read when the function is called, the way a call always reads them.
 //
+// Make Reusable Block goes one step further: the same function is also saved as a block of the project (one file, `<Name>.okayvsblock`,
+// in the project's Blocks folder; the text is an ordinary graph holding the function), so every graph of the project can use it from
+// the Add Block list ("My Blocks"). A graph that uses a block keeps a copy of the function in its own file, marked by a `# block` comment
+// line, so the graph runs exactly as before and needs nothing else on any machine. Saving the block's file replaces the copy in every
+// graph of the project (VsSyncBlock), so editing the block updates every use. Same safety rule as Collapse to Function: the same
+// checks run first, and the graph does the same thing before and after, or nothing changes and the reason is given.
+//
 // No ImGui: tests run it. Included from inside VisualScriptModel.hpp after the graph model. Written for this project
 // from its own function rules (Function / Call Function / Return, VsTypes.hpp FunctionSig).
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <map>
 #include <set>
 #include <string>
@@ -234,5 +244,205 @@ inline bool VsCanCollapse(const VsEditGraph& g, const std::set<int>& sel, std::s
     if (why) *why = r.why;
     return r.ok;
 }
+
+// ---- Make Reusable Block ------------------------------------------------------------------------------------------------------
+
+inline constexpr const char* kBlockExt = ".okayvsblock";
+
+/// A reusable block as saved: its name (the file's name and the function's name), the file and the graph text inside it.
+struct VsBlockDef { std::string name, path, text; };
+
+/// The folder a project keeps its blocks in: `<project>/Assets/Blocks`.
+inline std::string VsBlockFolder(const std::string& project) {
+    return project.empty() ? std::string() : (std::filesystem::u8path(project) / "Assets" / "Blocks").u8string();
+}
+
+/// Is `text` a block's graph: exactly one Function, named `name`, and no event (a block is called, it does not start by itself)?
+inline bool VsBlockTextOk(const std::string& name, const std::string& text, std::string* why = nullptr) {
+    VsEditGraph g;
+    g.fromText(text);
+    int functions = 0;
+    for (const auto& n : g.nodes) {
+        if (n.type == "FunctionStart") { ++functions; if (okay::vs::FunctionNameOf(n.arg) != name) { if (why) *why = "The block's function is not called " + name + "."; return false; } }
+        else if (VsIsStartBlock(n)) { if (why) *why = "A block cannot have an event inside it."; return false; }
+    }
+    if (functions != 1) { if (why) *why = "A block holds exactly one function."; return false; }
+    return true;
+}
+
+/// Every block file of a folder, by name. A file that is not a valid block is left out.
+inline std::vector<VsBlockDef> VsLoadBlocks(const std::string& folder) {
+    namespace fsys = std::filesystem;
+    std::vector<VsBlockDef> out;
+    if (folder.empty()) return out;
+    std::error_code ec;
+    for (const auto& e : fsys::directory_iterator(fsys::u8path(folder), ec)) {
+        if (!e.is_regular_file(ec) || e.path().extension().u8string() != kBlockExt) continue;
+        VsBlockDef d;
+        d.name = e.path().stem().u8string();
+        d.path = e.path().u8string();
+        std::ifstream f(e.path(), std::ios::binary);
+        std::stringstream ss; ss << f.rdbuf();
+        d.text = ss.str();
+        if (okay::vs::VsValidIdent(d.name) && VsBlockTextOk(d.name, d.text)) out.push_back(std::move(d));
+    }
+    std::sort(out.begin(), out.end(), [](const VsBlockDef& a, const VsBlockDef& b) { return a.name < b.name; });
+    return out;
+}
+
+inline bool VsWriteBlockFile(const VsBlockDef& d) {
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::u8path(d.path).parent_path(), ec);
+    std::ofstream f(std::filesystem::u8path(d.path), std::ios::binary);
+    if (!f) return false;
+    f << d.text;
+    return (bool)f;
+}
+
+struct VsMakeBlockResult : VsCollapseResult { VsBlockDef def; };
+
+/// Make Reusable Block: collapse `selIn` to a function named `name` (the checks and the rules of VsCollapseToFunction, so the graph does
+/// the same thing before and after) and save the function as a block file in `folder`. The graph gets the Call block in place of the
+/// selection and a marked copy of the function. Refused (graph unchanged, `why` says what to change) when the selection cannot collapse,
+/// the name is not a valid one or is used, or the file cannot be written.
+inline VsMakeBlockResult VsMakeReusableBlock(VsEditGraph& g, const std::set<int>& selIn, const std::string& name, const std::string& folder) {
+    namespace fsys = std::filesystem;
+    VsMakeBlockResult r;
+    auto refuse = [&](const std::string& why) { r.ok = false; r.why = why; return r; };
+    if (!okay::vs::VsValidIdent(name)) return refuse("'" + name + "' is not a name a block can have. Use letters, digits and _, starting with a letter.");
+    if (folder.empty()) return refuse("Save the project first: blocks are kept in the project's Blocks folder.");
+    const fsys::path file = fsys::u8path(folder) / (name + kBlockExt);
+    std::error_code ec;
+    if (fsys::exists(file, ec)) return refuse("The project already has a block called " + name + ".");
+    if (g.blockUse(name)) return refuse("This graph already uses a block called " + name + ".");
+    VsEditGraph work = g;
+    const VsCollapseResult c = VsCollapseToFunction(work, selIn, name);
+    if (!c.ok) return refuse(c.why);
+    std::set<int> ids;
+    for (int id : selIn) if (g.find(id)) ids.insert(id);
+    ids.insert(c.functionNode);
+    if (c.returnNode >= 0) ids.insert(c.returnNode);
+    VsBlockDef def;
+    def.name = name; def.path = file.u8string();
+    def.text = "# OkayVS block " + name + " (a reusable block: edit it in the Visual Script editor)\n" + VsSelectionText(work, ids);
+    std::string why;
+    if (!VsBlockTextOk(name, def.text, &why)) return refuse(why);
+    if (!VsWriteBlockFile(def)) return refuse("The block's file could not be written (" + def.path + ").");
+    VsEditGraph::BlockUse use;
+    use.name = name;
+    use.ids.assign(ids.begin(), ids.end());
+    work.blockUses.push_back(std::move(use));
+    work.dirty = true;
+    g = std::move(work);
+    static_cast<VsCollapseResult&>(r) = c;
+    r.def = std::move(def);
+    r.ok = true;
+    return r;
+}
+
+/// The blocks of the graph that make up a block's copy are put right of and below everything else (out of the way: the canvas does not
+/// draw them).
+inline std::pair<float, float> VsBlockCopyCorner(const VsEditGraph& g) {
+    float x = 0, y = 0;
+    for (const auto& n : g.nodes) { x = std::min(x, n.x); y = std::max(y, n.y); }
+    return {x, y + 400.0f};
+}
+
+/// Puts the block's function into the graph (a fresh copy, marked), replacing the graph's older copy when it has one. Returns false when
+/// the text is not a valid block. The Call blocks that use it keep their wires where the pins still exist.
+inline bool VsEmbedBlock(VsEditGraph& g, const VsBlockDef& def) {
+    if (!VsBlockTextOk(def.name, def.text)) return false;
+    float cx = 0, cy = 0;
+    bool hadOld = false;
+    if (const VsEditGraph::BlockUse* old = g.blockUse(def.name)) {
+        float minX = 1e9f, minY = 1e9f;
+        for (int id : old->ids) if (const VsEditNode* n = g.find(id)) { minX = std::min(minX, n->x); minY = std::min(minY, n->y); hadOld = true; }
+        if (hadOld) { cx = minX; cy = minY; }
+        const std::set<int> gone(old->ids.begin(), old->ids.end());
+        g.nodes.erase(std::remove_if(g.nodes.begin(), g.nodes.end(), [&](const VsEditNode& n) { return gone.count(n.id) > 0; }), g.nodes.end());
+        g.execLinks.erase(std::remove_if(g.execLinks.begin(), g.execLinks.end(), [&](const VsExecLink& l) { return gone.count(l.from) || gone.count(l.to); }), g.execLinks.end());
+        g.dataLinks.erase(std::remove_if(g.dataLinks.begin(), g.dataLinks.end(), [&](const VsDataLink& l) { return gone.count(l.consumer) || gone.count(l.producer); }), g.dataLinks.end());
+        g.blockUses.erase(std::remove_if(g.blockUses.begin(), g.blockUses.end(), [&](const VsEditGraph::BlockUse& b) { return b.name == def.name; }), g.blockUses.end());
+    }
+    if (!hadOld) { const auto c = VsBlockCopyCorner(g); cx = c.first; cy = c.second; }
+    const std::set<int> made = VsPasteText(g, def.text, cx, cy);
+    VsEditGraph::BlockUse use;
+    use.name = def.name;
+    use.ids.assign(made.begin(), made.end());
+    g.blockUses.push_back(std::move(use));
+    // A Call block keeps a wire only where its pin is still there (the block's parameters may have changed).
+    for (const auto& n : g.nodes) {
+        if (n.type != "CallFunction" || n.arg != def.name) continue;
+        const VsDef* d = VsDefFor(g, n);
+        const int ins = d ? (int)d->dataIn.size() : 0, outs = d ? (int)d->dataOut.size() : 0;
+        g.dataLinks.erase(std::remove_if(g.dataLinks.begin(), g.dataLinks.end(), [&](const VsDataLink& l) {
+            return (l.consumer == n.id && l.inPin >= ins) || (l.producer == n.id && l.outPin >= outs); }), g.dataLinks.end());
+    }
+    g.dirty = true;
+    return true;
+}
+
+/// The block a Call block stands for: its name when the graph holds that block's copy.
+inline bool VsIsBlockCall(const VsEditGraph& g, const VsEditNode& n) { return n.type == "CallFunction" && g.blockUse(n.arg) != nullptr; }
+
+/// Adds a use of the block: a Call block at (x, y), and the block's copy when the graph has none yet. Returns the Call block's id (-1 when
+/// the block is not valid).
+inline int VsAddBlockUse(VsEditGraph& g, const VsBlockDef& def, float x, float y) {
+    if (!g.blockUse(def.name) && !VsEmbedBlock(g, def)) return -1;
+    const int id = g.add("CallFunction", x, y);
+    g.find(id)->arg = def.name;
+    return id;
+}
+
+/// The block's file changed: the graph's copy is replaced by the file's text. True when the graph changed (it was using the block and the
+/// copy differed).
+inline bool VsSyncBlock(VsEditGraph& g, const VsBlockDef& def) {
+    const VsEditGraph::BlockUse* use = g.blockUse(def.name);
+    if (!use) return false;
+    VsEditGraph probe;
+    probe.fromText(def.text);
+    VsEditGraph copy;   // the copy as it stands, in the same form
+    {
+        std::set<int> ids(use->ids.begin(), use->ids.end());
+        copy.fromText(VsSelectionText(g, ids));
+    }
+    auto sameShape = [](const VsEditGraph& a, const VsEditGraph& b) {
+        if (a.nodes.size() != b.nodes.size() || a.execLinks.size() != b.execLinks.size() || a.dataLinks.size() != b.dataLinks.size()) return false;
+        std::multiset<std::string> na, nb;
+        for (const auto& n : a.nodes) na.insert(n.type + "|" + n.arg);
+        for (const auto& n : b.nodes) nb.insert(n.type + "|" + n.arg);
+        return na == nb;
+    };
+    if (sameShape(probe, copy)) return false;
+    return VsEmbedBlock(g, def);
+}
+
+/// The block's file changed: every graph file under `folder` that uses it gets the new copy (a graph in `skip` is left alone: the editor
+/// updates the tabs it has open itself). Returns how many files were rewritten.
+inline int VsSyncBlockFiles(const std::string& folder, const VsBlockDef& def, const std::set<std::string>& skip = {}) {
+    namespace fsys = std::filesystem;
+    int changed = 0;
+    if (folder.empty()) return 0;
+    std::error_code ec;
+    std::vector<fsys::path> files;
+    for (fsys::recursive_directory_iterator it(fsys::u8path(folder), fsys::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec) && it->path().extension().u8string() == ".okayvs") files.push_back(it->path());
+    for (const auto& p : files) {
+        if (skip.count(p.u8string())) continue;
+        std::ifstream in(p, std::ios::binary);
+        std::stringstream ss; ss << in.rdbuf();
+        const std::string text = ss.str();
+        if (text.find("# block " + def.name) == std::string::npos) continue;
+        VsEditGraph g;
+        g.path = p.u8string();
+        g.fromText(text);
+        if (!VsSyncBlock(g, def)) continue;
+        if (g.save(p.u8string())) ++changed;
+    }
+    return changed;
+}
+
+/// Would the selection become a block? (Tried on a copy; nothing is written.)
+inline bool VsCanMakeBlock(const VsEditGraph& g, const std::set<int>& sel, std::string* why = nullptr) { return VsCanCollapse(g, sel, why); }
 
 } // namespace okay::editor::vsed

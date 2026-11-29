@@ -2133,6 +2133,13 @@ target_link_libraries(test_vs_ide PRIVATE okay::engine)
 target_compile_definitions(test_vs_ide PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME vs_ide COMMAND test_vs_ide)
 
+# The live run's trace from the editor to the Visual Script program (shared/VsTraceLink.hpp): message, link file, pulses, lit path.
+add_executable(test_vs_live_trace test_vs_live_trace.cpp)
+target_include_directories(test_vs_live_trace PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared ${OKAY_UI_COMPAT_INCLUDE})
+target_link_libraries(test_vs_live_trace PRIVATE okay::engine)
+target_compile_definitions(test_vs_live_trace PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME vs_live_trace COMMAND test_vs_live_trace)
+
 # The platform feed (shared/ImGuiPlatformFeed.hpp): key table, event translation, and a real OkayUI context fed through a fake host (no window,
 # no SDL), compiled the way the editor and launcher are (okayui/probe first). The test of the Dear ImGui painter renderer
 # (imgui_painter_render, shared/ImGuiPainterRenderer.hpp) was deleted with it: OkayUI's frame drawer has its own tests (okayui_soft*).

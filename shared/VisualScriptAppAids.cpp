@@ -62,7 +62,23 @@ int VisualScriptApp::Impl::menuBox(const std::string& id, float px, float py, co
 
 // ---- the running game -----------------------------------------------------------------------------------------------------------
 
+// The program has no game of its own: the editor sends a trace of its run (Config::pollTrace), kept here as run counts and the blocks
+// that ran since the canvas last looked.
+void VisualScriptApp::Impl::pollTraceLink() {
+    const double now = UI::GetTime();
+    if (cfg.pollTrace && (tracePolledAt < 0 || now - tracePolledAt >= 0.04)) {
+        tracePolledAt = now;
+        okay::vstrace::Frame f;
+        if (cfg.pollTrace(f)) {
+            const std::set<int> ran = tracker.Apply(f, now);
+            tracePending.insert(ran.begin(), ran.end());
+        }
+    }
+    if (!tracker.Fresh(now)) { tracePending.clear(); pulses.Clear(); }
+}
+
 void VisualScriptApp::Impl::refreshLive() {
+    pollTraceLink();
     const vsed::VsEditState& s = st();
     live = cfg.liveGraph && !s.g.path.empty() ? cfg.liveGraph(s.g.path) : nullptr;
     liveName.clear();

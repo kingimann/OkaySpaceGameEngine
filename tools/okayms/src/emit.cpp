@@ -1,5 +1,6 @@
 // Emitting the object file: every function's code, symbols, relocations, line table and unwind data.
 // Moved out of compile.cpp unchanged (docs/engine/modularization_plan.md, batch T1).
+#include <set>
 #include <unordered_map>
 #include "compile_internal.hpp"
 #include "gen.hpp"
@@ -667,8 +668,16 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         // names it as an ordinary external (a declaration that was called); otherwise its alternate is made sure of
         // (an ordinary external unless this object defines it) and the weak symbols go last, after every alternate, so
         // that the alternate's index in the file is its index here (no auxiliary record comes before it).
+        // Only a weak external that this object refers to is written (a relocation names it): <new> declares every
+        // form, and an unused one would make the linker look for its alternate (malloc, __okay_aligned_alloc) in a
+        // program that has none.
+        std::set<std::string> referenced;
+        for (const Gen::NamedReloc& named : gen.relocs) referenced.insert(named.symbol);
+        for (const Global& global : globals)
+            for (const auto& slot : global.addr_relocs) referenced.insert(slot.second);
         std::vector<std::pair<std::string, std::string>> keep;
         for (const auto& w : weak_syms) {
+            if (referenced.count(w.first) == 0) continue;
             bool named = false;
             for (Sym& sym : symbols)
                 if (sym.name == w.first) {

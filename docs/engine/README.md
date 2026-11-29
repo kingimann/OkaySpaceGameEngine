@@ -4,11 +4,12 @@
 >
 > **Status:** index, made 2026-11-20 when the docs were sorted into folders. Back to the [start page](../README.md).
 >
-> **Last checked:** 2026-11-20.
+> **Last checked:** 2026-11-29 (every page in the folder is listed; links resolve).
 
 - [Accessibility](accessibility.md): The engine side of accessibility. What a player can change today, and what really happens (each row is on the Settings screen, tested, and saved to Prefs when Done is pressed):
 - [Architecture](architecture.md): the layers, the nine subsystems (rendering, physics, audio, animation, scripting, networking, world streaming, UI, platform), which folder holds each and what may include what.
 - [Asset database](asset_database.md): `okay::AssetDatabase` (`okay/Core/AssetDatabase.hpp`) is the data layer an asset browser sits on: persistent GUIDs in a sidecar meta file per asset, move and rename tracking, a dependency graph, typed import settings, a thumbnail cache and...
+- [Asset streaming (design note)](asset_streaming.md): one asset streaming system, its home and its rules (feature map 1.11, 27.4, 45.1).
 - [Asset manager](asset_manager.md): `okay::AssetManager` (`okay/Core/AssetManager.hpp`) is an opt-in central registry for files loaded from disk.
 - [Logging and profiling](core_logging_profiling.md): Two small core systems, both header-only: `okay/Core/Log.hpp` and `okay/Core/Profiler.hpp`.
 - [Core runtime](core_runtime.md): The core runtime foundations and the core audit notes.
@@ -25,6 +26,7 @@
 - [Modularization plan](modularization_plan.md): the audit of the largest files, include cycles, platform code and names, and the ranked plan for splitting files, fixing the layers and cleaning up names (includes the `editor/main.cpp` split and the `launcher/main.cpp` map).
 - [Optimization tools](optimization_tools.md): Engine-side algorithms for feature map area 27: LOD generation, occlusion culling, batching, streaming and a scene analysis report.
 - [Performance log](perf_log.md): Owner request (2026-11-15): "work on optimization for the engine, improve FPS." This page is the record: what was measured, what was changed, and the numbers before and after.
+- [Project folder layout](project_layout.md): the audit of where the programs wrote files, the project layout rules and the tidy step for old projects.
 - [Prefabs](prefabs.md): Prefabs, overrides, nested prefabs and variants, and Prefab mode in the editor.
 - [Automation (design note)](automation.md): the one table of commands that scripts, tests and AI agents (through `okay mcp`) run to work the engine and the editor, and how to add one.
 - [Properties (reflection)](properties.md): The property registry lets code read, write and watch a component's fields **by name**, without knowing the component's C++ type.

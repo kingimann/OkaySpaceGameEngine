@@ -1295,6 +1295,7 @@ private:
         std::string rec;                 // with exceptions: the unwinding record (14 longs) of the object
         std::unique_ptr<Type> type;      // set when the declaration still has to be inserted
         Pos2 pos;
+        bool isStatic = false;           // declared static (static storage, no destructor here)
     };
     std::vector<TempInfo> temps_;
     int tempN_ = 0;
@@ -4314,6 +4315,29 @@ private:
                     return checkExpr(e);
                 }
             }
+            if (e.kids.size() == 3 && e.kids[1] && e.kids[2] && e.kids[2]->kind == Expr::Kind::Brace &&
+                e.kids[2]->ival == 5 && it != canonStructs().end() && it->second && isInitListType(it->second.get())) {
+                // std::initializer_list<E> x = {a, b}; ([dcl.init.list] p5-p6): the list is made
+                // from its hidden array and copied into x. The array lives as long as x: for a
+                // static or namespace-scope x it has static storage duration too (a hidden static
+                // local), so the list does not point into the first caller's stack frame
+                // (JavaScript/JsLibNumber.cpp's static initializer_lists).
+                bool persistent = false;
+                const Expr* tgt = e.kids[1].get();
+                if (tgt->kind == Expr::Kind::Unary && tgt->text == "&" && tgt->kids.size() == 1 && tgt->kids[0] &&
+                    tgt->kids[0]->kind == Expr::Kind::Name)
+                    persistent = scopeOf(tgt->kids[0]->text) == 0;
+                auto list = initList(*e.kids[2], *it->second, persistent);
+                if (!list) return bad(e.line, e.col);
+                auto target = eUnary("*", std::move(e.kids[1]), e);
+                e.kind = Expr::Kind::Assign;
+                e.text = "=";
+                e.ival = 3;  // an initialization
+                e.kids.clear();
+                e.kids.push_back(std::move(target));
+                e.kids.push_back(std::move(list));
+                return checkExpr(e);
+            }
             if (e.kids.size() == 3 && e.kids[2] && e.kids[2]->kind == Expr::Kind::Brace && e.kids[2]->ival == 5) {
                 // T{a, b, ...} for a class with an initializer-list constructor ([over.match.list]):
                 // the elements go into a hidden array and the constructor gets
@@ -5318,7 +5342,9 @@ private:
     // {a, b, ...} as a std::initializer_list<E> (our <initializer_list>: fields b_ and n_): a hidden
     // array E[n] set from the elements and a hidden list pointing at it. Both live to the end of the
     // full expression's statement block, like the temporaries of [dcl.init.list]/6.
-    std::unique_ptr<Expr> initList(Expr& br, const Type& il) {
+    // With persistent, the array is a hidden static local (the list initializes an object of static
+    // storage duration, [dcl.init.list] p6).
+    std::unique_ptr<Expr> initList(Expr& br, const Type& il, bool persistent = false) {
         auto it = canonStructs().find(il.tag);
         const Type* elem = nullptr;
         if (it != canonStructs().end() && it->second)
@@ -5336,6 +5362,7 @@ private:
         arrT->bound = mkE(Expr::Kind::Int, br);
         arrT->bound->ival = n == 0 ? 1 : n;
         std::string arr = newTemp(*arrT, br, false);
+        if (persistent) temps_.back().isStatic = true;
         std::string lst = newTemp(il, br, false);
         std::unique_ptr<Expr> seq;
         auto add = [&](std::unique_ptr<Expr> x) { seq = seq ? eCommaNode(std::move(seq), std::move(x), br) : std::move(x); };
@@ -6804,6 +6831,7 @@ private:
                 d->col = t.pos.col;
                 d->file = t.pos.file;
                 d->type = std::move(t.type);
+                d->isStatic = t.isStatic;
                 auto ds = std::make_unique<Stmt>();
                 ds->kind = Stmt::Kind::Decl;
                 ds->line = d->line;

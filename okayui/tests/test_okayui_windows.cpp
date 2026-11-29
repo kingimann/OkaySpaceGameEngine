@@ -8,6 +8,7 @@
 #include "okay/UI/OkayUIInternals.hpp"   // GetDockHostDrawList
 
 #include <cmath>
+#include <functional>
 #include <cstdio>
 #include <string>
 
@@ -1700,6 +1701,258 @@ void TestManyOpenStates() {
     CHECK(!lateOpen);   // a tree node nobody opened is closed
 }
 
+
+// Round 8: an empty field's hint that is wider than the field ends in "..." (the Console's command hint was cut mid-word with no sign).
+void TestHintEndsInDots() {
+    RUN_SUITE("windows: a hint too wide for its field ends in \"...\"");
+    Reset();
+    Sim sim(320, 120);
+    char buf[16] = "";
+    UI::Rect rf{};
+    auto ui = [&] {
+        UI::SetNextWindowPos(V(10, 10), UI::Cond_Always); UI::SetNextWindowSize(V(300, 100), UI::Cond_Always);
+        if (UI::Begin("H", nullptr, 0)) {
+            UI::PushStyleColor(UI::Col_TextDisabled, UI::Vec4{1.0f, 0.0f, 0.0f, 1.0f});
+            UI::SetNextItemWidth(120.0f);
+            UI::InputTextWithHint("##h", "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM", buf, (int)sizeof buf);
+            rf = UI::GetItemRect();
+            UI::PopStyleColor();
+        }
+        UI::End();
+    };
+    sim.Frames(2, ui);
+    const Bitmap& b = sim.Draw(0, 0, 0);
+    auto reddish = [](unsigned c) { return ((c >> 24) & 0xFF) > 150 && ((c >> 16) & 0xFF) < 90 && ((c >> 8) & 0xFF) < 90; };
+    int right = -1, low = 0, high = 0;
+    for (int y = (int)rf.y; y < (int)(rf.y + rf.h); ++y)
+        for (int x = (int)rf.x; x < (int)(rf.x + rf.w); ++x)
+            if (reddish(PixelAt(b, x, y))) { if (x > right) right = x; }
+    CHECK(right > 0);                                          // the hint is drawn
+    CHECK(right < (int)(rf.x + rf.w) - 4);                     // and stops before the field's edge (it ran to the edge, cut there)
+    // its last few pixels are the dots: low in the line, nothing in the upper part of the letters
+    for (int y = (int)rf.y; y < (int)(rf.y + rf.h); ++y)
+        for (int x = right - 2; x <= right; ++x)
+            if (reddish(PixelAt(b, x, y))) { if (y < (int)(rf.y + rf.h * 0.45f)) ++high; else ++low; }
+    CHECK(low > 0 && high == 0);
+}
+
+// Round 8: Tab to a control out of sight in a scrolled region brings it into view: a modal taller than the display, a window whose
+// content does not fit, and a child region (before, only rows moved to with the arrows in a child were brought into view).
+void TestTabRevealsScrolled() {
+    RUN_SUITE("windows: Tab to a control out of sight scrolls it into view (modal, window, child)");
+    auto tab = [](Sim& sim, const std::function<void()>& ui, bool back) {
+        sim.shift = back; sim.Hold(UI::KeyId_Tab, true); sim.Frame(ui); sim.Hold(UI::KeyId_Tab, false); sim.shift = false;
+        sim.Frames(3, ui);
+    };
+    {   // a modal taller than the display
+        Reset();
+        Sim sim(480, 300);
+        UI::Rect last{}, first{};
+        std::function<void()> ui = [&] {
+            UI::OpenPopup("Tall##m");
+            if (UI::BeginPopupModal("Tall##m", nullptr, UI::Window_AlwaysAutoResize)) {
+                for (int i = 0; i < 30; ++i) {
+                    char b[32]; std::snprintf(b, sizeof b, "Button %d", i);
+                    UI::Button(b);
+                    if (i == 0) first = UI::GetItemRect();
+                    if (i == 29) last = UI::GetItemRect();
+                }
+                UI::EndPopup();
+            }
+        };
+        sim.Move(240, 150); sim.Frames(4, ui);
+        CHECK(last.y > 300.0f);                                   // out of sight to begin with
+        tab(sim, ui, true);                                       // Shift+Tab with nothing focused: the last one
+        CHECK(last.y >= 8.0f && last.y + last.h <= 300.0f - 8.0f + 0.5f);
+        tab(sim, ui, false);                                      // round to the first: scrolled back up
+        CHECK(first.y >= 8.0f && first.y + first.h <= 300.0f);
+    }
+    {   // a window whose content is taller than it
+        Reset();
+        Sim sim(480, 300);
+        UI::Rect last{}, win{};
+        std::function<void()> ui = [&] {
+            UI::SetNextWindowPos(V(10, 10), UI::Cond_Always); UI::SetNextWindowSize(V(300, 200), UI::Cond_Always);
+            if (UI::Begin("Long", nullptr, 0)) {
+                for (int i = 0; i < 30; ++i) { char b[32]; std::snprintf(b, sizeof b, "Item %d", i); UI::Button(b); if (i == 29) last = UI::GetItemRect(); }
+            }
+            UI::End();
+            win = UI::Rect{10, 10, 300, 200};
+        };
+        sim.Move(100, 100); sim.Frames(4, ui);
+        CHECK(last.y > win.y + win.h);
+        tab(sim, ui, true);
+        CHECK(last.y >= win.y && last.y + last.h <= win.y + win.h + 0.5f);
+    }
+    {   // text fields in a window: one scrolled out of sight is still in the Tab order (it was skipped) and comes into view
+        Reset();
+        Sim sim(480, 300);
+        static char vals[30][16];
+        for (auto& v : vals) v[0] = 0;
+        UI::Rect last{};
+        std::function<void()> ui = [&] {
+            UI::SetNextWindowPos(V(10, 10), UI::Cond_Always); UI::SetNextWindowSize(V(300, 200), UI::Cond_Always);
+            if (UI::Begin("Fields", nullptr, 0)) {
+                for (int i = 0; i < 30; ++i) { char l[16]; std::snprintf(l, sizeof l, "F%d", i); UI::InputText(l, vals[i], 16); if (i == 29) last = UI::GetItemRect(); }
+            }
+            UI::End();
+        };
+        sim.Move(100, 100); sim.Frames(4, ui);
+        CHECK(last.y > 210.0f);
+        tab(sim, ui, true);                                       // Shift+Tab with nothing focused: the last field
+        CHECK(UI::WantsTextInput());
+        sim.Type("z"); sim.Frames(2, ui);
+        CHECK(std::string(vals[29]) == "z");                      // the last field has the keyboard (not the last one in sight)
+        CHECK(last.y >= 10.0f && last.y + last.h <= 210.5f);      // and it is in view
+    }
+    {   // a child region with plain buttons (not rows)
+        Reset();
+        Sim sim(480, 300);
+        UI::Rect last{}, child{};
+        std::function<void()> ui = [&] {
+            UI::SetNextWindowPos(V(10, 10), UI::Cond_Always); UI::SetNextWindowSize(V(300, 280), UI::Cond_Always);
+            if (UI::Begin("Box", nullptr, 0)) {
+                const UI::Vec2 p = UI::GetCursorScreenPos(); child = UI::Rect{p.x, p.y, 280, 120};
+                UI::BeginChild("list", 0.0f, 120.0f, true);
+                for (int i = 0; i < 20; ++i) { char b[32]; std::snprintf(b, sizeof b, "Entry %d", i); UI::Button(b); if (i == 19) last = UI::GetItemRect(); }
+                UI::EndChild();
+            }
+            UI::End();
+        };
+        sim.Move(100, 60); sim.Frames(4, ui);
+        const float bottom = child.y + 120.0f;
+        CHECK(last.y > bottom);
+        tab(sim, ui, true);
+        CHECK(last.y + last.h <= bottom + 0.5f);
+    }
+}
+
+// Round 8: Enter and Escape in a dialog. SetItemDefaultFocus marks a modal's default button: as the modal appears that button has the
+// keyboard focus (and its ring), so Enter presses it; once the modal is closed nothing keeps the keys. A text field with the keyboard
+// keeps Enter for itself. (SetItemDefaultFocus did nothing: Enter in the editor's Save / Cancel dialogs did nothing.)
+void TestDialogDefaultButton() {
+    RUN_SUITE("windows: a modal's default button takes Enter; Escape is the dialog's own");
+    Reset();
+    Sim sim(480, 300);
+    bool open = false; int saved = 0, cancelled = 0;
+    UI::Rect rs{}, rc{};
+    auto ui = [&] {
+        if (open) { UI::OpenPopup("Save?##q"); }
+        if (UI::BeginPopupModal("Save?##q", nullptr, UI::Window_AlwaysAutoResize)) {
+            UI::Text("Save changes?");
+            if (UI::Button("Save")) { ++saved; open = false; UI::CloseCurrentPopup(); }
+            rs = UI::GetItemRect();
+            UI::SetItemDefaultFocus();
+            UI::SameLine();
+            if (UI::Button("Cancel") || UI::IsKeyPressed(UI::KeyId_Escape, false)) { ++cancelled; open = false; UI::CloseCurrentPopup(); }
+            rc = UI::GetItemRect();
+            UI::EndPopup();
+        }
+    };
+    auto key = [&](UI::KeyId k) { sim.Hold(k, true); sim.Frame(ui); sim.Hold(k, false); sim.Frame(ui); };
+    sim.Move(5, 5);   // the pointer away from the dialog
+    sim.Frames(2, ui);
+    open = true; sim.Frames(3, ui);
+    const Bitmap& b = sim.Draw(0, 0, 0);
+    int ringPx = 0;   // the row just above Save differs from the same row above Cancel (no ring there)
+    for (int dy = 1; dy <= 5; ++dy)
+        if (PixelAt(b, (int)(rs.x + rs.w * 0.5f), (int)rs.y - dy) != PixelAt(b, (int)(rc.x + rc.w * 0.5f), (int)rc.y - dy)) ++ringPx;
+    CHECK(ringPx > 0);                             // the default button shows the focus ring
+    key(UI::KeyId_Enter);
+    CHECK(saved == 1 && cancelled == 0);           // Enter pressed it
+    sim.Frames(2, ui);
+    CHECK(!UI::GetIO().wantCaptureKeyboard);       // closed: the program's shortcuts have the keys again
+    open = true; sim.Frames(3, ui);
+    key(UI::KeyId_Escape);
+    CHECK(cancelled == 1 && saved == 1);           // Escape: the dialog's own Cancel
+    sim.Frames(2, ui);
+    open = true; sim.Frames(3, ui);
+    key(UI::KeyId_Enter);
+    CHECK(saved == 2);                             // a second opening has its default focus again
+}
+
+// Round 8 audit: at 150% the editor's sign-in dialog (SetNextWindowSize 460 wide, NoResize) kept its width while its row of buttons grew,
+// so "Forgot password?" ran past the dialog's right edge. A modal given a width grows to content that clearly does not fit (kept inside
+// the display); a field that fills the row does not make it grow.
+void TestFixedModalFitsRow() {
+    RUN_SUITE("windows: a modal given a width grows to a row of buttons wider than it");
+    Reset();
+    Sim sim(1400, 500);   // (the test font is 16 px a letter: the row is about 960 px)
+    UI::Rect last{}, field{}; UI::Vec2 wp{}, ws{};
+    auto ui = [&] {
+        UI::UseImGuiCoordinates(true);   // as the editor runs (GetWindowPos / Size of the dialog itself; buttons as wide as their labels)
+        UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);
+        UI::OpenPopup("Sign in##fx");
+        UI::SetNextWindowSize(V(300, 0), UI::Cond_Always);
+        if (UI::BeginPopupModal("Sign in##fx", nullptr, UI::Window_NoResize)) {
+            wp = UI::GetWindowPos(); ws = UI::GetWindowSize();
+            UI::SetNextItemWidth(-1); static char b[16] = ""; UI::InputText("##e", b, (int)sizeof b); field = UI::GetItemRect();
+            UI::Button("Sign in with a long label", V(160, 30)); UI::SameLine();
+            UI::Button("Create account"); UI::SameLine();
+            UI::Button("Forgot password?"); last = UI::GetItemRect();
+            UI::EndPopup();
+        }
+        UI::PopStyleVar();
+        UI::UseImGuiCoordinates(false);
+    };
+    sim.Frames(6, ui);
+    CHECK(last.x + last.w <= wp.x + ws.x - 4.0f);          // the last button is inside the box (it ran past its right edge)
+    CHECK(ws.x <= 1400.0f - 16.0f + 0.5f);                   // and the box is inside the display
+    const float w1 = ws.x;
+    sim.Frames(6, ui);
+    CHECK(std::fabs(ws.x - w1) < 0.5f);                      // it does not keep growing (the field fills the new width)
+    CHECK(field.x + field.w <= wp.x + ws.x);
+    Reset();   // a modal whose content fits keeps the width it was given
+    Sim s2(900, 500);
+    auto small = [&] {
+        UI::UseImGuiCoordinates(true);
+        UI::OpenPopup("Small##fx");
+        UI::SetNextWindowSize(V(300, 0), UI::Cond_Always);
+        if (UI::BeginPopupModal("Small##fx", nullptr, UI::Window_NoResize)) { ws = UI::GetWindowSize(); UI::SetNextItemWidth(-1); static char c[8] = ""; UI::InputText("##f", c, 8); UI::Button("OK"); UI::EndPopup(); }
+        UI::UseImGuiCoordinates(false);
+    };
+    s2.Frames(6, small);
+    CHECK(std::fabs(ws.x - 300.0f) < 0.5f);
+}
+
+// Round 8 audit: at 150% the editor's "Open a project" dialog is taller than the window, so it scrolls (round 7), and its text was not
+// drawn (boxes and buttons were): text in a scrolling modal must show.
+void TestTallModalText() {
+    RUN_SUITE("windows: text in a modal taller than the display is drawn");
+    Reset();
+    Sim sim(480, 300);
+    UI::Rect first{};
+    bool imgui = false;
+    auto ui = [&] {
+        if (imgui) { UI::UseImGuiCoordinates(true); UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f); }
+        UI::OpenPopup("TallText##m");
+        if (imgui) UI::SetNextWindowSize(V(400, 0), UI::Cond_Always);
+        if (UI::BeginPopupModal("TallText##m", nullptr, imgui ? UI::Window_NoResize : UI::Window_AlwaysAutoResize)) {
+            for (int i = 0; i < 40; ++i) {
+                if (imgui) UI::TextWrapped("Line %d of the dialog", i); else UI::Text("Line %d of the dialog", i);
+                if (i == 0) first = UI::GetItemRect();
+            }
+            UI::EndPopup();
+        }
+        if (imgui) { UI::PopStyleVar(); UI::UseImGuiCoordinates(false); }
+    };
+    for (int pass = 0; pass < 4; ++pass) {
+    imgui = pass == 1 || pass == 3;
+    Reset();
+    if (pass >= 2) { UI::UseLauncherLook(true); UI::Style().textScale = pass == 3 ? 3.0f : 2.5f; }   // TrueType text at 125% and 150%
+    sim.Frames(4, ui);
+    const Bitmap& b = sim.Draw(0, 0, 0);
+    const unsigned under = PixelAt(b, (int)(first.x + first.w + 20.0f), (int)(first.y + first.h * 0.5f));   // the dialog's fill beside the line
+    int ink = 0;
+    for (int y = (int)first.y; y < (int)(first.y + first.h); ++y)
+        for (int x = (int)first.x; x < (int)(first.x + first.w); ++x) if (PixelAt(b, x, y) != under) ++ink;
+    CHECK(first.y > 0.0f && first.y < 300.0f);
+    CHECK(ink > 40);   // the first line's letters are there
+    if (ink <= 40) std::fprintf(stderr, "  pass %d: line at %.0f,%.0f %.0fx%.0f, %d ink pixels\n", pass, first.x, first.y, first.w, first.h, ink);
+    if (pass >= 2) UI::UseLauncherLook(false);
+    }
+}
+
 int main() {
     TestOcclusion();
     TestDrawOrder();
@@ -1737,5 +1990,10 @@ int main() {
     TestManyOpenStates();
     TestDragAcrossWindows();
     TestDragSourceThatMoves();
+    TestHintEndsInDots();
+    TestTabRevealsScrolled();
+    TestDialogDefaultButton();
+    TestFixedModalFitsRow();
+    TestTallModalText();
     TEST_MAIN_RESULT();
 }

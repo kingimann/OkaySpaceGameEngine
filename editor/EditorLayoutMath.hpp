@@ -383,16 +383,22 @@ inline ToolbarPlan PlanToolbar(const std::vector<ToolbarItem>& items, float avai
 
 // ---- A tool row that starts with a search box --------------------------------------------------
 
-/// The Console's top row: a search box that takes what the other tools (`toolsW`, their gaps included) leave of `avail`.
-/// When that is less than `searchMin` the box gets a row of its own, the full width, and the tools go on the row under it:
+/// The Console's top row: a search box that takes what the other tools leave of `avail`. `fixedW` is the tools that always stay on
+/// the row (Clear, the category list, the "..." button) with their gaps; `movable` the tools that may move into the "..." menu (the
+/// level pills, Collapse), in the order they sit, with `gap` between items of one group and `divider` between groups (as for
+/// PlanToolbar); `divider` is also the space between the box and the first tool.
+/// When the box would get less than `searchMin` it gets a row of its own, the full width, and the tools go on the row under it:
 /// shrinking the box past its smallest width pushed the last tools (Collapse, the "..." menu) past the panel's right edge at
-/// 125% and 150% (round 10 audit). `gap` is the space between the box and the first tool.
-struct SearchRow { bool ownRow = false; float searchW = 0; };
-inline SearchRow PlanSearchRow(float avail, float toolsW, float gap, float searchMin) {
+/// 125% and 150% (round 10 audit). When the tools do not fit that row either (a 400-pixel Console at 150%), the last movable ones go
+/// into the "..." menu (`tools.shown` false), as PlanToolbar does for the Scene toolbar (round 10 review).
+struct SearchRow { bool ownRow = false; float searchW = 0; ToolbarPlan tools; };
+inline SearchRow PlanSearchRow(float avail, float fixedW, const std::vector<ToolbarItem>& movable, float gap, float divider, float searchMin) {
     SearchRow r;
-    const float left = avail - toolsW - gap;
+    r.tools = PlanToolbar(movable, 1.0e9f, false, gap, divider, 0.0f);   // every tool on the row
+    const float left = avail - fixedW - r.tools.used - divider;
     if (left >= searchMin) { r.searchW = left; return r; }
     r.ownRow = true; r.searchW = avail > 0.0f ? avail : 0.0f;
+    r.tools = PlanToolbar(movable, avail, false, gap, divider, fixedW);
     return r;
 }
 

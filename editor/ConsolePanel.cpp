@@ -272,16 +272,23 @@ void DrawConsole() {
             char b[16]; std::snprintf(b, sizeof(b), "%d", count);
             return ImGui::CalcTextSize(b).x + ImGui::GetFontSize() * 0.9f + cst.FramePadding.x * 2.0f;
         };
-        float pillsW = pillW(g_consoleCounts[0]) + pillW(g_consoleCounts[1]) + pillW(g_consoleCounts[2]) +
-                       cst.ItemSpacing.x * 0.5f * 2.0f;
         float moreW = ImGui::GetFrameHeight();
         const float collapseW = ImGui::CalcTextSize("Collapse").x + cst.FramePadding.x * 2.0f;
-        // The search box takes what the tools leave; when that is too little to read its hint it gets a row of its own above them
+        // The search box takes what the tools leave; when that is too little to read its hint it gets a row of its own above them,
+        // and when the tools do not fit that row either the level pills and Collapse move into the "..." menu from the right
         // (okay::edlayout::PlanSearchRow: the tools ran past the panel's right edge at 125% and 150%).
         const float clearW = ImGui::GetFrameHeight();
-        const float toolsW = clearW + catW + pillsW + collapseW + moreW + cst.ItemSpacing.x * 4.0f;
-        const okay::edlayout::SearchRow sr = okay::edlayout::PlanSearchRow(ImGui::GetContentRegionAvail().x, toolsW, cst.ItemSpacing.x,
-                                                                          ImGui::GetFontSize() * 7.0f);
+        const float fixedW = clearW + catW + moreW + cst.ItemSpacing.x * 3.0f;   // Clear, the category list, "..." and their gaps
+        std::vector<okay::edlayout::ToolbarItem> movable;                         // the three level pills, then Collapse
+        for (int k = 0; k < 3; ++k) { const float w = pillW(g_consoleCounts[k]); movable.push_back({w, w, 0}); }
+        movable.push_back({collapseW, collapseW, 1});
+        const okay::edlayout::SearchRow sr = okay::edlayout::PlanSearchRow(ImGui::GetContentRegionAvail().x, fixedW, movable,
+                                                                          cst.ItemSpacing.x * 0.5f, cst.ItemSpacing.x, ImGui::GetFontSize() * 7.0f);
+        const ImVec4 levelCol[3] = {cInfo, cWarn, cErr};
+        bool* const levelOn[3] = {&showInfo, &showWarn, &showError};
+        static const char* const kPillId[3] = {"##cinfo", "##cwarn", "##cerr"};
+        static const char* const kPillTip[3] = {"Show / hide messages", "Show / hide warnings", "Show / hide errors"};
+        static const char* const kLevelName[3] = {"Messages", "Warnings", "Errors"};
         if (sr.ownRow) SearchField("##cfilter", filter, sizeof(filter), "Search log", sr.searchW);
         if (IconButton("##cclear", TbIcon::Clear, "Clear the console")) { ConsoleClear(); selectedSeq = ~0ull; }
         ImGui::SameLine();
@@ -311,14 +318,15 @@ void DrawConsole() {
                 ImGui::GetColorU32(on ? col : ImVec4(col.x, col.y, col.z, 0.35f)));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
         };
-        ImGui::SameLine();
-        pill("##cinfo", showInfo,  cInfo, g_consoleCounts[0], "Show / hide messages");
-        ImGui::SameLine(0, cst.ItemSpacing.x * 0.5f);
-        pill("##cwarn", showWarn,  cWarn, g_consoleCounts[1], "Show / hide warnings");
-        ImGui::SameLine(0, cst.ItemSpacing.x * 0.5f);
-        pill("##cerr",  showError, cErr,  g_consoleCounts[2], "Show / hide errors");
-        ImGui::SameLine();
-        {   // Collapse: lit while on, remembered between sessions (okay_settings.txt)
+        bool firstPill = true;
+        for (int k = 0; k < 3; ++k) {
+            if (!sr.tools.shown[(std::size_t)k]) continue;   // (in the "..." menu)
+            ImGui::SameLine(0, firstPill ? -1.0f : cst.ItemSpacing.x * 0.5f);
+            pill(kPillId[k], *levelOn[k], levelCol[k], g_consoleCounts[k], kPillTip[k]);
+            firstPill = false;
+        }
+        if (sr.tools.shown[3]) {   // Collapse: lit while on, remembered between sessions (okay_settings.txt)
+            ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(g_consoleCollapse ? ImGuiCol_ButtonActive : ImGuiCol_FrameBg));
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(g_consoleCollapse ? ImGuiCol_Text : ImGuiCol_TextDisabled));
             if (ImGui::Button("Collapse##ccollapse", ImVec2(collapseW, 0))) { g_consoleCollapse = !g_consoleCollapse; SaveSettings(); }
@@ -328,6 +336,15 @@ void DrawConsole() {
         ImGui::SameLine();
         if (IconButton("##cmore", TbIcon::More, "Console options")) ImGui::OpenPopup("##conopts");
         if (ImGui::BeginPopup("##conopts")) {
+            if (sr.tools.overflowed > 0) {   // the tools the narrow row had no room for
+                for (int k = 0; k < 3; ++k) {
+                    if (sr.tools.shown[(std::size_t)k]) continue;
+                    char lbl[48]; std::snprintf(lbl, sizeof(lbl), "%s (%d)", kLevelName[k], g_consoleCounts[k]);
+                    ImGui::MenuItem(lbl, nullptr, levelOn[k]);
+                }
+                if (!sr.tools.shown[3] && ImGui::MenuItem("Collapse identical messages", nullptr, &g_consoleCollapse)) SaveSettings();
+                ImGui::Separator();
+            }
             ImGui::MenuItem("Auto-scroll", nullptr, &autoScroll);
             ImGui::MenuItem("Clear on Play", nullptr, &g_clearConsoleOnPlay);
             ImGui::MenuItem("Pause on error", nullptr, &g_errorPause);
@@ -351,7 +368,6 @@ void DrawConsole() {
         g_model.SetCollapse(g_consoleCollapse);
         const std::vector<okay::ConsoleRow> rows = g_model.Rows();
 
-        const ImVec4 levelCol[3] = {cInfo, cWarn, cErr};
         float detailsH = 90.0f + ImGui::GetFrameHeightWithSpacing();   // the details and the command line under the log
         ImGui::BeginChild("log", ImVec2(0, -detailsH));
         ImGuiListClipper clipper;

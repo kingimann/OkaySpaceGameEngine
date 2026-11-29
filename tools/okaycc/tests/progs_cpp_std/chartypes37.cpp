@@ -3,6 +3,7 @@
 // overloads, template specializations and type traits tell them apart. Round 36 found two
 // overloads of each pair as one symbol defined twice (ostream::operator<<(signed char) and
 // operator<<(char); Core/LocArg's LocArg(long) and LocArg(long long)).
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -89,5 +90,8 @@ int main() {
     in >> r1 >> r2;
     std::printf("%lld %llu %d %d\n", r1, r2, (int)std::is_integral<long long>::value,
                 (int)std::is_unsigned<std::make_unsigned<long long>::type>::value);
+    // -2LL is a long long too (Browser/Layout.cpp: std::max(-2000000000LL, std::min(2000000000LL, v)))
+    const long long lv = 7;
+    std::printf("%s %s %d\n", F(-1LL), F(~1ULL), (int)std::max(-2000000000LL, std::min(2000000000LL, lv)));
     return 0;
 }

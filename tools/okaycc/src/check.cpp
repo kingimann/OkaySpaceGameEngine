@@ -766,6 +766,7 @@ private:
             // -x, +x and ~x have the promoted type of x (ISO C 6.5.3.3): a long stays long.
             r.type = prim(inner.type->kind == Type::Kind::Long ? Type::Kind::Long : Type::Kind::Int);
             r.type.mut()->unsign = (inner.type->kind == Type::Kind::Long || inner.type->kind == Type::Kind::Int) && inner.type->unsign;
+            r.type.mut()->longLong = inner.type->kind == Type::Kind::Long && inner.type->longLong;  // -1LL is long long
             return r;
         }
         case Expr::Kind::Pre:
@@ -7084,15 +7085,16 @@ private:
         for (auto& dt : dtors) out.push_back(std::move(dt));
     }
 
-    // The namespaces of the using-directives in force ([namespace.udir] p2): those at namespace
-    // scope (the parser's list) and then those of the enclosing blocks (the parser's "usingns:"
-    // statements, blockUsing_, ended with their block).
+    // The namespaces of the using-directives in force ([namespace.udir] p2), nearest first: those
+    // of the enclosing blocks, innermost first (the parser's "usingns:" statements, blockUsing_,
+    // ended with their block; their names count as declared in a nearer namespace), then those at
+    // namespace scope (the parser's list).
     // (A copy: a lookup made while one list is walked may ask again.)
     std::vector<std::string> blockUsing_;
     std::vector<std::string> usingList() const {
         if (!tu_) return {};
-        std::vector<std::string> all = tu_->usingNs;
-        for (const std::string& u : blockUsing_)
+        std::vector<std::string> all(blockUsing_.rbegin(), blockUsing_.rend());
+        for (const std::string& u : tu_->usingNs)
             if (std::find(all.begin(), all.end(), u) == all.end()) all.push_back(u);
         return all;
     }

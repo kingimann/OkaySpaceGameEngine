@@ -43,7 +43,24 @@ static int InTemplate(T) {
     return f(1);
 }
 
+// A block's using-directive is nearer than one at namespace scope: its kNone wins
+// (Render/FbxLegacy.hpp's `using namespace detail;` beside FbxScene.cpp's `using namespace scene_build;`).
+namespace outer {
+const char* const kNone = "outer";
+}
+namespace inner {
+namespace detail {
+constexpr int kNone = 4;
+}
+inline int Pick() {
+    using namespace detail;
+    return kNone;
+}
+}  // namespace inner
+using namespace outer;
+
 int main() {
+    std::printf("%d %s\n", inner::Pick(), kNone);
     std::printf("%d %d %d %d %d %d\n", Inside(), After(), Nested(), InLambda(), InTemplate(0), After());
     return 0;
 }

@@ -507,6 +507,11 @@ float FitButtonW(const char* label, float minW) {
     const char* end = std::strstr(label, "##");   // the visible part of the label
     return okay::launcherlayout::ButtonW(ImGui::CalcTextSize(label, end).x, UiPx(14.0f), minW);
 }
+float ButtonRowW(std::initializer_list<float> widths) {
+    float w = 0.0f;
+    for (float x : widths) w += x;
+    return widths.size() > 1 ? w + ImGui::GetStyle().ItemSpacing.x * (float)(widths.size() - 1) : w;
+}
 bool FitButton(const char* label, float h, float minW, bool primary) {
     const ImVec2 sz(FitButtonW(label, minW), h);
     return primary ? PrimaryButton(label, sz) : ImGui::Button(label, sz);

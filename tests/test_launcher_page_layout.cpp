@@ -596,6 +596,20 @@ int main() {
         ImGui::Render();
 #endif
     }
+    {   // Round 9 (150% audit): the Account hero's stat chips ran past the card on the right ("friend code . click to cop")
+        using okay::launcherlayout::FitChipRow;
+        const float s = 1.5f;   // UI scale 150%: the chips as the Account page measured them, the card's inner width at 1280 x 800
+        const std::vector<float> want = {140 * s, 117 * s, 117 * s, 160 * s}, minW = {100 * s, 40 * s, 40 * s, 90 * s};
+        const float gap = 8 * s, avail = 540 * s;
+        const std::vector<float> w = FitChipRow(want, minW, avail, gap);
+        float total = gap * (float)(w.size() - 1);
+        for (float x : w) total += x;
+        CHECK(w.size() == want.size());
+        CHECK(total <= avail + 0.5f);                                     // the row stays inside the card
+        for (size_t i = 0; i < w.size() && i < minW.size(); ++i) CHECK(w[i] >= minW[i] - 0.01f);   // the big line still fits
+        const std::vector<float> roomy = FitChipRow(want, minW, 2000.0f, gap);
+        CHECK(roomy == want);                                             // with room to spare nothing changes
+    }
 #ifdef OKAY_LAYOUT_REAL_FONT
     ImGui::DestroyContext();
 #endif

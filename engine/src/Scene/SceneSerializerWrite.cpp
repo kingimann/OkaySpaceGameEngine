@@ -919,7 +919,10 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             << " " << (pm->showResume ? 1 : 0) << " " << (pm->showQuit ? 1 : 0)
             << " " << pm->dimColor.r << " " << pm->dimColor.g << " " << pm->dimColor.b << " " << pm->dimColor.a
             << " " << pm->panelColor.r << " " << pm->panelColor.g << " " << pm->panelColor.b << " " << pm->panelColor.a
-            << " " << Quote(pm->title) << " " << Quote(pm->mainMenuScene) << "\n";
+            << " " << Quote(pm->title) << " " << Quote(pm->mainMenuScene)
+            // Appended (the reader checks for the quote, so older lines still load): before this, these four were lost on every save.
+            << " " << Quote(pm->hint) << " " << (pm->showRestart ? 1 : 0) << " " << (pm->showVolume ? 1 : 0)
+            << " " << Quote(pm->restartScene) << "\n";
     }
     // Saveable: flags, then the save id, prefab, and the property paths ("Light.intensity" ...).
     for (auto* sv : go->GetComponents<Saveable>()) {

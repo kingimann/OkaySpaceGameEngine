@@ -77,8 +77,8 @@ import points at a small trap, and if the program calls it, okay-winrun prints
   scanf, setjmp, files and text mode, stat, find, strings, character classes, numbers, sorting, time and strftime,
   atexit, threads, signals, kernel32 files / text / time / system information, code pages 437 and 1252, UDP and TCP
   sockets, `BCryptGenRandom`, and iostream / fstream in C++.
-- okay-ms's whole suite with `OKAYMS_RUNNER=own` after the C runtime (`claude2/okay-winrun-crt`): 5459 checks pass,
-  35 fail (before: 4862 and 503); MinGW reference programs that could not start (exit 127): 2 (before: 320).
+- okay-ms's whole suite with `OKAYMS_RUNNER=own` after the C runtime (`claude2/okay-winrun-crt`): 5508 checks pass,
+  31 fail (before: 4862 and 503); 12 of 85 test programs have a failure (before: 44 of 84); MinGW reference programs that could not start (exit 127): 2 (before: 320).
 
 - `test_winrun` (okay-ms's suite): 26 checks, 0 failures: output, exit code, relocated load, exceptions through
   okay-ms's own runtime, a missing import, damaged files.

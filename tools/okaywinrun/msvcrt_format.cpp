@@ -14,6 +14,7 @@
 // larger value by address), as Microsoft's "x64 calling convention" describes for variadic functions.
 // The decimal digits of a double are computed exactly with a small big-number of our own (double = mantissa * 2^e).
 #include "msvcrt.hpp"
+#include "text.hpp"
 
 #include <cstring>
 #include <vector>
@@ -276,7 +277,7 @@ char NarrowOf(uint16_t w) { return w < 256 ? static_cast<char>(w) : '?'; }
 
 class Formatter {
 public:
-    Formatter(Sink& out, Args args) : out_(out), args_(args) {}
+    Formatter(Sink& out, Args args, bool wideMode) : out_(out), args_(args), wideMode_(wideMode) {}
 
     int Run(const char* f) {
         while (*f) {
@@ -298,6 +299,7 @@ public:
 private:
     Sink& out_;
     Args args_;
+    bool wideMode_;  // wprintf: %s and %c are wide unless h; the output is UTF-8 that the caller turns into UTF-16
     int count_ = 0;
 
     void Emit(const char* s, size_t n) {
@@ -431,7 +433,27 @@ private:
         Field(sp, prefix, body, sp.zero && !sp.left);
     }
 
+    // wprintf's text: padded by UTF-16 units, written as UTF-8. A narrow string's bytes are the wide characters of the
+    // same numbers (the "C" locale).
+    void WideField(const Spec& sp, const std::u16string& u) {
+        const int pad = sp.width > static_cast<int>(u.size()) ? sp.width - static_cast<int>(u.size()) : 0;
+        if (!sp.left) Repeat(' ', pad);
+        Emit(Utf16ToUtf8(u.data(), static_cast<long>(u.size())));
+        if (sp.left) Repeat(' ', pad);
+    }
+
+    void WideText(const Spec& sp, bool wide) {
+        const uint64_t addr = args_.Next();
+        std::u16string u;
+        if (!addr) u = u"(null)";
+        else if (wide) for (const char16_t* w = reinterpret_cast<const char16_t*>(addr); *w; ++w) u += *w;
+        else for (const char* n = reinterpret_cast<const char*>(addr); *n; ++n) u += static_cast<char16_t>(static_cast<unsigned char>(*n));
+        if (sp.precision >= 0 && u.size() > static_cast<size_t>(sp.precision)) u.resize(static_cast<size_t>(sp.precision));
+        WideField(sp, u);
+    }
+
     void Text(const Spec& sp, bool wide) {
+        if (wideMode_) { WideText(sp, wide); return; }
         const uint64_t addr = args_.Next();
         std::string s;
         if (!addr) {
@@ -457,14 +479,19 @@ private:
                 Float(sp);
                 return;
             case 's':
-                Text(sp, sp.size == Size::Long32 || sp.size == Size::Wide);
+                Text(sp, wideMode_ ? sp.size != Size::Short : (sp.size == Size::Long32 || sp.size == Size::Wide));
                 return;
             case 'S':
-                Text(sp, sp.size != Size::Short);
+                Text(sp, wideMode_ ? (sp.size == Size::Long32 || sp.size == Size::Wide) : sp.size != Size::Short);
                 return;
             case 'c': case 'C': {
                 const uint64_t v = args_.Next();
-                const bool wide = sp.conv == 'C' ? sp.size != Size::Short : (sp.size == Size::Long32 || sp.size == Size::Wide);
+                const bool longSize = sp.size == Size::Long32 || sp.size == Size::Wide;
+                const bool wide = (sp.conv == 'C') == wideMode_ ? longSize : sp.size != Size::Short;
+                if (wideMode_) {
+                    WideField(sp, std::u16string(1, wide ? static_cast<char16_t>(v) : static_cast<char16_t>(static_cast<unsigned char>(v))));
+                    return;
+                }
                 const char ch = wide ? NarrowOf(static_cast<uint16_t>(v)) : static_cast<char>(v);
                 Field(sp, "", std::string(1, ch), false);
                 return;
@@ -485,8 +512,20 @@ private:
 
 int FormatMs(Sink& out, const char* format, const char* args) {
     if (!format) return -1;
-    Formatter f(out, Args{args});
+    Formatter f(out, Args{args}, false);
     return f.Run(format);
+}
+
+bool FormatMsWide(std::u16string& out, const char16_t* format, const char* args) {
+    if (!format) return false;
+    struct Collect : Sink {
+        std::string text;
+        void Put(const char* p, size_t n) override { text.append(p, n); }
+    } sink;
+    Formatter f(sink, Args{args}, true);
+    f.Run(Utf16ToUtf8(format).c_str());
+    out = Utf8ToUtf16(sink.text);
+    return true;
 }
 
 }  // namespace crt

@@ -64,6 +64,9 @@ struct Sink {
 // Formats like msvcrt's printf, reading the arguments from a Microsoft x64 va_list (one 8-byte slot per argument, as
 // the x64 calling convention lays out a variadic call). Returns the number of characters produced.
 int FormatMs(Sink& out, const char* format, const char* args);
+// The same for the wide family (wprintf, swprintf, ...): %s and %c take wide arguments unless written %hs / %hc, %S and
+// %C narrow ones. False for a null format.
+bool FormatMsWide(std::u16string& out, const char16_t* format, const char* args);
 
 // ---- process (msvcrt_start.cpp) ----
 // Runs the _onexit / atexit functions (last registered first), writes out the streams, then ends the process.

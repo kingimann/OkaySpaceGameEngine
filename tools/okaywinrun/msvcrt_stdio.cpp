@@ -684,6 +684,84 @@ int MSABI Vscprintf(const char* format, const char* args) {
     return format ? FormatMs(sink, format, args) : (Errno() = kEINVAL, -1);
 }
 
+// ---- the wide printf family ----
+
+// To a stream: each wide character as one byte when below 256, else '?' (the "C" locale's conversion).
+int WidePrintTo(MsFile* f, const char16_t* format, const char* args) {
+    Stream* s = Of(f);
+    std::u16string w;
+    if (!s || !FormatMsWide(w, format, args)) { Errno() = kEINVAL; return -1; }
+    std::string bytes;
+    for (char16_t c : w) bytes += c < 256 ? static_cast<char>(c) : '?';
+    std::lock_guard<std::recursive_mutex> lock(s->lock);
+    if (!s->canWrite) { s->error = true; SyncFlags(*s); return -1; }
+    PutRaw(*s, bytes.data(), bytes.size());
+    EndCall(*s);
+    return s->error ? -1 : static_cast<int>(w.size());
+}
+
+// Into a buffer of `limit` wide characters. Counted (_snwprintf): a zero only when there is room, -1 when the text did
+// not fit. Not counted (the old swprintf): no limit.
+int WidePrintBuffer(char16_t* buffer, size_t limit, bool counted, const char16_t* format, const char* args) {
+    std::u16string w;
+    if (!format || (!buffer && limit) || !FormatMsWide(w, format, args)) { Errno() = kEINVAL; return -1; }
+    const size_t n = std::min(w.size(), limit);
+    if (buffer) std::memcpy(buffer, w.data(), n * sizeof(char16_t));
+    if (w.size() < limit) buffer[w.size()] = 0;
+    if (counted && w.size() > limit) return -1;
+    return static_cast<int>(w.size());
+}
+
+int MSABI Wprintf(const char16_t* format, ...) {
+    __builtin_ms_va_list ap;
+    __builtin_ms_va_start(ap, format);
+    const int n = WidePrintTo(&gIob[1], format, ap);
+    __builtin_ms_va_end(ap);
+    return n;
+}
+int MSABI Fwprintf(MsFile* f, const char16_t* format, ...) {
+    __builtin_ms_va_list ap;
+    __builtin_ms_va_start(ap, format);
+    const int n = WidePrintTo(f, format, ap);
+    __builtin_ms_va_end(ap);
+    return n;
+}
+int MSABI Snwprintf(char16_t* buffer, size_t count, const char16_t* format, ...) {
+    __builtin_ms_va_list ap;
+    __builtin_ms_va_start(ap, format);
+    const int n = WidePrintBuffer(buffer, count, true, format, ap);
+    __builtin_ms_va_end(ap);
+    return n;
+}
+// msvcrt's own swprintf has no size: swprintf(buffer, format, ...).
+int MSABI Swprintf(char16_t* buffer, const char16_t* format, ...) {
+    __builtin_ms_va_list ap;
+    __builtin_ms_va_start(ap, format);
+    const int n = buffer ? WidePrintBuffer(buffer, SIZE_MAX / 2, false, format, ap) : (Errno() = kEINVAL, -1);
+    __builtin_ms_va_end(ap);
+    return n;
+}
+int MSABI Scwprintf(const char16_t* format, ...) {
+    __builtin_ms_va_list ap;
+    __builtin_ms_va_start(ap, format);
+    std::u16string w;
+    const int n = FormatMsWide(w, format, ap) ? static_cast<int>(w.size()) : (Errno() = kEINVAL, -1);
+    __builtin_ms_va_end(ap);
+    return n;
+}
+int MSABI Vwprintf(const char16_t* format, const char* args) { return WidePrintTo(&gIob[1], format, args); }
+int MSABI Vfwprintf(MsFile* f, const char16_t* format, const char* args) { return WidePrintTo(f, format, args); }
+int MSABI Vsnwprintf(char16_t* buffer, size_t count, const char16_t* format, const char* args) {
+    return WidePrintBuffer(buffer, count, true, format, args);
+}
+int MSABI Vswprintf(char16_t* buffer, const char16_t* format, const char* args) {
+    return buffer ? WidePrintBuffer(buffer, SIZE_MAX / 2, false, format, args) : (Errno() = kEINVAL, -1);
+}
+int MSABI Vscwprintf(const char16_t* format, const char* args) {
+    std::u16string w;
+    return FormatMsWide(w, format, args) ? static_cast<int>(w.size()) : (Errno() = kEINVAL, -1);
+}
+
 // perror: "text: message" (or just the message) and a line feed, on stderr.
 void MSABI Perror(const char* text) {
     std::string line = text && *text ? std::string(text) + ": " : std::string();
@@ -708,6 +786,9 @@ const Export kStdio[] = {
     X("printf", &Printf), X("fprintf", &Fprintf), X("sprintf", &Sprintf), X("_snprintf", &Snprintf),
     X("_scprintf", &Scprintf), X("vprintf", &Vprintf), X("vfprintf", &Vfprintf), X("vsprintf", &Vsprintf),
     X("_vsnprintf", &Vsnprintf), X("_vscprintf", &Vscprintf), X("perror", &Perror),
+    X("wprintf", &Wprintf), X("fwprintf", &Fwprintf), X("_snwprintf", &Snwprintf), X("swprintf", &Swprintf),
+    X("_swprintf", &Swprintf), X("_scwprintf", &Scwprintf), X("vwprintf", &Vwprintf), X("vfwprintf", &Vfwprintf),
+    X("_vsnwprintf", &Vsnwprintf), X("vswprintf", &Vswprintf), X("_vswprintf", &Vswprintf), X("_vscwprintf", &Vscwprintf),
 };
 #undef X
 const RegisterExports<sizeof(kStdio) / sizeof(kStdio[0])> gStdio(kStdio);

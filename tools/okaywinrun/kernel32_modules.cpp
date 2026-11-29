@@ -5,6 +5,8 @@
 #include "text.hpp"
 #include "winrun.hpp"
 
+#include "okay/Core/StringUtil.hpp"
+
 #include <cstring>
 #include <mutex>
 
@@ -86,7 +88,7 @@ void* ModuleHandleOf(const std::string& name) {
     std::string n = name;
     const size_t cut = n.find_last_of("/\\");
     if (cut != std::string::npos) n = n.substr(cut + 1);
-    for (char& c : n) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    n = okay::str::LowerAscii(n);
     if (n.find('.') == std::string::npos) n += ".dll";
     for (Module* m : Modules())
         if (m->name == n) return m->base;

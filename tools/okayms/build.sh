@@ -44,7 +44,7 @@ fi
 # OKAYMS_RUNNER=own: run the test programs with our own okay-winrun (tools/okaywinrun) instead of Wine. The tests call
 # `wine <program>`; okay-winrun is put first on PATH under that command name, so no test changes. A program that imports
 # a function okay-winrun does not have is refused with exit 127 and the list of what is missing.
-cc -O2 -pthread ../okaywinrun/*.cpp -o build/okay-winrun
+cc -O2 -pthread -I ../../engine/include ../okaywinrun/*.cpp -o build/okay-winrun
 if [ "${OKAYMS_RUNNER:-wine}" = "own" ]; then
   mkdir -p build/runner
   ln -sf ../okay-winrun build/runner/wine

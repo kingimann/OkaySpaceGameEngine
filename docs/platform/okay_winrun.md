@@ -15,7 +15,7 @@ from.
 ## Use it
 
 ```
-g++ -std=c++17 -O2 -pthread tools/okaywinrun/*.cpp -o okay-winrun
+g++ -std=c++17 -O2 -pthread -I engine/include tools/okaywinrun/*.cpp -o okay-winrun
 ./okay-winrun program.exe            # runs it; the exit code is the program's
 ./okay-winrun --info program.exe     # sections, imports, and which imports okay-winrun does not have
 OKAY_WINRUN_STRICT=1 ./okay-winrun program.exe    # refuse before start when an import is missing (as Windows does)

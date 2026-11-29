@@ -506,21 +506,25 @@ Opening a scene starts a fresh undo history, so Ctrl+Z can't carry the previous 
 
 ### Project version and upgrading
 
-`project.okayproj` records the engine version that last saved the project (`engine_version=2.855.0`; new projects have it from the start,
-every save refreshes it, and lines the editor does not know are kept). Opening a project that an older version made, that has no version
-recorded, or that a newer version saved, **asks before anything in the project is touched**:
+`project.okayproj` records two things: the engine version that last saved the project (`engine_version=2.855.0`, refreshed by
+every save) and the **project format** (`project_format=1`), a small number that goes up only when a saved file changes in a way
+an older editor can't read. New projects have both from the start; an older project gets the format line at its next save; lines
+the editor does not know are kept. Opening a project is decided on the **format**, never on the version:
 
-- *This project was made with v2.850.0. This editor is v2.855.0.* **Upgrade project to v2.855.0** makes a complete backup copy next to the
-  project (`<Name> (backup v2.850.0)`), checks every scene and prefab, rewrites only the files that need it and marks the project; if anything
-  fails, everything is put back. **Keep v2.850.x** opens the project, untouched, with that line's editor when the launcher has it installed
-  (otherwise it says how to get it). **Cancel** changes nothing.
-- A project with no version recorded (made before this) offers Upgrade or Cancel. A project saved by a *newer* version offers Cancel, **Open
-  anyway (a backup is made first)** and **Update OkaySpace**.
-- Another patch of the same line (`2.850.0` and `2.850.1`) never asks, and a development build never asks.
+- **The same format** (whatever version saved it: older, newer, a test build, none recorded): it opens. No question, no backup,
+  nothing written. This is every project today: every release so far writes format 1, and a project with no format line is in the
+  format of the version that saved it.
+- **An older format**: the editor asks first. *MyGame uses project format 1. This editor uses format 2.* It lists what the upgrade
+  changes; **Upgrade to format 2** makes a backup copy next to the project, checks every scene and prefab, rewrites what needs it
+  and writes the new format line (if anything fails, everything is put back); **Keep using vX** opens it, untouched, with an
+  installed editor that reads its format; **Not now** changes nothing.
+- **A newer format**, or a format line that can't be read: refused, with the reason, and nothing is changed (**Update OkaySpace**,
+  **Cancel**).
 
-**File > Project Upgrade...** shows both versions, runs the upgrade again, and lists the project's backups with **Restore...**. The status
-bar shows `v2.850.0 (kept)` for a project opened with its own version. Details, the backup layout and the launcher's side:
-[project_upgrade.md](project_upgrade.md).
+**File > Project Upgrade...** shows the project's format, this editor's format and the version that last saved it, upgrades a
+project in an older format, and lists the backup folders next to the project (older editors made one at every update) with their
+size, **Restore...** and **Delete...** (asks first; nothing deletes a backup on its own). The status bar shows `(kept)` for a
+project opened with **Keep**. Details: [project_upgrade.md](project_upgrade.md).
 
 ### Autosave and recovery
 

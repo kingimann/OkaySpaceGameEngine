@@ -36,6 +36,43 @@ bool HasExt(const std::string& name, const char* ext) {
 }
 std::string ErrnoText() { return errno ? std::error_code(errno, std::generic_category()).message() : std::string("unknown error"); }
 
+struct Fnv {
+    std::uint64_t h = 1469598103934665603ull;
+    void Update(const char* d, std::size_t n) {
+        for (std::size_t i = 0; i < n; ++i) { h ^= static_cast<unsigned char>(d[i]); h *= 1099511628211ull; }
+    }
+};
+std::uint64_t HashText(const std::string& t) { Fnv f; f.Update(t.data(), t.size()); return f.h; }
+
+std::string Hex(std::uint64_t v) {
+    char b[24];
+    std::snprintf(b, sizeof(b), "%016llx", static_cast<unsigned long long>(v));
+    return b;
+}
+std::uint64_t ParseHex(const std::string& s) { return std::strtoull(s.c_str(), nullptr, 16); }
+
+// A path in the manifest: only '%', CR and LF need escaping.
+std::string Esc(const std::string& s) {
+    std::string o;
+    for (char c : s) {
+        if (c == '%') o += "%25"; else if (c == '\n') o += "%0A"; else if (c == '\r') o += "%0D"; else o += c;
+    }
+    return o;
+}
+std::string Unesc(const std::string& s) {
+    std::string o;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size()) {
+            const std::string h = s.substr(i + 1, 2);
+            if (h == "25") { o += '%'; i += 2; continue; }
+            if (h == "0A") { o += '\n'; i += 2; continue; }
+            if (h == "0D") { o += '\r'; i += 2; continue; }
+        }
+        o += s[i];
+    }
+    return o;
+}
+
 // Same rule the atomic writer applies: a file with no write bit set is refused, whoever is asking.
 bool ReadOnly(const fs::path& p) {
     std::error_code ec;
@@ -43,10 +80,17 @@ bool ReadOnly(const fs::path& p) {
     return !ec && (perm & (fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write)) == fs::perms::none;
 }
 
-std::string Megabytes(std::uint64_t bytes) {
-    const std::uint64_t mb = (bytes + 1024 * 1024 - 1) / (1024 * 1024);
-    return std::to_string(mb) + " MB";
+std::string NowUtc() {
+    const std::time_t t = std::time(nullptr);
+    const std::tm* tmv = std::gmtime(&t);   // the editor's UI thread only: the shared buffer is not shared
+    char b[32] = "";
+    if (tmv) std::strftime(b, sizeof(b), "%Y-%m-%dT%H:%M:%SZ", tmv);
+    return b;
 }
+
+const char* kManifestRel = ".okay/upgrade_backup.txt";
+const char* kManifestMagic = "okayspace-upgrade-backup 1";
+const char* kReportRel = ".okay/upgrade_report.txt";
 
 int CountUnknownWarnings(const std::vector<std::string>& warnings) {
     int n = 0;
@@ -118,6 +162,11 @@ std::string RootKey(const std::string& root) {
     return s;
 }
 
+std::string Megabytes(std::uint64_t bytes) {
+    const std::uint64_t mb = (bytes + 1024 * 1024 - 1) / (1024 * 1024);
+    return std::to_string(mb) + " MB";
+}
+
 // ---- the stamp in project.okayproj ---------------------------------------------------------------------------------------
 
 bool IsKnownProjectKey(const std::string& key) {
@@ -129,7 +178,7 @@ bool IsKnownProjectKey(const std::string& key) {
 std::string ProjectFileText(const std::string& path, const std::string& generated, const std::string& running) {
     std::string existing;
     okayproj::ReadText(path, existing);
-    return okayver::ComposeProjectFile(generated, existing, okayver::NormalizeVersion(running), IsKnownProjectKey);
+    return okayver::ComposeProjectFile(generated, existing, okayver::NormalizeVersion(running), IsKnownProjectKey, okayver::kProjectFormat);
 }
 
 bool StampProject(const std::string& projectDir, const std::string& running, std::string* error) {
@@ -137,7 +186,10 @@ bool StampProject(const std::string& projectDir, const std::string& running, std
     if (v.empty() || projectDir.empty()) return true;
     std::error_code ec;
     if (!fs::exists(okayver::ProjectFile(projectDir), ec)) return true;
-    return okayver::WriteProjectVersion(projectDir, v, error);
+    if (!okayver::WriteProjectVersion(projectDir, v, error)) return false;
+    // A project saved before formats were numbered gets its format line now (this editor opened it, so it is in this
+    // editor's format); a line that is already there is never changed by a save.
+    return okayver::ReadProjectStamp(projectDir).hasFormat || okayver::WriteProjectFormat(projectDir, okayver::kProjectFormat, error);
 }
 
 // ---- the job ----------------------------------------------------------------------------------------------------------------
@@ -194,78 +246,17 @@ FileCheck CheckSceneFile(const std::string& text) {
     return fc;
 }
 
-// ---- the format steps table -------------------------------------------------------------------------------------------------
-// One row per project format number (docs/editor/project_upgrade.md, "how to bump the format"). Format 1 is the first
-// numbered format, so there is no row yet: a project is never upgraded until a real breaking change adds one.
-
-namespace {
-
-std::vector<FormatStep> BuiltinFormatSteps() {
-    return {};
-}
-
-std::vector<FormatStep>& StepRegistry() {
-    static std::vector<FormatStep> steps = BuiltinFormatSteps();
-    return steps;
-}
-
-std::string StepLine(const FormatStep& s) { return "format " + std::to_string(s.from) + " to " + std::to_string(s.from + 1) + ": " + s.summary; }
-
-}  // namespace
-
-std::vector<FormatStep> FormatSteps() { return StepRegistry(); }
-
-int CurrentFormat() { return 1 + static_cast<int>(StepRegistry().size()); }
-
-bool RegisterFormatStep(const FormatStep& step) {
-    if (step.from != CurrentFormat() || !step.apply) return false;
-    StepRegistry().push_back(step);
-    return true;
-}
-
-bool UnregisterFormatStep(int from) {
-    auto& reg = StepRegistry();
-    if (reg.empty() || reg.back().from != from) return false;
-    reg.pop_back();
-    return true;
-}
-
-FormatStep SceneFilesStep(int from, const std::string& name, const std::string& summary) {
-    FormatStep s;
-    s.from = from;
-    s.name = name;
-    s.summary = summary;
-    s.touches = [](const std::string& rel) { return HasExt(rel, ".okayscene") || HasExt(rel, ".okayprefab"); };
-    s.apply = [](const std::string&, const std::string& text) {
-        StepFileResult r;
-        FileCheck fc = CheckSceneFile(text);
-        r.log = fc.log;
-        if (!fc.ok) { r.ok = false; r.error = fc.loadFailed ? "it can't be loaded after upgrading it: " + fc.error : fc.error; return r; }
-        const int kept = std::min(fc.unknownKept, fc.unknownBefore);
-        if (kept > 0) r.log.push_back(std::to_string(kept) + (kept == 1 ? " record" : " records") + " this version doesn't know (kept as they are).");
-        r.losses = fc.losses;
-        r.text = std::move(fc.text);
-        return r;
-    };
-    return s;
-}
-
-// ---- the report ----------------------------------------------------------------------------------------------------------
-
 std::string UpgradeReportText(const Options& opt, const Result& res, const std::string& when) {
+    const std::string from = okayver::NormalizeVersion(opt.fromVersion);
     std::string t = "OkaySpace project upgrade report\n";
     t += "================================\n\n";
     t += "Project:   " + opt.projectDir + "\n";
-    t += "Format:    " + std::to_string(res.fromFormat) + " to " + std::to_string(res.toFormat) + "\n";
-    const std::string run = okayver::NormalizeVersion(opt.runningVersion);
-    if (!run.empty()) t += "Editor:    v" + run + "\n";
+    t += "From:      " + (from.empty() ? std::string("an unknown version (made before projects recorded it)") : "v" + from) + "\n";
+    t += "To:        v" + okayver::NormalizeVersion(opt.toVersion) + "\n";
     if (!when.empty()) t += "Made:      " + when + "\n";
-    if (!res.backupDir.empty()) t += "Backup:    " + res.backupDir + " (the original of every file the upgrade changes)\n";
-    t += "\nWhat the upgrade changes\n------------------------\n";
-    if (res.steps.empty()) t += "Nothing.\n";
-    for (const std::string& s : res.steps) t += "- " + s + "\n";
-    t += "\nChecked " + Count(res.checked, "file", "files") + " (" + Count(res.scenes, "scene", "scenes") + ", " + Count(res.prefabs, "prefab", "prefabs") + "); " +
-         (res.rewritten == 0 ? std::string("no file needed rewriting") : Count(res.rewritten, "file", "files") + " rewritten") + ".\n";
+    if (!res.backupDir.empty()) t += "Backup:    " + res.backupDir + " (a complete copy of the project before the upgrade)\n";
+    t += "\nChecked " + Count(res.scenes, "scene", "scenes") + " and " + Count(res.prefabs, "prefab", "prefabs") + "; " +
+         (res.rewritten == 0 ? std::string("no scene or prefab needed rewriting") : Count(res.rewritten, "file", "files") + " rewritten") + ".\n";
     t += "\nLost in the upgrade\n-------------------\n";
     if (res.losses.empty()) t += "Nothing. Every object and every record of every file is in the upgraded files.\n";
     for (const std::string& l : res.losses) t += "- " + l + "\n";
@@ -283,29 +274,84 @@ std::string UpgradeReportText(const Options& opt, const Result& res, const std::
     return t;
 }
 
-// ---- the job ----------------------------------------------------------------------------------------------------------------
+std::string BackupFolderName(const std::string& projectName, const std::string& fromVersion, const std::string& toVersion) {
+    const std::string from = okayver::NormalizeVersion(fromVersion), to = okayver::NormalizeVersion(toVersion);
+    if (!from.empty()) return projectName + " (backup v" + from + ")";
+    if (!to.empty()) return projectName + " (backup before v" + to + ")";
+    return projectName + " (backup)";
+}
 
 namespace {
 
-fs::path FreeBackupPath(const fs::path& parent, const std::string& base) {
-    std::error_code ec;
-    fs::path p = parent / base;
-    for (int n = 2; (fs::exists(p, ec) || fs::exists(fs::path(p.string() + ".partial"), ec)) && n < 1000; ++n) p = parent / (base + " (" + std::to_string(n) + ")");
-    return p;
-}
-
-struct Change {
+struct Entry {
     std::string rel;
     std::uint64_t size = 0;
     fs::file_time_type mtime{};
-    std::string original;             // the bytes on disk when the upgrade checked the file ("" when it did not exist)
-    std::string hash;                 // SHA-256 of `original`
+    bool isDir = false, isLink = false, isScene = false, isPrefab = false;
+    std::uint64_t hash = 0;           // of the bytes the backup read
+};
+
+struct Change {
+    std::string rel;
+    std::uint64_t size = 0, hash = 0;
+    fs::file_time_type mtime{};
     std::string text;                 // what to write
     bool isProject = false;
     bool existed = true;
 };
 
-const char* kReportName = "report.txt";
+fs::path FreeBackupPath(const fs::path& parent, const std::string& base) {
+    std::error_code ec;
+    fs::path p = parent / base;
+    for (int n = 2; fs::exists(p, ec) && n < 1000; ++n) p = parent / (base + " (" + std::to_string(n) + ")");
+    return p;
+}
+
+struct ManifestFile { std::string rel; std::uint64_t size = 0, hash = 0; };
+struct Manifest {
+    bool ok = false;
+    std::string project, from, to, made, mode;
+    std::uint64_t files = 0, bytes = 0;
+    std::vector<ManifestFile> changed;
+    std::vector<std::string> created;
+};
+
+Manifest ReadManifest(const fs::path& backupDir) {
+    Manifest m;
+    std::string text;
+    if (!okayproj::ReadText((backupDir / kManifestRel).string(), text)) return m;
+    std::istringstream in(text);
+    std::string line;
+    if (!std::getline(in, line)) return m;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line != kManifestMagic) return m;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+        if (k == "project") m.project = v;
+        else if (k == "from") m.from = v;
+        else if (k == "to") m.to = v;
+        else if (k == "made") m.made = v;
+        else if (k == "mode") m.mode = v;
+        else if (k == "files") m.files = std::strtoull(v.c_str(), nullptr, 10);
+        else if (k == "bytes") m.bytes = std::strtoull(v.c_str(), nullptr, 10);
+        else if (k == "changed") {   // <size> <hash> <path>
+            const std::size_t a = v.find(' '), b = a == std::string::npos ? a : v.find(' ', a + 1);
+            if (b == std::string::npos) continue;
+            ManifestFile f;
+            f.size = std::strtoull(v.substr(0, a).c_str(), nullptr, 10);
+            f.hash = ParseHex(v.substr(a + 1, b - a - 1));
+            f.rel = Unesc(v.substr(b + 1));
+            if (!f.rel.empty()) m.changed.push_back(f);
+        } else if (k == "created") {
+            if (!v.empty()) m.created.push_back(Unesc(v));
+        }
+    }
+    m.ok = true;
+    return m;
+}
 
 }  // namespace
 
@@ -314,47 +360,58 @@ struct UpgradeJob::Impl {
     Result res;
     Phase phase = Phase::Scanning;
     bool cancelRequested = false;
-    bool planOnly = false;            // PlanUpgrade: stop after the check
 
-    fs::path root, backupsDir, partial, finalDir;
+    fs::path root, partial, finalDir, parent;
     std::string name;
     std::set<std::string> skipKeys;
-    std::vector<FormatStep> steps;    // from .. to - 1
-    std::vector<std::string> candidates;   // project-relative files a step touches
+    std::vector<Entry> entries;
     std::unique_ptr<fs::recursive_directory_iterator> scan;
+    std::vector<std::size_t> candidates;
     std::vector<Change> changes;
-    std::size_t idx = 0;
+
+    std::size_t idx = 0;                       // position inside the current phase
+    std::uint64_t totalBytes = 0, copiedBytes = 0, totalFiles = 0, copiedFiles = 0, madeEntries = 0;
     std::string current;
-    std::vector<std::size_t> applied; // indexes into `changes`, in the order written
+
+    // the file being copied
+    std::ifstream in;
+    std::ofstream out;
+    bool copying = false;
+    std::uint64_t copyDone = 0;
+    Fnv copyHash;
+    std::vector<char> buf = std::vector<char>(1u << 20);
+
+    std::vector<std::size_t> applied;          // indexes into `changes`, in the order written
     bool renamed = false;
+    bool reportWritten = false;                // the upgrade report is in the backup
 
     explicit Impl(Options o) : opt(std::move(o)) {
-        root = okayproj::Absolute(fs::path(opt.projectDir)).lexically_normal();
+        root = fs::path(opt.projectDir).lexically_normal();
         if (root.filename().empty()) root = root.parent_path();
         name = root.filename().string();
-        backupsDir = opt.backupsDir.empty() ? BackupsDir(root) : fs::path(opt.backupsDir);
-        if (opt.fromFormat <= 0) opt.fromFormat = okayver::ReadProjectFormat(root.string());
-        if (opt.toFormat <= 0) opt.toFormat = CurrentFormat();
-        res.fromFormat = opt.fromFormat;
-        res.toFormat = opt.toFormat;
-        for (const FormatStep& s : StepRegistry())
-            if (s.from >= opt.fromFormat && s.from < opt.toFormat) { steps.push_back(s); res.steps.push_back(StepLine(s)); }
+        parent = opt.backupParent.empty() ? root.parent_path() : fs::path(opt.backupParent);
+        const std::string base = BackupFolderName(name, opt.fromVersion, opt.toVersion);
+        finalDir = FreeBackupPath(parent, base);
+        partial = finalDir;
+        partial += ".partial";
+        skipKeys.insert(PathKey(partial));
+        skipKeys.insert(PathKey(finalDir));
         for (const std::string& d : opt.skipDirs) if (!d.empty()) skipKeys.insert(PathKey(fs::path(d)));
     }
 
     bool Hook(const char* stage, const std::string& what) { return opt.fail && opt.fail(stage, what); }
     fs::path Abs(const std::string& rel) const { return root / fs::path(rel); }
     bool Finished() const { return phase == Phase::Done || phase == Phase::Failed; }
-    std::string ProjectRel() const { return fs::path(okayproj::SettingsPath(root.string())).lexically_relative(root).generic_string(); }
 
     // ---- failing and putting things back ----
     void Fail(const std::string& msg) {
         if (Finished()) return;
         res.ok = false;
         if (res.error.empty()) res.error = msg;
+        CloseCopy();
         if (!renamed) {   // the backup was never finished: it goes, and the project was never touched
             std::error_code ec;
-            if (!partial.empty()) fs::remove_all(partial, ec);
+            fs::remove_all(partial, ec);
             if (ec) res.warnings.push_back("Couldn't remove the unfinished backup \"" + partial.string() + "\": " + ec.message());
             res.rolledBack = true;
             res.restoreNote = "Nothing in the project was changed.";
@@ -364,30 +421,28 @@ struct UpgradeJob::Impl {
         phase = Phase::Failed;
     }
 
-    // Put every file written so far back from the finished backup, newest first, and check each one against its hash.
+    // Put every file written so far back from the finished backup, newest first.
     void Rollback() {
         std::vector<std::string> problems;
-        const fs::path files = BackupFilesDir(finalDir, 2);
         for (std::size_t k = applied.size(); k-- > 0;) {
             const Change& c = changes[applied[k]];
             const fs::path target = Abs(c.rel);
             std::error_code ec;
-            if (!c.existed) {   // the upgrade made this file: take it away again
+            if (!c.existed) {   // the stamp made this file: take it away again
                 if (Hook("restore", c.rel)) { problems.push_back(c.rel + ": the disk refused"); continue; }
                 fs::remove(target, ec);
-                if (fs::exists(target, ec)) problems.push_back(c.rel + ": it could not be removed");
+                if (ec && fs::exists(target, ec)) problems.push_back(c.rel + ": " + ec.message());
                 continue;
             }
-            std::string text, err, now;
-            if (Hook("restore", c.rel) || !okayproj::ReadText((files / fs::path(c.rel)).string(), text)) { problems.push_back(c.rel + ": the backup copy could not be read"); continue; }
-            if (Sha256Hex(text) != c.hash) { problems.push_back(c.rel + ": the backup copy is damaged"); continue; }
-            if (!okayproj::WriteTextAtomic(target.string(), text, &err)) { problems.push_back(c.rel + ": " + err); continue; }
-            if (!okayproj::ReadText(target.string(), now) || Sha256Hex(now) != c.hash) problems.push_back(c.rel + ": it was written back but does not match the original");
+            std::string text, err;
+            if (Hook("restore", c.rel) || !okayproj::ReadText((finalDir / fs::path(c.rel)).string(), text)) { problems.push_back(c.rel + ": the backup copy could not be read"); continue; }
+            if (HashText(text) != c.hash) { problems.push_back(c.rel + ": the backup copy is damaged"); continue; }
+            if (!okayproj::WriteTextAtomic(target.string(), text, &err)) problems.push_back(c.rel + ": " + err);
         }
         if (problems.empty()) {
             res.rolledBack = true;
             res.restoreNote = applied.empty() ? "Nothing in the project was changed."
-                                              : "Every file the upgrade had changed was put back from the backup and checked: the project is exactly as it was.";
+                                              : "Every file that had been rewritten was put back from the backup: the project is exactly as it was.";
         } else {
             std::string m = "Couldn't put back everything. The original of each file is in the backup:";
             for (const std::string& p : problems) m += "\n  " + p;
@@ -423,35 +478,52 @@ struct UpgradeJob::Impl {
         if (!scan) {
             if (Hook("scan", root.string())) return Fail("Couldn't read the project folder: the disk refused.");
             if (opt.projectDir.empty() || !fs::is_directory(root, ec)) return Fail("The project folder \"" + root.string() + "\" isn't there.");
-            if (opt.fromFormat > opt.toFormat)
-                return Fail("The project is in format " + std::to_string(opt.fromFormat) + ", newer than this editor's (" + std::to_string(opt.toFormat) + "). Nothing was changed.");
-            if (steps.size() != static_cast<std::size_t>(opt.toFormat - opt.fromFormat))
-                return Fail("This editor has no upgrade from format " + std::to_string(opt.fromFormat) + " to " + std::to_string(opt.toFormat) + ". Nothing was changed.");
-            if (steps.empty()) { res.ok = true; phase = Phase::Done; return; }   // already in this format: nothing to do, no backup
+            if (opt.migrate && opt.toFormat == 0 && okayver::NormalizeVersion(opt.toVersion).empty())
+                return Fail("This editor has no version number of its own (a development build), so there is nothing to upgrade the project to.");
             scan = std::make_unique<fs::recursive_directory_iterator>(root, ec);
             if (ec) return Fail("Couldn't read the project folder \"" + root.string() + "\": " + ec.message());
         }
-        const std::string projectRel = ProjectRel();
         const fs::recursive_directory_iterator end;
         for (int n = 0; n < 256 && *scan != end; ++n) {
             const fs::directory_entry de = **scan;
-            const std::string rel = de.path().lexically_relative(root).generic_string();   // not fs::relative: that would follow a link
+            const fs::path rp = de.path().lexically_relative(root);   // not fs::relative: that would follow a link
+            const std::string rel = rp.generic_string();
             const std::string nm = de.path().filename().string();
             const fs::file_status ls = de.symlink_status(ec);
-            if (fs::is_directory(ls)) {
+            if (fs::is_symlink(ls)) {
+                Entry e; e.rel = rel; e.isLink = true;
+                entries.push_back(e);
+            } else if (fs::is_directory(ls)) {
                 if (SkipDir(de.path(), rel, static_cast<std::size_t>(scan->depth()), nm)) scan->disable_recursion_pending();
-            } else if (fs::is_regular_file(ls) && rel != projectRel) {   // project.okayproj is the job's own, written last
-                for (const FormatStep& s : steps) if (!s.touches || s.touches(rel)) { candidates.push_back(rel); break; }
+                else { Entry e; e.rel = rel; e.isDir = true; entries.push_back(e); }
+            } else if (fs::is_regular_file(ls)) {
+                Entry e;
+                e.rel = rel;
+                e.size = de.file_size(ec);
+                if (ec) return Fail("Couldn't read \"" + rel + "\": " + ec.message());
+                e.mtime = de.last_write_time(ec);
+                e.isScene = HasExt(nm, ".okayscene");
+                e.isPrefab = HasExt(nm, ".okayprefab");
+                entries.push_back(e);
+            } else {
+                res.warnings.push_back("\"" + rel + "\" is not an ordinary file or folder: it is left out of the backup.");
             }
             current = rel;
             scan->increment(ec);
-            if (ec) return Fail("Couldn't read the folder \"" + de.path().parent_path().string() + "\": " + ec.message());
+            if (ec) return Fail("Couldn't read the folder \"" + (root / rp).parent_path().string() + "\": " + ec.message());
         }
         if (*scan != end) return;
         scan.reset();
-        std::sort(candidates.begin(), candidates.end());
+        std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.rel < b.rel; });
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const Entry& e = entries[i];
+            if (e.isDir || e.isLink) continue;
+            totalBytes += e.size;
+            ++totalFiles;
+            if (opt.migrate && (e.isScene || e.isPrefab)) candidates.push_back(i);
+        }
         idx = 0;
-        phase = Phase::Checking;
+        phase = opt.migrate ? Phase::Checking : Phase::Space;
     }
 
     bool CheckWritableDirs() {
@@ -469,161 +541,218 @@ struct UpgradeJob::Impl {
 
     void DoCheck() {
         if (idx < candidates.size()) {
-            const std::string rel = candidates[idx++];
-            current = rel;
-            if (Hook("analyze", rel)) return Fail("Couldn't read \"" + rel + "\": the disk refused.");
-            const fs::path abs = Abs(rel);
-            std::string original;
-            if (!okayproj::ReadText(abs.string(), original)) return Fail("Couldn't read \"" + rel + "\".");
-            std::string text = original;
-            ++res.checked;
-            if (HasExt(rel, ".okayscene")) ++res.scenes;
-            else if (HasExt(rel, ".okayprefab")) ++res.prefabs;
-            for (const FormatStep& s : steps) {
-                if (s.touches && !s.touches(rel)) continue;
-                StepFileResult sr = s.apply(rel, text);
-                if (!sr.ok) return Fail("\"" + rel + "\" can't be upgraded (" + StepLine(s) + "): " + sr.error + ". Nothing was changed.");
-                for (const std::string& l : sr.log) res.log.push_back(rel + ": " + l);
-                for (const std::string& l : sr.losses) {
-                    res.losses.push_back(rel + ": " + l);
-                    res.warnings.push_back(rel + ": " + l + " (the old file is in the backup)");
-                }
-                text = std::move(sr.text);
+            Entry& e = entries[candidates[idx++]];
+            current = e.rel;
+            if (Hook("analyze", e.rel)) return Fail("Couldn't read \"" + e.rel + "\": the disk refused.");
+            std::string text;
+            const fs::path abs = Abs(e.rel);
+            if (!okayproj::ReadText(abs.string(), text)) return Fail("Couldn't read \"" + e.rel + "\".");
+            FileCheck fc = CheckSceneFile(text);
+            if (!fc.ok && fc.loadFailed) return Fail("\"" + e.rel + "\" can't be loaded" + (fc.changed ? " after upgrading it" : "") + ": " + fc.error + ".");
+            if (!fc.ok) return Fail("\"" + e.rel + "\" can't be upgraded: " + fc.error + ".");
+            const int kept = std::min(fc.unknownKept, fc.unknownBefore);
+            if (kept > 0) res.log.push_back(e.rel + ": " + std::to_string(kept) + (kept == 1 ? " record" : " records") + " this version doesn't know (kept as they are).");
+            (e.isPrefab ? res.prefabs : res.scenes)++;
+            for (const std::string& l : fc.log) res.log.push_back(e.rel + ": " + l);
+            for (const std::string& l : fc.losses) {
+                res.losses.push_back(e.rel + ": " + l);
+                res.warnings.push_back(e.rel + ": " + l + " (the old file is in the backup)");
             }
-            if (text != original) {
-                if (ReadOnly(abs)) return Fail("\"" + rel + "\" is read-only, so it can't be upgraded. Make it writable and try again. Nothing was changed.");
+            if (fc.changed) {
+                if (ReadOnly(abs)) return Fail("\"" + e.rel + "\" is read-only, so it can't be upgraded. Make it writable and try again. Nothing was changed.");
                 Change c;
-                std::error_code ec;
-                c.rel = rel; c.size = original.size(); c.mtime = fs::last_write_time(abs, ec);
-                c.hash = Sha256Hex(original); c.original = std::move(original); c.text = std::move(text);
+                c.rel = e.rel; c.size = e.size; c.mtime = e.mtime; c.hash = HashText(text); c.text = std::move(fc.text);
                 changes.push_back(std::move(c));
             }
             return;
         }
-        // project.okayproj last: the format line, "last saved with", and a chosen engine version that can't read the new format
+        // the stamp: project.okayproj last
         {
+            const std::string to = okayver::NormalizeVersion(opt.toVersion);
             const fs::path pf = okayproj::SettingsPath(root.string());   // ProjectSettings/project.okayproj, or the top of an older project
             std::error_code ec;
             std::string old;
             const bool exists = fs::exists(pf, ec) && !fs::is_directory(pf, ec);
             if (exists && !okayproj::ReadText(pf.string(), old)) return Fail("Couldn't read \"project.okayproj\".");
-            std::string text = okayver::SetKeyInText(exists ? old : opt.legacySettings, okayver::FormatKey(), std::to_string(opt.toFormat));
-            const std::string run = okayver::NormalizeVersion(opt.runningVersion);
-            if (!run.empty()) text = okayver::SetStampInText(text, run);
-            std::string sel;
-            if (okayver::FindKeyInText(text, okayver::SelectedKey(), &sel) && okayver::FormatOfVersion(sel) < opt.toFormat)
-                text = run.empty() ? okayver::SetKeyInText(text, okayver::SelectedKey(), "", true) : okayver::SetKeyInText(text, okayver::SelectedKey(), run);
-            if (exists && ReadOnly(pf)) return Fail("\"project.okayproj\" is read-only, so the project's format can't be changed. Make it writable and try again. Nothing was changed.");
-            Change c;
-            c.rel = pf.lexically_relative(root).generic_string(); c.isProject = true; c.existed = exists; c.text = std::move(text);
-            if (exists) { c.size = old.size(); c.mtime = fs::last_write_time(pf, ec); c.hash = Sha256Hex(old); c.original = std::move(old); }
-            changes.push_back(std::move(c));
+            std::string text = exists ? old : opt.legacySettings;
+            if (!to.empty()) text = okayver::SetStampInText(text, to);   // a development build has no version to write
+            if (opt.toFormat > 0) text = okayver::SetKeyInText(text, okayver::FormatKey(), std::to_string(opt.toFormat));
+            if (!exists || text != old) {
+                if (exists && ReadOnly(pf)) return Fail("\"project.okayproj\" is read-only, so the project can't be stamped with the new version. Make it writable and try again. Nothing was changed.");
+                Change c;
+                c.rel = pf.lexically_relative(root).generic_string(); c.isProject = true; c.existed = exists; c.text = text; c.hash = HashText(old);
+                if (exists) { c.size = fs::file_size(pf, ec); c.mtime = fs::last_write_time(pf, ec); }
+                changes.push_back(std::move(c));
+            }
         }
-        for (const Change& c : changes) {
-            res.changed.push_back(c.rel);
-            if (!c.isProject) ++res.rewritten;
-            if (c.existed) { ++res.files; res.bytes += c.size; }
-        }
-        if (!CheckWritableDirs()) return;
-        if (planOnly) { res.ok = true; phase = Phase::Done; return; }
+        if (!changes.empty() && !CheckWritableDirs()) return;
         phase = Phase::Space;
     }
 
     void DoSpace() {
-        if (Hook("space", backupsDir.string())) return Fail("Couldn't check the free space: the disk refused.");
+        if (Hook("space", parent.string())) return Fail("Couldn't check the free space: the disk refused.");
         std::error_code ec;
-        fs::create_directories(backupsDir, ec);
+        if (!fs::is_directory(parent, ec)) return Fail("The folder for the backup, \"" + parent.string() + "\", isn't there.");
         std::string why;
-        if (!fs::is_directory(backupsDir, ec) || !okayproj::CanWriteIn(backupsDir, &why))
-            return Fail("Can't make the backup in \"" + backupsDir.string() + "\" (" + (why.empty() ? std::string("read-only or no permission") : why) + "). Nothing was changed.");
-        const std::uintmax_t need = static_cast<std::uintmax_t>(res.bytes) + opt.spaceMargin;
+        if (!okayproj::CanWriteIn(parent, &why))
+            return Fail("Can't make the backup next to the project: \"" + parent.string() + "\" can't be written (" + (why.empty() ? std::string("read-only or no permission") : why) + "). Nothing was changed.");
+        const std::uintmax_t need = static_cast<std::uintmax_t>(totalBytes) + opt.spaceMargin;
         std::uintmax_t have = static_cast<std::uintmax_t>(-1);
         std::error_code sec;
-        if (opt.availableSpace) have = opt.availableSpace(backupsDir, sec);
-        else { const fs::space_info sp = fs::space(backupsDir, sec); have = sp.available; }
+        if (opt.availableSpace) have = opt.availableSpace(parent, sec);
+        else { const fs::space_info sp = fs::space(parent, sec); have = sp.available; }
         if (!sec && have != static_cast<std::uintmax_t>(-1) && have < need)
             return Fail("There isn't enough free space for the backup: it needs about " + Megabytes(need) + " and only " + Megabytes(have) +
                         " is free where the project is. Free some space and try again. Nothing was changed.");
-        const std::time_t when = opt.now ? opt.now() : std::time(nullptr);
-        finalDir = FreeBackupPath(backupsDir, UpgradeBackupName(when, opt.fromFormat, opt.toFormat));
-        partial = finalDir;
-        partial += ".partial";
         fs::remove_all(partial, ec);   // a leftover of an interrupted run (its name is ours)
         ec.clear();
-        fs::create_directories(partial / BackupFilesDirName(), ec);
+        fs::create_directory(partial, ec);
         if (ec) return Fail("Couldn't start the backup folder \"" + partial.string() + "\": " + ec.message() + ". Nothing was changed.");
         idx = 0;
         phase = Phase::Backup;
     }
 
-    // Copy the original of each file that will change (only those) into the backup.
-    void DoBackup() {
-        if (idx >= changes.size()) { idx = 0; phase = Phase::Verify; return; }
-        const Change& c = changes[idx++];
-        current = c.rel;
-        if (!c.existed) return;
-        if (Hook("backup-copy", c.rel)) return Fail("Couldn't copy \"" + c.rel + "\" to the backup: the disk refused. Nothing in the project was changed.");
-        const fs::path dst = partial / BackupFilesDirName() / fs::path(c.rel);
-        std::error_code ec;
-        fs::create_directories(dst.parent_path(), ec);
-        std::string err;
-        if (!okayproj::WriteTextAtomic(dst.string(), c.original, &err))
-            return Fail("Couldn't write \"" + dst.string() + "\": " + err + " (is the disk full?). Nothing in the project was changed.");
+    void CloseCopy() {
+        if (in.is_open()) in.close();
+        if (out.is_open()) out.close();
+        in.clear(); out.clear();
+        copying = false;
     }
 
-    BackupManifest MakeManifest() const {
-        BackupManifest m;
-        m.version = 2;
-        m.project = name;
-        m.toVersion = okayver::NormalizeVersion(opt.runningVersion);
-        okayver::Stamp st = okayver::ReadProjectStamp(root.string());
-        m.fromVersion = st.version;
-        m.fromFormat = opt.fromFormat;
-        m.toFormat = opt.toFormat;
-        m.mode = "upgrade";
-        m.made = UtcText(opt.now ? opt.now() : std::time(nullptr));
-        m.files = res.files;
-        m.bytes = res.bytes;
-        m.steps = res.steps;
-        for (const Change& c : changes) {
-            if (c.existed) m.changed.push_back({c.rel, c.size, c.hash});
-            else m.created.push_back(c.rel);
+    void DoBackup() {
+        if (idx >= entries.size()) { idx = 0; phase = Phase::Verify; return; }
+        Entry& e = entries[idx];
+        current = e.rel;
+        std::error_code ec;
+        const fs::path src = Abs(e.rel), dst = partial / fs::path(e.rel);
+        if (!copying) {
+            if (Hook("backup-copy", e.rel)) return Fail("Couldn't copy \"" + e.rel + "\" to the backup: the disk refused. Nothing in the project was changed.");
+            if (e.isDir) {
+                fs::create_directories(dst, ec);
+                if (ec) return Fail("Couldn't make the backup folder \"" + dst.string() + "\": " + ec.message() + ". Nothing in the project was changed.");
+                ++madeEntries; ++idx; return;
+            }
+            if (e.isLink) {
+                fs::create_directories(dst.parent_path(), ec);
+                ec.clear();
+                fs::copy_symlink(src, dst, ec);
+                if (ec) res.warnings.push_back("The link \"" + e.rel + "\" was not copied into the backup (" + ec.message() + ").");
+                else ++madeEntries;
+                ++idx; return;
+            }
+            fs::create_directories(dst.parent_path(), ec);
+            ec.clear();
+            errno = 0;
+            in.open(src, std::ios::binary);
+            if (!in) return Fail("Couldn't read \"" + e.rel + "\" for the backup: " + ErrnoText() + ". Nothing in the project was changed.");
+            errno = 0;
+            out.open(dst, std::ios::binary | std::ios::trunc);
+            if (!out) return Fail("Couldn't write \"" + dst.string() + "\": " + ErrnoText() + ". Nothing in the project was changed.");
+            copying = true; copyDone = 0; copyHash = Fnv{};
         }
-        return m;
+        const std::uint64_t want = std::min<std::uint64_t>(buf.size(), e.size - copyDone);
+        if (want > 0) {
+            in.read(buf.data(), static_cast<std::streamsize>(want));
+            const std::streamsize got = in.gcount();
+            if (got <= 0 || in.bad()) return Fail("Couldn't read \"" + e.rel + "\" for the backup (it changed while it was being copied?). Nothing in the project was changed.");
+            out.write(buf.data(), got);
+            if (!out) return Fail("Couldn't write \"" + dst.string() + "\": " + ErrnoText() + " (is the disk full?). Nothing in the project was changed.");
+            copyHash.Update(buf.data(), static_cast<std::size_t>(got));
+            copyDone += static_cast<std::uint64_t>(got);
+            copiedBytes += static_cast<std::uint64_t>(got);
+        }
+        if (copyDone < e.size) return;
+        // the file is in; it must also have ended where it was when the project was scanned
+        char probe;
+        in.read(&probe, 1);
+        const bool grew = in.gcount() > 0;
+        out.flush();
+        const bool wrote = static_cast<bool>(out);
+        CloseCopy();
+        if (!wrote) return Fail("Couldn't write \"" + dst.string() + "\": " + ErrnoText() + " (is the disk full?). Nothing in the project was changed.");
+        if (grew) return Fail("\"" + e.rel + "\" changed while it was being copied. Close any program that is using the project and try again. Nothing in the project was changed.");
+        e.hash = copyHash.h;
+        fs::last_write_time(dst, e.mtime, ec);   // best effort: the copy keeps its date
+        ++copiedFiles; ++madeEntries; ++idx;
+    }
+
+    std::string ManifestText() const {
+        std::string t = std::string(kManifestMagic) + "\n";
+        t += "project=" + name + "\n";
+        t += "from=" + okayver::NormalizeVersion(opt.fromVersion) + "\n";
+        t += "to=" + okayver::NormalizeVersion(opt.toVersion) + "\n";
+        t += std::string("mode=") + (opt.migrate ? "upgrade" : "backup") + "\n";
+        t += "made=" + NowUtc() + "\n";
+        t += "files=" + std::to_string(copiedFiles) + "\n";
+        t += "bytes=" + std::to_string(copiedBytes) + "\n";
+        for (const Change& c : changes) {
+            if (c.existed) t += "changed=" + std::to_string(c.size) + " " + Hex(c.hash) + " " + Esc(c.rel) + "\n";
+            else t += "created=" + Esc(c.rel) + "\n";
+        }
+        return t;
     }
 
     void DoVerify() {
-        if (Hook("backup-verify", partial.string())) return Fail("Couldn't check the backup: the disk refused. Nothing in the project was changed.");
-        for (const Change& c : changes) {   // each copy must read back exactly, and the file must not have changed since it was checked
+        std::error_code ec;
+        if (idx == 0 && Hook("backup-verify", partial.string())) return Fail("Couldn't check the backup: the disk refused. Nothing in the project was changed.");
+        for (int n = 0; n < 256 && idx < entries.size(); ++n, ++idx) {
+            const Entry& e = entries[idx];
+            if (e.isLink) continue;
+            const fs::path dst = partial / fs::path(e.rel);
+            current = e.rel;
+            if (e.isDir) {
+                if (!fs::is_directory(dst, ec)) return Fail("The backup is missing the folder \"" + e.rel + "\". Nothing in the project was changed.");
+            } else {
+                const std::uintmax_t sz = fs::is_regular_file(dst, ec) ? fs::file_size(dst, ec) : static_cast<std::uintmax_t>(-1);
+                if (ec || sz != e.size) return Fail("The backup copy of \"" + e.rel + "\" came out the wrong size. Nothing in the project was changed.");
+            }
+        }
+        if (idx < entries.size()) return;
+        std::uint64_t count = 0;
+        for (fs::recursive_directory_iterator it(partial, ec), end; !ec && it != end; it.increment(ec)) ++count;
+        if (ec || count != madeEntries) return Fail("The backup holds " + std::to_string(count) + " items but " + std::to_string(madeEntries) + " were copied. Nothing in the project was changed.");
+        for (const Change& c : changes) {   // what will be rewritten must be in the backup exactly, and must not have changed since it was checked
             if (!c.existed) continue;
-            std::string copy, now;
-            if (!okayproj::ReadText((partial / BackupFilesDirName() / fs::path(c.rel)).string(), copy) || copy.size() != c.size || Sha256Hex(copy) != c.hash)
-                return Fail("The backup copy of \"" + c.rel + "\" doesn't match the original. Nothing in the project was changed.");
-            if (!okayproj::ReadText(Abs(c.rel).string(), now) || Sha256Hex(now) != c.hash)
+            std::string text;
+            if (!okayproj::ReadText((partial / fs::path(c.rel)).string(), text) || HashText(text) != c.hash)
+                return Fail("\"" + c.rel + "\" changed while it was being backed up. Close any program that is using the project and try again. Nothing in the project was changed.");
+            const auto it = std::lower_bound(entries.begin(), entries.end(), c.rel, [](const Entry& e, const std::string& r) { return e.rel < r; });
+            if (it == entries.end() || it->rel != c.rel || it->hash != c.hash)
                 return Fail("\"" + c.rel + "\" changed while it was being backed up. Close any program that is using the project and try again. Nothing in the project was changed.");
         }
+        if (Hook("backup-manifest", partial.string())) return Fail("Couldn't finish the backup: the disk refused. Nothing in the project was changed.");
         std::string err;
-        if (Hook("backup-manifest", partial.string()) || !okayproj::WriteTextAtomic((partial / BackupManifestName()).string(), ManifestText(MakeManifest()), &err))
-            return Fail("Couldn't finish the backup" + (err.empty() ? std::string(": the disk refused.") : ": " + err) + " Nothing in the project was changed.");
-        {   // the report of what the upgrade changes and loses, beside the manifest: part of a finished backup
+        fs::create_directories(partial / ".okay", ec);
+        if (!okayproj::WriteTextAtomic((partial / kManifestRel).string(), ManifestText(), &err)) return Fail("Couldn't finish the backup: " + err + " Nothing in the project was changed.");
+        if (opt.migrate) {   // the report of what the upgrade changes and loses, beside the manifest: part of a finished backup
             Result plan = res;
+            for (const Change& c : changes) { plan.changed.push_back(c.rel); if (!c.isProject) ++plan.rewritten; }
             plan.backupDir = finalDir.string();
-            if (Hook("backup-report", partial.string()) || !okayproj::WriteTextAtomic((partial / kReportName).string(), UpgradeReportText(opt, plan, MakeManifest().made), &err))
-                return Fail("Couldn't finish the backup" + (err.empty() ? std::string(": the disk refused.") : ": " + err) + " Nothing in the project was changed.");
+            if (Hook("backup-report", partial.string())) return Fail("Couldn't finish the backup: the disk refused. Nothing in the project was changed.");
+            if (!okayproj::WriteTextAtomic((partial / kReportRel).string(), UpgradeReportText(opt, plan, NowUtc()), &err)) return Fail("Couldn't finish the backup: " + err + " Nothing in the project was changed.");
+            reportWritten = true;
         }
         if (Hook("backup-rename", partial.string())) return Fail("Couldn't finish the backup: the disk refused. Nothing in the project was changed.");
-        std::error_code ec;
+        finalDir = FreeBackupPath(parent, BackupFolderName(name, opt.fromVersion, opt.toVersion));   // the name may have been taken meanwhile
         fs::rename(partial, finalDir, ec);
         if (ec) return Fail("Couldn't finish the backup folder \"" + finalDir.string() + "\": " + ec.message() + ". Nothing in the project was changed.");
         renamed = true;
         res.backupDir = finalDir.string();
-        res.reportPath = (finalDir / kReportName).string();
+        if (reportWritten) res.reportPath = (finalDir / kReportRel).string();
+        res.files = copiedFiles;
+        res.bytes = copiedBytes;
         idx = 0;
-        phase = Phase::Applying;
+        phase = opt.migrate ? Phase::Applying : Phase::Done;
+        if (phase == Phase::Done) res.ok = true;
     }
 
     void DoApply() {
-        if (idx >= changes.size()) { res.ok = true; phase = Phase::Done; return; }
+        if (idx >= changes.size()) {
+            for (const Change& c : changes) { res.changed.push_back(c.rel); if (!c.isProject) ++res.rewritten; }
+            res.ok = true;
+            phase = Phase::Done;
+            return;
+        }
         const std::size_t k = idx;
         const Change& c = changes[k];
         const fs::path target = Abs(c.rel);
@@ -638,7 +767,6 @@ struct UpgradeJob::Impl {
             return Fail("\"" + c.rel + "\" appeared while the project was being upgraded. Close any program that is using the project and try again.");
         }
         std::string err;
-        if (!c.existed) fs::create_directories(target.parent_path(), ec);
         if (!okayproj::WriteTextAtomic(target.string(), c.text, &err)) return Fail(err);
         applied.push_back(k);
         ++idx;
@@ -648,18 +776,22 @@ struct UpgradeJob::Impl {
         Progress p;
         p.phase = phase;
         p.file = current;
+        const double wScan = 0.05, wCheck = opt.migrate ? 0.15 : 0.0, wBackup = 0.60, wVerify = 0.10, wApply = opt.migrate ? 0.10 : 0.0;
+        const double sum = wScan + wCheck + wBackup + wVerify + wApply;
         auto ratio = [](double a, double b) { return b > 0 ? std::min(1.0, a / b) : 1.0; };
-        const double n = static_cast<double>(changes.size());
+        double f = 0;
         switch (phase) {
-            case Phase::Scanning: p.fraction = 0.0; break;
-            case Phase::Checking: p.done = idx; p.total = candidates.size(); p.fraction = 0.05 + 0.55 * ratio((double)idx, (double)candidates.size()); break;
-            case Phase::Space: p.fraction = 0.6; break;
-            case Phase::Backup: p.done = idx; p.total = changes.size(); p.fraction = 0.6 + 0.2 * ratio((double)idx, n); break;
-            case Phase::Verify: p.fraction = 0.8; break;
-            case Phase::Applying: p.done = idx; p.total = changes.size(); p.fraction = 0.85 + 0.15 * ratio((double)idx, n); break;
-            case Phase::Done: p.done = p.total = changes.size(); p.fraction = 1.0; break;
-            case Phase::Failed: p.fraction = 0.0; break;
+            case Phase::Scanning: p.done = entries.size(); f = 0; break;
+            case Phase::Checking: p.done = idx; p.total = candidates.size(); f = wScan + wCheck * ratio((double)idx, (double)candidates.size()); break;
+            case Phase::Space: f = wScan + wCheck; break;
+            case Phase::Backup: p.done = copiedFiles; p.total = totalFiles;
+                f = wScan + wCheck + wBackup * (totalBytes > 0 ? ratio((double)copiedBytes, (double)totalBytes) : ratio((double)idx, (double)entries.size())); break;
+            case Phase::Verify: p.done = idx; p.total = entries.size(); f = wScan + wCheck + wBackup + wVerify * ratio((double)idx, (double)entries.size()); break;
+            case Phase::Applying: p.done = idx; p.total = changes.size(); f = wScan + wCheck + wBackup + wVerify + wApply * ratio((double)idx, (double)changes.size()); break;
+            case Phase::Done: p.done = p.total = changes.size(); f = sum; break;
+            case Phase::Failed: f = 0; break;
         }
+        p.fraction = phase == Phase::Failed ? 0.0 : std::min(1.0, f / sum);
         return p;
     }
 };
@@ -679,11 +811,130 @@ bool UpgradeJob::Finished() const { return m->Finished(); }
 Progress UpgradeJob::progress() const { return m->Prog(); }
 const Result& UpgradeJob::result() const { return m->res; }
 
-Result PlanUpgrade(const Options& opt) {
-    UpgradeJob::Impl impl(opt);
-    impl.planOnly = true;
-    while (!impl.Finished()) impl.Unit();
-    return impl.res;
+// ---- backups --------------------------------------------------------------------------------------------------------------
+
+std::vector<BackupInfo> ListBackups(const std::string& projectDir) {
+    std::vector<BackupInfo> out;
+    fs::path root = fs::path(projectDir).lexically_normal();
+    if (root.filename().empty()) root = root.parent_path();
+    const std::string prefix = root.filename().string() + " (backup";
+    std::error_code ec;
+    for (fs::directory_iterator it(root.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e2;
+        if (!it->is_directory(e2)) continue;
+        const std::string nm = it->path().filename().string();
+        if (nm.compare(0, prefix.size(), prefix) != 0) continue;
+        if (nm.size() > 8 && nm.compare(nm.size() - 8, 8, ".partial") == 0) continue;   // unfinished: never offered
+        BackupInfo b;
+        b.dir = it->path();
+        b.name = nm;
+        const Manifest m = ReadManifest(b.dir);
+        b.restorable = m.ok;
+        b.fromVersion = m.from; b.toVersion = m.to; b.made = m.made; b.mode = m.mode;
+        b.files = m.files; b.bytes = m.bytes;
+        for (const ManifestFile& f : m.changed) b.changed.push_back(f.rel);
+        b.created = m.created;
+        out.push_back(std::move(b));
+    }
+    std::sort(out.begin(), out.end(), [](const BackupInfo& a, const BackupInfo& b) { return a.name < b.name; });
+    return out;
+}
+
+bool DeleteBackup(const BackupInfo& backup, const std::string& projectDir, std::string* error) {
+    auto fail = [&](const std::string& m) { if (error) *error = m; return false; };
+    fs::path root = okayproj::Absolute(fs::path(projectDir));
+    if (root.filename().empty()) root = root.parent_path();
+    const fs::path dir = okayproj::Absolute(backup.dir);
+    const std::string prefix = root.filename().string() + " (backup";
+    std::error_code ec;
+    if (projectDir.empty() || backup.dir.empty() || !fs::is_directory(dir, ec)) return fail("The backup folder isn't there any more.");
+    if (RootKey(dir.parent_path().string()) != RootKey(root.parent_path().string()) || RootKey(dir.string()) == RootKey(root.string()) ||
+        dir.filename().string().compare(0, prefix.size(), prefix) != 0)
+        return fail("\"" + dir.string() + "\" isn't a backup of this project, so it was not deleted.");
+    if (!fs::is_regular_file(dir / kManifestRel, ec))
+        return fail("\"" + dir.filename().string() + "\" wasn't made by the editor (it has no backup marker), so it is not deleted from here. Nothing was deleted.");
+    fs::remove_all(dir, ec);
+    if (ec || fs::exists(dir))
+        return fail("Couldn't delete all of \"" + dir.string() + "\"" + (ec ? ": " + ec.message() : std::string()) + ". Some files may be left; delete the rest by hand.");
+    return true;
+}
+
+RestoreResult RestoreBackup(const BackupInfo& backup, const std::string& projectDir, const FailHook& fail) {
+    RestoreResult r;
+    auto hook = [&](const std::string& what) { return fail && fail("restore", what); };
+    const Manifest m = ReadManifest(backup.dir);
+    if (!m.ok) { r.error = "\"" + backup.dir.string() + "\" isn't a backup this editor made, so it can't be restored automatically. Its files are all there to copy by hand."; return r; }
+    const fs::path root = fs::path(projectDir);
+    std::error_code ec;
+    if (!fs::is_directory(root, ec)) { r.error = "The project folder isn't there."; return r; }
+    if (m.mode == "backup") { r.error = "This backup was made before opening a newer project as it is. Nothing was rewritten, so there is nothing to restore."; return r; }
+
+    // 1. the backup itself must be whole
+    std::vector<std::string> texts;
+    for (const ManifestFile& f : m.changed) {
+        std::string t;
+        if (!okayproj::ReadText((backup.dir / fs::path(f.rel)).string(), t) || t.size() != f.size || HashText(t) != f.hash) {
+            r.error = "The backup is damaged: \"" + f.rel + "\" is missing or doesn't match. Nothing was changed.";
+            return r;
+        }
+        texts.push_back(std::move(t));
+    }
+    // 2. everything about to be replaced is kept first
+    fs::path side = root / ".okay" / "backups" / "restore-1";
+    for (int n = 2; fs::exists(side, ec) && n < 1000; ++n) side = root / ".okay" / "backups" / ("restore-" + std::to_string(n));
+    r.sideCopyDir = side.string();
+    std::set<std::string> hadBefore;
+    auto saveSide = [&](const std::string& rel) {
+        const fs::path target = root / fs::path(rel);
+        if (!fs::exists(target, ec)) return true;
+        if (hook(rel)) return false;
+        std::error_code e2;
+        fs::create_directories((side / fs::path(rel)).parent_path(), e2);
+        okay::CopyFileOver(target, side / fs::path(rel), e2);
+        if (e2) return false;
+        hadBefore.insert(rel);
+        return true;
+    };
+    for (const ManifestFile& f : m.changed) if (!saveSide(f.rel)) { fs::remove_all(side, ec); r.error = "Couldn't keep a copy of \"" + f.rel + "\" before replacing it. Nothing was changed."; return r; }
+    for (const std::string& c : m.created) if (!saveSide(c)) { fs::remove_all(side, ec); r.error = "Couldn't keep a copy of \"" + c + "\" before removing it. Nothing was changed."; return r; }
+
+    // 3. put the files back; on a failure put the kept copies back
+    std::vector<std::string> done;
+    auto undo = [&]() {
+        for (std::size_t i = done.size(); i-- > 0;) {
+            const fs::path target = root / fs::path(done[i]);
+            std::error_code e2;
+            if (hadBefore.count(done[i])) okay::CopyFileOver(side / fs::path(done[i]), target, e2);   // plain copy_file fails over a file on Windows (MinGW)
+            else fs::remove(target, e2);
+        }
+    };
+    for (std::size_t i = 0; i < m.changed.size(); ++i) {
+        const std::string& rel = m.changed[i].rel;
+        const fs::path target = root / fs::path(rel);
+        std::string err;
+        fs::create_directories(target.parent_path(), ec);
+        if (hook(rel) || !okayproj::WriteTextAtomic(target.string(), texts[i], &err)) {
+            undo();
+            fs::remove_all(side, ec);
+            r.error = "Couldn't restore \"" + rel + "\"" + (err.empty() ? std::string(".") : ": " + err) + " The files were put back as they were before the restore.";
+            return r;
+        }
+        done.push_back(rel);
+        ++r.restored;
+    }
+    for (const std::string& rel : m.created) {
+        const fs::path target = root / fs::path(rel);
+        if (!fs::exists(target, ec)) continue;
+        if (hook(rel)) { undo(); fs::remove_all(side, ec); r.error = "Couldn't remove \"" + rel + "\". The files were put back as they were before the restore."; return r; }
+        fs::remove(target, ec);
+        if (ec) { const std::string why = ec.message(); undo(); fs::remove_all(side, ec); r.error = "Couldn't remove \"" + rel + "\": " + why + ". The files were put back as they were before the restore."; return r; }
+        done.push_back(rel);
+        ++r.removed;
+    }
+    r.ok = true;
+    r.note = "Put back " + std::to_string(r.restored) + (r.restored == 1 ? " file" : " files") +
+             (r.removed ? " and removed " + std::to_string(r.removed) : std::string()) + ". The files that were replaced are kept in \"" + side.string() + "\".";
+    return r;
 }
 
 // ---- tidying the folders --------------------------------------------------------------------------------------------------
@@ -899,7 +1150,7 @@ std::string ContentHash(const fs::path& p, std::uint64_t& size, bool& ok) {
     std::string t;
     ok = okayproj::ReadText(p.string(), t);
     size = t.size();
-    return LegacyHash(t);   // the tidy's backup still writes a version-1 manifest (shared/ProjectBackups.hpp)
+    return Hex(HashText(t));
 }
 
 }  // namespace
@@ -1004,7 +1255,7 @@ TidyResult ApplyTidy(const TidyPlan& plan, const TidyOptions& opt) {
     std::string name = root.filename().string();
     if (name.empty()) name = root.parent_path().filename().string();
     const fs::path bdir = FreeBackupPath(parent, name + " (backup before tidy)");
-    std::string manifest = std::string(kLegacyBackupMagic) + "\nproject=" + name + "\nfrom=\nto=\nmode=tidy\nmade=" + UtcText(std::time(nullptr)) + "\n";
+    std::string manifest = std::string(kManifestMagic) + "\nproject=" + name + "\nfrom=\nto=\nmode=tidy\nmade=" + NowUtc() + "\n";
     std::uint64_t bytes = 0;
     auto dropBackup = [&]() { std::error_code e2; fs::remove_all(bdir, e2); };
     for (const std::string& rel : backupRels) {
@@ -1017,15 +1268,15 @@ TidyResult ApplyTidy(const TidyPlan& plan, const TidyOptions& opt) {
         const std::string h1 = ContentHash(src, s1, ok1), h2 = ContentHash(dst, s2, ok2);
         if (e2 || !ok1 || !ok2 || s1 != s2 || h1 != h2) { dropBackup(); return fail("Couldn't make the backup of \"" + rel + "\"" + (e2 ? ": " + e2.message() : std::string(".")), "Nothing was changed."); }
         bytes += s1;
-        manifest += "changed=" + std::to_string(s1) + " " + h1 + " " + EscapeManifestPath(rel) + "\n";
+        manifest += "changed=" + std::to_string(s1) + " " + h1 + " " + Esc(rel) + "\n";
     }
-    for (const TidyMove& m : plan.moves) manifest += "created=" + EscapeManifestPath(m.to) + "\n";
+    for (const TidyMove& m : plan.moves) manifest += "created=" + Esc(m.to) + "\n";
     manifest += "files=" + std::to_string(backupRels.size()) + "\nbytes=" + std::to_string(bytes) + "\n";
     {
         std::string err;
         std::error_code e2;
-        fs::create_directories((bdir / LegacyManifestRel()).parent_path(), e2);
-        if (hook("tidy-backup", "manifest") || !okayproj::WriteTextAtomic((bdir / LegacyManifestRel()).string(), manifest, &err)) {
+        fs::create_directories((bdir / kManifestRel).parent_path(), e2);
+        if (hook("tidy-backup", "manifest") || !okayproj::WriteTextAtomic((bdir / kManifestRel).string(), manifest, &err)) {
             dropBackup();
             return fail("Couldn't finish the backup" + (err.empty() ? std::string(".") : ": " + err), "Nothing was changed.");
         }
@@ -1126,20 +1377,29 @@ void ProjectGate::NoteKeepRequest(const std::string& scene, const std::string& f
     ++revision_;
 }
 
+int ProjectGate::RunningFormat() const { return env_.format > 0 ? env_.format : okayver::kProjectFormat; }
+
+namespace {
+// Why a project's format can't be judged ("" when it can): an unreadable format line, or a project file that can't be read.
+std::string FormatProblem(const okayver::Stamp& st) {
+    if (!st.error.empty()) return st.error + " So its project format can't be checked.";
+    if (st.formatUnreadable) return "Its project format line (project_format=) in project.okayproj isn't a format number.";
+    return "";
+}
+}  // namespace
+
 bool ProjectGate::MayLoad(const std::string& scene, std::string* why) {
     const std::string root = ProjectRootForScene(scene);
     if (root.empty() || IsCleared(root)) return true;
     const okayver::Stamp st = okayver::ReadProjectStamp(root);
-    const okayver::Decision d = okayver::Decide(st.version, env_.running);
-    if (d == okayver::Decision::Same || d == okayver::Decision::SamePatchLine || d == okayver::Decision::DevBuild ||
-        (IsKept(root) && (d == okayver::Decision::Older || d == okayver::Decision::Unknown))) {
-        MarkCleared(root);
-        return true;
-    }
+    const okayver::FormatDecision d = okayver::DecideFormat(st.format, RunningFormat());
+    if (d == okayver::FormatDecision::Same) { MarkCleared(root); return true; }
     if (why) {
-        *why = d == okayver::Decision::Newer ? "This project was last saved by " + okayver::DisplayVersion(st.version) + ", which is newer than this editor, and you haven't chosen how to open it yet."
-             : d == okayver::Decision::Older ? "This project was made with " + okayver::DisplayVersion(st.version) + " and you haven't chosen whether to upgrade it yet."
-                                             : "This project has no version recorded and you haven't chosen whether to upgrade it yet.";
+        const std::string problem = FormatProblem(st);
+        *why = !problem.empty() ? problem
+             : d == okayver::FormatDecision::Newer ? "This project uses project format " + std::to_string(st.format) + ", which is newer than this editor reads (format " +
+                                                    std::to_string(RunningFormat()) + "), and you haven't chosen what to do yet."
+                                                  : "This project uses an older project format (" + std::to_string(st.format) + ") and you haven't chosen whether to upgrade it yet.";
         *why += " Open it from File > Open Project Folder.";
     }
     return false;
@@ -1150,25 +1410,14 @@ void ProjectGate::Open(const std::string& scene, std::function<void()> proceed, 
     const std::string root = ProjectRootForScene(scene);
     if (root.empty() || IsCleared(root)) { if (proceed) proceed(); return; }
     const okayver::Stamp st = okayver::ReadProjectStamp(root);
-    const okayver::Decision d = okayver::Decide(st.version, env_.running);
-    switch (d) {
-        case okayver::Decision::Same:
-        case okayver::Decision::SamePatchLine:   // another patch of this line: formats never change in a patch, so nothing to ask
-        case okayver::Decision::DevBuild:
+    proceed_ = std::move(proceed); cancel_ = std::move(cancel);
+    switch (okayver::DecideFormat(st.format, RunningFormat())) {
+        case okayver::FormatDecision::Same:   // whatever version saved it: no question, no backup, nothing written
             MarkCleared(root);
-            proceed_ = std::move(proceed); cancel_ = std::move(cancel);
             ProceedOrTidy(root, scene);
             return;
-        case okayver::Decision::Older:
-        case okayver::Decision::Unknown:
-            if (IsKept(root)) { MarkCleared(root); proceed_ = std::move(proceed); cancel_ = std::move(cancel); ProceedOrTidy(root, scene); return; }
-            proceed_ = std::move(proceed); cancel_ = std::move(cancel);
-            Ask(d == okayver::Decision::Older ? PromptKind::Older : PromptKind::Unknown, root, scene, st.version);
-            return;
-        case okayver::Decision::Newer:
-            proceed_ = std::move(proceed); cancel_ = std::move(cancel);
-            Ask(PromptKind::Newer, root, scene, st.version);
-            return;
+        case okayver::FormatDecision::Older: Ask(PromptKind::Older, root, scene, st); return;
+        case okayver::FormatDecision::Newer: Ask(PromptKind::Newer, root, scene, st); return;
     }
 }
 
@@ -1177,40 +1426,49 @@ void ProjectGate::Upgrade(const std::string& scene, std::function<void()> done) 
     const std::string root = ProjectRootForScene(scene);
     if (root.empty()) return;
     const okayver::Stamp st = okayver::ReadProjectStamp(root);
+    if (okayver::DecideFormat(st.format, RunningFormat()) != okayver::FormatDecision::Older) return;   // nothing to upgrade, or too new
     proceed_ = std::move(done);
     cancel_ = nullptr;
-    Ask(st.version.empty() ? PromptKind::Unknown : PromptKind::Older, root, scene, st.version);
-    StartJob(true);
+    Ask(PromptKind::Older, root, scene, st);
+    StartJob();
 }
 
-void ProjectGate::Ask(PromptKind k, const std::string& root, const std::string& scene, const std::string& version) {
+void ProjectGate::Ask(PromptKind k, const std::string& root, const std::string& scene, const okayver::Stamp& st) {
     prompt_ = Prompt{};
     prompt_.kind = k;
     prompt_.root = root;
     prompt_.scene = scene;
     prompt_.projectName = fs::path(root).filename().string();
-    prompt_.projectVersion = version;
+    prompt_.projectVersion = st.version;
     prompt_.runningVersion = okayver::NormalizeVersion(env_.running);
-    if (k == PromptKind::Older && env_.launcherDir && !env_.launcherDir().empty())
-        prompt_.keepTarget = okayver::ResolveKeepTarget(version, okayver::InstalledVersions(env_.launcherDir()));
+    prompt_.projectFormat = st.format;
+    prompt_.runningFormat = RunningFormat();
+    if (k == PromptKind::Newer) prompt_.formatProblem = FormatProblem(st);
+    if (k == PromptKind::Older) {
+        prompt_.changes = okayver::FormatChangeLines(st.format, prompt_.runningFormat);
+        if (env_.launcherDir && !env_.launcherDir().empty())
+            prompt_.keepTarget = okayver::NewestReadingFormat(okayver::InstalledVersions(env_.launcherDir()), st.format, prompt_.runningVersion);
+    }
 }
 
-void ProjectGate::StartJob(bool migrate) {
+void ProjectGate::StartJob() {
     Options o;
     o.projectDir = prompt_.root;
     o.fromVersion = prompt_.projectVersion;
     o.toVersion = prompt_.runningVersion;
-    o.migrate = migrate;
+    o.toFormat = prompt_.runningFormat;
     if (env_.legacySettings) o.legacySettings = env_.legacySettings();
     if (env_.outputDirs) o.skipDirs = env_.outputDirs(prompt_.root);
     o.fail = env_.fail;
     o.availableSpace = env_.availableSpace;
     job_ = std::make_unique<UpgradeJob>(std::move(o));
-    const std::string root = prompt_.root, scene = prompt_.scene, name = prompt_.projectName, from = prompt_.projectVersion, run = prompt_.runningVersion;
+    Prompt keep = std::move(prompt_);
     prompt_ = Prompt{};
     prompt_.kind = PromptKind::Working;
-    prompt_.root = root; prompt_.scene = scene; prompt_.projectName = name; prompt_.projectVersion = from; prompt_.runningVersion = run;
-    prompt_.backupOnly = !migrate;
+    prompt_.root = keep.root; prompt_.scene = keep.scene; prompt_.projectName = keep.projectName;
+    prompt_.projectVersion = keep.projectVersion; prompt_.runningVersion = keep.runningVersion;
+    prompt_.projectFormat = keep.projectFormat; prompt_.runningFormat = keep.runningFormat;
+    prompt_.changes = std::move(keep.changes);
 }
 
 void ProjectGate::Finish(bool proceed) {
@@ -1223,10 +1481,10 @@ void ProjectGate::Finish(bool proceed) {
 }
 
 void ProjectGate::KeepVersion() {
-    const std::string ver = prompt_.projectVersion;
     const fs::path launcher = env_.launcherDir ? env_.launcherDir() : fs::path();
-    // "Keep v2.850.x": the newest installed editor of the project's line (a 2.850.0 project keeps 2.850.1 if that is installed)
-    const std::string target = ver.empty() || launcher.empty() ? std::string() : okayver::ResolveKeepTarget(ver, okayver::InstalledVersions(launcher));
+    // "Keep using vX": the newest installed editor that reads the project's format (looked for again: it may have been installed since)
+    const std::string target = launcher.empty() ? std::string()
+                             : okayver::NewestReadingFormat(okayver::InstalledVersions(launcher), prompt_.projectFormat, prompt_.runningVersion);
     if (!target.empty()) {
         Launch l;
         const fs::path exe = okayver::InstalledEditorPath(launcher, target);
@@ -1240,23 +1498,20 @@ void ProjectGate::KeepVersion() {
         return;
     }
     prompt_.kind = PromptKind::NotInstalled;
-    prompt_.message = okayver::LineLabel(ver) + " is not installed. Open the OkaySpace launcher > Versions to install it.";
+    prompt_.message = "No installed editor reads project format " + std::to_string(prompt_.projectFormat) +
+                      (prompt_.projectVersion.empty() ? std::string() : " (" + okayver::DisplayVersion(prompt_.projectVersion) + " last saved it)") +
+                      ". Open the OkaySpace launcher > Versions to install one.";
 }
 
 void ProjectGate::Answer(Choice c) {
     switch (prompt_.kind) {
         case PromptKind::Older:
-            if (c == Choice::Upgrade) StartJob(true);
+            if (c == Choice::Upgrade) StartJob();
             else if (c == Choice::Keep) KeepVersion();
             else if (c == Choice::Cancel) Finish(false);
             return;
-        case PromptKind::Unknown:
-            if (c == Choice::Upgrade) StartJob(true);
-            else if (c == Choice::Cancel) Finish(false);
-            return;
         case PromptKind::Newer:
-            if (c == Choice::OpenAnyway) StartJob(false);
-            else if (c == Choice::UpdateEditor) { update_ = true; Finish(false); }
+            if (c == Choice::UpdateEditor) { update_ = true; Finish(false); }
             else if (c == Choice::Cancel) Finish(false);
             return;
         case PromptKind::NotInstalled:
@@ -1269,8 +1524,8 @@ void ProjectGate::Answer(Choice c) {
         case PromptKind::Done:
             if (c == Choice::Continue) {
                 MarkCleared(prompt_.root);
-                if (prompt_.backupOnly) Finish(true);   // a newer project opened as it is: its folders are left alone too
-                else { const std::string root = prompt_.root, scene = prompt_.scene; ProceedOrTidy(root, scene); }
+                const std::string root = prompt_.root, scene = prompt_.scene;
+                ProceedOrTidy(root, scene);
             }
             return;
         case PromptKind::Tidy:

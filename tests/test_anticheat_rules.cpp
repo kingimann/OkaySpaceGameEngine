@@ -456,7 +456,7 @@ void TestServerValidation() {
     // A recorded two-button macro: the same four presses with identical timing, replayed.
     {
         CheatDetector d = make();
-        const double at[4] = {0.0, 0.15, 0.35, 0.45};
+        const double at[4] = {0.0, 0.15, 0.35, 0.5};
         for (int cyc = 0; cyc < 12; ++cyc)
             for (int k = 0; k < 4; ++k) { const double t = 10.0 + cyc * 0.6 + at[k]; d.OnPress(1, k % 2 ? 7 : 6, t, t); }
         CHECK(d.Count(1, DetectKind::MacroPattern) >= 1);
@@ -470,7 +470,7 @@ void TestServerValidation() {
             CheatDetector d = make();
             std::mt19937 g((unsigned)seed);
             std::uniform_real_distribution<double> j(-0.04, 0.04);
-            const double at[4] = {0.0, 0.15, 0.35, 0.45};
+            const double at[4] = {0.0, 0.15, 0.35, 0.5};
             for (int cyc = 0; cyc < 60; ++cyc)
                 for (int k = 0; k < 4; ++k) {
                     const double t = std::round((10.0 + cyc * 0.6 + at[k] + j(g)) * 60.0) / 60.0;
@@ -491,7 +491,7 @@ void TestServerValidation() {
         CheatDetector d = make();
         std::string e;
         CHECK(d.settings.ParseLine("macroPatternRepeats", "0", &e));
-        const double at[4] = {0.0, 0.15, 0.35, 0.45};
+        const double at[4] = {0.0, 0.15, 0.35, 0.5};
         for (int cyc = 0; cyc < 12; ++cyc)
             for (int k = 0; k < 4; ++k) { const double t = 10.0 + cyc * 0.6 + at[k]; d.OnPress(1, k % 2 ? 7 : 6, t, t); }
         CHECK(d.Count(1, DetectKind::MacroPattern) == 0);

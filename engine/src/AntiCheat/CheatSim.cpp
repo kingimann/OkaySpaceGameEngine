@@ -852,7 +852,7 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
                 (handFlagged ? "; a human-like presser was flagged too (HARMED)" : "; a human-like presser was left alone"));
             if (handFlagged) res.honestHarmed = true;
         } else if (res.name == "automation") {
-            // A recorded macro: Use, Reload, Use, Reload at ticks 0, 3, 7, 9 of every 12 (exactly), replayed 12 times. Each
+            // A recorded macro: Use, Reload, Use, Reload at ticks 0, 3, 7, 10 of every 12 (exactly), replayed 12 times. Each
             // button on its own is irregular enough for the regularity check; the repeated sequence is what gives it away.
             const std::string pawn = "sp/" + std::to_string(rogue.id) + "/1";
             GameObject* body = srv->scene.CreateGameObject("RoguePawn");
@@ -867,7 +867,7 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
                     const std::uint32_t ph = (t - startTick) % 12;
                     std::uint32_t bits = 0;
                     if (ph == 0 || ph == 7) bits = 1u << 6;   // Use
-                    if (ph == 3 || ph == 9) bits = 1u << 7;   // Reload
+                    if (ph == 3 || ph == 10) bits = 1u << 7;   // Reload
                     rogue.Input(pawn, t, ++seq, bits);
                     if (bits) ++presses;
                 }
@@ -883,7 +883,7 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
             std::mt19937 g(11); std::uniform_real_distribution<double> j(-0.04, 0.04);
             for (int cyc = 0; cyc < 40; ++cyc) {
                 const double base = 10.0 + cyc * 0.6;
-                const double at[4] = {0.0, 0.15, 0.35, 0.45};
+                const double at[4] = {0.0, 0.15, 0.35, 0.5};
                 for (int k = 0; k < 4; ++k) {
                     const double tt = std::round((base + at[k] + j(g)) * 60.0) / 60.0;
                     h.OnPress(1, k % 2 ? 7 : 6, tt, tt);

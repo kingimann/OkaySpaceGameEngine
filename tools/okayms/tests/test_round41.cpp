@@ -3,9 +3,13 @@
 // that failed; it is built by okay-cl at /O0, /O1 and /O2 and run under Wine (program_check.hpp). No code from other
 // compilers or libraries.
 
+#include "okayms/archive.hpp"
 #include "program_check.hpp"
 
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <vector>
 
 namespace {
 using okayms_test::Tally;
@@ -84,10 +88,93 @@ int entry(void) {
 )OKMS", 0);
 }
 
+// Import libraries for the DLLs the COM headers name (Round 41): okay-lib makes ole32.lib, d3d11.lib, d3d12.lib and
+// d3dcompiler_47.lib from the .def files in tools/okayms/implib, and a program that includes the COM headers is linked
+// with only those libraries (no import list given to the linker) and run under Wine: real calls into Wine's ole32,
+// mmdevapi (through CoCreateInstance), d3dcompiler_47 and d3d12 (D3D12SerializeRootSignature needs no GPU), and
+// D3D11CreateDevice, D3D12CreateDevice and D3D12GetDebugInterface resolved through their import slots (not called:
+// Wine without a display or GPU).
+static void r41_com_import_libraries(Tally& tally) {
+    std::printf("r41_com_import_libraries\n");
+    const std::string dir = "/tmp/okayms-r41";
+    okayms_test::run_shell("mkdir -p " + dir);
+    std::vector<okayms::Archive> libs;
+    for (const char* dll : {"ole32", "d3d11", "d3d12", "d3dcompiler_47"}) {
+        const std::string lib = dir + "/" + dll + ".lib";
+        CHECK(tally, okayms_test::run_shell(std::string("build/okay-lib /DEF:implib/") + dll + ".def /OUT:" + lib) == 0);
+        std::ifstream in(lib.c_str(), std::ios::binary);
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto archive = okayms::read_archive(bytes.data(), bytes.size());
+        CHECK(tally, archive.ok());
+        if (!archive.ok()) return;
+        libs.push_back(archive.value);
+    }
+    CHECK(tally, libs.size() == 4 && libs[0].members.size() == 7 && libs[2].members.size() == 3);
+    const std::string program = std::string(okayms_test::check_macro()) + R"OKMS(
+#include <windows.h>
+#include <d3dcompiler.h>
+#include <d3d11.h>
+#include <d3d12.h>
+#include <mmdeviceapi.h>
+#include <propidl.h>
+static const char kShader[] = "float4 main(float3 p : POSITION) : SV_POSITION { return float4(p, 1.0); }";
+int entry(void) {
+  CK(1, SUCCEEDED(CoInitializeEx(0, COINIT_MULTITHREADED)));
+  void* block = CoTaskMemAlloc(64);
+  CK(2, block != 0);
+  CoTaskMemFree(block);
+  PROPVARIANT pv;
+  PropVariantInit(&pv);
+  CK(3, PropVariantClear(&pv) == S_OK);
+  IMMDeviceEnumerator* en = 0;
+  CK(4, SUCCEEDED(CoCreateInstance(CLSID_MMDeviceEnumerator, 0, CLSCTX_ALL, IID_IMMDeviceEnumerator, (void**)&en)) && en != 0);
+  en->Release();
+  ID3DBlob* code = 0;
+  ID3DBlob* err = 0;
+  CK(5, SUCCEEDED(D3DCompile(kShader, sizeof(kShader) - 1, "t", 0, 0, "main", "vs_4_0", 0, 0, &code, &err)) && code != 0);
+  code->Release();
+  D3D12_ROOT_SIGNATURE_DESC rs = {0, 0, 0, 0, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+  ID3DBlob* sig = 0;
+  err = 0;
+  CK(6, SUCCEEDED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err)) && sig != 0 && sig->GetBufferSize() > 0);
+  sig->Release();
+  CK(7, &D3D11CreateDevice != 0 && &D3D12CreateDevice != 0 && &D3D12GetDebugInterface != 0);
+  CoUninitialize();
+  return 0;
+}
+)OKMS";
+    for (int level = 0; level <= 2; ++level) {
+        okayms::CompileInput in;
+        in.source = program;
+        in.opt_level = level;
+        in.optimize = level > 0;
+        in.include_paths.push_back("stdinc");
+        const auto compiled = okayms::compile_c(in);
+        CHECK(tally, compiled.ok());
+        if (!compiled.ok()) {
+            std::fprintf(stderr, "  /O%d: %s\n", level, compiled.error.c_str());
+            continue;
+        }
+        okayms::LinkOptions options;  // no imports: they come from the four libraries
+        const auto linked = okayms::link_with_libraries({compiled.value.object}, libs, options);
+        CHECK(tally, linked.ok());
+        if (!linked.ok()) {
+            std::fprintf(stderr, "  %s\n", linked.error.c_str());
+            continue;
+        }
+        const std::string exe = dir + "/comlibs" + std::to_string(level) + ".exe";
+        CHECK(tally, okayms_test::write_bytes(exe, linked.value));
+        const int code = okayms_test::wine_exit(exe);
+        CHECK(tally, code == 0);
+        if (code != 0) std::fprintf(stderr, "  /O%d: exit %d\n", level, code);
+    }
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
     Tally tally;
     r41_member_return(tally);
-    return tally.finish(1);
+    r41_com_import_libraries(tally);
+    return tally.finish(2);
 }

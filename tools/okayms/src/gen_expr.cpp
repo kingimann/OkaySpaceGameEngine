@@ -301,10 +301,14 @@ bool Gen::gen_expr(const Node& node) {
             return true;
         }
         if (FuncDecl* fn = find_func(node.text)) {
+            // lea rax, [rip+f]; an imported function's address is the value in its import slot ("dllimport, dllexport":
+            // the address of a dllimport function is read through __imp_f; Round 41, before "missing symbol f"):
+            // mov rax, [rip+__imp_f].
+            const std::string sym = fn->symbol.empty() ? fn->name : fn->symbol;
             b(0x48);
-            b(0x8D);
+            b(fn->imported ? 0x8B : 0x8D);
             b(0x05);
-            relocs.push_back({0, static_cast<uint32_t>(text.size()), fn->symbol.empty() ? fn->name : fn->symbol, kRelAmd64Rel32});
+            relocs.push_back({0, static_cast<uint32_t>(text.size()), fn->imported ? "__imp_" + sym : sym, kRelAmd64Rel32});
             u32(0);
             last_type = Type{};
             last_type.pointers = 1;

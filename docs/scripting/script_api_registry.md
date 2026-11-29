@@ -1,21 +1,22 @@
 # One table of engine functions for every script language
 
 > **What this is:** how script functions reach the engine, and how to add one. A function is written once, in the
-> shared table, and OkayScript, the typed language (okayscript-next / C#) and the visual-script Engine API nodes all
-> use that one copy.
+> shared table, and OkayScript, the typed language (okayscript-next, our own C#-style language; not the .NET runtime)
+> and the visual-script Engine API nodes all use that one copy.
 >
-> **Status:** first batch moved (20 functions, branch `claude2/one-script-api`, 2026-11-22). The rest of each
-> language's functions are still in their own lists; see "What is still in the old lists".
+> **Status:** first batch moved (20 functions, branch `claude2/one-script-api`, merged 2026-11-22). Since then the 11
+> Live Updates entries (`live_update_*`, `live_config*`, `live_feature`) were added to the same table. The rest of
+> each language's functions are still in their own lists; see "What is still in the old lists".
 >
-> **Last checked:** 2026-11-22.
+> **Last checked:** 2026-11-29 (file and function names, entry count in `ScriptApiCore.cpp`: 31).
 
 ## Why
 
 Before this, each script language had its own hand-written list of engine functions:
 
 - OkayScript: the builtin map in `engine/src/Scripting/OkayScriptVM.cpp` (`b["name"] = lambda`).
-- The typed language: `engine/src/Script/EngineApi.cpp` (the visual-script Engine API nodes and the C# editor
-  help are made from it too).
+- The typed language: `engine/src/Script/EngineApi.cpp` (the visual-script Engine API nodes and the C#-style
+  editor help are made from it too).
 
 So every feature was bound twice, and the two copies drifted apart. Grok's duplicate audit on #422 (item 3) found
 examples: `AddTorque` existed only in the typed language, the two save APIs disagreed, and `Input.GetKey` in the

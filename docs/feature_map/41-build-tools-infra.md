@@ -8,7 +8,7 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 ## 41. Build, tools & infrastructure
 
 ### 41.1 CMake project layout and options
-- **System:** Build System - The CMake project, build scripts, small generator tools and pinned dependency versions that build everything.
+- **System:** Build System - Builds every program from the source code: the CMake project, build scripts, small generator tools and pinned dependency versions.
   Home: `cmake/`. Entry: `CMakeLists.txt`. Also called: CMake, build scripts, toolchain.
 - **What:** One CMake project builds everything: the engine library, the unit tests, the launcher, the player, the editor, the relay, the sandbox and examples, and the developer tools. Options turn parts on or off; defaults suit a plain developer build.
 - **Parts:**
@@ -91,7 +91,7 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Ask me like:** "regenerate the starter textures"
 
 ### 41.5 Server deployment kits
-- **System:** Relay
+- **System:** Relay Server
 - **What:** Ready-made ways to run the relay (which also serves voice calls) on a VPS, and the relay program itself.
 - **Parts:**
   - 41.5.1 Docker image - `deploy/voice-server/Dockerfile` - Debian bookworm build of `okayspace-relay` (no libsodium), runs as an unprivileged user, UDP 45100
@@ -112,8 +112,8 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Ask me like:** "deploy the relay on my server", "run the relay in Docker"
 
 ### 41.6 Supabase functions and SQL schema
-- **System:** Online Backend - The Supabase database tables and server functions behind accounts, chat, forums and updates.
-  Home: `supabase/`, `docs/sql/`. Entry: `supabase/functions/session-ticket/index.ts`. Also called: Supabase, database, SQL schema, edge functions. Fix: SQL schema in docs/sql/ and server functions in supabase/: move the schema under supabase/ (scripts and tests that read docs/sql/ change with it).
+- **System:** Server Database and Functions - The online database tables and server functions (on Supabase) behind accounts, chat, forums and updates.
+  Home: `supabase/`, `docs/sql/`. Entry: `supabase/functions/session-ticket/index.ts`. Also called: Online Backend, Supabase, database, SQL schema, edge functions. Fix: SQL schema in docs/sql/ and server functions in supabase/: move the schema under supabase/ (scripts and tests that read docs/sql/ change with it).
 - **What:** The server side of the online platform. SQL files run by hand in the Supabase SQL editor, plus one Edge function. There is no migration runner: each file is idempotent and says which files must have run first.
 - **Parts:**
   - 41.6.1 Edge function - `supabase/functions/session-ticket/index.ts` - issues session tickets (39.3), with `ticket.ts`, `make_key.ts` and `ticket_test.ts`
@@ -154,7 +154,7 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Ask me like:** "upload to Steam"
 
 ### 41.8 GitHub workflows and templates
-- **System:** CI
+- **System:** Automatic Checks (CI)
 - **What:** Everything under `.github/`: two workflows and a PR template. Nothing else (no Dependabot, CODEOWNERS or issue templates).
 - **Parts:**
   - 41.8.1 CI - `.github/workflows/ci.yml` - on push to main and every pull request; five jobs `build-and-test`, `sanitizers`, `windows-cross`, `windows-export`, `web-build`; a newer push cancels an older run of the same PR (18.3)
@@ -215,8 +215,8 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Ask me like:** "which ImGui commit do we pin and where?"
 
 ### 41.11 Own-stack dogfood switch and startup line
-- **System:** Replacement Switch - One switch that runs the engine with all our own replacements for third-party code turned on, to try them.
-  Home: `shared/OwnStack.hpp`, `shared/OwnSwitches.hpp`. Entry: `shared/OwnStack.hpp`. Also called: Own-Stack Switch, OKAY_OWN_STACK, own stack, dogfood switch, OwnSwitches.
+- **System:** Third-Party Replacement Switch - One switch that turns on all our replacements for third-party code at once, so they can be tried together.
+  Home: `shared/OwnStack.hpp`, `shared/OwnSwitches.hpp`. Entry: `shared/OwnStack.hpp`. Also called: Replacement Switch, Own-Stack Switch, OKAY_OWN_STACK, own stack, dogfood switch, OwnSwitches.
 - **What:** One switch builds and runs the engine with every own replacement we can safely try (own model readers, own HTTP client, own platform backend on Linux, OkayUI), and each program logs one line saying which parts are ours and which are third-party. Cryptography is never part of it.
 - **Parts:**
   - 41.11.1 Build switch - `CMakeLists.txt` - `-DOKAY_OWN_STACK=ON` sets every `OKAY_OWN_<FMT>` option (there is no `OKAY_OWN_FBX` any more: our FBX reader is the only one), the own platform backend as the default on Linux, and OkayUI as the launcher and editor default; `-DOKAY_OWN_STACK_CRYPTO_TEST=ON` (test builds only) adds `OKAY_OWN_CRYPTO`
@@ -240,8 +240,8 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 
 ### 41.12 Collaboration tooling (lanes, claims, find-existing, collision check, branch lint)
 - **System:**
-  - Collaboration Tools - Scripts that keep the three Claudes from doing the same work twice: lanes, claims, find-existing and branch lint. Code: `scripts/collab_lib.py`, `scripts/find_existing.py`, `scripts/collision_check.py`, `scripts/branch_lint.py`, `scripts/make_brief.py`, `scripts/work_board.py`, `.github/workflows/branch-lint.yml`
-    Home: `scripts/collab_lib.py`, `scripts/find_existing.py`, `scripts/collision_check.py`, `scripts/branch_lint.py`. Entry: `scripts/collab_lib.py`. Also called: lanes, claims, find_existing, collision check, branch lint.
+  - Lanes and Claims - Scripts that split the work between the Claudes and stop two of them doing the same job: lanes, claims, find-existing and branch checks. Code: `scripts/collab_lib.py`, `scripts/find_existing.py`, `scripts/collision_check.py`, `scripts/branch_lint.py`, `scripts/make_brief.py`, `scripts/work_board.py`, `.github/workflows/branch-lint.yml`
+    Home: `scripts/collab_lib.py`, `scripts/find_existing.py`, `scripts/collision_check.py`, `scripts/branch_lint.py`. Entry: `scripts/collab_lib.py`. Also called: Collaboration Tools, lanes, claims, find_existing, collision check, branch lint.
   - Duplicate Guard - Finds pasted code and new copies of shared helpers and fails CI when it finds them (`scripts/dup_lint.py`). Code: `scripts/dup_lint.py`, `scripts/dup_baseline.json`, `scripts/install_hooks.sh`, `.github/workflows/dup-scan.yml`, `docs/engine/shared_code.md`
     Home: `scripts/dup_lint.py`. Entry: `scripts/dup_lint.py`. Also called: dup_lint, duplicate check, copy-paste check.
 - **What:** The working agreement between the three Claudes (coordinator `claude/*`, Claude 2 `claude2/*`, Claude 3 `claude3/*`), made automatic: a lanes table with each lane's branch prefix, one claim format on issue #422, a search for what already exists, a collision report over all open branches, cheap checks on every branch push, a "How to try it" check on PRs and a brief builder that pastes the current rules into every agent brief.
@@ -290,8 +290,8 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Ask me like:** "which tests belong to the physics module?"
 
 ### 41.14 okay command line (with Git underneath)
-- **System:** Okay CLI - One program, `okay` (`okay.exe`), that makes, opens, plays, runs, builds and tests projects and keeps them in version control with the person's own Git.
-  Home: `tools/okay-cli/`. Entry: `tools/okay-cli/Cli.cpp`. Also called: okay, okay.exe, okay_cli, okay vc, command line, CLI, OKAY_BUILD_CLI, Command Line panel, CommandLinePanel, okay_cli_panel, CommandJob.
+- **System:** Okay Command Line - One command-line program, `okay` (`okay.exe`), that makes, opens, plays, builds and tests projects and saves their history with the person's own Git.
+  Home: `tools/okay-cli/`. Entry: `tools/okay-cli/Cli.cpp`. Also called: Okay CLI, okay, okay.exe, okay_cli, okay vc, command line, CLI, OKAY_BUILD_CLI, Command Line panel, CommandLinePanel, okay_cli_panel, CommandJob.
 - **What:** A command line for the engine: `okay new`, `open`, `play`, `run`, `build`, `test`, `info`, `doctor`, `help`, and `okay vc` (init, clone, status, save, resolve, history, undo, branch, switch, sync, remote, who) on top of the installed `git` program. It wraps what exists (project creation, the editor's flags, the player, okay_run, Build Game, SceneMerge, SceneDiff) instead of copying it. Messages are short plain sentences.
 - **Parts:**
   - 41.14.1 Commands and help - `tools/okay-cli/Cli.cpp` - one table of commands and their help; `okay::CommandLine` parses each command; `--project FOLDER` before the command (never taken from after it); the project is found upward from the current folder (`project.okayproj`, else `Assets/`)
@@ -317,8 +317,8 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Ask me like:** "add a command to the okay CLI"; "save my project with okay vc save"
 
 ### 41.15 Engine automation commands and the MCP server
-- **System:** Automation - One table of commands that scripts, tests and AI agents run to work the engine and the editor (scenes, objects, components, undo, Play, modeling, UI, visual scripts, assets, builds), served over MCP by `okay mcp`.
-  Home: `engine/include/okay/Automation/`, `engine/src/Automation/`. Entry: `engine/include/okay/Automation/Automation.hpp`. Doc: `docs/engine/automation.md`. Also called: automation API, ops, op.list, op.run, operators, script.run, run a script, automation_call, Connect to Claude, MCP server, Model Context Protocol, okay mcp, okay automation, JSON-RPC, tools/list, tools/call, Automation Link, editor link, EditorHost, LinkServer, McpServer, OKAY_AUTOMATION_LINK_FILE.
+- **System:** Automation Commands - One list of commands that scripts, tests and AI helpers use to drive the engine and the editor (scenes, objects, undo, Play, modeling, assets, builds), also offered to AI tools by `okay mcp`.
+  Home: `engine/include/okay/Automation/`, `engine/src/Automation/`. Entry: `engine/include/okay/Automation/Automation.hpp`. Doc: `docs/engine/automation.md`. Also called: Automation, automation API, ops, op.list, op.run, operators, script.run, run a script, automation_call, Connect to Claude, MCP server, Model Context Protocol, okay mcp, okay automation, JSON-RPC, tools/list, tools/call, Automation Link, editor link, EditorHost, LinkServer, McpServer, OKAY_AUTOMATION_LINK_FILE.
 - **What:** Every command has a name (`scene.hierarchy`), a plain summary, a parameter schema (JSON Schema for MCP), a result shape, error codes and flags, and calls the system that already does the work. Edits are one step of the editor's own Undo history. `okay mcp` serves the table to an MCP client over stdio, headless or in front of a running editor (View > Automation Link); `okay automation list | describe | call | run | link` runs it from scripts.
 - **Parts:**
   - 41.15.1 The table - `Automation/Automation` - `Registry` (sorted by name; a name or MCP tool name used twice is refused), `Command`, `Param` types (string, number, integer, boolean, vec3, object, array, any; options and defaults), `Registry::Run` checks the parameters against the schema and refuses editor-only commands without the editor and edits while playing; every engine error and C++ exception becomes `{code, message, details}` (unknown_command with similar names, invalid_params, not_found, ambiguous, refused, unavailable, failed, internal); `Host::BeginEdit` / `EndEdit` bracket each Undoable command; `AddProvider` lets a system add its commands where its code lives
@@ -341,3 +341,27 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Words:** automation, MCP, Model Context Protocol, AI agent, Claude, JSON-RPC, okay mcp, okay automation, tools, scripting the editor, remote control, headless editor, screenshot, Automation Link
 - **Seen as:** I want an AI agent to build my level; I want a script to drive the editor; okay mcp does not see my open editor
 - **Ask me like:** "add an automation command for the Timeline"; "let Claude operate the editor"
+
+### 41.16 Our own build tool and compilers (off, not used by the engine yet)
+- **System:**
+  - Build Tool (okay-build) - Our own program that builds the engine from a build list, meant to replace CMake and Ninja one day. Code: `tools/okaybuild/`
+    Home: `tools/okaybuild/`. Entry: `tools/okaybuild/okay-build.cpp`. Doc: `docs/platform/own_build_plan.md`. Also called: okay-build, okaybuild, build.okay, own build tool, CMake replacement, Ninja replacement.
+  - C and C++ Compiler (okay-cc) - Our own compiler that turns C and part of C++ into 64-bit PC programs, meant to replace GCC and Clang one day. Code: `tools/okaycc/`
+    Home: `tools/okaycc/`. Entry: `tools/okaycc/src/main.cpp`. Doc: `docs/platform/own_compiler_plan.md`. Also called: okay-cc, okaycc, own compiler, GCC replacement, Clang replacement.
+  - Windows Compiler (okay-ms) - Our own compiler, linker and library tool that read the same options as Microsoft's tools and make Windows programs, meant to replace MSVC one day. Code: `tools/okayms/`
+    Home: `tools/okayms/`. Entry: `tools/okayms/cmd/okay-cl.cpp`. Doc: `docs/platform/own_msvc_plan.md`. Also called: okay-ms, okayms, okay-cl, okay-link, okay-lib, MSVC replacement, own MSVC.
+- **What:** Three tools of our own, written from language standards, object-file and CPU manuals (CLAUDE.md rule 24a): a build tool, a C and C++ compiler, and a compiler, linker and librarian for Windows. They stay out of CMake, CI and releases, and nothing in the engine depends on them, until the owner says so.
+- **Parts:**
+  - 41.16.1 Build tool - `tools/okaybuild/okay-build.cpp`, `tools/okaybuild/cmake_reader.hpp` - one program and one build list format (`build.okay`): plans the steps, rebuilds only what changed, caches compiles, runs steps in parallel, and reads CMake projects
+  - 41.16.2 C and C++ compiler - `tools/okaycc/src/`, `tools/okaycc/include/`, `tools/okaycc/lib/` - lexer, preprocessor, parser, type checker, x86-64 code and object files for a C subset and a growing C++ subset
+  - 41.16.3 Windows compiler, linker and librarian - `tools/okayms/cmd/`, `tools/okayms/src/`, `tools/okayms/stdinc/`, `tools/okayms/runtime/` - `okay-cl`, `okay-link` and `okay-lib` with our own standard headers; measured by compiling the engine's files (`survey.sh`)
+- **Code:** `tools/okaybuild/`, `tools/okaycc/`, `tools/okayms/`
+- **Editor:** none
+- **Docs:** `docs/platform/own_build_plan.md`, `docs/platform/own_compiler_plan.md`, `docs/platform/own_msvc_plan.md`
+- **Tests:** none in ctest; each tool's own `build.sh` builds it and runs its own checks (`tools/okaybuild/test_okaybuild.cpp`, `tools/okaycc/tests/`, `tools/okayms/tests/`)
+- **Status:** Partial - each tool works for part of the job and is tested by its own script; none of them is used to build the engine or the releases yet
+- **Open:** okay-build does not build the whole engine and its tests yet; okay-cc covers only part of C++; okay-ms still fails on some engine files (see the plan's newest round); none is in CI
+- **Related:** 41.1, 41.2, 41.10
+- **Words:** okay-build, okaybuild, okay-cc, okaycc, okay-ms, okayms, okay-cl, okay-link, okay-lib, own compiler, own build tool, replace CMake, replace Ninja, replace GCC, replace Clang, replace MSVC, compiler survey
+- **Seen as:** I want to build without CMake; which engine files does our compiler not compile yet
+- **Ask me like:** "work on 41.16.3, make the next engine file compile with okay-ms"

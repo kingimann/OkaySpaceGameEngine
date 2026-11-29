@@ -99,7 +99,7 @@ struct Program {
     bool gpp_exceptions = false;
     // The test program, relative to the repository root: one of the engine's own unit tests (tests/test_*.cpp, with
     // tests/test_framework.hpp's CHECK and its iostream output; Round 41). Empty: tools/okayms/linktests/<name>.cpp.
-    std::string test_source;
+    std::string test_source{};
 };
 
 // The text the program printed, with the carriage returns that a MinGW text-mode stdout adds taken out.

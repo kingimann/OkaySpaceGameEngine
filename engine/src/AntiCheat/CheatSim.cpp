@@ -398,16 +398,24 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
             for (int f = 0; f < 2000 && presses < 30 && !rogue.kicked; ++f) {
                 const std::uint32_t t = srv->net->NetTick();
                 if (t != lastTick) {
-                    lastTick = t;
-                    const bool press = t % 5 == 0;
+                    // One command per server tick, as a game sends them (several ticks can pass in one frame).
+                    const std::uint32_t from = lastTick == 0 ? t : lastTick + 1;
+                    const std::uint8_t n = (std::uint8_t)std::min<std::uint32_t>(8, t - from + 1);
                     net::Packet p(kInputCmd);
-                    p.Write(pawn); p.Write(std::uint8_t(1));
-                    p.Write(t); p.Write(++seq);
-                    p.Write(0.0f); p.Write(0.0f); p.Write(0.0f); p.Write(0.0f);
-                    p.Write(std::uint32_t(0)); p.Write(std::uint32_t(press ? (1u << 6) : 0u));   // bit 6 = Use
+                    p.Write(pawn); p.Write(n);
+                    for (std::uint32_t tk = t + 1 - n; tk <= t; ++tk) {
+                        const bool press = tk % 5 == 0;
+                        p.Write(tk); p.Write(++seq);
+                        p.Write(0.0f); p.Write(0.0f); p.Write(0.0f); p.Write(0.0f);
+                        p.Write(std::uint32_t(0)); p.Write(std::uint32_t(press ? (1u << 6) : 0u));   // bit 6 = Use
+                        if (press) ++presses;
+                    }
                     rogue.Send(p);
-                    if (press) ++presses;
+                    lastTick = t;
                 }
+                // A position packet about once a second keeps the connection alive, as a real client's does
+                // (with authoritative movement the server only takes it as a sign of life).
+                if (f % 25 == 0) rogue.Move(0.0f, 0.0f, 0.0f);
                 pump(1);
             }
             pump(20);

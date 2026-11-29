@@ -1,5 +1,6 @@
 #include "okay/Net/DedicatedServer.hpp"
 #include "okay/AntiCheat/CheatSim.hpp"
+#include "okay/AntiCheat/BanMatch.hpp"
 #include "okay/Net/NetworkManager.hpp"
 #include "okay/Net/SessionTicket.hpp"
 #include "okay/AntiCheat/AntiCheatBackend.hpp"   // the ac_reports request (#270)
@@ -367,7 +368,12 @@ bool ParseDedicatedServerArgs(int argc, char** argv, DedicatedServerOptions& out
             out.cheatSim = true; out.cheatSimOnly = v;
         } else if (a == "--ban" || a == "--unban") {
             if (!value(v) || v.empty()) return fail(a + " needs an identity, e.g. u:<account>, ip:198.51.100.0/24 or hw:<device id>");
-            if (!BanList::ValidIdent(v)) return fail(a + ": '" + v + "' isn't an identity (u:<account>, ip:<address or range>, hw:<device id>)");
+            if (!BanList::ValidIdent(v)) {
+                banmatch::Addr net; int prefix = 0;
+                if (v.rfind("ip:", 0) == 0 && banmatch::ParseNet(v.substr(3), net, prefix))
+                    return fail(a + ": '" + v + "' is too wide a range (at least /8 for IPv4, /16 for IPv6): it would ban a large part of the internet");
+                return fail(a + ": '" + v + "' isn't an identity (u:<account>, ip:<address or range>, hw:<device id>)");
+            }
             out.banTool = a == "--ban" ? DedicatedServerOptions::BanTool::Ban : DedicatedServerOptions::BanTool::Unban;
             out.banIdent = v;
         } else if (a == "--bans") {

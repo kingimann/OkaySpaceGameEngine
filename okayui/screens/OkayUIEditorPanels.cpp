@@ -1213,8 +1213,8 @@ struct OkPen {
         dl.AddTriangleFilled(UI::Vec2{ax, ay}, UI::Vec2{bx, by}, UI::Vec2{cx, cy}, c);
     }
     void polyline(const float* xy, int n, std::uint32_t c, bool closed, float t) {
-        UI::Vec2 pts[16];
-        n = std::min(n, 16);
+        UI::Vec2 pts[32];
+        n = std::min(n, 32);
         for (int i = 0; i < n; ++i) pts[i] = UI::Vec2{xy[i * 2], xy[i * 2 + 1]};
         dl.AddPolyline(pts, n, c, closed, t);
     }
@@ -1463,7 +1463,7 @@ HierarchyResult DrawHierarchy(const HierarchyModel& m, HierarchyState& st, float
             if (shown != row.name && hovered && !renaming) UI::SetTooltip("%s", row.name.c_str());
             {   // the type icon and the prefab mark
                 const float iy = m.searching ? ry : rr.y + (rr.h - fs) * 0.5f;
-                HierDrawIcon(pen, row.icon, iconX, iy, fs);
+                okaypanels::DrawIcon(pen, (okaypanels::Icon)row.icon, iconX + fs * 0.5f, iy + fs * 0.55f, fs);   // the editor's one icon set
                 float hv[4];
                 HierDrawPrefabMark(pen, row, iconX, iy, fs, hv);
                 if (hv[2] > hv[0] && !row.prefabTip.empty() && UI::IsMouseHoveringRect(UI::Vec2{hv[0], hv[1]}, UI::Vec2{hv[2], hv[3]})) UI::SetTooltip("%s", row.prefabTip.c_str());

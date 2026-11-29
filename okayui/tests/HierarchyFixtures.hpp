@@ -19,7 +19,7 @@ struct Node {
     std::string name;
     int parent = -1;
     std::vector<int> kids;
-    int icon = P::HierIconDot;
+    int icon = (int)P::Icon::Dot;
     unsigned badges = 0;
     bool active = true, locked = false;
     int prefab = P::HierPrefabNone;
@@ -44,7 +44,7 @@ struct Scene {
     bool flatDirty = true;            // the rows need flattening again (like the editor's row model: only when something changed)
     int activeRowCache = -1, activeFor = -2;
 
-    int Add(const std::string& n, int parent = -1, int icon = P::HierIconDot) {
+    int Add(const std::string& n, int parent = -1, int icon = (int)P::Icon::Dot) {
         Node d; d.name = n; d.parent = parent; d.icon = icon;
         nodes.push_back(d);
         const int i = (int)nodes.size() - 1;
@@ -196,34 +196,34 @@ struct Scene {
 /// is off, a locked one, a variant, a nested prefab with changes, a sprite with a problem, UI pieces, particles.
 inline Scene Village() {
     Scene s;
-    const int cam = s.Add("Main Camera", -1, P::HierIconCamera);
+    const int cam = s.Add("Main Camera", -1, (int)P::Icon::Camera);
     s.nodes[(std::size_t)cam].badges = P::HierBadgeScript;
-    s.Add("Sun", -1, P::HierIconLight);
+    s.Add("Sun", -1, (int)P::Icon::Light);
     s.nodes.back().badges = P::HierBadgeLight;
-    const int houses = s.Add("Houses", -1, P::HierIconFolder);
+    const int houses = s.Add("Houses", -1, (int)P::Icon::Group);
     for (int i = 0; i < 3; ++i) {
-        const int h = s.Add("House " + std::to_string(i + 1), houses, P::HierIconMesh);
+        const int h = s.Add("House " + std::to_string(i + 1), houses, (int)P::Icon::Mesh);
         s.nodes[(std::size_t)h].badges = P::HierBadgeCollider;
         if (i == 1) s.nodes[(std::size_t)h].active = false;
-        if (i == 2) { s.nodes[(std::size_t)h].locked = true; s.Add("Chimney", h, P::HierIconMesh); }
+        if (i == 2) { s.nodes[(std::size_t)h].locked = true; s.Add("Chimney", h, (int)P::Icon::Mesh); }
     }
-    const int player = s.Add("Player", -1, P::HierIconMesh);
+    const int player = s.Add("Player", -1, (int)P::Icon::Mesh);
     s.nodes[(std::size_t)player].prefab = P::HierPrefabRoot;
     s.nodes[(std::size_t)player].badges = P::HierBadgeScript | P::HierBadgeRigidbody | P::HierBadgeCollider | P::HierBadgeAnimator;
     s.nodes[(std::size_t)player].changed = true;
-    const int hat = s.Add("Hat", player, P::HierIconMesh);
+    const int hat = s.Add("Hat", player, (int)P::Icon::Mesh);
     s.nodes[(std::size_t)hat].prefab = P::HierPrefabPart;
-    const int cart = s.Add("Cart (variant)", -1, P::HierIconMesh);
+    const int cart = s.Add("Cart (variant)", -1, (int)P::Icon::Mesh);
     s.nodes[(std::size_t)cart].prefab = P::HierPrefabVariant;
     s.nodes[(std::size_t)cart].nested = true;
-    s.Add("Campfire Smoke", -1, P::HierIconParticles);
+    s.Add("Campfire Smoke", -1, (int)P::Icon::Particles);
     s.nodes.back().badges = P::HierBadgeParticles;
-    const int sign = s.Add("Sign With A Rather Long Name That Will Not Fit In The Panel", -1, P::HierIconSprite);
+    const int sign = s.Add("Sign With A Rather Long Name That Will Not Fit In The Panel", -1, (int)P::Icon::Sprite);
     s.nodes[(std::size_t)sign].diag = 2;
-    const int canvas = s.Add("Canvas", -1, P::HierIconCanvas);
-    s.Add("Start Button", canvas, P::HierIconButton);
-    s.Add("Volume", canvas, P::HierIconBar);
-    s.Add("Music", -1, P::HierIconAudio);
+    const int canvas = s.Add("Canvas", -1, (int)P::Icon::Canvas);
+    s.Add("Start Button", canvas, (int)P::Icon::Button);
+    s.Add("Volume", canvas, (int)P::Icon::Bar);
+    s.Add("Music", -1, (int)P::Icon::Audio);
     s.selected = {player}; s.active = player;
     s.Flatten();
     return s;
@@ -235,9 +235,9 @@ inline Scene Big(int count) {
     s.name = "Big";
     s.nodes.reserve((std::size_t)count + (std::size_t)count / 250 + 2);
     int made = 0, g = 0;
-    static const int kIcons[] = {P::HierIconMesh, P::HierIconLight, P::HierIconSprite, P::HierIconAudio, P::HierIconParticles};
+    static const int kIcons[] = {(int)P::Icon::Mesh, (int)P::Icon::Light, (int)P::Icon::Sprite, (int)P::Icon::Audio, (int)P::Icon::Particles};
     while (made < count) {
-        const int grp = s.Add("Group " + std::to_string(++g), -1, P::HierIconFolder);
+        const int grp = s.Add("Group " + std::to_string(++g), -1, (int)P::Icon::Group);
         ++made;
         for (int k = 0; k < 249 && made < count; ++k, ++made) {
             const int n = s.Add("Rock " + std::to_string(made), grp, kIcons[made % 5]);

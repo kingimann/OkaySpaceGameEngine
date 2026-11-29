@@ -9,11 +9,12 @@
 //     of 20,000 objects costs the rows on screen, not 20,000 rows.
 //   * What a row shows (its name, depth, arrow, icon, badges, the eye and the padlock, the prefab mark, the dim and blue text) is
 //     worked out by the host for those rows only, as plain values; the drawing of the small icons is written once here, against a
-//     tiny pen interface each version implements (HierDrawIcon and friends), so both versions draw the same shapes.
+//     tiny pen interface each version implements (HierDrawPrefabMark and friends), so both versions draw the same shapes.
 //   * What the person did comes back as one intent (select, Ctrl and Shift clicks, the arrow, the eye, the padlock, a drag and drop,
 //     a rename, a menu item, the keys); the editor carries it out (undo, the drop rules of InspectorModel.cpp, the menu actions).
 //
 // Written from the panel's own behaviour (editor/main.cpp DrawHierarchy and its helpers); no code from any other project.
+#include "EditorIcons.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -33,14 +34,10 @@ constexpr std::uint32_t HierCol(unsigned r, unsigned g, unsigned b, unsigned a =
     return (r & 0xffu) | ((g & 0xffu) << 8) | ((b & 0xffu) << 16) | ((a & 0xffu) << 24);
 }
 
-/// The small drawn type icon at the start of a row. The host picks it from the object's components in this order (the first match
-/// wins): camera, light, canvas, button, toggle, bar, field, dropdown, picture, panel, radial, event system, mesh, text, particles,
-/// tilemap, sprite, sound; an object with children and only a transform is a folder; anything else a dot.
-enum HierIcon : int {
-    HierIconDot = 0, HierIconCamera, HierIconLight, HierIconCanvas, HierIconButton, HierIconToggle, HierIconBar, HierIconField,
-    HierIconDropdown, HierIconImage, HierIconPanel, HierIconRadial, HierIconEventSystem, HierIconMesh, HierIconText, HierIconParticles,
-    HierIconTilemap, HierIconSprite, HierIconAudio, HierIconFolder, HierIconCount
-};
+/// The small drawn type icon at the start of a row is an Icon of shared/EditorIcons.hpp (stored as its int in HierRow::icon). The
+/// host picks it from the object's components in this order (the first match wins): camera, light, canvas, button, toggle, bar,
+/// field, dropdown, picture, panel, radial, event system, mesh, text, particles, tilemap, sprite, sound; an object with children and
+/// only a transform is a Group; anything else a Dot. There is one icon set for the whole editor (DrawIcon draws it).
 
 /// The coloured letters at a row's right edge (what is attached).
 enum HierBadge : unsigned {
@@ -65,7 +62,7 @@ struct HierRow {
     bool dim = false;                ///< drawn grey: off, or outside the isolated object
     bool prefabBlue = false;         ///< a prefab instance's root: its name reads blue
     bool locked = false;             ///< can't be click-picked in the Scene view (the padlock is amber)
-    int icon = HierIconDot;          ///< HierIcon
+    int icon = (int)Icon::Dot;       ///< an Icon of shared/EditorIcons.hpp
     int prefab = HierPrefabNone;     ///< HierPrefabMark
     bool prefabNested = false;       ///< a prefab inside a bigger one (an inner square on the mark)
     bool prefabChanged = false;      ///< differs from its prefab (an orange dot above the mark)
@@ -301,141 +298,6 @@ inline float HierRevealScroll(int row, float rowHeight, float scrollY, float vie
 //   circleFilled(cx, cy, r, col, segments)          triangleFilled(ax, ay, bx, by, cx, cy, col)
 //   polyline(const float* xy, n, col, closed, thickness)   arc(cx, cy, r, a0, a1, segments, col, thickness)
 //   text(x, y, col, const char*)
-
-/// The type icon in an `sz` square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
-template <class Pen>
-void HierDrawIcon(Pen& p, int icon, float x, float y, float sz) {
-    const float cx = x + sz * 0.5f, cy = y + sz * 0.55f, r = sz * 0.36f;
-    auto col = [](unsigned cr, unsigned cg, unsigned cb) { return HierCol(cr, cg, cb, 235); };
-    switch (icon) {
-    case HierIconCamera: {
-        const std::uint32_t ic = col(120, 170, 250);
-        p.rect(cx - r, cy - r * 0.7f, cx + r * 0.45f, cy + r * 0.7f, ic, 1.5f, 1.6f);
-        p.triangleFilled(cx + r * 0.5f, cy, cx + r, cy - r * 0.55f, cx + r, cy + r * 0.55f, ic);
-        break;
-    }
-    case HierIconLight: {
-        const std::uint32_t ic = col(250, 215, 120);
-        p.circleFilled(cx, cy, r * 0.5f, ic, 10);
-        for (int k = 0; k < 8; ++k) {
-            // the eight rays, every 45 degrees (cos and sin of k * 45 degrees, written out)
-            static const float kc[8] = {1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f, 0.0f, 0.70710678f};
-            static const float ks[8] = {0.0f, 0.70710678f, 1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f};
-            p.line(cx + kc[k] * r * 0.72f, cy + ks[k] * r * 0.72f, cx + kc[k] * r * 1.05f, cy + ks[k] * r * 1.05f, ic, 1.4f);
-        }
-        break;
-    }
-    case HierIconCanvas: {
-        const std::uint32_t ic = col(120, 200, 235);
-        p.rect(cx - r, cy - r * 0.75f, cx + r, cy + r * 0.55f, ic, 1.5f, 1.5f);
-        p.line(cx - r * 0.4f, cy + r * 0.95f, cx + r * 0.4f, cy + r * 0.95f, ic, 1.5f);
-        break;
-    }
-    case HierIconButton: {
-        const std::uint32_t ic = col(110, 170, 250);
-        p.rectFilled(cx - r, cy - r * 0.55f, cx + r, cy + r * 0.55f, ic, r * 0.45f);
-        p.circleFilled(cx, cy, r * 0.22f, HierCol(20, 24, 32), 8);
-        break;
-    }
-    case HierIconToggle: {
-        const std::uint32_t ic = col(110, 200, 150);
-        p.rect(cx - r, cy - r * 0.5f, cx + r, cy + r * 0.5f, ic, r * 0.5f, 1.4f);
-        p.circleFilled(cx + r * 0.45f, cy, r * 0.32f, ic, 10);
-        break;
-    }
-    case HierIconBar: {
-        const std::uint32_t ic = col(110, 200, 150);
-        p.rect(cx - r, cy - r * 0.28f, cx + r, cy + r * 0.28f, ic, r * 0.28f, 1.3f);
-        p.rectFilled(cx - r, cy - r * 0.28f, cx + r * 0.15f, cy + r * 0.28f, ic, r * 0.28f);
-        break;
-    }
-    case HierIconField: case HierIconDropdown: {
-        const std::uint32_t ic = col(170, 180, 200);
-        p.rect(cx - r, cy - r * 0.55f, cx + r, cy + r * 0.55f, ic, 2.0f, 1.4f);
-        if (icon == HierIconDropdown) p.triangleFilled(cx + r * 0.2f, cy - r * 0.15f, cx + r * 0.7f, cy - r * 0.15f, cx + r * 0.45f, cy + r * 0.2f, ic);
-        else p.line(cx - r * 0.55f, cy - r * 0.3f, cx - r * 0.55f, cy + r * 0.3f, ic, 1.4f);
-        break;
-    }
-    case HierIconImage: {
-        const std::uint32_t ic = col(130, 220, 150);
-        p.rect(cx - r, cy - r * 0.8f, cx + r, cy + r * 0.8f, ic, 1.5f, 1.4f);
-        p.triangleFilled(cx - r * 0.7f, cy + r * 0.6f, cx, cy - r * 0.1f, cx + r * 0.7f, cy + r * 0.6f, ic);
-        break;
-    }
-    case HierIconPanel: {
-        const std::uint32_t ic = col(150, 165, 195);
-        p.rectFilled(cx - r, cy - r * 0.75f, cx + r, cy + r * 0.75f, HierCol(150, 165, 195, 60), 2.5f);
-        p.rect(cx - r, cy - r * 0.75f, cx + r, cy + r * 0.75f, ic, 2.5f, 1.4f);
-        break;
-    }
-    case HierIconRadial: {
-        const std::uint32_t ic = col(110, 200, 150);
-        p.circle(cx, cy, r * 0.8f, HierCol(110, 200, 150, 90), 16, 1.6f);
-        p.arc(cx, cy, r * 0.8f, -1.57f, 1.2f, 10, ic, 1.8f);
-        break;
-    }
-    case HierIconEventSystem: {
-        const std::uint32_t ic = col(170, 180, 200);
-        const float pts[8] = {cx - r * 0.6f, cy - r, cx - r * 0.6f, cy + r * 0.6f, cx - r * 0.15f, cy + r * 0.2f, cx + r * 0.5f, cy + r * 0.2f};
-        p.polyline(pts, 4, ic, true, 1.4f);
-        break;
-    }
-    case HierIconMesh: {   // a little isometric cube
-        const std::uint32_t ic = col(120, 170, 250);
-        p.rect(cx - r, cy - r * 0.45f, cx + r * 0.45f, cy + r, ic, 0.0f, 1.5f);
-        p.line(cx - r, cy - r * 0.45f, cx - r * 0.45f, cy - r, ic, 1.5f);
-        p.line(cx - r * 0.45f, cy - r, cx + r, cy - r, ic, 1.5f);
-        p.line(cx + r, cy - r, cx + r, cy + r * 0.45f, ic, 1.5f);
-        p.line(cx + r, cy + r * 0.45f, cx + r * 0.45f, cy + r, ic, 1.5f);
-        p.line(cx + r * 0.45f, cy - r * 0.45f, cx + r, cy - r, ic, 1.2f);
-        break;
-    }
-    case HierIconText: {
-        const std::uint32_t ic = col(190, 160, 250);
-        p.line(cx - r, cy - r, cx + r, cy - r, ic, 1.8f);
-        p.line(cx, cy - r, cx, cy + r, ic, 1.8f);
-        break;
-    }
-    case HierIconParticles: {
-        const std::uint32_t ic = col(250, 170, 110);
-        p.circleFilled(cx - r * 0.5f, cy + r * 0.45f, r * 0.30f, ic, 8);
-        p.circleFilled(cx + r * 0.45f, cy - r * 0.05f, r * 0.24f, ic, 8);
-        p.circleFilled(cx - r * 0.05f, cy - r * 0.6f, r * 0.18f, ic, 8);
-        break;
-    }
-    case HierIconTilemap: {
-        const std::uint32_t ic = col(110, 210, 210);
-        p.rect(cx - r, cy - r, cx + r, cy + r, ic, 0.0f, 1.4f);
-        p.line(cx, cy - r, cx, cy + r, ic, 1.2f);
-        p.line(cx - r, cy, cx + r, cy, ic, 1.2f);
-        break;
-    }
-    case HierIconSprite: {   // a frame, a sun and a mountain
-        const std::uint32_t ic = col(130, 220, 150);
-        p.rect(cx - r, cy - r, cx + r, cy + r, ic, 1.5f, 1.4f);
-        p.circleFilled(cx - r * 0.4f, cy - r * 0.4f, r * 0.2f, ic, 8);
-        p.triangleFilled(cx - r * 0.7f, cy + r * 0.8f, cx + r * 0.1f, cy - r * 0.1f, cx + r * 0.85f, cy + r * 0.8f, ic);
-        break;
-    }
-    case HierIconAudio: {
-        const std::uint32_t ic = col(250, 170, 110);
-        p.rectFilled(cx - r, cy - r * 0.45f, cx - r * 0.25f, cy + r * 0.45f, ic, 1.0f);
-        p.triangleFilled(cx - r * 0.35f, cy, cx + r * 0.5f, cy - r * 0.8f, cx + r * 0.5f, cy + r * 0.8f, ic);
-        break;
-    }
-    case HierIconFolder: {   // an empty group of children
-        const std::uint32_t ic = col(170, 175, 190);
-        p.rect(cx - r, cy - r * 0.55f, cx + r, cy + r * 0.75f, ic, 1.5f, 1.3f);
-        p.line(cx - r, cy - r * 0.55f, cx - r * 0.6f, cy - r * 0.9f, ic, 1.3f);
-        p.line(cx - r * 0.6f, cy - r * 0.9f, cx - r * 0.05f, cy - r * 0.9f, ic, 1.3f);
-        p.line(cx - r * 0.05f, cy - r * 0.9f, cx + r * 0.15f, cy - r * 0.55f, ic, 1.3f);
-        break;
-    }
-    default:
-        p.circleFilled(cx, cy, r * 0.32f, HierCol(150, 155, 165, 200), 8);
-        break;
-    }
-}
 
 /// The prefab mark on the icon's corner (icon square at (x, y), `sz` wide). Blue square: an instance's root; violet: a variant's;
 /// an inner square: nested in a bigger prefab; faint blue: a part of an instance; an orange dot: it differs from its prefab.

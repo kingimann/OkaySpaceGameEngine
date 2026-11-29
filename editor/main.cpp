@@ -6797,191 +6797,190 @@ static void DrawMainMenus(EditorState& ed) {
     }
 }
 
+// A thin frame round the World and Game views while the game runs (green; amber while paused), instead of darkening the whole
+// editor. Drawn on top, after the panels, only round a view that is on screen.
+static void DrawPlayFrame(EditorState& ed) {
+    if (!ed.isPlaying()) return;
+    const ImU32 col = g_paused ? IM_COL32(236, 170, 50, 235) : IM_COL32(70, 200, 105, 235);
+    for (const char* name : {"Scene", "Game"}) {
+        ImGuiWindow* w = ImGui::FindWindowByName(name);
+        if (!w || !(w->Active || w->WasActive) || (w->DockNode && !w->DockTabIsVisible)) continue;   // not shown: a hidden tab, a closed panel
+        ImGui::GetForegroundDrawList()->AddRect(ImVec2(w->Pos.x + 1.0f, w->Pos.y + 1.0f), ImVec2(w->Pos.x + w->Size.x - 1.0f, w->Pos.y + w->Size.y - 1.0f), col, 0.0f, 0, 3.0f);
+    }
+}
+
+// One button of the top bar: a drawn icon, then a word when there is room. `fill` is the button's own colour (alpha 0: none, only
+// a hover tint). Returns true when clicked.
+static bool TopBarButton(const char* id, okaypanels::Icon ic, const char* label, float w, float h, ImVec4 fill, ImU32 inkCol) {
+    ImGui::PushStyleColor(ImGuiCol_Button, fill);
+    const bool hit = ImGui::Button(id, ImVec2(w, h));
+    ImGui::PopStyleColor();
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float my = (mn.y + mx.y) * 0.5f;
+    if (label && *label) {
+        oked::DrawIcon(dl, ic, ImVec2(mn.x + h * 0.5f + 2.0f, my), h * 0.62f, inkCol);
+        dl->AddText(ImVec2(mn.x + h + 2.0f, my - ImGui::GetTextLineHeight() * 0.5f), inkCol, label);
+    } else {
+        oked::DrawIcon(dl, ic, ImVec2((mn.x + mx.x) * 0.5f, my), h * 0.62f, inkCol);
+    }
+    return hit;
+}
+
+// The width TopBarButton needs for `label` (just the square when the label is hidden).
+static float TopBarButtonWidth(const char* label, float h) {
+    return label && *label ? h + 2.0f + ImGui::CalcTextSize(label).x + h * 0.4f : h;
+}
+
 void DrawMenuAndToolbar(EditorState& ed) {
     SceneBuildSync(ed);
-    // play tint: while the game runs, darken the editor chrome a
-    // touch so edit vs play is unmistakable at a glance. Only the custom dark
-    // theme (its palette constants are known); reset exactly on stop.
+    // The chrome keeps its own colours while the game runs; the World and Game views get a green frame instead (DrawPlayFrame).
     if (g_darkMode) {
         ImGuiStyle& st = ImGui::GetStyle();
-        if (ed.isPlaying()) {
-            st.Colors[ImGuiCol_WindowBg]  = okaytheme::Mix(okaytheme::kBase, ImVec4(0, 0, 0, 1), 0.22f);
-            st.Colors[ImGuiCol_MenuBarBg] = okaytheme::Mix(okaytheme::kSunken, ImVec4(0, 0, 0, 1), 0.22f);
-        } else {
-            st.Colors[ImGuiCol_WindowBg]  = okaytheme::kBase;
-            st.Colors[ImGuiCol_MenuBarBg] = okaytheme::kSunken;
-        }
+        st.Colors[ImGuiCol_WindowBg]  = okaytheme::kBase;
+        st.Colors[ImGuiCol_MenuBarBg] = okaytheme::kSunken;
     }
     if (!ImGui::BeginMenuBar()) return;
     DrawMainMenus(ed);
 
-    // Transport: one compact segmented pill of icon buttons, centered —
-    // [play/stop][pause][step] — then a quiet Build button. Colour only marks
-    // state (green while playing, amber while paused), like toolbar.
-    const ImU32 kIconWhite = IM_COL32(255, 255, 255, 235);
+    // One row: the menus, then (when the project has languages) the preview language and (while playing) the playback speed, and at
+    // the right: Layout, Undo / Redo, the saved state, Export Game, then Pause, Step and a large Play / Stop. Every action is also in
+    // the menus with its shortcut; the version, the mode and the speed readout are in the status bar.
     const float tb = ImGui::GetFrameHeight();
-    const float bw = tb * 1.7f;                  // transport button width (a real hit target)
-    const float buildW = ImGui::CalcTextSize("Build").x + tb * 0.9f + 10.0f;
-    ImGui::SameLine(ImGui::GetWindowWidth() * 0.5f - (bw * 3.0f) * 0.5f);
-    {
-        ImVec2 gp = ImGui::GetCursorScreenPos();
-        ImGui::GetWindowDrawList()->AddRectFilled(gp, ImVec2(gp.x + bw * 3.0f, gp.y + tb),
-            ImGui::GetColorU32(ImGuiCol_FrameBg), tb * 0.3f);
-    }
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, tb * 0.3f);
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-    auto iconC = [] { ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-                      return ImVec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f); };
     const bool playing = ed.isPlaying();
-    // Play / Stop
-    if (playing) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.56f, 0.30f, 1.0f));
-    const bool playBlocked = !playing && ed.InPrefabMode();   // a prefab is open: there is no game to run
-    ImGui::BeginDisabled(playBlocked);
-    bool playHit = ImGui::Button("##tplay", ImVec2(bw, tb));
-    ImGui::EndDisabled();
-    if (playing) ImGui::PopStyleColor();
-    {
-        ImVec2 c = iconC(); float s = tb * 0.22f;
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        if (playing) dl->AddRectFilled(ImVec2(c.x - s * 0.85f, c.y - s * 0.85f), ImVec2(c.x + s * 0.85f, c.y + s * 0.85f), kIconWhite, 1.5f);
-        else dl->AddTriangleFilled(ImVec2(c.x - s * 0.7f, c.y - s), ImVec2(c.x - s * 0.7f, c.y + s),
-                                   ImVec2(c.x + s, c.y), IM_COL32(110, 220, 130, 255));
+    const bool dirty = ed.dirty && !playing;
+    const ImU32 ink = IM_COL32(235, 238, 245, 245);
+    const ImU32 dimInk = ImGui::GetColorU32(ImGuiCol_Text, 0.85f);
+    const ImVec4 none(0, 0, 0, 0);
+    DrawLanguageToolbar(ed);   // the preview language (once the project has languages)
+
+    const std::string layoutLbl = g_layoutName.empty() ? std::string("Layout") : g_layoutName;
+    const float chev = ImGui::GetFontSize() * 0.9f;
+    const float layoutW = ImGui::CalcTextSize(layoutLbl.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f + chev;
+    const char* savedWord = dirty ? "Not saved" : "Saved";
+    const char* playWord = playing ? "Stop" : "Play";
+    const float gap = 6.0f, group = 14.0f;
+    // The widths of the right-hand group, with the words and without (a narrow bar drops the words first).
+    auto clusterW = [&](bool words) {
+        float w = layoutW + group + tb * 2.0f + gap + group;
+        if (!playing) w += TopBarButtonWidth(words ? savedWord : nullptr, tb) + gap;
+        w += TopBarButtonWidth(words ? "Export Game" : nullptr, tb) + group;
+        w += tb * 1.15f * 2.0f + gap * 2.0f + TopBarButtonWidth(words ? "Stop" : nullptr, tb) + (words ? tb * 0.3f : 0.0f);
+        return w;
+    };
+    const float winW = ImGui::GetWindowWidth();
+    const float cursorX = ImGui::GetCursorPosX();
+    const bool words = winW - cursorX - 16.0f >= clusterW(true);
+    const float total = clusterW(words);
+    const float startX = std::max(cursorX + 8.0f, winW - total - 10.0f);
+
+    if (playing) {   // slow motion and "Run N frames", while the game runs, when the bar has room for them
+        const float groupW = 8.0f + tb * 2.0f + std::max(tb * 1.35f, ImGui::CalcTextSize("0.25x").x + 16.0f);
+        if (cursorX + groupW + 8.0f <= startX - 12.0f) DrawPlaybackSpeedControls(ed, tb);
     }
-    if (playBlocked) { if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", ed.PlayBlockedReason().c_str()); }
-    else if (ImGui::IsItemHovered()) ImGui::SetTooltip(playing ? "Stop (Ctrl+P)" : "Play (Ctrl+P)");
-    if (playHit) {
-        if (!playing) {
-            if (g_clearConsoleOnPlay) ConsoleClear();
-            StopLivePreview(ed); StopAnimPreview(); StopModelScenePreview(ed); StopTimelinePreview();   // previews must not override Play
-            okay::editor::apreview::Stop(ed.scene());   // before the snapshot, so Play doesn't save the preview pose
-            CompileOpenScriptBuffers(ed.scene());
-            NavigationBeforePlay(ed);   // surfaces set to bake before Play
-            RequestPlay(ed);
-        } else {
-            RequestStop(ed);
-        }
+
+    ImGui::SameLine(startX);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, tb * 0.3f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, ImGui::GetStyle().ItemSpacing.y));
+    {   // Layout dropdown: presets and saved layouts
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
+        if (ImGui::Button((layoutLbl + "##layoutdd").c_str(), ImVec2(layoutW, 0))) ImGui::OpenPopup("##layoutdd");
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        const ImVec2 c(mx.x - chev * 0.6f, (mn.y + mx.y) * 0.5f);
+        const float cs = ImGui::GetFontSize() * 0.2f;
+        ImVec2 v[3] = {ImVec2(c.x - cs, c.y - cs * 0.45f), ImVec2(c.x, c.y + cs * 0.55f), ImVec2(c.x + cs, c.y - cs * 0.45f)};
+        ImGui::GetWindowDrawList()->AddPolyline(v, 3, dimInk, 0, std::max(1.0f, cs * 0.45f));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Switch the panel layout, or save this one");
+        ImGui::SetNextWindowPos(ImVec2(mx.x, mx.y + 2.0f), ImGuiCond_Appearing, ImVec2(1.0f, 0.0f));
+        if (ImGui::BeginPopup("##layoutdd")) { DrawLayoutMenuItems(); ImGui::EndPopup(); }
     }
-    // Pause
-    ImGui::SameLine();
-    if (g_paused) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.48f, 0.14f, 1.0f));
-    bool pauseHit = ImGui::Button("##tpause", ImVec2(bw, tb));
-    if (g_paused) ImGui::PopStyleColor();
-    {
-        ImVec2 c = iconC(); float s = tb * 0.2f, w = tb * 0.075f;
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImU32 col = playing || g_paused ? kIconWhite : IM_COL32(200, 204, 212, 200);
-        dl->AddRectFilled(ImVec2(c.x - w * 2.4f, c.y - s), ImVec2(c.x - w * 0.6f, c.y + s), col, 1.0f);
-        dl->AddRectFilled(ImVec2(c.x + w * 0.6f, c.y - s), ImVec2(c.x + w * 2.4f, c.y + s), col, 1.0f);
-        // A Step or "Run N frames" that has not run yet: its count sits on the button's corner, counting down.
+    ImGui::SameLine(0, group);
+    {   // Undo / Redo (the same actions as Edit > Undo / Redo; greyed while there is nothing to do or the game runs)
+        ImGui::BeginDisabled(!ed.CanUndo());
+        if (TopBarButton("##tundo", okaypanels::Icon::Undo, nullptr, tb, tb, none, dimInk)) RunMenuAction(ed, "edit.undo");
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", playing ? "Undo (not while the game runs)" : ed.CanUndo() ? ("Undo " + ed.UndoName() + "  (Ctrl+Z)").c_str() : "Nothing to undo");
+        ImGui::SameLine(0, 2.0f);
+        ImGui::BeginDisabled(!ed.CanRedo());
+        if (TopBarButton("##tredo", okaypanels::Icon::Redo, nullptr, tb, tb, none, dimInk)) RunMenuAction(ed, "edit.redo");
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", playing ? "Redo (not while the game runs)" : ed.CanRedo() ? ("Redo " + ed.RedoName() + "  (Ctrl+Y)").c_str() : "Nothing to redo");
+    }
+    if (!playing) {   // the saved state: "Saved", or "Not saved" (a click saves)
+        ImGui::SameLine(0, group);
+        const char* lbl = words ? savedWord : nullptr;
+        const ImVec4 amber(0.36f, 0.29f, 0.10f, 0.85f);
+        if (TopBarButton("##tsaved", dirty ? okaypanels::Icon::Save : okaypanels::Icon::Saved, lbl, TopBarButtonWidth(lbl, tb), tb,
+                         dirty ? amber : none, dirty ? IM_COL32(250, 214, 120, 255) : IM_COL32(120, 205, 140, 235)) && dirty)
+            RunMenuAction(ed, "file.save");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", dirty ? "The scene has changes that are not saved. Click to save (Ctrl+S)." : "Everything is saved.");
+    }
+    ImGui::SameLine(0, group);
+    if (TopBarButton("##texport", okaypanels::Icon::Export, words ? "Export Game" : nullptr, TopBarButtonWidth(words ? "Export Game" : nullptr, tb), tb, none, dimInk))
+        g_showBuildGame = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Export Game (Ctrl+B): make a program of your game that others can run");
+    // Pause and Step: for the running game (Pause is the toggle; a Step runs one frame and pauses)
+    ImGui::SameLine(0, group);
+    if (TopBarButton("##tpause", okaypanels::Icon::Pause, nullptr, tb * 1.15f, tb, g_paused ? ImVec4(0.62f, 0.48f, 0.14f, 1.0f) : none,
+                     playing || g_paused ? IM_COL32(255, 255, 255, 240) : IM_COL32(200, 204, 212, 200)) && playing)
+        g_paused = !g_paused;
+    {   // A Step or "Run N frames" that has not run yet: its count sits on the button's corner, counting down.
         if (const int pend = playing ? ed.PendingFrames() : 0; pend > 0) {
             char pb[16]; std::snprintf(pb, sizeof(pb), "%d", pend);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
             const ImVec2 mx = ImGui::GetItemRectMax(), ts = ImGui::CalcTextSize(pb);
             const ImVec2 b1(mx.x - 2.0f, mx.y - 1.0f), b0(b1.x - ts.x - 6.0f, b1.y - ts.y - 1.0f);
             dl->AddRectFilled(b0, b1, IM_COL32(20, 22, 28, 235), 4.0f);
             dl->AddText(ImVec2(b0.x + 3.0f, b0.y), IM_COL32(245, 205, 90, 255), pb);
         }
     }
-    if (pauseHit && playing) g_paused = !g_paused;
     if (ImGui::IsItemHovered()) {
         const int pend = playing ? ed.PendingFrames() : 0;
         if (pend > 0) ImGui::SetTooltip("%s\n%d frame%s still to run (Step / Run N frames)", g_paused ? "Resume" : "Pause", pend, pend == 1 ? "" : "s");
         else ImGui::SetTooltip(!playing ? "Pause (while playing)" : g_paused ? "Resume" : "Pause");
     }
-    // Step one frame
-    ImGui::SameLine();
-    bool stepHit = ImGui::Button("##tstep", ImVec2(bw, tb));
-    {
-        ImVec2 c = iconC(); float s = tb * 0.19f;
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImU32 col = IM_COL32(200, 204, 212, 220);
-        dl->AddTriangleFilled(ImVec2(c.x - s * 1.1f, c.y - s), ImVec2(c.x - s * 1.1f, c.y + s), ImVec2(c.x + s * 0.5f, c.y), col);
-        dl->AddRectFilled(ImVec2(c.x + s * 0.75f, c.y - s), ImVec2(c.x + s * 0.75f + tb * 0.075f, c.y + s), col, 1.0f);
+    ImGui::SameLine(0, gap);
+    if (TopBarButton("##tstep", okaypanels::Icon::Step, nullptr, tb * 1.15f, tb, none, IM_COL32(200, 204, 212, 230))) {
+        g_paused = true; ed.StepFrame();   // one frame of 1/60 s, run by the next Play frame
     }
-    if (stepHit) { g_paused = true; ed.StepFrame(); }   // one frame of 1/60 s, run by the next Play frame
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Advance one frame (pauses first)");
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(2);
-    if (playing) {   // slow motion and "Run N frames", while the game runs, when the bar has room for them
-        // What sits at the right of the bar (the Layout dropdown, the state dot and "v2.854.0  PLAYING  100 FPS") and the
-        // Build button that follows: the group must end, with Build after it, before them.
-        const float groupW = 8.0f + tb * 2.0f + std::max(tb * 1.35f, ImGui::CalcTextSize("0.25x").x + 16.0f);
-        const float rightEdge = ImGui::GetWindowPos().x + ImGui::GetWindowWidth()
-            - ImGui::CalcTextSize((std::string("v") + OKAY_ENGINE_VERSION + "   PAUSED   000 FPS").c_str()).x
-            - ImGui::GetFontSize() * 0.56f - 8.0f
-            - (ImGui::CalcTextSize(g_layoutName.empty() ? "Layout" : g_layoutName.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetFontSize() * 0.9f) - 18.0f;
-        if (ImGui::GetItemRectMax().x + groupW + 8.0f + buildW <= rightEdge) DrawPlaybackSpeedControls(ed, tb);
-    }
-    // Build: a quiet outlined button beside the transport.
-    ImGui::SameLine(0, 8.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::GetStyleColorVec4(ImGuiCol_Separator));
-    if (ImGui::Button("  Build", ImVec2(buildW, tb))) g_showBuildGame = true;
-    {   // little hammer-ish box glyph: a package outline
-        ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-        float s = tb * 0.17f;
-        ImVec2 c(mn.x + tb * 0.45f, (mn.y + mx.y) * 0.5f);
-        ImU32 col = ImGui::GetColorU32(ImGuiCol_Text, 0.85f);
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRect(ImVec2(c.x - s, c.y - s * 0.7f), ImVec2(c.x + s, c.y + s), col, 1.0f, 0, 1.4f);
-        dl->AddLine(ImVec2(c.x - s, c.y - s * 0.7f), ImVec2(c.x - s * 0.6f, c.y - s * 1.3f), col, 1.4f);
-        dl->AddLine(ImVec2(c.x + s, c.y - s * 0.7f), ImVec2(c.x + s * 0.6f, c.y - s * 1.3f), col, 1.4f);
-        dl->AddLine(ImVec2(c.x - s * 0.6f, c.y - s * 1.3f), ImVec2(c.x + s * 0.6f, c.y - s * 1.3f), col, 1.4f);
-    }
-    ImGui::PopStyleColor(2);
-    ImGui::PopStyleVar();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Build Game (Ctrl+B) — export a standalone exe");
-    DrawLanguageToolbar(ed);   // the preview language (once the project has languages)
-
-    // Right-aligned status: a coloured state dot + a v<version> · MODE · FPS readout.
-    char status[96];
-    const char* mode = !ed.isPlaying() ? "EDIT" : (g_paused ? "PAUSED" : "PLAYING");
-    std::snprintf(status, sizeof(status), "%s   %s   %.0f FPS", EditorVersionLabel(ed.projectDir()).c_str(),   // "v2.850.0 (kept)" for a project kept at its version
-                  mode, ImGui::GetIO().Framerate);
-    ImVec4 dotCol = !ed.isPlaying() ? ImVec4(0.55f, 0.57f, 0.60f, 1.0f)
-                  : (g_paused ? ImVec4(0.95f, 0.70f, 0.20f, 1.0f) : ImVec4(0.35f, 0.85f, 0.42f, 1.0f));
-    // Draw the state dot as a real filled circle (the UI font has no ● glyph, which
-    // would otherwise render as tofu).
-    float dotR = ImGui::GetFontSize() * 0.28f;
-    float dotW = dotR * 2.0f + 8.0f;
-    const float statusX = ImGui::GetWindowWidth() - ImGui::CalcTextSize(status).x - dotW - 16;
-    {   // Layout dropdown (top-right): presets + saved layouts.
-        const std::string lbl = (g_layoutName.empty() ? std::string("Layout") : g_layoutName);
-        const float chev = ImGui::GetFontSize() * 0.9f;
-        const float lw = ImGui::CalcTextSize(lbl.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f + chev;
-        ImGui::SameLine(statusX - lw - 18.0f);
-        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
-        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
-        if (ImGui::Button((lbl + "##layoutdd").c_str(), ImVec2(lw, 0))) ImGui::OpenPopup("##layoutdd");
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor();
-        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-        {   // chevron
-            const ImVec2 c(mx.x - chev * 0.6f, (mn.y + mx.y) * 0.5f);
-            const float cs = ImGui::GetFontSize() * 0.2f;
-            ImVec2 v[3] = {ImVec2(c.x - cs, c.y - cs * 0.45f), ImVec2(c.x, c.y + cs * 0.55f), ImVec2(c.x + cs, c.y - cs * 0.45f)};
-            ImGui::GetWindowDrawList()->AddPolyline(v, 3, ImGui::GetColorU32(ImGuiCol_Text, 0.8f), 0, std::max(1.0f, cs * 0.45f));
+    // Play / Stop: the large labelled button at the far right (green to start, red to stop)
+    ImGui::SameLine(0, gap);
+    {
+        const bool playBlocked = !playing && ed.InPrefabMode();   // a prefab is open: there is no game to run
+        const char* lbl = words ? playWord : nullptr;
+        ImGui::BeginDisabled(playBlocked);
+        const bool playHit = TopBarButton("##tplay", playing ? okaypanels::Icon::Stop : okaypanels::Icon::Play, lbl,
+                                          TopBarButtonWidth(lbl, tb) + (words ? tb * 0.3f : 0.0f), tb,
+                                          playing ? ImVec4(0.74f, 0.23f, 0.23f, 1.0f) : ImVec4(0.18f, 0.55f, 0.29f, 1.0f), IM_COL32(255, 255, 255, 250));
+        ImGui::EndDisabled();
+        if (playBlocked) { if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", ed.PlayBlockedReason().c_str()); }
+        else if (ImGui::IsItemHovered()) ImGui::SetTooltip(playing ? "Stop the game (Ctrl+P)" : "Play the game (Ctrl+P)");
+        if (playHit) {
+            if (!playing) {
+                if (g_clearConsoleOnPlay) ConsoleClear();
+                StopLivePreview(ed); StopAnimPreview(); StopModelScenePreview(ed); StopTimelinePreview();   // previews must not override Play
+                okay::editor::apreview::Stop(ed.scene());   // before the snapshot, so Play doesn't save the preview pose
+                CompileOpenScriptBuffers(ed.scene());
+                NavigationBeforePlay(ed);   // surfaces set to bake before Play
+                RequestPlay(ed);
+            } else {
+                RequestStop(ed);
+            }
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Switch the panel layout, or save this one");
-        ImGui::SetNextWindowPos(ImVec2(mx.x, mx.y + 2.0f), ImGuiCond_Appearing, ImVec2(1.0f, 0.0f));
-        if (ImGui::BeginPopup("##layoutdd")) { DrawLayoutMenuItems(); ImGui::EndPopup(); }
     }
-    ImGui::SameLine(statusX);
-    ImVec2 dp = ImGui::GetCursorScreenPos();
-    ImGui::GetWindowDrawList()->AddCircleFilled(
-        ImVec2(dp.x + dotR + 1.0f, dp.y + ImGui::GetTextLineHeight() * 0.5f),
-        dotR, ImGui::GetColorU32(dotCol));
-    ImGui::Dummy(ImVec2(dotW - 6.0f, ImGui::GetTextLineHeight()));
-    ImGui::SameLine(0, 6);
-    ImGui::TextColored(ed.isPlaying() ? ImVec4(0.75f, 0.9f, 0.78f, 1) : ImVec4(0.70f, 0.70f, 0.70f, 1),
-                       "%s", status);
+    ImGui::PopStyleVar(2);
     ImGui::EndMenuBar();
 }
 
 // Full-window host that hosts the dockspace + menu/toolbar.
-// A slim bottom status bar: the current selection on the left,
-// object count · active tool · edit/play mode · FPS on the right.
+// A slim bottom status bar, one quiet line: what is open on the left (and a failed save), on the right the problems and messages
+// counts, the object count, the speed and the version.
 void DrawStatusBar(EditorState& ed) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.135f, 0.135f, 0.145f, 1.0f));
     ImGui::BeginChild("##statusbar", ImVec2(0, ImGui::GetFrameHeight()), false,
@@ -6997,68 +6996,15 @@ void DrawStatusBar(EditorState& ed) {
         ImGui::PopStyleColor(3);
         return c;
     };
-    {   // What is open: project / scene file, then the selection.
+    {   // What is open: the project and the scene file.
         namespace fs = std::filesystem;
         std::string label = ed.projectDir().empty() ? std::string() : fs::path(ed.projectDir()).filename().string() + "  /  ";
         label += ed.path().empty() ? std::string("unsaved scene") : fs::path(ed.path()).filename().string();
         ImGui::TextUnformatted(label.c_str());
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", ed.path().empty() ? "This scene hasn't been saved yet (Ctrl+S)" : ed.path().c_str());
-        ImGui::SameLine(0, 10);
-        ImGui::TextDisabled("|");
-        ImGui::SameLine(0, 10);
     }
-    // Left: the selection (click to frame it, like the Scene's Frame button).
-    if (GameObject* sel = ed.selected()) {
-        {   // accent dot, drawn (not a glyph) so it can't render as tofu
-            float r = ImGui::GetFontSize() * 0.24f;
-            ImVec2 dp = ImGui::GetCursorScreenPos();
-            ImGui::GetWindowDrawList()->AddCircleFilled(
-                ImVec2(dp.x + r, dp.y + ImGui::GetTextLineHeight() * 0.60f), r,
-                ImGui::GetColorU32(AccentCol(1.0f)));
-            ImGui::Dummy(ImVec2(r * 2.0f + 2.0f, ImGui::GetTextLineHeight()));
-        }
-        ImGui::SameLine(0, 6);
-        const char* ty = sel->GetComponent<Camera>() ? "Camera"
-                       : sel->GetComponent<MeshRenderer>() ? "Mesh"
-                       : sel->GetComponent<SpriteRenderer>() ? "Sprite"
-                       : sel->GetComponent<TextRenderer>() ? "Text"
-                       : sel->GetComponent<Light>() ? "Light" : "Object";
-        if (flatBtn(sel->name.c_str())) {
-            Vec3 p = sel->transform->Position();
-            ed.camTarget = p; ed.cameraPos = {p.x, p.y};
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Click to frame this object (F)");
-        ImGui::SameLine(0, 6); ImGui::TextDisabled("(%s)", ty);
-    } else {
-        ImGui::TextDisabled("No selection");
-    }
-    // Unsaved-changes marker beside the selection (mirrors the Hierarchy's "*").
-    // The dot is drawn (not a glyph) so it can't render as tofu in the UI font.
-    if (ed.dirty && !ed.isPlaying()) {
-        ImGui::SameLine(0, 12);
-        const ImVec4 amber(0.95f, 0.80f, 0.35f, 1.0f);
-        float r = ImGui::GetFontSize() * 0.22f;
-        ImVec2 dp = ImGui::GetCursorScreenPos();
-        ImGui::GetWindowDrawList()->AddCircleFilled(
-            ImVec2(dp.x + r, dp.y + ImGui::GetTextLineHeight() * 0.60f), r,
-            ImGui::GetColorU32(amber));
-        ImGui::Dummy(ImVec2(r * 2.0f + 2.0f, ImGui::GetTextLineHeight()));
-        ImGui::SameLine(0, 4);
-        ImGui::TextColored(amber, "unsaved");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The scene has unsaved changes (Ctrl+S to save)");
-    } else if (!ed.isPlaying() && g_lastSaveError.empty() && g_lastSavedAt && okay::platform::TicksMs() - g_lastSavedAt < 5000) {
-        // A short confirmation after a save (it fades after five seconds; the Console keeps the record).
-        ImGui::SameLine(0, 12);
-        const ImVec4 ok(0.45f, 0.82f, 0.56f, 1.0f);
-        float r = ImGui::GetFontSize() * 0.22f;
-        ImVec2 dp = ImGui::GetCursorScreenPos();
-        ImGui::GetWindowDrawList()->AddCircleFilled(
-            ImVec2(dp.x + r, dp.y + ImGui::GetTextLineHeight() * 0.60f), r, ImGui::GetColorU32(ok));
-        ImGui::Dummy(ImVec2(r * 2.0f + 2.0f, ImGui::GetTextLineHeight()));
-        ImGui::SameLine(0, 4);
-        ImGui::TextColored(ok, "Saved");
-    }
+    // (The selection is the Settings panel's title, and "Saved" / "Not saved" is in the top bar.)
     if (!g_saveNote.empty() && okay::platform::TicksMs() - g_saveNoteAt < 4000) { ImGui::SameLine(0, 12); ImGui::TextUnformatted(g_saveNote.c_str()); }
     {   // A failure belongs to the scene that was open when it happened: a different scene is a fresh start.
         static std::string s_errSeen, s_errScene;
@@ -7072,8 +7018,8 @@ void DrawStatusBar(EditorState& ed) {
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\nClick for details", g_lastSaveError.c_str());
     }
-    // Right cluster: warnings/errors · object count · tool (click to cycle) · mode ·
-    // FPS · version, right-aligned. Console badges only appear when there's something.
+    // Right cluster: problems, warnings, errors, object count,
+    // FPS and version, right-aligned. The badges only appear when there is something.
     ImGuiStyle& st = ImGui::GetStyle();
     char c1[32], c3[24], cw[16] = "", ce[16] = "", cp[24] = "";
     std::snprintf(c1, sizeof(c1), "%d objects", (int)ed.scene().Objects().size());
@@ -7083,15 +7029,10 @@ void DrawStatusBar(EditorState& ed) {
     const DiagTotals prob = ProjectDiagTotals();
     if (prob.error > 0) std::snprintf(cp, sizeof(cp), "Problems %d", prob.error);
     else if (prob.warning > 0) std::snprintf(cp, sizeof(cp), "Problems %d", prob.warning);
-    const char* toolName = g_tool == Tool::Move ? "Move" : g_tool == Tool::Rotate ? "Rotate" : "Scale";
-    const char* mode = ed.isPlaying() ? "PLAY" : "EDIT";
     const std::string verLabel = EditorVersionLabel(ed.projectDir());   // "v2.850.0 (kept)" for a project kept at its version
     const char* ver = verLabel.c_str();
     const float gap = 16.0f;
-    float wTool = ImGui::CalcTextSize(toolName).x + st.FramePadding.x * 2.0f;
-    float total = ImGui::CalcTextSize(c1).x + gap + wTool + gap +
-                  ImGui::CalcTextSize(mode).x + gap + ImGui::CalcTextSize(c3).x +
-                  gap + ImGui::CalcTextSize(ver).x;
+    float total = ImGui::CalcTextSize(c1).x + gap + ImGui::CalcTextSize(c3).x + gap + ImGui::CalcTextSize(ver).x;
     if (cw[0]) total += ImGui::CalcTextSize(cw).x + st.FramePadding.x * 2.0f + gap;
     if (ce[0]) total += ImGui::CalcTextSize(ce).x + st.FramePadding.x * 2.0f + gap;
     if (cp[0]) total += ImGui::CalcTextSize(cp).x + st.FramePadding.x * 2.0f + gap;
@@ -7119,11 +7060,6 @@ void DrawStatusBar(EditorState& ed) {
         ImGui::SameLine(0, gap);
     }
     ImGui::TextDisabled("%s", c1);
-    ImGui::SameLine(0, gap);
-    if (flatBtn(toolName)) g_tool = (Tool)(((int)g_tool + 1) % 3);   // cycle Move→Rotate→Scale
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Transform tool — click to cycle (W/E/R)");
-    ImGui::SameLine(0, gap);
-    ImGui::TextColored(ed.isPlaying() ? ImVec4(0.45f, 0.85f, 0.5f, 1) : ImVec4(0.62f, 0.64f, 0.68f, 1), "%s", mode);
     ImGui::SameLine(0, gap);
     ImGui::TextDisabled("%s", c3);
     ImGui::SameLine(0, gap);
@@ -8221,7 +8157,7 @@ static void DrawFolderTree(const std::filesystem::path& dir, char* dirBuf, std::
             ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
             float fs = ImGui::GetFontSize();
             float ix = mn.x + ImGui::GetTreeNodeToLabelSpacing() + fs * 0.5f;
-            DrawTbIcon(ImGui::GetWindowDrawList(), TbIcon::Folder, ImVec2(ix, (mn.y + mx.y) * 0.5f), fs * 0.95f,
+            DrawIcon(ImGui::GetWindowDrawList(), Icon::Folder, ImVec2(ix, (mn.y + mx.y) * 0.5f), fs * 0.95f,
                        isCur ? IM_COL32(250, 210, 110, 255) : IM_COL32(214, 178, 96, 230));
             if (pr.items > 0) {
                 char cnt[8]; std::snprintf(cnt, sizeof(cnt), "%d", pr.items);
@@ -10244,7 +10180,7 @@ void DrawProject(EditorState& ed) {
         ImGui::SetCursorScreenPos(tbPos);
         bool prefsChanged = false;
         ImGui::BeginDisabled(!canEdit || s_smart >= 0);
-        bool openCreate = IconButton("##pcreate", TbIcon::Plus, "Create an asset in this folder");
+        bool openCreate = IconButton("##pcreate", Icon::Plus, "Create an asset in this folder");
         ImGui::SameLine();
         if (ImGui::Button("Import")) importHere();
         bool importHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
@@ -10277,13 +10213,13 @@ void DrawProject(EditorState& ed) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Thumbnail size");
             ImGui::SameLine();
         }
-        if (IconButton("##pview", (s_view == 0 && !oneCol) ? TbIcon::List : TbIcon::Grid, oneCol ? "Grid view (two columns)" : (s_view == 0 ? "List view" : "Grid view"))) {
+        if (IconButton("##pview", (s_view == 0 && !oneCol) ? Icon::List : Icon::Grid, oneCol ? "Grid view (two columns)" : (s_view == 0 ? "List view" : "Grid view"))) {
             if (oneCol) { g_view.projectColumns = 2; oneCol = false; s_view = 0; SaveSettings(); }   // tiles need the two-column layout
             else s_view ^= 1;
             prefsChanged = true;
         }
         ImGui::SameLine();
-        if (IconButton("##pmore", TbIcon::More, "View options")) ImGui::OpenPopup("##projopts");
+        if (IconButton("##pmore", Icon::More, "View options")) ImGui::OpenPopup("##projopts");
         if (ImGui::BeginPopup("##projopts")) {
             ImGui::TextDisabled("Layout");
             {
@@ -13527,105 +13463,33 @@ void DrawUpdatePopup(EditorState& ed) {
     }
 }
 
-// Small drawn type icon for a Hierarchy row (replaces the old "[Cam]"-style
-// text prefixes): camera, light, cube, text, particles, tilemap, sprite, audio.
+// Which icon a Hierarchy row shows: the first match of the object's components decides (the drawing is in shared/EditorIcons.hpp).
+static okaypanels::Icon HierKindOf(GameObject* go) {
+    using okaypanels::Icon;
+    if (go->GetComponent<Camera>()) return Icon::Camera;
+    if (go->GetComponent<Light>()) return Icon::Light;
+    if (go->GetComponent<Canvas>()) return Icon::Canvas;
+    if (go->GetComponent<UIButton>()) return Icon::Button;
+    if (go->GetComponent<UIToggle>()) return Icon::Toggle;
+    if (go->GetComponent<UISlider>() || go->GetComponent<UIProgressBar>()) return Icon::Bar;
+    if (go->GetComponent<UIInputField>() || go->GetComponent<UIDropdown>()) return go->GetComponent<UIDropdown>() ? Icon::Dropdown : Icon::Field;
+    if (go->GetComponent<UIImage>() || go->GetComponent<UIRawImage>()) return Icon::Image;
+    if (go->GetComponent<UIPanel>() || go->GetComponent<UIScrollView>() || go->GetComponent<UITabs>()) return Icon::Panel;
+    if (go->GetComponent<UIRadialProgress>()) return Icon::Radial;
+    if (go->GetComponent<EventSystem>()) return Icon::EventSystem;
+    if (go->GetComponent<MeshRenderer>()) return Icon::Mesh;
+    if (go->GetComponent<TextRenderer>()) return Icon::Text;
+    if (go->GetComponent<ParticleSystem>()) return Icon::Particles;
+    if (go->GetComponent<Tilemap>()) return Icon::Tilemap;
+    if (go->GetComponent<SpriteRenderer>()) return Icon::Sprite;
+    if (go->GetComponent<AudioSource>()) return Icon::Audio;
+    if (go->transform && go->transform->ChildCount() > 0 && go->Components().size() <= 1) return Icon::Group;   // an empty group of children
+    return Icon::Dot;
+}
+
+// Small drawn type icon for a Hierarchy row, in the icon's own colour.
 static void HierKindIcon(GameObject* go, const ImVec2& pos, float sz, ImDrawList* dl) {
-    ImVec2 c(pos.x + sz * 0.5f, pos.y + sz * 0.55f);
-    float r = sz * 0.36f;
-    auto col = [](int cr, int cg, int cb) { return IM_COL32(cr, cg, cb, 235); };
-    if (go->GetComponent<Camera>()) {
-        ImU32 ic = col(120, 170, 250);
-        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.7f), ImVec2(c.x + r * 0.45f, c.y + r * 0.7f), ic, 1.5f, 0, 1.6f);
-        dl->AddTriangleFilled(ImVec2(c.x + r * 0.5f, c.y), ImVec2(c.x + r, c.y - r * 0.55f),
-                              ImVec2(c.x + r, c.y + r * 0.55f), ic);
-    } else if (go->GetComponent<Light>()) {
-        ImU32 ic = col(250, 215, 120);
-        dl->AddCircleFilled(c, r * 0.5f, ic, 10);
-        for (int k = 0; k < 8; ++k) {
-            float a = (float)k * 0.785398f;
-            dl->AddLine(ImVec2(c.x + std::cos(a) * r * 0.72f, c.y + std::sin(a) * r * 0.72f),
-                        ImVec2(c.x + std::cos(a) * r * 1.05f, c.y + std::sin(a) * r * 1.05f), ic, 1.4f);
-        }
-    } else if (go->GetComponent<Canvas>()) {                 // UI canvas: a screen
-        ImU32 ic = col(120, 200, 235);
-        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.75f), ImVec2(c.x + r, c.y + r * 0.55f), ic, 1.5f, 0, 1.5f);
-        dl->AddLine(ImVec2(c.x - r * 0.4f, c.y + r * 0.95f), ImVec2(c.x + r * 0.4f, c.y + r * 0.95f), ic, 1.5f);
-    } else if (go->GetComponent<UIButton>()) {               // button: rounded box with a click point
-        ImU32 ic = col(110, 170, 250);
-        dl->AddRectFilled(ImVec2(c.x - r, c.y - r * 0.55f), ImVec2(c.x + r, c.y + r * 0.55f), ic, r * 0.45f);
-        dl->AddCircleFilled(c, r * 0.22f, IM_COL32(20, 24, 32, 255), 8);
-    } else if (go->GetComponent<UIToggle>()) {               // switch
-        ImU32 ic = col(110, 200, 150);
-        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.5f), ImVec2(c.x + r, c.y + r * 0.5f), ic, r * 0.5f, 0, 1.4f);
-        dl->AddCircleFilled(ImVec2(c.x + r * 0.45f, c.y), r * 0.32f, ic, 10);
-    } else if (go->GetComponent<UISlider>() || go->GetComponent<UIProgressBar>()) {   // bar
-        ImU32 ic = col(110, 200, 150);
-        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.28f), ImVec2(c.x + r, c.y + r * 0.28f), ic, r * 0.28f, 0, 1.3f);
-        dl->AddRectFilled(ImVec2(c.x - r, c.y - r * 0.28f), ImVec2(c.x + r * 0.15f, c.y + r * 0.28f), ic, r * 0.28f);
-    } else if (go->GetComponent<UIInputField>() || go->GetComponent<UIDropdown>()) {   // field
-        ImU32 ic = col(170, 180, 200);
-        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.55f), ImVec2(c.x + r, c.y + r * 0.55f), ic, 2.0f, 0, 1.4f);
-        if (go->GetComponent<UIDropdown>())
-            dl->AddTriangleFilled(ImVec2(c.x + r * 0.2f, c.y - r * 0.15f), ImVec2(c.x + r * 0.7f, c.y - r * 0.15f), ImVec2(c.x + r * 0.45f, c.y + r * 0.2f), ic);
-        else dl->AddLine(ImVec2(c.x - r * 0.55f, c.y - r * 0.3f), ImVec2(c.x - r * 0.55f, c.y + r * 0.3f), ic, 1.4f);
-    } else if (go->GetComponent<UIImage>() || go->GetComponent<UIRawImage>()) {   // picture
-        ImU32 ic = col(130, 220, 150);
-        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.8f), ImVec2(c.x + r, c.y + r * 0.8f), ic, 1.5f, 0, 1.4f);
-        dl->AddTriangleFilled(ImVec2(c.x - r * 0.7f, c.y + r * 0.6f), ImVec2(c.x, c.y - r * 0.1f), ImVec2(c.x + r * 0.7f, c.y + r * 0.6f), ic);
-    } else if (go->GetComponent<UIPanel>() || go->GetComponent<UIScrollView>() || go->GetComponent<UITabs>()) {
-        ImU32 ic = col(150, 165, 195);                        // panel: a card
-        dl->AddRectFilled(ImVec2(c.x - r, c.y - r * 0.75f), ImVec2(c.x + r, c.y + r * 0.75f), IM_COL32(150, 165, 195, 60), 2.5f);
-        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.75f), ImVec2(c.x + r, c.y + r * 0.75f), ic, 2.5f, 0, 1.4f);
-    } else if (go->GetComponent<UIRadialProgress>()) {
-        ImU32 ic = col(110, 200, 150);
-        dl->AddCircle(c, r * 0.8f, IM_COL32(110, 200, 150, 90), 16, 1.6f);
-        dl->PathArcTo(c, r * 0.8f, -1.57f, 1.2f, 10); dl->PathStroke(ic, 0, 1.8f);
-    } else if (go->GetComponent<EventSystem>()) {            // pointer arrow
-        ImU32 ic = col(170, 180, 200);
-        const ImVec2 pts[] = {ImVec2(c.x - r * 0.6f, c.y - r), ImVec2(c.x - r * 0.6f, c.y + r * 0.6f), ImVec2(c.x - r * 0.15f, c.y + r * 0.2f), ImVec2(c.x + r * 0.5f, c.y + r * 0.2f)};
-        dl->AddPolyline(pts, 4, ic, ImDrawFlags_Closed, 1.4f);
-    } else if (go->GetComponent<MeshRenderer>()) {
-        ImU32 ic = col(120, 170, 250);   // little isometric cube
-        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.45f), ImVec2(c.x + r * 0.45f, c.y + r), ic, 0, 0, 1.5f);
-        dl->AddLine(ImVec2(c.x - r, c.y - r * 0.45f), ImVec2(c.x - r * 0.45f, c.y - r), ic, 1.5f);
-        dl->AddLine(ImVec2(c.x - r * 0.45f, c.y - r), ImVec2(c.x + r, c.y - r), ic, 1.5f);
-        dl->AddLine(ImVec2(c.x + r, c.y - r), ImVec2(c.x + r, c.y + r * 0.45f), ic, 1.5f);
-        dl->AddLine(ImVec2(c.x + r, c.y + r * 0.45f), ImVec2(c.x + r * 0.45f, c.y + r), ic, 1.5f);
-        dl->AddLine(ImVec2(c.x + r * 0.45f, c.y - r * 0.45f), ImVec2(c.x + r, c.y - r), ic, 1.2f);
-    } else if (go->GetComponent<TextRenderer>()) {
-        ImU32 ic = col(190, 160, 250);
-        dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y - r), ic, 1.8f);
-        dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), ic, 1.8f);
-    } else if (go->GetComponent<ParticleSystem>()) {
-        ImU32 ic = col(250, 170, 110);
-        dl->AddCircleFilled(ImVec2(c.x - r * 0.5f, c.y + r * 0.45f), r * 0.30f, ic, 8);
-        dl->AddCircleFilled(ImVec2(c.x + r * 0.45f, c.y - r * 0.05f), r * 0.24f, ic, 8);
-        dl->AddCircleFilled(ImVec2(c.x - r * 0.05f, c.y - r * 0.6f), r * 0.18f, ic, 8);
-    } else if (go->GetComponent<Tilemap>()) {
-        ImU32 ic = col(110, 210, 210);
-        dl->AddRect(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ic, 0, 0, 1.4f);
-        dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), ic, 1.2f);
-        dl->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), ic, 1.2f);
-    } else if (go->GetComponent<SpriteRenderer>()) {
-        ImU32 ic = col(130, 220, 150);   // picture: frame + sun + mountain
-        dl->AddRect(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ic, 1.5f, 0, 1.4f);
-        dl->AddCircleFilled(ImVec2(c.x - r * 0.4f, c.y - r * 0.4f), r * 0.2f, ic, 8);
-        dl->AddTriangleFilled(ImVec2(c.x - r * 0.7f, c.y + r * 0.8f), ImVec2(c.x + r * 0.1f, c.y - r * 0.1f),
-                              ImVec2(c.x + r * 0.85f, c.y + r * 0.8f), ic);
-    } else if (go->GetComponent<AudioSource>()) {
-        ImU32 ic = col(250, 170, 110);
-        dl->AddRectFilled(ImVec2(c.x - r, c.y - r * 0.45f), ImVec2(c.x - r * 0.25f, c.y + r * 0.45f), ic, 1.0f);
-        dl->AddTriangleFilled(ImVec2(c.x - r * 0.35f, c.y), ImVec2(c.x + r * 0.5f, c.y - r * 0.8f),
-                              ImVec2(c.x + r * 0.5f, c.y + r * 0.8f), ic);
-    } else if (go->transform && go->transform->ChildCount() > 0 && go->Components().size() <= 1) {
-        ImU32 ic = col(170, 175, 190);   // an empty group of children: a folder
-        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.55f), ImVec2(c.x + r, c.y + r * 0.75f), ic, 1.5f, 0, 1.3f);
-        dl->AddLine(ImVec2(c.x - r, c.y - r * 0.55f), ImVec2(c.x - r * 0.6f, c.y - r * 0.9f), ic, 1.3f);
-        dl->AddLine(ImVec2(c.x - r * 0.6f, c.y - r * 0.9f), ImVec2(c.x - r * 0.05f, c.y - r * 0.9f), ic, 1.3f);
-        dl->AddLine(ImVec2(c.x - r * 0.05f, c.y - r * 0.9f), ImVec2(c.x + r * 0.15f, c.y - r * 0.55f), ic, 1.3f);
-    } else {
-        dl->AddCircleFilled(c, r * 0.32f, IM_COL32(150, 155, 165, 200), 8);
-    }
+    oked::DrawIcon(dl, HierKindOf(go), ImVec2(pos.x + sz * 0.5f, pos.y + sz * 0.55f), sz, 0);
 }
 
 static char g_hierFilter[96] = "";
@@ -13972,14 +13836,14 @@ void DrawHierarchy(EditorState& ed) {
     // Hierarchy panel is collapsed or a hidden background tab.
     if (!ImGui::Begin("Hierarchy", &g_showHierarchy)) { ImGui::End(); return; }
     // One toolbar row: [+] [search.............] [...]
-    if (IconButton("##hcreate", TbIcon::Plus, "Create object")) ImGui::OpenPopup("HierCreate");
+    if (IconButton("##hcreate", Icon::Plus, "Create object")) ImGui::OpenPopup("HierCreate");
     ImGui::SameLine();
     SearchField("##hfilter", g_hierFilter, sizeof(g_hierFilter), "Search",
                 -(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
     if (ImGui::IsItemHovered() && !g_hierFilter[0])
         ImGui::SetTooltip("Search by name, tag or type: camera, light, mesh, script, ui...\nt:enemy  finds a tag      c:rigidbody  finds a component\nl:water  finds a layer    is:off / locked / static / prefab\n-word leaves matches out. Parent/Child lists every object that path names.");
     ImGui::SameLine();
-    if (IconButton("##hmore", TbIcon::More, "Hierarchy options", g_hierSort)) ImGui::OpenPopup("##hieropts");
+    if (IconButton("##hmore", Icon::More, "Hierarchy options", g_hierSort)) ImGui::OpenPopup("##hieropts");
     if (ImGui::BeginPopup("##hieropts")) {
         if (ImGui::MenuItem("Expand all"))   g_hierExpand = 1;
         if (ImGui::MenuItem("Collapse all")) g_hierExpand = 2;
@@ -41432,18 +41296,18 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
     // The tools, planned as one row: [Move Rotate Scale IK] | [Space Snap] | [Frame]. Each has a tooltip (name +
     // shortcut) always; "Toolbar labels" (the ... menu) adds the name beside the icon. A narrow view first drops
     // the labels, then moves the last tools into the ... menu, so nothing is ever cut off or unreachable.
-    struct ToolEntry { const char* id; TbIcon icon; const char* label; std::string tip; bool active; int group; bool textBtn; };
+    struct ToolEntry { const char* id; Icon icon; const char* label; std::string tip; bool active; int group; bool textBtn; };
     const bool ikOn = g_ikPose;
     std::vector<ToolEntry> tools = {
-        {"##tmove",  TbIcon::Move,   "Move",   "Move (W)",   g_tool == Tool::Move,   0, false},
-        {"##trot",   TbIcon::Rotate, "Rotate", "Rotate (E)", g_tool == Tool::Rotate, 0, false},
-        {"##tscale", TbIcon::Scale,  "Scale",  "Scale (R)",  g_tool == Tool::Scale,  0, false},
-        {"IK##tikpose", TbIcon::Move, "IK", ikOn ? "IK posing on: moving a hand, foot or any bone bends the two bones\nabove it to reach (elbow / knee), instead of pulling the bone loose."
+        {"##tmove",  Icon::Move,   "Move",   "Move (W)",   g_tool == Tool::Move,   0, false},
+        {"##trot",   Icon::Rotate, "Rotate", "Rotate (E)", g_tool == Tool::Rotate, 0, false},
+        {"##tscale", Icon::Scale,  "Scale",  "Scale (R)",  g_tool == Tool::Scale,  0, false},
+        {"IK##tikpose", Icon::Move, "IK", ikOn ? "IK posing on: moving a hand, foot or any bone bends the two bones\nabove it to reach (elbow / knee), instead of pulling the bone loose."
                                                 : "IK posing: drag a hand or foot and the arm / leg bends to follow.", ikOn, 0, true},
-        {"##tspace", g_gizmoLocal ? TbIcon::Local : TbIcon::Global, g_gizmoLocal ? "Local" : "Global",
+        {"##tspace", g_gizmoLocal ? Icon::Local : Icon::Global, g_gizmoLocal ? "Local" : "Global",
          g_gizmoLocal ? "Handles: Local (object axes). Click or X for Global" : "Handles: Global (world axes). Click or X for Local", false, 1, false},
-        {"##tsnap",  TbIcon::Snap,   "Snap",   "Snap to increments (or hold Ctrl while dragging)", g_snap, 1, false},
-        {"##tframe", TbIcon::Frame,  "Frame",  "Frame selected (F)", false, 2, false},
+        {"##tsnap",  Icon::Snap,   "Snap",   "Snap to increments (or hold Ctrl while dragging)", g_snap, 1, false},
+        {"##tframe", Icon::Frame,  "Frame",  "Frame selected (F)", false, 2, false},
     };
     auto frameSelected = [&] {
         if (!ed.selected()) return;
@@ -41572,7 +41436,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("The Scene fills the editor. Click (or Shift+Space) to bring the other panels back.");
             ImGui::SameLine();
         }
-        if (IconButton("##viewmore", TbIcon::More, "View options: overlays, names, toolbar labels, maximize", !uiPanel && g_uiOnlyMode))
+        if (IconButton("##viewmore", Icon::More, "View options: overlays, names, toolbar labels, maximize", !uiPanel && g_uiOnlyMode))
             ImGui::OpenPopup("##viewopts");
     }
     if (ImGui::BeginPopup("##viewopts")) {
@@ -42700,7 +42564,7 @@ void DrawGameView(EditorState& ed) {
             next();
             if (ToggleChip("Stats##gamestats", &g_gameStatsOverlay, kStatsTip)) SaveSettings();
             ImGui::SameLine(0, 2);
-            if (IconButton("##statsopts", TbIcon::More, "What the stats overlay shows")) ImGui::OpenPopup("##statsoptspop");
+            if (IconButton("##statsopts", Icon::More, "What the stats overlay shows")) ImGui::OpenPopup("##statsoptspop");
             if (ImGui::BeginPopup("##statsoptspop")) { statsParts(); ImGui::EndPopup(); }
         }
         if (plan.shown[kPhys]) { next(); if (ToggleChip("Physics##gamephys", &g_physDebug, kPhysTip)) { ApplyPhysicsDebug(); SaveSettings(); } }
@@ -42717,7 +42581,7 @@ void DrawGameView(EditorState& ed) {
         }
         if (plan.overflowed > 0) {   // the switches that did not fit, as ticks in a menu
             next();
-            if (IconButton("##gamemore", TbIcon::More, "More: the switches that do not fit")) ImGui::OpenPopup("##gamemorepop");
+            if (IconButton("##gamemore", Icon::More, "More: the switches that do not fit")) ImGui::OpenPopup("##gamemorepop");
             if (ImGui::BeginPopup("##gamemorepop")) {
                 if (!plan.shown[kCap] && ImGui::MenuItem("Capture mouse", nullptr, &g_gameMouseCapture)) capChanged();
                 if (!plan.shown[kStats]) {
@@ -46191,15 +46055,7 @@ int main(int argc, char** argv) {
         }
         TickTweenPreview(ed, ImGui::GetIO().DeltaTime);
 
-        // Play-mode tint: a colored border around the whole window so it's
-        // obvious the game is running (green) or paused (amber) —.
-        if (ed.isPlaying()) {
-            ImGuiViewport* mv = ImGui::GetMainViewport();
-            ImU32 c = g_paused ? IM_COL32(220, 180, 60, 200) : IM_COL32(70, 200, 110, 200);
-            ImGui::GetForegroundDrawList()->AddRect(mv->WorkPos,
-                ImVec2(mv->WorkPos.x + mv->WorkSize.x, mv->WorkPos.y + mv->WorkSize.y),
-                c, 0.0f, 0, 3.0f);
-        }
+        DrawPlayFrame(ed);   // a green (paused: amber) frame round the World and Game views while the game runs
 
         okay::filedialog::DrawBuiltin();   // the built-in file browser, when no system dialog is available
         InputProbeEndFrame();   // clicks arriving and landing nowhere: what Dear ImGui thinks, to okay_editor_perf.log

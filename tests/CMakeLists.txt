@@ -5135,6 +5135,10 @@ add_executable(test_hierarchy_context_model test_hierarchy_context_model.cpp)
 target_include_directories(test_hierarchy_context_model PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 target_compile_definitions(test_hierarchy_context_model PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME hierarchy_context_model COMMAND test_hierarchy_context_model)
+# The editor's one icon set (shared/EditorIcons.hpp): every old icon is still there, every icon draws inside its square.
+add_executable(test_editor_icons test_editor_icons.cpp)
+target_include_directories(test_editor_icons PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+add_test(NAME editor_icons COMMAND test_editor_icons)
 # The Hierarchy panel's flat row list and visible range (editor/HierarchyRowModel.hpp, Finding 99).
 add_executable(test_hierarchy_row_model test_hierarchy_row_model.cpp)
 target_include_directories(test_hierarchy_row_model PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared)

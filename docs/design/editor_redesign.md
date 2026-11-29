@@ -498,6 +498,8 @@ Each PR merges alone and leaves the editor working. Planned around two pieces of
 
 The `editor/main.cpp` split (15.10) is not part of this; each PR moves only what it changes, into the files named.
 
+Status of PR 3 (2026-11-29, written; the editor main.cpp was not compiled yet, see the PR text): done: the one icon set (`shared/EditorIcons.hpp`, 85 icons, one drawer through a pen for both toolkits; `TbIcon`, `DrawTbIcon`, `HierIcon` and `HierDrawIcon` deleted, every caller moved; test `editor_icons`); the one-row top bar (Layout, Undo / Redo, Saved / Not saved, Export Game, Pause, Step and a large Play / Stop at the right; the version, mode and FPS readout left to the status bar); the status bar trimmed to the project and scene, a failed save, Problems, warnings and errors, objects, FPS and version; the green (paused: amber) frame round the World and Game views instead of the old whole-window frame. Not done: the logo at the top left and the project / scene name menu, the "Find anything" box (PR 2), the golden-picture test per icon, `CategoryGlyph` replaced by the Part group icon (needs the inspector files, step 5), the Fold-to-strip drawers (PR 4).
+
 ## 9. Compatibility checklist
 
 | Must still work | How it is kept | How it is tested |

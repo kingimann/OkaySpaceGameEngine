@@ -12,7 +12,7 @@
 
 namespace oked::modeltools {
 
-/// The picture of a page in the page list (drawn by the editor: oked::TbIcon). Folded, the list shows only these, with the
+/// The picture of a page in the page list (drawn by the editor: oked::Icon). Folded, the list shows only these, with the
 /// page name as a tooltip, so no name is ever cut short.
 enum class PageIcon { Star, Shapes, Steps, Spin, Resize, Bend, Brush, Sparkle, Import };
 struct Page { int legacy; const char* name; const char* desc; const char* job; PageIcon icon; const char* was; };   // was: the old technical title (still found by search); legacy = the page number the window and OKAY_UI_MODELPAGE use

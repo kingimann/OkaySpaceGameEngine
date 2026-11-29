@@ -2,6 +2,7 @@
 // Shared editor widgets (EditorWidgets.cpp): the theme accent, component category
 // tints, drawn toolbar icons, and the icon / search / toggle buttons.
 #include "imgui.h"
+#include "EditorIcons.hpp"
 #include <cstddef>
 
 namespace oked {
@@ -17,15 +18,14 @@ int CategoryGlyph(const char* label);
 // A button with an accent "pressed" look while `active` (toolbar toggles).
 bool AccentToggleButton(const char* label, bool active, const ImVec2& size = ImVec2(0, 0));
 
-// Drawn vector glyphs for compact toolbar buttons (the UI font has no icons).
-enum class TbIcon { More, Plus, Move, Rotate, Scale, Global, Local, Snap, Frame, Search, Clear, Expand, Collapse, Sort, Folder, Grid, List,
-                    // the Modeling window's page list (one per page) and its fold button
-                    Star, Shapes, Steps, Spin, Bend, Brush, Sparkle, Import, PanelLeft };
-void DrawTbIcon(ImDrawList* dl, TbIcon ic, ImVec2 c, float s, ImU32 col);
+// The editor's one icon set (shared/EditorIcons.hpp): drawn vector glyphs for buttons, rows and bars (the UI font has no icons).
+using Icon = okaypanels::Icon;
+// Draws `ic` centred on `c`, `s` pixels across, in `col` (0: the icon's own colour for object kinds, else a light grey).
+void DrawIcon(ImDrawList* dl, Icon ic, ImVec2 c, float s, ImU32 col);
 // Square icon button (frame height); accent-tinted while `active`. `tip` shows on hover.
-bool IconButton(const char* id, TbIcon ic, const char* tip = nullptr, bool active = false);
+bool IconButton(const char* id, Icon ic, const char* tip = nullptr, bool active = false);
 // Icon button with the tool's name beside the icon (the Scene toolbar's "Toolbar labels" mode); same look and tooltip as IconButton.
-bool IconLabelButton(const char* id, TbIcon ic, const char* label, const char* tip = nullptr, bool active = false);
+bool IconLabelButton(const char* id, Icon ic, const char* label, const char* tip = nullptr, bool active = false);
 // Plain buttons that always show a tooltip on hover: for the small remove (x), browse (...), step and arrow buttons.
 bool TipButton(const char* tip, const char* label, const ImVec2& size = ImVec2(0, 0));
 bool TipSmallButton(const char* tip, const char* label);

@@ -21,6 +21,8 @@ then this file gets updated. Keep this file short and true.
      the `editor/main.cpp` split (was Claude 2); the Build window and game export, streaming and LOD, the Steam/Epic Store
      Kit, C# and Lua (was Claude 3). No `Agree:` from them is needed; their entries stay in `docs/lanes.json` so old
      branch names still check. Rules 2a, 25 and the hand-over parts of 26 apply again only if the owner brings them back.
+   - **Claude 2 came back on 2026-11-29** and took over the stopped coordinator session's branches (its claims on #422).
+     Until `docs/lanes.json` is changed, it works by claims: no session touches files another open claim holds.
    - **No duplicate features, in either lane.** Before building anything, search the feature map and the code
      (`python3 scripts/find_existing.py <keywords>`), then extend and finish what already exists instead of writing a
      second copy, and say in every claim what exists and what the gap is. (Owner, 2026-11-15: "make sure Claude 2 is

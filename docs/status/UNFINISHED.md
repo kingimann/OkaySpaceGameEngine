@@ -1,5 +1,7 @@
 # Unfinished features
 
+**Start here: [STATUS.md](../../STATUS.md)** - the one short page; this file is the long list behind it.
+
 > **What this is:** What is not finished yet, so we can pick it off.
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.

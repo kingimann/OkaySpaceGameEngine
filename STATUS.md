@@ -100,6 +100,8 @@ Everything else that is partly built (141 feature-map areas) is listed in [UNFIN
 - Replay files and killcam, mod support, photo mode and video, cloth and soft bodies, large worlds, C++ plugins,
   visual shader graphs, performance budgets in CI (feature map areas 24 to 58, rows marked Planned in
   [UNFINISHED.md](docs/status/UNFINISHED.md)).
+- OkayLive: stream overlay games played through Twitch and YouTube chat. Plan written, nothing built
+  ([okaylive_plan.md](docs/engine/okaylive_plan.md)).
 - Linux and macOS releases (parked by you).
 
 ## Third-party code still in the engine

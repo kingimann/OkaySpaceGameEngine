@@ -224,9 +224,18 @@ public:
         if (!globalObjs_.empty()) {
             auto body = sBlock(p);
             for (std::size_t i = globalObjs_.size(); i-- > 0;) {
-                auto call = dtorCall(globalObjs_[i].tag, eAddr(eName(globalObjs_[i].name, p), p), p);
-                if (!call) continue;
-                std::unique_ptr<Stmt> st = sExpr(std::move(call), p);
+                std::unique_ptr<Stmt> st;
+                if (globalObjs_[i].count > 0) {
+                    // an array of objects (a static local array): last element first
+                    if (!dtorCall(globalObjs_[i].tag, eAddr(eName(globalObjs_[i].name, p), p), p)) continue;
+                    const std::string tag = globalObjs_[i].tag;
+                    st = elementLoop(globalObjs_[i].name, globalObjs_[i].count, true, p,
+                                     [&](std::unique_ptr<Expr> at) { return dtorCall(tag, eAddr(std::move(at), p), p); });
+                } else {
+                    auto call = dtorCall(globalObjs_[i].tag, eAddr(eName(globalObjs_[i].name, p), p), p);
+                    if (!call) continue;
+                    st = sExpr(std::move(call), p);
+                }
                 if (!globalObjs_[i].guard.empty()) {
                     // Built objects only, and once: the flag is cleared, so an inline variable
                     // that every file's __okay_fini_ sees is destroyed by the first.
@@ -1639,6 +1648,21 @@ private:
             }
         return false;
     }
+    // std::initializer_list<E> itself ([support.initlist]): {a, b} makes the list (in the checker).
+    static bool isInitListTag(const std::string& tag) {
+        return tag.compare(0, 22, "std::initializer_list<") == 0 || tag.compare(0, 17, "initializer_list<") == 0;
+    }
+    // static T x = {a, b}; or static T x{a, b}; in a function, T std::initializer_list<E> or a class
+    // with an initializer-list constructor: the list goes to the static object's construction
+    // (addLocal) as it is, not through a T{..} temporary, whose hidden array would be in the stack
+    // frame of the first call ([dcl.init.list] p6).
+    bool staticListInit(bool isStatic, const Type& t, const Expr& list) {
+        if (!isStatic || bodyDepth_ == 0 || list.kind != Expr::Kind::Brace || list.kids.empty() ||
+            t.kind != Type::Kind::Struct || t.tag.empty())
+            return false;
+        const Type* T = classOf(t.tag);
+        return T && userCtors_.count(t.tag) && (isInitListTag(t.tag) || hasListCtor(*T));
+    }
     std::set<std::string> userCtors_;
     // Names of functions declared at namespace scope: a function hides a class of the same name
     // ([class.name] p2), so sigaction(..) calls the function, not struct sigaction's constructor.
@@ -1704,7 +1728,7 @@ private:
         comma->ival = 7;
         comma->text = tmp;
         comma->ty = cloneType(td);
-        bool listCtor = T && hasListCtor(*T);
+        bool listCtor = T && (hasListCtor(*T) || (isInitListTag(tag) && !args.empty()));
         if (T && userCtors_.count(tag) && listCtor) {
             // An initializer-list constructor takes the whole list (the checker builds it).
             auto br = mk(Expr::Kind::Brace);
@@ -6604,7 +6628,7 @@ private:
                 if (isP("{") || (isP("=") && i_ + 1 < toks_.size() && isP(toks_[i_ + 1], "{"))) {
                     eatP("=");
                     auto list = parseInitializer();
-                    bool listCtor = hasListCtor(*classOf(base->tag));
+                    bool listCtor = hasListCtor(*classOf(base->tag)) || isInitListTag(base->tag);
                     if (list && list->kind == Expr::Kind::Brace && listCtor && !list->kids.empty()) {
                         list->ival = 5;  // the whole list to the initializer-list constructor
                         args.push_back(std::move(list));
@@ -7033,7 +7057,14 @@ private:
             // static T x = e; and static T x{a, b}; ([stmt.dcl] p3): built the first time through,
             // by the constructor the initializer chooses.
             std::unique_ptr<Expr> copyInit;
-            if (decl->init && decl->init->kind == Expr::Kind::Brace) {
+            if (decl->init && decl->init->kind == Expr::Kind::Brace && !decl->init->kids.empty() &&
+                (hasListCtor(*classOf(decl->type->tag)) || isInitListTag(decl->type->tag))) {
+                // static std::vector<int> v = {1, 2}; static std::initializer_list<E> l = {..};:
+                // the whole list to the initializer-list constructor ([dcl.init.list] p3.6), or
+                // the list itself
+                decl->init->ival = 5;
+                ctorArgs.push_back(std::move(decl->init));
+            } else if (decl->init && decl->init->kind == Expr::Kind::Brace) {
                 for (auto& k : decl->init->kids) ctorArgs.push_back(std::move(k));
                 decl->init.reset();
             } else if (decl->init) {
@@ -7171,16 +7202,31 @@ private:
                 given <= ty0->bound->ival) {
                 arrayCount = ty0->bound->ival;
                 ty0 = ty0->inner.get();
-                if (decl->init) {
+                const bool staticArr = decl->isStatic && bodyDepth_ > 0 && !name.empty();
+                if (decl->init || staticArr) {
                     // T a[3] = {x, y}: element i is copy-initialized from initializer i and the rest
                     // are value-initialized ([dcl.init.aggr] p4-5): x and y are copied, a[2] is T().
-                    std::vector<std::unique_ptr<Expr>> elems = std::move(decl->init->kids);
+                    // A static local array (static const std::vector<std::string> kWords[6] = {..};,
+                    // Render/ModelImportCharacter.cpp) is a hidden global built the first time
+                    // control passes the declaration and destroyed at the end of the program, last
+                    // element first ([stmt.dcl] p3, [basic.start.term] p3), as a static object.
+                    std::vector<std::unique_ptr<Expr>> elems;
+                    if (decl->init) elems = std::move(decl->init->kids);
                     decl->init.reset();
                     std::string etag = ty0->tag;
                     Type* ecls = classOf(etag);
-                    out.push_back(declStmt(std::move(decl)));
+                    std::string arr = name;
+                    std::string guard;
+                    std::unique_ptr<Stmt> thenB;
+                    if (staticArr) {
+                        decl->isStatic = false;
+                        thenB = staticGuarded(out, name, *decl->type, p, arr, guard);
+                    } else {
+                        out.push_back(declStmt(std::move(decl)));
+                    }
+                    std::vector<std::unique_ptr<Stmt>>& into = thenB ? thenB->stmts : out;
                     for (std::uint64_t k = 0; k < arrayCount; ++k) {
-                        auto at = eAddr(eIndex(name, k, p), p);
+                        auto at = eAddr(eIndex(arr, k, p), p);
                         if (k < elems.size() && elems[k] && elems[k]->kind == Expr::Kind::Brace &&
                             !userCtors_.count(etag)) {
                             // {x, y} for an aggregate element (no constructor of its own, but a member
@@ -7189,17 +7235,30 @@ private:
                             std::vector<std::unique_ptr<Expr>> a;
                             a.push_back(std::move(at));
                             a.push_back(braceTemp(*ty0, std::move(elems[k]->kids), p));
-                            out.push_back(sExpr(eCall(eName("\x01" "cinit:" + etag, p), std::move(a), p), p));
+                            into.push_back(sExpr(eCall(eName("\x01" "cinit:" + etag, p), std::move(a), p), p));
+                        } else if (k < elems.size() && elems[k] && elems[k]->kind == Expr::Kind::Brace &&
+                                   !elems[k]->kids.empty() && ecls && hasListCtor(*ecls)) {
+                            // {a, b} for an element whose class has an initializer-list constructor:
+                            // the whole list to it ([dcl.init.list] p3.6, [over.match.list] p1.1)
+                            std::vector<std::unique_ptr<Expr>> a;
+                            elems[k]->ival = 5;
+                            a.push_back(std::move(elems[k]));
+                            into.push_back(sExpr(ctorCall(etag, std::move(at), std::move(a), p), p));
                         } else if (k < elems.size() && elems[k] && elems[k]->kind == Expr::Kind::Brace) {
-                            out.push_back(sExpr(ctorCall(etag, std::move(at), std::move(elems[k]->kids), p), p));
+                            into.push_back(sExpr(ctorCall(etag, std::move(at), std::move(elems[k]->kids), p), p));
                         } else if (k < elems.size()) {
                             std::vector<std::unique_ptr<Expr>> a;
                             a.push_back(std::move(at));
                             a.push_back(std::move(elems[k]));
-                            out.push_back(sExpr(eCall(eName("\x01" "cinit:" + etag, p), std::move(a), p), p));
+                            into.push_back(sExpr(eCall(eName("\x01" "cinit:" + etag, p), std::move(a), p), p));
                         } else if (ecls && ecls->needCtor) {
-                            out.push_back(sExpr(ctorCall(etag, std::move(at), {}, p), p));
+                            into.push_back(sExpr(ctorCall(etag, std::move(at), {}, p), p));
                         }
+                    }
+                    if (thenB) {
+                        out.push_back(guardIf(guard, std::move(thenB), p));
+                        if (ecls && ecls->needDtor) staticObjs_.push_back(DVar{arr, etag, arrayCount, guard});
+                        return;
                     }
                     if (ecls && ecls->needDtor && !dscopes_.empty()) {
                         if (eh_) ehPushObject(out, eName(name, p), etag, arrayCount, p);
@@ -7373,7 +7432,7 @@ private:
                     // constructor as T x{a, b} does ([dcl.init.list]/3).
                     // An aggregate whose members construct is built member by member, as T x{a, b}.
                     if (init && init->kind == Expr::Kind::Brace && type && type->kind == Type::Kind::Struct &&
-                        !type->tag.empty() &&
+                        !type->tag.empty() && !staticListInit(st, *type, *init) &&
                         (userCtors_.count(type->tag) || (classOf(type->tag) && aggregateInPlace(*classOf(type->tag)))))
                         init = braceTemp(*type, std::move(init->kids), bp);
                 } else if (isP("{") && type && type->kind != Type::Kind::Function) {
@@ -7381,7 +7440,9 @@ private:
                     // a scalar from its one value, an array from the list.
                     Pos bp = here();
                     auto list = parseInitializer();
-                    if (type->kind == Type::Kind::Struct && !type->tag.empty())
+                    if (type->kind == Type::Kind::Struct && !type->tag.empty() && list && staticListInit(st, *type, *list))
+                        init = std::move(list);  // built in place by addLocal
+                    else if (type->kind == Type::Kind::Struct && !type->tag.empty())
                         init = braceTemp(*type, std::move(list->kids), bp);
                     else if (type->kind != Type::Kind::Array && list->kids.size() == 1)
                         init = std::move(list->kids[0]);

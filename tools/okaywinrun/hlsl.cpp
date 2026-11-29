@@ -1356,6 +1356,7 @@ private:
         o.push_back((DstTok(kIdx, mask) & ~(3u << 20)) | (2u << 20) | (v.relTemp >= 0 ? 3u << 25 : 0u));
         PutIndices(o, v);
     }
+    // The register and element (or 16-byte row) indices of an x# or cb# operand, the second plus r#.c when dynamic.
     void PutIndices(std::vector<uint32_t>& o, const Value& v) {
         o.push_back(static_cast<uint32_t>(v.reg));
         o.push_back(static_cast<uint32_t>(v.cbReg));
@@ -1409,12 +1410,7 @@ private:
         if (mod) o.push_back(1u | (static_cast<uint32_t>(mod) << 6));
         if (cb) {
             if (cb3) o.push_back(static_cast<uint32_t>(cbuffers_[v.cb].id));
-            o.push_back(static_cast<uint32_t>(v.reg));
-            o.push_back(static_cast<uint32_t>(v.cbReg));
-            if (v.relTemp >= 0) {
-                o.push_back(2u | (2u << 2) | (static_cast<uint32_t>(v.relComp) << 4) | (kTemp << 12) | (1u << 20));
-                o.push_back(static_cast<uint32_t>(v.relTemp));
-            }
+            PutIndices(o, v);
         } else {
             o.push_back(static_cast<uint32_t>(v.reg));
         }

@@ -20,6 +20,10 @@ struct RelocationValue {
     uint32_t target_section_offset = 0;  // from the start of the image section that holds the target
     uint16_t target_section = 0;         // that section's 1-based number in the image
     bool absolute = false;       // the target is an absolute symbol (not in the image)
+    // Write the low bits of a value that does not fit instead of failing (round 3): GNU ld does this for a weak symbol
+    // nothing defines (its value is the absolute 0), e.g. libstdc++'s `if (zoneinfo_dir_override) zoneinfo_dir_override()`
+    // whose call is never made.
+    bool truncate = false;
 };
 
 enum class RelocationResult {

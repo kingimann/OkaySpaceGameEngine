@@ -2143,6 +2143,10 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
                 value.image_base = options.image_base;
                 value.site_va = options.image_base + out.rva + location;
                 value.absolute = target.absolute;
+                // An unresolved weak symbol (its default is the absolute 0): GNU ld writes the low bits of whatever
+                // does not fit, as the code only uses it after testing its address.
+                value.truncate = target.absolute && reloc.symbol < object.symbols.size() &&
+                                 object.symbols[reloc.symbol].storage == kClassWeakExternal;
                 if (target.absolute) {
                     value.target_va = target.absolute_value;
                 } else if (target.image_relative) {

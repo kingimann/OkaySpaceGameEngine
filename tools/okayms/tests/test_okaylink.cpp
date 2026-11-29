@@ -1000,6 +1000,38 @@ void test_delay_load(Tally& tally) {
     CHECK(tally, okayms::link_with_libraries({plain}, {}, unused).ok() && has(warnings, "/DELAYLOAD:nothing.dll ignored"));
 }
 
+// An unresolved weak function called with REL32 (libstdc++'s tzdb.o: `if (zoneinfo_dir_override) zoneinfo_dir_override()`,
+// linked when all of libstdc++ is, --whole-archive): the weak symbol's default is the absolute 0, which a REL32 from the
+// image cannot reach. GNU ld writes the low 32 bits and links; okay-link refused with "REL32 relocation does not fit"
+// (round 3). Now the same low bits are written.
+void test_weak_undefined_call(Tally& tally) {
+    std::printf("weak_undefined_call\n");
+    ObjectFile object;
+    object.origin = "weakcall.o";
+    Section text = code_section({0xE8, 0, 0, 0, 0, 0xC3});
+    Relocation r;
+    r.offset = 1;
+    r.symbol = 2;  // the weak external
+    r.type = okayms::kRelAmd64Rel32;
+    text.relocations.push_back(r);
+    object.sections.push_back(text);
+    object.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+    object.symbols.push_back(make_symbol(".weak.maybe.entry", okayms::kSectionAbsolute, okayms::kClassExternal));
+    Symbol weak = make_symbol("maybe", 0, okayms::kClassWeakExternal);
+    weak.aux.assign(18, 0);
+    weak.aux[0] = 1;  // the default: .weak.maybe.entry
+    weak.aux[4] = 2;
+    object.symbols.push_back(weak);
+    auto linked = okayms::link_executable({object}, {});
+    CHECK(tally, linked.ok());
+    if (!linked.ok()) {
+        std::fprintf(stderr, "  %s\n", linked.error.c_str());
+        return;
+    }
+    // .text at RVA 0x1000: the field is 0 - (0x140001001 + 4), low 32 bits 0xBFFFEFFB.
+    CHECK(tally, image_contains(linked.value, {0xE8, 0xFB, 0xEF, 0xFF, 0xBF, 0xC3}));
+}
+
 // Debug information (round 3): the program compiled with -gdwarf-4 asks dbghelp for its own functions' names and lines
 // (as the engine's crash handler does). Linked through g++ by GNU ld and by okay-link (DWARF sections kept, COFF symbol
 // table written), both must print the same; with -s both lose the names. Wine only (okay-winrun has no dbghelp).
@@ -1050,7 +1082,8 @@ int main(int argc, char** argv) {
     test_def_exports(tally);
     test_gnu_command_line(tally);
     test_engine_object_forms(tally);
-    int tests = 6;
+    test_weak_undefined_call(tally);
+    int tests = 7;
     if (sh("command -v x86_64-w64-mingw32-g++ >/dev/null && command -v x86_64-w64-mingw32-ar >/dev/null") != 0) {
         std::printf("skipping the MinGW programs: x86_64-w64-mingw32-g++ is not installed\n");
         return tally.finish(tests);

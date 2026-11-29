@@ -2378,115 +2378,33 @@ bool g_sharePresence = true; // share "Playing X" with friends (persisted)
 bool g_partyFollow = true;    // party members follow the leader into games (persisted)
 
 // ---- Notifications area -------------------------------------------------
-// A unified notifications feed behind a bell button in the sidebar. Items are
-// synthesized from live signals (friend requests, unread DMs, finished updates,
-// release news) and keyed so the unread count stays stable across frames.
-struct Notif {
-    std::string key;      // stable identity (de-dup / mark-read)
-    std::string title;
-    std::string body;
-    int    kind = 0;      // 0 system, 1 friend, 2 message, 3 update
-    std::uint32_t time = 0;
-    bool   read = false;
-    int    gotoTab = -1;  // clicking jumps here (-1 = none)
-    long   wall = 0;      // unix time it arrived (so ages survive a restart)
-};
-std::vector<Notif> g_notifs;        // newest first
-// Saved across launches (notifications.cfg beside the launcher): the feed itself,
-// which notifications were read, and which were cleared — so a relaunch doesn't
-// bring cleared ones back or mark everything unread again. Keyed by "key\nbody",
-// so a notification whose text changes (2 -> 3 friend requests) counts as new.
-std::set<std::string> g_notifReadSigs, g_notifGoneSigs;
-static std::string NotifSig(const Notif& n) { return n.key + "\n" + n.body; }
-static std::string NotifEsc(const std::string& v) {
-    std::string o; o.reserve(v.size());
-    for (char c : v) { if (c == '\\') o += "\\\\"; else if (c == '\t') o += "\\t"; else if (c == '\n') o += "\\n"; else if (c != '\r') o += c; }
-    return o;
-}
-static std::string NotifUnesc(const std::string& v) {
-    std::string o; o.reserve(v.size());
-    for (std::size_t i = 0; i < v.size(); ++i) {
-        if (v[i] == '\\' && i + 1 < v.size()) { const char c = v[++i]; o += c == 't' ? '\t' : c == 'n' ? '\n' : c; }
-        else o += v[i];
-    }
-    return o;
-}
+// The feed behind the sidebar Notifications page and its bell. The model (items, kinds, read and cleared marks, grouping,
+// filters, the seen rule, notifications.cfg text) is launcher/NotifFeed.hpp (tests: tests/test_launcher_notify.cpp);
+// this file keeps the file IO, what raises items, and the drawing (DrawNotificationsPage).
+okl::feed::Feed g_feed;                  // newest first; read and cleared marks are saved in notifications.cfg beside the launcher
+okl::feed::SeenTracker g_notifSeen;      // UI: an unread row counts as read after it stayed on screen a moment
+ImVec2 g_notifBellMin, g_notifBellMax;   // UI: sidebar bell row (clicks there toggle, not "outside")
 void SaveNotifs() {
     std::ofstream f(fs::path(g_exeDir) / "notifications.cfg", std::ios::trunc);
-    if (!f) return;
-    for (const auto& n : g_notifs) {
-        if (n.key.rfind("dyn:", 0) == 0 || n.key.rfind("demo:", 0) == 0) continue;   // live counts are rebuilt each run
-        f << "n\t" << NotifEsc(n.key) << '\t' << n.kind << '\t' << n.gotoTab << '\t' << (n.read ? 1 : 0) << '\t'
-          << n.wall << '\t' << NotifEsc(n.title) << '\t' << NotifEsc(n.body) << '\n';
-    }
-    // Keep the read / cleared lists bounded, dropping ones no longer in the feed first
-    // (sets are sorted by text, not age, so never evict a live notification's mark).
-    auto trim = [](std::set<std::string>& sigs) {
-        if (sigs.size() <= 400) return;
-        std::set<std::string> live;
-        for (const auto& n : g_notifs) live.insert(NotifSig(n));
-        for (auto it = sigs.begin(); it != sigs.end() && sigs.size() > 400;)
-            it = live.count(*it) ? std::next(it) : sigs.erase(it);
-    };
-    trim(g_notifReadSigs); trim(g_notifGoneSigs);
-    for (const auto& sg : g_notifReadSigs) f << "r\t" << NotifEsc(sg) << '\n';
-    for (const auto& sg : g_notifGoneSigs) f << "x\t" << NotifEsc(sg) << '\n';
+    if (f) f << g_feed.Save();
 }
 void LoadNotifs() {
     std::ifstream f(fs::path(g_exeDir) / "notifications.cfg");
     if (!f) return;
-    const long nowW = (long)std::time(nullptr);
-    const std::uint32_t t0 = okay::platform::TicksMs32();
-    std::string line;
-    while (std::getline(f, line)) {
-        std::vector<std::string> c;
-        std::size_t st = 0;
-        for (std::size_t i = 0; i <= line.size(); ++i)
-            if (i == line.size() || line[i] == '\t') { c.push_back(line.substr(st, i - st)); st = i + 1; }
-        if (c.size() == 2 && c[0] == "r") g_notifReadSigs.insert(NotifUnesc(c[1]));
-        else if (c.size() == 2 && c[0] == "x") g_notifGoneSigs.insert(NotifUnesc(c[1]));
-        else if (c.size() == 8 && c[0] == "n" && g_notifs.size() < 50) {
-            Notif n; n.key = NotifUnesc(c[1]); n.kind = std::atoi(c[2].c_str()); n.gotoTab = std::atoi(c[3].c_str());
-            n.read = c[4] == "1"; n.wall = std::atol(c[5].c_str()); n.title = NotifUnesc(c[6]); n.body = NotifUnesc(c[7]);
-            if (n.title.rfind("What's new in vv", 0) == 0) n.title.erase(14, 1);   // saved by an older launcher with a doubled "v"
-            const long age = std::clamp(nowW - n.wall, 0L, 40L * 86400L);   // ticks wrap after ~49 days
-            n.time = t0 - (std::uint32_t)age * 1000u;                              // ages are (now - time) mod 2^32
-            g_notifs.push_back(n);
-        }
-    }
-    g_notifs.erase(std::remove_if(g_notifs.begin(), g_notifs.end(),
-                                  [](const Notif& n) { return g_notifGoneSigs.count(NotifSig(n)) != 0; }), g_notifs.end());
+    std::stringstream ss; ss << f.rdbuf();
+    g_feed.Load(ss.str(), (long)std::time(nullptr));
 }
-std::set<std::string> g_notifFresh; // UI: keys that were unread when the panel opened (shown as new)
-ImVec2 g_notifBellMin, g_notifBellMax;   // UI: sidebar bell row (clicks there toggle, not "outside")
-
-int NotifUnread() { int c = 0; for (auto& n : g_notifs) if (!n.read && !g_notifGoneSigs.count(NotifSig(n))) ++c; return c; }
+int NotifUnread() { return g_feed.Unread(); }
 
 // Upsert a notification by key (new ones land at the top, unread). Returns true
 // if a brand-new notification was created (so a toast can be shown once).
 bool UpsertNotif(const std::string& key, const std::string& title,
-                 const std::string& body, int kind, int gotoTab) {
-    const std::string sig = key + "\n" + body;
-    for (auto it = g_notifs.begin(); it != g_notifs.end(); ++it)
-        if (it->key == key) {
-            if (g_notifGoneSigs.count(sig)) { g_notifs.erase(it); return false; }   // this text was cleared before
-            if (it->body != body) it->read = g_notifReadSigs.count(sig) != 0;
-            it->title = title; it->body = body; it->gotoTab = gotoTab; return false;
-        }
-    if (g_notifGoneSigs.count(sig)) return false;   // cleared: don't bring it back
-    Notif n; n.key = key; n.title = title; n.body = body; n.kind = kind;
-    n.time = okay::platform::TicksMs32(); n.wall = (long)std::time(nullptr); n.gotoTab = gotoTab;
-    n.read = g_notifReadSigs.count(sig) != 0;      // already seen in an earlier session
-    g_notifs.insert(g_notifs.begin(), n);
-    if (g_notifs.size() > 50) g_notifs.pop_back();
-    return true;
+                 const std::string& body, int kind, int gotoTab, const std::string& group, const std::string& who) {
+    return g_feed.Upsert(key, title, body, kind, gotoTab, (long)std::time(nullptr), group, who);
 }
 // Drop a dynamic notification whose condition no longer holds (e.g. the last
 // friend request was accepted).
-void RemoveNotif(const std::string& key) {
-    for (auto it = g_notifs.begin(); it != g_notifs.end(); ++it)
-        if (it->key == key) { g_notifs.erase(it); return; }
-}
+void RemoveNotif(const std::string& key) { g_feed.Remove(key); }
 
 // ---- Editor crash reports --------------------------------------------------
 // The editor's crash handler writes okay_crashlog.txt beside the editor; the launcher
@@ -2571,16 +2489,11 @@ void RefreshNotifs() {
     if (g_upMutex) okay::thr::UnlockMutex(g_upMutex);
     if (!nv.empty() && !nl.empty()) {
         std::string first = nl.substr(0, nl.find('\n'));
-        UpsertNotif("news:" + nv, "What's new in " + okayver::WithV(nv), first, 0, 0);   // (nv is "v2.903.6" already: never "vv")
+        UpsertNotif("news:" + nv, "What's new in " + okayver::WithV(nv), first, okl::feed::kNews, 0);   // (nv is "v2.903.6" already: never "vv")
     }
     // Remember what has been read, and save when the feed changes.
     static std::size_t lastHash = 0;
-    std::size_t h = g_notifs.size();
-    for (auto& n : g_notifs) {
-        if (n.read && g_notifReadSigs.insert(NotifSig(n)).second) h += 7;
-        h = h * 131 + std::hash<std::string>()(n.key) + (n.read ? 1 : 0) + std::hash<std::string>()(n.body);
-    }
-    h = h * 131 + g_notifGoneSigs.size();
+    const std::size_t h = g_feed.Fingerprint();
     if (h != lastHash) { if (lastHash != 0) SaveNotifs(); lastHash = h; }
 }
 // Floating Chat window (DMs as a tabbed window). The friend "Message" buttons
@@ -10948,11 +10861,7 @@ static bool ChatHostFocused() {
 // (UpsertNotif), shows the in-app toast when the launcher is in front (or there is no tray icon), or queues a desktop
 // pop-up. NotifyPump shows the queued pop-ups one at a time through the tray icon's balloon (TrayWin32.cpp Notify);
 // a click on one (NIN_BALLOONUSERCLICK) brings the launcher back and opens NotifyOpenTarget's page.
-// The Notifications tab's filter kind (0 system, 1 friend, 2 message, 3 update) and page for a pop-up.
-static int NotifyTabKind(okl::notify::Kind k) {
-    using K = okl::notify::Kind;
-    return k == K::FriendRequest ? 1 : (k == K::Message || k == K::Invite) ? 2 : (k == K::Update || k == K::Download) ? 3 : 0;
-}
+// The Notifications page: the feed kind of a pop-up is okl::notify::FeedKindOf; NotifyGotoTab is the page a click opens.
 static int NotifyGotoTab(const okl::notify::Target& t) {
     using P = okl::notify::Place;
     switch (t.place) {
@@ -10989,7 +10898,8 @@ PostResult Post(const Event& ev) {
     if (r.route == Route::Drop) return r;
     if (ev.kind != Kind::Test)   // every pop-up is also in the Notifications tab (one row per burst; a caller's own key keeps one row)
         UpsertNotif(ev.tabKey.empty() ? "notify:" + BurstKeyOf(ev) : ev.tabKey,
-                    r.title, r.body, NotifyTabKind(ev.kind), NotifyGotoTab(r.target));
+                    r.title, r.body, okl::notify::FeedKindOf(ev.kind), NotifyGotoTab(r.target),
+                    ev.kind == Kind::Message && !ev.fromUid.empty() ? "msg:" + ev.fromUid : std::string(), ev.fromName);
     if (r.route == Route::InApp) Toast(r.body.empty() ? r.title : r.title + ": " + r.body, ev.failure ? 2 : 1);
     if (ev.onceKey.rfind("update:", 0) == 0) { g_notifyUpdateSeen = ev.onceKey.substr(7); SavePrefs(); }
     return r;
@@ -12772,56 +12682,56 @@ static void HostOkayPage(const char* itemId, ImVec2 ra, Draw draw) {
 }
 
 // ---- The Notifications page (sidebar > Notifications; it replaced the flyout over the current page, owner 2026-11-25) ----------
-// Header actions (Mark all read, Clear), filter chips, pending friend requests with Accept / Decline, then the feed grouped
-// Today / Yesterday / Earlier as roomy rows with the whole text wrapped. Returns the tab a clicked row asks for (-1 none).
+// Search, Mark all read / Clear all, filter chips (All, Unread and the kinds that have items), pending friend requests with
+// Accept / Decline, then the feed grouped Today / Yesterday / Earlier (model: launcher/NotifFeed.hpp). Returns the tab a clicked row asks for (-1 none).
 // Where things go: launcher/PageLayout.hpp (tests/test_launcher_page_layout.cpp).
-static int s_ntFilter = 0;   // 0 All, 1 Unread, 2 Friends, 3 Messages, 4 Updates, 5 System
+static okl::feed::Filter s_ntFilter = okl::feed::Filter::All;
+static char s_ntSearch[64] = "";
 static int DrawNotificationsPage(okay::account::AccountService& account) {
     namespace PL = okay::launcherlayout;
+    namespace nf = okl::feed;
     const bool demo = std::getenv("OKAY_UI_DEMO_USER") != nullptr;
     int gotoTab = -1;
-    std::set<std::string>& ntHidden = g_notifGoneSigs;   // cleared items ("key\nbody"), saved so they stay gone
     const ImU32 cText = ImGui::GetColorU32(ImGuiCol_Text), cDim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
     const ImVec4 accLt = okaytheme::AccentText(kAccent);
-    auto sigOf    = [](const Notif& n) { return n.key + "\n" + n.body; };
-    auto isHidden = [&](const Notif& n) { return ntHidden.count(sigOf(n)) != 0; };
-    auto isUnread = [&](const Notif& n) { return !n.read || g_notifFresh.count(n.key) != 0; };
-    auto kindOf   = [](const Notif& n) { return (n.kind >= 1 && n.kind <= 3) ? n.kind : 0; };
-    int totalN = 0, unreadN = 0;
-    for (const auto& n : g_notifs) if (!isHidden(n)) { ++totalN; if (isUnread(n)) ++unreadN; }
+    const int totalN = g_feed.Total(), unreadN = g_feed.Unread();
+    const bool searching = s_ntSearch[0] != 0;
     const float W = ImGui::GetContentRegionAvail().x, gap = UiPx(10.0f);
     const float btnH = ImGui::GetFrameHeight() + UiPx(6.0f);
 
-    // ---- Chips on the left, Mark all read / Clear on the right (under the chips when they do not fit beside them).
+    // ---- Search and the two list actions on one line (the actions drop under the search when they do not fit), then the chips.
     {
-        std::vector<Chip> chips;
-        const char* chipLbl[] = {"All", "Unread", "Friends", "Messages", "Updates", "System"};
-        float chipsW = 0;
-        for (int k = 0; k < 6; ++k) {
-            Chip c; c.label = chipLbl[k];
-            if (k == 1 && unreadN > 0) { c.count = unreadN; c.countBadge = true; }
-            chips.push_back(c);
-            chipsW += ImGui::CalcTextSize(chipLbl[k]).x + UiPx(22.0f) + UiPx(8.0f) + (k == 1 && unreadN > 0 ? UiPx(30.0f) : 0.0f);
-        }
-        const float markW = FitButtonW("Mark all read"), clearW = FitButtonW("Clear");
+        const float markW = FitButtonW("Mark all read"), clearW = FitButtonW("Clear all");
         const float actW = markW + gap + clearW;
-        const bool beside = chipsW + gap * 2 + actW <= W;
+        const bool beside = W - actW - gap >= UiPx(180.0f);
         const ImVec2 o = ImGui::GetCursorScreenPos();
-        const int hit = ChipRow("##ntchips", chips, s_ntFilter, beside ? W - actW - gap * 2 : W);
-        if (hit >= 0) s_ntFilter = hit;
-        const float chipsBottom = ImGui::GetCursorScreenPos().y;
-        const float ay = beside ? o.y + std::max(0.0f, (chipsBottom - o.y - btnH) * 0.5f) : chipsBottom + gap;
-        ImGui::SetCursorScreenPos(ImVec2(o.x + W - actW, ay));
+        SearchPill("##ntsearch", "Search notifications", s_ntSearch, sizeof(s_ntSearch), beside ? W - actW - gap : W, 0, btnH);
+        const float rowBottom = ImGui::GetCursorScreenPos().y;
+        ImGui::SetCursorScreenPos(beside ? ImVec2(o.x + W - actW, o.y) : ImVec2(o.x + W - actW, rowBottom + gap));
         ImGui::BeginDisabled(unreadN == 0);
-        if (ImGui::Button("Mark all read", ImVec2(markW, btnH))) { for (auto& n : g_notifs) n.read = true; g_notifFresh.clear(); }
+        if (ImGui::Button("Mark all read", ImVec2(markW, btnH))) g_feed.MarkAllRead();
         ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Mark every notification as read");
         ImGui::SameLine(0, gap);
         ImGui::BeginDisabled(totalN == 0);
-        if (ImGui::Button("Clear", ImVec2(clearW, btnH))) { for (auto& n : g_notifs) { ntHidden.insert(sigOf(n)); n.read = true; } g_notifFresh.clear(); }
+        if (ImGui::Button("Clear all", ImVec2(clearW, btnH))) g_feed.ClearAll();
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Remove every notification from this list");
-        ImGui::SetCursorScreenPos(ImVec2(o.x, std::max(chipsBottom, ay + btnH) + UiPx(16.0f)));
+        ImGui::SetCursorScreenPos(ImVec2(o.x, std::max(rowBottom, beside ? o.y + btnH : rowBottom + gap + btnH) + UiPx(10.0f)));
         ImGui::Dummy(ImVec2(0, 0));
+
+        const std::vector<nf::Filter> shown = g_feed.VisibleFilters(s_ntFilter);
+        std::vector<Chip> chips;
+        int sel = 0;
+        for (std::size_t i = 0; i < shown.size(); ++i) {
+            Chip c; c.label = nf::FilterLabel(shown[i]);
+            if (shown[i] == nf::Filter::Unread && unreadN > 0) { c.count = unreadN; c.countBadge = true; }
+            if (shown[i] == s_ntFilter) sel = (int)i;
+            chips.push_back(c);
+        }
+        const int hit = ChipRow("##ntchips", chips, sel, W);
+        if (hit >= 0 && hit < (int)shown.size()) s_ntFilter = shown[(std::size_t)hit];
+        ImGui::Dummy(ImVec2(0, UiPx(10.0f)));
     }
 
     ImGui::BeginChild("##ntpage", ImVec2(0, ImGui::GetContentRegionAvail().y - PageFooterH()), false);
@@ -12830,7 +12740,7 @@ static int DrawNotificationsPage(okay::account::AccountService& account) {
     ImDrawList* ld = ImGui::GetWindowDrawList();
 
     // ---- Friend requests waiting for an answer (Accept / Decline right here) ----
-    if (s_ntFilter == 0 || s_ntFilter == 2) {
+    if ((s_ntFilter == nf::Filter::All || s_ntFilter == nf::Filter::Friends) && !searching) {
         struct Req { std::string name; long rowId; };
         std::vector<Req> reqs;
         if (demo) reqs = {{"alexr", 0}, {"nova_builds", 0}};
@@ -12884,41 +12794,32 @@ static int DrawNotificationsPage(okay::account::AccountService& account) {
         }
     }
 
-    // ---- The feed, newest first, grouped Today / Yesterday / Earlier ----
-    const std::uint32_t nowT = okay::platform::TicksMs32();
+    // ---- The feed, newest first, grouped Today / Yesterday / Earlier; repeated items from one sender are one row ----
     const long nowUnix = (long)std::time(nullptr);
-    const long today = DayKey(nowUnix), yday = DayKey(nowUnix - 86400);
-    std::vector<int> order;
-    for (int i = 0; i < (int)g_notifs.size(); ++i) {
-        const Notif& n = g_notifs[(std::size_t)i];
-        if (isHidden(n)) continue;
-        if (!PL::NotifMatches(s_ntFilter, kindOf(n), isUnread(n))) continue;
-        order.push_back(i);
-    }
-    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-        return (std::uint32_t)(nowT - g_notifs[(std::size_t)a].time) < (std::uint32_t)(nowT - g_notifs[(std::size_t)b].time);
-    });
-    const float timeW = ImGui::CalcTextSize("00m").x + UiPx(28.0f);
-    int lastGroup = -1, dismissIdx = -1;
-    for (int idx : order) {
-        Notif& n = g_notifs[(std::size_t)idx];
-        const int kind = kindOf(n);
-        const bool un = isUnread(n);
-        const std::uint32_t ageS = (std::uint32_t)(nowT - n.time) / 1000u;
-        const long dk = DayKey(nowUnix - (long)ageS);
-        const int grp = dk == today ? 0 : dk == yday ? 1 : 2;
+    std::vector<nf::Row> rows = g_feed.View(s_ntFilter, nowUnix, DayKey);
+    if (searching)
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [](const nf::Row& r) { return !nf::TextMatches(r, s_ntSearch); }), rows.end());
+    const float timeW = ImGui::CalcTextSize("00 min ago").x + UiPx(20.0f);
+    int lastGroup = -1;
+    std::vector<std::string> visibleUnread;   // first keys of the unread rows on screen (the "seen" rule)
+    std::vector<std::vector<std::string>> visibleKeys;
+    for (std::size_t ri = 0; ri < rows.size(); ++ri) {
+        const nf::Row& r = rows[ri];
+        const int kind = r.kind;
+        const bool un = r.unread;
+        const int grp = (int)r.day;
         if (grp != lastGroup) {
             if (lastGroup != -1) ImGui::Dummy(ImVec2(0, UiPx(8.0f)));
-            SectionLabel(grp == 0 ? "TODAY" : grp == 1 ? "YESTERDAY" : "EARLIER", -1);
+            SectionLabel(r.day == nf::Day::Today ? "TODAY" : r.day == nf::Day::Yesterday ? "YESTERDAY" : "EARLIER", -1);
             ImGui::Dummy(ImVec2(0, UiPx(4.0f)));
             lastGroup = grp;
         }
-        ImGui::PushID(n.key.c_str());
+        ImGui::PushID(r.keys.front().c_str());
         const ImVec2 rp = ImGui::GetCursorScreenPos();
         const float tx = rp.x + pad + icD + UiPx(14.0f);
         const float textW = std::max(UiPx(80.0f), LW - (tx - rp.x) - timeW - pad);
-        const std::string body = n.body;
-        const float bodyH = body.empty() ? 0.0f : ImGui::CalcTextSize(body.c_str(), nullptr, false, textW).y;
+        const float bodyW = std::max(UiPx(80.0f), LW - (tx - rp.x) - pad);   // the body may run under the time column
+        const float bodyH = r.body.empty() ? 0.0f : std::min(2.0f * th, ImGui::CalcTextSize(r.body.c_str(), nullptr, false, bodyW).y);
         const float rh = std::max(icD + 2 * pad, pad + th + UiPx(4.0f) + bodyH + pad);
         ImGui::SetNextItemAllowOverlap();
         const bool click = ImGui::InvisibleButton("##ntrow", ImVec2(LW, rh));
@@ -12928,70 +12829,81 @@ static int DrawNotificationsPage(okay::account::AccountService& account) {
         CardBackground(ld, rp, ImVec2(rp.x + LW, rp.y + rh), hov);
         if (un) ld->AddRectFilled(rp, ImVec2(rp.x + LW, rp.y + rh), ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.08f)), UiPx(12.0f));
         if (focus) ld->AddRect(rp, ImVec2(rp.x + LW, rp.y + rh), ImGui::GetColorU32(kAccent), UiPx(12.0f), 0, 1.5f);
-        const ImVec4 kc = kind == 1 ? okaytheme::Current().info : kind == 2 ? okaytheme::SuccessFill()
-                        : kind == 3 ? okaytheme::Current().info : okaytheme::WarningFill();
+        const ImVec4 kc = kind == nf::kFriend ? okaytheme::Current().info : kind == nf::kMessage ? okaytheme::SuccessFill()
+                        : kind == nf::kUpdate ? okaytheme::Current().info : kind == nf::kAccount ? kAccent : okaytheme::WarningFill();
         const ImVec2 ic(rp.x + pad + icD * 0.5f, rp.y + pad + icD * 0.5f);
         ld->AddCircleFilled(ic, icD * 0.5f, ImGui::GetColorU32(ImVec4(kc.x, kc.y, kc.z, 0.17f)), 32);
-        const int icon = kind == 1 ? 6 : kind == 2 ? kIcoChat : kind == 3 ? kIcoRefresh : kIcoBell;
+        const int icon = kind == nf::kFriend ? 6 : kind == nf::kMessage ? kIcoChat : kind == nf::kUpdate ? kIcoRefresh
+                       : kind == nf::kNews ? kIcoSpark : kind == nf::kAccount ? kIcoShield : kIcoBell;
         DrawNavIcon(ld, icon, ic, ImGui::GetColorU32(ImVec4(kc.x * 0.8f + 0.2f, kc.y * 0.8f + 0.2f, kc.z * 0.8f + 0.2f, 1.0f)));
-        const std::string title = FitText(n.title.empty() ? std::string("Notification") : n.title, textW);
+        const std::string title = FitText(r.title.empty() ? std::string("Notification") : r.title, textW);
         const ImU32 tcol = un ? cText : ImGui::GetColorU32(ImGuiCol_Text, 0.82f);
         ld->AddText(ImVec2(tx, rp.y + pad), tcol, title.c_str());
-        if (un) ld->AddText(ImVec2(tx + 0.7f, rp.y + pad), tcol, title.c_str());
-        if (!body.empty()) ld->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(tx, rp.y + pad + th + UiPx(4.0f)), cDim, body.c_str(), nullptr, textW);
-        char rt[16];
-        if (ageS < 60) std::snprintf(rt, sizeof(rt), "now");
-        else if (ageS < 3600) std::snprintf(rt, sizeof(rt), "%um", (unsigned)(ageS / 60));
-        else if (ageS < 86400) std::snprintf(rt, sizeof(rt), "%uh", (unsigned)(ageS / 3600));
-        else std::snprintf(rt, sizeof(rt), "%ud", (unsigned)(ageS / 86400));
+        if (un) ld->AddText(ImVec2(tx + 0.7f, rp.y + pad), tcol, title.c_str());   // bold for what is new
+        if (!r.body.empty()) {
+            const float by = rp.y + pad + th + UiPx(4.0f);
+            ld->PushClipRect(ImVec2(tx, by), ImVec2(tx + bodyW, by + bodyH + 1.0f), true);
+            ld->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(tx, by), cDim, r.body.c_str(), nullptr, bodyW);
+            ld->PopClipRect();
+        }
         const float rx = rp.x + LW - pad;
-        if (hov) {
+        bool actionHit = false;
+        if (hov) {   // the row's own actions: mark read / unread, clear (right-click has the same and Open)
             const float xd = UiPx(26.0f);
-            const ImVec2 xp(rx - xd, rp.y + pad - UiPx(4.0f));
-            ImGui::SetCursorScreenPos(xp);
-            if (RoundIconButton("##ntx", kRibClose, xd, okaytheme::Ink(14), okaytheme::Ink(34), cText, "Dismiss")) dismissIdx = idx;
+            ImGui::SetCursorScreenPos(ImVec2(rx - xd, rp.y + pad - UiPx(4.0f)));
+            if (RoundIconButton("##ntx", kRibClose, xd, okaytheme::Ink(14), okaytheme::Ink(34), cText, "Clear")) { g_feed.Clear(r.keys); actionHit = true; }
+            ImGui::SetCursorScreenPos(ImVec2(rx - 2 * xd - UiPx(6.0f), rp.y + pad - UiPx(4.0f)));
+            if (!actionHit && RoundIconButton("##ntrd", kRibCheck, xd, okaytheme::Ink(14), okaytheme::Ink(34), cText, un ? "Mark as read" : "Mark as unread")) {
+                g_feed.MarkRead(r.keys, un); actionHit = true;
+            }
         } else {
-            const ImVec2 ts = ImGui::CalcTextSize(rt);
-            ld->AddText(ImVec2(rx - ts.x, rp.y + pad), un ? ImGui::GetColorU32(accLt) : cDim, rt);
+            const std::string age = nf::AgeText(nowUnix - r.wall);
+            const ImVec2 ts = ImGui::CalcTextSize(age.c_str());
+            ld->AddText(ImVec2(rx - ts.x, rp.y + pad), un ? ImGui::GetColorU32(accLt) : cDim, age.c_str());
         }
-        if (un) ld->AddCircleFilled(ImVec2(rx - UiPx(5.0f), rp.y + pad + th + UiPx(10.0f)), UiPx(4.5f), ImGui::GetColorU32(kAccent), 14);
-        if (click && dismissIdx != idx) {   // open its target and mark it read
-            n.read = true; g_notifFresh.erase(n.key);
-            if (n.gotoTab >= 0) gotoTab = n.gotoTab;
-            if (n.key.rfind("crash:", 0) == 0) g_setCatJump = 9;   // straight to Crash reports
-            if (n.kind == 2 && n.gotoTab == 6) g_chatWinOpen = true;   // a message opens the chat
+        if (un) ld->AddCircleFilled(ImVec2(rx - UiPx(5.0f), rp.y + pad + th + UiPx(10.0f)), UiPx(4.5f), ImGui::GetColorU32(kAccent), 14);   // the unread dot
+        if (ImGui::BeginPopupContextItem("##ntctx")) {
+            if (r.gotoTab >= 0 && ImGui::MenuItem("Open")) { g_feed.MarkRead(r.keys, true); gotoTab = r.gotoTab; }
+            if (ImGui::MenuItem(un ? "Mark as read" : "Mark as unread")) { g_feed.MarkRead(r.keys, un); actionHit = true; }
+            if (ImGui::MenuItem("Clear")) { g_feed.Clear(r.keys); actionHit = true; }
+            ImGui::EndPopup();
         }
+        if (click && !actionHit) {   // open where it points and mark it read
+            g_feed.MarkRead(r.keys, true);
+            if (r.gotoTab >= 0) gotoTab = r.gotoTab;
+            if (r.keys.front().rfind("crash:", 0) == 0) g_setCatJump = 9;   // straight to Crash reports
+            if (kind == nf::kMessage && r.gotoTab == 6) g_chatWinOpen = true;   // a message opens the chat
+        }
+        if (un && ImGui::IsRectVisible(rp, ImVec2(rp.x + LW, rp.y + rh))) { visibleUnread.push_back(r.keys.front()); visibleKeys.push_back(r.keys); }
         ImGui::SetCursorScreenPos(ImVec2(rp.x, rp.y + rh + UiPx(8.0f)));
         ImGui::Dummy(ImVec2(0, 0));
         ImGui::PopID();
     }
-    if (dismissIdx >= 0 && dismissIdx < (int)g_notifs.size()) {
-        Notif& n = g_notifs[(std::size_t)dismissIdx];
-        ntHidden.insert(sigOf(n)); n.read = true; g_notifFresh.erase(n.key);
-    }
-    // Static notifications that were dismissed can go for good; the re-synced ones (dyn:/news:) stay hidden via ntHidden.
-    for (auto it = g_notifs.begin(); it != g_notifs.end();) {
-        const bool synced = it->key.rfind("dyn:", 0) == 0 || it->key.rfind("news:", 0) == 0;
-        if (!synced && isHidden(*it)) it = g_notifs.erase(it);
-        else ++it;
-    }
-    if (order.empty()) {   // ---- Empty states ----
+    // Opening the page does not read everything: a row counts as read after it stayed on screen for a moment.
+    if (!visibleUnread.empty() && NotifyAppFocused()) {
+        for (const std::string& k : g_notifSeen.Tick(visibleUnread, ImGui::GetIO().DeltaTime))
+            for (std::size_t i = 0; i < visibleUnread.size(); ++i)
+                if (visibleUnread[i] == k) g_feed.MarkRead(visibleKeys[i], true);
+    } else g_notifSeen.Reset();
+    if (rows.empty()) {   // ---- Empty states ----
         const bool signedOut = !account.IsLoggedIn() && !demo;
-        const bool caughtUp = totalN == 0 || s_ntFilter == 1;
-        const char* hint = signedOut ? "Sign in to get friend requests, messages and invites here. Update and download notices show up either way."
-                         : totalN == 0 ? "Friend requests, messages and updates show up here."
-                         : s_ntFilter == 1 ? "No unread notifications."
-                         : s_ntFilter == 2 ? "No friend notifications."
-                         : s_ntFilter == 3 ? "No message notifications."
-                         : s_ntFilter == 4 ? "No update notifications."
-                                           : "No system notifications.";
-        EmptyState(kIcoBell, PL::NotifEmptyTitle(signedOut, totalN, s_ntFilter), hint, UiPx(40.0f), caughtUp && !signedOut);
-        const char* btn = signedOut && totalN == 0 ? "Sign in" : (!caughtUp && s_ntFilter != 0) ? "Show all" : nullptr;
+        const bool caughtUp = (totalN == 0 || s_ntFilter == nf::Filter::Unread) && !searching;
+        const char* hint = searching ? "Nothing matches your search."
+                         : signedOut ? "Sign in to get friend requests, messages and invites here. Update and download notices show up either way."
+                         : totalN == 0 ? "Friend requests, messages, updates and news show up here."
+                         : s_ntFilter == nf::Filter::Unread ? "You have read everything."
+                         : s_ntFilter == nf::Filter::Friends ? "No friend notifications."
+                         : s_ntFilter == nf::Filter::Messages ? "No message notifications."
+                         : s_ntFilter == nf::Filter::Updates ? "No update notifications."
+                         : s_ntFilter == nf::Filter::News ? "No news."
+                         : s_ntFilter == nf::Filter::Account ? "No account notifications." : "No system notifications.";
+        EmptyState(kIcoBell, searching ? "No results" : PL::NotifEmptyTitle(signedOut, totalN, (int)s_ntFilter), hint, UiPx(40.0f), caughtUp && !signedOut);
+        const char* btn = searching ? "Clear search" : signedOut && totalN == 0 ? "Sign in" : (!caughtUp && s_ntFilter != nf::Filter::All) ? "Show all" : nullptr;
         if (btn) {
             const float bw = FitButtonW(btn, UiPx(140.0f));
             ImGui::Dummy(ImVec2(0, UiPx(10.0f)));
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - bw) * 0.5f));
-            if (PrimaryButton(btn, ImVec2(bw, btnH))) { if (signedOut) gotoTab = 3; else s_ntFilter = 0; }
+            if (PrimaryButton(btn, ImVec2(bw, btnH))) { if (searching) s_ntSearch[0] = 0; else if (signedOut) gotoTab = 3; else s_ntFilter = nf::Filter::All; }
         }
     }
     ImGui::EndChild();
@@ -14431,20 +14343,23 @@ int main(int argc, char** argv) {
                     {"demo:mention", "Game Jam Crew", "You were mentioned in #game-jam: \"@kingimann can you take the menus and the pause screen?\"", 0, 190, false, 8},
                     {"demo:acc", "priya accepted your friend request", "You can now chat and see when priya is playing.", 1, 26 * 60, false, 6},
                     {"demo:dms", "New messages", "3 unread direct messages from jonas", 2, 30 * 60, false, 6},
-                    {"demo:news", "What's new in v2.776", "Servers get channel tabs, faster chat and a refreshed notifications panel.", 0, 3 * 1440, false, 0},
+                    {"demo:news", "What's new in v2.776", "Servers get channel tabs, faster chat and a refreshed notifications panel.", 4, 3 * 1440, false, 0},
+                    {"demo:acct", "New sign-in to your account", "Signed in from a new computer. If this was not you, change your password.", 5, 8 * 60, false, 3},
                     {"demo:dl", "Download finished", "Orbit Hopper (42 MB) is ready to play in your Library.", 3, 5 * 1440, false, 1},
                 };
-                const std::uint32_t t0 = okay::platform::TicksMs32();
-                auto add = [&](const std::string& key, const std::string& title, const std::string& body, int kind, std::uint32_t agoMin, bool unread, int go) {
-                    Notif n; n.key = key; n.title = title; n.body = body; n.kind = kind;
-                    n.time = t0 - agoMin * 60000u;   // may wrap: ages are always computed as (now - time) mod 2^32
-                    n.read = !unread; n.gotoTab = go;
-                    g_notifs.push_back(n);
+                const long t0 = (long)std::time(nullptr);
+                auto add = [&](const std::string& key, const std::string& title, const std::string& body, int kind, std::uint32_t agoMin, bool unread, int go,
+                               const std::string& group = "", const std::string& who = "") {
+                    g_feed.Upsert(key, title, body, kind, go, t0 - (long)agoMin * 60, group, who);
+                    g_feed.MarkRead(key, !unread);
                 };
                 for (const Seed& s : seed) add(s.key, s.title, s.body, s.kind, s.agoMin, s.unread, s.go);
+                add("demo:sam1", "Sam", "are you free to test the new level?", 2, 5, true, 6, "msg:sam", "Sam");
+                add("demo:sam2", "Sam", "I fixed the door bug", 2, 4, true, 6, "msg:sam", "Sam");
+                add("demo:sam3", "Sam", "ping", 2, 3, true, 6, "msg:sam", "Sam");
                 if (ntDemo == "many")
                     for (int i = 0; i < 30; ++i)
-                        add("demo:many" + std::to_string(i), "Friend " + std::to_string(i) + " is now playing", "Orbit Hopper  \xC2\xB7  join from their profile", i % 4, 300u + (std::uint32_t)i * 400u, i < 4, 6);
+                        add("demo:many" + std::to_string(i), "Friend " + std::to_string(i) + " is now playing", "Orbit Hopper  \xC2\xB7  join from their profile", i % 6, 300u + (std::uint32_t)i * 400u, i < 4, 6);
                 if (ntDemo == "long") {
                     add("demo:long1", "averyveryverylongusername_2026 sent you a message with a really long title that will not fit",
                         "This body text is long on purpose: it keeps going past the end of the first line, past the second line too, and should be cut "
@@ -17824,7 +17739,7 @@ int main(int argc, char** argv) {
                     cardEnd();
 
                     cardBegin("##sc_notif", "NOTIFICATIONS");
-                    settingRow("Notification center", "Friend requests, update notes and finished downloads collect here.", 96.0f, 30.0f, [&](float) {
+                    settingRow("Notifications list", "One list for friend requests, messages, updates and news. Open it from the bell in the sidebar.", 96.0f, 30.0f, [&](float) {
                         if (ImGui::Button("Open", ImVec2(okl::FitButtonW("Open", okl::UiPx(96.0f)), okl::UiPx(30.0f)))) tab = 16;
                     });
                     cardEnd();
@@ -17834,27 +17749,27 @@ int main(int argc, char** argv) {
                         const bool trayOk = g_tray && g_tray->Supported();
                         cardBegin("##sc_desk", "DESKTOP NOTIFICATIONS");
                         settingRow("Show desktop notifications", trayOk
-                                       ? "Pop-ups in the bottom-right corner of the screen when the launcher is in the background or in the tray. In front, they show inside the launcher. Everything is also kept in the Notification center."
-                                       : "Pop-ups in the corner of the screen need the tray icon (Windows, Settings > Behavior). Here they show inside the launcher.",
+                                       ? "Small pop-ups in the corner of the screen while the launcher is in the background. Turn this off and nothing pops up; everything is still kept in the Notifications list."
+                                       : "Pop-ups in the corner of the screen need the tray icon (Windows, Settings > Behavior). Until then they show inside the launcher.",
                                    40.0f, 22.0f, [&](float) { if (ToggleSwitch("##ntf_on", &ns.enabled)) SavePrefs(); });
                         rowDivider();
                         ImGui::BeginDisabled(!ns.enabled);
                         struct KindRow { const char* label; const char* desc; const char* id; bool* v; };
                         const KindRow rows[] = {
-                            {"Messages", "A new direct message, unless you are reading that chat.", "##ntf_msg", &ns.messages},
-                            {"Friend requests", "Someone wants to be your friend.", "##ntf_fr", &ns.friendRequests},
-                            {"Invites", "A friend invites you to a game or a party.", "##ntf_inv", &ns.invites},
-                            {"Updates", "A new version is ready (once per version), or an update finished or failed.", "##ntf_up", &ns.updates},
-                            {"Downloads", "A download finished or failed.", "##ntf_dl", &ns.downloads},
+                            {"Messages", "Pop up when a friend or group sends you a message you are not reading.", "##ntf_msg", &ns.messages},
+                            {"Friend requests", "Pop up when someone wants to be your friend.", "##ntf_fr", &ns.friendRequests},
+                            {"Invites", "Pop up when a friend invites you to a game or a party.", "##ntf_inv", &ns.invites},
+                            {"Updates", "Pop up when a new version is ready (once per version) or an update finishes or fails.", "##ntf_up", &ns.updates},
+                            {"Downloads", "Pop up when a download finishes or fails.", "##ntf_dl", &ns.downloads},
                         };
                         for (const KindRow& kr : rows) {
                             settingRow(kr.label, kr.desc, 40.0f, 22.0f, [&](float) { if (ToggleSwitch(kr.id, kr.v)) SavePrefs(); });
                             rowDivider();
                         }
-                        settingRow("Do not disturb", "No pop-ups at all; they still go to the Notification center. Being Invisible does the same.",
+                        settingRow("Do not disturb", "No pop-ups at all, for every kind above. They are still kept in the Notifications list. Being Invisible does the same.",
                                    40.0f, 22.0f, [&](float) { if (ToggleSwitch("##ntf_dnd", &ns.doNotDisturb)) SavePrefs(); });
                         rowDivider();
-                        settingRow("Notification sound", "Play the Windows notification sound with a pop-up.",
+                        settingRow("Notification sound", "Play the Windows notification sound when a pop-up shows.",
                                    40.0f, 22.0f, [&](float) { if (ToggleSwitch("##ntf_snd", &ns.sound)) SavePrefs(); });
                         ImGui::EndDisabled();
                         rowDivider();
@@ -22690,13 +22605,10 @@ int main(int argc, char** argv) {
             }
             ImGui::EndChild();
         } else if (tab == 16) {                           // ---- Notifications ----
-            sectionHeader("Notifications", "Friend requests, messages, updates and news, newest first.");
-            {   // Opening the page reads everything: what was unread stays highlighted ("new") while the page is open.
+            sectionHeader("Notifications", "Friend requests, messages, updates and news, newest first. Items count as read once you have seen them.");
+            {   // Opening the page does not read anything: a row counts as read after it stayed on screen (DrawNotificationsPage).
                 static int s_ntLastFrame = -10;
-                if (s_ntLastFrame != ImGui::GetFrameCount() - 1) {
-                    g_notifFresh.clear();
-                    for (auto& n : g_notifs) { if (!n.read) g_notifFresh.insert(n.key); n.read = true; }
-                }
+                if (s_ntLastFrame != ImGui::GetFrameCount() - 1) g_notifSeen.Reset();   // the page was away: start the timers again
                 s_ntLastFrame = ImGui::GetFrameCount();
             }
             const int to = DrawNotificationsPage(account);

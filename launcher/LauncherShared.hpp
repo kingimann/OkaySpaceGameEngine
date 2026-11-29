@@ -297,6 +297,7 @@ extern okay::account::AccountService* g_presenceAccount;
 extern bool g_sharePresence;
 extern int g_themeIndex;
 bool UpsertNotif(const std::string& key, const std::string& title,
-                 const std::string& body, int kind, int gotoTab);   // add or update a notification (true = new or changed)
+                 const std::string& body, int kind, int gotoTab,
+                 const std::string& group = "", const std::string& who = "");   // add or update a notification (true = new or changed)
 extern std::string g_presText, g_presJoin;     // (guarded by g_presMutex) "" = no game running
 } // namespace okl

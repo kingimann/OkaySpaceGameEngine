@@ -361,14 +361,6 @@ inline ShareBox LayoutShareBox(float w, float pad, float titleW, float titleH, f
     return b;
 }
 
-/// The Notifications page's filter chips: 0 All, 1 Unread, 2 Friends, 3 Messages, 4 Updates, 5 System. `kind` is the
-/// notification's kind (0 system, 1 friend, 2 message, 3 update).
-inline bool NotifMatches(int filter, int kind, bool unread) {
-    static const int kFilterKind[] = {-1, -1, 1, 2, 3, 0};
-    if (filter == 1) return unread;
-    if (filter >= 2 && filter <= 5) return kind == kFilterKind[filter];
-    return true;
-}
 /// The empty state's title: signed out with nothing at all, "all caught up" (nothing, or nothing unread), or a filter
 /// that matches nothing.
 inline const char* NotifEmptyTitle(bool signedOut, int total, int filter) {

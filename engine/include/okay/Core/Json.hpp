@@ -2,8 +2,8 @@
 // okay::json: the engine's JSON reader and writer (docs/engine/shared_code.md "JSON read", "JSON escape and write"). Header only,
 // standard library only. Written from RFC 8259 (the JSON grammar, section 2 to 7) and nothing else; no code from any JSON
 // library. First user: the Browser's game pack reader (okay/Browser/GamePack.hpp), which reads the web export's manifest.
-// The engine's older private readers (Core/LocTable.cpp, Core/BuildPipeline.cpp, the OkayScript VM) can move onto it one by
-// one; until they do they are not changed by this file.
+// The localization table's JSON import (Core/LocTable.cpp) and the build manifest (Core/BuildPipeline.cpp) read with it too;
+// their private readers were deleted on 2026-11-29.
 //
 // Strict: one value with optional white space around it; no comments, no trailing commas, no single quotes, no NaN or
 // Infinity, no leading zeros, no control characters inside strings, \u escapes must be well formed and surrogates must
@@ -84,6 +84,9 @@ struct Value {
 struct Limits {
     std::size_t maxBytes = 64u << 20;   ///< longer input is refused
     int maxDepth = 128;                 ///< arrays and objects open at once
+    /// Number values also keep their text as written in Value::string ("1.50", "1e3"), for readers that show a number as
+    /// text (a translation cell). The number itself is read as always.
+    bool keepNumberText = false;
 };
 
 namespace detail {
@@ -221,7 +224,10 @@ struct Reader {
         if (c == 'f') { v.type = Type::Bool; v.boolean = false; return Lit("false"); }
         if (c == 'n') { v.type = Type::Null; return Lit("null"); }
         v.type = Type::Number;
-        return Number(v.number);
+        const std::size_t start = i;
+        if (!Number(v.number)) return false;
+        if (lim.keepNumberText) v.string.assign(t.data() + start, i - start);
+        return true;
     }
 };
 
@@ -264,6 +270,9 @@ inline void Escape(std::string_view s, std::string& out) {
     }
     out += '"';
 }
+
+/// `s` as a JSON string with its quotes, in a new string (the same text Escape appends).
+inline std::string Quoted(std::string_view s) { std::string out; Escape(s, out); return out; }
 
 /// Append a number as RFC 8259 section 6 writes it: a whole number below 2^53 without a fraction ("3", "-12"), anything
 /// else in the shortest form that reads back to the same double. NaN and the infinities have no JSON form: "null".

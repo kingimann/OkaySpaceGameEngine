@@ -233,17 +233,17 @@ run one. Since 2.848.0 the suite grew by about 65 `add_test` lines and 13 docs p
 - **System:** Tests and Code Health
 - **What:** Files that should not be in the repository, or checks that are missing, found while mapping.
 - **Parts:**
-  - 19.6.1 Stray files at the repo root - the old prefs copies (`game.okayprefs`, `$who`, `1`, `arr`, `map`, `msg`, `target`, `v`, `x`) are gone; `okay_vs_tabs.txt` (the Visual Script editor's open-tabs list, `editor/VisualScriptModel.hpp`, pointing at `/tmp` paths) was committed by the docs regeneration job and is a new stray
-  - 19.6.2 Old files in `dist/` - the June 2026 exes and `SDL2.dll` are gone (`dist/*.exe` is git-ignored); `dist/VERSION.txt` still says 2.412.0; `dist/CHANGELOG.txt` is live (the release attaches it)
+  - 19.6.1 Stray files at the repo root - the old prefs copies (`game.okayprefs`, `$who`, `1`, `arr`, `map`, `msg`, `target`, `v`, `x`) are gone; `okay_vs_tabs.txt` (the Visual Script editor's open-tabs list, `editor/VisualScriptModel.hpp`, pointing at the `/tmp` paths of the editor self-test `RunStaleGraphTest`) was deleted on 2026-11-29 and the four Visual Script state files are git-ignored at the root. It was not made by the docs regeneration job (that job commits only the generated paths; the shallow history only made it look so)
+  - 19.6.2 Old files in `dist/` - the June 2026 exes and `SDL2.dll` are gone (`dist/*.exe` is git-ignored); `dist/VERSION.txt` (2.412.0, read by nothing) was deleted on 2026-11-29; `dist/CHANGELOG.txt` is live (the release attaches it)
   - 19.6.3 Compiled Python - fixed: the `.pyc` is gone and `__pycache__/` is in `.gitignore`
   - 19.6.4 Static-link switch - only `OKAY_STATIC_SDL` is left (read by the MinGW toolchain; it keeps its old name although SDL2 left); `OKAY_EDITOR_STATIC_SDL` is gone
-- **Code:** `.gitignore`, `dist/CHANGELOG.txt`, `dist/VERSION.txt`, `launch.sh`, `launch.bat`
+- **Code:** `.gitignore`, `dist/CHANGELOG.txt`, `launch.sh`, `launch.bat`
 - **API:** -
 - **Editor:** none
 - **Docs:** -
 - **Tests:** -
 - **Status:** Basic - nothing enforces it; listed so someone can clean up
-- **Open:** delete `okay_vs_tabs.txt` and stop the regeneration job from committing it; update or delete `dist/VERSION.txt`; nothing checks for new strays
+- **Open:** nothing checks for new strays
 - **Related:** 18.1, 41.9, 42.4
 - **Words:** stray files, junk, dist, committed binaries, .gitignore, pycache, hygiene, cleanup
 - **Seen as:** odd files named `x` or `map` at the repo root; a huge clone because of binaries

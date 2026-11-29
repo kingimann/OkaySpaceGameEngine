@@ -80,6 +80,12 @@ dbg*.png
 /okay_settings.txt
 /okay_recovery/
 /okay_recent.txt
+# The Visual Script editor's state files, which land in the working folder when no per-user folder is set (the editor's
+# self-tests, editor/main.cpp RunStaleGraphTest; editor/EditorTabs.hpp UserFile)
+/okay_vs_tabs.txt
+/okay_vsnodes.txt
+/okay_vs_usage.txt
+/okay_vs_bookmarks.txt
 
 # Import cache: compressed texture copies the engine builds next to pictures (rebuilt on demand)
 .okaycache/

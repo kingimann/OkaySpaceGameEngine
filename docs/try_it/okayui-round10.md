@@ -26,7 +26,11 @@ sit on the same line as the menus, and the Console's search box moves to its own
    1280 x 800. In the **Console** panel, **you should see** the search box ("Search log") on its own row, and under
    it the clear button, the category list, the three counters, **Collapse** and the **...** button, all inside the panel.
    Before, Collapse and **...** ran past the panel's right edge. At 100% everything stays on one row.
+   Now drag the Console narrower (about 400 px wide) at 1.50x: **you should see** the last counters and **Collapse**
+   disappear from the row and show up as check items at the top of the **...** menu; nothing runs past the edge.
 6. In the Scene's toolbar and in check boxes, look at ticks and round buttons: soft edges.
+7. In the launcher, look at a game's wishlist star and the rating stars on store pages: **you should see** a solid star with
+   a soft rim and no lighter lines from its centre to its points. Thin separator lines stay sharp, one pixel wide.
 
 **Verified here (Linux, Xvfb, the own platform backend, OpenGL on Mesa's software rasteriser):** screenshots of the editor
 with `examples/lighting` open at 100%, 125% and 150% before and after, and of the launcher at 100% and 150%. All 60

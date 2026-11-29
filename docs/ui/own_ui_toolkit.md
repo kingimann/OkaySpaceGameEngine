@@ -3986,6 +3986,20 @@ Pictures are outside the repository.
 | Dock tabs at 125% and 150% | titles cut ("Consol...", "Pr...") | the panels are narrow at that window size; the cutting is the intended one | no (as designed) |
 | Launcher at 150% | icons scale and are smooth; nothing cut on the Create page | | nothing to fix |
 
+**Code review fixes (PR #1434).** Each has a test that failed before the fix.
+
+| Finding | Change | Test |
+|---|---|---|
+| A cover or avatar replaced on disk stayed on every card that drew it small | covers and avatars are cached per drawn size (`path#512`, `url#64` ...), but dropping one removed only the plain key. `launcher/PictureCache.hpp`: `PictureCacheKey` builds the keys, `DropPicture` removes the plain key and every size copy in both render slots and frees each texture with its own slot's renderer; the Official card's cover drop and the profile save both use `DropPictureEverywhere` (`launcher/main.cpp`) | `launcher_draw_kit` (new) |
+| 1-px lines at whole coordinates were two rows at half strength | an axis-aligned line with a whole-pixel thickness is a rectangle with its edges rounded to the pixel grid (`line` in `OkayUI.cpp`); `AddLine({x0,10},{x1,10},col,1)` is the one row 10..11 at full strength again | `okayui_drawlist` `ReviewEdgeTests` |
+| Lighter seams in shapes built from triangles (the launcher's gold star) | chosen: one polygon with the ramp on its outline only. `fillPolyAA` fills given triangles plain and rings the outline once; `AddConcavePolyFilled` clips ears and fills them as one outline. The five stars that were fans of triangles (`launcher/NavIcons.cpp` twice, `launcher/ChatText.cpp`, the editor's preset icon in `editor/main.cpp`) are one `AddConcavePolyFilled` each. A stand-alone `AddTriangleFilled` keeps its soft edges | `okayui_drawlist` `ReviewEdgeTests` (a star: no inner pixel lighter than the fill, area kept, soft rim) |
+| The lost-span marker pointed at the wrong geometry after channels moved it | a channel saves where the span table ran out relative to the split (`Chan::lostRel`), `cutBack` clears a marker that went with the cut, and laying the run down sets it again at its new place | `okayui_drawlist` `SpanOverflowChannelTests` (a split while the table is nearly full: channel 0's rectangles all drawn, nothing with a wrong texture) |
+| A small button after a plain text on a window's first row stuck out above the window | centring never moves it above its row's top (`SmallButton`) | `okayui_windows` `TestSmallButtonFirstRow`; `TestStatusBarRow` still passes |
+| Thick small translucent rings had a dark spot | a ring with `th >= radius - 0.5` is drawn as a filled circle (its stroke's inner ramp passed the centre and blended twice) | `okayui_drawlist` `ReviewEdgeTests` (`AddCircle(c, 4, alpha 128, 0, 3.75)`: no pixel past one blend) |
+| An explicit segment count of 8 or more was raised to a smooth circle | only an automatic count (`segments < 3`) is raised (`smoothSegments`); OkayUI's own widget circles keep the raise | `okayui_drawlist` `ReviewEdgeTests` (an 8-segment circle has an octagon's area, filled and as a ring) |
+| A 400-px Console at 150% still ran past its edge | `PlanSearchRow` now also plans the row under the search box: the level pills and Collapse go into the "..." menu from the right when they do not fit (as `PlanToolbar` does; it is used for it); the menu lists them as check items | `editor_layout` (400 px at 150%: the error pill and Collapse move, the row fits) |
+| Icon outlines past 16 points were cut silently | `IconPen` (moved to `launcher/IconPen.hpp`) maps an outline of any length into a growing buffer | `launcher_draw_kit` (6, 16, 17 and 40 points through the pen draw what they draw directly) |
+
 **Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU, a real display at 125% or 150% (the scale was
 set through the appearance file). Not run: the launcher's other pages after this round, the `launcher_*` and other `editor_*` tests
 besides `editor_layout`.

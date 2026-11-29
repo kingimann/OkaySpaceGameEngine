@@ -11,6 +11,13 @@
 
 namespace okayms {
 
+// ASCII lower case, for comparing option and file names (okay-link, okay-pedump, the linker). okay-ms is built on its
+// own, without the engine, so it cannot use okay::str::LowerAscii.
+inline std::string lower_ascii(std::string text) {  // dup-allow: okay-ms is standalone (no engine library)
+    for (char& c : text) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    return text;
+}
+
 inline bool file_exists(const std::string& path) {
     std::ifstream in(path.c_str(), std::ios::binary);
     return static_cast<bool>(in);

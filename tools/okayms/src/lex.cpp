@@ -2,6 +2,8 @@
 // Moved out of compile.cpp unchanged (docs/engine/modularization_plan.md, batch T1).
 #include "compile_internal.hpp"
 
+#include <cstdlib>
+
 namespace okayms {
 namespace compiler {
 Tok keyword(const std::string& text) {
@@ -145,6 +147,7 @@ bool decode_escape(const std::string& text, size_t* i, unsigned char* out) {
 std::vector<Token> lex(const std::string& text, std::string* error) {
     std::vector<Token> tokens;
     int line = 1;
+    int pack = 0;  // #pragma pack in force: the preprocessor leaves the word __okay_pack_N where it changes
     for (size_t i = 0; i < text.size();) {
         const unsigned char c = static_cast<unsigned char>(text[i]);
         if (std::isspace(c)) {
@@ -154,6 +157,7 @@ std::vector<Token> lex(const std::string& text, std::string* error) {
         }
         Token tok;
         tok.line = line;
+        tok.pack = pack;
         tok.adj = c == '>' && i > 0 && text[i - 1] == '>';
         // An encoding prefix on a string literal ([lex.string]): L"..." and u"..." are UTF-16 (wchar_t is 16 bits on
         // Windows), U"..." UTF-32, u8"..." UTF-8 (the bytes as written).
@@ -171,6 +175,11 @@ std::vector<Token> lex(const std::string& text, std::string* error) {
             size_t j = i + 1;
             while (j < text.size() && (std::isalnum(static_cast<unsigned char>(text[j])) || text[j] == '_')) ++j;
             tok.text = text.substr(i, j - i);
+            if (tok.text.compare(0, 12, "__okay_pack_") == 0) {
+                pack = std::atoi(tok.text.c_str() + 12);
+                i = j;
+                continue;
+            }
             tok.kind = keyword(tok.text);
             if (tok.text == "true" || tok.text == "false") {
                 tok.kind = TNumber;

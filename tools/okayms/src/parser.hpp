@@ -2812,17 +2812,28 @@ struct Parser {
             const bool as_union = is(TUnion);
             const bool as_class = is(TStruct) && cur().text == "class";
             next();
-            if (is(TIdent) && cur().text == "alignas") {
-                // struct alignas(std::max_align_t) Chunk { ... } (Memory.hpp; Round 39): for the class read next.
-                int a = 0;
-                if (!parse_alignas(&a)) return false;
-                next_class_align_ = a;
+            std::string class_uuid;
+            while (true) {
+                if (is(TIdent) && cur().text == "alignas") {
+                    // struct alignas(std::max_align_t) Chunk { ... } (Memory.hpp; Round 39): for the class read next.
+                    int a = 0;
+                    if (!parse_alignas(&a)) return false;
+                    next_class_align_ = a;
+                } else if (is(TDeclspec)) {
+                    // struct __declspec(uuid("...")) __declspec(novtable) IFoo : IUnknown (Microsoft's "uuid" and
+                    // "novtable" declspec pages): the class's interface identifier, read by __uuidof; novtable only
+                    // lets a compiler leave out a table, so it changes nothing here.
+                    if (!parse_class_declspec(&class_uuid)) return false;
+                } else {
+                    break;
+                }
             }
             std::string name;
             if (is(TIdent)) {
                 name = cur().text;
                 next();
             }
+            if (!class_uuid.empty() && !name.empty()) class_uuids_[name] = class_uuid;
             // struct Outer::Inner { ... }; at namespace scope: the definition of a class declared in Outer ([class.nest]
             // 3). It is read as if inside Outer (its parent), so it completes Outer's declaration of Inner.
             int defined_in = -1;
@@ -3684,6 +3695,56 @@ struct Parser {
     }
 
     int next_class_align_ = 0;  // `struct alignas(N) C`: N, for the class body read next (parse_struct_body)
+    // `struct __declspec(uuid("...")) C`: the identifier text of each class that has one, by class name (__uuidof).
+    std::map<std::string, std::string> class_uuids_{};
+    // __declspec(...) after `struct` or `class`, at the word __declspec: uuid("8-4-4-4-12 hex digits") or novtable.
+    bool parse_class_declspec(std::string* uuid) {
+        next();  // __declspec
+        if (!expect(TLParen, "'('")) return false;
+        if (!is(TIdent)) {
+            error = "expected uuid or novtable";
+            return false;
+        }
+        if (cur().text == "novtable") {
+            next();
+        } else if (cur().text == "uuid") {
+            next();
+            if (!expect(TLParen, "'('")) return false;
+            if (!is(TString)) {
+                error = "uuid needs a string";
+                return false;
+            }
+            uint8_t bytes[16];
+            if (!guid_bytes(cur().text, bytes)) {
+                error = "bad uuid \"" + cur().text + "\"";
+                return false;
+            }
+            *uuid = cur().text;
+            next();
+            if (!expect(TRParen, "')'")) return false;
+        } else {
+            error = "unknown declspec " + cur().text;
+            return false;
+        }
+        return expect(TRParen, "')'");
+    }
+    // The 16 bytes of a GUID written "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" (optionally in braces), as a GUID structure
+    // holds them: Data1 (32 bits), Data2 and Data3 (16 bits each) little-endian, then the 8 bytes of Data4 in order.
+    static bool guid_bytes(std::string text, uint8_t out[16]) {
+        if (text.size() == 38 && text.front() == '{' && text.back() == '}') text = text.substr(1, 36);
+        if (text.size() != 36 || text[8] != '-' || text[13] != '-' || text[18] != '-' || text[23] != '-') return false;
+        std::string hex;
+        for (size_t k = 0; k < text.size(); ++k)
+            if (k != 8 && k != 13 && k != 18 && k != 23) {
+                if (!std::isxdigit(static_cast<unsigned char>(text[k]))) return false;
+                hex.push_back(text[k]);
+            }
+        uint8_t raw[16];
+        for (int k = 0; k < 16; ++k) raw[k] = static_cast<uint8_t>(std::stoi(hex.substr(static_cast<size_t>(k) * 2, 2), nullptr, 16));
+        const int order[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+        for (int k = 0; k < 16; ++k) out[k] = raw[order[k]];
+        return true;
+    }
     // alignas(type-id) or alignas(constant-expression) at the word `alignas` ([dcl.align] 2-3; Round 39): the alignment
     // in bytes, a power of two. The C++ syntax only; __declspec(align(N)) is not read here.
     bool parse_alignas(int* out) {
@@ -4085,6 +4146,7 @@ struct Parser {
     bool parse_expr(int min_prec, Node* out);
     bool parse_unary(Node* out);
     bool parse_typeid(Node* out);
+    bool parse_uuidof(Node* out);
     bool skip_stmt();
     bool parse_type_trait(Node* out);
     bool parse_postfix(Node* out);
@@ -6248,6 +6310,8 @@ struct Parser {
             ~NestGuard() { --n; }
         } nest_guard(struct_nest);
         if (name.empty()) name = "__anon" + std::to_string(structs.size());
+        // #pragma pack in force at the class's definition (Token::pack): no member is aligned more than this.
+        const int pack = at < tokens.size() ? tokens[at].pack : 0;
         StructDef def;
         def.align_req = next_class_align_;
         next_class_align_ = 0;
@@ -6979,7 +7043,9 @@ struct Parser {
         }
         for (size_t fi = first_field; fi < def.fields.size(); ++fi) {
             Field& field = def.fields[fi];
-            int field_align = std::max(align_of(field.type), field.align_req);
+            int natural_align = align_of(field.type);
+            if (pack > 0 && natural_align > pack) natural_align = pack;
+            int field_align = std::max(natural_align, field.align_req);
             int field_size = size_of(field.type);
             if (field_align < 1) field_align = 1;
             if (field_size < 1) field_size = 1;

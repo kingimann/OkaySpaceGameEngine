@@ -43,6 +43,9 @@ struct Token {
     bool long_lit = false;
     // Line of the preprocessed text, counted from 1.
     int line = 0;
+    // The #pragma pack value in force where the token stands (0: the default alignment); a class defined here aligns no
+    // member more than this.
+    int pack = 0;
     // A '>' written directly after another '>' (no space), used to read '>>' and '>>='.
     bool adj = false;
     // The word `inline` stood in front of this token (the word itself is dropped): the function that follows is an inline

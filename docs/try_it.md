@@ -102,6 +102,7 @@ release job or the installer build for this change.
 | fast1 | Fast release: one workflow dispatch, no version-bump PR | GitHub: Actions > "Fast release" > Run workflow (tick dry_run first); a change adds `dist/changelog.d/<id>.txt` | Built and tested offline with fake data; never run on GitHub; off until `FAST_RELEASE_ENABLED=1` |
 | hygiene1 | Account address and key in one config file; no built programs in git | Nothing to open: build or release as usual, optional key rotation in Supabase | Verified on Linux (tests, configure); no release or Windows run |
 | input | Input upgrade: input playground, rumble patterns, vibration setting, key positions (AZERTY) | Editor: File > Open, `examples\input\input_playground.okayscene`, then Play | Tested headless on Linux; nothing run on Windows or with a real controller or AZERTY keyboard |
+| names1 | Plain part names: Physics Body instead of Rigidbody3D, Add Part in 14 groups, Basic settings first, Show technical names | Editor > select an object > the Inspector panel | Built and tested headless; not yet seen in a window or on Windows |
 | okayui-freeze | OkayUI Inspector: every component answers clicks again; the slow-frame log | Editor with Settings > Experimental "OkayUI screens" + "OkayUI Inspector" on; `okay_editor_perf.log` beside `OkayEngine.exe` | Fixed and verified on Linux; Windows unverified |
 | one-controller | One Player Controller for first and third person; no Humanoid or separate First and Third Person entries | Editor: GameObject > Player, Add Component > Gameplay, File > New Project (First and Third Person) | Tests run on Linux only; not run in a real editor or on Windows |
 | one-input | One input system: one action table and one rebinding store for the built-in controllers, scripts (`action*` and `ia_*`), both Controls screens and local players | Editor: File > Open `examples\input\input_playground.okayscene`, Play, press 6 (station E); or a scene with GameObject > Player and GameObject > UI > Layout & Overlays > Keybind Field (Input Action = Jump) | Tested headless on Linux (30 input, UI and controller suites); nothing run on Windows, in a real editor window or with a real controller |
@@ -1924,6 +1925,37 @@ What changes for you:
 **What you should see.** The station F text changes as described. Without a controller you still see the strength and key-position lines change.
 
 **Status.** Tested headless on Linux (`input_deep`, `input_playground`; the playground test presses H, 0 and K and renders a software picture). Unverified: Windows, a real controller (rumble was only checked as the request the host takes), a real AZERTY keyboard. No Settings-screen toggle yet.
+
+## names1. Plain part names, Basic settings and the Advanced section
+
+Branch `claude/component-names-1`. Not in a release yet. Guide: [component_names.md](../editor/component_names.md).
+
+Only the words people read change. Class names, the names written in scene, prefab and project files, and script
+names do not change, so old games and saved scenes open and save exactly as before.
+
+1. Open the editor (`Tools\OkayEngine.exe`), make a new 3D scene (File > New 3D Scene) and select the cube.
+2. Look at the part headers in the Inspector panel (the panel's own title is not renamed yet). The parts show plain
+   names: the transform section reads **Position, Rotation & Size**. A script keeps its file name in the header
+   ("Script (Door)"). Hover a header: the tooltip says what the part does, gives an example, and ends
+   with "Technical name: ..." and the old names.
+3. Click **+ Add Part** (was Add Component). The groups on the left are Shapes & Looks, Lights & Camera, Physics,
+   Characters & Movement, Animation, Sound, Effects & Weather, World & Terrain, Screen & Menus (UI), Game Rules
+   (No-Code), Items, Stats & Quests, Online Play, Scripts, Tools & Advanced (plus Recent).
+4. Type `rigidbody` in the search box: **Physics Body** is listed. Type `physics body`: the same row. Type
+   `audio source`: **Sound Player**. Add the Physics Body.
+5. The Physics Body shows five settings (Moves By, Weight, Gravity Strength, Bounciness, Grip) and a closed row
+   **Advanced (all settings)**. Click it: the part's full panel appears. Select another object with a Physics Body: its Advanced row
+   is open too (it is remembered per part type). Close and reopen the editor: still open.
+6. Tick **Show technical names** next to Lock Inspector at the top of the panel: headers, field labels and Add Part show the engine's
+   own names again (Rigidbody3D, gravityScale). Untick it to go back. The choice is saved.
+7. Save the scene, close it and open it again: everything is where it was. Open the `.okayscene` file in a text editor:
+   it still says `Rigidbody3D`, not "Physics Body".
+
+**Checks run for this change** (Linux, headless): see the "Checks" section of
+[component_names.md](../editor/component_names.md) for the tests, their exact counts and the scene byte check.
+
+**Not seen:** the editor was not run in a window for this change and not on Windows; steps 2 to 7 above are what the
+code does, not something a person has clicked through yet.
 
 ## okay-build: our own replacement for CMake (not part of the Windows release; Linux checkout only, off by default)
 

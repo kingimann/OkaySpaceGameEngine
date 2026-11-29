@@ -3,7 +3,6 @@
 // that failed; it is built by okay-cl at /O0, /O1 and /O2 and run under Wine (program_check.hpp). No code from other
 // compilers or libraries.
 
-#include "okayms/archive.hpp"
 #include "program_check.hpp"
 
 #include <fstream>
@@ -111,12 +110,9 @@ static void r41_com_import_libraries(Tally& tally) {
     for (const char* dll : {"ole32", "d3d11", "d3d12", "d3dcompiler_47"}) {
         const std::string lib = dir + "/" + dll + ".lib";
         CHECK(tally, okayms_test::run_shell(std::string("build/okay-lib /DEF:implib/") + dll + ".def /OUT:" + lib) == 0);
-        std::ifstream in(lib.c_str(), std::ios::binary);
-        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        const auto archive = okayms::read_archive(bytes.data(), bytes.size());
-        CHECK(tally, archive.ok());
-        if (!archive.ok()) return;
-        libs.push_back(archive.value);
+        okayms::Archive archive;
+        CHECK(tally, okayms_test::load_archive(lib, &archive));
+        libs.push_back(archive);
     }
     CHECK(tally, libs.size() == 4 && libs[0].members.size() == 7 && libs[2].members.size() == 3);
     const std::string program = std::string(okayms_test::check_macro()) + R"OKMS(
@@ -152,31 +148,7 @@ int entry(void) {
   return 0;
 }
 )OKMS";
-    for (int level = 0; level <= 2; ++level) {
-        okayms::CompileInput in;
-        in.source = program;
-        in.opt_level = level;
-        in.optimize = level > 0;
-        in.include_paths.push_back("stdinc");
-        const auto compiled = okayms::compile_c(in);
-        CHECK(tally, compiled.ok());
-        if (!compiled.ok()) {
-            std::fprintf(stderr, "  /O%d: %s\n", level, compiled.error.c_str());
-            continue;
-        }
-        okayms::LinkOptions options;  // no imports: they come from the four libraries
-        const auto linked = okayms::link_with_libraries({compiled.value.object}, libs, options);
-        CHECK(tally, linked.ok());
-        if (!linked.ok()) {
-            std::fprintf(stderr, "  %s\n", linked.error.c_str());
-            continue;
-        }
-        const std::string exe = dir + "/comlibs" + std::to_string(level) + ".exe";
-        CHECK(tally, okayms_test::write_bytes(exe, linked.value));
-        const int code = okayms_test::wine_exit(exe);
-        CHECK(tally, code == 0);
-        if (code != 0) std::fprintf(stderr, "  /O%d: exit %d\n", level, code);
-    }
+    okayms_test::run_with_libraries(tally, program, libs, dir + "/comlibs");
 }
 
 // A scalar from braces ([dcl.init.list] 3.10 and 3.11, [dcl.init] 8): `T v{};` is zero, `T v{x};` is x. Round 40:
@@ -246,7 +218,7 @@ static void r41_assign_order(Tally& tally) {
     std::printf("r41_assign_order\n");
     okayms_test::run_both(kRunEh, tally, "assign_order", R"OKMS(
 static unsigned g = 1;
-static unsigned next() { g = g * 1103515245u + 12345u; return g >> 8; }
+static unsigned next() { g = (g ^ (g << 7)) + 977u; return g >> 3; }
 int entry(void) {
   unsigned char m[16] = {0};
   unsigned char want[16] = {0};

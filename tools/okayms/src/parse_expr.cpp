@@ -3810,27 +3810,14 @@ bool Parser::parse_expr(int min_prec, Node* out) {
             const auto scalar = [](const Type& t) { return t.base != 3 && t.base != 0 && !t.is_array() && t.func_id < 0; };
             if (static_type(*out, &lt) && static_type(right, &rt) && (scalar(lt) || lt.pointers > 0) &&
                 (scalar(rt) || rt.pointers > 0) && !rt.is_array() && lt.memptr < 0 && rt.memptr < 0) {
-                Local held;
-                held.name = "__sq" + std::to_string(tmp_count++);
-                held.type = rt;
-                held.type.is_ref = false;
-                held.type.rref = false;
-                held.type.is_const = false;
-                held.type.pconst = false;
-                held.type.bits = -1;
-                place_local(cur_locals, held);
-                Node first;
-                first.kind = Node::Assign;
-                first.op = TAssign;
-                first.number = 1;
-                first.kids.push_back(node_name(held.name));
-                first.kids.push_back(std::move(right));
+                rt.bits = -1;
+                const std::string held = held_local("__sq", rt, cur_locals);
                 bin.kids.push_back(std::move(*out));
-                bin.kids.push_back(node_name(held.name));
+                bin.kids.push_back(node_name(held));
                 Node both;
                 both.kind = Node::Binary;
                 both.op = TComma;
-                both.kids.push_back(std::move(first));
+                both.kids.push_back(init_assign(held, std::move(right)));
                 both.kids.push_back(std::move(bin));
                 *out = std::move(both);
                 continue;

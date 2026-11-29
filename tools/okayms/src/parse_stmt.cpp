@@ -1347,24 +1347,10 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
                                    from.base == 3 && from.pointers == 0 && !from.is_array() && from.struct_id == decl.type.struct_id;
             if (prvalue_call || stmt_temp) {
                 Local held;
-                held.name = "__lx" + std::to_string(tmp_count++);
-                held.type = decl.type;
-                held.type.is_ref = false;
-                held.type.rref = false;
-                held.type.is_const = false;
-                held.type.pconst = false;
-                place_local(locals, held);
+                held.name = held_local("__lx", decl.type, locals);
+                held.type = locals->back().type;
                 if (prvalue_call) {
-                    Node made;
-                    made.kind = Node::Assign;
-                    made.op = TAssign;
-                    made.number = 1;
-                    made.kids.push_back(node_name(held.name));
-                    made.kids.push_back(std::move(init));
-                    Node st;
-                    st.kind = Node::ExprStmt;
-                    st.kids.push_back(std::move(made));
-                    out->kids.push_back(std::move(st));
+                    out->kids.push_back(init_stmt(held.name, std::move(init)));
                 } else {
                     std::vector<Node> margs;
                     margs.push_back(std::move(init));
@@ -1390,25 +1376,9 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
             // const int& r = b; with b an unsigned char (or a bit-field), const double& d = i;: the reference is bound to
             // a temporary of its own type made from the value, which lives as long as the reference ([dcl.init.ref]
             // 5.4.2, [class.temporary] 6; Round 41: before, r was bound to b itself and read four bytes of it).
-            Local held;
-            held.name = "__lx" + std::to_string(tmp_count++);
-            held.type = decl.type;
-            held.type.is_ref = false;
-            held.type.rref = false;
-            held.type.is_const = false;
-            held.type.pconst = false;
-            place_local(locals, held);
-            Node made;
-            made.kind = Node::Assign;
-            made.op = TAssign;
-            made.number = 1;
-            made.kids.push_back(node_name(held.name));
-            made.kids.push_back(std::move(init));
-            Node st;
-            st.kind = Node::ExprStmt;
-            st.kids.push_back(std::move(made));
-            out->kids.push_back(std::move(st));
-            init = node_name(held.name);
+            const std::string held = held_local("__lx", decl.type, locals);
+            out->kids.push_back(init_stmt(held, std::move(init)));
+            init = node_name(held);
         }
         if (init.kind == Node::Block && init.text == "init" && decl.type.array_len != 0) init = elide_braces(decl.type, init);
         if (init.kind == Node::Block && init.text == "init" && !is_static) memptr_fix_list(decl.type, &init);

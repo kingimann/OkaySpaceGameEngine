@@ -5853,21 +5853,40 @@ struct Parser {
     // A hidden local of type t given `value` before the statement (stmt_pre), destroyed after it when its class has a
     // destructor (stmt_temps). Returns its name.
     // destroy = false: the object is handed to a callee as a by-value argument, which destroys it (see adjust_args).
+    // `name = value;` as the initialization of a hidden local (Assign with number 1), and that as a statement.
+    Node init_assign(const std::string& name, Node value) const {
+        Node assign;
+        assign.kind = Node::Assign;
+        assign.op = TAssign;
+        assign.number = 1;
+        assign.kids.push_back(node_name(name));
+        assign.kids.push_back(std::move(value));
+        return assign;
+    }
+    Node init_stmt(const std::string& name, Node value) const {
+        Node stmt;
+        stmt.kind = Node::ExprStmt;
+        stmt.kids.push_back(init_assign(name, std::move(value)));
+        return stmt;
+    }
+    // A hidden local of the block holding a value of t without its reference and const (what a reference is bound to).
+    std::string held_local(const char* prefix, const Type& t, std::vector<Local>* locals) {
+        Local held;
+        held.name = prefix + std::to_string(tmp_count++);
+        held.type = t;
+        held.type.is_ref = false;
+        held.type.rref = false;
+        held.type.is_const = false;
+        held.type.pconst = false;
+        place_local(locals, held);
+        return held.name;
+    }
     std::string materialize_temp(const Type& t, Node value, bool destroy = true) {
         Local hidden;
         hidden.name = "__bt" + std::to_string(tmp_count++);
         hidden.type = t;
         place_local(cur_locals, hidden);
-        Node assign;
-        assign.kind = Node::Assign;
-        assign.op = TAssign;
-        assign.number = 1;
-        assign.kids.push_back(node_name(hidden.name));
-        assign.kids.push_back(std::move(value));
-        Node stmt;
-        stmt.kind = Node::ExprStmt;
-        stmt.kids.push_back(std::move(assign));
-        stmt_pre.push_back(std::move(stmt));
+        stmt_pre.push_back(init_stmt(hidden.name, std::move(value)));
         if (destroy && t.base == 3 && t.pointers == 0 && t.struct_id >= 0 &&
             class_needs_dtor(structs[static_cast<size_t>(t.struct_id)]))
             add_stmt_temp(hidden.name, t.struct_id);
@@ -6019,25 +6038,12 @@ struct Parser {
                     // is bound to a temporary of its own type made from the value ([dcl.init.ref] 5.4.2). Made where the
                     // argument is evaluated ((__bt = x), &__bt). Round 41: the object's own address was passed, and the
                     // callee read four bytes of a one-byte uint8_t (`std::vector<int>::push_back(b)`, brotli_writer.hpp).
-                    Local hidden;
-                    hidden.name = "__bt" + std::to_string(tmp_count++);
-                    hidden.type = pt;
-                    hidden.type.is_ref = false;
-                    hidden.type.rref = false;
-                    hidden.type.is_const = false;
-                    hidden.type.pconst = false;
-                    place_local(cur_locals, hidden);
-                    Node assign;
-                    assign.kind = Node::Assign;
-                    assign.op = TAssign;
-                    assign.number = 1;
-                    assign.kids.push_back(node_name(hidden.name));
-                    assign.kids.push_back(std::move(arg));
+                    const std::string held = held_local("__bt", pt, cur_locals);
                     Node both;
                     both.kind = Node::Binary;
                     both.op = TComma;
-                    both.kids.push_back(std::move(assign));
-                    both.kids.push_back(node_addr(node_name(hidden.name)));
+                    both.kids.push_back(init_assign(held, std::move(arg)));
+                    both.kids.push_back(node_addr(node_name(held)));
                     arg = std::move(both);
                     continue;
                 }

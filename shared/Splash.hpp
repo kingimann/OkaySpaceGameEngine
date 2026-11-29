@@ -327,18 +327,19 @@ public:
         int i = Find(name);
         if (i < 0) { Add(name); i = (int)m_steps.size() - 1; }
         if (i > m_cur) { m_cur = i; m_done = m_total = 0; m_unit.clear(); m_detail.clear(); }
+        m_active = i;
         m_base = status.empty() ? name : status;
     }
     /// A count the code really knows, inside the running step: "<status>: 12 of 40" (`unit` after it: "objects"). The bar
     /// moves through the step by it (never past the step's end). total <= 0 clears the count.
     void Count(int done, int total, const std::string& unit = std::string()) {
-        if (total <= 0) { m_done = m_total = 0; m_unit.clear(); return; }
+        if (total <= 0 || m_active != m_cur) { m_done = m_total = 0; m_unit.clear(); return; }   // (a count belongs to the step running)
         m_total = total; m_done = done < 0 ? 0 : (done > total ? total : done); m_unit = unit;
     }
     /// The small second line: what the step is reading now (a file name). Empty clears it.
     void Detail(const std::string& line) { m_detail = line; }
     /// Everything is done (the bar is full): the host is ready.
-    void Finish(const std::string& status = "Ready") { m_cur = (int)m_steps.size(); m_base = status; m_done = m_total = 0; m_unit.clear(); m_detail.clear(); }
+    void Finish(const std::string& status = "Ready") { m_cur = (int)m_steps.size(); m_base = status; m_failMsg = status; m_done = m_total = 0; m_unit.clear(); m_detail.clear(); }
     /// The step running now failed: `message` is what the splash says (plain words).
     void Fail(const std::string& message) { m_failed = true; m_failMsg = message; }
     /// The running step made no progress for the time limit (SplashFinish::TimedOut): the splash names it.
@@ -380,7 +381,7 @@ private:
         return -1;
     }
     std::vector<Step> m_steps;
-    int m_cur = -1;
+    int m_cur = -1, m_active = -1;
     int m_done = 0, m_total = 0;
     bool m_failed = false;
     std::string m_base, m_unit, m_detail, m_failMsg;

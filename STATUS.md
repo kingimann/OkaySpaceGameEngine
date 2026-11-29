@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-11-29 (after #1446)
+Last updated: 2026-11-29 (after #1448)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -95,6 +95,8 @@ Everything else that is partly built (141 feature-map areas) is listed in [UNFIN
 - Infrastructure: JIT and AOT for scripts, process sandbox, IPC between our programs, distributed builds, engine-wide
   deterministic replay, hot reload of models and sounds ([infrastructure_plan.md](docs/engine/infrastructure_plan.md)).
 - Direct3D 12 post-processing (plan written).
+- OkayInput Driver (virtual controllers): designed and its plug-in point tested; the driver itself is not built and
+  waits on your signing steps ([okayinput_driver.md](docs/engine/okayinput_driver.md)). Everything else in OkayInput works without it.
 - Replay files and killcam, mod support, photo mode and video, cloth and soft bodies, large worlds, C++ plugins,
   visual shader graphs, performance budgets in CI (feature map areas 24 to 58, rows marked Planned in
   [UNFINISHED.md](docs/status/UNFINISHED.md)).

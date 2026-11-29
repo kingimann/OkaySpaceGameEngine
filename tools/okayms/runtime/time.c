@@ -277,6 +277,18 @@ static int okay_iso_week(struct tm *t, long long *iso_year) {
     return week;
 }
 
+/* "HH:MM:SS" and "MM/DD/YY": the time and the short date of the C locale (%T, %X, %D, %x and parts of %c). */
+static int okay_put_hms(char *out, unsigned long long n, unsigned long long *at, struct tm *t) {
+    return okay_put_num(out, n, at, t->tm_hour, 2, '0') && okay_put(out, n, at, ":", 0) &&
+           okay_put_num(out, n, at, t->tm_min, 2, '0') && okay_put(out, n, at, ":", 0) &&
+           okay_put_num(out, n, at, t->tm_sec, 2, '0');
+}
+static int okay_put_mdy(char *out, unsigned long long n, unsigned long long *at, struct tm *t) {
+    return okay_put_num(out, n, at, t->tm_mon + 1, 2, '0') && okay_put(out, n, at, "/", 0) &&
+           okay_put_num(out, n, at, t->tm_mday, 2, '0') && okay_put(out, n, at, "/", 0) &&
+           okay_put_num(out, n, at, (1900 + (long long)t->tm_year) % 100, 2, '0');
+}
+
 unsigned long long strftime(char *out, unsigned long long n, char *fmt, struct tm *t) {
     unsigned long long at;
     int i;
@@ -310,29 +322,19 @@ unsigned long long strftime(char *out, unsigned long long n, char *fmt, struct t
             /* Microsoft's "C" locale (Round 43): the short date and the time, "%m/%d/%y %H:%M:%S" ("11/14/23 22:13:20"),
              * as its strftime documentation's locale-dependent forms give in the C locale. Round 42 wrote the C
              * standard's form (7.27.3.5 7, "Tue Nov 14 22:13:20 2023"), which Microsoft's runtime does not print. */
-            ok = okay_put_num(out, n, &at, t->tm_mon + 1, 2, '0') && okay_put(out, n, &at, "/", 0) &&
-                 okay_put_num(out, n, &at, t->tm_mday, 2, '0') && okay_put(out, n, &at, "/", 0) &&
-                 okay_put_num(out, n, &at, (1900 + (long long)t->tm_year) % 100, 2, '0') && okay_put(out, n, &at, " ", 0) &&
-                 okay_put_num(out, n, &at, t->tm_hour, 2, '0') && okay_put(out, n, &at, ":", 0) &&
-                 okay_put_num(out, n, &at, t->tm_min, 2, '0') && okay_put(out, n, &at, ":", 0) &&
-                 okay_put_num(out, n, &at, t->tm_sec, 2, '0');
+            ok = okay_put_mdy(out, n, &at, t) && okay_put(out, n, &at, " ", 0) && okay_put_hms(out, n, &at, t);
         } else if ((c == 'c' || c == 'x') && alt) {
             /* %#c and %#x (Microsoft's "long" forms): "Tuesday, November 14, 2023", then for %#c the time. */
             ok = okay_put(out, n, &at, okay_day_names[(t->tm_wday % 7 + 7) % 7], 0) && okay_put(out, n, &at, ", ", 0) &&
                  okay_put(out, n, &at, okay_month_names[(t->tm_mon % 12 + 12) % 12], 0) && okay_put(out, n, &at, " ", 0) &&
                  okay_put_num(out, n, &at, t->tm_mday, 2, '0') && okay_put(out, n, &at, ", ", 0) &&
                  okay_put_num(out, n, &at, 1900 + (long long)t->tm_year, 4, '0');
-            if (ok && c == 'c')
-                ok = okay_put(out, n, &at, " ", 0) && okay_put_num(out, n, &at, t->tm_hour, 2, '0') &&
-                     okay_put(out, n, &at, ":", 0) && okay_put_num(out, n, &at, t->tm_min, 2, '0') &&
-                     okay_put(out, n, &at, ":", 0) && okay_put_num(out, n, &at, t->tm_sec, 2, '0');
+            if (ok && c == 'c') ok = okay_put(out, n, &at, " ", 0) && okay_put_hms(out, n, &at, t);
         } else if (c == 'C') ok = okay_put_num(out, n, &at, (1900 + (long long)t->tm_year) / 100, 2, '0');
         else if (c == 'd') ok = okay_put_num(out, n, &at, t->tm_mday, 2, '0');
         else if (c == 'e') ok = okay_put_num(out, n, &at, t->tm_mday, 2, ' ');
         else if (c == 'D' || c == 'x') {
-            ok = okay_put_num(out, n, &at, t->tm_mon + 1, 2, '0') && okay_put(out, n, &at, "/", 0) &&
-                 okay_put_num(out, n, &at, t->tm_mday, 2, '0') && okay_put(out, n, &at, "/", 0) &&
-                 okay_put_num(out, n, &at, (1900 + (long long)t->tm_year) % 100, 2, '0');
+            ok = okay_put_mdy(out, n, &at, t);
         } else if (c == 'F') {
             ok = okay_put_num(out, n, &at, 1900 + (long long)t->tm_year, 4, '0') && okay_put(out, n, &at, "-", 0) &&
                  okay_put_num(out, n, &at, t->tm_mon + 1, 2, '0') && okay_put(out, n, &at, "-", 0) &&
@@ -361,9 +363,7 @@ unsigned long long strftime(char *out, unsigned long long n, char *fmt, struct t
                  okay_put_num(out, n, &at, t->tm_min, 2, '0');
         } else if (c == 'S') ok = okay_put_num(out, n, &at, t->tm_sec, 2, '0');
         else if (c == 'T' || c == 'X') {
-            ok = okay_put_num(out, n, &at, t->tm_hour, 2, '0') && okay_put(out, n, &at, ":", 0) &&
-                 okay_put_num(out, n, &at, t->tm_min, 2, '0') && okay_put(out, n, &at, ":", 0) &&
-                 okay_put_num(out, n, &at, t->tm_sec, 2, '0');
+            ok = okay_put_hms(out, n, &at, t);
         } else if (c == 'u') ok = okay_put_num(out, n, &at, t->tm_wday == 0 ? 7 : t->tm_wday, 1, '0');
         else if (c == 'w') ok = okay_put_num(out, n, &at, t->tm_wday, 1, '0');
         else if (c == 'U') ok = okay_put_num(out, n, &at, (t->tm_yday + 7 - t->tm_wday) / 7, 2, '0');

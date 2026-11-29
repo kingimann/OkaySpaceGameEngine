@@ -1,8 +1,11 @@
 // The launcher's desktop notifications (launcher/DesktopNotify.hpp): which events pop up in the bottom-right corner,
 // which stay in the launcher, which only go to the Notifications tab, bursts, rate limits, blocked senders, the queue
 // (Windows shows one balloon at a time) and where a click on the pop-up goes. Also the balloon messages of the tray
-// icon (launcher/TrayLogic.hpp ClassifyBalloonMessage) and the TrayController::Notify fallback. Headless; no Win32.
+// icon (launcher/TrayLogic.hpp ClassifyBalloonMessage) and the TrayController::Notify fallback. Also the Notifications
+// feed model (launcher/NotifFeed.hpp): days, senders, filters, unread counts, read / unread, clear, the "seen" rule and
+// notifications.cfg (an old file included). Headless; no Win32.
 #include "DesktopNotify.hpp"
+#include "NotifFeed.hpp"
 #include "TrayLogic.hpp"
 #include <cstdint>
 #include <cstdio>
@@ -334,6 +337,165 @@ static void TestChatEvents() {
     CHECK(ev.target.place == Place::Chat && ev.target.id == "u-sam" && ev.tabKey == "msg:u-sam" && ev.body == "hi");
 }
 
+// ---- The feed model (launcher/NotifFeed.hpp) ----
+namespace nf = okl::feed;
+static long FakeDay(long t) { return t < 0 ? 0 : t / 86400; }   // UTC days: enough to test the buckets
+static const long kNow = 10 * 86400L + 12 * 3600L;               // day 10, noon
+
+static void TestFeedKindMapAndSwitches() {
+    // Every desktop kind lands in one feed kind, and its own switch, Do not disturb and presence decide the pop-up.
+    CHECK(FeedKindOf(Kind::Message) == nf::kMessage && FeedKindOf(Kind::Invite) == nf::kMessage);
+    CHECK(FeedKindOf(Kind::FriendRequest) == nf::kFriend);
+    CHECK(FeedKindOf(Kind::Update) == nf::kUpdate && FeedKindOf(Kind::Download) == nf::kUpdate);
+    CHECK(FeedKindOf(Kind::System) == nf::kSystem);
+    const Kind kinds[] = {Kind::Message, Kind::FriendRequest, Kind::Invite, Kind::Update, Kind::Download};
+    for (Kind k : kinds) {
+        Event e; e.kind = k; e.title = "t"; e.fromUid = "u";
+        Settings on;
+        CHECK(Decide(on, e, Away()) == Route::Desktop);
+        Settings off = on;
+        Settings only; only.messages = only.friendRequests = only.invites = only.updates = only.downloads = false;
+        switch (k) {
+            case Kind::Message: off.messages = false; only.messages = true; break;
+            case Kind::FriendRequest: off.friendRequests = false; only.friendRequests = true; break;
+            case Kind::Invite: off.invites = false; only.invites = true; break;
+            case Kind::Update: off.updates = false; only.updates = true; break;
+            default: off.downloads = false; only.downloads = true; break;
+        }
+        CHECK(Decide(off, e, Away()) == Route::TabOnly);              // switched off: only the feed
+        Settings dnd = on; dnd.doNotDisturb = true;
+        CHECK(Decide(dnd, e, Away()) == Route::TabOnly);              // Do not disturb: only the feed
+        Context inv = Away(); inv.presence = kPresenceInvisible;
+        CHECK(Decide(on, e, inv) == Route::TabOnly);                  // Invisible: only the feed
+        CHECK(Decide(only, e, Away()) == Route::Desktop);            // the other kinds' switches do not matter
+    }
+}
+
+static void TestFeedGroupingAndFilters() {
+    nf::Feed f;
+    CHECK(f.Upsert("a", "Update installed", "v2", nf::kUpdate, -1, kNow - 100));
+    CHECK(f.Upsert("m1", "Sam", "hi", nf::kMessage, 6, kNow - 600, "msg:sam", "Sam"));
+    CHECK(f.Upsert("m2", "Sam", "you there?", nf::kMessage, 6, kNow - 300, "msg:sam", "Sam"));
+    CHECK(f.Upsert("m3", "Ava", "hello", nf::kMessage, 6, kNow - 200, "msg:ava", "Ava"));
+    CHECK(f.Upsert("y", "What's new in v3", "notes", nf::kNews, 0, kNow - 86400L));   // yesterday
+    CHECK(f.Upsert("e", "Friend request", "1 pending", nf::kFriend, 6, kNow - 5 * 86400L));
+    CHECK(!f.Upsert("a", "Update installed", "v2", nf::kUpdate, -1, kNow));   // same key: an update, not new
+    CHECK(f.Total() == 6 && f.Unread() == 6);
+    auto rows = f.View(nf::Filter::All, kNow, FakeDay);
+    CHECK(rows.size() == 5);                                   // the two Sam messages fold
+    CHECK(rows[0].day == nf::Day::Today && rows[0].title == "Update installed");
+    bool sam = false;
+    for (auto& r : rows) if (r.title == "2 new messages from Sam") { sam = true; CHECK(r.count == 2 && r.keys.size() == 2 && r.keys[0] == "m2"); }
+    CHECK(sam);
+    CHECK(rows[3].day == nf::Day::Yesterday && rows[3].title == "What's new in v3");
+    CHECK(rows[4].day == nf::Day::Earlier);
+    CHECK(f.View(nf::Filter::Messages, kNow, FakeDay).size() == 2);
+    CHECK(f.View(nf::Filter::Updates, kNow, FakeDay).size() == 1);
+    CHECK(f.View(nf::Filter::News, kNow, FakeDay).size() == 1);
+    CHECK(f.View(nf::Filter::Friends, kNow, FakeDay).size() == 1);
+    CHECK(f.View(nf::Filter::Account, kNow, FakeDay).empty());
+    // Chips: All and Unread, then only the kinds that have something (plus the chosen one).
+    auto chips = f.VisibleFilters(nf::Filter::All);
+    CHECK(chips.size() == 6 && chips[2] == nf::Filter::Friends && chips[3] == nf::Filter::Messages);
+    CHECK(f.VisibleFilters(nf::Filter::Account).size() == 7);
+    // Messages from different days do not fold.
+    nf::Feed g;
+    g.Upsert("o", "Sam", "old", nf::kMessage, 6, kNow - 3 * 86400L, "msg:sam", "Sam");
+    g.Upsert("n", "Sam", "new", nf::kMessage, 6, kNow - 5, "msg:sam", "Sam");
+    CHECK(g.View(nf::Filter::All, kNow, FakeDay).size() == 2);
+}
+
+static void TestFeedReadClear() {
+    nf::Feed f;
+    f.Upsert("a", "A", "x", nf::kUpdate, -1, kNow - 50);
+    f.Upsert("b", "B", "y", nf::kFriend, 6, kNow - 40);
+    f.Upsert("c", "C", "z", nf::kMessage, 6, kNow - 30, "g", "Sam");
+    f.Upsert("d", "D", "w", nf::kMessage, 6, kNow - 20, "g", "Sam");
+    CHECK(f.Unread() == 4);
+    f.MarkRead("a", true);
+    CHECK(f.Unread() == 3 && f.View(nf::Filter::Unread, kNow, FakeDay).size() == 2);   // b, and c with d folded
+    f.MarkRead("a", false);
+    CHECK(f.Unread() == 4 && f.readSigs.count("a\nx") == 0);
+    // A folded row is read and cleared as a whole.
+    auto rows = f.View(nf::Filter::Messages, kNow, FakeDay);
+    CHECK(rows.size() == 1 && rows[0].keys.size() == 2);
+    f.MarkRead(rows[0].keys, true);
+    CHECK(f.Unread() == 2);
+    f.Clear(rows[0].keys);
+    CHECK(f.Total() == 2);
+    CHECK(!f.Upsert("c", "C", "z", nf::kMessage, 6, kNow, "g", "Sam"));     // a cleared text does not come back
+    CHECK(f.Upsert("c", "C", "z2", nf::kMessage, 6, kNow, "g", "Sam"));     // new text is new
+    f.MarkAllRead();
+    CHECK(f.Unread() == 0);
+    f.ClearAll();
+    CHECK(f.Total() == 0 && f.goneSigs.size() >= 4);
+    // A text that changes is unread again, unless that very text was read before.
+    nf::Feed h;
+    h.Upsert("dyn:f", "Friend requests", "1 pending", nf::kFriend, 6, kNow);
+    h.MarkRead("dyn:f", true);
+    h.Upsert("dyn:f", "Friend requests", "2 pending", nf::kFriend, 6, kNow + 10);
+    CHECK(h.Unread() == 1);
+    h.Upsert("dyn:f", "Friend requests", "1 pending", nf::kFriend, 6, kNow + 20);
+    CHECK(h.Unread() == 0);
+    h.Remove("dyn:f");
+    CHECK(h.Total() == 0 && h.goneSigs.empty());
+    // At most 50 items.
+    nf::Feed big;
+    for (int i = 0; i < 60; ++i) big.Upsert("k" + std::to_string(i), "t", "b", nf::kSystem, -1, kNow + i);
+    CHECK(big.Total() == 50);
+}
+
+static void TestFeedSeenAndText() {
+    nf::SeenTracker t;
+    CHECK(t.Tick({"a", "b"}, 1.0f).empty());
+    CHECK(t.Tick({"a"}, 0.4f).empty());                  // b scrolled away: it starts again
+    auto seen = t.Tick({"a"}, 0.4f);
+    CHECK(seen.size() == 1 && seen[0] == "a");           // a was visible 1.8 s
+    CHECK(t.Tick({"b"}, 1.0f).empty());                  // b: only 1 s since it came back
+    CHECK(nf::AgeText(10) == "Just now" && nf::AgeText(60) == "1 min ago" && nf::AgeText(300) == "5 min ago");
+    CHECK(nf::AgeText(3600) == "1 hour ago" && nf::AgeText(3 * 3600) == "3 hours ago");
+    CHECK(nf::AgeText(86400) == "1 day ago" && nf::AgeText(3 * 86400) == "3 days ago" && nf::AgeText(21 * 86400) == "3 weeks ago");
+    CHECK(nf::AgeText(90 * 86400L) == "3 months ago" && nf::AgeText(-5) == "Just now");
+    CHECK(nf::BadgeText(0).empty() && nf::BadgeText(7) == "7" && nf::BadgeText(250) == "99+");
+}
+
+static void TestFeedSaveLoad() {
+    nf::Feed f;
+    f.Upsert("m1", "Sam", "hi\tthere\nline", nf::kMessage, 6, kNow - 600, "msg:sam", "Sam", 3);
+    f.Upsert("dyn:dms", "New messages", "2 unread", nf::kMessage, 6, kNow);   // live counts are not saved
+    f.Upsert("n", "News", "body", nf::kNews, 0, kNow - 90);
+    f.MarkRead("n", true);
+    f.Upsert("gone", "G", "x", nf::kSystem, -1, kNow);
+    f.Clear("gone");
+    f.Fingerprint();
+    nf::Feed g;
+    g.Load(f.Save(), kNow);
+    CHECK(g.Total() == 2 && g.items[1].key == "m1" && g.items[1].body == "hi\tthere\nline");
+    CHECK(g.items[1].group == "msg:sam" && g.items[1].who == "Sam" && g.items[1].count == 3 && g.items[1].kind == nf::kMessage);
+    CHECK(g.items[0].key == "n" && g.items[0].read && g.items[0].kind == nf::kNews);
+    CHECK(!g.Upsert("gone", "G", "x", nf::kSystem, -1, kNow));
+    // An OLD file (8 columns, kinds 0 to 3, no group columns) still loads.
+    const std::string old =
+        "n\tcrash:1\t0\t4\t0\t" + std::to_string(kNow - 500) + "\tThe editor crashed\tAccess violation\n"
+        "n\tnews:v2\t0\t0\t1\t" + std::to_string(kNow - 90000) + "\tWhat's new in vv2.1\tNotes\n"
+        "n\tmsg:u\t2\t6\t0\t" + std::to_string(kNow + 99999) + "\tSam\thello\n"
+        "n\tbad\t9\t-1\t0\t5\tT\tB\n"
+        "r\tnews:v2\\nNotes\n"
+        "x\tmsg:u\\nhello\n";
+    nf::Feed o;
+    o.Load(old, kNow);
+    CHECK(o.Total() == 3);                                      // msg:u was cleared by its x line
+    CHECK(o.items[0].key == "crash:1" && o.items[0].kind == nf::kSystem && o.items[0].gotoTab == 4 && !o.items[0].read);
+    CHECK(o.items[0].group.empty() && o.items[0].count == 1);
+    CHECK(o.items[1].title == "What's new in v2.1" && o.items[1].read);
+    CHECK(o.items[2].key == "bad" && o.items[2].kind == nf::kSystem);   // an unknown kind becomes System
+    CHECK(o.readSigs.count("news:v2\nNotes") == 1 && o.goneSigs.count("msg:u\nhello") == 1);
+    // A time in the future is clamped to now.
+    nf::Feed fut;
+    fut.Load("n\tk\t2\t6\t0\t" + std::to_string(kNow + 5000) + "\tT\tB\n", kNow);
+    CHECK(fut.items.size() == 1 && fut.items[0].wall == kNow);
+}
+
 int main() {
     TestDecide();
     TestSignalsAndClip();
@@ -342,6 +504,11 @@ int main() {
     TestClickTarget();
     TestTrayBalloonMessages();
     TestChatEvents();
+    TestFeedKindMapAndSwitches();
+    TestFeedGroupingAndFilters();
+    TestFeedReadClear();
+    TestFeedSeenAndText();
+    TestFeedSaveLoad();
     std::printf("launcher_notify: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

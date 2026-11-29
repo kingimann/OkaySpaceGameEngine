@@ -548,12 +548,6 @@ int main() {
             CHECK(L::PlaytimeText(2 * 3600) == "2 h"); CHECK(L::PlaytimeText(150 * 3600 + 60) == "150 h");
         }
         // The Notifications page's filters and empty state.
-        CHECK(L::NotifMatches(0, 2, false));                                   // All: everything
-        CHECK(L::NotifMatches(1, 0, true) && !L::NotifMatches(1, 0, false));  // Unread
-        CHECK(L::NotifMatches(2, 1, false) && !L::NotifMatches(2, 2, false)); // Friends
-        CHECK(L::NotifMatches(3, 2, true) && !L::NotifMatches(3, 3, true));   // Messages
-        CHECK(L::NotifMatches(4, 3, false) && !L::NotifMatches(4, 0, false)); // Updates
-        CHECK(L::NotifMatches(5, 0, false) && !L::NotifMatches(5, 1, false)); // System
         CHECK(std::string(L::NotifEmptyTitle(true, 0, 0)) == "You're signed out");
         CHECK(std::string(L::NotifEmptyTitle(false, 0, 0)) == "You're all caught up");
         CHECK(std::string(L::NotifEmptyTitle(false, 5, 1)) == "You're all caught up");   // nothing unread

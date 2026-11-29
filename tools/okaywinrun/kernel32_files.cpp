@@ -1,0 +1,1149 @@
+// okay-winrun's own kernel32: files, text, environment, time, system information, memory blocks and the last error.
+//
+// Each function follows Microsoft's public documentation of it on learn.microsoft.com: its parameters, return value,
+// last-error codes ("System Error Codes") and the structures it fills (WIN32_FILE_ATTRIBUTE_DATA,
+// BY_HANDLE_FILE_INFORMATION, WIN32_FIND_DATAW, FILETIME: 100-nanosecond intervals since 1601-01-01 UTC, SYSTEMTIME,
+// TIME_ZONE_INFORMATION, SYSTEM_INFO, MEMORYSTATUSEX), and the flag values named next to the code. The code is our own,
+// on Linux system calls. File names follow paths.hpp's rule; code pages are codepage.hpp's.
+#include "codepage.hpp"
+#include "files.hpp"
+#include "handles.hpp"
+#include "msvcrt.hpp"
+#include "paths.hpp"
+#include "text.hpp"
+#include "winrun.hpp"
+
+#include <cerrno>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <fcntl.h>
+#include <mutex>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/resource.h>
+#include <sys/sysinfo.h>
+#include <unistd.h>
+#include <vector>
+
+#define WINAPI __attribute__((ms_abi))
+
+extern char** environ;
+
+namespace okaywinrun {
+
+FileObject::~FileObject() {
+    if (owns && fd > 2) close(fd);
+    if (deleteOnClose && !path.empty()) unlink(path.c_str());
+}
+
+int FdOfHandle(void* h) {
+    const uintptr_t v = reinterpret_cast<uintptr_t>(h);
+    if (v >= kConsoleHandleBase && v <= kConsoleHandleBase + 2) return static_cast<int>(v - kConsoleHandleBase);
+    auto f = HandleAs<FileObject>(h);
+    return f ? f->fd : -1;
+}
+
+void* NewFileHandle(int fd, bool owns, const std::string& path) {
+    auto f = std::make_shared<FileObject>();
+    f->fd = fd;
+    f->owns = owns;
+    f->path = path;
+    return NewHandle(f);
+}
+
+// ---- memory blocks (files.hpp): GlobalAlloc / LocalAlloc; fixed memory, so the handle is the pointer ----
+// Each block starts with a 16-byte header holding its size, for GlobalSize / LocalSize.
+// GMEM_ZEROINIT and LMEM_ZEROINIT: 0x40.
+void* AllocBlock(uint32_t flags, uint64_t bytes) {
+    auto* p = static_cast<uint8_t*>((flags & 0x40u) ? std::calloc(1, bytes + 16) : std::malloc(bytes + 16));
+    if (!p) { SetLastErrorValue(kErrorNotEnoughMemory); return nullptr; }
+    std::memcpy(p, &bytes, 8);
+    return p + 16;
+}
+void* FreeBlock(void* h) {
+    if (h) std::free(static_cast<uint8_t*>(h) - 16);
+    return nullptr;  // documented: null on success
+}
+uint64_t BlockSize(void* h) {
+    uint64_t n = 0;
+    if (h) std::memcpy(&n, static_cast<uint8_t*>(h) - 16, 8);
+    return n;
+}
+
+namespace {
+
+using BOOL = int;
+using DWORD = uint32_t;
+using HANDLE = void*;
+using wchar = char16_t;
+
+const HANDLE kInvalidHandle = reinterpret_cast<HANDLE>(static_cast<intptr_t>(-1));
+
+// System error codes used here.
+constexpr DWORD kErrorSuccess = 0, kErrorFileNotFound = 2, kErrorPathNotFound = 3, kErrorTooManyOpen = 4,
+                kErrorAccessDenied = 5, kErrorNoMoreFiles = 18, kErrorSharingViolation = 32, kErrorHandleEof = 38,
+                kErrorFileExists = 80, kErrorInsufficientBuffer = 122, kErrorDirNotEmpty = 145,
+                kErrorAlreadyExists = 183, kErrorEnvVarNotFound = 203, kErrorNoMoreItems = 259,
+                kErrorMrMidNotFound = 317, kErrorNoUnicodeTranslation = 1113, kErrorNegativeSeek = 131,
+                kErrorDiskFull = 112, kErrorNotSameDevice = 17, kErrorDirectory = 267;
+
+DWORD ErrorFromErrno(int e) {
+    switch (e) {
+        case 0: return kErrorSuccess;
+        case ENOENT: return kErrorFileNotFound;
+        case ENOTDIR: return kErrorPathNotFound;
+        case EACCES: case EPERM: case EROFS: case EISDIR: return kErrorAccessDenied;
+        case EEXIST: return kErrorAlreadyExists;
+        case ENOTEMPTY: return kErrorDirNotEmpty;
+        case EMFILE: case ENFILE: return kErrorTooManyOpen;
+        case EBADF: return kErrorInvalidHandle;
+        case ENOMEM: return kErrorNotEnoughMemory;
+        case ENOSPC: return kErrorDiskFull;
+        case EXDEV: return kErrorNotSameDevice;
+        case EBUSY: return kErrorSharingViolation;
+        default: return kErrorInvalidParameter;
+    }
+}
+
+BOOL Fail(DWORD code) {
+    SetLastErrorValue(code);
+    return 0;
+}
+BOOL FailErrno() { return Fail(ErrorFromErrno(errno)); }
+
+// ---- the last error ----
+
+DWORD WINAPI GetLastError() { return LastErrorValue(); }
+void WINAPI SetLastError(DWORD code) { SetLastErrorValue(code); }
+
+// ---- times ----
+
+constexpr int64_t kUnixEpochIn1601 = 116444736000000000LL;  // 1970-01-01 as a FILETIME
+
+uint64_t FileTimeOf(const struct timespec& ts) {
+    return static_cast<uint64_t>(kUnixEpochIn1601 + static_cast<int64_t>(ts.tv_sec) * 10000000LL + ts.tv_nsec / 100);
+}
+void PutFileTime(void* at, uint64_t ft) {
+    const uint32_t lo = static_cast<uint32_t>(ft), hi = static_cast<uint32_t>(ft >> 32);
+    std::memcpy(at, &lo, 4);
+    std::memcpy(static_cast<char*>(at) + 4, &hi, 4);
+}
+uint64_t ReadFileTime(const void* at) {
+    uint32_t lo, hi;
+    std::memcpy(&lo, at, 4);
+    std::memcpy(&hi, static_cast<const char*>(at) + 4, 4);
+    return (static_cast<uint64_t>(hi) << 32) | lo;
+}
+
+struct SystemTime {
+    uint16_t wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+};
+
+SystemTime FromParts(const struct tm& t, long ms) {
+    return SystemTime{static_cast<uint16_t>(t.tm_year + 1900), static_cast<uint16_t>(t.tm_mon + 1),
+                      static_cast<uint16_t>(t.tm_wday), static_cast<uint16_t>(t.tm_mday),
+                      static_cast<uint16_t>(t.tm_hour), static_cast<uint16_t>(t.tm_min),
+                      static_cast<uint16_t>(t.tm_sec), static_cast<uint16_t>(ms)};
+}
+
+void WINAPI GetSystemTimeAsFileTime(void* out) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    PutFileTime(out, FileTimeOf(ts));
+}
+
+void SystemTimeNow(SystemTime* out, bool local) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    struct tm parts;
+    if (local) localtime_r(&ts.tv_sec, &parts);
+    else gmtime_r(&ts.tv_sec, &parts);
+    *out = FromParts(parts, ts.tv_nsec / 1000000);
+}
+void WINAPI GetSystemTime(SystemTime* out) { if (out) SystemTimeNow(out, false); }
+void WINAPI GetLocalTime(SystemTime* out) { if (out) SystemTimeNow(out, true); }
+
+BOOL WINAPI FileTimeToSystemTime(const void* ft, SystemTime* out) {
+    if (!ft || !out) return Fail(kErrorInvalidParameter);
+    const uint64_t v = ReadFileTime(ft);
+    if (v > 0x7FFFFFFFFFFFFFFFull) return Fail(kErrorInvalidParameter);
+    const int64_t unix100 = static_cast<int64_t>(v) - kUnixEpochIn1601;
+    int64_t secs = unix100 / 10000000LL, rest = unix100 % 10000000LL;
+    if (rest < 0) { rest += 10000000LL; --secs; }
+    const time_t tt = static_cast<time_t>(secs);
+    struct tm parts;
+    if (!gmtime_r(&tt, &parts)) return Fail(kErrorInvalidParameter);
+    *out = FromParts(parts, static_cast<long>(rest / 10000));
+    return 1;
+}
+
+BOOL WINAPI SystemTimeToFileTime(const SystemTime* st, void* ft) {
+    if (!st || !ft || st->wMonth < 1 || st->wMonth > 12 || st->wDay < 1 || st->wDay > 31 || st->wHour > 23 ||
+        st->wMinute > 59 || st->wSecond > 59 || st->wMilliseconds > 999 || st->wYear < 1601)
+        return Fail(kErrorInvalidParameter);
+    struct tm parts{};
+    parts.tm_year = st->wYear - 1900;
+    parts.tm_mon = st->wMonth - 1;
+    parts.tm_mday = st->wDay;
+    parts.tm_hour = st->wHour;
+    parts.tm_min = st->wMinute;
+    parts.tm_sec = st->wSecond;
+    const time_t secs = timegm(&parts);
+    PutFileTime(ft, static_cast<uint64_t>(kUnixEpochIn1601 + static_cast<int64_t>(secs) * 10000000LL + st->wMilliseconds * 10000LL));
+    return 1;
+}
+
+// TIME_ZONE_INFORMATION: Bias, StandardName[32], StandardDate, StandardBias, DaylightName[32], DaylightDate,
+// DaylightBias (172 bytes). A zone without daylight time answers TIME_ZONE_ID_UNKNOWN (0); else STANDARD (1) or
+// DAYLIGHT (2) for now. The daylight dates are left zero: okay-winrun does not know the rules of the zone.
+struct TimeZoneInformation {
+    int32_t Bias;
+    wchar StandardName[32];
+    SystemTime StandardDate;
+    int32_t StandardBias;
+    wchar DaylightName[32];
+    SystemTime DaylightDate;
+    int32_t DaylightBias;
+};
+static_assert(sizeof(TimeZoneInformation) == 172, "TIME_ZONE_INFORMATION is 172 bytes");
+
+void PutName(wchar* dst, const std::string& name) {
+    const std::u16string w = Utf8ToUtf16(name);
+    const size_t n = std::min<size_t>(w.size(), 31);
+    std::memcpy(dst, w.data(), n * sizeof(wchar));
+    dst[n] = 0;
+}
+
+DWORD WINAPI GetTimeZoneInformation(TimeZoneInformation* out) {
+    if (!out) { SetLastErrorValue(kErrorInvalidParameter); return 0xFFFFFFFF; }
+    std::memset(out, 0, sizeof *out);
+    tzset();
+    const time_t now = std::time(nullptr);
+    struct tm parts;
+    localtime_r(&now, &parts);
+    const bool utc = parts.tm_gmtoff == 0 && daylight == 0;
+    out->Bias = static_cast<int32_t>(timezone / 60);  // minutes west of UTC, as Windows' Bias
+    PutName(out->StandardName, utc ? "Greenwich Standard Time" : tzname[0]);
+    PutName(out->DaylightName, utc ? "Greenwich Daylight Time" : tzname[1]);
+    out->DaylightBias = daylight ? -60 : 0;
+    if (!daylight) return 0;
+    return parts.tm_isdst > 0 ? 2 : 1;
+}
+
+// QueryPerformanceCounter ticks at 10 MHz (QueryPerformanceFrequency's answer), from the monotonic clock.
+BOOL WINAPI QueryPerformanceCounter(int64_t* out) {
+    if (!out) return Fail(kErrorInvalidParameter);
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    *out = static_cast<int64_t>(ts.tv_sec) * 10000000LL + ts.tv_nsec / 100;
+    return 1;
+}
+BOOL WINAPI QueryPerformanceFrequency(int64_t* out) {
+    if (!out) return Fail(kErrorInvalidParameter);
+    *out = 10000000LL;
+    return 1;
+}
+uint64_t WINAPI GetTickCount64() {
+    struct timespec ts;
+    clock_gettime(CLOCK_BOOTTIME, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000u + static_cast<uint64_t>(ts.tv_nsec / 1000000);
+}
+DWORD WINAPI GetTickCount() { return static_cast<DWORD>(GetTickCount64()); }
+
+// ---- files ----
+
+// CreateFileW's numbers.
+constexpr DWORD kGenericRead = 0x80000000, kGenericWrite = 0x40000000, kGenericAll = 0x10000000;
+constexpr DWORD kFileReadData = 0x1, kFileWriteData = 0x2, kFileAppendData = 0x4;
+constexpr DWORD kCreateNew = 1, kCreateAlways = 2, kOpenExisting = 3, kOpenAlways = 4, kTruncateExisting = 5;
+constexpr DWORD kFlagDeleteOnClose = 0x04000000, kFlagBackupSemantics = 0x02000000;
+constexpr DWORD kAttrReadOnly = 0x1, kAttrHidden = 0x2, kAttrDirectory = 0x10, kAttrArchive = 0x20;
+
+std::string SpecialName(const std::string& p) {
+    std::string lower;
+    for (char c : p) lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (lower == "nul") return "/dev/null";
+    if (lower == "conout$") return "/dev/stdout";
+    if (lower == "conin$") return "/dev/stdin";
+    return p;
+}
+
+HANDLE OpenFile(const std::string& path, DWORD access, DWORD disposition, DWORD flags) {
+    const bool wantRead = access & (kGenericRead | kGenericAll | kFileReadData);
+    const bool wantWrite = access & (kGenericWrite | kGenericAll | kFileWriteData | kFileAppendData);
+    struct stat st;
+    const bool exists = stat(path.c_str(), &st) == 0;
+    if (exists && S_ISDIR(st.st_mode)) {
+        // A directory opens only with FILE_FLAG_BACKUP_SEMANTICS (for its information and times).
+        if (!(flags & kFlagBackupSemantics)) { SetLastErrorValue(kErrorAccessDenied); return kInvalidHandle; }
+        const int fd = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd < 0) { FailErrno(); return kInvalidHandle; }
+        SetLastErrorValue(kErrorSuccess);
+        return NewFileHandle(fd, true, path);
+    }
+    int oflags = O_CLOEXEC | (wantRead && wantWrite ? O_RDWR : wantWrite ? O_WRONLY : O_RDONLY);
+    switch (disposition) {
+        case kCreateNew: oflags |= O_CREAT | O_EXCL; break;
+        case kCreateAlways: oflags |= O_CREAT | O_TRUNC; break;
+        case kOpenExisting: break;
+        case kOpenAlways: oflags |= O_CREAT; break;
+        case kTruncateExisting:
+            if (!wantWrite) { SetLastErrorValue(kErrorInvalidParameter); return kInvalidHandle; }
+            oflags |= O_TRUNC;
+            break;
+        default: SetLastErrorValue(kErrorInvalidParameter); return kInvalidHandle;
+    }
+    if ((access & kFileAppendData) && !(access & (kFileWriteData | kGenericWrite | kGenericAll))) oflags |= O_APPEND;
+    const int fd = open(path.c_str(), oflags, 0666);
+    if (fd < 0) {
+        if (errno == EEXIST) SetLastErrorValue(kErrorFileExists);
+        else if (errno == ENOENT) {
+            // ERROR_PATH_NOT_FOUND when the folder itself is missing.
+            const size_t cut = path.find_last_of('/');
+            const std::string dir = cut == std::string::npos ? "." : (cut == 0 ? "/" : path.substr(0, cut));
+            struct stat ds;
+            SetLastErrorValue(stat(dir.c_str(), &ds) == 0 ? kErrorFileNotFound : kErrorPathNotFound);
+        } else FailErrno();
+        return kInvalidHandle;
+    }
+    auto f = std::make_shared<FileObject>();
+    f->fd = fd;
+    f->path = path;
+    f->deleteOnClose = (flags & kFlagDeleteOnClose) != 0;
+    HANDLE h = NewHandle(f);
+    if (!h) { SetLastErrorValue(kErrorTooManyOpen); return kInvalidHandle; }
+    // CREATE_ALWAYS and OPEN_ALWAYS on a file that was there succeed with ERROR_ALREADY_EXISTS.
+    SetLastErrorValue(exists && (disposition == kCreateAlways || disposition == kOpenAlways) ? kErrorAlreadyExists : kErrorSuccess);
+    return h;
+}
+
+HANDLE WINAPI CreateFileW(const wchar* name, DWORD access, DWORD /*share*/, void* /*security*/, DWORD disposition,
+                          DWORD flags, HANDLE /*templateFile*/) {
+    if (!name || !*name) { SetLastErrorValue(kErrorPathNotFound); return kInvalidHandle; }
+    return OpenFile(SpecialName(LinuxPathFromWide(name)), access, disposition, flags);
+}
+HANDLE WINAPI CreateFileA(const char* name, DWORD access, DWORD share, void* security, DWORD disposition, DWORD flags,
+                          HANDLE templateFile) {
+    if (!name || !*name) { SetLastErrorValue(kErrorPathNotFound); return kInvalidHandle; }
+    (void)share; (void)security; (void)templateFile;
+    return OpenFile(SpecialName(LinuxPathFromAnsi(name)), access, disposition, flags);
+}
+
+int FdOrFail(HANDLE h) {
+    const int fd = FdOfHandle(h);
+    if (fd < 0) SetLastErrorValue(kErrorInvalidHandle);
+    return fd;
+}
+
+BOOL WINAPI ReadFile(HANDLE h, void* buffer, DWORD count, DWORD* read, void* /*overlapped*/) {
+    if (read) *read = 0;
+    const int fd = FdOrFail(h);
+    if (fd < 0) return 0;
+    ssize_t n;
+    do n = ::read(fd, buffer, count); while (n < 0 && errno == EINTR);
+    if (n < 0) return FailErrno();
+    if (read) *read = static_cast<DWORD>(n);
+    return 1;  // the end of the file is a successful read of zero bytes
+}
+
+int64_t Seek(int fd, int64_t distance, DWORD method) {
+    if (method > 2) { SetLastErrorValue(kErrorInvalidParameter); return -1; }
+    const int whence = method == 0 ? SEEK_SET : method == 1 ? SEEK_CUR : SEEK_END;
+    const off_t r = lseek(fd, distance, whence);
+    if (r < 0) { SetLastErrorValue(errno == EINVAL ? kErrorNegativeSeek : ErrorFromErrno(errno)); return -1; }
+    return r;
+}
+
+DWORD WINAPI SetFilePointer(HANDLE h, int32_t low, int32_t* high, DWORD method) {
+    const int fd = FdOrFail(h);
+    if (fd < 0) return 0xFFFFFFFF;
+    const int64_t distance = high ? (static_cast<int64_t>(*high) << 32) | static_cast<uint32_t>(low) : low;
+    const int64_t r = Seek(fd, distance, method);
+    if (r < 0) return 0xFFFFFFFF;  // INVALID_SET_FILE_POINTER
+    if (high) *high = static_cast<int32_t>(r >> 32);
+    SetLastErrorValue(kErrorSuccess);
+    return static_cast<DWORD>(r);
+}
+
+BOOL WINAPI SetFilePointerEx(HANDLE h, int64_t distance, int64_t* newPos, DWORD method) {
+    const int fd = FdOrFail(h);
+    if (fd < 0) return 0;
+    const int64_t r = Seek(fd, distance, method);
+    if (r < 0) return 0;
+    if (newPos) *newPos = r;
+    return 1;
+}
+
+BOOL WINAPI SetEndOfFile(HANDLE h) {
+    const int fd = FdOrFail(h);
+    if (fd < 0) return 0;
+    const off_t here = lseek(fd, 0, SEEK_CUR);
+    if (here < 0 || ftruncate(fd, here) != 0) return FailErrno();
+    return 1;
+}
+
+BOOL WINAPI FlushFileBuffers(HANDLE h) {
+    const int fd = FdOrFail(h);
+    if (fd < 0) return 0;
+    if (fsync(fd) != 0 && errno != EINVAL) return FailErrno();
+    return 1;
+}
+
+BOOL WINAPI GetFileSizeEx(HANDLE h, int64_t* size) {
+    const int fd = FdOrFail(h);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0) return FailErrno();
+    if (size) *size = st.st_size;
+    return 1;
+}
+
+DWORD WINAPI GetFileSize(HANDLE h, DWORD* high) {
+    int64_t size = 0;
+    if (!GetFileSizeEx(h, &size)) return 0xFFFFFFFF;
+    if (high) *high = static_cast<DWORD>(size >> 32);
+    SetLastErrorValue(kErrorSuccess);
+    return static_cast<DWORD>(size);
+}
+
+// FILE_TYPE_UNKNOWN 0, DISK 1, CHAR 2, PIPE 3.
+DWORD WINAPI GetFileType(HANDLE h) {
+    const int fd = FdOrFail(h);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0) { FailErrno(); return 0; }
+    SetLastErrorValue(kErrorSuccess);
+    if (S_ISCHR(st.st_mode)) return 2;
+    if (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)) return 3;
+    return 1;
+}
+
+DWORD AttributesOf(const struct stat& st, const std::string& path) {
+    DWORD a = S_ISDIR(st.st_mode) ? kAttrDirectory : kAttrArchive;
+    if (!(st.st_mode & S_IWUSR)) a |= kAttrReadOnly;
+    const size_t cut = path.find_last_of('/');
+    const std::string base = cut == std::string::npos ? path : path.substr(cut + 1);
+    if (base.size() > 1 && base[0] == '.' && base != "..") a |= kAttrHidden;
+    return a;
+}
+
+bool StatOrFail(const std::string& path, struct stat& st) {
+    if (stat(path.c_str(), &st) == 0) return true;
+    if (errno == ENOENT) {
+        const size_t cut = path.find_last_of('/');
+        const std::string dir = cut == std::string::npos ? "." : (cut == 0 ? "/" : path.substr(0, cut));
+        struct stat ds;
+        SetLastErrorValue(stat(dir.c_str(), &ds) == 0 ? kErrorFileNotFound : kErrorPathNotFound);
+    } else {
+        FailErrno();
+    }
+    return false;
+}
+
+DWORD WINAPI GetFileAttributesW(const wchar* name) {
+    struct stat st;
+    if (!name) { SetLastErrorValue(kErrorInvalidParameter); return 0xFFFFFFFF; }
+    const std::string path = LinuxPathFromWide(name);
+    if (!StatOrFail(path, st)) return 0xFFFFFFFF;  // INVALID_FILE_ATTRIBUTES
+    return AttributesOf(st, path);
+}
+DWORD WINAPI GetFileAttributesA(const char* name) {
+    struct stat st;
+    if (!name) { SetLastErrorValue(kErrorInvalidParameter); return 0xFFFFFFFF; }
+    const std::string path = LinuxPathFromAnsi(name);
+    if (!StatOrFail(path, st)) return 0xFFFFFFFF;
+    return AttributesOf(st, path);
+}
+
+// WIN32_FILE_ATTRIBUTE_DATA: dwFileAttributes, ftCreationTime, ftLastAccessTime, ftLastWriteTime, nFileSizeHigh,
+// nFileSizeLow (36 bytes; the FILETIMEs are two DWORDs, so there is no padding).
+BOOL WINAPI GetFileAttributesExW(const wchar* name, int level, void* out) {
+    if (!name || !out || level != 0) return Fail(kErrorInvalidParameter);  // GetFileExInfoStandard only
+    struct stat st;
+    const std::string path = LinuxPathFromWide(name);
+    if (!StatOrFail(path, st)) return 0;
+    auto* p = static_cast<uint8_t*>(out);
+    const DWORD attrs = AttributesOf(st, path);
+    std::memcpy(p, &attrs, 4);
+    PutFileTime(p + 4, FileTimeOf(st.st_ctim));
+    PutFileTime(p + 12, FileTimeOf(st.st_atim));
+    PutFileTime(p + 20, FileTimeOf(st.st_mtim));
+    const uint64_t size = S_ISDIR(st.st_mode) ? 0 : static_cast<uint64_t>(st.st_size);
+    const DWORD hi = static_cast<DWORD>(size >> 32), lo = static_cast<DWORD>(size);
+    std::memcpy(p + 28, &hi, 4);
+    std::memcpy(p + 32, &lo, 4);
+    return 1;
+}
+
+// BY_HANDLE_FILE_INFORMATION (52 bytes): attributes, three FILETIMEs, volume serial number, size high/low, number of
+// links, file index high/low (the Linux inode number).
+BOOL WINAPI GetFileInformationByHandle(HANDLE h, void* out) {
+    const int fd = FdOrFail(h);
+    if (fd < 0) return 0;
+    if (!out) return Fail(kErrorInvalidParameter);
+    struct stat st;
+    if (fstat(fd, &st) != 0) return FailErrno();
+    auto f = HandleAs<FileObject>(h);
+    auto* p = static_cast<uint8_t*>(out);
+    const DWORD attrs = AttributesOf(st, f ? f->path : std::string());
+    const DWORD serial = static_cast<DWORD>(st.st_dev);
+    const uint64_t size = S_ISDIR(st.st_mode) ? 0 : static_cast<uint64_t>(st.st_size);
+    const DWORD sizeHi = static_cast<DWORD>(size >> 32), sizeLo = static_cast<DWORD>(size);
+    const DWORD links = static_cast<DWORD>(st.st_nlink);
+    const DWORD indexHi = static_cast<DWORD>(static_cast<uint64_t>(st.st_ino) >> 32), indexLo = static_cast<DWORD>(st.st_ino);
+    std::memcpy(p, &attrs, 4);
+    PutFileTime(p + 4, FileTimeOf(st.st_ctim));
+    PutFileTime(p + 12, FileTimeOf(st.st_atim));
+    PutFileTime(p + 20, FileTimeOf(st.st_mtim));
+    std::memcpy(p + 28, &serial, 4);
+    std::memcpy(p + 32, &sizeHi, 4);
+    std::memcpy(p + 36, &sizeLo, 4);
+    std::memcpy(p + 40, &links, 4);
+    std::memcpy(p + 44, &indexHi, 4);
+    std::memcpy(p + 48, &indexLo, 4);
+    return 1;
+}
+
+BOOL WINAPI DeleteFileW(const wchar* name) {
+    if (!name) return Fail(kErrorInvalidParameter);
+    const std::string path = LinuxPathFromWide(name);
+    struct stat st;
+    if (!StatOrFail(path, st)) return 0;
+    if (S_ISDIR(st.st_mode)) return Fail(kErrorAccessDenied);
+    if (!(st.st_mode & S_IWUSR)) return Fail(kErrorAccessDenied);  // a read-only file is not deleted on Windows
+    return unlink(path.c_str()) == 0 ? 1 : FailErrno();
+}
+BOOL WINAPI DeleteFileA(const char* name) {
+    if (!name) return Fail(kErrorInvalidParameter);
+    const std::u16string w = Utf8ToUtf16(name);
+    return DeleteFileW(w.c_str());
+}
+
+// MOVEFILE_REPLACE_EXISTING 0x1, MOVEFILE_COPY_ALLOWED 0x2 (rename is enough on one file system).
+BOOL MoveUtf8(const std::string& from, const std::string& to, DWORD flags) {
+    struct stat st;
+    if (!StatOrFail(from, st)) return 0;
+    struct stat target;
+    if (lstat(to.c_str(), &target) == 0) {
+        if (!(flags & 0x1)) return Fail(kErrorAlreadyExists);
+        if (S_ISDIR(target.st_mode)) return Fail(kErrorAccessDenied);
+    }
+    return rename(from.c_str(), to.c_str()) == 0 ? 1 : FailErrno();
+}
+BOOL WINAPI MoveFileExW(const wchar* from, const wchar* to, DWORD flags) {
+    if (!from || !to) return Fail(kErrorInvalidParameter);
+    return MoveUtf8(LinuxPathFromWide(from), LinuxPathFromWide(to), flags);
+}
+BOOL WINAPI MoveFileW(const wchar* from, const wchar* to) { return MoveFileExW(from, to, 0); }
+
+BOOL WINAPI CreateHardLinkW(const wchar* newName, const wchar* existing, void* /*security*/) {
+    if (!newName || !existing) return Fail(kErrorInvalidParameter);
+    if (link(LinuxPathFromWide(existing).c_str(), LinuxPathFromWide(newName).c_str()) != 0) return FailErrno();
+    return 1;
+}
+
+BOOL WINAPI CreateDirectoryW(const wchar* name, void* /*security*/) {
+    if (!name) return Fail(kErrorInvalidParameter);
+    if (mkdir(LinuxPathFromWide(name).c_str(), 0777) != 0) return errno == ENOENT ? Fail(kErrorPathNotFound) : FailErrno();
+    return 1;
+}
+
+BOOL WINAPI CreateDirectoryA(const char* name, void* /*security*/) {
+    if (!name) return Fail(kErrorInvalidParameter);
+    if (mkdir(LinuxPathFromAnsi(name).c_str(), 0777) != 0) return errno == ENOENT ? Fail(kErrorPathNotFound) : FailErrno();
+    return 1;
+}
+
+BOOL WINAPI RemoveDirectoryW(const wchar* name) {
+    if (!name) return Fail(kErrorInvalidParameter);
+    const std::string path = LinuxPathFromWide(name);
+    struct stat st;
+    if (!StatOrFail(path, st)) return 0;
+    if (!S_ISDIR(st.st_mode)) return Fail(kErrorDirectory);
+    return rmdir(path.c_str()) == 0 ? 1 : FailErrno();
+}
+
+// Copies `s` (and its terminating zero) when it fits in `size` characters: the length without the zero. Else the
+// size needed, with the zero, and nothing written. The documented contract of GetFullPathNameW, GetTempPathW,
+// GetCurrentDirectoryW and GetEnvironmentVariableW.
+DWORD PutWide(const std::u16string& s, wchar* buffer, DWORD size) {
+    if (!buffer || s.size() + 1 > size) return static_cast<DWORD>(s.size() + 1);
+    std::memcpy(buffer, s.c_str(), (s.size() + 1) * sizeof(wchar));
+    return static_cast<DWORD>(s.size());
+}
+
+std::string Cwd() {
+    std::vector<char> buf(PATH_MAX);
+    return getcwd(buf.data(), buf.size()) ? std::string(buf.data()) : std::string("/");
+}
+
+DWORD WINAPI GetFullPathNameW(const wchar* name, DWORD size, wchar* buffer, wchar** filePart) {
+    if (!name || !*name) { SetLastErrorValue(kErrorInvalidParameter); return 0; }
+    const std::string full = AbsoluteLinuxPath(LinuxPathFromWide(name));  // "." and ".." by name; need not exist
+    const std::u16string w = WidePathFromLinux(full);
+    const DWORD r = PutWide(w, buffer, size);
+    if (filePart && buffer && r < size) {
+        const size_t cut = w.find_last_of(u'\\');
+        *filePart = (cut == std::u16string::npos || cut + 1 >= w.size()) ? nullptr : buffer + cut + 1;
+    }
+    return r;
+}
+
+// The folder for temporary files, ending in a backslash: TMP, TEMP, then TMPDIR, else /tmp.
+DWORD WINAPI GetTempPathW(DWORD size, wchar* buffer) {
+    std::string dir = "/tmp";
+    for (const char* name : {"TMP", "TEMP", "TMPDIR"}) {
+        const char* v = std::getenv(name);
+        if (v && *v) { dir = LinuxPathFromAnsi(v); break; }
+    }
+    std::u16string w = WidePathFromLinux(dir);
+    if (w.empty() || w.back() != u'\\') w += u'\\';
+    return PutWide(w, buffer, size);
+}
+
+DWORD WINAPI GetCurrentDirectoryW(DWORD size, wchar* buffer) { return PutWide(WidePathFromLinux(Cwd()), buffer, size); }
+
+BOOL WINAPI SetCurrentDirectoryW(const wchar* name) {
+    if (!name) return Fail(kErrorInvalidParameter);
+    return chdir(LinuxPathFromWide(name).c_str()) == 0 ? 1 : FailErrno();
+}
+
+BOOL WINAPI GetDiskFreeSpaceExW(const wchar* dir, uint64_t* freeToCaller, uint64_t* total, uint64_t* totalFree) {
+    const std::string path = dir ? LinuxPathFromWide(dir) : std::string(".");
+    struct statvfs vs;
+    if (statvfs(path.empty() ? "." : path.c_str(), &vs) != 0) return FailErrno();
+    if (freeToCaller) *freeToCaller = static_cast<uint64_t>(vs.f_bavail) * vs.f_frsize;
+    if (total) *total = static_cast<uint64_t>(vs.f_blocks) * vs.f_frsize;
+    if (totalFree) *totalFree = static_cast<uint64_t>(vs.f_bfree) * vs.f_frsize;
+    return 1;
+}
+
+// One volume (the whole Linux tree as drive Z:): no label, a serial number from the device, 255-character names,
+// "NTFS" with the flags of a case-preserving, Unicode file system (FILE_CASE_SENSITIVE_SEARCH 0x1,
+// FILE_CASE_PRESERVED_NAMES 0x2, FILE_UNICODE_ON_DISK 0x4, FILE_PERSISTENT_ACLS 0x8).
+BOOL WINAPI GetVolumeInformationW(const wchar* root, wchar* name, DWORD nameSize, DWORD* serial, DWORD* maxComponent,
+                                  DWORD* fsFlags, wchar* fsName, DWORD fsNameSize) {
+    const std::string path = root ? LinuxPathFromWide(root) : std::string("/");
+    struct stat st;
+    if (stat(path.empty() ? "/" : path.c_str(), &st) != 0) return FailErrno();
+    if (name) {
+        if (nameSize < 1) return Fail(kErrorInsufficientBuffer);
+        name[0] = 0;
+    }
+    if (serial) *serial = static_cast<DWORD>(st.st_dev);
+    if (maxComponent) *maxComponent = 255;
+    if (fsFlags) *fsFlags = 0x1 | 0x2 | 0x4 | 0x8;
+    if (fsName) {
+        if (PutWide(u"NTFS", fsName, fsNameSize) >= fsNameSize) return Fail(kErrorInsufficientBuffer);
+    }
+    return 1;
+}
+
+// The one volume's GUID path; FindFirstVolumeW names it, FindNextVolumeW has no more.
+const char16_t kVolumeName[] = u"\\\\?\\Volume{6f6b6179-7769-6e72-756e-000000000001}\\";
+struct VolumeFind : KernelObject {};
+
+HANDLE WINAPI FindFirstVolumeW(wchar* buffer, DWORD size) {
+    if (!buffer || PutWide(kVolumeName, buffer, size) >= size) {
+        SetLastErrorValue(kErrorInsufficientBuffer);  // ERROR_FILENAME_EXCED_RANGE on Windows; close enough to say why
+        return kInvalidHandle;
+    }
+    return NewHandle(std::make_shared<VolumeFind>());
+}
+BOOL WINAPI FindNextVolumeW(HANDLE h, wchar* /*buffer*/, DWORD /*size*/) {
+    if (!HandleAs<VolumeFind>(h)) return Fail(kErrorInvalidHandle);
+    return Fail(kErrorNoMoreFiles);
+}
+BOOL WINAPI FindVolumeClose(HANDLE h) {
+    if (!HandleAs<VolumeFind>(h)) return Fail(kErrorInvalidHandle);
+    return CloseHandleImpl(h) ? 1 : Fail(kErrorInvalidHandle);
+}
+
+// FindFirstFileW / FindNextFileW / FindClose: WIN32_FIND_DATAW (592 bytes): attributes, three FILETIMEs, size
+// high/low, two reserved DWORDs, cFileName[260], cAlternateFileName[14].
+struct FileFind : KernelObject {
+    std::string dir;
+    std::vector<std::string> names;
+    size_t next = 0;
+};
+
+bool FillFind(FileFind& f, uint8_t* out) {
+    while (f.next < f.names.size()) {
+        const std::string& name = f.names[f.next++];
+        struct stat st;
+        if (stat((f.dir + "/" + name).c_str(), &st) != 0) continue;
+        std::memset(out, 0, 592);
+        const DWORD attrs = AttributesOf(st, name);
+        std::memcpy(out, &attrs, 4);
+        PutFileTime(out + 4, FileTimeOf(st.st_ctim));
+        PutFileTime(out + 12, FileTimeOf(st.st_atim));
+        PutFileTime(out + 20, FileTimeOf(st.st_mtim));
+        const uint64_t size = S_ISDIR(st.st_mode) ? 0 : static_cast<uint64_t>(st.st_size);
+        const DWORD hi = static_cast<DWORD>(size >> 32), lo = static_cast<DWORD>(size);
+        std::memcpy(out + 28, &hi, 4);
+        std::memcpy(out + 32, &lo, 4);
+        std::u16string w = Utf8ToUtf16(name);
+        if (w.size() > 259) w.resize(259);
+        std::memcpy(out + 44, w.c_str(), (w.size() + 1) * sizeof(wchar));
+        return true;
+    }
+    return false;
+}
+
+HANDLE WINAPI FindFirstFileW(const wchar* spec, void* out) {
+    if (!spec || !out) { SetLastErrorValue(kErrorInvalidParameter); return kInvalidHandle; }
+    auto f = std::make_shared<FileFind>();
+    if (!MatchingNames(LinuxPathFromWide(spec), f->dir, f->names)) {
+        SetLastErrorValue(errno == ENOENT || errno == ENOTDIR ? kErrorPathNotFound : ErrorFromErrno(errno));
+        return kInvalidHandle;
+    }
+    if (!FillFind(*f, static_cast<uint8_t*>(out))) { SetLastErrorValue(kErrorFileNotFound); return kInvalidHandle; }
+    return NewHandle(f);
+}
+BOOL WINAPI FindNextFileW(HANDLE h, void* out) {
+    auto f = HandleAs<FileFind>(h);
+    if (!f || !out) return Fail(kErrorInvalidHandle);
+    return FillFind(*f, static_cast<uint8_t*>(out)) ? 1 : Fail(kErrorNoMoreFiles);
+}
+BOOL WINAPI FindClose(HANDLE h) {
+    if (!HandleAs<FileFind>(h)) return Fail(kErrorInvalidHandle);
+    return CloseHandleImpl(h) ? 1 : Fail(kErrorInvalidHandle);
+}
+
+// ---- text ----
+
+constexpr DWORD kMbErrInvalidChars = 0x8;
+
+int WINAPI MultiByteToWideChar(uint32_t cp, DWORD flags, const char* src, int srcLen, wchar* dst, int dstLen) {
+    if (!src || srcLen == 0 || dstLen < 0 || (dstLen && !dst)) { SetLastErrorValue(kErrorInvalidParameter); return 0; }
+    const size_t n = srcLen < 0 ? std::strlen(src) + 1 : static_cast<size_t>(srcLen);
+    std::u16string w;
+    if (!ResolveCodePage(cp)) { SetLastErrorValue(kErrorInvalidParameter); return 0; }
+    if (!DecodeBytes(cp, src, n, w, (flags & kMbErrInvalidChars) != 0)) {
+        SetLastErrorValue(kErrorNoUnicodeTranslation);
+        return 0;
+    }
+    if (dstLen == 0) return static_cast<int>(w.size());
+    if (w.size() > static_cast<size_t>(dstLen)) { SetLastErrorValue(kErrorInsufficientBuffer); return 0; }
+    std::memcpy(dst, w.data(), w.size() * sizeof(wchar));
+    return static_cast<int>(w.size());
+}
+
+int WINAPI WideCharToMultiByte(uint32_t cp, DWORD /*flags*/, const wchar* src, int srcLen, char* dst, int dstLen,
+                               const char* defaultChar, BOOL* usedDefault) {
+    if (!src || srcLen == 0 || dstLen < 0 || (dstLen && !dst)) { SetLastErrorValue(kErrorInvalidParameter); return 0; }
+    const uint32_t real = ResolveCodePage(cp);
+    if (!real) { SetLastErrorValue(kErrorInvalidParameter); return 0; }
+    // For UTF-8 the default character and its flag must be null (documented).
+    if (real == kCpUtf8 && (defaultChar || usedDefault)) { SetLastErrorValue(kErrorInvalidParameter); return 0; }
+    const size_t n = srcLen < 0 ? WideLength(src) + 1 : static_cast<size_t>(srcLen);
+    std::string out;
+    bool used = false;
+    EncodeWide(cp, src, n, out, defaultChar, &used);
+    if (usedDefault) *usedDefault = used ? 1 : 0;
+    if (dstLen == 0) return static_cast<int>(out.size());
+    if (out.size() > static_cast<size_t>(dstLen)) { SetLastErrorValue(kErrorInsufficientBuffer); return 0; }
+    std::memcpy(dst, out.data(), out.size());
+    return static_cast<int>(out.size());
+}
+
+// No code page okay-winrun knows has lead bytes (UTF-8 is not a double-byte character set).
+BOOL WINAPI IsDBCSLeadByteEx(uint32_t /*cp*/, uint8_t /*byte*/) { return 0; }
+BOOL WINAPI IsDBCSLeadByte(uint8_t /*byte*/) { return 0; }
+uint32_t WINAPI GetACP() { return kAnsiCodePage; }
+uint32_t WINAPI GetOEMCP() { return kOemCodePage; }
+
+// ---- environment (the process's own, shared with msvcrt's getenv) ----
+
+DWORD WINAPI GetEnvironmentVariableW(const wchar* name, wchar* buffer, DWORD size) {
+    if (!name) { SetLastErrorValue(kErrorInvalidParameter); return 0; }
+    const std::string n = Utf16ToUtf8(name);
+    const char* v = std::getenv(n.c_str());
+    if (!v) {
+        const size_t len = n.size();
+        for (char** e = environ; e && *e && !v; ++e)  // Windows names are not case-sensitive
+            if (strncasecmp(*e, n.c_str(), len) == 0 && (*e)[len] == '=') v = *e + len + 1;
+    }
+    if (!v) { SetLastErrorValue(kErrorEnvVarNotFound); return 0; }
+    return PutWide(Utf8ToUtf16(v), buffer, size);
+}
+
+BOOL WINAPI SetEnvironmentVariableW(const wchar* name, const wchar* value) {
+    if (!name || !*name) return Fail(kErrorInvalidParameter);
+    const std::string n = Utf16ToUtf8(name);
+    if (n.find('=') != std::string::npos) return Fail(kErrorInvalidParameter);
+    const int rc = value ? setenv(n.c_str(), Utf16ToUtf8(value).c_str(), 1) : unsetenv(n.c_str());
+    return rc == 0 ? 1 : FailErrno();
+}
+BOOL WINAPI SetEnvironmentVariableA(const char* name, const char* value) {
+    if (!name || !*name || std::strchr(name, '=')) return Fail(kErrorInvalidParameter);
+    const int rc = value ? setenv(name, value, 1) : unsetenv(name);
+    return rc == 0 ? 1 : FailErrno();
+}
+
+// The environment block: NAME=value strings one after another, each ending in a zero, and one more zero at the end.
+wchar* WINAPI GetEnvironmentStringsW() {
+    std::u16string block;
+    for (char** e = environ; e && *e; ++e) { block += Utf8ToUtf16(*e); block += u'\0'; }
+    block += u'\0';
+    auto* out = static_cast<wchar*>(std::malloc(block.size() * sizeof(wchar)));
+    if (out) std::memcpy(out, block.data(), block.size() * sizeof(wchar));
+    return out;
+}
+BOOL WINAPI FreeEnvironmentStringsW(wchar* block) {
+    std::free(block);
+    return 1;
+}
+
+// ---- memory blocks: GlobalAlloc / LocalAlloc on AllocBlock (above) ----
+
+void* WINAPI GlobalAlloc(DWORD flags, uint64_t bytes) { return AllocBlock(flags, bytes); }
+void* WINAPI GlobalFree(void* h) { return FreeBlock(h); }
+void* WINAPI GlobalLock(void* h) { return h; }
+BOOL WINAPI GlobalUnlock(void* /*h*/) {
+    SetLastErrorValue(kErrorSuccess);  // zero with NO_ERROR: the block is unlocked
+    return 0;
+}
+uint64_t WINAPI GlobalSize(void* h) { return BlockSize(h); }
+void* WINAPI LocalAlloc(DWORD flags, uint64_t bytes) { return AllocBlock(flags, bytes); }
+void* WINAPI LocalFree(void* h) { return FreeBlock(h); }
+
+// HeapLock / HeapUnlock / HeapWalk / GetProcessHeaps for the one process heap (kernel32.cpp's GetProcessHeap).
+std::recursive_mutex& HeapMutex() {
+    static std::recursive_mutex m;
+    return m;
+}
+HANDLE ProcessHeap() {
+    auto get = reinterpret_cast<HANDLE(WINAPI*)()>(FindExport("kernel32.dll", "GetProcessHeap"));
+    return get ? get() : nullptr;
+}
+BOOL WINAPI HeapLock(HANDLE heap) {
+    if (heap != ProcessHeap()) return Fail(kErrorInvalidHandle);
+    HeapMutex().lock();
+    return 1;
+}
+BOOL WINAPI HeapUnlock(HANDLE heap) {
+    if (heap != ProcessHeap()) return Fail(kErrorInvalidHandle);
+    HeapMutex().unlock();
+    return 1;
+}
+// HeapWalk over PROCESS_HEAP_ENTRY (40 bytes: lpData, cbData, cbOverhead, iRegionIndex, wFlags, then the Block or
+// Region union). The heap's blocks live in the host's allocator, which cannot be walked, so the walk is a summary: one
+// region (PROCESS_HEAP_REGION, 0x1) standing for the heap, then one busy block (PROCESS_HEAP_ENTRY_BUSY, 0x4) inside
+// it, then the documented end (ERROR_NO_MORE_ITEMS). Start with lpData null, as documented.
+alignas(16) uint8_t gWalkArea[64];
+BOOL WINAPI HeapWalk(HANDLE heap, void* entry) {
+    if (heap != ProcessHeap() || !entry) return Fail(kErrorInvalidParameter);
+    auto* e = static_cast<uint8_t*>(entry);
+    void* data;
+    std::memcpy(&data, e, 8);
+    uint8_t* const region = gWalkArea;
+    uint8_t* const block = gWalkArea + 16;
+    std::memset(e + 8, 0, 32);
+    if (!data) {
+        const DWORD size = sizeof gWalkArea, committed = sizeof gWalkArea;
+        const uint16_t flags = 0x1;
+        std::memcpy(e, &region, 8);
+        std::memcpy(e + 8, &size, 4);
+        std::memcpy(e + 14, &flags, 2);
+        std::memcpy(e + 16, &committed, 4);
+        std::memcpy(e + 24, &block, 8);
+        std::memcpy(e + 32, &block, 8);
+        return 1;
+    }
+    if (data == region) {
+        const DWORD size = 16;
+        const uint16_t flags = 0x4;
+        std::memcpy(e, &block, 8);
+        std::memcpy(e + 8, &size, 4);
+        std::memcpy(e + 14, &flags, 2);
+        return 1;
+    }
+    return Fail(kErrorNoMoreItems);
+}
+DWORD WINAPI GetProcessHeaps(DWORD count, HANDLE* heaps) {
+    if (count >= 1 && heaps) heaps[0] = ProcessHeap();
+    return 1;
+}
+
+// ---- process and system ----
+
+HANDLE WINAPI GetCurrentProcess() { return reinterpret_cast<HANDLE>(static_cast<intptr_t>(-1)); }
+DWORD WINAPI GetCurrentProcessId() { return static_cast<DWORD>(getpid()); }
+
+// SYSTEM_INFO (48 bytes): wProcessorArchitecture (9, AMD64), dwPageSize, the lowest and highest application
+// addresses, dwActiveProcessorMask, dwNumberOfProcessors, dwProcessorType (8664), dwAllocationGranularity (64 KiB),
+// wProcessorLevel, wProcessorRevision.
+void WINAPI GetSystemInfo(void* out) {
+    if (!out) return;
+    auto* p = static_cast<uint8_t*>(out);
+    std::memset(p, 0, 48);
+    const uint16_t arch = 9;
+    const DWORD page = static_cast<DWORD>(sysconf(_SC_PAGESIZE));
+    const uint64_t lowest = 0x10000, highest = 0x7FFFFFFEFFFFull;
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1) n = 1;
+    const uint64_t mask = n >= 64 ? ~0ull : ((1ull << n) - 1);
+    const DWORD count = static_cast<DWORD>(n), type = 8664, granularity = 0x10000;
+    const uint16_t level = 6, revision = 0;
+    std::memcpy(p, &arch, 2);
+    std::memcpy(p + 4, &page, 4);
+    std::memcpy(p + 8, &lowest, 8);
+    std::memcpy(p + 16, &highest, 8);
+    std::memcpy(p + 24, &mask, 8);
+    std::memcpy(p + 32, &count, 4);
+    std::memcpy(p + 36, &type, 4);
+    std::memcpy(p + 40, &granularity, 4);
+    std::memcpy(p + 44, &level, 2);
+    std::memcpy(p + 46, &revision, 2);
+}
+
+// MEMORYSTATUSEX (64 bytes); the caller sets dwLength to 64 first.
+BOOL WINAPI GlobalMemoryStatusEx(void* out) {
+    if (!out) return Fail(kErrorInvalidParameter);
+    auto* p = static_cast<uint8_t*>(out);
+    DWORD length;
+    std::memcpy(&length, p, 4);
+    if (length != 64) return Fail(kErrorInvalidParameter);
+    struct sysinfo si;
+    if (sysinfo(&si) != 0) return FailErrno();
+    const uint64_t unit = si.mem_unit ? si.mem_unit : 1;
+    const uint64_t total = si.totalram * unit, avail = (si.freeram + si.bufferram) * unit;
+    const uint64_t pageTotal = total + si.totalswap * unit, pageAvail = avail + si.freeswap * unit;
+    const uint64_t virtTotal = 0x7FFFFFFE0000ull, virtAvail = virtTotal - 0x10000000ull, extended = 0;
+    const DWORD load = total ? static_cast<DWORD>(100 - (avail * 100) / total) : 0;
+    std::memcpy(p + 4, &load, 4);
+    std::memcpy(p + 8, &total, 8);
+    std::memcpy(p + 16, &avail, 8);
+    std::memcpy(p + 24, &pageTotal, 8);
+    std::memcpy(p + 32, &pageAvail, 8);
+    std::memcpy(p + 40, &virtTotal, 8);
+    std::memcpy(p + 48, &virtAvail, 8);
+    std::memcpy(p + 56, &extended, 8);
+    return 1;
+}
+
+// GetProcessTimes for this process: the start time (from /proc: clock ticks after boot, plus the boot time), no exit
+// time, and the kernel and user time used so far (FILETIME durations, 100 ns units).
+BOOL WINAPI GetProcessTimes(HANDLE process, void* creation, void* exitTime, void* kernel, void* user) {
+    if (process != GetCurrentProcess() && reinterpret_cast<uintptr_t>(process) != static_cast<uintptr_t>(getpid()))
+        return Fail(kErrorInvalidHandle);
+    uint64_t start = 0;
+    if (FILE* f = std::fopen("/proc/self/stat", "r")) {
+        char line[1024];
+        const size_t n = std::fread(line, 1, sizeof line - 1, f);
+        std::fclose(f);
+        line[n] = 0;
+        const char* p = std::strrchr(line, ')');
+        unsigned long long ticks = 0;
+        int field = 2;
+        for (; p && *p && field < 22; ++p)
+            if (*p == ' ') ++field;
+        if (p) ticks = std::strtoull(p, nullptr, 10);
+        unsigned long long boot = 0;
+        if (FILE* s = std::fopen("/proc/stat", "r")) {
+            char l[256];
+            while (std::fgets(l, sizeof l, s))
+                if (std::strncmp(l, "btime ", 6) == 0) boot = std::strtoull(l + 6, nullptr, 10);
+            std::fclose(s);
+        }
+        const long hz = sysconf(_SC_CLK_TCK);
+        if (boot && hz > 0)
+            start = static_cast<uint64_t>(kUnixEpochIn1601) + boot * 10000000ull + (ticks * 10000000ull) / static_cast<unsigned long long>(hz);
+    }
+    struct rusage ru;
+    getrusage(RUSAGE_SELF, &ru);
+    auto dur = [](const struct timeval& tv) { return static_cast<uint64_t>(tv.tv_sec) * 10000000ull + static_cast<uint64_t>(tv.tv_usec) * 10u; };
+    if (creation) PutFileTime(creation, start);
+    if (exitTime) PutFileTime(exitTime, 0);
+    if (kernel) PutFileTime(kernel, dur(ru.ru_stime));
+    if (user) PutFileTime(user, dur(ru.ru_utime));
+    return 1;
+}
+
+// ---- FormatMessage ----
+
+constexpr DWORD kFmAllocate = 0x100, kFmIgnoreInserts = 0x200, kFmFromString = 0x400, kFmFromSystem = 0x1000,
+                kFmArgumentArray = 0x2000, kFmMaxWidth = 0xFF;
+
+// The texts of the system error codes okay-winrun reports (Microsoft's "System Error Codes" documentation).
+const char* SystemMessage(DWORD code) {
+    switch (code) {
+        case 0: return "The operation completed successfully.";
+        case 1: return "Incorrect function.";
+        case 2: return "The system cannot find the file specified.";
+        case 3: return "The system cannot find the path specified.";
+        case 4: return "The system cannot open the file.";
+        case 5: return "Access is denied.";
+        case 6: return "The handle is invalid.";
+        case 8: return "Not enough memory resources are available to process this command.";
+        case 17: return "The system cannot move the file to a different disk drive.";
+        case 18: return "There are no more files.";
+        case 32: return "The process cannot access the file because it is being used by another process.";
+        case 38: return "Reached the end of the file.";
+        case 80: return "The file exists.";
+        case 87: return "The parameter is incorrect.";
+        case 112: return "There is not enough space on the disk.";
+        case 122: return "The data area passed to a system call is too small.";
+        case 126: return "The specified module could not be found.";
+        case 127: return "The specified procedure could not be found.";
+        case 131: return "An attempt was made to move the file pointer before the beginning of the file.";
+        case 145: return "The directory is not empty.";
+        case 183: return "Cannot create a file when that file already exists.";
+        case 203: return "The system could not find the environment option that was entered.";
+        case 259: return "No more data is available.";
+        case 267: return "The directory name is invalid.";
+        case 1113: return "No mapping for the Unicode character exists in the target multi-byte code page.";
+        case 1460: return "This operation returned because the timeout period expired.";
+        default: return nullptr;
+    }
+}
+
+// Expands a message: %1..%99 (with an optional !printf-format!) from the arguments, %n a line break, %% a percent,
+// %0 the end without a final line break. With IGNORE_INSERTS the %n forms stay as they are.
+bool ExpandMessage(const std::string& text, DWORD flags, void* args, std::string& out) {
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c != '%' || i + 1 >= text.size()) { out += c; continue; }
+        const char n = text[i + 1];
+        if (flags & kFmIgnoreInserts) {
+            if (n == '0') break;
+            out += c;
+            continue;
+        }
+        if (n == '0') break;
+        if (n == 'n') { out += "\r\n"; ++i; continue; }
+        if (n < '1' || n > '9') { out += n; ++i; continue; }
+        int index = n - '0';
+        ++i;
+        if (i + 1 < text.size() && text[i + 1] >= '0' && text[i + 1] <= '9') index = index * 10 + (text[++i] - '0');
+        std::string fmt = "%s";
+        if (i + 1 < text.size() && text[i + 1] == '!') {
+            const size_t end = text.find('!', i + 2);
+            if (end == std::string::npos) return false;
+            fmt = "%" + text.substr(i + 2, end - i - 2);
+            i = end;
+        }
+        if (!args) return false;
+        uint64_t value;
+        if (flags & kFmArgumentArray) value = static_cast<const uint64_t*>(args)[index - 1];
+        else value = reinterpret_cast<const uint64_t*>(*static_cast<char**>(args))[index - 1];  // a va_list*
+        struct ToString : crt::Sink {
+            std::string& s;
+            explicit ToString(std::string& t) : s(t) {}
+            void Put(const char* p, size_t len) override { s.append(p, len); }
+        } sink(out);
+        crt::FormatMs(sink, fmt.c_str(), reinterpret_cast<const char*>(&value));
+    }
+    return true;
+}
+
+DWORD FormatMessageUtf8(DWORD flags, const char* source, DWORD id, void* args, std::string& out) {
+    std::string text;
+    if (flags & kFmFromString) {
+        if (!source) { SetLastErrorValue(kErrorInvalidParameter); return 0; }
+        text = source;
+    } else if (flags & kFmFromSystem) {
+        const char* m = SystemMessage(id);
+        if (!m) { SetLastErrorValue(kErrorMrMidNotFound); return 0; }
+        text = std::string(m) + "%n";
+    } else {
+        SetLastErrorValue(kErrorMrMidNotFound);  // message tables in modules are not read
+        return 0;
+    }
+    if (!ExpandMessage(text, flags, args, out)) {
+        SetLastErrorValue(kErrorInvalidParameter);
+        return 0;
+    }
+    if ((flags & kFmIgnoreInserts) && (flags & kFmFromSystem)) {
+        // The system texts above end in %n: still a line break with IGNORE_INSERTS.
+        const size_t at = out.rfind("%n");
+        if (at != std::string::npos && at + 2 == out.size()) out.replace(at, 2, "\r\n");
+    }
+    if ((flags & kFmMaxWidth) == kFmMaxWidth) {  // FORMAT_MESSAGE_MAX_WIDTH_MASK: line breaks become spaces
+        std::string flat;
+        for (size_t i = 0; i < out.size(); ++i) {
+            if (out[i] == '\r' && i + 1 < out.size() && out[i + 1] == '\n') { flat += ' '; ++i; }
+            else flat += out[i];
+        }
+        out = flat;
+    }
+    return 1;
+}
+
+DWORD WINAPI FormatMessageA(DWORD flags, const void* source, DWORD id, DWORD /*lang*/, char* buffer, DWORD size, void* args) {
+    std::string out;
+    if (!FormatMessageUtf8(flags, static_cast<const char*>(source), id, args, out)) return 0;
+    if (flags & kFmAllocate) {
+        auto* block = static_cast<char*>(LocalAlloc(0, std::max<size_t>(out.size() + 1, size)));
+        if (!block || !buffer) return 0;
+        std::memcpy(block, out.c_str(), out.size() + 1);
+        *reinterpret_cast<char**>(buffer) = block;
+        return static_cast<DWORD>(out.size());
+    }
+    if (!buffer || out.size() + 1 > size) { SetLastErrorValue(kErrorInsufficientBuffer); return 0; }
+    std::memcpy(buffer, out.c_str(), out.size() + 1);
+    return static_cast<DWORD>(out.size());
+}
+
+DWORD WINAPI FormatMessageW(DWORD flags, const void* source, DWORD id, DWORD /*lang*/, wchar* buffer, DWORD size, void* args) {
+    std::string src = (flags & kFmFromString) && source ? Utf16ToUtf8(static_cast<const wchar*>(source)) : std::string();
+    std::string out;
+    if (!FormatMessageUtf8(flags, (flags & kFmFromString) ? src.c_str() : nullptr, id, args, out)) return 0;
+    const std::u16string w = Utf8ToUtf16(out);
+    if (flags & kFmAllocate) {
+        auto* block = static_cast<wchar*>(LocalAlloc(0, std::max<size_t>(w.size() + 1, size) * sizeof(wchar)));
+        if (!block || !buffer) return 0;
+        std::memcpy(block, w.c_str(), (w.size() + 1) * sizeof(wchar));
+        *reinterpret_cast<wchar**>(buffer) = block;
+        return static_cast<DWORD>(w.size());
+    }
+    if (!buffer || w.size() + 1 > size) { SetLastErrorValue(kErrorInsufficientBuffer); return 0; }
+    std::memcpy(buffer, w.c_str(), (w.size() + 1) * sizeof(wchar));
+    return static_cast<DWORD>(w.size());
+}
+
+#define X(name, fn) {"kernel32.dll", name, reinterpret_cast<void*>(fn)}
+const Export kFiles[] = {
+    X("GetLastError", &GetLastError), X("SetLastError", &SetLastError),
+    X("GetSystemTimeAsFileTime", &GetSystemTimeAsFileTime), X("GetSystemTimePreciseAsFileTime", &GetSystemTimeAsFileTime),
+    X("GetSystemTime", &GetSystemTime), X("GetLocalTime", &GetLocalTime), X("FileTimeToSystemTime", &FileTimeToSystemTime),
+    X("SystemTimeToFileTime", &SystemTimeToFileTime), X("GetTimeZoneInformation", &GetTimeZoneInformation),
+    X("QueryPerformanceCounter", &QueryPerformanceCounter), X("QueryPerformanceFrequency", &QueryPerformanceFrequency),
+    X("GetTickCount", &GetTickCount), X("GetTickCount64", &GetTickCount64),
+    X("CreateFileW", &CreateFileW), X("CreateFileA", &CreateFileA), X("ReadFile", &ReadFile),
+    X("SetFilePointer", &SetFilePointer), X("SetFilePointerEx", &SetFilePointerEx), X("SetEndOfFile", &SetEndOfFile),
+    X("FlushFileBuffers", &FlushFileBuffers), X("GetFileSizeEx", &GetFileSizeEx), X("GetFileSize", &GetFileSize),
+    X("GetFileType", &GetFileType), X("GetFileAttributesW", &GetFileAttributesW),
+    X("GetFileAttributesA", &GetFileAttributesA), X("GetFileAttributesExW", &GetFileAttributesExW),
+    X("GetFileInformationByHandle", &GetFileInformationByHandle), X("DeleteFileW", &DeleteFileW),
+    X("DeleteFileA", &DeleteFileA), X("MoveFileExW", &MoveFileExW), X("MoveFileW", &MoveFileW),
+    X("CreateHardLinkW", &CreateHardLinkW), X("CreateDirectoryW", &CreateDirectoryW),
+    X("CreateDirectoryA", &CreateDirectoryA),
+    X("RemoveDirectoryW", &RemoveDirectoryW), X("GetFullPathNameW", &GetFullPathNameW),
+    X("GetTempPathW", &GetTempPathW), X("GetCurrentDirectoryW", &GetCurrentDirectoryW),
+    X("SetCurrentDirectoryW", &SetCurrentDirectoryW), X("GetDiskFreeSpaceExW", &GetDiskFreeSpaceExW),
+    X("GetVolumeInformationW", &GetVolumeInformationW), X("FindFirstVolumeW", &FindFirstVolumeW),
+    X("FindNextVolumeW", &FindNextVolumeW), X("FindVolumeClose", &FindVolumeClose),
+    X("FindFirstFileW", &FindFirstFileW), X("FindNextFileW", &FindNextFileW), X("FindClose", &FindClose),
+    X("MultiByteToWideChar", &MultiByteToWideChar), X("WideCharToMultiByte", &WideCharToMultiByte),
+    X("IsDBCSLeadByteEx", &IsDBCSLeadByteEx), X("IsDBCSLeadByte", &IsDBCSLeadByte), X("GetACP", &GetACP),
+    X("GetOEMCP", &GetOEMCP), X("GetEnvironmentVariableW", &GetEnvironmentVariableW),
+    X("SetEnvironmentVariableW", &SetEnvironmentVariableW), X("SetEnvironmentVariableA", &SetEnvironmentVariableA),
+    X("GetEnvironmentStringsW", &GetEnvironmentStringsW), X("FreeEnvironmentStringsW", &FreeEnvironmentStringsW),
+    X("GlobalAlloc", &GlobalAlloc), X("GlobalFree", &GlobalFree), X("GlobalLock", &GlobalLock),
+    X("GlobalUnlock", &GlobalUnlock), X("GlobalSize", &GlobalSize), X("LocalAlloc", &LocalAlloc),
+    X("LocalFree", &LocalFree), X("HeapLock", &HeapLock), X("HeapUnlock", &HeapUnlock), X("HeapWalk", &HeapWalk),
+    X("GetProcessHeaps", &GetProcessHeaps), X("GetCurrentProcess", &GetCurrentProcess),
+    X("GetCurrentProcessId", &GetCurrentProcessId), X("GetSystemInfo", &GetSystemInfo),
+    X("GetNativeSystemInfo", &GetSystemInfo), X("GlobalMemoryStatusEx", &GlobalMemoryStatusEx),
+    X("GetProcessTimes", &GetProcessTimes), X("FormatMessageA", &FormatMessageA), X("FormatMessageW", &FormatMessageW),
+};
+#undef X
+const RegisterExports<sizeof(kFiles) / sizeof(kFiles[0])> gFiles(kFiles);
+
+}  // namespace
+}  // namespace okaywinrun

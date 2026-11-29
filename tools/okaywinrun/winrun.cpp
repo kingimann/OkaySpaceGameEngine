@@ -1,0 +1,301 @@
+// okay-winrun's loader (winrun.hpp says what it is written from). The steps, in the order the PE Format document
+// describes a loader's job: check the headers, reserve the image's memory, copy the headers and each section to its
+// relative address, apply the base relocations when the image could not sit at its preferred address, fill every import
+// address table entry from our own exports (kernel32.cpp), give each section its page protection, prepare the thread
+// block that GS points at (with the image's thread-local storage), run the TLS callbacks, then call the entry point.
+#include "winrun.hpp"
+
+#include <asm/prctl.h>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+namespace okaywinrun {
+namespace {
+
+// Little-endian reads with a bounds check: a short or damaged file is refused, never read past its end.
+struct Reader {
+    const std::vector<uint8_t>& b;
+    bool ok = true;
+    uint64_t at(size_t off, int bytes) {
+        if (off > b.size() || b.size() - off < static_cast<size_t>(bytes)) { ok = false; return 0; }
+        uint64_t v = 0;
+        for (int i = bytes - 1; i >= 0; --i) v = (v << 8) | b[off + i];
+        return v;
+    }
+    uint16_t u16(size_t off) { return static_cast<uint16_t>(at(off, 2)); }
+    uint32_t u32(size_t off) { return static_cast<uint32_t>(at(off, 4)); }
+    uint64_t u64(size_t off) { return at(off, 8); }
+};
+
+// Header facts from the PE Format document.
+constexpr uint16_t kMachineAmd64 = 0x8664;
+constexpr uint16_t kMagicPe32Plus = 0x20b;
+constexpr int kDirImport = 1, kDirBaseReloc = 5, kDirTls = 9;
+constexpr uint32_t kScnExecute = 0x20000000, kScnRead = 0x40000000, kScnWrite = 0x80000000;
+constexpr int kRelAbsolute = 0, kRelDir64 = 10;
+constexpr uint64_t kImportByOrdinal = 1ull << 63;
+
+std::string Lower(std::string s) {
+    for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+
+void* FindExport(const std::string& dll, const std::string& name) {
+    const std::string d = Lower(dll);
+    for (const Export& e : BuiltinExports())
+        if (d == e.dll && name == e.name) return e.address;
+    return nullptr;
+}
+
+// A crash inside the program: say so in one line (the program's own output is already written), exit like a crash.
+void OnCrash(int sig, siginfo_t* info, void* ctx) {
+    char line[160];
+    const auto* uc = static_cast<const ucontext_t*>(ctx);
+    const int n = std::snprintf(line, sizeof line, "okay-winrun: the program crashed (signal %d, address %p, at %p)\n", sig,
+                                info ? info->si_addr : nullptr, reinterpret_cast<void*>(uc->uc_mcontext.gregs[REG_RIP]));
+    if (n > 0) { ssize_t w = write(2, line, static_cast<size_t>(n)); (void)w; }
+    _exit(128 + sig);
+}
+
+void CatchCrashes() {
+    static char altStack[64 * 1024];
+    stack_t ss{};
+    ss.ss_sp = altStack;
+    ss.ss_size = sizeof altStack;
+    sigaltstack(&ss, nullptr);
+    struct sigaction sa{};
+    sa.sa_sigaction = OnCrash;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE}) sigaction(sig, &sa, nullptr);
+}
+
+}  // namespace
+
+bool ReadImage(const std::vector<uint8_t>& bytes, ImageInfo& info, std::string& error) {
+    Reader r{bytes};
+    if (bytes.size() < 64 || bytes[0] != 'M' || bytes[1] != 'Z') { error = "not a Windows program (no MZ header)"; return false; }
+    const uint32_t pe = r.u32(0x3c);  // e_lfanew: where the PE signature starts
+    if (!r.ok || r.u32(pe) != 0x00004550u) { error = "not a PE file (no PE signature)"; return false; }
+    const size_t coff = pe + 4;
+    if (r.u16(coff) != kMachineAmd64) { error = "not an x64 program (only x64 is supported)"; return false; }
+    const uint16_t nSections = r.u16(coff + 2);
+    const uint16_t optSize = r.u16(coff + 16);
+    const size_t opt = coff + 20;
+    if (r.u16(opt) != kMagicPe32Plus) { error = "not a PE32+ (64-bit) optional header"; return false; }
+    info.entryRva = r.u32(opt + 16);
+    info.preferredBase = r.u64(opt + 24);
+    info.sizeOfImage = r.u32(opt + 56);
+    info.sizeOfHeaders = r.u32(opt + 60);
+    info.subsystem = r.u16(opt + 68);
+    const uint32_t nDirs = r.u32(opt + 108);
+    auto dir = [&](int i, uint32_t& rva, uint32_t& size) {
+        rva = size = 0;
+        if (static_cast<uint32_t>(i) < nDirs) { rva = r.u32(opt + 112 + 8 * i); size = r.u32(opt + 116 + 8 * i); }
+    };
+    uint32_t importRva, importSize;
+    dir(kDirImport, importRva, importSize);
+    dir(kDirBaseReloc, info.relocRva, info.relocSize);
+    dir(kDirTls, info.tlsRva, info.tlsSize);
+    const size_t secTable = opt + optSize;
+    for (uint16_t i = 0; i < nSections; ++i) {
+        const size_t s = secTable + 40u * i;
+        ImageInfo::Section sec;
+        for (int k = 0; k < 8 && s + k < bytes.size() && bytes[s + k]; ++k) sec.name += static_cast<char>(bytes[s + k]);
+        sec.virtualSize = r.u32(s + 8);
+        sec.rva = r.u32(s + 12);
+        sec.fileSize = r.u32(s + 16);
+        sec.fileOffset = r.u32(s + 20);
+        sec.flags = r.u32(s + 36);
+        info.sections.push_back(sec);
+    }
+    if (!r.ok) { error = "the headers are cut short"; return false; }
+    if (info.sizeOfImage == 0 || info.sizeOfImage > (1u << 30)) { error = "the image size is not believable"; return false; }
+    for (const auto& sec : info.sections) {
+        if (static_cast<uint64_t>(sec.rva) + std::max(sec.virtualSize, sec.fileSize) > info.sizeOfImage) {
+            error = "section " + sec.name + " lies outside the image";
+            return false;
+        }
+        if (sec.fileSize && static_cast<uint64_t>(sec.fileOffset) + sec.fileSize > bytes.size()) {
+            error = "section " + sec.name + " is cut short in the file";
+            return false;
+        }
+    }
+    // Imports, read from the file by mapping each RVA to its section (the image is not loaded yet).
+    auto fileOff = [&](uint32_t rva, size_t& off) {
+        for (const auto& sec : info.sections)
+            if (rva >= sec.rva && rva < sec.rva + std::max(sec.virtualSize, sec.fileSize) && rva - sec.rva < sec.fileSize) {
+                off = sec.fileOffset + (rva - sec.rva);
+                return true;
+            }
+        if (rva < info.sizeOfHeaders) { off = rva; return true; }
+        return false;
+    };
+    auto cstr = [&](uint32_t rva) {
+        size_t off;
+        std::string s;
+        if (!fileOff(rva, off)) return s;
+        while (off < bytes.size() && bytes[off] && s.size() < 512) s += static_cast<char>(bytes[off++]);
+        return s;
+    };
+    if (importRva) {
+        size_t d;
+        if (!fileOff(importRva, d)) { error = "the import directory is not in any section"; return false; }
+        for (;; d += 20) {
+            const uint32_t lookup = r.u32(d), nameRva = r.u32(d + 12), iat = r.u32(d + 16);
+            if (!r.ok) { error = "the import directory is cut short"; return false; }
+            if (lookup == 0 && nameRva == 0 && iat == 0) break;
+            const std::string dll = cstr(nameRva);
+            size_t t;
+            if (!fileOff(lookup ? lookup : iat, t)) { error = "an import table of " + dll + " is not in any section"; return false; }
+            for (uint32_t k = 0;; ++k, t += 8) {
+                const uint64_t e = r.u64(t);
+                if (!r.ok) { error = "an import table of " + dll + " is cut short"; return false; }
+                if (e == 0) break;
+                ImageInfo::Import imp;
+                imp.dll = dll;
+                imp.iatRva = iat + 8 * k;
+                imp.name = (e & kImportByOrdinal) ? "#" + std::to_string(e & 0xffff) : cstr(static_cast<uint32_t>(e & 0x7fffffff) + 2);
+                info.imports.push_back(imp);
+            }
+        }
+    }
+    return true;
+}
+
+int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& /*args*/, std::string& error) {
+    ImageInfo info;
+    if (!ReadImage(bytes, info, error)) return 127;
+    // Refuse before anything runs when an import is not ours: the whole list, so it can be added in one go.
+    std::string missing;
+    for (const auto& imp : info.imports)
+        if (!FindExport(imp.dll, imp.name)) missing += "\n  " + imp.dll + "!" + imp.name;
+    if (!missing.empty()) { error = "the program imports functions okay-winrun does not have:" + missing; return 127; }
+
+    // Memory: at the preferred address when it is free, else anywhere (then the relocations must be there).
+    const size_t size = (info.sizeOfImage + 0xfffu) & ~size_t{0xfff};
+    void* want = reinterpret_cast<void*>(info.preferredBase);
+    // OKAY_WINRUN_RELOCATE=1 never takes the preferred address, so the relocation path is tested on every program.
+    const char* force = std::getenv("OKAY_WINRUN_RELOCATE");
+    void* mem = (force && *force == '1') ? MAP_FAILED
+                                         : mmap(want, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (mem == MAP_FAILED) mem = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mem == MAP_FAILED) { error = "could not reserve memory for the image"; return 127; }
+    auto* base = static_cast<uint8_t*>(mem);
+    std::memcpy(base, bytes.data(), std::min<size_t>(info.sizeOfHeaders, std::min(bytes.size(), size)));
+    for (const auto& sec : info.sections)
+        if (sec.fileSize) std::memcpy(base + sec.rva, bytes.data() + sec.fileOffset, std::min(sec.fileSize, std::max(sec.virtualSize, sec.fileSize)));
+
+    // Base relocations: each block names a 4 KiB page and lists 16-bit entries (type in the top 4 bits, offset below).
+    const int64_t delta = static_cast<int64_t>(reinterpret_cast<uint64_t>(base) - info.preferredBase);
+    if (delta != 0) {
+        if (!info.relocRva) { error = "the program must load at its own address, and that address is taken"; return 127; }
+        uint32_t at = info.relocRva;
+        const uint32_t end = info.relocRva + info.relocSize;
+        while (at + 8 <= end && end <= info.sizeOfImage) {
+            uint32_t page, blockSize;
+            std::memcpy(&page, base + at, 4);
+            std::memcpy(&blockSize, base + at + 4, 4);
+            if (blockSize < 8 || at + blockSize > end) break;
+            for (uint32_t e = at + 8; e + 2 <= at + blockSize; e += 2) {
+                uint16_t entry;
+                std::memcpy(&entry, base + e, 2);
+                const int type = entry >> 12;
+                const uint32_t where = page + (entry & 0xfff);
+                if (type == kRelAbsolute) continue;
+                if (type != kRelDir64 || where + 8 > info.sizeOfImage) { error = "a base relocation of an unsupported kind"; return 127; }
+                uint64_t v;
+                std::memcpy(&v, base + where, 8);
+                v += static_cast<uint64_t>(delta);
+                std::memcpy(base + where, &v, 8);
+            }
+            at += blockSize;
+        }
+    }
+
+    // Imports: every address table entry gets our function's address.
+    for (const auto& imp : info.imports) {
+        const uint64_t addr = reinterpret_cast<uint64_t>(FindExport(imp.dll, imp.name));
+        std::memcpy(base + imp.iatRva, &addr, 8);
+    }
+
+    // Thread block, read through GS: NT_TIB's StackBase (0x08), StackLimit (0x10) and Self (0x30), the TEB's
+    // ThreadLocalStoragePointer (0x58) and ProcessEnvironmentBlock (0x60).
+    static uint8_t teb[0x1000] alignas(16);
+    static uint8_t peb[0x1000] alignas(16);
+    static void* tlsSlots[64];
+    pthread_attr_t attr;
+    void* stackLow = nullptr;
+    size_t stackSize = 0;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        pthread_attr_getstack(&attr, &stackLow, &stackSize);
+        pthread_attr_destroy(&attr);
+    }
+    const uint64_t stackBase = reinterpret_cast<uint64_t>(stackLow) + stackSize, stackLimit = reinterpret_cast<uint64_t>(stackLow);
+    const uint64_t self = reinterpret_cast<uint64_t>(teb), slots = reinterpret_cast<uint64_t>(tlsSlots),
+                   pebAddr = reinterpret_cast<uint64_t>(peb), imageBase = reinterpret_cast<uint64_t>(base);
+    std::memcpy(teb + 0x08, &stackBase, 8);
+    std::memcpy(teb + 0x10, &stackLimit, 8);
+    std::memcpy(teb + 0x30, &self, 8);
+    std::memcpy(teb + 0x58, &slots, 8);
+    std::memcpy(teb + 0x60, &pebAddr, 8);
+    std::memcpy(peb + 0x10, &imageBase, 8);  // PEB.ImageBaseAddress
+
+    // Thread-local storage (the TLS directory holds addresses, already relocated): a copy of the template, then zeros,
+    // in slot 0, whose number goes to AddressOfIndex.
+    std::vector<uint64_t> callbacks;
+    if (info.tlsRva) {
+        if (info.tlsRva + 40 > info.sizeOfImage) { error = "the TLS directory lies outside the image"; return 127; }
+        uint64_t start, end, indexVa, callbacksVa;
+        uint32_t zeroFill;
+        std::memcpy(&start, base + info.tlsRva, 8);
+        std::memcpy(&end, base + info.tlsRva + 8, 8);
+        std::memcpy(&indexVa, base + info.tlsRva + 16, 8);
+        std::memcpy(&callbacksVa, base + info.tlsRva + 24, 8);
+        std::memcpy(&zeroFill, base + info.tlsRva + 32, 4);
+        auto inImage = [&](uint64_t va, uint64_t n) { return va >= imageBase && va - imageBase + n <= info.sizeOfImage; };
+        if (end < start || !inImage(start, end - start) || (indexVa && !inImage(indexVa, 4))) {
+            error = "the TLS directory points outside the image";
+            return 127;
+        }
+        auto* block = static_cast<uint8_t*>(std::calloc(1, (end - start) + zeroFill + 16));
+        std::memcpy(block, reinterpret_cast<void*>(start), end - start);
+        tlsSlots[0] = block;
+        if (indexVa) { const uint32_t zero = 0; std::memcpy(reinterpret_cast<void*>(indexVa), &zero, 4); }
+        for (uint64_t va = callbacksVa; va && inImage(va, 8); va += 8) {
+            uint64_t fn;
+            std::memcpy(&fn, reinterpret_cast<void*>(va), 8);
+            if (!fn) break;
+            if (!inImage(fn, 1)) { error = "a TLS callback points outside the image"; return 127; }
+            callbacks.push_back(fn);
+        }
+    }
+
+    // Page protection by each section's flags (read, write, execute), when sections start on page boundaries.
+    for (const auto& sec : info.sections) {
+        if (sec.rva & 0xfff) continue;  // smaller alignment: the image stays read-write, which is enough to run
+        int prot = 0;
+        if (sec.flags & kScnRead) prot |= PROT_READ;
+        if (sec.flags & kScnWrite) prot |= PROT_WRITE;
+        if (sec.flags & kScnExecute) prot |= PROT_EXEC | PROT_READ;
+        const size_t len = (std::max(sec.virtualSize, sec.fileSize) + 0xfffu) & ~size_t{0xfff};
+        if (len) mprotect(base + sec.rva, len, prot ? prot : PROT_READ);
+    }
+
+    if (syscall(SYS_arch_prctl, ARCH_SET_GS, self) != 0) { error = "could not point GS at the thread block"; return 127; }
+    CatchCrashes();
+
+    // TLS callbacks with DLL_PROCESS_ATTACH (1), then the entry point; both use the Microsoft x64 convention.
+    using TlsCallback = void(__attribute__((ms_abi)) *)(void*, uint32_t, void*);
+    for (uint64_t fn : callbacks) reinterpret_cast<TlsCallback>(fn)(base, 1, nullptr);
+    using Entry = uint32_t(__attribute__((ms_abi)) *)(void*);
+    const uint32_t code = reinterpret_cast<Entry>(base + info.entryRva)(peb);
+    return static_cast<int>(code);  // an entry point that returns ends the process with its value, as ExitProcess does
+}
+
+}  // namespace okaywinrun

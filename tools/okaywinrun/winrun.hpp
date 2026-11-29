@@ -54,6 +54,8 @@ struct ImageInfo {
     std::vector<Import> imports;
     uint32_t relocRva = 0, relocSize = 0;
     uint32_t tlsRva = 0, tlsSize = 0;
+    uint32_t exportRva = 0, exportSize = 0;
+    bool isDll = false;  // IMAGE_FILE_DLL in the COFF characteristics
 };
 
 // Reads the headers of `bytes`; false and a plain reason in `error` when it is not an x64 PE32+ program.
@@ -69,6 +71,32 @@ struct RunOptions {
 // Loads and runs the program; returns its exit code, or 127 with `error` set when it cannot be started.
 int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& args, std::string& error,
              const RunOptions& options = RunOptions());
+
+// ---- Loaded images: the program and the DLL files it uses (kernel32_modules.cpp: LoadLibrary, GetProcAddress) ----
+struct Module {
+    std::string name;   // the file name in lower case ("math.dll")
+    std::string path;   // where it was read from
+    uint8_t* base = nullptr;
+    ImageInfo info;
+    bool attached = false;  // DllMain(DLL_PROCESS_ATTACH) has run
+};
+// Every loaded image, the program first.
+std::vector<Module*>& Modules();
+// The loaded image whose base is `base` (an HMODULE), or null.
+Module* ModuleAt(const void* base);
+// Loads the DLL named `dll` (a file name, or a path) with everything it imports, unless it is loaded already; null and
+// `error` when it cannot be found or loaded. Images loaded by this call are appended to `fresh`, dependencies first.
+Module* LoadDll(const std::string& dll, std::string& error, std::vector<Module*>& fresh);
+// Runs DllMain(DLL_PROCESS_ATTACH) of each image in `fresh` that is a DLL and has not been attached; false (with
+// `error`) when one returns FALSE.
+bool AttachDlls(const std::vector<Module*>& fresh, std::string& error);
+// The address exported by `m` under `name` ("#12" for an ordinal), following forwarders; null when there is none.
+void* ModuleExport(Module* m, const std::string& name);
+// Whether `dll` is one of okay-winrun's own DLLs (a name in some export table), which are never read from disk.
+bool IsBuiltinDll(const std::string& dll);
+// The fake module handle of one of our own DLLs (for LoadLibrary("kernel32.dll") and GetModuleHandle), and back.
+void* BuiltinDllHandle(const std::string& dll);
+std::string BuiltinDllName(const void* handle);
 
 // ---- Shared by the loader and the thread functions (kernel32_threads.cpp) ----
 // One image's thread-local storage: its template [start, end) plus zeroFill zero bytes, its index in each thread's TLS

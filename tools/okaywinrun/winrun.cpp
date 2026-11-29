@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
+#include <memory>
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -36,7 +38,7 @@ struct Reader {
 // Header facts from the PE Format document.
 constexpr uint16_t kMachineAmd64 = 0x8664;
 constexpr uint16_t kMagicPe32Plus = 0x20b;
-constexpr int kDirImport = 1, kDirBaseReloc = 5, kDirTls = 9;
+constexpr int kDirExport = 0, kDirImport = 1, kDirBaseReloc = 5, kDirTls = 9;
 constexpr uint32_t kScnExecute = 0x20000000, kScnRead = 0x40000000, kScnWrite = 0x80000000;
 constexpr int kRelAbsolute = 0, kRelDir64 = 10;
 constexpr uint64_t kImportByOrdinal = 1ull << 63;
@@ -199,6 +201,7 @@ bool ReadImage(const std::vector<uint8_t>& bytes, ImageInfo& info, std::string& 
     if (r.u16(coff) != kMachineAmd64) { error = "not an x64 program (only x64 is supported)"; return false; }
     const uint16_t nSections = r.u16(coff + 2);
     const uint16_t optSize = r.u16(coff + 16);
+    info.isDll = (r.u16(coff + 18) & 0x2000) != 0;  // IMAGE_FILE_DLL
     const size_t opt = coff + 20;
     if (r.u16(opt) != kMagicPe32Plus) { error = "not a PE32+ (64-bit) optional header"; return false; }
     info.entryRva = r.u32(opt + 16);
@@ -215,6 +218,7 @@ bool ReadImage(const std::vector<uint8_t>& bytes, ImageInfo& info, std::string& 
     dir(kDirImport, importRva, importSize);
     dir(kDirBaseReloc, info.relocRva, info.relocSize);
     dir(kDirTls, info.tlsRva, info.tlsSize);
+    dir(kDirExport, info.exportRva, info.exportSize);
     const size_t secTable = opt + optSize;
     for (uint16_t i = 0; i < nSections; ++i) {
         const size_t s = secTable + 40u * i;
@@ -281,15 +285,34 @@ bool ReadImage(const std::vector<uint8_t>& bytes, ImageInfo& info, std::string& 
     return true;
 }
 
-int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& /*args*/, std::string& error,
-             const RunOptions& options) {
-    ImageInfo info;
-    if (!ReadImage(bytes, info, error)) return 127;
-    // Refuse before anything runs when an import is not ours: the whole list, so it can be added in one go.
-    std::string missing;
-    for (const auto& imp : info.imports)
-        if (!FindExport(imp.dll, imp.name)) missing += "\n  " + imp.dll + "!" + imp.name;
-    if (!missing.empty() && options.strict) { error = "the program imports functions okay-winrun does not have:" + missing; return 127; }
+namespace {
+
+std::string& ProgramFolder() {
+    static std::string dir;
+    return dir;
+}
+const RunOptions*& CurrentOptions() {
+    static const RunOptions* options = nullptr;
+    return options;
+}
+
+// The file name of `dll` in lower case, with ".dll" added when it has no extension (LoadLibrary's documented rule).
+std::string DllFileName(const std::string& dll) {
+    std::string n = dll;
+    const size_t cut = n.find_last_of("/\\");
+    if (cut != std::string::npos) n = n.substr(cut + 1);
+    n = Lower(n);
+    if (n.find('.') == std::string::npos) n += ".dll";
+    return n;
+}
+
+// Maps, relocates and protects one image and fills its imports (loading the DLL files it names); registers its TLS.
+Module* MapImage(const std::vector<uint8_t>& bytes, const std::string& path, std::string& error, std::vector<Module*>& fresh) {
+    auto mod = std::make_unique<Module>();
+    if (!ReadImage(bytes, mod->info, error)) return nullptr;
+    const ImageInfo& info = mod->info;
+    mod->path = path;
+    mod->name = DllFileName(path);
 
     // Memory: at the preferred address when it is free, else anywhere (then the relocations must be there).
     const size_t size = (info.sizeOfImage + 0xfffu) & ~size_t{0xfff};
@@ -299,8 +322,9 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
     void* mem = (force && *force == '1') ? MAP_FAILED
                                          : mmap(want, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (mem == MAP_FAILED) mem = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (mem == MAP_FAILED) { error = "could not reserve memory for the image"; return 127; }
+    if (mem == MAP_FAILED) { error = "could not reserve memory for " + mod->name; return nullptr; }
     auto* base = static_cast<uint8_t*>(mem);
+    mod->base = base;
     std::memcpy(base, bytes.data(), std::min<size_t>(info.sizeOfHeaders, std::min(bytes.size(), size)));
     for (const auto& sec : info.sections)
         if (sec.fileSize) std::memcpy(base + sec.rva, bytes.data() + sec.fileOffset, std::min(sec.fileSize, std::max(sec.virtualSize, sec.fileSize)));
@@ -308,7 +332,7 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
     // Base relocations: each block names a 4 KiB page and lists 16-bit entries (type in the top 4 bits, offset below).
     const int64_t delta = static_cast<int64_t>(reinterpret_cast<uint64_t>(base) - info.preferredBase);
     if (delta != 0) {
-        if (!info.relocRva) { error = "the program must load at its own address, and that address is taken"; return 127; }
+        if (!info.relocRva) { error = mod->name + " must load at its own address, and that address is taken"; return nullptr; }
         uint32_t at = info.relocRva;
         const uint32_t end = info.relocRva + info.relocSize;
         while (at + 8 <= end && end <= info.sizeOfImage) {
@@ -322,7 +346,7 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
                 const int type = entry >> 12;
                 const uint32_t where = page + (entry & 0xfff);
                 if (type == kRelAbsolute) continue;
-                if (type != kRelDir64 || where + 8 > info.sizeOfImage) { error = "a base relocation of an unsupported kind"; return 127; }
+                if (type != kRelDir64 || where + 8 > info.sizeOfImage) { error = "a base relocation of an unsupported kind in " + mod->name; return nullptr; }
                 uint64_t v;
                 std::memcpy(&v, base + where, 8);
                 v += static_cast<uint64_t>(delta);
@@ -332,20 +356,41 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
         }
     }
 
-    // Imports: every address table entry gets our function's address.
+    // Registered before its imports are filled, so two DLLs that import from each other find each other.
+    Module* m = mod.get();
+    Modules().push_back(mod.release());
+
+    // Imports: our own DLLs first, then DLL files (loaded now, with their own imports); a missing one becomes a trap,
+    // or refuses the program in strict mode.
+    std::string missing;
     for (const auto& imp : info.imports) {
-        void* fn = FindExport(imp.dll, imp.name);
-        if (!fn) fn = MakeTrap(imp.dll + "!" + imp.name);
-        if (!fn) { error = "could not make the trap for a missing import"; return 127; }
+        void* fn = nullptr;
+        if (IsBuiltinDll(imp.dll)) {
+            fn = FindExport(imp.dll, imp.name);
+        } else {
+            std::string why;
+            Module* dep = LoadDll(imp.dll, why, fresh);
+            if (dep) fn = ModuleExport(dep, imp.name);
+            else if (CurrentOptions() && CurrentOptions()->strict) { error = why; return nullptr; }
+        }
+        if (!fn) {
+            missing += "\n  " + imp.dll + "!" + imp.name;
+            fn = MakeTrap(imp.dll + "!" + imp.name);
+            if (!fn) { error = "could not make the trap for a missing import"; return nullptr; }
+        }
         const uint64_t addr = reinterpret_cast<uint64_t>(fn);
         std::memcpy(base + imp.iatRva, &addr, 8);
+    }
+    if (!missing.empty() && CurrentOptions() && CurrentOptions()->strict) {
+        error = mod->name + " imports functions okay-winrun does not have:" + missing;
+        return nullptr;
     }
 
     // Thread-local storage (the TLS directory holds addresses, already relocated): this image's template, its index
     // (written to AddressOfIndex) and its callbacks; each thread gets its own copy in NewThreadBlock.
     const uint64_t imageBase = reinterpret_cast<uint64_t>(base);
     if (info.tlsRva) {
-        if (info.tlsRva + 40 > info.sizeOfImage) { error = "the TLS directory lies outside the image"; return 127; }
+        if (info.tlsRva + 40 > info.sizeOfImage) { error = "the TLS directory of " + m->name + " lies outside the image"; return nullptr; }
         TlsTemplate t;
         uint64_t indexVa, callbacksVa;
         std::memcpy(&t.start, base + info.tlsRva, 8);
@@ -355,24 +400,20 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
         std::memcpy(&t.zeroFill, base + info.tlsRva + 32, 4);
         auto inImage = [&](uint64_t va, uint64_t n) { return va >= imageBase && va - imageBase + n <= info.sizeOfImage; };
         if (t.end < t.start || !inImage(t.start, t.end - t.start) || (indexVa && !inImage(indexVa, 4))) {
-            error = "the TLS directory points outside the image";
-            return 127;
+            error = "the TLS directory of " + m->name + " points outside the image";
+            return nullptr;
         }
         for (uint64_t va = callbacksVa; va && inImage(va, 8); va += 8) {
             uint64_t fn;
             std::memcpy(&fn, reinterpret_cast<void*>(va), 8);
             if (!fn) break;
-            if (!inImage(fn, 1)) { error = "a TLS callback points outside the image"; return 127; }
+            if (!inImage(fn, 1)) { error = "a TLS callback of " + m->name + " points outside the image"; return nullptr; }
             t.callbacks.push_back(fn);
         }
         t.module = base;
         t.index = static_cast<uint32_t>(TlsTemplates().size());
         if (indexVa) std::memcpy(reinterpret_cast<void*>(indexVa), &t.index, 4);
         TlsTemplates().push_back(t);
-    }
-    if (!MainImage()) {
-        MainImage() = base;
-        std::memcpy(static_cast<uint8_t*>(ProcessBlock()) + 0x10, &imageBase, 8);  // PEB.ImageBaseAddress
     }
 
     // Page protection by each section's flags (read, write, execute), when sections start on page boundaries.
@@ -385,15 +426,177 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
         const size_t len = (std::max(sec.virtualSize, sec.fileSize) + 0xfffu) & ~size_t{0xfff};
         if (len) mprotect(base + sec.rva, len, prot ? prot : PROT_READ);
     }
+    fresh.push_back(m);
+    return m;
+}
+
+bool ReadWholeFile(const std::string& path, std::vector<uint8_t>& out) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    out.clear();
+    uint8_t buf[1 << 16];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.insert(out.end(), buf, buf + n);
+    std::fclose(f);
+    return true;
+}
+
+}  // namespace
+
+std::vector<Module*>& Modules() {
+    static std::vector<Module*> list;
+    return list;
+}
+
+Module* ModuleAt(const void* base) {
+    for (Module* m : Modules())
+        if (m->base == base) return m;
+    return nullptr;
+}
+
+bool IsBuiltinDll(const std::string& dll) {
+    const std::string n = DllFileName(dll);
+    for (ExportTable* t = Head(); t; t = t->next)
+        for (size_t i = 0; i < t->count; ++i)
+            if (n == t->items[i].dll) return true;
+    return false;
+}
+
+// Our own DLLs get fake handles: distinct, never-mapped addresses (one per DLL name), so GetProcAddress can tell them
+// apart from loaded images.
+void* BuiltinDllHandle(const std::string& dll) {
+    static std::vector<std::string> names;
+    const std::string n = DllFileName(dll);
+    size_t i = 0;
+    while (i < names.size() && names[i] != n) ++i;
+    if (i == names.size()) names.push_back(n);
+    return reinterpret_cast<void*>(0x7ff000000000ull + 0x10000ull * (i + 1));
+}
+std::string BuiltinDllName(const void* handle) {
+    for (ExportTable* t = Head(); t; t = t->next)
+        for (size_t i = 0; i < t->count; ++i)
+            if (BuiltinDllHandle(t->items[i].dll) == handle) return t->items[i].dll;
+    return std::string();
+}
+
+Module* LoadDll(const std::string& dll, std::string& error, std::vector<Module*>& fresh) {
+    const std::string name = DllFileName(dll);
+    for (Module* m : Modules())
+        if (m->name == name) return m;
+    // Where to look: the path as given when it has a folder, else next to the program, then the current folder.
+    std::vector<std::string> tries;
+    std::string given = dll;
+    for (char& c : given) if (c == '\\') c = '/';
+    if (given.find('/') != std::string::npos) tries.push_back(given);
+    if (!ProgramFolder().empty()) tries.push_back(ProgramFolder() + "/" + name);
+    tries.push_back(name);
+    std::vector<uint8_t> bytes;
+    for (const std::string& path : tries) {
+        // A file named differently in case (MATH.DLL for math.dll) is found too, as on Windows.
+        if (ReadWholeFile(path, bytes)) return MapImage(bytes, path, error, fresh);
+        const size_t cut = path.find_last_of('/');
+        const std::string folder = cut == std::string::npos ? "." : path.substr(0, cut);
+        if (DIR* d = opendir(folder.c_str())) {
+            std::string hit;
+            while (dirent* e = readdir(d))
+                if (Lower(e->d_name) == name) hit = folder + "/" + e->d_name;
+            closedir(d);
+            if (!hit.empty() && ReadWholeFile(hit, bytes)) return MapImage(bytes, hit, error, fresh);
+        }
+    }
+    error = "cannot find " + name + " (looked next to the program and in the current folder)";
+    return nullptr;
+}
+
+void* ModuleExport(Module* m, const std::string& wanted) {
+    std::string name = wanted;
+    for (int hops = 0; m && hops < 8; ++hops) {  // forwarders are followed, a few levels at most
+        const ImageInfo& info = m->info;
+        if (!info.exportRva || info.exportRva + 40 > info.sizeOfImage) return nullptr;
+        const uint8_t* dir = m->base + info.exportRva;
+        uint32_t ordinalBase, nFunctions, nNames, functionsRva, namesRva, ordinalsRva;
+        std::memcpy(&ordinalBase, dir + 16, 4);
+        std::memcpy(&nFunctions, dir + 20, 4);
+        std::memcpy(&nNames, dir + 24, 4);
+        std::memcpy(&functionsRva, dir + 28, 4);
+        std::memcpy(&namesRva, dir + 32, 4);
+        std::memcpy(&ordinalsRva, dir + 36, 4);
+        auto fits = [&](uint32_t rva, uint64_t n) { return static_cast<uint64_t>(rva) + n <= info.sizeOfImage; };
+        if (!fits(functionsRva, 4ull * nFunctions) || !fits(namesRva, 4ull * nNames) || !fits(ordinalsRva, 2ull * nNames)) return nullptr;
+        int64_t slot = -1;
+        if (!name.empty() && name[0] == '#') {
+            slot = static_cast<int64_t>(std::strtoul(name.c_str() + 1, nullptr, 10)) - ordinalBase;
+        } else {
+            for (uint32_t i = 0; i < nNames && slot < 0; ++i) {
+                uint32_t nameRva;
+                std::memcpy(&nameRva, m->base + namesRva + 4 * i, 4);
+                if (nameRva < info.sizeOfImage && std::strncmp(reinterpret_cast<const char*>(m->base + nameRva), name.c_str(), info.sizeOfImage - nameRva) == 0) {
+                    uint16_t ord;
+                    std::memcpy(&ord, m->base + ordinalsRva + 2 * i, 2);
+                    slot = ord;
+                }
+            }
+        }
+        if (slot < 0 || slot >= nFunctions) return nullptr;
+        uint32_t rva;
+        std::memcpy(&rva, m->base + functionsRva + 4 * slot, 4);
+        if (!rva || rva >= info.sizeOfImage) return nullptr;
+        // An address inside the export directory is a forwarder: "OTHERDLL.Function" or "OTHERDLL.#12".
+        if (rva >= info.exportRva && rva < info.exportRva + info.exportSize) {
+            const std::string fwd(reinterpret_cast<const char*>(m->base + rva), strnlen(reinterpret_cast<const char*>(m->base + rva), info.sizeOfImage - rva));
+            const size_t dot = fwd.find('.');
+            if (dot == std::string::npos) return nullptr;
+            const std::string target = fwd.substr(0, dot) + ".dll", fn = fwd.substr(dot + 1);
+            if (IsBuiltinDll(target)) return FindExport(target, fn);
+            std::string why;
+            std::vector<Module*> fresh;
+            m = LoadDll(target, why, fresh);
+            AttachDlls(fresh, why);
+            name = fn;  // follow the forwarder with the new name
+            continue;
+        }
+        return m->base + rva;
+    }
+    return nullptr;
+}
+
+bool AttachDlls(const std::vector<Module*>& fresh, std::string& error) {
+    using DllMain = int(__attribute__((ms_abi)) *)(void*, uint32_t, void*);
+    for (Module* m : fresh) {
+        if (!m->info.isDll || m->attached) continue;
+        m->attached = true;
+        if (m->info.entryRva && !reinterpret_cast<DllMain>(m->base + m->info.entryRva)(m->base, 1, nullptr)) {
+            error = "the DllMain of " + m->name + " returned FALSE";
+            return false;
+        }
+    }
+    return true;
+}
+
+int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& args, std::string& error,
+             const RunOptions& options) {
+    CurrentOptions() = &options;
+    if (!args.empty()) {
+        const size_t cut = args[0].find_last_of('/');
+        ProgramFolder() = cut == std::string::npos ? "." : args[0].substr(0, cut);
+    }
+    std::vector<Module*> fresh;
+    Module* main = MapImage(bytes, args.empty() ? "program.exe" : args[0], error, fresh);
+    if (!main) return 127;
+    MainImage() = main->base;
+    const uint64_t imageBase = reinterpret_cast<uint64_t>(main->base);
+    std::memcpy(static_cast<uint8_t*>(ProcessBlock()) + 0x10, &imageBase, 8);  // PEB.ImageBaseAddress
 
     void* teb = NewThreadBlock();
     if (!teb || !EnterThreadBlock(teb)) { error = "could not point GS at the thread block"; return 127; }
     CatchCrashes();
 
-    // TLS callbacks with DLL_PROCESS_ATTACH (1), then the entry point; both use the Microsoft x64 convention.
+    // TLS callbacks with DLL_PROCESS_ATTACH (1), the DLLs' DllMain (dependencies first), then the program's entry
+    // point; all in the Microsoft x64 convention.
     RunTlsCallbacks(1);
+    if (!AttachDlls(fresh, error)) return 127;
     using Entry = uint32_t(__attribute__((ms_abi)) *)(void*);
-    const uint32_t code = reinterpret_cast<Entry>(base + info.entryRva)(ProcessBlock());
+    const uint32_t code = reinterpret_cast<Entry>(main->base + main->info.entryRva)(ProcessBlock());
     return static_cast<int>(code);  // an entry point that returns ends the process with its value, as ExitProcess does
 }
 

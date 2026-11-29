@@ -10,21 +10,21 @@ run one. Since 2.848.0 the suite grew by about 65 `add_test` lines and 13 docs p
 ### 19.1 README and docs
 - **System:** Documentation - Our written records (feature map, roadmap, plans and audits), the generated code reference, and the tips and help shown inside the editor.
   Home: `docs/`. Entry: `docs/README.md`. Also called: Docs, guides, tutorials, feature map.
-- **What:** The user-facing documentation: `README.md` at the repo root, `ROADMAP.md`, and 71 Markdown pages, 16 SQL files and 21 screenshots under `docs/`. `docs/README.md` is the index players and developers start from (this feature map, `docs/FEATURE_MAP.md` and `docs/feature_map/`, and `docs/archive/` are not listed below).
+- **What:** Our documentation, internal records only since 2026-11-17 (rule 5): `README.md` at the repo root, `ROADMAP.md`, and about 390 Markdown pages and 26 SQL files under `docs/` (counted 2026-11-29; no pictures, rule 4b). `docs/README.md` is the index (this feature map, `docs/FEATURE_MAP.md` and `docs/feature_map/` are not listed below; there is no `docs/archive/` any more).
 - **Parts:**
   - 19.1.1 Root README - `README.md` - what OkaySpace is, how to download and build, the repo layout (checked against the code in 2.847.0, #544 and #546)
   - 19.1.2 Docs index - `docs/README.md` - links grouped by goal (get started, scripting, characters, gameplay, look and sound, game UI, multiplayer, engine work)
   - 19.1.3 Generated API page - `docs/engine_api.md` - generated from the engine binding table; `test_vs_types` fails if it is stale (`OKAY_WRITE_API_DOCS=1 ./tests/test_vs_types` rewrites it)
   - 19.1.4 SQL schema files - `docs/sql/*.sql` - the Supabase schema, run once in the SQL editor in the order given in each file header (mapped in 41.6)
-  - 19.1.5 Screenshots - a picture folder (pictures are no longer stored in the repository) - 21 images used by `docs/online/anticheat.md` (taken from the launcher's built-in demo data)
+  - 19.1.5 Screenshots - none in the repository since 2026-11-17 (`docs/images/` was deleted and is git-ignored; `branch_lint.py` refuses pictures under `docs/`)
   - 19.1.6 Systems list - `docs/SYSTEMS.md`, `scripts/gen_feature_map.py` - every named system (one official name, one plain line on what it does, status, main code, sub-areas) and the duplicates found, generated from the `System:` lines of the feature map pages; `--check` covers it
 - **Code:** `README.md`, `docs/README.md`, `docs/engine_api.md`, `docs/SYSTEMS.md`, `scripts/gen_feature_map.py`, `scripts/tests/test_gen_feature_map.py`
 - **API:** `OKAY_WRITE_API_DOCS=1`
 - **Editor:** none
 - **Docs:** `docs/README.md`
 - **Tests:** `vs_types` (the engine API page must be current), `gen_feature_map_script` (`scripts/tests/test_gen_feature_map.py`: the systems list)
-- **Status:** Works - docs exist for most areas; the index is missing ten pages (below)
-- **Open:** `docs/README.md` links none of ten newer pages (`asset_database.md`, `asset_manager.md`, `core_audit_notes.md`, `layers_tags_cameras.md`, `scene_management.md`, `scene_hierarchy_search.md`, `core_tools.md`, `ecs.md`, `localization_prefs_time.md`, `math_geometry.md`); "README matches reality plus a component audit doc" (old map) is open; `ROADMAP.md` is stale on anti-cheat hardening (19.5); `asset_database.md` and `asset_manager.md` say nothing uses them yet (recheck)
+- **Status:** Works - docs exist for most areas; the index links the pages checked below
+- **Open:** the ten pages once missing from `docs/README.md` are linked now, or were merged away (`core_audit_notes.md`, `layers_tags_cameras.md`, `ecs.md`, `localization_prefs_time.md` no longer exist); "README matches reality plus a component audit doc" (old map) is open; `ROADMAP.md` is stale on anti-cheat hardening (19.5); `asset_database.md` and `asset_manager.md` say nothing uses them yet (recheck)
 - **Related:** 19.5, 41.9
 - **Words:** docs, documentation, README, docs index, engine_api, markdown, screenshots, guides, how to, systems list, SYSTEMS.md, system names
 - **Seen as:** a doc says a feature isn't built but it is; a doc page isn't linked from the index; the API page diverges from the engine
@@ -126,13 +126,13 @@ run one. Since 2.848.0 the suite grew by about 65 `add_test` lines and 13 docs p
 ### 19.2 Test suite
 - **System:** Tests and Code Health - The automated tests run after every change, compiler warnings, memory checkers and splitting big files.
   Home: `tests/`. Entry: `tests/test_framework.hpp`. Also called: tests, ctest, test framework, sanitizers, PlayTest.
-- **What:** About 418 tests (414 `add_test` lines; one sits in a loop that registers five) in one `tests/CMakeLists.txt`, almost all of them a small program that prints `FAIL` lines and returns non-zero. Plus a few shell, SQL and CMake checks. This sub-area is how it is organised; each test belongs to the area it tests.
+- **What:** Over a thousand tests (1,063 `add_test` lines on 2026-11-29, some inside loops that register several) in `tests/CMakeLists.txt`, plus a few in `okayui/`, `visualscript/`, `scripteditor/`, `editor/`, `tools/sitecheck/` and `platform/xbox_uwp/`; almost all of them a small program that prints `FAIL` lines and returns non-zero. Plus a few shell, SQL and CMake checks. This sub-area is how it is organised; each test belongs to the area it tests.
 - **Parts:**
-  - 19.2.1 Layout of `tests/CMakeLists.txt` - `tests/CMakeLists.txt` - 1,541 lines, roughly in the order tests were added (no grouping by area): each test is `add_executable(test_x test_x.cpp)`, a link to `okay::engine` and `add_test(NAME x COMMAND test_x)` under a `#` comment. ctest names drop `test_` except `remove_component` (`test_remove`), `physics_layers` (`test_layers`), `physics_queries` (`test_queries`)
+  - 19.2.1 Layout of `tests/CMakeLists.txt` - `tests/CMakeLists.txt` - about 5,700 lines, roughly in the order tests were added (no grouping by area): each test is `add_executable(test_x test_x.cpp)`, a link to `okay::engine` and `add_test(NAME x COMMAND test_x)` under a `#` comment. ctest names drop `test_` except `remove_component` (`test_remove`), `physics_layers` (`test_layers`), `physics_queries` (`test_queries`)
   - 19.2.2 Test harness - `tests/test_framework.hpp` - `CHECK`, `CHECK_NEAR`, `RUN_SUITE(name)`, `TEST_MAIN_RESULT()`; no framework dependency
-  - 19.2.3 Conditional tests - `tests/CMakeLists.txt` - `okayui` (needs SDL2), `ui_renderer_golden` (needs SDL2), `core_audit_input` (UNIX only, uses a pty), `publish_*`, `anticheat_sql` and `reports_sql` (UNIX only, shell); `vs_editor_model` needs Dear ImGui headers (fetched when tests are configured alone)
+  - 19.2.3 Conditional tests - `tests/CMakeLists.txt` - the `okayui_*` tests (need `OKAY_BUILD_OKAYUI_TESTS`, on by default), `ui_renderer_golden` (needs the `okay_ui_soft` target; SDL2 is no longer needed by any test), `core_audit_input` (UNIX only, uses a pty), `publish_*`, `anticheat_sql` and `reports_sql` (UNIX only, shell); `vs_editor_model` builds against OkayUI's Dear-ImGui-names headers (`OKAY_UI_COMPAT_INCLUDE`; Dear ImGui left on 2026-11-27)
   - 19.2.4 Slow and special tests - `tests/CMakeLists.txt` - `loaders_robust` has `TIMEOUT 120`; tests with real sockets sleep and wait, judged from `sleep_for` counts in the sources, not timed (`net`, `dedicated_server`, `net_rooms`, `launcher_join`, `net_spawn`, `net_auth`); `ui_render_bench` is a benchmark; `anticheat_sql` and `reports_sql` exit 77 (skipped) unless `OKAY_SQL_TEST_PGHOST` names a local Postgres; `anticheat_keys_bad_*` are `WILL_FAIL` on purpose
-  - 19.2.5 ASan and UBSan job - `.github/workflows/ci.yml` - 38 executables built and run directly, not through ctest: `visualscript`, `vs_nodes`, `vs_types`, `okayscript_next`, `scripting`, `vs_editor_model`, all 22 `script_*` (new ones join automatically), `anim_sm_realloc`, `prefs_misc`, `loaders_robust`, `scene_records`, `physics_callback_removal`, `physics_nan`, `parent_cycles`, `scheduler_reentry`, `net_hardening`, `net_races`
+  - 19.2.5 ASan and UBSan job - `.github/workflows/ci.yml` - about 57 executables built and run directly, not through ctest (counted 2026-11-29): `visualscript`, `vs_nodes`, `vs_types`, `okayscript_next`, `scripting`, `vs_editor_model`, all 29 `script_*` (new ones join automatically), `anim_sm_realloc`, `prefs_misc`, `loaders_robust`, `scene_records`, `physics_callback_removal`, `physics_nan`, `parent_cycles`, `scheduler_reentry`, five model-reader hostile-input tests, `net_hardening`, `net_races`, four OkayUI fuzz tests and three Xbox UWP tests
   - 19.2.6 Test data and helpers - `tests/rig_harness.hpp`, `tests/ui_golden_scenes.hpp`, `tests/assets/rigs/` (generated by `tools/make_test_rigs.py`), `tests/golden/ui/` (golden PNGs), `tests/data/audio/`, `tests/export/` (export check), `tests/scripts/*.sh` and `tests/sql/*.sql` (shell and SQL tests), `tests/anticheat_keys_check.cmake` (CMake driver)
   - 19.2.7 Tests that read the source tree - `tests/CMakeLists.txt` - tests given `OKAY_SOURCE_DIR` read files from the repo (`audio_formats`, `scene_safe_load`, `vs_types` which reads `docs/engine_api.md`, `rig_sweep`, golden images), so run them with the source tree present
   - 19.2.8 How to run one - `tests/CMakeLists.txt` - configure with tests on (the default), build one target, run it: `cmake --build build --target test_net_predict`, then `ctest --test-dir build -R '^net_predict$' --output-on-failure` or `./build/tests/test_net_predict`
@@ -142,10 +142,10 @@ run one. Since 2.848.0 the suite grew by about 65 `add_test` lines and 13 docs p
 - **Docs:** `docs/process/qa_workflow.md`
 - **Tests:** `anticheat_keys_ok`, `anticheat_keys_two_ok`, `anticheat_sql`, `reports_sql`, `blocks_sql`, `publish_official_cleanup`, `publish_supabase_checks`, `ui_renderer_golden`, `rig_sweep`, `qa_pr250`
 - **Status:** Works - the suite runs in CI on every PR (ctest on Ubuntu plus the sanitizer subset)
-- **Open:** possible gaps: nothing is grouped or labelled (`ctest -L` has no labels), no TSan job for `net_races`, tests that need SDL2 or a pty silently disappear when the dependency is missing, six tests run on Windows; the "about 330 tests" figure in the old map is now about 418; #572 added a play-mode, scene-validation and regression test runner (`okay-playtest`, area 33) that runs as ctests `playtest_runner` and `playtest_runner_list`
+- **Open:** possible gaps: nothing is grouped or labelled (`ctest -L` has no labels), no TSan job for `net_races`, tests that need a pty or a missing target silently disappear, six tests run on Windows; #572 added a play-mode, scene-validation and regression test runner (`okay-playtest`, area 33) that runs as ctests `playtest_runner` and `playtest_runner_list`
 - **Related:** 18.3, 19.7, 33, 19.3
 - **Words:** tests, ctest, add_test, test_framework, CHECK, ASan, sanitizer, golden image, test suite, run one test, RUN_SUITE, TIMEOUT, WILL_FAIL
-- **Seen as:** CI red on one test; a test passes locally but fails in CI (missing SDL2 or libsodium); a test is skipped; a test needs files that only exist in the repo
+- **Seen as:** CI red on one test; a test passes locally but fails in CI (missing libsodium); a test is skipped; a test needs files that only exist in the repo
 - **Ask me like:** "run only the lag compensation test", "which tests does the sanitizer job run?"
 
 **Test groups (approximate, by test name; the 414 `add_test` lines; the groups were counted at 349 and not recounted, so they add up to less)**
@@ -233,17 +233,17 @@ run one. Since 2.848.0 the suite grew by about 65 `add_test` lines and 13 docs p
 - **System:** Tests and Code Health
 - **What:** Files that should not be in the repository, or checks that are missing, found while mapping.
 - **Parts:**
-  - 19.6.1 Stray prefs files at the repo root - `game.okayprefs` and seven files named `$who`, `1`, `arr`, `map`, `msg`, `target`, `v`, `x` - each is a 163-byte copy of the same prefs text (keys like health, map, msg), probably written by a script test run from the repo root (first added 2026-07-09)
-  - 19.6.2 Old binaries in `dist/` - `dist/OkaySpace.exe`, `OkaySpacePlayer.exe`, `SDL2.dll`, `OkaySpace-Launcher.exe`, `OkaySpace-Multiplayer.exe`, `OkaySpace-Physics.exe` from June 2026 and `dist/VERSION.txt` 2.412.0, although `*.exe` is in `.gitignore`; only `dist/CHANGELOG.txt` is live (the release attaches it)
-  - 19.6.3 Compiled Python - `examples/account-server/__pycache__/server.cpython-311.pyc` is committed
-  - 19.6.4 Two static-SDL switches - `OKAY_STATIC_SDL` (read by the MinGW toolchain and root CMake) and `OKAY_EDITOR_STATIC_SDL` (read by the editor, launcher and player CMake) do similar things under different names
+  - 19.6.1 Stray files at the repo root - the old prefs copies (`game.okayprefs`, `$who`, `1`, `arr`, `map`, `msg`, `target`, `v`, `x`) are gone; `okay_vs_tabs.txt` (the Visual Script editor's open-tabs list, `editor/VisualScriptModel.hpp`, pointing at `/tmp` paths) was committed by the docs regeneration job and is a new stray
+  - 19.6.2 Old files in `dist/` - the June 2026 exes and `SDL2.dll` are gone (`dist/*.exe` is git-ignored); `dist/VERSION.txt` still says 2.412.0; `dist/CHANGELOG.txt` is live (the release attaches it)
+  - 19.6.3 Compiled Python - fixed: the `.pyc` is gone and `__pycache__/` is in `.gitignore`
+  - 19.6.4 Static-link switch - only `OKAY_STATIC_SDL` is left (read by the MinGW toolchain; it keeps its old name although SDL2 left); `OKAY_EDITOR_STATIC_SDL` is gone
 - **Code:** `.gitignore`, `dist/CHANGELOG.txt`, `dist/VERSION.txt`, `launch.sh`, `launch.bat`
 - **API:** -
 - **Editor:** none
 - **Docs:** -
 - **Tests:** -
 - **Status:** Basic - nothing enforces it; listed so someone can clean up
-- **Open:** delete the stray files and add them to `.gitignore`, stop committing `dist/` binaries (old map item), drop the `.pyc`, add `__pycache__/` to `.gitignore`
+- **Open:** delete `okay_vs_tabs.txt` and stop the regeneration job from committing it; update or delete `dist/VERSION.txt`; nothing checks for new strays
 - **Related:** 18.1, 41.9, 42.4
 - **Words:** stray files, junk, dist, committed binaries, .gitignore, pycache, hygiene, cleanup
 - **Seen as:** odd files named `x` or `map` at the repo root; a huge clone because of binaries

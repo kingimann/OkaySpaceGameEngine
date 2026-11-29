@@ -44,7 +44,7 @@
 - **Map:** 22, 15
 - **Where:** editor, Edit menu
 - **Steps:**
-  1. Add a cube with **GameObject > 3D Object > Cube**, then delete it with **Delete Selected** (Del).
+  1. Add a cube with **GameObject > 3D Object > Cube**, then delete it with **Delete** (Del; the Hierarchy's right-click menu).
   2. Open the **Edit** menu: the first entry says what Ctrl+Z would undo. Press Ctrl+Z, twice.
   3. Press Ctrl+Y.
 - **See:** the cube returns on the first undo and disappears on the second; redo brings it back. Undo and Redo are greyed when nothing can be undone.
@@ -75,7 +75,7 @@
 - **Where:** editor, Hierarchy panel and GameObject menu
 - **Steps:**
   1. Create two cubes (**GameObject > 3D Object > Cube**).
-  2. Select one and press Ctrl+D (**Duplicate Selected**).
+  2. Select one and press Ctrl+D (**Duplicate**).
   3. Select two objects and press Ctrl+Shift+G (**Group Selected**).
 - **See:** a copy appears next to the original; the group object contains the two selected ones in the Hierarchy.
 - **Partial:** none known.

@@ -5,7 +5,7 @@
 - **Where:** editor, GameObject menu
 - **Steps:**
   1. Open **GameObject > 3D Object** and add a **Cube**, a **Sphere** and a **Capsule**.
-  2. Add a **Directional Light** from **GameObject > Light**, and **Create Camera**.
+  2. Add a **Directional Light** from **GameObject > Light**, and a **Camera** from **GameObject > Camera**.
   3. Select each in the **Hierarchy** and look at the **Inspector**.
 - **See:** each object appears in the Scene view and the Hierarchy; the Inspector shows its Transform and components.
 - **Partial:** none known.

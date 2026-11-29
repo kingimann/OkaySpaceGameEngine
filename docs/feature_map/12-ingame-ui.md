@@ -1,7 +1,7 @@
 # 12. In-game UI
 
 The widgets a player sees inside a game: HUDs, menus, dialogs, loading, pause and settings screens, and in-world labels. It is a retained set of
-components (a Canvas, anchored widgets, layout containers) drawn by one engine renderer that the player (SDL) and the editor preview (ImGui) share.
+components (a Canvas, anchored widgets, layout containers) drawn by one engine renderer that the player and the editor preview (`editor/UIPreviewPainter.hpp`, written in Dear ImGui's names and drawn by OkayUI) share.
 Covers `engine/include/okay/UI/*`, `engine/src/UI/*`, about 50 `Components/UI*` headers, `Scene/UI*` and the editor's UI authoring helpers (about 14k engine lines, plus 0.7k lines of editor helper files and the UI code inside `editor/main.cpp`).
 Area 40 (OkayUI) is a different, immediate-mode toolkit; read it first if the question is about `ui_begin`, the F1 test panel or the launcher look of script UI.
 
@@ -241,7 +241,7 @@ Area 40 (OkayUI) is a different, immediate-mode toolkit; read it first if the qu
   - 12.10.1 UI view and tab - `editor/main.cpp` (`DrawViewport`, ~41508-42171) - "UI" toolbar button, View > UI Editing Mode and UI Editor (separate tab), frame against the Game view resolution
   - 12.10.2 UI overlay and handles - `editor/main.cpp` (`DrawUIOverlay` ~37449-38642) - clickable and draggable widgets, resize handles, smart guides, grid and Subdivide snap, off-screen outline
   - 12.10.3 Align and distribute - `editor/main.cpp` (~38073-38200), `Scene/UILayoutTools` - Align, Distribute, Match size, Stack, Wrap in Panel, Fit to Children
-  - 12.10.4 Preview painter - `editor/UIPreviewPainter.*` - ui2d::Painter over an ImGui draw list, so the preview equals the built game
+  - 12.10.4 Preview painter - `editor/UIPreviewPainter.*` - ui2d::Painter over a draw list in Dear ImGui's names (drawn by OkayUI since 2026-11-27), so the preview equals the built game
   - 12.10.5 Layout inspectors - `editor/UIInspectorLayout.*` - flex fields, scroll axis, UI Frame, Flex Item, Mask, List View, "Use UI Frame" and "Convert all UI"
   - 12.10.6 Overlay-widget inspectors - `editor/UIInspectorOverlay.*` - UI Modal, UI Context Menu, UI Keybind Field and their Create > UI builders
   - 12.10.7 Create > UI menus - `editor/main.cpp` (`DrawUIWidgetItems` ~5389-5550, menu ~6092-6248) - single widgets, kit, prebuilt screens, 3D UI
@@ -264,21 +264,21 @@ Area 40 (OkayUI) is a different, immediate-mode toolkit; read it first if the qu
 - **Parts:**
   - 12.11.1 Scene UI pass - `UI/UIRenderer` - `RenderSceneUI(scene, painter, w, h, options)` sorts by canvas, draw order and hierarchy; options for edit-time resting state and world labels
   - 12.11.2 Painter interface - `UI/UIPainter` - SDL-free drawing surface (rects, lines, textures, geometry, clip, colour mods)
-  - 12.11.3 SDL painter - `UI/UIPainterSDL` - straight pass-through to SDL_Renderer with texture cache
+  - 12.11.3 Window painter - `Platform/Painter` - `okay::platform::Painter` extends `ui2d::Painter` with textures, clear and present: the OpenGL painter (`engine/src/Platform/GLPainter.cpp`) or the software one (`okayui/soft`); the old SDL painter `UI/UIPainterSDL` was deleted with SDL
   - 12.11.4 Batch painter - `UI/UIBatcher` - one vertex buffer and atlas, few draw calls (target: 500 widgets under 1 ms and 20 calls)
   - 12.11.5 Drawing helpers - `UI/UIRenderer` - FillUIShape, rings, shadows, TTF text, minimap raster helpers shared with inventory and loading overlays
   - 12.11.6 Golden scenes - `tests/ui_golden_scenes.hpp` - scenes drawn and compared with `tests/golden/ui/*.png`
   - 12.11.7 Crisp at any size - `UI/UIRenderer`, `UI/UIBatcher`, `UI/UIFontPolicy` - circles, rings, triangles, thick lines, round pictures and the crosshair ring are rasterised on the device pixel grid with analytic coverage; pictures sample linearly (nearest in the pixel-art look) through `Painter::SetImageFilter`; baked glyph sizes step by about 6% above 32 px so the cache stays bounded; "UI filtering": Smooth by default, Pixel-art with the scene UI font "pixel", `OKAY_UI_FILTER=pixel|smooth` overrides (`docs/ui/in_game_ui.md` "Crisp at any size", try it `docs/try_it.md` crisp1)
   - 12.11.8 UI quality (Fast / Good / Best / Old look) - `UI/UIRenderer`, `UI/UIImageScale`, `UI/UIFontPolicy`, `Graphics/TtfFont`, `Graphics/TtfRaster` - exact edge coverage from sub-scan-lines, device-pixel snapping of shapes and borders, text on the pixel grid (quarter-pixel faces, sub-pixel glyph phases in Best), stem darkening, kerning from `kern`/`GPOS`, soft shadow mesh, dithered gradients (Best), filtered picture downscale (`Painter::LoadTextureSized`); scene setting `uiQuality` (Lighting > UI Font > UI Quality), `OKAY_CLASSIC_UI=1` and `OKAY_UI_QUALITY` override; example scene `examples/ui_quality` (`docs/ui/in_game_ui.md`, try it `docs/try_it.md` ui-quality-1)
-- **Code:** `UI/UIRenderer`, `UI/UIPainter`, `UI/UIPainterSDL`, `UI/UIBatcher`, `UI/UIShape`, `UI/UIImageScale`, `tests/ui_golden_scenes.hpp`, `tests/ui_quality_scene.hpp`, `editor/UIPreviewPainter.*`
-- **API:** `okay::ui2d::RenderSceneUI`, `ui2d::Painter`, `ui2d::SDLPainter`, `ui2d::BatchPainter::Flush`, `UIRenderOptions`
+- **Code:** `UI/UIRenderer`, `UI/UIPainter`, `Platform/Painter`, `UI/UIBatcher`, `UI/UIShape`, `UI/UIImageScale`, `tests/ui_golden_scenes.hpp`, `tests/ui_quality_scene.hpp`, `editor/UIPreviewPainter.*`
+- **API:** `okay::ui2d::RenderSceneUI`, `ui2d::Painter`, `platform::Painter`, `ui2d::BatchPainter::Flush`, `UIRenderOptions`
 - **Editor:** Game view and Scene UI preview draw through it (via `UIPreviewPainter`)
 - **Docs:** `docs/ui/in_game_ui.md` (Crisp at any size), `docs/ui/in_game_ui.md`
 - **Tests:** `ui_renderer_golden`, `ui_render_bench`, `ui_renderer_options`, `ui_layering`, `ui_layer_table`, `uishape`, `ui_crisp`, `ui_quality`
 - **Status:** Works - UI plan P0 (shared layer table, renderer moved out of the player, batching) is on main per ROADMAP #361; benchmark and golden tests exist
-- **Open:** UI quality was only run on SDL's software renderer (not on Windows, the GL / Direct3D 11 drivers or high-DPI); turned or scaled (UI Frame) widgets keep a hard outer edge; no linear-light blending, no project-wide quality default; the player (`player/main.cpp`) still draws other overlays itself (inventory, crafting, F1 panel); no GPU blur; `UIPainterSDL` is header-only so only SDL hosts link it
+- **Open:** UI quality is checked only on our software painter (`okayui/soft`; the golden pictures were first made with SDL's, now deleted), not on Windows, the GL / Direct3D 11 drivers or high-DPI; turned or scaled (UI Frame) widgets keep a hard outer edge; no linear-light blending, no project-wide quality default; the player (`player/main.cpp`) still draws other overlays itself (inventory, crafting, F1 panel); no GPU blur
 - **Related:** 12.10, 12.2, 2.9, 40.3
-- **Words:** UI renderer, RenderSceneUI, painter, batcher, draw calls, atlas, golden image, layer table, UI performance, SDL painter
+- **Words:** UI renderer, RenderSceneUI, painter, batcher, draw calls, atlas, golden image, layer table, UI performance, window painter
 - **Seen as:** UI is slow with many widgets; a widget draws in the wrong order; UI looks different in editor and player; text is not drawn; a golden image test fails
 - **Ask me like:** "work on 12.11.4, UI draw call count"; "the editor preview and the player draw the pause menu differently"
 

@@ -11,7 +11,7 @@ This map holds {{STATS}}, and every source file in the repo is meant to appear i
 **Systems:** [docs/SYSTEMS.md](SYSTEMS.md) lists every named system (Physics, Save Games, OkayScript...)
 with one line on what it does, its status, its main code and its sub-areas here, plus the duplicates found.
 
-**Architecture:** [docs/engine/architecture.md](engine/architecture.md) shows how the code is layered: the nine
+**Architecture:** [docs/engine/architecture.md](engine/architecture.md) shows how the code is layered: the
 subsystems, which folder holds each, and what may include what (plan and audit: 19.4).
 
 **How it is organised**
@@ -41,4 +41,4 @@ Four ways, use whichever is easiest:
    say it anyway and I will search the code and tell you which number it is.
 4. **By file or class:** say the name; the detail pages list the files and classes of every sub-area.
 
-You can also say "area 5 but not Grok's parts" or "everything open in 1".
+You can also say "area 5 but only the open parts" or "everything open in 1".

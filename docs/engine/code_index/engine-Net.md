@@ -2,57 +2,7 @@
 
 # Code index: engine-Net
 
-Back to the [code index](../code_index.md). 34 headers, 167 names.
-
-## `engine/include/okay/Net/AntiCheat.hpp`
-
-- `SpawnMessage` struct, line 37: The "__spawn" message, "<path>/x/y/z[/<netId>]", read exactly the way a
-- `ParseSpawnMessage` function, line 38
-- `AntiCheatSettings` struct, line 41: What the server enforces (set in code or parsed from .okayac text).
-- `CheatKind` enum, line 168
-- `CheatKindName` function, line 182
-- `HitClaim` struct, line 186: A client's claim that its shot hit a networked object (NetworkManager::ClaimHit),
-- `CheatReport` struct, line 196
-- `AntiCheat` class, line 202
-
-## `engine/include/okay/Net/AntiCheatLog.hpp`
-
-- `BanEntry` struct, line 27
-- `BanList` class, line 34
-- `AuditLog` class, line 68
-- `UtcTimeText` function, line 94: "2026-11-16T18:31:28Z" for a unix time.
-
-## `engine/include/okay/Net/CheatDetect.hpp`
-
-- `DetectKind` enum, line 43
-- `DetectKindName` function, line 58
-- `DetectKindFromName` function, line 59
-- `DetectAction` enum, line 63: Graduated responses, in order. Each is reached when risk crosses its
-- `DetectActionName` function, line 64
-- `WeaponDef` struct, line 67: A weapon the server knows: how fast it may fire and how hard it may hit.
-- `AbilityDef` struct, line 75: An ability with a cooldown the server knows.
-- `EconomyDef` struct, line 77: A state counter (currency, ammo, a stack size) and the fastest it may rise.
-- `DetectSettings` struct, line 79
-- `StateSnap` struct, line 193: One server-side sample of a player, kept in a ring buffer.
-- `Evidence` struct, line 200
-- `DetectResponse` struct, line 211
-- `DetectHooks` struct, line 219: What a game may hand over about the world (all optional).
-- `ShotEvent` struct, line 227: What the server knows about a shot a client claimed.
-- `CheatDetector` class, line 245
-- `BundleOptions` struct, line 424: Evidence bundle: what a server attaches to a report.
-- `EvidenceBundle` struct, line 434
-
-## `engine/include/okay/Net/CheatSim.hpp`
-
-- `CheatSimOptions` struct, line 26
-- `CheatSimResult` struct, line 38
-- `CheatSimReport` struct, line 46
-- `RunCheatSim` function, line 56
-- `CheatSimDefaultRules` function, line 59: The built-in rules the simulator's servers use.
-
-## `engine/include/okay/Net/ClockCheck.hpp`
-
-- `ClockCheck` class, line 17: The server's side of the anti-cheat clock heartbeat, over the network: the
+Back to the [code index](../code_index.md). 28 headers, 122 names.
 
 ## `engine/include/okay/Net/DedicatedServer.hpp`
 
@@ -65,19 +15,6 @@ Back to the [code index](../code_index.md). 34 headers, 167 names.
 - `AsyncTokenCheck` class, line 136: Token checks that never block the caller: the first Check() for a token
 - `RunDedicatedServer` function, line 158: Run 'scene' as a dedicated server until stopped. Returns a process exit code
 - `RequestDedicatedServerStop` function, line 160: Ask a running RunDedicatedServer loop to stop (also what SIGINT/SIGTERM do).
-
-## `engine/include/okay/Net/DetectInspector.hpp`
-
-- `Field` struct, line 25: One number the inspector shows. Exactly one of 'f' / 'i' is set.
-- `Fields` function, line 36
-- `FindField` function, line 80: The field for a key ("" / unknown: nullptr).
-- `FieldValueText` function, line 86: A field's current value as the text a ".okayac" line carries.
-- `SetField` function, line 92: Set a field the same way a ".okayac" line would (same validation). False + error on a bad value.
-- `IsObserveMode` function, line 100: ---- observe mode ---------------------------------------------------------------
-- `ObserveMemory` struct, line 104: What was there before observe mode was switched on, so switching it off restores it.
-- `SetObserveMode` function, line 107
-- `ToText` function, line 124: ---- text round trip ---------------------------------------------------------------
-- `FromText` function, line 138: Apply text written by ToText (or by hand: "#" comments, blank lines, "detect." optional
 
 ## `engine/include/okay/Net/JoinLink.hpp`
 

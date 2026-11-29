@@ -562,7 +562,7 @@ def backend(summary, with_tests):
 
 # ---- scancode: read ScanCode Toolkit JSON results -------------------------------------------------------------
 OUR_HOLDER = re.compile(r"OkaySpace", re.I)          # the holder in our own LICENSE ("Copyright (c) 2026 OkaySpaceGameEngine")
-THIRD_PARTY_DIRS = SKIP + ("tests/wycheproof",)      # folders docs/status/THIRD_PARTY.md already lists as not ours
+THIRD_PARTY_DIRS = SKIP + ("assets/fonts/",)         # folders docs/status/THIRD_PARTY.md already lists as not ours (fonts: their licences sit beside them)
 
 
 def _sc_licences(f):

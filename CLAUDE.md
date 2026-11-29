@@ -240,6 +240,13 @@ then this file gets updated. Keep this file short and true.
     `scripts/dup_lint.py check` refuses a new file or folder with a banned word and a new system folder with no registry
     entry. The rule and the names that still break it: `docs/engine/architecture.md#naming`.
 
+19f. **Names people see** (owner, 2026-11-29): name things based on what they do; use everyday language wherever
+    possible; never sacrifice accuracy for simplicity. A plain label that would be wrong or misleading keeps the accurate
+    word and explains it in the tooltip. This covers every label, menu, tooltip and description in the editor, launcher
+    and player. Internal names (classes, file keys, script API) do not change for it (rule 19e). The owner's chosen
+    editor words are in `docs/design/editor_redesign.md` (Object, Objects, Object Settings, Part, Object Template,
+    Position, Rotation & Size, Files, Export Game, Messages, Fixed Object).
+
 ## Machine and agents
 
 20. **Disk is tight.** Run `df -h /` before big builds, stop at under 5 GB free, build with `ninja -j2` and only

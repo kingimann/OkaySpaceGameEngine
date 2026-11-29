@@ -316,12 +316,10 @@ bool Parser::qualified_call(Node* out, int cls, const std::string& name, std::ve
         Node self;
         self.kind = Node::Name;
         self.text = "this";
-        // Base::f() from a class with several bases (Round 29): the base subobject of this.
-        const int to_owner = cur_class >= 0 && method_owner != cur_class && base_offset(cur_class, method_owner) > 0
-                                 ? base_offset(cur_class, method_owner)
-                                 : 0;
-        if (to_owner + m->this_adj != 0)
-            self = offset_ptr(std::move(self), to_owner + m->this_adj, m->this_sid >= 0 ? m->this_sid : m->owner);
+        // Base::f() from a class with several bases (Round 29): the base subobject of this; through a virtual base
+        // (Round 40), found through the object's table.
+        if (cur_class >= 0 && method_owner != cur_class) self = base_subobject(std::move(self), cur_class, method_owner);
+        self = method_this(std::move(self), method_owner, *m);
         call.kids.push_back(std::move(self));
     }
     for (Node& arg : args) call.kids.push_back(std::move(arg));
@@ -406,8 +404,10 @@ bool Parser::method_call(Node* out, Node object, bool arrow, const std::string& 
     const int owner_off = method_owner != sid && base_offset(sid, method_owner) > 0 ? base_offset(sid, method_owner) : 0;
     if (!dynamic) {
         call.text = m->qname;
-        if (!m->is_static && owner_off + m->this_adj != 0)
-            self = offset_ptr(std::move(self), owner_off + m->this_adj, m->this_sid >= 0 ? m->this_sid : m->owner);
+        if (!m->is_static) {
+            if (method_owner != sid) self = base_subobject(std::move(self), sid, method_owner);
+            self = method_this(std::move(self), method_owner, *m);
+        }
     } else {
         if (has_effects(self)) {
             // p->f() where p is an expression with effects (sp->f() through a smart pointer's operator->): its value
@@ -442,13 +442,19 @@ bool Parser::method_call(Node* out, Node object, bool arrow, const std::string& 
                 stmt_pre.push_back(std::move(stmt));
             }
         }
-        if (owner_off + m->vt_adj != 0)
+        if (m->vt_vb >= 0) {
+            // The slot is in a virtual base's table (Round 40): that subobject, found through the object's table.
+            if (method_owner != sid) self = base_subobject(std::move(self), sid, method_owner);
+            self = base_subobject(std::move(self), method_owner, m->vt_vb);
+            self = offset_ptr(std::move(self), m->vt_rel, m->vt_sid >= 0 ? m->vt_sid : m->owner);  // (0: a cast)
+        } else if (owner_off + m->vt_adj != 0) {
             self = offset_ptr(std::move(self), owner_off + m->vt_adj, m->vt_sid >= 0 ? m->vt_sid : m->owner);
+        }
         FuncType ft;
         ft.ret = m->ret;
         Type self_ptr;
         self_ptr.base = 3;
-        self_ptr.struct_id = m->vt_adj != 0 && m->vt_sid >= 0 ? m->vt_sid : m->owner;
+        self_ptr.struct_id = (m->vt_adj != 0 || m->vt_vb >= 0) && m->vt_sid >= 0 ? m->vt_sid : m->owner;
         self_ptr.pointers = 1;
         ft.params.push_back(self_ptr);
         // A reference parameter is passed as its address (adjust_args took it), as for a direct call: the pointer

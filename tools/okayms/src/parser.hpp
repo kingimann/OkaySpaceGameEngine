@@ -1378,8 +1378,10 @@ struct Parser {
         for (const StructDef::BaseInfo& bi : d.bases)
             if (class_needs_ctor(structs[static_cast<size_t>(bi.sid)])) return true;
         if (!d.sec_tables.empty()) return true;  // the constructor stores the bases' table pointers
+        if (!d.vbases.empty()) return true;      // and the virtual base table pointers (Round 40)
         for (size_t i = d.base_fields; i < d.fields.size(); ++i) {
             const Type& t = d.fields[i].type;
+            if (d.fields[i].vb >= 0) continue;  // a virtual base's member (Round 40): the base makes it
             if (d.fields[i].init_at >= 0 || d.fields[i].init_zero) return true;
             if (t.base == 3 && t.pointers == 0 && !t.is_ref && t.struct_id >= 0 &&
                 class_needs_ctor(structs[static_cast<size_t>(t.struct_id)]))
@@ -1393,7 +1395,7 @@ struct Parser {
     bool dmi_constant_init(int sid, Node* out) {
         if (sid < 0) return false;
         const StructDef& d = structs[static_cast<size_t>(sid)];
-        if (d.poly || d.base >= 0 || class_needs_dtor(d)) return false;
+        if (d.poly || d.base >= 0 || !d.vbases.empty() || class_needs_dtor(d)) return false;
         for (const Method& m : d.methods)
             if (m.name == "<ctor>" && (!m.implicit || m.inherit_sid >= 0)) return false;
         *out = Node{};
@@ -1423,8 +1425,11 @@ struct Parser {
         if (d.base >= 0 && class_needs_dtor(structs[static_cast<size_t>(d.base)])) return true;
         for (const StructDef::BaseInfo& bi : d.bases)
             if (class_needs_dtor(structs[static_cast<size_t>(bi.sid)])) return true;
+        for (int w : d.vbases)
+            if (class_needs_dtor(structs[static_cast<size_t>(w)])) return true;
         for (size_t i = d.base_fields; i < d.fields.size(); ++i) {
             const Type& t = d.fields[i].type;
+            if (d.fields[i].vb >= 0) continue;
             if (t.base == 3 && t.pointers == 0 && !t.is_ref && t.struct_id >= 0 &&
                 class_needs_dtor(structs[static_cast<size_t>(t.struct_id)]))
                 return true;
@@ -1455,7 +1460,7 @@ struct Parser {
             for (size_t si = 0; si < structs.size(); ++si) {
                 StructDef& sd = structs[si];
                 if (static_cast<int>(si) == c || sd.targs.empty() || sd.incomplete || sd.is_union || sd.base >= 0 ||
-                    !sd.bases.empty())
+                    !sd.bases.empty() || !sd.vbases.empty())
                     continue;
                 bool holds = false;
                 for (const Field& f : sd.fields)
@@ -1511,7 +1516,7 @@ struct Parser {
     }
     bool aggregate_with_defaults(int sid, const std::vector<Node>& args) const {
         const StructDef& sd = structs[static_cast<size_t>(sid)];
-        if (sd.poly || sd.base >= 0 || sd.fields.empty() || has_ctor_template(sid)) return false;
+        if (sd.poly || sd.base >= 0 || !sd.vbases.empty() || sd.fields.empty() || has_ctor_template(sid)) return false;
         for (const Method& m : sd.methods)
             if (m.name == "<ctor>" && (!m.implicit || m.inherit_sid >= 0)) return false;
         if (args.size() == 1) {
@@ -1845,13 +1850,15 @@ struct Parser {
     }
     // The table pointer stores of a class's constructor and destructor: its own table at offset 0, then (Round 29) the
     // table of each base subobject that is not at offset 0: *(void ***)((char *)this + off) = (void **)&table.
-    void vptr_stores(const StructDef& def, std::vector<Node>* out) const {
-        if (!def.poly) return;
-        out->push_back(vptr_store_this(def.vtable_sym));
+    // which: 0 every table pointer, 1 those of the class's non-virtual part, 2 those inside its virtual bases (Round 40:
+    // a constructor or destructor stores those only for a complete object, see vb_entry).
+    void vptr_stores(const StructDef& def, std::vector<Node>* out, int which = 0) const {
+        if (def.poly && which != 2) out->push_back(vptr_store_this(def.vtable_sym));
         Type pp;
         pp.base = 0;
         pp.pointers = 2;
         for (const StructDef::SecTable& st : def.sec_tables) {
+            if ((which == 1 && st.vb >= 0) || (which == 2 && st.vb < 0)) continue;
             Node slot;
             slot.kind = Node::Unary;
             slot.op = TStar;
@@ -2024,7 +2031,7 @@ struct Parser {
     bool is_list_aggregate(int sid) const {
         if (sid < 0) return false;
         const StructDef& sd = structs[static_cast<size_t>(sid)];
-        if (sd.poly || sd.base >= 0 || !sd.ref_members.empty() || has_ctor_template(sid)) return false;
+        if (sd.poly || sd.base >= 0 || !sd.vbases.empty() || !sd.ref_members.empty() || has_ctor_template(sid)) return false;
         for (const Method& m : sd.methods)
             if (m.name == "<ctor>" && (!m.implicit || m.inherit_sid >= 0 || m.implicit_copy)) return false;
         if (class_needs_dtor(sd)) return false;
@@ -2850,6 +2857,7 @@ struct Parser {
             // The base classes ([class.derived] 1): one or more, each with an optional access word; with several,
             // each base is its own subobject (Round 29, [class.mi]).
             std::vector<int> base_ids;
+            std::vector<bool> base_virt;  // `virtual` written for the base (Round 40)
             if (accept(TColon)) {
                 while (true) {
                     bool virt = false;
@@ -2898,11 +2906,8 @@ struct Parser {
                         base_id = find_struct(cur().text);
                         next();
                     }
-                    if (virt && (!base_ids.empty() || is(TComma))) {
-                        error = "virtual base classes are not supported with several bases";
-                        return false;
-                    }
                     base_ids.push_back(base_id);
+                    base_virt.push_back(virt);
                     if (!accept(TComma)) break;
                 }
                 if (!is(TLBrace)) {
@@ -2912,7 +2917,7 @@ struct Parser {
             }
             if (is(TLBrace)) {
                 int id = -1;
-                if (!parse_struct_body(as_union, name, &id, as_class, base_ids)) return false;
+                if (!parse_struct_body(as_union, name, &id, as_class, base_ids, base_virt)) return false;
                 type->base = 3;
                 type->struct_id = id;
                 return true;
@@ -4628,7 +4633,105 @@ struct Parser {
     // ---- overload choice (ISO/IEC 14882 [over.match]) ----
     // The rank of converting the argument to a parameter of type p: 0 exact, 1 promotion, 2 conversion, 3 a
     // user-defined conversion; -1 when it cannot be converted. An argument whose type is not known counts as 1.
-    bool derives_from(int sid, int base) const { return base_offset(sid, base) >= 0; }
+    bool derives_from(int sid, int base) const {
+        int k = 0;
+        int rel = 0;
+        return base_offset(sid, base) >= 0 || vbase_route(sid, base, &k, &rel);
+    }
+    // base reached from class sid only through a virtual base (Round 40, [class.mi] 4): the virtual base's index in
+    // sid's vbases and base's offset inside that virtual base's subobject. False for a base with a fixed offset.
+    bool vbase_route(int sid, int base, int* k, int* rel) const {
+        if (sid < 0 || base < 0 || sid == base || static_cast<size_t>(sid) >= structs.size()) return false;
+        if (base_offset(sid, base) >= 0) return false;
+        const StructDef& d = structs[static_cast<size_t>(sid)];
+        for (size_t i = 0; i < d.vbases.size(); ++i) {
+            const int r = base_offset(d.vbases[i], base);
+            if (r >= 0) {
+                *k = static_cast<int>(i);
+                *rel = r;
+                return true;
+            }
+        }
+        return false;
+    }
+    // The address of a virtual base subobject (Round 40): p points at an object of class sid; vbases[k] of sid is at
+    //   (char*)p + vbptr + ((int*)*(char**)((char*)p + vbptr))[k + 1]
+    // (the table entry is the offset from the table pointer), and the class `to` rel bytes into it. A p with side
+    // effects is read once, into a hidden local. `checked` keeps a null pointer null ([conv.ptr] 3).
+    Node vbase_ptr(Node p, int sid, int k, int rel, int to_sid, bool checked) {
+        const StructDef& d = structs[static_cast<size_t>(sid)];
+        Type to;
+        to.base = 3;
+        to.struct_id = to_sid;
+        to.pointers = 1;
+        Node assign;
+        read_once(&p, &assign, "__vbp");
+        Type bytes;
+        bytes.base = 2;
+        bytes.pointers = 1;
+        Type bytes2 = bytes;
+        bytes2.pointers = 2;
+        Type ints;
+        ints.base = 1;
+        ints.pointers = 1;
+        auto plus = [](Node a, Node b) {
+            Node n;
+            n.kind = Node::Binary;
+            n.op = TPlus;
+            n.kids.push_back(std::move(a));
+            n.kids.push_back(std::move(b));
+            return n;
+        };
+        auto star = [](Node a) {
+            Node n;
+            n.kind = Node::Unary;
+            n.op = TStar;
+            n.kids.push_back(std::move(a));
+            return n;
+        };
+        Node table = star(cast_node(bytes2, plus(cast_node(bytes, p), int_node(d.vbptr))));
+        // The entry is a signed 32-bit offset (negative for a virtual base placed before the subobject): widened with
+        // its sign before it is added.
+        Type wide;
+        wide.base = 1;
+        wide.wide = true;
+        Node entry = cast_node(wide, star(cast_node(ints, plus(std::move(table), int_node(4LL * (k + 1))))));
+        Node at = cast_node(to, plus(plus(cast_node(bytes, p), int_node(d.vbptr + rel)), std::move(entry)));
+        const bool never_null = (p.kind == Node::Unary && p.op == TAmp) || (p.kind == Node::Name && p.text == "this");
+        Node result = std::move(at);
+        if (checked && !never_null) {
+            Node tern;
+            tern.kind = Node::Ternary;
+            tern.kids.push_back(p);
+            tern.kids.push_back(std::move(result));
+            tern.kids.push_back(cast_node(to, int_node(0)));
+            result = std::move(tern);
+        }
+        return after_assign(std::move(assign), std::move(result), to);
+    }
+    // A pointer p to class sid as a pointer to its base `base`, wherever that base is (a fixed offset or through a
+    // virtual base); not checked for null. p itself when base is not a base of sid.
+    Node base_subobject(Node p, int sid, int base) {
+        const int off = base_offset(sid, base);
+        if (off > 0) return offset_ptr(std::move(p), off, base);
+        int k = 0;
+        int rel = 0;
+        if (off < 0 && vbase_route(sid, base, &k, &rel)) return vbase_ptr(std::move(p), sid, k, rel, base, false);
+        return p;
+    }
+    // The object a direct call of member function m passes as this, from a pointer `self` to class sid whose methods
+    // list holds m: the subobject of the class that declared it (Round 29: this_adj; Round 40: through the virtual base
+    // this_vb when the function was reached through one).
+    Node method_this(Node self, int sid, const Method& m) {
+        if (m.is_static) return self;
+        if (m.this_vb >= 0) self = base_subobject(std::move(self), sid, m.this_vb);
+        if (m.this_adj != 0 || m.this_vb >= 0)
+            self = offset_ptr(std::move(self), m.this_adj, m.this_sid >= 0 ? m.this_sid : m.owner);
+        return self;
+    }
+    // Set by class_ptr_convert for a cast from a virtual base to a class derived from it, which is ill-formed
+    // ([expr.static.cast] 11-12); the cast reports it.
+    bool vbase_down_cast_ = false;
     // Where a base class's subobject is in an object of class sid (0 for the class itself, [class.mi]), or -1 when
     // base is not a base of it. With one base per class this is always 0.
     int base_offset(int sid, int base) const {
@@ -4671,32 +4774,41 @@ struct Parser {
         to.struct_id = sid;
         to.pointers = 1;
         Node assign;
-        if (has_effects(p) && cur_locals != nullptr) {
-            Type held;
-            if (!static_type(p, &held)) held = void_ptr();
-            held.is_ref = false;
-            Local hidden;
-            hidden.name = "__up" + std::to_string(tmp_count++);
-            hidden.type = held;
-            place_local(cur_locals, hidden);
-            assign.kind = Node::Assign;
-            assign.op = TAssign;
-            assign.kids.push_back(node_name(hidden.name));
-            assign.kids.push_back(std::move(p));
-            p = node_name(hidden.name);
-        }
+        read_once(&p, &assign, "__up");
         Node tern;
         tern.kind = Node::Ternary;
         tern.kids.push_back(p);
         tern.kids.push_back(offset_ptr(p, off, sid));
         tern.kids.push_back(cast_node(to, int_node(0)));
-        if (assign.kind != Node::Assign) return tern;
+        return after_assign(std::move(assign), std::move(tern), to);
+    }
+    // For a value the caller reads twice: when *p has side effects (and there is a function to hold a local), the store
+    // of its value into a hidden local (named from prefix) goes to *assign and *p becomes that local's name, so it is
+    // computed once ([expr.call] 7 and the like). *assign is left as it is otherwise.
+    void read_once(Node* p, Node* assign, const char* prefix) {
+        if (!has_effects(*p) || cur_locals == nullptr) return;
+        Type held;
+        if (!static_type(*p, &held)) held = void_ptr();
+        held.is_ref = false;
+        Local hidden;
+        hidden.name = prefix + std::to_string(tmp_count++);
+        hidden.type = held;
+        place_local(cur_locals, hidden);
+        assign->kind = Node::Assign;
+        assign->op = TAssign;
+        assign->kids.push_back(node_name(hidden.name));
+        assign->kids.push_back(std::move(*p));
+        *p = node_name(hidden.name);
+    }
+    // `(assign, value)` of type t when read_once made a store, else value.
+    static Node after_assign(Node assign, Node value, const Type& t) {
+        if (assign.kind != Node::Assign) return value;
         Node comma;
         comma.kind = Node::Binary;
         comma.op = TComma;
-        comma.type = to;
+        comma.type = t;
         comma.kids.push_back(std::move(assign));
-        comma.kids.push_back(std::move(tern));
+        comma.kids.push_back(std::move(value));
         return comma;
     }
     // True when `value` is a pointer (or an array) to one arithmetic type and `to` a pointer to another, so no implicit
@@ -4839,9 +4951,20 @@ struct Parser {
             *value = offset_ptr_checked(std::move(*value), up, to.struct_id);
             return;
         }
+        int vk = 0;
+        int vrel = 0;
+        if (up < 0 && vbase_route(from.struct_id, to.struct_id, &vk, &vrel)) {
+            *value = vbase_ptr(std::move(*value), from.struct_id, vk, vrel, to.struct_id, true);  // Round 40
+            return;
+        }
         if (!down || up == 0) return;
         const int back = base_offset(to.struct_id, from.struct_id);
         if (back > 0) *value = offset_ptr_checked(std::move(*value), -back, to.struct_id);
+        if (back < 0 && vbase_route(to.struct_id, from.struct_id, &vk, &vrel)) {
+            vbase_down_cast_ = true;
+            error = "a cast from the virtual base " + structs[static_cast<size_t>(from.struct_id)].name + " to " +
+                    structs[static_cast<size_t>(to.struct_id)].name + " ([expr.static.cast] 11)";
+        }
     }
     // `return value;` of an object of class type t: whether the result must be copy-constructed from it (Round 31). Not
     // for a call or another prvalue (it is made in the result's place), a hidden temporary of this statement, or a
@@ -5438,10 +5561,11 @@ struct Parser {
     // not of class type; arrays of objects count by their element class.
     std::vector<int> part_classes(const StructDef& def, int self) const {
         std::vector<int> out;
+        for (int w : def.vbases) out.push_back(w);  // Round 40
         for (const StructDef::BaseInfo& bi : def.bases) out.push_back(bi.sid);
         for (size_t fi = def.base_fields; fi < def.fields.size(); ++fi) {
             const Field& f = def.fields[fi];
-            if (f.name.compare(0, 6, "__vptr") == 0) continue;
+            if (f.name.compare(0, 6, "__vptr") == 0 || f.vb >= 0) continue;
             const Type& ft = f.type;
             if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && ft.struct_id >= 0 && ft.struct_id != self)
                 out.push_back(ft.struct_id);
@@ -5468,7 +5592,9 @@ struct Parser {
             if (is_move_param(m, self)) user_move = true;
         }
         const std::vector<int> parts = part_classes(*def, self);
-        bool any_assign = false;
+        // A class with virtual bases is never assigned by its bytes (Round 40): they would overwrite the table pointer
+        // and the parts of a larger object that it is a base of.
+        bool any_assign = !def->vbases.empty();
         bool copy_assignable = true;
         bool move_assign_needed = false;
         bool any_move_ctor = false;
@@ -5958,6 +6084,199 @@ struct Parser {
         return true;
     }
 
+    // ---- virtual bases (Round 40; ISO/IEC 14882 [class.mi] 4-6, [class.base.init] 13, [class.dtor] 13) ----
+    // A virtual base is one subobject of the whole object, shared by every base that names it virtual. Layout (own, in the
+    // shape of Microsoft's public description): the class's non-virtual part first (its non-virtual bases, then a pointer
+    // to its virtual base table, "__vptrvb", then its members), then each virtual base's non-virtual part, in the order
+    // they are made. A class derived from this one holds only the non-virtual part (nv_size).
+    static int nv_size_of(const StructDef& d) { return d.vbases.empty() ? d.size : d.nv_size; }
+    static int nv_align_of(const StructDef& d) { return d.vbases.empty() ? d.align : d.nv_align; }
+    bool any_vbases(const std::vector<int>& ids) const {
+        for (int id : ids)
+            if (id >= 0 && !structs[static_cast<size_t>(id)].vbases.empty()) return true;
+        return false;
+    }
+    static int vb_index(const StructDef& d, int sid) {
+        for (size_t k = 0; k < d.vbases.size(); ++k)
+            if (d.vbases[k] == sid) return static_cast<int>(k);
+        return -1;
+    }
+    bool has_vbases(int sid) const {
+        return sid >= 0 && static_cast<size_t>(sid) < structs.size() && !structs[static_cast<size_t>(sid)].vbases.empty();
+    }
+    // From the base list: the virtual bases in the order they are made ([class.base.init] 13.1: a depth-first
+    // left-to-right walk of the graph of bases, each virtual base where the walk leaves it), the member functions of the
+    // direct virtual bases (reached through the virtual base's subobject: this_vb, vt_vb), and one table for each table
+    // pointer inside a virtual base, with the overriders the bases already chose.
+    bool collect_vbases(StructDef* def, const std::vector<int>& all, const std::vector<bool>& virt) {
+        def->cxx = true;
+        for (size_t k = 0; k < all.size(); ++k) {
+            const StructDef& b = structs[static_cast<size_t>(all[k])];
+            if (b.incomplete) {
+                error = "base class " + b.name + " is incomplete";
+                return false;
+            }
+            for (int w : b.vbases)
+                if (vb_index(*def, w) < 0) def->vbases.push_back(w);
+            if (k < virt.size() && virt[k]) {
+                for (int had : def->direct_vbases)
+                    if (had == all[k]) {
+                        error = "the same base class twice";
+                        return false;
+                    }
+                if (vb_index(*def, all[k]) < 0) def->vbases.push_back(all[k]);
+                def->direct_vbases.push_back(all[k]);
+            }
+        }
+        for (int xid : def->direct_vbases) {
+            const StructDef& x = structs[static_cast<size_t>(xid)];
+            for (Method m : x.methods) {
+                if (m.name == "<ctor>" || m.name == "<dtor>") continue;
+                if (m.this_sid < 0) m.this_sid = m.owner;
+                if (m.vt_sid < 0) m.vt_sid = m.owner;
+                if (!m.is_static && m.this_vb < 0) m.this_vb = xid;
+                if (m.is_virtual && m.vt_vb < 0) {
+                    m.vt_vb = xid;
+                    m.vt_rel = m.vt_adj;
+                    m.vt_adj = 0;
+                }
+                bool dup = false;
+                for (const Method& have : def->methods)
+                    if (have.name == m.name && have.params.size() == m.params.size() && have.is_const == m.is_const &&
+                        param_sig(have.params) == param_sig(m.params) &&
+                        (!(m.is_virtual && have.is_virtual) ||
+                         (have.vt_vb == m.vt_vb && have.vt_rel == m.vt_rel && have.slot == m.slot)))
+                        dup = true;
+                if (dup) continue;
+                m.body_at = 0;
+                def->methods.push_back(std::move(m));
+            }
+            for (const auto& st : x.statics) def->statics.insert(st);
+        }
+        for (int w : def->vbases) {
+            const StructDef& ws = structs[static_cast<size_t>(w)];
+            if (ws.poly) {
+                StructDef::SecTable t;
+                t.sid = w;
+                t.vb = w;
+                t.slots = ws.vtable;
+                for (const Method& bm : ws.methods)
+                    if (bm.name == "<dtor>" && bm.is_virtual && bm.vt_adj == 0 && bm.vt_vb < 0) t.dtor_slot = bm.slot;
+                t.ovr.resize(t.slots.size());
+                def->sec_tables.push_back(std::move(t));
+            }
+            for (const StructDef::SecTable& st : ws.sec_tables) {
+                if (st.vb >= 0) continue;  // a table of w's own virtual bases: one of def's vbases, made in its turn
+                StructDef::SecTable t = st;
+                t.vb = w;
+                t.vb_rel = st.off;
+                t.off = 0;
+                t.ovr.assign(t.slots.size(), StructDef::SecTable::Ovr{});
+                def->sec_tables.push_back(std::move(t));
+            }
+        }
+        // The overriders each base already has for a virtual base's slots, moved to this class's frame.
+        for (size_t k = 0; k < all.size(); ++k) {
+            const bool is_v = k < virt.size() && virt[k];
+            const int bid = all[k];
+            int boff = 0;
+            for (const StructDef::BaseInfo& bi : def->bases)
+                if (bi.sid == bid) boff = bi.off;
+            for (const StructDef::SecTable& st : structs[static_cast<size_t>(bid)].sec_tables) {
+                if (st.vb < 0) continue;
+                for (StructDef::SecTable& mine : def->sec_tables) {
+                    if (mine.vb != st.vb || mine.vb_rel != st.vb_rel) continue;
+                    for (size_t j = 0; j < st.ovr.size() && j < mine.ovr.size(); ++j) {
+                        if (st.ovr[j].target.empty()) continue;
+                        StructDef::SecTable::Ovr o = st.ovr[j];
+                        if (o.x_vb < 0) {
+                            if (is_v) o.x_vb = bid;
+                            else o.rel += boff;
+                        }
+                        mine.ovr[j] = o;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+    // When the non-virtual part is laid out: each virtual base after it at the next offset its alignment allows, and
+    // their members as members of this class (Field::vb) at their places in a complete object.
+    void layout_vbases(StructDef* def) {
+        def->nv_size = def->size;
+        def->nv_align = def->align;
+        int align = def->align;
+        int at = def->size;
+        def->vb_off.clear();
+        for (int w : def->vbases) {
+            const StructDef& ws = structs[static_cast<size_t>(w)];
+            const int a = std::max(1, nv_align_of(ws));
+            at = (at + a - 1) / a * a;
+            def->vb_off.push_back(at);
+            at += std::max(1, nv_size_of(ws));
+            if (a > align) align = a;
+        }
+        def->align = align;
+        def->size = (at + align - 1) / align * align;
+        for (size_t fi = def->base_fields; fi < def->fields.size(); ++fi)
+            if (def->fields[fi].name == "__vptrvb" && def->fields[fi].vb < 0) def->vbptr = def->fields[fi].offset;
+        for (size_t k = 0; k < def->vbases.size(); ++k)
+            for (Field f : structs[static_cast<size_t>(def->vbases[k])].fields) {
+                if (f.vb >= 0) continue;
+                f.vb = static_cast<int>(k);
+                f.vb_rel = f.offset;
+                f.offset += def->vb_off[k];
+                if (f.name.compare(0, 6, "__vptr") == 0) f.name = "__vptr" + std::to_string(f.offset) + "@vb";
+                def->fields.push_back(f);
+            }
+    }
+    // When every member function is declared: the virtual bases' tables get their places and their overriders' adjustor
+    // thunks, and each virtual base table pointer in a complete object gets its table (vbptr_stores, the tables as
+    // read-only data of this file).
+    void resolve_vb_tables(StructDef* def, int self) {
+        auto off_of = [&](int vb) { return def->vb_off[static_cast<size_t>(vb_index(*def, vb))]; };
+        for (StructDef::SecTable& st : def->sec_tables) {
+            if (st.vb < 0) continue;
+            st.off = off_of(st.vb) + st.vb_rel;
+            for (size_t j = 0; j < st.ovr.size() && j < st.slots.size(); ++j) {
+                const StructDef::SecTable::Ovr& o = st.ovr[j];
+                if (o.target.empty()) continue;
+                const int obj = (o.x_vb < 0 ? 0 : off_of(o.x_vb)) + o.rel;
+                const std::string& owner_sym =
+                    o.owner == self ? def->symname() : structs[static_cast<size_t>(o.owner)].symname();
+                st.slots[j] = st.off == obj ? o.target : adjustor_thunk_for(owner_sym, o.access, o.target, st.off - obj, o.rdx);
+            }
+        }
+        def->vbptr_stores.clear();
+        std::vector<std::pair<int, int>> walk{{self, 0}};  // (class, offset in the complete object)
+        for (size_t k = 0; k < def->vbases.size(); ++k) walk.push_back({def->vbases[k], def->vb_off[k]});
+        std::set<std::string> names;
+        for (size_t i = 0; i < walk.size(); ++i) {
+            const int sid = walk[i].first;
+            const int so = walk[i].second;
+            const StructDef& sd = sid == self ? *def : structs[static_cast<size_t>(sid)];
+            for (const StructDef::BaseInfo& bi : sd.bases) walk.push_back({bi.sid, so + bi.off});
+            if (sd.vbptr < 0) continue;
+            std::vector<int> entries{-sd.vbptr};
+            for (int w : sd.vbases) entries.push_back(off_of(w) - (so + sd.vbptr));
+            // ??_8C@@7B@ for the class's own table, ??_8C@@7BB@@ for a base's (Microsoft's names for vbtables).
+            std::string sym = "??_8" + def->symname() + "@@7B" + (sid == self && so == 0 ? std::string("@") : sd.symname() + "@@");
+            if (names.count(sym) > 0) sym += "$" + std::to_string(so);
+            names.insert(sym);
+            Global table;
+            table.name = sym;
+            table.type.base = 1;
+            table.type.array_len = static_cast<int>(entries.size());
+            table.bss = false;
+            table.is_static = true;
+            table.dynamic = true;
+            for (int e : entries)
+                for (int b = 0; b < 4; ++b) table.init_bytes.push_back(static_cast<uint8_t>(static_cast<uint32_t>(e) >> (8 * b)));
+            globals.push_back(std::move(table));
+            def->vbptr_stores.push_back({so + sd.vbptr, sym});
+        }
+    }
+
     bool add_method(StructDef* def, int self, Method m) {
         m.owner = self;
         m.this_adj = 0;
@@ -5970,6 +6289,8 @@ struct Parser {
         // Virtual functions of the same signature in the bases that are not at offset 0 ([class.virtual] 2: this
         // function overrides each of them): their slots in the secondary tables get an adjustor thunk below.
         std::vector<std::pair<int, int>> sec_overrides;  // (subobject offset, slot)
+        // The slots in tables of virtual bases (Round 40): (the virtual base, the table's offset inside it, slot).
+        std::vector<std::array<int, 3>> vb_overrides;
         std::vector<size_t> sec_entries;
         for (size_t i = 0; i < def->methods.size(); ++i)
             if (def->methods[i].name == m.name && def->methods[i].params.size() == m.params.size()) {
@@ -5980,7 +6301,12 @@ struct Parser {
                 } else if (m.name != "<dtor>") {
                     same = param_sig(def->methods[i].params) == new_sig && def->methods[i].is_const == m.is_const;
                 }
-                if (same && def->methods[i].is_virtual && def->methods[i].vt_adj != 0) {
+                if (same && def->methods[i].is_virtual && def->methods[i].vt_vb >= 0) {
+                    vb_overrides.push_back({def->methods[i].vt_vb, def->methods[i].vt_rel, def->methods[i].slot});
+                    sec_entries.push_back(i);
+                    if (found < def->methods.size() && def->methods[found].is_virtual) continue;
+                }
+                else if (same && def->methods[i].is_virtual && def->methods[i].vt_adj != 0) {
                     sec_overrides.push_back({def->methods[i].vt_adj, def->methods[i].slot});
                     sec_entries.push_back(i);
                     if (found < def->methods.size() && def->methods[found].is_virtual) continue;  // keep the first base's
@@ -5993,14 +6319,26 @@ struct Parser {
             m.slot = def->methods[found].slot;
             m.vt_adj = def->methods[found].vt_adj;
             m.vt_sid = def->methods[found].vt_sid;
+            m.vt_vb = def->methods[found].vt_vb;
+            m.vt_rel = def->methods[found].vt_rel;
         }
         // A destructor overrides the virtual destructor of every base that has one ([class.dtor] 13).
         if (m.name == "<dtor>")
             for (const StructDef::SecTable& st : def->sec_tables)
                 if (st.dtor_slot >= 0) {
                     m.is_virtual = true;
-                    sec_overrides.push_back({st.off, st.dtor_slot});
+                    if (st.vb >= 0) vb_overrides.push_back({st.vb, st.vb_rel, st.dtor_slot});
+                    else sec_overrides.push_back({st.off, st.dtor_slot});
                 }
+        if (m.name == "<dtor>" && m.is_virtual && !def->poly && m.vt_vb < 0 && !vb_overrides.empty()) {
+            // Virtual only through a virtual base's table (Round 40): called through that table, and no table of this
+            // class's own is made for it (this may run after the layout, which a new table pointer would change).
+            m.vt_vb = vb_overrides.front()[0];
+            m.vt_rel = vb_overrides.front()[1];
+            m.slot = vb_overrides.front()[2];
+            for (const StructDef::SecTable& st : def->sec_tables)
+                if (st.vb == m.vt_vb && st.vb_rel == m.vt_rel) m.vt_sid = st.sid;
+        }
         // The other entries of this signature are replaced by this one (only the entry kept is found by a call).
         for (size_t k = sec_entries.size(); k-- > 0;) {
             const size_t i = sec_entries[k];
@@ -6008,7 +6346,7 @@ struct Parser {
             def->methods.erase(def->methods.begin() + static_cast<std::ptrdiff_t>(i));
             if (found < def->methods.size() && found > i) --found;
         }
-        if (m.is_virtual && m.vt_adj == 0) {
+        if (m.is_virtual && m.vt_adj == 0 && m.vt_vb < 0) {
             if (!def->poly) {
                 if (def->base >= 0) {
                     error = "a virtual function in a class derived from a class without virtual functions is not supported";
@@ -6034,8 +6372,20 @@ struct Parser {
         if (!m.tsym.empty()) m.qname += "<" + m.tsym + ">";  // a constructor template instance
         m.symbol = cxx_method_symbol(structs, *def, m);
         const std::string target = m.pure ? "" : m.name == "<dtor>" ? sdd_symbol(*def, m) : m.symbol;
-        if (m.is_virtual && m.vt_adj == 0)
+        if (m.is_virtual && m.vt_adj == 0 && m.vt_vb < 0)
             def->vtable[static_cast<size_t>(m.slot)] = target;
+        for (const auto& ov : vb_overrides)
+            for (StructDef::SecTable& st : def->sec_tables)
+                if (st.vb == ov[0] && st.vb_rel == ov[1] && ov[2] >= 0 && ov[2] < static_cast<int>(st.ovr.size())) {
+                    // Made into an adjustor thunk when the class's layout is known (resolve_vb_tables).
+                    StructDef::SecTable::Ovr& o = st.ovr[static_cast<size_t>(ov[2])];
+                    o = StructDef::SecTable::Ovr{};
+                    o.target = target;
+                    o.owner = self;
+                    o.access = m.access;
+                    o.rdx = m.name != "<dtor>" && m.ret.base == 3 && m.ret.pointers == 0 && !m.ret.is_ref &&
+                            !m.ret.is_array() && !fits_register(m.ret);
+                }
         for (const auto& ov : sec_overrides)
             for (StructDef::SecTable& st : def->sec_tables)
                 if (st.off == ov.first && ov.second >= 0 && ov.second < static_cast<int>(st.slots.size()))
@@ -6051,21 +6401,33 @@ struct Parser {
     // the target's with the access letter replaced by W (public), O (protected) or G (private) and the adjustment as a
     // decorated number, as Microsoft decorates virtual adjustor thunks. One per file (an internal symbol).
     std::string adjustor_thunk(const StructDef& def, const Method& m, const std::string& target, int adj) {
+        // A class result returned through memory: its address is the first argument and this the second.
+        const bool rdx = m.name != "<dtor>" && m.ret.base == 3 && m.ret.pointers == 0 && !m.ret.is_ref &&
+                         !m.ret.is_array() && !fits_register(m.ret);
+        return adjustor_thunk_for(def.symname(), m.access, target, adj, rdx);
+    }
+    // The same from the parts (Round 40: a virtual base's slot is made again by each class derived further, where only
+    // the overrider's class, access and symbol are kept). A negative adjustment (the overrider's object is after the
+    // table's subobject, as a virtual base can be) is decorated with '?' in front, as Microsoft writes a negative number.
+    std::string adjustor_thunk_for(const std::string& owner_sym, char member_access, const std::string& target, int adj,
+                                   bool rdx) {
         std::string sym = target;
-        const std::string scope = "@" + def.symname() + "@@";
+        const std::string scope = "@" + owner_sym + "@@";
         const size_t at_scope = sym.find(scope);
         size_t letter = at_scope == std::string::npos ? std::string::npos : at_scope + scope.size();
         // ??_GC@@UEAA...: the scalar deleting destructor's name starts with the class itself.
-        if (sym.compare(0, 4, "??_G") == 0 && sym.compare(4, def.symname().size() + 2, def.symname() + "@@") == 0)
-            letter = 4 + def.symname().size() + 2;
-        const char access = m.access == 'A' ? 'G' : m.access == 'I' ? 'O' : 'W';
+        if (sym.compare(0, 4, "??_G") == 0 && sym.compare(4, owner_sym.size() + 2, owner_sym + "@@") == 0)
+            letter = 4 + owner_sym.size() + 2;
+        const char access = member_access == 'A' ? 'G' : member_access == 'I' ? 'O' : 'W';
         std::string num;
-        if (adj >= 1 && adj <= 10) {
-            num = std::string(1, static_cast<char>('0' + adj - 1));
+        const unsigned mag = static_cast<unsigned>(adj < 0 ? -adj : adj);
+        if (mag >= 1 && mag <= 10) {
+            num = std::string(1, static_cast<char>('0' + mag - 1));
         } else {
-            for (unsigned v = static_cast<unsigned>(adj); v != 0; v >>= 4) num.insert(num.begin(), static_cast<char>('A' + (v & 15u)));
+            for (unsigned v = mag; v != 0; v >>= 4) num.insert(num.begin(), static_cast<char>('A' + (v & 15u)));
             num += "@";
         }
+        if (adj < 0) num.insert(num.begin(), '?');
         if (letter != std::string::npos && letter < sym.size()) sym = sym.substr(0, letter) + access + num + sym.substr(letter + 1);
         else sym = "__okay_thunk" + std::to_string(adj) + "_" + sym;
         for (const Thunk& t : thunks)
@@ -6074,9 +6436,7 @@ struct Parser {
         t.symbol = sym;
         t.target = target;
         t.adj = adj;
-        // A class result returned through memory: its address is the first argument and this the second.
-        t.rdx = m.name != "<dtor>" && m.ret.base == 3 && m.ret.pointers == 0 && !m.ret.is_ref && !m.ret.is_array() &&
-                !fits_register(m.ret);
+        t.rdx = rdx;
         thunks.push_back(t);
         return sym;
     }
@@ -6241,7 +6601,14 @@ struct Parser {
         }
     }
     bool parse_struct_body(bool as_union, std::string name, int* out_id, bool is_class = false,
-                           const std::vector<int>& base_ids = {}) {
+                           const std::vector<int>& all_base_ids = {}, const std::vector<bool>& base_virt = {}) {
+        // The bases written `virtual` (Round 40) are kept apart: `base_ids` are the others, which are laid out in place.
+        std::vector<int> base_ids;
+        std::vector<int> virt_ids;
+        for (size_t k = 0; k < all_base_ids.size(); ++k) {
+            if (k < base_virt.size() && base_virt[k]) virt_ids.push_back(all_base_ids[k]);
+            else base_ids.push_back(all_base_ids[k]);
+        }
         struct NestGuard {
             int& n;
             explicit NestGuard(int& x) : n(x) { ++n; }
@@ -6315,7 +6682,12 @@ struct Parser {
             const StructDef& base = structs[static_cast<size_t>(base_id)];
             def.base = base_id;
             def.cxx = true;
-            def.fields = base.fields;
+            // Only the base's own part (Round 40): the members of its virtual bases are this class's, added at its end.
+            for (Field f : base.fields) {
+                if (f.vb >= 0) continue;
+                if (f.name == "__vptrvb") f.name = "__vptrvb@" + std::to_string(f.offset);  // the base's vbptr
+                def.fields.push_back(f);
+            }
             def.poly = base.poly;
             def.methods = base.methods;
             // Constructors are not inherited.
@@ -6324,9 +6696,10 @@ struct Parser {
             for (Method& inherited : def.methods) inherited.body_at = 0;
             def.vtable = base.vtable;
             def.statics = base.statics;
-            def.sec_tables = base.sec_tables;
-            def.bases_size = base.size;
-            def.align = base.align;
+            for (const StructDef::SecTable& st : base.sec_tables)
+                if (st.vb < 0) def.sec_tables.push_back(st);  // the virtual bases' tables are made again below
+            def.bases_size = nv_size_of(base);
+            def.align = nv_align_of(base);
             StructDef::BaseInfo first;
             first.sid = base_id;
             first.f0 = 0;
@@ -6349,13 +6722,14 @@ struct Parser {
                     error = "the same base class twice";
                     return false;
                 }
-            const int balign = base.align < 1 ? 1 : base.align;
+            const int balign = std::max(1, nv_align_of(base));
             const int off = (def.bases_size + balign - 1) / balign * balign;
             StructDef::BaseInfo info;
             info.sid = bid;
             info.off = off;
             info.f0 = def.fields.size();
             for (Field f : base.fields) {
+                if (f.vb >= 0) continue;  // a member of the base's virtual base (Round 40): added with this class's
                 f.offset += off;
                 // The base's table pointer keeps a name of its own ("__vptr16"): "__vptr" is the class's own, at offset 0.
                 if (f.name.compare(0, 6, "__vptr") == 0) f.name = "__vptr" + std::to_string(f.offset);
@@ -6374,8 +6748,9 @@ struct Parser {
                 m.body_at = 0;
                 if (m.this_sid < 0) m.this_sid = m.owner;
                 if (m.vt_sid < 0) m.vt_sid = m.owner;
-                if (!m.is_static) m.this_adj += off;
-                if (m.is_virtual) m.vt_adj += off;
+                // A function reached through a virtual base keeps its place relative to that base (Round 40).
+                if (!m.is_static && m.this_vb < 0) m.this_adj += off;
+                if (m.is_virtual && m.vt_vb < 0) m.vt_adj += off;
                 def.methods.push_back(std::move(m));
             }
             for (const auto& st : base.statics) def.statics.insert(st);
@@ -6389,11 +6764,15 @@ struct Parser {
                 def.sec_tables.push_back(std::move(table));
             }
             for (StructDef::SecTable table : base.sec_tables) {
+                if (table.vb >= 0) continue;  // made again below (Round 40)
                 table.off += off;
                 def.sec_tables.push_back(std::move(table));
             }
-            def.bases_size = off + base.size;
-            if (base.align > def.align) def.align = base.align;
+            def.bases_size = off + nv_size_of(base);
+            if (nv_align_of(base) > def.align) def.align = nv_align_of(base);
+        }
+        if (!virt_ids.empty() || any_vbases(base_ids)) {
+            if (!collect_vbases(&def, all_base_ids, base_virt)) return false;
         }
         // Keep the bases in declaration order (construction order, [class.base.init] 13).
         if (base_ids.size() > 1) {
@@ -6404,6 +6783,14 @@ struct Parser {
             def.bases = ordered;
         }
         def.base_fields = def.fields.size();
+        if (!def.vbases.empty()) {
+            // The pointer to this class's virtual base table (Round 40): the first of its own members.
+            Field vbptr;
+            vbptr.name = "__vptrvb";
+            vbptr.type.base = 0;
+            vbptr.type.pointers = 1;
+            def.fields.push_back(vbptr);
+        }
         const size_t enums_from = enums_declared.size();
         const size_t enum_types_from = enum_types_declared.size();
         int self = -1;
@@ -6448,10 +6835,10 @@ struct Parser {
             Type old{};
         };
         std::vector<ScopedTd> scoped_tds;
-        if (base_id >= 0) {
+        if (!all_base_ids.empty()) {
             // The member types of the base classes are names in this class too ([class.member.lookup]).
-            def.tdefs = structs[static_cast<size_t>(base_id)].tdefs;
-            for (int bid : base_ids)
+            if (base_id >= 0) def.tdefs = structs[static_cast<size_t>(base_id)].tdefs;
+            for (int bid : all_base_ids)
                 for (const auto& td : structs[static_cast<size_t>(bid)].tdefs) def.tdefs.insert(td);
             for (const auto& td : def.tdefs) {
                 ScopedTd saved_td;
@@ -7016,6 +7403,7 @@ struct Parser {
         if (def.align_req > align) align = def.align_req;
         def.align = align;
         def.size = (offset + align - 1) & ~(align - 1);
+        if (!def.vbases.empty()) layout_vbases(&def);
         // A class that has a base or a member needing construction or destruction, and declares no
         // such function itself, gets one that only runs those of its parts.
         {
@@ -7029,11 +7417,13 @@ struct Parser {
             bool user_copy = false;
             for (const Method& m : def.methods)
                 if (is_copy_param(m, self)) user_copy = true;
-            bool part_copies = def.base >= 0 && class_has_copy(def.base);
+            // A class with virtual bases is never copied by its bytes (Round 40; see implicit_special_members).
+            bool part_copies = (def.base >= 0 && class_has_copy(def.base)) || !def.vbases.empty();
             for (const StructDef::BaseInfo& bi : def.bases)
                 if (class_has_copy(bi.sid)) part_copies = true;
             for (size_t fi = def.base_fields; fi < def.fields.size(); ++fi) {
                 const Type& ft = def.fields[fi].type;
+                if (def.fields[fi].vb >= 0) continue;
                 // An array of objects with a copy constructor counts too (Round 38; its bytes were copied before).
                 if (ft.base == 3 && ft.pointers == 0 && !ft.is_ref && (!ft.is_array() || ft.array_len > 0) &&
                     ft.struct_id >= 0 && ft.struct_id != self && class_has_copy(ft.struct_id))
@@ -7081,6 +7471,7 @@ struct Parser {
             }
             if (!inherit_ctors(&def, self)) return false;
         }
+        if (!def.vbases.empty()) resolve_vb_tables(&def, self);
         if (def.poly) {
             def.vtable_sym = "??_7" + def.symname() + "@@6B@";
             Global table;
@@ -7419,10 +7810,13 @@ struct Parser {
     bool parts_default_constructible(const StructDef& d, int self) const {
         for (const StructDef::BaseInfo& bi : d.bases)
             if (class_needs_ctor(structs[static_cast<size_t>(bi.sid)]) && !takes_no_args(bi.sid)) return false;
+        for (int w : d.vbases)
+            if (class_needs_ctor(structs[static_cast<size_t>(w)]) && !takes_no_args(w)) return false;
         if (d.base >= 0 && class_needs_ctor(structs[static_cast<size_t>(d.base)]) && !takes_no_args(d.base)) return false;
         for (size_t fi = d.base_fields; fi < d.fields.size(); ++fi) {
             const Field& f = d.fields[fi];
             const Type& ft = f.type;
+            if (f.vb >= 0) continue;
             if (ft.base != 3 || ft.pointers != 0 || ft.is_ref || ft.struct_id < 0 || ft.struct_id == self) continue;
             if (f.init_at >= 0 || f.init_zero) continue;
             if (class_needs_ctor(structs[static_cast<size_t>(ft.struct_id)]) && !takes_no_args(ft.struct_id)) return false;
@@ -7461,6 +7855,8 @@ struct Parser {
 
     static int find_field_named(const StructDef& d, const std::string& name) {
         for (size_t i = d.fields.size(); i-- > 0;)  // the last: a member hides a base's member of the same name
+            if (d.fields[i].name == name && d.fields[i].vb < 0) return static_cast<int>(i);
+        for (size_t i = d.fields.size(); i-- > 0;)  // a member of a virtual base (Round 40), when no other has the name
             if (d.fields[i].name == name) return static_cast<int>(i);
         return -1;
     }
@@ -7526,6 +7922,21 @@ struct Parser {
             d.kids.push_back(std::move(p));
             return d;
         };
+        // The virtual bases first (Round 40), each found through the object's own table on both sides. A base with
+        // virtual bases assigns them again ([class.copy.assign] 12 leaves it unspecified whether a virtual base is
+        // assigned more than once).
+        for (size_t k = 0; k < def.vbases.size(); ++k) {
+            const int w = def.vbases[k];
+            if (has_any_assign(w)) {
+                Node target = deref(base_subobject(node_name("this"), cls, w));
+                Node source = deref(base_subobject(node_addr(node_name("__o")), cls, w));
+                if (!call_assign(w, std::move(target), source_part(std::move(source)))) return false;
+            } else {
+                for (const Field& f : def.fields)
+                    if (f.vb == static_cast<int>(k) && f.name.compare(0, 6, "__vptr") != 0)
+                        byte_copy(node_this_field(f.name), other_field(f.name));
+            }
+        }
         for (const StructDef::BaseInfo& bi : def.bases) {
             if (has_any_assign(bi.sid)) {
                 Node target = deref(bi.off == 0 ? node_name("this") : offset_ptr(node_name("this"), bi.off, bi.sid));
@@ -7539,7 +7950,7 @@ struct Parser {
         }
         for (size_t fi = def.base_fields; fi < def.fields.size(); ++fi) {
             const Field& field = def.fields[fi];
-            if (field.name.compare(0, 6, "__vptr") == 0) continue;
+            if (field.name.compare(0, 6, "__vptr") == 0 || field.vb >= 0) continue;
             const Type& ft = field.type;
             const bool obj = ft.base == 3 && ft.pointers == 0 && !ft.is_ref && ft.struct_id >= 0 && ft.struct_id != cls &&
                              has_any_assign(ft.struct_id);
@@ -7562,6 +7973,133 @@ struct Parser {
         fn->body = std::move(block);
         return true;
     }
+    // ---- constructors and destructors of a class with virtual bases (Round 40) ----
+    // Only the constructor of the complete object makes the virtual bases ([class.base.init] 7, 13.1) and only its
+    // destructor destroys them ([class.dtor] 13). Own convention (Microsoft passes a flag argument instead): a class with
+    // virtual bases holds a pointer, so its objects are 8-byte aligned, and a constructor or destructor called for a base
+    // subobject gets `this` with bit 0 set; every other call (a local, new, a member, an array element, the unwinder, the
+    // deleting destructor) passes the plain address and so means the complete object. The function's head takes the bit
+    // off into the hidden local __vbm (1: complete object).
+    Node tag_base_ptr(Node p, int sid) const {
+        if (!has_vbases(sid)) return p;
+        Type bytes;
+        bytes.base = 2;
+        bytes.pointers = 1;
+        Type to;
+        to.base = 3;
+        to.struct_id = sid;
+        to.pointers = 1;
+        Node sum;
+        sum.kind = Node::Binary;
+        sum.op = TPlus;
+        sum.kids.push_back(cast_node(bytes, std::move(p)));
+        sum.kids.push_back(int_node(1));
+        return cast_node(to, std::move(sum));
+    }
+    static Node expr_stmt(Node e) {
+        Node stmt;
+        stmt.kind = Node::ExprStmt;
+        stmt.kids.push_back(std::move(e));
+        return stmt;
+    }
+    // __vbm = ((long long)this & 1) == 0; this = (C*)((long long)this & -2);
+    void vb_entry(int cls, std::vector<Node>* out) const {
+        Type wide;
+        wide.base = 1;
+        wide.wide = true;
+        Type self;
+        self.base = 3;
+        self.struct_id = cls;
+        self.pointers = 1;
+        auto bit_and = [&](long long mask) {
+            Node n;
+            n.kind = Node::Binary;
+            n.op = TAmp;
+            n.kids.push_back(cast_node(wide, node_name("this")));
+            Node m = int_node(mask);
+            m.type = wide;
+            n.kids.push_back(std::move(m));
+            return n;
+        };
+        Node is_whole;
+        is_whole.kind = Node::Binary;
+        is_whole.op = TEq;
+        is_whole.kids.push_back(bit_and(1));
+        is_whole.kids.push_back(int_node(0));
+        Node set_flag;
+        set_flag.kind = Node::Assign;
+        set_flag.op = TAssign;
+        set_flag.kids.push_back(node_name("__vbm"));
+        set_flag.kids.push_back(std::move(is_whole));
+        out->push_back(expr_stmt(std::move(set_flag)));
+        Node set_this;
+        set_this.kind = Node::Assign;
+        set_this.op = TAssign;
+        set_this.kids.push_back(node_name("this"));
+        set_this.kids.push_back(cast_node(self, bit_and(-2)));
+        out->push_back(expr_stmt(std::move(set_this)));
+    }
+    // if (__vbm) { body }
+    static Node vb_if(std::vector<Node> body) {
+        Node block;
+        block.kind = Node::Block;
+        block.kids = std::move(body);
+        Node cond;
+        cond.kind = Node::Name;
+        cond.text = "__vbm";
+        Node branch;
+        branch.kind = Node::If;
+        branch.kids.push_back(std::move(cond));
+        branch.kids.push_back(std::move(block));
+        return branch;
+    }
+    // The table pointer stores of a constructor or destructor: those inside the virtual bases only for a complete object.
+    void vb_vptr_stores(const StructDef& def, std::vector<Node>* out) const {
+        if (def.vbases.empty()) {
+            vptr_stores(def, out);
+            return;
+        }
+        vptr_stores(def, out, 1);
+        std::vector<Node> inside;
+        vptr_stores(def, &inside, 2);
+        if (!inside.empty()) out->push_back(vb_if(std::move(inside)));
+    }
+    // *(void**)((char*)this + off) = (void*)&table, for every virtual base table pointer of a complete object.
+    void vbptr_store_nodes(const StructDef& def, std::vector<Node>* out) const {
+        Type bytes;
+        bytes.base = 2;
+        bytes.pointers = 1;
+        Type slot;
+        slot.base = 0;
+        slot.pointers = 2;
+        Type vp;
+        vp.base = 0;
+        vp.pointers = 1;
+        for (const auto& st : def.vbptr_stores) {
+            Node sum;
+            sum.kind = Node::Binary;
+            sum.op = TPlus;
+            sum.kids.push_back(cast_node(bytes, node_name("this")));
+            sum.kids.push_back(int_node(st.first));
+            Node target;
+            target.kind = Node::Unary;
+            target.op = TStar;
+            target.kids.push_back(cast_node(slot, std::move(sum)));
+            Node store;
+            store.kind = Node::Assign;
+            store.op = TAssign;
+            store.kids.push_back(std::move(target));
+            store.kids.push_back(cast_node(vp, node_addr(node_name(st.second))));
+            out->push_back(expr_stmt(std::move(store)));
+        }
+    }
+    // The virtual base k's subobject of this complete object (its fixed place in a complete object), as the `this` its
+    // constructor or destructor takes: with bit 0 set when it has virtual bases itself (those are this class's to make).
+    Node vb_subobject_this(const StructDef& def, size_t k) const {
+        const int w = def.vbases[k];
+        return tag_base_ptr(offset_ptr(node_name("this"), def.vb_off[k], w), w);
+    }
+
     bool parse_special_body(FuncDecl* fn, int cls, int special, bool implicit, std::vector<Local>* locals) {
         // The body is a "scope" block around the user's block (below): the code generator opens a scope for it, so
         // the parser opens one too, first, and the scope numbers of the locals match the generator's (Round 30:
@@ -7576,6 +8114,16 @@ struct Parser {
         std::vector<Node> pre;
         std::vector<Node> post;
         int eh_held = 0;  // sub-objects recorded for unwinding while the constructor runs
+        int vb_held = 0;  // of those, the virtual bases (recorded for a complete object only; Round 40)
+        // A constructor or destructor of a class with virtual bases starts by reading whether it makes a complete
+        // object (Round 40; see tag_base_ptr). The implicit copy constructor and the delegating one need it too.
+        const bool vb_head = !def.vbases.empty() && (special == 1 || special == 2);
+        if (vb_head) {
+            Local flag;
+            flag.name = "__vbm";
+            flag.type.base = 1;
+            place_local(locals, flag);
+        }
         // What a base or member constructor's call put before its statement (adjust_args materializes an argument:
         // the temporary that `m(w + "!")` passes to std::string's constructor, the copy of a class argument passed by
         // value) goes right before that call (Round 31). Before, it stayed in stmt_pre and ran after the constructor
@@ -7753,6 +8301,40 @@ struct Parser {
                 stmt.kids.push_back(std::move(assign));
                 return stmt;
             };
+            // The virtual bases first, for a complete object only (Round 40, [class.copy.ctor] 14 with [class.base.init]
+            // 13): each from the source's subobject, which is found through the source's own table (the source may be a
+            // base of a larger object).
+            if (!def.vbases.empty()) {
+                std::vector<Node> outer = std::move(pre);
+                pre.clear();
+                vbptr_store_nodes(def, &pre);
+                for (size_t k = 0; k < def.vbases.size(); ++k) {
+                    const int w = def.vbases[k];
+                    Node from = base_subobject(node_addr(node_name("__o")), cls, w);
+                    if ((cur_implicit_move && has_move_ctor(w)) || class_has_copy(w)) {
+                        std::vector<Node> args;
+                        if (cur_implicit_move && has_move_ctor(w)) {
+                            args.push_back(xvalue_of(std::move(from)));
+                        } else {
+                            Node d;
+                            d.kind = Node::Unary;
+                            d.op = TStar;
+                            d.kids.push_back(std::move(from));
+                            args.push_back(std::move(d));
+                        }
+                        Node call;
+                        if (!special_call(w, "<ctor>", vb_subobject_this(def, k), std::move(args), &call)) return false;
+                        push_ctor_call(std::move(call));
+                    } else {
+                        for (const Field& f : def.fields)
+                            if (f.vb == static_cast<int>(k) && f.name.compare(0, 6, "__vptr") != 0)
+                                pre.push_back(assign_field(f.name));
+                    }
+                }
+                Node made = vb_if(std::move(pre));
+                pre = std::move(outer);
+                pre.push_back(std::move(made));
+            }
             // Each base in declaration order ([class.copy.ctor] 14): by its copy constructor, given the base subobject of
             // the source, or field by field.
             for (const StructDef::BaseInfo& bi : def.bases) {
@@ -7761,7 +8343,9 @@ struct Parser {
                     std::vector<Node> args;
                     args.push_back(xvalue_of(offset_ptr(node_addr(node_name("__o")), bi.off, bi.sid)));
                     Node call;
-                    if (!special_call(bi.sid, "<ctor>", bi.off == 0 ? node_name("this") : offset_ptr(node_name("this"), bi.off, bi.sid),
+                    if (!special_call(bi.sid, "<ctor>",
+                                      tag_base_ptr(bi.off == 0 ? node_name("this") : offset_ptr(node_name("this"), bi.off, bi.sid),
+                                                   bi.sid),
                                       std::move(args), &call))
                         return false;
                     push_ctor_call(std::move(call));
@@ -7769,7 +8353,9 @@ struct Parser {
                     std::vector<Node> args;
                     args.push_back(node_name("__o"));
                     Node call;
-                    if (!special_call(bi.sid, "<ctor>", bi.off == 0 ? node_name("this") : offset_ptr(node_name("this"), bi.off, bi.sid),
+                    if (!special_call(bi.sid, "<ctor>",
+                                      tag_base_ptr(bi.off == 0 ? node_name("this") : offset_ptr(node_name("this"), bi.off, bi.sid),
+                                                   bi.sid),
                                       std::move(args), &call))
                         return false;
                     push_ctor_call(std::move(call));
@@ -7778,10 +8364,10 @@ struct Parser {
                         if (def.fields[fi].name.compare(0, 6, "__vptr") != 0) pre.push_back(assign_field(def.fields[fi].name));
                 }
             }
-            vptr_stores(def, &pre);
+            vb_vptr_stores(def, &pre);
             for (size_t fi = def.base_fields; fi < def.fields.size(); ++fi) {
                 const Field& field = def.fields[fi];
-                if (field.name.compare(0, 6, "__vptr") == 0) continue;
+                if (field.name.compare(0, 6, "__vptr") == 0 || field.vb >= 0) continue;
                 const Type& ft = field.type;
                 if (cur_implicit_move && ft.base == 3 && ft.pointers == 0 && !ft.is_ref && !ft.is_array() &&
                     ft.struct_id >= 0 && (has_move_ctor(ft.struct_id) || class_has_copy(ft.struct_id))) {
@@ -7830,10 +8416,63 @@ struct Parser {
             // object (base, table pointer, members), then this body runs.
             Node call;
             begin_init(&inits[0]);
-            if (!special_call(cls, "<ctor>", node_name("this"), std::move(inits[0].args), &call)) return false;
+            Node self = node_name("this");
+            if (vb_head) {
+                // The target makes what this constructor would: a complete object or a base subobject (Round 40).
+                Type bytes;
+                bytes.base = 2;
+                bytes.pointers = 1;
+                Type to;
+                to.base = 3;
+                to.struct_id = cls;
+                to.pointers = 1;
+                Node not_whole;
+                not_whole.kind = Node::Binary;
+                not_whole.op = TMinus;
+                not_whole.kids.push_back(int_node(1));
+                not_whole.kids.push_back(node_name("__vbm"));
+                Node sum;
+                sum.kind = Node::Binary;
+                sum.op = TPlus;
+                sum.kids.push_back(cast_node(bytes, std::move(self)));
+                sum.kids.push_back(std::move(not_whole));
+                self = cast_node(to, std::move(sum));
+            }
+            if (!special_call(cls, "<ctor>", std::move(self), std::move(inits[0].args), &call)) return false;
             push_ctor_call(std::move(call));
             if (!finish_init(&inits[0])) return false;
         } else if (special == 1) {
+            // The virtual bases first, for a complete object only (Round 40, [class.base.init] 13.1): an initializer
+            // naming one is used here; in a base subobject's constructor it is not ([class.base.init] 7).
+            if (!def.vbases.empty()) {
+                std::vector<Node> outer = std::move(pre);
+                pre.clear();
+                vbptr_store_nodes(def, &pre);
+                for (size_t k = 0; k < def.vbases.size(); ++k) {
+                    const int w = def.vbases[k];
+                    const StructDef& ws = structs[static_cast<size_t>(w)];
+                    if (!class_needs_ctor(ws)) continue;
+                    std::vector<Node> args;
+                    Init* vinit = nullptr;
+                    for (Init& init : inits)
+                        if (init.name == ws.name || (!ws.tmpl.empty() && init.name == ws.tmpl)) {
+                            args = init.args;  // (a copy: a base subobject's constructor ignores it, see below)
+                            vinit = &init;
+                        }
+                    Node call;
+                    begin_init(vinit);
+                    if (!special_call(w, "<ctor>", vb_subobject_this(def, k), std::move(args), &call)) return false;
+                    push_ctor_call(std::move(call));
+                    if (!finish_init(vinit)) return false;
+                    if (eh_ && class_needs_dtor(ws)) {
+                        eh_push_object(&pre, vb_subobject_this(def, k), w, 0, locals);
+                        ++vb_held;
+                    }
+                }
+                Node made = vb_if(std::move(pre));
+                pre = std::move(outer);
+                pre.push_back(std::move(made));
+            }
             // The bases in declaration order ([class.base.init] 13), each with the arguments of its initializer.
             for (const StructDef::BaseInfo& bi : def.bases) {
                 if (!class_needs_ctor(structs[static_cast<size_t>(bi.sid)])) continue;
@@ -7846,7 +8485,9 @@ struct Parser {
                         args = std::move(init.args);
                         base_init = &init;
                     }
-                const Node sub = bi.off == 0 ? node_name("this") : offset_ptr(node_name("this"), bi.off, bi.sid);
+                // (A base with virtual bases is told it is a base subobject, Round 40.)
+                const Node sub = tag_base_ptr(bi.off == 0 ? node_name("this") : offset_ptr(node_name("this"), bi.off, bi.sid),
+                                              bi.sid);
                 Node call;
                 begin_init(base_init);
                 if (!special_call(bi.sid, "<ctor>", sub, std::move(args), &call)) return false;
@@ -7857,13 +8498,13 @@ struct Parser {
                     ++eh_held;
                 }
             }
-            vptr_stores(def, &pre);
+            vb_vptr_stores(def, &pre);
             Init* pending_init = nullptr;  // the member made last: its temporaries end before the next one starts
             for (size_t fi = def.base_fields; fi < def.fields.size(); ++fi) {
                 if (!finish_init(pending_init)) return false;
                 pending_init = nullptr;
                 const Field& field = def.fields[fi];
-                if (field.name.compare(0, 6, "__vptr") == 0) continue;
+                if (field.name.compare(0, 6, "__vptr") == 0 || field.vb >= 0) continue;
                 Init* init = nullptr;
                 for (Init& candidate : inits)
                     if (candidate.name == field.name) init = &candidate;
@@ -8056,8 +8697,11 @@ struct Parser {
                     if (init.name == structs[static_cast<size_t>(bi.sid)].name ||
                         (def.bases.size() > 1 && init.name == structs[static_cast<size_t>(bi.sid)].tmpl))
                         known = true;
+                for (int w : def.vbases)  // a virtual base, direct or not ([class.base.init] 2)
+                    if (init.name == structs[static_cast<size_t>(w)].name || init.name == structs[static_cast<size_t>(w)].tmpl)
+                        known = true;
                 for (size_t fi = def.base_fields; fi < def.fields.size(); ++fi)
-                    if (def.fields[fi].name == init.name) known = true;
+                    if (def.fields[fi].name == init.name && def.fields[fi].vb < 0) known = true;
                 std::vector<std::string> path;
                 if (!known && init.args.size() <= 1 && anon_path(cls, init.name, &path)) {
                     // V() : i(0) with i a member of an anonymous union of V ([class.base.init] 2, [class.union.anon]):
@@ -8100,10 +8744,10 @@ struct Parser {
                 }
             }
         } else {
-            vptr_stores(def, &pre);
+            vb_vptr_stores(def, &pre);
             for (size_t fi = def.fields.size(); fi-- > def.base_fields;) {
                 const Field& field = def.fields[fi];
-                if (!obj_needs_dtor(field.type)) continue;
+                if (!obj_needs_dtor(field.type) || field.vb >= 0) continue;
                 Node call;
                 if (field.type.is_array()) {
                     if (!member_array_loop(field, true, "<dtor>", &call)) return false;
@@ -8117,10 +8761,23 @@ struct Parser {
                 const StructDef::BaseInfo& bi = def.bases[bk];
                 if (!class_needs_dtor(structs[static_cast<size_t>(bi.sid)])) continue;
                 Node call;
-                if (!special_call(bi.sid, "<dtor>", bi.off == 0 ? node_name("this") : offset_ptr(node_name("this"), bi.off, bi.sid),
+                if (!special_call(bi.sid, "<dtor>",
+                                  tag_base_ptr(bi.off == 0 ? node_name("this") : offset_ptr(node_name("this"), bi.off, bi.sid),
+                                               bi.sid),
                                   {}, &call))
                     return false;
                 post.push_back(std::move(call));
+            }
+            // Then the virtual bases, in the reverse of the order they were made, for a complete object only (Round 40).
+            if (!def.vbases.empty()) {
+                std::vector<Node> vb_post;
+                for (size_t k = def.vbases.size(); k-- > 0;) {
+                    if (!class_needs_dtor(structs[static_cast<size_t>(def.vbases[k])])) continue;
+                    Node call;
+                    if (!special_call(def.vbases[k], "<dtor>", vb_subobject_this(def, k), {}, &call)) return false;
+                    vb_post.push_back(std::move(call));
+                }
+                if (!vb_post.empty()) post.push_back(vb_if(std::move(vb_post)));
             }
         }
         // What is still there (an initializer stored without a constructor call: `x(f().y)`) runs and ends before the
@@ -8135,17 +8792,23 @@ struct Parser {
         Node block;
         block.kind = Node::Block;
         block.text = "scope";
+        if (vb_head) vb_entry(cls, &block.kids);  // (Round 40) before anything reads this
         for (Node& n : pre) block.kids.push_back(std::move(n));
         if (!implicit) {
             Node user;
             if (!parse_block(&user, locals)) return false;
-            if (eh_held > 0 && contains_return(user)) {
+            if ((eh_held > 0 || vb_held > 0) && contains_return(user)) {
                 error = "a return in a constructor body is not supported with exceptions";
                 return false;
             }
             block.kids.push_back(std::move(user));
         }
         for (int k = 0; k < eh_held; ++k) block.kids.push_back(eh_call("__okay_eh_pop", {}));
+        if (vb_held > 0) {
+            std::vector<Node> pops;
+            for (int k = 0; k < vb_held; ++k) pops.push_back(eh_call("__okay_eh_pop", {}));
+            block.kids.push_back(vb_if(std::move(pops)));
+        }
         for (Node& n : post) block.kids.push_back(std::move(n));
         if (special == 1) {
             Node ret;
@@ -9265,11 +9928,16 @@ struct Parser {
                 }
             }
             std::vector<int> base_ids;
+            std::vector<bool> base_virt;
             if (accept(TColon)) {
                 while (ok) {
+                    bool virt = false;
                     while (is(TIdent) && (cur().text == "public" || cur().text == "private" ||
-                                          cur().text == "protected" || cur().text == "virtual"))
+                                          cur().text == "protected" || cur().text == "virtual")) {
+                        // Round 40: a template's `virtual` base was read as a plain one before.
+                        if (cur().text == "virtual") virt = true;
                         next();
+                    }
                     Type bt;
                     bool imp = false;
                     bool exp = false;
@@ -9278,6 +9946,7 @@ struct Parser {
                         ok = false;
                     } else {
                         base_ids.push_back(bt.struct_id);
+                        base_virt.push_back(virt);
                     }
                     if (!accept(TComma)) break;
                 }
@@ -9288,7 +9957,7 @@ struct Parser {
             }
             // The base class may itself be an instance made just now (A<T> : B<T>), which used and cleared pending_sym.
             pending_sym = sym;
-            if (ok) ok = parse_struct_body(false, key, &id, as_class, base_ids);
+            if (ok) ok = parse_struct_body(false, key, &id, as_class, base_ids, base_virt);
             if (ok) ok = apply_ool_statics(name, id);
             if (had) typedefs[name] = old_type;
             else typedefs.erase(name);

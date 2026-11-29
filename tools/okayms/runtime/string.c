@@ -207,7 +207,8 @@ long strtol(char *s, char **end, int base) { return (long)strtoull(s, end, base)
    limbs to 57 or 58 bits plus a sticky bit, then rounded once. Not read: hexadecimal, "inf", "nan". */
 #define OKAY_BN_LIMBS 160
 #define OKAY_MAX_DIGITS 800
-static void bn_mul_add(unsigned int *a, int *n, unsigned int m, unsigned int add) {
+/* (__okay_bn_mul_add and __okay_bn_shl are shared with printf.c's float formatting, Round 40.) */
+void __okay_bn_mul_add(unsigned int *a, int *n, unsigned int m, unsigned int add) {
     unsigned long long carry;
     int i;
     carry = add;
@@ -221,7 +222,7 @@ static void bn_mul_add(unsigned int *a, int *n, unsigned int m, unsigned int add
         *n = *n + 1;
     }
 }
-static void bn_shl(unsigned int *a, int *n, int bits) {
+void __okay_bn_shl(unsigned int *a, int *n, int bits) {
     int words;
     int b;
     int i;
@@ -326,7 +327,7 @@ double strtod(char *s, char **end) {
         any = 1;
         if (kept > 0 || p[0] != '0') {
             if (kept < OKAY_MAX_DIGITS) {
-                bn_mul_add(num, &nn, 10, (unsigned int)(p[0] - '0'));
+                __okay_bn_mul_add(num, &nn, 10, (unsigned int)(p[0] - '0'));
                 kept = kept + 1;
             } else {
                 if (p[0] != '0') sticky = 1;
@@ -341,7 +342,7 @@ double strtod(char *s, char **end) {
             any = 1;
             if (kept > 0 || p[0] != '0') {
                 if (kept < OKAY_MAX_DIGITS) {
-                    bn_mul_add(num, &nn, 10, (unsigned int)(p[0] - '0'));
+                    __okay_bn_mul_add(num, &nn, 10, (unsigned int)(p[0] - '0'));
                     kept = kept + 1;
                     if (dexp > -100000) dexp = dexp - 1;
                 } else if (p[0] != '0') {
@@ -391,17 +392,17 @@ double strtod(char *s, char **end) {
     /* den = 10^-dexp (or 1) */
     den[0] = 1;
     nd = 1;
-    for (i = 0; i < 0 - dexp; i = i + 1) bn_mul_add(den, &nd, 10, 0);
-    for (i = 0; i < dexp; i = i + 1) bn_mul_add(num, &nn, 10, 0);
+    for (i = 0; i < 0 - dexp; i = i + 1) __okay_bn_mul_add(den, &nd, 10, 0);
+    for (i = 0; i < dexp; i = i + 1) __okay_bn_mul_add(num, &nn, 10, 0);
     /* num * 2^shift / den in [2^56, 2^58) */
     shift = 57 - (bn_bits(num, nn) - bn_bits(den, nd));
-    if (shift > 0) bn_shl(num, &nn, shift);
-    else bn_shl(den, &nd, 0 - shift);
+    if (shift > 0) __okay_bn_shl(num, &nn, shift);
+    else __okay_bn_shl(den, &nd, 0 - shift);
     q = 0;
     for (bit = 58; bit >= 0; bit = bit - 1) {
         nt = nd;
         for (i = 0; i < nd; i = i + 1) t[i] = den[i];
-        bn_shl(t, &nt, bit);
+        __okay_bn_shl(t, &nt, bit);
         if (bn_cmp(num, nn, t, nt) >= 0) {
             bn_sub(num, nn, t, nt);
             q = q | (1ull << bit);

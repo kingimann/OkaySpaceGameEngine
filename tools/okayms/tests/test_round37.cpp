@@ -13,19 +13,7 @@ using okayms_test::Tally;
 const okayms_test::ProgramRun kRun{"r37", {}};
 const okayms_test::ProgramRun kRunEh{"r37", {}, false, true};  // own heap and exception runtime
 
-// Compiles `source` (with the test's own headers) and expects an error that contains `want`.
-void expect_error(Tally& tally, const char* what, const std::string& source, const std::string& want) {
-    okayms::CompileInput in;
-    in.source = source;
-    in.include_paths.push_back("tools/okayms/stdinc");
-    in.include_paths.push_back("stdinc");
-    const auto compiled = okayms::compile_c(in);
-    const bool good = !compiled.ok() && compiled.error.find(want) != std::string::npos;
-    CHECK(tally, good);
-    if (!good)
-        std::fprintf(stderr, "  %s: wanted an error with \"%s\", got %s\n", what, want.c_str(),
-                     compiled.ok() ? "no error" : compiled.error.c_str());
-}
+using okayms_test::expect_error;
 }  // namespace
 
 static const char* kAlloc = okayms_test::bump_alloc();

@@ -3643,6 +3643,47 @@ private:
             err(e.line, e.col, "a structured binding needs a class or an array");
             return bad(e.line, e.col);
         }
+        auto isStd = [&](const char* name) {
+            const std::string a = std::string("std::") + name + "<", b = std::string(name) + "<";
+            return cs->tag.compare(0, a.size(), a) == 0 || cs->tag.compare(0, b.size(), b) == 0;
+        };
+        auto member = [&](std::unique_ptr<Expr> obj, const char* f) {
+            auto m = mkE(Expr::Kind::Member, e);
+            m->text = ".";
+            m->kids.push_back(std::move(obj));
+            m->kids.push_back(mkName(f, e));
+            return m;
+        };
+        if (isStd("tuple")) {
+            // std::tuple is tuple-like ([dcl.struct.bind] p4, [tuple.helper]): name i is get<i>(e),
+            // in our <tuple> the head of the i-th tail (e.__t.__t.__h for i = 2), an lvalue of
+            // element type that reads and writes the hidden variable's element.
+            std::unique_ptr<Expr> at = mkName(var, e);
+            for (int i = 0; i < index; ++i) at = member(std::move(at), "__t");
+            ++quiet_;
+            ET probeT = checkExpr(*member(cloneExpr(*at), "__h"));
+            --quiet_;
+            if (probeT.bad) {
+                err(e.line, e.col, "too many names in a structured binding");
+                return bad(e.line, e.col);
+            }
+            std::unique_ptr<Expr> h = member(std::move(at), "__h");
+            e.kind = h->kind;
+            e.text = h->text;
+            e.kids = std::move(h->kids);
+            return checkExpr(e);
+        }
+        if (isStd("array")) {
+            // std::array<T, N> is tuple-like too ([array.tuple]): name i is element i.
+            auto idx = mkE(Expr::Kind::Int, e);
+            idx->ival = static_cast<std::uint64_t>(index);
+            e.kind = Expr::Kind::Index;
+            e.text.clear();
+            e.kids.clear();
+            e.kids.push_back(member(mkName(var, e), "__e"));
+            e.kids.push_back(std::move(idx));
+            return checkExpr(e);
+        }
         int k = 0;
         for (const Param& f : cs->params) {
             if (!f.mangled.empty() || !f.type || f.type->kind == Type::Kind::Function || f.name.empty() ||

@@ -389,7 +389,7 @@ waits for signing.
 | XInput and Raw Input both see Xbox pads | The same pad twice | Keep the "IG_" rule (exists) and a test |
 | Steam or other remappers | Our driver sees a virtual pad | Documented; prompts follow what we see |
 | Key path regressions on Windows | Players cannot move | Stage 1 first; keyboard suite in CI |
-| WinRT from MinGW | Windows.Gaming.Input may not compile cleanly | Later round, behind a switch; XInput and HID stay the default |
+| WinRT from MinGW | Windows.Gaming.Input may not compile cleanly | Stage 14, behind a switch; XInput and HID stay the default |
 | Scope | 17 stages | Each stage stands alone and ships |
 | Background key reading | Keys typed in another window move the player (suspected) | Stage 1 checks and fixes |
 | Disk and build time | Big builds | Only input targets, `ninja -j2` (rule 20) |

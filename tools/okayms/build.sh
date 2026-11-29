@@ -5,6 +5,7 @@
 # OPT= sets the optimisation of the tools (src/ and cmd/): -O2 by default, so okay-link links the engine's largest
 # programs quickly (the player: about 45 s unoptimised). OPT=-O0 gives the old unoptimised build. The test programs
 # (tests/) stay unoptimised: they only drive the tools.
+# A test program that passes is deleted after it runs (KEEP_TESTS=1 keeps them all); a failing one stays in build/.
 # One file is compiled at a time (disk and CPU stay small).
 set -eu
 cd "$(dirname "$0")"
@@ -79,6 +80,10 @@ for t in tests/test_*.cpp; do
   echo "== ${name} =="
   if ! "build/${name}" "$ROOT"; then
     fail=1
+  elif [ "${KEEP_TESTS:-0}" != "1" ]; then
+    # A passing test program is deleted (each one links all of okay-ms: about 2 GB for all of them, and disk is
+    # tight); a failing one stays for running it again on its own. KEEP_TESTS=1 keeps them all.
+    rm -f "build/${name}"
   fi
 done
 

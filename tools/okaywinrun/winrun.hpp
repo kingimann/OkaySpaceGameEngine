@@ -7,8 +7,9 @@
 // callee-saved registers). The thread block layout is the small part of Microsoft's documented NT_TIB / TEB that
 // okay-ms programs read through GS. Nothing was taken from Wine or any other loader.
 //
-// It is a test tool, not a Windows: only the functions in kernel32.cpp exist, and a program importing anything else is
-// refused before it starts, with the list of what is missing.
+// It is not a Windows: only the functions in its own DLL files exist (kernel32.cpp and the others); see RunOptions for
+// what happens to an import it does not have.
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -22,8 +23,23 @@ struct Export {
     void* address;
 };
 
-// Our own kernel32 (kernel32.cpp). The program's exit code is set by ExitProcess.
+// Every DLL's functions live in their own file (kernel32.cpp, ...), each with one table registered at start-up by a
+// static ExportTable, so files can be added without touching a central list.
+struct ExportTable {
+    const Export* items;
+    size_t count;
+    ExportTable* next;
+    ExportTable(const Export* items, size_t count);
+};
+template <size_t N>
+struct RegisterExports : ExportTable {
+    explicit RegisterExports(const Export (&table)[N]) : ExportTable(table, N) {}
+};
+
+// All registered functions, in one list.
 const std::vector<Export>& BuiltinExports();
+// Our function for dll!name (the DLL name in any case), or null.
+void* FindExport(const std::string& dll, const std::string& name);
 
 // The facts read from a PE32+ file, kept for tests and for --info.
 struct ImageInfo {
@@ -43,7 +59,15 @@ struct ImageInfo {
 // Reads the headers of `bytes`; false and a plain reason in `error` when it is not an x64 PE32+ program.
 bool ReadImage(const std::vector<uint8_t>& bytes, ImageInfo& info, std::string& error);
 
+// How a missing import is handled. Lazy (the default): the program starts, and the import points at a small trap that
+// names the function and ends the program with 127 if it is ever called (MinGW programs import many functions they
+// never call). Strict (OKAY_WINRUN_STRICT=1): refused before the program starts, with the whole list, as Windows does.
+struct RunOptions {
+    bool strict = false;
+};
+
 // Loads and runs the program; returns its exit code, or 127 with `error` set when it cannot be started.
-int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& args, std::string& error);
+int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& args, std::string& error,
+             const RunOptions& options = RunOptions());
 
 }  // namespace okaywinrun

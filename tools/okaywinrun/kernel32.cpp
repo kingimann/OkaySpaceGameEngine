@@ -81,19 +81,16 @@ DWORD WINAPI GetEnvironmentVariableA(const char* name, char* buffer, DWORD size)
     return static_cast<DWORD>(len);
 }
 
+const Export kKernel32Base[] = {
+    {"kernel32.dll", "ExitProcess", reinterpret_cast<void*>(&ExitProcess)},
+    {"kernel32.dll", "GetStdHandle", reinterpret_cast<void*>(&GetStdHandle)},
+    {"kernel32.dll", "WriteFile", reinterpret_cast<void*>(&WriteFile)},
+    {"kernel32.dll", "GetProcessHeap", reinterpret_cast<void*>(&GetProcessHeap)},
+    {"kernel32.dll", "HeapAlloc", reinterpret_cast<void*>(&HeapAlloc)},
+    {"kernel32.dll", "HeapFree", reinterpret_cast<void*>(&HeapFree)},
+    {"kernel32.dll", "GetEnvironmentVariableA", reinterpret_cast<void*>(&GetEnvironmentVariableA)},
+};
+const RegisterExports<sizeof(kKernel32Base) / sizeof(kKernel32Base[0])> gKernel32Base(kKernel32Base);
+
 }  // namespace
-
-const std::vector<Export>& BuiltinExports() {
-    static const std::vector<Export> table = {
-        {"kernel32.dll", "ExitProcess", reinterpret_cast<void*>(&ExitProcess)},
-        {"kernel32.dll", "GetStdHandle", reinterpret_cast<void*>(&GetStdHandle)},
-        {"kernel32.dll", "WriteFile", reinterpret_cast<void*>(&WriteFile)},
-        {"kernel32.dll", "GetProcessHeap", reinterpret_cast<void*>(&GetProcessHeap)},
-        {"kernel32.dll", "HeapAlloc", reinterpret_cast<void*>(&HeapAlloc)},
-        {"kernel32.dll", "HeapFree", reinterpret_cast<void*>(&HeapFree)},
-        {"kernel32.dll", "GetEnvironmentVariableA", reinterpret_cast<void*>(&GetEnvironmentVariableA)},
-    };
-    return table;
-}
-
 }  // namespace okaywinrun

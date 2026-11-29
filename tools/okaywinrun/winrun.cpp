@@ -41,18 +41,6 @@ constexpr uint32_t kScnExecute = 0x20000000, kScnRead = 0x40000000, kScnWrite = 
 constexpr int kRelAbsolute = 0, kRelDir64 = 10;
 constexpr uint64_t kImportByOrdinal = 1ull << 63;
 
-std::string Lower(std::string s) {
-    for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    return s;
-}
-
-void* FindExport(const std::string& dll, const std::string& name) {
-    const std::string d = Lower(dll);
-    for (const Export& e : BuiltinExports())
-        if (d == e.dll && name == e.name) return e.address;
-    return nullptr;
-}
-
 // A crash inside the program: say so in one line (the program's own output is already written), exit like a crash.
 void OnCrash(int sig, siginfo_t* info, void* ctx) {
     char line[160];
@@ -76,6 +64,72 @@ void CatchCrashes() {
 }
 
 }  // namespace
+
+namespace {
+ExportTable*& Head() {
+    static ExportTable* head = nullptr;
+    return head;
+}
+std::string Lower(std::string s) {
+    for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+
+// The trap a missing import points at (lazy mode). Each missing import gets 22 bytes of x64 code of its own:
+//   mov rcx, <address of "dll!name">   (48 B9 imm64)
+//   mov rax, <MissingCalled>           (48 B8 imm64)
+//   jmp rax                            (FF E0)
+// so MissingCalled receives the name as its first argument in the Microsoft convention.
+[[noreturn]] void __attribute__((ms_abi)) MissingCalled(const char* what) {
+    char line[300];
+    const int n = std::snprintf(line, sizeof line, "okay-winrun: the program called %s, which okay-winrun does not have yet\n", what);
+    if (n > 0) { ssize_t w = write(2, line, static_cast<size_t>(n)); (void)w; }
+    _exit(127);
+}
+
+void* MakeTrap(const std::string& what) {
+    static uint8_t* page = nullptr;
+    static size_t used = 0;
+    constexpr size_t kPage = 1 << 16, kStub = 24;
+    if (!page || used + kStub > kPage) {
+        void* p = mmap(nullptr, kPage, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) return nullptr;
+        page = static_cast<uint8_t*>(p);
+        used = 0;
+    }
+    const char* name = strdup(what.c_str());  // kept for the life of the process
+    const uint64_t nameAddr = reinterpret_cast<uint64_t>(name), fn = reinterpret_cast<uint64_t>(&MissingCalled);
+    uint8_t* c = page + used;
+    c[0] = 0x48; c[1] = 0xB9; std::memcpy(c + 2, &nameAddr, 8);
+    c[10] = 0x48; c[11] = 0xB8; std::memcpy(c + 12, &fn, 8);
+    c[20] = 0xFF; c[21] = 0xE0;
+    used += kStub;
+    return c;
+}
+}  // namespace
+
+ExportTable::ExportTable(const Export* items_, size_t count_) : items(items_), count(count_), next(Head()) { Head() = this; }
+
+const std::vector<Export>& BuiltinExports() {
+    static std::vector<Export> all;
+    static size_t seen = 0;
+    size_t n = 0;
+    for (ExportTable* t = Head(); t; t = t->next) n += t->count;
+    if (n != seen) {
+        all.clear();
+        for (ExportTable* t = Head(); t; t = t->next) all.insert(all.end(), t->items, t->items + t->count);
+        seen = n;
+    }
+    return all;
+}
+
+void* FindExport(const std::string& dll, const std::string& name) {
+    const std::string d = Lower(dll);
+    for (ExportTable* t = Head(); t; t = t->next)
+        for (size_t i = 0; i < t->count; ++i)
+            if (d == t->items[i].dll && name == t->items[i].name) return t->items[i].address;
+    return nullptr;
+}
 
 bool ReadImage(const std::vector<uint8_t>& bytes, ImageInfo& info, std::string& error) {
     Reader r{bytes};
@@ -168,14 +222,15 @@ bool ReadImage(const std::vector<uint8_t>& bytes, ImageInfo& info, std::string& 
     return true;
 }
 
-int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& /*args*/, std::string& error) {
+int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& /*args*/, std::string& error,
+             const RunOptions& options) {
     ImageInfo info;
     if (!ReadImage(bytes, info, error)) return 127;
     // Refuse before anything runs when an import is not ours: the whole list, so it can be added in one go.
     std::string missing;
     for (const auto& imp : info.imports)
         if (!FindExport(imp.dll, imp.name)) missing += "\n  " + imp.dll + "!" + imp.name;
-    if (!missing.empty()) { error = "the program imports functions okay-winrun does not have:" + missing; return 127; }
+    if (!missing.empty() && options.strict) { error = "the program imports functions okay-winrun does not have:" + missing; return 127; }
 
     // Memory: at the preferred address when it is free, else anywhere (then the relocations must be there).
     const size_t size = (info.sizeOfImage + 0xfffu) & ~size_t{0xfff};
@@ -220,7 +275,10 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
 
     // Imports: every address table entry gets our function's address.
     for (const auto& imp : info.imports) {
-        const uint64_t addr = reinterpret_cast<uint64_t>(FindExport(imp.dll, imp.name));
+        void* fn = FindExport(imp.dll, imp.name);
+        if (!fn) fn = MakeTrap(imp.dll + "!" + imp.name);
+        if (!fn) { error = "could not make the trap for a missing import"; return 127; }
+        const uint64_t addr = reinterpret_cast<uint64_t>(fn);
         std::memcpy(base + imp.iatRva, &addr, 8);
     }
 

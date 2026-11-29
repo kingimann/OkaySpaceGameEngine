@@ -1,8 +1,10 @@
 # Okay names: system registry and naming proposal
 
 > **What this is:** an inventory of OkaySpace's major systems and a proposal to give each one an `Okay` name.
-> It is a **proposal for the owner's approval**. Nothing has been renamed: no code, file, folder, exe, setting, key or
-> log line changes with this page.
+> **Approved by the owner on 2026-11-29: "approve all, use your suggestions".** Every name below and every recommended
+> default in "Owner decisions" is accepted (OkayEngine = the engine, the editor shown as OkayEditor; OkayGuard;
+> OkayProfiler; the 15 extra names; no exe renames yet). This page does not rename anything by itself: the names are
+> rolled out in the staged plan below (docs, then UI, then logs and settings with aliases).
 >
 > **Based on:** the owner's list of names (2026-11-29), checked against the code on `origin/main` at `c95568ee8`.
 > Sources read: [SYSTEMS.md](../SYSTEMS.md) (the existing plain-name registry, 150 systems), the feature map,

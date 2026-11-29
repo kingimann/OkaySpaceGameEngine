@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace okayms {
@@ -51,6 +52,18 @@ struct LinkOptions {
     // When set, the image gets one IMAGE_DEBUG_DIRECTORY of type
     // IMAGE_DEBUG_TYPE_CODEVIEW (2) and a small RSDS record. There is no PDB.
     bool debug = false;
+    // Directories searched for the libraries that objects name with /DEFAULTLIB in their .drectve section.
+    std::vector<std::string> library_paths;
+    bool no_default_libraries = false;            // /NODEFAULTLIB
+    std::vector<std::string> no_default_library;  // /NODEFAULTLIB:name
+    std::vector<std::string> includes;            // /INCLUDE:symbol: symbols that must be linked in
+    // /ALTERNATENAME:from=to: a symbol still undefined at the end takes the definition of another.
+    std::vector<std::pair<std::string, std::string>> alternate_names;
+    // When set, /VERBOSE: which archive member was pulled in and why, the default libraries opened, the .drectve
+    // options that were ignored.
+    std::string* verbose = nullptr;
+    // When set, warnings (things link.exe also warns about) are appended here, one per line.
+    std::string* warnings = nullptr;
 };
 
 // map_text, when not null, receives a text map: the preferred base, each

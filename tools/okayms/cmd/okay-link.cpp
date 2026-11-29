@@ -39,6 +39,7 @@ int main(int argc, char** argv) {
     std::string out_path;
     std::string map_path;
     bool have_out = false;
+    std::string verbose_text;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -58,6 +59,10 @@ int main(int argc, char** argv) {
         }
         if (lower_copy(body) == "debug") {
             options.debug = true;
+            continue;
+        }
+        if (lower_copy(body) == "verbose") {
+            options.verbose = &verbose_text;
             continue;
         }
         const size_t colon = body.find(':');
@@ -138,6 +143,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             libraries.push_back(archive.value);
+            libraries.back().path = path;
         } else {
             const auto object = okayms::read_coff(bytes.data(), bytes.size());
             if (!object.ok()) {
@@ -145,6 +151,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             objects.push_back(object.value);
+            objects.back().origin = path;
         }
     }
 
@@ -155,6 +162,7 @@ int main(int argc, char** argv) {
     std::string map_text;
     const auto image = okayms::link_with_libraries(std::move(objects), libraries, options,
                                                    map_path.empty() ? nullptr : &map_text);
+    if (!verbose_text.empty()) std::cout << verbose_text;
     if (!image.ok()) {
         fail(image.error);
         return 1;

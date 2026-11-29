@@ -207,7 +207,9 @@ Result<Archive> read_archive(const uint8_t* data, size_t size) {
             longnames.assign(reinterpret_cast<const char*>(payload), payload_size);
             continue;
         }
-        if (linker_member) continue;
+        // GNU ar's 64-bit symbol index ("/SYM64/") and the BSD one ("__.SYMDEF") are indexes like the linker members.
+        const bool other_index = std::memcmp(header, "/SYM64/", 7) == 0 || std::memcmp(header, "__.SYMDEF", 9) == 0;
+        if (linker_member || other_index) continue;
 
         ArchiveMember member;
         if (header[0] == '/') {
@@ -219,9 +221,14 @@ Result<Archive> read_archive(const uint8_t* data, size_t size) {
                 offset = offset * 10u + static_cast<uint32_t>(header[i] - '0');
             }
             if (!digit || offset >= longnames.size()) return Result<Archive>::fail("long archive name is outside the string table");
+            // Microsoft's archives end each long name with a null ("PE Format", "Longnames Member"); GNU ar ends it with
+            // "/\n" (the System V form). Both are read.
             size_t end = offset;
-            while (end < longnames.size() && longnames[end] != '\0') ++end;
-            if (end >= longnames.size()) return Result<Archive>::fail("long archive name is missing a terminator");
+            while (end < longnames.size() && longnames[end] != '\0' && longnames[end] != '\n') ++end;
+            if (end >= longnames.size() && longnames.back() != '/') {
+                return Result<Archive>::fail("long archive name is missing a terminator");
+            }
+            if (end > offset && longnames[end - 1] == '/' && (end >= longnames.size() || longnames[end] == '\n')) --end;
             member.name = longnames.substr(offset, end - offset);
         } else {
             size_t end = 0;

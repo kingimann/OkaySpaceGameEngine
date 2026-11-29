@@ -388,7 +388,13 @@ Result<ObjectFile> read_coff(const uint8_t* data, size_t size) {
         section.virtual_size = raw.virtual_size;
         section.virtual_address = raw.virtual_address;
         section.characteristics = raw.characteristics;
-        if (raw.raw_size != 0) {
+        // Uninitialized data (.bss) has a size but no bytes in the file: GNU's assembler and cl.exe write its size in
+        // SizeOfRawData with PointerToRawData 0 ("PE Format", Section Table: in an object, the size of the section).
+        // It is kept as a size (virtual_size), not as bytes read from offset 0.
+        const bool no_bytes = raw.raw_pointer == 0 && (raw.characteristics & kScnCntUninitData) != 0;
+        if (raw.raw_size != 0 && no_bytes) {
+            if (section.virtual_size < raw.raw_size) section.virtual_size = raw.raw_size;
+        } else if (raw.raw_size != 0) {
             section.data.assign(data + raw.raw_pointer, data + raw.raw_pointer + raw.raw_size);
         }
         section.relocations.resize(raw.reloc_count);

@@ -27,15 +27,6 @@ public:
     typedef Period period;
     duration() : count_(0) {}
     explicit duration(Rep c) : count_(c) {}
-    // A duration of another unit or count type ([time.duration.cons] 3): the count in this unit, worked out as
-    // duration_cast does (multiply first, divide once, in double). Own simplification: also for a conversion the
-    // standard leaves out (a floating count to an integer one, or a lossy integer one). Round 41: there was no such
-    // constructor, and okay-ms copied the other duration's bytes, so `duration<double, milli>(steady_clock::now()
-    // .time_since_epoch())` read the integer count's bits as a double (tests/test_physcore_world.cpp's timings).
-    template <typename Rep2, typename Period2>
-    duration(const duration<Rep2, Period2>& d)
-        : count_((Rep)((double)d.count() * (double)Period2::num * (double)Period::den /
-                       ((double)Period2::den * (double)Period::num))) {}
     Rep count() const { return count_; }
     // zero, min and max ([time.duration.special]; Round 36, DedicatedServer.cpp's `nanoseconds::zero()`). Own
     // simplification: min and max are those of a 64-bit count.

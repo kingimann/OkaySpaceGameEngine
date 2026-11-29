@@ -349,28 +349,6 @@ int entry(void) {
 )OKMS", 0);
 }
 
-// A std::chrono::duration made from a duration of another unit or count type ([time.duration.cons] 3). Round 40's
-// <chrono> had no such constructor and okay-ms copied the other object's bytes: `duration<double, milli>(ns)` read the
-// integer count's bits as a double (tests/test_physcore_world.cpp printed 6.2e-320 ms per step).
-static void r41_chrono_convert(Tally& tally) {
-    std::printf("r41_chrono_convert\n");
-    okayms_test::run_both(kRunEh, tally, "chrono_convert", R"OKMS(
-#include <chrono>
-int entry(void) {
-  std::chrono::nanoseconds ns(2500000);
-  std::chrono::duration<double, std::milli> ms(ns);
-  CK(1, ms.count() == 2.5);
-  std::chrono::duration<double> s = std::chrono::milliseconds(7);
-  CK(2, s.count() > 0.00699 && s.count() < 0.00701);
-  std::chrono::microseconds us = std::chrono::milliseconds(3);
-  CK(3, us.count() == 3000);
-  std::chrono::nanoseconds same(ns);
-  CK(4, same.count() == 2500000);
-  return 0;
-}
-)OKMS", 0);
-}
-
 // new (p) T() and new T() for a number or pointer T value-initialize: zero ([expr.new] 18.2, [dcl.init] 8). Round 40
 // stored nothing, so `std::variant<float, int> a;` (its default constructor is `new (store) T()`) held whatever was on
 // the stack; Windows and Wine start with a zeroed stack, which hid it. Reported by the coordinator's own runner, which
@@ -421,7 +399,6 @@ int main(int argc, char** argv) {
     r41_eh_threads(tally);
     r41_file_macro(tally);
     r41_big_step(tally);
-    r41_chrono_convert(tally);
     r41_value_init_new(tally);
-    return tally.finish(11);
+    return tally.finish(10);
 }

@@ -12411,6 +12411,8 @@ static const okaylcli::Host& CommandLineHost() {
 // The What's New page's data beyond the release history: the test builds, the newest one's notes, the release dates and
 // whether "Get test builds" is on. One copy for the Dear ImGui page and the OkayUI one.
 static int g_wnSection = 0;   // the page's section: 0 Releases, 1 Test builds
+static okayuiscreens::WhatsNewState g_wnState;       // the What's New page's search box and which releases are open
+static std::vector<std::string> g_wnPendingSeen;     // releases shown on the page; they stop being "New" when the person leaves it
 static void WhatsNewData(std::vector<DevBuildRow>& devRows, std::string& devNotes, int& devState, std::map<std::string, std::string>& relDates, bool& testsOn) {
     GetDevBuilds(devRows, devNotes, devState, relDates);
     testsOn = okayversions::GlobalSettings().testBuilds;
@@ -14726,6 +14728,12 @@ int main(int argc, char** argv) {
         tabRow(5);
         navSection("LEARN");
         SyncNewsHistory();
+        {   // the releases the person saw on What's New stop carrying the "New" badge once they leave the page
+            static bool wasOnNews = false;
+            const bool onNews = tab == 12 && !g_pfOpen;
+            if (wasOnNews && !onNews && !g_wnPendingSeen.empty()) { MarkNewsReleasesSeen(g_wnPendingSeen); g_wnPendingSeen.clear(); }
+            wasOnNews = onNews;
+        }
         const bool newsUnseen = !g_newsHistory.empty() && g_newsHistory[0].ver != g_newsSeen;
         if (navRow("##navnews", "What's New", kIcoSpark, tab == 12 && !g_pfOpen, newsUnseen ? -1 : 0, navAccent)) { tab = 12; ClosePublicProfile(); }
         if (navSignedIn && g_myRank >= 1) {
@@ -15906,7 +15914,18 @@ int main(int argc, char** argv) {
             else if (us == Up_Failed) { wn.state = okayuiscreens::UpdateState::Failed; wn.message = GetUpMsg(); }
             else if (!g_upAheadNote.empty()) { wn.state = okayuiscreens::UpdateState::UpToDate; wn.message = g_upAheadNote; }   // a test build ahead of the release
             else if (!g_upLatest.empty() && CompareVersions(OKAY_ENGINE_VERSION, g_upLatest) >= 0) wn.state = okayuiscreens::UpdateState::UpToDate;
-            for (const NewsRelease& r : g_newsHistory) wn.releases.push_back({r.ver, r.lines});
+            std::vector<DevBuildRow> devRows; std::string devNotes; int devState = 0; std::map<std::string, std::string> relDates; bool testsOn = false;
+            WhatsNewData(devRows, devNotes, devState, relDates, testsOn);
+            for (const NewsRelease& r : g_newsHistory) {
+                // the date from the version list (it may key "v2.903" or "v2.903.0"), the "New" badge from news.cfg
+                std::string date;
+                for (const std::string& k : {r.ver, r.ver.size() > 2 && r.ver.compare(r.ver.size() - 2, 2, ".0") == 0 ? r.ver.substr(0, r.ver.size() - 2) : r.ver}) {
+                    auto it = relDates.find(k);
+                    if (it != relDates.end()) { date = it->second.substr(0, 10); break; }
+                }
+                okayuiscreens::Release rel{r.ver, r.lines, date, IsNewsReleaseNew(r.ver)};
+                wn.releases.push_back(rel);
+            }
             if (wn.releases.empty()) {
                 wn.placeholder = true;
                 wn.releases.push_back({"Highlights", {
@@ -15921,8 +15940,6 @@ int main(int argc, char** argv) {
             ImVec2 ra = ImGui::GetContentRegionAvail();
             ra.x = std::max(ra.x, 8.0f); ra.y = std::max(ra.y - 58.0f, 8.0f);
             {   // the two sections, as on the Dear ImGui page
-                std::vector<DevBuildRow> devRows; std::string devNotes; int devState = 0; std::map<std::string, std::string> relDates; bool testsOn = false;
-                WhatsNewData(devRows, devNotes, devState, relDates, testsOn);
                 using TV = okayuiscreens::WhatsNewModel::TestView;
                 using LV = okay::launcherlayout::TestBuildsView;
                 const LV lv = okay::launcherlayout::TestBuildsViewOf(testsOn, devState, devRows.size());
@@ -15937,7 +15954,8 @@ int main(int argc, char** argv) {
                 }
             }
             okayuiscreens::WhatsNewResult wr;
-            HostOkayPage("##okayui_whatsnew", ra, [&](ImVec2 p, ImVec2 a) { wr = okayuiscreens::DrawWhatsNew(wn, p.x, p.y, a.x, a.y); });
+            HostOkayPage("##okayui_whatsnew", ra, [&](ImVec2 p, ImVec2 a) { wr = okayuiscreens::DrawWhatsNew(wn, g_wnState, p.x, p.y, a.x, a.y); });
+            for (const std::string& v : wr.openedVersions) if (std::find(g_wnPendingSeen.begin(), g_wnPendingSeen.end(), v) == g_wnPendingSeen.end()) g_wnPendingSeen.push_back(v);
             if (wr.sectionClicked >= 0) g_wnSection = wr.sectionClicked;
             if (wr.openUpdateSettings) { tab = 4; g_setCatJump = 3; }
             if (wr.checkAgain) StartUpdateCheck();

@@ -1,0 +1,74 @@
+# Licence and copyright scan of main with ScanCode Toolkit (the owner allowed it as a scan tool on GitHub, 2026-11-29).
+# ScanCode finds licence texts, licence tags and copyright lines that travelled with copied code or data. It does NOT
+# compare our code with other projects, so code copied without its notice is not found. It is only run here, on
+# GitHub's runner: it is not part of the engine, the build, the precheck or any release, and nothing of it is committed.
+# The repository is split into 4 parts scanned side by side; our own report (scripts/provenance_scan.py scancode)
+# joins them. The report is a list of leads to read, so the run does not fail on findings. No secrets.
+name: Licence scan (ScanCode)
+on:
+  schedule:
+    - cron: '43 5 * * 0'   # Sundays 05:43 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: scancode
+  cancel-in-progress: false
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install ScanCode Toolkit
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install scancode-toolkit
+          scancode --version
+      - name: Copy this part's files
+        run: |
+          mkdir -p "$RUNNER_TEMP/part"
+          git ls-files -z | python3 -c 'import sys; k = int(sys.argv[1]); fs = sys.stdin.buffer.read().split(b"\0"); sys.stdout.buffer.write(b"\0".join(f for i, f in enumerate(f for f in fs if f) if i % 4 == k))' ${{ matrix.part }} \
+            | xargs -0 cp --parents -t "$RUNNER_TEMP/part"
+          find "$RUNNER_TEMP/part" -type f | wc -l
+      - name: Scan
+        run: |
+          scancode --license --copyright --info --strip-root --timeout 300 -n "$(nproc)" \
+            --json "scancode-part-${{ matrix.part }}.json" "$RUNNER_TEMP/part"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: scancode-part-${{ matrix.part }}
+          path: scancode-part-${{ matrix.part }}.json
+          retention-days: 30
+
+  report:
+    needs: scan
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: scancode-part-*
+          merge-multiple: true
+      - name: Report
+        run: |
+          ls scancode-part-*.json
+          python3 scripts/provenance_scan.py scancode scancode-part-*.json --strip 0 | tee scancode_report.md
+          cat scancode_report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: scancode-report
+          path: |
+            scancode_report.md
+            scancode-part-*.json
+          retention-days: 90

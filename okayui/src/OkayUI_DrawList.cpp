@@ -48,13 +48,6 @@ struct ListScope {
     }
 };
 
-// cos(pi / n) for n = 3..128, worked out once: the mitre of a regular n-gon's stroke.
-float cosHalfTurn(int n) {
-    static float t[129] = {};
-    if (t[n] == 0.0f) t[n] = std::cos(3.14159265f / (float)n);
-    return t[n];
-}
-
 int circleSegments(float r, int requested) {
     if (requested >= 3) return requested > 128 ? 128 : requested;
     int n = 10 + (int)(r * 0.9f);
@@ -76,36 +69,11 @@ void strokePath(const Vec2* in, int n, bool closed, float th, const unsigned cha
     if (closed && m > 2) { const float dx = p[0].x - p[m - 1].x, dy = p[0].y - p[m - 1].y; if (dx * dx + dy * dy < 1.0e-6f) --m; }
     if (m < 2) { if (m == 1) quad(p[0].x - th * 0.5f, p[0].y - th * 0.5f, th, th, c); return; }
     if (m == 2) closed = false;
-    const float half = th * 0.5f;
-    Vec2 off[kMaxPath];
-    auto segNormal = [&](int a, int b) {
-        float dx = p[b].x - p[a].x, dy = p[b].y - p[a].y;
-        const float l = std::sqrt(dx * dx + dy * dy);
-        return Vec2{ -dy / l, dx / l };
-    };
-    for (int i = 0; i < m; ++i) {
-        const bool hasPrev = closed || i > 0, hasNext = closed || i < m - 1;
-        const Vec2 nb = hasNext ? segNormal(i, (i + 1) % m) : segNormal(i - 1, i);
-        const Vec2 na = hasPrev ? segNormal((i + m - 1) % m, i) : nb;
-        float mx = na.x + nb.x, my = na.y + nb.y;
-        const float ml = std::sqrt(mx * mx + my * my);
-        if (ml < 1.0e-4f) { off[i] = Vec2{ na.x * half, na.y * half }; continue; }   // a U-turn: no mitre
-        mx /= ml; my /= ml;
-        float k = mx * na.x + my * na.y;                  // cos of half the turn angle
-        if (k < 0.34f) k = 0.34f;                         // mitre limit about 3x
-        off[i] = Vec2{ mx * half / k, my * half / k };
-    }
-    const int segs = closed ? m : m - 1;
-    for (int i = 0; i < segs; ++i) {
-        const int j = (i + 1) % m;
-        quadPts(p[i].x + off[i].x, p[i].y + off[i].y, p[j].x + off[j].x, p[j].y + off[j].y,
-                p[j].x - off[j].x, p[j].y - off[j].y, p[i].x - off[i].x, p[i].y - off[i].y, c);
-    }
+    strokePathAA(p, m, closed, th, c);
 }
 
 void fillConvex(const Vec2* p, int n, const unsigned char c[4]) {
-    if (n < 3) return;
-    for (int i = 1; i + 1 < n; ++i) tri(p[0].x, p[0].y, p[i].x, p[i].y, p[i + 1].x, p[i + 1].y, c);
+    fillConvexAA(p, n, c);
 }
 
 // The rounded-rectangle outline as a closed path (corner radius `rad`, arcs of 6 segments).
@@ -216,17 +184,14 @@ void DrawList::AddCircle(Vec2 center, float radius, Color32 col, int segments, f
     const int n = circleSegments(radius, segments);
     float r = radius - th * 0.5f; if (r < 0.0f) r = 0.0f;   // the stroke sits inside `radius`
     if (th >= radius) { fillCircle(center.x, center.y, radius, c, n); return; }
-    // A regular polygon's stroke: every mitre is radial, half the thickness over cos(pi / n) long (what strokePath works out per
-    // corner), so the ring is drawn straight from the cached unit points: no sines, cosines or square roots per call.
-    const float* u = unitCircle(n);
-    const float k = cosHalfTurn(n), ro = r + th * 0.5f / k, ri = r - th * 0.5f / k;
-    float px = u[(n - 1) * 2], py = u[(n - 1) * 2 + 1];   // angle 2 pi: the first corner
-    for (int i = 0; i < n; ++i) {
-        const float qx = u[i * 2], qy = u[i * 2 + 1];
-        quadPts(center.x + px * ro, center.y + py * ro, center.x + qx * ro, center.y + qy * ro,
-                center.x + qx * ri, center.y + qy * ri, center.x + px * ri, center.y + py * ri, c);
-        px = qx; py = qy;
-    }
+    // A closed path along the ring's centre line, stroked with the ramp (more corners when the circle is big, as fillCircle has).
+    int cn = n;
+    if (cn >= 8) { const int want = (int)std::ceil(3.14159265f * std::sqrt(radius / 0.2f)); if (cn < want) cn = want; }
+    if (cn > 128) cn = 128;
+    Vec2 pts[128];
+    const float* u = unitCircle(cn);
+    for (int i = 0; i < cn; ++i) pts[i] = Vec2{ center.x + r * u[i * 2], center.y + r * u[i * 2 + 1] };
+    strokePath(pts, cn, true, th, c);
 }
 
 void DrawList::AddTriangleFilled(Vec2 a, Vec2 b, Vec2 c3, Color32 col) const {

@@ -152,7 +152,7 @@ OkayUI is the one own UI toolkit that is meant to replace Dear ImGui over time (
 - **Editor:** none (library and headless demo only; the editor's Test UI and the player overlay do not show it)
 - **Docs:** `docs/ui/own_ui_toolkit.md` (section 4)
 - **Tests:** `okayui_drawlist`, `okayui_fuzz`
-- **Status:** Works - implemented and tested headless (pixels, goldens, fuzz); not run in the real editor or launcher. Concave polygons, rounded-corner masks, anti-aliasing, a printf-style text call and text with newlines are not covered
+- **Status:** Works - implemented and tested headless (pixels, goldens, fuzz); not run in the real editor or launcher. Circles, rounded corners, slanted lines, triangles and polygons have a one-pixel anti-aliased edge (2026-11-29; whole-pixel rectangles and separators stay crisp; text uses the stem-darkened face of its drawn size at every size). Concave polygons, rounded-corner masks, a printf-style text call and text with newlines are not covered
 - **Open:** the remaining gaps are ranked in `docs/ui/own_ui_toolkit.md` section 4; the Direct3D 11 backend still ignores clip spans, so draw-list clipping does not work there
 - **Related:** 40.1, 40.6
 - **Words:** draw list, GetWindowDrawList, custom drawing, canvas, InvisibleButton, BeginDisabled, cursor position, content region, CalcTextSize, polyline, bezier, replace Dear ImGui

@@ -58,8 +58,9 @@ int OneToOneQuads(int* bad) {
 // with the font's own rasterisation at that pixel size (the reference: what a perfect renderer shows). The mean difference per pixel
 // over the glyph's box, 0..255.
 double GlyphError(const std::vector<unsigned char>& bytes, float px, float x, float y) {
-    okay::TtfFont ref;
-    if (!ref.LoadFromMemory(bytes.data(), bytes.size(), px)) return 255.0;
+    okay::TtfFont base;
+    if (!base.LoadFromMemory(bytes.data(), bytes.size(), px)) return 255.0;
+    okay::TtfFont& ref = *base.ForDeviceSize(px, true);   // what the UI draws: the face at this size with the UI's stem darkening
     auto painter = UI::soft::CreateBitmapPainter(200, 120);
     if (!painter) return 255.0;
     painter->SetClipRect(nullptr); painter->SetBlendMode(okay::platform::BlendMode::None); painter->SetDrawColor(0, 0, 0, 255); painter->Clear();
@@ -146,7 +147,7 @@ int main() {
         CHECK(TextBox(&h, &w, &t) && h > 10.0f && h < 30.0f && t > 90.0f);
         const UI::DrawData d = UI::GetDrawData();
         // (drawn sharp: the face of that font baked at the 24 pixels drawn)
-        const okay::TtfFont* sized = static_cast<const okay::TtfFont*>(f->ttf)->ForDeviceSize(24.0f, false);
+        const okay::TtfFont* sized = static_cast<const okay::TtfFont*>(f->ttf)->ForDeviceSize(24.0f, true);
         bool tex = false; for (int c = 0; c < d.cmdCount; ++c) if (d.cmds[c].texture && UI::FallbackFontOf(d.cmds[c].texture) == sized) tex = true;
         CHECK(tex);
         // after the call the active font and scale are what they were
@@ -174,7 +175,7 @@ int main() {
             const double err = GlyphError(roboto, px, 20.0f, 40.6f);
             std::cout << "  sharp text: " << (look ? "launcher look" : "user font") << " at " << px << " px: " << quads << " glyph quads, "
                       << bad << " scaled or off the pixel grid; mean error against the font's own rasterisation " << err << " of 255\n";
-            if (!look || px == 24.0f) CHECK(quads == 1 && bad == 0);   // (the launcher look's 16 and 20 px are sizes its own atlas bakes, drawn 1:1 already)
+            CHECK(quads == 1 && bad == 0);   // every size, the launcher look's baked 16 and 20 px too (its atlas glyphs sat at fractional pen sums)
             CHECK(err < 6.0);
         }
     }

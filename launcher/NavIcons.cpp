@@ -15,7 +15,37 @@ namespace okl {
 // One consistent set of 1.6px line icons (Lucide-like), drawn with the draw list
 // so no icon font is needed. Ids 0..10 match the launcher tabs; the rest are
 // sidebar extras.
-void DrawNavIcon(ImDrawList* d, int id, ImVec2 c, ImU32 col) {
+namespace {
+// The icons below are written for a 15 px box and a 1.6 px pen, around their centre. The pen draws them at the UI scale (sizes and
+// stroke widths grow together, so an icon at 150% is a bigger icon and not a thinner one), through the draw list's anti-aliased
+// strokes and fills.
+struct IconPen {
+    ImDrawList* dl; ImVec2 c; float k;
+    ImVec2 P(ImVec2 p) const { return ImVec2(c.x + (p.x - c.x) * k, c.y + (p.y - c.y) * k); }
+    void AddRect(ImVec2 a, ImVec2 b, ImU32 col, float rounding, int flags, float t) const { dl->AddRect(P(a), P(b), col, rounding * k, flags, t * k); }
+    void AddLine(ImVec2 a, ImVec2 b, ImU32 col, float t) const { dl->AddLine(P(a), P(b), col, t * k); }
+    void AddCircle(ImVec2 o, float rad, ImU32 col, int segs, float t) const { dl->AddCircle(P(o), rad * k, col, segs, t * k); }
+    void AddCircleFilled(ImVec2 o, float rad, ImU32 col, int segs) const { dl->AddCircleFilled(P(o), rad * k, col, segs); }
+    void AddTriangleFilled(ImVec2 a, ImVec2 b, ImVec2 e, ImU32 col) const { dl->AddTriangleFilled(P(a), P(b), P(e), col); }
+    void AddTriangle(ImVec2 a, ImVec2 b, ImVec2 e, ImU32 col, float t) const { dl->AddTriangle(P(a), P(b), P(e), col, t * k); }
+    void AddPolyline(const ImVec2* pts, int n, ImU32 col, int flags, float t) const {
+        ImVec2 q[16]; if (n > 16) n = 16;
+        for (int i = 0; i < n; ++i) q[i] = P(pts[i]);
+        dl->AddPolyline(q, n, col, flags, t * k);
+    }
+    void AddBezierCubic(ImVec2 a, ImVec2 b, ImVec2 e, ImVec2 f, ImU32 col, float t) const { dl->AddBezierCubic(P(a), P(b), P(e), P(f), col, t * k); }
+    void PathArcTo(ImVec2 o, float rad, float a0, float a1, int segs) const { dl->PathArcTo(P(o), rad * k, a0, a1, segs); }
+    void PathLineTo(ImVec2 p) const { dl->PathLineTo(P(p)); }
+    void PathStroke(ImU32 col, int flags, float t) const { dl->PathStroke(col, flags, t * k); }
+};
+}
+
+void DrawNavIcon(ImDrawList* dl, int id, ImVec2 c, ImU32 col) {
+    // The centre goes to the middle of a pixel, so a symmetric icon is symmetric on the screen and its strokes do not straddle a
+    // pixel boundary differently on the left and on the right.
+    c = ImVec2(std::floor(c.x) + 0.5f, std::floor(c.y) + 0.5f);
+    const IconPen pen{dl, c, g_uiScale > 0.1f ? g_uiScale : 1.0f};
+    const IconPen* d = &pen;
     const float r = 7.5f, t = 1.6f, PI = 3.14159265f;
     switch (id) {
     case 0:   // Create: plus in a rounded square

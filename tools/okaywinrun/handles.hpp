@@ -46,6 +46,12 @@ std::shared_ptr<T> HandleAs(void* h) {
 // Removes the handle; the object lives on while another handle or a running thread holds it. False for a bad handle.
 bool CloseHandleImpl(void* h);
 
+// The event object behind `h` (CreateEvent's), or null when `h` is not an event. Holding the pointer keeps the event
+// alive after the program closes its handle.
+std::shared_ptr<KernelObject> EventObjectOf(void* h);
+// SetEvent on an event object from EventObjectOf, safe from any Linux thread (it never touches a thread's last error).
+void SignalEventObject(const std::shared_ptr<KernelObject>& event);
+
 // The lock and condition variable every wait and every signalling change uses (see the header comment).
 std::mutex& WaitLock();
 std::condition_variable& WaitChanged();

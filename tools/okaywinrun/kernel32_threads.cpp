@@ -762,4 +762,16 @@ const Export kThreadExports[] = {
 const RegisterExports<sizeof(kThreadExports) / sizeof(kThreadExports[0])> gThreadExports(kThreadExports);
 
 }  // namespace
+
+std::shared_ptr<KernelObject> EventObjectOf(void* h) { return HandleAs<EventObject>(h); }
+void SignalEventObject(const std::shared_ptr<KernelObject>& event) {
+    auto* e = dynamic_cast<EventObject*>(event.get());
+    if (!e) return;
+    {
+        std::lock_guard<std::mutex> lock(WaitLock());
+        e->set = true;
+    }
+    NotifyWaiters();
+}
+
 }  // namespace okaywinrun

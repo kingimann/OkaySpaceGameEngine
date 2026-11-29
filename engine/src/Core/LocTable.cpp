@@ -1,12 +1,11 @@
 #include "okay/Core/LocTable.hpp"
 #include "okay/Core/Json.hpp"
 #include "okay/Core/SaveData.hpp"
+#include "okay/Core/StringUtil.hpp"
 #include "okay/Core/Utf8.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -24,17 +23,8 @@ constexpr std::size_t kMaxColumns = 4096;
 constexpr int kMaxJsonDepth = 64;
 constexpr std::size_t kMaxWarnings = 30;
 
-std::string Trim(const std::string& s) {
-    std::size_t a = 0, b = s.size();
-    while (a < b && std::isspace((unsigned char)s[a])) ++a;
-    while (b > a && std::isspace((unsigned char)s[b - 1])) --b;
-    return s.substr(a, b - a);
-}
-
-std::string LowerAscii(std::string s) {
-    for (char& c : s) if ((unsigned char)c < 0x80) c = (char)std::tolower((unsigned char)c);
-    return s;
-}
+using okay::str::LowerAscii;   // the shared text helpers (okay/Core/StringUtil.hpp, docs/engine/shared_code.md)
+using okay::str::Trim;
 
 void Warn(std::vector<std::string>& w, const std::string& msg) {
     if (w.size() < kMaxWarnings) w.push_back(msg);
@@ -85,143 +75,16 @@ std::string ToUtf8(const std::string& in) {
     return in;
 }
 
-// ---- A small JSON reader and writer --------------------------------------------------------
-struct JVal {
-    enum class T { Null, Bool, Num, Str, Arr, Obj } t = T::Null;
-    bool b = false;
-    double n = 0.0;
-    std::string s;
-    std::vector<JVal> arr;
-    std::vector<std::pair<std::string, JVal>> obj;
-    const JVal* Get(const std::string& k) const {
-        for (const auto& kv : obj) if (kv.first == k) return &kv.second;
-        return nullptr;
-    }
-};
+// ---- JSON: the engine's one reader and writer (okay/Core/Json.hpp) -----------------------------------
+using JVal = okay::json::Value;
+using okay::json::Quoted;
 
-struct JsonReader {
-    const std::string& s;
-    std::size_t i = 0;
-    std::string err;
-    explicit JsonReader(const std::string& text) : s(text) {}
-
-    bool Fail(const std::string& why) {
-        if (err.empty()) err = why + " at byte " + std::to_string(i);
-        return false;
-    }
-    void Ws() { while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i; }
-    bool Hex4(std::uint32_t& v) {
-        if (i + 4 > s.size()) return false;
-        v = 0;
-        for (int k = 0; k < 4; ++k) {
-            const char c = s[i++];
-            v <<= 4;
-            if (c >= '0' && c <= '9') v |= (std::uint32_t)(c - '0');
-            else if (c >= 'a' && c <= 'f') v |= (std::uint32_t)(c - 'a' + 10);
-            else if (c >= 'A' && c <= 'F') v |= (std::uint32_t)(c - 'A' + 10);
-            else return false;
-        }
-        return true;
-    }
-    bool String(std::string& out) {
-        ++i;   // the opening quote
-        out.clear();
-        while (i < s.size()) {
-            const char c = s[i++];
-            if (c == '"') return true;
-            if (c != '\\') { out += c; continue; }
-            if (i >= s.size()) break;
-            const char e = s[i++];
-            switch (e) {
-                case 'n': out += '\n'; break;
-                case 't': out += '\t'; break;
-                case 'r': out += '\r'; break;
-                case 'b': out += '\b'; break;
-                case 'f': out += '\f'; break;
-                case 'u': {
-                    std::uint32_t u = 0;
-                    if (!Hex4(u)) return Fail("bad \\u escape");
-                    if (u >= 0xD800 && u <= 0xDBFF && i + 1 < s.size() && s[i] == '\\' && s[i + 1] == 'u') {
-                        const std::size_t save = i;
-                        i += 2;
-                        std::uint32_t lo = 0;
-                        if (Hex4(lo) && lo >= 0xDC00 && lo <= 0xDFFF) u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
-                        else i = save;
-                    }
-                    utf8::Append(out, u);
-                    break;
-                }
-                default: out += e;   // \" \\ \/
-            }
-        }
-        return Fail("a string never closes");
-    }
-    bool Value(JVal& v, int depth) {
-        if (depth > kMaxJsonDepth) return Fail("nested too deeply");
-        Ws();
-        if (i >= s.size()) return Fail("the text ends early");
-        const char c = s[i];
-        if (c == '"') { v.t = JVal::T::Str; return String(v.s); }
-        if (c == '{') {
-            v.t = JVal::T::Obj;
-            ++i; Ws();
-            if (i < s.size() && s[i] == '}') { ++i; return true; }
-            for (;;) {
-                Ws();
-                if (i >= s.size() || s[i] != '"') return Fail("expected a key");
-                std::string k;
-                if (!String(k)) return false;
-                Ws();
-                if (i >= s.size() || s[i] != ':') return Fail("expected ':'");
-                ++i;
-                JVal child;
-                if (!Value(child, depth + 1)) return false;
-                v.obj.emplace_back(std::move(k), std::move(child));
-                Ws();
-                if (i < s.size() && s[i] == ',') { ++i; continue; }
-                if (i < s.size() && s[i] == '}') { ++i; return true; }
-                return Fail("expected ',' or '}'");
-            }
-        }
-        if (c == '[') {
-            v.t = JVal::T::Arr;
-            ++i; Ws();
-            if (i < s.size() && s[i] == ']') { ++i; return true; }
-            for (;;) {
-                JVal child;
-                if (!Value(child, depth + 1)) return false;
-                v.arr.push_back(std::move(child));
-                Ws();
-                if (i < s.size() && s[i] == ',') { ++i; continue; }
-                if (i < s.size() && s[i] == ']') { ++i; return true; }
-                return Fail("expected ',' or ']'");
-            }
-        }
-        if (s.compare(i, 4, "true") == 0) { v.t = JVal::T::Bool; v.b = true; i += 4; return true; }
-        if (s.compare(i, 5, "false") == 0) { v.t = JVal::T::Bool; v.b = false; i += 5; return true; }
-        if (s.compare(i, 4, "null") == 0) { v.t = JVal::T::Null; i += 4; return true; }
-        const std::size_t start = i;
-        while (i < s.size() && (std::isdigit((unsigned char)s[i]) || s[i] == '-' || s[i] == '+' || s[i] == '.' || s[i] == 'e' || s[i] == 'E')) ++i;
-        if (i == start) return Fail("unexpected character");
-        v.t = JVal::T::Num;
-        v.n = std::strtod(s.substr(start, i - start).c_str(), nullptr);
-        v.s = s.substr(start, i - start);
-        return true;
-    }
-};
-
-std::string JsonQuote(const std::string& v) {   // the engine's one JSON string writer (okay/Core/Json.hpp)
-    std::string out;
-    okay::json::Escape(v, out);
-    return out;
-}
-
-// The text a JSON scalar stands for in a table.
+// The text a JSON scalar stands for in a table (a number as it was written: ImportJson keeps number text).
 bool ScalarText(const JVal& v, std::string& out) {
-    switch (v.t) {
-        case JVal::T::Str: out = v.s; return true;
-        case JVal::T::Num: out = v.s; return true;
-        case JVal::T::Bool: out = v.b ? "true" : "false"; return true;
+    switch (v.type) {
+        case okay::json::Type::String: out = v.string; return true;
+        case okay::json::Type::Number: out = v.string; return true;
+        case okay::json::Type::Bool: out = v.boolean ? "true" : "false"; return true;
         default: return false;
     }
 }
@@ -268,10 +131,10 @@ struct Importer {
 // Flat or nested objects: {"menu": {"start": "Start"}} reads as menu.start.
 void FlattenJson(const JVal& v, const std::string& prefix, std::vector<std::pair<std::string, std::string>>& out,
                  std::vector<std::string>& warnings, int depth) {
-    for (const auto& kv : v.obj) {
+    for (const auto& kv : v.object) {
         const std::string key = prefix.empty() ? kv.first : prefix + "." + kv.first;
         std::string text;
-        if (kv.second.t == JVal::T::Obj && depth < kMaxJsonDepth) FlattenJson(kv.second, key, out, warnings, depth + 1);
+        if (kv.second.IsObject() && depth < kMaxJsonDepth) FlattenJson(kv.second, key, out, warnings, depth + 1);
         else if (ScalarText(kv.second, text)) out.emplace_back(key, std::move(text));
         else Warn(warnings, "skipped \"" + key + "\": not text");
     }
@@ -586,27 +449,27 @@ std::string LocTable::ToJson() const {
     std::ostringstream o;
     o << "{\n  \"okayloc\": 1,\n";
     const std::string def = table.DefaultLanguage();
-    if (!def.empty()) o << "  \"default\": " << JsonQuote(def) << ",\n";
+    if (!def.empty()) o << "  \"default\": " << Quoted(def) << ",\n";
     o << "  \"languages\": [";
     for (std::size_t i = 0; i < table.languages.size(); ++i) {
         const LocLanguage& l = table.languages[i];
-        o << (i ? ",\n    " : "\n    ") << "{ \"code\": " << JsonQuote(l.code) << ", \"name\": " << JsonQuote(l.name);
-        if (!l.font.empty()) o << ", \"font\": " << JsonQuote(l.font);
+        o << (i ? ",\n    " : "\n    ") << "{ \"code\": " << Quoted(l.code) << ", \"name\": " << Quoted(l.name);
+        if (!l.font.empty()) o << ", \"font\": " << Quoted(l.font);
         o << " }";
     }
     o << (table.languages.empty() ? "" : "\n  ") << "],\n  \"keys\": {";
     bool firstKey = true;
     for (const auto& kv : table.Entries()) {
-        o << (firstKey ? "\n    " : ",\n    ") << JsonQuote(kv.first) << ": { ";
+        o << (firstKey ? "\n    " : ",\n    ") << Quoted(kv.first) << ": { ";
         firstKey = false;
         bool any = false;
-        if (!kv.second.note.empty()) { o << "\"note\": " << JsonQuote(kv.second.note); any = true; }
+        if (!kv.second.note.empty()) { o << "\"note\": " << Quoted(kv.second.note); any = true; }
         o << (any ? ", " : "") << "\"text\": {";
         bool firstText = true;
         for (const auto& l : table.languages) {
             auto it = kv.second.text.find(l.code);
             if (it == kv.second.text.end() || it->second.empty()) continue;
-            o << (firstText ? " " : ", ") << JsonQuote(l.code) << ": " << JsonQuote(it->second);
+            o << (firstText ? " " : ", ") << Quoted(l.code) << ": " << Quoted(it->second);
             firstText = false;
         }
         o << (firstText ? "" : " ") << "} }";
@@ -622,7 +485,7 @@ std::string LocTable::ToJsonFlat(const std::string& lang) const {
     for (const auto& kv : table.Entries()) {
         auto it = kv.second.text.find(lang);
         if (it == kv.second.text.end() || it->second.empty()) continue;
-        o << (first ? "\n  " : ",\n  ") << JsonQuote(kv.first) << ": " << JsonQuote(it->second);
+        o << (first ? "\n  " : ",\n  ") << Quoted(kv.first) << ": " << Quoted(it->second);
         first = false;
     }
     o << (first ? "" : "\n") << "}\n";
@@ -633,25 +496,28 @@ LocImportResult LocTable::ImportJson(const std::string& jsonIn, const LocImportO
     LocImportResult r;
     if (jsonIn.size() > kMaxFileBytes) { r.error = "the file is too large"; return r; }
     const std::string text = ToUtf8(jsonIn);
-    JsonReader jr(text);
+    okay::json::Limits lim;
+    lim.maxBytes = kMaxFileBytes;
+    lim.maxDepth = kMaxJsonDepth;
+    lim.keepNumberText = true;   // a number cell keeps its text ("1.50" stays "1.50")
     JVal root;
-    if (!jr.Value(root, 0)) { r.error = jr.err; return r; }
-    if (root.t != JVal::T::Obj) { r.error = "expected a JSON object"; return r; }
+    if (!okay::json::Parse(text, root, &r.error, lim)) return r;
+    if (!root.IsObject()) { r.error = "expected a JSON object"; return r; }
 
     StringTable work = table;
     Importer in{work, options, r.warnings, {}};
     const JVal* keys = root.Get("keys");
-    if (keys && keys->t == JVal::T::Obj) {
+    if (keys && keys->IsObject()) {
         // The whole table.
         std::string fallbackLang = options.language;
-        if (const JVal* langs = root.Get("languages"); langs && langs->t == JVal::T::Arr) {
-            for (const JVal& l : langs->arr) {
+        if (const JVal* langs = root.Get("languages"); langs && langs->IsArray()) {
+            for (const JVal& l : langs->array) {
                 std::string code, name, font;
-                if (l.t == JVal::T::Str) code = l.s;
-                else if (l.t == JVal::T::Obj) {
-                    if (const JVal* c = l.Get("code")) code = c->s;
-                    if (const JVal* n = l.Get("name")) name = n->s;
-                    if (const JVal* f = l.Get("font")) font = f->s;
+                if (l.IsString()) code = l.string;
+                else if (l.IsObject()) {
+                    if (const JVal* c = l.Get("code")) code = c->string;   // text, or a number as written
+                    if (const JVal* n = l.Get("name")) name = n->string;
+                    if (const JVal* f = l.Get("font")) font = f->string;
                 }
                 if (code.empty()) { Warn(r.warnings, "a language without a code was skipped"); continue; }
                 if (!in.LanguageOk(code)) continue;
@@ -660,19 +526,19 @@ LocImportResult LocTable::ImportJson(const std::string& jsonIn, const LocImportO
                 if (!font.empty() && mine->font.empty()) mine->font = font;
             }
         }
-        if (const JVal* def = root.Get("default"); def && def->t == JVal::T::Str && work.defaultLanguage.empty() && work.FindLanguage(def->s))
-            work.defaultLanguage = def->s;
+        if (const JVal* def = root.Get("default"); def && def->IsString() && work.defaultLanguage.empty() && work.FindLanguage(def->string))
+            work.defaultLanguage = def->string;
         if (fallbackLang.empty()) fallbackLang = work.DefaultLanguage();
-        for (const auto& kv : keys->obj) {
+        for (const auto& kv : keys->object) {
             if (kv.first.empty()) { Warn(r.warnings, "a key with no name was skipped"); continue; }
             if (!in.Key(kv.first)) continue;
             const JVal& v = kv.second;
-            if (v.t == JVal::T::Str) {
-                if (!fallbackLang.empty() && in.LanguageOk(fallbackLang)) in.Cell(kv.first, fallbackLang, v.s);
-            } else if (v.t == JVal::T::Obj) {
-                if (const JVal* n = v.Get("note"); n && n->t == JVal::T::Str) in.Note(kv.first, n->s);
-                if (const JVal* t = v.Get("text"); t && t->t == JVal::T::Obj) {
-                    for (const auto& lt : t->obj) {
+            if (v.IsString()) {
+                if (!fallbackLang.empty() && in.LanguageOk(fallbackLang)) in.Cell(kv.first, fallbackLang, v.string);
+            } else if (v.IsObject()) {
+                if (const JVal* n = v.Get("note"); n && n->IsString()) in.Note(kv.first, n->string);
+                if (const JVal* t = v.Get("text"); t && t->IsObject()) {
+                    for (const auto& lt : t->object) {
                         std::string cell;
                         if (!ScalarText(lt.second, cell)) { Warn(r.warnings, "skipped " + kv.first + " / " + lt.first + ": not text"); continue; }
                         if (in.LanguageOk(lt.first)) in.Cell(kv.first, lt.first, cell);

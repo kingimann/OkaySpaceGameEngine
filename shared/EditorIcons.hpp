@@ -46,6 +46,7 @@ constexpr int kIconCount = (int)Icon::Count;
 
 /// The icon's name, as written in the enum ("Camera", "PanelLeft"). Never null.
 inline const char* IconName(Icon ic) {
+    // dup-allow-begin: the names, spelled out once here; tests/test_editor_icons.cpp spells the required ones out again on purpose
     static const char* const kNames[kIconCount] = {
         "Dot", "Camera", "Light", "Canvas", "Button", "Toggle", "Bar", "Field", "Dropdown", "Image", "Panel", "Radial", "EventSystem",
         "Mesh", "Text", "Particles", "Tilemap", "Sprite", "Audio", "Group",
@@ -57,6 +58,7 @@ inline const char* IconName(Icon ic) {
         "Layout", "FoldRight", "View2D", "View3D",
         "EditScreen", "Player", "Vehicle", "Look", "PhysicsBody", "CollisionShape", "DetectionZone", "Script", "VisualScript",
         "Animation", "Terrain", "ObjectTemplate", "Keyboard"};
+    // dup-allow-end
     const int i = (int)ic;
     return i >= 0 && i < kIconCount ? kNames[i] : "";
 }

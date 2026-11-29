@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""PR hygiene: a PR body needs a 'How to try it' section (CLAUDE.md rule 4a) and an 'Existing code' section
-(docs/process/no_duplicates.md), both with real content.
+"""PR hygiene: a PR body needs an 'Existing code' section (docs/process/no_duplicates.md) with real content. A
+'How to try it' section is no longer required (CLAUDE.md rule 4a): its check below only prints a note.
 
   PR_BODY="$BODY" python3 scripts/check_pr_body.py [--files a b c | --base origin/main --head HEAD]
 

@@ -4,7 +4,19 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `ui/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (repo paths against main; sections 0 to 32 are a dated log and were not rewritten).
+>
+> **Reading the older sections (checked 2026-11-29).** Dear ImGui left the repository on 2026-11-27 (section 33), and the UI toolkit
+> (OkayUI) is the only UI code of the launcher and the editor. Files that sections 0 to 32 name for hosting OkayUI inside Dear ImGui,
+> for the Dear ImGui reference bodies or for comparing against them no longer exist; sections 33, 35 and 36 list them as deleted:
+> `editor/OkayUIHost*.cpp`, `editor/EditorPanelViews.cpp`, `shared/OkayUIImGuiEmbed.hpp`, `shared/OkayUIHostImGui.hpp`,
+> `shared/OkayUIHostMode.hpp`, `shared/OkayUIHostState.hpp`, `shared/ImGuiPainterRenderer.hpp`, `shared/OkayUIImGuiBackendShim.cpp`,
+> `okayui/probe/backends/`, `shared/OkayUIBackend.hpp` (with `tests/test_ui_backend.cpp`), `shared/InspectorFieldsModel.hpp`, the
+> `*_imgui` tests, `tests/test_okayui_host_layering.cpp`, `okayui/tests/test_okayui_inspector.cpp` and its `Inspector*Fixtures.hpp`, and
+> the picture tools `tests/modeling_*_shot.cpp`, `tools/project_menu_shots.cpp`, `tools/input_shots.*`. Also gone, not listed in
+> those sections: the SDL renderer host of section 7.8 (`okayui/include/okay/UI/OkayUIRenderSDL.hpp`,
+> `okayui/render/OkayUIRender_SDL.cpp`, `okayui/tests/test_okayui_render_sdlhost.cpp`; the renderers left are D3D11, GL, Painter and
+> Soft in `okayui/render/`), `editor/VsIdeCanvas.hpp`, `tests/okayui_compare_rig.hpp`, and `docs/images/` (rule 4b).
 
 Part of the plan in `docs/status/own_code_roadmap.md` (Dear ImGui row). Section 4 holds the current HAVE and GAP table by feature family and what each gap-closing step built (sections 4.2 to 4.36); sections 1 and 3 are the earlier per-function audit (rows closed since are marked "Done in step 1").
 

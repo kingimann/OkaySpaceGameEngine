@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `platform/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 ("Choosing a backend" against `Platform.hpp`, `Painter.hpp`, `cmake/OkayPlatform.cmake` and the `sdl_ratchet` test; the history rounds were not re-checked).
 
 Stage 1 of replacing SDL2 with our own code (see the roadmap: seam first, own backend side by side and
 non-default, SDL2 stays). This page is the audit of what the engine takes from SDL2, what is behind the
@@ -22,7 +22,9 @@ Since 2026-11-27 there is nothing to choose: our own backend is the only one, on
 (`ParseBackendName("sdl2")` is false). `OKAY_PLATFORM_BACKEND` (CMake and environment) is kept as a name only: always `own`.
 The desktop left SDL2 on `claude/no-sdl2-2`, the web player on `claude/web-backend-1` (`SdlBackend.cpp`, `SdlPainter.cpp` and
 `-sUSE_SDL=2` deleted). `scripts/sdl_inventory.py --ratchet` (ctest `sdl_ratchet`) fails if an SDL header include, a CMake
-search for SDL2 or Emscripten's SDL2 port option comes back anywhere. The rounds below are history.
+search for SDL2 or Emscripten's SDL2 port option comes back anywhere. The rounds below are history: many files they name
+(`SdlGamepad.hpp`, `UIPainterSDL.hpp`, `SdlPainter.cpp`, `shared/SdlClipboard.hpp`, `shared/SdlDisplays.cpp`, `shared/WindowHandles.hpp`,
+`shared/ImGuiPainterRenderer.hpp`, `test_painter_bridge_vs_sdl.cpp`, the four SDL-era picture tools) are deleted now.
 
 The web backend (`engine/src/Platform/WebBackend.cpp`) and what was and was not run: `docs/platform/sdl_removal_plan.md`, top section.
 

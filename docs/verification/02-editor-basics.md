@@ -45,7 +45,7 @@ Areas: 15, 22, 23, 24, 34, 54, 55. Rows ids start `V-ED-`. `V-ED-S<area>` rows a
 - [ ] **V-ED-005** Undo and redo
   - **Map:** 22, 15. **Where:** editor, Edit menu
   - **Steps:**
-    1. Add a cube with **GameObject > 3D Object > Cube**, then delete it with **Delete Selected** (Del).
+    1. Add a cube with **GameObject > 3D Object > Cube**, then delete it with **Delete** (Del; the Hierarchy's right-click menu).
     2. Open the **Edit** menu: the first entry says what Ctrl+Z would undo. Press Ctrl+Z, twice.
     3. Press Ctrl+Y.
   - **You should see (expected, not yet seen on Windows):** the cube returns on the first undo and disappears on the second; redo brings it back. Undo and Redo are greyed when nothing can be undone.
@@ -73,7 +73,7 @@ Areas: 15, 22, 23, 24, 34, 54, 55. Rows ids start `V-ED-`. `V-ED-S<area>` rows a
   - **Map:** 15, 1. **Where:** editor, Hierarchy panel and GameObject menu
   - **Steps:**
     1. Create two cubes (**GameObject > 3D Object > Cube**).
-    2. Select one and press Ctrl+D (**Duplicate Selected**).
+    2. Select one and press Ctrl+D (**Duplicate**).
     3. Select two objects and press Ctrl+Shift+G (**Group Selected**).
   - **You should see (expected, not yet seen on Windows):** a copy appears next to the original; the group object contains the two selected ones in the Hierarchy.
   - **Known partial:** none known.
@@ -200,14 +200,15 @@ Areas: 15, 22, 23, 24, 34, 54, 55. Rows ids start `V-ED-`. `V-ED-S<area>` rows a
   - **Ask me like:** "add an Export Chrome Trace button to the Profiler"; "show real GPU time per render pass"
 
 - [ ] **V-ED-S24** Area 24: Plugin & extension system (Critical) (smoke test, steps unverified)
-  - **Map:** [24](../feature_map/20-35-planned.md), 4 sub-areas, 2 built.
+  - **Map:** [24](../feature_map/20-35-planned.md), 4 sub-areas, 3 built.
   - **Steps:** (steps unverified: taken from the map, not clicked) open the program or window named for each sub-area below and try its main action.
     - 24.2 Editor extensions [Works]. Where: Plugins menu, Plugin Manager window
+    - 24.3 Custom nodes [Partial]. Where: Visual Script: the Add Block list's Custom topic; a block's right-click menu (Edit node, Make a custom...
     - 24.4 Plugin SDK [Partial]. Where: Plugins menu
   - **You should see:** each listed thing opens and does what its name says (expected, not yet seen on Windows).
-  - **Known gaps:** see [docs/feature_map/20-35-planned.md](../feature_map/20-35-planned.md) (area 24, sections 24.2, 24.4): the Open line of each section. Not copied here so it cannot go stale.
+  - **Known gaps:** see [docs/feature_map/20-35-planned.md](../feature_map/20-35-planned.md) (area 24, sections 24.2, 24.3, 24.4): the Open line of each section. Not copied here so it cannot go stale.
   - **Ask me like:** "let plugins add an Inspector section"; "add toolbar buttons from a plugin"
-  - **Not built yet (skip):** 24.1, 24.3
+  - **Not built yet (skip):** 24.1
 
 - [ ] **V-ED-S34** Area 34: Live editing (High) (smoke test, steps unverified)
   - **Map:** [34](../feature_map/20-35-planned.md), 3 sub-areas, 3 built.

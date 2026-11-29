@@ -7,7 +7,7 @@
 > **Status:** target, written 2026-11-23 from the audit in the plan. Today's code does **not** follow all of it
 > yet: the plan's section 1 lists every place where it does not, and the batches in section 3 fix them one at a time.
 >
-> **Last checked:** 2026-11-23 against `origin/main` at `bc5629ee8`.
+> **Last checked:** 2026-11-29 (paths, the engine-to-shared includes, the list of names that still break rule 19e).
 > The naming section (systems) was added 2026-11-23 with the registry fields in `docs/SYSTEMS.md`.
 
 ## The big picture
@@ -32,7 +32,7 @@ what "no circular dependencies" means in practice: if each part only looks down,
 | Layer | What it is | Folders (target) | May include |
 |---|---|---|---|
 | 0. Base | Maths, plain value types, logging, strings, files, hashing, threads, crypto | `okay/Math`, `okay/Core` (base part), `okay/Crypto` | only the C++ standard library and each other (Math and Crypto do not include Core's higher parts) |
-| 1. Platform | The operating system behind one interface: window, input devices, audio device, clipboard, file dialogs, sockets, threads, time | `okay/Platform` (interface), `engine/src/Platform/<Backend>/` (Win32, Linux, SDL, Xbox) | layer 0 |
+| 1. Platform | The operating system behind one interface: window, input devices, audio device, clipboard, file dialogs, sockets, threads, time | `okay/Platform` (interface), `engine/src/Platform/<Backend>/` (Win32, Linux, Xbox; the SDL backend was deleted on 2026-11-27) | layer 0 |
 | 2. Object model | GameObject, Component, Transform, the scene graph, the property registry, events | `okay/Scene` (core part), `okay/ECS` | layers 0-1 |
 | 3. Subsystems | Each one does one job; see the table below | `okay/Render`, `okay/Graphics`, `okay/Texture`, `okay/Audio`, `okay/Input`, `okay/Physics`, `okay/Animation`, `okay/Net`, `okay/Scripting`, `okay/Script`, `okay/VisualScript`, `okay/UI`, `okay/AI`, `okay/Modeling`, `okay/Optimize`, `okay/World` (new) | layers 0-2, and another subsystem only through a small interface header named in the table |
 | 4. Gameplay | Ready-made components built from the subsystems (characters, vehicles, inventory, combat, survival...) | `okay/Components`, `okay/Inventory`, `okay/Combat`, `okay/Environment` | layers 0-3 |
@@ -44,7 +44,9 @@ what "no circular dependencies" means in practice: if each part only looks down,
 Three plain rules sum it up:
 
 1. **The engine never includes the editor, the launcher, the player or `shared/`.** (Today it never includes the
-   first three; it includes `shared/` in 7 places, listed in the plan, section 1.5.)
+   first three; it includes `shared/` headers in 15 lines in 9 files on 2026-11-29: the anti-cheat headers,
+   `OfficialGame.hpp` and `ContentPolicy.hpp` in `Net/`, and `EmbeddedFonts.hpp` in `Graphics/EmbeddedFont.cpp`; plan,
+   section 1.5.)
 2. **Platform code lives behind the platform interface.** `#ifdef _WIN32`, `<windows.h>`, SDL and X11 belong in
    `engine/src/Platform/<Backend>/`, in a renderer backend (`engine/src/Render/D3D11*`, `GL*`) and in a program's
    `main` (entry point, icons, resources). Shared code calls the interface instead.
@@ -72,7 +74,10 @@ belong to it. A module is a unit a project can turn off; a subsystem is the fold
 
 The other engine folders keep their jobs: `okay/Input` (keys, pads, actions; uses Platform), `okay/AI` (navigation,
 behavior trees), `okay/Modeling` (mesh editing), `okay/Debug` (debug draw, console), `okay/Inventory`,
-`okay/Combat`, `okay/Environment` (gameplay, layer 4).
+`okay/Combat`, `okay/Environment` (gameplay, layer 4). Folders added since this page was written (2026-11-29; not
+yet placed in a layer here): `okay/Lua`, `okay/JavaScript` (two more script languages, with Scripting),
+`okay/Automation` (the automation command table), `okay/Backend` (requests to the online services), `okay/Browser`
+(the web browser) and `okay/Modules` (the module manifests and registry).
 
 ## Core engine and editor
 
@@ -85,8 +90,8 @@ too, kept free of drawing so tests can check them.
 Inside `editor/`, files are grouped by what a person sees: one file pair per window or panel (`<Window>.hpp/.cpp`),
 plus `EditorCommon.hpp` (what every editor file includes), `EditorState.hpp` (the shared state, passed as `ed`)
 and `MainShared.hpp` (what is still defined in `main.cpp`; it shrinks to nothing as the split goes on). When a
-group passes about 10 files it gets its own folder (`editor/VisualScript/` is the first: 39 `VisualScript*` and `Vs*`
-files today).
+group passes about 10 files it gets its own folder (`editor/VisualScript/` is planned as the first; on 2026-11-29 the
+47 `VisualScript*` and `Vs*` files are still at the top of `editor/`).
 
 ## Naming
 
@@ -101,7 +106,8 @@ old name (`python3 scripts/find_existing.py own UI`) lands on the system that ha
   "Platform Layer". "Okay" only where the code already uses it (OkayUI, OkayScript).
 - **No "Own", "New", "Improved", "Classic", "V2" or "2"** (and no "Next" meaning a newer version) in a system, file,
   folder, class, enum value or switch name. When our code replaces a third-party part, ours IS the system and gets
-  the plain name; the third-party part gets the qualifier while it lasts (`BackendKind::Sdl2`, `ImportBackend::Assimp`).
+  the plain name; the third-party part gets the qualifier while it lasts (as `BackendKind::Sdl2` and `ImportBackend::Assimp` did; both are
+  deleted now with the code they named).
   When a better version of our own code is written, it replaces the old one in the same change (rule 19d), so there
   is never a "Classic" and an "Improved" to tell apart.
 - **One home.** New code for a system goes in its Home folder. An editor window for it (`editor/`) and its components
@@ -123,20 +129,21 @@ have merged. Frozen names are kept as aliases and only listed.
 
 | Today | Kind | Proposed name | Notes |
 |---|---|---|---|
-| `PhysicsQuality::Classic` / `::Improved`, editor labels "Classic" / "Improved" (Project Settings, Physics) | enum, UI label | one physics step, no quality choice | PR #1160 (`claude2/physics-no-classic`) removes Classic; the scene key `physicsquality` is frozen and still read |
-| `engine/src/Physics/Physics2DImproved.inl`, `Physics3DImproved.inl` | files | gone | both deleted: the steps are `Physics2DEngine.inl` and `Physics3DEngine.inl` (the bridges to the physics core) |
-| `engine/include/okay/Platform/OwnHttp.hpp`, `OwnHttpDownload.hpp`, `OwnHttpInflate.hpp`, `OwnHttpNet.hpp`; `struct OwnDownloadSpec`, `OwnDownloadResult` | files, types | `Http.hpp`, `HttpDownload.hpp`, `HttpInflate.hpp`, `HttpNet.hpp`; `DownloadSpec`, `DownloadResult` | curl is the qualified one while it lasts; `OKAY_OWN_HTTP` (CMake, env) frozen alias |
-| `engine/src/Platform/OwnWin32*.cpp`, `OwnLinux*.cpp`, `OwnLinux.hpp`; `BackendKind::Own`; `class OwnBackend` | files, enum, class | `Win32Platform*.cpp`, `LinuxPlatform*.cpp`; `BackendKind::Native`; `NativeBackend` | `BackendKind::Sdl2` keeps its qualifier; `OKAY_PLATFORM_BACKEND=own`, `OKAY_PLATFORM_DEFAULT_OWN` frozen aliases |
+| `PhysicsQuality::Classic` / `::Improved`, editor labels "Classic" / "Improved" (Project Settings, Physics) | enum, UI label | one physics step, no quality choice | 2026-11-29: there is one physics path, but `enum class PhysicsQuality { Classic, Improved, Engine }` is still in `Physics/PhysicsQuality.hpp`, the editor still sets `Improved` (`editor/EditorState.cpp`) and two Inspector tooltips in `editor/main.cpp` still say "Improved physics quality"; no "Classic" / "Improved" choice was found in Project Settings. The scene key `physicsquality` is frozen and still read |
+| `engine/src/Physics/Physics2DImproved.inl`, `Physics3DImproved.inl` | files | gone (done) | both deleted: the steps are `Physics2DEngine.inl` and `Physics3DEngine.inl` (the bridges to the physics core) |
+| `engine/include/okay/Platform/OwnHttp.hpp`, `OwnHttpDownload.hpp`, `OwnHttpInflate.hpp`, `OwnHttpNet.hpp`; `struct OwnDownloadSpec`, `OwnDownloadResult` | files, types | `Http.hpp`, `HttpDownload.hpp`, `HttpInflate.hpp`, `HttpNet.hpp`; `DownloadSpec`, `DownloadResult` | curl is the qualified one while it lasts; `OKAY_OWN_HTTP` (CMake, env) frozen alias. The two structs are now declared in `Platform/NativeFetch.hpp` |
+| `engine/src/Platform/OwnWin32*.cpp`, `OwnLinux*.cpp`, `OwnLinux.hpp`; `BackendKind::Own`; `class OwnBackend` | files, enum, class | `Win32Platform*.cpp`, `LinuxPlatform*.cpp`; `BackendKind::Native`; `NativeBackend` | the SDL backend and `BackendKind::Sdl2` are deleted, so `BackendKind { Own }` has one value (`Platform/Platform.hpp`); `OKAY_PLATFORM_BACKEND=own`, `OKAY_PLATFORM_DEFAULT_OWN` frozen aliases |
 | `shared/OwnPainter.hpp`, `enum class OwnPainterPick` | file, enum | `shared/PainterPick.hpp`, `PainterPick` | `OKAY_OWN_PAINTER` env frozen alias |
 | `engine/include/okay/Scripting/NextScriptVM.hpp`, `engine/src/Script/NextScriptVM.cpp`, `class NextScriptVM` | files, class | `TypedScriptVM` (system: Typed OkayScript) | PR #1159 (first shared command table) merged; the rename is not done |
-| `ImportBackend::Own` | enum value | `ImportBackend::Native` (third-party: `::Assimp`; `::Ufbx` was deleted with ufbx on 2026-11-23) | `OKAY_OWN_<FORMAT>` and `OKAY_PREFER_OWN_READERS` CMake options frozen aliases |
+| `ImportBackend::Own` | enum value | `ImportBackend::Native` (`Render/ModelData.hpp` has only `Default` and `Own` now: `::Ufbx` and `::Assimp` were deleted with their libraries) | `OKAY_OWN_<FORMAT>` CMake options frozen aliases (`OKAY_PREFER_OWN_READERS` is left only as `OKAY_PREFER_OWN_READERS_DEFAULT` in `platform/xbox_uwp/engine/uwp_own_readers.cmake`) |
 | `editor/ProjectNewAssets.hpp` | file | `ProjectCreateMenu.hpp` | "New" here is the menu's name; low priority |
-| `examples/own_readers/`, `examples/own_wav/`, `scripts/own_http_bench.py`, `platform/xbox_uwp/XboxOwnHttp.hpp`, `platform/xbox_uwp/engine/uwp_own_readers.cmake` | folders, files | `examples/model_readers/`, `examples/wav/`, `scripts/http_bench.py`, `XboxHttp.hpp`, `uwp_model_readers.cmake` | the dist script and tests that name them change with them |
-| `shared/OwnStack.hpp`, `shared/OwnSwitches.hpp`, `OKAY_OWN_STACK`, `scripts/check_release_own_stack.sh` | files, CMake option | system renamed **Third-Party Replacement Switch** in the registry; files are deleted when the last replacement is the default (rule 17) | `OKAY_OWN_STACK` frozen alias |
+| `examples/own_readers/`, `examples/own_wav/`, `scripts/own_http_bench.py`, `scripts/own_http_sanitized.sh`, `platform/xbox_uwp/XboxOwnHttp.hpp`, `platform/xbox_uwp/engine/uwp_own_readers.cmake` | folders, files | `examples/model_readers/`, `examples/wav/`, `scripts/http_bench.py`, `scripts/http_sanitized.sh`, `XboxHttp.hpp`, `uwp_model_readers.cmake` | the dist script and tests that name them change with them |
+| `shared/OwnStack.hpp`, `shared/OwnSwitches.hpp`, `OKAY_OWN_STACK`, `scripts/check_release_own_stack.sh` | files, CMake option | system renamed **Replacement Switch** in the registry; files are deleted when the last replacement is the default (rule 17) | `OKAY_OWN_STACK` frozen alias |
 | `OKAY_OWN_CRYPTO`, `OKAY_XBOX_OWN_CRYPTO`, "own crypto" | CMake options | stay | rule 18: libsodium stays the default until an outside review, so ours is the qualified one here |
 | `OKAY_UI_OWN_RENDER`, `OKAY_CLASSIC_UI` | env vars | stay (frozen); docs say "OkayUI renderer" and "Dear ImGui look" | aliases of OkayUI |
 | Doc wording "own UI", "okayui host", "own platform", "own readers", "own core", "Own X" | prose | the official system names (OkayUI, Platform Layer, Model Import, Physics) | fix as docs are touched; the registry lists them as aliases so searches still land |
-| System "Own-Stack Switch" | registry name | **Third-Party Replacement Switch** (first "Replacement Switch"; both old names kept as aliases) | - |
+| System "Own-Stack Switch" | registry name | **Replacement Switch** (done: the name in `docs/SYSTEMS.md`; "Own-Stack Switch" kept as an alias) | - |
+| about 30 test files named `test_own_*.cpp` / `*_own.cpp`, `tests/own_seam_checks.hpp`, `tests/check_own_reader_*.cmake` | files | names after what they test (`test_http.cpp`, `test_model_readers_*`...) | not in the earlier list; the CTest names change with them |
 
 ### Code names
 

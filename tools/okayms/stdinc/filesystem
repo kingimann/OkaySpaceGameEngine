@@ -11,9 +11,9 @@
 //   lexically_normal and lexically_relative are written here from [fs.path.decompose], [fs.path.gen] and
 //   [fs.path.append].
 // - The operations that ask the operating system (exists, file_size, create_directories, remove, rename, the
-//   directory iterators, ...) are declared only. okay-ms's runtime does not define them yet, so a program that calls
-//   one links only against a library that does. Each has the std::error_code overload; there are no exceptions, so
-//   the overload without it reports nothing.
+//   directory iterators, ...) are declared here and defined by okay-ms's runtime in tools/okayms/runtime/fs.cpp
+//   (Round 42; before, a program that called one linked only against a library that defined it). Each has the
+//   std::error_code overload; there are no exceptions, so the overload without it reports nothing.
 // - file_time_type is a std::chrono::time_point of a file clock that counts 100-nanosecond steps since 1601-01-01, as
 //   Windows keeps file times ([fs.filesystem.syn]: a time_point of a trivial clock; Round 30). No space_info values,
 //   no permissions beyond the enumeration.
@@ -524,7 +524,7 @@ struct __okay_file_clock {
 };
 typedef chrono::time_point<__okay_file_clock, chrono::duration<long long, ratio<1, 10000000> > > file_time_type;
 
-// The operations ([fs.op.funcs]): declarations only (see the top of this header).
+// The operations ([fs.op.funcs]): declared here, defined in runtime/fs.cpp (see the top of this header).
 bool exists(const path& p);
 bool exists(const path& p, error_code& ec);
 bool is_directory(const path& p);
@@ -564,10 +564,13 @@ path relative(const path& p, const path& base, error_code& ec);
 path current_path();
 path current_path(error_code& ec);
 void current_path(const path& p, error_code& ec);
+void current_path(const path& p);  // Round 42 (before, okay-ms took current_path(error_code&) for it)
 path temp_directory_path();
 path temp_directory_path(error_code& ec);
 file_time_type last_write_time(const path& p);
 file_time_type last_write_time(const path& p, error_code& ec);
+void last_write_time(const path& p, file_time_type t);  // set it ([fs.op.last.write.time] 4; Round 42)
+void last_write_time(const path& p, file_time_type t, error_code& ec);
 void permissions(const path& p, perms prms, perm_options opts, error_code& ec);
 space_info space(const path& p, error_code& ec);
 bool equivalent(const path& a, const path& b, error_code& ec);
@@ -597,7 +600,7 @@ public:
     file_time_type last_write_time(error_code& ec) const;  // (Round 33, AssetDatabase.cpp)
 };
 
-// A directory listing. Declarations only: the constructors that read a directory are not defined here.
+// A directory listing. Declared here; the constructors that read a directory are defined in runtime/fs.cpp.
 class directory_iterator {
     void* state_;
 

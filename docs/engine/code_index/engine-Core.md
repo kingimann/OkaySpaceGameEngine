@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 84 headers, 546 names.
+Back to the [code index](../code_index.md). 85 headers, 550 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -289,6 +289,13 @@ Back to the [code index](../code_index.md). 84 headers, 546 names.
 - `GameSaveConfig` struct, line 20: What SaveConfig sets for the running game.
 - `GameSaves` class, line 26
 - `SaveConfig` class, line 68: One per scene: when and how often the game saves by itself. Nothing else to set up.
+
+## `engine/include/okay/Core/HardwareStartup.hpp`
+
+- `Begin` function, line 21: Detect, keep and log. Then pick the profile: OKAY_QUALITY for this run (low / medium / high / auto), else the
+- `NoteRenderer` function, line 25: The renderer that started (or the software fallback): kept in hw::Current(), logged, and the pick redone (the
+- `Resolved` function, line 28: The profile resolved by the last Begin / NoteRenderer (Medium, source Auto, before Begin).
+- `ProfileText` function, line 31: "High (auto)", "Low (OKAY_QUALITY)", "Medium (saved; auto would pick High)": for the overlay and the editor.
 
 ## `engine/include/okay/Core/ImageDecode.hpp`
 

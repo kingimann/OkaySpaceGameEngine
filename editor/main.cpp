@@ -45230,6 +45230,9 @@ int main(int argc, char** argv) {
             s_playLookLocked = false;
             g_playPointerGrabbed = false;
             if (okay::platform::Default() && okay::platform::Default()->IsRelativeMouse()) { if (okay::platform::Backend* pb = okay::platform::Default()) pb->SetRelativeMouse(false); }
+            // Play hides the system pointer with ShowCursor(false) while the mouse is captured; nothing else shows it
+            // again, so give it back here (it stayed hidden after Play > Stop, or while a game text field had focus).
+            if (okay::platform::Backend* cb = okay::platform::Default()) { if (!cb->IsCursorShown()) cb->ShowCursor(true); }
         } else if (!ed.isPlaying()) {
             s_playLookLocked = false;
             g_playPointerGrabbed = false;
@@ -45241,6 +45244,9 @@ int main(int argc, char** argv) {
             // Keep the Capture mouse choice for the next Play; just free the pointer and
             // forget the last run's cursor lock.
             if (okay::platform::Default() && okay::platform::Default()->IsRelativeMouse()) { if (okay::platform::Backend* pb = okay::platform::Default()) pb->SetRelativeMouse(false); }
+            // Play hides the system pointer with ShowCursor(false) while the mouse is captured; nothing else shows it
+            // again, so give it back here (it stayed hidden after Play > Stop, or while a game text field had focus).
+            if (okay::platform::Backend* cb = okay::platform::Default()) { if (!cb->IsCursorShown()) cb->ShowCursor(true); }
             g_gameCursorReleased = false;
             if (Cursor::IsLocked() || !Cursor::visible) Cursor::Capture(false);
         }

@@ -94,6 +94,7 @@ release job or the installer build for this change.
 | 87 | Project upgrade and saving fixes | Launcher project cards; File > Project Upgrade...; example `examples\old_project` | Tested headless (project_version, project_upgrade, project_state); the launcher and editor windows not run, Windows not run |
 | ac-bans | Anti-cheat: account, address (IP, CIDR) and device bans, with reason and end time; ban and unban tool | `OkaySpacePlayer.exe --server --cheat-sim-only bans --log bans.txt`, and `--server --ban` / `--unban` / `--bans` (Tools folder) | New 2026-11-29; tested headless on Linux over loopback; Windows, a real network and the Supabase part unverified |
 | ac-cheat-sim | Anti-cheat: watch the server catch a cheater (cheat simulator), ban list, audit log | `OkaySpacePlayer.exe --server --cheat-sim --log cheat_sim.txt` (Tools folder), then open the log | New in this change; tested headless on Linux over loopback; Windows and a real network unverified |
+| ac-detect | OkayAntiCheat: signed rule packs, client detectors (memory patch, injection, memory handles), enforcement levels, developer tools only warned | `OkaySpacePlayer.exe --server --cheat-sim-only rulepack,memory,inject,handle,automation,devtool --log okayac.txt` (Tools folder), then open the log | New in this change; tested on Linux (real probes); the Windows probes are compile-checked only, never run on Windows |
 | active-ragdoll | Active Ragdoll: a character that keeps its balance, stumbles, falls, braces and gets up | Editor: File > Open `examples\active_ragdoll\active_ragdoll.okayscene`, press Play, keys J L U O I F E T G K R P; Add Component > Active Ragdoll | Tests pass on Linux (`active_ragdoll`); the editor and the example were not run on Windows or on a screen |
 | audio-slow-frames | Sound stays smooth at a low frame rate (bug fix) | Built game: Build Settings > Display > Frame rate cap > Custom 5; editor: View > Rendering > Frame rate limit > 5 FPS; scene `examples\spatial_audio` | New in this change; tested headless on Linux only, not heard on a real speaker |
 | boat1 | Water waves, floating things and a boat to drive | `examples\boat\boat_lake.okayscene` (File > Open, Play), **GameObject > Vehicles > Boat**, Add Component > Physics 3D > Buoyancy and Gameplay > Boat Controller, Water Inspector > Style | New in this change; headless tests only, Windows and GPU not run |
@@ -102,6 +103,7 @@ release job or the installer build for this change.
 | content-delivery | Downloadable game content: signed models, textures, scripts and data that an exported game fetches (off by default) | `okay-content.exe` in `Tools/`, or `content.okayconfig` / `OKAY_CONTENT_URL` for the player | Built; Linux-tested only |
 | editor-fps | Editor frame-time overlay and speed switches | Editor menu **View > Rendering**: Frame-time overlay, Frame rate limit, Slow down when idle, Viewport resolution, Performance mode. Heavy test scenes: `examples\perf\` | New in this change. Real Direct3D 11 numbers on a Windows machine are unverified; sent back by the owner |
 | fast1 | Fast release: one workflow dispatch, no version-bump PR | GitHub: Actions > "Fast release" > Run workflow (tick dry_run first); a change adds `dist/changelog.d/<id>.txt` | Built and tested offline with fake data; never run on GitHub; off until `FAST_RELEASE_ENABLED=1` |
+| hw | Hardware detection (okay::hw, infrastructure H1-H2): CPU, instruction sets, cores, memory, Windows version, drives, graphics cards, quality profile | Editor: Help > System Information; player: F3, Settings > Quality "(recommended)", `OKAY_QUALITY=low` | Linux-tested only |
 | hygiene1 | Account address and key in one config file; no built programs in git | Nothing to open: build or release as usual, optional key rotation in Supabase | Verified on Linux (tests, configure); no release or Windows run |
 | input | Input upgrade: input playground, rumble patterns, vibration setting, key positions (AZERTY) | Editor: File > Open, `examples\input\input_playground.okayscene`, then Play | Tested headless on Linux; nothing run on Windows or with a real controller or AZERTY keyboard |
 | names1 | Plain part names: Physics Body instead of Rigidbody3D, Add Part in 14 groups, Basic settings first, Show technical names | Editor > select an object > the Inspector panel | Built and tested headless; not yet seen in a window or on Windows |
@@ -113,6 +115,7 @@ release job or the installer build for this change.
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
 | pe1 | Physics: one physics path (our own physics engine core runs every 3D scene), ball and cone-twist joints with drives | Open `examples\physics_engine\physics_engine.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; the editor menus and the feel on Windows are unverified |
+| play-stop-cursor | The mouse pointer comes back after Play > Stop in the editor | Editor Play mode with a first- or third-person controller | Built and tested on Linux (platform test under Xvfb); the Windows part compiled only, not run |
 | pm1 | Physics Material: how a surface feels (14 presets, .okayphysmat files, Physics Surface component) | Open `examples\physics_materials\physics_materials.okayscene` and press Play; or select an object, Add Component > Physics 3D > Physics Surface | Tested headless on Linux; the Inspector rows were compiled, not opened |
 | projfmt | Project format: no upgrade question and no backup copy after an editor update | Open any older project; File > Project Upgrade...; example `examples\old_project` | Tested headless (project_version, project_upgrade, editor_hooks, templates_work); the editor window and Windows not run |
 | pt1 | Physics toys: Conveyor Belt, Force Field, Gravity Zone, Turntable, Moving Platform, Explosion, Breakable | Open `examples\physics_toys\physics_toys.okayscene` and press Play; Add Component > Physics 3D | Tested headless on Linux; menu entry under GameObject not built |
@@ -139,7 +142,7 @@ release job or the installer build for this change.
 | 15 | One shared inflate (zlib/gzip) decoder: PNG, `.blend`, FBX, `.x`, `.zgl`, 3MF/AMF, HTTP gzip | open a PNG texture; `examples\own_readers\cube_gzip.blend`, `cube_compressed_arrays.fbx` | PNG always on; the readers need their switch; HTTP gzip is Linux only |
 | 15b | Blender reader applies Mirror and Subdivision Surface modifiers (off by default, like the reader) | `OKAY_OWN_BLEND=1`, `examples\own_readers\mirror_subdiv_box.blend` | Tests only (Linux); not run in a Windows editor |
 | 15c | Blender reader: Subdivision Surface options of Blender 2.9+ (UV Smooth, Boundary Smooth keep corners, limit surface, creases by DeRose's rules) | `OKAY_OWN_BLEND=1`, `examples\own_readers\subsurf_options_42.blend` | Tests only (Linux); synthetic file, not written by Blender |
-| okaylink | OkayLink, our own linker (`okay-link`): links MinGW and MSVC objects into Windows EXEs and DLLs | **not in the release** (a developer tool); from a checkout on Linux, see below | Verified here on Linux under Wine and okay-winrun; the link.exe comparison job has not run yet |
+| okaylink | OkayLink, our own linker (`okay-link`): links MinGW and MSVC objects into Windows EXEs and DLLs; g++ can use it, and `-DOKAY_USE_OKAYLINK=ON` links a MinGW build with it | **not in the release** (a developer tool; releases refuse the switch); from a checkout on Linux, see below | Verified here on Linux under Wine and okay-winrun; the link.exe comparison job has not run yet; never run on real Windows |
 | ci1 | CI and release speed-up: how to tell it worked | GitHub Actions (not in the Windows release) | Unverified until a real CI run |
 
 ---
@@ -1602,6 +1605,52 @@ the server did. Details: `docs/online/anticheat.md` ("The cheat simulator"), the
 on Linux over loopback. **Unverified:** nothing was run on Windows or on a real network; the simulator's cheating packets are not encrypted
 (only the `bans` step uses encrypted, sealed joins). Since 2026-11-29 the `macro` step sends real input packets.
 
+## ac-detect. OkayAntiCheat: rule packs, detectors and enforcement levels
+
+What this is: six more steps of the cheat simulator (see `ac-cheat-sim`). They show the new parts of OkayAntiCheat
+(`docs/online/okay_anticheat.md`, section 12): a signed rules database that can be updated without a new build, the
+detectors running for real inside the program, and what the server does with each finding (log, warn, block, disconnect,
+ban), including the protections: a finding from the player's own computer never bans, and a developer tool is only warned.
+Nothing leaves your computer.
+
+**How to try it (Windows release).**
+
+1. Open a Command Prompt in the `Tools` folder of the release (next to `OkaySpacePlayer.exe`).
+2. Run: `OkaySpacePlayer.exe --server --cheat-sim-only rulepack,memory,inject,handle,automation,devtool --log okayac.txt`
+3. Wait about half a minute and open `okayac.txt`. You should see six blocks, each ending in `CAUGHT` and
+   `the normal client next to it: untouched`:
+   - `[rulepack]`: six `ok` lines: a signed pack (version 2) is taken; a pack changed after signing, an older one and an
+     unsigned one are refused and version 2 stays; after a restart version 2 is still there; version 3 is taken.
+   - `[memory]`: `before the patch: the code in memory matches the program file`, then
+     `detector (real: one byte of this program's own code was changed in memory, then put back): ac.memory.code_patched ...`,
+     `after putting it back: clean again`, then two server lines: the first `-> log (seen 1 of 2 times ...)`, the second
+     `-> disconnect (a client-only finding: capped at disconnect)`, and `the rogue was disconnected ...; never banned on a
+     client finding alone`. If Windows refuses the patch, the line says `simulated` instead.
+   - `[inject]`: `real: 128 KiB of executable memory outside every module`, a `simulated load of okay_sim_cheat.dll`
+     found as `inject.sim_cheat_module`, `server rule pack version 2`, and `the rogue was disconnected`.
+   - `[handle]`: `real: a helper process held this program's memory open` (a second copy of `OkaySpacePlayer.exe` runs for
+     a few seconds), `detector: process.sim_memory_tool access=0x38 holder=<hash> (the holder is sent as a hash, never its
+     name)` and `the rogue was disconnected`. On newer Windows 11 the line may say the handle was hidden and the step was
+     `simulated instead`; that is expected without admin rights.
+   - `[automation]`: `48 presses sent as input packets; macro_pattern x2`, a server line `srv.macro_pattern -> warn`, and
+     `a human-like player pressing the same combo: left alone`.
+   - `[devtool]`: five server lines `devtool.sim_debugger -> warn (a developer, debugging, overlay or input tool: at most a
+     warning ...)` although the pack asks for `ban`, and `the rogue was only warned, 5 times out of 5`.
+4. The last line: `Result: 6 of 6 cheats caught, normal players left alone: YES.` The full run (`--cheat-sim` without
+   `-only`) now has 15 steps and ends `15 of 15`.
+5. Each step's evidence log is a real file: `okay_anticheat_incidents.log` in the step's folder (the folder is named in
+   the first line of the log). Each line is one decision with `"rule"`, `"level"`, `"why"`, the player only as a short
+   `"subject"` tag, and a `"hash"` that chains to the line before.
+6. The rule-pack tool: `okayac-rules.exe check <file>` lists a pack, `okayac-rules.exe verify <file> --key <public key>`
+   checks its signature. Signing needs the owner's key (see `docs/online/okay_anticheat.md` 12.8); try
+   `okayac-rules.exe check ..\docs\online\anticheat_rules_example.txt` on a source checkout.
+
+**What is verified.** `anticheat_hard` runs all 15 steps on Linux (the memory, inject and handle steps use the real Linux
+probes: `/proc/self/maps`, a real patch of the test's own code, a real child holding `/proc/<pid>/mem`), and
+`anticheat_rules`, `anticheat_detectors`, `anticheat_rules_tool` and `anticheat_sql` test the parts. **Unverified:** nothing
+was run on Windows; the Windows probes (handle table, PE section check, VirtualQuery, thread start addresses, driver list)
+are only compile-checked with MinGW; the `inject` step does not load a real DLL and no thread is started on injected code.
+
 ## active-ragdoll. Active Ragdoll: a character that keeps its balance, stumbles, falls, braces and gets up
 
 **What it is.** Our own "dynamic character" (written from published research, see `docs/gameplay/active_ragdoll.md`).
@@ -1988,6 +2037,39 @@ Test: `ctest -R fix_140_141_142_131` (runs each repro headless: fade at 30, 60 a
 EditorState and files on disk; the quit prompt's state machine; the input field with a real Input feed).
 Not verified on Windows; the editor GUI steps above were not run here (the editor files were only syntax-checked).
 
+## hw. Hardware detection: what this PC is, and the quality profile that fits
+
+**Read this first: built and tested on Linux only. The Windows part (graphics cards through DXGI, Direct3D 11 / 12 checks, the Windows version from the registry, drive types) is compiled but has never run on Windows. Please tell us what it shows on your PC, and anything that looks wrong.** Full text: `docs/engine/hardware_detection.md`.
+
+Nothing here leaves your PC. It is shown on screen and written to the local log only.
+
+**In the editor:**
+
+1. Start the editor. The splash shows a short step "Checking this PC".
+2. Open the **Console** panel. Near the top there is one line starting **"This PC:"** with the processor, cores and threads, memory, Windows version and graphics card, then **"Quality profile Auto would pick: High (auto)"** (or Medium / Low).
+3. Open **Help > System Information**. A window lists:
+   - **Processor:** the name (for example "AMD Ryzen 7 5800X 8-Core Processor"), vendor, "x86-64 program on x86-64", family / model / stepping, physical and logical cores, and the instruction sets (SSE ... AVX2, and AVX-512 if your CPU and Windows have it).
+   - **Memory:** total and free now.
+   - **Operating system:** for example "Windows 11 Pro 24H2", version "10.0.26100", 64-bit, "Run-time code (JIT): allowed", restrictions "none found".
+   - **Storage:** the open project's drive and the editor settings drive: free space, size and type (NVMe SSD, SSD, HDD, USB).
+   - **Graphics:** each graphics card with its video memory, "D3D11 feature level 12_1", "D3D12"; the APIs found (Direct3D 11, Direct3D 12, OpenGL library, Vulkan loader); the renderer in use (Direct3D 11 with its feature level and max texture size).
+   - **Performance profile:** the automatic pick and why ("High (dedicated graphics (NVIDIA with 12.0 GB); 31.9 GB RAM, 16 threads)").
+4. **Copy** puts the whole text on the clipboard (paste it to us). **Detect again** reads everything again (open a project first to see its drive).
+
+**In a game (the player):**
+
+1. Build any 3D example (File > Build Game) and start it.
+2. Press **F3**. Under the renderer line there is a **"hardware:"** line: "profile High (auto) - <your graphics card>, 16 threads, 31.9 GB RAM".
+3. Open the game's **Settings** screen (games made from the menu templates have one). In the **Quality** list, the level that fits your PC says **"(recommended)"**, for example "High (recommended)". Picking a level works as before and is saved; the game is not changed until you pick one (the automatic pick is only a suggestion for now).
+4. **Override for one run:** start the game from a command prompt with `set OKAY_QUALITY=low` then `MyGame.exe` (PowerShell: `$env:OKAY_QUALITY="low"; .\MyGame.exe`). Shadows and effects drop to the Low preset at once; F3 says "profile Low (OKAY_QUALITY; auto would pick High)". Close the game and start it normally: your own saved level is back (the override was not saved). `OKAY_QUALITY=auto` applies the automatic pick for that run; `high` and `medium` work too; any other word is ignored.
+5. If the game has a log file (Build Settings > Game > log file), it has `[hw]` lines: the summary, the instruction sets, the game and saves drives, the quality profile and why, and the renderer.
+
+What to expect if a graphics driver is broken: the game falls back to the software renderer as before, the log says "[hw] renderer: Software" and the profile turns to Low.
+
+Checks without Windows: `ctest -R hardware` (cpuid decoding from fixed register values, the profile pick on 16 made-up PCs, the override order, the run-only level, real detection of the test machine, a detection-cost benchmark), and `ctest -R "display_settings|menu_bar_model|ui_input_guard"`.
+
+Not done yet: the automatic pick is not applied by itself on a game's first run (round H3, needs the owner's OK because it changes how existing games look); engine systems do not yet choose their code paths from it (round H4).
+
 ## hygiene1. Repository hygiene: one account config file, no built programs in git
 
 What changes for you:
@@ -2359,6 +2441,26 @@ ragdolls (**Ball** and **Cone Twist** with a drive that holds a pose). Plain exp
 **If it looks wrong.** Save an old scene and look at the file: its `physicsquality` line is the same as before (the
 value is kept but does nothing). Unverified: the editor menus, the Inspector fields and the
 look on Windows; everything above was checked headless on Linux by `physics_engine_mode`, `physics_examples` and `physics_one_path`.
+
+## The mouse pointer comes back after Play > Stop
+
+**What changed.** In the editor, a game that captures the mouse (a first-person or third-person controller locks and hides
+it for mouse-look) left the pointer hidden after you pressed **Stop**. The editor hid the system pointer during Play but
+never showed it again, and on Windows locking the mouse also changed Windows' hide/show counter on every call, so one
+"show" was not enough to bring it back. Now Stop always shows the pointer, and the Windows mouse lock only changes that
+counter when the lock really turns on or off.
+
+**Try it (Windows release, after this change ships):**
+
+1. Start the editor and open a scene with a player that has a **FirstPersonController** or **ThirdPersonController**
+   (for example a new project from the first-person template).
+2. Press **Play** and click in the Game view. **You should see** the pointer disappear and the mouse turn the camera.
+3. Press **Esc** to free the pointer if needed, then press **Stop** (or Ctrl+P).
+   **You should see** the mouse pointer right away, over the whole editor. Before, it stayed hidden until you restarted
+   the editor.
+4. Repeat Play and Stop a few times. The pointer must come back every time.
+5. Also try: during Play, click into a text field of the game's UI (if the scene has one). The pointer shows while the
+   field has the keyboard.
 
 ## pm1. Physics Material: how a surface feels
 
@@ -3304,18 +3406,29 @@ OkayLink (`okay-link`, part of okay-ms in `tools/okayms/`) is our own linker: it
 into Windows x64 programs and DLLs. Nothing in the release uses it: the release is still linked by MinGW's linker, and
 nothing changes for players. The guide, with what it can and cannot do yet: `docs/platform/okaylink.md`.
 
-**You cannot try it in the Windows release.** It is a developer tool, like the rest of okay-ms, and is not shipped. What
-is missing for that: a front end that MinGW's g++ can call, and linking the engine's own programs (the gap list in the
-guide). Until then it is tried from a checkout:
+**You cannot try it in the Windows release.** It is a developer tool, like the rest of okay-ms, and is not shipped, and
+a release build refuses the switch that would use it (`OKAY_USE_OKAYLINK`). What is missing before a release could use
+it: the engine's Windows tests run with an OkayLink build, the link.exe job, and your approval (the guide's "Switch only
+when"). Until then it is tried from a checkout on Linux with MinGW and Wine:
 
-1. On Linux with MinGW and Wine installed: `sh tools/okayms/build.sh`. Among its tests, `test_okaylink` links nine
-   programs (C, C++ exceptions, thread_local, static constructors, weak symbols, a big object, a static library, a DLL
-   with an EXE that uses it, Windows SDK imports) with both MinGW's linker and OkayLink and runs each under Wine and
-   okay-winrun. You should see lines like `cxx_exceptions under Wine: GNU ld exit 22, okay-link exit 22, output same`
-   and at the end `tests 13, checks passed 152, failed 0`.
-2. The "How to try it" section of `docs/platform/okaylink.md` links a hello-world by hand and shows `/VERBOSE`, `/MAP`
-   and `okay-pedump`.
-3. On Windows with Visual Studio: `pwsh -File tools/okayms/linkcompat/run_linkexe_compat.ps1` links the same programs
+1. `sh tools/okayms/build.sh`. Among its tests, `test_okaylink` links programs (C, C++ exceptions, thread_local, static
+   constructors, weak symbols, a big object, a static library, a DLL with an EXE that uses it, Windows SDK imports, a DLL
+   variable used without dllimport, resources) with both MinGW's linker and OkayLink and runs each under Wine and
+   okay-winrun. You should see lines like `cxx_exceptions under Wine: GNU ld exit 22, okay-link exit 22, output same`,
+   `auto-import under Wine: GNU ld exit 42, okay-link exit 42 (with GNU's DLL 42), output same`,
+   `resources under Wine: GNU ld exit 3, okay-link exit 3, output same`, and at the end
+   `tests 18, checks passed 229, failed 0`.
+2. g++ with OkayLink as its linker: make a folder with a link named `collect2` to `tools/okayms/build/okay-link`, then
+   `x86_64-w64-mingw32-gcc -B<that folder>/ -o hi.exe hi.c` and `wine hi.exe`. Add `-Wl,--verbose` to see what OkayLink
+   did (which library members it pulled and why). The exact commands are in the guide's "How to try it".
+3. A whole MinGW build linked by OkayLink: after step 1, configure the MinGW cross build with
+   `-DOKAY_USE_OKAYLINK=ON` (cmake prints a warning that it is a developer build), build a program with `ninja -j2`
+   and run it with Wine. Expected: it behaves like the GNU-ld build; `x86_64-w64-mingw32-objdump -p` on it shows linker
+   version 0.1 (GNU ld writes 2.41), which is how you can tell which linker made it. Done here (round 2):
+   `OkaySpacePlayer.exe` linked this way gives the same output as the GNU-ld build for `--help`, for
+   `OKAY_PRINT_STACK_AND_EXIT=1`, and for `game.okayscene --server --cheat-sim` ("8 of 8 cheats caught"), under Wine and
+   okay-winrun.
+4. On Windows with Visual Studio: `pwsh -File tools/okayms/linkcompat/run_linkexe_compat.ps1` links the same programs
    with link.exe and with OkayLink and compares them. The CI job "OkayLink vs link.exe (not required)" runs this on
    main. **Not run yet** (no Windows machine here); its first results will be in that job's log.
 

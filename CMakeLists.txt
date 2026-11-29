@@ -148,6 +148,32 @@ if(OKAY_SANITIZE AND NOT MSVC)
     add_link_options(-fsanitize=${OKAY_SANITIZE} -fno-sanitize-recover=all)
 endif()
 
+# ---- OkayLink: our own linker for the MinGW cross build (opt-in, OFF; releases refuse it) ------------------------------
+# -DOKAY_USE_OKAYLINK=ON links every program of a MinGW cross build with okay-link (tools/okayms, docs/platform/okaylink.md)
+# instead of GNU ld: g++ is given -B<build>/okaylink-driver/, where a link named collect2 points at okay-link, and okay-link
+# takes GNU ld's command line under that name. A developer test switch only, until the owner approves the switch (CLAUDE.md
+# rules 17 and 19): a release build (OKAY_REQUIRE_SODIUM=ON) stops here, and scripts/check_release_own_stack.sh refuses it.
+# Build okay-link first: sh tools/okayms/build.sh (or point OKAY_OKAYLINK_PATH at one).
+option(OKAY_USE_OKAYLINK "MinGW cross build: link with our own linker OkayLink instead of GNU ld (developer test; releases refuse it)" OFF)
+set(OKAY_OKAYLINK_PATH "${CMAKE_SOURCE_DIR}/tools/okayms/build/okay-link" CACHE FILEPATH "The okay-link program OKAY_USE_OKAYLINK uses")
+if(OKAY_USE_OKAYLINK)
+    if(NOT MINGW)
+        message(FATAL_ERROR "OKAY_USE_OKAYLINK works only in the MinGW cross build (cmake/mingw-w64-x86_64.toolchain.cmake)")
+    endif()
+    if(OKAY_REQUIRE_SODIUM)
+        message(FATAL_ERROR "OKAY_USE_OKAYLINK must never be on in a release build (OKAY_REQUIRE_SODIUM marks one): releases link with GNU ld")
+    endif()
+    if(NOT EXISTS "${OKAY_OKAYLINK_PATH}")
+        message(FATAL_ERROR "OKAY_USE_OKAYLINK: ${OKAY_OKAYLINK_PATH} does not exist; build it with: sh tools/okayms/build.sh")
+    endif()
+    set(_okay_okaylink_dir "${CMAKE_BINARY_DIR}/okaylink-driver")
+    file(MAKE_DIRECTORY "${_okay_okaylink_dir}")
+    file(REMOVE "${_okay_okaylink_dir}/collect2")
+    file(CREATE_LINK "${OKAY_OKAYLINK_PATH}" "${_okay_okaylink_dir}/collect2" SYMBOLIC)
+    add_link_options("-B${_okay_okaylink_dir}/")
+    message(WARNING "OkaySpace: OKAY_USE_OKAYLINK=ON links with our own linker (${OKAY_OKAYLINK_PATH}). Developer test build only: do not ship it")
+endif()
+
 # Enable testing up front so subdirectories (editor, tests) can register tests.
 if(OKAY_BUILD_TESTS)
     enable_testing()
@@ -236,6 +262,11 @@ set(OKAY_AC_PLAYER_TRUSTED_KEYS "" CACHE STRING "Anti-cheat: the player's truste
 include(${CMAKE_SOURCE_DIR}/cmake/OkayAntiCheatKeys.cmake)
 okay_ac_check_trusted_keys("${OKAY_AC_TRUSTED_KEYS}")          # exactly 64 hex digits per key, or configure fails
 okay_ac_check_trusted_keys("${OKAY_AC_PLAYER_TRUSTED_KEYS}")
+# OkayAntiCheat rule packs (docs/online/okay_anticheat.md section 12.2): the ed25519 PUBLIC keys a remotely updated rule pack
+# must be signed with. Empty = none built in: every pack is refused (the built-in rules stay), except that a build with none
+# takes OKAY_AC_RULES_KEY from the environment (a developer build). Release: the repository variable OKAY_AC_RULES_KEYS.
+set(OKAY_AC_RULES_KEYS "" CACHE STRING "Anti-cheat: ed25519 public keys (hex, comma-separated) that rule packs must be signed with")
+okay_ac_check_trusted_keys("${OKAY_AC_RULES_KEYS}")
 # Signed releases (docs/release/updater.md): the ed25519 PUBLIC keys that must have signed
 # the release index (versions.json.sig) before the launcher or editor will install
 # anything from it: the current key, and during a rotation the next one too.
@@ -353,6 +384,17 @@ if(OKAY_BUILD_CONTENT_TOOL AND NOT EMSCRIPTEN)
         target_link_libraries(okay-content PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     endif()
     set_target_properties(okay-content PROPERTIES OUTPUT_NAME "okay-content")
+endif()
+
+# ---- okayac-rules: build, sign and check OkayAntiCheat rule packs (docs/online/okay_anticheat.md section 12.2) ----
+# Linked to the engine only for its Ed25519 (libsodium in every release, rule 18); the rest is header-only.
+option(OKAY_BUILD_ACRULES_TOOL "Build the okayac-rules command-line tool" ON)
+if(OKAY_BUILD_ACRULES_TOOL AND NOT EMSCRIPTEN)
+    add_executable(okayac-rules tools/okayac-rules/main.cpp)
+    target_compile_features(okayac-rules PRIVATE cxx_std_17)
+    target_include_directories(okayac-rules PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+    target_link_libraries(okayac-rules PRIVATE okay::engine)
+    set_target_properties(okayac-rules PROPERTIES OUTPUT_NAME "okayac-rules")
 endif()
 
 # ---- okay: the engine's command line (tools/okay-cli) -------------------------

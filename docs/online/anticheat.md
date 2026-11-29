@@ -8,6 +8,8 @@
 >
 > **OkayAntiCheat:** on 2026-11-26 the owner asked for all of this as one module, OkayAntiCheat. The audit of what is
 > here and the plan in rounds are [okay_anticheat.md](okay_anticheat.md). This page stays the reference for what exists.
+> The signed rules database, the client detectors, the enforcement levels and the evidence log (2026-11-29) are described
+> in [okay_anticheat.md section 12](okay_anticheat.md#12-detection-rules-client-detectors-enforcement-levels-and-evidence-rounds-d1-to-d7).
 
 ## Contents
 

@@ -67,6 +67,8 @@ jobs:
       OKAY_AC_TRUSTED_KEYS: ${{ vars.OKAY_AC_TRUSTED_KEYS }}
       # The updater's trusted signing keys (public; docs/release/updater.md "Signed releases"). Empty = unsigned feeds still accepted.
       OKAY_UPDATE_TRUSTED_KEYS: ${{ vars.OKAY_UPDATE_TRUSTED_KEYS }}
+      # OkayAntiCheat rule-pack keys (public; docs/online/okay_anticheat.md 12.2). Empty = remote rule packs are refused.
+      OKAY_AC_RULES_KEYS: ${{ vars.OKAY_AC_RULES_KEYS }}
       # The account/update server baked into the programs comes from config/public-account.json (docs/online/accounts.md); these
       # optional repository variables override it (empty = use the file).
       # OKAY_REQUIRE_ACCOUNT=1 makes build-windows-dist.sh stop if neither the file nor the variables give both values, so a release never ships offline.

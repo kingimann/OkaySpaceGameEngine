@@ -30,13 +30,6 @@ namespace {
 
 const std::string kDir = "/tmp/okayms-winrun-com";
 
-std::string FindWine() {
-    for (const char* c : {"/usr/lib/wine/wine64", "/usr/lib/x86_64-linux-gnu/wine/wine64", "/usr/bin/wine64"}) {
-        if (Shell(std::string("test -x ") + c) == 0) return c;
-    }
-    return "";
-}
-
 int Run(const std::string& env, const std::string& runner, const std::string& exe, const std::string& tag) {
     const char* home = std::getenv("HOME");
     return Shell("cd " + kDir + " && env -u TMPDIR WINEDEBUG=-all WINEPREFIX=" + std::string(home ? home : "/root") +
@@ -59,9 +52,8 @@ int main() {
         std::printf("skipping: MinGW is not installed\n");
         return tally.finish(0);
     }
-    char real[PATH_MAX];
-    CHECK(tally, realpath("build/okay-winrun", real) != nullptr);
-    const std::string runner = real;
+    const std::string runner = OwnRunnerPath();
+    CHECK(tally, !runner.empty());
     Shell("rm -rf " + kDir + " && mkdir -p " + kDir + "/home");
     const std::string wine = FindWine();
     if (wine.empty()) std::printf("Wine is not installed: only okay-winrun is checked\n");

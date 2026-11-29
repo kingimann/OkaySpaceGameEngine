@@ -22,14 +22,6 @@ namespace {
 
 const std::string kDir = "/tmp/okayms-winrun-crt";
 
-// The real Wine, never okay-winrun itself (OKAYMS_RUNNER=own puts okay-winrun first on PATH under the name "wine").
-std::string FindWine() {
-    for (const char* c : {"/usr/lib/wine/wine64", "/usr/lib/x86_64-linux-gnu/wine/wine64", "/usr/bin/wine64"}) {
-        if (Shell(std::string("test -x ") + c) == 0) return c;
-    }
-    return "";
-}
-
 struct Program {
     const char* source;    // in tests/winrun_crt
     const char* args;      // command-line arguments
@@ -70,9 +62,8 @@ int main() {
         std::printf("skipping: MinGW is not installed\n");
         return tally.finish(0);
     }
-    char real[PATH_MAX];
-    CHECK(tally, realpath("build/okay-winrun", real) != nullptr);
-    const std::string runner = real;
+    const std::string runner = OwnRunnerPath();
+    CHECK(tally, !runner.empty());
     Shell("rm -rf " + kDir + " && mkdir -p " + kDir);
     const std::string wine = FindWine();
     if (wine.empty()) std::printf("Wine is not installed: only okay-winrun's exit codes are checked\n");

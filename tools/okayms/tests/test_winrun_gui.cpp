@@ -31,9 +31,8 @@ int main() {
         std::printf("skipping: MinGW or Xvfb is not installed\n");
         return tally.finish(0);
     }
-    char real[PATH_MAX];
-    CHECK(tally, realpath("build/okay-winrun", real) != nullptr);
-    const std::string runner = real;
+    const std::string runner = OwnRunnerPath();
+    CHECK(tally, !runner.empty());
     Shell("rm -rf " + kDir + " && mkdir -p " + kDir);
     // A display number nobody uses (no X lock file).
     int display = 91;

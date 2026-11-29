@@ -2,6 +2,7 @@
 // Each follows Microsoft's public documentation of that function (its parameters, return value and the flags named
 // here); the code is our own. Every function uses the Microsoft x64 calling convention (`ms_abi`), so the program calls
 // it exactly as it would call kernel32.dll on Windows.
+#include "files.hpp"
 #include "winrun.hpp"
 
 #include <cerrno>
@@ -19,21 +20,18 @@ using DWORD = uint32_t;
 using HANDLE = void*;
 
 // Console handles: GetStdHandle's three ids (STD_INPUT_HANDLE = (DWORD)-10, STD_OUTPUT_HANDLE = -11,
-// STD_ERROR_HANDLE = -12) become small non-null values that name file descriptors 0, 1 and 2.
-constexpr uintptr_t kConsoleBase = 0x100;
+// STD_ERROR_HANDLE = -12) become small non-null values that name file descriptors 0, 1 and 2 (files.hpp).
+constexpr uintptr_t kConsoleBase = kConsoleHandleBase;
 constexpr DWORD kStdInput = static_cast<DWORD>(-10);
 constexpr DWORD kStdError = static_cast<DWORD>(-12);
 // The one heap: GetProcessHeap's handle. HeapAlloc's HEAP_ZERO_MEMORY flag is 0x00000008.
 char gHeapTag;
 constexpr DWORD kHeapZeroMemory = 0x00000008;
 
-int FdOf(HANDLE h) {
-    const uintptr_t v = reinterpret_cast<uintptr_t>(h);
-    if (v >= kConsoleBase && v <= kConsoleBase + 2) return static_cast<int>(v - kConsoleBase);
-    return -1;
+[[noreturn]] void WINAPI ExitProcess(unsigned int code) {
+    RunProcessExitHooks();
+    _exit(static_cast<int>(code));
 }
-
-[[noreturn]] void WINAPI ExitProcess(unsigned int code) { _exit(static_cast<int>(code)); }
 
 HANDLE WINAPI GetStdHandle(DWORD which) {
     if (which < kStdError || which > kStdInput) return reinterpret_cast<HANDLE>(-1);  // INVALID_HANDLE_VALUE
@@ -42,7 +40,7 @@ HANDLE WINAPI GetStdHandle(DWORD which) {
 
 BOOL WINAPI WriteFile(HANDLE h, const void* data, DWORD count, DWORD* written, void* /*overlapped*/) {
     if (written) *written = 0;
-    const int fd = FdOf(h);
+    const int fd = FdOfHandle(h);
     if (fd < 0) return 0;
     const char* p = static_cast<const char*>(data);
     DWORD done = 0;

@@ -7,7 +7,8 @@
 set(OKAY_PLATFORM_BACKEND "own" CACHE STRING "okay::platform backend: our own on every platform" FORCE)
 
 function(okay_add_platform_library)
-    set(_srcs src/Platform/Platform.cpp src/Platform/BackendWait.cpp src/Platform/NullAudio.cpp)   # NullAudio: OKAY_AUDIO_DEVICE=null on every backend
+    set(_srcs src/Platform/Platform.cpp src/Platform/BackendWait.cpp src/Platform/NullAudio.cpp   # NullAudio: OKAY_AUDIO_DEVICE=null on every backend
+              src/Platform/Hardware.cpp src/Platform/HardwareGpu.cpp src/Platform/HardwareModel.cpp)   # okay::hw (docs/engine/hardware_detection.md)
     set(_defs "")
     set(_libs "")
     set(_incs "")

@@ -916,6 +916,7 @@ target_sources(okay_engine PRIVATE
     src/Core/FrameStats.cpp
     src/Core/Memory.cpp
     src/Core/FrameOverlay.cpp
+    src/Core/HardwareStartup.cpp   # okay::hw start-up step (docs/engine/hardware_detection.md)
     src/Core/TimeSnapshot.cpp
     src/Core/LoopConsole.cpp
     src/Core/ConsoleHost.cpp

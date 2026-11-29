@@ -1712,6 +1712,11 @@ add_executable(test_display_settings test_display_settings.cpp)
 target_link_libraries(test_display_settings PRIVATE okay::engine)
 add_test(NAME display_settings COMMAND test_display_settings)
 
+# okay::hw: cpuid decoding, profile pick, overrides, fallbacks, real detection and its cost (docs/engine/hardware_detection.md)
+add_executable(test_hardware test_hardware.cpp)
+target_link_libraries(test_hardware PRIVATE okay::engine)
+add_test(NAME hardware COMMAND test_hardware)
+
 add_executable(test_char_anim test_char_anim.cpp)
 target_link_libraries(test_char_anim PRIVATE okay::engine)
 add_test(NAME char_anim COMMAND test_char_anim)

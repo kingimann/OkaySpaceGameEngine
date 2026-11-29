@@ -29,6 +29,8 @@
 #include "okay/Scene/EnsureCamera.hpp"
 #include "okay/Core/SystemCost.hpp"       // F3 second page: ms per system
 #include "okay/Core/FrameOverlay.hpp"     // the F3 overlay text (shared with the editor)
+#include "okay/Core/HardwareStartup.hpp"  // okay::hw: what this PC is and the quality profile, logged at start-up
+#include "okay/Render/RHI/RHI.hpp"        // rhi::Caps of the renderer that started (okay::hw)
 #include "okay/Render/TextureAsset.hpp"   // textures::Pump once a frame
 #include "okay/Core/GameLoop.hpp"        // the per-frame driver (clamp, smoothing, Time, update, quit)
 #include "okay/Core/ConsoleHost.hpp"     // the ` console: typed line, --cvar, standard cvars (game.speed, r.vsync, debug.*)
@@ -1596,6 +1598,9 @@ int main(int argc, char** argv) {
 #endif
     okay::Accessibility::Load();   // the player's saved accessibility choices (text size, contrast, motion, colour filter)
     okay::DisplaySettings::Restore();   // the player's saved fullscreen, vsync and quality apply on the first frame (the watcher below)
+    // What this PC is (CPU, memory, OS, drives, graphics cards) and which quality profile applies: logged as "[hw]" lines and
+    // shown on the F3 overlay. OKAY_QUALITY=low|medium|high|auto sets the level for this run. Nothing leaves the machine.
+    okay::hwstartup::Begin({{"game", baseDir}, {"saves", saveDir}}, true);
     DataAsset::SetBaseDir(baseDir);   // read-only .okaydata assets stay beside the game
     Character::SetAssetBaseDir(baseDir);   // a Character's relative clips file, too
     AntiCheatConfig::SetAssetBaseDir(baseDir);   // a relative anti-cheat rules file (.okayac) is looked for in the data folder
@@ -1872,6 +1877,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<okay::platform::Window> glWindow;   // hidden context window for the GL path
     bool                 glCtx = false;                 // its GL context exists
     bool                 glReady = false, d3dReady = false, d3d12Ready = false;
+    okay::rhi::Caps      glCaps;                         // the GL context's caps once it started (okay::hw)
 #ifndef __EMSCRIPTEN__
     // Build Settings > Graphics > 3D renderer: 1 = only Direct3D 11, 2 = only OpenGL, 3 = software only. Whatever is
     // chosen and cannot start falls back to software, as before.
@@ -1903,10 +1909,23 @@ int main(int argc, char** argv) {
                 if (okay::GLRenderer::LoadGL([](const char* n) -> void* { return okay::platform::Default()->GLProcAddress(n); })) {
                     glRenderer = new okay::GLRenderer();
                     glReady = true;
+                    glCaps = okay::rhi::QueryOpenGLCaps();   // GL_RENDERER / GL_VERSION / limits, for okay::hw (the context is current here)
                 }
                 pb->ReleaseCurrent();
             }
         }
+    }
+#endif
+#ifndef __EMSCRIPTEN__
+    {   // The renderer that will draw (the same order as the frame loop: D3D12, D3D11, OpenGL, else software), for okay::hw.
+        okay::rhi::Caps used;   // default: Software
+#if defined(_WIN32)
+        if (d3d12Ready) { used.backend = okay::rhi::Backend::D3D12; used.deviceName = "Direct3D 12"; used.floatRenderTargets = used.depthTextures = true; }
+        else if (d3dReady) used = okay::rhi::QueryD3D11Caps(d3dRenderer->DeviceForPresent());
+        else
+#endif
+        if (glReady) used = glCaps;
+        okay::hwstartup::NoteRenderer(okay::rhi::ToHardwareInfo(used));
     }
 #endif
     // Reused scratch buffer for GPU downscale/readback (mirrors the editor's path).

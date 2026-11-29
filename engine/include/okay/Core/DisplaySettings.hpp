@@ -141,6 +141,17 @@ struct DisplaySettings {
     /// Apply the player's chosen quality: a host calls this when Generation() moves. Does
     /// nothing until a level was chosen, so Build Settings values are not overwritten.
     static void ApplyQuality();
+    /// A level for this run only (OKAY_QUALITY, docs/engine/hardware_detection.md): applied at once (Generation bumps),
+    /// ApplyQuality keeps applying it, but Save keeps writing the player's own saved level (or none). SetQuality or
+    /// Load ends it.
+    static void SetQualityForThisRun(int q);
+    static bool QualityForThisRun();
+    /// The automatic pick for this PC (okay::hw::PickProfile; 0..2, -1 = none). Shown only: the Settings screen
+    /// labels that level "(recommended)"; nothing is applied by setting it.
+    static void SetDetectedQuality(int q);
+    static int  DetectedQuality();
+    /// "High", or "High (recommended)" for the detected level. What the Settings screen's Quality list shows.
+    static std::string QualityOptionLabel(int quality);
 
     // ---- Persistence ----
     static int  Generation();       ///< bumps on every Set*, not on Load

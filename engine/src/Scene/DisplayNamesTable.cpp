@@ -174,7 +174,7 @@ also: Modifiers | Modifiers (non-destructive) | MeshModifiers
 
 part Character = Ready-Made Character
 in: Characters & Movement
-about: A complete person with a body, clothes and built-in animations like walk, run and wave.
+about: A blocky person you can dress and colour, with built-in animations like walk, run and wave.
 example: Use it to add a shopkeeper who waves when you come close.
 also: Character | Humanoid
 
@@ -227,13 +227,13 @@ also: Spline Mesh | SplineMesh
 
 part Decal = Sticker
 in: Shapes & Looks
-about: Paints a picture onto the surfaces it touches, like a sticker.
+about: Paints a picture onto the surfaces inside its box, like a sticker. Press Project again after moving them.
 example: Use it to add a crack, a puddle or a painted sign on a wall.
 also: Decal Projector | Decal
 
 part Cable = Hanging Rope
 in: Shapes & Looks
-about: A rope or cable that sags between two points.
+about: A rope or cable that sags between two objects. Only a look: it does not pull on anything.
 example: Use it to hang power lines between poles.
 also: Cable | Cable (rope with sag)
 
@@ -264,7 +264,7 @@ about: Lights up the scene: sunlight, a lamp or a spotlight.
 example: Use it to add sunlight, or a lamp that lights a small room.
 also: Directional Light | Point Light | Spot Light | Light source
 basic: type color intensity range castShadows
-field type: Kind | Sun lights everything from one direction; Point shines all around; Spot shines in a cone.
+field type: Kind | Directional: like the sun, from one direction. Point: all around. Spot: a cone. Area: from a flat rectangle.
 field color: Colour | The colour of the light.
 field intensity: Brightness | How bright the light is.
 field range: Reach | How far a lamp or spotlight reaches, in metres.
@@ -335,15 +335,15 @@ field size: Zone Size | How big the area is, in metres.
 field priority: Importance | When zones overlap, the higher number wins.
 field fieldOfView: View Width | How wide the camera sees inside this zone.
 
-part DollyPath = Camera Track
+part DollyPath = Rail Track
 in: Lights & Camera
-about: A path a camera can ride along, like a film camera on rails.
+about: A fixed path a camera or any object can ride along, like a camera on rails.
 example: Use it for a smooth fly-over of your level at the start.
 also: Dolly Path | DollyPath
 
-part DollyCart = Track Rider
+part DollyCart = Rail Rider
 in: Lights & Camera
-about: Moves this object along a Camera Track.
+about: Moves this object along a Rail Track at a set speed.
 example: Use it to glide a camera along a track during a cutscene.
 also: Dolly Cart | DollyCart
 )LIGHTS",
@@ -352,7 +352,7 @@ also: Dolly Cart | DollyCart
 R"PHYS(
 part Rigidbody3D = Physics Body
 in: Physics
-about: Lets gravity and bumps move this object, so it falls, rolls, slides and bounces.
+about: Moves this object by physics: gravity, pushes and hits. It can also be moved only by scripts, or never.
 example: Use it to make a ball bounce down the stairs.
 also: Rigidbody | Rigidbody3D | Rigidbody 3D | Rigid Body
 basic: bodyType mass gravityScale bounciness friction
@@ -370,7 +370,7 @@ field maxFallSpeed: Fastest Fall | The fastest it may fall, in metres a second. 
 
 part Rigidbody2D = Physics Body 2D
 in: Physics
-about: Lets gravity and bumps move this object in a 2D game.
+about: Moves this 2D object by physics: gravity, pushes and hits, or only by scripts.
 example: Use it to make a 2D crate fall and slide down a hill.
 also: Rigidbody2D | Rigidbody 2D | Rigid Body 2D
 basic: bodyType mass gravityScale bounciness friction
@@ -388,7 +388,7 @@ example: Use it so the player can stand on a crate.
 also: Box Collider 3D | BoxCollider3D | Box Collider
 basic: size isTrigger offset
 field size: Size | How big the box is, in metres.
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 field offset: Shift | Moves the shape away from the middle of the object.
 
 part SphereCollider3D = Collision Ball
@@ -398,7 +398,7 @@ example: Use it on a football so it rolls on the grass.
 also: Sphere Collider 3D | SphereCollider3D | Sphere Collider
 basic: radius isTrigger offset
 field radius: Radius | How big the ball is, from its middle to its edge, in metres.
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 field offset: Shift | Moves the shape away from the middle of the object.
 
 part CapsuleCollider3D = Collision Capsule
@@ -409,7 +409,7 @@ also: Capsule Collider 3D | CapsuleCollider3D | Capsule Collider
 basic: radius height isTrigger
 field radius: Radius | How thick the capsule is, in metres.
 field height: Height | How tall the capsule is, in metres.
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 
 part CylinderCollider3D = Collision Cylinder
 in: Physics
@@ -419,7 +419,7 @@ also: Cylinder Collider 3D | CylinderCollider3D | Cylinder Collider
 basic: radius height isTrigger
 field radius: Radius | How thick it is, in metres.
 field height: Height | How tall it is, in metres.
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 
 part ConeCollider3D = Collision Cone
 in: Physics
@@ -429,7 +429,7 @@ also: Cone Collider 3D | ConeCollider3D | Cone Collider
 basic: radius height isTrigger
 field radius: Radius | How wide the bottom is, in metres.
 field height: Height | How tall it is, in metres.
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 
 part ConvexHullCollider3D = Collision Wrap
 in: Physics
@@ -437,7 +437,7 @@ about: A solid shape shrink-wrapped around a model, with no dents or holes.
 example: Use it on a rock so it rolls like its real shape.
 also: Convex Hull Collider 3D | ConvexHullCollider3D | Convex Collider
 basic: isTrigger offset
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 field offset: Shift | Moves the shape away from the middle of the object.
 
 part PlaneCollider3D = Collision Floor
@@ -446,7 +446,7 @@ about: Endless flat ground that nothing falls through.
 example: Use it as a simple floor under a test level.
 also: Plane Collider 3D | PlaneCollider3D | Plane Collider
 basic: isTrigger offset
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 field offset: Shift | Moves the floor up, down or sideways.
 
 part CompoundCollider3D = Collision Group
@@ -456,7 +456,7 @@ example: Use it for a table: one box for the top and four for the legs.
 also: Compound Collider 3D | CompoundCollider3D | Compound Collider
 basic: parts isTrigger
 field parts: Shapes | The simple shapes that make up the whole.
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 
 part HeightfieldCollider3D = Collision Hills
 in: Physics
@@ -470,12 +470,12 @@ field heightScale: Height | How tall the highest hill is, in metres.
 
 part MeshCollider3D = Collision Model
 in: Physics
-about: A solid shape that follows the exact shape of the model, dents and all.
+about: A solid shape that follows the model exactly. On a moving physics body it fills in dents instead.
 example: Use it on a cave or a detailed building that does not move.
 also: Mesh Collider 3D | MeshCollider3D | Mesh Collider
 basic: size isTrigger
 field size: Size | How big the shape is.
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 
 )PHYS",
 R"PHYS2(
@@ -486,7 +486,7 @@ example: Use it so a 2D hero can stand on a platform.
 also: Box Collider 2D | BoxCollider2D
 basic: size isTrigger offset autoFit
 field size: Size | How big the box is.
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 field offset: Shift | Moves the shape away from the middle of the object.
 field autoFit: Fit to Picture | Keeps the shape the same size as the picture.
 
@@ -497,7 +497,7 @@ example: Use it on a 2D ball or a round coin.
 also: Circle Collider 2D | CircleCollider2D
 basic: radius isTrigger offset autoFit
 field radius: Radius | How big the circle is, from its middle to its edge.
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 field offset: Shift | Moves the shape away from the middle of the object.
 field autoFit: Fit to Picture | Keeps the shape the same size as the picture.
 
@@ -509,7 +509,7 @@ also: Capsule Collider 2D | CapsuleCollider2D
 basic: size direction isTrigger
 field size: Size | How wide and tall the capsule is.
 field direction: Standing or Lying | Whether the capsule stands up or lies on its side.
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 
 part EdgeCollider2D = Collision Line 2D
 in: Physics
@@ -518,7 +518,7 @@ example: Use it for a thin ledge a 2D hero can jump up onto.
 also: Edge Collider 2D | EdgeCollider2D
 basic: oneWay isTrigger
 field oneWay: Jump Through From Below | Things pass up through it but land on top of it.
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 
 part PolygonCollider2D = Collision Outline 2D
 in: Physics
@@ -526,7 +526,7 @@ about: A solid shape with any outline you draw.
 example: Use it for ramps, hills and odd-shaped rocks in 2D.
 also: Polygon Collider 2D | PolygonCollider2D
 basic: isTrigger offset
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 field offset: Shift | Moves the shape away from the middle of the object.
 
 part CompositeCollider2D = Collision Group 2D
@@ -536,7 +536,7 @@ example: Use it for a plus-sign platform made of two boxes.
 also: Composite Collider 2D | CompositeCollider2D
 basic: parts isTrigger
 field parts: Shapes | The simple shapes that make up the whole.
-field isTrigger: Detection Zone Only | Things pass through; it only notices when something enters or leaves (a trigger).
+field isTrigger: Detect Only | Things pass through it; it only notices when something enters or leaves (a trigger).
 
 part TilemapCollider2D = Collision Tiles 2D
 in: Physics
@@ -550,7 +550,7 @@ about: Ties this object to another one: a rope, a spring, a hinge or a slider.
 example: Use it to hang a lamp on a chain or make a door swing on a hinge.
 also: Joint 3D | Joint3D | Joint | Hinge | Spring
 basic: mode connectedBody distance breakable
-field mode: Kind | Distance keeps them apart; Spring bounces; Pin welds; Hinge swings; Slider slides.
+field mode: Kind | Distance, Spring, Pin (welded), Hinge (swings), Slider, Ball (turns any way) or Cone Twist (turns within a cone).
 field connectedBody: Connected To | The other object. Empty ties it to a fixed point in the world.
 field distance: Length | How far apart the two are kept, in metres.
 field breakable: Can Break | The connection snaps when pulled hard enough.
@@ -605,11 +605,11 @@ field speed: Speed | How fast things are carried, in metres a second.
 
 part ForceField = Push or Pull Field
 in: Physics
-about: Pushes things away or pulls them in when they come close.
+about: Pulls in, pushes away or swirls physics bodies inside its reach.
 example: Use it for a magnet that pulls coins or a blast that pushes crates.
 also: Force Field | ForceField | Attractor | Repulsor
 basic: mode radius strength
-field mode: Push or Pull | Push sends things away; Pull draws them in.
+field mode: What It Does | Attract pulls in, Repel pushes out, Gravity Well pulls like a small planet, Swirl spins things around.
 field radius: Reach | How far it works, in metres.
 field strength: Strength | How hard it pushes or pulls.
 
@@ -633,11 +633,11 @@ field degreesPerSecond: Speed | How many degrees it turns every second.
 
 part MovingPlatform = Moving Platform
 in: Physics
-about: Moves back and forth between points, carrying anything standing on it.
+about: Glides through up to four points, pausing at each, and carries anything standing on it.
 example: Use it for a lift or a floating platform over lava.
 also: Moving Platform | MovingPlatform | Elevator | Lift
 basic: mode speed pause offset2
-field mode: How It Moves | Back and forth, around in a loop, or once.
+field mode: How It Moves | Ping Pong goes there and back; Loop goes round the points and starts again.
 field speed: Speed | How fast it moves, in metres a second.
 field pause: Wait at Each Stop | Seconds it waits at each point.
 field offset2: Second Point | Where it moves to, compared with where it starts.
@@ -648,24 +648,24 @@ about: Blasts nearby objects away and can hurt them.
 example: Use it on a barrel that blows up when shot.
 also: Explosion | Blast
 basic: force radius damage onStart
-field force: Push | How hard things are thrown away.
+field force: Push | How hard things are thrown. Light things fly farther than heavy ones.
 field radius: Reach | How far the blast reaches, in metres.
 field damage: Damage | How much health it takes from things it hits.
 field onStart: Go Off at Start | Explodes as soon as the object appears.
 
-part Breakable = Breakable Object
+part Breakable = Breakable Box
 in: Physics
-about: Shatters into pieces when it is hit hard enough.
-example: Use it on a vase that breaks when it falls.
+about: A box that breaks into smaller boxes when hit hard enough. The pieces vanish after a while.
+example: Use it on a wooden crate that breaks when it falls.
 also: Breakable
 basic: breakSpeed pieces
 field breakSpeed: Break Speed | How hard a hit (in metres a second) it takes to break.
 field pieces: Pieces | How many pieces it breaks into.
 
-part Destructible = Smashable Building
+part Destructible = Smashable Blocks
 in: Physics
-about: Lets walls and buildings be broken into chunks and collapse.
-example: Use it on a wooden hut the player can smash down.
+about: Lets blocks from Block Builder break into flying chunks; blocks with nothing under them can fall.
+example: Use it so players can smash a block wall.
 also: Destructible | Destructible (Chaos)
 basic: fractureChunks explosionForce collapseEnabled breakButton
 field fractureChunks: Pieces | How many chunks it breaks into.
@@ -796,7 +796,7 @@ example: Use it for an arena game where you shoot waves of robots.
 also: Top Down Shooter Controller | Top Down Shooter Controller (3D) | TopDownShooterController
 basic: walkSpeed aimMode fireRate damage magazineSize
 field walkSpeed: Walk Speed | How fast the character walks, in metres a second.
-field aimMode: Aim With | Mouse, stick or movement direction.
+field aimMode: Aim With | The mouse, the direction you move, or automatic aim.
 field fireRate: Shots per Second | How many shots a second while firing.
 field damage: Damage | How much health each shot takes.
 field magazineSize: Shots Before Reload | How many shots before reloading. 0 never reloads.
@@ -815,8 +815,8 @@ field layerCount: Lanes | How many front-to-back lanes the character can step be
 
 part NPCController = Computer Character
 in: Characters & Movement
-about: A character the game controls: it can wander, follow, flee or guard.
-example: Use it for a villager who wanders the market square.
+about: A character the game controls: it can patrol, guard, follow or flee.
+example: Use it for a guard who walks a patrol route round the castle.
 also: NPC Controller | NPCController | NPC
 
 part FollowTarget2D = Follow 2D
@@ -831,16 +831,16 @@ field stopDistance: Stop When This Close | It stops when it gets this close.
 
 part Mover = Keep Moving
 in: Characters & Movement
-about: Moves the object in one direction at a steady speed, forever.
+about: Moves the object in one direction at a steady speed while it is switched on.
 example: Use it to scroll clouds across the sky.
 also: Mover
 basic: velocity space
 field velocity: Speed and Direction | Which way and how fast it moves, in metres a second.
-field space: Directions From | The world's directions, or the object's own.
+field space: Directions From | Local: the parent's directions. World: the scene's. Self: the object's own.
 
 part Spinner = Keep Spinning
 in: Characters & Movement
-about: Turns the object at a steady speed, forever.
+about: Turns the object at a steady speed. It does not push things it touches; use Turning Platform for that.
 example: Use it to spin a coin or a windmill.
 also: Spinner
 basic: angularVelocity space
@@ -936,7 +936,7 @@ about: Marks ground as road, water or blocked, so walkers prefer or avoid it.
 example: Use it so walkers keep to the path and avoid the pond.
 also: Nav Mesh Modifier | NavMeshModifier
 basic: area applyToChildren
-field area: Ground Kind | Walkable, road, water, blocked and so on.
+field area: Ground Kind | A number: 0 walkable, 1 not walkable, 2 water, 3 road, 4 to 31 your own kinds.
 field applyToChildren: Include Children | The objects inside this one get the same mark.
 
 part NavMeshLink = Walk Shortcut
@@ -945,7 +945,7 @@ about: Connects two places walkers can jump, drop or climb between.
 example: Use it so a guard can jump down from a balcony.
 also: Nav Mesh Link | NavMeshLink | Off Mesh Link
 basic: type startPoint endPoint bidirectional
-field type: Kind | Jump, drop, ladder or teleport.
+field type: Kind | Jump (an arc), Drop (a fall) or Ladder (a straight climb).
 field startPoint: Start | One end of the shortcut.
 field endPoint: End | The other end of the shortcut.
 field bidirectional: Both Ways | Walkers may use it in both directions.
@@ -1120,7 +1120,7 @@ about: Makes a character's body go limp and fall with physics, and stumble, bala
 example: Use it so an enemy falls down limp when defeated.
 also: Ragdoll | Active Ragdoll
 basic: mode strength limpOnDeath autoGetUp
-field mode: State | Animated, limp, or balancing with physics.
+field mode: Kind | Reactive: animated until pushed or hit. Powered: always moved by physics. Limp: falls freely.
 field strength: Muscle Strength | How hard the body tries to keep its pose. 0 is fully limp.
 field limpOnDeath: Go Limp When Defeated | The body falls limp when its health reaches 0.
 field autoGetUp: Get Back Up | Stands up again after falling.
@@ -1221,7 +1221,7 @@ basic: size waveHeight color style
 field size: Size | How big the water is, in metres.
 field waveHeight: Wave Height | How tall the waves are, in metres.
 field color: Colour | The colour of the water.
-field style: Look | Simple or realistic water.
+field style: Kind of Water | Classic rolling waves, Ocean waves with sharp tops that floating things follow, or a calm lake.
 
 part Volume = Area Effect
 in: Game Rules (No-Code)
@@ -1477,7 +1477,7 @@ about: Lines up the pieces inside it in a row, a column or a grid.
 example: Use it to stack menu buttons neatly.
 also: UI Layout Group | UILayoutGroup | Layout Group
 basic: direction spacing padding columns
-field direction: Direction | Row, column or grid.
+field direction: Direction | A column, a row, a grid, or a stretchy row or column.
 field spacing: Gap | Space between the pieces.
 field padding: Edge Space | Space between the edge and the pieces.
 field columns: Columns | How many pieces in each row of a grid.
@@ -2045,11 +2045,11 @@ also: World UI | World UI (3D label) | WorldUI
 R"RULES(
 part TriggerZone = Detection Zone
 in: Game Rules (No-Code)
-about: Notices when something enters, then does an action: add score, open a door, load a level.
-example: Use it to open a gate when the player walks up to it.
+about: Put it on a collider set to Detect Only. When something enters, it does one action.
+example: Use it to win the level when the player reaches the flag.
 also: Trigger Zone | Trigger Zone (event) | TriggerZone | Trigger Collider | Trigger
 basic: action triggerTag targetName once
-field action: Then Do | What happens when something enters.
+field action: Then Do | Set or add to a value, switch the target on or off, win, lose, or quit the game. Win and Lose pause the game.
 field triggerTag: Only For Tag | Only objects with this tag set it off. Empty means anything.
 field targetName: Target | The object the action works on, by name.
 field once: Only Once | Works the first time only.
@@ -2099,7 +2099,7 @@ field triggerTag: Only For Tag | Only objects with this tag are launched. Empty 
 
 part CheckpointTrigger = Checkpoint
 in: Game Rules (No-Code)
-about: Saves this spot as the place to start again after falling or losing.
+about: Saves a checkpoint when the player reaches it, so they can start again from here.
 example: Use it halfway through a hard level.
 also: Checkpoint Trigger | CheckpointTrigger | Save Point
 basic: checkpoint targetTag radius once
@@ -2122,16 +2122,16 @@ field waves: Waves | How many waves of copies to send. 0 means no waves.
 
 part Lifetime = Disappear After
 in: Game Rules (No-Code)
-about: Removes the object after a number of seconds.
+about: Removes the object after a number of seconds of play. Pooled objects go back to their pool.
 example: Use it so a bullet hole disappears after ten seconds.
 also: Lifetime
 basic: seconds
 field seconds: Seconds | How long before it is removed.
 
 part TimedDestroy = Remove After Time
-in: Game Rules (No-Code)
-about: Removes the object when its time runs out.
-example: Use it on a smoke puff that should vanish after two seconds.
+in: Tools & Advanced
+about: Removes broken pieces after a time. Added during play only and never saved.
+example: The engine adds it to debris; you do not normally add it yourself.
 also: Timed Destroy | TimedDestroy
 basic: life
 field life: Seconds | How long before it is removed.
@@ -2230,7 +2230,7 @@ about: How the game saves itself: how often and how many save slots.
 example: Use it so the game saves every five minutes.
 also: Save Settings | Save Settings (autosave) | SaveConfig
 basic: autosaveInterval autosaveOnSceneStart autosaveSlots
-field autosaveInterval: Save Every | Minutes between automatic saves. 0 turns it off.
+field autosaveInterval: Save Every | Seconds of play between automatic saves. 0 turns it off.
 field autosaveOnSceneStart: Save at Level Start | Saves each time a new scene starts.
 field autosaveSlots: Save Slots | How many automatic saves are kept.
 
@@ -2501,7 +2501,7 @@ about: Says which keyboard or gamepad a local player uses, and which controls th
 example: Use it so two players share one screen with two gamepads.
 also: Player Input | Player Input (a local player: device, control scheme, action maps) | LocalPlayerInput
 basic: device scheme autoSwitch
-field device: Device | Keyboard and mouse, or which gamepad.
+field device: Device | Any (switches to the last one used), Keyboard, or Controller.
 field scheme: Control Set | Which set of controls this player uses.
 field autoSwitch: Switch Automatically | Uses whatever device was touched last.
 

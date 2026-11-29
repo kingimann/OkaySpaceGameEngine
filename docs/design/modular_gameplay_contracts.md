@@ -258,7 +258,7 @@ the editor. Core must not include any module; this is checked (2.4).
 | `voice` | Net | not present in the code (searched) | networking | - | 0 | slot reserved |
 | `scripting_okayscript` | Scripting | OkayScriptVM, Script/ interpreter, ScriptComponent, ActionList, EngineApi | core | IScripting | 18k | yes (no-code games) |
 | `scripting_visual` | Scripting | VisualScript graph, nodes, VisualScriptComponent, editor VS window | core | IVisualScript | 14k | yes |
-| `ecs` | ECS | World, Systems, SceneBridge, NetWorld | core | - | 1k | yes |
+| `ecs` | ECS | removed: `okay::ecs` was deleted on 2026-11-22 and the module manifest on 2026-11-29 | core | - | 0 | no |
 | `localization_tools` | Core | LocScan/Check/Preview, SceneLocalization, Subtitles | core | - | 1k | yes (tables are core) |
 | `editor_tools_*` | Editor | per-module editor panels (Navigation, BehaviorTree, Dialogue, FpHands, Animator, NetSim, Localization windows) | the module they edit | - | editor only | follows its module |
 

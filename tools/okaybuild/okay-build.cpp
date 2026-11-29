@@ -3192,7 +3192,8 @@ static void copyInto(const fs::path& from, const fs::path& to) {
 }
 static int packageDist(const Manifest& m) {
     const DistDecl& d = m.dist;
-    if (d.launcher.empty() || d.dll.empty()) throw Fail("dist needs launcher and dll");
+    // `dll` is optional: the engine's distribution has no third-party DLL since SDL2 left it on 2026-11-27.
+    if (d.launcher.empty()) throw Fail("dist needs launcher");
     string root = d.dir.empty() ? "dist" : d.dir;
     std::error_code ec; fs::remove_all(root, ec); fs::create_directories(root);
     auto fileTo = [&](const string& src, const string& dest) {
@@ -3200,12 +3201,12 @@ static int packageDist(const Manifest& m) {
         fs::create_directories(fs::path(dest).parent_path());
         okay::CopyFileOver(src, dest);
     };
-    string dllName = fs::path(d.dll).filename().generic_string();
+    string dllName = d.dll.empty() ? string() : fs::path(d.dll).filename().generic_string();
     fileTo(d.launcher, root + "/" + fs::path(d.launcher).filename().generic_string());
-    fileTo(d.dll, root + "/" + dllName);
+    if (!d.dll.empty()) fileTo(d.dll, root + "/" + dllName);
     if (!d.readme.empty()) fileTo(d.readme, root + "/README.txt");
     fs::create_directories(root + "/Tools");
-    fileTo(d.dll, root + "/Tools/" + dllName);
+    if (!d.dll.empty()) fileTo(d.dll, root + "/Tools/" + dllName);
     for (auto& t : d.tools) fileTo(t, root + "/Tools/" + fs::path(t).filename().generic_string());
     if (!d.version.empty()) {
         { std::ofstream f(root + "/VERSION.txt", std::ios::trunc); f << d.version << "\n"; }
@@ -4086,8 +4087,10 @@ static int writeNative(const string& root, const string& outFile) {
     if (!fs::is_directory(src)) throw Fail("native: no engine/src under " + root);
     auto rel = [&](const fs::path& p) { return fs::relative(p, root).generic_string(); };
     auto base = [](const fs::path& p) { return p.filename().generic_string(); };
-    std::set<string> skip = {"ModelImportAssimp.cpp", "SteamworksService.cpp", "OwnWin32.cpp"};
-    std::set<string> platform = {"Platform.cpp", "SdlBackend.cpp", "OwnLinux.cpp", "OwnLinuxX11.cpp", "OwnLinuxAudio.cpp", "OwnLinuxEvdev.cpp"};
+    // Left out: the Steamworks file (needs the SDK) and the Windows and web platform files. The platform set is the Linux list of
+    // cmake/OkayPlatform.cmake (our own backend; SDL2 left the engine on 2026-11-27).
+    std::set<string> skip = {"SteamworksService.cpp", "OwnWin32.cpp", "OwnWin32Audio.cpp", "OwnWin32Hid.cpp", "WebBackend.cpp"};
+    std::set<string> platform = {"Platform.cpp", "BackendWait.cpp", "NullAudio.cpp", "OwnLinux.cpp", "OwnLinuxX11.cpp", "OwnLinuxAudio.cpp", "OwnLinuxEvdev.cpp"};
     vector<string> crypto, plat, engine;
     for (auto& e : fs::recursive_directory_iterator(src)) {
         if (!e.is_regular_file()) continue;
@@ -4100,8 +4103,6 @@ static int writeNative(const string& root, const string& outFile) {
         else if (platform.count(name)) plat.push_back(r);
         else engine.push_back(r);
     }
-    fs::path ufbx = fs::path(root) / "engine/third_party/ufbx/ufbx.c";
-    bool haveUfbx = fs::is_regular_file(ufbx);
     fs::path math = fs::path(root) / "tests/test_math.cpp";
     if (!fs::is_regular_file(math)) throw Fail("native: tests/test_math.cpp is missing");
     if (crypto.empty() || engine.empty()) throw Fail("native: source scan found nothing to build");
@@ -4142,22 +4143,24 @@ static int writeNative(const string& root, const string& outFile) {
       if (pr != string::npos) { auto vv = t.find("VERSION", pr); auto close = t.find(')', pr);
           if (vv != string::npos && vv < close) { size_t b = vv + 7; while (b < t.size() && isspace((unsigned char)t[b])) ++b; size_t e = b; while (e < t.size() && (isdigit((unsigned char)t[e]) || t[e] == '.')) ++e;
               if (e > b) verDef = " \"OKAY_ENGINE_VERSION=\\\"" + t.substr(b, e - b) + "\\\"\""; } } }
+    // OKAY_PLATFORM_X11_HEADERS only when the X11 and GLX headers are there, as cmake/OkayPlatform.cmake decides it (without them the
+    // X11 part compiles to "no display").
+    std::error_code xec;
+    const bool x11 = fs::exists("/usr/include/X11/Xlib.h", xec) && fs::exists("/usr/include/GL/glx.h", xec);
     string inc =
         "  flags = -std=c++17 -O0 -g0 -Wno-narrowing\n"
-        "  include = engine/include engine/third_party/stb engine/third_party/ufbx" + sharedDir + " /usr/include/SDL2\n"
-        "  define = OKAY_HAVE_SODIUM OKAY_NET_CRYPTO OKAY_PLATFORM_HAVE_SDL2 OKAY_PLATFORM_HAVE_OWN OKAY_PLATFORM_X11_HEADERS" + verDef + "\n";
+        "  include = engine/include" + sharedDir + "\n"
+        "  define = OKAY_HAVE_SODIUM OKAY_NET_CRYPTO OKAY_PLATFORM_HAVE_OWN" + string(x11 ? " OKAY_PLATFORM_X11_HEADERS" : "") + verDef + "\n";
     block("okay_crypto", "lib", crypto, "  flags = -std=c++17 -O0 -g0\n  export_include = engine/include\n");
     if (!plat.empty()) block("okay_platform", "lib", plat, inc + "  export_include = engine/include\n");
     string eng = inc + "  export_include = engine/include\n  deps = okay_crypto";
     if (!plat.empty()) eng += " okay_platform";
-    if (haveUfbx) eng += " ufbx";
     eng += "\n";
-    if (haveUfbx) block("ufbx", "lib", {rel(ufbx)}, "  flags = -w -O2\n  include = engine/third_party/ufbx\n");
     block("okay_engine", "lib", engine, eng);
     block("test_math", "exe", {rel(math)},
-          "  flags = -std=c++17 -O0 -g0\n  deps = okay_engine\n  libs = sodium SDL2 dl pthread\n");
+          "  flags = -std=c++17 -O0 -g0\n  deps = okay_engine\n  libs = sodium dl pthread\n");
     printf("okay-build native: %zu crypto, %zu platform, %zu engine, test_math -> %s\n",
-           crypto.size(), plat.size(), engine.size() + (haveUfbx ? 1 : 0), outFile.c_str());
+           crypto.size(), plat.size(), engine.size(), outFile.c_str());
     return 0;
 }
 

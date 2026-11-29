@@ -142,6 +142,7 @@
 #include "HangWatchdog.hpp"             // a stuck main loop: okay_hang.txt, and on Windows "Wait / Close" (editor/HangWatchdog.hpp)
 #include "UIInspectorLayout.hpp"        // flex / mask / list view inspectors
 #include "InspectorPanel.hpp"           // reference fields, generic component card, undo for every field, prefab changes
+#include "okay/Scene/DisplayNames.hpp"     // plain part names, groups and the Add Part search (the one display names table)
 #include "PrefabEdit.hpp"               // prefab actions: revert / apply / variants / unpack, with undo
 #include "InspectorModel.hpp"           // Hierarchy filter, drag-drop reparenting, mixed values (ImGui-free)
 #include "UIMenuModel.hpp"               // GameObject > UI as data (groups, tips)
@@ -2621,6 +2622,7 @@ void LoadSettings() {
         else if (k == "autosavetofile") g_autosaveToFile = (v != 0);
         else if (k == "consolecollapse") g_consoleCollapse = (v != 0);
         else if (ApplyPanelOpenSetting(k, v)) {}   // which panels (tabs) were open when the editor was last used
+        else if (oked::AdvancedOpen().Apply(k, v)) {}   // which parts' Advanced sections are open (InspectorModel.hpp)
         // (multiwin is no longer a setting — multi-window panels are always on)
         // (gpurender is no longer persisted — it's auto-on every launch, OS-selected)
     }
@@ -2656,6 +2658,7 @@ void SaveSettings() {
       << "wireframeall " << (g_wireframeAll ? 1 : 0) << "\n"
       << "showworldaxes " << (g_showWorldAxes ? 1 : 0) << "\n"
       << g_view.Write()
+      << oked::AdvancedOpen().Write()
       << "editorfovx10 " << (int)(g_editorFov * 10 + 0.5f) << "\n"
       << "editornearx100 " << (int)(g_editorNear * 100 + 0.5f) << "\n"
       << "darkmode " << (g_darkMode ? 1 : 0) << "\n"
@@ -5755,7 +5758,7 @@ bool RunUIMenuItem(EditorState& ed, const std::string& id, const std::string& la
             // Everything lives under ONE tidy "Unturned Inventory" group so the
             // hierarchy stays clean: a Player (body grid + screen UI) with a worn
             // Vest and Backpack as children, and a single Loot Crate beside it.
-            GameObject* group = ed.CreateEmpty("Unturned Inventory");
+            GameObject* group = ed.CreateEmpty("Survival Inventory");
             GameObject* player = ed.CreateEmpty("Player");
             player->transform->SetParent(group->transform, false);
             auto* body = player->AddComponent<GridInventory>();
@@ -6596,7 +6599,7 @@ static void DrawCreateSlot(EditorState& ed, const std::string& id, GameObject* p
             ed.Select(ed.SettleSpawn(okay::Templates::AddTopDownShooterPlayer(ed.scene())));
             ConsoleLog("Added Top-Down Shooter player (WASD, mouse aim, LMB fire, Space dash)"); ed.dirty = true; created = true;
         }
-        if (ImGui::MenuItem("2.5D Platformer (LittleBigPlanet)")) {
+        if (ImGui::MenuItem("2.5D Platformer (lanes)")) {
             ed.PushUndo();
             ed.Select(ed.SettleSpawn(okay::Templates::AddPlatformer25DPlayer(ed.scene())));
             ConsoleLog("Added 2.5D player (A/D run, Space jump, W/S change layer, E grab, Ctrl crouch, Z prone)"); ed.dirty = true; created = true;
@@ -6619,13 +6622,13 @@ static void DrawCreateSlot(EditorState& ed, const std::string& id, GameObject* p
     } else if (id == "create.camera") {
         if (ImGui::MenuItem("Camera"))  { ed.CreateCamera();  ConsoleLog("Created Camera"); created = true; }
         ImGui::Separator();
-        ImGui::TextDisabled("Cinemachine");
+        ImGui::TextDisabled("Camera Director");
         if (ImGui::MenuItem("Virtual Camera")) {
             GameObject* g = ed.CreateEmpty("Virtual Camera");
             g->AddComponent<VirtualCamera>();
             ed.Select(g); ConsoleLog("Created Virtual Camera"); created = true;
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("A Cinemachine shot: where to stand, what to aim at, the lens and damping.");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("A camera shot: where to stand, what to aim at, the lens and damping.");
         ImGui::Separator();
         ImGui::TextDisabled("Camera Rig");
         if (ImGui::MenuItem("Camera Rig: Follow")) { AddCameraRigObject(ed, 0); created = true; }
@@ -6646,7 +6649,7 @@ static void DrawCreateSlot(EditorState& ed, const std::string& id, GameObject* p
             ed.Select(g); ConsoleLog("Created Camera Room: set Use Rooms on a 2D Camera Rig"); created = true;
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("A box that holds a 2D camera while the player is inside it. The view slides to the next room.");
-        if (ImGui::MenuItem("Cinemachine Brain")) {
+        if (ImGui::MenuItem("Camera Director (brain)")) {
             // The brain drives the real camera from virtual cameras, so put it on
             // the existing main camera if there is one; otherwise make a Camera for it.
             GameObject* camGO = nullptr;
@@ -6656,7 +6659,7 @@ static void DrawCreateSlot(EditorState& ed, const std::string& id, GameObject* p
             if (camGO && !camGO->GetComponent<CinemachineBrain>())
                 camGO->AddComponent<CinemachineBrain>();
             if (camGO) ed.Select(camGO);
-            ConsoleLog("Added Cinemachine Brain to the camera"); created = true;
+            ConsoleLog("Added a Camera Director to the camera"); created = true;
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Lives on the main camera and blends it between virtual cameras.");
         ImGui::Separator();
@@ -20504,7 +20507,7 @@ static bool CompHeader(const char* label, okay::Component* comp, okay::Component
     const float spaceW = std::max(1.0f, ImGui::CalcTextSize(" ").x);
     std::string title = std::string((std::size_t)std::ceil(lead / spaceW), ' ');
     {   // fit the name between the glyph and the "..." button
-        std::string nm = label;
+        std::string nm = oked::PartHeaderTitle(comp, label);   // the plain name (okay/Scene/DisplayNames.hpp); `label` stays the id
         const float badgeW = ComponentHasDiag(comp->gameObject, label) ? 22.0f : 0.0f;
         const float room = barW - arrowW - lead - fh - 10.0f - badgeW;
         // cut to fit with an ellipsis, whole characters only (shared with the OkayUI bar: shared/InspectorPanelModel.hpp)
@@ -20525,6 +20528,9 @@ static bool CompHeader(const char* label, okay::Component* comp, okay::Component
     if (sCompHeaderTip) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", sCompHeaderTip);
         sCompHeaderTip = nullptr;
+    } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {   // what the part does, an example and its technical name
+        const std::string tip = oked::PartHeaderTip(comp, label);
+        if (!tip.empty()) ImGui::SetTooltip("%s", tip.c_str());
     }
     if (ImGui::BeginDragDropSource()) {
         const std::string payload = std::string("component\n") + label;
@@ -20622,7 +20628,7 @@ static bool CompHeader(const char* label, okay::Component* comp, okay::Component
         ImGui::TextDisabled("%s", managed);
     }
     if (open) oked::DrawMixedNote(comp);   // several objects selected: which values differ
-    return open;
+    return open && oked::PartBodyGate(comp);   // Basic settings first; the rest of the panel under Advanced (InspectorPanel.cpp)
 }
 
 // A Player Controller's first-person, third-person and toggle sections: parts
@@ -23235,6 +23241,12 @@ void DrawInspector(EditorState& ed) {
         bool lockBox = s_lock.locked;
         if (ImGui::Checkbox("Lock Inspector", &lockBox)) { if (lockBox) s_lock.Lock(ed.selected()); else s_lock.Unlock(); }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Keep showing this object while you select others");
+        // The engine's own names (Rigidbody3D) instead of the plain ones (Physics Body); off by default, saved with the settings.
+        oked::InspectorTechnicalNames() = g_view.technicalNames;
+        ImGui::SameLine();
+        bool tech = g_view.technicalNames;
+        if (ImGui::Checkbox(okay::displaynames::Word("Technical names").c_str(), &tech)) { g_view.technicalNames = tech; oked::InspectorTechnicalNames() = tech; SaveSettings(); }
+        if (ImGui::IsItemHovered()) if (const auto* w = okay::displaynames::FindWord("Technical names")) ImGui::SetTooltip("%s", w->tooltip.c_str());
     }
     const bool s_locked = s_lock.locked;
 
@@ -25914,7 +25926,7 @@ void DrawInspector(EditorState& ed) {
         }
     }
     if (auto* de = dynamic_cast<Destructible*>(curComp)) {
-        if (CompHeader("Destructible (Chaos)", de, &toRemove)) {
+        if (CompHeader("Destructible", de, &toRemove)) {
             ImGui::TextDisabled("Voxel blocks shatter into physics debris; unsupported blocks collapse.");
             char tbuf[128]; std::snprintf(tbuf, sizeof(tbuf), "%s", de->blockTag.c_str());
             if (ImGui::InputText("Block Tag##de", tbuf, sizeof(tbuf))) { de->blockTag = tbuf; ed.dirty = true; }
@@ -28318,7 +28330,7 @@ void DrawInspector(EditorState& ed) {
         }
     }
     if (auto* sb = dynamic_cast<StructureBuilder*>(curComp)) {
-        if (CompHeader("Structure Builder (Rust-style)", sb, &toRemove)) {
+        if (CompHeader("Structure Builder", sb, &toRemove)) {
             ImGui::TextDisabled("Snap foundations/walls/doorways/windows/floors/pillars/ramps.");
             ImGui::TextDisabled("1-8 pick, R rotate, G upgrade (wood->stone->metal), F repair.");
             ImGui::TextDisabled("Attach to the Player (or its camera) — it ignores your own body.");
@@ -29057,7 +29069,7 @@ void DrawInspector(EditorState& ed) {
         }
     }
     if (auto* gi = dynamic_cast<GridInventory*>(curComp)) {
-        if (CompHeader("Grid Inventory (DayZ/Unturned)", gi, &toRemove)) {
+        if (CompHeader("Grid Inventory", gi, &toRemove)) {
             ImGui::TextDisabled("Multi-cell items in a grid; drag to rearrange in Play.");
             char tb[96]; std::snprintf(tb, sizeof(tb), "%s", gi->title.c_str());
             if (ImGui::InputText("Title##gi", tb, sizeof(tb))) { gi->title = tb; ed.dirty = true; }
@@ -29072,7 +29084,7 @@ void DrawInspector(EditorState& ed) {
             ShowInvKeyWarning(ed.scene());
             char cab[48]; std::snprintf(cab, sizeof(cab), "%s", gi->category.c_str());
             if (ImGui::InputText("Category##gi", cab, sizeof(cab))) { gi->category = cab; ed.dirty = true; }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Label shown above this container in the Unturned screen (Shirt, Vest, Backpack...). Blank = use Title.");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Label shown above this container in the survival inventory screen (Shirt, Vest, Backpack...). Blank = use Title.");
             if (ImGui::Checkbox("Ground / Nearby container##gi", &gi->worldItem)) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("A lootable world container — appears in the player's 'Nearby' column when in range. Leave off for worn/held bags (child of the player).");
             if (ImGui::DragFloat("Weight Limit##gi", &gi->weightLimit, 0.5f, 0.0f, 100000.0f)) ed.dirty = true;
@@ -29133,7 +29145,7 @@ void DrawInspector(EditorState& ed) {
     if (auto* gu = dynamic_cast<GridInventoryUI*>(curComp)) {
         if (CompHeader("Grid Inventory UI", gu, &toRemove)) {
             if (!gu->Inv()) ImGui::TextColored(ImVec4(1,0.7f,0.3f,1), "Add a Grid Inventory component to show items.");
-            if (ImGui::Checkbox("Unturned layout (worn bags + nearby)##gu", &gu->multiContainer)) ed.dirty = true;
+            if (ImGui::Checkbox("Survival layout (worn bags + nearby)##gu", &gu->multiContainer)) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show the player's grid + every child clothing/bag's grid, plus nearby ground containers, in one screen with cross-bag drag. Off = just this object's grid.");
             if (gu->multiContainer) {
                 if (ImGui::DragFloat("Nearby Range##gu", &gu->nearbyRange, 0.25f, 0.0f, 50.0f, "%.1f m")) ed.dirty = true;
@@ -31332,7 +31344,7 @@ void DrawInspector(EditorState& ed) {
     }
     if (auto* pc = dynamic_cast<Platformer25DController*>(curComp)) {
         if (CompHeader("2.5D Platformer Controller", pc, &toRemove)) {
-            ImGui::TextDisabled("LittleBigPlanet-style: A/D run, Space jump, W/S change layer, E grab, Ctrl crouch, Z prone.\nGamepad: stick runs (all the way = run), A jump, stick/d-pad up-down layers, RB grab, B crouch (hold = prone).");
+            ImGui::TextDisabled("Side-on with lanes: A/D run, Space jump, W/S change layer, E grab, Ctrl crouch, Z prone.\nGamepad: stick runs (all the way = run), A jump, stick/d-pad up-down layers, RB grab, B crouch (hold = prone).");
             SectionHeader("Run");
             if (ImGui::DragFloat("Walk Speed##p25", &pc->walkSpeed, 0.1f, 0.0f, 50.0f)) ed.dirty = true;
             oked::FieldTip("Walk Speed##p25");
@@ -31484,7 +31496,7 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::DragFloat("Speed Zoom##p25", &pc->speedZoom, 0.01f, 0.0f, 2.0f)) ed.dirty = true;
             oked::FieldTip("Speed Zoom##p25");
             if (ImGui::Checkbox("Camera Follows Layer##p25", &pc->cameraFollowsLayer)) ed.dirty = true;
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: the camera stays centred on the layers, like LittleBigPlanet.");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: the camera stays centred on the layers, like a side-on lane platformer.");
             ImGui::TextDisabled("Script events: on_jump, on_land, on_layer, on_grab, on_release, on_climb.");
         }
     }
@@ -32505,7 +32517,7 @@ void DrawInspector(EditorState& ed) {
         }
     }
     if (auto* cb = dynamic_cast<CinemachineBrain*>(curComp)) {
-        if (CompHeader("Cinemachine Brain", cb, &toRemove)) {
+        if (CompHeader("Camera Brain", cb, &toRemove)) {
             if (ImGui::DragFloat("Blend Time##cb", &cb->blendTime, 0.05f, 0.0f, 10.0f, "%.2f s")) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Seconds to ease between virtual cameras (0 = cut).");
             {
@@ -35257,23 +35269,24 @@ void DrawInspector(EditorState& ed) {
         ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1, 1, 1, 1));
         // The Inspector's main action: the full width of the panel's content (round 6; it was a 260-pixel button over a full-width red
         // Delete bar, the owner: "the delete gameobject is bigger then the add component").
-        acClicked = ImGui::Button("+  Add Component", ImVec2(-1, 32));
+        acClicked = ImGui::Button(("+  " + okay::displaynames::Word("Add Component")).c_str(), ImVec2(-1, 32));   // "Add Part"
         ImGui::PopStyleColor(4);
     }
     if (acClicked) {
         acFilter[0] = '\0'; ImGui::OpenPopup("AddComponent");
-        s_acCat = s_acRecent.empty() ? std::string("Rendering") : std::string("Recent");
+        s_acCat = s_acRecent.empty() ? okay::displaynames::Categories().front() : std::string("Recent");
     }
     if (g_openAddComponentFromHierarchy) {   // Hierarchy right-click > Add Component...: open the same browser as the button above
         g_openAddComponentFromHierarchy = false;
         acFilter[0] = '\0'; ImGui::OpenPopup("AddComponent");
-        s_acCat = s_acRecent.empty() ? std::string("Rendering") : std::string("Recent");
+        s_acCat = s_acRecent.empty() ? okay::displaynames::Categories().front() : std::string("Recent");
     }
-    ImGui::SetNextWindowSize(ImVec2(640, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(680, 0), ImGuiCond_Always);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopup("AddComponent")) {
         // Centered "Component" title + search box, like Add Component.
-        const char* title = "Component";
+        const std::string titleText = okay::displaynames::Word("Component");   // "Part"
+        const char* title = titleText.c_str();
         float availW = ImGui::GetContentRegionAvail().x;
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (availW - ImGui::CalcTextSize(title).x) * 0.5f);
         ImGui::TextDisabled("%s", title);
@@ -35281,64 +35294,65 @@ void DrawInspector(EditorState& ed) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         ImGui::SetNextItemWidth(-1);
         // Enter adds the first match, so "rigid<Enter>" adds a Rigidbody without the mouse.
-        bool acEnter = ImGui::InputTextWithHint("##acfilter", "Search", acFilter, sizeof(acFilter),
+        bool acEnter = ImGui::InputTextWithHint("##acfilter", "Search (new or old names)", acFilter, sizeof(acFilter),
                                                 ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::Separator();
 
         bool searching = acFilter[0] != '\0';
         bool acFirstConsumed = false;   // Enter only fires the first matching row
-        // Case-insensitive substring match against the search box.
-        auto F = [&](const char* name) {
-            if (!searching) return true;
-            std::string a = name, b = acFilter;
-            for (auto& ch : a) ch = (char)std::tolower((unsigned char)ch);
-            for (auto& ch : b) ch = (char)std::tolower((unsigned char)ch);
-            return a.find(b) != std::string::npos;
-        };
+        // Search: every word of the box in the plain name, an old name, the type name or the group, any case
+        // (okay/Scene/DisplayNames.hpp), so "rigidbody" still finds Physics Body.
+        auto F = [&](const char* name) { return !searching || okay::displaynames::MenuRowMatches(name, acFilter); };
+        const bool acTech = g_view.technicalNames;
         // Category labels are tinted to match the Inspector's component-header colors.
         auto catColor = [](const char* name) -> ImVec4 {
             auto is = [&](const char* k) { return std::strstr(name, k) != nullptr; };
-            if (is("Rendering") || is("Lighting") || is("Camera")) return ImVec4(0.55f, 0.72f, 0.98f, 1.0f);
+            if (is("Looks") || is("Light") || is("Camera"))        return ImVec4(0.55f, 0.72f, 0.98f, 1.0f);
             if (is("Physics"))                                     return ImVec4(0.55f, 0.84f, 0.60f, 1.0f);
-            if (is("Animation"))                                   return ImVec4(0.45f, 0.82f, 0.84f, 1.0f);
+            if (is("Animation") || is("Characters"))               return ImVec4(0.45f, 0.82f, 0.84f, 1.0f);
             if (is("Scripts"))                                     return ImVec4(0.90f, 0.82f, 0.45f, 1.0f);
-            if (is("Audio"))                                       return ImVec4(0.95f, 0.70f, 0.42f, 1.0f);
-            if (is("UI"))                                          return ImVec4(0.74f, 0.62f, 0.98f, 1.0f);
-            if (is("Gameplay") || is("No-Code") || is("RPG"))      return ImVec4(0.92f, 0.60f, 0.66f, 1.0f);
+            if (is("Sound"))                                       return ImVec4(0.95f, 0.70f, 0.42f, 1.0f);
+            if (is("Screen"))                                      return ImVec4(0.74f, 0.62f, 0.98f, 1.0f);
+            if (is("Rules") || is("Items") || is("Online"))        return ImVec4(0.92f, 0.60f, 0.66f, 1.0f);
             return ImGui::GetStyleColorVec4(ImGuiCol_Text);
         };
         // Every category block below runs each frame: BeginCat records the category
         // (with how many of its components can still be added); item() only DRAWS a row
         // when it belongs to the selected category, to Recent, or matches the search.
-        std::vector<std::pair<std::string, int>> acCats;
+        // The blocks below still list the rows under their old groups (`curCatName`); each row's group in the list comes from
+        // the display names table (MenuRowCategory), and its text is the plain name (MenuRowText). The old text stays the
+        // row's id (Recent keeps it), so nothing that names a row changes.
+        std::map<std::string, int> acCatCount;
         std::string curCatName;
-        ImVec4 curCat = ImGui::GetStyleColorVec4(ImGuiCol_Text);
-        bool catHeaderDone = false;
         int acShown = 0, acRecentCount = 0;
-        std::set<std::string> acRecentShown;
-        auto BeginCat = [&](const char* name) -> bool {
-            acCats.push_back({name, 0});
-            curCatName = name; curCat = catColor(name); catHeaderDone = false;
-            return true;
-        };
+        std::set<std::string> acRecentShown, acRowSeen;
+        auto BeginCat = [&](const char* name) -> bool { curCatName = name; return true; };
         auto EndCat = [&](bool) {};
         auto item = [&](bool absent, const char* label) {
             if (!absent || !F(label)) return false;
-            if (!acCats.empty()) ++acCats.back().second;
+            if (!acRowSeen.insert(label).second) return false;   // a row listed under two old groups shows once
+            const std::string rowCat = okay::displaynames::MenuRowCategory(label, curCatName);
+            ++acCatCount[rowCat];
             const bool isRecent = std::find(s_acRecent.begin(), s_acRecent.end(), label) != s_acRecent.end();
             if (isRecent && !acRecentShown.count(label)) ++acRecentCount;
-            bool show = searching || curCatName == s_acCat;
+            bool show = searching || rowCat == s_acCat;
             if (!searching && s_acCat == "Recent" && isRecent && !acRecentShown.count(label)) show = true;
             if (isRecent) acRecentShown.insert(label);
             if (!show) return false;
-            if (searching && !catHeaderDone) {   // results grouped under their category
-                ImGui::PushStyleColor(ImGuiCol_Text, curCat);
-                ImGui::TextUnformatted(curCatName.c_str());
+            const std::string rowText = okay::displaynames::MenuRowText(label, acTech);
+            ImGui::PushID(label);
+            bool clicked = ImGui::Selectable(rowText.c_str(), false, ImGuiSelectableFlags_None, ImVec2(0, 24));
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                if (const okay::displaynames::ComponentWords* w = okay::displaynames::ForAnyName(label)) {
+                    const std::string tip = okay::displaynames::HeaderTooltip(w->type);
+                    ImGui::SetTooltip("%s", tip.c_str());
+                }
+            if (searching) {   // results from every group: the group on the right
+                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f, ImGui::GetContentRegionMax().x - ImGui::CalcTextSize(rowCat.c_str()).x - 8.0f));
+                ImGui::PushStyleColor(ImGuiCol_Text, catColor(rowCat.c_str()));
+                ImGui::TextUnformatted(rowCat.c_str());
                 ImGui::PopStyleColor();
-                catHeaderDone = true;
             }
-            ImGui::PushID(curCatName.c_str());
-            bool clicked = ImGui::Selectable(label, false, ImGuiSelectableFlags_None, ImVec2(0, 24));
             ImGui::PopID();
             if (!clicked && searching && acEnter && !acFirstConsumed) { acFirstConsumed = true; clicked = true; }
             ++acShown;
@@ -35352,7 +35366,7 @@ void DrawInspector(EditorState& ed) {
             return clicked;
         };
         const ImVec2 acBody = ImGui::GetCursorPos();
-        const float acLeftW = 180.0f, acBodyH = 400.0f;
+        const float acLeftW = 210.0f, acBodyH = 400.0f;   // room for the longest group name ("Items, Stats & Quests")
         ImGui::SetCursorPos(ImVec2(acBody.x + acLeftW + 8.0f, acBody.y));
         ImGui::BeginChild("##acitems", ImVec2(0, acBodyH), ImGuiChildFlags_Borders);
 
@@ -35385,7 +35399,7 @@ void DrawInspector(EditorState& ed) {
             if (item(!go->GetComponent<Saveable>(), "Saveable (keep when saving)")) { go->AddComponent<Saveable>()->EnsureId(); ed.dirty = true; }
             if (item(!go->GetComponent<SaveConfig>(), "Save Settings (autosave)")) { go->AddComponent<SaveConfig>(); ed.dirty = true; }
             if (item(!go->GetComponent<WorldStreamer>(), "World Streamer (partition)")) { go->AddComponent<WorldStreamer>(); ed.dirty = true; }
-            if (item(!go->GetComponent<Destructible>(), "Destructible (Chaos)")) { go->AddComponent<Destructible>(); ed.dirty = true; }
+            if (item(!go->GetComponent<Destructible>(), "Destructible")) { go->AddComponent<Destructible>(); ed.dirty = true; }
             if (item(!go->GetComponent<Draggable>(), "Draggable (item)")) { go->AddComponent<Draggable>(); ed.dirty = true; }
             if (item(!go->GetComponent<DropZone>(), "Drop Zone (item)")) { go->AddComponent<DropZone>(); ed.dirty = true; }
             SplineAddComponentItems(ed, go, item, true);   // Line / Trail Renderer, Spline Mesh
@@ -35505,7 +35519,7 @@ void DrawInspector(EditorState& ed) {
             }
             if (item(!go->GetComponent<CameraRoom>(), "Camera Room")) { go->AddComponent<CameraRoom>(); ed.dirty = true; }
             if (item(!go->GetComponent<CameraZone>(), "Camera Zone")) { go->AddComponent<CameraZone>(); ed.dirty = true; }
-            if (item(!go->GetComponent<CinemachineBrain>(), "Cinemachine Brain")) { go->AddComponent<CinemachineBrain>(); ed.dirty = true; }
+            if (item(!go->GetComponent<CinemachineBrain>(), "Camera Brain")) { go->AddComponent<CinemachineBrain>(); ed.dirty = true; }
             if (item(!go->GetComponent<DollyPath>(), "Dolly Path")) { go->AddComponent<DollyPath>(); ed.dirty = true; }
             if (item(!go->GetComponent<DollyCart>(), "Dolly Cart")) { go->AddComponent<DollyCart>(); ed.dirty = true; }
           } EndCat(o); }
@@ -35575,7 +35589,7 @@ void DrawInspector(EditorState& ed) {
             }
             if (item(!go->GetComponent<TopDownController>(), "Top Down Controller (3D)")) { ed.PushUndo(); go->AddComponent<TopDownController>(); SetupControllerBody(ed, go); ed.dirty = true; }
             if (item(!go->GetComponent<TopDownShooterController>(), "Top Down Shooter Controller (3D)")) { ed.PushUndo(); go->AddComponent<TopDownShooterController>(); SetupControllerBody(ed, go); ed.dirty = true; }
-            if (item(!go->GetComponent<Platformer25DController>(), "2.5D Platformer Controller (LittleBigPlanet)")) { ed.PushUndo(); go->AddComponent<Platformer25DController>()->frontLayerZ = go->transform->Position().z; SetupControllerBody(ed, go); ed.dirty = true; }
+            if (item(!go->GetComponent<Platformer25DController>(), "2.5D Platformer Controller")) { ed.PushUndo(); go->AddComponent<Platformer25DController>()->frontLayerZ = go->transform->Position().z; SetupControllerBody(ed, go); ed.dirty = true; }
             if (item(!go->GetComponent<Projectile3D>(), "Projectile 3D")) { go->AddComponent<Projectile3D>(); ed.dirty = true; }
             if (item(!go->GetComponent<TopDownController2D>(), "Top Down Controller 2D")) { go->AddComponent<TopDownController2D>(); ed.dirty = true; }
             if (item(!go->GetComponent<ThirdPersonShooterController>(), "Third Person Shooter Controller")) { ed.PushUndo(); go->AddComponent<ThirdPersonShooterController>(); SetupControllerBody(ed, go); ed.dirty = true; }
@@ -35584,7 +35598,7 @@ void DrawInspector(EditorState& ed) {
             if (item(!go->GetComponent<BoatController>(), "Boat Controller (floats and drives on water)")) { ed.PushUndo(); go->AddComponent<BoatController>(); if (!go->GetComponent<Rigidbody3D>()) go->AddComponent<Rigidbody3D>(); if (!go->GetComponent<Collider3D>()) { go->AddComponent<BoxCollider3D>(); FitColliders(go); } ed.dirty = true; }
             if (item(!go->GetComponent<VehicleController2D>(), "Vehicle Controller 2D")) { go->AddComponent<VehicleController2D>(); if (!go->GetComponent<Rigidbody2D>()) go->AddComponent<Rigidbody2D>(); ed.dirty = true; }
             if (item(!go->GetComponent<BlockBuilder>(), "Block Builder (voxel)")) { go->AddComponent<BlockBuilder>(); ed.dirty = true; }
-            if (item(!go->GetComponent<StructureBuilder>(), "Structure Builder (Rust-style)")) { go->AddComponent<StructureBuilder>(); ed.dirty = true; }
+            if (item(!go->GetComponent<StructureBuilder>(), "Structure Builder")) { go->AddComponent<StructureBuilder>(); ed.dirty = true; }
             // Builder Mode is a built-in engine feature (press F2 in Play) — not a
             // component you add — so it's intentionally not listed here.
             // Players building in your game: Build Mode on the player, Buildable on what
@@ -35806,7 +35820,10 @@ void DrawInspector(EditorState& ed) {
         };
         catRow("Recent", acRecentCount, ImVec4(0.86f, 0.88f, 0.94f, 1.0f));
         ImGui::Separator();
-        for (const auto& c : acCats) if (c.second > 0 || c.first == s_acCat) catRow(c.first, c.second, catColor(c.first.c_str()));
+        for (const std::string& c : okay::displaynames::Categories()) {
+            const int n = acCatCount.count(c) ? acCatCount[c] : 0;
+            if (n > 0 || c == s_acCat) catRow(c, n, catColor(c.c_str()));
+        }
         ImGui::EndChild();
         // Enter added the first match (or matched nothing) — close and reset the search.
         if (acEnter) { acFilter[0] = '\0'; ImGui::CloseCurrentPopup(); }

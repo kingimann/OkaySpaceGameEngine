@@ -217,7 +217,7 @@ inline std::vector<Entry> CreateCategories() {
         SlotMenu("create.player", "Player", "A fully set-up player (character, controller and physics) dropped into the scene."),
         SlotMenu("create.vehicles", "Vehicles", "Ready-made vehicles you can drive: cars, trucks, a bus, a buggy and a boat on the water."),
         SlotMenu("create.light", "Light", "Directional, point and spot lights."),
-        SlotMenu("create.camera", "Camera", "A camera, and the Cinemachine virtual cameras, brain and dolly rails."),
+        SlotMenu("create.camera", "Camera", "A camera, camera shots, the Camera Director and rail tracks."),
         SlotMenu("create.audio", "Audio", "A sound source and a music player."),
         SlotMenu("create.effects", "Effects", "Particles, splines, decals, cables, foliage and volumes."),
         SlotMenu("create.ui", "UI", "Every UI element is its own object, placed under the Canvas."),

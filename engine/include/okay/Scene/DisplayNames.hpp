@@ -102,6 +102,10 @@ const EditorWord* FindWord(const std::string& key);
 /// stays hidden) and, when the registration has none, the description. Called by PropertyRegistry::Register; harmless to call again.
 void ApplyTo(ComponentTypeInfo& info);
 
+/// Tests only: with false, ApplyTo does nothing, so a test can save the same scenes with and without the words and
+/// compare the files byte for byte. On by default.
+void SetApplyEnabled(bool on);
+
 /// Mistakes in the table itself (a row without a name, a category not in the list, a description that is too long, an
 /// also-called name used by two rows, ...). Empty when the table is fine.
 std::vector<std::string> CheckTable();

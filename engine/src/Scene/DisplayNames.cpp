@@ -2,6 +2,7 @@
 // Written from scratch for this engine; the row format is described at the top of DisplayNamesTable.cpp.
 #include "okay/Scene/DisplayNames.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
+#include <atomic>
 #include <cctype>
 #include <set>
 #include <sstream>
@@ -279,7 +280,11 @@ std::string Word(const std::string& key) {
     return w && !w->shown.empty() ? w->shown : key;
 }
 
+namespace { std::atomic<bool> g_apply{true}; }
+void SetApplyEnabled(bool on) { g_apply.store(on); }
+
 void ApplyTo(ComponentTypeInfo& info) {
+    if (!g_apply.load()) return;
     const ComponentWords* w = ForType(info.name);
     if (!w) return;
     if (info.description.empty()) info.description = w->description;

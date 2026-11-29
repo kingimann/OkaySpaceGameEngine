@@ -83,7 +83,6 @@ in: Tools & Advanced
 about: Where the object is, which way it faces and how big it is.
 example: Use it to place a crate on a table and make it twice as big.
 also: Transform
-basic: position eulerAngles scale
 field position: Position | Where the object is, in metres from its parent (or from the middle of the world).
 field eulerAngles: Rotation | How far the object is turned around each axis, in degrees.
 field scale: Size | How big the object is. 1 is its normal size, 2 is twice as big.
@@ -94,7 +93,6 @@ in: Tools & Advanced
 about: The object's own settings: its name, whether it is shown, its tag and its layer.
 example: Use it to rename the player or tag every enemy "Enemy".
 also: Game Object | GameObject settings
-basic: name active tag
 field name: Name | What this object is called in the Objects list and in scripts.
 field active: Show | Untick to hide and switch off this object while the game runs.
 field tag: Tag | A word you give objects so scripts can find them, for example "Enemy".
@@ -312,7 +310,7 @@ part CinemachineBrain = Camera Director
 in: Lights & Camera
 about: Sits on the real camera and blends smoothly between your camera shots.
 example: Use it so the view glides from the player shot to a door close-up.
-also: CinemachineBrain | Camera Brain
+also: CinemachineBrain | Camera Brain | Camera Director (brain)
 basic: blendTime blendStyle
 field blendTime: Switch Time | How many seconds the move from one shot to the next takes.
 field blendStyle: Switch Style | How the move speeds up and slows down.
@@ -666,7 +664,7 @@ part Destructible = Smashable Blocks
 in: Physics
 about: Lets blocks from Block Builder break into flying chunks; blocks with nothing under them can fall.
 example: Use it so players can smash a block wall.
-also: Destructible | Destructible (Chaos)
+also: Destructible
 basic: fractureChunks explosionForce collapseEnabled breakButton
 field fractureChunks: Pieces | How many chunks it breaks into.
 field explosionForce: Blast Strength | How hard the chunks fly apart.
@@ -1301,7 +1299,7 @@ part StructureBuilder = Base Builder
 in: Game Rules (No-Code)
 about: Lets players build walls, floors and roofs that snap together.
 example: Use it for a survival game where players build a shelter.
-also: Structure Builder | StructureBuilder | Structure Builder (Rust-style)
+also: Structure Builder | StructureBuilder
 )WORLD",
 
 // ---- Screen & Menus (UI), part 1: the screen and the everyday pieces -------------------------------------------------

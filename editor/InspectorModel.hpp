@@ -135,6 +135,37 @@ std::string FieldTooltip(const std::string& typeName, const std::string& label);
 /// component of this type and position. Hidden and runtime-only properties are left out.
 std::vector<std::string> MixedPropertyNames(const std::vector<okay::GameObject*>& objs, const std::string& typeName, int index);
 
+// ---- Plain names and the Basic / Advanced split (words: okay/Scene/DisplayNames.hpp) -------------------------------------
+/// The label a registry-drawn field shows: the table's plain label (PropertyDesc::label), else PrettyName(name). With
+/// `technical` set: the property's own name ("gravityScale").
+std::string PlainFieldLabel(const okay::PropertyDesc& d, bool technical);
+/// The tooltip of a registry-drawn field: TooltipFor, then a line with its technical name.
+std::string PlainFieldTooltip(const std::string& typeName, const okay::PropertyDesc& d);
+/// The settings of one part, split for the Inspector. `basic` are the Simple ones (always shown), `advanced` the rest
+/// (in the closed "Advanced" section). Hidden ones, "enabled" (the header's box) and, while editing, live-only values are
+/// left out. With no Simple setting at all, everything is in `basic` and there is no Advanced section.
+struct FieldSplit {
+    std::vector<const okay::PropertyDesc*> basic, advanced;
+    bool HasAdvanced() const { return !advanced.empty(); }
+};
+FieldSplit SplitFields(const okay::ComponentTypeInfo& info, bool playing);
+/// True when a part with a hand-written Inspector shows its Basic settings first and its whole panel in the Advanced
+/// section: the table lists Basic settings for it and at least one of them is registered. Parts whose own Inspector was
+/// designed without a split (the player controllers) have no Basic list, so they are drawn as before.
+bool SplitsHandWrittenPanel(const okay::ComponentTypeInfo& info);
+
+/// Which parts' Advanced sections are open, by type name. Closed until opened; kept in the editor settings file as
+/// "advopen.<Type> 1" lines.
+struct AdvancedOpenState {
+    std::map<std::string, bool> open;
+    bool IsOpen(const std::string& type) const { auto it = open.find(type); return it != open.end() && it->second; }
+    void Set(const std::string& type, bool on) { if (on) open[type] = true; else open.erase(type); }
+    /// One settings line; false when the key is not one of these.
+    bool Apply(const std::string& key, int value);
+    std::string Write() const;
+};
+AdvancedOpenState& AdvancedOpen();
+
 // ---- Keeping a prefab root's place --------------------------------------------------------------------
 /// Where a top-level object sits among the scene's top-level objects: the one before it (or, for the first, the
 /// one after it), by guid. Taken before a revert rebuilds the instance.

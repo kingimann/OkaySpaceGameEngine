@@ -112,6 +112,13 @@ struct LinkOptions {
     // loaded on the first call through the helper __delayLoadHelper2 (the MSVC runtime's delayimp.lib or MinGW's
     // libmingwex provides it). Names are compared without case.
     std::vector<std::string> delay_load;
+    // Keep GNU's DWARF debug sections (.debug_info, .debug_line, ...) in the image, each as a section of its own full
+    // name after the others, as GNU ld does unless -s or -S is given (round 3: the shipped editor is built with -g so
+    // its crash reports name functions and lines). Off (link.exe's command line, -s, -S): they are dropped.
+    bool keep_dwarf = false;
+    // Write a COFF symbol table into the image (every defined external symbol and every static function, with the string
+    // table for long names), as GNU ld does unless -s is given. Off: link.exe's images, which have none.
+    bool keep_symbols = false;
     // Filled by link_with_libraries: the functions and variables that were delay-loaded.
     std::vector<ImportedSymbol> delay_imports;
 };

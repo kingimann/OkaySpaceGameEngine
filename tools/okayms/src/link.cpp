@@ -73,6 +73,7 @@ bool contribution_alignment(uint32_t characteristics, uint32_t* align, std::stri
 
 struct OutSection {
     std::string name;
+    bool dwarf = false;  // DWARF debug data (round 3): no base relocations, a long name through the string table
     uint32_t characteristics = 0;
     std::vector<uint8_t> bytes;
     uint32_t virtual_size = 0;
@@ -92,6 +93,7 @@ struct Placed {
     uint32_t out_section = 0;
     uint32_t offset = 0;
     uint32_t absolute_value = 0;
+    uint16_t type = 0;  // the COFF symbol type (0x20: a function), for the image's symbol table
 };
 
 struct Contrib {
@@ -208,12 +210,15 @@ bool parse_export(const std::string& spec, ExportEntry* out, std::string* error)
 //    ones before the numbered ones, the numbered ones by name, between the list head and end the linker adds
 //    (gnu_lists below);
 //  - ".gcc_except_table" (the C++ exception tables gcc's personality routine reads): read-only data, ".rdata";
-//  - ".debug_*" and ".zdebug_*" (DWARF): dropped, like CodeView's ".debug$S" (OkayLink writes no debug data yet).
+//  - ".debug_*" and ".zdebug_*" (DWARF): `dwarf` is set. Round 3: kept like GNU ld keeps them (LinkOptions::keep_dwarf),
+//    each in an image section of its own full name, after the others; otherwise dropped. CodeView's ".debug$S" and
+//    ".debug$T" are always dropped (there is no PDB writer).
 // `drop` is set for a section that is not copied into the image.
 struct Placement {
     std::string image;
     std::string key;
     bool drop = false;
+    bool dwarf = false;
 };
 Placement place_section(const std::string& name) {
     Placement p;
@@ -224,8 +229,15 @@ Placement place_section(const std::string& name) {
     } else {
         p.image = name;
     }
-    if (p.image.compare(0, 7, ".debug_") == 0 || p.image.compare(0, 8, ".zdebug_") == 0 || p.image.compare(0, 7, ".debug$") == 0) {
+    if (p.image.compare(0, 7, ".debug$") == 0 || name.compare(0, 7, ".debug$") == 0) {
         p.drop = true;
+        return p;
+    }
+    if (p.image.compare(0, 7, ".debug_") == 0 || p.image.compare(0, 8, ".zdebug_") == 0) {
+        p.drop = true;  // unless DWARF is kept (link_image)
+        p.dwarf = true;
+        p.image = name;
+        p.key.clear();
         return p;
     }
     if (dollar == std::string::npos) {
@@ -1218,7 +1230,8 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
             contribs[oi].resize(objects[oi].sections.size());
             for (size_t si = 0; si < objects[oi].sections.size(); ++si) {
                 Placement where = place_section(objects[oi].sections[si].name);
-                const auto seen = first_seen.emplace(where.image, first_seen.size()).first;
+                // DWARF sections go after all the others (GNU ld's place for them).
+                const auto seen = first_seen.emplace(where.image, first_seen.size() + (where.dwarf ? 1000000000u : 0u)).first;
                 // GNU import libraries (MinGW's long form, one object per function) rely on the .idata$4, $5 and $6
                 // pieces of one DLL being kept together in member order: the head object, the functions, then the
                 // object that ends the lists. They are ordered by where they came from (library, then member name).
@@ -1242,12 +1255,12 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
             // CodeView data (.debug$S, .debug$T) is for a debugger's database, DWARF (.debug_*) for GNU's debuggers.
             // There is no PDB writer here, so these sections are not copied (place_section).
             const Placement where = place_section(section.name);
-            if (where.drop) continue;
+            if (where.drop && !(where.dwarf && options.keep_dwarf)) continue;
             if (!comdat_keep[oi][si]) continue;
             // A '$' in a COFF section name groups contributions. The image
             // section keeps only the part before the '$' (place_section).
             const std::string& base_name = where.image;
-            if (base_name.empty() || base_name.size() > 8) {
+            if (base_name.empty() || (base_name.size() > 8 && !where.dwarf)) {
                 return Result<std::vector<uint8_t>>::fail("section name is too long for an image: " + section.name +
                                                           " in " + objects[oi].origin);
             }
@@ -1263,6 +1276,7 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
                 section_index[base_name] = index;
                 OutSection created;
                 created.name = base_name;
+                created.dwarf = where.dwarf;
                 outs.push_back(std::move(created));
             } else {
                 index = found->second;
@@ -1634,6 +1648,7 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
                 slot.offset = contrib.offset + symbol.value;
             }
             slot.object = static_cast<int32_t>(oi);
+            slot.type = symbol.type;
             placed[oi][si] = slot;
             // GNU's assembler names the default of a weak symbol ".weak.<name>.<first global of the file>" (an external
             // symbol, often absolute 0 for a weak reference with no default). Two objects can carry the same such name
@@ -2141,7 +2156,9 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
                 }
                 const RelocationResult result = machine.apply(reloc.type, out.bytes.data() + location, value);
                 if (result == RelocationResult::done_absolute) {
-                    fixup_rvas.push_back(out.rva + location);
+                    // DWARF holds addresses for debuggers, which read them with the preferred base: the loader never
+                    // fixes them (GNU ld writes no base relocations for debug sections either).
+                    if (!out.dwarf) fixup_rvas.push_back(out.rva + location);
                 } else if (result != RelocationResult::done) {
                     const Symbol& named = object.symbols[reloc.symbol];
                     const std::string what = result == RelocationResult::overflow ? "relocation does not fit"
@@ -2410,10 +2427,69 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
         put32(0xC8 + 52, 28);
     }
 
+    // Round 3: a section name longer than 8 bytes (".debug_info") is written "/<offset>", the offset of the full name in
+    // the COFF string table ("PE Format", "Section Table": "For longer names, this field contains a slash (/) that is
+    // followed by an ASCII representation of a decimal number that is an offset into the string table"). The table
+    // (a 4-byte size, then the names) goes at the end of the file and PointerToSymbolTable points at it, with no
+    // symbols, as GNU ld's images with DWARF have it (debuggers read the names from there).
+    // The COFF symbol table GNU ld writes into an image (round 3; LinkOptions::keep_symbols): one 18-byte record per
+    // defined external symbol and per static function ("PE Format", "COFF Symbol Table": Name, Value (here the offset in
+    // its image section), SectionNumber (1-based image section), Type, StorageClass, no auxiliary records); names longer
+    // than 8 bytes are in the string table that follows. dbghelp, debuggers and GNU's tools read it; Wine's dbghelp
+    // also only finds the long ".debug_*" section names when the image has symbols.
+    std::string long_names;
+    std::vector<uint8_t> symbol_table;
+    uint32_t symbol_count = 0;
+    if (options.keep_symbols) {
+        auto add = [&](const std::string& name, const Placed& at, uint8_t storage) {
+            if (!at.defined || at.absolute || at.image_relative || outs[at.out_section].dwarf) return;
+            uint8_t record[18] = {0};
+            if (name.size() <= 8) {
+                std::memcpy(record, name.data(), name.size());
+            } else {
+                write_u32(record + 4, static_cast<uint32_t>(4 + long_names.size()));
+                long_names += name;
+                long_names.push_back('\0');
+            }
+            write_u32(record + 8, at.offset);
+            const uint16_t number = static_cast<uint16_t>(at.out_section + 1);
+            record[12] = static_cast<uint8_t>(number);
+            record[13] = static_cast<uint8_t>(number >> 8);
+            record[14] = static_cast<uint8_t>(at.type);
+            record[15] = static_cast<uint8_t>(at.type >> 8);
+            record[16] = storage;
+            symbol_table.insert(symbol_table.end(), record, record + 18);
+            ++symbol_count;
+        };
+        // Section names first (their "/offset" references are made below, in the same table).
+        for (const OutSection& out : outs)
+            if (out.name.size() > 8) {
+                long_names += out.name;
+                long_names.push_back('\0');
+            }
+        for (const auto& item : globals) add(item.first, item.second, kClassExternal);
+        for (size_t oi = 0; oi < objects.size(); ++oi)
+            for (size_t si = 0; si < objects[oi].symbols.size(); ++si) {
+                const Symbol& symbol = objects[oi].symbols[si];
+                if (symbol.storage == kClassStatic && (symbol.type & 0x20) != 0 && symbol.section > 0 && !symbol.name.empty())
+                    add(symbol.name, placed[oi][si], kClassStatic);
+            }
+    }
+    size_t section_name_at = 4;  // where the next long section name is in the string table
     size_t section_at = 0x148;
     for (const OutSection& out : outs) {
         std::memset(image.data() + section_at, 0, 40);
-        std::memcpy(image.data() + section_at, out.name.data(), out.name.size());
+        if (out.name.size() > 8) {
+            const std::string ref = "/" + std::to_string(section_name_at);
+            std::memcpy(image.data() + section_at, ref.data(), ref.size());
+            if (!options.keep_symbols) {
+                long_names += out.name;
+                long_names.push_back('\0');
+            }
+            section_name_at += out.name.size() + 1;
+        } else {
+            std::memcpy(image.data() + section_at, out.name.data(), out.name.size());
+        }
         put32(section_at + 8, out.virtual_size);
         put32(section_at + 12, out.rva);
         put32(section_at + 16, out.raw_size);
@@ -2427,6 +2503,14 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
         const size_t end = static_cast<size_t>(out.raw_pointer) + out.raw_size;
         if (image.size() < end) image.resize(end, 0);
         std::memcpy(image.data() + out.raw_pointer, out.bytes.data(), out.bytes.size());
+    }
+    if (!long_names.empty() || symbol_count != 0) {
+        put32(0x4C, static_cast<uint32_t>(image.size()));  // PointerToSymbolTable: the symbols, then the string table
+        put32(0x50, symbol_count);                            // NumberOfSymbols
+        image.insert(image.end(), symbol_table.begin(), symbol_table.end());
+        const uint32_t table_size = 4u + static_cast<uint32_t>(long_names.size());
+        for (int i = 0; i < 4; ++i) image.push_back(static_cast<uint8_t>(table_size >> (8 * i)));
+        image.insert(image.end(), long_names.begin(), long_names.end());
     }
     if (map_text != nullptr && options.gnu_map) {
         // GNU ld's map layout (its "Linker script and memory map" listing): each output section with its address and

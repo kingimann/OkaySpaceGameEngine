@@ -8,7 +8,8 @@
 // pseudo-relocation list), and resources (.rsrc from windres objects, two trees merged).
 // Round 3: --allow-multiple-definition with GNU ld's rule (the first definition in command-line order, an archive member
 // at its archive's place; every use by name goes to it), and delay-loaded imports (/DELAYLOAD, compared with a GNU ld
-// program that uses dlltool's delay-import library).
+// program that uses dlltool's delay-import library), and debug information (DWARF sections and the COFF symbol table
+// kept as GNU ld keeps them, so dbghelp names functions and lines).
 
 #include "check.hpp"
 #include "okayms/archive.hpp"
@@ -999,6 +1000,43 @@ void test_delay_load(Tally& tally) {
     CHECK(tally, okayms::link_with_libraries({plain}, {}, unused).ok() && has(warnings, "/DELAYLOAD:nothing.dll ignored"));
 }
 
+// Debug information (round 3): the program compiled with -gdwarf-4 asks dbghelp for its own functions' names and lines
+// (as the engine's crash handler does). Linked through g++ by GNU ld and by okay-link (DWARF sections kept, COFF symbol
+// table written), both must print the same; with -s both lose the names. Wine only (okay-winrun has no dbghelp).
+void test_debug_info(Tally& tally) {
+    std::printf("debug_info\n");
+    const std::string object = g_dir + "/dwarf_main.o";
+    if (!compile_mingw(tally, "dwarf_main.c", object, "-gdwarf-4")) return;
+    const std::string drv = driver_dir();
+    for (const std::string& strip : {std::string(), std::string(" -s")}) {
+        const std::string ref = "dwarf-ref" + std::string(strip.empty() ? "" : "-s") + ".exe";
+        const std::string our = "dwarf-our" + std::string(strip.empty() ? "" : "-s") + ".exe";
+        CHECK(tally, sh("x86_64-w64-mingw32-gcc" + strip + " -o " + g_dir + "/" + ref + " " + object + " -ldbghelp") == 0);
+        const std::string log = g_dir + "/dwarf-link.txt";
+        const int rc = sh("x86_64-w64-mingw32-gcc -B" + drv + strip + " -o " + g_dir + "/" + our + " " + object + " -ldbghelp >" +
+                          log + " 2>&1");
+        CHECK(tally, rc == 0);
+        if (rc != 0) {
+            std::fprintf(stderr, "  %s\n", slurp(log).c_str());
+            return;
+        }
+        const RunResult a = run_on("wine", g_dir, ref);
+        const RunResult b = run_on("wine", g_dir, our);
+        CHECK(tally, a.code == 7 && b.code == 7 && a.output == b.output);
+        if (strip.empty()) {
+            CHECK(tally, has(b.output, "deep_function: deep_function at dwarf_main.c:12"));
+            CHECK(tally, has(b.output, "main: main at dwarf_main.c:38"));
+            const std::string sections = capture("x86_64-w64-mingw32-objdump -h " + g_dir + "/" + our);
+            CHECK(tally, has(sections, ".debug_info") && has(sections, ".debug_line"));
+        } else {
+            CHECK(tally, has(b.output, "(no name)"));
+        }
+        std::printf("  dbghelp names%s under Wine: GNU ld exit %d, okay-link exit %d, output %s\n", strip.c_str(), a.code, b.code,
+                    a.output == b.output ? "same" : "DIFFERENT");
+        if (a.output != b.output) std::fprintf(stderr, "  GNU ld:\n%s\n  okay-link:\n%s\n", a.output.c_str(), b.output.c_str());
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1034,7 +1072,8 @@ int main(int argc, char** argv) {
     tests += 3;
     test_multiple_definition(tally);
     test_delay_load(tally);
-    tests += 2;
+    test_debug_info(tally);
+    tests += 3;
     const int rc = tally.finish(tests);
     if (rc == 0) sh("rm -rf " + g_dir);
     return rc;

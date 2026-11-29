@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <unordered_set>
 #include "okay/Net/Packet.hpp"
 #include "okay/Net/RelayProtocol.hpp"
@@ -213,11 +214,25 @@ float NetworkManager::KickBanLeft(const std::string& ident) const {
     return it == m_kickBans.end() ? 0.0f : std::max(0.0f, it->second.until - m_serverTime);
 }
 
+namespace {
+// The ban file's last-write time and size, so a change made by another process (an admin's edit, --ban / --unban)
+// is noticed. -2 = no file.
+long long BanFileStamp(const std::string& path) {
+    if (path.empty()) return -2;
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(std::filesystem::u8path(path), ec);
+    if (ec) return -2;
+    const auto sz = std::filesystem::file_size(std::filesystem::u8path(path), ec);
+    return (long long)t.time_since_epoch().count() * 31 + (ec ? 0 : (long long)sz);
+}
+} // namespace
+
 void NetworkManager::AcFilesSync() {
     const AntiCheatSettings& s = anticheat.settings;
     if (!m_acFilesReady || s.banFile != m_banPath) {
         m_banPath = s.banFile;
         std::string err;
+        m_banStamp = BanFileStamp(m_banPath);
         if (!m_banList.Load(m_banPath, &err)) OKAY_ERROR("anti-cheat: ", err, " (bans from this file are not enforced)");
         else if (!m_banPath.empty()) OKAY_INFO("anti-cheat: ban list ", m_banPath, ": ", m_banList.Size(), " ban(s)",
                                                m_banList.Skipped() ? (", " + std::to_string(m_banList.Skipped()) + " unreadable line(s) skipped") : std::string());
@@ -227,6 +242,90 @@ void NetworkManager::AcFilesSync() {
         m_audit.Open(m_auditPath);
     }
     m_acFilesReady = true;
+}
+
+void NetworkManager::BanFileWatch(float dt) {
+    if (m_mode != Mode::Server || !anticheat.settings.enabled || anticheat.settings.banFile.empty()) return;
+    if ((m_banCheckTimer -= dt) > 0.0f) return;
+    m_banCheckTimer = 2.0f;
+    AcFilesSync();
+    const long long stamp = BanFileStamp(m_banPath);
+    if (stamp == m_banStamp) return;
+    m_banStamp = stamp;
+    std::string err;
+    if (!m_banList.Load(m_banPath, &err)) { OKAY_ERROR("anti-cheat: ", err, " (bans from this file are not enforced)"); return; }
+    OKAY_INFO("anti-cheat: the ban list changed; ", m_banList.Size(), " ban(s) now");
+    KickBannedPlayers();
+}
+
+void NetworkManager::KickBannedPlayers() {
+    std::vector<std::pair<std::uint32_t, std::string>> out;
+    const std::int64_t now = (std::int64_t)std::time(nullptr);
+    for (const auto& [ep, c] : m_clients) {
+        BanQuery q;
+        q.userId = c.userId; q.hasV4 = true; q.v4 = ep.address; q.device = c.device;
+        BanEntry e;
+        if (m_banList.Check(q, now, &e)) out.push_back({c.id, BanMessage(e)});
+    }
+    for (const auto& [id, why] : out) {
+        AcAudit("ban_kick", IdentOfPeer(id), "on the ban list");
+        Kick(id, why);
+    }
+}
+
+std::string NetworkManager::BanMessage(const BanEntry& e) {
+    std::string m = std::string("banned from this server (") + BanKindName(e.ident) + " ban";
+    if (!e.reason.empty()) m += ": " + e.reason;
+    m += e.until ? "; until " + UtcTimeText(e.until) : "; permanent";
+    return m + ")";
+}
+
+std::vector<std::string> NetworkManager::BanIdentsOf(std::uint32_t peer) const {
+    std::vector<std::string> out;
+    for (const auto& [ep, c] : m_clients) {
+        if (c.id != peer) continue;
+        if (!c.userId.empty()) out.push_back("u:" + c.userId);
+        const std::uint32_t a = ep.address;
+        out.push_back("ip:" + std::to_string(a >> 24) + "." + std::to_string((a >> 16) & 255) + "." +
+                      std::to_string((a >> 8) & 255) + "." + std::to_string(a & 255));
+        if (!c.device.empty()) out.push_back("hw:" + c.device);
+        break;
+    }
+    return out;
+}
+
+bool NetworkManager::AddBan(const std::string& ident, double hours, const std::string& reason, const std::string& by) {
+    AcFilesSync();
+    if (!m_banList.Add(ident, (std::int64_t)std::time(nullptr), hours, reason, by)) return false;
+    std::string err;
+    if (!m_banList.Save(&err)) OKAY_ERROR("anti-cheat: ", err);
+    m_banStamp = BanFileStamp(m_banPath);   // our own write: no need to read it back
+    char hrs[32]; std::snprintf(hrs, sizeof hrs, "%g", hours);
+    AcAudit("ban", ident, std::string("kind=") + BanKindName(ident) + " hours=" + hrs + " by=" + by + " reason=" + reason);
+    OKAY_INFO("anti-cheat: ", BanKindName(ident), " ban added (", hours > 0.0 ? std::string(hrs) + " h" : std::string("permanent"), ", by ", by, ")");
+    if (m_mode == Mode::Server) KickBannedPlayers();
+    return true;
+}
+
+bool NetworkManager::RemoveBan(const std::string& ident) {
+    AcFilesSync();
+    if (!m_banList.Remove(ident)) return false;
+    std::string err;
+    if (!m_banList.Save(&err)) OKAY_ERROR("anti-cheat: ", err);
+    m_banStamp = BanFileStamp(m_banPath);
+    AcAudit("unban", ident, std::string("kind=") + BanKindName(ident));
+    OKAY_INFO("anti-cheat: ", BanKindName(ident), " ban lifted");
+    return true;
+}
+
+int NetworkManager::BanPeer(std::uint32_t peer, unsigned kinds, double hours, const std::string& reason, const std::string& by) {
+    int made = 0;
+    for (const std::string& id : BanIdentsOf(peer)) {
+        const bool want = (id.rfind("u:", 0) == 0 && (kinds & BanAccount)) || (id.rfind("ip:", 0) == 0 && (kinds & BanAddress)) ||
+                          (id.rfind("hw:", 0) == 0 && (kinds & BanDevice));
+        if (want && AddBan(id, hours, reason, by)) ++made;   // (AddBan kicks the player on the first one)
+    }
+    return made;
 }
 
 void NetworkManager::AcAudit(const std::string& event, const std::string& ident, const std::string& detail) {
@@ -240,12 +339,12 @@ std::string NetworkManager::IdentOfPeer(std::uint32_t peer) const {
     return std::string();
 }
 
-bool NetworkManager::BannedByList(const std::string& ident, std::string& why) {
+bool NetworkManager::BannedByList(const BanQuery& who, std::string& why) {
     if (m_mode != Mode::Server) return false;
     AcFilesSync();
     BanEntry e;
-    if (!m_banList.IsBanned(ident, (std::int64_t)std::time(nullptr), &e)) return false;
-    why = "banned from this server" + std::string(e.until ? " (until " + UtcTimeText(e.until) + ")" : "");
+    if (!m_banList.Check(who, (std::int64_t)std::time(nullptr), &e)) return false;
+    why = BanMessage(e);
     return true;
 }
 
@@ -296,10 +395,12 @@ void NetworkManager::AntiCheatAfterRefusal(std::uint32_t peer) {
                 if ((requested || tooMany) && ident.size() > 2) {
                     AcFilesSync();
                     const std::string reason = requested ? "ban requested by the detection engine" : "kicked " + std::to_string(kicks) + (kicks == 1 ? " time" : " times") + " by the anti-cheat";
-                    if (m_banList.Add(ident, (std::int64_t)std::time(nullptr), s.banHours, reason)) {
+                    if (m_banList.Add(ident, (std::int64_t)std::time(nullptr), s.banHours, reason, "anti-cheat")) {
                         std::string err;
                         if (!m_banList.Save(&err)) OKAY_ERROR("anti-cheat: ", err);
-                        AcAudit("ban", ident, "hours=" + std::to_string((int)s.banHours) + " reason=" + reason);
+                        m_banStamp = BanFileStamp(m_banPath);
+                        char hrs[32]; std::snprintf(hrs, sizeof hrs, "%g", (double)s.banHours);
+                        AcAudit("ban", ident, std::string("hours=") + hrs + " reason=" + reason);
                         OKAY_INFO("anti-cheat: banned peer ", peer, " (", reason, ")");
                     }
                 }

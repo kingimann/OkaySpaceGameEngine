@@ -101,11 +101,12 @@ public:
     Client(Transport transport, Options options) : send_(std::move(transport)), opt_(std::move(options)) {}
 
     /// Get a ticket for server `aud`. `cnf` = NetworkManager::TicketBinding() ("" = unbound; only an unbound ticket is cached).
-    Result Acquire(const std::string& aud, const std::string& hwHash, const std::string& cnf) {
+    /// `deviceId` = okayac::DeviceId for this game ("" = none): its salted parts go along for the fuzzy device-ban check.
+    Result Acquire(const std::string& aud, const std::string& hwHash, const std::string& cnf, const std::string& deviceId = std::string()) {
         Result res;
         backend::Request req;
         std::string err;
-        if (!backend::SessionTicket(aud, hwHash, cnf, req, &err)) {
+        if (!backend::SessionTicket(aud, hwHash, cnf, deviceId, req, &err)) {
             res.outcome = Outcome::Refused;
             res.message = err;
             return res;
@@ -275,6 +276,7 @@ struct Decision {
 
 struct Hooks {
     std::function<std::string()> hwHash;   // this machine's hash ("" = none)
+    std::function<std::string()> deviceId; // this machine's device id for this game (okayac::DeviceId; "" = none)
     std::function<void()> onBanned;        // refresh ac_my_bans / show the ban page
     std::function<bool()> signedIn;        // false = no account to ask a ticket for (unset = assume signed in)
 };
@@ -296,7 +298,7 @@ inline Decision Decide(const Config& cfg, Client& client, const Hooks& hooks, co
         if (!d.allow) d.message = "Sign in to join this server.";
         return d;
     }
-    const Result r = client.Acquire(aud, hooks.hwHash ? hooks.hwHash() : std::string(), cnf);
+    const Result r = client.Acquire(aud, hooks.hwHash ? hooks.hwHash() : std::string(), cnf, hooks.deviceId ? hooks.deviceId() : std::string());
     d.outcome = r.outcome;
     d.message = r.message;
     if (r.outcome == Outcome::Ok) { d.allow = d.useTicket = true; d.ticket = r.ticket; return d; }

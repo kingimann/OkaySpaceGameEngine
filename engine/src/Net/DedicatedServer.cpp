@@ -19,6 +19,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <deque>
 #include <fstream>
 #include <iterator>
@@ -155,7 +156,13 @@ const char* DedicatedServerUsage() {
         "  --no-audit-log         with the anti-cheat on, don't write okay_anticheat_audit.log\n"
         "  --cheat-sim            run the cheat simulator on this machine (a rogue client against a\n"
         "                         local server), print what the anti-cheat caught, and exit\n"
-        "  --cheat-sim-only LIST  just these cheats: speed,teleport,garbage,servervar,flood,hitclaim,macro,ban\n"
+        "  --cheat-sim-only LIST  just these cheats: speed,teleport,garbage,servervar,flood,hitclaim,macro,ban,bans\n"
+        "  --ban IDENT            add a ban to the ban file and exit (a running server applies it in a few seconds):\n"
+        "                         u:<account>, ip:<address or range, e.g. 198.51.100.0/24 or 2001:db8::/48>, hw:<device id>\n"
+        "  --hours H              how long (0 = until lifted; default 168 for an address, else until lifted)\n"
+        "  --reason TEXT          the reason the player is shown;  --by NAME  who made it\n"
+        "  --unban IDENT          lift that ban and exit;  --bans  list the bans and exit\n"
+        "  --ban-file FILE        the ban file for --ban / --unban / --bans (default okay_bans.txt)\n"
         "Environment: OKAY_SERVER_PORT, OKAY_SERVER_MAX_PLAYERS, OKAY_SERVER_TICK,\n"
         "OKAY_SERVER_NAME, OKAY_SERVER_PASSWORD, OKAY_SERVER_AUTH=1, OKAY_SERVER_ADVERTISE=1,\n"
         "OKAY_SERVER_PUBLIC_ADDR, OKAY_SERVER_REGION (flags win).\n";
@@ -358,6 +365,27 @@ bool ParseDedicatedServerArgs(int argc, char** argv, DedicatedServerOptions& out
         } else if (a == "--cheat-sim-only") {
             if (!value(v) || v.empty()) return fail("--cheat-sim-only needs a list, e.g. speed,flood");
             out.cheatSim = true; out.cheatSimOnly = v;
+        } else if (a == "--ban" || a == "--unban") {
+            if (!value(v) || v.empty()) return fail(a + " needs an identity, e.g. u:<account>, ip:198.51.100.0/24 or hw:<device id>");
+            if (!BanList::ValidIdent(v)) return fail(a + ": '" + v + "' isn't an identity (u:<account>, ip:<address or range>, hw:<device id>)");
+            out.banTool = a == "--ban" ? DedicatedServerOptions::BanTool::Ban : DedicatedServerOptions::BanTool::Unban;
+            out.banIdent = v;
+        } else if (a == "--bans") {
+            out.banTool = DedicatedServerOptions::BanTool::List;
+        } else if (a == "--hours") {
+            if (!value(v)) return fail("--hours needs a number");
+            char* end = nullptr; const double h = std::strtod(v.c_str(), &end);
+            if (v.empty() || end != v.c_str() + v.size() || !(h >= 0.0) || h > 24.0 * 365.0 * 50.0) return fail("--hours needs a number of hours >= 0 (0 = until lifted)");
+            out.banHours = h;
+        } else if (a == "--reason") {
+            if (!value(v) || v.empty()) return fail("--reason needs a text");
+            out.banReason = v;
+        } else if (a == "--by") {
+            if (!value(v) || v.empty()) return fail("--by needs a name");
+            out.banBy = v;
+        } else if (a == "--ban-file") {
+            if (!value(v) || v.empty()) return fail("--ban-file needs a file");
+            out.banFilePath = v;
         } else if (a == "--host-key") {
             if (!value(v) || v.empty()) return fail("--host-key needs a file");
             std::string why;
@@ -546,7 +574,46 @@ std::size_t AsyncTokenCheck::Pending() const {
 
 void RequestDedicatedServerStop() { g_stop = true; }
 
+int RunBanTool(const DedicatedServerOptions& opts, std::FILE* out) {
+    std::string path = opts.banFilePath;
+    if (path.empty() && opts.anticheat.enabled) path = opts.anticheat.banFile;
+    if (path.empty()) path = "okay_bans.txt";
+    BanList list;
+    std::string err;
+    if (!list.Load(path, &err)) { std::fprintf(out, "[bans] %s\n", err.c_str()); return 1; }
+    const std::int64_t now = (std::int64_t)std::time(nullptr);
+    if (opts.banTool == DedicatedServerOptions::BanTool::List) {
+        std::fprintf(out, "[bans] %s: %zu ban(s)\n", path.c_str(), list.Size());
+        for (const auto& [ident, e] : list.Entries()) {
+            const bool over = e.until != 0 && now >= e.until;
+            std::fprintf(out, "  %-8s %s\n           %s, made %s by %s%s%s\n", BanKindName(ident), ident.c_str(),
+                         e.until ? ("until " + UtcTimeText(e.until)).c_str() : "permanent", UtcTimeText(e.when).c_str(),
+                         e.by.empty() ? "(unknown)" : e.by.c_str(), e.reason.empty() ? "" : (": " + e.reason).c_str(), over ? " (ended)" : "");
+        }
+        return 0;
+    }
+    if (opts.banTool == DedicatedServerOptions::BanTool::Unban) {
+        if (!list.Remove(opts.banIdent)) { std::fprintf(out, "[bans] %s has no ban for %s\n", path.c_str(), opts.banIdent.c_str()); return 1; }
+        if (!list.Save(&err)) { std::fprintf(out, "[bans] %s\n", err.c_str()); return 1; }
+        std::fprintf(out, "[bans] lifted the %s ban %s (%s)\n", BanKindName(opts.banIdent), opts.banIdent.c_str(), path.c_str());
+        return 0;
+    }
+    // Addresses are shared (home routers, cafes, schools, mobile carriers): an address ban is timed unless asked.
+    const bool address = opts.banIdent.rfind("ip:", 0) == 0 || opts.banIdent.rfind("a:", 0) == 0;
+    const double hours = opts.banHours >= 0.0 ? opts.banHours : (address ? 168.0 : 0.0);
+    if (!list.Add(opts.banIdent, now, hours, opts.banReason, opts.banBy)) {
+        std::fprintf(out, "[bans] couldn't add %s (the list is full)\n", opts.banIdent.c_str()); return 1;
+    }
+    if (!list.Save(&err)) { std::fprintf(out, "[bans] %s\n", err.c_str()); return 1; }
+    BanEntry e; list.IsBanned(opts.banIdent, now, &e);
+    std::fprintf(out, "[bans] %s ban %s: %s, reason \"%s\", by %s (%s). A running server applies it within a few seconds.\n",
+                 BanKindName(opts.banIdent), opts.banIdent.c_str(), e.until ? ("until " + UtcTimeText(e.until)).c_str() : "permanent",
+                 e.reason.c_str(), e.by.c_str(), path.c_str());
+    return 0;
+}
+
 int RunDedicatedServer(Scene& scene, const DedicatedServerOptions& opts) {
+    if (opts.banTool != DedicatedServerOptions::BanTool::None) return RunBanTool(opts, stdout);
     if (opts.cheatSim) {   // not a server run: a self-test of the anti-cheat (nothing leaves this machine)
         CheatSimOptions so;
         so.only = opts.cheatSimOnly;

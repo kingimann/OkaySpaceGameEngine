@@ -5,6 +5,7 @@
 #include <Okay.hpp>
 #include "okay/AntiCheat/AntiCheat.hpp"
 #include "okay/AntiCheat/AntiCheatLog.hpp"
+#include "okay/AntiCheat/BanMatch.hpp"
 #include "okay/AntiCheat/CheatDetect.hpp"
 #include "okay/AntiCheat/CheatSim.hpp"
 #include "okay/Net/DedicatedServer.hpp"
@@ -116,12 +117,75 @@ int main() {
         BanList f; f.Add("u:x", 0, 0.0, "forever"); f.Add("u:x", 10, 1.0, "short");
         CHECK(f.IsBanned("u:x", 99999999));
         CHECK(f.Remove("u:x") && !f.IsBanned("u:x", 0));
+        // bug (2026-11-29): "banHours 0.5" made a ban that ended the moment it was made (the hours were cut to a
+        // whole number before the multiply), so a cheater was let straight back in; 1.5 hours became 1
+        BanList fr;
+        CHECK(fr.Add("u:half", 1000, 0.5, "half an hour"));
+        CHECK(fr.IsBanned("u:half", 1000));
+        CHECK(fr.IsBanned("u:half", 1000 + 1799));
+        CHECK(!fr.IsBanned("u:half", 1000 + 1800));
+        CHECK(fr.Add("u:onehalf", 1000, 1.5, "ninety minutes"));
+        CHECK(fr.IsBanned("u:onehalf", 1000 + 5399) && !fr.IsBanned("u:onehalf", 1000 + 5400));
         // bounded: a flood of bans can't grow without end
         BanList g;
         for (std::size_t i = 0; i < BanList::kMaxEntries + 50; ++i) g.Add("u:n" + std::to_string(i), 0, 0.0, "x");
         CHECK(g.Size() == BanList::kMaxEntries);
         // a file that is a directory can't be read: a clear error, no crash
         BanList h; std::string err; CHECK(!h.Load(dir, &err) && !err.empty());
+    }
+
+    // ---- every kind of ban (owner request 2026-11-29: account, address, device) ---------------------
+    {
+        const std::string g(32, '1'), v(32, '2'), c(32, '3'), o(32, '9');
+        const std::string dev = g + "." + v + "." + c;
+        // identities: what is accepted, and the typos that aren't
+        CHECK(BanList::ValidIdent("ip:203.0.113.7") && BanList::ValidIdent("ip:198.51.100.0/24") && BanList::ValidIdent("ip:2001:db8::/32"));
+        CHECK(!BanList::ValidIdent("ip:0.0.0.0/0") && !BanList::ValidIdent("ip:10.0.0.0/7") && !BanList::ValidIdent("ip:::/8"));   // most of the internet: a typo
+        CHECK(!BanList::ValidIdent("ip:300.1.1.1") && !BanList::ValidIdent("ip:1.2.3.4/33") && !BanList::ValidIdent("ip:") && !BanList::ValidIdent("ip:1::2::3"));
+        CHECK(BanList::ValidIdent("hw:" + dev) && BanList::ValidIdent("hw:" + g + ".-.-"));
+        CHECK(!BanList::ValidIdent("hw:-.-." + c));                        // a CPU model alone is shared by thousands of machines
+        CHECK(!BanList::ValidIdent("hw:C:\\1234-ABCD") && !BanList::ValidIdent("hw:" + g));
+        CHECK(std::string(BanKindName("u:x")) == "account" && std::string(BanKindName("ip:1.2.3.4")) == "address" && std::string(BanKindName("hw:" + dev)) == "device");
+
+        BanList b;
+        const std::int64_t t0 = 1800000000;
+        CHECK(b.Add("u:acct-1", t0, 2.0, "aimbot", "admin-kim"));
+        CHECK(b.Add("ip:198.51.100.0/24", t0, 168.0, "cheat farm", "admin-kim"));
+        CHECK(b.Add("ip:2001:db8:abcd::/48", t0, 0.0, "v6 range", "tool"));
+        CHECK(b.Add("hw:" + dev, t0, 0.0, "wallhack", "anti-cheat"));
+        auto q = [](const std::string& user, const std::string& ip, const std::string& device) {
+            BanQuery x; x.userId = user; x.ip = ip; x.device = device; return x;
+        };
+        BanEntry e;
+        // account
+        CHECK(b.Check(q("acct-1", "192.0.2.1", ""), t0 + 10, &e) && e.ident == "u:acct-1" && e.reason == "aimbot" && e.by == "admin-kim");
+        CHECK(!b.Check(q("acct-2", "192.0.2.1", ""), t0 + 10));
+        CHECK(!b.Check(q("acct-1", "192.0.2.1", ""), t0 + 7200));         // ended after 2 hours
+        // address ranges, IPv4 and IPv6, for signed-in players too
+        CHECK(b.Check(q("acct-9", "198.51.100.77", ""), t0, &e) && e.ident == "ip:198.51.100.0/24");
+        CHECK(!b.Check(q("", "198.51.101.1", ""), t0));
+        CHECK(b.Check(q("", "2001:db8:abcd:12::5", ""), t0) && !b.Check(q("", "2001:db8:abce::5", ""), t0));
+        CHECK(b.Check(q("", "::ffff:198.51.100.3", ""), t0));                // an IPv4-mapped IPv6 address is the same address
+        BanQuery v4q; v4q.hasV4 = true; v4q.v4 = (198u << 24) | (51u << 16) | (100u << 8) | 200u;   // as the game server sees it
+        CHECK(b.Check(v4q, t0));
+        CHECK(!b.Check(q("", "198.51.100.77", ""), t0 + 168 * 3600));        // the address ban ran out after 7 days
+        // device: fuzzy
+        CHECK(b.Check(q("new-acct", "192.0.2.1", dev), t0, &e) && e.ident == "hw:" + dev);
+        CHECK(b.Check(q("", "", g + "." + o + "." + c), t0));                 // a new disk
+        CHECK(b.Check(q("", "", o + "." + v + "." + c), t0));                 // a new machine id but the same disk and CPU (two of three)
+        CHECK(!b.Check(q("", "", o + "." + o + "." + c), t0));                // only the CPU model in common: another machine
+        CHECK(!b.Check(q("", "", "not-a-device"), t0));
+        // several match: the longest one is reported
+        CHECK(b.Check(q("acct-1", "", dev), t0, &e) && e.until == 0 && e.ident == "hw:" + dev);
+        // unban
+        CHECK(b.Remove("hw:" + dev) && !b.Check(q("", "", dev), t0));
+        CHECK(b.Remove("ip:198.51.100.0/24") && !b.Check(q("", "198.51.100.77", ""), t0));
+        // the file keeps "by", and a file written before "by" still reads
+        const std::string dir = TmpDir("bans3");
+        BanList w; CHECK(w.Load(dir + "/b.txt")); CHECK(w.Add("ip:2001:db8::/32", t0, 0.0, "r", "admin\tsneaky")); CHECK(w.Save());
+        BanList r; CHECK(r.Load(dir + "/b.txt") && r.IsBanned("ip:2001:db8::/32", t0, &e) && e.by == "admin sneaky" && e.reason == "r");
+        Spit(dir + "/old.txt", "u:old\t5\t0\tfrom an old server\n");
+        BanList old; CHECK(old.Load(dir + "/old.txt") && old.IsBanned("u:old", 10, &e) && e.reason == "from an old server" && e.by.empty());
     }
 
     // ---- audit log -----------------------------------------------------------------------------
@@ -355,6 +419,35 @@ int main() {
         DedicatedServerOptions c; CHECK(parse({"--server", "--no-ban-file", "--no-audit-log"}, c)); CHECK(!c.cheatSim && c.noBanFile && c.noAuditLog);
         DedicatedServerOptions d; std::string err; CHECK(!parse({"--server", "--cheat-sim-only"}, d, &err) && !err.empty());
         DedicatedServerOptions n; CHECK(parse({"--server"}, n)); CHECK(!n.cheatSim);
+        // the ban tool: --ban / --unban / --bans change the file and exit; a running server picks the change up
+        {
+            const std::string dir = TmpDir("bantool");
+            const std::string file = dir + "/okay_bans.txt";
+            DedicatedServerOptions bt;
+            CHECK(parse({"--server", "--ban", "ip:198.51.100.0/24", "--reason", "cheat farm", "--by", "kim", "--ban-file", file}, bt));
+            CHECK(bt.banTool == DedicatedServerOptions::BanTool::Ban && bt.banIdent == "ip:198.51.100.0/24" && bt.banHours < 0);
+            std::FILE* quiet = std::tmpfile();
+            CHECK(RunBanTool(bt, quiet) == 0);
+            BanList l; BanEntry e; CHECK(l.Load(file));
+            const std::int64_t now = (std::int64_t)std::time(nullptr);
+            CHECK(l.IsBanned("ip:198.51.100.0/24", now, &e) && e.by == "kim" && e.reason == "cheat farm");
+            CHECK(e.until >= now + 167 * 3600 && e.until <= now + 169 * 3600);   // an address ban is timed (7 days) unless asked
+            DedicatedServerOptions acct; CHECK(parse({"--server", "--ban", "u:acct-7", "--ban-file", file}, acct));
+            CHECK(RunBanTool(acct, quiet) == 0);
+            CHECK(l.Load(file) && l.IsBanned("u:acct-7", now + 999999, &e) && e.until == 0);   // an account ban lasts until lifted unless --hours
+            DedicatedServerOptions hrs; CHECK(parse({"--server", "--ban", "u:acct-8", "--hours", "0.5", "--ban-file", file}, hrs));
+            CHECK(RunBanTool(hrs, quiet) == 0 && l.Load(file) && l.IsBanned("u:acct-8", now, &e) && e.until - e.when == 1800);
+            DedicatedServerOptions un; CHECK(parse({"--server", "--unban", "u:acct-7", "--ban-file", file}, un));
+            CHECK(RunBanTool(un, quiet) == 0 && l.Load(file) && !l.IsBanned("u:acct-7", now));
+            CHECK(RunBanTool(un, quiet) == 1);                                  // nothing left to lift
+            DedicatedServerOptions ls; CHECK(parse({"--server", "--bans", "--ban-file", file}, ls)); CHECK(RunBanTool(ls, quiet) == 0);
+            std::fclose(quiet);
+            DedicatedServerOptions bad; std::string berr;
+            CHECK(!parse({"--server", "--ban", "ip:0.0.0.0/0"}, bad, &berr) && !berr.empty());   // most of the internet: refused
+            CHECK(!parse({"--server", "--ban", "198.51.100.1"}, bad, &berr) && !berr.empty());   // no kind
+            CHECK(!parse({"--server", "--hours", "-1"}, bad, &berr) && !berr.empty());
+            CHECK(std::string(DedicatedServerUsage()).find("--ban IDENT") != std::string::npos);
+        }
         std::string usage = DedicatedServerUsage();
         CHECK(usage.find("--cheat-sim") != std::string::npos && usage.find("--no-ban-file") != std::string::npos);
     }
@@ -365,7 +458,7 @@ int main() {
         o.dir = TmpDir("sim");
         if (std::getenv("OKAY_TEST_SIM_VERBOSE")) o.out = stdout;   // see the report the owner sees: OKAY_TEST_SIM_VERBOSE=1 test_anticheat_hard
         const CheatSimReport rep = RunCheatSim(o);
-        CHECK(rep.results.size() == 8);
+        CHECK(rep.results.size() == 9);
         for (const auto& r : rep.results) {
             if (!r.caught || r.honestHarmed) std::cerr << "  sim: " << r.name << " caught=" << r.caught << " harmed=" << r.honestHarmed << " how=" << r.how << "\n";
             CHECK(r.caught);
@@ -381,6 +474,42 @@ int main() {
         CheatSimOptions one; one.only = "flood"; one.dir = TmpDir("sim2");        // pick one cheat
         const CheatSimReport r1 = RunCheatSim(one);
         CHECK(r1.results.size() == 1 && r1.results[0].name == "flood" && r1.Ok());
+    }
+
+    // ---- bans on a live server: the ban file read again when it changes, players in the game kicked -------
+    {
+        const std::string dir = TmpDir("banlive");
+        const std::string file = dir + "/okay_bans.txt";
+        Srv s;
+        CHECK(s.Open("enabled true\nmaxPacketsPerSecond 0\nbanFile " + file + "\n"));
+        Rogue r; CHECK(r.Open(s.net->ServerPort())); r.Join();
+        for (int i = 0; i < 300 && !r.welcomed; ++i) { s.Pump(1); r.Listen(); }
+        CHECK(r.welcomed);
+        CHECK(s.net->BanIdentsOf(r.id).size() == 1 && s.net->BanIdentsOf(r.id)[0] == "ip:127.0.0.1");   // anonymous, no device (not a sealed join)
+        // another process (the --ban tool, or an admin's editor) bans the address range
+        BanList other; CHECK(other.Load(file)); CHECK(other.Add("ip:127.0.0.0/8", (std::int64_t)std::time(nullptr), 1.0, "test range", "admin")); CHECK(other.Save());
+        for (int i = 0; i < 200 && !r.kicked; ++i) { s.Pump(1); r.Listen(); }   // checked every 2 s of server time
+        CHECK(r.kicked);
+        Rogue again; CHECK(again.Open(s.net->ServerPort())); again.Join();
+        for (int i = 0; i < 200 && !again.rejected && !again.welcomed; ++i) { s.Pump(1); again.Listen(); }
+        CHECK(again.rejected && again.rejectReason.find("address ban") != std::string::npos && again.rejectReason.find("test range") != std::string::npos
+              && again.rejectReason.find("until") != std::string::npos);
+        // the game's own code lifts it
+        CHECK(s.net->RemoveBan("ip:127.0.0.0/8"));
+        CHECK(!s.net->RemoveBan("ip:127.0.0.0/8"));
+        CHECK(!s.net->AddBan("ip:nonsense", 1.0, "x"));
+        for (int i = 0; i < 600; ++i) s.scene.Update(0.05f);                    // past the join limit's window
+        Rogue third; CHECK(third.Open(s.net->ServerPort())); third.Join();
+        for (int i = 0; i < 200 && !third.rejected && !third.welcomed; ++i) { s.Pump(1); third.Listen(); }
+        if (!third.welcomed) std::cerr << "  third join refused: " << third.rejectReason << "\n";
+        CHECK(third.welcomed);
+        // BanPeer: the game bans a connected player by what it is
+        CHECK(s.net->BanPeer(third.id, NetworkManager::BanAddress, 0.25, "banned by game code", "game") == 1);
+        for (int i = 0; i < 20 && !third.kicked; ++i) { s.Pump(1); third.Listen(); }
+        CHECK(third.kicked);
+        BanList now; BanEntry e; CHECK(now.Load(file) && now.IsBanned("ip:127.0.0.1", (std::int64_t)std::time(nullptr), &e) && e.by == "game" && e.until - e.when == 900);
+        // a plaintext join can't carry a device id: a device ban is never decided on what anyone on the path could read
+        CHECK(s.net->AddBan("hw:" + std::string(32, 'a') + "." + std::string(32, 'b') + "." + std::string(32, 'c'), 0.0, "device", "t"));
     }
 
     // ---- a hostile client: typed messages with bad fields, against an authoritative-style server ------

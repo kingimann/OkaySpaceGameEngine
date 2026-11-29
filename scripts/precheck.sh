@@ -174,7 +174,8 @@ if [ "$tests" = 1 ]; then
     if ! ninja -C "$build" -j "$jobs" $targets >/tmp/precheck_build.$$ 2>&1; then
       fail "build failed:"; grep -E 'error|FAILED' /tmp/precheck_build.$$ | head -10 | sed 's/^/        /'
     else
-      rebuilt=$(find "$build/tests" -maxdepth 1 -type f -name 'test_*' -newer "$stamp" -perm -u+x | sort)
+      # absolute paths: a test ctest does not know is run from inside the tests folder (a relative --build made it "not found")
+      rebuilt=$(find "$(cd "$build" && pwd)/tests" -maxdepth 1 -type f -name 'test_*' -newer "$stamp" -perm -u+x | sort)
       n=0; bad=""
       for t in $rebuilt; do
         n=$((n + 1)); name=$(basename "$t" | sed 's/^test_//')

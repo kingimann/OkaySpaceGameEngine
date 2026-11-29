@@ -566,6 +566,122 @@ void TestTabDragDock() {
     CHECK(r.L().Find(r.L().Find(r.L().NodeOf("Alpha"))->parent) && Valid(r.L()) && r.L().WindowCount() == 3);
 }
 
+// Owner, 2026-11-29 (test build v2.904.0.361, "moving the tabs still needs work"): after a tab was moved, the bottom row kept an empty area
+// with a bare tab strip and nothing in it. Its leaf still held windows that were not drawn (closed panels left in the layout, after the
+// last drawn tab was dragged out of it). A leaf none of whose windows is drawn takes no room: its sibling has the whole split, no splitter
+// is drawn between them, and it comes back in its place, at its old share, once one of its windows is drawn again (also after a restart).
+bool HasRoom(const DockLayout& l, int node) { const DockLayout::Node* n = l.Find(node); return n && n->rect.w > 0.0f && n->rect.h > 0.0f; }
+UI::Vec2 Mid(const UI::Rect& c) { return UI::Vec2{c.x + c.w * 0.5f, c.y + c.h * 0.5f}; }
+void TestLeafWithNothingDrawn() {
+    RUN_SUITE("dock space: a leaf whose windows are not drawn takes no room");
+    Rig r({"Alpha", "Beta", "Gamma", "Delta", "Epsilon"}, 800, 500);
+    // the editor's Wide row after the owner's move: Alpha | Beta on top, Gamma | (Delta, Epsilon) under them
+    r.L().Dock("Alpha", r.L().Root(), DockSide_Center);
+    r.L().Dock("Gamma", r.L().NodeOf("Alpha"), DockSide_Bottom);
+    r.L().Dock("Beta", r.L().NodeOf("Alpha"), DockSide_Right);
+    r.L().Dock("Delta", r.L().NodeOf("Gamma"), DockSide_Right);
+    r.L().Dock("Epsilon", r.L().NodeOf("Delta"), DockSide_Center);
+    r.L().SetActive("Delta");
+    r.open["Epsilon"] = false;                       // a closed panel that stays in the layout (it comes back to its group)
+    r.Frames(3);
+    const int dl = r.L().NodeOf("Delta"), gl = r.L().NodeOf("Gamma");
+    CHECK(HasRoom(r.L(), dl) && r.L().Find(gl)->rect.w < 420.0f);
+    // 1. the owner's move: the last drawn tab of the leaf goes to Alpha's pane; Epsilon (not drawn) stays behind
+    const UI::DockTabInfo td = TabInfo("Delta");
+    const UI::Vec2 ac = Mid(r.L().ContentRect(r.L().NodeOf("Alpha")));
+    r.Drag(td.rect.x + td.rect.w * 0.4f, td.rect.y + td.rect.h * 0.5f, ac.x, ac.y, 10, true);
+    r.Frames(2);
+    CHECK(r.L().NodeOf("Delta") == r.L().NodeOf("Alpha") && Valid(r.L()));
+    const int el = r.L().NodeOf("Epsilon");
+    CHECK(el == dl);
+    CHECK(!HasRoom(r.L(), el));
+    const DockLayout::Node* g = r.L().Find(gl);
+    CHECK(g && g->rect.x < 0.5f && g->rect.w > 799.0f);                 // Gamma has the whole bottom row ...
+    CHECK(r.shown["Gamma"] && r.size["Gamma"].x > 799.0f);              // ... and its window fills it
+    const DockLayout::Node* e = r.L().Find(el);
+    CHECK(e && (e->rect.w <= 0.0f || e->rect.h <= 0.0f));              // the empty area is gone
+    const UI::Rect gap = r.L().SplitterRect(g->parent);
+    CHECK(gap.w <= 0.0f || gap.h <= 0.0f);                               // no splitter in the row
+    CHECK(UI::GetDockStripRect(el).w <= 0.0f);                          // and no bare tab strip
+    CHECK(r.L().LeafAt(700, 450) == gl);                                  // a drop there goes to Gamma
+    // 2. after a restart (the layout saved and loaded) it is still out of the way
+    const std::string saved = UI::DockSaveLayout();
+    CHECK(UI::DockLoadLayout(saved));
+    r.Frames(3);
+    CHECK(Valid(r.L()) && !HasRoom(r.L(), r.L().NodeOf("Epsilon")) && r.L().Find(r.L().NodeOf("Gamma"))->rect.w > 799.0f);
+    // 3. drawn again: back in its own leaf beside Gamma, at the share it had
+    r.open["Epsilon"] = true;
+    r.Frames(3);
+    CHECK(HasRoom(r.L(), r.L().NodeOf("Epsilon")) && r.shown["Epsilon"]);
+    CHECK_NEAR(r.L().Find(r.L().NodeOf("Gamma"))->rect.w, 398.0f, 1.0f);
+    CHECK_NEAR(r.size["Epsilon"].x, 398.0f, 1.0f);
+    CHECK(Valid(r.L()));
+    // 4. every window of the dock closed: nothing is left as an empty strip, and a window dragged in docks into the dock space
+    for (const char* n : {"Alpha", "Beta", "Gamma", "Delta", "Epsilon"}) r.open[n] = false;
+    r.Frames(3);
+    for (const DockLayout::Node& n : r.L().Nodes()) if (!n.IsSplit()) CHECK(n.rect.w <= 0.0f || n.rect.h <= 0.0f);
+    r.open["Beta"] = true;                            // Beta comes back into its leaf, which takes the whole space
+    r.Frames(3);
+    CHECK(r.shown["Beta"] && r.size["Beta"].x > 799.0f && Valid(r.L()));
+}
+
+// Reordering a strip that also holds tabs of closed windows (the editor's groups keep them so a reopened panel returns there): the drop
+// place is worked out among the shown tabs. Before, the count of shown tabs left of the pointer was used as the place among all the
+// tabs, so dragging Alpha past Gamma with a closed Beta between them left Alpha where it was.
+void TestReorderWithClosedTab() {
+    RUN_SUITE("dock space: reorder a strip that holds a closed window's tab");
+    Rig r({"Alpha", "Beta", "Gamma"}, 800, 500);
+    DockThreeTabs(r);                                  // Alpha, Beta, Gamma in the root leaf
+    r.open["Beta"] = false;
+    r.Frames(3);
+    CHECK(r.L().Find(r.L().Root())->tabs.size() == 3);   // Beta's place is kept
+    const UI::DockTabInfo ta = TabInfo("Alpha"), tg = TabInfo("Gamma");
+    CHECK(ta.rect.w > 0.0f && tg.rect.w > 0.0f && TabInfo("Beta").rect.w <= 0.0f);
+    r.Drag(ta.rect.x + 8.0f, ta.rect.y + ta.rect.h * 0.5f, tg.rect.x + tg.rect.w + 20.0f, ta.rect.y + ta.rect.h * 0.5f, 8, true);
+    const UI::DockTabInfo a2 = TabInfo("Alpha"), g2 = TabInfo("Gamma");
+    CHECK(g2.rect.x < a2.rect.x);                       // shown order: Gamma, Alpha
+    CHECK(r.L().Contains("Beta") && Valid(r.L()));
+    // and back to the front
+    r.Drag(a2.rect.x + 8.0f, a2.rect.y + a2.rect.h * 0.5f, 2.0f, a2.rect.y + a2.rect.h * 0.5f, 8, true);
+    CHECK(TabInfo("Alpha").rect.x < TabInfo("Gamma").rect.x && Valid(r.L()));
+}
+
+// A splitter lights (and the pointer turns into the resize arrows) when the pointer is moved onto it, not when the layout changes under a
+// pointer that stands still: after a tab is dropped, the new split's divider may land under the pointer, and it stayed lit in the accent
+// colour as if a drag were still going on (the purple line in the owner's picture of 2026-11-29).
+void TestSplitterNotLitUnderStillPointer() {
+    RUN_SUITE("dock space: a splitter that lands under a still pointer is not lit");
+    Rig r({"Alpha", "Beta"}, 800, 500);
+    r.L().Dock("Alpha", r.L().Root(), DockSide_Center);
+    r.L().Dock("Beta", r.L().Root(), DockSide_Center);
+    r.Move(400, 300);
+    r.Frames(2);
+    CHECK(UI::GetMouseCursor() != UI::MouseCursor_ResizeEW);
+    r.L().Dock("Beta", r.L().NodeOf("Alpha"), DockSide_Right);   // the divider is now at x 398..402, under the pointer
+    r.Frames(2);
+    const UI::Rect sp = r.L().SplitterRect(r.L().Root());
+    CHECK(sp.x <= 400.0f && sp.x + sp.w > 400.0f);
+    CHECK(UI::GetMouseCursor() != UI::MouseCursor_ResizeEW);
+    // the divider's colour in the middle, as drawn: the same as with the pointer away from it (not lit) ...
+    auto colour = [&] { const Bitmap& b = r.sim.Draw(30, 30, 34); return PixelAt(b, (int)(sp.x + sp.w * 0.5f), 300); };
+    const unsigned still = colour();
+    r.Move(100, 300);
+    const unsigned away = colour();
+    CHECK(still == away);
+    // ... and the pointer moved onto it: lit, the resize arrows
+    r.Move(401, 300);
+    CHECK(UI::GetMouseCursor() == UI::MouseCursor_ResizeEW);
+    CHECK(colour() != away);
+    // and the same after a real drop: a tab dropped on the right half of Alpha
+    r.L().Dock("Beta", r.L().NodeOf("Alpha"), DockSide_Center);
+    r.Frames(2);
+    const UI::DockTabInfo tb = TabInfo("Beta");
+    const UI::Rect ac = r.L().ContentRect(r.L().NodeOf("Alpha"));
+    r.Drag(tb.rect.x + 8.0f, tb.rect.y + 8.0f, ac.x + ac.w * 0.9f, ac.y + ac.h * 0.5f, 10, true);
+    CHECK(r.L().NodeOf("Beta") != r.L().NodeOf("Alpha") && Valid(r.L()));
+    CHECK(!UI::DockDragging() && !UI::GetDockDrop().active && !UI::GetDockDrop().floats);   // no preview left after the release
+}
+
 void TestSplitters() {
     RUN_SUITE("dock space: splitter drag and minimum sizes");
     Rig r;
@@ -720,6 +836,9 @@ int main() {
     TestTabsAndClose();
     TestTabsSlide();
     TestTabDragDock();
+    TestLeafWithNothingDrawn();
+    TestReorderWithClosedTab();
+    TestSplitterNotLitUnderStillPointer();
     TestSplitters();
     TestSaveLoadThroughUi();
     TestSameIdOneWindow();

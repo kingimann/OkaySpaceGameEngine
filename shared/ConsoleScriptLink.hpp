@@ -5,6 +5,7 @@
 // (okayui/screens/OkayUIScreens.cpp) so both show the button on the same lines.
 #include "okay/Debug/ConsoleModel.hpp"
 
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -20,6 +21,12 @@ inline bool ScriptLink(const okay::ConsoleEntry& e, std::string& path, int& line
     if (path.empty()) {
         for (const char* ex : {".okay", ".lua", ".cs"}) {
             std::size_t p = e.message.find(ex);
+            // the extension must end the file name: ".okayvs" (a graph) is not ".okay", and ".csv" is not ".cs"
+            while (p != std::string::npos) {
+                const std::size_t after = p + std::strlen(ex);
+                if (after >= e.message.size() || !(std::isalnum((unsigned char)e.message[after]) || e.message[after] == '_')) break;
+                p = e.message.find(ex, p + 1);
+            }
             if (p == std::string::npos) continue;
             std::size_t start = e.message.find_last_of(" \t'\"(,;", p);
             start = start == std::string::npos ? 0 : start + 1;

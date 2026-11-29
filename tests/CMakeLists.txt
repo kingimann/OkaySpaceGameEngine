@@ -584,6 +584,12 @@ add_executable(test_debug_console test_debug_console.cpp)
 target_link_libraries(test_debug_console PRIVATE okay::engine)
 add_test(NAME debug_console COMMAND test_debug_console)
 
+# Script live sync (shared/ScriptLiveSync.hpp, ScriptLiveApply.hpp): the editor follows scripts and graphs saved by the Script Editor and Visual Script programs.
+add_executable(test_script_live_sync test_script_live_sync.cpp)
+target_include_directories(test_script_live_sync PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+target_link_libraries(test_script_live_sync PRIVATE okay::engine)
+add_test(NAME script_live_sync COMMAND test_script_live_sync)
+
 add_executable(test_diagnostics test_diagnostics.cpp)
 target_link_libraries(test_diagnostics PRIVATE okay::engine)
 add_test(NAME diagnostics COMMAND test_diagnostics)

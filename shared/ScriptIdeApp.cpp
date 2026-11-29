@@ -806,6 +806,7 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
 
     // the script list follows the disk now and then, and a file is checked a short while after its last edit
     if (!folder.empty() && UI::GetTime() >= nextScan) scan();
+    followLiveNotices();
     if (settings.liveSync && UI::GetTime() >= nextDiskCheck) { nextDiskCheck = UI::GetTime() + 1.0; checkDisk(); }
     d = activeDoc();
     if (d && d->checkedVersion != d->code.Edit().Version() && UI::GetTime() - d->editedAt > 0.4) check(*d);

@@ -204,6 +204,8 @@ int main() {
         CHECK(okayconsole::ScriptLink(e, path, line) && path == "Assets/player.okay" && line == 12);
         e.message = "Couldn't load 'Assets/ai.lua' (bad header)";
         CHECK(okayconsole::ScriptLink(e, path, line) && path == "Assets/ai.lua" && line == 0);
+        e.message = "Door.okayvs was saved outside the editor and loaded again."; line = 0;   // a graph is not a ".okay" script
+        CHECK(!okayconsole::ScriptLink(e, path, line));
         e.message = "Saved everything"; line = 5;
         CHECK(!okayconsole::ScriptLink(e, path, line) && path.empty() && line == 0);
         e.message = "x"; e.source.kind = okay::ConsoleSource::Kind::Script; e.source.path = "Scripts/a.cs"; e.source.line = 40;

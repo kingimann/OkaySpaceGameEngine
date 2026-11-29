@@ -52,7 +52,7 @@ const char* CheatSimDefaultRules() {
 namespace {
 
 // Message numbers of the wire protocol (the same values as NetworkManager.cpp's private enum).
-enum : std::uint8_t { kJoin = 1, kWelcome = 2, kState = 3, kLeave = 5, kMessage = 6, kSyncVar = 8, kReject = 12, kKicked = 13 };
+enum : std::uint8_t { kJoin = 1, kWelcome = 2, kState = 3, kLeave = 5, kMessage = 6, kSyncVar = 8, kReject = 12, kKicked = 13, kInputCmd = 28 };
 
 void Nap(int ms = 1) {
 #if defined(_WIN32)
@@ -166,7 +166,7 @@ const Scenario kScenarios[] = {
     {"servervar", "writes the server-only variable 'score' to give itself points"},
     {"flood", "sends 300 chat messages in a burst"},
     {"hitclaim", "claims hits with a weapon the server doesn't know"},
-    {"macro", "presses a button 30 times at exactly 250 ms (a macro; fed to the server's detector, no packets)"},
+    {"macro", "presses a button 30 times at exactly 250 ms (a macro), in real input packets on the server's input path"},
     {"ban", "keeps cheating until it is banned, then the server restarts and it tries to rejoin"},
     {"bans", "is banned by account, by address range and by device (then gets a new disk); each ban is lifted again"},
 };
@@ -345,32 +345,15 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
             continue;
         }
 
-        if (res.name == "macro") {
-            // Scripted into the detector: a real macro needs a player pawn and the game's input path.
-            Server s;
-            if (!s.Open(rules, sdir)) { res.how = "server did not start: " + s.lastError; report.results.push_back(res); say("    FAILED: " + res.how); continue; }
-            s.net->anticheat.ApplyDetectSettings();
-            CheatDetector& d = s.net->anticheat.detector;
-            d.NoteJoin(9, 0.0);
-            for (int i = 0; i < 30; ++i) d.OnPress(9, 0, 10.0 + i * 0.25, 10.0 + i * 0.25);
-            res.caught = d.Count(9, DetectKind::InputRegularity) > 0;
-            res.how = res.caught ? "input_regularity x" + std::to_string(d.Count(9, DetectKind::InputRegularity)) + ", risk " + std::to_string((int)d.Risk(9)) : "nothing";
-            // A hand: the same button at 250 ms on average, give or take 60 ms.
-            CheatDetector h; h.settings = d.settings; h.NoteJoin(1, 0.0);
-            std::mt19937 g(7); std::uniform_real_distribution<double> j(-0.06, 0.06);
-            double t = 10.0;
-            for (int i = 0; i < 60; ++i) { t += 0.25 + j(g); h.OnPress(1, 0, t, t); }
-            res.honestHarmed = h.Count(1, DetectKind::InputRegularity) > 0;
-            report.results.push_back(res);
-            say(std::string("    ") + (res.caught ? "CAUGHT" : "MISSED") + ": " + res.how + (res.honestHarmed ? "   (but a human-like presser was flagged too)" : "   (a human-like presser was left alone)"));
-            continue;
-        }
-
         const bool banScenario = res.name == "ban";
         std::string r2 = rules;
         if (banScenario) r2 += "banAfterKicks 1\n";
         auto srv = std::make_unique<Server>();
         if (!srv->Open(r2, sdir)) { res.how = "server did not start: " + srv->lastError; report.results.push_back(res); say("    FAILED: " + res.how); continue; }
+        if (res.name == "macro") {   // the input path: the server moves players from their input packets, 20 ticks a second
+            srv->net->authoritativeMovement = true;
+            srv->net->netTickRate = 20.0f;
+        }
         Honest honest;
         Rogue rogue;
         if (!honest.Open(srv->net->ServerPort()) || !rogue.Open(srv->net->ServerPort())) { res.how = "couldn't open sockets"; report.results.push_back(res); say("    FAILED: " + res.how); continue; }
@@ -402,14 +385,53 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
             pump(5);
         } else if (res.name == "hitclaim") {
             for (int i = 0; i < 20 && !rogue.kicked; ++i) { rogue.Msg("__hit", "1|plasma_cannon_9000|0|0 0 0|1 0 0"); pump(2); }
+        } else if (res.name == "macro") {
+            // Real input packets (InputCmd), the way a game with server-authoritative movement sends them: one per server
+            // tick for the rogue's own player object, with the Use button pressed every 5th tick (250 ms) exactly. The
+            // server times each press on the input's own tick, as it does for every player. (The player object is made
+            // on the server here; in a game the player's spawn makes it.)
+            const std::string pawn = "sp/" + std::to_string(rogue.id) + "/1";
+            GameObject* body = srv->scene.CreateGameObject("RoguePawn");
+            srv->net->RegisterSync(pawn, body->transform, false);
+            std::uint32_t lastTick = 0, seq = 0;
+            int presses = 0;
+            for (int f = 0; f < 2000 && presses < 30 && !rogue.kicked; ++f) {
+                const std::uint32_t t = srv->net->NetTick();
+                if (t != lastTick) {
+                    lastTick = t;
+                    const bool press = t % 5 == 0;
+                    net::Packet p(kInputCmd);
+                    p.Write(pawn); p.Write(std::uint8_t(1));
+                    p.Write(t); p.Write(++seq);
+                    p.Write(0.0f); p.Write(0.0f); p.Write(0.0f); p.Write(0.0f);
+                    p.Write(std::uint32_t(0)); p.Write(std::uint32_t(press ? (1u << 6) : 0u));   // bit 6 = Use
+                    rogue.Send(p);
+                    if (press) ++presses;
+                }
+                pump(1);
+            }
+            pump(20);
+            const CheatDetector& d = srv->net->anticheat.detector;
+            const int n = d.Count(rogue.id, DetectKind::InputRegularity);
+            // A hand next to it, in the detector alone: the same button at 250 ms on average, give or take 60 ms.
+            CheatDetector h; h.settings = d.settings; h.NoteJoin(1, 0.0);
+            std::mt19937 g(7); std::uniform_real_distribution<double> j(-0.06, 0.06);
+            double tt = 10.0;
+            for (int i = 0; i < 60; ++i) { tt += 0.25 + j(g); h.OnPress(1, 0, tt, tt); }
+            const bool handFlagged = h.Count(1, DetectKind::InputRegularity) > 0;
+            say(std::string("    ") + std::to_string(presses) + " presses sent as input packets; input_regularity x" + std::to_string(n) +
+                (handFlagged ? "; a human-like presser was flagged too (HARMED)" : "; a human-like presser was left alone"));
+            if (handFlagged) res.honestHarmed = true;
         } else if (banScenario) {
             float x = 0.0f;
             for (int i = 0; i < 400 && !rogue.kicked; ++i) { x += 5.0f; rogue.Move(x, 0.0f, 0.0f); pump(1); }
         }
         pump(10);
         res.caught = rogue.kicked || !srv->reports.empty() || !srv->evidence.empty() || srv->net->HitsRefused() > 0;
+        if (res.name == "macro")   // only the macro check counts here (not, say, a move correction)
+            res.caught = srv->net->anticheat.detector.Count(rogue.id, DetectKind::InputRegularity) > 0;
         res.how = Summary(*srv, rogue);
-        res.honestHarmed = honest.net->WasKicked() || !honest.net->Joined();
+        res.honestHarmed = res.honestHarmed || honest.net->WasKicked() || !honest.net->Joined();
         say(std::string("    ") + (res.caught ? "CAUGHT" : "MISSED") + ": " + res.how);
         say(std::string("    the normal client next to it: ") + (res.honestHarmed ? "HARMED (kicked or dropped)" : "untouched, still playing"));
 

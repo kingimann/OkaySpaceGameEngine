@@ -296,7 +296,7 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Docs:** `docs/online/anticheat.md` (The cheat simulator), `docs/online/anticheat.md`, `docs/try_it.md`
 - **Tests:** `anticheat_hard` (runs all eight steps and checks the files)
 - **Status:** Partial - works headless on Linux over loopback; never run on Windows or a real network
-- **Open:** the `macro` step feeds the detector directly (a real macro needs a player pawn); the cheating steps' packets are not encrypted, so the encryption path is exercised only by the `bans` step's sealed joins; the thresholds of the new checks are tuned only on the simulator
+- **Open:** the cheating steps' packets are not encrypted, so the encryption path is exercised only by the `bans` step's sealed joins; the thresholds of the new checks are tuned only on the simulator
 - **Related:** 39.1, 39.12, 16.5
 - **Words:** cheat simulator, rogue client, self-test, --cheat-sim, OKAY_CHEAT_SIM, ban list, audit log, hardening audit, try it
 - **Seen as:** lines marked CAUGHT or MISSED in a log; `Result: 8 of 8 cheats caught`

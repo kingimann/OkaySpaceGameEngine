@@ -29,5 +29,5 @@ the server did. Details: `docs/online/anticheat.md` ("The cheat simulator"), the
    score passes `detect.banAt`, is refused at the join with "banned from this server".
 
 **What is verified.** The test `anticheat_hard` runs the same code (all nine steps, the files, the no-personal-data check),
-on Linux over loopback. **Unverified:** nothing was run on Windows or on a real network; the `macro` step hands the button presses to the
-detector instead of sending real input packets; the simulator's packets are not encrypted.
+on Linux over loopback. **Unverified:** nothing was run on Windows or on a real network; the simulator's cheating packets are not encrypted
+(only the `bans` step uses encrypted, sealed joins). Since 2026-11-29 the `macro` step sends real input packets.

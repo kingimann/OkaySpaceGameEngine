@@ -595,7 +595,7 @@ what a modified game would. Each cheat gets a fresh server and a normal client n
 | `servervar` | writes the server-only variable `score` | "forged sync var", kicked |
 | `flood` | 300 chat messages in a burst | "rpc flood", kicked |
 | `hitclaim` | claims hits with a weapon that doesn't exist | refused, no damage, logged once (not a violation: a game that hasn't listed its weapons yet must not get honest players kicked) |
-| `macro` | presses a button every 250 ms exactly (fed to the detector) | `input_regularity`; a human-like presser is left alone |
+| `macro` | presses the Use button every 250 ms exactly, in real input packets (`InputCmd`) to a server with authoritative movement | `input_regularity`; a human-like presser is left alone |
 | `ban` | speeds until banned, then the server restarts and the rogue rejoins | refused with "banned from this server" |
 | `bans` | is banned by account, by address range and by device (then "gets a new disk"); each ban is lifted; one is banned mid-game; one ban is timed | each join refused with the kind and reason, let in after the unban; a same-CPU PC gets in; the mid-game ban kicks; the timed ban ends (about 30 s, mostly waiting out the join limit) |
 
@@ -1477,7 +1477,8 @@ now checks every player once a tick and acts on a kick or ban request whatever t
 * Items 5 and 6 are on main but the Edge function and SQL were never deployed or run on the real Supabase project.
 * The bot heuristic judges button presses only. It is fed from the server-authoritative input path (the player's
   `InputCmd` packets); a game that does not use authoritative movement has no per-press data. The "macro" step of the
-  simulator feeds the detector directly instead of sending real input packets, because real input needs a player pawn.
+  simulator sends real input packets since 2026-11-29 (its player object is made on the server by the simulator, where
+  a game's spawn would make it).
 * Automatic bans (kicks, ban requests) are keyed by account (`u:<id>`) when the player signed in, else by address
   (`a:<number>`). Admins can add address-range and device bans (2026-11-29, "Bans: account, address, device"), but an
   anonymous cheater who changes address and fakes its device id still gets round them.

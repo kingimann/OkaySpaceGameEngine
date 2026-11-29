@@ -1,4 +1,5 @@
 #include "okay/Scene/PropertyRegistry.hpp"
+#include "okay/Scene/DisplayNames.hpp"
 #include "okay/Modules/ModuleRegistry.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Transform.hpp"
@@ -273,6 +274,7 @@ void PropertyRegistry::Register(ComponentTypeInfo info) {
         }
         info.properties = std::move(kept);
     }
+    displaynames::ApplyTo(info);   // the plain labels, tooltips and Basic settings of DisplayNamesTable.cpp
     auto sp = std::make_shared<const ComponentTypeInfo>(std::move(info));
     Table& t = GetTable();
     std::lock_guard<std::mutex> lock(t.mutex);

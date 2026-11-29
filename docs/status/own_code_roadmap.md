@@ -4,11 +4,15 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-20 (moved into `status/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (on/off states against the CMake option defaults, the Experimental switch table, OkayBackend and SDL2 rows).
+>
+> **State on 2026-11-29, in one line:** libsodium is the only third-party library left in the build (rule 18 keeps it). SDL2,
+> Dear ImGui, Assimp, ufbx, ImGuiColorTextEdit, the TweetNaCl port, stb and curl are gone. CMake and Ninja (build tools) are
+> still the build; `okay-build` stays out of CMake, CI and releases (rule 24a).
 
 **Goal: removal.** Every third-party library in the build is to be replaced by our own code and then deleted from the repository, slowly. Our own replacement is not a permanent second option: it is the future default, and the library is a temporary fallback that goes away. The only things we keep on purpose are services our users publish on and connect through: **Steamworks** and **Photon** (see the last section).
 
-The stages between "it exists" and "the library is deleted" (off, dogfood, opt-in, default on, removed), the gates for each, the proposed order and the `OKAY_OWN_STACK` dogfood switch are in `docs/status/own_stack_rollout.md`. **Which replacement could flip next, in what order, with a checklist per flip, and what blocks deleting each library: `docs/status/own_flip_proposal.md` (2026-11-15).**
+The stages between "it exists" and "the library is deleted" (off, dogfood, opt-in, default on, removed), the gates for each, the proposed order and the `OKAY_OWN_STACK` dogfood switch are in `docs/status/own_stack_rollout.md`. `docs/status/own_flip_proposal.md` (2026-11-15) was the flip order and checklist; it is history now (every library in it but libsodium is deleted).
 
 **2026-11-23, owner: "i want our stuff to be on by default, all of them".** Every run-time switch below and every
 compile-time own option that builds and passes its tests is now ON by default (the list and what stayed off: section "One place to
@@ -32,33 +36,32 @@ describes the earlier rule: our replacements stayed **off by default** until the
 | Assimp (deleted 2026-11-24) | `ImportModelData` and `ImportedModel` | Every model format is read by our own readers (the table "What each extension is read by" below; `docs/content/model_readers.md`) | **Done: Assimp deleted 2026-11-24** (`claude/no-assimp-1`), no switch, no fallback. Nendo `.ndo` is dropped (no public description, no usable sample file) | Windows run of the readers (unverified on Windows) |
 | ufbx | same | Our own binary and ASCII FBX reader `okay::fbx` is the only FBX reader; checked on 43 real files from Assimp's test folder before the deletion (42 agreed with ufbx; those values are now fixed numbers in `fbx_reader`) | **Done: ufbx deleted 2026-11-23** (`claude/third-party-2`), no switch, no fallback |
 | Dear ImGui (deleted 2026-11-27) | `okayui`, our own toolkit (`docs/ui/own_ui_toolkit.md`) | The editor's and launcher's sources stay written in Dear ImGui's names and are compiled only against OkayUI's compatibility layer (`okayui/probe`); the gaps were closed in OkayUI with headless tests (sections 4 to 33) | **Done: Dear ImGui deleted 2026-11-27** (launcher: section 31; editor: `claude/editor-okayui-2`, section 33): no FetchContent, no `okay_imgui`, no `OKAY_IMGUI_TAG`, no second editor program, no switch back. Multi-window panels are floating windows inside the main window until OkayUI has more than one OS window. Not done: a Windows build and run of the editor on OkayUI (changed files syntax-checked only); a real input method |
-| SDL2 | `okay::platform` (timers, audio devices, controllers, windows, events, GL context, clipboard) | **The only platform layer on the desktop since 2026-11-27** (`claude/no-sdl2-2`): own Linux/X11 backend (tested under Xvfb) and own Win32 backend (MinGW-compiled, not yet run on real Windows); the SDL backend and the sdl2 painter build only for the web (Emscripten). History of the rounds before: see the SDL2 row below | Desktop done; web next (an own Emscripten backend) |
+| SDL2 | `okay::platform` (timers, audio devices, controllers, windows, events, GL context, clipboard) | **The only platform layer on the desktop since 2026-11-27** (`claude/no-sdl2-2`): own Linux/X11 backend (tested under Xvfb) and own Win32 backend (MinGW-compiled, not yet run on real Windows). The web player followed the same day (`claude/web-backend-1`): no `-sUSE_SDL=2`, no SDL file left in the repository (2026-11-29: `git ls-files` finds only the SDL docs, `scripts/sdl_inventory.py` and `tests/data/sdl_ratchet.json`). History of the rounds before: see the SDL2 row below | **Done: SDL2 removed 2026-11-27** (desktop and web). Still unverified: the Win32 backend on real Windows |
 | libsodium | `okay::crypto` wrapper (`NetCrypto.hpp`) | Side by side: ChaCha20-Poly1305, BLAKE2b, X25519, Ed25519, checked against the published RFC and libsodium test vectors, constant-time by construction, fuzzed. It is not the default, and nothing switches over, until an outside expert has reviewed it | Primitives done, unreviewed, off by default (no hired review: owner decision 2026-11-14, so libsodium stays the default) |
-| Steamworks, Photon | `okay::net` and Steam service interfaces (exist) | Not replaced. These are services our users want to publish on and connect through, so we keep supporting them as optional integrations, and keep improving the interfaces. Our own relay and matchmaking sit next to them as an option, not instead | Supported |
-| Supabase (hosted service: database, auth, storage, functions) | OkayBackend (`okay::backend`, planned; today every call goes through `AccountService` with Supabase routes written by hand) | Not replaced: Supabase stays production (owner, 2026-11-26). Our own Local backend is built beside it, on 127.0.0.1 or inside tests, never hosted; programs switch by configuration. Audit `docs/platform/okay_backend_audit.md`, design and 17 rounds `docs/platform/okay_backend.md` | Round 1 (audit and design) done 2026-11-26; nothing built |
+| Steamworks, Photon | `okay::net` and Steam service interfaces (exist) | Not replaced. These are services our users want to publish on and connect through. Their SDK hooks (`OKAY_WITH_STEAM`, `OKAY_WITH_PHOTON`) are OFF by default and, under rule 19a (2026-11-26), are not extended: outside services are reached over their plain web APIs with our own code. Our own relay and matchmaking sit next to them as an option, not instead | Supported |
+| Supabase (hosted service: database, auth, storage, functions) | OkayBackend (`okay::backend`, `engine/include/okay/Backend/`: Auth, Database, Storage, Functions, Transport, a Supabase provider; used by the launcher and tested by `tests/test_okay_backend*.cpp`) | Not replaced: Supabase stays production (owner, 2026-11-26). Our own Local backend is built beside it, on 127.0.0.1 or inside tests, never hosted; programs switch by configuration. Audit `docs/platform/okay_backend_audit.md`, design and 17 rounds `docs/platform/okay_backend.md` | Rounds 1 to 4 done (audit and design; core types and Auth; Database; Storage and Functions; `docs/platform/okay_backend.md` header); later rounds are plans |
 
 A step ships only when it is finished and tested; each step is one PR with an honest NOT DONE list. Nothing is declared ready on this page: the state column below is what the code does today.
 
 ## One place to try our own parts at run time (2026-11-18)
 
-Launcher **Settings > Experimental** and editor **View > Rendering & Performance > Experimental: try our own code** list
-the own parts that can be chosen without a rebuild, **all ON by default since 2026-11-23** (untick one to go back): the OkayUI own
-renderer (`OKAY_UI_OWN_RENDER=1`) (the own WAV decoder had an item too until it became the only WAV reader, and the own HTTP client until it
-became the only client, 2026-11-25; "OkayUI screens" and "OkayUI Inspector" until OkayUI became the only toolkit, 2026-11-27), and on Linux the own window layer
-(`OKAY_PLATFORM_BACKEND=own`). The choice is saved in `own_switches.cfg` (`off=` lists what the person turned off; no file, or an
-old file from the off-by-default version that has only an `on=` line, means everything on) and applied as environment variables at
-the top of `main()`; a variable the person set wins (so `OKAY_UI_BACKEND=imgui` still opts out).
+Launcher **Settings > Experimental** and editor **View > Rendering & Performance > Experimental: try our own code** show the
+table `Items()` in `shared/OwnSwitches.hpp`. On 2026-11-29 it has **one item, "Browser"** (`OKAY_BROWSER=1`, on by default;
+off sends web links to the system browser). Every earlier item is gone because our part became the only path: the own WAV
+decoder and the own HTTP client (2026-11-25), "OkayUI screens" and "OkayUI Inspector" (Dear ImGui removed, 2026-11-27), and
+"platform" and "ownrender" (SDL2 removed, 2026-11-27). Old `off=` lines for them in `own_switches.cfg` are ignored. The choice
+is saved in `own_switches.cfg` (`off=` lists what the person turned off) and applied as environment variables at the top of
+`main()`; a variable the person set wins. (Known stale text in the code: the launcher's category line still says "All off by
+default", `launcher/main.cpp`.)
 
-Compile-time own options turned ON by default on 2026-11-23 (root `CMakeLists.txt`, so the Windows release built by
-`scripts/build-windows-dist.sh` gets them too): `OKAY_OWN_WAV` (since deleted: the own decoder is the only path), `OKAY_OWN_GLTF1`, `OKAY_OWN_OPENGEX`, `OKAY_OWN_MDL`, `OKAY_OWN_Q3BSP`
-and `OKAY_OWN_HTTP` (Linux only; Windows keeps WinHTTP). The other own readers were already ON. Still OFF, and why:
-`OKAY_OWN_NDO` (a seam that refuses every Nendo file; `.ndo` is dropped since Assimp was deleted on 2026-11-24), `OKAY_OWN_CRYPTO` and
-`OKAY_OWN_STACK_CRYPTO_TEST` (rule 18), `OKAY_OWN_STACK` (a developer dogfood switch that releases refuse; everything it turns on
-outside crypto is now on anyway), `OKAY_PLATFORM_BACKEND=own`
-on Windows (the Win32 backend has never run on real Windows; the run-time item is Linux-only). The launcher and the editor are OkayUI
-only since 2026-11-27 (no Dear ImGui, no `OKAY_EDITOR_ON_OKAYUI` or `OKAY_UI_DEFAULT_BACKEND` any more). The table is `Items()` in `shared/OwnSwitches.hpp`: a new run-time seam
-(okay::platform events, own ImGui renderer, okayui host) adds one line. Compile-time-only options and cryptography are not in
-it. Try it: `docs/try_it/own-switch.md`.
+Compile-time own options (root `CMakeLists.txt`, so the Windows release built by `scripts/build-windows-dist.sh` gets them
+too), checked 2026-11-29: every `OKAY_OWN_<FMT>` model reader option is ON except `OKAY_OWN_NDO` (a seam that refuses every
+Nendo file); `OKAY_OWN_HTTP` is ON (Linux; Windows uses WinHTTP); the own WAV decoder has no switch (the only WAV reader).
+Still OFF, and why: `OKAY_OWN_CRYPTO` and `OKAY_OWN_STACK_CRYPTO_TEST` (rule 18), `OKAY_OWN_STACK` (a developer dogfood
+switch that releases refuse; everything it turns on outside crypto is on anyway). `OKAY_PLATFORM_BACKEND` is no longer a
+choice: `cmake/OkayPlatform.cmake` forces it to `own` on every platform. The launcher and the editor are OkayUI only since
+2026-11-27 (no Dear ImGui, no `OKAY_EDITOR_ON_OKAYUI` or `OKAY_UI_DEFAULT_BACKEND` any more). A new run-time seam adds one
+line to `Items()`. Compile-time-only options and cryptography are not in it.
 
 ## Inventory and plan
 
@@ -85,7 +88,7 @@ Everything third-party that is in the build or in the shipped binaries, taken fr
 | **WAV reading via `SDL_LoadWAV`** (launcher voice clips; the engine's older `AudioClip::LoadWAV` parser was narrower) | Our own WAV decoder `okay::wav` (`docs/audio/own_wav_decoder.md`): PCM 8 to 32 bit, float 32/64, A-law, mu-law, MS ADPCM, IMA ADPCM, extensible, with input and output budgets | **Done: the only WAV reader since 2026-11-23** (`claude/third-party-2`). `SDL_LoadWAV`/`SDL_FreeWAV`, the older `AudioClip::LoadWAV` parser path, the `OKAY_OWN_WAV` CMake option, run-time variable and Settings > Experimental item were deleted; `wav_seam_wiring` fails if any of them comes back in shipped code. Hand-computed, hostile-input and differential tests (Python `audioop` for IMA, ffmpeg's decoder via `wav_ffmpeg_diff`) | A wider real-file corpus. (Streamed WAV, `AudioStream`, moved onto `okay::wav::WavStream` on 2026-11-25 and the older streaming header parser was deleted; streamed equals whole-file decode for every encoding, test `own_wav`) | Launcher voice clips not run on Windows after the deletion (unverified there); the clips still play through the SDL audio device (SDL2 platform row) |
 | **CMake** (the build generator; Ninja as its runner) | Our own build tool `okay-build` (`tools/okaybuild/`, `docs/platform/own_build_plan.md`): one executable, manifest `build.okay`, own scheduler, content-hash incremental builds, compiler cache, test runner | Off by default; CMake and Ninja stay the build. `okay-build cmake <repo>` now reads the project's own `CMakeLists.txt` files (the CMake language subset they use: variables, options, if/foreach, functions, lists, strings, regex, find_*, target and test commands) and writes a manifest: 815 of 820 targets with the default options (all five others are aliases or generator targets), 1,338 sources, and all 1,217 sources compared have the same -D, -I and flags as CMake's `compile_commands.json` (editor, player, launcher and tests on). `okay-build ctest` runs the 830 of 834 `add_test` lines it can (name, command, folder, time limit, WILL_FAIL, skip code). `test_math` built from that manifest with no CMake | `okay-build cmake` as the way to get a manifest (not hand-written, not `native`), then an engine build from it, then the same for editor, player and launcher, then flip the default only with the owner's approval, then delete the CMake files one release later | Linux only so far, no Windows or MSVC run; `ctest` not done on Windows; no download step (FetchContent sources are given with `--fetched`); no install, `configure_file` or custom commands; libsodium and X11 are probed the simple way (pkg-config, header exists); one tree compared against CMake's compile commands, not yet every linked program byte for byte; owner approval |
 | **Platform APIs we only call** (OpenGL, GLX, X11, Win32, WinHTTP, BCrypt, `getrandom`, Direct3D 11/12; MinGW-w64, Emscripten, CMake as tools) | Not replaceable and not third-party code in the repo: they are the operating system and the toolchain | Used through our own backends. | None. | None. |
-| **Steamworks, Photon** | Not replaced (services) | Steamworks SDK (`OKAY_WITH_STEAM`) and Photon C++ SDK (`OKAY_WITH_PHOTON`) are optional and not in the repo; without them a no-op or in-memory service is used | Kept. We keep improving the interfaces. | None. |
+| **Steamworks, Photon** | Not replaced (services) | Steamworks SDK (`OKAY_WITH_STEAM`) and Photon C++ SDK (`OKAY_WITH_PHOTON`) are optional and not in the repo; without them a no-op or in-memory service is used | Kept as optional hooks, OFF by default, not extended (rule 19a). | None. |
 | **Supabase** (hosted service; reached over its documented HTTP APIs by our own code, no SDK) | OkayBackend: interfaces with a Supabase provider (production) and our own Local backend | 330 call sites in 39 files, all through `AccountService` and `okay::http::Send`; routes written at each site; scripts and CI use curl with the service key (audit) | Kept as production. Supabase becomes optional, not removed | Rounds 2 to 14 of `docs/platform/okay_backend.md`; owner decisions in its section 13 |
 
 Image formats the removed stb_image read that ours did not (checked 2026-11-22): PNM (P1 to P6) is now ours, `okay::DecodePnm` in `Core/ImageDecode`, written from the Netpbm format description, hand-computed tests in `tests/test_image_pnm.cpp` (67 checks, also clean under ASan/UBSan), also covered by the hostile-input battery in `tests/test_image_hostile.cpp` (section 9: every truncation of P1 to P6 fixtures, lying width/height/maxval, comment storms, whitespace edge cases, garbage, memory and time limits; it found no bug in the decoder), off by default (`DecodeImage` routes to it only with `OKAY_OWN_PNM=1`). Not done: Softimage PIC, PCX, ICO; nothing in the engine asks for them.
@@ -213,6 +216,6 @@ every extension left in this table has **no corpus file**.
 
 ## Services we keep
 
-Steamworks and Photon are services our users want to publish on and connect through, so they stay as optional integrations behind `okay::net` and the Steam service interfaces. Our own relay and matchmaking sit next to them as an option, not instead. Hosting (GitHub Releases, Supabase) is likewise a service, not a library.
+Steamworks and Photon are services our users want to publish on and connect through, so they stay as optional integrations behind `okay::net` and the Steam service interfaces (their SDK hooks are OFF by default and not extended, rule 19a). Our own relay and matchmaking sit next to them as an option, not instead. Hosting (GitHub Releases, Supabase) is likewise a service, not a library.
 
 Update this page and `docs/status/THIRD_PARTY.md` whenever a row changes.

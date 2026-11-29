@@ -502,6 +502,25 @@ int entry(void) {
 )OKMS", 0);
 }
 
+// `Bone{3}` in a member function of a class with a nested `struct Bone`, beside an `enum Bone` of another namespace: the
+// nested class ([basic.lookup.unqual] 8). Before this round the expression was the enumeration's value 3, which happened
+// to give the right bytes; the conversion check of this round refused it (test_round29's library program).
+static void r43_nested_class_name(Tally& tally) {
+    std::printf("r43_nested_class_name\n");
+    okayms_test::run_both(kRunEh, tally, "nested_class_name", R"OKMS(
+#include <vector>
+namespace motion { enum Bone { B_HIPS, B_TORSO }; }
+namespace game {
+class Character {
+public:
+  struct Bone { int parent; };
+  std::vector<Bone> Skeleton() const { std::vector<Bone> b; b.push_back(Bone{3}); b.push_back(Bone{5}); return b; }
+};
+}
+int entry(void) { game::Character c; return c.Skeleton()[1].parent == 5 ? 0 : 1; }
+)OKMS", 0);
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -517,5 +536,6 @@ int main(int argc, char** argv) {
     r43_fs_status_questions(tally);
     r43_ternary_common(tally);
     r43_pair_convert(tally);
-    return tally.finish(11);
+    r43_nested_class_name(tally);
+    return tally.finish(12);
 }

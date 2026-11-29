@@ -2830,7 +2830,13 @@ bool Parser::parse_unary(Node* out) {
             const bool qualified = at > 0 && tokens[at - 1].text == name && qualified_ns_type_at(at - 1, &qtd);
             const auto btd_it = typedefs.find(name);
             const Type* btd = qualified ? &qtd : (btd_it != typedefs.end() ? &btd_it->second : nullptr);
-            if (btd != nullptr) {
+            // A class nested in the class being read wins over a type name of another scope ([basic.lookup.unqual] 8;
+            // Round 43: `Bone{3}` in Character's member function was another namespace's `enum Bone`).
+            const int nested_b = qualified ? -1 : nested_class_in_scope(name);
+            if (nested_b >= 0) {
+                bsid = nested_b;
+                btd = nullptr;
+            } else if (btd != nullptr) {
                 if (btd->base == 3 && btd->pointers == 0 && btd->struct_id >= 0)
                     bsid = btd->struct_id;
             } else if (class_name_text(name) || find_struct(name) >= 0) {
@@ -2869,7 +2875,10 @@ bool Parser::parse_unary(Node* out) {
             const bool qualified = at > 0 && tokens[at - 1].text == name && qualified_ns_type_at(at - 1, &qtd);
             const auto td_it = typedefs.find(name);
             const Type* td = qualified ? &qtd : (td_it != typedefs.end() ? &td_it->second : nullptr);
-            if (td != nullptr) {
+            const int nested_c = qualified ? -1 : nested_class_in_scope(name);  // as for C{args} above
+            if (nested_c >= 0) {
+                csid = nested_c;
+            } else if (td != nullptr) {
                 if (td->base == 3 && td->pointers == 0 && td->struct_id >= 0)
                     csid = td->struct_id;
             } else if (class_name_text(name) || find_struct(name) >= 0) {

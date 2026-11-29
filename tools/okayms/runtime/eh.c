@@ -36,6 +36,7 @@ struct okay_exc_box {
     void *dtor;
     char *types;
     long long refs;
+    void (*release)(void *); /* box_release: <exception>'s exception_ptr calls it through here */
 };
 static void destroy_object(void *obj, void *dtor);
 static void box_release(void *b) {
@@ -46,14 +47,6 @@ static void box_release(void *b) {
     destroy_object(box->obj, box->dtor);
     free(box->obj);
     free(b);
-}
-/* exception_ptr's copy (delta 1) and destructor or reassignment (delta -1), from <exception>. A null box is nothing. */
-void __okay_eh_box_ref(void *b, int delta) {
-    struct okay_exc_box *box;
-    if (b == (void *)0) return;
-    box = (struct okay_exc_box *)b;
-    if (delta > 0) box->refs = box->refs + 1;
-    else box_release(b);
 }
 
 void __okay_eh_push(void *rec) {
@@ -279,6 +272,7 @@ void *__okay_eh_capture(void) {
     box->dtor = r[3];
     box->types = (char *)r[4];
     box->refs = 2; /* the handler and the new exception_ptr */
+    box->release = box_release;
     r[5] = (void *)box;
     return (void *)box;
 }

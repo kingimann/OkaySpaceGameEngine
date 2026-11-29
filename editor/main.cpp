@@ -146,6 +146,7 @@
 #include "okay/Scene/DisplayNames.hpp"     // plain part names, groups and the Add Part search (the one display names table)
 #include "PrefabEdit.hpp"               // prefab actions: revert / apply / variants / unpack, with undo
 #include "InspectorModel.hpp"           // Hierarchy filter, drag-drop reparenting, mixed values (ImGui-free)
+#include "EditorContext.hpp"            // what the tools row and Object Settings show for the selection (pure model, step 5)
 #include "UIMenuModel.hpp"               // GameObject > UI as data (groups, tips)
 #include "UIGalleryWindow.hpp"           // the UI Gallery window (Browse All UI...)
 #include "okay/Scene/UIScreens.hpp"      // ready-made screens as data, and the Starter Pack
@@ -10839,83 +10840,9 @@ static void DrawLookSections(EditorState& ed) {
 // Lighting: the scene's look (UI font, sky, fog, lightmaps) plus the global
 // render pipeline switches and Scene-view debug overlays. Split out of Stats so
 // Stats stays a clean read-out.
-void DrawSceneSettings(EditorState& ed) {
-    if (ImGuiWindow* insp = ImGui::FindWindowByName("Inspector"))
-        if (insp->DockId) ImGui::SetNextWindowDockID(insp->DockId, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Lighting", &g_showSceneSettings, ImGuiWindowFlags_NoFocusOnAppearing)) { ImGui::End(); return; }
-    // Default UI font for this scene: every button/label/widget without its own
-    // font uses it (saved with the scene, so the built game matches). Drag a .ttf
-    // from the Project panel onto the field.
-    if (ImGui::CollapsingHeader("UI Font")) {
-        std::string& uf = ed.scene().uiFont;
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Default UI Font"); ImGui::SameLine();
-        if (AssetSlot("scenefont", uf, "Font", {".ttf", ".otf"})) ed.dirty = true;
-        bool pixel = uf == "pixel";
-        if (ImGui::Checkbox("Classic pixel font", &pixel)) { uf = pixel ? "pixel" : ""; ed.dirty = true; }
-        if (uf.empty())             ImGui::TextDisabled("The OkaySpace launcher font (Roboto), built in.");
-        else if (pixel)             ImGui::TextDisabled("Built-in 8x8 bitmap font.");
-        else if (okay::GetFont(uf)) ImGui::TextColored(ImVec4(0.5f,0.85f,0.5f,1.0f), "TTF font loaded.");
-        else                        ImGui::TextColored(ImVec4(0.9f,0.5f,0.4f,1.0f), "Font not found / failed to load.");
-        static const char* kQ[] = {"Fast", "Good (default)", "Best", "Old look (for comparison)"};
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("UI Quality"); ImGui::SameLine();
-        if (ImGui::Combo("##uiquality", &ed.scene().uiQuality, kQ, 4)) ed.dirty = true;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How carefully the in-game UI is drawn: sharper text, smooth shadows and filtered pictures. Saved with the scene; the built game matches.");
-    }
-
-    // Lighting presets: one click sets the sky, ambient, fog, post look and the lights (sun / moon, lamps, panel, lantern).
-    if (ImGui::CollapsingHeader("Lighting Presets", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::TextWrapped("One click sets the sky, ambient light, fog and the lights. Lights it adds are named \"Lighting: ...\" "
-                           "(select and edit them like any light); a preset replaces them. Ctrl+Z undoes it.");
-        int np = 0; const okay::LightingPresetInfo* presets = okay::LightingPresetList(np);
-        for (int pi = 0; pi < np; ++pi) {
-            if (pi) ImGui::SameLine(0, 6);
-            if (pi == 3) ImGui::NewLine();
-            if (ImGui::Button(presets[pi].name)) {
-                ed.PushUndo();
-                okay::ApplyLightingPreset(ed.scene(), presets[pi].name);
-                ed.dirty = true;
-            }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", presets[pi].blurb);
-        }
-        auto& prs = ed.scene().renderSettings;
-        if (ImGui::Checkbox("Auto brightness", &prs.autoBrightness)) ed.dirty = true;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("For lights set to Real world units (lux, lumens): scale everything so the scene's brightest light\n"
-                              "shows as fully lit, like an eye adapting. Off = a fixed level (a bright overcast day).");
-        bool classicLook = okay::ClassicLighting();
-        if (ImGui::Checkbox("Classic lighting look", &classicLook)) okay::ClassicLighting() = classicLook;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Goes back to the lighting before the 2026-11 upgrade (hard light clamp, straight spot ramp, fixed shadow blur,\n"
-                              "no stable cascades) so you can compare. Software renderer only. Not saved. Env var OKAY_CLASSIC_LIGHTING=1 does the same.");
-        DrawRendererNote(okay::RenderFeature::LightShapes);
-    }
-
-    // Light probes: ambient light that changes from place to place, baked here and saved with the scene.
-    if (ImGui::CollapsingHeader("Light Probes")) {
-        auto& pg = ed.scene().renderSettings.probes;
-        static float probeSpacing = 2.0f;
-        ImGui::TextWrapped("A grid of baked light samples. Surfaces get their ambient light from the probes around them, so a room under a roof "
-                           "is darker than open ground and a red wall tints the floor beside it.");
-        ImGui::SliderFloat("Probe spacing##probes", &probeSpacing, 0.5f, 8.0f, "%.1f m");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Distance between probes. Smaller = more detail, slower bake (the grid is at most 12 x 6 x 12).");
-        if (ImGui::Button("Bake probes")) {
-            ed.PushUndo();
-            const okay::LightProbeBakeResult br = okay::BakeLightProbes(ed.scene(), pg, probeSpacing);
-            ConsoleLog(br.message, br.ok ? 0 : 2);
-            if (br.ok) ed.dirty = true;
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bakes the scene's lights, sky and walls into the probes. Bake again after you move things or change the lights.");
-        if (pg.Baked()) {
-            ImGui::SameLine();
-            if (ImGui::Button("Clear probes")) { ed.PushUndo(); pg.Clear(); ed.dirty = true; }
-            if (ImGui::Checkbox("Use probes##probes", &pg.enabled)) ed.dirty = true;
-            ImGui::TextDisabled("%d probes (%d x %d x %d), every %.1f m.", pg.Count(), pg.nx, pg.ny, pg.nz, pg.spacing);
-        } else {
-            ImGui::TextDisabled("No probes baked: the flat / hemisphere ambient is used.");
-        }
-        ImGui::TextDisabled("Drawn by the software renderer only for now (OpenGL and Direct3D 11 keep the normal ambient).");
-    }
-
+// The scene's Sky and Light (skybox, sky presets, ambient, fog, baked lighting). Drawn by the Lighting window and, with
+// nothing selected, by Object Settings (editor redesign step 5).
+void DrawSkyAndLightSection(EditorState& ed) {
     // Environment: the scene's skybox + ambient, saved with the scene so the
     // built game renders the same sky and base light.
     if (ImGui::CollapsingHeader("Environment (Sky & Light)", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -11059,6 +10986,86 @@ void DrawSceneSettings(EditorState& ed) {
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove baked face colors and return meshes to real-time lighting.");
     }
+}
+
+void DrawSceneSettings(EditorState& ed) {
+    if (ImGuiWindow* insp = ImGui::FindWindowByName("Inspector"))
+        if (insp->DockId) ImGui::SetNextWindowDockID(insp->DockId, ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Lighting", &g_showSceneSettings, ImGuiWindowFlags_NoFocusOnAppearing)) { ImGui::End(); return; }
+    // Default UI font for this scene: every button/label/widget without its own
+    // font uses it (saved with the scene, so the built game matches). Drag a .ttf
+    // from the Project panel onto the field.
+    if (ImGui::CollapsingHeader("UI Font")) {
+        std::string& uf = ed.scene().uiFont;
+        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Default UI Font"); ImGui::SameLine();
+        if (AssetSlot("scenefont", uf, "Font", {".ttf", ".otf"})) ed.dirty = true;
+        bool pixel = uf == "pixel";
+        if (ImGui::Checkbox("Classic pixel font", &pixel)) { uf = pixel ? "pixel" : ""; ed.dirty = true; }
+        if (uf.empty())             ImGui::TextDisabled("The OkaySpace launcher font (Roboto), built in.");
+        else if (pixel)             ImGui::TextDisabled("Built-in 8x8 bitmap font.");
+        else if (okay::GetFont(uf)) ImGui::TextColored(ImVec4(0.5f,0.85f,0.5f,1.0f), "TTF font loaded.");
+        else                        ImGui::TextColored(ImVec4(0.9f,0.5f,0.4f,1.0f), "Font not found / failed to load.");
+        static const char* kQ[] = {"Fast", "Good (default)", "Best", "Old look (for comparison)"};
+        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("UI Quality"); ImGui::SameLine();
+        if (ImGui::Combo("##uiquality", &ed.scene().uiQuality, kQ, 4)) ed.dirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How carefully the in-game UI is drawn: sharper text, smooth shadows and filtered pictures. Saved with the scene; the built game matches.");
+    }
+
+    // Lighting presets: one click sets the sky, ambient, fog, post look and the lights (sun / moon, lamps, panel, lantern).
+    if (ImGui::CollapsingHeader("Lighting Presets", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::TextWrapped("One click sets the sky, ambient light, fog and the lights. Lights it adds are named \"Lighting: ...\" "
+                           "(select and edit them like any light); a preset replaces them. Ctrl+Z undoes it.");
+        int np = 0; const okay::LightingPresetInfo* presets = okay::LightingPresetList(np);
+        for (int pi = 0; pi < np; ++pi) {
+            if (pi) ImGui::SameLine(0, 6);
+            if (pi == 3) ImGui::NewLine();
+            if (ImGui::Button(presets[pi].name)) {
+                ed.PushUndo();
+                okay::ApplyLightingPreset(ed.scene(), presets[pi].name);
+                ed.dirty = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", presets[pi].blurb);
+        }
+        auto& prs = ed.scene().renderSettings;
+        if (ImGui::Checkbox("Auto brightness", &prs.autoBrightness)) ed.dirty = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("For lights set to Real world units (lux, lumens): scale everything so the scene's brightest light\n"
+                              "shows as fully lit, like an eye adapting. Off = a fixed level (a bright overcast day).");
+        bool classicLook = okay::ClassicLighting();
+        if (ImGui::Checkbox("Classic lighting look", &classicLook)) okay::ClassicLighting() = classicLook;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Goes back to the lighting before the 2026-11 upgrade (hard light clamp, straight spot ramp, fixed shadow blur,\n"
+                              "no stable cascades) so you can compare. Software renderer only. Not saved. Env var OKAY_CLASSIC_LIGHTING=1 does the same.");
+        DrawRendererNote(okay::RenderFeature::LightShapes);
+    }
+
+    // Light probes: ambient light that changes from place to place, baked here and saved with the scene.
+    if (ImGui::CollapsingHeader("Light Probes")) {
+        auto& pg = ed.scene().renderSettings.probes;
+        static float probeSpacing = 2.0f;
+        ImGui::TextWrapped("A grid of baked light samples. Surfaces get their ambient light from the probes around them, so a room under a roof "
+                           "is darker than open ground and a red wall tints the floor beside it.");
+        ImGui::SliderFloat("Probe spacing##probes", &probeSpacing, 0.5f, 8.0f, "%.1f m");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Distance between probes. Smaller = more detail, slower bake (the grid is at most 12 x 6 x 12).");
+        if (ImGui::Button("Bake probes")) {
+            ed.PushUndo();
+            const okay::LightProbeBakeResult br = okay::BakeLightProbes(ed.scene(), pg, probeSpacing);
+            ConsoleLog(br.message, br.ok ? 0 : 2);
+            if (br.ok) ed.dirty = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bakes the scene's lights, sky and walls into the probes. Bake again after you move things or change the lights.");
+        if (pg.Baked()) {
+            ImGui::SameLine();
+            if (ImGui::Button("Clear probes")) { ed.PushUndo(); pg.Clear(); ed.dirty = true; }
+            if (ImGui::Checkbox("Use probes##probes", &pg.enabled)) ed.dirty = true;
+            ImGui::TextDisabled("%d probes (%d x %d x %d), every %.1f m.", pg.Count(), pg.nx, pg.ny, pg.nz, pg.spacing);
+        } else {
+            ImGui::TextDisabled("No probes baked: the flat / hemisphere ambient is used.");
+        }
+        ImGui::TextDisabled("Drawn by the software renderer only for now (OpenGL and Direct3D 11 keep the normal ambient).");
+    }
+
+    DrawSkyAndLightSection(ed);
 
     DrawLookSections(ed);
 
@@ -23246,10 +23253,14 @@ void DrawInspector(EditorState& ed) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Keep showing this object while you select others");
         // The engine's own names (Rigidbody3D) instead of the plain ones (Physics Body); off by default, saved with the settings.
         oked::InspectorTechnicalNames() = g_view.technicalNames;
+        oked::AdvancedOpen().showAll = g_view.showAllSettings;   // every "More settings" fold-out open (View prefs key showallsettings)
         ImGui::SameLine();
         bool tech = g_view.technicalNames;
         if (ImGui::Checkbox(okay::displaynames::Word("Technical names").c_str(), &tech)) { g_view.technicalNames = tech; oked::InspectorTechnicalNames() = tech; SaveSettings(); }
         if (ImGui::IsItemHovered()) if (const auto* w = okay::displaynames::FindWord("Technical names")) ImGui::SetTooltip("%s", w->tooltip.c_str());
+        bool all = g_view.showAllSettings;
+        if (ImGui::Checkbox("Show all settings", &all)) { g_view.showAllSettings = all; oked::AdvancedOpen().showAll = all; SaveSettings(); }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open every \"More settings\" section at once. For when you know where things are.");
     }
     const bool s_locked = s_lock.locked;
 
@@ -23298,8 +23309,20 @@ void DrawInspector(EditorState& ed) {
         return;
     }
     if (!go) {
-        EmptyState("\xE2\x97\x88", "Nothing selected",
-                   "Select an object in the Hierarchy or Scene to edit it.");
+        // Nothing selected: the scene's own settings (name, Sky and Light) and a short hint (EditorContext.hpp, Kind::Nothing).
+        {
+            const oked::ctx::Context cx = oked::ctx::Decide({});
+            if (cx.HasSection(oked::ctx::Section::SceneName)) {
+                SectionHeader("Scene");
+                char sn[128]; std::snprintf(sn, sizeof sn, "%s", ed.scene().Name().c_str());
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::InputText("##scenename", sn, sizeof sn)) { ed.scene().SetName(sn); ed.dirty = true; }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("The name of this scene");
+            }
+            if (cx.HasSection(oked::ctx::Section::EmptyHint)) ImGui::TextDisabled("Click an object, or press + to add one.");
+            ImGui::Spacing();
+            if (cx.HasSection(oked::ctx::Section::SceneSkyAndLight)) DrawSkyAndLightSection(ed);
+        }
         ImGui::PopStyleVar(4); g_inspSectionGap = 0.0f;
         ImGui::End();
         return;
@@ -23401,7 +23424,12 @@ void DrawInspector(EditorState& ed) {
         if (!newTagErr.empty()) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.40f, 1.0f), "%s", newTagErr.c_str());
         ImGui::EndCombo();
     }
-    SameLineOrWrap(comboW + tagLblW);
+    // The header shows Show, Name and Tag (editor redesign 4.2 rule 7). Layer, Fixed Object, Lock and Save as Object Template are one
+    // click away under "..." (nothing removed).
+    SameLineOrWrap(ImGui::GetFrameHeight() * 1.4f);
+    if (ImGui::Button("...##objmore", ImVec2(ImGui::GetFrameHeight() * 1.4f, 0))) ImGui::OpenPopup("##objmoremenu");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("More about this object: Layer, Fixed Object, Lock, Save as Object Template");
+    if (ImGui::BeginPopup("##objmoremenu")) {
     // Layer dropdown: which of the 32 named layers the object sits on. Right-click a layer to rename it.
     ImGui::SetNextItemWidth(comboW);
     if (ImGui::BeginCombo("Layer", okay::Layers::Name(go->layer).c_str())) {
@@ -23416,7 +23444,7 @@ void DrawInspector(EditorState& ed) {
         }
         ImGui::EndCombo();
     }
-    if (ImGui::Checkbox("Static", &go->isStatic)) ed.dirty = true;
+    if (ImGui::Checkbox((okay::displaynames::Word("Static") + "##static").c_str(), &go->isStatic)) ed.dirty = true;   // "Fixed Object"
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Marks the object as non-moving (saved with the scene)");
     {
         bool lk = go->editorLocked;
@@ -23424,16 +23452,7 @@ void DrawInspector(EditorState& ed) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Lock this object in the Scene view: it (and its children) can't be click-selected there");
     }
-    float btnW = ImGui::CalcTextSize("Save as Prefab").x + ImGui::GetStyle().FramePadding.x * 2;
-    {   // right-aligned, on the Lock row when it fits, else on its own row
-        const bool same = SameLineOrWrap(btnW);
-        float avail = ImGui::GetContentRegionAvail().x;
-        if (avail > btnW) {
-            if (same) ImGui::SameLine(ImGui::GetCursorPosX() + (avail - btnW));
-            else ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - btnW));
-        }
-    }
-    if (ImGui::Button("Save as Prefab")) {
+    if (ImGui::Button(("Save as " + okay::displaynames::Word("Prefab")).c_str())) {   // "Save as Object Template"
         std::string p = go->name + ".okayprefab";
         if (!ed.projectDir().empty()) {   // into the project's Assets folder, where the Project panel shows it
             std::error_code pe;
@@ -23445,6 +23464,8 @@ void DrawInspector(EditorState& ed) {
             go->prefabSource = p;   // link the live object so it becomes an instance
             ed.dirty = true;
         } else ConsoleLog("Prefab save failed");
+    }
+    ImGui::EndPopup();
     }
     ImGui::EndChild();
     // Drop a Project asset onto the object header to attach it: a .okay script
@@ -41446,10 +41467,42 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         {"##tspace", g_gizmoLocal ? TbIcon::Local : TbIcon::Global, g_gizmoLocal ? "Local" : "Global",
          g_gizmoLocal ? "Handles: Local (object axes). Click or X for Global" : "Handles: Global (world axes). Click or X for Local", false, 1, false},
         {"##tsnap",  TbIcon::Snap,   "Snap",   "Snap to increments (or hold Ctrl while dragging)", g_snap, 1, false},
-        {"##tframe", TbIcon::Frame,  "Frame",  "Frame selected (F)", false, 2, false},
+        {"##tframe", TbIcon::Frame,  "Frame",  "Frame selected (F), or the whole scene with nothing selected", false, 2, false},
+        {"Look through##tlook", TbIcon::Frame, "Look through", "Put the selected camera where you are looking now (Align camera to view)", false, 2, true},
+    };
+    // Which tools the row shows for what is selected (EditorContext.hpp, the plan's table 4.1). The rest stay in the "..." menu.
+    // Same order as `tools`: Move, Turn, Size, Pose (IK), Axes (Global / Local), Snap, Zoom To (Frame), Look through.
+    static const oked::ctx::Tool kToolMap[] = {oked::ctx::Tool::Move, oked::ctx::Tool::Turn, oked::ctx::Tool::Size, oked::ctx::Tool::Pose,
+                                               oked::ctx::Tool::Axes, oked::ctx::Tool::Snap, oked::ctx::Tool::ZoomTo, oked::ctx::Tool::LookThrough};
+    oked::ctx::Context tcx;
+    {
+        std::vector<const GameObject*> sel;
+        for (GameObject* g : ed.MultiSelection()) if (g) sel.push_back(g);
+        if (sel.empty() && ed.selected()) sel.push_back(ed.selected());
+        oked::ctx::Mode cm;
+        cm.playing = ed.isPlaying();   // (mesh edit mode keeps the row: its Move / Turn / Size gizmos are these tools)
+        tcx = oked::ctx::Decide(sel, cm);
+    }
+    std::vector<std::size_t> vis;   // the indices of `tools` the row may show
+    for (std::size_t k = 0; k < tools.size(); ++k) if (tcx.HasTool(kToolMap[k])) vis.push_back(k);
+    auto alignCameraToView = [&] {
+        if (!(ed.view3D && ed.selected() && ed.selected()->GetComponent<Camera>())) return;
+        float yawR = ed.camYaw * Mathf::Deg2Rad, pitchR = ed.camPitch * Mathf::Deg2Rad;
+        Vec3 dir{Mathf::Cos(pitchR) * Mathf::Sin(yawR), Mathf::Sin(pitchR), Mathf::Cos(pitchR) * Mathf::Cos(yawR)};
+        Vec3 eye = ed.camTarget + dir * ed.camDist;
+        Transform* t = ed.selected()->transform;
+        t->SetPosition(eye);
+        t->localRotation = Quat::LookRotation((ed.camTarget - eye).Normalized(), Vec3::Up);
+        ed.dirty = true;
     };
     auto frameSelected = [&] {
-        if (!ed.selected()) return;
+        if (!ed.selected()) {   // nothing selected: Zoom To the scene (the middle of its top-level objects)
+            Vec3 sum{0, 0, 0}; int n = 0;
+            for (const auto& up : ed.scene().Objects())
+                if (up && !up->IsDestroyed() && up->transform && !up->transform->Parent()) { sum = sum + up->transform->Position(); ++n; }
+            if (n > 0) { Vec3 c = sum * (1.0f / (float)n); ed.camTarget = c; ed.cameraPos = {c.x, c.y}; }
+            return;
+        }
         if (uiOnly && g_lastUICanvas.x > 1.0f && g_lastUICanvas.y > 1.0f) {
             // UI view: zoom + center the canvas on the widget (uses last frame's canvas size).
             Vec2 fo, fsz;
@@ -41476,32 +41529,39 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
             case 4: g_gizmoLocal = !g_gizmoLocal; break;
             case 5: g_snap = !g_snap; break;
             case 6: frameSelected(); break;
+            case 7: alignCameraToView(); break;
         }
     };
     const float tbH = ImGui::GetFrameHeight();
     const float tbPad = vst.FramePadding.x;
     std::vector<okay::edlayout::ToolbarItem> planIn;
-    for (const ToolEntry& te : tools) {
+    for (std::size_t vk : vis) {
+        const ToolEntry& te = tools[vk];
         okay::edlayout::ToolbarItem ti;
         if (te.textBtn) ti.iconW = ti.labelW = ImGui::CalcTextSize(te.label).x + tbPad * 2.0f;
         else { ti.iconW = tbH; ti.labelW = tbH + ImGui::CalcTextSize(te.label).x + tbPad * 1.4f; }
         ti.group = te.group;
         planIn.push_back(ti);
     }
-    planIn[5].iconW += 1.0f + tbH * 0.55f; planIn[5].labelW += 1.0f + tbH * 0.55f;   // Snap carries its arrow
+    for (std::size_t vi = 0; vi < vis.size(); ++vi)
+        if (vis[vi] == 5) { planIn[vi].iconW += 1.0f + tbH * 0.55f; planIn[vi].labelW += 1.0f + tbH * 0.55f; }   // Snap carries its arrow
     float tbReserve = tbH + vst.ItemSpacing.x * 2.0f;   // the ... button
     if (g_isolate && !uiPanel) tbReserve += ImGui::CalcTextSize(("Isolated: " + g_isolate->name + "  x").c_str()).x + vst.FramePadding.x * 2.0f + vst.ItemSpacing.x;
     else if (uiPanel) tbReserve += ImGui::CalcTextSize("UI Editing").x + vst.ItemSpacing.x;
     if (g_max.on && !uiPanel) tbReserve += ImGui::CalcTextSize("Restore panels").x + vst.FramePadding.x * 2.0f + vst.ItemSpacing.x;
     const float tbAvail = ImGui::GetWindowContentRegionMax().x - ImGui::GetCursorPosX();
     const okay::edlayout::ToolbarPlan tbPlan = okay::edlayout::PlanToolbar(planIn, tbAvail, g_view.toolbarLabels, 2.0f, vst.ItemSpacing.x * 3.0f + 1.0f, tbReserve);
+    std::vector<bool> inRow(tools.size(), false);   // drawn in the row (not hidden by the context, not squeezed out)
+    for (std::size_t vi = 0; vi < vis.size(); ++vi) if (tbPlan.shown[vi]) inRow[vis[vi]] = true;
+    if (tcx.dimTools) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.55f);   // playing: the tool row dims (keys still work)
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, vst.ItemSpacing.y));
     bool tbFirst = true;
-    for (std::size_t k = 0; k < tools.size(); ++k) {
-        if (!tbPlan.shown[k]) continue;
+    for (std::size_t vi = 0; vi < vis.size(); ++vi) {
+        if (!tbPlan.shown[vi]) continue;
+        const std::size_t k = vis[vi];
         const ToolEntry& te = tools[k];
         if (!tbFirst) {
-            if (tbPlan.dividerBefore[k]) { ImGui::PopStyleVar(); toolGap(); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, vst.ItemSpacing.y)); }
+            if (tbPlan.dividerBefore[vi]) { ImGui::PopStyleVar(); toolGap(); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, vst.ItemSpacing.y)); }
             else ImGui::SameLine();
         }
         tbFirst = false;
@@ -41511,7 +41571,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
             hit = AccentToggleButton(te.id, te.active, ImVec2(0, ImGui::GetFrameHeight()));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", te.tip.c_str());
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, vst.ItemSpacing.y));
-        } else if ((int)k < tbPlan.labelCount) {
+        } else if ((int)vi < tbPlan.labelCount) {
             hit = IconLabelButton(te.id, te.icon, te.label, te.tip.c_str(), te.active);
         } else {
             hit = IconButton(te.id, te.icon, te.tip.c_str(), te.active);
@@ -41526,6 +41586,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         }
     }
     ImGui::PopStyleVar();
+    if (tcx.dimTools) ImGui::PopStyleVar();
     if (ImGui::BeginPopup("##snapsettingspop")) {
         ImGui::TextDisabled("SNAP INCREMENTS");
         ImGui::Separator();
@@ -41579,10 +41640,10 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
             ImGui::OpenPopup("##viewopts");
     }
     if (ImGui::BeginPopup("##viewopts")) {
-        if (tbPlan.overflowed > 0) {   // tools that did not fit the row
-            ImGui::TextDisabled("Tools");
+        if (std::find(inRow.begin(), inRow.end(), false) != inRow.end()) {   // tools the row does not show for this selection, or that did not fit
+            ImGui::TextDisabled("More tools");
             for (std::size_t k = 0; k < tools.size(); ++k) {
-                if (tbPlan.shown[k]) continue;
+                if (inRow[k]) continue;
                 if (ImGui::MenuItem(tools[k].label, nullptr, tools[k].active)) runTool((int)k);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tools[k].tip.c_str());
             }
@@ -41624,16 +41685,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         ImGui::Separator();
         bool camSel = ed.view3D && ed.selected() && ed.selected()->GetComponent<Camera>();
         // Align With View: snap the selected Camera to the editor eye.
-        if (ImGui::MenuItem("Align camera to view", nullptr, false, camSel)) {
-            float yawR = ed.camYaw * Mathf::Deg2Rad, pitchR = ed.camPitch * Mathf::Deg2Rad;
-            Vec3 dir{Mathf::Cos(pitchR) * Mathf::Sin(yawR), Mathf::Sin(pitchR),
-                     Mathf::Cos(pitchR) * Mathf::Cos(yawR)};
-            Vec3 eye = ed.camTarget + dir * ed.camDist;
-            Transform* t = ed.selected()->transform;
-            t->SetPosition(eye);
-            t->localRotation = Quat::LookRotation((ed.camTarget - eye).Normalized(), Vec3::Up);
-            ed.dirty = true;
-        }
+        if (ImGui::MenuItem("Align camera to view", nullptr, false, camSel)) alignCameraToView();
         if (!camSel && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Select a Camera in a 3D view first");
         if (!uiPanel && ed.view3D) DrawLevelViewMenu(ed);

@@ -101,9 +101,9 @@ void DrawMixedNote(const okay::Component* comp);
 /// The "Show technical names" preference (View prefs `technicalnames`, off by default): headers, field labels and Add Part
 /// show the engine's own names. main.cpp sets it from its saved settings.
 bool& InspectorTechnicalNames();
-/// The closed-by-default "Advanced" row of one part type; `count` > 0 says how many settings are inside. Returns whether it
+/// The closed-by-default "More settings" row of one part type (a dot on it when `changed`: a value inside differs from its default); `count` > 0 says how many settings are inside. Returns whether it
 /// is open; a click is remembered per type and saved with the editor settings.
-bool AdvancedToggle(const std::string& typeName, int count);
+bool AdvancedToggle(const std::string& typeName, int count, bool changed = false);
 /// The name a component header shows (the plain name, or the technical one) and its tooltip (description, example,
 /// technical name and old names). `label` is the header text the drawer passed, used for parts the registry does not know.
 std::string PartHeaderTitle(const okay::Component* comp, const char* label);

@@ -359,6 +359,16 @@ int main() {
         CHECK(ViewPrefs::Parse("layoutpreset 3\n").layoutPreset == 3 && ViewPrefs::Parse("layoutpreset -1\n").layoutPreset == -1);
         CHECK(ViewPrefs::Parse("layoutpreset -9\n").layoutPreset == -1 && ViewPrefs::Parse("layoutpreset 4000\n").layoutPreset == 99);
         { ViewPrefs w; w.layoutPreset = 4; CHECK(ViewPrefs::Parse(w.Write()).layoutPreset == 4); }
+        // Show all settings (step 5): a new key; an old file without it still loads, everything else is read as before.
+        { ViewPrefs o = ViewPrefs::Parse("showcamhud 1\ndensity 2\ntechnicalnames 1\nlayoutpreset 3\n");   // a file written before the key existed
+          CHECK(!o.showAllSettings && o.camHud && o.density == 2 && o.technicalNames && o.layoutPreset == 3);
+          CHECK(ViewPrefs::Parse("showallsettings 1\n").showAllSettings && !ViewPrefs::Parse("showallsettings 0\n").showAllSettings);
+          ViewPrefs w; w.showAllSettings = true; CHECK(ViewPrefs::Parse(w.Write()).showAllSettings);
+          CHECK(!ViewPrefs().showAllSettings && ViewPrefs().Write().find("showallsettings 0") != std::string::npos);
+          // every old line of a settings file still loads on its own
+          const char* oldKeys[] = {"showcamhud", "camhudcollapsed", "camhudcorner", "camhudopacity", "statsline", "shownames", "toolbarlabels",
+                                   "density", "scriptdensity", "modelingmirror", "modelingsidebarfolded", "modelingadvanced", "projectcolumns", "layoutpreset", "technicalnames"};
+          for (const char* k : oldKeys) { ViewPrefs z; CHECK(z.Apply(k, 1)); } }
         ViewPrefs u; CHECK(!u.Apply("vsync", 1) && u.Apply("shownames", 0) && !u.showNames);
         CHECK(std::string(CornerName(1)) == "Top right" && CornerName(9)[0] == '\0');
     }

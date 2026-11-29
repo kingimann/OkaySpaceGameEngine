@@ -72,7 +72,7 @@ word Assets = Files | Your pictures, sounds, models and scripts. Drag one into t
 word Build = Export Game | Make a game file other people can play without the editor. | also: Build, Build Game
 word Console = Messages | What the game and the editor have to tell you, including mistakes. | also: Console
 word Static = Fixed Object | Tick when this object never moves. Its light and shadows can then be drawn faster. | also: Static
-word Advanced = Advanced | Settings most games never change. Open it when you need finer control. | also: More settings
+word Advanced = More settings | Settings most games never change. Open it when you need finer control. | also: Advanced
 word Technical names = Show technical names | Show the engine's own names (Rigidbody3D, AudioSource) instead of the plain names. | also: Developer names
 )WORDS",
 

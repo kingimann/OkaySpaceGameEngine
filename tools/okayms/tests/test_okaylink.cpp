@@ -528,6 +528,28 @@ void test_def_exports(Tally& tally) {
         names.push_back(name);
     }
     CHECK(tally, names == (std::vector<std::string>{"alpha", "beta", "cmdline", "gamma", "ticks"}));
+    // Round 2: import by ordinal. The import library has `hidden` as a NONAME member (ordinal 9); an EXE that calls it
+    // gets an import lookup entry with the high bit set and ordinal 9, and runs (the DLL's code returns 3).
+    ObjectFile caller;
+    caller.sections.push_back(code_section({0x48, 0x83, 0xEC, 0x28, 0xE8, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xC3}));
+    Relocation call;
+    call.offset = 5;
+    call.symbol = 0;
+    call.type = okayms::kRelAmd64Rel32;
+    caller.sections[0].relocations.push_back(call);
+    caller.symbols.push_back(make_symbol("hidden", 0, okayms::kClassExternal));
+    caller.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+    const auto caller_coff = okayms::write_coff(caller);
+    CHECK(tally, caller_coff.ok() && okayms::write_file(g_dir + "/ord.obj", caller_coff.value, &error));
+    const int ord = sh(link_tool() + " /OUT:" + g_dir + "/ord.exe " + g_dir + "/ord.obj " + g_dir + "/expdll.lib >" + log + " 2>&1");
+    CHECK(tally, ord == 0);
+    if (ord != 0) std::fprintf(stderr, "  okay-link: %s\n", slurp(log).c_str());
+    CHECK(tally, has(capture(pedump_tool() + " " + g_dir + "/ord.exe"), "import expdll.dll!#9"));
+    if (sh("command -v wine >/dev/null") == 0) {
+        const RunResult r = run_on("wine", g_dir, "ord.exe");
+        CHECK(tally, r.code == 3);
+        std::printf("  import by ordinal under Wine: exit %d\n", r.code);
+    }
 }
 
 // ---- Round 2 ----

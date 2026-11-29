@@ -26,6 +26,10 @@ struct ImportedSymbol {
     uint16_t hint = 0;
     // A variable (an import library's DATA or CONST member): only __imp_<name> is defined, no call stub.
     bool data = false;
+    // Round 2: imported by ordinal (a short import member of name type IMPORT_ORDINAL): the lookup and address table
+    // entries are the ordinal with the high bit set, and there is no hint/name entry ("PE Format", "Import Lookup Table").
+    bool by_ordinal = false;
+    uint16_t ordinal = 0;
 };
 
 struct LinkOptions {

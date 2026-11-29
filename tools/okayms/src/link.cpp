@@ -107,6 +107,8 @@ struct ImportSlot {
     uint32_t iat_at = 0;
     uint32_t thunk_at = 0;
     bool data = false;  // a variable: no call stub, only __imp_name
+    bool by_ordinal = false;
+    uint16_t ordinal = 0;
 };
 
 struct ImportGroup {
@@ -481,11 +483,15 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
                         return Result<std::vector<uint8_t>>::fail("archive member " + lib_name + "(" + member.name +
                                                                   ") is not for AMD64");
                     }
-                    if (member.import.name_type == kImportByOrdinal) {
-                        return Result<std::vector<uint8_t>>::fail("import by ordinal is not supported yet (" +
-                                                                  member.import.symbol + " in " + member.import.dll + ")");
-                    }
                     ImportedSymbol imported;
+                    if (member.import.name_type == kImportByOrdinal) {
+                        if (member.import.hint_or_ordinal == 0) {
+                            return Result<std::vector<uint8_t>>::fail("import by ordinal 0 (" + member.import.symbol + " in " +
+                                                                      member.import.dll + ")");
+                        }
+                        imported.by_ordinal = true;
+                        imported.ordinal = member.import.hint_or_ordinal;
+                    }
                     imported.dll = member.import.dll;
                     imported.name = member.import.symbol;
                     imported.hint = member.import.hint_or_ordinal;
@@ -817,16 +823,24 @@ void add_long_imports(const std::vector<ImportedSymbol>& imports, std::vector<Ob
         rel(desc, 12, 4, kRelAmd64Addr32Nb);  // Name
         rel(desc, 16, 2, kRelAmd64Addr32Nb);  // FirstThunk: the address table
         for (size_t i = 0; i < list.size(); ++i) {
-            const uint32_t hint_at = static_cast<uint32_t>(names.data.size());
-            names.data.push_back(static_cast<uint8_t>(list[i]->hint));
-            names.data.push_back(static_cast<uint8_t>(list[i]->hint >> 8));
-            names.data.insert(names.data.end(), list[i]->name.begin(), list[i]->name.end());
-            names.data.push_back(0);
-            if (names.data.size() % 2 != 0) names.data.push_back(0);
-            write_u32(ilt.data.data() + i * 8, hint_at);  // the addend: the entry's place in .idata$6
-            write_u32(iat.data.data() + i * 8, hint_at);
-            rel(ilt, static_cast<uint32_t>(i * 8), 3, kRelAmd64Addr32Nb);
-            rel(iat, static_cast<uint32_t>(i * 8), 3, kRelAmd64Addr32Nb);
+            if (list[i]->by_ordinal) {
+                // By ordinal: the entry is the ordinal with bit 63 set; no hint/name entry, no relocation.
+                for (Section* table : {&ilt, &iat}) {
+                    write_u32(table->data.data() + i * 8, list[i]->ordinal);
+                    write_u32(table->data.data() + i * 8 + 4, 0x80000000u);
+                }
+            } else {
+                const uint32_t hint_at = static_cast<uint32_t>(names.data.size());
+                names.data.push_back(static_cast<uint8_t>(list[i]->hint));
+                names.data.push_back(static_cast<uint8_t>(list[i]->hint >> 8));
+                names.data.insert(names.data.end(), list[i]->name.begin(), list[i]->name.end());
+                names.data.push_back(0);
+                if (names.data.size() % 2 != 0) names.data.push_back(0);
+                write_u32(ilt.data.data() + i * 8, hint_at);  // the addend: the entry's place in .idata$6
+                write_u32(iat.data.data() + i * 8, hint_at);
+                rel(ilt, static_cast<uint32_t>(i * 8), 3, kRelAmd64Addr32Nb);
+                rel(iat, static_cast<uint32_t>(i * 8), 3, kRelAmd64Addr32Nb);
+            }
             Symbol imp;
             imp.name = "__imp_" + list[i]->name;
             imp.section = 3;
@@ -1235,6 +1249,8 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             slot.name = imported.name;
             slot.hint = imported.hint;
             slot.data = imported.data;
+            slot.by_ordinal = imported.by_ordinal;
+            slot.ordinal = imported.ordinal;
             group->slots.push_back(std::move(slot));
         }
         uint32_t cursor = static_cast<uint32_t>(import_groups.size() + 1u) * 20u;
@@ -1250,6 +1266,7 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             }
             cursor += (static_cast<uint32_t>(group.slots.size()) + 1u) * 8u;
             for (ImportSlot& slot : group.slots) {
+                if (slot.by_ordinal) continue;  // no hint/name entry
                 slot.hint_at = cursor;
                 uint32_t hint_bytes = 2u + static_cast<uint32_t>(slot.name.size()) + 1u;
                 if ((hint_bytes & 1u) != 0) ++hint_bytes;
@@ -1483,6 +1500,13 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             write32(group.desc_at + 16, idata.rva + group.slots.front().iat_at);
             std::memcpy(idata.bytes.data() + group.name_at, group.dll.data(), group.dll.size());
             for (const ImportSlot& slot : group.slots) {
+                if (slot.by_ordinal) {
+                    for (uint32_t at : {slot.ilt_at, slot.iat_at}) {
+                        write32(at, slot.ordinal);
+                        write32(at + 4, 0x80000000u);
+                    }
+                    continue;
+                }
                 const uint32_t hint_rva = idata.rva + slot.hint_at;
                 write32(slot.ilt_at, hint_rva);
                 write32(slot.iat_at, hint_rva);

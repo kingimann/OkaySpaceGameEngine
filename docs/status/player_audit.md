@@ -4,7 +4,7 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-20 (moved into `status/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (every named file, test and env var exists; `player_deep_*` names, `WorldCenter` and the broad-phase test checked. Numbers and timings are 2026-11 measurements and were not re-run.)
 
 The owner asked: "look into it deeper: the physics, the player, how the terrain works, and fix bugs, fps problem and
 improve". This page is the player part: the First Person and Third Person controllers (the Player Controller), the
@@ -68,7 +68,7 @@ Id is the probe case. Test is the `player_deep_*` check (all in `tests/test_play
 | E09 | crouch under a 1.3 m roof, ask to stand, walk out | ok: stand request refused, stands after leaving | | ok |
 | E10 | jump under a ceiling, also a ceiling whose pivot is below the player | ok: no air jumps | | ok |
 | E11 | walk and run over 40 flush boxes, boxes with 1 cm gaps, 2 mm lips, a mesh grid | ok: grounded on every frame, no height noise | | ok |
-| E12 | ride a kinematic or script-moved platform sideways at 3 and 8 m/s, up at 2 m/s, a turntable | ok sideways and turning (no slip); BUG riding UP on a kinematic body: not grounded on 25 to 30% of frames, height wobble 6 cm | | not fixed (see below) |
+| E12 | ride a kinematic or script-moved platform sideways at 3 and 8 m/s, up at 2 m/s, a turntable | ok sideways and turning (no slip); BUG riding UP on a kinematic body: not grounded on 25 to 30% of frames, height wobble 6 cm | `player_deep_platform_up_grounded` | fixed in the second round (checked 2026-11-29: test exists) |
 | E12b | jump off a platform moving 3 m/s | limit: 0 m/s kept | `player_deep_platform_momentum` | fixed |
 | E12c | a kinematic wall squeezes the player against a static wall | BUG: the player ends up 3.5 m inside and past the static wall | | not fixed: physics (kinematic against dynamic contact), reported |
 | E13 | push crates of 1 to 1000 kg, be hit by a thrown crate, a 50 kg crate on the head | info: pushing and being pushed behave; a 50 kg crate dropped from 6 m pressed the player 0.3 m into the floor before it recovered | | not fixed (physics) |
@@ -79,7 +79,7 @@ Id is the probe case. Test is the `player_deep_*` check (all in `tests/test_play
 | E19 | fall into a pool and swim out onto a bank | limit: swims at 2.2 m/s and floats at the surface, but cannot climb out onto any bank (the feet hang 1.2 m under the water line, a step is 0.35 m). (The beach case in the probe is not a valid ramp; ignore it) | | not fixed |
 | E20 | voxel terrain: walk, dig the floor away, add a mound over the player, bury the whole body | ok: grounded every frame, falls 1.3 s after the floor is dug, pushed out in about 1 s, no stuck case | | ok |
 | E21 | walk off the edge of a 50 m heightmap | info: falls to Fall Reset Y (-100) and is returned to the start after 4.5 s | | ok |
-| E22 | player scale 0.5 and 2 | BUG: the collider centre offset is not scaled, so a 2x player floats 0.9 m above the floor and a 0.5x player sinks 0.45 m | | not fixed: `Collider3D::WorldCenter` (physics header), reported |
+| E22 | player scale 0.5 and 2 | BUG: the collider centre offset is not scaled, so a 2x player floats 0.9 m above the floor and a 0.5x player sinks 0.45 m | | not fixed then; (fixed, checked 2026-11-29: `Collider3D::WorldCenter` in `engine/src/Physics/Physics3D.cpp` now scales the offset) |
 | E23 | teleport 60 m while running, first and third person; fall reset | ok: no camera swoop, the camera is back on the body in the first frame | | ok |
 | E24 | remote avatars: third person in free space, first person overlapping a wall, both views while the local player presses V | BUG: the wall case moved the remote avatar 0.64 m | `player_deep_remote_not_eased` | fixed (also camera placement and the V key for non-local avatars) |
 | E26 | V toggle first/third/first, with a wall behind | ok: biggest camera step 0.36 to 0.5 m per frame, lens never in a wall | | ok |
@@ -152,7 +152,7 @@ unset. Run `tests/bench_player.cpp` (target not in CMake on purpose; build it li
 * **Jump off a platform keeps its speed**; **slide along walls**; **no contact friction on a body the controller
   drives** (only when its friction is still the untouched 0.5).
 * **Settings saved and shown**: Slope Limit, Step Offset, Fall Reset Y, Swim Speed, Swim Up Speed, Swim Down Speed.
-* **The obstacle course** `examples/player/player_obstacle_course.okayscene` (see `docs/try_it.md` row 7w).
+* **The obstacle course** `examples/player/player_obstacle_course.okayscene` (row 7w of the generated `docs/try_it.md`; those entries are no longer required, rule 4a).
 
 ## Second round (same branch)
 
@@ -170,7 +170,7 @@ now pins them. Pictures of the course: a picture folder (pictures are no longer 
 
 * A kinematic body pushing the player into a static wall pushes it through (E12c): contact solver (physics lane).
   Probe: `E12c` in `tests/probe_player_audit.cpp`.
-* Scaled colliders ignore the scale in their centre offset (E22): `Collider3D::WorldCenter` (physics header).
+* Scaled colliders ignore the scale in their centre offset (E22): `Collider3D::WorldCenter` (physics header). (fixed, checked 2026-11-29: the offset is scaled now.)
 * `Physics3D::Overlap*` / `Sweep` search the whole scene on every call (see above): a one-line change per function to
   use the cached collider list; routed to the physics lane rather than edited here. (Done later on
   `claude/physics-queries-1`: every 3D query asks a broad phase first; test `physics_query_broadphase`.)

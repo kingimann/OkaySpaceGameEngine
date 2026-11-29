@@ -4,10 +4,10 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-20 (moved into `status/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (every named file, script, SQL file and test checked to exist, except `unfinished-audit.md`; counts re-measured where noted. Line numbers (`launcher/main.cpp:NNNN`) are from the 2026-11 read and have drifted: `launcher/main.cpp` is now 22,838 lines, so search by name. Status claims were not re-read against the code.)
 
 Read from origin/main 13a892ec (clean read-only tree). Nothing was built or run. Line numbers are in that tree
-(`launcher/main.cpp` is 25,206 lines). Existing notes in UNFINISHED.md and unfinished-audit.md were read first; the demo
+(`launcher/main.cpp` was 25,206 lines then; 22,838 on 2026-11-29). Existing notes in UNFINISHED.md and `unfinished-audit.md` (that page no longer exists) were read first; the demo
 env flags (OKAY_CHAT_DEMO*, OKAY_UI_DEMO_*, OKAY_MP_DEMO*, OKAY_VOICE_DEMO*) are only dev screenshot hooks and are not listed as problems
 (about 45 of them are compiled into the shipping launcher; they are inert unless someone sets the variable).
 Server-dependent pages show honest "not set up on the server yet" notices, so nothing below is fake data on screen.
@@ -69,7 +69,7 @@ How to apply the chat receipts SQL (owner): Supabase dashboard > SQL Editor > Ne
 
 | Item | Where | What is missing (plain English) | Impact | Size |
 |---|---|---|---|---|
-| 18 SQL files must be run by hand with no run-order list or version check | `docs/sql/*.sql` (18 files); `docs/online/supabase-backend.md`; per-feature docs say "run once" (`docs/online/multiplayer.md:72,161,209,235`) | There is no single "set up a new project" script, no order (admin before anticheat is only in `docs/online/anticheat.md:680`), and the launcher cannot tell the owner which files are missing; features quietly hide. | Medium | Medium |
+| 18 SQL files (26 now) must be run by hand with no run-order list or version check | `docs/sql/*.sql` (18 files then; 26 on 2026-11-29); `docs/online/supabase-backend.md`; per-feature docs say "run once" (`docs/online/multiplayer.md:72,161,209,235`) | There is no single "set up a new project" script, no order (admin before anticheat is only in `docs/online/anticheat.md:680`), and the launcher cannot tell the owner which files are missing; features quietly hide. | Medium | Medium |
 | `cloud_saves` and `leaderboards` SQL exists only inside a Markdown page | `docs/online/supabase-backend.md:28-60` (not in `docs/sql/`) | Easy to miss and not covered by the SQL test harness; `tests/scripts/test_anticheat_sql.sh` tests anti-cheat SQL only. The other 15 files have no automated check. | Low | Small |
 | `supabase/` holds one Edge Function only | `supabase/functions/session-ticket/` | There is no `config.toml`, migrations folder or deploy script for the schema; everything else is copy-paste SQL. | Low | Medium |
 

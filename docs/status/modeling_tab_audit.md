@@ -6,6 +6,8 @@ handling, the command list behind Ctrl+K), `engine/include/okay/Modeling/*`, `en
 tests, and by running small headless programs against the mesh tools. Built on PR #1106 (`claude2/area3-mesh-tools`: edge
 slide keeps UVs, Bridge on faces). Nothing here was tried on Windows or with a real GPU.
 
+Checked 2026-11-29: every function and class name below exists (and the tests `meshedit`, `poly_ops`, `edit_transform`, `uv` are registered) in `engine/` and `editor/`, so this work is on main (the branch name is history). "State before this branch" and the "Missing / not done" rows are as of 2026-11-22; they were not re-checked, so some may have been done since.
+
 ## The checklist
 
 "Have" means the code exists and a headless test covers it, unless the line says otherwise. "Editor only" means it exists in

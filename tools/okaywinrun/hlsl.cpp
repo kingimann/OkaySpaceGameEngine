@@ -2639,7 +2639,7 @@ private:
         if (semantic.empty()) Fail(line, col, "missing semantic", "X4502");
         out.push_back({v, semantic, interp, line, col});
     }
-    static void SplitSemantic(const std::string& s, std::string& name, int& index) {
+    static void SemanticNameAndIndex(const std::string& s, std::string& name, int& index) {
         size_t cut = s.size();
         while (cut > 0 && std::isdigit(static_cast<unsigned char>(s[cut - 1]))) --cut;
         name = s.substr(0, cut);
@@ -2688,7 +2688,7 @@ private:
         for (const Leaf& l : ins) {
             std::string name;
             int index;
-            SplitSemantic(l.semantic, name, index);
+            SemanticNameAndIndex(l.semantic, name, index);
             const std::string up = okay::str::UpperAscii(name);
             const int n = l.storage.type.Comps();
             SigElem e;
@@ -2751,7 +2751,7 @@ private:
         for (const Leaf& l : outs) {
             std::string name;
             int index;
-            SplitSemantic(l.semantic, name, index);
+            SemanticNameAndIndex(l.semantic, name, index);
             const std::string up = okay::str::UpperAscii(name);
             const int n = l.storage.type.Comps();
             SigElem e;

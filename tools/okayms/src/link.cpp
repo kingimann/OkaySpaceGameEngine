@@ -1108,31 +1108,44 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
         auto section_size = [](const Section& section) {
             return section.data.empty() ? section.virtual_size : static_cast<uint32_t>(section.data.size());
         };
+        // Per section of one object: its section-definition symbol's selection and associated section, and the first
+        // external and static names defined in it, found in one pass over the symbols (round 3: a pass over every
+        // symbol for every COMDAT section was the largest cost of linking the engine, whose objects have thousands
+        // of both).
+        struct ComdatInfo {
+            bool have_definition = false;
+            uint8_t selection = 0;
+            size_t assoc_with = 0;
+            const std::string* key = nullptr;
+            const std::string* static_key = nullptr;
+        };
+        std::vector<ComdatInfo> info;
         for (size_t oi = 0; oi < objects.size(); ++oi) {
             const ObjectFile& object = objects[oi];
             comdat_keep[oi].assign(object.sections.size(), 1);
+            info.assign(object.sections.size(), ComdatInfo{});
+            for (const Symbol& symbol : object.symbols) {
+                if (symbol.section <= 0 || static_cast<size_t>(symbol.section) > object.sections.size()) continue;
+                ComdatInfo& at = info[static_cast<size_t>(symbol.section) - 1];
+                const bool definition = !at.have_definition && symbol.aux.size() >= 15 &&
+                                        (symbol.storage == kClassStatic || symbol.storage == kClassSection);
+                if (definition) {
+                    at.have_definition = true;
+                    at.selection = symbol.aux[14];
+                    at.assoc_with = static_cast<size_t>(symbol.aux[12]) | (static_cast<size_t>(symbol.aux[13]) << 8);
+                    continue;
+                }
+                if (at.key == nullptr && symbol.storage == kClassExternal && !symbol.name.empty()) at.key = &symbol.name;
+                if (at.static_key == nullptr && symbol.storage == kClassStatic && !symbol.name.empty()) at.static_key = &symbol.name;
+            }
             for (size_t si = 0; si < object.sections.size(); ++si) {
                 const Section& section = object.sections[si];
                 if ((section.characteristics & kScnLnkComdat) == 0) continue;
-                const int16_t number = static_cast<int16_t>(si + 1);
-                uint8_t selection = 0;
-                size_t assoc_with = 0;
-                bool have_definition = false;
-                std::string key;
-                std::string static_key;
-                for (const Symbol& symbol : object.symbols) {
-                    if (symbol.section != number) continue;
-                    const bool definition = !have_definition && symbol.aux.size() >= 15 &&
-                                            (symbol.storage == kClassStatic || symbol.storage == kClassSection);
-                    if (definition) {
-                        have_definition = true;
-                        selection = symbol.aux[14];
-                        assoc_with = static_cast<size_t>(symbol.aux[12]) | (static_cast<size_t>(symbol.aux[13]) << 8);
-                        continue;
-                    }
-                    if (key.empty() && symbol.storage == kClassExternal && !symbol.name.empty()) key = symbol.name;
-                    if (static_key.empty() && symbol.storage == kClassStatic && !symbol.name.empty()) static_key = symbol.name;
-                }
+                uint8_t selection = info[si].selection;
+                const size_t assoc_with = info[si].assoc_with;
+                const bool have_definition = info[si].have_definition;
+                std::string key = info[si].key != nullptr ? *info[si].key : std::string();
+                const std::string static_key = info[si].static_key != nullptr ? *info[si].static_key : std::string();
                 // GNU's libraries are often stripped of section symbols: a COMDAT section with no section symbol at
                 // all (libstdc++'s ".pdata$f") is its old ".linkonce discard" form, one copy kept per name ("any").
                 if (!have_definition) selection = 2;

@@ -16,7 +16,7 @@ const char* const kKindNames[kKinds] = {
     "fire_rate", "accuracy", "headshot", "aim_snap", "through_wall", "damage_exceeds", "hit_out_of_reach",
     "economy_delta", "duplicate_item", "cooldown_bypass",
     "message_burst", "replay", "malformed", "desync_force", "time_manipulation",
-    "violation", "input_regularity",
+    "violation", "input_regularity", "macro_pattern",
 };
 const char* const kActionNames[] = {"none", "log", "flag", "rate_limit", "shadow_restrict", "kick", "ban_request"};
 
@@ -68,7 +68,7 @@ const FloatKey kFloats[] = {
     {"ghostWindow", &DetectSettings::ghostWindow}, {"staleInputSeconds", &DetectSettings::staleInputSeconds},
     {"maxJumpsPerSecond", &DetectSettings::maxJumpsPerSecond},
     {"regularityMaxCv", &DetectSettings::regularityMaxCv}, {"regularityMinGap", &DetectSettings::regularityMinGap},
-    {"regularityMaxGap", &DetectSettings::regularityMaxGap},
+    {"regularityMaxGap", &DetectSettings::regularityMaxGap}, {"macroPatternTolerance", &DetectSettings::macroPatternTolerance},
     {"fireRateTolerance", &DetectSettings::fireRateTolerance}, {"fireBankSeconds", &DetectSettings::fireBankSeconds},
     {"maxAccuracy", &DetectSettings::maxAccuracy}, {"maxHeadshotRatio", &DetectSettings::maxHeadshotRatio},
     {"accuracyMinRange", &DetectSettings::accuracyMinRange}, {"aimSnapDegrees", &DetectSettings::aimSnapDegrees},
@@ -97,6 +97,7 @@ const IntKey kInts[] = {
     {"confirmations", &DetectSettings::confirmations}, {"evidenceCap", &DetectSettings::evidenceCap},
     {"snapshotCap", &DetectSettings::snapshotCap}, {"evidenceSnapshots", &DetectSettings::evidenceSnapshots},
     {"maxLagGracesPerMinute", &DetectSettings::maxLagGracesPerMinute}, {"regularityPresses", &DetectSettings::regularityPresses}, {"regularityButtons", &DetectSettings::regularityButtons},
+    {"macroPatternRepeats", &DetectSettings::macroPatternRepeats}, {"macroPatternMinPresses", &DetectSettings::macroPatternMinPresses},
 };
 } // namespace
 
@@ -122,7 +123,7 @@ DetectSettings::DetectSettings() {
     w(DetectKind::EconomyDelta, 25); w(DetectKind::DuplicateItem, 30); w(DetectKind::CooldownBypass, 8);
     w(DetectKind::MessageBurst, 4);  w(DetectKind::Replay, 6);       w(DetectKind::Malformed, 3);
     w(DetectKind::DesyncForce, 8);   w(DetectKind::TimeManipulation, 20);
-    w(DetectKind::Violation, 6); w(DetectKind::InputRegularity, 10);
+    w(DetectKind::Violation, 6); w(DetectKind::InputRegularity, 10); w(DetectKind::MacroPattern, 12);
 }
 
 const WeaponDef* DetectSettings::FindWeapon(const std::string& n) const {
@@ -179,9 +180,10 @@ bool DetectSettings::ParseLine(const std::string& key, const std::string& value,
     if (key == "economy") {
         const auto w = Words(value);
         EconomyDef d;
-        if (w.size() < 1 || w.size() > 2 || BadName(w[0])) return fail("detect.economy needs: <key> [maxGainPerSecond]");
+        if (w.size() < 1 || w.size() > 3 || BadName(w[0])) return fail("detect.economy needs: <key> [maxGainPerSecond] [maxStep]");
         d.key = w[0];
-        if (w.size() == 2 && !ParseF(w[1], d.maxGainPerSecond)) return fail("detect.economy: maxGainPerSecond must be a number >= 0");
+        if (w.size() >= 2 && !ParseF(w[1], d.maxGainPerSecond)) return fail("detect.economy: maxGainPerSecond must be a number >= 0");
+        if (w.size() == 3 && !ParseF(w[2], d.maxStep)) return fail("detect.economy: maxStep must be a number >= 0");
         for (auto& e : economy) if (e.key == d.key) { e = d; return true; }
         if (economy.size() >= 256) return fail("detect.economy: too many keys");
         economy.push_back(d);
@@ -204,7 +206,11 @@ std::string DetectSettings::ToText() const {
         o << "\n";
     }
     for (const auto& a : abilities) o << "detect.ability " << a.name << " " << a.cooldownSeconds << "\n";
-    for (const auto& e : economy) o << "detect.economy " << e.key << " " << e.maxGainPerSecond << "\n";
+    for (const auto& e : economy) {
+        o << "detect.economy " << e.key << " " << e.maxGainPerSecond;
+        if (e.maxStep > 0.0f) o << " " << e.maxStep;
+        o << "\n";
+    }
     const std::string s = o.str();
     return s;
 }
@@ -300,6 +306,7 @@ bool CheatDetector::Raise(std::uint32_t peer, Player& p, DetectKind k, double t,
     p.evidence.push_back(std::move(e));
     while ((int)p.evidence.size() > std::max(1, settings.evidenceCap)) p.evidence.pop_front();
     if (onEvidence) onEvidence(peer, p.evidence.back());
+    if (onEnforce) onEnforce(peer, p.evidence.back());
     Escalate(peer, p, t);
     return true;
 }
@@ -417,8 +424,13 @@ void CheatDetector::OnPress(std::uint32_t peer, int button, double pressTime, do
     const double gap = pressTime - pr.last;
     pr.last = pressTime;
     // A pause or a held button breaks the pattern: start counting again.
-    if (gap < settings.regularityMinGap || gap > settings.regularityMaxGap) { pr.times.clear(); pr.times.push_back(pressTime); return; }
+    if (gap < settings.regularityMinGap || gap > settings.regularityMaxGap) {
+        pr.times.clear(); pr.times.push_back(pressTime);
+        if (gap > settings.regularityMaxGap) p.pressSeq.clear();   // a pause ends any replayed sequence too
+        return;
+    }
     pr.times.push_back(pressTime);
+    CheckMacroPattern(peer, p, button, pressTime, t);
     const std::size_t want = (std::size_t)settings.regularityPresses + 1;
     while (pr.times.size() > want) pr.times.pop_front();
     if (pr.times.size() < want || InGrace(p, t)) return;
@@ -435,6 +447,43 @@ void CheatDetector::OnPress(std::uint32_t peer, int button, double pressTime, do
         Raise(peer, p, DetectKind::InputRegularity, t, cv, settings.regularityMaxCv, sev,
               "button " + std::to_string(button) + " pressed " + std::to_string(n) + " times, gap " + std::to_string((int)(mean * 1000.0)) + " ms, spread " + std::to_string((int)(cv * 1000.0) / 10.0).substr(0, 4) + "%", false);   // the run of presses is the confirmation
         pr.times.clear(); pr.times.push_back(pressTime);   // a new run has to build up again
+    }
+}
+
+// A recorded macro: the presses of every measured button, in order, end with the same L-press sequence (same buttons, same
+// gaps within macroPatternTolerance) repeated macroPatternRepeats times. A hand repeating a combo drifts by more than a few
+// milliseconds somewhere in 16+ presses; a replayed recording does not. Written for OkayAntiCheat; no outside code.
+void CheatDetector::CheckMacroPattern(std::uint32_t peer, Player& p, int button, double pressTime, double t) {
+    const int reps = settings.macroPatternRepeats;
+    if (reps < 2) return;
+    if (!p.pressSeq.empty() && pressTime <= p.pressSeq.back().second) return;   // presses of two buttons at once: no gap to compare
+    p.pressSeq.push_back({button, pressTime});
+    const std::size_t cap = (std::size_t)reps * 12 + 1;
+    while (p.pressSeq.size() > cap) p.pressSeq.pop_front();
+    if (InGrace(p, t)) return;
+    const std::size_t n = p.pressSeq.size();
+    const double tol = std::max(0.0f, settings.macroPatternTolerance);
+    for (std::size_t L = 2; L <= 12; ++L) {
+        const std::size_t need = (std::size_t)reps * L + 1;   // +1: the press before the run gives the first gap
+        if (need > n || (int)(need - 1) < settings.macroPatternMinPresses) continue;
+        const std::size_t base = n - need;
+        auto gapAt = [&](std::size_t i) { return p.pressSeq[i].second - p.pressSeq[i - 1].second; };
+        bool same = true, oneButton = true, oneGap = true;
+        for (std::size_t i = base + 1; i < n && same; ++i) {
+            const std::size_t j = i + L < n ? i + L : i;   // compare each press with the same one in the next copy
+            if (j == i) break;
+            if (p.pressSeq[i].first != p.pressSeq[j].first || std::fabs(gapAt(i) - gapAt(j)) > tol) same = false;
+        }
+        if (!same) continue;
+        for (std::size_t i = base + 2; i < base + 1 + L; ++i) {
+            if (p.pressSeq[i].first != p.pressSeq[base + 1].first) oneButton = false;
+            if (std::fabs(gapAt(i) - gapAt(base + 1)) > tol) oneGap = false;
+        }
+        if (oneButton && oneGap) return;   // one button at one fixed gap: the regularity check's to judge
+        Raise(peer, p, DetectKind::MacroPattern, t, (float)L, (float)reps, 1.0f + 0.1f * (float)std::min<std::size_t>(L, 10),
+              "the same " + std::to_string(L) + "-press sequence replayed " + std::to_string(reps) + " times with identical timing", false);
+        p.pressSeq.clear();   // a new run has to build up again
+        return;
     }
 }
 
@@ -736,7 +785,10 @@ void CheatDetector::OnClaimedValue(std::uint32_t peer, const std::string& key, f
     const double since = std::max(0.0, t - p.expectedT[key]);
     const float excess = value - e->second;
     float allowed = settings.economyTolerance;
-    if (const EconomyDef* d = settings.FindEconomy(key); d && d->maxGainPerSecond > 0.0f) allowed += d->maxGainPerSecond * (float)since;
+    if (const EconomyDef* d = settings.FindEconomy(key)) {
+        if (d->maxGainPerSecond > 0.0f) allowed += d->maxGainPerSecond * (float)since;
+        if (d->maxStep > 0.0f) allowed = std::min(allowed, d->maxStep + settings.economyTolerance);   // one jump never banks more
+    }
     if (excess > allowed && !InGrace(p, t))
         Raise(peer, p, DetectKind::EconomyDelta, t, excess, std::max(allowed, 1.0f), LogSev(Ratio(excess, std::max(allowed, 1.0f))),
               key + " rose by " + std::to_string((long long)excess) + " with no cause", false);

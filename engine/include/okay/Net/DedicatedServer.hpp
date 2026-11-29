@@ -79,6 +79,9 @@ struct DedicatedServerOptions {
     /// machine, print what the anti-cheat caught, and exit (0 = everything caught, 1 = something missed).
     bool cheatSim = false;
     std::string cheatSimOnly;        ///< --cheat-sim-only speed,flood: run just these (see CheatSimOptions::only)
+    /// --cheat-sim-hold SECONDS: the cheat simulator's helper process (its "handle" step starts this program with it): do
+    /// nothing for that long, holding the memory handle it inherited, then exit. Not a server run.
+    int cheatSimHold = 0;
     /// The ban tool (not a server run: change the ban file and exit; a running server picks the change up within a few
     /// seconds and kicks anyone it now bans). --ban IDENT / --unban IDENT / --bans (list). IDENT is u:<account>,
     /// ip:<address or CIDR range> (IPv4 or IPv6) or hw:<device id>; the server prints each joining player's three.

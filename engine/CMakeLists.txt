@@ -199,6 +199,7 @@ add_library(okay_engine
     src/Net/NetworkManagerOnline.cpp
     src/Net/Rollback.cpp
     src/Net/NetworkManagerAuthority.cpp
+    src/Net/NetworkManagerEnforce.cpp
     src/Net/NetworkManagerServer.cpp
     src/Net/NetworkManagerClient.cpp
     src/Net/NetBuildSync.cpp
@@ -579,7 +580,8 @@ set_source_files_properties(src/Core/BuildInfo.cpp PROPERTIES COMPILE_DEFINITION
 # Those headers include the updater's file helpers (shared/OfficialGame.hpp), hence shared/.
 set_source_files_properties(src/Net/NetworkManager.cpp src/AntiCheat/ClockCheck.cpp src/AntiCheat/CheatSim.cpp src/Net/DedicatedServer.cpp
                             src/Net/RelayServer.cpp src/Net/NetworkManagerSync.cpp src/Net/NetworkManagerAuthority.cpp
-                            src/Net/NetworkManagerServer.cpp src/Net/NetworkManagerClient.cpp PROPERTIES
+                            src/Net/NetworkManagerServer.cpp src/Net/NetworkManagerClient.cpp src/Net/NetworkManagerEnforce.cpp
+                            src/AntiCheat/AntiCheat.cpp PROPERTIES
     INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../shared)
 
 target_compile_features(okay_engine PUBLIC cxx_std_17)
@@ -862,6 +864,10 @@ if(_ac_pic)
     set_target_properties(okay_anticheat PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
 target_link_libraries(okay_engine PRIVATE okay_anticheat)
+# The rule-pack keys (okay/AntiCheat/RulePack.hpp): public keys, built into the engine so the player and the server check packs.
+if(OKAY_AC_RULES_KEYS)
+    target_compile_definitions(okay_engine PUBLIC OKAY_AC_RULES_KEYS="${OKAY_AC_RULES_KEYS}")   # (okay_anticheat copies okay_engine's definitions)
+endif()
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/okay_anticheat_includes.txt"
      CONTENT "$<JOIN:$<TARGET_PROPERTY:okay_anticheat,INCLUDE_DIRECTORIES>,\n>\n")
 

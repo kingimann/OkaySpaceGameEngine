@@ -76,6 +76,7 @@ void NetworkManager::ServerTick(float dt) {
         for (const auto& [ep, c] : m_clients) if (anticheat.detector.KickRequested(c.id)) due.push_back(c.id);
         for (std::uint32_t id : due) AntiCheatAfterRefusal(id);
     }
+    if (anticheat.settings.enabled) AcEnforceTick();   // OkayAntiCheat: carry out the enforcement decisions made since the last tick
     // Rate limit: true if this client may send another custom message this second.
     auto rateOk = [this](Client& c, std::size_t bytes) {
         if (maxMessagesPerSecond > 0 && ++c.msgCount > maxMessagesPerSecond) return false;

@@ -144,6 +144,20 @@ struct AntiCheatSettings {
     /// "okay_anticheat_audit.log" unless this names another file.
     std::string auditLog;
 
+    // ---- Rules database, enforcement levels and the evidence log (docs/online/okay_anticheat.md section 12) ----
+    /// Enforcement per rule and per game: the ".okayac" lines "enforce.<key> <value>" (okay/AntiCheat/Enforcement.hpp,
+    /// EnforcementConfig::ParseLine checks them when the file is read). Kept as "key value" text here so this header
+    /// stays free of the client parts. Empty = enforcement off (findings are only logged).
+    std::vector<std::string> enforceLines;
+    /// A signed rule pack (okay/AntiCheat/RulePack.hpp) for this server ("" = the built-in rules only). A pack that does
+    /// not verify, or is older than the one the server accepted before, is refused and the last good one stays.
+    std::string rulePack;
+    /// The evidence log: one hash-chained record per enforcement decision (okay/AntiCheat/IncidentLog.hpp). "" = off;
+    /// a dedicated server with the anti-cheat on uses "okay_anticheat_incidents.log" unless this names another file.
+    std::string incidentLog;
+    /// Rotated evidence log files older than this many days are deleted.
+    int incidentDays = 30;
+
     // ---- Detection engine (okay/AntiCheat/CheatDetect.hpp): behavioural detectors, a
     // risk score and graduated responses. Off unless detect.enabled; the
     // .okayac keys are "detect.<key> <value>" (see docs/online/anticheat.md).
@@ -160,6 +174,9 @@ struct AntiCheatSettings {
     ///   weapon <name> (repeatable)
     ///   hitsNeedMoveCheck true | maxRewindRtt 0.3
     ///   detect.enabled true | detect.maxSpeed 8 | detect.weapon <name> <shots/s> <max damage> ... (see CheatDetect.hpp)
+    ///   enforce.enabled true | enforce.<rule id> <log|warn|block|disconnect|ban> | enforce.clientCap warn | enforce.devMode true
+    ///   enforce.devAccount <id> | enforce.category.<name> <level> | enforce.banHours 24 | enforce.blockMinutes 60
+    ///   rulePack <file> | incidentLog <file> | incidentDays 30
     static bool Parse(const std::string& text, AntiCheatSettings& out, std::string* error = nullptr);
     bool LoadFile(const std::string& path, std::string* error = nullptr);
     std::string ToText() const;

@@ -952,7 +952,7 @@ part GridPathAgent2D = Grid Walker 2D
 in: Characters & Movement
 about: Moves a 2D character square by square, finding a way around blocked squares.
 example: Use it for units in a tile-based strategy game.
-also: Grid Path Agent 2D | Grid Path Agent (2D) | GridPathAgent2D
+also: Grid Path Agent 2D | Grid Path Agent (2D) | Grid Path Agent | GridPathAgent2D
 basic: speed allowDiagonal useCosts
 field speed: Speed | How fast it moves, in squares a second.
 field allowDiagonal: Diagonal Steps | May step diagonally between squares.
@@ -973,7 +973,7 @@ part GridObstacle2D = Grid Blocker 2D
 in: Characters & Movement
 about: Blocks the grid squares under this object, so grid walkers go around.
 example: Use it on a boulder in a tile-based game.
-also: Grid Obstacle 2D | Grid Obstacle (2D) | GridObstacle2D
+also: Grid Obstacle 2D | Grid Obstacle (2D) | Grid Obstacle | GridObstacle2D
 basic: cellsWide cellsTall blocks
 field cellsWide: Width in Squares | How many squares wide it blocks.
 field cellsTall: Height in Squares | How many squares tall it blocks.
@@ -1140,6 +1140,11 @@ in: Animation
 about: Plays a cutscene made in the Cutscenes window.
 example: Use it to play the opening scene when the level starts.
 also: Sequence Player | SequencePlayer | Sequence Player (cutscene) | Timeline
+part RootMotion = Move With Animation
+in: Animation
+about: Moves the whole object by the distance its walk animation steps, so feet do not slide.
+example: Use it so a character walks exactly as far as its walk cycle steps.
+also: Root Motion | RootMotion | Apply Root Motion
 )ANIM",
 
 // ---- Sound, Effects & Weather, World & Terrain -----------------------------------------------------------------------
@@ -1284,7 +1289,7 @@ part BuildMode = Build Mode
 in: Game Rules (No-Code)
 about: Lets players place, move and wire up objects while playing.
 example: Use it for a game where players build their own traps.
-also: Build Mode | Build Mode (players build + wire) | BuildMode
+also: Build Mode | Build Mode (players build + wire) | Build Mode (players build) | BuildMode
 
 part Buildable = Player-Editable
 in: Game Rules (No-Code)
@@ -1300,6 +1305,11 @@ in: Game Rules (No-Code)
 about: Lets players build walls, floors and roofs that snap together.
 example: Use it for a survival game where players build a shelter.
 also: Structure Builder | StructureBuilder
+part VoxelDebris = Dug-Up Chunk
+in: World & Terrain
+about: A loose lump of dug ground that falls and settles, then goes back into the terrain or the digger's store.
+example: The engine adds it when a Block World Digger digs; you do not add it by hand.
+also: Voxel Debris | VoxelDebris
 )WORLD",
 
 // ---- Screen & Menus (UI), part 1: the screen and the everyday pieces -------------------------------------------------
@@ -2037,6 +2047,29 @@ in: Screen & Menus (UI)
 about: Words or a bar that float over an object in the world.
 example: Use it to show a name and health bar over an enemy.
 also: World UI | World UI (3D label) | WorldUI
+part UITooltip = Hover Hint
+in: Screen & Menus (UI)
+about: Shows a small text box near the pointer while it rests on this button, panel or slider.
+example: Use it to explain what a button does when the player points at it.
+also: UI Tooltip | UITooltip | Tooltip
+
+part WorldSpaceUI = UI in the World
+in: Screen & Menus (UI)
+about: Places this object's UI piece in the 3D world at the object's position, facing the camera, without a Canvas.
+example: Use it to hang a health bar over a door or a sign over a shop.
+also: World Space UI | World Space UI (3D) | WorldSpaceUI
+
+part SettingsScreen = Settings Screen Link
+in: Screen & Menus (UI)
+about: Connects the ready-made Settings screen to the sound volume, window, picture quality and accessibility options.
+example: Use it so the Settings menu's sliders and boxes really change the game.
+also: Settings Screen | SettingsScreen
+
+part CaptionOverlay = Captions on Screen
+in: Screen & Menus (UI)
+about: Draws subtitles and sound captions on screen; the caption settings decide the words, colours and timing.
+example: The engine adds it while the game runs; you do not add it by hand.
+also: Caption Overlay | CaptionOverlay
 )UI3",
 
 // ---- Game Rules (No-Code) --------------------------------------------------------------------------------------------
@@ -2237,6 +2270,23 @@ in: Game Rules (No-Code)
 about: Saves the game by itself every few minutes.
 example: Use it so players never lose much progress.
 also: Auto Save | AutoSave
+part ActionList = Action List
+in: Game Rules (No-Code)
+about: The older no-code script: a trigger starts it, conditions check, then steps run one after another.
+example: Use it in old scenes; for new work use a Visual Script.
+also: Actions | ActionList | Action List (older visual script)
+
+part BuilderMode = Builder Mode
+in: Game Rules (No-Code)
+about: Lets the player build while walking around: place shapes or saved objects, remove them, save the result.
+example: Use it to build a level from inside the game, then save it as an object template.
+also: Builder Mode | Builder Mode (in-game) | BuilderMode
+
+part BuildPiece = Built Piece
+in: Game Rules (No-Code)
+about: Remembers a built wall or floor's material (wood, stone or metal), health and cost, for repairs and refunds.
+example: The engine adds it to every piece the Base Builder places.
+also: Build Piece | BuildPiece
 )RULES",
 
 // ---- Items, Stats & Quests -------------------------------------------------------------------------------------------
@@ -2414,6 +2464,23 @@ in: Items, Stats & Quests
 about: Effects that last a while, like being fast, slow or on fire.
 example: Use it for a speed potion that lasts 30 seconds.
 also: Status Effects | StatusEffectStat
+part InventoryUI = Hotbar and Backpack Screen
+in: Items, Stats & Quests
+about: Draws an Inventory as a hotbar along the bottom and a backpack grid opened with a key.
+example: Use it next to an Inventory so the player can pick items with keys 1 to 9.
+also: Inventory UI | Inventory UI (hotbar + backpack) | InventoryUI
+
+part GridInventory = Grid Bag
+in: Items, Stats & Quests
+about: A bag where each item takes up a block of squares, so a rifle needs more room than a can.
+example: Use it for a backpack, vest or crate where space matters.
+also: Grid Inventory | GridInventory
+
+part GridInventoryUI = Grid Bag Screen
+in: Items, Stats & Quests
+about: Draws Grid Bags on screen and lets the player drag items between them.
+example: Use it next to a Grid Bag so the player can sort their backpack.
+also: Grid Inventory UI | GridInventoryUI
 )ITEMS",
 
 // ---- Online Play, Scripts, Tools & Advanced --------------------------------------------------------------------------

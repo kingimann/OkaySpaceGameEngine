@@ -133,6 +133,17 @@ static void EveryPartHasARow() {
     std::printf("  %d addable types, %d fields (%d Basic); %d Advanced fields still have no tooltip of their own\n",
                 types, fields, basics, missingTip);
     CHECK(types >= 150);
+    // Every registered type, also the ones that cannot be added by hand (they still show a header when a template or a
+    // script adds them): each has a plain name, a group and a description.
+    int all = 0, withRow = 0;
+    for (const auto& info : PropertyRegistry::All()) {
+        ++all;
+        const dn::ComponentWords* w = dn::ForType(info->name);
+        if (w && !w->name.empty() && !w->category.empty() && !w->description.empty()) ++withRow;
+        else std::printf("  registered type %s has no plain name, group or description\n", info->name.c_str());
+    }
+    std::printf("  %d registered types, %d with a plain name, group and description\n", all, withRow);
+    CHECK(withRow == all);
 
     const std::vector<MenuRow> rows = ReadMenuRows();
     int resolved = 0;
@@ -160,6 +171,42 @@ static void EveryPartHasARow() {
     CHECK(dn::MenuRowCategory("Scripts/Door.okay", "Scripts") == "Scripts");
 }
 
+// Every literal header the editor draws (CompHeader("Label", comp, ...)) names a part of the table, so a part the
+// property registry does not know (Inventory UI, Root Motion, ...) still shows its plain name and description.
+static void EveryHeaderHasARow() {
+    RUN_SUITE("every part header the editor draws has a row");
+    const std::regex hdrRe(R"re(CompHeader\("([^"]+)")re");
+    std::istringstream in(ReadFile(fs::path(OKAY_SOURCE_DIR) / "editor" / "main.cpp"));
+    std::string l;
+    std::set<std::string> labels;
+    while (std::getline(in, l))
+        for (auto it = std::sregex_iterator(l.begin(), l.end(), hdrRe); it != std::sregex_iterator(); ++it) labels.insert((*it)[1]);
+    // Headers that say something particular about this object on purpose; they are shown as written (HeaderTitle) and
+    // their part's type has a row of its own (AnimStateMachine, FirstPersonController, ThirdPersonController).
+    static const std::set<std::string> kSituation = {"Hit reaction (upper body)", "First-person settings", "Third-person settings"};
+    int resolved = 0;
+    for (const std::string& lab : labels) {
+        if (dn::ForAnyName(lab)) { ++resolved; continue; }
+        if (kSituation.count(lab)) { CHECK(dn::HeaderTitle("AnimStateMachine", lab, false) == lab); ++resolved; continue; }
+        std::printf("  header \"%s\" has no table row\n", lab.c_str());
+        CHECK(false);
+    }
+    std::printf("  %zu header labels in editor/main.cpp, %d resolved\n", labels.size(), resolved);
+    CHECK(labels.size() >= 150);
+
+    // What a header shows (InspectorPanel's PartHeaderTitle).
+    CHECK(dn::HeaderTitle("Rigidbody3D", "Rigidbody3D", false) == "Physics Body");
+    CHECK(dn::HeaderTitle("Rigidbody3D", "Rigidbody3D", true) == "Rigidbody3D");
+    CHECK(dn::HeaderTitle("", "Inventory UI (hotbar + backpack)", false) == "Hotbar and Backpack Screen");   // not registered: by its label
+    CHECK(dn::HeaderTitle("ScriptComponent", "Script (Door)", false) == "Script (Door)");          // the script's name stays
+    CHECK(dn::HeaderTitle("ScriptComponent", "Script (Door)", true) == "ScriptComponent (Door)");
+    CHECK(dn::HeaderTitle("", "Actions: Open gate", false) == "Actions: Open gate");               // a named action list
+    CHECK(dn::HeaderTitle("", "Actions (older visual script)", false) == "Action List (older visual script)");
+    CHECK(dn::HeaderTitle("AnimStateMachine", "Hit reaction (upper body)", false) == "Hit reaction (upper body)");
+    CHECK(dn::HeaderTitle("CylinderCollider3D", "Cylinder Collider 3D", false) == "Collision Cylinder");
+    CHECK(dn::HeaderTitle("Light", "", false) == dn::ForType("Light")->name);
+}
+
 static void SearchFindsOldAndNewNames() {
     RUN_SUITE("search finds parts by new and old names");
     CHECK(dn::ForAnyName("Rigidbody") && dn::ForAnyName("Rigidbody")->type == "Rigidbody3D");
@@ -184,7 +231,27 @@ static void SearchFindsOldAndNewNames() {
     CHECK(w && dn::Matches(*w, "rigid") && dn::Matches(*w, "Physics") && !dn::Matches(*w, "camera"));
 }
 
-// Load each scene and prefab, save it once with the words and once without; the files must be the same.
+// An object saved without a guid gets a fresh random one each time it is loaded, so two loads of the same file differ
+// only there. Every 32-hex-digit id is replaced by its order of first appearance ("guid#3"), references included, so
+// the comparison sees everything else byte for byte.
+static std::string CanonicalGuids(const std::string& text) {
+    static const std::regex hex32("[0-9a-f]{32}");
+    std::map<std::string, int> seen;
+    std::string out;
+    std::size_t last = 0;
+    for (auto it = std::sregex_iterator(text.begin(), text.end(), hex32); it != std::sregex_iterator(); ++it) {
+        const std::size_t at = (std::size_t)it->position();
+        out.append(text, last, at - last);
+        auto ins = seen.emplace(it->str(), (int)seen.size());
+        out += "guid#" + std::to_string(ins.first->second);
+        last = at + 32;
+    }
+    out.append(text, last, std::string::npos);
+    return out;
+}
+
+// Load each scene and prefab, save it once with the words and once without; the files must be the same (fresh random
+// ids for objects the file had saved without one are compared by position: CanonicalGuids).
 static void SavesAreUnchanged() {
     RUN_SUITE("scenes and prefabs save byte for byte the same");
     std::vector<fs::path> files;
@@ -215,8 +282,12 @@ static void SavesAreUnchanged() {
     dn::SetApplyEnabled(true);
     int same = 0, asOriginal = 0, loaded = 0;
     for (std::size_t i = 0; i < files.size(); ++i) {
-        if (with[i] == without[i]) ++same;
-        else std::printf("  differs: %s\n", files[i].string().c_str());
+        if (with[i] == without[i] || CanonicalGuids(with[i]) == CanonicalGuids(without[i])) ++same;
+        else {   // name the first line that differs, so the cause is in the log
+            std::istringstream a(CanonicalGuids(with[i])), b(CanonicalGuids(without[i])); std::string la, lb; int ln = 0;
+            while (true) { ++ln; const bool ga = (bool)std::getline(a, la), gb = (bool)std::getline(b, lb); if (!ga && !gb) break; if (!ga || !gb || la != lb) break; }
+            std::printf("  differs: %s (line %d: \"%s\" / \"%s\")\n", files[i].string().c_str(), ln, la.substr(0, 80).c_str(), lb.substr(0, 80).c_str());
+        }
         if (with[i].rfind("(did not load", 0) != 0) ++loaded;
         if (with[i] == ReadFile(files[i])) ++asOriginal;
     }
@@ -282,6 +353,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--table") == 0) { PrintTable(); return 0; }
     TableIsSound();
     EveryPartHasARow();
+    EveryHeaderHasARow();
     SearchFindsOldAndNewNames();
     AdvancedSection();
     SavesAreUnchanged();

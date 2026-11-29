@@ -541,10 +541,8 @@ std::string PartHeaderTitle(const okay::Component* comp, const char* label) {
     if (!comp) return label ? label : "";
     auto info = PropertyRegistry::FindFor(*comp);
     const std::string type = info ? info->name : std::string();
-    const okay::displaynames::ComponentWords* w = type.empty() ? nullptr : okay::displaynames::ForType(type);
-    if (!w && label) w = okay::displaynames::ForAnyName(label);   // a part the registry does not know: by its old header text
-    if (InspectorTechnicalNames()) return w ? w->type : (label ? label : type);
-    return w ? w->name : (label ? label : type);
+    // the plain name, keeping what the drawer's label says about this object ("Script (Door)", "Hit reaction (upper body)")
+    return okay::displaynames::HeaderTitle(type, label ? label : "", InspectorTechnicalNames());
 }
 
 std::string PartHeaderTip(const okay::Component* comp, const char* label) {

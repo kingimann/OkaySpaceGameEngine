@@ -23693,7 +23693,11 @@ void DrawInspector(EditorState& ed) {
 
     CharacterModelPanel(ed, go);
     {
-    bool tfOpen = ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen);
+    // The plain name "Position, Rotation & Size" (or "Transform" with Show technical names); "###Transform" keeps the id.
+    const std::string tfTitle = okay::displaynames::ShownName("Transform", g_view.technicalNames) + "###Transform";
+    bool tfOpen = ImGui::CollapsingHeader(tfTitle.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && !ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+        ImGui::SetTooltip("%s", okay::displaynames::HeaderTooltip("Transform").c_str());
     if (ImGui::BeginDragDropSource()) {
         const char* payload = "component\nTransform";
         ImGui::SetDragDropPayload("VS_INSPECTOR", payload, std::strlen(payload) + 1);

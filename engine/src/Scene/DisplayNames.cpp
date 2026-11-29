@@ -2,6 +2,7 @@
 // Written from scratch for this engine; the row format is described at the top of DisplayNamesTable.cpp.
 #include "okay/Scene/DisplayNames.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
+#include "okay/Core/StringUtil.hpp"
 #include <atomic>
 #include <cctype>
 #include <set>
@@ -17,19 +18,11 @@ const char* const* TableChunks(std::size_t& count);
 
 namespace {
 
-std::string Trim(const std::string& s) {
-    std::size_t a = 0, b = s.size();
-    while (a < b && std::isspace((unsigned char)s[a])) ++a;
-    while (b > a && std::isspace((unsigned char)s[b - 1])) --b;
-    return s.substr(a, b - a);
-}
+using str::Trim;
 
-std::string Lower(std::string s) {
-    for (char& c : s) c = (char)std::tolower((unsigned char)c);
-    return s;
-}
-
-std::vector<std::string> Split(const std::string& s, char sep) {
+// Every piece, empty ones included: the word rows are positional ("shown | tooltip | also"), which
+// str::SplitTrimmed (it drops empty pieces) would shift.
+std::vector<std::string> Split(const std::string& s, char sep) {   // dup-allow: keeps empty pieces; SplitTrimmed drops them
     std::vector<std::string> out;
     std::string cur;
     for (char c : s) {
@@ -151,12 +144,12 @@ const Data& Get() {
         for (std::size_t i = 0; i < d.rows.size(); ++i) {
             const ComponentWords& r = d.rows[i];
             d.byType.emplace(r.type, i);
-            d.byLowerName.emplace(Lower(r.type), i);
-            d.byLowerName.emplace(Lower(r.name), i);
-            for (const std::string& a : r.alsoCalled) d.byLowerName.emplace(Lower(a), i);
-            for (std::size_t k = 0; k < r.rows.size(); ++k) d.rowByLowerOld.emplace(Lower(r.rows[k].first), std::make_pair(i, k));
+            d.byLowerName.emplace(str::LowerAscii(r.type), i);
+            d.byLowerName.emplace(str::LowerAscii(r.name), i);
+            for (const std::string& a : r.alsoCalled) d.byLowerName.emplace(str::LowerAscii(a), i);
+            for (std::size_t k = 0; k < r.rows.size(); ++k) d.rowByLowerOld.emplace(str::LowerAscii(r.rows[k].first), std::make_pair(i, k));
         }
-        for (std::size_t i = 0; i < d.words.size(); ++i) d.wordByLowerKey.emplace(Lower(d.words[i].key), i);
+        for (std::size_t i = 0; i < d.words.size(); ++i) d.wordByLowerKey.emplace(str::LowerAscii(d.words[i].key), i);
         return d;
     }();
     return data;
@@ -186,8 +179,8 @@ const ComponentWords* ForType(const std::string& typeName) {
     const Data& d = Get();
     auto it = d.byType.find(typeName);
     if (it != d.byType.end()) return &d.rows[it->second];
-    const std::string lo = Lower(typeName);
-    for (const ComponentWords& r : d.rows) if (Lower(r.type) == lo) return &r;
+    const std::string lo = str::LowerAscii(typeName);
+    for (const ComponentWords& r : d.rows) if (str::LowerAscii(r.type) == lo) return &r;
     return nullptr;
 }
 
@@ -196,14 +189,14 @@ const ComponentWords* ForAnyName(const std::string& anyName) {
     std::string t = Trim(anyName);
     const std::size_t hash = t.find("##");   // an ImGui id after the label
     if (hash != std::string::npos) t = Trim(t.substr(0, hash));
-    auto rit = d.rowByLowerOld.find(Lower(t));
+    auto rit = d.rowByLowerOld.find(str::LowerAscii(t));
     if (rit != d.rowByLowerOld.end()) return &d.rows[rit->second.first];
-    auto it = d.byLowerName.find(Lower(t));
+    auto it = d.byLowerName.find(str::LowerAscii(t));
     if (it != d.byLowerName.end()) return &d.rows[it->second];
     if (!t.empty() && t.back() == ')') {
         const std::size_t open = t.rfind(" (");
         if (open != std::string::npos) {
-            it = d.byLowerName.find(Lower(Trim(t.substr(0, open))));
+            it = d.byLowerName.find(str::LowerAscii(Trim(t.substr(0, open))));
             if (it != d.byLowerName.end()) return &d.rows[it->second];
         }
     }
@@ -211,8 +204,8 @@ const ComponentWords* ForAnyName(const std::string& anyName) {
 }
 
 bool TextMatches(const std::string& text, const std::string& query) {
-    const std::string hay = Lower(text);
-    for (const std::string& w : Words(Lower(query))) if (!Contains(hay, w)) return false;
+    const std::string hay = str::LowerAscii(text);
+    for (const std::string& w : Words(str::LowerAscii(query))) if (!Contains(hay, w)) return false;
     return true;
 }
 
@@ -227,6 +220,34 @@ std::string ShownName(const std::string& typeName, bool technical, const std::st
     if (technical) return tech;
     const ComponentWords* w = ForType(typeName);
     return w ? w->name : tech;
+}
+
+namespace {
+// A name exactly as written (any case, an ImGui "##id" left off): no trailing-note fallback.
+const ComponentWords* ExactName(const std::string& text) {
+    const Data& d = Get();
+    std::string t = Trim(text);
+    const std::size_t hash = t.find("##");
+    if (hash != std::string::npos) t = Trim(t.substr(0, hash));
+    auto rit = d.rowByLowerOld.find(str::LowerAscii(t));
+    if (rit != d.rowByLowerOld.end()) return &d.rows[rit->second.first];
+    auto it = d.byLowerName.find(str::LowerAscii(t));
+    return it == d.byLowerName.end() ? nullptr : &d.rows[it->second];
+}
+}
+
+std::string HeaderTitle(const std::string& typeName, const std::string& label, bool technical) {
+    const ComponentWords* w = typeName.empty() ? nullptr : ForType(typeName);
+    auto show = [&](const ComponentWords* r) { return technical ? r->type : r->name; };
+    if (Trim(label).empty()) return w ? show(w) : typeName;
+    if (const ComponentWords* exact = ExactName(label)) return show(w ? w : exact);
+    const std::string t = Trim(label);
+    if (t.back() == ')') {
+        const std::size_t open = t.rfind(" (");
+        if (open != std::string::npos)
+            if (const ComponentWords* base = ExactName(t.substr(0, open))) return show(w ? w : base) + t.substr(open);
+    }
+    return label;
 }
 
 std::string HeaderTooltip(const std::string& typeName) {
@@ -247,7 +268,7 @@ std::string HeaderTooltip(const std::string& typeName) {
 std::string MenuRowText(const std::string& oldLabel, bool technical) {
     if (technical) return oldLabel;
     const Data& d = Get();
-    auto rit = d.rowByLowerOld.find(Lower(Trim(oldLabel)));
+    auto rit = d.rowByLowerOld.find(str::LowerAscii(Trim(oldLabel)));
     if (rit != d.rowByLowerOld.end()) return d.rows[rit->second.first].rows[rit->second.second].second;
     const ComponentWords* w = ForAnyName(oldLabel);
     return w ? w->name : oldLabel;
@@ -271,7 +292,7 @@ bool MenuRowMatches(const std::string& oldLabel, const std::string& query) {
 
 const EditorWord* FindWord(const std::string& key) {
     const Data& d = Get();
-    auto it = d.wordByLowerKey.find(Lower(key));
+    auto it = d.wordByLowerKey.find(str::LowerAscii(key));
     return it == d.wordByLowerKey.end() ? nullptr : &d.words[it->second];
 }
 
@@ -314,14 +335,14 @@ std::vector<std::string> CheckTable() {
         if (!cats.count(r.category)) bad.push_back(who + ": category '" + r.category + "' is not in the list");
         if (Words(r.description).size() > kMaxDescriptionWords) bad.push_back(who + ": description longer than " + std::to_string(kMaxDescriptionWords) + " words");
         if (Words(r.example).size() > kMaxExampleWords) bad.push_back(who + ": example longer than " + std::to_string(kMaxExampleWords) + " words");
-        const std::string key = r.category + "\n" + Lower(r.name);
+        const std::string key = r.category + "\n" + str::LowerAscii(r.name);
         auto li = labelInCat.emplace(key, r.type);
         if (!li.second) bad.push_back(who + ": name '" + r.name + "' is also used by " + li.first->second + " in " + r.category);
         std::vector<std::string> names = r.alsoCalled;
         names.push_back(r.name);
         names.push_back(r.type);
         for (const std::string& n : names) {
-            auto o = owner.emplace(Lower(n), r.type);
+            auto o = owner.emplace(str::LowerAscii(n), r.type);
             if (!o.second && o.first->second != r.type) bad.push_back("'" + n + "' names both " + o.first->second + " and " + r.type);
         }
         std::set<std::string> fieldNames;
@@ -330,9 +351,9 @@ std::vector<std::string> CheckTable() {
             if (f.label.empty() && f.tooltip.empty()) bad.push_back(who + "." + f.name + ": no label and no tooltip");
         }
         for (const auto& rw : r.rows) {
-            auto o = owner.emplace(Lower(rw.first), r.type);
+            auto o = owner.emplace(str::LowerAscii(rw.first), r.type);
             if (!o.second && o.first->second != r.type) bad.push_back("row '" + rw.first + "' names both " + o.first->second + " and " + r.type);
-            auto li2 = labelInCat.emplace(r.category + "\n" + Lower(rw.second), r.type);
+            auto li2 = labelInCat.emplace(r.category + "\n" + str::LowerAscii(rw.second), r.type);
             if (!li2.second) bad.push_back(who + ": row text '" + rw.second + "' is also used by " + li2.first->second + " in " + r.category);
         }
         std::set<std::string> basics;
@@ -342,7 +363,7 @@ std::vector<std::string> CheckTable() {
         if (!cats.count(oc.second)) bad.push_back("oldcategory " + oc.first + " goes to '" + oc.second + "', which is not in the list");
     std::set<std::string> wordKeys;
     for (const EditorWord& w : d.words) {
-        if (!wordKeys.insert(Lower(w.key)).second) bad.push_back("editor word '" + w.key + "' listed twice");
+        if (!wordKeys.insert(str::LowerAscii(w.key)).second) bad.push_back("editor word '" + w.key + "' listed twice");
         if (w.shown.empty()) bad.push_back("editor word '" + w.key + "' shows nothing");
     }
     return bad;

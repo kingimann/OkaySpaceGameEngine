@@ -81,6 +81,13 @@ bool TextMatches(const std::string& text, const std::string& query);
 /// The name to show for a part: the plain name, or `technicalName` (normally the type name) when `technical` is set
 /// or the table has no row. `technicalName` empty = the type name.
 std::string ShownName(const std::string& typeName, bool technical, const std::string& technicalName = {});
+/// The text of a part's header in the Inspector. `typeName` is the registry type (empty when the registry does not know
+/// the part), `label` the text the drawer passed. The label wins when it says something particular about this object:
+///  - it names a part exactly (plain name, type, also-called or old row text): that part's plain name (the type's row first);
+///  - it is "<a part name> (<detail>)" and the whole text names nothing ("Script (Door)"): the plain name plus " (<detail>)";
+///  - it names no part ("Hit reaction (upper body)", "Actions: Door"): the label itself.
+/// With `technical`, the type name stands where the plain name would.
+std::string HeaderTitle(const std::string& typeName, const std::string& label, bool technical);
 /// The tooltip of a part's header: description, example, and "Technical name: X (also called ...)".
 std::string HeaderTooltip(const std::string& typeName);
 

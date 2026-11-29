@@ -21,7 +21,8 @@
 //
 // Not supported (a clear error, never wrong code): arrays outside constant buffers, structs in constant buffers,
 // switch, #include, function-like macros using # or ##, the shader model 5 targets, geometry / hull / domain / compute
-// shaders, Texture2D.Load and the other texture types, integer matrices in constant buffers, packoffset.
+// shaders, texture types other than Texture2D, integer matrices in constant buffers, packoffset.
+// acos / asin / atan / atan2 use polynomial approximations from Abramowitz and Stegun (InverseTrig says which).
 #include "hlsl.hpp"
 
 #include "okay/Core/StringUtil.hpp"
@@ -553,7 +554,7 @@ enum Op {
     DP2 = 15, DP3 = 16, DP4 = 17, ELSE = 18, ENDIF = 21, ENDLOOP = 22, EQ = 24, EXP = 25, FRC = 26, FTOI = 27, FTOU = 28,
     GE = 29, IADD = 30, IF = 31, IEQ = 32, IGE = 33, ILT = 34, IMAD = 35, IMAX = 36, IMIN = 37, IMUL = 38, INE = 39,
     INEG = 40, ISHL = 41, ISHR = 42, ITOF = 43, LOG = 47, LOOP = 48, LT = 49, MAD = 50, MIN = 51, MAX = 52, MOV = 54,
-    MOVC = 55, MUL = 56, NE = 57, NOT = 59, OR = 60, RET = 62, ROUND_NE = 64, ROUND_NI = 65, ROUND_PI = 66, ROUND_Z = 67,
+    LD = 45, MOVC = 55, MUL = 56, NE = 57, NOT = 59, OR = 60, RET = 62, ROUND_NE = 64, ROUND_NI = 65, ROUND_PI = 66, ROUND_Z = 67,
     RSQ = 68, SAMPLE = 69, SAMPLE_C_LZ = 71, SAMPLE_L = 72, SQRT = 75, SINCOS = 77, UDIV = 78, ULT = 79, UGE = 80,
     UMAD = 82, UMAX = 83, UMIN = 84, USHR = 85, UTOF = 86, XOR = 87, DCL_RESOURCE = 88, DCL_CONSTANT_BUFFER = 89,
     DCL_SAMPLER = 90, DCL_INPUT = 95, DCL_INPUT_SGV = 96, DCL_INPUT_PS = 98, DCL_INPUT_PS_SGV = 99,
@@ -2017,6 +2018,63 @@ private:
         return r;
     }
 
+    // acos / asin / atan / atan2: shader model 4 has no instruction for them, so polynomial approximations from
+    // Abramowitz and Stegun, "Handbook of Mathematical Functions": 4.4.45, acos(x) = sqrt(1 - x)(a0 + a1 x + a2 x^2 +
+    // a3 x^3) for 0 <= x <= 1 (error at most 6.7e-5), and 4.4.47, atan(x) = x(c1 + c3 x^2 + ... + c9 x^8) for |x| <= 1
+    // (error at most 1e-5); the other ranges from the identities acos(-x) = pi - acos(x), asin = pi/2 - acos,
+    // atan(x) = pi/2 - atan(1/x) for x > 1, and the quadrants of atan2.
+    Value InverseTrig(const std::string& n, const std::vector<Value>& a, const Tok& at) {
+        const float kPi = 3.14159265f, kHalfPi = 1.57079633f;
+        if (n == "atan2") {
+            Arity(a, 2, at);
+        } else {
+            Arity(a, 1, at);
+        }
+        Value x = FloatArg(a[0], at);
+        Value y;
+        if (n == "atan2") {
+            y = x;  // atan2(y, x): the first argument is y
+            x = FloatArg(a[1], at);
+            Unify(y, x, Base::Float, at);
+        }
+        const Type ft = x.type;
+        auto abs = [&](const Value& v) { return Op1(MOV, v, ft, kAbs); };
+        auto horner = [&](const Value& t, std::initializer_list<float> coeffs) {  // highest power first
+            auto it = coeffs.begin();
+            Value acc = ImmFloat(*it++);
+            for (; it != coeffs.end(); ++it) acc = Op3(MAD, acc, t, ImmFloat(*it), ft);
+            return acc;
+        };
+        auto atanUnit = [&](const Value& t) {  // atan(t) for |t| <= 1
+            Value t2 = Op2(MUL, t, t, ft);
+            return Op2(MUL, t, horner(t2, {0.0208351f, -0.0851330f, 0.1801410f, -0.3302995f, 0.9998660f}), ft);
+        };
+        auto negLt = [&](const Value& v) { return Compare("<", v, ImmFloat(0.0f), at); };
+        if (n == "acos" || n == "asin") {
+            Value ax = abs(x);
+            Value r = Op2(MUL, Op1(SQRT, Op2(ADD, ImmFloat(1.0f), ax, ft, kNoMod, kNeg), ft),
+                          horner(ax, {-0.0187293f, 0.0742610f, -0.2121144f, 1.5707288f}), ft);
+            Value c = Op3(MOVC, negLt(x), Op2(ADD, ImmFloat(kPi), r, ft, kNoMod, kNeg), r, ft);
+            return n == "acos" ? c : Op2(ADD, ImmFloat(kHalfPi), c, ft, kNoMod, kNeg);
+        }
+        if (n == "atan") {
+            Value ax = abs(x);
+            Value big = Compare("<", ImmFloat(1.0f), ax, at);
+            Value t = Op3(MOVC, big, Op2(DIV, ImmFloat(1.0f), ax, ft), ax, ft);
+            Value p = atanUnit(t);
+            Value r = Op3(MOVC, big, Op2(ADD, ImmFloat(kHalfPi), p, ft, kNoMod, kNeg), p, ft);
+            return Op3(MOVC, negLt(x), Op1(MOV, r, ft, kNeg), r, ft);
+        }
+        // atan2(y, x): the angle of the smaller over the larger magnitude, then the octant and quadrant.
+        Value ax = abs(x), ay = abs(y);
+        Value mx = Op2(MAX, ax, ay, ft), mn = Op2(MIN, ax, ay, ft);
+        Value t = Op2(DIV, mn, Op2(MAX, mx, ImmFloat(1e-30f), ft), ft);
+        Value r = atanUnit(t);
+        r = Op3(MOVC, Compare("<", ax, ay, at), Op2(ADD, ImmFloat(kHalfPi), r, ft, kNoMod, kNeg), r, ft);
+        r = Op3(MOVC, negLt(x), Op2(ADD, ImmFloat(kPi), r, ft, kNoMod, kNeg), r, ft);
+        return Op3(MOVC, negLt(y), Op1(MOV, r, ft, kNeg), r, ft);
+    }
+
     Value Call(const Tok& at, std::vector<Value> a) {
         const std::string& n = at.s;
         const Type f1 = Vec(Base::Float, 1);
@@ -2116,6 +2174,7 @@ private:
             if (n == "tan") return Op2(DIV, sincos(true), sincos(false), x.type);
             return sincos(n == "sin");
         }
+        if (n == "acos" || n == "asin" || n == "atan" || n == "atan2") return InverseTrig(n, a, at);
         if (n == "lerp") {
             Arity(a, 3, at);
             Value x = a[0], y = a[1], s = a[2];
@@ -2249,9 +2308,40 @@ private:
             o.push_back(static_cast<uint32_t>(resources_[s.resource].slot));
         };
         const Type f4 = Vec(Base::Float, 4);
+        // A texel offset argument: a constant int2 in -8..7, put in the opcode's extended token (sample controls:
+        // U at bits 9-12, V at 13-16, four-bit two's complement).
+        auto offsetBits = [&](const Value& o) -> uint32_t {
+            Value c = Convert(o, Vec(Base::Int, 2), at, true);
+            if (c.file != kImm) FailAt(at, "a texel offset must be a constant", "X4532");
+            uint32_t bits = 1u;  // the extended token's type: sample controls
+            for (int k = 0; k < 2; ++k) {
+                const int32_t v = static_cast<int32_t>(c.imm[k]);
+                if (v < -8 || v > 7) FailAt(at, "a texel offset must be in -8..7", "X4532");
+                bits |= (static_cast<uint32_t>(v) & 0xFu) << (9 + 4 * k);
+            }
+            return bits;
+        };
+        auto emitWithOffset = [&](int op, std::vector<uint32_t>& o, const Value* off) {
+            if (!off) { Emit(op, 0, o); return; }
+            o.insert(o.begin(), offsetBits(*off));
+            Emit(op, 0x80000000u, o);
+        };
+        if (name == "Load") {
+            if (a.size() != 1 && a.size() != 2) FailAt(at, "'Load': wrong number of arguments", "X3013");
+            Value loc = Convert(a[0], Vec(Base::Int, 3), at, true);
+            Value r = NewTemp(f4);
+            std::vector<uint32_t> o;
+            PutDst(o, r, 0xF);
+            const int m[4] = {0, 1, 2, 2};  // x, y, and the mip level in .w (and .z)
+            PutSrc(o, loc, m);
+            texOp(o);
+            emitWithOffset(LD, o, a.size() == 2 ? &a[1] : nullptr);
+            return r;
+        }
         if (name == "Sample" || name == "SampleLevel") {
             const bool level = name == "SampleLevel";
-            if (a.size() != (level ? 3u : 2u)) FailAt(at, "'" + name + "': wrong number of arguments (texture offsets are not supported yet)", "X3013");
+            const size_t n = level ? 3u : 2u;
+            if (a.size() != n && a.size() != n + 1) FailAt(at, "'" + name + "': wrong number of arguments", "X3013");
             if (!level && !pixel_) FailAt(at, "Sample is only in pixel shaders; use SampleLevel", "X4532");
             sampler(a[0], false);
             Value uv = Convert(a[1], Vec(Base::Float, 2), at, true);
@@ -2266,7 +2356,7 @@ private:
                 const int s[4] = {0, -1, -1, -1};
                 PutSrc(o, Convert(a[2], Vec(Base::Float, 1), at, true), s, kNoMod, true);
             }
-            Emit(level ? SAMPLE_L : SAMPLE, 0, o);
+            emitWithOffset(level ? SAMPLE_L : SAMPLE, o, a.size() == n + 1 ? &a[n] : nullptr);
             return r;
         }
         if (name == "SampleCmpLevelZero") {

@@ -137,6 +137,25 @@ static const ShaderCase kCases[] = {
      "  gBias = GOOD * 0.25;\n"
      "  return float4(lo, hi * 0.1 + gBias, p.b.z * (front ? 1.0 : 0.5), i.n.z + (float)i.id * 0.01);\n"
      "}\n"},
+    {"texload", LAYOUT_NONE,
+     FULLSCREEN_VS
+     "Texture2D tex : register(t0);\n"
+     "SamplerState pointSampler : register(s0);\n"
+     "float4 PSMain(VOut i) : SV_Target {\n"
+     "  int2 c = int2(i.uv * 1.99);\n"
+     "  float4 a = tex.Load(int3(c, 0));\n"
+     "  float4 b = tex.Load(int3(0, 0, 0), int2(1, 1));\n"
+     "  float4 d = tex.Sample(pointSampler, i.uv * 0.5, int2(1, 0));\n"
+     "  return a * 0.5 + b * 0.25 + d * 0.125;\n"
+     "}\n"},
+    /* Wine's compiler has no inverse trigonometry: the test compares this one with the values it works out itself
+     * (pixel centre uv = ((x + 0.5) / 8, (y + 0.5) / 8)). */
+    {"trig", LAYOUT_NONE,
+     FULLSCREEN_VS
+     "float4 PSMain(VOut i) : SV_Target {\n"
+     "  float x = i.uv.x * 2 - 1, y = i.uv.y * 2 - 1;\n"
+     "  return float4(acos(x) * 0.25, asin(y) * 0.25 + 0.5, atan(x * 3) * 0.25 + 0.5, atan2(y, x) * 0.1 + 0.5);\n"
+     "}\n"},
 };
 /* dup-allow-end */
 #define CASE_COUNT ((int)(sizeof(kCases) / sizeof(kCases[0])))

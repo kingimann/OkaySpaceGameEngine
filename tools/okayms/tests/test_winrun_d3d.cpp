@@ -3,13 +3,15 @@
 //   1. tests/winrun_d3d/compile.c under okay-winrun: every case of cases.h compiles, the blob object behaves, and the
 //      documented failures fail (every check must pass). Under Wine it writes Wine's own blobs of the same cases.
 //   2. tests/winrun_d3d/draw.c under Wine on Xvfb: Wine's Direct3D 11 draws each case once with okay-winrun's blobs and
-//      once with Wine's; every pixel must be the same (within 1e-4).
+//      once with Wine's; every pixel must be the same (within 1e-4). The "trig" case (acos, asin, atan, atan2: Wine's
+//      compiler has none) is compared with the values this test works out with <cmath> instead.
 //   3. tests/winrun_d3d/reflect.c under Wine: D3DReflect reads okay-winrun's blobs and gives the same bindings,
 //      constant buffer layouts and signatures as for Wine's blobs.
 //   4. tests/winrun_d3d/rootsig.c under okay-winrun and under Wine: the same output, byte for byte (the serialized
 //      root signatures, their containers' checksums included).
-// The Wine runs use the suite's Wine prefix, stop its wineserver first and always get the X display (a Wine started
-// without one leaves a desktop process without graphics behind, and Direct3D then finds no device). Without MinGW the test is skipped; without
+// The Wine runs use the suite's Wine prefix. draw.c runs in a Wine virtual desktop of its own (explorer /desktop=...),
+// made with this test's X display: the prefix's ordinary desktop may have been started by another Wine program without
+// a display, and Direct3D then finds no device. Nothing of other Wine programs is stopped. Without MinGW the test is skipped; without
 // Wine or Xvfb only okay-winrun's own checks run.
 #include "check.hpp"
 #include "winrun_check.hpp"
@@ -81,9 +83,10 @@ int main() {
     }
     const std::string disp = StartXvfb(kDir, "640x480x24");
     const std::string env = WineEnv(disp);
-    // The prefix's wineserver (and its desktop process) from an earlier test may have no display: stop it.
-    const std::string server = wine.substr(0, wine.rfind('/')) + "/wineserver";
-    Shell(env + " " + server + " -k >/dev/null 2>&1; " + env + " " + server + " -w >/dev/null 2>&1");
+    auto draw = [&](const std::string& tag) {
+        Shell("cd " + kDir + " && " + env + " timeout 300 " + wine + " explorer /desktop=okayms-d3d,640x480 cmd /c \"draw.exe " + tag +
+              " > draw." + tag + ".out\" 2>draw." + tag + ".err");
+    };
 
     // Wine's own blobs of the same cases (its compiler's message format differs from Microsoft's, so its exit code is
     // not checked; the blobs are).
@@ -91,14 +94,27 @@ int main() {
 
     // 2. Wine's Direct3D 11 draws both.
     ++tests;
-    Shell("cd " + kDir + " && " + env + " timeout 300 " + wine + " draw.exe wine >draw.wine.out 2>draw.wine.err");
-    Shell("cd " + kDir + " && " + env + " timeout 300 " + wine + " draw.exe own >draw.own.out 2>draw.own.err");
+    draw("wine");
+    draw("own");
     const std::string wineDraw = Slurp(kDir + "/draw.wine.out"), ownDraw = Slurp(kDir + "/draw.own.out");
     if (wineDraw.find("no device") != std::string::npos || wineDraw.empty()) {
         std::printf("Wine's Direct3D 11 has no device here: drawing not compared (%s)\n", wineDraw.c_str());
     } else {
         const auto w = Pixels(wineDraw), o = Pixels(ownDraw);
-        CHECK(tally, w.size() == 8);
+        CHECK(tally, w.size() == 9);  // every case but "trig"
+        {
+            // trig: float4(acos(x) / 4, asin(y) / 4 + 0.5, atan(3x) / 4 + 0.5, atan2(y, x) / 10 + 0.5) at each pixel centre.
+            auto it = o.find("trig");
+            double worst = it == o.end() || it->second.size() != 256 ? 1e9 : 0;
+            for (int py = 0; worst < 1e9 && py < 8; ++py)
+                for (int px = 0; px < 8; ++px) {
+                    const double x = (px + 0.5) / 8 * 2 - 1, y = (py + 0.5) / 8 * 2 - 1;
+                    const double want[4] = {std::acos(x) / 4, std::asin(y) / 4 + 0.5, std::atan(3 * x) / 4 + 0.5, std::atan2(y, x) / 10 + 0.5};
+                    for (int c = 0; c < 4; ++c) worst = std::max(worst, std::fabs(it->second[(py * 8 + px) * 4 + c] - want[c]));
+                }
+            CHECK(tally, worst <= 1e-4);
+            std::printf("draw.c: acos, asin, atan and atan2 within %g of <cmath> (allowed 1e-4)\n", worst);
+        }
         int same = 0;
         for (const auto& kv : w) {
             auto it = o.find(kv.first);
@@ -119,7 +135,7 @@ int main() {
     ++tests;
     {
         std::string ownFiles, wineFiles;
-        for (const char* c : {"position", "interpolate", "cbuffer", "texture", "math", "control", "matrix", "structs"}) {
+        for (const char* c : {"position", "interpolate", "cbuffer", "texture", "math", "control", "matrix", "structs", "texload"}) {
             ownFiles += std::string(" ") + c + ".own.vs " + c + ".own.ps";
             wineFiles += std::string(" ") + c + ".wine.vs " + c + ".wine.ps";
         }

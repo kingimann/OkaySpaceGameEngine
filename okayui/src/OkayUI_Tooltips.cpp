@@ -139,6 +139,7 @@ void EndTooltip() {
     const float pad = g_look ? 8.0f : 6.0f;
     if (!box.any || t.discard) {         // nothing to show: drop whatever was drawn
         g_onv = t.startV; g_oni = t.startI; g_novSpans = t.spanBase;
+        fontRunsRewind(true, g_onv);
     } else {
         // A text row is rowH tall (the text plus padding of its own), so the vertical inset is what is left of `pad` after that
         // padding: a one-line tooltip then has the same box as SetTooltip.

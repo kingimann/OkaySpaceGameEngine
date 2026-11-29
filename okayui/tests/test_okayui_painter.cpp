@@ -508,5 +508,43 @@ int main() {
         }
         UI::UseLauncherLook(false);
     }
+    {   // Round 9: a font texture is shared with the host's own text drawing (engine/src/UI/UIRenderer.cpp asks the painter for the
+        // same face, okay::platform::Painter::FontAtlas, and leaves its colour and alpha mod at the last text colour). At 150% the editor's
+        // OkayUI text then came out faint (software painter) or not at all (OpenGL). FrameDrawer must draw the same picture whatever mod
+        // a font texture was left with.
+        Reset();
+        UI::UseLauncherLook(true); UI::Style().caretBlink = false;
+        Sim sim(420, 200);
+        auto ui = [] {
+            UI::SetNextWindowPos(UI::Vec2{0, 0}); UI::SetNextWindowSize(UI::Vec2{420, 200});
+            if (UI::Begin("Projects##mod", nullptr, UI::Window_NoTitleBar)) {
+                UI::Text("Open a project");
+                UI::Text("Recent projects: none yet");
+            }
+            UI::End();
+        };
+        auto fontCmds = [] { int n = 0; const UI::DrawData& d = UI::GetDrawData(); for (int i = 0; i < d.cmdCount; ++i) if (UI::FallbackFontOf(d.cmds[i].texture)) ++n; return n; };
+        for (float sc : {2.37f, 1.5f, 1.9f, 2.9f, 3.3f}) {   // a scale between the atlas's baked sizes: drawn with the TrueType face baked at that size
+            UI::Style().textScale = sc;
+            sim.Frames(2, ui);
+            if (fontCmds() > 0) break;
+        }
+        auto sw = UI::soft::CreateBitmapPainter(420, 200);
+        CHECK(sw != nullptr);
+        if (sw) {
+            const Bitmap clean = ViaPainter(*sw, 420, 200);
+            const UI::DrawData& dd = UI::GetDrawData();
+            int fonts = 0;
+            for (int i = 0; i < dd.cmdCount; ++i)
+                if (okay::TtfFont* f = UI::FallbackFontOf(dd.cmds[i].texture))
+                    if (ui2d::Tex t = sw->FontAtlas(f)) { sw->SetTextureColorMod(t, 40, 40, 40); sw->SetTextureAlphaMod(t, 20); ++fonts; }
+            CHECK(fonts > 0);                                            // the text really went through a font texture
+            const Bitmap after = ViaPainter(*sw, 420, 200);
+            const double d = DiffShare(clean, after, 0);
+            if (d > 0.0) std::cout << "  a font texture's leftover mod changed " << d * 100 << " % of the picture\n";
+            CHECK(d == 0.0);
+        }
+        UI::UseLauncherLook(false);
+    }
     TEST_MAIN_RESULT();
 }

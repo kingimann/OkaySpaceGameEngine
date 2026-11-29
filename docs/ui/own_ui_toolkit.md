@@ -3863,3 +3863,35 @@ the same three scales. Pictures are outside the repository.
   the running editor (the Tab order itself is covered by the headless tests above).
 
 **Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU.
+
+## 40. Round 9: the editor's text at 150%, text drawn before its atlas grows (2026-11-28)
+
+| Item | What was wrong | Change | Test |
+|---|---|---|---|
+| At 150% most of the editor's text was faint (software painter) or not drawn (OpenGL); round 8 found it, section 39 | the painter keeps one texture per font face (`okay::platform::Painter::FontAtlas`), shared by OkayUI's `FrameDrawer` and the engine's own UI text (`engine/src/UI/UIRenderer.cpp`). The engine text sets that texture's colour and alpha mod to its text colour and leaves them; `FrameDrawer` then drew OkayUI's text through the leftover mod. At 150% both draw with the same face (Roboto baked at 24 px); at 100% and 125% OkayUI's text comes from its own prebuilt atlas, so it did not show | `FrameDrawer` sets a font texture's colour and alpha mod to white before drawing with it: OkayUI's text is tinted by its vertex colours only | `okayui_painter` "a font texture's leftover mod" (2.4% of the picture changed before); in the running editor at 150% (Xvfb, OpenGL and software painter) the text is drawn |
+| The first frame that draws a new size or new letters drew the earlier text of that frame from the wrong place | text drawn with a TrueType face divides each glyph's pixel corners by the face's atlas size at that moment; a later string that bakes new glyphs can make the atlas bigger (wider, then taller; glyphs keep their pixel spot) | each run of such text notes its vertices and the atlas size it used (`noteFontRun`); before the overlay is merged at the end of the frame, runs whose atlas grew have their texture coordinates rescaled (`fixFontRuns`). The places that take the vertex batch back (a hidden window's measuring pass, `EndCapture`, a discarded tooltip) forget the notes past that point (`fontRunsRewind`) | `okayui_windows` `TestTextBeforeAtlasGrowth` (5909 pixels differed between the first and second frame before) |
+
+**Audit (Linux, Xvfb 1280 x 800, the own platform backend, OpenGL on Mesa's software rasteriser and the software painter).**
+The editor at 150% (OpenGL and the software painter): every label is drawn after the fix. The launcher's 18 pages after sign-in
+(the demo user, `OKAY_UI_DEMO_USER`, `OKAY_UI_DEMO_TAB`) at 100%, 125% and 150%: at 150% six places ran past the right edge and
+were fixed in the launcher (below); 100% and 125% were clean before and after.
+
+| Launcher place at 150% | What was wrong | Change |
+|---|---|---|
+| Account: the hero's stat chips | the row was wider than the card; the friend code ran off it | measured first and fitted with `okay::launcherlayout::FitChipRow` (`launcher/PageLayout.hpp`); a narrowed chip cuts its small line with "..." (`okaypanels::HierEllipsize`); `test_launcher_page_layout` failed first |
+| Versions, Command line: the page description | `sectionHeader` drew it on one line, cut mid-word | wrapped at the page's edge |
+| Settings > Appearance: the design note | one line, cut mid-word | wrapped |
+| Admin: the sub-tabs | one hand-drawn row past the page | `okay::launcherlayout::Flow`: a second row |
+| Multiplayer: the header, party card, friend rows, match bar, server buttons | fixed offsets (`right - 566`, `- 290`, `- 360`, `- 236`, `- 410`) and two unscaled button sizes | the rows are placed by their `FitButtonW` widths (`okl::ButtonRowW`, `launcher/NavIcons.hpp`); the header goes under the title when it does not fit (`SplitHeader`) |
+
+The launcher's wrap and placement changes have no unit test of their own (they are drawing code inside the page functions); they
+were checked by pictures before and after at the three scales. Fixed offsets that place only short labels or counters were left
+(`launcher/main.cpp` lines with `GetContentRegionMax().x - 70 .. - 250`).
+
+Also in this round, asked by the owner: the Script Editor, Visual Script and Browser programs carry the OkaySpace icon on their window
+(`okayuihost::platform::OpenWindow` calls `okay::SetAppIcon`; test `program_window_icon`, failed first) and in their Windows exe
+(`okay_win_version(... ICON ...)`, unverified until the Windows build); the Visual Script window's Add Block list is the Blocks tab
+of its right pane, which is roomier (feature map 14.1.12).
+
+**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU. `EndCapture` hands out its vertices before the
+end of the frame, so captured text drawn before a growth in the same frame is not rescaled (the next frame is right).

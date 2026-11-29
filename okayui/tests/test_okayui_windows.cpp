@@ -3,6 +3,7 @@
 // mouse frames through the test kit Sim, pixel checks through the software backend.
 #include "test_framework.hpp"
 #include "OkayUITestKit.hpp"
+#include "okay/Graphics/TtfFont.hpp"
 #include "okay/UI/OkayUIDock.hpp"
 #include "okay/UI/OkayUICompat.hpp"   // Window_MenuBar
 #include "okay/UI/OkayUIInternals.hpp"   // GetDockHostDrawList
@@ -1953,6 +1954,60 @@ void TestTallModalText() {
     }
 }
 
+// Round 9: the editor at 150% drew most of its text faint (software painter) or not at all (OpenGL). A TrueType face drawn sharp is
+// baked at the size it is drawn; its first frame bakes glyphs as the text arrives, and when a later string needs more room the atlas
+// grows. Text drawn before the growth had its UVs divided by the old atlas size, so it sampled the wrong place. The first frame at a
+// size never drawn before must look exactly like the second.
+void TestTextBeforeAtlasGrowth() {
+    RUN_SUITE("windows: text drawn before the glyph atlas grows in the same frame keeps its letters");
+    Reset();
+    Sim sim(900, 520);
+    UI::UseLauncherLook(true);
+    UI::Style().textScale = 2.37f;   // a size no other test draws: its face is baked fresh in the first frame
+    auto ui = [&] {
+        UI::SetNextWindowPos(V(0, 0), UI::Cond_Always); UI::SetNextWindowSize(V(900, 520), UI::Cond_Always);
+        if (UI::Begin("Growth##atlas", nullptr, UI::Window_NoTitleBar)) {
+            UI::Text("First line, drawn before the atlas grows");
+            // then hundreds of letters the face has not baked yet (Latin-1, Greek, Cyrillic): its atlas has to grow while the frame is built
+            static char lines[12][256];
+            static bool made = false;
+            if (!made) {
+                made = true;
+                unsigned cp = 0xC0;
+                for (auto& l : lines) {
+                    int n = 0;
+                    for (int k = 0; k < 40; ++k, ++cp) {
+                        if (cp == 0xD7 || cp == 0xF7) ++cp;
+                        if (cp == 0x100) cp = 0x391;
+                        if (cp == 0x3A2) ++cp;
+                        if (cp == 0x3CA) cp = 0x410;
+                        l[n++] = (char)(0xC0 | (cp >> 6)); l[n++] = (char)(0x80 | (cp & 0x3F));
+                    }
+                    l[n] = 0;
+                }
+            }
+            for (const auto& l : lines) UI::TextUnformatted(l);
+        }
+        UI::End();
+    };
+    sim.Frame(ui);
+    {   // the text went through a TrueType face, and that face's atlas grew while the frame was built
+        const UI::DrawData& d = UI::GetDrawData();
+        okay::TtfFont* face = nullptr;
+        for (int i = 0; i < d.cmdCount && !face; ++i) face = UI::FallbackFontOf(d.cmds[i].texture);
+        CHECK(face != nullptr);
+    }
+    const Bitmap first = sim.Draw(0, 0, 0);
+    sim.Frame(ui);
+    const Bitmap& second = sim.Draw(0, 0, 0);
+    int differ = 0;
+    // the text, not the scrollbar at the right edge (it shows from the second frame, once the content's height is known)
+    for (int y = 0; y < first.h; ++y) for (int x = 0; x < first.w - 40; ++x) if (PixelAt(first, x, y) != PixelAt(second, x, y)) ++differ;
+    CHECK(differ == 0);
+    if (differ) std::fprintf(stderr, "  %d pixels differ between the first and the second frame\n", differ);
+    UI::UseLauncherLook(false);
+}
+
 int main() {
     TestOcclusion();
     TestDrawOrder();
@@ -1995,5 +2050,6 @@ int main() {
     TestDialogDefaultButton();
     TestFixedModalFitsRow();
     TestTallModalText();
+    TestTextBeforeAtlasGrowth();
     TEST_MAIN_RESULT();
 }

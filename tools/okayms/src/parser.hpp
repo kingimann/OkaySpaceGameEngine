@@ -4147,6 +4147,7 @@ struct Parser {
     bool parse_unary(Node* out);
     bool parse_typeid(Node* out);
     bool parse_uuidof(Node* out);
+    bool parse_type_or_expr_operand(const char* what, Type* ty, Node* inner, bool* was_expr);
     bool skip_stmt();
     bool parse_type_trait(Node* out);
     bool parse_postfix(Node* out);

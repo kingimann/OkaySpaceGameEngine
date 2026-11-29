@@ -36,11 +36,12 @@ struct NewsRig {
     float H;
     Sim sim;
     S::WhatsNewModel model = News();
+    S::WhatsNewState state;
     S::WhatsNewResult res;
     explicit NewsRig(float h = 560) : H(h), sim(760, h) { Reset(); UI::UseLauncherLook(true); UI::Style().caretBlink = false; }
     ~NewsRig() { UI::UseLauncherLook(false); }
     // inset like the launcher page, whose own window has padding
-    void Frame() { sim.Frame([&] { res = S::DrawWhatsNew(model, 16, 12, 760 - 32, H - 24); }); }
+    void Frame() { sim.Frame([&] { res = S::DrawWhatsNew(model, state, 16, 12, 760 - 32, H - 24); }); }
     void Frames(int n) { for (int i = 0; i < n; ++i) Frame(); }
     // Click the centre of a rectangle; the result of the frame the click is released in is returned.
     S::WhatsNewResult Click(const UI::Rect& r) {
@@ -156,15 +157,80 @@ int main() {
             CHECK(r.Click(r.res.updateButton).checkForUpdates);
         }
     }
-    {   // earlier releases: the first starts open, a click folds it (fewer shapes), a click again opens it
+    {   // earlier releases: folded to start with (one line each), a click opens one (more shapes), a click again folds it
         NewsRig r(900);
         r.Frames(3);
+        const int folded = UI::GetDrawData().vertexCount;
+        CHECK(r.res.openedVersions.size() == 1 && r.res.openedVersions[0] == "v2.860.0");   // only the newest shows its notes
+        r.Click(r.res.firstEarlierHeader);
         const int open = UI::GetDrawData().vertexCount;
+        CHECK(open > folded);
+        CHECK(r.res.openedVersions.size() == 2 && r.res.openedVersions[1] == "v2.859.0");
         r.Click(r.res.firstEarlierHeader);
-        const int closed = UI::GetDrawData().vertexCount;
-        CHECK(closed < open);
-        r.Click(r.res.firstEarlierHeader);
-        CHECK(UI::GetDrawData().vertexCount == open);
+        CHECK(UI::GetDrawData().vertexCount == folded);
+    }
+    {   // the New badge: a release not opened yet carries one (the picture differs from the same page without it)
+        NewsRig a, b;
+        b.model.releases[0].isNew = true;
+        a.Frames(3); b.Frames(3);
+        CHECK(UI::DroppedGeometry() == 0);
+        const Bitmap pa = a.sim.Draw(kHostBg[0], kHostBg[1], kHostBg[2]);
+        const Bitmap pb = b.sim.Draw(kHostBg[0], kHostBg[1], kHostBg[2]);
+        CHECK(pa.rgba != pb.rgba);
+    }
+    {   // a date shows under the version; the page keeps the full text of every bullet (nothing is dropped from a long list)
+        NewsRig r(900);
+        r.model.releases[0].date = "2026-11-24";
+        r.model.releases[0].notes.clear();
+        for (int i = 0; i < 40; ++i) r.model.releases[0].notes.push_back("Note number " + std::to_string(i));
+        r.Frames(3);
+        CHECK(r.res.bulletsShown == 40);
+        CHECK(UI::DroppedGeometry() == 0);
+    }
+    {   // the search: typing narrows the page to the releases and bullets that match, opens them, and clearing it brings everything back
+        NewsRig r(900);
+        r.Frames(3);
+        CHECK(r.res.searchField.w > 0 && r.res.releasesListed == 3);
+        r.sim.Move(CenterX(r.res.searchField), CenterY(r.res.searchField)); r.Frame(); r.sim.Down(); r.Frame(); r.sim.Up(); r.Frame();
+        r.sim.Type("delete"); r.Frames(3);
+        CHECK(std::strcmp(r.state.search, "delete") == 0);
+        CHECK(r.res.releasesListed == 1 && r.res.bulletsShown == 1);   // "Account: delete my account", in v2.859.0, opened for the search
+        CHECK(r.res.openedVersions.size() == 1 && r.res.openedVersions[0] == "v2.859.0");
+        r.state.search[0] = '\0'; r.Frames(3);
+        CHECK(r.res.releasesListed == 3);
+        CHECK(r.res.openedVersions.size() == 1);   // folded again
+        std::strcpy(r.state.search, "zzzz"); r.Frames(3);
+        CHECK(r.res.releasesListed == 0 && r.res.bulletsShown == 0);
+        std::strcpy(r.state.search, "v2.858"); r.Frames(3);
+        CHECK(r.res.releasesListed == 1 && r.res.bulletsShown == 1);   // the version matched: all its notes show
+    }
+    {   // the built-in highlights (no fetched notes) offer no search box
+        NewsRig r;
+        r.model.releases.clear(); r.model.releases.push_back({"Highlights", {"One"}}); r.model.placeholder = true;
+        r.Frames(3);
+        CHECK(r.res.searchField.w == 0);
+    }
+    {   // sections inside a release's notes read as headings ("New", "Fixed") and every bullet still shows
+        NewsRig r(900);
+        r.model.releases[0].notes = {"New: a dark theme", "Fixed a crash", "Browser: tabs"};
+        r.Frames(3);
+        CHECK(r.res.bulletsShown == 3);
+    }
+    {   // test builds: the list, the search over it, and the empty result
+        NewsRig r(900);
+        r.model.showSections = true; r.model.section = 1; r.model.testView = S::WhatsNewModel::TestView::List;
+        r.model.testBuilds.push_back({"v2.904.0.3", "2026-11-25", "claude/launcher-ui-1", "Marketplace redone", false});
+        r.model.testBuilds.push_back({"v2.904.0.2", "2026-11-24", "claude2/work", "Ragdoll joints", true});
+        r.model.testNotes = {"Launcher: Marketplace cards", "Launcher: Community toolbar"};
+        r.Frames(3);
+        CHECK(r.res.releasesListed == 2 && r.res.bulletsShown == 2 && r.res.searchField.w > 0);
+        std::strcpy(r.state.search, "ragdoll"); r.Frames(3);
+        CHECK(r.res.releasesListed == 1);
+        std::strcpy(r.state.search, "community"); r.Frames(3);
+        CHECK(r.res.releasesListed == 1 && r.res.bulletsShown == 1);   // the newest build's change list matched
+        std::strcpy(r.state.search, "nothing like it"); r.Frames(3);
+        CHECK(r.res.releasesListed == 0);
+        CHECK(UI::DroppedGeometry() == 0);
     }
     {   // many releases and long notes: no geometry dropped, the page scrolls instead of growing past its area
         NewsRig r;
@@ -179,7 +245,8 @@ int main() {
     {   // the page is a real window of the app: a hosted rectangle smaller than the page still clips to itself
         Reset(); UI::UseLauncherLook(true); UI::Style().caretBlink = false;
         Sim sim(760, 560);
-        sim.Frames(3, [&] { S::DrawWhatsNew(News(), 100, 80, 400, 300); });
+        S::WhatsNewState hostedState;
+        sim.Frames(3, [&] { S::DrawWhatsNew(News(), hostedState, 100, 80, 400, 300); });
         const Bitmap b = sim.Draw(12, 14, 20);
         CHECK(CountNot(b, 0, 0, 760, 79, Rgba(12, 14, 20)) == 0);            // nothing above the rectangle
         CHECK(CountNot(b, 0, 0, 99, 560, Rgba(12, 14, 20)) == 0);            // nothing left of it

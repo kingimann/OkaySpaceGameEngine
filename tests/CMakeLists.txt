@@ -5753,3 +5753,8 @@ add_executable(test_editor_preview_framing test_editor_preview_framing.cpp)   # 
 target_include_directories(test_editor_preview_framing PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 target_link_libraries(test_editor_preview_framing PRIVATE okay::engine)
 add_test(NAME editor_preview_framing COMMAND test_editor_preview_framing)
+# What's New pure parts: the release-notes parser (shared/ReleaseNotes.hpp), news.cfg with its "seen" marks (launcher/NewsFile.hpp) and the fold state.
+add_executable(test_release_notes test_release_notes.cpp)
+target_include_directories(test_release_notes PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared)
+target_compile_features(test_release_notes PRIVATE cxx_std_17)
+add_test(NAME release_notes COMMAND test_release_notes)

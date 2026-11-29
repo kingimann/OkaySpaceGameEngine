@@ -1240,7 +1240,6 @@ struct Parser {
         std::string symbol;
         std::string target;
         int adj = 0;
-        bool rdx = false;
         int vslot = -1;  // a virtual call thunk (Round 31): the slot, and the table pointer's offset in the object
         int vptr = 0;
     };
@@ -1267,6 +1266,7 @@ struct Parser {
         ft.params.push_back(self);
         for (const Type& p : params) ft.params.push_back(p);
         ft.vararg = vararg;
+        ft.member = true;
         Type t;
         t.base = 1;
         t.pointers = 1;
@@ -1338,7 +1338,6 @@ struct Parser {
         t.vslot = m.slot;
         const int vf = find_field_named(def, "__vptr");
         t.vptr = vf >= 0 ? def.fields[static_cast<size_t>(vf)].offset : 0;
-        t.rdx = m.ret.base == 3 && m.ret.pointers == 0 && !m.ret.is_ref && !m.ret.is_array() && !fits_register(m.ret);
         thunks.push_back(t);
         return sym;
     }
@@ -6307,7 +6306,7 @@ struct Parser {
                 const int obj = (o.x_vb < 0 ? 0 : off_of(o.x_vb)) + o.rel;
                 const std::string& owner_sym =
                     o.owner == self ? def->symname() : structs[static_cast<size_t>(o.owner)].symname();
-                st.slots[j] = st.off == obj ? o.target : adjustor_thunk_for(owner_sym, o.access, o.target, st.off - obj, o.rdx);
+                st.slots[j] = st.off == obj ? o.target : adjustor_thunk_for(owner_sym, o.access, o.target, st.off - obj);
             }
         }
         def->vbptr_stores.clear();
@@ -6446,8 +6445,6 @@ struct Parser {
                     o.target = target;
                     o.owner = self;
                     o.access = m.access;
-                    o.rdx = m.name != "<dtor>" && m.ret.base == 3 && m.ret.pointers == 0 && !m.ret.is_ref &&
-                            !m.ret.is_array() && !fits_register(m.ret);
                 }
         for (const auto& ov : sec_overrides)
             for (StructDef::SecTable& st : def->sec_tables)
@@ -6463,17 +6460,14 @@ struct Parser {
     // subobject at `adj`; the thunk subtracts adj and jumps to `target`, the function of the whole class. Its name is
     // the target's with the access letter replaced by W (public), O (protected) or G (private) and the adjustment as a
     // decorated number, as Microsoft decorates virtual adjustor thunks. One per file (an internal symbol).
+    // `this` is always the first argument (RCX): a member function's hidden result pointer comes after it (Round 41).
     std::string adjustor_thunk(const StructDef& def, const Method& m, const std::string& target, int adj) {
-        // A class result returned through memory: its address is the first argument and this the second.
-        const bool rdx = m.name != "<dtor>" && m.ret.base == 3 && m.ret.pointers == 0 && !m.ret.is_ref &&
-                         !m.ret.is_array() && !fits_register(m.ret);
-        return adjustor_thunk_for(def.symname(), m.access, target, adj, rdx);
+        return adjustor_thunk_for(def.symname(), m.access, target, adj);
     }
     // The same from the parts (Round 40: a virtual base's slot is made again by each class derived further, where only
     // the overrider's class, access and symbol are kept). A negative adjustment (the overrider's object is after the
     // table's subobject, as a virtual base can be) is decorated with '?' in front, as Microsoft writes a negative number.
-    std::string adjustor_thunk_for(const std::string& owner_sym, char member_access, const std::string& target, int adj,
-                                   bool rdx) {
+    std::string adjustor_thunk_for(const std::string& owner_sym, char member_access, const std::string& target, int adj) {
         std::string sym = target;
         const std::string scope = "@" + owner_sym + "@@";
         const size_t at_scope = sym.find(scope);
@@ -6499,7 +6493,6 @@ struct Parser {
         t.symbol = sym;
         t.target = target;
         t.adj = adj;
-        t.rdx = rdx;
         thunks.push_back(t);
         return sym;
     }
@@ -7721,6 +7714,7 @@ struct Parser {
         if (!m.is_static) {
             fn.params.push_back(self_ptr);
             fn.param_names.push_back("this");
+            fn.member = true;
         }
         for (size_t i = 0; i < m.params.size(); ++i) {
             fn.params.push_back(m.params[i]);
@@ -7789,6 +7783,7 @@ struct Parser {
         self_ptr.pointers = 1;
         fn.params.push_back(self_ptr);
         fn.param_names.push_back("this");
+        fn.member = true;
         Type flag;
         flag.base = 1;
         flag.is_unsigned = true;
@@ -8902,6 +8897,7 @@ struct Parser {
         probe.ret.base = 0;
         probe.ret_ref = false;
         probe.sret = false;
+        probe.sret_small = false;
         const bool saved_probe = lam_probe;
         const bool saved_seen = lam_probe_seen;
         const Type saved_type = lam_probe_type;
@@ -8956,7 +8952,7 @@ struct Parser {
                 fr.is_ref = true;
             }
         }
-        fn->sret = fn->ret.base == 3 && fn->ret.pointers == 0 && !fits_register(fn->ret);
+        fn->set_result(fits_register(fn->ret));
         return true;
     }
 
@@ -9014,7 +9010,7 @@ struct Parser {
         scope_parent.push_back(0);
         cur_class = cls;
         std::vector<Local> locals;
-        if (fn->sret) {
+        if (fn->sret || fn->sret_small) {
             Local hidden;
             hidden.name = "__sret";
             hidden.type.pointers = 1;
@@ -9148,9 +9144,10 @@ struct Parser {
                 ft.params[i].is_ref = true;
             }
         ft.vararg = fn->vararg;
+        ft.member = fn->member;
         fn->func_id = static_cast<int>(func_types.size());
         func_types.push_back(ft);
-        fn->sret = fn->ret.base == 3 && fn->ret.pointers == 0 && !fits_register(fn->ret);
+        fn->set_result(fits_register(fn->ret));
     }
 
 
@@ -11937,6 +11934,7 @@ struct Parser {
                 if (!m.is_static) {
                     fn.params.push_back(self_ptr);
                     fn.param_names.push_back("this");
+                    fn.member = true;
                 }
                 for (size_t i = 0; i < m.params.size(); ++i) {
                     fn.params.push_back(m.params[i]);
@@ -12007,7 +12005,6 @@ struct Parser {
             fn.is_static = true;
             fn.thunk_target = t.target;
             fn.thunk_adj = t.adj;
-            fn.thunk_rdx = t.rdx;
             fn.thunk_vslot = t.vslot;
             fn.thunk_vptr = t.vptr;
             funcs.push_back(std::move(fn));

@@ -6,9 +6,11 @@
 
 namespace okayms {
 namespace compiler {
+// The most argument slots a call in the body passes: one more than its operands, for a hidden result pointer (Round 41:
+// before, a call with four arguments and a hidden pointer wrote its fifth slot past the outgoing area).
 int count_args(const Node& node) {
     int m = 0;
-    if (node.kind == Node::Call) m = static_cast<int>(node.kids.size());
+    if (node.kind == Node::Call) m = static_cast<int>(node.kids.size()) + 1;
     for (const Node& kid : node.kids) m = std::max(m, count_args(kid));
     return m;
 }
@@ -110,14 +112,14 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
     };
     for (FuncDecl& fn : funcs) {
         if (!fn.defined || (fn.thunk_target.empty() && fn.thunk_vslot < 0)) continue;
-        // An adjustor thunk (Round 29): sub rcx (or rdx), imm32; jmp target. The register holds the address of a base
-        // subobject; the target wants the address of the whole class.
+        // An adjustor thunk (Round 29): sub rcx, imm32; jmp target. rcx holds the address of a base subobject; the target
+        // wants the address of the whole class.
         const uint32_t start = static_cast<uint32_t>(gen.text.size());
         if (fn.thunk_vslot >= 0) {
-            // A virtual call thunk (Round 31): mov rax, [rcx + vptr] (or rdx); jmp qword [rax + slot * 8].
+            // A virtual call thunk (Round 31): mov rax, [rcx + vptr]; jmp qword [rax + slot * 8].
             gen.b(0x48);
             gen.b(0x8B);
-            gen.b(fn.thunk_rdx ? 0x82 : 0x81);
+            gen.b(0x81);
             gen.u32(static_cast<uint32_t>(fn.thunk_vptr));
             gen.b(0xFF);
             gen.b(0xA0);
@@ -129,7 +131,7 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         }
         gen.b(0x48);
         gen.b(0x81);
-        gen.b(fn.thunk_rdx ? 0xEA : 0xE9);
+        gen.b(0xE9);
         gen.u32(static_cast<uint32_t>(fn.thunk_adj));
         gen.b(0xE9);
         gen.relocs.push_back({0, static_cast<uint32_t>(gen.text.size()), fn.thunk_target, kRelAmd64Rel32});
@@ -326,10 +328,11 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
             gen.b(0xEC);
             gen.b(static_cast<uint8_t>(frame));
         }
-        if (fn.sret) {
+        if (fn.sret || fn.sret_small) {
+            // The hidden result pointer: rcx, or rdx after a member function's `this` (Round 41). mov [rbp+off], rcx/rdx.
             gen.b(0x48);
             gen.b(0x89);
-            gen.b(0x8D);
+            gen.b(hidden_slot(fn.member) == 0 ? 0x8D : 0x95);
             gen.disp(fn.sret_off);
         }
         if (fn.vararg) {
@@ -356,7 +359,7 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         gen.continue_stack.clear();
         gen.current = &fn;
         for (int p = 0; p < fn.nparams; ++p) {
-            const int reg = p + (fn.sret ? 1 : 0);
+            const int reg = fn.slot_of(p);
             if (reg >= 4) {
                 // The fifth and later arguments are on the caller's stack, above the return address, the 32-byte
                 // home area and the registers this function pushed first ([x64 calling convention]).
@@ -440,7 +443,7 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         for (int p = 0; p < fn.nparams; ++p) {
             const Local& local = fn.locals[static_cast<size_t>(fn.param_base + p)];
             if (local.reg == 0) continue;
-            const int src = p + (fn.sret ? 1 : 0);
+            const int src = fn.slot_of(p);
             if (src >= 4) {
                 gen.load_local_reg(local);  // a parameter kept in a register: from its stack copy
                 continue;

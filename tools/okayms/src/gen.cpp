@@ -586,6 +586,22 @@ bool Gen::gen_stmt(const Node& node) {
         }
         if (!node.kids.empty() && !gen_expr(node.kids[0])) return false;
         if (current != nullptr && !node.kids.empty()) convert(last_type, current->ret);
+        if (current != nullptr && current->sret_small) {
+            // A member function's small class (Round 41): its bytes, in rax, go to the hidden pointer, which is returned.
+            // mov rcx, [rbp+sret]; mov [rcx], al/ax/eax/rax; mov rax, rcx.
+            const int bytes = size_of(current->ret);
+            b(0x48);
+            b(0x8B);
+            b(0x8D);
+            disp(current->sret_off);
+            if (bytes == 2) b(0x66);
+            else if (bytes == 8) b(0x48);
+            b(bytes == 1 ? 0x88 : 0x89);
+            b(0x01);
+            b(0x48);
+            b(0x89);
+            b(0xC8);
+        }
         epilogue();
         return true;
     }

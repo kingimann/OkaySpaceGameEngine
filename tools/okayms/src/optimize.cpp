@@ -194,8 +194,7 @@ void inline_node(Node* node, const std::vector<FuncDecl>& funcs) {
         const FuncDecl* fn = nullptr;
         for (const FuncDecl& item : funcs)
             if (item.name == node->text && item.defined) fn = &item;
-        const bool simple = fn != nullptr && !fn->vararg && !fn->sret &&
-                            (fn->param_names.empty() || fn->param_names[0] != "this") &&
+        const bool simple = fn != nullptr && !fn->vararg && !fn->sret && !fn->member &&
                             static_cast<int>(node->kids.size()) == fn->nparams &&
                             static_cast<int>(fn->locals.size()) == fn->nparams;
         bool args_ok = simple;
@@ -314,7 +313,7 @@ bool try_inline_stmt(Node* stmt, FuncDecl* caller, const std::vector<FuncDecl>& 
         if (item.name == call->text && item.defined) fn = &item;
     if (fn == nullptr || fn->vararg || fn->sret || static_cast<int>(call->kids.size()) != fn->nparams) return false;
     // Member functions are not inlined: their body names this->field.
-    if (!fn->param_names.empty() && fn->param_names[0] == "this") return false;
+    if (fn->member) return false;
     // A reference parameter or result is not a plain value: the body would read the address as the value.
     if (fn->ret_ref) return false;
     for (bool is_ref : fn->param_ref)

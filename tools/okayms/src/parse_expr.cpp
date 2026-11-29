@@ -1522,6 +1522,7 @@ bool Parser::parse_delete(Node* out) {
         FuncType ft;
         ft.ret.base = 0;
         ft.ret.pointers = 1;
+        ft.member = true;
         Type self_ptr;
         self_ptr.base = 3;
         self_ptr.struct_id = vsid;
@@ -2656,6 +2657,7 @@ bool Parser::parse_unary(Node* out) {
                 FuncType ft;
                 ft.ret = known->ret;
                 ft.params = known->params;
+                ft.member = known->member;
                 for (size_t i = 0; i < ft.params.size() && i < known->param_ref.size(); ++i)
                     if (known->param_ref[i]) {
                         ft.params[i].pointers -= 1;

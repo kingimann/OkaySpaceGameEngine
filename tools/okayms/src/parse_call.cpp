@@ -452,6 +452,7 @@ bool Parser::method_call(Node* out, Node object, bool arrow, const std::string& 
         }
         FuncType ft;
         ft.ret = m->ret;
+        ft.member = true;
         Type self_ptr;
         self_ptr.base = 3;
         self_ptr.struct_id = (m->vt_adj != 0 || m->vt_vb >= 0) && m->vt_sid >= 0 ? m->vt_sid : m->owner;

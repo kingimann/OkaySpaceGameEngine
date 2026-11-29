@@ -262,6 +262,11 @@ set(OKAY_AC_PLAYER_TRUSTED_KEYS "" CACHE STRING "Anti-cheat: the player's truste
 include(${CMAKE_SOURCE_DIR}/cmake/OkayAntiCheatKeys.cmake)
 okay_ac_check_trusted_keys("${OKAY_AC_TRUSTED_KEYS}")          # exactly 64 hex digits per key, or configure fails
 okay_ac_check_trusted_keys("${OKAY_AC_PLAYER_TRUSTED_KEYS}")
+# OkayAntiCheat rule packs (docs/online/okay_anticheat.md section 12.2): the ed25519 PUBLIC keys a remotely updated rule pack
+# must be signed with. Empty = none built in: every pack is refused (the built-in rules stay), except that a build with none
+# takes OKAY_AC_RULES_KEY from the environment (a developer build). Release: the repository variable OKAY_AC_RULES_KEYS.
+set(OKAY_AC_RULES_KEYS "" CACHE STRING "Anti-cheat: ed25519 public keys (hex, comma-separated) that rule packs must be signed with")
+okay_ac_check_trusted_keys("${OKAY_AC_RULES_KEYS}")
 # Signed releases (docs/release/updater.md): the ed25519 PUBLIC keys that must have signed
 # the release index (versions.json.sig) before the launcher or editor will install
 # anything from it: the current key, and during a rotation the next one too.
@@ -379,6 +384,17 @@ if(OKAY_BUILD_CONTENT_TOOL AND NOT EMSCRIPTEN)
         target_link_libraries(okay-content PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     endif()
     set_target_properties(okay-content PROPERTIES OUTPUT_NAME "okay-content")
+endif()
+
+# ---- okayac-rules: build, sign and check OkayAntiCheat rule packs (docs/online/okay_anticheat.md section 12.2) ----
+# Linked to the engine only for its Ed25519 (libsodium in every release, rule 18); the rest is header-only.
+option(OKAY_BUILD_ACRULES_TOOL "Build the okayac-rules command-line tool" ON)
+if(OKAY_BUILD_ACRULES_TOOL AND NOT EMSCRIPTEN)
+    add_executable(okayac-rules tools/okayac-rules/main.cpp)
+    target_compile_features(okayac-rules PRIVATE cxx_std_17)
+    target_include_directories(okayac-rules PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+    target_link_libraries(okayac-rules PRIVATE okay::engine)
+    set_target_properties(okayac-rules PROPERTIES OUTPUT_NAME "okayac-rules")
 endif()
 
 # ---- okay: the engine's command line (tools/okay-cli) -------------------------

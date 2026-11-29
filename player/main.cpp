@@ -63,6 +63,8 @@
 #include "okay/AntiCheat/AntiCheatBackend.hpp"         // ...and the one report a run files about what they found
 #include "okay/AntiCheat/AntiCheatHardware.hpp"        // (with the salted hardware hash)
 #include "okay/AntiCheat/TicketJoin.hpp"                // session tickets: the join gate (okay_tickets.cfg)
+#include "okay/AntiCheat/ClientDetectors.hpp"           // OkayAntiCheat: the client detectors, driven by the rule pack
+#include "okay/AntiCheat/RulePack.hpp"                  // ...the signed, remotely updated rules database
 #ifdef OKAY_HAVE_OKAYUI
 #include "okay/UI/OkayUI.hpp"
 #include "OkayUI_SoftPainter.hpp"   // the software painter of the own platform backend (own code, not ready)
@@ -2121,6 +2123,39 @@ int main(int argc, char** argv) {
     bool cursorReleased = false; // Esc / focus loss freed a game-locked cursor; a click re-locks it
     // Debugger / injected-module / speedhack checks (Windows; idle elsewhere and when off).
     okayac::RuntimeGuard acGuard(acMode, okayac::SystemGuardProbes(acRoot, acHaveManifest ? &acManifest : nullptr), acLog);
+    // OkayAntiCheat (docs/online/okay_anticheat.md section 12): the rules database and the client detectors. The rule pack
+    // is the last good one cached in the save folder, the one shipped in Data/anticheat_rules.okayacrules, or a newer one
+    // from OkayBackend storage (releases/anticheat/rules/<game>.okayacrules, 3 s at most; OKAY_AC_NO_RULES_FETCH=1 skips
+    // it); each is taken only if it is signed by a built-in rule key and newer. Findings are evidence only: logged in
+    // anticheat.log and sent to the server of a multiplayer match, which decides what to do.
+    std::unique_ptr<okayac::RulePackStore> acRules;
+    std::unique_ptr<okayac::ClientScanner> acScanner;
+    int acWarningsShown = 0;
+    if (acMode != okayac::Mode::Off && !dedicatedServer) {
+        std::string slug;
+        for (char c : gameTitle) {
+            const char l = (char)std::tolower((unsigned char)c);
+            if ((l >= 'a' && l <= 'z') || (l >= '0' && l <= '9')) slug += l;
+            else if (!slug.empty() && slug.back() != '-') slug += '-';
+        }
+        if (slug.size() > 64) slug.resize(64);
+        acRules = std::make_unique<okayac::RulePackStore>(saveDir + "anticheat", slug.empty() ? std::string("default") : slug, okayac::RuleKeys());
+        acRules->Load();
+        std::string shipped;
+        if (okayofficial::ReadText(std::filesystem::u8path(acRoot) / "Data" / "anticheat_rules.okayacrules", shipped, okayac::RulePack::kMaxBytes))
+            acRules->Take(shipped, "the game's Data folder");
+        const char* noFetch = std::getenv("OKAY_AC_NO_RULES_FETCH");
+        if (!(noFetch && *noFetch == '1')) {
+            const auto r = okay::Account::ApiTimed(std::string("/storage/v1/object/public/") + okayac::kRulePackBucket + "/" +
+                                                       okayac::RulePackObjectPath(slug), "GET", std::string(), std::string(), 3);
+            if (r.reached && r.status == 200 && !r.body.empty()) acRules->Take(r.body, "OkayBackend storage");
+        }
+        for (const std::string& l : acRules->LogLines()) acLog("[anti-cheat] rules: " + l);
+        acScanner = std::make_unique<okayac::ClientScanner>(okayac::SystemClientProbes(acRoot, acHaveManifest ? &acManifest : nullptr));
+        if (acHaveManifest) acScanner->SetFiles(okayac::FileRecheck(std::filesystem::u8path(acRoot), acManifest));
+        acLog("[anti-cheat] detectors: " + acScanner->Available() + "; rule pack version " + std::to_string(acRules->Version()) +
+              (acRules->Version() ? "" : " (built-in rules only)"));
+    }
     auto frame = [&]() {
         std::uint64_t fStart = okay::platform::PerfCounter();
         Input::ClearTypedText();                 // collect this frame's typed chars
@@ -2471,6 +2506,16 @@ int main(int argc, char** argv) {
         okay::Prof().BeginFrame();
         onLiveApplied(live.Tick(tick ? measuredDt : 0.0f, unixNow()));   // Live Updates between frames: a finished check, an apply, the live config
         if (!loop.BeginFrame(tick ? (double)measuredDt : 0.0)) running = false;   // false: a PauseMenu / script asked to quit
+        if (acScanner) {   // OkayAntiCheat client detectors: one detector at most per frame; new findings are logged and sent to the server
+            const auto fresh = acScanner->Tick((double)okay::platform::PerfCounter() / (double)okay::platform::PerfFrequency(), acRules->Rules());
+            if (!fresh.empty()) {
+                okay::NetworkManager* nm = scene.FindObjectOfType<okay::NetworkManager>();
+                for (const okayac::Signal& sg : fresh) {
+                    acLog("[anti-cheat] finding: " + sg.rule + " " + sg.evidence);
+                    if (nm) nm->ReportAntiCheatSignal(sg.rule, sg.evidence);
+                }
+            }
+        }
         if (acGuard.Tick()) {   // only ever true in enforce mode
             running = false;
             pb->ShowErrorBox(cfg.title,
@@ -2985,6 +3030,10 @@ int main(int argc, char** argv) {
         if (g_testUI) { okay_testui::Panel(24.0f, 24.0f); okay_testui::Showcase(390.0f, 24.0f); }
         static bool toastDemo = false;   // dev screenshot hook
         if (!toastDemo && std::getenv("OKAY_TESTUI")) { toastDemo = true; OkayUI::Toast("Match found - joining EU 1", 1, 30.0f); OkayUI::Toast("Maya invited you to play", 0, 30.0f); }
+        static int acWarnPoll = 0;   // the server's anti-cheat warned this player: a toast (checked twice a second or so)
+        if (++acWarnPoll % 30 == 0)
+            if (okay::NetworkManager* acNm = scene.FindObjectOfType<okay::NetworkManager>())
+                if (acNm->AntiCheatWarnings() > acWarningsShown) { acWarningsShown = acNm->AntiCheatWarnings(); OkayUI::Toast(acNm->AntiCheatWarning().c_str(), 1, 8.0f); }
         DrawServerBrowserWindow(scene, window);   // net_browser_open(): the in-game "Find a server" window
         DrawMatchmakingBanner(window);            // net_queue_join() / Find match: progress + Cancel
         // F3 performance HUD — a real in-engine use of OkayUI (stat lines, FPS graph, and a scrollable

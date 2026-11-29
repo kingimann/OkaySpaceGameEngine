@@ -738,12 +738,13 @@ void test_resources(Tally& tally) {
     const std::string compared = capture(pedump_tool() + " --compare " + g_dir + "/rs-ref.exe " + g_dir + "/rs-our.exe");
     CHECK(tally, has(compared, "facts agree"));
     if (!has(compared, "facts agree")) std::fprintf(stderr, "  %s\n", compared.c_str());
-    // okay-winrun has no FindResource yet, so this program runs under Wine only.
-    const RunResult a = run_on("wine", g_dir, "rs-ref.exe");
-    const RunResult b = run_on("wine", g_dir, "rs-our.exe");
-    CHECK(tally, a.code == 3 && b.code == 3 && a.output == b.output && has(b.output, "file 1.2.3") && has(b.output, "OkayLink string"));
-    std::printf("  resources under Wine: GNU ld exit %d, okay-link exit %d, output %s\n", a.code, b.code,
-                a.output == b.output ? "same" : "DIFFERENT");
+    for (const char* runner : {"wine", "own"}) {  // okay-winrun reads resources since round 2 (kernel32_resources.cpp)
+        const RunResult a = run_on(runner, g_dir, "rs-ref.exe");
+        const RunResult b = run_on(runner, g_dir, "rs-our.exe");
+        CHECK(tally, a.code == 3 && b.code == 3 && a.output == b.output && has(b.output, "file 1.2.3") && has(b.output, "OkayLink string"));
+        std::printf("  resources under %s: GNU ld exit %d, okay-link exit %d, output %s\n",
+                    std::string(runner) == "wine" ? "Wine" : "okay-winrun", a.code, b.code, a.output == b.output ? "same" : "DIFFERENT");
+    }
     // The same leaf in two objects: the first is kept, with a warning naming both.
     std::string warnings;
     okayms::ResourceLeaf leaf;

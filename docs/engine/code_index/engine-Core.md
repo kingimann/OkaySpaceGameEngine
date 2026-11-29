@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 84 headers, 545 names.
+Back to the [code index](../code_index.md). 84 headers, 546 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -375,10 +375,11 @@ Back to the [code index](../code_index.md). 84 headers, 545 names.
 - `Type` enum, line 32
 - `Value` struct, line 34
 - `Limits` struct, line 84
-- `Parse` function, line 232: Read 'text' as one JSON value. False (and 'out' left as Null) with a reason in 'error' for anything RFC 8259 does not
-- `Escape` function, line 249: Append 's' (UTF-8) to 'out' as a JSON string, with its quotes: '"' and '\\' escaped, \n, \r and \t, other control characters
-- `WriteNumber` function, line 270: Append a number as RFC 8259 section 6 writes it: a whole number below 2^53 without a fraction ("3", "-12"), anything
-- `Write` function, line 293: Append 'v' as compact JSON text (no white space; object keys in their stored order). Parse reads it back to an equal
+- `Parse` function, line 238: Read 'text' as one JSON value. False (and 'out' left as Null) with a reason in 'error' for anything RFC 8259 does not
+- `Escape` function, line 255: Append 's' (UTF-8) to 'out' as a JSON string, with its quotes: '"' and '\\' escaped, \n, \r and \t, other control characters
+- `Quoted` function, line 275: 's' as a JSON string with its quotes, in a new string (the same text Escape appends).
+- `WriteNumber` function, line 279: Append a number as RFC 8259 section 6 writes it: a whole number below 2^53 without a fraction ("3", "-12"), anything
+- `Write` function, line 302: Append 'v' as compact JSON text (no white space; object keys in their stored order). Parse reads it back to an equal
 
 ## `engine/include/okay/Core/LiveUpdates.hpp`
 

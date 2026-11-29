@@ -1773,18 +1773,18 @@ bool Parser::fold_loop_expr(size_t pre_from, size_t temps_from, Node* e) {
     stmt_pre.resize(pre_from);
     std::vector<Temp> temps(stmt_temps.begin() + static_cast<std::ptrdiff_t>(temps_from), stmt_temps.end());
     stmt_temps.resize(temps_from);
-    Type vt;
-    bool typed = static_type(*e, &vt);
     Node value = std::move(*e);
-    if (value.kind == Node::Binary && value.op == TComma && value.kids.size() == 2) {
-        // `p = p.parent_path(), ++depth` as a for loop's step (Round 40, shared/ProjectDelete.hpp through
-        // NetworkManager.cpp): a comma expression has the type of its right operand ([expr.comma] 1).
-        Type rt;
-        if (static_type(value.kids[1], &rt)) {
-            vt = rt;
-            typed = true;
-        }
+    // A comma expression has the value and type of its right operand ([expr.comma] 1), and its temporaries live to the
+    // end of the whole expression ([class.temporary] 4): the left operands go first in the chain and only the last
+    // right operand is the value. `p = p.parent_path(), ++depth` (Round 40, shared/ProjectDelete.hpp through
+    // NetworkManager.cpp) and `++i, d = d.parent_path()` (BuildPipeline.cpp) as a for loop's step.
+    while (value.kind == Node::Binary && value.op == TComma && value.kids.size() == 2) {
+        parts.push_back(std::move(value.kids[0]));
+        Node right = std::move(value.kids[1]);
+        value = std::move(right);
     }
+    Type vt;
+    bool typed = static_type(value, &vt);
     // `hidden = v`, then the destructors of the expression's temporaries, as parts of the comma chain.
     auto store_then_end_temps = [&](const std::string& hidden, Node v) {
         Node assign;

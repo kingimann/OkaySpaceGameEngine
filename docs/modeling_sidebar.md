@@ -1,6 +1,6 @@
 # Modeling side bar audit (branch `claude/modeling-sidebar-1`)
 
-Internal record. The "side bar" is the page list on the left of the Modeling window (`editor/main.cpp`, child `##mdlnav`).
+Internal record. The "side bar" is the page list on the left of the Modeling window (child `##mdlnav`, drawn in `editor/ModelingSidebarUi.cpp` since the `editor/main.cpp` split; checked 2026-11-29).
 Its data and maths live in `editor/ModelingSidebar.hpp` (fold state, widths) and `editor/ModelingToolIndex.hpp` (pages by job,
 search). Written from reading the code. Not run in a window (see the end).
 

@@ -12,7 +12,7 @@ colour), density (compact 0.75, comfortable 1, spacious 1.3), corner roundness (
 reduce motion. `design::Resolve(options)` gives the **tokens** every program draws from:
 
 - OkayUI: `design::ThemeFor(tokens)` fills `Theme` (`Style()`); `design::Set` restyles live and keeps pushed colours.
-- Dear ImGui (launcher, editor): `okaytheme::ApplyDesign(style, tokens)` in `shared/OkayTheme.hpp` sets the palette tokens the
+- Code written in Dear ImGui's names (launcher, editor; since 2026-11-27 compiled against OkayUI's compatibility layer `okayui/probe`, as Dear ImGui left the repository): `okaytheme::ApplyDesign(style, tokens)` in `shared/OkayTheme.hpp` sets the palette tokens the
   page code uses (`kRaised`, `Ink`, `TextU32`...), the colours, rounding and borders; `ApplyDensity` scales paddings.
 - The options live in one per-user file, `<config>/appearance.json` (Windows `%APPDATA%/OkaySpace/config/appearance.json`;
   `OKAY_APPEARANCE_FILE` overrides it). Programs call `design::FollowUserFile()` at start and `design::Poll(time)` each frame

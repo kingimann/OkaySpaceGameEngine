@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `content/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (paths and links; the 2026-11-24 banner against `CMakeLists.txt`; the list below is history).
 
 > **2026-11-24: Assimp is deleted** (branch `claude/no-assimp-1`; ufbx was deleted on 2026-11-23). Our own readers are the only
 > model readers; a file one refuses fails the import (no fallback). Nendo `.ndo` is the one extension dropped

@@ -55,9 +55,9 @@
 - **Steps:**
   1. Open **View > Editors & Tools > Script Editor**.
   2. Choose **New Script...** and type a few lines; press Ctrl+S.
-  3. Try Ctrl+F (**Find / Replace**), Ctrl+/ (**Toggle Comment**) and Ctrl+Alt+L (**Format Document**).
+  3. Try Ctrl+F (**Find...**), Ctrl+/ (**Toggle Comment**) and Ctrl+Alt+L (**Format Document**).
 - **See:** syntax colours, find and replace work, and the file is saved.
-- **Partial:** this is the Dear ImGui text editor; our own OkayUI editor widget is built but not used (see V-OC-010).
+- **Partial:** the text widget is our own `OkayUI::CodeEdit` (the Dear ImGui text editor was deleted on 2026-11-23; see V-OC-010); not run in a real window by us.
 - **Link:** [../../scripting.md](../../scripting/scripting.md#okayscript-1)
 
 ### V-UI-007 Run a script in Play

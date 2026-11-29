@@ -4,7 +4,7 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-20 (moved into `content/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (paths; the 2026-11-24 banner still matches `CMakeLists.txt`: every reader ON except NDO; the draft below is history).
 
 > **2026-11-24: this happened, with one format dropped, not the list below.** Assimp was deleted (branch `claude/no-assimp-1`).
 > By then every extension it read had a reader of ours, ON by default, except Nendo `.ndo`. The note for the release, in plain
@@ -95,5 +95,5 @@ Until `<REMOVAL RELEASE>`, nothing changes: every format above still imports in 
 | glTF 1.0, OpenGEX, Q3BSP, MDL (Quake 1 / Half-Life 1) | Yes since 2026-11-22, **off by default** (`OKAY_OWN_GLTF1`, `_OPENGEX`, `_Q3BSP`, `_MDL`) | Read and compared with Assimp on the real files of Assimp's test folder (`docs/content/own_readers_speed.md`); one section each in `docs/content/model_readers.md`. |
 | OGRE binary, SIB, Nendo, 3D GameStudio MDL3/4/5/7 | **Not yet** | To be written, in the order of `docs/content/own_readers_remaining.md`. Until then they would stop importing with Assimp. Nendo is a seam that refuses every file. |
 
-Not part of the announcement, but a precondition (see `docs/third_party_removal_checklist.md`): the COLLADA and FBX
+Not part of the announcement, but a precondition (a removal checklist page was planned for this but never written): the COLLADA and FBX
 defaults have been flipped under their own release notes, the 3DS question above is settled, and the owner has approved.

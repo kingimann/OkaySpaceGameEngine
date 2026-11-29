@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `scripting/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (file paths and links; the editor's node list moved to `editor/VisualScriptModel.hpp`; the text itself was not re-checked against the code).
 
 A visual script is a graph of **nodes** wired by **execution** links (control
 flow) and **data** links (values). You can build a graph in C++ with
@@ -1126,7 +1126,7 @@ The keys work while the Visual Script window has focus.
 
 ## Palette index
 
-Every hand-written node in the editor's node list (`Registry()` in `editor/VisualScriptEditor.hpp`).
+Every hand-written node in the editor's node list (`Registry()` in `editor/VisualScriptModel.hpp`).
 The Add Node menu uses the topics in [visual_scripting_naming.md](../visual_scripting_naming.md), not the older group headings below.
 For where a node sits in the menu, see [visual_scripting_topics.md](../visual_scripting_topics.md) (every node under its topic).
 The words in bold are the name on the node. The word in backticks is the type stored in a `.okayvs` file.

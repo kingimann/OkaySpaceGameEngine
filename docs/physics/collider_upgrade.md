@@ -6,6 +6,9 @@ quadric ray tests, solid-body inertia of primitives). No code from any other eng
 
 ## Cause of the complaint (found by reading the code)
 
+(History: the Classic 3D step, with `TestColliders`, `InvInertia` and `OneWayPassThrough`, was deleted on 2026-11-23;
+every scene runs on the physics core now, `physics_core.md`. Checked 2026-11-29.)
+
 | Where | What it did | Effect |
 | --- | --- | --- |
 | `CapsuleCollider3D::Segment` | long axis was the local X/Y/Z axis, never turned by the object | a capsule rolled onto its side still collided as upright |

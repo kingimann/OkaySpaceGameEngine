@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `editor/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (paths, links and the code names in backticks exist on main; the behaviour text was not re-checked).
 
 Small tools for dressing a 3D level. Everything here is saved in the scene and has an undo step.
 Feature map: 29.1.6, 29.2.4 to 29.2.7, 29.4, 15.3.12, 44.3.3.

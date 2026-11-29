@@ -4,7 +4,7 @@
 >
 > **Status:** combined on 2026-11-20 from 3 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-20, paths and links against main.
+> **Last checked:** 2026-11-29 (paths and links against main; the "was `docs/...`" names are the old pages; the text was not re-checked).
 >
 > **OkayAntiCheat:** on 2026-11-26 the owner asked for all of this as one module, OkayAntiCheat. The audit of what is
 > here and the plan in rounds are [okay_anticheat.md](okay_anticheat.md). This page stays the reference for what exists.
@@ -1350,7 +1350,7 @@ symbols below were checked instead.
 | 2 | Host-key pinning can't be skipped by a plaintext Welcome, Reject or Kicked | Done on main | `pinnedHostKey` handling in `NetworkManager`; `net_anticheat_ph3` |
 | 3 | Hit claims need a known weapon and are rate-limited | Done on main | `HandleHitClaim`, `kHitClaimsPerSecond`, `weapon` rules; `net_anticheat_ph4`, `anticheat_sim` |
 | 4 | Hit origin isn't taken from positions the client can bank | Done on main | `hitOriginTolerance`, quarter-second move cap; `net_anticheat_ph4` |
-| 5 | Bans enforced when a join ticket is issued; no service_role key on game servers | Code on main, not deployed | `supabase/functions/session-ticket/index.ts` calls `ac_is_banned`; `anticheat_sql` (local Postgres). The Edge function has never run on the real Supabase project: the owner's step (ROADMAP "Waiting on Iman") |
+| 5 | Bans enforced when a join ticket is issued; no service_role key on game servers | Code on main, not deployed | `supabase/functions/session-ticket/index.ts` calls `ac_is_banned`; `anticheat_sql` (local Postgres). The Edge function has never run on the real Supabase project: the owner's step (ROADMAP "Waiting on the owner") |
 | 6 | Tickets bound to one server, one client key and one connection | Code on main, not deployed | `SessionTicket` claims `aud` and `cnf` (`KeyBinding`), checked at the join; `ticket_client`, `net_anticheat_p2`. Same deploy wait as 5 |
 | 7 | Relay hellos need a cookie; caps per destination | Done on main (live relay needs redeploying) | `RelayHello`, `kRelayCookieBytes`; `net_relay_hardening`, `relay_security` |
 | 8 | Budgets and strikes survive a reconnect; rejoin cooldown after a kick | Done on main; cooldown test added here | `AntiCheat::ParkPeer` / `RestorePeer`, `m_kickBans` (60 s doubling to 1 h); parking tested in `cheat_detect`; the kick cooldown had no test, `anticheat_hard` adds one |

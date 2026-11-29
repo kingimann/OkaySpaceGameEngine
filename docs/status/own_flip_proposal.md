@@ -4,9 +4,13 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-20 (moved into `status/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (which libraries are still in the build; the rest of the page was not re-checked: it is history).
 
-> **Since this was written (checked 2026-11-24):** most of the flips planned here have happened. The model readers became the
+> **Obsolete (2026-11-29): every flip and deletion planned here is done except cryptography.** Assimp (2026-11-24), curl
+> (2026-11-25), SDL2 and Dear ImGui (2026-11-27) are deleted too; libsodium is the only library left (rule 18). The current
+> state is `docs/status/own_code_roadmap.md`. Read this page only as the 2026-11-15 plan.
+
+> **Since this was written (checked 2026-11-24; superseded by the line above):** most of the flips planned here have happened. The model readers became the
 > default on 2026-11-17; ufbx and `OKAY_OWN_FBX` were deleted on 2026-11-23 (#1187); `SDL_LoadWAV` and `OKAY_OWN_WAV` were
 > deleted the same day, our WAV decoder is the only WAV reader; ImGuiColorTextEdit was deleted, the script editor is on
 > `OkayUI::CodeEdit` only (#1200); WinHTTP is really on in Windows builds and every HTTP call goes through one seam (#1186);

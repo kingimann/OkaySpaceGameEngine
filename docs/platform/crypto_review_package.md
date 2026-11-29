@@ -4,7 +4,7 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-20 (moved into `platform/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (the file paths it names exist on main; `okay::crypto` is still off by default; the text was not re-checked).
 
 > **Status: UNREVIEWED, off by default.** This is what a reviewer needs to work from. Nothing here is a claim that the code is secure; it says what exists, what was checked and how, what was not checked, and what we want answered. The decision to replace libsodium depends on this review (`docs/status/own_code_roadmap.md`, libsodium row). Background and test list: `docs/platform/crypto.md`.
 

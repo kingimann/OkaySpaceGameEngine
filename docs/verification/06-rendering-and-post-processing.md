@@ -13,7 +13,7 @@ Areas: 2, 26, 27, 29, 37, 38, 43, 50, 53. Rows ids start `V-RN-`. `V-RN-S<area>`
     2. Open the **Look Preset** combo and pick a preset (for example Sunset or Night).
     3. Press **Reset** next to it.
   - **You should see (expected, not yet seen on Windows):** the Scene and Game views change sky, fog and post-processing together; Reset returns to plain colour sky, no fog, no post. The line under the preset says "GPU post chain: on" or "off".
-  - **Known partial:** the Scene view draws through SDL's 2D renderer, so what the GPU chain looks like may differ from a built game (map 38).
+  - **Known partial:** the Scene view shows the 3D image through the editor's painter (OpenGL, else software), so what the GPU chain looks like may differ from a built game (map 38).
 
 - [ ] **V-RN-002** Bloom, tonemap, exposure, vignette
   - **Map:** 2, 26. **Where:** editor, Lighting panel
@@ -58,7 +58,7 @@ Areas: 2, 26, 27, 29, 37, 38, 43, 50, 53. Rows ids start `V-RN-`. `V-RN-S<area>`
 - [ ] **V-RN-007** Particles
   - **Map:** 2. **Where:** editor, GameObject menu
   - **Steps:**
-    1. Choose **GameObject > Create Particle System**.
+    1. Choose **GameObject > Effects > Particle System**.
     2. Press Play.
   - **You should see (expected, not yet seen on Windows):** particles are emitted from the object.
   - **Known partial:** none known.
@@ -67,7 +67,7 @@ Areas: 2, 26, 27, 29, 37, 38, 43, 50, 53. Rows ids start `V-RN-`. `V-RN-S<area>`
   - **Map:** 43. **Where:** editor, GameObject menu
   - **Steps:**
     1. Choose **File > New 2D Scene**.
-    2. Choose **GameObject > Create Sprite** and **GameObject > Create Tilemap**.
+    2. Choose **GameObject > 2D Object > Sprite** and **GameObject > 2D Object > Tilemap**.
   - **You should see (expected, not yet seen on Windows):** a sprite and a tilemap object in the 2D Scene view.
   - **Known partial:** map area 43 is proposals; expect missing 2D tools.
 
@@ -94,20 +94,21 @@ Areas: 2, 26, 27, 29, 37, 38, 43, 50, 53. Rows ids start `V-RN-`. `V-RN-S<area>`
     - 2.10 Cameras and the camera stack [Works]. Where: Camera inspector, Camera Preview window and the Game view (editor/main.cpp, 15.3)
     - 2.11 Splines and spline tools [Works]. Where: GameObject > Effects > Spline; Scene-view spline overlay and the Spline, Follower, Spline Mesh and Instancer...
     - 2.12 Sprites and sprite animation [Works]. Where: Sprite Renderer and Sprite Animator inspector sections (editor/main.cpp); 2D Scene view (15.3)
-    - 2.13 Texture library (mipmaps, atlases, compression, streaming) [Partial]. Where: Project panel > picture > Import Settings > "Generate mipmaps / compress"
+    - 2.13 Texture library (mipmaps, atlases, compression, streaming) [Partial]. Where: Project panel > picture > Inspector Import Settings: Kind, Largest side, Filter (incl. Anisotropic 2x-16x)...
   - **You should see:** each listed thing opens and does what its name says (expected, not yet seen on Windows).
   - **Known gaps:** see [docs/feature_map/02-rendering-world.md](../feature_map/02-rendering-world.md) (area 2, sections 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.13): the Open line of each section. Not copied here so it cannot go stale.
   - **Ask me like:** "Which renderer is drawing my Game view right now?"; "Add a new field to Color without breaking the saved scenes"
 
 - [ ] **V-RN-S26** Area 26: Shader & material editor (High) (smoke test, steps unverified)
-  - **Map:** [26](../feature_map/20-35-planned.md), 4 sub-areas, 2 built.
+  - **Map:** [26](../feature_map/20-35-planned.md), 4 sub-areas, 3 built.
   - **Steps:** (steps unverified: taken from the map, not clicked) open the program or window named for each sub-area below and try its main action.
     - 26.2 Material editor [Partial]. Where: Material window (double-click a '.okaymat'), MeshRenderer inspector "Material preset"
+    - 26.3 Custom shaders [Partial]. Where: MeshRenderer inspector "Shader" selector; Shader = Custom shows Shader File, the compile result and one...
     - 26.4 PBR [Partial]. Where: MeshRenderer inspector
   - **You should see:** each listed thing opens and does what its name says (expected, not yet seen on Windows).
-  - **Known gaps:** see [docs/feature_map/20-35-planned.md](../feature_map/20-35-planned.md) (area 26, sections 26.2, 26.4): the Open line of each section. Not copied here so it cannot go stale.
+  - **Known gaps:** see [docs/feature_map/20-35-planned.md](../feature_map/20-35-planned.md) (area 26, sections 26.2, 26.3, 26.4): the Open line of each section. Not copied here so it cannot go stale.
   - **Ask me like:** "make the Material window show the shader and outline fields"; "render a real preview sphere in the Material window"
-  - **Not built yet (skip):** 26.1, 26.3
+  - **Not built yet (skip):** 26.1
 
 - [ ] **V-RN-S27** Area 27: Optimization tools (High) (smoke test, steps unverified)
   - **Map:** [27](../feature_map/20-35-planned.md), 4 sub-areas, 4 built.
@@ -134,7 +135,7 @@ Areas: 2, 26, 27, 29, 37, 38, 43, 50, 53. Rows ids start `V-RN-`. `V-RN-S<area>`
 - [ ] **V-RN-S37** Area 37: Platform & windowing (smoke test, steps unverified)
   - **Map:** [37](../feature_map/37-platform-windowing.md), 9 sub-areas, 9 built.
   - **Steps:** (steps unverified: taken from the map, not clicked) open the program or window named for each sub-area below and try its main action.
-    - 37.1 Window, fullscreen and display settings [Works]. Where: Build Settings (window and presentation options); the Settings screen in play uses the same SDL helper on the...
+    - 37.1 Window, fullscreen and display settings [Works]. Where: Build Settings (window and presentation options); the Settings screen in play uses the same helper on the...
     - 37.2 Focus, cursor and clipboard [Works]. Where: Build Settings; Play mode uses the same clipboard as a built game; Console panel Copy buttons
     - 37.3 File dialogs [Works]. Where: each window's New, Open, Save As and Pick buttons; File > Open Project Folder, Save Scene As, Import
     - 37.4 System fonts [Works]. Where: Localization window font picker
@@ -148,7 +149,7 @@ Areas: 2, 26, 27, 29, 37, 38, 43, 50, 53. Rows ids start `V-RN-`. `V-RN-S<area>`
   - **Ask me like:** "make the game window resizable with a minimum size"; "add a fullscreen toggle on F11 to my build"
 
 - [ ] **V-RN-S38** Area 38: Render backends & GPU (smoke test, steps unverified)
-  - **Map:** [38](../feature_map/38-render-backends.md), 11 sub-areas, 11 built.
+  - **Map:** [38](../feature_map/38-render-backends.md), 12 sub-areas, 12 built.
   - **Steps:** (steps unverified: taken from the map, not clicked) open the program or window named for each sub-area below and try its main action.
     - 38.1 Renderer interface and backend selection [Works]. Where: View > Rendering & Performance (a read-only "Renderer: <backend>" line and 3D Anti-aliasing 2x); Build Game >...
     - 38.2 OpenGL backend [Works]. Where: the Scene, Game and Camera Preview views when OpenGL is the backend; Lighting panel effects (2.4, 2.5)
@@ -161,8 +162,9 @@ Areas: 2, 26, 27, 29, 37, 38, 43, 50, 53. Rows ids start `V-RN-`. `V-RN-S<area>`
     - 38.9 GPU resources [Works]. Where: editor view slots 0-3 ('ResetViewTextures' after device loss, editor/main.cpp)
     - 38.10 Frame and present path [Works]. Where: Scene view, Game view, Camera Preview, Animation preview; Stats and Profiler panels show render time
     - 38.11 GPU timing and frame debugging [Partial]. Where: Stats and Profiler windows (editor/main.cpp)
+    - 38.12 Rendering hardware interface (RHI) [Partial].
   - **You should see:** each listed thing opens and does what its name says (expected, not yet seen on Windows).
-  - **Known gaps:** see [docs/feature_map/38-render-backends.md](../feature_map/38-render-backends.md) (area 38, sections 38.1, 38.2, 38.3, 38.4, 38.5, 38.6, 38.7, 38.8, 38.9, 38.10, 38.11): the Open line of each section. Not copied here so it cannot go stale.
+  - **Known gaps:** see [docs/feature_map/38-render-backends.md](../feature_map/38-render-backends.md) (area 38, sections 38.1, 38.2, 38.3, 38.4, 38.5, 38.6, 38.7, 38.8, 38.9, 38.10, 38.11, 38.12): the Open line of each section. Not copied here so it cannot go stale.
   - **Ask me like:** "Force the player to use OpenGL"; "Add a Vulkan backend behind the same RenderToPixels contract"
 
 - [ ] **V-RN-S43** Area 43: 2D tools (smoke test, steps unverified)

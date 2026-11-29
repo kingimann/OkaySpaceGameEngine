@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `release/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (layout against `scripts/build-windows-dist.sh`; SDL2.dll gone; game export against `editor/BuildGame.cpp`).
 
 The Windows distribution is laid out so a user double-clicks one thing at the top
 and everything else is tucked away. This is the **canonical layout** — builds
@@ -12,45 +12,39 @@ and everything else is tucked away. This is the **canonical layout** — builds
 
 ```
 OkaySpace.exe        ← the launcher: start here (sign in, create/play games)
-SDL2.dll             ← required next to OkaySpace.exe
 README.txt           ← short "what do I run" note
+THIRD_PARTY_NOTICES.txt
 Tools/
   OkayEngine.exe        the editor (make games)
   OkaySpacePlayer.exe   standalone runtime that plays an exported game
+  OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkaySpaceBrowser.exe   programs of their own (required)
   okayspace-relay.exe   optional multiplayer NAT relay (see relay.md)
-  SDL2.dll              copy (see below)
   VERSION.txt
-  accounts.md
+  THIRD_PARTY_NOTICES.txt
 ```
 
-## Why SDL2.dll appears twice
+(Plus `Assets/` and `examples/`, and optional tools such as `okay-content.exe` when they were built: see the script.)
 
-Windows resolves a load-time-linked DLL from the **directory of the executable
-that needs it**. Every OkaySpace `.exe` is dynamically linked against SDL2, so
-each one needs `SDL2.dll` in its own folder. That's why one copy sits beside
-`OkaySpace.exe` at the top and another sits in `Tools/` beside the editor /
-player / relay. It is required, not redundant — **never separate an `.exe` from
-an `SDL2.dll`.**
+## No DLLs any more (history: "Why SDL2.dll appears twice")
 
-(If you'd rather ship a single DLL, build with `-DOKAY_STATIC_SDL=ON` to link
-SDL2 statically; then no `SDL2.dll` ships at all. The default is dynamic linking,
-— which keeps the exes small and the DLL swappable.)
+SDL2 left every program on 2026-11-27 (`docs/platform/sdl_removal_plan.md`), so no `SDL2.dll` ships, beside the launcher or in `Tools/`.
+The C/C++ runtime is linked statically (`cmake/mingw-w64-x86_64.toolchain.cmake`); `-DOKAY_STATIC_SDL=ON` keeps its old name and now
+links everything with `-static`. Until then every `.exe` was linked against SDL2 and needed `SDL2.dll` in its own folder, which is why
+the old layout had two copies. The only DLL the script can add is `steam_api64.dll`, and only when `STEAMWORKS_SDK_PATH` is set.
 
 ## Building it
 
 ```bash
-export SDL2_MINGW_PREFIX=/path/to/SDL2-<ver>/x86_64-w64-mingw32
 ./scripts/build-windows-dist.sh        # -> build-win-dist/ in the layout above
 ```
 
-The script builds the launcher, editor, player, and relay, then arranges them as
-shown and writes `README.txt`. Zip `build-win-dist/` for release.
+The script builds the launcher, editor, player, the three programs of their own and the relay, then arranges them as
+shown and writes `README.txt`. Zip `build-win-dist/` for release. (`SDL2_MINGW_PREFIX` is no longer needed.)
 
 ## Code signing (Authenticode)
 
 Unsigned programs make Windows SmartScreen show "unknown publisher" the first time someone runs them. The release
-workflow can sign OkaySpace.exe, OkayEngine.exe, OkaySpacePlayer.exe and OkaySpace-Setup.exe (not the third-party
-SDL2.dll). It uses `scripts/sign-windows.sh` (osslsigncode, runs on the Linux runner) and signs **before** the zip, the
+workflow can sign OkaySpace.exe, OkayEngine.exe, OkaySpacePlayer.exe and OkaySpace-Setup.exe. It uses `scripts/sign-windows.sh` (osslsigncode, runs on the Linux runner) and signs **before** the zip, the
 installer and the checksums are made, so every file a user can download carries the same signed bytes and the checksums in
 `versions.json` match them.
 
@@ -85,6 +79,6 @@ cloud signing services (they need a different tool than a `.pfx` file).
 
 When you export a game from the editor (**File → Build Settings…**), that output is its
 own self-contained folder — `<YourGame>.exe` (a copy of the player runtime) +
-`SDL2.dll` + `<YourGame>_Data/` (your scenes, only the assets they use, StreamingAssets and `build.json`).
+`<YourGame>_Data/` (no `SDL2.dll` since 2026-11-27; Build Game removes one an older export left) (your scenes, only the assets they use, StreamingAssets and `build.json`).
 See [build_pipeline.md](build_pipeline.md) for the layouts and options. For Steam auto-updates, upload that folder as your depot
 (see [steam_release.md](steam_release.md)).

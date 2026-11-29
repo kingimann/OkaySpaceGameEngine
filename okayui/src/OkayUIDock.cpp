@@ -616,11 +616,13 @@ bool DockBegin(const char* title, bool* p_open, int flags) {
         const float k = (float)(c.layout.FloatingWindows().size() % 8) * 26.0f;
         if (!c.layout.AddFloating(name, Rect{c.area.x + 40.0f + k, c.area.y + 40.0f + k, 320.0f, 240.0f})) return false;   // layout full
     }
-    int node = c.layout.NodeOf(name);
-    if (node && c.layout.Find(node)->hidden) { Rebuild(c); node = c.layout.NodeOf(name); }   // drawn again: its leaf takes its room back now
+    const int node = c.layout.NodeOf(name);
     if (node) {
         const DockLayout::Node* n = c.layout.Find(node);
         if (!n || n->tabs.empty() || n->tabs[(size_t)n->active] != name) return false;   // not the chosen tab
+        // drawn again into a leaf that has no room this frame: it gets its room (and its tab) at the next DockSpace. Not laid out again here:
+        // the windows begun before it this frame would keep the old places and overlap it for a frame
+        if (n->hidden) return false;
         const Rect r = c.layout.ContentRect(node);
         SetNextWindowPos(V(r.x, r.y), Cond_Always);
         SetNextWindowSize(V(std::max(1.0f, r.w), std::max(1.0f, r.h)), Cond_Always);

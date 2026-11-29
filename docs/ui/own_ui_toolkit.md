@@ -3927,5 +3927,6 @@ room, a leaf with a drawn window has room, the leaves fill each split exactly, n
 nothing is left lit (no drag, no drop preview, no splitter lit unless the pointer was already over that same splitter), and every
 drawn docked window has a tab inside its leaf. The random-frames part runs the same layout check after every frame.
 
-**Unverified:** Windows (not built with MinGW or run there) and a real mouse in the running editor. A panel drawn again gets its
-room the same frame, but its tab shows one frame later.
+**Unverified:** Windows (not built with MinGW or run there) and a real mouse in the running editor. A panel drawn again into a leaf
+with no room shows (room, tab and content) from the next frame: laying the dock out again halfway through a frame would leave the
+windows begun before it in their old places for that frame (`okayui_windows_fuzz` caught that overlap).

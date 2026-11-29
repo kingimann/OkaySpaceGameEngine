@@ -108,6 +108,12 @@ int main() {
     std::printf("listing %d %d %d\n", (int)names.size(), all, deepest);
     CHECK(all == 5 && deepest == 2);
     CHECK(fs::absolute(base).is_absolute());
+    // current_path(p) sets the working folder (before Round 42 okay-ms called current_path(error_code&) with the path).
+    const fs::path cwd = fs::current_path();
+    fs::current_path(base / "a");
+    CHECK(fs::current_path().filename() == fs::path("a") && fs::exists("x.txt"));
+    fs::current_path(cwd);
+    CHECK(fs::current_path() == cwd);
     CHECK(fs::relative(z, base) == fs::path("a") / "z.txt");
 
     // File times: set one, read it back.

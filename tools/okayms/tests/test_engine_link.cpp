@@ -104,7 +104,19 @@ bool build_runtime(Tally& tally, const std::string& cl, const std::string& root)
     }
     const auto kbytes = okayms::write_archive(kernel);
     CHECK(tally, kbytes.ok() && write_bytes(std::string(kDir) + "/kernel32.lib", kbytes.value));
-    return lib.ok() && kbytes.ok();
+    // Round 42: bcrypt.dll's random source, which okay-ms's std::random_device reads (tests/test_dataasset_file_appears).
+    okayms::Archive bcrypt;
+    {
+        okayms::ArchiveMember member;
+        member.name = "BCryptGenRandom";
+        member.is_import = true;
+        member.import.symbol = "BCryptGenRandom";
+        member.import.dll = "bcrypt.dll";
+        bcrypt.members.push_back(member);
+    }
+    const auto bbytes = okayms::write_archive(bcrypt);
+    CHECK(tally, bbytes.ok() && write_bytes(std::string(kDir) + "/bcrypt.lib", bbytes.value));
+    return lib.ok() && kbytes.ok() && bbytes.ok();
 }
 
 struct Program {
@@ -147,7 +159,7 @@ void check_program(Tally& tally, const std::string& root, const Program& program
         const int built = run(std::string("x86_64-w64-mingw32-g++ -static -O2 -w ") +
                                   (program.gpp_exceptions ? "" : "-fno-exceptions ") + "-fno-rtti -std=c++17 -I" + root +
                                   "/tools/okayms/linktests -I" + root + "/engine/include -I" + root + "/engine/src -I" + root +
-                                  "/shared -I" + root + "/tests -o " + exe + " " + sources,
+                                  "/shared -I" + root + "/tests -o " + exe + " " + sources + " -lbcrypt",
                               dir + "/" + program.name + "-gpp.log");
         CHECK(tally, built == 0);
         if (built == 0) {
@@ -182,7 +194,7 @@ void check_program(Tally& tally, const std::string& root, const Program& program
         if (!ok) continue;
         const std::string exe = dir + "/" + program.name + "-ok" + std::to_string(level) + ".exe";
         const int linked = run(cl + " /ENTRY:mainCRTStartup /Fe" + exe + objects + " " + dir + "/okayrt.lib " + dir +
-                                   "/kernel32.lib",
+                                   "/kernel32.lib " + dir + "/bcrypt.lib",
                                dir + "/" + program.name + ".link.log");
         CHECK(tally, linked == 0);
         if (linked != 0) {
@@ -263,6 +275,11 @@ int main(int argc, char** argv) {
                        "tests/test_debug_frame_history.cpp"});
         check_program(tally, root,
                       {"link_debug_console", {"engine/src/Debug/ConsoleModel.cpp"}, true, "tests/test_debug_console.cpp"});
+        // Round 42: the data asset cache (a file that appears after a script filled the asset; the working folder set
+        // with std::filesystem::current_path).
+        check_program(tally, root,
+                      {"link_dataasset", {"engine/src/Core/DataAsset.cpp", "engine/src/Core/SaveFile.cpp"}, true,
+                       "tests/test_dataasset_file_appears.cpp"});
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.
     if (tally.fail == 0) std::system(("rm -rf " + kDir).c_str());

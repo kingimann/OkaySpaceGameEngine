@@ -486,6 +486,10 @@ void current_path(const path& p, error_code& ec) {
     if (SetCurrentDirectoryW(p.c_str()) != 0) ec.clear();
     else set_last_error(ec);
 }
+void current_path(const path& p) {
+    error_code ec;
+    current_path(p, ec);
+}
 
 // [fs.op.temp.dir.path]: GetTempPathW's folder (TMP, TEMP, USERPROFILE or the Windows folder), which must be a
 // directory. GetTempPathW ends it with a backslash; the separator is kept off so that `/ "name"` adds one.

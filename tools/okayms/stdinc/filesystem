@@ -564,6 +564,7 @@ path relative(const path& p, const path& base, error_code& ec);
 path current_path();
 path current_path(error_code& ec);
 void current_path(const path& p, error_code& ec);
+void current_path(const path& p);  // Round 42 (before, okay-ms took current_path(error_code&) for it)
 path temp_directory_path();
 path temp_directory_path(error_code& ec);
 file_time_type last_write_time(const path& p);

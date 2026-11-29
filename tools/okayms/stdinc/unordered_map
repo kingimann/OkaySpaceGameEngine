@@ -7,7 +7,9 @@
 //   open-addressing hash table over a dense array of the entries: the hasher picks the first slot, equal keys are found
 //   with ==, and an erase moves the last entry into the hole and builds the slots again (so it is linear time, and
 //   erase(it) returns the place of the next entry to visit).
-// Iterators are pointers to the entries in both forms. Keys are compared with the key-equality argument (the fourth
+// Iterators point into an array of pointers to the entries, which have their own allocations (Round 42; see <map>), so a
+// reference to an entry stays valid until the entry is erased ([unord.req.general] 9); iterators are invalidated by an
+// insert or erase. Keys are compared with the key-equality argument (the fourth
 // template argument) when one is given, else with == (Round 33; before, the argument was not used). The differences from the standard listed in <map> hold here too.
 #pragma once
 #include <map>
@@ -19,7 +21,7 @@ struct __okay_ordered_keys {};
 
 template <typename K, typename V, typename H = __okay_ordered_keys, typename E = void>
 class unordered_map {
-    vector<pair<K, V> > items_;
+    __okay_entry_array<K, V> items_;
     vector<long long> slots_;  // index into items_, or -1 for an empty slot; the size is a power of two
 
     // Keys are equal by the fourth argument when one is given (JsInternal.hpp's KeyEq, SameValueZero; Round 33),
@@ -35,14 +37,14 @@ class unordered_map {
         for (size_t probe = 0; probe < slots_.size(); ++probe) {
             const long long idx = slots_[at];
             if (idx < 0) return -1;
-            if (key_eq(items_[(size_t)idx].first, key)) return idx;
+            if (key_eq(items_.at((size_t)idx).first, key)) return idx;
             at = (at + 1) & mask;
         }
         return -1;
     }
     void place(size_t idx) {
         const size_t mask = slots_.size() - 1;
-        size_t at = H()(items_[idx].first) & mask;
+        size_t at = H()(items_.at(idx).first) & mask;
         while (slots_[at] >= 0) at = (at + 1) & mask;
         slots_[at] = (long long)idx;
     }
@@ -52,11 +54,11 @@ class unordered_map {
         slots_.assign(n, (long long)-1);
         for (size_t i = 0; i < items_.size(); ++i) place(i);
     }
-    pair<K, V>* add(const K& key, const V& value) {
-        items_.push_back(pair<K, V>(key, value));
+    size_t add(const K& key, const V& value) {
+        items_.insert_at(items_.size(), pair<K, V>(key, value));
         if (items_.size() * 2 > slots_.size()) rebuild(items_.size());
         else place(items_.size() - 1);
-        return &items_.back();
+        return items_.size() - 1;
     }
 
 public:
@@ -64,8 +66,8 @@ public:
     typedef V mapped_type;
     typedef pair<K, V> value_type;
     typedef size_t size_type;
-    typedef pair<K, V>* iterator;
-    typedef const pair<K, V>* const_iterator;
+    typedef __okay_node_iter<pair<K, V>, pair<K, V> > iterator;
+    typedef __okay_node_iter<pair<K, V>, const pair<K, V> > const_iterator;
     unordered_map() {}
     unordered_map(initializer_list<pair<K, V> > list) {
         for (const pair<K, V>* p = list.begin(); p != list.end(); ++p) insert(*p);
@@ -77,17 +79,19 @@ public:
         for (; first != last; ++first) insert(*first);
     }
     size_t size() const { return items_.size(); }
-    bool empty() const { return items_.empty(); }
-    pair<K, V>* begin() { return items_.data(); }
-    const pair<K, V>* begin() const { return items_.data(); }
-    pair<K, V>* end() { return items_.data() + items_.size(); }
-    const pair<K, V>* end() const { return items_.data() + items_.size(); }
+    bool empty() const { return items_.size() == 0; }
+    iterator begin() { return iterator(items_.base()); }
+    const_iterator begin() const { return const_iterator(items_.base()); }
+    iterator end() { return iterator(items_.base() + items_.size()); }
+    const_iterator end() const { return const_iterator(items_.base() + items_.size()); }
+    const_iterator cbegin() const { return begin(); }
+    const_iterator cend() const { return end(); }
     void clear() {
-        items_.clear();
+        items_.free_all();
         slots_.clear();
     }
     void swap(unordered_map& other) {
-        items_.swap(other.items_);
+        items_.items_.swap(other.items_.items_);
         slots_.swap(other.slots_);
     }
     void reserve(size_t n) {
@@ -95,54 +99,59 @@ public:
     }
     size_t count(const K& key) const { return slot_of(key) >= 0 ? 1 : 0; }
     bool contains(const K& key) const { return slot_of(key) >= 0; }
-    pair<K, V>* find(const K& key) {
+    iterator find(const K& key) {
         const long long idx = slot_of(key);
-        return idx >= 0 ? items_.data() + idx : end();
+        return idx >= 0 ? begin() + idx : end();
     }
-    const pair<K, V>* find(const K& key) const {
+    const_iterator find(const K& key) const {
         const long long idx = slot_of(key);
-        return idx >= 0 ? items_.data() + idx : end();
+        return idx >= 0 ? begin() + idx : end();
     }
     V& operator[](const K& key) {
         const long long idx = slot_of(key);
-        if (idx >= 0) return items_[(size_t)idx].second;
-        return add(key, V())->second;
+        if (idx >= 0) return items_.at((size_t)idx).second;
+        return items_.at(add(key, V())).second;
     }
     // A missing key: out_of_range where exceptions are used, else a value-initialized V, as map::at (Round 32: it read
     // items_[-1]).
     V& at(const K& key) {
         const long long idx = slot_of(key);
-        return idx >= 0 ? items_[(size_t)idx].second : map<K, V>::__okay_missing();
+        return idx >= 0 ? items_.at((size_t)idx).second : map<K, V>::__okay_missing();
     }
     const V& at(const K& key) const {
         const long long idx = slot_of(key);
-        return idx >= 0 ? items_[(size_t)idx].second : map<K, V>::__okay_missing();
+        return idx >= 0 ? items_.at((size_t)idx).second : map<K, V>::__okay_missing();
     }
-    pair<pair<K, V>*, bool> insert(const pair<K, V>& entry) {
+    pair<iterator, bool> insert(const pair<K, V>& entry) {
         const long long idx = slot_of(entry.first);
-        if (idx >= 0) return pair<pair<K, V>*, bool>(items_.data() + idx, false);
-        return pair<pair<K, V>*, bool>(add(entry.first, entry.second), true);
+        if (idx >= 0) return pair<iterator, bool>(begin() + idx, false);
+        const size_t made = add(entry.first, entry.second);
+        return pair<iterator, bool>(begin() + (long long)made, true);
     }
-    pair<pair<K, V>*, bool> emplace(const K& key, const V& value) { return insert(pair<K, V>(key, value)); }
-    pair<pair<K, V>*, bool> insert_or_assign(const K& key, const V& value) {
+    pair<iterator, bool> emplace(const K& key, const V& value) { return insert(pair<K, V>(key, value)); }
+    pair<iterator, bool> insert_or_assign(const K& key, const V& value) {
         const long long idx = slot_of(key);
         if (idx >= 0) {
-            items_[(size_t)idx].second = value;
-            return pair<pair<K, V>*, bool>(items_.data() + idx, false);
+            items_.at((size_t)idx).second = value;
+            return pair<iterator, bool>(begin() + idx, false);
         }
-        return pair<pair<K, V>*, bool>(add(key, value), true);
+        const size_t made = add(key, value);
+        return pair<iterator, bool>(begin() + (long long)made, true);
     }
-    pair<K, V>* erase(pair<K, V>* pos) {
-        const size_t idx = (size_t)(pos - items_.data());
-        if (idx + 1 < items_.size()) items_[idx] = items_.back();
-        items_.pop_back();
+    // The last entry pointer moves into the hole (the entries themselves stay where they are).
+    iterator erase(const_iterator pos) {
+        const size_t idx = (size_t)(pos.at__ - items_.base());
+        pair<K, V>* gone = items_.items_[idx];
+        delete gone;
+        if (idx + 1 < items_.size()) items_.items_[idx] = items_.items_.back();
+        items_.items_.pop_back();
         rebuild(items_.size());
-        return items_.data() + idx;
+        return begin() + (long long)idx;
     }
     size_t erase(const K& key) {
         const long long idx = slot_of(key);
         if (idx < 0) return 0;
-        erase(items_.data() + idx);
+        erase(begin() + idx);
         return 1;
     }
     // [container.reqmts] == and != (Round 31): before, there were none and okay-ms compared the objects' bytes
@@ -150,8 +159,8 @@ public:
     // Equal when they hold the same keys with equal values, in any order ([unord.req] 12).
     bool operator==(const unordered_map& o) const {
         if (size() != o.size()) return false;
-        for (const pair<K, V>* p = begin(); p != end(); ++p) {
-            const pair<K, V>* q = o.find(p->first);
+        for (const_iterator p = begin(); p != end(); ++p) {
+            const_iterator q = o.find(p->first);
             if (q == o.end() || !(q->second == p->second)) return false;
         }
         return true;
@@ -168,33 +177,35 @@ public:
     typedef V mapped_type;
     typedef pair<K, V> value_type;
     typedef size_t size_type;
-    typedef pair<K, V>* iterator;
-    typedef const pair<K, V>* const_iterator;
+    typedef typename map<K, V>::iterator iterator;
+    typedef typename map<K, V>::const_iterator const_iterator;
     unordered_map() {}
     unordered_map(initializer_list<pair<K, V> > list) : items_(list) {}
     template <typename It>
     unordered_map(It first, It last) : items_(first, last) {}  // [unord.map.cnstr] 3 (Round 42)
     size_t size() const { return items_.size(); }
     bool empty() const { return items_.empty(); }
-    pair<K, V>* begin() { return items_.begin(); }
-    const pair<K, V>* begin() const { return items_.begin(); }
-    pair<K, V>* end() { return items_.end(); }
-    const pair<K, V>* end() const { return items_.end(); }
+    iterator begin() { return items_.begin(); }
+    const_iterator begin() const { return items_.begin(); }
+    iterator end() { return items_.end(); }
+    const_iterator end() const { return items_.end(); }
+    const_iterator cbegin() const { return items_.begin(); }
+    const_iterator cend() const { return items_.end(); }
     void clear() { items_.clear(); }
     void swap(unordered_map& other) { items_.swap(other.items_); }
     void reserve(size_t) {}
     size_t count(const K& key) const { return items_.count(key); }
     bool contains(const K& key) const { return items_.contains(key); }
-    pair<K, V>* find(const K& key) { return items_.find(key); }
-    const pair<K, V>* find(const K& key) const { return items_.find(key); }
+    iterator find(const K& key) { return items_.find(key); }
+    const_iterator find(const K& key) const { return items_.find(key); }
     V& operator[](const K& key) { return items_[key]; }
     V& at(const K& key) { return items_.at(key); }
     const V& at(const K& key) const { return items_.at(key); }
-    pair<pair<K, V>*, bool> insert(const pair<K, V>& entry) { return items_.insert(entry); }
-    pair<pair<K, V>*, bool> emplace(const K& key, const V& value) { return items_.emplace(key, value); }
-    pair<pair<K, V>*, bool> insert_or_assign(const K& key, const V& value) { return items_.insert_or_assign(key, value); }
+    pair<iterator, bool> insert(const pair<K, V>& entry) { return items_.insert(entry); }
+    pair<iterator, bool> emplace(const K& key, const V& value) { return items_.emplace(key, value); }
+    pair<iterator, bool> insert_or_assign(const K& key, const V& value) { return items_.insert_or_assign(key, value); }
     size_t erase(const K& key) { return items_.erase(key); }
-    pair<K, V>* erase(pair<K, V>* pos) { return items_.erase(pos); }
+    iterator erase(const_iterator pos) { return items_.erase(pos); }
     // [container.reqmts] == and != (Round 31): before, there were none and okay-ms compared the objects' bytes
     // (SaveFramework.hpp's `m_values == o.m_values` on a std::map).
     bool operator==(const unordered_map& o) const { return items_ == o.items_; }

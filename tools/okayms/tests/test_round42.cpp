@@ -235,6 +235,48 @@ int entry(void) {
 )OKMS", 0);
 }
 
+// References to the entries of a map or an unordered_map stay valid when other entries are inserted
+// ([associative.reqmts.general] 9, [unord.req.general] 9). okay-ms kept the entries themselves in a growing array, so
+// `V& a = m[k];` pointed into freed memory after the next inserts: Core/DataAsset.cpp's cache (`DataAsset& a =
+// g_cache[path]`) read another entry's fields (tests/test_dataasset_file_appears.cpp, 4 checks wrong). The entries now
+// have allocations of their own; the array holds pointers to them.
+static void r42_map_references(Tally& tally) {
+    std::printf("r42_map_references\n");
+    okayms_test::run_both(kRunEh, tally, "map_references", R"OKMS(
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
+struct Asset { std::vector<std::string> fields; bool loaded = false; };
+struct IntHash { unsigned long long operator()(int v) const { return (unsigned long long)v * 2654435761u; } };
+int entry(void) {
+  std::unordered_map<std::string, Asset> cache;
+  Asset& a = cache["stats"];
+  a.fields.push_back("hp");
+  for (int i = 0; i < 200; ++i) cache["k" + std::to_string(i)].loaded = true;
+  CK(1, a.fields.size() == 1 && !a.loaded && &a == &cache["stats"]);
+  std::map<int, std::string> m;
+  std::string& s = m[500];
+  s = "middle";
+  for (int i = 0; i < 1000; i += 3) m[i] = "x";  /* inserts before and after 500 */
+  CK(2, s == "middle" && &s == &m[500]);
+  std::unordered_map<int, int, IntHash> h;
+  int& v = h[7];
+  v = 70;
+  for (int i = 100; i < 400; ++i) h[i] = i;
+  h.erase(150);
+  CK(3, v == 70 && &v == &h[7] && h.size() == 300);
+  std::map<int, std::string> copy = m;
+  copy[500] = "changed";
+  CK(4, m[500] == "middle" && copy[500] == "changed" && copy.size() == m.size());
+  int total = 0;
+  for (const auto& [k, val] : m) total += k > 990 ? 1 : 0;
+  CK(5, total == 3);
+  return 0;
+}
+)OKMS", 0);
+}
+
 // Library pieces the engine tests needed ([c.math] nan, [new.handler], [unord.map.cnstr] 3, [time.point.special]).
 static void r42_library(Tally& tally) {
     std::printf("r42_library\n");
@@ -276,6 +318,7 @@ int main(int argc, char** argv) {
     r42_typedef_cast_float(tally);
     r42_replace_new(tally);
     r42_import_two_decls(tally);
+    r42_map_references(tally);
     r42_library(tally);
-    return tally.finish(8);
+    return tally.finish(9);
 }

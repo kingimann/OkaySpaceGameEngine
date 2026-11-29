@@ -55,5 +55,7 @@ int main(void){
   printf("dbcs=%d pid ok=%d\n",IsDBCSLeadByteEx(CP_UTF8,0xe9),GetCurrentProcessId()>0);
   ULARGE_INTEGER fa1,tot,fr; ok=GetDiskFreeSpaceExW(L".",&fa1,&tot,&fr); printf("diskfree=%d ok=%d\n",ok,tot.QuadPart>0);
   WCHAR vn[64]; HANDLE vh=FindFirstVolumeW(vn,64); printf("volume ok=%d prefix=%d ",vh!=INVALID_HANDLE_VALUE, wcsncmp(vn,L"\\\\?\\Volume{",11)==0); printf("close=%d\n",FindVolumeClose(vh));
+  unsigned char hb[128]; for(int i=0;i<128;i++) hb[i]=(unsigned char)(0x80+i); WCHAR hw[128];
+  for(int cp=0;cp<2;cp++){ int k=MultiByteToWideChar(cp?1252:437,0,(char*)hb,128,hw,128); printf("cp%d:",cp?1252:437); for(int i=0;i<k;i++) printf(" %04x",hw[i]); printf("\n"); }
   return 0;
 }

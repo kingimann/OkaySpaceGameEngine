@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cctype>
 #include <fstream>
@@ -113,15 +114,83 @@ struct ImportGroup {
     std::vector<ImportSlot> slots;
 };
 
+// One export, from link.exe's /EXPORT syntax (also .drectve and .def entries):
+// name[=internal][,@ordinal[,NONAME]][,DATA][,PRIVATE]. An internal name with a '.' ("other.dll's func" written
+// other.func) is a forwarder ("PE Format", "Export Address Table": the entry points at a string in the export section).
+struct ExportEntry {
+    std::string name;      // the name programs import
+    std::string internal;  // the symbol it stands for (or the forwarder text)
+    uint32_t ordinal = 0;  // 0 until given or assigned
+    bool noname = false;
+    bool data = false;
+    bool forwarder = false;
+};
+
 struct ExportLayout {
     uint32_t functions_at = 0;
     uint32_t names_at = 0;
     uint32_t ordinals_at = 0;
     uint32_t dll_name_at = 0;
-    std::vector<uint32_t> name_at;
-    std::vector<std::string> names;
+    uint32_t base = 1;
+    uint32_t function_count = 0;
+    std::vector<ExportEntry> entries;  // sorted by name
+    std::vector<uint32_t> name_at;     // per entry; 0 for NONAME
+    std::vector<uint32_t> forward_at;  // per entry; the forwarder string
+    std::vector<size_t> named;         // the entries that have a name, in name order
     std::string dll_name;
+    uint32_t size = 0;
+    bool any_forwarder = false;
 };
+
+bool parse_export(const std::string& spec, ExportEntry* out, std::string* error) {
+    std::vector<std::string> parts;
+    size_t start = 0;
+    for (;;) {
+        const size_t comma = spec.find(',', start);
+        parts.push_back(spec.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    ExportEntry e;
+    const std::string& head = parts[0];
+    const size_t eq = head.find('=');
+    e.name = head.substr(0, eq);
+    e.internal = eq == std::string::npos ? e.name : head.substr(eq + 1);
+    if (e.name.empty() || e.internal.empty()) {
+        *error = "bad export: " + spec;
+        return false;
+    }
+    e.forwarder = e.internal.find('.') != std::string::npos;
+    for (size_t i = 1; i < parts.size(); ++i) {
+        std::string word = parts[i];
+        for (char& c : word) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (!word.empty() && word[0] == '@') {
+            uint32_t ordinal = 0;
+            for (size_t k = 1; k < word.size(); ++k) {
+                if (word[k] < '0' || word[k] > '9' || ordinal > 65535) {
+                    *error = "bad export ordinal: " + spec;
+                    return false;
+                }
+                ordinal = ordinal * 10u + static_cast<uint32_t>(word[k] - '0');
+            }
+            if (ordinal == 0 || ordinal > 65535) {
+                *error = "bad export ordinal: " + spec;
+                return false;
+            }
+            e.ordinal = ordinal;
+        } else if (word == "NONAME") {
+            e.noname = true;
+        } else if (word == "DATA") {
+            e.data = true;
+        } else if (word == "PRIVATE" || word.empty()) {
+        } else {
+            *error = "bad export option " + parts[i] + " in " + spec;
+            return false;
+        }
+    }
+    *out = e;
+    return true;
+}
 
 // Where an input section goes in the image: the image section's name and the key that orders the contributions to it.
 // Microsoft's rule ("PE Format", "Grouped Sections (Object Only)"): the name is the part before a '$' and the
@@ -302,6 +371,10 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
                         options.exports.push_back(value);
                 } else if (key == "include" && !value.empty()) {
                     queue.push_back({value, object.origin + " (.drectve /INCLUDE)"});
+                } else if (key == "aligncomm" && value.find(',') != std::string::npos) {
+                    // GNU's -aligncomm:name,log2: the alignment of a common symbol.
+                    const unsigned shift = static_cast<unsigned>(std::atoi(value.substr(value.find(',') + 1).c_str()));
+                    if (shift < 14) options.common_alignments.push_back({value.substr(0, value.find(',')), 1u << shift});
                 } else if (key == "alternatename" && value.find('=') != std::string::npos) {
                     options.alternate_names.push_back({value.substr(0, value.find('=')), value.substr(value.find('=') + 1)});
                 } else {
@@ -313,7 +386,10 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
     auto add_object = [&](ObjectFile& object) {
         read_directives(object);
         for (const Symbol& symbol : object.symbols) {
-            if (symbol.storage == kClassExternal && (symbol.section > 0 || symbol.section == kSectionAbsolute)) {
+            // A common symbol (undefined with a size) is given space by the linker if nothing defines it: it
+            // does not pull a library member.
+            if (symbol.storage == kClassExternal &&
+                (symbol.section > 0 || symbol.section == kSectionAbsolute || (symbol.section == 0 && symbol.value != 0))) {
                 defined.insert(symbol.name);
             } else if (symbol.storage == kClassWeakExternal) {
                 uint32_t rule = 0;
@@ -369,7 +445,21 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
         defined.insert(imported.name);
         defined.insert("__imp_" + imported.name);
     }
-    if (!options.entry.empty()) queue.push_back({options.entry, "the entry point (/ENTRY)"});
+    if (options.entry.empty() && !options.no_entry) {
+        // No /ENTRY: link.exe's choice by subsystem (its documented defaults), GNU's names after Microsoft's.
+        std::vector<std::string> candidates{"entry"};
+        if (options.dll) candidates.insert(candidates.end(), {"_DllMainCRTStartup", "DllMainCRTStartup"});
+        else if (options.subsystem == kSubsystemWindowsGui) candidates.insert(candidates.end(), {"WinMainCRTStartup", "wWinMainCRTStartup"});
+        else candidates.insert(candidates.end(), {"mainCRTStartup", "wmainCRTStartup"});
+        for (const std::string& name : candidates)
+            if (defined.count(name) != 0 || providers.count(name) != 0) {
+                options.entry = name;
+                break;
+            }
+        if (options.entry.empty()) options.entry = candidates[1];
+        log("entry point " + options.entry);
+    }
+    if (!options.entry.empty() && !options.no_entry) queue.push_back({options.entry, "the entry point (/ENTRY)"});
     for (const std::string& name : options.includes) queue.push_back({name, "/INCLUDE"});
     for (;;) {
         const std::string lib_error = load_default_libraries();
@@ -417,6 +507,8 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
             }
         }
         if (pulled) continue;
+        for (const auto& alias : options.alternate_names)
+            if (alias.first == want.first) queue.push_back({alias.second, want.second + " (as /ALTERNATENAME of " + want.first + ")"});
         if (want.first.compare(0, 6, "__imp_") == 0 && want.first.size() > 6) {
             queue.push_back({want.first.substr(6), want.second + " (as " + want.first + ")"});
         }
@@ -556,16 +648,209 @@ ObjectFile gnu_lists(const std::vector<ObjectFile>& objects) {
 }
 }  // namespace
 
-Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& objects_in, const LinkOptions& options,
+namespace {
+bool has_section(const std::vector<ObjectFile>& objects, const std::string& name) {
+    for (const ObjectFile& object : objects)
+        for (const Section& section : object.sections)
+            if (section.name == name) return true;
+    return false;
+}
+std::set<std::string> defined_names(const std::vector<ObjectFile>& objects) {
+    std::set<std::string> names;
+    for (const ObjectFile& object : objects)
+        for (const Symbol& symbol : object.symbols) {
+            if (symbol.storage == kClassExternal && (symbol.section > 0 || symbol.section == kSectionAbsolute))
+                names.insert(symbol.name);
+            if (symbol.storage == kClassWeakExternal) names.insert(symbol.name);
+        }
+    return names;
+}
+uint32_t alignment_flag(uint32_t align) {
+    uint32_t nibble = 1;
+    while ((1u << (nibble - 1u)) < align && nibble < 14) ++nibble;
+    return nibble << 20;
+}
+// Common symbols ("PE Format", "Section Number Values": an undefined external whose Value is not zero is a common
+// block of that many bytes). When no object defines the name, the linker gives it zeroed space in .bss, the largest
+// size any object asks for. Alignment: what a GNU .drectve "-aligncomm:name,log2" asks for, else the size's own up
+// to 32 bytes.
+void add_commons(const std::vector<ObjectFile>& objects, const LinkOptions& options, std::vector<ObjectFile>* extra) {
+    const std::set<std::string> defined = defined_names(objects);
+    std::map<std::string, uint32_t> sizes;
+    for (const ObjectFile& object : objects)
+        for (const Symbol& symbol : object.symbols)
+            if (symbol.storage == kClassExternal && symbol.section == kSectionUndefined && symbol.value != 0 &&
+                defined.count(symbol.name) == 0)
+                sizes[symbol.name] = std::max(sizes[symbol.name], symbol.value);
+    if (sizes.empty()) return;
+    ObjectFile object;
+    object.origin = "the linker (common symbols)";
+    for (const auto& item : sizes) {
+        uint32_t align = 1;
+        while (align < item.second && align < 32) align <<= 1;
+        for (const auto& asked : options.common_alignments)
+            if (asked.first == item.first && asked.second > align) align = asked.second;
+        Section bss;
+        bss.name = ".bss";
+        bss.virtual_size = item.second;
+        bss.characteristics = kScnCntUninitData | kScnMemRead | kScnMemWrite | alignment_flag(align);
+        object.sections.push_back(bss);
+        Symbol symbol;
+        symbol.name = item.first;
+        symbol.section = static_cast<int16_t>(object.sections.size());
+        object.symbols.push_back(symbol);
+    }
+    extra->push_back(std::move(object));
+}
+// "Locally defined symbol imported" (link.exe's warning LNK4217): code that was compiled to call X through __imp_X
+// (dllimport) while X is in the program itself. The linker makes __imp_X, an 8-byte pointer to X in .rdata.
+void add_local_import_pointers(const std::vector<ObjectFile>& objects, const LinkOptions& options,
+                               std::vector<ObjectFile>* extra) {
+    const std::set<std::string> defined = defined_names(objects);
+    std::set<std::string> imported;
+    for (const ImportedSymbol& symbol : options.imports) imported.insert(symbol.name);
+    std::set<std::string> wanted;
+    for (const ObjectFile& object : objects)
+        for (const Symbol& symbol : object.symbols) {
+            if (symbol.storage != kClassExternal || symbol.section != kSectionUndefined) continue;
+            if (symbol.name.compare(0, 6, "__imp_") != 0 || defined.count(symbol.name) != 0) continue;
+            const std::string target = symbol.name.substr(6);
+            if (imported.count(target) == 0 && defined.count(target) != 0) wanted.insert(target);
+        }
+    if (wanted.empty()) return;
+    ObjectFile object;
+    object.origin = "the linker (__imp_ pointers to local definitions)";
+    Section rdata;
+    rdata.name = ".rdata";
+    rdata.characteristics = kScnCntInitData | kScnMemRead | kScnAlign8;
+    for (const std::string& name : wanted) {
+        Symbol target;
+        target.name = name;
+        object.symbols.push_back(target);
+        Relocation reloc;
+        reloc.offset = static_cast<uint32_t>(rdata.data.size());
+        reloc.symbol = static_cast<uint32_t>(object.symbols.size() - 1);
+        reloc.type = kRelAmd64Addr64;
+        rdata.relocations.push_back(reloc);
+        Symbol pointer;
+        pointer.name = "__imp_" + name;
+        pointer.section = 1;
+        pointer.value = reloc.offset;
+        object.symbols.push_back(pointer);
+        rdata.data.resize(rdata.data.size() + 8, 0);
+        if (options.warnings != nullptr) *options.warnings += "locally defined symbol " + name + " imported (__imp_" + name + ")\n";
+    }
+    object.sections.push_back(rdata);
+    extra->push_back(std::move(object));
+}
+// Imports from short import members, written in GNU's long form so they join the import directory that GNU's import
+// objects build ("PE Format", "Import Directory Table", "Import Lookup Table", "Hint/Name Table"): one object per DLL
+// with its descriptor (.idata$2), lookup table and address table (.idata$4, .idata$5, each ending with a null entry),
+// hint/name entries (.idata$6), the DLL name (.idata$7) and a jump stub per function in .text. The pieces of one DLL
+// are in one object, so they stay together whatever the order of other objects.
+void add_long_imports(const std::vector<ImportedSymbol>& imports, std::vector<ObjectFile>* extra) {
+    std::vector<std::string> dlls;
+    for (const ImportedSymbol& symbol : imports)
+        if (std::find(dlls.begin(), dlls.end(), symbol.dll) == dlls.end()) dlls.push_back(symbol.dll);
+    for (const std::string& dll : dlls) {
+        std::vector<const ImportedSymbol*> list;
+        for (const ImportedSymbol& symbol : imports)
+            if (symbol.dll == dll) list.push_back(&symbol);
+        ObjectFile object;
+        object.origin = "the linker (imports of " + dll + ")";
+        const uint32_t data_flags = kScnCntInitData | kScnMemRead | kScnMemWrite;
+        Section desc, ilt, iat, names, dll_name, text;
+        desc.name = ".idata$2";
+        desc.characteristics = data_flags | 0x00300000u;
+        desc.data.assign(20, 0);
+        ilt.name = ".idata$4";
+        ilt.characteristics = data_flags | kScnAlign8;
+        ilt.data.assign((list.size() + 1) * 8, 0);
+        iat = ilt;
+        iat.name = ".idata$5";
+        names.name = ".idata$6";
+        names.characteristics = data_flags | 0x00200000u;  // 2-byte aligned
+        dll_name.name = ".idata$7";
+        dll_name.characteristics = data_flags | kScnAlign1;
+        dll_name.data.assign(dll.begin(), dll.end());
+        dll_name.data.push_back(0);
+        text.name = ".text";
+        text.characteristics = kScnCntCode | kScnMemExecute | kScnMemRead | kScnAlign8;
+        // Section symbols 0..5 (desc, ilt, iat, names, dll name, text) are statics at each section's start.
+        const char* section_names[] = {".idata$2", ".idata$4", ".idata$5", ".idata$6", ".idata$7", ".text"};
+        for (int k = 0; k < 6; ++k) {
+            Symbol base;
+            base.name = section_names[k];
+            base.section = static_cast<int16_t>(k + 1);
+            base.storage = kClassStatic;
+            object.symbols.push_back(base);
+        }
+        auto rel = [](Section& section, uint32_t offset, uint32_t symbol, uint16_t type) {
+            Relocation r;
+            r.offset = offset;
+            r.symbol = symbol;
+            r.type = type;
+            section.relocations.push_back(r);
+        };
+        rel(desc, 0, 1, kRelAmd64Addr32Nb);   // OriginalFirstThunk: the lookup table
+        rel(desc, 12, 4, kRelAmd64Addr32Nb);  // Name
+        rel(desc, 16, 2, kRelAmd64Addr32Nb);  // FirstThunk: the address table
+        for (size_t i = 0; i < list.size(); ++i) {
+            const uint32_t hint_at = static_cast<uint32_t>(names.data.size());
+            names.data.push_back(static_cast<uint8_t>(list[i]->hint));
+            names.data.push_back(static_cast<uint8_t>(list[i]->hint >> 8));
+            names.data.insert(names.data.end(), list[i]->name.begin(), list[i]->name.end());
+            names.data.push_back(0);
+            if (names.data.size() % 2 != 0) names.data.push_back(0);
+            write_u32(ilt.data.data() + i * 8, hint_at);  // the addend: the entry's place in .idata$6
+            write_u32(iat.data.data() + i * 8, hint_at);
+            rel(ilt, static_cast<uint32_t>(i * 8), 3, kRelAmd64Addr32Nb);
+            rel(iat, static_cast<uint32_t>(i * 8), 3, kRelAmd64Addr32Nb);
+            Symbol imp;
+            imp.name = "__imp_" + list[i]->name;
+            imp.section = 3;
+            imp.value = static_cast<uint32_t>(i * 8);
+            object.symbols.push_back(imp);
+            const uint32_t imp_index = static_cast<uint32_t>(object.symbols.size() - 1);
+            Symbol thunk;
+            thunk.name = list[i]->name;
+            thunk.section = 6;
+            thunk.value = static_cast<uint32_t>(text.data.size());
+            thunk.type = 0x20;
+            object.symbols.push_back(thunk);
+            const uint32_t at = static_cast<uint32_t>(text.data.size());
+            text.data.insert(text.data.end(), {0xFF, 0x25, 0, 0, 0, 0, 0xCC, 0xCC});  // jmp [rip+__imp_name]
+            rel(text, at + 2, imp_index, kRelAmd64Rel32);
+        }
+        object.sections = {desc, ilt, iat, names, dll_name, text};
+        extra->push_back(std::move(object));
+    }
+}
+}  // namespace
+
+Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& objects_in, const LinkOptions& options_in,
                                              std::string* map_text) {
-    // Objects the linker adds: the TLS directory, GNU's constructor and destructor lists.
+    LinkOptions options = options_in;
+    // Objects the linker adds: the TLS directory, GNU's constructor and destructor lists and import directory end,
+    // common symbols, __imp_ pointers to local definitions, and (when GNU's import objects are present) the imports
+    // of short import members in the same long form.
     std::vector<ObjectFile> objects_tls;
     const bool make_tls = wants_tls_directory(objects_in);
-    ObjectFile lists = gnu_lists(objects_in);
-    if (make_tls || !lists.sections.empty()) {
+    std::vector<ObjectFile> extra;
+    {
+        ObjectFile lists = gnu_lists(objects_in);
+        if (!lists.sections.empty()) extra.push_back(std::move(lists));
+        add_commons(objects_in, options, &extra);
+        add_local_import_pointers(objects_in, options, &extra);
+        if (!options.imports.empty() && has_section(objects_in, ".idata$2")) {
+            add_long_imports(options.imports, &extra);
+            options.imports.clear();
+        }
+    }
+    if (make_tls || !extra.empty()) {
         objects_tls = objects_in;
         if (make_tls) objects_tls.push_back(tls_directory(tls_callback_name(objects_in)));
-        if (!lists.sections.empty()) objects_tls.push_back(std::move(lists));
+        for (ObjectFile& object : extra) objects_tls.push_back(std::move(object));
     }
     const std::vector<ObjectFile>& objects = objects_tls.empty() ? objects_in : objects_tls;
     // One machine per image; every object must be for it (link.exe's /MACHINE check).
@@ -917,21 +1202,72 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         idata_section = static_cast<int>(outs.size()) - 1;
     }
     if (!options.exports.empty()) {
-        exp.names = options.exports;
+        // The export table ("PE Format", "The .edata Section"): the directory, the export address table (one RVA per
+        // ordinal from the base), the name pointer table sorted by name (the loader searches it by binary search), the
+        // ordinal table beside it, then the names, the DLL name and forwarder strings. Ordinals: the given ones, then
+        // the free numbers from 1 for the rest, in name order. The same name given twice is one export.
+        std::map<std::string, ExportEntry> by_name;
+        for (const std::string& spec : options.exports) {
+            ExportEntry e;
+            if (!parse_export(spec, &e, &error)) return Result<std::vector<uint8_t>>::fail(error);
+            const auto found = by_name.find(e.name);
+            if (found == by_name.end()) {
+                by_name.emplace(e.name, e);
+            } else if (found->second.internal != e.internal ||
+                       (e.ordinal != 0 && found->second.ordinal != 0 && e.ordinal != found->second.ordinal)) {
+                return Result<std::vector<uint8_t>>::fail("export " + e.name + " is given twice in different ways");
+            } else if (found->second.ordinal == 0) {
+                found->second.ordinal = e.ordinal;
+            }
+        }
+        std::set<uint32_t> used;
+        for (auto& item : by_name) {
+            if (item.second.ordinal == 0) continue;
+            if (!used.insert(item.second.ordinal).second) {
+                return Result<std::vector<uint8_t>>::fail("export ordinal @" + std::to_string(item.second.ordinal) +
+                                                          " is used twice");
+            }
+        }
+        uint32_t next = 1;
+        for (auto& item : by_name) {
+            if (item.second.ordinal != 0) continue;
+            while (used.count(next) != 0) ++next;
+            item.second.ordinal = next;
+            used.insert(next);
+        }
+        for (auto& item : by_name) {
+            if (item.second.noname && item.second.ordinal == 0) {
+                return Result<std::vector<uint8_t>>::fail("NONAME export " + item.first + " needs an ordinal");
+            }
+            exp.entries.push_back(item.second);
+        }
+        exp.base = *used.begin();
+        exp.function_count = *used.rbegin() - exp.base + 1u;
+        for (size_t i = 0; i < exp.entries.size(); ++i)
+            if (!exp.entries[i].noname) exp.named.push_back(i);
         exp.dll_name = options.image_name.empty() ? std::string("output.dll") : options.image_name;
         uint32_t cursor = 40;
         exp.functions_at = cursor;
-        cursor += static_cast<uint32_t>(exp.names.size()) * 4u;
+        cursor += exp.function_count * 4u;
         exp.names_at = cursor;
-        cursor += static_cast<uint32_t>(exp.names.size()) * 4u;
+        cursor += static_cast<uint32_t>(exp.named.size()) * 4u;
         exp.ordinals_at = cursor;
-        cursor += static_cast<uint32_t>(exp.names.size()) * 2u;
-        for (const std::string& name : exp.names) {
-            exp.name_at.push_back(cursor);
-            cursor += static_cast<uint32_t>(name.size()) + 1u;
+        cursor += static_cast<uint32_t>(exp.named.size()) * 2u;
+        exp.name_at.assign(exp.entries.size(), 0);
+        exp.forward_at.assign(exp.entries.size(), 0);
+        for (size_t i : exp.named) {
+            exp.name_at[i] = cursor;
+            cursor += static_cast<uint32_t>(exp.entries[i].name.size()) + 1u;
         }
         exp.dll_name_at = cursor;
         cursor += static_cast<uint32_t>(exp.dll_name.size()) + 1u;
+        for (size_t i = 0; i < exp.entries.size(); ++i) {
+            if (!exp.entries[i].forwarder) continue;
+            exp.any_forwarder = true;
+            exp.forward_at[i] = cursor;
+            cursor += static_cast<uint32_t>(exp.entries[i].internal.size()) + 1u;
+        }
+        exp.size = cursor;
         OutSection edata;
         edata.name = ".edata";
         edata.bytes.assign(cursor, 0);
@@ -1162,6 +1498,12 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             placed[oi][si] = target;
         }
     }
+    // /ALTERNATENAME:from=to: a name nothing defines takes the definition of another.
+    for (const auto& alias : options.alternate_names) {
+        if (globals.find(alias.first) != globals.end()) continue;
+        const auto to = globals.find(alias.second);
+        if (to != globals.end()) globals[alias.first] = to->second;
+    }
     if (edata_section >= 0) {
         OutSection& edata = outs[static_cast<size_t>(edata_section)];
         auto write32 = [&](uint32_t at, uint32_t value) { write_u32(edata.bytes.data() + at, value); };
@@ -1169,44 +1511,67 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             edata.bytes[at] = static_cast<uint8_t>(value);
             edata.bytes[at + 1] = static_cast<uint8_t>(value >> 8);
         };
-        write32(16, 1);
-        write32(20, static_cast<uint32_t>(exp.names.size()));
-        write32(24, static_cast<uint32_t>(exp.names.size()));
+        write32(16, exp.base);
+        write32(20, exp.function_count);
+        write32(24, static_cast<uint32_t>(exp.named.size()));
         write32(28, edata.rva + exp.functions_at);
         write32(32, edata.rva + exp.names_at);
         write32(36, edata.rva + exp.ordinals_at);
         write32(12, edata.rva + exp.dll_name_at);
         std::memcpy(edata.bytes.data() + exp.dll_name_at, exp.dll_name.data(), exp.dll_name.size());
-        for (size_t i = 0; i < exp.names.size(); ++i) {
-            const auto found = globals.find(exp.names[i]);
-            if (found == globals.end() || !found->second.defined || found->second.absolute || found->second.image_relative) {
-                return Result<std::vector<uint8_t>>::fail("export is not defined: " + exp.names[i]);
+        for (size_t i = 0; i < exp.entries.size(); ++i) {
+            const ExportEntry& e = exp.entries[i];
+            uint32_t rva = 0;
+            if (e.forwarder) {
+                rva = edata.rva + exp.forward_at[i];
+                std::memcpy(edata.bytes.data() + exp.forward_at[i], e.internal.data(), e.internal.size());
+            } else {
+                const auto found = globals.find(e.internal);
+                if (found == globals.end() || !found->second.defined || found->second.absolute || found->second.image_relative) {
+                    return Result<std::vector<uint8_t>>::fail("export is not defined: " + e.internal);
+                }
+                rva = outs[found->second.out_section].rva + found->second.offset;
             }
-            const uint32_t rva = outs[found->second.out_section].rva + found->second.offset;
-            write32(exp.functions_at + static_cast<uint32_t>(i) * 4u, rva);
-            write32(exp.names_at + static_cast<uint32_t>(i) * 4u, edata.rva + exp.name_at[i]);
-            write16(exp.ordinals_at + static_cast<uint32_t>(i) * 2u, static_cast<uint16_t>(i));
-            std::memcpy(edata.bytes.data() + exp.name_at[i], exp.names[i].data(), exp.names[i].size());
+            write32(exp.functions_at + (e.ordinal - exp.base) * 4u, rva);
+        }
+        for (size_t k = 0; k < exp.named.size(); ++k) {
+            const ExportEntry& e = exp.entries[exp.named[k]];
+            write32(exp.names_at + static_cast<uint32_t>(k) * 4u, edata.rva + exp.name_at[exp.named[k]]);
+            write16(exp.ordinals_at + static_cast<uint32_t>(k) * 2u, static_cast<uint16_t>(e.ordinal - exp.base));
+            std::memcpy(edata.bytes.data() + exp.name_at[exp.named[k]], e.name.data(), e.name.size());
         }
     }
 
-    int entry_matches = 0;
-    Placed entry;
-    for (size_t oi = 0; oi < objects.size(); ++oi) {
-        for (size_t si = 0; si < objects[oi].symbols.size(); ++si) {
-            const Symbol& symbol = objects[oi].symbols[si];
-            if (symbol.name != options.entry || symbol.section <= 0) continue;
-            ++entry_matches;
-            entry = placed[oi][si];
+    // The entry point: an external symbol of that name, or else the one static symbol of that name. /NOENTRY (a DLL
+    // with no DllMain) leaves AddressOfEntryPoint zero.
+    uint32_t entry_rva = 0;
+    if (!options.no_entry) {
+        int entry_matches = 0;
+        Placed entry;
+        const auto global_entry = globals.find(options.entry);
+        if (global_entry != globals.end() && global_entry->second.defined) {
+            entry = global_entry->second;
+            entry_matches = 1;
+        } else {
+            for (size_t oi = 0; oi < objects.size(); ++oi) {
+                for (size_t si = 0; si < objects[oi].symbols.size(); ++si) {
+                    const Symbol& symbol = objects[oi].symbols[si];
+                    if (symbol.name != options.entry || symbol.section <= 0 || !placed[oi][si].defined) continue;
+                    ++entry_matches;
+                    entry = placed[oi][si];
+                }
+            }
         }
+        if (entry_matches == 0) return Result<std::vector<uint8_t>>::fail("entry symbol is not defined: " + options.entry);
+        if (entry_matches > 1) return Result<std::vector<uint8_t>>::fail("entry symbol is ambiguous: " + options.entry);
+        if (!entry.defined || entry.absolute || entry.image_relative) {
+            return Result<std::vector<uint8_t>>::fail("entry symbol is not in a section");
+        }
+        if (entry.offset > 0xFFFFFFFFu - outs[entry.out_section].rva) {
+            return Result<std::vector<uint8_t>>::fail("entry point overflows");
+        }
+        entry_rva = outs[entry.out_section].rva + entry.offset;
     }
-    if (entry_matches == 0) return Result<std::vector<uint8_t>>::fail("entry symbol is not defined");
-    if (entry_matches > 1) return Result<std::vector<uint8_t>>::fail("entry symbol is ambiguous");
-    if (!entry.defined || entry.absolute) return Result<std::vector<uint8_t>>::fail("entry symbol is not in a section");
-    if (entry.offset > 0xFFFFFFFFu - outs[entry.out_section].rva) {
-        return Result<std::vector<uint8_t>>::fail("entry point overflows");
-    }
-    const uint32_t entry_rva = outs[entry.out_section].rva + entry.offset;
 
     // Which functions and data can be used (Round 35). okay-ms writes every inline function of a header into each object,
     // and many of them name functions no object defines (a <filesystem> member nothing calls, through a virtual table
@@ -1292,7 +1657,7 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
     };
     {
         std::vector<std::string> roots{options.entry, "__okay_tls_callback", "__okay_tls_callback_rt", "_tls_used"};
-        for (const std::string& name : exp.names) roots.push_back(name);
+        for (const ExportEntry& e : exp.entries) roots.push_back(e.internal);
         for (const std::string& name : roots) {
             const auto found = defined_at.find(name);
             if (found == defined_at.end()) continue;
@@ -1622,7 +1987,7 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
     }
     if (edata_section >= 0) {
         put32(0xC8, outs[static_cast<size_t>(edata_section)].rva);
-        put32(0xC8 + 4, 40);
+        put32(0xC8 + 4, exp.any_forwarder ? exp.size : 40u);
     }
     {
         const auto tls_used = globals.find("_tls_used");

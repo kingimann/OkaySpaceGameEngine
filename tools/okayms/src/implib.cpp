@@ -88,7 +88,10 @@ Result<DefFile> parse_def(const std::string& text) {
         DefExport e;
         e.name = words[0];
         size_t i = 1;
-        if (i + 1 < words.size() && words[i] == "=") i += 2;  // name=internal: the internal name is the DLL's business
+        if (i + 1 < words.size() && words[i] == "=") {  // name=internal: the DLL's own symbol (the linker uses it)
+            e.internal = words[i + 1];
+            i += 2;
+        }
         while (i < words.size()) {
             const std::string w = upper_copy(words[i]);
             if (w == "@") {

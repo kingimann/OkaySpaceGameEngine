@@ -27,7 +27,11 @@ struct ImportedSymbol {
 };
 
 struct LinkOptions {
+    // The entry point symbol. Empty: link_with_libraries picks one like link.exe does (mainCRTStartup,
+    // WinMainCRTStartup or _DllMainCRTStartup by subsystem, or GNU's DllMainCRTStartup), or "entry" when an object
+    // defines that (okay-ms's own programs).
     std::string entry = "entry";
+    bool no_entry = false;  // /NOENTRY: AddressOfEntryPoint is zero (a DLL with no DllMain)
     std::vector<ImportedSymbol> imports;
     uint64_t image_base = 0x140000000ULL;
     uint32_t section_alignment = 0x1000;
@@ -59,6 +63,8 @@ struct LinkOptions {
     std::vector<std::string> includes;            // /INCLUDE:symbol: symbols that must be linked in
     // /ALTERNATENAME:from=to: a symbol still undefined at the end takes the definition of another.
     std::vector<std::pair<std::string, std::string>> alternate_names;
+    // Alignments of common symbols asked for by GNU's .drectve "-aligncomm:name,log2" (name, bytes).
+    std::vector<std::pair<std::string, uint32_t>> common_alignments;
     // When set, /VERBOSE: which archive member was pulled in and why, the default libraries opened, the .drectve
     // options that were ignored.
     std::string* verbose = nullptr;

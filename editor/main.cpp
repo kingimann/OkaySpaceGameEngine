@@ -44001,6 +44001,13 @@ struct EditorStartSplash {
     okay::SplashFinish finish;
     okay::SplashStyle style;   // the project's look, kept from the last start-up frame
     std::string project;       // the project being opened or created ("" = none)
+    // After the project is open: its pictures are read before the editor shows (a real count), then the panels are built and
+    // a full frame is drawn behind the splash, so what appears is the finished editor.
+    bool texListed = false;                 // the scene's pictures were listed
+    std::vector<std::string> textures;      // the pictures the scene names (as it names them: the renderers ask for these names)
+    std::size_t texNext = 0;                // the next one to read
+    bool inLayout = false;                  // the pictures are read: the frames drawn from now on count
+    int layoutFrames = 0;                   // complete editor frames drawn behind the splash since then
 };
 static EditorStartSplash& StartSplash() { static EditorStartSplash s; return s; }
 static okay::SplashProgress StartSplashProgress() {
@@ -44010,26 +44017,71 @@ static okay::SplashProgress StartSplashProgress() {
     StartSplash().steps.Apply(st);
     return st;
 }
-// After main()'s own steps: the sign-in check, then the project the launcher asked for. True while one still runs.
-static bool StartSplashLateStep() {
+static bool StartSplashIsPicture(const std::string& name) {
+    const std::size_t dot = name.rfind('.');
+    if (dot == std::string::npos) return false;
+    std::string e = name.substr(dot + 1);
+    for (char& c : e) c = (char)std::tolower((unsigned char)c);
+    return e == "png" || e == "jpg" || e == "jpeg" || e == "bmp" || e == "tga" || e == "dds" || e == "hdr";
+}
+// After main()'s own steps: the sign-in check, the project the launcher asked for, then the ready checks: the scene's
+// pictures read (counted), the panels laid out, one complete frame drawn behind the splash. The editor is ready, and the
+// splash may fade, only when all of it is done. Each call does a small slice of the picture reading (a time budget per
+// frame keeps the splash moving).
+static void StartSplashLateStep(EditorState* ed) {
     EditorStartSplash& s = StartSplash();
-    if (s.steps.Failed()) return false;
-    if (g_errOpen) { s.steps.Fail(g_errTitle.empty() ? std::string("Something went wrong") : g_errTitle); return false; }
+    if (s.steps.Failed() || s.steps.Ready()) return;
+    if (g_errOpen) { s.steps.Fail(g_errTitle.empty() ? std::string("Something went wrong") : g_errTitle); return; }
     const bool opening = !g_openScenePath.empty() || !g_newProjectRoot.empty();
-    if (g_signin == oked::signin::Phase::Checking) { s.steps.Begin("Checking your sign-in"); return true; }
+    if (g_signin == oked::signin::Phase::Checking) { s.steps.Begin("Checking your sign-in", "Checking your sign-in"); return; }
     if (opening && oked::signin::ProjectsAllowed(g_signin)) {
         s.steps.Begin("Opening the project", (g_openScenePath.empty() ? "Creating project " : "Opening project ") + s.project);
-        return true;
+        if (!g_openScenePath.empty()) s.steps.Detail(std::filesystem::path(g_openScenePath).filename().string());
+        return;
     }
-    s.steps.Finish();   // nothing left, or the sign-in window needs the person: the editor shows
-    return false;
+    if (!oked::signin::ProjectsAllowed(g_signin) || !ed) { s.steps.Finish(); return; }   // the sign-in window needs the person: the editor shows
+    // The project's pictures: the ones the scene names, read now (under the names the renderers ask for), counted.
+    if (!s.texListed) {
+        s.texListed = true;
+        std::vector<std::string> refs;
+        std::string err;
+        if (!ed->path().empty())
+            if (auto job = okay::SceneLoadJob::OpenFile(ed->path(), true, okay::Vec3{0, 0, 0}, &err, &refs))
+                for (const std::string& r : refs)
+                    if (StartSplashIsPicture(r) && std::find(s.textures.begin(), s.textures.end(), r) == s.textures.end()) s.textures.push_back(r);
+    }
+    if (s.texNext < s.textures.size()) {
+        s.steps.Begin("Loading textures", "Loading textures");
+        const std::uint64_t t0 = okay::platform::PerfCounter();
+        do {
+            s.steps.Detail(s.textures[s.texNext]);
+            (void)okay::textures::ForRender(s.textures[s.texNext]);
+            ++s.texNext;
+            s.steps.Count((int)s.texNext, (int)s.textures.size());
+        } while (s.texNext < s.textures.size() &&
+                 (double)(okay::platform::PerfCounter() - t0) / (double)okay::platform::PerfFrequency() < 0.012);   // about 12 ms a frame
+        return;
+    }
+    // Panels and the first full frame: the frames the main loop draws behind the splash are the editor's real layout.
+    s.inLayout = true;
+    if (s.layoutFrames < 3) {
+        const std::string scene = ed->path().empty() ? std::string() : std::filesystem::path(ed->path()).filename().string();
+        const int n = (int)ed->scene().Objects().size();
+        if (s.layoutFrames < 2) s.steps.Begin("Building the layout", "Building the layout");
+        else s.steps.Begin("Drawing the first frame", "Drawing the first frame");
+        s.steps.Detail(scene.empty() ? std::string() : scene + ": " + std::to_string(n) + (n == 1 ? " object" : " objects"));
+        return;
+    }
+    s.steps.Finish();
 }
 // Drawn over the main loop's frame, just before it is presented.
-static void DrawStartSplashOverlay(okay::platform::Painter* painter) {
+static void DrawStartSplashOverlay(okay::platform::Painter* painter, EditorState& ed) {
     EditorStartSplash& s = StartSplash();
     if (s.finish.Done()) return;
-    const bool hold = StartSplashLateStep();
-    const float op = s.finish.Update((double)okay::platform::TicksMs(), hold, s.steps.Failed());
+    if (s.inLayout && !s.steps.Ready() && !s.steps.Failed()) ++s.layoutFrames;   // the frame just built and drawn was a complete one
+    StartSplashLateStep(&ed);
+    const float op = s.finish.Update((double)okay::platform::TicksMs(), !s.steps.Ready(), s.steps.Failed(), s.steps.Mark() * 8 + s.layoutFrames);
+    if (s.finish.TimedOut()) s.steps.FailTimedOut();   // a step made no progress for the limit: the splash names it
     if (op <= 0.0f) return;
     okay::SplashProgress st = StartSplashProgress();
     st.opacity = op;
@@ -44214,6 +44266,7 @@ int main(int argc, char** argv) {
         steps.Add("Starting Direct3D 11", 2);
 #endif
         steps.Add("Loading your settings and layouts", 1); steps.Add("Checking your sign-in", 2); steps.Add("Opening the project", 4);
+        steps.Add("Loading textures", 2); steps.Add("Building the layout", 1); steps.Add("Drawing the first frame", 1);
         if (!g_openScenePath.empty()) StartSplash().project = ProjectRootOfScene(g_openScenePath).filename().string();
         else if (!g_newProjectRoot.empty()) {
             std::filesystem::path p(g_newProjectRoot);
@@ -44242,8 +44295,8 @@ int main(int argc, char** argv) {
         return st;
     };
     // One loading frame: begin start-up step `step` (the steps before it count as done) and show it.
-    auto splashFrame = [&](const char* step) {
-        if (step) { StartSplash().steps.Begin(step); okay::StartupMark("[startup] editor", std::string("step: ") + step); }   // OKAY_STARTUP_REPORT
+    auto splashFrame = [&](const char* step, const char* detail = nullptr) {
+        if (step) { StartSplash().steps.Begin(step); StartSplash().steps.Detail(detail ? detail : ""); okay::StartupMark("[startup] editor", std::string("step: ") + step); }   // OKAY_STARTUP_REPORT
         StartSplash().style = splashStyle();
         const okay::SplashProgress st = StartSplashProgress();
         int sw = 1280, sh = 800; okay::pb::OutputSize(renderer, &sw, &sh);
@@ -44254,7 +44307,7 @@ int main(int argc, char** argv) {
     // hidden, reveal the window, then draw once more so the shown frame is the
     // splash (not a black frame), whatever the platform's show/present ordering.
     {
-        splashFrame("Loading fonts");
+        splashFrame("Loading fonts", "Roboto Medium and JetBrains Mono");
         winSeam->Show();
         winSeam->Raise();
         splashFrame(nullptr);
@@ -44301,11 +44354,11 @@ int main(int argc, char** argv) {
     }
     // Re-present the (animated) splash between heavy init steps so the loading
     // frame keeps moving instead of sitting frozen until the first real frame.
-    auto splashTick = [&](const char* step) {
-        splashFrame(step);
+    auto splashTick = [&](const char* step, const char* detail = nullptr) {
+        splashFrame(step, detail);
         plat->PumpEvents();
     };
-    splashTick("Setting up the editor");
+    splashTick("Setting up the editor", "Menus, panels and tools");
     // (Project settings were already loaded above, before the first splash, so
     // the loading screen could use the project's custom splash.)
     // Route the node editor's log messages to the editor console.
@@ -44438,7 +44491,7 @@ int main(int argc, char** argv) {
     // Optional GPU (OpenGL) 3D renderer on an ISOLATED hidden context, so the GPU
     // can rasterize the Scene view (hardware MSAA + depth) without touching the
     // editor's painter. If any step fails we silently keep the software path.
-    splashTick("Starting the GPU renderer");
+    splashTick("Starting the GPU renderer", "Asking the graphics card for an OpenGL context");
     {
         // Ask for a 3.2 *compatibility* context: it guarantees core framebuffer
         // objects, multisample renderbuffers + blit, and VAOs, while still accepting
@@ -44487,7 +44540,7 @@ int main(int argc, char** argv) {
 #if defined(_WIN32)
     // Optional Direct3D 11 3D renderer on its own isolated device (offscreen → readback),
     // selectable alongside the OpenGL path. Falls back to software if unavailable.
-    splashTick("Starting Direct3D 11");
+    splashTick("Starting Direct3D 11", "Shaders are compiled once and kept for the next start");
     {
         // Compiled shaders are kept in the per-user folder: D3DCompile of the whole set runs once per renderer version, not at every
         // start (the owner's log, 2026-11-25: the first 3D frame took 7-9 s). UNVERIFIED on Windows.
@@ -44506,7 +44559,7 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    splashTick("Loading your settings and layouts");
+    splashTick("Loading your settings and layouts", "Settings, recent projects and panel layouts");
     // Start empty; the New Project chooser pops up on launch (2D / 3D / Empty).
     EditorState ed;
     g_previewEd = &ed;
@@ -44566,7 +44619,7 @@ int main(int argc, char** argv) {
         OkayUI::design::Set(o); OkayUI::design::SaveUserFile();
     }
     ApplyTheme();   // re-apply now that the saved design and UI scale are loaded
-    StartSplashLateStep();   // the sign-in check or the project open is next (or nothing: ready)
+    StartSplashLateStep(&ed);   // the sign-in check or the project open is next (or nothing: ready)
     splashTick(nullptr);     // keep the loading frame moving right up to the first real frame (DrawStartSplashOverlay takes over)
 
     // Route engine logs (and script print/log/debug output) into the Console
@@ -46192,7 +46245,7 @@ int main(int argc, char** argv) {
         for (const std::string& shot : testHooks.TakeShots())
             if (!okay::testhooks::SavePicture(*okay::pb::For(renderer), shot)) std::fprintf(stderr, "[test-hook] could not save %s\n", shot.c_str());
 #endif
-        DrawStartSplashOverlay(okay::pb::For(renderer));   // the loading screen over the first frames, then its fade (after the pictures above: they show the editor)
+        DrawStartSplashOverlay(okay::pb::For(renderer), ed);   // the loading screen over the first frames, then its fade (after the pictures above: they show the editor)
         { OKAY_PROFILE("Present"); okay::pb::Present(renderer); }
         okay::MemoryReportTick("[memory] editor", (double)okay::platform::TicksMs() / 1000.0);   // OKAY_MEMORY_REPORT: while it runs
         okay::StartupMark("[startup] editor", "first frame drawn");                              // OKAY_STARTUP_REPORT

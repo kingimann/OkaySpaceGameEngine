@@ -213,7 +213,7 @@ FileKind KindOf(const std::string& relPath) {
     static const std::set<std::string> aud = {"wav", "ogg", "mp3", "flac", "mod", "xm", "it", "s3m"};
     static const std::set<std::string> mdl = {"obj", "fbx", "gltf", "glb", "dae", "okaymesh", "mtl", "okaymat"};
     static const std::set<std::string> fnt = {"ttf", "otf", "fnt", "ttc"};
-    static const std::set<std::string> scr = {"okayvs", "okayscript", "lua", "cs", "okaybt"};
+    static const std::set<std::string> scr = {"okayvs", "okayscript", "lua", "cs", "okaybt", "js", "mjs"};   // js / mjs: JavaScript (okay::js) scripts and modules
     static const std::set<std::string> dat = {"okaydata", "okayitems", "okayweapon", "okayloc", "okayprefab", "okayanim", "okayclip", "okaydialog",
                                               "okayquest", "okayseq", "okaysequence", "json", "txt", "csv", "xml", "okaynav", "okayanimator"};
     if (e == "exe") return FileKind::Executable;

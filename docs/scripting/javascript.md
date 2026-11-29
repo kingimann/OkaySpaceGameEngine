@@ -31,6 +31,7 @@ values in the tests are worked out by hand from the specification), and their st
 | `engine/src/JavaScript/JsLibJson.cpp` | 25.5 JSON (ECMA-404 grammar, InternalizeJSONProperty, SerializeJSONProperty, QuoteJSONString); structuredClone from the HTML Standard 2.7 (StructuredSerializeInternal, StructuredDeserialize, StructuredSerializeWithTransfer) and 8.10 |
 | `engine/src/JavaScript/JsRegExp.cpp` | 22.2 RegExp (the pattern grammar of 22.2.1, the flags of 22.2.3, 22.2.7.2 RegExpBuiltinExec) and the String methods that take one; our own backtracking machine with an explicit stack and the empty-loop check of 22.2.2.3.1; 12.9.5 for the literal (a `/` starts one where an expression may start, chosen from the previous token) |
 | `engine/src/JavaScript/JsLibCollections.cpp` | 7.4 (iterator operations), 27.1 (iteration), 23.1.5 / 22.1.5 (array and string iterators), 24.1 Map, 24.2 Set, 27.5 generator objects, 27.2 Promise with the jobs of 27.2.2 |
+| `engine/src/JavaScript/JsLibIterator.cpp` | 27.1.3 (the abstract `Iterator` constructor, `Iterator.from`, %WrapForValidIteratorPrototype%), 27.1.4 (`Iterator.prototype` map, filter, take, drop, flatMap, reduce, toArray, forEach, some, every, find; the two accessors with SetterThatIgnoresPrototypeProperties), 27.1.2 (%IteratorHelperPrototype% and the helper objects: each helper's generator closure is a small state machine, not a generator), 7.4 (GetIteratorDirect, GetIteratorFlattenable, IteratorStep / StepValue, IteratorClose), 23.1.2.2 (Array.fromAsync, written as a state machine over promise reactions) with 27.1.6 (async-from-sync iterators) and 27.7.5.3 (Await) |
 | `engine/src/JavaScript/JavaScriptVM.cpp` | the engine's `IScriptVM`, the typed binding table (`engine/src/Script/EngineApi.cpp`) and the generated binding layer (`okay/Scripting/ScriptBindings.hpp`) |
 | `engine/src/Scripting/ScriptLanguageGlue.cpp` | language-neutral helpers (handler names, engine-set names, type words, signatures, the deny rules for typed methods); Lua's private copies of these can move onto it (Lua was Claude 3's lane when this was written; Claude 3 is out since 2026-11-27 and the coordinator has the lane) |
 
@@ -79,7 +80,7 @@ setters through `super` in compound assignments, labelled function declarations 
 says), `String.prototype.normalize` (returns the string), locale rules (`localeCompare` compares code units, case
 mapping covers ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic), resizable / growable buffers
 (`ArrayBuffer(n, { maxByteLength })` makes a fixed one; no `resize`), `Atomics.wait` (the only thread can not block:
-a TypeError) and `waitAsync`, iterator helpers (`Iterator`), `Array.fromAsync`. `yield*` forwards `next` values and
+a TypeError) and `waitAsync`. `yield*` forwards `next` values and
 `return` but not `throw` to the inner iterator, and an exception thrown inside a `for-of` body does not call the
 iterator's `return` (a `break` or `return` does).
 
@@ -106,7 +107,10 @@ toPrecision, toExponential),
 hasInstance, species), `Math` (every function and constant of 21.3), `JSON` (parse with a reviver, stringify with a replacer
 function or list, indent and toJSON), `Error`, `TypeError`, `RangeError`, `SyntaxError`, `ReferenceError`, `EvalError`,
 `URIError`, `AggregateError` (message, cause, stack), `Map`, `Set` (insertion order, live iteration while entries are
-added and deleted), iterators and generators, `Promise` (then, catch, finally, resolve, reject, all, allSettled, any,
+added and deleted), iterators and generators, `Iterator` (the abstract constructor, `Iterator.from`, and the helpers
+`map`, `filter`, `take`, `drop`, `flatMap`, `reduce`, `toArray`, `forEach`, `some`, `every`, `find` on
+`Iterator.prototype`, so `[1, 2].values().map(...)` and `generator().take(3)` work; the array, Map, Set, String and
+generator iterators all inherit from it), `Array.fromAsync`, `Promise` (then, catch, finally, resolve, reject, all, allSettled, any,
 race) with the job queue, `Reflect` (every function; `set` with a receiver), `Proxy` and `Proxy.revocable` (all 13
 traps, every invariant of 10.5 checked, a revoked proxy is a TypeError), `ArrayBuffer` (slice, transfer,
 transferToFixedLength, detached, isView), `SharedArrayBuffer` (a plain buffer: one thread), the eleven typed arrays
@@ -232,6 +236,14 @@ Simple loops against our Lua on the same machine (`-O2`, one run each, wall time
   `tests/javascript/conformance.js` (checks written from the spec section by section, also run with a collection at
   every safe point), 40 hostile one-liners, the memory limit, the rooting script, the host API, and a mutation fuzz
   (`OKAY_JS_FUZZ_ITERS`). Clean under ASan and UBSan.
+- The iterator helpers and `Array.fromAsync` have their own checks in `js_core` (`IteratorHelpers`, `ArrayFromAsync`,
+  `IteratorStress`): closing of the underlying iterator on `return`, on a throwing callback, on a bad argument and in
+  `take` / `some` / `every` / `find`, `take` / `drop` RangeErrors, `flatMap` with an inner iterator, `Iterator.from`
+  wrappers, re-entry, order of the awaits, `return()` of an async iterator after a mapping error, and the same scripts
+  with a collection at every safe point. Our choices: the methods that take a callback or a limit close the receiver
+  when that argument is invalid (the ES2026 wording); `Array.fromAsync` over a sync iterable awaits each value twice
+  (as the async-from-sync iterator and the caller's `Await` do) but does not make the intermediate promise objects,
+  and an array-like starts as an empty array (its length is set at the end).
 - `js_script`: game scripts on real GameObjects (lifecycle, settings and Inspector overrides, input and time, events
   with the other object, GetComponent and identity, errors with lines, destroyed objects, the budget, global-function
   scripts, syntax errors, bad engine calls, generators and async in scripts, the scene round trip, editor support,

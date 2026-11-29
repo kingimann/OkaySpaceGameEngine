@@ -159,6 +159,7 @@ enum class Cls : std::uint8_t {
     Proxy,       ///< a proxy exotic object (10.5): a ProxyObj
     Opaque,      ///< an internal object with no script-visible behaviour (TextEncoder / TextDecoder state, module jobs)
     ModuleNs,    ///< a module namespace exotic object (10.4.6): a ModuleNsObj
+    IterHelper,  ///< an iterator helper object (27.1.2) or an Iterator.from wrapper (27.1.3.2.1.1): JsLibIterator.cpp
 };
 
 struct Object : GcObj {

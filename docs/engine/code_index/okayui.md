@@ -2,7 +2,7 @@
 
 # Code index: okayui
 
-Back to the [code index](../code_index.md). 12 headers, 688 names.
+Back to the [code index](../code_index.md). 12 headers, 689 names.
 
 ## `okayui/include/okay/UI/OkayUI.hpp`
 
@@ -347,13 +347,14 @@ Back to the [code index](../code_index.md). 12 headers, 688 names.
 ## `okayui/include/okay/UI/OkayUICapture.hpp`
 
 - `CapturedGeometry` struct, line 19: Shapes cut out of the frame: the same vertices, indices and commands GetDrawData gives (indices start at 0 in 'vertices').
-- `CaptureFlags` enum, line 33: What BeginCapture takes. Capture_All: the main and the overlay layer (popups, open lists, the foreground list), all of it drawn
-- `BeginCapture` function, line 37: Start taking the shapes drawn from here on out of the frame ('flags': CaptureFlags). Nested calls are counted: only the
-- `EndCapture` function, line 41: Stop, move the shapes made since BeginCapture into 'out' (replacing what it held) and remove them from the frame. Windows begun
-- `Capturing` function, line 43: True between BeginCapture and its EndCapture.
-- `TexturePixels` struct, line 47: The pixels behind a DrawCmd::texture: RGBA8, top row first, 'w' x 'h'. 'generation' changes when the pixels change (a font
-- `GetTexturePixels` function, line 48
-- `IsHostTexture` function, line 53: True for a texture the host itself gave OkayUI (Image, ImageButton, DrawList::AddImage, PushTexture: an SDL texture or whatever
+- `CaptureFlags` enum, line 38: What BeginCapture takes. Capture_All: the main and the overlay layer (popups, open lists, the foreground list), all of it drawn
+- `BeginCapture` function, line 42: Start taking the shapes drawn from here on out of the frame ('flags': CaptureFlags). Nested calls are counted: only the
+- `EndCapture` function, line 46: Stop, move the shapes made since BeginCapture into 'out' (replacing what it held) and remove them from the frame. Windows begun
+- `Capturing` function, line 48: True between BeginCapture and its EndCapture.
+- `RefreshCapturedText` function, line 53: Point captured text at its letters in the font atlas as the atlas is now. EndCapture does this once; a face's atlas can still
+- `TexturePixels` struct, line 57: The pixels behind a DrawCmd::texture: RGBA8, top row first, 'w' x 'h'. 'generation' changes when the pixels change (a font
+- `GetTexturePixels` function, line 58
+- `IsHostTexture` function, line 63: True for a texture the host itself gave OkayUI (Image, ImageButton, DrawList::AddImage, PushTexture: an SDL texture or whatever
 
 ## `okayui/include/okay/UI/OkayUICodeEdit.hpp`
 

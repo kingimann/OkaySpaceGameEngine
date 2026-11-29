@@ -1,15 +1,18 @@
-# Unified input: audit and round plan
+# OkayInput: audit and stage plan
 
-> **What this is:** the audit of the input code that exists today, measured against the owner's input request of
-> 2026-11-29, and a round-by-round plan to upgrade it into one cross-platform input architecture. It is a plan: no code
-> in this change.
+> **What this is:** the audit of the input code that exists today, measured against the owner's two input requests of
+> 2026-11-29 (the unified engine input, then OkayInput as an independent input, remapping and device emulation
+> platform with its own app), and a stage-by-stage plan. It is a plan: no code in this change.
 >
 > **Status:** plan. Audit read on `origin/main` at `c95568ee8` (2026-11-29). Line counts are `wc -l` on that commit.
 > Nothing was built or run for this page; it comes from reading code, docs and test lists. Every "tested" below means a
 > headless test on Linux with fake devices, unless the row says otherwise. No input code has been run on Windows with a
 > real controller.
 >
-> **Last checked:** 2026-11-29.
+> **Last checked:** 2026-11-29 (extended the same day for the OkayInput platform request).
+
+**Name.** The system is called **OkayInput** (owner approved the Okay names, 2026-11-29). It is one core library used
+by the engine, exported games and a small standalone app, `OkayInput.exe` (name to confirm, decision 10).
 
 Related pages: [input.md](input.md) (the one input system, wiring, the 2026-11 audit), feature map
 [section 8](../feature_map/08-input.md), [platform_layer.md](../platform/platform_layer.md), [xbox_uwp.md](../platform/xbox_uwp.md).
@@ -27,15 +30,27 @@ hardware code apart from gameplay, room for new devices, graceful disconnects, r
 latency and CPU. Native OS APIs only, works in exported games, keyboard and mouse regression-tested, and every feature
 marked implemented / tested / platform-restricted.
 
-Rules that shape the plan: CLAUDE.md 4a (the owner must be able to try each round on the Windows release), 14 (Windows
+Rules that shape the plan: CLAUDE.md 4a (the owner must be able to try each stage on the Windows release), 14 (Windows
 first; Linux and macOS parked), 17 and 19a (our own code from public specifications; nothing copied or ported from SDL,
 its controller database, hidapi, the Linux `hid-playstation` / `hid-nintendo` drivers, Steam Input or any other
 project; no SDKs), 20 (small builds).
 
+**The second request (same day), in short:** make OkayInput a complete, independent platform that also works with
+other games and applications, including games without controller support: universal device recognition (USB and
+Bluetooth, wheels, pedals, joysticks); remapping between keyboard, mouse and controller (buttons to keys, sticks to mouse
+or keys, triggers to actions, combinations and layers, curves); virtual keyboard, mouse and (where the OS permits)
+controller output, with no duplicate inputs or feedback loops, using documented OS interfaces and properly signed
+drivers; per-game and per-app profiles that switch on focus, import, export and share; a standalone app with a visual
+configuration, live view, testing, calibration, tray icon and optional start with Windows; one core library shared with
+the engine, scripting and documented plugin APIs; exported games must not need the app; device plugins; low latency,
+no stuck buttons, survives crashes, disconnects and sleep; and security: respect OS limits and anti-cheat, **no
+anti-cheat bypass, no hidden injection, no unauthorised driver loading**, clear limits, and a way to turn all virtual
+input off and restore the original state.
+
 **The #422 "dedup-input" item** (duplicate audit item 2) is done: the three action systems became one on 2026-11-23
 (`InputRuntime::Actions()`, see [input.md, "One input system"](input.md#one-input-system)). What is left of it:
 `drivectl::ControlScheme` (`engine/include/okay/Components/VehicleControlScheme.hpp`) is a second, unwired vehicle
-binding store. This plan folds it into the one table (round 4) and adds no new store.
+binding store. This plan folds it into the one table (stage 9) and adds no new store.
 
 ## 2. What exists today
 
@@ -76,7 +91,7 @@ Linux with fake devices; **W** = run on Windows; **-** = not tested. No row is W
 
 | Requirement | State | Where | Tested | Gap |
 |---|---|---|---|---|
-| Keyboard | exists | `Input`, `PlatformKeys.hpp`, `OwnWin32.cpp` `IsKeyDown` | L | Windows reads keys with `GetAsyncKeyState`, which is global: keys may be fed while the game window is not focused (read, not run; check in round 1). Letters go through virtual-key letters, numpad and punctuation through a short table: the Windows path for AZERTY and punctuation is unverified |
+| Keyboard | exists | `Input`, `PlatformKeys.hpp`, `OwnWin32.cpp` `IsKeyDown` | L | Windows reads keys with `GetAsyncKeyState`, which is global: keys may be fed while the game window is not focused (read, not run; check in stage 1). Letters go through virtual-key letters, numpad and punctuation through a short table: the Windows path for AZERTY and punctuation is unverified |
 | Mouse | exists | `Input`, `OwnWin32.cpp` | L | Relative mouse is `WM_MOUSEMOVE` plus re-centring (pointer acceleration applies, not raw counts); no Raw Input mouse; the editor's Play still feeds 3 buttons and no sideways wheel |
 | Xbox pads | exists | `WinPad` (XInput) | L (slot tracker) | Name is always "XInput controller", no vendor/product id, no battery, no Guide button, no trigger rumble, at most 4 |
 | DualShock 4 / DualSense | partial | Raw HID `RawPad` | L (generic HID only) | Read as a generic HID pad with a guessed layout; no rumble, lightbar, gyro, touchpad, battery, adaptive triggers; no shipped map |
@@ -119,6 +134,22 @@ Linux with fake devices; **W** = run on Windows; **-** = not tested. No row is W
 | Native APIs only | exists | XInput, Raw Input, `HidP_*`, evdev, Gamepad API | - | |
 | Works in exported games | exists | `player/main.cpp` loads the project asset | L | Never checked end to end on a Windows export |
 
+### 3.1 The OkayInput platform request
+
+| Requirement | State | Where | Gap |
+|---|---|---|---|
+| Works outside the engine, with other games | missing | input lives in `okay_engine` | Core library split (section 7), app (section 8) |
+| Controller to keys, sticks to mouse, triggers to actions | missing | actions read devices, but nothing writes OS input | Remapping engine and virtual output (stages 5, 6) |
+| Combinations and input layers | partial | chords and action maps exist for actions | Layers for device-to-output rules (stage 5) |
+| Virtual keyboard and mouse | missing | - | `SendInput` sink (stage 6) |
+| Virtual controller | missing | - | Kernel driver, blocked on signing (stage 17) |
+| Duplicate and loop guard | missing | - | Tagging and held counts (stage 6) |
+| Per-app profiles, auto switch | missing | profiles exist only per game in Prefs | Foreground tracking, profile files (stage 8) |
+| Standalone app, tray, autostart | missing | the launcher has a tray icon (`launcher/TrayLogic.hpp`, `TrayWin32.cpp`) | Reuse it in the app (stage 7) |
+| Device and output plugins | missing | - | Stage 16 |
+| Sleep and crash handling | missing | focus loss only (and that unverified) | Stage 6 and 8 |
+| Off switch, restore, compatibility list | missing | - | Section 11 |
+
 ## 4. Upgrade versus build new
 
 **Upgrade (keep the class, extend it):**
@@ -146,7 +177,9 @@ Linux with fake devices; **W** = run on Windows; **-** = not tested. No row is W
 ## 5. Layered architecture
 
 ```
-L3  Gameplay, editor, scripting   components, Controls screen, Input Settings, OkayScript, engine API, visual nodes
+L3  Users of the core            engine: components, Controls screen, Input Settings, OkayScript, engine API, nodes
+                                  app: OkayInput.exe (live view, configuration, per-app profiles, tray)
+L2b Output (new)                  remapping rules -> sinks: engine actions, SendInput keyboard/mouse, VirtualPad (later)
 L2  Actions and bindings          Input (state), ActionSet / InputRuntime (one table), InputAsset, PlayerInput,
                                   InputActions (front), RemapModel, Gestures, InputBuffer, InputHaptics, InputRecorder
 L1  Device layer                  PadSet (hot-plug, feed), PadSlots, PadProfiles (identity, extras), GamepadInfo
@@ -170,7 +203,7 @@ too, so "last used device" and prompts treat them the same way.
 | Raw Input + HID (`RegisterRawInputDevices`, `HidP_*`, `HidD_*`, `CreateFile` + `WriteFile` / `HidD_SetOutputReport`) | Every HID device's input reports, vendor/product ids, product string; output reports to the device | No report descriptor bytes (only `HidP_*` answers); Bluetooth output needs the device's own report format | Generic pads, wheels, sticks; the PlayStation and Nintendo drivers ride on it |
 | Raw Input mouse (`RIM_TYPEMOUSE`) | Raw counts, no pointer acceleration | | Relative mouse for looking |
 | `WM_POINTER` (Windows 8+) | Touch and pen, several fingers, pressure | | Touch on Windows |
-| Windows.Gaming.Input (Windows 10+, WinRT) | Gamepad incl. trigger motors, `RawGameController` (ids, all axes/buttons), RacingWheel, FlightStick, ArcadeStick, force feedback, connect events | WinRT ABI from C++ without a helper library is long-winded; MinGW headers are partial; input only while focused | Later round, behind a switch; the Xbox UWP build already has the pure mapping (`XboxInput.hpp`) |
+| Windows.Gaming.Input (Windows 10+, WinRT) | Gamepad incl. trigger motors, `RawGameController` (ids, all axes/buttons), RacingWheel, FlightStick, ArcadeStick, force feedback, connect events | WinRT ABI from C++ without a helper library is long-winded; MinGW headers are partial; input only while focused | Stage 14, behind a switch; the Xbox UWP build already has the pure mapping (`XboxInput.hpp`) |
 | DirectInput 8 (`dinput8.dll`, ships with Windows) | Force feedback for wheels | Old, COM | Only if HID force feedback is not enough (owner decision 6) |
 
 ### 6.2 The PlayStation and Nintendo pads (from public documentation of the report layouts)
@@ -198,42 +231,141 @@ checked against the owner's pad, defaults are used and the row stays "unverified
   fixture that plays the reports back through the same protocol driver in CI. Captures contain only button and stick
   bytes (and the pad's serial, which the capture tool blanks).
 - Windows-only behaviour (XInput, Raw Input, `WM_POINTER`, focus) can only be compiled in CI (MinGW cross-compile).
-  Each round lists the exact steps for the owner to try it on the Windows release, and what stays unverified until he
+  Each stage lists the exact steps for the owner to try it on the Windows release, and what stays unverified until he
   does.
 - Steam, when running, can grab PlayStation and Switch pads and show them as virtual Xbox pads. Then our drivers never
   see them. This is expected; the doc and the toast will say so.
 
-## 7. Round plan
+## 7. The shared core library (OkayInput core)
 
-Each round is one finished, testable PR with tests, docs (this page, input.md, feature map section 8,
-`docs/status/UNFINISHED.md`), a `docs/try_it/` entry and a "How to try it" section. Foundations first; keyboard and
-mouse regression tests first of all.
+Today the input code is compiled into `okay_engine` (`engine/src/Input/`), and the platform layer is already its own
+static library, `okay_platform` (`cmake/OkayPlatform.cmake`), which the standalone tools link. Checked include by
+include: most input files need only `Core/Prefs`, `Core/StringUtil` and `Math/Mathf`, so the split is mostly moving
+files, not rewriting.
 
-| Round | Goal | Main work | Tests | How the owner tries it on the Windows release |
+| Goes into the core library `okay_input` (new `okayinput/` folder, own CMake target) | Stays in the engine (an adapter over the core) |
+|---|---|
+| `Input`, `ActionSet`, `InputRuntime`, `InputActions`, `InputAsset`, `PlayerInput`, `RemapModel`, `InputBuffer`, `ActionEditor`, `Haptics`, `InputRecorder`, `InputDebug`, `Gestures`, `GestureRecognizer`, `GamepadInfo`, `ControllerMapping`, `PadSlots`, `PadProfiles` (without its toast call), `PlatformGamepad.hpp` (`PadSet`), `PlatformKeys.hpp`, `Cursor.hpp` | `GameInput.cpp` (reads 20 scene components), `TouchControls.cpp` (scene UI), the toast hook in `PadProfiles` (becomes a callback the engine sets), `UIKeybindField`, `LocalPlayerInput`, OkayScript and visual-script bindings, the editor panels |
+| The pad code from `okay_platform`: `Win32XInput.hpp`, `Win32Hid.hpp`, `OwnWin32Hid.cpp`, `HidParser.hpp`, `PadMap.hpp`, `OwnLinuxEvdev.cpp`, the Gamepad API part of the web backend, and the new protocol drivers | Window, GL, audio, keys-from-window events stay in `okay_platform` |
+| New: `okayinput/os/win32/` for `SendInput`, low-level hooks, foreground tracking, device notifications | |
+
+Seams the split needs: (1) a small storage interface instead of `Prefs` (the engine passes Prefs; the app passes its own
+settings file); (2) `AccessibilitySettings` read through a callback; (3) the pad backend as its own interface
+(`okayinput::DeviceBackend`), so the app can read controllers without opening a game window; `okay_platform::Backend`
+forwards to it. The core has no scene, renderer or script types. A `branch_lint` rule keeps it that way (no include of
+`okay/Scene`, `okay/Components`, `okay/Render`).
+
+Exported games link the core as part of the engine and never need the app.
+
+## 8. The standalone app (OkayInput.exe)
+
+Built like the Browser (`browser/main.cpp`) and the Script Editor (`scripteditor/main.cpp`): OkayUI on the software
+painter, `okay_platform` for the window, plus `okay_input`. No engine link (a check fails the build if it creeps in).
+
+| Part | How | Reuse |
+|---|---|---|
+| Device list and live view | Every device with maker, model, ids, bus, battery; buttons and axes drawn live | Input panel model (`editor/InputDebugger.hpp`), `PadProfiles` |
+| Visual configuration | A controller picture with click-to-map, press-to-assign, curves | `ActionEditor`, `RemapModel`, curve editor of the Input panel |
+| Test and calibration | Stick circle test, trigger range, dead zone preview, rumble buttons | Calibration model (stage 9) |
+| Tray icon | `Shell_NotifyIconW`, menu (Open, Profile, Virtual output on/off, Quit), icon colour shows "remapping active" | `launcher/TrayLogic.hpp` (432) and `TrayWin32.cpp` (261) already do this for the launcher; move the shared part to `shared/` and reuse it |
+| Start with Windows | Opt-in checkbox writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `OkayInput`; unticking deletes it | New, small; off by default |
+| Profiles | Per-app list, import, export | Section 10 |
+
+It runs in user mode with normal rights. It never asks for administrator rights.
+
+## 9. Virtual output on Windows (honest limits)
+
+| Output | How | Limits we tell the user |
+|---|---|---|
+| Keyboard and mouse | `SendInput` (documented). Every event we send carries our tag in `dwExtraInfo`; Windows also marks it injected (`LLKHF_INJECTED` / `LLMHF_INJECTED`) | Injected input is visible to every program. Games with anti-cheat may ignore, block or flag it; we do not hide it. `SendInput` cannot reach a program running as administrator when we are not (UIPI); we say so, we do not elevate |
+| Reading the real keyboard and mouse for remapping | Low-level hooks (`SetWindowsHookEx` `WH_KEYBOARD_LL`, `WH_MOUSE_LL`) and Raw Input | Hooks run only while the app runs; a hook that is slow is removed by Windows, so the callback only queues |
+| Swallowing a remapped key (so the original does not also arrive) | Return non-zero from the low-level hook for that key only, only while a profile says so | Off when virtual output is off; the panic hotkey always passes through |
+| Virtual controller (XInput or HID pad) | No documented user-mode API creates one on desktop Windows. It needs a kernel-mode driver: a virtual HID minidriver or a bus driver, written by us from the Windows Driver Kit documentation (ViGEm may not be used or copied, rule 19a) | A kernel driver must be signed through Microsoft's attestation signing, which needs the owner's EV certificate (signing is the owner's, later, rule 14). Until then this stage stays off and unbuilt in releases. The core has a `VirtualPad` output interface now, so the driver plugs in later without a redesign |
+| Make an unsupported controller act like a supported one | For games that read keyboard and mouse: map it to keys and mouse (works now). For games that read only XInput: needs the virtual controller driver | Said plainly in the app next to the profile |
+
+**No feedback loops or duplicates.** Our hook ignores any event with our `dwExtraInfo` tag (and counts injected events
+from others separately), so what we send is never read back as a press. One owner per output key: two mappings that
+press the same virtual key share one held count, and the key is released only when the count reaches zero. The engine,
+when it runs, ignores events carrying our tag if the game asks it to (so a game plus the app do not double a press).
+
+## 10. Per-app profiles
+
+| Part | How |
+|---|---|
+| Which app is in front | `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` (out of context), then `GetWindowThreadProcessId`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, `QueryFullProcessImageNameW` |
+| Matching | By exe name, optionally full path or window title; a default profile when nothing matches |
+| Switching | Release every held virtual key first, then load the new profile; no game restart |
+| Files | One text file per profile (our format, extends `.okayinput` with device-to-output rules), import and export, shareable |
+| Community configs | A folder the app reads and a share button that exports one file. An online catalogue would use our own backend (`docs/platform/okay_backend.md`) later; not in these stages |
+
+## 11. Safety and security
+
+- **One switch turns all virtual output off** (tray menu and app), and a **panic hotkey** (default Ctrl+Alt+Pause,
+  never remappable, checked first in the hook) does the same at once.
+- **Restore.** On exit, profile switch, sleep (`WM_POWERBROADCAST`), session lock, and crash (an unhandled-exception
+  filter plus a tiny watchdog that releases keys if the app dies), every virtual key and button we hold is released.
+  Uninstall or "restore original" removes the Run key and the hooks; we change no system setting.
+- **Nothing hidden.** The tray icon shows when remapping is active; no hidden window, no service, no driver in user
+  stages, no attempt to look like real hardware, no anti-cheat bypass, no injection into other processes (no DLL
+  injection, no code in the game).
+- **Compatibility list.** A shipped list of games and apps with their known status (works with keys and mouse, blocks
+  injected input, needs the virtual pad), shown before a profile is used. Unknown games show the general warning.
+- **Anti-cheat.** If a profile's game is on the list as "blocks or flags injected input", the app refuses to run virtual
+  output for it and says why.
+
+## 12. Hardware testing
+
+Physical testing needs the owner. Each device row in the docs gets a **Hardware verified** column (date, model,
+USB/Bluetooth, who), empty until he tries it. Everything else is tested with capture and replay: the owner records
+reports (`OKAY_HID_CAPTURE`, section 6.3) or a session in the app (Record), the files become fixtures, and CI replays
+them through the same drivers and the remapping engine. Virtual output is tested by a fake output sink in CI; the real
+`SendInput` path only on the owner's PC.
+
+| Device | Hardware verified |
+|---|---|
+| Keyboard and mouse (player, editor) | not yet |
+| Xbox pad (XInput) | not yet |
+| DualShock 4 / DualSense | not yet |
+| Switch Pro / Joy-Con | not yet |
+| Generic HID pad | not yet |
+| Wheel / pedals / flight stick | not yet |
+| Touch screen | not yet |
+
+## 13. Stage plan (merged)
+
+Each stage is one finished PR that compiles, passes its tests and has a "How to try it" step on the Windows release.
+Docs updated in the same PR (this page, input.md, feature map section 8, `docs/status/UNFINISHED.md`, `docs/try_it/`).
+
+| Stage | Goal | Main work | Tests | How the owner tries it |
 |---|---|---|---|---|
-| 1 | Keyboard and mouse regression net | A key-path test from OS key to action for every key the engine names (Windows scan and VK tables, X11, web codes); focus rules (no keys fed while unfocused, all released on focus loss); mouse buttons 0-4, both wheels, the editor Play feed brought up to five buttons and the sideways wheel; fix what the tests find | new `input_keyboard_mouse` suite; `platform_win32_pure` gains a keys section | Player and editor Play: input playground station A; click another window while holding W: the player stops. Mouse 4/5 and side-scroll show in station A |
-| 2 | Device model | `Gamepad` identity and capability set, appended buttons and axes, `DeviceInfo` in L1, keyboard/mouse/touch as devices, a device-changed counter; XInput pads get ids via Raw Input; battery | `device_model` with a fake backend; old saved ids load | Editor View > Panels > Input shows each pad's maker, model, ids, bus and battery |
-| 3 | Recorded-report replay and the fake backend | Capture format, `OKAY_HID_CAPTURE`, replay backend, player `--replay` of `InputRecorder` files tied to scene and seed (46.1) | `hid_replay`, `input_replay_determinism` | Set `OKAY_HID_CAPTURE`, press buttons on any pad, send the file; `OkaySpacePlayer --replay` plays a recorded run |
-| 4 | Editor Input Settings section | One section (Project Settings > Input) holding actions, live devices, press-to-assign for any binding, gesture picker; vehicle store folded in | `input_settings_model`, `action_editor` | Open Input Settings, press a pad button to bind Jump, play |
-| 5 | DualShock 4 and DualSense | Protocol drivers: buttons, sticks, triggers, touchpad, gyro, battery; rumble, lightbar, player LEDs; USB and Bluetooth | driver tests on hand-built reports plus the owner's captures | Plug a PS pad: prompts show PlayStation names, rumble on H, lightbar station, gyro and touchpad lines move |
-| 6 | Switch Pro and Joy-Con | Start-up commands, full reports, IMU, player lights, basic rumble | as round 5 | Same steps with a Switch pad |
-| 7 | Calibration, tester, manual setup | Centre and range per device (saved), stick and trigger test view, Controller Setup in the editor and a game menu template | `calibration`, `controller_mapping` | Input Settings > Devices > Calibrate; UI > Prebuilt Screens > Controller Setup |
-| 8 | Prompts and glyphs | Our own glyph pictures per family and keyboard keys, "device changed" event, `On Input Device Changed` and `Button Prompt` nodes | `glyphs`, `vs_node_values` rows | A prompt in the playground flips from "E" to a pad button when the pad is touched |
-| 9 | Profiles | Profile files (export and import a player's bindings and response), designer presets, Settings screen vibration slider and key-position switch | `input_profiles` | Controls screen: Export, then Import on another PC or project |
-| 10 | Sequences and advanced haptics | Sequence interaction (ordered inputs within a time), DualSense adaptive triggers, Xbox trigger rumble if round 11 lands | `action_phases`, driver tests | Playground: a down-forward-punch station; trigger resistance station |
-| 11 | Wheels, sticks, pedals | Device kinds, extra axes in bindings, Windows.Gaming.Input behind a switch, force feedback (owner decision 6) | fake-device tests | A wheel moves the Vehicle example's steering; pedals map to throttle and brake |
-| 12 | Windows touch | `WM_POINTER` to finger events | `platform_win32_pure` pointer section | On a touch laptop: on-screen stick in the touch example works |
-| Later | VR | Pose devices in L1; our own OpenXR runtime loader (no Khronos loader) | - | Not on the release until built |
+| 1 | Keyboard and mouse regressions and the focus fix | OS-key-to-action tests for every named key (Windows scan and VK tables, X11, web); no keys fed while unfocused; release all on focus loss; editor Play gets 5 buttons and the sideways wheel | `input_keyboard_mouse`, `platform_win32_pure` keys section | Playground station A; hold W, click another window: the player stops |
+| 2 | Device model | Identity and capabilities in `platform::Gamepad`, appended buttons and axes, keyboard/mouse/touch as devices, XInput ids via Raw Input, battery | `device_model` | Editor Input panel lists each pad's maker, model, ids, bus, battery |
+| 3 | Capture and replay | HID report capture (`OKAY_HID_CAPTURE`), replay backend, fake devices, player `--replay` tied to scene and seed | `hid_replay`, `input_replay_determinism` | Record a pad session, send the file; replay a run in the player |
+| 4 | Core library split | `okayinput/` with `okay_input`; storage and accessibility seams; pad backend interface; include rule in `branch_lint` | every existing input suite unchanged, a link test without `okay_engine` | Nothing changes for players (a regression stage); the release still plays the input playground |
+| 5 | Remapping engine | Device-to-output rules in the core: button to key, stick to mouse or keys, trigger to actions, combinations, layers (hold a button to switch), curves; output to a sink | `remap_engine` (fake input, fake sink) | In the engine: playground station "Remap" moves the camera with a pad stick mapped to mouse |
+| 6 | Keyboard and mouse virtual output | `SendInput` sink, tagging, low-level hooks, loop guard, held-count release, panic hotkey, off switch | `virtual_output_pure` (tags, counts, release on stop) | Stage 7's app; until then a test tool `okay-input-cli --map` |
+| 7 | App shell, tray and live view | `OkayInput.exe` on OkayUI; device list, live view, tray (shared with the launcher), opt-in autostart, Virtual output toggle | `okayinput_app_model`, tray logic tests | Tools folder: run `OkayInput.exe`, plug in a pad, watch buttons light; tray icon menu |
+| 8 | Per-app profiles | Foreground tracking, profile files, import and export, switch without restart, compatibility list | `app_profiles` (matching, switch releases keys) | Make a profile for Notepad mapping A to Space; focus Notepad: A types a space; focus another app: it stops |
+| 9 | Editor Input Settings, calibration, manual setup | One editor section (Project Settings > Input) with press-to-assign; vehicle store folded in; calibration and tester (shared with the app); Controller Setup in editor and a game menu template | `input_settings_model`, `calibration`, `controller_mapping` | Bind Jump by pressing a pad button; calibrate a stick |
+| 10 | DualShock 4 and DualSense | Protocol drivers (buttons, sticks, triggers, touchpad, gyro, battery; rumble, lightbar, LEDs), USB and Bluetooth | driver tests on built reports and owner captures | Plug a PS pad: PlayStation names, rumble, lightbar, gyro and touchpad lines move |
+| 11 | Switch Pro and Joy-Con | Start-up commands, full reports, IMU, lights, basic rumble | as stage 10 | Same with a Switch pad |
+| 12 | Prompts, glyphs, profiles for players | Our glyph pictures, "device changed" event and nodes, player profile export and import, Settings vibration slider and key-position switch | `glyphs`, `input_profiles`, `vs_node_values` rows | A prompt flips from "E" to a pad button; Export and Import on the Controls screen |
+| 13 | Sequences and advanced haptics | Sequence interaction, DualSense adaptive triggers, Xbox trigger rumble (with stage 14) | `action_phases`, driver tests | Down-forward-punch station; trigger resistance station |
+| 14 | Wheels, pedals, joysticks | Device kinds, extra axes, Windows.Gaming.Input behind a switch, force feedback | fake-device tests | A wheel steers the Vehicle example; pedals map to throttle and brake |
+| 15 | Windows touch | `WM_POINTER` to finger events | pointer section in `platform_win32_pure` | On a touch laptop the on-screen stick works |
+| 16 | Plugins | A versioned C interface for device plugins (recognise, read, write) and output plugins, loaded only from the app's `plugins` folder, listed in the app, off until enabled | `input_plugins` with a test plugin | Drop the example plugin in the folder; it appears in the device list |
+| 17 | Virtual controller driver | Our own virtual HID or bus driver from the WDK docs, the `VirtualPad` sink | driver logic pure tests; the driver only on a signed test machine | **Blocked**: needs the owner's EV certificate and attestation signing; not in releases until then |
+| Later | VR | Pose devices; our own OpenXR runtime loader | - | Not on the release until built |
 
-Rounds 1 to 3 have no hardware dependency and can start now. Rounds 5, 6, 10 and 11 need the owner's captures to
-leave "unverified".
+Stages 1 to 6 need no hardware. Stages 10, 11, 13 and 14 stay "unverified" until the owner sends captures. Stage 17
+waits for signing.
 
-## 8. Owner decisions (each with the safe default we use until he says otherwise)
+## 14. Owner decisions (each with the safe default we use until he says otherwise)
 
 | # | Question | Safe default |
 |---|---|---|
 | 1 | May protocol facts (report byte layouts, ids, command numbers) come from public community documentation of the pads, written up in our own words and code? | Yes for facts only; no code read from SDL, hidapi, kernel drivers or Steam; sources named in the doc |
-| 2 | Will you capture reports from your own pads (DualSense, DualShock 4, Switch, a wheel) when a round asks? | Rounds stay "unverified" without them; nothing is switched on by default |
+| 2 | Will you capture reports from your own pads (DualSense, DualShock 4, Switch, a wheel) when a stage asks? | Those stages stay "unverified" without them; nothing is switched on by default |
 | 3 | Glyph pictures: our own drawings of button letters and shapes, no maker logos? | Yes, our own drawings, no logos; text names stay as the fallback |
 | 4 | Where the editor section lives | Project Settings > Input, with the Input panel and Input Actions window kept as shortcuts into it |
 | 5 | Is "Attack" a new action or the existing "Fire" renamed? | Keep "Fire" and add "Attack" as an alias name in the table |
@@ -241,8 +373,14 @@ leave "unverified".
 | 7 | Windows.Gaming.Input on desktop | Off by default behind `OKAY_INPUT_WGI=1` until checked on your PC |
 | 8 | When Steam takes the pad | Accept what Steam gives; no Steam Input API |
 | 9 | Raw mouse for looking | On for relative mouse only; the pointer stays the normal Windows pointer |
+| 10 | The app's program name | `OkayInput.exe` |
+| 11 | Ship the app in the release's Tools folder? | Yes, in Tools, not started automatically, autostart off |
+| 12 | Driver signing plan for the virtual controller (stage 17) | Not built or shipped until the owner has an EV certificate and a Microsoft partner account for attestation signing; test signing only on a machine the owner chooses |
+| 13 | Panic hotkey | Ctrl+Alt+Pause, cannot be remapped |
+| 14 | Swallowing remapped keys (low-level hook blocks the original key) | Allowed only for keys a profile names, only while virtual output is on |
+| 15 | Community configs online | Not in these stages; local files and share-by-file first |
 
-## 9. Risks
+## 15. Risks
 
 | Risk | Effect | What we do |
 |---|---|---|
@@ -250,15 +388,23 @@ leave "unverified".
 | Bluetooth differences (report ids, CRC, start-up) | A pad works on USB and not wireless | Separate USB and Bluetooth tests and captures |
 | XInput and Raw Input both see Xbox pads | The same pad twice | Keep the "IG_" rule (exists) and a test |
 | Steam or other remappers | Our driver sees a virtual pad | Documented; prompts follow what we see |
-| Key path regressions on Windows | Players cannot move | Round 1 first; keyboard suite in CI |
+| Key path regressions on Windows | Players cannot move | Stage 1 first; keyboard suite in CI |
 | WinRT from MinGW | Windows.Gaming.Input may not compile cleanly | Later round, behind a switch; XInput and HID stay the default |
-| Scope | 12 rounds | Each round stands alone and ships |
-| Background key reading | Keys typed in another window move the player (suspected) | Round 1 checks and fixes |
+| Scope | 17 stages | Each stage stands alone and ships |
+| Background key reading | Keys typed in another window move the player (suspected) | Stage 1 checks and fixes |
 | Disk and build time | Big builds | Only input targets, `ninja -j2` (rule 20) |
+| Anti-cheat flags injected input | A player's account is flagged | Compatibility list, refusal for listed games, clear warning; never hide injection |
+| Stuck virtual keys after a crash or sleep | Keys held system-wide | Held-count table, release on every exit path, watchdog, panic hotkey |
+| Our hook reads our own output | Loops, double presses | `dwExtraInfo` tag and injected flags filtered first |
+| UIPI (game runs as administrator) | Our output does not arrive | Say so in the app; never elevate silently |
+| Kernel driver | Cannot ship unsigned; a bug can crash Windows | Last stage, blocked on signing, off by default, pure logic tested first |
+| Core split breaks the engine | Regressions | Stage 4 changes no behaviour; every input suite must pass unchanged |
+| The low-level hook is slow | Windows drops the hook | Callback only queues; work on another thread |
 
-## 10. Written from
+## 16. Written from
 
 This page was written from the engine's own code and docs (paths above), Microsoft's public documentation of XInput,
-Raw Input, the HID functions, `WM_POINTER` and Windows.Gaming.Input, the USB HID specification and usage tables, and
+Raw Input, the HID functions, `WM_POINTER`, Windows.Gaming.Input, `SendInput`, low-level hooks, `SetWinEventHook`,
+`Shell_NotifyIcon`, the Run registry key and the Windows Driver Kit and driver signing pages, the USB HID specification and usage tables, and
 public descriptions of the PlayStation and Nintendo pad report layouts. No code was read from or copied out of any
 other project.

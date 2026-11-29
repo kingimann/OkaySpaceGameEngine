@@ -20,7 +20,7 @@
 - [Profiling and debugging tools (data layer)](debug_tools.md): The profiling and debugging tools data layer (headers in `engine/include/okay/Debug/`, sources in `engine/src/Debug/`).
 - [Display settings](display_settings.md): `okay::DisplaySettings` (`okay/Core/DisplaySettings.hpp`) holds what the Settings screen changes about the window and the picture: the **window mode**, the **resolution**, **vsync** and the **quality preset**.
 - [Input](input.md): Where the input code is, what is missing, and the input audit.
-- [Unified input plan](input_plan.md): audit of the input code against the owner's 2026-11-29 input request (devices, recognition, haptics, editor, scripting) and a 12-round build plan, Windows first.
+- [OkayInput plan](input_plan.md): audit of the input code against the owner's 2026-11-29 input requests (devices, recognition, haptics, editor, scripting, the standalone OkayInput app, remapping, virtual output, per-app profiles, safety) and a 17-stage build plan, Windows first.
 - [Localization](localization.md): The string table, the localization tools, and the formats / typed Prefs / fixed timestep record.
 - [Loop and time](loop_and_time.md): How a frame runs and how the engine keeps time.
 - [Math, geometry, noise and RNG](math_geometry.md): Header-only additions to the core math library.

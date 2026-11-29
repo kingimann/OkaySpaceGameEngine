@@ -49,6 +49,8 @@ fi
 [ -n "${OKAY_AC_TRUSTED_KEYS:-}" ] && EXTRA+=("-DOKAY_AC_TRUSTED_KEYS=$OKAY_AC_TRUSTED_KEYS")
 # The public keys that must have signed versions.json (docs/release/updater.md "Signed releases"). Empty = unsigned feeds still accepted.
 [ -n "${OKAY_UPDATE_TRUSTED_KEYS:-}" ] && EXTRA+=("-DOKAY_UPDATE_TRUSTED_KEYS=$OKAY_UPDATE_TRUSTED_KEYS")
+# OkayAntiCheat rule packs: the public keys a remotely updated rule pack must be signed with (docs/online/okay_anticheat.md 12.2).
+[ -n "${OKAY_AC_RULES_KEYS:-}" ] && EXTRA+=("-DOKAY_AC_RULES_KEYS=$OKAY_AC_RULES_KEYS")
 # Authenticated packet encryption (libsodium). Point OKAY_SODIUM_MINGW_PREFIX at the
 # extracted libsodium-win64 prebuilt (contains include/sodium.h and lib/libsodium.a).
 # It's statically linked, so no extra DLL ships. REQUIRED: a release never builds without libsodium (it would fall back to
@@ -126,6 +128,8 @@ done
 [ -f "$BUILD_DIR/bin/module_sizes.txt" ] && cp "$BUILD_DIR/bin/module_sizes.txt" "$OUT_DIR/Tools/"
 # okay-content: builds, signs, checks and fetches downloadable game content (docs/release/content_delivery.md); a small command-line tool.
 [ -f "$BUILD_DIR/bin/okay-content.exe" ] && cp "$BUILD_DIR/bin/okay-content.exe" "$OUT_DIR/Tools/"
+# okayac-rules: builds, signs and checks OkayAntiCheat rule packs (docs/online/okay_anticheat.md section 12.2).
+[ -f "$BUILD_DIR/bin/okayac-rules.exe" ] && cp "$BUILD_DIR/bin/okayac-rules.exe" "$OUT_DIR/Tools/"
 # okay: the engine's command line (tools/okay-cli): new, open, play, build, test, and version control with git (okay vc).
 # It sits beside the editor and the player so it finds them.
 [ -f "$BUILD_DIR/bin/okay.exe" ] && cp "$BUILD_DIR/bin/okay.exe" "$OUT_DIR/Tools/"

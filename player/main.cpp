@@ -29,6 +29,8 @@
 #include "okay/Scene/EnsureCamera.hpp"
 #include "okay/Core/SystemCost.hpp"       // F3 second page: ms per system
 #include "okay/Core/FrameOverlay.hpp"     // the F3 overlay text (shared with the editor)
+#include "okay/Core/HardwareStartup.hpp"  // okay::hw: what this PC is and the quality profile, logged at start-up
+#include "okay/Render/RHI/RHI.hpp"        // rhi::Caps of the renderer that started (okay::hw)
 #include "okay/Render/TextureAsset.hpp"   // textures::Pump once a frame
 #include "okay/Core/GameLoop.hpp"        // the per-frame driver (clamp, smoothing, Time, update, quit)
 #include "okay/Core/ConsoleHost.hpp"     // the ` console: typed line, --cvar, standard cvars (game.speed, r.vsync, debug.*)
@@ -61,6 +63,8 @@
 #include "okay/AntiCheat/AntiCheatBackend.hpp"         // ...and the one report a run files about what they found
 #include "okay/AntiCheat/AntiCheatHardware.hpp"        // (with the salted hardware hash)
 #include "okay/AntiCheat/TicketJoin.hpp"                // session tickets: the join gate (okay_tickets.cfg)
+#include "okay/AntiCheat/ClientDetectors.hpp"           // OkayAntiCheat: the client detectors, driven by the rule pack
+#include "okay/AntiCheat/RulePack.hpp"                  // ...the signed, remotely updated rules database
 #ifdef OKAY_HAVE_OKAYUI
 #include "okay/UI/OkayUI.hpp"
 #include "OkayUI_SoftPainter.hpp"   // the software painter of the own platform backend (own code, not ready)
@@ -1597,6 +1601,9 @@ int main(int argc, char** argv) {
 #endif
     okay::Accessibility::Load();   // the player's saved accessibility choices (text size, contrast, motion, colour filter)
     okay::DisplaySettings::Restore();   // the player's saved fullscreen, vsync and quality apply on the first frame (the watcher below)
+    // What this PC is (CPU, memory, OS, drives, graphics cards) and which quality profile applies: logged as "[hw]" lines and
+    // shown on the F3 overlay. OKAY_QUALITY=low|medium|high|auto sets the level for this run. Nothing leaves the machine.
+    okay::hwstartup::Begin({{"game", baseDir}, {"saves", saveDir}}, true);
     DataAsset::SetBaseDir(baseDir);   // read-only .okaydata assets stay beside the game
     Character::SetAssetBaseDir(baseDir);   // a Character's relative clips file, too
     AntiCheatConfig::SetAssetBaseDir(baseDir);   // a relative anti-cheat rules file (.okayac) is looked for in the data folder
@@ -1879,6 +1886,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<okay::platform::Window> glWindow;   // hidden context window for the GL path
     bool                 glCtx = false;                 // its GL context exists
     bool                 glReady = false, d3dReady = false, d3d12Ready = false;
+    okay::rhi::Caps      glCaps;                         // the GL context's caps once it started (okay::hw)
 #ifndef __EMSCRIPTEN__
     // Build Settings > Graphics > 3D renderer: 1 = only Direct3D 11, 2 = only OpenGL, 3 = software only. Whatever is
     // chosen and cannot start falls back to software, as before.
@@ -1910,10 +1918,23 @@ int main(int argc, char** argv) {
                 if (okay::GLRenderer::LoadGL([](const char* n) -> void* { return okay::platform::Default()->GLProcAddress(n); })) {
                     glRenderer = new okay::GLRenderer();
                     glReady = true;
+                    glCaps = okay::rhi::QueryOpenGLCaps();   // GL_RENDERER / GL_VERSION / limits, for okay::hw (the context is current here)
                 }
                 pb->ReleaseCurrent();
             }
         }
+    }
+#endif
+#ifndef __EMSCRIPTEN__
+    {   // The renderer that will draw (the same order as the frame loop: D3D12, D3D11, OpenGL, else software), for okay::hw.
+        okay::rhi::Caps used;   // default: Software
+#if defined(_WIN32)
+        if (d3d12Ready) { used.backend = okay::rhi::Backend::D3D12; used.deviceName = "Direct3D 12"; used.floatRenderTargets = used.depthTextures = true; }
+        else if (d3dReady) used = okay::rhi::QueryD3D11Caps(d3dRenderer->DeviceForPresent());
+        else
+#endif
+        if (glReady) used = glCaps;
+        okay::hwstartup::NoteRenderer(okay::rhi::ToHardwareInfo(used));
     }
 #endif
     // Reused scratch buffer for GPU downscale/readback (mirrors the editor's path).
@@ -2102,6 +2123,39 @@ int main(int argc, char** argv) {
     bool cursorReleased = false; // Esc / focus loss freed a game-locked cursor; a click re-locks it
     // Debugger / injected-module / speedhack checks (Windows; idle elsewhere and when off).
     okayac::RuntimeGuard acGuard(acMode, okayac::SystemGuardProbes(acRoot, acHaveManifest ? &acManifest : nullptr), acLog);
+    // OkayAntiCheat (docs/online/okay_anticheat.md section 12): the rules database and the client detectors. The rule pack
+    // is the last good one cached in the save folder, the one shipped in Data/anticheat_rules.okayacrules, or a newer one
+    // from OkayBackend storage (releases/anticheat/rules/<game>.okayacrules, 3 s at most; OKAY_AC_NO_RULES_FETCH=1 skips
+    // it); each is taken only if it is signed by a built-in rule key and newer. Findings are evidence only: logged in
+    // anticheat.log and sent to the server of a multiplayer match, which decides what to do.
+    std::unique_ptr<okayac::RulePackStore> acRules;
+    std::unique_ptr<okayac::ClientScanner> acScanner;
+    int acWarningsShown = 0;
+    if (acMode != okayac::Mode::Off && !dedicatedServer) {
+        std::string slug;
+        for (char c : gameTitle) {
+            const char l = (char)std::tolower((unsigned char)c);
+            if ((l >= 'a' && l <= 'z') || (l >= '0' && l <= '9')) slug += l;
+            else if (!slug.empty() && slug.back() != '-') slug += '-';
+        }
+        if (slug.size() > 64) slug.resize(64);
+        acRules = std::make_unique<okayac::RulePackStore>(saveDir + "anticheat", slug.empty() ? std::string("default") : slug, okayac::RuleKeys());
+        acRules->Load();
+        std::string shipped;
+        if (okayofficial::ReadText(std::filesystem::u8path(acRoot) / "Data" / "anticheat_rules.okayacrules", shipped, okayac::RulePack::kMaxBytes))
+            acRules->Take(shipped, "the game's Data folder");
+        const char* noFetch = std::getenv("OKAY_AC_NO_RULES_FETCH");
+        if (!(noFetch && *noFetch == '1')) {
+            const auto r = okay::Account::ApiTimed(std::string("/storage/v1/object/public/") + okayac::kRulePackBucket + "/" +
+                                                       okayac::RulePackObjectPath(slug), "GET", std::string(), std::string(), 3);
+            if (r.reached && r.status == 200 && !r.body.empty()) acRules->Take(r.body, "OkayBackend storage");
+        }
+        for (const std::string& l : acRules->LogLines()) acLog("[anti-cheat] rules: " + l);
+        acScanner = std::make_unique<okayac::ClientScanner>(okayac::SystemClientProbes(acRoot, acHaveManifest ? &acManifest : nullptr));
+        if (acHaveManifest) acScanner->SetFiles(okayac::FileRecheck(std::filesystem::u8path(acRoot), acManifest));
+        acLog("[anti-cheat] detectors: " + acScanner->Available() + "; rule pack version " + std::to_string(acRules->Version()) +
+              (acRules->Version() ? "" : " (built-in rules only)"));
+    }
     auto frame = [&]() {
         std::uint64_t fStart = okay::platform::PerfCounter();
         Input::ClearTypedText();                 // collect this frame's typed chars
@@ -2452,6 +2506,16 @@ int main(int argc, char** argv) {
         okay::Prof().BeginFrame();
         onLiveApplied(live.Tick(tick ? measuredDt : 0.0f, unixNow()));   // Live Updates between frames: a finished check, an apply, the live config
         if (!loop.BeginFrame(tick ? (double)measuredDt : 0.0)) running = false;   // false: a PauseMenu / script asked to quit
+        if (acScanner) {   // OkayAntiCheat client detectors: one detector at most per frame; new findings are logged and sent to the server
+            const auto fresh = acScanner->Tick((double)okay::platform::PerfCounter() / (double)okay::platform::PerfFrequency(), acRules->Rules());
+            if (!fresh.empty()) {
+                okay::NetworkManager* nm = scene.FindObjectOfType<okay::NetworkManager>();
+                for (const okayac::Signal& sg : fresh) {
+                    acLog("[anti-cheat] finding: " + sg.rule + " " + sg.evidence);
+                    if (nm) nm->ReportAntiCheatSignal(sg.rule, sg.evidence);
+                }
+            }
+        }
         if (acGuard.Tick()) {   // only ever true in enforce mode
             running = false;
             pb->ShowErrorBox(cfg.title,
@@ -2966,6 +3030,10 @@ int main(int argc, char** argv) {
         if (g_testUI) { okay_testui::Panel(24.0f, 24.0f); okay_testui::Showcase(390.0f, 24.0f); }
         static bool toastDemo = false;   // dev screenshot hook
         if (!toastDemo && std::getenv("OKAY_TESTUI")) { toastDemo = true; OkayUI::Toast("Match found - joining EU 1", 1, 30.0f); OkayUI::Toast("Maya invited you to play", 0, 30.0f); }
+        static int acWarnPoll = 0;   // the server's anti-cheat warned this player: a toast (checked twice a second or so)
+        if (++acWarnPoll % 30 == 0)
+            if (okay::NetworkManager* acNm = scene.FindObjectOfType<okay::NetworkManager>())
+                if (acNm->AntiCheatWarnings() > acWarningsShown) { acWarningsShown = acNm->AntiCheatWarnings(); OkayUI::Toast(acNm->AntiCheatWarning().c_str(), 1, 8.0f); }
         DrawServerBrowserWindow(scene, window);   // net_browser_open(): the in-game "Find a server" window
         DrawMatchmakingBanner(window);            // net_queue_join() / Find match: progress + Cancel
         // F3 performance HUD — a real in-engine use of OkayUI (stat lines, FPS graph, and a scrollable

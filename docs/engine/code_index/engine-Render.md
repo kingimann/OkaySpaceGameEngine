@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 52 headers, 518 names.
+Back to the [code index](../code_index.md). 52 headers, 521 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -408,52 +408,55 @@ Back to the [code index](../code_index.md). 52 headers, 518 names.
 
 ## `engine/include/okay/Render/RHI/RHI.hpp`
 
-- `Backend` enum, line 45
-- `BackendName` function, line 46
-- `Handle` struct, line 50: ---- Handles --------------------------------------------------------------------
-- `BufferTag` struct, line 56
-- `Format` enum, line 65: ---- Resource descriptions --------------------------------------------------------
-- `IsDepth` function, line 66
-- `BytesPerPixel` function, line 67
-- `BufferUsage` enum, line 69
-- `BufferDesc` struct, line 70
-- `TextureDesc` struct, line 78
-- `Filter` enum, line 87
-- `Wrap` enum, line 88
-- `SamplerDesc` struct, line 91: No mip levels yet, so minification and magnification read the same level; the Software
-- `UniformType` enum, line 97: ---- Shaders ----------------------------------------------------------------------
-- `UniformTypeSize` function, line 98
-- `UniformField` struct, line 102: One field of a shader's uniform block. Offsets follow the 16-byte rule of HLSL
-- `FragmentContext` struct, line 109: What a CPU (Software backend) fragment function sees.
-- `ShaderDesc` struct, line 130
-- `ValidateShaderDesc` function, line 153: Checks a description for mistakes every backend would make (layout overlaps,
-- `ValidateHlslDesc` function, line 157: Checks the HLSL of a description against the Direct3D 11 rules above (entry points, rhiClip,
-- `VertexFormat` enum, line 160: ---- Pipelines --------------------------------------------------------------------
-- `VertexAttribute` struct, line 161
-- `VertexLayout` struct, line 166
-- `BlendFactor` enum, line 171
-- `BlendState` struct, line 175
-- `CompareOp` enum, line 187
-- `DepthState` struct, line 188
-- `CullMode` enum, line 192
-- `Topology` enum, line 193
-- `PipelineDesc` struct, line 195
-- `ValidatePipelineDesc` function, line 206: Checks a pipeline's vertex layout (locations in range and not repeated, each attribute inside
-- `LoadOp` enum, line 209: ---- Render passes ------------------------------------------------------------------
-- `RenderPassDesc` struct, line 210
-- `ResourceState` enum, line 220: The state a texture is in, for the backends that need barriers between uses
-- `IndexType` enum, line 223: ---- Command lists ------------------------------------------------------------------
-- `CommandList` class, line 225
-- `Caps` struct, line 273: ---- Capabilities -------------------------------------------------------------------
-- `Stats` struct, line 286
-- `Device` class, line 292: ---- Device ------------------------------------------------------------------------
-- `CreateSoftwareDevice` function, line 357: A CPU device: rasterizes the command lists itself. Always available; the reference
-- `GLDeviceOptions` struct, line 359
-- `CreateOpenGLDevice` function, line 366: An OpenGL device on the CURRENT context. Needs GLRenderer::LoadGL() to have
-- `WrapGLTexture` function, line 369: OpenGL only: use an existing GL texture (made by other code) as an RHI texture. The
-- `AbandonGLDevice` function, line 372: OpenGL only: the context is gone (or not current) and the device is being thrown away;
-- `CreateD3D11Device` function, line 379: A Direct3D 11 device on an EXISTING ID3D11Device (passed as void* so this header needs no
-- `WrapD3D11Texture` function, line 382: Direct3D 11 only: use an existing ID3D11Texture2D (void*) as an RHI texture. The RHI makes
+- `Backend` enum, line 46
+- `BackendName` function, line 47
+- `Handle` struct, line 51: ---- Handles --------------------------------------------------------------------
+- `BufferTag` struct, line 57
+- `Format` enum, line 66: ---- Resource descriptions --------------------------------------------------------
+- `IsDepth` function, line 67
+- `BytesPerPixel` function, line 68
+- `BufferUsage` enum, line 70
+- `BufferDesc` struct, line 71
+- `TextureDesc` struct, line 79
+- `Filter` enum, line 88
+- `Wrap` enum, line 89
+- `SamplerDesc` struct, line 92: No mip levels yet, so minification and magnification read the same level; the Software
+- `UniformType` enum, line 98: ---- Shaders ----------------------------------------------------------------------
+- `UniformTypeSize` function, line 99
+- `UniformField` struct, line 103: One field of a shader's uniform block. Offsets follow the 16-byte rule of HLSL
+- `FragmentContext` struct, line 110: What a CPU (Software backend) fragment function sees.
+- `ShaderDesc` struct, line 131
+- `ValidateShaderDesc` function, line 154: Checks a description for mistakes every backend would make (layout overlaps,
+- `ValidateHlslDesc` function, line 158: Checks the HLSL of a description against the Direct3D 11 rules above (entry points, rhiClip,
+- `VertexFormat` enum, line 161: ---- Pipelines --------------------------------------------------------------------
+- `VertexAttribute` struct, line 162
+- `VertexLayout` struct, line 167
+- `BlendFactor` enum, line 172
+- `BlendState` struct, line 176
+- `CompareOp` enum, line 188
+- `DepthState` struct, line 189
+- `CullMode` enum, line 193
+- `Topology` enum, line 194
+- `PipelineDesc` struct, line 196
+- `ValidatePipelineDesc` function, line 207: Checks a pipeline's vertex layout (locations in range and not repeated, each attribute inside
+- `LoadOp` enum, line 210: ---- Render passes ------------------------------------------------------------------
+- `RenderPassDesc` struct, line 211
+- `ResourceState` enum, line 221: The state a texture is in, for the backends that need barriers between uses
+- `IndexType` enum, line 224: ---- Command lists ------------------------------------------------------------------
+- `CommandList` class, line 226
+- `Caps` struct, line 274: ---- Capabilities -------------------------------------------------------------------
+- `Stats` struct, line 289
+- `Device` class, line 295: ---- Device ------------------------------------------------------------------------
+- `CreateSoftwareDevice` function, line 360: A CPU device: rasterizes the command lists itself. Always available; the reference
+- `GLDeviceOptions` struct, line 362
+- `CreateOpenGLDevice` function, line 369: An OpenGL device on the CURRENT context. Needs GLRenderer::LoadGL() to have
+- `QueryOpenGLCaps` function, line 372: The caps an OpenGL device on the CURRENT context has (what CreateOpenGLDevice fills), without making a device or
+- `WrapGLTexture` function, line 375: OpenGL only: use an existing GL texture (made by other code) as an RHI texture. The
+- `AbandonGLDevice` function, line 378: OpenGL only: the context is gone (or not current) and the device is being thrown away;
+- `CreateD3D11Device` function, line 385: A Direct3D 11 device on an EXISTING ID3D11Device (passed as void* so this header needs no
+- `QueryD3D11Caps` function, line 388: The caps a Direct3D 11 device on 'd3d11Device' has (what CreateD3D11Device fills), without making an RHI device.
+- `WrapD3D11Texture` function, line 391: Direct3D 11 only: use an existing ID3D11Texture2D (void*) as an RHI texture. The RHI makes
+- `ToHardwareInfo` function, line 396: The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).
 
 ## `engine/include/okay/Render/RHI/SurfaceShader.hpp`
 

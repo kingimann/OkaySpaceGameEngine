@@ -10,7 +10,8 @@
 > positives. Avoid kernel-level drivers for now. Ensure OkayAntiCheat can eventually support applications and games
 > developed outside our engine through a documented SDK and API."
 >
-> **Status:** round 1 (audit and design) and round 2 (one home: the code moved into `engine/include/okay/AntiCheat/` and
+> **Status (2026-11-29):** the detection and enforcement rounds D1 to D7 are built on branch `claude2/okayac-detect`
+> (section 12; Windows probes compile-checked only). Earlier: round 1 (audit and design) and round 2 (one home: the code moved into `engine/include/okay/AntiCheat/` and
 > `engine/src/AntiCheat/`, the `okay_anticheat` library, the `anticheat_deps` layering test; section 8) are done. Nothing
 > below marked "will" or "planned" exists yet. Owner decisions are in section 9; D10 and the patent question were decided
 > on 2026-11-27, the rest use the default this plan names until the owner says otherwise. The reference for what exists
@@ -32,6 +33,7 @@
 - [9. Owner decisions](#9-owner-decisions)
 - [10. Where the code comes from, licences and IP](#10-where-the-code-comes-from-licences-and-ip)
 - [11. Risks](#11-risks)
+- [12. Detection rules, client detectors, enforcement levels and evidence (rounds D1 to D7)](#12-detection-rules-client-detectors-enforcement-levels-and-evidence-rounds-d1-to-d7)
 
 ## 1. The short version
 
@@ -529,6 +531,20 @@ Each round is one PR (rule 9). Each starts from `python3 scripts/find_existing.p
 | 11 | SDK and HTTP API v1 | plain C++ core | P11 | `sdk/anticheat/`, `supabase/functions/anticheat/` | a C test program built against the header only; ABI checks (struct sizes, symbol list); HTTP route tests with a fake backend |
 | 12 | Local backend | `anticheat.sql` on Supabase | anti-cheat tables on the Local backend | OkayBackend round 14 (shared) | the oracle from `test_anticheat.sql` |
 
+### 8.1 Detection and enforcement rounds (owner request of 2026-11-29, section 12)
+
+Branch `claude2/okayac-detect`, built on `claude2/anticheat-next`. Each round was finished and tested before the next.
+
+| # | Round | Status | Files | Tests |
+|---|---|---|---|---|
+| D1 | Detection rules database, remotely updatable: `okayac-rules/1` packs, Ed25519 signature (libsodium), rollback guard, fail safe, fetch from OkayBackend storage or shipped, `okayac-rules` tool | **done** (Linux) | `RulePack.hpp`, `tools/okayac-rules/` | `anticheat_rules` (parse, signature, store), `anticheat_rules_tool` |
+| D2 | Client detectors driven by the pack: memory handles, own code patched, injected modules, executable memory, threads outside modules, file re-checks, drivers | **done**; Windows probes compile-checked only | `ClientDetectors.hpp` | `anticheat_detectors` (made-up input everywhere, real probes on Linux) |
+| D3 | Enforcement levels per rule and per game (log, warn, block, disconnect, ban) and false-positive protection | **done** | `Enforcement.hpp`, `Net/NetworkManagerEnforce.cpp` | `anticheat_rules` (enforcement), `anticheat_hard` (simulator) |
+| D4 | Server gameplay validation: recorded macros (`macro_pattern`), resource steps (`maxStep`), pack thresholds | **done** | `CheatDetect.*` | `anticheat_rules` (server validation) |
+| D5 | Evidence log: hash chain, optional HMAC, caps, rotation, retention; `ac_incidents` table | **done**; SQL tested on a local Postgres only | `IncidentLog.hpp`, `docs/sql/anticheat_incidents.sql` | `anticheat_rules` (evidence log), `anticheat_sql` (16 checks) |
+| D6 | Per-game configuration: `.okayac` `enforce.*`, `rulePack`, `incidentLog`; the player loads and fetches packs | **done** except the Build Settings section (round 8, Claude 3's lane) | `AntiCheat.*`, `player/main.cpp` | `anticheat_rules` (settings) |
+| D7 | Independence: the core headers include only the home and `okay/Crypto/` | **done**; C SDK not started (round 11) | `tests/check_anticheat_deps.cmake` | `anticheat_deps`, `anticheat_deps_selftest` |
+
 Owner steps that no round can do (P9): create the ticket key pair and deploy `session-ticket`, run `anticheat.sql` on the
 real project, set `OKAY_AC_TRUSTED_KEYS`, add server accounts to `ac_report_servers`.
 
@@ -591,3 +607,146 @@ No copied code was found or added in this round (docs only).
 - **Two designs at once.** The backend dashboard is being designed now; section 6 keeps one view and one API, and round 7
   waits for whichever piece lands first.
 - **Lane edges.** Round 8 touches Claude 3's Build window; round 12 depends on OkayBackend's Local backend rounds.
+
+## 12. Detection rules, client detectors, enforcement levels and evidence (rounds D1 to D7)
+
+Owner request, 2026-11-29 (verbatim): "Expand our custom anti-cheat with a configurable detection and enforcement system.
+Do not rely exclusively on executable names or running process lists. Detect unauthorized interaction with protected game
+processes, memory modification, code injection, file tampering, prohibited automation and suspicious driver activity.
+Create a remotely updateable detection database so we can add new detection rules without rebuilding the anti-cheat.
+Support multiple enforcement levels: logging, warning, blocking access, disconnecting players and banning confirmed
+cheaters. Do not permanently ban players solely because a legitimate debugging, development or automation tool is installed
+or running. Implement server-side gameplay validation, evidence logging, false-positive protection and configurable rules
+for each game. Keep the anti-cheat independent from the engine and avoid collecting unrelated personal information."
+
+This extends what exists (section 3): the rules sit beside `CheatDetect`, the client detectors beside `AntiCheatChecks`, the
+evidence beside the audit log and `EvidenceBundle`. Nothing here is a second system. The design rules of this page still
+hold: the server decides, client findings are evidence, people decide permanent bans, privacy by default, no kernel driver,
+no admin rights, no reading of other programs' memory.
+
+### 12.1 How it fits together
+
+```
+ player (client)                                         server (dedicated or host)
+   RulePackStore  <- cached / shipped / fetched pack       RulePackStore <- rulePack file (signed)
+   ClientScanner (one detector per frame)                   CheatDetector (srv.<kind>)   "__ac/sig" from clients
+        |  Signal {rule id, minimal evidence}                         \                    /
+        +--> anticheat.log (local)                                  EnforcementPolicy::Decide (enforce.* per game)
+        +--> "__ac/sig" to the server ----------------------------->        |
+   "__ac/warn" <- toast ---------------------------------------- warn / block / disconnect / temporary ban
+                                                                         +--> okay_anticheat_incidents.log (hash chain)
+                                                                         +--> ac_incidents (OkayBackend, --report-kicks)
+```
+
+### 12.2 The rules database (D1)
+
+- **Format:** `okayac-rules/1`, plain text, one rule per block (category, severity 1 to 5, action, `devtool`, `repeat`,
+  `window`, `cooldown`, `desc`, `match` lines). The match kinds: `module_sha256`, `module_name`, `driver_name`,
+  `driver_sha256`, `holder_sha256` (a hash of the file NAME of a program holding the game's memory), `access_mask`,
+  `code_section`, `exec_private_kib`, `thread_outside`, `tracer`, `file_changed`, `threshold <detect key> <value>` (server
+  behaviour thresholds). Example: `docs/online/anticheat_rules_example.txt`. Strict parser: any mistake refuses the pack.
+- **Signature:** Ed25519 through `okayac::ed25519` (libsodium in every release; rule 18) over `"okayac-rules-sig/1\n"` and
+  every byte before the `signature` line, so the signature cannot be reused as a manifest or update signature.
+- **Keys:** the public keys come from `-DOKAY_AC_RULES_KEYS` (repository variable `OKAY_AC_RULES_KEYS`, passed by
+  `release.yml` and `scripts/build-windows-dist.sh`). With none built in, only a developer build reads `OKAY_AC_RULES_KEY`
+  from the environment. With no key at all, every pack is refused and the built-in rules stay.
+- **Rollback and fail safe:** `RulePackStore` caches the last good pack and the highest version ever accepted
+  (`anticheat/anticheat_rules.okayacrules` and `.state` in the save folder; next to the pack on a server). A candidate is
+  taken only if it parses, verifies, is for this game and has a HIGHER version. Anything else keeps the last good pack and
+  the reason goes to `anticheat.log`.
+- **Where packs come from:** the player tries the cache, then `Data/anticheat_rules.okayacrules` (shipped with the game),
+  then OkayBackend storage over HTTPS: bucket `releases`, object `anticheat/rules/<game>.okayacrules` (3 s at most;
+  `OKAY_AC_NO_RULES_FETCH=1` skips it). A dedicated server reads the file named by `rulePack` in its `.okayac`.
+- **Built-in rules:** every detector has one (`ac.process.memory_handle`, `ac.debugger.attached`, `ac.memory.code_patched`,
+  `ac.inject.unknown_module`, `ac.inject.exec_private`, `ac.inject.thread_outside`, `ac.file.changed`, `ac.driver.listed`)
+  and the server has `srv.<kind>` for each `CheatDetect` kind. A pack replaces a built-in rule by using its id.
+- **Tool:** `okayac-rules build <source> <out> [--version N]`, `verify <pack> [--key <hex>]`, `check <pack>`, `pubkey`,
+  `path <game>`. Shipped in the release's `Tools` folder.
+
+### 12.3 The detectors (D2)
+
+All user mode, in the game's own process, with the player's own rights. None rests only on a name or a process list: names
+only classify a finding the detector already made (a handle with memory rights, a module the signed manifest does not
+explain), and only as hashes.
+
+| Detector | Windows | Linux | Rule |
+|---|---|---|---|
+| Memory handles | `NtQuerySystemInformation` class 64 (extended handle table), handles to OUR process object with `PROCESS_VM_READ/WRITE/OPERATION`; the parent (launcher) and programs under the Windows folder are ignored. Best effort: newer Windows 11 hides object addresses from programs without the debug privilege, then the detector reports nothing | other processes of the same user with `/proc/<us>/mem` open (an inherited or opened descriptor); `process_vm_readv` leaves no trace and is not seen | `ac.process.memory_handle`, or a pack rule by `holder_sha256` |
+| Debugger / tracer | `IsDebuggerPresent`, `CheckRemoteDebuggerPresent` | `TracerPid` in `/proc/self/status` | `ac.debugger.attached` (dev tool) |
+| Own code patched | every executable section of our `.exe` in memory against the file, with the base relocations applied (PE/COFF); the file is read once | every `r-x` mapping of our program against the same bytes of the file | `ac.memory.code_patched`; with a debugger attached it is reported as the debugger rule (breakpoints) |
+| Injected modules | Toolhelp module list against the signed manifest and the allowlist; unexplained modules hashed (SHA-256 of the file) | executable file mappings in `/proc/self/maps`; system folders explain them | `ac.inject.unknown_module` (hash only), or a pack rule by `module_sha256` / `module_name` |
+| Executable memory outside modules | `VirtualQuery`: committed `MEM_PRIVATE` pages with execute rights | anonymous executable mappings | `ac.inject.exec_private` (threshold in KiB; JIT compilers also do this, so it only logs) |
+| Threads outside modules | Toolhelp threads of our process, `NtQueryInformationThread` start address | not available | `ac.inject.thread_outside` |
+| Files changed while running | the signed manifest, one file per step | the same | `ac.file.changed` |
+| Drivers | `K32EnumDeviceDrivers` / `K32GetDeviceDriverBaseNameW` | `/proc/modules` | only drivers a pack lists (`driver_name`, `driver_sha256`); no list is ever sent |
+| Automation (server) | `macro_pattern`: the same sequence of buttons and press timings replayed (beside `input_regularity`) | same | `srv.macro_pattern`, `srv.input_regularity` |
+
+### 12.4 What is collected (privacy table)
+
+| Data | Where it goes | Kept | Notes |
+|---|---|---|---|
+| Rule id, category, severity | `anticheat.log` (player), server evidence log, `ac_incidents` | log: until rotated (1 MiB, one old file, 30 days); table: 90 days | no personal data |
+| Access rights of a handle and the holder's NAME HASH (16 hex of SHA-256 of the file name) | the same | the same | never the program's name, path or process id |
+| SHA-256 of an unexplained module's file | the same | the same | the file name is sent only when a pack rule names it |
+| A changed game file's path inside the game folder | the same | the same | never a path outside the game |
+| A listed driver's name | the same | the same | only names the pack already lists; never the driver list |
+| Code check: section name, changed byte count, first changed offset | the same | the same | offsets into our own program |
+| Amount of executable memory, number of threads outside modules | the same | the same | numbers only |
+| The player | server log and table: the server's salted tag (`subject`, 10 hex) | as above | never a name, address, account id or machine id; the table refuses anything but hex |
+| Full module paths | `anticheat.log` on the player's own computer only (existing behaviour) | until the player deletes it | never sent |
+| Not collected at all | | | process lists, window titles, keystrokes, screenshots, file paths outside the game, user or machine names |
+
+### 12.5 Enforcement levels and false-positive protection (D3)
+
+- **Levels:** `log` (evidence only), `warn` (the player gets a message: `__ac/warn`, shown as a toast in the player),
+  `block` (refused at the next join for `enforce.blockMinutes`, 60 by default; the current match goes on), `disconnect`
+  (kicked now), `ban` (a TEMPORARY ban on the server's ban list, at most 24 hours, queued for review).
+- **Per rule and per game:** the rule's own `action`, replaced by `enforce.<rule id> <level>`; `enforce.category.<name>`
+  caps a whole category; `enforce.clientCap` (default `disconnect`). Enforcement is off (everything logged) until a game
+  has at least one `enforce.*` line.
+- **Protections no setting can turn off:** a client-only finding never bans (capped at `clientCap`, and `ban` is lowered
+  to `disconnect`); a `devtool` rule (debuggers, profilers, overlays, accessibility and input tools) is capped at `warn`
+  unless the server has its own evidence, and even then never bans; `repeat` findings within `window` before acting, then
+  `cooldown`; an automatic ban needs server evidence from two different rules (or one of severity 5) and lasts 24 hours at
+  most; permanent bans stay with admins (section 5.5); the `ac_incidents` table refuses a ban row from a client finding or a
+  developer tool.
+- **Developer mode:** `enforce.devMode true` with `enforce.devAccount <id>` lines: those accounts are only ever logged
+  (with no accounts listed, everyone: a developer build on a desk).
+
+### 12.6 Evidence (D5)
+
+`IncidentLog` writes one JSON line per decision: rule, category, severity, source, level, why, rule-pack version, minimal
+evidence, the player's tag, `prev` (the previous record's hash) and `hash` (SHA-256 of the record), plus `mac` (HMAC-SHA256)
+when the server has `OKAY_AC_INCIDENT_KEY`. A record is at most 2 KiB (evidence cut first), the file rotates at 1 MiB and
+the rotated file is deleted after `incidentDays` (30). A dedicated server writes `okay_anticheat_incidents.log`; with
+`--report-kicks` it also inserts every decision above `log` into `ac_incidents` (at most 120 an hour).
+
+### 12.7 Independence (D7)
+
+The core (`RulePack.hpp`, `Enforcement.hpp`, `ClientDetectors.hpp`, `IncidentLog.hpp`) includes only the anti-cheat home and
+`okay/Crypto/` (checked by `anticheat_deps`, with a self-test case). The network adapter is `Net/NetworkManagerEnforce.cpp`.
+Not done: the C SDK functions for the rule engine and detectors (round 11).
+
+### 12.8 The owner's steps
+
+1. **Make the rule-pack signing key** on your own computer (Git Bash), never in CI or the repository:
+   `openssl genpkey -algorithm ed25519 -out okay-ac-rules.pem`, then the private seed:
+   `openssl pkey -in okay-ac-rules.pem -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n' > okay-ac-rules.key`,
+   and the public key: `openssl pkey -in okay-ac-rules.pem -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n'`.
+2. **Repository variable** `OKAY_AC_RULES_KEYS` = the public key (64 hex; Settings > Secrets and variables > Actions >
+   Variables). The next release trusts it.
+3. **Repository secret** `OKAY_AC_RULES_SIGNING_KEY` = the content of `okay-ac-rules.key`, if packs are to be signed by a
+   workflow later; for now sign on your own computer: `set OKAY_AC_RULES_SIGNING_KEY_FILE=okay-ac-rules.key` then
+   `okayac-rules.exe build rules.txt mygame.okayacrules --version 2`. Never paste the key into a chat.
+4. **Publish a pack:** upload `mygame.okayacrules` to Supabase Storage, bucket `releases`, path
+   `anticheat/rules/<game>.okayacrules` (`okayac-rules path <game>` prints it). Raise `version` every time.
+5. **SQL:** run `docs/sql/anticheat_incidents.sql` in the Supabase SQL editor after `anticheat.sql` and `anticheat_bans.sql`.
+6. **Per game:** add `enforce.enabled true` (and any `enforce.*` levels) to the game's `.okayac` when ready; start with logs.
+
+### 12.9 Where the code comes from
+
+Written for this repository from: Microsoft's Win32 documentation (`NtQuerySystemInformation`, `NtQueryInformationProcess`,
+`NtQueryInformationThread`, Toolhelp, `VirtualQuery`, PSAPI driver functions), Microsoft's PE/COFF specification (section
+table, base relocations), the Linux `proc(5)` manual page (`maps`, `status`, `fd`, `modules`), RFC 8032 (Ed25519, through
+libsodium), FIPS 180-4 and RFC 2104 (SHA-256, HMAC, the engine's own code), the PostgreSQL documentation (row-level
+security) and this page's design. No code was copied or ported from any other project; no SDK or library was added.

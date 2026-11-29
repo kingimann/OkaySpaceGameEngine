@@ -349,10 +349,13 @@ Result<ObjectFile> read_coff(const uint8_t* data, size_t size) {
             while (length < 8 && header[length] != 0) ++length;
             section.name_field.assign(reinterpret_cast<const char*>(header), length);
         }
-        if (section.raw_size > kMaxSectionBytes) {
+        // Uninitialized data with no bytes in the file (PointerToRawData 0) is only a size: it is not read, so it is
+        // neither limited by kMaxSectionBytes nor checked against the file (a 16 MB .bss in a 0.3 MB object, round 2).
+        const bool size_only = section.raw_pointer == 0 && (section.characteristics & kScnCntUninitData) != 0;
+        if (section.raw_size > kMaxSectionBytes && !size_only) {
             return Result<ObjectFile>::fail("section is too large");
         }
-        if (section.raw_size != 0 && !range_ok(section.raw_pointer, section.raw_size, size)) {
+        if (section.raw_size != 0 && !size_only && !range_ok(section.raw_pointer, section.raw_size, size)) {
             return Result<ObjectFile>::fail("truncated section data");
         }
         const size_t reloc_bytes = static_cast<size_t>(section.reloc_count + section.reloc_skip) * 10u;

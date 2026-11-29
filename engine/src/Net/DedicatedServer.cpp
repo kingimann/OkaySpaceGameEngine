@@ -157,7 +157,8 @@ const char* DedicatedServerUsage() {
         "  --no-audit-log         with the anti-cheat on, don't write okay_anticheat_audit.log\n"
         "  --cheat-sim            run the cheat simulator on this machine (a rogue client against a\n"
         "                         local server), print what the anti-cheat caught, and exit\n"
-        "  --cheat-sim-only LIST  just these cheats: speed,teleport,garbage,servervar,flood,hitclaim,macro,ban,bans\n"
+        "  --cheat-sim-only LIST  just these cheats: speed,teleport,garbage,servervar,flood,hitclaim,macro,ban,bans,\n"
+        "                         rulepack,memory,inject,handle,automation,devtool\n"
         "  --ban IDENT            add a ban to the ban file and exit (a running server applies it in a few seconds):\n"
         "                         u:<account>, ip:<address or range, e.g. 198.51.100.0/24 or 2001:db8::/48>, hw:<device id>\n"
         "  --hours H              how long (0 = until lifted; default 168 for an address, else until lifted)\n"
@@ -363,6 +364,9 @@ bool ParseDedicatedServerArgs(int argc, char** argv, DedicatedServerOptions& out
             out.noAuditLog = true;
         } else if (a == "--cheat-sim") {
             out.cheatSim = true;
+        } else if (a == "--cheat-sim-hold") {
+            if (!value(v) || std::atoi(v.c_str()) <= 0) return fail("--cheat-sim-hold needs seconds");
+            out.cheatSimHold = std::min(120, std::atoi(v.c_str()));
         } else if (a == "--cheat-sim-only") {
             if (!value(v) || v.empty()) return fail("--cheat-sim-only needs a list, e.g. speed,flood");
             out.cheatSim = true; out.cheatSimOnly = v;
@@ -620,6 +624,10 @@ int RunBanTool(const DedicatedServerOptions& opts, std::FILE* out) {
 
 int RunDedicatedServer(Scene& scene, const DedicatedServerOptions& opts) {
     if (opts.banTool != DedicatedServerOptions::BanTool::None) return RunBanTool(opts, stdout);
+    if (opts.cheatSimHold > 0) {   // the cheat simulator's helper: hold the inherited handle for a while, then exit
+        std::this_thread::sleep_for(std::chrono::seconds(opts.cheatSimHold));
+        return 0;
+    }
     if (opts.cheatSim) {   // not a server run: a self-test of the anti-cheat (nothing leaves this machine)
         CheatSimOptions so;
         so.only = opts.cheatSimOnly;
@@ -677,6 +685,7 @@ int RunDedicatedServer(Scene& scene, const DedicatedServerOptions& opts) {
         AntiCheatSettings& as = net->anticheat.settings;
         if (as.banFile.empty() && !opts.noBanFile) as.banFile = "okay_bans.txt";
         if (as.auditLog.empty() && !opts.noAuditLog) as.auditLog = "okay_anticheat_audit.log";
+        if (as.incidentLog.empty() && !opts.noAuditLog) as.incidentLog = "okay_anticheat_incidents.log";   // the evidence log
     }
     if (!opts.hostKeySeed.empty()) net->SetHostIdentity(opts.hostKeySeed);
     if (opts.fixedTick) net->netTickRate = opts.tickRate;
@@ -694,6 +703,16 @@ int RunDedicatedServer(Scene& scene, const DedicatedServerOptions& opts) {
             std::thread([=] { Account::Api(path, method, body, header); }).detach();   // never stalls the tick
         });
         auto started = std::chrono::steady_clock::now();
+        // OkayAntiCheat's evidence log too: every decision above "log" (at most 120 an hour from this server).
+        auto sentAt = std::make_shared<std::deque<double>>();
+        net->SetAntiCheatIncidentSink([sentAt, started, kickReporter](const std::string& path, const std::string& method,
+                                                                      const std::string& body, const std::string& header) {
+            const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+            while (!sentAt->empty() && now - sentAt->front() >= 3600.0) sentAt->pop_front();
+            if (sentAt->size() >= 120) return;
+            sentAt->push_back(now);
+            kickReporter->Send(path, method, body, header);   // the same account and the same non-blocking sender as the kick reports
+        });
         net->SetAntiCheatKickHandler([kickReporter, started](const NetworkManager::AntiCheatKick& k) {
             const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
             if (kickReporter->File(k, now))
@@ -721,8 +740,10 @@ int RunDedicatedServer(Scene& scene, const DedicatedServerOptions& opts) {
                     opts.anticheatFile.c_str());
     if (net->anticheat.settings.enabled) {
         const AntiCheatSettings& as = net->anticheat.settings;
-        std::printf("[server] anti-cheat bans: %s \xC2\xB7 audit log: %s\n", as.banFile.empty() ? "kept until restart" : as.banFile.c_str(),
-                    as.auditLog.empty() ? "off" : as.auditLog.c_str());
+        std::printf("[server] anti-cheat bans: %s \xC2\xB7 audit log: %s \xC2\xB7 evidence log: %s \xC2\xB7 rule pack: %s \xC2\xB7 enforcement: %s\n",
+                    as.banFile.empty() ? "kept until restart" : as.banFile.c_str(), as.auditLog.empty() ? "off" : as.auditLog.c_str(),
+                    as.incidentLog.empty() ? "off" : as.incidentLog.c_str(), as.rulePack.empty() ? "built-in rules" : as.rulePack.c_str(),
+                    as.enforceLines.empty() ? "off (log only)" : "on (enforce.* in the rules)");
     }
     if (kickReporter)
         std::printf("[server] anti-cheat kicks of signed-in players are reported for admin review as %s (nothing is banned automatically)\n",

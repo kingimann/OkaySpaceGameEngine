@@ -1,6 +1,7 @@
 #include "okay/AntiCheat/AntiCheat.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Net/SessionTicket.hpp"
+#include "okay/AntiCheat/Enforcement.hpp"   // EnforcementConfig::ParseLine (enforce.* keys)
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -128,6 +129,15 @@ bool AntiCheatSettings::Parse(const std::string& text, AntiCheatSettings& out, s
             std::string e;
             if (!s.detect.ParseLine(key.substr(7), val, &e)) return fail(e);
         }
+        else if (key.rfind("enforce.", 0) == 0) {
+            okayac::EnforcementConfig check;
+            std::string e;
+            if (!check.ParseLine(key.substr(8), val, &e)) return fail(e);
+            s.enforceLines.push_back(key.substr(8) + " " + val);
+        }
+        else if (key == "rulePack") { if (val.empty()) return fail("rulePack needs a file"); s.rulePack = val; }
+        else if (key == "incidentLog") { s.incidentLog = val; }
+        else if (key == "incidentDays") { if (!ParseInt(val, s.incidentDays)) return fail("incidentDays needs a whole number of days >= 0"); }
         else if (key == "maxRewindRtt") { if (!ParseFloat(val, s.maxRewindRtt)) return fail("maxRewindRtt needs seconds >= 0"); }
         else if (key == "clientVar") { if (val.empty()) return fail("clientVar needs a key prefix"); s.clientVars.push_back(val); }
         else if (key == "maxSpawnsPerSecond") { if (!ParseInt(val, s.maxSpawnsPerSecond)) return fail("maxSpawnsPerSecond needs a whole number >= 0"); }
@@ -184,6 +194,10 @@ std::string AntiCheatSettings::ToText() const {
         if (banAfterKicks != bd.banAfterKicks) o << "banAfterKicks " << banAfterKicks << "\n";
         if (banHours != bd.banHours) o << "banHours " << banHours << "\n";
         if (banOnRequest != bd.banOnRequest) o << "banOnRequest " << (banOnRequest ? "true" : "false") << "\n";
+        for (const auto& l : enforceLines) o << "enforce." << l << "\n";
+        if (!rulePack.empty()) o << "rulePack " << rulePack << "\n";
+        if (!incidentLog.empty()) o << "incidentLog " << incidentLog << "\n";
+        if (incidentDays != bd.incidentDays) o << "incidentDays " << incidentDays << "\n";
     }
     const AntiCheatSettings d;   // the hit-claim tuning, when it isn't the default
     if (hitOriginTolerance != d.hitOriginTolerance) o << "hitOriginTolerance " << hitOriginTolerance << "\n";

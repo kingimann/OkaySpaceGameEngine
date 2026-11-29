@@ -370,6 +370,17 @@ int main(int argc, char** argv) {
     CHECK(!b->IsCursorShown());
     b->ShowCursor(true);
     CHECK(b->IsCursorShown());
+    // The editor's Play > Stop sequence: hide the pointer, lock it (relative mode, sometimes asked for twice), then
+    // unlock and show it again. Afterwards the pointer must be visible and unlocked. (On Windows the same sequence used
+    // to leave the pointer hidden, because relative mode changed Win32's ShowCursor counter on every call.)
+    b->ShowCursor(false);
+    if (b->SetRelativeMouse(true)) {
+        b->SetRelativeMouse(true);
+        b->SetRelativeMouse(false);
+        CHECK(!b->IsRelativeMouse());
+    }
+    b->ShowCursor(true);
+    CHECK(b->IsCursorShown());
 
     // ---- clipboard ---------------------------------------------------------------------------
     CHECK(b->SetClipboardText("clip \xC3\xA9 1"));

@@ -146,11 +146,44 @@ bool Gen::gen_addr(const Node& node) {
         }
         const StructDef& def = (*structs)[last_type.struct_id];
         const Field* field = nullptr;
+        // The last of the name: a member hides a base's member of the same name. A member of a virtual base (Round 40)
+        // only when the class's own part has none.
         for (const Field& item : def.fields)
-            if (item.name == node.text) field = &item;
+            if (item.name == node.text && (field == nullptr || field->vb >= 0 || item.vb < 0)) field = &item;
         if (field == nullptr) {
             error = "unknown field " + node.text;
             return false;
+        }
+        if (field->vb >= 0) {
+            // A member of a virtual base (Round 40, [class.mi] 4): where that subobject is depends on the whole object,
+            // so the offset is read from the object's virtual base table: rax + vbptr + table[vb + 1], then the member's
+            // offset in the base. Only rax and a temporary slot are used.
+            if (def.vbptr < 0) {
+                error = "no virtual base table pointer for field " + node.text;
+                return false;
+            }
+            const int slot = spill();
+            b(0x48);  // mov rax, [rax + vbptr]
+            b(0x8B);
+            b(0x80);
+            u32(static_cast<uint32_t>(def.vbptr));
+            b(0x48);  // movsxd rax, dword [rax + 4 * (vb + 1)]
+            b(0x63);
+            b(0x80);
+            u32(static_cast<uint32_t>(4 * (field->vb + 1)));
+            b(0x48);  // add rax, [rbp + slot]
+            b(0x03);
+            b(0x85);
+            disp(slot);
+            --temp_depth;
+            const int rest = def.vbptr + field->vb_rel;
+            if (rest != 0) {
+                b(0x48);  // add rax, imm32
+                b(0x05);
+                u32(static_cast<uint32_t>(rest));
+            }
+            last_type = field->type;
+            return true;
         }
         if (field->offset != 0) {
             b(0x48);
@@ -308,7 +341,7 @@ static Node elide_items(const std::vector<StructDef>* structs, const Type& type,
 // and the same for its members of class type ([class.prop] 1, trivially copyable, as okay-ms can tell it).
 bool Gen::bytes_copyable(int sid) const {
     const StructDef& def = (*structs)[static_cast<size_t>(sid)];
-    if (def.poly) return false;
+    if (def.poly || !def.vbases.empty()) return false;
     for (const Method& m : def.methods) {
         if (m.name == "<dtor>") return false;
         if (m.name == "<ctor>" && m.params.size() == 1 && m.params[0].base == 3 && m.params[0].struct_id == sid &&

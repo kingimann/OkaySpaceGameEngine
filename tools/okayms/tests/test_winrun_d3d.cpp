@@ -8,8 +8,8 @@
 //      constant buffer layouts and signatures as for Wine's blobs.
 //   4. tests/winrun_d3d/rootsig.c under okay-winrun and under Wine: the same output, byte for byte (the serialized
 //      root signatures, their containers' checksums included).
-// The Wine runs use their own prefix and always get the X display (a Wine started without one leaves a desktop
-// process without graphics behind, and Direct3D then finds no device). Without MinGW the test is skipped; without
+// The Wine runs use the suite's Wine prefix, stop its wineserver first and always get the X display (a Wine started
+// without one leaves a desktop process without graphics behind, and Direct3D then finds no device). Without MinGW the test is skipped; without
 // Wine or Xvfb only okay-winrun's own checks run.
 #include "check.hpp"
 #include "winrun_check.hpp"
@@ -31,7 +31,7 @@ const std::string kDir = "/tmp/okayms-winrun-d3d";
 
 std::string WineEnv(const std::string& disp) {
     const char* home = std::getenv("HOME");
-    return "env -u TMPDIR WINEDEBUG=-all WINEPREFIX=" + std::string(home ? home : "/root") + "/.okayms-wine-d3d DISPLAY=" + disp;
+    return "env -u TMPDIR WINEDEBUG=-all WINEPREFIX=" + std::string(home ? home : "/root") + "/.okayms-wine DISPLAY=" + disp;
 }
 
 // "NAME row Y: v v v ..." lines, by case name.
@@ -90,6 +90,9 @@ int main() {
     Shell("Xvfb " + disp + " -screen 0 640x480x24 +extension GLX +render >" + kDir + "/xvfb.log 2>&1 & echo $! >" + kDir + "/xvfb.pid");
     for (int i = 0; i < 50 && access(("/tmp/.X11-unix/X" + std::to_string(display)).c_str(), F_OK) != 0; ++i) usleep(100000);
     const std::string env = WineEnv(disp);
+    // The prefix's wineserver (and its desktop process) from an earlier test may have no display: stop it.
+    const std::string server = wine.substr(0, wine.rfind('/')) + "/wineserver";
+    Shell(env + " " + server + " -k >/dev/null 2>&1; " + env + " " + server + " -w >/dev/null 2>&1");
 
     // Wine's own blobs of the same cases (its compiler's message format differs from Microsoft's, so its exit code is
     // not checked; the blobs are).

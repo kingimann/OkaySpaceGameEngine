@@ -13,17 +13,10 @@
  * CreateFileW); _fileno gives a number of this runtime that only _fileno's own callers (_commit) understand; at most 256
  * streams are open at once for _fileno (fopen itself has no limit). */
 
-__declspec(dllimport) void *CreateFileW(unsigned short *name, unsigned int access, unsigned int share, void *security,
-                                        unsigned int disposition, unsigned int flags, void *template_file);
-__declspec(dllimport) int ReadFile(void *file, void *buffer, unsigned int n, unsigned int *got, void *overlapped);
-__declspec(dllimport) int WriteFile(void *file, void *data, unsigned int n, unsigned int *wrote, void *overlapped);
-__declspec(dllimport) int SetFilePointerEx(void *file, long long distance, long long *position, unsigned int method);
+#include "okayrt_files.h"
 __declspec(dllimport) int FlushFileBuffers(void *file);
-__declspec(dllimport) int CloseHandle(void *file);
 __declspec(dllimport) int DeleteFileW(unsigned short *name);
 __declspec(dllimport) int MoveFileExW(unsigned short *from, unsigned short *to, unsigned int flags);
-void *malloc(unsigned long long n);
-void free(void *p);
 
 #define OKAY_BUF 4096
 #define OKAY_MAX_FILENO 256

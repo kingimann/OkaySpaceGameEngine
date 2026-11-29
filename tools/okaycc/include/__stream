@@ -306,6 +306,20 @@ public:
         x = (unsigned long)v;
         return *this;
     }
+    istream &operator>>(long long &x) {
+        long v;
+        bool neg;
+        __integer(v, neg);
+        x = v;
+        return *this;
+    }
+    istream &operator>>(unsigned long long &x) {
+        long v;
+        bool neg;
+        __integer(v, neg);
+        x = (unsigned long long)v;
+        return *this;
+    }
     istream &operator>>(unsigned short &x) {
         long v;
         bool neg;
@@ -467,6 +481,8 @@ public:
         return __unsigned(v);
     }
     ostream &operator<<(unsigned long v) { return __unsigned(v); }
+    ostream &operator<<(long long v) { return __signed((long)v); }
+    ostream &operator<<(unsigned long long v) { return __unsigned((unsigned long)v); }
     ostream &operator<<(unsigned short v) { return __unsigned(v); }
     ostream &operator<<(double v) { return __float(v); }
     ostream &operator<<(float v) { return __float(v); }

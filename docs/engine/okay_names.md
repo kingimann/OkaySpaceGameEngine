@@ -6,6 +6,10 @@
 > OkayProfiler; the 15 extra names; no exe renames yet). This page does not rename anything by itself: the names are
 > rolled out in the staged plan below (docs, then UI, then logs and settings with aliases).
 >
+> **Rollout:** stage 1 (docs) **done 2026-11-29** on branch `claude2/okay-names-1`: the names are in the feature map's
+> area headings and `System:` lines, STATUS.md, README.md, docs/README.md, docs/engine/README.md and ROADMAP.md headings.
+> Stage 2 (editor and launcher UI strings) is next. OkayLive (2d) was added after the approval.
+>
 > **Based on:** the owner's list of names (2026-11-29), checked against the code on `origin/main` at `c95568ee8`.
 > Sources read: [SYSTEMS.md](../SYSTEMS.md) (the existing plain-name registry, 150 systems), the feature map,
 > `engine/modules/*/module.okaymodule` (39 modules), [infrastructure_plan.md](infrastructure_plan.md),
@@ -32,9 +36,13 @@
   script APIs, visual-script node tokens, CLI flags, environment variables (`OKAY_*`), saved settings keys, CMake
   options, SQL tables and network channel names (`__ac/...`) **never change** in a naming batch
   (modularization plan 1.9). Exe names change only with a migration plan (section 6).
-- **SYSTEMS.md stays the one registry of plain names.** This page adds the Okay "family" name above them; when
-  approved, each Okay name goes into the feature map's `System:` lines as the official name or an alias, so
-  `scripts/find_existing.py` finds it.
+- **SYSTEMS.md stays the one registry of plain names.** This page adds the Okay "family" name above them. Each Okay
+  name is the official name or the first "Also called" name of exactly one system in the feature map's `System:` lines
+  (the main one, for example OkayInput on Input; OkayGuard is the official name of the former OkayAntiCheat system), so
+  `scripts/find_existing.py` finds it, and each area heading lists the Okay names of its systems in brackets
+  (`## 8. Input (OkayInput)`; format in [feature_map/README.md](../feature_map/README.md)). A name never goes on two
+  systems (the generator warns). Reserved names with no system yet (OkayJIT, OkayAOT, OkaySandbox, OkayBridge,
+  OkaySim), the umbrella names OkayEngine and OkayGameplay, OkayWinRun and OkayLive have no `System:` alias.
 
 ## 2. Registry
 
@@ -57,7 +65,7 @@ Okay name exists and would change), **clash** (the name is already used for some
 | **OkayCore** | Game Loop and Time, Scenes and Objects, Scene Files, Prefabs, Save Games, Logging, Core Utilities, Property Registry, Math, Localization, Modules: `engine/include/okay/Core/`, `Scene/`, `Math/`, `Modules/`; module `core` | Core runtime | Subsystem | The loop, scenes, saving, logging and the base helpers everything else uses | OkayPlatform | W L Web X | Done (Prefabs, Localization, Property Registry Partial) | new |
 | **OkayRender** | Renderer, Materials and Textures, Lighting and Shadows, Post-Processing, Culling and LOD, Fonts and Images, Cameras, Particles, Sprites and Tilemaps, Render Backends, Shaders (OkayShader), Graphics Interface (RHI): `engine/include/okay/Render/`, `Graphics/`, `Texture/`, `Optimize/`, `Render/RHI/`; modules `render3d_effects`, `particles` | Rendering | Subsystem | Draws everything: meshes, materials, light, shadows, effects, through OpenGL, D3D11/12 and WebGL | OkayCore, OkayPlatform, OkayAssets | W L Web X | Done (RHI, culling, some texture parts Partial) | new |
 | **OkayPhysics** | Physics, Destruction and Projectiles: `engine/include/okay/Physics/`, `engine/src/Physics/`, `okay_physcore` lib; modules `physics2d`, `physics3d` | Physics | Subsystem | 2D and 3D rigid bodies, collisions, queries, joints | OkayCore, OkayJobs | W L Web X | Done (2 parts Planned) | new |
-| **OkayInput** | Input, Input Actions: `engine/include/okay/Input/`, `engine/src/Input/` | Input | Subsystem | Keyboard, mouse, touch and controllers, and rebindable actions | OkayPlatform | W L Web X | Done (1 part Partial) | new |
+| **OkayInput** | Input, Input Actions: `engine/include/okay/Input/`, `engine/src/Input/`; sub-part **OkayInput Driver** (virtual controller output, [okayinput_driver.md](okayinput_driver.md), feature map 8.8) | Input | Subsystem | Keyboard, mouse, touch and controllers, and rebindable actions; the optional driver (designed, not built, blocked on driver signing) would show virtual controllers to other programs | OkayPlatform | W L Web X | Done (1 part Partial) | new |
 | **OkayAudio** | Audio: `engine/include/okay/Audio/`, `engine/src/Audio/`, own WAV decoder `okay::wav`; module `audio` | Audio | Subsystem | Plays and mixes sound, 3D sound, music, the mixer | OkayPlatform, OkayAssets | W L Web X | Done | new |
 | **OkayHuman** | Character Creator: `engine/include/okay/Components/Character.hpp`; with Rigging (`Components/HumanoidRetarget.hpp`, `Animation/HumanoidLibrary.hpp`) | Characters | Subsystem | Makes a player character: body, colours, hair, clothes, accessories | OkayAnimate, OkayRender | W L Web | Partial (3 Partial, 1 Works). Today it is the **blocky** built-in character, not a realistic human | new (no "OkayHuman" anywhere in the code or docs today) |
 | **OkayModel** | Modeling, Meshes: `engine/include/okay/Modeling/`, the editor's Modeling tab (`editor/`), `Render/Mesh.hpp`; module `modeling` | Assets & content | Subsystem + editor mode | Build and edit 3D meshes inside the editor | OkayCore, OkayRender | W L | Done (7 Works, 2 Partial) | new. There is **no separate modeler program**: modeling is a mode of the editor |
@@ -83,7 +91,7 @@ Okay name exists and would change), **clash** (the name is already used for some
 | **OkayStore** | Marketplace and Workshop: `engine/include/okay/Platform/Workshop.hpp` | Networking & online | Subsystem | Browse, share and download games, scenes and templates | OkayBackend | W L | Done (per feature map) | new |
 | **OkayBrowser** | Browser (5 homes): `engine/include/okay/Browser/`, `browser/` (`OkaySpaceBrowser.exe`), `okayui/screens`, `shared/Browser*`, `launcher/`; Browser Site Checker `tools/sitecheck/` | Applications | App + subsystem | Our own web browser, inside the launcher and on its own | OkayUI, OkayNetwork | W L | Basic | new |
 | **OkayDebug** | Debug Drawing and Console (`engine/include/okay/Debug/`, `Core/DebugOverlay.hpp`), diagnostics, Crash Reports and Telemetry (`shared/CrashHandler.hpp`, `CrashReports.hpp`); module `dev_diagnostics` | Tools | Subsystem | See what the game is doing: debug draw, dev console, overlays, crash reports | OkayCore | W L | Basic/Partial | new |
-| **OkayProfile** | Profiler (`Core/Profiler.hpp`, `Debug/GpuTimer.hpp`, `Debug/FrameHistory.hpp`, `Core/FrameStats.hpp`), Performance Checks (`Optimize/SceneOptimizationReport.hpp`) | Tools | Subsystem | Measures where frame time and memory go | OkayCore | W L | Partial | new (**clash** with player Profiles, see 7) |
+| **OkayProfiler** (owner's list said OkayProfile; decision 3) | Profiler (`Core/Profiler.hpp`, `Debug/GpuTimer.hpp`, `Debug/FrameHistory.hpp`, `Core/FrameStats.hpp`), Performance Checks (`Optimize/SceneOptimizationReport.hpp`) | Tools | Subsystem | Measures where frame time and memory go | OkayCore | W L | Partial | new (**clash** with player Profiles, see 7) |
 | **OkayTest** | Tests and Code Health: `tests/`, `engine/include/okay/Testing/` (PlayTest, TestRegistry, Regression), `okay-playtest`, CI test jobs | Infrastructure | Subsystem + tool | Automated tests: unit, play-mode and CI | everything | L (CI), W (Windows tests job) | Partial (3 Works, 3 Partial, 1 Basic) | new |
 | **OkayHardware** | Hardware Detection: `engine/include/okay/Platform/Hardware.hpp`, `engine/src/Platform/Hardware*.cpp` (`okay::hw`) | Core runtime | Subsystem | Finds the CPU, memory, GPU and OS limits and picks a quality profile | OkayPlatform | W L | Partial | new |
 | **OkayMemory** | `engine/include/okay/Core/Memory.hpp` (frame arena, typed pool, memory report), object pools, `Debug/MemoryTracker.hpp`, `Debug/MemoryHooks.hpp` | Core runtime | Subsystem | Fast allocation and counting of memory | none | W L Web | Partial | new |
@@ -119,6 +127,7 @@ These keep their plain names from SYSTEMS.md and sit under the system shown:
 - **Under OkayUI:** Game UI (in-game menus, `engine/include/okay/UI/`; kept separate on purpose, see 4).
 - **Under OkayGameplay:** Vehicles, Weapons/Combat, Inventory and Items, Crafting, Health and Survival, Building, RPG Stats, Seats, Player Controller, Ready-Made Controllers, Cutscenes, Dialogue, Quests, No-Code Behaviours, Level Design Tools.
 - **Under OkayScript:** Lua Scripting and JavaScript Scripting (other languages; they keep plain names).
+- **Under OkayInput:** the OkayInput Driver (virtual controller output; [okayinput_driver.md](okayinput_driver.md)). It keeps the two-word name because it is a part of OkayInput, not a system of its own.
 - **Under OkayGuard:** the cheat simulator (`AntiCheat/CheatSim`), rule packs (`okayac-rules`).
 - **Under OkayNetwork:** Relay Server, Dedicated Server, own HTTP (`OwnHttp*`).
 - **Under OkayPackage:** the installer (`OkaySpace-Setup.exe`), the Web Game Library (`web/okayjs`), Xbox tools (`okay-appx`, `okay-xbox-export`, `okay-shaders`, `OkaySpaceXbox`).
@@ -126,6 +135,12 @@ These keep their plain names from SYSTEMS.md and sit under the system shown:
 - **Under OkayPlugins:** Mods (planned).
 - **Development process, not product names:** Documentation and the feature map, Lanes and Claims, Duplicate Guard, Third-Party Replacement Switch (`shared/OwnStack.hpp`), Examples and `sandbox/`, Automatic Checks (CI) (its test jobs belong to OkayTest, `release.yml` to OkayPackage).
 - **Not extended (third-party SDK hooks, CLAUDE.md rule 19a):** Steam Integration, Cloud Services (PlayFab), Photon.
+
+### 2d. Added after the approval
+
+| Proposed name | Today's name(s) and paths | Category | App or subsystem | Purpose | Depends on | Platforms | Status | Name status |
+|---|---|---|---|---|---|---|---|---|
+| **OkayLive** | none on `main` yet; plan `docs/engine/okaylive_plan.md` (PR #1453, not merged) | Networking & online | Subsystem | Livestream overlay games (what they do is in the plan) | OkayNetwork, OkayBackend | not built | **Planned, round 1 in progress** (PR #1453) | new. In code it is **`okay::stream`**, because Live Updates (OkayUpdate) already owns `.okaylive` files and `okay::liveupdates`; do not confuse it with OkayStream (world streaming), which has no namespace |
 
 ## 3. Established names and the renames the owner's list implies
 
@@ -161,7 +176,7 @@ has no name of its own.
 |---|---|---|
 | OkayBuild vs OkayPackage vs the compilers | Build = source to programs (CMake today, okay-build later). Package = built programs to shipped things (`BuildGame.cpp`, `build-windows-dist.sh`, NSIS, web and Xbox export). Compilers (OkayCC, OkayMS, OkayLink) are tools okay-build would call | Three names. OkayCC/OkayMS/OkayLink/OkayWinRun are shown as "the OkayBuild toolchain" in docs |
 | OkayStream vs OkayAssets | Assets = load once, IDs, import, hot reload (`AssetManager`, `AssetDatabase`). Stream = which cells and big assets are loaded as the player moves (`WorldStreamer`, `StreamingGrid`, `Texture/Stream`, `Audio/AudioStream`). AssetManager's background loading budgets are listed under both today | AssetManager's async load stays OkayAssets; budgets and world cells are OkayStream |
-| OkayDebug vs OkayProfile vs OkayMemory vs OkayTest | Debug = look (debug draw, console, overlays, crash reports). Profile = measure time (`Profiler`, `GpuTimer`, `FrameStats`). Memory = allocate (`Core/Memory.hpp`). `Debug/MemoryTracker.hpp` measures memory | MemoryTracker counts → OkayProfile; allocators → OkayMemory. Logging stays OkayCore (everything uses it). Test = automated checks |
+| OkayDebug vs OkayProfiler vs OkayMemory vs OkayTest | Debug = look (debug draw, console, overlays, crash reports). Profile = measure time (`Profiler`, `GpuTimer`, `FrameStats`). Memory = allocate (`Core/Memory.hpp`). `Debug/MemoryTracker.hpp` measures memory | MemoryTracker counts → OkayProfiler; allocators → OkayMemory. Logging stays OkayCore (everything uses it). Test = automated checks |
 | OkayUpdate: two updaters | program updates (`SelfUpdate`, `UpdaterCore`, `VersionsManager`) and content updates (`Content*`, `okay-content`); program updater is split over `shared/` and `launcher/` (SYSTEMS.md "Still duplicated") | One name, two parts; the existing move of `UpdaterCore.hpp` next to `SelfUpdate.hpp` stands |
 | OkayVM vs OkayScript | VM is `okayscript/`'s compiler and VM; `engine/src/Scripting/OkayScriptVM*.cpp` is the engine command table, not a VM; typed OkayScript has its own `NextScriptVM` | OkayVM names the VM only. "OkayScriptVM" file names stay (internal). Typed OkayScript's VM joining OkayVM is the infrastructure plan's question, not a naming one |
 | OkayBridge vs OkayNetwork vs OkayAutomate | Bridge = programs on one machine (Automation Link, GameIpc files). Network = players over the internet. Automate = the commands sent over the link | Keep three; Automation Link becomes OkayBridge's first user when built |
@@ -169,7 +184,7 @@ has no name of its own.
 | OkayUI vs Game UI | OkayUI = tool UI (editor, launcher). Game UI = designed in-game menus (`engine/include/okay/UI/`) | Kept separate on purpose (SYSTEMS.md 40.5); no new name for Game UI |
 | OkayHuman vs Character Creator vs Player Controller | Character Creator = the look; Rigging = the bones; Player Controller = moving | OkayHuman = Character Creator + Rigging; Player Controller stays in OkayGameplay |
 | OkaySandbox vs `sandbox/` | `sandbox/` is a demo game program; `OKAY_BUILD_SANDBOX` builds it | Keep the frozen CMake option; describe `sandbox/` as "the demo sandbox game" in docs, or move it under `examples/` (already proposed in SYSTEMS.md) |
-| OkayProfile vs player Profiles | `Platform/Profiles.hpp` = player profiles shown in the launcher | See decision 3 |
+| OkayProfiler vs player Profiles | `Platform/Profiles.hpp` = player profiles shown in the launcher | See decision 3 |
 | OkayHardware inside OkayPlatform | hardware detection lives in `Platform/Hardware*` | Separate name, same folder: fine |
 | Browser code in 5 homes | `okay/Browser`, `browser/`, `okayui/screens`, `shared/`, `launcher/` | Already listed in SYSTEMS.md; the name does not fix it |
 
@@ -186,14 +201,15 @@ has no name of its own.
 | Scripting | OkayScript, OkayVM, OkayJIT (reserved), OkayAOT (reserved), OkayVisual |
 | UI | OkayUI |
 | Gameplay | OkayGameplay, OkayAI |
-| Networking and online | OkayNetwork, OkaySocial, OkayStore |
+| Networking and online | OkayNetwork, OkaySocial, OkayStore, OkayLive (planned) |
 | Security | OkayGuard, OkayCrypto, OkaySandbox (reserved) |
 | Assets and content | OkayAssets, OkayStream, OkayModel |
-| Tools and compilers | OkayBuild, OkayCC, OkayMS, OkayLink, OkayWinRun, OkayCLI, OkayAutomate, OkayDebug, OkayProfile, OkayPlugins |
+| Tools and compilers | OkayBuild, OkayCC, OkayMS, OkayLink, OkayWinRun, OkayCLI, OkayAutomate, OkayDebug, OkayProfiler, OkayPlugins |
 | Applications | OkayLauncher (`OkaySpace.exe`), OkayEditor (`OkayEngine.exe`), OkayPlayer (`OkaySpacePlayer.exe`), OkayCode (`OkaySpaceScriptEditor.exe`), OkayVisual app (`OkaySpaceVisualScript.exe`), OkayBrowser (`OkaySpaceBrowser.exe`), relay (`okayspace-relay.exe`) |
 | Infrastructure | OkayBackend, OkayBridge (reserved), OkayPackage, OkayUpdate, OkayTest |
 
-Count: 36 owner names (4 reserved, not built: OkayJIT, OkayAOT, OkaySandbox, OkayBridge) + 15 proposed = **51**.
+Count: 36 owner names (4 reserved, not built: OkayJIT, OkayAOT, OkaySandbox, OkayBridge) + 15 proposed = **51**, plus
+OkayLive added after the approval (2d) = **52**.
 
 ## 6. What a rename touches, and the staged plan
 
@@ -212,7 +228,11 @@ Count: 36 owner names (4 reserved, not built: OkayJIT, OkayAOT, OkaySandbox, Oka
 **Staged plan (after approval):**
 
 1. **Docs and registry:** add each approved name to the feature map `System:` line (official name or alias), so
-   SYSTEMS.md and `find_existing.py` show it; update guides and the docs index. No code.
+   SYSTEMS.md and `find_existing.py` show it; update the docs indexes. No code. **Done 2026-11-29** (`claude2/okay-names-1`):
+   40 Okay names on 38 systems' `System:` lines (OkayAntiCheat renamed to OkayGuard, old name kept as "Also called"),
+   Okay names in 76 area headings, STATUS.md, README.md, docs/README.md, docs/engine/README.md, ROADMAP.md headings,
+   [feature_map/README.md](../feature_map/README.md) and [architecture.md](architecture.md#naming). Guides were not
+   rewritten (CLAUDE.md rule 5); they say the old plain names until they are next edited.
 2. **UI:** About boxes, window titles, menu text and the editor's module list show the display names. Old names in
    tooltips where people know them. `docs/try_it.md` gets "where you see the new names".
 3. **Logs and settings, with aliases:** log prefixes change; any new setting or option name is added beside the old

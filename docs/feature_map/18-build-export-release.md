@@ -1,4 +1,4 @@
-# 18. Build, export & release
+# 18. Build, export & release (OkayPackage, OkayUpdate, OkayTest)
 
 How OkaySpace is built, shipped to players and kept up to date: the cross-compiled Windows distribution and its installer,
 web and mobile export, game export from the editor, the dedicated-server export, the five CI jobs, the release workflow, the
@@ -6,7 +6,7 @@ Supabase and GitHub update feed, and the Steam upload kit. Files: `scripts/`, `.
 `cmake/`, and the export code in `editor/BuildGame.cpp` (namespace `builder`, moved out of `editor/main.cpp`, 15.10). The CMake and tool plumbing itself is mapped in 41.
 Release 2.851.0 is live (tag `v2.851.0`, 2026-11-09); the 2.852.0 release PR (#588, draft, branch `release-2852`, touches only `CMakeLists.txt`, `ROADMAP.md` and `dist/CHANGELOG.txt`) is being cut and will hold #585, #586 and #587. The automated-testing runner of #572 (`okay-playtest`) is merged and runs as ctests.
 
-## 18. Build, export & release
+## 18. Build, export & release (OkayPackage, OkayUpdate, OkayTest)
 
 ### 18.1 Windows build and installer
 - **System:** Windows Build and Installer - Builds the Windows programs (launcher, editor, player, relay) and the installer and zip.
@@ -126,7 +126,7 @@ Release 2.851.0 is live (tag `v2.851.0`, 2026-11-09); the 2.852.0 release PR (#5
 
 ### 18.6 Desktop game export (Build Game) and the export check
 - **System:** Game Export - Turns a project into a game folder you can ship (`<Game>.exe`) and checks it (signed content updates after shipping are Live Updates, 18.11).
-  Home: `editor/BuildGame.cpp`, `engine/include/okay/Core/BuildPipeline.hpp`. Entry: `editor/BuildGame.hpp`. Also called: Build Game, BuildPipeline, export game.
+  Home: `editor/BuildGame.cpp`, `engine/include/okay/Core/BuildPipeline.hpp`. Entry: `editor/BuildGame.hpp`. Also called: OkayPackage, Build Game, BuildPipeline, export game.
 - **What:** Turning the open project into a shippable game folder (`<Game>.exe`, a `<Game>_Data/` folder with the scenes, config, `build.json`, only the assets the scenes use and the project's StreamingAssets; or the older compact `Data/` layout; or one zip), with a report of what went in and what was left out, a dry run, and the CI checks that export a small game and run it.
 - **Parts:**
   - 18.6.1 Build - `editor/BuildGame.cpp` (`builder::Build`; types and declarations in `editor/BuildGame.hpp`) - refuses dangerous folders (a drive root, home, the project), cleans only files it writes, scenes in build order, `game.okayconfig`, player copied as `<Game>.exe`, SDL2, the dependency walk's assets, StreamingAssets, icon, splash, localization, `build.json`, the report, the archive; `Data/manifest.json` only with anti-cheat

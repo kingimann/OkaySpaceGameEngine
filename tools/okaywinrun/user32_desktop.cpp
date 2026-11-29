@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -41,6 +42,24 @@ std::mutex gClipLock;
 bool gClipOpen = false;
 void* gClipGiven = nullptr;  // the block GetClipboardData last handed out (the clipboard owns it, as on Windows)
 
+// The platform's clipboard on X11 is owned by a window; Windows' clipboard needs none. When the program has no window
+// on screen, a hidden 1x1 platform window of ours holds it (made once, kept for the process).
+P::Backend* ClipboardBackend() {
+    P::Backend* b = GuiBackend();
+    if (!b) return nullptr;
+    for (GuiWindow* w : LiveWindows())
+        if (w->platform) return b;
+    static std::unique_ptr<P::Window> holder = [b] {
+        P::WindowDesc d;
+        d.title = "okay-winrun clipboard";
+        d.width = d.height = 1;
+        d.hidden = true;
+        d.resizable = false;
+        return b->MakeWindow(d);
+    }();
+    return b;
+}
+
 BOOL WINAPI OpenClipboard(void* /*owner*/) {
     std::lock_guard<std::mutex> lock(gClipLock);
     if (gClipOpen) { SetLastErrorValue(5); return 0; }  // ERROR_ACCESS_DENIED: another caller has it open
@@ -56,7 +75,7 @@ BOOL WINAPI CloseClipboard() {
 BOOL WINAPI EmptyClipboard() {
     std::lock_guard<std::mutex> lock(gClipLock);
     if (!gClipOpen) { SetLastErrorValue(kErrorClipboardNotOpen); return 0; }
-    if (P::Backend* b = GuiBackend()) b->SetClipboardText(std::string());
+    if (P::Backend* b = ClipboardBackend()) b->SetClipboardText(std::string());
     return 1;
 }
 // SetClipboardData: text formats go to the platform's clipboard; the block then belongs to the clipboard (freed here).
@@ -64,7 +83,7 @@ BOOL WINAPI EmptyClipboard() {
 void* WINAPI SetClipboardData(uint32_t format, void* data) {
     std::lock_guard<std::mutex> lock(gClipLock);
     if (!gClipOpen) { SetLastErrorValue(kErrorClipboardNotOpen); return nullptr; }
-    P::Backend* b = GuiBackend();
+    P::Backend* b = ClipboardBackend();
     if (!b || !data) { SetLastErrorValue(kErrorInvalidParameter); return nullptr; }
     std::string text;
     const uint64_t bytes = BlockSize(data);
@@ -87,7 +106,7 @@ void* WINAPI SetClipboardData(uint32_t format, void* data) {
 void* WINAPI GetClipboardData(uint32_t format) {
     std::lock_guard<std::mutex> lock(gClipLock);
     if (!gClipOpen) { SetLastErrorValue(kErrorClipboardNotOpen); return nullptr; }
-    P::Backend* b = GuiBackend();
+    P::Backend* b = ClipboardBackend();
     if (!b || (format != kCfUnicodeText && format != kCfText)) return nullptr;
     const std::string text = b->GetClipboardText();
     if (text.empty()) return nullptr;

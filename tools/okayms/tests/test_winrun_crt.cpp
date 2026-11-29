@@ -6,6 +6,7 @@
 // the same stdout, stderr and exit code, byte for byte. Without Wine, only okay-winrun's exit codes are checked. Without
 // MinGW the test is skipped. refused.c checks what okay-winrun does differently on purpose (no Wine comparison).
 #include "check.hpp"
+#include "winrun_check.hpp"
 
 #include <climits>
 #include <cstdlib>
@@ -20,17 +21,6 @@ using namespace okayms_test;
 namespace {
 
 const std::string kDir = "/tmp/okayms-winrun-crt";
-
-int Shell(const std::string& cmd) {
-    const int rc = std::system(cmd.c_str());
-    if (rc == -1 || !WIFEXITED(rc)) return -1;
-    return WEXITSTATUS(rc);
-}
-
-std::string Slurp(const std::string& path) {
-    std::ifstream in(path.c_str(), std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-}
 
 // The real Wine, never okay-winrun itself (OKAYMS_RUNNER=own puts okay-winrun first on PATH under the name "wine").
 std::string FindWine() {

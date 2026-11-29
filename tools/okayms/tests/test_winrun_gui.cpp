@@ -6,6 +6,7 @@
 // results itself and exits with the number of failed checks. It needs an X display: the test starts Xvfb (1280x800)
 // on a free display number and stops it afterwards. Without MinGW or Xvfb it is skipped.
 #include "check.hpp"
+#include "winrun_check.hpp"
 
 #include <climits>
 #include <cstdlib>
@@ -20,17 +21,6 @@ using namespace okayms_test;
 namespace {
 
 const std::string kDir = "/tmp/okayms-winrun-gui";
-
-int Shell(const std::string& cmd) {
-    const int rc = std::system(cmd.c_str());
-    if (rc == -1 || !WIFEXITED(rc)) return -1;
-    return WEXITSTATUS(rc);
-}
-
-std::string Slurp(const std::string& path) {
-    std::ifstream in(path.c_str(), std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-}
 
 }  // namespace
 

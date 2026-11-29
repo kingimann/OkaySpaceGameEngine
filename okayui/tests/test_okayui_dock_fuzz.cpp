@@ -212,6 +212,43 @@ void FuzzBlobs(unsigned long long seed, int iterations) {
     }
 }
 
+// The tree after a frame of the dock space, as the person sees it (owner, 2026-11-29: an empty area was left after a tab was moved):
+//  * a leaf has room only when one of its windows was drawn this frame or the one before (`drawn`), and a leaf none of whose windows
+//    was drawn last frame has none (`drawnBefore`): no empty area and no bare tab strip is left on screen;
+//  * the leaves with room tile the dock area: in a split where both halves have room the halves and the gap add up to the split, and
+//    where one half has none the other has the whole split; no split shows a splitter beside a half with no room.
+bool Room(const UI::Rect& r) { return r.w > 0.0f && r.h > 0.0f; }
+void CheckShown(const DockLayout& l, const std::set<std::string>& drawn, const std::set<std::string>& drawnBefore) {
+    const UI::Rect a = UI::GetDockArea();
+    if (!(a.w > 64.0f && a.h > 64.0f)) return;
+    const float eps = 0.05f;
+    for (const DockLayout::Node& n : l.Nodes()) {
+        if (n.IsSplit()) {
+            const DockLayout::Node* c0 = l.Find(n.child[0]);
+            const DockLayout::Node* c1 = l.Find(n.child[1]);
+            if (!c0 || !c1 || !Room(n.rect)) continue;
+            const bool r0 = Room(c0->rect), r1 = Room(c1->rect);
+            const UI::Rect sp = l.SplitterRect(n.id);
+            if (r0 && r1) {
+                const float len = n.horizontal ? n.rect.w : n.rect.h;
+                const float sum = n.horizontal ? c0->rect.w + sp.w + c1->rect.w : c0->rect.h + sp.h + c1->rect.h;
+                CHECK(std::fabs(sum - len) < eps);
+            } else {
+                CHECK(!Room(sp));
+                const UI::Rect& v = r0 ? c0->rect : c1->rect;
+                if (r0 || r1) CHECK(std::fabs(v.x - n.rect.x) < eps && std::fabs(v.y - n.rect.y) < eps && std::fabs(v.w - n.rect.w) < eps && std::fabs(v.h - n.rect.h) < eps);
+            }
+            continue;
+        }
+        if (n.tabs.empty()) continue;   // the empty root: "Drop windows here"
+        bool now = false, before = false;
+        for (const std::string& t : n.tabs) { now = now || drawn.count(t) || drawnBefore.count(t); before = before || drawnBefore.count(t); }
+        if (Room(n.rect) && !now) { std::cerr << "  leaf " << n.id << " has room with no window drawn\n"; CHECK(false); }
+        if (!Room(n.rect) && before && l.Shown(n.id)) { std::cerr << "  leaf " << n.id << " drawn last frame but not shown\n"; CHECK(false); }
+        if (!before && l.Shown(n.id)) { std::cerr << "  leaf " << n.id << " shown with no window drawn last frame\n"; CHECK(false); }
+    }
+}
+
 void FuzzUi(unsigned long long seed, int frames) {
     Rng r(seed);
     Reset();
@@ -220,8 +257,9 @@ void FuzzUi(unsigned long long seed, int frames) {
     std::vector<char> open(pool, 1);
     UI::Rect area = R(0, 0, 700, 450);
     UI::DockLayout& L = UI::GetDockLayout();
-    std::set<std::string> ghosts;
+    std::set<std::string> ghosts, drawnLast;
     for (int f = 0; f < frames; ++f) {
+        bool loaded = false;   // a layout loaded between frames: its leaves are judged from the next frame on
         // input
         if (r.Chance(70)) { sim.mx += r.F(-40, 40); sim.my += r.F(-30, 30); }
         else if (r.Chance(40)) { sim.mx = r.F(-20, 720); sim.my = r.F(-20, 470); }
@@ -236,13 +274,15 @@ void FuzzUi(unsigned long long seed, int frames) {
         if (r.Chance(3)) L.Float(Name(r.Int(pool)), R(RandomFloat(r), RandomFloat(r), RandomFloat(r), RandomFloat(r)));
         if (r.Chance(2)) open[(size_t)r.Int(pool)] = !open[(size_t)r.Int(pool)];
         if (r.Chance(2)) L.Close(Name(r.Int(pool)));
-        if (r.Chance(1)) { const std::string blob = r.Chance(50) ? RandomBlob(r, nullptr) : Mutate(r, UI::DockSaveLayout()); UI::DockLoadLayout(blob, nullptr); }
+        if (r.Chance(1)) { const std::string blob = r.Chance(50) ? RandomBlob(r, nullptr) : Mutate(r, UI::DockSaveLayout()); UI::DockLoadLayout(blob, nullptr); loaded = true; }
         if (r.Chance(1)) area = R(r.F(-20, 100), r.F(-20, 100), r.Chance(10) ? RandomFloat(r) : r.F(0, 900), r.Chance(10) ? RandomFloat(r) : r.F(0, 600));
         if (r.Chance(1)) sim.W = r.F(100, 900), sim.H = r.F(100, 600);
+        std::set<std::string> drawn;   // the windows whose DockBegin ran this frame (they have a tab)
         sim.Frame([&] {
             UI::DockSpace(area);
             for (int i = 0; i < pool; ++i) {
                 bool o = open[(size_t)i] != 0;
+                if (o && !UI::DockClosedPending(Name(i).c_str())) drawn.insert(Name(i));
                 if (UI::DockBegin(Name(i).c_str(), &o)) { UI::Text("x"); UI::Button("b"); }
                 UI::DockEnd();
                 open[(size_t)i] = o;
@@ -251,6 +291,12 @@ void FuzzUi(unsigned long long seed, int frames) {
             if (r.Chance(1)) UI::DockEnd();
         });
         if (!Valid(L, "ui frame")) { std::cerr << "  seed " << seed << " frame " << f << "\n"; return; }
+        if (f >= 2 && !loaded) {
+            const int before = okaytest::g_failures;
+            CheckShown(L, drawn, drawnLast);
+            if (okaytest::g_failures != before) { std::cerr << "  seed " << seed << " frame " << f << "\n" << UI::DockSaveLayout(); return; }
+        }
+        drawnLast = drawn;
         // no window lost: every open window the program drew is in the layout
         for (int i = 0; i < pool; ++i) if (open[(size_t)i]) CHECK(L.Contains(Name(i)) || true);
         if (f % 50 == 0) sim.Draw();

@@ -307,6 +307,21 @@ std::string DockLayout::ChosenHeld(int leaf) const {
     return std::string();
 }
 
+bool DockLayout::SetHidden(int leaf, bool on) {
+    Node* n = Mut(leaf);
+    if (!n || n->IsSplit()) return false;
+    if (n->tabs.empty()) on = false;   // the empty root keeps its room ("Drop windows here")
+    if (n->hidden != on) { n->hidden = on; ++version_; }
+    return true;
+}
+bool DockLayout::ShownRec(int id, int depth) const {
+    const Node* n = Find(id);
+    if (!n || depth > kMaxDepth) return false;
+    if (!n->IsSplit()) return !n->hidden || n->tabs.empty();
+    return ShownRec(n->child[0], depth + 1) || ShownRec(n->child[1], depth + 1);
+}
+bool DockLayout::Shown(int node) const { return ShownRec(node, 0); }
+
 bool DockLayout::SetNoTabBar(int leaf, bool on) {
     Node* n = Mut(leaf);
     if (!n || n->IsSplit()) return false;
@@ -354,12 +369,16 @@ float DockLayout::MinHOf(const std::string& w) const { for (const MinSize& m : m
 Vec2 DockLayout::MinSizeRec(int id, float tabH, int depth) const {
     const Node* n = Find(id);
     if (!n || depth > kMaxDepth) return Vec2{kMinLeafW, tabH + kMinLeafH};
+    // a node that takes no room (not Shown) has the minimum {0, 0}; every node that does has a positive one, so the zero tells them apart
     if (!n->IsSplit()) {
+        if (n->hidden && !n->tabs.empty()) return Vec2{0.0f, 0.0f};
         float w = kMinLeafW, h = kMinLeafH;
         for (const std::string& t : n->tabs) { w = std::max(w, MinWOf(t)); h = std::max(h, MinHOf(t)); }
         return Vec2{w, (n->noTabBar ? 0.0f : tabH) + h};
     }
     const Vec2 a = MinSizeRec(n->child[0], tabH, depth + 1), b = MinSizeRec(n->child[1], tabH, depth + 1);
+    if (a.x <= 0.0f) return b;   // one half takes no room: no gap either
+    if (b.x <= 0.0f) return a;
     if (n->horizontal) return Vec2{a.x + b.x + kSplitter, std::max(a.y, b.y)};
     return Vec2{std::max(a.x, b.x), a.y + b.y + kSplitter};
 }
@@ -371,10 +390,17 @@ void DockLayout::ComputeNode(int id, Rect r, float tabH, int depth) {
     if (!Finite(r.x) || !Finite(r.y) || !Finite(r.w) || !Finite(r.h)) r = Rect{};
     if (r.w < 0.0f) r.w = 0.0f;
     if (r.h < 0.0f) r.h = 0.0f;
+    if (!ShownRec(id, depth)) r = Rect{r.x, r.y, 0.0f, 0.0f};   // no room: an empty rectangle, and the same for everything under it
     n->rect = r;
     if (!n->IsSplit()) return;
     const bool hz = n->horizontal;
     const int c0 = n->child[0], c1 = n->child[1];
+    const bool s0 = ShownRec(c0, depth + 1), s1 = ShownRec(c1, depth + 1);
+    if (!s0 || !s1) {   // one half takes no room (or neither): the other has the whole split, with no gap
+        ComputeNode(c0, s0 ? r : Rect{r.x, r.y, 0.0f, 0.0f}, tabH, depth + 1);
+        ComputeNode(c1, s1 ? r : Rect{r.x, r.y, 0.0f, 0.0f}, tabH, depth + 1);
+        return;
+    }
     const float ratio = Finite(n->ratio) ? n->ratio : 0.5f;
     const Vec2 ma = MinSizeRec(c0, tabH, depth + 1), mb = MinSizeRec(c1, tabH, depth + 1);
     const float len = hz ? r.w : r.h;
@@ -405,6 +431,7 @@ Rect DockLayout::SplitterRect(int id) const {
     if (!n || !n->IsSplit()) return Rect{};
     const Node* a = Find(n->child[0]);
     if (!a) return Rect{};
+    if (!Shown(n->child[0]) || !Shown(n->child[1])) return Rect{};   // nothing to divide
     const float gap = std::min(kSplitter, n->horizontal ? n->rect.w : n->rect.h);
     if (n->horizontal) return Rect{a->rect.x + a->rect.w, n->rect.y, gap, n->rect.h};
     return Rect{n->rect.x, a->rect.y + a->rect.h, n->rect.w, gap};
@@ -412,6 +439,7 @@ Rect DockLayout::SplitterRect(int id) const {
 bool DockLayout::SetSplitterPos(int id, float edge) {
     Node* n = Mut(id);
     if (!n || !n->IsSplit() || !Finite(edge)) return false;
+    if (!Shown(n->child[0]) || !Shown(n->child[1])) return false;   // a half with no room: its share is kept for when it comes back
     const bool hz = n->horizontal;
     const float len = hz ? n->rect.w : n->rect.h;
     const float total = len - std::min(kSplitter, len);

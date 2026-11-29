@@ -1,6 +1,6 @@
-// The project's engine version (shared/ProjectVersion.hpp): parsing and comparing version text, the Decide table the
-// editor's upgrade question follows, the `engine_version` line in project.okayproj (read, written, everything else in
-// the file kept), and the folder layout the launcher keeps other versions in. Header-only and engine-free: this test
+// The project's engine version (shared/ProjectVersion.hpp): parsing and comparing version text, the Decide table, the
+// `engine_version` line in project.okayproj (read, written, everything else in the file kept), the project format (the
+// number the editor's upgrade question follows: the line, old projects without one, a broken line, the format table), and the folder layout the launcher keeps other versions in. Header-only and engine-free: this test
 // links nothing, which is the proof the launcher can use it. Temp folders only; nothing sleeps or reads the clock.
 #include "test_framework.hpp"
 #include "../shared/ProjectVersion.hpp"
@@ -384,6 +384,70 @@ int main() {
         fs::remove(okayproj::SettingsPath(td.str()));
         CHECK(RefreshStamp(td.str(), shown) && shown.empty());          // the file went away: no stamp
         CHECK(!RefreshStamp((td.path / "nope").string(), shown));       // a folder that is not there is "no stamp" too
+    }
+
+    // ---- the project format (docs/editor/project_upgrade.md): opening is decided on this number, never on the version ----
+    {
+        CHECK(ParseFormat("1") == 1 && ParseFormat(" 12 ") == 12 && ParseFormat("1000000") == 1000000);
+        CHECK(ParseFormat("") == 0 && ParseFormat("0") == 0 && ParseFormat("-1") == 0 && ParseFormat("abc") == 0 && ParseFormat("1.5") == 0 &&
+              ParseFormat("2x") == 0 && ParseFormat("99999999") == 0 && ParseFormat("1000001") == 0);
+        CHECK(DecideFormat(1, 1) == FormatDecision::Same && DecideFormat(1, 2) == FormatDecision::Older && DecideFormat(2, 1) == FormatDecision::Newer);
+        CHECK(DecideFormat(0, 1) == FormatDecision::Newer);                     // unreadable: refused, never guessed
+        CHECK(std::string(FormatDecisionName(FormatDecision::Older)) == "Older");
+        // The format table and kProjectFormat agree: the rows count up from 2 without gaps, in release order, to kProjectFormat.
+        int expect = 2;
+        std::string lastVersion;
+        for (const FormatChange& row : FormatChanges()) {
+            CHECK(row.format == expect++ && ParseVersion(row.firstVersion).valid && !row.summary.empty());
+            CHECK(lastVersion.empty() || CompareVersions(row.firstVersion, lastVersion) > 0);
+            lastVersion = row.firstVersion;
+        }
+        CHECK(expect - 1 == kProjectFormat);
+        // Every release so far writes format 1, and so does a project with no version recorded.
+        CHECK(FormatOfVersion("2.850.0") == 1 && FormatOfVersion("2.903.8.130") == 1 && FormatOfVersion("") == 1 && FormatOfVersion("dev") == 1);
+        CHECK(ReadsFormat("2.895.0", 1) && !ReadsFormat("2.895.0", kProjectFormat + 1) && !ReadsFormat("2.895.0", 0));
+        CHECK(NewestReadingFormat({"2.850.0", "2.903.1", "2.899.0"}, 1) == "2.903.1");
+        CHECK(NewestReadingFormat({"2.850.0", "2.903.1", "2.899.0"}, 1, "2.903.1") == "2.899.0");   // never the running editor itself
+        CHECK(NewestReadingFormat({}, 1).empty() && NewestReadingFormat({"2.850.0"}, kProjectFormat + 1).empty());
+        const std::vector<std::string> lines = FormatChangeLines(kProjectFormat, kProjectFormat + 2);
+        CHECK(lines.size() == 2 && lines[0].rfind("format " + std::to_string(kProjectFormat) + " to " + std::to_string(kProjectFormat + 1) + ": ", 0) == 0);
+        CHECK(FormatChangeLines(1, 1).empty());
+
+        // In a project folder: the line, no line (old projects: worked out from the version that saved them), a broken line.
+        TempDir td;
+        const fs::path file = okayproj::SettingsPath(td.str());
+        fs::create_directories(file.parent_path());
+        Stamp st = ReadProjectStamp(td.str());
+        CHECK(!st.fileFound && st.format == 1 && !st.hasFormat && !st.formatUnreadable);       // no project.okayproj at all
+        Write(file, "company=Me\nengine_version=2.895.0\n");                                       // a project from before formats were numbered
+        st = ReadProjectStamp(td.str());
+        CHECK(st.fileFound && !st.hasFormat && st.format == 1 && st.version == "2.895.0");
+        Write(file, "company=Me\n");                                                               // and one from before versions were recorded
+        CHECK(ReadProjectFormat(td.str()) == 1);
+        Write(file, "engine_version=2.903.8.130\r\nproject_format=1\r\ncompany=Me\r\n");
+        st = ReadProjectStamp(td.str());
+        CHECK(st.hasFormat && st.format == 1 && !st.formatUnreadable);
+        for (const char* bad : {"project_format=\n", "project_format=two\n", "project_format=0\n", "project_format=-3\n"}) {
+            Write(file, std::string("engine_version=2.895.0\n") + bad);
+            st = ReadProjectStamp(td.str());
+            CHECK(st.hasFormat && st.formatUnreadable && st.format == 0);
+            CHECK(DecideFormat(st.format, kProjectFormat) == FormatDecision::Newer);           // not opened on a guess
+        }
+        Write(file, "project_format=7\n");
+        CHECK(ReadProjectFormat(td.str()) == 7 && DecideFormat(7, kProjectFormat) == FormatDecision::Newer);
+
+        // Writing it changes that one line only; a save keeps the file's own line and adds this build's when there is none.
+        Write(file, "company=Me\r\nproject_format=junk\r\nengine_version=2.895.0\r\n");
+        std::string err;
+        CHECK(WriteProjectFormat(td.str(), 1, &err) && Read(file) == "company=Me\r\nproject_format=1\r\nengine_version=2.895.0\r\n");
+        CHECK(!WriteProjectFormat(td.str(), 0, &err) && !err.empty() && ReadProjectFormat(td.str()) == 1);
+        auto owns = [](const std::string& k) { return k == "company"; };
+        CHECK(ComposeProjectFile("company=Me\n", "", "2.904.0", owns, 1) == "engine_version=2.904.0\nproject_format=1\ncompany=Me\n");
+        const std::string kept = ComposeProjectFile("company=Me\n", "project_format=3\nx=1\n", "2.904.0", owns, 1);
+        CHECK(kept.rfind("engine_version=2.904.0\nproject_format=3\ncompany=Me\n", 0) == 0 && Has(kept, "x=1\n"));   // the file's own line: never changed by a save
+        CHECK(!Has(kept, "project_format=1"));
+        CHECK(ComposeProjectFile("company=Me\n", "", "", owns) == "company=Me\n");                // format 0: no line added (callers that don't know)
+        CHECK(KeepUnknownLines("project_format=1\nfuture=on\n", owns) == "future=on\n");          // handled apart, never carried twice
     }
 
     {   // WithV: exactly one "v" (the launcher showed "What's new in vv2.903.6": the news version already had one)

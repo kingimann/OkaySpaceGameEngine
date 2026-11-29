@@ -590,12 +590,13 @@ int main() {
 
         okayup::GateEnv env;
         env.running = "2.855.0";
+        env.format = okayver::kProjectFormat + 1;   // stands in for a newer-format editor: the project (no format line) is in an older format
         okayup::ProjectGate gate(env);
         EditorState::beforeLoad = [&gate](const std::string& p, std::string* why) { return gate.MayLoad(p, why); };
         EditorState ed;
         ed.scene().CreateGameObject("Mine");
         std::string err;
-        CHECK(!ed.Load(scenePath, &err) && err.find("v2.850.0") != std::string::npos && err.find("upgrade") != std::string::npos);
+        CHECK(!ed.Load(scenePath, &err) && err.find("older project format") != std::string::npos && err.find("upgrade") != std::string::npos);
         CHECK(has(ed, "Mine") && !has(ed, "Hero") && ed.projectDir().empty() && ed.path().empty());   // refused before anything changed
         CHECK(projectText() == "company=Me\nengine_version=2.850.0\n");                              // and nothing written
 
@@ -613,8 +614,9 @@ int main() {
         gate.Answer(okayup::Choice::Continue);
         CHECK(opened == 1 && has(ed, "Hero") && !has(ed, "Mine") && ed.path() == scenePath && ed.projectDir() == (base / "Game").string());
         CHECK(projectText().find("engine_version=2.855.0") != std::string::npos);                    // stamped by the upgrade
+        CHECK(projectText().find("project_format=" + std::to_string(env.format)) != std::string::npos);
         CHECK(ed.Load(scenePath, &err));                                                             // answered: opens like any scene
-        // a scene outside any project is nobody's business, and a same-version project needs no answer
+        // a scene outside any project is nobody's business, and a same-format project needs no answer
         fs::create_directories(base / "loose", ec);
         std::ofstream(base / "loose" / "x.okayscene", std::ios::binary) << SceneSerializer::Serialize(Scene("x"));
         CHECK(ed.Load((base / "loose" / "x.okayscene").string(), &err));

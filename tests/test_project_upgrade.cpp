@@ -220,7 +220,8 @@ int main() {
         CHECK(okayver::ReadProjectVersion(td.path.string()) == "2.850.0");                                      // the file on disk is not touched by composing the text
         CHECK(okayproj::WriteTextAtomic(file, text) && okayver::ReadProjectVersion(td.path.string()) == "2.855.0");
         CHECK(ProjectFileText(file, generated, "dev").rfind("engine_version=2.855.0\n", 0) == 0);             // a dev build keeps the stamp
-        CHECK(ProjectFileText((td.path / "none.okayproj").string(), generated, "dev") == generated);          // and adds none
+        CHECK(ProjectFileText((td.path / "none.okayproj").string(), generated, "dev") == "project_format=1\n" + generated);   // and adds none (only the format line)
+        CHECK(Has(text, "\nproject_format=1\n"));                                                           // a save adds the format line once
 
         std::string err;
         CHECK(StampProject(td.path.string(), "dev", &err) && okayver::ReadProjectVersion(td.path.string()) == "2.855.0");   // nothing for a dev build
@@ -726,7 +727,7 @@ int main() {
         GateEnv env;
         env.running = "2.855.0";
 
-        // Same version and development builds: no question, the editor proceeds at once
+        // Same version (and format) and development builds: no question, the editor proceeds at once
         {
             TempDir td; Proj p(td.path); stamp(p, "2.855.0");
             ProjectGate g(env);
@@ -743,7 +744,7 @@ int main() {
             ProjectGate g(de);
             int go = 0;
             g.Open(sceneOf(p), [&] { ++go; });
-            CHECK(go == 1 && !g.Busy() && Snap(p.root) == before);                   // a dev build never asks, and writes nothing
+            CHECK(go == 1 && !g.Busy() && Snap(p.root) == before);                   // a dev build: the same format, so no question, and nothing written
             TempDir t2; Proj q(t2.path);                                              // not even for a project with no stamp
             ProjectGate g2(de);
             g2.Open(sceneOf(q), [&] { ++go; });
@@ -763,79 +764,102 @@ int main() {
             CHECK(go == 2 && !g.Busy());
         }
 
-        // Older: the question, Cancel, then Upgrade
-        {
-            TempDir td; Proj p(td.path); stamp(p, "2.850.0");
+        // The owner's case: a project last saved by an OLDER editor version, in the same project format. Before formats were
+        // numbered every editor update asked to upgrade and made a full "(backup v...)" copy; now it opens with no question,
+        // no backup and not one byte written, whatever the versions (older, newer, a test build's four numbers, none).
+        for (const char* saved : {"2.850.0", "2.895.0", "2.903.8.130", "2.860.0", ""}) {
+            TempDir td; Proj p(td.path); stamp(p, saved);
             const Tree before = Snap(p.root);
             ProjectGate g(env);
             int go = 0, no = 0;
             g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
+            CHECK(go == 1 && no == 0 && !g.Busy() && g.IsCleared(p.root.string()));
+            CHECK(Snap(p.root) == before && BackupCount(p) == 0 && NoPartial(p.base));
+            std::string why;
+            ProjectGate g2(env);
+            CHECK(g2.MayLoad(sceneOf(p), &why) && g2.IsCleared(p.root.string()));   // the safety net agrees
+            g2.Upgrade(sceneOf(p), [] {});                                           // File > Project Upgrade...: nothing to upgrade
+            CHECK(!g2.Busy() && Snap(p.root) == before && BackupCount(p) == 0);
+        }
+        // The next save marks the version it was saved with and adds the format line once; the format line is never changed by a save.
+        {
+            TempDir td; Proj p(td.path); stamp(p, "2.850.0");
+            std::string err;
+            CHECK(StampProject(p.root.string(), "2.855.0", &err));
+            const okayver::Stamp st = okayver::ReadProjectStamp(p.root.string());
+            CHECK(st.version == "2.855.0" && st.hasFormat && st.format == okayver::kProjectFormat && Has(ReadFile(p.root / "project.okayproj"), "future_setting=on"));
+            CHECK(okayver::WriteProjectFormat(p.root.string(), 1, &err) && StampProject(p.root.string(), "2.856.0", &err) && okayver::ReadProjectFormat(p.root.string()) == 1);
+            ProjectGate g(env);
+            int go = 0;
+            g.Open(sceneOf(p), [&] { ++go; });
+            CHECK(go == 1 && !g.Busy() && BackupCount(p) == 0);
+        }
+
+        // From here: a project in an OLDER format. This build is format 1, so tests stand in for a future format-2 editor.
+        GateEnv env2 = env;
+        env2.format = okayver::kProjectFormat + 1;
+        const std::string newFmt = std::to_string(env2.format);
+
+        // Older format: the question says what changes; Not now writes nothing; Upgrade only after yes
+        {
+            TempDir td; Proj p(td.path); stamp(p, "2.850.0");
+            const Tree before = Snap(p.root);
+            ProjectGate g(env2);
+            int go = 0, no = 0;
+            g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
             CHECK(g.Busy() && g.prompt().kind == PromptKind::Older && go == 0 && no == 0);
+            CHECK(g.prompt().projectFormat == okayver::kProjectFormat && g.prompt().runningFormat == env2.format);
             CHECK(g.prompt().projectVersion == "2.850.0" && g.prompt().runningVersion == "2.855.0" && g.prompt().projectName == "My Game \xC3\xBC" && g.prompt().scene == sceneOf(p));
+            CHECK(g.prompt().changes.size() == 1 && Has(g.prompt().changes[0], "format 1 to " + newFmt));   // what the upgrade changes, shown first
             g.Tick();                                                                // time passing changes nothing while it is open
             CHECK(Snap(p.root) == before && BackupCount(p) == 0);                    // asked, and not one byte written
-            g.Answer(Choice::Cancel);
-            CHECK(!g.Busy() && no == 1 && go == 0 && Snap(p.root) == before && !g.IsCleared(p.root.string()));
+            g.Answer(Choice::Cancel);                                                // "Not now"
+            CHECK(!g.Busy() && no == 1 && go == 0 && Snap(p.root) == before && !g.IsCleared(p.root.string()) && BackupCount(p) == 0);
             g.Answer(Choice::Upgrade);                                               // answers with no window open do nothing
-            CHECK(!g.Busy());
+            CHECK(!g.Busy() && Snap(p.root) == before);
+            std::string why;
+            CHECK(!g.MayLoad(sceneOf(p), &why) && Has(why, "older project format"));  // not loaded behind the question's back
 
-            g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });                        // asked again: Cancel was not a decision
+            g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });                        // asked again: Not now was not a decision
             CHECK(g.prompt().kind == PromptKind::Older);
             int second = 0;
             g.Open(sceneOf(p), [&] { ++go; }, [&] { ++second; });                    // one question at a time
             CHECK(second == 1 && g.prompt().kind == PromptKind::Older && go == 0);
             g.Answer(Choice::Upgrade);
-            CHECK(g.prompt().kind == PromptKind::Working && go == 0);
+            CHECK(g.prompt().kind == PromptKind::Working && go == 0 && g.prompt().runningFormat == env2.format);
             g.Answer(Choice::Back);                                                  // buttons that don't belong to this window are ignored
             CHECK(g.prompt().kind == PromptKind::Working);
             int guard = 0;
             while (g.prompt().kind == PromptKind::Working && ++guard < 100000) g.Tick(std::chrono::milliseconds(0));
             CHECK(g.prompt().kind == PromptKind::Done && go == 0);
             const Result& r = g.prompt().result;
-            CHECK(r.ok && r.scenes == 4 && r.prefabs == 2 && r.rewritten == 3 && fs::exists(r.backupDir) && !g.prompt().backupOnly);
-            CHECK(Has(r.backupDir, "(backup v2.850.0)"));
-            CHECK(okayver::ReadProjectVersion(p.root.string()) == "2.855.0");
+            CHECK(r.ok && r.scenes == 4 && r.prefabs == 2 && fs::exists(r.backupDir) && Has(r.backupDir, "(backup v2.850.0)"));
+            const okayver::Stamp st = okayver::ReadProjectStamp(p.root.string());
+            CHECK(st.version == "2.855.0" && st.hasFormat && st.format == env2.format);    // the format line is written by the upgrade
+            CHECK(Has(ReadFile(p.root / "project.okayproj"), "future_setting=on"));
             g.Answer(Choice::Continue);
             CHECK(!g.Busy() && go == 1 && g.IsCleared(p.root.string()));
             g.Open(sceneOf(p), [&] { ++go; });                                       // the rest of the session: no question
             CHECK(go == 2 && !g.Busy());
+            ProjectGate fresh(env2);                                                 // and the next session too: it is in this format now
+            fresh.Open(sceneOf(p), [&] { ++go; });
+            CHECK(go == 3 && !fresh.Busy() && BackupCount(p) == 1);
         }
-        // Unknown: Upgrade or Cancel only (the old version can't be known, so Keep is not on offer)
-        {
-            TempDir td; Proj p(td.path);
-            const Tree before = Snap(p.root);
-            ProjectGate g(env);
-            int go = 0, no = 0;
-            g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
-            CHECK(g.prompt().kind == PromptKind::Unknown && g.prompt().projectVersion.empty());
-            g.Answer(Choice::Keep);
-            CHECK(g.prompt().kind == PromptKind::Unknown && !g.TakeQuitRequest() && !g.TakeLaunch());
-            g.Answer(Choice::OpenAnyway);
-            CHECK(g.prompt().kind == PromptKind::Unknown);
-            g.Answer(Choice::Cancel);
-            CHECK(no == 1 && Snap(p.root) == before);
-            g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
-            g.Answer(Choice::Upgrade);
-            for (int i = 0; i < 100000 && g.prompt().kind == PromptKind::Working; ++i) g.Tick(std::chrono::milliseconds(0));
-            CHECK(g.prompt().kind == PromptKind::Done && Has(g.prompt().result.backupDir, "(backup before v2.855.0)"));
-            g.Answer(Choice::Continue);
-            CHECK(go == 1 && okayver::ReadProjectVersion(p.root.string()) == "2.855.0");
-        }
-        // Older, Keep: installed -> the other editor is started (after this one closes); not installed -> a message
+        // Older format, Keep using vX: the newest installed editor that reads the project's format; not installed -> a message
         {
             TempDir td; Proj p(td.path); stamp(p, "2.850.0");
             const Tree before = Snap(p.root);
             const fs::path launcher = td.path / "Launcher Dir";
-            GateEnv ke = env;
+            GateEnv ke = env2;
             ke.launcherDir = [&] { return launcher; };
             ke.forwardArgs = {"--launcher", "4242"};
             ProjectGate g(ke);
             int go = 0, no = 0;
             g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
+            CHECK(g.prompt().kind == PromptKind::Older && g.prompt().keepTarget.empty());
             g.Answer(Choice::Keep);
             CHECK(g.prompt().kind == PromptKind::NotInstalled);
-            CHECK(g.prompt().message == "v2.850.x is not installed. Open the OkaySpace launcher > Versions to install it.");
-            CHECK(g.prompt().keepTarget.empty());
+            CHECK(g.prompt().message == "No installed editor reads project format 1 (v2.850.0 last saved it). Open the OkaySpace launcher > Versions to install one.");
             CHECK(!g.TakeQuitRequest() && !g.TakeLaunch() && Snap(p.root) == before);
             g.Answer(Choice::Back);
             CHECK(g.prompt().kind == PromptKind::Older && g.prompt().message.empty());
@@ -843,67 +867,30 @@ int main() {
             g.Answer(Choice::Cancel);
             CHECK(!g.Busy() && no == 1 && go == 0);
 
-            const fs::path exe = okayver::InstalledEditorPath(launcher, "2.850.0");
-            WriteFile(exe, "#!/bin/sh\n");
-            WriteFile(okayver::InstalledEditorPath(launcher, "2.851.0"), "#!/bin/sh\n");      // another line: never the target
+            for (const char* v : {"2.850.0", "2.850.2", "2.849.0", "2.855.0"}) WriteFile(okayver::InstalledEditorPath(launcher, v), "#!/bin/sh\n");
             g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
-            CHECK(g.prompt().kind == PromptKind::Older && g.prompt().keepTarget == "2.850.0");
+            CHECK(g.prompt().kind == PromptKind::Older && g.prompt().keepTarget == "2.850.2");   // never this editor's own version
             g.Answer(Choice::Keep);
             CHECK(!g.Busy() && go == 0 && no == 2);                                  // this editor does not open the project
             CHECK(g.TakeQuitRequest() && !g.TakeQuitRequest());
             const auto launch = g.TakeLaunch();
+            const fs::path exe = okayver::InstalledEditorPath(launcher, "2.850.2");
             CHECK(launch && launch->exe == exe.string() && launch->workDir == exe.parent_path().string());
             CHECK(launch && launch->args == (std::vector<std::string>{"--open", sceneOf(p), "--keep-version", "--launcher", "4242"}));
             CHECK(!g.TakeLaunch());
-            CHECK(okayver::ReadProjectVersion(p.root.string()) == "2.850.0");        // the project was not touched
+            CHECK(Snap(p.root) == before);                                           // the project was not touched
         }
-        // a different patch of the same line: no question either way round, nothing written, stamped by the next save
-        {
-            TempDir td; Proj p(td.path); stamp(p, "2.850.0");
-            const Tree before = Snap(p.root);
-            GateEnv pe = env; pe.running = "2.850.1";
-            ProjectGate g(pe);
-            int go = 0, no = 0;
-            g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
-            CHECK(go == 1 && no == 0 && !g.Busy() && g.IsCleared(p.root.string()) && Snap(p.root) == before);
-            std::string err;
-            CHECK(StampProject(p.root.string(), "2.850.1", &err) && okayver::ReadProjectVersion(p.root.string()) == "2.850.1");   // the next save
-            TempDir t2; Proj q(t2.path); stamp(q, "2.850.3");
-            ProjectGate g2(pe);
-            std::string why;
-            CHECK(g2.MayLoad(sceneOf(q), &why) && g2.IsCleared(q.root.string()));      // the reverse too: an older patch of the line opens it
-            ProjectGate g3(pe);
-            g3.Open(sceneOf(q), [&] { ++go; });
-            CHECK(go == 2 && !g3.Busy());
-            TempDir t3; Proj r(t3.path); stamp(r, "2.851.0");                          // the next build is another line, not a patch
-            ProjectGate g4(pe);
-            g4.Open(sceneOf(r), [&] { ++go; });
-            CHECK(go == 2 && g4.prompt().kind == PromptKind::Newer);
-        }
-        // Keep v2.850.x starts the newest installed editor of the line
-        {
-            TempDir td; Proj p(td.path); stamp(p, "2.850.0");
-            const fs::path launcher = td.path / "L";
-            for (const char* v : {"2.850.0", "2.850.2", "2.850.1", "2.849.0"}) WriteFile(okayver::InstalledEditorPath(launcher, v), "#!/bin/sh\n");
-            GateEnv ke = env;
-            ke.launcherDir = [&] { return launcher; };
-            ProjectGate g(ke);
-            g.Open(sceneOf(p), [] {}, [] {});
-            CHECK(g.prompt().kind == PromptKind::Older && g.prompt().keepTarget == "2.850.2");
-            g.Answer(Choice::Keep);
-            const auto launch = g.TakeLaunch();
-            CHECK(launch && launch->exe == okayver::InstalledEditorPath(launcher, "2.850.2").string());
-            CHECK(launch && launch->args == (std::vector<std::string>{"--open", sceneOf(p), "--keep-version"}));
-            CHECK(okayver::ReadProjectVersion(p.root.string()) == "2.850.0");
-        }
-        // Newer: Cancel, Update, or Open anyway (a backup first, the project as it is)
+        // Newer format: refused (Update OkaySpace / Cancel); nothing is written, no backup is made
         {
             TempDir td; Proj p(td.path); stamp(p, "2.860.0");
+            std::string err;
+            CHECK(okayver::WriteProjectFormat(p.root.string(), okayver::kProjectFormat + 1, &err));
             const Tree before = Snap(p.root);
             ProjectGate g(env);
             int go = 0, no = 0;
             g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
-            CHECK(g.prompt().kind == PromptKind::Newer && g.prompt().projectVersion == "2.860.0");
+            CHECK(g.prompt().kind == PromptKind::Newer && g.prompt().projectVersion == "2.860.0" && g.prompt().projectFormat == okayver::kProjectFormat + 1);
+            CHECK(g.prompt().formatProblem.empty());
             g.Answer(Choice::Upgrade);                                               // a newer project can't be "upgraded"
             g.Answer(Choice::Keep);
             CHECK(g.prompt().kind == PromptKind::Newer);
@@ -911,21 +898,38 @@ int main() {
             CHECK(!g.Busy() && no == 1 && g.TakeUpdateRequest() && !g.TakeUpdateRequest() && Snap(p.root) == before);
             g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
             g.Answer(Choice::Cancel);
-            CHECK(no == 2 && Snap(p.root) == before);
+            CHECK(no == 2 && go == 0 && Snap(p.root) == before && BackupCount(p) == 0);
+            std::string why;
+            CHECK(!g.MayLoad(sceneOf(p), &why) && Has(why, "newer"));
+            g.NoteKeepRequest(sceneOf(p));                                           // --keep-version never opens another format
             g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
-            g.Answer(Choice::OpenAnyway);
-            CHECK(g.prompt().kind == PromptKind::Working && g.prompt().backupOnly);
-            for (int i = 0; i < 100000 && g.prompt().kind == PromptKind::Working; ++i) g.Tick(std::chrono::milliseconds(0));
-            CHECK(g.prompt().kind == PromptKind::Done && g.prompt().backupOnly && go == 0);
-            CHECK(Snap(p.root) == before && Has(g.prompt().result.backupDir, "(backup v2.860.0)"));    // the project is exactly as it was; the backup is made
-            g.Answer(Choice::Continue);
-            CHECK(go == 1 && !g.Busy());
+            CHECK(go == 0 && g.prompt().kind == PromptKind::Newer);
+            g.Answer(Choice::Cancel);
+        }
+        // A broken format line (or none): a missing line is format 1 (old projects open); an unreadable one is refused, with the reason
+        {
+            TempDir td; Proj p(td.path); stamp(p, "2.895.0");
+            WriteFile(p.root / "project.okayproj", ReadFile(p.root / "project.okayproj") + "project_format=banana\n");
+            const Tree before = Snap(p.root);
+            ProjectGate g(env);
+            int go = 0, no = 0;
+            g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
+            CHECK(g.prompt().kind == PromptKind::Newer && g.prompt().projectFormat == 0 && Has(g.prompt().formatProblem, "project_format"));
+            std::string why;
+            CHECK(!g.MayLoad(sceneOf(p), &why) && Has(why, "project_format"));
+            g.Answer(Choice::Cancel);
+            CHECK(no == 1 && go == 0 && Snap(p.root) == before && BackupCount(p) == 0);
+            std::string text = ReadFile(p.root / "project.okayproj");                // the person removes the broken line: it opens
+            text.erase(text.find("project_format=banana\n"));
+            WriteFile(p.root / "project.okayproj", text);
+            g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
+            CHECK(go == 1 && !g.Busy() && BackupCount(p) == 0);
         }
         // a failed upgrade: the reason, the restore note, the project as it was, asked again next time
         {
             TempDir td; Proj p(td.path); stamp(p, "2.850.0");
             const Tree before = Snap(p.root);
-            GateEnv fe = env;
+            GateEnv fe = env2;
             fe.fail = [](const char* stage, const std::string&) { return std::string(stage) == "stamp"; };
             ProjectGate g(fe);
             int go = 0, no = 0;
@@ -936,7 +940,7 @@ int main() {
             CHECK(Snap(p.root) == before && fs::exists(g.prompt().result.backupDir));
             g.Answer(Choice::Close);
             CHECK(!g.Busy() && no == 1 && go == 0 && !g.IsCleared(p.root.string()));
-            g.SetEnv(env);
+            g.SetEnv(env2);
             g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
             CHECK(g.prompt().kind == PromptKind::Older);
         }
@@ -944,7 +948,7 @@ int main() {
         {
             TempDir td; Proj p(td.path, 2 * 1024 * 1024); stamp(p, "2.850.0");
             const Tree before = Snap(p.root);
-            ProjectGate g(env);
+            ProjectGate g(env2);
             int go = 0, no = 0;
             g.Open(sceneOf(p), [&] { ++go; }, [&] { ++no; });
             g.Answer(Choice::Upgrade);
@@ -954,91 +958,110 @@ int main() {
             for (int i = 0; i < 100000 && g.Busy(); ++i) g.Tick(std::chrono::milliseconds(0));
             CHECK(!g.Busy() && no == 1 && go == 0 && Snap(p.root) == before && BackupCount(p) == 0 && NoPartial(p.base));
         }
-        // --keep-version: skips the question for an older or unversioned project (for this version's editor only); a newer one still asks
+        // --keep-version: only the status bar's "(kept)"; the format decides (for this version's editor only)
         {
             TempDir td; Proj p(td.path); stamp(p, "2.850.0");
-            ProjectGate g(env);
+            ProjectGate g(env2);
             g.NoteKeepRequest(sceneOf(p), "2.850.0");                                // the flag was meant for another version's editor
-            int go = 0;
-            g.Open(sceneOf(p), [&] { ++go; });
-            CHECK(go == 0 && g.prompt().kind == PromptKind::Older && !g.IsKept(p.root.string()));
-            g.Answer(Choice::Cancel);
+            CHECK(!g.IsKept(p.root.string()));
             g.NoteKeepRequest(sceneOf(p));                                           // a bare flag: this editor's own version
             CHECK(g.IsKept(p.root.string()));
-            std::string why;
-            CHECK(g.MayLoad(sceneOf(p), &why));
+            int go = 0;
             g.Open(sceneOf(p), [&] { ++go; });
-            CHECK(go == 1 && !g.Busy());
-            g.Open(sceneOf(p), [&] { ++go; });                                       // and the rest of the session
-            CHECK(go == 2 && !g.Busy());
-
-            TempDir t2; Proj q(t2.path);                                             // no stamp
-            ProjectGate g2(env);
-            g2.NoteKeepRequest(sceneOf(q), "2.855.0");                               // given for this version: honored
-            g2.Open(sceneOf(q), [&] { ++go; });
-            CHECK(go == 3 && !g2.Busy());
-
-            TempDir t3; Proj r(t3.path); stamp(r, "2.860.0");                        // newer: the data-loss question is always asked
-            ProjectGate g3(env);
-            g3.NoteKeepRequest(sceneOf(r));
-            g3.Open(sceneOf(r), [&] { ++go; });
-            CHECK(go == 3 && g3.prompt().kind == PromptKind::Newer);
-            g3.NoteKeepRequest((t3.path / "loose.okayscene").string());              // a scene that is in no project: ignored
+            CHECK(go == 0 && g.prompt().kind == PromptKind::Older);                  // an older format still asks
+            g.Answer(Choice::Cancel);
+            g.NoteKeepRequest((td.path / "loose.okayscene").string());               // a scene that is in no project: ignored
         }
-        // File > Project Upgrade...: the person asks for it on an open project, so there is no question, only the work and the result
+        // File > Project Upgrade...: the person asks for it, so there is no question, only the work and the result
         {
             TempDir td; Proj p(td.path); stamp(p, "2.855.0");
-            ProjectGate g(env);
+            ProjectGate g(env2);
             g.MarkCleared(p.root.string());                                          // it is open
             int done = 0;
             g.Upgrade(sceneOf(p), [&] { ++done; });
-            CHECK(g.prompt().kind == PromptKind::Working && !g.prompt().backupOnly && g.prompt().projectVersion == "2.855.0");
+            CHECK(g.prompt().kind == PromptKind::Working && g.prompt().projectVersion == "2.855.0");
             int other = 0;
             g.Upgrade(sceneOf(p), [&] { ++other; });                                 // one at a time
             g.Open(sceneOf(p), [&] { ++other; }, [&] { ++other; });
             CHECK(other == 1);                                                       // the second Open was cancelled, the second Upgrade ignored
             for (int i = 0; i < 100000 && g.prompt().kind == PromptKind::Working; ++i) g.Tick(std::chrono::milliseconds(0));
-            CHECK(g.prompt().kind == PromptKind::Done && g.prompt().result.rewritten == 3 && done == 0);   // an up-to-date stamp still has old scenes to bring along
+            CHECK(g.prompt().kind == PromptKind::Done && g.prompt().result.rewritten == 3 && done == 0);   // old scenes are brought along by a format upgrade
             g.Answer(Choice::Continue);
-            CHECK(done == 1 && !g.Busy());
+            CHECK(done == 1 && !g.Busy() && okayver::ReadProjectFormat(p.root.string()) == env2.format);
+            g.Upgrade(sceneOf(p), [&] { ++done; });                                  // now up to date: nothing happens
+            CHECK(!g.Busy() && done == 1);
             g.Upgrade((td.path / "loose.okayscene").string(), [&] { ++done; });     // not a project: nothing happens
             CHECK(!g.Busy() && done == 1);
         }
         // the safety net under EditorState::Load
         {
-            TempDir td; Proj p(td.path); stamp(p, "2.850.0");
             ProjectGate g(env);
             std::string why;
-            CHECK(!g.MayLoad(sceneOf(p), &why) && Has(why, "v2.850.0") && Has(why, "upgrade"));
-            CHECK(!g.IsCleared(p.root.string()));
-            TempDir t2; Proj q(t2.path);
-            CHECK(!g.MayLoad(sceneOf(q), &why) && Has(why, "no version recorded"));
-            TempDir t3; Proj r(t3.path); stamp(r, "2.860.0");
-            CHECK(!g.MayLoad(sceneOf(r), &why) && Has(why, "newer"));
-            TempDir t4; Proj s(t4.path); stamp(s, "2.855.0");
-            CHECK(g.MayLoad(sceneOf(s), &why) && g.IsCleared(s.root.string()));      // the same version needs no answer
-            g.MarkCleared(p.root.string());
-            CHECK(g.MayLoad(sceneOf(p), &why));                                      // an answered project loads
-            CHECK(g.MayLoad((td.path / "loose.okayscene").string(), &why) && g.MayLoad("", nullptr));
-            GateEnv de = env; de.running = "dev";
+            TempDir t4; Proj s(t4.path); stamp(s, "2.850.0");
+            CHECK(g.MayLoad(sceneOf(s), &why) && g.IsCleared(s.root.string()));      // the same format needs no answer, whatever the version
+            CHECK(g.MayLoad((t4.path / "loose.okayscene").string(), &why) && g.MayLoad("", nullptr));
+            ProjectGate g2(env2);
+            TempDir td; Proj p(td.path); stamp(p, "2.850.0");
+            CHECK(!g2.MayLoad(sceneOf(p), &why) && Has(why, "older project format") && !g2.IsCleared(p.root.string()));
+            g2.MarkCleared(p.root.string());
+            CHECK(g2.MayLoad(sceneOf(p), &why));                                     // an answered project loads
+            GateEnv de = env2; de.running = "dev";                                   // a development build follows the same format rules
             ProjectGate dg(de);
-            CHECK(dg.MayLoad(sceneOf(q), &why));
+            CHECK(!dg.MayLoad(sceneOf(p), &why));
         }
-        // the environment of a kept editor is what the gate hands the upgrade: build output is left out and the old shared file seeds it
+        // the environment of the editor is what the gate hands the upgrade: build output is left out and the old shared file seeds it
         {
             TempDir td; Proj p(td.path); stamp(p, "2.850.0");
             WriteFile(p.root / "Export" / "game.exe", "out");
             fs::remove(p.root / "project.okayproj");
-            GateEnv ge = env;
+            GateEnv ge = env2;
             ge.outputDirs = [&](const std::string& dir) { return std::vector<std::string>{(fs::path(dir) / "Export").string()}; };
             ge.legacySettings = [] { return std::string("company=Shared\n"); };
             ProjectGate g(ge);
             g.Open(sceneOf(p), [] {});
-            CHECK(g.prompt().kind == PromptKind::Unknown);
+            CHECK(g.prompt().kind == PromptKind::Older);
             g.Answer(Choice::Upgrade);
             for (int i = 0; i < 100000 && g.prompt().kind == PromptKind::Working; ++i) g.Tick(std::chrono::milliseconds(0));
             CHECK(g.prompt().kind == PromptKind::Done);
-            CHECK(!fs::exists(fs::path(g.prompt().result.backupDir) / "Export") && ReadFile(p.root / "project.okayproj") == "company=Shared\nengine_version=2.855.0\n");
+            CHECK(!fs::exists(fs::path(g.prompt().result.backupDir) / "Export") &&
+                  ReadFile(p.root / "project.okayproj") == "company=Shared\nengine_version=2.855.0\nproject_format=" + newFmt + "\n");
+        }
+        // Old "(backup v...)" folders, made by older editors at every update: kept and listed when the project opens; deleted only by DeleteBackup (after the person's yes)
+        {
+            TempDir td; Proj p(td.path);
+            const std::string name = "My Game \xC3\xBC";
+            for (const char* v : {"2.895.0", "2.903.8.130"}) {                       // two full copies as older editors made them
+                stamp(p, v);
+                Options o = p.Opts(v);
+                UpgradeJob j(o);
+                j.Run();
+                CHECK(j.result().ok);
+            }
+            fs::create_directories(p.base / (name + " (backup by hand)"));           // a folder someone named like a backup
+            const Tree before = Snap(p.base);
+            ProjectGate g(env);
+            int go = 0;
+            g.Open(sceneOf(p), [&] { ++go; });
+            CHECK(go == 1 && !g.Busy() && Snap(p.base) == before);                   // opened; every old backup left exactly as it was
+            const std::vector<BackupInfo> list = ListBackups(p.root.string());
+            CHECK(list.size() == 3);
+            std::size_t restorable = 0;
+            for (const BackupInfo& b : list) if (b.restorable) { ++restorable; CHECK(b.bytes > 0 && b.files > 10); }
+            CHECK(restorable == 2);
+            std::string err;
+            const BackupInfo* byHand = nullptr;
+            for (const BackupInfo& b : list) if (!b.restorable) byHand = &b;
+            CHECK(byHand && !DeleteBackup(*byHand, p.root.string(), &err) && Has(err, "marker") && fs::is_directory(byHand->dir));
+            TempDir other; Proj q(other.path);                                       // not this project's backup: refused
+            CHECK(!DeleteBackup(list[0], q.root.string(), &err) && Has(err, "isn't a backup of this project") && fs::is_directory(list[0].dir));
+            BackupInfo self;                                                         // the project folder itself: refused
+            self.dir = p.root; self.name = name; self.restorable = true;
+            CHECK(!DeleteBackup(self, p.root.string(), &err) && fs::is_directory(p.root));
+            const fs::path gone = list[0].restorable ? list[0].dir : list[1].dir;
+            for (const BackupInfo& b : list) if (b.dir == gone) CHECK(DeleteBackup(b, p.root.string(), &err));
+            CHECK(!fs::exists(gone) && ListBackups(p.root.string()).size() == 2);
+            BackupInfo missing; missing.dir = gone; missing.restorable = true;
+            CHECK(!DeleteBackup(missing, p.root.string(), &err) && Has(err, "isn't there"));
         }
     }
 

@@ -1,0 +1,27 @@
+// OkayLink compatibility test (round 2): version information, an icon and a manifest, like the engine's programs
+// (cmake/okay_version.rc.in). windres is run with -I launcher -I cmake so the icon and manifest are found.
+#include <winver.h>
+1 VERSIONINFO
+ FILEVERSION 1,2,3,0
+ PRODUCTVERSION 1,2,3,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "OkayLink resource test\0"
+            VALUE "FileVersion", "1.2.3\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04b0
+    END
+END
+1 24 "okayspace.exe.manifest"
+2 ICON "okayspace.ico"

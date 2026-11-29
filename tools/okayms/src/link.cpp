@@ -2,6 +2,7 @@
 
 #include "okayms/archive.hpp"
 #include "okayms/file_io.hpp"
+#include "okayms/link_rsrc.hpp"
 #include "okayms/link_target.hpp"
 
 #include <algorithm>
@@ -505,6 +506,19 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
             }
         }
         if (pulled) continue;
+        // GNU auto-import: X is defined nowhere, but an import library gives __imp_X (a variable a DLL exports, used
+        // without __declspec(dllimport)). X is then reached through the import slot __imp_X, and link_executable lists
+        // every place that uses X for MinGW's start-up code to patch (the runtime pseudo-relocation list).
+        if (options.auto_import && want.first.compare(0, 6, "__imp_") != 0 && !want.first.empty()) {
+            const std::string imp = "__imp_" + want.first;
+            if (defined.count(imp) != 0 || providers.count(imp) != 0) {
+                log("auto-import " + want.first + " through " + imp + ", referenced by " + want.second);
+                options.auto_imports.push_back(want.first);
+                defined.insert(want.first);
+                queue.push_back({imp, want.second + " (auto-import of " + want.first + ")"});
+                continue;
+            }
+        }
         for (const auto& alias : options.alternate_names)
             if (alias.first == want.first) queue.push_back({alias.second, want.second + " (as /ALTERNATENAME of " + want.first + ")"});
         if (want.first.compare(0, 6, "__imp_") == 0 && want.first.size() > 6) {
@@ -836,6 +850,49 @@ void add_long_imports(const std::vector<ImportedSymbol>& imports, std::vector<Ob
 }
 }  // namespace
 
+namespace {
+// GNU auto-import, the list MinGW's start-up code reads (mingw-w64's crt, pseudo-reloc.c: _pei386_runtime_relocator
+// walks the bytes from __RUNTIME_PSEUDO_RELOC_LIST__ to __RUNTIME_PSEUDO_RELOC_LIST_END__). Its documented layout,
+// "version 2": a 12-byte header of three 32-bit words {0, 0, 1}, then one 12-byte entry per patched place: {RVA of the
+// import slot __imp_X, RVA of the field to patch, size of the field in bits (8, 16, 32 or 64)}. The linker writes each
+// field as if X lived at the import slot; at start-up the runtime subtracts the slot's address and adds the address the
+// slot holds (X in the DLL). Our own code, from that structure.
+constexpr const char* kPseudoListStart = "__RUNTIME_PSEUDO_RELOC_LIST__";
+constexpr const char* kPseudoListEnd = "__RUNTIME_PSEUDO_RELOC_LIST_END__";
+
+bool is_auto_import_use(const Symbol& symbol, const std::set<std::string>& auto_set) {
+    return symbol.storage == kClassExternal && symbol.section == kSectionUndefined && symbol.value == 0 &&
+           auto_set.count(symbol.name) != 0;
+}
+
+// The list's section, sized for every use there could be (an upper bound: COMDAT copies that are dropped later are
+// counted too); __RUNTIME_PSEUDO_RELOC_LIST_END__ is moved to the end of the entries really written once the image is
+// laid out (link_executable), so the spare room after it is never read.
+ObjectFile pseudo_reloc_list(const std::vector<ObjectFile>& objects, const std::set<std::string>& auto_set) {
+    size_t uses = 0;
+    for (const ObjectFile& object : objects)
+        for (const Section& section : object.sections)
+            for (const Relocation& reloc : section.relocations)
+                if (reloc.symbol < object.symbols.size() && is_auto_import_use(object.symbols[reloc.symbol], auto_set)) ++uses;
+    ObjectFile object;
+    object.origin = "the linker (runtime pseudo-relocation list)";
+    Section list;
+    list.name = ".rdata$~pseudo_reloc";
+    list.data.assign(12 + 12 * uses, 0);
+    list.characteristics = kScnCntInitData | kScnMemRead | 0x00300000u;  // 4-byte aligned
+    object.sections.push_back(list);
+    Symbol start;
+    start.name = kPseudoListStart;
+    start.section = 1;
+    object.symbols.push_back(start);
+    Symbol end = start;
+    end.name = kPseudoListEnd;
+    end.value = 12;  // moved once the entries are counted
+    object.symbols.push_back(end);
+    return object;
+}
+}  // namespace
+
 Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& objects_in, const LinkOptions& options_in,
                                              std::string* map_text) {
     LinkOptions options = options_in;
@@ -855,9 +912,39 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             options.imports.clear();
         }
     }
+    const std::set<std::string> auto_set(options.auto_imports.begin(), options.auto_imports.end());
+    if (!auto_set.empty()) extra.push_back(pseudo_reloc_list(objects_in, auto_set));
+    // Resources: the leaves of every resource object (windres, cvtres) merged into one new .rsrc section
+    // (link_rsrc.hpp); the objects' own resource sections are left out of the image.
+    bool any_resources = false;
+    {
+        std::vector<ResourceLeaf> leaves;
+        for (const ObjectFile& object : objects_in) {
+            bool has = false;
+            for (const Section& section : object.sections) has = has || is_resource_section(section.name);
+            if (!has) continue;
+            any_resources = true;
+            auto read = read_object_resources(object);
+            if (!read.ok()) return Result<std::vector<uint8_t>>::fail(read.error);
+            for (ResourceLeaf& leaf : read.value) leaves.push_back(std::move(leaf));
+        }
+        if (any_resources) extra.push_back(build_resource_object(std::move(leaves), options.warnings));
+    }
     if (make_tls || !extra.empty()) {
         objects_tls = objects_in;
         if (make_tls) objects_tls.push_back(tls_directory(tls_callback_name(objects_in)));
+        if (any_resources)
+            for (ObjectFile& object : objects_tls)
+                for (Section& section : object.sections)
+                    if (is_resource_section(section.name)) section.characteristics |= kScnLnkRemove;
+        // MinGW's libmingw32 defines an empty list (pseudo-reloc-list.o) for programs with no auto-imports; the
+        // linker's list replaces it, so those definitions become private to their object.
+        if (!auto_set.empty())
+            for (ObjectFile& object : objects_tls)
+                for (Symbol& symbol : object.symbols)
+                    if ((symbol.name == kPseudoListStart || symbol.name == kPseudoListEnd) && symbol.section != 0 &&
+                        symbol.storage == kClassExternal)
+                        symbol.storage = kClassStatic;
         for (ObjectFile& object : extra) objects_tls.push_back(std::move(object));
     }
     const std::vector<ObjectFile>& objects = objects_tls.empty() ? objects_in : objects_tls;
@@ -1438,6 +1525,7 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             placed[oi][si] = slot;
             if (slot.defined && symbol.storage == kClassExternal) {
                 const auto already = globals.find(symbol.name);
+                if (already != globals.end() && options.allow_multiple_definitions) continue;  // the first one wins
                 if (already != globals.end()) {
                     const std::string first = already->second.object >= 0
                                                   ? objects[static_cast<size_t>(already->second.object)].origin
@@ -1549,6 +1637,32 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         const auto to = globals.find(alias.second);
         if (to != globals.end()) globals[alias.first] = to->second;
     }
+    // Auto-import: how many places really use an auto-imported symbol (in sections that are in the image), and the
+    // end of the list right after their entries.
+    size_t pseudo_count = 0;
+    Placed pseudo_list;
+    if (!auto_set.empty()) {
+        for (size_t oi = 0; oi < objects.size(); ++oi)
+            for (size_t si = 0; si < objects[oi].sections.size(); ++si) {
+                if (!contribs[oi][si].present) continue;
+                for (const Relocation& reloc : objects[oi].sections[si].relocations)
+                    if (reloc.symbol < objects[oi].symbols.size() && is_auto_import_use(objects[oi].symbols[reloc.symbol], auto_set))
+                        ++pseudo_count;
+            }
+        const auto start = globals.find(kPseudoListStart);
+        if (start == globals.end() || !start->second.defined || start->second.absolute)
+            return Result<std::vector<uint8_t>>::fail("the runtime pseudo-relocation list was not placed");
+        pseudo_list = start->second;
+        Placed end = pseudo_list;
+        end.offset += 12u + 12u * static_cast<uint32_t>(pseudo_count);
+        globals[kPseudoListEnd] = end;
+    }
+    struct PseudoEntry {
+        uint32_t slot_rva;
+        uint32_t field_rva;
+        uint32_t bits;
+    };
+    std::vector<PseudoEntry> pseudo_entries;
     if (edata_section >= 0) {
         OutSection& edata = outs[static_cast<size_t>(edata_section)];
         auto write32 = [&](uint32_t at, uint32_t value) { write_u32(edata.bytes.data() + at, value); };
@@ -1632,13 +1746,21 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
     std::vector<std::vector<std::vector<uint32_t>>> fn_starts(objects.size());  // [object][section] sorted starts
     std::vector<std::vector<size_t>> node_base(objects.size());                   // [object][section] first node
     size_t node_count = 0;
+    // Round 2: GNU's assembler writes no relocation for a call to a function in the same section (it fills in the
+    // distance itself), so the walk cannot see such calls: in an object GNU's assembler wrote (it always writes a
+    // ".file" symbol, storage class FILE), a code section is one piece, never cut into functions. Before this, main of
+    // a MinGW program was found unused (crt2.o's mainCRTStartup calls __tmainCRTStartup with no relocation), and an
+    // undefined symbol in main was left unfilled instead of reported.
     for (size_t oi = 0; oi < objects.size(); ++oi) {
         const ObjectFile& object = objects[oi];
         fn_starts[oi].resize(object.sections.size());
         node_base[oi].resize(object.sections.size());
+        bool gnu_assembled = false;
+        for (const Symbol& symbol : object.symbols) gnu_assembled = gnu_assembled || symbol.storage == kClassFile;
         for (const Symbol& symbol : object.symbols) {
             if (symbol.section <= 0 || static_cast<size_t>(symbol.section) > object.sections.size()) continue;
             const bool code = (object.sections[static_cast<size_t>(symbol.section) - 1].characteristics & kScnCntCode) != 0;
+            if (code && gnu_assembled) continue;
             if (!code || (symbol.type & 0x20) != 0) fn_starts[oi][static_cast<size_t>(symbol.section) - 1].push_back(symbol.value);
         }
         for (size_t si = 0; si < object.sections.size(); ++si) {
@@ -1813,9 +1935,34 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
                                                               relocation_place(object, section) + ")");
                 }
                 Placed target;
-                if (!resolve(oi, reloc.symbol, &target, &error)) {
+                const bool auto_use = reloc.symbol < object.symbols.size() && is_auto_import_use(object.symbols[reloc.symbol], auto_set);
+                if (auto_use) {
+                    // Auto-import: the field is written as if the symbol lived at its import slot, and the place is listed.
+                    const std::string& name = object.symbols[reloc.symbol].name;
+                    const auto slot = globals.find("__imp_" + name);
+                    if (slot == globals.end() || !slot->second.defined || slot->second.absolute || slot->second.image_relative) {
+                        return Result<std::vector<uint8_t>>::fail("auto-import of " + name + ": __imp_" + name + " is not defined (" +
+                                                                  relocation_place(object, section) + ")");
+                    }
+                    const bool fits = reloc.type == kRelAmd64Addr64 || reloc.type == kRelAmd64Addr32 ||
+                                      (reloc.type >= kRelAmd64Rel32 && reloc.type <= kRelAmd64Rel32 + 5);
+                    if (!fits) {
+                        return Result<std::vector<uint8_t>>::fail("cannot auto-import " + name + " through a " +
+                                                                  relocation_type_name(machine, reloc.type) + " relocation (" +
+                                                                  relocation_place(object, section) +
+                                                                  "): declare it __declspec(dllimport)");
+                    }
+                    target = slot->second;
+                    pseudo_entries.push_back({outs[slot->second.out_section].rva + slot->second.offset,
+                                              out.rva + contrib.offset + reloc.offset, width * 8u});
+                } else if (!resolve(oi, reloc.symbol, &target, &error)) {
                     // A function or data that cannot be used may name what nothing defines (see live above).
-                    if (section.name != ".pdata" && section.name != ".xdata" && !live[node_of(oi, si, reloc.offset)]) {
+                    // Exception data (.pdata, .xdata and GCC's tables they point to) is never treated as unused:
+                    // the walk does not follow it, and a zero there would break throwing, not be harmless.
+                    const std::string image_name = place_section(section.name).image;
+                    const bool exception_data = image_name == ".pdata" || image_name == ".xdata" ||
+                                                section.name.compare(0, 17, ".gcc_except_table") == 0;
+                    if (!exception_data && !live[node_of(oi, si, reloc.offset)]) {
                         if (options.verbose != nullptr && undefined_seen.insert("unused " + error).second)
                             *options.verbose += "unused code or data names " + error + " (" +
                                                 relocation_place(object, section) + "): left unfilled\n";
@@ -1873,6 +2020,25 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         for (size_t i = 0; i < shown; ++i) text += (i == 0 ? "" : "\n") + undefined_lines[i];
         if (shown < undefined_lines.size()) text += "\n... and " + std::to_string(undefined_lines.size() - shown) + " more";
         return Result<std::vector<uint8_t>>::fail(text);
+    }
+    if (!auto_set.empty()) {
+        if (pseudo_entries.size() != pseudo_count) {
+            return Result<std::vector<uint8_t>>::fail("internal error: runtime pseudo-relocation count changed (" +
+                                                      std::to_string(pseudo_entries.size()) + " written, " +
+                                                      std::to_string(pseudo_count) + " counted)");
+        }
+        OutSection& home = outs[pseudo_list.out_section];
+        uint8_t* at = home.bytes.data() + pseudo_list.offset;
+        write_u32(at, 0);
+        write_u32(at + 4, 0);
+        write_u32(at + 8, 1);  // version 2 of the list: entries of three 32-bit words follow
+        for (size_t k = 0; k < pseudo_entries.size(); ++k) {
+            write_u32(at + 12 + k * 12, pseudo_entries[k].slot_rva);
+            write_u32(at + 16 + k * 12, pseudo_entries[k].field_rva);
+            write_u32(at + 20 + k * 12, pseudo_entries[k].bits);
+        }
+        if (options.verbose != nullptr)
+            *options.verbose += "runtime pseudo-relocations: " + std::to_string(pseudo_entries.size()) + "\n";
     }
     if (make_tls) {
         // StartAddressOfRawData and EndAddressOfRawData of the TLS directory: the .tls section, now placed.
@@ -2000,12 +2166,14 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
     put32(0x7C, options.file_alignment);
     put16(0x80, options.major_operating_system);
     put16(0x82, options.minor_operating_system);
+    put16(0x84, options.major_image);
+    put16(0x86, options.minor_image);
     put16(0x88, options.major_subsystem);
     put16(0x8A, options.minor_subsystem);
     put32(0x90, size_of_image);
     put32(0x94, size_of_headers);
     put16(0x9C, options.subsystem);
-    put16(0x9E, static_cast<uint16_t>(options.dll_characteristics | 0x0040));
+    put16(0x9E, static_cast<uint16_t>(options.dll_characteristics | (options.exact_dll_characteristics ? 0 : 0x0040)));
     put64(0xA0, options.stack_reserve);
     put64(0xA8, options.stack_commit);
     put64(0xB0, options.heap_reserve);
@@ -2054,6 +2222,14 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             put32(0xC8 + 84, size);
         }
     }
+    {
+        // Directory 2, the resource table: the .rsrc section the linker built.
+        const auto rsrc = section_index.find(".rsrc");
+        if (rsrc != section_index.end()) {
+            put32(0xC8 + 16, outs[rsrc->second].rva);
+            put32(0xC8 + 20, outs[rsrc->second].virtual_size);
+        }
+    }
     if (reloc_section >= 0) {
         put32(0xC8 + 40, outs[static_cast<size_t>(reloc_section)].rva);
         put32(0xC8 + 44, outs[static_cast<size_t>(reloc_section)].virtual_size);
@@ -2096,7 +2272,38 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         if (image.size() < end) image.resize(end, 0);
         std::memcpy(image.data() + out.raw_pointer, out.bytes.data(), out.bytes.size());
     }
-    if (map_text != nullptr) {
+    if (map_text != nullptr && options.gnu_map) {
+        // GNU ld's map layout (its "Linker script and memory map" listing): each output section with its address and
+        // size, then every input section in it: name, address, size and the object it came from; then the public
+        // symbols with their addresses. Only the shape of the listing is followed, so tools that read GNU maps work.
+        std::string text = "Archive member included to satisfy reference by file (symbol)\n\n";
+        text += "Linker script and memory map\n\n";
+        char line[640];
+        for (size_t si = 0; si < outs.size(); ++si) {
+            const OutSection& out = outs[si];
+            std::snprintf(line, sizeof line, "%-15s 0x%016llx 0x%-8x\n", out.name.c_str(),
+                          static_cast<unsigned long long>(options.image_base + out.rva), out.virtual_size);
+            text += line;
+            for (const MapPiece& piece : map_pieces) {
+                if (piece.out_section != si) continue;
+                const std::string& name = objects[piece.object].sections[piece.section].name;
+                std::snprintf(line, sizeof line, " %-14s 0x%016llx 0x%-8x ", name.c_str(),
+                              static_cast<unsigned long long>(options.image_base + out.rva + piece.offset), piece.size);
+                text += line;
+                text += objects[piece.object].origin + "\n";
+            }
+            text += "\n";
+        }
+        for (const auto& item : globals) {
+            if (!item.second.defined || item.second.absolute) continue;
+            const uint32_t rva = item.second.image_relative ? item.second.offset
+                                                            : outs[item.second.out_section].rva + item.second.offset;
+            std::snprintf(line, sizeof line, "                0x%016llx                ",
+                          static_cast<unsigned long long>(options.image_base + rva));
+            text += line + item.first + "\n";
+        }
+        *map_text = std::move(text);
+    } else if (map_text != nullptr) {
         std::string text;
         char line[512];
         std::snprintf(line, sizeof line, "base %08x%08x\n", static_cast<uint32_t>(options.image_base >> 32),

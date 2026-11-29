@@ -1,7 +1,8 @@
 // okay-pedump: prints the facts of a PE32+ image (EXE or DLL) that matter when two linkers' outputs are compared, and
 // compares two images. Written from Microsoft's "PE Format" document (the optional header's data directories, the
 // import directory and lookup tables, the export directory, the TLS directory and the x64 exception table). Our own
-// code: OkayLink's compatibility tests use it beside link.exe (docs/platform/okaylink.md, "Compatibility tests").
+// code: OkayLink's compatibility tests use it beside link.exe. Round 2 adds the resource directory ("The .rsrc Section"):
+// one line per resource with its type, name, language, size and a checksum of its bytes (FNV-1a, 32 bits) (docs/platform/okaylink.md, "Compatibility tests").
 //   okay-pedump image.exe              every fact, one per line
 //   okay-pedump --compare ref.exe our.exe
 //        compares the facts two linkers must agree on; prints what differs; exit 0 when they agree, 1 when not.
@@ -9,6 +10,7 @@
 //        that /OPT:REF removed; OkayLink keeps a little more).
 
 #include "okayms/file_io.hpp"
+#include "okayms/link_rsrc.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -35,6 +37,7 @@ struct Facts {
     bool exceptions_sorted = true;
     bool base_relocations = false;
     bool load_config = false;
+    std::set<std::string> resources;  // "type name language size N fnv XXXXXXXX"
 };
 
 struct Image {
@@ -176,6 +179,31 @@ Facts read_facts(const std::string& path) {
             last = begin;
         }
     }
+    dir(2, &rva, &size);  // resources
+    if (rva != 0 && size != 0) {
+        // The bytes from the directory to the end of its section (the data entries point into the same section).
+        for (const Image::Sec& sec : img.secs) {
+            if (rva < sec.rva || rva >= sec.rva + std::max(sec.vsize, sec.rawsize)) continue;
+            const size_t from = img.off(rva);
+            const size_t end = static_cast<size_t>(sec.raw) + sec.rawsize;
+            if (from == SIZE_MAX || end > img.bytes.size() || from > end) break;
+            const std::vector<uint8_t> bytes(img.bytes.begin() + static_cast<long>(from), img.bytes.begin() + static_cast<long>(end));
+            const auto leaves = okayms::read_image_resources(bytes, rva);
+            if (!leaves.ok()) {
+                f.resources.insert("UNREADABLE " + leaves.error);
+                break;
+            }
+            for (const okayms::ResourceLeaf& leaf : leaves.value) {
+                uint32_t hash = 2166136261u;
+                for (uint8_t byte : leaf.data) hash = (hash ^ byte) * 16777619u;
+                char tail[64];
+                std::snprintf(tail, sizeof tail, " size %zu fnv %08x", leaf.data.size(), hash);
+                f.resources.insert(okayms::resource_id_text(leaf.type) + " " + okayms::resource_id_text(leaf.name) + " " +
+                                   okayms::resource_id_text(leaf.language) + tail);
+            }
+            break;
+        }
+    }
     dir(5, &rva, &size);
     f.base_relocations = rva != 0 && size != 0;
     dir(10, &rva, &size);
@@ -192,6 +220,7 @@ void print(const Facts& f) {
     std::printf("tls %s callbacks %zu\n", f.tls ? "yes" : "no", f.tls_callbacks);
     std::printf("exceptions %zu %s\n", f.exceptions, f.exceptions_sorted ? "sorted" : "NOT-SORTED");
     std::printf("base-relocations %s\nload-config %s\n", f.base_relocations ? "yes" : "no", f.load_config ? "yes" : "no");
+    for (const std::string& r : f.resources) std::printf("resource %s\n", r.c_str());
 }
 
 }  // namespace
@@ -236,6 +265,10 @@ int main(int argc, char** argv) {
             if (b.imports.count(i) == 0) same("import", i, "(missing)");
         for (const std::string& i : b.imports)
             if (a.imports.count(i) == 0) std::printf("note: extra import %s\n", i.c_str());
+        for (const std::string& r : a.resources)
+            if (b.resources.count(r) == 0) same("resource", r, "(missing or different)");
+        for (const std::string& r : b.resources)
+            if (a.resources.count(r) == 0) same("resource", "(missing or different)", r);
         if (a.load_config != b.load_config) std::printf("note: load config %s vs %s\n", a.load_config ? "yes" : "no", b.load_config ? "yes" : "no");
         std::printf("%s\n", differ ? "facts differ" : "facts agree");
         return differ;

@@ -26,6 +26,10 @@ struct ImportedSymbol {
     uint16_t hint = 0;
     // A variable (an import library's DATA or CONST member): only __imp_<name> is defined, no call stub.
     bool data = false;
+    // Round 2: imported by ordinal (a short import member of name type IMPORT_ORDINAL): the lookup and address table
+    // entries are the ordinal with the high bit set, and there is no hint/name entry ("PE Format", "Import Lookup Table").
+    bool by_ordinal = false;
+    uint16_t ordinal = 0;
 };
 
 struct LinkOptions {
@@ -75,6 +79,23 @@ struct LinkOptions {
     std::vector<std::string>* exports_out = nullptr;
     // When set, warnings (things link.exe also warns about) are appended here, one per line.
     std::string* warnings = nullptr;
+
+    // ---- Round 2: what GNU ld's command line can ask for (link_gnu.hpp) ----
+    uint16_t major_image = 0;  // MajorImageVersion / MinorImageVersion of the optional header
+    uint16_t minor_image = 0;
+    // DllCharacteristics exactly as given. Off (link.exe's command line): dynamic base (0x0040) is always added.
+    bool exact_dll_characteristics = false;
+    // The map in GNU ld's layout (a "Linker script and memory map" line, then one row per input section: name, address,
+    // size, object), so tools that read GNU maps (scripts/module_sizes.py) read OkayLink's too.
+    bool gnu_map = false;
+    // GNU auto-import: a symbol X that nothing defines, while an import library gives __imp_X, is taken from the DLL
+    // through __imp_X; each place that uses X gets an entry in the runtime pseudo-relocation list MinGW's start-up code
+    // (pseudo-reloc.c, _pei386_runtime_relocator) patches before main. Off: such a symbol is undefined.
+    bool auto_import = true;
+    // Filled by link_with_libraries: the symbols that are auto-imported.
+    std::vector<std::string> auto_imports;
+    // --allow-multiple-definition / -z muldefs: the first definition of a symbol wins instead of an error.
+    bool allow_multiple_definitions = false;
 };
 
 // map_text, when not null, receives a text map: the preferred base, each

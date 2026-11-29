@@ -9,6 +9,7 @@
 // AccountService::Api, which signs it with the player's session. Every rule
 // (who may read or change what) is enforced by RLS on the server; the checks
 // here only stop malformed input before it's sent.
+#include "BanMatch.hpp"   // device id shape (hw_parts)
 #include <map>
 
 #include "AntiCheatIntegrity.hpp"   // og::json / CleanText / Trim, okay::account
@@ -353,15 +354,29 @@ inline bool IsKeyBinding(const std::string& s) {
 }
 // The checked form: a ticket for `serverId`, bound to one connection when `cnf` is given (NetworkManager::TicketBinding()). A malformed
 // server id or binding is refused here, never sent (and never silently turned into an unbound ticket).
-inline bool SessionTicket(const std::string& serverId, const std::string& hwHash, const std::string& cnf, Request& out, std::string* err = nullptr) {
+// `deviceId` (okayac::DeviceId: "<machine>.<volume>.<cpu>", salted hashes, "-" for a missing part) goes as
+// "hw_parts": ["<machine>", "<volume>", "<cpu>"] ("" for a missing part), for the service's fuzzy device-ban check
+// (docs/sql/anticheat_bans.sql). Only the salted hashes are sent, never a raw hardware value.
+inline bool SessionTicket(const std::string& serverId, const std::string& hwHash, const std::string& cnf, const std::string& deviceId,
+                          Request& out, std::string* err = nullptr) {
     if (!IsTicketAudience(serverId)) return detail::Fail(err, "That isn't a valid game server id for a session ticket.");
     if (!cnf.empty() && !IsKeyBinding(cnf)) return detail::Fail(err, "Bad key binding.");
     if (!hwHash.empty() && !IsHwHash(hwHash)) return detail::Fail(err, "Bad hardware hash.");
+    std::string parts;
+    if (!deviceId.empty()) {
+        std::string p[3];
+        if (!okay::banmatch::SplitDevice(deviceId, p)) return detail::Fail(err, "Bad device id.");
+        for (int i = 0; i < 3; ++i) parts += (i ? "," : "") + JStr(p[i] == "-" ? std::string() : p[i]);
+    }
     out = Request{};
     out.function = "session-ticket";
     out.body = "{\"aud\":" + JStr(serverId) + (cnf.empty() ? std::string() : ",\"cnf\":" + JStr(cnf)) +
-               (hwHash.empty() ? std::string() : ",\"hw_hash\":" + JStr(hwHash)) + "}";
+               (hwHash.empty() ? std::string() : ",\"hw_hash\":" + JStr(hwHash)) +
+               (parts.empty() ? std::string() : ",\"hw_parts\":[" + parts + "]") + "}";
     return true;
+}
+inline bool SessionTicket(const std::string& serverId, const std::string& hwHash, const std::string& cnf, Request& out, std::string* err = nullptr) {
+    return SessionTicket(serverId, hwHash, cnf, std::string(), out, err);
 }
 
 // ---- Rows ----------------------------------------------------------------------
@@ -519,7 +534,20 @@ inline bool ParseTicket(long status, const std::string& body, TicketReply& out) 
 // A failed call, in words for a toast.
 inline std::string ErrorText(long status, const std::string& body) {
     if (status == 0) return "Couldn't reach the server.";
-    if (IsBannedReply(status, body)) return "You can't join: this account or machine has an anti-cheat ban.";
+    if (IsBannedReply(status, body)) {
+        // The service says which kind of ban, why and until when (docs/sql/anticheat_bans.sql ac_ban_check); an older
+        // service says only "banned".
+        detail::Value root;
+        og::json::Reader(body).Parse(root);
+        const std::string kind = detail::S(root, "kind"), reason = og::CleanText(detail::S(root, "reason"), 200, false);
+        const std::string until = og::CleanText(detail::S(root, "until"), 40, false);
+        const std::string what = kind == "address" ? "your network address" : kind == "machine" ? "this machine" : kind == "account" ? "this account" : "this account or machine";
+        std::string m = "You can't join: " + what + " has an anti-cheat ban";
+        if (!reason.empty()) m += " (" + reason + ")";
+        if (!kind.empty()) m += until.empty() ? ", with no end date." : ", until " + until.substr(0, 16) + " UTC.";
+        else m += ".";
+        return m;
+    }
     std::string msg;
     detail::Value root;
     if (body.size() < 65536 && og::json::Reader(body).Parse(root) && root.kind == detail::Value::Object) msg = detail::S(root, "message");

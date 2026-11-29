@@ -131,6 +131,65 @@ void* FindExport(const std::string& dll, const std::string& name) {
     return nullptr;
 }
 
+std::vector<TlsTemplate>& TlsTemplates() {
+    static std::vector<TlsTemplate> t;
+    return t;
+}
+void*& MainImage() {
+    static void* base = nullptr;
+    return base;
+}
+void* ProcessBlock() {
+    static uint8_t* peb = static_cast<uint8_t*>(std::calloc(1, 0x1000));
+    return peb;
+}
+
+// A thread block for the calling thread (Microsoft's documented NT_TIB and TEB fields okay-winrun fills): StackBase
+// (0x08) and StackLimit (0x10) of this thread's stack, Self (0x30), ClientId (0x40 process, 0x48 thread),
+// ThreadLocalStoragePointer (0x58: an array with this thread's copy of each image's TLS template), the PEB (0x60),
+// LastErrorValue (0x68, zero), and the 64 TlsSlots of TlsAlloc at 0x1480. Never freed while the thread runs.
+void* NewThreadBlock() {
+    auto* teb = static_cast<uint8_t*>(std::calloc(1, kTebSize));
+    if (!teb) return nullptr;
+    pthread_attr_t attr;
+    void* stackLow = nullptr;
+    size_t stackSize = 0;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        pthread_attr_getstack(&attr, &stackLow, &stackSize);
+        pthread_attr_destroy(&attr);
+    }
+    const auto& templates = TlsTemplates();
+    auto** slots = static_cast<void**>(std::calloc(templates.size() + 1, sizeof(void*)));
+    for (const TlsTemplate& t : templates) {
+        auto* block = static_cast<uint8_t*>(std::calloc(1, (t.end - t.start) + t.zeroFill + 16));
+        if (!block || !slots) return nullptr;
+        std::memcpy(block, reinterpret_cast<void*>(t.start), t.end - t.start);
+        slots[t.index] = block;
+    }
+    const uint64_t stackBase = reinterpret_cast<uint64_t>(stackLow) + stackSize, stackLimit = reinterpret_cast<uint64_t>(stackLow);
+    const uint64_t self = reinterpret_cast<uint64_t>(teb), slotsAddr = reinterpret_cast<uint64_t>(slots),
+                   peb = reinterpret_cast<uint64_t>(ProcessBlock());
+    const uint64_t pid = static_cast<uint64_t>(getpid()), tid = static_cast<uint64_t>(syscall(SYS_gettid));
+    std::memcpy(teb + 0x08, &stackBase, 8);
+    std::memcpy(teb + 0x10, &stackLimit, 8);
+    std::memcpy(teb + 0x30, &self, 8);
+    std::memcpy(teb + 0x40, &pid, 8);
+    std::memcpy(teb + 0x48, &tid, 8);
+    std::memcpy(teb + 0x58, &slotsAddr, 8);
+    std::memcpy(teb + 0x60, &peb, 8);
+    return teb;
+}
+
+bool EnterThreadBlock(void* teb) {
+    return syscall(SYS_arch_prctl, ARCH_SET_GS, reinterpret_cast<uint64_t>(teb)) == 0;
+}
+
+void RunTlsCallbacks(uint32_t reason) {
+    using TlsCallback = void(__attribute__((ms_abi)) *)(void*, uint32_t, void*);
+    for (const TlsTemplate& t : TlsTemplates())
+        for (uint64_t fn : t.callbacks) reinterpret_cast<TlsCallback>(fn)(t.module, reason, nullptr);
+}
+
 bool ReadImage(const std::vector<uint8_t>& bytes, ImageInfo& info, std::string& error) {
     Reader r{bytes};
     if (bytes.size() < 64 || bytes[0] != 'M' || bytes[1] != 'Z') { error = "not a Windows program (no MZ header)"; return false; }
@@ -282,56 +341,38 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
         std::memcpy(base + imp.iatRva, &addr, 8);
     }
 
-    // Thread block, read through GS: NT_TIB's StackBase (0x08), StackLimit (0x10) and Self (0x30), the TEB's
-    // ThreadLocalStoragePointer (0x58) and ProcessEnvironmentBlock (0x60).
-    static uint8_t teb[0x1000] alignas(16);
-    static uint8_t peb[0x1000] alignas(16);
-    static void* tlsSlots[64];
-    pthread_attr_t attr;
-    void* stackLow = nullptr;
-    size_t stackSize = 0;
-    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
-        pthread_attr_getstack(&attr, &stackLow, &stackSize);
-        pthread_attr_destroy(&attr);
-    }
-    const uint64_t stackBase = reinterpret_cast<uint64_t>(stackLow) + stackSize, stackLimit = reinterpret_cast<uint64_t>(stackLow);
-    const uint64_t self = reinterpret_cast<uint64_t>(teb), slots = reinterpret_cast<uint64_t>(tlsSlots),
-                   pebAddr = reinterpret_cast<uint64_t>(peb), imageBase = reinterpret_cast<uint64_t>(base);
-    std::memcpy(teb + 0x08, &stackBase, 8);
-    std::memcpy(teb + 0x10, &stackLimit, 8);
-    std::memcpy(teb + 0x30, &self, 8);
-    std::memcpy(teb + 0x58, &slots, 8);
-    std::memcpy(teb + 0x60, &pebAddr, 8);
-    std::memcpy(peb + 0x10, &imageBase, 8);  // PEB.ImageBaseAddress
-
-    // Thread-local storage (the TLS directory holds addresses, already relocated): a copy of the template, then zeros,
-    // in slot 0, whose number goes to AddressOfIndex.
-    std::vector<uint64_t> callbacks;
+    // Thread-local storage (the TLS directory holds addresses, already relocated): this image's template, its index
+    // (written to AddressOfIndex) and its callbacks; each thread gets its own copy in NewThreadBlock.
+    const uint64_t imageBase = reinterpret_cast<uint64_t>(base);
     if (info.tlsRva) {
         if (info.tlsRva + 40 > info.sizeOfImage) { error = "the TLS directory lies outside the image"; return 127; }
-        uint64_t start, end, indexVa, callbacksVa;
-        uint32_t zeroFill;
-        std::memcpy(&start, base + info.tlsRva, 8);
-        std::memcpy(&end, base + info.tlsRva + 8, 8);
+        TlsTemplate t;
+        uint64_t indexVa, callbacksVa;
+        std::memcpy(&t.start, base + info.tlsRva, 8);
+        std::memcpy(&t.end, base + info.tlsRva + 8, 8);
         std::memcpy(&indexVa, base + info.tlsRva + 16, 8);
         std::memcpy(&callbacksVa, base + info.tlsRva + 24, 8);
-        std::memcpy(&zeroFill, base + info.tlsRva + 32, 4);
+        std::memcpy(&t.zeroFill, base + info.tlsRva + 32, 4);
         auto inImage = [&](uint64_t va, uint64_t n) { return va >= imageBase && va - imageBase + n <= info.sizeOfImage; };
-        if (end < start || !inImage(start, end - start) || (indexVa && !inImage(indexVa, 4))) {
+        if (t.end < t.start || !inImage(t.start, t.end - t.start) || (indexVa && !inImage(indexVa, 4))) {
             error = "the TLS directory points outside the image";
             return 127;
         }
-        auto* block = static_cast<uint8_t*>(std::calloc(1, (end - start) + zeroFill + 16));
-        std::memcpy(block, reinterpret_cast<void*>(start), end - start);
-        tlsSlots[0] = block;
-        if (indexVa) { const uint32_t zero = 0; std::memcpy(reinterpret_cast<void*>(indexVa), &zero, 4); }
         for (uint64_t va = callbacksVa; va && inImage(va, 8); va += 8) {
             uint64_t fn;
             std::memcpy(&fn, reinterpret_cast<void*>(va), 8);
             if (!fn) break;
             if (!inImage(fn, 1)) { error = "a TLS callback points outside the image"; return 127; }
-            callbacks.push_back(fn);
+            t.callbacks.push_back(fn);
         }
+        t.module = base;
+        t.index = static_cast<uint32_t>(TlsTemplates().size());
+        if (indexVa) std::memcpy(reinterpret_cast<void*>(indexVa), &t.index, 4);
+        TlsTemplates().push_back(t);
+    }
+    if (!MainImage()) {
+        MainImage() = base;
+        std::memcpy(static_cast<uint8_t*>(ProcessBlock()) + 0x10, &imageBase, 8);  // PEB.ImageBaseAddress
     }
 
     // Page protection by each section's flags (read, write, execute), when sections start on page boundaries.
@@ -345,14 +386,14 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
         if (len) mprotect(base + sec.rva, len, prot ? prot : PROT_READ);
     }
 
-    if (syscall(SYS_arch_prctl, ARCH_SET_GS, self) != 0) { error = "could not point GS at the thread block"; return 127; }
+    void* teb = NewThreadBlock();
+    if (!teb || !EnterThreadBlock(teb)) { error = "could not point GS at the thread block"; return 127; }
     CatchCrashes();
 
     // TLS callbacks with DLL_PROCESS_ATTACH (1), then the entry point; both use the Microsoft x64 convention.
-    using TlsCallback = void(__attribute__((ms_abi)) *)(void*, uint32_t, void*);
-    for (uint64_t fn : callbacks) reinterpret_cast<TlsCallback>(fn)(base, 1, nullptr);
+    RunTlsCallbacks(1);
     using Entry = uint32_t(__attribute__((ms_abi)) *)(void*);
-    const uint32_t code = reinterpret_cast<Entry>(base + info.entryRva)(peb);
+    const uint32_t code = reinterpret_cast<Entry>(base + info.entryRva)(ProcessBlock());
     return static_cast<int>(code);  // an entry point that returns ends the process with its value, as ExitProcess does
 }
 

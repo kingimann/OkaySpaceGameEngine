@@ -70,4 +70,24 @@ struct RunOptions {
 int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& args, std::string& error,
              const RunOptions& options = RunOptions());
 
+// ---- Shared by the loader and the thread functions (kernel32_threads.cpp) ----
+// One image's thread-local storage: its template [start, end) plus zeroFill zero bytes, its index in each thread's TLS
+// array, and its TLS callbacks (addresses, already relocated).
+struct TlsTemplate {
+    uint64_t start = 0, end = 0;
+    uint32_t zeroFill = 0, index = 0;
+    std::vector<uint64_t> callbacks;
+    void* module = nullptr;
+};
+std::vector<TlsTemplate>& TlsTemplates();
+void*& MainImage();     // the program's image base (null before it is loaded)
+void* ProcessBlock();   // the one PEB (ImageBaseAddress at 0x10)
+constexpr size_t kTebSize = 0x2000;
+constexpr size_t kTebTlsSlots = 0x1480;  // TEB.TlsSlots: 64 pointers
+// A new thread block for the calling thread (stack bounds, ids, its own TLS copies); EnterThreadBlock points GS at it.
+void* NewThreadBlock();
+bool EnterThreadBlock(void* teb);
+// Every image's TLS callbacks with `reason` (1 process attach, 2 thread attach, 3 thread detach).
+void RunTlsCallbacks(uint32_t reason);
+
 }  // namespace okaywinrun

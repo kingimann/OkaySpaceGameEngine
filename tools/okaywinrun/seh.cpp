@@ -1,5 +1,6 @@
 // okay-winrun's structured exception handling: RaiseException, the two-phase dispatch through the program's unwind
-// tables, RtlUnwindEx, RtlCaptureContext, RtlLookupFunctionEntry, RtlVirtualUnwind and SetUnhandledExceptionFilter.
+// tables, RtlUnwindEx, RtlCaptureContext, RtlLookupFunctionEntry, RtlVirtualUnwind,
+// SetUnhandledExceptionFilter and the vectored exception handlers (AddVectoredExceptionHandler).
 //
 // Written from Microsoft's public documentation "x64 exception handling" (RUNTIME_FUNCTION, UNWIND_INFO and its flags
 // EHANDLER / UHANDLER / CHAININFO, the UNWIND_CODE operations and how many slots each takes, the frame register and
@@ -18,6 +19,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <list>
+#include <mutex>
 #include <vector>
 #include <unistd.h>
 
@@ -94,6 +97,16 @@ struct ResumeScope {
 using LanguageHandler = int(WINAPI*)(ExceptionRecord*, uint64_t, uint8_t*, DispatcherContext*);
 using UnhandledFilter = int32_t(WINAPI*)(void*);  // LONG is 32 bits on Windows
 UnhandledFilter gUnhandledFilter = nullptr;
+
+// Vectored exception handlers (Microsoft's AddVectoredExceptionHandler): called with EXCEPTION_POINTERS before any
+// frame's handler, first-added-with-First=1 at the front; EXCEPTION_CONTINUE_EXECUTION (-1) resumes the exception's
+// context, EXCEPTION_CONTINUE_SEARCH (0) goes on.
+using VectoredHandler = int32_t(WINAPI*)(void*);
+std::mutex gVectoredLock;
+std::list<VectoredHandler>& VectoredHandlers() {
+    static std::list<VectoredHandler> l;
+    return l;
+}
 
 // ---- finding a function's unwind data ----
 RuntimeFunction* LookupFunction(uint64_t pc, uint64_t& imageBase) {
@@ -405,6 +418,15 @@ __asm__(
 
 // Phase 1: walk up from `ctx`, offering the exception to each frame's exception handler.
 void Dispatch(ExceptionRecord* record, uint8_t* original) {
+    std::vector<VectoredHandler> vectored;
+    {
+        std::lock_guard<std::mutex> lock(gVectoredLock);
+        vectored.assign(VectoredHandlers().begin(), VectoredHandlers().end());
+    }
+    for (VectoredHandler h : vectored) {
+        void* pointers[2] = {record, original};  // EXCEPTION_POINTERS
+        if (h(pointers) == -1) return;           // EXCEPTION_CONTINUE_EXECUTION
+    }
     alignas(16) uint8_t ctx[kContextSize];
     std::memcpy(ctx, original, kContextSize);
     size_t resumeLeft = tResume.size();  // each layer of our own code is passed once, innermost first
@@ -621,10 +643,29 @@ void* WINAPI SetUnhandledExceptionFilter(void* filter) {
     return before;
 }
 
+void* WINAPI AddVectoredExceptionHandler(uint32_t first, void* handler) {
+    if (!handler) return nullptr;
+    std::lock_guard<std::mutex> lock(gVectoredLock);
+    auto& l = VectoredHandlers();
+    auto h = reinterpret_cast<VectoredHandler>(handler);
+    // The handle given back is the node's address in the list (stable while it is there).
+    auto it = first ? l.insert(l.begin(), h) : l.insert(l.end(), h);
+    return &*it;
+}
+uint32_t WINAPI RemoveVectoredExceptionHandler(void* handle) {
+    std::lock_guard<std::mutex> lock(gVectoredLock);
+    auto& l = VectoredHandlers();
+    for (auto it = l.begin(); it != l.end(); ++it)
+        if (&*it == handle) { l.erase(it); return 1; }
+    return 0;
+}
+
 void WINAPI RtlRestoreContext(uint8_t* ctx, void* /*record*/) { okaywinrun_restore_context(ctx); }
 
 const Export kSehExports[] = {
     {"kernel32.dll", "RaiseException", reinterpret_cast<void*>(&okaywinrun_raise_stub)},
+    {"kernel32.dll", "AddVectoredExceptionHandler", reinterpret_cast<void*>(&AddVectoredExceptionHandler)},
+    {"kernel32.dll", "RemoveVectoredExceptionHandler", reinterpret_cast<void*>(&RemoveVectoredExceptionHandler)},
     {"kernel32.dll", "RtlCaptureContext", reinterpret_cast<void*>(&okaywinrun_rtl_capture_context)},
     {"kernel32.dll", "RtlUnwindEx", reinterpret_cast<void*>(&okaywinrun_unwind_stub)},
     {"kernel32.dll", "RtlLookupFunctionEntry", reinterpret_cast<void*>(&RtlLookupFunctionEntry)},

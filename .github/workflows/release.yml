@@ -332,30 +332,13 @@ jobs:
           # checksums are published.
           make_latest: false
 
-      # Also publish to the Supabase "releases" bucket (launchers check it first),
-      # when the repo has a SUPABASE_SERVICE_KEY secret. Without it this is skipped.
-      # The seed must make a public key the programs just built trust (OKAY_UPDATE_TRUSTED_KEYS), or every launcher would refuse this release.
-      # Skipped when the secret is absent. (set -x is never on: the script refuses it while the seed is in scope.)
-      - name: Check the update signing key
-        env:
-          OKAY_UPDATE_SIGNING_SEED: ${{ secrets.OKAY_UPDATE_SIGNING_SEED }}
-        if: env.UPDATE_SIGNING == 'true' && env.SUPABASE_PUBLISH == 'true'
-        run: scripts/sign-release.sh check-key
-
-      - name: Publish to Supabase
-        env:
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          # publish-supabase.sh signs versions.json with this (scripts/sign_index.py) when it is set, and verifies the published pair.
-          OKAY_UPDATE_SIGNING_SEED: ${{ secrets.OKAY_UPDATE_SIGNING_SEED }}
-          SUPABASE_URL: ${{ vars.OKAY_DEFAULT_ACCOUNT_URL }}
-          CHANNEL: ${{ inputs.channel || 'latest' }}
-        if: env.SUPABASE_PUBLISH == 'true'
-        run: scripts/publish-supabase.sh
-
       # FINALIZE (was the separate job "Make the release visible"; folded in so it does not wait for another runner: on v2.881.0 that
       # 13 s job queued 10.7 min). Nothing changed about WHEN a release becomes latest: only after (1) the Linux server build
       # passed and its file is attached, and (2) the checksums of all three programs are in versions.json. Any failure here leaves the
       # release hidden (make_latest is false everywhere else), exactly as the old job's failure did.
+      # Since 2026-11-29 this wait runs BEFORE "Publish to Supabase": publish-supabase.sh lists okay-server-linux-x64 (from linux-server-dl/)
+      # in versions.json with its SHA-256, which the editor's server export requires (editor/BuildGame.cpp). A failed Linux build now also
+      # stops the Supabase publish, so launchers are never offered a version whose server is missing.
       - name: Wait for the Linux server build, attach okay-server-linux-x64
         env:
           GH_TOKEN: ${{ github.token }}
@@ -384,6 +367,26 @@ jobs:
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx okay-server-linux-x64
           echo "okay-server-linux-x64 is attached to $TAG."
 
+      # Also publish to the Supabase "releases" bucket (launchers check it first),
+      # when the repo has a SUPABASE_SERVICE_KEY secret. Without it this is skipped.
+      # The seed must make a public key the programs just built trust (OKAY_UPDATE_TRUSTED_KEYS), or every launcher would refuse this release.
+      # Skipped when the secret is absent. (set -x is never on: the script refuses it while the seed is in scope.)
+      - name: Check the update signing key
+        env:
+          OKAY_UPDATE_SIGNING_SEED: ${{ secrets.OKAY_UPDATE_SIGNING_SEED }}
+        if: env.UPDATE_SIGNING == 'true' && env.SUPABASE_PUBLISH == 'true'
+        run: scripts/sign-release.sh check-key
+
+      - name: Publish to Supabase
+        env:
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          # publish-supabase.sh signs versions.json with this (scripts/sign_index.py) when it is set, and verifies the published pair.
+          OKAY_UPDATE_SIGNING_SEED: ${{ secrets.OKAY_UPDATE_SIGNING_SEED }}
+          SUPABASE_URL: ${{ vars.OKAY_DEFAULT_ACCOUNT_URL }}
+          CHANNEL: ${{ inputs.channel || 'latest' }}
+        if: env.SUPABASE_PUBLISH == 'true'
+        run: scripts/publish-supabase.sh
+
       - name: Check the checksums are published, then mark the release latest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -407,7 +410,7 @@ jobs:
           import sys, json
           d = json.load(sys.stdin)
           v = [x for x in d.get('versions', []) if x.get('version') == '$VER']
-          ok = bool(v) and all((v[0].get('files', {}).get(n) or {}).get('sha256') for n in ('OkaySpace.exe', 'OkayEngine.exe', 'OkaySpacePlayer.exe', 'OkaySpaceBrowser.exe', 'OkaySpaceScriptEditor.exe', 'OkaySpaceVisualScript.exe'))
+          ok = bool(v) and all((v[0].get('files', {}).get(n) or {}).get('sha256') for n in ('OkaySpace.exe', 'OkayEngine.exe', 'OkaySpacePlayer.exe', 'OkaySpaceBrowser.exe', 'OkaySpaceScriptEditor.exe', 'OkaySpaceVisualScript.exe', 'okay-server-linux-x64'))
           sys.exit(0 if ok else 1)"; then ok=1; break; fi
             echo "versions.json has no checksums for v$VER yet (attempt $i)"; sleep 10
           done

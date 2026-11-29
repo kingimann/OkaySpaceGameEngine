@@ -4,7 +4,7 @@
 #include "EditorCommon.hpp"
 #include "BuildGame.hpp"
 #include "MainShared.hpp"            // g_project, g_xboxExport* (main.cpp)
-#include "Updater.hpp"               // updater::SelfPath / Download / RawUrl / FetchVerified
+#include "Updater.hpp"               // updater::SelfPath / FetchVerified / FetchVerifiedInto (checked by SHA-256)
 #include "AnimatorPreview.hpp"       // apreview::Stop: a build ships the edited scene, not the running one
 #include "AntiCheatIntegrity.hpp"    // Data/manifest.json (opt-in anti-cheat)
 #include "BuildSettingsModel.hpp"    // bsm::ExtraFrom, the pre / post build commands, the exclude list
@@ -911,22 +911,19 @@ std::string BuildServer(EditorState& ed, const std::string& outDirAsTyped, const
         fs::remove(hostExe, ec);
         for (const char* lib : {"SDL2.dll", "libwinpthread-1.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libSDL2-2.0.so.0"})
             fs::remove(dir / lib, ec);   // (also what an export made before 2026-11-27 left: SDL2.dll is no longer used)
-        auto fetch = [&](const char* asset, const fs::path& dest, std::size_t minBytes) {
-            const std::string url = updater::RawUrl("latest", asset);   // the newest release in the releases bucket (never GitHub)
-            if (url.empty() || !updater::Download(url, dest.string())) return false;
-            std::error_code fe;
-            if (!fs::exists(dest, fe) || fs::file_size(dest, fe) < minBytes) { fs::remove(dest, fe); return false; }
-            return true;
-        };
+        // From the releases bucket (never GitHub), checked by size AND SHA-256 against the release server's checksum list before it is
+        // used: this editor's version, else the newest release. A wrong or tampered file is deleted, never shipped (until 2026-11-29 the
+        // size was the only check). A runtime left from an earlier export is checked the same way and kept only if it matches.
+        std::string why;
         if (linuxTarget) {
-            if (!fetch("okay-server-linux-x64", bin, 100000))
-                return "Built the game data to " + dir.string() + ", but couldn't download the Linux server runtime "
-                       "(okay-server-linux-x64 from the latest release). Check your connection, or export a Windows server.";
-            fetched = "the Linux server runtime";
+            if (!updater::FetchVerifiedInto(OKAY_ENGINE_VERSION, "okay-server-linux-x64", bin, why))
+                return "Built the game data to " + dir.string() + ", but the Linux server program (okay-server-linux-x64) was not added: " + why +
+                       " Check your connection and try again, or export a Windows server.";
+            fetched = "the Linux server program";
         } else {
-            if (!fetch("OkaySpacePlayer.exe", bin, 100000))
-                return "Built the game data to " + dir.string() + ", but couldn't download the Windows runtime.";
-            fetched = "the Windows runtime";
+            if (!updater::FetchVerifiedInto(OKAY_ENGINE_VERSION, "OkaySpacePlayer.exe", bin, why))
+                return "Built the game data to " + dir.string() + ", but the Windows game program (OkaySpacePlayer.exe) was not added: " + why;
+            fetched = "the Windows game program";
         }
     }
 #if !defined(_WIN32)
@@ -1131,7 +1128,7 @@ std::string BuildServer(EditorState& ed, const std::string& outDirAsTyped, const
     msg += linuxTarget ? "Put it online with deploy.bat user@your-server (or ./deploy.sh), or docker compose up. "
                        : "Run start-server.bat. ";
     msg += "Settings are in server.cfg; README.txt has the steps.";
-    if (!fetched.empty()) msg += "  (" + fetched + " was downloaded from the latest release)";
+    if (!fetched.empty()) msg += "  (" + fetched + " is the published copy from the release server, checked against its SHA-256)";
     if (so.advertise && so.publicAddr.empty()) msg += "  NOTE: set public_addr in server.cfg so the listing points players at the right address.";
     return msg;
 }

@@ -51,7 +51,7 @@ Areas: 16, 39. Rows ids start `V-NW-`. `V-NW-S<area>` rows are smoke tests built
     2. Set the platform to Server, fill the **Server** page and press **Export**.
     3. Look in the output folder for `server.cfg` and `start-server.bat`.
   - **You should see (expected, not yet seen on Windows):** an output folder with the server runtime, `server.cfg` and start scripts.
-  - **Known partial:** the Windows server was not run by us; Linux server export fetches a runtime from GitHub with only a size check (docs/release/updater.md known gaps).
+  - **Known partial:** the Windows server was not run by us; the Linux server export fetches its runtime from the release server and checks it by SHA-256 against versions.json (2026-11-29; releases from before then list no server checksum, so the export is refused for them; not run against the real release server).
   - **More:** [dedicated-server.md](../online/dedicated-server.md)
 
 - [ ] **V-NW-006** Network simulation panel (steps unverified)

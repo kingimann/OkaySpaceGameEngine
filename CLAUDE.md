@@ -188,6 +188,9 @@ then this file gets updated. Keep this file short and true.
       is asked for one by one and recorded. Agents do not install or run other projects' programs or libraries (node,
       ffmpeg, Pillow, CairoSVG and so on), not even to compare outputs in the scratchpad: check against the spec and hand-worked
       values instead.
+    - **ScanCode Toolkit is allowed as a scan tool on GitHub only** (owner, 2026-11-29: "could you run scancode on
+      github"). `.github/workflows/scancode.yml` runs it weekly and by hand; `scripts/provenance_scan.py scancode`
+      writes the report. It is not part of the engine, the build, the precheck or a release, and is not run here.
     - **Flag possible IP conflicts.** (Owner, 2026-11-26: "Implement systems independently using publicly documented
       standards, mathematical principles and technical specifications. Do not copy proprietary source code or incorporate
       third-party code without identifying its source and license. Flag potential intellectual property conflicts.")

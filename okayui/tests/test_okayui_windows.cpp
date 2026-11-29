@@ -1677,6 +1677,102 @@ void TestTextAlignment() {
     CHECK(std::fabs(CenterY(dot) - CenterY(note)) < 1.0f);             // the dot is on the note's first line
 }
 
+// Round 10 audit: the editor's status bar (a child one frame tall under a region that leaves exactly that much) was cut off at the
+// window's bottom at every UI scale, its right half (small buttons) lower than its left half (text).
+void TestStatusBarRow() {
+    RUN_SUITE("windows: a child one frame tall at a window's bottom stays inside it, its text and small buttons on one line");
+    for (const float scale : {1.0f, 1.5f}) {
+        Reset();
+        Sim sim(900, 480);
+        UI::Rect win{}, bar{}, text{}, btn{}, after{}, btn2{}, last{};
+        auto ui = [&] {
+            UI::UseImGuiCoordinates(true);
+            UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f); UI::PushStyleVar(UI::StyleVar_TextRowHeight, -1.0f);
+            UI::SetWindowFontScale(scale);
+            UI::PushStyleVar(UI::StyleVar_WindowPadding, V(0, 0));
+            UI::SetNextWindowPos(V(0, 0), UI::Cond_Always); UI::SetNextWindowSize(V(900, 400), UI::Cond_Always);
+            if (UI::Begin("Host", nullptr, UI::Window_NoTitleBar | UI::Window_NoScrollbar)) {
+                UI::SetWindowFontScale(scale);
+                win = UI::Rect{UI::GetWindowPos().x, UI::GetWindowPos().y, UI::GetWindowSize().x, UI::GetWindowSize().y};
+                // the editor's dock space leaves the bar's height and the gap after an item (it left only the height: the bar ran 6 px
+                // past the window's bottom, Dear ImGui's rule for the space after an item is the same)
+                UI::BeginChild("##main", V(0, -(UI::GetFrameHeight() + UI::GetStyle().ItemSpacing.y)), 0, 0); UI::EndChild();
+                UI::BeginChild("##statusbar", V(0, UI::GetFrameHeight()), 0, UI::Window_NoScrollbar);
+                bar = UI::Rect{UI::GetWindowPos().x, UI::GetWindowPos().y, UI::GetWindowSize().x, UI::GetWindowSize().y};
+                UI::AlignTextToFramePadding();
+                UI::TextUnformatted("Scene 1"); text = UI::GetItemRect();   // (letters with no descenders: their ink is compared)
+                UI::SameLine(0, 16);
+                UI::SmallButton("Problems 4"); btn = UI::GetItemRect();
+                UI::SameLine(0, 16);
+                UI::TextUnformatted("EDIT 60"); after = UI::GetItemRect();
+                UI::SameLine(0, 16);
+                UI::SmallButton("Move"); btn2 = UI::GetItemRect();   // a small button after a plain text (the status bar's tool button)
+                UI::SameLine(0, 16);
+                UI::TextUnformatted("FPS"); last = UI::GetItemRect();
+                UI::EndChild();
+            }
+            UI::End();
+            UI::PopStyleVar(3);
+            UI::UseImGuiCoordinates(false);
+        };
+        sim.Frames(3, ui);
+        const float bottom = win.y + win.h;
+        // where the letters are drawn: the rows with light pixels inside each item's columns
+        const Bitmap& px = sim.Draw(0, 0, 0);
+        auto ink = [&](const UI::Rect& r, float& top, float& bot) {
+            top = 1e9f; bot = -1e9f;
+            for (int y = 0; y < px.h; ++y) for (int x = (int)r.x + 2; x < (int)(r.x + r.w) - 2 && x < px.w; ++x) {
+                const unsigned p = PixelAt(px, x, y);
+                if (((p >> 24) & 255u) > 70) { top = std::min(top, (float)y); bot = std::max(bot, (float)y + 1.0f); }
+            }
+        };
+        float t0, t1, b0, b1, a0, a1, c0, c1, l0, l1; ink(text, t0, t1); ink(btn, b0, b1); ink(after, a0, a1); ink(btn2, c0, c1); ink(last, l0, l1);
+        std::fprintf(stderr, "  %.0f%%: ink second button %.0f..%.0f, last text %.0f..%.0f\n", scale * 100.0f, c0, c1, l0, l1);
+        CHECK(std::fabs((t0 + t1) - (c0 + c1)) <= 2.0f && std::fabs((t0 + t1) - (l0 + l1)) <= 2.0f);
+        CHECK(btn2.y >= bar.y - 0.5f && btn2.y + btn2.h <= bar.y + bar.h + 0.5f);
+        std::fprintf(stderr, "  %.0f%%: ink text %.0f..%.0f, button %.0f..%.0f, after %.0f..%.0f\n", scale * 100.0f, t0, t1, b0, b1, a0, a1);
+        CHECK(t1 <= bottom && b1 <= bottom && a1 <= bottom);                    // no letter is cut by the window's bottom
+        CHECK(std::fabs((t0 + t1) - (b0 + b1)) <= 2.0f && std::fabs((t0 + t1) - (a0 + a1)) <= 2.0f);   // the letters share a line
+        std::fprintf(stderr, "  %.0f%%: window bottom %.1f, bar %.1f..%.1f, text %.1f..%.1f, button %.1f..%.1f, after %.1f..%.1f\n", scale * 100.0f, bottom,
+                     bar.y, bar.y + bar.h, text.y, text.y + text.h, btn.y, btn.y + btn.h, after.y, after.y + after.h);
+        CHECK(bar.y + bar.h <= bottom + 0.5f);                                  // the bar is inside the window
+        CHECK(text.y >= bar.y - 0.5f && text.y + text.h <= bar.y + bar.h + 0.5f);
+        CHECK(btn.y >= bar.y - 0.5f && btn.y + btn.h <= bar.y + bar.h + 0.5f);
+        CHECK(after.y >= bar.y - 0.5f && after.y + after.h <= bar.y + bar.h + 0.5f);
+        CHECK(std::fabs(CenterY(text) - CenterY(btn)) < 1.0f && std::fabs(CenterY(text) - CenterY(after)) < 1.0f);   // one line
+    }
+}
+
+// Round 10 review: a small button after a plain text (shorter than the button) was centred on it by moving up, above its row: as a
+// window's first row it stuck out of the window's top.
+void TestSmallButtonFirstRow() {
+    RUN_SUITE("windows: a small button after a plain text on a window's first row stays inside the row");
+    for (const float scale : {1.0f, 1.5f}) {
+        Reset();
+        Sim sim(600, 400);
+        UI::Rect text{}, btn{}; float top = 0;
+        auto ui = [&] {
+            UI::UseImGuiCoordinates(true);
+            UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f); UI::PushStyleVar(UI::StyleVar_TextRowHeight, -1.0f);
+            UI::SetNextWindowPos(V(20, 20), UI::Cond_Always); UI::SetNextWindowSize(V(400, 200), UI::Cond_Always);
+            if (UI::Begin("Row", nullptr, UI::Window_NoTitleBar | UI::Window_NoScrollbar)) {
+                UI::SetWindowFontScale(scale);
+                top = UI::GetCursorScreenPos().y;
+                UI::TextUnformatted("Problems"); text = UI::GetItemRect();
+                UI::SameLine();
+                UI::SmallButton("4"); btn = UI::GetItemRect();
+            }
+            UI::End();
+            UI::PopStyleVar(2);
+            UI::UseImGuiCoordinates(false);
+        };
+        sim.Frames(3, ui);
+        std::fprintf(stderr, "  %.0f%%: row top %.1f, text %.1f..%.1f, button %.1f..%.1f\n", scale * 100.0f, top, text.y, text.y + text.h, btn.y, btn.y + btn.h);
+        CHECK(btn.y >= top - 0.01f && btn.y >= text.y - 0.01f);   // never above the row's top
+        CHECK(btn.y >= 20.0f);                                       // inside the window
+    }
+}
+
 // Round 6 audit: more open / closed states than the table held made every later combo draw its list open (the shared fallback slot was
 // set by a header opened with SetNextItemOpen). The least recently used state is reused instead.
 void TestManyOpenStates() {
@@ -2025,6 +2121,8 @@ int main() {
     TestTallModalScrolls();
     TestNextItemWidthMinusOne();
     TestTextAlignment();
+    TestStatusBarRow();
+    TestSmallButtonFirstRow();
     TestManyOpenStates();
     TestDragAcrossWindows();
     TestDragSourceThatMoves();

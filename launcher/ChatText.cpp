@@ -154,7 +154,7 @@ void DrawEmoji(ImDrawList* dl, ImVec2 c, float s, int id) {
         case 5: { // star
             ImU32 gold = IM_COL32(245, 205, 80, 255); ImVec2 p[10];
             for (int k=0;k<10;++k){ float a=-PI/2+k*PI/5; float rr=(k%2==0)?r:r*0.42f; p[k]=ImVec2(c.x+std::cos(a)*rr,c.y+std::sin(a)*rr);}
-            for (int k=0;k<10;++k) dl->AddTriangleFilled(c,p[k],p[(k+1)%10],gold); break; }
+            dl->AddConcavePolyFilled(p, 10, gold); break; }   // one outline: no seams between its points
         case 6: // laugh (grin + closed happy eyes)
             dl->AddCircleFilled(c, r, face, 24);
             mouthArc(ImVec2(c.x-r*0.34f, c.y-r*0.05f), r*0.18f, 1.1f*PI, 1.9f*PI);

@@ -364,7 +364,7 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
     if (UI::Begin((pre + "_tree").c_str(), X, Y, W, H)) {
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + H), kPanel);
-        dl->AddLine(UI::Vec2(X + W - 1, Y), UI::Vec2(X + W - 1, Y + H), kLine);
+        dl->AddLine(UI::Vec2(X + W - 2, Y), UI::Vec2(X + W - 2, Y + H), kLine);   // the window's last pixel is outside its clip (OkayUI keeps a 1-px border out of a window's clip), so the line goes one in
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
         const std::string head = folder.empty() ? std::string("No folder open") : fs::u8path(folder).filename().u8string();
         UI::TextUnformatted(Fit(head, W - 16).c_str());

@@ -317,7 +317,8 @@ int main() {
         });
         const Bitmap b = s.Draw(0, 0, 0);
         CHECK(PixelAt(b, 30, 30) == Rgba(255, 0, 0));                       // inside the hexagon (colours are 0xAABBGGRR)
-        CHECK(PixelAt(b, 49, 30) == Rgba(255, 0, 0));                       // first corner points right: it reaches x = 50
+        CHECK(PixelAt(b, 47, 30) == Rgba(255, 0, 0));                       // first corner points right: it reaches x = 50
+        CHECK(((PixelAt(b, 49, 30) >> 24) & 255u) > 60);                    // (the tip pixel is partly covered: the edge is anti-aliased)
         CHECK(PixelAt(b, 30, 7) == Rgba(0, 0, 0));                          // above the flat top edge (hexagon half height 17.3)
         CHECK(PixelAt(b, 70, 70) == Rgba(0, 0, 0));                         // outline only: the centre is empty
         CHECK(CountNot(b, 50, 50, 100, 100, Rgba(0, 0, 0)) > 20);           // the outline is there

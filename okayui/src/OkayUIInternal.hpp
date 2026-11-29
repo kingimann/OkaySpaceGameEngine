@@ -63,9 +63,18 @@ extern int g_novSpans;
 // texture. A span records the index where a state begins; EndFrame draws each range
 // with the matching clip rect + texture. The overlay batch is never clipped.
 struct DrawSpan { int startIdx; bool on; PxRect rect; Tex tex; };
-constexpr int kMaxSpans = 1024;   // 128 before window z-order, then 256: reordering adds a span per window segment (the editor's frame went past 256 and was left unordered)
+constexpr int kMaxSpans = 8192;   // 128 before window z-order, then 256, then 1024: reordering adds a span per window segment, and every run of text
+                                  // drawn from a font's own texture adds two (round 10: a browser page and the launcher look's sharp text went past 1024)
+// What the frame's drawing and the window reordering may use; the rest is kept for merging the overlay (popups, tooltips) on top.
+constexpr int kMainSpans = kMaxSpans - kMaxOvSpans - 2;
 extern DrawSpan g_spans[kMaxSpans];
 extern int g_nspans;
+// The first index drawn after the span table ran out with a different clip or texture than the last span's (-1: none this frame).
+// Everything from there on would be drawn with the wrong texture (garbled glyphs, round 10) or clip, so finalizeFrame drops it and
+// counts it in DrawData::dropped instead.
+extern int g_spanLostAt;
+inline void noteSpanLost(int at) { if (g_spanLostAt < 0 || at < g_spanLostAt) g_spanLostAt = at; }
+inline void spanLostRewind(int ni) { if (g_spanLostAt >= ni) g_spanLostAt = -1; }   // indices from `ni` on were taken back
 extern PxRect g_clipStack[16];
 extern int g_clipTop;
 // Current draw state; a span is emitted whenever clip or texture changes.
@@ -73,8 +82,8 @@ extern bool g_curClipOn;
 extern PxRect g_curClipRect;
 extern Tex g_curTex;
 // Record a span at the current index position (coalescing if no geometry was added
-// since the previous span).
-void pushSpan();
+// since the previous span). `cap`: how many spans the table may hold for this call (the overlay merge may use the reserve).
+void pushSpan(int cap = kMainSpans);
 // Switch the bound texture for subsequent geometry (nullptr = untextured/flat color).
 void setTexture(Tex t);
 extern Input g_in;
@@ -282,6 +291,13 @@ void quadPts(float ax, float ay, float bx, float by, float cx, float cy, float d
 void gradQuad(float x, float y, float w, float h, const unsigned char tl[4], const unsigned char tr[4], const unsigned char br[4], const unsigned char bl[4]);
 // A straight line of thickness `th` between two points, as a thin rotated quad.
 void line(float x0, float y0, float x1, float y1, float th, const unsigned char c[4]);
+// A convex polygon filled with a one-pixel anti-aliasing ramp on its edge (either winding), and a polyline stroked the same way
+// (no repeated points). See the note above `line` in OkayUI.cpp.
+void fillConvexAA(const Vec2* p, int n, const unsigned char c[4]);
+// Any simple polygon cut into the triangles `tris` (ntri x 3 corner numbers; null = a fan from corner 0), with the ramp on its outline
+// only (no seams between its triangles).
+void fillPolyAA(const Vec2* p, int n, const int* tris, int ntri, const unsigned char c[4]);
+void strokePathAA(const Vec2* p, int m, bool closed, float th, const unsigned char c[4]);
 // A single filled triangle.
 void tri(float ax, float ay, float bx, float by, float cx, float cy, const unsigned char c[4]);
 // The rim of a unit circle cut into n wedges: (cos, sin) of step * i for i = 1..n, worked out once per n (the same float
@@ -289,7 +305,9 @@ void tri(float ax, float ay, float bx, float by, float cx, float cy, const unsig
 const float* unitCircle(int n);
 // A filled circle as a triangle fan of `segments` wedges that share the centre and rim vertices (the same triangles as one
 // tri() per wedge, with a third of the vertices).
-void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments = 24);
+// `smooth`: more wedges when the count is too coarse for the radius (OkayUI's own circles); a draw-list caller's own count is kept.
+void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments = 24, bool smooth = true);
+int smoothSegments(float radius, int segments);   // at least `segments`, enough that the rim sags at most 0.2 px, at most 128
 // A filled rounded rectangle (falls back to a plain quad when rad <= 0). Decomposed
 // into three bars + four quarter-circle corners so translucent fills never overlap.
 void rrect(float x, float y, float w, float h, float rad, const unsigned char c[4]);
@@ -667,7 +685,7 @@ extern bool g_mPressed;
 extern float g_pressX, g_pressY;
 extern Tex const kAtlasTex;
 extern int g_nfb;
-constexpr int kMaxFallbackFonts = 32;   // fonts (and the sized faces of fonts drawn sharp) a frame can draw text with
+constexpr int kMaxFallbackFonts = 1024;   // fonts and sized faces text has been drawn with in this run (a face is one font at one drawn size: okay::TtfFont::ForDeviceSize keeps about 130 per font; round 10: 32 filled up after a few zoom steps or web pages and new sizes drew no text)
 extern okay::TtfFont* g_fbFonts[kMaxFallbackFonts];
 void fontRunsRewind(bool overlay, int nv);   // the vertex batch was taken back to `nv` (main or overlay layer)
 void fontRunsReset();

@@ -46,7 +46,7 @@ void TestPalettes() {
             }
             CHECK(D::Contrast(p.onAccent, p.accent) >= 3.0f);   // a label on a filled accent (large text, 3:1)
             CHECK(D::Contrast(p.tooltipText, D::WithAlpha(p.tooltipBg, 255)) >= 7.0f);
-            CHECK(D::Contrast(p.textFaint, p.base) >= 3.0f);    // placeholders still readable
+            CHECK(D::Contrast(p.textFaint, p.base) >= 3.0f);    // placeholders still readable (the palette's own value; Resolve lifts it, below)
             // the states read: hover and press move visibly away from the rest colour, the selection tint shows on the page
             D::Options so; std::snprintf(so.design, sizeof so.design, "%s", d.name); so.scheme = sc == 0 ? D::Scheme::Dark : D::Scheme::Light;
             const D::Tokens st = D::Resolve(so);
@@ -316,6 +316,22 @@ void TestFocusRingEveryDesign() {
     }
 }
 
+void TestHintsReadable() {
+    RUN_SUITE("design: hints and placeholders reach 4.5:1 on the surfaces they sit on, in every design and scheme");
+    for (int i = 0; i < D::DesignCount(); ++i) {
+        const D::Design& d = D::DesignAt(i);
+        for (int sc = 0; sc < 2; ++sc) {
+            if (sc == 0 ? !d.hasDark : !d.hasLight) continue;
+            const D::Tokens t = D::Resolve(Named(d.name, sc ? D::Scheme::Light : D::Scheme::Dark));
+            for (const D::Rgba& surf : {t.c.base, t.c.raised, t.c.field}) {
+                const float k = D::Contrast(t.c.textFaint, surf);
+                CHECK(k >= 4.5f);
+                if (k < 4.5f) std::fprintf(stderr, "  %s %s: hint (%d,%d,%d) %.2f on (%d,%d,%d)\n", d.name, sc ? "light" : "dark", t.c.textFaint.r, t.c.textFaint.g, t.c.textFaint.b, (double)k, surf.r, surf.g, surf.b);
+            }
+        }
+    }
+}
+
 int main() {
     TestPalettes();
     TestResolve();
@@ -325,6 +341,7 @@ int main() {
     TestMotion();
     TestFocusRing();
     TestFocusRingEveryDesign();
+    TestHintsReadable();
     TestGalleries();
     TEST_MAIN_RESULT();
 }

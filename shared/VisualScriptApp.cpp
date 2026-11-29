@@ -534,7 +534,7 @@ void VisualScriptApp::Impl::drawSidePane(float X, float Y, float W, float H, boo
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + th), kPanel);
         dl->AddLine(UI::Vec2(X, Y), UI::Vec2(X, Y + th), kLine);
-        dl->AddLine(UI::Vec2(X, Y + th - 1), UI::Vec2(X + W, Y + th - 1), kLine);
+        dl->AddLine(UI::Vec2(X, Y + th - 2), UI::Vec2(X + W, Y + th - 2), kLine);   // the window's last pixel is outside its clip (OkayUI keeps a 1-px border out of a window's clip), so the line goes one in
         const char* names[] = {"Details", "Blocks"};
         const UI::Vec2 m = UI::GetMousePos();
         float x = X + 8;

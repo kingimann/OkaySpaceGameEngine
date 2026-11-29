@@ -353,7 +353,7 @@ void End() {
         if (g_we.hidden && g_nwrec > 0 && g_wrec[g_nwrec - 1].id == g_we.id) {   // the measuring frame leaves no trace
             const WinRec& r = g_wrec[--g_nwrec];
             g_nv = r.v0; g_ni = r.i0; g_nspans = r.ns0; g_curClipOn = r.clipOn; g_curClipRect = r.clip; g_curTex = r.tex;
-            fontRunsRewind(false, g_nv);
+            fontRunsRewind(false, g_nv); spanLostRewind(g_ni);
         }
         g_we = WinEnd();
     }

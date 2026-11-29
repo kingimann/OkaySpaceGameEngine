@@ -1,15 +1,18 @@
 #pragma once
-// Upgrading a project to the version of the editor that opens it, and the question that comes first. No ImGui and no
-// SDL in here: the editor draws the windows (ProjectUpgradeUI.cpp) and the tests drive the same objects.
+// Upgrading a project to a newer PROJECT FORMAT, and the question that comes first. No ImGui and no SDL in here: the editor
+// draws the windows (ProjectUpgradeUI.cpp) and the tests drive the same objects. See docs/editor/project_upgrade.md.
 //
-//   ProjectGate      the decision before a project is opened: Same / DevBuild open silently; Older, Unknown and Newer
-//                    ask. Nothing in the project folder is read for writing, let alone written, until it is answered.
-//   UpgradeJob       backup, check and rewrite, stamp: stepped a little each frame so the window stays alive, and all
-//                    or nothing (see docs/editor/project_upgrade.md)
-//   ListBackups / RestoreBackup   the sibling "<Name> (backup v...)" folders, and putting the upgraded files back
+//   format steps     the table of project format changes: one row per format number, each with its migration function and
+//                    a one-line plain summary the upgrade window shows (BuiltinFormatSteps in the .cpp)
+//   ProjectGate      the decision before a project is opened, on the project FORMAT (never on the editor version): the same
+//                    format opens with no question and no backup; an older one asks (Upgrade / Keep using vX / Not now); a
+//                    newer one is refused. Nothing in the project folder is written until it is answered.
+//   UpgradeJob       plan, incremental backup (only the files that change, with SHA-256), rewrite, and an automatic
+//                    rollback when anything fails: stepped a little each frame so the window stays alive
+//   backups          listing, restore and delete are in shared/ProjectBackups.hpp (the launcher uses them too)
 //
-// Nothing here prints or throws: failures come back as text for the UI to show. Main thread only: the check loads
-// every scene through the engine's loader, which is not for worker threads.
+// Nothing here prints or throws: failures come back as text for the UI to show. Main thread only: a scene step loads
+// scenes through the engine's loader, which is not for worker threads.
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -20,6 +23,7 @@
 #include <string>
 #include <vector>
 #include "../shared/ProjectVersion.hpp"
+#include "../shared/ProjectBackups.hpp"
 
 namespace okayup {
 namespace fs = std::filesystem;
@@ -51,23 +55,52 @@ std::string ProjectFileText(const std::string& path, const std::string& generate
 /// for a development build or a project with no project.okayproj yet. False (with `error`) when the file can't be written.
 bool StampProject(const std::string& projectDir, const std::string& running, std::string* error = nullptr);
 
-// ---- the upgrade ----------------------------------------------------------------------------------------------------------
+// ---- the format steps --------------------------------------------------------------------------------------------------
 
-/// A hook for tests: called before each step that touches the disk with a stage name and what it is about; returning true
-/// makes that step fail as if the disk had refused. Stages: scan, analyze, space, backup-copy, backup-verify,
-/// backup-manifest, backup-report, backup-rename, apply, stamp, restore.
-using FailHook = std::function<bool(const char* stage, const std::string& what)>;
+/// What one format step does to one file. `ok` false (with `error`) stops the upgrade before anything is written.
+struct StepFileResult {
+    bool ok = true;
+    std::string error;
+    std::string text;                 ///< the new text (the input when nothing changes)
+    std::vector<std::string> log;     ///< what the step did to this file
+    std::vector<std::string> losses;  ///< anything the new file no longer holds, in plain words (shown, never silent)
+};
+/// One row of the format steps table: project format `from` -> `from + 1`.
+struct FormatStep {
+    int from = 0;
+    std::string name;                 ///< short id, e.g. "scene-format-4"
+    std::string summary;              ///< one plain line the upgrade window and the backup show
+    std::function<bool(const std::string& rel)> touches;   ///< files (project-relative, '/') this step may change
+    std::function<StepFileResult(const std::string& rel, const std::string& text)> apply;   ///< the migration
+};
+/// The registered steps, in order of `from`.
+std::vector<FormatStep> FormatSteps();
+/// The project format this editor writes: 1 plus the number of steps (they run 1 -> 2 -> 3 ... without gaps). Equals
+/// okayver::kProjectFormat in a real build (a test checks it); tests register steps to make a newer format.
+int CurrentFormat();
+/// Add a step (tests, and a future format). False when `from` is not the next free number.
+bool RegisterFormatStep(const FormatStep& step);
+/// Remove the last step (tests). False when `from` is not the last one.
+bool UnregisterFormatStep(int from);
+/// A step for a scene format change: every .okayscene and .okayprefab goes through the registered okayscene migrations and
+/// the loader check (CheckSceneFile), which names anything the new file would no longer hold.
+FormatStep SceneFilesStep(int from, const std::string& name, const std::string& summary);
+
+// ---- the upgrade ----------------------------------------------------------------------------------------------------------
 
 struct Options {
     std::string projectDir;
-    std::string fromVersion;          ///< the version the project was written by ("" = unknown)
-    std::string toVersion;            ///< the running editor's version
-    bool migrate = true;              ///< false: only make the backup (a newer project opened as it is)
-    std::string backupParent;         ///< where the backup folder goes (default: the folder the project is in)
+    int fromFormat = 0;               ///< 0: read from the project
+    int toFormat = 0;                 ///< 0: CurrentFormat()
+    std::string runningVersion;       ///< written as engine_version ("last saved with"); a development build ("dev") writes none
     std::string legacySettings;       ///< text a project with no project.okayproj of its own starts from (the old shared file)
-    std::vector<std::string> skipDirs;   ///< absolute folders to leave out of the backup (build output)
-    std::uintmax_t spaceMargin = 16u * 1024u * 1024u;   ///< free space wanted beyond the copy itself
+    std::vector<std::string> skipDirs;   ///< absolute folders never looked into (build output)
+    std::string backupsDir;           ///< where the backup goes (default: <project>/.okay/backups)
+    std::uintmax_t spaceMargin = 1024u * 1024u;   ///< free space wanted beyond the copies themselves
     std::function<std::uintmax_t(const fs::path&, std::error_code&)> availableSpace;   ///< default: fs::space
+    std::function<std::time_t()> now;  ///< default: the clock (tests fix the backup's name)
+    /// A hook for tests: stages scan, analyze, space, backup-copy, backup-verify, backup-manifest, backup-report,
+    /// backup-rename, apply, stamp, restore.
     FailHook fail;
 };
 
@@ -76,19 +109,22 @@ struct Result {
     bool cancelled = false;
     std::string error;                ///< the first thing that went wrong, in plain words
     std::string restoreNote;          ///< what was done about it: "The project is exactly as it was." and the like
-    bool rolledBack = false;          ///< every file the upgrade had already rewritten was put back
+    bool rolledBack = false;          ///< every file the upgrade had already written was put back (and checked)
+    int fromFormat = 0, toFormat = 0;
+    std::vector<std::string> steps;   ///< "format 1 to 2: <summary>", one per step
     std::string backupDir;            ///< the finished backup ("" if none was made)
-    int scenes = 0, prefabs = 0;      ///< checked
-    int rewritten = 0;                ///< scene / prefab files that had to change
-    std::uint64_t files = 0, bytes = 0;   ///< what the backup holds
-    std::vector<std::string> changed; ///< project-relative paths written (scenes, prefabs, project.okayproj)
-    std::vector<std::string> log;     ///< what the migration did, one line per step
+    int scenes = 0, prefabs = 0;      ///< scene and prefab files a step looked at
+    int checked = 0;                  ///< files a step looked at
+    int rewritten = 0;                ///< files (not project.okayproj) that change
+    std::uint64_t files = 0, bytes = 0;   ///< what the backup holds: the originals of the changed files
+    std::vector<std::string> changed; ///< project-relative paths that change (project.okayproj last)
+    std::vector<std::string> log;     ///< what each step did, one line per file and step
     std::vector<std::string> warnings;
     std::vector<std::string> losses;  ///< "<file>: ..." for each thing an upgraded file no longer holds (also in warnings)
-    std::string reportPath;           ///< the upgrade report in the backup (<backup>/.okay/upgrade_report.txt), "" when none was written
+    std::string reportPath;           ///< the upgrade report in the backup (<backup>/report.txt), "" when none was written
 };
 
-/// What upgrading one scene or prefab file does, worked out without writing anything: the format steps
+/// What upgrading one scene or prefab file does, worked out without writing anything: the scene format steps
 /// (SceneMigration::MigrateThroughEngine), then the old and the new text are both loaded with the engine's loader and
 /// compared, so anything the new file would no longer hold is named in `losses` instead of going quietly.
 struct FileCheck {
@@ -106,7 +142,7 @@ struct FileCheck {
 };
 FileCheck CheckSceneFile(const std::string& text);
 
-/// The upgrade report as text (what UpgradeJob writes into the backup): versions, counts, the files rewritten, what each
+/// The upgrade report as text (what UpgradeJob writes into the backup): formats, counts, the files that change, what each
 /// step did, and every warning and loss. `when` is the date line ("" leaves it out, for tests).
 std::string UpgradeReportText(const Options& opt, const Result& res, const std::string& when);
 
@@ -142,30 +178,9 @@ private:
     std::unique_ptr<Impl> m;
 };
 
-/// "<Name> (backup v2.850.0)", or "<Name> (backup before v2.855.0)" when the old version is not known.
-std::string BackupFolderName(const std::string& projectName, const std::string& fromVersion, const std::string& toVersion);
-
-struct BackupInfo {
-    fs::path dir;
-    std::string name;                 ///< the folder's name
-    std::string fromVersion, toVersion, made, mode;
-    std::uint64_t files = 0, bytes = 0;
-    std::vector<std::string> changed, created;   ///< project-relative: files the upgrade rewrote, files it made
-    bool restorable = false;          ///< it has the manifest this editor writes
-};
-/// The backups of the project in `projectDir`: sibling folders named "<Name> (backup ...)", newest name last.
-std::vector<BackupInfo> ListBackups(const std::string& projectDir);
-
-struct RestoreResult {
-    bool ok = false;
-    std::string error;
-    std::string note;
-    int restored = 0, removed = 0;
-    std::string sideCopyDir;          ///< where the files that were replaced went: <project>/.okay/backups/restore-N
-};
-/// Put the files the upgrade rewrote back from `backup`, and take away the ones it made. Everything about to be replaced
-/// is first copied to <project>/.okay/backups/restore-N, and a failure puts those back, so a restore is all or nothing too.
-RestoreResult RestoreBackup(const BackupInfo& backup, const std::string& projectDir, const FailHook& fail = {});
+/// What the upgrade would do, worked out by reading only (the same look and check as UpgradeJob, nothing written): the
+/// steps, the files that change, the backup's size, anything that would be lost, or why it can't be done (`ok` false).
+Result PlanUpgrade(const Options& opt);
 
 // ---- tidying the folders (the project layout, docs/engine/project_layout.md) ----------------------------------------------
 // An older project keeps its scenes and assets next to project.okayproj, and its settings in .okay/. Tidying moves them into
@@ -213,20 +228,27 @@ std::string MovedPath(const TidyResult& r, const std::string& projectDir, const 
 
 // ---- the question ---------------------------------------------------------------------------------------------------------
 
-enum class PromptKind { None, Older, Unknown, Newer, NotInstalled, Working, Done, Failed, Tidy, TidyDone };
+/// Older: the project is in an older format (Upgrade / Keep using vX / Not now). Newer: in a newer format than this editor
+/// reads (refused: Open with vX / Update OkaySpace / Cancel). NotInstalled: the version Keep or Open with wants is not installed.
+enum class PromptKind { None, Older, Newer, NotInstalled, Working, Done, Failed, Tidy, TidyDone };
+/// Older: Upgrade, Keep ("Keep using vX"), Cancel ("Not now"). Newer: OpenWith, UpdateEditor, Cancel.
 /// Tidy: Upgrade = "Move the files", Keep = "Not now" (nothing moves), Cancel = do not open. TidyDone: Continue.
-enum class Choice { Upgrade, Keep, Cancel, OpenAnyway, UpdateEditor, Back, Continue, Close };
+enum class Choice { Upgrade, Keep, Cancel, OpenWith, UpdateEditor, Back, Continue, Close };
 
 struct Prompt {
     PromptKind kind = PromptKind::None;
     std::string root, scene, projectName;
-    std::string projectVersion;       ///< normalized; "" when unknown
+    std::string projectVersion;       ///< the version that last saved it, normalized; "" when none is recorded
     std::string runningVersion;
-    std::string keepTarget;           ///< Older: the installed editor "Keep" would start (the newest of the project's line), "" if none
-    bool backupOnly = false;          ///< Working / Done / Failed: it is the backup before opening a newer project
+    int projectFormat = 1, runningFormat = 1;   ///< 0 = the project's format line is unreadable
+    std::string keepTarget;           ///< Older: the installed editor "Keep using" would start (reads the project's format), "" if none
+    std::string keepLabel;            ///< Older: how the buttons name that version ("v2.903.0", or the line "v2.903.x" when not installed)
+    std::string openWithTarget;       ///< Newer: an installed editor at least as new as the one that saved it, "" if none
+    Result plan;                      ///< Older: what the upgrade would do (PlanUpgrade), shown before the person accepts
     Progress progress;                ///< Working
     Result result;                    ///< Done / Failed
     std::string message;              ///< NotInstalled: the sentence to show
+    PromptKind backTo = PromptKind::None;   ///< NotInstalled: where Back goes
     TidyPlan tidy;                    ///< Tidy: what would move
     TidyResult tidyResult;            ///< TidyDone
 };
@@ -240,6 +262,7 @@ struct GateEnv {
     std::function<std::vector<std::string>(const std::string& projectDir)> outputDirs;   ///< Build Settings output folders
     FailHook fail;                                                ///< tests only
     std::function<std::uintmax_t(const fs::path&, std::error_code&)> availableSpace;   ///< tests only
+    int format = 0;                                               ///< this editor's project format (0 = CurrentFormat())
     /// Ask to tidy a project whose files are not in the layout before it opens (the editor sets it; off in tools and in the
     /// version tests, which open projects in the older layout on purpose).
     bool askTidy = false;
@@ -247,7 +270,7 @@ struct GateEnv {
     std::function<void(const std::string& from, const std::string& to)> moved;
 };
 
-/// An editor of another version to start in place of this one (the "Keep" choice).
+/// An editor of another version to start in place of this one ("Keep using vX", "Open with vX").
 struct Launch {
     std::string exe;
     std::vector<std::string> args;
@@ -262,9 +285,9 @@ public:
     /// ask, otherwise after the person's answer. `cancel` runs when it may not (or when a question is already open: one
     /// at a time). A scene that is not part of a project, and a project that was already opened this session, never ask.
     void Open(const std::string& scene, std::function<void()> proceed, std::function<void()> cancel = {});
-    /// File > Project Upgrade...: the person asks for the upgrade of the project `scene` belongs to (an open one, so there
-    /// is no question): the backup and upgrade start at once, and `done` runs after the result window is dismissed with
-    /// Continue. Does nothing while a window is open.
+    /// File > Project Upgrade...: the person asks for the upgrade of the project `scene` belongs to (an open one): the
+    /// backup and upgrade start at once (the window already showed the plan), and `done` runs after the result window is
+    /// dismissed with Continue. Does nothing while a window is open, or when the project is not in an older format.
     void Upgrade(const std::string& scene, std::function<void()> done = {});
     /// True while a question, the upgrade or its result is on screen.
     bool Busy() const { return prompt_.kind != PromptKind::None; }
@@ -279,11 +302,11 @@ public:
     bool IsCleared(const std::string& root) const;
     /// `--keep-version`: the person chose this editor's version for the project that `scene` belongs to. `forVersion` is
     /// the version the flag was given for ("" = the version of whoever reads it); a flag for another version is ignored.
-    /// An older or unversioned project is then opened without a question, for the rest of the session; a newer one still asks.
+    /// Only the status bar's "(kept)" uses it: the format rules decide whether the project opens.
     void NoteKeepRequest(const std::string& scene, const std::string& forVersion = {});
     bool IsKept(const std::string& root) const;
-    /// The safety net under EditorState::Load: may this scene be opened now? Same-version and development projects, and
-    /// ones already answered, yes (and are remembered); everything else no, with the reason.
+    /// The safety net under EditorState::Load: may this scene be opened now? Projects of this editor's format, and ones
+    /// already answered, yes (and are remembered); everything else no, with the reason.
     bool MayLoad(const std::string& scene, std::string* why);
 
     /// What the answers asked the editor to do next (each is handed out once).
@@ -302,10 +325,12 @@ public:
     void SetEnv(GateEnv env) { env_ = std::move(env); }
 
 private:
-    void Ask(PromptKind k, const std::string& root, const std::string& scene, const std::string& version);
-    void StartJob(bool migrate);
+    int RunningFormat() const;
+    void Ask(PromptKind k, const std::string& root, const std::string& scene, const okayver::Stamp& st);
+    Options JobOptions() const;
+    void StartJob();
     void Finish(bool proceed);
-    void KeepVersion();
+    void LaunchOther(const std::string& version, bool choose);
     /// The project may be opened: ask about tidying it first when it needs it (once a session), else go on.
     void ProceedOrTidy(const std::string& root, const std::string& scene);
     void RunTidy();

@@ -1089,23 +1089,26 @@ void TestProjectAndVsCommands(const fs::path& tmp) {
     CHECK(Cli({"--project", P, "project", "settings", "get", "company"}, s) == 0 && Trim(s.out) == "Okay Games");
     const std::string after = Read(proj / "ProjectSettings" / "project.okayproj");
     CHECK(Has(after, "some_future_key=keep me"));   // a line okay does not own is kept
-    const okayver::Stamp stamp = okayver::ReadProjectStamp(P);
     CHECK(Cli({"--project", P, "project", "settings", "set", "nosuch", "1"}, s) == 1 && Has(s.err, "no project setting"));
     CHECK(Cli({"--project", P, "project", "settings", "get", "nosuch"}, s) == 1);
     CHECK(Cli({"--project", P, "project", "settings"}, s) == 0 && Has(s.out, "width=1920"));
-    // Upgrade: nothing to do on this version; an older stamp is upgraded with a backup beside the project.
-    CHECK(Cli({"--project", P, "project", "upgrade"}, s) == 0);
-    if (!stamp.version.empty()) {
-        CHECK(Has(s.out, "already on this engine"));
-        Write(proj / "ProjectSettings" / "project.okayproj", okayver::SetStampInText(Read(proj / "ProjectSettings" / "project.okayproj"), "2.0.0"));
-        CHECK(Cli({"--project", P, "project", "upgrade"}, s) == 0 && Has(s.out, "Upgraded the project"));
-        CHECK(okayver::ReadProjectStamp(P).version == stamp.version);
+    // Upgrade, decided on the project format: an older engine version of the same format needs nothing (no backup);
+    // a newer or unreadable format is refused.
+    CHECK(Cli({"--project", P, "project", "upgrade"}, s) == 0 && Has(s.out, "already in this engine's project format"));
+    {
+        const fs::path file = proj / "ProjectSettings" / "project.okayproj";
+        const std::string original = Read(file);
+        Write(file, okayver::SetStampInText(original, "2.0.0"));
+        CHECK(Cli({"--project", P, "project", "upgrade"}, s) == 0 && Has(s.out, "Nothing to do"));
         bool backup = false;
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(tmp, ec)) if (Has(e.path().filename().string(), "ProjGame (backup")) backup = true;
-        CHECK(backup);
-        Write(proj / "ProjectSettings" / "project.okayproj", okayver::SetStampInText(Read(proj / "ProjectSettings" / "project.okayproj"), "999.0.0"));
-        CHECK(Cli({"--project", P, "project", "upgrade"}, s) == 1 && Has(s.err, "newer engine"));
+        CHECK(!backup && Read(file) == okayver::SetStampInText(original, "2.0.0"));   // no copy made, nothing written
+        Write(file, okayver::SetKeyInText(original, okayver::FormatKey(), std::to_string(okayver::kProjectFormat + 1)));
+        CHECK(Cli({"--project", P, "project", "upgrade"}, s) == 1 && Has(s.err, "newer than this okay reads"));
+        Write(file, okayver::SetKeyInText(original, okayver::FormatKey(), "x"));
+        CHECK(Cli({"--project", P, "project", "upgrade"}, s) == 1 && Has(s.err, "can't be read"));
+        Write(file, original);
     }
 
     // Visual Script graphs: the repository's example graph is fine; a damaged one is an error.

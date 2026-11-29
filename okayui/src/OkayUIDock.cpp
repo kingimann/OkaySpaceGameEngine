@@ -65,6 +65,8 @@ struct Ctx {
     bool* pOpen = nullptr;
     // Dear ImGui's rule: a docked window that is not submitted (its Begin not called) has no tab that frame. The frame each window last
     // called DockBegin; a window seen this frame or the one before is "submitted".
+    // Keyed by the window's "###" id when it has one ("Console  [x 3]###Console" and "Console###Console" are one window whose title text
+    // changes), so a title that changes between frames does not make its window look closed for a frame.
     std::map<std::string, long long> seen;
     // Where each tab was drawn last frame (its leaf and x): a tab whose slot moved slides there over a few frames instead of jumping.
     struct Slide { int node = 0; float x = 0.0f; long long frame = 0; };
@@ -72,8 +74,17 @@ struct Ctx {
     // A docked tab closed with its cross leaves the layout; the tabs it shared its leaf with are kept here, so when the window is opened
     // again (its DockBegin runs once more) it goes back into that group as a tab, as Dear ImGui's closed windows keep their dock node.
     std::map<std::string, std::vector<std::string>> closedHome;
+    int runFrames = 0;                  // frames in a row DockSpace has run (the first one comes before any DockBegin: nothing is known closed)
+    // A splitter lights on hover only once the pointer has moved since the splitters last moved: after a drop, a divider that lands under
+    // a pointer standing still is not lit as if it were being dragged (owner's picture, 2026-11-29).
+    bool hoverArmed = false;
+    Vec2 lastMouse{-1.0e9f, -1.0e9f};
+    std::vector<Rect> lastSplitters;
+    // The tabs of a leaf the person sees (its windows drawn now): a leaf whose only visible tab is dragged is no target for that tab.
+    int VisibleTabs(const DockLayout::Node& n) const { int k = 0; for (const std::string& t : n.tabs) if (Submitted(t)) ++k; return k; }
+    static std::string SeenKey(const std::string& name) { const size_t at = name.find("###"); return at == std::string::npos ? name : name.substr(at); }
     bool Submitted(const std::string& name) const {
-        const auto it = seen.find(name);
+        const auto it = seen.find(SeenKey(name));
         return it != seen.end() && it->second >= (long long)GetFrameCount() - 1;
     }
 };
@@ -88,7 +99,7 @@ void BuildTabs(Ctx& c) {
     // the strips are empty for that one frame): a tab of a closed window has nothing behind it. The editor's right column showed empty Stats
     // and Lighting tabs once the Inspector was closed, and on a slow first frame at launch.
     for (const DockLayout::Node& n : c.layout.Nodes()) {
-        if (n.IsSplit() || n.tabs.empty() || n.noTabBar) continue;
+        if (n.IsSplit() || n.tabs.empty() || n.noTabBar || n.rect.w <= 0.0f || n.rect.h <= 0.0f) continue;   // no strip in a leaf with no room
         float keep = 0.0f;
         for (const auto& rv : c.reserve) if (rv.first == n.id) keep = rv.second;
         keep = std::max(0.0f, std::min(keep, n.rect.w * 0.5f));
@@ -114,7 +125,22 @@ void BuildTabs(Ctx& c) {
         }
     }
 }
-void Rebuild(Ctx& c) { c.layout.Compute(c.area, c.tabH); BuildTabs(c); }
+// A leaf none of whose windows is drawn (closed panels kept in the layout so they come back to their group) takes no room: its sibling has
+// the whole split, and it comes back in its place when one of them is drawn again. Owner, 2026-11-29: after a tab was moved out of such a
+// leaf, an empty area with a bare tab strip was left in the bottom row. Worked out at every rebuild, so a drop that empties a leaf hides it
+// in the same frame. Until the dock has run two frames in a row nothing is known closed (DockSpace comes before the first DockBegin).
+void UpdateHidden(Ctx& c) {
+    const bool know = c.runFrames >= 2;
+    std::vector<std::pair<int, bool>> hide;
+    for (const DockLayout::Node& n : c.layout.Nodes()) {
+        if (n.IsSplit()) continue;
+        bool drawn = !know || n.tabs.empty();
+        for (const std::string& t : n.tabs) if (c.Submitted(t)) { drawn = true; break; }
+        hide.push_back({n.id, !drawn});
+    }
+    for (const auto& h : hide) c.layout.SetHidden(h.first, h.second);
+}
+void Rebuild(Ctx& c) { UpdateHidden(c); c.layout.Compute(c.area, c.tabH); BuildTabs(c); }
 // A window opened again after its tab was closed goes back into the group it was closed from (when one of that group's tabs is still
 // docked), chosen. True when it did.
 bool ReturnHome(Ctx& c, const std::string& name) {
@@ -175,6 +201,10 @@ DockDropInfo EvalDrop(Ctx& c, Vec2 m) {
     const Rect& a = c.area;
     if (!In(a, m)) return d;
     const int root = c.layout.Root();
+    if (!c.layout.Shown(root)) {   // every window of the dock is closed: the whole area is one target, the window fills it
+        d.active = true; d.node = root; d.side = DockSide_Left; d.rootEdge = true; d.preview = a;
+        return d;
+    }
     if (RootSplit(c)) {
         DockSide s = DockSide_Center;
         const float band = 10.0f;   // the guide tiles at the middle of each edge, and a thin band along the edge
@@ -245,7 +275,7 @@ void DrawGuides(Ctx& c, const DockDropInfo& d) {
     }
     // the guide tiles: at the dock area's edges, and over the leaf under the pointer
     const Vec2 m = GetMousePos();
-    if (!In(c.area, m)) return;
+    if (!In(c.area, m) || !c.layout.Shown(c.layout.Root())) return;
     if (RootSplit(c))
         for (DockSide e : {DockSide_Left, DockSide_Right, DockSide_Top, DockSide_Bottom})
             GuideTileDraw(fg, RootGuide(c.area, e), e, d.active && d.rootEdge && d.side == e);
@@ -254,7 +284,7 @@ void DrawGuides(Ctx& c, const DockDropInfo& d) {
     if (!n || n->IsSplit() || n->tabs.empty()) return;
     if (!d.active && !d.floats) return;
     const Rect cr = c.layout.ContentRect(n->id);
-    const bool ownOnly = c.layout.NodeOf(c.dragWin) == n->id && n->tabs.size() <= 1;   // its own leaf with no other tab: nothing to show
+    const bool ownOnly = c.layout.NodeOf(c.dragWin) == n->id && c.VisibleTabs(*n) <= 1;   // its own leaf with no other tab shown: nothing to show
     if (ownOnly) return;
     {   // a card behind the cross of five tiles
         const Rect l = LeafGuide(cr, DockSide_Left), r = LeafGuide(cr, DockSide_Right), t = LeafGuide(cr, DockSide_Top), b = LeafGuide(cr, DockSide_Bottom);
@@ -303,7 +333,8 @@ void DockSpace(Rect area) {
     ApplyDockNodeEdits();   // writes ported code made to dock-node snapshots since the last frame
     Ctx& c = C();
     const long long frame = GetFrameCount();
-    if (c.spaceFrame != frame - 1 && c.spaceFrame != frame) { c.kind = Ctx::None; c.drop = DockDropInfo(); }   // the dock was not drawn last frame
+    if (c.spaceFrame != frame - 1 && c.spaceFrame != frame) { c.kind = Ctx::None; c.drop = DockDropInfo(); c.runFrames = 0; }   // the dock was not drawn last frame
+    if (c.spaceFrame != frame) ++c.runFrames;
     c.spaceFrame = frame;
     c.closed.clear();
     c.floatPrev.swap(c.floatCur);
@@ -365,6 +396,7 @@ void DockSpace(Rect area) {
         if (!done) for (const DockLayout::Node& n : c.layout.Nodes()) {
             if (!n.IsSplit()) continue;
             Rect s = c.layout.SplitterRect(n.id);
+            if (s.w <= 0.0f || s.h <= 0.0f) continue;   // a half with no room: nothing to drag
             if (n.horizontal) { s.x -= 2.0f; s.w += 4.0f; } else { s.y -= 2.0f; s.h += 4.0f; }
             if (In(s, m)) {
                 c.kind = Ctx::Splitter; c.splitNode = n.id;
@@ -393,10 +425,14 @@ void DockSpace(Rect area) {
                 const Rect strip{n->rect.x, n->rect.y - 4.0f, n->rect.w, c.tabH + 8.0f};
                 if (In(strip, m)) {
                     c.moving = true;
-                    int idx = 0;
-                    // count tabs whose centre is left of the pointer, not counting the dragged one
-                    for (const TabRect& t : c.tabs) if (t.node == n->id && t.name != c.dragWin && t.r.x + t.r.w * 0.5f < m.x) ++idx;
-                    c.layout.MoveTab(c.dragWin, idx);
+                    // the shown tabs (not the dragged one) whose centre is left of the pointer: the dragged tab goes after them. The leaf may also
+                    // hold tabs of windows not drawn now (no tab on screen), so the place is found among the leaf's tabs, not counted on screen.
+                    std::vector<std::string> others, rest;
+                    int k = 0;
+                    for (const TabRect& t : c.tabs) if (t.node == n->id && t.name != c.dragWin) { others.push_back(t.name); if (t.r.x + t.r.w * 0.5f < m.x) ++k; }
+                    for (const std::string& t : n->tabs) if (t != c.dragWin) rest.push_back(t);
+                    auto at = [&](const std::string& w) { return (int)(std::find(rest.begin(), rest.end(), w) - rest.begin()); };
+                    if (!others.empty()) c.layout.MoveTab(c.dragWin, k < (int)others.size() ? at(others[(size_t)k]) : at(others.back()) + 1);
                     Rebuild(c);
                 } else {   // pulled out of the strip: a drag that docks or floats on release; the window stays where it is until then
                     const Rect cr = c.layout.ContentRect(n->id);
@@ -418,17 +454,18 @@ void DockSpace(Rect area) {
         else {
             DockDropInfo d = underFloat ? DockDropInfo() : EvalDrop(c, m);
             // its own leaf, when it is that leaf's only tab, is no target (docking there changes nothing)
-            if (d.active && !d.rootEdge && d.node == own->id && own->tabs.size() <= 1) d = DockDropInfo();
+            const bool alone = c.VisibleTabs(*own) <= 1;   // the only tab the person sees in its leaf (closed panels' tabs are not shown)
+            if (d.active && !d.rootEdge && d.node == own->id && alone) d = DockDropInfo();
             if (!down) {
                 if (released) {
                     if (d.active) { if (d.rootEdge) c.layout.DockRoot(c.dragWin, d.side); else c.layout.Dock(c.dragWin, d.node, d.side); }
-                    else if (!(In(own->rect, m) && own->tabs.size() <= 1)) c.layout.Float(c.dragWin, Rect{m.x - c.grab.x, m.y - c.grab.y, c.dragSize.x, c.dragSize.y});
+                    else if (!(In(own->rect, m) && alone)) c.layout.Float(c.dragWin, Rect{m.x - c.grab.x, m.y - c.grab.y, c.dragSize.x, c.dragSize.y});
                     Rebuild(c);
                 }
                 c.kind = Ctx::None;
             } else {
                 c.drop = d;
-                if (!d.active && !(In(own->rect, m) && own->tabs.size() <= 1)) { c.drop.floats = true; c.drop.preview = Rect{m.x - c.grab.x, m.y - c.grab.y, c.dragSize.x, c.dragSize.y}; }
+                if (!d.active && !(In(own->rect, m) && alone)) { c.drop.floats = true; c.drop.preview = Rect{m.x - c.grab.x, m.y - c.grab.y, c.dragSize.x, c.dragSize.y}; }
                 c.drop.window = c.dragWin; c.drop.fromTab = true;
             }
         }
@@ -455,16 +492,23 @@ void DockSpace(Rect area) {
     const DrawList& dl = GetWindowDrawList();
     const Color32 panel = GetColorU32(Col_Panel), track = GetColorU32(Col_Track), emptyBg = GetColorU32(Col_DockingEmptyBg), border = GetColorU32(Col_Border), acc = GetColorU32(Col_Accent);
     const Color32 dim = GetColorU32(Col_Text, 0.62f), txt = GetColorU32(Col_Text);
+    const char* dropHint = "Drop windows here";
+    if (!c.layout.Shown(c.layout.Root()) && c.area.w > 0.0f && c.area.h > 0.0f) {   // every window of the dock is closed: an empty dock space
+        const Rect& r = c.area;
+        dl.AddRectFilled(V(r.x, r.y), V(r.x + r.w, r.y + r.h), emptyBg);
+        const Vec2 ts = CalcTextSize(dropHint);
+        dl.AddText(V(r.x + (r.w - ts.x) * 0.5f, r.y + (r.h - ts.y) * 0.5f), dim, dropHint);
+    }
     for (const DockLayout::Node& n : c.layout.Nodes()) {
         if (n.IsSplit()) continue;
         const Rect& r = n.rect;
+        if (r.w <= 0.0f || r.h <= 0.0f) continue;   // no room (none of its windows is drawn)
         dl.AddRectFilled(V(r.x, r.y), V(r.x + r.w, r.y + r.h), n.tabs.empty() ? emptyBg : panel);
         if (!n.noTabBar) dl.AddRectFilled(V(r.x, r.y), V(r.x + r.w, r.y + std::min(c.tabH, r.h)), track);
         dl.AddRect(V(r.x, r.y), V(r.x + r.w, r.y + r.h), border);
         if (n.tabs.empty()) {
-            const char* hint = "Drop windows here";
-            const Vec2 ts = CalcTextSize(hint);
-            dl.AddText(V(r.x + (r.w - ts.x) * 0.5f, r.y + (r.h - ts.y) * 0.5f), dim, hint);
+            const Vec2 ts = CalcTextSize(dropHint);
+            dl.AddText(V(r.x + (r.w - ts.x) * 0.5f, r.y + (r.h - ts.y) * 0.5f), dim, dropHint);
         }
     }
     {   // where each tab is drawn: a tab held and moved along its strip follows the pointer (where it was grabbed, kept inside the strip);
@@ -521,12 +565,27 @@ void DockSpace(Rect area) {
         }
     }
     // the layout may have changed from a tab click; the content rectangles do not move, so no rebuild is needed
+    {   // hover is armed by a pointer move made while the splitters stood still (see Ctx::hoverArmed)
+        std::vector<Rect> now;
+        for (const DockLayout::Node& n : c.layout.Nodes()) if (n.IsSplit()) now.push_back(c.layout.SplitterRect(n.id));
+        bool same = now.size() == c.lastSplitters.size();
+        for (size_t i = 0; same && i < now.size(); ++i) {
+            const Rect& p = now[i]; const Rect& q = c.lastSplitters[i];
+            same = p.x == q.x && p.y == q.y && p.w == q.w && p.h == q.h;
+        }
+        const bool moved = m.x != c.lastMouse.x || m.y != c.lastMouse.y;
+        if (!same && c.kind != Ctx::Splitter) c.hoverArmed = false;
+        else if (moved) c.hoverArmed = true;
+        c.lastSplitters.swap(now);
+        c.lastMouse = m;
+    }
     for (const DockLayout::Node& n : c.layout.Nodes()) {
         if (!n.IsSplit()) continue;
         const Rect s = c.layout.SplitterRect(n.id);
+        if (s.w <= 0.0f || s.h <= 0.0f) continue;   // a half with no room: no splitter
         Rect hot = s;
         if (n.horizontal) { hot.x -= 2.0f; hot.w += 4.0f; } else { hot.y -= 2.0f; hot.h += 4.0f; }
-        const bool over = (c.kind == Ctx::None && !underFloat && In(hot, m)) || (c.kind == Ctx::Splitter && c.splitNode == n.id);
+        const bool over = (c.kind == Ctx::None && !underFloat && c.hoverArmed && In(hot, m)) || (c.kind == Ctx::Splitter && c.splitNode == n.id);
         dl.AddRectFilled(V(s.x, s.y), V(s.x + s.w, s.y + s.h), over ? acc : border);
         if (over) SetMouseCursor(n.horizontal ? MouseCursor_ResizeEW : MouseCursor_ResizeNS);
     }
@@ -550,7 +609,7 @@ bool DockBegin(const char* title, bool* p_open, int flags) {
         return false;
     }
     if (p_open && !*p_open) { DockBuilderDropNext(); return false; }
-    c.seen[name] = GetFrameCount();   // submitted this frame: it has a tab
+    c.seen[Ctx::SeenKey(name)] = GetFrameCount();   // submitted this frame: it has a tab
     DockBuilderApplyNext(name);   // SetNextWindowDockID
     if (!c.layout.Contains(name)) ReturnHome(c, name);
     if (!c.layout.Contains(name)) {
@@ -561,6 +620,9 @@ bool DockBegin(const char* title, bool* p_open, int flags) {
     if (node) {
         const DockLayout::Node* n = c.layout.Find(node);
         if (!n || n->tabs.empty() || n->tabs[(size_t)n->active] != name) return false;   // not the chosen tab
+        // drawn again into a leaf that has no room this frame: it gets its room (and its tab) at the next DockSpace. Not laid out again here:
+        // the windows begun before it this frame would keep the old places and overlap it for a frame
+        if (n->hidden) return false;
         const Rect r = c.layout.ContentRect(node);
         SetNextWindowPos(V(r.x, r.y), Cond_Always);
         SetNextWindowSize(V(std::max(1.0f, r.w), std::max(1.0f, r.h)), Cond_Always);
@@ -624,7 +686,7 @@ void SetDockTrailingReserve(int leaf, float width) {
 Rect GetDockStripRect(int leaf) {
     const Ctx& c = C();
     const DockLayout::Node* n = c.layout.Find(leaf);
-    if (!n || n->IsSplit() || n->noTabBar || n->tabs.empty()) return Rect{};
+    if (!n || n->IsSplit() || n->noTabBar || n->tabs.empty() || n->rect.w <= 0.0f || n->rect.h <= 0.0f) return Rect{};
     return Rect{n->rect.x, n->rect.y, n->rect.w, std::min(c.tabH, n->rect.h)};
 }
 

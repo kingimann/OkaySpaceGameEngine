@@ -64,9 +64,10 @@ namespace {
 const std::vector<CommandHelp>& ProjectCommands() {
     static const std::vector<CommandHelp> c = {
         {"info", "okay project info [--json]", "The project's name, folder, engine version, game version and scenes.", ""},
-        {"upgrade", "okay project upgrade", "Upgrade an older project to this engine version (a backup is made first).",
-         "The editor's own upgrade: the whole project is copied beside it first, every scene and prefab is checked,\n"
-         "then rewritten; if anything fails the files are put back."},
+        {"upgrade", "okay project upgrade", "Upgrade a project in an older project format to this engine's (a backup is made first).",
+         "The editor's own upgrade, decided on the project format (project_format= in project.okayproj), not the version:\n"
+         "another engine version of the same format needs nothing. Otherwise the project is copied beside it first, every\n"
+         "scene and prefab is checked, then rewritten; if anything fails the files are put back."},
         {"settings", "okay project settings [get <key> | set <key> <value>]", "Show, read or change a project setting.",
          "Without get or set it lists every setting (project.okayproj). Lines okay does not know are kept."},
     };

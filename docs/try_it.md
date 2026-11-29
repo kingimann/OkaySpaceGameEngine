@@ -102,6 +102,7 @@ release job or the installer build for this change.
 | fast1 | Fast release: one workflow dispatch, no version-bump PR | GitHub: Actions > "Fast release" > Run workflow (tick dry_run first); a change adds `dist/changelog.d/<id>.txt` | Built and tested offline with fake data; never run on GitHub; off until `FAST_RELEASE_ENABLED=1` |
 | hygiene1 | Account address and key in one config file; no built programs in git | Nothing to open: build or release as usual, optional key rotation in Supabase | Verified on Linux (tests, configure); no release or Windows run |
 | input | Input upgrade: input playground, rumble patterns, vibration setting, key positions (AZERTY) | Editor: File > Open, `examples\input\input_playground.okayscene`, then Play | Tested headless on Linux; nothing run on Windows or with a real controller or AZERTY keyboard |
+| names1 | Plain part names: Physics Body instead of Rigidbody3D, Add Part in 14 groups, Basic settings first, Show technical names | Editor > select an object > the Inspector panel | Built and tested headless; not yet seen in a window or on Windows |
 | okayui-freeze | OkayUI Inspector: every component answers clicks again; the slow-frame log | Editor with Settings > Experimental "OkayUI screens" + "OkayUI Inspector" on; `okay_editor_perf.log` beside `OkayEngine.exe` | Fixed and verified on Linux; Windows unverified |
 | one-controller | One Player Controller for first and third person; no Humanoid or separate First and Third Person entries | Editor: GameObject > Player, Add Component > Gameplay, File > New Project (First and Third Person) | Tests run on Linux only; not run in a real editor or on Windows |
 | one-input | One input system: one action table and one rebinding store for the built-in controllers, scripts (`action*` and `ia_*`), both Controls screens and local players | Editor: File > Open `examples\input\input_playground.okayscene`, Play, press 6 (station E); or a scene with GameObject > Player and GameObject > UI > Layout & Overlays > Keybind Field (Input Action = Jump) | Tested headless on Linux (30 input, UI and controller suites); nothing run on Windows, in a real editor window or with a real controller |
@@ -109,6 +110,7 @@ release job or the installer build for this change.
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pe1 | Physics: one physics path (our own physics engine core runs every 3D scene), ball and cone-twist joints with drives | Open `examples\physics_engine\physics_engine.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; the editor menus and the feel on Windows are unverified |
 | pm1 | Physics Material: how a surface feels (14 presets, .okayphysmat files, Physics Surface component) | Open `examples\physics_materials\physics_materials.okayscene` and press Play; or select an object, Add Component > Physics 3D > Physics Surface | Tested headless on Linux; the Inspector rows were compiled, not opened |
+| projfmt | Project format: no upgrade question and no backup copy after an editor update | Open any older project; File > Project Upgrade...; example `examples\old_project` | Tested headless (project_version, project_upgrade, editor_hooks, templates_work); the editor window and Windows not run |
 | pt1 | Physics toys: Conveyor Belt, Force Field, Gravity Zone, Turntable, Moving Platform, Explosion, Breakable | Open `examples\physics_toys\physics_toys.okayscene` and press Play; Add Component > Physics 3D | Tested headless on Linux; menu entry under GameObject not built |
 | pu1 | Physics upgrade: steady towers at any step rate, fast bodies, heavy ropes, callbacks that set speed | Open `examples\physics\physics_upgrade.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; nothing run on Windows or on a screen |
 | security-sec1 | Security plan SEC1: script file paths, update signature status, relay caps, reactions SQL | examples\security_paths\script_paths.okayscene (Play, read Console); Settings > About and Help > About line; SQL and relay are owner steps | Tests on Linux only; editor/launcher lines not run; nothing on Windows or real Supabase |
@@ -1502,12 +1504,12 @@ have, so the page and the clipboard line were not seen. The software renderer wa
 **Steps.**
 1. Copy the folder `examples\old_project` somewhere you can write (for example your Desktop). It is a small project made by an old version (`engine_version=2.1.0`).
 2. In the launcher, open the Projects page and use "Open a project folder" on the copy. The card shows an "older" badge.
-3. The editor opens and asks to upgrade. Press **Upgrade**, wait for "Done", press **Continue**.
+3. The editor opens it without a question (since entry `projfmt`, an older version in the same project format needs no upgrade). Save once (Ctrl+S).
 4. Go back to the launcher window (leave it open the whole time). Within about a second the card's version changes to this editor's version and the "older" badge goes away.
-5. In the editor open **File > Project Upgrade...**. It says "Up to date." Close the editor and press Open on the card again: no question is asked.
+5. In the editor open **File > Project Upgrade...**. It says "Up to date: same project format." Close the editor and press Open on the card again: no question is asked.
 6. Optional: open a scene from another folder (File > Open), then File > Project Upgrade... Before the fix this did nothing or touched the wrong project. It now works on the project shown in the Project panel.
 
-**What you should see.** The card, the "Last saved by" line in the upgrade window and the next Open all agree, with no restart of the launcher. A backup folder "old_project (backup v2.1.0)" appears next to the project.
+**What you should see.** The card, the "Last saved with" line in the upgrade window and the next Open all agree, with no restart of the launcher. No backup folder appears (a backup is made only before a project format upgrade).
 
 **Status.** The version logic is covered by tests that run on the build machine (`test_project_version`, `test_project_upgrade`, `test_project_state`). The launcher and editor windows were not run here and Windows was not run: unverified.
 
@@ -1924,6 +1926,37 @@ What changes for you:
 
 **Status.** Tested headless on Linux (`input_deep`, `input_playground`; the playground test presses H, 0 and K and renders a software picture). Unverified: Windows, a real controller (rumble was only checked as the request the host takes), a real AZERTY keyboard. No Settings-screen toggle yet.
 
+## names1. Plain part names, Basic settings and the Advanced section
+
+Branch `claude/component-names-1`. Not in a release yet. Guide: [component_names.md](../editor/component_names.md).
+
+Only the words people read change. Class names, the names written in scene, prefab and project files, and script
+names do not change, so old games and saved scenes open and save exactly as before.
+
+1. Open the editor (`Tools\OkayEngine.exe`), make a new 3D scene (File > New 3D Scene) and select the cube.
+2. Look at the part headers in the Inspector panel (the panel's own title is not renamed yet). The parts show plain
+   names: the transform section reads **Position, Rotation & Size**. A script keeps its file name in the header
+   ("Script (Door)"). Hover a header: the tooltip says what the part does, gives an example, and ends
+   with "Technical name: ..." and the old names.
+3. Click **+ Add Part** (was Add Component). The groups on the left are Shapes & Looks, Lights & Camera, Physics,
+   Characters & Movement, Animation, Sound, Effects & Weather, World & Terrain, Screen & Menus (UI), Game Rules
+   (No-Code), Items, Stats & Quests, Online Play, Scripts, Tools & Advanced (plus Recent).
+4. Type `rigidbody` in the search box: **Physics Body** is listed. Type `physics body`: the same row. Type
+   `audio source`: **Sound Player**. Add the Physics Body.
+5. The Physics Body shows five settings (Moves By, Weight, Gravity Strength, Bounciness, Grip) and a closed row
+   **Advanced (all settings)**. Click it: the part's full panel appears. Select another object with a Physics Body: its Advanced row
+   is open too (it is remembered per part type). Close and reopen the editor: still open.
+6. Tick **Show technical names** next to Lock Inspector at the top of the panel: headers, field labels and Add Part show the engine's
+   own names again (Rigidbody3D, gravityScale). Untick it to go back. The choice is saved.
+7. Save the scene, close it and open it again: everything is where it was. Open the `.okayscene` file in a text editor:
+   it still says `Rigidbody3D`, not "Physics Body".
+
+**Checks run for this change** (Linux, headless): see the "Checks" section of
+[component_names.md](../editor/component_names.md) for the tests, their exact counts and the scene byte check.
+
+**Not seen:** the editor was not run in a window for this change and not on Windows; steps 2 to 7 above are what the
+code does, not something a person has clicked through yet.
+
 ## okay-build: our own replacement for CMake (not part of the Windows release; Linux checkout only, off by default)
 
 CMake stays the default build. okay-build is a second way to build the engine that does not need CMake or Ninja. Nothing in the release
@@ -2199,6 +2232,25 @@ on a pad of that material: it bounces high on Trampoline and Bouncy Ball, hardly
 **Status.** Tested headless on Linux (`tests/test_physics_materials.cpp`: file round trip, presets, ice slides / rubber holds, still grip, bounce height, density to mass, change at run time,
 contact reports the material pair, mud slows). Unverified: the editor (the Physics Surface Inspector row comes from the generic property list; the dropdown of presets and the "+ New material" button are
 NOT built yet: type the name), Windows, the character controller and vehicles do not yet read the ground material.
+
+## projfmt. Project format: no upgrade question and no backup copy after an editor update
+
+**What it is.** Projects now carry a project format number (`project_format=1` in `ProjectSettings/project.okayproj`), separate from the version that last saved them. The editor asks to upgrade only when the FORMAT is older, so an editor update no longer asks, and no longer makes a full "(backup v...)" copy of the project every time. Old projects (no format line) are format 1, worked out from the version that saved them. The old backup folders are kept and listed, and are deleted only when you say so. Design: `docs/editor/project_upgrade.md` (step 1).
+
+**Steps.**
+1. Copy `examples\old_project` somewhere you can write (it was made by `2.1.0`), or use one of your own projects that already has "(backup v...)" folders next to it.
+2. Open it from the launcher ("Open a project folder", or its card).
+3. File > Project Upgrade...
+4. In "Backups next to this project", press **Delete...** on one old backup, then **Cancel**; then **Delete...** again and **Delete**.
+
+**What you should see.**
+- Step 2: the project opens at once. No "Project version" question, and no new "(backup v...)" folder appears next to it.
+- After you save (Ctrl+S), `ProjectSettings\project.okayproj` holds `engine_version=<this version>` and `project_format=1`.
+- Step 3: "Project format 1", "Up to date: same project format. Nothing to upgrade, and no backup is needed.", and the Upgrade button greyed out. Old backup folders are listed with their file count and size.
+- Step 4: Cancel keeps the folder; Delete removes that one folder (the project is untouched). A folder you named "(backup ...)" yourself can't be deleted from here.
+- The launcher card may still show an "older" badge: badges by format are a later step.
+
+**Status.** Tested on the build machine only (`test_project_version`, `test_project_upgrade`, `test_editor_hooks`, `test_templates_work`). The editor window was compiled, not seen; Windows was not run; no real old project of the owner was opened. A project in an older format can't be tried on a release yet: no format bump exists (every release writes format 1), so the upgrade question only appears in the tests.
 
 ## pt1. Physics toys: ready-made physics for no-code games
 

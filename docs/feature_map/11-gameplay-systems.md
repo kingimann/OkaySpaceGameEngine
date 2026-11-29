@@ -113,7 +113,7 @@ No open PR touches this area.
   - 11.5.5 Builder Mode - `Components/BuilderMode` - developer tool: drop primitives or stamp prefabs, rotate and scale, save the assembly as a `.okayprefab`
 - **Code:** `Components/BuildMode`, `Components/Buildable`, `Components/LogicLinks`, `Components/StructureBuilder`, `Components/BuildPiece`, `Components/BlockBuilder`, `Components/BuilderMode`, `editor/main.cpp` (build inspectors)
 - **API:** `BuildMode`, `Buildable`, `BuildPaletteItem`, `BuildCreation`, `LogicSource`, `LogicTarget`, `StructureBuilder`, `BuildPiece`, `BlockBuilder`, `BuilderMode`, script `build_enter`, `build_exit`, `build_toggle`, `on_object_placed`, `fire_output`, Actions step `fire_output`, `LogicSource::IoLink`, `FireOutput`
-- **Editor:** Add Component > Gameplay rows "Build Mode (players build + wire)", "Buildable (players may edit)", Logic Source (with an I/O Links list: Add, Test, Remove, broken-target warning), Logic Target, "Block Builder (voxel)", "Structure Builder (Rust-style)"; Builder Mode is toggled in Play from the editor
+- **Editor:** Add Component > Gameplay rows "Build Mode (players build + wire)", "Buildable (players may edit)", Logic Source (with an I/O Links list: Add, Test, Remove, broken-target warning), Logic Target, "Block Builder (voxel)", "Base Builder" (was Structure Builder); Builder Mode is toggled in Play from the editor
 - **Docs:** `docs/gameplay/build_mode.md`
 - **Tests:** `build_mode`, `io_links`, `structure_builder`, `block_builder`, `builder_mode`, `inventory_build_charge`
 - **Status:** Works - BuildMode.hpp, Buildable.hpp, LogicLinks.hpp and the other builder headers read; placement, undo, links and charging for pieces covered by `build_mode`, `structure_builder` and `inventory_build_charge`

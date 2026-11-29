@@ -26,7 +26,7 @@ Every step below extends one of these. None is copied or replaced by a second ve
 | Menus as data, with tips and "why greyed" reasons | `editor/MenuBarModel.hpp`, `editor/MenuEntriesUI.hpp`, test `menu_bar_model` | New labels and the new top menus are a data change here. Item ids stay. |
 | Menu audit and map | `docs/editor/editor_menus.md` | Updated with the new map in the menus PR. |
 | Automation ops keyed by menu id | `editor/AutomationOps.*`, `InstallAutomationOpHooks` (`editor/main.cpp:44072`) | Ids do not change, so agents and scripts keep working. |
-| Plain-words rule and banned-word check | `editor/VisualScriptGlossary.hpp`, `editor/VisualScriptPlain.hpp`, `editor/VisualScriptPlainWords.hpp`, `docs/visual_scripting_naming.md` | The same check runs over editor labels and tooltips. Words are reused ("object", "saved object", "block"). |
+| Plain-words rule and banned-word check | `editor/VisualScriptGlossary.hpp`, `editor/VisualScriptPlain.hpp`, `editor/VisualScriptPlainWords.hpp`, `docs/visual_scripting_naming.md` | The same check runs over editor labels and tooltips. Words are reused ("object", "object template", "block"). |
 | Beginner layer pattern with a click-count table | `editor/ModelingEasy.hpp` (tool catalogue, one-sentence tips, "What do I click next?", click counts for eight jobs) | Section 6 uses the same click-count-table-plus-test pattern for the whole editor. |
 | Field tooltips from the registry | `oked::FieldTip`, `SetTipComponent` (`editor/InspectorPanel.cpp:519`), `FieldTooltip` (`editor/InspectorModel.cpp:573`) | Stays the one way a field gets its tooltip; its text comes from the shared table. |
 | Simple / Advanced / Hidden level per property | `PropertyLevel` in `engine/include/okay/Scene/Properties.hpp:122` (not read by the editor yet) | The "More settings" fold-out reads it (filled in by the component-names table). |
@@ -136,24 +136,25 @@ in `MenuBarModel.hpp` use those shown words in their labels; menu-specific tip s
 test runs the same plain-words check over both. Every row keeps the old word in "also called", so the command search
 finds a setting by either name and the tooltip ends with "(also called Inspector)" for people who know other engines.
 
-Words picked from the Visual Script word list where it already has one (object, saved object), so the editor and the
-Visual Script window never use two words for one thing.
+Words picked from the Visual Script word list where it already has one (object), so the editor and the Visual Script
+window never use two words for one thing. The owner chose the final words on 2026-11-29 (marked in the table below);
+they are the `word` rows of `engine/src/Scene/DisplayNamesTable.cpp`.
 
 | Shown today | Shown instead | Tooltip (plain, under 20 words) |
 |---|---|---|
-| GameObject (menu, labels) | Object | A thing in your scene: a box, a player, a light, a sound. |
-| Hierarchy | Objects | Every object in this scene. Drag one onto another to put it inside. |
-| Inspector | Settings | Change the selected object here. With nothing selected, it shows the scene's sky and light. |
-| Transform (section) | Position, Turn and Size | Where the object is, which way it faces and how big it is. |
-| Component | Part | One piece of what an object does: how it looks, moves, sounds or reacts. |
-| Add Component | Add Part | Give this object something new to do: physics, sound, a script, a light. |
-| Prefab | Saved Object | An object you saved to reuse. Change it once and every copy changes. |
-| Save as Prefab | Save for Reuse | Keep this object in your files so you can place copies of it anywhere. |
-| Instantiate Prefab | Place Saved Object | Put a copy of a saved object into the scene. |
-| Prefab mode / Open Prefab | Edit Saved Object | Change the saved object itself; every copy follows. |
+| GameObject (menu, labels) | Object (decided by the owner, 2026-11-29) | A thing in your scene: a box, a player, a light, a sound. |
+| Hierarchy | Objects (decided by the owner, 2026-11-29) | Every object in this scene. Drag one onto another to put it inside. |
+| Inspector | Object Settings (decided by the owner, 2026-11-29) | Change the selected object here. With nothing selected, it shows the scene's sky and light. |
+| Transform (section) | Position, Rotation & Size (decided by the owner, 2026-11-29) | Where the object is, which way it faces and how big it is. |
+| Component | Part (decided by the owner, 2026-11-29) | One piece of what an object does: how it looks, moves, sounds or reacts. |
+| Add Component | Add Part (decided by the owner, 2026-11-29) | Give this object something new to do: physics, sound, a script, a light. |
+| Prefab | Object Template (decided by the owner, 2026-11-29) | An object you saved to reuse. Change it once and every copy changes. |
+| Save as Prefab | Save as Object Template | Keep this object in your files so you can place copies of it anywhere. |
+| Instantiate Prefab | Place Object Template | Put a copy of an object template into the scene. |
+| Prefab mode / Open Prefab | Edit Object Template | Change the template itself; every copy follows. |
 | Tag | Tag | A word you give objects so scripts can find them, for example "Enemy". |
 | Layer | Layer (under More settings) | Which group the object is in, for cameras and collisions. Most games never change it. |
-| Static | Never moves | Tick when this object stays still. The game can then draw its light and shadows faster. |
+| Static | Fixed Object (decided by the owner, 2026-11-29) | Tick when this object never moves. The game can then draw its light and shadows faster. |
 | Lock (object) | Lock | Stops clicks in the scene from picking this object. |
 | Lock Inspector | Pin | Keep showing this object here even when you select another. |
 | Active (checkbox, eye) | Show | Untick to hide and switch off this object while the game runs. |
@@ -163,11 +164,11 @@ Visual Script window never use two words for one thing.
 | Play / Stop | Play / Stop | Try your game right here. Stop puts everything back. |
 | Pause | Pause | Freeze the game while it runs, to look around. |
 | Step | One Step | Run the game for one moment, then pause again. |
-| Build, Build Game | Export Game | Make a game file other people can play without the editor. |
+| Build, Build Game | Export Game (decided by the owner, 2026-11-29) | Make a game file other people can play without the editor. |
 | Build Settings | Export Settings | Name, icon, window size and where the exported game goes. |
-| Assets, Project (panel) | Files | Your pictures, sounds, models and scripts. Drag one into the scene to use it. |
+| Assets, Project (panel) | Files (decided by the owner, 2026-11-29) | Your pictures, sounds, models and scripts. Drag one into the scene to use it. |
 | Assets folder (on disk) | Assets folder (unchanged) | The folder inside your project that holds your files. |
-| Console | Messages | What the game and the editor have to tell you, including mistakes. |
+| Console | Messages (decided by the owner, 2026-11-29) | What the game and the editor have to tell you, including mistakes. |
 | Problems | Problems | Things that will stop your game from working, with what to do. |
 | Project Settings | Game Settings | Settings for the whole game: name, screen, physics, controls. |
 | Lighting (window) | Sky and Light | The sky, sunlight, fog and the look of the whole scene. |
@@ -316,7 +317,7 @@ Brush, Sparkle, Import, PanelLeft, and the 19 Hierarchy kinds. New ones:
 | Visual Script | two small blocks joined by a curve |
 | Animation | three dots in a row, getting bigger (motion) |
 | Terrain | two mountain peaks |
-| Saved Object | a small cube with a tick on one corner |
+| Object Template | a small cube with a tick on one corner |
 | Keyboard | a rounded rectangle with a row of small squares |
 
 Each icon is a function of a centre, a size and a colour, so it is sharp at 100 % and 150 % (it draws lines and fills,
@@ -330,7 +331,7 @@ stars on a dark tile), drawn at bar height with the same shapes, not a cube.
 - Not Unity's centred Play / Pause / Step trio, its tool strip at the top left of the scene view, its "Add Component"
   button at the bottom of the Inspector, or its play-mode tint of the whole editor.
 - Not Unity's names in the UI: GameObject, Prefab, Inspector, Hierarchy, Rigidbody, Mesh Renderer, Cinemachine.
-- Not Unreal's names: Blueprint (do not use it for Saved Object), Details (panel), Chaos (physics), Content Browser.
+- Not Unreal's names: Blueprint (do not use it for Object Template), Details (panel), Chaos (physics), Content Browser.
 - Not Godot's top-centre workspace switcher (2D / 3D / Script tabs in the title bar).
 - Not a cube as the program mark (Unity's logo is a cube).
 - A left icon strip exists in many programs (code editors, design tools); it is a common pattern, not one product's look.
@@ -347,7 +348,7 @@ kind through the existing `HierKindWords` / `HierKindIcon` rules, so there is on
 | Context | Tool pill in the World view | Settings panel shows |
 |---|---|---|
 | Nothing selected | Add, Zoom To (scene), 2D/3D | the scene: Sky and Light (the Lighting window's first sections), the scene's name; a short "Click an object, or press + to add one" line |
-| A 3D object | Move, Turn, Size, Snap, Zoom To; World / Object axes in "..." | Show, Name, Tag; Position, Turn and Size; each Part's basic fields; Add Part |
+| A 3D object | Move, Turn, Size, Snap, Zoom To; World / Object axes in "..." | Show, Name, Tag; Position, Rotation & Size; each Part's basic fields; Add Part |
 | A 2D sprite or tile map | Move, Turn, Size, Snap, Zoom To | as above with the Sprite Part first; Paint Tiles when a tile map |
 | A light | Move, Turn, Zoom To | Light Part first (colour, brightness, kind), its shadows under More settings |
 | A camera | Move, Turn, Zoom To, "Look through" (Align camera to view, exists) | Camera Part first, the Camera Director Parts under it |
@@ -376,7 +377,7 @@ General rule only; the per-Part split is the component-names agent's job (their 
 5. One preference, **Edit > Editor Look > Show all settings**, opens every fold-out at once for advanced users.
 6. A field whose value differs from its default shows a dot on the fold-out's title, so nothing changed is hidden away
    unseen.
-7. The object header shows Show, Name and Tag. Layer, Never moves, Lock and Save for Reuse move to the header's "..."
+7. The object header shows Show, Name and Tag. Layer, Fixed Object, Lock and Save as Object Template move to the header's "..."
    menu (Save for Reuse is also in the right-click menu, where it is today).
 8. Buttons that act (shape operations, Material Save / Load, Add Physics) leave the field list: they go into the Part's
    "..." menu and, where it is a common task, into the quick actions row (section 6).
@@ -389,7 +390,7 @@ Item ids do not change; only labels and the place in the tree. Counts are first-
 |---|---|---|
 | File | 9 | New Scene > (2D, 3D), Open Scene..., Open Recent >, Save, Save As..., Examples >, Export Game... (Ctrl+B), More > (Save Project, New Project..., Open Project..., Update Project..., Bring In a Model..., Add Scene Into This One..., Autosave >), Quit |
 | Edit | 10 | Undo, Redo, Cut, Copy, Paste, Duplicate, Delete, Select > (All, None), Find anything... (Ctrl+K), Editor Look > (Dark, Light, Look and spacing..., Show all settings) |
-| Add (was GameObject) | 12 | Empty Object, Group, 3D Shape >, 2D >, Player >, Vehicle >, Light >, Camera >, Sound >, Effects >, Screen >, Saved Object..., More > (Empty Object Inside, Make Many Copies..., Snap to Grid) |
+| Add (was GameObject) | 12 | Empty Object, Group, 3D Shape >, 2D >, Player >, Vehicle >, Light >, Camera >, Sound >, Effects >, Screen >, Object Template..., More > (Empty Object Inside, Make Many Copies..., Snap to Grid) |
 | View | 8 | Panels > (Objects, Settings, Files, Messages, Problems, Game, More panels > the other 13), Layout >, Zoom To (F), Show Only This (Shift+I), Edit Screen, Show in View >, Saved Views >, Quality and Speed > |
 | Tools (was View > Editors & Tools, Plugins) | 9 | Code Editor, Visual Script, Animation > (Animation, Animation States, Cutscenes), Characters > (Walkable Areas, Character Brain, Dialogue and Quests), Make > (Modeling, Picture Wrap, Sprite Painter), Screens > (Screen Editor, Screen Gallery, Screen Theme), Game Data > (Items Loot and Recipes, Weapons, Input Actions, Languages), Add-ons >, Connect Claude, Game Settings... |
 | Help | 6 | Keyboard Shortcuts, Scripting Reference, Find anything..., Check for Updates..., Report a Problem..., About OkaySpace |
@@ -526,7 +527,7 @@ rename):
 | "Structure Builder (Rust-style)" (a game name) | `editor/main.cpp:28321` | trademark | Shown as "Structure Builder" |
 | "Mixamo", "Blender's ...", "World Machine / Gaea / Photoshop" in tips | `editor/main.cpp:7686, 7938, 17360, 17539, 17937, 21682, 21791, 22285, 22766, 24494, 27360` | low: names used to say which files work (nominative use) | Kept where they say which files can be imported; removed where they name another program's feature as ours ("Blender's Blocks remesh") |
 | Unity's default layout, "GameObject", "Prefab", "Inspector", "Hierarchy", "Rigidbody" as UI words | section 1.3, 2 | trade dress / look-alike, not a registered right we know of | Replaced by our layout and words (sections 2 and 3) |
-| "Blueprint" | not used | Unreal's term | Do not use it for Saved Object |
+| "Blueprint" | not used | Unreal's term | Do not use it for Object Template |
 
 New design in this note: written from the owner's request and from the editor's own code; no layout, icon, text or name
 copied from another product. The icons are simple shapes drawn in code. Left icon strips and bottom-centre tool bars are
@@ -536,11 +537,12 @@ common patterns, not one product's dress; no conflict found in them.
 
 | Question | Default used |
 |---|---|
-| Word for Prefab | **Saved Object** (the Visual Script word list already uses it). Other choice: Template. |
-| Word for Component | **Part**. Other choice: Feature. |
-| Word for the Inspector | **Settings**, and Project Settings becomes **Game Settings**. |
+| Word for Prefab | **Object Template** (decided by the owner, 2026-11-29). |
+| Word for Component | **Part**, Add Component becomes **Add Part** (decided by the owner, 2026-11-29). |
+| Word for the Inspector | **Object Settings** (decided by the owner, 2026-11-29). Project Settings: **Game Settings** (default, not decided). |
+| Word for the Hierarchy, GameObject, Transform, Assets, Console, Static | **Objects**, **Object**, **Position, Rotation & Size**, **Files**, **Messages**, **Fixed Object** (decided by the owner, 2026-11-29). |
 | Word for the Scene view | **World**; the file stays "Scene". Other choice: keep "Scene". |
-| Word for Build | **Export Game**. |
+| Word for Build | **Export Game** (decided by the owner, 2026-11-29). |
 | New default layout for people who already use the editor | Their saved arrangement is kept; the new layout is what Reset Layout and new installs get. The old one is the "Original" preset. |
 | One look for everyone, or a beginner / expert switch | One look with fold-outs that remember, plus **Show all settings** for experts. No second UI (rule 19d). |
 | Product names in tips (Mixamo, Blender) | Kept only where they say which files can be imported. |

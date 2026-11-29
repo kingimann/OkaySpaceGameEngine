@@ -1297,6 +1297,14 @@ target_include_directories(test_inspector_model PRIVATE ${PROJECT_SOURCE_DIR}/ed
 target_link_libraries(test_inspector_model PRIVATE okay::engine)
 add_test(NAME inspector_model COMMAND test_inspector_model)
 
+# The display names table (okay/Scene/DisplayNames.hpp): every addable part and Add Part row has a row, Basic settings, old
+# and new names in search, scenes and prefabs save byte for byte the same with and without the words, Advanced state.
+add_executable(test_display_names test_display_names.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+target_include_directories(test_display_names PRIVATE ${PROJECT_SOURCE_DIR}/editor)
+target_link_libraries(test_display_names PRIVATE okay::engine)
+target_compile_definitions(test_display_names PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME display_names COMMAND test_display_names)
+
 # The editor's undo (EditorState + SceneUndo.hpp on okay::UndoStack): every kind of edit does / undoes / redoes to the same scene text, merging, delete restores GUIDs, limits, new scene / Play, saved tracking.
 add_executable(test_editor_undo test_editor_undo.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
 target_include_directories(test_editor_undo PRIVATE ${PROJECT_SOURCE_DIR}/editor)
@@ -2929,6 +2937,9 @@ if(UNIX)
     # docs/sql/chat_invites.sql (client ids, chat limits, friends-only invites, game_invites) on a LOCAL Postgres, same opt-in.
     add_test(NAME chat_invites_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_chat_invites_sql.sh)
     set_tests_properties(chat_invites_sql PROPERTIES SKIP_RETURN_CODE 77)
+    # docs/sql/friend_extras.sql (mutual_friend_count) on a LOCAL Postgres, same opt-in.
+    add_test(NAME friend_extras_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_friend_extras_sql.sh)
+    set_tests_properties(friend_extras_sql PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 add_executable(test_tween test_tween.cpp)
@@ -5686,6 +5697,11 @@ target_compile_features(test_launcher_friends PRIVATE cxx_std_17)
 target_include_directories(test_launcher_friends PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/engine/include)
 target_compile_definitions(test_launcher_friends PRIVATE OKAY_LAUNCHER_MAIN="${CMAKE_SOURCE_DIR}/launcher/main.cpp")
 add_test(NAME launcher_friends COMMAND test_launcher_friends)
+# Message runs, the New messages divider and jump button, and friend notes (launcher/ChatTimeline.hpp).
+add_executable(test_chat_timeline test_chat_timeline.cpp)
+target_compile_features(test_chat_timeline PRIVATE cxx_std_17)
+target_include_directories(test_chat_timeline PRIVATE ${CMAKE_SOURCE_DIR}/launcher)
+add_test(NAME chat_timeline COMMAND test_chat_timeline)
 set_tests_properties(launcher_friends PROPERTIES TIMEOUT 60)
 
 # Browser (page engine, engine/include/okay/Browser/): the HTML reader's trees, the CSS cascade, layout positions and line

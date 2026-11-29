@@ -70,7 +70,7 @@ model (`Core/Subtitles`, see 10.1 and 32.2) that audio does not feed yet.
 - **Status:** Works - AudioSource.hpp and MusicPlayer.hpp read (crossfade start and fades are in the headers); covered by `audio_music`, `audio`, `audio_stereo` (placement), `audio_stream` (the Stream option, Music Player streaming, save and load of the flag), `spatial_audio` (doppler ratio, occlusion, distance curve, stereo and stream still correct) and `vs_media` (visual-script music nodes)
 - **Open:** one listener (the main camera); Seek is C++ only (no script or visual-script call); the editor Add Component menu labels and script bindings for audio live in areas 15 and 13
 - **Related:** 7.1, 7.2, 10.1, 9.4
-- **Words:** AudioSource, MusicPlayer, music, playlist, crossfade, one-shot, footsteps, 3D sound, spatial, rolloff, min distance, max distance, fade in, fade out, pitch, pan
+- **Words:** AudioSource, Audio Source, Sound Player, MusicPlayer, Music Player, music, playlist, crossfade, one-shot, footsteps, 3D sound, spatial, rolloff, min distance, max distance, fade in, fade out, pitch, pan
 - **Seen as:** music cuts instead of crossfading; a sound does not get quieter with distance; a gunshot cuts off the previous one; sound plays from the start every time it should resume
 - **Ask me like:** "add footstep sounds that overlap"; "crossfade between two music tracks"
 

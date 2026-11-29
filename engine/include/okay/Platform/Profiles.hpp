@@ -63,6 +63,7 @@ struct ProfileBundle {
     std::vector<Achievement> achievements;   // their public unlocks (newest first)
     std::vector<WorkshopItem> games;         // their published Workshop items
     int  friends = -1;               // -1 = unknown
+    int  mutualFriends = -1;         // friends you have in common (docs/sql/friend_extras.sql); -1 = unknown or not set up yet: hidden
     // Follows (docs/sql/follows.sql): one-way, no request.
     bool followSupported = false;
     int  followers = -1, following = -1;
@@ -77,6 +78,14 @@ struct ProfileBundle {
 
 class Profiles {
 public:
+    /// A bare number from an rpc answer ("3"), or -1 when the answer is not a non-negative whole number.
+    static int ParseCount(const std::string& body) {
+        std::string t;
+        for (char c : body) if (!std::isspace((unsigned char)c)) t += c;
+        if (t.empty() || t.size() > 9) return -1;
+        for (char c : t) if (!std::isdigit((unsigned char)c)) return -1;
+        return (int)std::atol(t.c_str());
+    }
     explicit Profiles(okay::account::AccountService& acct) : acct_(acct) {}
 
     bool Available() const { return acct_.IsLoggedIn(); }
@@ -189,6 +198,11 @@ public:
         if (rc.ok) {
             std::string t = Trim(rc.body);
             if (!t.empty() && std::isdigit((unsigned char)t[0])) b.friends = (int)std::atol(t.c_str());
+        }
+        // Friends in common (docs/sql/friend_extras.sql): a number only; -1 and hidden until the SQL has been run.
+        if (!b.isMe && !MyId().empty()) {
+            auto rm = acct_.Db().Rpc("mutual_friend_count", "{\"p_uid\":" + JStr(uid) + "}");
+            if (rm.ok) b.mutualFriends = ParseCount(rm.body);
         }
         // Follows: counts, and whether we follow each other.
         auto rfc = acct_.Db().Rpc("follow_counts", "{\"p_uid\":" + JStr(uid) + "}");

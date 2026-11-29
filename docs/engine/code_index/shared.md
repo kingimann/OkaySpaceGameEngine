@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 76 headers, 1109 names.
+Back to the [code index](../code_index.md). 76 headers, 1125 names.
 
 ## `shared/AntiCheatAdminTools.hpp`
 
@@ -1113,42 +1113,58 @@ Back to the [code index](../code_index.md). 76 headers, 1109 names.
 
 ## `shared/ProjectVersion.hpp`
 
-- `StampKey` function, line 37: The key in project.okayproj.
-- `KeepVersionFlag` function, line 39: The command-line flag that says "the person already chose this version for this project: do not ask".
-- `VersionsDirName` function, line 41: The folder, beside the launcher, that holds editors of other versions: <launcher dir>/Versions/<ver>/Tools/<editor>.
-- `ToolsDirName` function, line 43: The folder the editor lives in inside an install (and inside every Versions/<ver>/ copy).
-- `EditorExeName` function, line 45: The editor's file name on this platform.
-- `Version` struct, line 57: A parsed version. 'parts' are the numeric components ("2.855.0" -> 2, 855, 0). A component too big for 64 bits
-- `TrimSpace` function, line 66
-- `ParseVersion` function, line 77: Read a version out of text: "2.855.0", "v2.855.0", "2.855" (missing parts are zero), " 2.855.0\r\n". A suffix after
-- `FormatVersion` function, line 116: The canonical text of a version: at least three numbers ("2.855" -> "2.855.0"), no "v". Empty when 'v' is not valid.
-- `NormalizeVersion` function, line 127: ParseVersion + FormatVersion: "v2.855" -> "2.855.0"; "" for text that is not a version (and for "dev").
-- `IsDevVersion` function, line 129: True for the unversioned development build ("dev").
-- `WithV` function, line 132: The version with exactly one leading "v": "2.903.6" and "v2.903.6" both give "v2.903.6" (no "vv2.903.6" when the text
-- `DisplayVersion` function, line 138: "v2.855.0" for a version, the text itself otherwise (what the dialogs print).
-- `CompareVersions` function, line 147: -1, 0 or 1 for a < b, a == b, a > b. Numbers compare one component at a time, a missing component is zero
-- `LineOf` function, line 165: The line of a version: its first two numbers ("2.850.1" -> "2.850", "v3" -> "3.0"); "" when 'text' is not a version.
-- `SameLine` function, line 171: True when both are versions of the same line ("2.850.0" and "2.850.1"; also true for two spellings of one version).
-- `LineLabel` function, line 176: How a dialog names a line: "v2.850.x"; "" when 'text' is not a version.
-- `ResolveKeepTarget` function, line 183: The installed editor that "Keep" should start for a project last written by 'projectVersion': the NEWEST installed
-- `Decision` enum, line 194
-- `DecisionName` function, line 203
-- `Decide` function, line 218: What the running editor should do about a project stamped 'projectVersion'. A development build (or a running
-- `FindStampInText` function, line 255: The raw value of the 'engine_version' line in 'text' (the last one if there are several). False when there is none.
-- `SetStampInText` function, line 270: 'text' with its 'engine_version' line set to 'version' and every other byte as it was: other lines, their order,
-- `KeepUnknownLines` function, line 301: The lines of 'existing' that a writer does not know, to be appended to the text it is about to write so a newer
-- `Stamp` struct, line 342: What <project>/project.okayproj says about the version.
-- `ProjectFile` function, line 350
-- `ReadProjectStamp` function, line 352
-- `ReadProjectVersion` function, line 367: The project's stamped version, normalized; "" when there is none (a project made before versions were recorded),
-- `RefreshStamp` function, line 373: Bring a remembered version up to date with the disk: re-read the stamp of the project in 'projectDir' into 'cached'
-- `WriteProjectVersion` function, line 384: Set the project's 'engine_version' and change nothing else in project.okayproj (see SetStampInText). A missing file
-- `LauncherDirOf` function, line 406: The launcher's folder, from the folder the running editor's exe is in: <L>/Tools -> <L>; a kept copy,
-- `VersionsDir` function, line 414: <launcher dir>/Versions
-- `InstalledEditorPath` function, line 416: <launcher dir>/Versions/<version>/Tools/<editor>; empty when 'version' is not a version.
-- `IsInstalled` function, line 422: True when that editor is there as a file.
-- `InstalledVersions` function, line 429: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
-- `KeepVersionArgs` function, line 445: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
+- `StampKey` function, line 49: The key in project.okayproj: the version that last saved the project (the name is frozen: older editors write it).
+- `FormatKey` function, line 51: The key of the project format number.
+- `IsVersionKey` function, line 53: The version lines a writer puts at the top of project.okayproj (KeepUnknownLines leaves them to ComposeProjectFile).
+- `KeepVersionFlag` function, line 60: The command-line flag that says "the person already chose this version for this project: do not ask".
+- `VersionsDirName` function, line 62: The folder, beside the launcher, that holds editors of other versions: <launcher dir>/Versions/<ver>/Tools/<editor>.
+- `ToolsDirName` function, line 64: The folder the editor lives in inside an install (and inside every Versions/<ver>/ copy).
+- `EditorExeName` function, line 66: The editor's file name on this platform.
+- `Version` struct, line 78: A parsed version. 'parts' are the numeric components ("2.855.0" -> 2, 855, 0). A component too big for 64 bits
+- `TrimSpace` function, line 87
+- `ParseVersion` function, line 98: Read a version out of text: "2.855.0", "v2.855.0", "2.855" (missing parts are zero), " 2.855.0\r\n". A suffix after
+- `FormatVersion` function, line 137: The canonical text of a version: at least three numbers ("2.855" -> "2.855.0"), no "v". Empty when 'v' is not valid.
+- `NormalizeVersion` function, line 148: ParseVersion + FormatVersion: "v2.855" -> "2.855.0"; "" for text that is not a version (and for "dev").
+- `IsDevVersion` function, line 150: True for the unversioned development build ("dev").
+- `WithV` function, line 153: The version with exactly one leading "v": "2.903.6" and "v2.903.6" both give "v2.903.6" (no "vv2.903.6" when the text
+- `DisplayVersion` function, line 159: "v2.855.0" for a version, the text itself otherwise (what the dialogs print).
+- `CompareVersions` function, line 168: -1, 0 or 1 for a < b, a == b, a > b. Numbers compare one component at a time, a missing component is zero
+- `LineOf` function, line 186: The line of a version: its first two numbers ("2.850.1" -> "2.850", "v3" -> "3.0"); "" when 'text' is not a version.
+- `SameLine` function, line 192: True when both are versions of the same line ("2.850.0" and "2.850.1"; also true for two spellings of one version).
+- `LineLabel` function, line 197: How a dialog names a line: "v2.850.x"; "" when 'text' is not a version.
+- `ResolveKeepTarget` function, line 204: The installed editor that "Keep" should start for a project last written by 'projectVersion': the NEWEST installed
+- `Decision` enum, line 215
+- `DecisionName` function, line 224
+- `Decide` function, line 239: What the running editor should do about a project stamped 'projectVersion'. A development build (or a running
+- `ParseFormat` function, line 253: The project format a 'project_format' value says: a whole number from 1 to 1000000; 0 for anything else.
+- `FormatDecision` enum, line 261
+- `FormatDecisionName` function, line 266
+- `DecideFormat` function, line 271: What an editor of format 'runningFormat' does with a project of format 'projectFormat' (0 = unreadable: Newer).
+- `FormatChange` struct, line 277: One row of the format table: which change raised the project format to 'format', from which release on.
+- `FormatChanges` function, line 285: The format table: every change that raised the project format, oldest first. A row is added in the change that raises
+- `FormatOfVersion` function, line 291: The project format the editor of 'version' writes, as far as this build knows (1 for every version before the first row
+- `FormatChangeLines` function, line 299: What upgrading a project from format 'from' to 'to' changes, one plain line per format step ("format 1 to 2: ...").
+- `ReadsFormat` function, line 310: Can the editor of 'version' open a project of 'format' without an upgrade? Only formats this build knows can be
+- `NewestReadingFormat` function, line 315: The newest of 'installedVersions' (other than 'exclude', the running editor) that opens a project of 'format' without an
+- `FindKeyInText` function, line 350: The raw value of the 'key' line in 'text' (the last one if there are several). False when there is none.
+- `FindStampInText` function, line 361: The raw value of the 'engine_version' line in 'text' (the last one if there are several). False when there is none.
+- `SetKeyInText` function, line 367: 'text' with its 'key' line set to 'value' and every other byte as it was: other lines, their order, their line endings
+- `SetStampInText` function, line 395: SetKeyInText for the 'engine_version' line. 'version' is written as given: pass NormalizeVersion's result.
+- `KeepUnknownLines` function, line 401: The lines of 'existing' that a writer does not know, to be appended to the text it is about to write so a newer
+- `Stamp` struct, line 446: What <project>/project.okayproj says about the version.
+- `ProjectFile` function, line 460
+- `ReadProjectStamp` function, line 462
+- `ReadProjectFormat` function, line 479: The project's format, as ReadProjectStamp works it out.
+- `ReadProjectVersion` function, line 483: The project's stamped version, normalized; "" when there is none (a project made before versions were recorded),
+- `RefreshStamp` function, line 489: Bring a remembered version up to date with the disk: re-read the stamp of the project in 'projectDir' into 'cached'
+- `WriteProjectVersion` function, line 515: Set the project's 'engine_version' and change nothing else in project.okayproj (see SetStampInText). A missing file
+- `WriteProjectFormat` function, line 521: Set the project's 'project_format' line to 'format' (1 or more) and change nothing else.
+- `LauncherDirOf` function, line 535: The launcher's folder, from the folder the running editor's exe is in: <L>/Tools -> <L>; a kept copy,
+- `VersionsDir` function, line 543: <launcher dir>/Versions
+- `InstalledEditorPath` function, line 545: <launcher dir>/Versions/<version>/Tools/<editor>; empty when 'version' is not a version.
+- `IsInstalled` function, line 551: True when that editor is there as a file.
+- `InstalledVersions` function, line 558: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
+- `KeepVersionArgs` function, line 574: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
 
 ## `shared/ScriptIdeApp.hpp`
 

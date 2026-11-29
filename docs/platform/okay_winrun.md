@@ -125,7 +125,7 @@ import points at a small trap, and if the program calls it, okay-winrun prints
 ## Results (2026-11-29)
 
 - **Round 4: okay-ms's whole suite runs on okay-winrun with no failures** (`OKAYMS_RUNNER=own sh tools/okayms/build.sh`,
-  on commit 88a68415e: **89 test programs, 5,803 checks passed, 0 failed**, exit code 0). Before this round the same run had 6 failures, all in two
+  on commit 1a25d6381 (this branch with main merged in): **90 test programs, 5,956 checks passed, 0 failed**, exit code 0 (before the merge, on 88a68415e: 89 programs, 5,803 checks, 0 failed)). Before this round the same run had 6 failures, all in two
   programs that compile a vertex shader with `D3DCompile`: `com_wine_calls` (test_com, 3 checks: it called Wine's own
   d3dcompiler, which okay-winrun did not have) and `r41_com_import_libraries` (test_round41, 3 checks: `D3DCompile`
   and `D3D12SerializeRootSignature`). Both now pass with our own code (test_com 86 of 86 checks, test_round41 169 of

@@ -1089,6 +1089,9 @@ bool Parser::static_type(const Node& node, Type* out) const {
             *out = bool_type();
             return true;
         }
+        // A comma expression has the type of its right operand ([expr.comma] 1; Round 43: it had the left one's, so
+        // `f((d = 2.5, 3))` chose f(double) for an int, and `c ? (obj = g(), true) : h()` was taken to be a class object).
+        if (node.op == TComma) return static_type(node.kids[1], out);
         Type left;
         if (!static_type(node.kids[0], &left)) return false;
         Type right;
@@ -1233,16 +1236,21 @@ std::string Parser::hold_new_pointer(Node made) {
 }
 
 bool Parser::parse_new(Node* out) {
+    const bool global_only = global_scope_new_;  // ::new: the class's own operator new is not looked up ([expr.new] 12)
+    global_scope_new_ = false;
+    const bool nothrow = cur().ity == 7;  // new (std::nothrow), marked by the token pass
     next();
-    // new (place) T(args) ([expr.new]): construct in storage that is already there; nothing is allocated.
+    // new (place) T(args) ([expr.new]): construct in storage that is already there; nothing is allocated. Round 43: the
+    // parentheses may hold several arguments, or one that is not a pointer; they then go to an `operator new` of the
+    // class or a global one after the size ([expr.new] 19, a placement allocation function).
     bool has_place = false;
     Node place;
+    std::vector<Node> place_args;
     if (is(TLParen)) {
         const size_t save = at;
         next();
         if (!is_decl_start()) {
-            if (!parse_expr(1, &place)) return false;
-            if (!expect(TRParen, "')'")) return false;
+            if (!parse_call_args(&place_args)) return false;
             has_place = true;
         } else {
             at = save;
@@ -1253,9 +1261,104 @@ bool Parser::parse_new(Node* out) {
     bool exp = false;
     if (!parse_type(&ty, &imp, &exp)) return false;
     while (accept(TStar)) ++ty.pointers;
+    const int alloc_sid = !global_only && ty.base == 3 && ty.pointers == 0 && ty.struct_id >= 0 ? ty.struct_id : -1;
+    // The plain placement form: one pointer argument, and no operator new of the class that takes it.
+    bool raw_place = false;
+    if (has_place && place_args.size() == 1) {
+        Type pt;
+        if (static_type(place_args[0], &pt) && (pt.pointers > 0 || pt.is_array())) {
+            raw_place = true;
+            if (alloc_sid >= 0 && class_alloc_owner(alloc_sid, "operator new") >= 0) {
+                const int owner = class_alloc_owner(alloc_sid, "operator new");
+                std::vector<Node> trial;
+                trial.push_back(int_node(1));
+                trial.push_back(place_args[0]);
+                for (const Method& m : structs[static_cast<size_t>(owner)].methods)
+                    if (m.name == "operator new" && m.params.size() == 2 && call_score(m.params, trial) >= 0) raw_place = false;
+            }
+        }
+    }
+    if (raw_place) place = std::move(place_args[0]);
     if (has_place && is(TLBrack)) {
         error = "placement new of an array is not supported";
         return false;
+    }
+    // The storage of one object of type ty: the class's own `operator new` when it has one (with the placement
+    // arguments, or the nothrow tag), else the global function ([expr.new] 12, 19; [class.free] 1). Round 43: before,
+    // a class's operator new was never called, and placement arguments other than one pointer were refused or misread.
+    Node class_alloc;
+    bool have_class_alloc = false;
+    if (!raw_place && alloc_sid >= 0) {
+        std::vector<Node> aargs;
+        aargs.push_back(int_node(size_of(ty)));
+        if (nothrow) {
+            // The tag argument: a hidden object of std::nothrow_t (an empty class; nothing reads it).
+            const int nt = find_struct("nothrow_t");
+            if (nt >= 0 && cur_locals != nullptr) {
+                Local tag;
+                tag.name = "__nt" + std::to_string(tmp_count++);
+                tag.type.base = 3;
+                tag.type.struct_id = nt;
+                place_local(cur_locals, tag);
+                aargs.push_back(node_name(tag.name));
+            } else {
+                aargs.push_back(int_node(0));
+            }
+        }
+        for (Node& a : place_args) aargs.push_back(std::move(a));
+        if (!class_alloc_call(alloc_sid, "operator new", std::move(aargs), &class_alloc, &have_class_alloc)) return false;
+    }
+    if (!raw_place && !have_class_alloc && has_place && !nothrow) {
+        // A global placement allocation function the program declares (`void* operator new(size_t, Arena&)`).
+        std::vector<Node> aargs;
+        aargs.push_back(int_node(size_of(ty)));
+        for (Node& a : place_args) aargs.push_back(std::move(a));
+        bool found = false;
+        if (!free_call("operator new", std::move(aargs), &class_alloc, &found)) return false;
+        if (!found) {
+            error = "no operator new takes these placement arguments";
+            return false;
+        }
+        have_class_alloc = true;
+    }
+    if (nothrow && is(TLBrack)) {
+        // new (std::nothrow) T[n] of numbers, pointers or plain classes: the non-throwing array form, and the result is
+        // null when it fails. (A class with constructors or destructors takes the throwing path below; own
+        // simplification.)
+        next();
+        Node count;
+        if (!parse_expr(0, &count)) return false;
+        if (!expect(TRBrack, "']'")) return false;
+        const bool vobj = ty.base == 3 && ty.pointers == 0 && ty.struct_id >= 0;
+        if (!(vobj && (class_needs_ctor(structs[static_cast<size_t>(ty.struct_id)]) ||
+                       class_needs_dtor(structs[static_cast<size_t>(ty.struct_id)])))) {
+            Node bytes;
+            bytes.kind = Node::Binary;
+            bytes.op = TStar;
+            bytes.kids.push_back(std::move(count));
+            bytes.kids.push_back(int_node(size_of(ty)));
+            Node alloc;
+            alloc.kind = Node::Call;
+            alloc.text = global_alloc(9);
+            alloc.kids.push_back(std::move(bytes));
+            alloc.kids.push_back(int_node(0));
+            Node cast;
+            cast.kind = Node::Unary;
+            cast.type = ty;
+            cast.type.pointers += 1;
+            cast.kids.push_back(std::move(alloc));
+            *out = std::move(cast);
+            return true;
+        }
+        if (!ensure_vector_helpers(ty.struct_id)) return false;
+        Node call;
+        call.kind = Node::Call;
+        call.text = "__vnew_" + structs[static_cast<size_t>(ty.struct_id)].name;
+        call.type = ty;
+        call.type.pointers = 1;
+        call.kids.push_back(std::move(count));
+        *out = std::move(call);
+        return true;
     }
     if (accept(TLBrack)) {
         // new T[n]: n objects. A class with a constructor or destructor goes through __vnew_C
@@ -1430,7 +1533,29 @@ bool Parser::parse_new(Node* out) {
     cast.kind = Node::Unary;
     cast.type = ty;
     cast.type.pointers += 1;
-    cast.kids.push_back(has_place ? std::move(place) : malloc_of(ty));
+    if (raw_place) {
+        cast.kids.push_back(std::move(place));
+    } else if (have_class_alloc) {
+        cast.kids.push_back(std::move(class_alloc));
+    } else if (nothrow) {
+        Node alloc;
+        alloc.kind = Node::Call;
+        alloc.text = global_alloc(8);
+        alloc.kids.push_back(int_node(size_of(ty)));
+        alloc.kids.push_back(int_node(0));
+        cast.kids.push_back(std::move(alloc));
+    } else {
+        cast.kids.push_back(malloc_of(ty));
+    }
+    // new (std::nothrow) T: a null result is the value of the expression, and nothing is constructed ([expr.new] 20).
+    // The pointer is kept first, and the initialization below is made only when it is not null.
+    std::string nothrow_held;
+    if (nothrow && cur_locals != nullptr) {
+        Type held_type = cast.type;
+        nothrow_held = hold_new_pointer(std::move(cast));
+        cast = node_name(nothrow_held);
+        cast.type = held_type;  // hold_new_pointer below takes the hidden pointer's type from here
+    }
     if (!ctor && empty_parens && !obj && cur_locals != nullptr) {
         // new (p) float() and new int(): a number or pointer value-initialized is zero (Round 41: nothing was stored, so
         // std::variant<float, ...>'s default constructor, `new (store) T()`, left the float as whatever the storage held;
@@ -1439,6 +1564,19 @@ bool Parser::parse_new(Node* out) {
         zero.kind = Node::IntLit;
         zero.type.base = 1;
         args.push_back(std::move(zero));
+    }
+    if (!ctor && empty_parens && obj && cur_locals != nullptr) {
+        // new C() of a class without constructors: value-initialization zeroes the object ([expr.new] 18.2, [dcl.init]
+        // 8.2; Round 43, the gap left in Round 41). A zeroed hidden object of C is copied into the new storage.
+        Local zero;
+        zero.name = "__nz" + std::to_string(tmp_count++);
+        zero.type = ty;
+        place_local(cur_locals, zero);
+        Node list;
+        list.kind = Node::Block;
+        list.text = "init";
+        stmt_pre.push_back(init_stmt(zero.name, std::move(list)));
+        args.push_back(node_name(zero.name));
     }
     if (!ctor && !args.empty()) {
         // new (p) int(v): the value is stored in a statement before this one, and the pointer is the result.
@@ -1452,10 +1590,20 @@ bool Parser::parse_new(Node* out) {
         store.op = TAssign;
         store.kids.push_back(std::move(target));
         store.kids.push_back(std::move(args[0]));
+        if (obj) store.number = 1;  // a class without constructors: its bytes
         Node store_stmt;
         store_stmt.kind = Node::ExprStmt;
         store_stmt.kids.push_back(std::move(store));
-        stmt_pre.push_back(std::move(store_stmt));
+        if (!nothrow_held.empty()) {
+            // Stored only when the non-throwing allocation gave storage.
+            Node guard;
+            guard.kind = Node::If;
+            guard.kids.push_back(node_name(held));
+            guard.kids.push_back(std::move(store_stmt));
+            stmt_pre.push_back(std::move(guard));
+        } else {
+            stmt_pre.push_back(std::move(store_stmt));
+        }
         *out = node_name(held);
         return true;
     }
@@ -1476,6 +1624,13 @@ bool Parser::parse_new(Node* out) {
             st.kind = Node::ExprStmt;
             st.kids.push_back(std::move(make));
             make = std::move(st);
+        }
+        if (!nothrow_held.empty()) {
+            Node guard;
+            guard.kind = Node::If;
+            guard.kids.push_back(node_name(held));
+            guard.kids.push_back(std::move(make));
+            make = std::move(guard);
         }
         stmt_pre.push_back(std::move(make));
         *out = node_name(held);
@@ -1500,6 +1655,18 @@ bool Parser::parse_new(Node* out) {
     call.type = m->ret;
     call.kids.push_back(std::move(cast));
     for (Node& arg : args) call.kids.push_back(std::move(arg));
+    if (!nothrow_held.empty()) {
+        // held ? C::C(held, args) : held
+        Type tp = ty;
+        tp.pointers += 1;
+        Node pick;
+        pick.kind = Node::Ternary;
+        pick.kids.push_back(node_name(nothrow_held));
+        pick.kids.push_back(cast_node(tp, std::move(call)));
+        pick.kids.push_back(cast_node(tp, node_name(nothrow_held)));
+        *out = std::move(pick);
+        return true;
+    }
     *out = std::move(call);
     return true;
 }
@@ -1507,6 +1674,8 @@ bool Parser::parse_new(Node* out) {
 // delete p; the destructor, then free. A virtual destructor is reached through the table slot of
 // the scalar deleting destructor, which frees the memory itself. A null pointer does nothing.
 bool Parser::parse_delete(Node* out) {
+    const bool global_only = global_scope_new_;  // ::delete: the class's own operator delete is not looked up
+    global_scope_new_ = false;
     next();
     bool vec = false;
     if (is(TLBrack) && at + 1 < tokens.size() && tokens[at + 1].kind == TRBrack) {
@@ -1615,6 +1784,24 @@ bool Parser::parse_delete(Node* out) {
         pointee.pointers -= 1;
         const int al = align_of(pointee);
         release.text = global_alloc((vec ? 3 : 2) + (al > 16 ? 4 : 0));  // operator delete / delete[] (Round 42)
+        // The class's own operator delete when it has one ([expr.delete] 10, [class.free] 3; Round 43).
+        bool own_delete = false;
+        if (!global_only && ot.base == 3 && ot.struct_id >= 0) {
+            Node own;
+            if (!class_delete_call(ot.struct_id, vec, target, &own, &own_delete)) return false;
+            if (own_delete) {
+                Node stmt;
+                stmt.kind = Node::ExprStmt;
+                stmt.kids.push_back(std::move(own));
+                then_block.kids.push_back(std::move(stmt));
+            }
+        }
+        if (own_delete) {
+            out->kind = Node::If;
+            out->kids.push_back(std::move(target));
+            out->kids.push_back(std::move(then_block));
+            return true;
+        }
         release.kids.push_back(target);
         if (al > 16) {
             Node align;
@@ -1699,6 +1886,13 @@ struct TypedefBind {
 }  // namespace
 
 bool Parser::parse_unary(Node* out) {
+    if (is(TColonColon) && at + 1 < tokens.size() && tokens[at + 1].kind == TIdent && tokens[at + 1].text == "new") {
+        // ::new T ([expr.new] 12; Round 43): only the global allocation functions.
+        next();
+        global_scope_new_ = true;
+        if (!parse_new(out)) return false;
+        return parse_postfix(out);
+    }
     if (is(TIdent) && cur().text == "new") {
         if (!parse_new(out)) return false;
         return parse_postfix(out);

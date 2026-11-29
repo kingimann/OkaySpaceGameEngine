@@ -1,7 +1,10 @@
 // okay-ms own standard header: <new>. Placement new (`new (p) T(args)`) is built into the compiler (ISO/IEC 14882
 // [expr.new]); `new` calls the global `operator new` and `delete` the global `operator delete`, which are `malloc` and
-// `free` unless the program defines its own (Round 42; before, `new` called malloc and `delete` free directly). A class's
-// own operator new and delete are not called by okay-ms.
+// `free` unless the program defines its own (Round 42; before, `new` called malloc and `delete` free directly). Round 43:
+// a class's own operator new and delete are called ([class.free]; `::new` and `::delete` skip them), `new (std::nothrow)
+// T` calls the non-throwing form and constructs nothing when it returns null, and placement arguments go to a matching
+// `operator new`. With okay-ms's runtime library (okayrt.lib) the default `operator new` throws std::bad_alloc and calls
+// the new handler (runtime/new_scalar.cpp); a program linked without it still reaches malloc, which returns null.
 #pragma once
 // dynamic_cast calls std::__okay_dynamic_cast of <typeinfo>; MSVC's headers reach <typeinfo> from <new> as well, and
 // engine files use dynamic_cast without including it (JsLibString.cpp; Round 33).
@@ -12,8 +15,9 @@ void *malloc(unsigned long long n);
 void free(void *p);
 namespace std {
 // The new handler ([new.handler], [set.new.handler], [get.new.handler]; Round 42, MemoryHooks.hpp's AllocateOrThrow calls
-// get_new_handler): one pointer for the program, kept in an inline variable. okay-ms's own `new` does not call it (it calls
-// malloc); code that allocates by itself and asks for the handler, as the engine's memory hooks do, gets what was set.
+// get_new_handler): one pointer for the program, kept in an inline variable. The runtime's default `operator new` calls it
+// when there is no memory (Round 43); code that allocates by itself and asks for the handler, as the engine's memory hooks
+// do, gets what was set.
 typedef void (*new_handler)();
 }
 // The replaceable global allocation functions ([new.delete.single], [new.delete.array]; Round 42). A new-expression calls
@@ -31,7 +35,8 @@ inline new_handler set_new_handler(new_handler h) {
     return old;
 }
 inline new_handler get_new_handler() { return __okay_new_handler; }
-// The tag of the non-throwing new ([new.syn]): `new (std::nothrow) T` is read by the compiler itself.
+// The tag of the non-throwing new ([new.syn]): `new (std::nothrow) T` is read by the compiler itself (Round 43: it calls
+// `operator new(size_t, const nothrow_t&)`).
 struct nothrow_t {
     explicit nothrow_t() {}
 };

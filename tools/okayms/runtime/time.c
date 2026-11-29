@@ -282,6 +282,7 @@ unsigned long long strftime(char *out, unsigned long long n, char *fmt, struct t
     int i;
     long long iso_year;
     int ok;
+    int alt;
     if (!out || n == 0 || !fmt || !t) return 0;
     at = 0;
     ok = 1;
@@ -297,6 +298,7 @@ unsigned long long strftime(char *out, unsigned long long n, char *fmt, struct t
             continue;
         }
         i = i + 1;
+        alt = fmt[i] == '#';
         if (fmt[i] == 'E' || fmt[i] == 'O' || fmt[i] == '#') i = i + 1;
         c = fmt[i];
         if (c == 0) break;
@@ -304,15 +306,26 @@ unsigned long long strftime(char *out, unsigned long long n, char *fmt, struct t
         else if (c == 'A') ok = okay_put(out, n, &at, okay_day_names[(t->tm_wday % 7 + 7) % 7], 0);
         else if (c == 'b' || c == 'h') ok = okay_put(out, n, &at, okay_month_names[(t->tm_mon % 12 + 12) % 12], 3);
         else if (c == 'B') ok = okay_put(out, n, &at, okay_month_names[(t->tm_mon % 12 + 12) % 12], 0);
-        else if (c == 'c') {
-            /* "C" locale: the same as "%a %b %e %H:%M:%S %Y" (7.27.3.5 7). */
-            ok = okay_put(out, n, &at, okay_day_names[(t->tm_wday % 7 + 7) % 7], 3) && okay_put(out, n, &at, " ", 0) &&
-                 okay_put(out, n, &at, okay_month_names[(t->tm_mon % 12 + 12) % 12], 3) && okay_put(out, n, &at, " ", 0) &&
-                 okay_put_num(out, n, &at, t->tm_mday, 2, ' ') && okay_put(out, n, &at, " ", 0) &&
+        else if (c == 'c' && !alt) {
+            /* Microsoft's "C" locale (Round 43): the short date and the time, "%m/%d/%y %H:%M:%S" ("11/14/23 22:13:20"),
+             * as its strftime documentation's locale-dependent forms give in the C locale. Round 42 wrote the C
+             * standard's form (7.27.3.5 7, "Tue Nov 14 22:13:20 2023"), which Microsoft's runtime does not print. */
+            ok = okay_put_num(out, n, &at, t->tm_mon + 1, 2, '0') && okay_put(out, n, &at, "/", 0) &&
+                 okay_put_num(out, n, &at, t->tm_mday, 2, '0') && okay_put(out, n, &at, "/", 0) &&
+                 okay_put_num(out, n, &at, (1900 + (long long)t->tm_year) % 100, 2, '0') && okay_put(out, n, &at, " ", 0) &&
                  okay_put_num(out, n, &at, t->tm_hour, 2, '0') && okay_put(out, n, &at, ":", 0) &&
                  okay_put_num(out, n, &at, t->tm_min, 2, '0') && okay_put(out, n, &at, ":", 0) &&
-                 okay_put_num(out, n, &at, t->tm_sec, 2, '0') && okay_put(out, n, &at, " ", 0) &&
-                 okay_put_num(out, n, &at, 1900 + (long long)t->tm_year, 1, '0');
+                 okay_put_num(out, n, &at, t->tm_sec, 2, '0');
+        } else if ((c == 'c' || c == 'x') && alt) {
+            /* %#c and %#x (Microsoft's "long" forms): "Tuesday, November 14, 2023", then for %#c the time. */
+            ok = okay_put(out, n, &at, okay_day_names[(t->tm_wday % 7 + 7) % 7], 0) && okay_put(out, n, &at, ", ", 0) &&
+                 okay_put(out, n, &at, okay_month_names[(t->tm_mon % 12 + 12) % 12], 0) && okay_put(out, n, &at, " ", 0) &&
+                 okay_put_num(out, n, &at, t->tm_mday, 2, '0') && okay_put(out, n, &at, ", ", 0) &&
+                 okay_put_num(out, n, &at, 1900 + (long long)t->tm_year, 4, '0');
+            if (ok && c == 'c')
+                ok = okay_put(out, n, &at, " ", 0) && okay_put_num(out, n, &at, t->tm_hour, 2, '0') &&
+                     okay_put(out, n, &at, ":", 0) && okay_put_num(out, n, &at, t->tm_min, 2, '0') &&
+                     okay_put(out, n, &at, ":", 0) && okay_put_num(out, n, &at, t->tm_sec, 2, '0');
         } else if (c == 'C') ok = okay_put_num(out, n, &at, (1900 + (long long)t->tm_year) / 100, 2, '0');
         else if (c == 'd') ok = okay_put_num(out, n, &at, t->tm_mday, 2, '0');
         else if (c == 'e') ok = okay_put_num(out, n, &at, t->tm_mday, 2, ' ');
@@ -373,7 +386,21 @@ unsigned long long strftime(char *out, unsigned long long n, char *fmt, struct t
             if (off < 0) off = -off;
             ok = ok && okay_put_num(out, n, &at, off / 60, 2, '0') && okay_put_num(out, n, &at, off % 60, 2, '0');
         }
-        else if (c == 'Z') ok = 1;
+        else if (c == 'Z') {
+            /* The time zone's name (Round 43; before, nothing): Windows' StandardName (offset 4 of
+             * TIME_ZONE_INFORMATION, 32 UTF-16 units) or DaylightName (offset 88) for tm_isdst > 0, as Microsoft's
+             * runtime takes it when TZ is not set; a unit outside ASCII is written as '?'. */
+            unsigned char info[176];
+            unsigned short *name;
+            char narrow[33];
+            int k;
+            for (k = 0; k < 176; k = k + 1) info[k] = 0;
+            GetTimeZoneInformation(info);
+            name = (unsigned short *)(info + (t->tm_isdst > 0 ? 88 : 4));
+            for (k = 0; k < 32 && name[k]; k = k + 1) narrow[k] = name[k] < 128 ? (char)name[k] : '?';
+            narrow[k] = 0;
+            ok = okay_put(out, n, &at, narrow, 0);
+        }
         else if (c == '%') ok = okay_put(out, n, &at, "%", 0);
         else ok = okay_put(out, n, &at, "?", 0);
     }

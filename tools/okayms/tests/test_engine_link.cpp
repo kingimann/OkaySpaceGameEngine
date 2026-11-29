@@ -49,10 +49,14 @@ bool build_runtime(Tally& tally, const std::string& cl, const std::string& root)
     // Round 42: stdio.c (the C file streams), time.c (the C time functions), process.c (system), and in C++ compiled
     // with okay-ms's own headers fs.cpp (the std::filesystem operations) and eh_ptr.cpp (std::current_exception and
     // std::rethrow_exception).
-    for (const char* name :
-         {"string", "printf", "startup", "mem", "eh", "env", "file", "stdio", "time", "process", "fs", "eh_ptr"}) {
+    // Round 43: the default allocation functions (new_scalar.cpp throws std::bad_alloc; new_array.cpp, new_nothrow.cpp
+    // and delete_array.cpp go through it), one per member so that a program replacing one gets no second definition.
+    for (const char* name : {"string", "printf", "startup", "mem", "eh", "env", "file", "stdio", "time", "process", "fs",
+                             "eh_ptr", "new_scalar", "new_array", "new_nothrow", "delete_array"}) {
         const std::string obj = std::string(kDir) + "/rt_" + name + ".obj";
-        const bool cxx = std::string(name) == "fs" || std::string(name) == "eh_ptr";
+        const std::string nm = name;
+        const bool cxx = nm == "fs" || nm == "eh_ptr" || nm == "new_scalar" || nm == "new_array" || nm == "new_nothrow" ||
+                         nm == "delete_array";
         const int rc = run(cl + " /I" + rt + (cxx ? " /I" + root + "/tools/okayms/stdinc" : std::string()) + " /c /Fo" +
                                obj + " " + rt + "/" + name + (cxx ? ".cpp" : ".c"),
                            std::string(kDir) + "/rt.log");
@@ -280,6 +284,17 @@ int main(int argc, char** argv) {
         check_program(tally, root,
                       {"link_dataasset", {"engine/src/Core/DataAsset.cpp", "engine/src/Core/SaveFile.cpp"}, true,
                        "tests/test_dataasset_file_appears.cpp"});
+        // Round 43: the runtime gaps closed this round (operator new and std::bad_alloc, exception_ptr lifetime, buffered
+        // files, CTRL+Z, strftime, printf, atexit), and five more of the engine's unit tests, unchanged.
+        check_program(tally, root, {"link_round43", {}, true});
+        check_program(tally, root, {"link_base64", {}, true, "tests/test_base64.cpp"});
+        check_program(tally, root, {"link_camera_math", {}, true, "tests/test_camera_math.cpp"});
+        check_program(tally, root,
+                      {"link_draw_calls", {"engine/src/Debug/DrawCallRecorder.cpp"}, true, "tests/test_debug_draw_calls.cpp"});
+        check_program(tally, root,
+                      {"link_debug_memory", {"engine/src/Debug/MemoryTracker.cpp"}, true, "tests/test_debug_memory.cpp"});
+        check_program(tally, root, {"link_gait_continuity", {"engine/src/Animation/HumanoidMotion.cpp"}, true,
+                                    "tests/test_gait_continuity.cpp"});
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.
     if (tally.fail == 0) std::system(("rm -rf " + kDir).c_str());

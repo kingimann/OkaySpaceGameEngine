@@ -43,10 +43,41 @@ void __okay_tls_callback_rt(void *module, unsigned int reason, void *reserved) {
     else if (reason == 3) run_backward(&__okay_td_a, &__okay_td_z);
 }
 
+/* The end of the program (Round 43; ISO/IEC 9899 7.22.4.2 atexit, 7.22.4.4 exit, 7.22.4.5 _Exit; ISO/IEC 14882
+   [support.start.term], [basic.start.term]): the functions given to atexit, last first, then the destructors of the
+   static objects, then every open C file stream is flushed (runtime/mem.c's __okay_stream_flush_all, set by stdio.c),
+   then the process ends with the status. A return from main does the same as exit. Own simplification: the functions
+   registered with atexit all run before every static object's destructor (the standard interleaves them by the time
+   each was registered or constructed; atexit is usually called after the static objects are made). At most 64
+   functions. */
+extern void (*__okay_stream_flush_all)(void);
+static okay_pfv okay_atexit_fns[64];
+static int okay_atexit_count = 0;
+
+int atexit(void (*fn)(void)) {
+    if (okay_atexit_count >= 64 || fn == 0) return -1;
+    okay_atexit_fns[okay_atexit_count] = fn;
+    okay_atexit_count = okay_atexit_count + 1;
+    return 0;
+}
+
+void exit(int status) {
+    while (okay_atexit_count > 0) {
+        okay_atexit_count = okay_atexit_count - 1;
+        okay_atexit_fns[okay_atexit_count]();
+    }
+    run_backward(&__okay_xt_a, &__okay_xt_z);
+    if (__okay_stream_flush_all) __okay_stream_flush_all();
+    ExitProcess((unsigned int)status);
+}
+
+/* _Exit and Microsoft's _exit: the process ends at once (no atexit functions, destructors or flushing). */
+void _Exit(int status) { ExitProcess((unsigned int)status); }
+void _exit(int status) { ExitProcess((unsigned int)status); }
+
 void mainCRTStartup(void) {
     int code;
     run_forward(&__okay_xc_a, &__okay_xc_z);
     code = main();
-    run_backward(&__okay_xt_a, &__okay_xt_z);
-    ExitProcess(code);
+    exit(code);
 }

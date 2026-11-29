@@ -27,13 +27,34 @@ thread_local void *__okay_exc_dtor;
 thread_local void *__okay_exc_box;
 
 /* An exception kept by std::exception_ptr (Round 42, [propagation]): the object, its destructor and its type names.
- * A box is made once per caught exception and never freed (exception_ptr has no destructor in okay-ms's <exception>,
- * so the last owner is not known): the object then lives to the end of the program. */
+ * Round 43: a box counts its owners ([propagation] 7: the object stays alive while an exception_ptr refers to it):
+ * every exception_ptr that holds it, every handler that is handling it, and the exception in flight when
+ * std::rethrow_exception threw it (that share is the one rethrow_exception's parameter held). The last owner to let go destroys the object and frees it and the box. Before, a
+ * box was never freed and the object lived to the end of the program. */
 struct okay_exc_box {
     void *obj;
     void *dtor;
     char *types;
+    long long refs;
 };
+static void destroy_object(void *obj, void *dtor);
+static void box_release(void *b) {
+    struct okay_exc_box *box;
+    box = (struct okay_exc_box *)b;
+    box->refs = box->refs - 1;
+    if (box->refs > 0) return;
+    destroy_object(box->obj, box->dtor);
+    free(box->obj);
+    free(b);
+}
+/* exception_ptr's copy (delta 1) and destructor or reassignment (delta -1), from <exception>. A null box is nothing. */
+void __okay_eh_box_ref(void *b, int delta) {
+    struct okay_exc_box *box;
+    if (b == (void *)0) return;
+    box = (struct okay_exc_box *)b;
+    if (delta > 0) box->refs = box->refs + 1;
+    else box_release(b);
+}
 
 void __okay_eh_push(void *rec) {
     void **r;
@@ -57,8 +78,6 @@ void *__okay_eh_push_at(void *rec, void *obj) {
     __okay_eh_push(rec);
     return obj;
 }
-
-static void destroy_object(void *obj, void *dtor);
 
 /* The end of the statement of a by-value argument: its record is taken off the list (it is usually the
  * top one). The object is destroyed only if the call never took it (kind still 0). */
@@ -130,6 +149,8 @@ static void unwind(void) {
             if (r[2] != (void *)0 && r[5] == (void *)0) {
                 destroy_object(r[2], r[3]);
                 free(r[2]);
+            } else if (r[2] != (void *)0) {
+                box_release(r[5]);  /* the handler's share of a kept exception (Round 43) */
             }
         } else if (kind == 5) {
             /* the callee owns the object now and destroys it */
@@ -221,6 +242,8 @@ void __okay_eh_end(void) {
     if (r[2] != (void *)0 && r[5] == (void *)0) {
         destroy_object(r[2], r[3]);
         free(r[2]);
+    } else if (r[2] != (void *)0) {
+        box_release(r[5]);  /* the handler's share of a kept exception (Round 43) */
     }
 }
 
@@ -246,12 +269,16 @@ void *__okay_eh_capture(void) {
     struct okay_exc_box *box;
     r = top_handler();
     if (r == (void **)0 || r[2] == (void *)0) return (void *)0;
-    if (r[5] != (void *)0) return r[5];
+    if (r[5] != (void *)0) {
+        ((struct okay_exc_box *)r[5])->refs = ((struct okay_exc_box *)r[5])->refs + 1;
+        return r[5];
+    }
     box = (struct okay_exc_box *)malloc(sizeof(struct okay_exc_box));
     if (box == (struct okay_exc_box *)0) return (void *)0;
     box->obj = r[2];
     box->dtor = r[3];
     box->types = (char *)r[4];
+    box->refs = 2; /* the handler and the new exception_ptr */
     r[5] = (void *)box;
     return (void *)box;
 }
@@ -262,6 +289,8 @@ void __okay_eh_rethrow_box(void *b) {
     struct okay_exc_box *box;
     box = (struct okay_exc_box *)b;
     if (box == (struct okay_exc_box *)0) terminate_now();
+    /* Round 43: the caller's share (rethrow_exception's parameter, emptied there) passes to the exception in flight,
+     * which hands it to the handler that catches it. */
     __okay_exc_obj = box->obj;
     __okay_exc_dtor = box->dtor;
     __okay_exc_types = box->types;

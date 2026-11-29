@@ -5,6 +5,11 @@ __declspec(dllimport) int HeapFree(void *heap, unsigned int flags, void *mem);
 
 void *malloc(unsigned long long n) { return HeapAlloc(GetProcessHeap(), 0, n); }
 
+/* What the end of the program (runtime/startup.c) and fflush(NULL) (printf.c) call to flush every open C file stream:
+ * set by runtime/stdio.c when it opens its first stream (Round 43), so a program that never opens a file does not link
+ * stdio.c. Here because every program links this file. */
+void (*__okay_stream_flush_all)(void) = 0;
+
 void free(void *p) {
     if (p != 0) HeapFree(GetProcessHeap(), 0, p);
 }

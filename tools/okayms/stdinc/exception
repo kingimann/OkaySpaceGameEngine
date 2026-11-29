@@ -44,14 +44,32 @@ terminate_handler get_terminate() noexcept;
 [[noreturn]] void terminate() noexcept;
 int uncaught_exceptions() noexcept;
 
-// A shared handle on an exception object ([propagation]); empty when it holds none.
+}  // namespace std
+// runtime/eh.c: one more (delta 1) or one fewer (delta -1) owner of a kept exception (Round 43).
+extern "C" void __okay_eh_box_ref(void* box, int delta);
+namespace std {
+// A shared handle on an exception object ([propagation]); empty when it holds none. Round 43: it counts as an owner of
+// the exception (copies add one, the destructor and assignment let go), so the object is destroyed when the last
+// exception_ptr and the last handler of it are gone ([propagation] 7); before, it was never destroyed.
 class exception_ptr {
 public:
     void* object__;
     exception_ptr() noexcept : object__(0) {}
-    exception_ptr(const exception_ptr& o) noexcept : object__(o.object__) {}
+    exception_ptr(const exception_ptr& o) noexcept : object__(o.object__) { __okay_eh_box_ref(object__, 1); }
+    exception_ptr(exception_ptr&& o) noexcept : object__(o.object__) { o.object__ = 0; }
+    ~exception_ptr() { __okay_eh_box_ref(object__, -1); }
     exception_ptr& operator=(const exception_ptr& o) noexcept {
+        __okay_eh_box_ref(o.object__, 1);
+        __okay_eh_box_ref(object__, -1);
         object__ = o.object__;
+        return *this;
+    }
+    exception_ptr& operator=(exception_ptr&& o) noexcept {
+        if (this != &o) {
+            __okay_eh_box_ref(object__, -1);
+            object__ = o.object__;
+            o.object__ = 0;
+        }
         return *this;
     }
     explicit operator bool() const noexcept { return object__ != 0; }

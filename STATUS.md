@@ -36,8 +36,6 @@ when one is done and we take it off.
    launcher run on our own window layer and our own UI. We have only run them on Linux. Please open the launcher and
    the editor and tell us what is wrong ([try it 7v](docs/try_it/7v-test-builds-try-a-branch-before-it-is-re.md)).
 6. **Decisions still open.** We use the default until you say otherwise:
-   - Hardware detection: the player picks a quality level on its first run? Default: **no**, it only shows
-     "(recommended)" ([hardware_detection.md](docs/engine/hardware_detection.md)).
    - okay-winrun replaces Wine as okay-ms's test runner (`OKAYMS_RUNNER=own`)? Default: **no**, Wine stays.
    - The 15 infrastructure choices (script JIT off, plugins not sandboxed, named pipes, ...): defaults in
      [infrastructure_plan.md](docs/engine/infrastructure_plan.md#decisions-the-owner-is-asked-for-with-the-default-used-until-told-otherwise).
@@ -78,7 +76,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayLink (our own linker) | round 2: the player links and runs the same as with GNU ld; off, releases refuse it | link the launcher and editor; run the link.exe CI job ([okaylink.md](docs/platform/okaylink.md)) |
 | okay-winrun (our own Wine replacement, a developer tool) | round 4: okay-ms's tests all pass, the player runs, 23 engine tests | the editor, Direct3D 11, the whole Windows test list ([okay_winrun.md](docs/platform/okay_winrun.md)) |
 | Script VM (OkayScript saved as bytecode files) | rounds 1-2 of 5 in PR #1443 (not merged) | debugger, precompiled scripts in games ([infrastructure_plan.md](docs/engine/infrastructure_plan.md)) |
-| Hardware detection | rounds 1-2 of 4 merged (#1444) | apply the pick (waits on you, item 6), then other systems read it |
+| Hardware detection | rounds 1-2 of 4 merged (#1444) | round 3 being built: apply the recommended quality on a game's first run (you said yes, 2026-11-29), then other systems read it |
 | OkayAntiCheat | detection rounds D1-D7 merged (#1446) | the Anti-cheat section in Build Settings, the C SDK, your key steps ([okay_anticheat.md](docs/online/okay_anticheat.md)) |
 | Editor redesign (simpler editor) | plan done (#1416), plain part names done (#1425) | the six build steps: menus, icons, layout, ... ([editor_redesign.md](docs/design/editor_redesign.md) section 8) |
 | Editor on OkayUI (our own UI) | the only UI; tested on Linux only | panels in their own windows; a Windows run (item 5) |

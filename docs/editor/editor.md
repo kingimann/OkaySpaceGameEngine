@@ -1,10 +1,19 @@
 # OkaySpace Editor
 
-> **What this is:** A desktop editor built with **Dear ImGui (docking) + SDL2**.
+> **What this is:** The desktop editor (written as **Dear ImGui (docking) + SDL2**; both have since been replaced, see below).
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `editor/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (the SDL2 and Dear ImGui claims against `cmake/OkayPlatform.cmake`, the MinGW toolchain file and
+> `editor/BuildGame.cpp`; the rest of the text was not re-checked).
+>
+> **Since 2026-11-27 SDL2 and Dear ImGui are gone** (`docs/platform/sdl_removal_plan.md`, `docs/ui/own_ui_toolkit.md` section 33).
+> The editor, the launcher and the player run on our own platform layer (`cmake/OkayPlatform.cmake`: Win32/WGL on Windows, X11/GLX on
+> Linux) and the editor is drawn by the UI toolkit (OkayUI); its code still uses Dear ImGui's names through OkayUI's compatibility
+> layer (`okayui/probe`), and the dock layout file is still called `imgui.ini`. So, below: no SDL2 packages are needed;
+> `OKAY_EDITOR_STATIC_SDL` does not exist (the MinGW toolchain's `OKAY_STATIC_SDL` keeps its old name and only links everything
+> statically); an exported game has no `SDL2.dll` (Build Game deletes one left by an older export); `SDL_VIDEODRIVER` does nothing;
+> the player is not an SDL2 program.
 
 A desktop editor built with **Dear ImGui (docking) + SDL2**. It opens
 a real window with **docked** panels (Hierarchy / Scene / **Game** / Inspector /
@@ -381,7 +390,6 @@ name and an output folder and the **Folder** layout (the default) produces:
 
 ```
 <GameName>.exe          the player runtime, renamed
-SDL2.dll                runtime libraries the player needs (Linux: libSDL2-2.0.so.0), nothing else
 <GameName>_Data/
     game.okayscene      the first scene in the build (the other scenes sit beside it)
     game.okayconfig     window, graphics and scene list settings

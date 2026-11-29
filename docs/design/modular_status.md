@@ -1,5 +1,13 @@
 # Modular engine: state of each stage
 
+> **On main (checked 2026-11-29).** The table below is the state of branch `claude2/modular-2` on 2026-11-22 (history). On main now:
+> the 40 manifests `engine/modules/<name>/module.okaymodule` and `cmake/OkayModules.cmake` (groups, `module:<name>` test labels;
+> nothing stripped or moved, `docs/engine/modular_engine.md`); `ModuleManifest` and `ModuleRegistry` (`engine/include/okay/Modules/`);
+> `register.cpp` in six modules (particles, scripting_visual, sky_weather, survival, vehicles, weapons); `scripts/check_modules.py` in
+> branch-lint; `scripts/module_sizes.py`; Project Settings > Modules, the New Project module picker and a Modules tab in the Build report
+> (`editor/ModulesPanelUI.hpp`, called from `editor/main.cpp`; the tab says every module still ships). Not on main: the `OKAY_MODULES`
+> build option, a generated `modules_enabled.cpp`, `.github/workflows/preset-players.yml` and `scripts/preset_modules.py`.
+
 Plan: `modular_gameplay_contracts.md` section 9 (PR numbers below are from there). "Branch" is `claude2/modular-2`
 (the coordinator's `claude/modular-1` merged with main on 2026-11-22, overlaps resolved as in section 11.1). Stage 0 is
 being landed first, in small branches made from main; everything after it waits until those merge.

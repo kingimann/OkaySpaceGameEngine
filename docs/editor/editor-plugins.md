@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `editor/`, paths and links checked; the text itself was not re-checked against the code). 2026-11-26: the Script Editor API section and TodoTools added (owner asked for plugins of the script editor).
+> **Last checked:** 2026-11-29 (paths, links and the code names in backticks exist on main; the behaviour text was not re-checked). 2026-11-26: the Script Editor API section and TodoTools added (owner asked for plugins of the script editor).
 
 You can extend the OkaySpace editor itself with **plugins** written in
 OkayScript (the same language as game scripts). A plugin can add a panel with

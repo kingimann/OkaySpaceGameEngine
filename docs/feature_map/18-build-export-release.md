@@ -156,18 +156,18 @@ Release 2.851.0 is live (tag `v2.851.0`, 2026-11-09); the 2.852.0 release PR (#5
 - **What:** The editor's "Server" platform writes a ready-to-run server folder for Linux or Windows; the release workflow builds and attaches the Linux runtime it needs.
 - **Parts:**
   - 18.7.1 Server export - `editor/BuildGame.cpp` (`builder::BuildServer`) - game data, runtime, `server.cfg`, start scripts, `deploy.sh` and `deploy.bat` (copy over SSH and install), `install-server.sh` (systemd, firewall), `Dockerfile`, `docker-compose.yml`, README
-  - 18.7.2 Linux runtime asset - `.github/workflows/release.yml` (`linux-server`) - `okay-server-linux-x64`, built on Ubuntu 22.04 for glibc 2.35 or newer; the export downloads it
+  - 18.7.2 Linux runtime asset - `.github/workflows/release.yml` (`linux-server`), `scripts/publish-supabase.sh` - `okay-server-linux-x64`, built on Ubuntu 22.04 for glibc 2.35 or newer, listed in `versions.json` with its SHA-256; the export downloads it (or the Windows player for a Windows server built on Linux) with `updater::FetchVerifiedInto` and refuses a file whose size or SHA-256 does not match, deleting it (2026-11-29; it was a size check only). A runtime left in the folder from an earlier export is checked again before it is reused
   - 18.7.3 Server settings page - `editor/main.cpp` (Build Settings, Server page, near L16170) - name, port, players, password, listing and the anti-cheat basics
 - **Code:** `editor/BuildGame.cpp`, `editor/main.cpp`, `.github/workflows/release.yml`
 - **API:** `server.cfg`, `deploy.sh user@host [ssh-port]`, `okay-server-linux-x64`
 - **Editor:** File > Build Settings > Platform: Server
 - **Docs:** `docs/online/dedicated-server.md`
-- **Tests:** `dedicated_server` covers the runtime, not the export
-- **Status:** Works - export code read; no automated test of the export itself
-- **Open:** no test of `BuildServer`; no Windows server runtime job
+- **Tests:** `dedicated_server` covers the runtime, not the export; `self_update` ("export runtimes") covers the runtime download check (same-size wrong file refused and deleted, right file used, a file already there re-checked); `publish_supabase_checks` covers the server file's publish check
+- **Status:** Works - export code read; the download check is tested, the rest of the export is not
+- **Open:** no test of `BuildServer` as a whole; no Windows server runtime job; releases published before 2026-11-29 list no server checksum, so the Linux server export is refused until a release that lists one is out (the check itself was not run against the real release server, nor on Windows)
 - **Related:** 16.5, 18.4, 41.5
 - **Words:** server export, dedicated server, Platform: Server, deploy.sh, install-server.sh, Docker, systemd, okay-server-linux-x64, server.cfg
-- **Seen as:** "couldn't download the Linux runtime"; deploy.sh can't reach the VPS; the server folder has no Docker files
+- **Seen as:** "couldn't download the Linux runtime"; "the Linux server program (okay-server-linux-x64) was not added"; deploy.sh can't reach the VPS; the server folder has no Docker files
 - **Ask me like:** "export a Linux server for my game", "deploy it to my VPS"
 
 ### 18.8 Steam release (SteamPipe)

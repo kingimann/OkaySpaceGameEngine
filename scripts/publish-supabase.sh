@@ -10,6 +10,8 @@
 # What it uploads (public bucket "releases"; created on first use):
 #   v<ver>/OkaySpace.exe, v<ver>/OkayEngine.exe, v<ver>/OkaySpacePlayer.exe,
 #   v<ver>/OkaySpaceBrowser.exe, v<ver>/OkaySpaceScriptEditor.exe, v<ver>/OkaySpaceVisualScript.exe,
+#   v<ver>/okay-server-linux-x64  the Linux game server, when linux-server-dl/ has it (listed in versions.json too: the editor's
+#                            server export checks it by SHA-256)
 #   v<ver>/CHANGELOG.txt     the version's files, in their own folder
 #   NOTES.txt                "what's new" bullet lines (the launcher's card)
 #   versions.json            index of every released version with sizes and SHA-256 of OkayEngine.exe,
@@ -94,6 +96,19 @@ for n in "${NAMES[@]}"; do
     [ "$sz" -le "$MAX_BYTES" ] || die "$n is $((sz / 1048576)) MB, over the $MAX_MB MB file limit (is its debug info split off, or raise MAX_MB and the Supabase storage limit?)"
     head -c2 "$f" | grep -q '^MZ' || die "$f isn't a Windows program"
 done
+# The Linux game server: the editor's server export downloads it and REFUSES it without a size and SHA-256 here (editor/BuildGame.cpp,
+# updater::FetchVerifiedInto). Uploaded to v<ver>/ and listed in versions.json with the programs when the file is there (release.yml
+# downloads it to linux-server-dl/ before this runs); optional, so a local publish without it still works (that version's server export
+# then uses the newest release that lists one). SERVER_FILE overrides the path.
+SERVER_FILE="${SERVER_FILE:-linux-server-dl/okay-server-linux-x64}"
+if [ -s "$SERVER_FILE" ]; then
+    sz=$(stat -c %s "$SERVER_FILE")
+    [ "$sz" -le "$MAX_BYTES" ] || die "okay-server-linux-x64 is $((sz / 1048576)) MB, over the $MAX_MB MB file limit"
+    head -c4 "$SERVER_FILE" | grep -q $'^\x7fELF' || die "$SERVER_FILE isn't a Linux program"
+    NAMES+=(okay-server-linux-x64); SRC[okay-server-linux-x64]="$SERVER_FILE"
+else
+    echo "Note: no $SERVER_FILE, so v$VER lists no Linux game server: its server export uses the newest release that lists one, or is refused."
+fi
 
 # ---- Channel -------------------------------------------------------------------
 CHANNEL="${CHANNEL:-latest}"

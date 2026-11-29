@@ -139,45 +139,52 @@ void Relaunch(const std::string& path) {
     (void)rc;
 }
 
-// Download one published file (`asset`: "OkayEngine.exe" or "OkaySpacePlayer.exe") of `version` to `dest`.new and check it against the
-// release server's checksum list (versions.json). Without that list, an entry for the version, or a SHA-256 for the file nothing is
-// downloaded or installed: the reason comes back in `reason`. `dest` itself is never touched here.
-bool FetchVerified(const std::string& version, const std::string& asset, const fs::path& dest, std::string& reason) {
-    okayversions::Sources src;
+// The release server's checksum list (versions.json), read through the HTTP seam. An old signed list replayed is refused
+// (shared/UpdateGuard.hpp); the floor sits beside this program.
+static okayversions::Index LoadReleaseIndex(okayversions::Sources& src) {
     src.bucketBase = SupabaseReleasesBase();
-    {   // an old signed list replayed is refused (shared/UpdateGuard.hpp); the floor sits beside this program
-        const fs::path self = okay::restart::CurrentExecutable();
-        if (!self.empty()) src.floorFile = self.parent_path() / okayupdate::kFloorName;
-    }
-    std::error_code ec;
+    const fs::path self = okay::restart::CurrentExecutable();
+    if (!self.empty()) src.floorFile = self.parent_path() / okayupdate::kFloorName;
     static unsigned n = 0;
-    const okayversions::Index index = okayversions::LoadIndex(src, [&](const std::string& url, std::string& out) {
+    return okayversions::LoadIndex(src, [&](const std::string& url, std::string& out) {
+        std::error_code ec;
         const fs::path tmp = fs::temp_directory_path(ec) / ("okayspace_idx_" + std::to_string(okay::restart::CurrentPid()) + "_" + std::to_string(n++) + ".txt");
         const bool got = Download(url, tmp);
         if (got) { std::ifstream f(tmp, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); out = ss.str(); }
         fs::remove(tmp, ec);
         return got;
     });
-    std::string v = okayver::NormalizeVersion(version);
-    if (v.empty() || !index.Find(v)) v = index.ok ? index.latest : std::string();
-    const okayversions::Entry* entry = index.ok && !v.empty() ? index.Find(v) : nullptr;
-    if (const std::string why = okayupdater::IndexProblem(index, entry, v.empty() ? version : v); !why.empty()) { reason = why; return false; }
-    const okayversions::InstallPlan plan = okayversions::PlanInstall(index, v, src.bucketBase, {}, false);
-    if (!plan.ok) { reason = plan.error; return false; }
-    for (const okayversions::PlanFile& pf : plan.files) {
-        if (pf.indexName != asset) continue;
-        okayversions::FileInfo check; check.size = pf.size; check.sha256 = pf.sha256;
-        const okayupdater::Outcome o = okayupdater::StageFromUrls(asset, pf.urls, dest, &check,
-            [&](const std::string& u, const fs::path& to, std::string& err) {
-                const bool got = Download(u, to);
-                if (!got) err = "the server could not be reached or the file was not found";
-                return got;
-            });
-        if (!o.ok) reason = o.reason;
-        return o.ok;
-    }
-    reason = asset + " is not in the version list for v" + v + ", so it can't be checked and was not downloaded.";
-    return false;
+}
+
+// One download through the HTTP seam, for okayupdater's staging (which checks the size and SHA-256 after it).
+static bool DownloadForStaging(const std::string& u, const fs::path& to, std::string& err) {
+    const bool got = Download(u, to);
+    if (!got) err = "the server could not be reached or the file was not found";
+    return got;
+}
+
+// Download one published file (`asset`: "OkayEngine.exe" or "OkaySpacePlayer.exe") of `version` to `dest`.new and check it against the
+// release server's checksum list (versions.json). Without that list, an entry for the version, or a SHA-256 for the file nothing is
+// downloaded or installed: the reason comes back in `reason`. `dest` itself is never touched here.
+bool FetchVerified(const std::string& version, const std::string& asset, const fs::path& dest, std::string& reason) {
+    okayversions::Sources src;
+    const okayversions::Index index = LoadReleaseIndex(src);
+    const okayupdater::ListedFile lf = okayupdater::FindListedFile(index, version, src.bucketBase, asset, false);
+    okayupdater::Outcome o;
+    if (lf.reason.empty()) o = okayupdater::StageFromUrls(asset, lf.urls, dest, &lf.check, DownloadForStaging);
+    else o.reason = lf.reason;
+    if (!o.ok) reason = o.reason;
+    return o.ok;
+}
+
+// Put the published `asset` at `dest`, checked by size and SHA-256 (okayupdater::FetchListedTo): a matching file already there is kept,
+// anything else is downloaded, checked and moved in, and a mismatch deletes the bad file. `version`'s copy, else the newest release's.
+bool FetchVerifiedInto(const std::string& version, const std::string& asset, const fs::path& dest, std::string& reason) {
+    okayversions::Sources src;
+    const okayversions::Index index = LoadReleaseIndex(src);
+    const okayupdater::Outcome o = okayupdater::FetchListedTo(okayupdater::FindListedFile(index, version, src.bucketBase, asset, true), asset, dest, DownloadForStaging);
+    if (!o.ok) reason = o.reason;
+    return o.ok;
 }
 
 // Download the published editor and swap it in for the running .exe, then

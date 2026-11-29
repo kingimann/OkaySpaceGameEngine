@@ -33,6 +33,10 @@ UpdateInfo CheckLatest();
 void Relaunch(const std::string& path);
 // Download one published file of `version` to `dest`.new and check it against the release server's checksum list.
 bool FetchVerified(const std::string& version, const std::string& asset, const std::filesystem::path& dest, std::string& reason);
+// Put one published file at `dest`, checked by size and SHA-256 against the checksum list (the export runtimes: the Linux game server, the
+// Windows player): a matching file already at `dest` is kept, anything else is downloaded, checked and moved in; a mismatch deletes the
+// bad file. `version`'s copy when the list has one, else the newest release's. false + `reason` (plain words) when it can't be checked.
+bool FetchVerifiedInto(const std::string& version, const std::string& asset, const std::filesystem::path& dest, std::string& reason);
 // Download the published editor, stage the swap with a detached helper and relaunch. Returns a status line.
 std::string InstallUpdate(const std::string& latest, const std::string& ref = "main");
 

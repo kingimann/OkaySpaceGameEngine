@@ -116,6 +116,78 @@ inline Outcome StageFromUrls(const std::string& name, const std::vector<std::str
     return last;
 }
 
+// ---- one listed file, by name (the editor's player fetch, its own update, and the export runtimes) ------------------------------------
+// Any file a version's entry in versions.json names, not only the launcher's release assets: the Linux game server (okay-server-linux-x64)
+// is listed there by scripts/publish-supabase.sh so the editor's server export can check it (editor/BuildGame.cpp, 2026-11-29: it used to
+// check the size only).
+
+/// A file the version list names, with its published size, SHA-256 and download addresses. `reason` is "" when it can be downloaded and checked.
+struct ListedFile {
+    std::string version;                 ///< the version whose copy it is
+    okayversions::FileInfo check;
+    std::vector<std::string> urls;
+    std::string reason;
+};
+
+/// Find `asset` for `version`: that version when the list has it, else the newest release. `orNewest`: when that version's entry does not
+/// list the file with a SHA-256, use the newest release's copy instead (the export runtimes; the editor's own files never do this).
+inline ListedFile FindListedFile(const okayversions::Index& index, const std::string& version, const std::string& bucketBase,
+                                 const std::string& asset, bool orNewest) {
+    ListedFile out;
+    std::string v = okayver::NormalizeVersion(version);
+    if (v.empty() || !index.Find(v)) v = index.ok ? index.latest : std::string();
+    const okayversions::Entry* entry = index.ok && !v.empty() ? index.Find(v) : nullptr;
+    if (const std::string why = IndexProblem(index, entry, v.empty() ? version : v); !why.empty()) { out.reason = why; return out; }
+    auto listed = [&](const okayversions::Entry* e) -> const okayversions::FileInfo* {
+        const auto it = e->files.find(asset);
+        return it == e->files.end() ? nullptr : &it->second;
+    };
+    const okayversions::FileInfo* info = listed(entry);
+    if (!RequireChecksum(asset, info).empty() && orNewest && v != index.latest) {
+        if (const okayversions::Entry* newest = index.Find(index.latest)) {
+            const okayversions::FileInfo* ni = listed(newest);
+            if (RequireChecksum(asset, ni).empty()) { entry = newest; info = ni; v = index.latest; }
+        }
+    }
+    if (const std::string why = RequireChecksum(asset, info); !why.empty()) { out.reason = why; return out; }
+    if (!okayversions::IsSafeFileName(asset)) { out.reason = asset + " is not a file name that may be downloaded."; return out; }
+    out.version = v;
+    out.check = *info;
+    std::string base = bucketBase;
+    if (!base.empty() && base.back() != '/') base += '/';
+    const std::string url = base.empty() ? std::string() : base + okayversions::ExpandTemplate(index.bucketPath, v, asset);
+    if (entry->inBucket && okayversions::IsAcceptableUrl(url)) out.urls.push_back(url);
+    if (out.urls.empty())
+        out.reason = "v" + v + " is not on the OkaySpace download server, so " + asset + " can't be downloaded.";
+    return out;
+}
+
+/// Put the listed file at `dest`, checked against its size and SHA-256. A file already at `dest` is checked again and kept only when it
+/// matches (`*reused` = true, nothing downloaded). Otherwise it is downloaded to `dest`.new, checked, and moved over `dest`. On any failure
+/// nothing unchecked is left: the bad download AND the old file at `dest` are deleted, and the reason says why in plain words.
+inline Outcome FetchListedTo(const ListedFile& lf, const std::string& name, const fs::path& dest, const FetchFn& fetch, bool* reused = nullptr) {
+    if (reused) *reused = false;
+    Outcome o;
+    if (!lf.reason.empty()) { o.reason = lf.reason; return o; }
+    std::error_code ec;
+    if (fs::is_regular_file(dest, ec) && okayversions::VerifyFile(dest, lf.check.size, lf.check.sha256).empty()) {
+        if (reused) *reused = true;
+        o.ok = true;
+        return o;
+    }
+    o = StageFromUrls(name, lf.urls, dest, &lf.check, fetch);
+    fs::remove(dest, ec);                // what was there (if anything) is not the published file
+    if (!o.ok) return o;
+    fs::path tmp = dest; tmp += ".new";
+    fs::rename(tmp, dest, ec);
+    if (ec) {
+        std::error_code rc; fs::remove(tmp, rc);
+        o.ok = false;
+        o.reason = "Could not put " + name + " in place (" + ec.message() + ").";
+    }
+    return o;
+}
+
 // ---- the tool programs (owner, 2026-11-28: "Browser is not installed") ----------------------------------------------------------
 // OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe and OkaySpaceVisualScript.exe (okayversions::kToolAssets) ship in Tools/ beside the editor.
 // An update installs each one the version list has with a valid SHA-256, by the same Stage / CommitAll rules as the player. A list from

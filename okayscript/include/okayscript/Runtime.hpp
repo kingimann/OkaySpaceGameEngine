@@ -82,18 +82,64 @@ public:
     virtual bool YieldValue(BasicRuntime<V>&, const V& /*value*/) { return false; }
 };
 
-/// Safety limits (the engine's values by default).
+/// Safety limits (the engine's values by default). Going over one is a LimitError (Error.hpp).
 struct Limits {
     int maxCallDepth = 200;                    ///< deeper script recursion is a runtime error, not a crash
     long long maxLoopIterations = 1000000;     ///< per loop run; 0 = no limit
     bool runtimeErrorLines = true;             ///< give runtime errors the line they happened on (the engine: off)
+    /// Per Interpreter::Run or Call (LimitScope): how many bytecode instructions it may run, counting every function
+    /// it calls; 0 = no limit. While a budget is set, the machine counts each instruction (a little slower).
+    long long maxInstructions = 0;
+    /// Per Run or Call: how much `memoryMeter` may grow from where it was when the run started; 0 = no limit. Checked
+    /// at every loop turn and call, so one builtin call (a huge list) can go over before it is seen.
+    std::size_t maxMemoryBytes = 0;
+    /// What maxMemoryBytes measures: bytes in use. The okayscript CLI counts every allocation of the process. None: the
+    /// memory limit is off.
+    std::size_t (*memoryMeter)() = nullptr;
 };
+
+/// The calling thread's run budgets. A script run on another thread (an engine coroutine) has its own.
+struct RunBudgets {
+    long long steps = -1;          ///< StepBudget
+    long long instructions = -1;   ///< instructions left (Limits::maxInstructions); -1 = no budget
+    std::size_t memoryLimit = 0;   ///< the meter may not go over this (Limits::maxMemoryBytes, from the run's start)
+    std::size_t memoryGiven = 0;   ///< the limit as given, for the message
+    std::size_t (*meter)() = nullptr;
+};
+inline RunBudgets& Budgets() { thread_local RunBudgets b; return b; }
 
 /// A step budget for the calling thread: how many more loop turns and calls the scripts it runs may make before they are
 /// stopped with a runtime error; -1 (the default) is no budget. It counts across every loop and call, so nested endless
 /// loops stop too (Limits only caps each loop on its own). The engine's automation command script.run sets it around one
 /// run; once it is used up, every further loop turn and call fails again, so a catch cannot keep a script going.
-inline long long& StepBudget() { thread_local long long left = -1; return left; }
+inline long long& StepBudget() { return Budgets().steps; }
+
+/// Sets the instruction and memory budgets of Limits for one run, unless an outer run already set them, and puts the
+/// old ones back at the end. Interpreter::Run and Call use it; another host can too.
+class LimitScope {
+public:
+    explicit LimitScope(const Limits& l) {
+        RunBudgets& b = Budgets();
+        if (l.maxInstructions > 0 && b.instructions < 0) { b.instructions = l.maxInstructions; m_instructions = true; }
+        if (l.maxMemoryBytes > 0 && l.memoryMeter && !b.meter) {
+            const std::size_t now = l.memoryMeter();
+            b.memoryLimit = now + l.maxMemoryBytes < now ? (std::size_t)-1 : now + l.maxMemoryBytes;
+            b.memoryGiven = l.maxMemoryBytes;
+            b.meter = l.memoryMeter;
+            m_memory = true;
+        }
+    }
+    ~LimitScope() {
+        RunBudgets& b = Budgets();
+        if (m_instructions) b.instructions = -1;
+        if (m_memory) { b.meter = nullptr; b.memoryLimit = 0; b.memoryGiven = 0; }
+    }
+    LimitScope(const LimitScope&) = delete;
+    LimitScope& operator=(const LimitScope&) = delete;
+
+private:
+    bool m_instructions = false, m_memory = false;
+};
 
 /// `exit(code)` from a script: stops the program; Run lets it through so the host can end with that code.
 struct ExitRequest { int code = 0; };
@@ -343,6 +389,8 @@ public:
     /// Run compiled code. A function's or lambda's code gets its frame's slots and their states. A generator's body
     /// runs with its GenRun: it starts or goes on where it stopped, and ends with Flow::Yield at a `yield value`.
     Flow RunChunk(const Chunk& c, V* slots = nullptr, unsigned char* slotState = nullptr, GenRun<V>* gen = nullptr);
+    /// The machine itself; Counted: every instruction is charged to the thread's instruction budget (RunBudgets).
+    template <bool Counted> Flow RunChunkLoop(const Chunk& c, V* slots, unsigned char* slotState, GenRun<V>* gen);
 
     // ---- Closures: the box each lambda keeps (MakeLambda), by the lambda value's map ----
     struct ClosureRef { std::weak_ptr<const void> fn; V env; };
@@ -398,7 +446,10 @@ public:
     int curLine = 0;
     V retVal;
     /// Give `e` the line of the statement that was running when it was raised, when it has none (and lines are on).
-    void Stamp(ScriptError& e) const { if (e.line == 0) e.line = Ln(curLine); }
+    void Stamp(ScriptError& e) const {
+        if (e.line == 0) e.line = Ln(curLine);
+        if (e.file.empty()) e.file = currentFile;
+    }
 
     /// Call the script function fn with argc arguments (the bytecode Call's fast path: no argument list made).
     V Invoke(const FunctionDecl& fn, const V* args, std::size_t argc, const std::vector<std::string>* names);

@@ -1,14 +1,26 @@
 // okayscript: run an OkayScript program from the command line. Links only okayscript_lang (never the engine).
 //
 //   okayscript file.okay [args...]    run the file's top level, then main() if it defines one
+//   okayscript file.okbc [args...]    the same from a precompiled bytecode file (checked before it runs)
 //   okayscript -- file.okay [args...] the same, for a file name that starts with '-'
 //   okayscript -e "code" [args...]    run code given on the command line
+//   okayscript --compile file.okay [-o file.okbc]   compile to a bytecode file (default: the same name, .okbc)
+//   okayscript --verify file.okbc     read and check a bytecode file without running it; print what it holds
+//   okayscript --disasm file          list the instructions of a source or bytecode file
 //   okayscript --version | --help
+// Limits, before the file: --max-instructions N, --max-memory N (bytes; K, M or G after the number), --max-depth N.
 //
 // The extra arguments are the global list `args` (and main's first parameter, when it has one).
-// Exit codes: 0 success, 1 runtime error (also out of memory), 2 syntax error, 64 usage error, 66 unreadable file;
-// exit(n) in a script ends with n (0..255). Errors go to stderr as "file:line: message".
+// Exit codes: 0 success, 1 runtime error (also out of memory and a limit), 2 syntax error or a bytecode file that
+// can't be read, 64 usage error, 66 unreadable file, 73 the output file can't be written; exit(n) in a script ends
+// with n (0..255). Errors go to stderr as "file:line: message"; for a bytecode file, the file is the source it was
+// compiled from.
 #include "okayscript/OkayScript.hpp"
+#include "okayscript/Bytecode.hpp"
+#include "okayscript/Parser.hpp"
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -18,20 +30,76 @@
 #include <string>
 #include <vector>
 
+// ---- The memory meter for --max-memory: every allocation of this program, counted ----
+// Each block gets a 16-byte header holding its size, so a free knows what to take off. Written for this program.
+namespace {
+std::atomic<std::size_t> g_heapInUse{0};
+constexpr std::size_t kHeader = 16;
+void* CountedAlloc(std::size_t n) {
+    if (n > (std::size_t)-1 - kHeader) return nullptr;
+    unsigned char* p = static_cast<unsigned char*>(std::malloc(n + kHeader));
+    if (!p) return nullptr;
+    *reinterpret_cast<std::size_t*>(p) = n;
+    g_heapInUse.fetch_add(n, std::memory_order_relaxed);
+    return p + kHeader;
+}
+void CountedFree(void* q) {
+    if (!q) return;
+    unsigned char* p = static_cast<unsigned char*>(q) - kHeader;
+    g_heapInUse.fetch_sub(*reinterpret_cast<std::size_t*>(p), std::memory_order_relaxed);
+    std::free(p);
+}
+std::size_t HeapInUse() { return g_heapInUse.load(std::memory_order_relaxed); }
+} // namespace
+
+void* operator new(std::size_t n) {
+    if (void* p = CountedAlloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t n) {
+    if (void* p = CountedAlloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return CountedAlloc(n ? n : 1); }
+void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { return CountedAlloc(n ? n : 1); }
+void operator delete(void* p) noexcept { CountedFree(p); }
+void operator delete[](void* p) noexcept { CountedFree(p); }
+void operator delete(void* p, std::size_t) noexcept { CountedFree(p); }
+void operator delete[](void* p, std::size_t) noexcept { CountedFree(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { CountedFree(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { CountedFree(p); }
+
 namespace {
 
-constexpr const char* kVersion = "0.1.0";
+constexpr const char* kVersion = "0.2.0";
+constexpr int kUsage = 64;      // EX_USAGE: the command line was wrong
+constexpr int kNoInput = 66;    // EX_NOINPUT: the file could not be read
+constexpr int kCantCreate = 73; // EX_CANTCREAT: the output file could not be written
 
 void Usage(std::ostream& o) {
-    o << "usage: okayscript <file.okay> [args...]\n"
-         "       okayscript -e \"code\" [args...]\n"
+    o << "usage: okayscript [limits] <file.okay|file.okbc> [args...]\n"
+         "       okayscript [limits] -e \"code\" [args...]\n"
+         "       okayscript --compile <file.okay> [-o <file.okbc>]\n"
+         "       okayscript --verify <file.okbc>\n"
+         "       okayscript --disasm <file.okay|file.okbc>\n"
          "       okayscript --version\n"
          "Runs the program's top level, then main() if it is defined.\n"
-         "Exit codes: 0 ok, 1 runtime error, 2 syntax error, 64 usage error, 66 unreadable file;\n"
+         "Limits: --max-instructions N, --max-memory N[K|M|G], --max-depth N.\n"
+         "Exit codes: 0 ok, 1 runtime error, 2 syntax error or unreadable bytecode, 64 usage error, 66 unreadable file;\n"
          "exit(n) in a script ends with n.\n";
 }
 
-// import "x.okay": found next to the file that imports it (the working folder for -e), read whole.
+bool ReadFile(const std::string& path, std::string& out) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    out = ss.str();
+    return true;
+}
+
+// import "x.okay": found next to the file that imports it (the working folder for -e), read whole. A module may be a
+// bytecode file too (it is recognised by its first bytes).
 bool LoadModule(const std::string& path, const std::string& from, std::string& resolved, std::string& source,
                 std::string& error) {
     namespace fs = std::filesystem;
@@ -40,20 +108,27 @@ bool LoadModule(const std::string& path, const std::string& from, std::string& r
     if (p.is_relative() && !from.empty() && from != "-e") p = fs::path(from).parent_path() / p;
     fs::path canon = fs::weakly_canonical(p, ec);
     resolved = (ec ? p : canon).generic_string();
-    std::ifstream f(resolved, std::ios::binary);
-    if (!f) { error = "can't read '" + p.generic_string() + "'"; return false; }
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    source = ss.str();
+    if (!ReadFile(resolved, source)) { error = "can't read '" + p.generic_string() + "'"; return false; }
     return true;
 }
 
-int RunProgram(const std::string& source, const std::string& file, const std::vector<std::string>& extra) {
+struct Options {
+    long long maxInstructions = 0;
+    std::size_t maxMemory = 0;
+    int maxDepth = 0;
+};
+
+/// `file` is where the program came from (imports are found next to it); `shown` names it in error messages.
+int RunProgram(const std::string& source, const std::string& file, const std::string& shown,
+               const std::vector<std::string>& extra, const Options& opt) {
     okayscript::Interpreter in;
     okayscript::InstallStandardLibrary(in);
     okayscript::InstallSystemLibrary(in);   // files, sleep and env: the CLI's only (Stdlib.hpp)
     in.SetModuleLoader(LoadModule);
     in.GetLimits().maxLoopIterations = 0;   // a program may loop as long as it likes; recursion stays capped
+    if (opt.maxInstructions > 0) in.GetLimits().maxInstructions = opt.maxInstructions;
+    if (opt.maxMemory > 0) { in.GetLimits().maxMemoryBytes = opt.maxMemory; in.GetLimits().memoryMeter = HeapInUse; }
+    if (opt.maxDepth > 0) in.GetLimits().maxCallDepth = opt.maxDepth;
     okayscript::Value args = okayscript::Value::MakeArray();
     for (const std::string& a : extra) args.AsArray()->push_back(okayscript::Value{a});
     in.SetGlobal("args", args);
@@ -69,55 +144,194 @@ int RunProgram(const std::string& source, const std::string& file, const std::ve
         return e.code;
     } catch (const okayscript::SyntaxError& e) {
         std::cout.flush();
-        std::cerr << okayscript::FormatError(file, e) << "\n";
+        std::cerr << okayscript::FormatError(shown, e) << "\n";
         return 2;
     } catch (const okayscript::ScriptError& e) {
         std::cout.flush();
-        std::cerr << okayscript::FormatError(file, e) << "\n";
+        std::cerr << okayscript::FormatError(shown, e) << "\n";
         return 1;
     } catch (const std::bad_alloc&) {
         std::cout.flush();
-        std::cerr << file << ": out of memory\n";
+        std::cerr << shown << ": out of memory\n";
         return 1;
     } catch (const std::exception& e) {
         std::cout.flush();
-        std::cerr << file << ": " << e.what() << "\n";
+        std::cerr << shown << ": " << e.what() << "\n";
         return 1;
     }
     std::cout.flush();
     return 0;
 }
 
-} // namespace
+int Compile(const std::string& path, std::string outPath) {
+    std::string source;
+    if (!ReadFile(path, source)) { std::cerr << "okayscript: can't read '" << path << "'\n"; return kNoInput; }
+    if (outPath.empty()) outPath = std::filesystem::path(path).replace_extension(".okbc").generic_string();
+    std::string bytes;
+    try {
+        okayscript::Program prog;
+        okayscript::ParseSource(source, prog);
+        bytes = okayscript::WriteBytecode(prog, path);
+    } catch (const okayscript::ScriptError& e) {
+        std::cerr << okayscript::FormatError(path, e) << "\n";
+        return 2;
+    }
+    std::ofstream f(outPath, std::ios::binary);
+    if (!f || !f.write(bytes.data(), (std::streamsize)bytes.size())) {
+        std::cerr << "okayscript: can't write '" << outPath << "'\n";
+        return kCantCreate;
+    }
+    std::cout << "okayscript: compiled " << path << " to " << outPath << " (" << bytes.size() << " bytes, bytecode format "
+              << okayscript::kBytecodeFormatMajor << "." << okayscript::kBytecodeFormatMinor << ")\n";
+    return 0;
+}
 
-constexpr int kUsage = 64;     // EX_USAGE: the command line was wrong
-constexpr int kNoInput = 66;   // EX_NOINPUT: the file could not be read
+int Verify(const std::string& path) {
+    std::string bytes;
+    if (!ReadFile(path, bytes)) { std::cerr << "okayscript: can't read '" << path << "'\n"; return kNoInput; }
+    okayscript::Program prog;
+    okayscript::BytecodeInfo info;
+    try {
+        okayscript::ReadBytecode(bytes, prog, &info);
+    } catch (const okayscript::ScriptError& e) {
+        std::cerr << okayscript::FormatError(path, e) << "\n";
+        return 2;
+    }
+    std::cout << path << ": ok, bytecode format " << info.formatMajor << "." << info.formatMinor << ", language "
+              << info.languageVersion << ", compiled from " << (info.sourceName.empty() ? "?" : info.sourceName) << "\n"
+              << "  " << info.bytes << " bytes, " << info.chunks << " chunks, " << info.instructions << " instructions, "
+              << info.functions << " functions, " << info.classes << " classes, " << info.lambdas << " lambdas"
+              << (info.valueKind ? ", uses 64-bit whole numbers" : "") << "\n";
+    return 0;
+}
+
+void ListChunk(std::ostream& o, const std::string& title, const okayscript::ChunkPtr& c) {
+    if (!c) return;
+    o << "== " << title << " (stack " << c->maxStack << ", slots " << c->slotNames.size() << ")\n"
+      << okayscript::Disassemble(*c);
+    for (std::size_t i = 0; i < c->lambdas.size(); ++i) {
+        const auto& l = c->lambdas[i];
+        for (std::size_t d = 0; d < l->defaults.size(); ++d)
+            ListChunk(o, title + " / lambda " + std::to_string(i) + " default " + std::to_string(d), l->defaults[d]);
+        ListChunk(o, title + " / lambda " + std::to_string(i), l->body);
+    }
+}
+void ListFunction(std::ostream& o, const std::string& title, const okayscript::FunctionDecl& fn) {
+    for (std::size_t d = 0; d < fn.defaultCode.size(); ++d) ListChunk(o, title + " default " + std::to_string(d), fn.defaultCode[d]);
+    ListChunk(o, title, fn.code);
+}
+
+int Disasm(const std::string& path) {
+    std::string text;
+    if (!ReadFile(path, text)) { std::cerr << "okayscript: can't read '" << path << "'\n"; return kNoInput; }
+    okayscript::Program prog;
+    try {
+        okayscript::LoadProgram(text, prog);
+        okayscript::CompileProgram(prog);
+    } catch (const okayscript::ScriptError& e) {
+        std::cerr << okayscript::FormatError(path, e) << "\n";
+        return 2;
+    }
+    std::ostringstream o;
+    ListChunk(o, "top level", prog.topCode);
+    std::vector<std::string> names;
+    for (const auto& kv : prog.functions) names.push_back(kv.first);
+    std::sort(names.begin(), names.end());
+    for (const std::string& n : names) ListFunction(o, "function " + n, prog.functions.at(n));
+    std::vector<std::string> classes;
+    for (const auto& kv : prog.classes) classes.push_back(kv.first);
+    std::sort(classes.begin(), classes.end());
+    for (const std::string& cn : classes) {
+        const okayscript::UserClass& k = prog.classes.at(cn);
+        for (const auto& f : k.fields) ListChunk(o, "class " + cn + " field " + f.name, f.initCode);
+        for (const auto& f : k.staticFields) ListChunk(o, "class " + cn + " static field " + f.name, f.initCode);
+        for (const auto& m : k.methods) ListFunction(o, "class " + cn + " method " + m.first, m.second.decl);
+        for (const auto& m : k.ctors) ListFunction(o, "class " + cn + " constructor/" + std::to_string(m.first), m.second.decl);
+        for (const auto& m : k.staticMethods) ListFunction(o, "class " + cn + " static " + m.first, m.second.decl);
+    }
+    std::cout << o.str();
+    return 0;
+}
+
+/// A whole number for a limit; K, M or G after it multiply by 1024 each.
+bool ParseCount(const std::string& s, long long& out) {
+    if (s.empty()) return false;
+    std::size_t used = 0;
+    long long v = 0;
+    try { v = std::stoll(s, &used); } catch (...) { return false; }
+    if (v <= 0) return false;
+    long long mul = 1;
+    if (used + 1 == s.size()) {
+        const char u = s[used];
+        if (u == 'K' || u == 'k') mul = 1024LL;
+        else if (u == 'M' || u == 'm') mul = 1024LL * 1024;
+        else if (u == 'G' || u == 'g') mul = 1024LL * 1024 * 1024;
+        else return false;
+    } else if (used != s.size()) {
+        return false;
+    }
+    if (v > (1LL << 62) / mul) return false;
+    out = v * mul;
+    return true;
+}
+
+} // namespace
 
 int main(int argc, char** argv) {
     std::vector<std::string> argsIn(argv + 1, argv + argc);
     if (argsIn.empty()) { Usage(std::cerr); return kUsage; }
     std::size_t at = 0;
     const std::string first = argsIn[0];
-    if (first == "--") {
-        at = 1;   // everything after `--` is the file and its arguments, even if it starts with '-'
-        if (argsIn.size() < 2) { std::cerr << "okayscript: -- needs a file name\n"; Usage(std::cerr); return kUsage; }
-    } else {
-        if (first == "--help" || first == "-h") { Usage(std::cout); return 0; }
-        if (first == "--version") { std::cout << "okayscript " << kVersion << "\n"; return 0; }
-        if (first == "-e") {
-            if (argsIn.size() < 2) { std::cerr << "okayscript: -e needs the code to run\n"; Usage(std::cerr); return kUsage; }
-            return RunProgram(argsIn[1], "-e", std::vector<std::string>(argsIn.begin() + 2, argsIn.end()));
-        }
-        if (!first.empty() && first[0] == '-') {
-            std::cerr << "okayscript: unknown option " << first << "\n";
+    if (first == "--help" || first == "-h") { Usage(std::cout); return 0; }
+    if (first == "--version") { std::cout << "okayscript " << kVersion << " (bytecode format " << okayscript::kBytecodeFormatMajor
+                                          << "." << okayscript::kBytecodeFormatMinor << ")\n"; return 0; }
+    if (first == "--compile") {
+        if (argsIn.size() == 2) return Compile(argsIn[1], "");
+        if (argsIn.size() == 4 && argsIn[2] == "-o") return Compile(argsIn[1], argsIn[3]);
+        std::cerr << "okayscript: --compile needs a file (and optionally -o <output>)\n";
+        Usage(std::cerr);
+        return kUsage;
+    }
+    if (first == "--verify" || first == "--disasm") {
+        if (argsIn.size() != 2) { std::cerr << "okayscript: " << first << " needs one file\n"; Usage(std::cerr); return kUsage; }
+        return first == "--verify" ? Verify(argsIn[1]) : Disasm(argsIn[1]);
+    }
+    Options opt;
+    while (at < argsIn.size() && (argsIn[at] == "--max-instructions" || argsIn[at] == "--max-memory" || argsIn[at] == "--max-depth")) {
+        const std::string flag = argsIn[at];
+        long long n = 0;
+        if (at + 1 >= argsIn.size() || !ParseCount(argsIn[at + 1], n) ||
+            (flag == "--max-depth" && n > 1000000)) {
+            std::cerr << "okayscript: " << flag << " needs a positive number\n";
             Usage(std::cerr);
             return kUsage;
         }
+        if (flag == "--max-instructions") opt.maxInstructions = n;
+        else if (flag == "--max-memory") opt.maxMemory = (std::size_t)n;
+        else opt.maxDepth = (int)n;
+        at += 2;
+    }
+    if (at >= argsIn.size()) { Usage(std::cerr); return kUsage; }
+    const std::string arg = argsIn[at];
+    if (arg == "--") {
+        ++at;   // everything after `--` is the file and its arguments, even if it starts with '-'
+        if (at >= argsIn.size()) { std::cerr << "okayscript: -- needs a file name\n"; Usage(std::cerr); return kUsage; }
+    } else if (arg == "-e") {
+        if (at + 1 >= argsIn.size()) { std::cerr << "okayscript: -e needs the code to run\n"; Usage(std::cerr); return kUsage; }
+        return RunProgram(argsIn[at + 1], "-e", "-e", std::vector<std::string>(argsIn.begin() + (std::ptrdiff_t)at + 2, argsIn.end()), opt);
+    } else if (!arg.empty() && arg[0] == '-') {
+        std::cerr << "okayscript: unknown option " << arg << "\n";
+        Usage(std::cerr);
+        return kUsage;
     }
     const std::string& path = argsIn[at];
-    std::ifstream f(path, std::ios::binary);
-    if (!f) { std::cerr << "okayscript: can't read '" << path << "'\n"; return kNoInput; }
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    return RunProgram(ss.str(), path, std::vector<std::string>(argsIn.begin() + (std::ptrdiff_t)at + 1, argsIn.end()));
+    std::string text;
+    if (!ReadFile(path, text)) { std::cerr << "okayscript: can't read '" << path << "'\n"; return kNoInput; }
+    std::string shown = path;
+    if (okayscript::IsBytecode(text)) {
+        // Messages name the source the file was compiled from (where the lines are); a damaged file names itself.
+        const std::string from = okayscript::BytecodeSourceName(text);
+        if (!from.empty()) shown = from;
+    }
+    return RunProgram(text, path, shown, std::vector<std::string>(argsIn.begin() + (std::ptrdiff_t)at + 1, argsIn.end()), opt);
 }

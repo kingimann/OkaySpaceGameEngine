@@ -689,6 +689,38 @@ void ReadBytecode(const std::string& bytes, Program& out, BytecodeInfo* info) {
     }
 }
 
+std::string BytecodeSourceName(const std::string& bytes) {
+    try {
+        if (bytes.size() < kBytecodeHeaderSize || !IsBytecode(bytes)) return std::string();
+        const auto* data = reinterpret_cast<const unsigned char*>(bytes.data());
+        In h(data + 20, 4, "header");
+        const std::uint32_t sections = h.U32();
+        In body(data + kBytecodeHeaderSize, bytes.size() - kBytecodeHeaderSize, "sections");
+        const unsigned char* meta = nullptr;
+        const unsigned char* strs = nullptr;
+        std::size_t metaLen = 0, strsLen = 0;
+        for (std::uint32_t i = 0; i < sections && !body.Done(); ++i) {
+            const std::uint32_t tag = body.U32();
+            const std::size_t len = body.U32();
+            const unsigned char* at = body.Take(len);
+            if (tag == kMeta) { meta = at; metaLen = len; }
+            if (tag == kStrs) { strs = at; strsLen = len; }
+        }
+        if (!meta || !strs) return std::string();
+        In m(meta, metaLen, "meta");
+        const std::uint32_t want = m.U32();
+        In st(strs, strsLen, "strings");
+        const std::size_t n = st.Count(4);
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t len = st.U32();
+            const unsigned char* p = st.Take(len);
+            if (i == want) return std::string(reinterpret_cast<const char*>(p), len);
+        }
+    } catch (const BytecodeError&) {
+    }
+    return std::string();
+}
+
 void LoadProgram(const std::string& text, Program& out) {
     if (IsBytecode(text)) ReadBytecode(text, out);
     else ParseSource(text, out);

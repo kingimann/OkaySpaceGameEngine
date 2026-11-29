@@ -10,18 +10,31 @@ namespace okayscript {
 namespace detail {
 template <class V> V Arith(Tok op, const V& a, const V& b);   // Eval.ipp
 // The error names the function only when it is raised: building that text on every call cost a heap allocation.
-/// One step of the thread's StepBudget (Runtime.hpp): a loop turn or a call.
+/// The memory meter went over the run's limit (RunBudgets).
+[[noreturn]] inline void MemoryOver(const RunBudgets& b) {
+    throw LimitError(LimitError::Kind::Memory, "the script used more than " + std::to_string(b.memoryGiven) +
+                                               " bytes of memory and was stopped", 0);
+}
+/// One step of the thread's StepBudget (Runtime.hpp): a loop turn or a call. The memory limit is checked here too.
 inline void ChargeStep() {
-    long long& left = StepBudget();
+    RunBudgets& b = Budgets();
+    if (b.meter && b.meter() > b.memoryLimit) MemoryOver(b);
+    long long& left = b.steps;
     if (left < 0) return;
-    if (left == 0) throw RuntimeError("the script used up its step budget and was stopped (an endless loop?)", 0);
+    if (left == 0) throw LimitError(LimitError::Kind::Steps, "the script used up its step budget and was stopped (an endless loop?)", 0);
     --left;
+}
+/// One instruction of the thread's instruction budget (counted runs only: Limits::maxInstructions).
+inline void ChargeInstruction() {
+    long long& left = Budgets().instructions;
+    if (left == 0) throw LimitError(LimitError::Kind::Instructions, "the script ran out of its instruction budget and was stopped (an endless loop?)", 0);
+    if (left > 0) --left;
 }
 struct CallDepthGuard {
     int& depth;
     template <class MakeWhat> CallDepthGuard(int& d, int max, MakeWhat what) : depth(d) {
         ChargeStep();
-        if (depth >= max) throw RuntimeError(std::string(what()) + " calls itself too deeply (endless recursion?)", 0);
+        if (depth >= max) throw LimitError(LimitError::Kind::CallDepth, std::string(what()) + " calls itself too deeply (endless recursion?)", 0);
         ++depth;
     }
     ~CallDepthGuard() { --depth; }
@@ -657,7 +670,7 @@ template <class V> void BasicRuntime<V>::FireSubs(const std::string& event, std:
 template <class V> void BasicRuntime<V>::CountIteration(long long& n, const char* what) const {
     detail::ChargeStep();
     if (limits.maxLoopIterations > 0 && ++n > limits.maxLoopIterations)
-        throw RuntimeError(std::string(what) + " exceeded iteration limit", 0);
+        throw LimitError(LimitError::Kind::LoopIterations, std::string(what) + " exceeded iteration limit", 0);
 }
 
 // ---- Dotted names ------------------------------------------------------------------------------------------------

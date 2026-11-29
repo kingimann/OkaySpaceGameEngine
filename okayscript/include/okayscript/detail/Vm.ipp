@@ -51,6 +51,13 @@ template <class V> V Arith(Tok op, const V& a, const V& b);
 } // namespace detail
 
 template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots, unsigned char* const state, GenRun<V>* const gen) {
+    // Without an instruction budget (nearly always) the machine runs with no counting at all.
+    if (Budgets().instructions < 0) return RunChunkLoop<false>(c, slots, state, gen);
+    return RunChunkLoop<true>(c, slots, state, gen);
+}
+
+template <class V> template <bool Counted>
+Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char* const state, GenRun<V>* const gen) {
     auto& stack = detail::ValueStack<V>::ForThisThread();
     detail::StackSlots<V> frameSlots{stack, stack.Take((std::size_t)c.maxStack), (std::size_t)(c.maxStack ? c.maxStack : 1)};
     V* const bp = frameSlots.p;
@@ -91,6 +98,7 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
     for (;;) {
         try {
             for (;;) {
+                if constexpr (Counted) detail::ChargeInstruction();
                 const Instr& in = code[pc++];
                 switch (in.op) {
                     case Op::Line: curLine = in.a; break;

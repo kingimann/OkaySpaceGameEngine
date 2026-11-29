@@ -1213,7 +1213,7 @@ add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --wa
 # physics scenes move bit-for-bit the same with either one (docs/engine/perf_log.md)
 # OkayScript, the standalone language (okayscript/, docs/scripting/scripting.md "Standalone OkayScript"): its tests link
 # only okayscript_lang, never the engine. Lexer, parser, interpreter, natives and errors run real code and check output.
-foreach(_oks lexer parser interpreter native errors classes vm)
+foreach(_oks lexer parser interpreter native errors classes vm bytecode fuzz)
     add_executable(test_okayscript_lang_${_oks} ${PROJECT_SOURCE_DIR}/okayscript/tests/test_${_oks}.cpp)
     target_link_libraries(test_okayscript_lang_${_oks} PRIVATE okayscript::lang)
     add_test(NAME okayscript_lang_${_oks} COMMAND test_okayscript_lang_${_oks})
@@ -1221,6 +1221,10 @@ endforeach()
 # vm: the bytecode machine gives the recorded output, errors and lines (vm_expected.txt; every CLI case script too).
 target_compile_definitions(test_okayscript_lang_vm PRIVATE OKS_CLI_CASES="${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli"
                            OKS_VM_EXPECTED="${PROJECT_SOURCE_DIR}/okayscript/tests/vm_expected.txt")
+# bytecode: the .okbc format (versions, checksum, refusals), the verifier and the run limits (VM1 and VM2,
+# docs/scripting/okayscript_bytecode.md). fuzz: damaged, cut and random .okbc files are refused or run safely, never
+# crash (run it under -fsanitize=address,undefined for the full check; OKS_FUZZ_ROUNDS sets how many).
+target_compile_definitions(test_okayscript_lang_fuzz PRIVATE OKS_CLI_CASES="${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli")
 # The same core instantiated for the engine's own value (vs::VsValue), as the engine's OkayScriptVM runs it.
 add_executable(test_okayscript_engine_value test_okayscript_engine_value.cpp)
 target_link_libraries(test_okayscript_engine_value PRIVATE okay::engine okayscript::lang)
@@ -1251,6 +1255,12 @@ foreach(_n IN LISTS _oks_names)
     add_test(NAME okayscript_cli_${_n}
              COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli
                      -DCASE=${_n} -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
+    # The same case from a bytecode file: compiled with --compile, then run as .okbc (same output, errors and code).
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli/${_n}.okay)
+        add_test(NAME okayscript_cli_bc_${_n}
+                 COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli
+                         -DCASE=${_n} -DBYTECODE=ON -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
+    endif()
 endforeach()
 # The language and its CLI do not depend on the engine: no engine include in okayscript/, no engine library anywhere in
 # the link closure of okayscript_lang or the CLI.

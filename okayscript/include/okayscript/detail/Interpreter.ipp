@@ -57,6 +57,7 @@ template <class V> void BasicInterpreter<V>::Load(const std::string& source, con
 template <class V> void BasicInterpreter<V>::Run(const std::string& source, const std::string& file) {
     if (!file.empty()) m_rt.currentFile = file;
     const Program& prog = Parse(source);
+    LimitScope limits(m_rt.limits);
     try {
         m_rt.RunBody(prog.top, prog.topCode);   // `return` (or a stray break) at the top level ends the program
     } catch (RuntimeError& e) {
@@ -79,6 +80,7 @@ template <class V> std::vector<std::string> BasicInterpreter<V>::FunctionParams(
 }
 
 template <class V> V BasicInterpreter<V>::Call(const std::string& name, std::vector<V> args) {
+    LimitScope limits(m_rt.limits);
     try {
         return m_rt.Call(name, args);
     } catch (RuntimeError& e) {

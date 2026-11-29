@@ -31,7 +31,6 @@ constexpr std::size_t kBytecodeHeaderSize = 32;
 
 /// A bytecode file could not be read: damaged, cut short, from another version, or refused by the verifier.
 struct BytecodeError : SyntaxError {
-    using SyntaxError::SyntaxError;
     explicit BytecodeError(const std::string& msg) : SyntaxError("bytecode: " + msg, 0) {}
 };
 
@@ -53,6 +52,9 @@ std::string WriteBytecode(const Program& prog, const std::string& sourceName = "
 /// Read a saved program into `out` (functions, classes, local names; every body as checked bytecode). Throws
 /// BytecodeError and leaves `out` unusable on any problem.
 void ReadBytecode(const std::string& bytes, Program& out, BytecodeInfo* info = nullptr);
+/// The source name a bytecode file was compiled from, or "" when the file can't say (damaged: ReadBytecode tells why).
+/// Reads only the header and two sections; checks nothing else.
+std::string BytecodeSourceName(const std::string& bytes);
 /// Bytecode when `text` starts with the magic (ReadBytecode), else source (ParseSource). Throws SyntaxError.
 void LoadProgram(const std::string& text, Program& out);
 

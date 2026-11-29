@@ -2,6 +2,7 @@
 
 #include "okayms/archive.hpp"
 #include "okayms/file_io.hpp"
+#include "okayms/link_delay.hpp"
 #include "okayms/link_rsrc.hpp"
 #include "okayms/link_target.hpp"
 
@@ -338,6 +339,9 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
     auto log = [&](const std::string& line) {
         if (options.verbose != nullptr) *options.verbose += line + "\n";
     };
+    std::set<std::string> delay_set;
+    for (const std::string& name : options.delay_load) delay_set.insert(lower_ascii(name));
+    auto is_delay_loaded = [&](const std::string& dll) { return !delay_set.empty() && delay_set.count(lower_ascii(dll)) != 0; };
     auto add_library = [&](const Archive* library) {
         const size_t li = libs.size();
         libs.push_back(library);
@@ -369,6 +373,9 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
                 } else if (key == "export" && !value.empty()) {
                     if (std::find(options.exports.begin(), options.exports.end(), value) == options.exports.end())
                         options.exports.push_back(value);
+                } else if (key == "delayload" && !value.empty()) {
+                    delay_set.insert(lower_ascii(value));
+                    options.delay_load.push_back(value);
                 } else if (key == "include" && !value.empty()) {
                     queue.push_back({value, object.origin + " (.drectve /INCLUDE)"});
                 } else if (key == "aligncomm" && value.find(',') != std::string::npos) {
@@ -438,6 +445,12 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
         return std::string();
     };
 
+    // Round 3: GNU ld's load order (LinkOptions::object_order): each object's place on the command line, an archive
+    // member at its archive's place, ties in the order they were added. Only used when the driver gives the order.
+    const bool gnu_order = !options.object_order.empty() && options.object_order.size() == objects.size();
+    std::vector<std::pair<uint64_t, uint64_t>> load_key;
+    if (gnu_order)
+        for (size_t i = 0; i < objects.size(); ++i) load_key.push_back({options.object_order[i], i});
     for (const Archive& library : libraries) add_library(&library);
     for (const char* name : {"__CTOR_LIST__", "__DTOR_LIST__", "__ImageBase", "__image_base__"}) defined.insert(name);
     for (ObjectFile& object : objects) add_object(object);
@@ -496,7 +509,18 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
                     imported.name = member.import.symbol;
                     imported.hint = member.import.hint_or_ordinal;
                     imported.data = member.import.import_type != kImportCode;
-                    options.imports.push_back(std::move(imported));
+                    if (is_delay_loaded(imported.dll) && imported.data) {
+                        return Result<std::vector<uint8_t>>::fail("cannot delay-load " + imported.dll + ": " + imported.name +
+                                                                  " is a variable (data imports cannot be delay-loaded)");
+                    }
+                    if (is_delay_loaded(imported.dll)) {
+                        // /DELAYLOAD: the import goes into the delay-load table (link_delay.cpp), whose shared thunk
+                        // calls the runtime's __delayLoadHelper2.
+                        if (options.delay_imports.empty()) queue.push_back({"__delayLoadHelper2", "/DELAYLOAD:" + imported.dll});
+                        options.delay_imports.push_back(std::move(imported));
+                    } else {
+                        options.imports.push_back(std::move(imported));
+                    }
                     for (const std::string& name : member_symbols(member)) defined.insert(name);
                 } else {
                     if (member.object.machine != kMachineAmd64) {
@@ -505,6 +529,13 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
                     }
                     objects.push_back(member.object);
                     objects.back().origin = lib_name + "(" + member.name + ")";
+                    if (gnu_order) {
+                        // A /DEFAULTLIB library (not on the command line) counts after everything given.
+                        const uint64_t place = at.first < libraries.size() && at.first < options.library_order.size()
+                                                   ? options.library_order[at.first]
+                                                   : 0xFFFFFFFFull;
+                        load_key.push_back({place, objects.size() - 1});
+                    }
                     add_object(objects.back());
                 }
                 pulled = true;
@@ -540,6 +571,25 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
             log(line);
             if (!unresolved.empty() && options.warnings != nullptr) *options.warnings += line + "\n";
         }
+    if (!options.delay_imports.empty()) {
+        objects.push_back(delay_import_object(options.delay_imports));
+        if (gnu_order) load_key.push_back({0x100000000ull, objects.size() - 1});
+    }
+    // link.exe's warning LNK4199: a /DELAYLOAD DLL that nothing imports.
+    for (const std::string& name : options.delay_load) {
+        bool used = false;
+        for (const ImportedSymbol& imported : options.delay_imports) used = used || lower_ascii(imported.dll) == lower_ascii(name);
+        if (!used && options.warnings != nullptr) *options.warnings += "/DELAYLOAD:" + name + " ignored; no imports found from " + name + "\n";
+    }
+    if (gnu_order && !std::is_sorted(load_key.begin(), load_key.end())) {
+        std::vector<size_t> perm(objects.size());
+        for (size_t i = 0; i < perm.size(); ++i) perm[i] = i;
+        std::stable_sort(perm.begin(), perm.end(), [&](size_t a, size_t b) { return load_key[a] < load_key[b]; });
+        std::vector<ObjectFile> sorted;
+        sorted.reserve(objects.size());
+        for (size_t i : perm) sorted.push_back(std::move(objects[i]));
+        objects = std::move(sorted);
+    }
     if (options.exports_out != nullptr) *options.exports_out = options.exports;
     return link_executable(std::move(objects), options, map_text);
 }
@@ -1830,7 +1880,8 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         // A symbol of a COMDAT section that was dropped (another object's copy was kept) stands for the kept copy
         // (PE/COFF "COMDAT Sections"; Round 36).
         const bool dropped = symbol->section > 0 && static_cast<size_t>(symbol->section) <= objects[oi].sections.size() &&
-                             !contribs[oi][static_cast<size_t>(symbol->section) - 1].present &&
+                             (!contribs[oi][static_cast<size_t>(symbol->section) - 1].present ||
+                              (options.allow_multiple_definitions && symbol->name.compare(0, 6, ".weak.") != 0)) &&
                              symbol->storage == kClassExternal;
         if (symbol->section <= 0 || dropped) {
             const auto found = defined_at.find(symbol->name);
@@ -1914,6 +1965,15 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             }
             *out = found->second;
             return true;
+        }
+        if (options.allow_multiple_definitions && symbol.storage == kClassExternal && symbol.section != 0) {
+            // --allow-multiple-definition: a use by name goes to the first definition, also in an object that has its
+            // own copy (GNU ld keeps one symbol; the other copies stay in the image, unused by name).
+            const auto first = globals.find(symbol.name);
+            if (first != globals.end() && first->second.defined) {
+                *out = first->second;
+                return true;
+            }
         }
         if (symbol.section > 0 || symbol.section == kSectionAbsolute) {
             *out = placed[oi][symbol_index];
@@ -2272,6 +2332,16 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             const uint32_t size = at + 4u <= home.bytes.size() ? read_u32(home.bytes.data() + at) : 0u;
             put32(0xC8 + 80, home.rva + at);
             put32(0xC8 + 84, size);
+        }
+    }
+    {
+        // Directory 13, the delay-load import descriptors (round 3, link_delay.cpp): the table and its null entry.
+        const auto begin = globals.find("__okay_delay_import_directory");
+        const auto end = globals.find("__okay_delay_import_directory_end");
+        if (begin != globals.end() && end != globals.end() && begin->second.defined && end->second.defined &&
+            !begin->second.absolute && begin->second.out_section == end->second.out_section) {
+            put32(0xC8 + 104, outs[begin->second.out_section].rva + begin->second.offset);
+            put32(0xC8 + 108, end->second.offset - begin->second.offset);
         }
     }
     {

@@ -94,8 +94,26 @@ struct LinkOptions {
     bool auto_import = true;
     // Filled by link_with_libraries: the symbols that are auto-imported.
     std::vector<std::string> auto_imports;
-    // --allow-multiple-definition / -z muldefs: the first definition of a symbol wins instead of an error.
+    // --allow-multiple-definition / -z muldefs: the first definition of a symbol wins instead of an error. Round 3: "first"
+    // is GNU ld's rule (its manual: "the first definition will be used"): the first in the order the files are loaded,
+    // where an archive member counts at its archive's place on the command line (input_order below), and every reference
+    // to the symbol by name, also from an object that has its own copy, goes to that first definition.
     bool allow_multiple_definitions = false;
+
+    // ---- Round 3 ----
+    // Where each given object and library stands on the command line (GNU ld's order), one number per entry of the
+    // `objects` and `libraries` given to link_with_libraries. Empty: link.exe's order (all objects, then the archive
+    // members in the order they were pulled). When set, the objects are laid out and their definitions counted in
+    // command-line order, an archive member at its archive's place, as GNU ld loads them.
+    std::vector<uint32_t> object_order;
+    std::vector<uint32_t> library_order;
+    // /DELAYLOAD:dll (link.exe) and the delay-load import table ("PE Format", "Delay-Load Import Tables"): imports of
+    // these DLLs (from short import members) go into the delay-load directory instead of the import table, and the DLL is
+    // loaded on the first call through the helper __delayLoadHelper2 (the MSVC runtime's delayimp.lib or MinGW's
+    // libmingwex provides it). Names are compared without case.
+    std::vector<std::string> delay_load;
+    // Filled by link_with_libraries: the functions and variables that were delay-loaded.
+    std::vector<ImportedSymbol> delay_imports;
 };
 
 // map_text, when not null, receives a text map: the preferred base, each

@@ -6,6 +6,9 @@
 // is in OkayLink. The test programs are in tools/okayms/linkcompat/ (the link.exe comparison job uses the same ones).
 // Round 2: GNU ld's command line (g++ runs okay-link as its collect2 through -B), GNU auto-import (the runtime
 // pseudo-relocation list), and resources (.rsrc from windres objects, two trees merged).
+// Round 3: --allow-multiple-definition with GNU ld's rule (the first definition in command-line order, an archive member
+// at its archive's place; every use by name goes to it), and delay-loaded imports (/DELAYLOAD, compared with a GNU ld
+// program that uses dlltool's delay-import library).
 
 #include "check.hpp"
 #include "okayms/archive.hpp"
@@ -853,6 +856,149 @@ void test_resources(Tally& tally) {
     CHECK(tally, back.ok() && back.value.size() == 1 && back.value[0].data == std::vector<uint8_t>({1, 2, 3}));
 }
 
+
+// ---- Round 3 ----
+
+// --allow-multiple-definition. 1: synthetic objects: b.obj has its own pick and refers to it by name (as cl.exe's
+// objects do); the first definition (a.obj's) must be the one used. 2: MinGW objects through g++: main.o, an archive
+// whose member defines pick and value, then another object that defines them again; GNU ld loads the member at the
+// archive's place, so its definitions are the first (exit 127 under GNU ld).
+void test_multiple_definition(Tally& tally) {
+    std::printf("multiple_definition\n");
+    ObjectFile a;
+    a.origin = "a.obj";
+    a.sections.push_back(code_section({0xB8, 0x01, 0, 0, 0, 0xC3}));
+    a.symbols.push_back(make_symbol("pick", 1, okayms::kClassExternal));
+    ObjectFile b;
+    b.origin = "b.obj";
+    b.sections.push_back(code_section({0xB8, 0x02, 0, 0, 0, 0xC3}));
+    Section data;
+    data.name = ".data";
+    data.data = {0, 0, 0, 0, 0, 0, 0, 0, 0xDE, 0xAD, 0xBE, 0xEF, 0x13, 0x57, 0x9B, 0xDF};
+    data.characteristics = okayms::kScnCntInitData | okayms::kScnMemRead | okayms::kScnMemWrite | okayms::kScnAlign8;
+    Relocation r;
+    r.offset = 0;
+    r.symbol = 0;  // pick, b.obj's own
+    r.type = okayms::kRelAmd64Addr64;
+    data.relocations.push_back(r);
+    b.sections.push_back(data);
+    b.symbols.push_back(make_symbol("pick", 1, okayms::kClassExternal));
+    b.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+    auto refused = okayms::link_executable({a, b}, {});
+    CHECK(tally, !refused.ok() && has(refused.error, "duplicate symbol pick"));
+    okayms::LinkOptions options;
+    options.allow_multiple_definitions = true;
+    std::string map;
+    auto linked = okayms::link_executable({a, b}, options, &map);
+    CHECK(tally, linked.ok());
+    if (linked.ok()) {
+        const std::vector<uint8_t> marker = {0xDE, 0xAD, 0xBE, 0xEF, 0x13, 0x57, 0x9B, 0xDF};
+        uint64_t va = 0;
+        for (size_t i = 8; i + marker.size() <= linked.value.size(); ++i)
+            if (std::equal(marker.begin(), marker.end(), linked.value.begin() + static_cast<long>(i))) {
+                for (int k = 7; k >= 0; --k) va = (va << 8) | linked.value[i - 8 + static_cast<size_t>(k)];
+                break;
+            }
+        const size_t at = map.find("public pick ");
+        const uint64_t first = at == std::string::npos ? 0 : std::strtoull(map.c_str() + at + 12, nullptr, 16);
+        CHECK(tally, first != 0 && va == 0x140000000ULL + first);
+        std::printf("  b.obj's use of pick by name: 0x%llx, the first definition (a.obj): 0x%llx\n",
+                    static_cast<unsigned long long>(va), static_cast<unsigned long long>(0x140000000ULL + first));
+    }
+    // 2: through g++, in GNU ld's command-line order.
+    const std::string ma = g_dir + "/muldef_a.o", mb = g_dir + "/muldef_b.o", mm = g_dir + "/muldef_main.o";
+    if (!compile_mingw(tally, "muldef_a.c", ma) || !compile_mingw(tally, "muldef_b.c", mb) ||
+        !compile_mingw(tally, "muldef_main.c", mm))
+        return;
+    const std::string lib = g_dir + "/libmuldef_a.a";
+    CHECK(tally, sh("rm -f " + lib + " && x86_64-w64-mingw32-ar rcs " + lib + " " + ma) == 0);
+    const std::string inputs = " " + mm + " " + lib + " " + mb + " -Wl,--allow-multiple-definition";
+    CHECK(tally, sh("x86_64-w64-mingw32-gcc -o " + g_dir + "/muldef-ref.exe" + inputs) == 0);
+    const std::string log = g_dir + "/muldef-link.txt";
+    const int ours = sh("x86_64-w64-mingw32-gcc -B" + driver_dir() + " -o " + g_dir + "/muldef-our.exe" + inputs + " >" + log + " 2>&1");
+    CHECK(tally, ours == 0);
+    if (ours != 0) {
+        std::fprintf(stderr, "  %s\n", slurp(log).c_str());
+        return;
+    }
+    compare_runs(tally, "--allow-multiple-definition", g_dir, "muldef-ref.exe", "muldef-our.exe", 127);
+}
+
+// /DELAYLOAD: okdll.dll (GNU ld's DLL of dll_lib.c) is loaded on the first call. okay-link's program uses an okay-lib
+// import library (short form) and /DELAYLOAD:okdll.dll; MinGW's libmingwex supplies __delayLoadHelper2. GNU ld's program
+// uses dlltool's delay-import library for the same .def. Both must print the same and exit 48; okay-pedump must list the
+// two functions as delay imports and not as ordinary imports. A data import of a delay-loaded DLL is refused.
+void test_delay_load(Tally& tally) {
+    std::printf("delay_load\n");
+    const std::string lib = g_dir + "/dl_lib.o", main_o = g_dir + "/dl_main.o", dir = g_dir + "/delay";
+    if (!compile_mingw(tally, "dll_lib.c", lib) || !compile_mingw(tally, "delay_main.c", main_o)) return;
+    sh("rm -rf " + dir + " && mkdir -p " + dir);
+    CHECK(tally, sh("x86_64-w64-mingw32-gcc -shared -o " + dir + "/okdll.dll " + lib + " " + src("dll_lib.def")) == 0);
+    const std::string def_text = "LIBRARY okdll.dll\nEXPORTS\n dll_twice\n dll_plus\n dll_counter DATA\n";
+    std::string error;
+    CHECK(tally, okayms::write_file(dir + "/delay.def", std::vector<uint8_t>(def_text.begin(), def_text.end()), &error));
+    const auto def = okayms::parse_def(def_text);
+    CHECK(tally, def.ok());
+    if (!def.ok()) return;
+    const auto archive = okayms::make_import_library(def.value);
+    const auto bytes = archive.ok() ? okayms::write_archive(archive.value) : okayms::Result<std::vector<uint8_t>>::fail("no archive");
+    CHECK(tally, bytes.ok() && okayms::write_file(dir + "/okdll.lib", bytes.value, &error));
+    CHECK(tally, sh("cd " + dir + " && x86_64-w64-mingw32-dlltool --input-def delay.def --output-delaylib libokdll-delay.a "
+                    "--dllname okdll.dll && x86_64-w64-mingw32-gcc -o ref.exe " + main_o + " libokdll-delay.a") == 0);
+    std::string c_libs;
+    for (const char* name : {"libmingw32.a", "libgcc.a", "libgcc_eh.a", "libmoldname.a", "libmingwex.a", "libmsvcrt.a",
+                             "libkernel32.a", "libadvapi32.a", "libshell32.a", "libuser32.a"})
+        c_libs += " " + mingw_file(name);
+    const std::string log = dir + "/link.txt";
+    const int ours = sh(link_tool() + " /DELAYLOAD:OKDLL.dll /VERBOSE /OUT:" + dir + "/our.exe " + mingw_file("crt2.o") + " " +
+                        mingw_file("crtbegin.o") + " " + main_o + " " + dir + "/okdll.lib" + c_libs + " " + mingw_file("crtend.o") +
+                        " >" + log + " 2>&1");
+    CHECK(tally, ours == 0);
+    const std::string trace = slurp(log);
+    CHECK(tally, has(trace, "for __delayLoadHelper2, referenced by /DELAYLOAD:okdll.dll"));
+    if (ours != 0) {
+        std::fprintf(stderr, "  %s\n", trace.c_str());
+        return;
+    }
+    const std::string facts = capture(pedump_tool() + " " + dir + "/our.exe");
+    CHECK(tally, has(facts, "delay-import okdll.dll!dll_twice") && has(facts, "delay-import okdll.dll!dll_plus"));
+    CHECK(tally, !has(facts, "\nimport okdll.dll!"));
+    // GNU ld leaves data directory 13 empty (dlltool's delay-import objects work without it): the delay imports are
+    // notes in the comparison, everything else must agree.
+    const std::string compared = capture(pedump_tool() + " --compare " + dir + "/ref.exe " + dir + "/our.exe");
+    CHECK(tally, has(compared, "facts agree") && has(compared, "note: extra delay-import okdll.dll!dll_twice"));
+    for (const char* runner : {"wine", "own"}) {
+        const RunResult a = run_on(runner, dir, "ref.exe");
+        const RunResult b = run_on(runner, dir, "our.exe");
+        if (std::string(runner) == "own" && a.code == 127) {
+            std::printf("  okay-winrun cannot run the GNU ld delay-load program (exit 127: a missing function); skipped\n");
+            continue;
+        }
+        CHECK(tally, a.code == 48 && b.code == 48 && a.output == b.output);
+        CHECK(tally, has(b.output, "before: not loaded, after: loaded, 42 2 4"));
+        std::printf("  delay-load under %s: GNU ld exit %d, okay-link exit %d, output %s\n",
+                    std::string(runner) == "wine" ? "Wine" : "okay-winrun", a.code, b.code, a.output == b.output ? "same" : "DIFFERENT");
+        if (a.output != b.output) std::fprintf(stderr, "  GNU ld:\n%s\n  okay-link:\n%s\n", a.output.c_str(), b.output.c_str());
+    }
+    // A variable cannot be delay-loaded (its address would be the load thunk's).
+    okayms::Archive implib = archive.value;
+    implib.path = "okdll.lib";
+    ObjectFile user = caller_object("user.obj", "__imp_dll_counter");
+    okayms::LinkOptions options;
+    options.delay_load = {"okdll.dll"};
+    auto refused = okayms::link_with_libraries({user}, {implib}, options);
+    CHECK(tally, !refused.ok() && has(refused.error, "cannot delay-load okdll.dll") && has(refused.error, "dll_counter"));
+    // A /DELAYLOAD DLL nothing imports is a warning (link.exe's LNK4199).
+    okayms::LinkOptions unused;
+    unused.delay_load = {"nothing.dll"};
+    std::string warnings;
+    unused.warnings = &warnings;
+    ObjectFile plain;
+    plain.sections.push_back(code_section({0xC3}));
+    plain.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+    CHECK(tally, okayms::link_with_libraries({plain}, {}, unused).ok() && has(warnings, "/DELAYLOAD:nothing.dll ignored"));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -886,6 +1032,9 @@ int main(int argc, char** argv) {
     test_auto_import(tally);
     test_resources(tally);
     tests += 3;
+    test_multiple_definition(tally);
+    test_delay_load(tally);
+    tests += 2;
     const int rc = tally.finish(tests);
     if (rc == 0) sh("rm -rf " + g_dir);
     return rc;

@@ -734,6 +734,9 @@ class directory_entry {
 public:
     directory_entry() {}
     explicit directory_entry(const path &p) : __p(p) {}
+    // [fs.dir.entry.cons] p3: refresh(ec), which reads the file's status (an error, a missing file
+    // too, sets ec).
+    directory_entry(const path &p, error_code &ec) : __p(p) { (void)filesystem::status(__p, ec); }
     const path &path() const { return __p; }
     operator const filesystem::path &() const { return __p; }
     bool exists() const { return filesystem::exists(__p); }
@@ -744,6 +747,7 @@ public:
     unsigned long file_size() const { return filesystem::file_size(__p); }
     unsigned long file_size(error_code &ec) const { return filesystem::file_size(__p, ec); }
     file_time_type last_write_time() const { return filesystem::last_write_time(__p); }
+    file_time_type last_write_time(error_code &ec) const { return filesystem::last_write_time(__p, ec); }
     file_status status() const {
         error_code ec;
         return filesystem::status(__p, ec);

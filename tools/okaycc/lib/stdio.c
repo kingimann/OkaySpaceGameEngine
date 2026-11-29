@@ -265,6 +265,8 @@ int open(char *path, int flags, ...) {
 }
 int creat(char *path, int mode) { return open(path, 64 | 1 | 512, mode); }
 int close(int fd) { return (int)sysResult(syscall(3, (long)fd, 0, 0)); }
+/* POSIX pipe: the kernel writes the two descriptors as two ints (system call 22, pipe(2)). */
+int pipe(int *fds) { return (int)sysResult(syscall(22, (long)fds, 0, 0)); }
 long read(int fd, char *buf, long n) { return sysResult(syscall(0, (long)fd, (long)buf, n)); }
 long lseek(int fd, long off, int whence) { return sysResult(syscall(8, (long)fd, off, (long)whence)); }
 int fcntl(int fd, int cmd, ...) {

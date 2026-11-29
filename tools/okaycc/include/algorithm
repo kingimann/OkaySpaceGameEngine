@@ -327,6 +327,13 @@ bool equal(It first, It last, It2 first2, It2 last2) {
         if (!(*first == *first2)) return false;
     return first == last && first2 == last2;
 }
+// [alg.equal] p1: the same with a predicate for "equal".
+template <typename It, typename It2, typename P>
+bool equal(It first, It last, It2 first2, P pred) {
+    for (; first != last; ++first, ++first2)
+        if (!pred(*first, *first2)) return false;
+    return true;
+}
 // [mismatch]: the first position where the ranges differ, as a pair of iterators.
 template <typename It, typename It2>
 pair<It, It2> mismatch(It first, It last, It2 first2) {

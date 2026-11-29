@@ -85,6 +85,51 @@ public:
         }
         return insert(value_type(k, std::forward<B>(b)));
     }
+    // [container.node]: a node handle, here a holder of the element's key and value (moved out of
+    // the map by extract, back in by insert). empty() when it holds none.
+    struct node_type {
+        bool __has = false;
+        K __k;
+        V __v;
+        bool empty() const { return !__has; }
+        explicit operator bool() const { return __has; }
+        K &key() { return __k; }
+        V &mapped() { return __v; }
+    };
+    node_type extract(const K &k) {
+        node_type n;
+        auto *x = __t.findNode(k);
+        if (!x) return n;
+        n.__has = true;
+        n.__k = x->kv.first;
+        n.__v = std::move(x->kv.second);
+        erase(k);
+        return n;
+    }
+    // insert(node_type&&) ([associative.reqmts], [container.insert.return]): the node's element, if
+    // its key is not there yet; else the node comes back in the result.
+    struct insert_return_type {
+        iterator position;
+        bool inserted;
+        node_type node;
+    };
+    insert_return_type insert(node_type &&n) {
+        insert_return_type r;
+        r.inserted = false;
+        r.position = end();
+        if (!n.__has) return r;
+        auto *had = __t.findNode(n.__k);
+        if (had) {
+            r.position = iterator(had, &__t.__root);
+            r.node = std::move(n);
+            return r;
+        }
+        pair<iterator, bool> in = insert(value_type(n.__k, std::move(n.__v)));
+        r.position = in.first;
+        r.inserted = true;
+        n.__has = false;
+        return r;
+    }
     unsigned long erase(const K &k) {
         __tree_node<K, V> *x = __t.findNode(k);
         if (!x) return 0;

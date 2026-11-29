@@ -21,6 +21,12 @@ std::string mangleTypeNoCv(const Type& t) {
 }
 
 std::string mangleType(const Type& t) {
+    if (!t.enumOf.empty() && t.kind != Type::Kind::Pointer && t.kind != Type::Kind::Reference &&
+        t.kind != Type::Kind::Array && t.kind != Type::Kind::Function) {
+        // An enumeration is named as a class is ([mangle.type]: <class-enum-type>).
+        if (t.enumOf.find("::") == std::string::npos) return mangleTag(t.enumOf);
+        return "N" + mangleTag(t.enumOf) + "E";
+    }
     switch (t.kind) {
     case Type::Kind::Void: return "v";
     case Type::Kind::Bool: return "b";

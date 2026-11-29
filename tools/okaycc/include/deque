@@ -216,6 +216,13 @@ public:
         }
         return make(at0);
     }
+    // [sequence.reqmts]: the elements of [first, last) before pos, in order.
+    template <typename It>
+    iterator insert(iterator pos, It first, It last) {
+        unsigned long at0 = pos.i, k = at0;
+        for (; first != last; ++first, ++k) insert(make(k), (T)*first);
+        return make(at0);
+    }
     void swap(deque<T> &o) {
         T *d = d_;
         unsigned long c = cap_;

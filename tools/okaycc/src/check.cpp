@@ -449,6 +449,11 @@ private:
                 r.type.mut()->unsign = true;            // as the parser spells bool
                 return r;
             }
+            if (e.ty && !e.ty->enumOf.empty()) {
+                // An enumerator: of its enumeration's type ([dcl.enum] p5; the parser's tagEnumerator).
+                r.type = cloneType(*e.ty);
+                return r;
+            }
             if (e.litRank > 0) r.type = prim(Type::Kind::Long);
             else if (!e.litUnsigned && e.ival > 0x7fffffffull) r.type = prim(Type::Kind::Long);
             else r.type = prim(Type::Kind::Int);
@@ -695,6 +700,29 @@ private:
             if (e.text == "&") {
                 ET inner = checkExpr(*e.kids[0]);
                 if (inner.bad) return bad(e.line, e.col);
+                Expr& k0 = *e.kids[0];
+                if (!inner.lvalue && (k0.kind == Expr::Kind::Assign || k0.kind == Expr::Kind::Pre) && !k0.kids.empty() &&
+                    k0.kids[0] && (k0.kind == Expr::Kind::Pre || (k0.kids.size() == 2 && k0.kids[1]))) {
+                    // &(x = v), &(m[k] = g), &++x: a built-in assignment or prefix ++ is an lvalue,
+                    // its left operand ([expr.ass] p1, [expr.pre.incr] p1). The left operand is
+                    // evaluated once: (p = &x, *p = v, p) with a hidden pointer p.
+                    ET lhs = checkExpr(*k0.kids[0]);
+                    if (!lhs.bad && lhs.lvalue && lhs.type && lhs.type->kind != Type::Kind::Reference &&
+                        lhs.type->kind != Type::Kind::Function) {
+                        std::string ptr = newTemp(*ptrTo(cloneType(*lhs.type)), e, false);
+                        auto setP = eAssignNode(mkName(ptr, e), eUnary("&", std::move(k0.kids[0]), e), e);
+                        k0.kids[0] = eUnary("*", mkName(ptr, e), e);
+                        k0.checked.reset();
+                        auto first = eCommaNode(std::move(setP), std::move(e.kids[0]), e);
+                        auto all = eCommaNode(std::move(first), mkName(ptr, e), e);
+                        e.kind = Expr::Kind::Comma;
+                        e.text.clear();
+                        e.ival = 0;
+                        e.kids = std::move(all->kids);
+                        e.checked.reset();
+                        return checkExprBody(e);
+                    }
+                }
                 if (!inner.lvalue && !(inner.type && inner.type->kind == Type::Kind::Function)) {
                     err(e.line, e.col, "operand of '&' is not an lvalue");
                     return bad(e.line, e.col);
@@ -867,6 +895,15 @@ private:
                 r.type = cloneType(*a.type);  // (a probe: the real check names the temporary, above)
                 return r;
             }
+            if (a.type && b.type && isIntish(*a.type) && isIntish(*b.type) && a.type->kind == b.type->kind &&
+                a.type->unsign == b.type->unsign && a.type->kind != Type::Kind::Long && sameType(*a.type, *b.type)) {
+                // Two branches of one type (bool and bool, char and char, one enumeration): the
+                // result has that type, unpromoted ([expr.cond] p6: no conversion is needed).
+                // (c ? flag : true was an int, so V{c ? flag : true} called V(int), not V(bool).)
+                r.type = cloneType(*a.type);
+                r.type.mut()->cnst = false;
+                return r;
+            }
             if (a.type && b.type && isIntish(*a.type) && isIntish(*b.type)) {
                 // The usual arithmetic conversions ([expr.cond] p7.3, [expr.arith.conv]): a long
                 // branch makes the result long (unsigned when that long is), else int, unsigned when
@@ -940,11 +977,28 @@ private:
                 ET from = decay(copyET(aCls ? b : a));
                 if (from.type && convertingTemp(*e.kids[other], *from.type, aCls ? *a.type : *b.type))
                     return checkExprBody(e);
+                // ... or the class branch converts to the other's type by its conversion function
+                // when no constructor converts the other way (g ? g->active : false with an
+                // ActiveFlag that has an explicit constructor and operator bool; [expr.cond] p4.3).
+                if (scalar(aCls ? *b.type : *a.type)) {
+                    Expr& k = *e.kids[aCls ? 1 : 2];
+                    const Expr::Kind before = k.kind;
+                    convertIfNeeded(k);
+                    if (k.kind != before) return checkExprBody(e);
+                }
             }
             if (a.type && b.type && quiet_ && (a.type->kind == Type::Kind::Struct) != (b.type->kind == Type::Kind::Struct)) {
                 // A probe leaves the tree as it is: the result is an object of the class (the real
-                // check converts the other branch, above).
-                r.type = cloneType(a.type->kind == Type::Kind::Struct ? *a.type : *b.type);
+                // check converts the other branch, above), or the scalar when no constructor of the
+                // class takes it and the class converts to it (above: ActiveFlag and bool).
+                const bool aCls = a.type->kind == Type::Kind::Struct;
+                const Type& cls = aCls ? *a.type : *b.type;
+                ET from = decay(copyET(aCls ? b : a));
+                if (from.type && scalar(*from.type) && !convertsByCtor(*from.type, cls) && hasConversionFn(cls)) {
+                    r.type = cloneType(*from.type);
+                    return r;
+                }
+                r.type = cloneType(cls);
                 return r;
             }
             if (a.type && b.type && a.type->kind == Type::Kind::Struct && b.type->kind == Type::Kind::Struct &&
@@ -1918,6 +1972,8 @@ private:
             if (t.bad || !t.type) return false;
             types.push_back(std::move(t));
             if (types.back().type && types.back().type->kind == Type::Kind::Struct) anyClass = true;
+            // (an operand of an enumeration type finds operator functions too, [over.match.oper] p1)
+            if (types.back().type && !types.back().type->enumOf.empty()) anyClass = true;
         }
         if (!anyClass) return false;
         auto bare = [](const Type* t) {
@@ -1937,9 +1993,20 @@ private:
                     const Type* a = canonOf(at);
                     const Type* b = canonOf(pt);
                     if (!a || !b || (a->tag != b->tag && !derivedFrom(*a, *b))) return false;
+                } else if (!pt->enumOf.empty() || !at->enumOf.empty()) {
+                    // an enumeration parameter takes only its own enumeration; a number parameter
+                    // an unscoped enumeration's value (enumFit)
+                    if (enumFit(*pt, *at) == -1) return false;
                 }
             }
-            return true;
+            // A candidate with no class or enumeration parameter is no operator function for
+            // these operands ([over.match.oper] p3.2).
+            bool own = false;
+            for (std::size_t i = 0; i < arity; ++i) {
+                const Type* pt = bare(fn->params[i].type.get());
+                if (pt && (pt->kind == Type::Kind::Struct || !pt->enumOf.empty())) own = true;
+            }
+            return own;
         };
         std::vector<std::string> names;
         auto addScopes = [&](std::string scope) {
@@ -1952,6 +2019,12 @@ private:
         };
         addScopes(inNs_);
         for (const ET& t : types) {
+            if (t.type && !t.type->enumOf.empty()) {
+                // the enumeration's namespace (argument-dependent lookup, [basic.lookup.argdep] p2)
+                std::size_t cut = t.type->enumOf.rfind("::");
+                if (cut != std::string::npos) addScopes(t.type->enumOf.substr(0, cut));
+                continue;
+            }
             if (!t.type || t.type->kind != Type::Kind::Struct) continue;
             const Type* c = canonOf(t.type.get());
             std::string tag = c ? c->tag : t.type->tag;
@@ -2177,10 +2250,20 @@ private:
     void convertTo(Expr& e, const Type* want) {
         if (!genericToPointer(e, want)) convertIfNeeded(e);
     }
+    // The class has a conversion function (operator T, [class.conv.fct]).
+    bool hasConversionFn(const Type& cls) {
+        const Type* st = canonOf(&cls);
+        if (!st) return false;
+        for (const Param& f : st->params)
+            if (f.name.compare(0, 9, "operator ") == 0 && !f.mangled.empty()) return true;
+        return false;
+    }
     void convertIfNeeded(Expr& e) {
         auto isCall = [](const Expr& x) {
             return x.kind == Expr::Kind::Call || (x.kind == Expr::Kind::Unary && x.text == "*" && !x.kids.empty() &&
-                                                  x.kids[0] && x.kids[0]->kind == Expr::Kind::Call);  // *f(): T&
+                                                  x.kids[0] && x.kids[0]->kind == Expr::Kind::Call) ||  // *f(): T&
+                   // T(args), a temporary of a class (if (std::ofstream(p)) .., [conv] p4)
+                   (x.kind == Expr::Kind::Comma && (x.ival == 7 || x.ival == 9) && !x.text.empty());
         };
         // An operator expression (in >> x in "while (in >> x)") may be an operator call on a class:
         // the probe below rewrites it into one.
@@ -2356,6 +2439,14 @@ private:
             rewriteMemberPointer(e);
         if (!rewriteOperator(e)) rewriteFreeOperator(e);
         ET r = checkExprBody(e);
+        if (r.type && !r.type->enumOf.empty() && !r.bad &&
+            ((e.kind == Expr::Kind::Bin && e.text != ",") ||
+             (e.kind == Expr::Kind::Unary && (e.text == "+" || e.text == "-" || e.text == "~")))) {
+            // A built-in operator on an enumeration's value gives a number of the promoted type,
+            // not the enumeration ([expr.arith.conv], [conv.prom] p3): a | b is an int.
+            r.type.mut()->enumOf.clear();
+            r.lvalue = false;
+        }
         // (an object of a finished class is kept by name: its members are the class's, canonOf)
         markChecked(e, r);
         remember(e, r);
@@ -2587,8 +2678,33 @@ private:
         if (pc && (userConvertible(param, arg) || oneArgCtorTemplate(*pc))) return 6;
         return -1;
     }
+    // An enumeration on either side of an argument's conversion ([over.ics.scs], [conv.prom] p3,
+    // [conv.integral] p1): a number or another enumeration does not convert to an enumeration; an
+    // unscoped enumeration promotes to int (its underlying type's promotion) and converts to the
+    // other arithmetic types; a scoped one converts to none. -2: no enumeration is involved, or
+    // both are the same one.
+    static int enumFit(const Type& p, const Type& a) {
+        const bool pe = !p.enumOf.empty(), ae = !a.enumOf.empty();
+        if (!pe && !ae) return -2;
+        if (pe && ae && p.enumOf == a.enumOf) return -2;
+        const bool arith = [](const Type& t) {
+            using K = Type::Kind;
+            return t.kind == K::Char || t.kind == K::Short || t.kind == K::Int || t.kind == K::Long ||
+                   t.kind == K::Bool || t.kind == K::Float || t.kind == K::Double;
+        }(pe ? a : p);
+        if (!arith) return -2;
+        if (pe) return -1;
+        if (scopedEnums().count(a.enumOf)) return -1;
+        return p.kind == Type::Kind::Int && !p.unsign && p.enumOf.empty() ? 1 : 4;
+    }
     int fitScore(const Type& param, const ET& arg) {
         if (arg.bad || !arg.type) return 0;
+        {
+            const Type* pv = &param;
+            if (pv->kind == Type::Kind::Reference && pv->inner && (pv->inner->cnst || pv->rref)) pv = pv->inner.get();
+            const int ef = pv->kind == Type::Kind::Reference ? -2 : enumFit(*pv, *arg.type);
+            if (ef != -2) return ef;
+        }
         if (param.kind == Type::Kind::Reference && param.inner && param.rref) {
             // T&& prefers an rvalue or the result of std::move; an lvalue fits only as a last resort
             // (a forwarding reference in a template instance takes it).
@@ -2620,6 +2736,37 @@ private:
         // conversion, of Conversion rank ([over.best.ics] p6).
         if (param.kind == Type::Kind::Struct && arg.type->kind == Type::Kind::Struct && derivedFrom(*arg.type, param))
             return 3;
+        if (param.kind == Type::Kind::Struct && arg.type->kind == Type::Kind::Struct) {
+            // A class parameter given an object of another class: a user-defined conversion (a
+            // converting constructor of the parameter's class that takes the argument, a template
+            // one whose parameter deduces from it, std::function's from a closure, or a conversion
+            // function of the argument's to the class), [over.best.ics] p4, [over.ics.user]; none,
+            // and the candidate is not viable (an initializer_list<H> parameter given a JobOptions,
+            // a shared_ptr<T> given an ActiveFlag).
+            if (convertsByCtor(*arg.type, param)) return 6;
+            if (const Type* ac = canonOf(arg.type.get()))
+                for (const Param& f : ac->params) {
+                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner) continue;
+                    const Type* rt = f.type->inner.get();
+                    if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+                    if (rt->kind == Type::Kind::Struct && sameType(*rt, param)) return 6;
+                }
+            return -1;
+        }
+        if (arg.type->kind == Type::Kind::Struct && param.kind != Type::Kind::Struct && param.kind != Type::Kind::Pointer &&
+            param.kind != Type::Kind::Function && param.kind != Type::Kind::Array && param.kind != Type::Kind::Union &&
+            param.kind != Type::Kind::Void) {
+            // A number parameter given an object whose class converts to a number (operator bool,
+            // operator int): a user-defined conversion ([over.ics.user]), the worst rank.
+            if (const Type* ac = canonOf(arg.type.get()))
+                for (const Param& f : ac->params) {
+                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner) continue;
+                    const Type* rt = f.type->inner.get();
+                    if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+                    if (rt->kind != Type::Kind::Struct && rt->kind != Type::Kind::Pointer) return 6;
+                }
+            return -1;
+        }
         if (!canAssign(param, arg)) return -1;
         // [over.ics.rank]: a promotion (float to double, a small integer or bool to int) beats a
         // conversion (float to int, int to long, ...).
@@ -3075,7 +3222,7 @@ private:
         }
         const TemplateSig& sig = it->second;
         if (sig.fn->params.size() != e.kids.size() - firstArg) {
-            err(e.line, e.col, "wrong number of arguments");
+            err(e.line, e.col, "wrong number of arguments" + (std::getenv("OKDBG") ? " (member template " + key + ")" : std::string()));
             return {};
         }
         std::vector<std::unique_ptr<Type>> bound(sig.names.size());
@@ -3156,12 +3303,17 @@ private:
     }
     // An argument of another type for a class parameter: if the class has a constructor of one
     // parameter (not its copy constructor) that takes it, the argument becomes T(arg), a temporary.
-    bool convertingTemp(Expr& arg, const Type& from, const Type& want) {
+    // A converting constructor of class 'want' takes a 'from' ([class.conv.ctor]): not the copy
+    // constructor, not an explicit one.
+    bool convertsByCtor(const Type& from, const Type& want) {
         const Type* T = canonOf(&want);
         if (!T || T->kind != Type::Kind::Struct || T->tag.empty()) return false;
         bool ok = false;
         for (const Param& p : T->params) {
             if (p.name != "<ctor>" || !p.type || p.type->params.size() != 1 || !p.type->params[0].type) continue;
+            // (every use is a copy-initialization: an explicit constructor is not a converting one,
+            // [class.conv.ctor] p1, [over.match.copy] p1)
+            if (explicitCtors().count(p.mangled)) continue;
             const Type* pt = p.type->params[0].type.get();
             if (pt->kind == Type::Kind::Reference && pt->inner && pt->inner->kind == Type::Kind::Struct &&
                 pt->inner->tag == T->tag)
@@ -3192,7 +3344,11 @@ private:
                 if (want0 && have && (want0->tag == have->tag || derivedFrom(*have, *want0))) ok = true;
             }
         }
-        if (!ok) return false;
+        return ok;
+    }
+    bool convertingTemp(Expr& arg, const Type& from, const Type& want) {
+        if (!convertsByCtor(from, want)) return false;
+        const Type* T = canonOf(&want);
         std::string tmp = "__cv" + std::to_string(tempN_++);
         auto call = mkE(Expr::Kind::Call, arg);
         call->kids.push_back(mkName("\x01" "ctor:" + T->tag, arg));
@@ -3655,6 +3811,18 @@ private:
 
     ET checkCall(Expr& e) {
         if (e.kids.empty() || !e.kids[0]) return bad(e.line, e.col);
+        for (std::size_t i = 1; i < e.kids.size(); ++i) {
+            // T{a, b, ..} of an aggregate that needs brace elision (std::array<float, 4>{x, 0, 0, 0},
+            // made by the parser as a list that knows its type) is a prvalue of type T
+            // ([expr.type.conv] p2), not a braced list: it is built here, so a function template
+            // deduces T from it ([temp.deduct.call] p1) and overloads see its class.
+            Expr* a = e.kids[i].get();
+            if (!a || a->kind != Expr::Kind::Brace || a->ival != 11 || !a->ty) continue;
+            auto want = cloneType(*a->ty);
+            a->ty.reset();
+            a->ival = 0;
+            braceToTemp(*a, *want);
+        }
         if (e.kids[0]->kind == Expr::Kind::Name && e.kids[0]->text == "\x01" "typeid") return checkTypeid(e);
         if (e.kids[0]->kind == Expr::Kind::Name && e.kids[0]->text == "\x01" "dyncast") return checkDyncast(e);
         if (e.kids[0]->kind == Expr::Kind::Name && e.kids[0]->text == "\x01" "zero:" && e.kids.size() == 2 &&
@@ -3718,24 +3886,42 @@ private:
             // function, with &f first. The type decides, so a callee already rewritten counts.
             const Type* ft = nullptr;
             std::unique_ptr<Type> probed;
+            bool probedLvalue = true;
             if (e.kids[0]->kind == Expr::Kind::Name) {
                 int at = scopeOf(e.kids[0]->text);
                 if (at >= 0) ft = scopes_[static_cast<std::size_t>(at)][e.kids[0]->text].type.get();
                 else if (!lamStack_.empty()) ft = nullptr;
-            } else if (e.kids[0]->kind == Expr::Kind::Unary || e.kids[0]->kind == Expr::Kind::Member) {
+            } else if (e.kids[0]->kind == Expr::Kind::Unary || e.kids[0]->kind == Expr::Kind::Member ||
+                       e.kids[0]->kind == Expr::Kind::Call || e.kids[0]->kind == Expr::Kind::Index) {
+                // (also mk(1)(2) with mk returning a lambda, and v[i](args): [expr.call] p1)
                 ++quiet_;
                 ET t = checkExpr(*e.kids[0]);
                 --quiet_;
                 if (!t.bad && t.type) probed = cloneType(*t.type);
+                probedLvalue = t.lvalue;
                 ft = probed.get();
             }
-            if (ft && ft->kind == Type::Kind::Reference && ft->inner) ft = ft->inner.get();
+            if (ft && ft->kind == Type::Kind::Reference && ft->inner) {
+                ft = ft->inner.get();
+                probedLvalue = true;
+            }
             if (ft && ft->kind == Type::Kind::Struct && closureFn_.count(ft->tag)) {
                 const std::string tag = ft->tag;
                 std::string fname = closureFn_[tag];
                 auto obj = std::move(e.kids[0]);
+                std::unique_ptr<Expr> self;
+                if (obj->kind == Expr::Kind::Call && !probedLvalue) {
+                    // A closure that is a call's result (mk(1)(2)): it goes into a hidden local,
+                    // destroyed at the end of the full expression ([class.temporary] p4), and is
+                    // called there.
+                    std::string tmp = newTemp(*ft, e, true);
+                    auto assign = withFlag(eAssignNode(mkName(tmp, e), std::move(obj), e), e);
+                    self = eCommaNode(std::move(assign), eUnary("&", mkName(tmp, e), e), e);
+                } else {
+                    self = eUnary("&", std::move(obj), e);
+                }
                 e.kids[0] = mkName(fname, e);
-                e.kids.insert(e.kids.begin() + 1, eUnary("&", std::move(obj), e));
+                e.kids.insert(e.kids.begin() + 1, std::move(self));
                 if (generic_.count(tag)) {
                     // a generic lambda: the instance for these arguments
                     std::string inst = genericInstance(tag, e);
@@ -3756,9 +3942,10 @@ private:
             }
         }
         if (c0.kind == Expr::Kind::Name && c0.text.compare(0, kTmpl.size(), kTmpl) == 0 && c0.kids.empty() &&
-            scopeOf(c0.text.substr(kTmpl.size())) > 0)
+            tmplQual.empty() && scopeOf(c0.text.substr(kTmpl.size())) > 0)
             c0.text = c0.text.substr(kTmpl.size());  // a local of that name (a lambda) hides the templates
-        if (c0.kind == Expr::Kind::Name && c0.text.compare(0, kTmpl.size(), kTmpl) == 0 && c0.kids.empty() && method_) {
+        if (c0.kind == Expr::Kind::Name && c0.text.compare(0, kTmpl.size(), kTmpl) == 0 && c0.kids.empty() && method_ &&
+            tmplQual.empty()) {  // (N::f names N's template, whatever members the class has)
             // Inside a member function a member of the class hides a namespace function template of
             // the same name ([basic.lookup.unqual], [class.member.lookup]): std::string::find
             // calling find(...) means this->find, not std::find.
@@ -3815,7 +4002,7 @@ private:
                     return checkCall(e);
                 }
                 if (!funcTemplateSigs().count(name)) err(e.line, e.col, "unknown function template '" + name + "'");
-                else err(e.line, e.col, "wrong number of arguments");
+                else err(e.line, e.col, "wrong number of arguments" + (std::getenv("OKDBG") ? " (function template " + name + ")" : std::string()));
                 return bad(e.line, e.col);
             }
             std::vector<ET> argTypes;
@@ -4375,10 +4562,26 @@ private:
             // (okay::CraftingStation finds okay::InventoryInteractable).
             for (std::string sc = inNs_; it == canonStructs().end() && !sc.empty(); sc = outerScope(sc))
                 it = canonStructs().find(sc + "::" + prefix);
-            if (it != canonStructs().end() && it->second) {
+            // C::f() means this->C::f() only for the member function's own class or a base of it
+            // ([class.mfct.non.static] p2, [expr.prim.id.qual]); for any other class C, and when only
+            // a static member of C fits the arguments, it is C's static member function.
+            const Type* self = canonOf(method_);
+            const bool ownOrBase = it != canonStructs().end() && it->second && self &&
+                                   (self->tag == it->second->tag || derivedFrom(*self, *it->second));
+            if (ownOrBase) {
                 std::vector<const Param*> cands;
                 for (const Param& f : it->second->params)
                     if (f.name == fname && !f.mangled.empty() && !isSpecialName(f.name)) cands.push_back(&f);
+                const std::size_t nargs = e.kids.size() - 1;
+                const bool staticToo = scopes_.front().count(it->second->tag + "::" + fname) > 0;
+                if (staticToo) {
+                    bool fits = false;
+                    for (const Param* c : cands)
+                        if (c->type && (c->type->params.size() == nargs || fitsWithDefaults(*c->type, nargs) ||
+                                        (c->type->variadic && nargs >= c->type->params.size())))
+                            fits = true;
+                    if (!fits) cands.clear();
+                }
                 if (!cands.empty()) {
                     const Param* pick = pickOverload(cands, e, 1);
                     if (pick->type) addDefaults(e, *pick->type, 0, it->second->tag);
@@ -4529,7 +4732,10 @@ private:
                 return bad(e.line, e.col);
             }
         } else if (nargs != fn.params.size()) {
-            err(e.line, e.col, "wrong number of arguments");
+            err(e.line, e.col, "wrong number of arguments" +
+                                   (std::getenv("OKDBG") ? " (" + std::to_string(nargs) + " for " +
+                                                               std::to_string(fn.params.size()) + ": " + exprStr(*e.kids[0]) + ")"
+                                                         : std::string()));
             return bad(e.line, e.col);
         }
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
@@ -4707,7 +4913,7 @@ private:
                 }
             }
             if (fn.params[i].type && !canAssign(*fn.params[i].type, arg)) {
-                err(e.line, e.col, "cannot assign argument" + std::string(getenv("OKDBG") ? " " + typeStr(*fn.params[i].type) + " <- " + (arg.type ? typeStr(*arg.type) : "?") : ""));
+                err(e.line, e.col, "cannot assign argument" + std::string(getenv("OKDBG") ? " " + typeStr(*fn.params[i].type) + " <- " + (arg.type ? typeStr(*arg.type) : "?") + " " + exprStr(*e.kids[i + 1]) : ""));
                 return bad(e.line, e.col);
             }
             if (fn.params[i].type && toBaseSubobject(e.kids[i + 1], arg.type.get(), fn.params[i].type.get()) &&
@@ -4936,8 +5142,63 @@ private:
         add(d.name, cloneType(*d.type), true, d.line, d.col);
     }
     // A call by name of an overloaded function: choose by the arguments.
+    // f(args) with a using-directive in effect: the functions f of the nominated namespaces join
+    // those of the innermost enclosing namespace that declares f, and overload resolution chooses
+    // among all of them ([namespace.udir] p2, [over.match.funcs]): inside ParseRichText, `using
+    // namespace richtext_detail;` makes richtext_detail::ParseColor(s, style) a candidate beside
+    // an okay::ParseColor(s) of the same file. True when it chose (e's callee is renamed).
+    bool usingOverload(Expr& e, std::string name) {
+        if (!tu_ || tu_->usingNs.empty() || scopeOf(name) > 0) return false;
+        if (std::size_t cut = name.rfind("::"); cut != std::string::npos) {
+            // (the parser names a function of an enclosing namespace by its qualified name)
+            const std::string pre = name.substr(0, cut);
+            bool enclosing = false;
+            for (std::string sc = inNs_; !sc.empty(); sc = outerScope(sc))
+                if (sc == pre) enclosing = true;
+            if (!enclosing) return false;
+            name = name.substr(cut + 2);
+        }
+        std::vector<std::unique_ptr<Param>> singles;
+        std::vector<const Param*> cands;
+        std::set<std::string> seen;
+        auto addFrom = [&](const std::string& q) {
+            if (!seen.insert(q).second) return false;
+            auto ov = overloads_.find(q);
+            if (ov != overloads_.end()) {
+                for (const Param& p : ov->second) cands.push_back(&p);
+                return true;
+            }
+            auto f = scopes_.front().find(q);
+            if (f == scopes_.front().end() || !f->second.func || !f->second.type) return false;
+            auto one = std::make_unique<Param>();
+            one->name = q;
+            one->mangled = q;
+            one->type = cloneType(*f->second.type);
+            cands.push_back(one.get());
+            singles.push_back(std::move(one));
+            return true;
+        };
+        std::size_t sources = 0;
+        for (std::string sc = inNs_;;) {
+            if (addFrom(sc.empty() ? name : sc + "::" + name)) {
+                ++sources;
+                break;
+            }
+            if (sc.empty()) break;
+            sc = outerScope(sc);
+        }
+        for (const std::string& u : tu_->usingNs)
+            if (addFrom(u + "::" + name)) ++sources;
+        if (sources < 2) return false;
+        const Param* pick = pickOverload(cands, e, 1);
+        if (!pick) return false;
+        e.kids[0]->text = pick->mangled;
+        return true;
+    }
     void resolveOverload(Expr& e) {
-        if (overloads_.empty() || e.kids.empty() || !e.kids[0] || e.kids[0]->kind != Expr::Kind::Name) return;
+        if (e.kids.empty() || !e.kids[0] || e.kids[0]->kind != Expr::Kind::Name) return;
+        if (usingOverload(e, e.kids[0]->text)) return;
+        if (overloads_.empty()) return;
         std::string name = e.kids[0]->text;
         auto it = overloads_.find(name);
         if (name.find("::") == std::string::npos && scopeOf(name) <= 0 && !inNs_.empty()) {

@@ -25,4 +25,10 @@ int FdOfHandle(void* h);
 // A new handle for an open descriptor; `owns` decides whether closing the handle closes the descriptor.
 void* NewFileHandle(int fd, bool owns, const std::string& path = std::string());
 
+// GlobalAlloc / LocalAlloc memory blocks (kernel32_files.cpp), for other DLL files that hand the program such blocks
+// (the clipboard, HDROP): fixed memory, so the handle is the pointer. `flags` 0x40 zero-fills. FreeBlock returns null.
+void* AllocBlock(uint32_t flags, uint64_t bytes);
+void* FreeBlock(void* block);
+uint64_t BlockSize(void* block);
+
 }  // namespace okaywinrun

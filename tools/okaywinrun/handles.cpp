@@ -3,8 +3,11 @@
 
 #include "winrun.hpp"
 
+#include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <signal.h>
+#include <unistd.h>
 
 #define WINAPI __attribute__((ms_abi))
 
@@ -73,6 +76,14 @@ bool CloseHandleImpl(void* h) {
         gone = std::move(Table()[i]);
     }
     return true;
+}
+
+bool ProcessObject::Signalled() const { return kill(pid, 0) != 0 && errno == ESRCH; }
+
+bool IsCurrentProcess(void* h) {
+    if (h == CurrentProcessPseudoHandle()) return true;
+    auto p = HandleAs<ProcessObject>(h);
+    return p && p->pid == getpid();
 }
 
 std::mutex& WaitLock() {

@@ -194,8 +194,8 @@ Facts read_facts(const std::string& path) {
                 break;
             }
             for (const okayms::ResourceLeaf& leaf : leaves.value) {
-                uint32_t hash = 2166136261u;
-                for (uint8_t byte : leaf.data) hash = (hash ^ byte) * 16777619u;
+                uint32_t hash = 2166136261u;  // dup-allow: okay-ms is standalone (no engine library)
+                for (uint8_t byte : leaf.data) hash = (hash ^ byte) * 16777619u;  // dup-allow: okay-ms is standalone
                 char tail[64];
                 std::snprintf(tail, sizeof tail, " size %zu fnv %08x", leaf.data.size(), hash);
                 f.resources.insert(okayms::resource_id_text(leaf.type) + " " + okayms::resource_id_text(leaf.name) + " " +

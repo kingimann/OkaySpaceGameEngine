@@ -16,7 +16,9 @@
 #include "winrun.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <vector>
 #include <unistd.h>
 
 #define WINAPI __attribute__((ms_abi))
@@ -72,8 +74,25 @@ constexpr uint32_t kUnwFlagEHandler = 0x1, kUnwFlagUHandler = 0x2, kUnwFlagChain
 constexpr uint32_t kStatusNoncontinuable = 0xC0000025;
 constexpr uint32_t kStatusInvalidDisposition = 0xC0000026;
 
+// OKAY_WINRUN_TRACE_SEH=1: one line per frame visited, on stderr (for finding where a walk goes wrong).
+bool TraceSeh() {
+    static const bool on = [] { const char* v = std::getenv("OKAY_WINRUN_TRACE_SEH"); return v && *v == '1'; }();
+    return on;
+}
+
+// Where a walk goes on when it reaches okay-winrun's own code. Our dispatcher and unwinder are Linux code with no
+// Windows unwind tables, so a handler's RtlUnwindEx cannot walk through them as it walks through ntdll's frames on
+// Windows. Whenever our code calls a language handler, it records the context the walk must continue from: the
+// exception's own context (the dispatcher: the walk continues where the exception was raised), or the frame the outer
+// unwind is on (a nested unwind: Windows' collided unwind continues there too).
+thread_local std::vector<uint8_t*> tResume;
+struct ResumeScope {
+    explicit ResumeScope(uint8_t* ctx) { tResume.push_back(ctx); }
+    ~ResumeScope() { tResume.pop_back(); }
+};
+
 using LanguageHandler = int(WINAPI*)(ExceptionRecord*, uint64_t, uint8_t*, DispatcherContext*);
-using UnhandledFilter = long(WINAPI*)(void*);
+using UnhandledFilter = int32_t(WINAPI*)(void*);  // LONG is 32 bits on Windows
 UnhandledFilter gUnhandledFilter = nullptr;
 
 // ---- finding a function's unwind data ----
@@ -180,7 +199,10 @@ void* VirtualUnwind(uint32_t handlerType, uint64_t imageBase, uint64_t pc, Runti
         // A chained entry's prolog has fully run (its function's body is where we are).
         const uint32_t off = chained ? 0xFFFFFFFFu : pcOffset;
         uint64_t rsp = Rsp(ctx);
-        // With a frame register in use, RSP is recomputed from it (alloca may have moved RSP since the prolog).
+        // The frame base: where MOV-saved registers are found. With a frame register that is set up already, it is that
+        // register minus its documented offset; otherwise RSP. RSP itself is reset from the frame register when the
+        // SET_FPREG code is reached (codes come in the reverse order of the prolog's instructions).
+        uint64_t frameBase = rsp;
         if (curFrameReg) {
             bool fpSet = off >= curProlog;
             for (int k = 0; !fpSet && k < count;) {
@@ -188,7 +210,7 @@ void* VirtualUnwind(uint32_t handlerType, uint64_t imageBase, uint64_t pc, Runti
                 if (op == 3 && codes[2 * k] <= off) fpSet = true;
                 k += (op == 1) ? ((codes[2 * k + 1] >> 4) ? 3 : 2) : (op == 4 || op == 8) ? 2 : (op == 5 || op == 9) ? 3 : (curVersion == 1 && op == 6) ? 2 : (curVersion == 1 && op == 7) ? 3 : 1;
             }
-            if (fpSet) rsp = Reg(ctx, curFrameReg) - 16ull * curFrameOff;
+            if (fpSet) frameBase = Reg(ctx, curFrameReg) - 16ull * curFrameOff;
         }
         for (int k = 0; k < count;) {
             const uint8_t codeOffset = codes[2 * k], op = codes[2 * k + 1] & 0xF, opInfo = codes[2 * k + 1] >> 4;
@@ -207,15 +229,16 @@ void* VirtualUnwind(uint32_t handlerType, uint64_t imageBase, uint64_t pc, Runti
                 case 2:  // UWOP_ALLOC_SMALL
                     if (!skip) rsp += 8ull * opInfo + 8;
                     break;
-                case 3:  // UWOP_SET_FPREG: RSP was already taken from the frame register above
+                case 3:  // UWOP_SET_FPREG: RSP is what it was when the frame register was set
+                    if (!skip) rsp = Reg(ctx, curFrameReg) - 16ull * curFrameOff;
                     break;
                 case 4:  // UWOP_SAVE_NONVOL: offset/8
                     slots = 2;
-                    if (!skip) Reg(ctx, opInfo) = *reinterpret_cast<uint64_t*>(rsp + 8ull * slot16(1));
+                    if (!skip) Reg(ctx, opInfo) = *reinterpret_cast<uint64_t*>(frameBase + 8ull * slot16(1));
                     break;
                 case 5:  // UWOP_SAVE_NONVOL_FAR
                     slots = 3;
-                    if (!skip) Reg(ctx, opInfo) = *reinterpret_cast<uint64_t*>(rsp + slot32(1));
+                    if (!skip) Reg(ctx, opInfo) = *reinterpret_cast<uint64_t*>(frameBase + slot32(1));
                     break;
                 case 6:  // version 1: UWOP_SAVE_XMM (two slots, ignored); version 2: an epilog note (one slot)
                     slots = curVersion == 1 ? 2 : 1;
@@ -225,11 +248,11 @@ void* VirtualUnwind(uint32_t handlerType, uint64_t imageBase, uint64_t pc, Runti
                     break;
                 case 8:  // UWOP_SAVE_XMM128: offset/16
                     slots = 2;
-                    if (!skip) std::memcpy(Xmm(ctx, opInfo), reinterpret_cast<void*>(rsp + 16ull * slot16(1)), 16);
+                    if (!skip) std::memcpy(Xmm(ctx, opInfo), reinterpret_cast<void*>(frameBase + 16ull * slot16(1)), 16);
                     break;
                 case 9:  // UWOP_SAVE_XMM128_FAR
                     slots = 3;
-                    if (!skip) std::memcpy(Xmm(ctx, opInfo), reinterpret_cast<void*>(rsp + slot32(1)), 16);
+                    if (!skip) std::memcpy(Xmm(ctx, opInfo), reinterpret_cast<void*>(frameBase + slot32(1)), 16);
                     break;
                 case 10:  // UWOP_PUSH_MACHFRAME: a hardware frame, with or without an error code
                     if (!skip) {
@@ -384,6 +407,7 @@ __asm__(
 void Dispatch(ExceptionRecord* record, uint8_t* original) {
     alignas(16) uint8_t ctx[kContextSize];
     std::memcpy(ctx, original, kContextSize);
+    size_t resumeLeft = tResume.size();  // each layer of our own code is passed once, innermost first
     for (int depth = 0; depth < 100000; ++depth) {
         alignas(16) uint8_t before[kContextSize];
         std::memcpy(before, ctx, kContextSize);
@@ -392,7 +416,17 @@ void Dispatch(ExceptionRecord* record, uint8_t* original) {
         uint64_t establisher = 0, imageBase = 0;
         RuntimeFunction* fn = nullptr;
         const uint64_t pc = Rip(ctx);
-        if (!StepFrame(ctx, kUnwFlagEHandler, &handler, &handlerData, &establisher, &fn, &imageBase)) break;
+        const bool stepped = StepFrame(ctx, kUnwFlagEHandler, &handler, &handlerData, &establisher, &fn, &imageBase);
+        if (TraceSeh()) std::fprintf(stderr, "seh dispatch: pc %p fn %p handler %p frame %p -> next pc %p rsp %p\n", reinterpret_cast<void*>(pc),
+                                     static_cast<void*>(fn), handler, reinterpret_cast<void*>(establisher), reinterpret_cast<void*>(Rip(ctx)), reinterpret_cast<void*>(Rsp(ctx)));
+        if (!stepped) {
+            // Raised inside a handler our own unwinder called: go on from the frame that unwind is on.
+            if (resumeLeft > 0) {
+                std::memcpy(ctx, tResume[--resumeLeft], kContextSize);
+                continue;
+            }
+            break;
+        }
         if (handler) {
             DispatcherContext dc{};
             dc.controlPc = pc;
@@ -403,7 +437,11 @@ void Dispatch(ExceptionRecord* record, uint8_t* original) {
             dc.languageHandler = handler;
             dc.handlerData = handlerData;
             // The handler gets the context of the exception itself; the dispatcher context carries this frame's.
-            const int disposition = reinterpret_cast<LanguageHandler>(handler)(record, establisher, original, &dc);
+            int disposition;
+            {
+                ResumeScope resume(original);
+                disposition = reinterpret_cast<LanguageHandler>(handler)(record, establisher, original, &dc);
+            }
             if (disposition == kDispositionContinueExecution) {
                 if (record->flags & kExceptionNoncontinuable) {
                     ExceptionRecord nested{};
@@ -412,8 +450,7 @@ void Dispatch(ExceptionRecord* record, uint8_t* original) {
                     nested.next = record;
                     Unhandled(&nested, original);
                 }
-                std::memcpy(original, before, kContextSize);  // the handler may have changed the context
-                return;
+                return;  // resume the exception context itself (the handler was given it, and may have changed it)
             }
             if (disposition != kDispositionContinueSearch) {
                 ExceptionRecord bad{};
@@ -451,9 +488,16 @@ extern "C" void okaywinrun_rtl_raise_exception(uint8_t* ctx) {
 
 // Phase 2 (RtlUnwindEx): walk up from the caller, calling each frame's termination handler, until the target frame;
 // there jump to the target IP with RAX = the return value.
+[[noreturn]] void DoUnwind(uint8_t* ctx, uint64_t targetFrame, uint64_t targetIp, ExceptionRecord* record, uint64_t returnValue,
+                           size_t resumeLeft);
+
 extern "C" void okaywinrun_unwind(uint8_t* ctx) {
-    const uint64_t targetFrame = Reg(ctx, 1), targetIp = Reg(ctx, 2), returnValue = Reg(ctx, 9);
-    auto* record = reinterpret_cast<ExceptionRecord*>(Reg(ctx, 8));
+    DoUnwind(ctx, Reg(ctx, 1), Reg(ctx, 2), reinterpret_cast<ExceptionRecord*>(Reg(ctx, 8)), Reg(ctx, 9), tResume.size());
+}
+
+// The unwind walk from `ctx` (see okaywinrun_unwind); `resumeLeft` says how many recorded resume points it may still use.
+[[noreturn]] void DoUnwind(uint8_t* ctx, uint64_t targetFrame, uint64_t targetIp, ExceptionRecord* record, uint64_t returnValue,
+                           size_t resumeLeft) {
     ExceptionRecord local{};
     if (!record) {
         local.code = 0xC0000027;  // STATUS_UNWIND
@@ -470,7 +514,17 @@ extern "C" void okaywinrun_unwind(uint8_t* ctx) {
         uint64_t establisher = 0, imageBase = 0;
         RuntimeFunction* fn = nullptr;
         const uint64_t pc = Rip(ctx);
-        if (!StepFrame(ctx, kUnwFlagUHandler, &handler, &handlerData, &establisher, &fn, &imageBase)) break;
+        const bool stepped = StepFrame(ctx, kUnwFlagUHandler, &handler, &handlerData, &establisher, &fn, &imageBase);
+        if (TraceSeh()) std::fprintf(stderr, "seh unwind: pc %p fn %p handler %p frame %p (target %p) -> next pc %p\n", reinterpret_cast<void*>(pc),
+                                     static_cast<void*>(fn), handler, reinterpret_cast<void*>(establisher), reinterpret_cast<void*>(targetFrame), reinterpret_cast<void*>(Rip(ctx)));
+        if (!stepped) {
+            // Reached our own code (the dispatcher or an outer unwind that called this handler): go on from there.
+            if (resumeLeft > 0) {
+                std::memcpy(ctx, tResume[--resumeLeft], kContextSize);
+                continue;
+            }
+            break;
+        }
         const bool isTarget = targetFrame && establisher == targetFrame;
         if (handler) {
             if (isTarget) record->flags |= kExceptionTargetUnwind;
@@ -483,6 +537,7 @@ extern "C" void okaywinrun_unwind(uint8_t* ctx) {
             dc.contextRecord = before;
             dc.languageHandler = handler;
             dc.handlerData = handlerData;
+            ResumeScope resume(before);
             reinterpret_cast<LanguageHandler>(handler)(record, establisher, before, &dc);
         }
         if (isTarget) {
@@ -515,6 +570,51 @@ void* WINAPI RtlVirtualUnwind(uint32_t handlerType, uint64_t imageBase, uint64_t
     return handler;
 }
 
+// __C_specific_handler: the language handler of C's __try / __except / __finally (Microsoft's "x64 exception
+// handling": the handler data is a SCOPE_TABLE, a count and then {BeginAddress, EndAddress, HandlerAddress, JumpTarget}
+// image-relative entries, innermost first). In the dispatch pass, a scope that covers the faulting address and has a
+// JumpTarget is an __except: HandlerAddress 1 means EXCEPTION_EXECUTE_HANDLER, otherwise it is the filter
+// LONG filter(EXCEPTION_POINTERS*, establisher frame); positive unwinds to the JumpTarget with the exception code in
+// RAX, negative continues execution, zero searches on. In the unwind pass, a scope without a JumpTarget is a __finally:
+// its handler void finally(BOOLEAN abnormal, establisher frame) runs; DispatcherContext.ScopeIndex records how far the
+// table was walked, so a handler that is called again resumes after the last scope it ran.
+int WINAPI CSpecificHandler(ExceptionRecord* record, uint64_t establisher, uint8_t* context, DispatcherContext* dc) {
+    const auto* table = static_cast<const uint32_t*>(dc->handlerData);
+    const uint32_t count = table[0];
+    const auto* scopes = table + 1;
+    const uint64_t pcRva = dc->controlPc - dc->imageBase;
+    using Filter = int32_t(WINAPI*)(void*, uint64_t);  // LONG is 32 bits on Windows
+    using Finally = void(WINAPI*)(uint8_t, uint64_t);
+    if (!(record->flags & (kExceptionUnwinding | kExceptionExitUnwind))) {
+        void* pointers[2] = {record, context};  // EXCEPTION_POINTERS
+        for (uint32_t i = dc->scopeIndex; i < count; ++i) {
+            const uint32_t begin = scopes[4 * i], end = scopes[4 * i + 1], handler = scopes[4 * i + 2], target = scopes[4 * i + 3];
+            if (pcRva < begin || pcRva >= end || target == 0) continue;
+            const int32_t verdict = handler == 1 ? 1 : reinterpret_cast<Filter>(dc->imageBase + handler)(pointers, establisher);
+            if (verdict < 0) return kDispositionContinueExecution;
+            if (verdict > 0) {
+                // Unwind to the __except block: from the exception's own context (the dispatcher recorded it), with the
+                // exception code in RAX, as RtlUnwindEx would.
+                alignas(16) uint8_t start[kContextSize];
+                std::memcpy(start, tResume.empty() ? context : tResume.back(), kContextSize);
+                DoUnwind(start, establisher, dc->imageBase + target, record, record->code, tResume.empty() ? 0 : tResume.size() - 1);
+            }
+        }
+        return kDispositionContinueSearch;
+    }
+    const uint64_t targetRva = dc->targetIp - dc->imageBase;
+    for (uint32_t i = dc->scopeIndex; i < count; ++i) {
+        const uint32_t begin = scopes[4 * i], end = scopes[4 * i + 1], handler = scopes[4 * i + 2], target = scopes[4 * i + 3];
+        if (pcRva < begin || pcRva >= end) continue;
+        // Unwinding to a target inside this very scope (an __except of this frame): stop, the target takes over.
+        if ((record->flags & kExceptionTargetUnwind) && target != 0 && targetRva == target) return kDispositionContinueSearch;
+        if (target != 0) continue;  // an __except scope: nothing to run while unwinding
+        dc->scopeIndex = i + 1;
+        reinterpret_cast<Finally>(dc->imageBase + handler)(1, establisher);
+    }
+    return kDispositionContinueSearch;
+}
+
 void* WINAPI SetUnhandledExceptionFilter(void* filter) {
     void* before = reinterpret_cast<void*>(gUnhandledFilter);
     gUnhandledFilter = reinterpret_cast<UnhandledFilter>(filter);
@@ -537,6 +637,8 @@ const Export kSehExports[] = {
     {"ntdll.dll", "RtlVirtualUnwind", reinterpret_cast<void*>(&RtlVirtualUnwind)},
     {"ntdll.dll", "RtlRestoreContext", reinterpret_cast<void*>(&RtlRestoreContext)},
     {"ntdll.dll", "RtlRaiseException", reinterpret_cast<void*>(&okaywinrun_rtl_raise_stub)},
+    {"ntdll.dll", "__C_specific_handler", reinterpret_cast<void*>(&CSpecificHandler)},
+    {"msvcrt.dll", "__C_specific_handler", reinterpret_cast<void*>(&CSpecificHandler)},
 };
 const RegisterExports<sizeof(kSehExports) / sizeof(kSehExports[0])> gSehExports(kSehExports);
 

@@ -105,8 +105,8 @@ int entry() {
 )";
 
 const char* kMissing = R"(
-__declspec(dllimport) void Sleep(unsigned int ms);
-int entry() { Sleep(1); return 0; }
+__declspec(dllimport) void OkayWinrunNoSuchFunction(unsigned int ms);
+int entry() { OkayWinrunNoSuchFunction(1); return 0; }
 )";
 
 }  // namespace
@@ -141,9 +141,9 @@ int main() {
     }
 
     // A function okay-winrun does not have: refused before the program starts, and named.
-    if (build(tally, "missing", std::string(kMissing), {"Sleep"}, false)) {
+    if (build(tally, "missing", std::string(kMissing), {"OkayWinrunNoSuchFunction"}, false)) {
         CHECK(tally, run("missing") == 127);
-        CHECK(tally, slurp(kDir + "/missing.err").find("kernel32.dll!Sleep") != std::string::npos);
+        CHECK(tally, slurp(kDir + "/missing.err").find("kernel32.dll!OkayWinrunNoSuchFunction") != std::string::npos);
     }
 
     // Damaged files: refused with 127 and a reason, never a crash.

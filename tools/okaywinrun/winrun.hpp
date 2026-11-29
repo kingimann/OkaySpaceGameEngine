@@ -57,6 +57,8 @@ struct ImageInfo {
     uint32_t exportRva = 0, exportSize = 0;
     uint32_t pdataRva = 0, pdataSize = 0;  // the exception directory: RUNTIME_FUNCTION entries
     bool isDll = false;  // IMAGE_FILE_DLL in the COFF characteristics
+    uint64_t stackReserve = 0;  // SizeOfStackReserve: the main thread's stack size
+    uint16_t dllCharacteristics = 0;  // IMAGE_DLLCHARACTERISTICS_* (0x40: DYNAMIC_BASE)
 };
 
 // Reads the headers of `bytes`; false and a plain reason in `error` when it is not an x64 PE32+ program.
@@ -72,6 +74,13 @@ struct RunOptions {
 // Loads and runs the program; returns its exit code, or 127 with `error` set when it cannot be started.
 int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& args, std::string& error,
              const RunOptions& options = RunOptions());
+
+// The program's command line as okay-winrun was given it (the program's path first), for msvcrt's __getmainargs.
+std::vector<std::string>& ProgramArguments();
+// Work to do when the process ends (msvcrt writes out its stream buffers, as its DLL_PROCESS_DETACH does on Windows):
+// ExitProcess and a returning entry point run every hook once, in the reverse order of registration.
+void AddProcessExitHook(void (*hook)());
+void RunProcessExitHooks();
 
 // ---- Loaded images: the program and the DLL files it uses (kernel32_modules.cpp: LoadLibrary, GetProcAddress) ----
 struct Module {

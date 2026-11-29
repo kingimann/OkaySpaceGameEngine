@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <chrono>
 #include <climits>
+#include <csetjmp>
 #include <cstring>
 #include <ctime>
 #include <linux/futex.h>
@@ -70,6 +71,10 @@ struct ThreadObject : KernelObject {
     bool Signalled() const override { return done; }
 };
 
+// ExitThread jumps back here (Windows does not unwind the thread's frames either).
+thread_local sigjmp_buf* tThreadExit = nullptr;
+thread_local DWORD tExitCode = 0;
+
 void* ThreadMain(void* arg) {
     auto keep = *static_cast<std::shared_ptr<ThreadObject>*>(arg);
     delete static_cast<std::shared_ptr<ThreadObject>*>(arg);
@@ -78,8 +83,21 @@ void* ThreadMain(void* arg) {
     keep->tid.store(static_cast<DWORD>(syscall(SYS_gettid)));
     FutexWake(Word(&keep->tid), INT_MAX);
     while (keep->resumed.load() == 0) FutexWait(&keep->resumed, 0, kInfinite);
+    {   // every Windows thread starts with the documented floating-point state (see RunImage)
+        const uint16_t fpcsr = 0x027F;
+        const uint32_t mxcsr = 0x1F80;
+        __asm__ volatile("fldcw %0\n\tldmxcsr %1" : : "m"(fpcsr), "m"(mxcsr));
+    }
     RunTlsCallbacks(2);  // DLL_THREAD_ATTACH
-    const DWORD code = keep->start(keep->param);
+    sigjmp_buf exitPoint;
+    DWORD code;
+    if (sigsetjmp(exitPoint, 0) == 0) {
+        tThreadExit = &exitPoint;
+        code = keep->start(keep->param);
+    } else {
+        code = tExitCode;  // ExitThread
+    }
+    tThreadExit = nullptr;
     RunTlsCallbacks(3);  // DLL_THREAD_DETACH
     {
         std::lock_guard<std::mutex> lock(WaitLock());
@@ -108,6 +126,18 @@ HANDLE WINAPI CreateThread(void* /*security*/, uint64_t stackSize, StartRoutine 
     while (t->tid.load() == 0) FutexWait(Word(&t->tid), 0, kInfinite);
     if (id) *id = t->tid.load();
     return NewHandle(t);
+}
+
+// ExitThread: ends the calling thread with `code`. On a thread made by CreateThread it returns to that thread's start
+// (above). On the program's main thread it ends the process: our simplification (Windows would keep the process while
+// other threads run, then end it with the last thread's code).
+[[noreturn]] void WINAPI ExitThread(DWORD code) {
+    if (tThreadExit) {
+        tExitCode = code;
+        siglongjmp(*tThreadExit, 1);
+    }
+    RunProcessExitHooks();
+    _exit(static_cast<int>(code));
 }
 
 DWORD WINAPI ResumeThread(HANDLE h) {
@@ -318,6 +348,7 @@ DWORD WINAPI WaitForSingleObject(HANDLE h, DWORD ms) { return WaitForMultipleObj
 const Export kThreadExports[] = {
     {"kernel32.dll", "CreateThread", reinterpret_cast<void*>(&CreateThread)},
     {"kernel32.dll", "ResumeThread", reinterpret_cast<void*>(&ResumeThread)},
+    {"kernel32.dll", "ExitThread", reinterpret_cast<void*>(&ExitThread)},
     {"kernel32.dll", "GetExitCodeThread", reinterpret_cast<void*>(&GetExitCodeThread)},
     {"kernel32.dll", "GetThreadId", reinterpret_cast<void*>(&GetThreadId)},
     {"kernel32.dll", "GetCurrentThreadId", reinterpret_cast<void*>(&GetCurrentThreadId)},

@@ -75,7 +75,6 @@
 ### V-CH-008 OBJ texture path hardening
 - **Map:** 3
 - **Where:** editor, File menu
-- **Needs:** a release that ships the `examples` folder (PR #887, not merged when this was written)
 - **Steps:**
   1. Choose **File > Import Model...** and pick `examples/obj_texture_paths/cube_ok.obj`.
   2. Import `examples/obj_texture_paths/cube_outside.obj` (its texture is outside the allowed folders).

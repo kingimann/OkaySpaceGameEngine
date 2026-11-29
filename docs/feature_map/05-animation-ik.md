@@ -20,7 +20,7 @@ PR #554 (animation integration) merged on 2026-11-10; #548-#551 were closed as d
   - 5.1.7 Live preview - `editor/AnimatorPreview.hpp` - one preview at a time (state, clip, blend between two states), keeps playing with the Animation window closed, restores the pose on stop
   - 5.1.8 Default graph for the built-in body - `Animation/HumanoidLibrary`, `Components/ControllerFeel` - Idle, Walk, Run, Crouch, Prone, Jump, Fall, Land, Hang and gestures; AnimLink feeds speed, run, crouch, prone, stance, airTime, verticalSpeed; GaitCrossfades (idle-walk 0.28 s, walk-run 0.22 s, into air 0.12 s, onto ground 0.24 s)
 - **Code:** `Components/AnimStateMachine`, `Components/AnimBackend`, `Components/CharacterAnimBackend`, `Animation/HumanoidLibrary`, `editor/AnimatorWindow.*`, `editor/AnimatorPreview.hpp`
-- **API:** `AnimStateMachine` (`State`, `Transition`, `Cond`, `Param`, `SetFloat/SetBool/SetTrigger`); scripts `anim_set_float`, `anim_set_bool`, `anim_set_int`, `anim_trigger`, `anim_state()`, `anim_goto`, `anim_set_layer_weight`
+- **API:** `AnimStateMachine` (`State`, `Transition`, `Cond`, `Param`, `SetFloat/SetBool/SetTrigger`); scripts `anim_set_float`, `anim_set_bool`, `anim_trigger` (there is no `anim_set_int`; ints are read with `anim_get_int`), `anim_state()`, `anim_goto`, `anim_set_layer_weight`
 - **Editor:** View > Editors & Tools > Animator (state graph); "Open Animator Graph" on the Animator component; per-state Preview in the Inspector
 - **Docs:** `docs/gameplay/animation.md` (Animation state machine, State machines, The Animator window)
 - **Tests:** `anim_state_machine`, `anim_sm_layers`, `anim_sm_realloc`, `anim_layers`, `char_state_anim`, `clip_graph`, `ik_state_weight`

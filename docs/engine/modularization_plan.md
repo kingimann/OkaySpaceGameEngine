@@ -32,7 +32,7 @@ This page builds on what exists: the editor split process (Part B, `scripts/chec
 and `docs/SYSTEMS.md` (the named systems), the code index (`docs/engine/code_index.md`), the shared-code table
 (`docs/engine/shared_code.md`) and the engine modules of PR #1158 (`engine/modules/*/module.okaymodule`,
 `cmake/OkayModules.cmake`, `scripts/check_modules.py`, its page `docs/engine/modular_engine.md`; on `main`
-since, 40 modules on 2026-11-29). It does not add a second process: every batch below is a "move" in the sense of Part B.
+since, 39 modules on 2026-11-29 after the empty `ecs` module was deleted). It does not add a second process: every batch below is a "move" in the sense of Part B.
 
 # Part A: the whole engine
 
@@ -273,7 +273,7 @@ command line, or players' settings. Changing one breaks old projects or tools. A
 | Command-line flags | 45 | editor 25, launcher 8, player 12 (`"--..."` in each `main`) | `--selftest`, `--build-game`, `--join` |
 | Environment variables | about 302 | `getenv("...")` and `"OKAY_..."` strings | `OKAY_UI_BACKEND` |
 | Saved settings keys | 63 literal keys (more built at run time) | `Prefs::Set*/Get*("...")` | survival settings |
-| Engine include paths and module names | 726 headers, 40 modules | `okay/<Folder>/<File>.hpp`; `engine/modules/*` (PR #1158) | `okay/Render/Mesh.hpp` |
+| Engine include paths and module names | 726 headers, 39 modules | `okay/<Folder>/<File>.hpp`; `engine/modules/*` (PR #1158) | `okay/Render/Mesh.hpp` |
 
 Also frozen and not counted: network message layouts, the Supabase table and column names (`docs/sql/`), the keys
 of `versions.json` and other release files, save game files, and the CMake option names (`OKAY_BUILD_EDITOR`...).

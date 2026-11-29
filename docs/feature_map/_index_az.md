@@ -5471,7 +5471,6 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - staging (17.14)
 - stain (29.4)
 - stairs (4.2)
-- Stale copy (41.9.5)
 - stamina (11.4)
 - stamp (44.2)
 - stance (4.2)

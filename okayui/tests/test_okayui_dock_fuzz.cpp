@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -213,6 +214,22 @@ void FuzzBlobs(unsigned long long seed, int iterations) {
     }
 }
 
+// One frame of the dock space with windows win0..winN-1 (open[i]: the program draws it), the way a host draws its panels. `drawn` gets the
+// windows whose DockBegin ran (they have a tab); `more` runs after them in the same frame.
+void DockFrame(Sim& sim, UI::Rect area, std::vector<char>& open, std::set<std::string>& drawn, const std::function<void()>& more = {}) {
+    sim.Frame([&] {
+        UI::DockSpace(area);
+        for (int i = 0; i < (int)open.size(); ++i) {
+            bool o = open[(size_t)i] != 0;
+            if (o && !UI::DockClosedPending(Name(i).c_str())) drawn.insert(Name(i));
+            if (UI::DockBegin(Name(i).c_str(), &o)) { UI::Text("x"); UI::Button("b"); }
+            UI::DockEnd();
+            open[(size_t)i] = o;
+        }
+        if (more) more();
+    });
+}
+
 // The tree after a frame of the dock space, as the person sees it (owner, 2026-11-29: an empty area was left after a tab was moved).
 // `drawn`: the windows whose DockBegin ran this frame; `drawnBefore`: last frame. Only the leaf rectangles and the tabs are read, so the
 // check runs against any version of the dock code (it was first run against the code before the fix, where it fails):
@@ -281,16 +298,7 @@ void FuzzTabDrags(unsigned long long seed, int drags) {
     auto frame = [&] {
         drawnLast = drawn;
         drawn.clear();
-        sim.Frame([&] {
-            UI::DockSpace(area);
-            for (int i = 0; i < pool; ++i) {
-                bool o = open[(size_t)i] != 0;
-                if (o && !UI::DockClosedPending(Name(i).c_str())) drawn.insert(Name(i));
-                if (UI::DockBegin(Name(i).c_str(), &o)) UI::Text("x");
-                UI::DockEnd();
-                open[(size_t)i] = o;
-            }
-        });
+        DockFrame(sim, area, open, drawn);
     };
     // a random layout: every window docked, into a random leaf on a random side
     L.Dock(Name(0), L.Root(), UI::DockSide_Center);
@@ -396,15 +404,7 @@ void FuzzUi(unsigned long long seed, int frames) {
         if (r.Chance(1)) area = R(r.F(-20, 100), r.F(-20, 100), r.Chance(10) ? RandomFloat(r) : r.F(0, 900), r.Chance(10) ? RandomFloat(r) : r.F(0, 600));
         if (r.Chance(1)) sim.W = r.F(100, 900), sim.H = r.F(100, 600);
         std::set<std::string> drawn;   // the windows whose DockBegin ran this frame (they have a tab)
-        sim.Frame([&] {
-            UI::DockSpace(area);
-            for (int i = 0; i < pool; ++i) {
-                bool o = open[(size_t)i] != 0;
-                if (o && !UI::DockClosedPending(Name(i).c_str())) drawn.insert(Name(i));
-                if (UI::DockBegin(Name(i).c_str(), &o)) { UI::Text("x"); UI::Button("b"); }
-                UI::DockEnd();
-                open[(size_t)i] = o;
-            }
+        DockFrame(sim, area, open, drawn, [&] {
             if (r.Chance(2)) { if (UI::DockBegin(nullptr)) {} UI::DockEnd(); }       // misuse is harmless
             if (r.Chance(1)) UI::DockEnd();
         });

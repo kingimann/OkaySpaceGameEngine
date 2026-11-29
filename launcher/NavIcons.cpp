@@ -2,6 +2,7 @@
 // launcher/main.cpp unchanged (docs/engine/modularization_plan.md, Part C section 8, batch L4).
 #include "LauncherShared.hpp"
 #include "NavIcons.hpp"
+#include "IconPen.hpp"   // the icons drawn at the UI scale
 #include "PageLayout.hpp"
 #include "OkayTheme.hpp"
 #include "ImGuiDropdown.hpp"   // the dropdown look shared with the editor
@@ -14,8 +15,14 @@ namespace okl {
 // ---- Sidebar icons ---------------------------------------------------------
 // One consistent set of 1.6px line icons (Lucide-like), drawn with the draw list
 // so no icon font is needed. Ids 0..10 match the launcher tabs; the rest are
-// sidebar extras.
-void DrawNavIcon(ImDrawList* d, int id, ImVec2 c, ImU32 col) {
+// sidebar extras. They are drawn through IconPen (IconPen.hpp) at the UI scale.
+
+void DrawNavIcon(ImDrawList* dl, int id, ImVec2 c, ImU32 col) {
+    // The centre goes to the middle of a pixel, so a symmetric icon is symmetric on the screen and its strokes do not straddle a
+    // pixel boundary differently on the left and on the right.
+    c = ImVec2(std::floor(c.x) + 0.5f, std::floor(c.y) + 0.5f);
+    const IconPen pen{dl, c, g_uiScale > 0.1f ? g_uiScale : 1.0f};
+    const IconPen* d = &pen;
     const float r = 7.5f, t = 1.6f, PI = 3.14159265f;
     switch (id) {
     case 0:   // Create: plus in a rounded square
@@ -220,7 +227,7 @@ bool RoundIconButton(const char* id, int icon, float d, ImU32 bg, ImU32 bgHover,
             const float ang = -1.5707963f + k * 0.6283185f, rad = (k % 2 == 0) ? 7.0f : 3.0f;
             pts[k] = ImVec2(c.x + std::cos(ang) * rad, c.y + 0.5f + std::sin(ang) * rad);
         }
-        if (icon == kRibStarOn) for (int k = 0; k < 10; ++k) dl->AddTriangleFilled(ImVec2(c.x, c.y + 0.5f), pts[k], pts[(k + 1) % 10], okaytheme::WarningFillU32());
+        if (icon == kRibStarOn) dl->AddConcavePolyFilled(pts, 10, okaytheme::WarningFillU32());   // one outline: no seams between its points
         else dl->AddPolyline(pts, 10, fg, ImDrawFlags_Closed, 1.5f);
         break;
     }
@@ -256,9 +263,9 @@ void HoverRing() {
 }
 
 // Draw a 5-star rating row at a screen position. `avg` in [0,5] fills stars
-// (a star lights once avg reaches its half-point). Each star is 5 triangles
-// radiating from a centre, so it reads as a real star without concave-fill
-// issues. Returns the row's pixel width so callers can advance the cursor.
+// (a star lights once avg reaches its half-point). Each star is one ten-point
+// outline filled as a concave polygon (soft rim, no seams inside). Returns the
+// row's pixel width so callers can advance the cursor.
 float DrawStars(ImDrawList* dl, ImVec2 pos, float sz, float avg, ImU32 on, ImU32 off) {
     const float step = sz * 1.3f, outer = sz * 0.5f, inner = sz * 0.2f;
     for (int i = 0; i < 5; ++i) {
@@ -270,8 +277,7 @@ float DrawStars(ImDrawList* dl, ImVec2 pos, float sz, float avg, ImU32 on, ImU32
             float rad = (k % 2 == 0) ? outer : inner;
             pts[k] = ImVec2(c.x + std::cos(ang) * rad, c.y + std::sin(ang) * rad);
         }
-        for (int k = 0; k < 10; ++k)                        // fan the 10 rim points around the centre
-            dl->AddTriangleFilled(c, pts[k], pts[(k + 1) % 10], col);
+        dl->AddConcavePolyFilled(pts, 10, col);             // one outline, soft only round its rim (a fan of ten triangles showed seams)
     }
     return 5 * step;
 }

@@ -216,7 +216,7 @@ void ScriptIdeApp::Impl::drawFindBar(float X, float Y, float W, float h, bool mo
     if (UI::Begin((cfg.idPrefix + "_findbar").c_str(), X, Y, W, h)) {
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + h), kPanel);
-        dl->AddLine(UI::Vec2(X, Y + h - 1), UI::Vec2(X + W, Y + h - 1), kLine);
+        dl->AddLine(UI::Vec2(X, Y + h - 2), UI::Vec2(X + W, Y + h - 2), kLine);   // the window's last pixel is outside its clip (OkayUI keeps a 1-px border out of a window's clip), so the line goes one in
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 5));
         UI::SetNextItemWidth(std::min(300.0f, W * 0.35f));
         if (barFocus) { UI::SetKeyboardFocusHere(); barFocus = false; }

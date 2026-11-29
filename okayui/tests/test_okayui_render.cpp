@@ -181,7 +181,8 @@ void TestRendererBasics() {
         UI::soft::Bitmap bm(800, 780); auto be = R::CreateSoftBackend(bm); R::Renderer r(*be);
         R::FrameInfo fi; fi.fbWidth = 800; fi.fbHeight = 780;
         const R::Stats a = r.Render(d, fi), b = r.Render(d, fi);
-        CHECK(a.texturesUploaded == 1 && b.texturesUploaded == 0 && !a.refused && a.unresolvedSpans == 0);
+        // the atlas, plus the face the launcher look's text is baked in at the size drawn (sharp text at every size)
+        CHECK(a.texturesUploaded == 2 && b.texturesUploaded == 0 && !a.refused && a.unresolvedSpans == 0);
         r.InvalidateAtlas();
         CHECK(r.Render(d, fi).texturesUploaded == 1);
         UI::UseLauncherLook(false);

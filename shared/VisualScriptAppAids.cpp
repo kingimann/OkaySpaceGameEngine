@@ -499,7 +499,7 @@ void VisualScriptApp::Impl::drawConnectMenu() {
 
 void VisualScriptApp::Impl::drawOutline(float X, float Y, float W, float H, bool modal) {
     if (okayuiapp::BeginFilled(cfg.idPrefix + "_outline", X, Y, W, H, kPanel)) {
-        UI::GetWindowDrawList()->AddLine(UI::Vec2(X + W - 1, Y), UI::Vec2(X + W - 1, Y + H), kLine);
+        UI::GetWindowDrawList()->AddLine(UI::Vec2(X + W - 2, Y), UI::Vec2(X + W - 2, Y + H), kLine);   // the window's last pixel is outside its clip (OkayUI keeps a 1-px border out of a window's clip), so the line goes one in
         vsed::VsEditState& s = st();
         const vsed::VsEditGraph& g = s.g;
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 8));

@@ -58,16 +58,19 @@ Tex g_defTex = nullptr;                    // texture for flat geometry (nullptr
 float g_whiteU = 0.0f, g_whiteV = 0.0f;             // uv of an opaque texel for flat geometry
 // Engine fonts drawing text the atlas lacks (fontatlas::FallbackFont). Their spans
 // carry the font's address as a placeholder; EndFrame binds the font's atlas.
-// (32: a font drawn sharp is one face per drawn size, okay::TtfFont::ForDeviceSize, so the UI font takes a few of them.)
+// A font drawn sharp is one face per drawn size (okay::TtfFont::ForDeviceSize), and faces live as long as their font, so the list keeps
+// every face text was drawn with in this run (it is not cleared per frame: a renderer may still ask about last frame's textures).
 okay::TtfFont* g_fbFonts[kMaxFallbackFonts];
 int            g_nfb = 0;
+int            g_fbLast = 0;   // the slot found last: text mostly comes in runs of one face
 OverlaySpan g_ovSpans[kMaxOvSpans];
 int g_clipBase = 0;
 int         g_novSpans = 0;
 Tex fallbackTex(okay::TtfFont* f) {
-    for (int i = 0; i < g_nfb; ++i) if (g_fbFonts[i] == f) return (Tex)(void*)f;
+    if (g_fbLast < g_nfb && g_fbFonts[g_fbLast] == f) return (Tex)(void*)f;
+    for (int i = g_nfb - 1; i >= 0; --i) if (g_fbFonts[i] == f) { g_fbLast = i; return (Tex)(void*)f; }
     if (g_nfb == kMaxFallbackFonts) return nullptr;
-    g_fbFonts[g_nfb++] = f;
+    g_fbLast = g_nfb; g_fbFonts[g_nfb++] = f;
     return (Tex)(void*)f;
 }
 // Text drawn with a TrueType face divides its glyphs' pixel corners by the face's atlas size at that moment; a later string in the
@@ -129,12 +132,27 @@ PxRect     g_curClipRect = { 0, 0, 0, 0 };
 Tex g_curTex = nullptr;
 // Record a span at the current index position (coalescing if no geometry was added
 // since the previous span).
-void pushSpan() {
+int g_spanLostAt = -1;
+void pushSpan(int cap) {
     if (g_nspans > 0 && g_spans[g_nspans - 1].startIdx == g_ni) {   // overwrite empty span
         g_spans[g_nspans - 1].on = g_curClipOn; g_spans[g_nspans - 1].rect = g_curClipRect;
         g_spans[g_nspans - 1].tex = g_curTex; return;
     }
-    if (g_nspans < kMaxSpans) g_spans[g_nspans++] = DrawSpan{ g_ni, g_curClipOn, g_curClipRect, g_curTex };
+    if (g_nspans < cap) { g_spans[g_nspans++] = DrawSpan{ g_ni, g_curClipOn, g_curClipRect, g_curTex }; return; }
+    // The table is full: what follows can only be drawn right if it has the last span's clip and texture.
+    const DrawSpan& l = g_spans[g_nspans - 1];
+    const bool same = l.tex == g_curTex && l.on == g_curClipOn && (!l.on || (l.rect.x == g_curClipRect.x && l.rect.y == g_curClipRect.y &&
+                      l.rect.w == g_curClipRect.w && l.rect.h == g_curClipRect.h));
+    if (!same) noteSpanLost(g_ni);
+}
+// Drop what was drawn after the span table ran out (it would show with the wrong texture or clip), before the windows are reordered.
+void dropLostSpans() {
+    if (g_spanLostAt < 0 || g_spanLostAt >= g_ni) { g_spanLostAt = -1; return; }
+    g_dropped += (g_ni - g_spanLostAt) / 3 > 0 ? (g_ni - g_spanLostAt) / 3 : 1;
+    g_ni = g_spanLostAt;
+    while (g_nspans > 0 && g_spans[g_nspans - 1].startIdx >= g_ni) --g_nspans;
+    for (int i = 0; i < g_nwrec; ++i) { if (g_wrec[i].i0 > g_ni) g_wrec[i].i0 = g_ni; if (g_wrec[i].i1 > g_ni) g_wrec[i].i1 = g_ni; }
+    g_spanLostAt = -1;
 }
 // Backwards-compatible helper used by the clip API.
 void pushClipSpan(bool on, PxRect rect) { g_curClipOn = on; g_curClipRect = rect; pushSpan(); }
@@ -648,33 +666,126 @@ void gradQuad(float x, float y, float w, float h,
     I[ni++] = base + 0; I[ni++] = base + 2; I[ni++] = base + 3;
 }
 
-// A straight line of thickness `th` between two points, as a thin rotated quad.
+// ---- Edge anti-aliasing -------------------------------------------------------------------------------------------------
+// Every curved or slanted edge (circles, rounded corners, slanted lines, triangles, polygons, strokes) gets a one-pixel ramp:
+// the shape is drawn half a pixel smaller than its true outline in the full colour, and a fringe of triangles runs from there
+// to half a pixel outside it with the alpha going from full to nothing. Sampled at pixel centres, which is what every backend
+// does, the ramp is a box filter one pixel wide: each edge pixel gets the share of it the shape covers, so a diagonal is a
+// smooth edge and not a stair-step, whatever the UI scale. The ramp is 1 px at every scale, so edges stay as sharp as the
+// screen allows. Edges that run along whole pixels (rectangles, separators) have no ramp and stay crisp. The shape's area is kept
+// (the ramp is centred on the outline), and translucent shapes never blend twice: the fringe lies outside the body.
+namespace {
+struct Mesh {
+    BatchVertex* V = nullptr; int* I = nullptr; int* nv = nullptr; int* ni = nullptr; int base = 0; VtxColor sc{};
+    bool open(int addV, int addI, const unsigned char c[4]) {
+        if (g_cullRow && !g_toOverlay) return false;
+        V = g_toOverlay ? g_ovVerts : g_verts; I = g_toOverlay ? g_ovIdx : g_idx;
+        nv = g_toOverlay ? &g_onv : &g_nv; ni = g_toOverlay ? &g_oni : &g_ni;
+        if (*nv + addV > kMaxVerts || *ni + addI > kMaxIdx) { noteDrop(); return false; }
+        sc = toColor(c); base = *nv; return true;
+    }
+    int vert(float x, float y, float alpha) {   // alpha 0..1 scales the colour's own alpha
+        BatchVertex v; v.color = sc;
+        if (alpha < 1.0f) v.color.a = (unsigned char)((float)sc.a * (alpha < 0.0f ? 0.0f : alpha) + 0.5f);
+        v.tex_coord.x = g_whiteU; v.tex_coord.y = g_whiteV; v.position.x = x; v.position.y = y;
+        V[(*nv)] = v; return (*nv)++ - base;
+    }
+    void tri(int a, int b, int c) { I[(*ni)++] = base + a; I[(*ni)++] = base + b; I[(*ni)++] = base + c; }
+};
+}
+
+// A polygon (either winding), filled, with the ramp on its outline only: the inside is the triangles `tris` (ntri x 3 corner numbers;
+// null = a fan from corner 0, for a convex outline) filled to half a pixel inside the outline in the full colour, and one ring from
+// there to half a pixel outside falls to nothing. Triangles of one outline meet with no ramp between them, so a shape cut into
+// triangles (a star) has no lighter seams. A sharp corner is mitred and the mitre is limited, so a thin sliver stays inside its tip.
+void fillPolyAA(const Vec2* p, int n, const int* tris, int ntri, const unsigned char c[4]) {
+    if (n < 3 || n > 256 || (tris && ntri < 1)) return;
+    float area2 = 0.0f;
+    for (int i = 0; i < n; ++i) { const Vec2& a = p[i]; const Vec2& b = p[(i + 1) % n]; area2 += a.x * b.y - b.x * a.y; }
+    if (std::fabs(area2) < 1.0e-6f) return;
+    const float sgn = area2 > 0.0f ? 1.0f : -1.0f;   // outward normal of edge (dx,dy) is (dy,-dx) * sgn
+    Vec2 m[256];
+    for (int i = 0; i < n; ++i) {
+        const Vec2& a = p[(i + n - 1) % n]; const Vec2& b = p[i]; const Vec2& d = p[(i + 1) % n];
+        const float e0x = b.x - a.x, e0y = b.y - a.y, e1x = d.x - b.x, e1y = d.y - b.y;
+        const float l0 = std::sqrt(e0x * e0x + e0y * e0y), l1 = std::sqrt(e1x * e1x + e1y * e1y);
+        if (l0 < 1.0e-6f || l1 < 1.0e-6f) { m[i] = Vec2{0, 0}; continue; }
+        const float n0x = e0y / l0 * sgn, n0y = -e0x / l0 * sgn, n1x = e1y / l1 * sgn, n1y = -e1x / l1 * sgn;
+        float k = 1.0f + n0x * n1x + n0y * n1y;       // the mitre vector (n0 + n1) / k moves both edges by one unit
+        if (k < 0.2f) k = 0.2f;
+        m[i] = Vec2{ (n0x + n1x) / k, (n0y + n1y) / k };
+    }
+    Mesh M; if (!M.open(2 * n, 3 * (tris ? ntri : n - 2) + 6 * n, c)) return;
+    for (int i = 0; i < n; ++i) M.vert(p[i].x - m[i].x * 0.5f, p[i].y - m[i].y * 0.5f, 1.0f);
+    for (int i = 0; i < n; ++i) M.vert(p[i].x + m[i].x * 0.5f, p[i].y + m[i].y * 0.5f, 0.0f);
+    if (tris) for (int t = 0; t < ntri; ++t) M.tri(tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2]);
+    else for (int i = 1; i + 1 < n; ++i) M.tri(0, i, i + 1);
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n;
+        M.tri(i, j, n + j); M.tri(i, n + j, n + i);
+    }
+}
+void fillConvexAA(const Vec2* p, int n, const unsigned char c[4]) { fillPolyAA(p, n, nullptr, 0, c); }
+
+// A polyline as a strip with mitred joins and the ramp on both sides. A stroke of width th covers the pixel centres within th / 2
+// of its line: the strip is full from `plateau` either side of the line and falls to nothing at `outer`; a stroke thinner than a
+// pixel keeps one pixel's width and loses alpha instead (the coverage a thin line really has). `p` has no repeated points.
+void strokePathAA(const Vec2* p, int m, bool closed, float th, const unsigned char c[4]) {
+    if (m < 2 || m > 256) return;
+    const float plateau = std::fabs(th - 1.0f) * 0.5f, outer = (th + 1.0f) * 0.5f, peak = th < 1.0f ? th : 1.0f;
+    Vec2 off[256];
+    auto segNormal = [&](int a, int b) {
+        const float dx = p[b].x - p[a].x, dy = p[b].y - p[a].y, l = std::sqrt(dx * dx + dy * dy);
+        return Vec2{ -dy / l, dx / l };
+    };
+    for (int i = 0; i < m; ++i) {
+        const bool hasPrev = closed || i > 0, hasNext = closed || i < m - 1;
+        const Vec2 nb = hasNext ? segNormal(i, (i + 1) % m) : segNormal(i - 1, i);
+        const Vec2 na = hasPrev ? segNormal((i + m - 1) % m, i) : nb;
+        float mx = na.x + nb.x, my = na.y + nb.y;
+        const float ml = std::sqrt(mx * mx + my * my);
+        if (ml < 1.0e-4f) { off[i] = na; continue; }   // a U-turn: no mitre
+        mx /= ml; my /= ml;
+        float k = mx * na.x + my * na.y;               // cos of half the turn angle
+        if (k < 0.34f) k = 0.34f;                      // mitre limit about 3x
+        off[i] = Vec2{ mx / k, my / k };               // the offset for a distance of one unit
+    }
+    const int segs = closed ? m : m - 1;
+    Mesh M; if (!M.open(4 * m, 18 * segs, c)) return;
+    // four rows per point: -outer (alpha 0), -plateau, +plateau, +outer (alpha 0); the same row layout along the whole path
+    for (int i = 0; i < m; ++i) {
+        M.vert(p[i].x - off[i].x * outer,   p[i].y - off[i].y * outer,   0.0f);
+        M.vert(p[i].x - off[i].x * plateau, p[i].y - off[i].y * plateau, peak);
+        M.vert(p[i].x + off[i].x * plateau, p[i].y + off[i].y * plateau, peak);
+        M.vert(p[i].x + off[i].x * outer,   p[i].y + off[i].y * outer,   0.0f);
+    }
+    for (int i = 0; i < segs; ++i) {
+        const int a = i * 4, b = ((i + 1) % m) * 4;
+        for (int r = 0; r < 3; ++r) { M.tri(a + r, b + r, b + r + 1); M.tri(a + r, b + r + 1, a + r + 1); }
+    }
+}
+
+// A straight line of thickness `th` between two points. A line along the pixel grid with a whole-pixel thickness is a plain
+// rectangle on whole pixels: its edges are rounded to the grid, so a 1-px line at y = 10 is the one row from 10 to 11 at full
+// strength, not two rows at half (round 10 review); a separator or a grid line stays crisp. Any other line has the ramp on its
+// long edges.
 void line(float x0, float y0, float x1, float y1, float th, const unsigned char c[4]) {
-    float dx = x1 - x0, dy = y1 - y0;
-    float len = dx * dx + dy * dy;
-    if (len <= 0.0001f) { quad(x0 - th * 0.5f, y0 - th * 0.5f, th, th, c); return; }
-    len = 1.0f / std::sqrt(len);
-    // Perpendicular unit vector * half thickness.
-    float px = -dy * len * th * 0.5f, py = dx * len * th * 0.5f;
-    quadPts(x0 + px, y0 + py, x1 + px, y1 + py, x1 - px, y1 - py, x0 - px, y0 - py, c);
+    const float dx = x1 - x0, dy = y1 - y0;
+    if (dx * dx + dy * dy <= 0.0001f) { quad(x0 - th * 0.5f, y0 - th * 0.5f, th, th, c); return; }
+    const float tw = std::floor(th + 0.5f);
+    if (tw >= 1.0f && std::fabs(th - tw) < 0.02f && (dx == 0.0f || dy == 0.0f)) {
+        if (dy == 0.0f) quad(std::min(x0, x1), std::floor(y0 - tw * 0.5f + 0.5f), std::fabs(dx), tw, c);
+        else quad(std::floor(x0 - tw * 0.5f + 0.5f), std::min(y0, y1), tw, std::fabs(dy), c);
+        return;
+    }
+    const Vec2 pts[2] = { Vec2{x0, y0}, Vec2{x1, y1} };
+    strokePathAA(pts, 2, false, th, c);
 }
 
 // A single filled triangle.
 void tri(float ax, float ay, float bx, float by, float cx, float cy, const unsigned char c[4]) {
-    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
-    int*        I = g_toOverlay ? g_ovIdx   : g_idx;
-    int&        nv = g_toOverlay ? g_onv : g_nv;
-    int&        ni = g_toOverlay ? g_oni : g_ni;
-    if (g_cullRow && !g_toOverlay) return;
-    if (nv + 3 > kMaxVerts || ni + 3 > kMaxIdx) { noteDrop(); return; }
-    const VtxColor sc = toColor(c);
-    const int base = nv;
-    VtxPoint uv; uv.x = g_whiteU; uv.y = g_whiteV;
-    BatchVertex v; v.color = sc; v.tex_coord = uv;
-    v.position.x = ax; v.position.y = ay; V[nv++] = v;
-    v.position.x = bx; v.position.y = by; V[nv++] = v;
-    v.position.x = cx; v.position.y = cy; V[nv++] = v;
-    I[ni++] = base + 0; I[ni++] = base + 1; I[ni++] = base + 2;
+    const Vec2 pts[3] = { Vec2{ax, ay}, Vec2{bx, by}, Vec2{cx, cy} };
+    fillConvexAA(pts, 3, c);
 }
 
 // The rim of a unit circle cut into n wedges: (cos, sin) of step * i for i = 1..n, worked out once per n (the same float
@@ -689,24 +800,31 @@ const float* unitCircle(int n) {
     }
     return table[n];
 }
-// A filled circle as a triangle fan of `segments` wedges that share the centre and rim vertices (the same triangles as one
-// tri() per wedge, with a third of the vertices).
-void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments) {
+// The wedges a circle of `radius` needs so its rim sags no more than 0.2 px (a 28-gon sags 0.2 px on a 30 px radius): at least
+// `segments`, at most 128.
+int smoothSegments(float radius, int segments) {
+    const int want = (int)std::ceil(3.14159265f * std::sqrt(radius / 0.2f));
+    return std::min(128, std::max(segments, want));
+}
+// A filled circle: a fan out to a ring half a pixel inside the rim in the full colour, and the ramp ring half a pixel outside it.
+// With `smooth`, a circle too coarse for its size gets more wedges (smoothSegments); under 8 wedges it is a deliberate polygon and is
+// left alone. Without it (a count a draw-list caller chose) the count is kept: an octagon stays an octagon.
+void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments, bool smooth) {
+    if (!(radius > 0.0f)) return;
     if (segments < 3) segments = 3;
+    if (smooth && segments >= 8) segments = smoothSegments(radius, segments);
     if (segments > 128) segments = 128;
-    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
-    int*        I = g_toOverlay ? g_ovIdx   : g_idx;
-    int&        nv = g_toOverlay ? g_onv : g_nv;
-    int&        ni = g_toOverlay ? g_oni : g_ni;
-    if (g_cullRow && !g_toOverlay) return;
-    if (nv + segments + 2 > kMaxVerts || ni + segments * 3 > kMaxIdx) { noteDrop(); return; }
+    Mesh M; if (!M.open(2 * segments + 1, 9 * segments, c)) return;
     const float* u = unitCircle(segments);
-    BatchVertex v; v.color = toColor(c); v.tex_coord.x = g_whiteU; v.tex_coord.y = g_whiteV;
-    const int base = nv;
-    v.position.x = cx; v.position.y = cy; V[nv++] = v;
-    v.position.x = cx + radius; v.position.y = cy; V[nv++] = v;   // angle 0
-    for (int i = 0; i < segments; ++i) { v.position.x = cx + radius * u[i * 2]; v.position.y = cy + radius * u[i * 2 + 1]; V[nv++] = v; }
-    for (int i = 1; i <= segments; ++i) { I[ni++] = base; I[ni++] = base + i; I[ni++] = base + i + 1; }
+    const float ri = radius > 0.5f ? radius - 0.5f : 0.0f, ro = radius + 0.5f, peak = radius >= 0.5f ? 1.0f : radius * 2.0f;
+    M.vert(cx, cy, peak);
+    for (int i = 0; i < segments; ++i) M.vert(cx + ri * u[i * 2], cy + ri * u[i * 2 + 1], peak);
+    for (int i = 0; i < segments; ++i) M.vert(cx + ro * u[i * 2], cy + ro * u[i * 2 + 1], 0.0f);
+    for (int i = 0; i < segments; ++i) {
+        const int j = (i + 1) % segments;
+        M.tri(0, 1 + i, 1 + j);
+        M.tri(1 + i, 1 + segments + i, 1 + segments + j); M.tri(1 + i, 1 + segments + j, 1 + j);
+    }
 }
 
 // The four quarter-circle corners of rrect, 5 wedges each: the unit-circle points are worked out once (the same float angles
@@ -722,20 +840,19 @@ struct CornerTable {
         }
     }
 };
-// One corner as a fan that shares its centre and rim points (7 vertices, 5 triangles): the same triangles arcFan emits.
+// One corner as a fan out to a ring half a pixel inside the arc, and the ramp ring half a pixel outside it (the straight edges that
+// meet it are whole rectangles; the ramp lies outside them, so nothing is drawn twice).
 void cornerFan(float cx, float cy, float r, int q, const unsigned char c[4]) {
     static const CornerTable T;
-    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
-    int*        I = g_toOverlay ? g_ovIdx   : g_idx;
-    int&        nv = g_toOverlay ? g_onv : g_nv;
-    int&        ni = g_toOverlay ? g_oni : g_ni;
-    if (g_cullRow && !g_toOverlay) return;
-    if (nv + 7 > kMaxVerts || ni + 15 > kMaxIdx) { noteDrop(); return; }
-    BatchVertex v; v.color = toColor(c); v.tex_coord.x = g_whiteU; v.tex_coord.y = g_whiteV;
-    const int base = nv;
-    v.position.x = cx; v.position.y = cy; V[nv++] = v;
-    for (int i = 0; i <= 5; ++i) { v.position.x = cx + r * T.c[q][i]; v.position.y = cy + r * T.s[q][i]; V[nv++] = v; }
-    for (int i = 1; i <= 5; ++i) { I[ni++] = base; I[ni++] = base + i; I[ni++] = base + i + 1; }
+    Mesh M; if (!M.open(13, 45, c)) return;
+    const float ri = r > 0.5f ? r - 0.5f : 0.0f, ro = r + 0.5f;
+    M.vert(cx, cy, 1.0f);
+    for (int i = 0; i <= 5; ++i) M.vert(cx + ri * T.c[q][i], cy + ri * T.s[q][i], 1.0f);
+    for (int i = 0; i <= 5; ++i) M.vert(cx + ro * T.c[q][i], cy + ro * T.s[q][i], 0.0f);
+    for (int i = 0; i < 5; ++i) {
+        M.tri(0, 1 + i, 2 + i);
+        M.tri(1 + i, 7 + i, 8 + i); M.tri(1 + i, 8 + i, 2 + i);
+    }
 }
 
 // A filled rounded rectangle (falls back to a plain quad when rad <= 0). Decomposed
@@ -791,7 +908,7 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
     const float px = fH() * s;
     okay::TtfFont* face = f;
     if (sharp && px >= 4.0f && px <= 256.0f) {
-        okay::TtfFont* d = f->ForDeviceSize(px, false);
+        okay::TtfFont* d = f->ForDeviceSize(px, true);   // true: the stem darkening the engine's own UI text has (thin strokes at 9 to 14 px are not washed out)
         if (d && d->Valid()) face = d;
     }
     Tex tex = fallbackTex(face);
@@ -859,9 +976,11 @@ void drawText(float x, float y, const char* str, float s, const unsigned char c[
         const fontatlas::Size& z = g_ttf->Pick(px);
         const float k = px / z.px;
         const bool exact = k > 0.97f && k < 1.03f;
-        // A size between the baked ones (16 px text at 150% is 24 px, between 20 and 26): the same font (Roboto, okay::BuiltinUIFont) baked
-        // at that size and placed on whole pixels, not the next baked size scaled down and blurred.
-        if (!exact && (!g_toOverlay || g_novSpans < 30))
+        // The same font (Roboto, okay::BuiltinUIFont) baked at the size drawn and placed on whole pixels, at every size: a size between the
+        // baked ones (16 px text at 150% is 24 px, between 20 and 26) would be the next baked size scaled down and blurred, and even at a
+        // baked size this atlas's glyphs sit at the pen's fractional advance sums, which bilinear sampling smears (text at 100%). The
+        // atlas below stays for a popup that has no texture span left, and for measuring.
+        if (!g_toOverlay || g_novSpans < 30)
             if (okay::TtfFont* ui = okay::BuiltinUIFont(); ui && ui->Valid()) { drawTextWith(ui, x, y, str, s, c, true); return; }
         float pen = exact ? std::floor(x + 0.5f) : x;
         const float base = exact ? std::floor(y + z.ascent * k + 0.5f) : y + z.ascent * k;
@@ -1267,7 +1386,7 @@ void reorderWindows() {
         if (b <= a || fail) return;
         int inner = 0;   // the spans that start inside [a, b): exactly what this run adds besides its first
         for (int k = 0; k < g_nspans; ++k) if (g_spans[k].startIdx > a && g_spans[k].startIdx < b) ++inner;
-        if (nns + 1 + inner > kMaxSpans) { fail = true; return; }
+        if (nns + 1 + inner > kMainSpans) { fail = true; return; }   // (the reserve stays free for the overlay)
         DrawSpan st = stateAt(a); st.startIdx = nn;
         if (nns > 0 && nsp[nns - 1].startIdx == nn) nsp[nns - 1] = st; else nsp[nns++] = st;
         for (int k = 0; k < g_nspans; ++k) {
@@ -1413,7 +1532,7 @@ void BeginFrame(const Input& in) {
     while (g_textScaleTop > 0) PopTextScale();   // an unbalanced PushTextScale never leaks into the next frame
     g_ncards = 0;                        // reset card stack (BeginCard reserves per frame)
     g_nextItemW = kItemWUnset; g_itemWTop = 0; g_winItemWDepth = 0;   // reset item-width overrides
-    g_nspans = 0; g_clipTop = 0; g_clipBase = 0;           // reset draw spans/stack
+    g_nspans = 0; g_spanLostAt = -1; g_clipTop = 0; g_clipBase = 0;           // reset draw spans/stack
     g_curClipOn = false; g_curTex = g_defTex;
     g_childTop = 0;                        // reset child-region stack
     g_col.active = false;                  // reset column layout
@@ -1755,7 +1874,7 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
 namespace {
 // Append the overlay batch after the main batch so popups/tooltips draw on top.
 void mergeOverlay() {
-    if (g_oni > 0) { setTexture(g_defTex); pushClipSpan(false, PxRect{ 0, 0, 0, 0 }); }  // overlay: no clip/tex
+    if (g_oni > 0) { g_curTex = g_defTex; g_curClipOn = false; g_curClipRect = PxRect{ 0, 0, 0, 0 }; pushSpan(kMaxSpans); }  // overlay: no clip/tex
     const int base = g_nv;
     for (int i = 0; i < g_onv && g_nv < kMaxVerts; ++i) g_verts[g_nv++] = g_ovVerts[i];
     const int fit = g_nv - base;   // overlay vertices that made it in
@@ -1768,8 +1887,9 @@ void mergeOverlay() {
         while (sp < g_novSpans && g_ovSpans[sp].startIdx <= j) {
             const OverlaySpan& s = g_ovSpans[sp++];
             g_curClipOn = s.clipOn; g_curClipRect.x = s.clipX; g_curClipRect.y = s.clipY; g_curClipRect.w = s.clipW; g_curClipRect.h = s.clipH;
-            g_curTex = s.tex; pushSpan();
+            g_curTex = s.tex; pushSpan(kMaxSpans);
         }
+        if (g_spanLostAt >= 0) { noteDrop(); break; }   // (cannot happen: the reserve holds every overlay span; never draw with a wrong state)
         if (g_ovIdx[j] >= fit || g_ovIdx[j + 1] >= fit || g_ovIdx[j + 2] >= fit) { noteDrop(); continue; }
         g_idx[g_ni++] = base + g_ovIdx[j]; g_idx[g_ni++] = base + g_ovIdx[j + 1]; g_idx[g_ni++] = base + g_ovIdx[j + 2];
     }
@@ -1809,6 +1929,7 @@ void finalizeFrame() {
         g_tddExtSeen = false; g_tddExtReleased = false;
     } else if (!g_in.mouseDown) { g_dd.active = false; g_dd.armed = false; g_tdd.active = false; g_tdd.armed = false; g_tdd.hasPayload = false; g_tdd.preview[0] = 0; }
     flushTooltip();                                  // the frame's tooltip, over everything
+    dropLostSpans();                                 // nothing is drawn with the wrong texture or clip when the span table ran out
     reorderWindows();                                // windows in stacking order, then the overlay on top
     fixFontRuns();                                   // text drawn before its face's atlas grew this frame (all text is in by now)
     mergeOverlay();
@@ -1817,8 +1938,8 @@ void finalizeFrame() {
     static int reports = 0;
     if (g_dropped > 0 && reports < 5) {
         ++reports;
-        std::fprintf(stderr, "OkayUI: the draw batch is full (%d vertices, %d indices): %d shape(s) were dropped this frame\n",
-                     kMaxVerts, kMaxIdx, g_dropped);
+        std::fprintf(stderr, "OkayUI: the draw batch is full (%d vertices, %d indices, %d clip / texture changes): %d shape(s) were dropped this frame\n",
+                     kMaxVerts, kMaxIdx, kMaxSpans, g_dropped);
     }
 }
 } // namespace
@@ -1940,7 +2061,7 @@ DrawData::operator ImDrawData*() const {
 }
 
 okay::TtfFont* FallbackFontOf(const void* texture) {
-    for (int i = 0; i < g_nfb; ++i) if (texture == (const void*)g_fbFonts[i]) return g_fbFonts[i];
+    for (int i = g_nfb - 1; i >= 0; --i) if (texture == (const void*)g_fbFonts[i]) return g_fbFonts[i];   // (newest first: the sizes in use)
     return nullptr;
 }
 
@@ -2236,7 +2357,10 @@ void textLine(const char* s, const unsigned char* col, float rowHeight = -1.0f) 
     const float top = g_lay.lineTopY;
     g_lay.hasLineTop = false;
     float x, y; place(s && *s ? labelW(s) : 1.0f, h, x, y);
-    if (onText) { g_lay.hasLineTop = true; g_lay.lineTopY = top; }
+    if (onText) {   // (centred on what came before when that is taller: a small button centred on the line)
+        g_lay.hasLineTop = true; g_lay.lineTopY = top;
+        if (prevH > h && g_textRowH != 0.0f) { y += (prevH - h) * 0.5f; g_lay.prevY = y; }
+    }
     else if (after && prevH > h && g_textRowH != 0.0f) { g_lay.hasLineTop = true; g_lay.lineTopY = y; y += (prevH - h) * 0.5f; g_lay.prevY = y; }   // Dear ImGui's text rows: centred on the taller item before it on this line
     if (s && *s) drawText(x, y + (h - textH()) * 0.5f, s, g_theme.textScale, col);
 }
@@ -2550,8 +2674,21 @@ bool Button(const char* label, Vec2 size) {
 bool SmallButton(const char* label) {
     if (!g_lay.active) return false;
     const float w = visW(label) + 12.0f, h = textH() + 6.0f;   // tight padding
+    const bool after = g_lay.pendingSameLine && !g_posOverride;
+    const float prevH = g_lay.prevH;
+    const bool onLine = after && g_lay.hasLineTop; const float top = g_lay.lineTopY;
     g_lay.hasLineTop = false;   // a small button sits on the text line it follows (Dear ImGui aligns it to the text's baseline)
     float x, y; place(w, h, x, y);
+    // In Dear ImGui's text rows: centred on the item before it on this line (a text a frame tall from AlignTextToFramePadding, a
+    // field, a plain text), so its label is on that line, as a text there is (round 10: the editor's status bar had its buttons
+    // 3 pixels off the line of the text beside them, up after a frame-tall text and down after a plain one)
+    // It never goes above its row's top (round 10 review: after a plain text, shorter than the button, centring moved it up out of a
+    // window's first row): there it sits on the row's top and the row is as tall as the button.
+    if (after && prevH > 0.0f && g_textRowH != 0.0f) {
+        const float rowTop = onLine ? top : y;
+        y = std::max(rowTop, y + (prevH - h) * 0.5f); g_lay.prevY = y;
+        g_lay.hasLineTop = true; g_lay.lineTopY = rowTop;
+    }
     return Button(hashLabel(label), x, y, w, h, label);
 }
 
@@ -3944,7 +4081,9 @@ const char* GetClipboardText() {
 // again; a merge lays all runs down in channel order. Clip and texture state at the split is the state every channel starts from.
 namespace {
 struct SpanSave { int rel; bool on; PxRect rect; Tex tex; };
-struct Chan { std::vector<int> idx; std::vector<SpanSave> spans; bool started = false; bool eOn = false; PxRect eRect{0, 0, 0, 0}; Tex eTex = nullptr; };
+// lostRel: where the span table ran out in this channel's run (relative to the split, -1 none); set again where the run is laid down, so
+// what dropLostSpans removes is this channel's geometry wherever it ends up, not what another channel later put at that index.
+struct Chan { std::vector<int> idx; std::vector<SpanSave> spans; bool started = false; bool eOn = false; PxRect eRect{0, 0, 0, 0}; Tex eTex = nullptr; int lostRel = -1; };
 struct SplitState { bool on = false; int count = 1, cur = 0, baseIdx = 0, baseSpans = 0; bool bOn = false; PxRect bRect{0, 0, 0, 0}; Tex bTex = nullptr; Chan ch[8]; };
 SplitState g_split;
 void saveChan(Chan& c) {
@@ -3952,18 +4091,20 @@ void saveChan(Chan& c) {
     c.spans.clear();
     for (int k = g_split.baseSpans; k < g_nspans; ++k) c.spans.push_back(SpanSave{g_spans[k].startIdx - g_split.baseIdx, g_spans[k].on, g_spans[k].rect, g_spans[k].tex});
     c.started = true; c.eOn = g_curClipOn; c.eRect = g_curClipRect; c.eTex = g_curTex;
+    c.lostRel = g_spanLostAt >= g_split.baseIdx ? g_spanLostAt - g_split.baseIdx : -1;
 }
 void layChan(const Chan& c) {   // append a saved run at the end of the batch
     const int at = g_ni;
     if (g_ni + (int)c.idx.size() > kMaxIdx) { noteDrop(); return; }
     for (size_t k = 0; k < c.idx.size(); ++k) g_idx[g_ni++] = c.idx[k];
+    if (c.lostRel >= 0) noteSpanLost(at + c.lostRel);
     for (const SpanSave& sp : c.spans) {
-        if (g_nspans >= kMaxSpans) break;
+        if (g_nspans >= kMainSpans) { noteSpanLost(at + sp.rel); break; }
         if (g_nspans > 0 && g_spans[g_nspans - 1].startIdx == at + sp.rel) { g_spans[g_nspans - 1] = DrawSpan{at + sp.rel, sp.on, sp.rect, sp.tex}; continue; }
         g_spans[g_nspans++] = DrawSpan{at + sp.rel, sp.on, sp.rect, sp.tex};
     }
 }
-void cutBack() { g_ni = g_split.baseIdx; g_nspans = g_split.baseSpans; }
+void cutBack() { g_ni = g_split.baseIdx; g_nspans = g_split.baseSpans; spanLostRewind(g_ni); }   // (a run's marker went with it: saveChan)
 }   // namespace
 void ChannelsMergeAll() {
     if (!g_split.on) return;
@@ -4186,6 +4327,7 @@ void ResetState() {
     g_popCurN = g_popPrevN = 0;
     g_wCurN = g_wPrevN = 0; g_zCounter = 0; g_nwrec = 0; g_wrecOpen = -1; g_hitWinOn = false; g_we = WinEnd(); g_wheelUsed = false; g_wflagsNext = 0;
     g_ime = ImeRect();
+    g_spanLostAt = -1;
     g_nv = g_ni = g_onv = g_oni = g_novSpans = g_nspans = 0; g_toOverlay = false; g_dropped = 0; fontRunsReset();
     g_styleHanded = false; g_fontGlobalApplied = 1.0f; g_io.FontGlobalScale = 1.0f; g_childRounding = -1.0f; g_imguiCoords = false;
 }

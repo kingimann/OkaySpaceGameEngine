@@ -104,6 +104,7 @@ release job or the installer build for this change.
 | input | Input upgrade: input playground, rumble patterns, vibration setting, key positions (AZERTY) | Editor: File > Open, `examples\input\input_playground.okayscene`, then Play | Tested headless on Linux; nothing run on Windows or with a real controller or AZERTY keyboard |
 | names1 | Plain part names: Physics Body instead of Rigidbody3D, Add Part in 14 groups, Basic settings first, Show technical names | Editor > select an object > the Inspector panel | Built and tested headless; not yet seen in a window or on Windows |
 | okayui-freeze | OkayUI Inspector: every component answers clicks again; the slow-frame log | Editor with Settings > Experimental "OkayUI screens" + "OkayUI Inspector" on; `okay_editor_perf.log` beside `OkayEngine.exe` | Fixed and verified on Linux; Windows unverified |
+| okayui-round10 | OkayUI round 10: smooth edges, sharp text at every size, a status bar inside the window, a Console row that fits | Launcher sidebar and pages; editor status bar, menu bar and Console at 100%, 125% and 150% | Tested headless and by screenshots on Linux; Windows unverified |
 | one-controller | One Player Controller for first and third person; no Humanoid or separate First and Third Person entries | Editor: GameObject > Player, Add Component > Gameplay, File > New Project (First and Third Person) | Tests run on Linux only; not run in a real editor or on Windows |
 | one-input | One input system: one action table and one rebinding store for the built-in controllers, scripts (`action*` and `ia_*`), both Controls screens and local players | Editor: File > Open `examples\input\input_playground.okayscene`, Play, press 6 (station E); or a scene with GameObject > Player and GameObject > UI > Layout & Overlays > Keybind Field (Input Action = Jump) | Tested headless on Linux (30 input, UI and controller suites); nothing run on Windows, in a real editor window or with a real controller |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
@@ -2048,6 +2049,45 @@ Third Person Controller bar opened on click. Frame times while selecting objects
 and compile-checked with MinGW only). If a freeze remains on Windows, the log line names the part.
 
 Tests: `ctest -R "okayui_frame_budget|okayui_host$|editor_perf"`.
+
+## OkayUI round 10: smoother and sharper drawing, and editor fixes at 125% and 150%
+
+**What changed.** Round shapes (circles, rounded corners, ticks, slanted lines, icons) have soft one-pixel edges instead of
+stair steps. Launcher icons grow with the UI scale. Cover art, avatars and chat pictures are smoothed when drawn smaller or
+bigger. Text is baked at the exact size it is drawn, at every size, with slightly darker strokes, and hint text is easier to
+read. Text no longer turns into garbled letters, or disappears, on very busy screens or after many text sizes have been
+shown. In the editor, the status bar at the bottom is fully inside the window, the version, mode and FPS at the top right
+sit on the same line as the menus, and the Console's search box moves to its own row when the panel is narrow.
+
+**Try it (Windows release, after this change ships):**
+
+1. Start the launcher. Look at the sidebar icons (Create, Play, Community ...) and the round avatar at the bottom left.
+   **You should see** smooth round edges, no jagged steps. Open **Settings > Appearance** and drag **UI scale** to 1.50x:
+   the icons get bigger with the text (they used to stay small) and stay smooth.
+2. Start the editor and open `examples\lighting\sunny_day.okayscene` (or any project).
+3. Look at the **bottom status bar** ("proj / sunny_day.okayscene | No selection ... Problems 4 ... Move EDIT 60 FPS
+   v2...."). **You should see** every word whole, all on one line, and none cut at the bottom of the window. Before, the
+   text was cut off at the bottom and the right half sat lower than the left half.
+4. Look at the **top right** of the menu bar: the grey dot, the version, EDIT and the FPS are on the same line as "File
+   Edit GameObject ..." and the "Default" layout button (they used to sit higher).
+5. In the editor open **Edit > Appearance** and set **UI scale** to **1.25x**, then **1.50x**, with the window at about
+   1280 x 800. In the **Console** panel, **you should see** the search box ("Search log") on its own row, and under
+   it the clear button, the category list, the three counters, **Collapse** and the **...** button, all inside the panel.
+   Before, Collapse and **...** ran past the panel's right edge. At 100% everything stays on one row.
+   Now drag the Console narrower (about 400 px wide) at 1.50x: **you should see** the last counters and **Collapse**
+   disappear from the row and show up as check items at the top of the **...** menu; nothing runs past the edge.
+6. In the Scene's toolbar and in check boxes, look at ticks and round buttons: soft edges.
+7. In the launcher, look at a game's wishlist star and the rating stars on store pages: **you should see** a solid star with
+   a soft rim and no lighter lines from its centre to its points. Thin separator lines stay sharp, one pixel wide.
+
+**Verified here (Linux, Xvfb, the own platform backend, OpenGL on Mesa's software rasteriser):** screenshots of the editor
+with `examples/lighting` open at 100%, 125% and 150% before and after, and of the launcher at 100% and 150%. All 60
+`okayui_*` tests pass; `editor_layout` passes.
+
+**Unverified:** everything on Windows (nothing here was built with MinGW or run there), a real GPU, a real display at
+125% or 150% (the scale was set through the appearance file).
+
+Tests: `ctest -R "okayui_|editor_layout"`.
 
 ## one-controller. One Player Controller for first and third person (no Humanoid)
 

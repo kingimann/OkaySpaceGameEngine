@@ -211,7 +211,7 @@ void TestWidgetsUseColours() {
         UI::SetStyleColor(UI::Col_CheckMark, 250, 10, 250); UI::SetStyleColor(UI::Col_SliderGrab, 10, 250, 10); UI::SetStyleColor(UI::Col_SliderGrabActive, 250, 250, 10);
         r.sim.Frames(2, ui);
         const Bitmap b = r.sim.Draw(12, 14, 20);
-        CHECK(P(b, 32, 32) == Rgba(250, 10, 250));
+        CHECK(P(b, 26, 26) == Rgba(250, 10, 250));   // (clear of the tick: its anti-aliased edge reaches the box's centre)
         CHECK(P(b, 32, 72) == Rgba(250, 10, 250));
         CHECK(P(b, 120, 114) == Rgba(10, 250, 10));
         r.sim.Move(120, 114); r.sim.Down(); r.sim.Frames(2, ui);
@@ -585,9 +585,9 @@ void TestPicker() {
     {   // the picture: square corners, hue bar, alpha bar gradient
         PickerRig p; p.F(3);
         const Bitmap b = p.sim.Draw(12, 14, 20);
-        const unsigned tl = P(b, p.SvX(0) + 2, p.SvY(1) + 2), tr = P(b, p.SvX(1) - 3, p.SvY(1) + 2), bl = P(b, p.SvX(0) + 2, p.SvY(0) - 3);
+        const unsigned tl = P(b, p.SvX(0) + 2, p.SvY(1) + 2), tr = P(b, p.SvX(1) - 6, p.SvY(1) + 5), bl = P(b, p.SvX(0) + 2, p.SvY(0) - 3);
         CHECK(((tl >> 24) & 255) > 240 && ((tl >> 16) & 255) > 230 && ((tl >> 8) & 255) > 230);   // white-ish
-        CHECK(((tr >> 24) & 255) > 240 && ((tr >> 16) & 255) < 20);                               // the pure hue (red)
+        CHECK(((tr >> 24) & 255) > 240 && ((tr >> 16) & 255) < 20);                               // the pure hue (red), clear of the marker ring's soft edge
         CHECK(((bl >> 24) & 255) < 20 && ((bl >> 16) & 255) < 20);                                // black
         const unsigned hueTop = P(b, p.HueX(), p.origin.y + 2), hueMid = P(b, p.HueX(), p.origin.y + p.side * 0.5f);
         CHECK(((hueTop >> 24) & 255) > 240 && ((hueTop >> 16) & 255) < 30);                       // red at the top

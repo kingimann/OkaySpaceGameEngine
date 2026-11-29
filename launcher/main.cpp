@@ -132,6 +132,7 @@
 #include "ChatText.hpp"         // emoji, chat text formatting, link previews
 #include "AntiCheatPages.hpp"   // Admin > Anti-cheat, my bans and appeals, session tickets
 #include "CoverArtAvatars.hpp"  // game cover art, avatar textures
+#include "PictureCache.hpp"     // DropPicture: forget every size copy of a picture
 #include "NavIcons.hpp"         // the sidebar's line icons, round icon buttons, stars
 #include "okay/Core/Random.hpp"   // the welcome screen's star field
 #include "UpdateView.hpp"       // what the Software Update dialog shows for the updater's state (tested headless)
@@ -146,10 +147,11 @@
 #include "GroupConversation.hpp"   // the open group conversation
 #include "Multiplayer.hpp"         // joining, inviting, presence, server browser, parties, the Multiplayer page
 
-// An RGBA8 picture (w * h * 4 bytes, top row first) as a texture of `renderer` (static, alpha blended, nearest sampling); null
-// when it cannot be made. Free it with okay::pb::DestroyTexture.
+// An RGBA8 picture (w * h * 4 bytes, top row first) as a texture of `renderer` (static, alpha blended, bilinear sampling: cover
+// art, avatars and chat pictures are drawn at other sizes than their own, and nearest sampling made them blocky); null when it
+// cannot be made. Free it with okay::pb::DestroyTexture.
 okay::ui2d::Tex TextureFromRgba(okay::pb::Renderer* renderer, const unsigned char* rgba, int w, int h) {
-    return okay::pb::CreateTexture(renderer, w, h, okay::pb::Access::Static, true, false, rgba);
+    return okay::pb::CreateTexture(renderer, w, h, okay::pb::Access::Static, true, true, rgba);
 }
 
 #if defined(_WIN32)
@@ -188,6 +190,7 @@ std::string g_exeDir = ".";
 std::string g_selfPath;   // absolute path of the running launcher exe
 std::vector<std::string> g_libraryDirs;  // extra folders to scan for games (persisted)
 okay::pb::Renderer* g_renderer = nullptr;      // set in main(); used to upload cover-art textures
+static okay::pb::Renderer* g_mainRenderer = nullptr;   // the launcher window's renderer (g_renderer is the chat window's while it draws)
 // The chat can live in its own OS window (Steam-style) with its own
 // renderer. Textures belong to one renderer, so every texture cache keeps a
 // copy per "render slot": 0 = launcher window, 1 = chat window. g_renderer and
@@ -10797,6 +10800,8 @@ struct ChatWindowHost {
     ImFont* mono = nullptr; std::uint32_t id = 0; bool shown = false;
 };
 static ChatWindowHost g_chatHost;
+// The renderer a render slot's textures belong to (0: the launcher window, 1: the chat's own window).
+static okay::pb::Renderer* SlotRenderer(int slot) { return slot == 1 ? g_chatHost.ren : g_mainRenderer; }
 
 // ---- The memory report's owners (OKAY_MEMORY_REPORT, okay/Core/Memory.hpp) ----
 // Each texture cache keeps one copy per render slot (0 = the launcher window, 1 = the chat window): the bytes of the textures
@@ -10804,7 +10809,7 @@ static ChatWindowHost g_chatHost;
 static std::size_t TextureMapBytes(const std::map<std::string, okay::ui2d::Tex>* slots) {
     std::size_t n = 0;
     for (int s = 0; s < 2; ++s) {
-        okay::pb::Renderer* ren = s == 0 ? g_renderer : g_chatHost.ren;
+        okay::pb::Renderer* ren = SlotRenderer(s);
         if (!ren) continue;
         for (const auto& kv : slots[s]) {
             int w = 0, h = 0;
@@ -11450,15 +11455,13 @@ static std::string OfficialCoverPath() {   // the installed cover, else the publ
     OffLocked([&] { c = g_off.coverPreview; });
     return c;
 }
-// Forget the card's cover texture (the image on disk changed or went away).
-static void OfficialDropCover(const std::string& path) {
-    for (auto& cache : g_coverCaches) {
-        auto it = cache.find(path);
-        if (it == cache.end()) continue;
-        if (it->second) okay::pb::DestroyTexture(g_renderer, it->second);
-        cache.erase(it);
-    }
+// Forget a picture in both slots' caches: the copy as loaded and every smaller copy (PictureCache.hpp), each texture freed with the
+// renderer that made it.
+static void DropPictureEverywhere(std::map<std::string, okay::ui2d::Tex> (&caches)[2], const std::string& key) {
+    DropPicture(caches, 2, key, [](int slot, okay::ui2d::Tex t) { okay::pb::DestroyTexture(SlotRenderer(slot), t); });
 }
+// Forget the card's cover texture (the image on disk changed or went away).
+static void OfficialDropCover(const std::string& path) { DropPictureEverywhere(g_coverCaches, path); }
 static std::string OfficialPlayKey() { return "game:" + (g_offInstalled.name.empty() ? std::string("Official") : g_offInstalled.name); }
 
 // The installed game is running: launched from here (tracked for playtime), or,
@@ -13486,7 +13489,7 @@ int main(int argc, char** argv) {
     TrayApplySettings();   // Settings > Behavior: the icon is there while either tray option is on
     okay::pb::Renderer* renderer = okay::pb::CreateRenderer(*mainWinOwner, true);   // accelerated with vsync, else any; its painter owns it
     if (!renderer) return 1;
-    g_renderer = renderer;   // lets GameCover() upload cover-art textures
+    g_renderer = renderer; g_mainRenderer = renderer;   // lets GameCover() upload cover-art textures
     okay::StartupMark("[startup] launcher", "window and painter made");
     if (okay::MemoryReportWanted()) AddLauncherMemoryCounters();
     // Paint a loading frame into the back buffer, reveal the window, then present
@@ -17035,7 +17038,7 @@ int main(int argc, char** argv) {
                     g_acSaveDone = false;
                     okay::thr::UnlockMutex(g_acMutex);
                     if (ok) {
-                        if (saved.avatar != g_acOrig.avatar) { g_avatarCache.erase(saved.avatar); s_myAvatar = saved.avatar; }
+                        if (saved.avatar != g_acOrig.avatar) { DropPictureEverywhere(g_avatarCaches, saved.avatar); s_myAvatar = saved.avatar; }
                         g_acOrig = saved;
                         g_myStatus = saved.status; g_myStatusKnown = true;
                         Toast("Profile saved", 1);

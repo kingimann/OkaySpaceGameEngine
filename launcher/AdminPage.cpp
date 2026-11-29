@@ -1,6 +1,7 @@
 // Reports and the Admin page (AdminPage.hpp): the "Report ..." dialog for players, messages, posts, listings and
 // servers; Admin > Reports; the Admin page itself; and the banner for a banned player. Moved out of launcher/main.cpp
 // unchanged (docs/engine/modularization_plan.md, Part C section 20, batch L5).
+#include "PageLayout.hpp"   // okay::launcherlayout::Flow: the sub-tabs wrap onto a second row
 #include "LauncherShared.hpp"
 #include "NavIcons.hpp"   // SlateCombo, the launcher's dropdown
 #include "AdminPage.hpp"
@@ -504,24 +505,32 @@ void DrawAdminPage(okay::account::AccountService& account) {
         ImGui::Dummy(ImVec2(0, 8));
         ImDrawList* d = ImGui::GetWindowDrawList();
         const ImVec2 base = ImGui::GetCursorScreenPos();
-        float x = base.x;
+        // The tabs wrap onto a second row when the page is too narrow for them (okay::launcherlayout::Flow; round 9: at 150%
+        // "Official game" and "Anti-cheat" ran off the page's right edge).
+        char lbls[9][64];
+        std::vector<float> tabW;
         for (int i = 0; i < nSubs; ++i) {
-            char lbl[64];
-            if (i == 2 && D.stats.pending > 0) std::snprintf(lbl, sizeof(lbl), "%s  %ld", kSubs[i], D.stats.pending);
-            else std::snprintf(lbl, sizeof(lbl), "%s", kSubs[i]);
+            if (i == 2 && D.stats.pending > 0) std::snprintf(lbls[i], sizeof(lbls[i]), "%s  %ld", kSubs[i], D.stats.pending);
+            else std::snprintf(lbls[i], sizeof(lbls[i]), "%s", kSubs[i]);
+            tabW.push_back(ImGui::CalcTextSize(lbls[i]).x + 24);
+        }
+        const std::vector<okay::launcherlayout::Rect> tabAt = okay::launcherlayout::Flow(tabW, 34, ImGui::GetContentRegionAvail().x, 6, 4);
+        for (int i = 0; i < nSubs; ++i) {
+            const char* lbl = lbls[i];
             const ImVec2 ts = ImGui::CalcTextSize(lbl);
-            ImGui::SetCursorScreenPos(ImVec2(x, base.y));
+            const float x = base.x + tabAt[(size_t)i].x;
+            const ImVec2 rowBase(base.x, base.y + tabAt[(size_t)i].y);
+            ImGui::SetCursorScreenPos(ImVec2(x, rowBase.y));
             ImGui::PushID(i);
             if (ImGui::InvisibleButton("##adsub", ImVec2(ts.x + 24, 34))) sub = i;
             const bool h = ImGui::IsItemHovered(), on = sub == i;
             ImGui::PopID();
             if (h) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            if (on || h) d->AddRectFilled(ImVec2(x, base.y), ImVec2(x + ts.x + 24, base.y + 34), okaytheme::Ink(on ? 14 : 7), 8.0f);
-            d->AddText(ImVec2(x + 12, base.y + 17 - ts.y * 0.5f), on ? cText : cDim, lbl);
-            if (on) d->AddRectFilled(ImVec2(x + 12, base.y + 31), ImVec2(x + 12 + ts.x, base.y + 34), ImGui::GetColorU32(kAccent), 2.0f);
-            x += ts.x + 24 + 6;
+            if (on || h) d->AddRectFilled(ImVec2(x, rowBase.y), ImVec2(x + ts.x + 24, rowBase.y + 34), okaytheme::Ink(on ? 14 : 7), 8.0f);
+            d->AddText(ImVec2(x + 12, rowBase.y + 17 - ts.y * 0.5f), on ? cText : cDim, lbl);
+            if (on) d->AddRectFilled(ImVec2(x + 12, rowBase.y + 31), ImVec2(x + 12 + ts.x, rowBase.y + 34), ImGui::GetColorU32(kAccent), 2.0f);
         }
-        ImGui::SetCursorScreenPos(ImVec2(base.x, base.y + 34));
+        ImGui::SetCursorScreenPos(ImVec2(base.x, base.y + okay::launcherlayout::FlowHeight(tabAt)));
         ImVec2 lp = ImGui::GetCursorScreenPos();
         d->AddLine(lp, ImVec2(lp.x + ImGui::GetContentRegionAvail().x, lp.y), okaytheme::Ink(18));
         ImGui::Dummy(ImVec2(0, 12));

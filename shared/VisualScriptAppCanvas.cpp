@@ -96,7 +96,7 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
         const auto& dl = UI::GetWindowDrawList();
         const UI::Input& in = UI::GetFrameInput();
         const UI::Vec2 m = UI::GetMousePos();
-        const bool overlay = modal || palOpen || nodeMenu >= 0 || tabMenu >= 0 || commentMenu >= 0 || connectNode >= 0;
+        const bool overlay = modal || nodeMenu >= 0 || tabMenu >= 0 || commentMenu >= 0 || connectNode >= 0;
         bool overCard = overCanvasCard(m.x, m.y);
         for (const Rect& r : startCards) if (r.in(m.x, m.y)) overCard = true;
         if (startEmpty.in(m.x, m.y) || startNever.in(m.x, m.y)) overCard = true;
@@ -864,7 +864,7 @@ void VisualScriptApp::Impl::runNodeMenu(int id, const std::string& pick) {
 void VisualScriptApp::Impl::openPalette(float sx, float sy, float wx, float wy) {
     vsed::VsEditState& s = st();
     s.paletteWorld = vsed::VsPoint(wx, wy);
-    palOpen = true; palFocus = true; palBuf[0] = 0; palSel = 0;
+    palOpen = true; palFocus = true; palBuf[0] = 0; palSel = 0; palPlaced = true; palPicks = 0;
     palX = sx; palY = sy;
     palShowAll = false; palSearchAll = false;
     if (s.linkPending) palSide = -3;   // a wire dropped on empty space: the whole list, the blocks that fit it
@@ -1033,8 +1033,13 @@ bool VisualScriptApp::Impl::pickPalette(std::size_t index) {
         }
     }
     const PalRow row = palRows[index];
+    if (!palPlaced) {   // the tab was opened by hand: the block goes in the middle of the view (a little lower for each one after)
+        const UI::Vec2 w = toWorld((canvas.x0 + canvas.x1) * 0.5f - 100.0f, (canvas.y0 + canvas.y1) * 0.5f - 40.0f + 36.0f * (float)(palPicks % 6));
+        s.paletteWorld = vsed::VsPoint(w.x, w.y);
+        ++palPicks;
+    }
     const int id = vsed::VsAddFromPalette(s, *row.def, row.arg);
-    palOpen = false;
+    palPlaced = false;   // the tab stays open (it is a tab of the window); the next pick goes in the middle of the view
     s.linkPending = false;
     canvasFocused = true;
     if (id < 0) { note(s.refuseMsg, 1); return false; }
@@ -1045,57 +1050,68 @@ bool VisualScriptApp::Impl::pickPalette(std::size_t index) {
     return true;
 }
 
+// The Blocks tab of the pane on the right (drawSidePane): the rectangle under the tabs.
 void VisualScriptApp::Impl::drawPalette(float X, float Y, float W, float H) {
-    const float pw = std::min(480.0f, W - 20.0f), ph = std::min(440.0f, H - 20.0f);
-    const float x = std::clamp(palX, X + 4, X + W - pw - 4), y = std::clamp(palY, Y + 4, Y + H - ph - 4);
+    const float x = X, y = Y, pw = W, ph = H;
     UI::BareNextWindow();
     if (UI::Begin((cfg.idPrefix + "_palette").c_str(), x, y, pw, ph)) {
         const auto& dl = UI::GetWindowDrawList();
-        dl->AddRectFilled(UI::Vec2(x, y), UI::Vec2(x + pw, y + ph), kOverlay, 6.0f);
-        dl->AddRect(UI::Vec2(x, y), UI::Vec2(x + pw, y + ph), kLine, 6.0f, 1.0f);
+        dl->AddRectFilled(UI::Vec2(x, y), UI::Vec2(x + pw, y + ph), kPanel);
+        dl->AddLine(UI::Vec2(x, y), UI::Vec2(x, y + ph), kLine);
         vsed::VsEditState& s = st();
         vsed::VsPaletteStore& store = vsed::VsStore();
-        UI::SetCursorScreenPos(UI::Vec2(x + 10, y + 8));
+        const float pad = 14.0f;   // room around everything (the owner: "its to cramped and clamped")
+        UI::SetCursorScreenPos(UI::Vec2(x + pad, y + 12));
         UI::TextUnformatted(s.linkPending ? (palShowAll ? "Add a block (all of them)" : "Add a block that takes this wire") : "Add a block");
         if (s.linkPending) {   // the switch to see everything
             UI::SameLine();
             if (UI::SmallButton(palShowAll ? "Only what fits##vsapp_pfit" : "Show all##vsapp_pfit")) { palShowAll = !palShowAll; palSel = 0; }
         }
-        UI::SetCursorScreenPos(UI::Vec2(x + 10, UI::GetCursorScreenPos().y + 2));
-        UI::SetNextItemWidth(pw - 20);
+        UI::SetCursorScreenPos(UI::Vec2(x + pad, UI::GetCursorScreenPos().y + 6));
+        UI::SetNextItemWidth(pw - 2 * pad);
         if (palFocus) { UI::SetKeyboardFocusHere(); palFocus = false; }
         const std::string before = palBuf;
         const bool enter = UI::InputTextWithHint("##vsapp_palq", "search: move, wait, key, add...", palBuf, (int)sizeof palBuf, UI::InputText_EnterReturnsTrue);
+        const bool keys = UI::IsItemActive() || enter;   // the list's keys only while its search field has the keyboard (the canvas keeps its own)
         if (before != palBuf) { palSel = 0; palSearchAll = false; }
-        // the level filter and, with nothing typed, which group the list shows
-        UI::SetCursorScreenPos(UI::Vec2(x + 10, UI::GetCursorScreenPos().y + 2));
-        for (int i = 0; i < 4; ++i) {
-            if (i) UI::SameLine();
-            const std::string label = std::string(store.filter == i ? "> " : "") + vsed::VsLevelFilterName((vsed::VsLevelFilter)i) + "##vsapp_plv";
-            if (UI::SmallButton(label.c_str())) { store.filter = i; store.save(); palSel = 0; }
-        }
-        UI::SameLine();
+        // what the list shows: a topic and a level, two plain dropdowns side by side (one under the other in a narrow pane)
+        UI::SetCursorScreenPos(UI::Vec2(x + pad, UI::GetCursorScreenPos().y + 6));
         {
+            const bool oneRow = pw >= 330.0f;
+            const float gap = 8.0f, topicW = oneRow ? (pw - 2 * pad - gap) * 0.58f : pw - 2 * pad, levelW = oneRow ? pw - 2 * pad - gap - topicW : pw - 2 * pad;
             std::string sideName = palSide == -4 ? "Starter" : palSide == -5 ? "Quick blocks" : palSide == -2 ? "Recent" : palSide == -1 ? "Favourites"
-                                 : palSide == -3 ? "Everything" : (palSide < vsed::VsPaletteCategoryCount() ? vsed::kPaletteCategories[palSide].name : "Everything");
-            UI::SetNextItemWidth(std::max(80.0f, pw - UI::GetCursorScreenPos().x + x - 14));
+                                 : palSide == -3 ? "All topics" : (palSide < vsed::VsPaletteCategoryCount() ? vsed::kPaletteCategories[palSide].name : "All topics");
+            UI::SetNextItemWidth(topicW);
             if (UI::BeginCombo("##vsapp_pside", sideName.c_str())) {
-                const std::pair<int, const char*> fixed[] = {{-3, "Everything"}, {-4, "Starter"}, {-5, "Quick blocks"}, {-2, "Recent"}, {-1, "Favourites"}};
+                const std::pair<int, const char*> fixed[] = {{-3, "All topics"}, {-4, "Starter"}, {-5, "Quick blocks"}, {-2, "Recent"}, {-1, "Favourites"}};
                 for (const auto& f : fixed) if (UI::Selectable((std::string(f.second) + "##ps").c_str(), palSide == f.first)) { palSide = f.first; palSel = 0; UI::CloseCurrentPopup(); }
                 for (int c = 0; c < vsed::VsPaletteCategoryCount(); ++c)
                     if (UI::Selectable((std::string(vsed::kPaletteCategories[c].name) + "##pc" + std::to_string(c)).c_str(), palSide == c)) { palSide = c; palSel = 0; UI::CloseCurrentPopup(); }
                 UI::EndCombo();
             }
+            if (oneRow) UI::SameLine(0.0f, gap);
+            else UI::SetCursorScreenPos(UI::Vec2(x + pad, UI::GetCursorScreenPos().y + 4));
+            UI::SetNextItemWidth(levelW);
+            const std::string levelName = std::string("Level: ") + vsed::VsLevelFilterName((vsed::VsLevelFilter)store.filter);
+            if (UI::BeginCombo("##vsapp_plevel", levelName.c_str())) {
+                for (int i = 0; i < 4; ++i)
+                    if (UI::Selectable((std::string(vsed::VsLevelFilterName((vsed::VsLevelFilter)i)) + "##plv" + std::to_string(i)).c_str(), store.filter == i)) {
+                        store.filter = i; store.save(); palSel = 0; UI::CloseCurrentPopup();
+                    }
+                UI::EndCombo();
+            }
         }
         buildPalette();
         if (palSuggest) {
-            UI::SetCursorScreenPos(UI::Vec2(x + 10, UI::GetCursorScreenPos().y + 2));
+            UI::SetCursorScreenPos(UI::Vec2(x + pad, UI::GetCursorScreenPos().y + 4));
             UI::TextDisabled("Nothing has that name. Did you mean:");
         }
-        const float listY = UI::GetCursorScreenPos().y + 4, helpH = 46.0f;
-        const float rowH = UI::GetTextLineHeight() + 6;
-        const int fitRows = std::max(1, (int)((y + ph - helpH - listY) / rowH));
-        {   // Up / Down / PageUp / PageDown move the highlight; Home / End too while nothing is typed (else they edit the text)
+        const float lineH = UI::GetTextLineHeight();
+        const float listY = UI::GetCursorScreenPos().y + 10, helpH = lineH * 3 + 22;   // the help: up to three wrapped lines
+        const float rowH = lineH * 2 + 12;   // two lines a block: its name, and its topic under it
+        const float moreH = palHidden > 0 && !palSearchAll ? UI::GetFrameHeight() + 10 : 0.0f;   // the "Search all blocks" button
+        const int fitRows = std::max(1, (int)((y + ph - helpH - moreH - listY) / rowH));
+        if (keys) {   // Up / Down / PageUp / PageDown move the highlight; Home / End too while nothing is typed (else they edit the text)
             namespace sn = vsed::searchnav;
             const int count = (int)palRows.size();
             if (UI::IsKeyPressed(UI::KeyId_Down)) palSel = sn::MoveSelection(palSel, count, sn::Move::Down, fitRows);
@@ -1116,13 +1132,10 @@ void VisualScriptApp::Impl::drawPalette(float X, float Y, float W, float H) {
             const bool fav = std::find(store.fav.begin(), store.fav.end(), r.key) != store.fav.end();
             const bool overStar = over && m.x >= x + pw - 30;
             if (over && (m.x != palX || m.y != palY) && UI::IsMouseClicked(0)) { if (overStar) starred = i; else clicked = i; }
-            if (i == palSel || over) dl->AddRectFilled(UI::Vec2(x + 4, ry), UI::Vec2(x + pw - 4, ry + rowH), i == palSel ? kTabOn : kHover, 3.0f);
-            dl->AddCircleFilled(UI::Vec2(x + 16, ry + rowH * 0.5f), 4.0f, r.arg.empty() ? (UI::Color32)vsed::CatColor(r.def->cat) : Rgb(150, 200, 255));
-            dl->AddText(UI::Vec2(x + 28, ry + 3), kText, Fit(r.title, pw * 0.55f).c_str());
-            if (!r.place.empty()) {
-                const std::string pl = Fit(r.place, pw * 0.28f);
-                dl->AddText(UI::Vec2(x + pw - 36 - UI::CalcTextWidth(pl.c_str()), ry + 3), kDim, pl.c_str());
-            }
+            if (i == palSel || over) dl->AddRectFilled(UI::Vec2(x + 6, ry + 1), UI::Vec2(x + pw - 6, ry + rowH - 1), i == palSel ? kTabOn : kHover, 5.0f);
+            dl->AddCircleFilled(UI::Vec2(x + pad + 4, ry + 6 + lineH * 0.5f), 4.5f, r.arg.empty() ? (UI::Color32)vsed::CatColor(r.def->cat) : Rgb(150, 200, 255));
+            dl->AddText(UI::Vec2(x + pad + 16, ry + 5), kText, Fit(r.title, pw - pad - 16 - 40).c_str());
+            if (!r.place.empty()) dl->AddText(UI::Vec2(x + pad + 16, ry + 7 + lineH), kDim, Fit(r.place, pw - pad - 16 - 40).c_str());
             // the favourite star: drawn as a small diamond (filled when it is a favourite)
             const UI::Vec2 c(x + pw - 18, ry + rowH * 0.5f);
             const float rr = 5.0f;
@@ -1132,24 +1145,31 @@ void VisualScriptApp::Impl::drawPalette(float X, float Y, float W, float H) {
             if (overStar) UI::SetTooltip("%s", fav ? "Remove from Favourites" : "Add to Favourites");
         }
         if (palRows.empty()) {
-            dl->AddText(UI::Vec2(x + 14, listY + 4), kDim, palBuf[0] ? "No block matches. Try another word." : "Nothing in this group yet.");
+            dl->AddText(UI::Vec2(x + pad, listY + 4), kDim, palBuf[0] ? "No block matches. Try another word." : "Nothing in this group yet.");
         }
         if (palHidden > 0 && !palSearchAll) {   // the search found blocks the level or "everyday blocks" hides
-            UI::SetCursorScreenPos(UI::Vec2(x + 14, y + ph - helpH - rowH - 2));
+            UI::SetCursorScreenPos(UI::Vec2(x + pad, y + ph - helpH - UI::GetFrameHeight() - 6));
             if (UI::SmallButton(("Search all blocks (" + std::to_string(palHidden) + " more)##vsapp_psall").c_str())) palSearchAll = true;
         }
-        if (palSel >= 0 && palSel < (int)palRows.size()) {
+        if (palSel >= 0 && palSel < (int)palRows.size()) {   // what the highlighted block does, wrapped (not cut) under the list
             const std::string help = palRows[(std::size_t)palSel].help;
             dl->AddLine(UI::Vec2(x + 6, y + ph - helpH), UI::Vec2(x + pw - 6, y + ph - helpH), kLine);
-            dl->AddText(UI::Vec2(x + 10, y + ph - helpH + 6), kDim, Fit(help.empty() ? palRows[(std::size_t)palSel].title : help, pw - 20).c_str());
+            UI::SetCursorScreenPos(UI::Vec2(x + pad, y + ph - helpH + 8));
+            UI::PushTextWrapPos(pw - pad);
+            UI::TextDisabled((help.empty() ? palRows[(std::size_t)palSel].title : help).c_str());
+            UI::PopTextWrapPos();
         }
         const bool outside = !(m.x >= x && m.x < x + pw && m.y >= y && m.y < y + ph);
         if (starred >= 0) toggleFavourite((std::size_t)starred);
         else if (clicked >= 0) pickPalette((std::size_t)clicked);
-        else if (enter || UI::IsKeyPressed(UI::KeyId_Enter, false)) pickPalette((std::size_t)std::max(0, palSel));
-        else if (UI::IsKeyPressed(UI::KeyId_Escape, false) || (outside && (UI::IsMouseClicked(0) || UI::IsMouseClicked(1)) && (m.x != palX || m.y != palY) &&
-                                                               !UI::IsPopupOpen("##vsapp_pside"))) {
-            palOpen = false; s.linkPending = false; s.wireInsOn = false;   // dismissed without a pick
+        else if (enter || (keys && UI::IsKeyPressed(UI::KeyId_Enter, false))) pickPalette((std::size_t)std::max(0, palSel));
+        else if (keys && UI::IsKeyPressed(UI::KeyId_Escape, false)) {   // Escape: the dropped wire first, then the search text
+            if (s.linkPending) { s.linkPending = false; s.wireInsOn = false; palShowAll = false; palSide = -3; palSel = 0; }
+            else if (palBuf[0]) { palBuf[0] = 0; palSel = 0; }
+            else canvasFocused = true;
+        } else if (s.linkPending && outside && (UI::IsMouseClicked(0) || UI::IsMouseClicked(1)) && (m.x != palX || m.y != palY) &&
+                   !UI::IsPopupOpen("##vsapp_pside")) {
+            s.linkPending = false; s.wireInsOn = false;   // the dropped wire is let go; the tab stays
         }
     }
     UI::End();

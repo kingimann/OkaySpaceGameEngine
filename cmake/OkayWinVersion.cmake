@@ -1,4 +1,7 @@
-# okay_win_version(<target> <Description> <OriginalFilename>)
+# okay_win_version(<target> <Description> <OriginalFilename> [ICON <file.ico>])
+#
+# With ICON the exe also carries that icon (Explorer, the taskbar, shortcuts): the
+# programs without an .rc of their own (Script Editor, Visual Script, Browser).
 #
 # Give a Windows exe its own name, description and version (Task Manager, file
 # Properties) and an application manifest. Without this an exe carries whatever
@@ -8,6 +11,11 @@
 function(okay_win_version target description filename)
     if(NOT WIN32)
         return()
+    endif()
+    cmake_parse_arguments(_wv "" "ICON" "" ${ARGN})
+    set(OKAY_RC_ICON_LINE "")
+    if(_wv_ICON)
+        set(OKAY_RC_ICON_LINE "1 ICON \"${_wv_ICON}\"")
     endif()
     enable_language(RC)
     get_filename_component(_internal "${filename}" NAME_WE)

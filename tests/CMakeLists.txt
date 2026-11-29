@@ -3969,6 +3969,20 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
     add_test(NAME platform_xdnd COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_platform_xdnd>)
     set_tests_properties(platform_xdnd PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 
+    # The programs on shared/OkayUIFrameLoop.hpp (Script Editor, Visual Script, Browser) give their window the OkaySpace icon
+    # (shared/AppIcon.hpp), read back through the window's _NET_WM_ICON on a second X connection.
+    if(TARGET okay_ui_soft)
+        add_executable(test_program_window_icon test_program_window_icon.cpp)
+        target_link_libraries(test_program_window_icon PRIVATE okay_ui_soft okay_ui okay::engine)
+        target_include_directories(test_program_window_icon PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+        if(OKAY_TEST_X11_LIB AND EXISTS /usr/include/X11/Xlib.h)
+            target_compile_definitions(test_program_window_icon PRIVATE OKAY_TEST_HAVE_X11)
+            target_link_libraries(test_program_window_icon PRIVATE ${OKAY_TEST_X11_LIB})
+        endif()
+        add_test(NAME program_window_icon COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_program_window_icon>)
+        set_tests_properties(program_window_icon PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    endif()
+
     # The idle wait (Backend::WaitEvents / WakeWait): it ends at once on a mouse move, a key, a window event (from a second X
     # connection) and a finished okay::thr job, and lasts its timeout otherwise. Skips (77) without Xvfb.
     add_executable(test_platform_wait test_platform_wait.cpp)

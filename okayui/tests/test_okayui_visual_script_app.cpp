@@ -149,7 +149,7 @@ int main() {
         CHECK(addedDef && addedDef->execIn && !addedDef->execOut.empty());
         sim.Press(Key_Enter);
         Tap(sim, UI::KeyId_Enter, ui);
-        CHECK(!app.PaletteOpen());
+        CHECK(app.PaletteOpen());   // the list is a tab of the window (round 9): it stays open after a pick
         CHECK(CountType(app.Active().g, added.c_str()) == 1);
         CHECK(app.Active().g.dirty);
         CHECK(app.WindowTitle().rfind("*Player.okayvs", 0) == 0);
@@ -199,6 +199,31 @@ int main() {
         wired = false;
         for (const auto& l : app.Active().g.execLinks) if (l.from == wait && l.to == print2) wired = true;
         CHECK(print2 >= 0 && wired);
+
+        // ---- the Add Block list is a tab in the pane on the right, not a pop-up (the owner, 2026-11-29: "can you make add a block
+        // menu a tab inside the visual script window instead of a pop up"): it stays open after a pick, a second pick adds another
+        // block, the canvas still takes clicks, and the Details tab brings the block's fields back ----
+        CHECK(app.PaletteOpen());
+        CHECK(app.SideTab() == 1);
+        {
+            const std::size_t n0 = app.Active().g.nodes.size();
+            CHECK(app.PickPaletteRow(0));
+            CHECK(app.Active().g.nodes.size() == n0 + 1);
+            const int extra = app.Active().selected;   // the new block is selected
+            CHECK(extra >= 0);
+            app.Active().g.removeNode(extra);          // (taken out again: the steps below count the blocks)
+            app.Active().sel.clear(); app.Active().selected = -1;
+            CHECK(app.Active().g.nodes.size() == n0);
+            sim.Frames(2, ui);
+            float qx = 0, qy = 0;
+            CHECK(EmptySpot(app, app.Active().g, 40, 90, W * 0.5f, H - 80, qx, qy));
+            sim.Click(qx, qy, ui);
+            CHECK(app.PaletteOpen());          // a click on the canvas does not close the tab
+            CHECK(app.Active().sel.empty());   // and the canvas took it (the selection was cleared)
+            app.ShowSideTab(0);
+            sim.Frames(2, ui);
+            CHECK(!app.PaletteOpen() && app.SideTab() == 0);
+        }
 
         // ---- moving a block: a drag by its header, then snapped to the 20-unit grid ----
         sim.Frames(2, ui);
@@ -580,6 +605,10 @@ int main() {
         select(steps);
         const std::size_t stepsBefore = okay::ActionList::DecodeItems(app.Active().g.find(steps)->arg).size();   // a new block has one step
         CHECK(centre("addstep" + std::to_string(steps), kx, ky));
+        if (ky > H - 40) {   // below the pane's bottom edge (the Details tab's fields scroll): scroll the list down, as a person would
+            sim.Move(kx, H * 0.5f); sim.wheel = -10; sim.Frames(2, ui);
+            CHECK(centre("addstep" + std::to_string(steps), kx, ky));
+        }
         sim.Click(kx, ky, ui);
         CHECK(okay::ActionList::DecodeItems(app.Active().g.find(steps)->arg).size() == stepsBefore + 1);
         const int sw = app.Active().g.add("SwitchCases", 900, 2100);

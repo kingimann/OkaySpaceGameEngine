@@ -58,8 +58,8 @@ Release 2.851.0 is live (tag `v2.851.0`, 2026-11-09); the 2.852.0 release PR (#5
 - **Ask me like:** "build the web version and serve it", "make an itch.io zip of my game", "how do I get this on Android?"
 
 ### 18.3 CI jobs
-- **System:** CI - The automatic checks GitHub runs on every change (build, tests, linters).
-  Home: `.github/workflows/`. Entry: `.github/workflows/ci.yml`. Also called: GitHub Actions, workflows, checks.
+- **System:** Automatic Checks (CI) - The checks GitHub runs by itself on every change and on main: builds, tests and code rules.
+  Home: `.github/workflows/`. Entry: `.github/workflows/ci.yml`. Also called: CI, continuous integration, GitHub Actions, workflows, checks.
 - **What:** The five GitHub Actions jobs in `.github/workflows/ci.yml` that every pull request must pass (and every push to main runs). A new push to a PR cancels that PR's older run.
 - **Parts:**
   - 18.3.1 Build & test (Ubuntu) - `.github/workflows/ci.yml`, `cmake/OkayTestShard.cmake`, `tests/scripts/check_test_shards.py` - three shards side by side (`-DOKAY_TEST_SHARD=K/3`, each builds and runs a third of the tests) and a gate job of that name that needs all three; installs cmake, g++, ninja, libsdl2-dev; Release build and the whole `ctest`; also builds the player, builds the editor and launcher and runs `OkayEngine --selftest` headless, then exports a game and runs `tests/export/verify.sh`
@@ -235,7 +235,7 @@ Release 2.851.0 is live (tag `v2.851.0`, 2026-11-09); the 2.852.0 release PR (#5
 - **Ask me like:** "make an Xbox One Developer Mode package", "why is Xbox export greyed out?"
 
 ### 18.11 Live Updates (downloadable game content, content delivery)
-- **System:** Live Updates - Signed content updates for a shipped game, separate from its programs: publish only what changed to any storage, download, verify, stage, apply at the right moment, roll back, remote config and toggles.
+- **System:** Live Updates - Sends new content to a game after it ships, without a new program: only the changed files, signed and checked, applied at a safe moment, with roll back and settings that can be changed from a server.
   Home: `shared/ContentSync.hpp`, `shared/ContentManifest.hpp`, `shared/ContentTransport.hpp`, `shared/ContentPublish.hpp`, `shared/ContentPolicy.hpp`, `shared/ContentLiveConfig.hpp`, `shared/ContentBackendStorage.hpp`, `shared/ContentOverlay.hpp`, `tools/okay-content/`. Entry: `shared/ContentSync.hpp`. Doc: `docs/design/live_updates.md`. Also called: content delivery, downloadable content, DLC, content updates, okaycontent, okay-content, live content, live config, feature toggles, storage provider, Transport.
 - **What:** An exported game can download signed updates of its own data and scripts (models, textures, animations, scenes, audio, dialogue, Visual Script and OkayScript files, live config) from a folder or a server, resume partial downloads, keep the previous version for rollback and look each file up in the downloaded content first, then in the installed files. Never code or programs. Off unless a content URL is configured. Live Updates foundations (2026-11-28): a publisher that sends only changed files to any storage provider (local or LAN folder, OkayBackend Storage), staged versions applied later by policy, a start-up guard that rolls back a version the game cannot start with, multiplayer version rules and a scheduled remote config.
 - **Parts:**
@@ -265,8 +265,8 @@ Release 2.851.0 is live (tag `v2.851.0`, 2026-11-09); the 2.852.0 release PR (#5
 - **Ask me like:** "how do I ship a new map without rebuilding the game?", "can the Xbox app download scripts?", "why was my content update refused?"
 
 ### 18.12 okay.js web library (the engine's script API in a plain web page)
-- **System:** okay.js - Our own small JavaScript library for web pages (maths, scene graph, WebGL renderer, input, game loop) that runs the engine's JavaScript game scripts unchanged.
-  Home: `web/okayjs/`. Entry: `web/okayjs/okay.js`. Doc: `docs/scripting/okayjs.md`. Also called: okayjs, okay js, web library, browser library, WebGL renderer, JavaScript web engine.
+- **System:** Web Game Library - Our own small JavaScript library (`okay.js`) that runs games on web pages, with drawing, input and a game loop, and runs the engine's JavaScript game scripts unchanged.
+  Home: `web/okayjs/`. Entry: `web/okayjs/okay.js`. Doc: `docs/scripting/okayjs.md`. Also called: okay.js, okayjs, okay js, web library, browser library, WebGL renderer, JavaScript web engine.
 - **What:** Plain ES modules with no build step and no dependencies, written from the WebGL 2 / 1 and GLSL ES specifications and the W3C input specifications. A game script written for the engine's JavaScript scripts (13.9, on `claude/javascript-1`) runs on it with the same lifecycle methods and globals (GameObject, Transform, Vector3, Input, Time, Debug, Mathf, GetComponent, Destroy). The light path for browser games and pages; heavy games keep the WebAssembly player (18.2).
 - **Parts:**
   - 18.12.1 Maths - `web/okayjs/src/math.js` - Vector2, Vector3 (callable without `new`, the script helpers add / sub / scale / div / negate / equals / clone / set), Quaternion (Euler Z X Y, AngleAxis, Slerp, LookRotation), Matrix4 (column-major, TRS, inverse, decompose, Perspective, Ortho, LookAt), Color, Mathf with the engine's edge cases

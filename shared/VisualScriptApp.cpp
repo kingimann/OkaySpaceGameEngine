@@ -30,7 +30,8 @@ std::string AppSettings::Serialize() const {
     o += std::string("  \"liveValues\": ") + b(liveValues) + ",\n";
     o += std::string("  \"showHint\": ") + b(showHint) + ",\n";
     o += "  \"density\": " + std::to_string(density) + ",\n";
-    o += "  \"panel\": " + std::to_string(panel) + ",\n  \"lastFolder\": ";
+    o += "  \"panel\": " + std::to_string(panel) + ",\n";
+    o += "  \"sideWidth\": " + std::to_string(sideWidth) + ",\n  \"lastFolder\": ";
     okay::json::Escape(lastFolder, o);
     o += ",\n  \"recentFiles\": [";
     for (std::size_t i = 0; i < recentFiles.size(); ++i) { if (i) o += ", "; okay::json::Escape(recentFiles[i], o); }
@@ -49,6 +50,10 @@ AppSettings AppSettings::Parse(const std::string& text) {
     if (const okay::json::Value* v = root.Get("panel")) {
         std::uint64_t n = 0;
         if (v->AsIndex(n) && n <= 4) s.panel = (int)n;
+    }
+    if (const okay::json::Value* v = root.Get("sideWidth")) {
+        std::uint64_t n = 0;
+        if (v->AsIndex(n) && n <= 2000) s.sideWidth = (int)n;
     }
     if (const okay::json::Value* v = root.Get("density")) {
         std::uint64_t n = 0;
@@ -466,20 +471,20 @@ void VisualScriptApp::Impl::drawDetails(float X, float Y, float W, float H, bool
         vsed::VsEditState& s = st();
         vsed::VsEditGraph& g = s.g;
         fieldRects.clear();
-        UI::SetCursorScreenPos(UI::Vec2(X + 10, Y + 8));
-        if (UI::BeginChild((cfg.idPrefix + "_detailslist").c_str(), W - 16, H - 14, false)) {
-            UI::PushTextWrapPos(W - 30);
+        UI::SetCursorScreenPos(UI::Vec2(X + 16, Y + 12));   // room around the fields (the owner: "its to cramped and clamped")
+        if (UI::BeginChild((cfg.idPrefix + "_detailslist").c_str(), W - 24, H - 20, false)) {
+            UI::PushTextWrapPos(W - 40);
             if (vsed::DebugView().stopped) drawPaused();   // the paused game: where it stopped and what it can see
             vsed::VsEditNode* n = g.find(s.selected);
             const vsed::VsDef* d = n ? vsed::VsDefFor(g, *n) : nullptr;
             if (!n || !d) {
                 UI::TextUnformatted("Graph");
                 UI::TextDisabled((std::to_string(g.nodes.size()) + " blocks, " + std::to_string(g.execLinks.size() + g.dataLinks.size()) + " wires").c_str());
-                drawSavedValues(W - 30, modal);   // the saved values with their types, scopes and start values; bundles
+                drawSavedValues(W - 40, modal);   // the saved values with their types, scopes and start values; bundles
                 UI::Spacing(6);
                 UI::TextDisabled("Select a block to see what it does and set its values. Right-click the canvas, or press Space, to add one.");
             } else {
-                drawBlockFields(*n, *d, W - 30, modal);
+                drawBlockFields(*n, *d, W - 40, modal);
                 const std::vector<vsed::VsQuickFix> fixes = vsed::VsQuickFixesFor(g, s.issues, n->id);
                 if (!fixes.empty()) {
                     UI::Spacing(6);
@@ -505,6 +510,49 @@ void VisualScriptApp::Impl::drawDetails(float X, float Y, float W, float H, bool
         UI::EndChild();
     }
     UI::End();
+}
+
+// ---- the pane on the right: the Details and Blocks tabs ------------------------------------------------------------------------
+// The Add Block list is the pane's Blocks tab (the owner, 2026-11-29: "make add a block menu a tab inside the visual script window
+// instead of a pop up"): Space, Graph > Add Block... and a wire dropped on empty space open it; it stays open after a pick, and the
+// canvas keeps working beside it.
+
+void VisualScriptApp::Impl::drawSidePane(float X, float Y, float W, float H, bool modal) {
+    const float th = UI::GetTextLineHeight() + 16;
+    {   // the left edge is a handle: drag it to make the pane wider or narrower (kept in the settings)
+        const UI::Vec2 m = UI::GetMousePos();
+        const bool overEdge = m.x >= X - 4 && m.x <= X + 4 && m.y >= Y && m.y < Y + H;
+        if (!modal && overEdge && UI::IsMouseClicked(0)) sideDrag = true;
+        if (sideDrag) {
+            if (!UI::IsMouseDown(0)) { sideDrag = false; saveSettings(); }
+            else settings.sideWidth = (int)std::max(260.0f, X + W - m.x);
+        }
+        if (overEdge || sideDrag) UI::SetMouseCursor(UI::MouseCursor_ResizeEW);
+    }
+    UI::BareNextWindow();
+    if (UI::Begin((cfg.idPrefix + "_sidetabs").c_str(), X, Y, W, th)) {
+        const auto& dl = UI::GetWindowDrawList();
+        dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + th), kPanel);
+        dl->AddLine(UI::Vec2(X, Y), UI::Vec2(X, Y + th), kLine);
+        dl->AddLine(UI::Vec2(X, Y + th - 1), UI::Vec2(X + W, Y + th - 1), kLine);
+        const char* names[] = {"Details", "Blocks"};
+        const UI::Vec2 m = UI::GetMousePos();
+        float x = X + 8;
+        for (int i = 0; i < 2; ++i) {
+            const float tw = UI::CalcTextWidth(names[i]) + 18;
+            const bool on = (i == 1) == palOpen;
+            if (on) dl->AddRectFilled(UI::Vec2(x, Y + 4), UI::Vec2(x + tw, Y + th - 3), kTabOn, 4.0f);
+            dl->AddText(UI::Vec2(x + 9, Y + 8), on ? kText : kDim, names[i]);
+            if (!modal && !on && UI::IsMouseClicked(0) && m.x >= x && m.x < x + tw && m.y >= Y && m.y < Y + th) {
+                if (i == 1) { openPalette(0, 0, 0, 0); palPlaced = false; }
+                else { palOpen = false; st().linkPending = false; st().wireInsOn = false; }
+            }
+            x += tw + 4;
+        }
+    }
+    UI::End();
+    if (palOpen) drawPalette(X, Y + th, W, H - th);
+    else drawDetails(X, Y + th, W, H - th, modal);
 }
 
 // ---- the panel under the canvas ---------------------------------------------------------------------------------------------
@@ -810,7 +858,7 @@ void VisualScriptApp::Impl::shortcuts(bool modal) {
         else if (key(UI::KeyId_F10)) go(S::Over);
         else if (key(UI::KeyId_F11)) go(shift ? S::Out : S::Into);
     }
-    if (UI::WantsTextInput() || palOpen || !keyWait.empty()) return;   // a field has the keyboard (or a key field waits for a key)
+    if (UI::WantsTextInput() || !keyWait.empty()) return;   // (the Blocks tab's search field has the keyboard while it is typed in)   // a field has the keyboard (or a key field waits for a key)
     if (!canvasFocused) return;
     if (ctrl && !shift && key(UI::KeyId_Z)) { vsed::VsUndo(s); return; }
     if ((ctrl && key(UI::KeyId_Y)) || (ctrl && shift && key(UI::KeyId_Z))) { vsed::VsRedo(s); return; }
@@ -916,7 +964,11 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     vsed::VsUpdateFlashes(s, live, UI::GetIO().DeltaTime > 0 ? UI::GetIO().DeltaTime : 1.0f / 60.0f);
 
     const float menuH = 26.0f, tabH = 30.0f, statusH = 24.0f, dbgH = dv.stopped ? 30.0f : 0.0f;
-    const float detailsW = settings.showDetails ? std::min(320.0f, std::max(220.0f, W * 0.26f)) : 0.0f;
+    // The Details / Blocks pane: roomy by default (the owner: "its to cramped and clamped"), and as wide as its left edge was dragged
+    // (kept in the settings), never so wide that the canvas has less than half the window.
+    const float sideDefault = std::min(440.0f, std::max(320.0f, W * 0.32f));
+    const float sideWant = settings.sideWidth > 0 ? (float)settings.sideWidth : sideDefault;
+    const float detailsW = settings.showDetails || palOpen ? std::clamp(sideWant, std::min(260.0f, W * 0.4f), std::max(260.0f, W * 0.5f)) : 0.0f;   // the Blocks tab shows the pane
     const float outlineW = settings.showOutline ? std::min(260.0f, std::max(170.0f, W * 0.2f)) : 0.0f;
     const float panelH = settings.panel == 0 ? 0.0f : std::min(260.0f, std::max(130.0f, H * 0.3f));
     const float bodyY = Y + menuH + tabH + dbgH, bodyH = std::max(40.0f, H - menuH - tabH - dbgH - statusH);
@@ -926,7 +978,7 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     const float cw = std::max(60.0f, W - detailsW - outlineW);
     if (outlineW > 0) drawOutline(X, bodyY, outlineW, bodyH - panelH, modal);
     drawCanvas(X + outlineW, bodyY, cw, std::max(30.0f, bodyH - panelH), modal);
-    if (detailsW > 0) drawDetails(X + outlineW + cw, bodyY, detailsW, bodyH - panelH, modal);
+    if (detailsW > 0) drawSidePane(X + outlineW + cw, bodyY, detailsW, bodyH - panelH, modal);
     if (panelH > 0) drawPanel(X, bodyY + bodyH - panelH, W, panelH, modal);
     drawStatus(X, Y + H - statusH, W, statusH);
     if (!modal) drawHelpCard(modal);
@@ -934,7 +986,6 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     if (tabMenu >= 0) drawTabMenu();
     if (commentMenu >= 0) drawCommentMenu();
     if (connectNode >= 0) drawConnectMenu();
-    if (palOpen) drawPalette(X, Y, W, H);
     if (recipeBox) drawRecipeBox(X, Y, W, H);
     if (templateBox) drawTemplateBox(X, Y, W, H);
     if (openBox) drawOpenBox(X, Y, W, H);
@@ -942,7 +993,7 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     if (renameBox) drawRenameBox(X, Y, W, H);
     if (promptOpen) drawPrompt(X, Y, W, H);
     vsed::VsTrackUndo(s, !UI::IsMouseDown(0) && !UI::IsAnyItemActive());
-    wantsKeys = canvasFocused || UI::WantsTextInput() || modalOpen() || palOpen || !keyWait.empty();
+    wantsKeys = canvasFocused || UI::WantsTextInput() || modalOpen() || !keyWait.empty();
 }
 
 // ---- VisualScriptApp ------------------------------------------------------------------------------------------------------------
@@ -991,6 +1042,11 @@ void VisualScriptApp::OpenPalette(float worldX, float worldY) {
     m->openPalette(p.x, p.y, worldX, worldY);
 }
 bool VisualScriptApp::PaletteOpen() const { return m->palOpen; }
+int VisualScriptApp::SideTab() const { return m->palOpen ? 1 : 0; }
+void VisualScriptApp::ShowSideTab(int tab) {
+    if (tab == 1 && !m->palOpen) m->openPalette(0, 0, 0, 0), m->palPlaced = false;
+    else if (tab == 0) { m->palOpen = false; m->st().linkPending = false; m->st().wireInsOn = false; }
+}
 void VisualScriptApp::SetPaletteQuery(const std::string& query) {
     std::snprintf(m->palBuf, sizeof m->palBuf, "%s", query.c_str());
     m->palSel = 0;

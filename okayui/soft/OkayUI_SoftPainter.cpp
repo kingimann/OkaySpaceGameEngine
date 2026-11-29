@@ -441,7 +441,14 @@ void FrameDrawer::Draw(const DrawData& data) {
         ui2d::Tex tex = nullptr;
         if (c.texture) {
             if (c.texture == data.atlasTexture) { tex = m_atlas; if (!tex) continue; }
-            else if (okay::TtfFont* f = FallbackFontOf(c.texture)) { tex = m_p.FontAtlas(f); if (!tex) continue; }
+            else if (okay::TtfFont* f = FallbackFontOf(c.texture)) {
+                tex = m_p.FontAtlas(f);
+                if (!tex) continue;
+                // The painter keeps one texture per face, shared with the host's own text (UIRenderer draws through FontAtlas too and
+                // leaves the texture's colour and alpha mod at its last text colour): ours is tinted by the vertex colours only.
+                m_p.SetTextureColorMod(tex, 255, 255, 255);
+                m_p.SetTextureAlphaMod(tex, 255);
+            }
             else tex = const_cast<void*>(c.texture);   // a texture the app made on this painter (OkayUI::Image)
         }
         if (c.clipOn) { const ui2d::Rect r{c.clipX, c.clipY, c.clipW, c.clipH}; m_p.SetClipRect(&r); }

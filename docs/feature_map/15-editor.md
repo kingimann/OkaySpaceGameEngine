@@ -3,6 +3,7 @@
 The OkayEngine editor (Dear ImGui on SDL): docked panels, Scene and Game views, Inspector, Project panel, many tool windows, Play mode and Build Game. About 65k lines in `editor/`, of which `editor/main.cpp` is still about 45k; the split-out panel files hold the rest.
 Only the headless logic (`EditorState`, tabs, game fiber, script text, graph model) has unit tests; the drawing code is checked by the CI `--selftest` run and by hand.
 Line ranges for `editor/main.cpp` are approximate (as of 2026-11-08) and move whenever the file is edited. (The animation windows used to be reserved for Grok's sessions; Grok no longer writes code since 2026-11-24, rule 24d.) PR #577 (a Cursor session, merged for 2.851.0) redesigned the Visual Script and Script Editor layouts and gave the whole editor a roomier layout; it edited `editor/main.cpp`, `editor/VisualScriptEditor.hpp`, `editor/ConsolePanel.cpp` and `editor/vendor/TextEditor.*` and added `editor/VsCanvasTools.hpp` (14.1.9, 13.5, 15.9.7). Draft PR #584 (updater restart after install, from the same kind of session) touches `editor/main.cpp`, `launcher/main.cpp` and adds `shared/AppRestart.hpp`; it is not on main.
+Redesign plan (2026-11-29, owner: simpler, plain words, our own look, nothing taken away): `docs/design/editor_redesign.md` (inventory, word list, layout, contexts, menus, click counts, build order in six PRs). Not built yet.
 
 ## 15. Editor
 
@@ -344,7 +345,7 @@ Line ranges for `editor/main.cpp` are approximate (as of 2026-11-08) and move wh
 - **Ask me like:** "work on 15.14.2, add a physics defaults section to Project Settings"
 
 ### 15.15 Editor shell, startup and lifecycle
-- **System:** Editor - The editor program: Hierarchy, Inspector, Scene and Game views, menus, content windows, settings and help.
+- **System:** Editor - The program where you make games (`OkayEngine.exe`): Hierarchy, Inspector, Scene and Game views, menus, content windows, settings and help.
   Home: `editor/`. Entry: `editor/EditorCommon.hpp`. Also called: OkayEngine.exe, editor program, Inspector, Hierarchy, Scene view.
 - **What:** What runs around the panels: the main loop, menu and toolbar, dock space, the launcher handshake, single-instance guard, multi-window support, the self-updater and the headless selftest.
 - **Parts:**

@@ -63,6 +63,12 @@ Parts and licences
    identified as the document authors; the same tables appear in the RFC's reference decoder, Copyright (c) 2010,
    2011, Google Inc. Licence: Simplified BSD License (both). Text: section K. The decoder itself is OkaySpace's own.
 
+10. Emoji pictures in the launcher's chat (not inside any package: the launcher downloads them once, when chat first
+   shows an emoji, and keeps them in its cache). Twemoji graphics, Copyright Twitter, Inc. and other contributors,
+   licensed under CC-BY 4.0 (https://creativecommons.org/licenses/by/4.0/). The emoji list that goes with them is the
+   emoji-datasource project's catalog, MIT licence. Until they arrive, or offline, the launcher draws its own simple
+   emoji instead.
+
 
 
 ====================================================================================================

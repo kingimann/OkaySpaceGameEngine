@@ -1512,12 +1512,19 @@ bool Parser::parse_delete(Node* out) {
     const bool cls = ot.base == 3 && !vec && ot.struct_id >= 0 && class_needs_dtor(structs[static_cast<size_t>(ot.struct_id)]);
     const Method* dm = cls ? find_method(ot.struct_id, "<dtor>", 0) : nullptr;
     if (dm != nullptr && dm->is_virtual) {
+        // A destructor that is virtual only through a virtual base's table (Round 40): called through that subobject.
+        Node vobj = target;
+        int vsid = dm->owner;
+        if (dm->vt_vb >= 0) {
+            vsid = dm->vt_sid >= 0 ? dm->vt_sid : dm->vt_vb;
+            vobj = offset_ptr(base_subobject(target, ot.struct_id, dm->vt_vb), dm->vt_rel, vsid);
+        }
         FuncType ft;
         ft.ret.base = 0;
         ft.ret.pointers = 1;
         Type self_ptr;
         self_ptr.base = 3;
-        self_ptr.struct_id = dm->owner;
+        self_ptr.struct_id = vsid;
         self_ptr.pointers = 1;
         ft.params.push_back(self_ptr);
         Type flag;
@@ -1533,7 +1540,7 @@ bool Parser::parse_delete(Node* out) {
         table.kind = Node::Field;
         table.op = TArrow;
         table.text = "__vptr";
-        table.kids.push_back(target);
+        table.kids.push_back(vobj);
         Node slot;
         slot.kind = Node::IntLit;
         slot.number = static_cast<uint64_t>(dm->slot);
@@ -1556,7 +1563,7 @@ bool Parser::parse_delete(Node* out) {
         call.number = 1;
         call.type = ft.ret;
         call.kids.push_back(std::move(fn_target));
-        call.kids.push_back(target);
+        call.kids.push_back(std::move(vobj));
         Node one;
         one.kind = Node::IntLit;
         one.number = 1;
@@ -2944,6 +2951,10 @@ bool Parser::parse_unary(Node* out) {
                 pt.pointers += 1;
                 Node addr = node_addr(std::move(inner));
                 if (!reinterp) class_ptr_convert(&addr, pt, true);  // a base subobject, or the derived object around it
+                if (vbase_down_cast_) {
+                    vbase_down_cast_ = false;
+                    return false;
+                }
                 Node cast;
                 cast.kind = Node::Unary;
                 cast.type = pt;
@@ -3023,6 +3034,10 @@ bool Parser::parse_unary(Node* out) {
             }
             // (Base*)p and static_cast<Derived*>(b) with several bases: the address moves to the subobject or back.
             if (!reinterp) class_ptr_convert(&inner, ty, true);
+            if (vbase_down_cast_) {
+                vbase_down_cast_ = false;
+                return false;
+            }
             out->kind = Node::Unary;
             out->type = ty;
             out->kids.push_back(std::move(inner));
@@ -4190,6 +4205,11 @@ bool Parser::parse_member_pointer(Node* out) {
         error = "a pointer to a bit-field member";
         return false;
     }
+    if (f.vb >= 0) {
+        // Its offset depends on the whole object (Round 40); Microsoft's form for that has more fields. Own limit.
+        error = "a pointer to a member of a virtual base is not supported: " + f.name;
+        return false;
+    }
     Type cls;
     cls.base = 3;
     cls.struct_id = sid;
@@ -4223,7 +4243,8 @@ bool Parser::member_function_pointer(int sid, Node* out) {
         error = "no member for a pointer to member: " + name;
         return false;
     }
-    if (found->this_adj != 0 || found->vt_adj != 0 || (found->owner != sid && base_offset(sid, found->owner) > 0)) {
+    if (found->this_adj != 0 || found->vt_adj != 0 || found->this_vb >= 0 || found->vt_vb >= 0 ||
+        (found->owner != sid && base_offset(sid, found->owner) != 0)) {
         error = "a pointer to a member function of a base that is not first is not supported";
         return false;
     }
@@ -4278,9 +4299,9 @@ bool Parser::apply_member_pointer(Node object, bool arrow, Node* out) {
     Node addr = arrow ? std::move(object) : node_addr(std::move(object));
     if (ot.base == 3 && ot.struct_id >= 0 && mp.first.base == 3 && mp.first.struct_id >= 0 &&
         ot.struct_id != mp.first.struct_id) {
-        // A member of a base class reached through a derived object: the base subobject first.
-        const int off = base_offset(ot.struct_id, mp.first.struct_id);
-        if (off > 0) addr = offset_ptr(std::move(addr), off, mp.first.struct_id);
+        // A member of a base class reached through a derived object: the base subobject first (Round 40: also through
+        // a virtual base).
+        addr = base_subobject(std::move(addr), ot.struct_id, mp.first.struct_id);
     }
     Type bytes;
     bytes.base = 2;

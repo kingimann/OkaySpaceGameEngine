@@ -132,11 +132,11 @@ have merged. Frozen names are kept as aliases and only listed.
 | `ImportBackend::Own` | enum value | `ImportBackend::Native` (third-party: `::Assimp`; `::Ufbx` was deleted with ufbx on 2026-11-23) | `OKAY_OWN_<FORMAT>` and `OKAY_PREFER_OWN_READERS` CMake options frozen aliases |
 | `editor/ProjectNewAssets.hpp` | file | `ProjectCreateMenu.hpp` | "New" here is the menu's name; low priority |
 | `examples/own_readers/`, `examples/own_wav/`, `scripts/own_http_bench.py`, `platform/xbox_uwp/XboxOwnHttp.hpp`, `platform/xbox_uwp/engine/uwp_own_readers.cmake` | folders, files | `examples/model_readers/`, `examples/wav/`, `scripts/http_bench.py`, `XboxHttp.hpp`, `uwp_model_readers.cmake` | the dist script and tests that name them change with them |
-| `shared/OwnStack.hpp`, `shared/OwnSwitches.hpp`, `OKAY_OWN_STACK`, `scripts/check_release_own_stack.sh` | files, CMake option | system renamed **Replacement Switch** in the registry; files are deleted when the last replacement is the default (rule 17) | `OKAY_OWN_STACK` frozen alias |
+| `shared/OwnStack.hpp`, `shared/OwnSwitches.hpp`, `OKAY_OWN_STACK`, `scripts/check_release_own_stack.sh` | files, CMake option | system renamed **Third-Party Replacement Switch** in the registry; files are deleted when the last replacement is the default (rule 17) | `OKAY_OWN_STACK` frozen alias |
 | `OKAY_OWN_CRYPTO`, `OKAY_XBOX_OWN_CRYPTO`, "own crypto" | CMake options | stay | rule 18: libsodium stays the default until an outside review, so ours is the qualified one here |
 | `OKAY_UI_OWN_RENDER`, `OKAY_CLASSIC_UI` | env vars | stay (frozen); docs say "OkayUI renderer" and "Dear ImGui look" | aliases of OkayUI |
 | Doc wording "own UI", "okayui host", "own platform", "own readers", "own core", "Own X" | prose | the official system names (OkayUI, Platform Layer, Model Import, Physics) | fix as docs are touched; the registry lists them as aliases so searches still land |
-| System "Own-Stack Switch" | registry name | **Replacement Switch** (done in this change; old name kept as alias) | - |
+| System "Own-Stack Switch" | registry name | **Third-Party Replacement Switch** (first "Replacement Switch"; both old names kept as aliases) | - |
 
 ### Code names
 

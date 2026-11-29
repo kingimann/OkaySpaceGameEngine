@@ -5,6 +5,7 @@
 #include "okayms/compile.hpp"
 #include "okayms/unwind.hpp"
 
+#include <array>
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -186,6 +187,11 @@ struct Field {
     bool init_aggr = false;
     // `alignas(N) T x;` ([dcl.align]; Round 39): the member's alignment is at least N. 0 when none was written.
     int align_req = 0;
+    // A member of a virtual base (Round 40, [class.mi] 4): its index in the class's StructDef::vbases, and its offset in
+    // that base's subobject (vb_rel). `offset` is then its place in a complete object of the class only; the code
+    // generator finds the subobject through the object's virtual base table (vbptr). -1: not one.
+    int vb = -1;
+    int vb_rel = 0;
 };
 
 struct Node;
@@ -249,6 +255,13 @@ struct Method {
     int this_sid = -1;
     int vt_adj = 0;
     int vt_sid = -1;
+    // Round 40, virtual bases ([class.mi] 4): a function reached through a virtual base subobject. this_vb (a class id,
+    // -1: none) is the virtual base whose subobject a direct call starts from (this_adj is then the offset inside it); vt_vb
+    // the one whose subobject's table holds the slot of a virtual call (vt_rel the offset of that table pointer inside
+    // it). Where that subobject is depends on the whole object, so a call finds it through the virtual base table.
+    int this_vb = -1;
+    int vt_vb = -1;
+    int vt_rel = 0;
 };
 
 // A static data member, or a constant (static const integral, an enumerator) of a class.
@@ -297,6 +310,21 @@ struct StructDef {
         std::vector<std::string> slots;
         int dtor_slot = -1;
         std::string sym;
+        // Round 40: a table inside a virtual base's subobject (vb: that base's class id, vb_rel: the table pointer's
+        // offset inside it; off is set when the class is complete). Its slots that a class outside that base overrides
+        // keep their final overrider here (ovr, one per slot; an empty target keeps the base's own entry), so a class
+        // derived further makes the adjustor thunks again for its own layout.
+        int vb = -1;
+        int vb_rel = 0;
+        struct Ovr {
+            std::string target;  // the overrider's symbol (empty: none)
+            int owner = -1;      // its class (thunk names, access)
+            int x_vb = -1;       // the virtual base its object is in (-1: the class's non-virtual part)
+            int rel = 0;         // its object's offset there
+            char access = 'Q';
+            bool rdx = false;    // returns a class through memory
+        };
+        std::vector<Ovr> ovr;
     };
     std::vector<SecTable> sec_tables;
     size_t base_fields = 0;
@@ -361,6 +389,20 @@ struct StructDef {
     int lam_tok = -1;
     // `struct alignas(N) C { ... };` ([dcl.align]; Round 39): the class's alignment is at least N. 0 when none.
     int align_req = 0;
+    // Virtual bases (Round 40, [class.mi] 4-6, [class.base.init] 13): every virtual base of the class, direct or
+    // reached through any base, once each, in the order they are made (depth first, left to right). Not in `bases`.
+    // A class with any has a pointer of its own to a virtual base table (vbptr, the field "__vptrvb" at offset vbptr):
+    // entry 0 is minus vbptr, entry k + 1 the offset from the vbptr to vbases[k] (Microsoft's public description of the
+    // vbtable; own layout otherwise). vb_off[k] is where vbases[k] is in a complete object; nv_size and nv_align are the
+    // size and alignment of the rest, which is what a class derived from this one holds of it.
+    std::vector<int> vbases;
+    std::vector<int> direct_vbases;
+    std::vector<int> vb_off;
+    int vbptr = -1;
+    int nv_size = 0;
+    int nv_align = 1;
+    // The table pointers a constructor of a complete object stores first: (offset in the object, table symbol).
+    std::vector<std::pair<int, std::string>> vbptr_stores;
 };
 
 struct Global {

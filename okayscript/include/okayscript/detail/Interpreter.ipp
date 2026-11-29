@@ -3,6 +3,7 @@
 // Include this file once in the program that instantiates the core for its own value type (detail/Eval.ipp too).
 #include "okayscript/Interpreter.hpp"
 #include "okayscript/Parser.hpp"
+#include "okayscript/BytecodeFile.hpp"
 #include "okayscript/detail/Eval.ipp"
 #include <algorithm>
 #include <iostream>
@@ -42,7 +43,7 @@ template <class V> bool BasicInterpreter<V>::HasGlobal(const std::string& name) 
 
 template <class V> const Program& BasicInterpreter<V>::Parse(const std::string& source) {
     auto prog = std::make_unique<Program>();
-    ParseSource(source, *prog);   // SyntaxError on failure: nothing is added
+    LoadProgram(source, *prog);   // source or a bytecode file; SyntaxError on failure: nothing is added
     m_rt.AddProgram(*prog, source);
     m_programs.push_back(std::move(prog));
     return *m_programs.back();

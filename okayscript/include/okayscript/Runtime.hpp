@@ -241,14 +241,8 @@ public:
     /// The line to put in a runtime error (0 when Limits::runtimeErrorLines is off).
     int Ln(int line) const { return limits.runtimeErrorLines ? line : 0; }
 
-    struct LambdaBody {
-        const std::vector<std::string>* params;
-        const StmtList* body;
-        const std::vector<ExprPtr>* defaults;
-        ChunkPtr* code;   ///< the lambda's compiled body (LambdaExpr::code)
-        std::vector<ChunkPtr>* defaultCode;   ///< its compiled defaults (LambdaExpr::defaultCode)
-    };
-    std::unordered_map<int, LambdaBody> lambdas;
+    /// The lambdas made so far, by id (LambdaProto: parameters, compiled defaults and body).
+    std::unordered_map<int, std::shared_ptr<const LambdaProto>> lambdas;
 
     // ---- Plain classes (class Item { ... }, made with `new`) ----
     std::unordered_map<std::string, const UserClass*> classes;
@@ -382,23 +376,24 @@ public:
     void AddProgram(const Program& prog, const std::string& source);
     /// A function value {"__fn", "__mod"} or lambda of another module: run it in that module's runtime.
     BasicRuntime* ModuleOf(const V& fn);
-    /// The value of one expression outside any body (a default argument, a field's starting value).
-    V EvalCode(const Expr& e, ChunkPtr& code);
+    /// The value of one expression outside any body (a default argument, a field's starting value): its code, compiled
+    /// from `e` the first time when it is not there yet (a loaded program has the code and no syntax tree).
+    V EvalCode(const Expr* e, ChunkPtr& code);
     V IndexRead(const V& a, const V& index);
     void IndexWrite(const V& a, const V& val, const V& index);
-    V CallMethodOn(const V& v, const MethodCallExpr& e, std::vector<V>& vals);
+    V CallMethodOn(const V& v, const std::string& name, int line, std::vector<V>& vals);
     // What the nodes do once their operands are worked out (detail/Eval.ipp); the instructions call these.
     void LoadName(const std::string& n, NameCache* cache, V& out);
-    V ReadQualified(const VarExpr& e);
+    V ReadQualified(const std::string& n);
     void WriteQualified(const std::string& n, const V& v);
-    V ReadMember(const V& v, const MemberExpr& e);
-    void WriteMember(const V& target, const MemberAssignExpr& e, const V& v);
+    V ReadMember(const V& v, const std::string& name, int line);
+    void WriteMember(const V& target, const std::string& name, int line, const V& v);
     static V CastValue(const std::string& type, const V& v);
-    V MakeLambda(const LambdaExpr& e);
-    V IndexCompound(const V& a, const V& rhs, const V& index, const IndexCompoundAssignExpr& e);
-    V Subscribe(const EventOrCompoundExpr& e, const V& fn);
-    bool SubscribeByName(const EventOrCompoundExpr& e, V& out);
-    V CompoundCurrent(const EventOrCompoundExpr& e);
+    V MakeLambda(const std::shared_ptr<const LambdaProto>& proto);
+    V IndexCompound(const V& a, const V& rhs, const V& index, Tok op);
+    V Subscribe(const std::string& event, bool remove, const V& fn);
+    bool SubscribeByName(const std::string& event, const std::string& fnName, bool remove, V& out);
+    V CompoundCurrent(const std::string& name);
     /// The line of the statement running now, and the value a `return` is carrying.
     int curLine = 0;
     V retVal;

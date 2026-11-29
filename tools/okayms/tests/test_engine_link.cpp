@@ -49,14 +49,15 @@ bool build_runtime(Tally& tally, const std::string& cl, const std::string& root)
     // Round 42: stdio.c (the C file streams), time.c (the C time functions), process.c (system), and in C++ compiled
     // with okay-ms's own headers fs.cpp (the std::filesystem operations) and eh_ptr.cpp (std::current_exception and
     // std::rethrow_exception).
-    // Round 43: the default allocation functions (new_scalar.cpp throws std::bad_alloc; new_array.cpp, new_nothrow.cpp
-    // and delete_array.cpp go through it), one per member so that a program replacing one gets no second definition.
+    // Round 43: the default allocation functions (alloc_single.cpp throws std::bad_alloc; alloc_array.cpp,
+    // alloc_nothrow.cpp and free_array.cpp go through it), one per member so that a program replacing one gets no second
+    // definition.
     for (const char* name : {"string", "printf", "startup", "mem", "eh", "env", "file", "stdio", "time", "process", "fs",
-                             "eh_ptr", "new_scalar", "new_array", "new_nothrow", "delete_array"}) {
+                             "eh_ptr", "alloc_single", "alloc_array", "alloc_nothrow", "free_array"}) {
         const std::string obj = std::string(kDir) + "/rt_" + name + ".obj";
         const std::string nm = name;
-        const bool cxx = nm == "fs" || nm == "eh_ptr" || nm == "new_scalar" || nm == "new_array" || nm == "new_nothrow" ||
-                         nm == "delete_array";
+        const bool cxx = nm == "fs" || nm == "eh_ptr" || nm == "alloc_single" || nm == "alloc_array" ||
+                         nm == "alloc_nothrow" || nm == "free_array";
         const int rc = run(cl + " /I" + rt + (cxx ? " /I" + root + "/tools/okayms/stdinc" : std::string()) + " /c /Fo" +
                                obj + " " + rt + "/" + name + (cxx ? ".cpp" : ".c"),
                            std::string(kDir) + "/rt.log");

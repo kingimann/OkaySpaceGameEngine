@@ -1331,7 +1331,10 @@ bool Parser::parse_new(Node* out) {
         }
         have_class_alloc = true;
     }
-    if (nothrow && is(TLBrack)) {
+    const bool array_of_objects = ty.base == 3 && ty.pointers == 0 && ty.struct_id >= 0 &&
+                                  (class_needs_ctor(structs[static_cast<size_t>(ty.struct_id)]) ||
+                                   class_needs_dtor(structs[static_cast<size_t>(ty.struct_id)]));
+    if (nothrow && is(TLBrack) && !array_of_objects) {
         // new (std::nothrow) T[n] of numbers, pointers or plain classes: the non-throwing array form, and the result is
         // null when it fails. (A class with constructors or destructors takes the throwing path below; own
         // simplification.)
@@ -1339,35 +1342,22 @@ bool Parser::parse_new(Node* out) {
         Node count;
         if (!parse_expr(0, &count)) return false;
         if (!expect(TRBrack, "']'")) return false;
-        const bool vobj = ty.base == 3 && ty.pointers == 0 && ty.struct_id >= 0;
-        if (!(vobj && (class_needs_ctor(structs[static_cast<size_t>(ty.struct_id)]) ||
-                       class_needs_dtor(structs[static_cast<size_t>(ty.struct_id)])))) {
-            Node bytes;
-            bytes.kind = Node::Binary;
-            bytes.op = TStar;
-            bytes.kids.push_back(std::move(count));
-            bytes.kids.push_back(int_node(size_of(ty)));
-            Node alloc;
-            alloc.kind = Node::Call;
-            alloc.text = global_alloc(9);
-            alloc.kids.push_back(std::move(bytes));
-            alloc.kids.push_back(int_node(0));
-            Node cast;
-            cast.kind = Node::Unary;
-            cast.type = ty;
-            cast.type.pointers += 1;
-            cast.kids.push_back(std::move(alloc));
-            *out = std::move(cast);
-            return true;
-        }
-        if (!ensure_vector_helpers(ty.struct_id)) return false;
-        Node call;
-        call.kind = Node::Call;
-        call.text = "__vnew_" + structs[static_cast<size_t>(ty.struct_id)].name;
-        call.type = ty;
-        call.type.pointers = 1;
-        call.kids.push_back(std::move(count));
-        *out = std::move(call);
+        Node bytes;
+        bytes.kind = Node::Binary;
+        bytes.op = TStar;
+        bytes.kids.push_back(std::move(count));
+        bytes.kids.push_back(int_node(size_of(ty)));
+        Node alloc;
+        alloc.kind = Node::Call;
+        alloc.text = global_alloc(9);
+        alloc.kids.push_back(std::move(bytes));
+        alloc.kids.push_back(int_node(0));
+        Node cast;
+        cast.kind = Node::Unary;
+        cast.type = ty;
+        cast.type.pointers += 1;
+        cast.kids.push_back(std::move(alloc));
+        *out = std::move(cast);
         return true;
     }
     if (accept(TLBrack)) {

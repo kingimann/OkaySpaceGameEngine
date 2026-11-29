@@ -4,7 +4,7 @@
 // a class's own operator new and delete are called ([class.free]; `::new` and `::delete` skip them), `new (std::nothrow)
 // T` calls the non-throwing form and constructs nothing when it returns null, and placement arguments go to a matching
 // `operator new`. With okay-ms's runtime library (okayrt.lib) the default `operator new` throws std::bad_alloc and calls
-// the new handler (runtime/new_scalar.cpp); a program linked without it still reaches malloc, which returns null.
+// the new handler (runtime/alloc_single.cpp); a program linked without it still reaches malloc, which returns null.
 #pragma once
 // dynamic_cast calls std::__okay_dynamic_cast of <typeinfo>; MSVC's headers reach <typeinfo> from <new> as well, and
 // engine files use dynamic_cast without including it (JsLibString.cpp; Round 33).

@@ -1,6 +1,6 @@
 // Link-and-run test of the runtime gaps closed in Round 43, linked with okay-ms's own runtime (okayrt.lib): the default
-// `operator new` throws std::bad_alloc and calls the new handler ([new.delete.single] 3-4, runtime/new_scalar.cpp), the
-// array, non-throwing and array-delete defaults (new_array.cpp, new_nothrow.cpp, delete_array.cpp), an exception kept by
+// `operator new` throws std::bad_alloc and calls the new handler ([new.delete.single] 3-4, runtime/alloc_single.cpp), the
+// array, non-throwing and array-delete defaults (alloc_array.cpp, alloc_nothrow.cpp, free_array.cpp), an exception kept by
 // std::exception_ptr is destroyed when its last owner lets go ([propagation] 7, runtime/eh.c), buffered C file output and
 // setvbuf (ISO/IEC 9899 7.21.3, 7.21.5.6, runtime/stdio.c), CTRL+Z as the end of a text stream (Microsoft's fopen
 // documentation), strftime's %c, %x, %X, %#c, %#x and %Z as Microsoft's C locale prints them (runtime/time.c), printf's

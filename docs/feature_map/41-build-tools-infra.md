@@ -348,19 +348,20 @@ where the files live and how they are wired. Nobody is touching it now apart fro
   - C and C++ Compiler (okay-cc) - Our own compiler that turns C and part of C++ into 64-bit PC programs, meant to replace GCC and Clang one day. Code: `tools/okaycc/`
     Home: `tools/okaycc/`. Entry: `tools/okaycc/src/main.cpp`. Doc: `docs/platform/own_compiler_plan.md`. Also called: okay-cc, okaycc, own compiler, GCC replacement, Clang replacement.
   - Windows Compiler (okay-ms) - Our own compiler, linker and library tool that read the same options as Microsoft's tools and make Windows programs, meant to replace MSVC one day. Code: `tools/okayms/`
-    Home: `tools/okayms/`. Entry: `tools/okayms/cmd/okay-cl.cpp`. Doc: `docs/platform/own_msvc_plan.md`. Also called: okay-ms, okayms, okay-cl, okay-link, okay-lib, MSVC replacement, own MSVC.
+    Home: `tools/okayms/`. Entry: `tools/okayms/cmd/okay-cl.cpp`. Doc: `docs/platform/own_msvc_plan.md`, `docs/platform/okaylink.md`. Also called: okay-ms, okayms, okay-cl, okay-link, OkayLink, okay-lib, MSVC replacement, own MSVC, own linker, link.exe replacement.
 - **What:** Three tools of our own, written from language standards, object-file and CPU manuals (CLAUDE.md rule 24a): a build tool, a C and C++ compiler, and a compiler, linker and librarian for Windows. They stay out of CMake, CI and releases, and nothing in the engine depends on them, until the owner says so.
 - **Parts:**
   - 41.16.1 Build tool - `tools/okaybuild/okay-build.cpp`, `tools/okaybuild/cmake_reader.hpp` - one program and one build list format (`build.okay`): plans the steps, rebuilds only what changed, caches compiles, runs steps in parallel, and reads CMake projects
   - 41.16.2 C and C++ compiler - `tools/okaycc/src/`, `tools/okaycc/include/`, `tools/okaycc/lib/` - lexer, preprocessor, parser, type checker, x86-64 code and object files for a C subset and a growing C++ subset
   - 41.16.3 Windows compiler, linker and librarian - `tools/okayms/cmd/`, `tools/okayms/src/`, `tools/okayms/stdinc/`, `tools/okayms/runtime/` - `okay-cl`, `okay-link` and `okay-lib` with our own standard headers; measured by compiling the engine's files (`survey.sh`)
+  - 41.16.4 OkayLink (the linker, `okay-link`) - `tools/okayms/src/link.cpp`, `tools/okayms/src/link_amd64.cpp`, `tools/okayms/cmd/okay-link.cpp`, `tools/okayms/cmd/okay-pedump.cpp`, `tools/okayms/linkcompat/` - links MSVC and MinGW objects and libraries into x64 EXEs and DLLs; MinGW C and C++ programs (exceptions, thread_local, static constructors, DLLs) run the same as with GNU ld under Wine and okay-winrun; an optional CI job compares it with link.exe; off, production still links with MinGW's ld
 - **Code:** `tools/okaybuild/`, `tools/okaycc/`, `tools/okayms/`
 - **Editor:** none
-- **Docs:** `docs/platform/own_build_plan.md`, `docs/platform/own_compiler_plan.md`, `docs/platform/own_msvc_plan.md`
+- **Docs:** `docs/platform/own_build_plan.md`, `docs/platform/own_compiler_plan.md`, `docs/platform/own_msvc_plan.md`, `docs/platform/okaylink.md`
 - **Tests:** none in ctest; each tool's own `build.sh` builds it and runs its own checks (`tools/okaybuild/test_okaybuild.cpp`, `tools/okaycc/tests/`, `tools/okayms/tests/`)
 - **Status:** Partial - each tool works for part of the job and is tested by its own script; none of them is used to build the engine or the releases yet
-- **Open:** okay-build does not build the whole engine and its tests yet; okay-cc covers only part of C++; okay-ms still fails on some engine files (see the plan's newest round); none is in CI
+- **Open:** okay-build does not build the whole engine and its tests yet; okay-cc covers only part of C++; okay-ms still fails on some engine files (see the plan's newest round); OkayLink has not linked the whole engine yet (gap list in `docs/platform/okaylink.md`) and its link.exe comparison job is optional and not yet seen green; none is in the release build
 - **Related:** 41.1, 41.2, 41.10
-- **Words:** okay-build, okaybuild, okay-cc, okaycc, okay-ms, okayms, okay-cl, okay-link, okay-lib, own compiler, own build tool, replace CMake, replace Ninja, replace GCC, replace Clang, replace MSVC, compiler survey
+- **Words:** okay-build, okaybuild, okay-cc, okaycc, okay-ms, okayms, okay-cl, okay-link, OkayLink, own linker, okay-pedump, okay-lib, own compiler, own build tool, replace CMake, replace Ninja, replace GCC, replace Clang, replace MSVC, compiler survey
 - **Seen as:** I want to build without CMake; which engine files does our compiler not compile yet
 - **Ask me like:** "work on 41.16.3, make the next engine file compile with okay-ms"

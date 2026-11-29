@@ -32,6 +32,8 @@ struct ArchiveMember {
     bool is_import = false;
     ObjectFile object;
     ImportMember import;
+    // Set when the member could not be read as an object (read_archive keeps going); such a member defines nothing.
+    std::string error;
 };
 
 struct Archive {
@@ -40,6 +42,8 @@ struct Archive {
     // "First Linker Member" and "Second Linker Member") before the members, so other linkers (link.exe, GNU ld) can
     // find what each member defines. okay-link does not need them; read_archive skips them.
     bool symbol_index = false;
+    // The file the archive was read from (set by the caller; for messages). Not written.
+    std::string path;
 };
 
 // The public symbols of a member, as the linker members list them: __imp_name and (for code) name for an import, the

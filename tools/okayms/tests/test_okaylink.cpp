@@ -621,6 +621,72 @@ void test_gnu_command_line(Tally& tally) {
     CHECK(tally, sh(link_tool() + " -flavor gnu --frobnicate " + o + " >/dev/null 2>&1") == 1);
 }
 
+// Three things the engine's own objects showed (round 2), as small synthetic objects:
+//  1. GNU's .bss: SizeOfRawData holds the size and PointerToRawData is 0, so a 16 MB .bss is larger than the file.
+//  2. GNU's weak-symbol defaults ".weak.<name>.<suffix>" with the same name in two objects are not duplicates.
+//  3. A section that is kept (GCC's shared .rdata with a switch's jump table) refers to the section symbol of a
+//     COMDAT copy that was dropped: the kept copy is used instead of "undefined symbol".
+void test_engine_object_forms(Tally& tally) {
+    std::printf("engine_object_forms\n");
+    ObjectFile big;
+    big.sections.push_back(code_section({0xC3}));
+    Section bss;
+    bss.name = ".bss";
+    bss.virtual_size = 0;
+    bss.characteristics = okayms::kScnCntUninitData | okayms::kScnMemRead | okayms::kScnMemWrite;
+    big.sections.push_back(bss);
+    big.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+    auto bytes = okayms::write_coff(big);
+    CHECK(tally, bytes.ok());
+    if (bytes.ok()) {
+        const uint32_t size = 16u * 1024u * 1024u;
+        std::vector<uint8_t> raw = bytes.value;
+        for (int k = 0; k < 4; ++k) raw[20 + 40 + 16 + k] = static_cast<uint8_t>(size >> (8 * k));  // SizeOfRawData
+        for (int k = 0; k < 4; ++k) raw[20 + 40 + 20 + k] = 0;                                       // PointerToRawData
+        const auto read = okayms::read_coff(raw.data(), raw.size());
+        CHECK(tally, read.ok() && read.value.sections.size() == 2 && read.value.sections[1].virtual_size == size &&
+                         read.value.sections[1].data.empty());
+        if (!read.ok()) std::fprintf(stderr, "  %s\n", read.error.c_str());
+    }
+    // 2: two objects with a weak f whose default is the absolute ".weak.f.same" (0).
+    auto weak_object = [](const std::string& origin, bool with_entry) {
+        ObjectFile object;
+        object.origin = origin;
+        object.sections.push_back(code_section({0xC3}));
+        if (with_entry) object.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+        object.symbols.push_back(make_symbol(".weak.f.same", okayms::kSectionAbsolute, okayms::kClassExternal));
+        Symbol weak = make_symbol("f", 0, okayms::kClassWeakExternal);
+        weak.aux.assign(18, 0);
+        weak.aux[0] = static_cast<uint8_t>(object.symbols.size() - 1);  // tag: the default
+        weak.aux[4] = 2;                                                // search libraries
+        object.symbols.push_back(weak);
+        return object;
+    };
+    auto weak = okayms::link_executable({weak_object("a.o", true), weak_object("b.o", false)}, {});
+    CHECK(tally, weak.ok());
+    if (!weak.ok()) std::fprintf(stderr, "  %s\n", weak.error.c_str());
+    // 3: each object has the COMDAT .text$f (selection any) and a jump table in .rdata pointing into it.
+    auto comdat_with_table = [](const std::string& origin, bool with_entry) {
+        ObjectFile object = comdat_object(origin, "f", {0x90, 0x90, 0x90, 0xC3}, 2);
+        object.sections[0].name = ".text$f";
+        Section table;
+        table.name = ".rdata";
+        table.data.assign(8, 0);
+        table.characteristics = okayms::kScnCntInitData | okayms::kScnMemRead | okayms::kScnAlign8;
+        Relocation r;
+        r.offset = 0;
+        r.symbol = 0;  // the COMDAT's section symbol
+        r.type = okayms::kRelAmd64Rel32;
+        table.relocations.push_back(r);
+        object.sections.push_back(table);
+        if (with_entry) object.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal, 3));
+        return object;
+    };
+    auto tables = okayms::link_executable({comdat_with_table("one.o", true), comdat_with_table("two.o", false)}, {});
+    CHECK(tally, tables.ok());
+    if (!tables.ok()) std::fprintf(stderr, "  %s\n", tables.error.c_str());
+}
+
 // A folder with okay-link under the name collect2: `g++ -B<folder>/` then links with OkayLink. (MinGW's gcc here was
 // built with --with-ld, which -fuse-ld and an "ld" in -B do not override; collect2 is looked for in -B first.)
 std::string driver_dir() {
@@ -796,7 +862,8 @@ int main(int argc, char** argv) {
     test_drectve(tally);
     test_def_exports(tally);
     test_gnu_command_line(tally);
-    int tests = 5;
+    test_engine_object_forms(tally);
+    int tests = 6;
     if (sh("command -v x86_64-w64-mingw32-g++ >/dev/null && command -v x86_64-w64-mingw32-ar >/dev/null") != 0) {
         std::printf("skipping the MinGW programs: x86_64-w64-mingw32-g++ is not installed\n");
         return tally.finish(tests);

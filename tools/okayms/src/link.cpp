@@ -994,6 +994,8 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
     // the order the objects are given, so the first object wins, and all the pieces of one inline function come from
     // the same object. Our own code, from the PE Format document.
     std::vector<std::vector<char>> comdat_keep(objects.size());
+    // For each COMDAT section that was dropped, the copy that was kept: (object, section) -> (object, section).
+    std::map<std::pair<size_t, size_t>, std::pair<size_t, size_t>> comdat_kept_for;
     {
         struct Chosen {
             size_t oi;
@@ -1072,11 +1074,13 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
                 }
                 if (selection == 6 && first.selection == 6 && section_size(section) > section_size(kept)) {
                     comdat_keep[first.oi][first.si] = 0;
+                    comdat_kept_for[{first.oi, first.si}] = {oi, si};
                     first.oi = oi;
                     first.si = si;
                     continue;
                 }
                 comdat_keep[oi][si] = 0;
+                comdat_kept_for[{oi, si}] = {first.oi, first.si};
             }
         }
         // Associative sections follow the section they name, which may itself follow another.
@@ -1547,7 +1551,13 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             }
             slot.object = static_cast<int32_t>(oi);
             placed[oi][si] = slot;
-            if (slot.defined && symbol.storage == kClassExternal) {
+            // GNU's assembler names the default of a weak symbol ".weak.<name>.<first global of the file>" (an external
+            // symbol, often absolute 0 for a weak reference with no default). Two objects can carry the same such name
+            // (seen in the engine: .weak.__cxa_pure_virtual._ZSt21ios_base_library_initv in many objects); it only
+            // serves the weak external of its own object, so it stays private to that object (round 2; read from what
+            // the objects contain, no documentation describes it).
+            const bool gnu_weak_default = symbol.name.compare(0, 6, ".weak.") == 0;
+            if (slot.defined && symbol.storage == kClassExternal && !gnu_weak_default) {
                 const auto already = globals.find(symbol.name);
                 if (already != globals.end() && options.allow_multiple_definitions) continue;  // the first one wins
                 if (already != globals.end()) {
@@ -1913,6 +1923,24 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
                 if (kept != globals.end() && kept->second.defined) {
                     *out = kept->second;
                     return true;
+                }
+            }
+            if (!out->defined && symbol.section > 0) {
+                // A local symbol (often the section symbol) of a COMDAT section that was dropped, used from a section
+                // that was kept: GCC puts the jump table of an inline function's switch into the object's shared
+                // .rdata, so the table stays while the function's copy goes (round 2, seen in the engine). The place
+                // in the kept copy of the same COMDAT is used; the table is only reached from the dropped copy.
+                auto at = comdat_kept_for.find({oi, static_cast<size_t>(symbol.section) - 1});
+                for (int hops = 0; at != comdat_kept_for.end() && hops < 8; ++hops) {
+                    const Contrib& kept = contribs[at->second.first][at->second.second];
+                    if (kept.present) {
+                        out->defined = true;
+                        out->out_section = kept.out_section;
+                        out->offset = kept.offset + symbol.value;
+                        out->object = static_cast<int32_t>(at->second.first);
+                        return true;
+                    }
+                    at = comdat_kept_for.find(at->second);
                 }
             }
             if (!out->defined) {

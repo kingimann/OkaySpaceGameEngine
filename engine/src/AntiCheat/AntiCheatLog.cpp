@@ -1,4 +1,5 @@
 #include "okay/AntiCheat/AntiCheatLog.hpp"
+#include "okay/AntiCheat/BanMatch.hpp"
 #include "okay/Crypto/Sha256.hpp"
 #include <algorithm>
 #include <cctype>
@@ -43,6 +44,11 @@ std::string BanList::CleanText(const std::string& s, std::size_t maxBytes) {
 }
 
 bool BanList::ValidIdent(const std::string& id) {
+    if (id.rfind("ip:", 0) == 0) {   // an address or a CIDR range; a range wider than /8 (IPv4) or /16 (IPv6) is a typo
+        banmatch::Addr net; int prefix = 0;
+        return id.size() <= 64 && banmatch::ParseNet(id.substr(3), net, prefix) && !banmatch::TooWide(net, prefix);
+    }
+    if (id.rfind("hw:", 0) == 0) return banmatch::ValidDevice(id.substr(3));
     if (id.size() < 3 || id.size() > 96) return false;
     if (id[1] != ':' || (id[0] != 'u' && id[0] != 'a')) return false;
     for (std::size_t i = 2; i < id.size(); ++i) {
@@ -50,6 +56,13 @@ bool BanList::ValidIdent(const std::string& id) {
         if (!(std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == ':')) return false;
     }
     return true;
+}
+
+const char* BanKindName(const std::string& ident) {
+    if (ident.rfind("u:", 0) == 0) return "account";
+    if (ident.rfind("a:", 0) == 0 || ident.rfind("ip:", 0) == 0) return "address";
+    if (ident.rfind("hw:", 0) == 0) return "device";
+    return "ban";
 }
 
 namespace {
@@ -79,7 +92,7 @@ bool BanList::Load(const std::string& path, std::string* error) {
         if (line.size() > kMaxLineBytes || m_entries.size() >= kMaxEntries) { ++m_skipped; continue; }
         std::vector<std::string> cols;
         std::size_t start = 0;
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             const std::size_t tab = line.find('\t', start);
             if (tab == std::string::npos) break;
             cols.push_back(line.substr(start, tab - start));
@@ -87,10 +100,11 @@ bool BanList::Load(const std::string& path, std::string* error) {
         }
         cols.emplace_back(line, start);   // the rest of the line (at most kMaxLineBytes)
         BanEntry e;
-        // ident <tab> when <tab> until <tab> reason   (reason may be missing)
+        // ident <tab> when <tab> until <tab> reason <tab> by   (reason and by may be missing; files from before "by" have 4 columns)
         if (cols.size() < 3 || !ValidIdent(cols[0]) || !ParseI64(cols[1], e.when) || !ParseI64(cols[2], e.until)) { ++m_skipped; continue; }
         e.ident = cols[0];
         e.reason = cols.size() > 3 ? CleanText(cols[3], kMaxReasonBytes) : std::string();
+        e.by = cols.size() > 4 ? CleanText(cols[4], kMaxByBytes) : std::string();
         m_entries[e.ident] = e;
     }
     return true;
@@ -104,15 +118,47 @@ bool BanList::IsBanned(const std::string& ident, std::int64_t now, BanEntry* out
     return true;
 }
 
-bool BanList::Add(const std::string& ident, std::int64_t now, double hours, const std::string& reason) {
+bool BanList::Check(const BanQuery& q, std::int64_t now, BanEntry* out) const {
+    const BanEntry* best = nullptr;
+    auto consider = [&](const BanEntry& e) {
+        if (e.until != 0 && now >= e.until) return;   // ended
+        if (!best || (best->until != 0 && (e.until == 0 || e.until > best->until))) best = &e;
+    };
+    if (!q.userId.empty()) {
+        if (auto it = m_entries.find("u:" + q.userId); it != m_entries.end()) consider(it->second);
+    } else if (q.hasV4) {   // a: bans name anonymous players only (signed-in players behind the same address aren't locked out)
+        if (auto it = m_entries.find("a:" + std::to_string(q.v4)); it != m_entries.end()) consider(it->second);
+    }
+    banmatch::Addr addr;
+    const bool haveAddr = q.hasV4 ? (addr = banmatch::FromV4(q.v4), true) : (!q.ip.empty() && banmatch::ParseAddr(q.ip, addr));
+    const bool haveDevice = !q.device.empty() && banmatch::ValidDevice(q.device);
+    if (haveAddr || haveDevice) {
+        for (const auto& [ident, e] : m_entries) {
+            if (haveAddr && ident.rfind("ip:", 0) == 0) {
+                banmatch::Addr net; int prefix = 0;
+                if (banmatch::ParseNet(ident.substr(3), net, prefix) && banmatch::Contains(net, prefix, addr)) consider(e);
+            } else if (haveDevice && ident.rfind("hw:", 0) == 0) {
+                if (banmatch::DeviceMatch(ident.substr(3), q.device)) consider(e);
+            }
+        }
+    }
+    if (!best) return false;
+    if (out) *out = *best;
+    return true;
+}
+
+bool BanList::Add(const std::string& ident, std::int64_t now, double hours, const std::string& reason, const std::string& by) {
     if (!ValidIdent(ident)) return false;
     for (auto it = m_entries.begin(); it != m_entries.end();)
         it = (it->second.until != 0 && now >= it->second.until) ? m_entries.erase(it) : std::next(it);
     if (m_entries.size() >= kMaxEntries && !m_entries.count(ident)) return false;
     BanEntry e;
     e.ident = ident; e.when = now;
-    if (hours > 0.0 && std::isfinite(hours)) e.until = now + (std::int64_t)std::min(hours, 24.0 * 365.0 * 50.0) * 3600;
+    // The hours are turned into seconds before rounding: casting first made "0.5" a ban that had already ended.
+    if (hours > 0.0 && std::isfinite(hours))
+        e.until = now + std::max<std::int64_t>(1, (std::int64_t)std::llround(std::min(hours, 24.0 * 365.0 * 50.0) * 3600.0));
     e.reason = CleanText(reason, kMaxReasonBytes);
+    e.by = CleanText(by, kMaxByBytes);
     auto old = m_entries.find(ident);
     if (old != m_entries.end() && old->second.until == 0 && e.until != 0) return true;   // a longer ban stays
     if (old != m_entries.end() && old->second.until != 0 && e.until != 0 && old->second.until > e.until) return true;
@@ -128,12 +174,13 @@ bool BanList::Save(std::string* error) const {
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) { if (error) *error = "can't write " + tmp; return false; }
-        f << "# OkaySpace server ban list. One ban per line: identity <tab> made (unix) <tab> ends (unix, 0 = never) <tab> reason.\n";
-        f << "# Identities: u:<account id> or a:<address number>. Delete a line to lift that ban.\n";
+        f << "# OkaySpace server ban list. One ban per line: identity <tab> made (unix) <tab> ends (unix, 0 = never) <tab> reason <tab> by.\n";
+        f << "# Identities: u:<account id>, a:<address number>, ip:<address or range, e.g. 198.51.100.0/24 or 2001:db8::/48>,\n";
+        f << "# hw:<device id>. Delete a line to lift that ban; a running server notices within a few seconds.\n";
         std::vector<const BanEntry*> sorted;
         for (const auto& [k, e] : m_entries) sorted.push_back(&e);
         std::sort(sorted.begin(), sorted.end(), [](const BanEntry* a, const BanEntry* b) { return a->ident < b->ident; });
-        for (const BanEntry* e : sorted) f << e->ident << '\t' << e->when << '\t' << e->until << '\t' << e->reason << '\n';
+        for (const BanEntry* e : sorted) f << e->ident << '\t' << e->when << '\t' << e->until << '\t' << e->reason << '\t' << e->by << '\n';
         f.flush();
         if (!f) { if (error) *error = "can't write " + tmp; return false; }
     }

@@ -176,4 +176,38 @@ inline std::string MachineHash() {
     return h;
 }
 
+// ---- Device id for bans (owner request 2026-11-29; docs/online/anticheat.md "Bans: account, address, device") ----
+// The single hash above changes when ANY part changes. A device ban should still hold after a new disk, so the
+// device id keeps the parts apart: "<machine>.<volume>.<cpu>", each part
+//     first 16 bytes of HMAC-SHA256(key = "okayac-dev|" + DeploymentSalt() + "|" + gameSalt, "<name>=<value>")
+// as 32 hex digits, "-" for a part this machine doesn't have. The game's salt makes one game's ids unrelated to
+// another's (they can't be linked across games); the raw values never leave this function. The server compares
+// ids with okay::banmatch::DeviceMatch (same machine part, or two of three parts the same).
+//
+// A cheater can change or fake every part (a registry edit, a virtual machine, a patched game): a device ban is
+// one signal among several, never proof. Same rule as HardwareHash: no usable machine id, no device id ("").
+inline std::string DevicePart(const std::string& gameSalt, const std::string& name, const std::string& rawValue) {
+    const std::string v = og::Lower(og::Trim(rawValue));
+    if (v.empty()) return "-";
+    const auto d = detail::HmacSha256("okayac-dev|" + DeploymentSalt() + "|" + gameSalt, og::Lower(og::Trim(name)) + "=" + v);
+    return ToHex(d.data(), 16);
+}
+inline std::string DeviceId(const HardwareInfo& h, const std::string& gameSalt) {
+    std::string guid, vol, cpu;
+    for (const auto& p : h.parts) {
+        const std::string n = og::Lower(og::Trim(p.first));
+        if (n == "machine_guid") guid = p.second;
+        else if (n == "volume_serial") vol = p.second;
+        else if (n == "cpu") cpu = p.second;
+    }
+    if (!UsableMachineId(guid)) return {};
+    return DevicePart(gameSalt, "machine_guid", guid) + "." + DevicePart(gameSalt, "volume_serial", vol) + "." +
+           DevicePart(gameSalt, "cpu", cpu);
+}
+// This machine's device id for one game ("" when the platform offers no machine id).
+inline std::string MachineDeviceId(const std::string& gameSalt) {
+    static const HardwareInfo hw = CollectHardware();
+    return DeviceId(hw, gameSalt);
+}
+
 } // namespace okayac

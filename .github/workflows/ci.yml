@@ -1000,6 +1000,7 @@ jobs:
         run: |
           node --version
           node --experimental-strip-types ticket_test.ts
+          node --experimental-strip-types bans_test.ts
 
       - name: Update signing tool and the publish script's guards
         run: bash tests/scripts/test_sign_index.sh

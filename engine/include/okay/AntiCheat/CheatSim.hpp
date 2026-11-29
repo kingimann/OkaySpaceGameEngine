@@ -10,8 +10,10 @@
 // a fresh server with the anti-cheat rules on; the report says whether the server
 // caught it and how. A normal client plays next to the cheat and must be left
 // alone. A last scenario shows the ban list: a cheater is banned, the server is
-// restarted, and the cheater is still refused. The ban list and audit log it
-// writes are real files you can open.
+// restarted, and the cheater is still refused. The "bans" scenario bans by
+// account, by address range and by device (fuzzy: a new disk doesn't help), lifts
+// each ban again, kicks a player banned mid-game and lets a timed ban run out.
+// The ban list and audit log it writes are real files you can open.
 //
 // Run it from the dedicated server: `OkaySpacePlayer.exe --server --cheat-sim`
 // (docs/try_it.md has the steps). The tests (tests/test_anticheat_hard.cpp) run it
@@ -27,7 +29,7 @@ struct CheatSimOptions {
     /// .okayac rules text for the servers ("" = the built-in rules, listed in docs/online/anticheat.md).
     std::string rules;
     /// Which cheats to run, comma separated ("" = all): speed, teleport, garbage, servervar, flood,
-    /// hitclaim, macro, ban. (Aliases: OKAY_CHEAT_SIM in the environment fills this in the dedicated server.)
+    /// hitclaim, macro, ban, bans. (Aliases: OKAY_CHEAT_SIM in the environment fills this in the dedicated server.)
     std::string only;
     /// Folder for the ban list and audit log files ("" = a new folder in the system temp folder).
     std::string dir;

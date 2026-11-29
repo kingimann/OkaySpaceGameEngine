@@ -94,6 +94,7 @@ release job or the installer build for this change.
 | 87 | Project upgrade and saving fixes | Launcher project cards; File > Project Upgrade...; example `examples\old_project` | Tested headless (project_version, project_upgrade, project_state); the launcher and editor windows not run, Windows not run |
 | ac-cheat-sim | Anti-cheat: watch the server catch a cheater (cheat simulator), ban list, audit log | `OkaySpacePlayer.exe --server --cheat-sim --log cheat_sim.txt` (Tools folder), then open the log | New in this change; tested headless on Linux over loopback; Windows and a real network unverified |
 | active-ragdoll | Active Ragdoll: a character that keeps its balance, stumbles, falls, braces and gets up | Editor: File > Open `examples\active_ragdoll\active_ragdoll.okayscene`, press Play, keys J L U O I F E T G K R P; Add Component > Active Ragdoll | Tests pass on Linux (`active_ragdoll`); the editor and the example were not run on Windows or on a screen |
+| audio-slow-frames | Sound stays smooth at a low frame rate (bug fix) | Built game: Build Settings > Display > Frame rate cap > Custom 5; editor: View > Rendering > Frame rate limit > 5 FPS; scene `examples\spatial_audio` | New in this change; tested headless on Linux only, not heard on a real speaker |
 | boat1 | Water waves, floating things and a boat to drive | `examples\boat\boat_lake.okayscene` (File > Open, Play), **GameObject > Vehicles > Boat**, Add Component > Physics 3D > Buoyancy and Gameplay > Boat Controller, Water Inspector > Style | New in this change; headless tests only, Windows and GPU not run |
 | bs2 | Build Settings: search, Game and Advanced pages, checks, history | Editor: File > Build Settings (Ctrl+B) | New in this change; the editor and player were compile-checked on Linux but not run on Windows |
 | cam-up | Camera rigs and effects (Follow, Orbit, Look At, Group, walls, blends, shake presets, 2D rooms) | File > Open `examples\camera\camera_rigs.okayscene` and `examples\camera\camera_2d_rooms.okayscene`, then Play; GameObject > Camera > Camera Rig | Built and tested headless on Linux only; editor and Windows not run |
@@ -1574,6 +1575,37 @@ struck part, death goes limp and revive gets up. Scripts: `active_ragdoll("knock
 
 **Honest status.** Tested headless on Linux only (`ctest -R active_ragdoll`). Never run in a real editor window or on Windows.
 Its limbs do not collide with other moving bodies yet, and the get-up uses a helper force (see the guide).
+
+## Sound stays smooth at a low frame rate (bug fix)
+
+**What was wrong.** The game made its sound once a frame and kept only about 71 ms of it waiting for the sound card.
+Below about 14 frames a second the card ran out between frames, so the sound came in short bursts with gaps (at 5 FPS:
+71 ms of sound, then about 130 ms of silence, over and over). The built game, the web build and the editor's Play mode
+all had it. Now one shared piece (`AudioFeed`) keeps more sound waiting when frames are slow (about 0.32 s at 5 FPS,
+never more than 0.5 s) and goes back to about 71 ms when the game is fast again.
+
+**Built game (OkaySpacePlayer).**
+1. Open the editor, open or create a project, and open `examples\spatial_audio\spatial_audio.okayscene` (or any scene
+   with a looping sound: add an Audio Source, give it a sound file, tick Loop and Play On Awake).
+2. File > Build Settings (Ctrl+B) > Display page > **Frame rate cap** > **Custom**, type `5`.
+3. Press **Build & Run**.
+4. Listen. **Expected:** the sound plays smoothly with no gaps, even though the picture updates only 5 times a second.
+   On the old build the same steps give a fast "chopping" of the sound (bursts about 5 times a second).
+5. Put the cap back to Uncapped (or 60) and build again: the sound reacts to the game as quickly as before (no
+   extra delay you can hear).
+
+**Editor Play mode.**
+1. Open the same scene. **View > Rendering > Frame rate limit > 5 FPS (test a slow game)** (new menu entry; 10 FPS is
+   there too).
+2. Press **Play** and listen. **Expected:** smooth sound, no chopping.
+3. Set Frame rate limit back to **Off** when done (the setting is saved).
+
+**Limit.** Frames slower than about a third of a second each (under 3 FPS, for example a long load hitch) can still
+leave a short gap: the waiting sound is capped at 0.5 s so the sound never lags far behind the picture.
+
+**Status.** Tested on Linux, headless: `tests/test_audio_feed.cpp` simulates 200 ms frames and checks the queue never
+runs dry and never holds more than 0.5 s, and that 60 FPS keeps about 71 ms; it also runs the same on the null sound
+device in real time. Not done: listening on a real speaker, and a Windows run.
 
 ## boat1. Water waves, floating things and a boat to drive
 

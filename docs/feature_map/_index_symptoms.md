@@ -1202,6 +1202,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the sky does not change with the sun | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
 | the sound keeps playing when the window loses focus | [37.2](37-platform-windowing.md#372-focus-cursor-and-clipboard) Focus, cursor and clipboard |
 | the sound pans the wrong way or stays in the centre | [7.1](07-audio.md#71-mixer-and-audio-mixer) Mixer and Audio Mixer |
+| the sound stutters or comes in bursts when the frame rate is low | [7.1](07-audio.md#71-mixer-and-audio-mixer) Mixer and Audio Mixer |
 | the spine bends the wrong way on a model that faces -Z | [5.7](05-animation-ik.md#57-look-at-aim-and-full-body-ik) Look-at, aim and full-body IK |
 | the sprite animation does not advance | [5.10](05-animation-ik.md#510-sprite-animation) Sprite animation |
 | the stamina bar stays full | [11.4](11-gameplay-systems.md#114-survival-stats-afflictions-zones) Survival: stats, afflictions, zones |

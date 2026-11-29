@@ -58,14 +58,9 @@ std::string Replace(std::string s, const std::string& from, const std::string& t
 
 int main() {
     Tally tally;
-    std::printf("okay-winrun: its own HLSL compiler (D3DCompile) and D3D12SerializeRootSignature\n");
-    if (Shell("command -v x86_64-w64-mingw32-gcc >/dev/null") != 0) {
-        std::printf("skipping: MinGW is not installed\n");
+    std::string runner;
+    if (!StartWinrunTest(tally, "okay-winrun: its own HLSL compiler (D3DCompile) and D3D12SerializeRootSignature", kDir, runner))
         return tally.finish(0);
-    }
-    const std::string runner = OwnRunnerPath();
-    CHECK(tally, !runner.empty());
-    Shell("rm -rf " + kDir + " && mkdir -p " + kDir);
     int tests = 0;
     const std::string libs = " -ld3dcompiler_47 -ld3d11 -ld3d12 -luuid -ldxguid 2>>" + kDir + "/build.log";
     for (const char* p : {"compile", "draw", "reflect", "rootsig"})
@@ -84,11 +79,7 @@ int main() {
         std::printf("Wine or Xvfb is not installed: only okay-winrun's own checks ran\n");
         return tally.finish(tests);
     }
-    int display = 91;
-    while (display < 120 && access(("/tmp/.X" + std::to_string(display) + "-lock").c_str(), F_OK) == 0) ++display;
-    const std::string disp = ":" + std::to_string(display);
-    Shell("Xvfb " + disp + " -screen 0 640x480x24 +extension GLX +render >" + kDir + "/xvfb.log 2>&1 & echo $! >" + kDir + "/xvfb.pid");
-    for (int i = 0; i < 50 && access(("/tmp/.X11-unix/X" + std::to_string(display)).c_str(), F_OK) != 0; ++i) usleep(100000);
+    const std::string disp = StartXvfb(kDir, "640x480x24");
     const std::string env = WineEnv(disp);
     // The prefix's wineserver (and its desktop process) from an earlier test may have no display: stop it.
     const std::string server = wine.substr(0, wine.rfind('/')) + "/wineserver";
@@ -150,6 +141,6 @@ int main() {
         CHECK(tally, a.find("full: hr 00000000") != std::string::npos && a == b);
         std::printf("rootsig.c: %s Wine's output\n", a == b ? "same as" : "DIFFERS from");
     }
-    Shell("kill $(cat " + kDir + "/xvfb.pid) 2>/dev/null");
+    StopXvfb(kDir);
     return tally.finish(tests);
 }

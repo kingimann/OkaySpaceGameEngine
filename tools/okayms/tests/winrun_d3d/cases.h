@@ -11,6 +11,7 @@ typedef struct {
     const char* text;
 } ShaderCase;
 
+/* dup-allow-begin: HLSL test cases for okay-winrun's own compiler (data the test compiles, not renderer shaders) */
 #define FULLSCREEN_VS                                                                        \
     "struct VOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 col : COLOR1; };\n" \
     "VOut VSMain(uint id : SV_VertexID) {\n"                                                   \
@@ -137,4 +138,5 @@ static const ShaderCase kCases[] = {
      "  return float4(lo, hi * 0.1 + gBias, p.b.z * (front ? 1.0 : 0.5), i.n.z + (float)i.id * 0.01);\n"
      "}\n"},
 };
+/* dup-allow-end */
 #define CASE_COUNT ((int)(sizeof(kCases) / sizeof(kCases[0])))

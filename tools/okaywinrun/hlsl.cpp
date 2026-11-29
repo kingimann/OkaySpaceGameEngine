@@ -24,6 +24,8 @@
 // shaders, Texture2D.Load and the other texture types, integer matrices in constant buffers, packoffset.
 #include "hlsl.hpp"
 
+#include "okay/Core/StringUtil.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -2643,10 +2645,6 @@ private:
         name = s.substr(0, cut);
         index = cut < s.size() ? std::atoi(s.c_str() + cut) : 0;
     }
-    static std::string Upper(std::string s) {
-        for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-        return s;
-    }
     static int CompType(Base b) { return b == Base::Float ? 3 : b == Base::Int ? 2 : 1; }
 
     void CompileEntry(const Function& f) {
@@ -2691,7 +2689,7 @@ private:
             std::string name;
             int index;
             SplitSemantic(l.semantic, name, index);
-            const std::string up = Upper(name);
+            const std::string up = okay::str::UpperAscii(name);
             const int n = l.storage.type.Comps();
             SigElem e;
             e.name = name;
@@ -2754,7 +2752,7 @@ private:
             std::string name;
             int index;
             SplitSemantic(l.semantic, name, index);
-            const std::string up = Upper(name);
+            const std::string up = okay::str::UpperAscii(name);
             const int n = l.storage.type.Comps();
             SigElem e;
             e.name = name;

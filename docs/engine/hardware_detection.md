@@ -138,9 +138,9 @@ saving rules, the "(recommended)" label, the caps hand-over, real detection on t
 `CpuCount`, `SystemRamMB` and the SHA-256 code's own SHA-NI check), storage for a real and a missing folder, the
 start-up step with `OKAY_QUALITY`, and a benchmark.
 
-Benchmark (printed by the test; one run on the Linux container, 2026-11-29, Release -O1, 4-thread Xeon VM): one full
-`Detect()` took 3.6 ms (most of it is opening libGL / libvulkan to see whether they exist), 0.65 ms without the GPU part,
-and decoding one cpuid dump 1.1 microseconds. The Windows cost with DXGI and the D3D11 / D3D12 probes is not measured.
+Benchmark (printed by the test; two runs on the Linux container, 2026-11-29, Release -O1, 4-thread Xeon VM): one full
+`Detect()` took 3.6-4.0 ms (most of it is opening libGL / libvulkan to see whether they exist), 0.11-0.65 ms without the
+GPU part, and decoding one cpuid dump about 1 microsecond. The Windows cost with DXGI and the D3D11 / D3D12 probes is not measured.
 The test fails if one detection takes over 2 seconds.
 
 ## What is not done

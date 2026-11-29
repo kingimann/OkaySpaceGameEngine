@@ -4,6 +4,7 @@
 // (RunUpdateCheck and the updater core) is not changed. Our own code, pure, tested headless (tests/test_update_view.cpp).
 #pragma once
 #include "okay/Core/StringUtil.hpp"   // okay::str::LowerAscii
+#include "UpdateReport.hpp"           // the file list, what changes and the summary (shared with the editor)
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -24,6 +25,8 @@ struct Inputs {
     bool restartNeeded = false;
     bool skipped = false;                          // toVersion is the version the person skipped (shown again because they checked)
     std::string note;                              // one plain sentence from the update check (why it asks, "you already have everything in ...")
+    std::vector<Item> items;                       // the files of this update, each with its state (UpdateReport.hpp); empty = not known
+    std::vector<ChangeBlock> history;              // the parsed CHANGELOG.txt (every version); the ones between from and to are shown
 };
 
 enum class Button { None, InstallNow, Later, Hide, Cancel, RestartNow, RestartLater, TryAgain, Close, CheckAgain, Skip };
@@ -31,12 +34,14 @@ enum class Button { None, InstallNow, Later, Hide, Cancel, RestartNow, RestartLa
 struct View {
     std::string title, sub, stepLine, bytesLine, speedLine, etaLine, error, details, checked;
     float overall = -1.0f;    // 0..1, -1 = no bar
+    std::vector<ItemRow> rows;      // one row per file while updating and in the summary (Downloading / Checking / Installing ...)
+    ChangesView changes;            // before installing: from X to Y, each file changed or not with its size, the notes of every version in between
+    Summary summary;                // after: what was updated (or what failed and what was kept)
     float file = -1.0f;       // 0..1 for the current file, -2 = moving bar (size not known), -1 = no bar
     Button primary = Button::None, secondary = Button::None;
     Button tertiary = Button::None;   // drawn left of the other two ("Skip this version")
 };
 
-inline std::string MB(long long b) { char t[32]; std::snprintf(t, sizeof(t), "%.1f MB", (double)b / (1024.0 * 1024.0)); return t; }
 inline std::string Duration(double s) {
     char t[32];
     if (s < 1) return "a moment";
@@ -85,6 +90,7 @@ inline View Evaluate(const Inputs& in) {
         v.sub = to + (in.testTag.empty() ? "" : "  \xC2\xB7  " + in.testTag) + (in.fromVersion.empty() ? "" : "  (you have v" + in.fromVersion + ")");
         if (in.skipped) v.sub += "  \xC2\xB7  you skipped this version";
         if (!in.note.empty()) v.sub += ". " + in.note;
+        if (!in.items.empty() || !in.history.empty()) v.changes = BuildChanges(in.fromVersion, in.toVersion, in.items, in.history);
         v.primary = Button::InstallNow; v.secondary = Button::Later;
         v.tertiary = in.skipped ? Button::None : Button::Skip;   // Later = ask again next time; Skip = never again for this version
         break;
@@ -107,12 +113,14 @@ inline View Evaluate(const Inputs& in) {
             if (in.bytesTotal > in.bytesNow && bps > 1) v.etaLine = Duration((double)(in.bytesTotal - in.bytesNow) / bps) + " left";
         }
         v.overall = std::clamp(((float)i + f) / (float)n, 0.0f, 1.0f);
+        if (!in.items.empty()) { v.rows = StepRows(in.items); v.overall = OverallProgress(in.items); }
         v.primary = Button::Hide;
         break;
     }
     case Phase::Verifying:
         v.title = "Checking the download";
         v.sub = "Making sure every file is exactly what was published.";
+        if (!in.items.empty()) { v.rows = StepRows(in.items); v.overall = OverallProgress(in.items); }
         v.file = -2.0f;
         v.primary = Button::Hide;
         break;
@@ -121,6 +129,7 @@ inline View Evaluate(const Inputs& in) {
         v.sub = in.restartNeeded ? "Restart OkaySpace to finish updating to " + (to.empty() ? std::string("the new version") : to) + "."
                                  : (to.empty() ? std::string("You're on the new version.") : "You're on " + to + ".");
         v.overall = 1.0f;
+        if (!in.items.empty()) { v.rows = StepRows(in.items); v.summary = BuildSummary(in.fromVersion, in.toVersion, in.items, in.restartNeeded); }
         v.primary = in.restartNeeded ? Button::RestartNow : Button::Close;
         v.secondary = in.restartNeeded ? Button::RestartLater : Button::None;
         break;
@@ -134,6 +143,14 @@ inline View Evaluate(const Inputs& in) {
         v.title = "The update didn't finish";
         v.error = PlainFailure(in.error);
         v.details = in.error;
+        if (!in.items.empty()) {   // the file that failed, in plain words, and that the old version is kept
+            v.rows = StepRows(in.items);
+            v.summary = BuildSummary(in.fromVersion, in.toVersion, in.items, false, in.error);
+            if (!v.summary.failedFile.empty()) {
+                v.error.clear();
+                for (const std::string& l : v.summary.lines) v.error += (v.error.empty() ? "" : " ") + l;
+            }
+        }
         v.primary = Button::TryAgain; v.secondary = Button::Close;
         break;
     }

@@ -9,6 +9,7 @@
 #include "VersionsManager.hpp"
 #include "AppRestart.hpp"
 #include "TestBuild.hpp"   // DisplayVersion: "v2.903.8.115 (test build)"
+#include "UpdateReport.hpp"   // PlanItems: the update's files for the "what changes" and progress views
 
 #include <cctype>
 #include <cstdint>
@@ -215,6 +216,29 @@ inline std::vector<ToolDownload> PlanTools(const okayversions::Entry* entry, con
         if (repair && !found.empty()) continue;
         out.push_back({name, found.empty() ? launcherDir / okayver::ToolsDirName() / name : found, &it->second});
     }
+    return out;
+}
+
+/// The files an update to `entry` replaces, in the order they are downloaded (editor, player, tool programs, launcher), each with its published
+/// size and whether the file on disk now differs from the published one (VerifyFile: a missing or other file counts as changed). Nothing is
+/// downloaded or written. `launcher` empty = the launcher is not part of this update. A file the version list has no usable checksum for is left
+/// out (the update refuses it later with its own reason).
+inline std::vector<okay::updateview::Item> PlanItems(const okayversions::Entry* entry, const fs::path& editor, const fs::path& player,
+                                                     const std::vector<ToolDownload>& tools, const fs::path& launcher) {
+    std::vector<okay::updateview::Item> out;
+    if (!entry) return out;
+    auto add = [&](const std::string& name, const fs::path& onDisk) {
+        const auto it = entry->files.find(name);
+        if (it == entry->files.end() || !RequireChecksum(name, &it->second).empty()) return;
+        okay::updateview::Item item;
+        item.file = name; item.size = (long long)it->second.size;
+        item.changed = onDisk.empty() || !okayversions::VerifyFile(onDisk, it->second.size, it->second.sha256).empty();
+        out.push_back(item);
+    };
+    add("OkayEngine.exe", editor);
+    add("OkaySpacePlayer.exe", player);
+    for (const ToolDownload& t : tools) add(t.name, t.dest);
+    if (!launcher.empty()) add("OkaySpace.exe", launcher);
     return out;
 }
 

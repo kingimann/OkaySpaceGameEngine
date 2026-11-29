@@ -1638,6 +1638,14 @@ int main() {
             CHECK(plan[i].name == kTools[i] && plan[i].dest == launcher / "Tools" / kTools[i] && plan[i].check && plan[i].check->sha256.size() == 64);
         const std::vector<okayupdater::ToolDownload> bad = okayupdater::PlanTools(oneBad.Find("2.910.0"), launcher, false);
         CHECK(bad.size() == 2 && bad[0].name == kTools[0] && bad[1].name == kTools[2]);   // no usable checksum: that tool is left out, never fetched unchecked
+        // The "what changes" list: every file the update replaces, in download order, with the published size; a file that is not there is "changed".
+        {
+            const auto items = okayupdater::PlanItems(withTools.Find("2.910.0"), launcher / "OkayEngine.exe", launcher / "OkaySpacePlayer.exe", plan, launcher / "OkaySpace.exe");
+            CHECK(items.size() == 6 && items[0].file == "OkayEngine.exe" && items[1].file == "OkaySpacePlayer.exe" && items[2].file == kTools[0] && items[5].file == "OkaySpace.exe");
+            for (const auto& it : items) CHECK(it.changed && it.size > 0);
+            CHECK(okayupdater::PlanItems(nullptr, {}, {}, {}, {}).empty());
+            CHECK(okayupdater::PlanItems(withTools.Find("2.910.0"), {}, {}, {}, {}).size() == 2);   // no launcher file given: it is not part of it
+        }
 
         // Stage every planned tool from a fake server and commit them (the player's rules): they land in Tools/, checked.
         Server srv;

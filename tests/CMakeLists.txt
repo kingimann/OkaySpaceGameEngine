@@ -4471,7 +4471,7 @@ target_compile_features(test_public_name PRIVATE cxx_std_17)
 add_test(NAME public_name COMMAND test_public_name)
 # The launcher's Software Update dialog as a view of the updater's state (launcher/UpdateView.hpp). Std only.
 add_executable(test_update_view test_update_view.cpp)
-target_include_directories(test_update_view PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/engine/include)
+target_include_directories(test_update_view PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
 target_compile_features(test_update_view PRIVATE cxx_std_17)
 add_test(NAME update_view COMMAND test_update_view)
 

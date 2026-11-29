@@ -5,6 +5,7 @@
 #include "CoverArtAvatars.hpp"
 #include "ChatText.hpp"   // IconTile, LoadRgbaFile
 #include "OkayTheme.hpp"   // the theme palette's colours
+#include "PictureCache.hpp"   // PictureCacheKey: the key of each size copy
 
 namespace okl {
 
@@ -24,7 +25,7 @@ okay::ui2d::Tex GameCover(const std::string& gamePath, float drawPx) {
     // A cover drawn small is sampled from a copy averaged down to about the drawn size (512 or 1024 pixels on the long side), as an
     // avatar is (AvatarTexture): sampling a 2048-pixel picture at 280 pixels skips most of it and shimmers. 0 = the largest copy.
     const int level = drawPx <= 0.0f ? 0 : drawPx <= 512.0f ? 512 : drawPx <= 1024.0f ? 1024 : 0;
-    const std::string key = level ? gamePath + "#" + std::to_string(level) : gamePath;
+    const std::string key = PictureCacheKey(gamePath, level);
     auto it = g_coverCache.find(key);
     if (it != g_coverCache.end()) return it->second;
     okay::ui2d::Tex tex = nullptr;
@@ -145,7 +146,7 @@ okay::ui2d::Tex AvatarTexture(const std::string& url, float drawPx) {
     // A picture drawn small is sampled from a copy averaged down to about its drawn size (64, 128 or 256 pixels on the long side):
     // sampling a 1000-pixel photo at 36 pixels skips most of its pixels and shimmers. 0 = the picture as it is (chat pictures).
     const int level = drawPx <= 0.0f ? 0 : drawPx <= 64.0f ? 64 : drawPx <= 128.0f ? 128 : drawPx <= 256.0f ? 256 : 0;
-    const std::string key = level ? url + "#" + std::to_string(level) : url;
+    const std::string key = PictureCacheKey(url, level);
     auto it = g_avatarCache.find(key);
     if (it != g_avatarCache.end()) return it->second;
     std::error_code ec;

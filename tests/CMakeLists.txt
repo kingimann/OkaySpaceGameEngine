@@ -4449,6 +4449,16 @@ if(TARGET okay_ui)
     target_compile_features(test_launcher_theme PRIVATE cxx_std_17)
     add_test(NAME launcher_theme COMMAND test_launcher_theme)
 endif()
+# The launcher's drawing kit: forgetting a picture forgets every size copy of it (launcher/PictureCache.hpp), and the icon pen draws an
+# outline of any length (launcher/IconPen.hpp). Draws headless through OkayUI.
+if(TARGET okay_ui)
+    add_executable(test_launcher_draw_kit test_launcher_draw_kit.cpp)
+    target_include_directories(test_launcher_draw_kit BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/okayui/probe)
+    target_include_directories(test_launcher_draw_kit PRIVATE ${CMAKE_SOURCE_DIR}/launcher)
+    target_link_libraries(test_launcher_draw_kit PRIVATE okay_ui)
+    target_compile_features(test_launcher_draw_kit PRIVATE cxx_std_17)
+    add_test(NAME launcher_draw_kit COMMAND test_launcher_draw_kit)
+endif()
 # The launcher's sign-in gate and welcome screen rules (launcher/SignInGate.hpp, launcher/AuthForm.hpp). Std only.
 add_executable(test_signin_gate test_signin_gate.cpp)
 target_include_directories(test_signin_gate PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/engine/include)

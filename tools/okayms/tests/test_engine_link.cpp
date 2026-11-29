@@ -46,9 +46,16 @@ const std::string kDir = "/tmp/okayms-el-" + std::to_string(static_cast<long>(ge
 bool build_runtime(Tally& tally, const std::string& cl, const std::string& root) {
     const std::string rt = root + "/tools/okayms/runtime";
     okayms::Archive archive;
-    for (const char* name : {"string", "printf", "startup", "mem", "eh", "env", "file"}) {
+    // Round 42: stdio.c (the C file streams), time.c (the C time functions), process.c (system), and in C++ compiled
+    // with okay-ms's own headers fs.cpp (the std::filesystem operations) and eh_ptr.cpp (std::current_exception and
+    // std::rethrow_exception).
+    for (const char* name :
+         {"string", "printf", "startup", "mem", "eh", "env", "file", "stdio", "time", "process", "fs", "eh_ptr"}) {
         const std::string obj = std::string(kDir) + "/rt_" + name + ".obj";
-        const int rc = run(cl + " /I" + rt + " /c /Fo" + obj + " " + rt + "/" + name + ".c", std::string(kDir) + "/rt.log");
+        const bool cxx = std::string(name) == "fs" || std::string(name) == "eh_ptr";
+        const int rc = run(cl + " /I" + rt + (cxx ? " /I" + root + "/tools/okayms/stdinc" : std::string()) + " /c /Fo" +
+                               obj + " " + rt + "/" + name + (cxx ? ".cpp" : ".c"),
+                           std::string(kDir) + "/rt.log");
         CHECK(tally, rc == 0);
         if (rc != 0) {
             std::fprintf(stderr, "%s\n", slurp(std::string(kDir) + "/rt.log").c_str());
@@ -78,7 +85,16 @@ bool build_runtime(Tally& tally, const std::string& cl, const std::string& root)
                              "CreateFileA", "ReadFile", "SetFilePointerEx", "AcquireSRWLockExclusive",
                              "ReleaseSRWLockExclusive", "TryAcquireSRWLockExclusive", "SleepConditionVariableSRW",
                              "WakeConditionVariable", "WakeAllConditionVariable", "GetCurrentThreadId", "Sleep",
-                             "SwitchToThread", "GetSystemInfo"}) {
+                             "SwitchToThread", "GetSystemInfo",
+                             // Round 42: runtime/fs.cpp, stdio.c and time.c
+                             "GetFileAttributesExW", "CreateDirectoryW", "RemoveDirectoryW", "DeleteFileW", "MoveFileExW",
+                             "CopyFileW", "GetFullPathNameW", "GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetTempPathW",
+                             "FindFirstFileW", "FindNextFileW", "FindClose", "CreateFileW", "SetFileTime",
+                             "SetFileAttributesW", "CreateHardLinkW", "GetDiskFreeSpaceExW", "GetLastError",
+                             "FlushFileBuffers", "FileTimeToLocalFileTime", "LocalFileTimeToFileTime",
+                             "GetTimeZoneInformation", "CreateProcessA", "GetExitCodeProcess",
+                             // Round 42: Core/Jobs.cpp's waits
+                             "SleepConditionVariableCS", "InitializeConditionVariable"}) {
         okayms::ArchiveMember member;
         member.name = name;
         member.is_import = true;
@@ -88,7 +104,19 @@ bool build_runtime(Tally& tally, const std::string& cl, const std::string& root)
     }
     const auto kbytes = okayms::write_archive(kernel);
     CHECK(tally, kbytes.ok() && write_bytes(std::string(kDir) + "/kernel32.lib", kbytes.value));
-    return lib.ok() && kbytes.ok();
+    // Round 42: bcrypt.dll's random source, which okay-ms's std::random_device reads (tests/test_dataasset_file_appears).
+    okayms::Archive bcrypt;
+    {
+        okayms::ArchiveMember member;
+        member.name = "BCryptGenRandom";
+        member.is_import = true;
+        member.import.symbol = "BCryptGenRandom";
+        member.import.dll = "bcrypt.dll";
+        bcrypt.members.push_back(member);
+    }
+    const auto bbytes = okayms::write_archive(bcrypt);
+    CHECK(tally, bbytes.ok() && write_bytes(std::string(kDir) + "/bcrypt.lib", bbytes.value));
+    return lib.ok() && kbytes.ok() && bbytes.ok();
 }
 
 struct Program {
@@ -131,7 +159,7 @@ void check_program(Tally& tally, const std::string& root, const Program& program
         const int built = run(std::string("x86_64-w64-mingw32-g++ -static -O2 -w ") +
                                   (program.gpp_exceptions ? "" : "-fno-exceptions ") + "-fno-rtti -std=c++17 -I" + root +
                                   "/tools/okayms/linktests -I" + root + "/engine/include -I" + root + "/engine/src -I" + root +
-                                  "/shared -I" + root + "/tests -o " + exe + " " + sources,
+                                  "/shared -I" + root + "/tests -o " + exe + " " + sources + " -lbcrypt",
                               dir + "/" + program.name + "-gpp.log");
         CHECK(tally, built == 0);
         if (built == 0) {
@@ -166,7 +194,7 @@ void check_program(Tally& tally, const std::string& root, const Program& program
         if (!ok) continue;
         const std::string exe = dir + "/" + program.name + "-ok" + std::to_string(level) + ".exe";
         const int linked = run(cl + " /ENTRY:mainCRTStartup /Fe" + exe + objects + " " + dir + "/okayrt.lib " + dir +
-                                   "/kernel32.lib",
+                                   "/kernel32.lib " + dir + "/bcrypt.lib",
                                dir + "/" + program.name + ".link.log");
         CHECK(tally, linked == 0);
         if (linked != 0) {
@@ -226,6 +254,32 @@ int main(int argc, char** argv) {
         check_program(tally, root, {"link_brotli", {"engine/src/Core/Brotli.cpp"}, true, "tests/test_brotli.cpp"});
         check_program(tally, root,
                       {"link_random_extras", {"engine/src/Core/RandomExtras.cpp"}, true, "tests/test_random_extras.cpp"});
+        // Round 42: okay-ms's own runtime for files and time (the std::filesystem operations, the C file streams, the C
+        // time functions), then two more of the engine's unit tests that need them: the backup manager with the save
+        // file writer (binary content, atomic writes, folders listed and removed) and the frame pacing clock (durations
+        // converted between units).
+        check_program(tally, root, {"link_runtime_files", {}, true});
+        check_program(tally, root,
+                      {"link_backup", {"engine/src/Core/Backup.cpp", "engine/src/Core/SaveFile.cpp"}, true,
+                       "tests/test_backup.cpp"});
+        check_program(tally, root,
+                      {"link_frame_pacing", {"engine/src/Core/FramePacing.cpp"}, true, "tests/test_frame_pacing.cpp"});
+        // Round 42: the debug tools: the memory hooks (the test replaces the global operator new and delete, so every
+        // allocation, the containers' too, is counted), the frame history with the job system (its exception is kept
+        // with std::exception_ptr and thrown again on the waiting thread) and the console model (local times).
+        check_program(tally, root,
+                      {"link_memory_hooks", {"engine/src/Debug/MemoryTracker.cpp"}, true,
+                       "tests/test_debug_memory_hooks.cpp"});
+        check_program(tally, root,
+                      {"link_frame_history", {"engine/src/Debug/FrameHistory.cpp", "engine/src/Core/Jobs.cpp"}, true,
+                       "tests/test_debug_frame_history.cpp"});
+        check_program(tally, root,
+                      {"link_debug_console", {"engine/src/Debug/ConsoleModel.cpp"}, true, "tests/test_debug_console.cpp"});
+        // Round 42: the data asset cache (a file that appears after a script filled the asset; the working folder set
+        // with std::filesystem::current_path).
+        check_program(tally, root,
+                      {"link_dataasset", {"engine/src/Core/DataAsset.cpp", "engine/src/Core/SaveFile.cpp"}, true,
+                       "tests/test_dataasset_file_appears.cpp"});
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.
     if (tally.fail == 0) std::system(("rm -rf " + kDir).c_str());

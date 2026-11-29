@@ -18,6 +18,32 @@ typedef ratio<1, 1000000000> nano;
 typedef ratio<1, 1000000> micro;
 typedef ratio<1, 1000> milli;
 namespace chrono {
+// A count of units n1/d1 seconds given in units n2/d2 ([time.duration.cast] 2, truncated toward zero; Round 42): exact
+// for two integer counts (the factor n1*d2 / (d1*n2) reduced first, the count divided before it is multiplied so that it
+// does not overflow), in double when either count is a floating type. Before Round 42 duration_cast went through double
+// for every count, so a nanosecond count above 2^53 lost its last digits.
+inline long long __okay_gcd_ll(long long a, long long b) {
+    if (a < 0) a = -a;
+    if (b < 0) b = -b;
+    while (b != 0) {
+        const long long t = a % b;
+        a = b;
+        b = t;
+    }
+    return a == 0 ? 1 : a;
+}
+template <typename To, typename From>
+To __okay_convert_count(From c, long long n1, long long d1, long long n2, long long d2) {
+    long long num = n1 / __okay_gcd_ll(n1, n2) * (d2 / __okay_gcd_ll(d1, d2));
+    long long den = n2 / __okay_gcd_ll(n1, n2) * (d1 / __okay_gcd_ll(d1, d2));
+    const bool int_from = (From)0.5 == (From)0;
+    const bool int_to = (To)0.5 == (To)0;
+    if (!int_from || !int_to) return (To)((double)c * (double)num / (double)den);
+    const long long v = (long long)c;
+    const long long q = v / den;
+    const long long r = v % den;
+    return (To)(q * num + r * num / den);
+}
 template <typename Rep, typename Period = ratio<1, 1> >
 class duration {
     Rep count_;
@@ -27,6 +53,14 @@ public:
     typedef Period period;
     duration() : count_(0) {}
     explicit duration(Rep c) : count_(c) {}
+    // From a duration of another count type or unit ([time.duration.cons] 3; Round 42): the count converted to this
+    // unit, as duration_cast does. Before, there was no such constructor and okay-ms copied the other duration's bytes,
+    // so `duration<double>(steady_clock::now() - t0)` read an integer count of nanoseconds as a double (6.2e-320 s;
+    // tests/test_frame_pacing.cpp then waited for ever). Own simplification: the conversions [time.duration.cons] 3
+    // leaves out (a floating count into an integer one, a truncating integer one) are allowed too.
+    template <typename Rep2, typename Period2>
+    duration(const duration<Rep2, Period2>& d)
+        : count_(__okay_convert_count<Rep, Rep2>(d.count(), Period2::num, Period2::den, Period::num, Period::den)) {}
     Rep count() const { return count_; }
     // zero, min and max ([time.duration.special]; Round 36, DedicatedServer.cpp's `nanoseconds::zero()`). Own
     // simplification: min and max are those of a 64-bit count.
@@ -70,10 +104,8 @@ typedef duration<long long, ratio<3600, 1> > hours;
 // The count in the units of To: count * (FromNum / FromDen) / (ToNum / ToDen), in the type of To's count.
 template <typename To, typename Rep, typename Period>
 To duration_cast(const duration<Rep, Period>& d) {
-    // count * (FromNum / FromDen) / (ToNum / ToDen): multiply first and divide once, so whole results stay exact.
-    const double top = (double)d.count() * duration<Rep, Period>::scale_num() * To::scale_den();
-    const double bottom = duration<Rep, Period>::scale_den() * To::scale_num();
-    return To::from_double(top / bottom);
+    return To(__okay_convert_count<typename To::rep, Rep>(d.count(), Period::num, Period::den, To::period_num(),
+                                                        To::period_den()));
 }
 
 // Comparing durations ([time.duration.comparisons]), of one unit or of two: both are compared in their common unit, by
@@ -150,6 +182,9 @@ public:
     time_point() : since_() {}
     explicit time_point(const Dur& d) : since_(d) {}
     Dur time_since_epoch() const { return since_; }
+    // [time.point.special] (Round 42): the earliest and latest time points the duration can hold.
+    static time_point min() { return time_point(Dur::min()); }
+    static time_point max() { return time_point(Dur::max()); }
     time_point operator+(const Dur& d) const { return time_point(since_ + d); }
     bool operator<(const time_point& o) const { return since_ < o.since_; }
     bool operator>(const time_point& o) const { return since_ > o.since_; }

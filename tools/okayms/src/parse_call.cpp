@@ -861,6 +861,9 @@ bool Parser::ensure_vector_helpers(int sid) {
     Type elem;
     elem.base = 3;
     elem.struct_id = sid;
+    const int elem_align = align_of(elem);
+    const bool over_aligned = elem_align > 16;
+    const int cookie_size = over_aligned ? elem_align : 8;
     Type elem_ptr = elem;
     elem_ptr.pointers = 1;
     Type char_ptr;
@@ -936,10 +939,14 @@ bool Parser::ensure_vector_helpers(int sid) {
         body.kind = Node::Block;
         Node alloc;
         alloc.kind = Node::Call;
-        alloc.text = "malloc";
+        // operator new[] (Round 42; its default is malloc), or its aligned form for an element aligned to more than 16
+        // bytes ([expr.new] 19); then the count is kept in the 8 bytes just before the first element, in a header as big
+        // as the alignment so that the elements stay aligned.
+        alloc.text = global_alloc(over_aligned ? 5 : 1);
         Node bytes = bin(TStar, node_name("n"), lit(size_of(elem)));
-        if (cookie) bytes = bin(TPlus, std::move(bytes), lit(8));
+        if (cookie) bytes = bin(TPlus, std::move(bytes), lit(cookie_size));
         alloc.kids.push_back(std::move(bytes));
+        if (over_aligned) alloc.kids.push_back(lit(elem_align));
         body.kids.push_back(assign_stmt(node_name("raw"), cast_to(char_ptr, std::move(alloc))));
         if (cookie) {
             Type int_ptr = int_t;
@@ -947,11 +954,11 @@ bool Parser::ensure_vector_helpers(int sid) {
             Node count_at;
             count_at.kind = Node::Unary;
             count_at.op = TStar;
-            count_at.kids.push_back(cast_to(int_ptr, node_name("raw")));
+            count_at.kids.push_back(cast_to(int_ptr, bin(TPlus, node_name("raw"), lit(cookie_size - 8))));
             body.kids.push_back(assign_stmt(std::move(count_at), node_name("n")));
         }
         Node base = node_name("raw");
-        if (cookie) base = bin(TPlus, std::move(base), lit(8));
+        if (cookie) base = bin(TPlus, std::move(base), lit(cookie_size));
         body.kids.push_back(assign_stmt(node_name("q"), cast_to(elem_ptr, std::move(base))));
         if (class_needs_ctor(def)) {
             Node loop;
@@ -1005,8 +1012,9 @@ bool Parser::ensure_vector_helpers(int sid) {
         work.kids.push_back(std::move(loop));
         Node release;
         release.kind = Node::Call;
-        release.text = "free";
-        release.kids.push_back(bin(TMinus, cast_to(char_ptr, node_name("p")), lit(8)));
+        release.text = global_alloc(over_aligned ? 7 : 3);  // operator delete[] (Round 42; its default is free)
+        release.kids.push_back(bin(TMinus, cast_to(char_ptr, node_name("p")), lit(cookie_size)));
+        if (over_aligned) release.kids.push_back(lit(elem_align));
         Node release_stmt;
         release_stmt.kind = Node::ExprStmt;
         release_stmt.kids.push_back(std::move(release));

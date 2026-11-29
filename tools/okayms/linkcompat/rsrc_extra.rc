@@ -1,0 +1,3 @@
+// OkayLink compatibility test (round 2): a second resource object, so two resource trees are merged.
+OKAYDATA RCDATA { "hello from a second resource object\0" }
+STRINGTABLE { 7, "OkayLink string" }

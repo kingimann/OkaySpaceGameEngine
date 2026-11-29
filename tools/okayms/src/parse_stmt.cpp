@@ -841,7 +841,14 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
                 std::vector<Node> cargs;
                 while (!is(TRBrace) && !is(TEnd)) {  // a trailing comma is allowed ([dcl.init] 1)
                     Node a;
-                    if (!parse_expr(1, &a)) return false;
+                    // An item that is itself a braced list (`return {true, {}};` for a struct with a std::string member,
+                    // AppRestart.hpp; Round 42, before "expected an expression") is kept for the constructor or member it
+                    // goes to, as in a declaration ([dcl.init.list] 3, [dcl.init.aggr] 4.2).
+                    if (is(TLBrace)) {
+                        if (!braced_arg(&a)) return false;
+                    } else if (!parse_expr(1, &a)) {
+                        return false;
+                    }
                     cargs.push_back(std::move(a));
                     if (!accept(TComma)) break;
                 }
@@ -1210,9 +1217,16 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
             if (!is(TRBrace)) {
                 do {
                     Node a;
-                    if (!parse_expr(1, &a)) return false;
+                    // An argument that is itself a braced list (`Ray r{{0, 0, 10}, {0, 0, -1}};` for Ray(const Vec3&,
+                    // const Vec3&), tests/test_edit_transform.cpp; Round 42, before "expected an expression") is kept
+                    // for the parameter it goes to, as in a call ([dcl.init.list] 3.7, [over.ics.list]).
+                    if (is(TLBrace)) {
+                        if (!braced_arg(&a)) return false;
+                    } else if (!parse_expr(1, &a)) {
+                        return false;
+                    }
                     ctor_args.push_back(std::move(a));
-                } while (accept(TComma));
+                } while (accept(TComma) && !is(TRBrace));
             }
             if (!expect(TRBrace, "'}'")) return false;
         } else if (!parse_call_args(&ctor_args)) {

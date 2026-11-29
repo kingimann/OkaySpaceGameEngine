@@ -97,7 +97,8 @@ std::string cxx_type(const Type& type, const std::vector<StructDef>* structs) {
 // The name part of a decorated name: "f@" for a function f, and the operator code for an operator function
 // ("??H" for operator+, from the public MSVC decoration table: ?4 = ?5 >> ?6 << ?7 ! ?8 == ?9 != ?A [] ?B
 // conversion ?C -> ?D * ?E ++ ?F -- ?G - ?H + ?I & ?K / ?L % ?M < ?N <= ?O > ?P >= ?Q , ?R () ?S ~ ?T ^ ?U |
-// ?V && ?W || ?X *= ?Y += ?Z -= ?_0 /= ?_1 %= ?_2 >>= ?_3 <<= ?_4 &= ?_5 |= ?_6 ^=). The result of an operator
+// ?V && ?W || ?X *= ?Y += ?Z -= ?_0 /= ?_1 %= ?_2 >>= ?_3 <<= ?_4 &= ?_5 |= ?_6 ^=, and ?2 new ?3 delete ?_U new[]
+// ?_V delete[]). The result of an operator
 // is "?" and the code, with no '@' after it.
 std::string name_part(const std::string& name) {
     if (name.compare(0, 8, "operator") != 0 || name.size() == 8) return name + "@";
@@ -110,6 +111,11 @@ std::string name_part(const std::string& name) {
         {"&=", "?_4"}, {"|=", "?_5"}, {"^=", "?_6"}};
     const std::string rest = name.substr(8);
     if (rest.compare(0, 5, " conv") == 0) return "?B";
+    // The allocation functions (Round 42; the same public table: ?2 new, ?3 delete, ?_U new[], ?_V delete[]).
+    if (rest == " new") return "?2";
+    if (rest == " delete") return "?3";
+    if (rest == " new[]") return "?_U";
+    if (rest == " delete[]") return "?_V";
     for (const auto& entry : table)
         if (rest == entry[0]) return entry[1];
     return name + "@";

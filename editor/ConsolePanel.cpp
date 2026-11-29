@@ -266,7 +266,7 @@ void DrawConsole() {
         }
         if (catSel < 0 || catSel >= (int)cats.size()) catSel = 0;
 
-        if (IconButton("##cclear", TbIcon::Clear, "Clear the console")) { ConsoleClear(); selectedSeq = ~0ull; }
+        if (IconButton("##cclear", Icon::Clear, "Clear the console")) { ConsoleClear(); selectedSeq = ~0ull; }
         ImGui::SameLine();
         const float catW = 128.0f;
         auto pillW = [&](int count) {
@@ -320,7 +320,7 @@ void DrawConsole() {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Merge identical messages into one row with a count");
         }
         ImGui::SameLine();
-        if (IconButton("##cmore", TbIcon::More, "Console options")) ImGui::OpenPopup("##conopts");
+        if (IconButton("##cmore", Icon::More, "Console options")) ImGui::OpenPopup("##conopts");
         if (ImGui::BeginPopup("##conopts")) {
             ImGui::MenuItem("Auto-scroll", nullptr, &autoScroll);
             ImGui::MenuItem("Clear on Play", nullptr, &g_clearConsoleOnPlay);

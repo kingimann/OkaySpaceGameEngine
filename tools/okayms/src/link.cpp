@@ -381,8 +381,17 @@ Result<std::vector<uint8_t>> link_libraries_impl(std::vector<ObjectFile> objects
         libs.push_back(library);
         taken.emplace_back(library->members.size(), 0);
         if (!library->path.empty()) lib_keys.insert(library_key(library->path));
+        // What each member defines: its own symbols, or for a member not read yet (read_archive_lazy) the archive's
+        // index. Each symbol's providers stay in member order (the first member that defines it is pulled).
+        std::vector<std::pair<size_t, std::string>> names;
         for (size_t mi = 0; mi < library->members.size(); ++mi)
-            for (const std::string& name : member_symbols(library->members[mi])) providers[name].push_back({li, mi});
+            if (!library->members[mi].pending)
+                for (const std::string& name : member_symbols(library->members[mi])) names.push_back({mi, name});
+        for (const auto& entry : library->index)
+            if (entry.second < library->members.size() && library->members[entry.second].pending) names.push_back({entry.second, entry.first});
+        std::stable_sort(names.begin(), names.end(),
+                         [](const std::pair<size_t, std::string>& a, const std::pair<size_t, std::string>& b) { return a.first < b.first; });
+        for (const auto& entry : names) providers[entry.second].push_back({li, entry.first});
         // Symbols that were missing may be in this library.
         for (const auto& item : unresolved) queue.push_back(item);
         unresolved.clear();
@@ -520,9 +529,20 @@ Result<std::vector<uint8_t>> link_libraries_impl(std::vector<ObjectFile> objects
         if (found != providers.end()) {
             for (const auto& at : found->second) {
                 if (taken[at.first][at.second]) continue;
-                taken[at.first][at.second] = 1;
                 const Archive& library = *libs[at.first];
                 const ArchiveMember& member = library.members[at.second];
+                if (member.pending) {
+                    // Read now (read_archive_lazy). The index said it defines the symbol; a member that cannot be read
+                    // or does not define it after all (an index entry for a common symbol) is not pulled for it.
+                    ArchiveMember& lazy = const_cast<ArchiveMember&>(member);
+                    decode_member(lazy);
+                }
+                if (!member.error.empty()) continue;
+                if (!member.is_import) {
+                    const std::vector<std::string> names = member_symbols(member);
+                    if (std::find(names.begin(), names.end(), want.first) == names.end()) continue;
+                }
+                taken[at.first][at.second] = 1;
                 const std::string lib_name = library.path.empty() ? std::string("library") : library.path;
                 log("pulled " + lib_name + "(" + member.name + ") for " + want.first + ", referenced by " + want.second);
                 if (member.is_import) {

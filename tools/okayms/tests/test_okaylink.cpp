@@ -22,6 +22,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -164,6 +165,23 @@ void test_mingw_static_library(Tally& tally) {
     // /VERBOSE names the member, the symbol it was pulled for and who wanted it; lib_b.o is never pulled.
     CHECK(tally, has(trace, "libsq.a(lib_a.o) for lib_square, referenced by " + m));
     CHECK(tally, !has(trace, "lib_b.o"));
+    // Round 3: okay-link reads archives lazily (read_archive_lazy): GNU ar's symbol index lists what each member defines,
+    // and a member's object is read only when it is pulled.
+    {
+        std::string error;
+        auto bytes = std::make_shared<const std::vector<uint8_t>>(okayms::read_file(g_dir + "/libsq.a", &error));
+        auto lazy = okayms::read_archive_lazy(bytes);
+        CHECK(tally, lazy.ok() && lazy.value.members.size() == 2 && !lazy.value.index.empty());
+        if (lazy.ok() && lazy.value.members.size() == 2) {
+            bool square_in_a = false;
+            for (const auto& entry : lazy.value.index) square_in_a = square_in_a || (entry.first == "lib_square" && entry.second == 0);
+            CHECK(tally, square_in_a);
+            CHECK(tally, lazy.value.members[0].pending && lazy.value.members[1].pending);
+            okayms::decode_member(lazy.value.members[0]);
+            CHECK(tally, !lazy.value.members[0].pending && lazy.value.members[0].error.empty() &&
+                             !lazy.value.members[0].object.symbols.empty() && lazy.value.members[1].pending);
+        }
+    }
     if (ours != 0) {
         std::fprintf(stderr, "  okay-link: %s\n", trace.c_str());
         return;

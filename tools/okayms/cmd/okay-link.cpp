@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -355,7 +356,7 @@ int run_job(Job& job) {
             }
         }
         std::string error;
-        const std::vector<uint8_t> bytes = read_file(path, &error);
+        std::vector<uint8_t> bytes = read_file(path, &error);
         if (!error.empty()) {
             fail(error);
             return 1;
@@ -366,14 +367,16 @@ int run_job(Job& job) {
             for (const std::string& seen : seen_libraries) repeated = repeated || seen == path;
             if (repeated && !whole) continue;
             seen_libraries.push_back(path);
-            auto archive = okayms::read_archive(bytes.data(), bytes.size());
+            // Members are read when the link needs them (round 3: a small program uses a part of the engine library).
+            auto archive = okayms::read_archive_lazy(std::make_shared<const std::vector<uint8_t>>(std::move(bytes)));
             if (!archive.ok()) {
                 fail(path + ": " + archive.error);
                 return 1;
             }
             if (whole) {
                 // GNU --whole-archive: every member that is an object is linked, needed or not.
-                for (const okayms::ArchiveMember& member : archive.value.members) {
+                for (okayms::ArchiveMember& member : archive.value.members) {
+                    okayms::decode_member(member);
                     if (member.is_import || !member.error.empty()) continue;
                     objects.push_back(member.object);
                     objects.back().origin = path + "(" + member.name + ")";

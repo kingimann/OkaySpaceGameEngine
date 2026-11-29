@@ -138,6 +138,7 @@
 #include "SignInGate.hpp"       // what the window may show before and after signing in (tested headless)
 #include "AuthForm.hpp"         // the welcome screen's fields, checks and plain-words errors (tested headless)
 #include "PageLayout.hpp"       // where the page toolbar, chips, card grids and listing cards go (tested headless)
+#include "HierarchyPanelModel.hpp"   // okaypanels::HierEllipsize: a small line cut to a width with "..." (the Account stat chips)
 #include "NewsHistory.hpp"      // What's New history (news.cfg)
 #include "AdminPage.hpp"        // reports, Admin > Reports, the Admin page, the ban banner
 #include "PublicProfilePage.hpp"   // public profiles: the page, showcase, social links table
@@ -14949,8 +14950,10 @@ int main(int argc, char** argv) {
                 hdl->AddText(ImVec2(px + UiPx(9.0f), py + UiPx(3.0f)), ImGui::GetColorU32(ImGuiCol_TextDisabled), count);
             }
             ImGui::Dummy(ImVec2(0, subtitle && *subtitle ? 11 : 13));
-            if (subtitle && *subtitle) {
+            if (subtitle && *subtitle) {   // wrapped at the page's edge (round 9: cut mid-word at 150% on Versions and Command line)
+                ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextDisabled("%s", subtitle);
+                ImGui::PopTextWrapPos();
                 ImGui::Dummy(ImVec2(0, 8));
             }
             ImGui::PushStyleColor(ImGuiCol_Separator, okaytheme::InkV(0.05f));
@@ -17177,37 +17180,57 @@ int main(int argc, char** argv) {
                         const int games = LibraryGameCount(scenes);
                         float cx = o.x + UiPx(24.0f), cy = o.y + heroH - UiPx(46.0f);
                         const float chipH = UiPx(34.0f);
-                        auto chip = [&](const char* big, const char* subText, float extraW) -> ImVec2 {
-                            const float bw = ImGui::CalcTextSize(big).x, sw = ImGui::CalcTextSize(subText).x;
-                            const float w = std::max(bw * 1.15f, sw) + UiPx(26.0f) + extraW;
-                            d->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + w, cy + chipH), okaytheme::Ink(10), 9.0f);
-                            const float bigH = ImGui::GetFontSize() * 1.1f, smallH = ImGui::GetFontSize() * 0.80f;
-                            const float ty0 = cy + (chipH - bigH - smallH) * 0.5f;
-                            d->AddText(ImGui::GetFont(), bigH, ImVec2(cx + UiPx(12.0f), ty0), cText, big);
-                            d->AddText(ImGui::GetFont(), smallH, ImVec2(cx + UiPx(12.0f), ty0 + bigH), cDim, subText);
-                            const ImVec2 at(cx, cy);
-                            cx += w + UiPx(8.0f);
-                            return at;
-                        };
+                        // The chips are measured first, then fitted to the card (okay::launcherlayout::FitChipRow): at a large UI scale
+                        // the row was wider than the card and the friend code ran off its right edge (round 9). A narrowed chip
+                        // keeps its big line and cuts its small one with "...".
+                        struct ChipSpec { std::string big, sub; float extra; };
+                        std::vector<ChipSpec> specs;
                         char b1[32], b2[32], b3[32], s1[48];
                         std::snprintf(b1, sizeof(b1), "Level %d", lvl);
                         std::snprintf(s1, sizeof(s1), "%d points", pts);
-                        const ImVec2 lc = chip(b1, s1, UiPx(60.0f));
-                        // level progress ring-bar inside the level chip
-                        const float bx = lc.x + UiPx(12.0f) + std::max(ImGui::CalcTextSize(b1).x * 1.15f, ImGui::CalcTextSize(s1).x) + UiPx(10.0f);
-                        d->AddRectFilled(ImVec2(bx, cy + chipH * 0.5f - UiPx(2.0f)), ImVec2(bx + UiPx(50.0f), cy + chipH * 0.5f + UiPx(2.0f)), okaytheme::Ink(24), 2.0f);
-                        d->AddRectFilled(ImVec2(bx, cy + chipH * 0.5f - UiPx(2.0f)), ImVec2(bx + UiPx(50.0f) * prog, cy + chipH * 0.5f + UiPx(2.0f)), acc(1.0f), 2.0f);
                         std::snprintf(b2, sizeof(b2), "%d", (int)achs.size());
-                        chip(b2, achs.size() == 1 ? "achievement" : "achievements", 0);
                         std::snprintf(b3, sizeof(b3), "%d", games);
-                        chip(b3, games == 1 ? "game in library" : "games in library", 0);
+                        specs.push_back({b1, s1, UiPx(60.0f)});
+                        specs.push_back({b2, achs.size() == 1 ? "achievement" : "achievements", 0.0f});
+                        specs.push_back({b3, games == 1 ? "game in library" : "games in library", 0.0f});
                         if (!codeFetched && g_acMutex && !acDemo) {
                             okay::thr::LockMutex(g_acMutex);
                             if (g_acReady) { myCode = g_acCode; codeFetched = true; }
                             okay::thr::UnlockMutex(g_acMutex);
                         }
+                        if (!myCode.empty()) specs.push_back({myCode, "friend code \xC2\xB7 click to copy", 0.0f});
+                        const float bigScale = 1.1f, smallScale = 0.80f, chipPad = UiPx(26.0f), chipGap = UiPx(8.0f);
+                        auto widthAt = [&](const std::string& s, float scale) { return ImGui::CalcTextSize(s.c_str()).x * scale; };
+                        std::vector<float> wantW, minW;
+                        for (const ChipSpec& c : specs) {
+                            const float bw = widthAt(c.big, bigScale), sw = widthAt(c.sub, smallScale);
+                            wantW.push_back(std::max(bw, sw) + chipPad + c.extra);
+                            minW.push_back(bw + chipPad + c.extra);
+                        }
+                        const std::vector<float> chipW = okay::launcherlayout::FitChipRow(wantW, minW, o.x + W - UiPx(24.0f) - cx, chipGap);
+                        std::size_t chipAt = 0;
+                        auto chip = [&](const ChipSpec& c) -> ImVec2 {
+                            const float w = chipAt < chipW.size() ? chipW[chipAt] : wantW[chipAt];
+                            ++chipAt;
+                            d->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + w, cy + chipH), okaytheme::Ink(10), 9.0f);
+                            const float bigH = ImGui::GetFontSize() * bigScale, smallH = ImGui::GetFontSize() * smallScale;
+                            const float ty0 = cy + (chipH - bigH - smallH) * 0.5f;
+                            const std::string sub = okaypanels::HierEllipsize(c.sub, w - chipPad - c.extra, [&](const std::string& s) { return widthAt(s, smallScale); });
+                            d->AddText(ImGui::GetFont(), bigH, ImVec2(cx + UiPx(12.0f), ty0), cText, c.big.c_str());
+                            d->AddText(ImGui::GetFont(), smallH, ImVec2(cx + UiPx(12.0f), ty0 + bigH), cDim, sub.c_str());
+                            const ImVec2 at(cx, cy);
+                            cx += w + chipGap;
+                            return at;
+                        };
+                        const ImVec2 lc = chip(specs[0]);
+                        // level progress bar inside the level chip, at its right end
+                        const float bx = lc.x + chipW[0] - UiPx(14.0f) - UiPx(50.0f);
+                        d->AddRectFilled(ImVec2(bx, cy + chipH * 0.5f - UiPx(2.0f)), ImVec2(bx + UiPx(50.0f), cy + chipH * 0.5f + UiPx(2.0f)), okaytheme::Ink(24), 2.0f);
+                        d->AddRectFilled(ImVec2(bx, cy + chipH * 0.5f - UiPx(2.0f)), ImVec2(bx + UiPx(50.0f) * prog, cy + chipH * 0.5f + UiPx(2.0f)), acc(1.0f), 2.0f);
+                        chip(specs[1]);
+                        chip(specs[2]);
                         if (!myCode.empty()) {
-                            const ImVec2 fc = chip(myCode.c_str(), "friend code \xC2\xB7 click to copy", 0);
+                            const ImVec2 fc = chip(specs[3]);
                             ImGui::SetCursorScreenPos(fc);
                             const float fw = cx - UiPx(8.0f) - fc.x;
                             if (ImGui::InvisibleButton("##copycode", ImVec2(fw, chipH))) { ImGui::SetClipboardText(myCode.c_str()); Toast("Friend code copied", 1); }
@@ -17772,7 +17795,9 @@ int main(int argc, char** argv) {
                     // The design picker and the person's options (shared/AppearanceUI.hpp, the same controls as the editor's
                     // Edit > Appearance). Changes apply at once here and in every other open program (appearance.json).
                     cardBegin("##sc_theme", "DESIGN");
+                    ImGui::PushTextWrapPos(0.0f);   // wrapped (round 9: cut mid-word at 150%)
                     ImGui::TextDisabled("Pick a design. Every program follows it: the launcher, the editor, the Script Editor, the browser and Visual Script.");
+                    ImGui::PopTextWrapPos();
                     ImGui::Dummy(ImVec2(0, 4));
                     if (okayappearance::DesignPicker(ImGui::GetContentRegionAvail().x)) DarkTheme();
                     cardEnd();

@@ -4,9 +4,10 @@
 >
 > **Status:** index, made 2026-11-20 when the docs were sorted into folders. Back to the [start page](../README.md).
 >
-> **Last checked:** 2026-11-20.
+> **Last checked:** 2026-11-29 (page list against the folder; `active_ragdoll.md` added).
 
 - [Custom character animations (keyframe clips)](animation.md): Custom character animations: keyframe clips, how they are made, played and blended.
+- [Active Ragdoll](active_ragdoll.md): A humanoid whose body is simulated: it follows its animation with joint muscles, keeps its balance, falls, lies still and gets up (internal record).
 - [Behavior trees](behavior_trees.md): NPC AI you author visually: a **behavior tree** decides what an NPC does every tick, a **blackboard** holds what it knows (its target, where it last saw it, its health), and the **Behavior Tree Runner** component plays the tree on an object...
 - [Build mode and logic links: let players build in your game](build_mode.md): Build mode lets players build while they play.
 - [Cameras, layers and tags](cameras.md): The camera upgrade, and layers, tags and the camera stack.

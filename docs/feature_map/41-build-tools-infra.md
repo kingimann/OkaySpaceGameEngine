@@ -8,7 +8,7 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 ## 41. Build, tools & infrastructure
 
 ### 41.1 CMake project layout and options
-- **System:** Build System - The CMake project, build scripts, small generator tools and pinned dependency versions that build everything.
+- **System:** Build System - Builds every program from the source code: the CMake project, build scripts, small generator tools and pinned dependency versions.
   Home: `cmake/`. Entry: `CMakeLists.txt`. Also called: CMake, build scripts, toolchain.
 - **What:** One CMake project builds everything: the engine library, the unit tests, the launcher, the player, the editor, the relay, the sandbox and examples, and the developer tools. Options turn parts on or off; defaults suit a plain developer build.
 - **Parts:**
@@ -16,7 +16,7 @@ where the files live and how they are wired. Nobody is touching it now apart fro
   - 41.1.2 Engine library - `engine/CMakeLists.txt` - `okay_engine` (alias `okay::engine`) built from an explicit source list (nothing is globbed, so a new `.cpp` must be added; all `engine/src` files are listed today); optional backends: libsodium, Steamworks, Photon; four network sources include `shared/` headers (ed25519, clock heartbeat, request builder, HMAC)
   - 41.1.3 Per-program files - `launcher/CMakeLists.txt`, `player/CMakeLists.txt`, `relay/CMakeLists.txt`, `sandbox/CMakeLists.txt`, `examples/CMakeLists.txt`, `tools/CMakeLists.txt`, `tests/CMakeLists.txt` - each makes its target and sets `bin/` as the output folder; `editor/CMakeLists.txt` and `okayui/CMakeLists.txt` are the editor's and OkayUI's
   - 41.1.4 Baked defaults - `CMakeLists.txt` - default account server URL and key (`OKAY_DEFAULT_ACCOUNT_URL`, `OKAY_DEFAULT_ACCOUNT_KEY`; read from `config/public-account.json`, -D and environment override), `OKAY_DEFAULT_VOICE_RELAY`, `OKAY_STEAM_APP_ID`, `OKAY_AC_TRUSTED_KEYS`, `OKAY_AC_PLAYER_TRUSTED_KEYS`, `OKAY_AC_HW_SALT` as compile definitions
-  - 41.1.5 SDL2.dll copy - `CMakeLists.txt` - on Windows builds a target that copies `SDL2.dll` beside the binaries unless static SDL is on
+  - 41.1.5 SDL2.dll copy - removed with SDL2 on 2026-11-27 (no third-party DLL is copied now)
   - 41.1.6 Relay target - `relay/CMakeLists.txt` - `okayspace-relay`, always built except for Emscripten (no raw UDP in browsers)
   - 41.1.7 Umbrella header and generated API page - `engine/include/Okay.hpp`, `docs/engine_api.md` - `<Okay.hpp>` pulls in most engine headers and must not expose `okay::Clock` (a program with its own `Clock` and `using namespace okay` broke `test_save_scene` once), so `Core/Clock.hpp`, `GameLoop`, `Countdown`, `TimeSnapshot` and `LoopConsole` are included directly and `ClockCursor::Take` takes numbers instead of a `Clock`; `docs/engine_api.md` is generated from the engine binding table by `test_vs_types` (`OKAY_WRITE_API_DOCS=1 ./tests/test_vs_types` rewrites it and the test fails when it is stale)
 - **Code:** `CMakeLists.txt`, `engine/CMakeLists.txt`, `launcher/CMakeLists.txt`, `player/CMakeLists.txt`, `relay/CMakeLists.txt`, `sandbox/CMakeLists.txt`, `examples/CMakeLists.txt`, `tools/CMakeLists.txt`, `tests/CMakeLists.txt`
@@ -25,10 +25,10 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Docs:** `README.md` (build section), `docs/release/packaging.md`
 - **Tests:** none (the CI jobs configure with these options, 18.3)
 - **Status:** Works - read the CMake files; CI configures five different option sets
-- **Open:** the default Supabase URL and publishable key are written in `CMakeLists.txt` (old map: remove; release CI deliberately doesn't override them); two similarly named switches, `OKAY_STATIC_SDL` (toolchain and root) and `OKAY_EDITOR_STATIC_SDL` (editor, launcher, player); the engine's explicit source list must be edited for every new file
+- **Open:** the default Supabase URL and publishable key are written in `CMakeLists.txt` (old map: remove; release CI deliberately doesn't override them); `OKAY_STATIC_SDL` keeps its old name although SDL2 left (the MinGW toolchain reads it to link everything statically; `OKAY_EDITOR_STATIC_SDL` is gone); the engine's explicit source list must be edited for every new file
 - **Related:** 18.1, 19.7, 41.2, 41.10
 - **Words:** CMake, CMakeLists.txt, options, OKAY_BUILD_*, configure, build type, engine library, okay::engine, source list, definitions, build tree
-- **Seen as:** "undefined reference" after adding a .cpp (not in the list); a target silently missing (SDL2 not found warning); an option has no effect
+- **Seen as:** "undefined reference" after adding a .cpp (not in the list); a target silently missing; an option has no effect
 - **Ask me like:** "which CMake flag builds the editor?", "add my new source file to the engine build"
 
 ### 41.2 CMake modules, Windows resources and toolchain
@@ -68,7 +68,7 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Open:** `launch.sh` and `launch.bat` say "update from GitHub, build, and run" but only build and run (stale comment); `build.sh` places `build/` in the repo root
 - **Related:** 18.1, 18.5, 41.1
 - **Words:** build.sh, build.bat, launch.sh, quick start, first build, scripts folder
-- **Seen as:** the first build fails for a missing SDL2; "launcher not found"
+- **Seen as:** the first build fails for a missing system library; "launcher not found"
 - **Ask me like:** "what is the fastest way to build and run the sandbox?"
 
 ### 41.4 Developer tools
@@ -91,7 +91,7 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Ask me like:** "regenerate the starter textures"
 
 ### 41.5 Server deployment kits
-- **System:** Relay
+- **System:** Relay Server
 - **What:** Ready-made ways to run the relay (which also serves voice calls) on a VPS, and the relay program itself.
 - **Parts:**
   - 41.5.1 Docker image - `deploy/voice-server/Dockerfile` - Debian bookworm build of `okayspace-relay` (no libsodium), runs as an unprivileged user, UDP 45100
@@ -112,8 +112,8 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Ask me like:** "deploy the relay on my server", "run the relay in Docker"
 
 ### 41.6 Supabase functions and SQL schema
-- **System:** Online Backend - The Supabase database tables and server functions behind accounts, chat, forums and updates.
-  Home: `supabase/`, `docs/sql/`. Entry: `supabase/functions/session-ticket/index.ts`. Also called: Supabase, database, SQL schema, edge functions. Fix: SQL schema in docs/sql/ and server functions in supabase/: move the schema under supabase/ (scripts and tests that read docs/sql/ change with it).
+- **System:** Server Database and Functions - The online database tables and server functions (on Supabase) behind accounts, chat, forums and updates.
+  Home: `supabase/`, `docs/sql/`. Entry: `supabase/functions/session-ticket/index.ts`. Also called: Online Backend, Supabase, database, SQL schema, edge functions. Fix: SQL schema in docs/sql/ and server functions in supabase/: move the schema under supabase/ (scripts and tests that read docs/sql/ change with it).
 - **What:** The server side of the online platform. SQL files run by hand in the Supabase SQL editor, plus one Edge function. There is no migration runner: each file is idempotent and says which files must have run first.
 - **Parts:**
   - 41.6.1 Edge function - `supabase/functions/session-ticket/index.ts` - issues session tickets (39.3), with `ticket.ts`, `make_key.ts` and `ticket_test.ts`
@@ -154,7 +154,7 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Ask me like:** "upload to Steam"
 
 ### 41.8 GitHub workflows and templates
-- **System:** CI
+- **System:** Automatic Checks (CI)
 - **What:** Everything under `.github/`: two workflows and a PR template. Nothing else (no Dependabot, CODEOWNERS or issue templates).
 - **Parts:**
   - 41.8.1 CI - `.github/workflows/ci.yml` - on push to main and every pull request; five jobs `build-and-test`, `sanitizers`, `windows-cross`, `windows-export`, `web-build`; a newer push cancels an older run of the same PR (18.3)
@@ -198,25 +198,25 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **System:** Build System
 - **What:** What the build needs and which versions are pinned, so surprises are findable.
 - **Parts:**
-  - 41.10.1 System libraries - SDL2 (system package; MinGW 2.30.9 fetched in CI and release; Emscripten's own port on the web), libsodium (system package, or MinGW prebuilt 1.0.20, optional)
+  - 41.10.1 System libraries - libsodium (system package, or the MinGW prebuilt 1.0.20 pinned in `scripts/libsodium-mingw.pin`; a release refuses to build without it); SDL2 left every program on 2026-11-27
   - 41.10.2 Fetched at configure time - nothing since 2026-11-27 (Dear ImGui, the last one, left with the editor's switch to OkayUI)
   - 41.10.3 Vendored single files - none left: `engine/third_party` is gone (ufbx was deleted on 2026-11-23; the stb image code earlier) and the editor's ImGuiColorTextEdit copy was deleted on 2026-11-23 (replaced by `OkayUI::CodeEdit`)
   - 41.10.4 Tool versions in CI - Emscripten 3.1.51, ubuntu-latest, ubuntu-22.04 for the Linux server, windows-latest for the export check
 - **Code:** `CMakeLists.txt`, `engine/CMakeLists.txt`, `launcher/CMakeLists.txt`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`
-- **API:** `SDL2_VERSION`
+- **API:** `scripts/libsodium-mingw.pin`, `scripts/fetch-libsodium-mingw.sh`
 - **Editor:** none
 - **Docs:** `docs/release/packaging.md`, `docs/status/THIRD_PARTY.md`, `docs/status/own_code_roadmap.md` (every third-party library is planned for removal, with criteria), `docs/platform/crypto_review_package.md`, `docs/platform/crypto_review_request.md`, `scripts/make_crypto_review_bundle.sh`
 - **Tests:** none
 - **Status:** Works - versions read from the CMake and workflow files
-- **Open:** the ImGui tag is duplicated in two files and must be changed together; configuring the editor or launcher needs network access (offline: point `FETCHCONTENT_SOURCE_DIR_IMGUI` at a checkout)
+- **Open:** none found for fetching (nothing is fetched at configure time since Dear ImGui left on 2026-11-27); libsodium stays (rule 18)
 - **Related:** 41.1, 18.3
-- **Words:** dependencies, SDL2, libsodium, ImGui, FetchContent, third_party, vendored, pinned version, emsdk
-- **Seen as:** configure fails offline; ImGui API mismatch after changing the tag
-- **Ask me like:** "which ImGui commit do we pin and where?"
+- **Words:** dependencies, libsodium, FetchContent, third_party, vendored, pinned version, emsdk
+- **Seen as:** configure fails for a missing libsodium
+- **Ask me like:** "which libsodium version do we pin and where?"
 
 ### 41.11 Own-stack dogfood switch and startup line
-- **System:** Replacement Switch - One switch that runs the engine with all our own replacements for third-party code turned on, to try them.
-  Home: `shared/OwnStack.hpp`, `shared/OwnSwitches.hpp`. Entry: `shared/OwnStack.hpp`. Also called: Own-Stack Switch, OKAY_OWN_STACK, own stack, dogfood switch, OwnSwitches.
+- **System:** Third-Party Replacement Switch - One switch that turns on all our replacements for third-party code at once, so they can be tried together.
+  Home: `shared/OwnStack.hpp`, `shared/OwnSwitches.hpp`. Entry: `shared/OwnStack.hpp`. Also called: Replacement Switch, Own-Stack Switch, OKAY_OWN_STACK, own stack, dogfood switch, OwnSwitches.
 - **What:** One switch builds and runs the engine with every own replacement we can safely try (own model readers, own HTTP client, own platform backend on Linux, OkayUI), and each program logs one line saying which parts are ours and which are third-party. Cryptography is never part of it.
 - **Parts:**
   - 41.11.1 Build switch - `CMakeLists.txt` - `-DOKAY_OWN_STACK=ON` sets every `OKAY_OWN_<FMT>` option (there is no `OKAY_OWN_FBX` any more: our FBX reader is the only one), the own platform backend as the default on Linux, and OkayUI as the launcher and editor default; `-DOKAY_OWN_STACK_CRYPTO_TEST=ON` (test builds only) adds `OKAY_OWN_CRYPTO`
@@ -240,11 +240,11 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 
 ### 41.12 Collaboration tooling (lanes, claims, find-existing, collision check, branch lint)
 - **System:**
-  - Collaboration Tools - Scripts that keep the three Claudes from doing the same work twice: lanes, claims, find-existing and branch lint. Code: `scripts/collab_lib.py`, `scripts/find_existing.py`, `scripts/collision_check.py`, `scripts/branch_lint.py`, `scripts/make_brief.py`, `scripts/work_board.py`, `.github/workflows/branch-lint.yml`
-    Home: `scripts/collab_lib.py`, `scripts/find_existing.py`, `scripts/collision_check.py`, `scripts/branch_lint.py`. Entry: `scripts/collab_lib.py`. Also called: lanes, claims, find_existing, collision check, branch lint.
+  - Lanes and Claims - Scripts that split the work between the Claudes and stop two of them doing the same job: lanes, claims, find-existing and branch checks. Code: `scripts/collab_lib.py`, `scripts/find_existing.py`, `scripts/collision_check.py`, `scripts/branch_lint.py`, `scripts/make_brief.py`, `scripts/work_board.py`, `.github/workflows/branch-lint.yml`
+    Home: `scripts/collab_lib.py`, `scripts/find_existing.py`, `scripts/collision_check.py`, `scripts/branch_lint.py`. Entry: `scripts/collab_lib.py`. Also called: Collaboration Tools, lanes, claims, find_existing, collision check, branch lint.
   - Duplicate Guard - Finds pasted code and new copies of shared helpers and fails CI when it finds them (`scripts/dup_lint.py`). Code: `scripts/dup_lint.py`, `scripts/dup_baseline.json`, `scripts/install_hooks.sh`, `.github/workflows/dup-scan.yml`, `docs/engine/shared_code.md`
     Home: `scripts/dup_lint.py`. Entry: `scripts/dup_lint.py`. Also called: dup_lint, duplicate check, copy-paste check.
-- **What:** The working agreement between the three Claudes (coordinator `claude/*`, Claude 2 `claude2/*`, Claude 3 `claude3/*`), made automatic: a lanes table with each lane's branch prefix, one claim format on issue #422, a search for what already exists, a collision report over all open branches, cheap checks on every branch push, a "How to try it" check on PRs and a brief builder that pastes the current rules into every agent brief.
+- **What:** The working agreement between the Claudes (coordinator `claude/*`, Claude 2 `claude2/*`, Claude 3 `claude3/*`; Claude 2 and 3 were out from 2026-11-27, Claude 2 back on 2026-11-29), made automatic: a lanes table with each lane's branch prefix, one claim format on issue #422, a search for what already exists, a collision report over all open branches, cheap checks on every branch push, a PR-body check ("Existing code" required; "How to try it" only a note since rule 4a) and a brief builder that pastes the current rules into every agent brief.
 - **Parts:**
   - 41.12.1 Agreement and lanes - `docs/process/collaboration.md`, `docs/lanes.json`, `docs/process/agent_brief_template.md`, `docs/process/claude3_start.md` - who owns which paths, the claim protocol, who merges and who releases, hand-over, the readiness checklist, the weekly dedupe audit
   - 41.12.2 Find existing - `scripts/find_existing.py` - ranked "Existing:" report (feature map, notes, code names, tests, examples, open branches, PRs, claims) to paste into a claim
@@ -290,8 +290,8 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Ask me like:** "which tests belong to the physics module?"
 
 ### 41.14 okay command line (with Git underneath)
-- **System:** Okay CLI - One program, `okay` (`okay.exe`), that makes, opens, plays, runs, builds and tests projects and keeps them in version control with the person's own Git.
-  Home: `tools/okay-cli/`. Entry: `tools/okay-cli/Cli.cpp`. Also called: okay, okay.exe, okay_cli, okay vc, command line, CLI, OKAY_BUILD_CLI, Command Line panel, CommandLinePanel, okay_cli_panel, CommandJob.
+- **System:** Okay Command Line - One command-line program, `okay` (`okay.exe`), that makes, opens, plays, builds and tests projects and saves their history with the person's own Git.
+  Home: `tools/okay-cli/`. Entry: `tools/okay-cli/Cli.cpp`. Also called: Okay CLI, okay, okay.exe, okay_cli, okay vc, command line, CLI, OKAY_BUILD_CLI, Command Line panel, CommandLinePanel, okay_cli_panel, CommandJob.
 - **What:** A command line for the engine: `okay new`, `open`, `play`, `run`, `build`, `test`, `info`, `doctor`, `help`, and `okay vc` (init, clone, status, save, resolve, history, undo, branch, switch, sync, remote, who) on top of the installed `git` program. It wraps what exists (project creation, the editor's flags, the player, okay_run, Build Game, SceneMerge, SceneDiff) instead of copying it. Messages are short plain sentences.
 - **Parts:**
   - 41.14.1 Commands and help - `tools/okay-cli/Cli.cpp` - one table of commands and their help; `okay::CommandLine` parses each command; `--project FOLDER` before the command (never taken from after it); the project is found upward from the current folder (`project.okayproj`, else `Assets/`)
@@ -300,7 +300,7 @@ where the files live and how they are wired. Nobody is touching it now apart fro
   - 41.14.4 Git underneath - `tools/okay-cli/Git.cpp`, `tools/okay-cli/Vc.cpp` - the only code that runs git: `okay vc init` writes a project-aware `.gitignore` (lines anchored to the project's top: the Build Settings output folder, `/build/`, `/.okay/` caches and per-person files, scene `.bak` copies) and a `.gitattributes` (scenes and prefabs merge and diff with the engine; pictures, sounds, video and models binary), refuses a project inside another repository unless `--separate` or `--outer`; `clone` joins a project; status grouped into scenes and prefabs, scripts, assets and project settings; save (refuses while a clash is not settled), history, undo (one file; the current copy is kept in `.okay/backups/undo` under its path and a number), branch, switch (refuses unsaved changes unless `--carry`), sync (fetch, merge, push to any Git remote; prints the clash list), who (this project, or `--global`)
   - 41.14.5 Scene merge and diff drivers - `okay vc merge-driver %O %A %B %P`, `okay vc diff-driver` - registered in `.git/config` by `okay vc init` and pointed at a stable okay (PATH, or the launcher-level Tools) by every `okay vc` command; both sides are upgraded with `SceneMigration` first, merged with `SceneMerge` (the result must load into a scratch scene); a real clash leaves the file unmerged and loadable, and lists every clash with both values in plain words and in `.okay/clashes/<file>.txt` (the words follow the person's side also in a rebase); a file that is not a scene is merged as text by `git merge-file`
   - 41.14.6 Settling clashes - `okay vc resolve <file> --mine | --theirs | --as-is` - merges again from git's three stored versions with every clash settled on the chosen side, keeping all changes that did not clash (a file that is not a scene is taken whole); `--as-is` keeps the file as fixed by hand
-  - 41.14.7 Building the engine itself - `tools/okay-cli/Engine.cpp` - `okay engine build [editor|launcher|player|all] [--debug] [--jobs N] [--clean] [--run] [--dir BUILD] [--source DIR] [--sdl2 DIR]` builds `OkayEngine.exe`, `OkaySpace.exe` and `OkaySpacePlayer.exe` from an engine checkout (found upward from the current folder by `project(OkaySpace` in `CMakeLists.txt`) with the same CMake options, targets and `<build>/bin` as `scripts/build-local.ps1` (the test checks the two agree; the .ps1 stays to build okay itself on a PC without it); cmake, ninja, g++/gcc, mingw32-make and Visual Studio (vswhere) are found by full path and passed to CMake; SDL2 is found in `--sdl2`, `SDL2_DIR`, the checkout's `third_party`, next to it, `C:\SDL2`, `C:\libs`, `C:\dev` or MSYS2, else the exact download is named; `--clean` deletes only a folder with `CMakeCache.txt`; `okay engine doctor` lists what is missing and where to get it
+  - 41.14.7 Building the engine itself - `tools/okay-cli/Engine.cpp` - `okay engine build [editor|launcher|player|all] [--debug] [--jobs N] [--clean] [--run] [--dir BUILD] [--source DIR]` (the old `--sdl2 DIR` is gone) builds `OkayEngine.exe`, `OkaySpace.exe` and `OkaySpacePlayer.exe` from an engine checkout (found upward from the current folder by `project(OkaySpace` in `CMakeLists.txt`) with the same CMake options, targets and `<build>/bin` as `scripts/build-local.ps1` (the test checks the two agree; the .ps1 stays to build okay itself on a PC without it); cmake, ninja, g++/gcc, mingw32-make and Visual Studio (vswhere) are found by full path and passed to CMake; SDL2 is found in `--sdl2`, `SDL2_DIR`, the checkout's `third_party`, next to it, `C:\SDL2`, `C:\libs`, `C:\dev` or MSYS2, else the exact download is named; `--clean` deletes only a folder with `CMakeCache.txt`; `okay engine doctor` lists what is missing and where to get it
   - 41.14.8 Project content - `tools/okay-cli/Content.cpp` - `okay project info | upgrade | settings [get|set]` (ProjectState's parser and writer, the stamp kept; the editor's `UpgradeJob` with its backup), `okay scene list | new | check | diff | info` (SceneValidator, SceneDiff, SceneSerializer, the asset references), `okay script run | check | new` (the engine's OkayScript VM from `CreateScriptVM`; `print` comes out on the terminal; `StarterScriptSource`), `okay vs list | check` (`okay::vs::ValidateGraphText`, what the editor's Problems button lists), `okay asset list [--type] | find | used-by | uses | import [--to]` (the Project panel's model `editor/ProjectBrowser.cpp` on AssetDatabase's graph; import copies under a free name and writes the `.okaymeta` with `EnsureMeta`)
   - 41.14.9 Help, completion and JSON - `tools/okay-cli/Cli.cpp` - `okay help` lists every command and sub-command in groups, one line each, from one table; `okay completion bash | powershell` prints a Tab-completion script made from the same table; `--json` on `info`, `vc status`, `project info`, the `list` commands and the `check` commands; `okay build --list-targets` (Build Settings' platforms, `bsm::PlatformName`) and `okay export` (`build --zip`)
   - 41.14.10 okay inside a window: the Command Line panel - `tools/okay-cli/CommandJob.cpp`, `tools/okay-cli/CommandInput.cpp`, `shared/CommandLinePanel.cpp` - `okaycli::RunInProcess` runs one command from its words in this program (the same `okaycli::Main`; `Io::sink` takes each message, nothing is printed, nothing exits; an exception becomes a problem line) with the project folder as `--project`; `okaycli::CommandJob` runs it on an `okay::thr` worker thread, hands the lines over once a frame, and Stop ends it at its next message (`Io::cancel` throws `Cancelled`) and stops a program it started (`Process.hpp` `AttachedOutput`: while set on the thread, `Run(..., capture = false)` starts the program as a `Child` with no console and streams its output); inside a host, git's merge driver is the `okay` program beside it, never the host. `CommandInput.hpp` holds the typed-line rules both windows share: words (no shell), `clear`, a leading "okay" dropped, Tab completion from the command table, the history, the output lines with their kinds. The panel (`okaycli::CommandLinePanel`, OkayUI only): the project's name, Stop, Copy (every line, to the host's clipboard) and Clear; the output with problems in red and the panel's notes dimmed, kept scrolled to the end; the choices when Tab finds several; the input line (Enter, Up / Down, Tab) and Run. Hosted in the editor as View > Panels > Command Line (`editor/OkayPanels.cpp` `DrawCommandLineOkayUI`, a dockable window; `okay_cli_panel` linked when it exists)
@@ -317,8 +317,8 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Ask me like:** "add a command to the okay CLI"; "save my project with okay vc save"
 
 ### 41.15 Engine automation commands and the MCP server
-- **System:** Automation - One table of commands that scripts, tests and AI agents run to work the engine and the editor (scenes, objects, components, undo, Play, modeling, UI, visual scripts, assets, builds), served over MCP by `okay mcp`.
-  Home: `engine/include/okay/Automation/`, `engine/src/Automation/`. Entry: `engine/include/okay/Automation/Automation.hpp`. Doc: `docs/engine/automation.md`. Also called: automation API, ops, op.list, op.run, operators, script.run, run a script, automation_call, Connect to Claude, MCP server, Model Context Protocol, okay mcp, okay automation, JSON-RPC, tools/list, tools/call, Automation Link, editor link, EditorHost, LinkServer, McpServer, OKAY_AUTOMATION_LINK_FILE.
+- **System:** Automation Commands - One list of commands that scripts, tests and AI helpers use to drive the engine and the editor (scenes, objects, undo, Play, modeling, assets, builds), also offered to AI tools by `okay mcp`.
+  Home: `engine/include/okay/Automation/`, `engine/src/Automation/`. Entry: `engine/include/okay/Automation/Automation.hpp`. Doc: `docs/engine/automation.md`. Also called: Automation, automation API, ops, op.list, op.run, operators, script.run, run a script, automation_call, Connect to Claude, MCP server, Model Context Protocol, okay mcp, okay automation, JSON-RPC, tools/list, tools/call, Automation Link, editor link, EditorHost, LinkServer, McpServer, OKAY_AUTOMATION_LINK_FILE.
 - **What:** Every command has a name (`scene.hierarchy`), a plain summary, a parameter schema (JSON Schema for MCP), a result shape, error codes and flags, and calls the system that already does the work. Edits are one step of the editor's own Undo history. `okay mcp` serves the table to an MCP client over stdio, headless or in front of a running editor (View > Automation Link); `okay automation list | describe | call | run | link` runs it from scripts.
 - **Parts:**
   - 41.15.1 The table - `Automation/Automation` - `Registry` (sorted by name; a name or MCP tool name used twice is refused), `Command`, `Param` types (string, number, integer, boolean, vec3, object, array, any; options and defaults), `Registry::Run` checks the parameters against the schema and refuses editor-only commands without the editor and edits while playing; every engine error and C++ exception becomes `{code, message, details}` (unknown_command with similar names, invalid_params, not_found, ambiguous, refused, unavailable, failed, internal); `Host::BeginEdit` / `EndEdit` bracket each Undoable command; `AddProvider` lets a system add its commands where its code lives
@@ -341,3 +341,27 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 - **Words:** automation, MCP, Model Context Protocol, AI agent, Claude, JSON-RPC, okay mcp, okay automation, tools, scripting the editor, remote control, headless editor, screenshot, Automation Link
 - **Seen as:** I want an AI agent to build my level; I want a script to drive the editor; okay mcp does not see my open editor
 - **Ask me like:** "add an automation command for the Timeline"; "let Claude operate the editor"
+
+### 41.16 Our own build tool and compilers (off, not used by the engine yet)
+- **System:**
+  - Build Tool (okay-build) - Our own program that builds the engine from a build list, meant to replace CMake and Ninja one day. Code: `tools/okaybuild/`
+    Home: `tools/okaybuild/`. Entry: `tools/okaybuild/okay-build.cpp`. Doc: `docs/platform/own_build_plan.md`. Also called: okay-build, okaybuild, build.okay, own build tool, CMake replacement, Ninja replacement.
+  - C and C++ Compiler (okay-cc) - Our own compiler that turns C and part of C++ into 64-bit PC programs, meant to replace GCC and Clang one day. Code: `tools/okaycc/`
+    Home: `tools/okaycc/`. Entry: `tools/okaycc/src/main.cpp`. Doc: `docs/platform/own_compiler_plan.md`. Also called: okay-cc, okaycc, own compiler, GCC replacement, Clang replacement.
+  - Windows Compiler (okay-ms) - Our own compiler, linker and library tool that read the same options as Microsoft's tools and make Windows programs, meant to replace MSVC one day. Code: `tools/okayms/`
+    Home: `tools/okayms/`. Entry: `tools/okayms/cmd/okay-cl.cpp`. Doc: `docs/platform/own_msvc_plan.md`. Also called: okay-ms, okayms, okay-cl, okay-link, okay-lib, MSVC replacement, own MSVC.
+- **What:** Three tools of our own, written from language standards, object-file and CPU manuals (CLAUDE.md rule 24a): a build tool, a C and C++ compiler, and a compiler, linker and librarian for Windows. They stay out of CMake, CI and releases, and nothing in the engine depends on them, until the owner says so.
+- **Parts:**
+  - 41.16.1 Build tool - `tools/okaybuild/okay-build.cpp`, `tools/okaybuild/cmake_reader.hpp` - one program and one build list format (`build.okay`): plans the steps, rebuilds only what changed, caches compiles, runs steps in parallel, and reads CMake projects
+  - 41.16.2 C and C++ compiler - `tools/okaycc/src/`, `tools/okaycc/include/`, `tools/okaycc/lib/` - lexer, preprocessor, parser, type checker, x86-64 code and object files for a C subset and a growing C++ subset
+  - 41.16.3 Windows compiler, linker and librarian - `tools/okayms/cmd/`, `tools/okayms/src/`, `tools/okayms/stdinc/`, `tools/okayms/runtime/` - `okay-cl`, `okay-link` and `okay-lib` with our own standard headers; measured by compiling the engine's files (`survey.sh`)
+- **Code:** `tools/okaybuild/`, `tools/okaycc/`, `tools/okayms/`
+- **Editor:** none
+- **Docs:** `docs/platform/own_build_plan.md`, `docs/platform/own_compiler_plan.md`, `docs/platform/own_msvc_plan.md`
+- **Tests:** none in ctest; each tool's own `build.sh` builds it and runs its own checks (`tools/okaybuild/test_okaybuild.cpp`, `tools/okaycc/tests/`, `tools/okayms/tests/`)
+- **Status:** Partial - each tool works for part of the job and is tested by its own script; none of them is used to build the engine or the releases yet
+- **Open:** okay-build does not build the whole engine and its tests yet; okay-cc covers only part of C++; okay-ms still fails on some engine files (see the plan's newest round); none is in CI
+- **Related:** 41.1, 41.2, 41.10
+- **Words:** okay-build, okaybuild, okay-cc, okaycc, okay-ms, okayms, okay-cl, okay-link, okay-lib, own compiler, own build tool, replace CMake, replace Ninja, replace GCC, replace Clang, replace MSVC, compiler survey
+- **Seen as:** I want to build without CMake; which engine files does our compiler not compile yet
+- **Ask me like:** "work on 41.16.3, make the next engine file compile with okay-ms"

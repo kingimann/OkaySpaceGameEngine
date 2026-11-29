@@ -4,7 +4,7 @@
 >
 > **Status:** combined on 2026-11-20 from 2 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-20, paths and links against main.
+> **Last checked:** 2026-11-29 (code map paths and test names; the audit text was not re-checked).
 
 ## Contents
 
@@ -87,9 +87,9 @@ The graph file stores the type, not the title, so every saved graph loads unchan
 | File | What |
 |---|---|
 | `editor/VisualScriptGuide.hpp` | Pure functions (no ImGui): `VsPlainLine`, `VsPinExample`, `VsPinTip`, `VsPinNeedsInput`, `VsMissingHint`, `VsNextSteps`, `VsHelpCardFor`, `VsTryGraph`, `VsIntentFor`. Written from this page, from the node tables and from `PinCompatible`. |
-| `editor/VisualScriptGuideDraw.hpp` | Paints the card, the chips and the Try button. |
+| `shared/VisualScriptAppAids.cpp` | Paints the card, the chips and the Try button (the OkayUI Visual Script app; `editor/VisualScriptGuideDraw.hpp` is gone). |
 | `editor/VisualScriptNames.hpp` | The 8 renames are rows of `kVsNames`, the one title table; the older names are in each row's search words. (Until 2026-11 they were a second table, `kVsPlainRenames` in `VisualScriptPlain.hpp`, that overrode it.) |
-| `editor/VisualScriptEditor.hpp`, `VisualScriptPalette.hpp` | Wire all of the above into the node, the pin tips and the Add Node list. |
+| `shared/VisualScriptAppCanvas.cpp`, `shared/VisualScriptAppFields.cpp`, `editor/VisualScriptPaletteModel.hpp` | Wire all of the above into the node, the pin tips and the Add Node list (they replaced `editor/VisualScriptEditor.hpp` and `VisualScriptPalette.hpp`). |
 | `tests/test_vs_guide.cpp` | Runs the checks below over every node in the list. |
 
 Everything here is our own code, written from the node tables in this repository. No outside code, text or assets.

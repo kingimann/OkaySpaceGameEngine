@@ -155,6 +155,26 @@ inline void PlaceHeader(HeaderSplit& h, float availW, float leftH, float rightW,
     }
 }
 
+/// A row of chips that has to stay inside `availW` (the Account hero's stat chips: level, achievements, games, friend code).
+/// Each chip wants `want[i]` and can give up width down to `minW[i]` (its big line and padding; the small line under it is
+/// then cut with "..."). When the row is too wide, every chip gives up the same share of what it can spare. Returns the widths.
+inline std::vector<float> FitChipRow(const std::vector<float>& want, const std::vector<float>& minW, float availW, float gap) {
+    std::vector<float> w = want;
+    float total = want.empty() ? 0.0f : gap * (float)(want.size() - 1), spare = 0.0f;
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        total += want[i];
+        spare += std::max(0.0f, want[i] - (i < minW.size() ? minW[i] : want[i]));
+    }
+    const float over = total - availW;
+    if (over <= 0.0f || spare <= 0.0f) return w;
+    const float share = std::min(1.0f, over / spare);   // the same share of every chip's spare width
+    for (std::size_t i = 0; i < w.size(); ++i) {
+        const float lo = i < minW.size() ? std::min(minW[i], want[i]) : want[i];
+        w[i] = std::floor(want[i] - (want[i] - lo) * share);
+    }
+    return w;
+}
+
 // ---- Foldable side panels (the launcher sidebar, Servers' channel list, Forums' sections) ------------------------------------
 /// A page's side panel: beside the content when there is room and it is not folded; on a narrow page (`availW` below
 /// `narrowBelow`) it is never beside the content and opens over it instead (`overlay`, when the person asked for it).

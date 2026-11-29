@@ -13,8 +13,8 @@ networking pull requests (net plan 5a to 5e, anti-cheat phases 1 to 5, hardening
 - **System:**
   - Networking - Sends game state between players over the internet: packets, sync, prediction, remote calls and networked players. Code: `Net/UdpSocket`, `Net/Packet`, `Net/SecureChannel`, `Net/NetChannels`, `Net/NetTransport`, `Net/NetworkManager`
     Home: `engine/include/okay/Net/`, `engine/src/Net/`. Entry: `engine/include/okay/Net/NetworkManager.hpp`. Also called: NetworkManager, multiplayer, netcode, replication, RPC, SyncVar.
-  - Cryptography - Hashing, signing and encryption (SHA-256, ChaCha20-Poly1305, X25519, Ed25519) for network traffic, accounts and file checks; libsodium stays the default until an outside review (CLAUDE.md rule 18). Code: `Crypto/Crypto`, `Crypto/Sha256`, `Net/NetCrypto`, `engine/src/Crypto/*.cpp`
-    Home: `engine/include/okay/Crypto/`, `engine/src/Crypto/`. Entry: `engine/include/okay/Crypto/Crypto.hpp`. Also called: okay::crypto, own crypto, OKAY_OWN_CRYPTO, libsodium, Sha256, ChaCha20.
+  - Cryptography - Locks network traffic so others cannot read or change it, and signs and checks files and accounts; libsodium stays the default until an outside review (CLAUDE.md rule 18). Code: `Crypto/Crypto`, `Crypto/Sha256`, `Net/NetCrypto`, `engine/src/Crypto/*.cpp`
+    Home: `engine/include/okay/Crypto/`, `engine/src/Crypto/`. Entry: `engine/include/okay/Crypto/Crypto.hpp`. Also called: okay::crypto, own crypto, OKAY_OWN_CRYPTO, libsodium, Sha256, ChaCha20, signing, hashing.
 - **What:** The UDP layer under all multiplayer: sockets, byte packets that are split when large, authenticated encryption with libsodium (or, opt-in and unreviewed, our own okay::crypto), and two per-channel delivery modes on top of plain UDP (reliable ordered, and unreliable where only the newest counts).
 - **Parts:**
   - 16.1.1 UDP socket and endpoints - `Net/UdpSocket` - non-blocking UDP, an `Endpoint` (IPv4 address and port) that can key a table, wait-until-readable for the relay loop
@@ -63,22 +63,21 @@ networking pull requests (net plan 5a to 5e, anti-cheat phases 1 to 5, hardening
 
 ### 16.3 Snapshots and sync, interest
 - **System:** Networking
-- **What:** How object state reaches other peers: the drop-in Network Sync component, shared ids and variables, quantized binary delta snapshots, culling by distance, and an ECS world with replication built in.
+- **What:** How object state reaches other peers: the drop-in Network Sync component, shared ids and variables, quantized binary delta snapshots, and culling by distance. (The separate ECS world with replication, `ECS/NetWorld`, was removed on 2026-11-22 with the rest of `okay::ecs`.)
 - **Parts:**
   - 16.3.1 Network Sync - `Components/NetworkSync` - put it on any object and its position and rotation replicate; authority Host, Mine or Manual; same `netId` on every peer; "Players can claim it" for shared objects like a ball
   - 16.3.2 NetworkObject, NetworkTransform, SyncVar - `Components/NetworkObject` - shared id plus owner, named RPCs "<netId>/<name>", a one-string synced field; sits on the same NetworkManager calls
   - 16.3.3 Binary delta snapshots - `Net/NetDelta` - poses in millimetres, quaternions in 15 bits per component, sent as changes from the baseline the receiver acknowledged; `binarySnapshots` is on by default
   - 16.3.4 Interest management - `Net/NetworkManager` - `interestRadius` sends a client only peers and owned objects near its avatar (grid cell plus radius); 0 = everyone in the room
-  - 16.3.5 ECS replication - `ECS/NetWorld`, `ECS/NetWorldSync` - an ECS `World` with networking built in, and a `WorldReplicator`
-- **Code:** `Components/NetworkSync`, `Components/NetworkObject`, `Net/NetDelta`, `ECS/NetWorld`, `ECS/NetWorldSync`
-- **API:** `NetworkSync` (component), `NetworkObject`, `NetworkTransform`, `SyncVar`, `NetworkManager::RegisterSync`, `syncRate`, `binarySnapshots`, `interestRadius`, `ecs::NetWorld`, `WorldReplicator`
+- **Code:** `Components/NetworkSync`, `Components/NetworkObject`, `Net/NetDelta`
+- **API:** `NetworkSync` (component), `NetworkObject`, `NetworkTransform`, `SyncVar`, `NetworkManager::RegisterSync`, `syncRate`, `binarySnapshots`, `interestRadius`
 - **Editor:** Inspector: Network Sync (authority, id, claimable), Add Component menu; Net panel shows bytes per object (16.13); `interestRadius` has no inspector field
 - **Docs:** `docs/online/multiplayer.md`
-- **Tests:** `net_sync`, `net_aoi`, `net_interp`, `net_anim_actions`, `ecs`, `ecs_commands`
+- **Tests:** `net_sync`, `net_aoi`, `net_interp`, `net_anim_actions`
 - **Status:** Works - transform replication, interest culling and the delta path are exercised by `net_sync`, `net_aoi`, `net_interp`; read `SendSnap` and `OnSnapDelta` in NetworkManagerSync.cpp
-- **Open:** the old map listed "Delta snapshots" as open, but they exist and are on by default; no test names `NetDelta` or `QPose` directly; PR #571 (merged after this map was started) gave `ECS/NetWorld.hpp` delta snapshots against the newest acknowledged tick, a command buffer and `docs/engine/ecs.md`; the header's top comment still says "full-state snapshots", and the `ecs_commands` test covers the new code
+- **Open:** no test is named after `NetDelta`; `QPose` is checked in `net_fuzz`, `net_multiplayer_fixes` and `bughunt_round3`
 - **Related:** 16.2, 16.8, 1.9, 16.13
-- **Words:** NetworkSync, netId, authority, snapshot, delta snapshot, quantized, baseline, ack, interest management, area of interest, culling, syncRate, NetWorld, WorldReplicator, replicate, SyncVar, claimable
+- **Words:** NetworkSync, netId, authority, snapshot, delta snapshot, quantized, baseline, ack, interest management, area of interest, culling, syncRate, replicate, SyncVar, claimable
 - **Seen as:** an object moves on the host but not on clients; two players see different object positions; too much bandwidth with many objects; a far-away player still pops in; a shared ball is owned by nobody
 - **Ask me like:** "make this platform move the same on every client", "only send players who are within 50 units"
 
@@ -292,8 +291,8 @@ networking pull requests (net plan 5a to 5e, anti-cheat phases 1 to 5, hardening
 - **Ask me like:** "turn on 120 ms lag with 5 percent loss in the editor"
 
 ### 16.14 Relay server (NAT traversal)
-- **System:** Relay - A small server that connects players behind home routers to each other.
-  Home: `engine/include/okay/Net/RelayServer.hpp`, `engine/include/okay/Net/RelayProtocol.hpp`. Entry: `engine/include/okay/Net/RelayServer.hpp`. Also called: relay server, NAT traversal, RelayProtocol.
+- **System:** Relay Server - A small server program (`okayspace-relay`, in `relay/`) that connects players behind home routers to each other.
+  Home: `engine/include/okay/Net/RelayServer.hpp`, `engine/include/okay/Net/RelayProtocol.hpp`. Entry: `engine/include/okay/Net/RelayServer.hpp`. Also called: Relay, okayspace-relay, relay program, relay/, NAT traversal, RelayProtocol.
 - **What:** A small program players behind home routers meet at: both connect out to it, share a code, and it forwards datagrams by slot without reading them. It is exposed to the internet, so it caps and trusts nothing. Also carries voice (16.7).
 - **Parts:**
   - 16.14.1 Relay protocol - `Net/RelayProtocol` - outer frames Hello (0x90), Welcome, Data, Bye, Refused, Cookie, PeerAddr (0x96), DirectAllow (0x97, host to relay: the players its game accepted, with its host key), and the peer-to-peer Punch (0x98); versions 1 to 5 (4 adds the welcome nonce; 5 adds the hello flag byte `RelayHelloDirect`, PeerAddr, DirectAllow and the host's successor key); little-endian throughout; the relay strips its header so inner messages are untouched; hello and welcome are built and checked in `Net/RelayHello.hpp` (also `ParseRelayPeerAddr`, `BuildRelayDirectAllow`, `BuildRelayPunch`)

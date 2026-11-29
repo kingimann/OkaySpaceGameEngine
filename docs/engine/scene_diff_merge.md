@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `engine/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (paths, links, test names, `OKAY_` variables and the names in backticks checked against the tree; the text itself was not re-read against the code).
 
 Engine-side libraries that let version control work with scene (`.okayscene`) and
 prefab (`.okayprefab`) files. There is no editor window and no command-line tool yet;

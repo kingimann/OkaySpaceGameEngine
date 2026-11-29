@@ -4,7 +4,19 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `ui/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (repo paths against main; sections 0 to 32 are a dated log and were not rewritten).
+>
+> **Reading the older sections (checked 2026-11-29).** Dear ImGui left the repository on 2026-11-27 (section 33), and the UI toolkit
+> (OkayUI) is the only UI code of the launcher and the editor. Files that sections 0 to 32 name for hosting OkayUI inside Dear ImGui,
+> for the Dear ImGui reference bodies or for comparing against them no longer exist; sections 33, 35 and 36 list them as deleted:
+> `editor/OkayUIHost*.cpp`, `editor/EditorPanelViews.cpp`, `shared/OkayUIImGuiEmbed.hpp`, `shared/OkayUIHostImGui.hpp`,
+> `shared/OkayUIHostMode.hpp`, `shared/OkayUIHostState.hpp`, `shared/ImGuiPainterRenderer.hpp`, `shared/OkayUIImGuiBackendShim.cpp`,
+> `okayui/probe/backends/`, `shared/OkayUIBackend.hpp` (with `tests/test_ui_backend.cpp`), `shared/InspectorFieldsModel.hpp`, the
+> `*_imgui` tests, `tests/test_okayui_host_layering.cpp`, `okayui/tests/test_okayui_inspector.cpp` and its `Inspector*Fixtures.hpp`, and
+> the picture tools `tests/modeling_*_shot.cpp`, `tools/project_menu_shots.cpp`, `tools/input_shots.*`. Also gone, not listed in
+> those sections: the SDL renderer host of section 7.8 (`okayui/include/okay/UI/OkayUIRenderSDL.hpp`,
+> `okayui/render/OkayUIRender_SDL.cpp`, `okayui/tests/test_okayui_render_sdlhost.cpp`; the renderers left are D3D11, GL, Painter and
+> Soft in `okayui/render/`), `editor/VsIdeCanvas.hpp`, `tests/okayui_compare_rig.hpp`, and `docs/images/` (rule 4b).
 
 Part of the plan in `docs/status/own_code_roadmap.md` (Dear ImGui row). Section 4 holds the current HAVE and GAP table by feature family and what each gap-closing step built (sections 4.2 to 4.36); sections 1 and 3 are the earlier per-function audit (rows closed since are marked "Done in step 1").
 
@@ -3864,7 +3876,39 @@ the same three scales. Pictures are outside the repository.
 
 **Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU.
 
-## 40. Moving dock tabs: no empty area, no lit line left behind (owner's report on v2.904.0.361, 2026-11-29)
+## 40. Round 9: the editor's text at 150%, text drawn before its atlas grows (2026-11-28)
+
+| Item | What was wrong | Change | Test |
+|---|---|---|---|
+| At 150% most of the editor's text was faint (software painter) or not drawn (OpenGL); round 8 found it, section 39 | the painter keeps one texture per font face (`okay::platform::Painter::FontAtlas`), shared by OkayUI's `FrameDrawer` and the engine's own UI text (`engine/src/UI/UIRenderer.cpp`). The engine text sets that texture's colour and alpha mod to its text colour and leaves them; `FrameDrawer` then drew OkayUI's text through the leftover mod. At 150% both draw with the same face (Roboto baked at 24 px); at 100% and 125% OkayUI's text comes from its own prebuilt atlas, so it did not show | `FrameDrawer` sets a font texture's colour and alpha mod to white before drawing with it: OkayUI's text is tinted by its vertex colours only | `okayui_painter` "a font texture's leftover mod" (2.4% of the picture changed before); in the running editor at 150% (Xvfb, OpenGL and software painter) the text is drawn |
+| The first frame that draws a new size or new letters drew the earlier text of that frame from the wrong place | text drawn with a TrueType face divides each glyph's pixel corners by the face's atlas size at that moment; a later string that bakes new glyphs can make the atlas bigger (wider, then taller; glyphs keep their pixel spot) | each run of such text notes its vertices and the atlas size it used (`noteFontRun`); before the overlay is merged at the end of the frame, runs whose atlas grew have their texture coordinates rescaled (`fixFontRuns`). The places that take the vertex batch back (a hidden window's measuring pass, `EndCapture`, a discarded tooltip) forget the notes past that point (`fontRunsRewind`) | `okayui_windows` `TestTextBeforeAtlasGrowth` (5909 pixels differed between the first and second frame before) |
+
+**Audit (Linux, Xvfb 1280 x 800, the own platform backend, OpenGL on Mesa's software rasteriser and the software painter).**
+The editor at 150% (OpenGL and the software painter): every label is drawn after the fix. The launcher's 18 pages after sign-in
+(the demo user, `OKAY_UI_DEMO_USER`, `OKAY_UI_DEMO_TAB`) at 100%, 125% and 150%: at 150% six places ran past the right edge and
+were fixed in the launcher (below); 100% and 125% were clean before and after.
+
+| Launcher place at 150% | What was wrong | Change |
+|---|---|---|
+| Account: the hero's stat chips | the row was wider than the card; the friend code ran off it | measured first and fitted with `okay::launcherlayout::FitChipRow` (`launcher/PageLayout.hpp`); a narrowed chip cuts its small line with "..." (`okaypanels::HierEllipsize`); `test_launcher_page_layout` failed first |
+| Versions, Command line: the page description | `sectionHeader` drew it on one line, cut mid-word | wrapped at the page's edge |
+| Settings > Appearance: the design note | one line, cut mid-word | wrapped |
+| Admin: the sub-tabs | one hand-drawn row past the page | `okay::launcherlayout::Flow`: a second row |
+| Multiplayer: the header, party card, friend rows, match bar, server buttons | fixed offsets (`right - 566`, `- 290`, `- 360`, `- 236`, `- 410`) and two unscaled button sizes | the rows are placed by their `FitButtonW` widths (`okl::ButtonRowW`, `launcher/NavIcons.hpp`); the header goes under the title when it does not fit (`SplitHeader`) |
+
+The launcher's wrap and placement changes have no unit test of their own (they are drawing code inside the page functions); they
+were checked by pictures before and after at the three scales. Fixed offsets that place only short labels or counters were left
+(`launcher/main.cpp` lines with `GetContentRegionMax().x - 70 .. - 250`).
+
+Also in this round, asked by the owner: the Script Editor, Visual Script and Browser programs carry the OkaySpace icon on their window
+(`okayuihost::platform::OpenWindow` calls `okay::SetAppIcon`; test `program_window_icon`, failed first) and in their Windows exe
+(`okay_win_version(... ICON ...)`, unverified until the Windows build); the Visual Script window's Add Block list is the Blocks tab
+of its right pane, which is roomier (feature map 14.1.12).
+
+**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU. `EndCapture` hands out its vertices before the
+end of the frame, so captured text drawn before a growth in the same frame is not rescaled (the next frame is right).
+
+## 41. Moving dock tabs: no empty area, no lit line left behind (owner's report on v2.904.0.361, 2026-11-29)
 
 The owner's picture: after a tab was dragged to another pane, the bottom row kept an empty area with a bare tab strip, and a purple
 (accent) line stayed lit. Written from our own dock code (`okayui/src/OkayUIDock.cpp`, `OkayUIDockLayout.cpp`); nothing copied.

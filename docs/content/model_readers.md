@@ -4,7 +4,7 @@
 >
 > **Status:** combined on 2026-11-20 from 38 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-20, paths and links against main.
+> **Last checked:** 2026-11-29 (paths and links against main; every `OKAY_OWN_<FMT>` default against `CMakeLists.txt`, marked on each section's Status line; FBX ufbx lines; the `docs/own_*` names are only the pages' old names).
 >
 > **2026-11-24: Assimp is deleted** (branch `claude/no-assimp-1`). These readers are now the only model readers, every one ON by
 > default except the Nendo seam. Where a section below says "Assimp stays the fallback", "off by default" or "before it can become
@@ -60,7 +60,7 @@
 
 *Was `docs/own_3ds_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default.** Assimp (when the build has it, `OKAY_USE_ASSIMP`) is still the only other reader of `.3ds`. Without Assimp and without switching ours on, a `.3ds` file does not import. Nothing was removed. This is the "write the 3DS reader" step of `docs/status/own_code_roadmap.md`.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default.** Assimp (when the build has it, `OKAY_USE_ASSIMP`) is still the only other reader of `.3ds`. Without Assimp and without switching ours on, a `.3ds` file does not import. Nothing was removed. This is the "write the 3DS reader" step of `docs/status/own_code_roadmap.md`.
 
 ### What it is
 
@@ -148,7 +148,7 @@ The default stays off until: the reader has been run on files from more than one
 
 *Was `docs/own_3mf_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default.** Assimp (when the build has it, `OKAY_USE_ASSIMP`) is still the only other reader of `.3mf`. Without Assimp and without switching ours on, a `.3mf` file does not import. Nothing was removed. This is the first of the five readers (3MF, AMF, X3D, DXF, LWO) that the "drop-the-rest" step of `docs/status/own_code_roadmap.md` needed before Assimp can go.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default.** Assimp (when the build has it, `OKAY_USE_ASSIMP`) is still the only other reader of `.3mf`. Without Assimp and without switching ours on, a `.3mf` file does not import. Nothing was removed. This is the first of the five readers (3MF, AMF, X3D, DXF, LWO) that the "drop-the-rest" step of `docs/status/own_code_roadmap.md` needed before Assimp can go.
 
 ### What it is
 
@@ -216,7 +216,7 @@ Each is also reported in `ImportedModel::notes` where the file has it:
 
 *Was `docs/own_ac3d_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_AC3D`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of AC3D files. Nothing was flipped.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_AC3D`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of AC3D files. Nothing was flipped.
 
 ### What it is
 
@@ -268,7 +268,7 @@ Unverified: `rot` on a real file (none in the tree has one; the convention `p' =
 
 *Was `docs/own_amf_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_AMF`, same rules as `docs/content/model_readers.md`, which also describes the shared XML and zip readers and their limits). Assimp (when built) is still the only other reader of `.amf`.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_AMF`, same rules as `docs/content/model_readers.md`, which also describes the shared XML and zip readers and their limits). Assimp (when built) is still the only other reader of `.amf`.
 
 ### What it is
 
@@ -313,7 +313,7 @@ Notes our reader printed on the real files: 6 files with vertex colours (not rea
 
 *Was `docs/own_ase_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default.** Until now 3ds Max ASCII Scene Export files only imported in a build with Assimp (and only with its 3DS importer also built: Assimp's ASE code is compiled out without it). Nothing was removed.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default.** Until now 3ds Max ASCII Scene Export files only imported in a build with Assimp (and only with its 3DS importer also built: Assimp's ASE code is compiled out without it). Nothing was removed.
 
 ### What it is
 
@@ -375,7 +375,7 @@ Counts are checked before allocating; every index is range-checked. A missing he
 
 *Was `docs/own_b3d_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_B3D`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.b3d`. Nothing was flipped.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_B3D`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.b3d`. Nothing was flipped.
 
 ### What it is
 
@@ -421,7 +421,7 @@ Not verified: `TEXS` / `BRUS` fields other than the first texture and colours on
 
 *Was `docs/own_blend_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default.** Assimp (when the build has it, `OKAY_USE_ASSIMP`) is still the only other reader of `.blend`. Without Assimp and without switching ours on, a `.blend` file does not import. Nothing was removed and no default was changed. This is the "write the Blender reader" step of `docs/status/own_code_roadmap.md`, written from the public description of the file layout with no code from any other importer.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default.** Assimp (when the build has it, `OKAY_USE_ASSIMP`) is still the only other reader of `.blend`. Without Assimp and without switching ours on, a `.blend` file does not import. Nothing was removed and no default was changed. This is the "write the Blender reader" step of `docs/status/own_code_roadmap.md`, written from the public description of the file layout with no code from any other importer.
 
 ### What it is
 
@@ -586,7 +586,7 @@ The default stays off until: a real Blender 3.x and 4.x file has been read and c
 
 *Was `docs/own_bvh_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default.** Until now `.bvh` only imported in a build with Assimp. Assimp builds a stick-figure mesh out of the skeleton; ours reads the skeleton and the motion and makes no mesh. Nothing was removed. This is the "BVH animation reader" step of `docs/status/own_code_roadmap.md`.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default.** Until now `.bvh` only imported in a build with Assimp. Assimp builds a stick-figure mesh out of the skeleton; ours reads the skeleton and the motion and makes no mesh. Nothing was removed. This is the "BVH animation reader" step of `docs/status/own_code_roadmap.md`.
 
 ### What it is
 
@@ -651,7 +651,7 @@ Run on motion capture from more than one source; Windows run; owner approval. Th
 
 *Was `docs/own_cob_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_COB`, slot 35 of the table in `ModelImport.cpp`). Assimp (when built) is the other reader. Nothing was flipped.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_COB`, slot 35 of the table in `ModelImport.cpp`). Assimp (when built) is the other reader. Nothing was flipped.
 
 ### What it is
 
@@ -693,7 +693,7 @@ Where each fact came from (rule 19a). **From memory** (general knowledge of the 
 
 *Was `docs/own_csm_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_CSM`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of CSM files. Nothing was flipped. **Checked on one real file (against numbers taken from the file by a separate script, not against Assimp), never on real Windows.**
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_CSM`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of CSM files. Nothing was flipped. **Checked on one real file (against numbers taken from the file by a separate script, not against Assimp), never on real Windows.**
 
 ### What it is
 
@@ -744,7 +744,7 @@ Unverified: files from other capture software or from Character Studio itself (a
 
 *Was `docs/own_dxf_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_DXF`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.dxf`.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_DXF`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.dxf`.
 
 ### What it is
 
@@ -825,7 +825,7 @@ Always on: there is no CMake option or environment variable for it any more. A l
 - Skins: first skin deformer, clusters, per-control-point weights sorted strongest first, the cluster's `Transform` (mesh node relative to the bone, as Blender writes it and as ufbx reads it) times the geometric transform as the inverse bind (`geometryToBone`), bone node per cluster. `TransformLink` is not used.
 - Blend shapes: blend deformers, channels, `DeformPercent`, the channel's last target shape with position and normal offsets.
 - Animation: stacks, layers, curve nodes, curves (`KeyTime`, `KeyValueFloat`, `KeyAttrFlags`, `KeyAttrDataFloat`, `KeyAttrRefCount`). Constant, linear and cubic interpolation (Hermite from the slopes the file stores, or neighbour-derived for auto keys when it stores none). Translation, rotation and scaling of nodes plus blend `DeformPercent` become clip keys at the file's own key times plus the keys a tolerance needs (section "Animation keys"; `OKAY_FBX_BAKE30=1` brings back the old 30 Hz bake), start trimmed to 0, one clip per stack.
-- Limits against hostile files (`okay::fbx::Limits`). Going past one fails the load with an error string (never a crash); parent cycles among models are broken instead of failing. The ufbx path in `ModelImport` enforces the same node and animation numbers (see `docs/content/model_import.md`).
+- Limits against hostile files (`okay::fbx::Limits`). Going past one fails the load with an error string (never a crash); parent cycles among models are broken instead of failing. (The ufbx path that enforced the same numbers was deleted on 2026-11-23.)
 
   | Limit | Default | What it bounds |
   |---|---|---|
@@ -848,7 +848,7 @@ Always on: there is no CMake option or environment variable for it any more. A l
 
 Say plainly what a user might trip over:
 
-- **Real files: one outside corpus only.** 43 files from the test directories of an Assimp 5.4.3 checkout were read (`docs/content/model_corpus.md`): 42 read and agree with ufbx on counts, names, bounding boxes, surface area, skin weights, inverse binds and clip samples (within the tolerances listed there); one damaged file is rejected by every reader. Five bugs came out of it and are fixed (byte-array properties, takes sharing a timeline, stored slopes of auto keys, bridged polygons, integer conversions of hostile doubles). That is a handful of exporters and several tiny test cases: a file from another exporter can still break us. Keep ufbx as the default.
+- **Real files: one outside corpus only.** 43 files from the test directories of an Assimp 5.4.3 checkout were read (`docs/content/model_corpus.md`): 42 read and agree with ufbx on counts, names, bounding boxes, surface area, skin weights, inverse binds and clip samples (within the tolerances listed there); one damaged file is rejected by every reader. Five bugs came out of it and are fixed (byte-array properties, takes sharing a timeline, stored slopes of auto keys, bridged polygons, integer conversions of hostile doubles). That is a handful of exporters and several tiny test cases: a file from another exporter can still break us. (This said "keep ufbx as the default" when written; ufbx was deleted on 2026-11-23 and this reader is the only one.)
 - FBX 5.x and older: refused with a clear message (`UnsupportedVersionMessage`). FBX 6.x: what is not read is listed in section "FBX 6.x and 7.0".
 - `InheritType` other than the default (`RrSs`, `Rrs` scale inheritance) is treated as the default. ufbx can compensate for these.
 - Only `Mesh` geometry. NURBS, patches, lines, cameras, lights, skeleton node attributes, `Pose`/`BindPose` objects, templates in `Definitions` and visibility are ignored (clusters carry the bind matrices we use).
@@ -1041,7 +1041,7 @@ ASCII FBX numbers are converted to the correctly rounded double (what `strtod` g
 
 *Written on branch `claude/own-readers-6` (2026-11-15), brought onto main on 2026-11-22 (branch `claude2/own-readers-last`).*
 
-Status: **side by side, off by default** (`OKAY_OWN_GLTF1`, slot 41 of the table in `ModelImport.cpp`, under the pseudo-extension
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_GLTF1`, slot 41 of the table in `ModelImport.cpp`, under the pseudo-extension
 `.gltf1` because 1.0 and 2.0 share `.gltf` / `.glb`). Without it a glTF 1.0 file is refused, with a message that names the
 switch. `.gltf` / `.glb` never go to Assimp, so before this reader the engine could not read glTF 1.0 at all. glTF 2.0 files are
 read by the glTF 2.0 reader (`okay/Render/Gltf.hpp`) whether this switch is on or off.
@@ -1131,7 +1131,7 @@ Not verified: files from other exporters, skinned or animated 1.0 files (not rea
 
 *Was `docs/own_hmp_reader.md` until 2026-11-20.*
 
-Status: **side by side** (`OKAY_OWN_HMP`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of HMP files. **2026-11-23: HMP4 and HMP5 are read too** (branch `claude/third-party-3b`), and the layout is now backed by a public description: Conitec's "Gamestudio file formats" page (<http://www.conitec.net/beta/prog_mdlhmp.htm>, section "The HMP5 terrain format"), which gives the 84-byte header, the skins of the MDL5 format and the frame of a 36-byte header and 4-byte height points. Every field the table below marked "certain" from the two HMP7 files matches that page (for example `xmax = scale.x * 65536 + offset.x`: `0.00244 * 65536 - 80 = 80`). The page says HMP7 is the newer format of A6 / A7 and documents only HMP5; HMP7 reads with the same layout (both real files are HMP7).
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side** (`OKAY_OWN_HMP`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of HMP files. **2026-11-23: HMP4 and HMP5 are read too** (branch `claude/third-party-3b`), and the layout is now backed by a public description: Conitec's "Gamestudio file formats" page (<http://www.conitec.net/beta/prog_mdlhmp.htm>, section "The HMP5 terrain format"), which gives the 84-byte header, the skins of the MDL5 format and the frame of a 36-byte header and 4-byte height points. Every field the table below marked "certain" from the two HMP7 files matches that page (for example `xmax = scale.x * 65536 + offset.x`: `0.00244 * 65536 - 80 = 80`). The page says HMP7 is the newer format of A6 / A7 and documents only HMP5; HMP7 reads with the same layout (both real files are HMP7).
 
 **HMP4** (A5 before 5.230, no file available): read like HMP5, but the skins have no size of their own: the header's skin width and height (offsets 52 and 56, the MDL4 skin layout of the 2001 Programmer's Manual) apply. That is our reading of the manual, **unverified** on a real file. A note says so on every HMP4 file. **Skin types** (shared with the MDL reader, `engine/src/Render/GameStudioSkin.hpp`): 0 (8-bit palette, 1 byte a pixel), 2 (565), 3 (4444), 4 (888), 5 (8888), plus 8 when three mipmaps of a half, a quarter and an eighth of the size follow; any other type is refused (its size is unknown, so the grid cannot be found). A type 7 skin (a file name, seen in Assimp's hostile test file `invalid_external_texture_name.hmp`) is refused.
 
@@ -1204,7 +1204,7 @@ Unverified: files from other GameStudio versions and other skins, the orientatio
 
 *Was `docs/own_iqm_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_IQM`, slot 34 of the table in `ModelImport.cpp`; same rules as `docs/content/model_readers.md`). Assimp (when built) is still the other reader of IQM files. Nothing was flipped.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_IQM`, slot 34 of the table in `ModelImport.cpp`; same rules as `docs/content/model_readers.md`). Assimp (when built) is still the other reader of IQM files. Nothing was flipped.
 
 ### What it is
 
@@ -1245,7 +1245,7 @@ Written from **my memory of the IQM specification text** (`iqm.txt`; it was not 
 
 *Was `docs/own_irr_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_IRR`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of Irrlicht scenes. Nothing was flipped. This completes the Irrlicht pair started by `docs/content/model_readers.md` (the mesh half).
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_IRR`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of Irrlicht scenes. Nothing was flipped. This completes the Irrlicht pair started by `docs/content/model_readers.md` (the mesh half).
 
 ### What it is
 
@@ -1300,7 +1300,7 @@ Unverified: the rotation convention against Irrlicht, scenes from the engine's `
 
 *Was `docs/own_irrmesh_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_IRRMESH`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.irrmesh`. Nothing was flipped.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_IRRMESH`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.irrmesh`. Nothing was flipped.
 
 ### What it is
 
@@ -1344,7 +1344,7 @@ Not verified: `tangents`-type buffers on a real file (synthetic only), files fro
 
 *Was `docs/own_lwo_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_LWO`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.lwo`.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_LWO`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.lwo`.
 Modo's `.lxo` is read by the same code with its own switch, `OKAY_OWN_LXO` (slot 46, off by default; section [LXO](#lxo-modo) below).
 
 ### What it is
@@ -1460,7 +1460,7 @@ Not verified on real files: LWOB surfaces other than the gloss ones (there are o
 
 *Was `docs/own_lws_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_LWS`, same rules as `docs/content/model_readers.md`; one switch for both extensions). Assimp (when built) is still the only other reader of these files. Nothing was flipped. **Checked on the 15 real scenes of the model corpus** (2026-11-16, `docs/content/model_corpus.md`; not in this repository): all 15 read, and their rows are in `tests/data/model_corpus_manifest.tsv`. The 14 small test scenes read from the start; `QuickDraw v.2.2.lws` (11 objects, 9 nulls, a light and a camera, objects in `../LWO/LWO2/LWSReferences/`) was refused until the two fixes below, and now gives Assimp's bounding box. The rotation conventions marked "assumed" below are still unchecked: none of the corpus scenes has a rotated part at rest.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_LWS`, same rules as `docs/content/model_readers.md`; one switch for both extensions). Assimp (when built) is still the only other reader of these files. Nothing was flipped. **Checked on the 15 real scenes of the model corpus** (2026-11-16, `docs/content/model_corpus.md`; not in this repository): all 15 read, and their rows are in `tests/data/model_corpus_manifest.tsv`. The 14 small test scenes read from the start; `QuickDraw v.2.2.lws` (11 objects, 9 nulls, a light and a camera, objects in `../LWO/LWO2/LWSReferences/`) was refused until the two fixes below, and now gives Assimp's bounding box. The rotation conventions marked "assumed" below are still unchecked: none of the corpus scenes has a rotated part at rest.
 
 ### What it is
 
@@ -1526,7 +1526,7 @@ The older motion layout (versions 1 and 2, added 2026-11-16) was worked out from
 
 *Was `docs/own_md2_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_MD2`, same rules as `docs/content/model_readers.md`: CMake option, environment variable, `SetImportBackend`). Assimp (when built) is still the only other reader of `.md2`. Nothing was flipped.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_MD2`, same rules as `docs/content/model_readers.md`: CMake option, environment variable, `SetImportBackend`). Assimp (when built) is still the only other reader of `.md2`. Nothing was flipped.
 
 ### What it is
 
@@ -1572,7 +1572,7 @@ Not verified: models with more than one skin, files from tools other than the Qu
 
 *Was `docs/own_md3_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_MD3`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.md3`. Nothing was flipped.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_MD3`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.md3`. Nothing was flipped.
 
 ### What it is
 
@@ -1616,7 +1616,7 @@ Not verified: files with tags (none of the three has one: the tag path rests on 
 
 *Was `docs/own_md5_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default.** Until now the id Tech 4 (Doom 3) model format only imported in a build with Assimp. Nothing was removed.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default.** Until now the id Tech 4 (Doom 3) model format only imported in a build with Assimp. Nothing was removed.
 
 ### What it is
 
@@ -1674,7 +1674,7 @@ More than three real files (the animation was only checked on one skeleton); Win
 
 *Was `docs/own_mdc_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_MDC`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of MDC files. Nothing was flipped. **Checked on one real file (field by field, not against Assimp), never on real Windows.**
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_MDC`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of MDC files. Nothing was flipped. **Checked on one real file (field by field, not against Assimp), never on real Windows.**
 
 ### What it is
 
@@ -1730,7 +1730,7 @@ Unverified: a compressed first frame (no real example), the compressed offset sc
 
 *Written on branch `claude/readers-e4` (2026-11-15), brought onto main on 2026-11-22 (branch `claude2/own-readers-last`).*
 
-Status: **side by side, off by default** (`OKAY_OWN_MDL`, slot 38 of the table in `ModelImport.cpp`). Assimp (when built) is the
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_MDL`, slot 38 of the table in `ModelImport.cpp`). Assimp (when built) is the
 fallback for a file ours refuses, so the 3D GameStudio MDL files it reads still import with the default choice.
 
 ### What it is
@@ -1894,7 +1894,7 @@ records or embedded pictures, the MDL7 opacity and emissive guesses, the texture
 
 *Was `docs/own_ms3d_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default.** Until now MilkShape 3D files only imported in a build with Assimp. Nothing was removed.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default.** Until now MilkShape 3D files only imported in a build with Assimp. Nothing was removed.
 
 ### What it is
 
@@ -2014,7 +2014,7 @@ Nothing beyond the header text `nendo ` was taken from anywhere. No importer sou
 
 *Was `docs/own_nff_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_NFF`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of NFF files. Nothing was flipped.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_NFF`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of NFF files. Nothing was flipped.
 
 ### What it is
 
@@ -2065,7 +2065,7 @@ Unverified: the NFF of other programs (SPD scenes beyond the sample files), `.en
 
 *Was `docs/own_off_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default.** Until now `.off` only imported in a build with Assimp. Nothing was removed. This is one of the "formats Assimp reads that we would otherwise drop" steps of `docs/status/own_code_roadmap.md`.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default.** Until now `.off` only imported in a build with Assimp. Nothing was removed. This is one of the "formats Assimp reads that we would otherwise drop" steps of `docs/status/own_code_roadmap.md`.
 
 ### What it is
 
@@ -2127,7 +2127,7 @@ Run on OFF files from more than one source (we have two); Windows run; owner app
 
 *Was `docs/own_ogre_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default**: the XML form behind `OKAY_OWN_OGRE` (slot 23), the binary `.mesh` behind `OKAY_OWN_OGREBIN` (slot 43, added 2026-11-16 in the "Assimp gap" batch, `docs/status/own_code_roadmap.md`, section "What still needs Assimp"); same rules as `docs/content/model_readers.md`. Assimp (when built) is still the only other reader of OGRE meshes. Nothing was flipped. **Skeletons: the XML form (`.skeleton.xml`) is read since 2026-11-20 (bones, bind pose, animations, skin weights; see "Skeletons"); the binary `.skeleton` is not. The binary `.mesh` is skinned against the XML skeleton since 2026-11-20 (see "Skeletons").**
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default**: the XML form behind `OKAY_OWN_OGRE` (slot 23), the binary `.mesh` behind `OKAY_OWN_OGREBIN` (slot 43, added 2026-11-16 in the "Assimp gap" batch, `docs/status/own_code_roadmap.md`, section "What still needs Assimp"); same rules as `docs/content/model_readers.md`. Assimp (when built) is still the only other reader of OGRE meshes. Nothing was flipped. **Skeletons: the XML form (`.skeleton.xml`) is read since 2026-11-20 (bones, bind pose, animations, skin weights; see "Skeletons"); the binary `.skeleton` is not. The binary `.mesh` is skinned against the XML skeleton since 2026-11-20 (see "Skeletons").**
 
 ### What it is
 
@@ -2292,7 +2292,7 @@ is the coordinator's) and is not in the import seam's backend table: it is read 
 
 *Written on branch `claude/readers-e4` (2026-11-15), brought onto main on 2026-11-22 (branch `claude2/own-readers-last`).*
 
-Status: **side by side, off by default** (`OKAY_OWN_OPENGEX`, slot 37 of the table in `ModelImport.cpp`). Assimp (when built) is
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_OPENGEX`, slot 37 of the table in `ModelImport.cpp`). Assimp (when built) is
 the fallback for a file ours refuses, and the reader when the switch is off.
 
 ### What it is
@@ -2366,7 +2366,7 @@ exporter, a Windows run.
 
 *Was `docs/own_pmx_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_PMX`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of PMX files. Nothing was flipped. **Unverified against any real file**: there is no `.pmx` file in this repository (Assimp's `Alicia_blade.pmx` is not in the tree), so every check below is on files built by hand from the structure of the format.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_PMX`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of PMX files. Nothing was flipped. **Unverified against any real file**: there is no `.pmx` file in this repository (Assimp's `Alicia_blade.pmx` is not in the tree), so every check below is on files built by hand from the structure of the format.
 
 ### What it is
 
@@ -2418,7 +2418,7 @@ Real `.pmx` files (none here); PMX 2.1 soft bodies and the 2.1 joint types (not 
 
 *Written on branch `claude/own-readers-6` (2026-11-16), brought onto main on 2026-11-22 (branch `claude2/own-readers-last`).*
 
-Status: **side by side, off by default** (`OKAY_OWN_Q3BSP`, slot 42 of the table in `ModelImport.cpp`). Assimp (when built) is
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_Q3BSP`, slot 42 of the table in `ModelImport.cpp`). Assimp (when built) is
 the fallback for a file ours refuses, and the reader when the switch is off.
 
 ### What it is
@@ -2484,7 +2484,7 @@ tessellation is checked against the mathematics only), version 47 and other engi
 
 *Was `docs/own_q3d_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_Q3D`, same rules as `docs/content/model_readers.md`). Assimp (when built) is the only other reader. Nothing was flipped. **Checked on the four Quick3D files of the model corpus** (`docs/content/model_corpus.md`; not in this repository): the description left three points of the layout open, and the first version of the reader guessed two of them wrong, so it refused all four files. The layout below is the one those files have (see "Checked against real files"); triangle counts, material counts and bounding boxes now equal Assimp's on all four.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_Q3D`, same rules as `docs/content/model_readers.md`). Assimp (when built) is the only other reader. Nothing was flipped. **Checked on the four Quick3D files of the model corpus** (`docs/content/model_corpus.md`; not in this repository): the description left three points of the layout open, and the first version of the reader guessed two of them wrong, so it refused all four files. The layout below is the one those files have (see "Checked against real files"); triangle counts, material counts and bounding boxes now equal Assimp's on all four.
 
 ### What it is
 
@@ -2542,7 +2542,7 @@ File 256 MiB; 100,000 meshes, materials and textures each; 4,000,000 vertices an
 
 *Was `docs/own_raw_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_RAW`, same rules as `docs/content/model_readers.md`). Assimp (when built) is the only other reader. Nothing was flipped. **Unverified against real files**: no `.raw` file is in this repository (Assimp's tree has 4, one empty; they are not available here).
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_RAW`, same rules as `docs/content/model_readers.md`). Assimp (when built) is the only other reader. Nothing was flipped. **Unverified against real files**: no `.raw` file is in this repository (Assimp's tree has 4, one empty; they are not available here).
 
 ### What it is
 
@@ -2617,7 +2617,7 @@ Written from the public description "POV-Ray RAW triangle format" (Paul Bourke):
 *Was `docs/own_sib_reader.md` until 2026-11-20. Written on branch `claude/own-readers-6` (2026-11-16); brought onto main's line
 on 2026-11-23 (branch `claude/third-party-3b`) after the owner's decision "write our own readers", with instances added.*
 
-Status: **side by side, on by default** (rules 19d and 19e; `OKAY_OWN_SIB`, slot 32 of the table in `ModelImport.cpp`; Assimp, when built, stays
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, on by default** (rules 19d and 19e; `OKAY_OWN_SIB`, slot 32 of the table in `ModelImport.cpp`; Assimp, when built, stays
 the fallback). **Written from one sample file**: there is no public description of the Silo format (a web search found only
 that `.sib` is the binary twin of the ASCII `.sia`). Everything marked "guess" below may be wrong for files from other Silo
 versions or with other features.
@@ -2697,7 +2697,7 @@ from other Silo versions, any file but the one sample, a comparison with Assimp,
 
 *Was `docs/own_smd_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default.** Until now `.smd` (Valve "Studiomdl Data") only imported in a build with Assimp. Nothing was removed.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default.** Until now `.smd` (Valve "Studiomdl Data") only imported in a build with Assimp. Nothing was removed.
 
 ### What it is
 
@@ -2757,7 +2757,7 @@ Real files with an animation and with rotated bones; more than three real files;
 
 *Was `docs/own_terragen_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_TER`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.ter`. Nothing was flipped.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_TER`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.ter`. Nothing was flipped.
 
 ### What it is
 
@@ -2813,7 +2813,7 @@ Not verified: Terragen files from other writers (World Machine and other tools),
 
 *Was `docs/own_x3d_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_X3D`, same rules as `docs/content/model_readers.md`, whose XML reader it uses). Assimp (when built) is still the only other reader of `.x3d`.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_X3D`, same rules as `docs/content/model_readers.md`, whose XML reader it uses). Assimp (when built) is still the only other reader of `.x3d`.
 
 ### What it is
 
@@ -2858,7 +2858,7 @@ Not verified on real files: `Switch` and `LOD`, normals and texture coordinates 
 
 *Was `docs/own_x_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_X`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.x`. Nothing was flipped.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_X`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of `.x`. Nothing was flipped.
 
 ### What it is
 
@@ -2909,7 +2909,7 @@ Not verified: 64 bit binary files (synthetic only), `bzip` (compressed binary) f
 
 *Was `docs/own_xgl_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_XGL`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of XGL files. Nothing was flipped.
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_XGL`, same rules as `docs/content/model_readers.md`). Assimp (when built) is still the only other reader of XGL files. Nothing was flipped.
 
 ### What it is
 
@@ -2959,7 +2959,7 @@ Unverified: textured XGL (none in the tree has `<TEXTURE>`), patches and lines, 
 
 *Was `docs/own_xml_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_XML`, slot 45 of the import table in `ModelImport.cpp`; added 2026-11-16 in the
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_XML`, slot 45 of the import table in `ModelImport.cpp`; added 2026-11-16 in the
 "Assimp gap" batch, `docs/status/own_code_roadmap.md`, section "What still needs Assimp"). Nothing was flipped.
 
 ### What it is
@@ -3017,7 +3017,7 @@ readers above were written from). No code from any other importer was read.
 
 *Was `docs/own_zae_reader.md` until 2026-11-20.*
 
-Status: **side by side, off by default** (`OKAY_OWN_ZAE`, slot 44 of the import table in `ModelImport.cpp`; added 2026-11-16 in the
+Status: **Now (checked 2026-11-29):** on by default (its `OKAY_OWN_<FMT>` option is ON in `CMakeLists.txt`) and the only reader of its format; Assimp was deleted on 2026-11-24. The rest of this line is history. Was: **side by side, off by default** (`OKAY_OWN_ZAE`, slot 44 of the import table in `ModelImport.cpp`; added 2026-11-16 in the
 "Assimp gap" batch, `docs/status/own_code_roadmap.md`, section "What still needs Assimp"). Assimp (when built) is the other reader of
 `.zae` and the fallback when ours refuses a file. Nothing was flipped.
 

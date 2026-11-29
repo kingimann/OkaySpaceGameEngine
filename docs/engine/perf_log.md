@@ -4,7 +4,7 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-20 (moved into `engine/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (paths, links, test names, `OKAY_` variables and the names in backticks checked against the tree; the text itself was not re-read against the code).
 
 Owner request (2026-11-15): "work on optimization for the engine, improve FPS." This page is the record: what was
 measured, what was changed, and the numbers before and after.
@@ -322,6 +322,8 @@ copies in `LightSubset.hpp`, `software_perf_paths` fails (it compares against th
 `--no-lightcull`).
 
 ### 4. Vertical rays of the tunnelled floor catch from a grid (`engine/src/Physics/Physics3D.cpp`, `DownRays`)
+
+*2026-11-29: `DownRays` and `CatchTunneledFloor` are no longer in the code; the 3D step now runs on the physics core.*
 
 *What was wrong.* `Physics3D::Step` casts one downward ray per falling body (`CatchTunneledFloor`), and `Raycast` measured
 every collider's world box for every ray: 500 falling bodies meant 250,000 box measurements in one step. 38 percent of the

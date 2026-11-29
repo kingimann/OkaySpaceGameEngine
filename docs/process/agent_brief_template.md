@@ -14,7 +14,12 @@ python3 scripts/make_brief.py --goal "Add easing to tween position" --lane claud
 ```
 
 Or fill the template below by hand and paste the output of `python3 scripts/make_brief.py --rules-only` where it says
-`{{RULES}}`. Plain rules for claims and lanes: [collaboration.md](collaboration.md).
+`{{RULES}}`. Plain rules for claims and lanes: [collaboration.md](collaboration.md). (`claude/owner-rule2` is an example name;
+that branch is not on the remote on 2026-11-29.)
+
+Checked 2026-11-29 against `CLAUDE.md`: rule 10 (agents work in local worktrees and do not push or open PRs), rule 4a (no
+"How to try it"), rule 4b (no pictures in the repository), rule 19a (name each new file's source and flag possible IP
+conflicts) and rule 25 (usage lines, only while Claude 2 and Claude 3 run as separate lanes).
 
 ---
 
@@ -22,14 +27,14 @@ Or fill the template below by hand and paste the output of `python3 scripts/make
 
 # Brief: {{GOAL}}
 
-You are {{WHO}}. Branch: `{{BRANCH}}` (plain push to that branch only, never force, no PR unless told).
+You are {{WHO}}. Branch: `{{BRANCH}}`, a local branch in your own worktree. Do not push it and do not open a PR (rule 10):
+report, and the main session merges your work into its `<lane>/work` branch.
 
 ## 1. Goal
 
 {{GOAL}}
 
-Done means: what a person can do or see that they could not before, the test that proves it, and how to try it in the
-Windows release.
+Done means: what a person can do or see that they could not before, and the test that proves it.
 
 ## 2. Before you write any code (5 minutes, not optional)
 
@@ -40,7 +45,7 @@ Windows release.
    `Claim: {{BRANCH}}` then `Existing: ... / Gap: ... / Files: {{FILES}} / Test-first: {{TESTFIRST}} / Try-it: <scene or steps>`.
    Files owned by another lane, or overlapping an open claim, are refused until that lane releases or says
    `Agree: {{BRANCH}}`. Claims expire after 24 hours without a push. Say `Release: {{BRANCH}}` when you stop.
-3. Write the failing test first and show its failure (rule 4a material comes with the change, see section 6).
+3. Write the failing test first and show its failure.
 
 ## 3. Files to read
 
@@ -68,8 +73,7 @@ default for a decision that is the owner's, say what you picked, and carry on.
 
 - [ ] A claim comment exists for this branch, with all five lines.
 - [ ] The failing test was shown failing first (paste the output), then passing. Option-ON cases are tested too.
-- [ ] Rule 4a material: a way to try it in the Windows release (menu, template, shipped example scene, setting), exact
-      steps and what to expect in `docs/try_it.md`; screenshots for visual work (headless renders are fine, say so).
+- [ ] Pictures for visual work go to a temp folder (`OKAY_SHOT_DIR`) and into the report, never into the repository (rule 4b).
 - [ ] Behaviour you changed was RUN, not guessed: `python3 scripts/okay_run.py SCENE --input ... --check ...` (docs/process/okay_run.md); paste its PASS/FAIL lines.
 - [ ] Docs updated in the same change; feature map pages valid (`python3 scripts/gen_feature_map.py --validate`); no generated docs committed.
 - [ ] No forbidden includes; `python3 scripts/branch_lint.py all` and `python3 scripts/bug_patterns.py` are clean or each
@@ -106,9 +110,11 @@ Post one comment on issue #422 (Claude 2) or reply to the coordinator, in plain 
 
 - **What changed** (files, behaviour).
 - **Tests and results** (names, counts, the exact command, pass/fail). The failing-first output.
-- **How to try it** (steps, scene, what you should see; screenshots).
+- **What each new file was written from** (its spec or paper) and **possible IP conflicts** (copyright, licence, patent,
+  trademark), or "none found" (rule 19a).
 - **What is unverified** and **what is not done**. Never write "done", "ready" or "green" for something that is not.
-- `Usage: about N% left` (Claude 2 and Claude 3, rule 25) and `Release: {{BRANCH}}` if you are finished.
+- `Usage: about N% left` (Claude 2 and Claude 3, rule 25, only while they run as their own lanes) and `Release: {{BRANCH}}`
+  if you are finished.
 
 ## 9. The rules (pasted in full, current as of {{DATE}})
 

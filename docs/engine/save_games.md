@@ -4,7 +4,7 @@
 >
 > **Status:** combined on 2026-11-20 from 2 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-20, paths and links against main.
+> **Last checked:** 2026-11-29 (paths, class and test names, the sync hooks against the account service's cloud saves).
 
 ## Contents
 
@@ -587,8 +587,10 @@ store.RegisterMigration(2, [](SaveDocument& d, std::string* err) {   // 2 -> 3
 ### Sync hooks
 
 `ISaveSync` is a place slots can be mirrored to (`List`, `Upload`, `Download`,
-`Remove`). Write one for your platform's cloud service; there is no network code
-in the engine. `MemorySaveSync` and `FolderSaveSync` (a synced drive or share)
+`Remove`). Write one for your platform's cloud service; no `ISaveSync` in the engine
+talks to a network service. (The account service has its own key-value cloud saves,
+`AccountService::CloudSave` / `CloudLoad` / `CloudHas` on the `cloud_saves` table; they are
+not wired to `SaveSyncer`, checked 2026-11-29.) `MemorySaveSync` and `FolderSaveSync` (a synced drive or share)
 are included, and are what the tests use.
 
 ```cpp

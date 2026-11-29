@@ -4,7 +4,7 @@
 >
 > **Status:** combined on 2026-11-20 from 2 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-20, paths and links against main.
+> **Last checked:** 2026-11-29 (the "Standalone OkayScript" section against `okayscript/` and `tests/CMakeLists.txt`; the language guide text was not re-checked).
 
 ## Contents
 
@@ -1755,7 +1755,8 @@ function on_trigger()   { /* entered a trigger volume */ }
 
 - **Where:** `okayscript/` (library `okayscript_lang`, C++17 standard library only; CLI `okayscript_cli`, program name
   `okayscript`). Headers in `okayscript/include/okayscript/`: `Token`, `Lexer`, `Error`, `Ast`, `Parser`, `Value`,
-  `Environment`, `Interpreter`, `Native`, `Stdlib`, `OkayScript` (all of them).
+  `Environment`, `Interpreter`, `Native`, `Stdlib`, `OkayScript`, `Runtime`, `CoreBuiltins`, `Bytecode`, and the
+  template bodies in `detail/` (checked 2026-11-29).
 - **Shared with the engine:** everything. The parser, syntax tree and interpreter core are templates over the value
   type (`Runtime.hpp`, `detail/*.ipp`). The CLI runs them on `okayscript::Value`; `engine/src/Scripting/OkayScriptVM.cpp`
   instantiates them for `vs::VsValue`, derives its `Runtime` from `BasicRuntime` (timers, coroutines, raycast
@@ -1786,7 +1787,7 @@ function on_trigger()   { /* entered a trigger volume */ }
   exceptions. Callgrind counts for `tests/bench_okayscript.cpp` (the tree walker on main / bytecode stage 1 / stage 2):
   arith 218.4M / 55.4M / 56.2M, calls 196.4M / 139.9M / 68.4M, deep reads 100.6M / 9.2M / 9.0M, list work 133.0M /
   77.4M / 80.4M, text building 2417.7M / 815.5M / 815.1M; `okayscript_bench` guards them.
-- **Tests:** `okayscript_lang_lexer`, `_parser`, `_interpreter`, `_native`, `_errors` (link only the library);
+- **Tests:** `okayscript_lang_lexer`, `_parser`, `_interpreter`, `_native`, `_errors`, `_classes`, `_vm` (link only the library);
   `okayscript_cli_<case>` from `tests/okayscript_cli/` (`.okay`, `.args`, `.in`, `.out`, `.err`, `.code`);
   `okayscript_no_engine` (no engine include under `okayscript/`, the CLI links no engine library; CMake also refuses to
   configure if it does).

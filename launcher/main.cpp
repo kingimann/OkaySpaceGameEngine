@@ -305,6 +305,27 @@ std::string GetUpChangelog() {
     std::string c; if (g_upMutex) okay::thr::LockMutex(g_upMutex);
     c = g_upChangelog; if (g_upMutex) okay::thr::UnlockMutex(g_upMutex); return c;
 }
+// The files of this update with their state, and the What's New text of every version between (okay::updateview, UpdateReport.hpp). The worker
+// writes, the dialog reads a copy; both under g_upMutex. Empty = not known (a repair, a check that found nothing): the dialog then shows what it always did.
+std::vector<okay::updateview::Item> g_upItems;
+std::vector<okay::updateview::ChangeBlock> g_upHistory;
+void SetUpPlan(std::vector<okay::updateview::Item> items, std::vector<okay::updateview::ChangeBlock> history) {
+    if (g_upMutex) okay::thr::LockMutex(g_upMutex);
+    g_upItems = std::move(items); g_upHistory = std::move(history);
+    if (g_upMutex) okay::thr::UnlockMutex(g_upMutex);
+}
+void GetUpPlan(std::vector<okay::updateview::Item>& items, std::vector<okay::updateview::ChangeBlock>& history) {
+    if (g_upMutex) okay::thr::LockMutex(g_upMutex);
+    items = g_upItems; history = g_upHistory;
+    if (g_upMutex) okay::thr::UnlockMutex(g_upMutex);
+}
+// Move one file (by its name, "" = every file in state `from`) to a new state.
+void SetUpItemState(const std::string& file, okay::updateview::ItemState to, okay::updateview::ItemState from = okay::updateview::ItemState::Waiting, bool onlyFrom = false) {
+    if (g_upMutex) okay::thr::LockMutex(g_upMutex);
+    for (okay::updateview::Item& it : g_upItems)
+        if ((file.empty() || it.file == file) && (!onlyFrom || it.state == from)) it.state = to;
+    if (g_upMutex) okay::thr::UnlockMutex(g_upMutex);
+}
 void SetUpTag(const std::string& t) {
     if (g_upMutex) okay::thr::LockMutex(g_upMutex);
     g_upTag = t;
@@ -725,13 +746,17 @@ void UpFail(const std::string& reason) {
 // The live file is not touched here; CommitFile swaps it in once every file has been staged.
 bool StageFile(const std::string& name, const std::string& url, const fs::path& dest, bool progress,
                const okayversions::FileInfo* check) {
+    namespace UVs = okay::updateview;
+    SetUpItemState(name, UVs::ItemState::Downloading);
     const okayupdater::Outcome o = okayupdater::Stage(name, url, dest, check,
         [&](const std::string& u, const fs::path& to, std::string& err) {
             const bool got = progress ? DownloadProgress(u, to) : Download(u, to);
             if (!got) err = okay::thr::AtomicGet(&g_dlStalled) ? std::string(okay::startupupdate::kDownloadStalledReason)
                                                        : std::string("the server could not be reached or the file was not found");
+            else SetUpItemState(name, UVs::ItemState::Checking);   // the size and SHA-256 check follows (okayupdater::Stage)
             return got;
         });
+    SetUpItemState(name, o.ok ? UVs::ItemState::Checked : UVs::ItemState::Failed);
     if (!o.ok) UpFail(o.reason);
     return o.ok;
 }
@@ -1099,6 +1124,22 @@ int RunUpdateCheck(void*) {
         return 0;
     }
 
+    // The "what changes" list for the dialog (okay::updateview): each file this update replaces with its published size and whether the installed file
+    // already is the published one, and the What's New text of every version between this one and the new one (v<ver>/CHANGELOG.txt).
+    // Reading only: the checksum list is loaded by the same call as before and nothing here decides whether anything is installed.
+    okayversions::Index vindex; bool vindexLoaded = false;
+    auto loadIndex = [&] { if (!vindexLoaded) { vindex = target.test ? target.devIndex : okayversions::LoadIndex(VersionSources(), FetchTextFile); vindexLoaded = true; } };
+    SetUpPlan({}, {});
+    if (newer) {
+        loadIndex();
+        const okayversions::Entry* pe = vindex.ok ? vindex.Find(latest) : nullptr;
+        const fs::path pdir(g_exeDir);
+        auto where = [&](const char* n) -> fs::path { const std::string f = FindExe({n}); return f.empty() ? fs::path() : fs::path(f); };
+        std::string changelogText;
+        if (!base.empty()) FetchTextFile(base + "CHANGELOG.txt", changelogText);
+        SetUpPlan(okayupdater::PlanItems(pe, where("OkayEngine.exe"), where("OkaySpacePlayer.exe"), okayupdater::PlanTools(pe, pdir, false), SelfProgramPath()),
+                  okay::updateview::ParseChangelog(changelogText));
+    }
     if (newer) {   // skipped, a release this test build already has, or one whose order is not known without the person's Install now: not installed
         const okayupdater::Offer offer = OfferFor(target, g_upSettings, g_upConfirmNow, g_upGoBackNow);
         if (offer.kind != okayupdater::Offer::Install) {
@@ -1128,7 +1169,7 @@ int RunUpdateCheck(void*) {
     // The download steps: engine, player, the tool programs the version list has (okayupdater::PlanTools), launcher.
     // versions.json lists the size and SHA-256 of every file and the update REQUIRES them: no index, no entry for this version or a
     // file without a checksum is a refusal with a reason (never "skip the check"). See launcher/UpdaterCore.hpp.
-    const okayversions::Index vindex = target.test ? target.devIndex : okayversions::LoadIndex(VersionSources(), FetchTextFile);
+    loadIndex();
     if (!target.test) NoteReleaseDates(vindex);
     const okayversions::Entry* ventry = vindex.ok ? vindex.Find(latest) : nullptr;
     auto checkFor = [&](const char* name) -> const okayversions::FileInfo* {
@@ -1220,8 +1261,10 @@ int RunUpdateCheck(void*) {
     if (!ok && okay::thr::AtomicGet(&g_dlStalled)) recordFailure = okay::startupupdate::CountsTowardAutoRetry(okay::startupupdate::FailKind::Network);
     if (!ok) {
         for (const Item& it : items) okayupdater::Discard(it.dest);   // nothing was replaced: the install is as it was
+        SetUpItemState("", okay::updateview::ItemState::NotInstalled, okay::updateview::ItemState::Checked, true);
     } else {
         SetUpMsg("Installing...");
+        SetUpItemState("", okay::updateview::ItemState::Installing, okay::updateview::ItemState::Checked, true);
         // The launcher goes first (the swap most likely to be refused: a security scanner holding the file) and the others only if it worked;
         // if any swap fails everything already swapped is put back, so the install stays whole (okayupdater::CommitAll).
         std::vector<okayupdater::CommitItem> order;
@@ -1230,9 +1273,16 @@ int RunUpdateCheck(void*) {
         const okayupdater::Outcome co = okayupdater::CommitAll(order, 100000);
         okay::thr::AtomicSet(&g_upCommitting, 0);
         if (!co.ok) {
+            {   // the file the swap named failed; every other one was put back
+                std::string first;
+                for (const okayupdater::CommitItem& ci : order) { if (first.empty()) first = ci.name; if (co.reason.find(ci.name) != std::string::npos) { first = ci.name; break; } }
+                SetUpItemState("", okay::updateview::ItemState::NotInstalled, okay::updateview::ItemState::Installing, true);
+                SetUpItemState(first, okay::updateview::ItemState::Failed);
+            }
             UpFail(co.reason + " The launcher's own file could not be replaced while it is running (security software often locks it); your current version is unchanged.");
             ok = false;
         } else {
+            SetUpItemState("", okay::updateview::ItemState::Done, okay::updateview::ItemState::Installing, true);
             for (const Item& it : items) if (it.name == "OkaySpace.exe") launcherOk = true;
         }
     }
@@ -14258,27 +14308,46 @@ int main(int argc, char** argv) {
                      : us == Up_UpToDate ? UV::Phase::UpToDate : UV::Phase::Idle;
             ui.skipped = ui.phase == UV::Phase::Available && g_upAvailableSkipped;
             ui.note = ui.phase == UV::Phase::Available ? g_upAvailableNote : ui.phase == UV::Phase::UpToDate ? g_upAheadNote : std::string();
-            if (const char* d = std::getenv("OKAY_UI_DEMO_UPDATE_VIEW")) {   // dev screenshot hook: available downloading verifying ready failed uptodate checking
+            GetUpPlan(ui.items, ui.history);   // the files and their states, and the What's New of every version in between
+            for (UV::Item& it : ui.items)
+                if (it.state == UV::ItemState::Downloading) { it.bytesNow = ui.bytesNow; it.secondsIn = ui.secondsInStep; }
+            if (const char* d = std::getenv("OKAY_UI_DEMO_UPDATE_VIEW")) {   // dev screenshot hook: available downloading verifying ready failed failedsha uptodate checking
                 const std::string s = d;
-                ui.fromVersion = "2.903.9"; ui.toVersion = "2.904.0";
+                ui.fromVersion = "2.903.9"; ui.toVersion = "2.904.1";
+                ui.history = UV::ParseChangelog("v2.904.1\n  Browser and better editors\n  - Browser: our own web browser, in the launcher and as its own program.\n  - Editor: a Command Line panel that runs commands inside the editor.\n  - Launcher: you can skip an update with Skip this version.\n\n"
+                                                "v2.904.0\n  The editor works again, and faster\n  - The editor signs in again on Windows and opens your project.\n  - Opening a project and the Problems list are much faster.\n\n"
+                                                "v2.903.9\n  Older\n  - Not shown: you already have this one.\n");
+                ui.items.assign(4, UV::Item());
+                const char* names[4] = {"OkayEngine.exe", "OkaySpacePlayer.exe", "OkaySpaceBrowser.exe", "OkaySpace.exe"};
+                const long long sizes[4] = {36700160, 10485760, 6291456, 21000000};
+                for (int i = 0; i < 4; ++i) { ui.items[i].file = names[i]; ui.items[i].size = sizes[i]; }
+                ui.items[1].changed = false;
+                const bool inFlight = s == "downloading" || s == "verifying", fail = s == "failed" || s == "failedsha", done = s == "ready";
+                for (int i = 0; i < 4; ++i)
+                    ui.items[i].state = done ? UV::ItemState::Done : fail ? (i == 0 ? UV::ItemState::Failed : i == 3 ? UV::ItemState::Waiting : UV::ItemState::Checked)
+                                      : inFlight ? (i == 0 ? UV::ItemState::Checked : i == 1 ? (s == "verifying" ? UV::ItemState::Checking : UV::ItemState::Downloading) : UV::ItemState::Waiting)
+                                                 : UV::ItemState::Waiting;
+                if (s == "failedsha") ui.error = "The downloaded OkayEngine.exe is not the published file (the SHA-256 does not match). Nothing was installed and your current version is unchanged.";
+                if (ui.items[1].state == UV::ItemState::Downloading) { ui.items[1].bytesNow = 4400000; ui.items[1].secondsIn = 3.0; }
                 ui.phase = s == "available" ? UV::Phase::Available : s == "downloading" ? UV::Phase::Downloading : s == "verifying" ? UV::Phase::Verifying
-                         : s == "ready" ? UV::Phase::Ready : s == "failed" ? UV::Phase::Failed : s == "uptodate" ? UV::Phase::UpToDate : UV::Phase::Checking;
+                         : s == "ready" ? UV::Phase::Ready : (s == "failed" || s == "failedsha") ? UV::Phase::Failed : s == "uptodate" ? UV::Phase::UpToDate : UV::Phase::Checking;
                 ui.step = "Downloading editor (OkayEngine)"; ui.stepIndex = 1; ui.stepCount = 3;
                 ui.bytesNow = 13002342; ui.bytesTotal = 36700160; ui.secondsInStep = 4.0;
-                ui.error = "Update refused. versions.json has no SHA-256 for OkayEngine.exe (HTTP 200, schema 3).";
+                if (s != "failedsha") ui.error = "Update refused. versions.json has no SHA-256 for OkayEngine.exe (HTTP 200, schema 3).";
                 ui.restartNeeded = true; ui.lastCheckedUnix = ui.nowUnix - 300;
             }
             const UV::View v = UV::Evaluate(ui);
             std::string notes = GetUpChangelog();
             if (std::getenv("OKAY_UI_DEMO_UPDATE_VIEW") && notes.empty())
                 notes = "Launcher: the Marketplace is a shop now, with an item page\nLauncher: sign in before using the launcher\nEditor: faster scene loading for big projects\nFixed: the notifications list no longer draws over What's New\n";
-            const bool showNotes = !notes.empty() && (v.error.empty());
+            const bool showNotes = (!notes.empty() || !v.changes.notes.empty()) && v.error.empty();
             const ImGuiViewport* vpU = ImGui::GetMainViewport();
             const float lh = ImGui::GetTextLineHeight(), padX = UiPx(24.0f), btnH = ImGui::GetFrameHeight() + UiPx(12.0f);
             const float b1 = v.primary != UV::Button::None ? FitButtonW(UV::ButtonLabel(v.primary), UiPx(110.0f)) : 0.0f;
             const float b2 = v.secondary != UV::Button::None ? FitButtonW(UV::ButtonLabel(v.secondary), UiPx(90.0f)) : 0.0f;
             const float b3 = v.tertiary != UV::Button::None ? FitButtonW(UV::ButtonLabel(v.tertiary), UiPx(120.0f)) : 0.0f;
-            const float fixedH = UiPx(260.0f) + (v.error.empty() ? 0.0f : lh * 3);
+            const float listH = ((float)v.rows.size() + (float)v.changes.rows.size() + (v.changes.rows.empty() ? 0.0f : 1.5f)) * (lh + UiPx(7.0f)) + (float)v.summary.lines.size() * lh * (v.summary.ok ? 1.4f : 0.0f);   // the file list, the "what changes" table and the summary
+            const float fixedH = UiPx(260.0f) + listH + (v.error.empty() ? 0.0f : lh * 3);
             const UV::DialogBox box = UV::LayoutDialog(vpU->WorkSize.x, vpU->WorkSize.y, UiPx(560.0f), UiPx(20.0f), fixedH, showNotes,
                                                        UiPx(80.0f), UiPx(320.0f), b1, b2, UiPx(8.0f), padX, b3);
             ImGui::SetNextWindowPos(vpU->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -14322,9 +14391,37 @@ int main(int argc, char** argv) {
                     }
                     ImGui::Dummy(ImVec2(cw, h));
                 };
-                if (!v.stepLine.empty()) ImGui::TextUnformatted(v.stepLine.c_str());
-                if (v.file != -1.0f) { bar(v.file >= 0.0f ? v.file : -1.0f, UiPx(10.0f)); }
-                if (!v.bytesLine.empty() || !v.speedLine.empty()) {
+                // Before installing: from X to Y, each file with its size and whether it changes (okay::updateview::ChangesView).
+                if (!v.changes.rows.empty()) {
+                    ImGui::TextUnformatted(v.changes.title.c_str());
+                    ImGui::TextDisabled("%s", v.changes.summary.c_str());
+                    for (const UV::ChangeRow& r : v.changes.rows) {
+                        ImGui::TextUnformatted(r.label.c_str());
+                        const std::string right = r.size + "   " + r.state;
+                        ImGui::SameLine(); ImGui::SetCursorPosX(ImGui::GetCursorStartPos().x + cw - ImGui::CalcTextSize(right.c_str()).x);
+                        if (r.changed) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ImGui::GetColorU32(kAccent)), "%s", right.c_str()); else ImGui::TextDisabled("%s", right.c_str());
+                    }
+                    ImGui::Dummy(ImVec2(0, UiPx(6.0f)));
+                }
+                // While it runs and after: one row per file with its state (waiting, downloading with MB and speed, checking the fingerprint, installing, done, failed).
+                if (!v.rows.empty()) {
+                    for (const UV::ItemRow& r : v.rows) {
+                        if (r.current) ImGui::TextUnformatted(r.label.c_str()); else ImGui::TextDisabled("%s", r.label.c_str());
+                        const std::string right = r.detail.empty() ? r.status : r.status + "   " + r.detail;
+                        ImGui::SameLine(); ImGui::SetCursorPosX(ImGui::GetCursorStartPos().x + cw - ImGui::CalcTextSize(right.c_str()).x);
+                        if (r.state == UV::ItemState::Failed) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(okaytheme::DangerU32()), "%s", right.c_str());
+                        else if (r.current || r.state == UV::ItemState::Done) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ImGui::GetColorU32(kAccent)), "%s", right.c_str());
+                        else ImGui::TextDisabled("%s", right.c_str());
+                        if (r.progress >= 0.0f) bar(r.progress, UiPx(4.0f));
+                    }
+                    if (!v.etaLine.empty()) ImGui::TextDisabled("%s  \xC2\xB7  %s", v.speedLine.c_str(), v.etaLine.c_str());
+                    ImGui::Dummy(ImVec2(0, UiPx(4.0f)));
+                }
+                // After: what was updated, the versions, that every fingerprint was checked, and whether a restart is needed.
+                if (v.summary.ok) for (const std::string& l : v.summary.lines) { ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("%s", l.c_str()); }
+                if (!v.stepLine.empty() && v.rows.empty()) ImGui::TextUnformatted(v.stepLine.c_str());
+                if (v.file != -1.0f && v.rows.empty()) { bar(v.file >= 0.0f ? v.file : -1.0f, UiPx(10.0f)); }
+                if ((!v.bytesLine.empty() || !v.speedLine.empty()) && v.rows.empty()) {
                     const std::string right = v.speedLine + (v.etaLine.empty() ? "" : "  \xC2\xB7  " + v.etaLine);
                     ImGui::TextDisabled("%s", v.bytesLine.c_str());
                     if (!right.empty()) { ImGui::SameLine(); ImGui::SetCursorPosX(ImGui::GetCursorStartPos().x + cw - ImGui::CalcTextSize(right.c_str()).x); ImGui::TextDisabled("%s", right.c_str()); }
@@ -14352,12 +14449,23 @@ int main(int argc, char** argv) {
                 // What's new in that version: every note, wrapped, in a scroll area.
                 if (showNotes) {
                     ImGui::Dummy(ImVec2(0, UiPx(8.0f)));
-                    SectionLabel(ui.toVersion.empty() ? "WHAT'S NEW" : ("WHAT'S NEW IN " + okayver::WithV(ui.toVersion)).c_str(), -1);
+                    const bool manyVersions = !v.changes.notes.empty();   // every version between this one and the new one, newest first
+                    SectionLabel(manyVersions ? (v.changes.notes.size() > 1 ? "WHAT'S NEW IN EACH VERSION" : ("WHAT'S NEW IN " + okayver::WithV(v.changes.notes[0].version)).c_str())
+                                 : ui.toVersion.empty() ? "WHAT'S NEW" : ("WHAT'S NEW IN " + okayver::WithV(ui.toVersion)).c_str(), -1);
                     ImGui::PushStyleColor(ImGuiCol_ChildBg, okaytheme::kSunken);
                     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, UiPx(10.0f));
                     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(UiPx(14.0f), UiPx(10.0f)));
                     ImGui::BeginChild("##upnotes", ImVec2(cw, box.notesH), ImGuiChildFlags_AlwaysUseWindowPadding);
-                    for (std::size_t s0 = 0; s0 < notes.size();) {
+                    if (manyVersions) {
+                        bool first = true;
+                        for (const UV::ChangeBlock& b : v.changes.notes) {
+                            if (!first) ImGui::Dummy(ImVec2(0, UiPx(6.0f)));
+                            first = false;
+                            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ImGui::GetColorU32(kAccent)), "%s", (okayver::WithV(b.version) + (b.title.empty() ? "" : "   " + b.title)).c_str());
+                            for (const std::string& l : b.lines) { ImGui::Bullet(); ImGui::SameLine(); ImGui::BeginGroup(); ImGui::TextWrapped("%s", l.c_str()); ImGui::EndGroup(); }
+                        }
+                    }
+                    for (std::size_t s0 = 0; !manyVersions && s0 < notes.size();) {
                         std::size_t e0 = notes.find('\n', s0); if (e0 == std::string::npos) e0 = notes.size();
                         if (e0 > s0) {
                             ImGui::Bullet(); ImGui::SameLine();

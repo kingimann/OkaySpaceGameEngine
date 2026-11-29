@@ -21,6 +21,8 @@ namespace fs = std::filesystem;
 // builds the per-file URL.
 
 std::atomic<bool> pendingQuit{false}; // set true after a successful self-update relaunch
+InstallProgress g_installProgress;
+long long NowMs() { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 // Absolute path of the running executable.
 std::string SelfPath() {
@@ -62,6 +64,7 @@ bool Download(const std::string& url, const fs::path& outPath) {
     std::error_code ec; fs::remove(outPath, ec);
     okay::http::OwnDownloadSpec sp;
     sp.userAgent = "OkaySpace-Updater"; sp.headers = {"Cache-Control: no-cache", "Pragma: no-cache"}; sp.retries = 2;   // a drop resumes with Range
+    sp.onBytes = [](uint64_t n) { g_installProgress.bytesNow = (long long)n; };   // the Engine Update window's MB and speed
     return okay::http::FetchToFile(BustCache(url), outPath, sp).outcome == okay::http::OwnOutcome::Ok;
 }
 
@@ -167,16 +170,20 @@ bool FetchVerified(const std::string& version, const std::string& asset, const f
     for (const okayversions::PlanFile& pf : plan.files) {
         if (pf.indexName != asset) continue;
         okayversions::FileInfo check; check.size = pf.size; check.sha256 = pf.sha256;
+        g_installProgress.bytesNow = 0; g_installProgress.bytesTotal = (long long)pf.size; g_installProgress.startedMs = NowMs(); g_installProgress.state = 1;   // Downloading
         const okayupdater::Outcome o = okayupdater::StageFromUrls(asset, pf.urls, dest, &check,
             [&](const std::string& u, const fs::path& to, std::string& err) {
                 const bool got = Download(u, to);
                 if (!got) err = "the server could not be reached or the file was not found";
+                else g_installProgress.state = 2;   // Checking: the size and SHA-256 follow (okayupdater::Stage)
                 return got;
             });
+        g_installProgress.state = o.ok ? 3 : 6;   // Checked / Failed
         if (!o.ok) reason = o.reason;
         return o.ok;
     }
     reason = asset + " is not in the version list for v" + v + ", so it can't be checked and was not downloaded.";
+    g_installProgress.state = 6;
     return false;
 }
 
@@ -196,7 +203,9 @@ std::string InstallUpdate(const std::string& latest, const std::string& ref) {
     // download or a mismatch all stop here with the reason, and the running program is untouched.
     {
         std::string reason;
+        g_installProgress.state = 0;
         if (!FetchVerified(latest, "OkayEngine.exe", self, reason)) {
+            g_installProgress.state = 6;
             okay::restart::AppendLog(self.parent_path() / "okay_update.log", "editor update refused: " + reason);
             return "Update to v" + latest + " was not installed. " + reason;
         }
@@ -204,6 +213,7 @@ std::string InstallUpdate(const std::string& latest, const std::string& ref) {
     const auto downloadedBytes = fs::file_size(newFile, ec);
     if (ec || downloadedBytes < 100000) {
         fs::remove(newFile, ec);
+        g_installProgress.state = 6;
         return "Downloaded file looked invalid; update aborted.";
     }
     // Reject a cached HTML/error page: a real Windows .exe begins with "MZ".
@@ -212,6 +222,7 @@ std::string InstallUpdate(const std::string& latest, const std::string& ref) {
         char magic[2] = {0, 0}; chk.read(magic, 2);
         if (magic[0] != 'M' || magic[1] != 'Z') {
             fs::remove(newFile, ec);
+            g_installProgress.state = 6;
             return "Downloaded file wasn't a valid program (CDN cache?). Try again.";
         }
     }
@@ -235,8 +246,11 @@ std::string InstallUpdate(const std::string& latest, const std::string& ref) {
     req.expectVersion = latest;          // the helper asks the new file for its version before starting it; a bad one is rolled back
     req.rollbackTarget = self;
     std::string err;
-    if (!okay::restart::StartHelper(req, err))
+    if (!okay::restart::StartHelper(req, err)) {
+        g_installProgress.state = 6;
         return "Couldn't start the updater (" + err + "). This version is unchanged. See okay_update.log next to the app.";
+    }
+    g_installProgress.state = 5;   // Done: the helper swaps the file once this program has closed
     pendingQuit = true;
     return "Updating to v" + latest + "... reopening.";
 }

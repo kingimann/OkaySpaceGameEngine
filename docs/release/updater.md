@@ -52,6 +52,23 @@ Test builds (an opt-in feed for the owner): `shared/TestBuild.hpp`, `LoadDevInde
 | Swapped, but the old version came up | "The update to v2.856.0 did not apply. After the restart the launcher is still v2.855.0, not v2.856.0. ..." |
 | Failed twice | "The update to v2.856.0 failed 2 times, so it is not tried again automatically. Use Retry to try once more." |
 
+### What the update dialog shows (2026-11-29)
+
+The launcher's Software Update dialog and the editor's Engine Update window draw the same model (`launcher/UpdateView.hpp` `Evaluate`, with
+`launcher/UpdateReport.hpp`; tests `tests/test_update_view.cpp`, `PlanItems` in `tests/test_launcher_versions.cpp`). Only the drawing differs.
+
+- **Before installing:** "Update from vX to vY", every file the update replaces (editor, player, tool programs, launcher) with its size from
+  `versions.json` and "Changed" / "Unchanged" (the installed file is compared with the published size and SHA-256 by `okayupdater::PlanItems`;
+  reading only, nothing is decided by it), and the What's New of every version after X up to Y, newest first. The text is the published
+  `v<ver>/CHANGELOG.txt` (the whole changelog; `ParseChangelog`, `BlocksBetween`). Without it the dialog shows the one NOTES.txt list as before.
+- **During:** one row per file: Waiting, Downloading (MB and speed), Checking fingerprint (SHA-256), Fingerprint OK, Installing, Done or Failed,
+  and the overall bar. The launcher still downloads every listed file (unchanged ones too); skipping them is not done.
+- **After:** a summary (what was updated, from and to, "All N fingerprints (SHA-256) were checked", restart needed or not). On a failure it names the
+  file, says why in plain words and that the old version is still installed and works, and how many other files were downloaded and checked but
+  not installed; Try again and Details (the technical text and Copy) stay.
+- The editor shows the same rows for its one download (OkayEngine); it has no size or Changed/Unchanged list because only the launcher loads the full list.
+- Not changed: checksums, signatures, the swap and rollback. The model only shows their result.
+
 ## Audit: what was already there, what was missing
 
 "HAVE" is what PR #650 and the restart work already did. "GAP" is what this pass found; the status column says what became of it.

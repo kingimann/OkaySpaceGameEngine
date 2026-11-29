@@ -29,6 +29,7 @@
 #include "BuildSettingsWindow.hpp"     // the Build Settings window: pages, search, summary, checks, history (own files)
 #include "BuildGame.hpp"               // Build Game: the game, Web / Android / Xbox data and dedicated server exports (builder::)
 #include "Updater.hpp"                 // the self-updater and runtime fetcher (updater::)
+#include "UpdateView.hpp"               // the update view model shared with the launcher (okay::updateview)
 #include "WorkerCall.hpp"              // one call on its own thread: the update check and download (never inside a frame)
 #include "FindInFiles.hpp"             // Find in Files: the project-wide script search window
 #include "ScriptEditorAppHost.hpp"     // the Script Editor app (shared/ScriptIdeApp) in a window: the same one as the Script Editor program
@@ -13490,26 +13491,58 @@ void DrawUpdatePopup(EditorState& ed) {
             ImGui::TextColored(ImVec4(0.95f, 0.5f, 0.5f, 1), "Update check failed");
             ImGui::TextWrapped("%s", u.error.c_str());
         } else if (u.available) {
-            ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.6f, 1), "Update available!");
+            // The same view as the launcher's Software Update dialog (launcher/UpdateView.hpp, UpdateReport.hpp): what changes from X to Y with the
+            // What's New of every version between, then the file's state (downloading with MB and speed, checking the fingerprint), and a failure in
+            // plain words that says the old version is kept. Only the drawing is here.
+            namespace UV = okay::updateview;
+            const int st = updater::g_installProgress.state.load();
+            UV::Inputs ui;
+            ui.fromVersion = u.current; ui.toVersion = u.latest;
+            ui.history = UV::ParseChangelog(u.notes);
+            ui.step = "Downloading editor (OkayEngine)"; ui.stepIndex = 0; ui.stepCount = 1;
+            UV::Item it; it.file = "OkayEngine.exe"; it.size = updater::g_installProgress.bytesTotal.load(); it.bytesNow = updater::g_installProgress.bytesNow.load();
+            it.secondsIn = (double)(updater::NowMs() - updater::g_installProgress.startedMs.load()) / 1000.0;
+            it.state = (UV::ItemState)std::clamp(st, 0, 7);
+            const bool failedNow = !g_installingUpdate && st == 6;
+            if (g_installingUpdate || failedNow) ui.items.push_back(it);
+            ui.bytesNow = it.bytesNow; ui.bytesTotal = it.size; ui.secondsInStep = it.secondsIn;
+            ui.error = failedNow ? g_updateStatus : std::string();
+            ui.phase = failedNow ? UV::Phase::Failed : !g_installingUpdate ? UV::Phase::Available : st >= 2 ? UV::Phase::Verifying : UV::Phase::Downloading;
+            const UV::View v = UV::Evaluate(ui);
+            ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.6f, 1), "%s", v.title.c_str());
             ImGui::Text("Installed: v%s", u.current.c_str());
             ImGui::SameLine();
             ImGui::TextColored(ImVec4(0.85f, 0.85f, 0.4f, 1), "  ->  v%s", u.latest.c_str());
-            if (!u.notes.empty()) {
+            for (const UV::ItemRow& r : v.rows) {
+                ImGui::Text("%s", r.label.c_str());
+                ImGui::SameLine(0, 16.0f);
+                ImGui::TextDisabled("%s%s%s", r.status.c_str(), r.detail.empty() ? "" : "   ", r.detail.c_str());
+                if (r.progress >= 0.0f) ImGui::ProgressBar(r.progress, ImVec2(-1, 6), "");
+            }
+            if (!v.speedLine.empty()) ImGui::TextDisabled("%s%s%s", v.speedLine.c_str(), v.etaLine.empty() ? "" : "  -  ", v.etaLine.c_str());
+            if (!v.error.empty()) {
+                ImGui::TextColored(ImVec4(0.95f, 0.5f, 0.5f, 1), "%s", v.error.c_str());
+                if (!v.details.empty() && ImGui::TreeNode("Details")) { ImGui::TextDisabled("%s", v.details.c_str()); ImGui::TreePop(); }
+            } else if (!g_installingUpdate && !g_updateStatus.empty()) ImGui::TextWrapped("%s", g_updateStatus.c_str());
+            if (!v.changes.notes.empty() || !u.notes.empty()) {
                 ImGui::Separator();
-                ImGui::TextDisabled("Release notes");
+                ImGui::TextDisabled(v.changes.notes.size() > 1 ? "What's new in each version" : "What's new");
                 ImGui::BeginChild("notes", ImVec2(0, 200), true);
-                ImGui::TextWrapped("%s", u.notes.c_str());
+                if (!v.changes.notes.empty()) {
+                    for (const UV::ChangeBlock& b : v.changes.notes) {
+                        ImGui::TextColored(ImVec4(0.85f, 0.85f, 0.4f, 1), "v%s%s%s", b.version.c_str(), b.title.empty() ? "" : "   ", b.title.c_str());
+                        for (const std::string& l : b.lines) ImGui::BulletText("%s", l.c_str());
+                        ImGui::Spacing();
+                    }
+                } else ImGui::TextWrapped("%s", u.notes.c_str());
                 ImGui::EndChild();
             }
             ImGui::Separator();
             if (ImGui::Checkbox("Automatically install future updates", &g_autoUpdate)) SaveSettings();
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("On launch, save your work and update on its own —\nno need to confirm next time.");
-            if (!g_updateStatus.empty())
-                ImGui::TextWrapped("%s", g_updateStatus.c_str());
+                ImGui::SetTooltip("On launch, save your work and update on its own -\nno need to confirm next time.");
             ImGui::BeginDisabled(g_installingUpdate);
-            if (ImGui::Button(g_installingUpdate ? "Installing..." : "Download & Install",
-                              ImVec2(180, 0))) {
+            if (ImGui::Button(g_installingUpdate ? "Installing..." : UV::ButtonLabel(v.primary), ImVec2(180, 0))) {
                 // Save first so nothing is lost when the new build relaunches. The download runs on its own thread.
                 SaveAllBeforeExit(ed);
                 StartUpdateInstall(u.latest, u.ref);

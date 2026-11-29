@@ -93,6 +93,7 @@ create policy "admins edit ip bans"   on public.ac_ip_bans for update using (pub
 create policy "admins delete ip bans" on public.ac_ip_bans for delete using (public.is_admin(auth.uid()));
 revoke all on public.ac_ip_bans from anon;
 
+-- dup-allow: a trigger function edits its own table's NEW row, and plpgsql can't share that code with ac_bans_guard (another table's row type)
 create or replace function public.ac_ip_bans_guard() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin

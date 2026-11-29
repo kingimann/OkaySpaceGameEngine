@@ -516,6 +516,14 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
         }
         unresolved.emplace(want.first, want.second);
     }
+    // Members that could not be read define nothing; when symbols are still missing they may be why.
+    for (const Archive* library : libs)
+        for (const ArchiveMember& member : library->members) {
+            if (member.error.empty()) continue;
+            const std::string line = "archive member " + library->path + "(" + member.name + ") could not be read: " + member.error;
+            log(line);
+            if (!unresolved.empty() && options.warnings != nullptr) *options.warnings += line + "\n";
+        }
     if (options.exports_out != nullptr) *options.exports_out = options.exports;
     return link_executable(std::move(objects), options, map_text);
 }

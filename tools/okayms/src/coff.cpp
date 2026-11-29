@@ -261,20 +261,31 @@ Result<ObjectFile> read_coff(const uint8_t* data, size_t size) {
         return Result<ObjectFile>::fail("truncated COFF header");
     }
     ObjectFile object;
-    object.machine = read_u16(data + 0);
-    const uint16_t section_count = read_u16(data + 2);
-    object.time_date_stamp = read_u32(data + 4);
-    const uint32_t symbol_pointer = read_u32(data + 8);
-    const uint32_t raw_symbol_count = read_u32(data + 12);
-    const uint16_t optional_size = read_u16(data + 16);
-    object.characteristics = read_u16(data + 18);
+    // The big object form that cl.exe writes with /bigobj (ANON_OBJECT_HEADER_BIGOBJ and IMAGE_SYMBOL_EX in the Windows
+    // SDK's winnt.h): a 56-byte header that starts 00 00 FF FF with version 2, 32-bit section counts and section
+    // numbers, and 20-byte symbol and auxiliary records. Everything else is the ordinary form.
+    static const uint8_t kBigObjClass[16] = {0xC7, 0xA1, 0xBA, 0xD1, 0xEE, 0xBA, 0xA9, 0x4B,
+                                             0xAF, 0x20, 0xFA, 0xF6, 0x6A, 0xA4, 0xDC, 0xB8};
+    const bool big = size >= 56 && read_u16(data) == 0 && read_u16(data + 2) == 0xFFFF && read_u16(data + 4) >= 2 &&
+                     std::memcmp(data + 12, kBigObjClass, 16) == 0;
+    const size_t header_size = big ? 56u : 20u;
+    const size_t record = big ? 20u : 18u;
+    object.machine = read_u16(data + (big ? 6 : 0));
+    const uint32_t big_sections = big ? read_u32(data + 44) : 0;
+    if (big && big_sections > 32767u) return Result<ObjectFile>::fail("too many sections");
+    const uint16_t section_count = big ? static_cast<uint16_t>(big_sections) : read_u16(data + 2);
+    object.time_date_stamp = read_u32(data + (big ? 8 : 4));
+    const uint32_t symbol_pointer = read_u32(data + (big ? 48 : 8));
+    const uint32_t raw_symbol_count = read_u32(data + (big ? 52 : 12));
+    const uint16_t optional_size = big ? 0 : read_u16(data + 16);
+    object.characteristics = big ? 0 : read_u16(data + 18);
     if (optional_size != 0) {
         return Result<ObjectFile>::fail("COFF optional header is not supported in an object");
     }
     if (section_count > kMaxSections) {
         return Result<ObjectFile>::fail("too many sections");
     }
-    const size_t headers = 20u + static_cast<size_t>(section_count) * 40u;
+    const size_t headers = header_size + static_cast<size_t>(section_count) * 40u;
     if (!range_ok(0, headers, size)) {
         return Result<ObjectFile>::fail("truncated section headers");
     }
@@ -297,7 +308,7 @@ Result<ObjectFile> read_coff(const uint8_t* data, size_t size) {
     };
     std::vector<RawSection> raw_sections(section_count);
     for (uint16_t i = 0; i < section_count; ++i) {
-        const uint8_t* header = data + 20 + static_cast<size_t>(i) * 40;
+        const uint8_t* header = data + header_size + static_cast<size_t>(i) * 40;
         RawSection& section = raw_sections[i];
         section.virtual_size = read_u32(header + 8);
         section.virtual_address = read_u32(header + 12);
@@ -356,8 +367,8 @@ Result<ObjectFile> read_coff(const uint8_t* data, size_t size) {
         if (symbol_pointer == 0) {
             return Result<ObjectFile>::fail("symbol table pointer is missing");
         }
-        const size_t symbol_bytes = static_cast<size_t>(raw_symbol_count) * 18u;
-        if (symbol_bytes / 18u != raw_symbol_count || !range_ok(symbol_pointer, symbol_bytes, size)) {
+        const size_t symbol_bytes = static_cast<size_t>(raw_symbol_count) * record;
+        if (symbol_bytes / record != raw_symbol_count || !range_ok(symbol_pointer, symbol_bytes, size)) {
             return Result<ObjectFile>::fail("symbol table does not fit in the file");
         }
         const size_t string_at = symbol_pointer + symbol_bytes;
@@ -410,8 +421,8 @@ Result<ObjectFile> read_coff(const uint8_t* data, size_t size) {
     if (raw_symbol_count != 0) {
         size_t raw = 0;
         while (raw < raw_symbol_count) {
-            const uint8_t* rec = data + symbol_pointer + raw * 18u;
-            const uint8_t aux_count = rec[17];
+            const uint8_t* rec = data + symbol_pointer + raw * record;
+            const uint8_t aux_count = rec[record - 1];
             if (raw + 1u + aux_count > raw_symbol_count) {
                 return Result<ObjectFile>::fail("auxiliary records run past the symbol table");
             }
@@ -430,11 +441,19 @@ Result<ObjectFile> read_coff(const uint8_t* data, size_t size) {
                 symbol.name.assign(reinterpret_cast<const char*>(rec), length);
             }
             symbol.value = read_u32(rec + 8);
-            symbol.section = static_cast<int16_t>(read_u16(rec + 12));
-            symbol.type = read_u16(rec + 14);
-            symbol.storage = rec[16];
-            if (aux_count != 0) {
-                symbol.aux.assign(rec + 18, rec + 18 + static_cast<size_t>(aux_count) * 18u);
+            if (big) {
+                const int32_t number = static_cast<int32_t>(read_u32(rec + 12));
+                if (number > 32767 || number < -32768) return Result<ObjectFile>::fail("symbol section number is too large");
+                symbol.section = static_cast<int16_t>(number);
+            } else {
+                symbol.section = static_cast<int16_t>(read_u16(rec + 12));
+            }
+            symbol.type = read_u16(rec + record - 4);
+            symbol.storage = rec[record - 2];
+            // Auxiliary records are kept as 18 bytes each (the big form pads each to 20).
+            for (size_t k = 0; k < aux_count; ++k) {
+                const uint8_t* aux = rec + record * (k + 1);
+                symbol.aux.insert(symbol.aux.end(), aux, aux + 18);
             }
             raw_to_logical[raw] = static_cast<int>(object.symbols.size());
             object.symbols.push_back(std::move(symbol));

@@ -236,7 +236,10 @@ Result<Archive> read_archive(const uint8_t* data, size_t size) {
             member.name.assign(reinterpret_cast<const char*>(header), end);
         }
 
-        const bool import = payload_size >= 4 && payload[0] == 0 && payload[1] == 0 && payload[2] == 0xFF && payload[3] == 0xFF;
+        // An import member's header starts 00 00 FF FF with version 0; a big object (cl /bigobj) starts the same way
+        // with version 2 and is read as an object.
+        const bool import = payload_size >= 6 && payload[0] == 0 && payload[1] == 0 && payload[2] == 0xFF &&
+                            payload[3] == 0xFF && payload[4] == 0 && payload[5] == 0;
         if (import) {
             if (payload_size < 20) return Result<Archive>::fail("truncated import member");
             member.is_import = true;
@@ -260,9 +263,11 @@ Result<Archive> read_archive(const uint8_t* data, size_t size) {
             if (dll_end >= size_of_data) return Result<Archive>::fail("import dll is missing a terminator");
             member.import.dll.assign(text + dll_at, dll_end - dll_at);
         } else {
+            // A member that is not an object we can read (for example LLVM bitcode, or an object compiled with
+            // link-time code generation) does not stop the archive: it is kept with its error and never pulled.
             const auto object = read_coff(payload, payload_size);
-            if (!object.ok()) return Result<Archive>::fail(object.error);
-            member.object = object.value;
+            if (object.ok()) member.object = object.value;
+            else member.error = object.error;
         }
         archive.members.push_back(std::move(member));
     }

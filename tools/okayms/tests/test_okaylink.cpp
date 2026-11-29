@@ -105,22 +105,22 @@ void compare_runs(Tally& tally, const std::string& name, const std::string& dir,
     }
 }
 
-bool compile_mingw(Tally& tally, const std::string& source, const std::string& object) {
+bool compile_mingw(Tally& tally, const std::string& source, const std::string& object, const std::string& flags = "") {
     const bool cxx = source.size() > 4 && source.compare(source.size() - 4, 4, ".cpp") == 0;
     const std::string cc = cxx ? "x86_64-w64-mingw32-g++" : "x86_64-w64-mingw32-gcc";
-    const int rc = sh(cc + " -O1 -c " + src(source) + " -o " + object);
+    const int rc = sh(cc + " -O1 " + flags + " -c " + src(source) + " -o " + object);
     CHECK(tally, rc == 0);
     return rc == 0;
 }
 
 // A program of MinGW objects: GNU ld's link (g++ -static) and okay-link's, run and compared.
 void mingw_program(Tally& tally, const std::string& name, const std::vector<std::string>& sources, int want,
-                   const std::string& extra_link = std::string()) {
+                   const std::string& cflags = std::string(), const std::string& extra_link = std::string()) {
     std::printf("mingw_%s\n", name.c_str());
     std::string objects;
     for (const std::string& s : sources) {
         const std::string object = g_dir + "/" + name + "_" + s.substr(0, s.find('.')) + ".o";
-        if (!compile_mingw(tally, s, object)) return;
+        if (!compile_mingw(tally, s, object, cflags)) return;
         objects += " " + object;
     }
     const int ref = sh("x86_64-w64-mingw32-g++ -static -o " + g_dir + "/" + name + "-ref.exe" + objects);
@@ -440,7 +440,8 @@ void test_drectve(Tally& tally) {
     CHECK(tally, exports.size() == 1 && exports[0] == "shown");
     CHECK(tally, linked.ok() && image_contains(linked.value, {0xB8, 0x11, 0x22, 0x33, 0x44, 0xC3}));
     // A missing default library is an error that names it.
-    directives.data.assign(std::string(" /DEFAULTLIB:nowhere").begin(), std::string(" /DEFAULTLIB:nowhere").end());
+    const std::string missing_text = " /DEFAULTLIB:nowhere";
+    directives.data.assign(missing_text.begin(), missing_text.end());
     main_obj.sections[1] = directives;
     auto missing = okayms::link_with_libraries({main_obj}, {}, okayms::LinkOptions());
     CHECK(tally, !missing.ok() && has(missing.error, "nowhere.lib"));
@@ -546,10 +547,12 @@ int main(int argc, char** argv) {
     mingw_program(tally, "thread_local", {"tls.cpp"}, 9);
     mingw_program(tally, "static_ctors", {"ctors_a.cpp", "ctors_b.cpp"}, 11);
     mingw_program(tally, "weak", {"weak_a.c", "weak_b.c"}, 42);
+    // The big object form (cl /bigobj; gas -mbig-obj): 32-bit section numbers and 20-byte symbol records.
+    mingw_program(tally, "bigobj", {"eh.cpp"}, 22, "-Wa,-mbig-obj");
     test_mingw_static_library(tally);
     test_mingw_dll(tally);
     test_sdk_import_libraries(tally);
-    tests += 8;
+    tests += 9;
     const int rc = tally.finish(tests);
     if (rc == 0) sh("rm -rf " + g_dir);
     return rc;

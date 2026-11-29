@@ -32,6 +32,8 @@ struct ArchiveMember {
     bool is_import = false;
     ObjectFile object;
     ImportMember import;
+    // Set when the member could not be read as an object (read_archive keeps going); such a member defines nothing.
+    std::string error;
 };
 
 struct Archive {

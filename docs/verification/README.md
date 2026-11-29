@@ -1,7 +1,5 @@
 # Verify every feature on the real Windows release
 
-> **Last checked:** 2026-11-29 (dated record: regenerated from the feature map and `steps/`; step labels checked with `--check-labels`; links rebased by hand, see below).
-
 You asked for a way to go through every feature and check it works on the release you really run. These pages are that list. Each line is a GitHub task-list checkbox, so you can tick it in an issue and the issue shows your progress.
 
 **Nothing here was run in a real window by us.** Every "You should see" line is *expected, not yet seen on Windows*. Where a step could not be matched to the code it says `(steps unverified)`.
@@ -58,4 +56,4 @@ Screenshots help. One comment per row. The row id is how we find the feature in 
 
 ## Keeping it in sync
 
-Add or change a row by editing `docs/verification/steps/<GROUP>.md` (hand-written rows) or the feature map (smoke rows), then run `python3 scripts/gen_verify_checklist.py`. these are manual commands, not part of CI: run `python3 scripts/gen_verify_checklist.py --check-labels` before editing a checklist, and run the generator after big feature-map changes. `--check` reports a stale file; `--check-labels` reports a step that names a menu item, variable or path that is no longer in the source. Every new feature adds its row here and to the feature map (CLAUDE.md rule 5; `try_it.md` is no longer required, rule 4a). Known generator gaps (2026-11-29): it copies each step's **Link** as written in `steps/` (`../../`), so the links in these files were rebased to `../` by hand, and the README text and the own-code group title below come from the script.
+Add or change a row by editing `docs/verification/steps/<GROUP>.md` (hand-written rows) or the feature map (smoke rows), then run `python3 scripts/gen_verify_checklist.py`. these are manual commands, not part of CI: run `python3 scripts/gen_verify_checklist.py --check-labels` before editing a checklist, and run the generator after big feature-map changes. `--check` reports a stale file; `--check-labels` reports a step that names a menu item, variable or path that is no longer in the source. Every new feature adds its row here and to the feature map (CLAUDE.md rule 5; `try_it.md` is no longer required, rule 4a).

@@ -25,7 +25,7 @@ PR #554 (animation integration) merged on 2026-11-10; #548-#551 were closed as d
 - **Docs:** `docs/gameplay/animation.md` (Animation state machine, State machines, The Animator window)
 - **Tests:** `anim_state_machine`, `anim_sm_layers`, `anim_sm_realloc`, `anim_layers`, `char_state_anim`, `clip_graph`, `ik_state_weight`
 - **Status:** Works - seven test suites cover transitions, layers, reallocation safety and graphs; I read the AnimStateMachine and AnimBackend headers, not the 2,900-line window
-- **Open:** possible doc bug: docs/gameplay/animation.md gives crossfades of 0.2, 0.1 and 0.08 s but GaitCrossfades defaults (Stance.hpp) are 0.28, 0.22, 0.12 and 0.24 s; in flight in #554 (Grok): a slot change rewrites only the Locomotion state and keeps the other states' speed, IK weights and events (InsertLocomotion); two inspectors are titled "Animator" (see 5.3)
+- **Open:** possible doc bug: docs/gameplay/animation.md gives crossfades of 0.2, 0.1 and 0.08 s but GaitCrossfades defaults (Stance.hpp) are 0.28, 0.22, 0.12 and 0.24 s; merged in #554 on 2026-11-10 (not re-checked since): a slot change rewrites only the Locomotion state and keeps the other states' speed, IK weights and events (InsertLocomotion); two inspectors are titled "Animator" (see 5.3)
 - **Related:** 5.2, 5.3, 5.7, 5.11, 15.5
 - **Words:** Animator, AnimStateMachine, Animation State Machine, state, transition, blend tree, 2D blend, layer, mask, additive, Any State, exit time, interruption, parameter, trigger, Animator window, state graph
 - **Seen as:** the wrong clip plays or two clips fight; transition does not fire or fires at once; blend tree feet slide; a state shows a warning glyph; the graph loses its layout; the character snaps instead of blending
@@ -49,7 +49,7 @@ PR #554 (animation integration) merged on 2026-11-10; #548-#551 were closed as d
 - **Docs:** `docs/gameplay/animation.md` (first sections, Animating any object, Animation events), `docs/gameplay/ik.md` (Pose Capture)
 - **Tests:** `animclip`, `anim_edit`, `anim_clip_tools`, `animation`, `animator`, `animator_edit`, `char_anim`, `char_anim_events`, `char_blend`, `modelanim_save`, `anim_playback`, `anim_ik_components`
 - **Status:** Works - clip parsing, editing, events, save round-trips and blending all have tests; the Animation tab is not covered by a UI test I know of
-- **Open:** possible doc gap: `docs/gameplay/animation.md` is the only description of the `.okayanim` format; an imported clip once changed shape after save and reopen (fixed, modelanim_save); in flight in #554: Pose Capture and IK Target get small edits (19 and 4 lines)
+- **Open:** possible doc gap: `docs/gameplay/animation.md` is the only description of the `.okayanim` format; an imported clip once changed shape after save and reopen (fixed, modelanim_save); merged in #554 on 2026-11-10 (not re-checked since): Pose Capture and IK Target get small edits (19 and 4 lines)
 - **Related:** 5.1, 5.3, 3.6, 15.5, 10.1
 - **Words:** clip, keyframe, okayanim, dope sheet, curve editor, onion skin, Record, events, preset, AnimClip, AnimationClip, Pose Capture, Bake, loop, once
 - **Seen as:** the clip plays too fast or does not loop; a pose pops at a key; events fire twice or never; the edited clip is not saved; preview leaves the model in a strange pose
@@ -161,7 +161,7 @@ PR #554 (animation integration) merged on 2026-11-10; #548-#551 were closed as d
 - **Docs:** `docs/gameplay/ik.md`, `docs/gameplay/animation.md` (IK, IK: smoothing and limits)
 - **Tests:** `ik_core`, `ik_look_stretch`, `ik_rigs`, `ik_state_weight`, `anim_ik_components`, `anim_ik_tools`
 - **Status:** Works - IK Target, Aim Offset and Pose Capture landed in #539, per-kind script tools in #563, state weights in #535; head and walk jitter reported as not fixed in #554
-- **Open:** in flight in #554 (Grok): small edits to IK Target (4 lines) and Pose Capture (19 lines); head and animation jitter stated there as not fixed
+- **Open:** merged in #554 on 2026-11-10 (not re-checked since): small edits to IK Target (4 lines) and Pose Capture (19 lines); head and animation jitter stated there as not fixed
 - **Related:** 5.6, 5.9, 5.1, 5.11
 - **Words:** look at, head tracking, aim IK, full body IK, FullBodyIK, IK Target, Aim Offset, recoil, reach, effector, hint, body pull, spine reach
 - **Seen as:** the head stares at the origin or the target behind; the neck snaps; hands don't reach things; the chest dips when reaching just past the hand; the spine bends the wrong way on a model that faces -Z
@@ -266,7 +266,7 @@ PR #554 (animation integration) merged on 2026-11-10; #548-#551 were closed as d
 - **Docs:** `docs/gameplay/animation.md` (Actions)
 - **Tests:** `ik_state_weight`, `net_anim_actions`, `net_proxy_gait`
 - **Status:** Works - all eight action sets are on main (#435, #506); remote sync covers death, roll, sit, swim and look only
-- **Open:** in flight in #554 (Grok): a `netActionParam` after the look fields (dodge direction or swim speed) and a roll-left check; dive, hit, vault and emotes are not replicated; hands-on-ledge Limb IK is not wired; swim has no water volume in the clip set (the controllers read a Water probe)
+- **Open:** merged in #554 on 2026-11-10 (not re-checked since): a `netActionParam` after the look fields (dodge direction or swim speed) and a roll-left check; dive, hit, vault and emotes are not replicated; hands-on-ledge Limb IK is not wired; swim has no water volume in the clip set (the controllers read a Water probe)
 - **Related:** 5.1, 5.8, 4.2, 4.11, 16.8
 - **Words:** actions, death clip, hit reaction, roll, dodge, slide, dive, vault, mantle, ledge, sit, swim, emote, HumanoidActions
 - **Seen as:** death snaps to the floor or gets cut short by jump or fall; hit flinch freezes the legs; sit pose floats above the chair; remote player does not roll or die; a deleted state comes back

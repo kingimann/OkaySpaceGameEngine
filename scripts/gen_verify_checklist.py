@@ -61,8 +61,8 @@ GROUPS = [
      'Hosting and joining, the server browser, dedicated server, anti-cheat.'),
     ('BX', '11-build-export-and-updates', 'Build, export, updates and tooling', [18, 19, 28, 33, 41, 56, 57, 58],
      'Build Settings, export, the release and update flow, tests and tooling.'),
-    ('OC', '12-own-code-switches', 'Own-code switches (off by default)', [40],
-     'Our own replacements for third-party code. Every one is off by default and switched on by an environment variable.'),
+    ('OC', '12-own-code-switches', 'Own-code switches', [40],
+     'Our own replacements for third-party code. Since 2026-11-27 they are the only ones for the platform layer, the UI and the model readers; the reader switches are on by default and `0` turns one off. Cryptography stays libsodium (CLAUDE.md rule 18).'),
 ]
 
 
@@ -185,7 +185,9 @@ def hand_row(r):
     lines.append(f"  - **You should see (expected, not yet seen on Windows):** {r['f']['See']}")
     lines.append(f"  - **Known partial:** {r['f']['Partial']}")
     if r['f'].get('Link'):
-        lines.append(f"  - **More:** {r['f']['Link']}")
+        # steps/ is one folder deeper than the checklists: rebase relative links by one level
+        link = re.sub(r'\]\(\.\./', '](', r['f']['Link'])
+        lines.append(f"  - **More:** {link}")
     return '\n'.join(lines)
 
 
@@ -221,7 +223,7 @@ def readme_text(files):
            'Where a step could not be matched to the code it says `(steps unverified)`.', '',
            '## How to use it', '',
            '1. Install the release (`OkaySpace-Setup.exe` or the zip). Start `OkaySpace.exe`; the editor is `Tools\\OkayEngine.exe`, '
-           'the player is `Tools\\OkaySpacePlayer.exe`. [try_it.md](../try_it.md) (this file arrives with PR #887; the link is dangling until it merges) says where the example '
+           'the player is `Tools\\OkaySpacePlayer.exe`. [try_it.md](../try_it.md) says where the example '
            'scenes are and how to switch the own-code options on.',
            '2. Open a checklist below (or its GitHub issue). Go row by row. Each row has a stable id such as `V-ED-012`.',
            '3. Do the **Steps**. Compare with **You should see**.',
@@ -248,7 +250,7 @@ def readme_text(files):
             'Add or change a row by editing `docs/verification/steps/<GROUP>.md` (hand-written rows) or the feature map (smoke rows), then run '
             '`python3 scripts/gen_verify_checklist.py`. these are manual commands, not part of CI: run `python3 scripts/gen_verify_checklist.py --check-labels` before editing a checklist, and run the generator after big feature-map changes. '
             '`--check` reports a stale file; `--check-labels` reports a step that names a menu item, variable or path that is no longer in the source. '
-            'Every new feature must add its row here, as well as to [try_it.md](../try_it.md) and the feature map (CLAUDE.md rule 5).', '']
+            'Every new feature adds its row here and to the feature map (CLAUDE.md rule 5; `try_it.md` is no longer required, rule 4a).', '']
     return '\n'.join(out)
 
 

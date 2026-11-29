@@ -215,7 +215,7 @@ run one. Since 2.848.0 the suite grew by about 65 `add_test` lines and 13 docs p
 - **System:** Documentation
 - **What:** The two files that steer day-to-day work: `ROADMAP.md` (releases table, current work, plans) and the pull-request template.
 - **Parts:**
-  - 19.5.1 Roadmap - `ROADMAP.md` - releases table (latest 2.851.0), "Now" table of sessions, plan checklists, "Waiting on Iman", "Later"
+  - 19.5.1 Roadmap - `ROADMAP.md` - releases table (latest 2.851.0), "Now" table of sessions, plan checklists, "Waiting on the owner", "Later"
   - 19.5.2 PR template - `.github/PULL_REQUEST_TEMPLATE.md` - summary, changes, two verification ticks
 - **Code:** `ROADMAP.md`, `.github/PULL_REQUEST_TEMPLATE.md`
 - **API:** -

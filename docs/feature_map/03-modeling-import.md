@@ -2,7 +2,7 @@
 
 The built-in mesh editor (Modeling window, Edit Mesh mode, UV Editor), the procedural primitive and prop library, the `.okaymesh` polygon format, and everything that brings an outside 3D model in (glTF, FBX, OBJ and the other formats our own readers cover; Assimp was deleted on 2026-11-24) up to making an imported model a playable character.
 About 3,400 lines in `Modeling/*`, plus the 4,000-line header `Render/Mesh`, the 2,570-line `Render/ModelImport.cpp` and `Render/Gltf`; the editor side lives in `editor/main.cpp` (DrawModeling, DrawUVEditor, the import and character-model helpers).
-No open pull request touches `Modeling/*`. The animation PR #554 (Grok's sessions, in flight) makes small edits to `Render/ModelImport` (see 3.7); open items marked "old map" come from the previous feature map and were not re-checked.
+No open pull request touches `Modeling/*`. The animation PR #554 (merged 2026-11-10) made small edits to `Render/ModelImport` (see 3.7); open items marked "old map" come from the previous feature map and were not re-checked.
 
 ## 3. 3D modeling & import
 
@@ -199,8 +199,8 @@ No open pull request touches `Modeling/*`. The animation PR #554 (Grok's session
 - **Editor:** Hierarchy right-click > Rig Model (Humanoid) / Map Humanoid Bones... / Use Built-in Animations; Project panel right-click > Make Playable Character; Character Model panel (Set Character Model..., Fix Facing, Turn 180/90, Fit Collider)
 - **Docs:** `docs/gameplay/animation.md`, `docs/gameplay/ik.md`
 - **Tests:** `make_playable`, `character_model_setup`, `imported_glitches`, `rig_sweep`, `humanoid_bones`, `collider_fit`
-- **Status:** Works - make_playable, character_model_setup and rig_sweep (11 rigs) exist; In flight: #554 adds PlayerSetup (a status read-out and a "wire missing animation and IK" step on the controller panel) and small ModelImport.hpp edits
-- **Open:** old map: one-click humanoid import on any rig; auto-rig expects an upright model facing +Z in a T/A pose; a model with fewer than 8 of the 15 humanoid bones is not set up; in flight in #554 (Grok): PlayerSetup/WirePlayerAnimation
+- **Status:** Works - make_playable, character_model_setup and rig_sweep (11 rigs) exist; Merged in #554 (2026-11-10): PlayerSetup (a status read-out and a "wire missing animation and IK" step on the controller panel) and small ModelImport.hpp edits
+- **Open:** old map: one-click humanoid import on any rig; auto-rig expects an upright model facing +Z in a T/A pose; a model with fewer than 8 of the 15 humanoid bones is not set up; merged in #554 on 2026-11-10 (not re-checked since): PlayerSetup/WirePlayerAnimation
 - **Related:** 3.6, 4.1, 4.9, 5.3, 5.4, 5.6
 - **Words:** rig, auto-rig, Rig Model, Make Playable Character, Set Character Model, humanoid, avatar, Mixamo, VRoid, T-pose, bone map, Fix Facing, Fit Collider
 - **Seen as:** imported character is in a T-pose or faces sideways; collider does not wrap the model; two players after Make Playable; model floats or sinks; wrong animation in a slot; "rigging did nothing"

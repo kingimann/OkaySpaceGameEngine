@@ -38,7 +38,7 @@ struct Reader {
 // Header facts from the PE Format document.
 constexpr uint16_t kMachineAmd64 = 0x8664;
 constexpr uint16_t kMagicPe32Plus = 0x20b;
-constexpr int kDirExport = 0, kDirImport = 1, kDirBaseReloc = 5, kDirTls = 9;
+constexpr int kDirExport = 0, kDirImport = 1, kDirException = 3, kDirBaseReloc = 5, kDirTls = 9;
 constexpr uint32_t kScnExecute = 0x20000000, kScnRead = 0x40000000, kScnWrite = 0x80000000;
 constexpr int kRelAbsolute = 0, kRelDir64 = 10;
 constexpr uint64_t kImportByOrdinal = 1ull << 63;
@@ -219,6 +219,7 @@ bool ReadImage(const std::vector<uint8_t>& bytes, ImageInfo& info, std::string& 
     dir(kDirBaseReloc, info.relocRva, info.relocSize);
     dir(kDirTls, info.tlsRva, info.tlsSize);
     dir(kDirExport, info.exportRva, info.exportSize);
+    dir(kDirException, info.pdataRva, info.pdataSize);
     const size_t secTable = opt + optSize;
     for (uint16_t i = 0; i < nSections; ++i) {
         const size_t s = secTable + 40u * i;

@@ -2345,7 +2345,10 @@ void textLine(const char* s, const unsigned char* col, float rowHeight = -1.0f) 
     const float top = g_lay.lineTopY;
     g_lay.hasLineTop = false;
     float x, y; place(s && *s ? labelW(s) : 1.0f, h, x, y);
-    if (onText) { g_lay.hasLineTop = true; g_lay.lineTopY = top; }
+    if (onText) {   // (centred on what came before when that is taller: a small button centred on the line)
+        g_lay.hasLineTop = true; g_lay.lineTopY = top;
+        if (prevH > h && g_textRowH != 0.0f) { y += (prevH - h) * 0.5f; g_lay.prevY = y; }
+    }
     else if (after && prevH > h && g_textRowH != 0.0f) { g_lay.hasLineTop = true; g_lay.lineTopY = y; y += (prevH - h) * 0.5f; g_lay.prevY = y; }   // Dear ImGui's text rows: centred on the taller item before it on this line
     if (s && *s) drawText(x, y + (h - textH()) * 0.5f, s, g_theme.textScale, col);
 }
@@ -2659,8 +2662,19 @@ bool Button(const char* label, Vec2 size) {
 bool SmallButton(const char* label) {
     if (!g_lay.active) return false;
     const float w = visW(label) + 12.0f, h = textH() + 6.0f;   // tight padding
+    const bool after = g_lay.pendingSameLine && !g_posOverride;
+    const float prevH = g_lay.prevH;
+    const bool onLine = after && g_lay.hasLineTop; const float top = g_lay.lineTopY;
     g_lay.hasLineTop = false;   // a small button sits on the text line it follows (Dear ImGui aligns it to the text's baseline)
     float x, y; place(w, h, x, y);
+    // In Dear ImGui's text rows: centred on the item before it on this line (a text a frame tall from AlignTextToFramePadding, a
+    // field, a plain text), so its label is on that line, as a text there is (round 10: the editor's status bar had its buttons
+    // 3 pixels off the line of the text beside them, up after a frame-tall text and down after a plain one)
+    if (after && prevH > 0.0f && g_textRowH != 0.0f) {
+        const float placed = y;
+        y += (prevH - h) * 0.5f; g_lay.prevY = y;
+        g_lay.hasLineTop = true; g_lay.lineTopY = onLine ? top : std::min(placed, y);
+    }
     return Button(hashLabel(label), x, y, w, h, label);
 }
 

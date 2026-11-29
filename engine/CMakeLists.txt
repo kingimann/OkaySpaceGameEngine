@@ -865,6 +865,8 @@ target_sources(okay_engine PRIVATE
     src/Scene/BuiltinProperties.cpp
     src/Scene/BuiltinPropertiesGameplay.cpp
     src/Scene/BuiltinPropertiesUI.cpp
+    src/Scene/DisplayNames.cpp
+    src/Scene/DisplayNamesTable.cpp
 )
 
 # ---- Core runtime foundations: job system, memory arenas, handles and ids, frame pacing ----

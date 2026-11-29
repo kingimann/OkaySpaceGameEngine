@@ -280,8 +280,8 @@ inline const std::vector<Legacy>& LegacyItems() {
         {"(loose)", "Inventory", "ui.scr.inventory_bag"}, {"(loose)", "Dialogue", "ui.scr.dialogue_native"},
         {"(below the list)", "Canvas", "ui.canvas"}, {"(below the list)", "Event System", "ui.eventsystem"},
         {"(below the list)", "World Label (3D)", "ui.worldlabel"},
-        {"(below the list)", "Inventory (Minecraft-style)", "ui.inventory.mc"}, {"(below the list)", "Grid Inventory (DayZ/Unturned-style)", "ui.inventory.grid"},
-        {"(below the list)", "Unturned Inventory (worn bags + nearby loot)", "ui.inventory.unturned"}, {"(below the list)", "UI Document", "ui.document"},
+        {"(below the list)", "Inventory (hotbar style)", "ui.inventory.mc"}, {"(below the list)", "Grid Inventory (multi-cell)", "ui.inventory.grid"},
+        {"(below the list)", "Survival Inventory (worn bags + nearby loot)", "ui.inventory.unturned"}, {"(below the list)", "UI Document", "ui.document"},
         {"(below the list)", "Save Selected as UI", "ui.saveprefab"}, {"3D UI (in-world)", "Button", "ui.w3d.button"}, {"3D UI (in-world)", "Text", "ui.w3d.text"},
         {"3D UI (in-world)", "Panel", "ui.w3d.panel"}, {"3D UI (in-world)", "Image", "ui.w3d.image"},
     };

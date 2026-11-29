@@ -422,6 +422,7 @@ struct ViewPrefs {
     int modelingSidebar = 0;        // Modeling window page list: 0 = open (auto-fold when narrow), 1 = folded by choice, 2 = open by choice
     int projectColumns = 2;         // Project panel layout: 1 = one column (folders open in place), 2 = two columns (tree + contents); see ProjectLayout.hpp
     int layoutPreset = 0;           // the built-in layout on screen when the editor closed (-1 = a saved or custom arrangement)
+    bool technicalNames = false;    // Inspector and Add Part show the engine's own names (Rigidbody3D) instead of the plain ones (okay/Scene/DisplayNames.hpp)
 
     /// One "key value" line of the settings file. False when the key is not one of these.
     bool Apply(const std::string& k, int v) {
@@ -440,6 +441,7 @@ struct ViewPrefs {
         if (k == "modelingadvanced")   return true;   // old settings files: the Advanced switch is gone; the value is read and ignored
         if (k == "projectcolumns")     { projectColumns = v == 1 ? 1 : 2; return true; }
         if (k == "layoutpreset")       { layoutPreset = v < -1 ? -1 : (v > 99 ? 99 : v); return true; }
+        if (k == "technicalnames")     { technicalNames = v != 0; return true; }
         return false;
     }
     /// The settings lines for all of these.
@@ -458,7 +460,8 @@ struct ViewPrefs {
           << "modelingrecent0 " << modelingRecent[0] << "\nmodelingrecent1 " << modelingRecent[1] << "\nmodelingrecent2 " << modelingRecent[2] << "\nmodelingrecent3 " << modelingRecent[3] << "\n"
           << "modelingsidebarfolded " << modelingSidebar << "\n"
           << "projectcolumns " << projectColumns << "\n"
-          << "layoutpreset " << layoutPreset << "\n";
+          << "layoutpreset " << layoutPreset << "\n"
+          << "technicalnames " << (technicalNames ? 1 : 0) << "\n";
         return o.str();
     }
     /// Read a whole settings text, picking out the keys that are ours.

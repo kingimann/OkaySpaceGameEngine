@@ -2,7 +2,7 @@
 
 # Code index: engine-Scene
 
-Back to the [code index](../code_index.md). 28 headers, 131 names.
+Back to the [code index](../code_index.md). 29 headers, 152 names.
 
 ## `engine/include/okay/Scene/ClearSpawn.hpp`
 
@@ -22,6 +22,30 @@ Back to the [code index](../code_index.md). 28 headers, 131 names.
 ## `engine/include/okay/Scene/ComponentSerializer.hpp`
 
 - `ComponentSerializerRegistry` class, line 20: A table of component name -> how to write and read that component in the scene
+
+## `engine/include/okay/Scene/DisplayNames.hpp`
+
+- `FieldWords` struct, line 28: The words for one setting (a registered property) of a part.
+- `ComponentWords` struct, line 35: The words for one part a person can add to an object.
+- `EditorWord` struct, line 53: One editor word (menus, panels, toolbar): 'key' is the word the code uses today ("Component", "Add Component").
+- `Categories` function, line 65: The groups of Add Part, in the order they are listed.
+- `Components` function, line 67: Every row, in table order.
+- `EditorWords` function, line 68
+- `ForType` function, line 71: By registry type name (exact, then any case). Null when the table has no row.
+- `ForAnyName` function, line 74: By any name a person might know it by: the plain name, the type name or an "also called" name, any case. A trailing
+- `Matches` function, line 77: Search: true when every word of 'query' (any case) is in the plain name, an also-called name, the type name or
+- `TextMatches` function, line 79: The same test for a row the table does not know: just the text.
+- `ShownName` function, line 83: The name to show for a part: the plain name, or 'technicalName' (normally the type name) when 'technical' is set
+- `HeaderTitle` function, line 90: The text of a part's header in the Inspector. 'typeName' is the registry type (empty when the registry does not know
+- `HeaderTooltip` function, line 92: The tooltip of a part's header: description, example, and "Technical name: X (also called ...)".
+- `MenuRowText` function, line 96: The text of one Add Part row. 'oldLabel' is the row's own (old) text, which stays its id. Shows the row's new text,
+- `MenuRowCategory` function, line 99: The Add Part group of a row: its part's category, else the group its old group moved to ('oldCategory'), else the
+- `MenuRowMatches` function, line 101: Search for one Add Part row: the part's names (see Matches) plus the row's old and new text.
+- `Word` function, line 104: The editor word for 'key', or 'key' itself when there is none.
+- `FindWord` function, line 105
+- `ApplyTo` function, line 110: Copy the words of 'info.name' into the registration: each field's label (when the row has one and the
+- `SetApplyEnabled` function, line 114: Tests only: with false, ApplyTo does nothing, so a test can save the same scenes with and without the words and
+- `CheckTable` function, line 118: Mistakes in the table itself (a row without a name, a category not in the list, a description that is too long, an
 
 ## `engine/include/okay/Scene/EnsureCamera.hpp`
 

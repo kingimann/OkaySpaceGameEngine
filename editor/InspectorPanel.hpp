@@ -97,6 +97,22 @@ void FieldTip(const char* label);
 /// ("Different on the selected objects: Intensity, Color"). No-op otherwise.
 void DrawMixedNote(const okay::Component* comp);
 
+// ---- Plain names, Basic settings and Advanced (words: okay/Scene/DisplayNames.hpp; logic: InspectorModel.hpp) ----------
+/// The "Show technical names" preference (View prefs `technicalnames`, off by default): headers, field labels and Add Part
+/// show the engine's own names. main.cpp sets it from its saved settings.
+bool& InspectorTechnicalNames();
+/// The closed-by-default "Advanced" row of one part type; `count` > 0 says how many settings are inside. Returns whether it
+/// is open; a click is remembered per type and saved with the editor settings.
+bool AdvancedToggle(const std::string& typeName, int count);
+/// The name a component header shows (the plain name, or the technical one) and its tooltip (description, example,
+/// technical name and old names). `label` is the header text the drawer passed, used for parts the registry does not know.
+std::string PartHeaderTitle(const okay::Component* comp, const char* label);
+std::string PartHeaderTip(const okay::Component* comp, const char* label);
+/// Called by CompHeader when the header is open. For a part whose hand-written panel is split (SplitsHandWrittenPanel):
+/// draws its Basic settings and the Advanced row, and returns whether the hand-written panel should be drawn (only while
+/// Advanced is open). Every other part: returns true and draws nothing.
+bool PartBodyGate(okay::Component* comp);
+
 /// Play mode: a note across the top that edits are not kept. No-op while editing.
 void DrawPlayModeNote(okay::editor::EditorState& ed);
 

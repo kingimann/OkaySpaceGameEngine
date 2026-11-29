@@ -341,6 +341,7 @@ bool CreateEmptyProject(const std::string& root, const std::string& name, const 
     std::string text = oked::WriteProjectSettings(settings, "");
     const std::string stamp = okayver::NormalizeVersion(EngineVersion());
     if (!stamp.empty()) text = okayver::SetStampInText(text, stamp);
+    text = okayver::SetKeyInText(text, okayver::FormatKey(), std::to_string(okayver::kProjectFormat));   // a new project is in this build's format
     const fs::path settingsFile = okayproj::SettingsPath(root);
     const fs::path scene = okayproj::layout::FirstScenePath(fs::path(root), name);   // <root>/Assets/Scenes
     const fs::path input = fs::path(root) / "Assets" / "input.okayinput";
@@ -679,7 +680,7 @@ std::string StampWords(const std::string& projectStamp) {
     switch (okayver::Decide(projectStamp, EngineVersion())) {
         case D::Same: return "the same as this engine";
         case D::SamePatchLine: return "the same release line as this engine";
-        case D::Older: return "older than this engine (the editor offers to upgrade it when you open it)";
+        case D::Older: return "older than this engine (it opens as it is unless its project format is older)";
         case D::Newer: return "newer than this engine: use a newer okay and editor";
         case D::DevBuild: return "this engine is a development build";
         default: return "not recorded yet";

@@ -44,6 +44,7 @@ public:
         int active = 0;                   // leaf only: index of the chosen tab
         bool noTabBar = false;            // leaf only: no tab strip (SetNoTabBar); never saved, the host sets it again each frame
         std::string held;                 // leaf only: the tab the person chose while another is shown in its place (ShowInstead); Save writes it
+        bool hidden = false;              // leaf only: none of its windows is drawn now (SetHidden): it takes no room; never saved, set each frame
         Rect rect;                        // from the last Compute
         bool IsSplit() const { return child[0] != 0; }
     };
@@ -97,16 +98,24 @@ public:
     /// Hide (or show again) the tab strip of a leaf: the content fills the whole node and the chosen tab is the only one drawn. Not saved in
     /// the layout text and dropped when the layout is rebuilt (Load, Repair), so a host that wants it sets it every frame. False for an unknown node.
     bool SetNoTabBar(int leaf, bool on);
+    /// Hide (or show again) a leaf none of whose windows is drawn now (closed panels kept in the layout so they come back to their group, as
+    /// Dear ImGui's dock nodes do): it takes no room, its sibling has the whole split and no splitter is drawn between them; its share comes
+    /// back when it is shown again. The empty root is never hidden. Not saved, dropped when the layout is rebuilt (Load, Repair): DockSpace
+    /// sets it every frame. Owner, 2026-11-29: an empty area with a bare tab strip stayed behind after a tab was moved. False for an unknown node.
+    bool SetHidden(int leaf, bool on);
+    /// Does the node take room: a leaf not hidden (the empty root always), or a split with a child that does.
+    bool Shown(int node) const;
     void SetMinSize(const std::string& window, float w, float h);   // a docked window's smallest content size
     bool SetRatio(int splitNode, float ratio);       // clamped to the minimum sizes when the layout has been computed
 
     // ---- geometry ----
     /// Assign every node a rectangle inside `area`. `tabH` is the height of a leaf's tab strip. Children never get less than
-    /// their minimum size unless the area is too small for both, then the space is shared in proportion to the minimums.
+    /// their minimum size unless the area is too small for both, then the space is shared in proportion to the minimums. A node that is not
+    /// Shown gets an empty rectangle (no room) and its sibling the whole split.
     void Compute(Rect area, float tabH);
     /// Leaf content (below the tab strip) of a node's rectangle.
     Rect ContentRect(int leaf) const;
-    Rect SplitterRect(int splitNode) const;          // the gap between the children
+    Rect SplitterRect(int splitNode) const;          // the gap between the children (empty when one of them is not Shown)
     /// Move the divider of a split so the first child ends at `edge` (screen pixels along the split axis), within the minimums.
     bool SetSplitterPos(int splitNode, float edge);
     Vec2 MinSizeOf(int node) const;
@@ -136,6 +145,7 @@ private:
     float MinHOf(const std::string& w) const;
     void ComputeNode(int id, Rect r, float tabH, int depth);
     Vec2 MinSizeRec(int id, float tabH, int depth) const;
+    bool ShownRec(int id, int depth) const;
 
     std::vector<Node> nodes_;
     std::vector<Floating> floating_;

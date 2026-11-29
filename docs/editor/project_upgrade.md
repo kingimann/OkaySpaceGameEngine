@@ -1,242 +1,220 @@
-# Project versions and upgrading a project
+# Project versions, formats, upgrades and backups
 
-> **What this is:** A project remembers which version of OkaySpace last saved it.
+> **What this is:** the internal record of how a project remembers which OkaySpace saved it, which project format it is in,
+> which engine version the person chose for it, when an upgrade is offered, and how upgrade backups and rollback work.
 >
-> **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
->
-> **Last checked:** 2026-11-20 (moved into `editor/`, paths and links checked; the text itself was not re-checked against the code).
+> **Status:** redesigned 2026-11-29 (owner: "Stop creating full project backups every time the editor updates"). The work
+> is split into steps; **step 1 is built** (branch `claude/project-versions-1`) and tested headless on Linux. Nothing here
+> was run on Windows, and no real old project from the owner was opened.
 
-A project remembers which version of OkaySpace last saved it. When you open it with an editor of another version, the editor
-asks before it touches anything: upgrade the project (after a full backup), keep its version, or leave it alone. The rules live in
-`shared/ProjectVersion.hpp` (no editor, ImGui or engine code, so the launcher uses the same ones) and `editor/ProjectUpgrade.hpp`
-(the backup, the upgrade and the question, no ImGui); the windows are `editor/ProjectUpgradeUI.cpp`.
-
-This is about the **engine version** (`2.855.0`). Scene files have their own format version (`okayscene 3`, with migrations: see
-[scene_serializer.md](../engine/scene_serializer.md) and [scene_diff_merge.md](../engine/scene_diff_merge.md)); an upgrade uses those migrations on every scene
-and prefab, but the two numbers are not the same thing.
-
-## The stamp
-
-`<project>/project.okayproj` has one line, `engine_version=2.855.0`: the version of the editor that last saved the project.
-
-- A new project has it from its first moment. Save Scene, Save Project and the automatic saving of Project Settings and Build Settings
-  write the running editor's version (only that one line changes when a scene is saved).
-- An editor that does not know the key skips the line like any unknown line, so a stamped project still opens in an older editor.
-- Saving `project.okayproj` keeps every line the editor does not know (a newer editor's settings, a note you typed), and the stamp is
-  written first. Writes are the usual whole-or-nothing ones (`WriteTextAtomic`: a read-only file is refused, the old file stays whole).
-- A development build (version `dev`) never asks and never writes a stamp, but keeps the one that is there.
-- The stamp is the last writer's, whatever it was before: open a project with an older editor, save, and it says that older version.
-
-## Release lines and patches
-
-A release is `2.<build>.<patch>`. The first two numbers are the **line** (`2.850`); a long-term line only gets fixes, as patch releases
-of the same build number (`2.850.1`, `2.850.2`). A patch never changes a file format, so a project stamped `2.850.0` opens in `2.850.1`
-(and the reverse) **with no question**: the next save writes the running version. `LineOf("2.850.1")` is `"2.850"`, `SameLine(a, b)`,
-`LineLabel("2.850.1")` is `"v2.850.x"` (what the dialogs call a line).
-
-## What happens when a project is opened
-
-`okayver::Decide(projectVersion, runningVersion)` gives one of:
-
-| Decision | The project was last saved by | The editor does |
+| Step | What | State |
 |---|---|---|
-| `Same` | this version | opens it |
-| `SamePatchLine` | another patch of this line | opens it; the next save stamps this version |
-| `DevBuild` | (the running editor is a development build) | opens it, never asks |
-| `Older` | an older line | asks: **Upgrade project to v2.855.0**, **Keep v2.850.x**, **Cancel** |
-| `Unknown` | nothing recorded (made before this feature) | asks: **Upgrade project to v2.855.0** or **Cancel** (the old version can't be known, so Keep is not offered) |
-| `Newer` | a newer line | asks: **Cancel**, **Open anyway (a backup is made first)**, **Update OkaySpace** |
+| 1 | The project format number (`project_format=`), separate from `engine_version`, and the format table. The same format opens with no question and no backup, whatever version saved it; an older format asks first and upgrades only after **Upgrade**; a newer or unreadable one is refused. Old projects (no format line) are mapped from the version that saved them. Old `(backup v...)` folders are kept, listed in File > Project Upgrade... with their size, and deleted only after **Delete...** and a yes. | **Built** (sections 2 to 4, and "the old folders" in 6) |
+| 2 | Incremental backups inside the project (`.okay/backups/`, only the files that change, SHA-256 checked), file-by-file rollback, restore from them, "Delete all old full copies". A first try is in commit `95efbe706` (`shared/ProjectBackups.hpp`, never built), kept in git history only. | Not started. Until then a format upgrade still makes the old full copy next to the project (only on a format upgrade, never on an update; no format bump exists yet, so it does not happen today). |
+| 3 | The upgrade window's full explanation before accepting (files that change, backup size: section 7) and the result report. | Not started: step 1's question lists the format steps' summaries and says a backup is made. |
+| 4 | Each project's chosen engine version in the launcher (`selected_engine_version=`, section 5), the launcher's badges by format, **Open with vX** on the refusal. | Not started: the launcher still shows the engine_version stamp as before. |
 
-The question is asked for every way of opening a project: the startup chooser, File > Open Project Folder, File > Open Recent and
-File > Open, a scene opened from the Project panel or dropped on the Hierarchy or Scene view, and a project handed over by the launcher
-(`--open`). It is asked **before anything of the project is read for writing or written**: no stamp, no autosave, no settings file, not even the
-look at `project.okayproj` the loading screen takes. The old shared `project.okayproj` is only copied into a project once the question is answered.
-As a safety net, `EditorState::Load` itself refuses a scene of a project nobody has answered for (`EditorState::beforeLoad`), so a future
-way of opening scenes that forgot the question cannot skip it.
+The rules live in these places, one job each:
 
-One question at a time. **Cancel** changes nothing and the editor stays where it was (or shows the project chooser, when nothing was open).
-Answering is remembered for the session: once a project is upgraded, opened anyway, or made in this session, it is not asked about again.
+| File | Job |
+|---|---|
+| `shared/ProjectVersion.hpp` | the numbers: versions, release lines, the project format number (`kProjectFormat`), the format table (`FormatChanges()`), `DecideFormat`, the lines of `project.okayproj` that hold them, the launcher's `Versions/` folder. Header only, no engine code, so the launcher uses the same rules. |
+| `editor/ProjectUpgrade.hpp/.cpp` | the upgrade job (backup, check, rewrite, stamp, roll back), the backups next to a project (`ListBackups`, `RestoreBackup`, `DeleteBackup`), and `ProjectGate`, the question asked before a project opens. No ImGui. `editor/ProjectUpgradeUI.cpp` draws its windows. |
 
-### Older: upgrade or keep
+## 1. How it worked until 2026-11-29, and why every update made a full copy
 
-- **Upgrade project to v2.855.0** makes the backup, checks and rewrites, stamps, and shows the result (see below).
-- **Keep v2.850.x** does not touch the project. If an editor of that line is installed (see "The launcher's Versions folder") this editor
-  starts it on the project and closes; the newest installed editor of the line is used (a `2.850.0` project keeps `2.850.1` when that
-  is installed). Otherwise: "v2.850.x is not installed. Open the OkaySpace launcher > Versions to install it." with **Back** and **Cancel**.
-  The editor that is started gets `--keep-version`, and shows `v2.850.1 (kept)` in the status bar. This editor closes first (without asking
-  about unsaved changes again: that was asked before the project was left) and the other one is started after it has exited, through the
-  helper process the self-updater uses, so the two never fight over the single-instance lock.
+- `project.okayproj` held one version line, `engine_version=2.903.0`: the editor that LAST SAVED the project
+  (`shared/ProjectVersion.hpp`, `StampKey`). Nothing else said what format the project's files were in.
+- On open, `okayver::Decide(projectVersion, runningVersion)` compared that version with the running editor's
+  (`shared/ProjectVersion.hpp:218-226`). Only two patches of one line (`2.850.0` and `2.850.1`) counted as the same. Every
+  release and every test build has a new build number (`2.895.0`, `2.896.0`, ... `2.903.8.130`), so after every update the
+  project was **Older**.
+- Older made `ProjectGate::Open` ask (`editor/ProjectUpgrade.cpp:1389-1393`). The window's first, highlighted button was
+  **Upgrade project to v...** (`editor/ProjectUpgradeUI.cpp:206`); the other choices were to start the old editor or cancel.
+- **Upgrade** ran `UpgradeJob` (`editor/ProjectUpgrade.cpp:1476` -> `StartJob(true)`), whose backup step copied **the whole
+  project**, every texture and model, into a sibling folder `<Name> (backup v<old>)` (`BackupFolderName`, `FreeBackupPath`,
+  `DoBackup`, `editor/ProjectUpgrade.cpp:274, 391, 617`), and only then rewrote the scenes that needed it (usually none) and
+  the version line.
+- A project with no version line (**Unknown**) asked the same way, and a project last saved by a NEWER editor offered
+  **Open anyway (a backup is made first)** (`editor/ProjectUpgradeUI.cpp:232`), another full copy.
 
-### Newer: open anyway or update
+So one full copy was made per editor update, even when no file format had changed at all. That is the six folders
+`MyGame-17 (backup v2.895.0)` ... `(backup v2.903.8.130)` the owner found next to one project.
 
-An older editor may drop data it does not understand when it saves. **Update OkaySpace** opens the same window as Help > Check for
-Updates (Download & Install; the editor reopens afterwards with the arguments it was started with). **Open anyway** first makes the same complete backup
-copy as an upgrade (`<Name> (backup v2.860.0)`), changes nothing in the project, and then opens it. Why before opening rather than "before
-the first save": the editor writes into the project in many places (new scripts, materials, settings, autosave), not only on Save, so
-the only point that covers all of them is before the project is opened.
+## 2. Three separate numbers
 
-## The upgrade
+| Number | What it is | Where it lives |
+|---|---|---|
+| **Editor version** (the app) | the release of OkaySpace: launcher, editor, player and tools are built together from one commit and share one number, `2.904.1` (`CMakeLists.txt` `project(VERSION)`, `OKAY_ENGINE_VERSION`). A test build has four numbers (`2.903.8.130`). | in the programs. In a project, `engine_version=` records the version that **last saved** it (the name is frozen: older editors write it). |
+| **Engine version** | the runtime a game is exported with: Export Game copies `OkaySpacePlayer.exe` from the same install as the editor. Today it is always the editor's own version; there is no separate engine number. | (step 4, not built) a project's **chosen engine version**, `selected_engine_version=2.903.0` in `project.okayproj`, will say which installed release opens (and so exports) it. |
+| **Project format** | a small whole number. It goes up ONLY when a saved file changes in a way an older editor cannot read. | `project_format=1` in `project.okayproj`. **No line:** the format that the editor named in `engine_version=` writes (`okayver::FormatOfVersion`, from the format table), and format 1 when no version is recorded. Every release so far writes format 1, so every project saved before formats were numbered (including the owner's, and `examples/old_project`) is format 1. A line that is not a whole number from 1 up is **unreadable** (format 0): the project is refused with the reason, never opened on a guess. The running editor's format is `okayver::kProjectFormat`, which must equal the format table's top (a test checks it). New projects get the line when they are made; an existing project gets it at its next save (settings save or scene save); a save never changes a line that is there. |
 
-All of it is stepped a little each frame (about 8 ms), so the window stays alive and shows files done / total, with a Cancel button
-until the first file is rewritten.
+The other file formats keep their own numbers, inside each file, and they are part of what a project format covers:
+`okayscene N` (scenes and prefabs, now 3, `SceneSerializer::kSceneFormatVersion`, with `SceneMigration` steps), and
+`okayitems 1`, `okayinput 1`, `okaydialog 1`, `okayquest 1`, `okaybt 1`, `okayseq 1`, `okaynav 1`, `okayloc 1` and the other
+`okay<kind> 1` data files. `project.okayproj`, `.okaymat` and the build settings are `key=value` files with no number:
+unknown keys are skipped by every reader, which is what makes adding a setting safe.
 
-1. **Look through the project** and list what it holds.
-2. **Check every scene and prefab** (`.okayscene`, `.okayprefab`) through the engine: `SceneMigration::MigrateThroughEngine` (the
-   registered `N -> N+1` steps, and the loader's own upgrades for old files), then a load of the result into a scratch scene. A file
-   that is damaged, newer than this editor reads, or can't be loaded stops everything here, and so does a read-only file that would
-   have to change. Nothing has been made or changed at this point.
-3. **Check the free space** for the copy (the project's size plus 16 MB) and that the backup place can be written.
-4. **Make the backup**: a full copy into the sibling folder `<Name> (backup v2.850.0)` (`(backup before v2.855.0)` when the old version is
-   unknown; `... (2)`, `(3)` when the name is taken). It is built as `<name>.partial` and renamed only when it is whole, so a backup is
-   either complete or not there. The copy is **verified**: every file's size, the number of items, and the content of the files that
-   will be rewritten; a file that changes while it is being copied stops the upgrade.
-   The launcher's Create page does not list these backup folders as projects: it skips any folder holding the backup marker `.okay/upgrade_backup.txt` (`okayproj::IsUpgradeBackup`, `shared/ProjectList.hpp`). To use a backup, open it from its folder.
-5. **Rewrite only what changes**: a scene or prefab that is already current is not touched (not even its date); one that needs it is
-   written back as canonical text, one file at a time, each whole-or-nothing. A file may not have changed since step 2.
-6. **Stamp** `engine_version` last.
+Format 1 covers scenes of `okayscene` 1, 2 and 3: this editor reads all three (the loader upgrades 1 and 2 in memory) and
+writes 3 when a scene is saved. Those bumps happened long before formats were numbered; editors that old cannot read
+`okayscene 3` and are not offered by the launcher.
 
-**It stops at the first failure and puts everything back.** The files rewritten so far are restored from the backup (their content is
-checked against what was backed up), a project.okayproj the stamp had to create is removed, and the window says what failed and what was
-done about it. The backup is kept. Because the stamp is written last, a crash or power loss in the middle leaves a project that still asks
-next time, and running the upgrade again finishes the job (a second run finds nothing to rewrite).
+## 3. What counts as a breaking change, and how to bump the format
 
-### What the upgrade does not change: your numbers
+**Breaking:** an older editor of the current format would refuse a file, misread it, or lose data from it when it saves.
+Examples: a new `okayscene` number; a component whose saved fields change meaning; a file moving to another folder; a
+`key=value` value whose meaning changes.
 
-The upgrade rewrites a scene's **format** (the registered `okayscene N -> N+1` steps), never the values you set in it. A player's Walk Speed and Run Speed
-stay as saved, so an older project looks the same after an upgrade even though new projects now start with a real walk (2.0) and run (5.5 m/s). The
-Inspector's **Use natural walk and run speeds** button on the Player Controller moves a project over when you want it (Ctrl+Z undoes it). Doing it in the upgrade would
-need a format bump and an opt-in; see [walk_vs_run.md](../gameplay/walk_vs_run.md), "Older projects".
+**Not breaking (no bump):** a new optional record, field, key, component, asset type or file (older editors skip what
+they do not know, and the scene loader keeps unknown records); a fix; anything only the editor's UI uses.
 
-### What the backup holds and leaves out
+To bump the format, in one change:
 
-Everything in the project folder, byte for byte, dates kept, empty folders too. Left out: `.okay/backups` (the restore copies), build
-output (a top-level `build` folder and the output folders named in Build Settings and its profiles, when they are inside the project),
-and version control folders (`.git`, `.svn`, `.hg`). Links are copied as links, never followed. The upgrade only ever writes scenes, prefabs
-and `project.okayproj`, so what the backup leaves out is never at risk. `<backup>/.okay/upgrade_backup.txt` records the version, the date, the
-counts and the files the upgrade rewrote (with their size and a checksum); that is what Restore uses.
+1. add a row to the format table, `okayver::FormatChanges()` in `shared/ProjectVersion.hpp`: the new `format`, the
+   `firstVersion` (the release that ships it) and a one-line plain `summary` of what changes in a project's files (the
+   upgrade question shows it);
+2. raise `okayver::kProjectFormat` by one (the `project_version` test checks the table and the number agree);
+3. make the upgrade job do the migration (today `UpgradeJob` runs the scene migrations, `CheckSceneFile`, and writes the
+   new `project_format=`; a change to another kind of file needs its own step there);
+4. add a test that upgrades a project of the old format (the gate tests in `project_upgrade` stand in a format-2 editor
+   with `GateEnv::format`).
 
-The backup goes next to the project, so it needs the free space of a copy and a writable parent folder. Choosing another place is not offered
-yet (the sibling place is also the only one the Restore list can find).
+The format table (what bumped the project format):
 
-### The result
+| Format | First release | What changes |
+|---|---|---|
+| 1 | every release up to now | The first numbered format: scenes and prefabs `okayscene` 1 to 3 (read), 3 (written); the data files above. |
+| (none above 1 yet) | | |
 
-"Upgraded 14 scenes, 3 prefabs; 2 files rewritten. Backup at ...", with **Open project** and **Open backup folder**. A failure shows the
-reason (in plain words, with the file) and the restore result ("Every file that had been rewritten was put back from the backup: the
-project is exactly as it was", or the files that could not be put back, whose originals are in the backup).
+## 4. The rules
 
-## File > Project Upgrade...
+| The project's format is ... | The editor does |
+|---|---|
+| **the same** as this editor's (any version saved it: older, newer, none recorded) | opens it. No question, no backup. Saving changes the files saved and re-stamps `engine_version=` ("last saved with"); the format line is never added or changed. |
+| **older** | asks: **Upgrade to format M**, **Keep using vX** (the newest installed editor, other than this one, that reads the project's format), **Not now**. The question lists each format step's summary, says a backup is made first and that editors of the old format will not open it afterwards. Nothing is changed until **Upgrade** is pressed. |
+| **newer** | refuses: "This project uses project format N, made by vX. This editor (vY) reads format M and older." and "Nothing was changed." Buttons: **Update OkaySpace**, **Cancel**. (**Open with vX** is step 4.) |
+| **unreadable** (a broken `project_format=` line, or a project file that can't be read) | refuses the same way, saying which line is wrong: "Fix or remove that line in ProjectSettings/project.okayproj, then open the project again." Button: **Cancel**. Removing the line makes it an old project again (mapped from its version). |
 
-Shows the project's version and this editor's, and the backups next to the project.
+- **Not now** and **Cancel** change nothing; the editor stays where it was (or shows the project chooser).
+- **Keep using vX** closes this editor and starts vX on the project, as the old Keep did (`--keep-version`, the restart
+  helper, one editor at a time); it writes nothing into the project (writing `selected_engine_version=` is step 4). If no
+  installed editor reads the format: "No installed editor reads project format N (vX last saved it). Open the OkaySpace
+  launcher > Versions to install one." with **Back**, **Open launcher**, **Cancel**.
+- `--keep-version` only marks the status bar `(kept)`; it never lets an editor open a project of another format.
+- A development build has a format too, and follows the same rules (it still writes no `engine_version=`).
+- The question is asked in every way a project is opened (startup chooser, File > Open Project Folder, Open Recent, Open,
+  a scene from the Project panel or dropped in, the launcher's `--open`) and `EditorState::Load` refuses a scene of a project
+  nobody answered for (`EditorState::beforeLoad` -> `ProjectGate::MayLoad`), as before.
+- Old editors still open projects of their format: format 1 projects written by this editor have no new line they would
+  trip on (`project_format=` is an unknown key to them, skipped, and kept when they save).
+- File > Project Upgrade... shows the project's format, this editor's format and the version that last saved it; its
+  **Upgrade to format M...** button works only for a project in an older format.
 
-- **Upgrade project to v...** runs the same upgrade again on the open project (after the usual Save / Don't Save question, and the scene is
-  reopened afterwards). Running it twice changes nothing the second time.
-- **Restore...** (per backup) puts back the files that upgrade rewrote (scenes, prefabs, `project.okayproj`) from that backup and removes a
-  `project.okayproj` the upgrade had made. Every file it replaces is first copied to `<project>/.okay/backups/restore-N/`, so work done after
-  the upgrade is not lost; files you made since are left alone; it is whole-or-nothing too. The editor then restarts on the project so the
-  version question is asked afresh (nothing in memory can be written over the restored files). A backup made by Open anyway has nothing to
-  restore. Folders that are not ours are listed with "open the folder to copy files by hand".
+## 5. Each project's chosen engine version (step 4, not built)
 
-## The launcher's project cards stay current
+- Stored in the project: `selected_engine_version=<version>`. No line = "the newest" (this launcher's own editor), which is
+  how every existing project starts, so nothing changes for them until the person chooses.
+- The launcher's project card shows it: `Engine v2.903.0` (chosen) or `Engine: newest (v2.904.1)`, and a badge only when the
+  project's FORMAT differs from this launcher's (`older format` / `newer format`), never just because another version
+  last saved it.
+- **Open** starts the chosen version (`ChooseEditorForOpen`). Not installed: the card says so and offers **Install vX**,
+  which opens the Versions page on that version (`VersionsManager` installs it, as before).
+- **More > Engine version** lists "Newest (vY)" and every installed version that reads the project's format
+  (`okayver::ReadsFormat`), and switching writes the one line. The launcher writes nothing else into a project.
+- Pruning on update never removes a version a project in the list has chosen (`PlanPrune`'s keep list).
 
-The editor, a different program, writes the stamp when it upgrades a project, while the launcher may stay open. The launcher therefore
-re-reads each card's stamp about once a second (`okayver::RefreshStamp`, which always reads the file: a same-length stamp such as
-`2.850.0` to `2.900.0` within one clock tick is still seen), and a plain Open reads it fresh before choosing which editor to start. Before
-this, a card kept the version from the first scan, so it kept saying "older" after the upgrade and a plain Open could start an old editor.
-File > Project Upgrade... asks about the open project by its folder (`okayup::SceneKeyForProject`), not through the open scene's path,
-which may be a loose file of no project. A scene saved with Save As marks the open project only when the scene is inside it.
-A shipped fixture to try all this: `examples/old_project` (flat layout, `engine_version=2.1.0`, a version 1 scene).
+## 6. Backups
 
-## The launcher's side: the Versions folder and `--keep-version`
+Step 1 (built): a backup is made only before a format upgrade, never on open, on save or on an editor update, and nothing
+deletes a backup on its own. Until step 2 that backup is still the old full copy next to the project. The rest of this
+section, down to "The old folders", is step 2 (not built).
 
-This is the contract the launcher builds on (all of it in `shared/ProjectVersion.hpp`):
+- Made **only before a format upgrade**. Never on open, never on save, never on an editor update.
+- **Incremental:** only the files the upgrade will change (plus `project.okayproj`, whose format line changes) are copied,
+  into the project's own `.okay/backups/<YYYY-MM-DD HH-MM-SS> format N to M/files/<path>`, with `okay_backup.txt`
+  beside them: the formats, the editor versions, the date, and each file's size and SHA-256 (`okay::crypto::Sha256`). It is
+  built as `<name>.partial` and renamed only when every copy has been read back and matches its hash. `.okay/backups` is
+  inside the project, so it never shows in the launcher's project list.
+- **Rollback:** the upgrade writes files one at a time, each whole-or-nothing, and `project.okayproj` last. Any failure
+  puts every file written so far back from the backup, checks each against its hash, removes files the upgrade created,
+  and the window says so ("Every file the upgrade had changed was put back: the project is exactly as it was."). The
+  backup stays.
+- **Restore** (File > Project Upgrade... and the launcher's **More > Backups...**): checks every backed-up file's hash first,
+  copies the files it will replace to `.okay/backups/restore-N/`, then puts the originals back; all or nothing.
+- **Delete** asks first, showing the folder and its size; **Delete all old full copies** asks once with the total.
+- **Nothing ever deletes a backup on its own**: not the upgrade, not restore, not the launcher, not an update.
 
-**Layout.** A release is `<launcher dir>/OkaySpace.exe` and `<launcher dir>/Tools/OkayEngine.exe` (with its own `SDL2.dll`). The launcher
-keeps other versions as complete copies of `Tools`:
+### The old `<Name> (backup v...)` folders (step 1, built)
+
+- Left exactly where they are; never moved or deleted on their own (opening, saving and upgrading leave them alone).
+- Listed in **File > Project Upgrade...** under "Backups next to this project", with their versions, file count and size,
+  **Open folder**, **Restore...** (puts back the files that upgrade rewrote, as before) and **Delete...**, which asks first
+  ("Delete the backup folder ... (N files, M MB) for good?", **Cancel** is the default) and then calls `okayup::DeleteBackup`.
+  The launcher's project list still hides them (`okayproj::IsUpgradeBackup`); a launcher Backups page is step 2.
+- `DeleteBackup` deletes only a folder that carries the backup marker (`.okay/upgrade_backup.txt`), sits next to this
+  project and is named after it; a folder someone named "(backup ...)" by hand is listed with Open folder only.
+
+## 7. What the upgrade window shows before the person accepts (step 3, not built; step 1 shows the format steps' summaries)
 
 ```
-<launcher dir>/Versions/<version>/Tools/OkayEngine.exe      <version> = NormalizeVersion, e.g. 2.850.1
+UPGRADE PROJECT FORMAT
+MyGame-17 uses project format 1. This editor (v2.910.0) uses format 2.
+
+What the upgrade changes:
+  - format 1 to 2: <the step's one-line summary>
+Files that change (3):  Assets/Scenes/Level1.okayscene, ..., ProjectSettings/project.okayproj
+Backup: those 3 files (41 KB) are copied first into .okay/backups/ inside the project. If anything fails, they are put back.
+Older editors (format 1) will not open the project after the upgrade.
+
+[Upgrade to format 2]  [Keep using v2.903.0]  [Not now]
 ```
 
-`InstalledEditorPath(launcherDir, version)`, `IsInstalled`, `InstalledVersions(launcherDir)` (newest first), `LauncherDirOf(editorExeDir)`
-(works from `Tools` and from a kept copy). The editor looks in `LauncherDirOf(its own folder)/Versions`; started by hand from a build folder
-there is no such folder, nothing is installed, and the project can still be upgraded or cancelled.
+The plan is worked out by reading only (`okayup::PlanUpgrade`); nothing is written until **Upgrade**. Afterwards the result
+window lists what was done and anything that could not be kept, and the upgrade report is saved in the backup folder
+(`report.txt`).
 
-**Which editor opens a project.** `ReadProjectVersion(projectDir)` gives the stamp (`""` for a project made before this feature). To open it
-with its own version: `ResolveKeepTarget(projectVersion, InstalledVersions(launcherDir))` is the newest installed editor of the project's line
-(`""` when none is installed: offer to download it). Start `InstalledEditorPath(launcherDir, thatVersion)` with
+## 8. Compatibility checklist (step 1)
 
-```
---launcher <pid> --open "<scene>" --keep-version
-```
-
-(`KeepVersionArgs(scene)` plus the launcher's own `--launcher <pid>`). The editor that gets `--keep-version` skips the question for that project
-for the session when the project is older or unversioned, and shows `v2.850.1 (kept)` in the status bar. A project that is *newer* than the
-editor is still asked about (it is the data-loss question). `--keep-version=<version>` is honored only when that is the editor's own version.
-An editor from before this feature ignores the flag and opens the project as it always did. `Decide` and `CompareVersions` replace the
-launcher's own copy of the comparison (done: the launcher calls `okayver::CompareVersions`).
-
-**One editor at a time.** The editor's single-instance lock and hand-off file are shared by all versions. An editor started while another
-runs does not open: it writes its request (`open`, and `keep-version` with its own version) for the running one and exits. The running editor
-honors `keep-version` only if it is that version; otherwise it asks its normal question. So to open a project with an older version while a
-newer editor is open, close that editor first (the launcher's save-and-close request does this); the editor's own **Keep** closes itself first
-and starts the other one after it has exited (the same helper process the self-updater uses).
-
-**What the editor writes.** `engine_version` in `project.okayproj` as above; `<Name> (backup ...)` folders next to a project; under a project
-`.okay/backups/restore-N/`. Nothing in `Versions/`.
-
-**The launcher's half is built** ([launcher_versions.md](../release/launcher_versions.md)): the Versions page installs, removes and prunes those folders
-(whole or not at all, every download checked against `versions.json`), keeps the editor an update replaces, and offers the Latest / LTS
-channel. Project cards show the project's version and an **older: v2.850.x** / **newer** badge; **Open with** starts
-`InstalledEditorPath(...)` with `--launcher <pid> --open "<scene>" --keep-version`. A plain **Open** starts the current editor, which asks the
-question above (the launcher asks nothing); only a project with no version goes to the launcher's default editor, if one is set. When the open
-editor is another version, the launcher uses its save-and-close request first (one editor at a time). The "not installed" window has an
-**Open launcher** button: it starts `OkaySpace --versions <version>` (through the same helper process), which shows the Versions page with
-that version highlighted; a launcher that is already running is brought forward instead of a second one.
+- [x] Every existing project opens: no `project_format=` line = the format of the version that saved it = format 1 =
+  today's format (tests: `project_version`, `project_upgrade` "the owner's case": 2.850.0, 2.895.0, 2.903.8.130, 2.860.0
+  and no version all open with no question, no backup, nothing written).
+- [x] Nothing is upgraded without asking: same format opens with no prompt and no backup; older format waits for **Upgrade**.
+- [x] Opening changes nothing. Saving changes the stamp line (`engine_version=`) and adds `project_format=` once.
+- [x] Old editors still open format 1 projects (the new key is an unknown key to them).
+- [x] `--keep-version` and Keep keep working (Keep now picks by format).
+- [x] Old full-copy backups are kept, listed, restorable, and deleted only after a yes.
+- [ ] The launcher's per-project engine version and badges by format (step 4).
 
 ## Command line and environment
 
 | | |
 |---|---|
-| `--keep-version` / `--keep-version=<ver>` | the version was chosen on purpose for the `--open` project (see above) |
-| `OKAY_DEV=1` with `OKAY_FAKE_VERSION=2.855.0` | development builds only: the editor reports and stamps that version, so a project stamped `2.850.0` can be opened by "another" editor and the question tried |
-
-## Failure cases
-
-| What | What happens |
-|---|---|
-| A scene or prefab is damaged, can't be loaded, or is newer than the editor reads | the upgrade stops before the backup is started; the file is named; nothing changed |
-| A file that has to change (or `project.okayproj`) is read-only | stops before the backup, says which file; nothing changed |
-| Not enough free space, or the backup place is read-only or missing | stops before the copy; says how much is needed and free |
-| The disk fails while copying | the unfinished backup is removed; the project was never touched |
-| The disk fails, or a file changes under us, while rewriting | files rewritten so far are restored from the backup; the result window says so; the backup stays |
-| Putting a file back fails too | the window lists the file; its original is in the backup |
-| Cancel while working | same as a failure before the first rewrite: backup removed, nothing changed |
-| The editor is a development build | no question; File > Project Upgrade shows it has no version to upgrade to |
-| The editor crashes or loses power mid-upgrade | the stamp is written last, so the project asks again; the upgrade can be run again; the complete backup (if past its copy step) is there |
-
-## Design choices
-
-- **Backup before open for a newer project**, not before the first save: see above.
-- **Check first, then back up.** Loading every scene before the copy means a damaged scene costs nothing (no copy, no cleanup).
-- **Only upgrade and restore what changes.** The upgrade writes scenes, prefabs and the project file; it never moves or renames anything.
-- **Restore restarts the editor.** It is the only way to be sure nothing in memory is written over the restored files, and it reuses the
-  question and the gate rather than duplicating them.
-- **A development build never writes a stamp.** `dev` is not a version, and a project stamped `dev` would be unreadable to a release.
-- **A stamp is the last writer's.** After "Open anyway" and a save in an older editor the project says the older version, which is true.
-- **Keep ignores `--keep-version` for a newer project**, because that flag means "I chose this version for an older project"; the data-loss
-  question stays.
+| `--keep-version` / `--keep-version=<ver>` | the version was chosen on purpose for the `--open` project (status bar `(kept)`) |
+| `OKAY_DEV=1` with `OKAY_FAKE_VERSION=2.855.0` | development builds only: the editor reports and stamps that version |
 
 ## Tests
 
-`project_version` (parse and compare matrix, Decide table, the stamp line in text and in files, CRLF, BOM, read-only, release lines, the
-keep target, the Versions layout; links nothing), `project_upgrade` (the upgrade end to end, backup completeness, space refusal, the disk
-failing at every step in turn, damaged and read-only files, restore, the whole gate state machine) and `editor_hooks` (`EditorState::Load`
-under the gate).
+`project_version` (versions, lines, the stamp; the format: the line, no line, a broken line, the format table agreeing with
+`kProjectFormat`, `DecideFormat`, `NewestReadingFormat`, a save keeping the line), `project_upgrade` (the gate: same format
+silent for older, newer and unknown versions; older format asks, Not now writes nothing, Upgrade writes the format line;
+Keep by format; newer and unreadable refused; old full copies listed, kept on open, deleted only by `DeleteBackup` and
+never a folder without the marker; the job, restore and the disk failing at every step as before), `editor_hooks` and
+`templates_work` (the gate under `EditorState::Load`; a new project has the format line and asks nothing), `project_list`
+(backups never listed as projects).
 
-## What changed
+## How the owner checks step 1
 
-New: `shared/ProjectVersion.hpp`, `editor/ProjectUpgrade.hpp/.cpp`, `editor/ProjectUpgradeUI.hpp/.cpp`. Edited: `editor/main.cpp` (hook calls),
-`editor/EditorState.hpp/.cpp` (`beforeLoad`), `editor/CMakeLists.txt`. The editor's own copy of `CompareVersions` now calls the shared one.
+1. Install the new release. Open a project made with an older release (for example one that already has
+   `MyGame (backup v2.895.0)` folders next to it) from the launcher.
+2. Expected: the project opens straight away. No "Project version" question, and **no new `(backup v...)` folder** appears
+   next to the project. `ProjectSettings/project.okayproj` is unchanged until you save; after a save it holds
+   `engine_version=<new version>` and `project_format=1`.
+3. File > Project Upgrade...: "Project format 1", "Up to date: same project format", the Upgrade button greyed out, and
+   the old backup folders listed with their sizes. **Delete...** on one asks first; **Cancel** keeps it, **Delete** removes
+   that folder only.
 
-Launcher side (see [launcher_versions.md](../release/launcher_versions.md)): the launcher's own `CompareVersions` now calls the shared one too; the
-"v2.850.x is not installed" window gained **Open launcher** (`editor/ProjectUpgradeUI.cpp`).
+## Not done / unverified
+
+- Nothing was run on Windows; the editor and launcher windows were compiled, not seen.
+- The tidy (moving an old flat project's files into `Assets/`, `ProjectSettings/`...) still writes its own small backup
+  `<Name> (backup before tidy)` next to the project (only the moved files); it is listed with the old backups.

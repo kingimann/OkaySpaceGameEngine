@@ -4,6 +4,8 @@
 #include "ConsolePanel.hpp"
 #include "InspectorModel.hpp"
 #include "PrefabEdit.hpp"
+#include "MainShared.hpp"   // SaveSettings: the Advanced sections' open state is kept in the settings file
+#include "okay/Scene/DisplayNames.hpp"
 #include <deque>
 #include "imgui_internal.h"
 #include "InspectorPanelModel.hpp"   // InspFitText: a label cut to the label column
@@ -344,8 +346,8 @@ static bool PropertyField(okay::editor::EditorState& ed, const std::vector<GameO
                           const std::string& typeName, int idx, const PropertyDesc& d) {
     const FieldState st = ReadField(targets, typeName, idx, d);
     if (st.have == 0) return false;
-    const std::string label = PrettyName(d.name);
-    const std::string tipText = TooltipFor(typeName, d);
+    const std::string label = PlainFieldLabel(d, InspectorTechnicalNames());   // the plain label from the display names table
+    const std::string tipText = PlainFieldTooltip(typeName, d);
     const char* tip = tipText.c_str();
     const bool mixed = st.mixed;
     bool wrote = false;
@@ -463,7 +465,7 @@ static bool PropertyField(okay::editor::EditorState& ed, const std::vector<GameO
     }
     if (led) ImGui::PopItemWidth();
     g_ledLabel = false;
-    PrefabFieldMark(label.c_str());   // a prefab instance's overridden property: blue bar and Revert / Apply menu
+    PrefabFieldMark(PrettyName(d.name).c_str());   // a prefab instance's overridden property (matched by the property's own name)
     if (ro) ImGui::EndDisabled();
     ImGui::PopID();
     if (wrote) ed.dirty = true;
@@ -473,6 +475,7 @@ static bool PropertyField(okay::editor::EditorState& ed, const std::vector<GameO
 // ---- The card for components without their own Inspector ------------------------------------------------------------
 
 static bool s_headerDrawn = false;
+static bool s_registryHeader = false;   // DrawFallbackInspector is drawing the header: it splits its own fields
 void BeginInspectorFrame() { s_headerDrawn = false; }
 
 void DrawFallbackInspector(okay::editor::EditorState& ed, okay::GameObject* go, okay::Component* comp,
@@ -482,16 +485,14 @@ void DrawFallbackInspector(okay::editor::EditorState& ed, okay::GameObject* go, 
     auto info = PropertyRegistry::FindFor(*comp);
     if (!info || info->properties.empty()) return;
     const bool playing = ed.isPlaying();
-    std::vector<const PropertyDesc*> shown;
-    for (const PropertyDesc& d : info->properties) {
-        if (d.IsHidden()) continue;
-        if (d.name == "enabled") continue;                    // the header's check box is this one
-        if (d.IsRuntimeOnly() && !playing) continue;
-        shown.push_back(&d);
-    }
-    if (shown.empty()) return;
+    const FieldSplit split = SplitFields(*info, playing);   // Basic settings, then the closed Advanced section
+    if (split.basic.empty()) return;
+    const std::vector<const PropertyDesc*>& shown = split.basic;
     if (std::getenv("OKAY_DBG_FALLBACK")) { static std::unordered_set<std::string> seen; if (seen.insert(info->name).second) std::fprintf(stderr, "FALLBACK %s\n", info->name.c_str()); }
-    if (!header(PrettyName(info->name).c_str(), comp, &toRemove, true)) return;
+    s_registryHeader = true;   // this card splits its own fields: CompHeader must not add the hand-written split
+    const bool headerOpen = header(PrettyName(info->name).c_str(), comp, &toRemove, true);
+    s_registryHeader = false;
+    if (!headerOpen) return;
     if (!info->description.empty()) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.65f, 0.7f, 0.75f, 1.0f)); ImGui::TextWrapped("%s", info->description.c_str()); ImGui::PopStyleColor(); }
     std::vector<GameObject*> targets;
     const int idx = ComponentIndexOf(*go, *comp);
@@ -501,15 +502,72 @@ void DrawFallbackInspector(okay::editor::EditorState& ed, okay::GameObject* go, 
     for (GameObject* g : targets) if (PropertyRegistry::GetProperty(*g, ComponentPath(info->name, idx) + "." + shown[0]->name).IsValid()) ++have;
     SetTipComponent(comp);   // which component the per-property prefab marks belong to
     if (have > 1) ImGui::TextDisabled("Editing %d selected objects", have);
-    std::string group;
-    for (const PropertyDesc* d : shown) {
-        if (d->group != group) {
-            group = d->group;
-            if (!group.empty()) ImGui::SeparatorText(group.c_str());
+    auto drawList = [&](const std::vector<const PropertyDesc*>& list) {
+        std::string group;
+        for (const PropertyDesc* d : list) {
+            if (d->group != group) {
+                group = d->group;
+                if (!group.empty()) ImGui::SeparatorText(group.c_str());
+            }
+            PropertyField(ed, targets, info->name, idx, *d);
         }
-        PropertyField(ed, targets, info->name, idx, *d);
-    }
+    };
+    drawList(shown);
+    if (split.HasAdvanced() && AdvancedToggle(info->name, (int)split.advanced.size())) drawList(split.advanced);
     ImGui::Spacing();
+}
+
+// ---- Plain names, Basic settings and the Advanced section (words: okay/Scene/DisplayNames.hpp) -------------------------
+
+bool& InspectorTechnicalNames() { static bool on = false; return on; }
+
+bool AdvancedToggle(const std::string& typeName, int count) {
+    AdvancedOpenState& st = AdvancedOpen();
+    const bool was = st.IsOpen(typeName);
+    char text[96];
+    if (count > 0) std::snprintf(text, sizeof text, "Advanced (%d more)###adv_%s", count, typeName.c_str());
+    else std::snprintf(text, sizeof text, "Advanced (all settings)###adv_%s", typeName.c_str());
+    ImGui::SetNextItemOpen(was, ImGuiCond_Always);
+    const bool open = ImGui::TreeNodeEx(text, ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
+    if (ImGui::IsItemHovered()) {
+        const okay::displaynames::EditorWord* w = okay::displaynames::FindWord("Advanced");
+        ImGui::SetTooltip("%s", w ? w->tooltip.c_str() : "Settings most games never change.");
+    }
+    if (open != was) { st.Set(typeName, open); SaveSettings(); }   // remembered per part type, also after a restart
+    return open;
+}
+
+std::string PartHeaderTitle(const okay::Component* comp, const char* label) {
+    if (!comp) return label ? label : "";
+    auto info = PropertyRegistry::FindFor(*comp);
+    const std::string type = info ? info->name : std::string();
+    // the plain name, keeping what the drawer's label says about this object ("Script (Door)", "Hit reaction (upper body)")
+    return okay::displaynames::HeaderTitle(type, label ? label : "", InspectorTechnicalNames());
+}
+
+std::string PartHeaderTip(const okay::Component* comp, const char* label) {
+    if (!comp) return {};
+    auto info = PropertyRegistry::FindFor(*comp);
+    const okay::displaynames::ComponentWords* w = info ? okay::displaynames::ForType(info->name) : nullptr;
+    if (!w && label) w = okay::displaynames::ForAnyName(label);
+    return okay::displaynames::HeaderTooltip(w ? w->type : (info ? info->name : std::string()));
+}
+
+bool PartBodyGate(okay::Component* comp) {
+    if (s_registryHeader || !comp || !s_ed || !comp->gameObject) return true;   // the registry card splits its own fields
+    auto info = PropertyRegistry::FindFor(*comp);
+    if (!info || !SplitsHandWrittenPanel(*info)) return true;                  // drawn as before
+    const FieldSplit split = SplitFields(*info, s_ed->isPlaying());
+    if (AdvancedOpen().IsOpen(info->name)) { AdvancedToggle(info->name, 0); return true; }   // open: the whole panel
+    std::vector<GameObject*> targets;
+    for (GameObject* g : s_ed->MultiSelection()) if (g) targets.push_back(g);
+    if (std::find(targets.begin(), targets.end(), comp->gameObject) == targets.end()) targets = {comp->gameObject};
+    const int idx = ComponentIndexOf(*comp->gameObject, *comp);
+    ImGui::PushID("basic");
+    for (const PropertyDesc* d : split.basic) PropertyField(*s_ed, targets, info->name, idx, *d);
+    ImGui::PopID();
+    SetTipComponent(comp);
+    return AdvancedToggle(info->name, 0);   // closed: the hand-written panel stays folded away
 }
 
 // ---- Tooltips and mixed values for hand-written Inspectors ------------------------------------------------------------------

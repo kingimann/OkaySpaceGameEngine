@@ -31,6 +31,8 @@ bool g_openWindow = false;                        // File > Project Upgrade... a
 std::string g_restoreSummary;                     // the "Restored" window's text ("" = not showing)
 okayup::BackupInfo g_restoreAsk;                  // the backup the confirm window is about
 bool g_restoreAskOpen = false;
+okayup::BackupInfo g_deleteAsk;                   // the backup the "Delete backup?" window is about
+bool g_deleteAskOpen = false;
 bool g_exitNow = false;                           // the editor leaves now (Keep started another one, or a restore asked for a restart)
 struct OutsideSave {                              // Save Scene As picked a place outside the project's Assets folder
     bool open = false;
@@ -192,49 +194,44 @@ void DrawGatePrompt() {
 
     switch (wanted ? pr.kind : PromptKind::None) {
         case PromptKind::Older: {
-            ImGui::TextDisabled("PROJECT VERSION");
-            Heading(("This project was made with " + pvLabel + ". This editor is v" + rv + ".").c_str(), ImVec4(1, 1, 1, 1));
+            const std::string pf = std::to_string(pr.projectFormat), rf = std::to_string(pr.runningFormat);
+            const std::string keepLabel = !pr.keepTarget.empty() ? "v" + pr.keepTarget : (pvLabel.empty() ? std::string("an older editor") : pvLabel);
+            ImGui::TextDisabled("UPGRADE PROJECT FORMAT");
+            Heading((pr.projectName + " uses project format " + pf + ". This editor uses format " + rf + ".").c_str(), ImVec4(1, 1, 1, 1));
             ImGui::TextDisabled("%s", FitEnd(pr.root, textW).c_str());
+            if (!pvLabel.empty()) ImGui::TextDisabled("Last saved with %s.", pvLabel.c_str());
             ImGui::Dummy(ImVec2(0, 4));
-            ImGui::TextWrapped("Upgrading brings the project's scenes and prefabs up to date for v%s. A complete backup copy of the project is made "
-                               "first, next to it, so you can always go back.", rv.c_str());
+            ImGui::TextUnformatted("What the upgrade changes:");
+            for (const std::string& c : pr.changes) ImGui::TextWrapped("  - %s", c.c_str());
             ImGui::Dummy(ImVec2(0, 2));
-            ImGui::TextWrapped("Keeping %s does not touch the project at all: it opens with that version's editor instead.", okayver::LineLabel(pv).c_str());
-            if (!pr.keepTarget.empty()) ImGui::TextColored(kGreen, "v%s is installed and would open it.", pr.keepTarget.c_str());
-            else ImGui::TextColored(kAmber, "%s isn't installed on this computer.", okayver::LineLabel(pv).c_str());
+            ImGui::TextWrapped("A backup copy of the project is made first, next to it. If anything fails, every file is put back. "
+                               "Editors that use format %s will not open the project after the upgrade.", pf.c_str());
+            ImGui::TextWrapped("Nothing is changed until you press Upgrade.");
+            if (!pr.keepTarget.empty()) ImGui::TextColored(kGreen, "v%s is installed and opens it as it is.", pr.keepTarget.c_str());
+            else ImGui::TextColored(kAmber, "No installed editor reads format %s.", pf.c_str());
             ImGui::Dummy(ImVec2(0, 8));
-            if (Btn(("Upgrade project to v" + rv).c_str(), first, true)) g_gate.Answer(Choice::Upgrade);
-            if (Btn(("Keep " + okayver::LineLabel(pv)).c_str(), first)) g_gate.Answer(Choice::Keep);
-            if (Btn("Cancel", first) || esc) g_gate.Answer(Choice::Cancel);
-            break;
-        }
-        case PromptKind::Unknown: {
-            ImGui::TextDisabled("PROJECT VERSION");
-            Heading(("This project has no version recorded (made before this feature). This editor is v" + rv + ".").c_str(), ImVec4(1, 1, 1, 1));
-            ImGui::TextDisabled("%s", FitEnd(pr.root, textW).c_str());
-            ImGui::Dummy(ImVec2(0, 4));
-            ImGui::TextWrapped("There is no way to tell which version made it, so only upgrading is offered. A complete backup copy of the project is made first, "
-                               "next to it, then its scenes and prefabs are brought up to date for v%s and the project is marked with that version.", rv.c_str());
-            ImGui::Dummy(ImVec2(0, 8));
-            if (Btn(("Upgrade project to v" + rv).c_str(), first, true)) g_gate.Answer(Choice::Upgrade);
-            if (Btn("Cancel", first) || esc) g_gate.Answer(Choice::Cancel);
+            if (Btn(("Upgrade to format " + rf).c_str(), first, true)) g_gate.Answer(Choice::Upgrade);
+            if (Btn(("Keep using " + keepLabel).c_str(), first)) g_gate.Answer(Choice::Keep);
+            if (Btn("Not now", first) || esc) g_gate.Answer(Choice::Cancel);
             break;
         }
         case PromptKind::Newer: {
-            ImGui::TextDisabled("PROJECT VERSION");
-            Heading(("This project was last saved by " + pvLabel + ", which is newer than this editor (v" + rv + ").").c_str(), kAmber);
+            ImGui::TextDisabled("PROJECT FORMAT");
+            if (!pr.formatProblem.empty()) Heading(("This editor can't tell which project format " + pr.projectName + " uses.").c_str(), kAmber);
+            else Heading(("This project uses project format " + std::to_string(pr.projectFormat) + (pvLabel.empty() ? std::string() : ", made by " + pvLabel) +
+                          ". This editor (v" + rv + ") reads format " + std::to_string(pr.runningFormat) + " and older.").c_str(), kAmber);
             ImGui::TextDisabled("%s", FitEnd(pr.root, textW).c_str());
             ImGui::Dummy(ImVec2(0, 4));
-            ImGui::TextWrapped("This editor may drop data it does not understand when it saves. Update OkaySpace to open it safely, or open it anyway: "
-                               "a complete backup copy is made first, next to the project, and nothing in the project is changed by that.");
+            if (!pr.formatProblem.empty()) ImGui::TextWrapped("%s Fix or remove that line in ProjectSettings/project.okayproj, then open the project again.", pr.formatProblem.c_str());
+            else ImGui::TextWrapped("It can't open it safely: it could lose what it does not understand when it saves. Update OkaySpace to open it.");
+            ImGui::TextWrapped("Nothing was changed.");
             ImGui::Dummy(ImVec2(0, 8));
-            if (Btn("Cancel", first) || esc) g_gate.Answer(Choice::Cancel);
-            if (Btn("Open anyway (a backup is made first)", first)) g_gate.Answer(Choice::OpenAnyway);
-            if (Btn("Update OkaySpace", first, true)) g_gate.Answer(Choice::UpdateEditor);
+            if (pr.formatProblem.empty() && Btn("Update OkaySpace", first, true)) g_gate.Answer(Choice::UpdateEditor);
+            if (Btn("Cancel", first, !pr.formatProblem.empty()) || esc) g_gate.Answer(Choice::Cancel);
             break;
         }
         case PromptKind::NotInstalled: {
-            ImGui::TextDisabled("KEEP THE PROJECT'S VERSION");
+            ImGui::TextDisabled("KEEP USING AN OLDER EDITOR");
             Heading(pr.message.c_str(), kAmber);
             ImGui::TextWrapped("Nothing was changed. The launcher keeps earlier versions side by side, so a project can be opened with the editor it was made with.");
             ImGui::Dummy(ImVec2(0, 8));
@@ -245,35 +242,33 @@ void DrawGatePrompt() {
         }
         case PromptKind::Working: {
             const okayup::Progress& p = pr.progress;
-            ImGui::TextDisabled(pr.backupOnly ? "BACKING UP" : "UPGRADING");
-            Heading(((pr.backupOnly ? "Making a backup of " : "Upgrading ") + pr.projectName).c_str(), ImVec4(1, 1, 1, 1));
+            ImGui::TextDisabled("UPGRADING");
+            Heading(("Upgrading " + pr.projectName + " to project format " + std::to_string(pr.runningFormat)).c_str(), ImVec4(1, 1, 1, 1));
             std::string line = okayup::PhaseName(p.phase);
             if (p.total > 0) line += "   " + std::to_string(p.done) + " / " + std::to_string(p.total) + " files";
             ImGui::TextUnformatted(line.c_str());
             ImGui::ProgressBar((float)p.fraction, ImVec2(-1, 0));
             ImGui::TextDisabled("%s", p.file.empty() ? " " : FitEnd(p.file, textW).c_str());
             ImGui::Dummy(ImVec2(0, 4));
-            ImGui::TextWrapped(pr.backupOnly ? "Nothing in the project is changed." :
-                               "Nothing in the project is changed until the backup is complete and checked. If anything fails, everything is put back.");
+            ImGui::TextWrapped("Nothing in the project is changed until the backup is complete and checked. If anything fails, everything is put back.");
             ImGui::Dummy(ImVec2(0, 8));
             if (Btn("Cancel", first, false, p.phase == okayup::Phase::Applying)) g_gate.Answer(Choice::Cancel);
             break;
         }
         case PromptKind::Done: {
             const okayup::Result& r = pr.result;
-            ImGui::TextDisabled(pr.backupOnly ? "BACKUP MADE" : "UPGRADED");
-            if (pr.backupOnly) Heading("The backup is made. The project is opened as it is.", kGreen);
-            else Heading(("Upgraded " + Plural(r.scenes, "scene", "scenes") + ", " + Plural(r.prefabs, "prefab", "prefabs") + "; " +
+            ImGui::TextDisabled("UPGRADED");
+            Heading(("Upgraded " + Plural(r.scenes, "scene", "scenes") + ", " + Plural(r.prefabs, "prefab", "prefabs") + "; " +
                           (r.rewritten == 0 ? std::string("nothing needed rewriting") : Plural(r.rewritten, "file", "files") + " rewritten") + ".").c_str(), kGreen);
             ImGui::TextWrapped("Backup at %s", r.backupDir.c_str());
             ImGui::TextDisabled("%s in the backup: a complete copy of the project.", Plural((int)r.files, "file", "files").c_str());
-            if (!pr.backupOnly) ImGui::TextDisabled("The project is now marked as made with v%s.", rv.c_str());
-            if (!pr.backupOnly) {
+            ImGui::TextDisabled("The project now uses project format %d.", pr.runningFormat);
+            {
                 if (r.losses.empty()) ImGui::TextColored(kGreen, "Nothing was lost: every object and record is in the upgraded files.");
                 else ImGui::TextColored(kAmber, "%s", (Plural((int)r.losses.size(), "thing", "things") + " could not be kept. They are listed below and in the report.").c_str());
             }
             for (const std::string& w : r.warnings) { ImGui::TextColored(kAmber, "%s", FitEnd(w, textW).c_str()); }
-            if (!pr.backupOnly && (!r.changed.empty() || !r.log.empty())) {
+            if (!r.changed.empty() || !r.log.empty()) {
                 // What changed, file by file: the same lines as the report the backup holds.
                 if (ImGui::CollapsingHeader(("What changed (" + Plural((int)r.changed.size(), "file", "files") + ")").c_str())) {
                     ImGui::BeginChild("##upchanges", ImVec2(0, 160), true);
@@ -290,8 +285,8 @@ void DrawGatePrompt() {
         }
         case PromptKind::Failed: {
             const okayup::Result& r = pr.result;
-            ImGui::TextDisabled(pr.backupOnly ? "BACKUP FAILED" : "UPGRADE STOPPED");
-            Heading(pr.backupOnly ? "The backup could not be made, so the project was not opened." : "The upgrade could not be finished.", kRed);
+            ImGui::TextDisabled("UPGRADE STOPPED");
+            Heading("The upgrade could not be finished.", kRed);
             ImGui::PushStyleColor(ImGuiCol_Text, kRed);
             ImGui::TextWrapped("%s", r.error.c_str());
             ImGui::PopStyleColor();
@@ -397,28 +392,32 @@ void DrawUpgradeWindow(okay::editor::EditorState& ed) {
     const std::string running = RunningVersion();
     const std::string rv = okayver::NormalizeVersion(running);
     const okayver::Stamp st = okayver::ReadProjectStamp(dir);
-    const okayver::Decision d = okayver::Decide(st.version, running);
+    const int runFormat = okayver::kProjectFormat;
+    const okayver::FormatDecision d = okayver::DecideFormat(st.format, runFormat);
     ImGui::TextDisabled("PROJECT");
     ImGui::TextUnformatted(fs::path(dir).filename().string().c_str());
     ImGui::TextDisabled("%s", FitEnd(dir, textW).c_str());
     ImGui::Dummy(ImVec2(0, 4));
-    ImGui::TextDisabled("Last saved by"); ImGui::SameLine(130); ImGui::TextUnformatted(st.version.empty() ? "no version recorded" : ("v" + st.version).c_str());
-    ImGui::TextDisabled("This editor");   ImGui::SameLine(130); ImGui::TextUnformatted(rv.empty() ? "a development build (no version)" : ("v" + rv).c_str());
+    ImGui::TextDisabled("Project format"); ImGui::SameLine(150);
+    ImGui::TextUnformatted(st.format <= 0 ? "can't be read" : (std::to_string(st.format) + (st.hasFormat ? "" : "  (no format line yet: worked out from the version that saved it)")).c_str());
+    ImGui::TextDisabled("This editor");    ImGui::SameLine(150);
+    ImGui::TextUnformatted(((rv.empty() ? std::string("a development build") : "v" + rv) + ", format " + std::to_string(runFormat)).c_str());
+    ImGui::TextDisabled("Last saved with"); ImGui::SameLine(150); ImGui::TextUnformatted(st.version.empty() ? "no version recorded" : ("v" + st.version).c_str());
     switch (d) {
-        case okayver::Decision::Same: ImGui::TextColored(kGreen, "Up to date."); break;
-        case okayver::Decision::SamePatchLine: ImGui::TextColored(kGreen, "Same release line (%s): nothing to upgrade. The next save marks it v%s.", okayver::LineLabel(rv).c_str(), rv.c_str()); break;
-        case okayver::Decision::Older: ImGui::TextColored(kAmber, "Made with an older version."); break;
-        case okayver::Decision::Newer: ImGui::TextColored(kAmber, "Last saved by a newer version than this editor."); break;
-        case okayver::Decision::Unknown: ImGui::TextColored(kAmber, "No version recorded."); break;
-        case okayver::Decision::DevBuild: ImGui::TextDisabled("A development build never asks, and has no version to upgrade to."); break;
+        case okayver::FormatDecision::Same: ImGui::TextColored(kGreen, "Up to date: same project format. Nothing to upgrade, and no backup is needed."); break;
+        case okayver::FormatDecision::Older: ImGui::TextColored(kAmber, "An older project format: it can be upgraded to format %d.", runFormat); break;
+        case okayver::FormatDecision::Newer: ImGui::TextColored(kAmber, st.format <= 0 ? "The project's format line can't be read." : "A newer project format than this editor reads."); break;
     }
     ImGui::Dummy(ImVec2(0, 6));
-    ImGui::TextWrapped("Upgrading makes a complete backup copy of the project next to it, checks every scene and prefab, rewrites only the files that "
-                       "need it, and marks the project with this version. It does it all or none of it.");
-    ImGui::Dummy(ImVec2(0, 4));
-    const bool canUpgrade = !rv.empty() && d != okayver::Decision::Newer && !g_gate.Busy();
+    if (d == okayver::FormatDecision::Older) {
+        ImGui::TextUnformatted("What the upgrade changes:");
+        for (const std::string& c : okayver::FormatChangeLines(st.format, runFormat)) ImGui::TextWrapped("  - %s", c.c_str());
+        ImGui::TextWrapped("A backup copy of the project is made first, next to it. If anything fails, every file is put back.");
+        ImGui::Dummy(ImVec2(0, 4));
+    }
+    const bool canUpgrade = d == okayver::FormatDecision::Older && !g_gate.Busy();
     ImGui::BeginDisabled(!canUpgrade);
-    const bool upgrade = Accent((std::string("Upgrade project") + (rv.empty() ? "" : " to v" + rv) + "...").c_str());
+    const bool upgrade = Accent(("Upgrade to format " + std::to_string(runFormat) + "...").c_str());
     ImGui::EndDisabled();
     if (upgrade) {
         const std::string scene = okayup::SceneKeyForProject(dir);   // the project's own folder, never the open scene's (a loose scene belongs to no project)
@@ -433,34 +432,40 @@ void DrawUpgradeWindow(okay::editor::EditorState& ed) {
         });
     }
     if (!canUpgrade && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip(rv.empty() ? "A development build has no version number to upgrade to." : "A project from a newer version is not upgraded by an older editor.");
+        ImGui::SetTooltip(d == okayver::FormatDecision::Same ? "The project already uses this editor's project format." : "A project in a newer format is not upgraded by an older editor.");
 
     ImGui::Dummy(ImVec2(0, 8));
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0, 4));
     ImGui::TextDisabled("BACKUPS NEXT TO THIS PROJECT");
     const std::vector<okayup::BackupInfo> list = okayup::ListBackups(dir);
-    if (list.empty()) ImGui::TextDisabled("  None yet. One is made every time you upgrade.");
+    if (list.empty()) ImGui::TextDisabled("  None. A backup is made only before a project format upgrade.");
+    else ImGui::TextWrapped("Older editors made a full copy at every update. These folders are kept until you delete them here.");
     ImGui::BeginChild("##backups", ImVec2(0, list.empty() ? 0.0f : std::min(206.0f, (float)list.size() * 64.0f + 6.0f)));
     const float rowW = ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ScrollbarSize;
     for (std::size_t i = 0; i < list.size(); ++i) {
         const okayup::BackupInfo& b = list[i];
         ImGui::PushID((int)i);
         ImGui::BeginGroup();
-        ImGui::TextUnformatted(FitEnd(b.name, rowW - 224).c_str());
+        ImGui::TextUnformatted(FitEnd(b.name, rowW - 312).c_str());
         std::string sub;
-        if (!b.restorable) sub = "Not made by this editor: open the folder to copy files by hand.";
-        else if (b.mode == "backup") sub = "A safety copy made before opening a newer project.  " + Plural((int)b.files, "file", "files");
+        if (!b.restorable) sub = "Not made by the editor: open the folder to copy files by hand.";
+        else if (b.mode == "backup") sub = "A safety copy made before opening a newer project.  " + Plural((int)b.files, "file", "files") + ", " + okayup::Megabytes(b.bytes);
         else sub = (b.fromVersion.empty() ? std::string("unknown version") : "v" + b.fromVersion) + " to v" + b.toVersion + "  \xC2\xB7  " +
-                   Plural((int)b.files, "file", "files") + "  \xC2\xB7  " + Plural((int)(b.changed.size()), "file", "files") + " rewritten";
-        ImGui::TextDisabled("%s", FitEnd(sub, rowW - 224).c_str());
+                   Plural((int)b.files, "file", "files") + ", " + okayup::Megabytes(b.bytes) + "  \xC2\xB7  " + Plural((int)(b.changed.size()), "file", "files") + " rewritten";
+        ImGui::TextDisabled("%s", FitEnd(sub, rowW - 312).c_str());
         ImGui::EndGroup();
-        ImGui::SameLine(rowW - 212);
+        ImGui::SameLine(rowW - 300);
         if (ImGui::Button("Open folder", ImVec2(104, 0))) OpenFolder(b.dir.string());
         ImGui::SameLine();
         ImGui::BeginDisabled(!b.restorable || b.mode == "backup" || g_gate.Busy());
-        if (ImGui::Button("Restore...", ImVec2(96, 0))) { g_restoreAsk = b; g_restoreAskOpen = true; }
+        if (ImGui::Button("Restore...", ImVec2(88, 0))) { g_restoreAsk = b; g_restoreAskOpen = true; }
         ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!b.restorable || g_gate.Busy());
+        if (ImGui::Button("Delete...", ImVec2(88, 0))) { g_deleteAsk = b; g_deleteAskOpen = true; }
+        ImGui::EndDisabled();
+        if (!b.restorable && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Only backups the editor made (they carry its marker) can be deleted from here.");
         ImGui::Dummy(ImVec2(0, 6));
         ImGui::PopID();
     }
@@ -486,6 +491,26 @@ void DrawUpgradeWindow(okay::editor::EditorState& ed) {
             RunAfterSavePrompt(ed, "restoring the backup", [&ed, pick] { DoRestore(ed, pick); });
         }
         if (Btn("Cancel", first) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (g_deleteAskOpen) { g_deleteAskOpen = false; ImGui::OpenPopup("Delete backup?"); }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(580, 0), ImGuiCond_Always);
+    if (ImGui::BeginPopupModal("Delete backup?", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
+        const okayup::BackupInfo& b = g_deleteAsk;
+        ImGui::TextWrapped("Delete the backup folder \"%s\" (%s, %s) for good?", b.name.c_str(), Plural((int)b.files, "file", "files").c_str(), okayup::Megabytes(b.bytes).c_str());
+        ImGui::TextDisabled("%s", FitEnd(b.dir.string(), ImGui::GetContentRegionAvail().x).c_str());
+        ImGui::Dummy(ImVec2(0, 2));
+        ImGui::TextWrapped("The project itself is not touched. You can't restore from this backup afterwards.");
+        ImGui::Dummy(ImVec2(0, 8));
+        bool first = true;
+        if (Btn("Delete", first)) {
+            std::string err;
+            if (okayup::DeleteBackup(b, dir, &err)) ConsoleLog("Deleted the backup " + b.name + ".");
+            else ShowErrorPopup("Couldn't delete the backup", err);
+            ImGui::CloseCurrentPopup();
+        }
+        if (Btn("Cancel", first, true) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
     ImGui::EndPopup();
@@ -555,7 +580,7 @@ void SaveInsideProjectOrAsk(const std::string& projectDir, const std::string& pa
 }
 
 std::string StampedNewProjectText(const std::string& generated) {
-    return okayver::ComposeProjectFile(generated, "", okayver::NormalizeVersion(RunningVersion()), okayup::IsKnownProjectKey);
+    return okayver::ComposeProjectFile(generated, "", okayver::NormalizeVersion(RunningVersion()), okayup::IsKnownProjectKey, okayver::kProjectFormat);
 }
 
 std::string ProjectFileTextForSave(const std::string& path, const std::string& generated) {
@@ -632,7 +657,7 @@ bool ProjectUpgradeExitRequested() { return g_exitNow; }
 void ProjectUpgradeMenuItem(okay::editor::EditorState& ed) {
     if (ImGui::MenuItem("Project Upgrade...", nullptr, false, !ed.projectDir().empty() && !ed.isPlaying())) g_openWindow = true;
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Upgrade this project to the version of this editor (a backup is made first),\nor restore it from one of its backups.");
+        ImGui::SetTooltip("See this project's format, upgrade it when it is in an older format (a backup is made first),\nand see, restore or delete the backup folders next to it.");
 }
 
 void ProjectUpgradeAtExit() {

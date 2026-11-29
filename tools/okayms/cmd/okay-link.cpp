@@ -314,6 +314,8 @@ int main(int argc, char** argv) {
         map_path = (dot == std::string::npos ? out_path : out_path.substr(0, dot)) + ".map";
     }
     options.warnings = &warning_text;
+    std::vector<std::string> linked_exports;
+    options.exports_out = &linked_exports;
     std::string map_text;
     const auto image = okayms::link_with_libraries(std::move(objects), libraries, options,
                                                    map_path.empty() ? nullptr : &map_text);
@@ -341,14 +343,14 @@ int main(int argc, char** argv) {
         map_out << map_text;
     }
     // An import library for the exports, as link.exe writes one (/IMPLIB:, or the output name with .lib for a DLL).
-    if (!options.exports.empty() && (options.dll || !implib_path.empty())) {
+    if (!linked_exports.empty() && (options.dll || !implib_path.empty())) {
         if (implib_path.empty()) {
             const size_t dot = out_path.find_last_of('.');
             implib_path = (dot == std::string::npos ? out_path : out_path.substr(0, dot)) + ".lib";
         }
         okayms::DefFile def;
         def.library = options.image_name;
-        for (const std::string& spec : options.exports) {
+        for (const std::string& spec : linked_exports) {
             okayms::DefExport e;
             const std::string head = spec.substr(0, spec.find(','));
             e.name = head.substr(0, head.find('='));

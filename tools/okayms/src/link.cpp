@@ -104,6 +104,7 @@ struct ImportSlot {
     uint32_t ilt_at = 0;
     uint32_t iat_at = 0;
     uint32_t thunk_at = 0;
+    bool data = false;  // a variable: no call stub, only __imp_name
 };
 
 struct ImportGroup {
@@ -442,7 +443,7 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
     for (const char* name : {"__CTOR_LIST__", "__DTOR_LIST__", "__ImageBase", "__image_base__"}) defined.insert(name);
     for (ObjectFile& object : objects) add_object(object);
     for (const ImportedSymbol& imported : options.imports) {
-        defined.insert(imported.name);
+        if (!imported.data) defined.insert(imported.name);
         defined.insert("__imp_" + imported.name);
     }
     if (options.entry.empty() && !options.no_entry) {
@@ -491,6 +492,7 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
                     imported.dll = member.import.dll;
                     imported.name = member.import.symbol;
                     imported.hint = member.import.hint_or_ordinal;
+                    imported.data = member.import.import_type != kImportCode;
                     options.imports.push_back(std::move(imported));
                     for (const std::string& name : member_symbols(member)) defined.insert(name);
                 } else {
@@ -514,6 +516,7 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
         }
         unresolved.emplace(want.first, want.second);
     }
+    if (options.exports_out != nullptr) *options.exports_out = options.exports;
     return link_executable(std::move(objects), options, map_text);
 }
 
@@ -812,6 +815,7 @@ void add_long_imports(const std::vector<ImportedSymbol>& imports, std::vector<Ob
             imp.value = static_cast<uint32_t>(i * 8);
             object.symbols.push_back(imp);
             const uint32_t imp_index = static_cast<uint32_t>(object.symbols.size() - 1);
+            if (list[i]->data) continue;  // a variable: only __imp_name
             Symbol thunk;
             thunk.name = list[i]->name;
             thunk.section = 6;
@@ -991,6 +995,14 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
     };
     LongImportRange long_directory;
     LongImportRange long_iat;
+    struct MapPiece {
+        uint32_t out_section;
+        uint32_t offset;
+        uint32_t size;
+        size_t object;
+        size_t section;
+    };
+    std::vector<MapPiece> map_pieces;  // for /MAP: every input section and where it went
     std::vector<OutSection> outs;
     std::map<std::string, uint32_t> section_index;
     std::vector<std::vector<Contrib>> contribs(objects.size());
@@ -1088,6 +1100,7 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             contribs[oi][si].present = true;
             contribs[oi][si].out_section = index;
             contribs[oi][si].offset = at;
+            if (map_text != nullptr) map_pieces.push_back({index, at, length, oi, si});
             // GNU's long import form: the import directory is the .idata$2 pieces (one descriptor per DLL) and the
             // null descriptor after them (.idata$3), the import address table the .idata$5 pieces.
             if (base_name == ".idata" && !where.key.empty() && (where.key[0] == '2' || where.key[0] == '3' || where.key[0] == '5')) {
@@ -1130,6 +1143,7 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             ImportSlot slot;
             slot.name = imported.name;
             slot.hint = imported.hint;
+            slot.data = imported.data;
             group->slots.push_back(std::move(slot));
         }
         uint32_t cursor = static_cast<uint32_t>(import_groups.size() + 1u) * 20u;
@@ -1186,6 +1200,7 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         if (text.bytes.size() < text.virtual_size) text.bytes.resize(text.virtual_size, 0);
         for (ImportGroup& group : import_groups) {
             for (ImportSlot& slot : group.slots) {
+                if (slot.data) continue;
                 slot.thunk_at = text.virtual_size;
                 text.bytes.resize(static_cast<size_t>(text.virtual_size) + machine.import_thunk_size, 0);
                 text.virtual_size += machine.import_thunk_size;
@@ -1442,14 +1457,21 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         for (const ImportGroup& group : import_groups) {
             for (const ImportSlot& slot : group.slots) {
                 const std::string imp_name = "__imp_" + slot.name;
-                if (globals.find(imp_name) != globals.end() || globals.find(slot.name) != globals.end()) {
-                    return Result<std::vector<uint8_t>>::fail("duplicate symbol " + slot.name);
+                const auto clash = globals.find(imp_name) != globals.end() ? globals.find(imp_name)
+                                   : slot.data                               ? globals.end()
+                                                                             : globals.find(slot.name);
+                if (clash != globals.end()) {
+                    const std::string where = clash->second.object >= 0 ? objects[static_cast<size_t>(clash->second.object)].origin
+                                                                        : std::string("the linker");
+                    return Result<std::vector<uint8_t>>::fail("duplicate symbol " + clash->first + ": defined in " + where +
+                                                              " and imported from " + group.dll);
                 }
                 Placed at_iat;
                 at_iat.defined = true;
                 at_iat.out_section = static_cast<uint32_t>(idata_section);
                 at_iat.offset = slot.iat_at;
                 globals[imp_name] = at_iat;
+                if (slot.data) continue;
                 Placed at_thunk;
                 at_thunk.defined = true;
                 at_thunk.out_section = static_cast<uint32_t>(text_section);
@@ -1498,6 +1520,25 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             placed[oi][si] = target;
         }
     }
+    // Symbols link.exe defines for the MSVC runtime's load configuration (its Control Flow Guard, EH continuation and
+    // hybrid tables). OkayLink writes none of those tables, so each is the absolute value 0 ("no table"), as link.exe
+    // gives them when the feature is off. The names are the ones the MSVC runtime's load-configuration object uses;
+    // they are not in the PE Format document (unverified until the link.exe comparison job runs).
+    for (const ObjectFile& object : objects)
+        for (const Symbol& symbol : object.symbols) {
+            if (symbol.storage != kClassExternal || symbol.section != kSectionUndefined || symbol.value != 0) continue;
+            if (globals.find(symbol.name) != globals.end()) continue;
+            static const char* const prefixes[] = {"__guard_", "__enclave_config", "__volatile_metadata",
+                                                   "__dynamic_value_reloc_table", "__hybrid_", "__chpe_metadata",
+                                                   "__x64_code_ranges_to_entry_points", "__arm64x_", "__castguard_"};
+            bool zero = false;
+            for (const char* prefix : prefixes) zero = zero || symbol.name.compare(0, std::strlen(prefix), prefix) == 0;
+            if (!zero || (symbol.name.size() > 5 && symbol.name.compare(symbol.name.size() - 5, 5, "_fptr") == 0)) continue;
+            Placed nothing;
+            nothing.defined = true;
+            nothing.absolute = true;
+            globals[symbol.name] = nothing;
+        }
     // /ALTERNATENAME:from=to: a name nothing defines takes the definition of another.
     for (const auto& alias : options.alternate_names) {
         if (globals.find(alias.first) != globals.end()) continue;
@@ -1848,6 +1889,7 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         const OutSection& idata = outs[static_cast<size_t>(idata_section)];
         for (const ImportGroup& group : import_groups) {
             for (const ImportSlot& slot : group.slots) {
+                if (slot.data) continue;
                 if (!machine.write_import_thunk(text.bytes.data() + slot.thunk_at, options.image_base + text.rva + slot.thunk_at,
                                                 options.image_base + idata.rva + slot.iat_at)) {
                     return Result<std::vector<uint8_t>>::fail("REL32 relocation does not fit (import stub of " + slot.name + ")");
@@ -1996,6 +2038,18 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             put32(0xC8 + 76, 40);
         }
     }
+    {
+        // Directory 10, the load configuration ("PE Format", "The Load Configuration Structure"): the runtime's
+        // _load_config_used, whose first field is its own size.
+        const auto config = globals.find("_load_config_used");
+        if (config != globals.end() && config->second.defined && !config->second.absolute && !config->second.image_relative) {
+            const OutSection& home = outs[config->second.out_section];
+            const uint32_t at = config->second.offset;
+            const uint32_t size = at + 4u <= home.bytes.size() ? read_u32(home.bytes.data() + at) : 0u;
+            put32(0xC8 + 80, home.rva + at);
+            put32(0xC8 + 84, size);
+        }
+    }
     if (reloc_section >= 0) {
         put32(0xC8 + 40, outs[static_cast<size_t>(reloc_section)].rva);
         put32(0xC8 + 44, outs[static_cast<size_t>(reloc_section)].virtual_size);
@@ -2040,7 +2094,7 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
     }
     if (map_text != nullptr) {
         std::string text;
-        char line[128];
+        char line[512];
         std::snprintf(line, sizeof line, "base %08x%08x\n", static_cast<uint32_t>(options.image_base >> 32),
                       static_cast<uint32_t>(options.image_base));
         text += line;
@@ -2052,11 +2106,25 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             if (!item.second.defined || item.second.absolute) continue;
             const uint32_t rva = item.second.image_relative ? item.second.offset
                                                             : outs[item.second.out_section].rva + item.second.offset;
-            std::snprintf(line, sizeof line, "public %s %08x\n", item.first.c_str(), rva);
-            text += line;
+            std::snprintf(line, sizeof line, " %08x\n", rva);
+            text += "public " + item.first + line;
         }
         std::snprintf(line, sizeof line, "entry %08x\n", entry_rva);
         text += line;
+        // Every input section: image section, RVA, size, and the object and section it came from.
+        for (const MapPiece& piece : map_pieces) {
+            std::snprintf(line, sizeof line, "piece %s %08x %08x ", outs[piece.out_section].name.c_str(),
+                          outs[piece.out_section].rva + piece.offset, piece.size);
+            text += line;
+            text += objects[piece.object].origin + " " + objects[piece.object].sections[piece.section].name + "\n";
+        }
+        // Which object defines each public symbol.
+        for (const auto& item : globals) {
+            if (!item.second.defined || item.second.object < 0) continue;
+            text += "defined " + item.first + " " + objects[static_cast<size_t>(item.second.object)].origin + "\n";
+        }
+        for (const ImportGroup& group : import_groups)
+            for (const ImportSlot& slot : group.slots) text += "import " + group.dll + " " + slot.name + "\n";
         *map_text = std::move(text);
     }
     return Result<std::vector<uint8_t>>::success(std::move(image));

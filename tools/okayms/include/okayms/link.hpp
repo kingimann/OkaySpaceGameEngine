@@ -24,6 +24,8 @@ struct ImportedSymbol {
     std::string dll;
     std::string name;
     uint16_t hint = 0;
+    // A variable (an import library's DATA or CONST member): only __imp_<name> is defined, no call stub.
+    bool data = false;
 };
 
 struct LinkOptions {
@@ -68,6 +70,9 @@ struct LinkOptions {
     // When set, /VERBOSE: which archive member was pulled in and why, the default libraries opened, the .drectve
     // options that were ignored.
     std::string* verbose = nullptr;
+    // When set, receives the export list as linked: the given exports plus the /EXPORT options in objects' .drectve
+    // sections (GNU's __declspec(dllexport) writes those). The driver writes the import library from it.
+    std::vector<std::string>* exports_out = nullptr;
     // When set, warnings (things link.exe also warns about) are appended here, one per line.
     std::string* warnings = nullptr;
 };

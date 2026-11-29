@@ -30,7 +30,7 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
 
 ### 2.2 Materials and textures
 - **System:** Materials and Textures - How a surface looks: colour, roughness and shine, the pictures on it, and texture mipmaps, atlases and compression.
-  Home: `engine/include/okay/Render/`, `engine/include/okay/Texture/`. Entry: `engine/include/okay/Render/Material.hpp`. Also called: Material, PBR, texture library, mipmaps, atlases, texture compression. Fix: Texture/ is the texture library and Render/Material the surface; write that split into architecture.md, or move Texture/ under Render/.
+  Home: `engine/include/okay/Render/`, `engine/include/okay/Texture/`. Entry: `engine/include/okay/Render/Material.hpp`. Also called: Material, PBR, texture library, mipmaps, atlases, texture compression, Texture Tool, okay-texture, tools/okaytexture. Fix: Texture/ is the texture library and Render/Material the surface; write that split into architecture.md, or move Texture/ under Render/.
 - **What:** How a surface looks: reusable material presets, the Mesh Renderer component the backends read, procedural textures, and the mesh geometry with its primitives and loaders.
 - **Parts:**
   - 2.2.1 Material asset - `Render/Material` - `.okaymat` preset (colour, emissive, specular, shininess, unlit, double-sided, texture, tiling, shader and toon bands, rim, outline, UV scroll, triplanar); `FromRenderer` and `ApplyTo`

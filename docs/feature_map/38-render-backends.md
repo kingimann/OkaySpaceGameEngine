@@ -239,8 +239,8 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **Ask me like:** "Show draw calls and triangles per frame on a debug overlay"
 
 ### 38.12 Rendering hardware interface (RHI)
-- **System:** RHI - The one set of drawing calls (device, buffers, textures, shaders, pipelines, render passes, command lists) every graphics backend implements, so a rendering feature is written once.
-  Home: `engine/include/okay/Render/RHI/`, `engine/src/Render/RHI/`. Entry: `engine/include/okay/Render/RHI/RHI.hpp`. Also called: rendering hardware interface, graphics abstraction layer, GAL, okay::rhi, render device, command list.
+- **System:** Graphics Interface - One set of drawing commands that OpenGL, Direct3D and the software renderer all understand, so a drawing feature is written once and works on all of them.
+  Home: `engine/include/okay/Render/RHI/`, `engine/src/Render/RHI/`. Entry: `engine/include/okay/Render/RHI/RHI.hpp`. Also called: RHI, rendering hardware interface, graphics abstraction layer, GAL, okay::rhi, render device, command list.
 - **What:** The layer under the renderers: features move onto it one at a time, each proved with a picture test, and each backend's own copy of that feature is deleted in the same change.
 - **Parts:**
   - 38.12.1 Core - `Render/RHI/RHI` - `Device`, `CommandList` (validation, uniform memory, texture state transitions placed before passes), handles, `Caps`, deferred destruction for backends that run ahead

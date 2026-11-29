@@ -1288,8 +1288,10 @@ bool Parser::parse_new(Node* out) {
         return true;
     }
     std::vector<Node> args;
+    bool empty_parens = false;  // new T(): value-initialization ([expr.new] 18.2, [dcl.init] 8)
     if (accept(TLParen)) {
         if (!parse_call_args(&args)) return false;
+        empty_parens = args.empty();
     } else if (is(TLBrace) && !has_place) {
         // new T{a, b} ([expr.new], [dcl.init.list]): a class with a constructor takes the list as constructor
         // arguments; an aggregate gets its members in order, and the members after the last one given are zero; a
@@ -1411,6 +1413,15 @@ bool Parser::parse_new(Node* out) {
     cast.type = ty;
     cast.type.pointers += 1;
     cast.kids.push_back(has_place ? std::move(place) : malloc_of(ty));
+    if (!ctor && empty_parens && !obj && cur_locals != nullptr) {
+        // new (p) float() and new int(): a number or pointer value-initialized is zero (Round 41: nothing was stored, so
+        // std::variant<float, ...>'s default constructor, `new (store) T()`, left the float as whatever the storage held;
+        // found by the coordinator's runner on a stack filled with a pattern, tests/test_round25.cpp "variant").
+        Node zero;
+        zero.kind = Node::IntLit;
+        zero.type.base = 1;
+        args.push_back(std::move(zero));
+    }
     if (!ctor && !args.empty()) {
         // new (p) int(v): the value is stored in a statement before this one, and the pointer is the result.
         const std::string held = hold_new_pointer(std::move(cast));

@@ -371,6 +371,43 @@ int entry(void) {
 )OKMS", 0);
 }
 
+// new (p) T() and new T() for a number or pointer T value-initialize: zero ([expr.new] 18.2, [dcl.init] 8). Round 40
+// stored nothing, so `std::variant<float, int> a;` (its default constructor is `new (store) T()`) held whatever was on
+// the stack; Windows and Wine start with a zeroed stack, which hid it. Reported by the coordinator's own runner, which
+// fills the stack with a pattern first (tests/test_round25.cpp "variant", check 1). This program dirties the stack.
+static void r41_value_init_new(Tally& tally) {
+    std::printf("r41_value_init_new\n");
+    okayms_test::run_both(kRunEh, tally, "value_init_new", R"OKMS(
+#include <new>
+#include <variant>
+template <class T> void place(void* p) { new (p) T(); }
+static void dirty() { volatile unsigned char junk[1024]; for (int i = 0; i < 1024; ++i) junk[i] = 0xA5; }
+static int variant_zero() {
+  std::variant<float, int> a;
+  return a.index() == 0 && std::holds_alternative<float>(a) && *std::get_if<float>(&a) == 0.0f;
+}
+int entry(void) {
+  double store[1];
+  unsigned char* buf = (unsigned char*)store;
+  for (int i = 0; i < 8; ++i) buf[i] = 0xA5;
+  new (buf) float();
+  CK(1, *(float*)buf == 0.0f);
+  for (int i = 0; i < 8; ++i) buf[i] = 0xA5;
+  place<int>(buf);
+  CK(2, *(int*)buf == 0);
+  for (int i = 0; i < 8; ++i) buf[i] = 0xA5;
+  place<void*>(buf);
+  CK(3, *(void**)buf == 0);
+  long long* q = new long long();
+  CK(4, *q == 0);
+  delete q;
+  dirty();
+  CK(5, variant_zero());
+  return 0;
+}
+)OKMS", 0);
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -385,5 +422,6 @@ int main(int argc, char** argv) {
     r41_file_macro(tally);
     r41_big_step(tally);
     r41_chrono_convert(tally);
-    return tally.finish(10);
+    r41_value_init_new(tally);
+    return tally.finish(11);
 }

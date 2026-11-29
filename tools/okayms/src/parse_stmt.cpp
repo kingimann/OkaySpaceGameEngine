@@ -1313,14 +1313,17 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
         if (has_init && !decl.type.is_array()) {
             // Base* p = derived; and Base& r = derived; with several bases (Round 29): the base subobject.
             Type from;
+            int vk = 0;
+            int vrel = 0;
             if (decl.type.is_ref && decl.type.base == 3 && decl.type.pointers == 0 && decl.type.struct_id >= 0 &&
                 static_type(init, &from) && from.base == 3 && from.pointers == 0 && !from.is_array() &&
-                base_offset(from.struct_id, decl.type.struct_id) > 0) {
+                (base_offset(from.struct_id, decl.type.struct_id) > 0 ||
+                 vbase_route(from.struct_id, decl.type.struct_id, &vk, &vrel))) {
+                // (Round 40: through a virtual base, the subobject is found through the object's table.)
                 Node sub;
                 sub.kind = Node::Unary;
                 sub.op = TStar;
-                sub.kids.push_back(offset_ptr(node_addr(std::move(init)), base_offset(from.struct_id, decl.type.struct_id),
-                                              decl.type.struct_id));
+                sub.kids.push_back(base_subobject(node_addr(std::move(init)), from.struct_id, decl.type.struct_id));
                 init = std::move(sub);
             } else if (!decl.type.is_ref) {
                 std::string what;
@@ -1771,8 +1774,17 @@ bool Parser::fold_loop_expr(size_t pre_from, size_t temps_from, Node* e) {
     std::vector<Temp> temps(stmt_temps.begin() + static_cast<std::ptrdiff_t>(temps_from), stmt_temps.end());
     stmt_temps.resize(temps_from);
     Type vt;
-    const bool typed = static_type(*e, &vt);
+    bool typed = static_type(*e, &vt);
     Node value = std::move(*e);
+    if (value.kind == Node::Binary && value.op == TComma && value.kids.size() == 2) {
+        // `p = p.parent_path(), ++depth` as a for loop's step (Round 40, shared/ProjectDelete.hpp through
+        // NetworkManager.cpp): a comma expression has the type of its right operand ([expr.comma] 1).
+        Type rt;
+        if (static_type(value.kids[1], &rt)) {
+            vt = rt;
+            typed = true;
+        }
+    }
     // `hidden = v`, then the destructors of the expression's temporaries, as parts of the comma chain.
     auto store_then_end_temps = [&](const std::string& hidden, Node v) {
         Node assign;

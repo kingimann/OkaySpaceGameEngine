@@ -10,6 +10,7 @@
 #include "Render/TextReaderUtil.hpp"
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -28,6 +29,102 @@ void ShowDouble(const char* text) {
     double v = 0.0;
     const bool ok = ToDouble(text, v);
     std::printf("%s -> %d %016llx\n", text, ok ? 1 : 0, ok ? Bits(v) : 0ull);
+}
+// sscanf (Round 40: okay-ms's runtime had none, and ImageDecode.cpp's HDR reader names it), in the forms the engine
+// uses (dates, "%f %f %f", "%d x %d", "(%d)%n", "%lld:%lld:%lld%c%lld") and the rest of ISO/IEC 9899 7.21.6.2 that the
+// runtime has: widths, %*, %i with a prefix, %x, %o, %s, %c, scan sets, %n, %%, and where matching stops.
+void TestSscanf() {
+    RUN_SUITE("sscanf");
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0;
+    int n = std::sscanf("2026-11-28T09:05:59Z", "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &se);
+    std::printf("date %d: %d %d %d %d %d %d\n", n, y, mo, d, h, mi, se);
+    CHECK(n == 6 && y == 2026 && mo == 11 && se == 59);
+    float f1 = 0, f2 = 0, f3 = 0;
+    n = std::sscanf("  1.5 -2.25e1\t3", "%f %f %f", &f1, &f2, &f3);
+    std::printf("floats %d: %016llx %016llx %016llx\n", n, Bits(f1), Bits(f2), Bits(f3));
+    CHECK(n == 3 && f1 == 1.5f && f2 == -22.5f && f3 == 3.0f);
+    double dv = 0;
+    n = std::sscanf("6.02214076e23x", "%lf", &dv);
+    std::printf("double %d: %016llx\n", n, Bits(dv));
+    CHECK(n == 1 && dv == 6.02214076e23);
+    int w = 0, hh = 0;
+    n = std::sscanf("640 x 480", "%d x %d", &w, &hh);
+    CHECK(n == 2 && w == 640 && hh == 480);
+    n = std::sscanf("-Y 12 +X 34", "-Y %d +X %d", &hh, &w);
+    CHECK(n == 2 && hh == 12 && w == 34);
+    int a = 0, b = 0, used = 0;
+    n = std::sscanf("(3)(41)rest", "(%d)(%d)%n", &a, &b, &used);
+    std::printf("parens %d: %d %d %d\n", n, a, b, used);
+    CHECK(n == 2 && a == 3 && b == 41 && used == 7);
+    long long t1 = 0, t2 = 0, t3 = 0, t4 = 0;
+    char sep = 0;
+    n = std::sscanf("12:34:56.789", "%lld:%lld:%lld%c%lld", &t1, &t2, &t3, &sep, &t4);
+    std::printf("time %d: %lld %lld %lld %c %lld\n", n, t1, t2, t3, sep, t4);
+    CHECK(n == 5 && t3 == 56 && sep == '.' && t4 == 789);
+    unsigned x = 0, o = 0;
+    int i1 = 0, i2 = 0, i3 = 0;
+    n = std::sscanf("ff 0x1A 017 -12 077", "%x %i %i %i %o", &x, &i1, &i2, &i3, &o);
+    std::printf("bases %d: %u %d %d %d %u\n", n, x, i1, i2, i3, o);
+    CHECK(n == 5 && x == 255 && i1 == 26 && i2 == 15 && i3 == -12 && o == 63);
+    char word[16] = {0}, rest[16] = {0}, two[3] = {0};
+    int skipped = 0;
+    n = std::sscanf("12345 hello-world tail", "%*d %5s%[^ ] %2c", word, rest, two);
+    std::printf("text %d: [%s] [%s] [%c%c]\n", n, word, rest, two[0], two[1]);
+    CHECK(n == 3 && std::strcmp(word, "hello") == 0 && std::strcmp(rest, "-world") == 0 && two[0] == 't');
+    n = std::sscanf("100%done", "%d%%%n", &skipped, &used);
+    CHECK(n == 1 && skipped == 100 && used == 4);
+    n = std::sscanf("abc", "%d", &a);
+    CHECK(n == 0);
+    n = std::sscanf("", "%d", &a);
+    CHECK(n == -1);
+    n = std::sscanf("   ", "%d", &a);
+    CHECK(n == -1);
+    n = std::sscanf("7 apples", "%d oranges", &a);
+    CHECK(n == 1 && a == 7);
+    n = std::sscanf("123456", "%3d%2d", &a, &b);
+    CHECK(n == 2 && a == 123 && b == 45);
+    short sh = 0;
+    unsigned char uc = 0;
+    n = std::sscanf("-300 200", "%hd %hhu", &sh, &uc);
+    CHECK(n == 2 && sh == -300 && uc == 200);
+    std::printf("sscanf done %d %d\n", a, b);
+}
+// snprintf of floating values (Round 40): the binary64 value converted exactly and rounded half to even, in every
+// conversion of ISO/IEC 9899 7.21.6.1 (f F e E g G with the flags, widths and precisions), and the length snprintf
+// returns when the text does not fit (7.21.6.5). Before, okay-ms's runtime truncated ("%.4f" of 0.12345 was 0.1234),
+// read the whole part as an int and had no %e or %g; the text here must be the same as MinGW's.
+void TestPrintf() {
+    RUN_SUITE("printf");
+    static const double kValues[] = {0.0, -0.0, 1.0, -1.0, 0.5, 1.5, 2.5, 0.125, 0.12345, 2.675, 1.0 / 3.0, 2.0 / 3.0,
+                                     123.456, 1e10, 3000000000.0, 9007199254740993.0, 1e21, 1.7976931348623157e308,
+                                     -1e-7, 4.9e-324, 2.2250738585072014e-308, 0.1, 0.3, 99.995, 999999.5, 1e-5,
+                                     123456789.0, 6.02214076e23, 1e100, 0.000123456};
+    static const char* const kFormats[] = {"%f", "%.0f", "%.2f", "%.4f", "%.10f", "%e", "%.0e", "%.3e", "%E", "%g",
+                                           "%.0g", "%.3g", "%.10g", "%.17g", "%G", "%#g", "%#.0f", "%+.2e", "% .3f",
+                                           "%12.4f", "%-12.3e|", "%012.3f", "%+g"};
+    char buf[512];
+    for (const char* f : kFormats) {
+        std::printf("%-6s", f);
+        for (double v : kValues) {
+            std::snprintf(buf, sizeof(buf), f, v);
+            std::printf(" %s", buf);
+        }
+        std::printf("\n");
+    }
+    std::snprintf(buf, sizeof(buf), "%.3f", 1e308);
+    std::printf("big %s\n", buf);
+    std::snprintf(buf, sizeof(buf), "%.30e", 4.9e-324);
+    std::printf("tiny %s\n", buf);
+    const double inf = 1e308 * 10.0;
+    std::snprintf(buf, sizeof(buf), "%f %e %g %F %E %G %8.2f|", inf, -inf, inf, inf, -inf, inf, inf);
+    std::printf("inf %s\n", buf);
+    char small[8];
+    const int n = std::snprintf(small, sizeof(small), "%d and %.3f", 123456, 2.5);
+    std::printf("cut %d [%s]\n", n, small);
+    CHECK(n == 16 && std::strcmp(small, "123456 ") == 0);
+    std::snprintf(buf, sizeof(buf), "%.4f %.0f %.2f %g %e", 0.12345, 2.5, 99.995, 100000.0, 0.0);
+    std::printf("%s\n", buf);
+    CHECK(std::strcmp(buf, "0.1235 2 100.00 100000 0.000000e+00") == 0);
 }
 }  // namespace
 
@@ -112,5 +209,7 @@ int main() {
     }
     CHECK_NEAR(area, 3.0, 1e-9);
     std::printf("area %lld\n", mini::Micro(area));
+    TestSscanf();
+    TestPrintf();
     TEST_MAIN_RESULT();
 }

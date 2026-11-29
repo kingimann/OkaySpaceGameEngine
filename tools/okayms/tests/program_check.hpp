@@ -173,6 +173,21 @@ inline void run_both(const ProgramRun& run, Tally& tally, const std::string& nam
     if (ref != want) std::fprintf(stderr, "  g++ exit %d, wanted %d (the test itself is wrong)\n", ref, want);
 }
 
+// Compiles `source` (with the test's own headers) and expects an error that contains `want` (Round 37; shared since
+// Round 40).
+inline void expect_error(Tally& tally, const char* what, const std::string& source, const std::string& want) {
+    okayms::CompileInput in;
+    in.source = source;
+    in.include_paths.push_back("tools/okayms/stdinc");
+    in.include_paths.push_back("stdinc");
+    const auto compiled = okayms::compile_c(in);
+    const bool good = !compiled.ok() && compiled.error.find(want) != std::string::npos;
+    CHECK(tally, good);
+    if (!good)
+        std::fprintf(stderr, "  %s: wanted an error with \"%s\", got %s\n", what, want.c_str(),
+                     compiled.ok() ? "no error" : compiled.error.c_str());
+}
+
 // A bump allocator for the okay-ms side of a program (no C runtime is linked: malloc and free for <vector>, <string>
 // and new); g++ uses the real one.
 inline const char* bump_alloc() {

@@ -13391,6 +13391,47 @@ static void DrawWelcomeScreen(okay::account::AccountService& account, okay::sign
     }
 }
 
+// The start-up loading screen (shared/Splash.hpp): the launcher's start-up as named steps, then it holds over the first
+// frames until the launcher is ready (the saved sign-in answered, the pages built, a complete frame drawn behind it), and
+// fades into them. A step with no progress for the limit shows its name and an error instead of hanging.
+struct LauncherStartSplash {
+    okay::SplashSteps steps;
+    okay::SplashFinish finish;
+    okay::SplashStyle style;
+    int frames = 0;   // complete launcher frames drawn behind the splash once the sign-in check had answered
+};
+static LauncherStartSplash& StartSplash() { static LauncherStartSplash s; return s; }
+static okay::SplashProgress StartSplashProgress() {
+    okay::SplashProgress st;
+    st.title = "OkaySpace";
+    st.footer = std::string("OkaySpace Launcher  v") + OKAY_ENGINE_VERSION;
+    st.failNote = "The launcher will open anyway.";
+    StartSplash().steps.Apply(st);
+    return st;
+}
+// Drawn over the main loop's frame, just before it is presented. `signingIn`: the saved session is still being checked.
+static void DrawStartSplashOverlay(okay::platform::Painter* painter, bool signingIn) {
+    LauncherStartSplash& s = StartSplash();
+    if (s.finish.Done()) return;
+    if (!s.steps.Failed() && !s.steps.Ready()) {
+        if (signingIn) { s.steps.Begin("Signing in", "Signing in"); s.steps.Detail("Checking your saved session with the server"); }
+        else {
+            ++s.frames;   // the frame just built and drawn behind the splash was a complete one
+            if (s.frames == 1) { s.steps.Begin("Building the pages", "Building the pages"); s.steps.Detail(""); }
+            else if (s.frames == 2) s.steps.Begin("Drawing the first frame", "Drawing the first frame");
+            else s.steps.Finish();
+        }
+    }
+    const float op = s.finish.Update((double)okay::platform::TicksMs(), !s.steps.Ready(), s.steps.Failed(), s.steps.Mark() * 8 + s.frames);
+    if (s.finish.TimedOut()) s.steps.FailTimedOut();   // a step made no progress for the limit: the splash names it
+    if (op <= 0.0f || !painter) return;
+    okay::SplashProgress st = StartSplashProgress();
+    st.opacity = op;
+    st.present = false;
+    int sw = 1280, sh = 800; painter->OutputSize(&sw, &sh);
+    okay::DrawSplashStyled(painter, sw, sh, s.style, &st);
+}
+
 int main(int argc, char** argv) {
     if (int code = okay::restart::DispatchHelper(argc, argv); code >= 0) return code;
     okay::StartupMark("[startup] launcher", "main() entered");   // OKAY_STARTUP_REPORT: the start-up milestones (okay/Core/Memory.hpp)
@@ -13513,16 +13554,31 @@ int main(int argc, char** argv) {
         st.logo = g_splashLogoTex; st.showProgress = g_splashShowBar;
         return st;
     };
-    auto firstSplash = [&]() {
+    {   // the start-up steps (weights: roughly how long each takes)
+        okay::SplashSteps& steps = StartSplash().steps;
+        steps.Add("Opening the window", 1); steps.Add("Loading fonts", 2); steps.Add("Finding your games", 1);
+        steps.Add("Signing in", 3); steps.Add("Starting background services", 1); steps.Add("Starting the update check", 1);
+        steps.Add("Building the pages", 2); steps.Add("Drawing the first frame", 1);
+        StartSplash().finish.maxHoldMs = 20000.0;   // the sign-in check is a network call: allow it more time than a local step
+    }
+    // One loading frame: begin start-up step `step` (the steps before it count as done) with a second line, draw and present it,
+    // and let the window system breathe so the screen keeps moving between the heavy parts.
+    auto splashStep = [&](const char* step, const char* detail, bool pump) {
+        if (step) { StartSplash().steps.Begin(step); StartSplash().steps.Detail(detail ? detail : ""); okay::StartupMark("[startup] launcher", std::string("step: ") + step); }
+        else if (detail) StartSplash().steps.Detail(detail);
+        StartSplash().style = splashStyle();
+        const okay::SplashProgress st = StartSplashProgress();
         int sw = g_winW, sh = g_winH; okay::pb::OutputSize(renderer, &sw, &sh);
-        okay::DrawSplashStyled(renderer, sw, sh, splashStyle());
+        okay::DrawSplashStyled(renderer, sw, sh, StartSplash().style, &st);
+        if (pump) plat->PumpEvents();
     };
-    firstSplash();                 // draw + present while still hidden
+    splashStep("Opening the window", "Window and painter are ready", false);   // draw + present while still hidden
     lw::Show(window);        // reveal with the splash already composited
     lw::Raise(window);
-    firstSplash();                 // present once more so the shown frame is the splash
+    splashStep(nullptr, nullptr, false);   // present once more so the shown frame is the splash
     okay::StartupMark("[startup] launcher", "first frame drawn (loading screen)");   // OKAY_STARTUP_REPORT
 
+    splashStep("Loading fonts", "Roboto Medium and JetBrains Mono", true);
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr; // the launcher has a fixed layout
@@ -13548,10 +13604,12 @@ int main(int argc, char** argv) {
     OkayUI::Style().textScale = 17.0f / 8.0f;   // the launcher's text: Roboto Medium 17 px
     OkayUI::UseImGuiCoordinates(true);           // the launcher's code places things by Dear ImGui's coordinate rules
 
+    splashStep("Finding your games", "Looking for the editor, the player and your projects", true);
     std::string editor = FindExe(EDITOR_EXE_NAMES);
     std::string player = FindExe({"OkaySpacePlayer.exe", "okay-player.exe", "okay-player"});
     std::vector<fs::path> scenes = FindScenes();
     okay::StartupMark("[startup] launcher", "games found");
+    splashStep(nullptr, (std::to_string(scenes.size()) + (scenes.size() == 1 ? " game found" : " games found")).c_str(), true);
     bool rescannedAfterUpdate = false;
 
     // `tmpl` is the editor's New Project template title (passed via --template).
@@ -13564,6 +13622,7 @@ int main(int argc, char** argv) {
         {"Multiplayer",    "Host / join networked starter.",        "Multiplayer"},
     };
 
+    splashStep("Signing in", "Setting up your account", true);
     // ---- Account ----
     // Online when an auth server URL is configured; with an API key too it's a
     // managed backend (Supabase). Config comes from env vars or files next to
@@ -13618,6 +13677,7 @@ int main(int argc, char** argv) {
     // shows "Signing you in" until it answers, then the pages, or the blocked screen when the server could not be reached.
     StartSessionCheck(*accountPtr);
 
+    splashStep("Starting background services", "Friends, messages and servers", true);
     // Start the background friends/DM poll (its own service, read from disk each
     // cycle) so the nav badges never block the UI on the network.
     g_pollCfgDir = acctCfgDir.string(); g_pollUrl = serverUrl; g_pollKey = apiKey;
@@ -13667,6 +13727,7 @@ int main(int argc, char** argv) {
     if (const char* dt = std::getenv("OKAY_UI_DEMO_TAB")) tab = std::atoi(dt);   // dev screenshot hook
     if (launchArgs.versions) { okayversionsui::RequestPage(launchArgs.version); tab = 15; }
     bool focusSearch = false;     // Ctrl+F jumps to the current tab's search box
+    splashStep("Starting the update check", "", true);
     StartupUpdateBegin();   // check at start-up (default on; OKAY_UPDATE_ON_LAUNCH=0 / the Settings toggle turn it off) and show the start-up screen
     if (std::getenv("OKAY_CHAT_DEMO")) g_chatWinOpen = true;   // dev screenshot hook: open the chat
     if (std::getenv("OKAY_CHAT_DOCKED")) g_chatSeparate = false;
@@ -22748,6 +22809,7 @@ int main(int argc, char** argv) {
 #endif
         const std::uint64_t tPresent = okay::platform::PerfCounter();
         okay::StartupMark("[startup] launcher", "first page painted (before its present)");
+        DrawStartSplashOverlay(okay::pb::For(renderer), gateState == okay::signingate::State::Checking);   // the loading screen over the first frames, then its fade (after the pictures above: they show the launcher)
         okay::pb::Present(renderer);
         {   // OKAY_PERF_DUMP: every 120 frames, the average ms of each part of the frame (the editor prints the same with its profiler)
             static const bool dump = std::getenv("OKAY_PERF_DUMP") != nullptr;
@@ -22780,7 +22842,7 @@ int main(int argc, char** argv) {
             const double activeFps = focused ? 60.0 : 20.0;
             const double sinceEvent = (double)(okay::platform::PerfCounter() - lastEventCounter) / (double)okay::platform::PerfFrequency();
             const bool mayIdle = !g_voice.Active() && !g_chatHost.shown;
-            const double fps = okay::UiFrameRate(activeFps, 20.0, sinceEvent, mayIdle && settledPicture.Settled());
+            const double fps = okay::UiFrameRate(activeFps, 20.0, sinceEvent, mayIdle && settledPicture.Settled() && StartSplash().finish.Done());
             const double targetMs = 1000.0 / fps;
             double elapsed = (double)(okay::platform::PerfCounter() - frameStart) * 1000.0
                            / (double)okay::platform::PerfFrequency();

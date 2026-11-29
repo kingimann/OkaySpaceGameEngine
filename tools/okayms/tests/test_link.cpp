@@ -272,6 +272,12 @@ void test_errors(Tally& tally) {
     comdat.sections.push_back(text_section({0xC3}));
     comdat.sections[0].characteristics |= okayms::kScnLnkComdat;
     comdat.symbols.push_back(sym("entry", 0, 1, okayms::kClassExternal));
+    // A COMDAT section with no section symbol is GNU's ".linkonce discard" form (stripped libstdc++ objects have
+    // them): kept once, as "any" (OkayLink round 1; it was an error before).
+    CHECK(tally, okayms::link_executable({comdat}, {}).ok());
+    comdat.symbols.insert(comdat.symbols.begin(), sym(".text", 0, 1, okayms::kClassStatic));
+    comdat.symbols[0].aux.assign(18, 0);
+    comdat.symbols[0].aux[14] = 9;  // no such selection
     CHECK(tally, error_has(okayms::link_executable({comdat}, {}), "COMDAT"));
 
     ObjectFile bad_type;

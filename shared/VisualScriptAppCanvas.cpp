@@ -32,6 +32,15 @@ UI::Color32 Lift(unsigned c, float t) {   // a colour moved towards white by t
     const int r = (int)(c & 0xff), g = (int)((c >> 8) & 0xff), b = (int)((c >> 16) & 0xff);
     return Rgb(r + (int)((255 - r) * t), g + (int)((255 - g) * t), b + (int)((255 - b) * t));
 }
+UI::Color32 LerpColor(UI::Color32 a, UI::Color32 b, float t) {   // from `a` (t = 0) to `b` (t = 1), each channel
+    t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+    unsigned out = 0;
+    for (int sh = 0; sh < 32; sh += 8) {
+        const float ca = (float)((a >> sh) & 0xff), cb = (float)((b >> sh) & 0xff);
+        out |= (unsigned)(ca + (cb - ca) * t + 0.5f) << sh;
+    }
+    return (UI::Color32)out;
+}
 // `t`'s width drawn at `size` pixels: the UI font's own measure scaled (Font::CalcTextSizeA is a fixed-width estimate, too wide for
 // the proportional UI font, which made blocks wider than their text)
 float TextW(float size, const char* t) { const float base = UI::GetFontSize(); return base > 0.0f ? UI::CalcTextWidth(t) * size / base : 0.0f; }
@@ -168,10 +177,12 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
         for (const auto& is : s.issues)
             if (is.node >= 0 && (!bands.count(is.node) || is.severity == 0)) bands[is.node] = {vsed::VsPlainIssue(is.message), false};
         vsed::VsIdeTab& ide = vsed::VsIde(s);
+        std::map<int, std::vector<std::string>> descLines;   // an unfolded block's full description, wrapped to its width
+        std::map<int, float> descHs;
         for (const auto& n : g.nodes) {
             const vsed::VsDef* d = vsed::VsDefFor(g, n);
-            if (!d) continue;
-            const std::string title = vsed::VsNodeTitle(n, *d);
+            if (!d || g.inBlockBody(n.id)) continue;   // a reusable block's own blocks are not drawn: its one Call block stands for them
+            const std::string title = vsed::VsIsBlockCall(g, n) ? n.arg : vsed::VsNodeTitle(n, *d);   // a reusable block shows its own name
             float inW = 0, outW = 0;
             for (const char* l : d->dataIn) inW = std::max(inW, TextW(fs, l ? l : ""));
             for (const char* l : d->dataOut) outW = std::max(outW, TextW(fs, l ? l : ""));
@@ -187,11 +198,17 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
             const float bandH = bands.count(n.id) ? (bands[n.id].second && vsed::VsAddComponentById ? rowH * 1.9f : rowH * 0.9f) : 0.0f;
             const int left = (int)d->dataIn.size() + (d->execIn ? 1 : 0), right = (int)(d->dataOut.size() + d->execOut.size());
             const float paramH = d->param ? rowH : 0.0f;
-            const float h = headerH + paramH + rowH * (float)std::max(1, std::max(left, right)) + pad + bandH;
+            float descH = 0.0f;
+            if (ide.DescIsOpen(n.id) && headerH >= fs * 2.2f) {   // the full description, in a band under the header, as tall as it needs
+                descLines[n.id] = vsed::VsWrapLines(vsed::VsFullDescription(*d), w - pad * 2, [&](const std::string& t) { return TextW(fs * 0.9f, t.c_str()); });
+                descH = (float)descLines[n.id].size() * fs * 1.2f + 8.0f * z;
+                descHs[n.id] = descH;
+            }
+            const float h = headerH + descH + paramH + rowH * (float)std::max(1, std::max(left, right)) + pad + bandH;
             const UI::Vec2 p0 = toScreen(n.x, n.y);
             blockRects[n.id] = {p0.x, p0.y, p0.x + w, p0.y + h};
             ide.sizes[n.id] = {w / S, h / S};   // the IDE's arrange tools use the drawn sizes
-            const float top = p0.y + headerH + paramH;
+            const float top = p0.y + headerH + descH + paramH;
             auto row = [&](int r) { return top + rowH * ((float)r + 0.5f); };
             if (d->execIn) plugs.push_back({n.id, true, false, 0, p0.x, row(vsed::VsPinRow(*d, true, false, 0))});
             for (int i = 0; i < (int)d->dataIn.size(); ++i) plugs.push_back({n.id, false, false, i, p0.x, row(vsed::VsPinRow(*d, false, false, i))});
@@ -224,10 +241,36 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
             const Plug* a = plugAt(l.producer, false, true, l.outPin); const Plug* b = plugAt(l.consumer, false, false, l.inPin);
             if (a && b) ends.push_back({false, i, a->x, a->y, b->x, b->y});
         }
-        const bool showLive = live && settings.liveValues;
-        std::set<int> ranNow;
-        if (showLive) for (const auto& kv : s.flash) if (kv.second > 0.0f) ranNow.insert(kv.first);
-        const vsed::VsLitWires lit = showLive ? vsed::VsLitPath(g, live, ranNow) : vsed::VsLitWires{};
+        // the run: this program's own game (the editor), or the trace the editor sends to the program (no game of its own here)
+        const double clock = UI::GetTime();
+        const bool traced = !live && settings.liveValues && tracker.Fresh(clock) && vsed::VsSamePath(tracker.path, g.path);
+        const bool showLive = (live || traced) && settings.liveValues;
+        std::set<int> ranNow;   // the blocks that ran since the last frame: each one's wires pulse once
+        if (live && showLive) { for (const auto& kv : s.flash) if (kv.second >= 0.999f) ranNow.insert(kv.first); }
+        else if (traced) { ranNow.swap(tracePending); for (int id : ranNow) s.flash[id] = 1.0f; }
+        if (!ranNow.empty()) {
+            const vsed::VsLitWires lit = live ? vsed::VsLitPath(g, live, ranNow)
+                                              : vsed::VsLitPathBy(g, ranNow, [&](int node, int pin) { return tracker.HasValue(node, pin); });
+            for (std::size_t i = 0; i < lit.exec.size(); ++i) if (lit.exec[i]) pulses.Fire(true, (int)i, clock);
+            for (std::size_t i = 0; i < lit.data.size(); ++i) if (lit.data[i]) pulses.Fire(false, (int)i, clock);
+        }
+        if (!showLive) pulses.Clear();
+        pulses.Prune(clock);
+        // a point `t` (0..1) of the way along a wire (its curves between the knots), for the travelling spot
+        auto wireAt = [&](UI::Vec2 a, UI::Vec2 b, const std::vector<UI::Vec2>& knots, float t) {
+            std::vector<UI::Vec2> pts{a};
+            for (const UI::Vec2& k : knots) pts.push_back(k);
+            pts.push_back(b);
+            const float segF = std::clamp(t, 0.0f, 0.999f) * (float)(pts.size() - 1);
+            const std::size_t si = (std::size_t)segF;
+            const float u = segF - (float)si;
+            const UI::Vec2 p0 = pts[si], p3 = pts[si + 1];
+            const float dx = std::max(30.0f * z, std::fabs(p3.x - p0.x) * 0.5f);
+            const UI::Vec2 p1(p0.x + dx, p0.y), p2(p3.x - dx, p3.y);
+            const float v = 1.0f - u;
+            return UI::Vec2(v * v * v * p0.x + 3 * v * v * u * p1.x + 3 * v * u * u * p2.x + u * u * u * p3.x,
+                            v * v * v * p0.y + 3 * v * v * u * p1.y + 3 * v * u * u * p2.y + u * u * u * p3.y);
+        };
         const int altWire = (hovered && UI::IsKeyDown(UI::KeyId_Alt) && !s.dragging) ? vsed::VsNearestWire(ends, m.x, m.y, z, 9.0f) : -1;
 
         // ---- the wires, behind the blocks (the path the run took is lit; Alt over a wire marks the one a click takes away) ----
@@ -238,17 +281,25 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
             if (we.exec) {
                 const vsed::VsExecLink& l = g.execLinks[(std::size_t)we.index];
                 const bool hot = s.sel.count(l.from) || s.sel.count(l.to);
-                const bool ran = showLive && we.index < (int)lit.exec.size() && lit.exec[(std::size_t)we.index];
-                wireThrough(a, b, vsed::VsKnotPoints(g, true, l.from, l.pin, l.to, knotScreen),
-                            ran ? Rgb(255, 205, 90) : hot ? Rgb(255, 255, 255) : Rgb(205, 208, 218), (hot || ran ? 3.2f : 2.4f) * std::max(0.7f, z));
+                const float glow = showLive ? pulses.Glow(true, we.index, clock) : 0.0f;
+                const bool ran = glow > 0.0f;
+                const auto knots = vsed::VsKnotPoints(g, true, l.from, l.pin, l.to, knotScreen);
+                wireThrough(a, b, knots, ran ? LerpColor(hot ? Rgb(255, 255, 255) : Rgb(205, 208, 218), Rgb(255, 205, 90), glow) : hot ? Rgb(255, 255, 255) : Rgb(205, 208, 218),
+                            (hot || ran ? 3.2f : 2.4f) * std::max(0.7f, z));
+                if (const float tr = showLive ? pulses.Travel(true, we.index, clock) : -1.0f; tr >= 0.0f)   // the spot moving along the wire
+                    dl->AddCircleFilled(wireAt(a, b, knots, tr), 4.5f * std::max(0.8f, z), Rgb(255, 236, 170));
             } else {
                 const vsed::VsDataLink& l = g.dataLinks[(std::size_t)we.index];
                 const bool hot = s.sel.count(l.producer) || s.sel.count(l.consumer);
-                const bool ran = showLive && we.index < (int)lit.data.size() && lit.data[(std::size_t)we.index];
+                const float glow = showLive ? pulses.Glow(false, we.index, clock) : 0.0f;
+                const bool ran = glow > 0.0f;
                 const bool ok = vsed::VsWireOk(g, l.consumer, l.inPin, l.producer, l.outPin);
                 const unsigned col = vsed::VsPinColor(vsed::VsOutPinType(g, l.producer, l.outPin));
-                wireThrough(a, b, vsed::VsKnotPoints(g, false, l.consumer, l.inPin, 0, knotScreen),
-                            !ok ? Rgb(255, 80, 70) : (hot || ran) ? Lift(col, 0.35f) : (UI::Color32)col, (hot || ran ? 3.0f : 2.2f) * std::max(0.7f, z));
+                const auto knots = vsed::VsKnotPoints(g, false, l.consumer, l.inPin, 0, knotScreen);
+                wireThrough(a, b, knots, !ok ? Rgb(255, 80, 70) : ran ? LerpColor((UI::Color32)col, Lift(col, 0.55f), glow) : hot ? Lift(col, 0.35f) : (UI::Color32)col,
+                            (hot || ran ? 3.0f : 2.2f) * std::max(0.7f, z));
+                if (const float tr = showLive ? pulses.Travel(false, we.index, clock) : -1.0f; tr >= 0.0f)   // the value moving from its block to the reader
+                    dl->AddCircleFilled(wireAt(b, a, knots, 1.0f - tr), 4.0f * std::max(0.8f, z), Rgb(235, 255, 235));
             }
         }
         // ---- the knots: dots on the wires; drag one to move it, right-click it to take it away ----
@@ -280,6 +331,7 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
         std::set<int> problemNodes;
         for (const auto& is : s.issues) if (is.severity == 0 && is.node >= 0) problemNodes.insert(is.node);
         int addComponentHit = -1;   // a block's Add button under the pointer
+        int descToggleHit = -1;     // a block's fold button (more / less of its description) under the pointer
         for (const auto& n : g.nodes) {
             const vsed::VsDef* d = vsed::VsDefFor(g, n);
             const auto rit = blockRects.find(n.id);
@@ -297,9 +349,15 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
             dl->AddRectFilled(UI::Vec2(p0.x + 3, p0.y + 4), UI::Vec2(p1.x + 3, p1.y + 4), Rgb(0, 0, 0, 70), round);
             dl->AddRectFilled(p0, p1, kBody, round);
             dl->AddRectFilled(p0, UI::Vec2(p1.x, p0.y + headerH), vsed::CatColor(d->cat), round);
-            const std::string title = vsed::VsNodeTitle(n, *d);
+            const std::string title = vsed::VsIsBlockCall(g, n) ? n.arg : vsed::VsNodeTitle(n, *d);   // a reusable block shows its own name
             dl->AddText(UI::GetFont(), fs, UI::Vec2(p0.x + pad, p0.y + 6.0f * z), Rgb(250, 250, 252),
                         Fit(title, std::max(10.0f, (r.x1 - r.x0) - pad * 2 - badgeW)).c_str());
+            if (vsed::VsIsBlockCall(g, n)) {   // a small tag: this is a reusable block (double-click opens it)
+                const float tw = TextW(fs * 0.85f, "BLOCK");
+                const UI::Vec2 t1(p1.x, p0.y - 2.0f * z), t0(p1.x - tw - 10.0f * z, p0.y - fs * 0.85f - 8.0f * z);
+                dl->AddRectFilled(t0, t1, Rgb(70, 52, 128, 230), 4.0f * z);
+                dl->AddText(UI::GetFont(), fs * 0.85f, UI::Vec2(t0.x + 5.0f * z, t0.y + 2.0f * z), Rgb(226, 214, 255), "BLOCK");
+            }
             // the badge (Ready, Needs input, Error) and, under the title, the block's plain sentence or what it needs
             std::string miss;
             const vsed::VsReady ready = vsed::VsBlockReadiness(g, s.issues, n, *d, miss);
@@ -313,15 +371,35 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
                 const bool needs = ready == vsed::VsReady::Missing && !miss.empty();
                 const std::string line = needs ? miss : vsed::VsPlainLineCached(*d);
                 sentences[n.id] = line;
+                const bool more = !needs && headerH >= fs * 2.2f && vsed::VsDescriptionHasMore(*d);   // the full text is longer than this line
+                const bool open = ide.DescIsOpen(n.id) && descLines.count(n.id);
+                const float chevW = more ? fs * 1.4f : 0.0f;
                 if (headerH >= fs * 2.2f && !line.empty())
                     dl->AddText(UI::GetFont(), fs * 0.9f, UI::Vec2(p0.x + pad, p0.y + 10.0f * z + fs), needs ? Rgb(255, 196, 140) : Rgb(230, 236, 244, 210),
-                                Fit(line, (r.x1 - r.x0) - pad * 2).c_str());
+                                Fit(line, (r.x1 - r.x0) - pad * 2 - chevW).c_str());
+                if (more) {   // the fold button: a small arrow at the end of the sentence (down: show all, up: show less)
+                    const UI::Vec2 c0(p1.x - pad * 0.5f - chevW, p0.y + 9.0f * z + fs), c1(p1.x - pad * 0.5f, p0.y + 11.0f * z + fs * 2.0f);
+                    const bool over = m.x >= c0.x && m.x < c1.x && m.y >= c0.y && m.y < c1.y;
+                    const float cx = (c0.x + c1.x) * 0.5f, cy = (c0.y + c1.y) * 0.5f, t = fs * 0.28f;
+                    if (over) { dl->AddRectFilled(c0, c1, Rgb(255, 255, 255, 40), 3.0f * z); descToggleHit = n.id; }
+                    if (open) dl->AddTriangleFilled(UI::Vec2(cx - t, cy + t * 0.6f), UI::Vec2(cx + t, cy + t * 0.6f), UI::Vec2(cx, cy - t * 0.7f), Rgb(240, 244, 250));
+                    else dl->AddTriangleFilled(UI::Vec2(cx - t, cy - t * 0.6f), UI::Vec2(cx + t, cy - t * 0.6f), UI::Vec2(cx, cy + t * 0.7f), Rgb(240, 244, 250));
+                    if (over) UI::SetTooltip("%s", open ? "Show less" : "Show the whole description");
+                }
+                if (open) {
+                    float ty = p0.y + headerH + 4.0f * z;
+                    for (const std::string& dl1 : descLines[n.id]) {
+                        dl->AddText(UI::GetFont(), fs * 0.9f, UI::Vec2(p0.x + pad, ty), Rgb(214, 220, 232), dl1.c_str());
+                        ty += fs * 1.2f;
+                    }
+                }
             }
             if (d->param) {
                 const std::string arg = (d->param >= 3 && d->param <= 5) ? vsed::VsStepLine(n) : n.arg.empty() ? std::string(d->paramHint ? d->paramHint : "") : n.arg;
                 const bool keyArg = vsed::IsKeyNode(n.type) && !n.arg.empty();
-                dl->AddRectFilled(UI::Vec2(p0.x + pad, p0.y + headerH + 2), UI::Vec2(p1.x - pad, p0.y + headerH + rowH - 2), kCanvas, 3.0f);
-                dl->AddText(UI::GetFont(), fs, UI::Vec2(p0.x + pad + 4, p0.y + headerH + (rowH - fs) * 0.5f), n.arg.empty() ? kDim : kText,
+                const float dY = descHs.count(n.id) ? descHs[n.id] : 0.0f;
+                dl->AddRectFilled(UI::Vec2(p0.x + pad, p0.y + headerH + dY + 2), UI::Vec2(p1.x - pad, p0.y + headerH + dY + rowH - 2), kCanvas, 3.0f);
+                dl->AddText(UI::GetFont(), fs, UI::Vec2(p0.x + pad + 4, p0.y + headerH + dY + (rowH - fs) * 0.5f), n.arg.empty() ? kDim : kText,
                             Fit(keyArg ? "Key: " + vsed::VsKeyLabel(n.arg) : arg, (r.x1 - r.x0) - pad * 2 - 8).c_str());
             }
             UI::Color32 outline = sel ? kSelect : kLine;
@@ -342,6 +420,16 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
                 dl->AddRectFilled(UI::Vec2(p1.x - 10 * z, p0.y - 4 * z), UI::Vec2(p1.x - 3 * z, p0.y + 8 * z), kAccent);
             // the plugs and their names
             const okay::vs::VsNode* ln = showLive ? vsed::VsLiveNode(live, n.id) : nullptr;
+            if (showLive) {   // how many times it has run, in a small tag above the block's corner
+                const unsigned runs = live ? (ln ? ln->execCount : live->BlockExecCount(n.id)) : tracker.Runs(n.id);
+                if (runs > 0) {
+                    const std::string tag = "ran " + std::to_string(runs) + (runs == 1 ? " time" : " times");
+                    const float tw = TextW(fs * 0.85f, tag.c_str());
+                    const UI::Vec2 t0(p0.x, p0.y - fs * 0.85f - 8.0f * z), t1(p0.x + tw + 10.0f * z, p0.y - 2.0f * z);
+                    dl->AddRectFilled(t0, t1, Rgb(26, 64, 40, 215), 4.0f * z);
+                    dl->AddText(UI::GetFont(), fs * 0.85f, UI::Vec2(t0.x + 5.0f * z, t0.y + 2.0f * z), Rgb(190, 245, 205), tag.c_str());
+                }
+            }
             for (const Plug& p : plugs) {
                 if (p.node != n.id) continue;
                 const char* label = p.exec ? (p.output ? d->execOut[(std::size_t)p.pin] : "") :
@@ -368,7 +456,13 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
                     std::string text = label;
                     if (!p.exec && !p.output && !vsed::VsInputWired(g, n.id, p.pin)) {
                         const auto pd = n.pinDefault.find(p.pin);
-                        if (pd != n.pinDefault.end() && !pd->second.empty()) text += " = " + pd->second;
+                        if (pd != n.pinDefault.end() && !pd->second.empty()) {
+                            const okay::vs::QuickBlock* qbk = okay::vs::FindQuickBlock(n.type);
+                            const auto qf = qbk ? okay::vs::QbAllFields(*qbk) : std::vector<okay::vs::QbField>();
+                            if (p.pin < (int)qf.size() && okay::vs::QbIsVectorKind(qf[(std::size_t)p.pin].kind))   // "Push: Right 0, Up 8, Forward 0"
+                                text = okay::vs::QbVectorSummary(label, qf[(std::size_t)p.pin].kind, pd->second, (std::size_t)std::max(8.0f, (r.x1 - r.x0 - pad * 2) / std::max(1.0f, TextW(fs, "m") * 0.85f)));
+                            else text += " = " + pd->second;
+                        }
                     }
                     const float tw = TextW(fs, text.c_str());
                     const float tx = p.output ? p.x - pinR * 2 - tw : p.x + pinR * 2;
@@ -485,7 +579,9 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
             pressX = m.x; pressY = m.y;
             const Plug* p = plugUnder(m.x, m.y, reach);
             const int b = blockUnder(m.x, m.y);
-            if (addComponentHit >= 0 && owner) {   // a block's "Add <part>"
+            if (descToggleHit >= 0) {   // a block's fold button
+                ide.ToggleDesc(descToggleHit);
+            } else if (addComponentHit >= 0 && owner) {   // a block's "Add <part>"
                 const vsed::VsReqGap gap = vsed::VsRequirementGap(owner, vsed::VsNodeDocFor(g.find(addComponentHit)->type), false);
                 if (gap.missing && vsed::VsAddComponentById(owner, gap.addId.c_str())) note("Added " + gap.addId + " to " + owner->name);
             } else if (knotHit >= 0) {
@@ -506,7 +602,10 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
                 else if (!s.sel.count(b)) s.sel = {b};
                 s.selected = b;
                 nodeDrag = b; dragLastX = m.x; dragLastY = m.y; nodeMoved = false;
-                if (UI::IsMouseDoubleClicked(0)) frameAll(true);
+                if (UI::IsMouseDoubleClicked(0)) {
+                    if (vsed::VsIsBlockCall(g, *g.find(b))) openBlockOf(b);   // a reusable block: its definition opens
+                    else frameAll(true);
+                }
             } else if (commentHit >= 0) {
                 commentDrag = commentHit; dragLastX = m.x; dragLastY = m.y;
                 if (UI::IsMouseDoubleClicked(0)) {
@@ -789,7 +888,11 @@ std::vector<std::pair<std::string, std::string>> VisualScriptApp::Impl::nodeMenu
     items.push_back({"Find References", "vs.findReferences"});
     items.push_back({"Watch Values", "vs.watchValues"});
     items.push_back({"Straighten Wire", "vs.straighten"});
-    if (vsed::VsCanCollapse(s.g, s.sel.empty() ? std::set<int>{n->id} : s.sel, nullptr)) items.push_back({"Collapse to Function", "vs.collapseToFunction"});
+    if (vsed::VsIsBlockCall(s.g, *n)) items.push_back({"Edit Block", "block.edit"});
+    if (vsed::VsCanCollapse(s.g, s.sel.empty() ? std::set<int>{n->id} : s.sel, nullptr)) {
+        items.push_back({"Collapse to Function", "vs.collapseToFunction"});
+        items.push_back({"Make Reusable Block...", "vs.makeBlock"});
+    }
     items.push_back({"Comment Around Selection", "comment"});
     return items;
 }
@@ -839,6 +942,8 @@ void VisualScriptApp::Impl::runNodeMenu(int id, const std::string& pick) {
     const std::vector<vsed::VsQuickFix> fixes = vsed::VsQuickFixesFor(s.g, s.issues, n->id);
     if (pick.rfind("fix:", 0) == 0) { const std::size_t i = (std::size_t)std::atoi(pick.c_str() + 4); if (i < fixes.size()) vsed::VsApplyQuickFix(s.g, fixes[i]); }
     else if (pick == "custom.edit") editCustomNode(id);
+    else if (pick == "block.edit") openBlockOf(id);
+    else if (pick == "vs.makeBlock") { std::snprintf(blockBuf, sizeof blockBuf, "%s", vsed::VsUniqueFunctionName(s.g, "MyBlock").c_str()); blockBox = true; blockFocus = true; }
     else if (pick.rfind("custom.make:", 0) == 0) makeCustomVersion(id, pick.substr(12));
     else if (pick == "connect") { connectNode = id; popX = menuX; popY = menuY; }
     else if (pick == "dup") { const std::string t = vsed::VsSelectionText(s.g, s.sel); s.sel = vsed::VsPasteText(s.g, t, n->x + 40.0f, n->y + 40.0f); }
@@ -875,12 +980,13 @@ void VisualScriptApp::Impl::openPalette(float sx, float sy, float wx, float wy) 
 // Every row the list can show: the blocks (not hidden, their module on) and, when the editor gave its step list, the Actions steps
 // as rows of their own. Made once; again when the registry or a step list changes size.
 void VisualScriptApp::Impl::buildPaletteAll() {
+    refreshBlocks(false);
     const auto* act = vsed::StepCatalog ? vsed::StepCatalog(false) : nullptr;
     const auto* cnd = vsed::StepCatalog ? vsed::StepCatalog(true) : nullptr;
     int modOn = 0;
     for (const auto& inf : okay::ModuleRegistry::Get().All()) if (inf.enabled) ++modOn;
     const std::size_t key = vsed::Registry().size() * 1000003u + (act ? act->size() : 0) * 1009u + (cnd ? cnd->size() : 0) * 17u + (std::size_t)modOn +
-                            (std::size_t)vsed::VsRegistryRevision() * 7919u;   // a custom node added, changed or gone
+                            (std::size_t)vsed::VsRegistryRevision() * 7919u + (std::size_t)blocksRev * 104729u;   // a custom node or a reusable block added, changed or gone
     if (key == palAllFor) return;
     palAllFor = key;
     palAll.clear();
@@ -918,6 +1024,21 @@ void VisualScriptApp::Impl::buildPaletteAll() {
             r.keywords = vsed::VsPaletteStepKeywords(si, cond);
             r.level = vsed::VsLevelForStep(si.op.c_str(), si.group.c_str());
             r.arg = okay::ActionList::EncodeItem({si.op, {}});
+            palAll.push_back(std::move(r));
+        }
+    }
+    // the project's reusable blocks: "My Blocks" (one Call block each; the block's function is put in the graph when it is added)
+    if (const vsed::VsDef* cd = vsed::FindDef("CallFunction")) {
+        for (const vsed::VsBlockDef& b : blocks) {
+            PalRow r;
+            r.def = cd; r.title = b.name;
+            r.help = "A block you made. Double-click it on the canvas to change what it does.";
+            r.place = "My Blocks";
+            r.catIndex = 0; r.browse = true;
+            r.key = "block:" + b.name;
+            r.keywords = "my block reusable " + b.name;
+            r.level = vsed::VsLevel::Basic;
+            r.arg = b.name;
             palAll.push_back(std::move(r));
         }
     }
@@ -962,6 +1083,7 @@ void VisualScriptApp::Impl::buildPalette() {
             if (!base.browse || hiddenNow) continue;
             if (palSide == -4 && !(base.arg.empty() && vsed::VsIsStarter(d.type))) continue;
             if (palSide == -5 && !(base.arg.empty() && okay::vs::FindQuickBlock(d.type))) continue;
+            if (palSide == -6 && base.place != "My Blocks") continue;
             if (palSide == -1 && !isFav(base.key)) continue;
             if (palSide == -2 && recentRank(base.key) == 10000) continue;
             if (palSide >= 0 && base.catIndex != palSide) continue;
@@ -1038,7 +1160,15 @@ bool VisualScriptApp::Impl::pickPalette(std::size_t index) {
         s.paletteWorld = vsed::VsPoint(w.x, w.y);
         ++palPicks;
     }
-    const int id = vsed::VsAddFromPalette(s, *row.def, row.arg);
+    int id = -1;
+    if (row.place == "My Blocks") {   // a reusable block: the Call block, and the block's function in this graph when it has none yet
+        const vsed::VsBlockDef* bd = nullptr;
+        for (const auto& b : blocks) if (b.name == row.arg) bd = &b;
+        if (bd) {
+            if (!s.g.blockUse(bd->name)) vsed::VsEmbedBlock(s.g, *bd);
+            id = vsed::VsAddFromPalette(s, *row.def, row.arg);
+        } else s.refuseMsg = "That block's file is gone";
+    } else id = vsed::VsAddFromPalette(s, *row.def, row.arg);
     palPlaced = false;   // the tab stays open (it is a tab of the window); the next pick goes in the middle of the view
     s.linkPending = false;
     canvasFocused = true;
@@ -1079,11 +1209,11 @@ void VisualScriptApp::Impl::drawPalette(float X, float Y, float W, float H) {
         {
             const bool oneRow = pw >= 330.0f;
             const float gap = 8.0f, topicW = oneRow ? (pw - 2 * pad - gap) * 0.58f : pw - 2 * pad, levelW = oneRow ? pw - 2 * pad - gap - topicW : pw - 2 * pad;
-            std::string sideName = palSide == -4 ? "Starter" : palSide == -5 ? "Quick blocks" : palSide == -2 ? "Recent" : palSide == -1 ? "Favourites"
+            std::string sideName = palSide == -4 ? "Starter" : palSide == -5 ? "Quick blocks" : palSide == -6 ? "My Blocks" : palSide == -2 ? "Recent" : palSide == -1 ? "Favourites"
                                  : palSide == -3 ? "All topics" : (palSide < vsed::VsPaletteCategoryCount() ? vsed::kPaletteCategories[palSide].name : "All topics");
             UI::SetNextItemWidth(topicW);
             if (UI::BeginCombo("##vsapp_pside", sideName.c_str())) {
-                const std::pair<int, const char*> fixed[] = {{-3, "All topics"}, {-4, "Starter"}, {-5, "Quick blocks"}, {-2, "Recent"}, {-1, "Favourites"}};
+                const std::pair<int, const char*> fixed[] = {{-3, "All topics"}, {-4, "Starter"}, {-5, "Quick blocks"}, {-6, "My Blocks"}, {-2, "Recent"}, {-1, "Favourites"}};
                 for (const auto& f : fixed) if (UI::Selectable((std::string(f.second) + "##ps").c_str(), palSide == f.first)) { palSide = f.first; palSel = 0; UI::CloseCurrentPopup(); }
                 for (int c = 0; c < vsed::VsPaletteCategoryCount(); ++c)
                     if (UI::Selectable((std::string(vsed::kPaletteCategories[c].name) + "##pc" + std::to_string(c)).c_str(), palSide == c)) { palSide = c; palSel = 0; UI::CloseCurrentPopup(); }

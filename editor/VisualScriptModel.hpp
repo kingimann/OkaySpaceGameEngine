@@ -1146,6 +1146,17 @@ struct VsEditGraph {
     /// The `nodelib` lines the file had (custom-node scripts). Saved again while a node of a missing type is in the graph;
     /// the scripts of the custom nodes it has are always saved (nodeLibText).
     std::vector<std::string> nodeLibs;
+    /// The reusable blocks this graph uses (VsCollapse.hpp, Make Reusable Block): each one's name and the ids of the blocks that make up its
+    /// copy in this graph (a function; the Call Function blocks that use it are ordinary blocks). Saved as `# block <Name> <ids>` comment
+    /// lines, so the graph runs and loads everywhere as before; when the block's file changes, the copy is replaced.
+    struct BlockUse { std::string name; std::vector<int> ids; };
+    std::vector<BlockUse> blockUses;
+    const BlockUse* blockUse(const std::string& name) const { for (const auto& b : blockUses) if (b.name == name) return &b; return nullptr; }
+    /// True for a block that belongs to a reusable block's copy (the canvas does not draw those: the one Call block stands for them).
+    bool inBlockBody(int id) const {
+        for (const auto& b : blockUses) if (std::find(b.ids.begin(), b.ids.end(), id) != b.ids.end()) return true;
+        return false;
+    }
 private:
     mutable std::string m_declKey, m_declError;
     mutable std::vector<okay::vs::VarDecl> m_decls;
@@ -1432,6 +1443,11 @@ public:
         for (const auto& l : dataLinks) o << "data " << l.consumer << ' ' << l.inPin << ' ' << l.producer << ' ' << l.outPin << "\n";
         for (const auto& c : comments)
             o << "comment " << VsCoord(c.x) << ' ' << VsCoord(c.y) << ' ' << VsCoord(c.w) << ' ' << VsCoord(c.h) << ' ' << c.color << ' ' << VsQuoted(c.text) << "\n";
+        for (const auto& b : blockUses) {
+            o << "# block " << b.name;
+            for (int id : b.ids) if (find(id)) o << ' ' << id;
+            o << "\n";
+        }
         for (const auto& k : knots)
             if (knotWireExists(k)) o << "knot " << (k.exec ? 'e' : 'd') << ' ' << k.a << ' ' << k.b << ' ' << k.c << ' ' << VsCoord(k.x) << ' ' << VsCoord(k.y) << "\n";
         return o.str();
@@ -1452,7 +1468,7 @@ public:
     void pruneKnots() {
         knots.erase(std::remove_if(knots.begin(), knots.end(), [&](const VsKnot& k) { return !knotWireExists(k); }), knots.end());
     }
-    void clear() { nodes.clear(); execLinks.clear(); dataLinks.clear(); comments.clear(); knots.clear(); vars.clear(); structs.clear(); nodeLibs.clear(); m_declKey.clear(); nextId = 1; path.clear(); dirty = false; }
+    void clear() { nodes.clear(); execLinks.clear(); dataLinks.clear(); comments.clear(); knots.clear(); vars.clear(); structs.clear(); nodeLibs.clear(); blockUses.clear(); m_declKey.clear(); nextId = 1; path.clear(); dirty = false; }
     bool load(const std::string& p) {
         std::ifstream f(p, std::ios::binary);
         if (!f) return false;
@@ -1475,6 +1491,12 @@ public:
         std::string line;
         int maxId = 0;
         while (std::getline(f, line)) {
+            if (line.rfind("# block ", 0) == 0) {   // a reusable block's copy in this graph: its name, then the ids of its blocks
+                std::istringstream bs(line.substr(8));
+                BlockUse b;
+                if (bs >> b.name) { int id; while (bs >> id) b.ids.push_back(id); blockUses.push_back(std::move(b)); }
+                continue;
+            }
             // A '#' starts a comment line; inside quotes it's text (Format "#{0}").
             if (!line.empty() && line.find_first_not_of(" \t") != std::string::npos &&
                 line[line.find_first_not_of(" \t")] == '#') continue;

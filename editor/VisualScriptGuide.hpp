@@ -57,6 +57,39 @@ inline const std::string& VsPlainLineCached(const VsDef& d) {
     return it->second;
 }
 
+/// The whole description of a block, for its "show more" fold: the documentation's text (plain words, its own title not repeated), or the
+/// one sentence when the block has no longer text. Never empty.
+inline std::string VsFullDescription(const VsDef& d) {
+    std::string s;
+    if (const VsNodeDoc* doc = VsNodeDocFor(d.type)) s = VsStripTitleEcho(doc->description, d.title);
+    s = VsPlainText(s);
+    if (s.empty()) return VsPlainLineCached(d);
+    return s;
+}
+/// True when the block has more to say than its one sentence shows (so its fold button is offered).
+inline bool VsDescriptionHasMore(const VsDef& d) { return VsFullDescription(d) != VsPlainLineCached(d); }
+/// `text` broken into lines no wider than `maxW` by `measure` (words are never cut or dropped; one longer than the width gets its own
+/// line). Joining the lines with a space gives the text back.
+template <class Measure>
+inline std::vector<std::string> VsWrapLines(const std::string& text, float maxW, Measure measure) {
+    std::vector<std::string> lines;
+    std::string cur;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        while (i < text.size() && text[i] == ' ') ++i;
+        std::size_t e = i;
+        while (e < text.size() && text[e] != ' ') ++e;
+        if (e == i) break;
+        const std::string word = text.substr(i, e - i);
+        i = e;
+        const std::string tryLine = cur.empty() ? word : cur + " " + word;
+        if (!cur.empty() && measure(tryLine) > maxW) { lines.push_back(cur); cur = word; }
+        else cur = tryLine;
+    }
+    if (!cur.empty()) lines.push_back(cur);
+    return lines;
+}
+
 // ---- 2. Example values and pin tips -------------------------------------------------------------------------
 
 inline bool VsNameHas(const std::string& name, const char* word) {

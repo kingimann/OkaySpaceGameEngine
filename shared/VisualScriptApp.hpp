@@ -23,6 +23,7 @@
 // Written from general node-graph editor behaviour (blocks with typed plugs, wires drawn as curves, a searchable add list, a
 // properties pane); Unreal's Blueprints and Unity's graph tools were a reference for behaviour only. No code, names, icons or
 // look were taken from any other editor (rule 19a).
+#include "VsTraceLink.hpp"   // the live run's trace from the editor (the program has no game of its own)
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -78,6 +79,9 @@ public:
         std::function<void(const std::string& start, std::function<void(const std::string&)> chosen)> pickFile;
         /// The running copy of a graph file while the host plays (watch values, the lit path). Empty or null: not running.
         std::function<const okay::vs::NodeGraph*(const std::string& path)> liveGraph;
+        /// The newest live-run trace from an editor that is playing (shared/VsTraceLink.hpp), or false when there is none new. Polled
+        /// about 20 times a second. The program reads it from the link file; the editor leaves it empty (it has liveGraph).
+        std::function<bool(okay::vstrace::Frame&)> pollTrace;
         /// Debug > Stop Play while paused at a breakpoint (the editor stops its game). Empty: no such item.
         std::function<void()> stopPlay;
         /// More items for View > Window (the editor: Float / Dock). Empty: none.

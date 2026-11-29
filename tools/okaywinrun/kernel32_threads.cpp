@@ -78,6 +78,11 @@ void* ThreadMain(void* arg) {
     keep->tid.store(static_cast<DWORD>(syscall(SYS_gettid)));
     FutexWake(Word(&keep->tid), INT_MAX);
     while (keep->resumed.load() == 0) FutexWait(&keep->resumed, 0, kInfinite);
+    {   // every Windows thread starts with the documented floating-point state (see RunImage)
+        const uint16_t fpcsr = 0x027F;
+        const uint32_t mxcsr = 0x1F80;
+        __asm__ volatile("fldcw %0\n\tldmxcsr %1" : : "m"(fpcsr), "m"(mxcsr));
+    }
     RunTlsCallbacks(2);  // DLL_THREAD_ATTACH
     const DWORD code = keep->start(keep->param);
     RunTlsCallbacks(3);  // DLL_THREAD_DETACH

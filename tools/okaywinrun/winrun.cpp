@@ -109,6 +109,27 @@ void* MakeTrap(const std::string& what) {
 }
 }  // namespace
 
+// Calls a thread's start function `fn(arg)` (Microsoft x64 convention) with defined register values: the volatile
+// integer registers and every XMM register zero, RCX = arg, a 32-byte home area above an aligned stack. Our own choice,
+// so a program never starts from leftovers of okay-winrun's own code.
+extern "C" uint64_t okaywinrun_call_clean(void* fn, void* arg);
+__asm__(
+    ".text\n"
+    ".globl okaywinrun_call_clean\n"
+    ".type okaywinrun_call_clean, @function\n"
+    "okaywinrun_call_clean:\n"
+    "    pushq %rbp\n  movq %rsp, %rbp\n  andq $-16, %rsp\n"
+    "    movq %rdi, %r11\n  movq %rsi, %rcx\n"
+    "    xorl %eax, %eax\n  xorl %edx, %edx\n  xorl %r8d, %r8d\n  xorl %r9d, %r9d\n  xorl %r10d, %r10d\n"
+    "    xorl %esi, %esi\n  xorl %edi, %edi\n"
+    "    pxor %xmm0, %xmm0\n  pxor %xmm1, %xmm1\n  pxor %xmm2, %xmm2\n  pxor %xmm3, %xmm3\n"
+    "    pxor %xmm4, %xmm4\n  pxor %xmm5, %xmm5\n  pxor %xmm6, %xmm6\n  pxor %xmm7, %xmm7\n"
+    "    pxor %xmm8, %xmm8\n  pxor %xmm9, %xmm9\n  pxor %xmm10, %xmm10\n pxor %xmm11, %xmm11\n"
+    "    pxor %xmm12, %xmm12\n pxor %xmm13, %xmm13\n pxor %xmm14, %xmm14\n pxor %xmm15, %xmm15\n"
+    "    subq $32, %rsp\n  callq *%r11\n"
+    "    movq %rbp, %rsp\n  popq %rbp\n  ret\n"
+    ".size okaywinrun_call_clean, .-okaywinrun_call_clean\n");
+
 ExportTable::ExportTable(const Export* items_, size_t count_) : items(items_), count(count_), next(Head()) { Head() = this; }
 
 const std::vector<Export>& BuiltinExports() {
@@ -208,6 +229,7 @@ bool ReadImage(const std::vector<uint8_t>& bytes, ImageInfo& info, std::string& 
     info.sizeOfImage = r.u32(opt + 56);
     info.sizeOfHeaders = r.u32(opt + 60);
     info.subsystem = r.u16(opt + 68);
+    info.dllCharacteristics = r.u16(opt + 70);
     info.stackReserve = r.u64(opt + 72);
     const uint32_t nDirs = r.u32(opt + 108);
     auto dir = [&](int i, uint32_t& rva, uint32_t& size) {
@@ -622,12 +644,16 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
         void* teb = NewThreadBlock();
         if (!teb || !EnterThreadBlock(teb)) { *st->error = "could not point GS at the thread block"; return nullptr; }
         CatchCrashes();
+        // The floating-point state a Windows x64 thread starts with (Microsoft, "x64 calling convention": MXCSR 0x1F80,
+        // the x87 control word 0x027F, which is 53-bit precision; Linux starts with 0x037F, 64-bit).
+        const uint16_t fpcsr = 0x027F;
+        const uint32_t mxcsr = 0x1F80;
+        __asm__ volatile("fldcw %0\n\tldmxcsr %1" : : "m"(fpcsr), "m"(mxcsr));
         // TLS callbacks with DLL_PROCESS_ATTACH (1), the DLLs' DllMain (dependencies first), then the program's entry
         // point; all in the Microsoft x64 convention.
         RunTlsCallbacks(1);
         if (!AttachDlls(*st->fresh, *st->error)) return nullptr;
-        using Entry = uint32_t(__attribute__((ms_abi)) *)(void*);
-        const uint32_t code = reinterpret_cast<Entry>(st->main->base + st->main->info.entryRva)(ProcessBlock());
+        const uint32_t code = static_cast<uint32_t>(okaywinrun_call_clean(st->main->base + st->main->info.entryRva, ProcessBlock()));
         RunProcessExitHooks();
         st->code = static_cast<int>(code);
         return nullptr;
@@ -635,7 +661,8 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     const uint64_t want = main->info.stackReserve > (1u << 20) ? main->info.stackReserve : (1u << 20);
-    pthread_attr_setstacksize(&attr, static_cast<size_t>(want < (1ull << 30) ? want : (1ull << 30)));
+    const size_t stackSize = static_cast<size_t>(want < (1ull << 30) ? want : (1ull << 30));
+    pthread_attr_setstacksize(&attr, stackSize);
     pthread_t t;
     if (pthread_create(&t, &attr, body, &start) != 0) { pthread_attr_destroy(&attr); error = "could not start the program's thread"; return 127; }
     pthread_attr_destroy(&attr);

@@ -175,7 +175,7 @@ void DrawList::AddRectFilledMultiColor(Vec2 mn, Vec2 mx, Color32 tl, Color32 tr,
 void DrawList::AddCircleFilled(Vec2 center, float radius, Color32 col, int segments) const {
     if (!finite2(center) || !finite1(radius) || radius <= 0.0f) return;
     ListScope s(overlay, bottomHost); unsigned char c[4]; unpack(col, c);
-    fillCircle(center.x, center.y, radius, c, circleSegments(radius, segments));
+    fillCircle(center.x, center.y, radius, c, circleSegments(radius, segments), segments < 3);   // only an automatic count is raised
 }
 
 void DrawList::AddCircle(Vec2 center, float radius, Color32 col, int segments, float th) const {
@@ -183,11 +183,12 @@ void DrawList::AddCircle(Vec2 center, float radius, Color32 col, int segments, f
     ListScope s(overlay, bottomHost); unsigned char c[4]; unpack(col, c);
     const int n = circleSegments(radius, segments);
     float r = radius - th * 0.5f; if (r < 0.0f) r = 0.0f;   // the stroke sits inside `radius`
-    if (th >= radius) { fillCircle(center.x, center.y, radius, c, n); return; }
-    // A closed path along the ring's centre line, stroked with the ramp (more corners when the circle is big, as fillCircle has).
-    int cn = n;
-    if (cn >= 8) { const int want = (int)std::ceil(3.14159265f * std::sqrt(radius / 0.2f)); if (cn < want) cn = want; }
-    if (cn > 128) cn = 128;
+    // A ring this thick has (almost) no hole: its stroke's inner ramp would reach past the centre and the strip would cover pixels
+    // twice (a translucent colour blended twice, a dark spot). It is a filled circle (round 10 review).
+    if (th >= radius - 0.5f) { fillCircle(center.x, center.y, radius, c, n, segments < 3); return; }
+    // A closed path along the ring's centre line, stroked with the ramp (more corners when the circle is big and the count automatic,
+    // as fillCircle has; a caller's own count is kept).
+    const int cn = segments < 3 && n >= 8 ? smoothSegments(radius, n) : n;
     Vec2 pts[128];
     const float* u = unitCircle(cn);
     for (int i = 0; i < cn; ++i) pts[i] = Vec2{ center.x + r * u[i * 2], center.y + r * u[i * 2 + 1] };
@@ -226,10 +227,13 @@ void DrawList::AddPolyline(const Vec2* pts, int count, Color32 col, bool closed,
 
 void DrawList::AddPolyline(const Vec2* pts, int count, Color32 col, int flags, float th) const { AddPolyline(pts, count, col, (flags & DrawFlags_Closed) != 0, th); }
 
+// Cut into triangles by clipping ears, then filled as one outline (fillPolyAA): the ramp goes round the outline only, so the cuts
+// between the triangles leave no lighter seams (round 10 review: a star filled as ten triangles showed its spokes).
 void DrawList::AddConcavePolyFilled(const Vec2* pts, int count, Color32 col) const {
     if (!pts || count < 3 || count > kMaxPath) return;
     for (int i = 0; i < count; ++i) if (!finite2(pts[i])) return;
     int idx[kMaxPath]; for (int i = 0; i < count; ++i) idx[i] = i;
+    int tris[3 * kMaxPath], nt = 0;
     float area = 0.0f; for (int i = 0; i < count; ++i) { const Vec2 a = pts[i], b = pts[(i + 1) % count]; area += a.x * b.y - b.x * a.y; }
     const float sgn = area < 0.0f ? -1.0f : 1.0f;
     int n = count, guard = 0;
@@ -247,14 +251,16 @@ void DrawList::AddConcavePolyFilled(const Vec2* pts, int count, Color32 col) con
                 if (cross(a, b, p) >= 0.0f && cross(b, c, p) >= 0.0f && cross(c, a, p) >= 0.0f) inside = true;
             }
             if (inside) continue;
-            const Vec2 tri[3] = {a, b, c};
-            AddConvexPolyFilled(tri, 3, col);
+            tris[nt * 3] = ia; tris[nt * 3 + 1] = ib; tris[nt * 3 + 2] = ic; ++nt;
             for (int j = i; j + 1 < n; ++j) idx[j] = idx[j + 1];
             --n; clipped = true;
         }
         if (!clipped) break;   // degenerate outline: stop rather than loop
     }
-    if (n == 3) { const Vec2 tri[3] = {pts[idx[0]], pts[idx[1]], pts[idx[2]]}; AddConvexPolyFilled(tri, 3, col); }
+    if (n == 3) { tris[nt * 3] = idx[0]; tris[nt * 3 + 1] = idx[1]; tris[nt * 3 + 2] = idx[2]; ++nt; }
+    if (nt == 0) return;
+    ListScope s(overlay, bottomHost); unsigned char c[4]; unpack(col, c);
+    fillPolyAA(pts, count, tris, nt, c);
 }
 
 void DrawList::AddConvexPolyFilled(const Vec2* pts, int count, Color32 col) const {

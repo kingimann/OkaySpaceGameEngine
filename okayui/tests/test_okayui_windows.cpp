@@ -1743,6 +1743,36 @@ void TestStatusBarRow() {
     }
 }
 
+// Round 10 review: a small button after a plain text (shorter than the button) was centred on it by moving up, above its row: as a
+// window's first row it stuck out of the window's top.
+void TestSmallButtonFirstRow() {
+    RUN_SUITE("windows: a small button after a plain text on a window's first row stays inside the row");
+    for (const float scale : {1.0f, 1.5f}) {
+        Reset();
+        Sim sim(600, 400);
+        UI::Rect text{}, btn{}; float top = 0;
+        auto ui = [&] {
+            UI::UseImGuiCoordinates(true);
+            UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f); UI::PushStyleVar(UI::StyleVar_TextRowHeight, -1.0f);
+            UI::SetNextWindowPos(V(20, 20), UI::Cond_Always); UI::SetNextWindowSize(V(400, 200), UI::Cond_Always);
+            if (UI::Begin("Row", nullptr, UI::Window_NoTitleBar | UI::Window_NoScrollbar)) {
+                UI::SetWindowFontScale(scale);
+                top = UI::GetCursorScreenPos().y;
+                UI::TextUnformatted("Problems"); text = UI::GetItemRect();
+                UI::SameLine();
+                UI::SmallButton("4"); btn = UI::GetItemRect();
+            }
+            UI::End();
+            UI::PopStyleVar(2);
+            UI::UseImGuiCoordinates(false);
+        };
+        sim.Frames(3, ui);
+        std::fprintf(stderr, "  %.0f%%: row top %.1f, text %.1f..%.1f, button %.1f..%.1f\n", scale * 100.0f, top, text.y, text.y + text.h, btn.y, btn.y + btn.h);
+        CHECK(btn.y >= top - 0.01f && btn.y >= text.y - 0.01f);   // never above the row's top
+        CHECK(btn.y >= 20.0f);                                       // inside the window
+    }
+}
+
 // Round 6 audit: more open / closed states than the table held made every later combo draw its list open (the shared fallback slot was
 // set by a header opened with SetNextItemOpen). The least recently used state is reused instead.
 void TestManyOpenStates() {
@@ -2092,6 +2122,7 @@ int main() {
     TestNextItemWidthMinusOne();
     TestTextAlignment();
     TestStatusBarRow();
+    TestSmallButtonFirstRow();
     TestManyOpenStates();
     TestDragAcrossWindows();
     TestDragSourceThatMoves();

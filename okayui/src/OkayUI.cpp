@@ -694,10 +694,12 @@ struct Mesh {
 };
 }
 
-// A convex polygon (either winding), filled, with the ramp. A sharp corner is mitred and the mitre is limited, so a thin sliver
-// stays inside its own tip.
-void fillConvexAA(const Vec2* p, int n, const unsigned char c[4]) {
-    if (n < 3 || n > 256) return;
+// A polygon (either winding), filled, with the ramp on its outline only: the inside is the triangles `tris` (ntri x 3 corner numbers;
+// null = a fan from corner 0, for a convex outline) filled to half a pixel inside the outline in the full colour, and one ring from
+// there to half a pixel outside falls to nothing. Triangles of one outline meet with no ramp between them, so a shape cut into
+// triangles (a star) has no lighter seams. A sharp corner is mitred and the mitre is limited, so a thin sliver stays inside its tip.
+void fillPolyAA(const Vec2* p, int n, const int* tris, int ntri, const unsigned char c[4]) {
+    if (n < 3 || n > 256 || (tris && ntri < 1)) return;
     float area2 = 0.0f;
     for (int i = 0; i < n; ++i) { const Vec2& a = p[i]; const Vec2& b = p[(i + 1) % n]; area2 += a.x * b.y - b.x * a.y; }
     if (std::fabs(area2) < 1.0e-6f) return;
@@ -713,15 +715,17 @@ void fillConvexAA(const Vec2* p, int n, const unsigned char c[4]) {
         if (k < 0.2f) k = 0.2f;
         m[i] = Vec2{ (n0x + n1x) / k, (n0y + n1y) / k };
     }
-    Mesh M; if (!M.open(2 * n, 3 * (n - 2) + 6 * n, c)) return;
+    Mesh M; if (!M.open(2 * n, 3 * (tris ? ntri : n - 2) + 6 * n, c)) return;
     for (int i = 0; i < n; ++i) M.vert(p[i].x - m[i].x * 0.5f, p[i].y - m[i].y * 0.5f, 1.0f);
     for (int i = 0; i < n; ++i) M.vert(p[i].x + m[i].x * 0.5f, p[i].y + m[i].y * 0.5f, 0.0f);
-    for (int i = 1; i + 1 < n; ++i) M.tri(0, i, i + 1);
+    if (tris) for (int t = 0; t < ntri; ++t) M.tri(tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2]);
+    else for (int i = 1; i + 1 < n; ++i) M.tri(0, i, i + 1);
     for (int i = 0; i < n; ++i) {
         const int j = (i + 1) % n;
         M.tri(i, j, n + j); M.tri(i, n + j, n + i);
     }
 }
+void fillConvexAA(const Vec2* p, int n, const unsigned char c[4]) { fillPolyAA(p, n, nullptr, 0, c); }
 
 // A polyline as a strip with mitred joins and the ramp on both sides. A stroke of width th covers the pixel centres within th / 2
 // of its line: the strip is full from `plateau` either side of the line and falls to nothing at `outer`; a stroke thinner than a
@@ -761,14 +765,19 @@ void strokePathAA(const Vec2* p, int m, bool closed, float th, const unsigned ch
     }
 }
 
-// A straight line of thickness `th` between two points. A line along the pixel grid with its edges on whole pixels is a plain
-// rectangle (a separator stays crisp); any other line has the ramp on its long edges.
+// A straight line of thickness `th` between two points. A line along the pixel grid with a whole-pixel thickness is a plain
+// rectangle on whole pixels: its edges are rounded to the grid, so a 1-px line at y = 10 is the one row from 10 to 11 at full
+// strength, not two rows at half (round 10 review); a separator or a grid line stays crisp. Any other line has the ramp on its
+// long edges.
 void line(float x0, float y0, float x1, float y1, float th, const unsigned char c[4]) {
     const float dx = x1 - x0, dy = y1 - y0;
     if (dx * dx + dy * dy <= 0.0001f) { quad(x0 - th * 0.5f, y0 - th * 0.5f, th, th, c); return; }
-    auto whole = [](float v) { return std::fabs(v - std::floor(v + 0.5f)) < 0.02f; };
-    if (dy == 0.0f && whole(y0 - th * 0.5f) && whole(y0 + th * 0.5f)) { quad(std::min(x0, x1), y0 - th * 0.5f, std::fabs(dx), th, c); return; }
-    if (dx == 0.0f && whole(x0 - th * 0.5f) && whole(x0 + th * 0.5f)) { quad(x0 - th * 0.5f, std::min(y0, y1), th, std::fabs(dy), c); return; }
+    const float tw = std::floor(th + 0.5f);
+    if (tw >= 1.0f && std::fabs(th - tw) < 0.02f && (dx == 0.0f || dy == 0.0f)) {
+        if (dy == 0.0f) quad(std::min(x0, x1), std::floor(y0 - tw * 0.5f + 0.5f), std::fabs(dx), tw, c);
+        else quad(std::floor(x0 - tw * 0.5f + 0.5f), std::min(y0, y1), tw, std::fabs(dy), c);
+        return;
+    }
     const Vec2 pts[2] = { Vec2{x0, y0}, Vec2{x1, y1} };
     strokePathAA(pts, 2, false, th, c);
 }
@@ -791,16 +800,19 @@ const float* unitCircle(int n) {
     }
     return table[n];
 }
+// The wedges a circle of `radius` needs so its rim sags no more than 0.2 px (a 28-gon sags 0.2 px on a 30 px radius): at least
+// `segments`, at most 128.
+int smoothSegments(float radius, int segments) {
+    const int want = (int)std::ceil(3.14159265f * std::sqrt(radius / 0.2f));
+    return std::min(128, std::max(segments, want));
+}
 // A filled circle: a fan out to a ring half a pixel inside the rim in the full colour, and the ramp ring half a pixel outside it.
-// A circle too coarse for its size gets more wedges (the rim of a 28-gon sags 0.2 px on a 30 px radius); under 8 wedges it is a
-// deliberate polygon and is left alone.
-void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments) {
+// With `smooth`, a circle too coarse for its size gets more wedges (smoothSegments); under 8 wedges it is a deliberate polygon and is
+// left alone. Without it (a count a draw-list caller chose) the count is kept: an octagon stays an octagon.
+void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments, bool smooth) {
     if (!(radius > 0.0f)) return;
     if (segments < 3) segments = 3;
-    if (segments >= 8) {
-        const int want = (int)std::ceil(3.14159265f * std::sqrt(radius / 0.2f));
-        if (segments < want) segments = want;
-    }
+    if (smooth && segments >= 8) segments = smoothSegments(radius, segments);
     if (segments > 128) segments = 128;
     Mesh M; if (!M.open(2 * segments + 1, 9 * segments, c)) return;
     const float* u = unitCircle(segments);
@@ -2670,10 +2682,12 @@ bool SmallButton(const char* label) {
     // In Dear ImGui's text rows: centred on the item before it on this line (a text a frame tall from AlignTextToFramePadding, a
     // field, a plain text), so its label is on that line, as a text there is (round 10: the editor's status bar had its buttons
     // 3 pixels off the line of the text beside them, up after a frame-tall text and down after a plain one)
+    // It never goes above its row's top (round 10 review: after a plain text, shorter than the button, centring moved it up out of a
+    // window's first row): there it sits on the row's top and the row is as tall as the button.
     if (after && prevH > 0.0f && g_textRowH != 0.0f) {
-        const float placed = y;
-        y += (prevH - h) * 0.5f; g_lay.prevY = y;
-        g_lay.hasLineTop = true; g_lay.lineTopY = onLine ? top : std::min(placed, y);
+        const float rowTop = onLine ? top : y;
+        y = std::max(rowTop, y + (prevH - h) * 0.5f); g_lay.prevY = y;
+        g_lay.hasLineTop = true; g_lay.lineTopY = rowTop;
     }
     return Button(hashLabel(label), x, y, w, h, label);
 }
@@ -4067,7 +4081,9 @@ const char* GetClipboardText() {
 // again; a merge lays all runs down in channel order. Clip and texture state at the split is the state every channel starts from.
 namespace {
 struct SpanSave { int rel; bool on; PxRect rect; Tex tex; };
-struct Chan { std::vector<int> idx; std::vector<SpanSave> spans; bool started = false; bool eOn = false; PxRect eRect{0, 0, 0, 0}; Tex eTex = nullptr; };
+// lostRel: where the span table ran out in this channel's run (relative to the split, -1 none); set again where the run is laid down, so
+// what dropLostSpans removes is this channel's geometry wherever it ends up, not what another channel later put at that index.
+struct Chan { std::vector<int> idx; std::vector<SpanSave> spans; bool started = false; bool eOn = false; PxRect eRect{0, 0, 0, 0}; Tex eTex = nullptr; int lostRel = -1; };
 struct SplitState { bool on = false; int count = 1, cur = 0, baseIdx = 0, baseSpans = 0; bool bOn = false; PxRect bRect{0, 0, 0, 0}; Tex bTex = nullptr; Chan ch[8]; };
 SplitState g_split;
 void saveChan(Chan& c) {
@@ -4075,18 +4091,20 @@ void saveChan(Chan& c) {
     c.spans.clear();
     for (int k = g_split.baseSpans; k < g_nspans; ++k) c.spans.push_back(SpanSave{g_spans[k].startIdx - g_split.baseIdx, g_spans[k].on, g_spans[k].rect, g_spans[k].tex});
     c.started = true; c.eOn = g_curClipOn; c.eRect = g_curClipRect; c.eTex = g_curTex;
+    c.lostRel = g_spanLostAt >= g_split.baseIdx ? g_spanLostAt - g_split.baseIdx : -1;
 }
 void layChan(const Chan& c) {   // append a saved run at the end of the batch
     const int at = g_ni;
     if (g_ni + (int)c.idx.size() > kMaxIdx) { noteDrop(); return; }
     for (size_t k = 0; k < c.idx.size(); ++k) g_idx[g_ni++] = c.idx[k];
+    if (c.lostRel >= 0) noteSpanLost(at + c.lostRel);
     for (const SpanSave& sp : c.spans) {
         if (g_nspans >= kMainSpans) { noteSpanLost(at + sp.rel); break; }
         if (g_nspans > 0 && g_spans[g_nspans - 1].startIdx == at + sp.rel) { g_spans[g_nspans - 1] = DrawSpan{at + sp.rel, sp.on, sp.rect, sp.tex}; continue; }
         g_spans[g_nspans++] = DrawSpan{at + sp.rel, sp.on, sp.rect, sp.tex};
     }
 }
-void cutBack() { g_ni = g_split.baseIdx; g_nspans = g_split.baseSpans; }
+void cutBack() { g_ni = g_split.baseIdx; g_nspans = g_split.baseSpans; spanLostRewind(g_ni); }   // (a run's marker went with it: saveChan)
 }   // namespace
 void ChannelsMergeAll() {
     if (!g_split.on) return;

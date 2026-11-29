@@ -15761,8 +15761,7 @@ bool AnimGlyphButton(const char* id, int kind, const char* tip, bool active, ImU
     case 11: { ImVec2 st4[10];                                                                                               // presets (star)
                for (int i = 0; i < 10; ++i) { float ang = -1.5708f + i * 0.6283f, rr = (i % 2) ? s * 0.5f : s * 1.15f;
                    st4[i] = ImVec2(c.x + std::cos(ang) * rr, c.y + std::sin(ang) * rr); }
-               for (int i = 0; i < 10; i += 2) dl->AddTriangleFilled(c, st4[i], st4[(i + 1) % 10], col);
-               for (int i = 0; i < 10; i += 2) dl->AddTriangleFilled(c, st4[i], st4[(i + 9) % 10], col); break; }
+               dl->AddConcavePolyFilled(st4, 10, col); break; }   // one outline: no seams between its points
     case 12: dl->AddTriangleFilled(ImVec2(c.x - s, c.y - s), ImVec2(c.x - s, c.y + s), ImVec2(c.x + s * 0.5f, c.y), col);   // last
              dl->AddRectFilled(ImVec2(c.x + s * 0.65f, c.y - s), ImVec2(c.x + s, c.y + s), col); break;
     case 13: dl->PathArcTo(c, s * 1.05f, 0.6f, 5.9f, 14);                                                                   // loop

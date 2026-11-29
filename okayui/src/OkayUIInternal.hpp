@@ -294,6 +294,9 @@ void line(float x0, float y0, float x1, float y1, float th, const unsigned char 
 // A convex polygon filled with a one-pixel anti-aliasing ramp on its edge (either winding), and a polyline stroked the same way
 // (no repeated points). See the note above `line` in OkayUI.cpp.
 void fillConvexAA(const Vec2* p, int n, const unsigned char c[4]);
+// Any simple polygon cut into the triangles `tris` (ntri x 3 corner numbers; null = a fan from corner 0), with the ramp on its outline
+// only (no seams between its triangles).
+void fillPolyAA(const Vec2* p, int n, const int* tris, int ntri, const unsigned char c[4]);
 void strokePathAA(const Vec2* p, int m, bool closed, float th, const unsigned char c[4]);
 // A single filled triangle.
 void tri(float ax, float ay, float bx, float by, float cx, float cy, const unsigned char c[4]);
@@ -302,7 +305,9 @@ void tri(float ax, float ay, float bx, float by, float cx, float cy, const unsig
 const float* unitCircle(int n);
 // A filled circle as a triangle fan of `segments` wedges that share the centre and rim vertices (the same triangles as one
 // tri() per wedge, with a third of the vertices).
-void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments = 24);
+// `smooth`: more wedges when the count is too coarse for the radius (OkayUI's own circles); a draw-list caller's own count is kept.
+void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments = 24, bool smooth = true);
+int smoothSegments(float radius, int segments);   // at least `segments`, enough that the rim sags at most 0.2 px, at most 128
 // A filled rounded rectangle (falls back to a plain quad when rad <= 0). Decomposed
 // into three bars + four quarter-circle corners so translucent fills never overlap.
 void rrect(float x, float y, float w, float h, float rad, const unsigned char c[4]);

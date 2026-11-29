@@ -13,8 +13,8 @@ networking pull requests (net plan 5a to 5e, anti-cheat phases 1 to 5, hardening
 - **System:**
   - Networking - Sends game state between players over the internet: packets, sync, prediction, remote calls and networked players. Code: `Net/UdpSocket`, `Net/Packet`, `Net/SecureChannel`, `Net/NetChannels`, `Net/NetTransport`, `Net/NetworkManager`
     Home: `engine/include/okay/Net/`, `engine/src/Net/`. Entry: `engine/include/okay/Net/NetworkManager.hpp`. Also called: NetworkManager, multiplayer, netcode, replication, RPC, SyncVar.
-  - Cryptography - Hashing, signing and encryption (SHA-256, ChaCha20-Poly1305, X25519, Ed25519) for network traffic, accounts and file checks; libsodium stays the default until an outside review (CLAUDE.md rule 18). Code: `Crypto/Crypto`, `Crypto/Sha256`, `Net/NetCrypto`, `engine/src/Crypto/*.cpp`
-    Home: `engine/include/okay/Crypto/`, `engine/src/Crypto/`. Entry: `engine/include/okay/Crypto/Crypto.hpp`. Also called: okay::crypto, own crypto, OKAY_OWN_CRYPTO, libsodium, Sha256, ChaCha20.
+  - Cryptography - Locks network traffic so others cannot read or change it, and signs and checks files and accounts; libsodium stays the default until an outside review (CLAUDE.md rule 18). Code: `Crypto/Crypto`, `Crypto/Sha256`, `Net/NetCrypto`, `engine/src/Crypto/*.cpp`
+    Home: `engine/include/okay/Crypto/`, `engine/src/Crypto/`. Entry: `engine/include/okay/Crypto/Crypto.hpp`. Also called: okay::crypto, own crypto, OKAY_OWN_CRYPTO, libsodium, Sha256, ChaCha20, signing, hashing.
 - **What:** The UDP layer under all multiplayer: sockets, byte packets that are split when large, authenticated encryption with libsodium (or, opt-in and unreviewed, our own okay::crypto), and two per-channel delivery modes on top of plain UDP (reliable ordered, and unreliable where only the newest counts).
 - **Parts:**
   - 16.1.1 UDP socket and endpoints - `Net/UdpSocket` - non-blocking UDP, an `Endpoint` (IPv4 address and port) that can key a table, wait-until-readable for the relay loop
@@ -292,8 +292,8 @@ networking pull requests (net plan 5a to 5e, anti-cheat phases 1 to 5, hardening
 - **Ask me like:** "turn on 120 ms lag with 5 percent loss in the editor"
 
 ### 16.14 Relay server (NAT traversal)
-- **System:** Relay - A small server that connects players behind home routers to each other.
-  Home: `engine/include/okay/Net/RelayServer.hpp`, `engine/include/okay/Net/RelayProtocol.hpp`. Entry: `engine/include/okay/Net/RelayServer.hpp`. Also called: relay server, NAT traversal, RelayProtocol.
+- **System:** Relay Server - A small server program (`okayspace-relay`, in `relay/`) that connects players behind home routers to each other.
+  Home: `engine/include/okay/Net/RelayServer.hpp`, `engine/include/okay/Net/RelayProtocol.hpp`. Entry: `engine/include/okay/Net/RelayServer.hpp`. Also called: Relay, okayspace-relay, relay program, relay/, NAT traversal, RelayProtocol.
 - **What:** A small program players behind home routers meet at: both connect out to it, share a code, and it forwards datagrams by slot without reading them. It is exposed to the internet, so it caps and trusts nothing. Also carries voice (16.7).
 - **Parts:**
   - 16.14.1 Relay protocol - `Net/RelayProtocol` - outer frames Hello (0x90), Welcome, Data, Bye, Refused, Cookie, PeerAddr (0x96), DirectAllow (0x97, host to relay: the players its game accepted, with its host key), and the peer-to-peer Punch (0x98); versions 1 to 5 (4 adds the welcome nonce; 5 adds the hello flag byte `RelayHelloDirect`, PeerAddr, DirectAllow and the host's successor key); little-endian throughout; the relay strips its header so inner messages are untouched; hello and welcome are built and checked in `Net/RelayHello.hpp` (also `ParseRelayPeerAddr`, `BuildRelayDirectAllow`, `BuildRelayPunch`)

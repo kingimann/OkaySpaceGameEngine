@@ -8,8 +8,8 @@ run one. Since 2.848.0 the suite grew by about 65 `add_test` lines and 13 docs p
 ## 19. Docs, tests & code health
 
 ### 19.1 README and docs
-- **System:** Docs - The written guides, the roadmap, the generated API reference, and in-editor tutorials, tips and help.
-  Home: `docs/`. Entry: `docs/README.md`. Also called: documentation, guides, tutorials, feature map.
+- **System:** Documentation - Our written records (feature map, roadmap, plans and audits), the generated code reference, and the tips and help shown inside the editor.
+  Home: `docs/`. Entry: `docs/README.md`. Also called: Docs, guides, tutorials, feature map.
 - **What:** The user-facing documentation: `README.md` at the repo root, `ROADMAP.md`, and 71 Markdown pages, 16 SQL files and 21 screenshots under `docs/`. `docs/README.md` is the index players and developers start from (this feature map, `docs/FEATURE_MAP.md` and `docs/feature_map/`, and `docs/archive/` are not listed below).
 - **Parts:**
   - 19.1.1 Root README - `README.md` - what OkaySpace is, how to download and build, the repo layout (checked against the code in 2.847.0, #544 and #546)
@@ -212,7 +212,7 @@ run one. Since 2.848.0 the suite grew by about 65 `add_test` lines and 13 docs p
 - **Ask me like:** "do batch 3 of the modularization plan"; "split the launcher chat code into its own file"; "which names must not change"
 
 ### 19.5 Roadmap and PR template
-- **System:** Docs
+- **System:** Documentation
 - **What:** The two files that steer day-to-day work: `ROADMAP.md` (releases table, current work, plans) and the pull-request template.
 - **Parts:**
   - 19.5.1 Roadmap - `ROADMAP.md` - releases table (latest 2.851.0), "Now" table of sessions, plan checklists, "Waiting on Iman", "Later"

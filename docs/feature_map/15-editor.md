@@ -346,7 +346,7 @@ Redesign plan (2026-11-29, owner: simpler, plain words, our own look, nothing ta
 - **Ask me like:** "work on 15.14.2, add a physics defaults section to Project Settings"
 
 ### 15.15 Editor shell, startup and lifecycle
-- **System:** Editor - The editor program: Hierarchy, Inspector, Scene and Game views, menus, content windows, settings and help.
+- **System:** Editor - The program where you make games (`OkayEngine.exe`): Hierarchy, Inspector, Scene and Game views, menus, content windows, settings and help.
   Home: `editor/`. Entry: `editor/EditorCommon.hpp`. Also called: OkayEngine.exe, editor program, Inspector, Hierarchy, Scene view.
 - **What:** What runs around the panels: the main loop, menu and toolbar, dock space, the launcher handshake, single-instance guard, multi-window support, the self-updater and the headless selftest.
 - **Parts:**

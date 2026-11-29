@@ -169,7 +169,7 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Ask me like:** "add a second trusted key for rotation", "why does my configure fail on the key list?"
 
 ### 39.8 Relay hardening
-- **System:** Relay
+- **System:** Relay Server
 - **What:** The relay is reachable from the internet, so it trusts nothing: it forwards only host to client within one session, hands out unguessable slots, makes a spoofed hello useless, and caps everything.
 - **Parts:**
   - 39.8.1 Session isolation - `Net/RelayServer` - data flows only between a session's host and its other peers, never peer to peer or across sessions (#254)

@@ -125,11 +125,13 @@ void EndCapture(CapturedGeometry& out) {
     }
     // ---- rewind the frame to where BeginCapture found it
     g_nv = g_cap.nv; g_ni = g_cap.ni; g_nspans = g_cap.nspans;
+    fontRunsRewind(false, g_nv);
     if (g_cap.haveLast && g_nspans > 0) g_spans[g_nspans - 1] = g_cap.last;
     g_curClipOn = g_cap.clipOn; g_curClipRect = g_cap.clip; g_curTex = g_cap.tex;
     g_nwrec = g_cap.nwrec; g_wrecOpen = g_cap.wrecOpen;
     if (!g_cap.keepOverlay) {
         g_onv = g_cap.onv; g_oni = g_cap.oni; g_novSpans = g_cap.novSpans;
+        fontRunsRewind(true, g_onv);
         if (g_cap.haveOvLast && g_novSpans > 0) g_ovSpans[g_novSpans - 1] = g_cap.ovLast;
     }
 }

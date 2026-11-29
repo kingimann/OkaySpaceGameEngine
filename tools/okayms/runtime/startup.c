@@ -50,7 +50,10 @@ void __okay_tls_callback_rt(void *module, unsigned int reason, void *reserved) {
    registered with atexit all run before every static object's destructor (the standard interleaves them by the time
    each was registered or constructed; atexit is usually called after the static objects are made). At most 64
    functions. */
-extern void (*__okay_stream_flush_all)(void);
+/* What the end of the program and fflush(NULL) (printf.c) call to flush every open C file stream: set by runtime/stdio.c
+   when it opens its first stream, so a program that never opens a file does not link stdio.c. Here because every
+   program with a main links this file. */
+void (*__okay_stream_flush_all)(void) = 0;
 static okay_pfv okay_atexit_fns[64];
 static int okay_atexit_count = 0;
 

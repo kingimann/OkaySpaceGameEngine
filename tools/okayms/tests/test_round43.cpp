@@ -392,6 +392,116 @@ int entry(void) {
 }
 
 
+// The implicit copy constructor of a class derived from a plain struct ([class.copy.ctor] 14: each base subobject is
+// copied from the source's). Before this round the base part was made as the aggregate P{source}: P's first member was
+// assigned the whole object and the other members were not copied (check 2: f was empty; a silent wrong copy, found when
+// the conversion check refused it in Render/BlendReaderBuild.cpp's make_shared<MeshData>(*base)).
+static void r43_derived_copy(Tally& tally) {
+    std::printf("r43_derived_copy\n");
+    okayms_test::run_both(kRunEh, tally, "derived_copy", R"OKMS(
+#include <vector>
+#include <string>
+struct P { std::vector<int> pos; std::vector<int> f; std::string name; int k; };
+struct M : P { int layers = 0; std::vector<int> n; };
+int entry(void) {
+  M a; a.pos.push_back(3); a.f.push_back(4); a.f.push_back(5); a.name = "abc"; a.k = 7; a.layers = 2; a.n.push_back(9);
+  M d(a);
+  CK(1, d.pos.size() == 1 && d.pos[0] == 3);
+  CK(2, d.f.size() == 2 && d.f[1] == 5);
+  CK(3, d.name == "abc" && d.k == 7 && d.layers == 2 && d.n[0] == 9);
+  d.f.push_back(6);
+  CK(4, a.f.size() == 2);
+  M* b = new M(a);
+  CK(5, b->f.size() == 2 && b->name == "abc");
+  delete b;
+  return 0;
+}
+)OKMS", 0);
+}
+
+// exists, is_directory, is_regular_file and the other questions asked of a file_status ([fs.op.exists] 1 and the rest of
+// [fs.op.funcs]). There were none, and okay-ms passed the file_status to the path forms (Render/ModelImportProblem.cpp's
+// `fs::exists(st)`), which from this round is refused.
+static void r43_fs_status_questions(Tally& tally) {
+    std::printf("r43_fs_status_questions\n");
+    okayms_test::run_both(kRunEh, tally, "fs_status_questions", R"OKMS(
+#include <filesystem>
+namespace fs = std::filesystem;
+int entry(void) {
+  const fs::file_status reg(fs::file_type::regular), dir(fs::file_type::directory), none(fs::file_type::not_found), unk;
+  CK(1, fs::exists(reg) && fs::exists(dir) && !fs::exists(none) && !fs::exists(unk));
+  CK(2, fs::is_regular_file(reg) && !fs::is_regular_file(dir) && fs::is_directory(dir) && !fs::is_directory(reg));
+  CK(3, fs::status_known(reg) && !fs::status_known(unk) && !fs::is_symlink(reg) && !fs::is_other(reg));
+  return 0;
+}
+)OKMS", 0);
+}
+
+// The two arithmetic operands of `?:` are converted to their common type ([expr.cond] 7.2). Before this round the result
+// had the type of the operand after the ?: `time = ec ? 0 : (long long)t.since().count();` kept only the low 32 bits of
+// the count, sign-extended (tests/test_file_stamp.cpp's OldAudio, found by linking that engine test; exit 101 before).
+static void r43_ternary_common(Tally& tally) {
+    std::printf("r43_ternary_common\n");
+    okayms_test::run_both(kRunEh, tally, "ternary_common", R"OKMS(
+struct D { long long c; long long count() const { return c; } };
+struct T { long long v; D since() const { D d; d.c = v; return d; } };
+struct E { int code; explicit operator bool() const { return code != 0; } };
+static int entry2(void) {
+  E ec; ec.code = 0;
+  T t; t.v = 134404621984983776LL;
+  long long time = 7;
+  time = ec ? 0 : (long long)t.since().count();
+  CK(1, time == 134404621984983776LL);
+  long long x = ec ? 0 : t.since().count();
+  CK(2, x == 134404621984983776LL);
+  return 0;
+}
+static long long big() { return 134404621984983776LL; }
+static unsigned u32(unsigned v) { return v; }
+int entry(void) {
+  if (entry2() != 0) return 100 + entry2();
+  bool e = false;
+  long long t = e ? 0 : big();
+  CK(1, t == 134404621984983776LL);
+  long long t2 = !e ? -1 : big();
+  CK(2, t2 == -1);
+  double d = e ? 1 : 2.5;
+  CK(3, d == 2.5);
+  int k = 3;
+  double d2 = !e ? k : 0.5;
+  CK(4, d2 == 3.0);
+  unsigned long long w = !e ? -1 : 5ull;
+  CK(5, w == 0xFFFFFFFFFFFFFFFFull);
+  long long m = !e ? u32(0xFFFFFFFFu) : -1LL;
+  CK(6, m == 4294967295LL);
+  float f = e ? 2 : 0.25f;
+  CK(7, f == 0.25f);
+  return 0;
+}
+)OKMS", 0);
+}
+
+// A pair made from a pair of other member types ([pairs.pair] 14), and a braced pair for vector::insert, which must not
+// take the initializer_list overload ([over.ics.list]; SceneTextDetail.cpp's `anchors.insert(anchors.begin(), {-1, -1})`,
+// which the new converting constructor template first broke: a template that cannot be deduced is not a candidate).
+static void r43_pair_convert(Tally& tally) {
+    std::printf("r43_pair_convert\n");
+    okayms_test::run_both(kRunEh, tally, "pair_convert", R"OKMS(
+#include <vector>
+#include <utility>
+int entry(void) {
+  std::vector<std::pair<int, int>> a;
+  a.push_back({1, 2});
+  a.insert(a.begin(), {-1, -1});
+  CK(1, a.size() == 2 && a[0].first == -1 && a[1].second == 2);
+  std::pair<int, int> p{3, 4};
+  std::pair<long long, int> q = p;
+  CK(2, q.first == 3);
+  return 0;
+}
+)OKMS", 0);
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -403,5 +513,9 @@ int main(int argc, char** argv) {
     r43_class_new(tally);
     r43_comma_type(tally);
     r43_const_twins(tally);
-    return tally.finish(7);
+    r43_derived_copy(tally);
+    r43_fs_status_questions(tally);
+    r43_ternary_common(tally);
+    r43_pair_convert(tally);
+    return tally.finish(11);
 }

@@ -31,7 +31,7 @@ __declspec(dllimport) int MoveFileExW(unsigned short *from, unsigned short *to, 
 #define OKAY_IOLBF 0x0040
 #define OKAY_IONBF 0x0004
 
-/* runtime/mem.c: what the end of the program calls to flush every stream (set by the first fopen, Round 43). */
+/* runtime/startup.c: what the end of the program calls to flush every stream (set by the first fopen, Round 43). */
 extern void (*__okay_stream_flush_all)(void);
 
 /* The head (which, write, flush) is the same as printf.c's struct okay_stream_head. */

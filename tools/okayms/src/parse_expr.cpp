@@ -1141,6 +1141,16 @@ bool Parser::static_type(const Node& node, Type* out) const {
     case Node::Ternary: {
         if (node.kids.size() != 3 || !static_type(node.kids[1], out)) return false;
         if (out->base == 0 && out->pointers == 0) return static_type(node.kids[2], out);  // c ? throw x : y
+        {
+            // Two arithmetic operands: their common type ([expr.cond] 7.2; Round 43, before the second operand's type
+            // was the result's, so `ec ? 0 : count` was an int).
+            Type other;
+            Type common;
+            if (static_type(node.kids[2], &other) && ternary_common(*out, other, &common)) {
+                *out = common;
+                return true;
+            }
+        }
         if (node.kids[1].kind == Node::IntLit && node.kids[1].number == 0 && out->pointers == 0) {
             // c ? nullptr : p (nullptr and 0 are a 0 here): the type is the pointer's ([expr.cond] 7.3; Round 36,
             // HumanoidActionsRuntime.cpp's `auto* tp = fp ? nullptr : go->GetComponent<T>()`, before an int).
@@ -3959,6 +3969,23 @@ bool Parser::parse_expr(int min_prec, Node* out) {
                 }
                 *out = std::move(chosen);
                 continue;
+            }
+            {
+                // Two arithmetic operands of different types are converted to their common type ([expr.cond] 7.2, the
+                // usual arithmetic conversions; Round 43). Before, the result had the type of the operand after the ? and the
+                // other was left as it was: `time = ec ? 0 : (std::int64_t)t.count();` (tests/test_file_stamp.cpp's
+                // OldAudio) kept only the low 32 bits of the count, sign-extended.
+                Type ta, tb, common;
+                if (static_type(mid, &ta) && static_type(els, &tb) && ternary_common(ta, tb, &common)) {
+                    ta.is_ref = false;
+                    tb.is_ref = false;
+                    const auto differs = [&](const Type& t) {
+                        return t.base != common.base || t.wide != common.wide || t.is_unsigned != common.is_unsigned ||
+                               t.is_bool;
+                    };
+                    if (differs(ta)) mid = cast_node(common, std::move(mid));
+                    if (differs(tb)) els = cast_node(common, std::move(els));
+                }
             }
             tern.kids.push_back(std::move(mid));
             tern.kids.push_back(std::move(els));

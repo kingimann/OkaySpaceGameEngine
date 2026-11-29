@@ -285,7 +285,8 @@ int main(int argc, char** argv) {
                       {"link_dataasset", {"engine/src/Core/DataAsset.cpp", "engine/src/Core/SaveFile.cpp"}, true,
                        "tests/test_dataasset_file_appears.cpp"});
         // Round 43: the runtime gaps closed this round (operator new and std::bad_alloc, exception_ptr lifetime, buffered
-        // files, CTRL+Z, strftime, printf, atexit), and five more of the engine's unit tests, unchanged.
+        // files, CTRL+Z, strftime, printf, atexit), and eight more of the engine's unit tests, unchanged
+        // (test_file_stamp found the ?: common-type bug, r43 ternary_common).
         check_program(tally, root, {"link_round43", {}, true});
         check_program(tally, root, {"link_base64", {}, true, "tests/test_base64.cpp"});
         check_program(tally, root, {"link_camera_math", {}, true, "tests/test_camera_math.cpp"});
@@ -295,6 +296,9 @@ int main(int argc, char** argv) {
                       {"link_debug_memory", {"engine/src/Debug/MemoryTracker.cpp"}, true, "tests/test_debug_memory.cpp"});
         check_program(tally, root, {"link_gait_continuity", {"engine/src/Animation/HumanoidMotion.cpp"}, true,
                                     "tests/test_gait_continuity.cpp"});
+        check_program(tally, root, {"link_file_stamp", {}, true, "tests/test_file_stamp.cpp"});
+        check_program(tally, root, {"link_math_test", {}, true, "tests/test_math.cpp"});
+        check_program(tally, root, {"link_random_threads", {}, true, "tests/test_random_threads.cpp"});
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.
     if (tally.fail == 0) std::system(("rm -rf " + kDir).c_str());

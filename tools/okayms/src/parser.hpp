@@ -1572,8 +1572,12 @@ struct Parser {
             if (m.name == "<ctor>" && (!m.implicit || m.inherit_sid >= 0)) return false;
         if (args.size() == 1) {
             Type at;
-            if (static_type(args[0], &at) && at.base == 3 && at.pointers == 0 && !at.is_array() && at.struct_id == sid)
-                return false;  // a copy
+            // A copy, also from an object of a derived class (Round 43: the base part of a derived class's implicit copy
+            // constructor, P from the whole M, was read as the aggregate P{m}, so P's first member was assigned the whole
+            // object and the others not copied).
+            if (static_type(args[0], &at) && at.base == 3 && at.pointers == 0 && !at.is_array() &&
+                (at.struct_id == sid || derives_from(at.struct_id, sid)))
+                return false;
         }
         return true;
     }
@@ -4636,7 +4640,11 @@ struct Parser {
                 if (num < k && (tokens[num].kind == TMinus || tokens[num].kind == TPlus)) ++num;
                 if (num + 1 == k && tokens[num].kind == TNumber && e.base == 3 && e.pointers == 0 && e.struct_id >= 0 &&
                     !e.is_array()) {
-                    bool fits = has_ctor_template_taking(e.struct_id, 1);
+                    // A constructor template counts only when a number can be deduced for it (Round 43: pair's
+                    // converting constructor from another pair takes no number).
+                    Type number;
+                    number.base = 1;
+                    bool fits = has_ctor_template_taking(e.struct_id, 1) && ctor_template_may_take(e.struct_id, number);
                     for (const Method& c : structs[static_cast<size_t>(e.struct_id)].methods) {
                         if (c.name != "<ctor>" || c.params.empty() || c.is_explicit ||
                             required_args(c.defaults, c.params.size()) > 1)
@@ -5337,6 +5345,40 @@ struct Parser {
         for (const StructDef::BaseInfo& bi : d.bases)
             if (const Method* m = conv_to_class(bi.sid, to, implicit_only, depth + 1)) return m;
         return nullptr;
+    }
+    // The common type of two arithmetic operands of `?:` of different types ([expr.cond] 7.2, the usual arithmetic
+    // conversions; Round 43). False when they are of one type or not both arithmetic.
+    bool ternary_common(Type ta, Type tb, Type* out) const {
+        ta.is_ref = false;
+        tb.is_ref = false;
+        const auto arith = [](const Type& t) {
+            return t.pointers == 0 && !t.is_array() && t.base != 3 && t.base != 0 && t.func_id < 0 && t.memptr < 0;
+        };
+        if (!arith(ta) || !arith(tb)) return false;
+        if (ta.base == tb.base && ta.wide == tb.wide && ta.is_unsigned == tb.is_unsigned && ta.is_bool == tb.is_bool)
+            return false;
+        Type common;
+        if (ta.base == 6 || tb.base == 6) {
+            common.base = 6;
+        } else if (ta.base == 5 || tb.base == 5) {
+            common.base = 5;
+        } else {
+            Type pl = ta;
+            pl.base = 1;
+            pl.is_bool = false;
+            pl.bits = -1;
+            if (ta.base != 1) pl.is_unsigned = false;
+            Type pr = tb;
+            pr.base = 1;
+            pr.is_bool = false;
+            pr.bits = -1;
+            if (tb.base != 1) pr.is_unsigned = false;
+            common = const_common(pl, pr);
+            common.is_const = false;
+            common.pconst = false;
+        }
+        *out = common;
+        return true;
     }
     // Words for a type in a diagnostic: the class's name, else what kind of value it is.
     std::string type_words(const Type& t) const {
@@ -10941,6 +10983,15 @@ struct Parser {
             }
         }
         if (!deduced) {
+            // A template whose arguments cannot be deduced is not a candidate ([temp.deduct] 8, [over.match.funcs] 7;
+            // Round 43): a constructor that is not a template and takes the arguments, by any conversion, is used
+            // (`v.insert(pos, {-1, -1})` for a pair, once pair had its converting constructor template).
+            for (const Method& m : def.methods) {
+                if (m.name != "<ctor>" || !m.tsym.empty() || m.params.size() < args.size() ||
+                    required_args(m.defaults, m.params.size()) > args.size())
+                    continue;
+                if (call_score(m.params, args) >= 0) return true;
+            }
             error = first_error;
             return false;
         }

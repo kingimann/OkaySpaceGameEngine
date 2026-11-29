@@ -5,6 +5,7 @@
 #include "VisualScriptApp.hpp"
 #include "VisualScriptModel.hpp"
 #include "VisualScriptCustomNodes.hpp"   // Edit node, Make a custom version (feature map 24.3)
+#include "ScriptLiveSync.hpp"   // NoticePoller: the editor renamed or deleted a file this program has open
 #include "OkayUIAppKit.hpp"         // the colours, the dialog box, the tab strip
 #include "HierarchyPanelModel.hpp"   // okaypanels::HierEllipsize: text cut to a width with an ellipsis
 #include "okay/UI/OkayUI.hpp"
@@ -219,6 +220,8 @@ struct VisualScriptApp::Impl {
     void followCustomNodes(bool rescan);   // the project's custom-node scripts: found, and reloaded when saved
     std::string lastScriptOpened;          // "path:line" of the last Edit node / Make a custom version
     double customScanAt = -1.0;
+    okay::livesync::NoticePoller liveNotices;
+    void followLiveNotices();              // the editor renamed, moved or deleted a graph that a tab has open: the tab follows, or stops saving to the dead path
     void openPalette(float sx, float sy, float wx, float wy);
     void buildPalette();
     bool pickPalette(std::size_t index);

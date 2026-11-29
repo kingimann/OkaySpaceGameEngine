@@ -30,6 +30,7 @@ add_executable(okay-editor main.cpp EditorState.cpp FpHandsWindow.cpp
     VisualScriptAppHost.cpp ${CMAKE_SOURCE_DIR}/shared/VisualScriptApp.cpp   # the Visual Script window: the Visual Script program's app
     ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppCanvas.cpp   # its canvas and Add Block list
     ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppAids.cpp ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppFields.cpp   # its aids, panels and fields
+    ScriptLiveSyncHost.cpp                                             # script live sync: scripts and graphs saved by the Script Editor / Visual Script programs reach the objects
     ScriptIde.cpp                                                      # the Script Editor's workspace model: Quick Open, symbol index, rename, find/replace, quick fixes, local history
     PluginRegistry.cpp                                                 # editor plugins: the commands and providers they add to the Script Editor
     PluginScriptApi.cpp                                                # editor plugins: the script_* builtins (commands, lint, completion, formatter, hover, snippets, panels)

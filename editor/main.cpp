@@ -32,6 +32,7 @@
 #include "WorkerCall.hpp"              // one call on its own thread: the update check and download (never inside a frame)
 #include "FindInFiles.hpp"             // Find in Files: the project-wide script search window
 #include "ScriptEditorAppHost.hpp"     // the Script Editor app (shared/ScriptIdeApp) in a window: the same one as the Script Editor program
+#include "ScriptLiveSyncHost.hpp"       // scripts and graphs saved by the Script Editor / Visual Script programs are loaded again here
 #include "VisualScriptAppHost.hpp"     // the Visual Script app (shared/VisualScriptApp) in a window: the same one as the Visual Script program
 #include "AssetManagerWindow.hpp"      // the Asset Manager window: Marketplace downloads into the project
 #include "PluginsWindow.hpp"           // editor plugins: the Plugins menu, the Plugin Manager, the per-frame tick
@@ -8454,6 +8455,7 @@ static void DrawBrokenBadge(ImDrawList* dl, ImVec2 c, float r) {
 // every asset path in it (and in its undo history) is rewritten.
 static void ProjectApplyMoves(const okaypb::Result& r) {
     if (r.moved.empty() || !g_projEd || !g_pb) return;
+    if (g_pb) oked::ScriptLiveSyncNotifyMoved(g_pb->Root(), r.moved);   // open Script Editor / Visual Script programs follow the new paths
     EditorState& ed = *g_projEd;
     const std::string proj = g_assetLabelsProj;
     if (proj != "\x01" && !g_assetLabels.empty()) {
@@ -10067,6 +10069,7 @@ void DrawProject(EditorState& ed) {
         oked::projectpanel::AskDelete(pb, outer, [victims, outer, fromSelection]() {
             const okaypb::Result r = g_pb->Trash(outer);
             if (!r.ok) { ConsoleLog("Delete failed: " + r.error, 2); return; }
+            oked::ScriptLiveSyncNotifyRemoved(g_pb->Root(), outer);   // open programs must not save to the deleted path
             for (const std::string& v : victims) s_assetClip.erase(std::remove(s_assetClip.begin(), s_assetClip.end(), v), s_assetClip.end());
             if (fromSelection) { selected.clear(); s_multi.clear(); }
             else {   // only what was deleted leaves the selection
@@ -45420,6 +45423,7 @@ int main(int argc, char** argv) {
             (void)s_texHot;
             okay::textures::Pump();
         }
+        oked::ScriptLiveSyncTick(ed);   // a script or graph saved by the Script Editor / Visual Script program: loaded again, checked, told in the Console
         oked::webrun::Shared().Poll();   // Build Settings > Web > Run in browser: answer the browser (never waits)
         static const bool s_opHooks = (InstallAutomationOpHooks(), true);
         (void)s_opHooks;
@@ -46161,6 +46165,7 @@ int main(int argc, char** argv) {
         if (std::getenv("OKAY_UI_DIAG") && g_showVisualScript && g_sceneDockId)
             ImGui::SetNextWindowDockID(g_sceneDockId, ImGuiCond_Always);
         { OKAY_PROFILE("UI.VisualScript"); DrawVisualScriptApp(ed); }   // VisualScriptAppHost.cpp: the shared Visual Script app
+        oked::ScriptLiveSyncDrawPrompt();   // "changed outside the editor": Keep Mine / Use Theirs / Compare
         { OKAY_PROFILE("UI.Modeling"); if (g_showModeling)  DrawModeling(ed); }
         { OKAY_PROFILE("UI.UVEditor"); if (g_showUVEditor)  DrawUVEditor(ed); }
         { OKAY_PROFILE("UI.FindInFiles"); DrawFindInFiles(ed); }

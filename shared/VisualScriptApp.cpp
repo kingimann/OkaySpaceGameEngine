@@ -948,10 +948,30 @@ void VisualScriptApp::Impl::followCustomNodes(bool rescan) {
     }
 }
 
+// The editor (the other program, or the editor window) renamed, moved or deleted a graph: an open tab follows it. A deleted graph's tab
+// keeps its blocks, has no file any more and counts as changed, so Save asks for a new name instead of writing to the dead path.
+void VisualScriptApp::Impl::followLiveNotices() {
+    const std::string p = project();
+    for (const okay::livesync::Notice& n : liveNotices.Tick(UI::GetTime(), p)) {
+        bool touched = false;
+        for (auto& tab : vsed::Session().tabs) {
+            if (!tab || tab->g.path.empty() || !okay::livesync::Touches(n, tab->g.path)) continue;
+            const std::string name = okay::livesync::FileName(tab->g.path);
+            const std::string np = okay::livesync::Follow(n, tab->g.path);
+            tab->g.path = np;
+            if (np.empty()) { tab->g.dirty = true; notice = name + " was deleted. Save asks for a new name."; }
+            else notice = name + " was moved or renamed: this tab follows it.";
+            touched = true;
+        }
+        if (touched) vsed::VsSaveTabList();
+    }
+}
+
 void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     const bool modal = modalOpen();
     shortcuts(modal);
     followCustomNodes(false);
+    followLiveNotices();
     vsed::VsEditState& s = st();
     if (UI::GetTime() - lastCheckAt > 0.25) { lastCheckAt = UI::GetTime(); checkNow(); }   // checked again only when the graph changed
     if (s.refuseTime > 0) s.refuseTime -= UI::GetIO().DeltaTime > 0 ? UI::GetIO().DeltaTime : 1.0f / 60.0f;

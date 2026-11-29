@@ -8,6 +8,7 @@
 // editor (rule 19a).
 #include "okay/UI/OkayUIDesign.hpp"
 #include "ScriptIdeApp.hpp"
+#include "ScriptLiveSync.hpp"   // NoticePoller: the editor renamed or deleted a file this program has open
 #include "OkayUIAppKit.hpp"   // the colours, the dialog box, the tab strip
 #include "okay/UI/OkayUI.hpp"
 
@@ -223,6 +224,8 @@ struct ScriptIdeApp::Impl {
 
     // ---- the view, the disk and Insert (ScriptIdeAppView.cpp) ----
     double nextDiskCheck = 0.0;
+    okay::livesync::NoticePoller liveNotices;
+    void followLiveNotices();   // the editor renamed, moved or deleted a script a tab has open: the tab follows, or stops saving to the dead path
     bool refOpen = false;   // Help > C# Quick Reference
     void noteDiskTime(Doc& d);
     void checkDisk();

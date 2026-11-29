@@ -198,6 +198,14 @@ struct Macro {
 class Preprocessor {
 public:
     std::map<std::string, Macro> macros;
+    int depth = 0;  // #if expression and macro expansion nesting (a limit keeps hostile text from exhausting the stack)
+    struct Deeper {
+        int& d;
+        Deeper(int& depth, const Tok& at) : d(depth) {
+            if (++d > 400) Fail(at.line, at.col, "preprocessor expression or macro nested too deeply", "X1508");
+        }
+        ~Deeper() { --d; }
+    };
 
     std::vector<Tok> Run(const std::vector<Tok>& raw) {
         std::vector<Tok> out;
@@ -335,6 +343,7 @@ public:
                 i = j;
             }
             for (Tok& b : body) { b.line = t.line; b.col = t.col; }
+            Deeper deeper(depth, t);
             hidden.insert(t.s);
             std::vector<Tok> e = Expand(body, hidden);
             hidden.erase(t.s);
@@ -369,6 +378,7 @@ public:
         return v;
     }
     long long EvalUnary(const std::vector<Tok>& t, size_t& p, const Tok& d) {
+        Deeper deeper(depth, d);
         if (p >= t.size()) Fail(d.line, d.col, "bad #if expression", "X1508");
         const Tok& x = t[p++];
         if (x.k == TK::Int) return static_cast<long long>(x.i);
@@ -659,6 +669,14 @@ private:
     int tempTop_ = 0, tempMax_ = 0;
     FnCtx* fn_ = nullptr;
     int inlineDepth_ = 0;
+    int nesting_ = 0;  // expression and statement nesting: a limit keeps hostile text from exhausting the stack
+    struct Nest {
+        Compiler& c;
+        Nest(Compiler& compiler, const Tok& at) : c(compiler) {
+            if (++c.nesting_ > 400) Fail(at.line, at.col, "expression or statement nested too deeply", "X3000");
+        }
+        ~Nest() { --c.nesting_; }
+    };
     std::vector<SigElem> isgn_, osgn_;
     std::vector<uint32_t> inputDcl_, outputDcl_;
 
@@ -1132,6 +1150,8 @@ private:
         }
     }
     void Emit(int opcode, uint32_t extra, const std::vector<uint32_t>& ops) {
+        // Inlining can grow code exponentially (each function calling the next twice): stop at 4 million words.
+        if (code_.size() > (4u << 20)) Fail(Peek().line, Peek().col, "the shader is too large (over 16 MB of code)", "X3000");
         code_.push_back(static_cast<uint32_t>(opcode) | extra | (static_cast<uint32_t>(ops.size() + 1) << 24));
         code_.insert(code_.end(), ops.begin(), ops.end());
     }
@@ -1664,6 +1684,7 @@ private:
 
     Value Unary() {
         const Tok at = Peek();
+        Nest nest(*this, at);
         if (Accept("-")) return Negate(Unary(), at);
         if (Accept("+")) {
             Value v = Unary();
@@ -2510,6 +2531,7 @@ private:
     void Statement() {
         const int mark = tempTop_;
         const Tok at = Peek();
+        Nest nest(*this, at);
         if (Is("{")) { Block(); return; }
         if (Accept(";")) return;
         if (Is("[")) { SkipGroup(); Statement(); return; }  // [unroll], [loop], [branch], [flatten]

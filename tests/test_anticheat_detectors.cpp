@@ -1,5 +1,6 @@
 #include "test_framework.hpp"
 #include "okay/AntiCheat/ClientDetectors.hpp"
+#include "okay/AntiCheat/CheatSim.hpp"   // CheatSimFlipCodeByte: a real one-byte patch of this program's code
 
 #include <cstring>
 #include <filesystem>
@@ -242,18 +243,6 @@ void TestScannerAndMaps() {
     CHECK(maps[1].path.empty() && maps[1].Exec() && maps[2].path == "[vdso]");
 }
 
-#if defined(__linux__)
-__attribute__((noinline, used)) int okayac_test_patch_target(int x) { return x * 5 + 1; }
-bool FlipOwnByte() {
-    std::uint8_t* at = reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uintptr_t>(&okayac_test_patch_target)) + 1;
-    const long ps = sysconf(_SC_PAGESIZE);
-    void* page = reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(at) & ~(std::uintptr_t)(ps - 1));
-    if (mprotect(page, (std::size_t)ps * 2, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return false;
-    *at ^= 0xFF;
-    mprotect(page, (std::size_t)ps * 2, PROT_READ | PROT_EXEC);
-    return true;
-}
-#endif
 
 void TestLinuxProbes() {
 #if defined(__linux__)
@@ -268,9 +257,9 @@ void TestLinuxProbes() {
     const auto before = ci.Check(regions, false, b);
     if (!before.empty()) std::cerr << "  code differs before the patch: " << before[0].evidence << "\n";
     CHECK(before.empty());
-    if (FlipOwnByte()) {
+    if (okay::CheatSimFlipCodeByte()) {
         const auto during = ci.Check(regions, false, b);
-        FlipOwnByte();
+        okay::CheatSimFlipCodeByte();
         CHECK(during.size() == 1 && during[0].rule == "ac.memory.code_patched" && during[0].evidence.find("changed_bytes=1") != std::string::npos);
         CHECK(ci.Check(regions, false, b).empty());
         std::cout << "  real patch of this program's code found: " << (during.empty() ? "no" : during[0].evidence) << "\n";

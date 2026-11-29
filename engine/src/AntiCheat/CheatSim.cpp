@@ -134,6 +134,15 @@ struct Rogue {
         p.Write(id); p.Write(channel); p.Write(data);
         Send(p);
     }
+    // One input packet (InputCmd) for `pawn` at server tick `tick`, with these PlayerInput buttons held.
+    void Input(const std::string& pawn, std::uint32_t tick, std::uint32_t seq, std::uint32_t buttons) {
+        net::Packet p(kInputCmd);
+        p.Write(pawn); p.Write(std::uint8_t(1));
+        p.Write(tick); p.Write(seq);
+        p.Write(0.0f); p.Write(0.0f); p.Write(0.0f); p.Write(0.0f);
+        p.Write(std::uint32_t(0)); p.Write(buttons);
+        Send(p);
+    }
     void Var(const std::string& key, const std::string& value) {
         net::Packet p(kSyncVar);
         p.Write(key); p.Write(value);
@@ -150,6 +159,14 @@ struct Rogue {
         }
     }
 };
+
+// The rogue asks to join and the honest client is already connecting: run `pump` until both are in (true) or give up.
+template <class Rogue_, class Honest_, class Pump>
+bool JoinBoth(Rogue_& rogue, Honest_& honest, Pump&& pump) {
+    rogue.Join("Rogue");
+    for (int i = 0; i < 300 && !(rogue.welcomed && honest.net->Joined()); ++i) pump(1);
+    return rogue.welcomed && honest.net->Joined();
+}
 
 // A normal player: the real client class, chatting politely.
 struct Honest {
@@ -344,7 +361,7 @@ bool WriteText(const std::string& path, const std::string& text) {
 }
 
 // This program's own name, as the handle probe will see it (Linux: /proc/<pid>/comm; Windows: the .exe file name).
-std::string OwnProgramName() {
+std::string ProgramFileName() {
 #if defined(_WIN32)
     wchar_t w[MAX_PATH * 2];
     const DWORD n = GetModuleFileNameW(nullptr, w, MAX_PATH * 2);
@@ -364,11 +381,9 @@ std::string OwnProgramName() {
 // The function the "memory" step patches: part of this program's own code, never called.
 extern "C" OKAY_CHEATSIM_NOINLINE int okay_cheatsim_patch_target(int x) { return x * 7 + 3; }
 
-namespace {
-
-// Flip (or flip back) one byte of okay_cheatsim_patch_target in memory. Real self-modification of our own code, the way
-// a memory-patching cheat changes a game; the byte is restored before anything could call it. False = the OS refused.
-bool PatchOwnCode() {
+// Flip (or flip back) one byte of okay_cheatsim_patch_target in memory. Real self-modification of this program's code, the
+// way a memory-patching cheat changes a game; the byte is restored before anything could call it. False = the OS refused.
+bool CheatSimFlipCodeByte() {
     std::uint8_t* at = reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uintptr_t>(&okay_cheatsim_patch_target)) + 1;
 #if defined(_WIN32)
     DWORD old = 0;
@@ -392,6 +407,8 @@ bool PatchOwnCode() {
     return false;
 #endif
 }
+
+namespace {
 
 // Executable memory outside every module, the way injected code looks (128 KiB, never run). Freed by the destructor.
 struct ExecPage {
@@ -496,9 +513,7 @@ EnforceRun RunEnforce(const std::string& baseRules, const std::string& extraRule
     Rogue rogue;
     if (!honest.Open(srv.net->ServerPort()) || !rogue.Open(srv.net->ServerPort())) { out.error = "couldn't open sockets"; return out; }
     auto pump = [&](int n) { for (int i = 0; i < n; ++i) { srv.scene.Update(0.02f); honest.scene.Update(0.02f); Nap(); rogue.Listen(); } };
-    rogue.Join("Rogue");
-    for (int i = 0; i < 300 && !(rogue.welcomed && honest.net->Joined()); ++i) pump(1);
-    if (!rogue.welcomed || !honest.net->Joined()) { out.error = "couldn't join the local server"; return out; }
+    if (!JoinBoth(rogue, honest, pump)) { out.error = "couldn't join the local server"; return out; }
     out.started = true;
     pump(30);
     for (int k = 0; k < times && !rogue.kicked; ++k)
@@ -566,9 +581,9 @@ bool RunMemoryStep(const std::string& rules, const std::string& dir, std::vector
         const auto before = code.Check(regions, false, builtIns);
         log.push_back("before the patch: " + std::string(before.empty() ? "the code in memory matches the program file" :
                                                           "already differs (" + before[0].evidence + ")"));
-        if (before.empty() && PatchOwnCode()) {
+        if (before.empty() && CheatSimFlipCodeByte()) {
             found = code.Check(regions, false, builtIns);
-            PatchOwnCode();   // put the byte back
+            CheatSimFlipCodeByte();   // put the byte back
             const auto after = code.Check(regions, false, builtIns);
             how = "real: one byte of this program's own code was changed in memory, then put back";
             log.push_back(std::string("after putting it back: ") + (after.empty() ? "clean again" : "still differs"));
@@ -652,7 +667,7 @@ std::vector<okayac::Signal> HolderSignals(const okayac::RulePack& merged, const 
     }
     if (s.empty()) {
         okayac::HandleHolder h;
-        h.pid = 4242; h.access = 0x38; h.image = OwnProgramName();
+        h.pid = 4242; h.access = 0x38; h.image = ProgramFileName();
         s = okayac::CheckProcessAccess({h}, false, merged);
         if (how.empty()) how = "simulated (no handle probe on this platform, or the helper could not start)";
     }
@@ -661,7 +676,7 @@ std::vector<okayac::Signal> HolderSignals(const okayac::RulePack& merged, const 
 bool RunHandleStep(const std::string& rules, const std::string& dir, std::vector<std::string>& log, bool& harmed) {
     const std::string packRules = "rule process.sim_memory_tool\ncategory process\nseverity 4\naction disconnect\n"
                                   "desc a program that edits game memory (the simulator's helper)\nmatch holder_sha256 " +
-                                  okayac::NameHash(OwnProgramName()) + "\nend\n";
+                                  okayac::NameHash(ProgramFileName()) + "\nend\n";
     okayac::RulePack pack;
     okayac::ParseRulePack(SimPack(2, packRules), pack, nullptr);
     std::string how;
@@ -682,7 +697,7 @@ bool RunHandleStep(const std::string& rules, const std::string& dir, std::vector
 bool RunDevToolStep(const std::string& rules, const std::string& dir, std::vector<std::string>& log, bool& harmed) {
     const std::string packRules = "rule devtool.sim_debugger\ncategory debugger\nseverity 2\naction ban\ndevtool true\n"
                                   "cooldown 0\ndesc a debugger (the simulator's helper, flagged as a developer tool)\nmatch holder_sha256 " +
-                                  okayac::NameHash(OwnProgramName()) + "\nend\n";
+                                  okayac::NameHash(ProgramFileName()) + "\nend\n";
     okayac::RulePack pack;
     okayac::ParseRulePack(SimPack(2, packRules), pack, nullptr);
     std::string how;
@@ -779,9 +794,7 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
         Rogue rogue;
         if (!honest.Open(srv->net->ServerPort()) || !rogue.Open(srv->net->ServerPort())) { res.how = "couldn't open sockets"; report.results.push_back(res); say("    FAILED: " + res.how); continue; }
         auto pump = [&](int n) { for (int i = 0; i < n; ++i) { srv->scene.Update(0.02f); honest.scene.Update(0.02f); Nap(); rogue.Listen(); } };
-        rogue.Join("Rogue");
-        for (int i = 0; i < 300 && !(rogue.welcomed && honest.net->Joined()); ++i) pump(1);
-        if (!rogue.welcomed || !honest.net->Joined()) { res.how = "couldn't join the local server"; report.results.push_back(res); say("    FAILED: " + res.how); continue; }
+        if (!JoinBoth(rogue, honest, pump)) { res.how = "couldn't join the local server"; report.results.push_back(res); say("    FAILED: " + res.how); continue; }
         pump(60);   // past the join warm-up
         const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
 
@@ -821,12 +834,7 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
                 if (t != lastTick) {
                     lastTick = t;
                     const bool press = t % 5 == 0;
-                    net::Packet p(kInputCmd);
-                    p.Write(pawn); p.Write(std::uint8_t(1));
-                    p.Write(t); p.Write(++seq);
-                    p.Write(0.0f); p.Write(0.0f); p.Write(0.0f); p.Write(0.0f);
-                    p.Write(std::uint32_t(0)); p.Write(std::uint32_t(press ? (1u << 6) : 0u));   // bit 6 = Use
-                    rogue.Send(p);
+                    rogue.Input(pawn, t, ++seq, press ? (1u << 6) : 0u);   // bit 6 = Use
                     if (press) ++presses;
                 }
                 pump(1);
@@ -860,12 +868,7 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
                     std::uint32_t bits = 0;
                     if (ph == 0 || ph == 7) bits = 1u << 6;   // Use
                     if (ph == 3 || ph == 9) bits = 1u << 7;   // Reload
-                    net::Packet p(kInputCmd);
-                    p.Write(pawn); p.Write(std::uint8_t(1));
-                    p.Write(t); p.Write(++seq);
-                    p.Write(0.0f); p.Write(0.0f); p.Write(0.0f); p.Write(0.0f);
-                    p.Write(std::uint32_t(0)); p.Write(bits);
-                    rogue.Send(p);
+                    rogue.Input(pawn, t, ++seq, bits);
                     if (bits) ++presses;
                 }
                 pump(1);

@@ -61,6 +61,10 @@ struct CheatSimReport {
 
 CheatSimReport RunCheatSim(const CheatSimOptions& opts);
 
+/// The simulator's memory patch: flips one byte of a function in this program's own code (a function nothing calls), or
+/// flips it back on the next call. False when the operating system refuses. The tests use it too.
+bool CheatSimFlipCodeByte();
+
 /// The built-in rules the simulator's servers use.
 const char* CheatSimDefaultRules();
 

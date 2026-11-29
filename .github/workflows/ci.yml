@@ -829,6 +829,23 @@ jobs:
         shell: pwsh
         run: ctest --test-dir build-msvc -R "^(math|scene|serialize|material|actionlist|prefs|physics3d|core_features|charctrl|transform_input)$" --output-on-failure --timeout 150
 
+  # OkayLink, our own linker (tools/okayms, docs/platform/okaylink.md), against Microsoft's link.exe. NOT required, like
+  # the MSVC job beside it: the same test programs (tools/okayms/linkcompat/) are compiled with cl.exe, linked once with
+  # link.exe and once with okay-link (built here with cl.exe), run, and compared (stdout, stderr, exit code), and the
+  # images' imports, exports, TLS and exception tables are compared with our okay-pedump. Nothing ships from this job;
+  # production keeps linking with MinGW's ld.
+  okaylink-compat:
+    name: OkayLink vs link.exe (not required)
+    if: github.event_name != 'pull_request' && !inputs.pr_check_only
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build OkayLink with MSVC, link the test programs with link.exe and OkayLink, compare
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/okayms/linkcompat/run_linkexe_compat.ps1 -Work "${{ runner.temp }}\okaylink-compat"
+
   web-build:
     if: github.event_name != 'pull_request' && !inputs.pr_check_only   # full suite: nightly and on main; PRs are checked before the push (CLAUDE.md rule 6)
     name: WebGL build (Emscripten)
@@ -983,6 +1000,7 @@ jobs:
         run: |
           node --version
           node --experimental-strip-types ticket_test.ts
+          node --experimental-strip-types bans_test.ts
 
       - name: Update signing tool and the publish script's guards
         run: bash tests/scripts/test_sign_index.sh

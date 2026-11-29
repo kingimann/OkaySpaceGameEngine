@@ -1269,7 +1269,8 @@ int main(int argc, char** argv) {
     }
     // `--server --cheat-sim`: a self-test of the anti-cheat. It needs no game, window or scene: a server and a
     // cheating client on this machine, a report of what was caught, then exit. (Use --log FILE on Windows.)
-    if (dedicatedServer && serverOpts.cheatSim) {
+    // `--server --ban IDENT` / `--unban IDENT` / `--bans`: change or list the server's ban file and exit (no game needed).
+    if (dedicatedServer && (serverOpts.cheatSim || serverOpts.banTool != okay::DedicatedServerOptions::BanTool::None)) {
         okay::Scene cheatSimScene("CheatSim");
         return okay::RunDedicatedServer(cheatSimScene, serverOpts);
     }
@@ -1720,6 +1721,11 @@ int main(int argc, char** argv) {
             if (nm->AuthToken().empty() && okay::Account::IsLoggedIn()) nm->SetAuthToken(okay::Account::Token());
     if (okay::Account::IsLoggedIn())   // also for networks scripts create later
         okay::NetworkManager::SetDefaultIdentity(okay::Account::Token(), okay::Account::Username());
+    // Bans (docs/online/anticheat.md "Bans: account, address, device"): this machine's device id for THIS game (salted with the
+    // game's title, so two games' ids can't be linked), sent only inside a sealed join and to the ticket service. Salted
+    // one-way hashes only: the raw machine id, disk serial and CPU name never leave okayac::DeviceId.
+    const std::string deviceSalt = !cfg.title.empty() && cfg.title != "OkaySpace Game" ? cfg.title : scene.Name();
+    okay::NetworkManager::SetDefaultDeviceId(okayac::MachineDeviceId(deviceSalt));
     {   // Session tickets (docs/online/anticheat.md "Joining a server that needs a ticket"): with okay_tickets.cfg next to the game, every join
         // (the launcher's --join, a reconnect, a script's net_join) first gets a ticket from the ticket service and never goes out without
         // one when the file says `mode required`. No file = no gate: joins behave as before.
@@ -1727,6 +1733,7 @@ int main(int argc, char** argv) {
         if (tcfg.mode != okayac::ticket::Mode::Off) {
             okayac::ticket::Hooks th;
             th.hwHash = [] { return okayac::MachineHash(); };
+            th.deviceId = [deviceSalt] { return okayac::MachineDeviceId(deviceSalt); };
             th.onBanned = [pb] { pb->Log("Not joining: this account or machine has an anti-cheat ban. The launcher shows the details and how to appeal."); };
             okayac::ticket::InstallJoinGate(tcfg, th);
             pb->Log(std::string("Session tickets: ") + okayac::ticket::ModeName(tcfg.mode) + (tcfg.badLine ? " (some lines of okay_tickets.cfg were not understood)" : ""));

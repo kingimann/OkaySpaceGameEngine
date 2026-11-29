@@ -1647,3 +1647,12 @@ okay-ms's test programs can run with our own `okay-winrun` instead of Wine: `OKA
 The tool, how it works, its results and its limits: `docs/platform/okay_winrun.md`. After its round 2 (the C runtime,
 C++ exceptions, windows and OpenGL) everything in the suite passes under it except `com_wine_calls`, which calls Wine's own
 COM DLLs on purpose. Wine stays the default runner until the owner approves switching (rule 17).
+
+### The linker is OkayLink now (2026-11-29)
+
+`okay-link` has its own guide: `docs/platform/okaylink.md` (OkayLink). Round 1 there made it link MinGW's objects and
+libraries (C and C++ with exceptions, thread_local, static constructors, DLLs: the same output as GNU ld under Wine and
+okay-winrun), added every COMDAT selection, `.drectve`, exports with ordinals and forwarders, big objects, link.exe's
+options, the diagnostics, `/VERBOSE`, a fuller `/MAP`, `okay-pedump`, the machine interface for ARM64 later, and an
+optional CI job against link.exe (not yet run). Its tests are in `tests/test_okaylink.cpp`; one older check changed:
+a COMDAT section with no section symbol is now linked (GNU's stripped libraries have them), where it was an error.

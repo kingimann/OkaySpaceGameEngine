@@ -2,19 +2,20 @@
 
 # Code index: engine-Net
 
-Back to the [code index](../code_index.md). 28 headers, 122 names.
+Back to the [code index](../code_index.md). 28 headers, 123 names.
 
 ## `engine/include/okay/Net/DedicatedServer.hpp`
 
-- `DedicatedServerOptions` struct, line 29
-- `KickReporter` class, line 88: What --report-kicks files: an ac_reports "player" row from the server's
-- `ParseDedicatedServerArgs` function, line 119: Read '--server' and its flags (plus OKAY_SERVER_* environment variables, which
-- `LoadDedicatedServerConfig` function, line 126: Read a server.cfg ("key = value" lines, # comments) into 'out': port, name,
-- `DedicatedServerConfigPath` function, line 128: Where the config came from ("" = none) after ParseDedicatedServerArgs.
-- `DedicatedServerUsage` function, line 130: The usage text for --help.
-- `AsyncTokenCheck` class, line 136: Token checks that never block the caller: the first Check() for a token
-- `RunDedicatedServer` function, line 158: Run 'scene' as a dedicated server until stopped. Returns a process exit code
-- `RequestDedicatedServerStop` function, line 160: Ask a running RunDedicatedServer loop to stop (also what SIGINT/SIGTERM do).
+- `DedicatedServerOptions` struct, line 30
+- `KickReporter` class, line 98: What --report-kicks files: an ac_reports "player" row from the server's
+- `ParseDedicatedServerArgs` function, line 129: Read '--server' and its flags (plus OKAY_SERVER_* environment variables, which
+- `LoadDedicatedServerConfig` function, line 136: Read a server.cfg ("key = value" lines, # comments) into 'out': port, name,
+- `DedicatedServerConfigPath` function, line 138: Where the config came from ("" = none) after ParseDedicatedServerArgs.
+- `DedicatedServerUsage` function, line 140: The usage text for --help.
+- `AsyncTokenCheck` class, line 146: Token checks that never block the caller: the first Check() for a token
+- `RunBanTool` function, line 170: Run 'scene' as a dedicated server until stopped. Returns a process exit code
+- `RunDedicatedServer` function, line 171
+- `RequestDedicatedServerStop` function, line 173: Ask a running RunDedicatedServer loop to stop (also what SIGINT/SIGTERM do).
 
 ## `engine/include/okay/Net/JoinLink.hpp`
 

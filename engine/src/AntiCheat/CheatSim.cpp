@@ -3,6 +3,8 @@
 #include "okay/Net/Packet.hpp"
 #include "okay/Net/UdpSocket.hpp"
 #include "okay/AntiCheat/AntiCheatLog.hpp"
+#include "okay/AntiCheat/AntiCheatHardware.hpp"   // okayac::DeviceId (the bans scenario's made-up machines)
+#include "okay/Net/SecureChannel.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Core/Log.hpp"
@@ -50,7 +52,7 @@ const char* CheatSimDefaultRules() {
 namespace {
 
 // Message numbers of the wire protocol (the same values as NetworkManager.cpp's private enum).
-enum : std::uint8_t { kJoin = 1, kWelcome = 2, kState = 3, kLeave = 5, kMessage = 6, kSyncVar = 8, kReject = 12, kKicked = 13 };
+enum : std::uint8_t { kJoin = 1, kWelcome = 2, kState = 3, kLeave = 5, kMessage = 6, kSyncVar = 8, kReject = 12, kKicked = 13, kInputCmd = 28 };
 
 void Nap(int ms = 1) {
 #if defined(_WIN32)
@@ -67,13 +69,13 @@ struct Server {
     std::vector<CheatReport> reports;
     std::vector<NetworkManager::AntiCheatKick> kicks;
     std::map<std::string, int> evidence;   // detector evidence by kind name
-    bool Open(const std::string& rules, const std::string& dir) {
+    bool Open(const std::string& rules, const std::string& dir, bool encrypt = false) {
         scene.physicsEnabled = false;
         net = scene.CreateGameObject("Net")->AddComponent<NetworkManager>();
         net->interpolationRate = 0.0f;
         net->maxMoveSpeed = 8.0f;       // the move check: faster is corrected and counted
         net->maxMessagesPerSecond = 0;  // the anti-cheat's own limits are the ones on show
-        net->encryption = false;        // plain packets: the simulator is a logic demo, not a crypto test
+        net->encryption = encrypt;      // plain packets unless asked (the bans scenario needs sealed joins)
         AntiCheatSettings s;
         std::string err;
         if (!AntiCheatSettings::Parse(rules, s, &err)) { lastError = err; return false; }
@@ -164,9 +166,120 @@ const Scenario kScenarios[] = {
     {"servervar", "writes the server-only variable 'score' to give itself points"},
     {"flood", "sends 300 chat messages in a burst"},
     {"hitclaim", "claims hits with a weapon the server doesn't know"},
-    {"macro", "presses a button 30 times at exactly 250 ms (a macro; fed to the server's detector, no packets)"},
+    {"macro", "presses a button 30 times at exactly 250 ms (a macro), in real input packets on the server's input path"},
     {"ban", "keeps cheating until it is banned, then the server restarts and it tries to rejoin"},
+    {"bans", "is banned by account, by address range and by device (then gets a new disk); each ban is lifted again"},
 };
+
+// A real client (NetworkManager) that tries to join and reports what happened.
+struct Joiner {
+    Scene scene{"CheatSimJoiner"};
+    NetworkManager* net = nullptr;
+    void Open(std::uint16_t port, const std::string& token, const std::string& device, bool encrypt) {
+        scene.physicsEnabled = false;
+        net = scene.CreateGameObject("Net")->AddComponent<NetworkManager>();
+        net->interpolationRate = 0.0f;
+        net->encryption = encrypt;
+        net->authTokenToAnyHost = !token.empty();
+        if (!token.empty()) net->SetAuthToken(token);
+        net->deviceId = device;
+        scene.Start();
+        net->StartClient("127.0.0.1", port);
+    }
+    ~Joiner() { if (net) net->Stop(); }
+};
+
+// The bans scenario: the server's own ban list with every kind of ban, through NetworkManager::AddBan / RemoveBan
+// (what game code and the --ban tool use). Returns true when every step behaved; `log` gets a line per step.
+bool RunBansScenario(const std::string& rules, const std::string& dir, std::vector<std::string>& log) {
+    const bool crypto = net::SecureChannel::Available();   // a device id only travels inside a sealed (encrypted) join
+    Server srv;
+    if (!srv.Open(rules, dir, crypto)) { log.push_back("server did not start: " + srv.lastError); return false; }
+    // Sign-ins for the scenario: the token "acct-<name>" is the account <name> (a real server checks a real token).
+    srv.net->SetTokenVerifier([](const std::string& token, std::string& uid) {
+        if (token.rfind("acct-", 0) != 0) return false;
+        uid = token.substr(5);
+        return !uid.empty();
+    });
+    bool allOk = true;
+    // One join attempt: true = let in; `why` = the refusal or kick text.
+    auto tryJoin = [&](const std::string& token, const std::string& device, std::string& why) {
+        // Every attempt here comes from 127.0.0.1, and the server's join limit (5 attempts in 10 s per address) is
+        // real: let 11 s of server time pass first, as if the attempts were spread out.
+        for (int i = 0; i < 22; ++i) srv.scene.Update(0.5f);
+        Joiner j;
+        j.Open(srv.net->ServerPort(), token, device, crypto);
+        for (int i = 0; i < 300 && !j.net->Joined() && j.net->JoinRejectReason().empty(); ++i) {
+            srv.scene.Update(0.02f); j.scene.Update(0.02f); Nap();
+        }
+        why = j.net->JoinRejectReason();
+        return j.net->Joined();
+    };
+    auto step = [&](const std::string& what, bool ok, const std::string& detail) {
+        log.push_back(std::string(ok ? "ok   " : "FAIL ") + what + (detail.empty() ? "" : ": " + detail));
+        allOk = allOk && ok;
+    };
+    std::string why;
+
+    // 1. Account ban, timed, with a reason and who made it.
+    srv.net->AddBan("u:sim-cheater", 2.0, "aimbot seen by an admin", "cheat-sim");
+    bool in = tryJoin("acct-sim-cheater", "", why);
+    step("account ban refuses the banned account", !in && why.find("account ban") != std::string::npos && why.find("aimbot") != std::string::npos && why.find("until") != std::string::npos, why);
+    in = tryJoin("acct-sim-friend", "", why);
+    step("another account on the same machine still gets in", in, why);
+    srv.net->RemoveBan("u:sim-cheater");
+    in = tryJoin("acct-sim-cheater", "", why);
+    step("after the unban the account gets in", in, why);
+
+    // 2. Address range ban (IPv4 CIDR; the simulator runs on 127.0.0.1).
+    srv.net->AddBan("ip:127.0.0.0/8", 1.0, "cheat farm on this network", "cheat-sim");
+    in = tryJoin("acct-sim-friend", "", why);
+    step("address range ban refuses everyone from that range, signed in or not", !in && why.find("address ban") != std::string::npos, why);
+    srv.net->RemoveBan("ip:127.0.0.0/8");
+    in = tryJoin("acct-sim-friend", "", why);
+    step("after the unban the address gets in", in, why);
+
+    // 3. Device ban with a fuzzy match. Made-up machines: only their salted hashes are used, like a real game's.
+    if (crypto) {
+        okayac::HardwareInfo a, aNewDisk, b;
+        a.parts = {{"machine_guid", "3f2504e0-4f89-11d3-9a0c-0305e82c3301"}, {"volume_serial", "1a2b3c4d"}, {"cpu", "GenuineIntel Sim CPU"}};
+        aNewDisk.parts = {{"machine_guid", "3f2504e0-4f89-11d3-9a0c-0305e82c3301"}, {"volume_serial", "99999999"}, {"cpu", "GenuineIntel Sim CPU"}};
+        b.parts = {{"machine_guid", "6fa459ea-ee8a-3ca4-894e-db77e160355e"}, {"volume_serial", "55aa55aa"}, {"cpu", "GenuineIntel Sim CPU"}};
+        const std::string idA = okayac::DeviceId(a, "CheatSim"), idA2 = okayac::DeviceId(aNewDisk, "CheatSim"), idB = okayac::DeviceId(b, "CheatSim");
+        srv.net->AddBan("hw:" + idA, 0.0, "wallhack", "cheat-sim");
+        in = tryJoin("acct-sim-newaccount", idA, why);
+        step("device ban refuses the machine even on a new account", !in && why.find("device ban") != std::string::npos, why);
+        in = tryJoin("acct-sim-newaccount", idA2, why);
+        step("...and after a new disk (the machine id is the same)", !in && why.find("device ban") != std::string::npos, why);
+        in = tryJoin("acct-sim-other", idB, why);
+        step("another machine with the same CPU model gets in", in, why);
+        srv.net->RemoveBan("hw:" + idA);
+        in = tryJoin("acct-sim-newaccount", idA, why);
+        step("after the unban the machine gets in", in, why);
+    } else {
+        log.push_back("skip device ban: this build has no libsodium, so there is no sealed join to carry the device id");
+    }
+
+    // 4. A ban made while the player is in the game kicks it, with the reason.
+    {
+        for (int i = 0; i < 22; ++i) srv.scene.Update(0.5f);
+        Joiner j;
+        j.Open(srv.net->ServerPort(), "acct-sim-late", "", crypto);
+        for (int i = 0; i < 300 && !j.net->Joined(); ++i) { srv.scene.Update(0.02f); j.scene.Update(0.02f); Nap(); }
+        srv.net->AddBan("u:sim-late", 0.0, "caught on replay", "cheat-sim");
+        for (int i = 0; i < 50 && !j.net->WasKicked(); ++i) { srv.scene.Update(0.02f); j.scene.Update(0.02f); Nap(); }
+        step("a ban made during play kicks the player with the reason", j.net->WasKicked() && j.net->KickReason().find("caught on replay") != std::string::npos, j.net->KickReason());
+    }
+
+    // 5. A timed ban ends by itself (three seconds here; ban times are whole seconds of the wall clock).
+    srv.net->AddBan("u:sim-timed", 3.0 / 3600.0, "three-second ban", "cheat-sim");
+    in = tryJoin("acct-sim-timed", "", why);
+    step("a timed ban refuses while it runs", !in && why.find("three-second") != std::string::npos, why);
+    Nap(3300);
+    in = tryJoin("acct-sim-timed", "", why);
+    step("...and lets the player in once it has ended", in, why);
+    return allOk;
+}
 
 std::string Summary(const Server& s, const Rogue& r) {
     std::map<std::string, int> kinds;
@@ -221,24 +334,14 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
         { std::error_code ec; fs::remove_all(sdir, ec); fs::create_directories(sdir, ec); }
         say(std::string("\n[") + sc.name + "] the rogue " + sc.what);
 
-        if (res.name == "macro") {
-            // Scripted into the detector: a real macro needs a player pawn and the game's input path.
-            Server s;
-            if (!s.Open(rules, sdir)) { res.how = "server did not start: " + s.lastError; report.results.push_back(res); say("    FAILED: " + res.how); continue; }
-            s.net->anticheat.ApplyDetectSettings();
-            CheatDetector& d = s.net->anticheat.detector;
-            d.NoteJoin(9, 0.0);
-            for (int i = 0; i < 30; ++i) d.OnPress(9, 0, 10.0 + i * 0.25, 10.0 + i * 0.25);
-            res.caught = d.Count(9, DetectKind::InputRegularity) > 0;
-            res.how = res.caught ? "input_regularity x" + std::to_string(d.Count(9, DetectKind::InputRegularity)) + ", risk " + std::to_string((int)d.Risk(9)) : "nothing";
-            // A hand: the same button at 250 ms on average, give or take 60 ms.
-            CheatDetector h; h.settings = d.settings; h.NoteJoin(1, 0.0);
-            std::mt19937 g(7); std::uniform_real_distribution<double> j(-0.06, 0.06);
-            double t = 10.0;
-            for (int i = 0; i < 60; ++i) { t += 0.25 + j(g); h.OnPress(1, 0, t, t); }
-            res.honestHarmed = h.Count(1, DetectKind::InputRegularity) > 0;
+        if (res.name == "bans") {
+            std::vector<std::string> lines;
+            res.caught = RunBansScenario(rules, sdir, lines);
+            int okN = 0, failN = 0;
+            for (const auto& l : lines) { say("    " + l); if (l.rfind("ok", 0) == 0) ++okN; else if (l.rfind("FAIL", 0) == 0) ++failN; }
+            res.how = std::to_string(okN) + " ban step(s) behaved" + (failN ? ", " + std::to_string(failN) + " did not" : std::string());
             report.results.push_back(res);
-            say(std::string("    ") + (res.caught ? "CAUGHT" : "MISSED") + ": " + res.how + (res.honestHarmed ? "   (but a human-like presser was flagged too)" : "   (a human-like presser was left alone)"));
+            say(std::string("    ") + (res.caught ? "CAUGHT" : "MISSED") + ": " + res.how + "; the ban file is " + sdir + "/okay_bans.txt");
             continue;
         }
 
@@ -247,6 +350,10 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
         if (banScenario) r2 += "banAfterKicks 1\n";
         auto srv = std::make_unique<Server>();
         if (!srv->Open(r2, sdir)) { res.how = "server did not start: " + srv->lastError; report.results.push_back(res); say("    FAILED: " + res.how); continue; }
+        if (res.name == "macro") {   // the input path: the server moves players from their input packets, 20 ticks a second
+            srv->net->authoritativeMovement = true;
+            srv->net->netTickRate = 20.0f;
+        }
         Honest honest;
         Rogue rogue;
         if (!honest.Open(srv->net->ServerPort()) || !rogue.Open(srv->net->ServerPort())) { res.how = "couldn't open sockets"; report.results.push_back(res); say("    FAILED: " + res.how); continue; }
@@ -278,14 +385,61 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
             pump(5);
         } else if (res.name == "hitclaim") {
             for (int i = 0; i < 20 && !rogue.kicked; ++i) { rogue.Msg("__hit", "1|plasma_cannon_9000|0|0 0 0|1 0 0"); pump(2); }
+        } else if (res.name == "macro") {
+            // Real input packets (InputCmd), the way a game with server-authoritative movement sends them: one per server
+            // tick for the rogue's own player object, with the Use button pressed every 5th tick (250 ms) exactly. The
+            // server times each press on the input's own tick, as it does for every player. (The player object is made
+            // on the server here; in a game the player's spawn makes it.)
+            const std::string pawn = "sp/" + std::to_string(rogue.id) + "/1";
+            GameObject* body = srv->scene.CreateGameObject("RoguePawn");
+            srv->net->RegisterSync(pawn, body->transform, false);
+            std::uint32_t lastTick = 0, seq = 0;
+            int presses = 0;
+            for (int f = 0; f < 2000 && presses < 30 && !rogue.kicked; ++f) {
+                const std::uint32_t t = srv->net->NetTick();
+                if (t != lastTick) {
+                    // One command per server tick, as a game sends them (several ticks can pass in one frame).
+                    const std::uint32_t from = lastTick == 0 ? t : lastTick + 1;
+                    const std::uint8_t n = (std::uint8_t)std::min<std::uint32_t>(8, t - from + 1);
+                    net::Packet p(kInputCmd);
+                    p.Write(pawn); p.Write(n);
+                    for (std::uint32_t tk = t + 1 - n; tk <= t; ++tk) {
+                        const bool press = tk % 5 == 0;
+                        p.Write(tk); p.Write(++seq);
+                        p.Write(0.0f); p.Write(0.0f); p.Write(0.0f); p.Write(0.0f);
+                        p.Write(std::uint32_t(0)); p.Write(std::uint32_t(press ? (1u << 6) : 0u));   // bit 6 = Use
+                        if (press) ++presses;
+                    }
+                    rogue.Send(p);
+                    lastTick = t;
+                }
+                // A position packet about once a second keeps the connection alive, as a real client's does
+                // (with authoritative movement the server only takes it as a sign of life).
+                if (f % 25 == 0) rogue.Move(0.0f, 0.0f, 0.0f);
+                pump(1);
+            }
+            pump(20);
+            const CheatDetector& d = srv->net->anticheat.detector;
+            const int n = d.Count(rogue.id, DetectKind::InputRegularity);
+            // A hand next to it, in the detector alone: the same button at 250 ms on average, give or take 60 ms.
+            CheatDetector h; h.settings = d.settings; h.NoteJoin(1, 0.0);
+            std::mt19937 g(7); std::uniform_real_distribution<double> j(-0.06, 0.06);
+            double tt = 10.0;
+            for (int i = 0; i < 60; ++i) { tt += 0.25 + j(g); h.OnPress(1, 0, tt, tt); }
+            const bool handFlagged = h.Count(1, DetectKind::InputRegularity) > 0;
+            say(std::string("    ") + std::to_string(presses) + " presses sent as input packets; input_regularity x" + std::to_string(n) +
+                (handFlagged ? "; a human-like presser was flagged too (HARMED)" : "; a human-like presser was left alone"));
+            if (handFlagged) res.honestHarmed = true;
         } else if (banScenario) {
             float x = 0.0f;
             for (int i = 0; i < 400 && !rogue.kicked; ++i) { x += 5.0f; rogue.Move(x, 0.0f, 0.0f); pump(1); }
         }
         pump(10);
         res.caught = rogue.kicked || !srv->reports.empty() || !srv->evidence.empty() || srv->net->HitsRefused() > 0;
+        if (res.name == "macro")   // only the macro check counts here (not, say, a move correction)
+            res.caught = srv->net->anticheat.detector.Count(rogue.id, DetectKind::InputRegularity) > 0;
         res.how = Summary(*srv, rogue);
-        res.honestHarmed = honest.net->WasKicked() || !honest.net->Joined();
+        res.honestHarmed = res.honestHarmed || honest.net->WasKicked() || !honest.net->Joined();
         say(std::string("    ") + (res.caught ? "CAUGHT" : "MISSED") + ": " + res.how);
         say(std::string("    the normal client next to it: ") + (res.honestHarmed ? "HARMED (kicked or dropped)" : "untouched, still playing"));
 

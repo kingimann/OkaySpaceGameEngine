@@ -1,83 +1,168 @@
-// okay-link: a small MSVC-style linker driver.
-// /OUT:  /ENTRY:  /SUBSYSTEM:  /LIBPATH:  and object or .lib paths.
+// okay-link (OkayLink): our own linker, with link.exe's command line. The options are the ones Microsoft documents
+// for link.exe ("MSVC linker options"); docs/platform/okaylink.md lists what each does here.
+//   okay-link [options] files... [@response-file]
+// Files are COFF objects (.obj, .o: from cl.exe, MinGW gcc or okay-cl) and archives (.lib, .a: Microsoft's or GNU's,
+// static or import libraries). Libraries named without a path are looked for in /LIBPATH: directories and then in
+// the directories of the LIB environment variable, as link.exe does.
 
 #include "okayms/archive.hpp"
 #include "okayms/file_io.hpp"
+#include "okayms/implib.hpp"
 #include "okayms/link.hpp"
 
 #include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
 namespace {
 
 using okayms::file_exists;
+using okayms::lower_ascii;
 using okayms::read_file;
 using okayms::write_file;
 
-std::string lower_copy(std::string text) {
-    for (char& c : text) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return text;
+void fail(const std::string& message) {
+    // Each line of a long message (the list of undefined symbols) gets the tool's name, like link.exe's LNK lines.
+    std::istringstream lines(message);
+    std::string line;
+    while (std::getline(lines, line)) std::cerr << "okay-link: " << line << "\n";
 }
 
-void fail(const std::string& message) {
-    std::cerr << "okay-link: " << message << "\n";
+// The words of a response file (@file): blanks separate them, double quotes group one.
+bool read_response(const std::string& path, std::vector<std::string>* out) {
+    std::string error;
+    const std::vector<uint8_t> bytes = read_file(path, &error);
+    if (!error.empty()) return false;
+    std::string word;
+    bool quoted = false;
+    bool any = false;
+    for (uint8_t byte : bytes) {
+        const char c = static_cast<char>(byte);
+        if (c == '"') {
+            quoted = !quoted;
+            any = true;
+        } else if (!quoted && std::isspace(static_cast<unsigned char>(c))) {
+            if (any) out->push_back(word);
+            word.clear();
+            any = false;
+        } else {
+            word.push_back(c);
+            any = true;
+        }
+    }
+    if (any) out->push_back(word);
+    return true;
+}
+
+bool parse_number(const std::string& text, uint64_t* out) {
+    char* end = nullptr;
+    const unsigned long long value = std::strtoull(text.c_str(), &end, 0);
+    if (end == text.c_str() || *end != '\0') return false;
+    *out = value;
+    return true;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     okayms::LinkOptions options;
+    options.entry.clear();  // no /ENTRY: chosen by the linker (link.exe's defaults)
     std::vector<std::string> inputs;
     std::vector<std::string> libpaths;
     std::string out_path;
     std::string map_path;
+    std::string def_path;
+    std::string implib_path;
+    bool want_map = false;
     bool have_out = false;
+    std::string verbose_text;
+    std::string warning_text;
 
+    std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
+        if (!arg.empty() && arg[0] == '@') {
+            if (!read_response(arg.substr(1), &args)) {
+                fail("cannot read response file " + arg.substr(1));
+                return 1;
+            }
+        } else {
+            args.push_back(arg);
+        }
+    }
+
+    for (const std::string& arg : args) {
         if (arg.empty()) continue;
         // A path that exists is an input, even when it starts with '/'.
-        // Flags are the ones that are not files: /OUT: /ENTRY: /SUBSYSTEM: /LIBPATH:.
         if ((arg[0] != '/' && arg[0] != '-') || file_exists(arg)) {
             inputs.push_back(arg);
             continue;
         }
         std::string body = arg;
         while (!body.empty() && (body[0] == '/' || body[0] == '-')) body.erase(body.begin());
-        if (lower_copy(body) == "dll") {
+        const std::string flag = lower_ascii(body);
+        if (flag == "dll") {
             options.dll = true;
             if (options.image_base == 0x140000000ULL) options.image_base = 0x180000000ULL;
             continue;
         }
-        if (lower_copy(body) == "debug") {
-            options.debug = true;
+        if (flag == "debug" || flag.compare(0, 6, "debug:") == 0) {
+            options.debug = lower_ascii(body.substr(flag.size() > 5 ? 6 : 5)) != "none";
             continue;
         }
+        if (flag == "verbose" || flag.compare(0, 8, "verbose:") == 0) {
+            options.verbose = &verbose_text;
+            continue;
+        }
+        if (flag == "noentry") {
+            options.no_entry = true;
+            continue;
+        }
+        if (flag == "nodefaultlib") {
+            options.no_default_libraries = true;
+            continue;
+        }
+        if (flag == "map") {
+            want_map = true;
+            continue;
+        }
+        // Accepted and not needed here: OkayLink always writes what these ask for, or the setting has no effect on
+        // what it writes yet (docs/platform/okaylink.md, "Command line").
+        static const char* const accepted[] = {"nologo",      "incremental:no", "incremental", "opt:ref",
+                                               "opt:icf",     "opt:noref",      "opt:noicf",   "dynamicbase",
+                                               "nxcompat",    "largeaddressaware", "release",  "manifest:no",
+                                               "manifest",    "machine:x64",    "machine:amd64", "errorreport:none",
+                                               "errorreport:prompt", "errorreport:queue", "errorreport:send", "time",
+                                               "highentropyva", "tsaware", "guard:no", "nocoffgrpinfo", "wx:no",
+                                               "fixed:no", "allowisolation"};
+        bool known = false;
+        for (const char* name : accepted) known = known || flag == name;
+        if (known) continue;
         const size_t colon = body.find(':');
         if (colon == std::string::npos) {
-            fail("flag needs a value: " + arg);
+            fail("unknown flag: " + arg);
             return 1;
         }
-        const std::string key = lower_copy(body.substr(0, colon));
+        const std::string key = flag.substr(0, colon);
         const std::string value = body.substr(colon + 1);
         if (value.empty()) {
             fail("flag needs a value: " + arg);
             return 1;
         }
+        uint64_t number = 0;
         if (key == "out") {
             out_path = value;
             have_out = true;
         } else if (key == "entry") {
             options.entry = value;
         } else if (key == "subsystem") {
-            const std::string sub = lower_copy(value);
+            const std::string sub = lower_ascii(value.substr(0, value.find(',')));
             if (sub == "console") options.subsystem = okayms::kSubsystemConsole;
             else if (sub == "windows") options.subsystem = okayms::kSubsystemWindowsGui;
             else {
@@ -88,10 +173,37 @@ int main(int argc, char** argv) {
             libpaths.push_back(value);
         } else if (key == "map") {
             map_path = value;
+            want_map = true;
         } else if (key == "export") {
             options.exports.push_back(value);
-            options.dll = true;
-            if (options.image_base == 0x140000000ULL) options.image_base = 0x180000000ULL;
+        } else if (key == "def") {
+            def_path = value;
+        } else if (key == "implib") {
+            implib_path = value;
+        } else if (key == "include") {
+            options.includes.push_back(value);
+        } else if (key == "nodefaultlib") {
+            options.no_default_library.push_back(value);
+        } else if (key == "defaultlib") {
+            inputs.push_back(value.find('.') == std::string::npos ? value + ".lib" : value);
+        } else if (key == "alternatename" && value.find('=') != std::string::npos) {
+            options.alternate_names.push_back({value.substr(0, value.find('=')), value.substr(value.find('=') + 1)});
+        } else if (key == "base" && parse_number(value, &number)) {
+            options.image_base = number;
+        } else if (key == "stack" && parse_number(value.substr(0, value.find(',')), &number)) {
+            options.stack_reserve = number;
+        } else if (key == "heap" && parse_number(value.substr(0, value.find(',')), &number)) {
+            options.heap_reserve = number;
+        } else if (key == "machine") {
+            const std::string machine = lower_ascii(value);
+            if (machine != "x64" && machine != "amd64") {
+                fail("only /MACHINE:X64 is supported (ARM64 is planned)");
+                return 1;
+            }
+        } else if (key == "version" || key == "pdb" || key == "pdbaltpath" || key == "manifestfile" ||
+                   key == "manifestuac" || key == "ignore" || key == "natvis" || key == "ltcg" || key == "guard" ||
+                   key == "opt" || key == "debugtype" || key == "filealign" || key == "merge" || key == "cetcompat") {
+            // Accepted; no effect yet (docs/platform/okaylink.md lists them).
         } else {
             fail("unknown flag: " + arg);
             return 1;
@@ -104,6 +216,43 @@ int main(int argc, char** argv) {
     if (inputs.empty()) {
         fail("no input files");
         return 1;
+    }
+    // LIB, like link.exe: more directories for libraries named without a path (and for /DEFAULTLIB).
+    if (const char* lib_env = std::getenv("LIB")) {
+        std::string list = lib_env;
+        size_t start = 0;
+        while (start <= list.size()) {
+            const size_t sep = list.find(';', start);
+            const std::string dir = list.substr(start, sep == std::string::npos ? std::string::npos : sep - start);
+            if (!dir.empty()) libpaths.push_back(dir);
+            if (sep == std::string::npos) break;
+            start = sep + 1;
+        }
+    }
+    options.library_paths = libpaths;
+
+    if (!def_path.empty()) {
+        std::string error;
+        const std::vector<uint8_t> bytes = read_file(def_path, &error);
+        if (!error.empty()) {
+            fail(error);
+            return 1;
+        }
+        const auto def = okayms::parse_def(std::string(bytes.begin(), bytes.end()));
+        if (!def.ok()) {
+            fail(def_path + ": " + def.error);
+            return 1;
+        }
+        if (!def.value.library.empty()) options.image_name = def.value.library;
+        for (const okayms::DefExport& e : def.value.exports) {
+            std::string spec = e.name;
+            if (!e.internal.empty() && e.internal != e.name) spec += "=" + e.internal;
+            if (e.ordinal != 0) spec += ",@" + std::to_string(e.ordinal);
+            if (e.noname) spec += ",NONAME";
+            if (e.data) spec += ",DATA";
+            if (e.is_private) spec += ",PRIVATE";
+            options.exports.push_back(spec);
+        }
     }
 
     std::vector<okayms::ObjectFile> objects;
@@ -138,6 +287,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             libraries.push_back(archive.value);
+            libraries.back().path = path;
         } else {
             const auto object = okayms::read_coff(bytes.data(), bytes.size());
             if (!object.ok()) {
@@ -145,16 +295,30 @@ int main(int argc, char** argv) {
                 return 1;
             }
             objects.push_back(object.value);
+            objects.back().origin = path;
         }
     }
 
     if (options.image_name.empty()) {
-        const size_t slash = out_path.find_last_of('/');
+        const size_t slash = out_path.find_last_of("/\\");
         options.image_name = slash == std::string::npos ? out_path : out_path.substr(slash + 1);
     }
+    if (want_map && map_path.empty()) {
+        const size_t dot = out_path.find_last_of('.');
+        map_path = (dot == std::string::npos ? out_path : out_path.substr(0, dot)) + ".map";
+    }
+    options.warnings = &warning_text;
+    std::vector<std::string> linked_exports;
+    options.exports_out = &linked_exports;
     std::string map_text;
     const auto image = okayms::link_with_libraries(std::move(objects), libraries, options,
                                                    map_path.empty() ? nullptr : &map_text);
+    if (!verbose_text.empty()) std::cout << verbose_text;
+    if (!warning_text.empty()) {
+        std::istringstream lines(warning_text);
+        std::string line;
+        while (std::getline(lines, line)) std::cerr << "okay-link: warning: " << line << "\n";
+    }
     if (!image.ok()) {
         fail(image.error);
         return 1;
@@ -171,6 +335,37 @@ int main(int argc, char** argv) {
             return 1;
         }
         map_out << map_text;
+    }
+    // An import library for the exports, as link.exe writes one (/IMPLIB:, or the output name with .lib for a DLL).
+    if (!linked_exports.empty() && (options.dll || !implib_path.empty())) {
+        if (implib_path.empty()) {
+            const size_t dot = out_path.find_last_of('.');
+            implib_path = (dot == std::string::npos ? out_path : out_path.substr(0, dot)) + ".lib";
+        }
+        okayms::DefFile def;
+        def.library = options.image_name;
+        for (const std::string& spec : linked_exports) {
+            okayms::DefExport e;
+            const std::string head = spec.substr(0, spec.find(','));
+            e.name = head.substr(0, head.find('='));
+            const std::string rest = lower_ascii(spec.find(',') == std::string::npos ? std::string() : spec.substr(spec.find(',')));
+            e.data = rest.find(",data") != std::string::npos;
+            e.noname = rest.find(",noname") != std::string::npos;
+            e.is_private = rest.find(",private") != std::string::npos;
+            const size_t at = rest.find(",@");
+            if (at != std::string::npos) e.ordinal = static_cast<uint16_t>(std::atoi(rest.c_str() + at + 2));
+            def.exports.push_back(e);
+        }
+        const auto lib = okayms::make_import_library(def);
+        if (!lib.ok()) {
+            fail("import library: " + lib.error);
+            return 1;
+        }
+        const auto bytes = okayms::write_archive(lib.value);
+        if (!bytes.ok() || !write_file(implib_path, bytes.value, &error)) {
+            fail("cannot write " + implib_path);
+            return 1;
+        }
     }
     return 0;
 }

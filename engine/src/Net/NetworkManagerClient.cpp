@@ -110,8 +110,12 @@ void NetworkManager::ClientTick(float dt) {
             if (m_keyed) p.Write(kJoinVersion);
             // Live Updates: our versions, after the resume token (0 when we have none, so a server reads them in place).
             const std::string live = netlive::Line(EffectiveLiveVersions());
-            if (m_resumeToken || !live.empty()) WriteU64(p, m_resumeToken);   // rejoining: take our old state back
-            if (!live.empty()) p.Write(live);
+            // The device id (bans, docs/online/anticheat.md "Bans: account, address, device") goes last and only in a
+            // sealed join: it is encrypted under the key exchange, never sent in the clear. An older server ignores it.
+            const bool sendDevice = m_keyed && !deviceId.empty() && deviceId.size() <= 128;
+            if (m_resumeToken || !live.empty() || sendDevice) WriteU64(p, m_resumeToken);   // rejoining: take our old state back
+            if (!live.empty() || sendDevice) p.Write(live);
+            if (sendDevice) p.Write(deviceId);
             // Step 2 of the sealed join goes encrypted; the plaintext Join is pre-handshake.
             SendDatagram(m_serverEp, p.Data(), p.Size(), /*allowEncrypt=*/m_keyed);
             m_joinTimer = 0.5f;

@@ -34,12 +34,7 @@ int main() {
     const std::string runner = OwnRunnerPath();
     CHECK(tally, !runner.empty());
     Shell("rm -rf " + kDir + " && mkdir -p " + kDir);
-    // A display number nobody uses (no X lock file).
-    int display = 91;
-    while (display < 120 && access(("/tmp/.X" + std::to_string(display) + "-lock").c_str(), F_OK) == 0) ++display;
-    const std::string disp = ":" + std::to_string(display);
-    Shell("Xvfb " + disp + " -screen 0 1280x800x24 +extension GLX +render >" + kDir + "/xvfb.log 2>&1 & echo $! >" + kDir + "/xvfb.pid");
-    for (int i = 0; i < 50 && access(("/tmp/.X11-unix/X" + std::to_string(display)).c_str(), F_OK) != 0; ++i) usleep(100000);
+    const std::string disp = StartXvfb(kDir, "1280x800x24");
 
     int tests = 1;
     const std::string exe = kDir + "/desktop.exe";
@@ -54,6 +49,6 @@ int main() {
         if (rc != 0) std::fprintf(stderr, "  desktop.exe exit %d:\n%s%s", rc, out.c_str(), Slurp(kDir + "/desktop.err").c_str());
         else std::printf("%s", out.c_str());
     }
-    Shell("kill $(cat " + kDir + "/xvfb.pid) 2>/dev/null");
+    StopXvfb(kDir);
     return tally.finish(tests);
 }

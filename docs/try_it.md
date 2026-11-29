@@ -92,6 +92,7 @@ release job or the installer build for this change.
 | 16 | Main menu bar clean-up: one Examples, Edit clipboard commands, GameObject categories, View, Help | The bar at the top of `Tools\OkayEngine.exe` | New in this change; see section 16 for what was and was not seen |
 | 17 | Hierarchy right-click menus: Create Child with every category, Add Component, Select Same Type, "Delete 3 Objects" | Right-click in the Hierarchy panel of `Tools\OkayEngine.exe` | New in this change; see section 17 |
 | 87 | Project upgrade and saving fixes | Launcher project cards; File > Project Upgrade...; example `examples\old_project` | Tested headless (project_version, project_upgrade, project_state); the launcher and editor windows not run, Windows not run |
+| ac-bans | Anti-cheat: account, address (IP, CIDR) and device bans, with reason and end time; ban and unban tool | `OkaySpacePlayer.exe --server --cheat-sim-only bans --log bans.txt`, and `--server --ban` / `--unban` / `--bans` (Tools folder) | New 2026-11-29; tested headless on Linux over loopback; Windows, a real network and the Supabase part unverified |
 | ac-cheat-sim | Anti-cheat: watch the server catch a cheater (cheat simulator), ban list, audit log | `OkaySpacePlayer.exe --server --cheat-sim --log cheat_sim.txt` (Tools folder), then open the log | New in this change; tested headless on Linux over loopback; Windows and a real network unverified |
 | active-ragdoll | Active Ragdoll: a character that keeps its balance, stumbles, falls, braces and gets up | Editor: File > Open `examples\active_ragdoll\active_ragdoll.okayscene`, press Play, keys J L U O I F E T G K R P; Add Component > Active Ragdoll | Tests pass on Linux (`active_ragdoll`); the editor and the example were not run on Windows or on a screen |
 | audio-slow-frames | Sound stays smooth at a low frame rate (bug fix) | Built game: Build Settings > Display > Frame rate cap > Custom 5; editor: View > Rendering > Frame rate limit > 5 FPS; scene `examples\spatial_audio` | New in this change; tested headless on Linux only, not heard on a real speaker |
@@ -138,6 +139,7 @@ release job or the installer build for this change.
 | 15 | One shared inflate (zlib/gzip) decoder: PNG, `.blend`, FBX, `.x`, `.zgl`, 3MF/AMF, HTTP gzip | open a PNG texture; `examples\own_readers\cube_gzip.blend`, `cube_compressed_arrays.fbx` | PNG always on; the readers need their switch; HTTP gzip is Linux only |
 | 15b | Blender reader applies Mirror and Subdivision Surface modifiers (off by default, like the reader) | `OKAY_OWN_BLEND=1`, `examples\own_readers\mirror_subdiv_box.blend` | Tests only (Linux); not run in a Windows editor |
 | 15c | Blender reader: Subdivision Surface options of Blender 2.9+ (UV Smooth, Boundary Smooth keep corners, limit surface, creases by DeRose's rules) | `OKAY_OWN_BLEND=1`, `examples\own_readers\subsurf_options_42.blend` | Tests only (Linux); synthetic file, not written by Blender |
+| okaylink | OkayLink, our own linker (`okay-link`): links MinGW and MSVC objects into Windows EXEs and DLLs | **not in the release** (a developer tool); from a checkout on Linux, see below | Verified here on Linux under Wine and okay-winrun; the link.exe comparison job has not run yet |
 | ci1 | CI and release speed-up: how to tell it worked | GitHub Actions (not in the Windows release) | Unverified until a real CI run |
 
 ---
@@ -1516,10 +1518,64 @@ have, so the page and the clipboard line were not seen. The software renderer wa
 
 **Status.** The version logic is covered by tests that run on the build machine (`test_project_version`, `test_project_upgrade`, `test_project_state`). The launcher and editor windows were not run here and Windows was not run: unverified.
 
+## ac-bans. Anti-cheat: account, address and device bans
+
+What this is: a game server can now ban an **account**, an **address or address range** (IPv4 or IPv6, like
+`198.51.100.0/24`) and a **device** (a machine, found again even after a new disk, on any account). Each ban has a
+reason, who made it and an end time (or none). A banned player is refused with the kind, the reason and the end. The
+device id is made of salted one-way hashes on the player's PC (never the raw serial numbers) and travels only inside the
+encrypted join. Details: `docs/online/anticheat.md`, "Bans: account, address, device".
+
+**1. Watch every kind of ban work (about 30 seconds, nothing leaves your PC).**
+
+1. Open a Command Prompt in the release's `Tools` folder (next to `OkaySpacePlayer.exe`).
+2. Run: `OkaySpacePlayer.exe --server --cheat-sim-only bans --log bans.txt`
+3. Open `bans.txt`. Under `[bans]` you should see these lines, each starting with `ok`:
+   - `account ban refuses the banned account: banned from this server (account ban: aimbot seen by an admin; until ...)`
+   - `another account on the same machine still gets in`, `after the unban the account gets in`
+   - `address range ban refuses everyone from that range, signed in or not: ... (address ban: cheat farm on this network; until ...)`
+   - `device ban refuses the machine even on a new account`, `...and after a new disk (the machine id is the same)`,
+     `another machine with the same CPU model gets in`, `after the unban the machine gets in`
+   - `a ban made during play kicks the player with the reason: ... caught on replay ...`
+   - `a timed ban refuses while it runs`, `...and lets the player in once it has ended`
+   and then `CAUGHT: 12 ban step(s) behaved` and `Result: 1 of 1 cheats caught ... YES`.
+4. The ban file it wrote is named on that line (`.../bans/okay_bans.txt` in a new folder in your temp folder): open it
+   to see what a ban line looks like (identity, made, ends, reason, by).
+
+**2. Ban and unban with the tool (a real server's ban file).**
+
+In the `Tools` folder (or wherever your dedicated server runs; the file is `okay_bans.txt` there):
+
+1. `OkaySpacePlayer.exe --server --ban ip:198.51.100.0/24 --reason "cheat farm" --by me --log out.txt`
+   `out.txt` says `[bans] address ban ip:198.51.100.0/24: until <a week from now>, reason "cheat farm", by me (okay_bans.txt)`.
+   An address ban is timed (7 days) unless you add `--hours 0`; ranges wider than /8 (IPv4) or /16 (IPv6) are refused.
+2. `OkaySpacePlayer.exe --server --ban u:some-account-id --hours 2 --reason "aimbot" --log out.txt` (an account ban for 2 hours).
+3. `OkaySpacePlayer.exe --server --bans --log out.txt` lists both, with their kind, end, who made them and why.
+4. `OkaySpacePlayer.exe --server --unban ip:198.51.100.0/24 --log out.txt` lifts one; `--bans` again shows it gone.
+5. On a running dedicated server with the anti-cheat on (`--anticheat rules.okayac`), every player who joins is printed
+   in its log as `anti-cheat: client 3 can be banned by: u:<account>  ip:<address>  hw:<device id>`. Copy one of those
+   into `--ban` from a second Command Prompt in the same folder: within about 2 seconds the player is kicked with
+   `banned from this server (... ban: <reason>; until ...)`, and is refused if they join again. (The `hw:` part appears
+   only when the game joined with encryption on.)
+
+**3. Platform-wide bans (the owner's step first).** For bans the session-ticket service enforces across every server,
+the owner runs `docs/sql/anticheat_bans.sql` in the Supabase SQL editor (after `anticheat.sql`), then deploys the
+`session-ticket` function again. Admins then add address bans to `ac_ip_bans` and device bans (`hw_parts`) to `ac_bans`
+in the SQL editor; the launcher has no form for those yet.
+
+**What is verified.** `anticheat_hard` (every kind blocks, ends and lifts; IPv4 and IPv6 ranges; the fuzzy device match;
+the `--ban` tool; a live server rereading the file and kicking), `anticheat_backend` (no raw hardware value in a device
+id or in the request to the ticket service; ids differ per game), the simulator's `bans` step, `anticheat_sql`
+(`anticheat_bans.sql` on a local Postgres 16) and `bans_test.ts` (Node 22). All on Linux over loopback.
+**Unverified:** nothing ran on Windows (the Windows machine id and volume serial reading is the existing code, not run
+here); no real network; the SQL never ran on the real Supabase project and the updated Edge function was not deployed or
+run on Deno (only its plain helpers were tested on Node). The game server speaks IPv4, so IPv6 bans matter at the
+ticket service.
+
 ## ac-cheat-sim. Anti-cheat: watch the server catch a cheater (cheat simulator)
 
 What this is: a self-test of the server's anti-cheat. It starts a server on your own machine (nothing goes on the
-network) and a fake "cheating" client, and the cheating client does eight things a modified game would do. You read what
+network) and a fake "cheating" client, and the cheating client does nine things a modified game would do (the ninth, `bans`, is the account, address and device bans: see `ac-bans`). You read what
 the server did. Details: `docs/online/anticheat.md` ("The cheat simulator"), the status table: `docs/online/anticheat.md`.
 
 **How to try it (Windows release).**
@@ -1527,12 +1583,12 @@ the server did. Details: `docs/online/anticheat.md` ("The cheat simulator"), the
 1. Open a Command Prompt in the `Tools` folder of the release (next to `OkaySpacePlayer.exe`).
 2. Run: `OkaySpacePlayer.exe --server --cheat-sim --log cheat_sim.txt`
    (The Windows player has no console window, so the output goes to the file. It needs no game and no scene.)
-3. Wait about a minute. Open `cheat_sim.txt`. You should see eight blocks like
+3. Wait about a minute and a half. Open `cheat_sim.txt`. You should see nine blocks like
    `[speed] the rogue moves 60 units a second where 8 is the limit` followed by `CAUGHT: ...` and
    `the normal client next to it: untouched, still playing`.
 4. Near the end you should see the ban list (a line starting `a:2130706433`), the audit log (lines like
    `2026-11-16T18:31:28Z ban who=3fa9c21b07 ...`; check that no name and no address appears in it) and the last line
-   `Result: 8 of 8 cheats caught, normal players left alone: YES. The server's anti-cheat works.`
+   `Result: 9 of 9 cheats caught, normal players left alone: YES. The server's anti-cheat works.`
 5. To run only some steps: `OkaySpacePlayer.exe --server --cheat-sim-only speed,flood --log cheat_sim.txt`, or set the
    environment variable `OKAY_CHEAT_SIM=speed,flood` and run `OkaySpacePlayer.exe --server --log cheat_sim.txt`.
 6. The files the run wrote are in a new folder named in the first line of the log (`okay_cheatsim_...` in your temp folder).
@@ -1542,9 +1598,9 @@ the server did. Details: `docs/online/anticheat.md` ("The cheat simulator"), the
    folder. `--no-ban-file` and `--no-audit-log` turn them off. A real cheater who gets kicked 3 times, or whose risk
    score passes `detect.banAt`, is refused at the join with "banned from this server".
 
-**What is verified.** The test `anticheat_hard` runs the same code (all eight steps, the files, the no-personal-data check),
-on Linux over loopback. **Unverified:** nothing was run on Windows or on a real network; the `macro` step hands the button presses to the
-detector instead of sending real input packets; the simulator's packets are not encrypted.
+**What is verified.** The test `anticheat_hard` runs the same code (all nine steps, the files, the no-personal-data check),
+on Linux over loopback. **Unverified:** nothing was run on Windows or on a real network; the simulator's cheating packets are not encrypted
+(only the `bans` step uses encrypted, sealed joins). Since 2026-11-29 the `macro` step sends real input packets.
 
 ## active-ragdoll. Active Ragdoll: a character that keeps its balance, stumbles, falls, braces and gets up
 
@@ -3241,6 +3297,27 @@ against the same steps done by hand), `blend_reader`, `blend_hostile`, `blend_fi
 **Unverified:** the editor steps (no window opened), anything on Windows, and above all real Blender 2.9+ files: the field
 names and option values are from memory of Blender's file format (a `.blend` file names its fields but does not say
 what the option numbers mean) and no real file with these options was available.
+
+## okaylink. OkayLink, our own linker
+
+OkayLink (`okay-link`, part of okay-ms in `tools/okayms/`) is our own linker: it turns object files and libraries
+into Windows x64 programs and DLLs. Nothing in the release uses it: the release is still linked by MinGW's linker, and
+nothing changes for players. The guide, with what it can and cannot do yet: `docs/platform/okaylink.md`.
+
+**You cannot try it in the Windows release.** It is a developer tool, like the rest of okay-ms, and is not shipped. What
+is missing for that: a front end that MinGW's g++ can call, and linking the engine's own programs (the gap list in the
+guide). Until then it is tried from a checkout:
+
+1. On Linux with MinGW and Wine installed: `sh tools/okayms/build.sh`. Among its tests, `test_okaylink` links nine
+   programs (C, C++ exceptions, thread_local, static constructors, weak symbols, a big object, a static library, a DLL
+   with an EXE that uses it, Windows SDK imports) with both MinGW's linker and OkayLink and runs each under Wine and
+   okay-winrun. You should see lines like `cxx_exceptions under Wine: GNU ld exit 22, okay-link exit 22, output same`
+   and at the end `tests 13, checks passed 152, failed 0`.
+2. The "How to try it" section of `docs/platform/okaylink.md` links a hello-world by hand and shows `/VERBOSE`, `/MAP`
+   and `okay-pedump`.
+3. On Windows with Visual Studio: `pwsh -File tools/okayms/linkcompat/run_linkexe_compat.ps1` links the same programs
+   with link.exe and with OkayLink and compares them. The CI job "OkayLink vs link.exe (not required)" runs this on
+   main. **Not run yet** (no Windows machine here); its first results will be in that job's log.
 
 ## 7s. Sandbox fps: read where the time goes (F3) and the dig-time fix
 

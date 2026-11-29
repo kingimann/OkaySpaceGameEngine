@@ -535,6 +535,7 @@ namespace {
     std::string g_launchJoin;          // pending launcher join (consumed by the next Start)
     bool        g_launchedToJoin = false;
     std::string g_defaultToken, g_defaultName;
+    std::string g_defaultDevice;   // SetDefaultDeviceId
 }
 void NetworkManager::SetLaunchJoin(const std::string& link) {
     g_launchJoin = link;
@@ -545,6 +546,7 @@ bool NetworkManager::LaunchedToJoin() { return g_launchedToJoin; }
 void NetworkManager::SetDefaultIdentity(const std::string& token, const std::string& name) {
     g_defaultToken = token; g_defaultName = name;
 }
+void NetworkManager::SetDefaultDeviceId(const std::string& id) { g_defaultDevice = id; }
 namespace { NetworkManager::LiveVersions g_defaultLive; }
 
 namespace netlive {
@@ -598,6 +600,7 @@ bool NetworkManager::JoinByLink(const std::string& text) {
 void NetworkManager::Start() {
     if (m_authToken.empty() && !g_defaultToken.empty()) m_authToken = g_defaultToken;
     if (m_localName == "Player" && !g_defaultName.empty()) m_localName = g_defaultName;
+    if (deviceId.empty() && !g_defaultDevice.empty()) deviceId = g_defaultDevice;
     if (!startName.empty()) m_localName = startName;
     if (!startRoom.empty()) m_localRoom = startRoom;
     // Default the broadcast avatar + remote factory so auto-start works with no

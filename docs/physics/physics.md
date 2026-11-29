@@ -4,7 +4,7 @@
 >
 > **Status:** combined on 2026-11-20 from 6 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-20, paths and links against main.
+> **Last checked:** 2026-11-29 (file, function and test names against the tree; deleted solver files marked).
 
 ## Contents
 
@@ -56,7 +56,8 @@ What Improved does, in plain words:
 Written from: sequential impulses (projected Gauss-Seidel on the contact constraints, impulses accumulated and clamped, warm starting),
 Sutherland-Hodgman clipping of the incident box face against the reference face (C. Ericson, Real-Time Collision Detection, 2005, chapter 5),
 inertia of simple solids from any mechanics textbook, the parallel-axis theorem and union-find for sleeping groups. No code was taken
-from another engine. Files: `Physics/ContactSolver.hpp`, `Physics/BoxManifold.hpp`, `engine/src/Physics/Physics3DImproved.inl`.
+from another engine. Files: `Physics/ContactSolver.hpp`, `Physics/BoxManifold.hpp`, `engine/src/Physics/Physics3DImproved.inl`
+(all three deleted on 2026-11-23; the core in `engine/src/Physics/Core/` replaced them, see `physics_core.md`).
 
 **2D:** since 2026-11-24 the 2D step runs on our own physics core, the solver 3D uses (`docs/physics/physics_core.md`, section "2D on the core").
 The quality setting is still saved for 2D and changes nothing.
@@ -252,6 +253,10 @@ Existing physics tests were re-run against this branch's `Physics3D.cpp` (physic
 hinge3d, nan, ragdoll, vehicle, destructible, player_controller, character_feel, guided_vehicles, callback_removal, queries_ext, explode, script_physics): see the report.
 
 ### What each new file was written from
+
+> **Outdated (2026-11-23):** the sliced solve (`ScaleIterations`, `SortBottomUp`), the sweep (`SweepBodyBy`) and the
+> joint pass in `StepSlice` were deleted with the Classic and Improved steps; the physics core does this work now
+> (`physics_core.md`, "What was replaced"). The material, surface and toy files below still exist.
 
 (Rule 19a: nothing is copied from another engine.)
 
@@ -658,7 +663,7 @@ Everything below is gated by one scene setting, **Physics quality** (Classic or 
 |---|---|
 | `Physics/PhysicsMaterial.hpp` | the plain idea that a contact needs one friction and one bounce number; the combine rules are the usual four (average, smaller, larger, product) |
 | `Physics/PhysicsQuality.hpp` | this engine's own setting |
-| `Physics/ContactSolver.hpp`, `Physics/BoxManifold.hpp`, `Physics/Physics3DImproved.inl` (`Physics2DSolver` is not written yet) | sequential impulses (projected Gauss-Seidel on the contact constraints, accumulated impulses clamped, warm starting), the box-face clipping idea from *Real-Time Collision Detection* (C. Ericson, 2005, chapter 5: Sutherland-Hodgman clipping of the incident face against the reference face's side planes), rigid body inertia of boxes, spheres, cylinders and capsules from any mechanics textbook, the parallel-axis theorem for compound bodies, union-find for groups of touching bodies |
+| `Physics/ContactSolver.hpp`, `Physics/BoxManifold.hpp`, `Physics/Physics3DImproved.inl` (all deleted on 2026-11-23, replaced by the core in `engine/src/Physics/Core/`; `Physics2DSolver` was never written: 2D runs on the core) | sequential impulses (projected Gauss-Seidel on the contact constraints, accumulated impulses clamped, warm starting), the box-face clipping idea from *Real-Time Collision Detection* (C. Ericson, 2005, chapter 5: Sutherland-Hodgman clipping of the incident face against the reference face's side planes), rigid body inertia of boxes, spheres, cylinders and capsules from any mechanics textbook, the parallel-axis theorem for compound bodies, union-find for groups of touching bodies |
 | spring change | the standard damped harmonic oscillator solved implicitly: the constraint's softness (gamma) and bias come from stiffness k, damping c and the step h as gamma = 1/(h(c + hk)), beta = hk/(c + hk) |
 | `Physics/DebrisPool.hpp`, `Components/DebrisEmitter.hpp` | this engine's `ObjectPool`, `Rigidbody3D` and `Scene`: a capped list of pooled boxes with an age, a sleep timer and a shrink at the end |
 | Slider joint | the textbook prismatic constraint: remove the relative motion across the axis (position and speed), clamp the travel to the limits, drive the speed along the axis with a force-limited motor |

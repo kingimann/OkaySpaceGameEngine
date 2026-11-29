@@ -4,7 +4,7 @@
 >
 > **Status:** index, made 2026-11-20 when the docs were sorted into folders. Back to the [start page](../README.md).
 >
-> **Last checked:** 2026-11-20.
+> **Last checked:** 2026-11-29 (every page listed exists; no page missing).
 
 - [Download my data and Delete my account](account_data.md): Launcher: **Account > Sign-in & security > Your data** (online Supabase accounts only).
 - [Player accounts](accounts.md): OkaySpace has a small account system for signing players in and out.
@@ -15,7 +15,7 @@
 - [Kick, ban and admins in community servers and group chats](member_moderation.md): The Members list of a community server (right side of the Servers page) and of a group chat (group menu, Members) now has moderation.
 - [Multiplayer](multiplayer.md): Multiplayer in the launcher (Steam-style) and the multiplayer audit.
 - [Net providers: extension points only](net_providers.md): The engine has two provider seams, `INetTransport` (realtime transport) and `INetBackend` (online services).
-- [Password reset page (Supabase)](password-reset.md): "Forgot password?" in the launcher asks Supabase to email a reset link.
+- [Password reset (Supabase)](password-reset.md): "Forgot password?" in the launcher: Supabase emails a reset code, typed into the launcher (no web page).
 - [Photon Realtime transport (opt-in)](photon.md): Extension point only. It works only in a C++ build you make yourself with Photon's SDK, and nothing in the editor or the scripts selects it.
 - [Relay & NAT traversal](relay.md): Most players are behind a home router (NAT): they can connect *out* to the internet, but nothing on the internet can connect *in* to them without port-forwarding.
 - [Security (plan SEC1)](security.md): Four protections, one section each: what was wrong, what changed, how you see it working, what is not done.

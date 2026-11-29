@@ -4,7 +4,7 @@
 >
 > **Status:** index, made 2026-11-20 when the docs were sorted into folders. Back to the [start page](../README.md).
 >
-> **Last checked:** 2026-11-20.
+> **Last checked:** 2026-11-29 (every page listed exists; the one-line descriptions against the pages' current state).
 
 - [Browser plan](browser_plan.md): Internal design note for our own browser (feature map 17.18): step 1 page engine done, native OkaySpace web games next.
 - [Our own crypto (okay::crypto): stage 1, side by side, off by default](crypto.md): **UNREVIEWED. NOT THE DEFAULT.** This code was written from the RFCs by the engine team.
@@ -13,11 +13,11 @@
 - [Own build tool (okay-build): internal plan](own_build_plan.md): Internal note, not a guide. Owner, 2026-11-17: start, do not replace CMake tomorrow.
 - [okay-cc](own_compiler_plan.md): Internal note. Not a user guide. It stays off by default: not in the engine CMake, not in CI, and not in releases.
 - [Own HTTP client](own_http.md): Our own HTTP client and how ready it is to replace curl.
-- [OkayBackend: one backend layer, Supabase today, our own backend beside it](okay_backend.md): Design and rounds for the layer every program will use for online services; Supabase stays production. Nothing built yet.
+- [OkayBackend: one backend layer, Supabase today, our own backend beside it](okay_backend.md): Design and rounds for the layer every program will use for online services; Supabase stays production. Rounds 1 to 6 are built.
 - [OkayBackend audit: every place we talk to Supabase today](okay_backend_audit.md): The audit done before any change: 330 call sites, the schema, secrets (names only) and security findings.
 - [okay-ms](own_msvc_plan.md): Internal note for issue #992. Not a user guide.
-- [The platform layer (`okay::platform`) and our own backend](platform_layer.md): Stage 1 of replacing SDL2 with our own code (see the roadmap: seam first, own backend side by side and non-default, SDL2 stays).
-- [Getting the editor and launcher off SDL2: the plan](sdl_removal_plan.md): Goal (CLAUDE.md rules 17 and 19): write the replacement ourselves, keep it off by default, and flip a default only with the owner's written approval.
+- [The platform layer (`okay::platform`) and our own backend](platform_layer.md): The platform layer; our own backend is the only one since SDL2 left on 2026-11-27. The rounds on the page are history.
+- [Getting the programs off SDL2: the plan and where it ended](sdl_removal_plan.md): SDL2 left the desktop programs and the web player on 2026-11-27; the plan below that is history.
 - [SHA-256: three copies compared, one kept](sha256_comparison.md): Owner decision 2026-11-15: "Yes merge duplicates, but make sure to compare and see which one is better" (found by Grok, issue #888).
-- [Web & mobile builds](web_mobile.md): The OkaySpace **player** (`player/`) is plain C++17 + SDL2 with a frame-callback loop, so it ports to the web and mobile the same way any SDL2 app does.
+- [Web & mobile builds](web_mobile.md): Mostly outdated: the web player runs on our own web backend now; the SDL2 mobile notes no longer apply.
 - [Xbox One export (experimental)](xbox_uwp.md): The experimental Xbox One (UWP, Developer Mode) export, its audit, and where our own code is used in it.

@@ -1,110 +1,93 @@
 # Work board
 
-> **What this is:** a hand-written snapshot of what the main session and its agents are doing, the open PRs, the releases and what waits on the owner.
+> **What this is:** a hand-written snapshot of what the Claude sessions are doing, the open PRs, the releases and what waits on the owner.
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-20 (moved into `status/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (open PRs and releases from GitHub's REST API and `git log origin/main`, branches from `git ls-remote`).
 
-**Live version (rewritten every 10 minutes from GitHub, open PRs and CI state, branches, the #422 thread):** [WORK_BOARD.md on the work-board branch](https://github.com/kingimann/OkaySpaceGameEngine/blob/work-board/WORK_BOARD.md) (written by `scripts/work_board.py` and the workflow `.github/workflows/work-board.yml`). This page is the hand-written part: agents, owner decisions.
+**Live version:** `WORK_BOARD.md` on the `work-board` branch, rewritten every 10 minutes from GitHub (open PRs and CI
+state, branches, the #422 thread) by `scripts/work_board.py` and `.github/workflows/work-board.yml`. This page is the
+hand-written part. Snapshot time: **2026-11-29**. The pull request list is the source of truth.
 
-A snapshot of what the main session and its agents are doing. It does not update by itself: the main session rewrites
-it as work moves. Snapshot time: **2026-11-20, about 02:40 UTC**. Anything here can be out of date by the time you read
-it; the pull request list is the source of truth.
+The rules are in `CLAUDE.md`; this page does not repeat them.
 
-Rules that govern it (`CLAUDE.md`): always be working on something real (rule 2); a PR merges only when every CI job is
-finished and green, "Build & test (Ubuntu)" and "Own stack" included (rule 6); nothing that replaces third-party code
-is the default until the owner approves it (rule 17). Rule 24c (PR #1035) records the owner's C# decision. (These are
-the rules as of 2026-11-20; rules 6, 17 and 24c have changed since: read `CLAUDE.md`.)
+## Who is working on what
 
-## Owner decisions this session
+- **Coordinator** (`claude/*`): unfinished features, the Xbox UWP port, our own replacements for third-party code, reviews,
+  CI and test builds. Today it is bringing the internal docs up to date with the code (branch `claude/dreamy-newton-5vql42`).
+- **Claude 2** (`claude2/*`, and the `claude/*` branches it took over): out 2026-11-27, back on 2026-11-29. Its claims on #422:
+  `claude/component-names-1`, `claude/dock-tabs-2`, `claude/okayms-com`, `claude/project-versions-1`,
+  `claude2/fix-windows-scenemanager`, `claude2/okayui-editor-scale-audit`, and the TicketClient `<thread>` bug (rule 21a).
+  The four `claude/*` branches are on the remote; the two `claude2/*` ones were not pushed yet when this was written.
+- **Claude 3**: out since 2026-11-27; its lane is run by the coordinator.
+- **Grok**: reads code and reports bugs on #888 only (rules 24 and 24d).
 
-- Visual Script is the main way to script and must be easy for beginners; text scripting is for people who already
-  know it (owner, 2026-11-19).
-- (2026-11-20) Our own OkayScript languages were to be replaced by C# and Lua. **Superseded 2026-11-23** (#1214, rule 24c):
-  the owner kept OkayScript as our own language; C# and Lua are alternatives next to it. (`docs/scripting_migration.md`,
-  named here before, does not exist on main.)
-- C# runs on the Microsoft .NET runtime loaded at run time (rule 24c, PR #1035), off by default behind
-  `OKAY_WITH_CSHARP`. Lua is written by us from the manual.
-- Release often: ship what is green now, one small release at a time.
-
-## Releases out
-
-| Version | What | Checked |
-|---|---|---|
-| 2.890.0 | Boat and water, Visual Script blocks that explain themselves, Xbox editor freeze fix | tag, 10 assets, checksums, Supabase |
-| 2.891.0 | Wind, Build Settings rebuilt, launcher and Project Upgrade fixes | same |
-| 2.892.0 | Physics materials and toys, lighting, realistic water | same |
-| 2.893.0 | Cameras (virtual-camera rigs, collision, blends, shake, 2D rooms), in-game UI quality setting | version bump is PR #1038; dispatch `release.yml` once after it merges, then verify |
-
-## Open pull requests (merge only when every job is green)
+## Open pull requests
 
 | PR | What | Next |
 |---|---|---|
-| #1038 | Release 2.893.0 version bump | Merge when green, dispatch the release once, verify |
-| #1031 | Vehicles: open-world driving model, presets, gamepad, Driving World | Real failure: `templates_work` Driving World save-reload-save differs (wheelBase/trackWidth); agent fixing |
-| #1039 | Visual Script: drag the empty background to pan | Waiting for CI; never seen in a window |
-| #1040 | Ctrl+S saves the focused thing or everything that changed, with a message | Waiting for CI; never seen in a window |
-| #1041 | Modeling side bar follows the UI scale, clearer empty and greyed states | Waiting for CI; never seen in a window |
+| #1369 | OkayAntiCheat round 2: one home (`engine/AntiCheat`), the `okay_anticheat` library and a layering test | Has merge conflicts with main (GitHub: "dirty"); merge main in, precheck, push |
 
-## Finished branches waiting for a PR (all pushed)
+#1420 (OkayUI round 9: editor and launcher text at 150 percent, program icons, Visual Script Blocks tab, plain system names)
+is merged (commit `301005ea`).
 
-| Branch | What | Note |
+## Releases out
+
+Only the owner starts a release (rule 11); everything else goes out as a test build (`dev-build.yml`).
+
+| Version | What (`dist/CHANGELOG.txt` title) | State |
 |---|---|---|
-| `claude/add-component-menu-2` | Add Component menu: 10 categories, rules-based, search with plain words, suggestions, recent and favourites | Editor not run |
-| `claude/camera-3` | Camera zones and six presets | Mergeable now that #1023 is in |
-| `claude/colliders-1` | Real collider shapes (cylinder, cone, hull, compound, plane, heightfield, 2D composite) and fixes for rotated capsules and solid 2D polygons | Editor not run |
-| `claude/vs-easy-1` | Visual Script for beginners: explain this graph, "Why isn't it working?", goal cards | Editor not run |
-| `claude/core-perf-1`, `claude/core-assets-1`, `claude/core-jobs-1` | Work-stealing jobs, allocators, trace capture; asset budget; jobs in the Profiler, parallel hashing and LOD | One PR; core-jobs-1 never built |
-| `claude/particles-2`, `-3` | Particle rewrite, presets, true additive glow, 2D collision, start curves | Merge main first |
-| `claude/time-1`, `claude/ecs-1` | Time upgrade; safe handles, run order, Scene Stats | Both touch Scene.hpp/.cpp; delete their new guide pages (rule 5) |
-| `claude/project-upgrade-save-2` | Safer Save As, recovery restore, newer-scene warning | |
-| `claude/ui-designer-1` to `-5` | UI designer: rulers, guides, layers, styles, constraints, find and replace | Built on each other; one PR; editor never run |
-| `claude/inspector-collapse-1` | Component folds stay as you left them | Editor not run |
-| `claude/script-profiler-1` | Per-script profiling table | Unbuilt |
-| `claude/scripting-migration-1`, `claude/csharp-host-1` | Our own Lua 5.4 and migration plan; hosted C# (off by default, rule 24c) | Lua first; C# builds on it; never run with a real .NET |
-| `claude/okay-build-2`, `claude/own-third-party-1`, `claude/own-platform-6` | Build tool, OGRE skeleton reader, no-SDL launcher and editor | Replacements stay off by default |
-| `claude/okayms-3-r23b` | Our own MSVC-style compiler (compile-only: Wine broke) | Do not merge until the full tests run under Wine |
+| 2.903.7 | Downloads, our own editor windows and more model readers | Released 2026-11-24 |
+| 2.903.8 | The okay command line, OkayScript on its own, and our own FBX and WAV | Released 2026-11-24 |
+| 2.903.9 | Easy multiplayer and much faster OkayScript | Changelog block only: no GitHub release or tag `v2.903.9` |
+| 2.904.0 | The editor works again, and faster | Released 2026-11-26 (the latest release) |
+| 2.904.1 | A web browser, JavaScript, a new graphics layer and better editors | The version in `CMakeLists.txt` and the top changelog block; not released (owner, 2026-11-26: "no more releases only test builds") |
 
-## Own replacements: how far
+The "Checked" items of rule 13 (Supabase publish, "make latest", checksums in `versions.json`) were not re-checked for this page.
 
-All are off by default. These are estimates, not measurements, except where a count is given.
+## Owner decisions (kept as a list; superseded ones are marked)
 
-| Replacement | State |
-|---|---|
-| CMake → okay-build | Reads 919 of 924 targets and 938 of 938 tests; built and ran one small real target (platform library plus its test). MinGW path, `install`, `add_custom_target` not done |
-| SDL2 → okay::platform | Launcher and editor link with no SDL on Linux (0 SDL symbols); Windows side only syntax-checked |
-| Dear ImGui → okayui | Launcher runs on OkayUI (merged, off by default); editor compiles against it, never run |
-| MSVC → okay-ms | 82 of 348 engine files compile to objects (honest count) |
-| Assimp → own readers | OGRE skeletons added; glTF 1.0, OpenGEX, MDL (Quake 1 / Half-Life 1) and Q3BSP brought onto branch `claude2/own-readers-last` (2026-11-22, off by default); SIB not brought (no public specification); 3D GameStudio MDL3/4/5/7 not written |
-| OkayScript → Lua and C# | Lua 5.4 written (unbuilt in CI); hosted C# written (never run with a real .NET) |
-| Crypto | libsodium stays (owner decision); own crypto off |
+- Visual Script is the main way to script and must be easy for beginners; text scripting is for people who already
+  know it (2026-11-19). Still current (rule 24c).
+- (2026-11-20) OkayScript to be replaced by C# and Lua. **Superseded 2026-11-24** (rule 24c): OkayScript stays as our own
+  language and is being made standalone (`okayscript/`); C# and Lua are alternatives next to it.
+- C# runs on the Microsoft .NET runtime loaded at run time (rule 24c), opt-in and off by default. On 2026-11-29 the hosted
+  C# runtime is not on main (no hostfxr code; branch `claude/csharp-2` exists); C#-style scripts run on OkayScript
+  (`tests/test_okayscript_csharp.cpp`). Lua is written by us from the manual (`engine/src/Lua/`).
+- Release often, one small release at a time. **Superseded 2026-11-25 and 2026-11-26** (rule 11): test builds all the time;
+  a release is one big update and only when the owner says "release".
+- Nothing replacing third-party code is the default until the owner approves it. **Superseded 2026-11-22 and 2026-11-23**
+  (rule 17): our own parts are on by default and replace the library in the same change. Cryptography stays the exception
+  (rule 18: libsodium stays).
+- A PR merges only when every CI job is green. **Changed 2026-11-23** (rule 6): the checks run before the push
+  (`scripts/precheck.sh`); on a PR GitHub runs branch-lint, the PR-body check and the Windows cross-compile.
+
+## Our own replacements: how far
+
+Only libsodium is left of the third-party libraries (rule 18 keeps it). SDL2 and Dear ImGui (2026-11-27), Assimp
+(2026-11-24), ufbx (2026-11-23) and curl (2026-11-25) are gone. The build tool `okay-build` and the compilers `okay-cc` and
+`okay-ms` stay out of CMake, CI and releases (rule 24a). Per-library detail: `docs/status/own_code_roadmap.md`.
 
 ## Waiting on the owner
 
-- Branch protection: the required-checks list for `main` is empty, so GitHub still allows red merges.
-- Windows tests: update to the latest release (2.892.0, soon 2.893.0); the Xbox triangle and engine-mode build from the
-  `claude/xbox-uwp-3` zip.
-- Whether the OkayUI programs should ship in the release zip.
-- A Windows machine with the .NET SDK to try C# (nothing C# has run).
-- Final deletion of our own OkayScript, once Lua and C# are proven.
+- Saying "release" for 2.904.1 (or later); until then only test builds go out.
+- Windows runs of what was only cross-compiled: the Win32 platform backend, the editor and launcher on OkayUI, the OkayUI
+  round 9 scale changes.
+- A Windows machine with the .NET SDK to try hosted C# once it is on main.
 
-## Lessons from this session
+## Lessons kept
 
-- A stray file with a name Windows cannot check out broke the Windows checkout on a PR; the `winpaths` check stops this.
+- A file name Windows cannot check out breaks the Windows checkout (the `winpaths` check named here before was not found in `scripts/` or `.github/` on 2026-11-29: unverified that a check still exists).
 - `far` and `near` are Windows macros: never use them as variable names in code the MinGW build compiles.
 - Test programs built from one source file must not share a temp folder: CTest runs them side by side.
-- New script builtins need `docs/engine_api.md` regenerated (`OKAY_WRITE_API_DOCS=1 ./test_vs_types`); new component
-  types must be added to the list in `tests/test_save_coverage.cpp`.
-- No pictures in the repo except golden test references. Screenshots go to a temp folder and into chat.
-- Several PRs that touch the same generated files conflict after every merge: combine them into one PR.
+- New component types must be added to the list in `tests/test_save_coverage.cpp`.
 - Do not commit files the editor writes while running (`imgui.ini`, `okay_settings.txt`, `okay_recovery/`).
 
 ## Machine limits
 
-About 20 GB free disk (stop at 5 GB). The machine is shared by many agents: the load average has been about 17 on
-4 CPUs, and full engine builds are often killed for memory or take hours. Agents compile only what they touch and link
-against a prebuilt library; CI is the first full build, and many branches above have never been built.
+Disk is tight (rule 20: stop at 5 GB free, `ninja -j2`, only the targets you need). The machine is shared by many agents,
+so agents compile only what they touch; the full suite runs on GitHub on every push to main and nightly.
 
 ## Windows tests
 
@@ -113,7 +96,7 @@ Ubuntu) and runs it on a real Windows runner (`scripts/run_windows_tests.py`). I
 and by hand (input `ref`). It never runs on pull requests, so it blocks no merge or release; the owner decides later whether
 to make it required. Results: the run's summary page and the `windows-tests-log` artifact.
 
-PR #1074 (`claude/windows-tests-fix-1`), last 7 of the run on 2026-11-22, fixed 2026-11-23, unverified until the next Windows run:
+History: PR #1074 (`claude/windows-tests-fix-1`, merged), the last 7 failures of the run on 2026-11-22, fixed 2026-11-23 (later Windows fixes: #1391):
 engine bugs: prefabs were saved with CRLF (`SaveObjectToFile` in text mode); scenes and prefabs under a non-ASCII folder could not be
 opened or saved (narrow paths read as ANSI; `SceneSerializer` now opens UTF-8 paths as wide paths); `copy_file` with
 `overwrite_existing` fails over an existing file with MinGW (new `okay/Core/FileCopy.hpp` `CopyFileOver`, used by the project restore,
@@ -121,5 +104,5 @@ the scene `.bak` and the save thumbnail); the asset scan asked Windows four time
 Test bugs: `okayui_calls` read a pointer after the call that frees it; `decimal_to_double` trusted the Windows `strtod`, which is one
 step off on some 16-digit inputs (an exact big-integer referee now decides); `obj_texture_roots` wrote the model folder with '/'
 where the readers give '\'. `ui_render_bench` and `project_panel_db` are now RUN_SERIAL, and `run_windows_tests.py` runs RUN_SERIAL
-tests alone after the others, as ctest does. Still open: about 20 other `overwrite_existing` copies (editor build, launcher) have the
-same MinGW problem.
+tests alone after the others, as ctest does. Still open then: about 20 other `overwrite_existing` copies. On 2026-11-29 `git grep` finds 40 uses of `CopyFileOver` and 14
+lines that still name `overwrite_existing` in `editor/`, `launcher/`, `shared/` and `engine/src/` (not checked one by one).

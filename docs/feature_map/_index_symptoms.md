@@ -284,7 +284,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a script UI window and a scene HUD overlap | [40.5](40-okayui-library.md#405-how-okayui-relates-to-scene-ui) How OkayUI relates to scene UI |
 | a script's file call returns false or does nothing for an absolute path | [39.9](39-security-anticheat.md#399-script-and-file-path-safety) Script and file path safety |
 | a scroll list shows items outside its box | [12.1](12-ingame-ui.md#121-canvas-anchors-flex-layout-safe-area) Canvas, anchors, flex layout, safe area |
-| a second controller is ignored | [8.2](08-input.md#82-gamepad-sdl) Gamepad (SDL) |
+| a second controller is ignored | [8.2](08-input.md#82-gamepad) Gamepad |
 | a section draws outside its window | [40.12](40-okayui-library.md#4012-the-editor-on-okayui-only-no-dear-imgui) The editor on OkayUI only (no Dear ImGui) |
 | a setting is missing in the Inspector (only fields of the exported class count) | [13.9](13-scripting.md#139-javascript-scripts-our-own-engine) JavaScript scripts (our own engine) |
 | a shader mode looks different between OpenGL and Direct3D | [38.8](38-render-backends.md#388-shader-pipeline) Shader pipeline |
@@ -317,12 +317,12 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a Supabase function isn't found | [41.6](41-build-tools-infra.md#416-supabase-functions-and-sql-schema) Supabase functions and SQL schema |
 | a table column is the wrong width | [40.1](40-okayui-library.md#401-core-widgets-and-auto-layout) Core widgets and auto-layout |
 | a tap does nothing on a phone | [8.4](08-input.md#84-cursor-and-touch) Cursor and touch |
-| a target silently missing (SDL2 not found warning) | [41.1](41-build-tools-infra.md#411-cmake-project-layout-and-options) CMake project layout and options |
+| a target silently missing | [41.1](41-build-tools-infra.md#411-cmake-project-layout-and-options) CMake project layout and options |
 | a teleported body smears | [6.4](06-physics.md#64-fixed-step-with-render-interpolation-pose-history) Fixed step with render interpolation, pose history |
 | a template scene has no camera or starts dark | [1.6](01-core-scene.md#16-prefabs-and-templates) Prefabs and templates |
 | a test is skipped | [19.2](19-docs-tests-health.md#192-test-suite) Test suite |
 | a test needs files that only exist in the repo | [19.2](19-docs-tests-health.md#192-test-suite) Test suite |
-| a test passes locally but fails in CI (missing SDL2 or libsodium) | [19.2](19-docs-tests-health.md#192-test-suite) Test suite |
+| a test passes locally but fails in CI (missing libsodium) | [19.2](19-docs-tests-health.md#192-test-suite) Test suite |
 | a text-mode demo shows only boxes | [38.6](38-render-backends.md#386-console-renderer) Console renderer |
 | a thumbnail shows an old version of a texture | [1.20](01-core-scene.md#120-asset-thumbnails) Asset thumbnails |
 | a ticket rejected as expired | [39.3](39-security-anticheat.md#393-session-tickets-and-the-ticket-service) Session tickets and the ticket service |
@@ -508,7 +508,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | collider does not match after Extrude | [3.10](03-modeling-import.md#310-add-library-and-procedural-props) Add library and procedural props |
 | collider does not wrap the model | [3.7](03-modeling-import.md#37-rigging-and-playable-setup) Rigging and playable setup |
 | colours not saved | [4.9](04-characters-cameras.md#49-blocky-character-and-customization) Blocky Character and customization |
-| configure fails offline | [41.10](41-build-tools-infra.md#4110-dependencies-and-pinned-versions) Dependencies and pinned versions |
+| configure fails for a missing libsodium | [41.10](41-build-tools-infra.md#4110-dependencies-and-pinned-versions) Dependencies and pinned versions |
 | Console warns about missing bones or unweighted vertices | [3.6](03-modeling-import.md#36-model-import) Model import |
 | contact points and rays are hard to see while debugging | [6.5](06-physics.md#65-queries-and-debug-draw) Queries and debug draw |
 | content refused: not signed | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
@@ -661,6 +661,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | I want an AI agent to build my level | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
 | I want an example plugin to copy | [42.5](42-examples-samples.md#425-editor-plugin-examples) Editor plugin examples |
 | I want players to design their character | [30.1](20-35-planned.md#301-customization) Customization |
+| I want to build without CMake | [41.16](41-build-tools-infra.md#4116-our-own-build-tool-and-compilers-off-not-used-by-the-engine-yet) Our own build tool and compilers (off, not used by the engine yet) |
 | I want to change what a built-in node does | [24.3](20-35-planned.md#243-custom-nodes) Custom nodes |
 | I want to commit from the editor | [28.1](20-35-planned.md#281-git-integration) Git integration |
 | I want to make and build a game from a terminal | [41.14](41-build-tools-infra.md#4114-okay-command-line-with-git-underneath) okay command line (with Git underneath) |
@@ -668,7 +669,6 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | I want to run my own account server | [42.4](42-examples-samples.md#424-account-server-example) Account server example |
 | I want to see the engine run without the editor | [42.1](42-examples-samples.md#421-sandbox-demo-solar-system) Sandbox demo (solar system) |
 | I want to test my game at 150 ms | [16.13](16-networking.md#1613-network-simulator-and-traffic-panel) Network simulator and traffic panel |
-| ImGui API mismatch after changing the tag | [41.10](41-build-tools-infra.md#4110-dependencies-and-pinned-versions) Dependencies and pinned versions |
 | import fails | [15.4](15-editor.md#154-project-panel-and-asset-manager) Project panel and asset manager |
 | import loses a step | [14.8](14-visual-scripting.md#148-converting-between-graphs-and-scripts) Converting between graphs and scripts |
 | imported character is in a T-pose | [5.3](05-animation-ik.md#53-model-clip-player-and-locomotion) Model clip player and locomotion |
@@ -915,7 +915,6 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | script variables reset | [35.3](20-35-planned.md#353-serialization) Serialization |
 | scrolling a list with a finger also presses buttons | [8.4](08-input.md#84-cursor-and-touch) Cursor and touch |
 | scrolling with a finger does not work | [12.4](12-ingame-ui.md#124-lists-tabs-modals-context-menu-tooltips-scroll-views) Lists, tabs, modals, context menu, tooltips, scroll views |
-| SDL is still needed to build the editor | [17.17](17-launcher-platform.md#1717-platform-layer-okayplatform-and-the-own-backend) Platform layer (`okay::platform`) and the own backend |
 | seams not where expected | [3.4](03-modeling-import.md#34-uv-tools) UV tools |
 | sections missing until `forum_sections.sql` is run | [17.5](17-launcher-platform.md#175-forums) Forums |
 | see 18.8 | [41.7](41-build-tools-infra.md#417-steam-upload-kit) Steam upload kit |
@@ -1031,7 +1030,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the car skates sideways | [4.5](04-characters-cameras.md#45-vehicles) Vehicles |
 | the chair pose floats above the seat | [4.11](04-characters-cameras.md#411-seats-and-sitting) Seats and sitting |
 | the changelog in the launcher is empty | [18.4](18-build-export-release.md#184-release-workflow) Release workflow |
-| the character drifts with the stick untouched | [8.2](08-input.md#82-gamepad-sdl) Gamepad (SDL) |
+| the character drifts with the stick untouched | [8.2](08-input.md#82-gamepad) Gamepad |
 | the character never levels | [11.9](11-gameplay-systems.md#119-rpg-stats-and-xp) RPG stats and XP |
 | the character slides inside its capsule or walks without the capsule | [5.5](05-animation-ik.md#55-root-motion-and-skinning) Root motion and skinning |
 | the character snaps instead of blending | [5.1](05-animation-ik.md#51-animator-and-state-machines) Animator and state machines |
@@ -1077,7 +1076,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the exported game is missing a texture or sound | [18.6](18-build-export-release.md#186-desktop-game-export-build-game-and-the-export-check) Desktop game export (Build Game) and the export check |
 | the F1 panel is missing | [40.4](40-okayui-library.md#404-hosts-script-bridge-and-built-in-windows) Hosts, script bridge and built-in windows |
 | the file filter hides my files | [37.3](37-platform-windowing.md#373-file-dialogs) File dialogs |
-| the first build fails for a missing SDL2 | [41.3](41-build-tools-infra.md#413-local-build-and-launch-scripts) Local build and launch scripts |
+| the first build fails for a missing system library | [41.3](41-build-tools-infra.md#413-local-build-and-launch-scripts) Local build and launch scripts |
 | the Flow Graph window cannot be opened | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
 | the fly camera is too fast | [4.4](04-characters-cameras.md#44-shooter-and-top-down) Shooter and top-down |
 | the font looks different on another machine | [37.4](37-platform-windowing.md#374-system-fonts) System fonts |
@@ -1146,7 +1145,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the owner wants new models, maps or scripts in a shipped game without a new build | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
 | the owner wants to try the game on an Xbox One | [18.10](18-build-export-release.md#1810-xbox-one-export-experimental-developer-mode-uwp) Xbox One export (experimental, Developer Mode, UWP) |
 | the owner wants to try unmerged work without waiting for a release | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
-| the pad does nothing in the editor Play view | [8.2](08-input.md#82-gamepad-sdl) Gamepad (SDL) |
+| the pad does nothing in the editor Play view | [8.2](08-input.md#82-gamepad) Gamepad |
 | the page scrolls when pressing space | [18.2](18-build-export-release.md#182-web-and-mobile-export) Web and mobile export |
 | the panel does not show in the Scene view | [12.6](12-ingame-ui.md#126-world-space-ui) World-space UI |
 | the panel is slow on a big project | [15.4](15-editor.md#154-project-panel-and-asset-manager) Project panel and asset manager |
@@ -1245,7 +1244,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | touch controls do not work on a phone | [37.5](37-platform-windowing.md#375-web-and-mobile-shims) Web and mobile shims |
 | transition does not fire or fires at once | [5.1](05-animation-ik.md#51-animator-and-state-machines) Animator and state machines |
 | trees and grass stand still in the wind | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
-| triggers act as buttons too early or late | [8.2](08-input.md#82-gamepad-sdl) Gamepad (SDL) |
+| triggers act as buttons too early or late | [8.2](08-input.md#82-gamepad) Gamepad |
 | tumbles through the floor | [5.8](05-animation-ik.md#58-ragdolls-and-hit-reactions) Ragdolls and hit reactions |
 | turns skip a unit | [11.6](11-gameplay-systems.md#116-spawners-turn-manager-minimap) Spawners, turn manager, minimap |
 | two agents block each other | [9.2](09-ai-navigation.md#92-nav-agents-and-obstacles) Nav agents and obstacles |
@@ -1314,6 +1313,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | what's new" shows commit messages | [18.5](18-build-export-release.md#185-update-feed) Update feed |
 | where do I get the headers to build a plugin | [24.4](20-35-planned.md#244-plugin-sdk) Plugin SDK |
 | where does the launcher talk to Supabase | [17.19](17-launcher-platform.md#1719-okaybackend-one-backend-layer-for-every-program-supabase-today-our-own-local-backend-beside-it) OkayBackend: one backend layer for every program (Supabase today, our own Local backend beside it) |
+| which engine files does our compiler not compile yet | [41.16](41-build-tools-infra.md#4116-our-own-build-tool-and-compilers-off-not-used-by-the-engine-yet) Our own build tool and compilers (off, not used by the engine yet) |
 | which UI should I use | [40.5](40-okayui-library.md#405-how-okayui-relates-to-scene-ui) How OkayUI relates to scene UI |
 | wind does not move particles | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
 | window size ignored in the built game | [25.2](20-35-planned.md#252-project-settings) Project settings |

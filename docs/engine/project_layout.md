@@ -23,6 +23,11 @@ project is never half in one layout and half in the other.
 
 ## 2. Audit: where the programs wrote files (main at 3a1135e5f, before this change)
 
+File and line references in this section are at that commit. Since then (checked 2026-11-29) `editor/VisualScriptEditor.hpp`,
+`editor/VisualScriptPalette.hpp` and `editor/OkayUIHostMode.cpp` were deleted, and nothing writes `okay_uihost.txt` or
+`.okay/recent_scripts.txt` any more; the visual script files are now written by `editor/VisualScriptModel.hpp`,
+`editor/VisualScriptPaletteModel.hpp` and `editor/VsEditorActions.hpp`, in the per-user folder.
+
 "cwd" is the working folder. On Windows the launcher starts the editor in the editor's own version folder, so a file
 written to the working folder lands next to the program and is lost when the version changes.
 
@@ -109,7 +114,7 @@ Already in the person's settings folder (`%APPDATA%/OkaySpace/config/editor`): `
 | `.okay/recent_scripts.txt` | editor | project | recent scripts of this project | on open |
 | `.okay/scene_build.txt` | editor | project (moved to `ProjectSettings`) | Scenes In Build | on change |
 | `.okay/build_report.txt` | editor | project (moved to `Logs`) | the last build's report | each build |
-| `.okay/build_history.txt` | editor | project | build history (Build Settings, Claude 3's lane) | each build |
+| `.okay/build_history.txt` | editor | project | build history (Build Settings; Claude 3's lane then, the coordinator's since 2026-11-27) | each build |
 | `.okay/upgrade_backup.txt`, `.okay/upgrade_report.txt` | editor | inside an upgrade backup folder | backup manifest and report | each upgrade |
 | `build_report.txt`, `README.txt`, `THIRD_PARTY_NOTICES.txt` | editor | inside a build | shipped with the game | each build |
 | `module_sizes.txt` | release packaging | next to the player | engine module sizes for the build report (read by `editor/BuildGame.cpp:591`); not written by the editor | per release |
@@ -176,7 +181,7 @@ Tests: `tests/test_project_upgrade.cpp` ("tidying an old project"), `tests/test_
 - The crash reports (`okay_crash.txt`, `okay_crashlog.txt`) stay next to the program: the launcher picks them up there to
   send them. Moving them needs the launcher and the editor changed together.
 - `launcher.cfg`, `okay_update.log` and the launcher hand-shake files stay next to the launcher (the update flow reads them).
-- `.okay/build_live.cfg` and `.okay/build_history.txt` stay in `.okay/` (Build Settings, Claude 3's lane).
+- `.okay/build_live.cfg` and `.okay/build_history.txt` stay in `.okay/` (Build Settings; Claude 3's lane then, the coordinator's since 2026-11-27).
 - Root-level folders of an old project (for example `Textures/` next to `project.okayproj`) are not moved, only files.
 - The launcher's "extra projects" list keeps the old scene path of a project opened from elsewhere and tidied; the
   launcher shows it as missing until it is opened again.

@@ -4,7 +4,7 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-20 (moved into `online/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (the "Report on GitHub" button against `shared/CrashUpload.hpp`: removed; file names exist; the rest was not re-checked).
 
 If the editor crashes, it writes a detailed report. The launcher then (unless you turn it off) sends a cleaned copy to our server, and a
 scheduled GitHub job turns it into an issue that says what happened, with the backtrace in a code block. This page explains each step in
@@ -40,8 +40,8 @@ tells you once, before the first report is sent, and you can turn it off at any 
    on your machine, and nothing that happened while sending was off, is sent behind your back.
 4. **A GitHub job makes the issue** (every 30 minutes once the owner has switched it on, `.github/workflows/crash-issues.yml`): one issue per kind
    of crash, labelled `crash`. The same crash again adds a comment (how many, which versions, which systems) instead of a second issue.
-5. **Or you report it yourself:** on the same page, **Report on GitHub** opens a new-issue page with the cleaned report filled in. You
-   read it and press Submit. This works with no server set up at all.
+5. (**Removed:** a **Report on GitHub** button that opened a prefilled new-issue page. The programs never open GitHub (owner decision
+   2026-11-20, rule 19b); `shared/CrashUpload.hpp` says so where the address was. Mentions of the button below are history.)
 
 No GitHub token and no Supabase secret is in the editor or the launcher. The only key they hold is the public one that was already
 there for sign-in, and the table only lets that key **add** rows (it cannot read, change or delete any row).
@@ -130,8 +130,8 @@ that starts with `::` (an Actions command) to its log.
 * A report whose card says "sent", "waiting to be sent" or "not sent (sending is off)" tells you where it stands.
 * Reports stay on your computer until you clear them (**Clear all**). Sending a report never deletes it.
 * Reports that were already there when the launcher first ran this version, and reports from a time when sending was off, are not sent when
-  you turn it on. (Deleting `okay_crash_sent.txt` starts again from that moment: nothing older is sent.) To send an old one, use **Report on
-  GitHub** on its card.
+  you turn it on. (Deleting `okay_crash_sent.txt` starts again from that moment: nothing older is sent.) (The old way to send one, **Report on
+  GitHub** on its card, was removed.)
 
 The words next to the switch (and in the one-time notice): *Sends a cleaned copy of the crash report: the editor version, your Windows version,
 CPU, memory and graphics card, the scene's file name and whether it was playing, the last 200 Console lines, the steps it took and the crash

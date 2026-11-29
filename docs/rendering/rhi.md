@@ -9,7 +9,7 @@
 > Direct3D 12, Vulkan and WebGPU are later rounds. Code: `engine/include/okay/Render/RHI/`, `engine/src/Render/RHI/`.
 > Tests: `rhi` (Software, headless; the HLSL rules as text), `rhi_gl` (OpenGL against Software, Xvfb).
 >
-> **Last checked:** 2026-11-26.
+> **Last checked:** 2026-11-29 (repo paths, code names in backticks, `OKAY_*` variables and links checked against the tree; the text itself was not re-checked).
 
 ## Why
 

@@ -5,6 +5,10 @@
 > **Status:** Written 2026-11-22 by the coordinator, when the owner added a third Claude.
 >
 > **Last checked:** 2026-11-22 (branch states read from git and from Claude 2's pause notes of that day).
+>
+> **History (2026-11-29):** Claude 3 is out since 2026-11-27 (`CLAUDE.md` rule 2); the coordinator runs its lane (Build window
+> and export, streaming and LOD, the Store Kit, C# and Lua). No `claude3/*` branch is on the remote. Kept as the record of what
+> was handed over; the rules in it are older than `CLAUDE.md`.
 
 ## 1. Your lane
 

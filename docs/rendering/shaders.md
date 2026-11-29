@@ -7,7 +7,7 @@
 > **Status:** Internal record. Newest facts are in the code: `engine/include/okay/Render/OkayShader.hpp`,
 > `engine/src/Render/OkayShader.cpp`.
 >
-> **Last checked:** 2026-11-22.
+> **Last checked:** 2026-11-29 (repo paths, code names in backticks, `OKAY_*` variables and links checked against the tree; the text itself was not re-checked).
 
 ## What it is
 

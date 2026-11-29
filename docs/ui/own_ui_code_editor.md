@@ -4,7 +4,11 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-24 (step 32: the script editor upgrade, editing basics, folding, many carets; see the end).
+> **Last checked:** 2026-11-29 (repo paths and the test list against main). Since Dear ImGui left the repository (2026-11-27,
+> `docs/ui/own_ui_toolkit.md` section 33), step 29's Dear ImGui hosting is history: `shared/OkayUIImGuiEmbed.hpp` and the test
+> `okayui_codeedit_imgui` are deleted; `okayui_capture` and `okayui_codeedit` remain. Names in steps 27 to 31 that are no longer in the
+> code: `oked::UseOkayUIBackend`, `oked::UseOkayUICodeEdit`, `oked::OkayUIInputOn`, `OKAY_UI_CODEEDIT`, `OKAY_EDITOR_ON_OKAYUI`,
+> `SetPaletteFromImGui`, `ScriptEditorWidget::WordsOf`, `OkayScriptLangDef`, `OkayUIRegion` and `FormatOkayScript`.
 
 Own code. Part of the "replace every third-party library" work (`docs/status/own_code_roadmap.md`, rows ImGuiColorTextEdit and Dear ImGui; toolkit background in `docs/ui/own_ui_toolkit.md`, section 4.29).
 

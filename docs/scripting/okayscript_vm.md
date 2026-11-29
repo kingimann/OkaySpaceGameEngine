@@ -2,10 +2,10 @@
 
 > **What this is:** the design note for running OkayScript as bytecode on a stack machine.
 >
-> **Status:** internal record. Branch `claude/okayscript-vm-1` (2026-11-24). Every function, lambda, top-level body,
+> **Status:** internal record. Branch `claude/okayscript-vm-1` (2026-11-24; on main: `okayscript/include/okayscript/Bytecode.hpp`, `detail/Vm.ipp`, checked 2026-11-29). Every function, lambda, top-level body,
 > default argument and field starting value runs as bytecode. This is the only way OkayScript runs: the tree walker
 > is deleted (rule 19d). Language stage 2 and the system library: branch `claude/okayscript-lang-2` (2026-11-24),
-> sections "Language stage 2" and "Library" below.
+> sections "Language stage 2" and "Library" below (on main too: `HasInt`, `SetModuleLoader`, checked 2026-11-29).
 
 This was written from general compiler and VM design: code generation over the syntax tree, an operand stack, frame
 slots for locals, and jump targets patched once they are known. No code or instruction set was taken from another VM

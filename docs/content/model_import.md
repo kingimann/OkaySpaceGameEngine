@@ -4,17 +4,21 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `content/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (the two banners below against `CMakeLists.txt`, `engine/CMakeLists.txt`, `ModelData.hpp`, `ThirdParty.hpp`; the per-format text further down was not re-checked).
 
 > **2026-11-24: Assimp is deleted** (branch `claude/no-assimp-1`; ufbx was deleted on 2026-11-23). Our own readers are the only
 > model readers; a file one refuses fails the import (no fallback). Nendo `.ndo` is the one extension dropped
 > (`docs/content/model_readers.md`, section NDO). Text below that describes Assimp as a fallback or backend is history.
+> So is every "off by default" or "opt-in" below: every `OKAY_OWN_<FMT>` model reader option in `CMakeLists.txt` is ON except
+> `OKAY_OWN_NDO`; OBJ, STL, PLY, glTF and FBX have no switch. A format switched off (`-DOKAY_OWN_<FMT>=OFF` or `OKAY_OWN_<FMT>=0`)
+> is not read at all. `ImportBackend` has only `Default` and `Own` now; `OKAY_USE_ASSIMP`, `OKAY_PREFER_OWN_READERS` and
+> `engine/src/Render/ModelImportAssimp.cpp` are gone, and `OKAY_THIRD_PARTY=1` no longer changes model import.
 
 > **2026-11-17: the model readers are flipped.** The owner approved ("start switching them so i can test them out"). Every
 > `OKAY_OWN_<FMT>` model reader option, `OKAY_OWN_FBX` and `OKAY_PREFER_OWN_READERS` (STL, PLY) are ON by default (NDO stays
 > OFF: a seam). Assimp stays compiled in as the fallback. **2026-11-23:** ufbx and `OKAY_OWN_FBX` were deleted; our FBX reader
-> is the only FBX reader, with no fallback. Ways back at run time: `OKAY_OWN_<FMT>=0` for one format,
-> `OKAY_THIRD_PARTY=1` for all of them (`okay::ThirdPartyForced()`, `engine/include/okay/Core/ThirdParty.hpp`). Details:
+> is the only FBX reader, with no fallback. Ways back at run time were `OKAY_OWN_<FMT>=0` for one format and
+> `OKAY_THIRD_PARTY=1` for all of them (history: with Assimp gone both now just turn the reader off or do nothing). Details:
 > `docs/status/own_code_roadmap.md`, "Model readers: our own are the default". Tested on Linux only; Windows unverified.
 
 All model files come in through one door, `okay::ImportModel` (one merged mesh) and
@@ -80,8 +84,7 @@ thread-local); tested by `lwo_reader` (suite "lxo: the import seam").
 
 `okay/Render/ModelData.hpp` holds our own result type, `ImportedModel` (nodes, mesh parts, materials, bone
 weights, clips) and the one entry point `ImportModelData(path, out, backend, flatten, err)`.
-Assimp's own headers are included in exactly one file, `engine/src/Render/ModelImportAssimp.cpp`
-(compiled only with `OKAY_USE_ASSIMP`); it turns an `aiScene` into an `ImportedModel`.
+Assimp's own headers were included in exactly one file, `ModelImportAssimp.cpp` (deleted with Assimp on 2026-11-24).
 `ModelImport.cpp` builds meshes and scenes from `ImportedModel` only (`MergeModelMeshes`,
 `BuildSceneFromModel`), so no caller touches an Assimp type.
 

@@ -1137,7 +1137,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Docs:** -
 - **Tests:** none
 - **Status:** Planned - nothing for consoles exists.
-- **Exists today:** Renderers are software, OpenGL, Direct3D 11 and Direct3D 12 (Windows only); input is SDL.
+- **Exists today:** Renderers are software, OpenGL, Direct3D 11 and Direct3D 12 (Windows only); input and windows are our own `okay::platform` layer (SDL2 left on 2026-11-27).
 - **Suggested priority:** Low - console SDKs are under platform agreements and need dedicated work; listed only for completeness.
 - **Open:** first step: none until the owner decides; keeping platform code behind the `Platform/*` interfaces helps.
 - **Related:** 56.1, 8.2

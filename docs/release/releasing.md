@@ -4,7 +4,11 @@
 >
 > **Status:** combined on 2026-11-20 from 2 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-20, paths and links against main.
+> **Last checked:** 2026-11-29 (against `release.yml`, `dev-build.yml`, `test-build-on-push.yml`, `fast-release.yml`, the launcher's update source and CLAUDE.md rule 11).
+>
+> **When:** test builds start by themselves on every push to main and on every pull request whose checks finish green
+> (`test-build-on-push.yml` dispatches `dev-build.yml`). A release (`release.yml`, or the fast release) is made only when the owner
+> says "release" for it (CLAUDE.md rule 11), from a main commit whose full run is green.
 
 ## Contents
 
@@ -15,12 +19,10 @@
 
 *Was `docs/releasing.md` until 2026-11-20.*
 
-Launchers and editors look for updates in two places and use whichever has the
-newer version:
-
-1. **Supabase Storage**: the public `releases` bucket on the project in
-   `config/public-account.json` (`url`; `docs/online/accounts.md`). Checked first.
-2. **GitHub Releases**: `releases/latest/download/<file>`. The fallback.
+Launchers and editors look for updates in one place: **Supabase Storage**, the public `releases` bucket on the project in
+`config/public-account.json` (`url`; `docs/online/accounts.md`). GitHub is not read any more (rule 19b): the launcher refuses any
+GitHub address (`IsGitHubUrl` in `launcher/VersionsManager.cpp`). The GitHub release that `release.yml` makes is our internal record.
+(**Outdated:** older text said GitHub Releases, `releases/latest/download/<file>`, was the fallback.)
 
 So an update can ship without the GitHub workflow: build, then publish to
 Supabase.
@@ -43,7 +45,7 @@ The bucket layout:
 | `versions.json` | every released version with file sizes and SHA-256 (required by the updater; uploaded before `VERSION.txt`) |
 | `VERSION.txt` | newest version, uploaded last (cached 30 s) |
 | `NOTES.txt` | "what's new" lines for the launcher (default: recent commit subjects; set `NOTES_FILE` to choose) |
-| `v<ver>/OkaySpace.exe`, `OkayEngine.exe`, `OkaySpacePlayer.exe`, `CHANGELOG.txt` | that version's files |
+| `v<ver>/OkaySpace.exe`, `OkayEngine.exe`, `OkaySpacePlayer.exe`, `OkaySpaceBrowser.exe`, `OkaySpaceScriptEditor.exe`, `OkaySpaceVisualScript.exe`, `CHANGELOG.txt` | that version's files |
 
 `versions.json` is required: it lists the size and SHA-256 of `OkayEngine.exe`, `OkaySpacePlayer.exe` and `OkaySpace.exe`, and the launcher
 refuses to update any file without one. The script checks that it can compute all of them before it uploads anything (also under
@@ -62,7 +64,7 @@ Storage and download traffic count against the Supabase plan's quotas.
 Never commit either key. For a Claude cloud session, add `SUPABASE_ACCESS_TOKEN`
 in the environment's settings (Network secrets, or an environment variable).
 
-### Fast release (one dispatch, no bump PR; off until the owner switches it on)
+### Fast release (one dispatch, no bump PR; off until the owner switches it on; whether it was switched on is unverified)
 
 `.github/workflows/fast-release.yml` works out the next version itself, refuses a commit that has no fully green CI run on main, takes the
 release notes from small files in `dist/changelog.d/` (one per change, so no clashes), builds the checked commit with the version stamped in,
@@ -70,7 +72,8 @@ and checks the result. The by-hand way below keeps working. Everything: [fast_re
 
 ### Try a branch before it is released (test builds)
 
-To let the owner try a branch without a pull request or a release, start the **Test build (dev channel)** workflow (`gh workflow run dev-build.yml
+Test builds start by themselves (`.github/workflows/test-build-on-push.yml`): one of main on every push to main, and one of a pull
+request's branch whenever that PR's CI run finishes green. For anything else, start the **Test build (dev channel)** workflow (`gh workflow run dev-build.yml
 --ref main -f ref=<branch> -f note="<what to try>"`). It publishes to the `dev/` folder only, with its own script (`scripts/publish-supabase-dev.sh`),
 and never touches `VERSION.txt`, `versions.json` or the GitHub release. Everything about it, including the number it gets and how the owner switches it
 on, is in [release_channels.md](release_channels.md#test-builds-for-the-owner-to-try-a-branch-not-a-channel-for-players).
@@ -164,14 +167,15 @@ a bad download never breaks an install. Settings > Behavior > "Keep the official
 game up to date" turns background updates off (the card then offers an
 "Update available" button).
 
-### GitHub Releases (still supported)
+### GitHub Releases (internal record)
 
 The `Release Windows build` workflow builds, makes the zip + installer and
-publishes a GitHub Release. If the repo has a `SUPABASE_SERVICE_KEY` secret it
-also runs `scripts/publish-supabase.sh`, so both places stay in step.
+publishes a GitHub Release (made with `make_latest: false`; it is marked latest only after the checksums are checked on Supabase).
+If the repo has a `SUPABASE_SERVICE_KEY` secret it also runs `scripts/publish-supabase.sh`; without it the release is not marked
+latest. Players' launchers read only Supabase (rule 19b).
 
-Launchers older than v2.794.0 only know about GitHub, so the first release that
-contains the Supabase updater must also go out through GitHub Releases.
+History: launchers older than v2.794.0 only knew about GitHub, so the first release that contained the Supabase updater also went
+out through GitHub Releases.
 
 ## Fast release: one dispatch, no version-bump PR
 
@@ -286,8 +290,8 @@ release made later from a stale `CMakeLists.txt` is refused by rule 12 (it exist
   update server, "Make live" for an older version is the launcher's Admin tool for the official game only; for the engine, publish the
   previous version again with `scripts/publish-supabase.sh` from its release artifacts (never by rebuilding). Then fix and release forward:
   launchers only move forward, so a fix is a new, higher version.
-* **Two releases at once:** `fast-release.yml` queues (one at a time) and, once the concurrency change in PR #953 is in, so does
-  `release.yml`. Overlapping publishes are the separate "release-parallel" work (switch off).
+* **Two releases at once:** `fast-release.yml` queues (one at a time), and so does `release.yml` (its `concurrency: group: release`,
+  never cancelled midway).
 
 ### What was not verified
 

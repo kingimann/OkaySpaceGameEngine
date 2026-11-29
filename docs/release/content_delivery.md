@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `release/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (every file name it gives exists on main; the text itself was not re-checked against the code).
 
 An exported game can fetch new **data and scripts** from a server after it is installed: 3D models (characters, vehicles,
 buildings), textures and materials, animations, maps (a scene plus its assets), audio, dialogue, and Visual Script / OkayScript

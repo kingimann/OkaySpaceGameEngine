@@ -895,11 +895,11 @@ Back to the [code index](../code_index.md). 76 headers, 1109 names.
 
 ## `shared/OkayUIFrameLoop.hpp`
 
-- `FrameLoop` class, line 41
-- `ProgramHooks` struct, line 75: A program that is one OkayUI app drawn over its whole window (the browser program, the Script Editor program): the backend,
-- `ProgramDesc` struct, line 82
-- `AppHooks` function, line 90: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
-- `RunProgram` function, line 97: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
+- `FrameLoop` class, line 43
+- `ProgramHooks` struct, line 77: A program that is one OkayUI app drawn over its whole window (the browser program, the Script Editor program): the backend,
+- `ProgramDesc` struct, line 84
+- `AppHooks` function, line 92: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
+- `RunProgram` function, line 99: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
 
 ## `shared/OkayUIHost.hpp`
 
@@ -1334,8 +1334,8 @@ Back to the [code index](../code_index.md). 76 headers, 1109 names.
 ## `shared/VisualScriptApp.hpp`
 
 - `AppSettings` struct, line 39: What the Visual Script app keeps between runs (one small JSON file, read with the engine's okay::json).
-- `AppCommand` struct, line 60: A command for the host's menus: its title, its keys as text ("" = none), what it does.
-- `VisualScriptApp` class, line 62
+- `AppCommand` struct, line 61: A command for the host's menus: its title, its keys as text ("" = none), what it does.
+- `VisualScriptApp` class, line 63
 
 ## `shared/VisualScriptAppImpl.hpp`
 

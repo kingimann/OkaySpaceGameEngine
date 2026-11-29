@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `release/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (folder layout: no `SDL2.dll` since 2026-11-27; the options and report were not re-checked).
 
 How **File > Build Settings** (and the headless `OkayEngine --build-game`) turns a project into a game you can ship:
 what a build contains, every option and what it does, the build report, and what is not built yet.
@@ -20,8 +20,7 @@ run).
 
 ```
 Build/MyGame/
-    MyGame.exe              the player runtime, renamed (Linux: MyGame)
-    SDL2.dll                runtime libraries the player needs - nothing else
+    MyGame.exe              the player runtime, renamed (Linux: MyGame); no DLLs beside it since SDL2 left (2026-11-27)
     MyGame_Data/
         game.okayscene      the first scene in the build; the other scenes sit beside it
         game.okayconfig     window, graphics and scene-list settings the player reads
@@ -32,7 +31,7 @@ Build/MyGame/
 ```
 
 Nothing else ships: no editor files, no tools, no authoring sources, no unused assets, no test data. The player runtime
-is the only program; `SDL2.dll` (Linux: `libSDL2-2.0.so.0`) is copied only if found next to the player or the editor.
+is the only program. (**Outdated:** `SDL2.dll` / `libSDL2-2.0.so.0` used to be copied next to it; SDL2 left the programs on 2026-11-27.)
 A game name with characters a file system rejects (`/ : * ?` ...) gives a safe folder and exe name (`A:B` -> `A_B.exe`
 and `A_B_Data/`); the window title keeps the real name.
 

@@ -359,4 +359,27 @@ inline bool MatchesGolden(const std::string& name, const Bitmap& b, std::string*
     return true;
 }
 
+// Twelve lines of 40 letters a freshly baked TrueType face does not have yet (Latin-1, Greek, Cyrillic, UTF-8): drawing them
+// makes the face's glyph atlas grow while a frame is built (round 9 atlas-growth tests).
+inline const char (&ManyLetters())[12][256] {
+    static char lines[12][256];
+    static bool made = false;
+    if (!made) {
+        made = true;
+        unsigned cp = 0xC0;
+        for (auto& l : lines) {
+            int n = 0;
+            for (int k = 0; k < 40; ++k, ++cp) {
+                if (cp == 0xD7 || cp == 0xF7) ++cp;
+                if (cp == 0x100) cp = 0x391;
+                if (cp == 0x3A2) ++cp;
+                if (cp == 0x3CA) cp = 0x410;
+                l[n++] = (char)(0xC0 | (cp >> 6)); l[n++] = (char)(0x80 | (cp & 0x3F));
+            }
+            l[n] = 0;
+        }
+    }
+    return lines;
+}
+
 } // namespace okayuitest

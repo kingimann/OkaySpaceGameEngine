@@ -22,7 +22,12 @@ struct CapturedGeometry {
     std::vector<DrawCmd> cmds;
     /// The first command of the overlay layer (popups, open lists, the foreground list); cmds.size() when none was taken.
     int overlayFrom = 0;
-    void Clear() { vertices.clear(); indices.clear(); cmds.clear(); overlayFrom = 0; }
+    /// Text drawn with a TrueType face: vertices [v0, v1) divide that face's glyph corners by its atlas size atlasW x atlasH.
+    /// The atlas can grow later in the frame (a later string bakes new letters); RefreshCapturedText rescales these runs to the
+    /// atlas as it is now. `face` is OkayUI's own (the texture of the run's commands); the host never uses it.
+    struct TextRun { const void* face = nullptr; int v0 = 0, v1 = 0; float atlasW = 0.0f, atlasH = 0.0f; };
+    std::vector<TextRun> textRuns;
+    void Clear() { vertices.clear(); indices.clear(); cmds.clear(); overlayFrom = 0; textRuns.clear(); }
     bool Empty() const { return indices.empty(); }
 };
 
@@ -41,6 +46,11 @@ void BeginCapture(int flags = Capture_All);
 void EndCapture(CapturedGeometry& out);
 /// True between BeginCapture and its EndCapture.
 bool Capturing();
+/// Point captured text at its letters in the font atlas as the atlas is now. EndCapture does this once; a face's atlas can still
+/// grow after it (text drawn later in the same frame bakes new letters, and every letter keeps its pixel spot, but the texture
+/// coordinates are fractions of the atlas size), so a host calls this again just before it draws `g` and uploads the atlas pixels
+/// (GetTexturePixels). Runs that already match are left alone, so calling it again is cheap and changes nothing.
+void RefreshCapturedText(CapturedGeometry& g);
 
 /// The pixels behind a DrawCmd::texture: RGBA8, top row first, `w` x `h`. `generation` changes when the pixels change (a font
 /// baked new characters), so a copy can be refreshed. False for null and for textures only a backend can resolve (images).

@@ -9,6 +9,8 @@
 #include "okay/UI/OkayUIRender.hpp"
 #include "okay/UI/OkayUIRenderBackends.hpp"
 
+#include <cmath>
+#include <cstdio>
 #include <memory>
 #include <string>
 
@@ -297,6 +299,68 @@ void TexturePixels() {
     UI::UseLauncherLook(false);
 }
 
+// Captured text and a font atlas that grows later (round 9 gap). Text drawn with a TrueType face divides its glyph corners by the
+// face's atlas size at that moment; when a later string bakes new letters the atlas grows (every letter keeps its pixel spot) and the
+// frame's own text is rescaled at the end of the frame, but captured text has already been handed out. EndCapture rescales growth
+// that happened inside the capture, RefreshCapturedText growth that happened after it; either way the captured text must match what
+// the same window captures on the next frame, when the atlas is already big.
+UI::Vec2 V(float x, float y) { return UI::Vec2{x, y}; }
+// Vertices at the same place in both captures must sample the same spot. Returns how many matched by place (so a test knows it compared text).
+int SameTextCoords(const UI::CapturedGeometry& a, const UI::CapturedGeometry& b, int& wrong) {
+    int same = 0; wrong = 0;
+    const size_t n = a.vertices.size() < b.vertices.size() ? a.vertices.size() : b.vertices.size();
+    for (size_t i = 0; i < n; ++i) {
+        const UI::DrawVertex& x = a.vertices[i]; const UI::DrawVertex& y = b.vertices[i];
+        if (x.x != y.x || x.y != y.y) continue;
+        ++same;
+        if (std::fabs(x.u - y.u) > 1e-6f || std::fabs(x.v - y.v) > 1e-6f) ++wrong;
+    }
+    return same;
+}
+void CapturedTextFollowsAtlasGrowth(float scale, bool growInside) {
+    Reset();
+    Sim sim(900, 520);
+    UI::UseLauncherLook(true);
+    UI::Style().textScale = scale;   // a size no other test draws: its face is baked fresh in the first frame
+    UI::CapturedGeometry g;
+    auto ui = [&] {
+        UI::BeginCapture();
+        UI::SetNextWindowPos(V(0, 0), UI::Cond_Always); UI::SetNextWindowSize(V(900, 200), UI::Cond_Always);
+        if (UI::Begin("Captured##grow", nullptr, UI::Window_NoTitleBar | UI::Window_NoScrollbar)) {
+            UI::Text("First line, drawn before the atlas grows");
+            if (growInside) for (const auto& l : ManyLetters()) UI::TextUnformatted(l);
+        }
+        UI::End();
+        UI::EndCapture(g);
+        if (!growInside) {
+            UI::SetNextWindowPos(V(0, 220), UI::Cond_Always); UI::SetNextWindowSize(V(900, 300), UI::Cond_Always);
+            if (UI::Begin("Later##grow", nullptr, UI::Window_NoTitleBar)) for (const auto& l : ManyLetters()) UI::TextUnformatted(l);
+            UI::End();
+        }
+    };
+    sim.Frame(ui);
+    UI::CapturedGeometry first = g;
+    CHECK(!first.textRuns.empty());                   // the text went through a TrueType face
+    if (!growInside) {
+        UI::CapturedGeometry stale = first;           // before the refresh: the atlas grew after the capture, so it is off
+        UI::RefreshCapturedText(first);
+        int wrongStale = 0;
+        sim.Frame(ui);
+        CHECK(SameTextCoords(stale, g, wrongStale) > 50);
+        CHECK(wrongStale > 0);                        // (this test really saw the atlas grow)
+        UI::CapturedGeometry again = first;
+        UI::RefreshCapturedText(again);                   // a second refresh changes nothing
+        int w2 = 0; SameTextCoords(first, again, w2); CHECK(w2 == 0);
+    } else {
+        sim.Frame(ui);
+    }
+    int wrong = 0;
+    CHECK(SameTextCoords(first, g, wrong) > 50);
+    CHECK(wrong == 0);
+    if (wrong) std::fprintf(stderr, "  %d captured vertices sample the wrong place (grow %s)\n", wrong, growInside ? "inside" : "after");
+    UI::UseLauncherLook(false);
+}
+
 } // namespace
 
 int main() {
@@ -309,5 +373,8 @@ int main() {
     OverlayIsCaptured();
     OverlayCanStayInTheFrame();
     TexturePixels();
+    RUN_SUITE("okayui capture: captured text follows a font atlas that grows");
+    CapturedTextFollowsAtlasGrowth(2.61f, true);
+    CapturedTextFollowsAtlasGrowth(2.83f, false);
     TEST_MAIN_RESULT();
 }

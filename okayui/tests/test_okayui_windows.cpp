@@ -1969,24 +1969,7 @@ void TestTextBeforeAtlasGrowth() {
         if (UI::Begin("Growth##atlas", nullptr, UI::Window_NoTitleBar)) {
             UI::Text("First line, drawn before the atlas grows");
             // then hundreds of letters the face has not baked yet (Latin-1, Greek, Cyrillic): its atlas has to grow while the frame is built
-            static char lines[12][256];
-            static bool made = false;
-            if (!made) {
-                made = true;
-                unsigned cp = 0xC0;
-                for (auto& l : lines) {
-                    int n = 0;
-                    for (int k = 0; k < 40; ++k, ++cp) {
-                        if (cp == 0xD7 || cp == 0xF7) ++cp;
-                        if (cp == 0x100) cp = 0x391;
-                        if (cp == 0x3A2) ++cp;
-                        if (cp == 0x3CA) cp = 0x410;
-                        l[n++] = (char)(0xC0 | (cp >> 6)); l[n++] = (char)(0x80 | (cp & 0x3F));
-                    }
-                    l[n] = 0;
-                }
-            }
-            for (const auto& l : lines) UI::TextUnformatted(l);
+            for (const auto& l : ManyLetters()) UI::TextUnformatted(l);
         }
         UI::End();
     };

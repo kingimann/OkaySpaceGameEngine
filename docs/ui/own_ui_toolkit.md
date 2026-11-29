@@ -3905,8 +3905,16 @@ Also in this round, asked by the owner: the Script Editor, Visual Script and Bro
 (`okay_win_version(... ICON ...)`, unverified until the Windows build); the Visual Script window's Add Block list is the Blocks tab
 of its right pane, which is roomier (feature map 14.1.12).
 
-**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU. `EndCapture` hands out its vertices before the
-end of the frame, so captured text drawn before a growth in the same frame is not rescaled (the next frame is right).
+**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU.
+
+**Captured text and a growing atlas (fixed 2026-11-29, `claude2/okayui-capture-atlas`).** `EndCapture` hands out its vertices before
+the end of the frame, so captured text drawn before a growth in the same frame used to keep the old atlas size for that one frame.
+Now `CapturedGeometry::textRuns` remembers each captured run of TrueType text (its face, its vertices and the atlas size it used);
+`EndCapture` rescales growth that happened inside the capture, and the new `OkayUI::RefreshCapturedText(g)` rescales growth that
+happened after it (a host calls it just before it draws the shapes and uploads the atlas; calling it twice changes nothing). Written
+from our own round 9 rescale (`fixFontRuns`). Test: `okayui_capture` "captured text follows a font atlas that grows" (growth inside
+and after the capture, each compared with the next frame's capture). No program uses capture on main today (the Dear ImGui hosts
+are gone), so there is nothing to try in a release; it keeps the API right for the next host.
 
 ## 41. Moving dock tabs: no empty area, no lit line left behind (owner's report on v2.904.0.361, 2026-11-29)
 

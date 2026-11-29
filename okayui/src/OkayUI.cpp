@@ -90,6 +90,11 @@ void fontRunsRewind(bool overlay, int nv) {   // vertices from `nv` on were take
     g_nFontRuns = k;
 }
 void fontRunsReset() { g_nFontRuns = 0; }
+int fontRunsCount() { return g_nFontRuns; }
+void fontRunAt(int i, const okay::TtfFont*& face, int& v0, int& v1, float& aw, float& ah, bool& overlay) {
+    const FontRun& r = g_fontRuns[i];
+    face = r.face; v0 = r.v0; v1 = r.v1; aw = r.aw; ah = r.ah; overlay = r.overlay;
+}
 namespace {
 void noteFontRun(const okay::TtfFont* face, int v0, int v1, float aw, float ah, bool overlay) {
     if (v1 <= v0) return;

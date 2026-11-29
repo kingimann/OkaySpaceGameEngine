@@ -1,7 +1,7 @@
 # 7. Audio
 
 Software stereo mixer, WAV/OGG/MP3 clips (mono or stereo) and streamed long sounds, audio sources with 3D falloff, doppler, occlusion and distance muffling, reverb zones, a music player and saved volume settings. Code is
-`engine/include/okay/Audio/*` (7 headers), `engine/src/Audio/*` and two components; the host programs
+`engine/include/okay/Audio/*` (12 headers), `engine/src/Audio/*` and two components; the host programs
 (`player/main.cpp`, `editor/main.cpp`) open the sound device. Doc: `docs/audio/audio.md`. Nothing is in flight; #574 added a captions
 model (`Core/Subtitles`, see 10.1 and 32.2) that audio does not feed yet.
 
@@ -18,17 +18,17 @@ model (`Core/Subtitles`, see 10.1 and 32.2) that audio does not feed yet.
   - 7.1.4 Spatial listener - `Audio/AudioMixer` - `SetListener` set from the main camera each audio refill; `Attenuation` and `PanGains`; doppler from the listener and source motion between refills
   - 7.1.7 Reverb bus - `Audio/SpatialFx` (`RoomReverb`, old name `SchroederReverb`) - our own feedback delay network (eight prime-length lines, Hadamard mix, decay-time loss and low-pass per line, two input diffusers; written from the papers, numbers our own), fed by 3D sources while the listener is inside a Reverb volume; skipped entirely when dry so an old mix is unchanged
   - 7.1.5 Audio Mixer panel - `editor/main.cpp`, `editor/AudioMixerModel.hpp`, `okayui/screens/OkayUIPanels.cpp` (drawn by OkayUI only) - master and group sliders, mutes, output meters, ducking controls
-  - 7.1.6 Device feed - `player/main.cpp`, `editor/main.cpp` - open the audio device through `okay::platform` (SDL2 by default, our own ALSA backend with `-DOKAY_PLATFORM_BACKEND=own`) and keep about 70 ms queued from `RenderStereo`
-- **Code:** `Audio/AudioMixer`, `editor/main.cpp` (Audio Mixer panel), `player/main.cpp` (audio device loop)
+  - 7.1.6 Device feed - `Audio/AudioFeed`, `player/main.cpp`, `editor/main.cpp` - the hosts open the audio device through `okay::platform`; the shared `AudioFeed` tops its queue up from `RenderStereo` each frame to a lead that follows the frame time (about 71 ms at normal frame rates, 1.5 slow frames plus a period when slow, at most 0.5 s), so slow frames (under 14 FPS) no longer gap
+- **Code:** `Audio/AudioMixer`, `Audio/AudioFeed`, `editor/main.cpp` (Audio Mixer panel), `player/main.cpp` (audio device loop)
 - **API:** `AudioMixer::masterVolume`, `AudioMixer::groupVolume`, `AudioMixer::groupMuted`, `AudioMixer::duckMusicUnderVoice`, `AudioMixer::SetListener`, `AudioMixer::peak`, script `Audio.SetGroupVolume`, `set_group_volume`, `set_ducking`
 - **Editor:** View > Panels > Audio Mixer
 - **Docs:** `docs/audio/audio.md`
-- **Tests:** `audio_mixer`, `master_volume`, `audio`, `spatial_audio`, `volumes`
+- **Tests:** `audio_mixer`, `audio_feed`, `master_volume`, `audio`, `spatial_audio`, `volumes`
 - **Status:** Works - AudioMixer.hpp and the mixing code in AudioMixer.cpp read (ducking ramp, low-pass, spatial pan, doppler, occlusion, distance low-pass, reverb send); player and editor feed it; covered by `audio_mixer`, `master_volume` and `spatial_audio`
 - **Open:** only four fixed groups (no user-made buses, effect chain or snapshots); levels set in the editor panel are for the editor session only (players save their own, 7.4); one reverb bus for the listener (not a send per source, and the tail is not added once the listener has left the zone)
 - **Related:** 7.3, 7.4, 4.7, 37.1
 - **Words:** mixer, Audio Mixer, master volume, group volume, ducking, bus, SFX, Music, UI, Voice, mute, meters, peak, AudioMixer
-- **Seen as:** no sound at all; music too loud under dialogue; everything the same volume; the sound pans the wrong way or stays in the centre; sound stops when the window loses focus
+- **Seen as:** no sound at all; the sound stutters or comes in bursts when the frame rate is low; music too loud under dialogue; everything the same volume; the sound pans the wrong way or stays in the centre; sound stops when the window loses focus
 - **Ask me like:** "make the music quieter while someone is talking"; "why is the game silent in the build?"
 
 ### 7.2 Formats and clips

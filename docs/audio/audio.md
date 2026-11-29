@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-29 (the deleted `OKAY_OWN_WAV` switch line fixed; class and member names spot-checked in `engine/include/okay/Audio/`; the rest of the text was not re-checked).
+> **Last checked:** 2026-11-29 (new "Feeding the sound card" section for the slow-frame fix; the deleted `OKAY_OWN_WAV` switch line fixed; class and member names spot-checked in `engine/include/okay/Audio/`; the rest of the text was not re-checked).
 
 Sound in OkaySpace comes from **AudioSource** components, mixed by the engine into
 stereo output at the device's rate. This page covers the source settings, the mixer
@@ -137,6 +137,21 @@ Every source plays through one **group**, under the **master** volume:
 Open **View > Panels > Audio Mixer** in the editor to set the levels, watch the
 output meters while playing, and try ducking. Levels set there are for the editor
 session; players set their own (below).
+
+### Feeding the sound card (slow frames)
+
+The mix is made on the game's main thread, once a frame, and handed to the sound card's queue. The built game, the
+web build and the editor's Play mode all do this through one shared piece, `AudioFeed`
+(`engine/include/okay/Audio/AudioFeed.hpp`). Each frame it adds only what is missing to reach a target amount of
+queued sound. The target follows the frame time: about 71 ms at normal frame rates (the latency is the same as
+before), and 1.5 slow frames plus one sound-card period when frames are slow (about 0.32 s at 5 FPS), never more
+than 0.5 s. A slow frame is forgotten over a few seconds, so the delay comes back down when the game speeds up.
+
+Before 2026-11-29 the target was a fixed 71 ms, so below about 14 FPS the queue ran dry between frames and the sound
+came in short bursts with gaps. Frames slower than about 0.33 s each (under 3 FPS) can still gap: the 0.5 s ceiling
+keeps the sound from lagging far behind the picture. To hear it yourself, cap the frame rate: Build Settings >
+Display > Frame rate cap > Custom 5 for a built game, or View > Rendering > Frame rate limit > 5 FPS in the editor.
+Tests: `tests/test_audio_feed.cpp`.
 
 ## Reverb zones
 

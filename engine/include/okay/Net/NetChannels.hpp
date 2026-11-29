@@ -115,7 +115,7 @@ struct ChannelEnd {
 
 std::vector<std::uint8_t> BuildChanRel(std::uint32_t seq, const std::string& channel,
                                        const std::string& data, std::uint64_t cookie);
-std::vector<std::uint8_t> BuildChanRelAck(const std::string& channel, std::uint32_t ack);
+std::vector<std::uint8_t> BuildChanRelAck(const std::string& channel, std::uint32_t ack, std::uint64_t cookie = 0);
 std::vector<std::uint8_t> BuildChanSeq(std::uint32_t sender, std::uint32_t seq, std::uint32_t target,
                                        const std::string& channel, const std::string& data,
                                        std::uint64_t cookie);

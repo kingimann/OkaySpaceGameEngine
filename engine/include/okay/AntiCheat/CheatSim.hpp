@@ -29,7 +29,7 @@ struct CheatSimOptions {
     /// .okayac rules text for the servers ("" = the built-in rules, listed in docs/online/anticheat.md).
     std::string rules;
     /// Which cheats to run, comma separated ("" = all): speed, teleport, garbage, servervar, flood,
-    /// hitclaim, macro, ban, bans. (Aliases: OKAY_CHEAT_SIM in the environment fills this in the dedicated server.)
+    /// hitclaim, macro, ban, bans, spoof. (Aliases: OKAY_CHEAT_SIM in the environment fills this in the dedicated server.)
     std::string only;
     /// Folder for the ban list and audit log files ("" = a new folder in the system temp folder).
     std::string dir;

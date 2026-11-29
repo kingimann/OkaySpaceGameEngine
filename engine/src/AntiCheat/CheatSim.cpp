@@ -7,8 +7,10 @@
 #include "okay/Net/SecureChannel.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/GameObject.hpp"
+#include "okay/Components/CharacterController3D.hpp"   // the spoof scenario's player character
 #include "okay/Core/Log.hpp"
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -169,6 +171,7 @@ const Scenario kScenarios[] = {
     {"macro", "presses a button 30 times at exactly 250 ms (a macro), in real input packets on the server's input path"},
     {"ban", "keeps cheating until it is banned, then the server restarts and it tries to rejoin"},
     {"bans", "is banned by account, by address range and by device (then gets a new disk); each ban is lifted again"},
+    {"spoof", "forges input packets from the normal player's address (no session cookie, then a wrong one) to walk that player's character"},
 };
 
 // A real client (NetworkManager) that tries to join and reports what happened.
@@ -350,7 +353,7 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
         if (banScenario) r2 += "banAfterKicks 1\n";
         auto srv = std::make_unique<Server>();
         if (!srv->Open(r2, sdir)) { res.how = "server did not start: " + srv->lastError; report.results.push_back(res); say("    FAILED: " + res.how); continue; }
-        if (res.name == "macro") {   // the input path: the server moves players from their input packets, 20 ticks a second
+        if (res.name == "macro" || res.name == "spoof") {   // the input path: the server moves players from their input packets, 20 ticks a second
             srv->net->authoritativeMovement = true;
             srv->net->netTickRate = 20.0f;
         }
@@ -363,6 +366,7 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
         if (!rogue.welcomed || !honest.net->Joined()) { res.how = "couldn't join the local server"; report.results.push_back(res); say("    FAILED: " + res.how); continue; }
         pump(60);   // past the join warm-up
         const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+        bool spoofOk = false;
 
         if (res.name == "speed") {
             float x = 0.0f;
@@ -430,6 +434,40 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
             say(std::string("    ") + std::to_string(presses) + " presses sent as input packets; input_regularity x" + std::to_string(n) +
                 (handFlagged ? "; a human-like presser was flagged too (HARMED)" : "; a human-like presser was left alone"));
             if (handFlagged) res.honestHarmed = true;
+        } else if (res.name == "spoof") {
+            // The normal player's character on the server (in a game its spawn makes it). The rogue knows the player's
+            // address and port and forges input packets from there: on a session without encryption only the session
+            // cookie (the player's Welcome gave it, the rogue never saw it) tells them apart. A local socket cannot send
+            // from someone else's address, so the server is handed the forged packets as if they came from there.
+            const std::uint32_t victim = honest.net->LocalId();
+            const std::string pawn = "sp/" + std::to_string(victim) + "/1";
+            GameObject* body = srv->scene.CreateGameObject("PlayerPawn");
+            auto* cc = body->AddComponent<CharacterController3D>();
+            cc->speed = 5.0f; cc->canJump = false; cc->fallResetY = 0.0f; cc->driveAnimation = false;
+            srv->net->RegisterSync(pawn, body->transform, false);
+            const Vec3 start = body->transform->localPosition;
+            const std::uint32_t dropsBefore = srv->net->CookieDrops();
+            std::uint32_t seq = 0;
+            int forged = 0;
+            for (int f = 0; f < 80; ++f) {
+                net::Packet p(kInputCmd);
+                p.Write(pawn); p.Write(std::uint8_t(1));
+                p.Write(srv->net->NetTick()); p.Write(++seq);
+                p.Write(0.0f); p.Write(1.0f); p.Write(0.0f); p.Write(0.0f);   // full stick forward
+                p.Write(std::uint32_t(0)); p.Write(std::uint32_t(0));
+                if (f >= 40) { p.Write(std::uint32_t(0xDEADBEEFu)); p.Write(std::uint32_t(0x5A5A1234u)); }   // a guessed cookie
+                if (srv->net->FeedDatagramAsPeerForTest(victim, p.Data(), p.Size())) ++forged;
+                pump(1);
+            }
+            pump(10);
+            const Vec3 end = body->transform->localPosition;
+            const float moved = std::fabs(end.x - start.x) + std::fabs(end.z - start.z);
+            const std::uint32_t refused = srv->net->CookieDrops() - dropsBefore;
+            spoofOk = forged == 80 && refused == 80 && moved < 0.05f;
+            char line[200];
+            std::snprintf(line, sizeof line, "    %d forged input packets: refused for the session cookie x%u; the player's character moved %.2f units%s",
+                          forged, refused, moved, moved < 0.05f ? "" : " (the forged inputs drove it)");
+            say(line);
         } else if (banScenario) {
             float x = 0.0f;
             for (int i = 0; i < 400 && !rogue.kicked; ++i) { x += 5.0f; rogue.Move(x, 0.0f, 0.0f); pump(1); }
@@ -438,6 +476,7 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
         res.caught = rogue.kicked || !srv->reports.empty() || !srv->evidence.empty() || srv->net->HitsRefused() > 0;
         if (res.name == "macro")   // only the macro check counts here (not, say, a move correction)
             res.caught = srv->net->anticheat.detector.Count(rogue.id, DetectKind::InputRegularity) > 0;
+        if (res.name == "spoof") res.caught = spoofOk;   // every forged packet refused, the character never moved
         res.how = Summary(*srv, rogue);
         res.honestHarmed = res.honestHarmed || honest.net->WasKicked() || !honest.net->Joined();
         say(std::string("    ") + (res.caught ? "CAUGHT" : "MISSED") + ": " + res.how);

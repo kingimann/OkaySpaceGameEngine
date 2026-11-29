@@ -703,6 +703,7 @@ void NetworkManager::SetReady(bool ready) {
     m_ready = ready;
     if (m_mode == Mode::Client && m_joined) {
         net::Packet p(Ready); p.Write(std::uint8_t(ready ? 1 : 0));
+        if (m_sessionCookie) WriteU64(p, m_sessionCookie);
         SendDatagram(m_serverEp, p.Data(), p.Size());
     }
 }
@@ -773,6 +774,7 @@ void NetworkManager::FlushVarAcks() {
         }
         a.Write(std::uint8_t(n));
         for (std::size_t i = 0; i < n; ++i) { a.Write(m_varAcks[at + i].first); a.Write(m_varAcks[at + i].second); }
+        if (m_sessionCookie) WriteU64(a, m_sessionCookie);
         SendDatagram(m_serverEp, a.Data(), a.Size());
         at += n;
     }
@@ -840,6 +842,7 @@ void NetworkManager::SendTo(std::uint32_t targetId, const std::string& channel,
         net::NoteObject(net::ObjectKey(channel, data), channel.size() + data.size(), false);
         net::Packet p(DirectMessage);
         p.Write(m_localId); p.Write(targetId); p.Write(channel); p.Write(data);
+        if (m_sessionCookie) WriteU64(p, m_sessionCookie);
         SendDatagram(m_serverEp, p.Data(), p.Size());
     }
 }
@@ -859,7 +862,7 @@ void NetworkManager::SendReliableTo(std::uint32_t targetId, const std::string& c
     } else if (m_mode == Mode::Client && m_joined) {
         // Clients can only address the server reliably (id 0).
         std::uint32_t seq = m_relSeq++;
-        auto bytes = BuildReliable(seq, channel, data);
+        auto bytes = BuildReliable(seq, channel, data, m_sessionCookie);
         m_relOut[seq] = {bytes, 0.0f};
         net::NoteObject(net::ObjectKey(channel, data), channel.size() + data.size(), false);
         SendDatagram(m_serverEp, bytes.data(), bytes.size());
@@ -963,7 +966,7 @@ void NetworkManager::OnOrdered(net::ChannelEnd& link, const net::Endpoint& ackTo
     std::uint32_t ack = 0;
     if (!link.ordered.Receive(channel, seq, std::move(data), deliver, fromId, got, ack)) return;
     if (ack) {
-        auto bytes = net::BuildChanRelAck(channel, ack);
+        auto bytes = net::BuildChanRelAck(channel, ack, sender ? 0 : m_sessionCookie);   // a client's receipt carries its cookie
         SendDatagram(ackTo, bytes.data(), bytes.size());
     }
     for (const net::ChanMsg& m : got) {
@@ -972,10 +975,11 @@ void NetworkManager::OnOrdered(net::ChannelEnd& link, const net::Endpoint& ackTo
     }
 }
 
-void NetworkManager::OnOrderedAck(net::ChannelEnd& link, net::Packet& p) {
+void NetworkManager::OnOrderedAck(net::ChannelEnd& link, net::Packet& p, Client* sender) {
     const std::string channel = p.ReadString();
     const std::uint32_t ack = p.ReadU32();
     if (!p.Ok() || !net::ChannelNameOk(channel)) return;
+    if (sender && !CookieOkAll(*sender, p)) return;
     link.ordered.Ack(channel, ack);
 }
 
@@ -1183,7 +1187,22 @@ void NetworkManager::Transmit(const net::Endpoint& to, const std::uint8_t* data,
 // RelayData header (substituting a synthetic slot-endpoint as the sender) and
 // quietly handles RelayWelcome control frames, looping until it has an actual
 // application payload to return (or nothing is pending).
+bool NetworkManager::FeedDatagramAsPeerForTest(std::uint32_t peerId, const std::uint8_t* data, std::size_t size) {
+    if (m_mode != Mode::Server || !data || size == 0 || size > net::kMaxDatagram) return false;
+    for (const auto& [ep, c] : m_clients)
+        if (c.id == peerId) { m_testInbox.emplace_back(ep, std::vector<std::uint8_t>(data, data + size)); return true; }
+    return false;
+}
+
 int NetworkManager::ReceiveFrom(void* buffer, std::size_t capacity, net::Endpoint& from) {
+    if (!m_testInbox.empty()) {   // FeedDatagramAsPeerForTest: as the socket would hand it over
+        auto e = std::move(m_testInbox.front());
+        m_testInbox.erase(m_testInbox.begin());
+        if (e.second.size() > capacity) return 0;
+        std::memcpy(buffer, e.second.data(), e.second.size());
+        from = e.first;
+        return static_cast<int>(e.second.size());
+    }
     // Control frames and stray datagrams are consumed without returning, so a flood of
     // them is only drained a bounded amount per call; the rest waits for the next.
     int consumed = 0;

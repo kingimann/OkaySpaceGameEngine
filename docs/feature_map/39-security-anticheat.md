@@ -44,14 +44,14 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
   - 39.2.2 Require encryption and replay window - `Net/NetworkManager` - `requireEncryption`: plaintext join refused, 8-byte sequence inside the ciphertext, 64-packet window, plaintext from joined clients dropped
   - 39.2.3 Sealed join - `Net/NetworkManager` - key hello (padded so it can't amplify), `JoinKey`, sealed Join; envelope byte and protocol version are authenticated data; an old server just gets a plaintext join after 2 s
   - 39.2.4 Pinned host keys - `Net/NetworkManager` - `SetHostIdentity(seed)` / `--host-key FILE`; a client with `pinnedHostKey` joins only a server signing with it and never falls back to plaintext
-  - 39.2.5 Session cookie without encryption - `Net/NetworkManager` - a random 64-bit cookie on Leave, State, Message and SyncVar so a spoofed Leave can't kick a player
+  - 39.2.5 Session cookie without encryption - `Net/NetworkManager` - a random 64-bit cookie on every client packet (Leave, State, Message, SyncVar, snapshots, channels, and now inputs, reliable and direct messages, Ready, receipts, ClockPong, Pong); a client that says so in its Join (`kJoinCapCookieAll`) must send it on all of them, so a forged address can't walk a player's pawn, chat as it or kick it; refusals counted in `CookieDrops()`; older clients keep working (their inputs and reliable messages stay unchecked)
   - 39.2.6 Join gating - `Net/NetworkManager` - encryption first, rate-limited password and sign-in checks (#365)
   - 39.2.7 Account token policy - `Net/NetworkManager` - the token goes only to hosts that say they check sign-ins (`authTokenToAnyHost` false by default, #320)
 - **Code:** `Net/SecureChannel`, `Net/Packet`, `Net/NetworkManager`
-- **API:** `NetworkManager::encryption`, `requireEncryption`, `pinnedHostKey`, `SetHostIdentity`, `authTokenToAnyHost`, scripts `net_encrypt`, `net_pin_host`, `net_encrypted`, flags `--no-encryption`, `--host-key`
+- **API:** `NetworkManager::encryption`, `requireEncryption`, `pinnedHostKey`, `SetHostIdentity`, `authTokenToAnyHost`, `CookieDrops`, scripts `net_encrypt`, `net_pin_host`, `net_encrypted`, flags `--no-encryption`, `--host-key`
 - **Editor:** Inspector: Anti-Cheat Config (Require encryption); the Network Manager inspector has no encryption field
 - **Docs:** `docs/online/anticheat.md` (P2, Network hardening), `docs/online/dedicated-server.md`
-- **Tests:** `net_crypto`, `net_anticheat_p2`, `net_anticheat_ph3`, `net_token_policy`, `net_auth`, `net_hardening`
+- **Tests:** `net_crypto`, `net_anticheat_p2`, `net_anticheat_ph3`, `net_token_policy`, `net_auth`, `net_hardening`, `net_cookie_spoof`
 - **Status:** Works - phases 2 and 3 have dedicated tests; throwaway keys are made at test time
 - **Open:** the main Ubuntu job still installs no libsodium-dev (unchanged: it is an existing job); the new `anticheat-crypto` CI job installs it, fails if configure does not enable it, runs these tests and fails if any prints its "built without libsodium" branch (written here, not yet run on a GitHub runner); without a pinned key a sealed join stops listeners but not a man in the middle (documented)
 - **Related:** 16.1, 39.3, 18.3
@@ -285,9 +285,9 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 
 ### 39.13 Cheat simulator and hardening audit
 - **System:** OkayAntiCheat
-- **What:** A self-test the owner can run: a server on the same machine with the anti-cheat on, and a rogue client made of raw packets that cheats on purpose (speed, teleport, NaN and huge numbers, a server-only variable, a message flood, a fake weapon, a perfectly timed button, a ban that survives a restart), next to a normal client that must be left alone. It prints what was caught, the ban list and the audit log it wrote. The audit of the 2026-10-26 hardening list and the server-side topics is `docs/online/anticheat.md`.
+- **What:** A self-test the owner can run: a server on the same machine with the anti-cheat on, and a rogue client made of raw packets that cheats on purpose (speed, teleport, NaN and huge numbers, a server-only variable, a message flood, a fake weapon, a perfectly timed button, a ban that survives a restart, inputs forged from a real player's address), next to a normal client that must be left alone. It prints what was caught, the ban list and the audit log it wrote. The audit of the 2026-10-26 hardening list and the server-side topics is `docs/online/anticheat.md`.
 - **Parts:**
-  - 39.13.1 The simulator - `AntiCheat/CheatSim` - `RunCheatSim`, nine steps, a fresh server each, the rogue is raw UDP, the normal client is a real `NetworkManager`; plain (not encrypted) packets, except the `bans` step (account, address-range and device bans through sealed joins of real clients)
+  - 39.13.1 The simulator - `AntiCheat/CheatSim` - `RunCheatSim`, ten steps, a fresh server each, the rogue is raw UDP, the normal client is a real `NetworkManager`; plain (not encrypted) packets, except the `bans` step (account, address-range and device bans through sealed joins of real clients)
   - 39.13.2 Where to run it - `Net/DedicatedServer`, `player/main.cpp` - `OkaySpacePlayer.exe --server --cheat-sim [--log FILE]`, `--cheat-sim-only LIST`, env `OKAY_CHEAT_SIM`; needs no game, window or scene; exit code 0 when everything was caught
   - 39.13.3 Status table - `docs/online/anticheat.md` - every audit item and topic with its status and proof
 - **Code:** `AntiCheat/CheatSim`, `Net/DedicatedServer`, `player/main.cpp`

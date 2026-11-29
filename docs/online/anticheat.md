@@ -430,13 +430,42 @@ These hold whether or not the anti-cheat is on, unless a setting is named:
   inputs closer together than this: the second is dropped, so a client can't
   press every tick.
 - **A session cookie without encryption.** With `encryption` off, a player is
-  known only by its address. The Welcome then carries a random 64-bit cookie (a
-  trailing field older clients skip). The client puts it at the end of every
-  Leave, State, Message and SyncVar, so a spoofed Leave can't disconnect a player.
-  - Once a client has sent the cookie, the server drops those packets without
-    it. An older client never sends it and plays as before.
-  - Reliable messages, inputs and pings don't carry it. Encryption is the real
-    protection for those.
+  known only by its address and port, and anyone can forge those on a UDP packet.
+  The Welcome then carries a random 64-bit cookie (a trailing field older clients
+  skip). The client puts it at the end of every packet it sends after the
+  Welcome: Leave, State, Message, SyncVar, snapshots and channels, and (in builds
+  after 2.904.1, after an anti-cheat review found the gap) inputs (`InputCmd`),
+  reliable messages, direct messages, Ready, the receipts (`ReliableAck`,
+  `VarAck`, channel acks), `ClockPong` and `Pong`. So someone who forges a
+  player's address can't walk its character, chat or call RPCs as it, mark it
+  ready, or make the server stop resending to it.
+  - A client that cookies everything says so in its plaintext Join: one last
+    byte after the resume token and the Live Updates line (bit 0,
+    `kJoinCapCookieAll`). For such a client the server requires the cookie on
+    every one of those packets from the first; a packet without it or with a
+    wrong one is dropped and counted (`NetworkManager::CookieDrops()`). Nothing
+    from it is applied: a forged `InputCmd` can't claim the pawn or queue an
+    input, and is checked before the rate limit, so it doesn't spend the
+    player's budget either (the same now holds for Message and snapshots).
+  - Older clients (no capability byte) keep working: they put the cookie only on
+    Leave, State, Message, SyncVar, snapshots and channels, and the server still
+    believes those until the client has sent the cookie once. Their inputs,
+    reliable messages, Ready and receipts are still taken without it (there is
+    nothing to check them against). Update the game to close that for them.
+  - An older server reads every packet only up to its known fields, so it
+    ignores the trailing cookie and the Join's capability byte. No protocol
+    number changed.
+  - Still not covered: `Ping` (only echoed, nothing applied) and the fragment
+    layer (`Fragment`, `FragAck`: a forged piece or receipt can only spoil or
+    delay a large message, and the put-together message is checked like any
+    other). The anti-cheat packet ceiling (`maxPacketsPerSecond`) counts packets
+    from a player's address before any cookie check, so a forged flood can still
+    get that player reported. Encryption is the real protection: it seals every
+    packet, and plaintext from a player's address is dropped.
+  - Tests: `net_cookie_spoof` (forged inputs with no cookie and a wrong one
+    don't move the pawn, with and without encryption; forged reliable and direct
+    messages and Ready aren't applied; the player's own packets and an older
+    client's inputs still work). Cheat simulator step `spoof`.
 - **Encryption that isn't built in is refused.** A host with `encryption` on in
   a build without libsodium doesn't start: `StartServer` and `HostViaRelay`
   fail with an error, and the dedicated server exits (`--no-encryption` runs it
@@ -598,9 +627,10 @@ what a modified game would. Each cheat gets a fresh server and a normal client n
 | `macro` | presses the Use button every 250 ms exactly, in real input packets (`InputCmd`) to a server with authoritative movement | `input_regularity`; a human-like presser is left alone |
 | `ban` | speeds until banned, then the server restarts and the rogue rejoins | refused with "banned from this server" |
 | `bans` | is banned by account, by address range and by device (then "gets a new disk"); each ban is lifted; one is banned mid-game; one ban is timed | each join refused with the kind and reason, let in after the unban; a same-CPU PC gets in; the mid-game ban kicks; the timed ban ends (about 30 s, mostly waiting out the join limit) |
+| `spoof` | forges input packets (`InputCmd`) from the normal player's address, first with no session cookie, then with a guessed one, to walk that player's character (server without encryption, authoritative movement) | every forged packet refused for the cookie and counted; the character doesn't move |
 
 It prints one line per step (CAUGHT or MISSED, and the normal client "untouched" or "HARMED"), then the ban list file and the
-audit log it wrote, and ends with `Result: N of 9 cheats caught`. The exit code is 0 when everything was caught and the
+audit log it wrote, and ends with `Result: N of 10 cheats caught`. The exit code is 0 when everything was caught and the
 normal client was left alone, 1 otherwise.
 
 ```

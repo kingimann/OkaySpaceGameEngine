@@ -1,6 +1,8 @@
 #include "okay/Core/BuildPipeline.hpp"
 #include "okay/Core/AssetDatabase.hpp"
 #include "okay/Core/ImageWrite.hpp"
+#include "okay/Core/Json.hpp"
+#include "okay/Core/StringUtil.hpp"
 #include "okay/Modules/ModuleRegistry.hpp"
 #include "okay/VisualScript/VsCustomNodes.hpp"   // the custom-node scripts a graph names (nodelib lines)
 
@@ -23,16 +25,13 @@ namespace buildpipe {
 
 namespace {
 
-std::string Lower(std::string s) {
-    for (char& c : s) c = (char)std::tolower((unsigned char)c);
-    return s;
-}
+using okay::str::LowerAscii;   // the shared text helper (okay/Core/StringUtil.hpp)
 
 std::string ExtOf(const std::string& p) {
     const std::size_t slash = p.find_last_of("/\\");
     const std::size_t dot = p.find_last_of('.');
     if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return std::string();
-    return Lower(p.substr(dot + 1));
+    return LowerAscii(p.substr(dot + 1));
 }
 
 std::string Generic(const fs::path& p) { return p.generic_string(); }
@@ -77,7 +76,7 @@ const char* LayoutName(Layout l) {
 }
 
 bool ParseLayout(const std::string& text, Layout& out) {
-    const std::string t = Lower(text);
+    const std::string t = LowerAscii(text);
     if (t == "folder") { out = Layout::Folder; return true; }
     if (t == "compact" || t == "single" || t == "legacy") { out = Layout::Compact; return true; }
     if (t == "zip") { out = Layout::Zip; return true; }
@@ -108,7 +107,7 @@ std::string ExpandPattern(const std::string& pattern, const NameTokens& t) {
         if (pat[i] == '{') {
             const std::size_t close = pat.find('}', i);
             if (close != std::string::npos) {
-                const std::string key = Lower(pat.substr(i + 1, close - i - 1));
+                const std::string key = LowerAscii(pat.substr(i + 1, close - i - 1));
                 std::string val;
                 bool known = true;
                 if (key == "name") val = t.name;
@@ -179,7 +178,7 @@ std::string FindDataDir(const std::string& baseDir, const std::string& exeStem) 
     if (found.size() == 1) return done(found[0]);
     if (found.size() > 1 && !exeStem.empty()) {
         for (const fs::path& f : found)
-            if (Lower(f.filename().string()) == Lower(exeStem + "_Data")) return done(f);
+            if (LowerAscii(f.filename().string()) == LowerAscii(exeStem + "_Data")) return done(f);
     }
     if (fs::exists(base / "Data" / "game.okayconfig", ec)) return done(base / "Data");
     return baseDir.empty() ? std::string() : done(base);
@@ -450,136 +449,70 @@ std::string UtcNowIso() {
     return b;
 }
 
-namespace {
-std::string JsonEscape(const std::string& s) {
-    std::string o;
-    for (unsigned char c : s) {
-        if (c == '"') o += "\\\"";
-        else if (c == '\\') o += "\\\\";
-        else if (c == '\n') o += "\\n";
-        else if (c == '\r') o += "\\r";
-        else if (c == '\t') o += "\\t";
-        else if (c < 32) { char b[8]; std::snprintf(b, sizeof(b), "\\u%04x", c); o += b; }
-        else o += (char)c;
-    }
-    return o;
-}
-
-// A tiny reader for the flat object ManifestToJson writes: "key": string | number | true/false | ["strings"].
-struct JsonValue { enum { Str, Num, Bool, Arr } kind = Str; std::string s; double n = 0; bool b = false; std::vector<std::string> a; };
-struct JsonReader {
-    const std::string& t;
-    std::size_t i = 0;
-    std::string err;
-    explicit JsonReader(const std::string& text) : t(text) {}
-    void Ws() { while (i < t.size() && std::isspace((unsigned char)t[i])) ++i; }
-    bool Str(std::string& out) {
-        Ws();
-        if (i >= t.size() || t[i] != '"') return false;
-        ++i; out.clear();
-        while (i < t.size() && t[i] != '"') {
-            char c = t[i++];
-            if (c == '\\' && i < t.size()) {
-                char e = t[i++];
-                if (e == 'n') out += '\n'; else if (e == 'r') out += '\r'; else if (e == 't') out += '\t';
-                else if (e == 'u' && i + 4 <= t.size()) { out += (char)std::strtol(t.substr(i, 4).c_str(), nullptr, 16); i += 4; }
-                else out += e;
-            } else out += c;
-        }
-        if (i >= t.size()) return false;
-        ++i;
-        return true;
-    }
-    bool Value(JsonValue& v) {
-        Ws();
-        if (i >= t.size()) return false;
-        if (t[i] == '"') { v.kind = JsonValue::Str; return Str(v.s); }
-        if (t[i] == '[') {
-            ++i; v.kind = JsonValue::Arr; v.a.clear();
-            for (;;) {
-                Ws();
-                if (i < t.size() && t[i] == ']') { ++i; return true; }
-                std::string s;
-                if (!Str(s)) return false;
-                v.a.push_back(s);
-                Ws();
-                if (i < t.size() && t[i] == ',') ++i;
-            }
-        }
-        if (t.compare(i, 4, "true") == 0) { v.kind = JsonValue::Bool; v.b = true; i += 4; return true; }
-        if (t.compare(i, 5, "false") == 0) { v.kind = JsonValue::Bool; v.b = false; i += 5; return true; }
-        char* end = nullptr;
-        v.n = std::strtod(t.c_str() + i, &end);
-        if (end == t.c_str() + i) return false;
-        v.kind = JsonValue::Num;
-        i = (std::size_t)(end - t.c_str());
-        return true;
-    }
-};
-} // namespace
-
 std::string ManifestToJson(const BuildManifest& m) {
     std::ostringstream o;
     o << "{\n";
-    o << "  \"game\": \"" << JsonEscape(m.game) << "\",\n";
-    o << "  \"company\": \"" << JsonEscape(m.company) << "\",\n";
-    o << "  \"bundleId\": \"" << JsonEscape(m.bundleId) << "\",\n";
-    o << "  \"version\": \"" << JsonEscape(m.version) << "\",\n";
+    o << "  \"game\": " << okay::json::Quoted(m.game) << ",\n";
+    o << "  \"company\": " << okay::json::Quoted(m.company) << ",\n";
+    o << "  \"bundleId\": " << okay::json::Quoted(m.bundleId) << ",\n";
+    o << "  \"version\": " << okay::json::Quoted(m.version) << ",\n";
     o << "  \"buildNumber\": " << m.buildNumber << ",\n";
-    o << "  \"engineVersion\": \"" << JsonEscape(m.engineVersion) << "\",\n";
-    o << "  \"date\": \"" << JsonEscape(m.dateUtc) << "\",\n";
-    o << "  \"platform\": \"" << JsonEscape(m.platform) << "\",\n";
-    o << "  \"layout\": \"" << JsonEscape(m.layout) << "\",\n";
+    o << "  \"engineVersion\": " << okay::json::Quoted(m.engineVersion) << ",\n";
+    o << "  \"date\": " << okay::json::Quoted(m.dateUtc) << ",\n";
+    o << "  \"platform\": " << okay::json::Quoted(m.platform) << ",\n";
+    o << "  \"layout\": " << okay::json::Quoted(m.layout) << ",\n";
     o << "  \"development\": " << (m.development ? "true" : "false") << ",\n";
     o << "  \"strippedAssets\": " << (m.stripped ? "true" : "false") << ",\n";
     o << "  \"compressed\": " << (m.compressed ? "true" : "false") << ",\n";
-    o << "  \"settingsHash\": \"" << JsonEscape(m.settingsHash) << "\",\n";
+    o << "  \"settingsHash\": " << okay::json::Quoted(m.settingsHash) << ",\n";
     o << "  \"assetCount\": " << m.assetCount << ",\n";
     o << "  \"totalBytes\": " << m.totalBytes << ",\n";
     o << "  \"scenes\": [";
-    for (std::size_t i = 0; i < m.scenes.size(); ++i) o << (i ? ", " : "") << "\"" << JsonEscape(m.scenes[i]) << "\"";
+    for (std::size_t i = 0; i < m.scenes.size(); ++i) o << (i ? ", " : "") << okay::json::Quoted(m.scenes[i]);
     o << "]\n}\n";
     return o.str();
 }
 
+// Read with the engine's one JSON reader (okay/Core/Json.hpp). Unknown keys are skipped whatever they hold; a later repeat of
+// a key wins; a value of the wrong type leaves its field empty, except scenes, which must be an array of strings.
 bool ParseManifestJson(const std::string& text, BuildManifest& out, std::string* error) {
-    JsonReader r(text);
-    r.Ws();
-    if (r.i >= text.size() || text[r.i] != '{') { if (error) *error = "not a JSON object"; return false; }
-    ++r.i;
+    okay::json::Value root;
+    std::string why;
+    if (!okay::json::Parse(text, root, &why)) { if (error) *error = why.empty() ? "not JSON" : why; return false; }
+    if (!root.IsObject()) { if (error) *error = "not a JSON object"; return false; }
+    if (root.object.empty()) { if (error) *error = "empty manifest"; return false; }
     BuildManifest m;
-    bool any = false;
-    for (;;) {
-        r.Ws();
-        if (r.i < text.size() && text[r.i] == '}') break;
-        std::string key;
-        if (!r.Str(key)) { if (error) *error = "expected a key"; return false; }
-        r.Ws();
-        if (r.i >= text.size() || text[r.i] != ':') { if (error) *error = "expected ':' after " + key; return false; }
-        ++r.i;
-        JsonValue v;
-        if (!r.Value(v)) { if (error) *error = "bad value for " + key; return false; }
-        any = true;
-        if (key == "game") m.game = v.s;
-        else if (key == "company") m.company = v.s;
-        else if (key == "bundleId") m.bundleId = v.s;
-        else if (key == "version") m.version = v.s;
-        else if (key == "buildNumber") m.buildNumber = (int)v.n;
-        else if (key == "engineVersion") m.engineVersion = v.s;
-        else if (key == "date") m.dateUtc = v.s;
-        else if (key == "platform") m.platform = v.s;
-        else if (key == "layout") m.layout = v.s;
-        else if (key == "development") m.development = v.b;
-        else if (key == "strippedAssets") m.stripped = v.b;
-        else if (key == "compressed") m.compressed = v.b;
-        else if (key == "settingsHash") m.settingsHash = v.s;
-        else if (key == "assetCount") m.assetCount = (int)v.n;
-        else if (key == "totalBytes") m.totalBytes = (std::uintmax_t)v.n;
-        else if (key == "scenes") m.scenes = v.a;
-        r.Ws();
-        if (r.i < text.size() && text[r.i] == ',') ++r.i;
+    auto str = [](const okay::json::Value& v) { return v.IsString() ? v.string : std::string(); };
+    auto num = [](const okay::json::Value& v) { return v.IsNumber() ? v.number : 0.0; };
+    auto flag = [](const okay::json::Value& v) { return v.IsBool() && v.boolean; };
+    for (const auto& kv : root.object) {
+        const std::string& key = kv.first;
+        const okay::json::Value& v = kv.second;
+        if (key == "game") m.game = str(v);
+        else if (key == "company") m.company = str(v);
+        else if (key == "bundleId") m.bundleId = str(v);
+        else if (key == "version") m.version = str(v);
+        else if (key == "buildNumber") m.buildNumber = (int)num(v);   // dup-allow: a key-to-field table of the build manifest, not a copy of the restart request reader
+        else if (key == "engineVersion") m.engineVersion = str(v);
+        else if (key == "date") m.dateUtc = str(v);
+        else if (key == "platform") m.platform = str(v);
+        else if (key == "layout") m.layout = str(v);
+        else if (key == "development") m.development = flag(v);   // dup-allow: same table as above (the build manifest keys)
+        else if (key == "strippedAssets") m.stripped = flag(v);
+        else if (key == "compressed") m.compressed = flag(v);
+        else if (key == "settingsHash") m.settingsHash = str(v);
+        else if (key == "assetCount") m.assetCount = (int)num(v);
+        else if (key == "totalBytes") m.totalBytes = num(v) > 0.0 ? (std::uintmax_t)num(v) : 0;
+        else if (key == "scenes") {
+            m.scenes.clear();
+            if (v.IsArray()) {
+                for (const okay::json::Value& sc : v.array) {
+                    if (!sc.IsString()) { if (error) *error = "bad value for scenes"; return false; }
+                    m.scenes.push_back(sc.string);
+                }
+            }
+        }
     }
-    if (!any) { if (error) *error = "empty manifest"; return false; }
     out = m;
     return true;
 }

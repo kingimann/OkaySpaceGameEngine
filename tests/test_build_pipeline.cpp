@@ -261,6 +261,35 @@ void TestManifest() {
     CHECK(!bp::ParseManifestJson("{}", bad, &err));
     CHECK(bp::ParseManifestJson("{\"game\":\"G\",\"futureKey\":[\"a\"],\"buildNumber\":3}", bad, &err) && bad.game == "G" && bad.buildNumber == 3);   // unknown keys are ignored
 
+    // The manifest is read with the engine's one JSON reader (okay::json::Parse). The cases where a private reader and the
+    // shared one could differ: every escape, \u (one byte, two bytes, a surrogate pair), control characters, numbers,
+    // white space, key order, repeated keys, values of the wrong type, unknown nested values, and bad input.
+    {
+        bp::BuildManifest e;
+        e.game = std::string("Tab\there \"q\" back\\slash\r\nnew /slash \x01\x1f end"); e.company = "Caf\xC3\xA9 \xE6\x97\xA5 \xF0\x9F\x8C\x9F";
+        e.scenes = {"a \"b\".okayscene", "c\\d.okayscene", ""}; e.totalBytes = 18014398509481984ull; e.buildNumber = -3;
+        const std::string ej = bp::ManifestToJson(e);
+        bp::BuildManifest eb;
+        CHECK(bp::ParseManifestJson(ej, eb, &err) && eb.game == e.game && eb.company == e.company && eb.scenes == e.scenes);
+        CHECK(eb.totalBytes == e.totalBytes && eb.buildNumber == -3 && bp::ManifestToJson(eb) == ej);
+        bp::BuildManifest u;
+        CHECK(bp::ParseManifestJson("\r\n\t {\"game\" :\t\"\\u0041\\u00e9\\u65e5\\ud83c\\udf1f\\/\\b\\f\" ,\r\n \"buildNumber\": 1e2, \"totalBytes\": 4096.0,"
+                                    " \"scenes\": [ ], \"development\": true } \n", u, &err));
+        CHECK(u.game == "A\xC3\xA9\xE6\x97\xA5\xF0\x9F\x8C\x9F/\b\f" && u.buildNumber == 100 && u.totalBytes == 4096 && u.scenes.empty() && u.development);
+        bp::BuildManifest r;   // later keys win; a value of the wrong type leaves the field empty
+        CHECK(bp::ParseManifestJson("{\"game\":\"A\",\"game\":\"B\",\"version\":5,\"buildNumber\":\"7\",\"compressed\":1,\"scenes\":\"x\"}", r, &err));
+        CHECK(r.game == "B" && r.version.empty() && r.buildNumber == 0 && !r.compressed && r.scenes.empty());
+        bp::BuildManifest n;   // a newer engine's nested value is skipped, not a failure
+        CHECK(bp::ParseManifestJson("{\"game\":\"N\",\"extra\":{\"deep\":[1,{\"x\":null}]},\"assetCount\":2}", n, &err) && n.game == "N" && n.assetCount == 2);
+        for (const char* badText : {"{\"game\":\"x\"", "{\"game\":\"x", "{\"game\":\"x\",}", "{\"game\":\"x\"} trailing", "{\"game\":\"\\q\"}",
+                                    "{\"game\":\"\\ud800\"}", "{\"game\":\"a\nb\"}", "{\"buildNumber\":012}", "{\"buildNumber\":+1}", "{\"scenes\":[1]}",
+                                    "{\"game\":\"x\" \"version\":\"y\"}", "nul", "{\"development\":tru}"}) {
+            bp::BuildManifest b;
+            err.clear();
+            CHECK(!bp::ParseManifestJson(badText, b, &err) && !err.empty());
+        }
+    }
+
     // The hash tells two settings texts apart and is the same for the same text.
     CHECK(bp::HashText("a=1") == bp::HashText("a=1") && bp::HashText("a=1") != bp::HashText("a=2"));
     CHECK(bp::HashHex(255) == "00000000000000ff");

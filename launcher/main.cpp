@@ -695,7 +695,7 @@ bool DownloadProgress(const std::string& url, const fs::path& out) {
     const std::uint32_t t0 = okay::platform::TicksMs32();
     std::uint32_t lastGrow = t0; long long lastSize = -1;
     while (okay::thr::AtomicGet(&d->done) == 0) {
-        std::error_code ec; auto sz = fs::file_size(out, ec);   // (the PowerShell / wget last resort writes the file directly)
+        std::error_code ec; auto sz = fs::file_size(out, ec);   // (the seam writes the file only when it is complete, so the byte count below is the live figure)
         const long long cur = std::max<long long>(ec ? 0 : (long long)sz, (long long)okay::thr::AtomicGet(&d->bytes));
         okay::thr::AtomicSet(&g_upBytesNow, (int)cur);
         const std::uint32_t now = okay::platform::TicksMs32();
@@ -17771,7 +17771,7 @@ int main(int argc, char** argv) {
                 {"Privacy & Safety",     3,           "Who can reach you, what others see, and who you've blocked."},
                 {"Voice & Audio",        kIcoChat,    "Microphone, speakers and voice calls."},
                 {"Crash reports",        kIcoAlert,   "What went wrong when the editor closed unexpectedly."},
-                {"Experimental",         kIcoRefresh, "Try our own code instead of the third-party parts. All off by default."},
+                {"Experimental",         kIcoRefresh, "Switches for new parts of our own code. Each starts on; untick one to turn it off."},
             };
             static const int kSetOrder[] = {0, 1, 7, 8, 2, 3, 4, 10, 5, 9, 6};   // rail order (new pages sit with Chat)
             const int nCats = (int)(sizeof(kSetCats) / sizeof(kSetCats[0]));

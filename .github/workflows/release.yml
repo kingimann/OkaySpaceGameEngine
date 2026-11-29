@@ -3,7 +3,7 @@ name: Release Windows build
 # Cross-compiles the Windows distribution (launcher, editor, player)
 # from Linux with MinGW-w64 and publishes it as a GitHub Release. Triggers on a
 # version tag, or on demand via "Run workflow" — the manual run tags + releases
-# the version in dist/VERSION.txt.
+# the version in CMakeLists.txt (written to build-win-dist/VERSION.txt by the build).
 on:
   push:
     tags: ['v*']
@@ -282,7 +282,7 @@ jobs:
           cp dist/CHANGELOG.txt build-win-dist/CHANGELOG.txt
 
       # On a tag push, release that tag. On a manual run, create/refresh a
-      # release for the version in dist/VERSION.txt (the runner's GITHUB_TOKEN
+      # release for the version in build-win-dist/VERSION.txt (the runner's GITHUB_TOKEN
       # can push the tag).
       - name: Full release notes for the GitHub page
         env:

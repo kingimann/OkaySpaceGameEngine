@@ -301,6 +301,52 @@ int main() {
         CHECK(!back.ImportJson("[1,2]").ok);
         CHECK(!back.ImportJson("{\"keys\": {\"a\": ").ok);
         CHECK(!back.ImportJson("{\"keys\": {\"a\": \"unterminated}}").ok);
+
+        // Read with the engine's one JSON reader (okay::json::Parse): the cases where a private reader and the shared one
+        // could differ. Every escape, \u forms, numbers kept as written, nested objects, white space, a byte order mark,
+        // the whole-table form with language objects, deep nesting, and bad input (refused with a reason).
+        {
+            LocTable e;
+            LocImportOptions en;
+            en.language = "en";
+            LocImportResult er = e.ImportJson("\xEF\xBB\xBF \r\n\t{ \"esc\" : \"q\\\" b\\\\ s\\/ \\b\\f\\n\\r\\t end\",\r\n"
+                                              "\"u\": \"\\u0041\\u00E9\\u65e5\\uD83C\\uDF1F\", \"raw\": \"Caf\xC3\xA9\","
+                                              "\"num\": -1.50, \"exp\": 1e3, \"zero\": 0, \"yes\": true, \"none\": null,"
+                                              "\"a\": {\"b\": {\"c\": \"deep\"}, \"e\": {}}, \"list\": [\"x\"]}\n", en);
+            CHECK(er.ok && er.rows == 8);
+            CHECK(*e.table.Text("esc", "en") == "q\" b\\ s/ \b\f\n\r\t end");
+            CHECK(*e.table.Text("u", "en") == "A\xC3\xA9\xE6\x97\xA5\xF0\x9F\x8C\x9F" && *e.table.Text("raw", "en") == "Caf\xC3\xA9");
+            CHECK(*e.table.Text("num", "en") == "-1.50" && *e.table.Text("exp", "en") == "1e3" && *e.table.Text("zero", "en") == "0");
+            CHECK(*e.table.Text("yes", "en") == "true" && *e.table.Text("a.b.c", "en") == "deep");
+            CHECK(!e.table.Has("none") && !e.table.Has("list") && !e.table.Has("a.e") && er.warnings.size() == 2);
+
+            LocTable w;   // the whole-table form: languages as codes or objects, a number as a language code, a note
+            LocImportOptions add;
+            add.addLanguages = true;
+            LocImportResult wr = w.ImportJson("{\"okayloc\": 1, \"default\": \"fr\", \"languages\": [\"en\", {\"code\": \"fr\", \"name\": \"Fran\\u00e7ais\","
+                                              " \"font\": \"F.ttf\"}, {\"name\": \"no code\"}, {\"code\": 42}], \"keys\": {\"k\": {\"note\": \"n\\tote\","
+                                              " \"text\": {\"en\": \"E\", \"fr\": 7, \"42\": \"x\"}}, \"s\": \"plain\", \"bad\": [1], \"\": \"empty\"}}", add);
+            CHECK(wr.ok && wr.rows == 2 && w.table.FindLanguage("fr") && w.table.FindLanguage("fr")->name == "Fran\xC3\xA7" "ais");
+            CHECK(w.table.FindLanguage("fr")->font == "F.ttf" && w.table.FindLanguage("42") && w.table.DefaultLanguage() == "fr");
+            CHECK(*w.table.Text("k", "fr") == "7" && *w.table.Text("k", "42") == "x" && *w.table.Text("s", "fr") == "plain");
+            CHECK(w.table.Find("k") && w.table.Find("k")->note == "n\tote"  && w.table.Has("bad") && w.table.Text("bad", "fr") == nullptr);   // the key is added, its value skipped
+
+            std::string deepOk, deepBad;
+            for (int d = 0; d < 20; ++d) deepOk += "{\"k\": ";
+            deepOk += "\"v\"";
+            for (int d = 0; d < 20; ++d) deepOk += "}";
+            for (int d = 0; d < 5000; ++d) deepBad += "{\"k\": ";
+            LocTable deep;
+            CHECK(deep.ImportJson(deepOk, en).ok && deep.ImportJson(deepBad, en).error.find("deep") != std::string::npos);
+
+            for (const char* badText : {"{\"a\": \"x\",}", "{\"a\": \"x\"} trailing", "{\"a\": \"\\q\"}", "{\"a\": \"\\ud800\"}",
+                                        "{\"a\": \"\\udc00\"}", "{\"a\": \"\\u12\"}", "{\"a\": \"tab\there\"}", "{\"a\": 012}", "{\"a\": +1}",
+                                        "{\"a\": 1.}", "{\"a\" \"x\"}", "{\"a\": tru}", "", "   "}) {
+                LocTable b;
+                const LocImportResult br = b.ImportJson(badText, en);
+                CHECK(!br.ok && !br.error.empty());
+            }
+        }
     }
 
     // ---- Loading a folder of language files -----------------------------------------------------

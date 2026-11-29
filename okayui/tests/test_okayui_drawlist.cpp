@@ -43,6 +43,47 @@ void ColourTests() {
     CHECK(((UI::GetColorU32(UI::Col_Text, 0.5f) >> 24) & 255u) == (unsigned)(t[3] * 0.5f + 0.5f));
 }
 
+// Edge anti-aliasing (owner request 2026-11-29: icons were pixelated). A slanted or curved edge has partial coverage pixels, not a
+// stair-step, and the shape keeps its area: the sum of the coverage is the true area of the circle, line or triangle.
+double Coverage(const Bitmap& b) {   // sum of the red channel over 255 on black = filled area in pixels
+    double s = 0; for (int y = 0; y < b.h; ++y) for (int x = 0; x < b.w; ++x) s += (double)((PixelAt(b, x, y) >> 24) & 255u) / 255.0;
+    return s;
+}
+int Partial(const Bitmap& b) {   // pixels that are neither black nor full red
+    int n = 0;
+    for (int y = 0; y < b.h; ++y) for (int x = 0; x < b.w; ++x) { const unsigned r = (PixelAt(b, x, y) >> 24) & 255u; if (r > 8 && r < 247) ++n; }
+    return n;
+}
+void AntiAliasTests() {
+    Sim sim(160, 120);
+    const UI::DrawList& dl = UI::GetWindowDrawList();
+    const float PI = 3.14159265f;
+    for (const float scale : {1.0f, 1.5f}) {
+        const float r = 10.0f * scale;
+        const Bitmap c = Render(sim, [&] { dl.AddCircleFilled({60.3f, 60.7f}, r, kRed); });
+        CHECK(std::fabs(Coverage(c) - PI * r * r) < 0.02 * PI * r * r);                // the area is the circle's
+        CHECK(Partial(c) > (int)(1.2f * PI * r));                                     // about one partial pixel per pixel of rim
+        const Bitmap rg = Render(sim, [&] { dl.AddCircle({60.3f, 60.7f}, r, kRed, 0, 1.6f * scale); });
+        const double want = 2.0 * PI * (r - 0.8f * scale) * 1.6f * scale;
+        CHECK(std::fabs(Coverage(rg) - want) < 0.04 * want);
+        CHECK(Partial(rg) > (int)(2.0f * PI * r));                                    // both rims of the ring are soft
+        const Bitmap ln = Render(sim, [&] { dl.AddLine({20.0f, 20.0f}, {20.0f + 60 * scale, 20.0f + 35 * scale}, kRed, 1.6f * scale); });
+        const double len = std::sqrt(60.0 * 60.0 + 35.0 * 35.0) * scale;
+        CHECK(std::fabs(Coverage(ln) - len * 1.6 * scale) < 0.05 * len * 1.6 * scale);
+        CHECK(Partial(ln) > (int)(len));                                              // a slanted line has soft pixels all along it
+        const Bitmap tr = Render(sim, [&] { dl.AddTriangleFilled({30, 20}, {30, 20 + 40 * scale}, {30 + 30 * scale, 20 + 22 * scale}, kRed); });
+        CHECK(std::fabs(Coverage(tr) - 0.5 * 40 * scale * 30 * scale) < 0.03 * 0.5 * 40 * scale * 30 * scale);
+        const Bitmap rr = Render(sim, [&] { dl.AddRectFilled({20, 20}, {20 + 50 * scale, 20 + 30 * scale}, kRed, 9.0f * scale); });
+        const double rra = 50.0 * 30 * scale * scale - (4.0 - PI) * 81.0 * scale * scale;
+        CHECK(std::fabs(Coverage(rr) - rra) < 0.01 * rra);
+        CHECK(Partial(rr) >= 4 * 8);                                                  // each corner has soft pixels
+    }
+    {   // a straight edge on whole pixels stays hard (separators and borders are not blurred)
+        const Bitmap b = Render(sim, [&] { dl.AddLine({10, 50}, {50, 50}, kRed, 2.0f); dl.AddRectFilled({60, 10}, {90, 40}, kRed, 0.0f); });
+        CHECK(Partial(b) == 0);
+    }
+}
+
 void ShapeTests() {
     Sim sim(160, 120);
     const UI::DrawList& dl = UI::GetWindowDrawList();
@@ -79,15 +120,15 @@ void ShapeTests() {
     }
     {   // circles: area, centre, ring
         const Bitmap f = Render(sim, [&] { dl.AddCircleFilled({60, 60}, 20.0f, kRed); });
-        const int area = Count(f, kPixRed);
-        CHECK(area > 1150 && area < 1300);                                  // pi * 400 = 1257
+        const int area = (int)Coverage(f);                                  // the rim pixels are partial: the coverage adds up to the area
+        CHECK(area > 1230 && area < 1280);                                  // pi * 400 = 1257
         CHECK(PixelAt(f, 60, 60) == kPixRed && PixelAt(f, 41, 60) == kPixRed && PixelAt(f, 39, 60) == kBlack && PixelAt(f, 42, 42) == kBlack);
         const Bitmap r = Render(sim, [&] { dl.AddCircle({60, 60}, 20.0f, kRed, 0, 2.0f); });
-        CHECK(PixelAt(r, 60, 60) == kBlack && PixelAt(r, 79, 60) == kPixRed && PixelAt(r, 81, 60) == kBlack && PixelAt(r, 60, 41) == kPixRed);
-        const int ring = Count(r, kPixRed);
+        CHECK(PixelAt(r, 60, 60) == kBlack && ((PixelAt(r, 79, 60) >> 24) & 255u) > 230 && PixelAt(r, 81, 60) == kBlack && ((PixelAt(r, 60, 41) >> 24) & 255u) > 230);   // (edge pixels are partial since the edges are anti-aliased)
+        const int ring = (int)Coverage(r);
         CHECK(ring > 200 && ring < 280);                                    // 2 * pi * 19 * 2 = 239
         const Bitmap coarse = Render(sim, [&] { dl.AddCircleFilled({60, 60}, 20.0f, kRed, 4); });   // a square-ish diamond with 4 segments
-        CHECK(Count(coarse, kPixRed) < area - 100);
+        CHECK((int)Coverage(coarse) < area - 100);
     }
     {   // triangles and quads
         const Bitmap t = Render(sim, [&] { dl.AddTriangleFilled({10, 10}, {70, 10}, {10, 70}, kGreen); });
@@ -127,7 +168,8 @@ void ShapeTests() {
         for (int i = 0; i < 6; ++i) hex[i] = {60 + 30 * std::cos(i * 1.0471976f), 60 + 30 * std::sin(i * 1.0471976f)};
         const Bitmap b = Render(sim, [&] { dl.AddConvexPolyFilled(hex, 6, kGreen); });
         CHECK(PixelAt(b, 60, 60) == kPixGreen && PixelAt(b, 85, 60) == kPixGreen && PixelAt(b, 5, 5) == kBlack);
-        const int n = Count(b, kPixGreen);
+        double g = 0; for (int y = 0; y < b.h; ++y) for (int x = 0; x < b.w; ++x) g += (double)((PixelAt(b, x, y) >> 16) & 255u) / 255.0;
+        const int n = (int)g;
         CHECK(n > 2300 && n < 2400);                                        // 3 * sqrt(3) / 2 * 900 = 2338
         const Bitmap none = Render(sim, [&] { dl.AddConvexPolyFilled(hex, 2, kGreen); dl.AddConvexPolyFilled(nullptr, 6, kGreen); dl.AddConvexPolyFilled(hex, 5000, kGreen); });
         CHECK(Lit(none) == 0);
@@ -658,6 +700,7 @@ int main() {
     RUN_SUITE("okayui drawlist");
     ColourTests();
     ShapeTests();
+    AntiAliasTests();
     PathTests();
     TextAndClipTests();
     ForegroundTests();

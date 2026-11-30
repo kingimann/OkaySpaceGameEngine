@@ -333,7 +333,7 @@ void Checker::AssignProperty(Expr& e) {
         }
         if (op == T::End || lhs.bind != Bind::Method) {
             CheckExpr(*e.rhs);
-            Error(e.loc, "C# feature '" + std::string(TokenName(e.op)) + " on " + (lhs.bind != Bind::Method ? "another object's property" : "a property") +
+            Error(e.loc, "C# feature '" + [&] { std::string t = TokenName(e.op); return t.size() > 2 ? t.substr(1, t.size() - 2) : t; }() + " on " + (lhs.bind != Bind::Method ? "another object's property" : "a property") +
                          " with code' isn't supported yet: write " + p.name + " = " + p.name + " + ...");
             return;
         }

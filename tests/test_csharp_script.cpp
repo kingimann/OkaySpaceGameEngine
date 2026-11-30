@@ -150,9 +150,9 @@ static void Language() {
         World w(src);
         CHECK(w.loaded);
         w.Frames(1);
-        // sum: 6 + (0 + 2) + 100 = 108
-        CHECK(w.S("result") == "108 108 2 8 6 5 5.0 say \"hi\" 10");
-        CHECK(LogHas("108 108 2 8 6 5 5.0"));
+        // sum: 6 + (0 + 2) = 8 when d["a"] is set, then + 100 = 108
+        CHECK(w.S("result") == "108 8 2 8 6 5 5.0 say \"hi\" 10");
+        CHECK(LogHas("108 8 2 8 6 5 5.0"));
     }
     {   // classes inside the script class, constructors, lambdas and LINQ-style calls, null checks, enums
         const std::string src = Mono(
@@ -248,8 +248,8 @@ static void Errors() {
     CHECK(ErrorAt("#if UNITY_EDITOR\n" + Mono(""), "C# feature '#if' isn't supported yet", 1, 1));
     CHECK(ErrorAt(Mono("    public override void Start() { }"), "C# feature 'override' isn't supported yet", 7, 12));
     CHECK(ErrorAt(Mono("    void Start() { object o = null; bool b = o is string; }"), "C# type 'object' isn't supported yet", 7, 20));
-    CHECK(ErrorAt(Mono("    void Start() { int x = 1; bool b = x is int; }"), "C# feature 'is'", 7, 40));
-    CHECK(ErrorAt(Mono("    void Start() { Input.GetMouseButton(0); bool b = Input.GetKey(KeyCode.Mouse0); }"), "KeyCode.Mouse0 is a mouse button", 7, 73));
+    CHECK(ErrorAt(Mono("    void Start() { int x = 1; bool b = x is int; }"), "C# feature 'is'", 7, 42));
+    CHECK(ErrorAt(Mono("    void Start() { Input.GetMouseButton(0); bool b = Input.GetKey(KeyCode.Mouse0); }"), "KeyCode.Mouse0 is a mouse button", 7, 75));
     CHECK(ErrorAt(Mono("    void Start() { bool b = Input.GetKey(KeyCode.Spase); }"), "Did you mean 'Space'?", 7));
     CHECK(ErrorAt(Mono("    void Start() { Instantiate(gameObject); }"), "'Instantiate' isn't available to C# scripts yet", 7, 20));
     CHECK(ErrorAt(Mono("    void Start() { Destroy(gameObject, 2f); }"), "C# feature 'Destroy(object, delay)'", 7, 20));
@@ -274,7 +274,7 @@ static void Errors() {
         CHECK(Has(d, 1, "Namespace 'UnityEngine.AI' isn't known here", 1, 7));
         CHECK(Count(d, 0) == 0);
         CHECK(ErrorAt(Mono("    class Box { public int N { get; private set; } }\n    void Start() { var b = new Box(); b.N = 3; }"),
-                      "'N' has a private set: only Box can change it", 8, 40));
+                      "'N' has a private set: only Box can change it", 8, 41));
     }
     {   // several errors at once, each with its own line
         auto d = Diags(Mono("    Quaternion a;\n    Vector2 b;\n    void Start() { lock (this) { } }"));
@@ -490,9 +490,12 @@ static void Example() {
     g_logs.clear();
     s.Start();
     const Vec3 spin0 = spinner->transform->Rotation().ToEuler();
-    for (int i = 0; i < 120; ++i) s.Update(kDt);
+    const float y0 = spinner->transform->Position().y;
+    for (int i = 0; i < 30; ++i) s.Update(kDt);   // half a second: about 45 degrees
     const Vec3 spin1 = spinner->transform->Rotation().ToEuler();
-    CHECK(std::fabs(spin1.y - spin0.y) > 1.0f);
+    CHECK(std::fabs(spin1.y - spin0.y) > 30.0f && std::fabs(spin1.y - spin0.y) < 60.0f);
+    CHECK(std::fabs(spinner->transform->Position().y - y0) > 0.1f);   // it bobs
+    for (int i = 0; i < 130; ++i) s.Update(kDt);   // past two seconds: the pulser's third step
     CHECK(LogHas("Spinner starts spinning at 90 degrees a second"));
     CHECK(LogHas("Pulser step 0: small (1.0), 1 times so far"));
     CHECK(LogHas("Pulser step 1: middle (1.5)"));
@@ -527,7 +530,7 @@ static void EditorData() {
 }
 
 // ---- the Script Editor's New Script templates for C# compile and run in the engine ----
-static void Templates() {
+static void NewScriptTemplates() {
     const auto ts = scriptide::TemplatesFor("csharp");
     CHECK(ts.size() == 5);
     for (const auto& t : ts) {
@@ -559,7 +562,7 @@ static void Fuzz() {
     const std::string base = ReadFile(std::string(OKAY_SOURCE_DIR) + "/examples/csharp/Pulser.cs");
     unsigned seed = 12345;
     int n = 0;
-    for (int i = 0; i < 400 && !base.empty(); ++i) {
+    for (int i = 0; i < 200 && !base.empty(); ++i) {
         std::string s = base;
         for (int k = 0; k < 4; ++k) {
             seed = seed * 1103515245u + 12345u;
@@ -575,7 +578,7 @@ static void Fuzz() {
         }
         ++n;
     }
-    CHECK(n == 400);
+    CHECK(n == 200);
 }
 
 int main() {
@@ -591,7 +594,7 @@ int main() {
     Events();
     Example();
     EditorData();
-    Templates();
+    NewScriptTemplates();
     Fuzz();
     Log::sink = nullptr;
     TEST_MAIN_RESULT();

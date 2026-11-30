@@ -332,7 +332,7 @@ void Checker::CheckField(FieldDecl& f) {
         if (a.name != "SerializeField" && !f.isPublic && !HasAttr(f, "SerializeField"))
             Error(a.loc, "[" + a.name + "] only shows in the Inspector for public fields: make '" + f.name + "' public or delete it");
     }
-    if (f.isConst && f.isPublic) Error(f.loc, "A const can't be public: the Inspector can't change it. Remove `public`");
+    if (f.isConst && f.isPublic && !cs_) Error(f.loc, "A const can't be public: the Inspector can't change it. Remove `public`");
     if (f.init) {
         inFieldInit_ = true;
         scopes_.clear();

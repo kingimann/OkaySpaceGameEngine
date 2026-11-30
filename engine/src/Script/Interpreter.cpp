@@ -215,7 +215,7 @@ std::shared_ptr<WaitObj> WaitOf(const Value& v) {
 class Exec {
 public:
     Exec(const Program& p, std::vector<Value>& fields, CallContext& ctx, Instance& inst)
-        : prog_(p), self_(&fields), cls_(p.component), ctx_(ctx), inst_(inst), api_(EngineApi::Get()) {}
+        : prog_(p), self_(&fields), cls_(p.component), ctx_(ctx), inst_(inst), api_(p.api ? *p.api : EngineApi::Get()) {}
 
     Value CallMethod(int index, std::vector<Value>& args) {
         const MethodDecl& m = prog_.classes[(std::size_t)cls_].methods[(std::size_t)index];

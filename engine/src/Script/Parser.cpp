@@ -579,7 +579,7 @@ private:
     }
 
     std::unique_ptr<Stmt> Statement() {
-        if (cs_ && IsWord("yield") && (Is(T::KwReturn, 1) || IsWord("break", 1))) {   // C# iterators (ECMA-334 13.15)
+        if (cs_ && IsWord("yield") && (Is(T::KwReturn, 1) || Is(T::KwBreak, 1))) {   // C# iterators (ECMA-334 13.15)
             auto s = std::make_unique<Stmt>();
             s->loc = Peek().loc;
             s->yields = true;

@@ -221,7 +221,7 @@ void Checker::CheckIncDec(Expr& e) {
     CheckExpr(*e.lhs);
     if (e.lhs->type.kind == TK::Error) return;
     if (e.lhs->prop >= 0) {
-        Error(e.loc, "C# feature '" + std::string(TokenName(e.op)) + " on a property with code' isn't supported yet: write " +
+        Error(e.loc, std::string("C# feature '") + (e.op == T::PlusPlus ? "++" : "--") + " on a property with code' isn't supported yet: write " +
                      prog_.classes[(std::size_t)e.lhs->propClass].props[(std::size_t)e.lhs->prop].name + (e.op == T::PlusPlus ? " += 1" : " -= 1"));
         return;
     }

@@ -584,42 +584,40 @@ static void HotReload() {
 static void EngineAreas() {
     okayapi::ResetServices();
     Scene s("CsAreas");
-    GameObject* floor = s.CreateGameObject("Floor");
-    floor->transform->SetPosition({0, 0, 0});
-    floor->AddComponent<BoxCollider3D>()->size = {40, 1, 40};
-    GameObject* cam = s.CreateGameObject("Cam");
-    cam->transform->SetPosition({0, 3, -10});
-    auto* camera = cam->AddComponent<Camera>();
-    GameObject* label = s.CreateGameObject("Label");
-    auto* text = label->AddComponent<TextRenderer>();
-
-    GameObject* door = s.CreateGameObject("Door");   // Lua: answers a call, and calls C# back
-    door->AddComponent<ScriptComponent>("lua")->LoadSource(
-        "local Door = { heard = \"\", from_cs = 0 }\n"
+    // the objects the calls act on: a floor to land on, a camera, a text label, and the player with its parts
+    auto make = [&](const char* name, Vec3 at) { GameObject* g = s.CreateGameObject(name); g->transform->SetPosition(at); return g; };
+    make("Floor", {0, 0, 0})->AddComponent<BoxCollider3D>()->size = {30, 1, 30};
+    auto* camera = make("Cam", {0, 5, -8})->AddComponent<Camera>();
+    auto* text = make("Label", {0, 0, 0})->AddComponent<TextRenderer>();
+    // scripts in the other languages, each on its own object
+    auto scripted = [&](const char* name, const char* language, const std::string& source) {
+        auto* c = make(name, {0, 0, 0})->AddComponent<ScriptComponent>(language);
+        std::string e;
+        CHECK(c->LoadSource(source, &e));
+        if (!e.empty()) std::printf("    %s: %s\n", name, e.c_str());
+        return c;
+    };
+    auto* doorSc = scripted("Door", "lua",   // Lua: answers a call, and calls the C# script back
+        "local Door = { from_cs = 0 }\n"
         "function Door:double_it(x) return x * 2 end\n"
         "function Door:on_start() self.from_cs = Okay.Scripts.call(\"take_hit\", 5, \"Player\") end\n"
         "return Door\n");
-    GameObject* panel = s.CreateGameObject("Panel");   // JavaScript
-    panel->AddComponent<ScriptComponent>("javascript")->LoadSource("export default class Panel {\n    triple(x) { return x * 3; }\n}\n");
-    GameObject* note = s.CreateGameObject("Note");   // OkayScript: sends the C# script a message
-    auto* noteSc = note->AddComponent<ScriptComponent>("okayscript");
-    CHECK(noteSc->LoadSource("var read = 0;\nfunction on_update(dt) { read = Okay.Store.get(\"cs_score\", 0); Okay.Events.send(\"bump\", 2, \"Player\"); }\n"));
-    GameObject* graph = s.CreateGameObject("Graph");   // a visual script: hears "hello", announces "ping" with it
-    auto* vsc = graph->AddComponent<VisualScriptComponent>();
+    scripted("Panel", "javascript", "export default class Panel {\n    triple(x) { return x * 3; }\n}\n");
+    auto* noteSc = scripted("Note", "okayscript",   // OkayScript: reads the shared store and sends the C# script a message
+        "var read = 0;\nfunction on_update(dt) { read = Okay.Store.get(\"cs_score\", 0); Okay.Events.send(\"bump\", 2, \"Player\"); }\n");
+    auto* vsc = make("Graph", {0, 0, 0})->AddComponent<VisualScriptComponent>();   // hears "hello", announces "ping" with its value
     std::string vsErr;
     CHECK(vsc->LoadFromText(
         "node 1 OnEvent hello\nentry OnEvent:hello 1\nnode 2 EventValue\nnode 3 SetVar got\nexec 1 0 3\ndata 3 0 2 0\n"
         "node 4 Const \"ping\"\nnode 5 Okay.Events.Announce/2\nexec 3 0 5\ndata 5 0 4 0\ndata 5 1 2 0\n", &vsErr));
-
-    GameObject* player = s.CreateGameObject("Player");
-    player->transform->SetPosition({0, 4, 0});
-    auto* body = player->AddComponent<Rigidbody3D>();
+    GameObject* player = make("Player", {0, 4, 0});
     player->AddComponent<BoxCollider3D>();
-    auto* src = player->AddComponent<AudioSource>();
-    src->clip.samples.assign(44100, 0.1f);
+    auto* body = player->AddComponent<Rigidbody3D>();
     auto* machine = player->AddComponent<AnimStateMachine>();
+    auto* src = player->AddComponent<AudioSource>();
+    src->clip.samples.assign(22050, 0.2f);   // half a second of a quiet tone: something to play
     auto* inv = player->AddComponent<Inventory>();
-    inv->capacity = 4;
+    inv->capacity = 6;
     auto* sc = player->AddComponent<ScriptComponent>("csharp");
     std::string err;
     CHECK(sc->LoadSource(
@@ -701,7 +699,7 @@ static void EngineAreas() {
     CHECK(vsc->GetVariable("got").AsString() == "from csharp");
     CHECK(G("heard").AsString() == "from csharp");
     // Lua -> C# (take_hit reaches the public TakeHit, its answer goes back); OkayScript -> C# message and the shared store
-    CHECK_NEAR(door->GetComponent<ScriptComponent>()->VM()->GetGlobal("from_cs").AsFloat(), 95.0f, 1e-6f);
+    CHECK_NEAR(doorSc->VM()->GetGlobal("from_cs").AsFloat(), 95.0f, 1e-6f);
     CHECK_NEAR(G("health").AsFloat(), 95.0f, 1e-6f);
     CHECK_NEAR(noteSc->VM()->GetGlobal("read").AsFloat(), 7.0f, 1e-6f);
     CHECK(G("bumps").AsFloat() >= 2.0f);

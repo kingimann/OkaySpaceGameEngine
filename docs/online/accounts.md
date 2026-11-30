@@ -165,6 +165,32 @@ Code: `detail::WriteSecretFile` / `ReadSecretFile` in `engine/include/okay/Platf
 `AccountService::SaveSession` and `ReadSessionFile`. This is the operating system's protection, not our own
 cryptography. Tests: `account` (`tests/test_account.cpp`).
 
+### Other saved secrets
+
+Two more secrets used to be plain lines in settings files. They now use the same protection (`WriteSecretFile` /
+`ReadSecretFile`, through `shared/SavedSecret.hpp`): DPAPI on Windows, owner-only mode `0600` on Linux and macOS.
+
+* **The game server password** (Build Settings > Server > Password). It was `srvPassword=` in the project's
+  `build_profiles.cfg` and `.okay/build_live.cfg`, and project folders get shared and committed. It now lives in the
+  editor's per-user folder (`%APPDATA%\OkaySpace\config\editor` on Windows), one file per project:
+  `project_secrets/<first 32 hex digits of the SHA-256 of the project path>.txt`. Each profile keeps its own password.
+  Exported `.okaybuild` profile files no longer carry it either. The dedicated server export still writes the password
+  into the exported `server.cfg`, exactly as before (it needs it there). A moved or renamed project folder gets a new
+  file, so its password has to be typed again. Code: `editor/BuildSecrets.hpp`.
+* **The Tenor GIF key** (chat > GIFs). It was `tenor_key=` in `launcher.cfg`, which sits beside the launcher and is
+  shared by everyone who uses that install. It is now `tenor_key.txt` in the per-user config folder, beside
+  `session.txt`. "Remove key" deletes the file. Code: `launcher/main.cpp` (`LoadPrefs` / `SavePrefs`).
+* **Older files move by themselves.** When the editor opens a project whose files still have `srvPassword=`, or the
+  launcher starts with a `tenor_key=` line, the value is saved to the protected file first, and only then is the old
+  line removed (the editor rewrites the two build files; the launcher removes just that line). If the protected file
+  cannot be saved, the old line stays, so nothing is lost. The editor says so once in the Console when it moves a password.
+* **Not a secret: the anti-cheat `ticketKey`.** The `ticketKey` line in a server's `.okayac` rules is the ticket
+  service's ed25519 **public** key (`docs/online/anticheat.md`, "Session tickets"). Servers use it only to check
+  signatures, so it is meant to be shared and needs no protection. The private signing key lives only in the ticket
+  service (`OKAY_TICKET_SEED`, a secret of that service), never in a game, server or project file.
+
+Tests: `saved_secrets` (`tests/test_saved_secrets.cpp`, with a fake protector in place of DPAPI) and `project_state`.
+
 ### Authenticated requests and session validation
 
 Once signed in, the client can make **authenticated requests** to your server:

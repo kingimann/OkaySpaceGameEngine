@@ -1381,6 +1381,12 @@ add_test(NAME build_pipeline COMMAND test_build_pipeline)
 add_executable(test_project_state test_project_state.cpp)
 target_link_libraries(test_project_state PRIVATE okay::engine)
 add_test(NAME project_state COMMAND test_project_state)
+# Secrets that were plain lines now live in protected per-user files (shared/SavedSecret.hpp, editor/BuildSecrets.hpp): the
+# Build Settings' game server password (was srvPassword= in the project folder) and the launcher's Tenor key (was tenor_key= in
+# launcher.cfg). Round trip, the move from the old line, no plain secret in the new file. A fake protector stands in for DPAPI.
+add_executable(test_saved_secrets test_saved_secrets.cpp)
+target_link_libraries(test_saved_secrets PRIVATE okay::engine)
+add_test(NAME saved_secrets COMMAND test_saved_secrets)
 
 # The Build Settings window's logic (pages, search, presets, validation, history, commands) and the player's extra config keys.
 add_executable(test_build_settings test_build_settings.cpp)

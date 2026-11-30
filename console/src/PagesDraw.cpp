@@ -452,7 +452,7 @@ PageResult DrawStore(ImDrawList* dl, const Layout& lo, ImVec2 o, StorePage& page
     return out;
 }
 
-// ---- The on-screen keyboard ---------------------------------------------------------------------------------------------
+// ---- The on-screen keyboard ---------------------------------------------------------------------------------------------   // lint-allow: secret (key captions, not a secret)
 
 okaykb::PadResult DrawKeyboard(okaykb::PadKeyboard& kb, const Layout& lo, const PageStyle& st) {
     okaykb::PadResult out = okaykb::PadResult::None;

@@ -35,7 +35,7 @@ inline const char* KeyRowChars(bool symbols, int row) {
     return symbols ? kSymbols[row] : kLetters[row];
 }
 
-// ---- The controller's keyboard -----------------------------------------------------------------------------------------
+// ---- The controller's keyboard ----
 
 /// One key of the controller's keyboard: what it does, what it types (Char), its words, and where it sits in its row in
 /// key widths (the rows are 10 wide).
@@ -213,7 +213,7 @@ private:
     std::vector<std::vector<PadKey>> rows_ = PadRows(false, false);
 };
 
-// ---- Where the keys go -------------------------------------------------------------------------------------------------
+// ---- Where the keys go ----
 
 struct KbBox { float x = 0, y = 0, w = 0, h = 0; float R() const { return x + w; } float B() const { return y + h; } };
 struct PadKeyboardLayout {

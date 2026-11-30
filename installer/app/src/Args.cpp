@@ -3,6 +3,7 @@
 
 #include <set>
 
+#include "okay/Core/StringUtil.hpp"
 #include "okayinstall/Common.hpp"
 
 namespace okayinstall::app {
@@ -12,10 +13,6 @@ namespace {
 // the Windows backend's headers on the include path of a test).
 constexpr const char* kMarker = "--okayinstall-elevated";
 
-std::string Lower(std::string s) {
-    for (char& c : s) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-    return s;
-}
 }  // namespace
 
 const char* ActionName(Action a) {
@@ -53,7 +50,7 @@ const char* ExitCodeText(int code) {
 }
 
 bool ParseChannelArg(const std::string& text, Channel& channel, bool& lts) {
-    const std::string t = Lower(text);
+    const std::string t = okay::str::LowerAscii(text);
     lts = false;
     if (t == "stable" || t == "latest") { channel = Channel::Stable; return true; }
     if (t == "lts") { channel = Channel::Stable; lts = true; return true; }
@@ -109,7 +106,7 @@ bool ParseArgs(const std::vector<std::string>& args, Options& o, std::string& er
         else if (a == "--list") { if (!setAction(Action::List, a)) return false; }
         else if (a == "--recover") {
             if (!setAction(Action::Recover, a) || !value(v)) return false;
-            const std::string l = Lower(v);
+            const std::string l = okay::str::LowerAscii(v);
             if (l == "finish") o.recover = RecoverChoice::Finish;
             else if (l == "undo") o.recover = RecoverChoice::Undo;
             else { err = "--recover takes finish or undo, not \"" + v + "\""; return false; }
@@ -117,7 +114,7 @@ bool ParseArgs(const std::vector<std::string>& args, Options& o, std::string& er
         else if (a == "--dir") { if (!value(o.dir)) return false; }
         else if (a == "--scope") {
             if (!value(v)) return false;
-            const std::string l = Lower(v);
+            const std::string l = okay::str::LowerAscii(v);
             if (l == "user") o.scope = Scope::PerUser;
             else if (l == "machine" || l == "system" || l == "everyone") o.scope = Scope::AllUsers;
             else { err = "--scope takes user or machine, not \"" + v + "\""; return false; }
@@ -133,7 +130,7 @@ bool ParseArgs(const std::vector<std::string>& args, Options& o, std::string& er
                 std::string item = v.substr(s, e - s);
                 while (!item.empty() && item.front() == ' ') item.erase(item.begin());
                 while (!item.empty() && item.back() == ' ') item.pop_back();
-                if (!item.empty() && Lower(item) != "none") o.components.push_back(item);
+                if (!item.empty() && okay::str::LowerAscii(item) != "none") o.components.push_back(item);
                 s = e + 1;
             }
         }
@@ -150,7 +147,7 @@ bool ParseArgs(const std::vector<std::string>& args, Options& o, std::string& er
         else if (a == "--manifest-sha256") {
             if (!value(v)) return false;
             if (!IsHex64(v)) { err = "--manifest-sha256 needs 64 hex digits"; return false; }
-            o.manifestSha256 = Lower(v);
+            o.manifestSha256 = okay::str::LowerAscii(v);
         }
         else if (a == "--side-by-side") o.sideBySide = true;
         else if (a == "--no-start-menu") o.startMenu = false;

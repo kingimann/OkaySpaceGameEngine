@@ -15,9 +15,7 @@ win="$root/installer/windows/src"
 app="$here/src"
 inc="-I $root/installer/core/include -I $root/installer/windows/include -I $here/include -I $root/engine/include -I $root/shared"
 $cxx -std=c++17 -O1 -Wall -Wextra -static -mconsole $inc -DOKAY_INSTALLER_NO_WINDOW=1 -DOKAY_INSTALLER_VERSION='"mingw-check"' \
-  "$core/Common.cpp" "$core/Manifest.cpp" "$core/SafePath.cpp" "$core/Durable.cpp" "$core/Platform.cpp" \
-  "$core/InstallLog.cpp" "$core/Transaction.cpp" "$core/Detect.cpp" "$core/Preflight.cpp" "$core/Download.cpp" \
-  "$core/HttpTransfer.cpp" "$core/Operations.cpp" "$core/HardwareFacts.cpp" \
+  "$core"/*.cpp \
   "$root/engine/src/Platform/Hardware.cpp" "$root/engine/src/Platform/HardwareModel.cpp" "$root/engine/src/Platform/HardwareGpu.cpp" \
   "$win"/*.cpp "$app"/*.cpp "$here/main.cpp" \
   -o "$out/okayinstaller_cli.exe" \

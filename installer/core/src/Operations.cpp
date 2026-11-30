@@ -44,6 +44,15 @@ Payload DownloadPayload(Downloader& downloader, std::function<std::string(const 
     return p;
 }
 
+bool NothingInstalledIn(const fs::path& root) {
+    std::error_code ec;
+    if (!fs::exists(root, ec)) return true;
+    if (fs::exists(MetaFolder(root) / "record.json", ec)) return false;
+    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().filename() != kMetaDir) return false;
+    return true;
+}
+
 bool ReadRecordAt(const fs::path& root, Record& out, std::string& err) {
     std::string text;
     if (!ReadSmallFile(MetaFolder(root) / "record.json", text, kMaxManifestBytes, err)) {
@@ -87,16 +96,6 @@ void AfterRecover(Context& ctx, Scope scope, const fs::path& root, const Recover
                                  (rr.error.empty() ? "" : " (" + rr.error + ")"));
 }
 
-// The folder does not exist, or holds nothing but the installer's own folder with no record in it (left by an install
-// that never finished).
-bool NothingInstalledIn(const fs::path& root) {
-    std::error_code ec;
-    if (!fs::exists(root, ec)) return true;
-    if (fs::exists(MetaFolder(root) / "record.json", ec)) return false;
-    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().filename() != kMetaDir) return false;
-    return true;
-}
 
 // Checks shared by every operation: the folder, the lock, an interrupted earlier change. False with rep filled.
 bool Begin(const fs::path& rootIn, Scope scope, Context& ctx, FileLock& lock, OpReport& rep, fs::path& root, bool create) {

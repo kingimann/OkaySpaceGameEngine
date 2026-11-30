@@ -20,15 +20,6 @@ bool Contains(const std::string& s, const char* what) { return s.find(what) != s
 
 bool SameRelease(const Manifest& a, const Manifest& b) { return a.product == b.product && a.version == b.version; }
 
-// No install record and nothing but the installer's own folder (or nothing at all): a fresh install would make it.
-bool FreshFolder(const fs::path& root) {
-    std::error_code ec;
-    if (!fs::exists(root, ec)) return true;
-    if (fs::exists(MetaFolder(root) / "record.json", ec)) return false;
-    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().filename() != kMetaDir) return false;
-    return true;
-}
 
 }  // namespace
 
@@ -309,7 +300,7 @@ JobResult Session::Run(const JobRequest& req) {
             }
             bytesTotal_.store(m->BytesOf(sel));
             const TargetVerdict tv = CheckTarget(root, req.scope, *env_.platform);
-            const bool fresh = tv.ok && FreshFolder(tv.folder);
+            const bool fresh = tv.ok && NothingInstalledIn(tv.folder);
             if (tv.ok && !tv.needsElevation && fresh) copyMaintenance();
             InstallRequest ir;
             ir.manifest = *m;

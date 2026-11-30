@@ -121,6 +121,17 @@ public:
         __fill = c;
         return o;
     }
+    // [basic.ios.members] copyfmt: the formatting state of o (flags, precision, width, fill),
+    // not its stream state or buffer.
+    ios_base &copyfmt(const ios_base &o) {
+        if (this != &o) {
+            __flags = o.__flags;
+            __prec = o.__prec;
+            __width = o.__width;
+            __fill = o.__fill;
+        }
+        return *this;
+    }
     streambuf *rdbuf() const { return __sb; }
     template <typename L>
     void imbue(const L &) {}

@@ -170,6 +170,16 @@ public:
         return insert(pos, s);
     }
     int compare(unsigned long pos, unsigned long n, const basic_string<C> &o) const { return substr(pos, n).compare(o); }
+    // [string.compare]: compare(pos1, n1, str, pos2, n2) is substr(pos1, n1) against
+    // str.substr(pos2, n2); with a pointer, the first n2 characters or up to the terminator.
+    int compare(unsigned long pos, unsigned long n, const basic_string<C> &o, unsigned long pos2,
+                unsigned long n2 = (unsigned long)-1) const {
+        return substr(pos, n).compare(o.substr(pos2, n2));
+    }
+    int compare(unsigned long pos, unsigned long n, const C *s) const { return substr(pos, n).compare(basic_string<C>(s)); }
+    int compare(unsigned long pos, unsigned long n, const C *s, unsigned long n2) const {
+        return substr(pos, n).compare(basic_string<C>(s, n2));
+    }
     int compare(const C *s) const { return compare(basic_string<C>(s)); }
     // [string.find]: the first (find) or last (rfind) place where the text starts, or npos.
     unsigned long find(const C *s, unsigned long pos, unsigned long n) const {

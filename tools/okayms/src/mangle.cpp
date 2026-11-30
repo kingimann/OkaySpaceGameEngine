@@ -17,7 +17,28 @@ std::vector<MemFnType>& memfn_types() {
     return types;
 }
 
+const std::vector<FuncType>*& func_types_for_names() {
+    static const std::vector<FuncType>* types = nullptr;
+    return types;
+}
+
 std::string cxx_type(const Type& type, const std::vector<StructDef>* structs) {
+    const std::vector<FuncType>* fts = func_types_for_names();
+    if (type.func_id >= 0 && type.pointers == 1 && !type.is_ref && type.memfn < 0 && fts != nullptr &&
+        static_cast<size_t>(type.func_id) < fts->size() && !(*fts)[static_cast<size_t>(type.func_id)].member) {
+        // A pointer to a function (Round 44): P6A (pointer to a function, the one x64 calling convention), the result
+        // (?A before a class returned by value, as for a function's own result), the parameters (X for none, else each
+        // and @, or Z after a ... list) and Z. From the public decoration rules. Before, the function's type was left out
+        // ("PEAH", a pointer to int), so f(int (*)(int)) and f(int (*)(int, int)) were one signature and
+        // is_invocable<F&, ...> for two lambdas that decay to function pointers was one class instance.
+        const FuncType& ft = (*fts)[static_cast<size_t>(type.func_id)];
+        std::string out = "P6A";
+        if (ft.ret.base == 3 && ft.ret.pointers == 0 && !ft.ret.is_ref) out += "?A";
+        out += cxx_type(ft.ret, structs);
+        if (ft.params.empty()) return out + (ft.vararg ? "ZZ" : "XZ");
+        for (const Type& p : ft.params) out += cxx_type(p, structs);
+        return out + (ft.vararg ? "ZZ" : "@Z");
+    }
     if (type.memfn >= 0 && type.memfn < static_cast<int>(memfn_types().size()) && !type.is_ref && type.pointers == 1) {
         // R (C::*)(P...) (Round 31): P8, the class's name and @@, E (a 64-bit this), A or B (this not const or const),
         // A (the calling convention), the result (?A before a class), the parameters (X for none, else each and @),

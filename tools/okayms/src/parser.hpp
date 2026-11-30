@@ -4213,6 +4213,18 @@ struct Parser {
     bool parse_new(Node* out);
     std::string hold_new_pointer(Node made);
     bool call_plain_or_template(const std::string& plain, const std::string& tmpl, Node* out);
+    // A function's parameters as declared: a reference parameter, kept as a pointer in FuncDecl::params with
+    // param_ref set, is a reference again (what adjust_args wants; Round 44, shared by free_call and
+    // call_plain_or_template).
+    static std::vector<Type> declared_params(const FuncDecl& fn) {
+        std::vector<Type> source = fn.params;
+        for (size_t i = 0; i < source.size() && i < fn.param_ref.size(); ++i)
+            if (fn.param_ref[i]) {
+                source[i].pointers -= 1;
+                source[i].is_ref = true;
+            }
+        return source;
+    }
     Node zero_bytes_loop(Node p, int size);
     Node malloc_of(const Type& ty);
     bool ensure_vector_helpers(int sid, bool nothrow = false);

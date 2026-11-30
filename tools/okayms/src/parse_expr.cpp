@@ -1302,13 +1302,7 @@ bool Parser::call_plain_or_template(const std::string& plain, const std::string&
             for (const FuncDecl& known : funcs) {
                 if (known.name != inst) continue;
                 if (!pad_defaults(known.defaults, known.params.size(), &call.kids)) return false;
-                std::vector<Type> source = known.params;
-                for (size_t i = 0; i < source.size() && i < known.param_ref.size(); ++i)
-                    if (known.param_ref[i]) {
-                        source[i].pointers -= 1;
-                        source[i].is_ref = true;
-                    }
-                if (!adjust_args(source, &call.kids)) return false;
+                if (!adjust_args(declared_params(known), &call.kids)) return false;
                 if (known.ret_ref) call = reference_result(std::move(call), true, known.ret.rref);
                 break;
             }

@@ -618,13 +618,7 @@ bool Parser::free_call(const std::string& name, std::vector<Node> args, Node* ou
         call.text = picked;
         call.kids = std::move(args);
         if (!from_template && !pad_func_defaults(picked, &call.kids)) return false;
-        std::vector<Type> source = known.params;
-        for (size_t i = 0; i < source.size() && i < known.param_ref.size(); ++i)
-            if (known.param_ref[i]) {
-                source[i].pointers -= 1;
-                source[i].is_ref = true;
-            }
-        if (!adjust_args(source, &call.kids)) return false;
+        if (!adjust_args(declared_params(known), &call.kids)) return false;
         *out = known.ret_ref ? reference_result(std::move(call), true, known.ret.rref) : std::move(call);
         return true;
     }

@@ -8,6 +8,8 @@
 >
 > **OkayAntiCheat:** on 2026-11-26 the owner asked for all of this as one module, OkayAntiCheat. The audit of what is
 > here and the plan in rounds are [okay_anticheat.md](okay_anticheat.md). This page stays the reference for what exists.
+> The signed rules database, the client detectors, the enforcement levels and the evidence log (2026-11-29) are described
+> in [okay_anticheat.md section 12](okay_anticheat.md#12-detection-rules-client-detectors-enforcement-levels-and-evidence-rounds-d1-to-d7).
 
 ## Contents
 
@@ -630,7 +632,7 @@ what a modified game would. Each cheat gets a fresh server and a normal client n
 | `spoof` | forges input packets (`InputCmd`) from the normal player's address, first with no session cookie, then with a guessed one, to walk that player's character (server without encryption, authoritative movement) | every forged packet refused for the cookie and counted; the character doesn't move |
 
 It prints one line per step (CAUGHT or MISSED, and the normal client "untouched" or "HARMED"), then the ban list file and the
-audit log it wrote, and ends with `Result: N of 10 cheats caught`. The exit code is 0 when everything was caught and the
+audit log it wrote, and ends with `Result: N of 16 cheats caught`. The exit code is 0 when everything was caught and the
 normal client was left alone, 1 otherwise.
 
 ```

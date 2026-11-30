@@ -4,6 +4,10 @@
 #      climbs out with ../, and every quoted include must be found in the file's own folder, engine/include, engine/src
 #      or shared/ (so a bare "AntiCheatPages.hpp" that only exists in launcher/ is refused too). <...> includes are
 #      system or library headers and only checked for a launcher/ or editor/ path.
+#   2b. The engine-independent core (docs/online/okay_anticheat.md section 12.7): the rules database, enforcement policy,
+#      client detectors and evidence log (RulePack.hpp, Enforcement.hpp, ClientDetectors.hpp, IncidentLog.hpp) include
+#      only system headers, other files of the home ("X.hpp" or "okay/AntiCheat/X.hpp") and okay/Crypto/: no scene,
+#      network, renderer or platform code, so they can sit behind the C SDK unchanged.
 #   3. INCLUDES (optional): the include folders the okay_anticheat target is compiled with, one per line (written by
 #      engine/CMakeLists.txt at generate time). None of them may be launcher/ or editor/.
 #   cmake -DROOT=<repo> [-DINCLUDES=<okay_anticheat_includes.txt>] -P check_anticheat_deps.cmake
@@ -55,6 +59,22 @@ function(_ac_scan root out)
             endif()
         endforeach()
     endforeach()
+    # 2b: the engine-independent core.
+    foreach(core RulePack.hpp Enforcement.hpp ClientDetectors.hpp IncidentLog.hpp)
+        if(NOT EXISTS "${inc}/${core}")
+            continue()
+        endif()
+        file(STRINGS "${inc}/${core}" lines REGEX "^[ \t]*#[ \t]*include[ \t]*\"")
+        foreach(l IN LISTS lines)
+            if(NOT l MATCHES "^[ \t]*#[ \t]*include[ \t]*\"([^\"]+)\"")
+                continue()
+            endif()
+            set(name "${CMAKE_MATCH_1}")
+            if(NOT name MATCHES "^[A-Za-z0-9_]+\\.hpp$" AND NOT name MATCHES "^okay/(AntiCheat|Crypto)/")
+                list(APPEND problems "${inc}/${core}: includes \"${name}\" (the engine-independent core may only include the anti-cheat home and okay/Crypto/)")
+            endif()
+        endforeach()
+    endforeach()
     list(LENGTH files n)
     set(${out} "${problems}" PARENT_SCOPE)
     set(${out}_count ${n} PARENT_SCOPE)
@@ -83,9 +103,13 @@ if(SELFTEST)
     _ac_case(climb "#include \"../../../../launcher/AntiCheatPages.hpp\"")
     _ac_case(bare_launcher "#include \"AntiCheatPages.hpp\"")
     _ac_case(bare_editor "  #  include \"AntiCheatSetup.hpp\"   // indented")
+    _ac_case(core_engine "")
+    file(WRITE "${SELFTEST}/core_engine/engine/include/okay/AntiCheat/RulePack.hpp" "#pragma once\n#include \"okay/Scene/Scene.hpp\"\n")
+    file(WRITE "${SELFTEST}/core_engine/engine/include/okay/Scene/Scene.hpp" "#pragma once\n")
+    file(WRITE "${SELFTEST}/good/engine/include/okay/AntiCheat/RulePack.hpp" "#pragma once\n#include \"Other.hpp\"\n#include <string>\n")
     file(MAKE_DIRECTORY "${SELFTEST}/no_home")
     set(failed "")
-    foreach(c good launcher_path editor_angle climb bare_launcher bare_editor no_home)
+    foreach(c good launcher_path editor_angle climb bare_launcher bare_editor core_engine no_home)
         _ac_scan("${SELFTEST}/${c}" p)
         if(c STREQUAL "good")
             if(p)
@@ -102,7 +126,7 @@ if(SELFTEST)
         string(REPLACE ";" "\n" failed "${failed}")
         message(FATAL_ERROR "the OkayAntiCheat layering check is broken:\n${failed}")
     endif()
-    message("anticheat_deps selftest: the good tree passes, 6 bad trees are refused")
+    message("anticheat_deps selftest: the good tree passes, 7 bad trees are refused")
     return()
 endif()
 

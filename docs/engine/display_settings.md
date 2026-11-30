@@ -94,6 +94,12 @@ called, or a saved `video.quality` was loaded). Until then `ApplyQuality()` does
 a game's own render settings (Build Settings: shadow distance, bloom...) are not overwritten the
 first time the player toggles vsync. `ApplyPreset(q)` applies a level regardless.
 
+**For this run only and the recommended level** (2026-11-29, [hardware_detection.md](hardware_detection.md)):
+`SetQualityForThisRun(q)` applies a level at once (the player calls it for `OKAY_QUALITY=low|medium|high|auto`);
+`ApplyQuality()` keeps applying it, but `Save()` keeps writing what the player saved (or nothing), and `SetQuality` or
+`Load` ends it. `SetDetectedQuality(q)` records the automatic pick of `okay::hw` for this PC; it applies nothing, and
+`QualityOptionLabel(q)` turns that level's name into "High (recommended)", which the Settings screen's Quality list shows.
+
 ## Saved settings at start-up
 
 Call `DisplaySettings::Restore()` once after `Prefs::Load`. It reads the saved values and, when

@@ -20,12 +20,12 @@ class deque {
 
     // A new block of `cap` slots with the elements starting at `head`.
     void rebuild(size_t cap, size_t head) {
-        T* fresh = (T*)malloc(cap * sizeof(T));
+        T* fresh = (T*)::operator new(cap * sizeof(T));
         for (size_t i = 0; i < size_; ++i) {
             new (fresh + head + i) T(std::move(block_[head_ + i]));
             block_[head_ + i].~T();
         }
-        if (block_) free(block_);
+        if (block_) ::operator delete(block_);
         block_ = fresh;
         head_ = head;
         cap_ = cap;
@@ -63,7 +63,7 @@ public:
     }
     ~deque() {
         clear();
-        if (block_) free(block_);
+        if (block_) ::operator delete(block_);
     }
     deque& operator=(const deque& other) {
         if (this == &other) return *this;
@@ -74,7 +74,7 @@ public:
     deque& operator=(deque&& other) {
         if (this == &other) return *this;
         clear();
-        if (block_) free(block_);
+        if (block_) ::operator delete(block_);
         block_ = other.block_;
         head_ = other.head_;
         size_ = other.size_;

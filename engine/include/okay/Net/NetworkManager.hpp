@@ -850,6 +850,35 @@ public:
     /// Server: called for every anti-cheat kick, before the player is dropped.
     /// The dedicated server's --report-kicks files these for admin review.
     void SetAntiCheatKickHandler(std::function<void(const AntiCheatKick&)> f) { m_acKickHandler = std::move(f); }
+    // ---- OkayAntiCheat rules, enforcement levels and the evidence log (docs/online/okay_anticheat.md section 12;
+    //      NetworkManagerEnforce.cpp). Server: every finding (the server's own detectors as "srv.<kind>", and what a
+    //      client's detectors report on "__ac/sig") goes through the rule pack and the game's enforce.* settings to one
+    //      level: log, warn (the player gets a message), block (refused at the next join), disconnect, or a temporary ban
+    //      (24 h at most, never from a client finding or a developer tool alone). Each decision is one evidence record.
+    struct AntiCheatDecision {
+        std::uint32_t peer = 0;
+        std::string rule, level, source, why, evidence;
+        double banHours = 0.0;
+    };
+    void SetAntiCheatDecisionHandler(std::function<void(const AntiCheatDecision&)> f) { m_acDecisionHandler = std::move(f); }
+    /// Server: trust these rule-pack public keys (hex, comma-separated) instead of the ones built into the program. For a
+    /// server's own code and the cheat simulator; "" = the built-in keys again.
+    void SetAntiCheatRuleKeys(const std::string& hexKeys);
+    /// Server: every enforcement decision above "log" as an OkayBackend insert into ac_incidents (path, method, body,
+    /// header; docs/sql/anticheat_incidents.sql). The dedicated server's --report-kicks sends them with its account.
+    using AntiCheatIncidentSink = std::function<void(const std::string& path, const std::string& method, const std::string& body,
+                                                     const std::string& header)>;
+    void SetAntiCheatIncidentSink(AntiCheatIncidentSink f) { m_acIncidentSink = std::move(f); }
+    /// Server: the rule pack version in use (0 = the built-in rules only).
+    std::uint64_t AntiCheatRulesVersion() const;
+    /// Server: the evidence log file in use ("" = none).
+    std::string AntiCheatIncidentLog() const;
+    /// Client: send a finding of this game's own detectors (okay/AntiCheat/ClientDetectors.hpp) to the server: a rule id
+    /// and minimal evidence (no paths, names or lists; at most 300 characters). Evidence only: the server decides.
+    void ReportAntiCheatSignal(const std::string& rule, const std::string& evidence);
+    /// Client: the last warning the server's anti-cheat sent this player ("" = none), and how many there were.
+    const std::string& AntiCheatWarning() const { return m_acWarning; }
+    int AntiCheatWarnings() const { return m_acWarnings; }
     /// Hits the server applied / refused since it started (for tests and stats).
     int HitsApplied() const { return m_hitsApplied; }
     int HitsRefused() const { return m_hitsRefused; }
@@ -1582,6 +1611,17 @@ private:
     long long m_banStamp = -1;   // the file's last-write time and size when it was read (-1 = not read yet)
     void BanFileWatch(float dt);
     void KickBannedPlayers();
+    struct AcEnforceState;                         // NetworkManagerEnforce.cpp
+    std::shared_ptr<AcEnforceState> m_acEnforce;   // made on first use (server)
+    std::string m_acRuleKeys;                      // SetAntiCheatRuleKeys ("" = the built-in keys)
+    AntiCheatIncidentSink m_acIncidentSink;
+    std::function<void(const AntiCheatDecision&)> m_acDecisionHandler;
+    std::string m_acWarning;
+    int m_acWarnings = 0;
+    AcEnforceState& AcEnforce();
+    void AcEnforceFinding(std::uint32_t peer, const std::string& rule, bool fromClient, const std::string& evidence);
+    void AcClientSignal(std::uint32_t peer, const std::string& data);
+    void AcEnforceTick();
     struct KickBan { float until = 0.0f; int strikes = 0; };
     std::unordered_map<std::string, KickBan> m_kickBans;
     float KickBanLeft(const std::string& ident) const;

@@ -1712,6 +1712,11 @@ add_executable(test_display_settings test_display_settings.cpp)
 target_link_libraries(test_display_settings PRIVATE okay::engine)
 add_test(NAME display_settings COMMAND test_display_settings)
 
+# okay::hw: cpuid decoding, profile pick, overrides, fallbacks, real detection and its cost (docs/engine/hardware_detection.md)
+add_executable(test_hardware test_hardware.cpp)
+target_link_libraries(test_hardware PRIVATE okay::engine)
+add_test(NAME hardware COMMAND test_hardware)
+
 add_executable(test_char_anim test_char_anim.cpp)
 target_link_libraries(test_char_anim PRIVATE okay::engine)
 add_test(NAME char_anim COMMAND test_char_anim)
@@ -2890,6 +2895,22 @@ add_executable(test_anticheat_golden_engine test_anticheat_golden.cpp)
 target_link_libraries(test_anticheat_golden_engine PRIVATE okay::engine)   # libsodium when the build has it
 target_include_directories(test_anticheat_golden_engine PRIVATE ${CMAKE_SOURCE_DIR}/shared)
 add_test(NAME anticheat_golden_engine COMMAND test_anticheat_golden_engine)
+# OkayAntiCheat rules database, enforcement levels, evidence log and server validation (docs/online/okay_anticheat.md 12).
+add_executable(test_anticheat_rules test_anticheat_rules.cpp)
+target_link_libraries(test_anticheat_rules PRIVATE okay::engine)
+target_include_directories(test_anticheat_rules PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+add_test(NAME anticheat_rules COMMAND test_anticheat_rules)
+# OkayAntiCheat client detectors: made-up probe answers everywhere, the real probes against the test process on Linux.
+add_executable(test_anticheat_detectors test_anticheat_detectors.cpp)
+target_link_libraries(test_anticheat_detectors PRIVATE okay::engine)
+target_include_directories(test_anticheat_detectors PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+add_test(NAME anticheat_detectors COMMAND test_anticheat_detectors)
+# The rule-pack tool end to end with a throwaway test key (never a real one): build + sign, verify, refuse a changed pack.
+if(TARGET okayac-rules)
+    add_test(NAME anticheat_rules_tool COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:okayac-rules>
+             -DSRC=${CMAKE_SOURCE_DIR}/docs/online/anticheat_rules_example.txt -DWORK=${CMAKE_CURRENT_BINARY_DIR}/acrules_tool
+             -P ${CMAKE_CURRENT_SOURCE_DIR}/anticheat_rules_tool.cmake)
+endif()
 add_executable(test_anticheat_checks test_anticheat_checks.cpp)
 target_link_libraries(test_anticheat_checks PRIVATE okay::engine)
 target_include_directories(test_anticheat_checks PRIVATE ${CMAKE_SOURCE_DIR}/shared)
@@ -3270,6 +3291,20 @@ add_test(NAME input_keys_gamepad COMMAND test_input_keys_gamepad)
 add_executable(test_input_deep test_input_deep.cpp)
 target_link_libraries(test_input_deep PRIVATE okay::engine)
 add_test(NAME input_deep COMMAND test_input_deep)
+
+# Keyboard and mouse regression suite (OkayInput stage 1, docs/engine/input_plan.md): made-up Windows messages through the
+# backend's pure message code (engine/src/Platform/Win32KeyMouse.hpp) to Input to actions, fed as player/main.cpp feeds them.
+add_executable(test_input_keyboard_mouse test_input_keyboard_mouse.cpp)
+target_link_libraries(test_input_keyboard_mouse PRIVATE okay::engine)
+target_include_directories(test_input_keyboard_mouse PRIVATE ${CMAKE_SOURCE_DIR}/engine/src/Platform)
+add_test(NAME input_keyboard_mouse COMMAND test_input_keyboard_mouse)
+
+# OkayInput Driver seam (designed, not built; docs/engine/okayinput_driver.md): the protocol message layouts, every check
+# the future driver runs on a request (malformed messages, limits, access, a fuzz loop), and the VirtualPad unavailable
+# and fake backends. Header-only: no engine link.
+add_executable(test_okayinput_driver test_okayinput_driver.cpp)
+target_include_directories(test_okayinput_driver PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME okayinput_driver COMMAND test_okayinput_driver)
 
 # Per-frame input cost: 100 actions, 4 controllers (prints microseconds and allocations per frame; checks 0 allocations)
 add_executable(test_input_bench test_input_bench.cpp)
@@ -5756,3 +5791,20 @@ add_executable(test_editor_preview_framing test_editor_preview_framing.cpp)   # 
 target_include_directories(test_editor_preview_framing PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 target_link_libraries(test_editor_preview_framing PRIVATE okay::engine)
 add_test(NAME editor_preview_framing COMMAND test_editor_preview_framing)
+
+# OkayLive round 1 (module:stream, docs/engine/okaylive_plan.md): the event model, the simulator, the command parser,
+# cooldowns and moderation, the viewer table, the hub, and a 100k-message stress run. Pure logic: built from the stream
+# sources alone (not okay::engine), so these tests build in seconds.
+set(OKAY_STREAM_TEST_SOURCES
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamEvents.cpp ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamText.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamCommands.cpp ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamModeration.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/ViewerTable.cpp ${PROJECT_SOURCE_DIR}/engine/src/Stream/SimProvider.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamHub.cpp)
+add_library(okay_stream_testlib STATIC ${OKAY_STREAM_TEST_SOURCES})
+target_compile_features(okay_stream_testlib PUBLIC cxx_std_17)
+target_include_directories(okay_stream_testlib PUBLIC ${PROJECT_SOURCE_DIR}/engine/include)
+foreach(_okl events sim parser rules viewers hub stress)
+    add_executable(test_okaylive_${_okl} test_okaylive_${_okl}.cpp)
+    target_link_libraries(test_okaylive_${_okl} PRIVATE okay_stream_testlib)
+    add_test(NAME okaylive_${_okl} COMMAND test_okaylive_${_okl})
+endforeach()

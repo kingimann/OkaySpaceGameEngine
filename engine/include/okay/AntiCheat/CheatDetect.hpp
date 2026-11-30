@@ -53,6 +53,8 @@ enum class DetectKind : std::uint8_t {
     Violation,
     // bot / macro: button presses far too regular to be a hand
     InputRegularity,
+    // a recorded macro: the same sequence of buttons and press timings repeated exactly, several times in a row
+    MacroPattern,
     Count
 };
 const char* DetectKindName(DetectKind k);
@@ -74,7 +76,9 @@ struct WeaponDef {
 /// An ability with a cooldown the server knows.
 struct AbilityDef { std::string name; float cooldownSeconds = 0.0f; };
 /// A state counter (currency, ammo, a stack size) and the fastest it may rise.
-struct EconomyDef { std::string key; float maxGainPerSecond = 0.0f; };
+/// `maxStep` (0 = none): the largest single rise the server accepts, however long since the last one (a claim that banks
+/// an hour of income in one jump is still evidence). ".okayac": detect.economy <key> [maxGainPerSecond] [maxStep].
+struct EconomyDef { std::string key; float maxGainPerSecond = 0.0f; float maxStep = 0.0f; };
 
 struct DetectSettings {
     /// Master switch. Off: every method is a no-op and nothing is stored.
@@ -116,6 +120,13 @@ struct DetectSettings {
     float regularityMaxCv = 0.04f;
     float regularityMinGap = 0.08f;
     float regularityMaxGap = 3.0f;
+    // Recorded macros (the same few presses, of one or several buttons, replayed with identical timing): the last
+    // `macroPatternRepeats` x L presses are the same L-press sequence (L from 2 to 12) with every gap within
+    // `macroPatternTolerance` seconds of the same gap in the other copies. Uses the buttons regularityButtons measures and
+    // the same gap limits; a single button at one fixed gap is the regularity check's, not this one's. 0 = off.
+    int   macroPatternRepeats = 4;
+    int   macroPatternMinPresses = 16;   ///< ...and at least this many presses in the repeated run
+    float macroPatternTolerance = 0.002f;
 
     // ---- combat ------------------------------------------------------------
     std::vector<WeaponDef> weapons;
@@ -251,6 +262,8 @@ public:
     std::function<void(const DetectResponse&)> onResponse;
     /// Called for every scored evidence record.
     std::function<void(std::uint32_t peer, const Evidence&)> onEvidence;
+    /// The same, for OkayAntiCheat's enforcement policy (NetworkManager sets it; onEvidence stays the game's own).
+    std::function<void(std::uint32_t peer, const Evidence&)> onEnforce;
 
     bool Enabled() const { return settings.enabled; }
     double Now() const { return m_now; }
@@ -382,6 +395,7 @@ private:
         std::deque<double> jumps;
         struct Presses { std::deque<double> times; double last = -1e18; };
         std::unordered_map<int, Presses> presses;   // by button (at most 32)
+        std::deque<std::pair<int, double>> pressSeq;   // the last presses of every measured button, in order (macro patterns)
         // combat
         std::deque<Shot> shots;
         std::unordered_map<std::string, Bucket> fire;
@@ -415,6 +429,7 @@ private:
     void PushSnap(Player& p, const Vec3& pos, double t);
     void CheckVertical(std::uint32_t peer, Player& p, Track& tr, const Vec3& prev, const Vec3& pos, double dt, double t);
     void CheckAccuracy(std::uint32_t peer, Player& p, double t);
+    void CheckMacroPattern(std::uint32_t peer, Player& p, int button, double pressTime, double t);
     friend struct EvidenceBundle;
 };
 

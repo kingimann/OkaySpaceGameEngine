@@ -1,31 +1,32 @@
-# 8. Input
+# 8. Input (OkayInput)
 
 One input system (owner, 2026-11-23: "combine it so you have one"): polled keyboard, mouse, gamepad and touch state, ONE
 table of named actions with ONE rebinding store (the `.okayinput` asset plus the actions code defines; `InputActions`, the
 typed `ActionSet` calls, local players and both Controls screens all read and change it), cursor lock, rumble and gameplay
-input blocking. Code is `engine/include/okay/Input/*` (22 headers) and `engine/src/Input/*` (18 files, about 5,400 lines); `player/main.cpp` and
+input blocking. Code is `engine/include/okay/Input/*` (24 headers) and `engine/src/Input/*` (18 files, about 5,400 lines); `player/main.cpp` and
 `editor/main.cpp` feed platform events in (`okay::platform`). Doc: `docs/engine/input.md`. Merged: #571 (F-keys, left/right modifiers, input contexts,
 dead zones, several controllers; in 2.849.0) and #574 (remap model for a Controls screen; in 2.850.0). Input wiring (`claude/input-wiring-1`, test `input_wiring`): a built game loads the project's `Assets/input.okayinput`, bound gestures drive actions, mouse side buttons and the sideways wheel, the Guide button, punctuation / numpad / lock keys, eight controllers, controller toasts. The editor's Play feeds the same keys and every controller (`PlatformKeys`, `PadSet`); it does not feed the mouse side buttons or the sideways wheel yet.
 
-## 8. Input
+## 8. Input (OkayInput)
 
 ### 8.1 Keyboard and mouse
 - **System:** Input - Reads the keyboard, mouse, gamepads and touch screens, turns them into actions the player can rebind, and makes controllers rumble.
-  Home: `engine/include/okay/Input/`, `engine/src/Input/`. Entry: `engine/include/okay/Input/Input.hpp`. Also called: keyboard, mouse, gamepad, GameInput, PlatformGamepad, rumble.
+  Home: `engine/include/okay/Input/`, `engine/src/Input/`. Entry: `engine/include/okay/Input/Input.hpp`. Also called: OkayInput, OkayInput Driver, keyboard, mouse, gamepad, GameInput, PlatformGamepad, rumble.
 - **What:** Polled key and mouse-button state (held, pressed this frame, released this frame), mouse position, delta and wheel, typed text, and a WASD and arrows axis, all fed by the host each frame.
 - **Parts:**
   - 8.1.1 Keys - `Input/Input` - `GetKey`, `GetKeyDown`, `GetKeyUp`, `AnyKey`, `FirstKeyDown`, `KeyFromName`, `KeyName`; one `char` per key, synthetic codes for Shift, Ctrl and arrows
-  - 8.1.2 Mouse - `Input/Input` - position, `MouseDelta` (first sample is not a jump), buttons 0-4 (left, right, middle and the two side buttons: `mouse:x1`, `mouse:x2`, shown as "Mouse 4" and "Mouse 5"), wheel via `FeedMouseWheel` and the sideways wheel via `FeedMouseWheelX` (`wheel:left`, `wheel:right`); the player feeds them through `InputMouseMask` / `InputMouseButton` (`Input/PlatformKeys`), the editor's Play still feeds buttons 0-2 and the up / down wheel only
+  - 8.1.2 Mouse - `Input/Input` - position, `MouseDelta` (first sample is not a jump), buttons 0-4 (left, right, middle and the two side buttons: `mouse:x1`, `mouse:x2`, shown as "Mouse 4" and "Mouse 5"), wheel via `FeedMouseWheel` and the sideways wheel via `FeedMouseWheelX` (`wheel:left`, `wheel:right`); the player and the editor's Play feed all five buttons and both wheels (shared helpers in `Input/PlatformKeys`: `InputMouseMask`, `InputMouseButton`; the editor also `FeedMouseWheelEvent` and `GameViewButtons`, since OkayInput stage 1, 2026-11-29; the player keeps its own two wheel calls, which `input_wiring` checks by text)
   - 8.1.3 Typed text - `Input/Input` - `TypedText` and `FeedText` carry real typed characters (shift, caps, symbols) from the OS text event
   - 8.1.4 Terminal fallback - `Input/Input` - raw non-blocking console keys when there is no window; no input in a headless run
+  - 8.1.6 Keys only from our own window (OkayInput stage 1, 2026-11-29) - `engine/src/Platform/HeldInput.hpp`, `Win32KeyMouse.hpp` - the desktop backends answer `IsKeyDown` and the buttons of `MouseState` from the key and button events of their own windows, not from a whole-keyboard query (Windows `GetAsyncKeyState`, X11 `XQueryKeymap`); when the focus goes to another program (alt-tab, Start menu, a click elsewhere) every held key and button is released with KeyUp / MouseButtonUp events, and a mouse capture taken by another window releases the buttons. Windows also: all 105 named keys (before, only letters, digits, F-keys and 15 named keys answered `IsKeyDown`), `KeyForChar` follows the keyboard layout (`VkKeyScanExW` + `MapVirtualKeyExW`), locked mouse never re-centres into another program's window
   - 8.1.5 Extended keys (#571) - `Input/Input`, `Input/PlatformKeys` - F1-F12, Insert/Delete/Home/End/PageUp/PageDown, left and right Shift, Ctrl and Alt, `Input::KeyF(n)`; `PlatformKeys` (`AppendExtendedKeys`) feeds them from physical keys through `okay::platform` (the player and the editor's Play both call it; it replaced `SdlKeys`); since the input wiring also punctuation by name (`minus`, `comma`, `leftbracket` ..., fed as the US character of the key's place), the numpad (`kp0`..`kp9`, `kpdivide`, `kpmultiply`, `kpminus`, `kpplus`, `kpperiod`, and `kpenter` as its own key that still also reads as Enter), Caps Lock, Print Screen, Scroll Lock, Pause, Num Lock and Menu, with new codes 154..175 (no existing code moved)
 - **Code:** `Input/Input`, `engine/src/Input/Input.cpp`, `player/main.cpp` (platform event feed), `editor/main.cpp` (Play-mode feed)
 - **API:** `Input::GetKey`, `Input::GetKeyDown`, `Input::GetKeyUp`, `Input::AxisWASD`, `Input::MousePosition`, `Input::MouseDelta`, `Input::GetMouseButton`, `Input::MouseWheel`, `Input::TypedText`, `Input::FeedKeys`, `Input::FeedMouse`, script `Input.GetKey`, `key("space")`
 - **Editor:** none (Play mode in the Game view feeds keys and mouse)
 - **Docs:** `docs/engine/input.md`
-- **Tests:** `transform_input`, `core_audit_input`, `input_actions`, `input_keys_gamepad`, `input_wiring`
+- **Tests:** `transform_input`, `core_audit_input`, `input_actions`, `input_keys_gamepad`, `input_wiring`, `input_keyboard_mouse` (OS message to action: press, hold, repeat, modifiers, five buttons, both wheels, locked mouse, focus loss, text apart from keys, chords, a key held across a scene reload), `platform_win32_pure` (keyboard and mouse messages: every named key's scan code), `platform_window_own` (X11 under Xvfb: focus moved to another client releases held keys and buttons), `editor_play_input`
 - **Status:** Works - letters, digits, space, enter, escape, backspace, tab, shift, ctrl, arrows and (since #571) F1-F12, the navigation block and left/right modifiers (Input.hpp read; the player feeds all of them through `PlatformKeys`)
-- **Open:** keys by position for AZERTY exist (`Input::SetKeysByPosition`, off by default, no Settings toggle yet); an arrow key still reads as W, A, S or D for the raw reads (`GetKey('w')`, scripts), but bindings read `Input::GetKeyGameExact` since claude/input-wiring-1, so `key:w` no longer fires on Up and the arrows bind on their own (an old asset that binds only W A S D is not migrated); a tap shorter than a frame is only caught for the main keys, not the new ones; `KeyFromName` understands exact names such as "F1" and "Alt" now, an unknown name still falls back to its first letter
+- **Open:** the Windows key path (`OwnWin32.cpp`) is compiled with MinGW and its message logic tested on Linux, never run on Windows (alt-tab, both-Shift release, layout `KeyForChar`, side buttons are unverified there); keys by position for AZERTY exist (`Input::SetKeysByPosition`, off by default, no Settings toggle yet); an arrow key still reads as W, A, S or D for the raw reads (`GetKey('w')`, scripts), but bindings read `Input::GetKeyGameExact` since claude/input-wiring-1, so `key:w` no longer fires on Up and the arrows bind on their own (an old asset that binds only W A S D is not migrated); a tap shorter than a frame is only caught for the main keys, not the new ones; `KeyFromName` understands exact names such as "F1" and "Alt" now, an unknown name still falls back to its first letter
 - **Related:** 8.3, 8.5, 12.3, 13.4
 - **Words:** Input, GetKey, GetKeyDown, keyboard, mouse, mouse look, wheel, scroll, typed text, text input, key code, KeyFromName, press any key, WASD, arrow keys, function keys, F1, modifiers, Alt
 - **Seen as:** a key does nothing in the game; F-keys or Alt cannot be bound; mouse-look jumps on the first frame; typed text misses capitals or symbols; holding two keys drops one
@@ -159,3 +160,23 @@ dead zones, several controllers; in 2.849.0) and #574 (remap model for a Control
 - **Words:** input buffer, jump buffer, coyote, double tap, hold to confirm, chord, combo, Ctrl+Z, mouse wheel binding, dead zone, response curve, sensitivity, invert Y, local multiplayer, two players, controller glyphs, PlayStation buttons, record input, replay input, input debugger, one-handed, typing moves the player
 - **Seen as:** a very quick tap is lost; typing in a text field also moves the player; W A S D dead on a Russian keyboard; Ctrl+Z also crouches; a rebound Move stops working; jump pressed just before landing is ignored
 - **Ask me like:** "buffer the jump so it still works just before landing"; "show PlayStation button pictures when a PlayStation pad is used"; "record my input so I can replay a bug"
+
+### 8.8 OkayInput Driver: virtual controller output (designed, not built)
+- **System:** Input
+- **What:** The seam for an optional, future driver of our own that shows virtual controllers (HID pad, joystick, wheel; Xbox-style later) to other programs. Designed and blocked on Microsoft driver signing; everything else in OkayInput and the engine works without it, and the default backend says plainly why virtual output is unavailable.
+- **Parts:**
+  - 8.8.1 VirtualPad interface - `Input/VirtualPad` - `VirtualPadBackend` (capabilities, `Create`, `Pump`, `TurnOffAll` kill switch) and `VirtualPad` (`Submit`, output callback for rumble and LEDs)
+  - 8.8.2 Unavailable default - `Input/VirtualPad` - `UnavailableVirtualPadBackend`, `MakeVirtualPadBackend()`, `VirtualPadReasonText`; `OKAY_VIRTUALPAD=off`
+  - 8.8.3 Fake backend - `Input/VirtualPad` - `FakeVirtualPadBackend` for tests and UI work; runs every request through the protocol checks
+  - 8.8.4 Driver protocol 1.0 - `Input/VirtualPadProtocol` - IOCTL codes, message layouts pinned by static_asserts, status codes, `ValidateRequest`, `CheckCreate`, `CheckSubmit`, `ValidateReply`; kernel-safe header
+- **Code:** `Input/VirtualPad`, `Input/VirtualPadProtocol`
+- **API:** `okay::MakeVirtualPadBackend`, `okay::VirtualPadBackend`, `okay::VirtualPad`, `okay::vpadproto::ValidateRequest`
+- **Editor:** none
+- **Docs:** `docs/engine/okayinput_driver.md`
+- **Tests:** `okayinput_driver`
+- **Status:** Designed; seam built and tested headless on Linux (270 checks, 200,000 fuzz cases). No driver exists: blocked on signing (the owner's EV certificate and Hardware Dev Center account). Nothing run on Windows
+- **Open:** the driver itself (KMDF with the Virtual HID Framework), its INF and installer component, the Windows backend that opens it, the remapping engine's VirtualPad sink and the app's toggle; XInput-visible devices need a separate owner decision; the documented user-mode `InputInjector` route is untested
+- **Related:** 8.2, 8.6, 8.7
+- **Words:** virtual controller, virtual gamepad, virtual joystick, virtual wheel, emulate controller, controller emulation, XInput emulation, driver, kernel driver, VHF, virtual HID, OkayInput Driver, driver signing, attestation signing
+- **Seen as:** "Virtual controller output" is greyed out in OkayInput; a game that only reads Xbox controllers does not see my remapped pad
+- **Ask me like:** "make my pad show up as a virtual controller"; "why is virtual controller output greyed out?"

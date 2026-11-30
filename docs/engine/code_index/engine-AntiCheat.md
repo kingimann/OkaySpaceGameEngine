@@ -2,18 +2,18 @@
 
 # Code index: engine-AntiCheat
 
-Back to the [code index](../code_index.md). 15 headers, 194 names.
+Back to the [code index](../code_index.md). 19 headers, 256 names.
 
 ## `engine/include/okay/AntiCheat/AntiCheat.hpp`
 
 - `SpawnMessage` struct, line 37: The "__spawn" message, "<path>/x/y/z[/<netId>]", read exactly the way a
 - `ParseSpawnMessage` function, line 38
 - `AntiCheatSettings` struct, line 41: What the server enforces (set in code or parsed from .okayac text).
-- `CheatKind` enum, line 168
-- `CheatKindName` function, line 182
-- `HitClaim` struct, line 186: A client's claim that its shot hit a networked object (NetworkManager::ClaimHit),
-- `CheatReport` struct, line 196
-- `AntiCheat` class, line 202
+- `CheatKind` enum, line 185
+- `CheatKindName` function, line 199
+- `HitClaim` struct, line 203: A client's claim that its shot hit a networked object (NetworkManager::ClaimHit),
+- `CheatReport` struct, line 213
+- `AntiCheat` class, line 219
 
 ## `engine/include/okay/AntiCheat/AntiCheatAdminTools.hpp`
 
@@ -175,30 +175,60 @@ Back to the [code index](../code_index.md). 15 headers, 194 names.
 ## `engine/include/okay/AntiCheat/CheatDetect.hpp`
 
 - `DetectKind` enum, line 43
-- `DetectKindName` function, line 58
-- `DetectKindFromName` function, line 59
-- `DetectAction` enum, line 63: Graduated responses, in order. Each is reached when risk crosses its
-- `DetectActionName` function, line 64
-- `WeaponDef` struct, line 67: A weapon the server knows: how fast it may fire and how hard it may hit.
-- `AbilityDef` struct, line 75: An ability with a cooldown the server knows.
-- `EconomyDef` struct, line 77: A state counter (currency, ammo, a stack size) and the fastest it may rise.
-- `DetectSettings` struct, line 79
-- `StateSnap` struct, line 193: One server-side sample of a player, kept in a ring buffer.
-- `Evidence` struct, line 200
-- `DetectResponse` struct, line 211
-- `DetectHooks` struct, line 219: What a game may hand over about the world (all optional).
-- `ShotEvent` struct, line 227: What the server knows about a shot a client claimed.
-- `CheatDetector` class, line 245
-- `BundleOptions` struct, line 424: Evidence bundle: what a server attaches to a report.
-- `EvidenceBundle` struct, line 434
+- `DetectKindName` function, line 60
+- `DetectKindFromName` function, line 61
+- `DetectAction` enum, line 65: Graduated responses, in order. Each is reached when risk crosses its
+- `DetectActionName` function, line 66
+- `WeaponDef` struct, line 69: A weapon the server knows: how fast it may fire and how hard it may hit.
+- `AbilityDef` struct, line 77: An ability with a cooldown the server knows.
+- `EconomyDef` struct, line 81: A state counter (currency, ammo, a stack size) and the fastest it may rise.
+- `DetectSettings` struct, line 83
+- `StateSnap` struct, line 204: One server-side sample of a player, kept in a ring buffer.
+- `Evidence` struct, line 211
+- `DetectResponse` struct, line 222
+- `DetectHooks` struct, line 230: What a game may hand over about the world (all optional).
+- `ShotEvent` struct, line 238: What the server knows about a shot a client claimed.
+- `CheatDetector` class, line 256
+- `BundleOptions` struct, line 439: Evidence bundle: what a server attaches to a report.
+- `EvidenceBundle` struct, line 449
 
 ## `engine/include/okay/AntiCheat/CheatSim.hpp`
 
-- `CheatSimOptions` struct, line 28
-- `CheatSimResult` struct, line 40
-- `CheatSimReport` struct, line 48
-- `RunCheatSim` function, line 58
-- `CheatSimDefaultRules` function, line 61: The built-in rules the simulator's servers use.
+- `CheatSimOptions` struct, line 31
+- `CheatSimResult` struct, line 44
+- `CheatSimReport` struct, line 52
+- `RunCheatSim` function, line 62
+- `CheatSimFlipCodeByte` function, line 66: The simulator's memory patch: flips one byte of a function in this program's own code (a function nothing calls), or
+- `CheatSimDefaultRules` function, line 69: The built-in rules the simulator's servers use.
+
+## `engine/include/okay/AntiCheat/ClientDetectors.hpp`
+
+- `Signal` struct, line 59: One thing a detector found, ready for the enforcement policy and the evidence log.
+- `NameHash` function, line 66: The hash a rule pack uses for a program or module NAME: SHA-256 of the lower-case file name (no folder).
+- `FileNameOf` function, line 72
+- `HexU64` function, line 77
+- `HandleHolder` struct, line 96: ---- 1. Protected-process interaction: who holds a handle to the game that can read or write its memory ----------------
+- `CheckProcessAccess` function, line 104
+- `CodeRegion` struct, line 130: ---- 2. Memory modification: the game's own code in memory against the program file ----------------------------------
+- `CodeIntegrity` class, line 144: Compares each region with the file, and with the first hash this run saw (so a change after start is found even where
+- `PeSection` struct, line 193: PE/COFF (Microsoft's "PE Format" specification): the executable sections of an image and the bytes the file says they
+- `PeImage` struct, line 197
+- `Parse` function, line 209
+- `RvaToOffset` function, line 246: File offset of an RVA, or false.
+- `MapEntry` struct, line 299: Linux /proc/<pid>/maps (proc(5)): one mapping per line, "start-end perms offset dev inode path".
+- `ParseMaps` function, line 304
+- `ModuleInfo` struct, line 327: ---- 3. Code injection --------------------------------------------------------------------------------------------------
+- `CheckInjectedModules` function, line 331
+- `ExecRegion` struct, line 353: Executable memory outside every module (code written at run time: shellcode, manual mapping; also JIT compilers).
+- `CheckExecPrivate` function, line 354
+- `ModuleRange` struct, line 368: Threads that start outside every module (a thread created on injected code). Windows only.
+- `CheckThreads` function, line 369
+- `FileRecheck` class, line 385: ---- 4. File tampering: the signed manifest, re-checked while the game runs (one file a step) ------------------------
+- `DriverInfo` struct, line 414: ---- 5. Suspicious drivers: only drivers the rule pack lists are ever named ---------------------------------------------
+- `CheckDrivers` function, line 418
+- `ClientProbes` struct, line 433: ---- The probes ---------------------------------------------------------------------------------------------------------
+- `SystemClientProbes` function, line 481: The real probes for this process. 'gameRoot' and 'manifest' feed the module allowlist (as RuntimeGuard does).
+- `ClientScanner` class, line 790: ---- The scanner: runs the detectors on a schedule, one at a time, and hands out each new signal once ------------------
 
 ## `engine/include/okay/AntiCheat/ClockCheck.hpp`
 
@@ -216,6 +246,50 @@ Back to the [code index](../code_index.md). 15 headers, 194 names.
 - `SetObserveMode` function, line 107
 - `ToText` function, line 124: ---- text round trip ---------------------------------------------------------------
 - `FromText` function, line 138: Apply text written by ToText (or by hand: "#" comments, blank lines, "detect." optional
+
+## `engine/include/okay/AntiCheat/Enforcement.hpp`
+
+- `Source` enum, line 38
+- `SourceName` function, line 39
+- `EnforcementConfig` struct, line 42: Per-game settings (the .okayac "enforce.*" keys, AntiCheatSettings::enforcement; editor Build Settings > Anti-cheat).
+- `RuleFinding` struct, line 106
+- `Decision` struct, line 115
+- `EnforcementPolicy` class, line 133
+
+## `engine/include/okay/AntiCheat/IncidentLog.hpp`
+
+- `Incident` struct, line 34
+- `IncidentBody` function, line 80: The record's JSON without "hash" and "mac" (what they are computed over), in a fixed key order.
+- `MakeIncident` function, line 94: Build an incident from a decision (the caller fills game / build / server / pack and the time).
+- `IncidentLog` class, line 109
+
+## `engine/include/okay/AntiCheat/RulePack.hpp`
+
+- `Sha256Hex` function, line 60: SHA-256 as lower-case hex (the engine's one SHA-256).
+- `Level` enum, line 73: ---- Enforcement levels and categories -------------------------------------------------------
+- `LevelName` function, line 80
+- `ParseLevel` function, line 90
+- `MinLevel` function, line 96
+- `Category` enum, line 98
+- `CategoryName` function, line 99
+- `ParseCategory` function, line 103
+- `MatchKind` enum, line 111: ---- Match kinds: what a detector compares ----------------------------------------------------
+- `MatchKindName` function, line 126
+- `Match` struct, line 132
+- `Rule` struct, line 137
+- `RulePack` struct, line 151
+- `ParseRulePack` function, line 270: Parse a pack's text. Strict: an unknown key, a malformed value, a duplicate rule id, a missing "end", anything after the
+- `RulePackText` function, line 386: The canonical text of a pack (no signature line). The build tool writes this, so a pack's layout never depends on how
+- `RuleSignedBytes` function, line 401
+- `SignRulePack` function, line 404: Sign 'body' (canonical text, see RulePackText) and return the whole file.
+- `VerifyRulePack` function, line 413: True when the pack carries a signature that verifies under one of 'keys'.
+- `RuleKeySet` struct, line 429: The public keys rule packs must be signed with: the built-in list when one is built in (then ONLY those); otherwise,
+- `RuleKeys` function, line 434
+- `LoadRulesSigningKey` function, line 451: The private key for the build tool: OKAY_AC_RULES_SIGNING_KEY_FILE (a file with the hex seed) or OKAY_AC_RULES_SIGNING_KEY
+- `BuiltInRules` function, line 464: ---- The built-in rules ------------------------------------------------------------------------
+- `WithBuiltIns` function, line 532: A pack merged over the built-in rules: the built-in rule with the same id is replaced, the rest are added.
+- `RulePackStore` class, line 550: ---- The store: last good pack, rollback guard, fail safe ---------------------------------------
+- `RulePackObjectPath` function, line 649
 
 ## `engine/include/okay/AntiCheat/TicketClient.hpp`
 

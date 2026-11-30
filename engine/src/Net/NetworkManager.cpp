@@ -988,6 +988,7 @@ bool NetworkManager::PeerPosition(std::uint32_t id, Vec3& out) const {
 }
 
 bool NetworkManager::HandleClientRequest(Client& from, const std::string& channel, const std::string& data) {
+    if (channel == "__ac/sig") { AcClientSignal(from.id, data); return true; }   // OkayAntiCheat: a client's finding, never relayed
     if (channel.compare(0, 6, "__req/") != 0) return false;
     auto it = m_requestHandlers.find(channel);
     if (it == m_requestHandlers.end()) return true;

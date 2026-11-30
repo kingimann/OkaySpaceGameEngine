@@ -1,4 +1,4 @@
-# 11. Gameplay systems
+# 11. Gameplay systems (OkayGameplay)
 
 The ready-made game-logic kit: inventory and equipment, items, loot and crafting, survival, player building, spawners, melee
 and RPG stats. Code is `engine/include/okay/Inventory/*` (8 headers), `engine/src/Inventory/*` (about 2.6k lines) and about 35
@@ -7,7 +7,7 @@ components in `Components/`; editor pieces are in `editor/main.cpp`. Docs: `docs
 scripting, UI polish, networking) as open although `inv_*` scripting, pickups and a host-owned inventory are on main: ask first.
 No open PR touches this area.
 
-## 11. Gameplay systems
+## 11. Gameplay systems (OkayGameplay)
 
 ### 11.1 Inventory: bag, grid, chests, equipment
 - **System:** Inventory and Items - Bags, grid inventories, chests, equipment, the item list and loot, also kept by the server in multiplayer.

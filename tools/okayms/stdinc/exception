@@ -2,7 +2,8 @@
 // library's exceptions with its virtual what(), bad_exception, terminate handlers, uncaught_exceptions and
 // exception_ptr. okay-ms's exceptions are its own frame-list scheme (tools/okayms/runtime/eh.c), so:
 // - bad_alloc is here, not in <new> (see below): include <exception> or <stdexcept> to name it.
-// - exception_ptr is a handle the runtime would fill; current_exception(), rethrow_exception(), terminate(),
+// - exception_ptr is a handle the runtime fills: current_exception() and rethrow_exception() are defined by okay-ms's
+//   runtime (Round 42, runtime/eh_ptr.cpp and eh.c; a kept exception lives to the end of the program). terminate(),
 //   set_terminate(), get_terminate() and uncaught_exceptions() are declared here and not defined by the runtime yet,
 //   so a program that calls one links only against a library that defines it. make_exception_ptr is not here.
 #pragma once
@@ -43,14 +44,41 @@ terminate_handler get_terminate() noexcept;
 [[noreturn]] void terminate() noexcept;
 int uncaught_exceptions() noexcept;
 
-// A shared handle on an exception object ([propagation]); empty when it holds none.
+// A kept exception's box (runtime/eh.c, Round 43): the object, its destructor, its type names, the count of owners and
+// the function that lets go of one owner. The header counts copies itself and reaches the runtime only through that
+// function pointer, so a program that makes an empty exception_ptr links without the exception runtime.
+struct __okay_exc_box {
+    void* obj;
+    void* dtor;
+    char* types;
+    long long refs;
+    void (*release)(void*);
+};
+inline void __okay_box_ref(void* box, int delta) {
+    if (box == 0) return;
+    __okay_exc_box* b = (__okay_exc_box*)box;
+    if (delta > 0) b->refs = b->refs + 1;
+    else b->release(box);
+}
 class exception_ptr {
 public:
     void* object__;
     exception_ptr() noexcept : object__(0) {}
-    exception_ptr(const exception_ptr& o) noexcept : object__(o.object__) {}
+    exception_ptr(const exception_ptr& o) noexcept : object__(o.object__) { __okay_box_ref(object__, 1); }
+    exception_ptr(exception_ptr&& o) noexcept : object__(o.object__) { o.object__ = 0; }
+    ~exception_ptr() { __okay_box_ref(object__, -1); }
     exception_ptr& operator=(const exception_ptr& o) noexcept {
+        __okay_box_ref(o.object__, 1);
+        __okay_box_ref(object__, -1);
         object__ = o.object__;
+        return *this;
+    }
+    exception_ptr& operator=(exception_ptr&& o) noexcept {
+        if (this != &o) {
+            __okay_box_ref(object__, -1);
+            object__ = o.object__;
+            o.object__ = 0;
+        }
         return *this;
     }
     explicit operator bool() const noexcept { return object__ != 0; }

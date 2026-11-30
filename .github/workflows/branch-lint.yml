@@ -94,6 +94,11 @@ jobs:
             echo "::warning title=Feature map::A page in docs/feature_map/ is not valid (see the errors above). Fix it; check with: python3 scripts/gen_feature_map.py --validate"
           fi
 
+      - name: "STATUS.md valid"
+        # the owner's one-page status: a "Last updated" line, at most 200 lines, links to real files
+        if: always()
+        run: python3 scripts/check_status_page.py
+
       - name: "Generated docs left to main (warning)"
         if: always() && github.ref != 'refs/heads/main'
         run: |

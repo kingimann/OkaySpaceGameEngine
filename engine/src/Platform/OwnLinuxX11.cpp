@@ -6,6 +6,7 @@
 #include "UriList.hpp"
 #include "CursorMap.hpp"
 #include "DisplayModeMath.hpp"
+#include "HeldInput.hpp"
 
 #ifndef OKAY_PLATFORM_X11_HEADERS
 namespace okay::platform::own {
@@ -493,6 +494,7 @@ public:
             if (win && ev.xfocus.mode != NotifyGrab && ev.xfocus.mode != NotifyUngrab) {
                 win->m_focused = false; if (m_focus == win->m_win) m_focus = 0;
                 if (win->m_ic) m_x.XUnsetICFocus(win->m_ic);
+                m_held.ReleaseAll(e, m_pending);   // key-ups of keys let go in the next window never reach us (HeldInput.hpp)
                 e.type = EventType::WindowFocusLost; m_pending.push_back(e);
             }
             break;
@@ -548,10 +550,10 @@ public:
                     return;
                 }
             }
-            e.type = EventType::KeyUp; m_pending.push_back(e);
+            e.type = EventType::KeyUp; m_held.SetKey(e.key, false); m_pending.push_back(e);
             return;
         }
-        e.type = EventType::KeyDown; m_pending.push_back(e);
+        e.type = EventType::KeyDown; m_held.SetKey(e.key, true); m_pending.push_back(e);
         EmitText(ev, win, e);
     }
 
@@ -597,6 +599,7 @@ public:
         if (!btn) return;
         e.type = down ? EventType::MouseButtonDown : EventType::MouseButtonUp;
         e.button = btn;
+        m_held.SetButton(btn, down);
         if (down) {
             const bool again = btn == m_lastBtn && ev.xbutton.time - m_lastBtnTime < 400;
             m_clicks = again ? m_clicks + 1 : 1; m_lastBtn = btn; m_lastBtnTime = ev.xbutton.time;
@@ -626,14 +629,9 @@ public:
     }
     void StartTextInput() override { m_textInput = true; }
     void StopTextInput() override { m_textInput = false; }
-    bool IsKeyDown(Key k) override {
-        char keys[32];
-        m_x.XQueryKeymap(m_dpy, keys);
-        for (int code = 8; code < 256; ++code)
-            if ((keys[code / 8] >> (code % 8)) & 1)
-                if (KeyFromEvdev(code - 8) == k) return true;
-        return false;
-    }
+    // Keys held from our windows' KeyPress / KeyRelease events, emptied on FocusOut (HeldInput.hpp). XQueryKeymap, used
+    // before, reads the whole keyboard whichever window has the focus.
+    bool IsKeyDown(Key k) override { return m_held.KeyDown(k); }
     uint32_t KeyboardFocusWindowId() override { return m_focus && m_wins.count(m_focus) ? (uint32_t)m_focus : 0; }
     uint32_t MouseFocusWindowId() override {
         for (auto& kv : m_wins) if (kv.second->m_mouseIn) return (uint32_t)kv.first;
@@ -651,11 +649,8 @@ public:
         m_x.XQueryPointer(m_dpy, target, &root, &child, &rx, &ry, &wx, &wy, &mask);
         if (x) *x = wx;
         if (y) *y = wy;
-        uint32_t r = 0;
-        if (mask & Button1Mask) r |= MouseMask(MouseLeft);
-        if (mask & Button2Mask) r |= MouseMask(MouseMiddle);
-        if (mask & Button3Mask) r |= MouseMask(MouseRight);
-        return r;
+        (void)mask;   // the server's mask is every button, whoever has the focus: ours come from the events (all five)
+        return m_held.Buttons();
     }
     // Shift, Lock (Caps Lock), Control and Mod1..Mod5 as the server reports them with the pointer (Xlib manual, XQueryPointer:
     // "the current logical state of the keyboard buttons and the modifier keys"). Without a display: none.
@@ -1021,6 +1016,7 @@ public:
     std::unordered_map<::Window, X11Win*> m_wins;
     std::deque<Event> m_pending;
     ::Window m_focus = 0;
+    HeldInput m_held;   // keys and mouse buttons held, from our windows' events (IsKeyDown)
     bool m_textInput = false, m_relative = false, m_warped = false, m_cursorHidden = false;
     Cursor m_blankCursor = 0;
     Cursor m_shapeCursor[11] = {};

@@ -1,4 +1,4 @@
-# 39. Security & anti-cheat
+# 39. Security & anti-cheat (OkayGuard, OkayCrypto)
 
 A cross-cutting area: every place where the engine, launcher or backend defends itself against cheaters, forged data, unsafe
 paths or tampered files. It pulls together the anti-cheat in the network layer (details in 16.6), the five `shared/AntiCheat*`
@@ -8,10 +8,10 @@ safety and data obfuscation. It is big enough to stand alone (about 3,000 lines 
 hardening items are merged. The opt-in detection engine (39.12) was added afterwards. On 2026-11-26 the owner asked for all of it as one module, OkayAntiCheat: the audit and the plan in rounds are
 `docs/online/okay_anticheat.md`.
 
-## 39. Security & anti-cheat
+## 39. Security & anti-cheat (OkayGuard, OkayCrypto)
 
 ### 39.1 Server authority checks and gameplay validation
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** What the server refuses from a client: moving, despawning or writing something it doesn't own, spawning prefabs off a list, flooding SyncVars or RPCs, speed hacks, forged hit claims, and writing server-only variables. Opt-in per scene; a new Anti-Cheat Config starts safe.
 - **Parts:**
   - 39.1.1 Rules and kicks - `AntiCheat/AntiCheat` - `AntiCheatSettings`, the `.okayac` text format, refusal counts, kick after N in a minute, a rejoin cooldown that doubles up to an hour, budgets that survive a reconnect for 5 minutes
@@ -82,7 +82,7 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Ask me like:** "set up the ticket service", "why can't I join a ticket server?"
 
 ### 39.4 Client integrity: signed manifest and launch check
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** Builds carry `Data/manifest.json` listing every shipped file's size and SHA-256, signed with ed25519 when the owner has a key. The launcher and the player check the install against it before a game starts. Off by default; Report logs, Enforce refuses.
 - **Parts:**
   - 39.4.1 Manifest writer - `engine/include/okay/AntiCheat/AntiCheatIntegrity.hpp` - `WriteBuildManifest` (called by the editor's Build Game), `SignIntegrity`, `LoadSigningKey` from `OKAY_AC_SIGNING_KEY_FILE` or `OKAY_AC_SIGNING_KEY`
@@ -105,7 +105,7 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Ask me like:** "sign my build and enforce the check in the launcher", "why does the launcher refuse my modded game?"
 
 ### 39.5 Runtime checks and the clock heartbeat
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** Checks that run while a game plays on Windows: a debugger, an unknown loaded module, and a game clock that runs fast or slow (speed hacks). The decision logic is plain code tested everywhere; the probes are Windows-only.
 - **Parts:**
   - 39.5.1 Debugger check - `engine/include/okay/AntiCheat/AntiCheatChecks.hpp` - `IsDebuggerPresent` and `CheckRemoteDebuggerPresent` every 5 s
@@ -126,7 +126,7 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Ask me like:** "why was RTSS flagged?", "turn on the server clock check"
 
 ### 39.6 Reports, bans, appeals and the hardware hash
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** The human side of anti-cheat: players report cheaters, games report what their checks found, admins ban an account or a machine, players see and appeal their bans. Everything is enforced by Supabase row-level security and logged to `admin_log`.
 - **Parts:**
   - 39.6.1 Backend calls - `engine/include/okay/AntiCheat/AntiCheatBackend.hpp` - every call is built as a `Request` and its answer parsed by a plain function, so both are unit tested without a server
@@ -149,7 +149,7 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Ask me like:** "ban this machine for a week", "what does an appeal look like for an admin?"
 
 ### 39.7 Trusted keys and signing keys at build time
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** How public keys get into binaries and how private ones stay out. The launcher is built with the owner's trusted public keys; the editor signs with a private key from the environment; the CMake check refuses a malformed key list.
 - **Parts:**
   - 39.7.1 Key list check - `cmake/OkayAntiCheatKeys.cmake` - `okay_ac_check_trusted_keys()` needs exactly 64 hex digits per key, comma separated, no empty entries; a bad list stops the configure instead of building a program that trusts nothing
@@ -256,7 +256,7 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Ask me like:** "list the weak spots in the account code", "sign the updater with the anti-cheat key"
 
 ### 39.12 Detection engine: behavioural detectors, risk score, evidence export
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** An opt-in server-side layer that watches what clients claim over time (positions, aim, shots, counters, packets), keeps a decaying risk score per player and escalates through log, flag, rate-limit, shadow-restrict, kick and ban request. It uses only what the server saw and its own physics, so it cannot be patched out of a client; it cannot see anything the server never receives. Off unless `detect.enabled`.
 - **Parts:**
   - 39.12.1 Movement detectors - `AntiCheat/CheatDetect` - speed over 0.5 / 2 / 6 s windows plus a lag-tolerant travel budget, teleport, fly and hover (gravity violation), wall climb, no-clip (server linecast against static colliders), ghost movement (moving with no input), jump rate
@@ -284,10 +284,10 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Ask me like:** "turn on behavioural anti-cheat for my shooter", "why was this player flagged?", "export the evidence for a report", "what is the false-positive rate?"
 
 ### 39.13 Cheat simulator and hardening audit
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** A self-test the owner can run: a server on the same machine with the anti-cheat on, and a rogue client made of raw packets that cheats on purpose (speed, teleport, NaN and huge numbers, a server-only variable, a message flood, a fake weapon, a perfectly timed button, a ban that survives a restart, inputs forged from a real player's address), next to a normal client that must be left alone. It prints what was caught, the ban list and the audit log it wrote. The audit of the 2026-10-26 hardening list and the server-side topics is `docs/online/anticheat.md`.
 - **Parts:**
-  - 39.13.1 The simulator - `AntiCheat/CheatSim` - `RunCheatSim`, ten steps, a fresh server each, the rogue is raw UDP, the normal client is a real `NetworkManager`; plain (not encrypted) packets, except the `bans` step (account, address-range and device bans through sealed joins of real clients)
+  - 39.13.1 The simulator - `AntiCheat/CheatSim` - `RunCheatSim`, ten server steps (plus OkayAntiCheat's six rule-pack, detector and enforcement steps), a fresh server each, the rogue is raw UDP, the normal client is a real `NetworkManager`; plain (not encrypted) packets, except the `bans` step (account, address-range and device bans through sealed joins of real clients)
   - 39.13.2 Where to run it - `Net/DedicatedServer`, `player/main.cpp` - `OkaySpacePlayer.exe --server --cheat-sim [--log FILE]`, `--cheat-sim-only LIST`, env `OKAY_CHEAT_SIM`; needs no game, window or scene; exit code 0 when everything was caught
   - 39.13.3 Status table - `docs/online/anticheat.md` - every audit item and topic with its status and proof
 - **Code:** `AntiCheat/CheatSim`, `Net/DedicatedServer`, `player/main.cpp`
@@ -301,3 +301,25 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Words:** cheat simulator, rogue client, self-test, --cheat-sim, OKAY_CHEAT_SIM, ban list, audit log, hardening audit, try it
 - **Seen as:** lines marked CAUGHT or MISSED in a log; `Result: 8 of 8 cheats caught`
 - **Ask me like:** "how do I see the anti-cheat catch a cheater?", "which hardening items are done?"
+
+### 39.14 Rules database, client detectors, enforcement levels and evidence log
+- **System:** OkayGuard
+- **What:** A signed rule pack (data, not code) that can be updated without rebuilding the game, user-mode client detectors driven by it (memory handles held by other programs, the game's own code patched in memory, injected code, files changed at run time, listed drivers), a server-side recorded-macro check, per-rule and per-game enforcement levels (log, warn, block, disconnect, ban) with false-positive protection (client findings never ban, developer tools only warn, repeats and cooldowns, bans only temporary and only on two server rules, developer mode), and a hash-chained evidence log stored locally and in OkayBackend.
+- **Parts:**
+  - 39.14.1 Rule packs - `engine/include/okay/AntiCheat/RulePack.hpp`, `tools/okayac-rules/main.cpp` - `okayac-rules/1` text format, Ed25519 signature through `okayac::ed25519` (libsodium in releases), rule keys built in with `-DOKAY_AC_RULES_KEYS` (dev builds: `OKAY_AC_RULES_KEY`), `RulePackStore` keeps the last good pack and refuses older versions, built-in rules for every detector and `srv.<kind>` for the server's detectors, the `okayac-rules` build / sign / verify tool
+  - 39.14.2 Client detectors - `engine/include/okay/AntiCheat/ClientDetectors.hpp` - `CheckProcessAccess`, `CodeIntegrity` (PE sections with relocations on Windows, r-x mappings on Linux), `CheckInjectedModules`, `CheckExecPrivate`, `CheckThreads`, `FileRecheck`, `CheckDrivers`, `SystemClientProbes`, `ClientScanner`; findings carry a rule id and minimal evidence only
+  - 39.14.3 Enforcement - `engine/include/okay/AntiCheat/Enforcement.hpp`, `Net/NetworkManagerEnforce.cpp` - `EnforcementPolicy::Decide`, `.okayac` `enforce.*` keys, client findings on `__ac/sig`, warnings on `__ac/warn` (a toast in the player), block = refused at the next join, disconnect = kick, ban = a temporary ban on the server's list (24 h at most)
+  - 39.14.4 Evidence log - `engine/include/okay/AntiCheat/IncidentLog.hpp`, `docs/sql/anticheat_incidents.sql` - one hash-chained (optionally HMAC-signed) record per decision, size caps, rotation, retention; `ac_incidents` table (report servers insert, admins read, 90-day purge)
+  - 39.14.5 Server validation - `AntiCheat/CheatDetect` - `macro_pattern` (a replayed recording of several buttons), `detect.economy <key> <rate> <maxStep>`; behaviour thresholds can come from the rule pack
+  - 39.14.6 The player - `player/main.cpp` - loads the cached, shipped (`Data/anticheat_rules.okayacrules`) or fetched (`releases/anticheat/rules/<game>.okayacrules`) pack, runs the scanner, logs findings in `anticheat.log` and sends them to the match's server
+- **Code:** `AntiCheat/RulePack`, `AntiCheat/ClientDetectors`, `AntiCheat/Enforcement`, `AntiCheat/IncidentLog`, `AntiCheat/CheatDetect`, `Net/NetworkManagerEnforce.cpp`, `tools/okayac-rules/main.cpp`
+- **API:** `okayac::RulePack`, `ParseRulePack`, `SignRulePack`, `VerifyRulePack`, `RulePackStore`, `RuleKeys`, `BuiltInRules`, `okayac::ClientScanner`, `SystemClientProbes`, `okayac::EnforcementPolicy`, `EnforcementConfig`, `okayac::IncidentLog`, `NetworkManager::ReportAntiCheatSignal`, `SetAntiCheatDecisionHandler`, `SetAntiCheatRuleKeys`, `SetAntiCheatIncidentSink`, `AntiCheatWarning`, `.okayac` keys `enforce.*`, `rulePack`, `incidentLog`, `incidentDays`, `detect.macroPatternRepeats`, CMake `OKAY_AC_RULES_KEYS`, env `OKAY_AC_RULES_KEY`, `OKAY_AC_RULES_SIGNING_KEY`, `OKAY_AC_INCIDENT_KEY`, `OKAY_AC_NO_RULES_FETCH`
+- **Editor:** none yet (the settings are `.okayac` keys; the Build Settings section is round 8, Claude 3's lane)
+- **Docs:** `docs/online/okay_anticheat.md` (section 12), `docs/online/anticheat_rules_example.txt`, `docs/try_it/ac-detect-okayac-rules-detectors-enforcement.md`
+- **Tests:** `anticheat_rules`, `anticheat_detectors`, `anticheat_rules_tool`, `anticheat_hard` (the simulator's six new steps), `anticheat_sql` (evidence-log checks), `anticheat_deps` (the engine-independent core)
+- **Status:** Partial - built and tested on Linux (real probes against the test process); the Windows probes are compile-checked with MinGW only, never run on Windows
+- **Open:** Windows probes unverified; newer Windows 11 hides handle owners from programs without admin rights (the handle detector then says nothing); no thread-start or driver detection on Linux; no Build Settings section; the C SDK does not expose the detectors yet; signing key and rule keys are owner steps
+- **Related:** 39.1, 39.4, 39.5, 39.12, 39.13
+- **Words:** rule pack, detection rules, signed rules, remote update, rollback, handle, memory patch, code injection, exec memory, driver, macro, enforcement level, warn, block, disconnect, temporary ban, dev tool, developer mode, evidence log, incident
+- **Seen as:** `[anti-cheat] rules: accepted version N` and `[anti-cheat] finding: <rule> ...` in `anticheat.log`; `enforce who=<tag> rule=...` in the server audit log; `okay_anticheat_incidents.log` next to a dedicated server
+- **Ask me like:** "add a new cheat to the detection rules without a rebuild", "warn instead of kicking for debuggers", "what does the anti-cheat collect?"

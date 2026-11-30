@@ -387,6 +387,31 @@ int entry(void) {
 )OKMS", 0);
 }
 
+// A comma expression as an lvalue ([expr.comma] 1: the result is the right operand, an lvalue when it is one):
+// tests/test_browser_script.cpp's `const std::string t = (f(), g(), lines.back().text);` was "not an address: a binary
+// operator", and at /O2 `(f(), x) = 7` put x's known constant in its place.
+static void r44_comma_lvalue(Tally& tally) {
+    std::printf("r44_comma_lvalue\n");
+    okayms_test::run_both(kRunEh, tally, "comma_lvalue", R"OKMS(
+#include <string>
+#include <vector>
+struct L { std::string text; };
+static int calls = 0;
+static void f() { ++calls; }
+int entry(void) {
+  std::vector<L> lines{{"a"}, {"bb"}};
+  const std::string t = (f(), f(), lines.back().text);
+  CK(1, t == "bb" && calls == 2);
+  int x = 1;
+  (f(), x) = 7;
+  CK(2, x == 7 && calls == 3);
+  (f(), x) += 2;
+  CK(3, x == 9 && calls == 4);
+  return 0;
+}
+)OKMS", 0);
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -402,5 +427,6 @@ int main(int argc, char** argv) {
     r44_multiset(tally);
     r44_template_vs_plain(tally);
     r44_condition_and_date(tally);
-    return tally.finish(11);
+    r44_comma_lvalue(tally);
+    return tally.finish(12);
 }

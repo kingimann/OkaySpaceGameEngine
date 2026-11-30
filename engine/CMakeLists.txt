@@ -131,6 +131,9 @@ add_library(okay_engine
     src/Input/InputDebug.cpp
     src/Input/Haptics.cpp
     src/Input/GamepadInfo.cpp
+    src/Input/DeviceModel.cpp
+    src/Input/PadCapture.cpp
+    src/Input/PadRemap.cpp
     src/Input/ControllerMapping.cpp
     src/Input/PadProfiles.cpp
     src/Input/ActionSet.cpp

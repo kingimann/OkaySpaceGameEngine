@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -85,6 +86,7 @@ struct Job {
     std::string implib_path;
     bool want_map = false;
     bool verbose = false;
+    bool gnu = false;  // GNU ld's command line: objects and archive members are loaded in command-line order
 };
 
 int run_job(Job& job);
@@ -203,6 +205,8 @@ int main_msvc(const std::vector<std::string>& raw_args) {
             options.no_default_library.push_back(value);
         } else if (key == "defaultlib") {
             inputs.push_back(value.find('.') == std::string::npos ? value + ".lib" : value);
+        } else if (key == "delayload") {
+            options.delay_load.push_back(value);
         } else if (key == "alternatename" && value.find('=') != std::string::npos) {
             options.alternate_names.push_back({value.substr(0, value.find('=')), value.substr(value.find('=') + 1)});
         } else if (key == "base" && parse_number(value, &number)) {
@@ -219,7 +223,8 @@ int main_msvc(const std::vector<std::string>& raw_args) {
             }
         } else if (key == "version" || key == "pdb" || key == "pdbaltpath" || key == "manifestfile" ||
                    key == "manifestuac" || key == "ignore" || key == "natvis" || key == "ltcg" || key == "guard" ||
-                   key == "opt" || key == "debugtype" || key == "filealign" || key == "merge" || key == "cetcompat") {
+                   key == "opt" || key == "debugtype" || key == "filealign" || key == "merge" || key == "cetcompat" ||
+                   key == "delay") {
             // Accepted; no effect yet (docs/platform/okaylink.md lists them).
         } else {
             fail("unknown flag: " + arg);
@@ -280,6 +285,7 @@ int main_gnu(const std::vector<std::string>& args) {
     job.def_path = plan.def_path;
     job.implib_path = plan.implib_path;
     job.verbose = plan.verbose;
+    job.gnu = true;
     if (plan.verbose)
         for (const std::string& note : plan.notes) std::cout << note << "\n";
     if (job.inputs.empty()) {
@@ -329,6 +335,8 @@ int run_job(Job& job) {
     std::vector<okayms::ObjectFile> objects;
     std::vector<okayms::Archive> libraries;
     std::vector<std::string> seen_libraries;  // a library given twice (-lkernel32 ... -lkernel32) is read once
+    std::vector<uint32_t> object_order;       // each object's and library's place on the command line
+    std::vector<uint32_t> library_order;
     for (size_t index = 0; index < inputs.size(); ++index) {
         const std::string& name = inputs[index];
         std::string path = name;
@@ -348,7 +356,7 @@ int run_job(Job& job) {
             }
         }
         std::string error;
-        const std::vector<uint8_t> bytes = read_file(path, &error);
+        std::vector<uint8_t> bytes = read_file(path, &error);
         if (!error.empty()) {
             fail(error);
             return 1;
@@ -359,31 +367,40 @@ int run_job(Job& job) {
             for (const std::string& seen : seen_libraries) repeated = repeated || seen == path;
             if (repeated && !whole) continue;
             seen_libraries.push_back(path);
-            const auto archive = okayms::read_archive(bytes.data(), bytes.size());
+            // Members are read when the link needs them (round 3: a small program uses a part of the engine library).
+            auto archive = okayms::read_archive_lazy(std::make_shared<const std::vector<uint8_t>>(std::move(bytes)));
             if (!archive.ok()) {
                 fail(path + ": " + archive.error);
                 return 1;
             }
             if (whole) {
                 // GNU --whole-archive: every member that is an object is linked, needed or not.
-                for (const okayms::ArchiveMember& member : archive.value.members) {
+                for (okayms::ArchiveMember& member : archive.value.members) {
+                    okayms::decode_member(member);
                     if (member.is_import || !member.error.empty()) continue;
                     objects.push_back(member.object);
                     objects.back().origin = path + "(" + member.name + ")";
+                    object_order.push_back(static_cast<uint32_t>(index));
                 }
                 if (repeated) continue;
             }
-            libraries.push_back(archive.value);
+            libraries.push_back(std::move(archive.value));
             libraries.back().path = path;
+            library_order.push_back(static_cast<uint32_t>(index));
         } else {
-            const auto object = okayms::read_coff(bytes.data(), bytes.size());
+            auto object = okayms::read_coff(bytes.data(), bytes.size());
             if (!object.ok()) {
                 fail(path + ": " + object.error);
                 return 1;
             }
-            objects.push_back(object.value);
+            objects.push_back(std::move(object.value));
             objects.back().origin = path;
+            object_order.push_back(static_cast<uint32_t>(index));
         }
+    }
+    if (job.gnu) {
+        options.object_order = std::move(object_order);
+        options.library_order = std::move(library_order);
     }
     // Objects compiled with -flto hold GCC's own intermediate code, not machine code: OkayLink cannot link them.
     for (const okayms::ObjectFile& object : objects)
@@ -405,7 +422,7 @@ int run_job(Job& job) {
     std::vector<std::string> linked_exports;
     options.exports_out = &linked_exports;
     std::string map_text;
-    const auto image = okayms::link_with_libraries(std::move(objects), libraries, options,
+    const auto image = okayms::link_with_owned_libraries(std::move(objects), std::move(libraries), options,
                                                    map_path.empty() ? nullptr : &map_text);
     if (!verbose_text.empty()) std::cout << verbose_text;
     if (!warning_text.empty()) {

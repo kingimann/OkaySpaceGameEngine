@@ -778,6 +778,7 @@ int main(int argc, char** argv) {
 #include "AppIcon.hpp"
 #include "OkayTheme.hpp"   // the design's palette for Dear ImGui (launcher + editor)
 #include "AppearanceUI.hpp"   // Edit > Appearance: the design picker and options (shared with the launcher)
+#include "ControllersPageUI.hpp"   // Project Settings > Input > Controllers (OkayInput stage 2, shared with the launcher)
 #include "imgui.h"
 #include "AnimatorPreview.hpp"          // inspector / graph live preview (not the Animation window's)
 #include "imgui_internal.h" // DockBuilder for the default layout
@@ -1129,6 +1130,7 @@ bool g_vsync = false;    // the VSync in effect (resolved from g_vsyncMode at st
 int  g_aaMode = 0, g_vsyncMode = 0;   // 0 Auto (default), 1 Off, 2 On (see AutoPerf.hpp); saved as "aamode" / "vsyncmode"
 bool g_smoothFrameTime = true;   // Play steps by an evened-out frame time (Time::SmoothDelta)
 bool g_autoUpdate = false; // auto-install a newer build on startup (persisted)
+bool g_editorPadNav = false;   // Project Settings > Input > Controllers: move through the editor's menus with a controller (persisted; OFF so Play keeps the pad)
 
 // Sum the triangles of all active, visible solid meshes — a cheap proxy for how
 // expensive this frame is to rasterize (used to auto-scale anti-aliasing).
@@ -2567,6 +2569,7 @@ void LoadSettings() {
     while (f >> k >> v) {
         if (k == "settingsver") ver = v;
         else if (k == "autoupdate") g_autoUpdate = (v != 0);
+        else if (k == "gamepadnav") g_editorPadNav = (v != 0);
         // (uibackend is no longer a setting: the editor is OkayUI only; an old line is ignored)
         else if (k == "autoperf") g_autoPerf = (v != 0);
         else if (k == "aamode") g_aaMode = oked::autoperf::ClampMode(v);
@@ -2636,6 +2639,7 @@ void SaveSettings() {
     std::ostringstream f;
     f << "settingsver 3\n"
       << "autoupdate " << (g_autoUpdate ? 1 : 0) << "\n"
+      << "gamepadnav " << (g_editorPadNav ? 1 : 0) << "\n"
       << "autoperf "   << (g_autoPerf ? 1 : 0) << "\n"
       << "vsyncmode "  << g_vsyncMode << "\n"
       << "smoothframetime " << (g_smoothFrameTime ? 1 : 0) << "\n"
@@ -6769,6 +6773,10 @@ static void RunMenuAction(EditorState& ed, const std::string& id) {
     else if (id == "help.updates") {
         ConsoleLog("Checking for updates...");
         StartUpdateCheck(true);   // on its own thread; the Engine Update window opens with the answer (main loop)
+    }
+    else if (id == "help.verify") {   // the launcher checks the files (it can replace the editor's, which this running editor cannot)
+        const std::string why = oked::OpenLauncherVerifyFiles();
+        ConsoleLog(why.empty() ? std::string("Opened the launcher to verify the files. To repair the editor's own files, close the editor when it asks.") : why);
     }
     else if (id == "help.bug") {
         ImGui::SetClipboardText((std::string("OkaySpace v") + OKAY_ENGINE_VERSION + okay::testbuild::Suffix(OKAY_ENGINE_VERSION)).c_str());   // so the report can say which version (and that it is a test build)
@@ -13485,6 +13493,15 @@ void DrawProjectSettings(EditorState& ed) {
                 ed.scene().renderSettings.skybox = g_project.skybox;
                 ed.dirty = true; ConsoleLog("Applied project rendering to the scene");
             }
+        }
+        if (ImGui::CollapsingHeader("Input")) {   // OkayInput stage 2 (docs/engine/input_plan.md decision 4): the Controllers page
+            ImGui::TextUnformatted("Controllers");
+            static okaycontrollers::PageState s_ctrlPage;
+            if (okaycontrollers::DrawControllersPage(s_ctrlPage, &g_editorPadNav,
+                    "An editor setting (not saved with the project), off by default: while it is on, a controller moves through the "
+                    "editor's menus and windows (D-pad or left stick, the bottom button selects, the right one goes back, LB / RB switch "
+                    "tabs). It always stops during Play, so the game gets the controller."))
+                SaveSettings();
         }
         if (ImGui::CollapsingHeader("Tags and Layers")) DrawTagsAndLayersSettings(ed);
         if (ImGui::CollapsingHeader("Modules")) {   // engine modules this project uses (editor/ModulesPanelUI.hpp)
@@ -44855,6 +44872,8 @@ int main(int argc, char** argv) {
             if (e.type == EvT::Quit) g_quitRequested = true;
             if (e.type == EvT::GamepadAdded) g_pads.Add(e.deviceId);
             if (e.type == EvT::GamepadRemoved) g_pads.Remove(e.deviceId);
+            if (e.type == EvT::KeyDown || e.type == EvT::MouseButtonDown || e.type == EvT::MouseWheel)
+                okay::DeviceRegistry::NoteActive(okay::DeviceKind::Keyboard);   // prompts follow the device used last (OkayInput stage 2)
             if (e.type == EvT::RenderTargetsReset || e.type == EvT::RenderDeviceReset)
                 ResetViewTextures(e.type == EvT::RenderDeviceReset);
             if (e.type == EvT::WindowClose && e.windowId == winSeam->Id())
@@ -45467,6 +45486,18 @@ int main(int argc, char** argv) {
         {
             TabPaddingScope tabPad;   // floating panel groups lay their tabs out in NewFrame()
             if (OkayUI::design::Poll(ImGui::GetTime()) || s_themeRevision != OkayUI::design::Revision()) ApplyTheme();   // another program changed the design
+            {   // Controllers (OkayInput stage 2): outside Play the device model is kept current here (Play's Feed does it then);
+                // connect / disconnect toasts; menu navigation with a controller only when switched on and never during Play.
+                if (!ed.isPlaying()) g_pads.Watch();
+                okay::DeviceRegistry::Tick();
+                std::string padToast;
+                while (okaycontrollers::NextToast(padToast)) if (!ed.isPlaying()) OkayUI::Toast(padToast.c_str(), 3);
+                static OkayUI::GamepadNavRepeat s_padNavRepeat;
+                const bool padNav = g_editorPadNav && !ed.isPlaying();
+                OkayUI::SetGamepadNavEnabled(padNav);
+                const OkayUI::GamepadNav nav = s_padNavRepeat.Step(okaycontrollers::HeldFromPads(), ImGui::GetTime());
+                if (padNav) OkayUI::SubmitGamepadNav(nav);
+            }
             ImGui::NewFrame();
         }
         // Dear ImGui's framed widgets and text rows for the whole frame (the editor's code is written for them; as the launcher does)

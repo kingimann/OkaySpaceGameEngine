@@ -40,6 +40,10 @@ public:
     int Count() const;
     bool PopChange(Change& c);
     std::unique_ptr<Gamepad> Open(int index);           // index among the raw pads, 0..Count()-1
+    /// The XInput devices ("IG_" in the path) Raw Input lists: they are read through XInput, but their vendor / product
+    /// ids, product string and path come from here (OkayInput stage 2, Win32PadIdentity.hpp pairs them with XInput slots).
+    struct XDeviceChange { bool added = false; uint64_t key = 0; uint16_t vid = 0, pid = 0; int bus = 0; std::string name, path; };
+    bool PopXInputDevice(XDeviceChange& c);
     struct Impl;
 private:
     Impl* m;

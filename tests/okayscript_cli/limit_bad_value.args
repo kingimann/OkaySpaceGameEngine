@@ -1,0 +1,4 @@
+--max-instructions
+abc
+-e
+print(1)

@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <set>
 
 namespace fs = std::filesystem;
@@ -281,6 +282,97 @@ int main() {
         CHECK(l == "two");
         int n = 0; for (const auto& e : fs::directory_iterator(d)) { (void)e; ++n; }
         CHECK(n == 1);   // no temp file left behind
+    }
+
+    // ---- session.txt is protected on disk (DPAPI on Windows, owner-only 0600 on Linux / macOS) ----
+    // Made-up tokens only. The fake "OS protection" below stands in for DPAPI so the format is tested on every machine.
+    {
+        using namespace acc::detail;
+        struct Fake {
+            static bool Protect(const std::string& in, std::string& out) { out = "FK"; for (char c : in) out.push_back((char)(c ^ 0x5A)); return true; }
+            static bool Unprotect(const std::string& in, std::string& out) {
+                if (in.compare(0, 2, "FK") != 0) return false;
+                out.clear(); for (std::size_t i = 2; i < in.size(); ++i) out.push_back((char)(in[i] ^ 0x5A)); return true;
+            }
+            static bool Fail(const std::string&, std::string&) { return false; }
+        };
+        const std::string plain = "tester\nfake.access.token\nfake-refresh\n";
+        // hex
+        std::string b;
+        CHECK(FromHex("00ff7Fa0", b) && b == std::string("\x00\xff\x7f\xa0", 4));
+        CHECK(!FromHex("abc", b) && !FromHex("zz", b));
+        // the marker and the wrapped form
+        const std::string wrapped = EncodeSecretText(plain, &Fake::Protect);
+        CHECK(IsProtectedText(wrapped));
+        CHECK(wrapped.rfind(std::string(kProtectedMarker) + "\n", 0) == 0);
+        CHECK(wrapped.find("fake.access.token") == std::string::npos);   // the token is not in the file as text
+        std::string back;
+        CHECK(DecodeSecretText(wrapped, back, &Fake::Unprotect) && back == plain);   // protected round trip
+        CHECK(!IsProtectedText(plain) && !IsProtectedText("okay-protected-session 10\nx"));
+        CHECK(DecodeSecretText(plain, back, &Fake::Unprotect) && back == plain);     // an older plain file loads as it is
+        // damaged or foreign protected files: false (= signed out), never a crash
+        CHECK(!DecodeSecretText(wrapped, back, &Fake::Fail));                                       // another user's / DPAPI refuses
+        CHECK(!DecodeSecretText(std::string(kProtectedMarker) + "\n", back, &Fake::Unprotect));      // no data
+        CHECK(!DecodeSecretText(std::string(kProtectedMarker) + "\nxyz\n", back, &Fake::Unprotect)); // not hex
+        CHECK(!DecodeSecretText(std::string(kProtectedMarker) + "\n46\nextra\n", back, &Fake::Unprotect));
+        CHECK(!DecodeSecretText(std::string(kProtectedMarker) + "\n0011\n", back, &Fake::Unprotect)); // hex, but not ours
+        CHECK(DecodeSecretText(std::string(kProtectedMarker) + "\r\n" + wrapped.substr(std::string(kProtectedMarker).size() + 1), back, &Fake::Unprotect) && back == plain);   // CRLF tolerated
+        // no OS protection (Linux, macOS, Xbox): saved as the plain text, as before
+        CHECK(EncodeSecretText(plain, &Fake::Fail) == plain);
+        CHECK(EncodeSecretText(plain, nullptr) == plain);
+
+        // on disk: an old plain file loads and is written protected on the next save
+        const fs::path d = dir / "secret";
+        { fs::create_directories(d); std::ofstream(d / "session.txt", std::ios::binary) << plain; }
+        CHECK(ReadSecretFile(d / "session.txt", back, &Fake::Unprotect) && back == plain);
+        CHECK(WriteSecretFile(d / "session.txt", back, &Fake::Protect));
+        { std::ifstream f(d / "session.txt", std::ios::binary); std::string t((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); CHECK(IsProtectedText(t)); }
+        CHECK(ReadSecretFile(d / "session.txt", back, &Fake::Unprotect) && back == plain);
+        CHECK(!ReadSecretFile(d / "session.txt", back, &Fake::Fail));
+        CHECK(!ReadSecretFile(d / "missing.txt", back, &Fake::Unprotect));
+#if !defined(_WIN32)
+        // Linux / macOS: the saved file is owner-only (0600) ...
+        auto mode = [](const fs::path& p) { return fs::status(p).permissions() & fs::perms::all; };
+        const fs::perms owner = fs::perms::owner_read | fs::perms::owner_write;
+        CHECK(mode(d / "session.txt") == owner);
+        CHECK(WriteFileAtomic(d / "ipc.presence", "x=1\n") && mode(d / "ipc.presence") == owner);   // GameIpc's files too
+        // ... and an older world-readable file is made owner-only when it is read.
+        { std::ofstream(d / "old.txt", std::ios::binary) << plain; }
+        fs::permissions(d / "old.txt", owner | fs::perms::group_read | fs::perms::others_read, fs::perm_options::replace);
+        CHECK(ReadSecretFile(d / "old.txt", back) && back == plain);
+        CHECK(mode(d / "old.txt") == owner);
+#endif
+    }
+
+    // ---- AccountService: the saved session with the real OS protection ----
+    {
+        const fs::path sd = dir / "svc_secret";
+        fs::create_directories(sd);
+        { std::ofstream(sd / "session.txt", std::ios::binary) << "tester\nfake.saved.token\nfake-refresh\n"; }   // an older plain file
+        {
+            acc::AccountService old(sd);
+            CHECK(old.IsLoggedIn() && old.CurrentSession().token == "fake.saved.token" && old.CurrentSession().refreshToken == "fake-refresh");
+        }
+        acc::AccountService svc(sd);
+        CHECK(svc.Register("secretuser", "longpass1").ok);
+        CHECK(svc.Login("secretuser", "longpass1").ok);   // saves session.txt
+        const std::string tok = svc.CurrentSession().token;
+        std::string text;
+        { std::ifstream f(sd / "session.txt", std::ios::binary); text.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }
+#if defined(_WIN32)
+        CHECK(acc::detail::IsProtectedText(text));          // DPAPI: protected, the token is not readable in the file
+        CHECK(text.find(tok) == std::string::npos);
+#else
+        CHECK(!acc::detail::IsProtectedText(text));         // no DPAPI: plain text, owner-only
+        CHECK((fs::status(sd / "session.txt").permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write));
+#endif
+        acc::AccountService again(sd);                       // the saved session loads back
+        CHECK(again.IsLoggedIn() && again.CurrentSession().username == "secretuser" && again.CurrentSession().token == tok);
+        // A protected file that cannot be opened (another user's, damaged, or copied from Windows to Linux): signed out.
+        { std::ofstream(sd / "session.txt", std::ios::binary | std::ios::trunc) << acc::detail::kProtectedMarker << "\n0011223344\n"; }
+        acc::AccountService broken(sd);
+        CHECK(!broken.IsLoggedIn());
+        fs::remove_all(sd);
     }
 
     // ---- server JSON: escapes are decoded ----

@@ -418,6 +418,8 @@ inline std::vector<Entry> HelpMenu(const State&) {
     m.push_back(Item("help.shortcuts", "Keyboard Shortcuts"));
     m.push_back(Sep());
     m.push_back(Item("help.updates", "Check for Updates..."));
+    m.push_back(Item("help.verify", "Verify Files...", "", "Check every installed file of OkaySpace against the published release and repair the damaged or\n"
+                     "missing ones (the launcher does it, on its Versions page). Your projects and settings are not touched."));
     m.push_back(Item("help.bug", "Report a Bug...", "", "Open the Crash Log, where saved reports can be copied. The version line is copied first, so you can paste it into the report."));
     m.push_back(Item("help.sysinfo", "System Information", "", "What this PC has (processor, instruction sets, memory, Windows version, drives, graphics cards,\n"
                      "Direct3D / OpenGL), the renderer in use and the quality profile Auto would pick. Stays on this PC; Copy puts it on the clipboard."));

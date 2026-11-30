@@ -1,0 +1,4 @@
+--max-memory
+4M
+-e
+var xs = [] while (true) { xs.Add(xs.Count) }

@@ -450,6 +450,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | bullets hit the player who fired them | [6.7](06-physics.md#67-collision-layers-and-trigger-filters) Collision layers and trigger filters |
 | bullets pass through thin walls or do no damage | [6.6](06-physics.md#66-destructibles-and-projectiles) Destructibles and projectiles |
 | buttons sit under the notch | [12.9](12-ingame-ui.md#129-mobile-scaling) Mobile scaling |
+| bytecode: the checksum does not match | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
 | call button does nothing | [17.4](17-launcher-platform.md#174-chat-dms-groups-voice-notes-calls-polls-gifs-emoji) Chat: DMs, groups, voice notes, calls, polls, GIFs, emoji |
 | calls work for me but not for a friend behind a strict router | [16.7](16-networking.md#167-voice-chat-server) Voice chat server |
 | camera cuts instead of blending | [4.8](04-characters-cameras.md#48-virtual-cameras-and-dollies) Virtual cameras and dollies |
@@ -512,6 +513,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | collider does not match after Extrude | [3.10](03-modeling-import.md#310-add-library-and-procedural-props) Add library and procedural props |
 | collider does not wrap the model | [3.7](03-modeling-import.md#37-rigging-and-playable-setup) Rigging and playable setup |
 | colours not saved | [4.9](04-characters-cameras.md#49-blocky-character-and-customization) Blocky Character and customization |
+| compile the script again from its source | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
 | configure fails for a missing libsodium | [41.10](41-build-tools-infra.md#4110-dependencies-and-pinned-versions) Dependencies and pinned versions |
 | Console warns about missing bones or unweighted vertices | [3.6](03-modeling-import.md#36-model-import) Model import |
 | contact points and rays are hard to see while debugging | [6.5](06-physics.md#65-queries-and-debug-draw) Queries and debug draw |
@@ -883,6 +885,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | pull leaves a broken scene | [28.1](20-35-planned.md#281-git-integration) Git integration |
 | rain does not make the player wet or cold | [53.2](43-proposals.md#532-weather-gameplay-effects) Weather gameplay effects |
 | rain follows the camera in the editor preview | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
+| ran out of its instruction budget | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
 | Recently played with" missing people | [16.9](16-networking.md#169-match-results-stats-and-leaderboards) Match results, stats and leaderboards |
 | red and green indicators look the same | [32.3](20-35-planned.md#323-colorblind-options) Colorblind options |
 | red squiggles are wrong or missing | [13.5](13-scripting.md#135-script-editor-autocomplete-errors-rename-format) Script editor: autocomplete, errors, rename, format |

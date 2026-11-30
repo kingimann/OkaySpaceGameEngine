@@ -2,7 +2,7 @@
 
 # Code index: engine-Input
 
-Back to the [code index](../code_index.md). 28 headers, 243 names.
+Back to the [code index](../code_index.md). 29 headers, 244 names.
 
 ## `engine/include/okay/Input/ActionEditor.hpp`
 
@@ -263,6 +263,10 @@ Back to the [code index](../code_index.md). 28 headers, 243 names.
 - `RemapRows` function, line 76: Every action (except 'hidden' ones), in definition order, with its two device columns.
 - `RemapDirectionChoices` function, line 80: The bindings the stick / d-pad direction actions can take, as InputBinding text:
 - `RemapAllConflicts` function, line 89: Every pair of actions that share an input right now.
+
+## `engine/include/okay/Input/TapHold.hpp`
+
+- `TapHold` struct, line 9
 
 ## `engine/include/okay/Input/VirtualPad.hpp`
 

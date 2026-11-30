@@ -406,6 +406,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an image shows a red box or "can't load | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | an input method's candidate list is in the wrong place | [40.12](40-okayui-library.md#4012-the-editor-on-okayui-only-no-dear-imgui) The editor on OkayUI only (no Dear ImGui) |
 | an install that stopped half-way | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
+| an install that was interrupted is offered Finish or Undo | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | an instance lost its colour change after re-apply | [1.6](01-core-scene.md#16-prefabs-and-templates) Prefabs and templates |
 | an intro animation snaps | [12.13](12-ingame-ui.md#1213-data-binding-ui-animation-and-script-control) Data binding, UI animation and script control |
 | an item cannot be dragged | [11.11](11-gameplay-systems.md#1111-world-drag-and-drop) World drag and drop |
@@ -583,6 +584,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | every object using the shared file changes at once | [3.5](03-modeling-import.md#35-mesh-assets-and-primitives) Mesh assets and primitives |
 | every tree in the forest looks the same | [3.10](03-modeling-import.md#310-add-library-and-procedural-props) Add library and procedural props |
 | everything the same volume | [7.1](07-audio.md#71-mixer-and-audio-mixer) Mixer and Audio Mixer |
+| exit code 12 from --verify | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | Export this project from the editor (Build) to play it. | [17.13](17-launcher-platform.md#1713-play-page-library-web-games-collections-playtime) Play page: library, web games, collections, playtime |
 | F-keys or Alt cannot be bound | [8.1](08-input.md#81-keyboard-and-mouse) Keyboard and mouse |
 | faces dark | [3.6](03-modeling-import.md#36-model-import) Model import |
@@ -1128,6 +1130,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the head shows inside the first-person lens | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | the head stares at the origin or the target behind | [5.7](05-animation-ik.md#57-look-at-aim-and-full-body-ik) Look-at, aim and full-body IK |
 | the Inspector is slow with many components | [15.2](15-editor.md#152-inspector-add-component-menu-character-model-panel) Inspector, Add Component menu, Character Model panel |
+| the installer asks for administrator rights for a per-user install | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | the installer asks to close OkaySpace | [18.1](18-build-export-release.md#181-windows-build-and-installer) Windows build and installer |
 | the Issues tab shows missing waypoints | [9.4](09-ai-navigation.md#94-behavior-trees) Behavior trees |
 | the item does not snap to the zone | [11.11](11-gameplay-systems.md#1111-world-drag-and-drop) World drag and drop |
@@ -1247,6 +1250,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the wrong camera renders after switching | [2.10](02-rendering-world.md#210-cameras-and-the-camera-stack) Cameras and the camera stack |
 | the wrong clip plays or two clips fight | [5.1](05-animation-ik.md#51-animator-and-state-machines) Animator and state machines |
 | the wrong widget gets the click | [12.12](12-ingame-ui.md#1212-ui-input-focus-and-navigation) UI input, focus and navigation |
+| This installer has no files to install from | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | this wire can't work | [14.2](14-visual-scripting.md#142-typed-pins-variables-and-scopes-object-references) Typed pins, variables and scopes, object references |
 | thousands of objects drawn behind a wall | [27.2](20-35-planned.md#272-occlusion-culling) Occlusion culling |
 | thousands of repeated lines | [23.4](20-35-planned.md#234-error-console) Error console |

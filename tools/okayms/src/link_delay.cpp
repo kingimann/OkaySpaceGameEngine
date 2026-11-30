@@ -2,6 +2,8 @@
 
 #include "okayms/link_delay.hpp"
 
+#include "okayms/file_io.hpp"
+
 #include <algorithm>
 #include <string>
 
@@ -57,13 +59,6 @@ constexpr uint32_t kTailHelperField = 45;
 const uint8_t kTailUnwind[] = {0x01, 0x0A, 0x05, 0x00, 0x0A, 0xC2, 0x06, 0x90, 0x04, 0x80,
                                0x02, 0x20, 0x01, 0x10, 0x00, 0x00};
 
-std::string lower(const std::string& text) {
-    std::string out = text;
-    for (char& c : out)
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    return out;
-}
-
 }  // namespace
 
 ObjectFile delay_import_object(const std::vector<ImportedSymbol>& imports) {
@@ -72,7 +67,7 @@ ObjectFile delay_import_object(const std::vector<ImportedSymbol>& imports) {
     std::vector<std::string> dlls;  // in the order first met; one entry per DLL whatever the case of its name
     for (const ImportedSymbol& symbol : imports) {
         bool seen = false;
-        for (const std::string& dll : dlls) seen = seen || lower(dll) == lower(symbol.dll);
+        for (const std::string& dll : dlls) seen = seen || lower_ascii(dll) == lower_ascii(symbol.dll);
         if (!seen) dlls.push_back(symbol.dll);
     }
     const uint32_t rdata = kScnCntInitData | kScnMemRead;
@@ -128,7 +123,7 @@ ObjectFile delay_import_object(const std::vector<ImportedSymbol>& imports) {
         const std::string& dll = dlls[d];
         std::vector<const ImportedSymbol*> list;
         for (const ImportedSymbol& symbol : imports)
-            if (lower(symbol.dll) == lower(dll)) list.push_back(&symbol);
+            if (lower_ascii(symbol.dll) == lower_ascii(dll)) list.push_back(&symbol);
         const uint32_t entry = static_cast<uint32_t>(d * 32);
         const uint32_t name_table = static_cast<uint32_t>(names.data.size());
         const uint32_t address_table = static_cast<uint32_t>(iat.data.size());

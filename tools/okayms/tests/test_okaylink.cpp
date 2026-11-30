@@ -80,6 +80,15 @@ std::string mingw_libs() {
     return list;
 }
 
+// The libraries `gcc` links a C program with (no libstdc++), in its order.
+std::string mingw_c_libs() {
+    std::string list;
+    for (const char* name : {"libmingw32.a", "libgcc.a", "libgcc_eh.a", "libmoldname.a", "libmingwex.a", "libmsvcrt.a",
+                             "libkernel32.a", "libadvapi32.a", "libshell32.a", "libuser32.a"})
+        list += " " + mingw_file(name);
+    return list;
+}
+
 struct RunResult {
     int code = -1;
     std::string output;
@@ -206,10 +215,7 @@ void test_mingw_dll(Tally& tally) {
     const std::string ref = g_dir + "/dll-ref", our = g_dir + "/dll-our";
     sh("rm -rf " + ref + " " + our + " && mkdir -p " + ref + " " + our);
     CHECK(tally, gnu_reference_dll(ref, lib, main_o));
-    std::string c_libs;
-    for (const char* name : {"libmingw32.a", "libgcc.a", "libgcc_eh.a", "libmoldname.a", "libmingwex.a", "libmsvcrt.a",
-                             "libkernel32.a", "libadvapi32.a", "libshell32.a", "libuser32.a"})
-        c_libs += " " + mingw_file(name);
+    const std::string c_libs = mingw_c_libs();
     const std::string log = g_dir + "/dll-link.txt";
     const int dll = sh(link_tool() + " /DLL /OUT:" + our + "/okdll.dll /DEF:" + src("dll_lib.def") + " /IMPLIB:" + our +
                        "/okdll.lib " + mingw_file("dllcrt2.o") + " " + mingw_file("crtbegin.o") + " " + lib + c_libs + " " +
@@ -964,10 +970,7 @@ void test_delay_load(Tally& tally) {
     CHECK(tally, bytes.ok() && okayms::write_file(dir + "/okdll.lib", bytes.value, &error));
     CHECK(tally, sh("cd " + dir + " && x86_64-w64-mingw32-dlltool --input-def delay.def --output-delaylib libokdll-delay.a "
                     "--dllname okdll.dll && x86_64-w64-mingw32-gcc -o ref.exe " + main_o + " libokdll-delay.a") == 0);
-    std::string c_libs;
-    for (const char* name : {"libmingw32.a", "libgcc.a", "libgcc_eh.a", "libmoldname.a", "libmingwex.a", "libmsvcrt.a",
-                             "libkernel32.a", "libadvapi32.a", "libshell32.a", "libuser32.a"})
-        c_libs += " " + mingw_file(name);
+    const std::string c_libs = mingw_c_libs();
     const std::string log = dir + "/link.txt";
     const int ours = sh(link_tool() + " /DELAYLOAD:OKDLL.dll /VERBOSE /OUT:" + dir + "/our.exe " + mingw_file("crt2.o") + " " +
                         mingw_file("crtbegin.o") + " " + main_o + " " + dir + "/okdll.lib" + c_libs + " " + mingw_file("crtend.o") +

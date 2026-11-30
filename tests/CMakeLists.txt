@@ -5880,6 +5880,18 @@ add_executable(test_device_events test_device_events.cpp)
 target_link_libraries(test_device_events PRIVATE okay::engine)
 add_test(NAME device_events COMMAND test_device_events)
 
+# OkayShader's MSL emitter and the RHI's MSL checks (golden text + our structural check; Apple's compiler is not here).
+add_executable(test_okayshader_msl test_okayshader_msl.cpp)
+target_link_libraries(test_okayshader_msl PRIVATE okay::engine)
+target_compile_definitions(test_okayshader_msl PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME okayshader_msl COMMAND test_okayshader_msl)
+# The Metal RHI backend's Apple-free tables (MetalTables.hpp); MetalDevice.mm itself is written, not compiled (no Mac).
+add_executable(test_rhi_metal_tables test_rhi_metal_tables.cpp)
+target_link_libraries(test_rhi_metal_tables PRIVATE okay::engine)
+add_test(NAME rhi_metal_tables COMMAND test_rhi_metal_tables)
+add_executable(test_rhi_pixel_blit test_rhi_pixel_blit.cpp)
+target_link_libraries(test_rhi_pixel_blit PRIVATE okay::engine)
+add_test(NAME rhi_pixel_blit COMMAND test_rhi_pixel_blit)
 # OkayLive round 1 (module:stream, docs/engine/okaylive_plan.md): the event model, the simulator, the command parser,
 # cooldowns and moderation, the viewer table, the hub, and a 100k-message stress run. Pure logic: built from the stream
 # sources alone (not okay::engine), so these tests build in seconds.

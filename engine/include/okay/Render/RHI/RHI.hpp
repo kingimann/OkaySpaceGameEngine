@@ -43,7 +43,8 @@ namespace okay {
 namespace hw { struct RendererInfo; }
 namespace rhi {
 
-enum class Backend : std::uint8_t { Software, OpenGL, D3D11, D3D12, Vulkan, WebGPU };
+/// Metal: Apple's API (iOS). Its device (RHI/MetalDevice.hpp, MetalDevice.mm) is written, not compiled: there is no Mac here.
+enum class Backend : std::uint8_t { Software, OpenGL, D3D11, D3D12, Vulkan, WebGPU, Metal };
 const char* BackendName(Backend b);
 
 // ---- Handles --------------------------------------------------------------------
@@ -142,6 +143,14 @@ struct ShaderDesc {
     // stage returns rhiClip(clipPos) (defined by the backend: it maps the RHI's OpenGL-style clip
     // space to Direct3D's) as its SV_Position. Compiled with D3DCompile when the shader is made.
     std::string hlslVertex, hlslFragment;
+    // Metal: MSL text (Apple's Metal Shading Language Specification), entry points `vertex ... rhiVertex(...)` and
+    // `fragment ... rhiFragment(...)`. Rules (the Direct3D ones in Metal's words): vertex attribute location i is
+    // `[[attribute(i)]]` in the vertex stage's `[[stage_in]]` struct (the vertex buffer is buffer kMslVertexBuffer); the
+    // uniform block is `constant <struct>& ... [[buffer(0)]]` in each stage that reads it (the same bytes as `uniforms`);
+    // texture slot i is `[[texture(i)]]` with its sampler at `[[sampler(i)]]`; the vertex stage's position is
+    // rhiClip(clipPos) (kMslPrelude: the RHI's OpenGL-style clip space to Metal's). The backend compiles each stage with
+    // kMslPrelude in front. Checked on every platform by ValidateMslDesc; never compiled by Apple's compiler here.
+    std::string mslVertex, mslFragment;
     // Software: the same program as C++ functions.
     CpuVertexFn cpuVertex = nullptr;
     CpuFragmentFn cpuFragment = nullptr;
@@ -156,6 +165,19 @@ std::string ValidateShaderDesc(const ShaderDesc& d);
 /// TEXCOORDn inputs, cbuffer b0, t/s registers, every uniform named). A text check, so it runs on
 /// every platform; the Direct3D 11 backend runs it before D3DCompile. Empty string when fine.
 std::string ValidateHlslDesc(const ShaderDesc& d);
+/// The Metal buffer index the vertex data is bound at (uniforms take buffer 0).
+constexpr int kMslVertexBuffer = 30;
+/// The text the Metal backend puts before every MSL stage (metal_stdlib, defines rhiClip).
+extern const char* const kMslPrelude;
+/// A structural check of MSL text (ours, from the MSL specification's grammar; not Apple's compiler): comments and
+/// strings closed, (), [] and {} balanced and nested right, `[[...]]` attributes only of the kinds Metal has, every
+/// identifier either declared in the text (a type, function, parameter, local or struct member) or a known Metal
+/// keyword, type or library function. Empty string when fine, else the first problem with its line.
+std::string CheckMslText(const std::string& text);
+/// Checks the MSL of a description against the Metal rules above (entry points, rhiClip, [[stage_in]] with one
+/// [[attribute(i)]] per vertex attribute, [[buffer(0)]], [[texture(i)]] / [[sampler(i)]], every uniform named) and runs
+/// CheckMslText on each stage with kMslPrelude in front. The Metal backend runs it before compiling. Empty when fine.
+std::string ValidateMslDesc(const ShaderDesc& d);
 
 // ---- Pipelines --------------------------------------------------------------------
 enum class VertexFormat : std::uint8_t { Float1, Float2, Float3, Float4, UNorm8x4 };

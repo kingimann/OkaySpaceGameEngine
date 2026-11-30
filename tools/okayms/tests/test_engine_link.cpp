@@ -20,8 +20,8 @@ namespace {
 
 using okayms_test::Tally;
 
-int run(const std::string& cmd, const std::string& log) {
-    const int rc = std::system((cmd + " >" + log + " 2>&1").c_str());
+int run(const std::string& cmd, const std::string& log, bool keep_stderr = true) {
+    const int rc = std::system((cmd + " >" + log + (keep_stderr ? " 2>&1" : " 2>/dev/null")).c_str());
     if (rc == -1 || !WIFEXITED(rc)) return -1;
     return WEXITSTATUS(rc);
 }
@@ -140,6 +140,9 @@ struct Program {
     std::string drop_lines_with{};
     // Round 44: the command-line arguments both builds are run with, as sh words (empty: none).
     std::string run_args{};
+    // Round 44: only standard output is compared (a test that writes to both streams: MinGW's library keeps std::cout's
+    // text until the end and okay-ms's does not, so the two streams interleave differently when both go to one file).
+    bool stdout_only = false;
 };
 
 // The text without the lines that hold `marker` (none taken out when it is empty).
@@ -158,9 +161,10 @@ std::string drop_lines(const std::string& text, const std::string& marker) {
 }
 
 // The text the program printed, with the carriage returns that a MinGW text-mode stdout adds taken out.
-std::string run_wine(const std::string& exe, int* code, const std::string& args = std::string()) {
+std::string run_wine(const std::string& exe, int* code, const std::string& args = std::string(), bool keep_stderr = true) {
     const std::string out = exe + ".out";
-    *code = run("WINEDEBUG=-all WINEPREFIX=$HOME/.okayms-wine timeout 120 wine " + exe + (args.empty() ? "" : " " + args), out);
+    *code = run("WINEDEBUG=-all WINEPREFIX=$HOME/.okayms-wine timeout 120 wine " + exe + (args.empty() ? "" : " " + args), out,
+                keep_stderr);
     std::string text = slurp(out);
     std::string plain;
     for (char c : text)
@@ -191,7 +195,8 @@ void check_program(Tally& tally, const std::string& root, const Program& program
         CHECK(tally, built == 0);
         if (built == 0) {
             int code = -1;
-            reference_text = drop_lines(run_wine(exe, &code, program.run_args), program.drop_lines_with);
+            reference_text =
+                drop_lines(run_wine(exe, &code, program.run_args, !program.stdout_only), program.drop_lines_with);
             CHECK(tally, code == 0);
             CHECK(tally, reference_text.find(" 0 failures") != std::string::npos);
             if (code != 0) std::fprintf(stderr, "  %s: g++ exit %d\n%s\n", program.name, code, reference_text.c_str());
@@ -229,7 +234,8 @@ void check_program(Tally& tally, const std::string& root, const Program& program
             continue;
         }
         int code = -1;
-        const std::string text = drop_lines(run_wine(exe, &code, program.run_args), program.drop_lines_with);
+        const std::string text =
+            drop_lines(run_wine(exe, &code, program.run_args, !program.stdout_only), program.drop_lines_with);
         CHECK(tally, code == 0);
         if (code != 0) std::fprintf(stderr, "  %s /O%d: exit %d\n%s\n", program.name, level, code, text.c_str());
         if (have_reference) {
@@ -322,9 +328,10 @@ int main(int argc, char** argv) {
         check_program(tally, root, {"link_file_stamp", {}, true, "tests/test_file_stamp.cpp"});
         check_program(tally, root, {"link_math_test", {}, true, "tests/test_math.cpp"});
         check_program(tally, root, {"link_random_threads", {}, true, "tests/test_random_threads.cpp"});
-        // Round 44: argc and argv (run with arguments that have spaces, quotes and backslashes), _putenv_s and
-        // std::merge, then one more of the engine's unit tests, unchanged: the physics core's dynamic tree (its line with
-        // the timings of the two broad phases is left out of the comparison).
+        // Round 44: argc and argv (run with arguments that have spaces, quotes and backslashes), _putenv_s, std::merge
+        // and filesystem::permissions / equivalent, then two more of the engine's unit tests, unchanged: the physics
+        // core's dynamic tree (its line with the timings of the two broad phases is left out of the comparison) and the
+        // tests' sandbox (abort joined okay-ms's runtime for it).
         {
             Program args{"link_round44", {}, true};
             args.run_args = R"('a b' 'c\"d' 'e\\\\"f g"' '"x""y"' 'tail\\' '' 'q"r s"t')";
@@ -334,6 +341,16 @@ int main(int argc, char** argv) {
             Program tree{"link_physcore_tree", {"engine/src/Physics/Core/DynamicTree.cpp"}, true, "tests/test_physcore_tree.cpp"};
             tree.drop_lines_with = " pairs: sort-and-sweep ";
             check_program(tally, root, tree);
+        }
+        {
+            // The tests' own sandbox (tests/test_sandbox.hpp: a temporary working and save folder, and a watch on the
+            // source tree). Only its standard output is compared: on standard error it names the files it saw change,
+            // and it compares file times, which okay-ms's runtime gives in 100-nanosecond steps (as Microsoft's library
+            // does) and MinGW's library in whole seconds, so a file rewritten with the same size within one second is
+            // "changed" for one build and not for the other (the test's checks pass either way).
+            Program sandbox{"link_sandbox", {}, true, "tests/test_sandbox.cpp"};
+            sandbox.stdout_only = true;
+            check_program(tally, root, sandbox);
         }
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.

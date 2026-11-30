@@ -79,6 +79,11 @@ void exit(int status) {
     ExitProcess((unsigned int)status);
 }
 
+/* abort (Round 44; ISO/IEC 9899 7.22.4.1: abnormal termination, the atexit functions do not run, whether streams are
+   flushed is the implementation's choice): the process ends at once with exit code 3, the code Microsoft's
+   documentation of abort gives. No message is written and no signal handler is called (own simplification). */
+void abort(void) { ExitProcess(3); }
+
 /* _Exit and Microsoft's _exit: the process ends at once (no atexit functions, destructors or flushing). */
 void _Exit(int status) { ExitProcess((unsigned int)status); }
 void _exit(int status) { ExitProcess((unsigned int)status); }

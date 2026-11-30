@@ -7,7 +7,7 @@
 #include <memory>
 
 #include "TestSupport.hpp"
-#include "okay/Core/ImageDecode.hpp"
+#include "okayinstall/app/EnginePng.hpp"
 #include "okay/Core/ImageWrite.hpp"
 #include "okayinstall/Durable.hpp"
 #include "okayinstall/app/Branding.hpp"
@@ -31,12 +31,6 @@ std::string Png(int w, int h, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
     for (std::size_t i = 0; i < px.size(); i += 4) { px[i] = r; px[i + 1] = g; px[i + 2] = b; px[i + 3] = 255; }
     const std::vector<std::uint8_t> png = okay::ImageWrite::EncodePNG(w, h, 4, px.data());
     return std::string(png.begin(), png.end());
-}
-
-bool EngineCheck(const std::vector<std::uint8_t>& png, std::string& err) {
-    if (okay::DetectImageFormat(png.data(), png.size()) != okay::ImageFormat::PNG) { err = "not a PNG file"; return false; }
-    okay::DecodedImage img;
-    return okay::DecodeImage(png.data(), png.size(), img, &err);
 }
 
 std::vector<std::uint8_t> DeflateFn(const std::uint8_t* d, std::size_t n) { return okay::ImageWrite::Deflate(d, n); }
@@ -258,7 +252,7 @@ void TestBuildAndInstall() {
     in.exportDir = exportDir;
     in.installerProgram = program;
     in.outDir = project / "Builds/Installer";
-    in.checkImage = EngineCheck;
+    in.checkImage = EnginePngCheck;
     in.compress = DeflateFn;
     std::size_t progressCalls = 0;
     in.progress = [&](std::size_t, std::size_t, const std::string&) { ++progressCalls; };
@@ -295,7 +289,7 @@ void TestBuildAndInstall() {
           src.brand.branding.header == 0x101820 && !src.brand.logoPng.empty() && !src.brand.backgroundPng.empty() && src.licence.find("Play it.") != std::string::npos);
     {
         std::string why;
-        CHECK(EngineCheck(src.brand.logoPng, why) && EngineCheck(src.brand.backgroundPng, why));
+        CHECK(EnginePngCheck(src.brand.logoPng, why) && EnginePngCheck(src.brand.backgroundPng, why));
     }
 
     // The page model sees the branding: the product line without a channel, the description / publisher / website lines,

@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "okay/Core/Json.hpp"
+#include "okay/Core/StringUtil.hpp"   // HexDigitValue
 #include "okayinstall/Common.hpp"
 #include "okayinstall/SafePath.hpp"
 #include "okayinstall/win/WinHttp.hpp"   // AllowedUrl: the same rule as --source-url
@@ -42,12 +43,8 @@ bool ParseColour(std::string_view t, std::uint32_t& rgb) {
     if (t.size() != 7 || t[0] != '#') return false;
     std::uint32_t v = 0;
     for (std::size_t i = 1; i < 7; ++i) {
-        const char c = t[i];
-        int d;
-        if (c >= '0' && c <= '9') d = c - '0';
-        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
-        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
-        else return false;
+        const int d = okay::str::HexDigitValue(t[i]);
+        if (d < 0) return false;
         v = (v << 4) | std::uint32_t(d);
     }
     rgb = v;

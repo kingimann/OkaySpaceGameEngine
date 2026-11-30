@@ -13,7 +13,7 @@
 #include "OkayUIAppKit.hpp"
 #include "OkayUITestKit.hpp"
 #include "TestSupport.hpp"
-#include "okay/Core/ImageDecode.hpp"
+#include "okayinstall/app/EnginePng.hpp"
 #include "okay/Core/ImageWrite.hpp"
 #include "okayinstall/app/GameInstaller.hpp"
 
@@ -104,11 +104,6 @@ std::string Picture(int w, int h, std::uint32_t back, std::uint32_t disc) {
     return std::string(png.begin(), png.end());
 }
 
-bool EngineCheck(const std::vector<std::uint8_t>& png, std::string& err) {
-    okay::DecodedImage img;
-    return okay::DecodeImage(png.data(), png.size(), img, &err);
-}
-
 }  // namespace
 
 int main() {
@@ -149,7 +144,7 @@ int main() {
     in.exportDir = project / "Builds/StarMiner";
     in.installerProgram = program;
     in.outDir = base / "out";
-    in.checkImage = EngineCheck;
+    in.checkImage = EnginePngCheck;
     GameBuildResult built;
     CHECK_MSG(BuildGameInstaller(in, built), built.error);
 

@@ -5,7 +5,7 @@
 #include <system_error>
 
 #include "ProjectCreate.hpp"                 // okayproj::layout::SettingsFile, ResolveInProject, WriteTextAtomic, ReadText
-#include "okay/Core/ImageDecode.hpp"
+#include "okayinstall/app/EnginePng.hpp"   // EnginePngCheck
 #include "okay/Core/ImageWrite.hpp"
 #include "okayinstall/Durable.hpp"
 #include "okayinstall/Platform.hpp"
@@ -15,13 +15,6 @@ namespace oked::instbuild {
 namespace fs = std::filesystem;
 using namespace okayinstall;
 using namespace okayinstall::app;
-
-bool EnginePngCheck(const std::vector<std::uint8_t>& png, std::string& err) {
-    if (okay::DetectImageFormat(png.data(), png.size()) != okay::ImageFormat::PNG) { err = "is not a PNG file"; return false; }
-    okay::DecodedImage img;
-    if (!okay::DecodeImage(png.data(), png.size(), img, &err)) return false;
-    return true;
-}
 
 std::string Model::SettingsPath() const {
     if (project_.empty()) return "";

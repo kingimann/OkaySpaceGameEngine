@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "okay/Core/ImageDecode.hpp"
+#include "okayinstall/app/EnginePng.hpp"
 #include "okay/Core/ImageWrite.hpp"
 #include "okayinstall/Durable.hpp"
 #include "okayinstall/app/GameInstaller.hpp"
@@ -28,12 +28,6 @@ int Usage() {
     return 2;
 }
 
-bool EngineCheck(const std::vector<std::uint8_t>& png, std::string& err) {
-    if (okay::DetectImageFormat(png.data(), png.size()) != okay::ImageFormat::PNG) { err = "not a PNG file"; return false; }
-    okay::DecodedImage img;
-    return okay::DecodeImage(png.data(), png.size(), img, &err);
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -45,7 +39,7 @@ int main(int argc, char** argv) {
         if (!ReadSmallFile(fs::u8path(a[1]), text, kMaxBrandPngBytes, err)) { std::printf("refused: %s\n", err.c_str()); return 3; }
         const std::vector<std::uint8_t> bytes(text.begin(), text.end());
         const bool bg = a.size() > 2 && a[2] == "background";
-        if (!CheckBrandPng(bytes, bg ? kMaxBackgroundSide : kMaxLogoSide, bg ? "The background picture" : "The logo", err) || !EngineCheck(bytes, err)) {
+        if (!CheckBrandPng(bytes, bg ? kMaxBackgroundSide : kMaxLogoSide, bg ? "The background picture" : "The logo", err) || !EnginePngCheck(bytes, err)) {
             std::printf("refused: %s\n", err.c_str());
             return 3;
         }
@@ -71,7 +65,7 @@ int main(int argc, char** argv) {
         std::printf("refused: %s\n", err.c_str());
         return 3;
     }
-    in.checkImage = EngineCheck;
+    in.checkImage = EnginePngCheck;
     in.compress = [](const std::uint8_t* d, std::size_t n) { return okay::ImageWrite::Deflate(d, n); };
     GameBuildResult r;
     if (!BuildGameInstaller(in, r)) {

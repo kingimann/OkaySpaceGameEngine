@@ -73,7 +73,4 @@ private:
     okayinstall::app::GameBuildResult last_;
 };
 
-/// The engine's checks and encoder, for MakeBuildInput (InstallerBuilderModel.cpp links the engine).
-bool EnginePngCheck(const std::vector<std::uint8_t>& png, std::string& err);
-
 }  // namespace oked::instbuild

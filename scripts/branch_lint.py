@@ -27,7 +27,7 @@ okayinput: the input core library (okayinput/, docs/engine/input_plan.md section
           okayinput/ may include its own headers (okayinput/include/okay/Input/...) and, from engine/include, only the
           header-only files in OKAYINPUT_ALLOWED (math, string helpers, the controller interface okay/Platform/Gamepad.hpp).
           Any other "okay/..." or engine include (okay/Core/Prefs.hpp, okay/Scene/..., okay/Render/..., okay/Components/...)
-          is an error. The whole folder is checked, not only the branch's lines. Same list: okayinput/tests/check_no_engine.cmake.
+          is an error. The whole folder is checked, not only the branch's lines. The ctest okay_input_no_engine runs it too.
 docs:     warns when engine/ editor/ launcher/ code changed and no docs/**/*.md changed (CLAUDE.md rule 5).
 dups:     runs scripts/dup_lint.py check (every language): a block pasted from elsewhere, or a new copy of a helper listed in
           docs/engine/shared_code.md (FNV, CRC-32, Base64, Trim/Split, JSON escape ...), is an error; a near copy with renamed
@@ -133,7 +133,7 @@ def check_docs(root, base, head, rev=None):
     return []
 
 
-# The input core's include rule (okayinput/tests/check_no_engine.cmake has the same list).
+# The input core's include rule (also run by the ctest okay_input_no_engine, okayinput/CMakeLists.txt).
 OKAYINPUT_ALLOWED = ("okay/Math/Mathf.hpp", "okay/Math/Vec2.hpp", "okay/Core/StringUtil.hpp", "okay/Core/StringId.hpp",
                      "okay/Platform/Gamepad.hpp")
 QUOTED_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"([^"]+)"')

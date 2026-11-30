@@ -2,7 +2,7 @@
 # model, the pad set, the capture and replay format, remapping profiles and the remapping engine, Input (the state),
 # actions and bindings, gestures, haptics requests and the recorder. It uses only these header-only files from
 # engine/include: okay/Math/Mathf.hpp, okay/Math/Vec2.hpp, okay/Core/StringUtil.hpp, okay/Core/StringId.hpp and
-# okay/Platform/Gamepad.hpp (the controller interface); tests/check_no_engine.cmake and scripts/branch_lint.py check it.
+# okay/Platform/Gamepad.hpp (the controller interface); scripts/branch_lint.py (check "okayinput") checks it.
 # What it used to take from the engine is in okay/Input/InputHost.hpp (storage, accessibility, the controller source, the
 # toast); okay_engine links this library PUBLIC and fills those in (engine/src/Input/EngineInputHost.cpp), so engine,
 # editor, launcher, player and test code use the same headers (okay/Input/...) as before.
@@ -41,7 +41,11 @@ if(OKAY_BUILD_TESTS AND NOT EMSCRIPTEN)
     target_include_directories(test_okay_input_alone PRIVATE ${PROJECT_SOURCE_DIR}/tests)   # test_framework.hpp (header-only)
     target_link_libraries(test_okay_input_alone PRIVATE okay_input)
     add_test(NAME okay_input_alone COMMAND test_okay_input_alone)
-    # The core includes nothing from the engine but the header-only files listed at the top of this file.
+endif()
+# The core includes nothing from the engine but the header-only files listed at the top of this file: the include rule of
+# scripts/branch_lint.py (check "okayinput"), run as a test too, so the list lives in one place.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(OKAY_BUILD_TESTS AND Python3_Interpreter_FOUND)
     add_test(NAME okay_input_no_engine
-             COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_no_engine.cmake)
+             COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/branch_lint.py okayinput --root ${PROJECT_SOURCE_DIR})
 endif()

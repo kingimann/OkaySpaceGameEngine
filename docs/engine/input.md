@@ -14,6 +14,14 @@
 - [Input audit](#input-audit) (was `docs/input_audit.md`)
 - The 2026-11-29 OkayInput audit and stage plan: [input_plan.md](input_plan.md)
 
+**Where the code is (since OkayInput stage 4, 2026-11-30).** Most input code is the library `okay_input` in `okayinput/`
+(headers `okayinput/include/okay/Input/`, sources `okayinput/src/`), which does not link the engine. The engine links it,
+so code keeps including `okay/Input/...` as before and nothing behaves differently. The engine keeps `GameInput`,
+`TouchControls.cpp` and `PlatformKeys.hpp` (they need scenes or the window), and `engine/src/Input/EngineInputHost.cpp`,
+which gives the library the engine's Prefs, Paths, accessibility settings, `okay::platform` controllers and toast
+(`okay/Input/InputHost.hpp`). `scripts/branch_lint.py okayinput` stops engine includes from creeping into `okayinput/`.
+Details: [input_plan.md](input_plan.md) section 13.4.
+
 ## One input system
 
 The owner, 2026-11-23: "you have 3 different input systems, combine it so you have one". The feature map listed them as
@@ -56,7 +64,7 @@ now they are one.
 | `.okayinput` files | load unchanged; new optional action option `sum=1` |
 
 **Deleted.** The old table's own action list, binding store, context stack, evaluation, chord and claim code and its second
-"legacy" evaluation (all in `engine/src/Input/InputActions.cpp`, now a front over the table), and PR #1139's linking code
+"legacy" evaluation (all in `okayinput/src/InputActions.cpp`, now a front over the table), and PR #1139's linking code
 (`InputActions::SyncFrom`, `LinkJoined`, `SaveWithStore`, `InputRuntime::LinkedSet`, the push and pull between two stores).
 `VoxelDigger::ActionRebound` forwards to `InputActions::Rebound` instead of a copy of it. The kind names of bindings moved to
 `ActionSet` (`BindingKindName`, `ParseBindingKind`) from `InputAsset.cpp`.
@@ -125,7 +133,7 @@ pieces existed but were not connected. Nothing here was run on Windows, in a rea
 Not a guide. Where things are and what is missing; the details are in the headers and `docs/feature_map/08-input.md`.
 
 ### What exists
-- Raw input and actions: `engine/include/okay/Input/Input.hpp`, `InputActions.hpp` (contexts, chords, response, timing, per player), `RemapModel.hpp`, `InputRecorder`, `InputDebug`, `Haptics`.
+- Raw input and actions: `okayinput/include/okay/Input/Input.hpp`, `InputActions.hpp` (contexts, chords, response, timing, per player), `RemapModel.hpp`, `InputRecorder`, `InputDebug`, `Haptics`.
 - Controllers: `GamepadInfo` (family from USB ids / name / host type), `ControllerMapping` (generic layout, Controller Setup, saved mapping), `PadProfiles`, `PadSlots`, `PlatformGamepad.hpp` (`PadSet`), optional `platform::Gamepad` extras (ids, raw axes, battery, lightbar, trigger rumble, touchpad, gyro; written for the SDL backend, which was removed on 2026-11-27: which of them our own backend fills is unverified). (`OKAY_GENERIC_PADS`, which stopped opening unmapped joysticks, is no longer in the code.)
 - Typed actions: `ActionSet` (value types, composites, processors, schemes, interactions with phases, maps with priority / consume, rebinding overrides), `InputAsset` (.okayinput text, default asset, migration of `InputActions`), `PlayerInput` (local players), `InputRuntime` + `ia_*` script calls, `InputBuffer` (buffer, coyote time), `ActionEditor` (logic of the editor window).
 - Components / UI / scripts: `LocalPlayerInput` (Add Component > Player Input; record `playerinput`), `Input.Player*` / `Input.SetActionMapEnabled` / `Input.MyPlayer` engine-API nodes and `ia_my_player()` (palette: Gamepad & Controls > Local Players), `UIGallery::AddControlsScreen` (UI > Prebuilt Screens > Controls; `UIKeybindField` on "ia:<action>@<player>").

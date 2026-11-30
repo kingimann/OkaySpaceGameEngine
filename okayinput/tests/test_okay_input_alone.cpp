@@ -28,14 +28,14 @@ namespace pf = okay::platform;
 
 namespace {
 
-struct PadState {
+struct HeldControls {
     bool buttons[15] = {};
     int16_t axes[6] = {};
 };
 
-class FakePad final : public pf::Gamepad {
+class AlonePad final : public pf::Gamepad {
 public:
-    FakePad(int id, std::shared_ptr<PadState> s) : m_id(id), m_s(std::move(s)) {}
+    AlonePad(int id, std::shared_ptr<HeldControls> s) : m_id(id), m_s(std::move(s)) {}
     int InstanceId() const override { return m_id; }
     const char* Name() const override { return "Xbox Wireless Controller"; }
     int16_t Axis(pf::GamepadAxis a) const override { return m_s->axes[(int)a]; }
@@ -46,13 +46,13 @@ public:
     int Bus() const override { return 1; }
 private:
     int m_id;
-    std::shared_ptr<PadState> m_s;
+    std::shared_ptr<HeldControls> m_s;
 };
 
 /// One plugged-in pad, opened on request, and a clock the test moves.
 class FakeDevices final : public okayinput::DeviceBackend {
 public:
-    std::shared_ptr<PadState> state = std::make_shared<PadState>();
+    std::shared_ptr<HeldControls> state = std::make_shared<HeldControls>();
     std::uint64_t now = 1000;
     int opened = 0;
     int GamepadDeviceCount() override { return 1; }
@@ -60,7 +60,7 @@ public:
     std::unique_ptr<pf::Gamepad> OpenGamepad(int i) override {
         if (i != 0) return nullptr;
         ++opened;
-        return std::make_unique<FakePad>(77, state);
+        return std::make_unique<AlonePad>(77, state);
     }
     std::uint64_t TicksMs() override { return now; }
 };
@@ -119,7 +119,7 @@ void Defaults() {
     CHECK(b >= a);
 }
 
-void FakeBackend() {
+void ThroughFakeSource() {
     RUN_SUITE("a fake controller source, through PadSet, the device model, Input and an action");
     FakeDevices dev;
     okayinput::SetDeviceBackend(&dev);
@@ -201,7 +201,7 @@ void HostHooks() {
 
 int main() {
     Defaults();
-    FakeBackend();
+    ThroughFakeSource();
     HostHooks();
     TEST_MAIN_RESULT();
 }

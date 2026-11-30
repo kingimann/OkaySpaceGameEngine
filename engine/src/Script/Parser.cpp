@@ -1,4 +1,5 @@
 #include "ScriptInternal.hpp"
+#include "okay/Core/Utf8.hpp"
 #include <set>
 
 namespace okay::script {
@@ -1082,12 +1083,8 @@ private:
     }
     // The code of a char literal's one UTF-8 character.
     static std::int32_t DecodeChar(const std::string& s) {
-        if (s.empty()) return 0;
-        const unsigned char b0 = (unsigned char)s[0];
-        if (b0 < 0x80 || s.size() == 1) return b0;
-        std::int32_t c = b0 >= 0xF0 ? (b0 & 0x07) : b0 >= 0xE0 ? (b0 & 0x0F) : (b0 & 0x1F);
-        for (std::size_t i = 1; i < s.size(); ++i) c = (c << 6) | ((unsigned char)s[i] & 0x3F);
-        return c;
+        std::size_t i = 0;
+        return s.empty() ? 0 : (std::int32_t)utf8::Next(s, i);
     }
     bool IsCastAhead() const {
         if (cs_ && Is(T::LParen) && Is(T::Ident, 1) && Is(T::Lt, 2)) {   // (List<int>)x, (Box<T>)x

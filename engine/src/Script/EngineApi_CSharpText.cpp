@@ -7,6 +7,7 @@
 // number for the precision; custom formats of 0, # , and .). Text is UTF-8 bytes here: a letter outside ASCII counts
 // as its bytes (docs/scripting/csharp.md). No code from .NET, Mono or any other runtime.
 #include "EngineApiInternal.hpp"
+#include "okay/Core/Utf8.hpp"
 #include <cctype>
 #include <climits>
 #include <cstdlib>
@@ -90,11 +91,7 @@ std::string Custom(double x, const std::string& spec) {
 
 std::string CharText(std::int32_t c) {
     std::string out;
-    if (c < 0) c = 0xFFFD;
-    if (c < 0x80) out += (char)c;
-    else if (c < 0x800) { out += (char)(0xC0 | (c >> 6)); out += (char)(0x80 | (c & 0x3F)); }
-    else if (c < 0x10000) { out += (char)(0xE0 | (c >> 12)); out += (char)(0x80 | ((c >> 6) & 0x3F)); out += (char)(0x80 | (c & 0x3F)); }
-    else { out += (char)(0xF0 | ((c >> 18) & 0x07)); out += (char)(0x80 | ((c >> 12) & 0x3F)); out += (char)(0x80 | ((c >> 6) & 0x3F)); out += (char)(0x80 | (c & 0x3F)); }
+    utf8::Append(out, c < 0 ? 0xFFFDu : (std::uint32_t)c);
     return out;
 }
 

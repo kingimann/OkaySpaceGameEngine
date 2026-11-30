@@ -1,39 +1,43 @@
-using UnityEngine;
-using System.Collections;
+using Okay;
 
-// PlayerMover: W A S D (or a controller stick) move the ball; Space jumps (a coroutine).
-public class PlayerMover : MonoBehaviour
+// PlayerMover: W A S D move the ball; Space jumps (an arc worked out every frame).
+public class PlayerMover : Script
 {
+    // setting group="Movement" range=0..20 unit="m/s" tip="How fast the ball rolls"
     public float speed = 6f;
+    // setting group="Movement" range=0..10 unit="m" tip="How high it jumps"
     public float jumpHeight = 2f;
 
     public int Jumps { get; private set; }
-    private bool jumping;
+    float jumpTime = -1f;   // below 0: not jumping
+    float baseY;
 
-    void Update()
+    void OnUpdate(float dt)
     {
-        var move = new Vector3(Input.GetAxis("Horizontal"), 0, Input.GetAxis("Vertical"));
-        transform.Translate(move * speed * Time.deltaTime);
-        if (Input.GetKeyDown(KeyCode.Space) && !jumping)
-            StartCoroutine(Jump());
-    }
+        float x = 0, z = 0;
+        if (Okay.Input.KeyHeld("a")) x -= 1;
+        if (Okay.Input.KeyHeld("d")) x += 1;
+        if (Okay.Input.KeyHeld("w")) z += 1;
+        if (Okay.Input.KeyHeld("s")) z -= 1;
+        Okay.Transform.MoveBy(new Vector3(x, 0, z) * speed * dt);
 
-    // A coroutine: it runs a little every frame until the jump is over.
-    IEnumerator Jump()
-    {
-        jumping = true;
-        Jumps++;
-        float baseY = transform.position.y;
-        float t = 0f;
-        while (t < 1f)
+        if (Okay.Input.KeyPressed("space") && jumpTime < 0)
         {
-            t += Time.deltaTime * 2f;
-            var p = transform.position;
-            p.y = baseY + Mathf.Sin(Mathf.Min(t, 1f) * Mathf.PI) * jumpHeight;
-            transform.position = p;
-            yield return null;
+            jumpTime = 0;
+            baseY = Okay.Transform.Position().y;
+            Jumps++;
         }
-        jumping = false;
-        Debug.Log($"Jump number {Jumps} done");
+        if (jumpTime >= 0)
+        {
+            jumpTime = Math.Min(jumpTime + dt * 2f, 1f);
+            var p = Okay.Transform.Position();
+            p.y = baseY + Math.Sin(jumpTime * Math.PI) * jumpHeight;
+            Okay.Transform.SetPosition(p);
+            if (jumpTime >= 1f)
+            {
+                jumpTime = -1f;
+                Okay.Log($"Jump number {Jumps} done");
+            }
+        }
     }
 }

@@ -34,9 +34,9 @@ int main() {
     Log::sink = [&](Log::Level l, const std::string& m) { if (l >= Log::Level::Error) logged.push_back(m); };
 
     // Build a scene as an old version would have saved it: a Lua script, a C# script written for the old
-    // backend (no MonoBehaviour base: ours can't run it) and a C# MonoBehaviour under the old "cs" name.
+    // backend (no Script base: ours can't run it) and a C# script (OkayEngine API) under the old "cs" name.
     std::string text;
-    const std::string goodCs = "using UnityEngine;\npublic class Counter : MonoBehaviour {\n    public int ticks;\n    void Update() { ticks++; }\n}\n";
+    const std::string goodCs = "using Okay;\npublic class Counter : Script {\n    public int ticks;\n    void OnUpdate(float dt) { ticks++; }\n}\n";
     {
         Scene scene("Old");
         GameObject* a = scene.CreateGameObject("LuaThing");
@@ -71,12 +71,12 @@ int main() {
         CHECK(lb->Source() == "class Script { void Update(float dt) {} }");
         std::string e;
         CHECK(!lb->LoadSource(lb->Source(), &e));
-        CHECK(e.find("line 1") != std::string::npos && e.find("MonoBehaviour") != std::string::npos);
+        CHECK(e.find("line 1") != std::string::npos && e.find("derives from Script") != std::string::npos);
     }
     auto* lc = loaded.Find("CsGood") ? loaded.Find("CsGood")->GetComponent<ScriptComponent>() : nullptr;
     CHECK(lc != nullptr && lc->Language() == "cs" && lc->VM() != nullptr);
 
-    // Running the scene runs the Lua script and the C# MonoBehaviour; the old-backend one does nothing and does not crash.
+    // Running the scene runs the Lua script and the C# script; the old-backend one does nothing and does not crash.
     loaded.Start();
     for (int i = 0; i < 5; ++i) loaded.Update(1.0f / 60.0f);
     if (la && la->VM()) CHECK(la->VM()->GetGlobal("ticks").AsFloat() == 5.0f);
@@ -88,7 +88,7 @@ int main() {
     CHECK(rep.CountCode("script.compile") == 1);
     bool clear = false;
     for (const auto& i : rep.issues)
-        if (i.code == "script.compile" && i.message.find("MonoBehaviour") != std::string::npos) clear = true;
+        if (i.code == "script.compile" && i.message.find("derives from Script") != std::string::npos) clear = true;
     CHECK(clear);
 
     TEST_MAIN_RESULT();

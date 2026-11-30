@@ -1,11 +1,14 @@
-// C# game scripts on our own interpreter (language "csharp", CSharpScriptVM): the C# a game script is
-// written with parses, checks and runs against a real scene; what isn't supported yet is an error with a
-// line and a column that says so; Inspector settings; coroutines; trigger events; the shipped example
-// (examples/csharp); and the language's place in the engine (file extension, factory, starter script).
+// C# game scripts on our own interpreter (language "csharp", CSharpScriptVM): the C# language (ECMA-334) parses,
+// checks and runs against a real scene; scripts reach the engine only through the OkayEngine script API
+// (Okay.<Area>.<Function>, docs/scripting/okay_api.md) and its hooks (OnStart, OnUpdate(float dt) ...); the other
+// engine's names are refused with a line and a column; what isn't supported yet says so; Inspector settings; the
+// debugger and hot reload; the shipped example (examples/csharp); the language's place in the engine.
 #include "test_framework.hpp"
 #include <Okay.hpp>
 #include "okay/Scripting/CSharpScriptVM.hpp"
 #include "okay/Scripting/StarterScripts.hpp"
+#include "okay/Scripting/ScriptDebug.hpp"
+#include "okay/Scripting/ScriptHotReload.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "ScriptIde.hpp"
 #include "typed_script_test_kit.hpp"   // the Script Editor's model: New Script templates and file languages
@@ -38,8 +41,9 @@ static bool ErrorAt(const std::string& src, const std::string& text, int line, i
     Dump(d);
     return false;
 }
-static std::string Mono(const std::string& body) {
-    return "using UnityEngine;\nusing System.Collections;\nusing System.Collections.Generic;\n\npublic class T : MonoBehaviour\n{\n" + body + "\n}\n";
+// A script class around `body`: the body starts on line 6.
+static std::string Cs(const std::string& body) {
+    return "using Okay;\nusing System.Collections.Generic;\n\npublic class T : Script\n{\n" + body + "\n}\n";
 }
 static bool ErrHas(const std::string& s) { return typedtest::AnyHas(g_errs, s); }
 static bool LogHas(const std::string& s) { return typedtest::AnyHas(g_logs, s); }
@@ -76,488 +80,73 @@ static void Registry() {
     CHECK_NEAR(w.F("speed"), 1.0f, 1e-6f);
 }
 
-// ---- C# that game scripts are written with ----
-static void Language() {
-    {   // using lines, a namespace, MonoBehaviour, private / protected / [SerializeField] fields, double, var, casts
-        const std::string src =
-            "using UnityEngine;\n"
-            "using System.Collections.Generic;\n"
-            "namespace Game.Scripts\n"
-            "{\n"
-            "    public class Mover : MonoBehaviour\n"
-            "    {\n"
-            "        public float speed = 2.5f;\n"
-            "        [SerializeField] private int lives = 3;\n"
-            "        protected double scale = 2.0d;\n"
-            "        internal string title = @\"say \"\"hi\"\"\";\n"
-            "        private readonly int max = 10;\n"
-            "        public int Count { get; set; } = 4;\n"
-            "        public int Kills { get; private set; }\n"
-            "        public float Doubled => speed * 2;\n"
-            "        private int hp = 5;\n"
-            "        public int Hp { get { return hp; } set { hp = Mathf.Clamp(value, 0, max) > 0 ? value : 0; } }\n"
-            "        public string result;\n"
-            "        #region helpers\n"
-            "        static int Twice(int x) => x * 2;\n"
-            "        void Bump() => Kills++;\n"
-            "        #endregion\n"
-            "        void Start()\n"
-            "        {\n"
-            "            var list = new List<int> { 1, 2, 3 };\n"
-            "            var d = new Dictionary<string, int>();\n"
-            "            int sum = 0;\n"
-            "            foreach (var x in list) sum += x;\n"
-            "            for (int i = 0; i < 3; i++) { if (i == 1) continue; sum += i; }\n"
-            "            d[\"a\"] = sum;\n"
-            "            switch (lives) { case 3: sum += 100; break; default: break; }\n"
-            "            Bump(); Bump();\n"
-            "            Hp = 7;\n"
-            "            Hp += 1;\n"
-            "            Count += Twice(1);\n"
-            "            int whole = (int)(speed * scale);\n"
-            "            result = $\"{sum} {d[\"a\"]} {Kills} {Hp} {Count} {whole} {Doubled:F1} {title} {max}\";\n"
-            "            print(result);\n"
-            "        }\n"
-            "    }\n"
-            "}\n";
-        CHECK(Clean(src));
-        World w(src);
-        CHECK(w.loaded);
-        w.Frames(1);
-        // sum: 6 + (0 + 2) = 8 when d["a"] is set, then + 100 = 108
-        CHECK(w.S("result") == "108 8 2 8 6 5 5.0 say \"hi\" 10");
-        CHECK(LogHas("108 8 2 8 6 5 5.0"));
-    }
-    {   // classes inside the script class, constructors, lambdas and LINQ-style calls, null checks, enums
-        const std::string src = Mono(
-            "    public enum Mode { Idle, Run }\n"
-            "    [System.Serializable]\n"
-            "    public class Item\n"
-            "    {\n"
-            "        public string name;\n"
-            "        public int count;\n"
-            "        public Item(string n, int c) { name = n; count = c; }\n"
-            "        public int Twice => count * 2;\n"
-            "    }\n"
-            "    public Mode mode = Mode.Run;\n"
-            "    public string text;\n"
-            "    public bool found;\n"
-            "    void Start()\n"
-            "    {\n"
-            "        var items = new List<Item>();\n"
-            "        items.Add(new Item(\"gem\", 2));\n"
-            "        items.Add(new Item(\"key\", 5));\n"
-            "        Item big = items.Find(i => i.count > 3);\n"
-            "        Item none = items.Find(i => i.count > 99);\n"
-            "        found = none == null;\n"
-            "        text = big.name + \" \" + big.Twice + \" \" + mode;\n"
-            "    }\n");
-        World w(src);
-        CHECK(w.loaded);
-        w.Frames(1);
-        CHECK(w.S("text") == "key 10 Run");
-        CHECK(w.B("found"));
-    }
-    {   // the C# engine names: Random, KeyCode, GameObject.SetActive / CompareTag, Mathf.Deg2Rad, GetComponent<T>
-        const std::string src = Mono(
-            "    public int roll;\n"
-            "    public float angle;\n"
-            "    public bool tagged, pressed, active;\n"
-            "    void Start()\n"
-            "    {\n"
-            "        roll = Random.Range(1, 7);\n"
-            "        float r = Random.Range(0f, 1f) + Random.value;\n"
-            "        angle = 180 * Mathf.Deg2Rad;\n"
-            "        gameObject.tag = \"Player\";\n"
-            "        tagged = gameObject.CompareTag(\"Player\");\n"
-            "        pressed = Input.GetKey(KeyCode.Space) || Input.GetKeyDown(KeyCode.W) || Input.GetKeyUp(KeyCode.LeftShift) || r > 9;\n"
-            "        Rigidbody body = GetComponent<Rigidbody>();\n"
-            "        active = gameObject.activeSelf && body == null;\n"
-            "    }\n");
-        World w(src);
-        CHECK(w.loaded);
-        w.Frames(1);
-        CHECK(w.F("roll") >= 1.0f && w.F("roll") <= 6.0f);
-        CHECK_NEAR(w.F("angle"), 3.14159265f, 1e-4f);
-        CHECK(w.B("tagged"));
-        CHECK(!w.B("pressed"));
-        CHECK(w.B("active"));
-    }
-    {   // KeyCode names map to the engine's key names
-        CHECK(CSharpScriptVM::KeyName("Space") == "space");
-        CHECK(CSharpScriptVM::KeyName("W") == "w");
-        CHECK(CSharpScriptVM::KeyName("Alpha1") == "1");
-        CHECK(CSharpScriptVM::KeyName("LeftShift") == "lshift");
-        CHECK(CSharpScriptVM::KeyName("UpArrow") == "up");
-        CHECK(CSharpScriptVM::KeyName("F5") == "f5");
-        CHECK(CSharpScriptVM::KeyName("Keypad7") == "kp7");
-        CHECK(CSharpScriptVM::KeyName("Return") == "enter");
-        CHECK(CSharpScriptVM::KeyName("Nope").empty());
-        for (const std::string& k : CSharpScriptVM::KeyCodes()) CHECK(Input::IsKnownKeyName(CSharpScriptVM::KeyName(k)));
-    }
-    {   // the script moves its object with transform.position and Time.deltaTime; SetActive switches it off
-        World w(Mono(
-            "    public float speed = 3f;\n"
-            "    public int frames;\n"
-            "    void Update()\n"
-            "    {\n"
-            "        transform.position += Vector3.right * speed * Time.deltaTime;\n"
-            "        frames++;\n"
-            "        if (frames == 30) gameObject.SetActive(false);\n"
-            "    }\n"));
-        CHECK(w.loaded);
-        w.Frames(60);
-        CHECK_NEAR(w.go->transform->Position().x, 3.0f * 30 * kDt, 1e-3f);
-        CHECK(!w.go->active);
-    }
-}
-
-// ---- what isn't supported yet says so, with line and column ----
-static void Errors() {
-    CHECK(ErrorAt(Mono("    void Start() { try { } catch { } }"), "C# feature 'try / catch / finally' isn't supported yet", 7, 20));
-    CHECK(ErrorAt(Mono("    void Start() { throw null; }"), "C# feature 'throw'", 7, 20));
-    CHECK(ErrorAt(Mono("    Quaternion q;"), "C# type 'Quaternion' isn't supported yet", 7, 5));
-    CHECK(ErrorAt(Mono("    long big;"), "C# type 'long' isn't supported yet: use int", 7, 5));
-    CHECK(ErrorAt(Mono("    string c = 'a';"), "C# feature 'char' isn't supported yet", 7, 16));
-    CHECK(ErrorAt("#if UNITY_EDITOR\n" + Mono(""), "C# feature '#if' isn't supported yet", 1, 1));
-    CHECK(ErrorAt(Mono("    public override void Start() { }"), "C# feature 'override' isn't supported yet", 7, 12));
-    CHECK(ErrorAt(Mono("    void Start() { object o = null; bool b = o is string; }"), "C# type 'object' isn't supported yet", 7, 20));
-    CHECK(ErrorAt(Mono("    void Start() { int x = 1; bool b = x is int; }"), "C# feature 'is'", 7, 42));
-    CHECK(ErrorAt(Mono("    void Start() { Input.GetMouseButton(0); bool b = Input.GetKey(KeyCode.Mouse0); }"), "KeyCode.Mouse0 is a mouse button", 7, 75));
-    CHECK(ErrorAt(Mono("    void Start() { bool b = Input.GetKey(KeyCode.Spase); }"), "Did you mean 'Space'?", 7));
-    CHECK(ErrorAt(Mono("    void Start() { Instantiate(gameObject); }"), "'Instantiate' isn't available to C# scripts yet", 7, 20));
-    CHECK(ErrorAt(Mono("    void Start() { Destroy(gameObject, 2f); }"), "C# feature 'Destroy(object, delay)'", 7, 20));
-    CHECK(ErrorAt(Mono("    void Start() { yield return null; }"), "yield only works in a coroutine", 7, 20));
-    CHECK(ErrorAt(Mono("    IEnumerator Go() { yield return null; return; }\n    void Start() { StartCoroutine(Go()); }"), "A coroutine can't use return", 7, 43));
-    CHECK(ErrorAt(Mono("    IEnumerator Go() { yield return null; }\n    void Start() { Go(); }"), "doesn't run the coroutine: write StartCoroutine(Go())", 8, 20));
-    CHECK(ErrorAt(Mono("    IEnumerator Go() { int x = 1; }"), "has no yield, so it isn't a coroutine", 7, 17));
-    CHECK(ErrorAt(Mono("    void Start() { StartCoroutine(\"Nope\"); }"), "There's no coroutine called \"Nope\"", 7, 35));
-    CHECK(ErrorAt(Mono("    void Foo<TT>() { }"), "C# feature 'generic methods'", 7, 13));
-    CHECK(ErrorAt(Mono("    [Foo] public int x;"), "C# attribute [Foo] isn't supported yet", 7, 6));
-    CHECK(ErrorAt(Mono("    void OnTriggerEnter(int other) { }"), "OnTriggerEnter() gets the other object", 7, 29));
-    CHECK(ErrorAt(Mono("    readonly int r = 1;\n    void Start() { r = 2; }"), "'r' is readonly", 8, 20));
-    CHECK(ErrorAt(Mono("    public int P { get; }\n    void Start() { P = 2; }"), "'P' is a property without set", 8, 20));
-    CHECK(ErrorAt(Mono("    public int P => 1;\n    void Start() { P = 2; }"), "'P' has no set, so it can only be read", 8, 20));
-    CHECK(ErrorAt(Mono("    int h; public int P { get { return h; } set { h = value; } }\n    void Start() { P++; }"),
-                  "C# feature '++ on a property with code' isn't supported yet: write P += 1", 8, 21));
-    CHECK(ErrorAt("using UnityEngine;\npublic class A : MonoBehaviour, IPointerClickHandler { }\n", "C# feature 'interfaces'", 2, 31));
-    CHECK(ErrorAt("using UnityEngine;\npublic class A : ScriptableObject { }\n", "C# feature 'inheriting from ScriptableObject'", 2, 18));
-    CHECK(ErrorAt("using UnityEngine;\npublic class A : MonoBehaviour { async void Start() { } }\n", "C# feature 'async'", 2, 34));
-    {   // `using` of a namespace the engine doesn't have is a warning, not an error; a private set from outside is an error
-        auto d = Diags("using UnityEngine.AI;\n" + Mono(""));
-        CHECK(Has(d, 1, "Namespace 'UnityEngine.AI' isn't known here", 1, 7));
-        CHECK(Count(d, 0) == 0);
-        CHECK(ErrorAt(Mono("    class Box { public int N { get; private set; } }\n    void Start() { var b = new Box(); b.N = 3; }"),
-                      "'N' has a private set: only Box can change it", 8, 41));
-    }
-    {   // several errors at once, each with its own line
-        auto d = Diags(Mono("    Quaternion a;\n    Vector2 b;\n    void Start() { lock (this) { } }"));
-        CHECK(Has(d, 0, "Quaternion", 7));
-        CHECK(Has(d, 0, "Vector2", 8));
-        CHECK(Has(d, 0, "C# feature 'lock'", 9));
-    }
-    {   // a runtime error names the line, and the script keeps running next frame
-        g_errs.clear();
-        World w(Mono("    public int n;\n    void Update() { n++; int[] a = new int[2]; if (n == 2) a[5] = 1; }"));
-        CHECK(w.loaded);
-        w.Frames(4);
-        CHECK_NEAR(w.F("n"), 4.0f, 1e-6f);
-        CHECK(ErrHas("line 8"));
-        CHECK(w.Vm()->ErrorCount() == 1);
-    }
-}
-
-// ---- Inspector settings ----
-static void Settings() {
-    const std::string src = Mono(
-        "    [Header(\"Movement\")]\n"
-        "    [Range(0, 10)] public float speed = 2.5f;\n"
-        "    [Tooltip(\"How many\")] [SerializeField] private int lives = 3;\n"
-        "    public string title = \"Hero\";\n"
-        "    public bool flying;\n"
-        "    public Vector3 offset = new Vector3(1, 2, 3);\n"
-        "    [HideInInspector] public int hidden = 1;\n"
-        "    private float secret = 9;\n"
-        "    public int Score { get; set; }\n"
-        "    public const int Max = 3;\n"
-        "    public GameObject target;\n"
-        "    void Update() { secret += lives + hidden; }\n");
-    auto s = CSharpScriptVM::Settings(src);
-    std::vector<std::string> names;
-    for (auto& x : s) names.push_back(x.name);
-    CHECK((names == std::vector<std::string>{"speed", "lives", "title", "flying", "offset", "target"}));
-    if (s.size() == 6) {
-        CHECK(s[0].type == "float" && s[0].defaultText == "2.5" && s[0].header == "Movement" && s[0].hasRange && s[0].rangeMax == 10.0f);
-        CHECK(s[1].type == "int" && s[1].defaultText == "3" && s[1].tooltip == "How many");
-        CHECK(s[2].defaultText == "\"Hero\"");
-        CHECK(s[3].defaultText == "false");
-        CHECK(s[4].type == "Vector3" && s[4].defaultText == "new Vector3(1, 2, 3)");
-        CHECK(s[5].type == "GameObject");
-    }
-    // the Inspector's values (the component's field overrides) replace the starting values, private serialized ones too
+// ---- the basics: namespaces, fields, properties, collections, lambdas, enums, switch, text ----
+static void Basics() {
+    const std::string src =
+        "using Okay;\n"
+        "using System.Collections.Generic;\n"
+        "namespace Game.Scripts\n"
+        "{\n"
+        "    public class Mover : Script\n"
+        "    {\n"
+        "        public float speed = 2.5f;\n"
+        "        private int lives = 3;\n"
+        "        protected double scale = 2.0d;\n"
+        "        internal string title = @\"say \"\"hi\"\"\";\n"
+        "        private readonly int max = 10;\n"
+        "        public int Count { get; set; } = 4;\n"
+        "        public int Kills { get; private set; }\n"
+        "        public float Doubled => speed * 2;\n"
+        "        private int hp = 5;\n"
+        "        public int Hp { get { return hp; } set { hp = Math.Clamp(value, 0, max) > 0 ? value : 0; } }\n"
+        "        public string result;\n"
+        "        public enum Mode { Idle, Run }\n"
+        "        public Mode mode = Mode.Run;\n"
+        "        #region helpers\n"
+        "        static int Twice(int x) => x * 2;\n"
+        "        void Bump() => Kills++;\n"
+        "        #endregion\n"
+        "        void OnStart()\n"
+        "        {\n"
+        "            var list = new List<int> { 1, 2, 3 };\n"
+        "            var d = new Dictionary<string, int>();\n"
+        "            int sum = 0;\n"
+        "            foreach (var x in list) sum += x;\n"
+        "            for (int i = 0; i < 3; i++) { if (i == 1) continue; sum += i; }\n"
+        "            d[\"a\"] = sum;\n"
+        "            switch (lives) { case 3: sum += 100; break; default: break; }\n"
+        "            Bump(); Bump();\n"
+        "            Hp = 7;\n"
+        "            Hp += 1;\n"
+        "            Count += Twice(1);\n"
+        "            int whole = (int)(speed * scale);\n"
+        "            int big = list.Where(v => v > 1).Sum();\n"
+        "            result = $\"{sum} {d[\"a\"]} {Kills} {Hp} {Count} {whole} {Doubled:F1} {title} {max} {mode} {big}\";\n"
+        "        }\n"
+        "    }\n"
+        "}\n";
+    CHECK(Clean(src));
     World w(src);
     CHECK(w.loaded);
-    w.sc->fields["speed"] = "7";
-    w.sc->fields["lives"] = "5";
-    w.sc->fields["offset"] = "new Vector3(4, 5, 6)";
-    w.sc->ApplyFieldOverrides();
-    CHECK_NEAR(w.F("speed"), 7.0f, 1e-6f);
-    CHECK_NEAR(w.F("lives"), 5.0f, 1e-6f);
-    CHECK_NEAR(w.sc->VM()->GetGlobal("offset").AsVec3().y, 5.0f, 1e-6f);
-    // a script that doesn't compile has no settings (the Inspector shows its error instead)
-    CHECK(CSharpScriptVM::Settings("public class A : MonoBehaviour { Quaternion q; }").empty());
-}
-
-// ---- coroutines ----
-static void Coroutines() {
-    {   // yield return null waits a frame; WaitForSeconds waits game time; yield break ends; StartCoroutine("Name")
-        World w(Mono(
-            "    public int ticks, after, phase;\n"
-            "    IEnumerator Count()\n"
-            "    {\n"
-            "        for (int i = 0; i < 3; i++) { ticks++; yield return null; }\n"
-            "        phase = 1;\n"
-            "        yield return new WaitForSeconds(0.5f);\n"
-            "        phase = 2;\n"
-            "        yield break;\n"
-            "        phase = 99;\n"
-            "    }\n"
-            "    IEnumerator Later() { yield return new WaitForSeconds(1f); after = 1; }\n"
-            "    void Start() { StartCoroutine(Count()); StartCoroutine(\"Later\"); }\n"));
-        CHECK(w.loaded);
-        CHECK_NEAR(w.F("ticks"), 1.0f, 1e-6f);   // runs at once up to its first yield
-        w.Frames(1);
-        CHECK_NEAR(w.F("ticks"), 1.0f, 1e-6f);   // a yield waits for the next frame
-        w.Frames(2);
-        CHECK_NEAR(w.F("ticks"), 3.0f, 1e-6f);
-        w.Frames(1);
-        CHECK_NEAR(w.F("phase"), 1.0f, 1e-6f);
-        w.Frames(20);
-        CHECK_NEAR(w.F("phase"), 1.0f, 1e-6f);   // 20 frames are a third of a second
-        w.Frames(15);
-        CHECK_NEAR(w.F("phase"), 2.0f, 1e-6f);
-        CHECK_NEAR(w.F("after"), 0.0f, 1e-6f);
-        w.Frames(30);
-        CHECK_NEAR(w.F("after"), 1.0f, 1e-6f);
-        CHECK(w.Vm()->RunningCoroutines() == 0);
-    }
-    {   // IEnumerator Start(), WaitUntil with a lambda, waiting for another coroutine, foreach and while with break / continue
-        World w(Mono(
-            "    public bool go;\n"
-            "    public string log = \"\";\n"
-            "    IEnumerator Inner() { log += \"i\"; yield return null; log += \"j\"; }\n"
-            "    IEnumerator Start()\n"
-            "    {\n"
-            "        log += \"s\";\n"
-            "        yield return new WaitUntil(() => go);\n"
-            "        log += \"u\";\n"
-            "        yield return StartCoroutine(Inner());\n"
-            "        log += \"k\";\n"
-            "        foreach (var n in new List<int> { 1, 2, 3, 4 })\n"
-            "        {\n"
-            "            if (n == 2) continue;\n"
-            "            if (n == 4) break;\n"
-            "            log += n;\n"
-            "            yield return null;\n"
-            "        }\n"
-            "        int w = 0;\n"
-            "        while (true) { w++; if (w > 2) break; yield return null; }\n"
-            "        log += \"e\" + w;\n"
-            "    }\n"));
-        CHECK(w.loaded);
-        w.Frames(5);
-        CHECK(w.S("log") == "s");
-        w.sc->VM()->SetGlobal("go", vs::VsValue(true));
-        w.Frames(1);
-        CHECK(w.S("log") == "sui");
-        w.Frames(20);
-        CHECK(w.S("log") == "suijk13e3");
-        CHECK(w.Vm()->RunningCoroutines() == 0);
-    }
-    {   // StopCoroutine, StopAllCoroutines, a Coroutine variable; switching the object off stops them
-        World w(Mono(
-            "    public int a, b;\n"
-            "    Coroutine first;\n"
-            "    IEnumerator CountA() { while (true) { a++; yield return null; } }\n"
-            "    IEnumerator CountB() { while (true) { b++; yield return new WaitForFixedUpdate(); } }\n"
-            "    void Start() { first = StartCoroutine(CountA()); StartCoroutine(CountB()); }\n"
-            "    public void StopA() { StopCoroutine(first); }\n"
-            "    public void StopAll() { StopAllCoroutines(); }\n"));
-        CHECK(w.loaded);
-        w.Frames(10);
-        CHECK(w.F("a") >= 9.0f && w.F("b") >= 5.0f);
-        CHECK(w.Vm()->RunningCoroutines() == 2);
-        w.sc->VM()->CallEvent("StopA");
-        const float a = w.F("a");
-        w.Frames(5);
-        CHECK_NEAR(w.F("a"), a, 1e-6f);
-        CHECK(w.Vm()->RunningCoroutines() == 1);
-        w.sc->VM()->CallEvent("StopAll");
-        CHECK(w.Vm()->RunningCoroutines() == 0);
-    }
-    {   // an error inside a coroutine stops it and names the line; the rest of the script goes on
+    w.Frames(1);
+    CHECK(w.S("result") == "108 8 2 8 6 5 5.0 say \"hi\" 10 Run 5");
+    if (w.S("result") != "108 8 2 8 6 5 5.0 say \"hi\" 10 Run 5") std::printf("    got '%s'\n", w.S("result").c_str());
+    {   // a runtime error names the line and the method; the script keeps running next frame
         g_errs.clear();
-        World w(Mono(
-            "    public int n;\n"
-            "    IEnumerator Bad() { yield return null; GameObject g = null; g.name = \"x\"; }\n"
-            "    void Start() { StartCoroutine(Bad()); }\n"
-            "    void Update() { n++; }\n"));
-        CHECK(w.loaded);
-        w.Frames(3);
-        CHECK(ErrHas("coroutine Bad() line 8"));
-        CHECK_NEAR(w.F("n"), 3.0f, 1e-6f);
-        CHECK(w.Vm()->RunningCoroutines() == 0);
+        World e(Cs("    public int n;\n    void OnUpdate(float dt) { n++; int[] a = new int[2]; if (n == 2) a[5] = 1; }"));
+        CHECK(e.loaded);
+        e.Frames(4);
+        CHECK_NEAR(e.F("n"), 4.0f, 1e-6f);
+        CHECK(ErrHas("OnUpdate() line 7"));
+        CHECK(ErrHas("Index 5 is outside the array"));
+        CHECK(e.Vm()->ErrorCount() == 1);
     }
 }
-
-// ---- engine events: OnTriggerEnter(Collider other) and the others ----
-static void Events() {
-    World w(Mono(
-        "    public string seen = \"\";\n"
-        "    public int hits;\n"
-        "    void OnTriggerEnter(Collider other) { seen = other.gameObject.name + \":\" + other.CompareTag(\"Coin\"); }\n"
-        "    void OnTriggerExit(Collider other) { seen += \" left \" + other.name; }\n"
-        "    void OnCollisionEnter2D(Collision2D c) { hits++; }\n"
-        "    void OnTriggerStay() { hits += 10; }\n"));
-    CHECK(w.loaded);
-    GameObject* coin = w.scene.CreateGameObject("Coin1");
-    coin->tag = "Coin";
-    const vs::VsValue other = vs::VsValue::Object(coin->InstanceId());
-    w.sc->VM()->CallEventWith("on_trigger_enter", other);
-    CHECK(w.S("seen") == "Coin1:True");
-    w.sc->VM()->CallEventWith("on_trigger_exit", other);
-    CHECK(w.S("seen") == "Coin1:True left Coin1");
-    w.sc->VM()->CallEventWith("on_collision_enter", other);   // only a 2D handler: it gets the 3D event's name too
-    w.sc->VM()->CallEventWith("on_trigger_stay", other);
-    CHECK_NEAR(w.F("hits"), 11.0f, 1e-6f);
-}
-
-// ---- the shipped example (examples/csharp), as the release carries it ----
-static void Example() {
-    const std::string dir = std::string(OKAY_SOURCE_DIR) + "/examples/csharp/";
-    for (const char* f : {"Spinner.cs", "PlayerMover.cs", "Pulser.cs"}) {
-        const std::string src = ReadFile(dir + f);
-        CHECK(!src.empty());
-        auto d = Diags(src);
-        if (Count(d, 0) || Count(d, 1)) { std::printf("    %s:\n", f); Dump(d); }
-        CHECK(Count(d, 0) == 0 && Count(d, 1) == 0);
-    }
-    auto settings = CSharpScriptVM::Settings(ReadFile(dir + "Spinner.cs"));
-    CHECK(settings.size() == 3);
-    if (settings.size() == 3)
-        CHECK(settings[0].name == "degreesPerSecond" && settings[0].header == "Turning" && settings[0].hasRange &&
-              settings[1].name == "bobHeight" && settings[2].name == "bobSpeed");
-    // the scene: open it, play two seconds; the spinner turns and bobs, the pulser grows and logs
-    Scene s("example");
-    std::string err;
-    CHECK(SceneSerializer::LoadFromFile(s, dir + "csharp_scripts.okayscene", &err));
-    GameObject* spinner = s.Find("Spinner");
-    GameObject* pulser = s.Find("Pulser");
-    GameObject* player = s.Find("Player");
-    CHECK(spinner && pulser && player);
-    if (!spinner || !pulser || !player) return;
-    for (auto* go : {spinner, pulser, player}) {
-        auto* sc = go->GetComponent<ScriptComponent>();
-        CHECK(sc && sc->Language() == "csharp" && sc->VM());
-    }
-    g_errs.clear();
-    g_logs.clear();
-    s.Start();
-    const Vec3 spin0 = spinner->transform->Rotation().ToEuler();
-    const float y0 = spinner->transform->Position().y;
-    for (int i = 0; i < 30; ++i) s.Update(kDt);   // half a second: about 45 degrees
-    const Vec3 spin1 = spinner->transform->Rotation().ToEuler();
-    CHECK(std::fabs(spin1.y - spin0.y) > 30.0f && std::fabs(spin1.y - spin0.y) < 60.0f);
-    CHECK(std::fabs(spinner->transform->Position().y - y0) > 0.1f);   // it bobs
-    for (int i = 0; i < 130; ++i) s.Update(kDt);   // past two seconds: the pulser's third step
-    CHECK(LogHas("Spinner starts spinning at 90 degrees a second"));
-    CHECK(LogHas("Pulser step 0: small (1.0), 1 times so far"));
-    CHECK(LogHas("Pulser step 1: middle (1.5)"));
-    CHECK(LogHas("Pulser step 2: big (2.0)"));
-    CHECK(g_errs.empty());
-    for (auto& e : g_errs) std::printf("    %s\n", e.c_str());
-    // a scene with a C# script saves and loads again
-    const std::string text = SceneSerializer::Serialize(s);
-    CHECK(text.find("script \"csharp\"") != std::string::npos);
-    Scene back("back");
-    CHECK(SceneSerializer::Deserialize(back, text));
-    GameObject* again = back.Find("Pulser");
-    CHECK(again && again->GetComponent<ScriptComponent>() && again->GetComponent<ScriptComponent>()->VM());
-}
-
-// ---- the Script Editor's language data ----
-static void EditorData() {
-    auto names = CSharpScriptVM::CompletionNames();
-    for (const char* n : {"StartCoroutine", "WaitForSeconds", "MonoBehaviour", "Debug", "Random", "foreach", "yield", "OnTriggerEnter"})
-        CHECK(std::find(names.begin(), names.end(), n) != names.end());
-    CHECK(CSharpScriptVM::CompletionDoc("Random.Range").find("int Random.Range(int min, int max)") != std::string::npos);
-    CHECK(CSharpScriptVM::CompletionDoc("WaitForSeconds").find("yield return new WaitForSeconds") != std::string::npos);
-    CHECK(CSharpScriptVM::CompletionDoc("KeyCode.Space").find("\"space\"") != std::string::npos);
-    auto members = CSharpScriptVM::CompletionMembers("transform");
-    CHECK(std::find(members.begin(), members.end(), "position") != members.end());
-    members = CSharpScriptVM::CompletionMembers("KeyCode");
-    CHECK(std::find(members.begin(), members.end(), "Space") != members.end());
-    members = CSharpScriptVM::CompletionMembers("other");
-    CHECK(std::find(members.begin(), members.end(), "CompareTag") != members.end());
-    const auto& kw = CSharpScriptVM::Keywords();
-    CHECK(std::find(kw.begin(), kw.end(), "foreach") != kw.end());
-}
-
-// ---- the Script Editor's New Script templates for C# compile and run in the engine ----
-static void NewScriptTemplates() {
-    const auto ts = scriptide::TemplatesFor("csharp");
-    CHECK(ts.size() == 5);
-    for (const auto& t : ts) {
-        const std::string src = scriptide::FillTemplate(t.body, "Door");
-        auto d = Diags(src);
-        if (Count(d, 0) || Count(d, 1)) { std::printf("    template %s:\n", t.id.c_str()); Dump(d); }
-        CHECK(Count(d, 0) == 0 && Count(d, 1) == 0);
-        World w(src);
-        CHECK(w.loaded);
-        w.Frames(3);
-    }
-    CHECK(Clean(scriptide::StarterScriptNamed("csharp", "My Door")));
-    CHECK(scriptide::LanguageForPath("Assets/Scripts/Door.cs") == std::string(ScriptLanguageForExtension(".cs")));
-    // the C# snippets of Insert > Snippets compile inside a MonoBehaviour (the ones that are members) or a method (the rest)
-    for (const auto& sn : scriptide::BuiltinSnippets()) {
-        if (sn.language != "csharp") continue;
-        const bool member = sn.body.find("void ") != std::string::npos || sn.body.find("public ") != std::string::npos ||
-                            sn.body.find("IEnumerator") != std::string::npos;
-        const std::string src = member ? Mono("    List<int> items = new List<int>();\n" + sn.body)
-                                       : Mono("    List<int> items = new List<int>();\n    void Use()\n    {\n" + sn.body + "\n    }\n    void Start() { Use(); }");
-        auto d = Diags(src);
-        if (Count(d, 0)) { std::printf("    snippet %s:\n", sn.title.c_str()); Dump(d); }
-        CHECK(Count(d, 0) == 0);
-    }
-}
-
-// ---- hostile input: never crashes, always ends ----
-static void Fuzz() {
-    const std::string base = ReadFile(std::string(OKAY_SOURCE_DIR) + "/examples/csharp/Pulser.cs");
-    Random rng(12345);
-    int n = 0;
-    for (int i = 0; i < 200 && !base.empty(); ++i) {
-        std::string s = base;
-        for (int k = 0; k < 4; ++k) {
-            const std::size_t at = (std::size_t)rng.Range(0, (int)s.size());
-            const char* junk[] = {"{", "}", "yield", ";", "(", "\"", "'", "#if", "=>", "get;", "@\"", "<", "IEnumerator", "[", "]"};
-            s.insert(at, junk[rng.Range(0, 15)]);
-        }
-        auto d = Diags(s);
-        if (Count(d, 0) == 0) {
-            World w(s);
-            w.Frames(3);
-        }
-        ++n;
-    }
-    CHECK(n == 200);
-}
-
 
 // ---- the C# language (ECMA-334): classes and inheritance, interfaces, structs, static classes, generics ----
 // Each script keeps its results in public fields; the test plays a frame and reads them.
 static std::string Lang(const std::string& classes, const std::string& start, const std::string& fields) {
-    return classes + "\n" + Mono(fields + "\n    void Start()\n    {\n" + start + "\n    }\n");
+    return classes + "\n" + Cs(fields + "\n    void OnStart()\n    {\n" + start + "\n    }\n");
 }
 static bool RunsTo(const std::string& src, const char* field, const std::string& want) {
     if (!Clean(src)) return false;
@@ -622,14 +211,14 @@ static void Inheritance() {
         "    public string result;"), "result", "caught: Can't turn this Triangle into Square"));
     // errors: making an abstract class, a missing override, override of nothing, a sealed base
     CHECK(ErrorAt(Lang(shapes, "        var s = new Shape(3);\n", ""), "Shape is abstract", 31, 17));
-    CHECK(ErrorAt("public abstract class A { public abstract int F(); }\npublic class B : A { }\n" + Mono("void Start() { }"),
+    CHECK(ErrorAt("public abstract class A { public abstract int F(); }\npublic class B : A { }\n" + Cs("void OnStart() { }"),
                   "B must override the abstract A.F()", 2, 14));
-    CHECK(ErrorAt("public class A { }\npublic class B : A { public override int F() => 1; }\n" + Mono("void Start() { }"),
+    CHECK(ErrorAt("public class A { }\npublic class B : A { public override int F() => 1; }\n" + Cs("void OnStart() { }"),
                   "F() overrides nothing", 2, 42));
-    CHECK(ErrorAt("public sealed class A { }\npublic class B : A { }\n" + Mono("void Start() { }"), "A is sealed", 2, 18));
-    CHECK(ErrorAt("public class A { int secret; }\npublic class B : A { public int F() => secret; }\n" + Mono("void Start() { }"),
+    CHECK(ErrorAt("public sealed class A { }\npublic class B : A { }\n" + Cs("void OnStart() { }"), "A is sealed", 2, 18));
+    CHECK(ErrorAt("public class A { int secret; }\npublic class B : A { public int F() => secret; }\n" + Cs("void OnStart() { }"),
                   "'secret' is private to A", 2, 40));
-    CHECK(ErrorAt("public interface I { void Go(); }\npublic class C : I { }\n" + Mono("void Start() { }"),
+    CHECK(ErrorAt("public interface I { void Go(); }\npublic class C : I { }\n" + Cs("void OnStart() { }"),
                   "C must have a public Go() to implement I", 2, 14));
 }
 
@@ -647,7 +236,7 @@ static void Structs() {
         "        Point z = default;\n"
         "        result = a.x + \" \" + b.x + \" \" + c.x + \" \" + ps[0].y + ps[1].y + \" \" + a.Sum() + \" \" + z.x;\n",
         "    public string result;"), "result", "1 10 10 05 3 0"));
-    CHECK(ErrorAt("public struct P { public int x = 3; }\n" + Mono("void Start() { }"), "A struct's field can't have a starting value", 1, 34));
+    CHECK(ErrorAt("public struct P { public int x = 3; }\n" + Cs("void OnStart() { }"), "A struct's field can't have a starting value", 1, 34));
 }
 
 static void StaticClasses() {
@@ -663,8 +252,8 @@ static void StaticClasses() {
         "        Score.Add(1);\n"
         "        result = \"\" + Score.Total + \" \" + Score.Bonus;\n",
         "    public string result;"), "result", "13 5"));
-    CHECK(ErrorAt("public static class U { public int x; }\n" + Mono("void Start() { }"), "U is a static class, so 'x' must be static too", 1, 36));
-    CHECK(ErrorAt("public static class U { }\n" + Mono("void Start() { var u = new U(); }"), "U is a static class", 6, 33));
+    CHECK(ErrorAt("public static class U { public int x; }\n" + Cs("void OnStart() { }"), "U is a static class, so 'x' must be static too", 1, 36));
+    CHECK(ErrorAt("public static class U { }\n" + Cs("void OnStart() { var u = new U(); }"), "U is a static class", 6, 33));
 }
 
 static void Generics() {
@@ -705,8 +294,8 @@ static void Generics() {
         "        bag.Put(new Coin()); bag.Put(new Gem()); bag.Put(new Coin());\n"
         "        result = \"\" + bag.Sum();\n",
         "    public string result;"), "result", "60"));
-    CHECK(ErrorAt(box + Mono("void Start() { var b = new Box<int, int>(1); }"), "Box takes 1 type argument", 15, 37));
-    CHECK(ErrorAt(Mono("static T Pick<T>(T a) => a;\nvoid Start() { var x = Pick(null); }"), "Can't tell what T is", 7, 24));
+    CHECK(ErrorAt(box + Cs("void OnStart() { var b = new Box<int, int>(1); }"), "Box takes 1 type argument", 15, 37));
+    CHECK(ErrorAt(Cs("static T Pick<T>(T a) => a;\nvoid OnStart() { var x = Pick(null); }"), "Can't tell what T is", 7, 24));
 }
 
 static void DelegatesAndEvents() {
@@ -730,9 +319,9 @@ static void DelegatesAndEvents() {
         "    string log = \"\";\n"
         "    int Add(int a, int b) => a + b;\n"
         "    void Note(string who) { log += who; }"), "result", "5 6 Ann!!"));
-    CHECK(ErrorAt("public class D { public event Action Went; }\n" + Mono("void Start() { var d = new D(); d.Went(); }"),
+    CHECK(ErrorAt("public class D { public event Action Went; }\n" + Cs("void OnStart() { var d = new D(); d.Went(); }"),
                   "only D can raise it", 6, 34));
-    CHECK(ErrorAt(Mono("void Start() { Action<int> a = Jump; }\nvoid Jump() { }"), "Jump() doesn't fit Action<int>", 6, 32));
+    CHECK(ErrorAt(Cs("void OnStart() { Action<int> a = Jump; }\nvoid Jump() { }"), "Jump() doesn't fit Action<int>", 6, 32));
 }
 
 static void Parameters() {
@@ -751,9 +340,9 @@ static void Parameters() {
         "    static int Sum(params int[] xs) { int s = 0; foreach (int x in xs) s += x; return s; }\n"
         "    static string Greet(string who, string greeting = \"hi\", string punct = \"!\") => greeting + \" \" + who + punct;"),
         "result", "3 2 4 6 0 hi Ann! hi Bo? hi Cy. True42False0"));
-    CHECK(ErrorAt(Mono("static void F(out int x) { x = 1; }\nvoid Start() { int y = 0; F(y); }"), "'x' is an out parameter", 6, 30));
-    CHECK(ErrorAt(Mono("static void F(int a, int b = 2) { }\nvoid Start() { F(b: 1); }"), "F() needs a value for 'a'", 6, 16));
-    CHECK(ErrorAt(Mono("static void F(int a) { }\nvoid Start() { F(c: 1); }"), "F() has no parameter called 'c'", 6, 18));
+    CHECK(ErrorAt(Cs("static void F(out int x) { x = 1; }\nvoid OnStart() { int y = 0; F(y); }"), "'x' is an out parameter", 6, 30));
+    CHECK(ErrorAt(Cs("static void F(int a, int b = 2) { }\nvoid OnStart() { F(b: 1); }"), "F() needs a value for 'a'", 6, 16));
+    CHECK(ErrorAt(Cs("static void F(int a) { }\nvoid OnStart() { F(c: 1); }"), "F() has no parameter called 'c'", 6, 18));
 }
 
 static void Exceptions() {
@@ -780,7 +369,7 @@ static void Exceptions() {
     // an exception nobody catches stops that call with an error naming the line and the calls it went through
     {
         g_errs.clear();
-        const std::string src = err + Mono("void Start() { Outer(); }\nvoid Outer() { Inner(); }\nvoid Inner() { throw new OutOfAmmo(2); }");
+        const std::string src = err + Cs("void OnStart() { Outer(); }\nvoid Outer() { Inner(); }\nvoid Inner() { throw new OutOfAmmo(2); }");
         World w(src);
         CHECK(w.loaded);
         w.Frames(1);
@@ -788,10 +377,10 @@ static void Exceptions() {
         CHECK(ErrHas("at T.Inner() line 9"));
         CHECK(ErrHas("at T.Outer() line 8"));
     }
-    CHECK(ErrorAt(Mono("void Start() { throw; }"), "only works inside a catch", 6, 16));
-    CHECK(ErrorAt(Mono("void Start() { throw 5; }"), "throw needs an exception", 6, 22));
-    CHECK(ErrorAt(Mono("void Start() { try { } catch (Exception) { } catch (FormatException) { } }"), "This catch can never run", 6, 46));
-    CHECK(ErrorAt(Mono("int F() { try { return 1; } finally { return 2; } }\nvoid Start() { F(); }"), "A finally block can't return", 6, 39));
+    CHECK(ErrorAt(Cs("void OnStart() { throw; }"), "only works inside a catch", 6, 16));
+    CHECK(ErrorAt(Cs("void OnStart() { throw 5; }"), "throw needs an exception", 6, 22));
+    CHECK(ErrorAt(Cs("void OnStart() { try { } catch (Exception) { } catch (FormatException) { } }"), "This catch can never run", 6, 46));
+    CHECK(ErrorAt(Cs("int F() { try { return 1; } finally { return 2; } }\nvoid OnStart() { F(); }"), "A finally block can't return", 6, 39));
 }
 
 static void TextAndChars() {
@@ -813,18 +402,172 @@ static void TextAndChars() {
         "        result = $\"{f:F2} {f:N1} {n:D3} {0.25f:P0} {255:X} {f:0.0} {n.ToString(\"D2\")} {f.ToString(\"F0\")} {int.Parse(\" 12 \") + 1} {float.Parse(\"2.5\") * 2}\";\n",
         "    public string result;"),
         "result", "1234.57 1,234.6 007 25% FF 1234.6 07 1235 13 5"));
-    CHECK(ErrorAt(Mono("void Start() { char c = 'ab'; }"), "A char holds one letter", 6, 25));
-    CHECK(ErrorAt(Mono("void Start() { float f = 1; string s = $\"{f:Q4}\"; }"), "isn't a number format", 6, 44));
-    CHECK(ErrorAt(Mono("void Start() { string s = \"x\"; int n = s.Lenght; }"), "Did you mean 'Length'", 6, 42));
+    CHECK(ErrorAt(Cs("void OnStart() { char c = 'ab'; }"), "A char holds one letter", 6, 25));
+    CHECK(ErrorAt(Cs("void OnStart() { float f = 1; string s = $\"{f:Q4}\"; }"), "isn't a number format", 6, 44));
+    CHECK(ErrorAt(Cs("void OnStart() { string s = \"x\"; int n = s.Lenght; }"), "Did you mean 'Length'", 6, 42));
 }
 
 static void MoreLanguageErrors() {
     // what still isn't supported is an error at its line and column, never silently skipped
-    CHECK(ErrorAt(Mono("async void Start() { }"), "C# feature 'async' isn't supported yet", 6, 1));
-    CHECK(ErrorAt(Mono("public static int operator +(int a, int b) => a;"), "operator", 6, 19));
-    CHECK(ErrorAt(Mono("void Start() { int x = 5; x = x << 1; }"), "C# feature '<<'", 6, 33));
-    CHECK(ErrorAt("public class B<T> { public T Make() => new T(); }\n" + Mono("void Start() { }"), "C# feature 'new T()'", 1, 40));
-    CHECK(ErrorAt(Mono("void Start() { object o = 1; }"), "C# type 'object' isn't supported yet", 6, 16));
+    CHECK(ErrorAt(Cs("async void OnStart() { }"), "C# feature 'async' isn't supported yet", 6, 1));
+    CHECK(ErrorAt(Cs("public static int operator +(int a, int b) => a;"), "operator", 6, 19));
+    CHECK(ErrorAt(Cs("void OnStart() { int x = 5; x = x << 1; }"), "C# feature '<<'", 6, 33));
+    CHECK(ErrorAt("public class B<T> { public T Make() => new T(); }\n" + Cs("void OnStart() { }"), "C# feature 'new T()'", 1, 40));
+    CHECK(ErrorAt(Cs("void OnStart() { object o = 1; }"), "C# type 'object' isn't supported yet", 6, 16));
+}
+
+// ---- hostile input: never crashes, always ends ----
+static void Fuzz() {
+    const std::string base = ReadFile(std::string(OKAY_SOURCE_DIR) + "/examples/csharp/Pulser.cs");
+    Random rng(12345);
+    int n = 0;
+    for (int i = 0; i < 200 && !base.empty(); ++i) {
+        std::string s = base;
+        for (int k = 0; k < 4; ++k) {
+            const std::size_t at = (std::size_t)rng.Range(0, (int)s.size());
+            const char* junk[] = {"{", "}", "yield", ";", "(", "\"", "'", "#if", "=>", "get;", "@\"", "<", "IEnumerator", "[", "]"};
+            s.insert(at, junk[rng.Range(0, 15)]);
+        }
+        auto d = Diags(s);
+        if (Count(d, 0) == 0) {
+            World w(s);
+            w.Frames(3);
+        }
+        ++n;
+    }
+    CHECK(n == 200);
+}
+
+
+
+// ---- the debugger (okay/Scripting/ScriptDebug.hpp): breakpoints, steps, the call stack, locals, watches, errors ----
+static void Debugger() {
+    using namespace scriptdbg;
+    ScriptDebugger& dbg = ScriptDebugger::Get();
+    const std::string src = Cs(
+        "    public int total;\n"                                            // 6
+        "    List<int> seen = new List<int>();\n"                           // 7
+        "    int Add(int a, int b)\n"                                       // 8
+        "    {\n"                                                           // 9
+        "        int sum = a + b;\n"                                        // 10
+        "        return sum;\n"                                             // 11
+        "    }\n"                                                           // 12
+        "    void OnStart()\n"                                              // 13
+        "    {\n"                                                           // 14
+        "        int x = 2;\n"                                              // 15
+        "        seen.Add(x);\n"                                            // 16
+        "        total = Add(x, 3);\n"                                      // 17
+        "        total += 1;\n"                                             // 18
+        "    }\n");                                                         // 19
+    Scene scene("dbg");
+    GameObject* go = scene.CreateGameObject("Player");
+    auto* sc = go->AddComponent<ScriptComponent>("csharp");
+    CHECK(sc->LoadSource(src));
+    const std::string file = sc->DebugFile();
+    std::vector<StopEvent> stops;
+    std::vector<std::string> watched;
+    dbg.ClearBreakpoints();
+    dbg.ClearWatches();
+    dbg.AddWatch("x");
+    dbg.AddWatch("seen.Count");
+    dbg.onStop = [&](const StopEvent& ev) {
+        stops.push_back(ev);
+        if (stops.size() == 1) {   // at line 17: step into Add
+            Variable v;
+            std::string err;
+            if (ev.target && ev.target->Evaluate("total", 0, v, err)) watched.push_back(v.value);
+            dbg.RequestStep(Step::Into);
+        } else if (stops.size() == 2) {
+            dbg.RequestStep(Step::Over);   // line 10 -> 11
+        } else if (stops.size() == 3) {
+            dbg.RequestStep(Step::Out);    // back in OnStart, line 18
+        } else {
+            dbg.Continue();
+        }
+    };
+    dbg.SetBreakpoint(file, 17, true);
+    scene.Start();
+    scene.Update(kDt);
+    dbg.onStop = nullptr;
+    dbg.ClearBreakpoints();
+    dbg.ClearWatches();
+    CHECK(stops.size() == 4);
+    if (stops.size() == 4) {
+        CHECK(stops[0].language == "csharp" && stops[0].line == 17 && stops[0].reason == StopReason::Breakpoint);
+        CHECK(!stops[0].frames.empty() && stops[0].frames[0].function == "T.OnStart()");
+        bool hasX = false;
+        for (const Variable& v : stops[0].locals) if (v.name == "x" && v.value == "2") hasX = true;
+        CHECK(hasX);
+        CHECK(stops[0].watches.size() == 2 && stops[0].watches[0].ok && stops[0].watches[0].value.value == "2" &&
+              stops[0].watches[1].ok && stops[0].watches[1].value.value == "1");
+        CHECK(watched.size() == 1 && watched[0] == "0");
+        CHECK(stops[1].line == 10 && stops[1].frames.size() == 2 && stops[1].frames[0].function == "T.Add()" && stops[1].frames[1].line == 17);
+        bool hasA = false;
+        for (const Variable& v : stops[1].locals) if (v.name == "a" && v.value == "2") hasA = true;
+        CHECK(hasA);
+        CHECK(stops[2].line == 11);
+        bool hasSum = false;
+        for (const Variable& v : stops[2].locals) if (v.name == "sum" && v.value == "5") hasSum = true;
+        CHECK(hasSum);
+        CHECK(stops[3].line == 18 && stops[3].frames.size() == 1);
+    }
+    CHECK_NEAR(sc->VM()->GetGlobal("total").AsFloat(), 6.0f, 1e-6f);
+    // a runtime error stops at its line with its message before the script gives up on the call
+    {
+        Scene es("err");
+        auto* esc = es.CreateGameObject("E")->AddComponent<ScriptComponent>("csharp");
+        CHECK(esc->LoadSource(Cs("    public int n;\n    void OnStart() { int[] a = new int[1]; n = a[3]; }")));
+        std::vector<StopEvent> errStops;
+        dbg.onStop = [&](const StopEvent& ev) { errStops.push_back(ev); };
+        dbg.stopOnErrors = true;
+        es.Start();
+        dbg.onStop = nullptr;
+        CHECK(errStops.size() == 1 && errStops[0].reason == StopReason::Error && errStops[0].line == 7 &&
+              errStops[0].message.find("Index 3 is outside the array") != std::string::npos);
+    }
+    // an exception the script catches is not an error stop
+    {
+        Scene cs("caught");
+        auto* csc = cs.CreateGameObject("C")->AddComponent<ScriptComponent>("csharp");
+        CHECK(csc->LoadSource(Cs("    public string r;\n    void OnStart() { try { int z = 0; int q = 1 / z; } catch (DivideByZeroException) { r = \"ok\"; } }")));
+        int n = 0;
+        dbg.onStop = [&](const StopEvent&) { ++n; };
+        cs.Start();
+        dbg.onStop = nullptr;
+        CHECK(n == 0 && csc->VM()->GetGlobal("r").AsString() == "ok");
+    }
+}
+
+// ---- hot reload: a script edited while the game runs keeps its values ----
+static void HotReload() {
+    World w(Cs("    public int count;\n    public List<string> names = new List<string>();\n    public float speed = 1;\n"
+               "    void OnUpdate(float dt) { count++; if (names.Count < 3) names.Add(\"n\" + count); }"));
+    CHECK(w.loaded);
+    w.Frames(5);
+    CHECK_NEAR(w.F("count"), 5.0f, 1e-6f);
+    HotReloadResult r;
+    // the new version counts by ten and has a new field; count, names and speed keep their values
+    CHECK(w.sc->HotSwap(Cs("    public int count;\n    public List<string> names = new List<string>();\n    public float speed = 1;\n"
+                           "    public string note = \"new\";\n"
+                           "    void OnUpdate(float dt) { count += 10; note = names.Count + \" names\"; }"), &r));
+    CHECK(r.ok);
+    CHECK(std::find(r.kept.begin(), r.kept.end(), "count") != r.kept.end());
+    CHECK(std::find(r.kept.begin(), r.kept.end(), "names") != r.kept.end());
+    CHECK(std::find(r.added.begin(), r.added.end(), "note") != r.added.end());
+    w.Frames(1);
+    CHECK_NEAR(w.F("count"), 15.0f, 1e-6f);
+    CHECK(w.S("note") == "3 names");
+    // a version that doesn't compile keeps the running one
+    HotReloadResult bad;
+    CHECK(!w.sc->HotSwap(Cs("    void OnUpdate(float dt) { nope(); }"), &bad));
+    CHECK(!bad.ok && bad.error.find("nope") != std::string::npos);
+    w.Frames(1);
+    CHECK_NEAR(w.F("count"), 25.0f, 1e-6f);
+    // a field whose type changed starts again
+    HotReloadResult changed;
+    CHECK(w.sc->HotSwap(Cs("    public string count = \"text\";\n    void OnUpdate(float dt) { }"), &changed));
+    CHECK(std::find(changed.dropped.begin(), changed.dropped.end(), "count") != changed.dropped.end());
+    CHECK(w.S("count") == "text");
 }
 
 int main() {
@@ -833,15 +576,7 @@ int main() {
         if (l >= Log::Level::Error) g_errs.push_back(m); else g_logs.push_back(m);
     };
     Registry();
-    Language();
-    Errors();
-    Settings();
-    Coroutines();
-    Events();
-    Example();
-    EditorData();
-    NewScriptTemplates();
-    Fuzz();
+    Basics();
     Inheritance();
     Structs();
     StaticClasses();
@@ -851,6 +586,9 @@ int main() {
     Exceptions();
     TextAndChars();
     MoreLanguageErrors();
+    Debugger();
+    HotReload();
+    Fuzz();
     Log::sink = nullptr;
     TEST_MAIN_RESULT();
 }

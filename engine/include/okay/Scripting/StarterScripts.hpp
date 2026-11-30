@@ -41,22 +41,24 @@ inline const char* StarterScriptSource(const std::string& lang) {
                "    Update(dt) {\n"
                "    }\n"
                "}\n";
-    // C# (our own interpreter on the typed pipeline, language "csharp"): a MonoBehaviour class; its
-    // public fields are the Inspector settings and the engine calls Start and Update by name.
+    // C# (our own interpreter on the typed pipeline, language "csharp"): a class derived from Script (the
+    // OkayEngine API, docs/scripting/okay_api.md); its public fields are the Inspector settings and the engine
+    // calls its hooks (OnStart, OnUpdate) by name.
     if (lang == "csharp" || lang == "cs")
-        return "using UnityEngine;\n"
+        return "using Okay;\n"
                "\n"
-               "public class NewScript : MonoBehaviour\n"
+               "public class NewScript : Script\n"
                "{\n"
+               "    // setting tip=\"How fast it moves\" unit=\"m/s\"\n"
                "    public float speed = 1f;   // settings show in the Inspector\n"
                "\n"
                "    // Runs once, before the first frame.\n"
-               "    void Start()\n"
+               "    void OnStart()\n"
                "    {\n"
                "    }\n"
                "\n"
-               "    // Runs every frame; Time.deltaTime is the time since the last frame.\n"
-               "    void Update()\n"
+               "    // Runs every frame; dt is the seconds since the last frame.\n"
+               "    void OnUpdate(float dt)\n"
                "    {\n"
                "    }\n"
                "}\n";

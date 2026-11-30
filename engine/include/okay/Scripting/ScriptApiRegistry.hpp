@@ -4,6 +4,7 @@
 #include <functional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace okay {
@@ -46,6 +47,13 @@ struct ScriptApiParam {
     bool optional = false;        ///< may be left out (then `def` is used); only trailing parameters
     vs::VsValue def;              ///< the value of a left-out optional parameter
 };
+
+/// A required parameter, and an optional one with its default: the builders every table of entries uses (ScriptApiCore.cpp, a
+/// system's own entries such as engine/src/Platform/MobileScriptApi.cpp).
+inline ScriptApiParam ApiParam(const char* name, ScriptApiType type) { ScriptApiParam p; p.name = name; p.type = type; return p; }
+inline ScriptApiParam ApiOptParam(const char* name, ScriptApiType type, vs::VsValue def) {
+    ScriptApiParam p = ApiParam(name, type); p.optional = true; p.def = std::move(def); return p;
+}
 
 struct ScriptApiEntry {
     std::string name;                     ///< the OkayScript name (snake_case)

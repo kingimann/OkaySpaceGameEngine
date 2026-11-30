@@ -16,8 +16,6 @@ using V = vs::VsValue;
 using Args = std::vector<V>;
 using T = ScriptApiType;
 
-ScriptApiParam P(const char* name, T type) { ScriptApiParam p; p.name = name; p.type = type; return p; }
-ScriptApiParam Opt(const char* name, T type, V def) { ScriptApiParam p = P(name, type); p.optional = true; p.def = std::move(def); return p; }
 
 ScriptApiEntry Entry(const char* okay, const char* member, ScriptApiKind kind, std::vector<ScriptApiParam> params, T ret, ScriptApiFn fn,
                      const char* doc) {
@@ -40,12 +38,12 @@ int IntArg(const V& v, int fallback) { const float f = v.AsFloat(); return std::
 
 void AddMobileScriptApi(std::vector<ScriptApiEntry>& out) {
     using K = ScriptApiKind;
-    ScriptApiEntry vib = Entry("device_vibrate", "Vibrate", K::Function, {Opt("ms", T::Int, V(40.0f)), Opt("strength", T::Float, V(1.0f))}, T::Bool,
+    ScriptApiEntry vib = Entry("device_vibrate", "Vibrate", K::Function, {ApiOptParam("ms", T::Int, V(40.0f)), ApiOptParam("strength", T::Float, V(1.0f))}, T::Bool,
         [](GameObject*, Args& a) { return V(Vibrate(MakeVibration(IntArg(a[0], 40), a[1].AsFloat()))); },
         "Vibrate the phone for ms milliseconds (1..5000) at strength 0..1. False when the device cannot (a desktop, a phone with vibration off).");
     vib.typedMinParams = 0;
     out.push_back(std::move(vib));
-    ScriptApiEntry pat = Entry("device_vibrate_pattern", "VibratePattern", K::Function, {P("pattern", T::String), Opt("strength", T::Float, V(1.0f))}, T::Bool,
+    ScriptApiEntry pat = Entry("device_vibrate_pattern", "VibratePattern", K::Function, {ApiParam("pattern", T::String), ApiOptParam("strength", T::Float, V(1.0f))}, T::Bool,
         [](GameObject*, Args& a) { return V(Vibrate(MakeVibration(a[0].AsString(), a[1].AsFloat()))); },
         "Vibrate in a pattern of on and off times in milliseconds, \"100,50,100\" (on 100, off 50, on 100); 5 seconds at most.");
     pat.typedMinParams = 1;
@@ -53,28 +51,28 @@ void AddMobileScriptApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("device_cancel_vibration", "CancelVibration", K::Function, {}, T::Void,
         [](GameObject*, Args&) { CancelVibration(); return V(); }, "Stop a vibration that is playing."));
 
-    out.push_back(Entry("device_permission", "PermissionStatus", K::Function, {P("permission", T::String)}, T::String,
+    out.push_back(Entry("device_permission", "PermissionStatus", K::Function, {ApiParam("permission", T::String)}, T::String,
         [](GameObject*, Args& a) { return V(std::string(PermissionStatusName(GetPermission(PermArg(a))))); },
         "Where a permission stands: \"not_determined\" (never asked), \"granted\", \"denied\", \"denied_always\" (only the app's settings page "
         "can change it) or \"restricted\". Permissions: camera, microphone, location, notifications, photos, motion, bluetooth."));
-    out.push_back(Entry("device_request_permission", "RequestPermission", K::Function, {P("permission", T::String)}, T::Bool,
+    out.push_back(Entry("device_request_permission", "RequestPermission", K::Function, {ApiParam("permission", T::String)}, T::Bool,
         [](GameObject*, Args& a) { return V(RequestPermission(PermArg(a))); },
         "Ask the player for a permission. The answer arrives later as on_permission_result(\"camera:granted\"). False when this platform cannot ask."));
-    out.push_back(Entry("device_permission_rationale", "PermissionRationale", K::Function, {P("permission", T::String)}, T::String,
+    out.push_back(Entry("device_permission_rationale", "PermissionRationale", K::Function, {ApiParam("permission", T::String)}, T::String,
         [](GameObject*, Args& a) { return V(RationaleText(PermArg(a))); },
         "The project's text saying why the game needs a permission (Project Settings > Mobile), to show before asking; \"\" when none."));
-    out.push_back(Entry("device_should_explain_permission", "ShouldShowPermissionRationale", K::Function, {P("permission", T::String)}, T::Bool,
+    out.push_back(Entry("device_should_explain_permission", "ShouldShowPermissionRationale", K::Function, {ApiParam("permission", T::String)}, T::Bool,
         [](GameObject*, Args& a) { return V(ShouldShowRationale(PermArg(a))); },
         "True when the player refused once and the game should explain why before asking again (Android; always false on iOS)."));
 
-    out.push_back(Entry("device_lock_orientation", "LockOrientation", K::Function, {P("orientation", T::String)}, T::Bool,
+    out.push_back(Entry("device_lock_orientation", "LockOrientation", K::Function, {ApiParam("orientation", T::String)}, T::Bool,
         [](GameObject*, Args& a) {
             Orientation o;
             if (!ParseOrientation(a[0].AsString(), o))
                 throw ScriptApiError("\"" + a[0].AsString() + "\" is not an orientation (portrait, landscape_left, landscape_right, portrait_upside_down)");
             return V(LockOrientation(o));
         }, "Keep the screen in one orientation. False when this device cannot turn its screen (a desktop)."));
-    out.push_back(Entry("device_allow_orientations", "AllowOrientations", K::Function, {P("orientations", T::String)}, T::Bool,
+    out.push_back(Entry("device_allow_orientations", "AllowOrientations", K::Function, {ApiParam("orientations", T::String)}, T::Bool,
         [](GameObject*, Args& a) {
             const std::uint32_t m = ParseOrientationMask(a[0].AsString());
             if (!m) throw ScriptApiError("\"" + a[0].AsString() + "\" names no orientation (use portrait, landscape, sensor, all or the four names)");
@@ -83,13 +81,13 @@ void AddMobileScriptApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("device_allowed_orientations", "allowedOrientations", K::StaticProperty, {}, T::String,
         [](GameObject*, Args&) { return V(OrientationMaskText(AllowedOrientations())); }, "The orientations the screen may turn to, comma separated."));
 
-    out.push_back(Entry("device_keep_screen_on", "KeepScreenOn", K::Function, {P("on", T::Bool)}, T::Bool,
+    out.push_back(Entry("device_keep_screen_on", "KeepScreenOn", K::Function, {ApiParam("on", T::Bool)}, T::Bool,
         [](GameObject*, Args& a) { return V(KeepScreenOn(a[0].AsBool())); },
         "Keep the screen from dimming and locking while the game runs (on), or let it again (off). False when this platform cannot."));
     out.push_back(Entry("device_open_app_settings", "OpenAppSettings", K::Function, {}, T::Bool,
         [](GameObject*, Args&) { return V(OpenAppSettings()); },
         "Open this game's page in the phone's settings (where a refused permission can be turned on)."));
-    ScriptApiEntry share = Entry("device_share_text", "ShareText", K::Function, {P("text", T::String), Opt("subject", T::String, V(std::string()))}, T::Bool,
+    ScriptApiEntry share = Entry("device_share_text", "ShareText", K::Function, {ApiParam("text", T::String), ApiOptParam("subject", T::String, V(std::string()))}, T::Bool,
         [](GameObject*, Args& a) { return V(ShareText(a[0].AsString(), a[1].AsString())); },
         "Open the system share sheet with this text (and a subject, for e-mail). False when this platform has none.");
     share.typedMinParams = 1;

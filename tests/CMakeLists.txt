@@ -801,6 +801,13 @@ add_executable(test_js_script test_js_script.cpp)
 target_link_libraries(test_js_script PRIVATE okay::engine)
 target_compile_definitions(test_js_script PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")   # tests/javascript/game_scripts
 add_test(NAME js_script COMMAND test_js_script)
+# C# scripts on our own interpreter (docs/scripting/csharp.md); with the Script Editor's model (editor/ScriptIde.cpp) so every
+# C# New Script template is compiled and run by the engine.
+add_executable(test_csharp_script test_csharp_script.cpp ${CMAKE_SOURCE_DIR}/editor/ScriptIde.cpp ${CMAKE_SOURCE_DIR}/editor/PluginRegistry.cpp)
+target_include_directories(test_csharp_script PRIVATE ${CMAKE_SOURCE_DIR}/editor)
+target_link_libraries(test_csharp_script PRIVATE okay::engine)
+target_compile_definitions(test_csharp_script PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")   # examples/csharp
+add_test(NAME csharp_script COMMAND test_csharp_script)
 
 add_executable(test_follow test_follow.cpp)
 target_link_libraries(test_follow PRIVATE okay::engine)
@@ -4570,6 +4577,21 @@ if(TARGET okay_ui)
     target_compile_definitions(test_launcher_page_layout PRIVATE OKAY_LAYOUT_REAL_FONT=1)
 endif()
 add_test(NAME launcher_page_layout COMMAND test_launcher_page_layout)
+# OkayConsole's home screen (console/src/Home.hpp): focus, sections, A / B / Start / Y / X / View, the Settings page, and the layout
+# at 1280 x 720, 1920 x 1080 and 3840 x 2160 (UI scale 1 and 1.5, text size 1 and 1.3). The model only: std, no ImGui.
+add_executable(test_okayconsole_home test_okayconsole_home.cpp)
+target_include_directories(test_okayconsole_home PRIVATE ${CMAKE_SOURCE_DIR}/console/src ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_features(test_okayconsole_home PRIVATE cxx_std_17)
+add_test(NAME okayconsole_home COMMAND test_okayconsole_home)
+# The game library the launcher and OkayConsole share (shared/GameLibrary.cpp): scanning, export info, the history's launcher.cfg
+# keys, playtime and the library list, on a temporary folder.
+if(TARGET okay::engine)
+    add_executable(test_game_library test_game_library.cpp ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp)
+    target_include_directories(test_game_library PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/engine/include)
+    target_link_libraries(test_game_library PRIVATE okay::engine)
+    target_compile_features(test_game_library PRIVATE cxx_std_17)
+    add_test(NAME game_library COMMAND test_game_library)
+endif()
 # The launcher's themes (shared/OkayTheme.hpp): text contrast in every theme, the themes differ, and no hard-coded colour in
 # launcher/ (it reads the sources). Needs only imgui.h: OkayUI's, as in the launcher.
 if(TARGET okay_ui)
@@ -5917,3 +5939,14 @@ endforeach()
 add_executable(test_mobile test_mobile.cpp)
 target_link_libraries(test_mobile PRIVATE okay::engine)
 add_test(NAME mobile COMMAND test_mobile)
+
+# OkayConsole's system services (console/system, docs/platform/okayconsole.md "System services"): power actions and
+# their confirmation, battery state, the idle timer, start at sign-in through a fake registry, the boot-loop guard, the
+# escape holds with fake time and pads, and the notifications (okay::feed::Feed, shared/NotificationFeed.hpp, also the
+# launcher's bell). Headless; no Win32.
+if(TARGET okayconsole_system AND NOT WIN32)
+    add_executable(test_okayconsole_system test_okayconsole_system.cpp)
+    target_link_libraries(test_okayconsole_system PRIVATE okayconsole_system)
+    add_test(NAME okayconsole_system COMMAND test_okayconsole_system)
+    set_tests_properties(okayconsole_system PROPERTIES TIMEOUT 60)
+endif()

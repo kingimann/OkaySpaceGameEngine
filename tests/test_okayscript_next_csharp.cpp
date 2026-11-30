@@ -1,6 +1,7 @@
 #include "test_framework.hpp"
 #include <Okay.hpp>
 #include "okay/Scripting/NextScriptVM.hpp"
+#include "typed_script_test_kit.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -18,25 +19,12 @@ static std::vector<std::string> g_errs, g_logs;
 static const float kDt = 1.0f / 60.0f;
 
 static std::vector<ScriptDiagnostic> Diags(const std::string& src) { NextScriptVM vm; return vm.ValidateAll(src); }
-static bool Has(const std::vector<ScriptDiagnostic>& d, int sev, const std::string& text, int line = -1, int col = -1) {
-    return std::any_of(d.begin(), d.end(), [&](const ScriptDiagnostic& x) {
-        return x.severity == sev && x.message.find(text) != std::string::npos && (line < 0 || x.line == line) &&
-               (col < 0 || x.column == col);
-    });
-}
-static int Count(const std::vector<ScriptDiagnostic>& d, int sev) {
-    return (int)std::count_if(d.begin(), d.end(), [&](const ScriptDiagnostic& x) { return x.severity == sev; });
-}
-static void Dump(const std::vector<ScriptDiagnostic>& d) {
-    for (auto& x : d) std::printf("    %s %d:%d: %s\n", x.severity ? "warning" : "error", x.line, x.column, x.message.c_str());
-}
+using typedtest::Has;
+using typedtest::Count;
+using typedtest::Dump;
 static std::string Wrap(const std::string& body) { return "class T : Behaviour {\n" + body + "\n}\n"; }
-static bool ErrHas(const std::string& s) {
-    return std::any_of(g_errs.begin(), g_errs.end(), [&](const std::string& l) { return l.find(s) != std::string::npos; });
-}
-static bool LogHas(const std::string& s) {
-    return std::any_of(g_logs.begin(), g_logs.end(), [&](const std::string& l) { return l.find(s) != std::string::npos; });
-}
+static bool ErrHas(const std::string& s) { return typedtest::AnyHas(g_errs, s); }
+static bool LogHas(const std::string& s) { return typedtest::AnyHas(g_logs, s); }
 // A program with no errors (warnings are printed but allowed).
 static bool Clean(const std::string& src) {
     auto d = Diags(src);
@@ -44,22 +32,8 @@ static bool Clean(const std::string& src) {
     return true;
 }
 
-struct World {
-    Scene scene{"W"};
-    GameObject* player = nullptr;
-    ScriptComponent* sc = nullptr;
-    bool loaded = false;
-    std::string error;
-    explicit World(const std::string& src, const char* language = NextScriptVM::kLanguage) {
-        player = scene.CreateGameObject("Player");
-        sc = player->AddComponent<ScriptComponent>(language);
-        loaded = sc->LoadSource(src, &error);
-        if (!loaded) std::printf("    load failed: %s\n", error.c_str());
-        scene.Start();
-    }
-    void Frames(int n) { for (int i = 0; i < n; ++i) scene.Update(kDt); }
-    float F(const char* n) { return sc->VM()->GetGlobal(n).AsFloat(); }
-    std::string S(const char* n) { return sc->VM()->GetGlobal(n).AsString(); }
+struct World : typedtest::World {
+    explicit World(const std::string& src, const char* language = NextScriptVM::kLanguage) : typedtest::World(src, language) {}
 };
 
 static void Enums() {

@@ -6,6 +6,9 @@
 >
 > **Last checked:** 2026-11-29 (the "Standalone OkayScript" section against `okayscript/` and `tests/CMakeLists.txt`; the language guide text was not re-checked).
 
+> Other script languages, each on our own interpreter: real C# (`.cs`, a MonoBehaviour class) in
+> [csharp.md](csharp.md), Lua in [lua.md](lua.md), JavaScript in [javascript.md](javascript.md).
+
 ## Contents
 
 - [OkayScript](#okayscript-1) (was `docs/scripting.md`)

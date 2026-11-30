@@ -146,6 +146,7 @@ inline std::vector<Item> CreateItems(const State& st) {
     v.push_back(Sep());
     v.push_back(Head("Code"));
     v.push_back(Cmd("create:script", "Script", "", ok, no, "A script you attach to objects."));
+    v.push_back(Cmd("create:csharp", "C# Script", "", ok, no, "A C# script (a MonoBehaviour) you attach to objects. It runs on the engine's own C# interpreter."));
     v.push_back(Cmd("create:visualscript", "Visual Script", "", ok, no, "A graph of nodes. It opens in the Visual Script editor."));
     v.push_back(Sep());
     v.push_back(Head("Scenes and objects"));

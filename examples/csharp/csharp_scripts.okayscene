@@ -1,0 +1,163 @@
+okayscene 3
+name "C# scripts"
+gravity 0 -9.81
+gravity3 0 -9.81 0
+rendersettings 1 0.27450982 0.47058824 0.78431374 0.5882353 0.7254902 0.88235295 0.47058824 0.47058824 0.50980395 0.15
+fog 0 0.5882353 0.7254902 0.88235295 20 90
+tonemap 1
+gameobject 0 "Sun"
+  guid "28f30fcf490fb2a200faf8c5dad2274f"
+  active 1
+  parent -1
+  transform 0 0 0 0.39287746 -0.23644297 0.1052712 0.88241714 1 1 1
+  light 1 1 1 1 0.35 1.1 0 10 45 0.5 0 6500 1 1 1 0
+end
+gameobject 1 "Main Camera"
+  guid "bcf58d660d1eca763fabee08ab2bfeda"
+  active 1
+  parent -1
+  transform 0 7 14 -0.2334454 0 0 0.9723699 1 1 1
+  camera 1 5 60 0.19215687 0.3019608 0.4745098 1 1 0 0 0.3 4000 0 0 0 1 1 -1 0 50 24 1 0 0 0 0 32 0.3 2 18 1.5
+end
+gameobject 2 "Ground"
+  guid "0c4610a9587f2fc9ed41a7a1b8409087"
+  active 1
+  parent -1
+  transform 0 -0.5 0 0 0 0 1 40 1 40
+  mesh "Cube" 0.5882353 0.6039216 0.5882353 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+end
+gameobject 3 "Spinner"
+  guid "5004da9ab5f59810d8a3e616910b5c1f"
+  active 1
+  parent -1
+  transform -4 1 0 0 0 0 1 1 1 1
+  mesh "Cube" 0.8235294 0.3137255 0.27450982 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  script "csharp" "using UnityEngine;
+
+// Spinner: turns around Y and bobs up and down.
+// Public fields and [SerializeField] private fields are settings you can change in the Inspector.
+public class Spinner : MonoBehaviour
+{
+    [Header(\"Turning\")]
+    [Range(0, 360)]
+    public float degreesPerSecond = 90f;
+
+    [Header(\"Bobbing\")]
+    [SerializeField] private float bobHeight = 0.5f;
+    [SerializeField] private float bobSpeed = 2f;
+
+    private Vector3 start;
+    private float time;
+
+    // A property: the height above the start, worked out when it is read.
+    public float Height => Mathf.Sin(time * bobSpeed) * bobHeight;
+
+    void Start()
+    {
+        start = transform.position;
+        Debug.Log($\"{gameObject.name} starts spinning at {degreesPerSecond} degrees a second\");
+    }
+
+    void Update()
+    {
+        time += Time.deltaTime;
+        transform.Rotate(0, degreesPerSecond * Time.deltaTime, 0);
+        transform.position = start + Vector3.up * Height;
+    }
+}
+" "" 0
+end
+gameobject 4 "Player"
+  guid "28e55df42a3db6048b5d9605089900bd"
+  active 1
+  parent -1
+  transform 0 0.5 2 0 0 0 1 1 1 1
+  mesh "Sphere" 0.27450982 0.5882353 0.8235294 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  script "csharp" "using UnityEngine;
+using System.Collections;
+
+// PlayerMover: W A S D (or a controller stick) move the ball; Space jumps (a coroutine).
+public class PlayerMover : MonoBehaviour
+{
+    public float speed = 6f;
+    public float jumpHeight = 2f;
+
+    public int Jumps { get; private set; }
+    private bool jumping;
+
+    void Update()
+    {
+        var move = new Vector3(Input.GetAxis(\"Horizontal\"), 0, Input.GetAxis(\"Vertical\"));
+        transform.Translate(move * speed * Time.deltaTime);
+        if (Input.GetKeyDown(KeyCode.Space) && !jumping)
+            StartCoroutine(Jump());
+    }
+
+    // A coroutine: it runs a little every frame until the jump is over.
+    IEnumerator Jump()
+    {
+        jumping = true;
+        Jumps++;
+        float baseY = transform.position.y;
+        float t = 0f;
+        while (t < 1f)
+        {
+            t += Time.deltaTime * 2f;
+            var p = transform.position;
+            p.y = baseY + Mathf.Sin(Mathf.Min(t, 1f) * Mathf.PI) * jumpHeight;
+            transform.position = p;
+            yield return null;
+        }
+        jumping = false;
+        Debug.Log($\"Jump number {Jumps} done\");
+    }
+}
+" "" 0
+end
+gameobject 5 "Pulser"
+  guid "c7e22fa63d50cddd36f950643086eea2"
+  active 1
+  parent -1
+  transform 4 1 0 0 0 0 1 1 1 1
+  mesh "Cube" 0.9 0.75 0.25 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  script "csharp" "using UnityEngine;
+using System.Collections;
+using System.Collections.Generic;
+
+// Pulser: IEnumerator Start() is a coroutine. Every second it changes the cube's size and says so in the Console.
+public class Pulser : MonoBehaviour
+{
+    [Tooltip(\"Seconds between steps\")]
+    public float interval = 1f;
+
+    private List<float> sizes = new List<float> { 1f, 1.5f, 2f, 1.5f };
+    private Dictionary<string, int> counts = new Dictionary<string, int>();
+    private int step;
+
+    IEnumerator Start()
+    {
+        while (true)
+        {
+            float size = sizes[step % sizes.Count];
+            transform.localScale = Vector3.one * size;
+            string word;
+            switch (step % 4)
+            {
+                case 0: word = \"small\"; break;
+                case 2: word = \"big\"; break;
+                default: word = \"middle\"; break;
+            }
+            if (!counts.ContainsKey(word)) counts[word] = 0;
+            counts[word] += 1;
+            Debug.Log($\"Pulser step {step}: {word} ({size:F1}), {counts[word]} times so far\");
+            step++;
+            yield return new WaitForSeconds(interval);
+        }
+    }
+}
+" "" 0
+end

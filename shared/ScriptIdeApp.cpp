@@ -14,6 +14,7 @@
 #include "okay/Lua/LuaScriptVM.hpp"             // LuaScriptVM::Lint
 #include "okay/JavaScript/JavaScript.hpp"       // okay::js::kKeywords
 #include "okay/JavaScript/JavaScriptVM.hpp"     // JavaScriptVM::Lint
+#include "okay/Scripting/CSharpScriptVM.hpp"    // C#: keywords, completion names and docs
 #include "okay/Core/Json.hpp"            // okay::json::Parse / Escape: the settings file
 #include "okay/UI/OkayUI.hpp"
 
@@ -106,7 +107,7 @@ std::string EngineLanguageOf(const std::string& path) {
 
 namespace {
 std::vector<std::string> BuiltinNamesOf(const std::string& language) {
-    if (language.empty() || language == "csharp") return {};
+    if (language.empty()) return {};
     const std::unique_ptr<okay::IScriptVM> vm = okay::CreateScriptVM(language);
     return vm ? vm->BuiltinNames() : std::vector<std::string>();
 }
@@ -114,7 +115,7 @@ std::vector<std::string> BuiltinNamesOf(const std::string& language) {
 
 std::vector<Diagnostic> CheckScript(const std::string& language, const std::string& text) {
     std::vector<Diagnostic> out;
-    if (language.empty() || language == "csharp") return out;   // no checker for C# in the engine (the editor's hosts may add one)
+    if (language.empty()) return out;   // C# has its checker too (our own interpreter, CSharpScriptVM)
     std::vector<okay::ScriptDiagnostic> found;
     if (std::unique_ptr<okay::IScriptVM> vm = okay::CreateScriptVM(language)) found = vm->ValidateAll(text);
     if (language == "lua") { const auto more = okay::LuaScriptVM::Lint(text); found.insert(found.end(), more.begin(), more.end()); }
@@ -126,7 +127,8 @@ std::vector<Diagnostic> CheckScript(const std::string& language, const std::stri
         if (d.fixes.back().title.empty()) d.fixes.clear();
         out.push_back(std::move(d));
     }
-    std::vector<Diagnostic> lint = BasicLint(language, text, BuiltinNamesOf(language));
+    // C#: the checker resolves every name already (with "did you mean"), so the text lint would only repeat it
+    std::vector<Diagnostic> lint = language == "csharp" ? std::vector<Diagnostic>() : BasicLint(language, text, BuiltinNamesOf(language));
     for (Diagnostic& d : lint) {
         // the checker said it already (same line, same message start): keep one
         const bool dup = std::any_of(out.begin(), out.end(), [&](const Diagnostic& o) { return o.line == d.line && o.message == d.message; });
@@ -175,6 +177,15 @@ const scripteditor::LanguageWords& DefaultWordsFor(const std::string& language) 
         w.keywords.assign(okay::js::kKeywords, okay::js::kKeywords + okay::js::kKeywordCount);
         w.lineComments = {"//"};
         w.blockStart = "/*"; w.blockEnd = "*/";
+    } else if (language == "csharp") {
+        w.keywords = okay::CSharpScriptVM::Keywords();
+        for (const char* t : {"GameObject", "Transform", "Vector3", "Input", "Time", "Debug", "Mathf", "Rigidbody", "Random", "KeyCode",
+                              "MonoBehaviour", "IEnumerator", "Coroutine", "Collider", "List", "Dictionary", "WaitForSeconds"})
+            w.types.push_back(t);
+        w.lineComments = {"//"};
+        w.blockStart = "/*"; w.blockEnd = "*/";
+        std::sort(w.keywords.begin(), w.keywords.end());
+        std::sort(w.types.begin(), w.types.end());
     } else {
         const UI::CodeLanguage l = language == "okayscript" ? UI::OkayScriptLanguage() : UI::CLikeLanguage();
         w.keywords.assign(l.keywords.begin(), l.keywords.end());
@@ -190,6 +201,7 @@ const scripteditor::LanguageWords& DefaultWordsFor(const std::string& language) 
     std::string (*doc)(const std::string&) = nullptr;
     if (language == "lua") { bound = okay::LuaScriptVM::CompletionNames(); doc = okay::LuaScriptVM::CompletionDoc; }
     if (language == "javascript") { bound = okay::JavaScriptVM::CompletionNames(); doc = okay::JavaScriptVM::CompletionDoc; }
+    if (language == "csharp") { bound = okay::CSharpScriptVM::CompletionNames(); doc = okay::CSharpScriptVM::CompletionDoc; }
     for (const std::string& n : bound) {
         if (std::find(w.known.begin(), w.known.end(), n) == w.known.end()) w.known.push_back(n);
         const std::string d = doc ? doc(n) : std::string();

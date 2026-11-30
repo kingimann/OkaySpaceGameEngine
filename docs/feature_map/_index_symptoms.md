@@ -121,6 +121,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a flag does not wave | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
 | a flashlight does not light the ground | [2.3](02-rendering-world.md#23-lighting-and-shadows) Lighting and shadows |
 | a flood fills the relay | [39.8](39-security-anticheat.md#398-relay-hardening) Relay hardening |
+| a folder left after uninstall | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
 | a frame hitch when many bullets spawn | [1.13](01-core-scene.md#113-object-pooling) Object pooling |
 | a frame of delay in the Scene view | [38.10](38-render-backends.md#3810-frame-and-present-path) Frame and present path |
 | a function behaves differently than the reference says | [13.7](13-scripting.md#137-built-in-function-library) Built-in function library |
@@ -402,6 +403,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an image is missing | [17.18](17-launcher-platform.md#1718-browser-our-own-web-browser-page-engine-the-browser-program-native-okayspace-web-games) Browser: our own web browser (page engine, the browser program, native OkaySpace web games) |
 | an image shows a red box or "can't load | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | an input method's candidate list is in the wrong place | [40.12](40-okayui-library.md#4012-the-editor-on-okayui-only-no-dear-imgui) The editor on OkayUI only (no Dear ImGui) |
+| an install that stopped half-way | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
 | an instance lost its colour change after re-apply | [1.6](01-core-scene.md#16-prefabs-and-templates) Prefabs and templates |
 | an intro animation snaps | [12.13](12-ingame-ui.md#1213-data-binding-ui-animation-and-script-control) Data binding, UI animation and script control |
 | an item cannot be dragged | [11.11](11-gameplay-systems.md#1111-world-drag-and-drop) World drag and drop |
@@ -775,6 +777,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | need to click an enemy in the Game view to see its health | [34.2](20-35-planned.md#342-live-object-inspector) Live object inspector |
 | need to record a trailer | [50.3](43-proposals.md#503-video-recording) Video recording |
 | need to tweak a value without an update | [49.4](43-proposals.md#494-remote-configuration) Remote configuration |
+| needs administrator rights | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
 | new project is empty or missing the controller I expected | [25.1](20-35-planned.md#251-templates) Templates |
 | no autosave for a scene I never saved | [22.2](20-35-planned.md#222-autosave) Autosave |
 | no captions for sounds | [32.2](20-35-planned.md#322-subtitles) Subtitles |
@@ -1155,6 +1158,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the Open button does nothing | [37.3](37-platform-windowing.md#373-file-dialogs) File dialogs |
 | the own backend cannot open a display | [17.17](17-launcher-platform.md#1717-platform-layer-okayplatform-and-the-own-backend) Platform layer (`okay::platform`) and the own backend |
 | the owner wants new models, maps or scripts in a shipped game without a new build | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
+| the owner wants our own installer instead of NSIS | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
 | the owner wants to try the game on an Xbox One | [18.10](18-build-export-release.md#1810-xbox-one-export-experimental-developer-mode-uwp) Xbox One export (experimental, Developer Mode, UWP) |
 | the owner wants to try unmerged work without waiting for a release | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
 | the pad does nothing in the editor Play view | [8.2](08-input.md#82-gamepad) Gamepad |
@@ -1265,6 +1269,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | two cameras fight for main | [4.8](04-characters-cameras.md#48-virtual-cameras-and-dollies) Virtual cameras and dollies |
 | two copies of an asset fight over one id | [20.3](20-35-planned.md#203-guids) GUIDs |
 | two copies of my player | [16.8](16-networking.md#168-network-player-spawning-and-avatar-motion) Network player spawning and avatar motion |
+| two editor versions installed at once | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
 | two games share or overwrite saves | [37.8](37-platform-windowing.md#378-per-user-folders) Per-user folders |
 | two kinds of saves in the folder | [35.1](20-35-planned.md#351-save-slots) Save slots |
 | two launchers open | [17.1](17-launcher-platform.md#171-launcher-shell-and-updater) Launcher shell and updater |

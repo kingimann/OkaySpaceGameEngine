@@ -17194,16 +17194,16 @@ inline void VsAddHandDocs(std::unordered_map<std::string, VsNodeDoc>& m) {
     {
         VsNodeDoc d;
         d.type = "OnApplicationPause";
-        d.title = "On App Paused Or Resumed";
+        d.title = "On App Paused or Resumed";
         d.description = "Runs when the app goes to the background, is covered or comes back (a phone's home button, a call, the screen lock). Event Value is true when it paused, false when it is back.";
         d.requirements = "No component is required. It runs in Play mode when its event happens on this object.";
         d.component = "";
-        d.example = "Drop On App Paused Or Resumed into the graph and wire it the way its pins describe.";
+        d.example = "Drop On App Paused or Resumed into the graph and wire it the way its pins describe.";
         d.related = "";
         d.keywords = "on app paused or resumed";
         d.setting = "";
         d.settingDefault = "";
-        d.pins.push_back({false, true, "", "Flow", "After On App Paused Or Resumed finishes, the flow continues from here to the next step.", ""});
+        d.pins.push_back({false, true, "", "Flow", "After On App Paused or Resumed finishes, the flow continues from here to the next step.", ""});
         add(std::move(d));
     }
     {

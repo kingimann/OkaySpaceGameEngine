@@ -101,7 +101,7 @@ inline const VsName kVsNames[] = {
     {"OnValidateRpc",    VsNameKind::Event, "On Network Action",     "On Validate Rpc",       "rpc validate", nullptr, 0, nullptr, 0},
     {"OnValidateHit",    VsNameKind::Event, "On Hit Check",          "On Validate Hit",       "validate hit", nullptr, 0, nullptr, 0},
     {"OnLanguageChanged",VsNameKind::Event, "On Language Changed",   "On Language Changed",   "", nullptr, 0, nullptr, 0},
-    {"OnApplicationPause", VsNameKind::Event, "On App Paused Or Resumed", "On App Paused Or Resumed", "device phone app", nullptr, 0, nullptr, 0},
+    {"OnApplicationPause", VsNameKind::Event, "On App Paused or Resumed", "On App Paused or Resumed", "device phone app", nullptr, 0, nullptr, 0},
     {"OnLowMemory", VsNameKind::Event, "On Low Memory", "On Low Memory", "device phone app", nullptr, 0, nullptr, 0},
     {"OnDeviceButton", VsNameKind::Event, "On Device Button", "On Device Button", "device phone app", nullptr, 0, nullptr, 0},
     {"OnPermissionResult", VsNameKind::Event, "On Permission Answered", "On Permission Answered", "device phone app", nullptr, 0, nullptr, 0},

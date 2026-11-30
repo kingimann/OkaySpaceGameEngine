@@ -856,7 +856,7 @@ inline std::vector<VsDef> VsBuiltinRegistry() {
         {"SetLanguage",       "Set Language",        CAT_ACTION, true, {""}, {"Code"}, {}, 1, "code (fr, de...)"},
         {"OnLanguageChanged", "On Language Changed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
         // The device: the app's pause, low memory, buttons, permission answers, turns and the safe area (okay/Platform/Mobile.hpp).
-        {"OnApplicationPause", "On App Paused Or Resumed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnApplicationPause", "On App Paused or Resumed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
         {"OnLowMemory", "On Low Memory", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
         {"OnDeviceButton", "On Device Button", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
         {"OnPermissionResult", "On Permission Answered", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},

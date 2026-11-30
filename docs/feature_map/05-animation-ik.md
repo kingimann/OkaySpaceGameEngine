@@ -1,14 +1,14 @@
-# 5. Animation & IK
+# 5. Animation & IK (OkayAnimate)
 
 Keyframe clips, the Animator state machine and its two editor windows, playing imported model clips with locomotion, the built-in humanoid motion and retargeting, root motion and skinning, the whole IK family (foot, limb, chain, look-at, aim, full body), ragdolls, object holding, built-in action clips and sprite animation.
 About 35 headers under `Components/` and `Animation/` (`ModelAnimator` 1,800 lines and `AnimStateMachine` 1,100 are header-only), `Animation/HumanoidActions.cpp` (2,180 lines), the 2,900-line `editor/AnimatorWindow.cpp` and the Animation tab inside `editor/main.cpp`.
 PR #554 (animation integration) merged on 2026-11-10; #548-#551 were closed as duplicates and #535-#537, #539, #563 are on main. Grok no longer writes code (rule 24d, 2026-11-24), so this area is no longer reserved for it.
 
-## 5. Animation & IK
+## 5. Animation & IK (OkayAnimate)
 
 ### 5.1 Animator and state machines
 - **System:** Animation - Plays and blends animation clips with a state machine, shares humanoid animations between models, and gives scripts control.
-  Home: `engine/include/okay/Animation/`, `engine/include/okay/Components/Animator.hpp`. Entry: `engine/include/okay/Components/Animator.hpp`. Also called: Animator, AnimStateMachine, ModelAnimator, animation clips, retargeting.
+  Home: `engine/include/okay/Animation/`, `engine/include/okay/Components/Animator.hpp`. Entry: `engine/include/okay/Components/Animator.hpp`. Also called: OkayAnimate, Animator, AnimStateMachine, ModelAnimator, animation clips, retargeting.
 - **What:** The Animator is a state machine: states name a clip or a blend tree, transitions fire on parameters, clip end or exit time, layers play on part of the skeleton. The same machine plays through an imported model's Model Animator or the blocky Character's own clips.
 - **Parts:**
   - 5.1.1 States, transitions, conditions - `Components/AnimStateMachine` - OnClipEnd, Float >/<, Bool, Trigger, Always, Int ==/!=; extra conditions all must pass; exit time, Any State, interruption modes, priority, mute, Start at, Keep phase

@@ -91,23 +91,7 @@ GLenum CompareGL(CompareOp c) {
 class GLDevice final : public Device {
 public:
     explicit GLDevice(const GLDeviceOptions& opt) : m_opt(opt) {
-        m_caps.backend = Backend::OpenGL;
-        m_caps.deviceName = "OpenGL";
-        if (g.GetString) {
-            if (const GLubyte* r = g.GetString(GL_RENDERER)) m_caps.deviceName = std::string("OpenGL: ") + (const char*)r;
-            if (const GLubyte* v = g.GetString(GL_VERSION)) {
-                const char* s = (const char*)v;
-                if (std::strncmp(s, "OpenGL ES ", 10) == 0) s += 10;
-                m_caps.floatRenderTargets = s[0] >= '3' && s[0] <= '9';
-            }
-        }
-        GLint maxTex = 2048;
-        if (g.GetIntegerv) g.GetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
-        m_caps.maxTextureSize = (int)maxTex;
-        m_caps.depthTextures = true;
-        m_caps.drawBaseVertex = false;   // glDrawElementsBaseVertex (GL 3.2) is not loaded yet
-        m_caps.needsBarriers = false;
-        m_caps.framesInFlight = 1;
+        m_caps = QueryOpenGLCaps();
         if (g.GenVertexArrays && g.BindVertexArray) g.GenVertexArrays(1, &m_vao);
     }
     ~GLDevice() override {
@@ -524,6 +508,31 @@ bool GLDevice::Submit(const CommandList& list) {
 }
 
 } // namespace
+
+Caps QueryOpenGLCaps() {
+    Caps c;
+    if (!g.ok) return c;
+    c.backend = Backend::OpenGL;
+    c.deviceName = "OpenGL";
+    if (g.GetString) {
+        if (const GLubyte* r = g.GetString(GL_RENDERER)) c.deviceName = std::string("OpenGL: ") + (const char*)r;
+        if (const GLubyte* vd = g.GetString(GL_VENDOR)) c.vendor = (const char*)vd;
+        if (const GLubyte* v = g.GetString(GL_VERSION)) {
+            c.version = (const char*)v;
+            const char* s = (const char*)v;
+            if (std::strncmp(s, "OpenGL ES ", 10) == 0) s += 10;
+            c.floatRenderTargets = s[0] >= '3' && s[0] <= '9';
+        }
+    }
+    GLint maxTex = 2048;
+    if (g.GetIntegerv) g.GetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+    c.maxTextureSize = (int)maxTex;
+    c.depthTextures = true;
+    c.drawBaseVertex = false;   // glDrawElementsBaseVertex (GL 3.2) is not loaded yet
+    c.needsBarriers = false;
+    c.framesInFlight = 1;
+    return c;
+}
 
 std::unique_ptr<Device> CreateOpenGLDevice(const GLDeviceOptions& opt) {
     if (!g.ok || !g.ColorMask || !g.CullFace || !g.DrawElements) return nullptr;

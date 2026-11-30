@@ -72,6 +72,9 @@ public:
     static VoxelOverlayStats& Voxel();
     /// Which 3D renderer drew the last frame (set by the host: the player, the editor). Empty = not reported.
     static std::string& RendererName();
+    /// What this PC is and which quality profile is in effect (set by the host from okay::hw at start-up, see
+    /// okay/Core/HardwareStartup.hpp). Empty = not reported.
+    static std::string& HardwareLine();
     /// The seconds on the clock the overlay uses (steady).
     static double NowSeconds();
     /// The state of the loop, Time and Game right now.

@@ -3,8 +3,8 @@
 # any live database. tests/sql/supabase_stub.sql stands in for what Supabase
 # provides (auth.uid(), auth.users, the anon / authenticated / service_role
 # roles), then the prerequisites (social.sql ... admin.sql), anticheat.sql
-# twice (it must be idempotent), anticheat_bans.sql twice, then tests/sql/test_anticheat.sql
-# and tests/sql/test_anticheat_bans.sql.
+# twice (it must be idempotent), anticheat_bans.sql twice, anticheat_incidents.sql twice, then tests/sql/test_anticheat.sql,
+# tests/sql/test_anticheat_bans.sql and tests/sql/test_anticheat_incidents.sql.
 #
 #   OKAY_SQL_TEST_PGHOST=/var/run/postgresql OKAY_SQL_TEST_PGPORT=5432 bash tests/scripts/test_anticheat_sql.sh
 #
@@ -30,7 +30,8 @@ for f in "$REPO/tests/sql/supabase_stub.sql" "$REPO/docs/sql/social.sql" "$REPO/
          "$REPO/docs/sql/profile_extras.sql" "$REPO/docs/sql/forum_sections.sql" "$REPO/docs/sql/follows.sql" \
          "$REPO/docs/sql/group_chats.sql" "$REPO/docs/sql/admin.sql" \
          "$REPO/docs/sql/anticheat.sql" "$REPO/docs/sql/anticheat.sql" \
-         "$REPO/docs/sql/anticheat_bans.sql" "$REPO/docs/sql/anticheat_bans.sql"; do
+         "$REPO/docs/sql/anticheat_bans.sql" "$REPO/docs/sql/anticheat_bans.sql" \
+         "$REPO/docs/sql/anticheat_incidents.sql" "$REPO/docs/sql/anticheat_incidents.sql"; do
     "${PSQL[@]}" -d "$DB" -f "$f" >"$T/out" 2>&1 || { echo "FAIL: loading $(basename "$f")"; cat "$T/out"; exit 1; }
 done
 "${PSQL[@]}" -d "$DB" -f "$REPO/tests/sql/test_anticheat.sql" >"$T/out" 2>&1
@@ -50,4 +51,13 @@ grep 'WARNING:  FAIL\|ERROR' "$T/out2"
 if [ "$code2" -ne 0 ] || [ "$fail2" -ne 0 ] || [ "$pass2" -lt 25 ]; then
     echo "anticheat_sql (bans): $pass2 passed, $fail2 failed (psql exit $code2)"; exit 1
 fi
-echo "anticheat_sql: ok ($pass checks, $pass2 ban checks)"
+# The evidence log (docs/sql/anticheat_incidents.sql), in the same database.
+"${PSQL[@]}" -d "$DB" -f "$REPO/tests/sql/test_anticheat_incidents.sql" >"$T/out3" 2>&1
+code3=$?
+pass3=$(grep -c 'WARNING:  PASS' "$T/out3")
+fail3=$(grep -c 'WARNING:  FAIL' "$T/out3")
+grep 'WARNING:  FAIL\|ERROR' "$T/out3"
+if [ "$code3" -ne 0 ] || [ "$fail3" -ne 0 ] || [ "$pass3" -lt 16 ]; then
+    echo "anticheat_sql (incidents): $pass3 passed, $fail3 failed (psql exit $code3)"; exit 1
+fi
+echo "anticheat_sql: ok ($pass checks, $pass2 ban checks, $pass3 evidence-log checks)"

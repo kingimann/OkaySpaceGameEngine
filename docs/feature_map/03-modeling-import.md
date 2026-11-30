@@ -1,14 +1,14 @@
-# 3. 3D modeling & import
+# 3. 3D modeling & import (OkayModel, OkayAssets)
 
 The built-in mesh editor (Modeling window, Edit Mesh mode, UV Editor), the procedural primitive and prop library, the `.okaymesh` polygon format, and everything that brings an outside 3D model in (glTF, FBX, OBJ and the other formats our own readers cover; Assimp was deleted on 2026-11-24) up to making an imported model a playable character.
 About 3,400 lines in `Modeling/*`, plus the 4,000-line header `Render/Mesh`, the 2,570-line `Render/ModelImport.cpp` and `Render/Gltf`; the editor side lives in `editor/main.cpp` (DrawModeling, DrawUVEditor, the import and character-model helpers).
 No open pull request touches `Modeling/*`. The animation PR #554 (merged 2026-11-10) made small edits to `Render/ModelImport` (see 3.7); open items marked "old map" come from the previous feature map and were not re-checked.
 
-## 3. 3D modeling & import
+## 3. 3D modeling & import (OkayModel, OkayAssets)
 
 ### 3.1 Edit mode
 - **System:** Modeling - Builds and edits 3D models inside the editor: shapes, cuts, bevels, modifiers, UVs, sculpting and painting.
-  Home: `engine/include/okay/Modeling/`, `editor/`. Entry: `engine/include/okay/Modeling/PolyMesh.hpp`. Also called: edit mode, mesh editing, modeling window, ModelingEasy, sculpt.
+  Home: `engine/include/okay/Modeling/`, `editor/`. Entry: `engine/include/okay/Modeling/PolyMesh.hpp`. Also called: OkayModel, edit mode, mesh editing, modeling window, ModelingEasy, sculpt.
 - **What:** Blender-style mesh edit mode (Tab, G/R/S, axis lock, snapping, mirror) on the selected object's Mesh Renderer: Tab to enter, Vertex/Edge/Face selection, G/R/S modal transforms with axis locks, typed values and snapping, soft select, X symmetry and a set of face, edge and vertex tools. The mesh is kept welded while editing.
 - **Parts:**
   - 3.1.1 Edit mode, selection and polygon stats - `editor/main.cpp`, `Render/Mesh` - Tab or the Edit Mesh tick, Object/Edit header, keys 1/2/3, click, Shift, Alt-click loop, Ctrl+Alt ring, Ctrl+click shortest path (ShortestVertPath / ShortestFacePath), Grow/Shrink/Linked/Invert, Checker Deselect, Select Boundary Loop, Select Open / Non-Manifold Edges (PolyOps: CheckerVerts / CheckerFaces, RegionOutline, ProblemEdges), stats line

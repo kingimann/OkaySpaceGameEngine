@@ -772,6 +772,8 @@ int main(int argc, char** argv) {
 #else
 
 #include "okay/Platform/Platform.hpp"   // okay::platform: windows, events, timers
+#include "okay/Core/HardwareStartup.hpp" // okay::hw: what this PC is, logged at start-up; Help > System Information
+#include "okay/Render/RHI/RHI.hpp"       // rhi::Caps of the renderer that started (okay::hw)
 #include "okay/Platform/WindowLogic.hpp" // first-run UI scale, focus hand-back decision
 #include "AppIcon.hpp"
 #include "OkayTheme.hpp"   // the design's palette for Dear ImGui (launcher + editor)
@@ -1925,6 +1927,8 @@ bool g_showUIThemer = false;     // UI Theme window (reusable styles applied acr
 bool g_focusGameOnPlay = false;  // pressing Play brings the Game tab forward
 bool g_showScriptDocs = false;   // OkayScript reference window
 bool g_showShortcuts = false;    // keyboard shortcut cheatsheet window
+bool g_showSysInfo = false;      // Help > System Information (okay::hw)
+okay::rhi::Caps g_glCaps;        // the editor's OpenGL context caps once it started (okay::hw)
 bool g_showModeling = false;     // dedicated 3D modeling panel (mesh build/edit)
 bool g_showUVEditor = false;     // UV layout of the mesh being edited, over its texture
 
@@ -6779,6 +6783,7 @@ static void RunMenuAction(EditorState& ed, const std::string& id) {
         ConsoleLog(std::string("Opened the Crash Log. The version line (OkaySpace v") + OKAY_ENGINE_VERSION + okay::testbuild::Suffix(OKAY_ENGINE_VERSION) + ") is on the clipboard: paste it into the report.");
     }
     else if (id == "help.about") g_openAbout = true;
+    else if (id == "help.sysinfo") g_showSysInfo = true;
 }
 
 static void DrawMainMenus(EditorState& ed) {
@@ -11270,6 +11275,40 @@ void DrawQuitPrompt(EditorState& ed, bool& running) {
         }
         ImGui::EndPopup();
     }
+}
+
+// Help > System Information: everything okay::hw found (docs/engine/hardware_detection.md), the renderer in use and the quality
+// profile. Read once when the window opens (and on "Detect again"), with the open project's folder added to the drive list.
+static void DrawSystemInfoWindow(const EditorState& ed) {
+    static std::string s_text;
+    static bool s_wasOpen = false;
+    if (!g_showSysInfo) { s_wasOpen = false; return; }
+    auto detect = [&ed]() {
+        okay::hw::DetectOptions opt;
+        if (!ed.projectDir().empty()) opt.folders.push_back({"Project", ed.projectDir()});
+        if (!EditorConfigDirPath().empty()) opt.folders.push_back({"Editor settings", EditorConfigDirPath()});
+        okay::hw::Snapshot snap = okay::hw::Detect(opt);
+        snap.renderer = okay::hw::Current().renderer;   // the renderer that started this session
+        okay::hw::SetCurrent(snap);
+        const okay::hw::ResolvedProfile r = okay::hw::ResolveProfile(snap, -1, std::getenv("OKAY_QUALITY"));
+        s_text = okay::hw::Report(snap);
+        s_text += "  In effect for games you build: the game's own settings until the player picks a level in its Settings screen\n"
+                  "  (that level is marked \"(recommended)\" there); OKAY_QUALITY=low|medium|high|auto overrides it for one run.\n";
+        if (r.source == okay::hw::ProfileSource::Override) s_text += std::string("  OKAY_QUALITY is set: ") + okay::hw::ProfileName(r.profile) + "\n";
+        s_text += "  This information stays on this PC.\n";
+    };
+    if (!s_wasOpen) { detect(); s_wasOpen = true; }
+    ImGui::SetNextWindowSize(ImVec2(640, 520), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("System Information", &g_showSysInfo)) {
+        if (ImGui::Button("Copy")) { ImGui::SetClipboardText(s_text.c_str()); ConsoleLog("System information copied to the clipboard."); }
+        ImGui::SameLine();
+        if (ImGui::Button("Detect again")) detect();
+        ImGui::Separator();
+        ImGui::BeginChild("sysinfo_text", ImVec2(0, 0), false, ImGuiWindowFlags_HorizontalScrollbar);
+        ImGui::TextUnformatted(s_text.c_str());
+        ImGui::EndChild();
+    }
+    ImGui::End();
 }
 
 // Keyboard shortcut cheatsheet (Help > Keyboard Shortcuts): every binding in one searchable place, grouped by the panel it applies
@@ -44527,6 +44566,7 @@ int main(int argc, char** argv) {
                 if (okay::GLRenderer::LoadGL([](const char* n) -> void* { return okay::platform::Default()->GLProcAddress(n); })) {
                     g_glRenderer = new okay::GLRenderer();
                     g_glReady = true;
+                    g_glCaps = okay::rhi::QueryOpenGLCaps();   // GL_RENDERER / GL_VERSION / limits, for okay::hw (the context is current here)
                     ConsoleLog("GPU renderer available (View > GPU Renderer).");
                     {   // the GPU, the vendor and the OpenGL version go into every crash report (the UI crash shows on some drivers only)
                         using GetStringFn = const unsigned char* (*)(unsigned int);   // (64-bit: one calling convention) GL_VENDOR 0x1F00, GL_RENDERER 0x1F01, GL_VERSION 0x1F02
@@ -44574,6 +44614,23 @@ int main(int argc, char** argv) {
         }
     }
 #endif
+
+    {   // What this PC is and which renderer started (okay::hw, docs/engine/hardware_detection.md): "[hw]" lines in the log and the
+        // Console; Help > System Information shows all of it. Nothing leaves the machine.
+        splashTick("Checking this PC");
+        std::vector<std::pair<std::string, std::string>> folders;
+        if (!EditorConfigDirPath().empty()) folders.push_back({"editor settings", EditorConfigDirPath()});
+        okay::hwstartup::Begin(folders, false);
+        okay::rhi::Caps used;   // default: Software
+#if defined(_WIN32)
+        if (g_d3dReady && g_d3dRenderer) used = okay::rhi::QueryD3D11Caps(g_d3dRenderer->DeviceForPresent());
+        else
+#endif
+        if (g_glReady) used = g_glCaps;
+        okay::hwstartup::NoteRenderer(okay::rhi::ToHardwareInfo(used));
+        ConsoleLog("This PC: " + okay::hw::SummaryLine(okay::hw::Current()) + ". Quality profile Auto would pick: " +
+                   okay::hwstartup::ProfileText(okay::hwstartup::Resolved()) + " (Help > System Information).");
+    }
 
     splashTick("Loading your settings and layouts");
     // Start empty; the New Project chooser pops up on launch (2D / 3D / Empty).
@@ -45173,6 +45230,9 @@ int main(int argc, char** argv) {
             s_playLookLocked = false;
             g_playPointerGrabbed = false;
             if (okay::platform::Default() && okay::platform::Default()->IsRelativeMouse()) { if (okay::platform::Backend* pb = okay::platform::Default()) pb->SetRelativeMouse(false); }
+            // Play hides the system pointer with ShowCursor(false) while the mouse is captured; nothing else shows it
+            // again, so give it back here (it stayed hidden after Play > Stop, or while a game text field had focus).
+            if (okay::platform::Backend* cb = okay::platform::Default()) { if (!cb->IsCursorShown()) cb->ShowCursor(true); }
         } else if (!ed.isPlaying()) {
             s_playLookLocked = false;
             g_playPointerGrabbed = false;
@@ -45184,6 +45244,9 @@ int main(int argc, char** argv) {
             // Keep the Capture mouse choice for the next Play; just free the pointer and
             // forget the last run's cursor lock.
             if (okay::platform::Default() && okay::platform::Default()->IsRelativeMouse()) { if (okay::platform::Backend* pb = okay::platform::Default()) pb->SetRelativeMouse(false); }
+            // Play hides the system pointer with ShowCursor(false) while the mouse is captured; nothing else shows it
+            // again, so give it back here (it stayed hidden after Play > Stop, or while a game text field had focus).
+            if (okay::platform::Backend* cb = okay::platform::Default()) { if (!cb->IsCursorShown()) cb->ShowCursor(true); }
             g_gameCursorReleased = false;
             if (Cursor::IsLocked() || !Cursor::visible) Cursor::Capture(false);
         }
@@ -46087,6 +46150,7 @@ int main(int argc, char** argv) {
         PollLauncherAlive();                // the launcher that started us has gone: close (the save prompt first)
         { OKAY_PROFILE("UI.UpdatePopup"); DrawUpdatePopup(ed); }
         { OKAY_PROFILE("UI.AboutPopup"); DrawAboutPopup(); }
+        { OKAY_PROFILE("UI.SystemInfo"); DrawSystemInfoWindow(ed); }
         { OKAY_PROFILE("UI.RecoveryPopup"); DrawRecoveryPopup(ed); DrawDocRecoveryPopup(ed, SignInAllowsProjects()); }
         { OKAY_PROFILE("UI.ProjectSettings"); DrawProjectSettings(ed); }
         oked::WatchEditUndo(ed);   // one undo step for every Inspector / Hierarchy field edit

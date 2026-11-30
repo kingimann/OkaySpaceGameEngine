@@ -1,14 +1,14 @@
-# 14. Visual scripting
+# 14. Visual scripting (OkayVisual)
 
 Node graphs and no-code rules: a graph of nodes with execution wires (flow) and data wires (values), the graph editor, a pin-type checker, a breakpoint debugger, and the older Actions list (trigger, conditions, steps) that now runs inside the same graph.
 Covers `engine/include/okay/VisualScript/*` (about 3.8k header lines) and `engine/src/VisualScript/*` (about 2.4k), `Components/VisualScriptComponent`, `Components/ActionList`, `Components/NoCode`, `shared/VisualScriptApp*` (the Visual Script app: the editor's Visual Script window and the program) and the Actions editors inside `editor/main.cpp`.
 Graphs are saved as `.okayvs` text (OkayVS); about 250 node types across eight node files plus generated Engine API nodes.
 
-## 14. Visual scripting
+## 14. Visual scripting (OkayVisual)
 
 ### 14.1 Graph editor
 - **System:** Visual Scripting - Makes game logic by connecting boxes (nodes) with wires instead of typing code.
-  Home: `engine/include/okay/VisualScript/`, `editor/`. Entry: `engine/include/okay/VisualScript/NodeGraph.hpp`. Also called: visual scripts, OkayVS, .okayvs, node graph, Flow Graph, blueprints.
+  Home: `engine/include/okay/VisualScript/`, `editor/`. Entry: `engine/include/okay/VisualScript/NodeGraph.hpp`. Also called: OkayVisual, visual scripts, OkayVS, .okayvs, node graph, Flow Graph, blueprints.
 - **What:** The Visual Script window (View > Editors & Tools > Visual Script): a zoomable canvas where nodes are placed from a palette, wired, commented and run live, with the runtime graph and the OkayVS file format behind it.
 - **Parts:**
   - 14.1.1 Canvas - `shared/VisualScriptAppCanvas.cpp` (the Visual Script app, 14.9) - zoom, pan, grid, box select, comment frames, minimap, Fit, drag wires; the graph checker re-runs only when what it reads changes (`VsRefreshChecks`, `VsCheckKey`: not on a node drag), `FindDef` and `VsFind` are indexes, not scans, a dropdown's choice lists are gathered once a frame per kind (`VsDrawChoice`) and the project files they list are walked at most every 2 s (`VsAssetStems`; a Play Clip / Load Scene / Play Music node walked the whole Assets folder every frame)

@@ -524,6 +524,10 @@ public:
     bool SetNativeMessageHook(NativeMessageHook hook, void* user) override { m_msgHook = hook; m_msgHookUser = user; return true; }
     bool IsRelativeMouse() override { return m_relative; }
     bool SetRelativeMouse(bool on) override {
+        // Win32's ShowCursor keeps a display counter, so only touch it when the mode really changes: a second
+        // SetRelativeMouse(true) used to hide the pointer one level deeper, and one SetRelativeMouse(false) could
+        // no longer bring it back (the pointer stayed hidden after Play > Stop in the editor).
+        if (on == m_relative) { if (on) CenterCursor(); return true; }
         m_relative = on;
         if (on) { ::ShowCursor(FALSE); CenterCursor(); } else { ::ShowCursor(TRUE); ClipCursor(nullptr); }
         return true;

@@ -4579,7 +4579,7 @@ add_test(NAME okayconsole_home COMMAND test_okayconsole_home)
 # The game library the launcher and OkayConsole share (shared/GameLibrary.cpp): scanning, export info, the history's launcher.cfg
 # keys, playtime and the library list, on a temporary folder.
 if(TARGET okay::engine)
-    add_executable(test_game_library test_game_library.cpp ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp)
+    add_executable(test_game_library test_game_library.cpp ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp ${CMAKE_SOURCE_DIR}/shared/ChatSeen.cpp)
     target_include_directories(test_game_library PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/engine/include)
     target_link_libraries(test_game_library PRIVATE okay::engine)
     target_compile_features(test_game_library PRIVATE cxx_std_17)
@@ -5942,4 +5942,25 @@ if(TARGET okayconsole_system AND NOT WIN32)
     target_link_libraries(test_okayconsole_system PRIVATE okayconsole_system)
     add_test(NAME okayconsole_system COMMAND test_okayconsole_system)
     set_tests_properties(okayconsole_system PROPERTIES TIMEOUT 60)
+endif()
+
+# OkayConsole stage 2 (console/src/Pages.hpp, docs/platform/okayconsole.md): the Friends, Messages and Store pages and the install
+# queue's rows, headless; the on-screen keyboard the console types with (shared/OnScreenKeyboard.hpp, also the editor's phone
+# keyboard's rows); and the download queue the launcher and OkayConsole share (shared/DownloadQueue.cpp, a fake fetch, threads:
+# not built for Windows).
+add_executable(test_okayconsole_pages test_okayconsole_pages.cpp)
+target_include_directories(test_okayconsole_pages PRIVATE ${CMAKE_SOURCE_DIR}/console/src ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_features(test_okayconsole_pages PRIVATE cxx_std_17)
+add_test(NAME okayconsole_pages COMMAND test_okayconsole_pages)
+add_executable(test_onscreen_keyboard test_onscreen_keyboard.cpp)
+target_include_directories(test_onscreen_keyboard PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+target_compile_features(test_onscreen_keyboard PRIVATE cxx_std_17)
+add_test(NAME onscreen_keyboard COMMAND test_onscreen_keyboard)
+if(TARGET okay::engine AND NOT WIN32)
+    add_executable(test_download_queue test_download_queue.cpp ${CMAKE_SOURCE_DIR}/shared/DownloadQueue.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
+    target_include_directories(test_download_queue PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/tools/okay-cli ${CMAKE_SOURCE_DIR}/engine/include)
+    target_link_libraries(test_download_queue PRIVATE okay::engine)
+    target_compile_features(test_download_queue PRIVATE cxx_std_17)
+    add_test(NAME download_queue COMMAND test_download_queue)
+    set_tests_properties(download_queue PROPERTIES TIMEOUT 60)
 endif()

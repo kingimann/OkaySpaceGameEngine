@@ -244,7 +244,7 @@ jobs:
               exit 1
             fi
           done
-          for f in build-win-dist/OkaySpace.exe build-win-dist/Tools/OkayEngine.exe build-win-dist/Tools/OkaySpacePlayer.exe \
+          for f in build-win-dist/OkaySpace.exe build-win-dist/OkayConsole.exe build-win-dist/Tools/OkayEngine.exe build-win-dist/Tools/OkaySpacePlayer.exe \
                    build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe build-win-dist/Tools/OkaySpaceVisualScript.exe; do
             if [ "$(head -c2 "$f" 2>/dev/null)" != "MZ" ]; then
               echo "::error title=Not a Windows program::$f is not a Windows program."

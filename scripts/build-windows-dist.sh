@@ -103,6 +103,7 @@ cmake --build "$BUILD_DIR" -j "$JOBS"
 # Keep the thing you double-click at the top and tuck the rest away:
 #
 #   OkaySpace.exe        <- the launcher (start here)
+#   OkayConsole.exe      <- OkayConsole: the fullscreen, controller-first home for a TV (the launcher starts it too)
 #   README.txt
 #   Tools/
 #     OkayEngine.exe         (the editor)
@@ -114,8 +115,11 @@ cmake --build "$BUILD_DIR" -j "$JOBS"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/Tools"
 
-# Top level: the launcher.
+# Top level: the launcher, and OkayConsole (console/: the fullscreen, controller-first home for a TV) beside it, where it finds the
+# launcher's launcher.cfg, sign-in and downloads (it starts games with Tools/OkaySpacePlayer.exe). REQUIRED, like the five below.
 cp "$BUILD_DIR/bin/OkaySpace.exe" "$OUT_DIR/"
+[ -s "$BUILD_DIR/bin/OkayConsole.exe" ] || { echo "error: $BUILD_DIR/bin/OkayConsole.exe was not built; the Windows package needs it (is OkayUI on?)" >&2; exit 1; }
+cp "$BUILD_DIR/bin/OkayConsole.exe" "$OUT_DIR/"
 
 # Tools/: the editor, the player, and the programs of their own the launcher's Create and Browser pages start: the Script Editor
 # (scripteditor/), Visual Script (visualscript/) and the Browser (browser/). All five are REQUIRED: a missing one stops the build here,
@@ -273,6 +277,7 @@ OkaySpace
 =========
 
 Double-click  OkaySpace.exe  to start (the launcher: sign in, create/play games).
+OkayConsole.exe  is the same library, friends, messages and store full screen for a TV, used with a controller.
 THIRD_PARTY_NOTICES.txt lists the parts written by others and their licences.
 
 Everything else lives in  Tools/:

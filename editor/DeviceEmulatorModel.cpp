@@ -898,19 +898,12 @@ KeyboardLayout LayoutKeyboard(float w, float h, bool tablet, float bottomInset, 
             cap(x0 + i * unit, row, 1.0f, KeyKind::Char, c, std::string(1, c));
         }
     };
-    if (!symbols) {
-        letters("qwertyuiop", 0, 0.0f);
-        letters("asdfghjkl", 1, unit * 0.5f);
-        cap(0.0f, 2, 1.5f, KeyKind::Shift, 0, "shift");
-        letters("zxcvbnm", 2, unit * 1.5f);
-        cap(unit * 8.5f, 2, 1.5f, KeyKind::Backspace, 0, "del");
-    } else {
-        letters("1234567890", 0, 0.0f);
-        letters("-/:;()$&@", 1, unit * 0.5f);
-        cap(0.0f, 2, 1.5f, KeyKind::Shift, 0, "shift");
-        letters(".,?!'\"#", 2, unit * 1.5f);
-        cap(unit * 8.5f, 2, 1.5f, KeyKind::Backspace, 0, "del");
-    }
+    // The rows are the shared keyboard's (shared/OnScreenKeyboard.hpp KeyRowChars): letters, or digits and symbols.
+    letters(okaykb::KeyRowChars(symbols, 0), 0, 0.0f);
+    letters(okaykb::KeyRowChars(symbols, 1), 1, unit * 0.5f);
+    cap(0.0f, 2, 1.5f, KeyKind::Shift, 0, "shift");
+    letters(okaykb::KeyRowChars(symbols, 2), 2, unit * 1.5f);
+    cap(unit * 8.5f, 2, 1.5f, KeyKind::Backspace, 0, "del");
     cap(0.0f, 3, 1.5f, KeyKind::Symbols, 0, symbols ? "ABC" : "123");
     cap(unit * 1.5f, 3, 1.0f, KeyKind::Hide, 0, "hide");
     cap(unit * 2.5f, 3, 5.0f, KeyKind::Space, ' ', "space");

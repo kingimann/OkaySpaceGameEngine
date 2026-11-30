@@ -30,8 +30,8 @@ namespace L = okay::launcherlayout;
 // ---- What is on the screen -------------------------------------------------------------------------------------------
 
 enum class Section : int { Home, Library, Store, Friends, Messages, Settings, Count };
-/// Store, Friends and Messages are stage 2 (the launcher's data code moves into the shared library first): their pages say so.
-inline bool SectionIsPlaceholder(Section s) { return s == Section::Store || s == Section::Friends || s == Section::Messages; }
+/// Store, Friends and Messages are pages of their own (console/src/Pages.hpp): the presses go to them (Cmd::Page).
+inline bool SectionIsPage(Section s) { return s == Section::Store || s == Section::Friends || s == Section::Messages; }
 inline const char* SectionName(Section s) {
     switch (s) {
         case Section::Home: return "Home";
@@ -101,10 +101,12 @@ struct Input {
 };
 
 /// What the host should do after a press. Moved / Section only say the picture changed.
-enum class Cmd : int { None, Moved, Section, Primary, OpenOptions, Option, Card, Leave, Sort, Filter, Setting, Power };
+/// Page: the focus is in a page section (Store, Friends, Messages) and `input` is for that page (console/src/Pages.hpp).
+enum class Cmd : int { None, Moved, Section, Primary, OpenOptions, Option, Card, Leave, Sort, Filter, Setting, Power, Page };
 struct Command {
     Cmd cmd = Cmd::None; int tile = -1, option = -1, card = -1;
     std::string setting;   ///< Cmd::Setting: the row's key
+    Input input;           ///< Cmd::Page: the presses for the page
     Command() = default;
     explicit Command(Cmd c, int t = -1, int o = -1, int k = -1) : cmd(c), tile(t), option(o), card(k) {}
 };
@@ -212,6 +214,10 @@ public:
         section_ = s; FixRow();
     }
     void FocusTab() { row_ = Row::Tabs; autoRow_ = false; }
+    /// A page's body has the focus (it came down from the tabs, or the host opened it).
+    void FocusPage(Section s) { if (SectionIsPage(s)) { section_ = s; row_ = Row::Tiles; autoRow_ = false; } }
+    /// B on a page's first column: back to Home.
+    void GoHome() { section_ = Section::Home; row_ = Row::Tiles; FixRow(); }
     void FocusTile(int i) {
         const auto& v = tiles_[(int)section_];
         if (i < 0 || i >= (int)v.size()) return;
@@ -232,6 +238,7 @@ public:
         if (in.escape) { OpenMenu(); return Command{Cmd::Moved}; }   // Escape opens the menu (Return to desktop is in it)
         if (in.menu) { OpenMenu(); return Command{Cmd::Moved}; }
         if (in.prevTab || in.nextTab) { StepSection(in.nextTab ? 1 : -1); return Command{Cmd::Section}; }
+        if (SectionIsPage(section_) && row_ != Row::Tabs) { Command c{Cmd::Page}; c.input = in; return c; }
         if (in.options) {
             if (FocusedTile() && (row_ == Row::Tiles || row_ == Row::Actions)) return Command{Cmd::OpenOptions, TileIndex()};
             return {};
@@ -252,7 +259,7 @@ public:
         const Tile* t = FocusedTile();
         switch (row_) {
             case Row::Tabs:
-                if (t || (section_ == Section::Settings && !settings_.empty())) { row_ = Row::Tiles; return Command{Cmd::Moved}; }
+                if (t || SectionIsPage(section_) || (section_ == Section::Settings && !settings_.empty())) { row_ = Row::Tiles; return Command{Cmd::Moved}; }
                 return {};
             case Row::Tiles: return t && ActionPressable(t->action) ? Command{Cmd::Primary, TileIndex()} : Command{};
             case Row::Actions:
@@ -268,7 +275,7 @@ private:
     static constexpr int kSections = (int)Section::Count;
     static Input Accept() { Input i; i.accept = true; return i; }
     int OverlayCount() const { return overlay_ == Overlay::Menu ? (int)MenuItem::Count : (int)options_.size(); }
-    bool HasTiles() const { return section_ == Section::Settings ? !settings_.empty() : !tiles_[(int)section_].empty(); }
+    bool HasTiles() const { return SectionIsPage(section_) || (section_ == Section::Settings ? !settings_.empty() : !tiles_[(int)section_].empty()); }
     bool HasCards() const { return !cards_[(int)section_].empty(); }
     bool HasActions() const { return FocusedTile() && FocusedTile()->action != TileAction::None; }   // a tile with no buttons (a friend) has no button row
     void SetTile(int i) {

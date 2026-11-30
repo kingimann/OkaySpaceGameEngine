@@ -196,6 +196,26 @@ BOOL WINAPI SystemTimeToFileTime(const SystemTime* st, void* ft) {
     return 1;
 }
 
+// FileTimeToLocalFileTime / LocalFileTimeToFileTime: as Microsoft documents, with the zone's offset now (daylight time
+// included), not the offset at the given date.
+int64_t OffsetNow100ns() {
+    tzset();
+    const time_t now = std::time(nullptr);
+    struct tm parts;
+    localtime_r(&now, &parts);
+    return static_cast<int64_t>(parts.tm_gmtoff) * 10000000LL;
+}
+BOOL WINAPI FileTimeToLocalFileTime(const void* utc, void* local) {
+    if (!utc || !local) return Fail(kErrorInvalidParameter);
+    PutFileTime(local, static_cast<uint64_t>(static_cast<int64_t>(ReadFileTime(utc)) + OffsetNow100ns()));
+    return 1;
+}
+BOOL WINAPI LocalFileTimeToFileTime(const void* local, void* utc) {
+    if (!local || !utc) return Fail(kErrorInvalidParameter);
+    PutFileTime(utc, static_cast<uint64_t>(static_cast<int64_t>(ReadFileTime(local)) - OffsetNow100ns()));
+    return 1;
+}
+
 // TIME_ZONE_INFORMATION: Bias, StandardName[32], StandardDate, StandardBias, DaylightName[32], DaylightDate,
 // DaylightBias (172 bytes). A zone without daylight time answers TIME_ZONE_ID_UNKNOWN (0); else STANDARD (1) or
 // DAYLIGHT (2) for now. The daylight dates are left zero: okay-winrun does not know the rules of the zone.
@@ -385,6 +405,38 @@ BOOL WINAPI SetEndOfFile(HANDLE h) {
     return 1;
 }
 
+// GetFileTime / SetFileTime (Microsoft's documentation): creation, last-access and last-write FILETIMEs of an open
+// file. A null pointer leaves that time alone, as does 0xFFFFFFFF'FFFFFFFF (which only stops later updates on Windows).
+// Linux keeps no creation time to set: it is accepted and not stored (GetFileTime reports the status-change time).
+BOOL WINAPI GetFileTime(HANDLE h, void* creation, void* access, void* write) {
+    const int fd = FdOrFail(h);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0) return FailErrno();
+    if (creation) PutFileTime(creation, FileTimeOf(st.st_ctim));
+    if (access) PutFileTime(access, FileTimeOf(st.st_atim));
+    if (write) PutFileTime(write, FileTimeOf(st.st_mtim));
+    return 1;
+}
+BOOL WINAPI SetFileTime(HANDLE h, const void* /*creation*/, const void* access, const void* write) {
+    const int fd = FdOrFail(h);
+    if (fd < 0) return 0;
+    struct timespec times[2];
+    const void* given[2] = {access, write};
+    for (int i = 0; i < 2; ++i) {
+        times[i].tv_sec = 0;
+        times[i].tv_nsec = UTIME_OMIT;
+        if (!given[i]) continue;
+        const uint64_t ft = ReadFileTime(given[i]);
+        if (ft == 0xFFFFFFFFFFFFFFFFull) continue;
+        const int64_t t = static_cast<int64_t>(ft) - kUnixEpochIn1601;
+        times[i].tv_sec = static_cast<time_t>(t >= 0 ? t / 10000000LL : (t - 9999999) / 10000000LL);
+        times[i].tv_nsec = static_cast<long>((t - static_cast<int64_t>(times[i].tv_sec) * 10000000LL) * 100);
+    }
+    if (futimens(fd, times) != 0) return FailErrno();
+    return 1;
+}
+
 BOOL WINAPI FlushFileBuffers(HANDLE h) {
     const int fd = FdOrFail(h);
     if (fd < 0) return 0;
@@ -477,6 +529,35 @@ BOOL WINAPI GetFileAttributesExW(const wchar* name, int level, void* out) {
     std::memcpy(p + 32, &lo, 4);
     return 1;
 }
+// CompareFileTime: -1, 0 or 1 as the first FILETIME (low then high 32 bits) is earlier, the same or later.
+int32_t WINAPI CompareFileTime(const uint32_t* a, const uint32_t* b) {
+    if (!a || !b) return 0;
+    const uint64_t x = (static_cast<uint64_t>(a[1]) << 32) | a[0], y = (static_cast<uint64_t>(b[1]) << 32) | b[0];
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+// SetFileAttributesW / A: FILE_ATTRIBUTE_READONLY (1) takes the write permissions away, its absence gives the owner
+// write permission back; the other attributes (hidden, system, archive, ...) have no Linux meaning and are accepted.
+BOOL SetAttributesUtf8(const std::string& path, DWORD attrs) {
+    struct stat st;
+    if (!StatOrFail(path, st)) return 0;
+    mode_t mode = st.st_mode & 07777;
+    mode = (attrs & 0x1) ? (mode & ~static_cast<mode_t>(0222)) : (mode | S_IWUSR);
+    if (chmod(path.c_str(), mode) != 0) return FailErrno();
+    return 1;
+}
+BOOL WINAPI SetFileAttributesW(const wchar* name, DWORD attrs) {
+    if (!name) return Fail(kErrorInvalidParameter);
+    return SetAttributesUtf8(LinuxPathFromWide(name), attrs);
+}
+BOOL WINAPI SetFileAttributesA(const char* name, DWORD attrs) {
+    if (!name) return Fail(kErrorInvalidParameter);
+    return SetAttributesUtf8(LinuxPathFromAnsi(name), attrs);
+}
+BOOL WINAPI GetFileAttributesExA(const char* name, int level, void* out) {
+    if (!name) return Fail(kErrorInvalidParameter);
+    const std::u16string w = Utf8ToUtf16(name);
+    return GetFileAttributesExW(w.c_str(), level, out);
+}
 
 // BY_HANDLE_FILE_INFORMATION (52 bytes): attributes, three FILETIMEs, volume serial number, size high/low, number of
 // links, file index high/low (the Linux inode number).
@@ -538,6 +619,68 @@ BOOL WINAPI MoveFileExW(const wchar* from, const wchar* to, DWORD flags) {
     return MoveUtf8(LinuxPathFromWide(from), LinuxPathFromWide(to), flags);
 }
 BOOL WINAPI MoveFileW(const wchar* from, const wchar* to) { return MoveFileExW(from, to, 0); }
+
+// CopyFile / CopyFileEx (Microsoft's documentation): the contents, the permissions and the last-write time; with
+// failIfExists (COPY_FILE_FAIL_IF_EXISTS) an existing target fails with ERROR_FILE_EXISTS, else it is replaced. A folder
+// cannot be copied (ERROR_ACCESS_DENIED). CopyFileEx's progress routine is never called and its cancel flag not read.
+BOOL CopyUtf8(const std::string& from, const std::string& to, bool failIfExists) {
+    struct stat st;
+    if (!StatOrFail(from, st)) return 0;
+    if (S_ISDIR(st.st_mode)) return Fail(kErrorAccessDenied);
+    const int in = open(from.c_str(), O_RDONLY | O_CLOEXEC);
+    if (in < 0) return FailErrno();
+    const int out = open(to.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | (failIfExists ? O_EXCL : O_TRUNC), st.st_mode & 0777);
+    if (out < 0) {
+        const int e = errno;
+        close(in);
+        if (e == EEXIST) return Fail(kErrorFileExists);
+        errno = e;
+        return FailErrno();
+    }
+    char buf[65536];
+    bool ok = true;
+    for (;;) {
+        const ssize_t n = read(in, buf, sizeof buf);
+        if (n == 0) break;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        for (ssize_t done = 0; done < n;) {
+            const ssize_t w = write(out, buf + done, static_cast<size_t>(n - done));
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) { ok = false; break; }
+            done += w;
+        }
+        if (!ok) break;
+    }
+    const int e = errno;
+    if (ok) {
+        const struct timespec times[2] = {st.st_atim, st.st_mtim};
+        futimens(out, times);
+        fchmod(out, st.st_mode & 0777);
+    }
+    close(in);
+    if (close(out) != 0) ok = false;
+    if (!ok) {
+        errno = e;
+        return FailErrno();
+    }
+    return 1;
+}
+BOOL WINAPI CopyFileW(const wchar* from, const wchar* to, BOOL failIfExists) {
+    if (!from || !to) return Fail(kErrorInvalidParameter);
+    return CopyUtf8(LinuxPathFromWide(from), LinuxPathFromWide(to), failIfExists != 0);
+}
+BOOL WINAPI CopyFileA(const char* from, const char* to, BOOL failIfExists) {
+    if (!from || !to) return Fail(kErrorInvalidParameter);
+    return CopyUtf8(LinuxPathFromAnsi(from), LinuxPathFromAnsi(to), failIfExists != 0);
+}
+BOOL WINAPI CopyFileExW(const wchar* from, const wchar* to, void* /*progress*/, void* /*data*/, BOOL* /*cancel*/, DWORD flags) {
+    if (!from || !to) return Fail(kErrorInvalidParameter);
+    return CopyUtf8(LinuxPathFromWide(from), LinuxPathFromWide(to), (flags & 0x1) != 0);
+}
 
 BOOL WINAPI CreateHardLinkW(const wchar* newName, const wchar* existing, void* /*security*/) {
     if (!newName || !existing) return Fail(kErrorInvalidParameter);
@@ -1119,8 +1262,12 @@ const Export kFiles[] = {
     X("FlushFileBuffers", &FlushFileBuffers), X("GetFileSizeEx", &GetFileSizeEx), X("GetFileSize", &GetFileSize),
     X("GetFileType", &GetFileType), X("GetFileAttributesW", &GetFileAttributesW),
     X("GetFileAttributesA", &GetFileAttributesA), X("GetFileAttributesExW", &GetFileAttributesExW),
+    X("GetFileAttributesExA", &GetFileAttributesExA), X("CompareFileTime", &CompareFileTime), X("GetFileTime", &GetFileTime),
+    X("SetFileTime", &SetFileTime), X("SetFileAttributesW", &SetFileAttributesW), X("SetFileAttributesA", &SetFileAttributesA),
+    X("FileTimeToLocalFileTime", &FileTimeToLocalFileTime), X("LocalFileTimeToFileTime", &LocalFileTimeToFileTime),
     X("GetFileInformationByHandle", &GetFileInformationByHandle), X("DeleteFileW", &DeleteFileW),
     X("DeleteFileA", &DeleteFileA), X("MoveFileExW", &MoveFileExW), X("MoveFileW", &MoveFileW),
+    X("CopyFileW", &CopyFileW), X("CopyFileA", &CopyFileA), X("CopyFileExW", &CopyFileExW),
     X("CreateHardLinkW", &CreateHardLinkW), X("CreateDirectoryW", &CreateDirectoryW),
     X("CreateDirectoryA", &CreateDirectoryA),
     X("RemoveDirectoryW", &RemoveDirectoryW), X("GetFullPathNameW", &GetFullPathNameW),

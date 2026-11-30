@@ -45164,7 +45164,7 @@ int main(int argc, char** argv) {
                 down |= side;
                 pressed |= side & ~s_prevSide;
                 s_prevSide = side;
-                const unsigned mask = okay::GameViewButtons(down, pressed, overGame, s_heldFromGame);
+                unsigned mask = okay::GameViewButtons(down, pressed, overGame, s_heldFromGame);   // (not const: DevEmuFeedPointer may change the buttons)
                 if (confined) {
                     if (rx < 0.0f) rx = 0.0f;
                     if (ry < 0.0f) ry = 0.0f;

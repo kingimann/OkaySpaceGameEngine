@@ -489,8 +489,8 @@ OkayInput code that reaches other programs.** It is off by default and only the 
 | Test tool `okay-input-cli --map <profile> [--virtual-output] [--replay <capture>] [--seconds N] [--quiet]`, `--keys`: runs a profile on the controllers plugged in (through `okay::platform`) or a capture, and prints every event with the time. Without the flag it is a dry run (no hooks, nothing sent). The Linux build always uses the fake sink. Ctrl+C (and Ctrl+Break) ends it and releases everything. Shipped in the Windows release's `Tools/` folder | `tools/okay-input-cli/`, `scripts/build-windows-dist.sh` | Built; tested on Linux (`okay_input_cli_replay`); the MinGW build ran under Wine with a capture |
 | A probe of the real Windows path: hooks start, our key and mouse move come back to our hooks as ours, another program's injected key is counted apart and not swallowed, Ctrl+Alt+Pause (injected without our tag) turns output off from the hook and everything is released, hooks stop | `okayinput/tests/win32_virtual_output_probe.cpp`, `okayinput/tests/run_win32_probe.sh` (MinGW, then Wine with its own prefix) | 15 of 15 passed under Wine (not a ctest: it sends input to the desktop it runs on) |
 
-What was run: `virtual_output_pure` (257 checks), `okay_input_cli_replay`, `okay_input_alone`, `okay_input_no_engine` on
-Linux; the same pure test built with MinGW and run under Wine (257 checks); the probe and the CLI under Wine
+What was run: `virtual_output_pure` (258 checks), `okay_input_cli_replay`, `okay_input_alone`, `okay_input_no_engine` on
+Linux; the same pure test built with MinGW and run under Wine (258 checks); the probe and the CLI under Wine
 (`run_win32_probe.sh`). MinGW `-Wall -Wextra` compiles every new file without a warning.
 
 Unverified: **nothing ran on real Windows.** Wine is not Windows: under Wine no real keyboard was pressed, so the
@@ -500,7 +500,8 @@ capture drove the CLI).
 
 Honest limits (also section 9): injected input is visible to every program and marked injected; games with anti-cheat
 may ignore, block or flag it; it does not reach a program running as administrator (UIPI): no elevation, no UIAccess, no
-driver, no system setting changed. Letters are sent by position (a US layout's places). When the CLI's own console has
+driver, no system setting changed. Letters are sent by position (a US layout's places). A symbol that needs Shift ('!', '|')
+is not a key of its own and is not sent. When the CLI's own console has
 focus, Ctrl+Alt+Pause can also reach the console as Ctrl+Break; the CLI treats that as "stop" and releases everything.
 
 Not done: the wheel has no `.okayremap` line yet (the sink and the controller send it; nothing in a profile asks for it);

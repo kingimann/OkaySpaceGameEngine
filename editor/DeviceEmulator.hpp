@@ -20,6 +20,9 @@ bool DevEmuActive();                                   // a device is picked
 const okay::devemu::DeviceSpec* DevEmuDevice();        // the picked device (null: off)
 okay::devemu::Orientation DevEmuOrientation();
 void DevEmuScreenPixels(int& w, int& h);              // the picked device's screen as it is turned (0 x 0: off)
+/// A number that grows whenever the picked device, its orientation or the safe-area insets the game sees change (the UI editor
+/// and the game UI tools re-lay-out when it moves). Starts at 0.
+int DevEmuGeneration();
 /// The old editor-wide keys of okay_settings.txt (gamedevice, gamedevice2, gamedeviceland, gamesafearea): true when `key`
 /// was one. A project's own file, once loaded, wins over them.
 bool DevEmuLoadLegacySetting(const std::string& key, int value);

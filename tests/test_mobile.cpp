@@ -149,6 +149,7 @@ static void ServiceTests() {
     CHECK(!m::KeepScreenOn(true) && m::KeepScreenOnWanted() && m::Desktop().keepScreenOn);
     CHECK(!m::ShareText("hi", "subj") && m::Desktop().shares.size() == 1 && m::Desktop().shares[0].second == "subj");
     CHECK(!m::OpenAppSettings() && m::Desktop().settingsOpened == 1);
+    CHECK(!m::ShowKeyboard() && m::KeyboardWanted() && m::Desktop().keyboardVisible && !m::HideKeyboard() && !m::KeyboardWanted());
     CHECK(m::AllowedOrientations() == m::kOrientSensor);
     CHECK(!m::LockOrientation(m::Orientation::LandscapeLeft) && m::AllowedOrientations() == m::kOrientLandscapeLeft);
     CHECK(!m::SetAllowedOrientations(0) && m::AllowedOrientations() == m::kOrientLandscapeLeft);   // empty refused
@@ -368,7 +369,8 @@ static void ScriptTests() {
     m::ResetSession(); device::Reset();
     for (const char* n : {"device_vibrate", "device_vibrate_pattern", "device_permission", "device_request_permission", "device_lock_orientation",
                           "device_allow_orientations", "device_keep_screen_on", "device_open_app_settings", "device_share_text", "thermal_state",
-                          "low_power_mode", "device_tier", "device_model", "device_kind", "device_permission_rationale"}) {
+                          "low_power_mode", "device_tier", "device_model", "device_kind", "device_permission_rationale",
+                          "device_show_keyboard", "device_hide_keyboard"}) {
         const ScriptApiEntry* e = FindScriptApi(n);
         CHECK(e != nullptr && e && e->typedType == "Device");
     }

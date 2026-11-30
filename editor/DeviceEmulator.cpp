@@ -113,6 +113,8 @@ okay::platform::AppRunState s_run;              // what the game loop does with 
 mo::PowerDecision s_power;                      // the battery rule's answer this frame
 double s_lastInputAt = 0.0;
 int s_appliedQuality = -1;
+int s_generation = 0;                           // DevEmuGeneration: device, orientation or insets changed
+okay::UISafeInsetFractions s_lastInsets;
 
 void LogEvent(const std::string& line) {
     s_log.push_back(line);
@@ -128,7 +130,15 @@ std::string PatternText(const mo::Vibration& v) {
 
 // The simulated phone's answers: everything is possible, and every request shows in the event log.
 struct SimServices : mo::DesktopServices {
-    SimServices() { name = "simulator"; asksPermissions = true; canVibrate = canRotate = canKeepScreenOn = canOpenSettings = canShare = true; }
+    SimServices() { name = "simulator"; asksPermissions = true; hasKeyboard = true; canVibrate = canRotate = canKeepScreenOn = canOpenSettings = canShare = true; }
+    // The game's Show / HideKeyboard: the simulated keyboard opens or closes (as if a text field had the focus).
+    bool SetKeyboardVisible(bool visible) override {
+        mo::DesktopServices::SetKeyboardVisible(visible);
+        s_kbPinned = visible;
+        if (visible) s_kbHidden = false;
+        LogEvent(visible ? "show the on-screen keyboard" : "hide the on-screen keyboard");
+        return true;
+    }
     bool Vibrate(const mo::Vibration& v) override {
         mo::DesktopServices::Vibrate(v);
         if (v.pattern.empty()) return false;
@@ -260,6 +270,7 @@ void Turn(dm::Orientation to) {
     DevEmuSave();
     // As a phone's system: the screen turned, and its safe area changed with it (ApplyScreenReport writes the device table's insets
     // for the new orientation into UISafeInsets this frame).
+    ++s_generation;
     RaisePlatformEvent(okay::platform::EventType::OrientationChanged, (int)to);
     RaisePlatformEvent(okay::platform::EventType::SafeAreaChanged);
     LogEvent(std::string("turned to ") + dm::OrientationName(to));
@@ -277,6 +288,7 @@ void TurnNext(bool clockwise) {
 
 void PickDevice(const std::string& id) {
     s_set.device = id;
+    ++s_generation;
     if (const dm::DeviceSpec* d = Device(); d && !Allowed(*d, s_set.orientation)) s_set.orientation = dm::Orientation::Portrait;
     s_pan = {};
     s_life.Reset();
@@ -932,6 +944,7 @@ float MonitorPpi() {
 
 // ---- the device and its settings ----
 bool DevEmuActive() { return Device() != nullptr; }
+int DevEmuGeneration() { return s_generation; }
 const dm::DeviceSpec* DevEmuDevice() { return Device(); }
 dm::Orientation DevEmuOrientation() { return s_set.orientation; }
 void DevEmuScreenPixels(int& w, int& h) {
@@ -1385,6 +1398,10 @@ void DevEmuPublish(bool playing, okay::Scene* scene) {
     s_wasPlaying = playing;
     if (s_rec.IsOpen() && Now() - s_recStart > 300.0) StopRecording();
     if (!d) s_placed = false;
+    {   // the insets the game sees changed (a keyboard, the safe-area switch, another device): one more generation
+        const okay::UISafeInsetFractions& f = okay::UISafeInsets();
+        if (f.left != s_lastInsets.left || f.top != s_lastInsets.top || f.right != s_lastInsets.right || f.bottom != s_lastInsets.bottom) { s_lastInsets = f; ++s_generation; }
+    }
     s_wasActive = active;
     ApplyNetwork();
 }

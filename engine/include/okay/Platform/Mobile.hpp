@@ -123,6 +123,9 @@ public:
     virtual bool OpenAppSettings() { return false; }
     /// The system share sheet with `text` (and `subject` where the target uses one, such as e-mail).
     virtual bool ShareText(const std::string& text, const std::string& subject) { (void)text; (void)subject; return false; }
+    /// Show (true) or hide (false) the on-screen keyboard for a text field (Android InputMethodManager.showSoftInput /
+    /// hideSoftInputFromWindow, iOS becomeFirstResponder / resignFirstResponder). False when there is none (a desktop).
+    virtual bool SetKeyboardVisible(bool visible) { (void)visible; return false; }
 };
 
 /// The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
@@ -139,8 +142,12 @@ public:
     bool SetKeepScreenOn(bool on) override;
     bool OpenAppSettings() override { ++settingsOpened; return canOpenSettings; }
     bool ShareText(const std::string& text, const std::string& subject) override;
+    bool SetKeyboardVisible(bool visible) override { keyboardVisible = visible; ++keyboardCalls; return hasKeyboard; }
 
     std::string name = "desktop";
+    bool hasKeyboard = false;                   ///< an on-screen keyboard exists (the simulator: yes)
+    bool keyboardVisible = false;
+    int keyboardCalls = 0;
     // What the "device" can do. Desktop: no motor, the orientation does not turn, no screen lock to hold off, no share sheet.
     bool canVibrate = false, canRotate = false, canKeepScreenOn = false, canOpenSettings = false, canShare = false;
     /// False (a desktop): every permission reads Granted. True (the simulator): NotDetermined until asked, then `answers`.
@@ -206,6 +213,11 @@ bool KeepScreenOn(bool on);
 bool KeepScreenOnWanted();   ///< what the game asked for last (whether or not the platform could)
 bool OpenAppSettings();
 bool ShareText(const std::string& text, const std::string& subject = std::string());
+/// The on-screen keyboard for a text field (the UI's input fields call these). False when the platform has none (a desktop, where
+/// the physical keyboard types).
+bool ShowKeyboard();
+bool HideKeyboard();
+bool KeyboardWanted();   ///< what was asked last
 
 /// Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
 /// on_application_pause(true) once; AppResumed clears it and posts on_application_pause(false); AppLowMemory posts on_low_memory;

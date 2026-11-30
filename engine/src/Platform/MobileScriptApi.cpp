@@ -93,6 +93,10 @@ void AddMobileScriptApi(std::vector<ScriptApiEntry>& out) {
     share.typedMinParams = 1;
     out.push_back(std::move(share));
 
+    out.push_back(Entry("device_show_keyboard", "ShowKeyboard", K::Function, {}, T::Bool,
+        [](GameObject*, Args&) { return V(ShowKeyboard()); }, "Show the on-screen keyboard (a text field does this itself). False when there is none (a desktop)."));
+    out.push_back(Entry("device_hide_keyboard", "HideKeyboard", K::Function, {}, T::Bool,
+        [](GameObject*, Args&) { return V(HideKeyboard()); }, "Hide the on-screen keyboard."));
     out.push_back(Entry("thermal_state", "thermalState", K::StaticProperty, {}, T::String,
         [](GameObject*, Args&) { return V(std::string(hw::ThermalStateName(Thermal()))); },
         "How hot the device is: \"nominal\", \"fair\", \"serious\" or \"critical\" (always nominal on a desktop)."));

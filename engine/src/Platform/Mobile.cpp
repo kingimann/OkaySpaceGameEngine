@@ -159,7 +159,7 @@ bool DesktopServices::SetAllowedOrientations(std::uint32_t mask) { allowedOrient
 bool DesktopServices::SetKeepScreenOn(bool on) { keepScreenOn = on; return canKeepScreenOn; }
 bool DesktopServices::ShareText(const std::string& text, const std::string& subject) { shares.emplace_back(text, subject); return canShare; }
 void DesktopServices::ResetLogs() {
-    vibrations.clear(); shares.clear(); cancelCount = 0; settingsOpened = 0; keepScreenOn = false; allowedOrientations = kOrientAll;
+    vibrations.clear(); shares.clear(); cancelCount = 0; keyboardVisible = false; keyboardCalls = 0; settingsOpened = 0; keepScreenOn = false; allowedOrientations = kOrientAll;
     for (int i = 0; i < (int)Permission::Count; ++i) { asked[i] = false; status[i] = PermissionStatus::NotDetermined; }
 }
 
@@ -169,6 +169,7 @@ struct State {
     Services* installed = nullptr;
     std::uint32_t allowed = kOrientSensor;
     bool keepScreenOn = false;
+    bool keyboard = false;
     std::string rationale[(int)Permission::Count];
     PermissionStatus results[(int)Permission::Count] = {};
 };
@@ -217,6 +218,9 @@ bool KeepScreenOn(bool on) { S().keepScreenOn = on; return ActiveServices().SetK
 bool KeepScreenOnWanted() { return S().keepScreenOn; }
 bool OpenAppSettings() { return ActiveServices().OpenAppSettings(); }
 bool ShareText(const std::string& text, const std::string& subject) { return ActiveServices().ShareText(text, subject); }
+bool ShowKeyboard() { S().keyboard = true; return ActiveServices().SetKeyboardVisible(true); }
+bool HideKeyboard() { S().keyboard = false; return ActiveServices().SetKeyboardVisible(false); }
+bool KeyboardWanted() { return S().keyboard; }
 
 bool OnPlatformEvent(const platform::Event& e) {
     using ET = platform::EventType;
@@ -248,6 +252,7 @@ void ResetSession() {
     State& s = S();
     s.allowed = kOrientSensor;
     s.keepScreenOn = false;
+    s.keyboard = false;
     for (int i = 0; i < (int)Permission::Count; ++i) { s.rationale[i].clear(); s.results[i] = PermissionStatus::NotDetermined; }
     Desktop().ResetLogs();
 }

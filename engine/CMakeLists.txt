@@ -161,8 +161,10 @@ add_library(okay_engine
     src/Render/RHI/SoftwareDevice.cpp
     src/Render/RHI/GLDevice.cpp
     src/Render/RHI/D3D11Device.cpp
+    src/Render/RHI/MslCheck.cpp
     src/Render/RHI/SurfaceShader.cpp
     src/Render/RHI/BloomPass.cpp
+    src/Render/RHI/PixelBlit.cpp
     src/Render/D3D11Renderer.cpp
     src/Render/D3D12Renderer.cpp
     src/Scene/Component.cpp

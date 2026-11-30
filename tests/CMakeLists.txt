@@ -5778,3 +5778,16 @@ add_executable(test_editor_preview_framing test_editor_preview_framing.cpp)   # 
 target_include_directories(test_editor_preview_framing PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 target_link_libraries(test_editor_preview_framing PRIVATE okay::engine)
 add_test(NAME editor_preview_framing COMMAND test_editor_preview_framing)
+
+# OkayShader's MSL emitter and the RHI's MSL checks (golden text + our structural check; Apple's compiler is not here).
+add_executable(test_okayshader_msl test_okayshader_msl.cpp)
+target_link_libraries(test_okayshader_msl PRIVATE okay::engine)
+target_compile_definitions(test_okayshader_msl PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME okayshader_msl COMMAND test_okayshader_msl)
+# The Metal RHI backend's Apple-free tables (MetalTables.hpp); MetalDevice.mm itself is written, not compiled (no Mac).
+add_executable(test_rhi_metal_tables test_rhi_metal_tables.cpp)
+target_link_libraries(test_rhi_metal_tables PRIVATE okay::engine)
+add_test(NAME rhi_metal_tables COMMAND test_rhi_metal_tables)
+add_executable(test_rhi_pixel_blit test_rhi_pixel_blit.cpp)
+target_link_libraries(test_rhi_pixel_blit PRIVATE okay::engine)
+add_test(NAME rhi_pixel_blit COMMAND test_rhi_pixel_blit)

@@ -9,6 +9,7 @@
 #include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Core/Subtitles.hpp"
+#include "okay/Scene/SceneDeviceEvents.hpp"   // ForEachScriptedObject: the scene-wide script fan-out
 #include "okay/Core/Time.hpp"
 #include "okay/Input/Input.hpp"
 #include "okay/Scene/GameObject.hpp"
@@ -262,10 +263,7 @@ void SequencePlayer::Deliver(const char* scriptEvent, const char* vsEntry, const
     const std::vector<vs::VsValue> args{vs::VsValue(name)};
     std::string key = name;
     for (char& c : key) if (c == ' ' || c == '\t') c = '_';   // entry names are one token
-    const auto& objs = s->Objects();
-    for (std::size_t i = 0; i < objs.size(); ++i) {         // by index: a handler may create objects
-        GameObject* go = objs[i].get();
-        if (!go || go->IsDestroyed() || !ScriptsRun(go)) continue;
+    ForEachScriptedObject(*s, [&](GameObject* go) {          // by index: a handler may create objects
         for (auto* sc : go->GetComponents<ScriptComponent>())
             if (sc->VM()) sc->VM()->CallEventArgs(scriptEvent, args);
         if (vsEntry)
@@ -274,7 +272,7 @@ void SequencePlayer::Deliver(const char* scriptEvent, const char* vsEntry, const
                 vc->RaiseEvent(vsEntry, nullptr, name);
             }
         for (auto* al : go->GetComponents<ActionList>()) al->ReceiveMessage(name);
-    }
+    });
     s_lastEvent.clear();
 }
 

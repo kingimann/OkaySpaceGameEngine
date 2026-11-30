@@ -2,7 +2,9 @@
 """Runs the engine's Windows unit tests (a MinGW CMake build) under okay-winrun and, when given, under Wine, and
 compares them: a developer check of okay-winrun (docs/platform/okay_winrun.md, "Engine unit tests").
 
-Usage: engine_ctest.py BUILD_DIR OKAY_WINRUN [--wine WINE] [--only REGEX] [--skip REGEX] [--keep] [--out FILE]
+Usage: engine_ctest.py BUILD_DIR OKAY_WINRUN [--wine WINE] [--only REGEX] [--skip REGEX] [--from N] [--count N]
+                      [--skip-listed TSV] [--keep]
+                      [--out FILE]
 
 BUILD_DIR is a MinGW cross build of the engine with OKAY_BUILD_TESTS=ON (see the doc for the cmake line). The test
 list comes from its CTestTestfile.cmake files (the test name, the program, its arguments, WORKING_DIRECTORY and
@@ -30,7 +32,8 @@ def cmake_args(text):
 
 def read_tests(build):
     tests, props = [], {}
-    for dirpath, _, files in os.walk(build):
+    for dirpath, dirs, files in os.walk(build):
+        dirs.sort()  # the same order on every machine
         if "CTestTestfile.cmake" not in files or "_deps" in dirpath:
             continue
         for line in open(os.path.join(dirpath, "CTestTestfile.cmake"), encoding="utf-8", errors="replace"):
@@ -63,7 +66,14 @@ def winpath(s):
 
 
 def normalise(out):
-    return re.sub(rb"[0-9]+(\.[0-9]+)? ?(ms|s|us)\b", b"T", out)
+    """What is left out of the comparison: timings, local port numbers (each run gets its own from the system) and the
+    temporary folder (Wine's prefix has its own, C:\\users\\NAME\\Temp; okay-winrun's is the Linux one, Z:\\tmp)."""
+    out = re.sub(rb"[0-9]+(\.[0-9]+)? ?(ms|s|us)\b", b"T", out)
+    out = re.sub(rb"(127\.0\.0\.1|localhost|\[::1\]):[0-9]+", rb"\1:PORT", out)
+    out = re.sub(rb"\b(UDP|TCP|port) [0-9]{4,5}\b", rb"\1 PORT", out)
+    out = re.sub(rb"(?i)C:[\\/]users[\\/][^\\/\s]+[\\/]Temp", b"TEMP", out)
+    out = re.sub(rb"(?i)Z:[\\/]tmp", b"TEMP", out)
+    return out
 
 
 def run(runner, t, timeout):
@@ -83,6 +93,20 @@ def run(runner, t, timeout):
     return rc, time.time() - start, out, err
 
 
+def recompare(a):
+    """Rewrites --out's "same output" column from the outputs saved in --logs (after a change to normalise())."""
+    lines = []
+    for line in open(a.out, encoding="utf-8"):
+        f = line.rstrip("\n").split("\t")
+        own, wine = (os.path.join(a.logs, f[0] + x) for x in (".own.out", ".wine.out"))
+        if len(f) == 5 and f[4] and os.path.exists(own) and os.path.exists(wine):
+            o, w = (open(x, "rb").read().split(b"\n--- stderr ---\n")[0] for x in (own, wine))
+            f[4] = "same output" if normalise(o) == normalise(w) else "output differs"
+        lines.append("\t".join(f))
+    open(a.out, "w").write("\n".join(lines) + "\n")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("build")
@@ -90,19 +114,31 @@ def main():
     ap.add_argument("--wine")
     ap.add_argument("--only")
     ap.add_argument("--skip")
+    ap.add_argument("--from", dest="first", type=int, default=1, help="start at the N-th test of the list (1 = the first)")
+    ap.add_argument("--skip-listed", help="leave out the tests named in the first column of this file (an earlier .tsv)")
+    ap.add_argument("--count", type=int, default=0, help="run at most N tests (0 = all)")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--out", default="engine_ctest.tsv")
     ap.add_argument("--logs", default="engine_ctest_logs")
     ap.add_argument("--batch", type=int, default=8, help="programs built by one ninja call")
+    ap.add_argument("--recompare", action="store_true", help="only compare the saved outputs in --logs again for the tests in --out")
     ap.add_argument("--min-free-gb", type=int, default=3, help="stop when the disk has less free")
     a = ap.parse_args()
     a.build = os.path.abspath(a.build)
+    if a.recompare:
+        return recompare(a)
     tests = [t for t in read_tests(a.build) if t["cmd"][0].endswith(".exe") and not t["disabled"]]
     if a.only:
         tests = [t for t in tests if re.search(a.only, t["name"])]
     if a.skip:
         tests = [t for t in tests if not re.search(a.skip, t["name"])]
+    if a.skip_listed:
+        done = {line.split("\t")[0].strip() for line in open(a.skip_listed, encoding="utf-8") if line.strip()}
+        tests = [t for t in tests if t["name"] not in done]
+    tests = tests[max(a.first, 1) - 1:]
+    if a.count > 0:
+        tests = tests[:a.count]
     os.makedirs(a.logs, exist_ok=True)
     by_exe = {}
     for t in tests:

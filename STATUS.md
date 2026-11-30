@@ -65,6 +65,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayAssets model import (our own readers, Assimp gone) | Drag a model file into the Project panel | [8](docs/try_it/8-own-model-readers.md) |
 | OkayAudio (sound) | Any scene with sound; low frame rates no longer stutter | [audio-slow-frames](docs/try_it/audio-slow-frames-no-gaps.md) |
 | OkayGuard (anti-cheat): bans, rule packs, cheat simulator | `Tools\OkaySpacePlayer.exe --server --cheat-sim` | [ac-cheat-sim](docs/try_it/ac-cheat-sim-anti-cheat-watch-the-server-catch-a-chea.md), [ac-bans](docs/try_it/ac-bans-anti-cheat-account-address-and-device-bans.md), [ac-detect](docs/try_it/ac-detect-okayac-rules-detectors-enforcement.md) |
+| Device simulator (phones and tablets): rotate, Home, Lock, sensors, location, network, interruptions, recording | Editor: View > Simulator, or the Game view's Device menu (branch `claude2/device-simulator`, not merged; never run in a window yet) | [in_game_ui.md](docs/ui/in_game_ui.md) (Phones and tablets) |
 | OkayHardware (hardware detection) | Editor: Help > System Information; player: F3 (Windows unverified) | [hw](docs/try_it/hw-hardware-detection.md) |
 | Test builds of a branch | Launcher: Settings > Behavior > Get test builds | [7v](docs/try_it/7v-test-builds-try-a-branch-before-it-is-re.md) |
 | Verify files (launcher and editor): check every installed file, repair the bad ones | Launcher: Versions > Verify files (this install, or a row under Installed); editor: Help > Verify Files... Every file from the next release on; older versions and test builds: only the programs (Windows unverified) | [updater.md "Verify files"](docs/release/updater.md#verify-files) |
@@ -76,7 +77,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayMS (`okay-ms`, our own Microsoft-style C++ compiler) | round 44: 535 of 538 engine files compile; 247 of 402 engine unit tests compile, 18 linked and run | smaller stack frames (test_jobs), global C library names, link and run more engine tests ([own_msvc_plan.md](docs/platform/own_msvc_plan.md)) |
 | OkayCC (`okay-cc`, our own GCC-style C++ compiler) | round 38: 518 of 538 engine files compile; not in the build | more files ([own_compiler_plan.md](docs/platform/own_compiler_plan.md)) |
 | OkayLink (our own linker) | round 2: the player links and runs the same as with GNU ld; off, releases refuse it | link the launcher and editor; run the link.exe CI job ([okaylink.md](docs/platform/okaylink.md)) |
-| OkayWinRun (`okay-winrun`, our own Wine replacement, a developer tool) | round 4: okay-ms's tests all pass, the player runs, 23 engine tests | the editor, Direct3D 11, the whole Windows test list ([okay_winrun.md](docs/platform/okay_winrun.md)) |
+| OkayWinRun (`okay-winrun`, our own Wine replacement, a developer tool) | round 6 (branch `claude2/okay-winrun-6`, not merged): the editor runs and draws, opens and plays an example scene; 495 of 1,094 engine tests run, all that build pass but one that fails under Wine too | the launcher, Direct3D 11, the other 599 tests ([okay_winrun.md](docs/platform/okay_winrun.md)) |
 | OkayVM (the script VM: OkayScript saved as bytecode files) | rounds 1-2 of 5 in PR #1443 (not merged) | debugger, precompiled scripts in games ([infrastructure_plan.md](docs/engine/infrastructure_plan.md)) |
 | OkayInput (input: keyboard, mouse, controllers) | stage 1 of 17 built (branch `claude2/okayinput-1`, not merged): keys no longer read while the game is in the background, nothing stays held after alt-tab, editor Play gets the side mouse buttons and sideways wheel, a keyboard and mouse test suite; tested on Linux, not on Windows | stage 2, the device model ([input_plan.md](docs/engine/input_plan.md)) |
 | OkayHardware (hardware detection) | rounds 1-2 of 4 merged (#1444) | round 3 being built: apply the recommended quality on a game's first run (you said yes, 2026-11-29), then other systems read it |
@@ -119,7 +120,7 @@ Everything else that is partly built (141 feature-map areas) is listed in [UNFIN
 | libsodium (encryption) | OkayCrypto (`okay::crypto`) | Written and tested, but **stays off**: your decision (no outside review, rule 18) |
 | MinGW GCC, its runtime and GNU ld (build the Windows programs) | OkayMS, OkayCC, OkayLink | Far: compilers compile most engine files; the linker links the player only |
 | CMake and Ninja (build tools) | OkayBuild (`okay-build`) | Built, kept out of the build and CI for now |
-| Wine (CI test runner) | OkayWinRun (`okay-winrun`) | okay-ms's tests pass on it; the engine's tests not yet |
+| Wine (CI test runner) | OkayWinRun (`okay-winrun`) | okay-ms's tests pass on it; 495 of the engine's 1,094 Windows tests run on it |
 | Emscripten (web player only) | none planned yet | - |
 
 SDL2, Dear ImGui, Assimp, ufbx, stb and curl are gone. Details: [own_code_roadmap.md](docs/status/own_code_roadmap.md).

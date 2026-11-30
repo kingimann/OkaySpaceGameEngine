@@ -9,6 +9,17 @@
 > branches (`claude2/csharp-okay-1`, `claude2/lua-js-okay-1`). See "Where each language is" at the end.
 >
 > **Last checked:** 2026-11-30.
+>
+> **State when work stopped (2026-11-30):** built and run on Linux: `okay_api` (488 checks, 0 failures), `scripting`,
+> `script_api_parity`, `starter_script`, `okayscript_csharp`, `csharp_style_script`, `okayscript_next`,
+> `okayscript_next_csharp`, `csharp_script`, `lua_script`, `js_script`, `script_removed_langs`, `script_ide`,
+> `vs_types`, `examples_work`, `display_names`, `vs_saved_graphs`, `vs_script_coverage`, `account_script` all pass.
+> **Unfinished:** `okayscript_object_refs` failed and was rewritten to the new API (not re-run); `active_ragdoll`
+> failed (cause not looked at); about 120 other test programs whose inline scripts were moved to the new names were
+> not run (each test binary is 570 MB and the disk is tight); `origin/main` not merged; `scripts/precheck.sh` not run.
+> Not done: the typed table's older C#-shaped types (`Input.GetKey`, `Debug.Log` ...) for the C# branch to retire;
+> visual-script node names that copy the other engine (SendMessage, OnTriggerStay ...); the Script Editor's C# quick
+> reference; Lua, JavaScript and C# starter scripts (their branches).
 
 ## Why
 

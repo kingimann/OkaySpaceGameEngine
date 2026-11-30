@@ -18,6 +18,7 @@ V TimeSetScale(GameObject* self, Args& a);
 V TimeHitStop(GameObject* self, Args& a);
 V ObjectsSelf(GameObject* self, Args& a);
 V ObjectsFind(GameObject* self, Args& a);
+V ObjectsFindAny(GameObject* self, Args& a);
 V ObjectsFindTagged(GameObject* self, Args& a);
 V ObjectsAllTagged(GameObject* self, Args& a);
 V ObjectsNearestTagged(GameObject* self, Args& a);
@@ -249,6 +250,9 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Objects", "find", {P("name", T::String)}, T::Object, static_cast<ScriptApiFnPtr>(&ObjectsFind), true,
         "The first switched-on object with this name, or a \"Parent/Child\" path; none when there is none.",
         "Scene::Find"));
+    out.push_back(Entry("Objects", "find_any", {P("name", T::String)}, T::Object, static_cast<ScriptApiFnPtr>(&ObjectsFindAny), true,
+        "Like find, but also an object that is switched off.",
+        "Scene::FindGameObjectsWithName, Scene::FindAllByPath"));
     out.push_back(Entry("Objects", "find_tagged", {P("tag", T::String)}, T::Object, static_cast<ScriptApiFnPtr>(&ObjectsFindTagged), true,
         "The first switched-on object with this tag.",
         "Scene::FindWithTag"));
@@ -905,7 +909,7 @@ const std::vector<OkayApiRemoved>& OkayApiRemovedNames() {
         {"GameObject.FindWithTag", "Okay.Objects.find_tagged", "name", ""},
         {"GameObject.FindGameObjectWithTag", "Okay.Objects.find_tagged", "name", ""},
         {"GameObject.FindGameObjectsWithTag", "Okay.Objects.all_tagged", "name", ""},
-        {"GameObject.FindIncludingInactive", "Okay.Objects.find", "name", ""},
+        {"GameObject.FindIncludingInactive", "Okay.Objects.find_any", "name", ""},
         {"FindWithTag", "Okay.Objects.find_tagged", "name", ""},
         {"SendMessage", "Okay.Events.send", "name", ""},
         {"BroadcastMessage", "Okay.Events.send_all", "name", ""},

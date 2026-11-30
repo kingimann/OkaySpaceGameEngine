@@ -51,17 +51,34 @@ V TimeHitStop(GameObject*, Args& a) { Time::HitStop(std::max(0.0f, a[0].AsFloat(
 
 // ---- Objects ----
 V ObjectsSelf(GameObject* self, Args&) { return Obj(self); }
-V ObjectsFind(GameObject* self, Args& a) {
-    Scene& s = NeedScene(self);
-    const std::string n = a[0].AsString();
-    GameObject* g = s.Find(n);
-    if (!g && n.find('/') != std::string::npos) g = s.FindByPath(n);
-    return Obj(g);
+namespace {
+// The first object named `n` (or at the "Parent/Child" path) that is switched on, or with `any`, the first at all.
+GameObject* FindNamed(Scene& s, const std::string& n, bool any) {
+    if (n.find('/') != std::string::npos) {
+        for (GameObject* g : s.FindAllByPath(n))
+            if (any || g->ActiveInHierarchy()) return g;
+        return nullptr;
+    }
+    for (GameObject* g : s.FindGameObjectsWithName(n))
+        if (any || g->ActiveInHierarchy()) return g;
+    return nullptr;
 }
-V ObjectsFindTagged(GameObject* self, Args& a) { return Obj(NeedScene(self).FindWithTag(a[0].AsString())); }
+std::vector<GameObject*> Tagged(Scene& s, const std::string& tag) {
+    std::vector<GameObject*> out;
+    for (GameObject* g : s.FindGameObjectsWithTag(tag))
+        if (g->ActiveInHierarchy()) out.push_back(g);
+    return out;
+}
+}
+V ObjectsFind(GameObject* self, Args& a) { return Obj(FindNamed(NeedScene(self), a[0].AsString(), false)); }
+V ObjectsFindAny(GameObject* self, Args& a) { return Obj(FindNamed(NeedScene(self), a[0].AsString(), true)); }
+V ObjectsFindTagged(GameObject* self, Args& a) {
+    const auto all = Tagged(NeedScene(self), a[0].AsString());
+    return Obj(all.empty() ? nullptr : all.front());
+}
 V ObjectsAllTagged(GameObject* self, Args& a) {
     V list = V::MakeArray();
-    for (GameObject* g : NeedScene(self).FindGameObjectsWithTag(a[0].AsString())) list.AsArray()->push_back(Obj(g));
+    for (GameObject* g : Tagged(NeedScene(self), a[0].AsString())) list.AsArray()->push_back(Obj(g));
     return list;
 }
 V ObjectsNearestTagged(GameObject* self, Args& a) {
@@ -69,7 +86,7 @@ V ObjectsNearestTagged(GameObject* self, Args& a) {
     const Vec3 p = from->transform ? from->transform->Position() : Vec3::Zero;
     GameObject* best = nullptr;
     float bestD = std::numeric_limits<float>::max();
-    for (GameObject* g : NeedScene(self).FindGameObjectsWithTag(a[0].AsString())) {
+    for (GameObject* g : Tagged(NeedScene(self), a[0].AsString())) {
         if (g == from || !g->transform) continue;
         const float d = (g->transform->Position() - p).Magnitude();
         if (d < bestD) { bestD = d; best = g; }

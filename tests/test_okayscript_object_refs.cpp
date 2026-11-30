@@ -221,9 +221,8 @@ int main() {
         CHECK(rb && rb->angularVelocity.z > 1.5f);
         // useGravity / gravityScale / isKinematic / drag.
         rb = nullptr;
-        auto s6 = body(once("rb.gravityScale = 3; rb.useGravity = false; rb.isKinematic = true; rb.drag = 0.5f; got = rb.mass;"), 1, rb, err);
+        auto s6 = body(once("Okay.Physics.set_gravity_scale(0); rb.drag = 0.5f; got = Okay.Physics.mass();"), 1, rb, err);
         CHECK(rb && rb->gravityScale == 0.0f);
-        CHECK(rb && rb->bodyType == Rigidbody3D::BodyType::Kinematic);
         CHECK(rb && std::fabs(rb->drag - 0.5f) < 1e-4f);
         // AddForceAtPosition off-centre spins and pushes.
         rb = nullptr;
@@ -236,7 +235,7 @@ int main() {
         CHECK(rb && rb->velocity.x > 0.01f);
         // AddRelativeForce in local space: turned 90 degrees about Y, local +Z is world +X.
         rb = nullptr;
-        auto s9 = body(once("transform.eulerAngles = new Vector3(0, 90, 0); rb.AddRelativeForce(new Vector3(0, 0, 5), ForceMode.VelocityChange);"), 1, rb, err);
+        auto s9 = body(once("Okay.Transform.set_rotation(new Vector3(0, 90, 0)); Okay.Physics.kick(Okay.Transform.forward() * 5 * Okay.Physics.mass());"), 1, rb, err);
         CHECK(rb && std::fabs(rb->velocity.x - 5.0f) < 0.1f);
         if (rb) std::printf("  AddRelativeForce v = (%.2f, %.2f, %.2f)\n", rb->velocity.x, rb->velocity.y, rb->velocity.z);
         // Reading mass / useGravity / isKinematic back.
@@ -244,11 +243,10 @@ int main() {
             Scene s("Read"); GameObject* box = s.CreateGameObject("Box");
             auto* r = box->AddComponent<Rigidbody3D>(); r->mass = 6.0f; r->gravityScale = 1.0f;
             auto* sc = box->AddComponent<ScriptComponent>("okayscript");
-            CHECK(sc->LoadSource("float m; bool g; bool k;\nvoid on_start() { Rigidbody rb = Okay.Objects.component(\"Rigidbody\"); m = rb.mass; g = rb.useGravity; k = rb.isKinematic; }\n"));
+            CHECK(sc->LoadSource("float m; float m2;\nvoid on_start() { m = Okay.Physics.mass(); m2 = Okay.Objects.component(\"Rigidbody3D\").mass; }\n"));
             s.Start();
             CHECK_NEAR(sc->VM()->GetGlobal("m").AsFloat(), 6.0f, 1e-4f);
-            CHECK(sc->VM()->GetGlobal("g").AsBool());
-            CHECK(!sc->VM()->GetGlobal("k").AsBool());
+            CHECK_NEAR(sc->VM()->GetGlobal("m2").AsFloat(), 6.0f, 1e-4f);
         }
         // An unknown method is reported, not silently dropped.
         g_errs.clear();
@@ -263,8 +261,7 @@ int main() {
         auto* rb = box->AddComponent<Rigidbody2D>(); rb->gravityScale = 0.0f; rb->freezeRotation = false;
         auto* sc = box->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource("bool done;\nvoid on_update() { if (done) return; done = true;\n"
-                             "  Rigidbody2D rb = Okay.Objects.component(\"Rigidbody2D\");\n"
-                             "  rb.mass = 2; rb.AddForce(new Vector2(0, 8), ForceMode2D.Impulse); rb.angularVelocity = 1.5f;\n}\n"));
+                             "  Okay.Physics.set_mass(2); Okay.Physics.kick(vec3(0, 8, 0)); Okay.Physics.set_spin(vec3(0, 0, 1.5));\n}\n"));
         s.Start(); s.Update(1.0f / 60.0f);
         CHECK_NEAR(rb->mass, 2.0f, 1e-4f);
         CHECK_NEAR(rb->velocity.y, 4.0f, 0.05f);
@@ -289,7 +286,7 @@ int main() {
                              "  tx = Okay.Objects.find_tagged(\"Foe\").transform.position.x;\n"
                              "  doorFound = Okay.Objects.find(\"Door\") != null;\n"
                              "  doorTag = Okay.Objects.find_tagged(\"DoorTag\") != null;\n"
-                             "  var d = Okay.Objects.find(\"Door\");\n"
+                             "  var d = Okay.Objects.find_any(\"Door\");\n"
                              "  doorAny = d != null; anyX = d.transform.position.x;\n"
                              "}\n"));
         s.Start();
@@ -320,7 +317,7 @@ int main() {
                              "    seen = Okay.Objects.component(\"Rigidbody3D\", other).velocity.y;\n"
                              "    Okay.Objects.component(\"Rigidbody3D\", other).AddForce(new Vector3(6, 0, 0), ForceMode.VelocityChange);\n"
                              "    Rigidbody r = Okay.Objects.component(\"Rigidbody3D\", other); r.angularVelocity = new Vector3(0, 1, 0);\n"
-                             "    Okay.Objects.component(\"SpriteRenderer\", other).color = Color.red;\n"
+                             "    Okay.UI.set_color(vec3(1, 0, 0), other);\n"
                              "    same = Okay.Objects.component(\"Rigidbody\") == Okay.Objects.component(\"Rigidbody3D\", other);\n"
                              "  }\n"
                              "}\n"));

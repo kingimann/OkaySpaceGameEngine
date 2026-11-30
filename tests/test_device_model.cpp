@@ -9,6 +9,7 @@
 //  7. the Controllers page model.
 // Expected values are worked out by hand from the rules in those headers and the public USB ids; no device is needed.
 #include "test_framework.hpp"
+#include "IdentityFakePad.hpp"
 #include "Win32PadIdentity.hpp"
 #include "okay/Input/DeviceModel.hpp"
 #include "okay/Input/PlatformGamepad.hpp"
@@ -176,26 +177,7 @@ void Evdev() {
 }
 #endif
 
-// A fake controller with the stage 2 identity calls.
-struct FakePad final : pf::Gamepad {
-    int id = 1; uint16_t vid = 0, pid = 0; int bus = 1, power = -1; std::string name = "fake", serial;
-    int16_t axis[6] = {}; bool btn[15] = {};
-    int InstanceId() const override { return id; }
-    const char* Name() const override { return name.c_str(); }
-    int16_t Axis(pf::GamepadAxis a) const override { return axis[(int)a]; }
-    bool Button(pf::GamepadButton b) const override { return btn[(int)b]; }
-    bool Rumble(uint16_t, uint16_t, uint32_t) override { return true; }
-    uint16_t VendorId() const override { return vid; }
-    uint16_t ProductId() const override { return pid; }
-    int PowerLevel() const override { return power; }
-    int Bus() const override { return bus; }
-    const char* Serial() const override { return serial.c_str(); }
-};
-std::unique_ptr<FakePad> MakePad(int id, uint16_t vid, uint16_t pid, const char* name, int bus = 1) {
-    auto p = std::make_unique<FakePad>();
-    p->id = id; p->vid = vid; p->pid = pid; p->name = name; p->bus = bus;
-    return p;
-}
+using FakePad = okaytest::IdentityPad;
 int CountEvents(DeviceEventType t, std::string* lastText = nullptr) {
     int n = 0; DeviceEvent e;
     while (DeviceRegistry::PopEvent(e)) if (e.type == t) { ++n; if (lastText) *lastText = e.text; }
@@ -206,7 +188,7 @@ void ResetAll() { DeviceRegistry::Reset(); PadProfiles::Reset(); }
 void HotPlug() {
     ResetAll();
     PadSet set;
-    const int s0 = set.Attach(MakePad(1, 0x054C, 0x0CE6, "DualSense Wireless Controller", 1));
+    const int s0 = set.Attach(okaytest::MakeIdentityPad(1, 0x054C, 0x0CE6, "DualSense Wireless Controller", 1));
     CHECK(s0 == 0);
     std::string text;
     CHECK(CountEvents(DeviceEventType::Connected, &text) == 1);
@@ -216,7 +198,7 @@ void HotPlug() {
     const std::uint32_t firstId = d ? d->stableId : 0;
     const std::uint64_t gen = DeviceRegistry::Generation();
     // a second pad of another make takes slot 1
-    CHECK(set.Attach(MakePad(2, 0x045E, 0x0B12, "Xbox Wireless Controller", 3)) == 1);
+    CHECK(set.Attach(okaytest::MakeIdentityPad(2, 0x045E, 0x0B12, "Xbox Wireless Controller", 3)) == 1);
     CHECK(DeviceRegistry::Count() == 2 && DeviceRegistry::Generation() > gen);
     CHECK(DeviceRegistry::Gamepad(1)->name == "Xbox Series X|S Controller" && DeviceRegistry::Gamepad(1)->connection == Connection::Wireless);
     // unplug the DualSense: Disconnected, slot 0 free
@@ -224,29 +206,29 @@ void HotPlug() {
     CHECK(CountEvents(DeviceEventType::Disconnected, &text) == 1 && text == "DualSense Wireless Controller disconnected");
     CHECK(DeviceRegistry::Gamepad(0) == nullptr && DeviceRegistry::Count() == 1);
     // replug it: the same stable id and the same slot again
-    CHECK(set.Attach(MakePad(3, 0x054C, 0x0CE6, "DualSense Wireless Controller", 2)) == 0);
+    CHECK(set.Attach(okaytest::MakeIdentityPad(3, 0x054C, 0x0CE6, "DualSense Wireless Controller", 2)) == 0);
     CHECK(DeviceRegistry::Gamepad(0) && DeviceRegistry::Gamepad(0)->stableId == firstId);
     CHECK(DeviceRegistry::Gamepad(0)->connection == Connection::Bluetooth);   // now over Bluetooth, still the same device
     // two identical pads get different ids; each keeps its own across a replug
-    CHECK(set.Attach(MakePad(4, 0x054C, 0x0CE6, "DualSense Wireless Controller", 1)) == 2);
+    CHECK(set.Attach(okaytest::MakeIdentityPad(4, 0x054C, 0x0CE6, "DualSense Wireless Controller", 1)) == 2);
     const std::uint32_t twinId = DeviceRegistry::Gamepad(2)->stableId;
     CHECK(twinId != firstId);
     CHECK(set.Remove(4) == 2);
-    CHECK(set.Attach(MakePad(5, 0x054C, 0x0CE6, "DualSense Wireless Controller", 1)) == 2);
+    CHECK(set.Attach(okaytest::MakeIdentityPad(5, 0x054C, 0x0CE6, "DualSense Wireless Controller", 1)) == 2);
     CHECK(DeviceRegistry::Gamepad(2)->stableId == twinId && DeviceRegistry::Gamepad(0)->stableId == firstId);
     // a serial number tells identical pads apart by themselves
-    auto withSerial = MakePad(6, 0x045E, 0x028E, "Controller (XBOX 360 For Windows)", 1); withSerial->serial = "SER-1";
+    auto withSerial = okaytest::MakeIdentityPad(6, 0x045E, 0x028E, "Controller (XBOX 360 For Windows)", 1); withSerial->who.serial = "SER-1";
     CHECK(set.Attach(std::move(withSerial)) == 3);
     CHECK(DeviceRegistry::Gamepad(3)->stableId == StableDeviceId(0x045E, 0x028E, "SER-1", 0));
     // late ids (Windows pairs an XInput slot with its device a moment after it connects): kept id, new name, no event
     ResetAll();
     PadSet late;
     FakePad* raw = nullptr;
-    { auto p = MakePad(10, 0, 0, "Xbox controller", 0); raw = p.get(); late.Attach(std::move(p)); }
+    { auto p = okaytest::MakeIdentityPad(10, 0, 0, "Xbox controller", 0); raw = p.get(); late.Attach(std::move(p)); }
     CountEvents(DeviceEventType::Connected);
     const std::uint32_t lateId = DeviceRegistry::Gamepad(0)->stableId;
     CHECK(DeviceRegistry::Gamepad(0)->name == "Xbox controller");
-    raw->vid = 0x045E; raw->pid = 0x0B13; raw->name = "Xbox Wireless Controller"; raw->bus = 2; raw->power = 2;
+    raw->who.vendor = 0x045E; raw->who.product = 0x0B13; raw->who.label = "Xbox Wireless Controller"; raw->who.bus = 2; raw->who.power = 2;
     late.Watch();
     CHECK(DeviceRegistry::Gamepad(0)->name == "Xbox Series X|S Controller" && DeviceRegistry::Gamepad(0)->stableId == lateId);
     CHECK(DeviceRegistry::Gamepad(0)->battery == 2 && DeviceRegistry::Gamepad(0)->connection == Connection::Bluetooth);
@@ -261,13 +243,13 @@ void ActiveDevice() {
     CHECK(DeviceRegistry::ActiveKind() == DeviceKind::Keyboard && DeviceRegistry::Active().name == "Keyboard and mouse");
     PadSet set;
     FakePad* ps = nullptr; FakePad* xb = nullptr;
-    { auto p = MakePad(1, 0x054C, 0x05C4, "Wireless Controller"); ps = p.get(); set.Attach(std::move(p)); }
-    { auto p = MakePad(2, 0x057E, 0x2009, "Pro Controller"); xb = p.get(); set.Attach(std::move(p)); }
+    { auto p = okaytest::MakeIdentityPad(1, 0x054C, 0x05C4, "Wireless Controller"); ps = p.get(); set.Attach(std::move(p)); }
+    { auto p = okaytest::MakeIdentityPad(2, 0x057E, 0x2009, "Pro Controller"); xb = p.get(); set.Attach(std::move(p)); }
     CountEvents(DeviceEventType::Connected);
     set.Watch();                       // nothing pressed: no switch
     CHECK(DeviceRegistry::ActiveKind() == DeviceKind::Keyboard && CountEvents(DeviceEventType::ActiveChanged) == 0);
     CHECK(ActivePromptStyle() == GlyphStyle::Generic);
-    ps->btn[(int)pf::GamepadButton::A] = true;
+    ps->held[(int)pf::GamepadButton::A] = true;
     set.Watch();
     CHECK(DeviceRegistry::ActiveKind() == DeviceKind::Gamepad && DeviceRegistry::ActiveSlot() == 0);
     std::string text;
@@ -276,11 +258,11 @@ void ActiveDevice() {
     set.Watch();                       // still held: no new event
     CHECK(CountEvents(DeviceEventType::ActiveChanged) == 0);
     // the Switch pad's stick pushed past half way
-    xb->axis[(int)pf::GamepadAxis::LeftX] = 30000;
+    xb->sticks[(int)pf::GamepadAxis::LeftX] = 30000;
     set.Watch();
     CHECK(DeviceRegistry::ActiveSlot() == 1 && ActivePromptStyle() == GlyphStyle::Nintendo && CountEvents(DeviceEventType::ActiveChanged) == 1);
     // a small stick drift does not steal it back
-    ps->btn[(int)pf::GamepadButton::A] = false; ps->axis[(int)pf::GamepadAxis::RightX] = 6000;
+    ps->held[(int)pf::GamepadButton::A] = false; ps->sticks[(int)pf::GamepadAxis::RightX] = 6000;
     set.Watch();
     CHECK(DeviceRegistry::ActiveSlot() == 1);
     // the keyboard (and the mouse, which counts as the same device)
@@ -296,7 +278,7 @@ void ActiveDevice() {
     set.Remove(1);
     CHECK(DeviceRegistry::ActiveKind() == DeviceKind::Keyboard);
     // the triggers count as buttons in the live view, and as activity
-    xb->axis[(int)pf::GamepadAxis::TriggerRight] = 32767;
+    xb->sticks[(int)pf::GamepadAxis::TriggerRight] = 32767;
     set.Watch();
     CHECK(DeviceRegistry::Live(1).Down(Input::PadRT) && DeviceRegistry::Live(1).rt > 0.99f && DeviceRegistry::ActiveSlot() == 1);
     CHECK(DeviceRegistry::Live(1).lx > 0.9f);
@@ -332,8 +314,8 @@ void Page() {
     CHECK(m.activeText == "Last used: Keyboard and mouse");
     PadSet set;
     FakePad* ds = nullptr;
-    { auto p = MakePad(1, 0x054C, 0x0CE6, "DualSense Wireless Controller", 2); p->power = 1; ds = p.get(); set.Attach(std::move(p)); }
-    set.Attach(MakePad(2, 0, 0, "", 1));   // an unknown pad: no ids, no name (the host still has a layout for it)
+    { auto p = okaytest::MakeIdentityPad(1, 0x054C, 0x0CE6, "DualSense Wireless Controller", 2); p->who.power = 1; ds = p.get(); set.Attach(std::move(p)); }
+    set.Attach(okaytest::MakeIdentityPad(2, 0, 0, "", 1));   // an unknown pad: no ids, no name (the host still has a layout for it)
     set.Watch();
     m = BuildControllerPage(0);
     CHECK(m.rows.size() == 2);
@@ -347,7 +329,7 @@ void Page() {
     CHECK(sawGuide && sawCross);
     CHECK(m.notes.empty());
     // press Cross: lit in the test view, and the DualSense is the active row
-    ds->btn[(int)pf::GamepadButton::A] = true; ds->axis[(int)pf::GamepadAxis::LeftY] = -32767;   // stick up (+y down in the platform layer)
+    ds->held[(int)pf::GamepadButton::A] = true; ds->sticks[(int)pf::GamepadAxis::LeftY] = -32767;   // stick up (+y down in the platform layer)
     set.Watch();
     m = BuildControllerPage(0);
     for (const ControllerTestButton& b : m.buttons) if (b.padButton == Input::PadA) CHECK(b.down);

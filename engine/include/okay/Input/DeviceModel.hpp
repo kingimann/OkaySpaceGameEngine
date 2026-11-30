@@ -58,7 +58,7 @@ const char* MakerName(std::uint16_t vendor);     ///< "" when unknown
 std::string ControllerProductName(ControllerFamily f);
 /// "Full", "Medium", "Low", "Empty", "Wired", "Unknown".
 const char* BatteryLabel(int power);
-/// FNV-1a over vendor, product, serial (or the name when there is no serial) and the order among identical devices.
+/// A hash (StringId::HashOf, folded to 32 bits) of vendor, product, serial (or the name when there is no serial) and the order among identical devices.
 std::uint32_t StableDeviceId(std::uint16_t vendor, std::uint16_t product, const std::string& serialOrName, int ordinal);
 
 /// What a host told us about a controller, turned into a DeviceIdentity (stableId and slot are set by DeviceRegistry).

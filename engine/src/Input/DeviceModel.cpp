@@ -2,6 +2,9 @@
 // companies that own each USB vendor id (public USB id lists, used as facts); model names are how each maker sells its
 // pad. No other project's tables or code.
 #include "okay/Input/DeviceModel.hpp"
+#include "okay/Core/StringId.hpp"
+#include "okay/Core/StringUtil.hpp"
+#include <cstdio>
 #include <algorithm>
 #include <cmath>
 #include <deque>
@@ -88,14 +91,11 @@ const char* BatteryLabel(int p) {
 }
 
 std::uint32_t StableDeviceId(std::uint16_t vendor, std::uint16_t product, const std::string& key, int ordinal) {
-    std::uint32_t h = 2166136261u;   // FNV-1a, 32 bits
-    auto mix = [&](unsigned char b) { h ^= b; h *= 16777619u; };
-    mix((unsigned char)(vendor >> 8)); mix((unsigned char)vendor);
-    mix((unsigned char)(product >> 8)); mix((unsigned char)product);
-    for (char c : key) mix((unsigned char)c);
-    mix(0xFF);
-    mix((unsigned char)ordinal); mix((unsigned char)(ordinal >> 8));
-    return h ? h : 1u;   // 0 means "no device"
+    char head[16];
+    std::snprintf(head, sizeof head, "%04x:%04x|", (unsigned)vendor, (unsigned)product);
+    const StringId::Value h = StringId::HashOf(std::string(head) + key + "#" + std::to_string(ordinal));   // the engine's one FNV-1a
+    const std::uint32_t folded = (std::uint32_t)(h ^ (h >> 32));
+    return folded ? folded : 1u;   // 0 means "no device"
 }
 
 namespace {
@@ -107,12 +107,6 @@ bool FirstPartyName(ControllerFamily f) {
     }
 }
 bool HasGuide(ControllerFamily f) { return GlyphStyleOf(f) != GlyphStyle::Generic || f == ControllerFamily::GenericXInput; }
-std::string Trim(const std::string& s) {
-    size_t a = 0, b = s.size();
-    while (a < b && (unsigned char)s[a] <= ' ') ++a;
-    while (b > a && (unsigned char)s[b - 1] <= ' ') --b;
-    return s.substr(a, b - a);
-}
 }
 
 DeviceIdentity IdentifyGamepad(const GamepadIdentity& id, int bus, const std::string& serial, int power, std::uint32_t hostCaps) {
@@ -120,7 +114,7 @@ DeviceIdentity IdentifyGamepad(const GamepadIdentity& id, int bus, const std::st
     DeviceIdentity d;
     d.kind = DeviceKind::Gamepad;
     d.vendor = id.vendor; d.product = id.product;
-    d.hostName = Trim(id.name);
+    d.hostName = str::Trim(id.name);
     d.maker = MakerName(id.vendor);
     d.serial = serial;
     d.family = info.family;
@@ -392,7 +386,7 @@ ControllerPageModel BuildControllerPage(std::uint32_t selectedId) {
     if (d->vendor == 0 && d->product == 0) notes += "The system did not report this controller's vendor and product id, so it is named from what the system calls it. ";
     if (!d->recognised) notes += "Not recognised: it works as a generic controller. Setting up its buttons by hand comes in a later update. ";
     if (d->battery < 0) notes += "Battery: not reported for this controller. ";
-    m.notes = Trim(notes);
+    m.notes = str::Trim(notes);
     return m;
 }
 

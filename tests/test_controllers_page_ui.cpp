@@ -7,6 +7,7 @@
 //  - the toast text of a connect comes out of NextToast, the active-device switch does not.
 // Expected results worked out by hand from the page's own code; our own test.
 #include "test_framework.hpp"
+#include "IdentityFakePad.hpp"
 #include "OkayUITestKit.hpp"
 #include "imgui.h"
 #include "ControllersPageUI.hpp"
@@ -17,18 +18,7 @@ namespace pf = okay::platform;
 
 namespace {
 
-struct FakePad final : pf::Gamepad {
-    int id = 1; uint16_t vid = 0, pid = 0; std::string name = "fake";
-    bool btn[15] = {}; int16_t axis[6] = {};
-    int InstanceId() const override { return id; }
-    const char* Name() const override { return name.c_str(); }
-    int16_t Axis(pf::GamepadAxis a) const override { return axis[(int)a]; }
-    bool Button(pf::GamepadButton b) const override { return btn[(int)b]; }
-    bool Rumble(uint16_t, uint16_t, uint32_t) override { return true; }
-    uint16_t VendorId() const override { return vid; }
-    uint16_t ProductId() const override { return pid; }
-    int Bus() const override { return 1; }
-};
+using FakePad = okaytest::IdentityPad;
 
 } // namespace
 
@@ -50,8 +40,8 @@ int main() {
 
     okay::PadSet set;
     FakePad* ds = nullptr;
-    { auto p = std::make_unique<FakePad>(); p->id = 1; p->vid = 0x054C; p->pid = 0x0CE6; p->name = "DualSense Wireless Controller"; ds = p.get(); set.Attach(std::move(p)); }
-    { auto p = std::make_unique<FakePad>(); p->id = 2; p->vid = 0x045E; p->pid = 0x0B12; p->name = "Xbox Wireless Controller"; set.Attach(std::move(p)); }
+    { auto p = std::make_unique<FakePad>(); p->who.instance = 1; p->who.vendor = 0x054C; p->who.product = 0x0CE6; p->who.label = "DualSense Wireless Controller"; ds = p.get(); set.Attach(std::move(p)); }
+    { auto p = std::make_unique<FakePad>(); p->who.instance = 2; p->who.vendor = 0x045E; p->who.product = 0x0B12; p->who.label = "Xbox Wireless Controller"; set.Attach(std::move(p)); }
     std::string toast;
     CHECK(okaycontrollers::NextToast(toast) && toast == "DualSense Wireless Controller connected");
     CHECK(okaycontrollers::NextToast(toast) && toast == "Xbox Series X|S Controller connected");
@@ -67,7 +57,7 @@ int main() {
         t += 1.0;   // far apart: no repeats
         sim.Frame(ui);
     };
-    auto tap = [&](pf::GamepadButton b) { ds->btn[(int)b] = true; frame(); ds->btn[(int)b] = false; frame(); };
+    auto tap = [&](pf::GamepadButton b) { ds->held[(int)b] = true; frame(); ds->held[(int)b] = false; frame(); };
     frame(); frame();
     std::string none;
     while (okaycontrollers::NextToast(none)) {}
@@ -84,16 +74,16 @@ int main() {
     CHECK(okay::BuildControllerPage(st.selectedId).selected == 1);
     tap(pf::GamepadButton::DpadDown);   // the switch under the test view
     bool sawChange = false;
-    ds->btn[(int)pf::GamepadButton::A] = true; frame(); sawChange = changed; ds->btn[(int)pf::GamepadButton::A] = false; frame();
+    ds->held[(int)pf::GamepadButton::A] = true; frame(); sawChange = changed; ds->held[(int)pf::GamepadButton::A] = false; frame();
     CHECK(nav && sawChange);
     // the DualSense was used: it is the active device, and the prompts are PlayStation's
     CHECK(okay::DeviceRegistry::ActiveSlot() == 0 && okay::ActivePromptStyle() == okay::GlyphStyle::PlayStation);
     // the left stick moves the focus too
     okaycontrollers::HeldFromPads();
-    ds->axis[(int)pf::GamepadAxis::LeftY] = -32767;   // up (+y is down in the platform layer)
+    ds->sticks[(int)pf::GamepadAxis::LeftY] = -32767;   // up (+y is down in the platform layer)
     set.Watch();
     CHECK(okaycontrollers::HeldFromPads().up && !okaycontrollers::HeldFromPads().down);
-    ds->axis[(int)pf::GamepadAxis::LeftY] = 0;
+    ds->sticks[(int)pf::GamepadAxis::LeftY] = 0;
     // the active-device switch is not a toast
     CHECK(!okaycontrollers::NextToast(toast));
     OkayUI::SetGamepadNavEnabled(false);

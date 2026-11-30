@@ -3,6 +3,7 @@
 // backend) into Input: both sticks, both triggers and every button, and plays
 // Input::Rumble requests on it. Shared by the player and the editor's Play mode.
 // Header-only; no SDL types appear here.
+#include "okay/Core/StringUtil.hpp"
 #include "okay/Input/DeviceModel.hpp"
 #include "okay/Input/Input.hpp"
 #include "okay/Input/PadProfiles.hpp"
@@ -263,9 +264,7 @@ private:
         PadProfiles::Update(p, ReadPadRaw(g), g.PowerLevel());
         if (const DeviceIdentity* known = DeviceRegistry::Gamepad(p)) {   // ids that arrive late (Windows pairs XInput slots a moment after)
             const char* raw = g.Name();
-            std::string nm = raw ? raw : "";
-            while (!nm.empty() && (unsigned char)nm.back() <= ' ') nm.pop_back();          // compared as IdentifyGamepad keeps it
-            while (!nm.empty() && (unsigned char)nm.front() <= ' ') nm.erase(nm.begin());
+            const std::string nm = str::Trim(raw ? raw : "");   // compared as IdentifyGamepad keeps it
             if (known->vendor != g.VendorId() || known->product != g.ProductId() || known->hostName != nm ||
                 (int)known->connection != (int)ConnectionFromBus(g.Bus()))
                 DeviceRegistry::Refresh(p, ReadDeviceIdentity(g));

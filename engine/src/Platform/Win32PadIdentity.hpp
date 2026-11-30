@@ -34,13 +34,12 @@ namespace okay::platform::win32pad {
 /// Matches platform::Gamepad::Bus(): 0 unknown, 1 USB, 2 Bluetooth, 3 the maker's own wireless receiver.
 enum Bus : int { kBusUnknown = 0, kBusUsb = 1, kBusBluetooth = 2, kBusWireless = 3 };
 
-inline char Lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
 inline bool ContainsNoCase(const std::string& hay, const char* needle) {
     const size_t n = std::char_traits<char>::length(needle);
     if (n == 0 || hay.size() < n) return n == 0;
     for (size_t i = 0; i + n <= hay.size(); ++i) {
         size_t k = 0;
-        while (k < n && Lower(hay[i + k]) == Lower(needle[k])) ++k;
+        while (k < n && (hay[i + k] | 0x20) == (needle[k] | 0x20)) ++k;   // ASCII letters without case (the needles are letters, digits and punctuation that | 0x20 keeps apart)
         if (k == n) return true;
     }
     return false;
@@ -63,7 +62,7 @@ inline int BusFromPath(const std::string& path) {
 inline bool ParseBluetoothVidPid(const std::string& path, uint16_t& vid, uint16_t& pid) {
     auto field = [&](const char* tag, int digits, int keepLast, uint16_t& out) {
         for (size_t i = 0; i + 4 + (size_t)digits <= path.size(); ++i) {
-            if (Lower(path[i]) != tag[0] || Lower(path[i + 1]) != tag[1] || Lower(path[i + 2]) != tag[2] || path[i + 3] != '&') continue;
+            if ((path[i] | 0x20) != tag[0] || (path[i + 1] | 0x20) != tag[1] || (path[i + 2] | 0x20) != tag[2] || path[i + 3] != '&') continue;
             uint32_t v = 0;
             bool ok = true;
             for (int k = 0; k < digits; ++k) {

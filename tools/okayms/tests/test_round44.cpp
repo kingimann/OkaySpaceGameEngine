@@ -412,6 +412,30 @@ int entry(void) {
 )OKMS", 0);
 }
 
+// Hexadecimal floating literals ([lex.fcon] 1, C++17; tests/test_decimal_to_double.cpp's -0x1.fffffffffffffp-763) and
+// the L suffix of a long double literal (0.5L; long double is double on Microsoft's x64). Before this round both stopped
+// the lexer ("expected ';'"). Each value is checked bit for bit.
+static void r44_hex_floats(Tally& tally) {
+    std::printf("r44_hex_floats\n");
+    okayms_test::run_both(kRunEh, tally, "hex_floats", R"OKMS(
+#include <cstring>
+static unsigned long long bits(double d) { unsigned long long b; std::memcpy(&b, &d, 8); return b; }
+static unsigned bitsf(float f) { unsigned b; std::memcpy(&b, &f, 4); return b; }
+int entry(void) {
+  CK(1, bits(-0x1.fffffffffffffp-763) == 0x904fffffffffffffull);
+  CK(2, bits(-0x1p-762) == 0x9050000000000000ull);
+  CK(3, bits(0x1.fffffffffffffp-696) == 0x147fffffffffffffull && bits(0x1p-695) == 0x1480000000000000ull);
+  CK(4, bits(0x1.8p3) == 0x4028000000000000ull && bits(0xA.Bp-2) == 0x4005600000000000ull);
+  CK(5, bits(0x.8p1) == 0x3ff0000000000000ull && bits(0x0.0001p16) == 0x3ff0000000000000ull);
+  CK(6, bits(0x1.123456789abcdef01p0) == 0x3ff123456789abceull);
+  CK(7, bitsf(0x1.4p2f) == 0x40a00000u);
+  long double ld = 0.5L;
+  CK(8, (int)(ld * 4) == 2);
+  return 0;
+}
+)OKMS", 0);
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -428,5 +452,6 @@ int main(int argc, char** argv) {
     r44_template_vs_plain(tally);
     r44_condition_and_date(tally);
     r44_comma_lvalue(tally);
-    return tally.finish(12);
+    r44_hex_floats(tally);
+    return tally.finish(13);
 }

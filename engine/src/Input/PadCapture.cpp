@@ -111,15 +111,10 @@ bool ParseU64(const std::string& s, std::uint64_t& out) {
     return true;
 }
 
-std::vector<std::string> Words(const std::string& line) {
-    std::vector<std::string> w;
-    std::string cur;
-    for (char c : line) {
-        if (c == ' ' || c == '\t') { if (!cur.empty()) { w.push_back(cur); cur.clear(); } }
-        else cur += c;
-    }
-    if (!cur.empty()) w.push_back(cur);
-    return w;
+/// The words of a line, split at spaces and tabs.
+std::vector<std::string> Words(std::string line) {
+    for (char& c : line) if (c == '\t') c = ' ';
+    return str::SplitTrimmed(line, ' ');
 }
 
 /// "key=value" -> value when the key matches.

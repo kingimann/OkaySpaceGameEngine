@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <string>
 
 namespace okay {
 namespace rhi {
@@ -31,6 +32,48 @@ const char* const kSurfaceFragMain =
     "  OkaySurface s = okaySurface(vUV, vWorld, V, vCol, uOkTime, vec3(1.0), vec3(0.0), 1.0, N, 0.0, 0.0, 16.0);\n"
     "  gl_FragColor = vec4(s.albedo + s.emission, s.alpha);\n"
     "}\n";
+
+// MSL (Metal backend): the same two stages in Metal's words (Apple's Metal Shading Language Specification). The uniform
+// block struct has the RHI layout: float4x4 at 0 and 64, a float at 128, a float3 (16-byte aligned in MSL) at 144 and
+// the property slots from 160, so the bytes SurfaceUniforms makes are read unchanged.
+const char* const kSurfaceVaryingsMsl =
+    "struct VOut { float4 pos [[position]]; float3 vWorld; float3 vN; float2 vUV; float3 vCol; };\n";
+
+std::string SurfaceBlockMsl(std::size_t props) {
+    std::string o = "struct SurfaceU { float4x4 uMVP; float4x4 uModel; float uOkTime; float3 uEye;";
+    if (props) o += " float4 okProps[" + std::to_string(props) + "];";
+    return o + " };\n";
+}
+
+std::string SurfaceVertMsl(std::size_t props) {
+    return SurfaceBlockMsl(props) + kSurfaceVaryingsMsl +
+           "struct VIn { float3 aPos [[attribute(0)]]; float3 aNormal [[attribute(1)]]; float2 aUV [[attribute(2)]]; float3 aColor [[attribute(3)]]; };\n"
+           "vertex VOut rhiVertex(VIn i [[stage_in]], constant SurfaceU& u [[buffer(0)]]) {\n"
+           "  VOut o;\n"
+           "  o.vWorld = (u.uModel * float4(i.aPos, 1.0)).xyz; o.vN = (u.uModel * float4(i.aNormal, 0.0)).xyz; o.vUV = i.aUV; o.vCol = i.aColor;\n"
+           "  o.pos = rhiClip(u.uMVP * float4(i.aPos, 1.0));\n"
+           "  return o;\n"
+           "}\n";
+}
+
+std::string SurfaceFragMsl(const oshader::Compiled& c) {
+    std::string o = SurfaceBlockMsl(c.props.size()) + kSurfaceVaryingsMsl + c.msl;
+    o += "fragment float4 rhiFragment(VOut i [[stage_in]], constant SurfaceU& u [[buffer(0)]]";
+    for (std::size_t t = 0; t < c.textures.size(); ++t)
+        o += ", texture2d<float> okt_" + c.textures[t].name + " [[texture(" + std::to_string(t) + ")]], sampler okS" +
+             std::to_string(t) + " [[sampler(" + std::to_string(t) + ")]]";
+    o += ") {\n"
+         "  float3 V = u.uEye - i.vWorld; float lv = length(V); V = lv > 1e-20 ? V / lv : float3(0.0, 0.0, 1.0);\n"
+         "  float3 N = i.vN; float ln = length(N); N = ln > 1e-20 ? N / ln : float3(0.0, 1.0, 0.0);\n"
+         "  OkaySurface s = okaySurface(i.vUV, i.vWorld, V, i.vCol, u.uOkTime, float3(1.0), float3(0.0), 1.0, N, 0.0, 0.0, 16.0";
+    if (!c.props.empty()) o += ", u.okProps";
+    for (const oshader::TextureSlot& t : c.textures) o += ", okt_" + t.name;
+    if (!c.textures.empty()) o += ", okS0";   // one sampler for the surface's textures, as in its HLSL (uSamp)
+    o += ");\n"
+         "  return float4(s.albedo + s.emission, s.alpha);\n"
+         "}\n";
+    return o;
+}
 
 struct SurfaceData { std::shared_ptr<const oshader::Compiled> compiled; };
 
@@ -109,6 +152,8 @@ bool ShaderFromSurface(const oshader::Compiled& c, ShaderDesc& d, std::string* e
     for (const oshader::TextureSlot& t : c.textures) d.textures.push_back("okt_" + t.name);
     d.glslVertex = kSurfaceVertGlsl;
     d.glslFragment = std::string("#version 120\n") + c.glsl + kSurfaceFragMain;
+    d.mslVertex = SurfaceVertMsl(c.props.size());
+    d.mslFragment = SurfaceFragMsl(c);
     auto data = std::make_shared<SurfaceData>();
     data->compiled = std::make_shared<const oshader::Compiled>(c);
     d.cpuVertex = &SurfaceVert;

@@ -17,8 +17,18 @@ void UITooltip::Update(float dt) {
         o = r.OriginWith(r.position ? *r.position : Vec2{}, r.size, UICanvas::Width(), UICanvas::Height());
         sz = r.size;
     }
-    Vec2 m = Input::MousePosition();
-    m_inside = m.x >= o.x && m.y >= o.y && m.x <= o.x + sz.x && m.y <= o.y + sz.y;
+    auto in = [&](const Vec2& m) { return m.x >= o.x && m.y >= o.y && m.x <= o.x + sz.x && m.y <= o.y + sz.y; };
+    if (Input::LastDevice() == Input::Device::Touch) {
+        // A finger has no hover: the hint shows while a finger is held on the widget (a long press) and goes when it is lifted.
+        // The mouse the OS made from the last finger stays where it was lifted, so it is not read until the real mouse moves.
+        m_inside = false;
+        for (int i = 0; i < Input::TouchCount(); ++i) {
+            const Input::Touch& t = Input::GetTouch(i);
+            if (t.phase != Input::Touch::Phase::Ended && in(t.position)) { m_inside = true; break; }
+        }
+    } else {
+        m_inside = in(Input::MousePosition());
+    }
 
     if (m_inside) m_hover += dt;
     else          m_hover = 0.0f;

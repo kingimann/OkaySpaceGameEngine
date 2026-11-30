@@ -1,9 +1,25 @@
 // Pure decisions the editor and launcher make about their windows, kept free of any window system so they can be
 // tested on their own. Written from the behaviour the apps already had (no outside code).
 #pragma once
+#include <cmath>
 #include <cstdint>
 
 namespace okay::platform {
+
+/// A size in pixels (a window, a back buffer). Shared by the app lifecycle (Lifecycle.hpp) and the Xbox display maths.
+struct SizePx { int w = 0, h = 0; bool operator==(const SizePx& o) const { return w == o.w && h == o.h; } };
+
+/// DIPs (device-independent pixels, 1 DIP = 1/96 inch) to pixels: dips * dpi / 96, rounded to the nearest pixel, never below 1
+/// for a positive size and at most 16384. dpi <= 0 is treated as 96, so a backend that already has pixels passes dpi 96.
+/// (Written from Microsoft's CoreWindow.Bounds / DisplayInformation.LogicalDpi documentation; moved here from XboxDisplay.hpp.)
+inline int DipsToPixels(float dips, float dpi) {
+    if (!(dips > 0.0f)) return 0;
+    if (!(dpi > 0.0f)) dpi = 96.0f;
+    const double px = std::floor(double(dips) * double(dpi) / 96.0 + 0.5);
+    if (px < 1.0) return 1;
+    if (px > 16384.0) return 16384;
+    return int(px);
+}
 
 /// First-run UI scale for a display of `dpi` (96 = 100 percent): snapped to a quarter step (1.0, 1.25, 1.5 ...) and
 /// kept between 1.0 and 2.0. An unknown or non-positive DPI gives 1.0.

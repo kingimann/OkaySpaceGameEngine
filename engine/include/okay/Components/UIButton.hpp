@@ -11,6 +11,7 @@
 #include "okay/Math/Vec2.hpp"
 #include "okay/Input/Input.hpp"
 #include "okay/Components/UIWorldContext.hpp"
+#include "okay/Components/UITouchScroll.hpp"   // UITouchPress: each button follows its own finger
 #include "okay/Components/UIDropdown.hpp"   // an open list swallows the click
 #include "okay/Components/WorldSpaceUI.hpp"
 #include "okay/Components/Canvas.hpp"
@@ -175,27 +176,43 @@ public:
         // aren't clickable where there's no pixel.
         return UIShapeContains(shape, sz.x, sz.y, cornerRadius, p.x - o.x, p.y - o.y);
     }
+    /// A finger at `sp` is close enough to press it: within the touch-target margin (UIMinTouchTargetDp) of a small button.
+    bool TouchNear(const Vec2& sp) const {
+        return UITouchNearRect(gameObject, anchor, position, size, sp);
+    }
 
     void Update(float dt) override {
-        if (!interactable) { m_hover = m_pressed = m_clicked = m_tapArmed = false; EaseColor(dt); return; }
+        if (!interactable) { m_hover = m_pressed = m_clicked = false; m_touch.Reset(); EaseColor(dt); return; }
         // An open dropdown or context menu is drawn above this button and owns the click.
         if (UIDropdown::HoldsClick(gameObject)) {
-            m_hover = m_pressed = m_clicked = m_tapArmed = false;
+            m_hover = m_pressed = m_clicked = false;
+            m_touch.Reset();
+            EaseColor(dt);
+            return;
+        }
+        m_clicked = false;
+        if (Input::PointerIsTouch() || m_touch.tracking) {
+            // Fingers: this button follows its own finger (two thumbs press two buttons), with no hover. A finger fires on
+            // lift, and not at all if it became a drag (scrolling a list of buttons mustn't press each one it starts on);
+            // hold-repeat buttons fire on touch-down. The mouse the OS makes from the first finger is not read meanwhile.
+            using Step = UITouchPress::Step;
+            const Step st = m_touch.Update(this, [this](const Vec2& p) { return Contains(p); },
+                                           [this](const Vec2& p) { return TouchNear(p); });
+            m_hover = m_pressed = m_touch.Held();
+            if (st == Step::Down && holdRepeat) Click();
+            else if (st == Step::Tap && !holdRepeat) Click();
+            else if (holdRepeat && m_pressed && st == Step::None) {
+                m_repeat -= dt;
+                if (m_repeat <= 0.0f) { m_repeat = repeatInterval; m_clicked = true; Fire(); }
+            }
             EaseColor(dt);
             return;
         }
         Vec2 m = Input::MousePosition();
         m_hover = Contains(m);
         m_pressed = m_hover && Input::GetMouseButton(0);
-        m_clicked = false;
         if (m_hover && Input::GetMouseButtonDown(0)) {       // fresh click
-            // A finger fires on lift instead, and not at all if it became a drag
-            // (scrolling a list of buttons mustn't press each one it starts on).
-            if (Input::PointerIsTouch() && !holdRepeat) m_tapArmed = true;
-            else Click();
-        } else if (m_tapArmed) {
-            if (Input::TouchDragging() || !Input::PointerIsTouch()) m_tapArmed = false;
-            else if (Input::GetMouseButtonUp(0)) { m_tapArmed = false; if (m_hover) Click(); }
+            Click();
         } else if (holdRepeat && m_pressed) {                // auto-repeat while held
             m_repeat -= dt;
             if (m_repeat <= 0.0f) { m_repeat = repeatInterval; m_clicked = true; Fire(); }
@@ -251,7 +268,7 @@ private:
     bool m_hover = false;
     bool m_pressed = false;
     bool m_clicked = false;
-    bool m_tapArmed = false;   // a finger went down on it; fires when lifted without dragging
+    UITouchPress m_touch;      // the finger on it (fires when lifted without dragging)
     bool m_focused = false;
     float m_repeat = 0.0f;
     float m_scale = 1.0f;

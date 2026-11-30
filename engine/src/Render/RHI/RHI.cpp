@@ -18,6 +18,7 @@ const char* BackendName(Backend b) {
         case Backend::D3D12: return "Direct3D 12";
         case Backend::Vulkan: return "Vulkan";
         case Backend::WebGPU: return "WebGPU";
+        case Backend::Metal: return "Metal";
     }
     return "?";
 }

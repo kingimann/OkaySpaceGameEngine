@@ -2,6 +2,9 @@
 #include <Okay.hpp>
 #include "okay/Components/UINavigation.hpp"
 #include "okay/Input/GameInput.hpp"
+#include "okay/Platform/Mobile.hpp"
+#include "okay/Platform/Platform.hpp"
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -176,6 +179,88 @@ int main() {
         CHECK_NEAR(c2->matchWidthOrHeight, 0.25f, 1e-4f);
         CHECK(c2->sortOrder == 3);
         CHECK(g2->GetComponent<EventSystem>() != nullptr);
+    }
+
+    // --- Constant Physical Size: the same size under the thumb on every phone (mobile UI, 2026-11-30) ----------------------
+    {
+        Canvas cv;
+        cv.scaleMode = Canvas::ScaleMode::ConstantPhysicalSize;
+        CHECK_NEAR(cv.referenceDpi, 160.0f, 1e-5f);            // a design pixel is one dp by default
+        UICanvas::Orientation() = -1; UICanvas::Dpi() = 96.0f; UIResolutionScale() = 1.0f;
+        CHECK_NEAR(cv.ScaleFactor(1920, 1080), 1.0f, 1e-5f);   // a desktop: 1:1, like Constant Pixel Size
+        UIResolutionScale() = 0.5f;                            // the editor's preview scale still applies on a desktop
+        CHECK_NEAR(cv.ScaleFactor(1920, 1080), 0.5f, 1e-5f);
+        UIResolutionScale() = 1.0f;
+        UICanvas::Orientation() = 0; UICanvas::Dpi() = 480.0f; // a 480 dpi phone held upright: 3 pixels per dp
+        CHECK_NEAR(cv.ScaleFactor(1080, 2400), 3.0f, 1e-4f);
+        CHECK_NEAR(cv.ScaleFactor(2400, 1080), 3.0f, 1e-4f);   // the resolution does not change it
+        UICanvas::Dpi() = 320.0f;                              // a lower-density phone: 2 (the same inches)
+        CHECK_NEAR(cv.ScaleFactor(720, 1600), 2.0f, 1e-4f);
+        cv.referenceDpi = 320.0f; cv.scaleFactor = 1.5f;       // design pixels of 1/320 inch, times the user zoom
+        CHECK_NEAR(cv.ScaleFactor(720, 1600), 1.5f, 1e-4f);
+        cv.referenceDpi = 0.0f;                                // a broken DPI falls back to 160
+        CHECK_NEAR(cv.ScaleFactor(720, 1600), 3.0f, 1e-4f);
+        CHECK_NEAR(UIScreenPxPerDp(), 2.0f, 1e-4f);            // the touch-target size uses the same rule
+        UICanvas::Orientation() = -1; UICanvas::Dpi() = 96.0f;
+        CHECK_NEAR(UIScreenPxPerDp(), 1.0f, 1e-4f);
+    }
+
+    // --- Constant Physical Size and the touch-target size survive a save --------------------------------------------------
+    {
+        Scene s("ser-phys"); s.physicsEnabled = false;
+        GameObject* go = s.CreateGameObject("UIRoot");
+        auto* cv = go->AddComponent<Canvas>();
+        cv->scaleMode = Canvas::ScaleMode::ConstantPhysicalSize;
+        cv->referenceDpi = 132.0f;
+        auto* es = go->AddComponent<EventSystem>();
+        es->minTouchTarget = 48.0f;
+        const std::string txt = SceneSerializer::Serialize(s);
+        Scene s2("x"); SceneSerializer::Deserialize(s2, txt);
+        GameObject* g2 = s2.Find("UIRoot");
+        CHECK(g2 != nullptr);
+        auto* c2 = g2 ? g2->GetComponent<Canvas>() : nullptr;
+        CHECK(c2 && c2->scaleMode == Canvas::ScaleMode::ConstantPhysicalSize);
+        CHECK(c2 && std::fabs(c2->referenceDpi - 132.0f) < 1e-3f);
+        auto* e2 = g2 ? g2->GetComponent<EventSystem>() : nullptr;
+        CHECK(e2 && std::fabs(e2->minTouchTarget - 48.0f) < 1e-3f);
+        // An Event System left at the default saves no touch key (the bare record older builds read).
+        Scene s3("plain"); s3.CreateGameObject("ES")->AddComponent<EventSystem>();
+        CHECK(SceneSerializer::Serialize(s3).find("touchTarget") == std::string::npos);
+        // A canvas line from before the DPI was saved keeps 160; a bad scale mode is clamped.
+        std::string old = txt;
+        const std::size_t at = old.find("  canvas ");
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos) {
+            const std::size_t eol = old.find('\n', at);
+            std::string line = old.substr(at, eol - at);
+            line = line.substr(0, line.rfind(' '));          // drop the DPI: the line an older build wrote
+            line.replace(9, 1, "9");                         // and an unknown scale mode
+            old.replace(at, eol - at, line);
+            Scene s4("old"); SceneSerializer::Deserialize(s4, old);
+            GameObject* g4 = s4.Find("UIRoot");
+            auto* c4 = g4 ? g4->GetComponent<Canvas>() : nullptr;
+            CHECK(c4 && c4->scaleMode == Canvas::ScaleMode::ConstantPhysicalSize);
+            CHECK(c4 && std::fabs(c4->referenceDpi - 160.0f) < 1e-3f);
+        }
+    }
+
+    // --- Safe area follows the live insets and a turn of the phone --------------------------------------------------------
+    {
+        UISafeArea sa;
+        Vec2 o, sz;
+        UISafeInsets() = UISafeInsetFractions{0.0f, 0.05f, 0.0f, 0.03f};   // upright: notch on top, home bar below
+        sa.Resolve(400, 800, {0, 0}, {400, 800}, o, sz);
+        CHECK_NEAR(o.y, 40.0f, 1e-3f); CHECK_NEAR(sz.y, 800.0f - 40.0f - 24.0f, 1e-3f); CHECK_NEAR(sz.x, 400.0f, 1e-3f);
+        // Turned to landscape: the platform (or the simulator) writes the new insets; the same container follows at once.
+        platform::Event turned; turned.type = platform::EventType::OrientationChanged; turned.x = 1;
+        CHECK(mobile::OnPlatformEvent(turned));
+        CHECK(UICanvas::Orientation() == 1);
+        UISafeInsets() = UISafeInsetFractions{0.06f, 0.0f, 0.0f, 0.05f};   // the notch is on the left now
+        sa.Resolve(800, 400, {0, 0}, {800, 400}, o, sz);
+        CHECK_NEAR(o.x, 48.0f, 1e-3f); CHECK_NEAR(o.y, 0.0f, 1e-3f);
+        CHECK_NEAR(sz.x, 800.0f - 48.0f, 1e-3f); CHECK_NEAR(sz.y, 380.0f, 1e-3f);
+        UISafeInsets() = UISafeInsetFractions{};
+        UICanvas::Orientation() = -1;
     }
 
     // --- Owning Canvas + scaling: widgets follow their parent Canvas --------

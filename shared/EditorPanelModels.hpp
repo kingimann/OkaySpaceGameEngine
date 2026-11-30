@@ -625,9 +625,19 @@ inline int ImportAnisoIndex(int level) {
 /// A combo's field width in the import panel: as wide as its longest choice (`widest`, plus the frame padding on both sides and the
 /// arrow button, one frame tall), but never wider than the panel's room left of its label, and never under 160 pixels (a fixed
 /// 160 showed "Load the whole fi").
-inline float ImportComboWidth(float widest, float framePadX, float frameH, float avail, float labelW, float innerX) {
-    return std::max(160.0f, std::min(widest + framePadX * 2.0f + frameH, avail - labelW - innerX));
+/// The one rule for a combo's field width anywhere in the editor: its longest choice (`widest`) plus the frame padding on both
+/// sides and the arrow button (one frame tall), at least `minW`, and never wider than the room left of its label (`avail` minus
+/// the label and the gap; never below 0).
+inline float ComboFieldWidth(float widest, float framePadX, float frameH, float avail, float labelW, float innerX, float minW = 0.0f) {
+    return std::min(std::max(minW, widest + framePadX * 2.0f + frameH), std::max(0.0f, avail - labelW - innerX));
 }
+/// The import panel's: the same, but never under 160 pixels (a fixed 160 showed "Load the whole fi").
+inline float ImportComboWidth(float widest, float framePadX, float frameH, float avail, float labelW, float innerX) {
+    return std::max(160.0f, ComboFieldWidth(widest, framePadX, frameH, avail, labelW, innerX));
+}
+/// Buttons laid out in rows that wrap: true when an item `w` wide still fits after the one ending at `lastRight` (with `spacing`
+/// between them) inside `regionRight`; else it starts the next row.
+inline bool FitsOnLine(float lastRight, float spacing, float w, float regionRight) { return lastRight + spacing + w <= regionRight + 0.5f; }
 /// The same settings as far as the panel shows them (the fields of the asset's kind).
 inline bool ImportSame(const ImportFields& a, const ImportFields& b) {
     if (a.kind != b.kind) return false;

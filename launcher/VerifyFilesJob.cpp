@@ -8,6 +8,7 @@
 #include "SelfUpdate.hpp"    // okay::selfupdate::BackupPath: where the running launcher's previous file goes (the restart cleans it up)
 #include "TestBuild.hpp"
 #include "VersionsNet.hpp"   // the real download (WinHTTP / our own client)
+#include "okayinstall/Verify.hpp"   // RecoverFolder: a repair that was cut off is put back before anything is checked
 
 namespace okayverifyjob {
 namespace fs = std::filesystem;
@@ -95,6 +96,14 @@ int VerifyWorker(void* p) {
             else haveManifest = true;
             fs::remove(tmp, ec);
         }
+    }
+    // A repair that was cut off (a crash, a power cut) left its journal in <root>/.okayinstall: put back first, so the check sees whole files.
+    SetStep(j, "Finishing an earlier repair");
+    const okayinstall::RecoverResult recovered = okayinstall::RecoverFolder(r.root);
+    if (recovered.outcome == okayinstall::Outcome::RollbackFailed) {
+        j.error = "An earlier repair of these files was cut off and could not be undone (" + recovered.error + "). Reinstall this version.";
+        j.done = true;
+        return 0;
     }
     j.expected = ChooseExpected(*entry, r.sideBySide, r.root, haveManifest ? &manifestText : nullptr, problem);
     if (j.expected.files.empty()) {

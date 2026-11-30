@@ -2680,10 +2680,11 @@ add_test(NAME project_version COMMAND test_project_version)
 # keeping the current editor on update, the Latest / LTS channel, project badges and "Open with" command lines, the `--versions` hand-off. No SDL, ImGui, engine link or network.
 find_package(Threads REQUIRED)
 add_executable(test_launcher_versions test_launcher_versions.cpp
-    ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsNet.cpp)
+    ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsInstall.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsNet.cpp)
 target_compile_features(test_launcher_versions PRIVATE cxx_std_17)
 target_include_directories(test_launcher_versions PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)
 target_link_libraries(test_launcher_versions PRIVATE Threads::Threads okay::crypto)   # okay::crypto: okay/AntiCheat/AntiCheatCrypto.hpp (signed versions.json)
+target_link_libraries(test_launcher_versions PRIVATE okayinstall_core)   # installing goes through OkayInstaller's core (VersionsInstall.cpp)
 if(WIN32)
     target_link_libraries(test_launcher_versions PRIVATE winhttp)   # VersionsNet.cpp downloads through the HTTP seam (WinHTTP)
 endif()
@@ -2698,7 +2699,7 @@ add_executable(test_install_verify test_install_verify.cpp
 target_compile_features(test_install_verify PRIVATE cxx_std_17)
 target_include_directories(test_install_verify PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include
                            ${PROJECT_SOURCE_DIR}/engine/src/Render)
-target_link_libraries(test_install_verify PRIVATE Threads::Threads okay::crypto)
+target_link_libraries(test_install_verify PRIVATE Threads::Threads okay::crypto okayinstall_core)   # the check and the repair are the core's
 add_test(NAME install_verify COMMAND test_install_verify)
 
 # The HTTP seam (NativeFetch.hpp) on WinHTTP against a loopback server, with the curl fallback off: downloads, retries, a size
@@ -2784,7 +2785,8 @@ add_test(NAME content_validators COMMAND test_content_validators)
 
 # SEC1 item 3: the update path against a hostile release server (tampered / truncated / mixed-up files, damaged and replayed signed lists, the
 # signature ON/OFF status line). A map of address -> bytes plays the server; throwaway keys; no network.
-add_executable(test_update_security test_update_security.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp)
+add_executable(test_update_security test_update_security.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsInstall.cpp)
+target_link_libraries(test_update_security PRIVATE okayinstall_core)   # (VersionsInstall.cpp installs through OkayInstaller's core)
 target_compile_features(test_update_security PRIVATE cxx_std_17)
 target_link_libraries(test_update_security PRIVATE okay::crypto)
 target_include_directories(test_update_security PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)

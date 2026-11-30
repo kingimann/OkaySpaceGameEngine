@@ -3,9 +3,9 @@
 // version and its release channel. Also the shape of the install record an install keeps in <root>/.okayinstall/.
 //
 // This EXTENDS the per-file list the release already publishes (install-manifest.json, schema 1, written by
-// scripts/install_manifest.py and read by the launcher's Verify files, launcher/InstallVerify.cpp). Schema 1 is read
-// as it is: its "part" becomes the component, and the components are made from the parts ("launcher" and "editor",
-// both required). Schema 2 adds the product, the channel and the component list:
+// scripts/install_manifest.py and read by the launcher's Verify files, launcher/InstallVerify.cpp, through this reader).
+// Schema 1 is read as it is: its "part" becomes the component ("editor" or "launcher"; without one, "editor" for Tools/
+// and "launcher" for the rest, the script's rule), and the components are made from the parts (both required). Schema 2 adds the product, the channel and the component list:
 //
 //   { "schema": 2, "kind": "okay-install", "product": "okayspace", "name": "OkaySpace", "version": "2.905.0",
 //     "channel": "stable",
@@ -62,7 +62,7 @@ struct FileEntry {
 };
 
 struct Manifest {
-    int schema = kManifestSchema;
+    int schema = kManifestSchema;      ///< as read (1 or 2); WriteManifest always writes schema 2
     std::string product;               ///< [a-z0-9_-]: the machine name, also the folder name under the index
     std::string displayName;
     std::string version;               ///< digits and dots, 1 to 4 numbers ("2.905.0", a test build "2.905.0.17")

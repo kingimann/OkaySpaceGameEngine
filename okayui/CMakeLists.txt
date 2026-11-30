@@ -118,8 +118,9 @@ if(OKAY_BUILD_OKAYUI_TESTS AND OKAY_BUILD_TESTS)
     target_include_directories(test_okayui_port_devframe PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
     # editor/ModalGuard.hpp's OkayUI part (the editor built on OkayUI): one question at a time, undrawn modals closed, the trail.
     okayui_port_test(okayui_port_modalguard)
-    okayui_port_test(okayui_port_versions ../launcher/VersionsUI.cpp ../launcher/VersionsManager.cpp ../launcher/VersionsNet.cpp
-                     ../launcher/InstallVerify.cpp ../launcher/VerifyFilesJob.cpp)   # VersionsUI.cpp uses "Verify files" (#1458)
+    okayui_port_test(okayui_port_versions ../launcher/VersionsUI.cpp ../launcher/VersionsManager.cpp ../launcher/VersionsInstall.cpp
+                     ../launcher/VersionsNet.cpp ../launcher/InstallVerify.cpp ../launcher/VerifyFilesJob.cpp)   # VersionsUI.cpp uses "Verify files" (#1458)
+    target_link_libraries(test_okayui_port_versions PRIVATE okayinstall_core)   # Verify files and installing go through OkayInstaller's core
     # Build Settings > Android (editor/AndroidBuildPage.cpp, editor/AndroidBuild.cpp over platform/android): no SDK, then a stand-in SDK.
     if(TARGET okay::engine)
         okayui_port_test(okayui_port_android ../editor/AndroidBuildPage.cpp ../editor/AndroidBuild.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)

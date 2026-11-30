@@ -8,6 +8,7 @@
 #include "okayinstall/Durable.hpp"
 #include "okayinstall/SafePath.hpp"
 #include "okayinstall/Transaction.hpp"
+#include "okayinstall/Verify.hpp"      // CheckFiles: the one check (the launcher's Verify files runs it too)
 #include "okayinstall/win/AppsEntry.hpp"   // AppsEntryKeyName: the maintenance copy's folder is named like the Apps & features key
 
 namespace okayinstall::app {
@@ -112,16 +113,13 @@ bool VerifyInstall(const fs::path& root, std::vector<std::string>& bad, std::str
     bad.clear();
     Record rec;
     if (!ReadRecordAt(root, rec, err)) return false;
-    for (const FileEntry& f : rec.manifest.files) {
-        if (cancelled && cancelled()) { err = "cancelled"; return false; }
-        std::string why;
-        const fs::path p = ResolveInside(root, f.path, &why);
-        std::error_code ec;
-        std::string got;
-        const bool same = !p.empty() && fs::symlink_status(p, ec).type() == fs::file_type::regular && fs::file_size(p, ec) == f.size &&
-                          !ec && HashFile(p, got) && got == f.sha256;
-        if (!same) bad.push_back(f.path);
-    }
+    // The core's one check (Verify.hpp), the same the launcher's Verify files runs: size, then SHA-256, never through a link.
+    CheckOptions opt;
+    opt.cancelled = cancelled;
+    opt.listExtra = false;
+    const CheckReport r = CheckFiles(root, rec.manifest.files, opt);
+    if (r.cancelled) { err = "cancelled"; return false; }
+    for (const FileCheck& c : r.bad) bad.push_back(rec.manifest.files[c.index].path);
     return true;
 }
 

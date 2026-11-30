@@ -19,7 +19,8 @@ set(OKAY_LAUNCHER_SOURCES main.cpp
     MemberModerationUI.cpp   # kick / ban / unban / admin role for servers and group chats (moved out of main.cpp)
     GroupConversation.cpp    # the open group conversation (moved out of main.cpp)
     Multiplayer.cpp       # joining, inviting, presence, server browser, parties, the Multiplayer page (moved out of main.cpp)
-    VersionsManager.cpp   # the Versions page: installed editors, install / remove / prune, Latest / LTS (no UI; tested by launcher_versions)
+    VersionsManager.cpp   # the Versions page: the version list, the download plan, Latest / LTS, "Open with" (no UI; tested by launcher_versions)
+    VersionsInstall.cpp   # ...installing (through OkayInstaller's core), keeping, removing and pruning editor versions (no UI; tested by launcher_versions)
     VersionsNet.cpp       # the cancellable download behind it (NativeFetch: WinHTTP / our own client)
     VersionsUI.cpp        # the page itself
     InstallVerify.cpp     # "Verify files": check every installed file against the release's list, repair the bad ones (no UI; tested by install_verify)
@@ -46,6 +47,12 @@ list(APPEND OKAY_LAUNCHER_SOURCES
     ${CMAKE_SOURCE_DIR}/engine/src/Core/ImageDecode.cpp
     ${CMAKE_SOURCE_DIR}/engine/src/Core/ImageDecodeJpeg.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/ImageDecodeWebp.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/ImageDecodeSvg.cpp)
 add_executable(okayspace-launcher ${OKAY_LAUNCHER_SOURCES})
+# OkayInstaller's core (installer/core): Verify files and the Versions page install, repair and recover through its journal
+# (docs/engine/okayinstaller_plan.md, follow-ups 2 and 3).
+if(NOT TARGET okayinstall_core)
+    message(FATAL_ERROR "okayspace-launcher needs OkayInstaller's core (installer/core): configure with -DOKAY_BUILD_INSTALLER=ON")
+endif()
+target_link_libraries(okayspace-launcher PRIVATE okayinstall_core)
 okay_win_version(okayspace-launcher "OkaySpace Launcher" "OkaySpace.exe")
 target_compile_definitions(okayspace-launcher PRIVATE ${OKAY_VERSION_DEFINE} ${OKAY_MAIN_DEFINE})
 target_compile_features(okayspace-launcher PRIVATE cxx_std_17)

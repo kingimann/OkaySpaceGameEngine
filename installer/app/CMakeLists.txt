@@ -112,6 +112,13 @@ if(OKAY_BUILD_TESTS AND NOT WIN32)
     add_test(NAME installer_app COMMAND test_installer_app)
     set_tests_properties(installer_app PROPERTIES TIMEOUT 300)
 
+    # Stage 6 hardening: the OKPK container and sdks.json readers fuzzed (damaged, truncated, huge sizes and offsets).
+    add_executable(test_installer_fuzz_formats tests/test_installer_fuzz_formats.cpp)
+    target_include_directories(test_installer_fuzz_formats PRIVATE ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/installer/core/tests)
+    target_link_libraries(test_installer_fuzz_formats PRIVATE okayinstall_app)
+    add_test(NAME installer_fuzz_formats COMMAND test_installer_fuzz_formats)
+    set_tests_properties(installer_fuzz_formats PROPERTIES TIMEOUT 300)
+
     # The program itself, end to end, on a fake release folder with its own HOME: install, modify, repair, verify, uninstall,
     # a crash then recovery (finish and undo), an offline payload appended to the program, a payload made by
     # scripts/okayinstaller_pack.py (deflated), and an online install from a server on 127.0.0.1 (no outside host).

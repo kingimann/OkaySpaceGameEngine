@@ -1,5 +1,8 @@
 // "Verify files": see InstallVerify.hpp for the rules. Written for this repository from our own updater's rules (UpdaterCore.hpp,
 // VersionsManager.cpp) and the ZIP file format's published description (through the engine's own reader); no other project's code.
+// The per-file list is read, the files checked and the bad ones repaired by OkayInstaller's core (installer/core, Manifest.hpp and
+// Verify.hpp, docs/engine/okayinstaller_plan.md follow-ups 2 and 3): this file keeps the launcher's own rules (what is user data,
+// where a program lives, what to check against, the words) and converts between the two.
 #include "InstallVerify.hpp"
 
 #include <algorithm>
@@ -10,10 +13,11 @@
 #include <set>
 #include <vector>
 
-#include "AppRestart.hpp"      // okay::restart::SwapFile: move aside, swap in, put back on failure
-#include "OfficialGame.hpp"    // the strict JSON reader, safe relative paths, the bundled SHA-256
+#include "OfficialGame.hpp"    // safe relative paths (programs from versions.json), lower-casing
 #include "TestBuild.hpp"       // a test build (four numbers) lives under dev/
 #include "../engine/src/Render/ZipLite.hpp"   // the engine's own ZIP reader (stored and deflate, capped); internal, so by its path
+#include "okayinstall/Manifest.hpp"   // the core's reader of install-manifest.json (schema 1 as it is)
+#include "okayinstall/Verify.hpp"     // the core's check and its journaled repair
 
 namespace okayverify {
 
@@ -29,8 +33,6 @@ bool EndsWith(const std::string& s, const char* suffix) {
 }
 
 std::string Plural(std::size_t n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
-
-fs::path Stage(const fs::path& p) { fs::path s = p; s += kStageSuffix; return s; }
 
 // The programs a versions.json entry can list, in the order they are checked (the launcher first).
 std::vector<std::string> ProgramNames() {
@@ -64,65 +66,62 @@ bool IsUserData(std::string_view relView) {
 
 // ---- the per-file list --------------------------------------------------------------------------------------------------------------
 
-bool ParseManifest(std::string_view textView, Expected& out, std::string& err) {
-    namespace json = okayofficial::json;
-    const std::string text(textView);
-    auto fail = [&](const std::string& w) { err = w; return false; };
-    if (text.size() > okayofficial::kMaxManifestBytes) return fail("the file list is too large");
-    json::Value root;
-    if (!json::Reader(text).Parse(root) || root.kind != json::Value::Object) return fail("the file list is not valid JSON");
-    auto str = [&](const char* k) -> std::string {
-        const json::Value* v = root.get(k);
-        return v && v->kind == json::Value::String ? v->str : std::string();
-    };
-    const json::Value* schema = root.get("schema");
-    if (!schema || schema->kind != json::Value::Number || schema->str != std::to_string(kManifestSchema))
-        return fail("the file list has an unknown schema (this launcher reads schema " + std::to_string(kManifestSchema) + ")");
+bool ParseManifest(std::string_view text, Expected& out, std::string& err) {
+    // The core reads and checks it (JSON, safe paths, sizes, SHA-256, no name twice without case, no file inside a file).
+    okayinstall::Manifest m;
+    std::string why;
+    if (!okayinstall::ParseManifest(text, m, why)) {
+        err = text.empty() || text.find('{') == std::string_view::npos ? "the file list is not valid JSON" : "the file list was refused: " + why;
+        return false;
+    }
+    if (m.schema != kManifestSchema)
+        { err = "the file list has an unknown schema (this launcher reads schema " + std::to_string(kManifestSchema) + ")"; return false; }
     Expected e;
-    e.version = okayver::NormalizeVersion(str("version"));
-    if (e.version.empty()) return fail("the file list names no valid version");
-    e.package = str("package");
-    if (!e.package.empty() && !okayversions::IsSafeFileName(e.package)) return fail("the file list names an unsafe package");
-    e.packageRoot = str("packageRoot");
-    if (!e.packageRoot.empty()) {
-        std::string why;
-        std::string trimmed = e.packageRoot;
+    e.version = okayver::NormalizeVersion(m.version);
+    if (e.version.empty()) { err = "the file list names no valid version"; return false; }
+    if (!m.package.empty() && !okayversions::IsSafeFileName(m.package)) { err = "the file list names an unsafe package"; return false; }
+    e.package = m.package;
+    if (!m.packageRoot.empty()) {
+        std::string trimmed = m.packageRoot;
         if (trimmed.back() == '/') trimmed.pop_back();
-        if (!okayofficial::SafeRelPath(trimmed, &why)) return fail("the file list's package folder is unsafe (" + why + ")");
+        if (!okayinstall::IsSafeRelative(trimmed, &why)) { err = "the file list's package folder is unsafe (" + why + ")"; return false; }
         e.packageRoot = trimmed + "/";
     }
-    const json::Value* files = root.get("files");
-    if (!files || files->kind != json::Value::Array || files->arr.empty()) return fail("the file list lists no files");
-    if (files->arr.size() > okayofficial::kMaxFiles) return fail("the file list lists too many files");
-    std::set<std::string> seen;   // lower-cased: Windows paths are case-insensitive
-    for (const json::Value& fv : files->arr) {
-        if (fv.kind != json::Value::Object) return fail("the file list has a bad entry");
-        ExpectedFile f;
-        const json::Value* p = fv.get("path");
-        const json::Value* h = fv.get("sha256");
-        if (!p || p->kind != json::Value::String) return fail("the file list has an entry without a path");
-        f.path = p->str;
-        std::string why;
-        if (!okayofficial::SafeRelPath(f.path, &why)) return fail("the file list has an unsafe path (" + why + ")");
-        if (!okayofficial::ParseSize(fv.get("size"), f.size) || f.size > okayofficial::kMaxFileBytes) return fail("bad size for " + f.path);
-        if (!h || h->kind != json::Value::String || !IsHex64(h->str)) return fail("bad SHA-256 for " + f.path);
-        f.sha256 = Lower(h->str);
-        if (const json::Value* s = fv.get("source"); s && s->kind == json::Value::String && !s->str.empty()) {
-            if (!okayversions::IsSafeFileName(s->str)) return fail("bad source name for " + f.path);
-            f.source = s->str;
-        }
-        f.part = Lower(f.path).rfind("tools/", 0) == 0 ? "editor" : "launcher";
-        if (const json::Value* pt = fv.get("part"); pt && pt->kind == json::Value::String && (pt->str == "editor" || pt->str == "launcher"))
-            f.part = pt->str;
-        if (!seen.insert(Lower(f.path)).second) return fail("the file list names " + f.path + " twice");
+    if (m.files.empty()) { err = "the file list lists no files"; return false; }
+    for (const okayinstall::FileEntry& f : m.files) {
+        if (!f.source.empty() && !okayversions::IsSafeFileName(f.source)) { err = "bad source name for " + f.path; return false; }
         if (IsUserData(f.path)) { ++e.ignored; continue; }   // never written, whatever the list says
-        e.files.push_back(std::move(f));
+        ExpectedFile x;
+        x.path = f.path;
+        x.size = f.size;
+        x.sha256 = f.sha256;
+        x.source = f.source;
+        x.part = f.component;   // "editor" (Tools/) or "launcher": the core applies the script's rule
+        e.files.push_back(std::move(x));
     }
-    for (const ExpectedFile& f : e.files)   // a file can't also be a folder another file lives in
-        for (std::size_t s = f.path.find('/'); s != std::string::npos; s = f.path.find('/', s + 1))
-            if (seen.count(Lower(f.path.substr(0, s)))) return fail("the file list has " + f.path + " inside a file");
-    if (e.files.empty()) return fail("the file list names no install files");
+    if (e.files.empty()) { err = "the file list names no install files"; return false; }
     e.full = true;
+    out = std::move(e);
+    return true;
+}
+
+bool FromRecord(const fs::path& root, Expected& out, std::string& err) {
+    okayinstall::Record rec;
+    if (!okayinstall::ReadRecordAt(root, rec, err)) return false;
+    Expected e;
+    e.version = okayver::NormalizeVersion(rec.manifest.version);
+    e.full = true;
+    for (const okayinstall::FileEntry& f : rec.manifest.files) {
+        if (IsUserData(f.path)) { ++e.ignored; continue; }
+        ExpectedFile x;
+        x.path = f.path;
+        x.size = f.size;
+        x.sha256 = f.sha256;
+        x.source = okayversions::IsSafeFileName(f.source) ? f.source : std::string();
+        x.part = Lower(f.path).rfind("tools/", 0) == 0 ? "editor" : "launcher";
+        e.files.push_back(std::move(x));
+    }
+    if (e.version.empty() || e.files.empty()) { err = "the install record lists no files"; return false; }
     out = std::move(e);
     return true;
 }
@@ -178,6 +177,11 @@ std::string CheckAgainstIndex(const Expected& manifest, const okayversions::Entr
 Expected ChooseExpected(const okayversions::Entry& entry, bool sideBySide, const fs::path& root, const std::string* manifestText,
                         const std::string& manifestProblem) {
     if (sideBySide) {
+        // Installed by the Versions page through the core: its record lists every file it put there. Used when it is the same version
+        // with the same programs versions.json lists (a record that disagrees with the signed index is not trusted).
+        Expected rec;
+        std::string why;
+        if (FromRecord(root, rec, why) && CheckAgainstIndex(rec, entry).empty()) return rec;
         Expected e = FromIndexEntry(entry, &SideBySidePlace);
         e.full = !e.files.empty();   // (the folder holds only these programs: this is its whole check)
         return e;
@@ -220,162 +224,113 @@ const char* StateWord(State s) {
 
 bool HashFile(const fs::path& file, std::string& sha256, const std::function<bool()>& cancelled,
               const std::function<void(std::uint64_t)>& onBytes) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return false;
-    okay::account::detail::Sha256 h;
-    std::vector<char> buf(1 << 18);
-    std::uint64_t done = 0;
-    while (in) {
-        if (cancelled && cancelled()) return false;
-        in.read(buf.data(), (std::streamsize)buf.size());
-        const std::streamsize n = in.gcount();
-        if (n > 0) {
-            h.Update(reinterpret_cast<const std::uint8_t*>(buf.data()), (std::size_t)n);
-            done += (std::uint64_t)n;
-            if (onBytes) onBytes(done);
-        }
-    }
-    if (in.bad()) return false;
-    const auto d = h.Digest();
-    sha256 = okay::account::detail::ToHex(d.data(), d.size());
-    return true;
+    return okayinstall::HashFile(file, sha256, cancelled, onBytes);
 }
 
+namespace {
+
+// The list in the core's terms (the part is the component).
+std::vector<okayinstall::FileEntry> CoreFiles(const Expected& e) {
+    std::vector<okayinstall::FileEntry> out;
+    out.reserve(e.files.size());
+    for (const ExpectedFile& f : e.files) {
+        okayinstall::FileEntry c;
+        c.path = f.path;
+        c.size = f.size;
+        c.sha256 = f.sha256;
+        c.component = f.part;
+        c.source = f.source;
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
+State FromCore(okayinstall::FileState s) {
+    switch (s) {
+        case okayinstall::FileState::Ok: return State::Ok;
+        case okayinstall::FileState::Missing: return State::Missing;
+        case okayinstall::FileState::Changed: return State::Changed;
+        case okayinstall::FileState::Unreadable: return State::Unreadable;
+    }
+    return State::Unreadable;
+}
+
+bool IsUserDataView(std::string_view rel) { return IsUserData(rel); }
+
+}  // namespace
+
 Report Scan(const fs::path& root, const Expected& expected, const ScanIO& io) {
+    okayinstall::CheckOptions opt;
+    opt.cancelled = io.cancelled;
+    if (io.progress)
+        opt.progress = [&io](const okayinstall::CheckProgress& p) {
+            ScanProgress sp;
+            sp.index = p.index;
+            sp.count = p.count;
+            sp.doneBytes = p.doneBytes;
+            sp.totalBytes = p.totalBytes;
+            sp.path = p.path;
+            io.progress(sp);
+        };
+    if (io.hash) opt.hash = io.hash;
+    opt.listExtra = expected.full;   // (a list of the programs only says nothing about the other files)
+    opt.skipExtra = &IsUserDataView;
+    opt.leftoverSuffix = kStageSuffix;
+    const okayinstall::CheckReport c = okayinstall::CheckFiles(root, CoreFiles(expected), opt);
     Report r;
     r.version = expected.version;
     r.full = expected.full;
     r.note = expected.note;
-    const HashFn hash = io.hash ? io.hash : HashFn(&HashFile);
-    std::uint64_t total = 0;
-    for (const ExpectedFile& f : expected.files) total += f.size;
-    ScanProgress pr;
-    pr.count = expected.files.size();
-    pr.totalBytes = total;
-    std::set<std::string> listed;
-    std::set<std::string> dirs;   // folders that hold listed files (relative, lower-cased; "" = the install folder itself)
-    for (const ExpectedFile& f : expected.files) {
-        listed.insert(Lower(f.path));
-        const std::size_t s = f.path.rfind('/');
-        dirs.insert(s == std::string::npos ? std::string() : f.path.substr(0, s));
-    }
-    for (std::size_t i = 0; i < expected.files.size(); ++i) {
-        if (io.cancelled && io.cancelled()) { r.cancelled = true; return r; }
-        const ExpectedFile& f = expected.files[i];
-        pr.index = i;
-        pr.path = f.path;
-        if (io.progress) io.progress(pr);
-        ++r.checked;
-        const fs::path full = okayofficial::ResolveInside(root, f.path);
-        std::error_code ec;
-        FileCheck c;
-        c.index = i;
-        if (full.empty()) { c.state = State::Unreadable; c.detail = "its path leads outside the install folder"; r.bad.push_back(c); continue; }
-        if (!fs::exists(full, ec)) { c.state = State::Missing; r.bad.push_back(c); pr.doneBytes += f.size; continue; }
-        if (!fs::is_regular_file(full, ec)) { c.state = State::Changed; c.detail = "a folder or something else is there instead of the file"; r.bad.push_back(c); continue; }
-        const std::uint64_t size = (std::uint64_t)fs::file_size(full, ec);
-        if (ec) { c.state = State::Unreadable; c.detail = ec.message(); r.bad.push_back(c); continue; }
-        if (size != f.size) {
-            c.state = State::Changed;
-            c.detail = okayversions::HumanSize(size) + ", expected " + okayversions::HumanSize(f.size);
-            r.bad.push_back(c);
-            pr.doneBytes += f.size;
-            continue;
-        }
-        std::string got;
-        const std::uint64_t before = pr.doneBytes;
-        const bool read = hash(full, got, io.cancelled, [&](std::uint64_t n) {
-            pr.doneBytes = before + n;
-            if (io.progress) io.progress(pr);
-        });
-        pr.doneBytes = before + f.size;
-        if (io.cancelled && io.cancelled()) { r.cancelled = true; --r.checked; return r; }
-        r.bytes += f.size;
-        if (!read) { c.state = State::Unreadable; c.detail = "it is locked or in use"; r.bad.push_back(c); continue; }
-        if (Lower(got) != f.sha256) { c.state = State::Changed; c.detail = "its contents differ from the release"; r.bad.push_back(c); continue; }
-        ++r.ok;
-    }
-    // Extra files: only in folders that hold listed files, one level (never a whole tree, never user data), and only against a full list.
-    // Our own repair leftovers go.
-    for (const std::string& d : dirs) {
-        std::error_code ec;
-        const fs::path dir = d.empty() ? root : okayofficial::ResolveInside(root, d);
-        if (dir.empty()) continue;
-        std::vector<std::string> names;
-        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-            std::error_code e2;
-            if (!it->is_regular_file(e2)) continue;
-            names.push_back(it->path().filename().u8string());
-            if (names.size() > 20000) break;
-        }
-        std::sort(names.begin(), names.end());
-        for (const std::string& n : names) {
-            const std::string rel = d.empty() ? n : d + "/" + n;
-            if (listed.count(Lower(rel)) || IsUserData(rel)) continue;
-            if (EndsWith(n, kStageSuffix) && listed.count(Lower(rel.substr(0, rel.size() - std::char_traits<char>::length(kStageSuffix))))) {
-                std::error_code e3;
-                fs::remove(dir / fs::u8path(n), e3);
-                if (!e3) { r.leftovers.push_back(rel); continue; }
-            }
-            if (expected.full) r.extra.push_back(rel);   // (a list of the programs only says nothing about the other files)
-        }
-    }
+    r.cancelled = c.cancelled;
+    r.checked = c.checked;
+    r.ok = c.ok;
+    for (const okayinstall::FileCheck& b : c.bad) r.bad.push_back({b.index, FromCore(b.state), b.detail});
+    r.extra = c.extra;
+    r.leftovers = c.leftovers;
+    r.bytes = c.bytes;
     return r;
 }
 
 // ---- repairing ----------------------------------------------------------------------------------------------------------------------
 
 RepairResult Repair(const fs::path& root, const Expected& expected, const Report& report, const RepairIO& io) {
+    const std::vector<okayinstall::FileEntry> files = CoreFiles(expected);
+    std::vector<std::size_t> which;
+    for (const FileCheck& c : report.bad)
+        if (c.index < expected.files.size()) which.push_back(c.index);
+    auto byPath = [&expected](const std::string& path) -> const ExpectedFile& {
+        for (const ExpectedFile& f : expected.files) if (f.path == path) return f;
+        return expected.files.front();   // (never: every path the core asks about came from this list)
+    };
+    okayinstall::FileRepairOptions opt;
+    if (io.fetch)
+        opt.payload.fetch = [&](const okayinstall::FileEntry& f, const fs::path& dest, std::string& err) { return io.fetch(byPath(f.path), dest, err); };
+    opt.stageSuffix = kStageSuffix;
+    opt.cancelled = io.cancelled;
+    if (io.progress)
+        opt.progress = [&io](std::size_t k, std::size_t count, const okayinstall::FileEntry& f) {
+            RepairProgress pr;
+            pr.index = k;
+            pr.count = count;
+            pr.path = f.path;
+            pr.fileTotal = f.size;
+            io.progress(pr);
+        };
+    if (io.inUse) opt.inUse = [&](const okayinstall::FileEntry& f) { return io.inUse(byPath(f.path)); };
+    opt.refused = &IsUserDataView;
+    // The running launcher: its old file is kept (Windows cannot delete it until it exits; the restart cleans it up).
+    opt.keepOldAt = [&io](const fs::path& target) {
+        if (!io.keepBackup || !io.keepBackup(target)) return fs::path();
+        fs::path backup = io.backupFor ? io.backupFor(target) : fs::path();
+        if (backup.empty()) { backup = target; backup += kBackupSuffix; }
+        return backup;
+    };
+    const okayinstall::FileRepairResult fr = okayinstall::RepairFiles(root, files, which, opt);
     RepairResult rr;
-    for (std::size_t k = 0; k < report.bad.size(); ++k) {
-        if (io.cancelled && io.cancelled()) { rr.cancelled = true; rr.notTried = report.bad.size() - k; return rr; }
-        const FileCheck& c = report.bad[k];
-        if (c.index >= expected.files.size()) continue;
-        const ExpectedFile& f = expected.files[c.index];
-        RepairProgress pr;
-        pr.index = k;
-        pr.count = report.bad.size();
-        pr.path = f.path;
-        pr.fileTotal = f.size;
-        if (io.progress) io.progress(pr);
-        auto failed = [&](const std::string& why) { rr.failed.push_back({f.path, why}); };
-        if (IsUserData(f.path)) { failed("it is user data, which a repair never touches"); continue; }
-        const fs::path dest = okayofficial::ResolveInside(root, f.path);
-        if (dest.empty()) { failed("its path leads outside the install folder"); continue; }
-        if (io.inUse && io.inUse(f)) { failed("the program is running: close it, then repair again"); continue; }
-        if (!io.fetch) { failed("there is nowhere to download it from"); continue; }
-        std::error_code ec;
-        fs::create_directories(dest.parent_path(), ec);
-        const fs::path staged = Stage(dest);
-        fs::remove(staged, ec);
-        std::string err;
-        if (!io.fetch(f, staged, err)) {
-            fs::remove(staged, ec);
-            if (io.cancelled && io.cancelled()) { rr.cancelled = true; rr.notTried = report.bad.size() - k; return rr; }
-            failed("could not download it" + (err.empty() ? std::string() : " (" + err + ")"));
-            continue;
-        }
-        // The download must be exactly the published file before anything is replaced.
-        const std::string why = okayversions::VerifyFile(staged, f.size, f.sha256);
-        if (!why.empty()) {
-            fs::remove(staged, ec);
-            failed("the download is not the published file (" + why + "); the installed file was left as it was");
-            continue;
-        }
-        // A read-only file (an unzip tool or a backup program set it) is made writable first, so it can be moved aside and replaced.
-        if (fs::exists(dest, ec)) fs::permissions(dest, fs::perms::owner_write, fs::perm_options::add, ec);
-        fs::path backup = io.backupFor ? io.backupFor(dest) : fs::path();
-        if (backup.empty()) { backup = dest; backup += kBackupSuffix; }
-        const bool keep = io.keepBackup && io.keepBackup(dest);
-        const okay::restart::SwapResult sw = okay::restart::SwapFile(dest, staged, backup, 0, keep);
-        if (!sw.ok) {
-            fs::remove(staged, ec);
-            failed("could not replace it (" + sw.error + "); is it open in another program?");
-            continue;
-        }
-        if (!keep) fs::remove(backup, ec);
-        rr.repaired.push_back(f.path);
-    }
+    rr.repaired = fr.repaired;
+    rr.failed = fr.failed;
+    rr.cancelled = fr.cancelled;
+    rr.notTried = fr.notTried;
     return rr;
 }
 

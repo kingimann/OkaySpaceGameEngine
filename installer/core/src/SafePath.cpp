@@ -31,6 +31,67 @@ bool IsReservedDeviceName(std::string_view part) {
     return false;
 }
 
+namespace {
+
+// The lower-case partner of `c` in the blocks FoldNameCase covers, or `c` itself.
+char32_t FoldCodePoint(char32_t c) {
+    auto evenToOdd = [&](char32_t lo, char32_t hi) { return c >= lo && c <= hi && (c - lo) % 2 == 0; };
+    if (c >= U'A' && c <= U'Z') return c + 0x20;
+    if (c < 0x80) return c;
+    if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return c + 0x20;                       // Latin-1: À..Þ (not ×)
+    if (evenToOdd(0x100, 0x12F) || evenToOdd(0x132, 0x137) || evenToOdd(0x14A, 0x177)) return c + 1;   // Latin Extended-A
+    if (c >= 0x139 && c <= 0x148 && (c - 0x139) % 2 == 0) return c + 1;
+    if (c >= 0x179 && c <= 0x17E && (c - 0x179) % 2 == 0) return c + 1;
+    if (c == 0x178) return 0xFF;                                                    // Ÿ / ÿ
+    if (c >= 0x391 && c <= 0x3AB && c != 0x3A2) return c + 0x20;                    // Greek capitals
+    if (c >= 0x400 && c <= 0x40F) return c + 0x50;                                  // Cyrillic Ѐ..Џ
+    if (c >= 0x410 && c <= 0x42F) return c + 0x20;                                  // Cyrillic А..Я
+    if (evenToOdd(0x460, 0x481) || evenToOdd(0x48A, 0x4BF) || evenToOdd(0x4D0, 0x52F)) return c + 1;
+    if (c >= 0xFF21 && c <= 0xFF3A) return c + 0x20;                                // full-width Ａ..Ｚ
+    return c;
+}
+
+void PutUtf8(std::string& out, char32_t c) {
+    if (c < 0x80) out += char(c);
+    else if (c < 0x800) { out += char(0xC0 | (c >> 6)); out += char(0x80 | (c & 0x3F)); }
+    else if (c < 0x10000) { out += char(0xE0 | (c >> 12)); out += char(0x80 | ((c >> 6) & 0x3F)); out += char(0x80 | (c & 0x3F)); }
+    else {
+        out += char(0xF0 | (c >> 18));
+        out += char(0x80 | ((c >> 12) & 0x3F));
+        out += char(0x80 | ((c >> 6) & 0x3F));
+        out += char(0x80 | (c & 0x3F));
+    }
+}
+
+}  // namespace
+
+std::string FoldNameCase(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char b = static_cast<unsigned char>(s[i]);
+        std::size_t n = b < 0x80 ? 1 : (b >> 5) == 0x6 ? 2 : (b >> 4) == 0xE ? 3 : (b >> 3) == 0x1E ? 4 : 0;
+        char32_t c = n == 1 ? b : n == 2 ? (b & 0x1F) : n == 3 ? (b & 0x0F) : (b & 0x07);
+        bool valid = n != 0 && i + n <= s.size();
+        for (std::size_t k = 1; valid && k < n; ++k) {
+            const unsigned char cb = static_cast<unsigned char>(s[i + k]);
+            if ((cb & 0xC0) != 0x80) valid = false;
+            else c = (c << 6) | (cb & 0x3F);
+        }
+        // Over-long forms and surrogates are not letters: kept byte for byte, never folded into a real letter.
+        const char32_t minimum = n == 2 ? 0x80 : n == 3 ? 0x800 : 0x10000;
+        if (!valid || (n > 1 && c < minimum) || (c >= 0xD800 && c <= 0xDFFF) || c > 0x10FFFF) {
+            out += s[i];
+            ++i;
+            continue;
+        }
+        PutUtf8(out, FoldCodePoint(c));
+        i += n;
+    }
+    return out;
+}
+
 bool IsSafeRelative(std::string_view rel, std::string* why) {
     if (rel.empty()) return No(why, "empty path");
     if (rel.size() > 400) return No(why, "path too long");

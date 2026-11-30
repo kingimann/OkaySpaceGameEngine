@@ -91,11 +91,19 @@ void TestFocusMoves() {
     CHECK(m.Step(Press("left")).cmd == C::Cmd::Section && m.CurrentSection() == C::Section::Settings);
     m.Step(Press("right")); CHECK(m.CurrentSection() == C::Section::Home);
     m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Tiles && m.TileIndex() == 3);   // each section remembers its game
-    // A section with no games and no cards: down from the tabs stays on the tabs.
+    // A page section (Store, Friends, Messages; console/src/Pages.hpp): down from the tabs goes into the page, and every press
+    // there is the page's (Cmd::Page), apart from LB / RB and the menu.
     m.Step(Press("up")); m.Step(Press("right")); m.Step(Press("right"));
-    CHECK(m.CurrentSection() == C::Section::Store && C::SectionIsPlaceholder(C::Section::Store));
-    m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Tabs);
+    CHECK(m.CurrentSection() == C::Section::Store && C::SectionIsPage(C::Section::Store));
+    m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Tiles);
     CHECK(m.FocusedTile() == nullptr);
+    { const C::Command c = m.Step(Press("down")); CHECK(c.cmd == C::Cmd::Page && c.input.down); }
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::Page);
+    CHECK(m.Step(Press("rb")).cmd == C::Cmd::Section && m.CurrentSection() == C::Section::Friends);
+    m.FocusTab(); CHECK(m.CurrentRow() == C::Row::Tabs);
+    m.GoHome(); CHECK(m.CurrentSection() == C::Section::Home && m.CurrentRow() == C::Row::Tiles);
+    m.FocusPage(C::Section::Messages); CHECK(m.CurrentSection() == C::Section::Messages && m.CurrentRow() == C::Row::Tiles);
+    m.FocusSection(C::Section::Store); m.FocusTab();
 }
 
 void TestSections() {
@@ -103,7 +111,7 @@ void TestSections() {
     CHECK(m.Step(Press("rb")).cmd == C::Cmd::Section && m.CurrentSection() == C::Section::Library);
     m.Step(Press("right")); m.Step(Press("right")); CHECK(m.TileIndex() == 2);
     m.Step(Press("rb")); CHECK(m.CurrentSection() == C::Section::Store);
-    CHECK(m.CurrentRow() == C::Row::Tabs);   // nothing to focus there (a stage 2 page): the tab keeps it
+    CHECK(m.CurrentRow() == C::Row::Tiles);   // a page: its body has the focus
     m.Step(Press("rb")); m.Step(Press("rb")); m.Step(Press("rb")); CHECK(m.CurrentSection() == C::Section::Settings);
     m.Step(Press("rb")); CHECK(m.CurrentSection() == C::Section::Home);   // wraps
     m.Step(Press("lb")); CHECK(m.CurrentSection() == C::Section::Settings);

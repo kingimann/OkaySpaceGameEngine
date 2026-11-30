@@ -2,11 +2,13 @@
 // OkayUI's Dear ImGui names at 1280 x 720, 1920 x 1080 and 3840 x 2160, with the launcher's own no-cover art (shared/CoverArt.cpp;
 // the software test backend draws no textures). Nothing may crash or be dropped, the screen must be filled, a click on a tile asks
 // to play it, the Settings page changes a value, words on the accent colour are readable (contrast 4.5:1 or more), and the pad's
-// family changes the hint pictures. With OKAY_SHOT_DIR set it also saves numbered pictures of each state there (for the person,
+// family changes the hint pictures. Stage 2: the Friends, Messages and Store pages (and the install queue), the on-screen
+// keyboard and a toast are drawn too, with sample data, and a click on a page acts. With OKAY_SHOT_DIR set it also saves numbered pictures of each state there (for the person,
 // never goldens), starting at OKAY_SHOT_FIRST (default 1).
 #include "test_framework.hpp"
 #include "OkayUITestKit.hpp"
 #include "HomeDraw.hpp"
+#include "PagesDraw.hpp"   // stage 2: Friends, Messages, Store, the keyboard, the toasts
 #include "CoverArt.hpp"
 #include "OkayTheme.hpp"
 
@@ -79,11 +81,14 @@ int main() {
     C::Input pad;
     C::Command last;
     auto ui = [&] { last = C::Draw(m, host, pad); pad = C::Input(); };
-    auto press = [&](const char* what, Sim& s) {
+    auto setPad = [&](const char* what) {
         const std::string w = what;
         pad.up = w == "up"; pad.down = w == "down"; pad.left = w == "left"; pad.right = w == "right"; pad.accept = w == "a";
         pad.back = w == "b"; pad.menu = w == "start"; pad.options = w == "y"; pad.nextTab = w == "rb"; pad.prevTab = w == "lb";
         pad.sort = w == "x"; pad.filter = w == "view";
+    };
+    auto press = [&](const char* what, Sim& s) {
+        setPad(what);
         s.Frame(ui);
         return last;
     };
@@ -143,6 +148,132 @@ int main() {
         CHECK(m.TileIndex() == 3);
         CHECK(last.cmd == C::Cmd::Primary && last.tile == 3);
         s.Move(-10, -10); s.Frames(2, ui);
+    }
+    {   // ---- Stage 2: the pages (console/src/PagesDraw.cpp) with sample data, the keyboard and a toast ----
+        RUN_SUITE("OkayConsole pages run headless");
+        C::FriendsPage fp; C::MessagesPage mp; C::StorePage sp; okaykb::PadKeyboard kb;
+        auto person = [](const char* id, const char* name, bool online, okayfriends::Kind k, const char* playing) {
+            okayfriends::Person p; p.id = id; p.name = name; p.username = id; p.online = online; p.kind = k; p.playing = playing; p.lastSeen = 990000; return p;
+        };
+        fp.SetPeople({person("maya", "Maya Chen", true, okayfriends::Kind::Friend, "Playing Orbit Hopper"), person("leo", "Leo Park", true, okayfriends::Kind::Friend, "In OkaySpace"),
+                      person("sam", "Sam Rivera", false, okayfriends::Kind::Friend, ""), person("kai", "Kai Brooks", false, okayfriends::Kind::Incoming, "")},
+                     {{"maya", C::FriendProfile{"Making small games on weekends. Ask me about level design.", "Orbit Hopper", "Lisbon"}}});
+        C::Conversation c1; c1.key = "d:maya"; c1.title = "Maya Chen"; c1.preview = "Want to try my new level tonight?"; c1.unread = 2; c1.online = true;
+        C::Conversation c2; c2.key = "g:7"; c2.title = "Game Jam Team"; c2.preview = "Leo: I'll do the music"; c2.group = true; c2.members = 5; c2.unread = 1;
+        C::Conversation c3; c3.key = "d:leo"; c3.title = "Leo Park"; c3.preview = "You: gg, that last race was close";
+        mp.SetConversations({c1, c2, c3});
+        std::vector<C::StoreItem> items;
+        const char* names[] = {"Orbit Hopper", "Crystal Caverns", "Neon Drift", "Tiny Farm", "Sky Courier", "Block Party", "Moss Garden", "Ocean Run"};
+        for (int i = 0; i < 8; ++i) { C::StoreItem it; it.id = i + 1; it.title = names[i]; it.author = "maya"; it.description = "A small game made with OkaySpace."; it.downloads = 100 * i; items.push_back(it); }
+        items[1].state = C::ItemState::Downloading; items[1].progress = 0.35f; items[3].state = C::ItemState::Installed; items[4].state = C::ItemState::Update;
+        sp.SetItems(items);
+        C::QueueRow q1; q1.id = 1; q1.title = "Crystal Caverns"; q1.status = 1; q1.progress = 0.35f; q1.detail = "13.0 MB of 36.7 MB  \xC2\xB7  About 1 min left";
+        C::QueueRow q2; q2.id = 2; q2.title = "Neon Drift"; q2.status = 0; q2.detail = "Waiting: next in line";
+        C::QueueRow q3; q3.id = 3; q3.title = "Tiny Farm"; q3.status = 5; q3.progress = 0.4f; q3.detail = "4.2 MB of 9.8 MB";
+        C::QueueRow q4; q4.id = 4; q4.title = "Sky Courier"; q4.status = 3; q4.progress = 0.1f; q4.detail = "The download stopped. Try again.";
+        sp.SetQueue({q1, q2, q3, q4});
+        C::PageStyle st; st.accent = host.accent; st.now = 1000000; st.padActive = true; st.padStyle = okay::GlyphStyle::Xbox;
+        C::Layout pageLo;
+        C::PageResult click;
+        host = MakeHost(okay::GlyphStyle::Xbox, true);
+        host.drawPage = [&](ImDrawList* dl, const C::Layout& lo, ImVec2 o, bool focused) {
+            pageLo = lo;
+            C::PageResult r;
+            if (m.CurrentSection() == C::Section::Friends) r = C::DrawFriends(dl, lo, o, fp, st, focused);
+            else if (m.CurrentSection() == C::Section::Messages) r = C::DrawMessages(dl, lo, o, mp, st, focused);
+            else if (m.CurrentSection() == C::Section::Store) r = C::DrawStore(dl, lo, o, sp, st, focused);
+            if (r.cmd != C::PageCmd::None) click = r;
+        };
+        host.pageHints = {C::Host::PageHint{{okay::Input::PadA}, {"Enter"}, "Choose"}, C::Host::PageHint{{okay::Input::PadB}, {"Backspace"}, "Home"}};
+        C::PageResult got;
+        auto ui2 = [&] {
+            last = C::Draw(m, host, pad); pad = C::Input();
+            if (last.cmd == C::Cmd::Page) {
+                if (m.CurrentSection() == C::Section::Friends) got = fp.Step(last.input);
+                else if (m.CurrentSection() == C::Section::Messages) got = mp.Step(last.input);
+                else got = sp.Step(last.input);
+            }
+            if (kb.IsOpen()) C::DrawKeyboard(kb, pageLo, st);
+        };
+        auto press2 = [&](const char* what, Sim& s) {
+            setPad(what);
+            got = C::PageResult(); s.Frame(ui2);
+            return got;
+        };
+        auto save2 = [&](Sim& s, const char* name) {
+            for (int i = 0; i < 30; ++i) s.Frame(ui2);
+            CHECK(UI::GetDrawData().dropped == 0);
+            const Bitmap b = s.Draw(18, 20, 26);
+            CHECK(CountNot(b, 0, 0, (int)b.w, (int)b.h, Rgba(18, 20, 26)) > (int)(b.w * b.h / 2));
+            if (!shots) return;
+            char path[512]; std::snprintf(path, sizeof(path), "%s/%02d_%s.png", shots, ++shot, name);
+            CHECK(WritePng(path, b));
+            std::printf("  %s\n", path);
+        };
+        for (const auto& sz : {std::pair<float, float>(1920, 1080), std::pair<float, float>(1280, 720)}) {
+            const bool big = sz.first > 1500;
+            Sim s(sz.first, sz.second);
+            s.Move(-10, -10);
+            C::ResetAnimations();
+            fp.FocusLine(0); mp.FocusConversation(0);   // each size starts from the top of the lists
+            m.FocusPage(C::Section::Friends);
+            s.Frames(3, ui2);
+            CHECK(press2("down", s).cmd == C::PageCmd::Moved);   // the request
+            press2("down", s); CHECK(fp.FocusedId() == "maya");
+            if (big) save2(s, "okayconsole_friends");
+            CHECK(press2("right", s).cmd == C::PageCmd::Moved && fp.Column() == 1);
+            if (big) save2(s, "okayconsole_friend_buttons");
+            press2("b", s); press2("up", s); press2("up", s); press2("up", s);
+            CHECK(fp.LineIndex() == 0);
+            if (big) save2(s, "okayconsole_friends_add");
+            m.FocusPage(C::Section::Messages);
+            CHECK(press2("a", s).cmd == C::PageCmd::OpenConversation);
+            mp.SetThread("d:maya", {{38, false, "Maya", "Hey! I finished the cave section of the new level.", 0}, {39, true, "", "Nice, does the lava rise yet?", 0},
+                                    {40, false, "Maya", "It does, and the checkpoints save now. It took all evening but it plays really well, I think you will like the last room.", 0},
+                                    {41, false, "Maya", "Want to try my new level tonight?", 0}});
+            save2(s, big ? "okayconsole_messages" : "okayconsole_messages_1280x720");
+            CHECK(press2("a", s).cmd == C::PageCmd::Compose);
+            kb.Open("See you at 8", 2000, "Message to Maya Chen");
+            host.modal = true;
+            if (big) save2(s, "okayconsole_keyboard");
+            kb.Close(); host.modal = false;
+            press2("b", s); press2("down", s);
+            CHECK(press2("a", s).cmd == C::PageCmd::OpenConversation && mp.OpenKey() == "g:7");
+            mp.SetThread("g:7", {{50, false, "Leo", "I'll do the music", 0}, {51, false, "Ana", "I can draw the tiles", 0}, {52, true, "", "Great, I'll set up the project", 0}});
+            if (big) save2(s, "okayconsole_group_chat");
+            m.FocusPage(C::Section::Store); sp.ShowView(C::StorePage::Browse);
+            s.Frames(3, ui2);
+            press2("right", s); CHECK(sp.ItemIndex() == 1);
+            save2(s, big ? "okayconsole_store" : "okayconsole_store_1280x720");
+            CHECK(press2("a", s).cmd == C::PageCmd::OpenItem && sp.Details());
+            if (big) save2(s, "okayconsole_store_item");
+            press2("b", s);
+            CHECK(press2("x", s).cmd == C::PageCmd::SwitchView && sp.CurrentView() == C::StorePage::Downloads);
+            press2("down", s);
+            save2(s, big ? "okayconsole_install_queue" : "okayconsole_install_queue_1280x720");
+            sp.ShowView(C::StorePage::Browse);
+            if (big) {   // the toast over Home
+                m.GoHome();
+                for (int i = 0; i < 20; ++i) s.Frame([&] { ui2(); C::DrawToast(pageLo, "Maya Chen is online", "Playing Orbit Hopper", 0.5f, st); });
+                CHECK(UI::GetDrawData().dropped == 0);
+                if (shots) {
+                    char path[512]; std::snprintf(path, sizeof(path), "%s/%02d_%s.png", shots, ++shot, "okayconsole_toast");
+                    CHECK(WritePng(path, s.Draw(18, 20, 26)));
+                    std::printf("  %s\n", path);
+                }
+            }
+            // A click on a store card opens it.
+            m.FocusPage(C::Section::Store); sp.ShowView(C::StorePage::Browse);
+            s.Frames(2, ui2);
+            const C::StoreGrid g = C::ComputeStoreGrid(pageLo);
+            click = C::PageResult();
+            s.Move(g.area.x + g.cardW * 0.5f, g.area.y + g.cardH * 0.5f); s.Frame(ui2); s.Down(); s.Frame(ui2); s.Up(); s.Frame(ui2);
+            CHECK(click.cmd == C::PageCmd::OpenItem && sp.ItemIndex() == 0 && sp.Details());
+            sp.ShowView(C::StorePage::Browse);
+            s.Move(-10, -10); s.Frames(2, ui2);
+        }
+        host = MakeHost(okay::GlyphStyle::Xbox, true);
+        m.GoHome();
     }
     for (const auto& sz : {std::pair<float, float>(1280, 720), std::pair<float, float>(3840, 2160)}) {
         Sim s(sz.first, sz.second);

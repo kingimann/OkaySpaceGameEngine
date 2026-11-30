@@ -216,6 +216,18 @@ public:
         attach(x, parent, left);
         return pair<node *, bool>(x, true);
     }
+    // The same, moving the mapped value out of kv ([map.modifiers]: insert(P&&), emplace): a
+    // std::unique_ptr value is moved, not copied.
+    pair<node *, bool> insertMoved(pair<const K, V> &&kv) {
+        node *parent = nullptr;
+        bool left = false;
+        node *had = place(kv.first, parent, left);
+        if (had) return pair<node *, bool>(had, false);
+        node *x = newNode();
+        new (&x->kv) pair<const K, V>(kv.first, std::move(kv.second));
+        attach(x, parent, left);
+        return pair<node *, bool>(x, true);
+    }
     // Insert a copy of kv even when its key is there, after the equal keys (multimap, multiset:
     // [associative.reqmts] p6, an equal key goes at the upper bound of its range).
     node *insertMulti(const pair<const K, V> &kv) {

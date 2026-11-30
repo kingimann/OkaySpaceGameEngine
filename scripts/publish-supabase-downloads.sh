@@ -9,7 +9,9 @@
 #
 # Env: SUPABASE_SERVICE_KEY (required, never printed), SUPABASE_URL (else config/public-account.json), VER (else
 # build-win-dist/VERSION.txt), CHANNEL (latest|lts, default latest), FILES ("name=path" lines; default the three above),
-# DRY_RUN=1 (check, upload nothing). Written from scratch for this repository.
+# DRY_RUN=1 (check, upload nothing), MAX_MB (per-file limit, default 100), INSTALLER_MAX_MB (OkaySpace-Setup.exe's own limit, default
+# 500). The installer is uploaded first; if the server refuses it (the project's upload limit is lower), the other downloads still go out,
+# with a warning. Written from scratch for this repository.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 die() { echo "publish-supabase-downloads: $*" >&2; exit 1; }
@@ -22,7 +24,9 @@ VER="${VER:-$(head -n1 build-win-dist/VERSION.txt 2>/dev/null | tr -d '\r ' || t
 [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "no release version (VER or build-win-dist/VERSION.txt)"
 CHANNEL="${CHANNEL:-latest}"
 [[ "$CHANNEL" == latest || "$CHANNEL" == lts ]] || die "CHANNEL must be latest or lts"
-MAX_BYTES=$(( ${MAX_MB:-100} * 1024 * 1024 ))
+MAX_MB="${MAX_MB:-100}"; MAX_BYTES=$(( MAX_MB * 1024 * 1024 ))
+INSTALLER_MAX_MB="${INSTALLER_MAX_MB:-500}"; INSTALLER_MAX_BYTES=$(( INSTALLER_MAX_MB * 1024 * 1024 ))
+. scripts/storage-bucket.sh
 FILES="${FILES:-OkaySpace-Setup.exe=OkaySpace-Setup.exe
 OkaySpace-windows-v$VER.zip=OkaySpace-windows-v$VER.zip
 okay-server-linux-x64=linux-server-dl/okay-server-linux-x64}"
@@ -32,23 +36,53 @@ while IFS='=' read -r name path; do
     [ -n "$name" ] || continue
     [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "bad file name '$name'"
     if [ ! -s "$path" ]; then echo "  (skipped $name: $path is not there)"; continue; fi
-    [ "$(stat -c %s "$path")" -le "$MAX_BYTES" ] || die "$name is over the ${MAX_MB:-100} MB limit"
-    NAMES+=("$name"); PATHS+=("$path")
+    limit_mb="$MAX_MB"; limit="$MAX_BYTES"
+    if [ "$name" = OkaySpace-Setup.exe ]; then limit_mb="$INSTALLER_MAX_MB"; limit="$INSTALLER_MAX_BYTES"; fi
+    if [ "$(stat -c %s "$path")" -gt "$limit" ]; then   # skipped with a warning, as a missing file is: the release still publishes
+        echo "  WARNING: skipped $name: over the $limit_mb MB limit" >&2; continue
+    fi
+    if [ "$name" = OkaySpace-Setup.exe ]; then NAMES=("$name" ${NAMES[@]+"${NAMES[@]}"}); PATHS=("$path" ${PATHS[@]+"${PATHS[@]}"})   # (first)
+    else NAMES+=("$name"); PATHS+=("$path"); fi
 done <<< "$FILES"
 [ "${#NAMES[@]}" -gt 0 ] || die "nothing to publish"
 echo "Public downloads for v$VER: ${NAMES[*]}"
 if [ "${DRY_RUN:-0}" = 1 ]; then echo "DRY_RUN: nothing uploaded."; exit 0; fi
 [ -n "${SUPABASE_SERVICE_KEY:-}" ] || die "set SUPABASE_SERVICE_KEY"
 RESP="$(mktemp)"; trap 'rm -f "$RESP"' EXIT
-upload() {   # <file> <path in bucket> <cache seconds>
-    local code
-    code=$(curl -sS -o "$RESP" -w '%{http_code}' --retry 3 --retry-all-errors -X POST "$SUPABASE_URL/storage/v1/object/$BUCKET/$2" \
+send() {   # <file> <path in bucket> <cache seconds> : prints the HTTP status (000 = no answer)
+    curl -sS -o "$RESP" -w '%{http_code}' --retry 3 --retry-all-errors -X POST "$SUPABASE_URL/storage/v1/object/$BUCKET/$2" \
         -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" -H "apikey: $SUPABASE_SERVICE_KEY" \
-        -H "x-upsert: true" -H "Content-Type: application/octet-stream" -H "cache-control: max-age=$3" --data-binary @"$1")
+        -H "x-upsert: true" -H "Content-Type: application/octet-stream" -H "cache-control: max-age=$3" --data-binary @"$1" || echo 000
+}
+upload() {   # <file> <path in bucket> <cache seconds> : stops the publish if the server does not take it
+    local code
+    code="$(send "$@")"
     [ "$code" = 200 ] || die "upload of $2 failed ($code): $(cat "$RESP")"
     echo "  uploaded $2"
 }
-for i in "${!NAMES[@]}"; do upload "${PATHS[$i]}" "v$VER/${NAMES[$i]}" 3600; done
+# The installer (first in the list) may be over the project's upload limit: raise the bucket's own limit when it needs it, and if the
+# server still refuses it, warn and go on without it.
+if [ "${NAMES[0]}" = OkaySpace-Setup.exe ]; then
+    sz="$(stat -c %s "${PATHS[0]}")"
+    if [ "$sz" -gt "$MAX_BYTES" ]; then
+        bl=$(( MAX_BYTES > INSTALLER_MAX_BYTES ? MAX_BYTES : INSTALLER_MAX_BYTES ))
+        okay_raise_bucket_limit "$SUPABASE_URL" "$BUCKET" "$bl" "$SUPABASE_SERVICE_KEY" ||
+            echo "  WARNING: could not raise the bucket's file size limit to $((bl / 1048576)) MB; going on" >&2
+    fi
+    code="$(send "${PATHS[0]}" "v$VER/OkaySpace-Setup.exe" 3600)"
+    if [ "$code" = 200 ]; then
+        echo "  uploaded v$VER/OkaySpace-Setup.exe"
+    else
+        echo "  (the server answered $code: $(head -c 200 "$RESP"))" >&2
+        okay_installer_refused_note OkaySpace-Setup.exe "$sz"
+        NAMES=("${NAMES[@]:1}"); PATHS=("${PATHS[@]:1}")
+        [ "${#NAMES[@]}" -gt 0 ] || die "nothing to publish (the server refused the installer, the only file)"
+    fi
+fi
+for i in "${!NAMES[@]}"; do
+    [ "${NAMES[$i]}" = OkaySpace-Setup.exe ] && continue   # (uploaded first, above)
+    upload "${PATHS[$i]}" "v$VER/${NAMES[$i]}" 3600
+done
 # Check each one is really readable at its public address, the same bytes.
 PUBLIC="$SUPABASE_URL/storage/v1/object/public/$BUCKET"
 for i in "${!NAMES[@]}"; do

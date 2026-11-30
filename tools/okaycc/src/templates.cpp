@@ -50,6 +50,10 @@ std::map<std::string, std::map<std::string, std::unique_ptr<Expr>>>& memberDefau
     return m;
 }
 
+std::set<std::string>& deletedMembers() {
+    static std::set<std::string> s;
+    return s;
+}
 std::set<std::string>& explicitMembers() {
     static std::set<std::string> s;
     return s;

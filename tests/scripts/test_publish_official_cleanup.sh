@@ -16,19 +16,7 @@ printf 'title=Game\n' > "$T/game/Data/game.okayconfig"
 # The bucket: v1.0.0 .. v1.3.0 under official/, v1.3.0 live.
 cat > "$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
-out="" fmt="" data="" method=GET url=""
-while [ $# -gt 0 ]; do
-    case "$1" in
-        -o) out="$2"; shift ;;
-        -w) fmt="$2"; shift ;;
-        -d|--data-binary) data="$2"; shift ;;
-        -X) method="$2"; shift ;;
-        -H|--retry) shift ;;
-        -*) ;;
-        *) url="$1" ;;
-    esac
-    shift
-done
+. "$CURL_STUB_ARGS"; curl_stub_parse "$@"
 reply() { if [ -n "$out" ]; then printf '%s' "$1" > "$out"; else printf '%s' "$1"; fi; [ -n "$fmt" ] && printf '200'; return 0; }
 case "$method $url" in
     "GET "*/object/public/*/official/VERSION.txt*) reply "1.3.0" ;;
@@ -45,6 +33,7 @@ esac
 EOF
 chmod +x "$T/bin/curl"
 
+export CURL_STUB_ARGS="$REPO/tests/scripts/curl_stub_args.sh"   # (the stub's option parsing, shared with test_publish_supabase_checks.sh)
 export FAKE_LOG="$T/log"; : > "$FAKE_LOG"
 PATH="$T/bin:$PATH" FORCE=1 KEEP=3 SUPABASE_URL="https://fake.supabase.co" SUPABASE_SERVICE_KEY="not-a-key" \
     bash "$REPO/scripts/publish-official-game.sh" "$T/game" 1.0.0 > "$T/out" 2>&1 || { cat "$T/out"; echo "FAIL: the publish failed"; exit 1; }

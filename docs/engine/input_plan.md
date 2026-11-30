@@ -9,7 +9,7 @@
 > headless test on Linux with fake devices, unless the row says otherwise. No input code has been run on Windows with a
 > real controller.
 >
-> **Last checked:** 2026-11-30 (stage 4, the core library split, section 13.4; first written 2026-11-29).
+> **Last checked:** 2026-11-30 (stage 6, keyboard and mouse virtual output, section 13.5; first written 2026-11-29).
 >
 > **Merged:** stage 1 (#1461, "Stage 1 status" under section 13), stage 2, the device model (#1462, section 13.1),
 > stage 3, capture and replay, with remapping profiles (#1466, section 13.2), and stage 5's engine side with the remapping
@@ -18,6 +18,9 @@
 >
 > **Stage 4 (the core library split) built 2026-11-30** on branch `claude2/okayinput-5` (not merged): see section 13.4.
 > A regression stage: players and game makers notice nothing.
+>
+> **Stage 6 (keyboard and mouse virtual output) built 2026-11-30** on branch `claude2/okayinput-6`, on top of stage 4 (not
+> merged): see section 13.5. Off by default; only `okay-input-cli --map <profile> --virtual-output` turns it on.
 
 **Name.** The system is called **OkayInput** (owner approved the Okay names, 2026-11-29). It is one core library used
 by the engine, exported games and a small standalone app, `OkayInput.exe` (name to confirm, decision 10).
@@ -289,7 +292,8 @@ It runs in user mode with normal rights. It never asks for administrator rights.
 |---|---|---|
 | Keyboard and mouse | `SendInput` (documented). Every event we send carries our tag in `dwExtraInfo`; Windows also marks it injected (`LLKHF_INJECTED` / `LLMHF_INJECTED`) | Injected input is visible to every program. Games with anti-cheat may ignore, block or flag it; we do not hide it. `SendInput` cannot reach a program running as administrator when we are not (UIPI); we say so, we do not elevate |
 | Reading the real keyboard and mouse for remapping | Low-level hooks (`SetWindowsHookEx` `WH_KEYBOARD_LL`, `WH_MOUSE_LL`) and Raw Input | Hooks run only while the app runs; a hook that is slow is removed by Windows, so the callback only queues |
-| Swallowing a remapped key (so the original does not also arrive) | Return non-zero from the low-level hook for that key only, only while a profile says so | Off when virtual output is off; the panic hotkey always passes through |
+| Swallowing a remapped key (so the original does not also arrive) | Return non-zero from the low-level hook for that key only, only while a profile says so | Off when virtual output is off; the panic hotkey always passes through; only real keys (another program's injected keys pass); a release is swallowed only after its press was |
+| Which key is sent (stage 6) | By scan code (`KEYEVENTF_SCANCODE`), so a letter is the key at that place on a US keyboard, as the engine's own keys are; Pause by its virtual-key code | On an AZERTY keyboard "a" sends the key marked Q. Relative mouse moves go through the Windows pointer speed and "enhance pointer precision" settings |
 | Virtual controller (XInput or HID pad) | No documented user-mode API creates one on desktop Windows. It needs a kernel-mode driver: a virtual HID minidriver or a bus driver, written by us from the Windows Driver Kit documentation (ViGEm may not be used or copied, rule 19a) | A kernel driver must be signed through Microsoft's attestation signing, which needs the owner's EV certificate (signing is the owner's, later, rule 14). Until then this stage stays off and unbuilt in releases. The core has a `VirtualPad` output interface now, so the driver plugs in later without a redesign |
 | Make an unsupported controller act like a supported one | For games that read keyboard and mouse: map it to keys and mouse (works now). For games that read only XInput: needs the virtual controller driver | Said plainly in the app next to the profile |
 
@@ -353,7 +357,7 @@ Docs updated in the same PR (this page, input.md, feature map section 8, `docs/s
 | 3 | Capture and replay (**built, section 13.2**, except the raw HID bytes) | Controller capture (`.okaypadcap`), replay pads that go through `PadSet` like real ones, player `--pad-capture` / `--pad-replay` tied to scene and seed; raw HID report capture (`OKAY_HID_CAPTURE`) moves to stage 10 | `pad_capture`, `input_replay_determinism` | Record a pad session, send the file; replay a run in the player |
 | 4 | Core library split (**built, section 13.4**) | `okayinput/` with `okay_input`; storage and accessibility seams; pad backend interface; include rule in `branch_lint` | every existing input suite unchanged, a link test without `okay_engine` | Nothing changes for players (a regression stage); the release still plays the input playground |
 | 5 | Remapping engine (**engine side built: profiles section 13.2, pad to keys and mouse, layers and the editor section 13.3**) | Device-to-output rules in the core: button to key, stick to mouse or keys, trigger to actions, combinations, layers (hold a button to switch), curves; output to a sink | `remap_engine` (fake input, fake sink) | In the engine: playground station "Remap" moves the camera with a pad stick mapped to mouse |
-| 6 | Keyboard and mouse virtual output | `SendInput` sink, tagging, low-level hooks, loop guard, held-count release, panic hotkey, off switch | `virtual_output_pure` (tags, counts, release on stop) | Stage 7's app; until then a test tool `okay-input-cli --map` |
+| 6 | Keyboard and mouse virtual output (**built, section 13.5**) | `SendInput` sink, tagging, low-level hooks, loop guard, held-count release, panic hotkey, off switch | `virtual_output_pure` (tags, counts, release on stop) | Stage 7's app; until then a test tool `okay-input-cli --map` |
 | 7 | App shell, tray and live view | `OkayInput.exe` on OkayUI; device list, live view, tray (shared with the launcher), opt-in autostart, Virtual output toggle | `okayinput_app_model`, tray logic tests | Tools folder: run `OkayInput.exe`, plug in a pad, watch buttons light; tray icon menu |
 | 8 | Per-app profiles | Foreground tracking, profile files, import and export, switch without restart, compatibility list | `app_profiles` (matching, switch releases keys) | Make a profile for Notepad mapping A to Space; focus Notepad: A types a space; focus another app: it stops |
 | 9 | Editor Input Settings, calibration, manual setup | One editor section (Project Settings > Input) with press-to-assign; vehicle store folded in; calibration and tester (shared with the app); Controller Setup in editor and a game menu template | `input_settings_model`, `calibration`, `controller_mapping` | Bind Jump by pressing a pad button; calibrate a stick |
@@ -467,6 +471,45 @@ Unverified: nothing runs on Windows here. The MinGW `-Wall -Wextra` compile of t
 pad backend (`OwnWin32.cpp`, `OwnWin32Hid.cpp`) is the only Windows check; the Xbox UWP target is not compiled anywhere.
 The release itself (launcher, editor, player) was not built or run for this change.
 
+### 13.5 Stage 6 status: keyboard and mouse virtual output (2026-11-30, branch `claude2/okayinput-6`)
+
+Built on top of stage 4 (branch `claude2/okayinput-5`, PR #1494, not merged when this was written). **This is the first
+OkayInput code that reaches other programs.** It is off by default and only the test tool turns it on.
+
+| Part | Where | State |
+|---|---|---|
+| The controller between the remapping engine and the output: off until `Enable`; a held count per key (two mappings that press the same key share one press; Shift and Left Shift are one key) and per mouse button; whole-pixel moves with the rest kept for the next frame; releases first, then presses | `okay/Input/VirtualOutput.hpp`, `okayinput/src/VirtualOutput.cpp` (`VirtualOutput`) | Built, tested (`virtual_output_pure`) |
+| Release of everything we hold on: off (`Disable`), a profile change (`SetRules`), the panic hotkey, the end of the program (the destructor is the guard object), a crash or closing the console (best effort: `EmergencyRelease` from an unhandled-exception filter and a console handler, without waiting for the lock) | `VirtualOutput`, `Win32VirtualOutput.cpp` (`InstallCrashRelease`) | Built; tested except the crash and console paths on Windows |
+| Our tag: every event carries `dwExtraInfo` = `vout::kTag` (0x4F4B4936, "OKI6"); the hooks pass our own events untouched and never count them as presses (the loop guard); Windows also marks them injected and we do not hide that | `vout::kTag`, `SendInputSink`, `OnHookKey` / `OnHookMouse` | Built, tested; the real round trip through Windows ran under Wine (below) |
+| The `SendInput` sink: keys by scan code plus `KEYEVENTF_EXTENDEDKEY` for E0 keys (Pause by its virtual-key code), mouse moves (relative), the five buttons (`XBUTTON1` / `XBUTTON2` for back and forward) and the wheel (120 a notch); the INPUT fields are worked out by a pure function and the SDK's values are checked by `static_assert` | `vout::ToWinInput`, `vout::WinKeyFor` / `KeyFromWin` (the 103-key table, both ways), `okayinput/os/win32/Win32VirtualOutput.cpp` | Built, tested (tables and fields on Linux; the sink under Wine) |
+| Low-level hooks (`WH_KEYBOARD_LL`, `WH_MOUSE_LL`) on their own thread with a message loop, started only while virtual output is on; the callback only decides and queues (it never sends), so it returns at once; the mouse hook only counts | `win32::Hooks`, `VirtualOutput::OnHookKey`, `OnHookMouse`, `Pump` | Built, tested (logic on Linux, the hook path under Wine) |
+| Swallowing (decision 14): only real keys a profile names with the new `.okayremap` lines `keyboard-map <from> <to>` (swallow `from`, send `to`, auto-repeat passed on) and `keyboard-block <key>`; only while on; never Pause; another program's injected keys pass; a key held since before "on" goes up normally; "shift" names both Shift keys (likewise Ctrl and Alt) | `PadRemap.hpp` (`KeyboardRule`, still version 1: an older build skips the lines with a warning), `vout::KeyboardRules`, `OnHookKey` | Built, tested |
+| The panic hotkey Ctrl+Alt+Pause (decision 13): checked in the hook first, before anything is swallowed, also when the profile blocks Ctrl; Ctrl+Pause arrives as `VK_CANCEL` and is read as Pause; our own (tagged) Ctrl, Alt or Pause never count; it turns output off in the hook at once and the next `Pump` releases everything; it is never swallowed and a profile cannot name Pause (the reader refuses it) | `OnHookKey`, `ParsePadRemap` | Built, tested (and under Wine) |
+| The off switch: on only with `--virtual-output` or the setting `OKAY_INPUT_VIRTUAL_OUTPUT=1`; a log line `[okayinput] virtual output ON (...)` / `OFF (...)` with the reason | `vout::OutputRequested`, `Enable` / `Disable` | Built, tested |
+| Test tool `okay-input-cli --map <profile> [--virtual-output] [--replay <capture>] [--seconds N] [--quiet]`, `--keys`: runs a profile on the controllers plugged in (through `okay::platform`) or a capture, and prints every event with the time. Without the flag it is a dry run (no hooks, nothing sent). The Linux build always uses the fake sink. Ctrl+C (and Ctrl+Break) ends it and releases everything. Shipped in the Windows release's `Tools/` folder | `tools/okay-input-cli/`, `scripts/build-windows-dist.sh` | Built; tested on Linux (`okay_input_cli_replay`); the MinGW build ran under Wine with a capture |
+| A probe of the real Windows path: hooks start, our key and mouse move come back to our hooks as ours, another program's injected key is counted apart and not swallowed, Ctrl+Alt+Pause (injected without our tag) turns output off from the hook and everything is released, hooks stop | `okayinput/tests/win32_virtual_output_probe.cpp`, `okayinput/tests/run_win32_probe.sh` (MinGW, then Wine with its own prefix) | 15 of 15 passed under Wine (not a ctest: it sends input to the desktop it runs on) |
+
+What was run: `virtual_output_pure` (258 checks), `okay_input_cli_replay`, `okay_input_alone`, `okay_input_no_engine` on
+Linux; the same pure test built with MinGW and run under Wine (258 checks); the probe and the CLI under Wine
+(`run_win32_probe.sh`). MinGW `-Wall -Wextra` compiles every new file without a warning.
+
+Unverified: **nothing ran on real Windows.** Wine is not Windows: under Wine no real keyboard was pressed, so the
+swallowing of a real key, the panic hotkey from a real keyboard, games reading the scan codes, the pointer settings'
+effect on moves, the crash filter and the console handler were not seen on a real PC. No real controller was used (a
+capture drove the CLI).
+
+Honest limits (also section 9): injected input is visible to every program and marked injected; games with anti-cheat
+may ignore, block or flag it; it does not reach a program running as administrator (UIPI): no elevation, no UIAccess, no
+driver, no system setting changed. Letters are sent by position (a US layout's places). A symbol that needs Shift ('!', '|')
+is not a key of its own and is not sent. When the CLI's own console has
+focus, Ctrl+Alt+Pause can also reach the console as Ctrl+Break; the CLI treats that as "stop" and releases everything.
+
+Not done: the wheel has no `.okayremap` line yet (the sink and the controller send it; nothing in a profile asks for it);
+combinations, turbo and toggled layers (stage 5 leftovers); the mouse hook only counts (no mouse-button remapping); the
+watchdog process that releases keys if the app is killed outright (section 11) and the `WM_POWERBROADCAST` / session-lock
+releases belong to stage 7's app, which owns a window; per-app profiles and the compatibility list are stage 8; the
+engine ignoring events with our tag (section 9) is not wired.
+
 ### Stage 1 status (2026-11-29, branch `claude2/okayinput-1`)
 
 **The bug, confirmed from the code.** `OwnWin32.cpp` answered `Backend::IsKeyDown` with `GetAsyncKeyState` and the buttons
@@ -578,7 +621,7 @@ waits for signing.
 This page was written from the engine's own code and docs (paths above); the stage 3 capture format and the remapping
 profile format are our own designs, written from this page and the `platform::Gamepad` and `Input::StickSettings`
 interfaces; the stage 5 output lines, layers and the remapping editor (section 13.3) were written from this page and our
-own `Input`, `InputActions`, `PadRemap` and OkayUI interfaces; the stage 4 split (section 13.4) moved our own files and replaced each engine call with an interface written from the call it replaces; Microsoft's public documentation of XInput,
+own `Input`, `InputActions`, `PadRemap` and OkayUI interfaces; the stage 4 split (section 13.4) moved our own files and replaced each engine call with an interface written from the call it replaces; stage 6 (section 13.5) was written from Microsoft's documentation of `SendInput`, `INPUT`, `KEYBDINPUT`, `MOUSEINPUT`, `SetWindowsHookEx`, `LowLevelKeyboardProc`, `LowLevelMouseProc`, the virtual-key code list and the keyboard scan code specification, and this page; Microsoft's public documentation of XInput,
 Raw Input, the HID functions, `WM_POINTER`, Windows.Gaming.Input, `SendInput`, low-level hooks, `SetWinEventHook`,
 `Shell_NotifyIcon`, the Run registry key and the Windows Driver Kit and driver signing pages, the USB HID specification and usage tables, and
 public descriptions of the PlayStation and Nintendo pad report layouts. No code was read from or copied out of any

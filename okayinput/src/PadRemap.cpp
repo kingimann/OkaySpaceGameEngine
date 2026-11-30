@@ -218,6 +218,24 @@ bool ParsePadRemap(const std::string& text, PadRemapProfile& out, std::string* e
             continue;
         }
         auto rest = [&]() { return str::Trim(t.substr(w[0].size())); };
+        if (kw == "keyboard-map" || kw == "keyboard-block") {   // stage 6: the whole profile's real keyboard keys
+            const bool isMap = kw == "keyboard-map";
+            if (w.size() != (isMap ? 3u : 2u)) return fail(isMap ? "keyboard-map needs two keys: <from> <to>" : "keyboard-block needs one key");
+            KeyboardRule r;
+            for (std::size_t i = 1; i < w.size(); ++i) {
+                if (!Input::IsKnownKeyName(w[i])) return fail("unknown key \"" + w[i] + "\"");
+                const char k = Input::KeyFromName(w[i]);
+                if (k == 0) return fail("unknown key \"" + w[i] + "\"");
+                (i == 1 ? r.from : r.to) = k;
+            }
+            if (r.from == Input::KeyPause) return fail("Pause is part of the panic hotkey Ctrl+Alt+Pause and cannot be remapped or blocked");
+            if (isMap && r.from == r.to) return fail("keyboard-map to the same key does nothing");
+            for (const KeyboardRule& o : p.keyboard)
+                if (o.from == r.from) return fail("the key \"" + w[1] + "\" already has a keyboard line");
+            if (p.keyboard.size() >= padremap::kMaxKeyboardRules) return fail("too many keyboard lines (at most 64)");
+            p.keyboard.push_back(r);
+            continue;
+        }
         if (kw == "name") { p.name = rest(); continue; }
         if (kw == "game") { p.game = rest(); continue; }
         if (kw == "device") {
@@ -381,6 +399,11 @@ std::string WritePadRemap(const PadRemapProfile& p) {
     auto oneLine = [](const std::string& s) { std::string r; for (char c : s) r += (c == '\n' || c == '\r') ? ' ' : c; return str::Trim(r); };
     if (!p.name.empty()) o += "name " + oneLine(p.name) + "\n";
     if (!p.game.empty()) o += "game " + oneLine(p.game) + "\n";
+    for (const KeyboardRule& r : p.keyboard) {
+        if (r.from == 0) continue;
+        if (r.to) o += "keyboard-map " + KeyToken(r.from) + " " + KeyToken(r.to) + "\n";
+        else o += "keyboard-block " + KeyToken(r.from) + "\n";
+    }
     static const char* kAxis[2] = {"left", "right"};
     static const char* kTrig[2] = {"lt", "rt"};
     static const char* kInv[4] = {"lx", "ly", "rx", "ry"};

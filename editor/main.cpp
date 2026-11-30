@@ -806,6 +806,8 @@ int main(int argc, char** argv) {
 #include "ScriptIdeApp.hpp"       // scriptide::TestRunScript: Run (a sandbox scene), shared with the Script Editor program
 #include "GameFiber.hpp"           // the game tick on its own stack (visual-script debugger)
 #include "okay/VisualScript/VsDebug.hpp"
+#include "okay/Scripting/ScriptDebug.hpp"      // the script debugger shared by every language (TickGame, FinishFrozenTick)
+#include "okay/Scripting/ScriptHotReload.hpp"  // scripts saved during Play are swapped into the running objects
 #include "okay/VisualScript/VsVariables.hpp"
 #include "VsVariablePanel.hpp"     // a graph variable's value edited in the Inspector (the graphs themselves: VisualScriptModel.hpp)
 #include "AnimComponentNames.hpp"  // "Animator" (the state graph) vs "Clip Player" (the simple keyframe Animator class)
@@ -2028,7 +2030,9 @@ bool g_paused = false;           // pause the simulation while staying in Play
 static okay::editor::GameFiber g_gameFiber;
 static void TickGame(EditorState& ed, float dt) {
     if (g_gameFiber.Suspended()) return;   // frozen at a breakpoint: Continue / Step carry it on
-    if (ed.isPlaying() && okay::vs::VsDebugger::Get().Active()) g_gameFiber.Run([&ed, dt] { ed.Tick(dt); });
+    // the script debugger (every text language) can stop too: breakpoints, a step, a pause, or a runtime error (ScriptDebug.hpp)
+    if (ed.isPlaying() && (okay::vs::VsDebugger::Get().Active() || okay::scriptdbg::ScriptDebugger::Get().WantsFreezableTick()))
+        g_gameFiber.Run([&ed, dt] { ed.Tick(dt); });
     else ed.Tick(dt);
 }
 // What oked::StepSimulation (EditorFrameTick.hpp) needs from this file: the debugger-aware scene tick, the Pause button and the behaviour-tree breakpoint.
@@ -2038,11 +2042,15 @@ static oked::SimHooks<EditorState> EditorSimHooks();
 static void FinishFrozenTick() {
     if (!g_gameFiber.Suspended()) return;
     auto& d = okay::vs::VsDebugger::Get();
-    const bool was = d.enabled;
+    auto& sd = okay::scriptdbg::ScriptDebugger::Get();
+    const bool was = d.enabled, sdWas = sd.enabled;
     d.enabled = false;
+    sd.enabled = false;   // a script stopped in the debugger runs to the end of the frame without stopping again
     d.RequestStep(okay::vs::VsDebugger::Step::None);
+    sd.Continue();
     g_gameFiber.Resume();
     d.enabled = was;
+    sd.enabled = sdWas;
 }
 static oked::SimHooks<EditorState> EditorSimHooks() {
     oked::SimHooks<EditorState> h;
@@ -44659,6 +44667,8 @@ int main(int argc, char** argv) {
         v.graph = nullptr;
         v.resume = false;
     };
+    // Script debugger (OkayScript, C#, Lua, JavaScript): a stop freezes the game the same way and shows the line in the Script Editor.
+    oked::ScriptDebuggerInstall([] { return g_gameFiber.InFiber(); }, [] { g_gameFiber.YieldToEditor(); });
     EditorState::finishFrozenTick = []() { StopTimelinePreview(); FinishFrozenTick(); };   // the preview hands back before a scene is rebuilt
     // Saving rewrote an edited mesh asset and re-triangulated it: vertex numbers are
     // kept (so vertex and edge selections stay), triangle numbers aren't.
@@ -45491,7 +45501,11 @@ int main(int argc, char** argv) {
         }
         {   // Frozen at a visual-script breakpoint: Continue / Step resume that same tick.
             auto& dv = okay::editor::vsed::DebugView();
-            if (g_gameFiber.Suspended()) { if (dv.resume) { dv.resume = false; g_gameFiber.Resume(); } }
+            okay::hotreload::SetWatching(ed.isPlaying());   // a saved script goes into the running objects (ScriptHotReload.hpp)
+            if (g_gameFiber.Suspended()) {
+                if (dv.resume) { dv.resume = false; g_gameFiber.Resume(); }
+                else if (oked::ScriptDebuggerTakeResume()) g_gameFiber.Resume();   // the Script Editor's Continue / Step
+            }
             else {   // (was `else if (!g_paused)`: the editor's Pause is a Game pause the Play loop honours, see EditorState::SetPaused)
                 // One hitch (a compile, an asset load, a window drag) mustn't become
                 // one huge physics step: the Play loop (ed.PlayFrame, a GameLoop) clamps

@@ -40,7 +40,10 @@ std::string UnaryExpr::Dump() const { return std::string("(") + (op == Tok::Minu
 std::string LogicalExpr::Dump() const { return std::string("(") + OpText(op) + " " + l->Dump() + " " + r->Dump() + ")"; }
 std::string CoalesceExpr::Dump() const { return "(?? " + l->Dump() + " " + r->Dump() + ")"; }
 std::string NullishAssignExpr::Dump() const { return "(?\?= " + n + " " + value->Dump() + ")"; }
-std::string BinaryExpr::Dump() const { return std::string("(") + OpText(op) + " " + l->Dump() + " " + r->Dump() + ")"; }
+std::string BinaryExpr::Dump() const {
+    if (postfixUndo) return l->Dump();   // x++: the assignment is its shape (its value is the old x)
+    return std::string("(") + OpText(op) + " " + l->Dump() + " " + r->Dump() + ")";
+}
 std::string MemberExpr::Dump() const { return std::string(safe ? "(?. " : "(. ") + obj->Dump() + " " + name + ")"; }
 std::string MemberAssignExpr::Dump() const { return "(=. " + obj->Dump() + " " + name + " " + value->Dump() + ")"; }
 std::string CastExpr::Dump() const { return "(cast " + type + " " + e->Dump() + ")"; }

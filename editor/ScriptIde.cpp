@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -429,22 +430,27 @@ struct SymbolIndexBuilder::Job {
     std::vector<std::string> files;
     SymbolIndex result;
     okay::thr::AtomicInt done;
+    okay::thr::AtomicInt read;       // files read and parsed so far (the loading bar's count)
+    okay::thr::AtomicInt cancel;
     okay::thr::Thread* thread = nullptr;
     bool taken = false;
 };
 static int BuildIndexThread(void* p) {
     auto* j = static_cast<SymbolIndexBuilder::Job*>(p);
     for (const auto& f : j->files) {
+        if (okay::thr::AtomicGet(&j->cancel)) break;
         std::ifstream in(f, std::ios::binary);
-        if (!in) continue;
-        std::stringstream ss; ss << in.rdbuf();
-        j->result.SetFile(f, ss.str());
+        if (in) {
+            std::stringstream ss; ss << in.rdbuf();
+            j->result.SetFile(f, ss.str());
+        }
+        okay::thr::AtomicAdd(&j->read, 1);
     }
     okay::thr::AtomicSet(&j->done, 1);
     return 0;
 }
 SymbolIndexBuilder::SymbolIndexBuilder() = default;
-SymbolIndexBuilder::~SymbolIndexBuilder() { Wait(); delete job_; }
+SymbolIndexBuilder::~SymbolIndexBuilder() { Cancel(); Wait(); delete job_; }
 bool SymbolIndexBuilder::Start(const std::vector<std::string>& files) {
     if (Busy()) return false;
     Wait();
@@ -456,14 +462,19 @@ bool SymbolIndexBuilder::Start(const std::vector<std::string>& files) {
     return true;
 }
 bool SymbolIndexBuilder::Busy() const { return job_ && okay::thr::AtomicGet(&job_->done) == 0; }
+std::size_t SymbolIndexBuilder::Done() const { return job_ ? (std::size_t)okay::thr::AtomicGet(&job_->read) : 0; }
+std::size_t SymbolIndexBuilder::Total() const { return job_ ? job_->files.size() : 0; }
+void SymbolIndexBuilder::Cancel() { if (job_) okay::thr::AtomicSet(&job_->cancel, 1); }
+bool SymbolIndexBuilder::Cancelled() const { return job_ && okay::thr::AtomicGet(&job_->cancel) != 0; }
 void SymbolIndexBuilder::Wait() {
     if (job_ && job_->thread) { okay::thr::WaitThread(job_->thread, nullptr); job_->thread = nullptr; }
 }
 bool SymbolIndexBuilder::Poll(SymbolIndex& out) {
     if (!job_ || job_->taken || okay::thr::AtomicGet(&job_->done) == 0) return false;
     Wait();
-    out = std::move(job_->result);
     job_->taken = true;
+    if (okay::thr::AtomicGet(&job_->cancel)) return false;   // a cancelled build hands nothing over
+    out = std::move(job_->result);
     return true;
 }
 

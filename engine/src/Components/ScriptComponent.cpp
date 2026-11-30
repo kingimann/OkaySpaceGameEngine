@@ -3,8 +3,12 @@
 #include "okay/Testing/ObjectPath.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Core/Log.hpp"
+#include "okay/Scripting/ScriptDebug.hpp"
+#include "okay/Scripting/ScriptHotReload.hpp"
 #include "okay/Scripting/OkayApi.hpp"
 #include <algorithm>
+#include <filesystem>
+#include <system_error>
 #include "okay/Physics/Collider2D.hpp"
 #include "okay/Physics/Collider3D.hpp"
 #include "okay/Physics/Physics2D.hpp"
@@ -92,7 +96,102 @@ bool ScriptComponent::LoadFile(const std::string& path, std::string* error) {
     std::stringstream ss;
     ss << f.rdbuf();
     m_path = path;
+    {
+        std::error_code ec;
+        const auto t = std::filesystem::last_write_time(std::filesystem::u8path(path), ec);
+        m_fileStamp = ec ? -1 : (long long)t.time_since_epoch().count();
+    }
     return LoadSource(ss.str(), error);
+}
+
+std::string ScriptComponent::DebugFile() const {
+    if (!m_path.empty()) return m_path;
+    if (!gameObject) return "scene:?";
+    int n = 0;
+    for (ScriptComponent* sc : gameObject->GetComponents<ScriptComponent>()) {
+        if (sc == this) break;
+        ++n;
+    }
+    return "scene:" + gameObject->Guid() + "/" + std::to_string(n);
+}
+
+bool ScriptComponent::HotSwap(const std::string& source, HotReloadResult* out) {
+    HotReloadResult r;
+    auto finish = [&](bool ok) {
+        r.ok = ok;
+        hotreload::ReloadEvent ev{DebugFile(), gameObject ? gameObject->name : std::string(), m_language, r};
+        hotreload::Note(ev);
+        if (out) *out = std::move(r);
+        return ok;
+    };
+    if (scriptdbg::ScriptDebugger::Get().Stopped()) {   // never pull the running version out from under a stopped script
+        m_pendingSwap = source;
+        m_hasPendingSwap = true;
+        r.error = "the script is stopped in the debugger; the new version goes in when it carries on";
+        if (out) *out = r;
+        return false;
+    }
+    std::unique_ptr<IScriptVM> fresh = CreateScriptVM(m_language);
+    if (!fresh) { r.error = "scripting backend '" + m_language + "' is not available in this build"; return finish(false); }
+    // Check first, with no side effects: a file saved half-typed must not run any of its code.
+    std::string err;
+    m_host.gameObject = gameObject;   // the new version's top-level code sees this object, started or not
+    m_host.transform = transform;
+    m_host.component = this;
+    fresh->Bind(&m_host);   // a backend that checks by loading runs its top level against this object
+    if (!fresh->Validate(source, &err)) {
+        r.error = err.empty() ? "the new version does not compile" : err;
+        OKAY_ERROR("Hot reload of " + DebugFile() + " kept the running version: " + r.error);
+        return finish(false);
+    }
+    fresh = CreateScriptVM(m_language);   // Validate may have left a half-loaded program behind (backends that Load to check)
+    // The new version sees the same object while its top-level code runs.
+    fresh->Bind(&m_host);
+    {
+        scriptdbg::ScriptFileScope scope(m_debugFile = DebugFile());
+        if (!fresh->Load(source, &err)) {
+            r.error = err.empty() ? "the new version failed to load" : err;
+            OKAY_ERROR("Hot reload of " + DebugFile() + " kept the running version: " + r.error);
+            return finish(false);
+        }
+    }
+    if (m_vm) hotreload::CarrierFor(m_language)(*m_vm, *fresh, r);
+    m_vm = std::move(fresh);
+    m_source = source;
+    if (m_started) m_vm->Bind(&m_host);
+    OKAY_INFO("Hot reload: " + DebugFile() + " swapped in (" + std::to_string(r.kept.size()) + " values kept)");
+    return finish(true);
+}
+
+void ScriptComponent::PollHotReload(float dt) {
+    if (m_hasPendingSwap && !scriptdbg::ScriptDebugger::Get().Stopped()) {
+        m_hasPendingSwap = false;
+        HotSwap(std::move(m_pendingSwap));
+        m_pendingSwap.clear();
+    }
+    if (m_path.empty() || !hotreload::Watching()) return;
+    m_watchTimer += dt > 0.0f ? dt : 0.0f;
+    if (m_watchTimer < hotreload::Interval()) return;
+    m_watchTimer = 0.0f;
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(std::filesystem::u8path(m_path), ec);
+    if (ec) return;
+    const long long stamp = (long long)t.time_since_epoch().count();
+    if (m_fileStamp < 0) { m_fileStamp = stamp; return; }
+    if (stamp == m_fileStamp) return;
+    m_fileStamp = stamp;   // a broken save is tried once, not every half second
+    std::ifstream f(std::filesystem::u8path(m_path), std::ios::binary);
+    if (!f) return;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    if (ss.str() == m_source) return;
+    HotSwap(ss.str());
+}
+
+void ScriptComponent::Fire(const char* event) {
+    if (!m_vm || !ScriptsRun(gameObject)) return;
+    scriptdbg::ScriptFileScope scope(m_debugFile = DebugFile());
+    m_vm->CallEvent(event);
 }
 
 void ScriptComponent::Start() {
@@ -104,6 +203,7 @@ void ScriptComponent::Start() {
     m_host.component  = this;
     m_vm->Bind(&m_host);
     ConsoleSourceScope scope(ScriptLogSource(gameObject, Path()));
+    scriptdbg::ScriptFileScope fileScope(m_debugFile = DebugFile());
     m_vm->CallStart();
     m_started = true;
 }
@@ -111,7 +211,10 @@ void ScriptComponent::Start() {
 void ScriptComponent::Update(float dt) {
     if (!m_vm || !ScriptsRun(gameObject)) return;
     if (m_startDeferred) Start();
+    PollHotReload(dt);
+    if (!m_vm) return;
     ConsoleSourceScope scope(ScriptLogSource(gameObject, Path()));
+    scriptdbg::ScriptFileScope fileScope(m_debugFile = DebugFile());
     m_host.transform = transform;
     // FixedUpdate(): whole fixed steps for the time that passed (at most 5 per frame
     // so a long hitch can't snowball), before this frame's Update.
@@ -130,6 +233,7 @@ void ScriptComponent::Update(float dt) {
 void ScriptComponent::LateUpdate(float dt) {
     if (m_vm && !m_startDeferred && ScriptsRun(gameObject)) {
         ConsoleSourceScope scope(ScriptLogSource(gameObject, Path()));
+        scriptdbg::ScriptFileScope fileScope(m_debugFile);
         okayapi::SetScriptDelta(dt);
         m_vm->CallEvent("on_late_update");
         okayapi::SetScriptDelta(-1.0f);
@@ -174,6 +278,7 @@ void ScriptComponent::FireWithObject(const char* event, GameObject* other) {
     vs::VsValue name = (okay && other) ? vs::VsValue::Object(other->InstanceId())
                                        : vs::VsValue(other ? other->name : std::string());
     m_vm->SetGlobal("other", name);
+    scriptdbg::ScriptFileScope fileScope(m_debugFile = DebugFile());
     m_vm->CallEventWith(event, name);
 }
 // Contact details for the handler about to run: contact_point / contact_normal

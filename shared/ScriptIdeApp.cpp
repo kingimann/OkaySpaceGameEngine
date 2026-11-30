@@ -363,6 +363,13 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
                 if (d && UI::MenuItem("Toggle Breakpoint", "F9")) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line);
                 if (cfg.debug && UI::MenuItem("Continue", "F8", false, paused)) cfg.debug("continue");
                 if (cfg.debug && UI::MenuItem("Step Over", "F10", false, paused)) cfg.debug("step");
+                if (cfg.debug && UI::MenuItem("Step Into", "F11", false, paused)) cfg.debug("into");
+                if (cfg.debug && UI::MenuItem("Step Out", "Shift+F11", false, paused)) cfg.debug("out");
+                if (cfg.debug && UI::MenuItem("Pause", "Ctrl+F8", false, !paused)) cfg.debug("pause");
+                if (cfg.debug && UI::MenuItem("Debugger Panel", nullptr, panel == P_Debug)) openPanel(P_Debug);
+                UI::Separator();
+                if (UI::MenuItem("Check All Scripts", "Ctrl+F7", false, !folder.empty() && !checkAll)) startCheckAll();
+                if (UI::MenuItem("Index Scripts Again", nullptr, false, !folder.empty() && !indexBuilder.Busy())) startIndex();
                 if (cfg.showInHost && UI::MenuItem(("Show in " + cfg.hostName).c_str(), nullptr, false, d != nullptr))
                     cfg.showInHost(d->path.empty() ? d->key : d->path, d->code.Edit().Caret().line + 1);
                 UI::EndMenu();
@@ -600,6 +607,8 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
                 if (pick >= 0) { const FileMatch r = refs[(std::size_t)pick]; jumpTo(r.file, r.match.line); }
             }
             UI::EndChild();
+        } else if (panel == P_Debug) {
+            drawDebugPanel(X, Y, W, H, modal);
         } else if (panel == P_Problems) {
             const Doc* d = activeDoc();
             UI::TextUnformatted(d ? ("Problems in " + d->label).c_str() : "Problems");
@@ -615,6 +624,18 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
                         if (UI::Selectable(label.c_str(), false) && !modal) go = std::max(1, p.line);
                     }
                 if (go > 0 && activeDoc()) activeDoc()->gotoLine = go;
+                // Check All Scripts: every other file's problems below the shown one's
+                std::string goFile;
+                int goLine = 0, row = 0;
+                for (const auto& kv : projectProblems) {
+                    if (d && (kv.first == d->path || kv.first == d->key)) continue;
+                    for (const Diagnostic& p : kv.second) {
+                        const std::string label = relative(kv.first) + ":" + std::to_string(p.line) + "  " +
+                                                  (p.severity == 0 ? "error: " : "warning: ") + p.message + "##pp" + std::to_string(row++);
+                        if (UI::Selectable(label.c_str(), false) && !modal) { goFile = kv.first; goLine = std::max(1, p.line); }
+                    }
+                }
+                if (!goFile.empty()) jumpTo(goFile, goLine);
             }
             UI::EndChild();
         } else if (panel == P_History) {
@@ -801,8 +822,12 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
         else if (ctrl && key(UI::KeyId_Equal)) { settings.codeFontPx = std::min(32.0f, settings.codeFontPx + 1.0f); for (auto& doc : docs) applyView(*doc); saveSettings(); }
         else if (ctrl && key(UI::KeyId_Minus)) { settings.codeFontPx = std::max(10.0f, settings.codeFontPx - 1.0f); for (auto& doc : docs) applyView(*doc); saveSettings(); }
         else if (alt && key(UI::KeyId_1)) { settings.showTree = !settings.showTree; saveSettings(); }
+        else if (ctrl && key(UI::KeyId_F8) && cfg.debug) cfg.debug("pause");
         else if (key(UI::KeyId_F8) && cfg.debug && d && d->execLine > 0) cfg.debug("continue");
         else if (key(UI::KeyId_F10) && cfg.debug && d && d->execLine > 0) cfg.debug("step");
+        else if (shift && key(UI::KeyId_F11) && cfg.debug && d && d->execLine > 0) cfg.debug("out");
+        else if (key(UI::KeyId_F11) && cfg.debug && d && d->execLine > 0) cfg.debug("into");
+        else if (ctrl && key(UI::KeyId_F7) && !folder.empty()) startCheckAll();
         else if (key(UI::KeyId_F7) && d) { check(*d); notice = std::to_string(d->problems.size()) + " problems"; }
         else if (key(UI::KeyId_F5)) run();
         else if (key(UI::KeyId_F9) && d) {   // a breakpoint on the caret's line
@@ -827,7 +852,8 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
     d = activeDoc();
     if (d && d->checkedVersion != d->code.Edit().Version() && UI::GetTime() - d->editedAt > 0.4) check(*d);
 
-    const float menuH = 26.0f, tabH = 30.0f, statusH = 24.0f;
+    pumpWork(cfg.workBudgetMs);   // the loading bars' work: a slice of it every frame
+    const float menuH = 26.0f, tabH = 30.0f, statusH = 24.0f + workHeight();
     const float panelH = panel == P_None ? 0.0f : std::min(240.0f, std::max(120.0f, H * 0.3f));
     const float treeW = settings.showTree ? std::min(260.0f, std::max(160.0f, W * 0.22f)) : 0.0f;
     const float bodyY = Y + menuH, bodyH = std::max(40.0f, H - menuH - statusH);
@@ -840,7 +866,8 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
     if (fbH > 0) drawFindBar(cx, bodyY + tabH, cw, fbH, modal);   // after the code, so its field can take the keyboard from it
     if (cfH > 0) drawConflict(cx, bodyY + tabH + fbH, cw, cfH, modal);
     if (panelH > 0) drawPanel(cx, bodyY + bodyH - panelH, cw, panelH, modal);
-    drawStatus(X, Y + H - statusH, W, statusH);
+    if (statusH > 24.0f) drawWork(X, Y + H - statusH, W, statusH - 24.0f);
+    drawStatus(X, Y + H - 24.0f, W, 24.0f);
     if (goOpen) drawGoToFile(X, Y, W, H);
     if (folderOpen) drawOpenFolder(X, Y, W, H);
     if (newOpen) drawNewScript(X, Y, W, H);

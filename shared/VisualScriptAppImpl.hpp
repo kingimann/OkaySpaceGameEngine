@@ -4,13 +4,16 @@
 // (okay::editor::vsed::Session(), editor/VisualScriptModel.hpp). Written for this project.
 #include "VisualScriptApp.hpp"
 #include "VisualScriptModel.hpp"
-#include "VisualScriptCustomNodes.hpp"   // Edit node, Make a custom version (feature map 24.3)
+#include "VisualScriptCustomNodes.hpp"
+#include "VisualScriptLoad.hpp"      // the loading bars' jobs: a graph built over frames, its checks, the block library   // Edit node, Make a custom version (feature map 24.3)
 #include "OkayUIAppKit.hpp"         // the colours, the dialog box, the tab strip
 #include "HierarchyPanelModel.hpp"   // okaypanels::HierEllipsize: text cut to a width with an ellipsis
 #include "okay/UI/OkayUI.hpp"
 
+#include <chrono>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -85,6 +88,21 @@ struct VisualScriptApp::Impl {
     };
     std::vector<PalRow> palAll;                   // every row the list can show, made once (again when the registry or the steps change)
     std::size_t palAllFor = (std::size_t)-1;
+    // ---- loading bars (VisualScriptAppWork.cpp): each counts real items and can be cancelled ----
+    std::unique_ptr<vsed::VsGraphLoadJob> loadJob;     // a large graph file built over frames ("n of N nodes")
+    std::unique_ptr<vsed::VsValidateJob> checkJob;     // a large graph's checks, one node per step
+    std::string checkJobKey;                           // VsCheckKey of the text it checks
+    std::unique_ptr<vsed::VsLibraryJob> libJob;        // the block library from the node registry, one block per step
+    std::size_t libJobFor = (std::size_t)-1;
+    std::chrono::steady_clock::time_point libStarted{};   // its bar shows once it has run a quarter second (no flash at start)
+    bool inFrame = false;                              // in Frame: work is sliced; else (the API) it is finished at once
+    void pumpWork(double budgetMs);
+    std::vector<okay::work::WorkProgress> work() const;
+    void cancelWork(const std::string& title);
+    void drawWork(float X, float Y, float W, float H);
+    bool startLoad(const std::string& path);
+    bool takeLoaded();
+    void fillPaletteFromLibrary(std::size_t key);
     std::vector<PalRow> palRows;
     std::string palBuiltFor;                      // the query (and wire, side, level) the rows were made for
     int palSide = -3;                             // what the list shows with nothing typed: -4 Starter, -5 Quick blocks, -2 Recent,

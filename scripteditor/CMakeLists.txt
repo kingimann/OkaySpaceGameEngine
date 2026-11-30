@@ -12,7 +12,7 @@ endif()
 add_library(okay_script_editor_app STATIC
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeApp.cpp             # the script editor in a rectangle (tree, tabs, find, history, checks)
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppScene.cpp        # the host's scene scripts, New Script, Save changes?, reopen, language
-    ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppNav.cpp          # find / replace, go to line / symbol / definition, references, history
+    ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppNav.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppWork.cpp          # find / replace, go to line / symbol / definition, references, history
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppEdit.cpp         # format, rename with a preview, quick fixes, join lines, signature help
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppView.cpp         # minimap, pinned header, changed lines, the disk, Insert and Help
     ${CMAKE_SOURCE_DIR}/editor/ScriptIde.cpp                # the headless model: script list, tree, Go to File, find, lint, Local History
@@ -45,6 +45,12 @@ if(OKAY_BUILD_TESTS AND OKAY_BUILD_OKAYUI_TESTS AND TARGET okay_ui_render AND NO
     target_include_directories(test_okayui_script_ide_app PRIVATE ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/okayui/tests)
     target_compile_definitions(test_okayui_script_ide_app PRIVATE OKAYUI_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/okayui/tests/golden")
     add_test(NAME okayui_script_ide_app COMMAND test_okayui_script_ide_app)
+    # The loading bars: a large file opening over frames, the project index on a worker, Check All Scripts, each counting real
+    # work from 0 to N and cancellable (okayui/tests/test_okayui_script_ide_work.cpp).
+    add_executable(test_okayui_script_ide_work ${CMAKE_SOURCE_DIR}/okayui/tests/test_okayui_script_ide_work.cpp)
+    target_link_libraries(test_okayui_script_ide_work PRIVATE okay_script_editor_app okay_ui_render)
+    target_include_directories(test_okayui_script_ide_work PRIVATE ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/okayui/tests)
+    add_test(NAME okayui_script_ide_work COMMAND test_okayui_script_ide_work)
     # The program starts on a project folder, draws a few frames and ends by itself, on a private Xvfb display (skipped without Xvfb).
     add_test(NAME script_editor_program_starts
              COMMAND sh ${CMAKE_SOURCE_DIR}/tests/run_under_xvfb.sh $<TARGET_FILE:okay-script-editor> --frames 5 ${CMAKE_SOURCE_DIR}/examples/lua)

@@ -1230,7 +1230,7 @@ add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --wa
 # physics scenes move bit-for-bit the same with either one (docs/engine/perf_log.md)
 # OkayScript, the standalone language (okayscript/, docs/scripting/scripting.md "Standalone OkayScript"): its tests link
 # only okayscript_lang, never the engine. Lexer, parser, interpreter, natives and errors run real code and check output.
-foreach(_oks lexer parser interpreter native errors classes vm bytecode fuzz)
+foreach(_oks lexer parser interpreter native errors classes vm bytecode fuzz language)
     add_executable(test_okayscript_lang_${_oks} ${PROJECT_SOURCE_DIR}/okayscript/tests/test_${_oks}.cpp)
     target_link_libraries(test_okayscript_lang_${_oks} PRIVATE okayscript::lang)
     add_test(NAME okayscript_lang_${_oks} COMMAND test_okayscript_lang_${_oks})
@@ -2428,6 +2428,12 @@ add_executable(test_rig_sweep test_rig_sweep.cpp)
 target_link_libraries(test_rig_sweep PRIVATE okay::engine)
 target_compile_definitions(test_rig_sweep PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME rig_sweep COMMAND test_rig_sweep)
+
+# OkayScript in a running scene: the whole language changes real engine state over frames, the engine's debugger stops in it,
+# hot reload keeps its state (docs/scripting/okayscript.md).
+add_executable(test_okayscript_engine_lang test_okayscript_engine_lang.cpp)
+target_link_libraries(test_okayscript_engine_lang PRIVATE okay::engine)
+add_test(NAME okayscript_engine_lang COMMAND test_okayscript_engine_lang)
 
 add_executable(test_starter_script test_starter_script.cpp)
 target_link_libraries(test_starter_script PRIVATE okay::engine)
@@ -5980,3 +5986,16 @@ if(TARGET okay::engine AND NOT WIN32)
     add_test(NAME download_queue COMMAND test_download_queue)
     set_tests_properties(download_queue PROPERTIES TIMEOUT 60)
 endif()
+
+# The script debugger shared by every language (breakpoints, stepping by call depth, watches, error stops, the visual-script
+# bridge) and script hot reload on a real OkayScript component (values kept, a broken save keeps the old version, the file watch).
+add_executable(test_script_debug_reload test_script_debug_reload.cpp)
+target_link_libraries(test_script_debug_reload PRIVATE okay::engine)
+add_test(NAME script_debug_reload COMMAND test_script_debug_reload)
+
+# The scripting example scenes (examples/scripting/<language>/) opened by the engine's loader alone, as an exported game opens
+# them, run 150 frames, and the engine state each script changed is checked (tests/test_scripting_examples.cpp).
+add_executable(test_scripting_examples test_scripting_examples.cpp)
+target_link_libraries(test_scripting_examples PRIVATE okay::engine)
+target_compile_definitions(test_scripting_examples PRIVATE OKAY_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
+add_test(NAME scripting_examples COMMAND test_scripting_examples)

@@ -105,7 +105,7 @@ int main() {
     CHECK_EQ(Run("function early(n) { if (n > 0) { return \"pos\" } return \"not\" }\nprint(early(1), early(-1))"), std::string("pos not\n"));
     CHECK_EQ(Run("function f(a, b = 10) { return a + b }\nprint(f(1), f(1, 2))"), std::string("11 3\n"));
     CHECK_EQ(Run("function f(a, b) { return a - b }\nprint(f(b: 1, a: 10))"), std::string("9\n"));
-    CHECK_EQ(Run("function f(a) { return a }\nprint(f(1, 2, 3))"), std::string("1\n"));   // extra arguments are ignored
+    CHECK_EQ(Run("function f(a) { return a }\nprint(f(1, 2, 3))"), std::string("ERROR runtime 2: f() takes 1 value, but this call gives it 3"));   // extra arguments are an error (2026-11-30; they were ignored)
     CHECK_EQ(Run("function f(a, b) { return b }\nprint(f(1))"), std::string("0\n"));      // missing ones are 0
     CHECK_EQ(Run("function fact(n) { if (n <= 1) return 1; return n * fact(n - 1) }\nprint(fact(10))"), std::string("3628800\n"));
     CHECK_EQ(Run("function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) }\nprint(fib(20))"), std::string("6765\n"));
@@ -143,7 +143,7 @@ int main() {
     CHECK_EQ(Run("var s = \"  Hello  \"\nprint(s.Trim().ToUpper(), s.Length, s.Trim().Length)"), std::string("HELLO 9 5\n"));
     CHECK_EQ(Run("var s = \"a,b,c\"\nvar parts = s.Split(\",\")\nprint(parts, parts.Count, s.Replace(\",\", \"-\"), s.IndexOf(\"b\"))"),
              std::string("[a, b, c] 3 a-b-c 2\n"));
-    CHECK_EQ(Run("var s = \"abc\"\nprint(s[1], s.Substring(1, 1), s.Contains(\"bc\"), s.StartsWith(\"ab\"))"), std::string("0 b true true\n"));   // indexing text reads 0 (engine rule)
+    CHECK_EQ(Run("var s = \"abc\"\nprint(s[1], s.Substring(1, 1), s.Contains(\"bc\"), s.StartsWith(\"ab\"))"), std::string("b b true true\n"));   // text[i] is its character (was 0 before 2026-11-30: a language fix)
     CHECK_EQ(Run("var xs = []\nxs.Add(3)\nxs.Add(1)\nxs.Add(2)\nxs.Sort()\nprint(xs, xs.Count, xs.Contains(2), xs.IndexOf(3))"),
              std::string("[1, 2, 3] 3 true 2\n"));
     CHECK_EQ(Run("var xs = [5, 6]\nxs[0] = 9\nxs[2] = 7\nxs[1] += 4\nprint(xs, xs[10])"), std::string("[9, 10, 7] 0\n"));

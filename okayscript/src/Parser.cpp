@@ -207,6 +207,15 @@ public:
             return;
         }
         if (IsEnumAhead()) { SkipEnumDecl(); return; }
+        {   // C# words OkayScript has no meaning for: say so plainly instead of a confusing parse error
+            std::size_t i = m_pos;
+            while (m_toks[i].type == Tok::Ident && (m_toks[i].text == "public" || m_toks[i].text == "private" ||
+                                                    m_toks[i].text == "internal")) ++i;
+            if (m_toks[i].type == Tok::Ident && m_toks[i + 1].type == Tok::Ident &&
+                (m_toks[i].text == "interface" || m_toks[i].text == "delegate" || m_toks[i].text == "record"))
+                throw ScriptError("'" + m_toks[i].text + "' isn't part of OkayScript: use a class (class " + m_toks[i + 1].text +
+                                  " { ... }), and a lambda or a function value for a callback", m_toks[i].line, m_toks[i].column);
+        }
         // `namespace Game.Player { ... }` (or the file-scoped `namespace Game;`): its members are ours.
         if (Check(Tok::Ident) && Peek().text == "namespace" && m_toks[m_pos + 1].type == Tok::Ident) {
             m_pos += 2;
@@ -568,8 +577,37 @@ private:
                 continue;
             }
             if (IsEnumAhead()) { SkipEnumDecl(); continue; }
+            // `public event Died`: each object gets its own event; `obj.Died += f` listens, `obj.Died(x)` raises it.
+            if (IsEventDeclAhead()) {
+                const bool pub = HasPublicModifier();
+                while (Peek().text != "event") ++m_pos;
+                ++m_pos;
+                const std::string ename = ConsumeIdentRun("event name");
+                Match(Tok::Semicolon);
+                auto ev = std::make_unique<MapExpr>();
+                ev->keys.push_back("__event");
+                ev->values.push_back(std::make_unique<StringExpr>(name + "." + ename));
+                ev->keys.push_back("__subs");
+                ev->values.push_back(std::make_unique<ArrayExpr>());
+                addField(ename, KAny, pub, std::move(ev), false);
+                continue;
+            }
             const bool isPublic = HasPublicModifier();
-            const unsigned char flags = DeclKindAhead();
+            unsigned char flags = DeclKindAhead();
+            // `public var hp = 3`, `static function Make()`: modifiers before `var` or `function` (a run of words
+            // that does not end in a name). Read them here and step over them.
+            {
+                int idents = 0;
+                const std::size_t end = ScanIdentRun(m_pos, idents);
+                if (idents > 0 && (m_toks[end].type == Tok::Var || m_toks[end].type == Tok::Function)) {
+                    for (std::size_t i = m_pos; i < end; ++i) {
+                        const std::string& w = m_toks[i].text;
+                        if (w == "static") flags |= KStatic;
+                        else if (w == "const" || w == "readonly") flags |= KConst;
+                    }
+                    m_pos = end;
+                }
+            }
             const bool isStatic = (flags & KStatic) != 0;
             if (flags & KConst)
                 throw ScriptError("plain classes can't have const fields yet", Peek().line);
@@ -645,14 +683,15 @@ private:
                 }
                 continue;
             }
-            if (Match(Tok::Var) || IsTypedVarDeclAhead()) {
+            if (Check(Tok::Var) || IsTypedVarDeclAhead()) {
+                const bool isVarWord = Match(Tok::Var);
                 const unsigned char kind = Check(Tok::Ident) ? flags : KAny;
                 const int declLine = Peek().line;
                 std::string fname = ConsumeIdentRun("field name");
                 SkipAutoPropertyBody();
                 ExprPtr init;
                 int initCol = Peek().column;
-                if (Match(Tok::Assign)) { initCol = Peek().column; init = ParseExpression(); }
+                if (Match(Tok::Assign)) { initCol = Peek().column; init = ParseInitializer(isVarWord); }
                 CheckLiteralInit(kind, fname, init.get(), declLine, initCol);
                 addField(std::move(fname), kind, isPublic, std::move(init), isStatic);
                 while (Match(Tok::Comma)) {
@@ -666,7 +705,12 @@ private:
                 Match(Tok::Semicolon);
                 continue;
             }
-            throw ScriptError("this isn't a field or a method of " + name, Peek().line);
+            {
+                const Token& t = Peek();
+                const std::string what = t.type == Tok::Ident || !t.text.empty() ? "'" + t.text + "'" : std::string(TokName(t.type));
+                throw ScriptError(what + " doesn't start a field, method, constructor or property of class " + name +
+                                  " (write `var name = value`, `function name() { }` or `Type name`)", t.line, t.column);
+            }
         }
         Expect(Tok::RBrace, "'}'");
         Match(Tok::Semicolon);
@@ -718,9 +762,10 @@ private:
     };
     StmtPtr ParseStatement() {
         StmtNestGuard guard(m_stmtNesting, *this);
-        const int line = Peek().line;
+        const int line = Peek().line, column = Peek().column;
         StmtPtr s = ParseStatementInner();
         if (s && s->line == 0) s->line = line;
+        if (s && s->column == 0 && s->line == line) s->column = column;
         return s;
     }
     StmtPtr ParseStatementInner() {
@@ -805,6 +850,7 @@ private:
             ++m_pos;
             Expect(Tok::LParen, "'('");
             Match(Tok::Var);
+            if ((Check(Tok::LBracket) || Check(Tok::LBrace)) && IsUnpackLoopAhead()) return ParseUnpackLoop(true);
             const bool kvType = Check(Tok::Ident) && Peek().text == "KeyValuePair";
             std::string var = ConsumeIdentRun("loop variable");   // `var x`, `int x`, `KeyValuePair<K, V> kv`
             Expect(Tok::In, "'in'");
@@ -862,6 +908,16 @@ private:
             Expect(Tok::RBrace, "'}'");
             return sw;
         }
+        // `function helper(a, b) { ... }` inside a body: a local function. It is a lambda in a local variable, so it
+        // sees (and keeps) the locals around it, and is gone when the body ends.
+        if (Check(Tok::Function) && m_toks[m_pos + 1].type == Tok::Ident && m_toks[m_pos + 2].type == Tok::LParen) {
+            ++m_pos;
+            std::string name = m_toks[m_pos++].text;
+            if (name.find('.') != std::string::npos)
+                throw ScriptError("a local function needs a plain name, not '" + name + "'", Prev().line, Prev().column);
+            return std::make_unique<VarDeclStmt>(name, LambdaFromFunction());
+        }
+        if (IsEventDeclAhead()) return ParseEventDecl();
         const bool isVar = Match(Tok::Var);
         if (isVar || IsTypedVarDeclAhead()) {
             // `int x`, `const float y`, `public string name`: the type and const-ness
@@ -872,7 +928,7 @@ private:
             SkipAutoPropertyBody();   // public int Lives { get; set; } = 3;
             ExprPtr init;
             int initCol = Peek().column;
-            if (Match(Tok::Assign)) { initCol = Peek().column; init = ParseExpression(); }
+            if (Match(Tok::Assign)) { initCol = Peek().column; init = ParseInitializer(isVar); }
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
             if (!Check(Tok::Comma)) { Match(Tok::Semicolon); return std::make_unique<VarDeclStmt>(name, std::move(init), kind); }
             auto multi = std::make_unique<MultiStmt>();   // int a = 1, b = 2;
@@ -908,6 +964,8 @@ private:
             return st;
         }
         if (Match(Tok::For)) {
+            // for [i, x] in enumerate(xs) { ... } / for {name, hp} in players { ... }: each item unpacked
+            if ((Check(Tok::LBracket) || Check(Tok::LBrace)) && IsUnpackLoopAhead()) return ParseUnpackLoop(false);
             // foreach form: for x in <array> { ... }
             if (Check(Tok::Ident)) {
                 std::size_t save = m_pos;
@@ -961,6 +1019,44 @@ private:
         return std::make_unique<ExprStmt>(std::move(e));
     }
 
+    // `[a, b] in` or `{x, y} in` (m_pos at the bracket): an unpacking loop variable.
+    bool IsUnpackLoopAhead() const {
+        const Tok close = Check(Tok::LBracket) ? Tok::RBracket : Tok::RBrace;
+        std::size_t i = m_pos + 1;
+        while (m_toks[i].type == Tok::Ident || m_toks[i].type == Tok::Comma || m_toks[i].type == Tok::Colon) ++i;
+        return m_toks[i].type == close && m_toks[i + 1].type == Tok::In;
+    }
+    // The rest of `for [a, b] in xs body` (or `foreach (var [a, b] in xs) body` when `paren`): a loop over a hidden
+    // variable whose body starts by unpacking it (`var [a, b] = item`).
+    StmtPtr ParseUnpackLoop(bool paren) {
+        auto un = std::make_unique<DestructureStmt>();
+        un->declare = true;
+        un->isMap = Check(Tok::LBrace);
+        const Tok close = un->isMap ? Tok::RBrace : Tok::RBracket;
+        un->line = Peek().line;
+        ++m_pos;
+        while (!Check(close)) {
+            std::string key = Expect(Tok::Ident, "a name to unpack into").text;
+            if (key.find('.') != std::string::npos) throw ScriptError("can't unpack into '" + key + "': use a plain name", Prev().line, Prev().column);
+            std::string name = key;
+            if (un->isMap && Match(Tok::Colon)) name = Expect(Tok::Ident, "a name after ':'").text;
+            if (!un->isMap && name == "_") name.clear();
+            un->names.push_back(name);
+            if (un->isMap) un->keys.push_back(key);
+            if (!Match(Tok::Comma)) break;
+        }
+        Expect(close, un->isMap ? "'}'" : "']'");
+        if (un->names.empty()) throw ScriptError("nothing to unpack", Peek().line, Peek().column);
+        Expect(Tok::In, "'in'");
+        auto fe = std::make_unique<ForEachStmt>();
+        fe->var = "__item" + std::to_string(m_unpackLoops++);
+        fe->iterable = ParseExpression();
+        if (paren) Expect(Tok::RParen, "')'");
+        un->init = std::make_unique<VarExpr>(fe->var);
+        fe->body.push_back(std::move(un));
+        for (auto& st : ParseBlockOrStmt()) fe->body.push_back(std::move(st));
+        return fe;
+    }
     // `[a, b] = ...` at the start of a statement: a bracket of plain names (or _) closed and followed by '='.
     bool IsDestructureAssignAhead() const {
         std::size_t i = m_pos + 1;
@@ -1006,6 +1102,59 @@ private:
     }
 
     // Expression grammar with precedence climbing.
+    // The value after `=` in a declaration. `var m = {}` makes an empty map (named keys: m["hp"] = 3); a typed
+    // declaration keeps `{}` as an empty list (`int[] xs = {}`, C#'s collection initializer), as everywhere else.
+    ExprPtr ParseInitializer(bool untyped) {
+        if (untyped && Check(Tok::LBrace) && m_toks[m_pos + 1].type == Tok::RBrace) {
+            const Tok after = m_toks[m_pos + 2].type;
+            if (after == Tok::Semicolon || after == Tok::End || after == Tok::RBrace || after == Tok::Comma ||
+                m_toks[m_pos + 2].line != Peek().line) {
+                m_pos += 2;
+                return std::make_unique<MapExpr>();
+            }
+        }
+        return ParseExpression();
+    }
+    // The parameters and body of `function name(...) { }` or `function (...) { }` (m_pos at the '('), as a lambda.
+    ExprPtr LambdaFromFunction() {
+        StmtNestGuard guard(m_stmtNesting, *this);
+        const bool prevVoid = m_inVoid; m_inVoid = false;   // it may return a value
+        FunctionDecl d = ParseParamsAndBody();
+        m_inVoid = prevVoid;
+        auto lam = std::make_unique<LambdaExpr>();
+        lam->id = g_nextLambda++;
+        lam->params = std::move(d.params);
+        lam->defaults = std::move(d.defaults);
+        lam->body = std::move(d.body);
+        return lam;
+    }
+    // `event Name;` or `[public] event Action<int> Name;`: declares an event. Its value can be called to raise it
+    // (`Name(args)` runs every listener added with `Name += handler`, in the order they were added).
+    bool IsEventDeclAhead() const {
+        std::size_t i = m_pos;
+        while (m_toks[i].type == Tok::Ident && (m_toks[i].text == "public" || m_toks[i].text == "private" ||
+                                                m_toks[i].text == "static")) ++i;
+        if (m_toks[i].type != Tok::Ident || m_toks[i].text != "event" || m_toks[i + 1].type != Tok::Ident) return false;
+        int idents = 0;
+        const std::size_t end = ScanIdentRun(i + 1, idents);
+        const Tok after = m_toks[end].type;
+        return after == Tok::Semicolon || after == Tok::RBrace || after == Tok::End || m_toks[end].line != m_toks[i].line;
+    }
+    StmtPtr ParseEventDecl() {
+        while (Peek().text != "event") ++m_pos;
+        ++m_pos;
+        const int line = Peek().line;
+        const std::string name = ConsumeIdentRun("event name");
+        if (name.find('.') != std::string::npos)
+            throw ScriptError("an event needs a plain name, not '" + name + "'", line, Prev().column);
+        Match(Tok::Semicolon);
+        auto ev = std::make_unique<MapExpr>();
+        ev->keys.push_back("__event");
+        ev->values.push_back(std::make_unique<StringExpr>(name));
+        auto st = std::make_unique<VarDeclStmt>(name, std::move(ev));
+        st->line = line;
+        return st;
+    }
     ExprPtr ParseExpression() {
         if (m_nesting == 0) m_operators = 0;   // a new top-level expression
         return ParseAssignment();
@@ -1126,7 +1275,13 @@ private:
                 std::string name = var->n;
                 auto combined = std::make_unique<BinaryExpr>(
                     bin, std::make_unique<VarExpr>(name), std::make_unique<NumberExpr>(1.0));
-                return std::make_unique<AssignExpr>(name, std::move(combined));
+                // Its value is the one from before (`var j = i++` gives j the old i): the new value with the step
+                // taken back. As a statement (`i++;`, a for loop's step) the compiler drops that part (postfixUndo).
+                auto undo = std::make_unique<BinaryExpr>(bin == Tok::Plus ? Tok::Minus : Tok::Plus,
+                                                         std::make_unique<AssignExpr>(name, std::move(combined)),
+                                                         std::make_unique<NumberExpr>(1.0));
+                undo->postfixUndo = true;
+                return undo;
             }
             if (dynamic_cast<IndexExpr*>(left.get())) {
                 auto* ix = static_cast<IndexExpr*>(left.release());
@@ -1186,8 +1341,43 @@ private:
         return l;
     }
     ExprPtr ParseComparison() {
+        auto l = ParseShift();
+        for (;;) {
+            if (Check(Tok::Lt) || Check(Tok::Gt) || Check(Tok::Le) || Check(Tok::Ge)) {
+                Tok op = Peek().type; ++m_pos; CountOperator();
+                l = std::make_unique<BinaryExpr>(op, std::move(l), ParseShift());
+                continue;
+            }
+            // `value is Type`: a class (or one it extends) or a kind of value (number, string, bool, list, map,
+            // function, vector, null). The type word is kept as text for the machine (Tok::Is, BasicRuntime::IsType).
+            if (Check(Tok::Ident) && Peek().text == "is" && m_toks[m_pos + 1].type == Tok::Ident &&
+                m_toks[m_pos + 1].line == Peek().line) {
+                const int line = Peek().line;
+                m_pos += 1;
+                std::string type = m_toks[m_pos++].text;
+                m_pos = SkipTypeSuffix(m_pos);   // `is List<int>`
+                CountOperator();
+                l = std::make_unique<BinaryExpr>(Tok::Is, std::move(l), std::make_unique<StringExpr>(type));
+                l->line = line;
+                continue;
+            }
+            return l;
+        }
+    }
+    // `a << n` and `a >> n` (whole-number bit shifts). The lexer never makes one token of `<<` or `>>` (generic types
+    // such as List<List<int>> end in `>>`), so two touching '<' or '>' on one line are joined here.
+    bool ShiftAhead(Tok t) const {
+        const Token& a = m_toks[m_pos];
+        const Token& b = m_toks[m_pos + 1];
+        return a.type == t && b.type == t && a.line == b.line && b.column == a.column + 1;
+    }
+    ExprPtr ParseShift() {
         auto l = ParseTerm();
-        while (Check(Tok::Lt) || Check(Tok::Gt) || Check(Tok::Le) || Check(Tok::Ge)) { Tok op = Peek().type; ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(op, std::move(l), ParseTerm()); }
+        while (ShiftAhead(Tok::Lt) || ShiftAhead(Tok::Gt)) {
+            const Tok op = Peek().type == Tok::Lt ? Tok::Shl : Tok::Shr;
+            m_pos += 2; CountOperator();
+            l = std::make_unique<BinaryExpr>(op, std::move(l), ParseTerm());
+        }
         return l;
     }
     ExprPtr ParseTerm() {
@@ -1205,7 +1395,8 @@ private:
         // depth so thousands of them are a parse error, not a stack overflow.
         if (m_nesting >= 256) throw ScriptError("parse error: expression nested too deeply", Peek().line, Peek().column);
         struct NestGuard { int& n; explicit NestGuard(int& d) : n(d) { ++n; } ~NestGuard() { --n; } } guard(m_nesting);
-        if (Check(Tok::Minus) || Check(Tok::Not)) { Tok op = Peek().type; ++m_pos; return std::make_unique<UnaryExpr>(op, ParseUnary()); }
+        if (Match(Tok::Plus)) return ParseUnary();   // +x is x
+        if (Check(Tok::Minus) || Check(Tok::Not) || Check(Tok::BitNot)) { Tok op = Peek().type; ++m_pos; return std::make_unique<UnaryExpr>(op, ParseUnary()); }
         // Prefix ++x / --x  ->  x = x + 1 / x = x - 1.
         if (Check(Tok::Inc) || Check(Tok::Dec)) {
             Tok bin = Peek().type == Tok::Inc ? Tok::Plus : Tok::Minus; ++m_pos;
@@ -1369,11 +1560,35 @@ private:
                     else if (tpl[i] == '}') { if (--depth == 0) break; }
                     expr += tpl[i];
                 }
+                // `{hp:.2f}`, `{name:>8}`: a format spec after a ':' outside brackets and text, as format() takes
+                // (not when the expression has a `?`, so `{ok ? "y" : "n"}` stays a choice).
+                std::string spec;
+                {
+                    int nest = 0;
+                    char quote = 0;
+                    bool question = false;
+                    for (std::size_t k = 0; k < expr.size(); ++k) {
+                        const char ch = expr[k];
+                        if (quote) { if (ch == '\\') ++k; else if (ch == quote) quote = 0; continue; }
+                        if (ch == '"' || ch == '\'') quote = ch;
+                        else if (ch == '(' || ch == '[' || ch == '{') ++nest;
+                        else if (ch == ')' || ch == ']' || ch == '}') --nest;
+                        else if (ch == '?' && nest == 0) question = true;
+                        else if (ch == ':' && nest == 0 && !question) { spec = expr.substr(k + 1); expr.resize(k); break; }
+                    }
+                }
                 Lexer lx(expr);
                 std::vector<Token> sub = lx.Scan();
                 for (Token& tk : sub) tk.line += Prev().line - 1;   // lines inside {} count from the string's line
                 ParserImpl p(std::move(sub));
-                node->AddExpr(p.ParseExpression());
+                ExprPtr value = p.ParseExpression();
+                if (!spec.empty()) {
+                    auto call = std::make_unique<MethodCallExpr>(std::make_unique<StringExpr>("{0:" + spec + "}"), "format");
+                    call->line = Prev().line;
+                    call->args.push_back(std::move(value));
+                    value = std::move(call);
+                }
+                node->AddExpr(std::move(value));
             } else {
                 lit += c;
             }
@@ -1409,6 +1624,11 @@ private:
             return n;
         }
         if (Match(Tok::String)) return std::make_unique<StringExpr>(Prev().text);
+        // `function (a, b) { ... }` as a value: the same as the lambda `(a, b) => { ... }`.
+        if (Check(Tok::Function) && m_toks[m_pos + 1].type == Tok::LParen) {
+            ++m_pos;
+            return LambdaFromFunction();
+        }
         if (Match(Tok::InterpString)) return BuildInterp(Prev().text);
         if (Match(Tok::True))   return std::make_unique<BoolExpr>(true);
         if (Match(Tok::False))  return std::make_unique<BoolExpr>(false);
@@ -1487,6 +1707,7 @@ private:
     std::size_t m_pos = 0;
     int m_nesting = 0;                                      // ParseUnary recursion depth
     int m_stmtNesting = 0;                                  // statement / block / lambda recursion depth
+    int m_unpackLoops = 0;                                  // hidden variables of `for [a, b] in xs` loops
     int m_operators = 0;                                    // binary operators in this expression
     std::set<std::string> m_enums;                          // enum type names
     std::set<std::string> m_userClasses;                    // plain classes (no base), from the prepass

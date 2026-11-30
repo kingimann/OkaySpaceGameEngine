@@ -1,4 +1,6 @@
 #include "okay/Components/VisualScriptComponent.hpp"
+#include "okay/Scripting/ScriptHotReload.hpp"   // a saved graph file goes into the running object (PollHotReload)
+#include <filesystem>
 #include "okay/Debug/ConsoleModel.hpp"
 #include "okay/Testing/ObjectPath.hpp"
 #include "okay/Scene/GameObject.hpp"
@@ -109,6 +111,31 @@ bool VisualScriptComponent::LoadFromFile(const std::string& path, std::string* e
     if (path != m_path) m_scenePath.clear();   // another file: the scene's text no longer names it
     m_path = path;
     return LoadFromText(ss.str(), error);
+}
+
+// Hot reload while the game runs (hotreload::Watching): a saved graph file goes into this object. Its variables stay (they live in
+// the context, not the graph), running flows are matched by node id (AdoptGraph), a graph that does not parse keeps the old one.
+void VisualScriptComponent::PollHotReload(float dt) {
+    if (m_path.empty() || !hotreload::Watching()) return;
+    m_watchTimer += dt > 0.0f ? dt : 0.0f;
+    if (m_watchTimer < hotreload::Interval()) return;
+    m_watchTimer = 0.0f;
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(std::filesystem::u8path(m_path), ec);
+    if (ec) return;
+    const long long stamp = (long long)t.time_since_epoch().count();
+    if (m_fileStamp < 0) { m_fileStamp = stamp; return; }
+    if (stamp == m_fileStamp) return;
+    m_fileStamp = stamp;
+    std::string err;
+    hotreload::ReloadEvent ev;
+    ev.file = m_path;
+    ev.object = gameObject ? gameObject->name : std::string();
+    ev.language = "visual";
+    ev.result.ok = Reload(&err);
+    ev.result.error = err;
+    if (ev.result.ok) for (const auto& kv : m_ctx.variables) ev.result.kept.push_back(kv.first);
+    hotreload::Note(ev);
 }
 
 bool VisualScriptComponent::Reload(std::string* error) {
@@ -232,6 +259,7 @@ void VisualScriptComponent::Update(float dt) {
     ConsoleSourceScope scope(GraphLogSource(gameObject, Path()));
     if (m_scanned != m_graph.get()) ScanPolledEvents();   // reloaded since the last frame
     vs::PollCustomNodeScripts();   // a saved custom-node script updates its nodes (hot reload; looks at most twice a second)
+    PollHotReload(dt);             // a saved graph file goes in while the game runs (when watching)
     m_ctx.deltaTime = dt;
     m_ctx.gameObject = gameObject;
     m_ctx.transform = transform;

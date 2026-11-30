@@ -104,9 +104,38 @@ std::vector<std::string> PlayFrames(EditorState& ed, int frames, LogCatch& logs,
     return bad;
 }
 
+// The scripting examples (examples/scripting/<language>/) are written in the OkayEngine script API. A language whose build does
+// not have it bound yet cannot run its scene: skipped with that reason, printed with the others (tests/test_scripting_examples.cpp
+// says the same). The visual-script scene and the level parts always run.
+bool ScriptingLanguageReady(const std::string& language, std::string& why) {
+    std::unique_ptr<IScriptVM> vm = CreateScriptVM(language);
+    if (!vm) { why = "no " + language + " backend in this build"; return false; }
+    const char* probe = language == "okayscript" ? "var probe = Okay.Time.frame()\n"
+                      : language == "lua" ? "local P = {}\nP.f = Okay.Time.frame()\nreturn P\n"
+                      : language == "javascript" ? "var probe = Okay.Time.frame();\n"
+                      : "public class Probe { public int frame; void OnStart() { frame = Okay.Time.Frame(); } }\n";
+    std::string err;
+    bool ok = vm->Load(probe, &err);
+    if (ok && language == "csharp") { vm->CallStart(); ok = vm->GetGlobal("frame").IsNumber(); }
+    if (!ok) why = "the OkayEngine script API is not bound for " + language + " in this build yet";
+    return ok;
+}
+bool ScriptingSceneReady(const std::string& rel, std::string& why) {
+    if (rel.rfind("scripting/", 0) != 0) return true;
+    const std::string lang = rel.substr(10, rel.find('/', 10) - 10);
+    const std::string file = rel.substr(rel.rfind('/') + 1);
+    if (file != lang + ".okayscene" || lang == "visual") return true;
+    if (lang == "mixed") {
+        for (const char* l : {"okayscript", "lua", "javascript", "csharp"}) if (!ScriptingLanguageReady(l, why)) return false;
+        return true;
+    }
+    return ScriptingLanguageReady(lang, why);
+}
+
 void RunScene(const fs::path& copyRoot, const fs::path& scene, Result& r) {
     r.rel = scene.lexically_relative(copyRoot).generic_string();
     for (const Skip& s : kSkips) if (r.rel == s.path) { r.skipped = true; r.skipWhy = s.why; return; }
+    if (std::string why; !ScriptingSceneReady(r.rel, why)) { r.skipped = true; r.skipWhy = why; return; }
     LogCatch logs;
 
     // load: the engine's loader on its own (to see skipped records), then the editor

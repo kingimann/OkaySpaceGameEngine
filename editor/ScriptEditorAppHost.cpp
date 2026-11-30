@@ -11,11 +11,14 @@
 #include "ConsolePanel.hpp"        // ConsoleLog
 #include "okay/Platform/Platform.hpp"   // PrefPath: the settings folder the Script Editor program uses too
 #include "okay/Components/ScriptComponent.hpp"
+#include "okay/Scripting/ScriptDebug.hpp"      // the debugger every script language reports to
+#include "okay/Scripting/ScriptHotReload.hpp"  // a script saved during Play goes into the running objects
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Lua/LuaScriptVM.hpp"          // the bound names and members for Lua scripts' completion
 #include "okay/JavaScript/JavaScriptVM.hpp"   // the same for JavaScript
 #include "okay/Scripting/CSharpScriptVM.hpp"  // the same for C# (our own interpreter)
+#include "okay/Scripting/OkayScriptVM.hpp"    // OkayScript's own completion: locals in scope, the file's names, class members
 
 #include <algorithm>
 #include <cctype>
@@ -177,6 +180,11 @@ std::vector<scriptide::CompletionItem> CompleteAt(const std::string& language, c
         else if (js) members = okay::JavaScriptVM::CompletionMembers(expr);
         if (cs) members = okay::CSharpScriptVM::CompletionMembers(expr.empty() ? receiver : expr);
         if (cs && members.empty()) members = okay::CSharpScriptVM::CompletionMembers(receiver);
+        if (!lua && !js && !cs && members.empty()) {   // a script class object: its own fields and methods (okayscript::CompleteAt)
+            bool classMembers = false;
+            std::vector<std::string> own = okay::OkayScriptVM::CompletionsAt(text, line, col, &classMembers);
+            if (classMembers) members = std::move(own);
+        }
         if (!lua && !js && members.empty()) {
             members = ScriptMembers(receiver);
             if (members.empty() || expr.find_first_of(".<") != std::string::npos) {
@@ -191,6 +199,10 @@ std::vector<scriptide::CompletionItem> CompleteAt(const std::string& language, c
     if (!memberMode) {
         pool = lua ? okay::LuaScriptVM::CompletionNames() : js ? okay::JavaScriptVM::CompletionNames()
              : cs ? okay::CSharpScriptVM::CompletionNames() : ScriptCompletions();
+        if (!lua && !js && !cs) {   // OkayScript: the locals in scope and the file's own names first
+            std::vector<std::string> own = okay::OkayScriptVM::CompletionsAt(text, line, col);
+            pool.insert(pool.begin(), own.begin(), own.end());
+        }
         AddBufferIdentifiers(text.c_str(), pool);
         pluginreg::DocContext ctx;
         ctx.language = language; ctx.text = text; ctx.line = line; ctx.col = col; ctx.word = prefix;
@@ -262,6 +274,94 @@ std::vector<scriptide::CompletionItem> CompleteAt(const std::string& language, c
     return out;
 }
 
+// ---- the script debugger's editor side ----
+struct DebugState {
+    bool stopped = false;
+    okay::scriptdbg::StopEvent ev;         // the stop (its target is live while frozen)
+    int frame = 0;                         // the frame whose locals the panel shows
+    bool resume = false;                   // Continue / Step asked: main resumes the frozen tick
+    std::string key;                       // the tab showing the execution line
+    std::function<bool()> inFiber;
+    std::function<void()> yield;
+};
+DebugState& Dbg() { static DebugState d; return d; }
+
+void DebugCommand(const std::string& command) {
+    using okay::scriptdbg::Step;
+    okay::scriptdbg::ScriptDebugger& d = okay::scriptdbg::ScriptDebugger::Get();
+    DebugState& st = Dbg();
+    auto go = [&](Step s) { if (st.stopped) { d.RequestStep(s); st.resume = true; } };
+    if (command == "continue") go(Step::None);
+    else if (command == "step") go(Step::Over);
+    else if (command == "into") go(Step::Into);
+    else if (command == "out") go(Step::Out);
+    else if (command == "pause") { d.RequestPause(); ConsoleLog("[Debugger] pausing at the next script line"); }
+    else if (command.rfind("frame ", 0) == 0) st.frame = std::max(0, std::atoi(command.c_str() + 6));
+    else if (command.rfind("watch ", 0) == 0) d.AddWatch(command.substr(6));
+    else if (command.rfind("unwatch ", 0) == 0) d.RemoveWatch(command.substr(8));
+}
+
+scriptide::DebugView DebugViewNow() {
+    scriptide::DebugView v;
+    const DebugState& st = Dbg();
+    okay::scriptdbg::ScriptDebugger& d = okay::scriptdbg::ScriptDebugger::Get();
+    auto var = [](const okay::scriptdbg::Variable& x) { return scriptide::DebugVar{x.name, x.value, x.type}; };
+    if (!st.stopped) {
+        for (const std::string& w : d.Watches()) v.watches.push_back({w, "not stopped", "error"});
+        return v;
+    }
+    v.stopped = true;
+    v.reason = okay::scriptdbg::StopReasonName(st.ev.reason);
+    v.file = st.ev.file;
+    v.line = st.ev.line;
+    v.message = st.ev.message;
+    for (const auto& f : st.ev.frames) v.frames.push_back({f.function, f.file, f.line});
+    v.frame = std::min(st.frame, std::max(0, (int)st.ev.frames.size() - 1));
+    if (st.ev.target) {   // live: the script is frozen inside the stop, its frames are all still there
+        for (const auto& l : st.ev.target->Locals(v.frame)) v.locals.push_back(var(l));
+        for (const std::string& w : d.Watches()) {
+            okay::scriptdbg::Variable out;
+            std::string err;
+            if (st.ev.target->Evaluate(w, v.frame, out, err)) v.watches.push_back({w, out.value, out.type});
+            else v.watches.push_back({w, err, "error"});
+        }
+    }
+    return v;
+}
+
+scriptide::ScriptIdeApp& App();
+
+void OnScriptStop(const okay::scriptdbg::StopEvent& ev) {
+    DebugState& st = Dbg();
+    if (!st.inFiber || !st.inFiber()) return;   // only a tick on the fiber can be frozen: carry on
+    st.stopped = true;
+    st.ev = ev;
+    st.frame = 0;
+    st.resume = false;
+    g_showScriptEditor = true;
+    scriptide::ScriptIdeApp& app = App();
+    st.key.clear();
+    if (ev.file.rfind("scene:", 0) == 0) {   // a script that lives in the scene: its tab is the component's document
+        scriptide::DocumentSpec spec;
+        if (DocumentFor(ev.file, spec)) { app.ShowDocuments({spec}); st.key = ev.file; }
+    } else if (!ev.file.empty()) {
+        std::string path = ev.file;
+        fs::path p = fs::u8path(path);
+        if (p.is_relative() && g_ed && !g_ed->projectDir().empty()) path = (fs::u8path(g_ed->projectDir()) / p).generic_u8string();
+        if (app.OpenFile(path, ev.line)) st.key = app.ActiveKey();
+    }
+    if (!st.key.empty()) app.SetExecutionLine(st.key, ev.line);
+    std::string where = (ev.file.empty() ? std::string("a script") : ev.file) + ":" + std::to_string(ev.line);
+    ConsoleLog("[Debugger] " + std::string(okay::scriptdbg::StopReasonName(ev.reason)) + " at " + where +
+               (ev.message.empty() ? std::string() : " - " + ev.message) + ". F8 continue, F10 step over, F11 step into.",
+               ev.reason == okay::scriptdbg::StopReason::Error ? 2 : 0);
+    st.yield();   // the game stays frozen here until Continue or a Step
+    if (!st.key.empty()) app.SetExecutionLine(st.key, 0);
+    st.stopped = false;
+    st.ev = okay::scriptdbg::StopEvent{};
+    st.resume = false;
+}
+
 scriptide::ScriptIdeApp& App() {
     static std::unique_ptr<scriptide::ScriptIdeApp> app;
     if (!app) {
@@ -288,7 +388,16 @@ scriptide::ScriptIdeApp& App() {
                 return false;
             });
             ConsoleLog("[Script Editor] saved " + path);
+            if (g_ed && g_ed->isPlaying()) {   // Play is on: the running objects take the new version now, keeping their values
+                for (const okay::HotReloadResult& r : okay::hotreload::ReloadFile(g_ed->scene(), path, text))
+                    if (!r.ok) ConsoleLog("[Hot reload] " + path + " kept the running version: " + r.error, 2);
+            }
         };
+        cfg.breakpointsChanged = [](const std::string& key, const std::vector<int>& lines) {
+            okay::scriptdbg::ScriptDebugger::Get().SetFileBreakpoints(key, lines);
+        };
+        cfg.debug = [](const std::string& command) { DebugCommand(command); };
+        cfg.debugView = [] { return DebugViewNow(); };
         cfg.sceneScripts = [] { return SceneScripts(); };
         cfg.complete = CompleteAt;
         cfg.signature = [](const std::string& language, const std::string& name, std::string& doc) {
@@ -470,6 +579,24 @@ void DrawScriptEditorApp(okay::editor::EditorState& ed) {
         g_scriptCodeOwnsKeys = (e && e->Focused()) || OkayUI::WantsTextInput();
     }
 }
+
+void ScriptDebuggerInstall(std::function<bool()> inFiber, std::function<void()> yieldToEditor) {
+    Dbg().inFiber = std::move(inFiber);
+    Dbg().yield = std::move(yieldToEditor);
+    okay::scriptdbg::ScriptDebugger::Get().onStop = OnScriptStop;
+    okay::hotreload::onReload = [](const okay::hotreload::ReloadEvent& e) {
+        if (e.result.ok)
+            ConsoleLog("[Hot reload] " + e.file + (e.object.empty() ? std::string() : " on '" + e.object + "'") + ": new version running, " +
+                       std::to_string(e.result.kept.size()) + " values kept" +
+                       (e.result.dropped.empty() ? std::string() : ", " + std::to_string(e.result.dropped.size()) + " reset (name or kind changed)"));
+    };
+}
+bool ScriptDebuggerTakeResume() {
+    if (!Dbg().resume) return false;
+    Dbg().resume = false;
+    return true;
+}
+bool ScriptDebuggerStopped() { return Dbg().stopped; }
 
 void ScriptEditorOpenFile(const std::string& path, int line) {
     g_showScriptEditor = true;

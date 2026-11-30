@@ -1,0 +1,10 @@
+// The program the debug_session case steps through (okayscript --debug).
+function add(a, b) {
+    var sum = a + b
+    return sum
+}
+var total = 0
+for (var i = 0; i < 3; i++) {
+    total = add(total, i)
+}
+print("total", total)

@@ -242,6 +242,8 @@ add_library(okay_engine
     src/Scripting/OkayScriptVM_Gameplay.cpp
     src/Scripting/OkayScriptVM_Input.cpp
     src/Scripting/ScriptVM.cpp
+    src/Scripting/ScriptDebug.cpp
+    src/Scripting/ScriptHotReload.cpp
     src/Scripting/ScriptApiRegistry.cpp
     src/Scripting/ScriptApiCore.cpp
     src/Scripting/OkayApi.cpp

@@ -28,6 +28,7 @@ const char* TokName(Tok t) {
         case Tok::RBracket: return "']'"; case Tok::Comma: return "','"; case Tok::Semicolon: return "';'";
         case Tok::Dot: return "'.'"; case Tok::PercentEq: return "'%='"; case Tok::BitAnd: return "'&'";
         case Tok::BitOr: return "'|'"; case Tok::BitXor: return "'^'"; case Tok::Arrow: return "'=>'";
+        case Tok::BitNot: return "'~'"; case Tok::Shl: return "'<<'"; case Tok::Shr: return "'>>'"; case Tok::Is: return "'is'";
     }
     return "token";
 }
@@ -146,7 +147,25 @@ Token Lexer::InterpString() {
     Advance(); // '$'
     Advance(); // opening quote
     std::string s;
-    while (!AtEnd() && Peek() != '"') {
+    int hole = 0;   // inside a {expr}: text in quotes there belongs to the expression ($"{ok ? "yes" : "no"}")
+    while (!AtEnd() && (hole > 0 || Peek() != '"')) {
+        if (Peek() == '\n' && hole > 0) break;
+        if (hole > 0 && Peek() == '"') {   // a string inside the hole: copied as written, for the parser to read
+            s += Advance();
+            while (!AtEnd() && Peek() != '"' && Peek() != '\n') {
+                if (Peek() == '\\') s += Advance();
+                if (!AtEnd()) s += Advance();
+            }
+            if (AtEnd() || Peek() != '"') throw ScriptError("unterminated string", sl, sc);
+            s += Advance();
+            continue;
+        }
+        if (Peek() == '{') {
+            if (hole == 0 && Peek(1) == '{') { s += Advance(); s += Advance(); continue; }   // {{ stays literal
+            ++hole;
+        } else if (Peek() == '}' && hole > 0) {
+            --hole;
+        }
         char c = Advance();
         if (c == '\\' && !AtEnd()) {
             char e = Advance();
@@ -228,6 +247,7 @@ Token Lexer::Operator() {
         case '/': { auto t = two('=', Tok::SlashEq); return t.type != Tok::End ? t : Token{Tok::Slash, "", 0, m_line}; }
         case '%': { auto t = two('=', Tok::PercentEq); return t.type != Tok::End ? t : Token{Tok::Percent, "", 0, m_line}; }
         case '^': return {Tok::BitXor, "", 0, m_line};
+        case '~': return {Tok::BitNot, "", 0, m_line};
         case '(': return {Tok::LParen, "", 0, m_line};
         case ')': return {Tok::RParen, "", 0, m_line};
         case '{': return {Tok::LBrace, "", 0, m_line};

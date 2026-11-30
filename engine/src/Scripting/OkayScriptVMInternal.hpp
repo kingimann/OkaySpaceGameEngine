@@ -6,6 +6,7 @@
 #include "okay/Scene/UIStyleLib.hpp"
 #include "okay/Components/UIWidgetsMore.hpp"
 #include "okay/Scripting/OkayScriptVM.hpp"
+#include "okay/Scripting/ScriptDebug.hpp"
 #include "okay/Scripting/ScriptApiRegistry.hpp"
 #include "okay/Modules/ModuleRegistry.hpp"
 #include "okay/Scripting/ScriptBindings.hpp"
@@ -584,6 +585,54 @@ struct BuiltinCtx {
 
 using namespace script_vm;
 
+// The engine's script debugger (okay/Scripting/ScriptDebug.hpp) on an OkayScript runtime: the core's statement hook
+// (okayscript::BasicDebugHook, called before every statement) hands each place to ScriptDebugger::AtLine, and while it
+// is stopped the debugger reads the call stack, locals and globals and works out watches through the core's Debug*
+// functions (okayscript/detail/Debug.ipp). The hook is only set on the runtime while the debugger may stop
+// (OkayScriptVM's entry points call Arm), so a game with no debugger pays one null test per statement.
+struct OkayScriptDebugBridge final : okayscript::BasicDebugHook<Value>, scriptdbg::IDebugTarget {
+    Runtime* rt = nullptr;
+    // ---- BasicDebugHook ----
+    bool Active() const override { return scriptdbg::ScriptDebugger::Get().Active(); }
+    bool ErrorsActive() const override { return scriptdbg::ScriptDebugger::Get().ErrorsActive(); }
+    void AtLine(okayscript::BasicRuntime<Value>&, int line, int depth) override {
+        scriptdbg::ScriptDebugger::Get().AtLine(*this, "", line, depth);
+    }
+    void AtError(okayscript::BasicRuntime<Value>&, int line, const std::string& message) override {
+        scriptdbg::ScriptDebugger::Get().AtError(*this, "", line, message);
+    }
+    // ---- IDebugTarget ----
+    const char* Language() const override { return "okayscript"; }
+    std::vector<scriptdbg::StackFrame> CallStack() override {
+        std::vector<scriptdbg::StackFrame> out;
+        for (const okayscript::DebugFrame& f : rt->DebugStack())
+            out.push_back(scriptdbg::StackFrame{f.function, scriptdbg::ScriptDebugger::CurrentFile(), f.line});
+        return out;
+    }
+    static scriptdbg::Variable Describe(const std::string& name, const Value& v) {
+        const scriptdbg::ValueText t = scriptdbg::DescribeValue(v);
+        return scriptdbg::Variable{name, t.value, t.type};
+    }
+    std::vector<scriptdbg::Variable> Locals(int frame) override {
+        std::vector<scriptdbg::Variable> out;
+        for (const auto& kv : rt->DebugLocals(frame)) out.push_back(Describe(kv.first, kv.second));
+        return out;
+    }
+    std::vector<scriptdbg::Variable> Globals() override {
+        std::vector<scriptdbg::Variable> out;
+        for (const auto& kv : rt->DebugGlobals()) out.push_back(Describe(kv.first, kv.second));
+        return out;
+    }
+    bool Evaluate(const std::string& expression, int frame, scriptdbg::Variable& out, std::string& error) override {
+        Value v;
+        if (!rt->DebugEvaluate(expression, frame, v, error)) return false;
+        out = Describe(expression, v);
+        return true;
+    }
+    /// Before a call into the script: hook the runtime up while the debugger may stop, unhook it otherwise.
+    void Arm() { rt->debug = scriptdbg::ScriptDebugger::Get().WantsFreezableTick() ? this : nullptr; }
+};
+
 struct OkayScriptVM::Impl {
     // Every shared function under its OkayScript name and aliases. Runs first in RegisterBuiltins, so the
     // aliases made further down find it; the check at the end refuses a later hand-written copy.
@@ -612,6 +661,7 @@ struct OkayScriptVM::Impl {
     }
 
     Runtime rt;
+    OkayScriptDebugBridge debugBridge;   // the debugger's view of rt (Arm before each call in)
     // Tweens and timers outlive a call; their callbacks check this so they do
     // nothing once the script is gone (its component removed or reloaded).
     std::shared_ptr<int> life = std::make_shared<int>(0);

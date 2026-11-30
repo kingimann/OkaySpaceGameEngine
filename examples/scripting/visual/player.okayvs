@@ -1,0 +1,90 @@
+# Player (visual script). On Start: camera follows, sound, wood + cloth, craft a torch, a timer (Delay), save and read back
+# a value, a crate from a prefab. On Update: count ticks, spin, Right arrow moves, animation "speed", the score on screen,
+# "ping" to Target every frame. On Collision: count the hits, add to the score, play the sound.
+node 1 OnStart
+entry OnStart 1
+pos 1 40 40
+node 2 CameraFollow
+default 2 0 Player
+default 2 1 5
+exec 1 0 2
+node 3 PlaySound
+exec 2 0 3
+node 4 AddItem wood
+default 4 0 2
+exec 3 0 4
+node 5 AddItem cloth
+default 5 0 1
+exec 4 0 5
+node 6 CraftItem torch
+default 6 0 1
+exec 5 0 6
+node 7 SaveValue example_visual_coins
+default 7 0 3
+exec 6 0 7
+node 8 LoadValue example_visual_coins
+default 8 0 0
+node 9 SetVar restored
+exec 7 0 9
+data 9 0 8 0
+node 10 Spawn crate.okayprefab
+default 10 0 3
+default 10 1 4
+default 10 2 0
+exec 9 0 10
+node 11 Delay 0.5
+exec 10 0 11
+node 12 Const true
+node 13 SetVar timer_fired
+exec 11 0 13
+data 13 0 12 0
+node 20 OnUpdate
+entry OnUpdate 20
+pos 20 40 600
+node 21 Const 1
+node 22 AddVar ticks
+exec 20 0 22
+data 22 0 21 0
+node 23 Rotate
+default 23 0 0.75
+exec 22 0 23
+node 24 Key right
+node 25 Branch
+exec 23 0 25
+data 25 0 24 0
+node 26 Translate
+default 26 0 0.05
+default 26 1 0
+default 26 2 0
+exec 25 0 26
+node 27 AnimSetFloat speed
+default 27 0 3
+exec 25 1 27
+exec 26 0 27
+node 28 GetVar score
+node 29 SetText Score
+exec 27 0 29
+data 29 0 28 0
+node 30 Const 1
+node 31 SendEvent ping
+default 31 0 Target
+exec 29 0 31
+data 31 1 30 0
+node 40 OnCollision
+entry OnCollision 40
+pos 40 40 1100
+node 41 Const 1
+node 42 AddVar hits
+exec 40 0 42
+data 42 0 41 0
+node 43 Const 10
+node 44 AddVar score
+exec 42 0 44
+data 44 0 43 0
+node 45 PlaySound
+exec 44 0 45
+decl ticks Number object 0
+decl hits Number object 0
+decl score Number object 0
+decl restored Number object 0
+decl timer_fired Bool object false

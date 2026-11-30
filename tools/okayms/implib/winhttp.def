@@ -1,0 +1,44 @@
+; Import library source for okay-lib (Round 46): the functions of winhttp.dll, the WinHTTP client the engine's
+; okay/Platform/NativeHttp.hpp uses, as Microsoft's public reference lists them ("WinHTTP Functions", each page naming
+; "DLL Winhttp.dll"). Names only; tests/test_engine_link.cpp links the engine's unit tests against it.
+; Make it with: okay-lib /DEF:winhttp.def /OUT:winhttp.lib
+LIBRARY winhttp.dll
+EXPORTS
+    WinHttpAddRequestHeaders
+    WinHttpCheckPlatform
+    WinHttpCloseHandle
+    WinHttpConnect
+    WinHttpCrackUrl
+    WinHttpCreateProxyResolver
+    WinHttpCreateUrl
+    WinHttpDetectAutoProxyConfigUrl
+    WinHttpFreeProxyResult
+    WinHttpGetDefaultProxyConfiguration
+    WinHttpGetIEProxyConfigForCurrentUser
+    WinHttpGetProxyForUrl
+    WinHttpGetProxyForUrlEx
+    WinHttpGetProxyResult
+    WinHttpOpen
+    WinHttpOpenRequest
+    WinHttpQueryAuthSchemes
+    WinHttpQueryDataAvailable
+    WinHttpQueryHeaders
+    WinHttpQueryOption
+    WinHttpReadData
+    WinHttpReceiveResponse
+    WinHttpResetAutoProxy
+    WinHttpSendRequest
+    WinHttpSetCredentials
+    WinHttpSetDefaultProxyConfiguration
+    WinHttpSetOption
+    WinHttpSetStatusCallback
+    WinHttpSetTimeouts
+    WinHttpTimeFromSystemTime
+    WinHttpTimeToSystemTime
+    WinHttpWebSocketClose
+    WinHttpWebSocketCompleteUpgrade
+    WinHttpWebSocketQueryCloseStatus
+    WinHttpWebSocketReceive
+    WinHttpWebSocketSend
+    WinHttpWebSocketShutdown
+    WinHttpWriteData

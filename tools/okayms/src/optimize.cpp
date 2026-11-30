@@ -385,7 +385,10 @@ bool try_inline_stmt(Node* stmt, FuncDecl* caller, const std::vector<FuncDecl>& 
         is_return = true;
     } else if (stmt->kind == Node::ExprStmt && !stmt->kids.empty() && stmt->kids[0].kind == Node::Assign &&
                stmt->kids[0].kids.size() == 2 && stmt->kids[0].kids[1].kind == Node::Call &&
-               stmt->kids[0].kids[0].kind == Node::Name) {
+               stmt->kids[0].kids[0].kind == Node::Name &&
+               (stmt->kids[0].op == TAssign || stmt->kids[0].op == TEnd)) {
+        // Only a plain assignment: `d += f(x);` copied as `d = <f's result>` lost the old value of d (Round 46: the
+        // engine's tests/test_wind_field.cpp summed std::fabs at /O2; [expr.ass] 6: E1 op= E2 is E1 = E1 op E2).
         call = &stmt->kids[0].kids[1];
         dest = stmt->kids[0].kids[0].text;
         dest_init = stmt->kids[0].number;  // `const int k = f();`: still an initialization after inlining

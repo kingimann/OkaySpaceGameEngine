@@ -1,0 +1,58 @@
+; Import library source for okay-lib (Round 46): functions of advapi32.dll (the registry, access tokens and security
+; identifiers, RtlGenRandom's export name SystemFunction036, the old CryptoAPI random source, event logging and the
+; service manager), as Microsoft's public reference pages name them, each with "DLL Advapi32.dll". Names only.
+; Make it with: okay-lib /DEF:advapi32.def /OUT:advapi32.lib
+LIBRARY advapi32.dll
+EXPORTS
+    AdjustTokenPrivileges
+    AllocateAndInitializeSid
+    CheckTokenMembership
+    CloseServiceHandle
+    ConvertSidToStringSidW
+    CopySid
+    CryptAcquireContextW
+    CryptGenRandom
+    CryptReleaseContext
+    DeregisterEventSource
+    EqualSid
+    EventRegister
+    EventUnregister
+    EventWrite
+    EventWriteTransfer
+    FreeSid
+    GetLengthSid
+    GetTokenInformation
+    GetUserNameA
+    GetUserNameW
+    InitializeSecurityDescriptor
+    IsValidSid
+    LookupAccountSidW
+    LookupPrivilegeValueW
+    OpenProcessToken
+    OpenSCManagerW
+    OpenServiceW
+    OpenThreadToken
+    QueryServiceStatus
+    RegCloseKey
+    RegCreateKeyExA
+    RegCreateKeyExW
+    RegDeleteKeyExW
+    RegDeleteKeyW
+    RegDeleteTreeW
+    RegDeleteValueW
+    RegEnumKeyExW
+    RegEnumValueW
+    RegFlushKey
+    RegGetValueA
+    RegGetValueW
+    RegOpenKeyExA
+    RegOpenKeyExW
+    RegQueryInfoKeyW
+    RegQueryValueExA
+    RegQueryValueExW
+    RegSetValueExA
+    RegSetValueExW
+    RegisterEventSourceW
+    ReportEventW
+    SetSecurityDescriptorDacl
+    SystemFunction036

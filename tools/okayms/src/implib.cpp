@@ -63,7 +63,10 @@ Result<DefFile> parse_def(const std::string& text) {
         if (semi != std::string::npos) line.resize(semi);
         const std::vector<std::string> words = def_words(line);
         if (words.empty()) continue;
-        const std::string head = upper_copy(words[0]);
+        // Statements are written in capitals and are case sensitive (Microsoft's "Rules for Module-Definition Statements":
+        // statements, attribute keywords and identifiers are case sensitive). Round 46: kernel32's export HeapSize was read
+        // as the HEAPSIZE statement, which ended the EXPORTS list ("unknown statement InitializeConditionVariable").
+        const std::string& head = words[0];
         if (head == "LIBRARY") {
             in_exports = false;
             if (words.size() > 1 && upper_copy(words[1]) != "BASE") {

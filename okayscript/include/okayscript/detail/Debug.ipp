@@ -95,7 +95,25 @@ bool BasicRuntime<V>::DebugEvaluate(const std::string& expression, int frame, V&
     const int line = curLine, col = curCol;
     const V savedRet = retVal;
     bool ok = true;
+    // A watch of a name that does not exist here is an error (in a running program it would read as 0).
     try {
+        Lexer lx(expression);
+        const std::vector<Token> toks = lx.Scan();
+        for (std::size_t i = 0; i < toks.size(); ++i) {
+            const Token& t = toks[i];
+            if (t.type != Tok::Ident || t.text == "null" || t.text == "this" || t.text == "new") continue;
+            if (i > 0 && (toks[i - 1].type == Tok::Dot || toks[i - 1].type == Tok::QuestionDot)) continue;
+            if (toks[i + 1].type == Tok::LParen || toks[i + 1].type == Tok::Arrow) continue;   // a call, a lambda
+            const std::string head = t.text.substr(0, t.text.find('.'));
+            if (head == "this" || Lookup(head) || functions.count(head) || classes.count(head) || SelfField(head)) continue;
+            V hostValue;
+            if (hooks && (hooks->ReadName(*this, t.text, hostValue) || head != t.text)) continue;   // the host's name
+            error = "'" + head + "' isn't a variable here";
+            ok = false;
+            break;
+        }
+    } catch (const ScriptError&) {}
+    if (ok) try {
         ChunkPtr code = CompileExpr(*e);
         RunChunk(*code);
         out = std::move(retVal);

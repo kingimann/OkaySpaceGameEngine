@@ -1,18 +1,16 @@
-// OkayInstaller core: checks before an install (Preflight.hpp). Our own code on std::filesystem::space.
+// OkayInstaller core: checks before an install (Preflight.hpp). Our own code on std::filesystem::space; the nearest
+// existing folder is okayproj::NearestExisting (shared/ProjectCreate.hpp).
 #include "okayinstall/Preflight.hpp"
 
 #include <system_error>
+
+#include "ProjectCreate.hpp"   // okayproj::NearestExisting
 
 namespace okayinstall {
 
 bool FreeSpace(const fs::path& path, std::uint64_t& freeBytes) {
     std::error_code ec;
-    fs::path at = path;
-    while (!at.empty() && !fs::exists(at, ec)) {
-        const fs::path up = at.parent_path();
-        if (up == at) return false;
-        at = up;
-    }
+    const fs::path at = okayproj::NearestExisting(path);
     if (at.empty()) return false;
     const fs::space_info s = fs::space(at, ec);
     if (ec) return false;

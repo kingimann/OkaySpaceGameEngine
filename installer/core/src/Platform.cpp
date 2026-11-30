@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <system_error>
 
+#include "ProjectCreate.hpp"   // okayproj::NearestExisting
+
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
@@ -27,18 +29,6 @@
 namespace okayinstall {
 
 namespace {
-
-// The nearest folder at or above `p` that exists ("" when none does).
-fs::path NearestExisting(const fs::path& p) {
-    std::error_code ec;
-    fs::path cur = p;
-    while (!cur.empty() && !fs::exists(cur, ec)) {
-        const fs::path up = cur.parent_path();
-        if (up == cur) return {};
-        cur = up;
-    }
-    return cur;
-}
 
 #if defined(_WIN32)
 
@@ -77,7 +67,7 @@ public:
         return ok && e.TokenIsElevated != 0;
     }
     bool CanWrite(const fs::path& dir) const override {
-        const fs::path at = NearestExisting(dir);
+        const fs::path at = okayproj::NearestExisting(dir);
         if (at.empty()) return false;
         const fs::path probe = at / (L".okayinstall-probe-" + fs::u8path(RandomTag()).wstring());
         HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
@@ -115,7 +105,7 @@ public:
     }
     bool IsElevated() const override { return ::geteuid() == 0; }
     bool CanWrite(const fs::path& dir) const override {
-        const fs::path at = NearestExisting(dir);
+        const fs::path at = okayproj::NearestExisting(dir);
         return !at.empty() && ::access(at.c_str(), W_OK | X_OK) == 0;
     }
 };

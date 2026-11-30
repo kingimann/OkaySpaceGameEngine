@@ -64,8 +64,6 @@ void LogLine(Context& ctx, LogLevel lv, const std::string& m) { if (ctx.hooks.lo
 
 fs::path LockPath(const fs::path& root) { return MetaFolder(root) / "lock"; }
 
-std::string Lower(const std::string& s) { return okay::str::LowerAscii(s); }
-
 void UpdateIndex(Context& ctx, Scope scope, const fs::path& root, const Manifest* m, bool pending, bool remove);
 void RemoveLeftovers(const fs::path& root, bool wholeMeta);
 
@@ -91,7 +89,7 @@ void AfterRecover(Context& ctx, Scope scope, const fs::path& root, const Recover
 
 // The folder does not exist, or holds nothing but the installer's own folder with no record in it (left by an install
 // that never finished).
-bool RootIsNew(const fs::path& root) {
+bool NothingInstalledIn(const fs::path& root) {
     std::error_code ec;
     if (!fs::exists(root, ec)) return true;
     if (fs::exists(MetaFolder(root) / "record.json", ec)) return false;
@@ -158,8 +156,8 @@ OpReport Execute(const fs::path& root, const Change& ch, Context& ctx) {
     OpReport rep;
     rep.outcome = Outcome::Ok;
     std::map<std::string, const FileEntry*> oldFiles, newFiles;   // by lower-case path
-    if (ch.old) for (const FileEntry& f : ch.old->manifest.files) oldFiles[Lower(f.path)] = &f;
-    if (ch.next) for (const FileEntry* f : ch.next->FilesOf(ch.selection)) newFiles[Lower(f->path)] = f;
+    if (ch.old) for (const FileEntry& f : ch.old->manifest.files) oldFiles[okay::str::LowerAscii(f.path)] = &f;
+    if (ch.next) for (const FileEntry* f : ch.next->FilesOf(ch.selection)) newFiles[okay::str::LowerAscii(f->path)] = f;
 
     std::vector<const FileEntry*> puts;
     std::vector<std::string> removes;
@@ -172,7 +170,7 @@ OpReport Execute(const fs::path& root, const Change& ch, Context& ctx) {
             need = !SameSizeAndHash(target, *f, true);
             if (need) rep.badFiles.push_back(f->path);
         } else {
-            auto o = oldFiles.find(Lower(f->path));
+            auto o = oldFiles.find(okay::str::LowerAscii(f->path));
             const bool sameAsRecorded = o != oldFiles.end() && o->second->sha256 == f->sha256;
             need = !SameSizeAndHash(target, *f, !sameAsRecorded);   // unchanged files are only size-checked (Repair hashes all)
         }
@@ -246,8 +244,8 @@ OpReport Execute(const fs::path& root, const Change& ch, Context& ctx) {
     std::set<std::string> made;
     for (const FileEntry* f : puts)
         for (const std::string& d : ParentsOf(f->path)) {
-            if (made.count(Lower(d))) continue;
-            made.insert(Lower(d));
+            if (made.count(okay::str::LowerAscii(d))) continue;
+            made.insert(okay::str::LowerAscii(d));
             if (!fs::exists(root / RelPath(d), ec)) {
                 Op op;
                 op.kind = OpKind::MakeDir;
@@ -370,7 +368,7 @@ OpReport Install(const InstallRequest& req, Context& ctx) {
     {
         // Is the folder new? (Checked before Begin makes the installer's folder in it for the lock.)
         const TargetVerdict v = ctx.platform ? CheckTarget(req.root, req.scope, *ctx.platform) : TargetVerdict();
-        ch.rootIsNew = v.ok && RootIsNew(v.folder);
+        ch.rootIsNew = v.ok && NothingInstalledIn(v.folder);
     }
     FileLock lock;
     if (!Begin(req.root, req.scope, ctx, lock, rep, root, true)) return rep;

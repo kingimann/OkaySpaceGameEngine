@@ -1,7 +1,7 @@
 # OkayInstaller's installation core (docs/engine/okayinstaller_plan.md, stage 1): a library with no engine, launcher or
 # editor link. It uses only header-only files from engine/include (okay/Crypto/Sha256.hpp, okay/Core/Json.hpp,
 # okay/Core/Utf8.hpp, okay/Core/StringUtil.hpp, and on Linux okay/Platform/OwnHttp*.hpp) and shared/ (ProjectVersion.hpp,
-# ProjectDelete.hpp); the installer_core_no_engine test checks the includes.
+# ProjectCreate.hpp, ProjectDelete.hpp); the installer_core_no_engine test checks the includes.
 add_library(okayinstall_core STATIC
     src/Common.cpp
     src/Manifest.cpp

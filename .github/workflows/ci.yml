@@ -567,7 +567,8 @@ jobs:
           ninja -C build-own -t targets all | grep -oE '^test_[a-z0-9_]+' | sort -u \
             | grep -E '^test_([a-z0-9_]*(reader|hostile|fbx|3ds|bvh|collada|glb|gltf|obj_import)[a-z0-9_]*|model_(readers|readers_fuzz|corpus|import_rig)|own_[a-z0-9_]+|platform[a-z0-9_]*|net_crypto_own|net_crypto|anticheat_[a-z0-9_]+|net_anticheat[a-z0-9_]*|okayui[a-z0-9_]*)$' > own-stack-targets.txt
           wc -l own-stack-targets.txt
-          cmake --build build-own -j 2 --target $(cat own-stack-targets.txt | tr '\n' ' ')
+          # anticheat_rules_tool (matched by the ctest filter) runs the okayac-rules program, which is not a test_ target.
+          cmake --build build-own -j 2 --target $(cat own-stack-targets.txt | tr '\n' ' ') okayac-rules
           echo "OWN_STACK_TESTS=^($(sed 's/^test_//' own-stack-targets.txt | tr '\n' '|' | sed 's/|$//')|release_refuses_own_crypto)" >> "$GITHUB_ENV"
 
       - name: Show the stack line (the job must be testing our own stack)
@@ -1080,7 +1081,8 @@ jobs:
         run: |
           TESTS=$(grep -ohE 'add_executable\((test_(net_anticheat[a-z0-9_]*|anticheat_[a-z_]+|ticket_client|update_signature|account|self_update|launcher_versions))' tests/CMakeLists.txt | cut -c16- | sort -u | tr '\n' ' ')
           echo "$TESTS"
-          cmake --build build -j 4 --target $TESTS
+          # anticheat_rules_tool (matched by the ctest filter below) runs the okayac-rules program, not a test_ target.
+          cmake --build build -j 4 --target $TESTS okayac-rules
 
       - name: Test
         run: |

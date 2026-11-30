@@ -6,7 +6,8 @@
   python3 scripts/branch_lint.py docs     ...
   python3 scripts/branch_lint.py binaries ...      (no built programs or big binary files in git)
   python3 scripts/branch_lint.py dups     ...      (scripts/dup_lint.py check: pasted code and new copies of shared helpers)
-  python3 scripts/branch_lint.py all      ...      (includes + secrets + binaries + docs + dups)
+  python3 scripts/branch_lint.py okayinput ...     (the input core includes no engine header but its short allowed list)
+  python3 scripts/branch_lint.py all      ...      (includes + secrets + binaries + docs + dups + okayinput)
   python3 scripts/branch_lint.py mingw    ...      -fsyntax-only with the MinGW win32 compiler on the changed engine/ files
 
 includes: CLAUDE.md rule 21a. The Windows programs are cross-compiled with MinGW's "win32" thread model, which has no
@@ -22,6 +23,11 @@ binaries: fails when a branch ADDS or CHANGES a built program or library (.exe .
           committed (the owner's rule, 2026-11-16). `lint-allow` cannot silence it: add an extension to ASSET_EXT in this file
           (and say why in the PR) if a new asset type is really needed. Screenshots/pictures under docs/ or at the repo root are refused
           (owner rule, 2026-11-17: no screenshots in the repo); test fixtures under tests/, okayui/tests/, assets/, examples/ are fine.
+okayinput: the input core library (okayinput/, docs/engine/input_plan.md section 7) has no engine link. Every file under
+          okayinput/ may include its own headers (okayinput/include/okay/Input/...) and, from engine/include, only the
+          header-only files in OKAYINPUT_ALLOWED (math, string helpers, the controller interface okay/Platform/Gamepad.hpp).
+          Any other "okay/..." or engine include (okay/Core/Prefs.hpp, okay/Scene/..., okay/Render/..., okay/Components/...)
+          is an error. The whole folder is checked, not only the branch's lines. The ctest okay_input_no_engine runs it too.
 docs:     warns when engine/ editor/ launcher/ code changed and no docs/**/*.md changed (CLAUDE.md rule 5).
 dups:     runs scripts/dup_lint.py check (every language): a block pasted from elsewhere, or a new copy of a helper listed in
           docs/engine/shared_code.md (FNV, CRC-32, Base64, Trim/Split, JSON escape ...), is an error; a near copy with renamed
@@ -29,7 +35,7 @@ dups:     runs scripts/dup_lint.py check (every language): a block pasted from e
 mingw:    compiles each changed header and source under engine/ with the MinGW cross compiler (MINGW_CXX, default
           x86_64-w64-mingw32-g++-win32, else x86_64-w64-mingw32-g++). Files that include SDL, imgui, GL, X11, sodium, curl
           or openssl headers are skipped (the SDK is not installed here) and listed. Errors are warnings, never fatal.
-Exit code 1 only for includes, secrets, binaries and dups findings that are errors. Prints GitHub annotations (::error / ::warning).
+Exit code 1 only for includes, secrets, binaries, dups and okayinput findings that are errors. Prints GitHub annotations (::error / ::warning).
 Standard library and git only.
 """
 import argparse, os, re, sys
@@ -37,7 +43,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import collab_lib as L
 
 THREAD_RE = re.compile(r"#\s*include\s*<(mutex|thread|condition_variable|shared_mutex|future)>|\bstd::(call_once|once_flag|mutex|recursive_mutex|timed_mutex|shared_mutex|thread|jthread|condition_variable(?:_any)?|lock_guard|unique_lock|scoped_lock|async|future|promise)\b")
-SCOPE_DIRS = ("engine/", "shared/", "okayui/", "launcher/", "editor/", "player/")
+SCOPE_DIRS = ("engine/", "okayinput/", "shared/", "okayui/", "launcher/", "editor/", "player/")
 SRC_EXT = (".hpp", ".h", ".inc", ".cpp", ".cc", ".c")
 PLATFORM_GUARD_RE = re.compile(r"#\s*(?:if|ifdef|ifndef|elif)\b.*(_WIN32|__linux__|__unix__|__APPLE__|__EMSCRIPTEN__|OKAY_PLATFORM|OKAY_NO_WIN)")
 SECRET_PATTERNS = [
@@ -127,6 +133,42 @@ def check_docs(root, base, head, rev=None):
     return []
 
 
+# The input core's include rule (also run by the ctest okay_input_no_engine, okayinput/CMakeLists.txt).
+OKAYINPUT_ALLOWED = ("okay/Math/Mathf.hpp", "okay/Math/Vec2.hpp", "okay/Core/StringUtil.hpp", "okay/Core/StringId.hpp",
+                     "okay/Platform/Gamepad.hpp")
+QUOTED_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"([^"]+)"')
+
+
+def check_okayinput(root):
+    findings = []
+    base = os.path.join(root, "okayinput")
+    own = os.path.join(base, "include")
+    for dirpath, _dirs, names in os.walk(base):
+        for name in sorted(names):
+            if not name.endswith(SRC_EXT):
+                continue
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            if rel.startswith("okayinput/tests/"):
+                continue   # tests may include the test harness (tests/test_framework.hpp)
+            try:
+                lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+            except OSError:
+                continue
+            for ln, text in enumerate(lines, 1):
+                m = QUOTED_INCLUDE_RE.match(text)
+                if not m:
+                    continue
+                inc = m.group(1)
+                if os.path.exists(os.path.join(own, inc)) or os.path.exists(os.path.join(dirpath, inc)) or inc in OKAYINPUT_ALLOWED:
+                    continue
+                findings.append({"sev": "error", "file": rel, "line": ln, "text": text.strip()[:120],
+                                 "msg": f'the input core (okayinput/) must not include engine headers: "{inc}" is not one of its own '
+                                        f"headers nor in its allowed header-only list ({', '.join(OKAYINPUT_ALLOWED)}). Add a seam in "
+                                        f"okay/Input/InputHost.hpp that the engine fills in (docs/engine/input_plan.md section 7)."})
+    return findings
+
+
 SKIP_INCLUDE_RE = re.compile(r'#\s*include\s*[<"](SDL|imgui|GL/|GLES|X11/|sodium|curl/|openssl/|libsodium|vulkan|emscripten|stb_)')
 
 
@@ -134,7 +176,7 @@ def check_mingw(root, base, head, rev=None, workers=4):
     import shutil, subprocess, tempfile
     from concurrent.futures import ThreadPoolExecutor
     cxx = os.environ.get("MINGW_CXX") or next((c for c in ("x86_64-w64-mingw32-g++-win32", "x86_64-w64-mingw32-g++") if shutil.which(c)), None)
-    files = [f for f in changed_files(root, base, head, rev) if f.startswith("engine/") and f.endswith((".hpp", ".h", ".cpp"))
+    files = [f for f in changed_files(root, base, head, rev) if f.startswith(("engine/", "okayinput/")) and f.endswith((".hpp", ".h", ".cpp"))
              and os.path.exists(os.path.join(root, f))]
     if not files:
         print("mingw: no changed engine/ headers or sources, nothing to check", file=sys.stderr); return []
@@ -145,12 +187,13 @@ def check_mingw(root, base, head, rev=None, workers=4):
         try: body = open(os.path.join(root, f), encoding="utf-8", errors="replace").read()
         except OSError: continue
         (skipped if SKIP_INCLUDE_RE.search(body) else todo).append(f)
-    inc = ["-Iengine/include", "-Iengine/src", "-Ishared", "-Iokayui/include"]
+    inc = ["-Iokayinput/include", "-Iengine/include", "-Iengine/src", "-Ishared", "-Iokayui/include", "-Itests"]
     tmp = tempfile.mkdtemp(prefix="mingwlint")
     def one(f):
         src = os.path.join(root, f)
         if f.endswith((".hpp", ".h")):
-            rel = f[len("engine/include/"):] if f.startswith("engine/include/") else os.path.abspath(src)
+            rel = (f[len("engine/include/"):] if f.startswith("engine/include/") else
+                   f[len("okayinput/include/"):] if f.startswith("okayinput/include/") else os.path.abspath(src))
             src = os.path.join(tmp, re.sub(r"\W", "_", f) + ".cpp")
             open(src, "w").write(f'#include "{rel}"\n')
         p = subprocess.run([cxx, "-std=c++17", "-fsyntax-only", "-w", "-DNOMINMAX", *inc, src], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", timeout=120)
@@ -218,7 +261,7 @@ def emit(findings, label):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("check", choices=["includes", "secrets", "docs", "binaries", "dups", "mingw", "all"])
+    ap.add_argument("check", choices=["includes", "secrets", "docs", "binaries", "dups", "mingw", "okayinput", "all"])
     ap.add_argument("--root", default=".")
     ap.add_argument("--base", default="origin/main")
     ap.add_argument("--head", default="HEAD")
@@ -235,6 +278,9 @@ def main():
     if a.check in ("binaries", "all"):
         f = check_binaries(root, a.base, a.head, a.rev); err += emit(f, "binary-file")
         print(f"binaries: {len(f)} finding(s)", file=sys.stderr)
+    if a.check in ("okayinput", "all"):
+        f = check_okayinput(root); err += emit(f, "okayinput-include")
+        print(f"okayinput: {len(f)} finding(s)", file=sys.stderr)
     if a.check in ("docs", "all"):
         f = check_docs(root, a.base, a.head, a.rev); emit(f, "docs")
         print(f"docs: {len(f)} finding(s)", file=sys.stderr)

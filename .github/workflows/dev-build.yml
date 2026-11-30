@@ -10,7 +10,9 @@ run-name: Test build of ${{ inputs.ref || github.ref_name }}
 # or Actions > "Test build (dev channel)" > Run workflow > Use workflow from: main, ref: the branch, note: one line.
 #
 # What it can NOT do, by construction (tests/scripts/test_dev_workflow.py checks every line of this list):
-#   * it makes no GitHub Release, no tag, no push (permissions: contents read), and builds no installer, no Linux server, no zip;
+#   * it makes no GitHub Release, no tag, no push (permissions: contents read), and builds no Linux server and no zip. It DOES build the
+#     installer (OkaySpace-Setup.exe, makensis with scripts/okayspace-installer.nsi as release.yml does) and the per-file list
+#     (scripts/install_manifest.py), so the launcher's Verify files can check every file and offer this build's installer (owner, v2.904.0.540);
 #   * it never writes VERSION.txt, NOTES.txt, LTS.txt or versions.json: it calls scripts/publish-supabase-dev.sh, which writes only under dev/
 #     (never scripts/publish-supabase.sh), so "latest" and the LTS line are as they were. A normal player never reads dev/;
 #   * the build job never receives a secret's value (it only asks whether the publish key exists): it runs the branch's own build scripts. The key
@@ -26,7 +28,7 @@ run-name: Test build of ${{ inputs.ref || github.ref_name }}
 # The build steps below are a COPY of the first job of release.yml (same toolchain, same libsodium download with the same pin, same
 # own-crypto refusal, same build script, same trusted keys), because sharing them would mean editing release.yml. tests/scripts/test_dev_workflow.py
 # fails when the copied steps drift apart, so a change to one is a reminder to change the other. Two deliberate differences: the compiler cache is
-# only RESTORED (a test build never writes the release job's cache), and there is no signing, zip, installer or GitHub step.
+# only RESTORED (a test build never writes the release job's cache), and there is no signing, zip or GitHub step.
 on:
   workflow_dispatch:
     inputs:
@@ -245,12 +247,29 @@ jobs:
             fi
           done
           for f in build-win-dist/OkaySpace.exe build-win-dist/Tools/OkayEngine.exe build-win-dist/Tools/OkaySpacePlayer.exe \
-                   build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe build-win-dist/Tools/OkaySpaceVisualScript.exe; do
+                   build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe build-win-dist/Tools/OkaySpaceVisualScript.exe \
+                   build-win-dist/Tools/OkayConsole.exe; do
             if [ "$(head -c2 "$f" 2>/dev/null)" != "MZ" ]; then
               echo "::error title=Not a Windows program::$f is not a Windows program."
               exit 1
             fi
           done
+
+      # The per-file list and the installer, made the way release.yml makes them (scripts/install_manifest.py, then makensis with
+      # scripts/okayspace-installer.nsi; nsis comes with "Install toolchain"), from the build with its test version in VERSION.txt. No zip: a
+      # damaged file that is not a program is put back by this installer, which the launcher offers. Adds about a minute (one LZMA pass).
+      - name: Make the file list and the installer
+        env:
+          VER: ${{ steps.number.outputs.ver }}
+        run: |
+          if [ -f scripts/install_manifest.py ]; then
+            python3 -I scripts/install_manifest.py make --dist build-win-dist --version "$VER" --out install-manifest.json
+          else
+            echo "::warning title=No file list::this branch has no scripts/install_manifest.py, so Verify files will check only the programs."
+          fi
+          # NSIS resolves a relative File path against the .nsi's own directory, so DISTDIR and OUTFILE are absolute.
+          makensis -V2 -DVERSION="$VER" -DDISTDIR="$PWD/build-win-dist" -DOUTFILE="$PWD/OkaySpace-Setup.exe" scripts/okayspace-installer.nsi
+          ls -la OkaySpace-Setup.exe
 
       - name: Collect the files for the publish job
         env:
@@ -258,10 +277,14 @@ jobs:
         run: |
           mkdir -p dev-dist/Tools
           cp build-win-dist/OkaySpace.exe dev-dist/
-          # The editor, the player and the Browser, Script Editor and Visual Script programs (the launcher installs all five into Tools/).
+          # The editor, the player and the Browser, Script Editor, Visual Script and OkayConsole programs (the launcher installs all six into Tools/).
           # cp stops the step (bash -e) when one is missing: a test build never goes out without them.
           cp build-win-dist/Tools/OkayEngine.exe build-win-dist/Tools/OkaySpacePlayer.exe \
-             build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe build-win-dist/Tools/OkaySpaceVisualScript.exe dev-dist/Tools/
+             build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe build-win-dist/Tools/OkaySpaceVisualScript.exe \
+             build-win-dist/Tools/OkayConsole.exe dev-dist/Tools/
+          # The installer goes with every test build; the file list when the branch could make it.
+          cp OkaySpace-Setup.exe dev-dist/
+          if [ -f install-manifest.json ]; then cp install-manifest.json dev-dist/; fi
           printf '%s\n' "$VER" > dev-dist/VERSION.txt
           ls -la dev-dist dev-dist/Tools
 

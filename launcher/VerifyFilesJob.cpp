@@ -76,7 +76,9 @@ int VerifyWorker(void* p) {
     }
     j.bucketPath = index.bucketPath;
     j.inBucket = entry->inBucket;
-    j.installerUrl = r.sideBySide ? std::string() : FileUrl(r.sources.bucketBase, index.bucketPath, r.version, "OkaySpace-Setup.exe");
+    // Only an installer the version list names (with its checksum) is offered: test builds before 2026-11-30 and older releases have none,
+    // and a made-up address would be a "not found" page.
+    j.installerUrl = InstallerUrl(*entry, r.sideBySide, r.sources.bucketBase, index.bucketPath);
     // The per-file list (the launcher's own install only): downloaded, then checked against the SHA-256 the signed index lists for it.
     std::string manifestText, problem;
     bool haveManifest = false;

@@ -36,9 +36,10 @@ struct Host {
     std::uint64_t runningMainCount = 0;          ///< this build's place on main (OKAY_MAIN_COUNT; 0 = not known): releases behind a running test build say so
     std::function<void()> channelChanged;        ///< the channel was switched: look for updates again
     /// "" when the editor and the player next to this launcher are its version; otherwise the plain sentence saying which one is not and how to
-    /// fix it (okayupdater::MismatchSentence, from the programs' own version resource).
+    /// fix it (okayupdater::MismatchSentence, from the programs' own version resource), and the tool programs missing from this install
+    /// (okayupdater::MissingToolsSentence: OkayConsole after an install made before it shipped).
     std::string programsNote;
-    std::function<void()> repair;                ///< download this version's editor and player again (the "Repair" button under programsNote)
+    std::function<void()> repair;                ///< download this version's editor, player and missing tool programs again (the "Repair" button under programsNote)
     std::function<void()> testBuildsChanged;     ///< "Get test builds" was switched on the page: save it and look for updates again (as Settings > Behavior does)
     /// An editor download finished (ok) or failed (`message` says why). Set: it tells the person (a desktop notification
     /// or the toast, launcher/DesktopNotify.hpp) instead of the plain toast.

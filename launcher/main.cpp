@@ -1124,6 +1124,8 @@ int RunUpdateCheck(void*) {
         // Ask the programs which version they are now: an update that left one behind is said plainly, with what fixes it, never "complete".
         const auto behind = okayupdater::MismatchedPrograms(latest, InstalledProgramVersions());
         const std::string behindNote = okayupdater::MismatchSentence(latest, behind);
+        // A tool program still missing now is one this version does not publish (OkayConsole in a version made before it shipped): say so.
+        const std::string notInNote = okayupdater::NotInVersionSentence(latest, okayupdater::ToolsNotInVersion(ventry, dir));
         if (!behindNote.empty()) okay::restart::AppendLog(dir / "okay_update.log", "after the update: " + behindNote);
         SetUpStep(!behindNote.empty() ? "Update incomplete: a program is still the old version"
                   : launcherOk ? "Update complete — restart to finish"
@@ -1132,8 +1134,10 @@ int RunUpdateCheck(void*) {
             ? "Updated to v" + latest + okay::testbuild::Suffix(latest) + " — restart the launcher to finish."
             : (newer ? "Updated engine & player to v" + latest + "."
                      : !skewed.empty() ? "Replaced the programs that were another version: everything is " + okay::testbuild::DisplayVersion(local) + " now."
+                     : items.empty()   ? "Nothing to download: no missing program is part of " + okay::testbuild::DisplayVersion(local) + "."
                                        : "Downloaded the missing programs (v" + local + ").")) +
-                 (behindNote.empty() ? std::string() : " " + behindNote) + (keepNote.empty() ? std::string() : " " + keepNote));
+                 (behindNote.empty() ? std::string() : " " + behindNote) + (notInNote.empty() ? std::string() : " " + notInNote) +
+                 (keepNote.empty() ? std::string() : " " + keepNote));
         SetState(Up_Updated);
     } else {
         if (keptNow) okayversions::DiscardKept(dir, local);   // the copy only duplicates what is still running
@@ -12091,6 +12095,12 @@ static const okayversionsui::Host& VersionsHost() {
         h.editorRunning = EditorRunning();
         h.runningEditorVersion = g_editorStartedVersion;
         h.programsNote = okayupdater::MismatchSentence(h.currentVersion, okayupdater::MismatchedPrograms(h.currentVersion, InstalledProgramVersions()));
+        // Tool programs missing from this install (OkayConsole after an install made before it shipped): Repair gets the ones this version has.
+        // (A development build has no version and nothing published to repair from: no note.)
+        if (const std::string miss = okayver::NormalizeVersion(h.currentVersion).empty() ? std::string()
+                                   : okayupdater::MissingToolsSentence(h.currentVersion, okayupdater::MissingTools(fs::path(g_exeDir)));
+            !miss.empty())
+            h.programsNote += (h.programsNote.empty() ? "" : " ") + miss;
     }
     h.skippedUpdate = SkippedOfferVersion();   // (every frame: a skip or an install changes it at once)
     h.accent = kAccent;
@@ -13132,9 +13142,19 @@ static void PlayLibraryGame(const okay::launcherlayout::PlayGame& g, const std::
 }
 
 // Start OkayConsole (console/main.cpp), the program beside this one, and step aside (minimised) while it runs.
-static void StartOkayConsole(okay::platform::Window* w) {
+// Not installed: a press downloads it for this version (the same repair as Versions > Repair: only the missing programs this version's list has,
+// checked); a version made before OkayConsole shipped does not have it, and the repair's result says to update to a newer test build.
+static void StartOkayConsole(okay::platform::Window* w, bool pressed = true) {
     const std::string exe = FindExe({"OkayConsole.exe", "OkayConsole"});
-    if (exe.empty()) { Toast("OkayConsole is missing: reinstall this version from Versions.", 2); return; }
+    if (exe.empty()) {
+        if (!pressed) { Toast("OkayConsole isn't installed. Press Console mode to download it, or update to a newer test build.", 2); return; }
+        const UpState us = GetState();
+        if (us == Up_Checking || us == Up_Downloading) { Toast("OkayConsole isn't installed. An update is running: try again when it has finished.", 2); return; }
+        Toast("OkayConsole isn't installed: getting it for this version. If this version doesn't include it, update to a newer test build.", 2);
+        g_upRepairMissing = true;
+        StartUpdateCheck(true);
+        return;
+    }
     if (!Launch(exe)) { Toast("Couldn't start OkayConsole", 2); return; }
     Toast("Starting OkayConsole", 1);
     lw::Minimize(w);
@@ -13458,7 +13478,7 @@ int main(int argc, char** argv) {
     g_pads.OpenAll();   // controllers already plugged in (Settings > Controllers; GamepadAdded / GamepadRemoved keep it current)
     std::uint64_t lastEventCounter = okay::platform::PerfCounter();   // when the last event of any kind arrived
     okay::SettledPicture settledPicture;                               // has the launcher's picture stopped changing?
-    if (launchArgs.console || g_consoleStart) StartOkayConsole(window);   // `--console`, or Settings > Controllers "Start OkayConsole with the launcher"
+    if (launchArgs.console || g_consoleStart) StartOkayConsole(window, false);   // `--console`, or Settings > Controllers "Start OkayConsole with the launcher"
     okay::StartupMark("[startup] launcher", "main loop starts");
     while (running) {
         okay::thr::AtomicSet(&g_programsRunning, AnyProgramRunning() ? 1 : 0);   // every frame, minimized or not (the update worker reads it before swapping files)

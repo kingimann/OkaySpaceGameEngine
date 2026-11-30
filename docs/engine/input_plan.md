@@ -9,18 +9,15 @@
 > headless test on Linux with fake devices, unless the row says otherwise. No input code has been run on Windows with a
 > real controller.
 >
-> **Last checked:** 2026-11-30 (stage 3 and remapping profiles, section 13.2; first written 2026-11-29).
+> **Last checked:** 2026-11-30 (stage 4, the core library split, section 13.4; first written 2026-11-29).
 >
-> **Stage 2 (device model) built 2026-11-30** on branch `claude2/okayinput-2` (not merged): see section 13.1. Tested
-> headless on Linux with fake pads; the Windows parts compile with MinGW only; no real controller has touched it.
+> **Merged:** stage 1 (#1461, "Stage 1 status" under section 13), stage 2, the device model (#1462, section 13.1),
+> stage 3, capture and replay, with remapping profiles (#1466, section 13.2), and stage 5's engine side with the remapping
+> editor (#1474, section 13.3). Tested headless on Linux with fake pads; the Windows parts compile with MinGW only; no
+> real controller has touched them.
 >
-> **Stage 3 (capture and replay) and remapping profiles built 2026-11-30** on branch `claude2/okayinput-3` (on top of
-> stage 2, not merged): see section 13.2. Tested headless on Linux with fake pads; nothing run on Windows.
->
-> **Stage 1 (2026-11-29, branch `claude2/okayinput-1`): built, Linux-tested, never run on Windows.** See "Stage 1 status"
-> under section 13.
-> **Stage 2 (device model) built 2026-11-30** on branch `claude2/okayinput-2` (not merged): see section 13.1. Tested
-> headless on Linux with fake pads; the Windows parts compile with MinGW only; no real controller has touched it.
+> **Stage 4 (the core library split) built 2026-11-30** on branch `claude2/okayinput-5` (not merged): see section 13.4.
+> A regression stage: players and game makers notice nothing.
 
 **Name.** The system is called **OkayInput** (owner approved the Okay names, 2026-11-29). It is one core library used
 by the engine, exported games and a small standalone app, `OkayInput.exe` (name to confirm, decision 10).
@@ -74,7 +71,7 @@ binding store. This plan folds it into the one table (stage 9) and adds no new s
 | Linux backend (parked) | `OwnLinuxEvdev.cpp` (257), `OwnLinuxX11.cpp` (1250), `OwnLinux.cpp` (193) | evdev pads (rescan hot-plug, `FF_RUMBLE`), X11 keys and mouse |
 | Web backend | `WebBackend.cpp` (869), `WebInput.hpp` (230) | DOM keys by `code`, Gamepad API (standard layout, ids, raw), touch events |
 | Xbox UWP (experimental, off) | `platform/xbox_uwp/XboxInput.hpp` (204), `XboxUwpBackend.hpp` | Windows.Gaming.Input `GamepadReading` to our `Gamepad`, touch; pure parts tested on Linux |
-| Device layer | `engine/include/okay/Input/`: `PlatformGamepad.hpp` (235, `PadSet`: open, hot-plug, feed, rumble), `PadSlots.hpp` (46, slot memory on replug), `PadProfiles.hpp/.cpp` (103+220: identity, extras, connect toasts, Controller Setup session), `GamepadInfo.hpp/.cpp` (72+268: family from USB ids / name, glyph style, extras per family, button names), `ControllerMapping.hpp/.cpp` (114+343: raw to logical, Controller Setup, one-line save), `Haptics.hpp/.cpp` (30+77: rumble patterns) | Who a pad is, where it sits, how unknown pads are mapped |
+| Device layer | `engine/include/okay/Input/` (since stage 4 `okayinput/include/okay/Input/`): `PlatformGamepad.hpp` (235, `PadSet`: open, hot-plug, feed, rumble), `PadSlots.hpp` (46, slot memory on replug), `PadProfiles.hpp/.cpp` (103+220: identity, extras, connect toasts, Controller Setup session), `GamepadInfo.hpp/.cpp` (72+268: family from USB ids / name, glyph style, extras per family, button names), `ControllerMapping.hpp/.cpp` (114+343: raw to logical, Controller Setup, one-line save), `Haptics.hpp/.cpp` (30+77: rumble patterns) | Who a pad is, where it sits, how unknown pads are mapped |
 | State | `Input.hpp/.cpp` (417+540) | Keys (one `char` per key), mouse (5 buttons, wheel x/y, delta), 8 pads (dead zones, curves per player), touch list, last device, rumble requests, text focus |
 | Actions | `ActionSet.hpp/.cpp` (313+993), `InputRuntime` (57+167), `InputActions` (268+958, the old names as a front), `InputAsset` (41+244, `.okayinput`), `PlayerInput` (56+57, local players), `RemapModel` (96+249), `InputBuffer.hpp` (38), `ActionEditor` (55+188) | The ONE action table: value types, composites, chords, processors (dead zone, curve, invert, scale, smooth, axial), interactions (press, release, hold, tap, multi-tap, repeat, chorded), maps with priority, rebinding overrides, local players |
 | Touch | `Gestures` (71+178), `GestureRecognizer` (118+243), `TouchControls.cpp` (193) | Tap, double tap, long press, swipe, pinch, rotate; on-screen sticks and buttons |
@@ -248,6 +245,9 @@ checked against the owner's pad, defaults are used and the row stays "unverified
 
 ## 7. The shared core library (OkayInput core)
 
+**Built in stage 4 (section 13.4):** the left column below is now the library `okay_input` in `okayinput/`, with the
+three seams; what was built differs from this plan where section 13.4 says so. The text below is the plan as written.
+
 Today the input code is compiled into `okay_engine` (`engine/src/Input/`), and the platform layer is already its own
 static library, `okay_platform` (`cmake/OkayPlatform.cmake`), which the standalone tools link. Checked include by
 include: most input files need only `Core/Prefs`, `Core/StringUtil` and `Math/Mathf`, so the split is mostly moving
@@ -351,7 +351,7 @@ Docs updated in the same PR (this page, input.md, feature map section 8, `docs/s
 | 1 | Keyboard and mouse regressions and the focus fix | OS-key-to-action tests for every named key (Windows scan and VK tables, X11, web); no keys fed while unfocused; release all on focus loss; editor Play gets 5 buttons and the sideways wheel | `input_keyboard_mouse`, `platform_win32_pure` keys section | Playground station A; hold W, click another window: the player stops |
 | 2 | Device model (**built, section 13.1**) | Identity and capabilities in `platform::Gamepad`, appended buttons and axes, keyboard/mouse/touch as devices, XInput ids via Raw Input, battery | `device_model` | Editor Input panel lists each pad's maker, model, ids, bus, battery |
 | 3 | Capture and replay (**built, section 13.2**, except the raw HID bytes) | Controller capture (`.okaypadcap`), replay pads that go through `PadSet` like real ones, player `--pad-capture` / `--pad-replay` tied to scene and seed; raw HID report capture (`OKAY_HID_CAPTURE`) moves to stage 10 | `pad_capture`, `input_replay_determinism` | Record a pad session, send the file; replay a run in the player |
-| 4 | Core library split | `okayinput/` with `okay_input`; storage and accessibility seams; pad backend interface; include rule in `branch_lint` | every existing input suite unchanged, a link test without `okay_engine` | Nothing changes for players (a regression stage); the release still plays the input playground |
+| 4 | Core library split (**built, section 13.4**) | `okayinput/` with `okay_input`; storage and accessibility seams; pad backend interface; include rule in `branch_lint` | every existing input suite unchanged, a link test without `okay_engine` | Nothing changes for players (a regression stage); the release still plays the input playground |
 | 5 | Remapping engine (**engine side built: profiles section 13.2, pad to keys and mouse, layers and the editor section 13.3**) | Device-to-output rules in the core: button to key, stick to mouse or keys, trigger to actions, combinations, layers (hold a button to switch), curves; output to a sink | `remap_engine` (fake input, fake sink) | In the engine: playground station "Remap" moves the camera with a pad stick mapped to mouse |
 | 6 | Keyboard and mouse virtual output | `SendInput` sink, tagging, low-level hooks, loop guard, held-count release, panic hotkey, off switch | `virtual_output_pure` (tags, counts, release on stop) | Stage 7's app; until then a test tool `okay-input-cli --map` |
 | 7 | App shell, tray and live view | `OkayInput.exe` on OkayUI; device list, live view, tray (shared with the launcher), opt-in autostart, Virtual output toggle | `okayinput_app_model`, tray logic tests | Tools folder: run `OkayInput.exe`, plug in a pad, watch buttons light; tray icon menu |
@@ -373,7 +373,7 @@ Owner request of 2026-11-30: "i want the launcher/editor to recognize the contro
 
 | Part | Where | State |
 |---|---|---|
-| Device identity: vendor / product id, model name, type, connection, capabilities, battery, player slot, stable id across replugs | `engine/include/okay/Input/DeviceModel.hpp`, `engine/src/Input/DeviceModel.cpp` | Built, tested (`device_model`) |
+| Device identity: vendor / product id, model name, type, connection, capabilities, battery, player slot, stable id across replugs | `okayinput/include/okay/Input/DeviceModel.hpp`, `okayinput/src/DeviceModel.cpp` | Built, tested (`device_model`) |
 | Events `Connected`, `Disconnected`, `ActiveChanged`; keyboard and mouse as one device | `DeviceRegistry` | Built, tested |
 | `platform::Gamepad::Bus()` and `Serial()` (USB, Bluetooth, wireless receiver, virtual) | `engine/include/okay/Platform/Platform.hpp` | Built |
 | Windows: XInput slots paired with Raw Input "IG_" devices for their ids; battery from `XInputGetBatteryInformation`; `XINPUT_CAPS_WIRELESS`; Bluetooth paths; hot-plug through `WM_INPUT_DEVICE_CHANGE` and the existing `WM_DEVICECHANGE` hint | `engine/src/Platform/Win32PadIdentity.hpp` (pure, tested), `OwnWin32.cpp` (`WinPad`, `ServiceXInput`, new `PairXInputDevices`, `XInfo`, `XIdentityOf`, `XBus`, `LoadXInput`), `OwnWin32Hid.cpp` (`RawPads::Impl::Add` / `Remove`, `PopXInputDevice`, `RawPad::Bus`) | Compile-only (MinGW); pairing rules tested with fake data |
@@ -401,10 +401,10 @@ and stage 6 (virtual output to other programs) are not started: no `SendInput`, 
 
 | Part | Where | State |
 |---|---|---|
-| Capture file `.okaypadcap` (text, version 1): per controller a connect record (ids, bus, type, raw counts, battery, name; never the serial), a state record only when something changed (six axes, 15 buttons, battery, raw axes, buttons, hats), unplug, end; frame number and milliseconds on every record; a reader that refuses bad or oversized files with the line number | `engine/include/okay/Input/PadCapture.hpp`, `engine/src/Input/PadCapture.cpp` (`PadCapture`, `PadRecorder`) | Built, tested (`pad_capture`) |
+| Capture file `.okaypadcap` (text, version 1): per controller a connect record (ids, bus, type, raw counts, battery, name; never the serial), a state record only when something changed (six axes, 15 buttons, battery, raw axes, buttons, hats), unplug, end; frame number and milliseconds on every record; a reader that refuses bad or oversized files with the line number | `okayinput/include/okay/Input/PadCapture.hpp`, `okayinput/src/PadCapture.cpp` (`PadCapture`, `PadRecorder`) | Built, tested (`pad_capture`) |
 | Replay: `ReplayGamepad` (a `platform::Gamepad`, bus "virtual") fed by `PadReplay`, attached to and removed from the same `PadSet` as real pads, so slots, the device model, Controller Setup mappings, remapping, Input and actions all run as live; by frame (deterministic) or by milliseconds | `PadCapture.hpp` (`ReplayGamepad`, `PadReplay`) | Built, tested: a replay matches the live run bit for bit on every frame (`input_replay_determinism`) |
 | Player: `--pad-capture FILE` (or `OKAY_PAD_CAPTURE`) writes the capture every 5 seconds and on exit, with `note scene=<path>` and the random seed it sets; `--pad-replay FILE` (or `OKAY_PAD_REPLAY`) seeds `Random::Shared()` with the capture's seed, ignores real controllers, warns when the scene differs and logs when it ends | `PadStreamSession` in `PadCapture.hpp`, `player/main.cpp` | Compiles; not run in a window or on Windows |
-| Remapping profile `.okayremap` (text, version 1): device blocks (any, type, USB id, name, one device's stable id; the most exact wins), button to button, swap, off, triggers as buttons and buttons as triggers, swapped sticks, inverted axes, per stick or trigger dead zone, outer zone, curve, sensitivity, radial or axial | `engine/include/okay/Input/PadRemap.hpp`, `engine/src/Input/PadRemap.cpp` | Built, tested (`pad_remap`) |
+| Remapping profile `.okayremap` (text, version 1): device blocks (any, type, USB id, name, one device's stable id; the most exact wins), button to button, swap, off, triggers as buttons and buttons as triggers, swapped sticks, inverted axes, per stick or trigger dead zone, outer zone, curve, sensitivity, radial or axial | `okayinput/include/okay/Input/PadRemap.hpp`, `okayinput/src/PadRemap.cpp` | Built, tested (`pad_remap`) |
 | Applied before Input: `FeedPadAt` runs a pad that has a block through `ProcessRemapped` (the block's numbers replace the player's `GamepadSettings` for that stick or trigger); a pad without a block is fed exactly as before (tested equal value for value) | `Input/PlatformGamepad.hpp` | Built, tested |
 | Per game and per player: the game's `Assets/input.okayremap` (shipped by the export, read by the player and by the editor's Play) and the player's `<saves>/input.okayremap` or `OKAY_PAD_REMAP=<file>`; a player block wins | `PadRemaps`, `player/main.cpp`, `editor/EditorState.cpp` (`Play`), `editor/BuildGame.cpp` | Loading tested; the export copy and the editor path compile only |
 
@@ -423,11 +423,11 @@ no driver, no hook. That is stage 6, separate and later.
 
 | Part | Where | State |
 |---|---|---|
-| New `.okayremap` lines (still version 1; an older build skips them with a warning): `key <button> <key>`, `mouse <button> left\|right\|middle\|back\|forward`, `stick-keys left\|right <up> <left> <down> <right>`, `stick-mouse left\|right <px per s>`, `stick-pad`, `layer <name> hold <button>` (up to 8 per block; a layer holds only button and stick lines) | `engine/include/okay/Input/PadRemap.hpp`, `engine/src/Input/PadRemap.cpp` (`ParsePadRemap`, `WritePadRemap`, `KeyToken`) | Built, tested (`pad_to_keys`: read, write, read again to the same text; every key name round-trips; errors with the line) |
+| New `.okayremap` lines (still version 1; an older build skips them with a warning): `key <button> <key>`, `mouse <button> left\|right\|middle\|back\|forward`, `stick-keys left\|right <up> <left> <down> <right>`, `stick-mouse left\|right <px per s>`, `stick-pad`, `layer <name> hold <button>` (up to 8 per block; a layer holds only button and stick lines) | `okayinput/include/okay/Input/PadRemap.hpp`, `okayinput/src/PadRemap.cpp` (`ParsePadRemap`, `WritePadRemap`, `KeyToken`) | Built, tested (`pad_to_keys`: read, write, read again to the same text; every key name round-trips; errors with the line) |
 | Pad to keys and mouse: `ProcessWithOutputs` gives the pad part plus the keys held, the mouse buttons held and the pointer movement (speed x frame time, capped at 0.25 s); a button or stick that sends keys or the mouse reads idle to the game; a layer's hold button does nothing else; the first held layer wins; keys are a state each frame, so nothing sticks when a layer changes mid-press | `ProcessWithOutputs`, `PadOutputs`, `FeedPadAt` and `PadSet::Feed(keys, dt)` in `Input/PlatformGamepad.hpp` | Built, tested through `PadSet`, Input and `InputActions` (`pad_to_keys`) |
 | The hosts: the player and the editor's Play add the pad's keys to the keys they feed (through `PadSet::Feed`), its mouse buttons to the mouse buttons, and its movement to the locked pointer's virtual position, or on top of a free pointer until the real mouse moves (`PadPointer`, kept inside the window) | `player/main.cpp`, `editor/main.cpp` | Compiles; tested through the same calls in `pad_to_keys`; not run in a window |
 | The player's profile for every game: the launcher saves `input.okayremap` in the per-user OkaySpace folder (`padremap::SharedUserFile`, next to `appearance.json`); a game uses it when its save folder has no `input.okayremap` of its own (and `OKAY_PAD_REMAP` still wins) | `PadRemap.cpp`, `player/main.cpp` | Compiles; the file choice is not run in a real game |
-| Remapping editor model: choose a pad (default scope: its model; also this controller only, its name, its type, every controller), rebind, swap, turn off, a game key, a mouse button, sticks (swap, invert, dead zone, outer zone, curve, sensitivity; four keys or the mouse), triggers, layers; "press a button" ignores buttons already held until they are let go; live preview through the unsaved block; save drops blocks that change nothing; open reports a broken file and leaves it alone | `engine/include/okay/Input/PadRemapEditor.hpp`, `engine/src/Input/PadRemapEditor.cpp` | Built, tested (`pad_remap_editor`) |
+| Remapping editor model: choose a pad (default scope: its model; also this controller only, its name, its type, every controller), rebind, swap, turn off, a game key, a mouse button, sticks (swap, invert, dead zone, outer zone, curve, sensitivity; four keys or the mouse), triggers, layers; "press a button" ignores buttons already held until they are let go; live preview through the unsaved block; save drops blocks that change nothing; open reports a broken file and leaves it alone | `okayinput/include/okay/Input/PadRemapEditor.hpp`, `okayinput/src/PadRemapEditor.cpp` | Built, tested (`pad_remap_editor`) |
 | The editor on the Controllers page, under the test view ("Remap this controller"): launcher Settings > Controllers saves the player's profile for every game, editor Project Settings > Input > Controllers the game's `Assets/input.okayremap`; works with the mouse, the keyboard ("Press a key...") and a controller (gamepad navigation; while it waits for a press, and until the buttons are let go, the pad moves no menu); a curve graph per stick with a dot where the stick is; a second test view shows what the game gets, with the keys, mouse buttons, pointer speed and layer in force | `shared/ControllersPageUI.hpp` (`DrawRemapEditor`, `PressedGameKey`, `HeldFromPads`), `launcher/main.cpp`, `editor/main.cpp` | Drawn and worked headless (`controllers_page_ui`); MinGW syntax check of the launcher and editor; never opened on Windows |
 
 Not done: other programs (stage 6: `SendInput`, hooks, the app); combinations ("A+B sends a key"), toggled layers,
@@ -435,6 +435,37 @@ turbo and the mouse wheel as outputs; a trigger's pull as an analog key (a key i
 Controls screen (stage 12); undo inside the editor (only "Undo changes" back to the saved file). The editor's Play loads
 only the game's profile, not the player's. Unverified: everything on Windows and with a real controller, the pointer
 feel of `stick-mouse` in a real game, and the launcher and editor pages in a real window.
+
+### 13.4 Stage 4 status: the core library split (2026-11-30, branch `claude2/okayinput-5`)
+
+Built on top of stages 1, 2, 3 and 5's engine side (all merged). **A regression stage: players and game makers notice
+nothing.** No new feature, no new setting, no file format change; the release plays the input playground as before.
+Moving the files and putting three small interfaces where the engine was called is all it does.
+
+| Part | Where | State |
+|---|---|---|
+| The library `okay_input` (alias `okay::input`): Input (the state), the device model, `PadSet`, pad slots and profiles, Controller Setup mappings, capture and replay, remapping profiles and the remapping engine, the remapping editor model, actions (`ActionSet`, `InputRuntime`, `InputActions`, `InputAsset`, `PlayerInput`, `RemapModel`, `ActionEditor`), gestures, rumble patterns, the recorder and the debugger's log, `VirtualPad` | `okayinput/CMakeLists.txt`, `okayinput/include/okay/Input/` (26 headers), `okayinput/src/` (21 files) | Built; moved with `git mv`, the code unchanged except the calls listed in the next rows |
+| Same include names: the headers are still `okay/Input/...`; `okay_engine` links `okay_input` PUBLIC, so no game, editor, launcher, player or test file changed | `engine/CMakeLists.txt` | Built; every input suite passes unchanged (below) |
+| Stays in the engine: `GameInput` (reads scene components), `TouchControls.cpp` (scene UI), `PlatformKeys.hpp` (window keys from `okay::platform`) | `engine/include/okay/Input/`, `engine/src/Input/` | Unchanged |
+| Seam 1, storage: key / value settings (bindings, rumble strength, key-position switch, Controller Setup mappings) and the per-user folder (the player's `input.okayremap`, making its folder) | `okay/Input/InputHost.hpp` (`okayinput::Storage`) | Built; the engine passes Prefs and Paths; without a host, an in-memory store and no per-user folder |
+| Seam 2, accessibility: "hold to ..." actions that toggle | `okayinput::Accessibility` | Built; the engine passes `okay::Accessibility`; without a host nothing toggles |
+| Seam 3, the controller source: count, open, the clock | `okayinput::DeviceBackend`; `platform::Gamepad` moved unchanged to `engine/include/okay/Platform/Gamepad.hpp` (Platform.hpp includes it) | Built; the engine forwards to `okay::platform::Default()` and `platform::TicksMs()` on every call; a fake source plugs in the same way (test `okay_input_alone`) |
+| The connect / disconnect toast (when no handler was set) | `okayinput::SetHostToast` | Built; the engine shows it with the script UI's toast, as before |
+| The engine fills the seams before `main()` | `engine/src/Input/EngineInputHost.cpp`, compiled once (object library `okay_input_host`) and given to every program that links the engine (an INTERFACE source), so the linker cannot drop it | Built; the Xbox UWP target compiles the same file into the app (`platform/xbox_uwp/engine/CMakeLists.txt`, uncompiled like the rest of that target) |
+| The include rule: nothing in `okayinput/` includes an engine header except five header-only files (`okay/Math/Mathf.hpp`, `okay/Math/Vec2.hpp`, `okay/Core/StringUtil.hpp`, `okay/Core/StringId.hpp`, `okay/Platform/Gamepad.hpp`) | `scripts/branch_lint.py okayinput` (part of `all`, an error), also the test `okay_input_no_engine` | Built, tested (a planted `okay/Scene/Scene.hpp` include fails both) |
+| The link test: a program built against `okay_input` alone (no `okay_engine`, no `okay_platform`) runs the core with its default seams, a fake controller source through `PadSet`, the device model, Input and an action, a remapping profile, a capture written and read back, and the host's hooks | `okayinput/tests/test_okay_input_alone.cpp` (test `okay_input_alone`) | Built, tested (Linux) |
+
+Differences from section 7's plan: the pad code of `okay_platform` (`Win32XInput.hpp`, `Win32Hid.hpp`, `OwnWin32Hid.cpp`,
+`HidParser.hpp`, `PadMap.hpp`, `OwnLinuxEvdev.cpp`, the web Gamepad API) did **not** move: it is still read through
+`okay::platform` and reaches the core through the engine's `DeviceBackend`; moving it is part of the app work (stage 7) or
+later. `PlatformKeys.hpp` and `Cursor.hpp`: `PlatformKeys` stays in the engine (it needs `okay::platform`'s keys and
+backend); `Cursor.hpp` moved. The core may include five header-only engine files instead of none (like the installer
+core's list); none of them is linked. Capture and profile files are still read and written with the standard library at
+the path the host gives; only the per-user folder comes from storage. No `okayinput/os/win32/` yet (stages 6 to 8).
+
+Unverified: nothing runs on Windows here. The MinGW `-Wall -Wextra` compile of the moved files, the new files and the Win32
+pad backend (`OwnWin32.cpp`, `OwnWin32Hid.cpp`) is the only Windows check; the Xbox UWP target is not compiled anywhere.
+The release itself (launcher, editor, player) was not built or run for this change.
 
 ### Stage 1 status (2026-11-29, branch `claude2/okayinput-1`)
 
@@ -479,7 +510,7 @@ Owner request of 2026-11-30: "i want the launcher/editor to recognize the contro
 
 | Part | Where | State |
 |---|---|---|
-| Device identity: vendor / product id, model name, type, connection, capabilities, battery, player slot, stable id across replugs | `engine/include/okay/Input/DeviceModel.hpp`, `engine/src/Input/DeviceModel.cpp` | Built, tested (`device_model`) |
+| Device identity: vendor / product id, model name, type, connection, capabilities, battery, player slot, stable id across replugs | `okayinput/include/okay/Input/DeviceModel.hpp`, `okayinput/src/DeviceModel.cpp` | Built, tested (`device_model`) |
 | Events `Connected`, `Disconnected`, `ActiveChanged`; keyboard and mouse as one device | `DeviceRegistry` | Built, tested |
 | `platform::Gamepad::Bus()` and `Serial()` (USB, Bluetooth, wireless receiver, virtual) | `engine/include/okay/Platform/Platform.hpp` | Built |
 | Windows: XInput slots paired with Raw Input "IG_" devices for their ids; battery from `XInputGetBatteryInformation`; `XINPUT_CAPS_WIRELESS`; Bluetooth paths; hot-plug through `WM_INPUT_DEVICE_CHANGE` and the existing `WM_DEVICECHANGE` hint | `engine/src/Platform/Win32PadIdentity.hpp` (pure, tested), `OwnWin32.cpp` (`WinPad`, `ServiceXInput`, new `PairXInputDevices`, `XInfo`, `XIdentityOf`, `XBus`, `LoadXInput`), `OwnWin32Hid.cpp` (`RawPads::Impl::Add` / `Remove`, `PopXInputDevice`, `RawPad::Bus`) | Compile-only (MinGW); pairing rules tested with fake data |
@@ -547,7 +578,7 @@ waits for signing.
 This page was written from the engine's own code and docs (paths above); the stage 3 capture format and the remapping
 profile format are our own designs, written from this page and the `platform::Gamepad` and `Input::StickSettings`
 interfaces; the stage 5 output lines, layers and the remapping editor (section 13.3) were written from this page and our
-own `Input`, `InputActions`, `PadRemap` and OkayUI interfaces; Microsoft's public documentation of XInput,
+own `Input`, `InputActions`, `PadRemap` and OkayUI interfaces; the stage 4 split (section 13.4) moved our own files and replaced each engine call with an interface written from the call it replaces; Microsoft's public documentation of XInput,
 Raw Input, the HID functions, `WM_POINTER`, Windows.Gaming.Input, `SendInput`, low-level hooks, `SetWinEventHook`,
 `Shell_NotifyIcon`, the Run registry key and the Windows Driver Kit and driver signing pages, the USB HID specification and usage tables, and
 public descriptions of the PlayStation and Nintendo pad report layouts. No code was read from or copied out of any

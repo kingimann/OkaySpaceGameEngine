@@ -196,8 +196,8 @@ Expected ChooseExpected(const okayversions::Entry& entry, bool sideBySide, const
         else return m;
     }
     Expected e = FromIndexEntry(entry, [&](const std::string& name) { return MainInstallPlace(root, name); });
-    e.note = why.empty() ? "This version was published without a list of every file; reinstall it to check the rest."
-                         : "The list of every file could not be used: " + why + ". Reinstall it to check the rest.";
+    e.note = why.empty() ? "This version was published without a list of every file."
+                         : "The list of every file could not be used: " + why + ".";
     return e;
 }
 
@@ -209,6 +209,13 @@ std::string FileUrl(const std::string& bucketBase, const std::string& bucketPath
     const std::string url = base + okayversions::ExpandTemplate(bucketPath.empty() ? std::string("v{version}/{file}") : bucketPath,
                                                                 okayver::NormalizeVersion(version), file);
     return okayversions::IsAcceptableUrl(url) ? url : std::string();
+}
+
+std::string InstallerUrl(const okayversions::Entry& entry, bool sideBySide, const std::string& bucketBase, const std::string& bucketPath) {
+    if (sideBySide || !entry.inBucket) return {};
+    const auto it = entry.files.find(kInstallerName);
+    if (it == entry.files.end() || it->second.size == 0 || it->second.sha256.size() != 64) return {};
+    return FileUrl(bucketBase, bucketPath, entry.version, kInstallerName);
 }
 
 // ---- scanning -----------------------------------------------------------------------------------------------------------------------
@@ -351,6 +358,14 @@ bool ExtractFromZip(const std::string& zipBytes, const std::string& entry, std::
 }
 
 // ---- words --------------------------------------------------------------------------------------------------------------------------
+
+bool NeedsReinstall(const Expected& expected, const Report& report) {
+    if (report.cancelled) return false;
+    if (!report.full) return true;
+    for (const FileCheck& c : report.bad)
+        if (c.index < expected.files.size() && expected.files[c.index].source.empty() && expected.package.empty()) return true;
+    return false;
+}
 
 std::string ScanSummary(const Report& r) {
     std::string s;

@@ -10,10 +10,16 @@
 # only: never put them in a file, never trace this script (it refuses `set -x` while a key is set).
 #
 # What it writes (public bucket "releases"; it must already exist; nothing else is ever written, read the assert_dev function):
-#   dev/v<ver>/OkaySpace.exe, OkayEngine.exe, OkaySpacePlayer.exe, OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe
+#   dev/v<ver>/OkaySpace.exe, OkayEngine.exe, OkaySpacePlayer.exe, OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe,
+#              OkayConsole.exe
 #                            the test build's files. Uploaded WITHOUT x-upsert: the storage service
 #                            itself refuses to overwrite a file that is there, so a published test build can never change.
-#   dev/versions.json        the list of test builds with the size and SHA-256 of the six programs (scripts/dev_index.py). The launcher
+#   dev/v<ver>/install-manifest.json, OkaySpace-Setup.exe
+#                            when the build has them (dev-build.yml makes both, as release.yml does): every file of the build with its
+#                            SHA-256 (the launcher's full "Verify files") and the installer the launcher's "Download the installer" opens.
+#                            Both go into dev/versions.json with their size and SHA-256; the launcher offers the installer ONLY when it is
+#                            listed there, so a build without one never shows a link that is not there. An installer over MAX_MB is left out.
+#   dev/versions.json        the list of test builds with the size and SHA-256 of the seven programs (scripts/dev_index.py). The launcher
 #                            REFUSES a file with no checksum there, so the publish stops if one cannot be written or does not read back
 #   dev/versions.json.sig    ed25519 signature of that list (scripts/sign_index.py), made when OKAY_UPDATE_SIGNING_SEED is set
 #   dev/NOTES-DEV.txt        "Test build of <branch> (<sha>)", the note, and the base release: the launcher's "what's new" lines
@@ -37,7 +43,8 @@
 #   DEV_MAIN_COUNT, DEV_MAIN_SHA  the build's place on main (scripts/main_position.sh: git rev-list --count of the main commit it was built from
 #                or on top of, and that commit), written into dev/versions.json as mainCount / mainSha (optional; empty = not known)
 #   DIST_DIR     build output to publish (default build-win-dist): OkaySpace.exe, Tools/OkayEngine.exe, Tools/OkaySpacePlayer.exe,
-#                Tools/OkaySpaceBrowser.exe, Tools/OkaySpaceScriptEditor.exe, Tools/OkaySpaceVisualScript.exe, VERSION.txt
+#                Tools/OkaySpaceBrowser.exe, Tools/OkaySpaceScriptEditor.exe, Tools/OkaySpaceVisualScript.exe, Tools/OkayConsole.exe, VERSION.txt,
+#                and optionally install-manifest.json and OkaySpace-Setup.exe
 #   DEV_KEEP     how many test builds to keep in the bucket (default 3, at most 10)
 #   SUPABASE_URL project URL (default: the one baked into CMakeLists.txt)
 #   BUCKET       the bucket (default releases)
@@ -94,7 +101,7 @@ VER="$(head -n1 "$DIST_DIR/VERSION.txt" 2>/dev/null | tr -d '\r ' || true)"   # 
 BASE="${VER%.*}"                           # 2.876.0.17 -> 2.876.0 : the release it was made on
 # The editor, the player, the launcher, and the programs of their own the launcher's Create and Browser pages start (launcher/UpdaterCore.hpp
 # PlanTools installs them into Tools/). Every one is required here, with its size and SHA-256 in versions.json.
-declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe)
+declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkayConsole.exe)
 declare -A SRC=(
     [OkaySpace.exe]="$DIST_DIR/OkaySpace.exe"
     [OkayEngine.exe]="$DIST_DIR/Tools/OkayEngine.exe"
@@ -102,6 +109,7 @@ declare -A SRC=(
     [OkaySpaceBrowser.exe]="$DIST_DIR/Tools/OkaySpaceBrowser.exe"
     [OkaySpaceScriptEditor.exe]="$DIST_DIR/Tools/OkaySpaceScriptEditor.exe"
     [OkaySpaceVisualScript.exe]="$DIST_DIR/Tools/OkaySpaceVisualScript.exe"
+    [OkayConsole.exe]="$DIST_DIR/Tools/OkayConsole.exe"
 )
 for n in "${NAMES[@]}"; do
     f="${SRC[$n]}"
@@ -110,6 +118,28 @@ for n in "${NAMES[@]}"; do
     [ "$sz" -le "$MAX_BYTES" ] || die "$n is $((sz / 1048576)) MB, over the $MAX_MB MB file limit"
     head -c2 "$f" | grep -q '^MZ' || die "$f isn't a Windows program"
 done
+
+# The per-file list and the installer: optional (a build made before 2026-11-30 has neither), checked when they are there.
+declare -a EXTRA=()
+if [ -f "$DIST_DIR/install-manifest.json" ]; then
+    mv_ver="$(python3 -I -c 'import json, sys; m = json.load(open(sys.argv[1])); print(m["version"] if m.get("schema") == 1 and m.get("files") else "")' "$DIST_DIR/install-manifest.json" 2>/dev/null || true)"
+    [ "$mv_ver" = "$VER" ] || die "$DIST_DIR/install-manifest.json is not a schema-1 file list for v$VER (it says '${mv_ver}'); make it again with scripts/install_manifest.py"
+    EXTRA+=(install-manifest.json); SRC[install-manifest.json]="$DIST_DIR/install-manifest.json"
+else
+    note "no install-manifest.json in $DIST_DIR: Verify files will check only the programs of v$VER"
+fi
+if [ -f "$DIST_DIR/OkaySpace-Setup.exe" ]; then
+    head -c2 "$DIST_DIR/OkaySpace-Setup.exe" | grep -q '^MZ' || die "$DIST_DIR/OkaySpace-Setup.exe isn't a Windows program"
+    sz=$(stat -c %s "$DIST_DIR/OkaySpace-Setup.exe")
+    if [ "$sz" -le "$MAX_BYTES" ]; then
+        EXTRA+=(OkaySpace-Setup.exe); SRC[OkaySpace-Setup.exe]="$DIST_DIR/OkaySpace-Setup.exe"
+    else
+        note "WARNING: OkaySpace-Setup.exe is $((sz / 1048576)) MB, over the $MAX_MB MB file limit: published without it (the launcher offers Repair instead)"
+    fi
+else
+    note "no OkaySpace-Setup.exe in $DIST_DIR: the launcher will not offer an installer for v$VER"
+fi
+content_type() { case "$1" in *.json) echo application/json ;; *) echo application/octet-stream ;; esac; }
 
 T="$(mktemp -d)"
 RESP="$T/resp"
@@ -124,7 +154,7 @@ IDX=(python3 -I scripts/dev_index.py)
 TITLE="$(head -n1 "$T/NOTES-DEV.txt")"
 DATE="$(date -u +%F)"
 FILEARGS=()
-for n in "${NAMES[@]}"; do FILEARGS+=(--file "$n=${SRC[$n]}"); done
+for n in "${NAMES[@]}" "${EXTRA[@]}"; do FILEARGS+=(--file "$n=${SRC[$n]}"); done
 # The updater refuses files without a checksum, so refuse to publish without them (this also runs for DRY_RUN).
 set +e
 "${IDX[@]}" merge --version "$VER" --branch="$DEV_BRANCH" --sha="$DEV_SHA" --note="$DEV_NOTE" --date "$DATE" "${FILEARGS[@]}" "${POSARGS[@]}" --out "$T/preflight.json"
@@ -243,7 +273,7 @@ esac
 echo "Publishing test build v$VER ($TITLE) to $SUPABASE_URL (bucket '$BUCKET', folder '$AREA/', keeping the newest $KEEP)"
 if [ "${DRY_RUN:-0}" = 1 ]; then
     echo "DRY_RUN would write, and only these:"
-    for n in "${NAMES[@]}"; do echo "  $AREA/v$VER/$n"; done
+    for n in "${NAMES[@]}" "${EXTRA[@]}"; do echo "  $AREA/v$VER/$n"; done
     echo "  $AREA/versions.json"
     [ -n "${OKAY_UPDATE_SIGNING_SEED:-}" ] && echo "  $AREA/versions.json.sig"
     echo "  $AREA/NOTES-DEV.txt"
@@ -266,7 +296,7 @@ upload() {
     echo "  uploaded $2 ($(( $(stat -c %s "$1") / 1024 )) KB)"
 }
 
-for n in "${NAMES[@]}"; do upload "${SRC[$n]}" "$AREA/v$VER/$n" application/octet-stream 3600 0; done
+for n in "${NAMES[@]}" "${EXTRA[@]}"; do upload "${SRC[$n]}" "$AREA/v$VER/$n" "$(content_type "$n")" 3600 0; done
 
 # Sign the list and publish the signature next to it; read both back and verify the PUBLISHED pair (what launchers will fetch).
 sign_and_upload_index() {   # sign_and_upload_index <local dev/versions.json>
@@ -291,7 +321,7 @@ upload "$T/new.json" "$AREA/versions.json" application/json 30 1
 sign_and_upload_index "$T/new.json"
 get_public "$AREA/versions.json" "$T/back.json" || die "dev/versions.json cannot be read back from the bucket"
 CHECKARGS=()
-for n in "${NAMES[@]}"; do CHECKARGS+=(--file "$n=${SRC[$n]}"); done
+for n in "${NAMES[@]}" "${EXTRA[@]}"; do CHECKARGS+=(--file "$n=${SRC[$n]}"); done
 "${IDX[@]}" check --index "$T/back.json" --version "$VER" "${CHECKARGS[@]}" ||
     die "the published dev/versions.json does not carry the checksums of the uploaded files"
 upload "$T/NOTES-DEV.txt" "$AREA/NOTES-DEV.txt" "text/plain; charset=utf-8" 30 1

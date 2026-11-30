@@ -164,3 +164,167 @@ char *realpath(char *path, char *resolved) {
     for (long k = 0; k <= n; ++k) resolved[k] = buf[k];
     return resolved;
 }
+
+// Thread-local objects (round 42). okay-cc's threads take turns on one thread of execution
+// (include/thread); each thread-local variable is one object per thread that uses it, made on its
+// first use there (std::__okay_tls_get, which the compiler writes for every thread_local
+// declaration) and destroyed, newest first, when the thread ends ([basic.stc.thread] p1-p2,
+// [basic.start.term] p1). The thread running now is __okay_thread_current (1: the program's own).
+unsigned long __okay_thread_current = 1;
+struct __okay_tls_rec {
+    void *key;
+    unsigned long thread;
+    void *obj;
+    void (*dtor)(void *);
+    struct __okay_tls_rec *next;  // newest first
+};
+static struct __okay_tls_rec *__okay_tls_list = 0;
+void free(void *p);
+void *__okay_tls_lookup(void *key, unsigned long thread) {
+    for (struct __okay_tls_rec *r = __okay_tls_list; r; r = r->next)
+        if (r->key == key && r->thread == thread) return r->obj;
+    return 0;
+}
+// A zeroed object of size bytes for the current thread (thread storage is zero-initialized before
+// the initializer runs, [basic.start.static] p2).
+void *__okay_tls_new(void *key, unsigned long size, void (*dtor)(void *)) {
+    struct __okay_tls_rec *r = (struct __okay_tls_rec *)malloc(sizeof(struct __okay_tls_rec));
+    char *obj = (char *)malloc(size ? size : 1);
+    for (unsigned long k = 0; k < size; ++k) obj[k] = 0;
+    r->key = key;
+    r->thread = __okay_thread_current;
+    r->obj = obj;
+    r->dtor = dtor;
+    r->next = __okay_tls_list;
+    __okay_tls_list = r;
+    return obj;
+}
+// The thread has ended: its objects are destroyed, the newest first.
+void __okay_tls_thread_exit(unsigned long thread) {
+    struct __okay_tls_rec **pp = &__okay_tls_list;
+    while (*pp) {
+        struct __okay_tls_rec *r = *pp;
+        if (r->thread != thread) {
+            pp = &r->next;
+            continue;
+        }
+        *pp = r->next;
+        if (r->dtor) r->dtor(r->obj);
+        free(r->obj);
+        free(r);
+        pp = &__okay_tls_list;  // (a destructor may have made another)
+    }
+}
+// After main returns, the program's own thread ends too: its thread-local objects are destroyed
+// before the static ones ([basic.start.term] p1). (The linker calls every __okay_fini_* after main,
+// the C library's first.)
+void __okay_fini_tls(void) { __okay_tls_thread_exit(1); }
+
+/* system (ISO C 7.22.4.8, POSIX system): the command runs in "/bin/sh -c command" in a child process
+ * (fork 57, execve 59 with this process's environment, read from /proc/self/environ as getenv does,
+ * proc(5)), and the parent waits for it (wait4 61); the result is the child's wait status, 127 << 8
+ * when the shell cannot be run. system(0) says a shell is there (1). Output this program has
+ * buffered stays in its buffer (as with glibc, whose system does not flush stdio either). */
+int system(const char *command) {
+    int status = 0;
+    long pid;
+    if (!command) return 1;
+    pid = syscall(57, 0, 0, 0, 0, 0, 0);
+    if (pid < 0) {
+        *__okay_errno() = (int)-pid;
+        return -1;
+    }
+    if (pid == 0) {
+        static char env[65536];
+        static char *envp[1024];
+        long fd = syscall(2, (long)"/proc/self/environ", 0, 0, 0, 0, 0);
+        long len = 0;
+        int n = 0;
+        if (fd >= 0) {
+            for (;;) {
+                long r;
+                if (len >= 65535) break;
+                r = syscall(0, fd, (long)(env + len), 65535 - len, 0, 0, 0);
+                if (r <= 0) break;
+                len += r;
+            }
+            syscall(3, fd, 0, 0, 0, 0, 0);
+        }
+        env[len] = 0;
+        for (long i = 0; i < len && n < 1023;) {
+            envp[n++] = env + i;
+            while (i < len && env[i]) ++i;
+            ++i;
+        }
+        envp[n] = 0;
+        char *argv[4];
+        argv[0] = (char *)"sh";
+        argv[1] = (char *)"-c";
+        argv[2] = (char *)command;
+        argv[3] = 0;
+        syscall(59, (long)"/bin/sh", (long)argv, (long)envp, 0, 0, 0);
+        for (;;) syscall(231, 127, 0, 0, 0, 0, 0);
+    }
+    for (;;) {
+        long r = syscall(61, pid, (long)&status, 0, 0, 0, 0);
+        if (r == pid) break;
+        if (r != -4) { /* not EINTR */
+            *__okay_errno() = (int)-r;
+            return -1;
+        }
+    }
+    return status;
+}
+
+/* mkdtemp (POSIX): the last six characters of tmpl, which must be "XXXXXX", become letters and
+ * digits drawn from getrandom (318), and the folder is made with mode 0700 (mkdir 83); another draw
+ * when the name is taken (EEXIST 17). tmpl itself is returned, or 0 with errno set. */
+char *mkdtemp(char *tmpl) {
+    static const char kChars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    long n = 0;
+    while (tmpl[n]) ++n;
+    if (n < 6) {
+        *__okay_errno() = 22;
+        return 0;
+    }
+    for (long k = n - 6; k < n; ++k)
+        if (tmpl[k] != 'X') {
+            *__okay_errno() = 22;
+            return 0;
+        }
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        unsigned char rnd[6];
+        if (syscall(318, (long)rnd, 6, 0, 0, 0, 0) != 6) {
+            for (int k = 0; k < 6; ++k) rnd[k] = (unsigned char)(attempt * 7 + k * 13);
+        }
+        for (int k = 0; k < 6; ++k) tmpl[n - 6 + k] = kChars[rnd[k] % 62];
+        long r = syscall(83, (long)tmpl, 0700, 0, 0, 0, 0);
+        if (r == 0) return tmpl;
+        if (r != -17) {
+            *__okay_errno() = (int)-r;
+            return 0;
+        }
+    }
+    *__okay_errno() = 17;
+    return 0;
+}
+
+/* symlink (POSIX <unistd.h>): system call 88. */
+int symlink(const char *target, const char *linkpath) {
+    return (int)sysResult(syscall(88, (long)target, (long)linkpath, 0, 0, 0, 0));
+}
+
+/* tzset (POSIX <time.h>): okay-cc's localtime is UTC, so there is no time zone to read. */
+void tzset(void) {}
+
+/* The modification time of a file, to the nanosecond, its access time left as it is: utimensat(2)
+ * (system call 280) from the current folder (AT_FDCWD -100), the access time UTIME_OMIT
+ * ((1 << 30) - 2). Returns the negated errno or 0 (std::filesystem::last_write_time). */
+long __okay_set_mtime(const char *path, long sec, long nsec) {
+    long ts[4];
+    ts[0] = 0;
+    ts[1] = (1L << 30) - 2;
+    ts[2] = sec;
+    ts[3] = nsec;
+    return syscall(280, -100, (long)path, (long)ts, 0, 0, 0);
+}

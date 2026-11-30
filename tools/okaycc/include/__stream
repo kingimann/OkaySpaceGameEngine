@@ -158,6 +158,14 @@ public:
         return *this;
     }
     streambuf *rdbuf() const { return __sb; }
+    // [ios.members] p5-p6: the stream reads and writes through sb from now on (its state cleared);
+    // the old buffer is returned (std::cout.rdbuf(capture.rdbuf()) redirects the output).
+    streambuf *rdbuf(streambuf *sb) {
+        streambuf *old = __sb;
+        __sb = sb;
+        __state = sb ? 0 : 1;
+        return old;
+    }
     // [ios.base.locales]: the locale the stream's numbers are read and written with.
     locale imbue(const locale &l) {
         locale old = __loc;

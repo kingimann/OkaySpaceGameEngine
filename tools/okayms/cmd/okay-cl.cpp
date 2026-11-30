@@ -6,6 +6,7 @@
 #include "okayms/link.hpp"
 
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -91,6 +92,7 @@ int main(int argc, char** argv) {
                 else if (low.compare(0, 7, "libpath") == 0) key = "libpath";
                 else if (low.compare(0, 5, "entry") == 0) key = "entry";
                 else if (low.compare(0, 3, "out") == 0) key = "out";
+                else if (low.compare(0, 5, "stack") == 0) key = "stack";  // /STACK:reserve[,commit] (Round 46)
                 else {
                     fail("unknown flag: " + extra);
                     return 1;
@@ -104,7 +106,18 @@ int main(int argc, char** argv) {
                 if (key == "out") exe_out = value;
                 else if (key == "entry") link.entry = value;
                 else if (key == "libpath") libpaths.push_back(value);
-                else if (!set_subsystem(value)) return 1;
+                else if (key == "stack") {
+                    // The thread stack size the image asks for, in bytes, decimal or 0x hex (link.exe's /STACK; the
+                    // commit size after a comma is not used).
+                    const std::string reserve = value.substr(0, value.find(','));
+                    char* end = nullptr;
+                    const unsigned long long n = std::strtoull(reserve.c_str(), &end, 0);
+                    if (reserve.empty() || end == nullptr || *end != 0 || n == 0) {
+                        fail("bad /STACK size: " + extra);
+                        return 1;
+                    }
+                    link.stack_reserve = n;
+                } else if (!set_subsystem(value)) return 1;
             }
             break;
         }

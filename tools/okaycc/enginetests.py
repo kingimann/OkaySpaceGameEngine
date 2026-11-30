@@ -32,7 +32,7 @@ import threading
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 LIBC = ['write', 'exit', 'mem', 'str', 'printf', 'extra', 'alloc', 'eh', 'm', 'stdio', 'time', 'signal', 'net', 'sys']
-INC = ['-I', 'engine/include', '-I', 'okayscript/include']
+INC = ['-I', 'engine/include', '-I', 'okayinput/include', '-I', 'okayscript/include']
 
 
 def limited(cpu, mem):
@@ -187,8 +187,9 @@ def main():
         work = tempfile.mkdtemp(prefix='okayet_', dir=out)
         try:
             tobj = os.path.join(work, 't.o')
-            # The definition CMake gives the tests that read the repository's files (tests/CMakeLists.txt).
-            define = ['-D', 'OKAY_SOURCE_DIR="%s"' % ROOT]
+            # The definitions CMake gives the tests (tests/CMakeLists.txt): the repository's folder for
+            # the tests that read its files, and the tests' own folder, which every test gets.
+            define = ['-D', 'OKAY_SOURCE_DIR="%s"' % ROOT, '-D', 'OKAY_TESTS_DIR="%s"' % os.path.join(ROOT, 'tests')]
             wrap = os.path.join(ROOT, test)
             rc, _, err = run([a.okaycc, '--obj', tobj] + define + INC + ['-I', a.okayinc, wrap], cpu=a.cpu)
             if rc != 0:

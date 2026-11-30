@@ -97,6 +97,7 @@ option(OKAY_OWN_GLTF1    "Read glTF 1.0 files (.gltf / .glb of version 1) with o
 option(OKAY_OWN_LWS      "Read .lws / .mot (LightWave scenes and motions) with our own LWS reader (OFF: the format is not read; run-time env OKAY_OWN_LWS=0/1 and SetImportBackend override the build value)" ON)
 option(OKAY_BUILD_PLATFORM_SELFTEST "Build okay-platform-selftest: tries the own okay::platform backend (window, input, audio, pad, clipboard) and prints what worked. OFF by default" OFF)
 option(OKAY_BUILD_TOOLS    "Build developer tools (texture generator, ...)"    OFF)
+option(OKAY_BUILD_IOS "iOS platform code (platform/ios): WRITTEN, NOT COMPILED here. ON builds the app library only when CMAKE_SYSTEM_NAME is iOS (a Mac with Xcode); the pure headers' tests are built on every host. docs/platform/ios.md" OFF)
 option(OKAY_BUILD_XBOX_UWP "EXPERIMENTAL, UNVERIFIED Xbox One Developer Mode (UWP) export: its tests, the editor entry and (on a UWP toolchain) the app. platform/xbox_uwp, docs/platform/xbox_uwp.md" OFF)
 
 # ---- One switch to dogfood the whole own stack (docs/status/own_stack_rollout.md) -------------------------------------
@@ -457,6 +458,8 @@ if(NOT EMSCRIPTEN)
 endif()
 
 # ---- Xbox One Developer Mode export (experimental, OFF by default) -----
+# iOS: always added so its pure, Apple-free headers are tested on Linux; the Objective-C++ app library only on an iOS toolchain.
+add_subdirectory(platform/ios)
 if(OKAY_BUILD_XBOX_UWP)
     add_subdirectory(platform/xbox_uwp)
 endif()

@@ -44,6 +44,8 @@ int main(void) {
   u = GetTempFileNameW(L".", L"okw", 0, buf); DWORD a = GetFileAttributesW(buf); printf("temp made=%d exists=%d\n", u != 0, a != INVALID_FILE_ATTRIBUTES); DeleteFileW(buf);
   DWORD n = GetLongPathNameW(L".", buf, MAX_PATH); printf("long=%lu %ls\n", n, buf);
   SetLastError(0); n = GetLongPathNameW(L"no-such-okwr", buf, MAX_PATH); printf("long missing=%lu err=%lu\n", n, GetLastError());
+  HANDLE me = OpenThread(THREAD_QUERY_INFORMATION, FALSE, GetCurrentThreadId()); printf("open thread=%d id=%d\n", me != NULL, me && GetThreadId(me) == GetCurrentThreadId()); if (me) CloseHandle(me);
+  SetLastError(0); me = OpenThread(THREAD_QUERY_INFORMATION, FALSE, 0x7FFFFFF0); printf("open bad=%d err=%lu\n", me != NULL, GetLastError());
   HKL k = GetKeyboardLayout(0); printf("layout=%08llx\n", (unsigned long long)(uintptr_t)k);
   const wchar_t* chars = L"aZ5 ;?[~";
   for (const wchar_t* c = chars; *c; ++c) printf("scan '%lc'=%04x ", *c, (unsigned)(unsigned short)VkKeyScanExW(*c, k));

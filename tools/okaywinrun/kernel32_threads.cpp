@@ -29,6 +29,7 @@
 #include <linux/futex.h>
 #include <signal.h>
 #include <sys/ucontext.h>
+#include <map>
 #include <mutex>
 #include <pthread.h>
 #include <sched.h>
@@ -108,13 +109,29 @@ thread_local ThreadObject* tSelfRaw = nullptr;  // the same, for the signal hand
 
 DWORD WINAPI GetCurrentThreadId();
 
+// Every thread's object by thread id, for OpenThread (round 6). Threads register as they start; the main thread at
+// start (RegisterProgramMainThread, called by the loader).
+std::mutex& ThreadIdsLock() {
+    static std::mutex m;
+    return m;
+}
+std::map<DWORD, std::weak_ptr<ThreadObject>>& ThreadIds() {
+    static std::map<DWORD, std::weak_ptr<ThreadObject>> ids;
+    return ids;
+}
+void RegisterThread(const std::shared_ptr<ThreadObject>& t) {
+    std::lock_guard<std::mutex> lock(ThreadIdsLock());
+    ThreadIds()[t->tid.load()] = t;
+}
+
 std::shared_ptr<ThreadObject> SelfObject() {
     if (!tSelf) {
         tSelf = std::make_shared<ThreadObject>();
-        tSelf->tid.store(GetCurrentThreadId());
+        tSelf->tid.store(static_cast<DWORD>(syscall(SYS_gettid)));  // the TEB's ClientId (it may not be made yet)
         tSelf->thread = pthread_self();
         tSelf->ran.store(true);
         tSelfRaw = tSelf.get();
+        RegisterThread(tSelf);
     }
     return tSelf;
 }
@@ -158,6 +175,7 @@ void* ThreadMain(void* arg) {
     tSelf = keep;
     tSelfRaw = keep.get();
     keep->tid.store(static_cast<DWORD>(syscall(SYS_gettid)));
+    RegisterThread(keep);
     FutexWake(Word(&keep->tid), INT_MAX);
     for (uint32_t c; (c = keep->suspendCount.load()) > 0;) FutexWait(&keep->suspendCount, c, kInfinite);
     {   // every Windows thread starts with the documented floating-point state (see RunImage)
@@ -899,6 +917,24 @@ extern "C" __attribute__((used)) void okwr_fiber_run(Fiber* f) {
     ExitThread(0);  // a fiber's start routine returned: its thread ends
 }
 
+// OpenThread: a new handle to a thread of this process by its id (ERROR_INVALID_PARAMETER for an id that names no live
+// thread, as documented). The access rights are not checked.
+HANDLE WINAPI OpenThread(DWORD /*access*/, BOOL /*inherit*/, DWORD id) {
+    std::shared_ptr<ThreadObject> t;
+    {
+        std::lock_guard<std::mutex> lock(ThreadIdsLock());
+        auto it = ThreadIds().find(id);
+        if (it != ThreadIds().end()) t = it->second.lock();
+    }
+    bool live = false;
+    if (t) {
+        std::lock_guard<std::mutex> lock(WaitLock());
+        live = !t->done;
+    }
+    if (!live) { SetLastErrorValue(kErrorInvalidParameter); return nullptr; }
+    return NewHandle(t);
+}
+
 // ---- DuplicateHandle (within this process only) and GetHandleInformation ----
 BOOL WINAPI DuplicateHandle(HANDLE sourceProcess, HANDLE source, HANDLE targetProcess, HANDLE* target, DWORD /*access*/,
                             BOOL /*inherit*/, DWORD options) {
@@ -965,6 +1001,7 @@ const Export kThreadExports[] = {
     {"kernel32.dll", "CreateSemaphoreA", reinterpret_cast<void*>(&CreateSemaphoreA)},
     {"kernel32.dll", "ReleaseSemaphore", reinterpret_cast<void*>(&ReleaseSemaphore)},
     {"kernel32.dll", "CreateMutexW", reinterpret_cast<void*>(&CreateMutexW)},
+    {"kernel32.dll", "OpenThread", reinterpret_cast<void*>(&OpenThread)},
     {"kernel32.dll", "ConvertThreadToFiber", reinterpret_cast<void*>(&ConvertThreadToFiber)},
     {"kernel32.dll", "ConvertThreadToFiberEx", reinterpret_cast<void*>(&ConvertThreadToFiberEx)},
     {"kernel32.dll", "ConvertFiberToThread", reinterpret_cast<void*>(&ConvertFiberToThread)},
@@ -1017,6 +1054,8 @@ const Export kThreadExports[] = {
 const RegisterExports<sizeof(kThreadExports) / sizeof(kThreadExports[0])> gThreadExports(kThreadExports);
 
 }  // namespace
+
+void RegisterProgramMainThread() { SelfObject(); }
 
 std::shared_ptr<KernelObject> EventObjectOf(void* h) { return HandleAs<EventObject>(h); }
 void SignalEventObject(const std::shared_ptr<KernelObject>& event) {

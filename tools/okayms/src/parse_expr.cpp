@@ -44,6 +44,9 @@ bool Parser::init_list_temp(const Type& list_type, Node* out) {
         if (!expect(TRBrace, "'}'")) return false;
         const size_t n = items.empty() ? 1 : items.size();
         const std::string base = "__il" + std::to_string(tmp_count++) + "_";
+        // The elements are one array (the list's begin() and size() walk it): each is placed below the last, never in
+        // bytes another local gave back (Round 45).
+        ++place_contiguous_;
         for (size_t i = n; i-- > 0;) {
             Local e;
             e.name = base + std::to_string(i);
@@ -51,6 +54,7 @@ bool Parser::init_list_temp(const Type& list_type, Node* out) {
             e.type.is_const = false;
             place_local(cur_locals, e);
         }
+        --place_contiguous_;
         const bool has_dtor = obj_needs_dtor(elem);
         for (size_t i = 0; i < items.size(); ++i) {
             const std::string name = base + std::to_string(i);
@@ -902,6 +906,7 @@ bool Parser::parse_lambda(Node* out) {
     hidden.type.struct_id = sid;
     place_local(cur_locals, hidden);
     if (class_needs_dtor(structs[static_cast<size_t>(sid)])) stmt_temps.push_back(Temp{hidden.name, sid});
+    else stmt_storage_.push_back(hidden.name);  // its bytes are free after the statement (Round 45)
     if (cap_this) {
         Node target;
         target.kind = Node::Field;
@@ -2123,6 +2128,13 @@ bool Parser::parse_unary(Node* out) {
                         if (global.name == inner.text) bytes = size_of(global.type);
                     }
                 }
+            } else if (inner.kind == Node::Field && cur_class >= 0 &&
+                       structs[static_cast<size_t>(cur_class)].ref_arrays.count(inner.text) != 0) {
+                // sizeof of an array a lambda captured by reference: the array's size ([expr.prim.lambda.capture] 11:
+                // the name still means the captured entity; Round 45, shared/CrashContext.hpp's `Out o(b, sizeof(b))`
+                // in tests/test_crash_context.cpp gave 8, the size of the closure's pointer, and cut every line to 7
+                // characters).
+                bytes = size_of(structs[static_cast<size_t>(cur_class)].ref_arrays.at(inner.text));
             } else if (inner.kind == Node::StringLit) {
                 bytes = static_cast<int>(inner.text.size()) + 1;
             } else if (inner.kind == Node::IntLit) {
@@ -3201,6 +3213,15 @@ bool Parser::parse_unary(Node* out) {
                 }
             }
             if (!pad_func_defaults(name, &out->kids)) return false;
+            if (!local_visible(name) && bound_params_ == 0 && cur_class < 0 && open_structs.empty() && !declared_callee(name)) {
+                // A call must name a function declared before it ([basic.lookup.unqual] 1, [expr.call] 1; C's implicit
+                // declaration is not C++). Round 45: before, a function declared further down was called as if it had
+                // been declared with the call's argument types, and a reference parameter got the object's bytes. Not
+                // checked inside a class (cur_class, open_structs): a member's body and default arguments are read in the complete
+                // class ([class.mem] 7), where a member declared further down is found when the code is made.
+                error = "call of " + name + ", which is not declared before this point";
+                return false;
+            }
             for (const FuncDecl& known : funcs) {
                 if (known.name != name) continue;
                 std::vector<Type> source = known.params;

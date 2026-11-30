@@ -5,6 +5,7 @@
 #include <string>
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 
@@ -369,6 +370,95 @@ void BeginComboTests() {
     r.body = [&] { if (UI::BeginCombo("x", nullptr)) UI::EndCombo(); };
     r.Frames(3);
     CHECK(true);
+}
+
+// Round 9 (the Game view's device simulator in the real editor): a combo's list was as wide as its box, so a long row ran past its right
+// edge, and a list taller than the display ran off its bottom (and was pushed up over the menu bar) with no way to reach its last rows.
+void ComboFitTests() {
+    const char* kLong = "100% (one device pixel per screen pixel)";
+    {   // (a) a narrow box with a long row: the list is as wide as the row's label (and its gaps), and stays that wide frame after frame
+        Rig r; r.sim.W = 1000; bool open = false; UI::Rect rbox, rFit, rLong;
+        r.body = [&] {
+            UI::PushID(7); UI::SetNextItemWidth(80);
+            open = UI::BeginCombo("", "Fit");
+            rbox = UI::GetItemRect(); UI::PopID();
+            if (open) {
+                UI::Selectable("Fit", true); rFit = UI::GetItemRect();
+                UI::Selectable(kLong, false); rLong = UI::GetItemRect();
+                UI::EndCombo();
+            }
+        };
+        r.Frames(2);
+        r.Click(CenterX(rbox), CenterY(rbox)); r.Frames(3);
+        CHECK(open);
+        const float textW = UI::CalcTextSize(kLong).x;
+        CHECK(rbox.w < textW);                                          // (the box is narrower than the label)
+        CHECK(rLong.w >= textW + 6.0f);                                 // the row (the list's inside) holds the label and the gap before it
+        CHECK_NEAR(rFit.w, rLong.w, 1e-3);                               // every row is as wide as the list
+        CHECK(rLong.x + rLong.w <= 1000.0f);                             // inside the display
+        const float w0 = rLong.w;
+        r.Frames(5);
+        CHECK_NEAR(rLong.w, w0, 1e-3);                                   // no growing a little every frame
+        r.sim.W = 400; r.Frames(4);                                     // a display narrower than the label: as wide as the display allows
+        CHECK(rLong.w > 300.0f && rLong.x >= 0.0f && rLong.x + rLong.w <= 400.0f);
+    }
+    {   // (b) 200 rows in a 600-pixel-high display: the list stays inside the display under its box and scrolls with the wheel to the last row
+        Rig r; r.sim.H = 600; bool open = false; int picked = -1; UI::Rect rbox, rFirst, rLast;
+        r.body = [&] {
+            UI::PushID(8); UI::SetNextItemWidth(200);
+            open = UI::BeginCombo("", "row 0");
+            rbox = UI::GetItemRect(); UI::PopID();
+            if (open) {
+                for (int i = 0; i < 200; ++i) {
+                    char b[24]; std::snprintf(b, sizeof b, "row %d", i);
+                    if (UI::Selectable(b, false)) picked = i;
+                    if (i == 0) rFirst = UI::GetItemRect();
+                    if (i == 199) rLast = UI::GetItemRect();
+                }
+                UI::EndCombo();
+            }
+        };
+        r.Frames(2);
+        r.Click(CenterX(rbox), CenterY(rbox)); r.Frames(3);
+        CHECK(open);
+        CHECK(rFirst.y >= rbox.y + rbox.h - 1.0f);                       // under the box, not pushed up over it (or a menu bar)
+        CHECK(rLast.y + rLast.h > 600.0f);                               // (its rows reach past the display: it must scroll)
+        r.MoveTo(CenterX(rFirst), CenterY(rFirst) + 40.0f);
+        for (int i = 0; i < 60 && rLast.y + rLast.h > 600.0f; ++i) { r.sim.wheel = -3; r.Frame(); }
+        r.Frame();
+        CHECK(rLast.y + rLast.h <= 600.0f);                              // the wheel brings the last row into the display
+        CHECK(rLast.y >= rbox.y + rbox.h);                               // and it is still in the list's box, under the box
+        r.Click(CenterX(rLast), CenterY(rLast)); r.Frame();
+        CHECK(picked == 199);                                           // and it can be picked there
+        // the keyboard: Down walks the rows and the list scrolls with it (navReveal)
+        r.Tap(Key_Escape); r.Frame();
+        CHECK(!open);
+        r.Click(CenterX(rbox), CenterY(rbox)); r.Frames(2);             // open again (where it was scrolled to), and back to the top
+        r.MoveTo(CenterX(rbox), rbox.y + rbox.h + 40.0f); r.sim.wheel = 1000; r.Frame(); r.Frame();
+        CHECK(open && rFirst.y >= rbox.y + rbox.h - 1.0f && rLast.y > 600.0f);
+        r.sim.Hold(UI::KeyId_Up, true); r.Frame(); r.sim.Hold(UI::KeyId_Up, false); r.Frames(2);   // Up with no row focused: the last row
+        CHECK(rLast.y + rLast.h <= 600.0f && rLast.y >= rbox.y + rbox.h);   // the last row walked to is in view
+    }
+    {   // (c) a popup given a width (StyleVar_PopupWidth) and a modal given a size keep their widths with a long row in them
+        Rig r; UI::Rect rFixed, rModal; bool openFixed = false, openModal = false;
+        r.body = [&] {
+            if (openFixed) { UI::OpenPopup("fixed"); openFixed = false; }
+            UI::PushStyleVar(UI::StyleVar_PopupWidth, 150.0f);
+            if (UI::BeginPopup("fixed")) { UI::Selectable(kLong, false); rFixed = UI::GetItemRect(); UI::EndPopup(); }
+            UI::PopStyleVar();
+            if (openModal) { UI::OpenPopup("modal"); openModal = false; }
+            UI::SetNextWindowSize(UI::Vec2{300, 200});
+            if (UI::BeginPopupModal("modal")) { UI::Selectable(kLong, false); rModal = UI::GetItemRect(); UI::EndPopup(); }
+        };
+        openFixed = true; r.Frames(4);
+        const float fixedW = rFixed.w;
+        CHECK(fixedW > 0.0f && fixedW < 150.0f);                         // the pushed width is the popup's (less its padding)
+        openModal = true; r.Frames(4);
+        CHECK(rModal.w > 0.0f && rModal.w < 300.0f);                     // the size asked for is the modal's
+        const float modalW = rModal.w;
+        r.Frames(4);
+        CHECK_NEAR(rModal.w, modalW, 1e-3);
+    }
 }
 
 void TypedNumberTests() {
@@ -1126,6 +1216,7 @@ int main() {
     GroupTests();
     TreeTests();
     BeginComboTests();
+    ComboFitTests();
     TypedNumberTests();
     TypedSingleTests();
     TypedInputTests();

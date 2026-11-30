@@ -7,6 +7,9 @@
 #include <iterator>
 #include <string>
 #include <sys/wait.h>
+#include <unistd.h>
+
+#include "check.hpp"
 
 namespace okayms_test {
 
@@ -36,5 +39,31 @@ inline std::string OwnRunnerPath() {
     char real[PATH_MAX];
     return realpath("build/okay-winrun", real) ? std::string(real) : std::string();
 }
+
+// The start every okay-winrun test shares: prints the title; without MinGW prints "skipping" and returns false;
+// otherwise finds okay-winrun (a check), empties `dir` and returns true.
+inline bool StartWinrunTest(Tally& tally, const char* title, const std::string& dir, std::string& runner) {
+    std::printf("%s\n", title);
+    if (Shell("command -v x86_64-w64-mingw32-gcc >/dev/null") != 0) {
+        std::printf("skipping: MinGW is not installed\n");
+        return false;
+    }
+    runner = OwnRunnerPath();
+    tally.check(!runner.empty(), __FILE__, __LINE__, "okay-winrun was built");
+    Shell("rm -rf " + dir + " && mkdir -p " + dir);
+    return true;
+}
+
+// Starts Xvfb (with GLX) on a display number nobody uses (no X lock file), waits for its socket, and returns ":N".
+// Its process id goes to dir/xvfb.pid for StopXvfb.
+inline std::string StartXvfb(const std::string& dir, const std::string& geometry) {
+    int display = 91;
+    while (display < 120 && access(("/tmp/.X" + std::to_string(display) + "-lock").c_str(), F_OK) == 0) ++display;
+    const std::string disp = ":" + std::to_string(display);
+    Shell("Xvfb " + disp + " -screen 0 " + geometry + " +extension GLX +render >" + dir + "/xvfb.log 2>&1 & echo $! >" + dir + "/xvfb.pid");
+    for (int i = 0; i < 50 && access(("/tmp/.X11-unix/X" + std::to_string(display)).c_str(), F_OK) != 0; ++i) usleep(100000);
+    return disp;
+}
+inline void StopXvfb(const std::string& dir) { Shell("kill $(cat " + dir + "/xvfb.pid) 2>/dev/null"); }
 
 }  // namespace okayms_test

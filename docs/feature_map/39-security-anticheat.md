@@ -1,4 +1,4 @@
-# 39. Security & anti-cheat
+# 39. Security & anti-cheat (OkayGuard, OkayCrypto)
 
 A cross-cutting area: every place where the engine, launcher or backend defends itself against cheaters, forged data, unsafe
 paths or tampered files. It pulls together the anti-cheat in the network layer (details in 16.6), the five `shared/AntiCheat*`
@@ -8,10 +8,10 @@ safety and data obfuscation. It is big enough to stand alone (about 3,000 lines 
 hardening items are merged. The opt-in detection engine (39.12) was added afterwards. On 2026-11-26 the owner asked for all of it as one module, OkayAntiCheat: the audit and the plan in rounds are
 `docs/online/okay_anticheat.md`.
 
-## 39. Security & anti-cheat
+## 39. Security & anti-cheat (OkayGuard, OkayCrypto)
 
 ### 39.1 Server authority checks and gameplay validation
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** What the server refuses from a client: moving, despawning or writing something it doesn't own, spawning prefabs off a list, flooding SyncVars or RPCs, speed hacks, forged hit claims, and writing server-only variables. Opt-in per scene; a new Anti-Cheat Config starts safe.
 - **Parts:**
   - 39.1.1 Rules and kicks - `AntiCheat/AntiCheat` - `AntiCheatSettings`, the `.okayac` text format, refusal counts, kick after N in a minute, a rejoin cooldown that doubles up to an hour, budgets that survive a reconnect for 5 minutes
@@ -21,18 +21,19 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
   - 39.1.5 Unowned world objects - `AntiCheat/AntiCheat` - objects nobody owns belong to the server; "Players can claim it" opts in; refusals there are logged once and don't count as violations
   - 39.1.6 Kick filing - `Net/DedicatedServer` - `KickReporter` files `ac_reports` rows, nothing is banned automatically (16.5.4)
   - 39.1.7 Easy setup - `editor/AntiCheatSetup.hpp`, `editor/AntiCheatSetupUi.cpp` - three presets (Casual co-op, Competitive, Economy game), one-click Add Anti-Cheat (Add Component and the Network Manager), spawn list filled from the project's networked prefabs, and the Anti-cheat checklist (Inspector and Build Settings) with safe fix buttons
-  - 39.1.8 Bans, audit log and packet ceiling - `AntiCheat/AntiCheatLog`, `Net/NetworkManager` - `banFile` (a ban request or `banAfterKicks` kicks writes a ban; refused at the join, survives a restart, hand-editable), `auditLog` (local, players as a salted one-way tag), `maxPacketsPerSecond` (every packet type from a joined client counts); a dedicated server with the anti-cheat on keeps `okay_bans.txt` and `okay_anticheat_audit.log`
-- **Code:** `AntiCheat/AntiCheat`, `AntiCheat/AntiCheatLog`, `Components/AntiCheatConfig`, `Components/NetValidator`, `Net/NetworkManager`, `Net/DedicatedServer`
-- **API:** `BanList`, `AuditLog`, `.okayac` keys `banFile`, `auditLog`, `banAfterKicks`, `banHours`, `banOnRequest`, `maxPacketsPerSecond`, flags `--no-ban-file`, `--no-audit-log`, `AntiCheatSettings`, `NetworkManager::anticheat`, `SetCheatHandler`, `ClaimHit`, `ValidateHit`, `NetValidator`, scripts `net_anticheat`, `net_anticheat_load`, `net_violations`, `net_hit`, `net_budget`, server flags `--anticheat`, `--report-kicks`
+  - 39.1.8 Bans, audit log and packet ceiling - `AntiCheat/AntiCheatLog`, `Net/NetworkManager` - `banFile` (a ban request or `banAfterKicks` kicks writes a ban; refused at the join, survives a restart, hand-editable, read again within 2 s of a change), `auditLog` (local, players as a salted one-way tag), `maxPacketsPerSecond` (every packet type from a joined client counts); a dedicated server with the anti-cheat on keeps `okay_bans.txt` and `okay_anticheat_audit.log`
+  - 39.1.9 Account, address and device bans - `AntiCheat/AntiCheatLog`, `engine/include/okay/AntiCheat/BanMatch.hpp`, `engine/include/okay/AntiCheat/AntiCheatHardware.hpp`, `Net/NetworkManager`, `Net/DedicatedServer` - ban file kinds `u:` (account), `ip:` (an IPv4 or IPv6 address or CIDR range, for everyone; the tool's default is 7 days because addresses are shared) and `hw:` (a device id: three per-game salted HMAC-SHA256 hashes of machine id, system volume serial and CPU name, matched when the machine part or two of three parts agree); each ban has a reason, `by` and an end; the device id travels only in the sealed join; a banned player is told the kind, reason and end; `AddBan` / `RemoveBan` / `BanPeer` / `BanIdentsOf` for game code; `--ban` / `--unban` / `--bans` for admins; a ban made during play kicks
+- **Code:** `AntiCheat/AntiCheat`, `AntiCheat/AntiCheatLog`, `engine/include/okay/AntiCheat/BanMatch.hpp`, `Components/AntiCheatConfig`, `Components/NetValidator`, `Net/NetworkManager`, `Net/DedicatedServer`
+- **API:** `BanList`, `BanList::Check`, `BanQuery`, `NetworkManager::AddBan`, `RemoveBan`, `BanPeer`, `BanIdentsOf`, `deviceId`, `SetDefaultDeviceId`, `okayac::DeviceId`, `okay::banmatch`, server flags `--ban`, `--unban`, `--bans`, `--hours`, `--reason`, `--by`, `--ban-file`, `AuditLog`, `.okayac` keys `banFile`, `auditLog`, `banAfterKicks`, `banHours`, `banOnRequest`, `maxPacketsPerSecond`, flags `--no-ban-file`, `--no-audit-log`, `AntiCheatSettings`, `NetworkManager::anticheat`, `SetCheatHandler`, `ClaimHit`, `ValidateHit`, `NetValidator`, scripts `net_anticheat`, `net_anticheat_load`, `net_violations`, `net_hit`, `net_budget`, server flags `--anticheat`, `--report-kicks`
 - **Editor:** Inspector: Anti-Cheat Config (preset picker, checklist) and Net Validator; Add Component > Anti-Cheat (one click); Network Manager > Add Anti-Cheat; File > Build Settings > Anti-cheat checklist; File > Build Settings > Server page
 - **Docs:** `docs/online/anticheat.md`, `docs/online/anticheat.md` (P1, Network hardening, Bans and the audit log, Gameplay validation, Exporting), `docs/online/anticheat.md` (audit table), `docs/online/multiplayer.md`
-- **Tests:** `net_anticheat`, `net_anticheat_ph1`, `net_anticheat_ph4`, `net_anticheat_components`, `net_authority`, `net_lagcomp`, `anticheat_setup` (presets, checklist, export round trip), `anticheat_hard` (ban list, audit log, packet ceiling, identity binding, hostile-field fuzz)
+- **Tests:** `net_anticheat`, `net_anticheat_ph1`, `net_anticheat_ph4`, `net_anticheat_components`, `net_authority`, `net_lagcomp`, `anticheat_setup` (presets, checklist, export round trip), `anticheat_hard` (ban list, every ban kind, CIDR v4 / v6, fuzzy device match, the ban tool, a live server rereading the file, audit log, packet ceiling, identity binding, hostile-field fuzz), `anticheat_backend` (device ids: per game, no raw value sent)
 - **Status:** Works - one test file per plan phase; every item of the 2026-10-26 hardening audit is on main (#351 to #394 per `git log`)
 - **Open:** respawns are not replicated; checks only apply when `enabled`; defaults for scenes saved before the safe defaults keep encryption off; the easy-setup windows (presets, checklist) have unit tests but have not been run in the real editor; behavioural detection (speed over time, fly, accuracy, economy) is the opt-in detection engine in 39.12
 - **Related:** 16.6, 16.11, 39.2, 39.12
-- **Words:** anti-cheat, cheat, authority, allowlist, forged syncvar, hit claim, NetValidator, .okayac, violation, kick, speed hack, fire rate, ammo budget
+- **Words:** anti-cheat, cheat, authority, allowlist, forged syncvar, hit claim, NetValidator, .okayac, violation, kick, speed hack, fire rate, ammo budget, ban, ip ban, cidr, hardware ban, device ban, account ban, unban
 - **Seen as:** "forged syncvar", "rpc rejected", "hit rejected" in the log; players kicked for speed; clients can't spawn a prefab
-- **Ask me like:** "which messages does the anti-cheat refuse?", "allow clients to spawn only crates"
+- **Ask me like:** "which messages does the anti-cheat refuse?", "allow clients to spawn only crates", "ban this address range for a day", "ban a cheater's PC"
 
 ### 39.2 Transport security: encryption, replay protection, sealed join, host keys
 - **System:** Network Security - Encrypts game traffic, blocks replayed packets and gives players signed passes to join servers.
@@ -64,11 +65,11 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Parts:**
   - 39.3.1 Ticket format and verify - `Net/SessionTicket` - `okt1.<payload>.<signature>` (ed25519), `sub`, `aud`, `iat`, `exp` (at most 1 h, 60 s skew), optional `cnf` key binding; `SessionTicket::Sign` is for tests and tools only
   - 39.3.2 Server side policy - `AntiCheat/AntiCheat` - `ticketKey`, `ticketAudience` (required with a key), `ticketAnyAudience`; one connection per account (a second join replaces the first)
-  - 39.3.3 Edge function - `supabase/functions/session-ticket/index.ts` - checks login (`/auth/v1/user`), calls `ac_is_banned` with its own service key, answers 403 banned, 503 if the ban check fails, else a ticket with `OKAY_TICKET_TTL` (600 s default, 3600 max) and the service clock (`iat`); records the machine hash with `ac_note_device` (best effort)
+  - 39.3.3 Edge function - `supabase/functions/session-ticket/index.ts`, `supabase/functions/session-ticket/bans.ts` - checks login (`/auth/v1/user`), calls `ac_ban_check` (account, machine hash, fuzzy device parts, every address its proxies report; falls back to `ac_is_banned` without `anticheat_bans.sql`) with its own service key, answers 403 banned with the kind, reason and end, 503 if the ban check fails, else a ticket with `OKAY_TICKET_TTL` (600 s default, 3600 max) and the service clock (`iat`); records the machine hash with `ac_note_device` (best effort)
   - 39.3.4 Signing code - `supabase/functions/session-ticket/ticket.ts` - Web Crypto only; must match `SessionTicket::Verify` byte for byte
   - 39.3.5 Key maker and self-test - `supabase/functions/session-ticket/make_key.ts`, `supabase/functions/session-ticket/ticket_test.ts` - the owner runs `make_key.ts`; the seed is the private key and never goes in git, a build or chat
   - 39.3.6 Client request - `engine/include/okay/AntiCheat/AntiCheatBackend.hpp`, `engine/include/okay/AntiCheat/TicketClient.hpp`, `engine/include/okay/AntiCheat/TicketJoin.hpp` - the checked POST (`SessionTicket`) and `ParseTicket`; `Client::Acquire` (retries, 401 renew, banned is final, clock skew from `iat`, expiry, cache of unbound tickets); `Decide` (`mode off/optional/required`, `okay_tickets.cfg`); `NetworkManager::SetJoinGate` runs it before every `StartClient` / `JoinViaRelay`; the player installs it and the launcher checks before it starts a game to join
-- **Code:** `Net/SessionTicket`, `supabase/functions/session-ticket/index.ts`, `supabase/functions/session-ticket/ticket.ts`, `supabase/functions/session-ticket/make_key.ts`, `supabase/functions/session-ticket/ticket_test.ts`, `engine/include/okay/AntiCheat/AntiCheatBackend.hpp`, `engine/include/okay/AntiCheat/TicketClient.hpp`, `engine/include/okay/AntiCheat/TicketJoin.hpp`
+- **Code:** `Net/SessionTicket`, `supabase/functions/session-ticket/index.ts`, `supabase/functions/session-ticket/ticket.ts`, `supabase/functions/session-ticket/bans.ts`, `supabase/functions/session-ticket/make_key.ts`, `supabase/functions/session-ticket/ticket_test.ts`, `engine/include/okay/AntiCheat/AntiCheatBackend.hpp`, `engine/include/okay/AntiCheat/TicketClient.hpp`, `engine/include/okay/AntiCheat/TicketJoin.hpp`
 - **API:** `SessionTicket::Verify`, `NetworkManager::SetAuthToken`, `TicketBinding`, `SetJoinGate`, `LastJoinRefusal`, `okayac::ticket::Client`, `Decide`, `okay_tickets.cfg`, `.okayac` keys `ticketKey`, `ticketAudience`, `ticketAnyAudience`, env `OKAY_TICKET_SEED`, `OKAY_TICKET_PUBLIC_KEY`, `OKAY_TICKET_TTL`
 - **Editor:** none
 - **Docs:** `docs/online/anticheat.md` (P2: session tickets, The ticket service)
@@ -81,7 +82,7 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Ask me like:** "set up the ticket service", "why can't I join a ticket server?"
 
 ### 39.4 Client integrity: signed manifest and launch check
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** Builds carry `Data/manifest.json` listing every shipped file's size and SHA-256, signed with ed25519 when the owner has a key. The launcher and the player check the install against it before a game starts. Off by default; Report logs, Enforce refuses.
 - **Parts:**
   - 39.4.1 Manifest writer - `engine/include/okay/AntiCheat/AntiCheatIntegrity.hpp` - `WriteBuildManifest` (called by the editor's Build Game), `SignIntegrity`, `LoadSigningKey` from `OKAY_AC_SIGNING_KEY_FILE` or `OKAY_AC_SIGNING_KEY`
@@ -104,7 +105,7 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Ask me like:** "sign my build and enforce the check in the launcher", "why does the launcher refuse my modded game?"
 
 ### 39.5 Runtime checks and the clock heartbeat
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** Checks that run while a game plays on Windows: a debugger, an unknown loaded module, and a game clock that runs fast or slow (speed hacks). The decision logic is plain code tested everywhere; the probes are Windows-only.
 - **Parts:**
   - 39.5.1 Debugger check - `engine/include/okay/AntiCheat/AntiCheatChecks.hpp` - `IsDebuggerPresent` and `CheckRemoteDebuggerPresent` every 5 s
@@ -125,7 +126,7 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Ask me like:** "why was RTSS flagged?", "turn on the server clock check"
 
 ### 39.6 Reports, bans, appeals and the hardware hash
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** The human side of anti-cheat: players report cheaters, games report what their checks found, admins ban an account or a machine, players see and appeal their bans. Everything is enforced by Supabase row-level security and logged to `admin_log`.
 - **Parts:**
   - 39.6.1 Backend calls - `engine/include/okay/AntiCheat/AntiCheatBackend.hpp` - every call is built as a `Request` and its answer parsed by a plain function, so both are unit tested without a server
@@ -133,21 +134,22 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
   - 39.6.3 Hardware hash - `engine/include/okay/AntiCheat/AntiCheatHardware.hpp` - HMAC-SHA256 of machine id, volume serial and CPU brand with a salt (`OKAY_AC_HW_SALT`); no machine id means no hash, so such a player is banned by account only
   - 39.6.4 Launcher admin pages - `launcher/main.cpp` (L12335-12860) - Admin > Anti-cheat: Reports, Bans (Ban, Unban with a reason), Appeals (Accept, Reject with a note)
   - 39.6.5 Player side - `launcher/main.cpp` (L12724-12860) - ban banner on every page, Appeal box, Report cheating in a chat's menu; a game with anti-cheat on files one `client_check` report per run
-  - 39.6.6 Local SQL test - `tests/scripts/test_anticheat_sql.sh`, `tests/sql/test_anticheat.sql`, `tests/sql/supabase_stub.sql` - runs `anticheat.sql` on a throwaway local Postgres with a stand-in for Supabase's `auth` schema; never point it at a live database
-- **Code:** `engine/include/okay/AntiCheat/AntiCheatBackend.hpp`, `engine/include/okay/AntiCheat/AntiCheatHardware.hpp`, `docs/sql/anticheat.sql`, `launcher/main.cpp`, `tests/scripts/test_anticheat_sql.sh`, `tests/sql/test_anticheat.sql`, `tests/sql/supabase_stub.sql`
+  - 39.6.6 Local SQL test - `tests/scripts/test_anticheat_sql.sh`, `tests/sql/test_anticheat.sql`, `tests/sql/test_anticheat_bans.sql`, `tests/sql/supabase_stub.sql` - runs `anticheat.sql` and `anticheat_bans.sql` on a throwaway local Postgres with a stand-in for Supabase's `auth` schema; never point it at a live database
+  - 39.6.7 Address and device-part bans - `docs/sql/anticheat_bans.sql` - `ac_ip_bans` (CIDR, IPv4 and IPv6, 7 days by default, admins only by row-level security, audited), `ac_bans.hw_parts` and `ac_device_match` (fuzzy), `ac_ban_check` (kind, reason, end) for the ticket function; the owner runs it after `anticheat.sql`
+- **Code:** `engine/include/okay/AntiCheat/AntiCheatBackend.hpp`, `engine/include/okay/AntiCheat/AntiCheatHardware.hpp`, `docs/sql/anticheat.sql`, `docs/sql/anticheat_bans.sql`, `launcher/main.cpp`, `tests/scripts/test_anticheat_sql.sh`, `tests/sql/test_anticheat.sql`, `tests/sql/supabase_stub.sql`
 - **API:** `okayac::backend::Request`, `okayac::HardwareHash`, SQL `ac_is_banned`, `ac_my_bans`, `ac_file_appeal`, `ac_purge_old`, env `OKAY_SQL_TEST_PGHOST`, demo hooks `OKAY_UI_DEMO_ACVIEW`, `OKAY_UI_DEMO_ACBAN`
 - **Editor:** none (launcher: Admin > Anti-cheat, ban banner, Report cheating...)
 - **Docs:** `docs/online/anticheat.md` (The backend, In the launcher, Hardware hash, Retention, Setting it up)
-- **Tests:** `anticheat_backend`, `anticheat_sql` (77 checks incl. audit, rate limits, spam guards, evasion; CI job `sql-tests` runs it against a Postgres service container)
+- **Tests:** `anticheat_backend`, `anticheat_sql` (83 checks incl. audit, rate limits, spam guards, evasion, plus 25 for `anticheat_bans.sql`; CI job `sql-tests` runs it against a Postgres service container), `bans_test.ts` (Node 22, CI job `ticket-and-script-tests`)
 - **Status:** Works - request and parse code is tested; the SQL is tested on a local Postgres (run here against Postgres 16) and, once the new `sql-tests` job has run on GitHub, in CI
-- **Open:** the `sql-tests` CI job is new and has not run on a GitHub runner yet; the SQL has not been run on a real Supabase project (the stand-in is `tests/sql/supabase_stub.sql`); device links work only for players who send the hash and a new machine is a new identity, so evasion resistance is partial by nature; limits live in the database, so a game server calling PostgREST directly shares them; the launcher admin and appeal UI still has no automated test and the admin pages do not yet call `ac_linked_accounts` / `ac_ban_with_devices` (SQL only); a "server_check" report kind is a one-word SQL change waiting on the owner (ROADMAP)
+- **Open:** the `sql-tests` CI job is new and has not run on a GitHub runner yet; the SQL has not been run on a real Supabase project (the stand-in is `tests/sql/supabase_stub.sql`); device links work only for players who send the hash and a new machine is a new identity, so evasion resistance is partial by nature; limits live in the database, so a game server calling PostgREST directly shares them; `anticheat_bans.sql` (address and device-part bans) has not been run on Supabase (the owner's step) and the launcher has no form for address or device-part bans yet (SQL editor or the server's `--ban`); the launcher admin and appeal UI still has no automated test and the admin pages do not yet call `ac_linked_accounts` / `ac_ban_with_devices` (SQL only); a "server_check" report kind is a one-word SQL change waiting on the owner (ROADMAP)
 - **Related:** 17.9, 39.3, 16.5.4, 41.6
 - **Words:** report, ban, unban, appeal, ac_reports, ac_bans, hardware hash, hw_hash, machine ban, admin_log, ban banner, Report cheating, retention
 - **Seen as:** a ban banner on the launcher with an Appeal button; a new account on the same PC still banned; reports never appear for admins
 - **Ask me like:** "ban this machine for a week", "what does an appeal look like for an admin?"
 
 ### 39.7 Trusted keys and signing keys at build time
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** How public keys get into binaries and how private ones stay out. The launcher is built with the owner's trusted public keys; the editor signs with a private key from the environment; the CMake check refuses a malformed key list.
 - **Parts:**
   - 39.7.1 Key list check - `cmake/OkayAntiCheatKeys.cmake` - `okay_ac_check_trusted_keys()` needs exactly 64 hex digits per key, comma separated, no empty entries; a bad list stops the configure instead of building a program that trusts nothing
@@ -254,7 +256,7 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Ask me like:** "list the weak spots in the account code", "sign the updater with the anti-cheat key"
 
 ### 39.12 Detection engine: behavioural detectors, risk score, evidence export
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** An opt-in server-side layer that watches what clients claim over time (positions, aim, shots, counters, packets), keeps a decaying risk score per player and escalates through log, flag, rate-limit, shadow-restrict, kick and ban request. It uses only what the server saw and its own physics, so it cannot be patched out of a client; it cannot see anything the server never receives. Off unless `detect.enabled`.
 - **Parts:**
   - 39.12.1 Movement detectors - `AntiCheat/CheatDetect` - speed over 0.5 / 2 / 6 s windows plus a lag-tolerant travel budget, teleport, fly and hover (gravity violation), wall climb, no-clip (server linecast against static colliders), ghost movement (moving with no input), jump rate
@@ -282,10 +284,10 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Ask me like:** "turn on behavioural anti-cheat for my shooter", "why was this player flagged?", "export the evidence for a report", "what is the false-positive rate?"
 
 ### 39.13 Cheat simulator and hardening audit
-- **System:** OkayAntiCheat
+- **System:** OkayGuard
 - **What:** A self-test the owner can run: a server on the same machine with the anti-cheat on, and a rogue client made of raw packets that cheats on purpose (speed, teleport, NaN and huge numbers, a server-only variable, a message flood, a fake weapon, a perfectly timed button, a ban that survives a restart), next to a normal client that must be left alone. It prints what was caught, the ban list and the audit log it wrote. The audit of the 2026-10-26 hardening list and the server-side topics is `docs/online/anticheat.md`.
 - **Parts:**
-  - 39.13.1 The simulator - `AntiCheat/CheatSim` - `RunCheatSim`, eight steps, a fresh server each, the rogue is raw UDP, the normal client is a real `NetworkManager`; plain (not encrypted) packets
+  - 39.13.1 The simulator - `AntiCheat/CheatSim` - `RunCheatSim`, nine steps, a fresh server each, the rogue is raw UDP, the normal client is a real `NetworkManager`; plain (not encrypted) packets, except the `bans` step (account, address-range and device bans through sealed joins of real clients)
   - 39.13.2 Where to run it - `Net/DedicatedServer`, `player/main.cpp` - `OkaySpacePlayer.exe --server --cheat-sim [--log FILE]`, `--cheat-sim-only LIST`, env `OKAY_CHEAT_SIM`; needs no game, window or scene; exit code 0 when everything was caught
   - 39.13.3 Status table - `docs/online/anticheat.md` - every audit item and topic with its status and proof
 - **Code:** `AntiCheat/CheatSim`, `Net/DedicatedServer`, `player/main.cpp`
@@ -294,8 +296,30 @@ hardening items are merged. The opt-in detection engine (39.12) was added afterw
 - **Docs:** `docs/online/anticheat.md` (The cheat simulator), `docs/online/anticheat.md`, `docs/try_it.md`
 - **Tests:** `anticheat_hard` (runs all eight steps and checks the files)
 - **Status:** Partial - works headless on Linux over loopback; never run on Windows or a real network
-- **Open:** the `macro` step feeds the detector directly (a real macro needs a player pawn); the packets are not encrypted, so the encryption path is not exercised; the thresholds of the new checks are tuned only on the simulator
+- **Open:** the cheating steps' packets are not encrypted, so the encryption path is exercised only by the `bans` step's sealed joins; the thresholds of the new checks are tuned only on the simulator
 - **Related:** 39.1, 39.12, 16.5
 - **Words:** cheat simulator, rogue client, self-test, --cheat-sim, OKAY_CHEAT_SIM, ban list, audit log, hardening audit, try it
 - **Seen as:** lines marked CAUGHT or MISSED in a log; `Result: 8 of 8 cheats caught`
 - **Ask me like:** "how do I see the anti-cheat catch a cheater?", "which hardening items are done?"
+
+### 39.14 Rules database, client detectors, enforcement levels and evidence log
+- **System:** OkayGuard
+- **What:** A signed rule pack (data, not code) that can be updated without rebuilding the game, user-mode client detectors driven by it (memory handles held by other programs, the game's own code patched in memory, injected code, files changed at run time, listed drivers), a server-side recorded-macro check, per-rule and per-game enforcement levels (log, warn, block, disconnect, ban) with false-positive protection (client findings never ban, developer tools only warn, repeats and cooldowns, bans only temporary and only on two server rules, developer mode), and a hash-chained evidence log stored locally and in OkayBackend.
+- **Parts:**
+  - 39.14.1 Rule packs - `engine/include/okay/AntiCheat/RulePack.hpp`, `tools/okayac-rules/main.cpp` - `okayac-rules/1` text format, Ed25519 signature through `okayac::ed25519` (libsodium in releases), rule keys built in with `-DOKAY_AC_RULES_KEYS` (dev builds: `OKAY_AC_RULES_KEY`), `RulePackStore` keeps the last good pack and refuses older versions, built-in rules for every detector and `srv.<kind>` for the server's detectors, the `okayac-rules` build / sign / verify tool
+  - 39.14.2 Client detectors - `engine/include/okay/AntiCheat/ClientDetectors.hpp` - `CheckProcessAccess`, `CodeIntegrity` (PE sections with relocations on Windows, r-x mappings on Linux), `CheckInjectedModules`, `CheckExecPrivate`, `CheckThreads`, `FileRecheck`, `CheckDrivers`, `SystemClientProbes`, `ClientScanner`; findings carry a rule id and minimal evidence only
+  - 39.14.3 Enforcement - `engine/include/okay/AntiCheat/Enforcement.hpp`, `Net/NetworkManagerEnforce.cpp` - `EnforcementPolicy::Decide`, `.okayac` `enforce.*` keys, client findings on `__ac/sig`, warnings on `__ac/warn` (a toast in the player), block = refused at the next join, disconnect = kick, ban = a temporary ban on the server's list (24 h at most)
+  - 39.14.4 Evidence log - `engine/include/okay/AntiCheat/IncidentLog.hpp`, `docs/sql/anticheat_incidents.sql` - one hash-chained (optionally HMAC-signed) record per decision, size caps, rotation, retention; `ac_incidents` table (report servers insert, admins read, 90-day purge)
+  - 39.14.5 Server validation - `AntiCheat/CheatDetect` - `macro_pattern` (a replayed recording of several buttons), `detect.economy <key> <rate> <maxStep>`; behaviour thresholds can come from the rule pack
+  - 39.14.6 The player - `player/main.cpp` - loads the cached, shipped (`Data/anticheat_rules.okayacrules`) or fetched (`releases/anticheat/rules/<game>.okayacrules`) pack, runs the scanner, logs findings in `anticheat.log` and sends them to the match's server
+- **Code:** `AntiCheat/RulePack`, `AntiCheat/ClientDetectors`, `AntiCheat/Enforcement`, `AntiCheat/IncidentLog`, `AntiCheat/CheatDetect`, `Net/NetworkManagerEnforce.cpp`, `tools/okayac-rules/main.cpp`
+- **API:** `okayac::RulePack`, `ParseRulePack`, `SignRulePack`, `VerifyRulePack`, `RulePackStore`, `RuleKeys`, `BuiltInRules`, `okayac::ClientScanner`, `SystemClientProbes`, `okayac::EnforcementPolicy`, `EnforcementConfig`, `okayac::IncidentLog`, `NetworkManager::ReportAntiCheatSignal`, `SetAntiCheatDecisionHandler`, `SetAntiCheatRuleKeys`, `SetAntiCheatIncidentSink`, `AntiCheatWarning`, `.okayac` keys `enforce.*`, `rulePack`, `incidentLog`, `incidentDays`, `detect.macroPatternRepeats`, CMake `OKAY_AC_RULES_KEYS`, env `OKAY_AC_RULES_KEY`, `OKAY_AC_RULES_SIGNING_KEY`, `OKAY_AC_INCIDENT_KEY`, `OKAY_AC_NO_RULES_FETCH`
+- **Editor:** none yet (the settings are `.okayac` keys; the Build Settings section is round 8, Claude 3's lane)
+- **Docs:** `docs/online/okay_anticheat.md` (section 12), `docs/online/anticheat_rules_example.txt`, `docs/try_it/ac-detect-okayac-rules-detectors-enforcement.md`
+- **Tests:** `anticheat_rules`, `anticheat_detectors`, `anticheat_rules_tool`, `anticheat_hard` (the simulator's six new steps), `anticheat_sql` (evidence-log checks), `anticheat_deps` (the engine-independent core)
+- **Status:** Partial - built and tested on Linux (real probes against the test process); the Windows probes are compile-checked with MinGW only, never run on Windows
+- **Open:** Windows probes unverified; newer Windows 11 hides handle owners from programs without admin rights (the handle detector then says nothing); no thread-start or driver detection on Linux; no Build Settings section; the C SDK does not expose the detectors yet; signing key and rule keys are owner steps
+- **Related:** 39.1, 39.4, 39.5, 39.12, 39.13
+- **Words:** rule pack, detection rules, signed rules, remote update, rollback, handle, memory patch, code injection, exec memory, driver, macro, enforcement level, warn, block, disconnect, temporary ban, dev tool, developer mode, evidence log, incident
+- **Seen as:** `[anti-cheat] rules: accepted version N` and `[anti-cheat] finding: <rule> ...` in `anticheat.log`; `enforce who=<tag> rule=...` in the server audit log; `okay_anticheat_incidents.log` next to a dedicated server
+- **Ask me like:** "add a new cheat to the detection rules without a rebuild", "warn instead of kicking for debuggers", "what does the anti-cheat collect?"

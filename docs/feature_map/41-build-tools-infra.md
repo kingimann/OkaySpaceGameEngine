@@ -1,11 +1,11 @@
-# 41. Build, tools & infrastructure
+# 41. Build, tools & infrastructure (OkayBuild, OkayCC, OkayMS, OkayLink, OkayCLI, OkayAutomate, OkayBackend)
 
 The plumbing around the engine: CMake (root, engine and per-program files, the `cmake/` modules and the MinGW toolchain), the
 scripts and developer tools, the deploy kits for the relay, the Supabase Edge function and SQL schema, the Steam upload kit,
 the two GitHub workflows, versioning and the pinned dependencies. What a release does for a player is area 18; this page is
 where the files live and how they are wired. Nobody is touching it now apart from the 2.852.0 release PR (#588, draft); 2.851.0 is live.
 
-## 41. Build, tools & infrastructure
+## 41. Build, tools & infrastructure (OkayBuild, OkayCC, OkayMS, OkayLink, OkayCLI, OkayAutomate, OkayBackend)
 
 ### 41.1 CMake project layout and options
 - **System:** Build System - Builds every program from the source code: the CMake project, build scripts, small generator tools and pinned dependency versions.
@@ -290,7 +290,7 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 
 ### 41.14 okay command line (with Git underneath)
 - **System:** Okay Command Line - One command-line program, `okay` (`okay.exe`), that makes, opens, plays, builds and tests projects and saves their history with the person's own Git.
-  Home: `tools/okay-cli/`. Entry: `tools/okay-cli/Cli.cpp`. Also called: Okay CLI, okay, okay.exe, okay_cli, okay vc, command line, CLI, OKAY_BUILD_CLI, Command Line panel, CommandLinePanel, okay_cli_panel, CommandJob.
+  Home: `tools/okay-cli/`. Entry: `tools/okay-cli/Cli.cpp`. Also called: OkayCLI, Okay CLI, okay, okay.exe, okay_cli, okay vc, command line, CLI, OKAY_BUILD_CLI, Command Line panel, CommandLinePanel, okay_cli_panel, CommandJob.
 - **What:** A command line for the engine: `okay new`, `open`, `play`, `run`, `build`, `test`, `info`, `doctor`, `help`, and `okay vc` (init, clone, status, save, resolve, history, undo, branch, switch, sync, remote, who) on top of the installed `git` program. It wraps what exists (project creation, the editor's flags, the player, okay_run, Build Game, SceneMerge, SceneDiff) instead of copying it. Messages are short plain sentences.
 - **Parts:**
   - 41.14.1 Commands and help - `tools/okay-cli/Cli.cpp` - one table of commands and their help; `okay::CommandLine` parses each command; `--project FOLDER` before the command (never taken from after it); the project is found upward from the current folder (`project.okayproj`, else `Assets/`)
@@ -317,7 +317,7 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 
 ### 41.15 Engine automation commands and the MCP server
 - **System:** Automation Commands - One list of commands that scripts, tests and AI helpers use to drive the engine and the editor (scenes, objects, undo, Play, modeling, assets, builds), also offered to AI tools by `okay mcp`.
-  Home: `engine/include/okay/Automation/`, `engine/src/Automation/`. Entry: `engine/include/okay/Automation/Automation.hpp`. Doc: `docs/engine/automation.md`. Also called: Automation, automation API, ops, op.list, op.run, operators, script.run, run a script, automation_call, Connect to Claude, MCP server, Model Context Protocol, okay mcp, okay automation, JSON-RPC, tools/list, tools/call, Automation Link, editor link, EditorHost, LinkServer, McpServer, OKAY_AUTOMATION_LINK_FILE.
+  Home: `engine/include/okay/Automation/`, `engine/src/Automation/`. Entry: `engine/include/okay/Automation/Automation.hpp`. Doc: `docs/engine/automation.md`. Also called: OkayAutomate, Automation, automation API, ops, op.list, op.run, operators, script.run, run a script, automation_call, Connect to Claude, MCP server, Model Context Protocol, okay mcp, okay automation, JSON-RPC, tools/list, tools/call, Automation Link, editor link, EditorHost, LinkServer, McpServer, OKAY_AUTOMATION_LINK_FILE.
 - **What:** Every command has a name (`scene.hierarchy`), a plain summary, a parameter schema (JSON Schema for MCP), a result shape, error codes and flags, and calls the system that already does the work. Edits are one step of the editor's own Undo history. `okay mcp` serves the table to an MCP client over stdio, headless or in front of a running editor (View > Automation Link); `okay automation list | describe | call | run | link` runs it from scripts.
 - **Parts:**
   - 41.15.1 The table - `Automation/Automation` - `Registry` (sorted by name; a name or MCP tool name used twice is refused), `Command`, `Param` types (string, number, integer, boolean, vec3, object, array, any; options and defaults), `Registry::Run` checks the parameters against the schema and refuses editor-only commands without the editor and edits while playing; every engine error and C++ exception becomes `{code, message, details}` (unknown_command with similar names, invalid_params, not_found, ambiguous, refused, unavailable, failed, internal); `Host::BeginEdit` / `EndEdit` bracket each Undoable command; `AddProvider` lets a system add its commands where its code lives
@@ -344,11 +344,11 @@ where the files live and how they are wired. Nobody is touching it now apart fro
 ### 41.16 Our own build tool and compilers (off, not used by the engine yet)
 - **System:**
   - Build Tool (okay-build) - Our own program that builds the engine from a build list, meant to replace CMake and Ninja one day. Code: `tools/okaybuild/`
-    Home: `tools/okaybuild/`. Entry: `tools/okaybuild/okay-build.cpp`. Doc: `docs/platform/own_build_plan.md`. Also called: okay-build, okaybuild, build.okay, own build tool, CMake replacement, Ninja replacement.
+    Home: `tools/okaybuild/`. Entry: `tools/okaybuild/okay-build.cpp`. Doc: `docs/platform/own_build_plan.md`. Also called: OkayBuild, okay-build, okaybuild, build.okay, own build tool, CMake replacement, Ninja replacement.
   - C and C++ Compiler (okay-cc) - Our own compiler that turns C and part of C++ into 64-bit PC programs, meant to replace GCC and Clang one day. Code: `tools/okaycc/`
-    Home: `tools/okaycc/`. Entry: `tools/okaycc/src/main.cpp`. Doc: `docs/platform/own_compiler_plan.md`. Also called: okay-cc, okaycc, own compiler, GCC replacement, Clang replacement.
+    Home: `tools/okaycc/`. Entry: `tools/okaycc/src/main.cpp`. Doc: `docs/platform/own_compiler_plan.md`. Also called: OkayCC, okay-cc, okaycc, own compiler, GCC replacement, Clang replacement.
   - Windows Compiler (okay-ms) - Our own compiler, linker and library tool that read the same options as Microsoft's tools and make Windows programs, meant to replace MSVC one day. Code: `tools/okayms/`
-    Home: `tools/okayms/`. Entry: `tools/okayms/cmd/okay-cl.cpp`. Doc: `docs/platform/own_msvc_plan.md`, `docs/platform/okaylink.md`. Also called: okay-ms, okayms, okay-cl, okay-link, OkayLink, okay-lib, MSVC replacement, own MSVC, own linker, link.exe replacement.
+    Home: `tools/okayms/`. Entry: `tools/okayms/cmd/okay-cl.cpp`. Doc: `docs/platform/own_msvc_plan.md`, `docs/platform/okaylink.md`. Also called: OkayMS, okay-ms, okayms, okay-cl, okay-link, OkayLink, okay-lib, MSVC replacement, own MSVC, own linker, link.exe replacement.
 - **What:** Three tools of our own, written from language standards, object-file and CPU manuals (CLAUDE.md rule 24a): a build tool, a C and C++ compiler, and a compiler, linker and librarian for Windows. They stay out of CMake, CI and releases, and nothing in the engine depends on them, until the owner says so.
 - **Parts:**
   - 41.16.1 Build tool - `tools/okaybuild/okay-build.cpp`, `tools/okaybuild/cmake_reader.hpp` - one program and one build list format (`build.okay`): plans the steps, rebuilds only what changed, caches compiles, runs steps in parallel, and reads CMake projects

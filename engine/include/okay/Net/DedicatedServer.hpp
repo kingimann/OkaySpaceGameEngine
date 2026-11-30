@@ -14,6 +14,7 @@
 //     Ctrl+C / SIGTERM (what container hosts send).
 // ---------------------------------------------------------------------------
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <functional>
 #include <map>
@@ -78,6 +79,18 @@ struct DedicatedServerOptions {
     /// machine, print what the anti-cheat caught, and exit (0 = everything caught, 1 = something missed).
     bool cheatSim = false;
     std::string cheatSimOnly;        ///< --cheat-sim-only speed,flood: run just these (see CheatSimOptions::only)
+    /// --cheat-sim-hold SECONDS: the cheat simulator's helper process (its "handle" step starts this program with it): do
+    /// nothing for that long, holding the memory handle it inherited, then exit. Not a server run.
+    int cheatSimHold = 0;
+    /// The ban tool (not a server run: change the ban file and exit; a running server picks the change up within a few
+    /// seconds and kicks anyone it now bans). --ban IDENT / --unban IDENT / --bans (list). IDENT is u:<account>,
+    /// ip:<address or CIDR range> (IPv4 or IPv6) or hw:<device id>; the server prints each joining player's three.
+    enum class BanTool { None, Ban, Unban, List } banTool = BanTool::None;
+    std::string banIdent;
+    double banHours = -1.0;          ///< --hours H (0 = until lifted); unset: 7 days for an address, else until lifted
+    std::string banReason = "banned by the server admin";   ///< --reason TEXT
+    std::string banBy = "admin";     ///< --by NAME (who made it)
+    std::string banFilePath;         ///< --ban-file FILE (default: the rules' banFile, else okay_bans.txt here)
 };
 
 /// What --report-kicks files: an ac_reports "player" row from the server's
@@ -100,6 +113,10 @@ public:
     bool includeIdentifiers = false;
     /// The evidence JSON File() would attach for `k` ("" = none).
     std::string EvidenceFor(const NetworkManager::AntiCheatKick& k) const;
+    /// Send any other request with this reporter's sender (OkayAntiCheat's evidence-log rows).
+    void Send(const std::string& path, const std::string& method, const std::string& body, const std::string& header) const {
+        if (m_send) m_send(path, method, body, header);
+    }
 private:
     std::string m_game;
     Sender m_send;
@@ -155,6 +172,9 @@ private:
 
 /// Run `scene` as a dedicated server until stopped. Returns a process exit code
 /// (0 = clean stop, 2 = couldn't open the port).
+/// The ban tool behind --ban / --unban / --bans: changes (or lists) the ban file, prints what it did to `out`, returns
+/// the exit code. RunDedicatedServer calls it when opts.banTool is set.
+int RunBanTool(const DedicatedServerOptions& opts, std::FILE* out);
 int RunDedicatedServer(Scene& scene, const DedicatedServerOptions& opts);
 /// Ask a running RunDedicatedServer loop to stop (also what SIGINT/SIGTERM do).
 void RequestDedicatedServerStop();

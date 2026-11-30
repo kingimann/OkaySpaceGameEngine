@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <windows.h>
 static int cmpstr(const void*a,const void*b){return strcmp(*(char**)a,*(char**)b);}
 int main(void){
   int r; _mkdir("wrtest"); errno=0; r=_mkdir("wrtest"); printf("mkdir again=%d errno=%d\n",r,errno);
@@ -27,9 +28,10 @@ int main(void){
   r=_access("wrtest/b.bin",0); printf("access=%d ",r); r=_access("wrtest/none",0); printf("%d\n",r);
   r=_chmod("wrtest/b.bin",_S_IREAD); printf("chmod=%d ",r); _stat64("wrtest/b.bin",&st); r=_access("wrtest/b.bin",2); printf("ro mode=%o w=%d ",st.st_mode,r); _chmod("wrtest/b.bin",_S_IREAD|_S_IWRITE); _stat64("wrtest/b.bin",&st); printf("rw mode=%o\n",st.st_mode);
   struct __finddata64_t fdat; char* names[16]; int cnt=0; intptr_t h=_findfirst64("wrtest\\*",&fdat);
-  if(h!=-1){ do { char line[400]; sprintf(line,"%s attr=%x size=%lld",fdat.name,fdat.attrib,(long long)fdat.size); names[cnt++]=strdup(line);} while(_findnext64(h,&fdat)==0); _findclose(h);}
+  if(h!=-1){ do { char line[400]; sprintf(line,"%s attr=%x size=%lld",fdat.name,fdat.attrib,(long long)fdat.size); names[cnt++]=strdup(line); errno=0; SetLastError(0);} while(_findnext64(h,&fdat)==0);
+    printf("findnext end errno=%d lasterror=%lu\n",errno,(unsigned long)GetLastError()); _findclose(h);}
   qsort(names,cnt,sizeof(char*),cmpstr); for(int i=0;i<cnt;i++) printf("find %s\n",names[i]);
-  errno=0; h=_findfirst64("wrtest\\*.zzz",&fdat); printf("find none=%lld errno=%d\n",(long long)h,errno);
+  errno=0; SetLastError(0); h=_findfirst64("wrtest\\*.zzz",&fdat); printf("find none=%lld errno=%d lasterror=%lu\n",(long long)h,errno,(unsigned long)GetLastError());
   r=rename("wrtest/a.txt","wrtest/c.txt"); printf("rename=%d ",r); f=fopen("wrtest/d.txt","w"); fclose(f); errno=0; r=rename("wrtest/c.txt","wrtest/d.txt"); printf("rename onto=%d errno=%d\n",r,errno);
   r=remove("wrtest/c.txt"); printf("remove=%d ",r); errno=0; r=remove("wrtest/c.txt"); printf("%d errno=%d\n",r,errno);
   remove("wrtest/d.txt"); remove("wrtest/b.bin"); r=_rmdir("wrtest"); printf("rmdir=%d ",r); errno=0; r=_rmdir("wrtest"); printf("%d errno=%d\n",r,errno);

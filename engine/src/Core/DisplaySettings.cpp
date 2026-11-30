@@ -16,6 +16,10 @@ bool g_vsyncRunOnly = false;   // SetVSyncForThisRun is in force: Save writes g_
 bool g_vsyncSaved = true;
 int  g_quality = 2;
 bool g_qualityChosen = false;
+bool g_qualityRunOnly = false;   // SetQualityForThisRun is in force: Save writes the saved level below, not g_quality
+int  g_qualitySaved = 2;
+bool g_qualitySavedChosen = false;
+int  g_detectedQuality = -1;     // the automatic pick for this PC (okay::hw::PickProfile), -1 = not given
 DisplayResolution g_resolution;       // 0 x 0 = none chosen
 DisplayResolution g_desktop;          // 0 x 0 = unknown
 std::vector<DisplayResolution> g_custom;   // the host's mode list (empty = use the standard one)
@@ -448,9 +452,10 @@ const char* DisplaySettings::QualityName(int quality) { return Preset(quality).n
 
 void DisplaySettings::SetQuality(int q) {
     q = ClampQuality(q);
-    const bool first = !g_qualityChosen;
+    const bool first = !g_qualityChosen, wasRunOnly = g_qualityRunOnly;
     g_qualityChosen = true;
-    if (g_quality == q && !first) return;
+    g_qualityRunOnly = false;   // the player's own choice: saved, and it ends a run-only level
+    if (g_quality == q && !first && !wasRunOnly) return;
     g_quality = q;
     ++g_generation;
     ApplyPreset(q);
@@ -471,7 +476,24 @@ void DisplaySettings::ApplyPreset(int quality) {
 }
 
 void DisplaySettings::ApplyQuality() {
-    if (g_qualityChosen) ApplyPreset(g_quality);
+    if (g_qualityChosen || g_qualityRunOnly) ApplyPreset(g_quality);
+}
+
+void DisplaySettings::SetQualityForThisRun(int q) {
+    q = ClampQuality(q);
+    if (!g_qualityRunOnly) { g_qualitySaved = g_quality; g_qualitySavedChosen = g_qualityChosen; g_qualityRunOnly = true; }
+    g_quality = q;
+    ++g_generation;   // applied like any change; Save keeps writing what the player saved (or nothing)
+    ApplyPreset(q);
+}
+bool DisplaySettings::QualityForThisRun() { return g_qualityRunOnly; }
+
+void DisplaySettings::SetDetectedQuality(int q) { g_detectedQuality = q < 0 ? -1 : ClampQuality(q); }
+int  DisplaySettings::DetectedQuality() { return g_detectedQuality; }
+std::string DisplaySettings::QualityOptionLabel(int quality) {
+    std::string s = QualityName(quality);
+    if (g_detectedQuality >= 0 && ClampQuality(quality) == g_detectedQuality) s += " (recommended)";
+    return s;
 }
 
 // ---- Persistence ------------------------------------------------------------------------
@@ -489,6 +511,7 @@ void DisplaySettings::Load() {
     if (haveMode) g_mode = mode;
     g_vsync = Prefs::GetInt("video.vsync", g_vsync ? 1 : 0) != 0;
     g_vsyncRunOnly = false;
+    g_qualityRunOnly = false;
     if (Prefs::Has("video.quality")) {
         g_quality = ClampQuality(Prefs::GetInt("video.quality", g_quality));
         g_qualityChosen = true;
@@ -517,7 +540,8 @@ void DisplaySettings::Save() {
     Prefs::SetInt("video.fullscreen", g_mode != WindowMode::Windowed ? 1 : 0);   // older readers
     Prefs::SetString("video.windowmode", ModeName(g_mode));
     Prefs::SetInt("video.vsync", (g_vsyncRunOnly ? g_vsyncSaved : g_vsync) ? 1 : 0);
-    if (g_qualityChosen) Prefs::SetInt("video.quality", g_quality);
+    if (g_qualityRunOnly) { if (g_qualitySavedChosen) Prefs::SetInt("video.quality", g_qualitySaved); }
+    else if (g_qualityChosen) Prefs::SetInt("video.quality", g_quality);
     if (g_resolution.Valid()) {
         Prefs::SetInt("video.width", g_resolution.width);
         Prefs::SetInt("video.height", g_resolution.height);
@@ -580,6 +604,10 @@ void DisplaySettings::ResetToDefaults() {
     g_vsyncRunOnly = false;
     g_quality = 2;
     g_qualityChosen = false;
+    g_qualityRunOnly = false;
+    g_qualitySaved = 2;
+    g_qualitySavedChosen = false;
+    g_detectedQuality = -1;
     g_resolution = DisplayResolution{};
     g_desktop = DisplayResolution{};
     g_custom.clear();

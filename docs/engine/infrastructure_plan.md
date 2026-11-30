@@ -49,7 +49,7 @@ the existing part. "Incomplete" = what the owner asked for that is not there.
 | 5 | IPC | **Partial.** Automation Link: loopback TCP, per-session token, one JSON-RPC line per message, used by `okay mcp` | Upgrade into a general IPC library | Yes (`test_automation`) | No named pipes, no shared memory, no events/subscriptions, no versioned binary framing, no reconnect; the launcher, script editor and visual-script programs do not talk to the editor at all |
 | 6 | Distributed compilation | **Partial (local only).** okay-build: graph, scheduler, pools, compiler cache, shared-folder cache, toolchain probe | Upgrade okay-build | Yes (`test_okaybuild`, ~3,000 lines) | No network workers, no worker auth, FNV-1a keys (not collision-safe), okay-build itself is not in CMake/CI |
 | 7 | Deterministic simulation | **Partial, strong pieces.** Fixed-step loop, PCG32 named RNG streams, deterministic physics core with a state hash, frame recorder, rollback netcode | Upgrade, plus a scene-wide contract | Yes (physics determinism, game loop, frame record, RNG) | No engine-wide state hash or snapshot, no replay file (feature map 46.x Planned), no written list of non-deterministic systems, `std::sin` etc. differ between C runtimes |
-| 8 | Hardware detection | **Scattered.** CPU count, RAM, one cpuid check (SHA-NI), RHI `Caps`, GPU-to-software fallback, Low/Medium/High presets, anti-cheat hardware hash | New common interface over existing pieces | Pieces: yes | No one interface, no ISA list, no GPU/VRAM enumeration, no auto profile, no storage/OS restriction info |
+| 8 | Hardware detection | **H1-H2 built (branch `claude2/infra-hw`, 2026-11-29).** One interface `okay::hw` ([hardware_detection.md](hardware_detection.md)): CPU and the instruction-set list, cores, memory, OS and restrictions, storage, GPUs / video memory / D3D levels, the renderer's caps; the automatic profile pick with `OKAY_QUALITY` and the saved level | New common interface over existing pieces (CPU count, RAM and the asset budget now read it) | Yes: `hardware` (Linux); Windows code compiled with MinGW only, never run | Run on Windows; H3 (apply the auto pick on first run, owner approval); H4 (systems choose their paths from it) |
 | 9 | Hot reload | **Partial.** AssetManager hot reload (used by textures only), OS folder watch in AssetDatabase, shader file recheck, script and visual-script `Reload()`, editor plugins reload on save | Upgrade | Textures, shaders, asset DB: yes | Models, sounds, materials; state kept across script reload; dependency propagation; rollback; "needs restart" flags |
 
 ## How the nine depend on each other
@@ -427,6 +427,12 @@ Risk: determinism breaks silently; the hash test on Windows CI is the only guard
 | RAM for the asset budget | `engine/src/Core/AssetManager.cpp` (`GlobalMemoryStatusEx`) | a second copy of the RAM query |
 
 ### Build
+
+Status (2026-11-29): **H1 and H2 built** on branch `claude2/infra-hw` and tested on Linux (`ctest -R hardware`); the
+Windows code is compiled with MinGW only and has not run. The interface is `okay::hw::Snapshot` / `okay::hw::Current()`
+(not `Capabilities`); see [hardware_detection.md](hardware_detection.md). Part of H3 landed with it: the pick itself,
+`OKAY_QUALITY` for one run, and the "(recommended)" label; applying the pick on a first run does not (it waits for the
+owner). H4 not started.
 
 | Round | What lands | Tests | How the owner tries it |
 |---|---|---|---|

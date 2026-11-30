@@ -57,6 +57,11 @@ then this file gets updated. Keep this file short and true.
    (`docs/FEATURE_MAP.md`, `docs/SYSTEMS.md`, `docs/feature_map/_index_*.md`, `docs/engine/code_index*`, `docs/try_it.md`;
    `.github/workflows/regen-docs.yml`): committing them made every other open PR conflict. If a branch changed one,
    `bash scripts/precheck.sh --restore-generated` puts main's copy back.
+5a. **Keep `STATUS.md` current.** (Owner, 2026-11-29: "your docs are very confusing as to what needs work ... make it more
+   simple and straight forward and keep it updated".) `STATUS.md` at the repo root is the one short page the owner reads:
+   what waits on the owner, what works, what is being built, what is not started, third-party code left, known problems.
+   Every PR that changes one of those updates its line and the "Last updated" line, in plain words, in the same PR.
+   Keep it under 200 lines; `scripts/check_status_page.py` (precheck and branch-lint) checks it.
 
 ## Pull requests and CI
 

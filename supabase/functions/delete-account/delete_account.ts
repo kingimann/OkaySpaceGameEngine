@@ -51,6 +51,8 @@ export const STEPS: Step[] = [
   { id: "matches.reporter", kind: "anonymise", table: "matches", filter: eq("reporter"), patch: { reporter: null } },
   // rows an admin/moderator created stay for the people they concern; only the link to the issuer goes
   { id: "ac_bans.banned_by", kind: "anonymise", table: "ac_bans", filter: eq("banned_by"), patch: { banned_by: null } },
+  // address bans (docs/sql/anticheat_bans.sql): the ban stays, the link to the admin who issued it goes
+  { id: "ac_ip_bans.banned_by", kind: "anonymise", table: "ac_ip_bans", filter: eq("banned_by"), patch: { banned_by: null } },
   { id: "ac_report_servers.added_by", kind: "anonymise", table: "ac_report_servers", filter: eq("added_by"), patch: { added_by: null } },
   { id: "chat_word_filter.added_by", kind: "anonymise", table: "chat_word_filter", filter: eq("added_by"), patch: { added_by: null } },
   { id: "forum_section_bans.banned_by", kind: "anonymise", table: "forum_section_bans", filter: eq("banned_by"), patch: { banned_by: null } },
@@ -116,6 +118,9 @@ export const STEPS: Step[] = [
   { id: "ac_devices", kind: "delete", table: "ac_devices", filter: eq("user_id") },
   { id: "ac_appeals", kind: "delete", table: "ac_appeals", filter: eq("user_id") },
   { id: "ac_report_servers", kind: "delete", table: "ac_report_servers", filter: eq("user_id") },
+  // a game server account's anti-cheat evidence log (docs/sql/anticheat_incidents.sql): server_user is not null and the
+  // foreign key cascades, so the rows would go with the auth user anyway; deleting them here says so in the step list
+  { id: "ac_incidents", kind: "delete", table: "ac_incidents", filter: eq("server_user") },
   { id: "profiles", kind: "delete", table: "profiles", filter: eq("id") },
 ];
 

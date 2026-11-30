@@ -6,14 +6,7 @@
  * Own simplifications: no text-mode translation (a '\n' is written as one byte, as with ios_base::binary; Microsoft's
  * C runtime writes "\r\n" in text mode), the path is given to CreateFileA as it is (the process's code page, not
  * UTF-8), and a file is shared for reading and writing while it is open. */
-__declspec(dllimport) void *CreateFileA(char *name, unsigned int access, unsigned int share, void *security,
-                                        unsigned int disposition, unsigned int flags, void *template_file);
-__declspec(dllimport) int ReadFile(void *file, void *buffer, unsigned int n, unsigned int *got, void *overlapped);
-__declspec(dllimport) int WriteFile(void *file, void *data, unsigned int n, unsigned int *wrote, void *overlapped);
-__declspec(dllimport) int SetFilePointerEx(void *file, long long distance, long long *position, unsigned int method);
-__declspec(dllimport) int CloseHandle(void *file);
-void *malloc(unsigned long long n);
-void free(void *p);
+#include "okayrt_files.h"
 
 /* ios_base::openmode bits as okay_iostream defines them. */
 #define OKAY_APP 1

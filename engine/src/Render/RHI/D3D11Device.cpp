@@ -42,6 +42,7 @@ const char* const kHlslPrelude =
 namespace okay {
 namespace rhi {
 std::unique_ptr<Device> CreateD3D11Device(void*) { return nullptr; }
+Caps QueryD3D11Caps(void*) { return Caps(); }
 TextureHandle WrapD3D11Texture(Device&, void*, const TextureDesc&) { return {}; }
 } // namespace rhi
 } // namespace okay
@@ -57,6 +58,7 @@ TextureHandle WrapD3D11Texture(Device&, void*, const TextureDesc&) { return {}; 
 #include <d3dcompiler.h>
 #endif
 
+#include <cstdio>
 #include <cstring>
 #include <unordered_map>
 #include <utility>
@@ -215,16 +217,7 @@ public:
     explicit D3D11Device(ID3D11Device* dev) : m_dev(dev) {
         m_dev->AddRef();
         m_dev->GetImmediateContext(&m_ctx);   // adds a reference
-        const D3D_FEATURE_LEVEL fl = m_dev->GetFeatureLevel();
-        m_caps.backend = Backend::D3D11;
-        m_caps.deviceName = fl >= D3D_FEATURE_LEVEL_11_0 ? "Direct3D 11 (feature level 11)" : "Direct3D 11 (feature level 10)";
-        m_caps.maxTextureSize = fl >= D3D_FEATURE_LEVEL_11_0 ? 16384 : 8192;
-        m_caps.floatRenderTargets = true;   // RGBA16F / RGBA32F targets are required from feature level 10
-        m_caps.depthTextures = true;
-        m_caps.indexU32 = true;
-        m_caps.drawBaseVertex = true;
-        m_caps.needsBarriers = false;       // the driver tracks hazards (it unbinds an SRV bound as a target)
-        m_caps.framesInFlight = 1;          // releasing a resource still in use is safe: the driver keeps it
+        m_caps = QueryD3D11Caps(m_dev);
     }
     ~D3D11Device() override {
         ReleaseAllDeferred();
@@ -672,6 +665,25 @@ bool D3D11Device::Submit(const CommandList& list) {
 }
 
 } // namespace
+
+Caps QueryD3D11Caps(void* d3d11Device) {
+    Caps c;
+    if (!d3d11Device) return c;
+    const D3D_FEATURE_LEVEL fl = static_cast<ID3D11Device*>(d3d11Device)->GetFeatureLevel();
+    c.backend = Backend::D3D11;
+    c.deviceName = fl >= D3D_FEATURE_LEVEL_11_0 ? "Direct3D 11 (feature level 11)" : "Direct3D 11 (feature level 10)";
+    char lv[32];
+    std::snprintf(lv, sizeof(lv), "feature level %d_%d", ((int)fl >> 12) & 0xF, ((int)fl >> 8) & 0xF);
+    c.version = lv;
+    c.maxTextureSize = fl >= D3D_FEATURE_LEVEL_11_0 ? 16384 : 8192;
+    c.floatRenderTargets = true;   // RGBA16F / RGBA32F targets are required from feature level 10
+    c.depthTextures = true;
+    c.indexU32 = true;
+    c.drawBaseVertex = true;
+    c.needsBarriers = false;       // the driver tracks hazards (it unbinds an SRV bound as a target)
+    c.framesInFlight = 1;          // releasing a resource still in use is safe: the driver keeps it
+    return c;
+}
 
 std::unique_ptr<Device> CreateD3D11Device(void* d3d11Device) {
     if (!d3d11Device) return nullptr;

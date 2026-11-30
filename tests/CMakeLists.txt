@@ -1712,6 +1712,11 @@ add_executable(test_display_settings test_display_settings.cpp)
 target_link_libraries(test_display_settings PRIVATE okay::engine)
 add_test(NAME display_settings COMMAND test_display_settings)
 
+# okay::hw: cpuid decoding, profile pick, overrides, fallbacks, real detection and its cost (docs/engine/hardware_detection.md)
+add_executable(test_hardware test_hardware.cpp)
+target_link_libraries(test_hardware PRIVATE okay::engine)
+add_test(NAME hardware COMMAND test_hardware)
+
 add_executable(test_char_anim test_char_anim.cpp)
 target_link_libraries(test_char_anim PRIVATE okay::engine)
 add_test(NAME char_anim COMMAND test_char_anim)
@@ -2884,6 +2889,22 @@ add_executable(test_anticheat_golden_engine test_anticheat_golden.cpp)
 target_link_libraries(test_anticheat_golden_engine PRIVATE okay::engine)   # libsodium when the build has it
 target_include_directories(test_anticheat_golden_engine PRIVATE ${CMAKE_SOURCE_DIR}/shared)
 add_test(NAME anticheat_golden_engine COMMAND test_anticheat_golden_engine)
+# OkayAntiCheat rules database, enforcement levels, evidence log and server validation (docs/online/okay_anticheat.md 12).
+add_executable(test_anticheat_rules test_anticheat_rules.cpp)
+target_link_libraries(test_anticheat_rules PRIVATE okay::engine)
+target_include_directories(test_anticheat_rules PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+add_test(NAME anticheat_rules COMMAND test_anticheat_rules)
+# OkayAntiCheat client detectors: made-up probe answers everywhere, the real probes against the test process on Linux.
+add_executable(test_anticheat_detectors test_anticheat_detectors.cpp)
+target_link_libraries(test_anticheat_detectors PRIVATE okay::engine)
+target_include_directories(test_anticheat_detectors PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+add_test(NAME anticheat_detectors COMMAND test_anticheat_detectors)
+# The rule-pack tool end to end with a throwaway test key (never a real one): build + sign, verify, refuse a changed pack.
+if(TARGET okayac-rules)
+    add_test(NAME anticheat_rules_tool COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:okayac-rules>
+             -DSRC=${CMAKE_SOURCE_DIR}/docs/online/anticheat_rules_example.txt -DWORK=${CMAKE_CURRENT_BINARY_DIR}/acrules_tool
+             -P ${CMAKE_CURRENT_SOURCE_DIR}/anticheat_rules_tool.cmake)
+endif()
 add_executable(test_anticheat_checks test_anticheat_checks.cpp)
 target_link_libraries(test_anticheat_checks PRIVATE okay::engine)
 target_include_directories(test_anticheat_checks PRIVATE ${CMAKE_SOURCE_DIR}/shared)
@@ -3264,6 +3285,13 @@ add_test(NAME input_keys_gamepad COMMAND test_input_keys_gamepad)
 add_executable(test_input_deep test_input_deep.cpp)
 target_link_libraries(test_input_deep PRIVATE okay::engine)
 add_test(NAME input_deep COMMAND test_input_deep)
+
+# OkayInput Driver seam (designed, not built; docs/engine/okayinput_driver.md): the protocol message layouts, every check
+# the future driver runs on a request (malformed messages, limits, access, a fuzz loop), and the VirtualPad unavailable
+# and fake backends. Header-only: no engine link.
+add_executable(test_okayinput_driver test_okayinput_driver.cpp)
+target_include_directories(test_okayinput_driver PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME okayinput_driver COMMAND test_okayinput_driver)
 
 # Per-frame input cost: 100 actions, 4 controllers (prints microseconds and allocations per frame; checks 0 allocations)
 add_executable(test_input_bench test_input_bench.cpp)

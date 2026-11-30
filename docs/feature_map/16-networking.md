@@ -1,4 +1,4 @@
-# 16. Networking & multiplayer
+# 16. Networking & multiplayer (OkayNetwork, OkayGuard, OkayCrypto)
 
 Everything that lets two or more players share a game: the UDP transport and its encryption, the host or dedicated
 server that stays in charge, snapshots, prediction, lag compensation, rooms, matchmaking, the server browser, the relay
@@ -7,14 +7,14 @@ for players behind home routers, voice, and the spawning of remote players. Abou
 cross-cutting page (39); here it appears only as the server-side part (16.6). Nobody is touching it right now; the
 networking pull requests (net plan 5a to 5e, anti-cheat phases 1 to 5, hardening items 1 to 14) are all on main.
 
-## 16. Networking & multiplayer
+## 16. Networking & multiplayer (OkayNetwork, OkayGuard, OkayCrypto)
 
 ### 16.1 Transport, sealed channels, packets
 - **System:**
   - Networking - Sends game state between players over the internet: packets, sync, prediction, remote calls and networked players. Code: `Net/UdpSocket`, `Net/Packet`, `Net/SecureChannel`, `Net/NetChannels`, `Net/NetTransport`, `Net/NetworkManager`
-    Home: `engine/include/okay/Net/`, `engine/src/Net/`. Entry: `engine/include/okay/Net/NetworkManager.hpp`. Also called: NetworkManager, multiplayer, netcode, replication, RPC, SyncVar.
+    Home: `engine/include/okay/Net/`, `engine/src/Net/`. Entry: `engine/include/okay/Net/NetworkManager.hpp`. Also called: OkayNetwork, NetworkManager, multiplayer, netcode, replication, RPC, SyncVar.
   - Cryptography - Locks network traffic so others cannot read or change it, and signs and checks files and accounts; libsodium stays the default until an outside review (CLAUDE.md rule 18). Code: `Crypto/Crypto`, `Crypto/Sha256`, `Net/NetCrypto`, `engine/src/Crypto/*.cpp`
-    Home: `engine/include/okay/Crypto/`, `engine/src/Crypto/`. Entry: `engine/include/okay/Crypto/Crypto.hpp`. Also called: okay::crypto, own crypto, OKAY_OWN_CRYPTO, libsodium, Sha256, ChaCha20, signing, hashing.
+    Home: `engine/include/okay/Crypto/`, `engine/src/Crypto/`. Entry: `engine/include/okay/Crypto/Crypto.hpp`. Also called: OkayCrypto, okay::crypto, own crypto, OKAY_OWN_CRYPTO, libsodium, Sha256, ChaCha20, signing, hashing.
 - **What:** The UDP layer under all multiplayer: sockets, byte packets that are split when large, authenticated encryption with libsodium (or, opt-in and unreviewed, our own okay::crypto), and two per-channel delivery modes on top of plain UDP (reliable ordered, and unreliable where only the newest counts).
 - **Parts:**
   - 16.1.1 UDP socket and endpoints - `Net/UdpSocket` - non-blocking UDP, an `Endpoint` (IPv4 address and port) that can key a table, wait-until-readable for the relay loop
@@ -127,8 +127,8 @@ networking pull requests (net plan 5a to 5e, anti-cheat phases 1 to 5, hardening
 - **Ask me like:** "start my game as a dedicated server with anti-cheat on", "list my server in the browser"
 
 ### 16.6 Anti-cheat (server side)
-- **System:** OkayAntiCheat - The server checks what players send, spots cheaters, and handles reports, evidence, bans and appeals; the game's own checks add evidence.
-  Home: `engine/include/okay/AntiCheat/`, `engine/src/AntiCheat/` (one library, okay_anticheat, made in engine/CMakeLists.txt). Entry: `engine/include/okay/AntiCheat/AntiCheat.hpp`. Doc: `docs/online/okay_anticheat.md`. Also called: Server Anti-Cheat, anti-cheat, AntiCheat, okayac, bans, cheat detection, client integrity, signed manifest, okay_anticheat.
+- **System:** OkayGuard - The server checks what players send, spots cheaters, and handles reports, evidence, bans and appeals; the game's own checks add evidence.
+  Home: `engine/include/okay/AntiCheat/`, `engine/src/AntiCheat/` (one library, okay_anticheat, made in engine/CMakeLists.txt). Entry: `engine/include/okay/AntiCheat/AntiCheat.hpp`. Doc: `docs/online/okay_anticheat.md`. Also called: OkayAntiCheat, Server Anti-Cheat, anti-cheat, AntiCheat, okayac, bans, cheat detection, client integrity, signed manifest, okay_anticheat.
 - **What:** The opt-in checks the server makes on everything a client sends: who may move or spawn what, SyncVar and RPC limits, hit claims, the clock heartbeat and join tickets. The full cross-cutting picture (client integrity, bans, keys) is area 39.
 - **Parts:**
   - 16.6.1 Rules, violations and kicks - `AntiCheat/AntiCheat` - `AntiCheatSettings` (parsed from `.okayac`), refusal counts, kick after N in a minute, rejoin cooldown that doubles up to an hour, budgets that survive a reconnect for 5 minutes

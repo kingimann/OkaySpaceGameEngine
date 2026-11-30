@@ -1,11 +1,11 @@
-# 10. Story & cinematics
+# 10. Story & cinematics (OkayGameplay)
 
 Timeline cutscenes, branching dialogue graphs, quests, global story variables and the built-in boxes that show them. Code is
 five components in `Components/` with their `.cpp` files in `engine/src/Components/` (about 2.8k lines) and two editor windows
 (Timeline, Dialogue and Quests). Docs: `docs/gameplay/cutscenes.md`, `docs/gameplay/dialogue_quests.md`. Merged in #574: a caption manager
 (`Core/Subtitles`, area 32.2) that the cutscene and dialogue code do not use yet. Camera rigs and dolly paths are area 4.8.
 
-## 10. Story & cinematics
+## 10. Story & cinematics (OkayGameplay)
 
 ### 10.1 Cutscene sequences and Sequence Player
 - **System:** Cutscenes - Timelines of camera shots, movement, animation, sound and events that play as a cutscene.

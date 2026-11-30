@@ -1,7 +1,7 @@
 # OkayLive: stream overlay games (plan)
 
 > **What this is:** The plan for OkayLive, so OkaySpace users can make small games that sit on top of a livestream and
-> that viewers play through chat and stream events. Internal record (rule 5). Nothing here is built yet.
+> that viewers play through chat and stream events. Internal record (rule 5). Round 1 is built; see section 7.
 >
 > **Status:** round 1 of 7 built (branch `claude2/okaylive-1`): events, simulator, command parser, cooldowns, viewer
 > table, hub; pure logic, tested on Linux, nothing a person can use yet. Owner approved the feature on 2026-11-29 ("yes").

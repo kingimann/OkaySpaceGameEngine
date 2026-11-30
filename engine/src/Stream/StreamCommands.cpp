@@ -74,7 +74,7 @@ const char* VerdictName(CommandVerdict v) {
     return "unknown";
 }
 
-// ---- token bucket --------------------------------------------------------------------------------------------------
+// Flood limiter (see TokenBucket in the header).
 
 void TokenBucket::Refill(double now) {
     if (tokens < 0.0) { tokens = burst; last = now; return; }

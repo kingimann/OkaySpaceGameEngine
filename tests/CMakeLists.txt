@@ -2421,6 +2421,12 @@ target_link_libraries(test_rig_sweep PRIVATE okay::engine)
 target_compile_definitions(test_rig_sweep PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME rig_sweep COMMAND test_rig_sweep)
 
+# OkayScript in a running scene: the whole language changes real engine state over frames, the engine's debugger stops in it,
+# hot reload keeps its state (docs/scripting/okayscript.md).
+add_executable(test_okayscript_engine_lang test_okayscript_engine_lang.cpp)
+target_link_libraries(test_okayscript_engine_lang PRIVATE okay::engine)
+add_test(NAME okayscript_engine_lang COMMAND test_okayscript_engine_lang)
+
 add_executable(test_starter_script test_starter_script.cpp)
 target_link_libraries(test_starter_script PRIVATE okay::engine)
 add_test(NAME starter_script COMMAND test_starter_script)

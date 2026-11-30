@@ -60,14 +60,16 @@ inline const char* StarterScriptSource(const std::string& lang) {
                "    {\n"
                "    }\n"
                "}\n";
-    return "// Runs once, before the first frame.\n"
-           "void Start()\n"
-           "{\n"
+    // OkayScript: the file's top-level variables are the Inspector settings, and the engine calls the OkayEngine API
+    // hooks on_start and on_update(dt) by name (docs/scripting/okayscript.md, docs/scripting/okay_api.md).
+    return "var speed = 1   // settings show in the Inspector\n"
+           "\n"
+           "// Runs once, before the first frame.\n"
+           "function on_start() {\n"
            "}\n"
            "\n"
-           "// Runs every frame.\n"
-           "void Update()\n"
-           "{\n"
+           "// Runs every frame; dt is the seconds since the last frame.\n"
+           "function on_update(dt) {\n"
            "}\n";
 }
 

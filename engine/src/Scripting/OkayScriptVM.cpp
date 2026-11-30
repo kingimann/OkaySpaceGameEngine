@@ -1,5 +1,7 @@
 #include "OkayScriptVMInternal.hpp"
 #include "okayscript/detail/Eval.ipp"   // the core's definitions, instantiated below for the engine's value
+#include "okay/Scripting/ScriptHotReload.hpp"
+#include <mutex>
 
 // The OkayScript language itself (parser, syntax tree, interpreter) is the engine-independent core in okayscript/.
 // This file instantiates it for vs::VsValue and adds what only the engine knows: scene names (Time.deltaTime,
@@ -500,12 +502,66 @@ void OkayScriptVM::Impl::RegisterBuiltins() {
         CheckSharedApis();
 }
 
+namespace {
+// OkayScript's hot reload carrier: the globals as every language carries them, then the runtime state only OkayScript
+// has (OkayScriptVM::CarryRuntimeStateFrom).
+void CarryOkayScriptState(IScriptVM& from, IScriptVM& to, HotReloadResult& r) {
+    hotreload::CarryGlobals(from, to, r);
+    auto* a = dynamic_cast<OkayScriptVM*>(&from);
+    auto* b = dynamic_cast<OkayScriptVM*>(&to);
+    if (a && b) b->CarryRuntimeStateFrom(*a, r);
+}
+} // namespace
+
+void OkayScriptVM::CarryRuntimeStateFrom(OkayScriptVM& old, HotReloadResult& r) {
+    Runtime& was = old.m_impl->rt;
+    Runtime& now = m_impl->rt;
+    auto sameKind = [](const Value& x, const Value& y) {
+        const char* a = hotreload::ValueKind(x);
+        const char* b = hotreload::ValueKind(y);
+        return std::strcmp(a, b) == 0 || std::strcmp(a, "null") == 0 || std::strcmp(b, "null") == 0;
+    };
+    // `static` variables: one copy per source text, so the new text has its own; take the old values over.
+    if (was.statics && now.statics && was.statics != now.statics)
+        for (const auto& kv : was.statics->vars) {
+            auto it = now.statics->vars.find(kv.first);
+            if (it == now.statics->vars.end() || !sameKind(kv.second, it->second)) { r.dropped.push_back("static " + kv.first); continue; }
+            it->second = kv.second;
+            r.kept.push_back("static " + kv.first);
+        }
+    // Class statics (Enemy.count): made on a class's first use; keep those whose class is still there.
+    for (const auto& kv : was.classStatics)
+        if (now.classes.count(kv.first)) { now.classStatics[kv.first] = kv.second; r.kept.push_back(kv.first + " (class statics)"); }
+    // `Event += Handler` listeners that name a function the new version still has.
+    for (const auto& sub : was.subs) {
+        auto m = sub.fn.AsMap();
+        const bool named = m && m->count("__fn");
+        const std::string fn = named ? (*m)["__fn"].AsString() : std::string();
+        if (named && now.functions.count(fn)) {
+            bool there = false;
+            for (const auto& s2 : now.subs) there = there || (s2.name == sub.name && okayscript::detail::SameListener(s2.fn, sub.fn));
+            if (!there) now.AddSub(sub.name, sub.fn);
+            r.kept.push_back(sub.name + " += " + fn);
+        } else {
+            r.dropped.push_back(sub.name + " listener" + (named ? " " + fn : std::string(" (a lambda)")));
+        }
+    }
+    if (!was.coroutines.empty()) r.dropped.push_back(std::to_string(was.coroutines.size()) + " running coroutine(s)");
+    if (!was.timers.empty()) r.dropped.push_back(std::to_string(was.timers.size()) + " timer(s)");
+    now.BumpGlobals();
+    now.BumpVars();
+}
+
 OkayScriptVM::OkayScriptVM() : m_impl(std::make_unique<Impl>()) {
+    static std::once_flag carrier;
+    std::call_once(carrier, [] { hotreload::RegisterStateCarrier("okayscript", CarryOkayScriptState); });
+    m_impl->debugBridge.rt = &m_impl->rt;
     m_impl->RegisterBuiltins();
 }
 OkayScriptVM::~OkayScriptVM() = default;
 
 bool OkayScriptVM::Load(const std::string& source, std::string* error) {
+    m_impl->debugBridge.Arm();
     try {
         m_impl->rt.StopCoroutines("");
         m_impl->rt.pendingDestroy.clear();
@@ -662,14 +718,16 @@ void CallFirst(Runtime& rt, std::initializer_list<const char*> names,
 
 void OkayScriptVM::CallStart() {
     if (!m_impl->loaded) return;
+    m_impl->debugBridge.Arm();
     std::vector<Value> none;
-    CallFirst(m_impl->rt, {"Awake", "awake"}, none, "Awake");   // Awake, then OnEnable, then Start
+    CallFirst(m_impl->rt, {"on_create", "Awake", "awake"}, none, "on_create");   // Awake, then OnEnable, then Start
     CallFirst(m_impl->rt, {"OnEnable", "on_enable"}, none, "OnEnable");
-    CallFirst(m_impl->rt, {"Start", "start"}, none, "Start");
+    CallFirst(m_impl->rt, {"on_start", "Start", "start"}, none, "on_start");   // on_*: the OkayEngine API hooks (docs/scripting/okay_api.md)
 }
 
 void OkayScriptVM::CallUpdate(float deltaTime) {
     if (!m_impl->loaded) return;
+    m_impl->debugBridge.Arm();
     if (m_impl->rt.host) m_impl->rt.host->deltaTime = deltaTime;
     std::vector<Value> args{Value{deltaTime}};
     // Bare mode: re-run the top-level statements every frame (they ARE the loop).
@@ -685,8 +743,8 @@ void OkayScriptVM::CallUpdate(float deltaTime) {
             catch (const std::exception& e) { Log::Error("OkayScript (bare): ", ErrorText(m_impl->rt, e)); }
         }
     }
-    CallFirst(m_impl->rt, {"Update", "update"}, args, "Update");
-    CallFirst(m_impl->rt, {"LateUpdate", "late_update"}, args, "LateUpdate");
+    CallFirst(m_impl->rt, {"on_update", "Update", "update"}, args, "on_update");
+    CallFirst(m_impl->rt, {"on_after_update", "LateUpdate", "late_update"}, args, "on_after_update");
     // Scheduled after()/every() callbacks tick even without an update().
     if (!m_impl->rt.timers.empty()) {
         try { m_impl->rt.TickTimers(deltaTime); }
@@ -831,6 +889,7 @@ bool OkayScriptVM::HasEvent(const std::string& function) const {
 vs::VsValue OkayScriptVM::CallEventArgs(const std::string& function, const std::vector<vs::VsValue>& given,
                                         std::string* error) {
     if (!m_impl->loaded) return {};
+    m_impl->debugBridge.Arm();
     std::vector<Value> all(given.begin(), given.end());
     const std::string fn = ResolveEventHandler(m_impl->rt.functions, function);
     vs::VsValue ret;

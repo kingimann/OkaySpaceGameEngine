@@ -59,6 +59,10 @@ jobs:
         if: always()
         run: python3 scripts/branch_lint.py binaries --base "$BASE" --head HEAD
 
+      - name: "The input core (okayinput/) includes no engine header (fatal)"
+        if: always()
+        run: python3 scripts/branch_lint.py okayinput
+
       - name: "Duplicate code: pasted blocks and new copies of shared helpers, every language (fatal)"
         if: always()
         run: python3 scripts/dup_lint.py check --base "$BASE" --head HEAD

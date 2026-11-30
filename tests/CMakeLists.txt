@@ -3340,9 +3340,9 @@ add_test(NAME input_keyboard_mouse COMMAND test_input_keyboard_mouse)
 
 # OkayInput Driver seam (designed, not built; docs/engine/okayinput_driver.md): the protocol message layouts, every check
 # the future driver runs on a request (malformed messages, limits, access, a fuzz loop), and the VirtualPad unavailable
-# and fake backends. Header-only: no engine link.
+# and fake backends. Header-only: no engine link (the headers live in the input core, okayinput/, since OkayInput stage 4).
 add_executable(test_okayinput_driver test_okayinput_driver.cpp)
-target_include_directories(test_okayinput_driver PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+target_link_libraries(test_okayinput_driver PRIVATE okay_input)
 add_test(NAME okayinput_driver COMMAND test_okayinput_driver)
 
 # Per-frame input cost: 100 actions, 4 controllers (prints microseconds and allocations per frame; checks 0 allocations)
@@ -4121,7 +4121,7 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
     set_tests_properties(bmp_writer PROPERTIES TIMEOUT 60)
 
     add_executable(test_platform_window test_platform_window.cpp)
-    target_link_libraries(test_platform_window PRIVATE okay::platform)
+    target_link_libraries(test_platform_window PRIVATE okay::platform okay::input)   # okay::input: PlatformKeys.hpp includes okay/Input/Input.hpp (header use only)
     target_include_directories(test_platform_window PRIVATE ${CMAKE_SOURCE_DIR}/engine/src)
     foreach(_okay_pb own)
         add_test(NAME platform_window_${_okay_pb}

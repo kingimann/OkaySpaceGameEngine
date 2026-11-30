@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-11-29 (after #1450)
+Last updated: 2026-11-30 (after #1456)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -67,6 +67,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayGuard (anti-cheat): bans, rule packs, cheat simulator | `Tools\OkaySpacePlayer.exe --server --cheat-sim` | [ac-cheat-sim](docs/try_it/ac-cheat-sim-anti-cheat-watch-the-server-catch-a-chea.md), [ac-bans](docs/try_it/ac-bans-anti-cheat-account-address-and-device-bans.md), [ac-detect](docs/try_it/ac-detect-okayac-rules-detectors-enforcement.md) |
 | OkayHardware (hardware detection) | Editor: Help > System Information; player: F3 (Windows unverified) | [hw](docs/try_it/hw-hardware-detection.md) |
 | Test builds of a branch | Launcher: Settings > Behavior > Get test builds | [7v](docs/try_it/7v-test-builds-try-a-branch-before-it-is-re.md) |
+| Verify files (launcher and editor): check every installed file, repair the bad ones | Launcher: Versions > Verify files (this install, or a row under Installed); editor: Help > Verify Files... Every file from the next release on; older versions and test builds: only the programs (Windows unverified) | [updater.md "Verify files"](docs/release/updater.md#verify-files) |
 
 ## Being worked on now
 
@@ -77,10 +78,13 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayLink (our own linker) | round 2: the player links and runs the same as with GNU ld; off, releases refuse it | link the launcher and editor; run the link.exe CI job ([okaylink.md](docs/platform/okaylink.md)) |
 | OkayWinRun (`okay-winrun`, our own Wine replacement, a developer tool) | round 4: okay-ms's tests all pass, the player runs, 23 engine tests | the editor, Direct3D 11, the whole Windows test list ([okay_winrun.md](docs/platform/okay_winrun.md)) |
 | OkayVM (the script VM: OkayScript saved as bytecode files) | rounds 1-2 of 5 in PR #1443 (not merged) | debugger, precompiled scripts in games ([infrastructure_plan.md](docs/engine/infrastructure_plan.md)) |
+| OkayInput (input: keyboard, mouse, controllers) | stage 1 of 17 built (branch `claude2/okayinput-1`, not merged): keys no longer read while the game is in the background, nothing stays held after alt-tab, editor Play gets the side mouse buttons and sideways wheel, a keyboard and mouse test suite; tested on Linux, not on Windows | stage 2, the device model ([input_plan.md](docs/engine/input_plan.md)) |
 | OkayHardware (hardware detection) | rounds 1-2 of 4 merged (#1444) | round 3 being built: apply the recommended quality on a game's first run (you said yes, 2026-11-29), then other systems read it |
 | OkayGuard (anti-cheat; was OkayAntiCheat) | detection rounds D1-D7 merged (#1446) | the Anti-cheat section in Build Settings, the C SDK, your key steps ([okay_anticheat.md](docs/online/okay_anticheat.md)) |
 | OkayEditor redesign (simpler editor) | plan done (#1416), plain part names done (#1425) | the six build steps: menus, icons, layout, ... ([editor_redesign.md](docs/design/editor_redesign.md) section 8) |
 | OkayEditor on OkayUI (our own UI) | the only UI; tested on Linux only | panels in their own windows; a Windows run (item 5) |
+| OkayInput (input): controllers recognised like Steam does | stage 2 of 17 on branch `claude2/okayinput-2` (not merged): maker and model, USB / Bluetooth, battery, toasts, launcher Settings > Controllers and editor Project Settings > Input with a live test, prompts per pad, menu navigation with a controller; tested on Linux with fake pads, Windows compile-only, no real controller tried | stage 1 (keys and focus) merges; then stage 3, capture and replay ([input_plan.md](docs/engine/input_plan.md)) |
+| OkayInput (input): capture, replay and remapping profiles | stage 3 on branch `claude2/okayinput-3` (not merged, on top of stage 2): record controllers to a file and replay it in the player with the same seed (`--pad-capture` / `--pad-replay`); remap buttons, invert axes, set dead zones and curves per controller in `input.okayremap`; tested on Linux with fake pads only, never run on Windows | a screen to edit profiles; raw HID capture with stage 10 ([input_plan.md](docs/engine/input_plan.md) section 13.2) |
 | Splitting `editor/main.cpp` into files | about 58.8k lines left | next move ([modularization_plan.md](docs/engine/modularization_plan.md)) |
 | OkayUpdate Live Updates (games update their content while running) | rounds 1-2 done | the editor's Live Updates window ([live_updates.md](docs/design/live_updates.md)) |
 | OkayLive (livestream overlay games; `okay::stream` in code) | planned; round 1 in progress in PR #1453 (not merged) | the plan `docs/engine/okaylive_plan.md` arrives with that PR |
@@ -102,7 +106,8 @@ Everything else that is partly built (141 feature-map areas) is listed in [UNFIN
 - Replay files and killcam, mod support, photo mode and video, cloth and soft bodies, large worlds, C++ plugins,
   visual shader graphs, performance budgets in CI (feature map areas 24 to 58, rows marked Planned in
   [UNFINISHED.md](docs/status/UNFINISHED.md)).
-- OkayLive: stream overlay games played through Twitch and YouTube chat. Plan written, nothing built
+- OkayLive: stream overlay games played through Twitch and YouTube chat. Round 1 of 7 built (events, simulator,
+  chat commands, cooldowns, viewer table; tested, no network, nothing to try yet)
   ([okaylive_plan.md](docs/engine/okaylive_plan.md)).
 - Linux and macOS releases (parked by you).
 

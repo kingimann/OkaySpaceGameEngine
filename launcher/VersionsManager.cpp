@@ -1206,6 +1206,9 @@ LauncherArgs ParseLauncherArgs(const std::vector<std::string>& args) {
         } else if (a.rfind("--versions=", 0) == 0) {
             out.versions = true;
             out.version = okayver::NormalizeVersion(a.substr(11));
+        } else if (a == "--verify-files") {   // the editor's Help > Verify Files: the Versions page, checking that install's files
+            out.versions = out.verify = true;
+            if (i + 1 < args.size() && args[i + 1].rfind("--", 0) != 0) out.version = okayver::NormalizeVersion(args[i + 1]);
         }
     }
     return out;
@@ -1219,7 +1222,7 @@ fs::path HandoffFile() {
 bool WriteHandoff(const fs::path& file, const LauncherArgs& args, long long nowSeconds) {
     std::ofstream f(file, std::ios::binary | std::ios::trunc);
     if (!f) return false;
-    f << "versions " << (args.version.empty() ? "-" : args.version) << " " << nowSeconds << "\n";
+    f << "versions " << (args.version.empty() ? "-" : args.version) << " " << nowSeconds << (args.verify ? " verify" : "") << "\n";   // (older launchers read the first three words)
     f.flush();
     return (bool)f;
 }
@@ -1238,9 +1241,12 @@ bool TakeHandoff(const fs::path& file, long long nowSeconds, LauncherArgs* out) 
     long long when = 0;
     if (!(ss >> kind >> ver >> when) || kind != "versions") return false;
     if (when < nowSeconds - 120 || when > nowSeconds + 120) return false;    // stale (a crash left it) or from a wrong clock
+    std::string extra;
+    ss >> extra;
     if (out) {
         out->versions = true;
         out->version = ver == "-" ? std::string() : okayver::NormalizeVersion(ver);
+        out->verify = extra == "verify";
     }
     return true;
 }

@@ -535,6 +535,21 @@ void DrawRestored() {
 
 // ---- the calls main.cpp makes ---------------------------------------------------------------------------------------------
 
+std::string OpenLauncherVerifyFiles() {
+    const fs::path exe = LauncherExe();
+    if (exe.empty()) return "Verify Files is done by the launcher, and this editor is not in a launcher's folder (a development build?).";
+    okay::restart::Request req;
+    req.executable = exe;
+    req.arguments = {"--verify-files"};
+    if (!okayver::NormalizeVersion(OKAY_ENGINE_VERSION).empty()) req.arguments.push_back(okayver::NormalizeVersion(OKAY_ENGINE_VERSION));
+    req.workingDirectory = exe.parent_path();
+    std::error_code ec;
+    req.logFile = fs::temp_directory_path(ec) / "okayspace_editor_launch.log";
+    std::string err;
+    if (!okay::restart::StartHelper(req, err)) return "Couldn't open the launcher" + (err.empty() ? std::string(".") : ": " + err);
+    return {};
+}
+
 std::string RunningVersion() {
     const char* dev = std::getenv("OKAY_DEV");
     if (dev && dev[0] && dev[0] != '0')

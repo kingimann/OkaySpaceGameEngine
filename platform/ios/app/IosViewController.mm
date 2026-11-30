@@ -119,7 +119,7 @@
 - (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { (void)event; [self feed:touches phase:okay::ios::TouchPhase::Ended]; }
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { (void)event; [self feed:touches phase:okay::ios::TouchPhase::Cancelled]; }
 
-// ---- hardware keyboard (UIKey.keyCode is the USB HID usage, the numbering of platform::Key) ------------------------------
+// ---- hardware keyboard (UIKey.keyCode is the USB HID usage, the numbering of platform::Key) ----
 - (void)presses:(NSSet<UIPress*>*)presses down:(bool)down {
     okay::ios::IosBackend* b = okay::ios::AppBackend();
     if (!b) return;
@@ -129,7 +129,7 @@
 - (void)pressesEnded:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent*)event { [self presses:presses down:false]; [super pressesEnded:presses withEvent:event]; }
 - (void)pressesCancelled:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent*)event { [self presses:presses down:false]; [super pressesCancelled:presses withEvent:event]; }
 
-// ---- on-screen keyboard -------------------------------------------------------------------------------------------------
+// ---- on-screen keyboard ----
 - (BOOL)canBecomeFirstResponder { return _keyboard; }
 - (void)showKeyboard:(BOOL)show {
     _keyboard = show;

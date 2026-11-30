@@ -416,6 +416,14 @@ int format_out(char *buf, unsigned int cap, char *fmt, va_list ap) {
                     else u = va_arg(ap, unsigned int);
                     base = 16;
                     if (spec == 'X') upper = 1;
+                } else if (spec == 'p') {
+                    /* A pointer (7.21.6.1 8; Round 43, before written as the letter p): Microsoft's runtime prints the
+                     * address as 16 upper-case hexadecimal digits, zeros in front, no 0x. */
+                    u = (unsigned long long)va_arg(ap, void *);
+                    base = 16;
+                    upper = 1;
+                    has_prec = 1;
+                    prec = 16;
                 } else if (spec == 'c') {
                     v = va_arg(ap, int);
                     tmp[0] = v;
@@ -440,8 +448,10 @@ int format_out(char *buf, unsigned int cap, char *fmt, va_list ap) {
                     tn = 1;
                 }
                 if (base != 0) {
+                    int nonzero;
+                    nonzero = u != 0;
                     ri = 0;
-                    if (u == 0) {
+                    if (u == 0 && !(has_prec && prec == 0)) {
                         rev[0] = '0';
                         ri = 1;
                     }
@@ -452,6 +462,19 @@ int format_out(char *buf, unsigned int cap, char *fmt, va_list ap) {
                         else rev[ri] = 'a' + digit - 10;
                         ri = ri + 1;
                         u = u / base;
+                    }
+                    /* The precision is the least number of digits (7.21.6.1 8; Round 43: it was not applied, "%.4x" of
+                     * 0x1f gave "1f"), and '#' puts 0x or 0X before a hexadecimal value that is not zero. With a
+                     * precision the '0' flag is not used. */
+                    if (has_prec) zero = 0;
+                    if (alt && base == 16 && nonzero && spec != 'p') {
+                        tmp[tn] = '0';
+                        tmp[tn + 1] = spec == 'X' ? 'X' : 'x';
+                        tn = tn + 2;
+                    }
+                    while (has_prec && ri < prec && ri < 30) {
+                        rev[ri] = '0';
+                        ri = ri + 1;
                     }
                     while (ri > 0 && tn < 40) {
                         ri = ri - 1;
@@ -900,8 +923,11 @@ int fputc(int c, void *stream) {
 
 int putc(int c, void *stream) { return fputc(c, stream); }
 
+extern void (*__okay_stream_flush_all)(void);
+/* fflush(NULL) flushes every output stream (7.21.5.2 2; Round 43). */
 int fflush(void *stream) {
     if (stream && *(int *)stream == 3) return ((struct okay_stream_head *)stream)->flush(stream);
+    if (!stream && __okay_stream_flush_all) __okay_stream_flush_all();
     return 0;
 }
 

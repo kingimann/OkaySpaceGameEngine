@@ -14,7 +14,9 @@
 #include "Win32Icon.hpp"
 #include "Win32Ime.hpp"
 #include "Win32XInput.hpp"
+#include "Win32PadIdentity.hpp"
 #include "Win32Messages.hpp"
+#include "Win32KeyMouse.hpp"
 #include "DisplayModeMath.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -310,10 +312,16 @@ class WinPad final : public Gamepad {
 public:
     WinPad(WinBackend* b, int slot, int id) : m_b(b), m_slot(slot), m_id(id) {}
     int InstanceId() const override { return m_id; }
-    const char* Name() const override { return "XInput controller"; }
+    const char* Name() const override;
     int16_t Axis(GamepadAxis a) const override;
     bool Button(GamepadButton b) const override;
     bool Rumble(uint16_t lo, uint16_t hi, uint32_t ms) override;
+    // OkayInput stage 2: who it is, from the Raw Input "IG_" device paired with this slot (Win32PadIdentity.hpp), its
+    // battery (XInputGetBatteryInformation) and connection.
+    uint16_t VendorId() const override;
+    uint16_t ProductId() const override;
+    int PowerLevel() const override;
+    int Bus() const override;
 private:
     WinBackend* m_b; int m_slot; int m_id;
 };
@@ -465,19 +473,29 @@ public:
 
     void StartTextInput() override { m_text = true; }
     void StopTextInput() override { m_text = false; }
-    bool IsKeyDown(Key k) override {
-        static const struct { Key k; int vk; } kMap[] = {{Key::LShift, VK_LSHIFT}, {Key::RShift, VK_RSHIFT}, {Key::LCtrl, VK_LCONTROL},
-            {Key::RCtrl, VK_RCONTROL}, {Key::LAlt, VK_LMENU}, {Key::RAlt, VK_RMENU}, {Key::Space, VK_SPACE}, {Key::Return, VK_RETURN},
-            {Key::Escape, VK_ESCAPE}, {Key::Tab, VK_TAB}, {Key::Backspace, VK_BACK}, {Key::Left, VK_LEFT}, {Key::Right, VK_RIGHT},
-            {Key::Up, VK_UP}, {Key::Down, VK_DOWN}};
-        const int ik = (int)k;
-        int vk = 0;
-        if (ik >= (int)Key::A && ik <= (int)Key::Z) vk = 'A' + (ik - (int)Key::A);
-        else if (ik >= (int)Key::N1 && ik <= (int)Key::N9) vk = '1' + (ik - (int)Key::N1);
-        else if (k == Key::N0) vk = '0';
-        else if (ik >= (int)Key::F1 && ik <= (int)Key::F12) vk = VK_F1 + (ik - (int)Key::F1);
-        else for (auto& m : kMap) if (m.k == k) vk = m.vk;
-        return vk && (GetAsyncKeyState(vk) & 0x8000);
+    // Held keys from our own windows' key messages (HeldInput, filled in WndProc and emptied when the focus leaves us). It used
+    // to be GetAsyncKeyState, which reads the keyboard whichever program has the focus: a player in the background walked
+    // when W was typed into another window, and only 15 named keys plus letters, digits and F-keys were known at all.
+    bool IsKeyDown(Key k) override { return m_held.KeyDown(k); }
+    // The key that types `c` on the current layout: VkKeyScanW gives the virtual key, MapVirtualKeyW its scan code, and the
+    // scan code table our Key (so AZERTY's W is the key labelled W, as on X11). Cached per keyboard layout (HKL).
+    Key KeyForChar(char c) override {
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ' ')) return Key::Unknown;
+        HKL layout = GetKeyboardLayout(0);
+        if (layout != m_charLayout) {
+            m_charLayout = layout;
+            for (int i = 0; i < 128; ++i) {
+                m_charKeys[i] = Key::Unknown;
+                const SHORT r = VkKeyScanExW((WCHAR)i, layout);
+                if (r == -1 || (r & 0xFF) == 0xFF) continue;
+                const UINT vsc = MapVirtualKeyExW((UINT)(r & 0xFF), 4 /* MAPVK_VK_TO_VSC_EX */, layout);
+                int scan = 0; bool ext = false;
+                win32kbm::ScanOf(0, vsc, scan, ext);
+                m_charKeys[i] = win32keys::KeyFromScan(scan, ext);
+            }
+        }
+        return m_charKeys[(unsigned char)c & 0x7F];
     }
     uint32_t KeyboardFocusWindowId() override {
         HWND f = GetFocus();   // only ever one of this thread's windows
@@ -494,18 +512,27 @@ public:
         for (auto& kv : m_wins) if ((uint32_t)(uintptr_t)kv.first == id) return kv.first;   // the id is the handle's low 32 bits
         return nullptr;
     }
-    uint32_t ModState() override { return CurrentMods(); }   // GetKeyState: held keys, and the Caps / Num Lock toggles
+    // Shift, Ctrl, Alt and Windows from the held table (nothing is held while another program has the focus); the Caps and
+    // Num Lock toggles from GetKeyState.
+    uint32_t ModState() override {
+        uint32_t m = m_held.HeldMods();
+        if (GetKeyState(VK_CAPITAL) & 1) m |= ModCaps;
+        if (GetKeyState(VK_NUMLOCK) & 1) m |= ModNum;
+        return m;
+    }
+    // The pointer in client pixels of our focused window (else the window the mouse last moved over, else the first one),
+    // and the buttons held from our windows' button messages: all five, and none after the focus or the capture left us.
+    // (It was GetAsyncKeyState for three buttons, so a click in another program clicked in the game, and the position was
+    // measured from whatever program was in front.)
     uint32_t MouseState(int* x, int* y) override {
-        POINT p; GetCursorPos(&p);
-        HWND f = GetForegroundWindow();
-        if (f) ScreenToClient(f, &p);
+        POINT p = {0, 0}; GetCursorPos(&p);
+        HWND target = OurForeground();
+        if (!target && m_mouseWnd && m_wins.count(m_mouseWnd)) target = m_mouseWnd;
+        if (!target && !m_wins.empty()) target = m_wins.begin()->first;
+        if (target) ScreenToClient(target, &p);
         if (x) *x = p.x;
         if (y) *y = p.y;
-        uint32_t m = 0;
-        if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) m |= MouseMask(MouseLeft);
-        if (GetAsyncKeyState(VK_MBUTTON) & 0x8000) m |= MouseMask(MouseMiddle);
-        if (GetAsyncKeyState(VK_RBUTTON) & 0x8000) m |= MouseMask(MouseRight);
-        return m;
+        return m_held.Buttons();
     }
     bool GlobalMouseState(int* x, int* y, uint32_t* buttons) override {
         POINT p;
@@ -650,9 +677,12 @@ public:
     }
     void ServiceXInput() {
         ScanXInput();
+        PairXInputDevices();
         win32xi::SlotChange c;
         while (m_xslots.PopChange(c)) {
             Event e; e.timestampMs = (uint32_t)TicksMs();
+            if (c.added) { m_xmatch.SlotConnected(c.slot, TicksMs()); m_xinfo[c.slot] = XSlotInfo(); }
+            else { m_xmatch.SlotDisconnected(c.slot); m_xinfo[c.slot] = XSlotInfo(); }
             if (c.added) { e.type = EventType::GamepadAdded; e.deviceId = m_xslots.IndexOfSlot(c.slot); if (e.deviceId < 0) continue; }
             else { e.type = EventType::GamepadRemoved; e.deviceId = c.instanceId; m_rumble.Forget(c.slot); }
             m_pending.push_back(e);
@@ -664,6 +694,49 @@ public:
         if (!m_xslots.Scanned()) ScanXInput();
         return m_xslots.Count();
     }
+    // ---- OkayInput stage 2: identity, battery and connection of the XInput slots ----
+    // The "IG_" devices Raw Input lists go to the pairing (Win32PadIdentity.hpp). Slots connected before the first scan
+    // (pads plugged in at start) are told to it here too, in slot order.
+    void PairXInputDevices() {
+        own::RawPads::XDeviceChange x;
+        while (m_raw.PopXInputDevice(x)) {
+            if (x.added) m_xmatch.DeviceArrived(x.key, x.vid, x.pid, x.bus, x.name, x.path, TicksMs());
+            else m_xmatch.DeviceLeft(x.key);
+        }
+        if (m_xslots.Scanned() && !m_xstartPaired) {
+            m_xstartPaired = true;
+            for (int s = 0; s < win32xi::kSlots; ++s) if (m_xslots.Connected(s)) m_xmatch.SlotConnected(s, TicksMs());
+        }
+    }
+    struct XSlotInfo { uint64_t readAt = 0; bool read = false; int power = -1; bool wireless = false; unsigned subType = 0; std::string name; };
+    /// The slot's battery and capabilities, read again at most every 5 seconds (asking XInput for them is not free), and its
+    /// name from the paired device (which can arrive a moment after the slot connects).
+    const XSlotInfo& XInfo(int slot) {
+        static const XSlotInfo kNone;
+        if (slot < 0 || slot >= win32xi::kSlots) return kNone;
+        PairXInputDevices();
+        XSlotInfo& i = m_xinfo[slot];
+        const uint64_t now = TicksMs();
+        if (!i.read || now - i.readAt >= 5000) {
+            i.read = true; i.readAt = now;
+            if (LoadXInput() && m_getCaps) {
+                XINPUT_CAPABILITIES caps; std::memset(&caps, 0, sizeof(caps));
+                if (m_getCaps((DWORD)slot, 0, &caps) == ERROR_SUCCESS) { i.wireless = (caps.Flags & XINPUT_CAPS_WIRELESS) != 0; i.subType = caps.SubType; }
+            }
+            if (LoadXInput() && m_getBattery) {
+                XINPUT_BATTERY_INFORMATION bi; std::memset(&bi, 0, sizeof(bi));
+                if (m_getBattery((DWORD)slot, BATTERY_DEVTYPE_GAMEPAD, &bi) == ERROR_SUCCESS) i.power = win32pad::PowerFromXInputBattery(bi.BatteryType, bi.BatteryLevel);
+            }
+        }
+        const win32pad::XIdentity id = m_xmatch.Identity(slot);
+        const char* kind = win32pad::XInputSubTypeName(i.subType);
+        if (!id.name.empty()) i.name = id.name;
+        else if (*kind) i.name = std::string("XInput ") + kind;
+        else i.name = "Xbox controller";   // no product string: the classifier names it from the ids (or this)
+        return i;
+    }
+    win32pad::XIdentity XIdentityOf(int slot) { PairXInputDevices(); return m_xmatch.Identity(slot); }
+    int XBus(int slot) { const XSlotInfo& i = XInfo(slot); return win32pad::XInputBus(XIdentityOf(slot).bus, i.wireless, i.power); }
     int GamepadDeviceCount() override { return XInputCount() + m_raw.Count(); }
     bool IsGamepad(int i) override { return i >= 0 && i < GamepadDeviceCount(); }
     std::unique_ptr<Gamepad> OpenGamepad(int i) override {
@@ -766,19 +839,38 @@ public:
         }
         case WM_DEVICECHANGE: b->m_xslots.DeviceChangeHint(); break;   // a device came or went: ask every XInput slot on the next poll
         case WM_SETFOCUS: e.type = EventType::WindowFocusGained; b->m_pending.push_back(e); return 0;
-        case WM_KILLFOCUS:
+        case WM_ACTIVATEAPP:   // wParam FALSE: another program is being activated; let go of everything (alt-tab)
+            if (win32kbm::ReleaseOnFocusMessage(m, (uint64_t)wp, false)) b->m_held.ReleaseAll(e, b->m_pending);
+            break;
+        case WM_CAPTURECHANGED:   // another window took the mouse: the button-ups go to it, so release the buttons now
+            if (win32kbm::ReleaseButtonsOnCapture(m, (uint64_t)(uintptr_t)lp, (uint64_t)(uintptr_t)h)) b->m_held.ReleaseButtons(e, b->m_pending);
+            break;
+        case WM_KILLFOCUS: {
+            // The key-ups of keys let go in the next program never come here: release every held key and button first
+            // (with KeyUp / MouseButtonUp events), unless the focus only moves to another window of ours.
+            HWND next = (HWND)wp;
+            const bool nextOurs = next && b->m_wins.count(GetAncestor(next, GA_ROOT)) != 0;
+            if (win32kbm::ReleaseOnFocusMessage(m, (uint64_t)wp, nextOurs)) b->m_held.ReleaseAll(e, b->m_pending);
             for (const win32ime::Editing& ed : win->m_ime.FocusLost()) {
                 Event t = e; t.type = EventType::TextEditing; t.text = ed.text; t.x = ed.cursor; t.clauses = ed.clauses;
                 b->m_pending.push_back(t);
             }
             e.type = EventType::WindowFocusLost; b->m_pending.push_back(e); return 0;
+        }
         case WM_PAINT: { PAINTSTRUCT ps; BeginPaint(h, &ps); EndPaint(h, &ps); e.type = EventType::WindowExposed; b->m_pending.push_back(e); return 0; }
         case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: {
-            e.type = (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) ? EventType::KeyDown : EventType::KeyUp;
-            e.key = win32keys::KeyFromScan((int)((lp >> 16) & 0xFF), (lp & (1 << 24)) != 0);
-            e.repeat = e.type == EventType::KeyDown && (lp & (1 << 30)) != 0;
             e.mods = CurrentMods();
-            b->m_pending.push_back(e);
+            int scan = 0; bool ext = false;
+            win32kbm::ScanOf((int64_t)lp, ((lp >> 16) & 0xFF) ? 0u : MapVirtualKeyW((UINT)wp, 4 /* MAPVK_VK_TO_VSC_EX */), scan, ext);
+            const Event key = win32kbm::KeyEvent(b->m_held, m, scan, ext, (int64_t)lp, e);
+            b->m_pending.push_back(key);
+            // With both Shift keys down, Windows sends no key-up for the first one let go, only for the last. So when a Shift
+            // key goes up and the thread's key state (GetKeyState follows the messages already read) has no Shift down,
+            // the other Shift is released too.
+            if (key.type == EventType::KeyUp && (key.key == Key::LShift || key.key == Key::RShift) && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+                b->m_held.Sync(Key::LShift, false, e, b->m_pending);
+                b->m_held.Sync(Key::RShift, false, e, b->m_pending);
+            }
             if (m == WM_SYSKEYDOWN || m == WM_SYSKEYUP) break;   // let Alt+F4 / Alt+Space through
             return 0;
         }
@@ -794,27 +886,24 @@ public:
         }
         case WM_MOUSEMOVE: {
             e.type = EventType::MouseMove; e.x = (short)LOWORD(lp); e.y = (short)HIWORD(lp);
-            if (b->m_relative) {
-                RECT r; GetClientRect(h, &r);
-                const int cx = r.right / 2, cy = r.bottom / 2;
-                if (e.x == cx && e.y == cy) return 0;
-                e.dx = e.x - cx; e.dy = e.y - cy;
-                b->CenterCursor();
-            } else { e.dx = e.x - b->m_lastX; e.dy = e.y - b->m_lastY; }
+            b->m_mouseWnd = h;
+            RECT r; GetClientRect(h, &r);
+            const win32kbm::Move mv = win32kbm::MouseMove(b->m_relative, b->OurForeground() == h, e.x, e.y, r.right / 2, r.bottom / 2,
+                                                         b->m_lastX, b->m_lastY);
+            if (!mv.emit) return 0;
+            e.dx = mv.dx; e.dy = mv.dy;
+            if (mv.recentre) b->CenterCursor(h);
             b->m_lastX = e.x; b->m_lastY = e.y;
-            b->m_relAccX += e.dx; b->m_relAccY += e.dy;
+            if (mv.accumulate) { b->m_relAccX += e.dx; b->m_relAccY += e.dy; }
             b->m_pending.push_back(e);
             return 0;
         }
         case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_MBUTTONDOWN: case WM_MBUTTONUP:
         case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_XBUTTONDOWN: case WM_XBUTTONUP: {
-            const bool down = m == WM_LBUTTONDOWN || m == WM_MBUTTONDOWN || m == WM_RBUTTONDOWN || m == WM_XBUTTONDOWN;
-            e.type = down ? EventType::MouseButtonDown : EventType::MouseButtonUp;
-            e.button = (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP) ? MouseLeft
-                     : (m == WM_MBUTTONDOWN || m == WM_MBUTTONUP) ? MouseMiddle
-                     : (m == WM_RBUTTONDOWN || m == WM_RBUTTONUP) ? MouseRight
-                     : (HIWORD(wp) == XBUTTON1 ? MouseX1 : MouseX2);
-            e.x = (short)LOWORD(lp); e.y = (short)HIWORD(lp);
+            // The held mask changes before SetCapture / ReleaseCapture: their WM_CAPTURECHANGED must see it already.
+            if (!win32kbm::ButtonEvent(b->m_held, m, (uint64_t)wp, (int64_t)lp, e, e)) break;
+            const bool down = e.type == EventType::MouseButtonDown;
+            b->m_mouseWnd = h;
             // 1 single, 2 double, 3 triple: counted with the system's double-click time and box (Win32Messages.hpp).
             e.clicks = down ? b->m_clicks.Down(e.button, e.x, e.y, (uint32_t)GetMessageTime(), (uint32_t)GetDoubleClickTime(),
                                               GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK))
@@ -830,10 +919,8 @@ public:
             break;
         case WM_MENUCHAR: return (LRESULT)win32msg::MenuCharReply();   // Alt+key with no menu: no beep
         case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: {
-            e.type = EventType::MouseWheel;
-            const float notches = (float)(short)HIWORD(wp) / (float)WHEEL_DELTA;
-            if (m == WM_MOUSEWHEEL) e.wheelY = notches; else e.wheelX = notches;
-            b->m_pending.push_back(e);
+            Event w;
+            if (win32kbm::WheelEvent(m, (uint64_t)wp, e, w)) b->m_pending.push_back(w);
             return 0;
         }
         case WM_DROPFILES: {
@@ -901,12 +988,19 @@ public:
         return v;
     }
 
-    void CenterCursor() {
+    // The foreground window when it is one of ours, else null.
+    HWND OurForeground() const {
         HWND f = GetForegroundWindow();
-        if (!f) return;
-        RECT r; GetClientRect(f, &r);
+        return f && m_wins.count(f) ? f : nullptr;
+    }
+    // Put the pointer at the centre of `h` (default: our foreground window). Never another program's window: with ours in
+    // the background it does nothing.
+    void CenterCursor(HWND h = nullptr) {
+        if (!h) h = OurForeground();
+        if (!h) return;
+        RECT r; GetClientRect(h, &r);
         POINT p = {r.right / 2, r.bottom / 2};
-        ClientToScreen(f, &p);
+        ClientToScreen(h, &p);
         SetCursorPos(p.x, p.y);
     }
 
@@ -918,6 +1012,10 @@ public:
     HCURSOR m_shapeCursor = nullptr;   // set by SetCursorShape; null = the window class's arrow
     int m_lastX = 0, m_lastY = 0;
     int m_relAccX = 0, m_relAccY = 0;
+    HeldInput m_held;              // keys and mouse buttons held, from our windows' messages (IsKeyDown, MouseState)
+    HWND m_mouseWnd = nullptr;     // the window of ours the mouse last moved over or clicked in
+    HKL m_charLayout = nullptr;    // the keyboard layout m_charKeys was made for (KeyForChar)
+    Key m_charKeys[128] = {};
     RECT m_imeRect = {0, 0, 0, 0};
     bool m_imeRectSet = false;
     std::string m_err;
@@ -932,6 +1030,8 @@ private:
         if (!m_xinput) return false;
         m_getState = (GetStateFn)(void*)GetProcAddress(m_xinput, "XInputGetState");
         m_setState = (SetStateFn)(void*)GetProcAddress(m_xinput, "XInputSetState");
+        m_getCaps = (GetCapsFn)(void*)GetProcAddress(m_xinput, "XInputGetCapabilities");
+        m_getBattery = (GetBatteryFn)(void*)GetProcAddress(m_xinput, "XInputGetBatteryInformation");   // xinput1_3 and later
         return m_getState != nullptr;
     }
     int SlotOfIndex(int index) {   // the index-th connected slot
@@ -943,6 +1043,13 @@ private:
     win32xi::RumbleTimer m_rumble;
     typedef DWORD (WINAPI *GetStateFn)(DWORD, XINPUT_STATE*);
     typedef DWORD (WINAPI *SetStateFn)(DWORD, XINPUT_VIBRATION*);
+    typedef DWORD (WINAPI *GetCapsFn)(DWORD, DWORD, XINPUT_CAPABILITIES*);
+    typedef DWORD (WINAPI *GetBatteryFn)(DWORD, BYTE, XINPUT_BATTERY_INFORMATION*);
+    GetCapsFn m_getCaps = nullptr;
+    GetBatteryFn m_getBattery = nullptr;
+    win32pad::XInputIdentityMatcher m_xmatch;   // OkayInput stage 2: XInput slot <-> Raw Input "IG_" device
+    XSlotInfo m_xinfo[win32xi::kSlots];
+    bool m_xstartPaired = false;
     LARGE_INTEGER m_freq, m_t0;
     HANDLE m_wakeEvent = nullptr;   // WakeWait sets it; WaitEvents waits on it with the message queue
     HMODULE m_xinput = nullptr;
@@ -1018,7 +1125,12 @@ bool WinPad::Button(GamepadButton b) const {
     }
     return false;
 }
-bool WinPad::Rumble(uint16_t lo, uint16_t hi, uint32_t ms) { return m_b->XVibrate(m_slot, lo, hi, ms); }   // stopped after `ms` by the backend's poll
+bool WinPad::Rumble(uint16_t lo, uint16_t hi, uint32_t ms) { return m_b->XVibrate(m_slot, lo, hi, ms); }
+const char* WinPad::Name() const { return m_b->XInfo(m_slot).name.c_str(); }
+uint16_t WinPad::VendorId() const { return m_b->XIdentityOf(m_slot).vid; }
+uint16_t WinPad::ProductId() const { return m_b->XIdentityOf(m_slot).pid; }
+int WinPad::PowerLevel() const { return m_b->XInfo(m_slot).power; }
+int WinPad::Bus() const { return m_b->XBus(m_slot); }   // stopped after `ms` by the backend's poll
 
 } // namespace
 

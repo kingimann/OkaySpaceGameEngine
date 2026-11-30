@@ -75,6 +75,10 @@ public:
     }
     int InstanceId() const override { return m_id; }
     const char* Name() const override { return m_name.c_str(); }
+    uint16_t VendorId() const override { return m_caps.vendor; }
+    uint16_t ProductId() const override { return m_caps.product; }
+    int Bus() const override { return EvdevBus(m_caps.bustype); }
+    const char* Serial() const override { return m_caps.uniq.c_str(); }
     int16_t Axis(GamepadAxis a) const override {
         const_cast<EvdevPad*>(this)->Pump();
         auto norm = [&](int code, bool trigger) -> int16_t {
@@ -190,6 +194,10 @@ EvdevCaps ProbeCaps(int fd) {
     }
     if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(key)), key) >= 0) c.hasTriggerButtons = TestBit(key, BTN_TL2) && TestBit(key, BTN_TR2);
     if (ioctl(fd, EVIOCGBIT(EV_FF, sizeof(ff)), ff) >= 0) c.canRumble = TestBit(ff, FF_RUMBLE);
+    struct input_id id;
+    if (ioctl(fd, EVIOCGID, &id) >= 0) { c.bustype = id.bustype; c.vendor = id.vendor; c.product = id.product; c.version = id.version; }
+    char uniq[64] = {};
+    if (ioctl(fd, EVIOCGUNIQ(sizeof(uniq) - 1), uniq) >= 0) c.uniq = uniq;
     return c;
 }
 

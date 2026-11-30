@@ -112,6 +112,8 @@ if(OKAY_PYTHON)
     add_test(NAME versions_index COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/versions_index.py --self-test)
     # scripts/dev_index.py maintains dev/versions.json, the list of test builds (the dev channel; docs/release/release_channels.md "Test builds").
     add_test(NAME dev_index COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/dev_index.py --self-test)
+    # scripts/install_manifest.py writes the per-file list the launcher's "Verify files" checks an install against.
+    add_test(NAME install_manifest COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/install_manifest.py --self-test)
     # scripts/run_windows_tests.py runs the cross-compiled tests on the Windows runner; its self-test includes printing a
     # test's non-ASCII output to a cp1252 console without stopping the run.
     add_test(NAME run_windows_tests_script COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/run_windows_tests.py --self-test)
@@ -2658,6 +2660,18 @@ if(WIN32)
 endif()
 add_test(NAME launcher_versions COMMAND test_launcher_versions)
 
+# "Verify files" (launcher/InstallVerify.cpp): the per-file list, scanning a fake install (missing, changed, extra, read-only, unreadable,
+# cancel), repairing from a fake server (a bad download refused, temp name then rename, a file in use, cancel), the release zip, user data.
+add_executable(test_install_verify test_install_verify.cpp
+    ${PROJECT_SOURCE_DIR}/launcher/InstallVerify.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecode.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeJpeg.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeWebp.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeSvg.cpp)   # (okay::Inflate for the zip)
+target_compile_features(test_install_verify PRIVATE cxx_std_17)
+target_include_directories(test_install_verify PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include
+                           ${PROJECT_SOURCE_DIR}/engine/src/Render)
+target_link_libraries(test_install_verify PRIVATE Threads::Threads okay::crypto)
+add_test(NAME install_verify COMMAND test_install_verify)
+
 # The HTTP seam (NativeFetch.hpp) on WinHTTP against a loopback server, with the curl fallback off: downloads, retries, a size
 # cap, cancel, resume with Range, HEAD, a prefix fetch, a POST. Windows only (the Windows test job runs it).
 if(WIN32)
@@ -3285,6 +3299,13 @@ add_test(NAME input_keys_gamepad COMMAND test_input_keys_gamepad)
 add_executable(test_input_deep test_input_deep.cpp)
 target_link_libraries(test_input_deep PRIVATE okay::engine)
 add_test(NAME input_deep COMMAND test_input_deep)
+
+# Keyboard and mouse regression suite (OkayInput stage 1, docs/engine/input_plan.md): made-up Windows messages through the
+# backend's pure message code (engine/src/Platform/Win32KeyMouse.hpp) to Input to actions, fed as player/main.cpp feeds them.
+add_executable(test_input_keyboard_mouse test_input_keyboard_mouse.cpp)
+target_link_libraries(test_input_keyboard_mouse PRIVATE okay::engine)
+target_include_directories(test_input_keyboard_mouse PRIVATE ${CMAKE_SOURCE_DIR}/engine/src/Platform)
+add_test(NAME input_keyboard_mouse COMMAND test_input_keyboard_mouse)
 
 # OkayInput Driver seam (designed, not built; docs/engine/okayinput_driver.md): the protocol message layouts, every check
 # the future driver runs on a request (malformed messages, limits, access, a fuzz loop), and the VirtualPad unavailable
@@ -4118,6 +4139,34 @@ endif()
 add_executable(test_platform_gamepad test_platform_gamepad.cpp)
 target_link_libraries(test_platform_gamepad PRIVATE okay::engine)
 add_test(NAME platform_gamepad COMMAND test_platform_gamepad)
+# OkayInput stage 2, the device model (docs/engine/input_plan.md): the Windows XInput <-> Raw Input pairing (pure), the id
+# table, evdev ids through the pipe harness (Linux), hot-plug with fake pads, the active device, prompt glyphs, the Controllers page model.
+add_executable(test_device_model test_device_model.cpp)
+target_link_libraries(test_device_model PRIVATE okay::engine)
+target_include_directories(test_device_model PRIVATE ${CMAKE_SOURCE_DIR}/engine/src/Platform)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(test_device_model PRIVATE OKAY_TEST_EVDEV)
+endif()
+add_test(NAME device_model COMMAND test_device_model)
+# OkayInput stage 3 (docs/engine/input_plan.md section 13.2): controller capture and replay (.okaypadcap), a replay that
+# matches the live run frame for frame, and the remapping profiles (.okayremap) applied before Input. Fake pads only.
+add_executable(test_pad_capture test_pad_capture.cpp)
+target_link_libraries(test_pad_capture PRIVATE okay::engine)
+add_test(NAME pad_capture COMMAND test_pad_capture)
+add_executable(test_input_replay_determinism test_input_replay_determinism.cpp)
+target_link_libraries(test_input_replay_determinism PRIVATE okay::engine)
+add_test(NAME input_replay_determinism COMMAND test_input_replay_determinism)
+add_executable(test_pad_remap test_pad_remap.cpp)
+target_link_libraries(test_pad_remap PRIVATE okay::engine)
+add_test(NAME pad_remap COMMAND test_pad_remap)
+# The Controllers page (shared/ControllersPageUI.hpp) drawn headless with OkayUI over fake pads, worked with gamepad navigation.
+if(TARGET okay_ui_render)
+    add_executable(test_controllers_page_ui test_controllers_page_ui.cpp)
+    target_include_directories(test_controllers_page_ui BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/okayui/probe)
+    target_include_directories(test_controllers_page_ui PRIVATE ${CMAKE_SOURCE_DIR}/okayui/tests ${CMAKE_SOURCE_DIR}/shared)
+    target_link_libraries(test_controllers_page_ui PRIVATE okay_ui_render okay::engine)
+    add_test(NAME controllers_page_ui COMMAND test_controllers_page_ui)
+endif()
 
 # Pure tests for the Windows audio helpers (WASAPI formats, buffer maths, byte queue, pump decisions) and the
 # Win32 scan code table. They need no Windows, so they run everywhere the Windows code is checked from.
@@ -5791,3 +5840,19 @@ add_test(NAME rhi_metal_tables COMMAND test_rhi_metal_tables)
 add_executable(test_rhi_pixel_blit test_rhi_pixel_blit.cpp)
 target_link_libraries(test_rhi_pixel_blit PRIVATE okay::engine)
 add_test(NAME rhi_pixel_blit COMMAND test_rhi_pixel_blit)
+# OkayLive round 1 (module:stream, docs/engine/okaylive_plan.md): the event model, the simulator, the command parser,
+# cooldowns and moderation, the viewer table, the hub, and a 100k-message stress run. Pure logic: built from the stream
+# sources alone (not okay::engine), so these tests build in seconds.
+set(OKAY_STREAM_TEST_SOURCES
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamEvents.cpp ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamText.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamCommands.cpp ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamModeration.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/ViewerTable.cpp ${PROJECT_SOURCE_DIR}/engine/src/Stream/SimProvider.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamHub.cpp)
+add_library(okay_stream_testlib STATIC ${OKAY_STREAM_TEST_SOURCES})
+target_compile_features(okay_stream_testlib PUBLIC cxx_std_17)
+target_include_directories(okay_stream_testlib PUBLIC ${PROJECT_SOURCE_DIR}/engine/include)
+foreach(_okl events sim parser rules viewers hub stress)
+    add_executable(test_okaylive_${_okl} test_okaylive_${_okl}.cpp)
+    target_link_libraries(test_okaylive_${_okl} PRIVATE okay_stream_testlib)
+    add_test(NAME okaylive_${_okl} COMMAND test_okaylive_${_okl})
+endforeach()

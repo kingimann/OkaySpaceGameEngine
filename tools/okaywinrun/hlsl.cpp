@@ -1,27 +1,37 @@
-// okay-winrun's own HLSL compiler: the subset of HLSL that small shaders use, compiled to shader model 4 (vs_4_0,
-// ps_4_0, vs_4_1, ps_4_1) in a DXBC container, for D3DCompile (d3dcompiler.cpp).
+// okay-winrun's own HLSL compiler: the HLSL that the engine's and small shaders use, compiled to shader model 4 and 5
+// (vs_4_0, ps_4_0, vs_4_1, ps_4_1, vs_5_0, ps_5_0, vs_5_1, ps_5_1) in a DXBC container, for D3DCompile (d3dcompiler.cpp).
 //
 // Written from:
 // - Microsoft's HLSL reference (docs.microsoft.com, "Reference for HLSL"): the grammar of declarations, statements and
-//   expressions, the scalar, vector, matrix, struct, Texture2D and sampler types, semantics and register(), the
-//   interpolation modifiers, the intrinsic functions and their definitions (lerp, smoothstep, reflect, ...), the
-//   Texture2D methods, and "Packing Rules for Constant Variables" (16-byte registers, matrices column-major by default).
-// - Microsoft's shader model 4 assembly reference ("Shader Model 4 Assembly (DirectX HLSL)": each instruction and what
-//   it computes) and the token format of shader model 4 programs that Microsoft publishes with the Windows Driver Kit
+//   expressions (switch, initializer lists, arrays), the scalar, vector, matrix, struct, texture (Texture1D / 1DArray /
+//   2D / 2DArray / 2DMS / 3D / Cube / CubeArray) and sampler types, semantics and register() (with register spaces,
+//   "Resource binding in HLSL"), the interpolation modifiers, the intrinsic functions and their definitions (lerp,
+//   smoothstep, reflect, ...), the texture methods, #include, and "Packing Rules for Constant Variables" (16-byte
+//   registers, matrices column-major by default).
+// - Microsoft's shader model 4 and 5 assembly references ("Shader Model 4 Assembly", "Shader Model 5 Assembly", "Shader
+//   Model 5.1": each instruction and what it computes; 5.1's resource ranges with an ID, first and last register and a
+//   space) and the token format of shader model 4 programs that Microsoft publishes with the Windows Driver Kit
 //   (d3d10tokenizedprogramformat.hpp, read as a specification of bit fields and numbers; nothing copied): the version
-//   and length tokens, opcode tokens (opcode, length, saturate, test-nonzero), operand tokens (components, mask /
-//   swizzle / select-1, type, index dimension and representation, extended modifiers) and the declarations.
+//   and length tokens, opcode tokens (opcode, length, saturate, test-nonzero, return types), operand tokens (components,
+//   mask / swizzle / select-1, type, index dimension and representation, extended modifiers) and the declarations
+//   (indexable temps, resources with their dimension and return types).
 // - The reflection structures in Microsoft's documentation (D3D11_SIGNATURE_PARAMETER_DESC, D3D11_SHADER_INPUT_BIND_DESC,
-//   D3D11_SHADER_BUFFER_DESC, D3D11_SHADER_VARIABLE_DESC, D3D11_SHADER_TYPE_DESC and the D3D_* enumerations they use)
-//   for what the RDEF, ISGN and OSGN chunks hold. The container's chunk layout and its checksum (MD5's rounds, RFC 1321,
-//   with the container's own last block) were worked out by looking at containers Wine's d3dcompiler_47 makes, used as a
-//   black box only; ContainerChecksum gives the same 16 bytes for them (tools/okayms/tests/test_winrun_d3d.cpp).
+//   D3D11_SHADER_BUFFER_DESC, D3D11_SHADER_VARIABLE_DESC, D3D11_SHADER_TYPE_DESC, D3D12_SHADER_INPUT_BIND_DESC's space
+//   and ID, and the D3D_* enumerations they use) for what the RDEF, ISGN and OSGN chunks hold. The container's chunk
+//   layout and its checksum (MD5's rounds, RFC 1321, with the container's own last block), shader model 5's RDEF header
+//   ("RD11" and its sizes), its longer variable and type entries, and how a value after a struct is packed were worked
+//   out by looking at containers Wine's d3dcompiler_47 makes, used as a black box only; ContainerChecksum gives the same
+//   16 bytes for them (tools/okayms/tests/test_winrun_d3d.cpp). Wine has no shader model 5.1: its 5.1 layout (binding
+//   entries of 40 bytes with the space and ID) follows Microsoft's D3D12 reflection structures, and Wine's
+//   disassembler reads the result.
 // Our own design and code: one pass over the tokens of a function emits code directly; user functions are inlined at
-// each call (a function's tokens are compiled again in its own scope); variables live in whole temp registers.
+// each call (a function's tokens are compiled again in its own scope; overloads are picked by argument types);
+// variables live in whole temp registers, arrays outside constant buffers in indexable temps (x#).
 //
-// Not supported (a clear error, never wrong code): arrays outside constant buffers, structs in constant buffers,
-// switch, #include, function-like macros using # or ##, the shader model 5 targets, geometry / hull / domain / compute
-// shaders, texture types other than Texture2D, integer matrices in constant buffers, packoffset.
+// Not supported (a clear error, never wrong code): function-like macros using # or ##, geometry / hull / domain /
+// compute shaders, UAVs and structured buffers, arrays of textures, arrays of arrays, arrays of structs outside constant
+// buffers, arrays in structs, integer matrices in constant buffers, packoffset, continue inside switch (as Wine's
+// compiler; a case falling through into the next after statements is refused too).
 // acos / asin / atan / atan2 use polynomial approximations from Abramowitz and Stegun (InverseTrig says which).
 #include "hlsl.hpp"
 
@@ -31,6 +41,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -207,7 +218,16 @@ public:
         ~Deeper() { --d; }
     };
 
+    // #include: given the name and whether it was written <name>, gives the file's text (false: cannot be opened).
+    std::function<bool(const std::string& name, bool system, std::string& text)> include;
+
     std::vector<Tok> Run(const std::vector<Tok>& raw) {
+        std::vector<Tok> out = Lines(raw, 0);
+        out.push_back(raw.back());
+        return out;
+    }
+
+    std::vector<Tok> Lines(const std::vector<Tok>& raw, int includeDepth) {
         std::vector<Tok> out;
         struct Cond { bool parentActive, active, taken, sawElse; };
         std::vector<Cond> conds;
@@ -264,7 +284,23 @@ public:
                     // other pragmas (warning, message, def) change nothing in the code
                 } else if (dir == "line" || dir.empty()) {
                 } else if (dir == "include") {
-                    Fail(d.line, d.col, "#include is not supported by okay-winrun's HLSL compiler yet", "X1507");
+                    // #include "name" or #include <name> (a macro naming one is not expanded).
+                    std::string file;
+                    bool system = false;
+                    if (!rest.empty() && rest[0].k == TK::String && rest[0].s.size() >= 2) {
+                        file = rest[0].s.substr(1, rest[0].s.size() - 2);
+                    } else if (!rest.empty() && rest[0].s == "<") {
+                        system = true;
+                        size_t k = 1;
+                        for (; k < rest.size() && rest[k].s != ">"; ++k) file += rest[k].s;
+                        if (k == rest.size()) file.clear();
+                    }
+                    if (file.empty()) Fail(d.line, d.col, "#include needs a \"name\" or <name>", "X1507");
+                    if (includeDepth >= 32) Fail(d.line, d.col, "#include nested too deeply", "X1507");
+                    std::string text;
+                    if (!include || !include(file, system, text)) Fail(d.line, d.col, "failed to open source file: '" + file + "'", "X1507");
+                    std::vector<Tok> inner = Lines(Lex(text), includeDepth + 1);
+                    out.insert(out.end(), inner.begin(), inner.end());
                 } else if (dir == "error") {
                     std::string text;
                     for (const Tok& t : rest) text += (text.empty() ? "" : " ") + t.s;
@@ -280,7 +316,6 @@ public:
             out.insert(out.end(), expanded.begin(), expanded.end());
         }
         if (!conds.empty()) Fail(raw.back().line, raw.back().col, "#if without #endif", "X1504");
-        out.push_back(raw.back());
         return out;
     }
 
@@ -443,7 +478,25 @@ public:
 // ---------------------------------------------------------------------------------------------------------------
 // Types and values
 // ---------------------------------------------------------------------------------------------------------------
-enum class Base : uint8_t { Void, Bool, Int, Uint, Float, Struct, Texture2D, Sampler, SamplerCmp };
+enum class Base : uint8_t { Void, Bool, Int, Uint, Float, Struct, Texture, Sampler, SamplerCmp };
+
+// Texture types (Microsoft's HLSL reference, "Texture types"): how many coordinates Sample takes (array slice
+// included), how many of them are spatial (texel offsets and Load), the resource dimension of the shader model 4
+// declaration (D3D10_SB_RESOURCE_DIMENSION) and of the reflection data (D3D_SRV_DIMENSION).
+enum class TexKind : uint8_t { T1D, T1DArray, T2D, T2DArray, T2DMS, T3D, Cube, CubeArray };
+struct TexInfo {
+    const char* name;
+    int coords, spatial, sbDim, srvDim;
+    bool array;
+};
+const TexInfo& Info(TexKind k) {
+    static const TexInfo kInfo[] = {
+        {"Texture1D", 1, 1, 2, 2, false},      {"Texture1DArray", 2, 1, 7, 3, true}, {"Texture2D", 2, 2, 3, 4, false},
+        {"Texture2DArray", 3, 2, 8, 5, true},  {"Texture2DMS", 2, 2, 4, 6, false},   {"Texture3D", 3, 3, 5, 8, false},
+        {"TextureCube", 3, 3, 6, 9, false},    {"TextureCubeArray", 4, 3, 10, 10, true},
+    };
+    return kInfo[static_cast<int>(k)];
+}
 
 struct StructDef;
 struct Type {
@@ -452,6 +505,10 @@ struct Type {
     bool matrix = false;
     bool rowMajor = false;  // constant buffer layout of a matrix (row_major / #pragma pack_matrix)
     const StructDef* st = nullptr;
+    TexKind tex = TexKind::T2D;  // Base::Texture: which texture type, and its element type (float4 unless written)
+    Base elem = Base::Float;
+    int elemN = 4;
+    int samples = 0;  // Texture2DMS<float4, N>: N (0: not written)
     int Comps() const { return rows * cols; }
     bool Numeric() const { return base == Base::Bool || base == Base::Int || base == Base::Uint || base == Base::Float; }
     bool Scalar() const { return Numeric() && !matrix && cols == 1; }
@@ -489,7 +546,7 @@ std::string BaseName(Base b) {
         case Base::Int: return "int";
         case Base::Uint: return "uint";
         case Base::Float: return "float";
-        case Base::Texture2D: return "Texture2D";
+        case Base::Texture: return "texture";
         case Base::Sampler: return "SamplerState";
         case Base::SamplerCmp: return "SamplerComparisonState";
         case Base::Void: return "void";
@@ -498,6 +555,7 @@ std::string BaseName(Base b) {
 }
 std::string TypeName(const Type& t) {
     if (t.base == Base::Struct) return t.st ? t.st->name : "struct";
+    if (t.base == Base::Texture) return Info(t.tex).name;
     std::string s = BaseName(t.base);
     if (t.matrix) return s + std::to_string(t.rows) + "x" + std::to_string(t.cols);
     if (t.Numeric() && t.cols > 1) return s + std::to_string(t.cols);
@@ -510,7 +568,7 @@ bool SameType(const Type& a, const Type& b) {
 }
 
 // Operand types of shader model 4 (the operand token's bits 12-19).
-enum File { kTemp = 0, kInput = 1, kOutput = 2, kImm = 4, kSampler = 6, kResource = 7, kCB = 8, kDepth = 12, kNull = 13 };
+enum File { kTemp = 0, kInput = 1, kOutput = 2, kIdx = 3, kImm = 4, kSampler = 6, kResource = 7, kCB = 8, kDepth = 12, kNull = 13 };
 
 // A value: where its components are. Scalars and vectors are a register (or an immediate) with a swizzle; matrices
 // are consecutive registers, one per row (temps) or one per column (constant buffers, column-major); structs are their
@@ -519,7 +577,7 @@ struct Value {
     Type type;
     int file = kTemp;
     int reg = 0;    // temp, input or output register; the constant buffer's slot for kCB
-    int cbReg = 0;  // kCB: the 16-byte register of component 0
+    int cbReg = 0;  // kCB: the 16-byte register of component 0; kIdx (an array in an indexable temp x#): the element register
     int relTemp = -1, relComp = 0;  // kCB: plus temp register relTemp's component relComp (a dynamic array index)
     uint8_t sw[4] = {0, 1, 2, 3};
     uint32_t imm[16] = {};
@@ -527,7 +585,7 @@ struct Value {
     bool assignable = false;
     std::vector<Value> members;
     int resource = -1;           // textures and samplers
-    int arrayCount = 0, arrayStride = 0;  // a constant buffer array before it is indexed (registers per element)
+    int arrayCount = 0, arrayStride = 0;  // an array before it is indexed (registers per element)
     int cb = -1;                 // kCB: which constant buffer (for its use flag)
 };
 
@@ -565,10 +623,12 @@ enum Op {
     GE = 29, IADD = 30, IF = 31, IEQ = 32, IGE = 33, ILT = 34, IMAD = 35, IMAX = 36, IMIN = 37, IMUL = 38, INE = 39,
     INEG = 40, ISHL = 41, ISHR = 42, ITOF = 43, LOG = 47, LOOP = 48, LT = 49, MAD = 50, MIN = 51, MAX = 52, MOV = 54,
     LD = 45, MOVC = 55, MUL = 56, NE = 57, NOT = 59, OR = 60, RET = 62, ROUND_NE = 64, ROUND_NI = 65, ROUND_PI = 66, ROUND_Z = 67,
-    RSQ = 68, SAMPLE = 69, SAMPLE_C_LZ = 71, SAMPLE_L = 72, SQRT = 75, SINCOS = 77, UDIV = 78, ULT = 79, UGE = 80,
+    RSQ = 68, SAMPLE = 69, SAMPLE_C = 70, SAMPLE_C_LZ = 71, SAMPLE_L = 72, SAMPLE_D = 73, SAMPLE_B = 74, LD_MS = 46, RESINFO = 61,
+    SAMPLEINFO = 111, SQRT = 75, SINCOS = 77, UDIV = 78, ULT = 79, UGE = 80,
     UMAD = 82, UMAX = 83, UMIN = 84, USHR = 85, UTOF = 86, XOR = 87, DCL_RESOURCE = 88, DCL_CONSTANT_BUFFER = 89,
     DCL_SAMPLER = 90, DCL_INPUT = 95, DCL_INPUT_SGV = 96, DCL_INPUT_PS = 98, DCL_INPUT_PS_SGV = 99,
-    DCL_INPUT_PS_SIV = 100, DCL_OUTPUT = 101, DCL_OUTPUT_SIV = 103, DCL_TEMPS = 104
+    DCL_INPUT_PS_SIV = 100, DCL_OUTPUT = 101, DCL_OUTPUT_SIV = 103, DCL_TEMPS = 104, DCL_INDEXABLE_TEMP = 105, SWITCH = 76,
+    CASE = 6, DEFAULT = 10, ENDSWITCH = 23
 };
 constexpr uint32_t kSaturate = 1u << 13;
 constexpr uint32_t kTestNonZero = 1u << 18;
@@ -601,7 +661,7 @@ struct CBVar {
 };
 struct CBuffer {
     std::string name;
-    int slot = -1;
+    int slot = -1, space = 0, id = 0;  // id: shader model 5.1's range ID
     std::vector<CBVar> vars;
     int size = 0;
     bool used = false, dynamic = false;
@@ -609,13 +669,15 @@ struct CBuffer {
 struct Resource {
     std::string name;
     Base kind;
-    int slot = -1;
+    Type type;  // textures: the texture type and its element type
+    int slot = -1, space = 0, id = 0;
     bool used = false;
 };
 struct StaticVar {
     std::string name;
     Type type;
     bool isConst = false;
+    int count = 0;                      // array elements (0: not an array; -1: from the initializer list)
     size_t initBegin = 0, initEnd = 0;  // the initializer's tokens (empty: none)
     int line = 0, col = 0;
 };
@@ -635,6 +697,9 @@ struct FnCtx {
     bool done = false;    // returned at the body's top level: the rest is not compiled
     int nest = 0;         // block / branch nesting inside this function (1 = the body itself)
     int loops = 0;
+    int switches = 0;      // switch statements being compiled (break leaves the innermost loop or switch)
+    std::vector<int> switchLoops;  // per switch being compiled: the loops open around it
+    bool ended = false;    // the last statement compiled was break, continue, return or discard
     std::vector<std::pair<size_t, size_t>> continueCode;  // per loop: the tokens to compile before `continue`
 };
 
@@ -643,6 +708,8 @@ public:
     Compiler(std::vector<Tok> toks, bool pixel) : t_(std::move(toks)), pixel_(pixel) {}
 
     std::vector<uint8_t> Run(const std::string& entry, int major, int minor) {
+        major_ = major;
+        minor_ = minor;
         ParseGlobals();
         AssignSlots();
         const Function* f = nullptr;
@@ -657,6 +724,8 @@ private:
     std::vector<Tok> t_;
     size_t p_ = 0;
     bool pixel_;
+    int major_ = 4, minor_ = 0;
+    bool Sm51() const { return major_ == 5 && minor_ == 1; }
     bool rowMajorDefault_ = false;
     std::map<std::string, std::unique_ptr<StructDef>> structs_;
     std::vector<std::unique_ptr<Function>> functions_;
@@ -678,6 +747,7 @@ private:
         ~Nest() { --c.nesting_; }
     };
     std::vector<SigElem> isgn_, osgn_;
+    std::vector<int> idxTemps_;  // registers of each indexable temp x# (arrays outside constant buffers)
     std::vector<uint32_t> inputDcl_, outputDcl_;
 
     // ---- tokens ----
@@ -723,6 +793,14 @@ private:
         else return false;
         return true;
     }
+    static bool TextureKind(const std::string& s, TexKind& k) {
+        for (int i = 0; i <= static_cast<int>(TexKind::CubeArray); ++i)
+            if (s == Info(static_cast<TexKind>(i)).name) {
+                k = static_cast<TexKind>(i);
+                return true;
+            }
+        return false;
+    }
     // A type name at token k (without consuming), or false.
     bool TypeAt(size_t k, Type& out, size_t* used = nullptr) const {
         const Tok& t = Peek(k);
@@ -731,11 +809,21 @@ private:
         const std::string& s = t.s;
         Type ty;
         if (s == "void") ty.base = Base::Void;
-        else if (s == "Texture2D") {
-            ty.base = Base::Texture2D;
-            if (Is("<", k + 1)) {  // Texture2D<float4>: the element type does not change the code we make
-                size_t j = k + 1;
-                while (!Is(">", j) && Peek(j).k != TK::End) ++j;
+        else if (TextureKind(s, ty.tex)) {
+            ty.base = Base::Texture;
+            if (Is("<", k + 1)) {  // Texture2D<float4>, Texture2DMS<float4, 4>: the element type (and sample count)
+                Type el;
+                size_t used = 0;
+                if (!TypeAt(k + 2, el, &used) || !el.Numeric() || el.matrix || el.base == Base::Bool) return false;
+                ty.elem = el.base;
+                ty.elemN = el.cols;
+                size_t j = k + 2 + used;
+                if (Is(",", j)) {
+                    if (Peek(j + 1).k != TK::Int || ty.tex != TexKind::T2DMS || Peek(j + 1).i < 1 || Peek(j + 1).i > 32) return false;
+                    ty.samples = static_cast<int>(Peek(j + 1).i);
+                    j += 2;
+                }
+                if (!Is(">", j)) return false;
                 n = j - k + 1;
             }
         } else if (s == "SamplerState" || s == "sampler") ty.base = Base::Sampler;
@@ -858,7 +946,7 @@ private:
         while (!Accept("}")) {
             Modifiers m = ParseModifiers();
             Type ty = ParseType();
-            if (ty.rowMajor != m.rowMajor) ty.rowMajor = m.rowMajor;
+            ty.rowMajor = m.rowMajor || (rowMajorDefault_ && !m.colMajor);
             do {
                 Field f;
                 f.line = Peek().line;
@@ -876,40 +964,78 @@ private:
         Expect(";");
     }
 
-    int RegisterSlot(char kind) {
-        // ": register(b0)" after a name (the caller saw ':' and 'register').
+    int RegisterSlot(char kind, int* space = nullptr) {
+        // ": register(b0)" or ": register(b0, space1)" after a name (the caller saw ':' and 'register'). Register spaces
+        // are shader model 5.1's (Microsoft's "Resource binding in HLSL").
         Expect("(");
         const Tok r = Peek();
         const std::string s = ExpectIdent();
         if (s.size() < 2 || std::tolower(static_cast<unsigned char>(s[0])) != kind)
             FailAt(r, "register '" + s + "' is the wrong kind for this variable", "X3530");
-        if (Accept(",")) FailAt(Peek(), "register spaces are not supported by okay-winrun's HLSL compiler (shader model 5.1)");
+        for (size_t k = 1; k < s.size(); ++k)
+            if (!std::isdigit(static_cast<unsigned char>(s[k]))) FailAt(r, "invalid register '" + s + "'", "X3530");
+        if (Accept(",")) {
+            const Tok sp = Peek();
+            const std::string w = ExpectIdent();
+            if (w.size() < 6 || w.compare(0, 5, "space") != 0 || !std::isdigit(static_cast<unsigned char>(w[5])))
+                FailAt(sp, "invalid register space '" + w + "'", "X3530");
+            if (!Sm51()) FailAt(sp, "register spaces need shader model 5.1 (vs_5_1, ps_5_1)", "X3530");
+            if (space) *space = std::atoi(w.c_str() + 5);
+        }
         Expect(")");
         return std::atoi(s.c_str() + 1);
     }
 
-    void AddCBVar(CBuffer& cb, const std::string& name, Type ty, int count, const Tok& at) {
-        if (ty.base == Base::Struct) FailAt(at, "structs in constant buffers are not supported by okay-winrun's HLSL compiler yet");
+    // Microsoft's packing rules ("Packing Rules for Constant Variables"): 16-byte registers; a value never crosses one;
+    // matrices, arrays and structs start a new one. A struct's members follow the same rules from the struct's start;
+    // a value after a struct may share the struct's last register (as Wine's compiler packs it: the documentation was
+    // not at hand to settle this, so Wine decided).
+    struct StructLayout {
+        std::vector<int> offsets;
+        int size = 0;
+    };
+    void CheckCBType(const Type& ty, const std::string& name, const Tok& at) {
+        if (ty.base == Base::Struct) {
+            for (const Field& f : ty.st->fields) CheckCBType(f.type, f.name, at);
+            return;
+        }
         if (!ty.Numeric()) FailAt(at, "'" + name + "': a " + TypeName(ty) + " cannot be in a constant buffer");
         if (ty.matrix && ty.base != Base::Float) FailAt(at, "integer matrices in constant buffers are not supported by okay-winrun's HLSL compiler yet");
+    }
+    // Bytes of one value, and whether it starts a new register.
+    static int ElemSize(const Type& ty, bool& newReg) {
+        newReg = ty.matrix || ty.base == Base::Struct;
+        if (ty.base == Base::Struct) return Layout(*ty.st).size;
+        if (!ty.matrix) return ty.cols * 4;
+        const bool colm = !ty.rowMajor;
+        return ((colm ? ty.cols : ty.rows) - 1) * 16 + (colm ? ty.rows : ty.cols) * 4;
+    }
+    // Places a value (count > 0: an array) after `size` bytes; returns its offset and moves `size` past it.
+    static int Place(int& size, const Type& ty, int count, int& bytes) {
+        bool newReg;
+        const int elem = ElemSize(ty, newReg);
+        const int stride = (elem + 15) / 16 * 16;
+        bytes = count > 0 ? (count - 1) * stride + elem : elem;
+        int off = size;
+        if (newReg || count > 0 || (off % 16) + bytes > 16) off = (off + 15) / 16 * 16;
+        size = off + bytes;
+        return off;
+    }
+    static StructLayout Layout(const StructDef& st) {
+        StructLayout l;
+        for (const Field& f : st.fields) {
+            int bytes;
+            l.offsets.push_back(Place(l.size, f.type, 0, bytes));
+        }
+        return l;
+    }
+    void AddCBVar(CBuffer& cb, const std::string& name, Type ty, int count, const Tok& at) {
+        CheckCBType(ty, name, at);
         CBVar v;
         v.name = name;
         v.type = ty;
         v.count = count;
-        // Microsoft's packing rules: 16-byte registers; a value never crosses one; matrices and arrays start a new one.
-        int regs = 1, last = ty.cols * 4;
-        if (ty.matrix) {
-            const bool colm = !ty.rowMajor;
-            regs = colm ? ty.cols : ty.rows;
-            last = (colm ? ty.rows : ty.cols) * 4;
-        }
-        const int elemSize = (regs - 1) * 16 + last;
-        const int size = count > 0 ? (count - 1) * regs * 16 + elemSize : elemSize;
-        int off = cb.size;
-        if (ty.matrix || count > 0 || (off % 16) + size > 16) off = (off + 15) / 16 * 16;
-        v.offset = off;
-        v.size = size;
-        cb.size = off + size;
+        v.offset = Place(cb.size, ty, count, v.size);
         cb.vars.push_back(v);
     }
 
@@ -919,7 +1045,7 @@ private:
         cb.name = ExpectIdent();
         if (Accept(":")) {
             if (!AcceptWord("register")) FailAt(Peek(), "expected register(bN)");
-            cb.slot = RegisterSlot('b');
+            cb.slot = RegisterSlot('b', &cb.space);
         }
         Expect("{");
         while (!Accept("}")) {
@@ -946,14 +1072,17 @@ private:
     }
 
     void ParseGlobalVar(const Modifiers& m, Type ty, const std::string& name, const Tok& at) {
-        if (ty.base == Base::Texture2D || ty.base == Base::Sampler || ty.base == Base::SamplerCmp) {
+        if (ty.base == Base::Texture || ty.base == Base::Sampler || ty.base == Base::SamplerCmp) {
             Resource r;
             r.name = name;
             r.kind = ty.base;
+            r.type = ty;
+            if (ty.base == Base::Texture && ty.tex == TexKind::CubeArray && major_ == 4 && minor_ == 0)
+                FailAt(at, "TextureCubeArray needs shader model 4.1 or later", "X3004");
             if (Is("[")) FailAt(Peek(), "arrays of textures and samplers are not supported by okay-winrun's HLSL compiler yet");
             if (Accept(":")) {
                 if (!AcceptWord("register")) FailAt(Peek(), "expected register()");
-                r.slot = RegisterSlot(ty.base == Base::Texture2D ? 't' : 's');
+                r.slot = RegisterSlot(ty.base == Base::Texture ? 't' : 's', &r.space);
             }
             if (Is("{") || Is("=")) FailAt(Peek(), "sampler state blocks are not supported by okay-winrun's HLSL compiler (effects syntax)");
             resources_.push_back(r);
@@ -966,18 +1095,18 @@ private:
             s.isConst = m.isConst;
             s.line = at.line;
             s.col = at.col;
-            if (Is("[")) FailAt(Peek(), "arrays outside constant buffers are not supported by okay-winrun's HLSL compiler yet");
+            s.count = ArraySize(true);
             if (Accept("=")) {
-                if (Is("{")) FailAt(Peek(), "initializer lists are not supported by okay-winrun's HLSL compiler yet");
                 s.initBegin = p_;
                 int depth = 0;
                 while (Peek().k != TK::End && !(depth == 0 && (Is(",") || Is(";")))) {
-                    if (Is("(") || Is("[")) ++depth;
-                    if (Is(")") || Is("]")) --depth;
+                    if (Is("(") || Is("[") || Is("{")) ++depth;
+                    if (Is(")") || Is("]") || Is("}")) --depth;
                     ++p_;
                 }
                 s.initEnd = p_;
             }
+            if (s.count < 0 && s.initEnd == s.initBegin) FailAt(at, "an array without a size needs an initializer list", "X3074");
             statics_.push_back(s);
             return;
         }
@@ -1001,7 +1130,6 @@ private:
         if (Is(":")) FailAt(Peek(), "register() on a uniform global is not supported by okay-winrun's HLSL compiler yet");
         if (Is("=")) FailAt(Peek(), "default values of uniform globals are not supported by okay-winrun's HLSL compiler yet");
         AddCBVar(*g, name, ty, count, at);
-        g->size = (g->size + 15) / 16 * 16;
     }
 
     void ParseFunction(const Type& ret, const Tok& nameTok) {
@@ -1040,28 +1168,37 @@ private:
 
     // Registers for constant buffers, textures and samplers: register() as written, the others the lowest free slot in
     // the order they were declared ($Globals first).
+    // Shader model 5.1 also numbers each kind's ranges (its range IDs), here in (space, register) order.
     void AssignSlots() {
-        std::set<int> b;
+        for (auto& c : cbuffers_) c.size = (c.size + 15) / 16 * 16;
+        std::set<std::pair<int, int>> b;
         for (auto& c : cbuffers_)
-            if (c.slot >= 0 && !b.insert(c.slot).second) Fail(1, 1, "two constant buffers use register b" + std::to_string(c.slot), "X4500");
+            if (c.slot >= 0 && !b.insert({c.space, c.slot}).second)
+                Fail(1, 1, "two constant buffers use register b" + std::to_string(c.slot), "X4500");
         for (auto& c : cbuffers_)
             if (c.slot < 0) {
                 int s = 0;
-                while (b.count(s)) ++s;
+                while (b.count({0, s})) ++s;
                 c.slot = s;
-                b.insert(s);
+                b.insert({0, s});
             }
-        std::set<int> tex, smp;
-        for (auto& r : resources_)
-            if (r.slot >= 0) (r.kind == Base::Texture2D ? tex : smp).insert(r.slot);
+        for (auto& c : cbuffers_)
+            c.id = static_cast<int>(std::distance(b.begin(), b.find({c.space, c.slot})));
+        std::set<std::pair<int, int>> tex, smp;
+        for (auto& r : resources_)  // two declarations may share a register (a shader then uses one of them)
+            if (r.slot >= 0) (r.kind == Base::Texture ? tex : smp).insert({r.space, r.slot});
         for (auto& r : resources_)
             if (r.slot < 0) {
-                std::set<int>& used = r.kind == Base::Texture2D ? tex : smp;
+                std::set<std::pair<int, int>>& used = r.kind == Base::Texture ? tex : smp;
                 int s = 0;
-                while (used.count(s)) ++s;
+                while (used.count({0, s})) ++s;
                 r.slot = s;
-                used.insert(s);
+                used.insert({0, s});
             }
+        for (auto& r : resources_) {
+            const auto& used = r.kind == Base::Texture ? tex : smp;
+            r.id = static_cast<int>(std::distance(used.begin(), used.find({r.space, r.slot})));
+        }
     }
 
     // ---- code emission ----
@@ -1087,6 +1224,123 @@ private:
     }
     Value NewTemp(const Type& ty) { return Storage(ty, false); }
 
+    // "[N]" after a name: N (a constant expression); "[]" (allowed when `unsized`) gives -1; nothing gives 0.
+    int ArraySize(bool unsized) {
+        if (!Is("[")) return 0;
+        const Tok at = Peek();
+        ++p_;
+        if (unsized && Accept("]")) return -1;
+        Value n = Expr();
+        Expect("]");
+        if (n.file != kImm || !n.type.Scalar() || n.type.base == Base::Float) FailAt(at, "array dimensions must be literal scalar expressions", "X3058");
+        const int32_t v = static_cast<int32_t>(n.imm[0]);
+        if (v < 1 || v > 4096) FailAt(at, "array dimension must be between 1 and 4096", "X3059");
+        if (Is("[")) FailAt(Peek(), "arrays of arrays are not supported by okay-winrun's HLSL compiler yet");
+        return v;
+    }
+    // An array outside constant buffers lives in an indexable temp register range x# (dcl_indexableTemp), so a
+    // computed index works; a matrix element takes one register per row.
+    Value ArrayStorage(const Type& elem, int count, const Tok& at) {
+        if (!elem.Numeric()) FailAt(at, "arrays of " + TypeName(elem) + " outside constant buffers are not supported by okay-winrun's HLSL compiler yet");
+        const int regs = elem.matrix ? elem.rows : 1;
+        if (static_cast<long>(count) * regs > 4096) FailAt(at, "the array is too large", "X3059");
+        Value v;
+        v.type = elem;
+        v.file = kIdx;
+        v.reg = static_cast<int>(idxTemps_.size());
+        idxTemps_.push_back(count * regs);
+        v.arrayCount = count;
+        v.arrayStride = regs;
+        v.assignable = true;
+        return v;
+    }
+    // An initializer list "{ a, b, { c, d } }": every scalar component of every value, in order (HLSL flattens them).
+    void CollectInit(std::vector<Value>& out) {
+        Expect("{");
+        while (!Is("}")) {
+            const Tok at = Peek();
+            Nest nest(*this, at);
+            if (Is("{")) CollectInit(out);
+            else Flatten(AssignExpr(), out, at);
+            if (!Accept(",")) break;
+        }
+        Expect("}");
+        if (out.size() > 65536) FailAt(Peek(), "the initializer list is too long");
+    }
+    void Flatten(const Value& v, std::vector<Value>& out, const Tok& at) {
+        if (v.arrayCount > 0) {
+            for (int i = 0; i < v.arrayCount; ++i) {
+                Value e = v;
+                e.arrayCount = 0;
+                ShiftCB(e, i * v.arrayStride, -1, 0);
+                Flatten(e, out, at);
+            }
+        } else if (v.type.base == Base::Struct) {
+            for (const Value& m : v.members) Flatten(m, out, at);
+        } else if (v.type.matrix) {
+            for (int i = 0; i < v.type.rows; ++i)
+                for (int j = 0; j < v.type.cols; ++j) out.push_back(Elem(v, i, j));
+        } else {
+            RequireNumeric(v, at);
+            for (int k = 0; k < v.type.Comps(); ++k) out.push_back(Comp(v, k));
+        }
+    }
+    static int FlatCount(const Type& ty) {
+        if (ty.base == Base::Struct) {
+            int n = 0;
+            for (const Field& f : ty.st->fields) n += FlatCount(f.type);
+            return n;
+        }
+        return ty.Comps();
+    }
+    // Fills dst (a variable, an array element or a struct) from comps[k...].
+    void FillFrom(const Value& dst, const std::vector<Value>& comps, size_t& k, const Tok& at) {
+        if (dst.type.base == Base::Struct) {
+            for (const Value& m : dst.members) FillFrom(m, comps, k, at);
+            return;
+        }
+        Value d = dst;
+        d.assignable = true;
+        if (d.type.matrix) {
+            for (int i = 0; i < d.type.rows; ++i)
+                for (int j = 0; j < d.type.cols; ++j) {
+                    Value r = Row(d, i);
+                    r.assignable = true;
+                    MoveInto(Comp(r, j), ConvertBase(comps[k++], d.type.base));
+                }
+            return;
+        }
+        for (int j = 0; j < d.type.Comps(); ++j) MoveInto(Comp(d, j), ConvertBase(comps[k++], d.type.base));
+    }
+    // A variable's initializer list: for an array (count elements, or as many as the list holds when count is -1)
+    // or a single value. Returns the storage.
+    Value InitList(const Type& ty, int count, const Tok& at) {
+        std::vector<Value> comps;
+        CollectInit(comps);
+        const int per = FlatCount(ty);
+        if (count < 0) {
+            if (comps.empty() || comps.size() % per) FailAt(at, "the initializer list does not fill a whole number of elements", "X3017");
+            count = static_cast<int>(comps.size() / per);
+        }
+        const size_t want = static_cast<size_t>(per) * (count > 0 ? count : 1);
+        if (comps.size() != want)
+            FailAt(at, "initializer list has " + std::to_string(comps.size()) + " values, " + std::to_string(want) + " are needed", "X3017");
+        size_t k = 0;
+        if (count == 0) {
+            Value s = Storage(ty, true);
+            FillFrom(s, comps, k, at);
+            return s;
+        }
+        Value arr = ArrayStorage(ty, count, at);
+        for (int i = 0; i < count; ++i) {
+            Value e = arr;
+            e.arrayCount = 0;
+            ShiftCB(e, i * arr.arrayStride, -1, 0);
+            FillFrom(e, comps, k, at);
+        }
+        return arr;
+    }
+
     static uint32_t DstTok(int file, unsigned mask) {
         return 2u | (mask << 4) | (static_cast<uint32_t>(file) << 12) | (1u << 20);
     }
@@ -1096,7 +1350,21 @@ private:
         o.push_back(DstTok(file, mask));
         o.push_back(static_cast<uint32_t>(reg));
     }
-    void PutDst(std::vector<uint32_t>& o, const Value& v, unsigned mask) { PutDst(o, v.file, v.reg, mask); }
+    void PutDst(std::vector<uint32_t>& o, const Value& v, unsigned mask) {
+        if (v.file != kIdx) { PutDst(o, v.file, v.reg, mask); return; }
+        // x#[element] or x#[element + r#.c]: two indices, the second immediate or immediate plus relative.
+        o.push_back((DstTok(kIdx, mask) & ~(3u << 20)) | (2u << 20) | (v.relTemp >= 0 ? 3u << 25 : 0u));
+        PutIndices(o, v);
+    }
+    // The register and element (or 16-byte row) indices of an x# or cb# operand, the second plus r#.c when dynamic.
+    void PutIndices(std::vector<uint32_t>& o, const Value& v) {
+        o.push_back(static_cast<uint32_t>(v.reg));
+        o.push_back(static_cast<uint32_t>(v.cbReg));
+        if (v.relTemp >= 0) {
+            o.push_back(2u | (2u << 2) | (static_cast<uint32_t>(v.relComp) << 4) | (kTemp << 12) | (1u << 20));
+            o.push_back(static_cast<uint32_t>(v.relTemp));
+        }
+    }
 
     // A source operand: register component for each of the 4 swizzle positions comes from map[c] (a logical component
     // of v; -1 = not read). select1: one component, as conditions and scalar operands want.
@@ -1132,19 +1400,17 @@ private:
             for (int c = 0; c < 4; ++c) swz |= static_cast<uint32_t>(v.sw[map[c] >= 0 ? map[c] : first]) << (2 * c);
             tok |= (1u << 2) | (swz << 4);
         }
-        const bool cb = v.file == kCB;
-        tok |= (cb ? 2u : 1u) << 20;
-        if (cb && v.relTemp >= 0) tok |= 3u << 25;  // index 1: immediate plus relative
+        const bool cb = v.file == kCB || v.file == kIdx;
+        // Shader model 5.1 names a constant buffer by its range ID and register, then the 16-byte row: three indices.
+        const bool cb3 = v.file == kCB && Sm51();
+        tok |= (cb3 ? 3u : cb ? 2u : 1u) << 20;
+        if (cb && v.relTemp >= 0) tok |= 3u << (cb3 ? 28 : 25);  // the row index: immediate plus relative
         if (mod) tok |= 0x80000000u;
         o.push_back(tok);
         if (mod) o.push_back(1u | (static_cast<uint32_t>(mod) << 6));
         if (cb) {
-            o.push_back(static_cast<uint32_t>(v.reg));
-            o.push_back(static_cast<uint32_t>(v.cbReg));
-            if (v.relTemp >= 0) {
-                o.push_back(2u | (2u << 2) | (static_cast<uint32_t>(v.relComp) << 4) | (kTemp << 12) | (1u << 20));
-                o.push_back(static_cast<uint32_t>(v.relTemp));
-            }
+            if (cb3) o.push_back(static_cast<uint32_t>(cbuffers_[v.cb].id));
+            PutIndices(o, v);
         } else {
             o.push_back(static_cast<uint32_t>(v.reg));
         }
@@ -1246,7 +1512,7 @@ private:
         return r;
     }
     static Value OffsetReg(Value v, int regs) {
-        if (v.file == kCB) v.cbReg += regs;
+        if (v.file == kCB || v.file == kIdx) v.cbReg += regs;
         else v.reg += regs;
         return v;
     }
@@ -1763,6 +2029,11 @@ private:
         for (auto& m : v.members) m = Assignable(m);
         return v;
     }
+    static Value Constant(Value v) {  // a const variable: read only
+        v.assignable = false;
+        for (auto& m : v.members) m = Constant(m);
+        return v;
+    }
 
     Value Member(const Value& v, const std::string& name, const Tok& at) {
         if (v.type.base == Base::Struct) {
@@ -1801,16 +2072,15 @@ private:
             if (idx.file == kImm) {
                 const int i = static_cast<int>(idx.imm[0]);
                 if (i < 0 || i >= v.arrayCount) FailAt(at, "array index out of bounds", "X3504");
-                e.cbReg += i * v.arrayStride;
+                ShiftCB(e, i * v.arrayStride, -1, 0);
                 return e;
             }
             if (v.relTemp >= 0) FailAt(at, "nested dynamic indexing is not supported by okay-winrun's HLSL compiler yet");
             Value scaled = idx;
             if (v.arrayStride > 1) scaled = Op2Dual(IMUL, idx, ImmInt(v.arrayStride), Vec(Base::Int, 1), 1);
             if (scaled.file != kTemp) scaled = Op1(MOV, scaled, Vec(Base::Int, 1));
-            e.relTemp = scaled.reg;
-            e.relComp = scaled.sw[0];
-            cbuffers_[e.cb].dynamic = true;
+            ShiftCB(e, 0, scaled.reg, scaled.sw[0]);
+            if (e.file == kCB) cbuffers_[e.cb].dynamic = true;
             return e;
         }
         if (!v.type.Numeric() || v.type.Comps() == 1) FailAt(at, "indexing needs an array, a vector or a matrix", "X3121");
@@ -1884,18 +2154,11 @@ private:
             for (const CBVar& v : cbuffers_[c].vars) {
                 if (v.name != at.s) continue;
                 cbuffers_[c].used = true;
-                Value r;
-                r.type = v.type;
-                r.file = kCB;
-                r.cb = static_cast<int>(c);
-                r.reg = cbuffers_[c].slot;
-                r.cbReg = v.offset / 16;
-                const int first = (v.offset % 16) / 4;
-                for (int k = 0; k < 4; ++k) r.sw[k] = static_cast<uint8_t>(std::min(first + k, 3));
-                r.colMajor = v.type.matrix && !v.type.rowMajor;
+                Value r = CBValue(v.type, static_cast<int>(c), v.offset);
                 if (v.count > 0) {
+                    bool newReg;
                     r.arrayCount = v.count;
-                    r.arrayStride = v.type.matrix ? (r.colMajor ? v.type.cols : v.type.rows) : 1;
+                    r.arrayStride = (ElemSize(v.type, newReg) + 15) / 16;
                 }
                 return r;
             }
@@ -1903,11 +2166,40 @@ private:
         for (size_t i = 0; i < resources_.size(); ++i) {
             if (resources_[i].name != at.s) continue;
             Value r;
-            r.type.base = resources_[i].kind;
+            r.type = resources_[i].type;
             r.resource = static_cast<int>(i);
             return r;
         }
         FailAt(at, "undeclared identifier '" + at.s + "'", "X3004");
+    }
+
+    // A constant buffer value at a byte offset: a register and swizzle, consecutive registers for a matrix, members
+    // for a struct.
+    Value CBValue(const Type& ty, int c, int offset) {
+        Value r;
+        r.type = ty;
+        r.file = kCB;
+        r.cb = c;
+        r.reg = cbuffers_[c].slot;
+        r.cbReg = offset / 16;
+        if (ty.base == Base::Struct) {
+            const StructLayout lay = Layout(*ty.st);
+            for (size_t k = 0; k < ty.st->fields.size(); ++k) r.members.push_back(CBValue(ty.st->fields[k].type, c, offset + lay.offsets[k]));
+            return r;
+        }
+        const int first = (offset % 16) / 4;
+        for (int k = 0; k < 4; ++k) r.sw[k] = static_cast<uint8_t>(std::min(first + k, 3));
+        r.colMajor = ty.matrix && !ty.rowMajor;
+        return r;
+    }
+    // The same value `regs` registers further on, and with a dynamic index (relTemp's relComp) added: members too.
+    static void ShiftCB(Value& v, int regs, int relTemp, int relComp) {
+        v.cbReg += regs;
+        if (relTemp >= 0) {
+            v.relTemp = relTemp;
+            v.relComp = relComp;
+        }
+        for (Value& m : v.members) ShiftCB(m, regs, relTemp, relComp);
     }
 
     // float3(a, b), float2x2(...): every component of every argument in order.
@@ -2302,17 +2594,47 @@ private:
             for (int i = 0; i < mt.cols; ++i) MoveInto(Row(r, i), Col(a[0], i));
             return r;
         }
-        for (const auto& fn : functions_)
-            if (fn->name == n && fn->params.size() == a.size()) return Inline(*fn, a, at);
+        // Overloads (HLSL picks by argument types): the one whose parameters need the cheapest conversions.
+        const Function* best = nullptr;
+        int bestCost = 1 << 30;
+        for (const auto& fn : functions_) {
+            if (fn->name != n || fn->params.size() != a.size()) continue;
+            int cost = 0;
+            for (size_t i = 0; i < a.size() && cost < (1 << 30); ++i) cost += ConversionCost(a[i].type, fn->params[i].type);
+            if (cost < bestCost) {
+                bestCost = cost;
+                best = fn.get();
+            }
+        }
+        if (best) return Inline(*best, a, at);
         for (const auto& fn : functions_)
             if (fn->name == n) FailAt(at, "'" + n + "': no overload takes " + std::to_string(a.size()) + " arguments", "X3013");
         FailAt(at, "undeclared identifier '" + n + "'", "X3004");
     }
 
+    // How far an argument is from a parameter type: 0 the same, then a different base type, a scalar spread to a
+    // vector, a vector cut shorter; 1 << 30 when it cannot be converted.
+    static int ConversionCost(const Type& from, const Type& to) {
+        if (SameType(from, to)) return 0;
+        if (from.base == Base::Struct || to.base == Base::Struct || !from.Numeric() || !to.Numeric()) return 1 << 30;
+        if (from.matrix != to.matrix && !from.Scalar()) return 1 << 30;
+        const int base = from.base == to.base ? 0 : 1;
+        if (from.Comps() == to.Comps()) return 1 + base;
+        if (from.Comps() == 1) return 4 + base;
+        if (from.Comps() > to.Comps() && !from.matrix) return 16 + base;
+        return 1 << 30;
+    }
+
+    // Texture methods (Microsoft's HLSL reference, "Texture objects": Sample, SampleLevel, SampleBias, SampleGrad,
+    // SampleCmp, SampleCmpLevelZero, Load, GetDimensions) on every texture type, as the shader model 4 sample, sample_l,
+    // sample_b, sample_d, sample_c, sample_c_lz, ld, ld2dms and resinfo instructions.
     Value Method(const Value& obj, const std::string& name, const Tok& at) {
         ++p_;  // '('
         std::vector<Value> a = Args();
-        if (obj.type.base != Base::Texture2D) FailAt(at, "'" + name + "' is not a method of " + TypeName(obj.type), "X3018");
+        if (obj.type.base != Base::Texture) FailAt(at, "'" + name + "' is not a method of " + TypeName(obj.type), "X3018");
+        const TexInfo& info = Info(obj.type.tex);
+        const bool ms = obj.type.tex == TexKind::T2DMS;
+        const std::string what = std::string(info.name) + "." + name;
         auto sampler = [&](const Value& s, bool cmp) {
             if (s.resource < 0 || s.type.base != (cmp ? Base::SamplerCmp : Base::Sampler))
                 FailAt(at, std::string("'") + name + "' needs a " + (cmp ? "SamplerComparisonState" : "SamplerState"), "X3013");
@@ -2320,84 +2642,188 @@ private:
         };
         resources_[obj.resource].used = true;
         const Value tex = obj;
-        auto texOp = [&](std::vector<uint32_t>& o) {
-            o.push_back(2u | (1u << 2) | (0xE4u << 4) | (kResource << 12) | (1u << 20));
+        auto texOp = [&](std::vector<uint32_t>& o, uint32_t swz) {
+            o.push_back(2u | (1u << 2) | (swz << 4) | (kResource << 12) | ((Sm51() ? 2u : 1u) << 20));
+            if (Sm51()) o.push_back(static_cast<uint32_t>(resources_[tex.resource].id));
             o.push_back(static_cast<uint32_t>(resources_[tex.resource].slot));
         };
         auto smpOp = [&](std::vector<uint32_t>& o, const Value& s) {
-            o.push_back((kSampler << 12) | (1u << 20));
+            o.push_back((kSampler << 12) | ((Sm51() ? 2u : 1u) << 20));
+            if (Sm51()) o.push_back(static_cast<uint32_t>(resources_[s.resource].id));
             o.push_back(static_cast<uint32_t>(resources_[s.resource].slot));
         };
-        const Type f4 = Vec(Base::Float, 4);
-        // A texel offset argument: a constant int2 in -8..7, put in the opcode's extended token (sample controls:
-        // U at bits 9-12, V at 13-16, four-bit two's complement).
+        const Base eb = obj.type.elem;
+        const Type rt = Vec(eb, 4);  // the instructions write four components; the element type's are kept
+        auto result = [&](const Value& r) {
+            Value v = r;
+            v.type = Vec(eb, obj.type.elemN);
+            return v;
+        };
+        // A texel offset argument: a constant int (int2, int3) in -8..7 per spatial coordinate, put in the opcode's
+        // extended token (sample controls: U at bits 9-12, V at 13-16, W at 17-20, four-bit two's complement).
         auto offsetBits = [&](const Value& o) -> uint32_t {
-            Value c = Convert(o, Vec(Base::Int, 2), at, true);
+            if (obj.type.tex == TexKind::Cube || obj.type.tex == TexKind::CubeArray) FailAt(at, "cube textures take no texel offset", "X3013");
+            Value c = Convert(o, Vec(Base::Int, info.spatial), at, true);
             if (c.file != kImm) FailAt(at, "a texel offset must be a constant", "X4532");
             uint32_t bits = 1u;  // the extended token's type: sample controls
-            for (int k = 0; k < 2; ++k) {
+            for (int k = 0; k < info.spatial; ++k) {
                 const int32_t v = static_cast<int32_t>(c.imm[k]);
                 if (v < -8 || v > 7) FailAt(at, "a texel offset must be in -8..7", "X4532");
                 bits |= (static_cast<uint32_t>(v) & 0xFu) << (9 + 4 * k);
             }
             return bits;
         };
-        auto emitWithOffset = [&](int op, std::vector<uint32_t>& o, const Value* off) {
-            if (!off) { Emit(op, 0, o); return; }
+        auto emitWithOffset = [&](int op, uint32_t extra, std::vector<uint32_t>& o, const Value* off) {
+            if (!off) { Emit(op, extra, o); return; }
             o.insert(o.begin(), offsetBits(*off));
-            Emit(op, 0x80000000u, o);
+            Emit(op, extra | 0x80000000u, o);
+        };
+        // The coordinate operand: the texture's coordinates in x, y, z, w order (the rest repeat the last one).
+        auto coords = [&](const Value& c, std::vector<uint32_t>& o) {
+            Value uv = Convert(c, Vec(Base::Float, info.coords), at, true);
+            int m[4];
+            for (int k = 0; k < 4; ++k) m[k] = std::min(k, info.coords - 1);
+            PutSrc(o, uv, m);
+        };
+        auto scalar = [&](std::vector<uint32_t>& o, const Value& v) {
+            const int s[4] = {0, -1, -1, -1};
+            PutSrc(o, Convert(v, Vec(Base::Float, 1), at, true), s, kNoMod, true);
+        };
+        auto needFloat = [&]() {
+            if (eb != Base::Float) FailAt(at, "'" + what + "' needs a float texture (an integer texture can only be read with Load)", "X4532");
+            if (ms) FailAt(at, "a multisampled texture can only be read with Load", "X4532");
         };
         if (name == "Load") {
-            if (a.size() != 1 && a.size() != 2) FailAt(at, "'Load': wrong number of arguments", "X3013");
-            Value loc = Convert(a[0], Vec(Base::Int, 3), at, true);
-            Value r = NewTemp(f4);
+            // Load(int(n+1) location with the mip level last [, int sampleIndex for Texture2DMS] [, int offset]).
+            if (obj.type.tex == TexKind::Cube || obj.type.tex == TexKind::CubeArray) FailAt(at, "'" + what + "' does not exist", "X3018");
+            const size_t base = ms ? 2u : 1u;
+            if (a.size() != base && a.size() != base + 1) FailAt(at, "'" + what + "': wrong number of arguments", "X3013");
+            const int n = info.coords + (ms ? 0 : 1);  // coordinates (and the array slice), then the mip level
+            Value loc = Convert(a[0], Vec(Base::Int, n), at, true);
+            Value r = NewTemp(rt);
             std::vector<uint32_t> o;
             PutDst(o, r, 0xF);
-            const int m[4] = {0, 1, 2, 2};  // x, y, and the mip level in .w (and .z)
-            PutSrc(o, loc, m);
-            texOp(o);
-            emitWithOffset(LD, o, a.size() == 2 ? &a[1] : nullptr);
-            return r;
-        }
-        if (name == "Sample" || name == "SampleLevel") {
-            const bool level = name == "SampleLevel";
-            const size_t n = level ? 3u : 2u;
-            if (a.size() != n && a.size() != n + 1) FailAt(at, "'" + name + "': wrong number of arguments", "X3013");
-            if (!level && !pixel_) FailAt(at, "Sample is only in pixel shaders; use SampleLevel", "X4532");
-            sampler(a[0], false);
-            Value uv = Convert(a[1], Vec(Base::Float, 2), at, true);
-            Value r = NewTemp(f4);
-            std::vector<uint32_t> o;
-            PutDst(o, r, 0xF);
-            const int m[4] = {0, 1, 0, 0};
-            PutSrc(o, uv, m);
-            texOp(o);
-            smpOp(o, a[0]);
-            if (level) {
-                const int s[4] = {0, -1, -1, -1};
-                PutSrc(o, Convert(a[2], Vec(Base::Float, 1), at, true), s, kNoMod, true);
+            int m[4];
+            if (ms) {
+                for (int k = 0; k < 4; ++k) m[k] = std::min(k, n - 1);
+            } else {  // the mip level goes in .w; the unused coordinates repeat it
+                for (int k = 0; k < 3; ++k) m[k] = std::min(k, n - 1);
+                m[3] = n - 1;
             }
-            emitWithOffset(level ? SAMPLE_L : SAMPLE, o, a.size() == n + 1 ? &a[n] : nullptr);
-            return r;
+            PutSrc(o, loc, m);
+            texOp(o, 0xE4);
+            if (ms) {
+                const int s[4] = {0, -1, -1, -1};
+                PutSrc(o, Convert(a[1], Vec(Base::Int, 1), at, true), s, kNoMod, true);
+            }
+            emitWithOffset(ms ? LD_MS : LD, 0, o, a.size() == base + 1 ? &a[base] : nullptr);
+            return result(r);
         }
-        if (name == "SampleCmpLevelZero") {
-            if (a.size() != 3) FailAt(at, "'" + name + "': wrong number of arguments", "X3013");
+        if (name == "Sample" || name == "SampleLevel" || name == "SampleBias") {
+            const bool level = name == "SampleLevel", bias = name == "SampleBias";
+            const size_t n = level || bias ? 3u : 2u;
+            if (a.size() != n && a.size() != n + 1) FailAt(at, "'" + what + "': wrong number of arguments", "X3013");
+            if (!level && !pixel_) FailAt(at, name + " is only in pixel shaders; use SampleLevel", "X4532");
+            needFloat();
+            sampler(a[0], false);
+            Value r = NewTemp(rt);
+            std::vector<uint32_t> o;
+            PutDst(o, r, 0xF);
+            coords(a[1], o);
+            texOp(o, 0xE4);
+            smpOp(o, a[0]);
+            if (n == 3) scalar(o, a[2]);
+            emitWithOffset(level ? SAMPLE_L : bias ? SAMPLE_B : SAMPLE, 0, o, a.size() == n + 1 ? &a[n] : nullptr);
+            return result(r);
+        }
+        if (name == "SampleGrad") {
+            if (a.size() != 4 && a.size() != 5) FailAt(at, "'" + what + "': wrong number of arguments", "X3013");
+            needFloat();
+            sampler(a[0], false);
+            Value r = NewTemp(rt);
+            std::vector<uint32_t> o;
+            PutDst(o, r, 0xF);
+            coords(a[1], o);
+            texOp(o, 0xE4);
+            smpOp(o, a[0]);
+            for (int g = 2; g < 4; ++g) {  // the derivatives of the spatial coordinates
+                Value d = Convert(a[g], Vec(Base::Float, info.spatial), at, true);
+                int m[4];
+                for (int k = 0; k < 4; ++k) m[k] = std::min(k, info.spatial - 1);
+                PutSrc(o, d, m);
+            }
+            emitWithOffset(SAMPLE_D, 0, o, a.size() == 5 ? &a[4] : nullptr);
+            return result(r);
+        }
+        if (name == "SampleCmp" || name == "SampleCmpLevelZero") {
+            const bool lz = name == "SampleCmpLevelZero";
+            if (a.size() != 3 && a.size() != 4) FailAt(at, "'" + what + "': wrong number of arguments", "X3013");
+            if (!lz && !pixel_) FailAt(at, "SampleCmp is only in pixel shaders; use SampleCmpLevelZero", "X4532");
+            if (obj.type.tex == TexKind::T3D) FailAt(at, "'" + what + "' does not exist", "X3018");
+            needFloat();
             sampler(a[0], true);
-            Value uv = Convert(a[1], Vec(Base::Float, 2), at, true);
             Value r = NewTemp(Vec(Base::Float, 1));
             std::vector<uint32_t> o;
             PutDst(o, r, 1);
-            const int m[4] = {0, 1, 0, 0};
-            PutSrc(o, uv, m);
-            o.push_back(2u | (1u << 2) | (0x00u << 4) | (kResource << 12) | (1u << 20));  // t#.xxxx
-            o.push_back(static_cast<uint32_t>(resources_[tex.resource].slot));
+            coords(a[1], o);
+            texOp(o, 0x00);  // t#.xxxx: the comparison result is one value
             smpOp(o, a[0]);
-            const int s[4] = {0, -1, -1, -1};
-            PutSrc(o, Convert(a[2], Vec(Base::Float, 1), at, true), s, kNoMod, true);
-            Emit(SAMPLE_C_LZ, 0, o);
+            scalar(o, a[2]);
+            emitWithOffset(lz ? SAMPLE_C_LZ : SAMPLE_C, 0, o, a.size() == 4 ? &a[3] : nullptr);
             return r;
         }
-        FailAt(at, "Texture2D." + name + " is not supported by okay-winrun's HLSL compiler yet");
+        if (name == "GetDimensions") {
+            // GetDimensions([uint mipLevel,] out width [, out height] [, out depth / elements] [, out numberOfLevels or
+            // samples]): resinfo gives (width, height, depth or elements, levels); the outputs are uint or float.
+            const int dims = info.spatial == 3 && obj.type.tex != TexKind::T3D ? 2 : info.spatial;  // cubes: width, height
+            const int sizes = dims + (info.array ? 1 : 0);
+            std::vector<Value> outs;
+            Value mip = ImmInt(0, Base::Uint);
+            bool levels = false;
+            if (!ms && static_cast<int>(a.size()) == sizes + 2) {
+                mip = a[0];
+                outs.assign(a.begin() + 1, a.end());
+                levels = true;
+            } else if (static_cast<int>(a.size()) == sizes || (ms && static_cast<int>(a.size()) == sizes + 1)) {
+                outs = a;
+                levels = ms;
+            } else {
+                FailAt(at, "'" + what + "': wrong number of arguments", "X3013");
+            }
+            bool asUint = false, asFloat = false;
+            for (const Value& v : outs) {
+                if (!v.assignable || !v.type.Scalar()) FailAt(at, "'" + what + "': the outputs must be scalar variables", "X3025");
+                (v.type.base == Base::Float ? asFloat : asUint) = true;
+            }
+            if (asUint && asFloat) FailAt(at, "'" + what + "': the outputs must all be uint or all be float", "X3013");
+            const Base ob = asFloat ? Base::Float : Base::Uint;
+            Value r = NewTemp(Vec(ob, 4));
+            std::vector<uint32_t> o;
+            PutDst(o, r, 0xF);
+            const int s[4] = {0, -1, -1, -1};
+            PutSrc(o, Convert(mip, Vec(Base::Uint, 1), at, true), s, kNoMod, true);
+            texOp(o, 0xE4);
+            if (ms) {
+                // The sample count comes from sampleinfo; resinfo's .w (levels) is 1 for a multisampled texture.
+                if (levels && major_ == 4 && minor_ == 0) FailAt(at, "the sample count of GetDimensions needs shader model 4.1 or later", "X4532");
+                Emit(RESINFO, asFloat ? 0u : (2u << 11), o);
+                Value cnt = NewTemp(Vec(ob, 1));
+                std::vector<uint32_t> q;
+                PutDst(q, cnt, 1);
+                texOp(q, 0x00);
+                Emit(SAMPLEINFO, asFloat ? 0u : (1u << 11), q);
+                for (int k = 0; k < sizes; ++k) Assign(outs[k], Convert(Comp(r, k), outs[k].type, at, true), at);
+                if (levels) Assign(outs[sizes], Convert(cnt, outs[sizes].type, at, true), at);
+            } else {
+                Emit(RESINFO, asFloat ? 0u : (2u << 11), o);
+                for (int k = 0; k < sizes; ++k) Assign(outs[k], Convert(Comp(r, k), outs[k].type, at, true), at);
+                if (levels) Assign(outs[sizes], Convert(Comp(r, 3), outs[sizes].type, at, true), at);
+            }
+            Value none;
+            none.type.base = Base::Void;
+            return none;
+        }
+        FailAt(at, "'" + what + "' is not supported by okay-winrun's HLSL compiler yet");
     }
 
     // ---- user functions: inlined ----
@@ -2532,6 +2958,7 @@ private:
         const int mark = tempTop_;
         const Tok at = Peek();
         Nest nest(*this, at);
+        fn_->ended = false;
         if (Is("{")) { Block(); return; }
         if (Accept(";")) return;
         if (Is("[")) { SkipGroup(); Statement(); return; }  // [unroll], [loop], [branch], [flatten]
@@ -2547,6 +2974,7 @@ private:
                 SubStatement();
             }
             Emit(ENDIF, 0, {});
+            fn_->ended = false;
             tempTop_ = mark;
             return;
         }
@@ -2640,19 +3068,23 @@ private:
             return;
         }
         if (AcceptWord("break")) {
-            if (fn_->loops == 0) FailAt(at, "break must be inside a loop", "X3518");
+            if (fn_->loops == 0 && fn_->switches == 0) FailAt(at, "break must be inside a loop or a switch", "X3518");
             Expect(";");
             Emit(BREAK, 0, {});
+            fn_->ended = true;
             return;
         }
         if (AcceptWord("continue")) {
             if (fn_->loops == 0) FailAt(at, "continue must be inside a loop", "X3519");
+            if (!fn_->switchLoops.empty() && fn_->switchLoops.back() == fn_->loops)
+                FailAt(at, "continue cannot be used in a switch", "X3708");
             Expect(";");
             const auto range = fn_->continueCode.back();
             if (range.first == SIZE_MAX) FailAt(at, "continue in a do-while loop is not supported by okay-winrun's HLSL compiler yet");
             CompileRange(range.first, range.second);
             tempTop_ = mark;
             Emit(CONTINUE, 0, {});
+            fn_->ended = true;
             return;
         }
         if (AcceptWord("return")) {
@@ -2671,8 +3103,9 @@ private:
                 MoveInto(fl, ImmInt(-1));
                 fn_->mayReturned = true;
                 ++fn_->returnSerial;
-                if (fn_->loops > 0) Emit(BREAK, 0, {});
+                if (fn_->loops > 0 || fn_->switches > 0) Emit(BREAK, 0, {});
             }
+            fn_->ended = true;
             tempTop_ = mark;
             return;
         }
@@ -2682,7 +3115,11 @@ private:
             EmitCond(DISCARD, ImmInt(-1));
             return;
         }
-        if (IsWord("switch")) FailAt(at, "switch is not supported by okay-winrun's HLSL compiler yet");
+        if (AcceptWord("switch")) {
+            Switch(at);
+            tempTop_ = mark;
+            return;
+        }
         Type ty;
         size_t n = 0;
         if (IsWord("const") || IsWord("static") || IsWord("row_major") || IsWord("column_major") ||
@@ -2696,8 +3133,81 @@ private:
     }
 
     void AfterLoop() {
-        // A return inside the loop broke out of it; an enclosing loop of the same function must stop too.
-        if (fn_->flag >= 0 && fn_->mayReturned && fn_->loops > 0) EmitCond(BREAKC, FlagValue());
+        fn_->ended = false;
+        // A return inside the loop (or switch) broke out of it; an enclosing loop or switch of the same function must
+        // stop too.
+        if (fn_->flag >= 0 && fn_->mayReturned && (fn_->loops > 0 || fn_->switches > 0)) EmitCond(BREAKC, FlagValue());
+    }
+
+    // switch (int or uint) { case N: ... default: ... } as shader model 4's switch / case / default / endswitch.
+    // Labels with nothing between them share their statements; a case with statements must end with break (or
+    // return, continue, discard), as Microsoft's compiler requires, except the last one.
+    void Switch(const Tok& at) {
+        Expect("(");
+        Value sel = Expr();
+        Expect(")");
+        RequireNumeric(sel, at);
+        if (!sel.type.Scalar() || sel.type.base == Base::Float || sel.type.base == Base::Bool) {
+            if (sel.type.Scalar() && sel.type.base != Base::Float) sel = ConvertBase(sel, Base::Int);
+            else FailAt(at, "switch needs an int or uint scalar", "X3019");
+        }
+        EmitCondZ(SWITCH, sel);
+        Expect("{");
+        ++fn_->switches;
+        fn_->switchLoops.push_back(fn_->loops);
+        ++fn_->nest;
+        scopes_.emplace_back();
+        std::set<uint32_t> seen;
+        bool sawDefault = false, labels = false, open = false;
+        int guards = 0, guardedSerial = fn_->returnSerial;
+        auto closeGuards = [&]() {
+            for (; guards > 0; --guards) Emit(ENDIF, 0, {});
+            guardedSerial = fn_->returnSerial;
+        };
+        while (!Is("}")) {
+            if (Peek().k == TK::End) FailAt(Peek(), "unexpected end of file, expected '}'");
+            const Tok lt = Peek();
+            if (AcceptWord("case") || AcceptWord("default")) {
+                if (open && !fn_->ended) FailAt(lt, "a case with statements must end with break or return (no falling through)", "X3533");
+                closeGuards();
+                if (lt.s == "case") {
+                    Value v = Ternary();
+                    if (v.file != kImm || !v.type.Scalar() || v.type.base == Base::Float) FailAt(lt, "a case label must be a constant integer", "X3020");
+                    if (!seen.insert(v.imm[0]).second) FailAt(lt, "duplicate case " + std::to_string(static_cast<int32_t>(v.imm[0])), "X3534");
+                    std::vector<uint32_t> o = {0x00004001u, v.imm[0]};  // l(N)
+                    Emit(CASE, 0, o);
+                } else {
+                    if (sawDefault) FailAt(lt, "two default labels", "X3534");
+                    sawDefault = true;
+                    Emit(DEFAULT, 0, {});
+                }
+                Expect(":");
+                labels = true;
+                open = false;
+                fn_->ended = false;
+                continue;
+            }
+            if (!labels) FailAt(lt, "a statement in a switch must come after a case or default label", "X3000");
+            fn_->ended = false;
+            SubStatement();
+            open = true;
+            // An early return in that statement: the rest of this case runs only while the flag is clear.
+            if (fn_->flag >= 0 && fn_->returnSerial != guardedSerial && !fn_->ended && !Is("}") && !IsWord("case") && !IsWord("default")) {
+                EmitCondZ(IF, FlagValue());
+                ++guards;
+                guardedSerial = fn_->returnSerial;
+            }
+        }
+        Expect("}");
+        closeGuards();
+        if (open && !fn_->ended) Emit(BREAK, 0, {});  // the last case may end without break
+        Emit(ENDSWITCH, 0, {});
+        scopes_.pop_back();
+        --fn_->nest;
+        --fn_->switches;
+        fn_->switchLoops.pop_back();
+        AfterLoop();
+        fn_->ended = false;
     }
 
     void CompileRange(size_t b, size_t e) {
@@ -2716,15 +3226,24 @@ private:
         do {
             const Tok nameTok = Peek();
             const std::string name = ExpectIdent();
-            if (Is("[")) FailAt(Peek(), "local arrays are not supported by okay-winrun's HLSL compiler yet");
-            Value s = Storage(ty, true);
-            const int mark = tempTop_;
+            const int count = ArraySize(true);
+            Value s;
             if (Accept("=")) {
-                if (Is("{")) FailAt(Peek(), "initializer lists are not supported by okay-winrun's HLSL compiler yet");
-                Value v = AssignExpr();
-                Assign(s, Convert(v, ty, nameTok), nameTok);
+                if (Is("{")) {
+                    s = InitList(ty, count, nameTok);
+                } else {
+                    if (count != 0) FailAt(Peek(), "an array is initialized with a list in braces", "X3017");
+                    s = Storage(ty, true);
+                    const int mark = tempTop_;
+                    Value v = AssignExpr();
+                    Assign(s, Convert(v, ty, nameTok), nameTok);
+                    tempTop_ = mark;
+                }
+            } else {
+                if (count < 0) FailAt(nameTok, "an array without a size needs an initializer list", "X3074");
+                s = count > 0 ? ArrayStorage(ty, count, nameTok) : Storage(ty, true);
             }
-            tempTop_ = mark;
+            if (m.isConst) s = Constant(s);
             scopes_.back()[name] = s;
         } while (Accept(","));
         Expect(";");
@@ -2769,7 +3288,17 @@ private:
             Tok at;
             at.line = s.line;
             at.col = s.col;
-            if (s.initEnd > s.initBegin) {
+            if (s.initEnd > s.initBegin && (s.count != 0 || t_[s.initBegin].s == "{")) {
+                const size_t saved = p_;
+                p_ = s.initBegin;
+                if (!Is("{")) FailAt(Peek(), "an array is initialized with a list in braces", "X3017");
+                Value v = InitList(s.type, s.count, at);
+                if (p_ != s.initEnd) FailAt(Peek(), "syntax error: unexpected " + Describe(Peek()));
+                p_ = saved;
+                staticValues_[s.name] = s.isConst ? Constant(v) : v;
+            } else if (s.count > 0) {
+                staticValues_[s.name] = ArrayStorage(s.type, s.count, at);
+            } else if (s.initEnd > s.initBegin) {
                 const size_t saved = p_;
                 p_ = s.initBegin;
                 Value v = Convert(AssignExpr(), s.type, at);
@@ -2954,28 +3483,113 @@ private:
         return b;
     }
 
-    std::vector<uint8_t> Rdef(int major, int minor) {
-        // Bindings: samplers, then textures, then constant buffers (each by register).
-        struct Bind { std::string name; int type, ret, dim, samples, slot, flags; };
-        std::vector<Bind> binds;
+    // A variable's type in the reflection data (D3D11_SHADER_TYPE_DESC): class, type, rows, columns, elements,
+    // members and the member table; shader model 5 adds four words and the type's name. Returns where it was put.
+    size_t TypeDesc(std::vector<uint8_t>& b, const Type& ty, int count) {
+        const bool sm5 = major_ == 5;
+        std::vector<std::pair<std::string, size_t>> members;  // name, type position
+        std::vector<int> offsets;
+        if (ty.base == Base::Struct) {
+            const StructLayout lay = Layout(*ty.st);
+            for (size_t k = 0; k < ty.st->fields.size(); ++k) {
+                members.push_back({ty.st->fields[k].name, TypeDesc(b, ty.st->fields[k].type, 0)});
+                offsets.push_back(lay.offsets[k]);
+            }
+        }
+        size_t memberAt = 0;
+        if (!members.empty()) {
+            std::vector<size_t> nameAt;
+            for (auto& m : members) {
+                nameAt.push_back(b.size());
+                PutStr(b, m.first);
+            }
+            Pad4(b);
+            memberAt = b.size();
+            for (size_t k = 0; k < members.size(); ++k) {
+                Put32(b, static_cast<uint32_t>(nameAt[k]));
+                Put32(b, static_cast<uint32_t>(members[k].second));
+                Put32(b, static_cast<uint32_t>(offsets[k]));
+            }
+        }
+        size_t nameAt = 0;
+        if (sm5) {
+            nameAt = b.size();
+            PutStr(b, TypeName(ty));
+            Pad4(b);
+        }
+        const size_t at = b.size();
+        uint16_t cls, svt, rows = static_cast<uint16_t>(ty.rows), cols = static_cast<uint16_t>(ty.cols);
+        if (ty.base == Base::Struct) {
+            cls = 5;  // D3D_SVC_STRUCT
+            svt = 0;
+            rows = 1;
+            cols = static_cast<uint16_t>(Components(ty));
+        } else {
+            cls = ty.matrix ? (ty.rowMajor ? 2 : 3) : ty.cols > 1 ? 1 : 0;
+            svt = ty.base == Base::Float ? 3 : ty.base == Base::Int ? 2 : ty.base == Base::Uint ? 19 : 1;
+        }
+        const uint16_t vals[6] = {cls, svt, rows, cols, static_cast<uint16_t>(count), static_cast<uint16_t>(members.size())};
+        for (uint16_t x : vals) {
+            b.push_back(static_cast<uint8_t>(x));
+            b.push_back(static_cast<uint8_t>(x >> 8));
+        }
+        Put32(b, static_cast<uint32_t>(memberAt));
+        if (sm5) {
+            for (int k = 0; k < 4; ++k) Put32(b, 0);
+            Put32(b, static_cast<uint32_t>(nameAt));
+        }
+        return at;
+    }
+    static int Components(const Type& ty) {
+        if (ty.base != Base::Struct) return ty.Comps();
+        int n = 0;
+        for (const Field& f : ty.st->fields) n += Components(f.type);
+        return n;
+    }
+    static int ReturnType(Base b) { return b == Base::Float ? 5 : b == Base::Int ? 3 : 4; }  // D3D_RESOURCE_RETURN_TYPE
+    std::vector<const Resource*> UsedResources(bool textures) const {
+        std::vector<const Resource*> out;
         for (const Resource& r : resources_)
-            if (r.used && r.kind != Base::Texture2D) binds.push_back({r.name, 3, 0, 0, 0, r.slot, r.kind == Base::SamplerCmp ? 2 : 0});
-        for (const Resource& r : resources_)
-            if (r.used && r.kind == Base::Texture2D) binds.push_back({r.name, 2, 5, 4, -1, r.slot, 0x0C});
+            if (r.used && (r.kind == Base::Texture) == textures) out.push_back(&r);
+        std::sort(out.begin(), out.end(), [](const Resource* a, const Resource* b) { return a->id < b->id; });
+        return out;
+    }
+    std::vector<const CBuffer*> UsedCBuffers() const {
         std::vector<const CBuffer*> cbs;
         for (const CBuffer& c : cbuffers_)
             if (c.used) cbs.push_back(&c);
-        std::sort(cbs.begin(), cbs.end(), [](const CBuffer* a, const CBuffer* b) { return a->slot < b->slot; });
-        for (const CBuffer* c : cbs) binds.push_back({c->name, 0, 0, 0, 0, c->slot, 0});
+        std::sort(cbs.begin(), cbs.end(), [](const CBuffer* a, const CBuffer* b) { return a->id < b->id; });
+        return cbs;
+    }
+
+    std::vector<uint8_t> Rdef(int major, int minor) {
+        // Bindings: samplers, then textures, then constant buffers (each by register).
+        struct Bind { std::string name; int type, ret, dim, samples, slot, flags, space, id; };
+        std::vector<Bind> binds;
+        for (const Resource* r : UsedResources(false))
+            binds.push_back({r->name, 3, 0, 0, 0, r->slot, r->kind == Base::SamplerCmp ? 2 : 0, r->space, r->id});
+        for (const Resource* r : UsedResources(true)) {
+            const Type& t = r->type;
+            const int samples = t.tex == TexKind::T2DMS ? t.samples : -1;
+            binds.push_back({r->name, 2, ReturnType(t.elem), Info(t.tex).srvDim, samples, r->slot, (t.elemN - 1) << 2, r->space, r->id});
+        }
+        const std::vector<const CBuffer*> cbs = UsedCBuffers();
+        for (const CBuffer* c : cbs) binds.push_back({c->name, 0, 0, 0, 0, c->slot, 0, c->space, c->id});
+        const bool sm5 = major_ == 5;
+        const size_t headerSize = sm5 ? 60 : 28, bindSize = Sm51() ? 40 : 32, varSize = sm5 ? 40 : 24;
 
         // Layout: header, bindings, the bindings' names, constant buffer descriptions, then per buffer its variables,
         // their types and names, and last the creator text. (Readers such as Wine's D3DReflect expect the binding
         // names between the binding table and the constant buffer table, where Microsoft's compiler puts them.)
-        std::vector<uint8_t> b(28 + 32 * binds.size(), 0);
-        const size_t bindAt = 28;
+        std::vector<uint8_t> b(headerSize + bindSize * binds.size(), 0);
+        const size_t bindAt = headerSize;
         std::vector<std::pair<size_t, std::string>> names;  // (position of an offset field, string)
         for (size_t i = 0; i < binds.size(); ++i) {
-            const size_t o = bindAt + 32 * i;
+            const size_t o = bindAt + bindSize * i;
+            if (Sm51()) {  // shader model 5.1 adds the register space and the range ID
+                Set32(b, o + 32, static_cast<uint32_t>(binds[i].space));
+                Set32(b, o + 36, static_cast<uint32_t>(binds[i].id));
+            }
             names.push_back({o, binds[i].name});
             Set32(b, o + 4, static_cast<uint32_t>(binds[i].type));
             Set32(b, o + 8, static_cast<uint32_t>(binds[i].ret));
@@ -3010,32 +3624,26 @@ private:
             const CBuffer& c = *cbs[i];
             const size_t varsAt = b.size();
             Set32(b, cbAt + 24 * i + 8, static_cast<uint32_t>(varsAt));
-            b.resize(varsAt + 24 * c.vars.size(), 0);
+            b.resize(varsAt + varSize * c.vars.size(), 0);
             for (size_t v = 0; v < c.vars.size(); ++v) {
                 const CBVar& var = c.vars[v];
-                const size_t vo = varsAt + 24 * v;
+                const size_t vo = varsAt + varSize * v;
                 names.push_back({vo, var.name});
                 Set32(b, vo + 4, static_cast<uint32_t>(var.offset));
                 Set32(b, vo + 8, static_cast<uint32_t>(var.size));
                 Set32(b, vo + 12, 2);  // D3D_SVF_USED (not tracked per variable: every one is reported used)
-                Set32(b, vo + 16, static_cast<uint32_t>(b.size()));
-                Set32(b, vo + 20, 0);
-                const Type& ty = var.type;
-                const uint16_t cls = ty.matrix ? (ty.rowMajor ? 2 : 3) : ty.cols > 1 ? 1 : 0;
-                const uint16_t svt = ty.base == Base::Float ? 3 : ty.base == Base::Int ? 2 : ty.base == Base::Uint ? 19 : 1;
-                const uint16_t vals[6] = {cls, svt, static_cast<uint16_t>(ty.rows), static_cast<uint16_t>(ty.cols),
-                                          static_cast<uint16_t>(var.count), 0};
-                for (uint16_t x : vals) {
-                    b.push_back(static_cast<uint8_t>(x));
-                    b.push_back(static_cast<uint8_t>(x >> 8));
-                }
-                Put32(b, 0);
+                Set32(b, vo + 16, static_cast<uint32_t>(TypeDesc(b, var.type, var.count)));
+                Set32(b, vo + 20, 0);  // shader model 5's texture and sampler ranges (vo + 24 .. 36) stay 0
             }
             placeNames();
         }
         const size_t creator = b.size();
         PutStr(b, "okay-winrun HLSL compiler");
         Pad4(b);
+        if (sm5) {  // shader model 5's header: "RD11" and the sizes of its tables' entries
+            const uint32_t ext[8] = {0x31314452u, 60, 24, static_cast<uint32_t>(bindSize), 40, 36, 12, 0};
+            for (int k = 0; k < 8; ++k) Set32(b, 28 + 4 * k, ext[k]);
+        }
         Set32(b, 0, static_cast<uint32_t>(cbs.size()));
         Set32(b, 4, static_cast<uint32_t>(cbAt));
         Set32(b, 8, static_cast<uint32_t>(binds.size()));
@@ -3050,34 +3658,47 @@ private:
         std::vector<uint32_t> w;
         w.push_back(static_cast<uint32_t>(minor | (major << 4) | ((pixel_ ? 0u : 1u) << 16)));
         w.push_back(0);
-        std::vector<const CBuffer*> cbs;
-        for (const CBuffer& c : cbuffers_)
-            if (c.used) cbs.push_back(&c);
-        std::sort(cbs.begin(), cbs.end(), [](const CBuffer* a, const CBuffer* b) { return a->slot < b->slot; });
-        for (const CBuffer* c : cbs) {
-            w.push_back(DCL_CONSTANT_BUFFER | (c->dynamic ? 1u << 11 : 0u) | (4u << 24));
-            w.push_back(2u | (1u << 2) | (0xE4u << 4) | (kCB << 12) | (2u << 20));
-            w.push_back(static_cast<uint32_t>(c->slot));
+        // Shader model 5.1 declares each range by ID, first and last register (a three-index operand) and adds its
+        // register space at the end; the earlier models name the register only.
+        const bool r3 = Sm51();
+        auto range = [&](int file, uint32_t first, int id, int slot) {
+            // (before 5.1 a constant buffer's operand has two indices: its register and, written next, its size)
+            w.push_back(first | (static_cast<uint32_t>(file) << 12) | ((r3 ? 3u : file == kCB ? 2u : 1u) << 20));
+            if (r3) w.push_back(static_cast<uint32_t>(id));
+            w.push_back(static_cast<uint32_t>(slot));
+            if (r3) w.push_back(static_cast<uint32_t>(slot));
+        };
+        const uint32_t extra = r3 ? 3u : 0u;  // the ID, the last register and the space
+        for (const CBuffer* c : UsedCBuffers()) {
+            w.push_back(DCL_CONSTANT_BUFFER | (c->dynamic ? 1u << 11 : 0u) | ((4u + extra) << 24));
+            range(kCB, 2u | (1u << 2) | (0xE4u << 4), c->id, c->slot);
             w.push_back(static_cast<uint32_t>(std::max(1, c->size / 16)));
+            if (r3) w.push_back(static_cast<uint32_t>(c->space));
         }
-        for (const Resource& r : resources_)
-            if (r.used && r.kind != Base::Texture2D) {
-                w.push_back(DCL_SAMPLER | (r.kind == Base::SamplerCmp ? 1u << 11 : 0u) | (3u << 24));
-                w.push_back((kSampler << 12) | (1u << 20));
-                w.push_back(static_cast<uint32_t>(r.slot));
-            }
-        for (const Resource& r : resources_)
-            if (r.used && r.kind == Base::Texture2D) {
-                w.push_back(DCL_RESOURCE | (3u << 11) | (4u << 24));  // Texture2D
-                w.push_back((kResource << 12) | (1u << 20));
-                w.push_back(static_cast<uint32_t>(r.slot));
-                w.push_back(0x5555);  // float return type in every component
-            }
+        for (const Resource* r : UsedResources(false)) {
+            w.push_back(DCL_SAMPLER | (r->kind == Base::SamplerCmp ? 1u << 11 : 0u) | ((3u + extra) << 24));
+            range(kSampler, 0, r->id, r->slot);
+            if (r3) w.push_back(static_cast<uint32_t>(r->space));
+        }
+        for (const Resource* r : UsedResources(true)) {
+            const Type& t = r->type;
+            const uint32_t samples = t.tex == TexKind::T2DMS ? static_cast<uint32_t>(t.samples) << 16 : 0u;
+            w.push_back(DCL_RESOURCE | (static_cast<uint32_t>(Info(t.tex).sbDim) << 11) | samples | ((4u + extra) << 24));
+            range(kResource, 0, r->id, r->slot);
+            w.push_back(0x1111u * static_cast<uint32_t>(ReturnType(t.elem)));  // the return type of each component
+            if (r3) w.push_back(static_cast<uint32_t>(r->space));
+        }
         w.insert(w.end(), inputDcl_.begin(), inputDcl_.end());
         w.insert(w.end(), outputDcl_.begin(), outputDcl_.end());
         if (tempMax_ > 0) {
             w.push_back(DCL_TEMPS | (2u << 24));
             w.push_back(static_cast<uint32_t>(tempMax_));
+        }
+        for (size_t x = 0; x < idxTemps_.size(); ++x) {  // dcl_indexableTemp x#[registers], 4 components
+            w.push_back(DCL_INDEXABLE_TEMP | (4u << 24));
+            w.push_back(static_cast<uint32_t>(x));
+            w.push_back(static_cast<uint32_t>(idxTemps_[x]));
+            w.push_back(4);
         }
         w.insert(w.end(), code_.begin(), code_.end());
         w[1] = static_cast<uint32_t>(w.size());
@@ -3088,7 +3709,7 @@ private:
 
     std::vector<uint8_t> Container(int major, int minor) {
         const std::vector<uint8_t> chunks[4] = {Rdef(major, minor), Signature(isgn_), Signature(osgn_), Shader(major, minor)};
-        const char* names[4] = {"RDEF", "ISGN", "OSGN", "SHDR"};
+        const char* names[4] = {"RDEF", "ISGN", "OSGN", major == 5 ? "SHEX" : "SHDR"};  // shader model 5: "SHEX", as Microsoft's compiler writes
         std::vector<uint8_t> b;
         b.insert(b.end(), {'D', 'X', 'B', 'C'});
         b.resize(20, 0);
@@ -3178,21 +3799,26 @@ void ContainerChecksum(const uint8_t* data, size_t size, uint8_t out[16]) {
 }
 
 bool Compile(const std::string& source, const std::string& sourceName, const std::vector<Define>& defines,
-             const std::string& entry, const std::string& target, std::vector<uint8_t>& code, std::string& errors) {
+             const std::string& entry, const std::string& target, std::vector<uint8_t>& code, std::string& errors,
+             const IncludeFn& include) {
     const std::string name = sourceName.empty() ? "memory" : sourceName;
     int major = 0, minor = 0;
     bool pixel = false;
-    if (target == "vs_4_0" || target == "vs_4_1" || target == "ps_4_0" || target == "ps_4_1") {
+    static const char* const kTargets[] = {"vs_4_0", "vs_4_1", "vs_5_0", "vs_5_1", "ps_4_0", "ps_4_1", "ps_5_0", "ps_5_1"};
+    bool known = false;
+    for (const char* t : kTargets) known = known || target == t;
+    if (known) {
         pixel = target[0] == 'p';
-        major = 4;
+        major = target[3] - '0';
         minor = target[5] - '0';
     } else {
         errors = name + ": error X3523: target '" + target +
-                 "' is not supported by okay-winrun's HLSL compiler (vs_4_0, vs_4_1, ps_4_0 and ps_4_1 are)\n";
+                 "' is not supported by okay-winrun's HLSL compiler (vs_4_0, vs_4_1, vs_5_0, vs_5_1 and the same for ps are)\n";
         return false;
     }
     try {
         Preprocessor pp;
+        pp.include = include;
         for (const Define& d : defines) {
             std::vector<Tok> body = Lex(d.value);
             body.pop_back();

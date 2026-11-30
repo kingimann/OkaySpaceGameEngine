@@ -22,6 +22,8 @@ set(OKAY_LAUNCHER_SOURCES main.cpp
     VersionsManager.cpp   # the Versions page: installed editors, install / remove / prune, Latest / LTS (no UI; tested by launcher_versions)
     VersionsNet.cpp       # the cancellable download behind it (NativeFetch: WinHTTP / our own client)
     VersionsUI.cpp        # the page itself
+    InstallVerify.cpp     # "Verify files": check every installed file against the release's list, repair the bad ones (no UI; tested by install_verify)
+    VerifyFilesJob.cpp    # ...run on a worker thread with the real download and the release zip
     CommandLine.cpp       # the Command line page's rules: words, Tab completion, history, running okay (no ImGui; tested by launcher_cli)
     CommandLineUI.cpp     # the Command line page and the "Open command line" action
     Terminal.cpp          # the Command line page's terminal emulator: screen, scrollback, VT parser, selection, keys (no ImGui; tested by launcher_terminal)

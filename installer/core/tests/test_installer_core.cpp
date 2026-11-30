@@ -38,22 +38,12 @@ using namespace okayinstall::test;
 
 // ---- helpers -------------------------------------------------------------------------------------------------------
 
-
 // Everything under `root` as path -> content hash ("dir" for folders), leaving out the installer's own working files
 // (staging, journal, lock): what a person would see.
 static std::map<std::string, std::string> Snapshot(const fs::path& root) {
-    std::map<std::string, std::string> out;
-    std::error_code ec;
-    if (!fs::exists(root, ec)) return out;
-    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string rel = it->path().lexically_relative(root).generic_u8string();
-        if (rel.rfind(".okayinstall/staging", 0) == 0 || rel.rfind(".okayinstall/txn", 0) == 0 || rel == ".okayinstall/lock") continue;
-        if (it->is_directory()) { out[rel] = "dir"; continue; }
-        std::string h;
-        HashFile(it->path(), h);
-        out[rel] = h;
-    }
-    return out;
+    return TreeSnapshot(root, [](const std::string& rel) {
+        return rel.rfind(".okayinstall/staging", 0) == 0 || rel.rfind(".okayinstall/txn", 0) == 0 || rel == ".okayinstall/lock";
+    }, true);
 }
 static std::string Diff(const std::map<std::string, std::string>& a, const std::map<std::string, std::string>& b) {
     std::string d;

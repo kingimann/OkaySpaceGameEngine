@@ -3,6 +3,8 @@
 // macros, small file helpers, and a fake platform rooted in a temporary folder. Written for this repository.
 #include <cstdio>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -29,6 +31,25 @@ inline std::string ShaOf(const std::string& text) {
     HashFile(tmp, h);
     fs::remove(tmp);
     return h;
+}
+
+/// Everything under `root` as relative path -> "dir" for folders, else the file's SHA-256 (`hash`) or its bytes.
+/// Paths for which `skip` answers true are left out.
+inline std::map<std::string, std::string> TreeSnapshot(const fs::path& root, const std::function<bool(const std::string&)>& skip,
+                                                       bool hash) {
+    std::map<std::string, std::string> out;
+    std::error_code ec;
+    if (!fs::exists(root, ec)) return out;
+    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string rel = it->path().lexically_relative(root).generic_u8string();
+        if (skip && skip(rel)) continue;
+        if (it->is_directory()) { out[rel] = "dir"; continue; }
+        std::string h;
+        if (hash) HashFile(it->path(), h);
+        else h = Get(it->path());
+        out[rel] = h;
+    }
+    return out;
 }
 
 /// A platform whose folders are all inside `base`: home, home/programs (per user), opt (everyone), home/data and

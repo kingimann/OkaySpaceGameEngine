@@ -43,15 +43,7 @@ using namespace okayinstall::test;
 
 // Files under a folder as path -> content (the installer's working files left out).
 static std::map<std::string, std::string> Snapshot(const fs::path& root) {
-    std::map<std::string, std::string> out;
-    std::error_code ec;
-    if (!fs::exists(root, ec)) return out;
-    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string rel = it->path().lexically_relative(root).generic_u8string();
-        if (rel.rfind(".okayinstall", 0) == 0) continue;
-        out[rel] = it->is_directory() ? "dir" : Get(it->path());
-    }
-    return out;
+    return TreeSnapshot(root, [](const std::string& rel) { return rel.rfind(".okayinstall", 0) == 0; }, false);
 }
 
 static Manifest MakeManifest(const std::string& version, const std::map<std::string, std::pair<std::string, std::string>>& files) {

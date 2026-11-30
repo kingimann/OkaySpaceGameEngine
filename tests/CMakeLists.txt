@@ -801,6 +801,13 @@ add_executable(test_js_script test_js_script.cpp)
 target_link_libraries(test_js_script PRIVATE okay::engine)
 target_compile_definitions(test_js_script PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")   # tests/javascript/game_scripts
 add_test(NAME js_script COMMAND test_js_script)
+# C# scripts on our own interpreter (docs/scripting/csharp.md); with the Script Editor's model (editor/ScriptIde.cpp) so every
+# C# New Script template is compiled and run by the engine.
+add_executable(test_csharp_script test_csharp_script.cpp ${CMAKE_SOURCE_DIR}/editor/ScriptIde.cpp ${CMAKE_SOURCE_DIR}/editor/PluginRegistry.cpp)
+target_include_directories(test_csharp_script PRIVATE ${CMAKE_SOURCE_DIR}/editor)
+target_link_libraries(test_csharp_script PRIVATE okay::engine)
+target_compile_definitions(test_csharp_script PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")   # examples/csharp
+add_test(NAME csharp_script COMMAND test_csharp_script)
 
 add_executable(test_follow test_follow.cpp)
 target_link_libraries(test_follow PRIVATE okay::engine)

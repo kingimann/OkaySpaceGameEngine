@@ -12,6 +12,7 @@
 #include "okay/Lua/LuaScriptVM.hpp" // LuaLanguageWords: the bound engine names and their docs for Lua scripts
 #include "okay/JavaScript/JavaScript.hpp"   // okay::js::kKeywords
 #include "okay/JavaScript/JavaScriptVM.hpp" // JavaScriptLanguageWords: the same for JavaScript scripts
+#include "okay/Scripting/CSharpScriptVM.hpp" // CSharpLanguageWords: the same for C# scripts
 #include "ScriptAssistBindings.hpp" // components' members, argument hints and docs from the engine's binding table
 
 namespace oked {
@@ -2011,9 +2012,23 @@ const scripteditor::LanguageWords& JavaScriptLanguageWords() {
     return d;
 }
 
+// C# scripts (language "csharp", our own interpreter on the typed pipeline): the C# keywords (ECMA-334), '//' and
+// '/* */' comments, and the engine names C# scripts reach (CSharpScriptVM::CompletionNames) with their hover docs.
+const scripteditor::LanguageWords& CSharpLanguageWords() {
+    static const scripteditor::LanguageWords d = [] {
+        return BuildWords(okay::CSharpScriptVM::Keywords(),
+                          {"GameObject", "Transform", "Vector3", "Input", "Time", "Debug", "Mathf", "Rigidbody", "Random", "KeyCode",
+                           "MonoBehaviour", "IEnumerator", "Coroutine", "Collider", "Collision", "List", "Dictionary",
+                           "WaitForSeconds", "WaitUntil", "WaitWhile", "Action", "Func"},
+                          okay::CSharpScriptVM::CompletionNames(), okay::CSharpScriptVM::CompletionDoc, "C# name", "//", "/*", "*/");
+    }();
+    return d;
+}
+
 const scripteditor::LanguageWords& LanguageWordsFor(const std::string& language) {
     if (language == okay::LuaScriptVM::kLanguage) return LuaLanguageWords();
     if (language == okay::JavaScriptVM::kLanguage) return JavaScriptLanguageWords();
+    if (language == okay::CSharpScriptVM::kLanguage || language == "cs") return CSharpLanguageWords();
     return OkayScriptLanguageWords();
 }
 

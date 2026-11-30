@@ -19,6 +19,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a .dae/.3ds file will not import without Assimp | [3.6](03-modeling-import.md#36-model-import) Model import |
 | a 10,000-row list is slow | [40.8](40-okayui-library.md#408-porting-helpers-tooltip-scope-style-fields-mapping-layer-list-clipper) Porting helpers: tooltip scope, style fields, mapping layer, list clipper |
 | a 2D level is made of flat coloured squares | [43.1](43-proposals.md#431-tilemaps-and-tilesets) Tilemaps and tilesets |
+| a [SerializeField] private field is missing in the Inspector | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | a ball does not bounce | [6.1](06-physics.md#61-2d-bodies-and-colliders) 2D bodies and colliders |
 | a ban banner on the launcher with an Appeal button | [39.6](39-security-anticheat.md#396-reports-bans-appeals-and-the-hardware-hash) Reports, bans, appeals and the hardware hash |
 | a banned player can still join a server that doesn't require tickets | [39.3](39-security-anticheat.md#393-session-tickets-and-the-ticket-service) Session tickets and the ticket service |
@@ -53,6 +54,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a button does nothing on click | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | a button drifts when the window resizes | [12.1](12-ingame-ui.md#121-canvas-anchors-flex-layout-safe-area) Canvas, anchors, flex layout, safe area |
 | a button in a world panel cannot be clicked | [12.6](12-ingame-ui.md#126-world-space-ui) World-space UI |
+| a C# script says "C# feature 'try / catch / finally' isn't supported yet | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | a camera follow lags or oscillates | [36.3](36-math-geometry.md#363-scalars-interpolation-and-easing) Scalars, interpolation and easing |
 | a camera follow overshoots or lags | [1.2](01-core-scene.md#12-timers-and-tweens) Timers and tweens |
 | a camera glides forever toward a target | [36.1](36-math-geometry.md#361-vectors-and-colours) Vectors and colours |
@@ -82,6 +84,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a component's settings are lost after save and load | [1.5](01-core-scene.md#15-scene-serializer) Scene serializer |
 | a condition node always takes the false path | [10.2](10-story-cinematics.md#102-dialogue-graphs-and-dialogue-runner) Dialogue graphs and Dialogue Runner |
 | a controller or the audio device behaves differently with the own backend | [17.17](17-launcher-platform.md#1717-platform-layer-okayplatform-and-the-own-backend) Platform layer (`okay::platform`) and the own backend |
+| a coroutine never runs ("Calling X() on its own doesn't run the coroutine") | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | a coroutine stops early | [13.1](13-scripting.md#131-okayscript-vm) OkayScript VM |
 | a crash loses work | [15.9](15-editor.md#159-layout-undo-autosave) Layout, undo, autosave |
 | a CSS rule does nothing | [12.5](12-ingame-ui.md#125-html-ui) HTML UI |
@@ -431,6 +434,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an object survives (or does not survive) a scene change | [1.4](01-core-scene.md#14-scene-lifecycle) Scene lifecycle |
 | an old C# script does nothing and the Console says the language is no longer supported | [13.3](13-scripting.md#133-lua-scripts-our-own-interpreter-and-the-removed-c-mono-backend) Lua scripts (our own interpreter) and the removed C# (Mono) backend |
 | an old client can't join a server with replay protection | [39.2](39-security-anticheat.md#392-transport-security-encryption-replay-protection-sealed-join-host-keys) Transport security: encryption, replay protection, sealed join, host keys |
+| an old Mono-era script says it must extend MonoBehaviour | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | an old object with Actions behaves differently in the graph | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
 | an old Windows SDK | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | an option has no effect | [41.1](41-build-tools-infra.md#411-cmake-project-layout-and-options) CMake project layout and options |
@@ -466,6 +470,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | bullets pass through thin walls or do no damage | [6.6](06-physics.md#66-destructibles-and-projectiles) Destructibles and projectiles |
 | buttons sit under the notch | [12.9](12-ingame-ui.md#129-mobile-scaling) Mobile scaling |
 | bytecode: the checksum does not match | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
+| C# type 'Quaternion' isn't supported yet | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | call button does nothing | [17.4](17-launcher-platform.md#174-chat-dms-groups-voice-notes-calls-polls-gifs-emoji) Chat: DMs, groups, voice notes, calls, polls, GIFs, emoji |
 | calls work for me but not for a friend behind a strict router | [16.7](16-networking.md#167-voice-chat-server) Voice chat server |
 | camera cuts instead of blending | [4.8](04-characters-cameras.md#48-virtual-cameras-and-dollies) Virtual cameras and dollies |

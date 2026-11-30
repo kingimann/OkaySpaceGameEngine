@@ -282,7 +282,7 @@ int main() {
     {
         State s;
         std::vector<Item> c = CreateItems(s);
-        std::vector<std::string> want = {"create:folder", "create:script", "create:visualscript", "create:scene", "create:prefab", "create:dialogue", "create:quest",
+        std::vector<std::string> want = {"create:folder", "create:script", "create:csharp", "create:visualscript", "create:scene", "create:prefab", "create:dialogue", "create:quest",
                                          "create:behaviortree", "create:sequence", "create:material", "create:data", "create:item", "create:loot", "create:recipe", "create:stdfolders"};
         CHECK(Ids(c) == want);
         CHECK(Label(c, "create:prefab") == "Prefab");
@@ -298,7 +298,7 @@ int main() {
     {
         State s; s.kind = Kind::Folder; s.where = Where::Background; s.shownCount = 4; s.sort = 2; s.view = 1;
         std::vector<Item> m = BackgroundMenu(s);
-        const std::vector<std::string> want = {"create:folder", "create:script", "create:visualscript", "create:scene", "create:prefab", "create:dialogue", "create:quest",
+        const std::vector<std::string> want = {"create:folder", "create:script", "create:csharp", "create:visualscript", "create:scene", "create:prefab", "create:dialogue", "create:quest",
                                                "create:behaviortree", "create:sequence", "create:material", "create:data", "create:item", "create:loot", "create:recipe", "create:stdfolders",
                                                "paste", "undo", "import", "refresh", "selectall", "view:grid", "view:list", "tiles:1", "tiles:2", "tiles:3",
                                                "sort:0", "sort:1", "sort:2", "sort:3", "up", "favourite", "copy:name", "copy:rel", "copy:full", "reveal", "open:project", "properties"};

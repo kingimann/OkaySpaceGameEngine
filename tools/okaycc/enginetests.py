@@ -17,6 +17,7 @@ empty folder and compare the exit code and the standard output. Each test gets o
 and the last line counts them. Engine files g++ compiles are kept in --out/gobj and reused.
 """
 import argparse
+import concurrent.futures
 import glob
 import json
 import os
@@ -26,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
@@ -106,6 +108,7 @@ def main():
     ap.add_argument('--okayld', default=os.path.join(HERE, 'build', 'okay-ld'))
     ap.add_argument('--okayinc', default=os.path.join(HERE, 'include'))
     ap.add_argument('--cpu', type=int, default=60, help='CPU seconds for one okay-cc compile')
+    ap.add_argument('--jobs', type=int, default=1, help='tests at a time (each runs its compilers one at a time)')
     ap.add_argument('--keep', action='store_true', help='keep the programs and outputs of every test')
     a = ap.parse_args()
     out = os.path.abspath(a.out)
@@ -164,20 +167,35 @@ def main():
         tests = [t for t in tests if engine_headers(t, set(src_of.values())) <= a.small]
     counts = {}
 
-    def report(kind, test, note=''):
-        counts[kind] = counts.get(kind, 0) + 1
-        print('%-7s %s %s' % (kind, test, note), flush=True)
+    printing = threading.Lock()
 
-    for test in tests:
+    def report(kind, test, note=''):
+        with printing:
+            counts[kind] = counts.get(kind, 0) + 1
+            print('%-7s %s %s' % (kind, test, note), flush=True)
+
+    locks = {}
+    biglock = threading.Lock()
+
+    def glock(path):
+        with biglock:
+            return locks.setdefault(path, threading.Lock())
+
+    def one(test):
         name = os.path.splitext(os.path.basename(test))[0]
         work = tempfile.mkdtemp(prefix='okayet_', dir=out)
         try:
             tobj = os.path.join(work, 't.o')
-            rc, _, err = run([a.okaycc, '--obj', tobj] + INC + ['-I', a.okayinc, test], cpu=a.cpu)
+            # The definition CMake gives the tests that read the repository's files (tests/CMakeLists.txt),
+            # through a wrapper both compilers read (okay-cc has no -D yet).
+            wrap = os.path.join(work, name + '.cpp')
+            with open(wrap, 'w') as w:
+                w.write('#define OKAY_SOURCE_DIR "%s"\n#include "%s"\n' % (ROOT, os.path.join(ROOT, test)))
+            rc, _, err = run([a.okaycc, '--obj', tobj] + INC + ['-I', a.okayinc, wrap], cpu=a.cpu)
             if rc != 0:
                 first = err.decode('utf-8', 'replace').strip().splitlines()[:1]
                 report('COMPILE', test, first[0] if first else 'exit %d (time or memory)' % rc)
-                continue
+                return
             have_s, have_w, need = symbols(tobj)
             have = have_s | have_w | libdef
             chosen = []
@@ -198,16 +216,16 @@ def main():
                     break
             if len(chosen) > a.max:
                 report('BIG', test, 'more than %d engine files' % a.max)
-                continue
+                return
             if missing:
                 report('NEED', test, '%d symbols no engine object defines, e.g. %s' % (len(missing), sorted(missing)[0]))
-                continue
+                return
             sources = [src_of[o] for o in chosen]
             ours = os.path.join(work, 'ours')
             rc, _, err = run([a.okayld, '-o', ours, tobj] + [os.path.join(objs, o) for o in chosen] + libc)
             if rc != 0:
                 report('LINK', test, err.decode('utf-8', 'replace').strip()[:200])
-                continue
+                return
             os.chmod(ours, 0o755)
             # g++: the same files, each engine one compiled once and kept.
             gobjs = []
@@ -216,20 +234,21 @@ def main():
                 go = os.path.join(out, 'gobj', src.replace('/', '_') + '.o')
                 if not os.path.exists(go) or os.path.getmtime(go) < os.path.getmtime(os.path.join(ROOT, src)):
                     extra = ['-I', 'shared'] if src in shared else []
-                    rc, _, err = run(['g++', '-std=c++17', '-O0', '-w', '-c', '-o', go] + INC + extra + [src], cpu=600, mem=0)
+                    with glock(go):
+                        rc, _, err = run(['g++', '-std=c++17', '-O0', '-w', '-c', '-o', go] + INC + extra + [src], cpu=600, mem=0)
                     if rc != 0:
                         gfail = src + ': ' + err.decode('utf-8', 'replace')[:200]
                         break
                 gobjs.append(go)
             if gfail:
                 report('GCC', test, gfail)
-                continue
+                return
             gccb = os.path.join(work, 'gccb')
-            rc, _, err = run(['g++', '-std=c++17', '-O0', '-w', '-o', gccb] + INC + [test] + gobjs + ['-lm', '-lpthread'],
+            rc, _, err = run(['g++', '-std=c++17', '-O0', '-w', '-o', gccb] + INC + [wrap] + gobjs + ['-lm', '-lpthread'],
                              cpu=600, mem=0)
             if rc != 0:
                 report('GCC', test, err.decode('utf-8', 'replace').strip().splitlines()[-1][:200] if err else 'link')
-                continue
+                return
             results = []
             for prog in (ours, gccb):
                 cwd = tempfile.mkdtemp(prefix='run_', dir=work)
@@ -245,10 +264,13 @@ def main():
                     open(os.path.join(keepdir, who + '.out'), 'wb').write(r[1])
                     open(os.path.join(keepdir, who + '.err'), 'wb').write(r[2])
                 open(os.path.join(keepdir, 'files.txt'), 'w').write('\n'.join([test] + sources) + '\n')
-            report('SAME' if same else 'DIFF', test, note)
+            report('SAME' if same else 'DIFF', test, note + (' (%s)' % ' '.join(sources) if sources else ''))
         finally:
             if not a.keep:
                 shutil.rmtree(work, ignore_errors=True)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
+        list(ex.map(one, tests))
     print('total %d: %s' % (len(tests), ', '.join('%s %d' % kv for kv in sorted(counts.items()))))
 
 

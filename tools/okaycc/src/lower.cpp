@@ -3331,6 +3331,13 @@ void nameStaticLocals(Tu& tu) {
             linkage["_Z" + local] = linkage["_ZGV" + local] = std::make_pair(inl, d->isStatic);
         }
     }
+    for (auto& d : tu.decls) {
+        // (the hidden globals of a function the checker dropped, an inline one this file does not
+        // use: nothing refers to them; kept to this file)
+        if (d && !d->function && !rename.count(d->name) &&
+            (d->name.compare(0, 4, "__sl") == 0 || d->name.compare(0, 4, "__sg") == 0) && d->name.compare(0, 5, "__slc") != 0)
+            d->isStatic = true;
+    }
     if (rename.empty()) return;
     for (auto& d : tu.decls) {
         if (!d) continue;

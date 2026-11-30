@@ -28,7 +28,14 @@ add_library(okay_input STATIC
     src/GestureRecognizer.cpp
     src/Gestures.cpp
     src/RemapModel.cpp
+    src/VirtualOutput.cpp
 )
+# Stage 6 (docs/engine/input_plan.md section 13.5): the Windows SendInput sink, the low-level hooks and the crash release.
+# Only for Windows; the portable logic (src/VirtualOutput.cpp) is built everywhere and tested by virtual_output_pure.
+if(WIN32)
+    target_sources(okay_input PRIVATE os/win32/Win32VirtualOutput.cpp)
+    target_link_libraries(okay_input PUBLIC user32)
+endif()
 # PUBLIC engine/include: the core's headers include the header-only files listed above (nothing there is linked).
 target_include_directories(okay_input PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/engine/include)
 target_compile_features(okay_input PUBLIC cxx_std_17)
@@ -41,6 +48,12 @@ if(OKAY_BUILD_TESTS AND NOT EMSCRIPTEN)
     target_include_directories(test_okay_input_alone PRIVATE ${PROJECT_SOURCE_DIR}/tests)   # test_framework.hpp (header-only)
     target_link_libraries(test_okay_input_alone PRIVATE okay_input)
     add_test(NAME okay_input_alone COMMAND test_okay_input_alone)
+    # Stage 6: virtual output's pure logic (tags and the loop guard, held counts and their release, the swallow rule, the
+    # panic hotkey, the Windows key tables and INPUT fields), linked against okay_input alone.
+    add_executable(test_virtual_output_pure tests/test_virtual_output_pure.cpp)
+    target_include_directories(test_virtual_output_pure PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+    target_link_libraries(test_virtual_output_pure PRIVATE okay_input)
+    add_test(NAME virtual_output_pure COMMAND test_virtual_output_pure)
 endif()
 # The core includes nothing from the engine but the header-only files listed at the top of this file: the include rule of
 # scripts/branch_lint.py (check "okayinput"), run as a test too, so the list lives in one place.

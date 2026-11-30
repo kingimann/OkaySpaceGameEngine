@@ -121,6 +121,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a flag does not wave | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
 | a flashlight does not light the ground | [2.3](02-rendering-world.md#23-lighting-and-shadows) Lighting and shadows |
 | a flood fills the relay | [39.8](39-security-anticheat.md#398-relay-hardening) Relay hardening |
+| a folder left after uninstall | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
 | a frame hitch when many bullets spawn | [1.13](01-core-scene.md#113-object-pooling) Object pooling |
 | a frame of delay in the Scene view | [38.10](38-render-backends.md#3810-frame-and-present-path) Frame and present path |
 | a function behaves differently than the reference says | [13.7](13-scripting.md#137-built-in-function-library) Built-in function library |
@@ -241,6 +242,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a primitive has the wrong winding | [2.2](02-rendering-world.md#22-materials-and-textures) Materials and textures |
 | a primitive is dark or inside out | [3.5](03-modeling-import.md#35-mesh-assets-and-primitives) Mesh assets and primitives |
 | a problem does not select its object | [15.11](15-editor.md#1511-console-and-diagnostics-panels) Console and diagnostics panels |
+| a program is using these files | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | a project is missing from the list | [17.12](17-launcher-platform.md#1712-create-page-projects-templates-and-git) Create page: projects, templates and Git |
 | a Project panel row without a type or a wrong Used By count | [1.12](01-core-scene.md#112-asset-database) Asset database |
 | a proxy `version.dll` next to the exe is flagged | [39.4](39-security-anticheat.md#394-client-integrity-signed-manifest-and-launch-check) Client integrity: signed manifest and launch check |
@@ -294,6 +296,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a shader mode looks different between OpenGL and Direct3D | [38.8](38-render-backends.md#388-shader-pipeline) Shader pipeline |
 | a shared ball is owned by nobody | [16.3](16-networking.md#163-snapshots-and-sync-interest) Snapshots and sync, interest |
 | a shared ball kicks players | [16.6](16-networking.md#166-anti-cheat-server-side) Anti-cheat (server side) |
+| a shortcut left behind after uninstall | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | a site does not load or looks broken in our browser and nobody knows which fix helps most sites | [17.20](17-launcher-platform.md#1720-site-check-real-sites-through-our-own-browser-failures-ranked) Site check: real sites through our own browser, failures ranked |
 | a skinned character is slow | [2.8](02-rendering-world.md#28-culling-and-skinning) Culling and skinning |
 | a slid loop stretches the texture | [3.2](03-modeling-import.md#32-edge-and-loop-tools) Edge and loop tools |
@@ -402,6 +405,8 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an image is missing | [17.18](17-launcher-platform.md#1718-browser-our-own-web-browser-page-engine-the-browser-program-native-okayspace-web-games) Browser: our own web browser (page engine, the browser program, native OkaySpace web games) |
 | an image shows a red box or "can't load | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | an input method's candidate list is in the wrong place | [40.12](40-okayui-library.md#4012-the-editor-on-okayui-only-no-dear-imgui) The editor on OkayUI only (no Dear ImGui) |
+| an install that stopped half-way | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
+| an install that was interrupted is offered Finish or Undo | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | an instance lost its colour change after re-apply | [1.6](01-core-scene.md#16-prefabs-and-templates) Prefabs and templates |
 | an intro animation snaps | [12.13](12-ingame-ui.md#1213-data-binding-ui-animation-and-script-control) Data binding, UI animation and script control |
 | an item cannot be dragged | [11.11](11-gameplay-systems.md#1111-world-drag-and-drop) World drag and drop |
@@ -579,6 +584,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | every object using the shared file changes at once | [3.5](03-modeling-import.md#35-mesh-assets-and-primitives) Mesh assets and primitives |
 | every tree in the forest looks the same | [3.10](03-modeling-import.md#310-add-library-and-procedural-props) Add library and procedural props |
 | everything the same volume | [7.1](07-audio.md#71-mixer-and-audio-mixer) Mixer and Audio Mixer |
+| exit code 12 from --verify | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | Export this project from the editor (Build) to play it. | [17.13](17-launcher-platform.md#1713-play-page-library-web-games-collections-playtime) Play page: library, web games, collections, playtime |
 | F-keys or Alt cannot be bound | [8.1](08-input.md#81-keyboard-and-mouse) Keyboard and mouse |
 | faces dark | [3.6](03-modeling-import.md#36-model-import) Model import |
@@ -775,6 +781,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | need to click an enemy in the Game view to see its health | [34.2](20-35-planned.md#342-live-object-inspector) Live object inspector |
 | need to record a trailer | [50.3](43-proposals.md#503-video-recording) Video recording |
 | need to tweak a value without an update | [49.4](43-proposals.md#494-remote-configuration) Remote configuration |
+| needs administrator rights | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
 | new project is empty or missing the controller I expected | [25.1](20-35-planned.md#251-templates) Templates |
 | no autosave for a scene I never saved | [22.2](20-35-planned.md#222-autosave) Autosave |
 | no captions for sounds | [32.2](20-35-planned.md#322-subtitles) Subtitles |
@@ -828,6 +835,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | okay_anticheat_incidents.log` next to a dedicated server | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
 | okayscript: can't read | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
 | OkaySpace crashed" box | [22.3](20-35-planned.md#223-crash-recovery) Crash recovery |
+| OkaySpace missing from Apps & features | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | OkayUI draws under ImGui or the game | [40.3](40-okayui-library.md#403-backends-and-frame-loop) Backends and frame loop |
 | old project opens with missing pieces | [25.3](20-35-planned.md#253-migration) Migration |
 | old save will not load after an update | [35.4](20-35-planned.md#354-versioned-save-data) Versioned save data |
@@ -1122,6 +1130,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the head shows inside the first-person lens | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | the head stares at the origin or the target behind | [5.7](05-animation-ik.md#57-look-at-aim-and-full-body-ik) Look-at, aim and full-body IK |
 | the Inspector is slow with many components | [15.2](15-editor.md#152-inspector-add-component-menu-character-model-panel) Inspector, Add Component menu, Character Model panel |
+| the installer asks for administrator rights for a per-user install | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | the installer asks to close OkaySpace | [18.1](18-build-export-release.md#181-windows-build-and-installer) Windows build and installer |
 | the Issues tab shows missing waypoints | [9.4](09-ai-navigation.md#94-behavior-trees) Behavior trees |
 | the item does not snap to the zone | [11.11](11-gameplay-systems.md#1111-world-drag-and-drop) World drag and drop |
@@ -1155,6 +1164,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the Open button does nothing | [37.3](37-platform-windowing.md#373-file-dialogs) File dialogs |
 | the own backend cannot open a display | [17.17](17-launcher-platform.md#1717-platform-layer-okayplatform-and-the-own-backend) Platform layer (`okay::platform`) and the own backend |
 | the owner wants new models, maps or scripts in a shipped game without a new build | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
+| the owner wants our own installer instead of NSIS | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
 | the owner wants to try the game on an Xbox One | [18.10](18-build-export-release.md#1810-xbox-one-export-experimental-developer-mode-uwp) Xbox One export (experimental, Developer Mode, UWP) |
 | the owner wants to try unmerged work without waiting for a release | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
 | the pad does nothing in the editor Play view | [8.2](08-input.md#82-gamepad) Gamepad |
@@ -1225,6 +1235,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the tracker overlaps the minimap | [10.4](10-story-cinematics.md#104-story-ui-dialogue-box-quest-tracker-and-journal) Story UI: dialogue box, quest tracker and journal |
 | the tracker shows the wrong quest | [10.3](10-story-cinematics.md#103-quests-and-story-variables) Quests and story variables |
 | the tree restarts every frame | [9.4](09-ai-navigation.md#94-behavior-trees) Behavior trees |
+| the UAC prompt on a per-user install | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | the UI is invisible in the Scene view | [12.10](12-ingame-ui.md#1210-ui-editing-in-the-editor) UI editing in the editor |
 | the update prompt loops | [15.15](15-editor.md#1515-editor-shell-startup-and-lifecycle) Editor shell, startup and lifecycle |
 | the volume slider changes nothing | [7.4](07-audio.md#74-saved-volume-settings) Saved volume settings |
@@ -1239,6 +1250,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the wrong camera renders after switching | [2.10](02-rendering-world.md#210-cameras-and-the-camera-stack) Cameras and the camera stack |
 | the wrong clip plays or two clips fight | [5.1](05-animation-ik.md#51-animator-and-state-machines) Animator and state machines |
 | the wrong widget gets the click | [12.12](12-ingame-ui.md#1212-ui-input-focus-and-navigation) UI input, focus and navigation |
+| This installer has no files to install from | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | this wire can't work | [14.2](14-visual-scripting.md#142-typed-pins-variables-and-scopes-object-references) Typed pins, variables and scopes, object references |
 | thousands of objects drawn behind a wall | [27.2](20-35-planned.md#272-occlusion-culling) Occlusion culling |
 | thousands of repeated lines | [23.4](20-35-planned.md#234-error-console) Error console |
@@ -1265,10 +1277,12 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | two cameras fight for main | [4.8](04-characters-cameras.md#48-virtual-cameras-and-dollies) Virtual cameras and dollies |
 | two copies of an asset fight over one id | [20.3](20-35-planned.md#203-guids) GUIDs |
 | two copies of my player | [16.8](16-networking.md#168-network-player-spawning-and-avatar-motion) Network player spawning and avatar motion |
+| two editor versions installed at once | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
 | two games share or overwrite saves | [37.8](37-platform-windowing.md#378-per-user-folders) Per-user folders |
 | two kinds of saves in the folder | [35.1](20-35-planned.md#351-save-slots) Save slots |
 | two launchers open | [17.1](17-launcher-platform.md#171-launcher-shell-and-updater) Launcher shell and updater |
 | two objects pass through each other (or collide) unexpectedly | [1.3](01-core-scene.md#13-scene-graph) Scene graph |
+| two OkaySpace entries after an update from the old Setup | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | two people edited the same scene | [28.4](20-35-planned.md#284-merge-conflict-tools) Merge conflict tools |
 | two players after adding a premade one | [4.12](04-characters-cameras.md#412-premade-players) Premade players |
 | two players after Make Playable | [3.7](03-modeling-import.md#37-rigging-and-playable-setup) Rigging and playable setup |

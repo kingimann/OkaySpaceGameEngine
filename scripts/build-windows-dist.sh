@@ -325,3 +325,31 @@ if command -v "$OBJCOPY" >/dev/null 2>&1 && [ -f "$OUT_DIR/Tools/OkayEngine.exe"
     echo "Split editor debug info -> $SYMBOLS_DIR/OkayEngine.debug"
     ls -la "$OUT_DIR/Tools/OkayEngine.exe" "$SYMBOLS_DIR/OkayEngine.debug"
 fi
+
+# ---- OkayInstaller (our own installer, docs/engine/okayinstaller_app.md): NEXT TO the NSIS Setup, not instead of it --------
+# (After the editor's debug split, so its payload has the same bytes as the zip. release.yml signs the programs later; the
+# offline installer's copies are the unsigned ones until signing moves before this step: unverified, see the doc.)
+# The NSIS Setup (scripts/okayspace-installer.nsi, built by release.yml) stays the published Setup until the owner approves the
+# switch (docs/engine/okayinstaller_plan.md section 7, docs/status/own_code_roadmap.md). This only makes the two OkayInstaller
+# files in their own folder, so the zip, its install-manifest.json and the NSIS Setup are exactly as before:
+#   build-win-installer/OkayInstaller.exe                    the program alone (maintenance, --payload, --source-url)
+#   build-win-installer/OkaySpace-Offline-Installer.exe      the program with the release appended (an OKPK payload, deflated)
+#   build-win-installer/install-manifest.json                the schema 2 manifest inside it (components: examples, assets, xbox)
+# OKAY_OKAYINSTALLER=0 skips it. Unsigned (signing needs the owner's certificate); never run on a real Windows PC yet.
+INSTALLER_DIR="${INSTALLER_DIR:-build-win-installer}"
+if [ "${OKAY_OKAYINSTALLER:-1}" != "0" ]; then
+    if [ -s "$BUILD_DIR/bin/OkayInstaller.exe" ]; then
+        rm -rf "$INSTALLER_DIR"
+        mkdir -p "$INSTALLER_DIR"
+        cp "$BUILD_DIR/bin/OkayInstaller.exe" "$INSTALLER_DIR/"
+        python3 -I scripts/okayinstaller_pack.py manifest --dist "$OUT_DIR" --version "$OKAY_VER" --out "$INSTALLER_DIR/install-manifest.json"
+        python3 -I scripts/okayinstaller_pack.py offline --dist "$OUT_DIR" --manifest "$INSTALLER_DIR/install-manifest.json" \
+            --installer "$INSTALLER_DIR/OkayInstaller.exe" --out "$INSTALLER_DIR/OkaySpace-Offline-Installer.exe" --deflate
+        python3 -I scripts/okayinstaller_pack.py list "$INSTALLER_DIR/OkaySpace-Offline-Installer.exe" > /dev/null
+        echo "Built OkayInstaller next to the NSIS Setup (not the default Setup yet):"
+        ls -la "$INSTALLER_DIR"
+    else
+        echo "note: $BUILD_DIR/bin/OkayInstaller.exe was not built (is OkayUI on?); no OkayInstaller files made" >&2
+    fi
+fi
+

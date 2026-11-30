@@ -544,6 +544,14 @@ private:
                 // (L an enumeration: its enumerator, by the enumeration's name)
                 const std::string owner = !cls->enumOf.empty() && cls->enumOf != "\x03" ? cls->enumOf
                                           : cls->kind == Type::Kind::Struct ? cls->tag : std::string();
+                if (!owner.empty() && !lateMemberLookup()(owner + "::" + e.text.substr(7), et, &v) &&
+                    globalNamed(owner + "::" + e.text.substr(7))) {
+                    // Vec::Zero with using Vec = VecOf<V> (a decltype): a static data member of the
+                    // class ([class.static.data], [class.qual]), named by its qualified name.
+                    e.text = owner + "::" + e.text.substr(7);
+                    e.ty.reset();
+                    return checkExprBody(e);
+                }
                 if (owner.empty() || !lateMemberLookup()(owner + "::" + e.text.substr(7), et, &v)) {
                     err(e.line, e.col, "no enumerator '" + e.text.substr(7) + "' in this class");
                     return bad(e.line, e.col);
@@ -1803,6 +1811,16 @@ private:
         }
     }
 
+    // x[i++] = v, p[f()].m += v, *q++ = v: an assignment, ++ or -- of a class object named by an
+    // lvalue whose subscript or pointer has side effects. The member operator is called on that
+    // lvalue, so it is read once ([expr.ass] p1, [over.match.oper] p2: x[i++].operator=(v)). (Left
+    // out, the assignment copied the bytes of a temporary made from v: s[i++] = "a" with
+    // std::string s[] shared one buffer between elements.)
+    static bool placeWithEffects(const Expr& e, const Expr& lhs) {
+        if (e.kind != Expr::Kind::Assign && e.kind != Expr::Kind::Pre && e.kind != Expr::Kind::Post) return false;
+        return lhs.kind == Expr::Kind::Index || lhs.kind == Expr::Kind::Member ||
+               (lhs.kind == Expr::Kind::Unary && lhs.text == "*");
+    }
     // Member f is operator op with one parameter: that parameter's type without references, else null.
     static const Type* oneParamOf(const Param& f, const std::string& op) {
         if (f.name != op || f.mangled.empty() || !f.type || f.type->params.size() != 1) return nullptr;
@@ -1985,7 +2003,7 @@ private:
             c.kids.back() = eUnary("&", std::move(c.kids.back()), e);
             e.kids[lhsAt] = eUnary("*", std::move(e.kids[lhsAt]), e);
             probe.lvalue = true;
-        } else if (!simple && !(found && probe.lvalue && refCall)) {
+        } else if (!simple && !(found && probe.lvalue && (refCall || placeWithEffects(e, lhs)))) {
             // (A call that returns a reference to an object, *f() inside, is an lvalue: the member
             // call below is made on it directly.)
             if (probe.bad) return false;
@@ -6031,6 +6049,8 @@ private:
     std::vector<std::unique_ptr<Decl>> lambdaDecls_;
     std::map<std::string, std::string> closureFn_;  // closure class tag -> its function
 
+    // A variable or function of the file's scope by its full name ("ns::C::x").
+    bool globalNamed(const std::string& name) const { return !scopes_.empty() && scopes_[0].count(name); }
     int scopeOf(const std::string& name) const {
         for (int i = static_cast<int>(scopes_.size()) - 1; i >= 0; --i)
             if (scopes_[static_cast<std::size_t>(i)].count(name)) return i;

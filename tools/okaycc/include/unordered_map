@@ -78,6 +78,13 @@ public:
     pair<iterator, bool> emplace(A &&a, B &&b) {
         return insert(value_type(std::forward<A>(a), std::forward<B>(b)));
     }
+    // try_emplace(k) with no more arguments: a value-initialized mapped value ([map.modifiers],
+    // [unord.map.modifiers]: constructed from the empty argument pack).
+    pair<iterator, bool> try_emplace(const K &k) {
+        node *had = __t.findNode(k);
+        if (had) return pair<iterator, bool>(__t.at(had), false);
+        return insert(value_type(k, V()));
+    }
     template <typename B>
     pair<iterator, bool> try_emplace(const K &k, B &&b) {
         node *had = __t.findNode(k);

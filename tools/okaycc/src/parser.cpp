@@ -94,12 +94,15 @@ public:
             } else {
                 parseExternal(tu);
             }
+            flushOutDefs(tu);  // members of class template instances defined outside the class
             if (stop_) break;
             if (i_ == before) advance();
         }
         flushExtras(tu);
+        flushOutDefs(tu);
         processInstances(tu);
         flushExtras(tu);
+        flushOutDefs(tu);
         emitGlobalObjects(tu);
         if (eh_) emitEhBuiltins(tu);
         tu.lambdas = std::move(lambdas_);
@@ -2535,16 +2538,42 @@ private:
             if (!ok) diags_.error(p.file.empty() ? "t.c" : p.file, p.line, p.col, "'" + m.name + "' is not a member or base");
         }
         if (d.body) {
-            if (ehHeld > 0 && hasReturn(*d.body))
-                diags_.error(p.file.empty() ? "t.c" : p.file, p.line, p.col,
-                             "a return in a constructor body is not supported with exceptions");
-            body->stmts.push_back(std::move(d.body));
+            if (ehHeld > 0 && hasReturn(*d.body)) {
+                // return; in the body ([stmt.return] p2, a constructor returns no value): the members
+                // built above stay held for unwinding until the end of the body, so each return
+                // goes to the end of the body, where they are let go of as after its last statement.
+                // (The return already ran the destructors of the body's own objects.)
+                const std::string lab = "__okay_ctor_ret" + std::to_string(ctorRetLabels_++);
+                returnsToGoto(*d.body, lab, p);
+                body->stmts.push_back(std::move(d.body));
+                auto end = std::make_unique<Stmt>();
+                end->kind = Stmt::Kind::Label;
+                end->line = p.line;
+                end->col = p.col;
+                end->file = p.file;
+                end->expr = eName(lab, p);
+                body->stmts.push_back(std::move(end));
+            } else {
+                body->stmts.push_back(std::move(d.body));
+            }
         }
         for (int k = 0; k < ehHeld; ++k) body->stmts.push_back(sExpr(ehCall("__okay_eh_pop", {}, p), p));
         decl->body = std::move(body);
         return decl;
     }
 
+    int ctorRetLabels_ = 0;
+    void returnsToGoto(Stmt& st, const std::string& lab, const Pos& p) {
+        if (st.kind == Stmt::Kind::Return) {
+            st.kind = Stmt::Kind::Goto;
+            st.expr = eName(lab, p);
+            return;
+        }
+        for (auto& k : st.stmts)
+            if (k) returnsToGoto(*k, lab, p);
+        for (Stmt* k : {st.thenS.get(), st.elseS.get(), st.body.get(), st.init.get()})
+            if (k) returnsToGoto(*k, lab, p);
+    }
     static bool hasReturn(const Stmt& st) {
         if (st.kind == Stmt::Kind::Return) return true;
         for (const auto& k : st.stmts)
@@ -4318,6 +4347,12 @@ private:
             d.col = cur().column;
             d.file = cur().file;
             advance();
+            if (outFrom_ != kNoTok && i_ - 1 == outFrom_) {
+                // N::C<V>:: of a member of a class template defined outside the class, read for one
+                // instance (replayOutDef): the qualifier names that instance ([temp.mem.func] p1).
+                d.name = outTag_;
+                i_ = outTo_;
+            }
             auto operatorSymbol = [&]() {
                 // operator+, operator==, operator[], operator() and the other overloadable symbols.
                 std::string op = cur().text;
@@ -5748,17 +5783,212 @@ private:
         expectP(";", ";");
         return true;
     }
-    // Returns true when it declared a constructor template of the class being parsed.
-    bool parseTemplate() {
-        advance();
-        if (!isP("<") && explicitInstantiation()) return false;
-        if (!eatP("<")) {
-            err("expected '<' after 'template'");
-            syncSemi();
-            return false;
+    // Members of a class template defined outside the class ([temp.mem.func] p1, [temp.mem] p1):
+    // template <class V> V Box<V>::get() const {..} and, for a member template,
+    // template <class V> template <bool C> V Box<V>::scaled() const {..}. Each is kept as an OutDef
+    // and read again for each instance of the class, with the class's parameters bound to that
+    // instance's arguments; the functions made are those of an instance, so the checker keeps one
+    // only when it is used ([temp.inst] p4) or the class is explicitly instantiated ([temp.explicit]
+    // p10). Only definitions whose qualifier repeats the template's parameters in order are read so
+    // (not the members of a partial specialization).
+    static constexpr std::size_t kNoTok = static_cast<std::size_t>(-1);
+    struct OutDef {
+        TDecl td;          // the class's parameters as this definition names them; start at its first token
+        TDecl inner;       // a member template's own parameters (memberTmpl)
+        bool memberTmpl = false;
+        std::string cls;   // the class template's name (ctmpl_ key)
+        std::string member;  // the member's name ("~" for the destructor, "operator" for an operator)
+        std::size_t from = 0;  // the first token of N::C<..>
+        std::size_t to = 0;    // the '::' after its '>'
+    };
+    std::vector<OutDef> outDefs_;
+    // Each instance of a class template made from its primary template: its template and arguments.
+    struct InstOf {
+        std::string cls;
+        std::vector<TArg> args;
+    };
+    std::map<std::string, InstOf> instOf_;
+    std::vector<std::pair<std::string, std::size_t>> outPending_;  // (instance tag, outDefs_ index)
+    bool outBusy_ = false;
+    // While one is read for an instance: the qualifier's tokens and the instance they name.
+    std::string outTag_;
+    std::string outShort_;
+    std::size_t outFrom_ = kNoTok;
+    std::size_t outTo_ = 0;
+    struct OutHook {
+        Parser& p;
+        std::string tag, shortName;
+        std::size_t from, to;
+        OutHook(Parser& host, const std::string& t, const std::string& sn, std::size_t f, std::size_t e)
+            : p(host), tag(host.outTag_), shortName(host.outShort_), from(host.outFrom_), to(host.outTo_) {
+            p.outTag_ = t;
+            p.outShort_ = sn;
+            p.outFrom_ = f;
+            p.outTo_ = e;
         }
-        TDecl td;
-        for (const std::string& n : ns_) td.ns += (td.ns.empty() ? "" : "::") + n;
+        ~OutHook() {
+            p.outTag_ = tag;
+            p.outShort_ = shortName;
+            p.outFrom_ = from;
+            p.outTo_ = to;
+        }
+    };
+
+    bool outOfClassMember(const TDecl& td) {
+        if (memberCls_ || td.start >= td.end) return false;
+        OutDef od;
+        std::size_t k = td.start;
+        if (isKwTok(toks_[k], "template") && k + 1 < td.end && isP(toks_[k + 1], "<")) {
+            // template <class V> template <bool C> ...: a member template of the class template
+            std::size_t save = i_;
+            i_ = k + 2;
+            readTParams(od.inner);
+            od.inner.ns = td.ns;
+            od.inner.start = i_;
+            od.inner.end = td.end;
+            k = i_;
+            i_ = save;
+            od.memberTmpl = true;
+        }
+        int paren = 0;
+        for (; k + 3 < td.end; ++k) {
+            if (isP(toks_[k], "(")) ++paren;
+            else if (isP(toks_[k], ")")) --paren;
+            else if (paren == 0 && (isP(toks_[k], "{") || isP(toks_[k], ";"))) return false;
+            if (paren != 0 || toks_[k].kind != Tok::Ident || !isP(toks_[k + 1], "<") || !ctmpl_.count(toks_[k].text)) continue;
+            std::size_t gt = k + 1;
+            int depth = 0;
+            for (; gt < td.end; ++gt) {
+                if (isP(toks_[gt], "<")) ++depth;
+                else if (isP(toks_[gt], ">") && --depth == 0) break;
+                else if (isP(toks_[gt], ">>") && (depth -= 2) <= 0) break;
+            }
+            if (gt + 2 >= td.end || !isP(toks_[gt], ">") || !isP(toks_[gt + 1], "::")) continue;
+            const std::size_t m = gt + 2;
+            std::string member;
+            if (toks_[m].kind == Tok::Ident && toks_[m].text == "operator") member = "operator";
+            else if (isP(toks_[m], "~") && m + 2 < td.end && toks_[m + 1].kind == Tok::Ident && isP(toks_[m + 2], "("))
+                member = "~";
+            else if (toks_[m].kind == Tok::Ident && m + 1 < td.end && isP(toks_[m + 1], "(")) member = toks_[m].text;
+            else continue;  // typename C<V>::X in the return type
+            // The qualifier's arguments are the template's parameters in order (V, or Ts...).
+            std::vector<std::string> pat;
+            for (std::size_t q = k + 2; q < gt; ++q) {
+                if (toks_[q].kind == Tok::Ident) pat.push_back(toks_[q].text);
+                else if (!isP(toks_[q], ",") && !isP(toks_[q], "...")) return false;
+            }
+            if (pat.size() != td.params.size()) return false;
+            for (std::size_t q = 0; q < pat.size(); ++q)
+                if (pat[q] != td.params[q].name) return false;
+            const TDecl& primary = ctmpl_[toks_[k].text];
+            if (primary.params.size() != td.params.size()) return false;
+            std::size_t from = k;
+            while (from >= td.start + 2 && isP(toks_[from - 1], "::") && toks_[from - 2].kind == Tok::Ident) from -= 2;
+            od.td = td;
+            od.cls = toks_[k].text;
+            od.member = member;
+            od.from = from;
+            od.to = gt + 1;
+            break;
+        }
+        if (od.cls.empty()) return false;
+        outDefs_.push_back(std::move(od));
+        const std::size_t idx = outDefs_.size() - 1;
+        // the instances made so far get it now (the others when they are made)
+        for (const auto& kv : instOf_)
+            if (kv.second.cls == outDefs_[idx].cls) outToInstance(idx, kv.first);
+        return true;
+    }
+    // Definition idx for the instance tag: a member function is read at the next top-level point
+    // (flushOutDefs); a member template's definition is attached to the instance's member template,
+    // which replayMember reads for each of its own instances.
+    void outToInstance(std::size_t idx, const std::string& tag) {
+        const OutDef& od = outDefs_[idx];
+        if (!od.memberTmpl) {
+            outPending_.emplace_back(tag, idx);
+            return;
+        }
+        auto inst = instOf_.find(tag);
+        if (inst == instOf_.end()) return;
+        const std::string base = tag + "::" + od.member;
+        std::string key = base;
+        for (int n = 1; memberTmpl_.count(key); ++n) {
+            MemberTmpl& mt = memberTmpl_[key];
+            bool body = false;
+            for (std::size_t q = mt.td.start; q < mt.td.end && !body; ++q) body = isP(toks_[q], "{");
+            if (!body && !mt.hasDef && mt.td.params.size() == od.inner.params.size()) {
+                mt.hasDef = true;
+                mt.def = od.inner;
+                mt.outer = od.td;
+                mt.outerArgs = cloneArgs(inst->second.args);
+                mt.outFrom = od.from;
+                mt.outTo = od.to;
+                mt.outShort = od.cls;
+                return;
+            }
+            key = base + "#" + std::to_string(n);
+        }
+    }
+    // Reads the waiting member definitions of class template instances, at a point between
+    // declarations (the file's top level, a namespace, between instances).
+    void flushOutDefs(Tu& tu) {
+        if (outBusy_ || outPending_.empty()) return;
+        outBusy_ = true;
+        for (std::size_t n = 0; n < outPending_.size() && !stop_; ++n) {
+            const std::string tag = outPending_[n].first;
+            replayOutDef(tu, outDefs_[outPending_[n].second], tag);
+        }
+        outPending_.clear();
+        outBusy_ = false;
+    }
+    // The class template's name without arguments names the instance in its members' definitions
+    // (the injected-class-name, [temp.local] p1): BasicRuntime *other in BasicRuntime<V>::Call.
+    void injectClassName(const std::string& shortName, const std::string& tag) {
+        auto st = structs_.find(tag);
+        if (st != structs_.end() && st->second && !tscopes_.empty()) tscopes_.back()[shortName] = typeRef(*st->second);
+    }
+    void replayOutDef(Tu& tu, const OutDef& od, const std::string& tag) {
+        auto inst = instOf_.find(tag);
+        if (inst == instOf_.end() || !classOf(tag)) return;
+        LamCtxGuard lamCtx{lamCtx_, tag};
+        std::size_t saved = i_;
+        auto savedPre = std::move(preStmts_);
+        auto savedLocals = std::move(localNames_);
+        localNames_.clear();
+        preStmts_.clear();
+        bool savedHalf = halfGt_;
+        halfGt_ = false;
+        int savedAnon = anonNs_;
+        anonNs_ = 0;
+        bool savedC = cLink_;
+        cLink_ = false;
+        {
+            NsScope nsScope(ns_, od.td.ns);
+            auto es = bindParams(od.td, inst->second.args);
+            injectClassName(od.cls, tag);
+            OutHook hook(*this, tag, od.cls, od.from, od.to);
+            i_ = od.td.start;
+            if (od.member == "~" || od.member == od.cls)
+                while (isKw("inline") || isKw("constexpr")) advance();
+            const std::size_t mark = tu.decls.size();
+            parseExternal(tu);
+            for (std::size_t k = mark; k < tu.decls.size(); ++k)
+                if (tu.decls[k] && tu.decls[k]->function && tu.decls[k]->body) {
+                    tu.decls[k]->fromInstance = true;
+                    tu.decls[k]->isInline = true;  // made in every file that uses it ([temp.inst]): weak
+                }
+            unbindParams(es);
+        }
+        cLink_ = savedC;
+        anonNs_ = savedAnon;
+        i_ = saved;
+        preStmts_ = std::move(savedPre);
+        localNames_ = std::move(savedLocals);
+        halfGt_ = savedHalf;
+    }
+
+    // The parameter list of a template, from after its '<' through its '>' ([temp.param]).
+    void readTParams(TDecl& td) {
         bool closedByShift = false;  // "class D = default_delete<T>>": the '>>' also ends the list
         while (!atEnd() && !isP(">") && !closedByShift) {
             TParam tp;
@@ -5814,6 +6044,19 @@ private:
         }
         if (closedByShift) advance();
         else expectP(">", ">");
+    }
+    // Returns true when it declared a constructor template of the class being parsed.
+    bool parseTemplate() {
+        advance();
+        if (!isP("<") && explicitInstantiation()) return false;
+        if (!eatP("<")) {
+            err("expected '<' after 'template'");
+            syncSemi();
+            return false;
+        }
+        TDecl td;
+        for (const std::string& n : ns_) td.ns += (td.ns.empty() ? "" : "::") + n;
+        readTParams(td);
         td.start = i_;
         td.end = skipDecl(i_);
         if (td.params.empty() && (isKw("class") || isKw("struct")) && i_ + 2 < toks_.size() &&
@@ -5901,6 +6144,10 @@ private:
                 i_ = td.end;
                 return false;
             }
+        }
+        if (outOfClassMember(td)) {
+            i_ = td.end;
+            return false;
         }
         std::string name;
         std::size_t nameIdx = 0;
@@ -6095,6 +6342,10 @@ private:
             const Spec sp = specs_[tag];
             instInProgress_.insert(tag);
             std::size_t saved = i_;
+            // Names in the class are looked up from the namespace of the template ([temp.res] p10,
+            // [basic.lookup.unqual]): okayscript::Limits in BasicRuntime<V>, not okay::json::Limits,
+            // which holds the bare name at the point of an instance read at the file's top level.
+            NsScope nsScope(ns_, td.ns);
             auto savedPre = std::move(preStmts_);
             auto savedLocals = std::move(localNames_);  // a class body does not see the function's locals
             localNames_.clear();
@@ -6121,6 +6372,10 @@ private:
             const Partial ps = partials_[name][static_cast<std::size_t>(pi)];
             instInProgress_.insert(tag);
             std::size_t saved = i_;
+            // Names in the class are looked up from the namespace of the template ([temp.res] p10,
+            // [basic.lookup.unqual]): okayscript::Limits in BasicRuntime<V>, not okay::json::Limits,
+            // which holds the bare name at the point of an instance read at the file's top level.
+            NsScope nsScope(ns_, td.ns);
             auto savedPre = std::move(preStmts_);
             auto savedLocals = std::move(localNames_);  // a class body does not see the function's locals
             localNames_.clear();
@@ -6151,6 +6406,10 @@ private:
         if (!structs_.count(tag) && args.size() == td.params.size()) {
             instInProgress_.insert(tag);
             std::size_t saved = i_;
+            // Names in the class are looked up from the namespace of the template ([temp.res] p10,
+            // [basic.lookup.unqual]): okayscript::Limits in BasicRuntime<V>, not okay::json::Limits,
+            // which holds the bare name at the point of an instance read at the file's top level.
+            NsScope nsScope(ns_, td.ns);
             auto savedPre = std::move(preStmts_);
             auto savedLocals = std::move(localNames_);  // a class body does not see the function's locals
             localNames_.clear();
@@ -6174,6 +6433,15 @@ private:
             localNames_ = std::move(savedLocals);
             halfGt_ = savedHalf;
             instInProgress_.erase(tag);
+            if (structs_.count(tag) && !instOf_.count(tag)) {
+                // its members defined outside the class template so far ([temp.mem.func])
+                InstOf io;
+                io.cls = name;
+                io.args = cloneArgs(args);
+                instOf_[tag] = std::move(io);
+                for (std::size_t k = 0; k < outDefs_.size(); ++k)
+                    if (outDefs_[k].cls == name) outToInstance(k, tag);
+            }
         }
         auto it = structs_.find(tag);
         if (it == structs_.end() || !it->second) return ty(Type::Kind::Int);
@@ -6187,6 +6455,13 @@ private:
         bool isStatic = false;  // a static member function template (no 'this')
         bool hasDef = false;    // defined after the class: def is that definition
         TDecl def;
+        // A member template of a class template instance defined outside the class (outToInstance):
+        // the class's parameters as that definition names them, the instance's arguments, and the
+        // tokens of its qualifier N::C<V>.
+        TDecl outer;
+        std::vector<TArg> outerArgs;
+        std::size_t outFrom = kNoTok, outTo = 0;
+        std::string outShort;
         std::vector<std::pair<std::string, std::unique_ptr<Type>>> scope;  // the class's own bindings
     };
     std::set<std::string> staticTmplShort_;  // bare names of static member function templates
@@ -6273,6 +6548,23 @@ private:
             std::string v;
             ~BodyBack() { b = v; }
         } bodyBack{bodyClass_, savedBody};
+        // (defined outside a class template: the class's parameters as that definition names them)
+        const bool outer = mt.hasDef && mt.outFrom != kNoTok;
+        std::vector<EnumSave> outerEs;
+        if (outer) {
+            outerEs = bindParams(mt.outer, mt.outerArgs);
+            injectClassName(mt.outShort, mt.tag);
+        }
+        OutHook hook(*this, outer ? mt.tag : outTag_, outer ? mt.outShort : outShort_, outer ? mt.outFrom : outFrom_,
+                     outer ? mt.outTo : outTo_);
+        struct OuterBack {
+            Parser& p;
+            bool on;
+            std::vector<EnumSave>& es;
+            ~OuterBack() {
+                if (on) p.unbindParams(es);
+            }
+        } outerBack{*this, outer, outerEs};
         auto es = bindParams(from, r.args);
         // Names in the instance are looked up from the namespace the template was declared in
         // ([temp.res] p10): savefmt::FacadeGuard inside okay::Save::Locked is okay::savefmt::...
@@ -6484,6 +6776,7 @@ private:
                 }
                 instDone_.insert(r.name);
                 replayFunction(tu, r);
+                flushOutDefs(tu);
                 progress = true;
             }
             if (waiting.empty() || stop_) break;
@@ -6521,6 +6814,7 @@ private:
                 } else {
                     parseExternal(tu);
                 }
+                flushOutDefs(tu);  // members of class template instances defined outside the class
                 if (stop_) break;
                 if (i_ == before) advance();
             }
@@ -6583,6 +6877,7 @@ private:
             } else {
                 parseExternal(tu);
             }
+            flushOutDefs(tu);  // members of class template instances defined outside the class
             if (stop_) break;
             if (i_ == before) advance();
         }
@@ -6718,10 +7013,20 @@ private:
             i_ = keep;
             return false;
         }
+        std::string tag;
+        std::string self;  // the class's own name, as its constructor is written
+        const bool hooked = outFrom_ != kNoTok && i_ == outFrom_ && classOf(outTag_);
+        if (hooked) {
+            // A constructor or destructor of a class template instance defined outside the class:
+            // template <class V> Box<V>::Box(V x) {..} read for Box<int> (replayOutDef).
+            tag = outTag_;
+            self = outShort_;
+            i_ = outTo_ - 1;  // at the '>': then '::', the name, '('
+        } else {
         if (atEnd() || cur().kind != Tok::Ident || !nextIs("::") || i_ + 2 >= toks_.size()) return false;
         const Type* td = findTypedef(cur().text);
         if (!td || td->tag.empty() || !classOf(td->tag)) return false;
-        std::string tag = td->tag;
+        tag = td->tag;
         {
             // Outer::Inner::Inner(..) and Outer::Inner::~Inner(): a nested class's constructor or
             // destructor ([class.nest] p3, [class.ctor] p1): the class is Outer::Inner, and the
@@ -6746,11 +7051,17 @@ private:
                 }
             }
         }
+        self = cur().text;
+        }
+        if (i_ + 2 >= toks_.size()) return false;
         const Token& third = toks_[i_ + 2];
-        bool isCtor = third.kind == Tok::Ident && third.text == cur().text && i_ + 3 < toks_.size() &&
+        bool isCtor = third.kind == Tok::Ident && third.text == self && i_ + 3 < toks_.size() &&
                       isP(toks_[i_ + 3], "(");
         bool isDtor = isP(third, "~");
-        if (!isCtor && !isDtor) return false;
+        if (!isCtor && !isDtor) {
+            if (hooked) i_ = outFrom_;  // (a member function: parseExternal reads it)
+            return false;
+        }
         Type* T = classOf(tag);
         Pos pos = here();
         // The class's own names (its enumerators, static constants) in the body and the member

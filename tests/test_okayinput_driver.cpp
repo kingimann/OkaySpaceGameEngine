@@ -1,6 +1,6 @@
 // OkayInput Driver seam (docs/engine/okayinput_driver.md): the protocol message layouts and every validation rule the
-// future driver must apply (engine/include/okay/Input/VirtualPadProtocol.hpp), and the VirtualPad backends that exist
-// today: the unavailable default and the in-memory fake (engine/include/okay/Input/VirtualPad.hpp). No driver exists;
+// future driver must apply (okayinput/include/okay/Input/VirtualPadProtocol.hpp), and the VirtualPad backends that exist
+// today: the unavailable default and the in-memory fake (okayinput/include/okay/Input/VirtualPad.hpp). No driver exists;
 // nothing here talks to Windows. Header-only, so this test does not link the engine.
 #include "test_framework.hpp"
 #include "okay/Input/VirtualPad.hpp"

@@ -2613,7 +2613,7 @@ static void testToolchainOkayMs() {
     // real engine files okay-cl compiles (docs/platform/own_msvc_plan.md): one static library through okay-build
     man("target engine_part lib\n sources = repo/engine/src/Graphics/Font.cpp repo/engine/src/UI/FocusGraph.cpp repo/engine/src/Texture/Mip.cpp "
         "repo/engine/src/Texture/Texture.cpp repo/engine/src/Core/BuildInfo.cpp repo/engine/src/Audio/WavDecoder.cpp repo/engine/src/Optimize/MipBudget.cpp "
-        "repo/engine/src/Input/GestureRecognizer.cpp repo/engine/src/Texture/Bc.cpp\n include = repo/engine/include repo/engine/src repo/tools/okayms/stdinc\nend\n",
+        "repo/okayinput/src/GestureRecognizer.cpp repo/engine/src/Texture/Bc.cpp\n include = repo/engine/include repo/okayinput/include repo/engine/src repo/tools/okayms/stdinc\nend\n",
         "-O1"); // at /O2 okay-cl stops on Bc.cpp ("not an address (in okay::tex::EncodeBc)"), recorded in the plan
     o = sh("-j1 engine_part", &rc);
     int coff = 0; if (fs::exists(gRoot / ".okaybuild/obj/engine_part")) for (auto& e : fs::recursive_directory_iterator(gRoot / ".okaybuild/obj/engine_part")) if (e.path().extension() == ".obj") { string b = readFile(e.path()); if (b.size() > 2 && (unsigned char)b[0] == 0x64 && (unsigned char)b[1] == 0x86) ++coff; }

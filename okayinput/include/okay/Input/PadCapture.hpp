@@ -32,7 +32,7 @@
 // Written for this project from the plan's own description (sections 6.3 and 12) and the platform::Gamepad interface;
 // no other project's capture format or code was used.
 #include "okay/Input/PlatformGamepad.hpp"
-#include "okay/Platform/Platform.hpp"
+#include "okay/Platform/Gamepad.hpp"
 #include <cstdint>
 #include <memory>
 #include <string>

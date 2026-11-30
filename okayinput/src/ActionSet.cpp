@@ -2,8 +2,7 @@
 // action maps: our own value rules, text forms and thresholds, checked by tests/test_action_set.cpp.
 #include "okay/Input/ActionSet.hpp"
 #include "okay/Input/Input.hpp"
-#include "okay/Core/Prefs.hpp"
-#include "okay/Core/AccessibilitySettings.hpp"
+#include "okay/Input/InputHost.hpp"   // storage, accessibility: the host fills them in (stage 4)
 #include "okay/Core/StringUtil.hpp"
 #include <cctype>
 #include <algorithm>
@@ -580,9 +579,9 @@ void ActionSet::Update(float dt) {
     }
     // Hold-to-toggle (accessibility): a button action the player asked to toggle stays on after the input comes up, until
     // the next press.
-    const bool anyToggle = Accessibility::AnyToggle();
+    const bool anyToggle = okayinput::GetAccessibility().AnyToggle();
     for (ActionDef& a : m_actions) {
-        if (a.type != ValueType::Button || !anyToggle || !Accessibility::ToggleFor(a.name)) { a.latchActive = a.latchHeld = false; continue; }
+        if (a.type != ValueType::Button || !anyToggle || !okayinput::GetAccessibility().ToggleFor(a.name)) { a.latchActive = a.latchHeld = false; continue; }
         const bool down = a.value.x >= a.pressPoint;
         if (down && !a.latchHeld) a.latchActive = !a.latchActive;   // each press flips it
         a.latchHeld = down;
@@ -984,10 +983,10 @@ bool ActionSet::ResetOverride(const std::string& action, int binding) {
 }
 void ActionSet::SaveOverrides(const std::string& key) const {
     const std::string t = ExportOverrides();
-    if (t.empty()) Prefs::Delete("inputov." + key); else Prefs::SetString("inputov." + key, t);
+    if (t.empty()) okayinput::GetStorage().Delete("inputov." + key); else okayinput::GetStorage().SetString("inputov." + key, t);
 }
 int ActionSet::LoadOverrides(const std::string& key) {
-    return Prefs::Has("inputov." + key) ? ImportOverrides(Prefs::GetString("inputov." + key)) : 0;
+    return okayinput::GetStorage().Has("inputov." + key) ? ImportOverrides(okayinput::GetStorage().GetString("inputov." + key)) : 0;
 }
 
 } // namespace okay

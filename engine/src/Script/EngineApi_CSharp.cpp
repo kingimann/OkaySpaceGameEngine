@@ -84,8 +84,8 @@ EngineApi BuildCSharp() {
     const Type tVec = ctx.tVec, tAny = ctx.tAny;
     const Type tQ{TK::Small, (int)SmallKind::Quaternion}, tC{TK::Small, (int)SmallKind::Color};
     using A = std::vector<Value>;
-    auto Q = [](const Value& v) { const SmallVal s = SV(v); return Quat{s.x, s.y, s.z, s.w}; };
-    auto MQ = [](const Quat& q) { return Value{Sv(SmallKind::Quaternion, q.x, q.y, q.z, q.w)}; };
+    auto Q = QuatOf;
+    auto MQ = QuatValue;
     auto TrOf = [](const Value& v, CallContext& c) { return SelfTransform(v, c); };
 
     // ---- GameObject: finding by tag (C# names) and what AddComponent<T>() can add ----

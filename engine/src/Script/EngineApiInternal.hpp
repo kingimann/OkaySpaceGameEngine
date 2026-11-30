@@ -161,5 +161,8 @@ inline SmallVal Sv(SmallKind k, float x, float y, float z = 0.0f, float w = 0.0f
     SmallVal v; v.kind = (std::uint8_t)k; v.x = x; v.y = y; v.z = z; v.w = w; return v;
 }
 inline SmallVal SV(const Value& v) { if (auto* p = std::get_if<SmallVal>(&v)) return *p; return SmallVal{}; }
+/// A Quaternion value as the engine's Quat, and back.
+inline Quat QuatOf(const Value& v) { const SmallVal s = SV(v); return Quat{s.x, s.y, s.z, s.w}; }
+inline Value QuatValue(const Quat& q) { return Value{Sv(SmallKind::Quaternion, q.x, q.y, q.z, q.w)}; }
 
 } // namespace okay::script::engine_api

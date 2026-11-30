@@ -1453,6 +1453,13 @@ private:
         return op == T::PlusEq ? T::Plus : op == T::MinusEq ? T::Minus : op == T::StarEq ? T::Star : op == T::SlashEq ? T::Slash : T::Percent;
     }
 
+    // The object GetComponent / AddComponent works on: obj.GetComponent<T>()'s obj, or the script's own object.
+    GameObject* TargetObject(const Expr& e) {
+        GameObject* g = e.object ? Resolve(AsRef(Receiver(*e.object, e.nullCond)), e.object->loc) : ctx_.self;
+        if (!g) throw RuntimeError("This script isn't attached to an object", e.loc);
+        return g;
+    }
+
     Value Call(const Expr& e) {
         switch (e.bind) {
             case Bind::Method: {
@@ -1527,19 +1534,13 @@ private:
             case Bind::CancelInvoke: inst_.CancelInvoke(e.slot); return Value{};
             case Bind::IsInvoking: return Value{inst_.IsInvoking(e.slot)};
             case Bind::AddComponent: {
-                GameObject* g = nullptr;
-                if (e.object) g = Resolve(AsRef(Receiver(*e.object, e.nullCond)), e.object->loc);
-                else g = ctx_.self;
-                if (!g) throw RuntimeError("This script isn't attached to an object", e.loc);
+                GameObject* g = TargetObject(e);
                 const ApiType& t = api_.types[(std::size_t)e.slot];
                 if (!t.add || !t.add(g)) throw RuntimeError("Couldn't add a " + t.name + " to '" + g->name + "'", e.loc);
                 return MakeRef(g, e.slot);
             }
             case Bind::GetComponent: {
-                GameObject* g = nullptr;
-                if (e.object) g = Resolve(AsRef(Receiver(*e.object, e.nullCond)), e.object->loc);
-                else g = ctx_.self;
-                if (!g) throw RuntimeError("This script isn't attached to an object", e.loc);
+                GameObject* g = TargetObject(e);
                 const ApiType& t = api_.types[(std::size_t)e.slot];
                 return t.find && t.find(g) ? MakeRef(g, e.slot) : Value{};
             }

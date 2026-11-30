@@ -9,6 +9,7 @@
 #include "EngineApiInternal.hpp"
 #include "okay/Math/Vec2.hpp"
 #include "okay/Math/Color.hpp"
+#include "okay/Core/StringUtil.hpp"
 #include <cctype>
 #include <climits>
 #include <cstdio>
@@ -135,14 +136,12 @@ namespace engine_api {
 namespace {
 
 const char* const kSpace = " \t\r\n\f\v";
-std::string Trim(const std::string& s, bool front, bool back) {
+std::string Trim(const std::string& s, bool front, bool back) {   // dup-allow: TrimStart / TrimEnd need one side only (okay::str::Trim does both)
     std::size_t a = 0, b = s.size();
     if (front) while (a < b && std::strchr(kSpace, s[a]) && s[a]) ++a;
     if (back) while (b > a && std::strchr(kSpace, s[b - 1]) && s[b - 1]) --b;
     return s.substr(a, b - a);
 }
-std::string Upper(std::string s) { for (char& ch : s) ch = (char)std::toupper((unsigned char)ch); return s; }
-std::string Lower(std::string s) { for (char& ch : s) ch = (char)std::tolower((unsigned char)ch); return s; }
 Value Strings(const std::vector<std::string>& items) {
     auto a = std::make_shared<ArrayObj>();
     a->typeName = "string[]";
@@ -313,8 +312,8 @@ void BindCSharpValues(Ctx& ctx) {
             const std::string& t = S(v); const std::string& e = S(a[0]);
             return Value{e.size() <= t.size() && t.compare(t.size() - e.size(), e.size(), e) == 0};
         }, "True when the text ends with value.");
-        m("ToUpper", {}, {}, tString, [](const Value& v, A&, CallContext&) { return Value{Upper(S(v))}; }, "The text in capitals (A to Z).");
-        m("ToLower", {}, {}, tString, [](const Value& v, A&, CallContext&) { return Value{Lower(S(v))}; }, "The text in small letters (a to z).");
+        m("ToUpper", {}, {}, tString, [](const Value& v, A&, CallContext&) { return Value{str::UpperAscii(S(v))}; }, "The text in capitals (A to Z).");
+        m("ToLower", {}, {}, tString, [](const Value& v, A&, CallContext&) { return Value{str::LowerAscii(S(v))}; }, "The text in small letters (a to z).");
         m("Trim", {}, {}, tString, [](const Value& v, A&, CallContext&) { return Value{Trim(S(v), true, true)}; }, "The text without spaces at either end.");
         m("TrimStart", {}, {}, tString, [](const Value& v, A&, CallContext&) { return Value{Trim(S(v), true, false)}; }, "The text without spaces at the start.");
         m("TrimEnd", {}, {}, tString, [](const Value& v, A&, CallContext&) { return Value{Trim(S(v), false, true)}; }, "The text without spaces at the end.");
@@ -472,7 +471,7 @@ void BindCSharpValues(Ctx& ctx) {
     {
         ApiType t; t.name = "bool"; t.isValueType = true; t.doc = "true or false.";
         auto parse = [](const std::string& text, bool& out) {
-            const std::string s = Lower(Trim(text, true, true));
+            const std::string s = str::LowerAscii(Trim(text, true, true));
             if (s == "true") { out = true; return true; }
             if (s == "false") { out = false; return true; }
             return false;
@@ -509,8 +508,8 @@ void BindCSharpValues(Ctx& ctx) {
         test("IsUpper", [](int ch) { return std::isupper(ch); }, "True for A to Z.");
         test("IsLower", [](int ch) { return std::islower(ch); }, "True for a to z.");
         test("IsPunctuation", [](int ch) { return std::ispunct(ch); }, "True for . , ! ? and the other punctuation marks.");
-        t.staticMethods.push_back(Ctx::method("ToUpper", {tString}, {"c"}, tString, [](const Value&, A& a, CallContext&) { return Value{Upper(S(a[0]))}; }, "The letter as a capital."));
-        t.staticMethods.push_back(Ctx::method("ToLower", {tString}, {"c"}, tString, [](const Value&, A& a, CallContext&) { return Value{Lower(S(a[0]))}; }, "The letter as a small letter."));
+        t.staticMethods.push_back(Ctx::method("ToUpper", {tString}, {"c"}, tString, [](const Value&, A& a, CallContext&) { return Value{str::UpperAscii(S(a[0]))}; }, "The letter as a capital."));
+        t.staticMethods.push_back(Ctx::method("ToLower", {tString}, {"c"}, tString, [](const Value&, A& a, CallContext&) { return Value{str::LowerAscii(S(a[0]))}; }, "The letter as a small letter."));
         pure(t);
         api.charType = add(std::move(t));
     }
@@ -559,8 +558,8 @@ void BindCSharpValues(Ctx& ctx) {
         api.small[(int)SmallKind::Vector2] = add(std::move(t));
     }
     // ---- Quaternion ----
-    auto Q = [](const Value& v) { const SmallVal s = SV(v); return Quat{s.x, s.y, s.z, s.w}; };
-    auto MQ = [](const Quat& q) { return Value{Sv(SmallKind::Quaternion, q.x, q.y, q.z, q.w)}; };
+    auto Q = QuatOf;
+    auto MQ = QuatValue;
     {
         ApiType t; t.name = "Quaternion"; t.isValueType = true; t.doc = "A rotation. Make one with Quaternion.Euler(x, y, z); q * v turns a Vector3.";
         t.props.push_back(Ctx::ro("eulerAngles", tVec, [Q](const Value& s, CallContext&) { return Value{Q(s).ToEuler()}; }, "The rotation as X / Y / Z angles in degrees."));

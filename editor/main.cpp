@@ -42971,8 +42971,10 @@ void DrawGameView(EditorState& ed) {
 // shown it is the game's surface (the mouse, touches and the UI canvas follow it; the Game view shows a note).
 void DrawSimulatorWindow(EditorState& ed) {
     bool& open = DevEmuSimulatorShown();
+    static bool s_wasOpen = false;
+    if (open && !s_wasOpen && !DevEmuActive()) DevEmuOpenSimulator();   // just opened (View > Simulator) with no device: pick one
+    s_wasOpen = open;
     if (!open) return;
-    if (!DevEmuActive()) DevEmuOpenSimulator();   // opened from the menu with no device: pick one
     ImGui::SetNextWindowSize(ImVec2(820, 860), ImGuiCond_FirstUseEver);
     const bool wasOpen = open;
     if (!ImGui::Begin("Simulator", &open, ImGuiWindowFlags_NoNavInputs)) { ImGui::End(); if (wasOpen != open) SaveSettings(); return; }

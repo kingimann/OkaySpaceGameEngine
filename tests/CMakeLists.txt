@@ -5787,3 +5787,8 @@ add_executable(test_editor_preview_framing test_editor_preview_framing.cpp)   # 
 target_include_directories(test_editor_preview_framing PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 target_link_libraries(test_editor_preview_framing PRIVATE okay::engine)
 add_test(NAME editor_preview_framing COMMAND test_editor_preview_framing)
+# The device simulator's engine side (okay/Core/DeviceStatus.hpp, okay/Scene/SceneDeviceEvents.hpp): the status read by OkayScript through
+# the shared script table, the accelerometer through Input, and on_application_pause / on_low_memory / on_device_button reaching scripts.
+add_executable(test_device_events test_device_events.cpp)
+target_link_libraries(test_device_events PRIVATE okay::engine)
+add_test(NAME device_events COMMAND test_device_events)

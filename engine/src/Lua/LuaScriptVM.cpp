@@ -1101,6 +1101,7 @@ bool LuaScriptVM::Load(const std::string& source, std::string* error) {
     m_impl->owner = this;
     m_impl->L.OpenLibs();
     InstallBindings(*m_impl);
+    if (m_host) m_impl->self = m_host->gameObject;   // top-level code may call the API on its own object
     State& L = m_impl->L;
     if (m_quiet) L.printSink = nullptr;
     lua::SyntaxError se;

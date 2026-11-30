@@ -1,0 +1,13 @@
+okaypadcap 1
+note okay-input-cli test: A, then A+B, then B, then nothing; X; the right stick pushed right for 20 frames
+c 0 0 0 v=045e p=0b12 bus=1 type=1 map=1 na=0 nb=0 nh=0 pw=3 name=Xbox Wireless Controller
+s 0 0 0 0 0 0 0 0 0 0 pw=3
+s 10 83 0 0 0 0 0 0 0 1 pw=3
+s 20 166 0 0 0 0 0 0 0 3 pw=3
+s 30 250 0 0 0 0 0 0 0 2 pw=3
+s 40 333 0 0 0 0 0 0 0 0 pw=3
+s 45 375 0 0 0 0 0 0 0 4 pw=3
+s 48 400 0 0 0 0 0 0 0 0 pw=3
+s 50 416 0 0 0 32767 0 0 0 0 pw=3
+s 70 583 0 0 0 0 0 0 0 0 pw=3
+e 90 750

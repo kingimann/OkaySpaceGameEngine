@@ -144,6 +144,9 @@ done
 # OkayInstaller.exe beside the editor: the editor's File > Game Installer... builds a game's <Game>-Setup.exe on it (installer
 # stage 4, docs/engine/okayinstaller_app.md section 10). The program alone, without a payload.
 [ -f "$BUILD_DIR/bin/OkayInstaller.exe" ] && cp "$BUILD_DIR/bin/OkayInstaller.exe" "$OUT_DIR/Tools/"
+# okay-input-cli: OkayInput's keyboard and mouse virtual output test tool (stage 6, docs/engine/input_plan.md section 13.5).
+# Off unless started with --virtual-output; Ctrl+Alt+Pause turns it off. Not started by anything.
+[ -f "$BUILD_DIR/bin/okay-input-cli.exe" ] && cp "$BUILD_DIR/bin/okay-input-cli.exe" "$OUT_DIR/Tools/"
 # Own platform layer check (built only with -DOKAY_BUILD_PLATFORM_SELFTEST=ON; docs/try_it/11-*.md).
 [ -f "$BUILD_DIR/bin/okay-platform-selftest.exe" ] && cp "$BUILD_DIR/bin/okay-platform-selftest.exe" "$OUT_DIR/Tools/"
 # VERSION.txt is the single source of truth for the self-updater: the launcher

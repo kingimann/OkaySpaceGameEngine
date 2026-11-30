@@ -135,6 +135,9 @@ bool ScriptComponent::HotSwap(const std::string& source, HotReloadResult* out) {
     if (!fresh) { r.error = "scripting backend '" + m_language + "' is not available in this build"; return finish(false); }
     // Check first, with no side effects: a file saved half-typed must not run any of its code.
     std::string err;
+    m_host.gameObject = gameObject;   // the new version's top-level code sees this object, started or not
+    m_host.transform = transform;
+    m_host.component = this;
     fresh->Bind(&m_host);   // a backend that checks by loading runs its top level against this object
     if (!fresh->Validate(source, &err)) {
         r.error = err.empty() ? "the new version does not compile" : err;

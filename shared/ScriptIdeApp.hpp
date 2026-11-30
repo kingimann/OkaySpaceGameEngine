@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -93,6 +94,20 @@ struct DocumentSpec {
     std::function<bool(const std::string& text, std::string& why)> save;
 };
 
+/// What the Debugger panel shows while a script is stopped (the host's debugger fills it: the editor from
+/// okay::scriptdbg::ScriptDebugger). Values are text, so the app needs no engine types.
+struct DebugVar { std::string name, value, type; };
+struct DebugFrameRow { std::string function, file; int line = 0; };
+struct DebugView {
+    bool stopped = false;
+    std::string reason, file, message;   ///< "breakpoint", "step", "pause", "error"; the error's text
+    int line = 0;
+    std::vector<DebugFrameRow> frames;   ///< the call stack, innermost first
+    int frame = 0;                       ///< the frame whose locals are shown
+    std::vector<DebugVar> locals;
+    std::vector<DebugVar> watches;       ///< name = the expression; type "error" when it could not be worked out
+};
+
 /// One function of the scripting API for Insert > API Command: its name, signature ("move(x, y)") and what it does.
 struct ApiEntry { std::string name, signature, doc; };
 
@@ -151,6 +166,10 @@ public:
         /// Run > Continue / Step Over while a document shows an execution line (SetExecutionLine): the host's debugger gets
         /// "continue" or "step". Empty: no such items.
         std::function<void(const std::string& command)> debug;
+        /// The Debugger panel's contents (Run > Debugger Panel): the stop, the call stack, the locals and the watches. Its
+        /// buttons and fields send `debug` commands: "continue", "step", "into", "out", "pause", "frame <n>", "watch <expr>",
+        /// "unwatch <expr>". Empty: the panel says no debugger is attached.
+        std::function<DebugView()> debugView;
         // ---- the host's scene (the editor's Script components) ----
         /// The scene's scripts for the tree's "Scene scripts" section (asked every frame the tree shows). Empty: no section.
         std::function<std::vector<SceneScript>()> sceneScripts;
@@ -180,6 +199,11 @@ public:
         std::function<std::vector<AppCommand>()> commands;
         /// A clock in milliseconds since 1970 for Local History (empty: the system clock). Tests pin it.
         std::function<std::int64_t()> nowMs;
+        /// Files at least this big (bytes) open over several frames with a loading bar (read in pieces, then coloured line by
+        /// line), so the window keeps drawing. 0: every file opens at once.
+        std::size_t largeFileBytes = 256u * 1024u;
+        /// How long the loading bars' work may take in one frame, in milliseconds.
+        double workBudgetMs = 6.0;
     };
 
     explicit ScriptIdeApp(Config config);
@@ -330,6 +354,28 @@ public:
     /// What the command line names: a folder opens as the project, a file opens in a tab (its folder becomes the project when
     /// none is open). False when it is neither.
     bool OpenPath(const std::string& path);
+
+    // ---- loading bars (each counts real items done: files, KB, lines) ----
+    /// The work running now, one loading bar each: opening a large file, indexing the project's scripts for completion and
+    /// Go to Definition, checking every project script. Empty when nothing runs.
+    std::vector<WorkProgress> Work() const;
+    /// Build the project's script index again now (also done when a folder opens and when the script list changes). It is read
+    /// and parsed on a worker thread; Go to Definition, Find References, Rename and Search Everywhere use it once it is ready.
+    bool IndexProject();
+    bool IndexReady() const;
+    /// The index build's own counts (files read and parsed of the total), also while its bar is not shown yet.
+    WorkProgress IndexProgress() const;
+    /// Run > Check All Scripts: the checks of every project script, one file per step, spread over frames. The results are in
+    /// ProjectProblems() when it finishes (the Problems panel lists them).
+    bool CheckAllScripts();
+    const std::map<std::string, std::vector<Diagnostic>>& ProjectProblems() const;
+    /// Cancel the work with this title ("" = all of it). A cancelled index or check keeps nothing half done; a large file
+    /// whose reading is cancelled is not opened.
+    void CancelWork(const std::string& title = "");
+    /// Do `budgetMs` milliseconds of the running work (Frame does this every frame with Config::workBudgetMs). False when
+    /// nothing is left. FinishWork runs everything to the end (hosts that need a result now, tests).
+    bool PumpWork(double budgetMs);
+    void FinishWork();
 
     /// Draw the Script Editor in (x, y, w, h) and act on what the person did. Between OkayUI::BeginFrame and EndFrame.
     void Frame(float x, float y, float w, float h);

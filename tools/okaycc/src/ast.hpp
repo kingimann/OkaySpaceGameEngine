@@ -383,6 +383,9 @@ bool& instDirty();
 // it at the end of the file being checked (Parser::instantiate). False: it could not be made that
 // way, and the checker asks for a new round (instDirty) as before. Empty when nothing can make one.
 std::function<bool(Tu&, const InstReq&)>& instantiateNow();
+// Set by frontEnd while the checker runs (Parser::lateMember): a member of a class found for a late
+// type, by "Tag::name": a member type, or with a value pointer an enumerator and its type.
+std::function<bool(const std::string&, std::unique_ptr<Type>&, std::int64_t*)>& lateMemberLookup();
 std::size_t mangledEnd(const std::string& s, std::size_t j);
 // A pack place of a primary class template made by packs.cpp (parameter "P__pk<j>") may not take
 // the filler type __okay_pack_end: that place is empty, so the copy for a longer pack must not match.

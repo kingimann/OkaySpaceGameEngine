@@ -315,6 +315,11 @@ public:
     virtual uint8_t RawHat(int) const { return 0; }      ///< bits 1 up, 2 right, 4 down, 8 left
     /// -1 unknown, 0 empty, 1 low, 2 medium, 3 full, 4 wired (no battery).
     virtual int PowerLevel() const { return -1; }
+    /// How it is connected (OkayInput stage 2): 0 unknown, 1 USB, 2 Bluetooth, 3 the maker's own wireless receiver
+    /// (the Xbox wireless adapter), 4 virtual (a test or replay device).
+    virtual int Bus() const { return 0; }
+    /// The device's serial number when the host can read one, else "". Used for a stable id across replugs.
+    virtual const char* Serial() const { return ""; }
     /// Lightbar colour (DualShock 4 / DualSense); false when the pad has none or the host cannot set it.
     virtual bool SetLightbar(uint8_t, uint8_t, uint8_t) { return false; }
     /// Player number shown on the pad (its LEDs), 0-based; -1 clears it.

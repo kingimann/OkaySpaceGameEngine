@@ -74,7 +74,12 @@ struct EvdevCaps {
     EvdevAbsRange abs[64];               // indexed by ABS_* code
     bool hasTriggerButtons = false;      // BTN_TL2 / BTN_TR2 stand in for the triggers
     bool canRumble = false;
+    // Who it is (EVIOCGID's struct input_id, EVIOCGUNIQ), OkayInput stage 2. 0 / "" when not known.
+    uint16_t bustype = 0, vendor = 0, product = 0, version = 0;
+    std::string uniq;                    // the serial (a Bluetooth pad reports its address here)
 };
+/// The kernel's bus type (BUS_USB 0x03, BUS_BLUETOOTH 0x05, BUS_VIRTUAL 0x06, from linux/input.h) as Gamepad::Bus().
+inline int EvdevBus(uint16_t bustype) { return bustype == 0x03 ? 1 : bustype == 0x05 ? 2 : bustype == 0x06 ? 4 : 0; }
 /// Test hook: a gamepad that reads struct input_event records from `fd` (a pipe).
 /// Takes ownership of the fd.
 std::unique_ptr<Gamepad> OpenEvdevFromFd(int fd, const EvdevCaps& caps, const char* name);

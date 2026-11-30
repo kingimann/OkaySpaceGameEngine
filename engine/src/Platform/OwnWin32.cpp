@@ -14,6 +14,7 @@
 #include "Win32Icon.hpp"
 #include "Win32Ime.hpp"
 #include "Win32XInput.hpp"
+#include "Win32PadIdentity.hpp"
 #include "Win32Messages.hpp"
 #include "DisplayModeMath.hpp"
 #ifndef NOMINMAX
@@ -310,10 +311,16 @@ class WinPad final : public Gamepad {
 public:
     WinPad(WinBackend* b, int slot, int id) : m_b(b), m_slot(slot), m_id(id) {}
     int InstanceId() const override { return m_id; }
-    const char* Name() const override { return "XInput controller"; }
+    const char* Name() const override;
     int16_t Axis(GamepadAxis a) const override;
     bool Button(GamepadButton b) const override;
     bool Rumble(uint16_t lo, uint16_t hi, uint32_t ms) override;
+    // OkayInput stage 2: who it is, from the Raw Input "IG_" device paired with this slot (Win32PadIdentity.hpp), its
+    // battery (XInputGetBatteryInformation) and connection.
+    uint16_t VendorId() const override;
+    uint16_t ProductId() const override;
+    int PowerLevel() const override;
+    int Bus() const override;
 private:
     WinBackend* m_b; int m_slot; int m_id;
 };
@@ -650,9 +657,12 @@ public:
     }
     void ServiceXInput() {
         ScanXInput();
+        PairXInputDevices();
         win32xi::SlotChange c;
         while (m_xslots.PopChange(c)) {
             Event e; e.timestampMs = (uint32_t)TicksMs();
+            if (c.added) { m_xmatch.SlotConnected(c.slot, TicksMs()); m_xinfo[c.slot] = XSlotInfo(); }
+            else { m_xmatch.SlotDisconnected(c.slot); m_xinfo[c.slot] = XSlotInfo(); }
             if (c.added) { e.type = EventType::GamepadAdded; e.deviceId = m_xslots.IndexOfSlot(c.slot); if (e.deviceId < 0) continue; }
             else { e.type = EventType::GamepadRemoved; e.deviceId = c.instanceId; m_rumble.Forget(c.slot); }
             m_pending.push_back(e);
@@ -664,6 +674,49 @@ public:
         if (!m_xslots.Scanned()) ScanXInput();
         return m_xslots.Count();
     }
+    // ---- OkayInput stage 2: identity, battery and connection of the XInput slots ----
+    // The "IG_" devices Raw Input lists go to the pairing (Win32PadIdentity.hpp). Slots connected before the first scan
+    // (pads plugged in at start) are told to it here too, in slot order.
+    void PairXInputDevices() {
+        own::RawPads::XDeviceChange x;
+        while (m_raw.PopXInputDevice(x)) {
+            if (x.added) m_xmatch.DeviceArrived(x.key, x.vid, x.pid, x.bus, x.name, x.path, TicksMs());
+            else m_xmatch.DeviceLeft(x.key);
+        }
+        if (m_xslots.Scanned() && !m_xstartPaired) {
+            m_xstartPaired = true;
+            for (int s = 0; s < win32xi::kSlots; ++s) if (m_xslots.Connected(s)) m_xmatch.SlotConnected(s, TicksMs());
+        }
+    }
+    struct XSlotInfo { uint64_t readAt = 0; bool read = false; int power = -1; bool wireless = false; unsigned subType = 0; std::string name; };
+    /// The slot's battery and capabilities, read again at most every 5 seconds (asking XInput for them is not free), and its
+    /// name from the paired device (which can arrive a moment after the slot connects).
+    const XSlotInfo& XInfo(int slot) {
+        static const XSlotInfo kNone;
+        if (slot < 0 || slot >= win32xi::kSlots) return kNone;
+        PairXInputDevices();
+        XSlotInfo& i = m_xinfo[slot];
+        const uint64_t now = TicksMs();
+        if (!i.read || now - i.readAt >= 5000) {
+            i.read = true; i.readAt = now;
+            if (LoadXInput() && m_getCaps) {
+                XINPUT_CAPABILITIES caps; std::memset(&caps, 0, sizeof(caps));
+                if (m_getCaps((DWORD)slot, 0, &caps) == ERROR_SUCCESS) { i.wireless = (caps.Flags & XINPUT_CAPS_WIRELESS) != 0; i.subType = caps.SubType; }
+            }
+            if (LoadXInput() && m_getBattery) {
+                XINPUT_BATTERY_INFORMATION bi; std::memset(&bi, 0, sizeof(bi));
+                if (m_getBattery((DWORD)slot, BATTERY_DEVTYPE_GAMEPAD, &bi) == ERROR_SUCCESS) i.power = win32pad::PowerFromXInputBattery(bi.BatteryType, bi.BatteryLevel);
+            }
+        }
+        const win32pad::XIdentity id = m_xmatch.Identity(slot);
+        const char* kind = win32pad::XInputSubTypeName(i.subType);
+        if (!id.name.empty()) i.name = id.name;
+        else if (*kind) i.name = std::string("XInput ") + kind;
+        else i.name = "Xbox controller";   // no product string: the classifier names it from the ids (or this)
+        return i;
+    }
+    win32pad::XIdentity XIdentityOf(int slot) { PairXInputDevices(); return m_xmatch.Identity(slot); }
+    int XBus(int slot) { const XSlotInfo& i = XInfo(slot); return win32pad::XInputBus(XIdentityOf(slot).bus, i.wireless, i.power); }
     int GamepadDeviceCount() override { return XInputCount() + m_raw.Count(); }
     bool IsGamepad(int i) override { return i >= 0 && i < GamepadDeviceCount(); }
     std::unique_ptr<Gamepad> OpenGamepad(int i) override {
@@ -932,6 +985,8 @@ private:
         if (!m_xinput) return false;
         m_getState = (GetStateFn)(void*)GetProcAddress(m_xinput, "XInputGetState");
         m_setState = (SetStateFn)(void*)GetProcAddress(m_xinput, "XInputSetState");
+        m_getCaps = (GetCapsFn)(void*)GetProcAddress(m_xinput, "XInputGetCapabilities");
+        m_getBattery = (GetBatteryFn)(void*)GetProcAddress(m_xinput, "XInputGetBatteryInformation");   // xinput1_3 and later
         return m_getState != nullptr;
     }
     int SlotOfIndex(int index) {   // the index-th connected slot
@@ -943,6 +998,13 @@ private:
     win32xi::RumbleTimer m_rumble;
     typedef DWORD (WINAPI *GetStateFn)(DWORD, XINPUT_STATE*);
     typedef DWORD (WINAPI *SetStateFn)(DWORD, XINPUT_VIBRATION*);
+    typedef DWORD (WINAPI *GetCapsFn)(DWORD, DWORD, XINPUT_CAPABILITIES*);
+    typedef DWORD (WINAPI *GetBatteryFn)(DWORD, BYTE, XINPUT_BATTERY_INFORMATION*);
+    GetCapsFn m_getCaps = nullptr;
+    GetBatteryFn m_getBattery = nullptr;
+    win32pad::XInputIdentityMatcher m_xmatch;   // OkayInput stage 2: XInput slot <-> Raw Input "IG_" device
+    XSlotInfo m_xinfo[win32xi::kSlots];
+    bool m_xstartPaired = false;
     LARGE_INTEGER m_freq, m_t0;
     HANDLE m_wakeEvent = nullptr;   // WakeWait sets it; WaitEvents waits on it with the message queue
     HMODULE m_xinput = nullptr;
@@ -1018,7 +1080,12 @@ bool WinPad::Button(GamepadButton b) const {
     }
     return false;
 }
-bool WinPad::Rumble(uint16_t lo, uint16_t hi, uint32_t ms) { return m_b->XVibrate(m_slot, lo, hi, ms); }   // stopped after `ms` by the backend's poll
+bool WinPad::Rumble(uint16_t lo, uint16_t hi, uint32_t ms) { return m_b->XVibrate(m_slot, lo, hi, ms); }
+const char* WinPad::Name() const { return m_b->XInfo(m_slot).name.c_str(); }
+uint16_t WinPad::VendorId() const { return m_b->XIdentityOf(m_slot).vid; }
+uint16_t WinPad::ProductId() const { return m_b->XIdentityOf(m_slot).pid; }
+int WinPad::PowerLevel() const { return m_b->XInfo(m_slot).power; }
+int WinPad::Bus() const { return m_b->XBus(m_slot); }   // stopped after `ms` by the backend's poll
 
 } // namespace
 

@@ -266,6 +266,37 @@ int main() {
         Input::FeedMouse({0, 0}, 0);
     }
 
+    // --- The Settings screen's "Auto (Medium)" quality row (hardware detection round H3). ---
+    {
+        UICanvas::Set(1280, 720);
+        Prefs::Clear();
+        DisplaySettings::ResetToDefaults();
+        DisplaySettings::SetAutoQualityEnabled(true);   // what hwstartup::Begin does in a game that allows the pick
+        DisplaySettings::SetDetectedQuality(1);
+        DisplaySettings::SetQualityAuto(1);             // the first run's pick
+        Scene s("AutoQuality");
+        GameObject* settings = UITemplates::AddSettings(s);
+        s.Start();
+        settings->active = true;
+        auto* screen = settings->GetComponent<SettingsScreen>();
+        CHECK(screen != nullptr);
+        if (screen) screen->Update(0.016f);              // opens: pulls the saved values
+        auto* q = s.Find("QualityDropdown") ? s.Find("QualityDropdown")->GetComponent<UIDropdown>() : nullptr;
+        CHECK(q != nullptr);
+        if (q && screen) {
+            CHECK(q->options.size() == 4 && q->options[3] == "Auto (Medium)" && q->options[1] == "Medium (recommended)");
+            CHECK(q->value == 3);                       // the Auto row is the one shown
+            q->value = 2;                               // the player picks High: their choice from now on
+            screen->Update(0.016f);
+            CHECK(DisplaySettings::Quality() == 2 && !DisplaySettings::QualityAuto() && DisplaySettings::PlayerQuality() == 2);
+            q->value = 3;                               // and back to Auto
+            screen->Update(0.016f);
+            CHECK(DisplaySettings::Quality() == 1 && DisplaySettings::QualityAuto() && Prefs::GetInt("video.quality.auto", 0) == 1);
+        }
+        DisplaySettings::ResetToDefaults();
+        Prefs::Clear();
+    }
+
     // --- An open dropdown list swallows the click under it. ---
     {
         UICanvas::Set(400, 300);

@@ -44,12 +44,22 @@ struct Host {
     /// or the toast, launcher/DesktopNotify.hpp) instead of the plain toast.
     std::function<void(const std::string& version, bool ok, const std::string& message)> downloadDone;
     okayversions::FetchTextFn fetchText;         ///< a small text file ("" url or unreachable: false)
+    // "Verify files" (launcher/InstallVerify.cpp, launcher/VerifyFilesJob.cpp): check every installed file and repair the bad ones.
+    std::filesystem::path selfExe;               ///< the running launcher's own file (repaired through the self-update restart path)
+    bool updateBusy = false;                     ///< the launcher's own update is checking or installing: no repair meanwhile
+    std::function<void()> launcherRepaired;      ///< the running launcher's file was replaced: restart it the way an update does
+    std::function<void(const std::string& line)> log;   ///< a line for okay_update.log
 };
 
 /// `--versions <version>` (or the editor's "Open launcher"): the page is shown and that version highlighted. "" = just the page.
 void RequestPage(const std::string& version);
 /// True once after RequestPage: the caller switches to the Versions page.
 bool TakePageRequest();
+/// `--verify-files [<version>]` (the editor's Help > Verify Files): show the page and check the files of that version's install (an editor
+/// version under Versions/ when it is one of those, else the launcher's own install).
+void RequestVerify(const std::string& version);
+/// A "Verify files" check or repair is running.
+bool VerifyRunning();
 /// Once per frame (whatever page is showing): collects a finished download or version-list job and tells the person.
 void Tick(const Host& host);
 /// The page body, under the launcher's section header.

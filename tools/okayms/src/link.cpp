@@ -2,6 +2,7 @@
 
 #include "okayms/archive.hpp"
 #include "okayms/file_io.hpp"
+#include "okayms/link_delay.hpp"
 #include "okayms/link_rsrc.hpp"
 #include "okayms/link_target.hpp"
 
@@ -72,6 +73,7 @@ bool contribution_alignment(uint32_t characteristics, uint32_t* align, std::stri
 
 struct OutSection {
     std::string name;
+    bool dwarf = false;  // DWARF debug data (round 3): no base relocations, a long name through the string table
     uint32_t characteristics = 0;
     std::vector<uint8_t> bytes;
     uint32_t virtual_size = 0;
@@ -91,6 +93,7 @@ struct Placed {
     uint32_t out_section = 0;
     uint32_t offset = 0;
     uint32_t absolute_value = 0;
+    uint16_t type = 0;  // the COFF symbol type (0x20: a function), for the image's symbol table
 };
 
 struct Contrib {
@@ -207,12 +210,15 @@ bool parse_export(const std::string& spec, ExportEntry* out, std::string* error)
 //    ones before the numbered ones, the numbered ones by name, between the list head and end the linker adds
 //    (gnu_lists below);
 //  - ".gcc_except_table" (the C++ exception tables gcc's personality routine reads): read-only data, ".rdata";
-//  - ".debug_*" and ".zdebug_*" (DWARF): dropped, like CodeView's ".debug$S" (OkayLink writes no debug data yet).
+//  - ".debug_*" and ".zdebug_*" (DWARF): `dwarf` is set. Round 3: kept like GNU ld keeps them (LinkOptions::keep_dwarf),
+//    each in an image section of its own full name, after the others; otherwise dropped. CodeView's ".debug$S" and
+//    ".debug$T" are always dropped (there is no PDB writer).
 // `drop` is set for a section that is not copied into the image.
 struct Placement {
     std::string image;
     std::string key;
     bool drop = false;
+    bool dwarf = false;
 };
 Placement place_section(const std::string& name) {
     Placement p;
@@ -223,8 +229,17 @@ Placement place_section(const std::string& name) {
     } else {
         p.image = name;
     }
-    if (p.image.compare(0, 7, ".debug_") == 0 || p.image.compare(0, 8, ".zdebug_") == 0 || p.image.compare(0, 7, ".debug$") == 0) {
+    if (p.image.compare(0, 7, ".debug$") == 0 || name.compare(0, 7, ".debug$") == 0) {
         p.drop = true;
+        return p;
+    }
+    if (p.image.compare(0, 7, ".debug_") == 0 || p.image.compare(0, 8, ".zdebug_") == 0) {
+        p.drop = true;  // unless DWARF is kept (link_image)
+        p.dwarf = true;
+        // The image section is the name before any '$' (GCC writes the DWARF of an inline function as a COMDAT
+        // ".debug_frame$<function>"; all of them go into ".debug_frame"), ordered by the text after it, like any
+        // grouped section. Round 3: the editor had thousands of ".debug_frame$..." image sections before this.
+        p.image = dollar == std::string::npos ? name : name.substr(0, dollar);
         return p;
     }
     if (dollar == std::string::npos) {
@@ -313,6 +328,10 @@ std::string relocation_place(const ObjectFile& object, const Section& section) {
 
 }  // namespace
 
+namespace {
+Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, LinkOptions options, std::string* map_text);
+}  // namespace
+
 // Pulling archive members, like link.exe's documented library search: every symbol still undefined is looked up in
 // the libraries in the order they were given (then the /DEFAULTLIB libraries in the order objects named them), and the
 // first member that defines it is added, with what that member needs in turn. A short import member becomes an import
@@ -322,8 +341,26 @@ std::string relocation_place(const ObjectFile& object, const Section& section) {
 // library provides looks for X instead (link.exe's "locally defined symbol imported": the linker then makes the
 // pointer __imp_X itself). Our own code, from the PE Format's archive and .drectve sections and Microsoft's
 // documentation of the link.exe options.
+namespace {
+Result<std::vector<uint8_t>> link_libraries_impl(std::vector<ObjectFile> objects, const std::vector<Archive>& libraries,
+                                                 bool may_move, LinkOptions options, std::string* map_text);
+}  // namespace
+
 Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects, const std::vector<Archive>& libraries,
                                                  LinkOptions options, std::string* map_text) {
+    return link_libraries_impl(std::move(objects), libraries, false, std::move(options), map_text);
+}
+
+Result<std::vector<uint8_t>> link_with_owned_libraries(std::vector<ObjectFile> objects, std::vector<Archive>&& libraries,
+                                                       LinkOptions options, std::string* map_text) {
+    const std::vector<Archive> owned = std::move(libraries);
+    return link_libraries_impl(std::move(objects), owned, true, std::move(options), map_text);
+}
+
+namespace {
+// may_move: the libraries belong to this call, so a member that is pulled is moved into the program instead of copied.
+Result<std::vector<uint8_t>> link_libraries_impl(std::vector<ObjectFile> objects, const std::vector<Archive>& libraries,
+                                                 bool may_move, LinkOptions options, std::string* map_text) {
     std::vector<const Archive*> libs;
     std::vector<std::unique_ptr<Archive>> loaded;  // /DEFAULTLIB libraries read here
     std::set<std::string> lib_keys;
@@ -338,13 +375,25 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
     auto log = [&](const std::string& line) {
         if (options.verbose != nullptr) *options.verbose += line + "\n";
     };
+    std::set<std::string> delay_set;
+    for (const std::string& name : options.delay_load) delay_set.insert(lower_ascii(name));
+    auto is_delay_loaded = [&](const std::string& dll) { return !delay_set.empty() && delay_set.count(lower_ascii(dll)) != 0; };
     auto add_library = [&](const Archive* library) {
         const size_t li = libs.size();
         libs.push_back(library);
         taken.emplace_back(library->members.size(), 0);
         if (!library->path.empty()) lib_keys.insert(library_key(library->path));
+        // What each member defines: its own symbols, or for a member not read yet (read_archive_lazy) the archive's
+        // index. Each symbol's providers stay in member order (the first member that defines it is pulled).
+        std::vector<std::pair<size_t, std::string>> names;
         for (size_t mi = 0; mi < library->members.size(); ++mi)
-            for (const std::string& name : member_symbols(library->members[mi])) providers[name].push_back({li, mi});
+            if (!library->members[mi].pending)
+                for (const std::string& name : member_symbols(library->members[mi])) names.push_back({mi, name});
+        for (const auto& entry : library->index)
+            if (entry.second < library->members.size() && library->members[entry.second].pending) names.push_back({entry.second, entry.first});
+        std::stable_sort(names.begin(), names.end(),
+                         [](const std::pair<size_t, std::string>& a, const std::pair<size_t, std::string>& b) { return a.first < b.first; });
+        for (const auto& entry : names) providers[entry.second].push_back({li, entry.first});
         // Symbols that were missing may be in this library.
         for (const auto& item : unresolved) queue.push_back(item);
         unresolved.clear();
@@ -369,6 +418,9 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
                 } else if (key == "export" && !value.empty()) {
                     if (std::find(options.exports.begin(), options.exports.end(), value) == options.exports.end())
                         options.exports.push_back(value);
+                } else if (key == "delayload" && !value.empty()) {
+                    delay_set.insert(lower_ascii(value));
+                    options.delay_load.push_back(value);
                 } else if (key == "include" && !value.empty()) {
                     queue.push_back({value, object.origin + " (.drectve /INCLUDE)"});
                 } else if (key == "aligncomm" && value.find(',') != std::string::npos) {
@@ -438,6 +490,12 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
         return std::string();
     };
 
+    // Round 3: GNU ld's load order (LinkOptions::object_order): each object's place on the command line, an archive
+    // member at its archive's place, ties in the order they were added. Only used when the driver gives the order.
+    const bool gnu_order = !options.object_order.empty() && options.object_order.size() == objects.size();
+    std::vector<std::pair<uint64_t, uint64_t>> load_key;
+    if (gnu_order)
+        for (size_t i = 0; i < objects.size(); ++i) load_key.push_back({options.object_order[i], i});
     for (const Archive& library : libraries) add_library(&library);
     for (const char* name : {"__CTOR_LIST__", "__DTOR_LIST__", "__ImageBase", "__image_base__"}) defined.insert(name);
     for (ObjectFile& object : objects) add_object(object);
@@ -473,9 +531,20 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
         if (found != providers.end()) {
             for (const auto& at : found->second) {
                 if (taken[at.first][at.second]) continue;
-                taken[at.first][at.second] = 1;
                 const Archive& library = *libs[at.first];
                 const ArchiveMember& member = library.members[at.second];
+                if (member.pending) {
+                    // Read now (read_archive_lazy). The index said it defines the symbol; a member that cannot be read
+                    // or does not define it after all (an index entry for a common symbol) is not pulled for it.
+                    ArchiveMember& lazy = const_cast<ArchiveMember&>(member);
+                    decode_member(lazy);
+                }
+                if (!member.error.empty()) continue;
+                if (!member.is_import) {
+                    const std::vector<std::string> names = member_symbols(member);
+                    if (std::find(names.begin(), names.end(), want.first) == names.end()) continue;
+                }
+                taken[at.first][at.second] = 1;
                 const std::string lib_name = library.path.empty() ? std::string("library") : library.path;
                 log("pulled " + lib_name + "(" + member.name + ") for " + want.first + ", referenced by " + want.second);
                 if (member.is_import) {
@@ -496,15 +565,37 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
                     imported.name = member.import.symbol;
                     imported.hint = member.import.hint_or_ordinal;
                     imported.data = member.import.import_type != kImportCode;
-                    options.imports.push_back(std::move(imported));
+                    if (is_delay_loaded(imported.dll) && imported.data) {
+                        return Result<std::vector<uint8_t>>::fail("cannot delay-load " + imported.dll + ": " + imported.name +
+                                                                  " is a variable (data imports cannot be delay-loaded)");
+                    }
+                    if (is_delay_loaded(imported.dll)) {
+                        // /DELAYLOAD: the import goes into the delay-load table (link_delay.cpp), whose shared thunk
+                        // calls the runtime's __delayLoadHelper2.
+                        if (options.delay_imports.empty()) queue.push_back({"__delayLoadHelper2", "/DELAYLOAD:" + imported.dll});
+                        options.delay_imports.push_back(std::move(imported));
+                    } else {
+                        options.imports.push_back(std::move(imported));
+                    }
                     for (const std::string& name : member_symbols(member)) defined.insert(name);
                 } else {
                     if (member.object.machine != kMachineAmd64) {
                         return Result<std::vector<uint8_t>>::fail("archive member " + lib_name + "(" + member.name +
                                                                   ") is not for AMD64");
                     }
-                    objects.push_back(member.object);
+                    // A library read here (/DEFAULTLIB) or handed over by the caller is ours: its member is moved.
+                    if (may_move || at.first >= libraries.size())
+                        objects.push_back(std::move(const_cast<ArchiveMember&>(member).object));
+                    else
+                        objects.push_back(member.object);
                     objects.back().origin = lib_name + "(" + member.name + ")";
+                    if (gnu_order) {
+                        // A /DEFAULTLIB library (not on the command line) counts after everything given.
+                        const uint64_t place = at.first < libraries.size() && at.first < options.library_order.size()
+                                                   ? options.library_order[at.first]
+                                                   : 0xFFFFFFFFull;
+                        load_key.push_back({place, objects.size() - 1});
+                    }
                     add_object(objects.back());
                 }
                 pulled = true;
@@ -540,9 +631,29 @@ Result<std::vector<uint8_t>> link_with_libraries(std::vector<ObjectFile> objects
             log(line);
             if (!unresolved.empty() && options.warnings != nullptr) *options.warnings += line + "\n";
         }
+    if (!options.delay_imports.empty()) {
+        objects.push_back(delay_import_object(options.delay_imports));
+        if (gnu_order) load_key.push_back({0x100000000ull, objects.size() - 1});
+    }
+    // link.exe's warning LNK4199: a /DELAYLOAD DLL that nothing imports.
+    for (const std::string& name : options.delay_load) {
+        bool used = false;
+        for (const ImportedSymbol& imported : options.delay_imports) used = used || lower_ascii(imported.dll) == lower_ascii(name);
+        if (!used && options.warnings != nullptr) *options.warnings += "/DELAYLOAD:" + name + " ignored; no imports found from " + name + "\n";
+    }
+    if (gnu_order && !std::is_sorted(load_key.begin(), load_key.end())) {
+        std::vector<size_t> perm(objects.size());
+        for (size_t i = 0; i < perm.size(); ++i) perm[i] = i;
+        std::stable_sort(perm.begin(), perm.end(), [&](size_t a, size_t b) { return load_key[a] < load_key[b]; });
+        std::vector<ObjectFile> sorted;
+        sorted.reserve(objects.size());
+        for (size_t i : perm) sorted.push_back(std::move(objects[i]));
+        objects = std::move(sorted);
+    }
     if (options.exports_out != nullptr) *options.exports_out = options.exports;
-    return link_executable(std::move(objects), options, map_text);
+    return link_image(std::move(objects), std::move(options), map_text);
 }
+}  // namespace
 
 namespace {
 // Thread-local storage ([basic.stc.thread]; PE/COFF specification, "The .tls Section" and "The TLS Directory"). When
@@ -909,7 +1020,13 @@ ObjectFile pseudo_reloc_list(const std::vector<ObjectFile>& objects, const std::
 
 Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& objects_in, const LinkOptions& options_in,
                                              std::string* map_text) {
-    LinkOptions options = options_in;
+    return link_image(objects_in, options_in, map_text);
+}
+
+namespace {
+// The linker proper. It owns its objects (round 3: link_with_libraries hands them over instead of the linker copying
+// every object, section and symbol of the program once more), and adds its own objects to the end of them.
+Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, LinkOptions options, std::string* map_text) {
     // Objects the linker adds: the TLS directory, GNU's constructor and destructor lists and import directory end,
     // common symbols, __imp_ pointers to local definitions, and (when GNU's import objects are present) the imports
     // of short import members in the same long form.
@@ -945,8 +1062,9 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         if (any_resources) extra.push_back(build_resource_object(std::move(leaves), options.warnings));
     }
     if (make_tls || !extra.empty()) {
-        objects_tls = objects_in;
-        if (make_tls) objects_tls.push_back(tls_directory(tls_callback_name(objects_in)));
+        objects_tls = std::move(objects_in);
+        objects_in.clear();
+        if (make_tls) objects_tls.push_back(tls_directory(tls_callback_name(objects_tls)));
         if (any_resources)
             for (ObjectFile& object : objects_tls)
                 for (Section& section : object.sections)
@@ -1012,31 +1130,44 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         auto section_size = [](const Section& section) {
             return section.data.empty() ? section.virtual_size : static_cast<uint32_t>(section.data.size());
         };
+        // Per section of one object: its section-definition symbol's selection and associated section, and the first
+        // external and static names defined in it, found in one pass over the symbols (round 3: a pass over every
+        // symbol for every COMDAT section was the largest cost of linking the engine, whose objects have thousands
+        // of both).
+        struct ComdatInfo {
+            bool have_definition = false;
+            uint8_t selection = 0;
+            size_t assoc_with = 0;
+            const std::string* key = nullptr;
+            const std::string* static_key = nullptr;
+        };
+        std::vector<ComdatInfo> info;
         for (size_t oi = 0; oi < objects.size(); ++oi) {
             const ObjectFile& object = objects[oi];
             comdat_keep[oi].assign(object.sections.size(), 1);
+            info.assign(object.sections.size(), ComdatInfo{});
+            for (const Symbol& symbol : object.symbols) {
+                if (symbol.section <= 0 || static_cast<size_t>(symbol.section) > object.sections.size()) continue;
+                ComdatInfo& at = info[static_cast<size_t>(symbol.section) - 1];
+                const bool definition = !at.have_definition && symbol.aux.size() >= 15 &&
+                                        (symbol.storage == kClassStatic || symbol.storage == kClassSection);
+                if (definition) {
+                    at.have_definition = true;
+                    at.selection = symbol.aux[14];
+                    at.assoc_with = static_cast<size_t>(symbol.aux[12]) | (static_cast<size_t>(symbol.aux[13]) << 8);
+                    continue;
+                }
+                if (at.key == nullptr && symbol.storage == kClassExternal && !symbol.name.empty()) at.key = &symbol.name;
+                if (at.static_key == nullptr && symbol.storage == kClassStatic && !symbol.name.empty()) at.static_key = &symbol.name;
+            }
             for (size_t si = 0; si < object.sections.size(); ++si) {
                 const Section& section = object.sections[si];
                 if ((section.characteristics & kScnLnkComdat) == 0) continue;
-                const int16_t number = static_cast<int16_t>(si + 1);
-                uint8_t selection = 0;
-                size_t assoc_with = 0;
-                bool have_definition = false;
-                std::string key;
-                std::string static_key;
-                for (const Symbol& symbol : object.symbols) {
-                    if (symbol.section != number) continue;
-                    const bool definition = !have_definition && symbol.aux.size() >= 15 &&
-                                            (symbol.storage == kClassStatic || symbol.storage == kClassSection);
-                    if (definition) {
-                        have_definition = true;
-                        selection = symbol.aux[14];
-                        assoc_with = static_cast<size_t>(symbol.aux[12]) | (static_cast<size_t>(symbol.aux[13]) << 8);
-                        continue;
-                    }
-                    if (key.empty() && symbol.storage == kClassExternal && !symbol.name.empty()) key = symbol.name;
-                    if (static_key.empty() && symbol.storage == kClassStatic && !symbol.name.empty()) static_key = symbol.name;
-                }
+                uint8_t selection = info[si].selection;
+                const size_t assoc_with = info[si].assoc_with;
+                const bool have_definition = info[si].have_definition;
+                std::string key = info[si].key != nullptr ? *info[si].key : std::string();
+                const std::string static_key = info[si].static_key != nullptr ? *info[si].static_key : std::string();
                 // GNU's libraries are often stripped of section symbols: a COMDAT section with no section symbol at
                 // all (libstdc++'s ".pdata$f") is its old ".linkonce discard" form, one copy kept per name ("any").
                 if (!have_definition) selection = 2;
@@ -1134,7 +1265,8 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             contribs[oi].resize(objects[oi].sections.size());
             for (size_t si = 0; si < objects[oi].sections.size(); ++si) {
                 Placement where = place_section(objects[oi].sections[si].name);
-                const auto seen = first_seen.emplace(where.image, first_seen.size()).first;
+                // DWARF sections go after all the others (GNU ld's place for them).
+                const auto seen = first_seen.emplace(where.image, first_seen.size() + (where.dwarf ? 1000000000u : 0u)).first;
                 // GNU import libraries (MinGW's long form, one object per function) rely on the .idata$4, $5 and $6
                 // pieces of one DLL being kept together in member order: the head object, the functions, then the
                 // object that ends the lists. They are ordered by where they came from (library, then member name).
@@ -1158,12 +1290,12 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             // CodeView data (.debug$S, .debug$T) is for a debugger's database, DWARF (.debug_*) for GNU's debuggers.
             // There is no PDB writer here, so these sections are not copied (place_section).
             const Placement where = place_section(section.name);
-            if (where.drop) continue;
+            if (where.drop && !(where.dwarf && options.keep_dwarf)) continue;
             if (!comdat_keep[oi][si]) continue;
             // A '$' in a COFF section name groups contributions. The image
             // section keeps only the part before the '$' (place_section).
             const std::string& base_name = where.image;
-            if (base_name.empty() || base_name.size() > 8) {
+            if (base_name.empty() || (base_name.size() > 8 && !where.dwarf)) {
                 return Result<std::vector<uint8_t>>::fail("section name is too long for an image: " + section.name +
                                                           " in " + objects[oi].origin);
             }
@@ -1179,6 +1311,7 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
                 section_index[base_name] = index;
                 OutSection created;
                 created.name = base_name;
+                created.dwarf = where.dwarf;
                 outs.push_back(std::move(created));
             } else {
                 index = found->second;
@@ -1445,6 +1578,8 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         debug_section = static_cast<int>(outs.size()) - 1;
     }
 
+    // NumberOfSections is 16 bits ("PE Format", "COFF File Header").
+    if (outs.size() > 0xFFFFu) return Result<std::vector<uint8_t>>::fail("too many image sections (" + std::to_string(outs.size()) + ")");
     const uint32_t header_bytes = 64u + 4u + 20u + 240u + 40u * static_cast<uint32_t>(outs.size());
     uint32_t size_of_headers = 0;
     if (!align_up(header_bytes, options.file_alignment, &size_of_headers, &error)) {
@@ -1550,6 +1685,7 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
                 slot.offset = contrib.offset + symbol.value;
             }
             slot.object = static_cast<int32_t>(oi);
+            slot.type = symbol.type;
             placed[oi][si] = slot;
             // GNU's assembler names the default of a weak symbol ".weak.<name>.<first global of the file>" (an external
             // symbol, often absolute 0 for a weak reference with no default). Two objects can carry the same such name
@@ -1830,7 +1966,8 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         // A symbol of a COMDAT section that was dropped (another object's copy was kept) stands for the kept copy
         // (PE/COFF "COMDAT Sections"; Round 36).
         const bool dropped = symbol->section > 0 && static_cast<size_t>(symbol->section) <= objects[oi].sections.size() &&
-                             !contribs[oi][static_cast<size_t>(symbol->section) - 1].present &&
+                             (!contribs[oi][static_cast<size_t>(symbol->section) - 1].present ||
+                              (options.allow_multiple_definitions && symbol->name.compare(0, 6, ".weak.") != 0)) &&
                              symbol->storage == kClassExternal;
         if (symbol->section <= 0 || dropped) {
             const auto found = defined_at.find(symbol->name);
@@ -1914,6 +2051,15 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
             }
             *out = found->second;
             return true;
+        }
+        if (options.allow_multiple_definitions && symbol.storage == kClassExternal && symbol.section != 0) {
+            // --allow-multiple-definition: a use by name goes to the first definition, also in an object that has its
+            // own copy (GNU ld keeps one symbol; the other copies stay in the image, unused by name).
+            const auto first = globals.find(symbol.name);
+            if (first != globals.end() && first->second.defined) {
+                *out = first->second;
+                return true;
+            }
         }
         if (symbol.section > 0 || symbol.section == kSectionAbsolute) {
             *out = placed[oi][symbol_index];
@@ -2034,6 +2180,10 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
                 value.image_base = options.image_base;
                 value.site_va = options.image_base + out.rva + location;
                 value.absolute = target.absolute;
+                // An unresolved weak symbol (its default is the absolute 0): GNU ld writes the low bits of whatever
+                // does not fit, as the code only uses it after testing its address.
+                value.truncate = target.absolute && reloc.symbol < object.symbols.size() &&
+                                 object.symbols[reloc.symbol].storage == kClassWeakExternal;
                 if (target.absolute) {
                     value.target_va = target.absolute_value;
                 } else if (target.image_relative) {
@@ -2047,7 +2197,9 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
                 }
                 const RelocationResult result = machine.apply(reloc.type, out.bytes.data() + location, value);
                 if (result == RelocationResult::done_absolute) {
-                    fixup_rvas.push_back(out.rva + location);
+                    // DWARF holds addresses for debuggers, which read them with the preferred base: the loader never
+                    // fixes them (GNU ld writes no base relocations for debug sections either).
+                    if (!out.dwarf) fixup_rvas.push_back(out.rva + location);
                 } else if (result != RelocationResult::done) {
                     const Symbol& named = object.symbols[reloc.symbol];
                     const std::string what = result == RelocationResult::overflow ? "relocation does not fit"
@@ -2275,6 +2427,16 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         }
     }
     {
+        // Directory 13, the delay-load import descriptors (round 3, link_delay.cpp): the table and its null entry.
+        const auto begin = globals.find("__okay_delay_import_directory");
+        const auto end = globals.find("__okay_delay_import_directory_end");
+        if (begin != globals.end() && end != globals.end() && begin->second.defined && end->second.defined &&
+            !begin->second.absolute && begin->second.out_section == end->second.out_section) {
+            put32(0xC8 + 104, outs[begin->second.out_section].rva + begin->second.offset);
+            put32(0xC8 + 108, end->second.offset - begin->second.offset);
+        }
+    }
+    {
         // Directory 2, the resource table: the .rsrc section the linker built.
         const auto rsrc = section_index.find(".rsrc");
         if (rsrc != section_index.end()) {
@@ -2306,10 +2468,69 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         put32(0xC8 + 52, 28);
     }
 
+    // Round 3: a section name longer than 8 bytes (".debug_info") is written "/<offset>", the offset of the full name in
+    // the COFF string table ("PE Format", "Section Table": "For longer names, this field contains a slash (/) that is
+    // followed by an ASCII representation of a decimal number that is an offset into the string table"). The table
+    // (a 4-byte size, then the names) goes at the end of the file and PointerToSymbolTable points at it, with no
+    // symbols, as GNU ld's images with DWARF have it (debuggers read the names from there).
+    // The COFF symbol table GNU ld writes into an image (round 3; LinkOptions::keep_symbols): one 18-byte record per
+    // defined external symbol and per static function ("PE Format", "COFF Symbol Table": Name, Value (here the offset in
+    // its image section), SectionNumber (1-based image section), Type, StorageClass, no auxiliary records); names longer
+    // than 8 bytes are in the string table that follows. dbghelp, debuggers and GNU's tools read it; Wine's dbghelp
+    // also only finds the long ".debug_*" section names when the image has symbols.
+    std::string long_names;
+    std::vector<uint8_t> symbol_table;
+    uint32_t symbol_count = 0;
+    if (options.keep_symbols) {
+        auto add = [&](const std::string& name, const Placed& at, uint8_t storage) {
+            if (!at.defined || at.absolute || at.image_relative || outs[at.out_section].dwarf) return;
+            uint8_t record[18] = {0};
+            if (name.size() <= 8) {
+                std::memcpy(record, name.data(), name.size());
+            } else {
+                write_u32(record + 4, static_cast<uint32_t>(4 + long_names.size()));
+                long_names += name;
+                long_names.push_back('\0');
+            }
+            write_u32(record + 8, at.offset);
+            const uint16_t number = static_cast<uint16_t>(at.out_section + 1);
+            record[12] = static_cast<uint8_t>(number);
+            record[13] = static_cast<uint8_t>(number >> 8);
+            record[14] = static_cast<uint8_t>(at.type);
+            record[15] = static_cast<uint8_t>(at.type >> 8);
+            record[16] = storage;
+            symbol_table.insert(symbol_table.end(), record, record + 18);
+            ++symbol_count;
+        };
+        // Section names first (their "/offset" references are made below, in the same table).
+        for (const OutSection& out : outs)
+            if (out.name.size() > 8) {
+                long_names += out.name;
+                long_names.push_back('\0');
+            }
+        for (const auto& item : globals) add(item.first, item.second, kClassExternal);
+        for (size_t oi = 0; oi < objects.size(); ++oi)
+            for (size_t si = 0; si < objects[oi].symbols.size(); ++si) {
+                const Symbol& symbol = objects[oi].symbols[si];
+                if (symbol.storage == kClassStatic && (symbol.type & 0x20) != 0 && symbol.section > 0 && !symbol.name.empty())
+                    add(symbol.name, placed[oi][si], kClassStatic);
+            }
+    }
+    size_t section_name_at = 4;  // where the next long section name is in the string table
     size_t section_at = 0x148;
     for (const OutSection& out : outs) {
         std::memset(image.data() + section_at, 0, 40);
-        std::memcpy(image.data() + section_at, out.name.data(), out.name.size());
+        if (out.name.size() > 8) {
+            const std::string ref = "/" + std::to_string(section_name_at);
+            std::memcpy(image.data() + section_at, ref.data(), ref.size());
+            if (!options.keep_symbols) {
+                long_names += out.name;
+                long_names.push_back('\0');
+            }
+            section_name_at += out.name.size() + 1;
+        } else {
+            std::memcpy(image.data() + section_at, out.name.data(), out.name.size());
+        }
         put32(section_at + 8, out.virtual_size);
         put32(section_at + 12, out.rva);
         put32(section_at + 16, out.raw_size);
@@ -2323,6 +2544,14 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
         const size_t end = static_cast<size_t>(out.raw_pointer) + out.raw_size;
         if (image.size() < end) image.resize(end, 0);
         std::memcpy(image.data() + out.raw_pointer, out.bytes.data(), out.bytes.size());
+    }
+    if (!long_names.empty() || symbol_count != 0) {
+        put32(0x4C, static_cast<uint32_t>(image.size()));  // PointerToSymbolTable: the symbols, then the string table
+        put32(0x50, symbol_count);                            // NumberOfSymbols
+        image.insert(image.end(), symbol_table.begin(), symbol_table.end());
+        const uint32_t table_size = 4u + static_cast<uint32_t>(long_names.size());
+        for (int i = 0; i < 4; ++i) image.push_back(static_cast<uint8_t>(table_size >> (8 * i)));
+        image.insert(image.end(), long_names.begin(), long_names.end());
     }
     if (map_text != nullptr && options.gnu_map) {
         // GNU ld's map layout (its "Linker script and memory map" listing): each output section with its address and
@@ -2392,5 +2621,6 @@ Result<std::vector<uint8_t>> link_executable(const std::vector<ObjectFile>& obje
     }
     return Result<std::vector<uint8_t>>::success(std::move(image));
 }
+}  // namespace
 
 }  // namespace okayms

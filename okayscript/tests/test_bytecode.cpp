@@ -1,0 +1,377 @@
+// OkayScript bytecode files and limits (VM1 and VM2, docs/scripting/okayscript_bytecode.md): the .okbc format (header,
+// versions, checksum, refusals with a plain message), the verifier on hand-made bad chunks, and the run limits
+// (instructions, memory, call depth, loop turns, step budget), each a LimitError with a line. Every recorded program
+// running from bytecode is test_vm's job; damaged and random files are test_fuzz's.
+#include "TestKit.hpp"
+#include "okayscript/Bytecode.hpp"
+#include "okayscript/BytecodeFile.hpp"
+#include "okayscript/Parser.hpp"
+#include "okayscript/Verify.hpp"
+#include <cstring>
+#include <sstream>
+
+namespace {
+
+std::string Compile(const std::string& src, const std::string& name = "prog.okay") {
+    okayscript::Program prog;
+    okayscript::ParseSource(src, prog);
+    return okayscript::WriteBytecode(prog, name);
+}
+
+/// Run source or bytecode with the standard library and these limits: what it printed, then "ERROR <kind> <line>: ...".
+std::string RunText(const std::string& text, okayscript::Limits* limits = nullptr) {
+    okayscript::Interpreter in;
+    okayscript::InstallStandardLibrary(in);
+    if (limits) in.GetLimits() = *limits;
+    return oktest::Run(text, &in);
+}
+
+std::string RefusalOf(const std::string& bytes) {
+    okayscript::Program p;
+    try {
+        okayscript::ReadBytecode(bytes, p);
+    } catch (const okayscript::BytecodeError& e) {
+        return e.what();
+    }
+    return "accepted";
+}
+
+/// The length and checksum put right after changing bytes (so the deeper checks are what refuse the file).
+void FixChecksum(std::string& b) { oktest::FixBytecodeHeader(b); }
+void PutU16(std::string& b, std::size_t at, unsigned v) { b[at] = (char)(v & 0xFF); b[at + 1] = (char)((v >> 8) & 0xFF); }
+
+bool Has(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
+
+okayscript::Instr I(okayscript::Op op, int a = 0, int k = -1) {
+    okayscript::Instr in;
+    in.op = op;
+    in.a = a;
+    in.k = k;
+    return in;
+}
+std::string VerifyCode(std::vector<okayscript::Instr> code, int maxStack = 4,
+                       okayscript::ChunkRole role = okayscript::ChunkRole::TopLevel) {
+    okayscript::Chunk c;
+    c.code = std::move(code);
+    c.maxStack = maxStack;
+    c.strings = {"x", "y"};
+    c.caches.resize(2);
+    return okayscript::VerifyChunk(c, role);
+}
+
+const char* kProgram =
+    "class Counter {\n  public int n = 2;\n  static int made = 0;\n  Counter(int start) { n = start; made++; }\n"
+    "  public int Next() { n += 1; return n; }\n  public static string Kind() { return \"counter\"; }\n}\n"
+    "function add(a, b = 10) { return a + b; }\n"
+    "function gen(k) { for (var i = 0; i < k; i++) { yield i * i; } }\n"
+    "var c = new Counter(5)\nprint(c.Next(), c.Next(), Counter.made, Counter.Kind())\n"
+    "var mk = (base) => (x) => base + x\nprint(mk(100)(1), add(1), add(1, 2), gen(4).to_list())\n"
+    "var big = 9007199254740993L\nprint(big + 1, typeof(big))\n"
+    "try { throw {\"code\": 7}; } catch (Error e) { print(\"caught\", e.value.code); } finally { print(\"fin\"); }\n"
+    "var m = {a: 1, b: [1, 2]}\nm.b[1] += 5\nprint(m, $\"m.a={m.a}\")\n"
+    "function counter() { static int runs = 0; runs++; return runs; }\nprint(counter(), counter())\n"
+    "switch (3) { case 1: print(\"one\"); break; case 3: print(\"three\"); break; }\n";
+
+} // namespace
+
+int main() {
+    using okayscript::Op;
+    const std::string bytes = Compile(kProgram);
+
+    // ---- VM1: save, load, run: the same as the source ----
+    TEST("a program runs the same from its bytecode file");
+    CHECK(okayscript::IsBytecode(bytes));
+    CHECK(!okayscript::IsBytecode(kProgram));
+    const std::string fromSource = RunText(std::string(kProgram) + "\n");   // another text: its own statics
+    CHECK_EQ(RunText(bytes), fromSource);
+    CHECK(!Has(fromSource, "ERROR"));
+
+    TEST("the header says what the file is");
+    {
+        okayscript::Program p;
+        okayscript::BytecodeInfo info;
+        okayscript::ReadBytecode(bytes, p, &info);
+        CHECK_EQ((int)info.formatMajor, (int)okayscript::kBytecodeFormatMajor);
+        CHECK_EQ((int)info.languageVersion, (int)okayscript::kBytecodeLanguageVersion);
+        CHECK_EQ((int)info.valueKind, 1);   // it has a 123L number
+        CHECK_EQ(info.sourceName, std::string("prog.okay"));
+        CHECK_EQ(info.functions, (std::size_t)3);   // add, gen, counter
+        CHECK_EQ(info.classes, (std::size_t)1);
+        CHECK_EQ(info.lambdas, (std::size_t)2);
+        CHECK_EQ(info.bytes, bytes.size());
+        CHECK(p.fromBytecode);
+        CHECK(p.top.empty());                 // no syntax tree: only bytecode
+        CHECK(okayscript::HasTopLevel(p));
+        CHECK(p.functions.at("add").body.empty());
+        CHECK(p.functions.at("add").HasDefault(1));
+        CHECK(!p.functions.at("add").HasDefault(0));
+        CHECK_EQ(okayscript::BytecodeSourceName(bytes), std::string("prog.okay"));
+        okayscript::Program q;
+        okayscript::ReadBytecode(Compile("print(1)"), q, &info);
+        CHECK_EQ((int)info.valueKind, 0);
+    }
+    TEST("loaded chunks hold the same instructions as compiled ones");
+    {
+        okayscript::Program src;
+        okayscript::ParseSource(kProgram, src);
+        okayscript::CompileProgram(src);
+        okayscript::Program loaded;
+        okayscript::ReadBytecode(bytes, loaded);
+        CHECK_EQ(okayscript::Disassemble(*loaded.topCode), okayscript::Disassemble(*src.topCode));
+        CHECK_EQ(okayscript::Disassemble(*loaded.functions.at("gen").code), okayscript::Disassemble(*src.functions.at("gen").code));
+        CHECK(loaded.functions.at("gen").code->generator);
+    }
+    TEST("the same program always gives the same bytes (no lambdas: their numbers are per process)");
+    CHECK_EQ(Compile("function f(a) { return a * 2 }\nclass P { public int x = 1; }\nprint(f(2))"),
+             Compile("function f(a) { return a * 2 }\nclass P { public int x = 1; }\nprint(f(2))"));
+    TEST("an empty program");
+    CHECK_EQ(RunText(Compile("")), std::string());
+    TEST("a syntax error stops the compile");
+    {
+        std::string err;
+        try { Compile("print(("); } catch (const okayscript::SyntaxError& e) { err = e.what(); }
+        CHECK(!err.empty());
+    }
+
+    // ---- Refusals: a plain message, never a crash ----
+    TEST("not bytecode");
+    CHECK(Has(RefusalOf("print(1)"), "not an OkayScript bytecode file"));
+    CHECK(Has(RefusalOf(bytes.substr(0, 20)), "not an OkayScript bytecode file"));
+    TEST("an older or newer file format is refused with what to do");
+    {
+        std::string b = bytes;
+        PutU16(b, 8, 0);
+        FixChecksum(b);
+        const std::string why = RefusalOf(b);
+        CHECK(Has(why, "file format 0.0"));
+        CHECK(Has(why, "compile the script again from its source"));
+        PutU16(b, 8, okayscript::kBytecodeFormatMajor + 1);
+        FixChecksum(b);
+        CHECK(Has(RefusalOf(b), "file format 2.0"));
+    }
+    TEST("another language version is refused");
+    {
+        std::string b = bytes;
+        PutU16(b, 12, okayscript::kBytecodeLanguageVersion + 1);
+        FixChecksum(b);
+        CHECK(Has(RefusalOf(b), "compiled for OkayScript language version 2"));
+    }
+    TEST("a newer minor version still loads");
+    {
+        std::string b = bytes;
+        PutU16(b, 10, okayscript::kBytecodeFormatMinor + 3);
+        FixChecksum(b);
+        CHECK_EQ(RefusalOf(b), std::string("accepted"));
+    }
+    TEST("unknown flags are refused");
+    {
+        std::string b = bytes;
+        b[16] = 1;
+        FixChecksum(b);
+        CHECK(Has(RefusalOf(b), "unknown flags"));
+    }
+    TEST("a damaged byte fails the checksum");
+    {
+        std::string b = bytes;
+        b[b.size() / 2] = (char)(b[b.size() / 2] ^ 0x10);
+        CHECK(Has(RefusalOf(b), "checksum"));
+    }
+    TEST("a cut file and extra bytes are refused");
+    CHECK(Has(RefusalOf(bytes.substr(0, bytes.size() - 7)), "cut short or extra bytes"));
+    CHECK(Has(RefusalOf(bytes + "xx"), "cut short or extra bytes"));
+    TEST("an unknown required section is refused; an unknown optional one is skipped");
+    {
+        auto withSection = [&](const char tag[4]) {
+            std::string b = bytes;
+            std::string extra(tag, 4);
+            extra += std::string("\x03\x00\x00\x00", 4) + "abc";
+            b += extra;
+            const std::uint32_t len = (std::uint32_t)(b.size() - okayscript::kBytecodeHeaderSize);
+            for (int i = 0; i < 4; ++i) b[24 + (std::size_t)i] = (char)((len >> (8 * i)) & 0xFF);
+            const std::uint32_t n = 8;   // sections
+            for (int i = 0; i < 4; ++i) b[20 + (std::size_t)i] = (char)((n >> (8 * i)) & 0xFF);
+            FixChecksum(b);
+            return b;
+        };
+        CHECK(Has(RefusalOf(withSection("XTRA")), "a section this program does not know (XTRA)"));
+        const std::string skip = withSection("note");
+        CHECK_EQ(RefusalOf(skip), std::string("accepted"));
+        CHECK_EQ(RunText(skip), fromSource);
+    }
+    TEST("a refused file reaches the host as a syntax error (nothing runs)");
+    {
+        std::string b = bytes;
+        b[40] = (char)(b[40] ^ 1);
+        CHECK(Has(RunText(b), "ERROR syntax 0: bytecode: the checksum does not match"));
+    }
+
+    // ---- The verifier on hand-made chunks ----
+    TEST("verifier: good code passes");
+    CHECK_EQ(VerifyCode({I(Op::PushNum), I(Op::Pop), I(Op::End)}), std::string());
+    TEST("verifier: stack underflow");
+    CHECK(Has(VerifyCode({I(Op::Pop), I(Op::End)}), "too few values"));
+    TEST("verifier: stack overflow past maxStack");
+    CHECK(Has(VerifyCode({I(Op::PushNum), I(Op::PushNum), I(Op::End)}, 1), "past the chunk's stack size"));
+    TEST("verifier: jump out of the code");
+    CHECK(Has(VerifyCode({I(Op::Jump, 9), I(Op::End)}), "jump target 9 is out of range"));
+    TEST("verifier: running off the end");
+    CHECK(Has(VerifyCode({I(Op::PushNum), I(Op::Pop)}), "runs off its end"));
+    TEST("verifier: paths that disagree on the stack height");
+    CHECK(Has(VerifyCode({I(Op::PushBool), I(Op::JumpIfFalse, 3), I(Op::PushNum), I(Op::End)}), "disagree on the stack height"));
+    TEST("verifier: a string index out of range");
+    CHECK(Has(VerifyCode({I(Op::PushStr, 0, 7), I(Op::Pop), I(Op::End)}), "string 7 is out of range"));
+    TEST("verifier: appending to a value not known to be text");
+    CHECK(Has(VerifyCode({I(Op::PushNum), I(Op::AppendLit, 0, 0), I(Op::Pop), I(Op::End)}), "not known to be text"));
+    CHECK_EQ(VerifyCode({I(Op::PushStr, 0, 0), I(Op::AppendLit, 0, 1), I(Op::Pop), I(Op::End)}), std::string());
+    TEST("verifier: text knowledge is dropped where paths with and without text meet");
+    CHECK(Has(VerifyCode({I(Op::PushBool), I(Op::JumpIfFalse, 4), I(Op::PushStr, 0, 0), I(Op::Jump, 5), I(Op::PushNum),
+                          I(Op::AppendLit, 0, 0), I(Op::Pop), I(Op::End)}), "not known to be text"));
+    TEST("verifier: no slots in top-level code");
+    CHECK(Has(VerifyCode({I(Op::PushNum), I(Op::DefineSlot, 0, 0), I(Op::End)}), "slot 0 is out of range"));
+    TEST("verifier: a try end with no try open");
+    CHECK(Has(VerifyCode({I(Op::TryEnd), I(Op::End)}), "no try handler is open"));
+    CHECK(Has(VerifyCode({I(Op::TryPop, 2), I(Op::End)}), "more try handlers than are open"));
+    TEST("verifier: an unknown op");
+    {
+        okayscript::Instr bad = I(Op::End);
+        bad.op = (Op)200;
+        CHECK(Has(VerifyCode({bad}), "unknown op"));
+    }
+    TEST("verifier: a map with fewer keys than values");
+    {
+        okayscript::Chunk c;
+        c.code = {I(Op::PushNum), I(Op::PushNum), I(Op::MakeMap, 2, 0), I(Op::Pop), I(Op::End)};
+        c.maxStack = 2;
+        c.lists = {{"only"}};
+        CHECK(Has(okayscript::VerifyChunk(c, okayscript::ChunkRole::TopLevel), "key list is shorter"));
+    }
+    TEST("verifier: a parameter with neither a slot nor a box");
+    {
+        okayscript::Chunk c;
+        c.code = {I(Op::End)};
+        c.paramSlot = {-1};
+        CHECK(Has(okayscript::VerifyChunk(c, okayscript::ChunkRole::Function, {"p"}), "neither a slot nor a place"));
+        c.boxNames = {"p"};
+        CHECK_EQ(okayscript::VerifyChunk(c, okayscript::ChunkRole::Function, {"p"}), std::string());
+        CHECK(Has(okayscript::VerifyChunk(c, okayscript::ChunkRole::Function, {}), "don't match its parameters"));
+    }
+    TEST("verifier: a catch handler's stack height");
+    CHECK_EQ(VerifyCode({I(Op::TryBegin, 3), I(Op::TryEnd), I(Op::End), I(Op::End)}), std::string());
+    {
+        okayscript::Instr tb = I(Op::TryBegin, 4);
+        tb.b = 1;   // the catch pushes the error: the handler starts one value higher
+        CHECK_EQ(VerifyCode({tb, I(Op::TryEnd), I(Op::PushNull), I(Op::Jump, 4), I(Op::Pop), I(Op::End)}), std::string());
+        tb.a = 3;
+        CHECK(Has(VerifyCode({tb, I(Op::TryEnd), I(Op::Jump, 3), I(Op::Pop), I(Op::End)}), "disagree on the stack height"));
+    }
+    TEST("verifier: every chunk the compiler makes passes (the recorded programs: test_vm)");
+    {
+        okayscript::Program src;
+        okayscript::ParseSource(kProgram, src);
+        okayscript::CompileProgram(src);
+        CHECK_EQ(okayscript::VerifyChunk(*src.topCode, okayscript::ChunkRole::TopLevel), std::string());
+        const auto& add = src.functions.at("add");
+        CHECK_EQ(okayscript::VerifyChunk(*add.code, okayscript::ChunkRole::Function, add.params), std::string());
+    }
+    TEST("a chunk changed after compiling is refused by the loader with the verifier's reason");
+    {
+        okayscript::Program p;
+        okayscript::ParseSource("var a = 1\nprint(a)", p);
+        okayscript::CompileProgram(p);
+        auto bad = std::make_shared<okayscript::Chunk>(*p.topCode);
+        bad->code.insert(bad->code.begin(), I(Op::Pop));   // pops an empty stack (and shifts every jump)
+        p.topCode = bad;
+        const std::string why = RefusalOf(okayscript::WriteBytecode(p, "bad.okay"));
+        CHECK(Has(why, "chunk 0: instruction 0 (pop): the stack has too few values"));
+    }
+
+    // ---- VM2: limits, each a LimitError with a line ----
+    TEST("instruction budget");
+    {
+        okayscript::Limits l;
+        l.maxInstructions = 1000;
+        l.maxLoopIterations = 0;
+        const std::string r = RunText("var n = 0\nwhile (true) {\n  n++\n}", &l);
+        CHECK(Has(r, "ERROR runtime "));
+        CHECK(Has(r, "ran out of its instruction budget"));
+        CHECK(!Has(r, "ERROR runtime 0:"));   // it has a line
+        // a catch can't keep it going: the handler's first instruction is over the budget too
+        const std::string caught = RunText("try { while (true) { } } catch (e) { print(\"caught\"); }", &l);
+        CHECK(Has(caught, "instruction budget"));
+        CHECK(!Has(caught, "caught\n"));
+        // enough budget: runs to the end, and the same from bytecode
+        l.maxInstructions = 100000;
+        CHECK_EQ(RunText("var s = 0\nfor (var i = 0; i < 100; i++) { s += i }\nprint(s)", &l), std::string("4950\n"));
+        l.maxInstructions = 500;
+        CHECK(Has(RunText(Compile("var n = 0\nwhile (true) {\n  n++\n}"), &l), "instruction budget"));
+    }
+    TEST("the instruction budget is per run, and counts called functions");
+    {
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().maxInstructions = 2000;
+        std::ostringstream out;
+        in.SetOutput(&out);
+        in.Run("function spin(n) { var t = 0; for (var i = 0; i < n; i++) { t += i } return t }");
+        CHECK_EQ(in.Call("spin", {okayscript::Value{10.0f}}).AsFloat(), 45.0f);
+        CHECK_EQ(in.Call("spin", {okayscript::Value{10.0f}}).AsFloat(), 45.0f);   // a new budget for each call
+        bool stopped = false;
+        try { in.Call("spin", {okayscript::Value{100000.0f}}); } catch (const okayscript::LimitError& e) {
+            stopped = e.kind == okayscript::LimitError::Kind::Instructions;
+        }
+        CHECK(stopped);
+        CHECK_EQ(okayscript::Budgets().instructions, -1LL);   // put back after the run
+        CHECK_EQ(in.Call("spin", {okayscript::Value{3.0f}}).AsFloat(), 3.0f);
+    }
+    TEST("memory limit (the host's meter)");
+    {
+        static std::size_t fakeHeap = 0;
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.Define("grow", [](okayscript::Args&) { fakeHeap += 1000; return okayscript::Value{}; });
+        in.GetLimits().maxMemoryBytes = 10000;
+        in.GetLimits().memoryMeter = [] { return fakeHeap; };
+        fakeHeap = 50000;   // the limit counts from where the run starts
+        std::string msg;
+        okayscript::LimitError::Kind kind = okayscript::LimitError::Kind::Steps;
+        try { in.Run("var i = 0\nwhile (true) { grow(); i++ }"); } catch (const okayscript::LimitError& e) { msg = e.what(); kind = e.kind; }
+        CHECK(kind == okayscript::LimitError::Kind::Memory);
+        CHECK_EQ(msg, std::string("the script used more than 10000 bytes of memory and was stopped"));
+        CHECK(fakeHeap > 60000 && fakeHeap <= 62000);
+        CHECK(okayscript::Budgets().meter == nullptr);
+    }
+    TEST("call depth and loop limits are LimitErrors with their old messages");
+    {
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().maxCallDepth = 30;
+        in.GetLimits().maxLoopIterations = 100;
+        std::string m1, m2;
+        okayscript::LimitError::Kind k1 = okayscript::LimitError::Kind::Steps, k2 = k1;
+        try { in.Run("function f(n) { return f(n + 1) }\nf(0)"); } catch (const okayscript::LimitError& e) { m1 = e.what(); k1 = e.kind; }
+        try { in.Run("while (true) { }"); } catch (const okayscript::LimitError& e) { m2 = e.what(); k2 = e.kind; }
+        CHECK(k1 == okayscript::LimitError::Kind::CallDepth);
+        CHECK_EQ(m1, std::string("f() calls itself too deeply (endless recursion?)"));
+        CHECK(k2 == okayscript::LimitError::Kind::LoopIterations);
+        CHECK_EQ(m2, std::string("while loop exceeded iteration limit"));
+    }
+    TEST("step budget");
+    {
+        okayscript::StepBudget() = 50;
+        okayscript::Limits l;
+        l.maxLoopIterations = 0;
+        const std::string r = RunText("while (true) { }", &l);
+        okayscript::StepBudget() = -1;
+        CHECK(Has(r, "ERROR runtime"));
+        CHECK(Has(r, "step budget"));
+    }
+    TEST("errors carry the file");
+    {
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        std::string file;
+        try { in.Run("nope()", "game/player.okay"); } catch (const okayscript::RuntimeError& e) { file = e.file; }
+        CHECK_EQ(file, std::string("game/player.okay"));
+    }
+    TEST_RESULT();
+}

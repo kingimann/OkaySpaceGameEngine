@@ -1,0 +1,4 @@
+--max-instructions
+5000
+-e
+while (true) { }

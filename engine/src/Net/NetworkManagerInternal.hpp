@@ -52,6 +52,12 @@ namespace {
     // sends its Join encrypted. Version 2 is the first such version (a plain
     // Join is version 1).
     constexpr std::uint8_t kJoinVersion = 2;
+    // A plaintext Join's last byte (after the resume token and the Live Updates line):
+    // what this client does. Bit 0: it puts its session cookie on every packet it sends
+    // after the Welcome (InputCmd, ReliableMsg, DirectMessage, Ready, the receipts,
+    // ClockPong, Pong too), so the server may require it on all of them from the first.
+    // An older client sends no such byte (0); an older server stops reading before it.
+    constexpr std::uint8_t kJoinCapCookieAll = 1;
     constexpr std::size_t kJoinHelloSize = 128;    // at least JoinKey's size: no amplification
     constexpr int kSealedJoinTries = 4;            // unanswered hellos before the plaintext Join
     constexpr float kPendingJoinTtl = 10.0f;
@@ -70,10 +76,12 @@ namespace {
     constexpr int kHitClaimsPerSecond = 20;    // a client's hit claims without the anti-cheat on
     constexpr float kReliableResend = 0.25f;   // resend an unacked message this often
 
+    // [seq][channel][data][u64 cookie: a client's, when its session has one]
     inline std::vector<std::uint8_t> BuildReliable(std::uint32_t seq, const std::string& channel,
-                                            const std::string& data) {
+                                            const std::string& data, std::uint64_t cookie = 0) {
         net::Packet p(ReliableMsg);
         p.Write(seq); p.Write(channel); p.Write(data);
+        if (cookie) WriteU64(p, cookie);
         return std::vector<std::uint8_t>(p.Data(), p.Data() + p.Size());
     }
 

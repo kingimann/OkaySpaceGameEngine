@@ -14,6 +14,7 @@
 #ifdef _WIN32
 #include "Internal.hpp"
 #include "Win32Hid.hpp"
+#include "Win32PadIdentity.hpp"
 #include "PadMap.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -109,6 +110,7 @@ struct RawPads::Impl {
         int id = 0;
         std::string path, name;
         uint16_t vid = 0, pid = 0;
+        int bus = 0;                         // Gamepad::Bus(): from the path (Win32PadIdentity.hpp)
         std::vector<uint8_t> preparsed;
         win32hid::UsageLayout layout;
         std::vector<uint16_t> pressed;       // last successfully read button usages
@@ -120,6 +122,8 @@ struct RawPads::Impl {
     bool mapsLoaded = false;
     std::vector<Dev> devs;
     std::deque<Change> changes;
+    std::vector<HANDLE> xdevs;               // XInput devices ("IG_") seen: read through XInput, listed for their ids
+    std::deque<XDeviceChange> xchanges;
     int nextId = kFirstRawPadId;
     HWND hwnd = nullptr;
 
@@ -142,9 +146,17 @@ struct RawPads::Impl {
                 if (len > 1) { d.path.resize((size_t)len - 1); WideCharToMultiByte(CP_UTF8, 0, w.data(), -1, &d.path[0], len, nullptr, nullptr); }
             }
         }
-        if (win32hid::IsXInputDevicePath(d.path)) return;           // read through XInput
         d.vid = (uint16_t)info.hid.dwVendorId; d.pid = (uint16_t)info.hid.dwProductId;
-        if (!d.vid && !d.pid) win32hid::ParseVidPid(d.path, d.vid, d.pid);
+        if (!d.vid && !d.pid && !win32hid::ParseVidPid(d.path, d.vid, d.pid)) win32pad::ParseBluetoothVidPid(d.path, d.vid, d.pid);
+        d.bus = win32pad::BusFromPath(d.path);
+        if (win32hid::IsXInputDevicePath(d.path)) {   // read through XInput; its ids go to the slot pairing (OkayInput stage 2)
+            for (HANDLE x : xdevs) if (x == h) return;
+            xdevs.push_back(h);
+            XDeviceChange c; c.added = true; c.key = (uint64_t)(uintptr_t)h; c.vid = d.vid; c.pid = d.pid; c.bus = d.bus;
+            c.name = padmap::CleanProductName(ProductString(d.path)); c.path = d.path;
+            xchanges.push_back(c);
+            return;
+        }
         UINT pn = 0;
         if (GetRawInputDeviceInfoW(h, RIDI_PREPARSEDDATA, nullptr, &pn) != 0 || pn == 0 || pn > (1u << 20)) return;
         d.preparsed.resize(pn);
@@ -189,6 +201,8 @@ struct RawPads::Impl {
         if (announce) changes.push_back({true, devs.back().id, (int)devs.size() - 1});
     }
     void Remove(HANDLE h) {
+        for (size_t i = 0; i < xdevs.size(); ++i)
+            if (xdevs[i] == h) { XDeviceChange c; c.added = false; c.key = (uint64_t)(uintptr_t)h; xchanges.push_back(c); xdevs.erase(xdevs.begin() + (long)i); return; }
         for (size_t i = 0; i < devs.size(); ++i) if (devs[i].handle == h) { changes.push_back({false, devs[i].id, (int)i}); devs.erase(devs.begin() + (long)i); return; }
     }
     void Enumerate() {
@@ -258,11 +272,12 @@ void RawPads::OnInput(void* hRawInput) {
 
 int RawPads::Count() const { return (int)m->devs.size(); }
 bool RawPads::PopChange(Change& c) { if (m->changes.empty()) return false; c = m->changes.front(); m->changes.pop_front(); return true; }
+bool RawPads::PopXInputDevice(XDeviceChange& c) { if (m->xchanges.empty()) return false; c = m->xchanges.front(); m->xchanges.pop_front(); return true; }
 
 namespace {
 class RawPad final : public Gamepad {
 public:
-    RawPad(const RawPads::Impl* impl, int id, std::string name, uint16_t vid, uint16_t pid) : m_impl(impl), m_id(id), m_name(std::move(name)), m_vid(vid), m_pid(pid) {}
+    RawPad(const RawPads::Impl* impl, int id, std::string name, uint16_t vid, uint16_t pid, int bus) : m_impl(impl), m_id(id), m_name(std::move(name)), m_vid(vid), m_pid(pid), m_bus(bus) {}
     int InstanceId() const override { return m_id; }
     const char* Name() const override { return m_name.c_str(); }
     int16_t Axis(GamepadAxis a) const override { const auto* d = Dev(); if (!d) return 0; const Reading r(*d); return padmap::StandardAxis(d->map, a, r.v); }
@@ -278,6 +293,7 @@ public:
     bool RawButton(int i) const override { const auto* d = Dev(); if (!d || i < 0 || i >= RawButtonCount()) return false; return (State(*d).buttons >> i) & 1u; }
     uint8_t RawHat(int i) const override { const auto* d = Dev(); if (!d || i < 0 || i >= RawHatCount()) return 0; return State(*d).hats[i]; }
     int PowerLevel() const override { return -1; }
+    int Bus() const override { return m_bus; }
 private:
     const RawPads::Impl::Dev* Dev() const { for (const auto& d : m_impl->devs) if (d.id == m_id) return &d; return nullptr; }   // null once unplugged: reads as 0
     static win32hid::PadState State(const RawPads::Impl::Dev& d) { return win32hid::Evaluate(d.layout, d.pressed, d.rawAxes, d.rawHats); }
@@ -291,14 +307,14 @@ private:
         }
         Reading(const Reading&) = delete;
     };
-    const RawPads::Impl* m_impl; int m_id; std::string m_name; uint16_t m_vid, m_pid;
+    const RawPads::Impl* m_impl; int m_id; std::string m_name; uint16_t m_vid, m_pid; int m_bus;
 };
 }
 
 std::unique_ptr<Gamepad> RawPads::Open(int index) {
     if (index < 0 || index >= (int)m->devs.size()) return nullptr;
     const Impl::Dev& d = m->devs[(size_t)index];
-    return std::unique_ptr<Gamepad>(new RawPad(m, d.id, d.name, d.vid, d.pid));
+    return std::unique_ptr<Gamepad>(new RawPad(m, d.id, d.name, d.vid, d.pid, d.bus));
 }
 
 } // namespace okay::platform::own

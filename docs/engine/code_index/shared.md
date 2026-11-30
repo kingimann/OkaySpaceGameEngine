@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 68 headers, 991 names.
+Back to the [code index](../code_index.md). 70 headers, 1004 names.
 
 ## `shared/AppIcon.hpp`
 
@@ -185,6 +185,18 @@ Back to the [code index](../code_index.md). 68 headers, 991 names.
 - `FileTransport` class, line 121: Serves a local folder as if it were the server. Honours rangeFrom like a real server (206 with the right start; 416 past the end).
 - `FileUrlFolder` function, line 209: Pick a transport for a content URL: "file://<folder>" -> FileTransport. (http and https are made by the platform layer, see
 - `RetryPolicy` struct, line 219: Wait time before attempt number 'attempt' (1 = the first retry): base, 2x, 4x ... capped. Pure, so tests can check it.
+
+## `shared/ControllersPageUI.hpp`
+
+- `PageState` struct, line 21
+- `Col` function, line 25
+- `DrawPromptGlyph` function, line 29: One prompt glyph centred on 'c', 'size' across: a round badge with the letter (Xbox, Nintendo, generic, keys) or one of
+- `DrawKeyCap` function, line 59: A keyboard key as a prompt: a rounded key cap with its name.
+- `DrawPromptRow` function, line 69: A row of prompts for the device used last: "[A] Select  [B] Back  [LB][RB] Switch" with a pad, "[Enter] Select
+- `DrawPadTestView` function, line 98: The live picture of a pad: shoulders and triggers on top, d-pad left, face buttons right, both sticks below, the
+- `DrawControllersPage` function, line 151: The whole page. 'gamepadNav' (may be null): the "navigate menus with a controller" switch; 'navNote' is shown under it.
+- `HeldFromPads` function, line 197: Which navigation inputs any connected controller holds now (the device model's live snapshots): D-pad or left stick
+- `NextToast` function, line 214: The connect / disconnect toast text of the next device event (and true), skipping active-device changes.
 
 ## `shared/CrashContext.hpp`
 
@@ -1033,6 +1045,13 @@ Back to the [code index](../code_index.md). 68 headers, 991 names.
 - `IsInstalled` function, line 551: True when that editor is there as a file.
 - `InstalledVersions` function, line 558: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
 - `KeepVersionArgs` function, line 574: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
+
+## `shared/SavedSecret.hpp`
+
+- `DropKeyLines` function, line 22: 'text' without its "key=..." lines (any value, either line ending). Every other line is kept as it was, each ending
+- `SaveSecret` function, line 37: Save 'value' to 'file', protected. An empty value removes the file (nothing to keep). False when it could not be saved.
+- `LoadSecret` function, line 44: The secret saved in 'file' ("" when there is none, or it cannot be opened: another Windows user's, a damaged one).
+- `TenorKeyFile` function, line 67: ---- the launcher's Tenor GIF key ----
 
 ## `shared/ScriptIdeApp.hpp`
 

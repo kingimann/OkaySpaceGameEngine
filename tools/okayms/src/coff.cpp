@@ -350,11 +350,11 @@ Result<ObjectFile> read_coff(const uint8_t* data, size_t size) {
             section.name_field.assign(reinterpret_cast<const char*>(header), length);
         }
         // Uninitialized data with no bytes in the file (PointerToRawData 0) is only a size: it is not read, so it is
-        // neither limited by kMaxSectionBytes nor checked against the file (a 16 MB .bss in a 0.3 MB object, round 2).
+        // not checked against the file (a 16 MB .bss in a 0.3 MB object, round 2). A section that is read must lie
+        // inside the file, which bounds it; there is no other size limit (OkayLink round 3: the shipped editor's
+        // main.cpp object, built with -g, has a .debug_info section larger than the 32 MB limit read_coff had, and
+        // GNU ld links it).
         const bool size_only = section.raw_pointer == 0 && (section.characteristics & kScnCntUninitData) != 0;
-        if (section.raw_size > kMaxSectionBytes && !size_only) {
-            return Result<ObjectFile>::fail("section is too large");
-        }
         if (section.raw_size != 0 && !size_only && !range_ok(section.raw_pointer, section.raw_size, size)) {
             return Result<ObjectFile>::fail("truncated section data");
         }

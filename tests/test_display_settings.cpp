@@ -481,6 +481,69 @@ int main() {
         CHECK(ActionList::StrVars()["shown"] == "fullscreen");
     }
 
+    {   // Round H3: the automatic pick saved as the starting level, marked as Auto (docs/engine/hardware_detection.md).
+        Prefs::Clear();
+        DisplaySettings::ResetToDefaults();
+        ResetRenderer();
+        CHECK(!DisplaySettings::QualityChosen() && !DisplaySettings::QualityAuto() && DisplaySettings::PlayerQuality() == -1);
+        const int g0 = DisplaySettings::Generation();
+        DisplaySettings::SetQualityAuto(0);                  // first run on a weak PC
+        CHECK(DisplaySettings::Quality() == 0 && DisplaySettings::QualityChosen() && DisplaySettings::QualityAuto());
+        CHECK(DisplaySettings::PlayerQuality() == -1);       // not the player's choice
+        CHECK(DisplaySettings::Generation() != g0 && !ShadowsEnabled());   // applied: Low has no shadows
+        CHECK(Prefs::GetInt("video.quality", -1) == 0 && Prefs::GetInt("video.quality.auto", 0) == 1);
+        const int g1 = DisplaySettings::Generation();
+        DisplaySettings::SetQualityAuto(0);                  // the same pick again: nothing to do
+        CHECK(DisplaySettings::Generation() == g1);
+        // The next start: the mark is read back.
+        DisplaySettings::ResetToDefaults();
+        DisplaySettings::Restore();
+        CHECK(DisplaySettings::Quality() == 0 && DisplaySettings::QualityAuto() && DisplaySettings::QualityChosen());
+        // The player picks a level: their choice from now on, the mark is gone.
+        DisplaySettings::SetQuality(0);                      // even the same level counts as a choice
+        CHECK(!DisplaySettings::QualityAuto() && DisplaySettings::PlayerQuality() == 0 && !Prefs::Has("video.quality.auto"));
+        DisplaySettings::SetQuality(2);
+        CHECK(DisplaySettings::PlayerQuality() == 2 && Prefs::GetInt("video.quality", -1) == 2 && !Prefs::Has("video.quality.auto"));
+        DisplaySettings::ResetToDefaults();
+        DisplaySettings::Restore();
+        CHECK(DisplaySettings::Quality() == 2 && !DisplaySettings::QualityAuto() && DisplaySettings::PlayerQuality() == 2);
+        // Back to Auto (the Settings screen's "Auto" row): the detected level, applied and saved with the mark.
+        DisplaySettings::SetDetectedQuality(1);
+        CHECK(DisplaySettings::AutoQualityLabel() == "Auto (Medium)");
+        DisplaySettings::UseAutoQuality();
+        CHECK(DisplaySettings::Quality() == 1 && DisplaySettings::QualityAuto() && DisplaySettings::PlayerQuality() == -1);
+        CHECK(Prefs::GetInt("video.quality", -1) == 1 && Prefs::GetInt("video.quality.auto", 0) == 1);
+        // A settings file from before H3: a saved level with no mark is the player's choice.
+        Prefs::Clear();
+        Prefs::SetInt("video.quality", 1);
+        DisplaySettings::ResetToDefaults();
+        DisplaySettings::Restore();
+        CHECK(DisplaySettings::QualityChosen() && !DisplaySettings::QualityAuto() && DisplaySettings::PlayerQuality() == 1);
+        DisplaySettings::Save();
+        CHECK(!Prefs::Has("video.quality.auto") && Prefs::GetInt("video.quality", -1) == 1);   // and it stays that way
+        // A run-only level on top of a saved Auto level: Save keeps the Auto level and its mark; back to Auto ends it.
+        Prefs::Clear();
+        DisplaySettings::ResetToDefaults();
+        DisplaySettings::SetQualityAuto(2);
+        DisplaySettings::SetQualityForThisRun(0);
+        CHECK(DisplaySettings::Quality() == 0 && DisplaySettings::QualityAuto() && DisplaySettings::PlayerQuality() == -1);
+        DisplaySettings::Save();
+        CHECK(Prefs::GetInt("video.quality", -1) == 2 && Prefs::GetInt("video.quality.auto", 0) == 1);
+        DisplaySettings::SetQualityAuto(1);                  // a new pick while the run-only level stays: only the saved level moves
+        CHECK(DisplaySettings::Quality() == 0 && DisplaySettings::QualityForThisRun() && Prefs::GetInt("video.quality", -1) == 1);
+        DisplaySettings::SetDetectedQuality(2);
+        DisplaySettings::UseAutoQuality();
+        CHECK(!DisplaySettings::QualityForThisRun() && DisplaySettings::Quality() == 2 && DisplaySettings::QualityAuto() && ShadowsEnabled());
+        // The game's switch: off by default here (hwstartup::Begin turns it on for the player).
+        DisplaySettings::ResetToDefaults();
+        CHECK(!DisplaySettings::AutoQualityEnabled());
+        DisplaySettings::SetAutoQualityEnabled(true);
+        CHECK(DisplaySettings::AutoQualityEnabled());
+        DisplaySettings::ResetToDefaults();
+        CHECK(!DisplaySettings::AutoQualityEnabled() && !DisplaySettings::QualityAuto());
+        Prefs::Clear();
+    }
+
     DisplaySettings::ResetToDefaults();
     ResetRenderer();
     Prefs::Clear();

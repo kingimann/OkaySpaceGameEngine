@@ -22,7 +22,5 @@ int main() {
     CHECK(src.find("okay::GameViewButtons(down, pressed, overGame, s_heldFromGame)") != std::string::npos);  // over the Game view
     CHECK(src.find("okay::FeedMouseWheelEvent(e)") != std::string::npos);                                // both wheels
     CHECK(src.find("Input::FeedMouseWheel(e.wheelFlipped") == std::string::npos);                        // not the Y-only copy
-    const std::string player = Slurp(std::string(OKAY_SOURCE_DIR) + "/player/main.cpp");
-    CHECK(player.find("okay::FeedMouseWheelEvent(e)") != std::string::npos);   // the same helper in the player
     TEST_MAIN_RESULT();
 }

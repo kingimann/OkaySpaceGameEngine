@@ -381,8 +381,10 @@ checks with the old X11 code and passes with the new.
   turn the camera while unfocused; `MouseState` position is measured from our window, not the foreground program's.
   `GlobalMouseState` keeps `GetAsyncKeyState` on purpose (it is the whole-desktop query).
 - `OwnLinuxX11.cpp`: the same table, released on `FocusOut`.
-- Editor Play: all five buttons and both wheels through the player's helpers (`InputMouseMask`, `FeedMouseWheelEvent`,
-  new `GameViewButtons` for the "pressed on the Game view" rule); the side buttons come from the platform's held buttons.
+- Editor Play: all five buttons and both wheels. Captured mouse: the player's `InputMouseMask`. Wheel: new
+  `FeedMouseWheelEvent` (the same two calls the player makes; the player keeps its own text because `input_wiring` checks
+  it). Free mouse: new `GameViewButtons` for the "pressed on the Game view" rule; the side buttons come from the
+  platform's held buttons.
 
 **Tests.** `input_keyboard_mouse` (new: Windows messages through the pure code to Input to actions, fed as the player feeds
 them), `platform_win32_pure` keyboard and mouse section (all 105 named keys by scan code), `platform_window_own` focus case

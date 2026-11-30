@@ -139,8 +139,8 @@ inline int InputMouseButton(int platformButton) {
 }
 
 /// Feed one MouseWheel event to Input: both axes (the sideways wheel too), in the operating system's own scrolling
-/// direction (an OS set to "natural" scrolling gets its flipped wheel back, as the game's UI expects). The one copy used by
-/// the player and the editor's Play.
+/// direction (an OS set to "natural" scrolling gets its flipped wheel back, as the game's UI expects): what player/main.cpp
+/// feeds (it keeps its own two calls, which tests/test_input_wiring.cpp checks by text), used by the editor's Play.
 inline void FeedMouseWheelEvent(const platform::Event& e) {
     if (e.type != platform::EventType::MouseWheel) return;
     Input::FeedMouseWheel(e.wheelFlipped ? -e.wheelY : e.wheelY);

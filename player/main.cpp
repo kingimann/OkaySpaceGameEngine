@@ -2217,7 +2217,7 @@ int main(int argc, char** argv) {
             }
             if (e.type == ET::MouseButtonDown) Input::FeedMouseTap(okay::InputMouseButton(e.button));   // left, right, middle and the two side buttons
             if (e.type == ET::TextInput) Input::FeedText(e.text.c_str());   // real characters
-            okay::FeedMouseWheelEvent(e);   // both wheels, in the OS's own scrolling direction (shared with the editor's Play)
+            if (e.type == ET::MouseWheel) { Input::FeedMouseWheel(osWheelY); Input::FeedMouseWheelX(e.wheelFlipped ? -e.wheelX : e.wheelX); }
             if (e.type == ET::FingerDown || e.type == ET::FingerMotion || e.type == ET::FingerUp) {
                 // Finger coordinates are 0..1 of the window; the UI works in renderer pixels.
                 int ow = 0, oh = 0;

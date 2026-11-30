@@ -5,6 +5,7 @@
 // with all of that put together. Moved out of launcher/main.cpp (2026-11-30) so OkayConsole uses the same code; no UI here.
 // The rule for "is this an exported game" stays shared/LibraryScan.hpp. Tests: tests/test_game_library.cpp.
 #include "LibraryScan.hpp"   // okaylib::FindScenesUnder, ExportedGameRoot
+#include "okay/Platform/Profiles.hpp"   // okay::PlaytimeEntry
 #include "../launcher/PageLayout.hpp"   // launcher/: okay::launcherlayout::PlayGame (the library's row), pure maths
 
 #include <cstdint>
@@ -65,7 +66,8 @@ History ReadHistory(const fs::path& launcherCfg);
 bool IsFavorite(const History& h, const std::string& path);
 std::size_t RecentRank(const History& h, const std::string& path);   ///< 0 = most recent; a large number when not there
 
-/// playtime.txt (key|title|seconds|last) as key -> seconds; and the key a title is kept under.
+/// playtime.txt (key|title|seconds|last): every entry, and as key -> seconds; and the key a title is kept under.
+std::vector<okay::PlaytimeEntry> ReadPlaytime(const fs::path& file);
 std::map<std::string, long> ReadPlaytimeSeconds(const fs::path& file);
 std::string PlaytimeLabel(std::string s);   ///< safe for the '|' file and the server (at most 120 bytes)
 

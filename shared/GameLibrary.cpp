@@ -156,20 +156,28 @@ std::string PlaytimeLabel(std::string s) {
     return s.substr(0, 120);
 }
 
-std::map<std::string, long> ReadPlaytimeSeconds(const fs::path& file) {
-    std::map<std::string, long> out;
+std::vector<okay::PlaytimeEntry> ReadPlaytime(const fs::path& file) {
+    std::vector<okay::PlaytimeEntry> out;
     std::ifstream f(file);
     std::string line;
     while (std::getline(f, line)) {
         std::vector<std::string> parts; std::stringstream ss(line); std::string t;
         while (std::getline(ss, t, '|')) parts.push_back(t);
         if (parts.size() < 3 || parts[0].empty()) continue;
-        out[parts[0]] = std::atol(parts[2].c_str());
+        okay::PlaytimeEntry e; e.key = parts[0]; e.title = parts[1];
+        e.seconds = std::atol(parts[2].c_str()); e.lastPlayed = parts.size() > 3 ? std::atol(parts[3].c_str()) : 0;
+        out.push_back(e);
     }
     return out;
 }
 
-std::vector<okay::launcherlayout::PlayGame> CollectLibrary(const std::vector<fs::path>& scenes, const std::vector<fs::path>& webGames,
+std::map<std::string, long> ReadPlaytimeSeconds(const fs::path& file) {
+    std::map<std::string, long> out;
+    for (const okay::PlaytimeEntry& e : ReadPlaytime(file)) out[e.key] = e.seconds;
+    return out;
+}
+
+std::vector<okay::launcherlayout::PlayGame> CollectLibrary(const std::vector<fs::path>& scenes, const std::vector<fs::path>& webGames,   // dup-allow: the definition of GameLibrary.hpp's declaration
                                                             ExportCache& exports, std::uint32_t nowMs, const History& history,
                                                             const std::map<std::string, long>& playtimeSeconds,
                                                             const std::function<bool(const std::string&)>& installed,

@@ -1544,16 +1544,7 @@ static std::string PlaytimeFile() { return okay::Achievements::Dir() + "/playtim
 void LoadPlaytime() {
     if (g_playtimeLoaded) return;
     g_playtimeLoaded = true;
-    std::ifstream f(PlaytimeFile());
-    std::string line;
-    while (std::getline(f, line)) {
-        std::vector<std::string> parts; std::stringstream ss(line); std::string t;
-        while (std::getline(ss, t, '|')) parts.push_back(t);
-        if (parts.size() < 3 || parts[0].empty()) continue;
-        okay::PlaytimeEntry e; e.key = parts[0]; e.title = parts[1];
-        e.seconds = std::atol(parts[2].c_str()); e.lastPlayed = parts.size() > 3 ? std::atol(parts[3].c_str()) : 0;
-        g_playtime.push_back(e);
-    }
+    for (const okay::PlaytimeEntry& e : okaygames::ReadPlaytime(PlaytimeFile())) g_playtime.push_back(e);   // shared/GameLibrary.cpp (OkayConsole reads it too)
 }
 static void SavePlaytime() {
     std::ofstream f(PlaytimeFile(), std::ios::trunc);

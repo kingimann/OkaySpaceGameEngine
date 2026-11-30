@@ -51,8 +51,8 @@ unsigned char* LoadRgbaFile(const std::string& path, int* w, int* h, int maxSide
 }
 
 ImVec4 NameColor(const std::string& s) {
-    unsigned h = 2166136261u;
-    for (char ch : s) h = (h ^ (unsigned char)ch) * 16777619u;
+    unsigned h = 2166136261u;   // dup-allow: moved unchanged from launcher/main.cpp; a 32-bit hash so every name keeps its colour (StringId's is 64-bit)
+    for (char ch : s) h = (h ^ (unsigned char)ch) * 16777619u;   // dup-allow: as above
     float hue = (float)(h % 360u) / 360.0f;
     const float v = 0.80f, sat = 0.52f;
     float i = std::floor(hue * 6.0f), f = hue * 6.0f - i;

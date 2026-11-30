@@ -588,8 +588,19 @@ file_time_type last_write_time(const path& p, error_code& ec);
 void last_write_time(const path& p, file_time_type t);  // set it ([fs.op.last.write.time] 4; Round 42)
 void last_write_time(const path& p, file_time_type t, error_code& ec);
 void permissions(const path& p, perms prms, perm_options opts, error_code& ec);
+// The other forms of permissions and equivalent ([fs.op.permissions], [fs.op.equivalent]; Round 44, tests/
+// test_playfab_own.cpp and test_sandbox.cpp): as the other overloads without an error_code, they report nothing.
+inline void permissions(const path& p, perms prms, perm_options opts = perm_options::replace) {
+    error_code ec;
+    permissions(p, prms, opts, ec);
+}
+inline void permissions(const path& p, perms prms, error_code& ec) { permissions(p, prms, perm_options::replace, ec); }
 space_info space(const path& p, error_code& ec);
 bool equivalent(const path& a, const path& b, error_code& ec);
+inline bool equivalent(const path& a, const path& b) {
+    error_code ec;
+    return equivalent(a, b, ec);
+}
 
 class directory_entry {
     filesystem::path path_;

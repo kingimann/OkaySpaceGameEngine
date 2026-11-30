@@ -141,6 +141,11 @@ Result<CompileOutput> compile_c(const CompileInput& input) {
         tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(end), startup.begin(), startup.end());
     }
     Parser parser{tokens, 0, {}, {}, {}, {}, {}, {}, {}, {}, nullptr, {}, {}};
+    // cxx_type reads the parser's function types for pointers to functions (Round 44) while this parser lives.
+    struct FuncTypesForNames {
+        explicit FuncTypesForNames(const std::vector<FuncType>* t) { func_types_for_names() = t; }
+        ~FuncTypesForNames() { func_types_for_names() = nullptr; }
+    } func_types_scope{&parser.func_types};
     {
         // bool is a one-byte unsigned type whose stored value is 0 or 1 ([basic.fundamental]).
         Type boolean;

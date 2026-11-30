@@ -3,6 +3,9 @@
 // Moved out of compile.cpp unchanged (docs/engine/modularization_plan.md, batch T1).
 #include "compile_internal.hpp"
 
+#include <cstdio>
+#include <ctime>
+
 namespace okayms {
 namespace compiler {
 struct Macro {
@@ -328,6 +331,8 @@ struct Preprocessor {
     // The line of the file that is being expanded: what __LINE__ stands for.
     int current_line = 0;
     int current_file = 0;  // its file (an index of files): what __FILE__ stands for
+    std::string build_date_{};  // __DATE__ and __TIME__ with their quotes, made at their first use (Round 44)
+    std::string build_time_{};
     std::string expand(const std::string& line, int nest) {
         if (nest > 20) {
             error = "macro expansion is too deep";
@@ -358,6 +363,28 @@ struct Preprocessor {
                 const std::string word = line.substr(i, j - i);
                 if (word == "__LINE__" && macros.find(word) == macros.end()) {
                     out += std::to_string(current_line);
+                    i = j;
+                    continue;
+                }
+                if ((word == "__DATE__" || word == "__TIME__") && macros.find(word) == macros.end()) {
+                    // The date and time of translation ([cpp.predefined] 1; Round 44, tests/test_browser_game.cpp's
+                    // `why + __TIME__`): "Mmm dd yyyy" (a space before a one-digit day) and "hh:mm:ss", local time,
+                    // read once per file.
+                    if (build_date_.empty()) {
+                        static const char* const kMonths[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                                                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+                        const std::time_t now = std::time(nullptr);
+                        std::tm parts{};
+                        if (const std::tm* lt = std::localtime(&now)) parts = *lt;
+                        char date[32];
+                        char clock[32];
+                        std::snprintf(date, sizeof date, "\"%s %2d %04d\"", kMonths[parts.tm_mon % 12], parts.tm_mday,
+                                      parts.tm_year + 1900);
+                        std::snprintf(clock, sizeof clock, "\"%02d:%02d:%02d\"", parts.tm_hour, parts.tm_min, parts.tm_sec);
+                        build_date_ = date;
+                        build_time_ = clock;
+                    }
+                    out += word == "__DATE__" ? build_date_ : build_time_;
                     i = j;
                     continue;
                 }

@@ -42,7 +42,12 @@ OKAY_WIN32_IMPORT BOOL SetThreadPriority(HANDLE thread, int priority);
 // Process access rights (OpenProcess) and the general SYNCHRONIZE right (wait on the handle).
 #define SYNCHRONIZE 0x00100000L
 #define PROCESS_TERMINATE 0x0001
+#define PROCESS_CREATE_THREAD 0x0002
+#define PROCESS_VM_OPERATION 0x0008
 #define PROCESS_VM_READ 0x0010
+#define PROCESS_VM_WRITE 0x0020
+#define PROCESS_DUP_HANDLE 0x0040
+#define PROCESS_SET_INFORMATION 0x0200
 #define PROCESS_QUERY_INFORMATION 0x0400
 #define PROCESS_QUERY_LIMITED_INFORMATION 0x1000
 
@@ -128,3 +133,21 @@ OKAY_WIN32_IMPORT DWORD GetEnvironmentVariableW(LPCWSTR name, LPWSTR buffer, DWO
 OKAY_WIN32_IMPORT DWORD GetEnvironmentVariableA(LPCSTR name, LPSTR buffer, DWORD size);
 OKAY_WIN32_IMPORT BOOL SetEnvironmentVariableW(LPCWSTR name, LPCWSTR value);
 OKAY_WIN32_IMPORT LPWSTR GetCommandLineW(void);
+
+// Access tokens (Round 44, engine/src/Platform/Hardware.cpp opens its own token with OpenProcessToken, found by
+// GetProcAddress): the access right that lets a caller read a token's information, from Microsoft's "Access Rights for
+// Access-Token Objects".
+#define TOKEN_QUERY 0x0008
+
+// Opening a thread by its identifier (Round 44, ClientDetectors.hpp): OpenThread and the thread access rights from
+// Microsoft's "Thread Security and Access Rights".
+#define THREAD_TERMINATE 0x0001
+#define THREAD_SUSPEND_RESUME 0x0002
+#define THREAD_GET_CONTEXT 0x0008
+#define THREAD_SET_CONTEXT 0x0010
+#define THREAD_QUERY_INFORMATION 0x0040
+#define THREAD_SET_INFORMATION 0x0020
+#define THREAD_QUERY_LIMITED_INFORMATION 0x0800
+OKAY_WIN32_IMPORT HANDLE OpenThread(DWORD access, BOOL inherit, DWORD thread_id);
+// The full path of a process's program (Round 44, ClientDetectors.hpp): flags 0 gives the Win32 path form.
+OKAY_WIN32_IMPORT BOOL QueryFullProcessImageNameW(HANDLE process, DWORD flags, LPWSTR name, PDWORD size);

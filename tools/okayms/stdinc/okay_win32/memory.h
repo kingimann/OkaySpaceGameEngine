@@ -1,6 +1,6 @@
 // okay-ms own Win32 header, part of <windows.h>: global memory blocks (used by the clipboard), virtual memory and the
 // process heap. Written in our own words from Microsoft's public Win32 documentation of GlobalAlloc, GlobalLock,
-// VirtualAlloc, VirtualProtect, GetProcessHeap and HeapAlloc (flags and protection constants), and of GetProcessHeaps,
+// VirtualAlloc, VirtualProtect, VirtualQuery (MEMORY_BASIC_INFORMATION), GetProcessHeap and HeapAlloc (flags and protection constants), and of GetProcessHeaps,
 // HeapLock, HeapUnlock, HeapWalk and the PROCESS_HEAP_ENTRY structure (members in the order the reference page lists
 // them; Round 39, Memory.cpp's HeapInUseBytes).
 #pragma once
@@ -32,6 +32,30 @@ OKAY_WIN32_IMPORT HLOCAL LocalFree(HLOCAL memory);
 OKAY_WIN32_IMPORT LPVOID VirtualAlloc(LPVOID address, SIZE_T size, DWORD allocation_type, DWORD protect);
 OKAY_WIN32_IMPORT BOOL VirtualFree(LPVOID address, SIZE_T size, DWORD free_type);
 OKAY_WIN32_IMPORT BOOL VirtualProtect(LPVOID address, SIZE_T size, DWORD new_protect, PDWORD old_protect);
+// Round 44 (engine/include/okay/AntiCheat/ClientDetectors.hpp walks the address space): VirtualQuery and the
+// MEMORY_BASIC_INFORMATION structure in its documented x64 layout (PartitionId is there on x64 only), with the other
+// protection, state and type values its reference page lists.
+#define PAGE_WRITECOPY 0x08
+#define PAGE_EXECUTE_WRITECOPY 0x80
+#define PAGE_NOCACHE 0x200
+#define PAGE_WRITECOMBINE 0x400
+#define MEM_FREE 0x00010000
+#define MEM_PRIVATE 0x00020000
+#define MEM_MAPPED 0x00040000
+#define MEM_IMAGE 0x01000000
+typedef struct _MEMORY_BASIC_INFORMATION {
+    PVOID BaseAddress;
+    PVOID AllocationBase;
+    DWORD AllocationProtect;
+    WORD PartitionId;
+    SIZE_T RegionSize;
+    DWORD State;
+    DWORD Protect;
+    DWORD Type;
+} MEMORY_BASIC_INFORMATION, *PMEMORY_BASIC_INFORMATION;
+OKAY_WIN32_IMPORT SIZE_T VirtualQuery(LPCVOID address, PMEMORY_BASIC_INFORMATION info, SIZE_T size);
+// After code is changed in memory (Round 44, AntiCheat/CheatSim.cpp): the processor's view of those bytes is refreshed.
+OKAY_WIN32_IMPORT BOOL FlushInstructionCache(HANDLE process, LPCVOID address, SIZE_T size);
 
 #define HEAP_ZERO_MEMORY 0x00000008
 OKAY_WIN32_IMPORT HANDLE GetProcessHeap(void);

@@ -26,7 +26,7 @@ int main() {
         Scene scene("Flip");
         GameObject* go = scene.CreateGameObject("Mgr");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function start() { set_gravity(0, 20); }"));
+        CHECK(sc->LoadSource("function on_start() { set_gravity(0, 20); }"));
         scene.Start();
         CHECK_NEAR(scene.physics().gravity.y, 20.0f, 0.001f);
         CHECK_NEAR(scene.physics().gravity.x, 0.0f, 0.001f);

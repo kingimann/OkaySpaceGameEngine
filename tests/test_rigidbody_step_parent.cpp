@@ -248,7 +248,7 @@ int main() {
         s.UseFixedStepPhysics(true);
         GameObject* go = s.CreateGameObject("Mgr");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function start() { set_physics_steps(30); set_physics_smooth(0); }"));
+        CHECK(sc->LoadSource("function on_start() { set_physics_steps(30); set_physics_smooth(0); }"));
         s.Start();
         CHECK_NEAR(s.PhysicsStepsPerSecond(), 30.0f, 0.05f);
         CHECK(!s.SmoothPhysics());

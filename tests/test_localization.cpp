@@ -325,7 +325,7 @@ int main() {
                              "function on_language_changed(code) { heard = code; count = count + 1; }\n", &err));
         auto* typed = player->AddComponent<ScriptComponent>(NextScriptVM::kLanguage);
         CHECK(typed->LoadSource("class T : Behaviour {\n    public string lang = \"\";\n"
-                                "    public void OnLanguageChanged() { lang = Localization.Language; }\n}\n", &err));
+                                "    public void on_language_changed() { lang = Localization.Language; }\n}\n", &err));
         auto* vc = player->AddComponent<VisualScriptComponent>();
         CHECK(vc->LoadFromText("node 1 OnLanguageChanged\nentry OnLanguageChanged 1\n"
                                "node 2 SetVar lang\nnode 3 EventName\nexec 1 0 2\ndata 2 0 3 0\n"

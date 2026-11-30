@@ -16,7 +16,7 @@ int main() {
         GameObject* mgr = scene.CreateGameObject("Manager");
         auto* sc = mgr->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  activate(\"PauseMenu\");\n"
             "  deactivate(\"Enemy\");\n"
             "}\n"));
@@ -33,7 +33,7 @@ int main() {
         GameObject* probe = scene.CreateGameObject("Probe");
         auto* sc = probe->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  if (exists(\"Boss\")) { set_x(1); }\n"        // boss exists -> x = 1
             "  if (exists(\"Ghost\")) { set_x(99); }\n"      // no Ghost -> unchanged
             "  if (is_active(\"Boss\")) { set_y(1); }\n"     // boss inactive -> y stays 0

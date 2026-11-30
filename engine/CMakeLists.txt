@@ -246,6 +246,12 @@ add_library(okay_engine
     src/Scripting/ScriptHotReload.cpp
     src/Scripting/ScriptApiRegistry.cpp
     src/Scripting/ScriptApiCore.cpp
+    src/Scripting/OkayApi.cpp
+    src/Scripting/OkayApiGenerated.cpp
+    src/Scripting/OkayApi_World.cpp
+    src/Scripting/OkayApi_Physics.cpp
+    src/Scripting/OkayApi_Media.cpp
+    src/Scripting/OkayApi_Services.cpp
     src/Scripting/ScriptBindings.cpp
     src/Scripting/ScriptBindingsGenerated.cpp
     src/Script/Lexer.cpp

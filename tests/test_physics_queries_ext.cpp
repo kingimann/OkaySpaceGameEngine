@@ -432,7 +432,7 @@ int main() {
             "var rc = \"\"\n"
             "var rd = 0\n"
             "var oc = 0\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "  rc = ray3_cast(\"object\", vec3(0, 0, 0), vec3(1, 0, 0), 100)\n"   // what compiled graphs call
             "  rd = ray3_cast(\"distance\", vec3(0, 0, 0), vec3(1, 0, 0), 100, \"2\")\n"
             "  oc = count(overlap3(\"box\", vec3(4.5, 0, 0), vec3(2, 1, 1)))\n"
@@ -442,7 +442,7 @@ int main() {
             "  thick = sphere_cast3(0, 0.9, 0, 1, 0, 0, 0.5, 100)\n"
             "  inside = count(overlap_box3(4.5, 0, 0, 2, 1, 1))\n"
             "}\n"
-            "function on_collision_enter(other) { cy = contact_y }\n");
+            "function on_hit_begin(other) { cy = contact_y }\n");
         s.Start();
         auto* vm = sc->VM();
         CHECK(vm != nullptr);

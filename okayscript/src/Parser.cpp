@@ -1666,9 +1666,9 @@ private:
                 auto call = std::make_unique<CallExpr>(name); call->line = Peek().line;
                 ParseCallArguments(call->args, call->argNames);
                 Expect(Tok::RParen, "')'");
-                // StartCoroutine(Blink(0.2f)) names the routine instead of calling it now.
-                // Named arguments inside it (`Blink(delay: 0.2)`) travel with the values.
-                if ((name == "StartCoroutine" || name == "StopCoroutine") && call->args.size() == 1)
+                // start_routine(blink(0.2)) names the routine instead of calling it now.
+                // Named arguments inside it (`blink(delay: 0.2)`) travel with the values.
+                if ((name == "start_routine" || name == "stop_routine") && call->args.size() == 1)
                     if (auto* inner = dynamic_cast<CallExpr*>(call->args[0].get())) {
                         auto co = std::make_unique<CallExpr>(name); co->line = call->line;
                         co->args.push_back(std::make_unique<StringExpr>(inner->name));

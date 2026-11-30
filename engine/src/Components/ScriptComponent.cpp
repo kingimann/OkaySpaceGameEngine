@@ -5,6 +5,7 @@
 #include "okay/Core/Log.hpp"
 #include "okay/Scripting/ScriptDebug.hpp"
 #include "okay/Scripting/ScriptHotReload.hpp"
+#include "okay/Scripting/OkayApi.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <system_error>
@@ -278,6 +279,7 @@ void ScriptComponent::FireWithObject(const char* event, GameObject* other) {
 void ScriptComponent::SetContact(const Vec3& point, const Vec3& normal, float impactSpeed,
                                  GameObject* other) {
     if (!m_vm) return;
+    okayapi::SetContact(point, normal, impactSpeed);   // Okay.Physics.contact_point & co. (every language)
     m_vm->SetGlobal("contact_point", vs::VsValue(point));
     m_vm->SetGlobal("contact_normal", vs::VsValue(normal));
     m_vm->SetGlobal("contact_x", vs::VsValue(point.x));

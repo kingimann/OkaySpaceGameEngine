@@ -340,7 +340,7 @@ int main() {
 
         auto* sc = walker->AddComponent<ScriptComponent>();
         std::string err;
-        CHECK(sc->LoadSource("func start() { grid_move_cell(8, 6)\n }\n", &err));
+        CHECK(sc->LoadSource("func on_start() { grid_move_cell(8, 6)\n }\n", &err));
         scene.Start();
         CHECK(agent->Path().back().x == gx && agent->Path().back().y == gy);
 

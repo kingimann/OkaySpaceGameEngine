@@ -29,8 +29,12 @@ namespace {
 
 // ---- The shared table (okay/Scripting/ScriptApiRegistry.hpp) ----
 // A shared function is written once, for every script language; here it becomes a member of its type.
+int g_goType = -1;   // the GameObject type's index while AddSharedBindings runs (an Object entry's type)
 Type TypeOf(ScriptApiType t) {
     switch (t) {
+        case ScriptApiType::Object:  return Type::Obj(g_goType);
+        case ScriptApiType::List:
+        case ScriptApiType::Any:     return Type::Of(TK::Any);
         case ScriptApiType::Bool:    return Type::Of(TK::Bool);
         case ScriptApiType::Int:     return Type::Of(TK::Int);
         case ScriptApiType::Float:   return Type::Of(TK::Float);
@@ -39,8 +43,32 @@ Type TypeOf(ScriptApiType t) {
         default:                     return Type::Of(TK::Void);
     }
 }
+// Any value as the engine's value (a payload, a stored value); an object reference is its object.
+vs::VsValue AnyToShared(const Value& v) {
+    if (auto* b = std::get_if<bool>(&v)) return vs::VsValue(*b);
+    if (auto* i = std::get_if<std::int32_t>(&v)) return vs::VsValue((float)*i);
+    if (auto* f = std::get_if<float>(&v)) return vs::VsValue(*f);
+    if (auto* s = std::get_if<std::string>(&v)) return vs::VsValue(*s);
+    if (auto* p = std::get_if<Vec3>(&v)) return vs::VsValue(*p);
+    if (auto* o = std::get_if<ObjRef>(&v)) return vs::VsValue::Object(o->go);
+    return vs::VsValue::Object(0);   // null
+}
+Value AnyFromShared(const vs::VsValue& v) {
+    if (v.IsBool()) return Value{v.AsBool()};
+    if (v.IsString()) return Value{v.AsString()};
+    if (v.IsVec3()) return Value{v.AsVec3()};
+    if (v.IsObject()) return v.AsObjectId() ? Value{ObjRef{v.AsObjectId(), g_goType}} : Value{};
+    if (v.IsArray()) return Value{v.AsString()};   // a list reads as its text in the typed language for now
+    return Value{v.AsFloat()};
+}
 vs::VsValue ToShared(ScriptApiType t, const Value& v) {
     switch (t) {
+        case ScriptApiType::Object:
+            if (auto* o = std::get_if<ObjRef>(&v)) return vs::VsValue::Object(o->go);
+            if (auto* s = std::get_if<std::string>(&v)) return vs::VsValue(*s);   // an object's name
+            return vs::VsValue::Object(0);
+        case ScriptApiType::List:
+        case ScriptApiType::Any:     return AnyToShared(v);
         case ScriptApiType::Bool:    { auto* b = std::get_if<bool>(&v); return vs::VsValue(b ? *b : F(v) != 0.0f); }
         case ScriptApiType::Int:     return vs::VsValue((float)I(v));
         case ScriptApiType::String:  return vs::VsValue(S(v));
@@ -51,6 +79,9 @@ vs::VsValue ToShared(ScriptApiType t, const Value& v) {
 Value FromShared(ScriptApiType t, const vs::VsValue& v) {
     switch (t) {
         case ScriptApiType::Void:    return Value{};
+        case ScriptApiType::Object:
+        case ScriptApiType::List:
+        case ScriptApiType::Any:     return AnyFromShared(v);
         case ScriptApiType::Bool:    return Value{v.AsBool()};
         case ScriptApiType::Int: {
             const float f = v.AsFloat();
@@ -75,6 +106,7 @@ Value CallShared(const ScriptApiEntry& e, const Value& self, std::vector<Value>&
     }
 }
 void AddSharedBindings(EngineApi& api) {
+    g_goType = api.gameObject;
     for (const ScriptApiEntry& src : ScriptApis()) {
         if (src.typedType.empty()) continue;   // OkayScript only
         auto e = std::make_shared<const ScriptApiEntry>(src);

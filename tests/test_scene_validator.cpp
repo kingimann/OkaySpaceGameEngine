@@ -108,8 +108,8 @@ int main() {
     MakeFile(root + "/scenes/near_the_scene.png");
     {
         fs::create_directories(root + "/scripts");
-        std::ofstream(root + "/scripts/broken.os") << "function update(dt) {";
-        std::ofstream(root + "/scripts/good.os") << "function update(dt) { move(1, 0); }";
+        std::ofstream(root + "/scripts/broken.os") << "function on_update(dt) {";
+        std::ofstream(root + "/scripts/good.os") << "function on_update(dt) { move(1, 0); }";
     }
 
     ValidatorOptions base;
@@ -311,13 +311,13 @@ int main() {
         auto* missingOnly = script("MissingNoSource");
         missingOnly->SetPath("scripts/gone.os");
         auto* missingButEmbedded = script("MissingWithSource");
-        CHECK(missingButEmbedded->LoadSource("function update(dt) { move(1, 0); }"));
+        CHECK(missingButEmbedded->LoadSource("function on_update(dt) { move(1, 0); }"));
         missingButEmbedded->SetPath("scripts/gone.os");
         script("Empty");
         auto* good = script("Good");
-        CHECK(good->LoadSource("function update(dt) { move(1, 0); }"));
+        CHECK(good->LoadSource("function on_update(dt) { move(1, 0); }"));
         auto* bad = script("Bad");
-        bad->SetSource("function update(dt) {");                                          // never compiles
+        bad->SetSource("function on_update(dt) {");                                          // never compiles
         auto* fileBad = script("FileBroken");
         fileBad->SetPath("scripts/broken.os");
         auto* fileGood = script("FileGood");

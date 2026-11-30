@@ -57,7 +57,7 @@ void Runtime::Resume(Coroutine* co) {
     // Called on the coroutine's own thread by `yield return`.
 void Runtime::YieldCoroutine(float wait, bool nextFrame, int waitFor, Value cond, bool condWhile, bool real) {
         Coroutine* co = currentCo;
-        if (!co) throw ScriptError("'yield' only works inside a coroutine started with StartCoroutine()");
+        if (!co) throw ScriptError("'yield' only works inside a routine started with start_routine()");
         co->wait = wait; co->nextFrame = nextFrame; co->waitFor = waitFor; co->yieldFrame = frame;
         co->cond = std::move(cond); co->condWhile = condWhile; co->real = real;
         for (std::size_t i = co->baseDepth; i < scopes.size(); ++i) co->frames.push_back(std::move(scopes[i]));
@@ -68,10 +68,10 @@ void Runtime::YieldCoroutine(float wait, bool nextFrame, int waitFor, Value cond
         co->cv.wait(lk, [co] { return co->coTurn; });
         if (co->abort) throw CoroutineAbort{};
 }
-    // Names from the call that started a coroutine (StartCoroutine(Blink(delay: 0.2))).
+    // Names from the call that started a coroutine (start_routine(blink(delay: 0.2))).
     // Set only while that builtin runs, on the caller's thread.
 int Runtime::StartCoroutine(const std::string& fn, std::vector<Value> args, std::vector<std::string> argNames) {
-        if (!functions.count(fn)) throw ScriptError("StartCoroutine: no function named '" + fn + "'");
+        if (!functions.count(fn)) throw ScriptError("start_routine: no function named '" + fn + "'");
         auto co = std::make_unique<Coroutine>();
         co->id = nextCoId++; co->fn = fn; co->args = std::move(args); co->argNames = std::move(argNames);
         Coroutine* raw = co.get();

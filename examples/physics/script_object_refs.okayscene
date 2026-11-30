@@ -61,11 +61,11 @@ gameobject 6 "Ball"
   script "okayscript" "// The ball lands on the RIGHT enemy (x = 3). All three enemies are named \"Enemy\".
 // `other` is a reference to the exact object hit, so the right one is destroyed.
 public int hits;
-void OnCollisionEnter(string other) {
-  if (other.CompareTag(\"Foe\")) {
+void on_hit_begin(string other) {
+  if (Okay.Objects.has_tag(\"Foe\", other)) {
     float x = other.transform.position.x;
-    Debug.Log($\"Ball hit {other} at x = {x}\");
-    Destroy(other);
+    Okay.log($\"Ball hit {other} at x = {x}\");
+    Okay.Objects.remove(other);
     hits++;
   }
 }
@@ -82,13 +82,13 @@ gameobject 7 "Spinner"
 // It also checks that GameObject.Find skips the switched-off \"Hidden Enemy\".
 public bool hiddenFound;
 public bool hiddenFoundAny;
-void Start() {
-  Rigidbody rb = GetComponent<Rigidbody>();
+void on_start() {
+  Rigidbody rb = Okay.Objects.component(\"Rigidbody3D\");
   rb.useGravity = false;
   rb.AddTorque(new Vector3(0, 3, 0), ForceMode.VelocityChange);
-  hiddenFound = GameObject.Find(\"Hidden Enemy\") != null;
-  hiddenFoundAny = GameObject.FindIncludingInactive(\"Hidden Enemy\") != null;
-  Debug.Log($\"Spinner: spin = {rb.angularVelocity.y} rad/s, Find(Hidden Enemy) found = {hiddenFound}, FindIncludingInactive found = {hiddenFoundAny}\");
+  hiddenFound = Okay.Objects.find(\"Hidden Enemy\") != null;
+  hiddenFoundAny = Okay.Objects.find(\"Hidden Enemy\") != null;
+  Okay.log($\"Spinner: spin = {rb.angularVelocity.y} rad/s, Find(Hidden Enemy) found = {hiddenFound}, FindIncludingInactive found = {hiddenFoundAny}\");
 }
 " "" 0
 end

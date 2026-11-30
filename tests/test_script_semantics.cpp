@@ -55,7 +55,7 @@ int main() {
         Run r("int half = 7 / 2;\n"
               "int lives = 3;\n"
               "float speed = 2.5;\n"
-              "void Start() { lives += 0.9; speed += 0.25; }\n");
+              "void on_start() { lives += 0.9; speed += 0.25; }\n");
         CHECK(r.loaded);
         CHECK_NEAR(r.Get("half").AsFloat(), 3.0f, 1e-6f);     // 3.5 -> 3
         CHECK_NEAR(r.Get("lives").AsFloat(), 3.0f, 1e-6f);    // 3.9 -> 3
@@ -110,7 +110,7 @@ int main() {
         Run r("int dealt;\nint total;\nstring label;\n"
               "void Hit(int dmg) { dealt = dmg; }\n"
               "int Sum(float a, float b) { return a + b; }\n"
-              "void Start() { Hit(7.9); total = Sum(1.25, 2.5); label = Describe(); }\n"
+              "void on_start() { Hit(7.9); total = Sum(1.25, 2.5); label = Describe(); }\n"
               "string Describe() { return \"ok\"; }\n");
         CHECK_NEAR(r.Get("dealt").AsFloat(), 7.0f, 1e-6f);    // int parameter drops the fraction
         CHECK_NEAR(r.Get("total").AsFloat(), 3.0f, 1e-6f);    // int return: 3.75 -> 3
@@ -118,7 +118,7 @@ int main() {
         CHECK(g_errs.empty());
         Run bad("void Hit(int dmg) { }\nvoid Start() { Hit(\"lots\"); }\n");
         CHECK(AnyErrorContains("'dmg' is an int"));
-        auto d = Check("void Start() { return 5; }\nfunction Twice(x) { return x * 2; }\nvoid Ok() { var f = x => x + 1; return; }\n");
+        auto d = Check("void on_start() { return 5; }\nfunction Twice(x) { return x * 2; }\nvoid Ok() { var f = x => x + 1; return; }\n");
         CHECK_EQ(Count(d, 0, "Start() is void"), 1);
         CHECK_EQ(Count(d, 0), 1);                              // lambdas and `return;` are fine
     }
@@ -155,8 +155,8 @@ int main() {
     // ---- every lifecycle method runs ----
     {
         Run r("string order = \"\";\nint fixedSteps = 0;\n"
-              "void Awake() { order += \"A\"; }\nvoid OnEnable() { order += \"E\"; }\nvoid Start() { order += \"S\"; }\n"
-              "void FixedUpdate() { fixedSteps++; }\n");
+              "void on_create() { order += \"A\"; }\nvoid OnEnable() { order += \"E\"; }\nvoid Start() { order += \"S\"; }\n"
+              "void on_step() { fixedSteps++; }\n");
         CHECK(r.Get("order").AsString() == "AES");
         r.Frames(60);                                           // one second at 60 fps
         const float steps = r.Get("fixedSteps").AsFloat();
@@ -169,7 +169,7 @@ int main() {
         Scene s("destroy");
         auto* go = s.CreateGameObject("Dies");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("void OnDisable() { set(\"x\", 1); }\nvoid OnDestroy() { log_error(\"destroyed-ok\"); }\n"));
+        CHECK(sc->LoadSource("void on_switch_off() { set(\"x\", 1); }\nvoid OnDestroy() { log_error(\"destroyed-ok\"); }\n"));
         s.Start();
         g_errs.clear();
         s.Destroy(go);
@@ -188,7 +188,7 @@ int main() {
                        "    int bad = \"x\";\n"                 // 7: error
                        "    int half = 0.5;\n"                  // 8: warning
                        "    string s = 3;\n"                    // 9: error
-                       "    public override void Start() { }\n" // 10: override
+                       "    public override void on_start() { }\n" // 10: override
                        "    void OnGUI() { }\n"                 // 11: never called
                        "}\n}\n");
         auto at = [&](int line, int sev, const char* has) {
@@ -209,24 +209,24 @@ int main() {
         CHECK(std::is_sorted(d.begin(), d.end(), [](const ScriptDiagnostic& a, const ScriptDiagnostic& b) { return a.line < b.line; }));
     }
     {   // plain, meaningful code is clean
-        auto d = Check("[Header(\"Movement\")]\n"
+        auto d = Check("\n"
                        "public float speed = 5;\n"
                        "public int lives = 3;\n"
                        "const float GRAVITY = 9.8;\n"
                        "static int spawned = 0;\n"
                        "bool grounded;\n"
-                       "void Start() { spawned++; }\n"
-                       "void Update() {\n"
-                       "    float h = Input.GetAxis(\"Horizontal\");\n"
-                       "    transform.position += new Vector3(h, 0, 0) * speed * Time.deltaTime;\n"
+                       "void on_start() { spawned++; }\n"
+                       "void on_update() {\n"
+                       "    float h = input_axis(\"Horizontal\");\n"
+                       "    transform.position += new Vector3(h, 0, 0) * speed * Okay.Time.delta();\n"
                        "}\n"
-                       "IEnumerator Blink() { yield return new WaitForSeconds(0.2); }\n");
+                       "void Blink() { yield return wait_seconds(0.2); }\n");
         CHECK_EQ(Count(d, 0), 0);
         CHECK_EQ(Count(d, 1), 0);
         for (auto& x : d) std::printf("  unexpected: line %d: %s\n", x.line, x.message.c_str());
     }
     {   // pasted C# with a wrapper still runs (just flagged)
-        Run r("using System;\npublic class P : Component {\n  public bool ok;\n  void Start() { ok = true; }\n}\n");
+        Run r("using System;\npublic class P : Component {\n  public bool ok;\n  void on_start() { ok = true; }\n}\n");
         CHECK(r.loaded);
         CHECK(r.Get("ok").AsBool());
     }
@@ -238,7 +238,7 @@ int main() {
         auto* go = s.CreateGameObject("G");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource("int starts = 0;\nint updates = 0;\nvoid Start() { starts++; }\nvoid Update() { updates++; }\n"
-                             "void OnMouseDown() { starts += 100; }\n"));
+                             "void on_pointer_press() { starts += 100; }\n"));
         s.Start();
         for (int i = 0; i < 5; ++i) s.Update(0.0f);   // the editor's edit-mode flushes
         sc->OnMouseDown();

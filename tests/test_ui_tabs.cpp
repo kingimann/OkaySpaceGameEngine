@@ -420,7 +420,7 @@ int main() {
         auto* ctrl = s.CreateGameObject("Ctrl")->AddComponent<ScriptComponent>("okayscript");
         ctrl->LoadSource(
             "var v = -1; var t = \"\";\n"
-            "function update() {\n"
+            "function on_update() {\n"
             "  if (v < 0) {\n"
             "    ui_set_tab_enabled(\"Menu\", 1, 0);\n"
             "    ui_set_tab(\"Menu\", 1);\n"          // disabled: ignored

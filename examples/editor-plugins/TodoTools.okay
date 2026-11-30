@@ -2,7 +2,7 @@
 // @description Script Editor: a command that inserts a TODO note, and a check that lists every TODO and FIXME as a problem.
 // (No @window and no on_gui: it only adds to the Script Editor. Its command is in the command palette, Ctrl+Shift+P.)
 
-start() {
+on_start() {
     script_command("todo.insert", "Insert TODO Note", "Ctrl+Alt+T", "insert_todo")
     script_lint("find_todos")
 }

@@ -25,7 +25,7 @@ namespace {
 const char* kDirector =
     "var t = 0;\n"
     "var hits = 0;\n"
-    "function update(dt) {\n"
+    "function on_update(dt) {\n"
     "  t = t + dt;\n"
     "  if (key_down(\"1\")) { hurt(\"Goblin Scout\", 8); }\n"
     "  if (key_down(\"2\")) { hurt(\"Orc Chief\", 12); }\n"

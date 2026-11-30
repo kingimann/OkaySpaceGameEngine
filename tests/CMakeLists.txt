@@ -4536,6 +4536,15 @@ target_compile_definitions(bench_fbx_reader PRIVATE OKAY_SOURCE_DIR="${PROJECT_S
 add_executable(test_editor_layout test_editor_layout.cpp)
 target_include_directories(test_editor_layout PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 add_test(NAME editor_layout COMMAND test_editor_layout)
+# The Game view's device emulator model (editor/DeviceEmulatorModel.hpp, no UI library): the device table and safe areas in all four
+# orientations, screen placement and mouse-to-touch mapping, touch emulation with a second finger, rotation, the on-screen keyboard,
+# the motion sensor, conditions, multi-device layout, screenshots, settings with the old keys, and the Screen API values; and the
+# Simulator window's model: performance caps and throttle, touch in every turn and zoom, sensors, location, network timing, the
+# app lifecycle events, custom devices, the AVI recording file, and the engine's device status queue (okay/Core/DeviceStatus.hpp).
+add_executable(test_device_emulator test_device_emulator.cpp ${CMAKE_SOURCE_DIR}/editor/DeviceEmulatorModel.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/DeviceStatus.cpp)
+target_include_directories(test_device_emulator PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_features(test_device_emulator PRIVATE cxx_std_17)
+add_test(NAME device_emulator COMMAND test_device_emulator)
 add_executable(test_launcher_nav_layout test_launcher_nav_layout.cpp)
 target_include_directories(test_launcher_nav_layout PRIVATE ${CMAKE_SOURCE_DIR}/launcher)
 add_test(NAME launcher_nav_layout COMMAND test_launcher_nav_layout)
@@ -5856,6 +5865,11 @@ add_executable(test_editor_preview_framing test_editor_preview_framing.cpp)   # 
 target_include_directories(test_editor_preview_framing PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 target_link_libraries(test_editor_preview_framing PRIVATE okay::engine)
 add_test(NAME editor_preview_framing COMMAND test_editor_preview_framing)
+# The device simulator's engine side (okay/Core/DeviceStatus.hpp, okay/Scene/SceneDeviceEvents.hpp): the status read by OkayScript through
+# the shared script table, the accelerometer through Input, and on_application_pause / on_low_memory / on_device_button reaching scripts.
+add_executable(test_device_events test_device_events.cpp)
+target_link_libraries(test_device_events PRIVATE okay::engine)
+add_test(NAME device_events COMMAND test_device_events)
 
 # OkayLive round 1 (module:stream, docs/engine/okaylive_plan.md): the event model, the simulator, the command parser,
 # cooldowns and moderation, the viewer table, the hub, and a 100k-message stress run. Pure logic: built from the stream

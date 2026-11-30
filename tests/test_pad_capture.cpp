@@ -163,14 +163,16 @@ void Recorder() {
     rec.Frame(3, 50, slots);
     CHECK(rec.Capture().events.size() == 3);
     CHECK(rec.Capture().events.back().sample.buttons == 1 && rec.Capture().events.back().sample.axis[0] == 20000);
+    a.Held(pf::GamepadButton::B) = true;
     rec.Frame(2, 40, slots);                    // a frame and time going backwards are raised, so the file stays readable
+    CHECK(rec.Capture().events.size() == 4 && rec.Capture().events.back().frame == 3 && rec.Capture().events.back().ms == 50);
     IdentityPad b; b.who.instance = 8; b.who.label = "Other pad";
     slots[0] = &b;                              // a different pad in the same slot: d, then c and s
     rec.Frame(4, 66, slots);
-    CHECK(rec.Capture().events.size() == 6);
+    CHECK(rec.Capture().events.size() == 7);
     slots[0] = nullptr;
     rec.Frame(5, 83, slots);                    // unplugged
-    CHECK(rec.Capture().events.size() == 7 && rec.Capture().events.back().type == PadCaptureEventType::Disconnect);
+    CHECK(rec.Capture().events.size() == 8 && rec.Capture().events.back().type == PadCaptureEventType::Disconnect);
     rec.End(6, 100);
     const std::string text = rec.Capture().Write();
     CHECK(text.find("SECRET") == std::string::npos);   // never the serial
@@ -178,8 +180,8 @@ void Recorder() {
     PadCapture back;
     std::string err;
     CHECK(PadCapture::Parse(text, back, &err));
-    CHECK(back.events.size() == 7 && back.endFrame == 6 && back.seed == 42);
-    if (back.events.size() == 7) CHECK(back.events[3].frame == 3);   // the backwards frame was written as frame 3
+    CHECK(back.events.size() == 8 && back.endFrame == 6 && back.seed == 42);
+    if (back.events.size() == 8) CHECK(back.events[3].frame == 3 && back.events[3].sample.buttons == 3);   // the backwards frame was written as frame 3
 }
 
 void Replay() {

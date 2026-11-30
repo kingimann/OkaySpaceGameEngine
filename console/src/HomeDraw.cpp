@@ -239,7 +239,7 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
     for (int t = 0; t < (int)lo.tabs.size(); ++t) {
         const L::Rect r = Off(lo.tabs[(std::size_t)t], o);
         const bool cur = t == (int)sec;
-        const bool focus = cur && m.CurrentRow() == Row::Tabs && !overlayOpen;
+        const bool focus = cur && m.CurrentRow() == Row::Tabs && !overlayOpen && !m.ExitFocused();   // (the Exit button has it instead)
         if (cur) dl->AddRectFilled(P(r), Q(r), okaytheme::OnColorU32(0.16f), r.h * 0.5f);
         if (focus) Ring(dl, r, std::round(3 * s.u), r.h * 0.5f, std::max(2.0f, std::round(3 * s.u)), acc);
         const float tw = pen.Width(SectionName((Section)t), s.tabPx);

@@ -92,6 +92,8 @@ bool AppendNote(const fs::path& file, const Note& n) {
     for (std::string* s : {&kind, &arg, &extra})
         for (char& c : *s) if (c == ' ' || c == '\n' || c == '\r' || c == '\t') c = '_';
     if (kind.empty()) return false;
+    std::error_code ec;
+    if (file.has_parent_path() && !fs::is_directory(file.parent_path(), ec)) return false;   // a note never makes folders
     const std::string line = kind + " " + arg + " " + std::to_string(n.when) + (extra.empty() ? std::string() : " " + extra) + "\n";
     return okayfile::RewriteLocked(file, [&](std::string& text) {
         if (!text.empty() && text.back() != '\n') text += '\n';

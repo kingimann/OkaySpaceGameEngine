@@ -467,6 +467,13 @@ inline bool is_directory(const path &p) {
     error_code ec;
     return status(p, ec).type() == file_type::directory;
 }
+// [fs.op.is.symlink]: the link itself, not what it names (symlink_status).
+inline bool is_symlink(file_status s) { return s.type() == file_type::symlink; }
+inline bool is_symlink(const path &p, error_code &ec) { return symlink_status(p, ec).type() == file_type::symlink; }
+inline bool is_symlink(const path &p) {
+    error_code ec;
+    return symlink_status(p, ec).type() == file_type::symlink;
+}
 inline bool is_empty(const path &p, error_code &ec);
 inline unsigned long file_size(const path &p, error_code &ec) {
     __stat st;
@@ -744,6 +751,8 @@ public:
     bool is_directory() const { return filesystem::is_directory(__p); }
     bool is_regular_file(error_code &ec) const { return filesystem::is_regular_file(__p, ec); }
     bool is_directory(error_code &ec) const { return filesystem::is_directory(__p, ec); }
+    bool is_symlink() const { return filesystem::is_symlink(__p); }  // [fs.dir.entry.obs]
+    bool is_symlink(error_code &ec) const { return filesystem::is_symlink(__p, ec); }
     unsigned long file_size() const { return filesystem::file_size(__p); }
     unsigned long file_size(error_code &ec) const { return filesystem::file_size(__p, ec); }
     file_time_type last_write_time() const { return filesystem::last_write_time(__p); }

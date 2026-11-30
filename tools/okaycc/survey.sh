@@ -62,8 +62,23 @@ one() {
   if [[ $rc != 0 && -z "$err" ]]; then err="exit $rc (timeout or crash)"; fi
   if [[ -z "$err" ]]; then echo "OK|$f"; else echo "ERR|$f|$err"; fi
 }
-export -f one; export CC INC CPU MEM S; export ENGINC_S="${ENGINC[*]}"
-find engine/src -name '*.cpp' | sort | xargs -P "$JOBS" -I{} bash -c 'ENGINC=($ENGINC_S); one "$1"' _ {} | sort -t'|' -k2,2 > "$OUT"
+# The files CMake also gives shared/ (set_source_files_properties(.. INCLUDE_DIRECTORIES
+# ${CMAKE_CURRENT_SOURCE_DIR}/../shared) in engine/CMakeLists.txt: OfficialGame.hpp, EmbeddedFonts.hpp).
+SHARED_FILES=$(python3 - "$ROOT/engine/CMakeLists.txt" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+for m in re.finditer(r'set_source_files_properties\(([^)]*?)PROPERTIES\s+INCLUDE_DIRECTORIES\s+\$\{CMAKE_CURRENT_SOURCE_DIR\}/\.\./shared\)', text, re.S):
+    for f in m.group(1).split():
+        if f.endswith('.cpp'): print('engine/' + f)
+PY
+)
+one_shared() {
+  local f=$1
+  if grep -qxF "$f" <<< "$SHARED_FILES"; then ENGINC+=(-I shared); fi
+  one "$f"
+}
+export -f one one_shared; export CC INC CPU MEM S SHARED_FILES; export ENGINC_S="${ENGINC[*]}"
+find engine/src -name '*.cpp' | sort | xargs -P "$JOBS" -I{} bash -c 'ENGINC=($ENGINC_S); one_shared "$1"' _ {} | sort -t'|' -k2,2 > "$OUT"
 echo "total $(wc -l < "$OUT") ok $(grep -c '^OK' "$OUT")"
 echo "first missing headers:"
 grep '^ERR' "$OUT" | grep -o 'cannot find header "[^"]*"' | sort | uniq -c | sort -rn | head -15

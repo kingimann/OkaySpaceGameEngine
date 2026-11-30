@@ -101,6 +101,7 @@ DWORD CopyOut(const std::u16string& text, char16_t* buffer, DWORD size) {
 }
 DWORD WINAPI GetWindowsDirectoryW(char16_t* buffer, DWORD size) { return CopyOut(u"C:\\windows", buffer, size); }
 DWORD WINAPI GetSystemWindowsDirectoryW(char16_t* buffer, DWORD size) { return CopyOut(u"C:\\windows", buffer, size); }
+DWORD WINAPI GetSystemDirectoryW(char16_t* buffer, DWORD size) { return CopyOut(u"C:\\windows\\system32", buffer, size); }
 
 // ---- the user's locale name: from LANG / LC_ALL ("de_DE.UTF-8" -> "de-DE"), en-US for the C locale ----
 std::string LocaleName() {
@@ -219,7 +220,7 @@ BOOL WINAPI ReadDirectoryChangesW(HANDLE dir, void*, DWORD, BOOL, DWORD, DWORD*,
 #define X(name) {"kernel32.dll", #name, reinterpret_cast<void*>(&name)}
 const Export kSystemExports[] = {
     X(IsDebuggerPresent), X(CheckRemoteDebuggerPresent), X(OutputDebugStringA), X(OutputDebugStringW),
-    X(GetConsoleMode), X(SetConsoleMode), X(GetWindowsDirectoryW), X(GetSystemWindowsDirectoryW),
+    X(GetConsoleMode), X(SetConsoleMode), X(GetWindowsDirectoryW), X(GetSystemWindowsDirectoryW), X(GetSystemDirectoryW),
     X(GetUserDefaultLocaleName), X(OpenProcess), X(GetProcessAffinityMask), X(SetProcessAffinityMask),
     X(GetSystemTimeAdjustment), X(SetSystemTime), X(VirtualLock), X(VirtualUnlock), X(GetOverlappedResult),
     X(CancelIoEx), X(ReadDirectoryChangesW),

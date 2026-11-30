@@ -789,6 +789,14 @@ BOOL WINAPI GetVolumeInformationW(const wchar* root, wchar* name, DWORD nameSize
 const char16_t kVolumeName[] = u"\\\\?\\Volume{6f6b6179-7769-6e72-756e-000000000001}\\";
 struct VolumeFind : KernelObject {};
 
+BOOL WINAPI GetVolumeNameForVolumeMountPointW(const wchar* mountPoint, wchar* buffer, DWORD size) {
+    if (!mountPoint || !buffer) return Fail(kErrorInvalidParameter);
+    const bool root = mountPoint[0] && mountPoint[1] == u':' && mountPoint[2] == u'\\' && !mountPoint[3];
+    if (!root) return Fail(kErrorInvalidParameter);
+    if (PutWide(kVolumeName, buffer, size) >= size) return Fail(206);
+    return 1;
+}
+
 HANDLE WINAPI FindFirstVolumeW(wchar* buffer, DWORD size) {
     if (!buffer || PutWide(kVolumeName, buffer, size) >= size) {
         SetLastErrorValue(kErrorInsufficientBuffer);  // ERROR_FILENAME_EXCED_RANGE on Windows; close enough to say why
@@ -803,6 +811,86 @@ BOOL WINAPI FindNextVolumeW(HANDLE h, wchar* /*buffer*/, DWORD /*size*/) {
 BOOL WINAPI FindVolumeClose(HANDLE h) {
     if (!HandleAs<VolumeFind>(h)) return Fail(kErrorInvalidHandle);
     return CloseHandleImpl(h) ? 1 : Fail(kErrorInvalidHandle);
+}
+
+// GetVolumePathNameW: the root of the volume a path is on. Every path is on the one volume, so the answer is the drive
+// of the full path, "Z:\" for a Linux path (round 6, for the engine's drive-kind check in Hardware.cpp).
+BOOL WINAPI GetVolumePathNameW(const wchar* name, wchar* buffer, DWORD size) {
+    if (!name || !*name || !buffer) return Fail(kErrorInvalidParameter);
+    const std::u16string full = WidePathFromLinux(AbsoluteLinuxPath(LinuxPathFromWide(name)));
+    std::u16string root = u"Z:\\";
+    if (name[0] && name[1] == u':') root[0] = name[0];
+    else if (full.size() >= 2 && full[1] == u':') root[0] = full[0];
+    if (size <= root.size()) return Fail(206);  // ERROR_FILENAME_EXCED_RANGE, as documented for a short buffer
+    PutWide(root, buffer, size);
+    return 1;
+}
+// GetDriveTypeW: DRIVE_FIXED (3) for the one volume's roots; DRIVE_NO_ROOT_DIR (1) for a path that is not a folder.
+uint32_t WINAPI GetDriveTypeW(const wchar* root) {
+    if (!root) return 3;
+    const std::string path = LinuxPathFromWide(root);
+    struct stat st;
+    return (stat(path.empty() ? "/" : path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) ? 3 : 1;
+}
+uint32_t WINAPI GetDriveTypeA(const char* root) {
+    if (!root) return 3;
+    const std::u16string w = Utf8ToUtf16(root);
+    return GetDriveTypeW(w.c_str());
+}
+// GetVolumeNameForVolumeMountPointW: a drive root ("X:\", the trailing backslash is required) gives the one volume's
+// GUID path; anything else ERROR_INVALID_PARAMETER. Opening that GUID path as a device is not possible here, so a
+// program asking the disk for its bus type (IOCTL_STORAGE_QUERY_PROPERTY) gets a failed CreateFileW.
+BOOL WINAPI GetVolumeNameForVolumeMountPointW(const wchar* mountPoint, wchar* buffer, DWORD size);
+// DeviceIoControl: no handle here is a device, so every control code fails with ERROR_INVALID_FUNCTION (1).
+BOOL WINAPI DeviceIoControl(HANDLE h, DWORD /*code*/, void* /*in*/, DWORD /*inSize*/, void* /*out*/, DWORD /*outSize*/,
+                            DWORD* returned, void* /*overlapped*/) {
+    if (returned) *returned = 0;
+    if (!h || h == kInvalidHandle) return Fail(kErrorInvalidHandle);
+    return Fail(1);
+}
+// GetLongPathNameW: Linux names have no short 8.3 forms, so the long form of an existing path is the path itself.
+DWORD WINAPI GetLongPathNameW(const wchar* name, wchar* buffer, DWORD size) {
+    if (!name) { SetLastErrorValue(kErrorInvalidParameter); return 0; }
+    struct stat st;
+    if (stat(LinuxPathFromWide(name).c_str(), &st) != 0) { FailErrno(); return 0; }
+    return PutWide(std::u16string(name), buffer, size);
+}
+// GetTempFileNameW: dir\ + up to three characters of the prefix + the number in hexadecimal + ".TMP". With unique 0 a
+// number is chosen from the time and the file is made (CREATE_NEW: the next number when one exists); otherwise the
+// name is only built. Returns the number used, 0 on failure.
+uint32_t WINAPI GetTempFileNameW(const wchar* dir, const wchar* prefix, uint32_t unique, wchar* out) {
+    if (!dir || !out) { SetLastErrorValue(kErrorInvalidParameter); return 0; }
+    std::u16string base(dir);
+    if (!base.empty() && base.back() != u'\\' && base.back() != u'/') base += u'\\';
+    if (prefix) for (int i = 0; i < 3 && prefix[i]; ++i) base += prefix[i];
+    auto nameFor = [&](uint32_t n) {
+        char hex[16];
+        std::snprintf(hex, sizeof(hex), "%X.TMP", n & 0xFFFFu);
+        std::u16string w = base;
+        for (const char* c = hex; *c; ++c) w += static_cast<char16_t>(*c);
+        return w;
+    };
+    if (unique != 0) {
+        const std::u16string w = nameFor(unique);
+        if (w.size() >= 260) { SetLastErrorValue(206); return 0; }
+        std::memcpy(out, w.c_str(), (w.size() + 1) * 2);
+        return unique & 0xFFFFu;
+    }
+    uint32_t n = static_cast<uint32_t>(time(nullptr) ^ getpid()) & 0xFFFFu;
+    for (int tries = 0; tries < 0x10000; ++tries, n = (n + 1) & 0xFFFFu) {
+        if (n == 0) continue;
+        const std::u16string w = nameFor(n);
+        if (w.size() >= 260) { SetLastErrorValue(206); return 0; }
+        const int fd = open(LinuxPathFromWide(w.c_str()).c_str(), O_CREAT | O_EXCL | O_WRONLY, 0644);
+        if (fd >= 0) {
+            close(fd);
+            std::memcpy(out, w.c_str(), (w.size() + 1) * 2);
+            return n;
+        }
+        if (errno != EEXIST) { FailErrno(); return 0; }
+    }
+    SetLastErrorValue(kErrorFileExists);
+    return 0;
 }
 
 // FindFirstFileW / FindNextFileW / FindClose: WIN32_FIND_DATAW (592 bytes): attributes, three FILETIMEs, size
@@ -1273,7 +1361,10 @@ const Export kFiles[] = {
     X("RemoveDirectoryW", &RemoveDirectoryW), X("GetFullPathNameW", &GetFullPathNameW),
     X("GetTempPathW", &GetTempPathW), X("GetCurrentDirectoryW", &GetCurrentDirectoryW),
     X("SetCurrentDirectoryW", &SetCurrentDirectoryW), X("GetDiskFreeSpaceExW", &GetDiskFreeSpaceExW),
-    X("GetVolumeInformationW", &GetVolumeInformationW), X("FindFirstVolumeW", &FindFirstVolumeW),
+    X("GetVolumeInformationW", &GetVolumeInformationW), X("GetVolumePathNameW", &GetVolumePathNameW),
+    X("GetDriveTypeW", &GetDriveTypeW), X("GetDriveTypeA", &GetDriveTypeA),
+    X("GetVolumeNameForVolumeMountPointW", &GetVolumeNameForVolumeMountPointW), X("DeviceIoControl", &DeviceIoControl),
+    X("GetLongPathNameW", &GetLongPathNameW), X("GetTempFileNameW", &GetTempFileNameW), X("FindFirstVolumeW", &FindFirstVolumeW),
     X("FindNextVolumeW", &FindNextVolumeW), X("FindVolumeClose", &FindVolumeClose),
     X("FindFirstFileW", &FindFirstFileW), X("FindNextFileW", &FindNextFileW), X("FindClose", &FindClose),
     X("MultiByteToWideChar", &MultiByteToWideChar), X("WideCharToMultiByte", &WideCharToMultiByte),

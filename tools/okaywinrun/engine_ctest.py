@@ -2,7 +2,9 @@
 """Runs the engine's Windows unit tests (a MinGW CMake build) under okay-winrun and, when given, under Wine, and
 compares them: a developer check of okay-winrun (docs/platform/okay_winrun.md, "Engine unit tests").
 
-Usage: engine_ctest.py BUILD_DIR OKAY_WINRUN [--wine WINE] [--only REGEX] [--skip REGEX] [--keep] [--out FILE]
+Usage: engine_ctest.py BUILD_DIR OKAY_WINRUN [--wine WINE] [--only REGEX] [--skip REGEX] [--from N] [--count N]
+                      [--skip-listed TSV] [--keep]
+                      [--out FILE]
 
 BUILD_DIR is a MinGW cross build of the engine with OKAY_BUILD_TESTS=ON (see the doc for the cmake line). The test
 list comes from its CTestTestfile.cmake files (the test name, the program, its arguments, WORKING_DIRECTORY and
@@ -30,7 +32,8 @@ def cmake_args(text):
 
 def read_tests(build):
     tests, props = [], {}
-    for dirpath, _, files in os.walk(build):
+    for dirpath, dirs, files in os.walk(build):
+        dirs.sort()  # the same order on every machine
         if "CTestTestfile.cmake" not in files or "_deps" in dirpath:
             continue
         for line in open(os.path.join(dirpath, "CTestTestfile.cmake"), encoding="utf-8", errors="replace"):
@@ -90,6 +93,9 @@ def main():
     ap.add_argument("--wine")
     ap.add_argument("--only")
     ap.add_argument("--skip")
+    ap.add_argument("--from", dest="first", type=int, default=1, help="start at the N-th test of the list (1 = the first)")
+    ap.add_argument("--skip-listed", help="leave out the tests named in the first column of this file (an earlier .tsv)")
+    ap.add_argument("--count", type=int, default=0, help="run at most N tests (0 = all)")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--out", default="engine_ctest.tsv")
@@ -103,6 +109,12 @@ def main():
         tests = [t for t in tests if re.search(a.only, t["name"])]
     if a.skip:
         tests = [t for t in tests if not re.search(a.skip, t["name"])]
+    if a.skip_listed:
+        done = {line.split("\t")[0].strip() for line in open(a.skip_listed, encoding="utf-8") if line.strip()}
+        tests = [t for t in tests if t["name"] not in done]
+    tests = tests[max(a.first, 1) - 1:]
+    if a.count > 0:
+        tests = tests[:a.count]
     os.makedirs(a.logs, exist_ok=True)
     by_exe = {}
     for t in tests:

@@ -3,6 +3,7 @@
 #include "AndroidBuildPage.hpp"
 #include "AndroidBuild.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -119,8 +120,24 @@ void Wrapped(const ImVec4& col, const std::string& text) {
     CheckRow(text.substr(0, 24).c_str());
 }
 
+// The same fields on a std::string (okay::mobile::Settings keeps strings).
+bool Field(const char* label, std::string& v, const char* hint, const char* tip) {
+    char buf[512];
+    std::snprintf(buf, sizeof buf, "%s", v.c_str());
+    if (!Field(label, buf, hint, tip)) return false;
+    v = buf;
+    return true;
+}
+bool PathField(const char* label, std::string& v, const char* hint, const char* tip) {
+    char buf[512];
+    std::snprintf(buf, sizeof buf, "%s", v.c_str());
+    if (!PathField(label, buf, hint, tip)) return false;
+    v = buf;
+    return true;
+}
+
 struct ApiLevel { int api; const char* name; };
-const ApiLevel kLevels[] = {{26, "Android 8.0"}, {27, "Android 8.1"}, {28, "Android 9"}, {29, "Android 10"}, {30, "Android 11"},
+const ApiLevel kLevels[] = {{24, "Android 7.0"}, {25, "Android 7.1"}, {26, "Android 8.0"}, {27, "Android 8.1"}, {28, "Android 9"}, {29, "Android 10"}, {30, "Android 11"},
                             {31, "Android 12"}, {32, "Android 12L"}, {33, "Android 13"}, {34, "Android 14"}, {35, "Android 15"}};
 bool ApiCombo(const char* label, int& v, const char* tip) {
     char preview[48];
@@ -187,7 +204,7 @@ void DrawAndroidPage(BuildWindowCtx& c) {
     // The label column: as wide as the longest label at this UI scale plus the column's gap; stacked when that is more than 40%
     // of the page (a large UI scale or a narrow window).
     {
-        static const char* kLabels[] = {"Package id", "Version code", "Lowest Android", "Target Android", "Orientation", "All permissions",
+        static const char* kLabels[] = {"Package id", "Version code", "Version name", "Lowest Android", "Target Android", "Orientation", "Icon (PNG)", "Extra permissions",
                                         "Keystore file", "Key alias", "Store password from", "Key password from", "Android SDK folder", "Device"};
         float longest = 0.0f;
         for (const char* l : kLabels) longest = std::max(longest, ImGui::CalcTextSize(l).x);
@@ -197,16 +214,21 @@ void DrawAndroidPage(BuildWindowCtx& c) {
     }
     OkayUI::PushStyleVar(OkayUI::StyleVar_LabelColumn, s_col);
 
+    // The app's values are the project's mobile settings (Project Settings > Mobile shows the same ones): one set, saved with the
+    // project. Only the ABIs, the extra permissions, the SDK folder and the device are Build Settings of this page.
+    static okay::mobile::Settings s_noProject;   // a window with no project (tests): edits go nowhere
+    okay::mobile::Settings& m = c.mobile ? *c.mobile : s_noProject;
+    bool mch = false;
     Header("The app");
-    Field("Package id##and", b.bundleId, "com.studio.game",
-          "The app's unique name on the phone and in Google Play (the Player page's Identifier). Letters, digits and underscores, in two or more parts.");
-    const std::string pidProblem = oa::CheckPackageId(b.bundleId);
-    if (!pidProblem.empty()) {
-        Wrapped(kBad, pidProblem);
-        if (ImGui::SmallButton("Make one from the name")) std::snprintf(b.bundleId, sizeof b.bundleId, "%s", andr::SuggestPackageId(b.company, product).c_str());
-        CheckRow("Make one from the name");
+    mch |= Field("Package id##and", m.android.packageId, andr::EffectivePackageId(b, okay::mobile::Settings(), product).c_str(),
+                 "The app's unique name on the phone and in Google Play. Letters, digits and underscores, in two or more parts.\n"
+                 "Empty: the Player page's Identifier, or one made from the company and the game's name.");
+    const oa::AppSettings app = andr::AppSettingsFrom(b, m, product);
+    {   // the package id the APK will really get, when it is not the one typed
+        const std::string pidProblem = oa::CheckPackageId(app.packageId);
+        if (!pidProblem.empty()) Wrapped(kBad, pidProblem);
+        if (m.android.packageId.empty()) Wrapped(ImGui::GetStyle().Colors[ImGuiCol_TextDisabled], "The APK gets " + app.packageId + ".");
     }
-    const oa::AppSettings app = andr::AppSettingsFrom(b, product);
     // The number field draws its label after its steppers (Dear ImGui's look), so the column label is drawn here and the field is
     // given a hidden one (OkayUI's composite-row recipe: LabelColumnWidth, AlignTextToFramePadding, Text, SameLine).
     if (s_stacked) Labelled("Version code");
@@ -217,31 +239,51 @@ void DrawAndroidPage(BuildWindowCtx& c) {
         ImGui::SameLine(col);
     }
     ImGui::SetNextItemWidth(-1.0f);
-    ImGui::InputInt("##andvercode", &b.androidVersionCode);
-    b.androidVersionCode = std::max(0, std::min(oa::kMaxVersionCode, b.androidVersionCode));
-    Tip("A whole number that must grow with every release you upload. 0 works it out from the version: 1.2.3 becomes 10203.");
+    if (ImGui::InputInt("##andvercode", &m.android.versionCode)) mch = true;
+    m.android.versionCode = std::max(1, std::min(oa::kMaxVersionCode, m.android.versionCode));
+    Tip("A whole number that must grow with every release you upload to a store.");
     CheckRow("Version code");
-    Wrapped(ImGui::GetStyle().Colors[ImGuiCol_TextDisabled], "Version " + app.versionName + " (from the Player page); the APK gets version code " +
-                                                              std::to_string(oa::EffectiveVersionCode(app)) + ".");
-    ApiCombo("Lowest Android", b.androidMinSdk, "Phones older than this cannot install the game. API 26 (Android 8.0) is the lowest the engine supports.");
-    ApiCombo("Target Android", b.androidTargetSdk, "The Android version the game is made for. Google Play asks for a recent one.");
+    mch |= Field("Version name##and", m.android.versionName, (std::string(b.version[0] ? b.version : "1.0.0") + " (the project version)").c_str(),
+                 "What players see in the store and in the phone's settings. Empty: the Player page's version.");
+    mch |= ApiCombo("Lowest Android", m.android.minSdk, "Phones older than this cannot install the game. The engine itself needs API 26 (Android 8.0): a lower value is raised to 26 in the APK.");
+    mch |= ApiCombo("Target Android", m.android.targetSdk, "The Android version the game is made for. Google Play asks for a recent one.");
     {
-        static const char* names[] = {"Follows the phone", "Landscape", "Portrait", "Landscape (both ways)", "Portrait (both ways)"};
-        b.androidOrientation = std::max(0, std::min(4, b.androidOrientation));
+        struct Choice { const char* name; std::uint32_t mask; };
+        namespace mo = okay::mobile;
+        static const Choice kChoices[] = {{"Follows the phone", mo::kOrientSensor}, {"Portrait", mo::kOrientPortrait}, {"Landscape", mo::kOrientLandscapeLeft},
+                                          {"Landscape (both ways)", mo::kOrientLandscape}, {"Portrait (both ways)", mo::kOrientPortrait | mo::kOrientPortraitUpsideDown},
+                                          {"Any way at all", mo::kOrientAll}};
+        int cur = -1;
+        for (int i = 0; i < 6; ++i) if (kChoices[i].mask == (m.orientations & mo::kOrientAll)) cur = i;
+        const std::string preview = cur >= 0 ? kChoices[cur].name : mo::OrientationMaskText(m.orientations);
         ImGui::SetNextItemWidth(-1.0f);
-        ImGui::Combo(Labelled("Orientation"), &b.androidOrientation, names, 5);
-        Tip("How the screen is held. \"Both ways\" lets the phone turn the picture when it is turned upside down.");
-        CheckFits("Orientation", names[b.androidOrientation]);
+        const bool open = ImGui::BeginCombo(Labelled("Orientation"), preview.c_str());
+        if (!open) { Tip("How the screen may be held (the project's orientation list, Project Settings > Mobile)."); CheckFits("Orientation", preview.c_str()); }
+        if (open) {
+            for (int i = 0; i < 6; ++i) if (ImGui::Selectable(kChoices[i].name, i == cur)) { m.orientations = kChoices[i].mask; mch = true; }
+            ImGui::EndCombo();
+        }
     }
-    if (b.icon[0]) PathLine(ImGui::GetStyle().Colors[ImGuiCol_TextDisabled], "Icon: ", b.icon, " (the Player page's Icon)");
-    else Wrapped(ImGui::GetStyle().Colors[ImGuiCol_TextDisabled], "Icon: none (set one on the Player page)");
+    mch |= PathField("Icon (PNG)##and", m.android.icon, b.icon[0] ? "the Player page's icon" : "none",
+                     "A square PNG, at least 512 x 512. Empty: the Player page's icon.");
 
     Header("Permissions");
-    PermissionBox(b, "VIBRATE", "Lets the game vibrate the phone.");
-    PermissionBox(b, "INTERNET", "Needed for online play, leaderboards and downloads.");
-    PermissionBox(b, "ACCESS_NETWORK_STATE", "Lets the game see whether it is on Wi-Fi or mobile data.");
-    Field("All permissions##andperm", b.androidPermissions, "VIBRATE;INTERNET",
-          "Every permission the app asks for, separated by ';'. Short names (CAMERA) or full ones (android.permission.CAMERA).");
+    for (int i = 0; i < (int)okay::mobile::Permission::Count; ++i) {   // the runtime permissions the game asks for (the project's list)
+        const okay::mobile::Permission pm = (okay::mobile::Permission)i;
+        bool on = m.Requests(pm);
+        std::string label = okay::mobile::PermissionName(pm);
+        if (!label.empty()) label[0] = (char)std::toupper((unsigned char)label[0]);
+        if (Tick(label.c_str(), &on)) { m.SetRequest(pm, on); mch = true; }
+        std::string tip = "The game asks the player for this while it runs. In the manifest:";
+        for (const std::string& n : okay::mobile::AndroidManifestPermissions(pm)) tip += " " + n;
+        Tip(tip.c_str());
+        CheckRow(label.c_str());
+    }
+    PermissionBox(b, "VIBRATE", "Lets the game vibrate the phone (granted at install).");
+    PermissionBox(b, "INTERNET", "Needed for online play, leaderboards and downloads (granted at install).");
+    PermissionBox(b, "ACCESS_NETWORK_STATE", "Lets the game see whether it is on Wi-Fi or mobile data (granted at install).");
+    Field("Extra permissions##andperm", b.androidPermissions, "VIBRATE;INTERNET",
+          "Install-time permissions the manifest also lists, separated by ';'. Short names (WAKE_LOCK) or full ones (android.permission.WAKE_LOCK).");
 
     Header("Devices");
     Tick("Phones and tablets", &b.androidArm64);
@@ -253,21 +295,28 @@ void DrawAndroidPage(BuildWindowCtx& c) {
 
     Header("Signing");
     {
-        int mode = b.androidRelease ? 1 : 0;
+        static std::string s_lastKeystore;   // switching to the debug key and back keeps the path typed this session
+        int mode = andr::ReleaseSigning(m) ? 1 : 0;
+        const int was = mode;
         ImGui::RadioButton("Debug key (for testing)", &mode, 0);
         ImGui::RadioButton("My release key", &mode, 1);
-        b.androidRelease = mode == 1;
+        if (mode != was) {
+            mch = true;
+            if (mode == 0) { s_lastKeystore = m.android.keystorePath; m.android.keystorePath.clear(); }
+            else m.android.keystorePath = s_lastKeystore.empty() ? std::string("upload.jks") : s_lastKeystore;
+        }
     }
-    if (b.androidRelease) {
-        PathField("Keystore file##and", b.androidKeystore, "C:/keys/upload.jks", "Your release keystore (.jks). Keep it safe: Google Play needs the same key for every update.");
-        Field("Key alias##and", b.androidKeyAlias, "upload", "The key's name inside the keystore.");
-        Field("Store password from##and", b.androidStorePassEnv, "OKAY_ANDROID_KEYSTORE_PASS", "The NAME of the environment variable that holds the keystore password.");
-        EnvLine(b.androidStorePassEnv);
-        Field("Key password from##and", b.androidKeyPassEnv, "empty: the store password", "The NAME of the environment variable that holds the key password.");
-        EnvLine(b.androidKeyPassEnv);
+    if (andr::ReleaseSigning(m)) {
+        mch |= PathField("Keystore file##and", m.android.keystorePath, "C:/keys/upload.jks", "Your release keystore (.jks). Keep it safe: Google Play needs the same key for every update.");
+        mch |= Field("Key alias##and", m.android.keyAlias, "upload", "The key's name inside the keystore.");
+        mch |= Field("Store password from##and", m.android.keystorePasswordEnv, "OKAY_ANDROID_KEYSTORE_PASSWORD", "The NAME of the environment variable that holds the keystore password.");
+        EnvLine(m.android.keystorePasswordEnv.c_str());
+        mch |= Field("Key password from##and", m.android.keyPasswordEnv, "empty: the store password", "The NAME of the environment variable that holds the key password.");
+        EnvLine(m.android.keyPasswordEnv.c_str());
     } else {
         PathLine(ImGui::GetStyle().Colors[ImGuiCol_TextDisabled], "Debug keystore: ", oa::DefaultDebugKeystore(home.empty() ? "~" : home), " (made once)");
     }
+    if (mch && c.mobileChanged) c.mobileChanged();
 
     Header("Android tools");
     if (tools.Ready()) PathLine(kGood, "Ready: ", tools.root, "");
@@ -315,7 +364,7 @@ void DrawAndroidPage(BuildWindowCtx& c) {
         CheckRow("Find devices");
         if (s_devicesListed && s_devices.empty()) Wrapped(kWarn, "No device found. Plug a phone in with USB debugging on, or start an emulator.");
     }
-    const std::vector<std::string> problems = andr::SettingsProblems(b, product, home, [](const char* n) { return std::getenv(n); },
+    const std::vector<std::string> problems = andr::SettingsProblems(b, m, product, home, [](const char* n) { return std::getenv(n); },
                                                                      [](const std::string& p) { FILE* f = std::fopen(p.c_str(), "rb"); if (f) std::fclose(f); return f != nullptr; });
     bool haveLib = !andr::EngineSource().empty();
     if (!haveLib) {

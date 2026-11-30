@@ -779,7 +779,8 @@ std::string ExportForPlatform(EditorState& ed, const std::string& outDirAsTyped,
         return "Failed to write game.okayscene.";
     { std::ofstream cf((data / "game.okayconfig").string());
       cf << "title=" << gameName << "\ncompany=" << opt.company << "\nversion=" << opt.version
-         << "\nwidth=" << opt.width << "\nheight=" << opt.height << "\nstartup=game.okayscene\n"; }
+         << "\nwidth=" << opt.width << "\nheight=" << opt.height << "\nstartup=game.okayscene\n";
+      if (target == 2) cf << MobileConfigLines(); }   // Android: Project Settings > Mobile for the player (orientations, safe area, power, permission texts)
 
     int copied = 0, missing = 0;
     std::set<std::string> seen;

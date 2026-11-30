@@ -7,9 +7,8 @@
 // of the application id rules (Configure the app module: "at least two segments, each starting with a letter, only
 // letters, digits and underscores") and of versionCode (a positive integer, at most 2100000000).
 //
-// TODO(mobile-core): the shared mobile project settings (package id, version, SDK levels, permissions, signing) land in
-// the engine from the claude/mobile-1 work; when they do, AppSettingsFrom(<that struct>) fills this one, and the Build
-// window reads the project's values instead of its own copy.
+// The project's values come from okay::mobile::Settings (okay/Platform/MobileSettings.hpp, Project Settings > Mobile);
+// editor/AndroidBuildModel.hpp's AppSettingsFrom fills this struct from them. This struct is only what the manifest writer needs.
 #include "okay/Core/StringUtil.hpp"
 #include <cstdint>
 #include <string>
@@ -17,7 +16,7 @@
 
 namespace okay::android {
 
-enum class Orientation { Any, Landscape, Portrait, SensorLandscape, SensorPortrait };
+enum class Orientation { Any, Landscape, Portrait, SensorLandscape, SensorPortrait, ReverseLandscape, ReversePortrait, FullSensor, Sensor };
 
 inline const char* OrientationName(Orientation o) {   // the android:screenOrientation value
     switch (o) {
@@ -25,6 +24,10 @@ inline const char* OrientationName(Orientation o) {   // the android:screenOrien
     case Orientation::Portrait: return "portrait";
     case Orientation::SensorLandscape: return "sensorLandscape";
     case Orientation::SensorPortrait: return "sensorPortrait";
+    case Orientation::ReverseLandscape: return "reverseLandscape";
+    case Orientation::ReversePortrait: return "reversePortrait";
+    case Orientation::FullSensor: return "fullSensor";
+    case Orientation::Sensor: return "sensor";
     default: return "unspecified";
     }
 }
@@ -34,8 +37,15 @@ inline bool ParseOrientation(const std::string& s, Orientation& o) {
     if (s == "portrait") { o = Orientation::Portrait; return true; }
     if (s == "sensorLandscape" || s == "sensor-landscape") { o = Orientation::SensorLandscape; return true; }
     if (s == "sensorPortrait" || s == "sensor-portrait") { o = Orientation::SensorPortrait; return true; }
+    if (s == "reverseLandscape") { o = Orientation::ReverseLandscape; return true; }
+    if (s == "reversePortrait") { o = Orientation::ReversePortrait; return true; }
+    if (s == "fullSensor") { o = Orientation::FullSensor; return true; }
+    if (s == "sensor") { o = Orientation::Sensor; return true; }
     return false;
 }
+
+/// The lowest API level the engine runs on: AAudio and the NDK's libaaudio came with Android 8.0 (API 26).
+constexpr int kEngineMinSdk = 26;
 
 struct AppSettings {
     std::string packageId = "com.example.game";   // the application id
@@ -113,7 +123,7 @@ inline std::vector<std::string> CheckSettings(const AppSettings& s) {
     if (!pid.empty()) out.push_back(pid);
     if (s.label.empty()) out.push_back("the app name is empty");
     if (s.versionCode < 0 || s.versionCode > kMaxVersionCode) out.push_back("the version code must be between 1 and 2100000000");
-    if (s.minSdk < 26) out.push_back("the lowest Android version must be API 26 (Android 8.0) or later: the engine needs AAudio and OpenGL ES 3");
+    if (s.minSdk < kEngineMinSdk) out.push_back("the lowest Android version must be API 26 (Android 8.0) or later: the engine needs AAudio and OpenGL ES 3");
     if (s.targetSdk < s.minSdk) out.push_back("the target Android version is lower than the lowest one");
     if (s.libName.empty()) out.push_back("the native library name is empty");
     for (const std::string& p : s.permissions)

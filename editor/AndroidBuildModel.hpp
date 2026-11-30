@@ -2,14 +2,17 @@
 // Build Settings > Android: the decisions, with no UI and no editor globals (tests/test_build_settings.cpp runs them).
 // The page (AndroidBuildPage.cpp) draws them; the build (AndroidBuild.cpp) runs platform/android's plan.
 //
-//   settings   the project's BuildSettings -> the app settings, signing and ABIs platform/android wants
+//   settings   the project's okay::mobile::Settings (Project Settings > Mobile: package id, versions, API levels, icon, orientations,
+//              runtime permissions, signing) plus the Android build choices in BuildSettings (ABIs, extra permissions, SDK folder,
+//              device) -> the app settings, signing and ABIs platform/android wants
 //   tools      where the Android SDK is (the project's folder, ANDROID_SDK_ROOT, ANDROID_HOME, the download cache) and what is missing
 //   buttons    whether Build / Build and Run / Debug can be pressed, and why not (in plain words)
 //   download   the "Get the Android tools" command (tools/get_android_sdk.sh, or .ps1 on Windows)
-// TODO(mobile-core): the shared mobile project settings (claude/mobile-1) have not landed; until they do, the Android values
-// live in BuildSettings (android* fields, ProjectState.hpp), with the package id, version and icon from the Player page.
 #include "ProjectState.hpp"
+#include "okay/Platform/MobileSettings.hpp"
 #include "../platform/android/AndroidPackage.hpp"
+#include <algorithm>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -32,49 +35,19 @@ inline std::vector<std::string> PermissionList(const char* text) {
     return out;
 }
 
-inline oa::Orientation OrientationFrom(int v) {
-    switch (v) {
-    case 1: return oa::Orientation::Landscape;
-    case 2: return oa::Orientation::Portrait;
-    case 3: return oa::Orientation::SensorLandscape;
-    case 4: return oa::Orientation::SensorPortrait;
-    default: return oa::Orientation::Any;
-    }
-}
-
-inline oa::AppSettings AppSettingsFrom(const BuildSettings& b, const std::string& productName) {
-    oa::AppSettings a;
-    a.packageId = b.bundleId;
-    a.label = productName.empty() ? "OkaySpace Game" : productName;
-    a.versionName = b.version[0] ? b.version : "1.0.0";
-    a.versionCode = b.androidVersionCode;
-    a.minSdk = b.androidMinSdk;
-    a.targetSdk = b.androidTargetSdk;
-    a.orientation = OrientationFrom(b.androidOrientation);
-    a.permissions = PermissionList(b.androidPermissions);
-    a.debuggable = b.developmentBuild;   // a development build can have a debugger attached (run-as needs it)
-    return a;
-}
-
-inline oa::SigningConfig SigningFrom(const BuildSettings& b, const std::string& home) {
-    oa::SigningConfig s;
-    s.release = b.androidRelease;
-    if (s.release) {
-        s.keystorePath = b.androidKeystore;
-        s.keyAlias = b.androidKeyAlias;
-        s.storePassEnv = b.androidStorePassEnv;
-        s.keyPassEnv = b.androidKeyPassEnv;
-    } else {
-        s.keystorePath = oa::DefaultDebugKeystore(home);
-    }
-    return s;
-}
-
-inline std::vector<oa::Abi> AbisFrom(const BuildSettings& b) {
-    std::vector<oa::Abi> v;
-    if (b.androidArm64) v.push_back(oa::Abi::Arm64);
-    if (b.androidX86_64) v.push_back(oa::Abi::X86_64);
-    return v;
+/// The project's orientation allow-list (okay::mobile::OrientationBits) as android:screenOrientation.
+inline oa::Orientation OrientationFrom(std::uint32_t mask) {
+    namespace m = okay::mobile;
+    mask &= m::kOrientAll;
+    if (mask == m::kOrientPortrait) return oa::Orientation::Portrait;
+    if (mask == m::kOrientLandscapeLeft) return oa::Orientation::Landscape;
+    if (mask == m::kOrientLandscapeRight) return oa::Orientation::ReverseLandscape;
+    if (mask == m::kOrientPortraitUpsideDown) return oa::Orientation::ReversePortrait;
+    if (mask == m::kOrientLandscape) return oa::Orientation::SensorLandscape;
+    if (mask == (m::kOrientPortrait | m::kOrientPortraitUpsideDown)) return oa::Orientation::SensorPortrait;
+    if (mask == m::kOrientAll) return oa::Orientation::FullSensor;
+    if (mask == m::kOrientSensor) return oa::Orientation::Sensor;
+    return oa::Orientation::Any;   // another mix: the game narrows it at run time (mobile::SetAllowedOrientations)
 }
 
 /// A valid package id from the company and the game's name: "com.<company>.<game>", lower case, only letters, digits and
@@ -92,6 +65,58 @@ inline std::string SuggestPackageId(const std::string& company, const std::strin
         return o.empty() ? std::string(fallback) : o;
     };
     return "com." + part(company, "studio") + "." + part(product, "game");
+}
+
+/// The package id the APK gets: the project's (mobile.android.packageId); when that is empty, the Player page's Identifier if
+/// it is a valid Android id, else one made from the company and the game's name (what MobileSettings.hpp promises for "").
+inline std::string EffectivePackageId(const BuildSettings& b, const okay::mobile::Settings& m, const std::string& productName) {
+    if (!m.android.packageId.empty()) return m.android.packageId;
+    if (oa::CheckPackageId(b.bundleId).empty()) return b.bundleId;
+    return SuggestPackageId(b.company, productName);
+}
+
+inline oa::AppSettings AppSettingsFrom(const BuildSettings& b, const okay::mobile::Settings& m, const std::string& productName) {
+    oa::AppSettings a;
+    a.packageId = EffectivePackageId(b, m, productName);
+    a.label = productName.empty() ? "OkaySpace Game" : productName;
+    a.versionName = !m.android.versionName.empty() ? m.android.versionName : (b.version[0] ? b.version : "1.0.0");
+    a.versionCode = m.android.versionCode;
+    a.minSdk = std::max(m.android.minSdk, oa::kEngineMinSdk);   // the engine needs API 26 (AAudio); a lower project value is raised
+    a.targetSdk = std::max(m.android.targetSdk, a.minSdk);
+    a.orientation = OrientationFrom(m.orientations);
+    for (int i = 0; i < (int)okay::mobile::Permission::Count; ++i)
+        if (m.Requests((okay::mobile::Permission)i))
+            for (const std::string& p : okay::mobile::AndroidManifestPermissions((okay::mobile::Permission)i)) a.permissions.push_back(p);
+    for (const std::string& p : PermissionList(b.androidPermissions)) a.permissions.push_back(p);   // the install-time extras
+    a.debuggable = b.developmentBuild;   // a development build can have a debugger attached (run-as needs it)
+    return a;
+}
+
+/// Release signing when the project names a keystore (MobileSettings: "" = a debug build signed with the debug key).
+inline bool ReleaseSigning(const okay::mobile::Settings& m) { return !m.android.keystorePath.empty(); }
+
+inline oa::SigningConfig SigningFrom(const okay::mobile::Settings& m, const std::string& home) {
+    oa::SigningConfig s;
+    s.release = ReleaseSigning(m);
+    if (s.release) {
+        s.keystorePath = m.android.keystorePath;
+        s.keyAlias = m.android.keyAlias;
+        s.storePassEnv = m.android.keystorePasswordEnv;
+        s.keyPassEnv = m.android.keyPasswordEnv;
+    } else {
+        s.keystorePath = oa::DefaultDebugKeystore(home);
+    }
+    return s;
+}
+
+/// The launcher icon: the project's Android icon, else the Player page's icon ("" = none).
+inline std::string IconFrom(const BuildSettings& b, const okay::mobile::Settings& m) { return !m.android.icon.empty() ? m.android.icon : std::string(b.icon); }
+
+inline std::vector<oa::Abi> AbisFrom(const BuildSettings& b) {
+    std::vector<oa::Abi> v;
+    if (b.androidArm64) v.push_back(oa::Abi::Arm64);
+    if (b.androidX86_64) v.push_back(oa::Abi::X86_64);
+    return v;
 }
 
 /// Where the download script puts the SDK by default: <home>/android-sdk-cache (outside every project).
@@ -162,12 +187,16 @@ inline Buttons DecideButtons(const ToolsStatus& tools, const std::vector<std::st
     return b;
 }
 
-/// Every problem with the Android settings (the package id, versions, ABIs, signing), in plain words.
+/// Every problem with the Android settings, in plain words: the project's mobile settings for Android (MobileSettings.hpp's
+/// own checks), the manifest values, the ABIs and the signing (the password variables must be set on this computer).
 template <class GetEnv, class FileExists>
-std::vector<std::string> SettingsProblems(const BuildSettings& b, const std::string& productName, const std::string& home, GetEnv getenv, FileExists exists) {
-    std::vector<std::string> v = oa::CheckSettings(AppSettingsFrom(b, productName));
+std::vector<std::string> SettingsProblems(const BuildSettings& b, const okay::mobile::Settings& m, const std::string& productName,
+                                          const std::string& home, GetEnv getenv, FileExists exists) {
+    std::vector<std::string> v;
+    for (const okay::mobile::Issue& i : okay::mobile::Validate(m, okay::mobile::Target::Android)) if (i.error) v.push_back(i.text);
+    for (const std::string& p : oa::CheckSettings(AppSettingsFrom(b, m, productName))) v.push_back(p);
     if (AbisFrom(b).empty()) v.push_back("tick at least one kind of device: phones and tablets (arm64-v8a) or the emulator (x86_64)");
-    for (const std::string& s : oa::CheckSigning(SigningFrom(b, home), getenv, exists)) v.push_back(s);
+    for (const std::string& s : oa::CheckSigning(SigningFrom(m, home), getenv, exists)) v.push_back(s);
     return v;
 }
 

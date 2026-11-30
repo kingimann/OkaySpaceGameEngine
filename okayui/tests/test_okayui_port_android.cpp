@@ -33,7 +33,7 @@ int main() {
     const fs::path dir = fs::temp_directory_path() / ("okayui_port_android_" + std::to_string((long long)getpid()));
     std::error_code ec; fs::remove_all(dir, ec); fs::create_directories(dir / "home", ec);
     setenv("HOME", (dir / "home").string().c_str(), 1);
-    unsetenv("ANDROID_SDK_ROOT"); unsetenv("ANDROID_HOME"); unsetenv("OKAY_ANDROID_KEYSTORE_PASS"); unsetenv("OKAY_ANDROID_KEY_PASS");
+    unsetenv("ANDROID_SDK_ROOT"); unsetenv("ANDROID_HOME"); unsetenv("OKAY_ANDROID_KEYSTORE_PASSWORD"); unsetenv("OKAY_ANDROID_KEY_PASSWORD");
     setenv("OKAY_ENGINE_SOURCE", (dir / "engine").string().c_str(), 1);   // stands in for an engine checkout (the page only checks it is named)
 
     BuildSettings b;
@@ -42,6 +42,11 @@ int main() {
     std::snprintf(b.androidPermissions, sizeof b.androidPermissions, "%s", "VIBRATE;INTERNET");
     char name[64] = "Moon Lander", out[260] = "Builds/Android";
     oked::BuildWindowCtx c;
+    okay::mobile::Settings mob;   // the project's mobile settings, edited by the page too
+    mob.android.packageId = "com.okayspace.moon_lander";
+    mob.SetRequest(okay::mobile::Permission::Camera, true);
+    int saves = 0;
+    c.mobile = &mob; c.mobileChanged = [&] { ++saves; };
     c.settings = &b; c.name = name; c.nameCap = sizeof name; c.dir = out; c.dirCap = sizeof out; c.platform = 2;
     int requested = -1;
     c.androidBuild = [&](int then) { requested = then; };
@@ -69,8 +74,8 @@ int main() {
     bool ok = true;
     for (float scale : {1.0f, 1.5f}) {
         const std::string tag = scale == 1.0f ? "" : "_scale150";
-        unsetenv("OKAY_ANDROID_KEYSTORE_PASS"); unsetenv("OKAY_ANDROID_KEY_PASS");
-        b.androidRelease = false; b.androidKeystore[0] = 0; b.androidKeyAlias[0] = 0;
+        unsetenv("OKAY_ANDROID_KEYSTORE_PASSWORD"); unsetenv("OKAY_ANDROID_KEY_PASSWORD");
+        mob.android.keystorePath.clear(); mob.android.keyAlias.clear();
         std::error_code rec; fs::remove_all(dir / "home" / "android-sdk-cache", rec);
         // 1. No SDK: the tools are missing, the buttons are off.
         settle("no SDK", scale);
@@ -84,15 +89,14 @@ int main() {
         oa::SdkLayout sdk; sdk.root = (dir / "home" / "android-sdk-cache" / "sdk").string();
         for (const std::string& p : {sdk.Aapt2(), sdk.Zipalign(), sdk.Apksigner(), sdk.AndroidJar(), sdk.Adb(), sdk.NdkToolchainFile()}) Touch(p);
         CHECK(oked::andr::Tools(b, oked::andr::Home()).Ready());
-        b.androidRelease = true;
-        std::snprintf(b.androidKeystore, sizeof b.androidKeystore, "%s", (dir / "a very long folder name for keys" / "release keys" / "upload.jks").string().c_str());
-        std::snprintf(b.androidKeyAlias, sizeof b.androidKeyAlias, "%s", "upload");
-        Touch(b.androidKeystore);
+        mob.android.keystorePath = (dir / "a very long folder name for keys" / "release keys" / "upload.jks").string();
+        mob.android.keyAlias = "upload";
+        Touch(mob.android.keystorePath);
         settle("release signing", scale);
         if (shots && *shots) ok = WritePng(std::string(shots) + "/android_page_release_signing" + tag + ".png", s.Draw(30, 30, 36)) && ok;
         // 3. Ready: debug signing, the buttons are on.
-        setenv("OKAY_ANDROID_KEYSTORE_PASS", "not-a-real-password", 1); setenv("OKAY_ANDROID_KEY_PASS", "not-a-real-password", 1);
-        b.androidRelease = false;
+        setenv("OKAY_ANDROID_KEYSTORE_PASSWORD", "not-a-real-password", 1); setenv("OKAY_ANDROID_KEY_PASSWORD", "not-a-real-password", 1);
+        mob.android.keystorePath.clear();
         settle("ready", scale);
         const Bitmap ready = s.Draw(30, 30, 36);
         CHECK(CountNot(ready, 0, 0, ready.w, ready.h, Rgba(30, 30, 36)) > 20000);
@@ -100,7 +104,7 @@ int main() {
     }
     ImGui::GetIO().FontGlobalScale = 1.0f;
     oked::AndroidPageLayoutCheck(nullptr);
-    CHECK(requested == -1);   // nothing was clicked
+    CHECK(requested == -1 && saves == 0);   // nothing was clicked or typed
     CHECK(!oked::andr::Current().running);
     fs::remove_all(dir, ec);
     if (shots && *shots) std::printf("shots %s in %s\n", ok ? "written" : "NOT written", shots);

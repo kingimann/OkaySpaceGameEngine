@@ -41,7 +41,7 @@ int Usage() {
         "  --abi arm64-v8a|x86_64 (repeat) --lib ABI=PATH (a prebuilt libokayplayer.so) --engine DIR (compile it from an engine checkout)\n"
         "  --icon PNG --debuggable --cmake PATH --java PATH --keytool PATH\n"
         "  --release --keystore FILE --alias NAME [--store-pass-env VAR] [--key-pass-env VAR]\n"
-        "    (release passwords are read from those environment variables, OKAY_ANDROID_KEYSTORE_PASS and OKAY_ANDROID_KEY_PASS by default)\n");
+        "    (release passwords are read from those environment variables, OKAY_ANDROID_KEYSTORE_PASSWORD and OKAY_ANDROID_KEY_PASSWORD by default)\n");
     return 2;
 }
 

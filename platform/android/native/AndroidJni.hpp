@@ -1,12 +1,15 @@
 #pragma once
 // Calls into the Android framework through JNI, from the game thread (AndroidJni.cpp). Every call returns a "did not work"
 // value instead of throwing when the method is missing (an older Android) or a permission is not granted.
-// TODO(mobile-core): these are what the shared Mobile API (vibrate, permissions, device info, battery) calls on Android once
-// that interface lands; until then the backend and the runtime call them directly.
+// okay::mobile::Services on Android (AndroidBackend.cpp, AndroidServices), hw's probe and DeviceStatus call these.
+#include "okay/Platform/Mobile.hpp"
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace okay::android::jni {
+
+using mobile_orientation_t = okay::mobile::Orientation;
 
 bool Vibrate(int milliseconds);                         // needs the VIBRATE permission in the manifest
 /// 0..1 and whether it is charging; -1 when the system did not say.
@@ -23,5 +26,19 @@ bool PadInfo(int deviceId, std::string& name, int& vendor, int& product);
 std::string DeviceModel();                              // android.os.Build.MODEL
 int SdkLevel();                                         // android.os.Build.VERSION.SDK_INT
 void Detach();                                          // the game thread is ending
+// ---- Added with the shared mobile layer (okay::mobile::Services, hw's probe, Paths) ----
+bool VibratePattern(const std::vector<int>& onOffMs);  // Vibrator.vibrate(long[] {0, on, off, on, ...}, -1)
+void CancelVibration();                                 // Vibrator.cancel()
+bool ShouldShowRationale(const std::string& fullName);  // Activity.shouldShowRequestPermissionRationale (API 23)
+bool SetRequestedOrientation(int screenOrientation);    // Activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_*)
+bool OpenAppSettings();                                 // Settings.ACTION_APPLICATION_DETAILS_SETTINGS for this package
+bool ShareText(const std::string& text, const std::string& subject);   // ACTION_SEND text/plain through Intent.createChooser
+std::string UnicodeChar(int keyCode, int metaState);    // new KeyEvent(ACTION_DOWN, code).getUnicodeChar(meta) as UTF-8 ("" = none)
+mobile_orientation_t CurrentOrientation();              // Display.getRotation and the natural orientation -> okay::mobile::Orientation
+int ThermalStatus();                                    // PowerManager.getCurrentThermalStatus (API 29; 0 before)
+bool PowerSaveMode();                                   // PowerManager.isPowerSaveMode
+std::string CacheDir();                                 // Context.getCacheDir()
+std::string Manufacturer();                             // android.os.Build.MANUFACTURER
+std::uint64_t TotalMemoryBytes();                       // ActivityManager.MemoryInfo.totalMem (0 = unknown)
 
 } // namespace okay::android::jni

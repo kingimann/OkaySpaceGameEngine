@@ -36,7 +36,7 @@ struct App {
     // Game-thread only.
     ANativeWindow* window = nullptr;
     AInputQueue* inputQueue = nullptr;
-    Lifecycle lifecycle;
+    AndroidLifecycle lifecycle;   // platform::Lifecycle plus the window and its surface (AndroidLifecycle.hpp)
     std::string filesDir;                // internalDataPath
     std::string gameDir, saveDir;
     int contentLeft = 0, contentTop = 0, contentRight = 0, contentBottom = 0;   // onContentRectChanged
@@ -46,6 +46,9 @@ App& TheApp();
 
 /// Game thread: handle one command read from the pipe (AndroidGlue.cpp). The backend calls it from PumpEvents.
 void HandleCommand(App& app, AppCommand c);
+/// Game thread, before the backend starts: Paths' folders (filesDir, cacheDir) and asset reader (the APK), hw's platform probe and
+/// okay::mobile's Services (AndroidBackend.cpp).
+void InstallPlatformServices(const std::string& filesDir, const std::string& cacheDir);
 /// Game thread: the backend's handler for a lifecycle result and for input (AndroidBackend.cpp).
 void BackendOnLifecycle(const LifecycleActions& a);
 /// Game thread: one input event; returns whether it was handled (AInputQueue_finishEvent).

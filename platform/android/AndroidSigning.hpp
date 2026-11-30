@@ -4,7 +4,7 @@
 // Debug builds: a debug keystore made once with the JDK's keytool (alias "androiddebugkey", the store and key password
 // "android", the values Google documents for the debug certificate). Release builds: the person's own keystore file and
 // alias from the project settings; the passwords are NEVER stored in the project or passed on a command line: they come
-// from environment variables (OKAY_ANDROID_KEYSTORE_PASS, OKAY_ANDROID_KEY_PASS by default) and apksigner reads them with
+// from environment variables (OKAY_ANDROID_KEYSTORE_PASSWORD, OKAY_ANDROID_KEY_PASSWORD by default) and apksigner reads them with
 // its "env:" password form (apksigner documentation, --ks-pass / --key-pass).
 #include <cstdlib>
 #include <string>
@@ -16,8 +16,8 @@ struct SigningConfig {
     bool release = false;
     std::string keystorePath;                               // release: the .jks / .keystore file; debug: where the debug keystore lives
     std::string keyAlias;                                   // release: the key's alias
-    std::string storePassEnv = "OKAY_ANDROID_KEYSTORE_PASS";   // the NAME of the environment variable, never the password
-    std::string keyPassEnv = "OKAY_ANDROID_KEY_PASS";          // empty = the key password is the store password
+    std::string storePassEnv = "OKAY_ANDROID_KEYSTORE_PASSWORD";   // the NAME of the environment variable, never the password
+    std::string keyPassEnv = "OKAY_ANDROID_KEY_PASSWORD";          // empty = the key password is the store password
 };
 
 constexpr const char* kDebugAlias = "androiddebugkey";

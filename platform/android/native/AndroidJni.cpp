@@ -7,6 +7,7 @@
 // android.os.Build.MODEL and Build.VERSION.SDK_INT. Android only.
 #include "AndroidJni.hpp"
 #include "AndroidApp.hpp"
+#include "../AndroidDevice.hpp"
 #include <jni.h>
 
 namespace okay::android::jni {
@@ -290,6 +291,300 @@ int SdkLevel() {
     if (TheApp().activity) level = TheApp().activity->sdkVersion;
     if (!level) { JNIEnv* e = Env(); if (e) level = StaticInt(e, "android/os/Build$VERSION", "SDK_INT"); }
     return level;
+}
+
+// ---- Added with the shared mobile layer ----
+namespace {
+std::string ToUtf8(JNIEnv* e, jstring s) {
+    std::string out;
+    if (!s) return out;
+    if (const char* u = e->GetStringUTFChars(s, nullptr)) { out = u; e->ReleaseStringUTFChars(s, u); }
+    return out;
+}
+std::string StaticString(JNIEnv* e, const char* cls, const char* field) {
+    jclass c = e->FindClass(cls);
+    if (!c || Clear(e)) return std::string();
+    std::string out;
+    jfieldID f = e->GetStaticFieldID(c, field, "Ljava/lang/String;");
+    if (f && !Clear(e)) { jstring v = (jstring)e->GetStaticObjectField(c, f); if (v && !Clear(e)) { out = ToUtf8(e, v); e->DeleteLocalRef(v); } }
+    Clear(e);
+    e->DeleteLocalRef(c);
+    return out;
+}
+// Activity.startActivity(intent) (a local reference to `intent` is not deleted here).
+bool StartActivity(JNIEnv* e, jobject intent) {
+    jobject act = Activity();
+    jclass cls = e->GetObjectClass(act);
+    jmethodID m = e->GetMethodID(cls, "startActivity", "(Landroid/content/Intent;)V");
+    bool ok = false;
+    if (m && !Clear(e)) { e->CallVoidMethod(act, m, intent); ok = !Clear(e); } else Clear(e);
+    e->DeleteLocalRef(cls);
+    return ok;
+}
+// new Intent(action) (null on failure).
+jobject NewIntent(JNIEnv* e, const char* action) {
+    jclass ic = e->FindClass("android/content/Intent");
+    if (!ic || Clear(e)) return nullptr;
+    jmethodID ctor = e->GetMethodID(ic, "<init>", "(Ljava/lang/String;)V");
+    jobject it = nullptr;
+    if (ctor && !Clear(e)) { jstring a = e->NewStringUTF(action); it = e->NewObject(ic, ctor, a); e->DeleteLocalRef(a); if (Clear(e)) it = nullptr; } else Clear(e);
+    e->DeleteLocalRef(ic);
+    return it;
+}
+void PutExtra(JNIEnv* e, jobject intent, const char* key, const std::string& value) {
+    jclass ic = e->GetObjectClass(intent);
+    jmethodID put = e->GetMethodID(ic, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;");
+    if (put && !Clear(e)) {
+        jstring k = e->NewStringUTF(key), v = e->NewStringUTF(value.c_str());
+        jobject r = e->CallObjectMethod(intent, put, k, v);
+        Clear(e);
+        if (r) e->DeleteLocalRef(r);
+        e->DeleteLocalRef(k); e->DeleteLocalRef(v);
+    } else Clear(e);
+    e->DeleteLocalRef(ic);
+}
+}  // namespace
+
+bool VibratePattern(const std::vector<int>& onOff) {
+    JNIEnv* e = Env();
+    if (!e || onOff.empty()) return false;
+    jobject v = Service(e, "vibrator");
+    if (!v) return false;
+    jlongArray arr = e->NewLongArray((jsize)onOff.size() + 1);
+    std::vector<jlong> vals(onOff.size() + 1, 0);
+    for (size_t i = 0; i < onOff.size(); ++i) vals[i + 1] = onOff[i] < 0 ? 0 : onOff[i];   // the pattern starts with a wait: 0
+    e->SetLongArrayRegion(arr, 0, (jsize)vals.size(), vals.data());
+    jclass cls = e->GetObjectClass(v);
+    jmethodID m = e->GetMethodID(cls, "vibrate", "([JI)V");
+    bool ok = false;
+    if (m && !Clear(e)) { e->CallVoidMethod(v, m, arr, (jint)-1); ok = !Clear(e); } else Clear(e);
+    e->DeleteLocalRef(cls); e->DeleteLocalRef(arr); e->DeleteLocalRef(v);
+    return ok;
+}
+
+void CancelVibration() {
+    JNIEnv* e = Env();
+    if (!e) return;
+    jobject v = Service(e, "vibrator");
+    if (!v) return;
+    jclass cls = e->GetObjectClass(v);
+    jmethodID m = e->GetMethodID(cls, "cancel", "()V");
+    if (m && !Clear(e)) { e->CallVoidMethod(v, m); Clear(e); } else Clear(e);
+    e->DeleteLocalRef(cls); e->DeleteLocalRef(v);
+}
+
+bool ShouldShowRationale(const std::string& name) {
+    JNIEnv* e = Env();
+    jobject act = Activity();
+    if (!e || !act || SdkLevel() < 23) return false;
+    jclass cls = e->GetObjectClass(act);
+    jmethodID m = e->GetMethodID(cls, "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z");
+    bool r = false;
+    if (m && !Clear(e)) { jstring s = e->NewStringUTF(name.c_str()); r = e->CallBooleanMethod(act, m, s); if (Clear(e)) r = false; e->DeleteLocalRef(s); } else Clear(e);
+    e->DeleteLocalRef(cls);
+    return r;
+}
+
+bool SetRequestedOrientation(int o) {
+    JNIEnv* e = Env();
+    jobject act = Activity();
+    if (!e || !act) return false;
+    jclass cls = e->GetObjectClass(act);
+    jmethodID m = e->GetMethodID(cls, "setRequestedOrientation", "(I)V");
+    bool ok = false;
+    if (m && !Clear(e)) { e->CallVoidMethod(act, m, (jint)o); ok = !Clear(e); } else Clear(e);
+    e->DeleteLocalRef(cls);
+    return ok;
+}
+
+bool OpenAppSettings() {
+    JNIEnv* e = Env();
+    jobject act = Activity();
+    if (!e || !act) return false;
+    jobject it = NewIntent(e, "android.settings.APPLICATION_DETAILS_SETTINGS");
+    if (!it) return false;
+    bool ok = false;
+    // intent.setData(Uri.fromParts("package", getPackageName(), null))
+    jclass ac = e->GetObjectClass(act);
+    jmethodID gp = e->GetMethodID(ac, "getPackageName", "()Ljava/lang/String;");
+    jstring pkg = (gp && !Clear(e)) ? (jstring)e->CallObjectMethod(act, gp) : nullptr;
+    if (Clear(e)) pkg = nullptr;
+    jclass uc = e->FindClass("android/net/Uri");
+    if (pkg && uc && !Clear(e)) {
+        jmethodID fp = e->GetStaticMethodID(uc, "fromParts", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;");
+        jstring scheme = e->NewStringUTF("package");
+        jobject uri = (fp && !Clear(e)) ? e->CallStaticObjectMethod(uc, fp, scheme, pkg, nullptr) : nullptr;
+        if (Clear(e)) uri = nullptr;
+        if (uri) {
+            jclass ic = e->GetObjectClass(it);
+            jmethodID sd = e->GetMethodID(ic, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;");
+            if (sd && !Clear(e)) { jobject r = e->CallObjectMethod(it, sd, uri); Clear(e); if (r) e->DeleteLocalRef(r); ok = StartActivity(e, it); } else Clear(e);
+            e->DeleteLocalRef(ic); e->DeleteLocalRef(uri);
+        }
+        e->DeleteLocalRef(scheme);
+    } else Clear(e);
+    if (uc) e->DeleteLocalRef(uc);
+    if (pkg) e->DeleteLocalRef(pkg);
+    e->DeleteLocalRef(ac); e->DeleteLocalRef(it);
+    return ok;
+}
+
+bool ShareText(const std::string& text, const std::string& subject) {
+    JNIEnv* e = Env();
+    if (!e || !Activity()) return false;
+    jobject it = NewIntent(e, "android.intent.action.SEND");
+    if (!it) return false;
+    jclass ic = e->GetObjectClass(it);
+    jmethodID st = e->GetMethodID(ic, "setType", "(Ljava/lang/String;)Landroid/content/Intent;");
+    if (st && !Clear(e)) { jstring t = e->NewStringUTF("text/plain"); jobject r = e->CallObjectMethod(it, st, t); Clear(e); if (r) e->DeleteLocalRef(r); e->DeleteLocalRef(t); } else Clear(e);
+    PutExtra(e, it, "android.intent.extra.TEXT", text);
+    if (!subject.empty()) PutExtra(e, it, "android.intent.extra.SUBJECT", subject);
+    bool ok = false;
+    jmethodID cc = e->GetStaticMethodID(ic, "createChooser", "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;");
+    if (cc && !Clear(e)) {
+        jobject chooser = e->CallStaticObjectMethod(ic, cc, it, nullptr);
+        if (chooser && !Clear(e)) { ok = StartActivity(e, chooser); e->DeleteLocalRef(chooser); } else Clear(e);
+    } else Clear(e);
+    e->DeleteLocalRef(ic); e->DeleteLocalRef(it);
+    return ok;
+}
+
+std::string UnicodeChar(int keyCode, int metaState) {
+    JNIEnv* e = Env();
+    if (!e) return std::string();
+    jclass kc = e->FindClass("android/view/KeyEvent");
+    if (!kc || Clear(e)) return std::string();
+    std::string out;
+    jmethodID ctor = e->GetMethodID(kc, "<init>", "(II)V");
+    jmethodID uc = e->GetMethodID(kc, "getUnicodeChar", "(I)I");
+    if (ctor && uc && !Clear(e)) {
+        jobject ke = e->NewObject(kc, ctor, (jint)0 /* ACTION_DOWN */, (jint)keyCode);
+        if (ke && !Clear(e)) {
+            const jint cp = e->CallIntMethod(ke, uc, (jint)metaState);
+            if (!Clear(e) && cp > 0 && !(cp & 0x80000000)) {   // COMBINING_ACCENT marks a dead key: no character yet
+                const unsigned c = (unsigned)cp;
+                if (c >= 0x20 && c != 0x7f) {   // UTF-8 of one code point
+                    if (c < 0x80) out += (char)c;
+                    else if (c < 0x800) { out += (char)(0xC0 | (c >> 6)); out += (char)(0x80 | (c & 0x3F)); }
+                    else if (c < 0x10000) { out += (char)(0xE0 | (c >> 12)); out += (char)(0x80 | ((c >> 6) & 0x3F)); out += (char)(0x80 | (c & 0x3F)); }
+                    else { out += (char)(0xF0 | (c >> 18)); out += (char)(0x80 | ((c >> 12) & 0x3F)); out += (char)(0x80 | ((c >> 6) & 0x3F)); out += (char)(0x80 | (c & 0x3F)); }
+                }
+            }
+            e->DeleteLocalRef(ke);
+        } else Clear(e);
+    } else Clear(e);
+    e->DeleteLocalRef(kc);
+    return out;
+}
+
+mobile_orientation_t CurrentOrientation() {
+    JNIEnv* e = Env();
+    ANativeActivity* a = TheApp().activity;
+    if (!e || !a) return okay::mobile::Orientation::Portrait;
+    // getWindowManager().getDefaultDisplay().getRotation(); the natural orientation from the configuration's current one
+    int rotation = 0;
+    jobject act = Activity();
+    jclass ac = e->GetObjectClass(act);
+    jmethodID gwm = e->GetMethodID(ac, "getWindowManager", "()Landroid/view/WindowManager;");
+    jobject wm = (gwm && !Clear(e)) ? e->CallObjectMethod(act, gwm) : nullptr;
+    if (Clear(e)) wm = nullptr;
+    if (wm) {
+        jclass wc = e->FindClass("android/view/WindowManager");
+        jmethodID gd = wc && !Clear(e) ? e->GetMethodID(wc, "getDefaultDisplay", "()Landroid/view/Display;") : nullptr;
+        jobject disp = (gd && !Clear(e)) ? e->CallObjectMethod(wm, gd) : nullptr;
+        if (Clear(e)) disp = nullptr;
+        if (disp) {
+            jclass dc = e->GetObjectClass(disp);
+            jmethodID gr = e->GetMethodID(dc, "getRotation", "()I");
+            if (gr && !Clear(e)) { rotation = e->CallIntMethod(disp, gr); if (Clear(e)) rotation = 0; } else Clear(e);
+            e->DeleteLocalRef(dc); e->DeleteLocalRef(disp);
+        }
+        if (wc) e->DeleteLocalRef(wc);
+        e->DeleteLocalRef(wm);
+    }
+    e->DeleteLocalRef(ac);
+    // ACONFIGURATION_ORIENTATION_PORT = 1, LAND = 2: at rotation 0 or 180 the current orientation is the natural one.
+    const int cur = TheApp().config ? AConfiguration_getOrientation(TheApp().config) : 1;
+    const bool even = (rotation & 1) == 0;
+    const bool naturalPortrait = even ? cur != 2 : cur == 2;
+    return OrientationFromRotation(rotation, naturalPortrait);
+}
+
+int ThermalStatus() {
+    JNIEnv* e = Env();
+    if (!e || SdkLevel() < 29) return 0;
+    jobject pm = Service(e, "power");
+    if (!pm) return 0;
+    int r = 0;
+    jclass c = e->GetObjectClass(pm);
+    jmethodID m = e->GetMethodID(c, "getCurrentThermalStatus", "()I");
+    if (m && !Clear(e)) { r = e->CallIntMethod(pm, m); if (Clear(e)) r = 0; } else Clear(e);
+    e->DeleteLocalRef(c); e->DeleteLocalRef(pm);
+    return r;
+}
+
+bool PowerSaveMode() {
+    JNIEnv* e = Env();
+    if (!e) return false;
+    jobject pm = Service(e, "power");
+    if (!pm) return false;
+    bool r = false;
+    jclass c = e->GetObjectClass(pm);
+    jmethodID m = e->GetMethodID(c, "isPowerSaveMode", "()Z");
+    if (m && !Clear(e)) { r = e->CallBooleanMethod(pm, m); if (Clear(e)) r = false; } else Clear(e);
+    e->DeleteLocalRef(c); e->DeleteLocalRef(pm);
+    return r;
+}
+
+std::string CacheDir() {
+    JNIEnv* e = Env();
+    jobject act = Activity();
+    if (!e || !act) return std::string();
+    std::string out;
+    jclass ac = e->GetObjectClass(act);
+    jmethodID gc = e->GetMethodID(ac, "getCacheDir", "()Ljava/io/File;");
+    jobject f = (gc && !Clear(e)) ? e->CallObjectMethod(act, gc) : nullptr;
+    if (Clear(e)) f = nullptr;
+    if (f) {
+        jclass fc = e->GetObjectClass(f);
+        jmethodID gp = e->GetMethodID(fc, "getAbsolutePath", "()Ljava/lang/String;");
+        if (gp && !Clear(e)) { jstring s = (jstring)e->CallObjectMethod(f, gp); if (s && !Clear(e)) { out = ToUtf8(e, s); e->DeleteLocalRef(s); } else Clear(e); } else Clear(e);
+        e->DeleteLocalRef(fc); e->DeleteLocalRef(f);
+    }
+    e->DeleteLocalRef(ac);
+    return out;
+}
+
+std::string Manufacturer() { JNIEnv* e = Env(); return e ? StaticString(e, "android/os/Build", "MANUFACTURER") : std::string(); }
+
+std::uint64_t TotalMemoryBytes() {
+    JNIEnv* e = Env();
+    if (!e) return 0;
+    jobject am = Service(e, "activity");
+    if (!am) return 0;
+    std::uint64_t total = 0;
+    jclass mic = e->FindClass("android/app/ActivityManager$MemoryInfo");
+    if (mic && !Clear(e)) {
+        jmethodID ctor = e->GetMethodID(mic, "<init>", "()V");
+        jobject mi = (ctor && !Clear(e)) ? e->NewObject(mic, ctor) : nullptr;
+        if (Clear(e)) mi = nullptr;
+        if (mi) {
+            jclass ac = e->GetObjectClass(am);
+            jmethodID gm = e->GetMethodID(ac, "getMemoryInfo", "(Landroid/app/ActivityManager$MemoryInfo;)V");
+            if (gm && !Clear(e)) {
+                e->CallVoidMethod(am, gm, mi);
+                if (!Clear(e)) {
+                    jfieldID tf = e->GetFieldID(mic, "totalMem", "J");
+                    if (tf && !Clear(e)) total = (std::uint64_t)e->GetLongField(mi, tf);
+                    Clear(e);
+                }
+            } else Clear(e);
+            e->DeleteLocalRef(ac); e->DeleteLocalRef(mi);
+        }
+        e->DeleteLocalRef(mic);
+    } else Clear(e);
+    e->DeleteLocalRef(am);
+    return total;
 }
 
 void Detach() {

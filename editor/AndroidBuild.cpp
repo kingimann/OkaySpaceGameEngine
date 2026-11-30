@@ -127,8 +127,8 @@ bool StartGetTools(bool accepted, std::string& err) {
 bool StartBuild(const StartRequest& r, std::string& err) {
     if (g_state.running) { err = "an Android build is already running"; return false; }
     oa::BuildRequest br;
-    br.app = AppSettingsFrom(r.settings, r.productName);
-    br.signing = SigningFrom(r.settings, r.home);
+    br.app = AppSettingsFrom(r.settings, r.mobile, r.productName);
+    br.signing = SigningFrom(r.mobile, r.home);
     br.sdk = LayoutFor(r.settings);
     br.exportDir = r.exportDir;
     br.workDir = oa::JoinPath(r.exportDir, "android-build");
@@ -137,7 +137,7 @@ bool StartBuild(const StartRequest& r, std::string& err) {
     br.prebuiltLibs = PrebuiltLibs(r.editorDir, br.abis);
     br.engineSource = EngineSource();
     br.keytool = Env("JAVA_HOME") ? oa::JoinPath(oa::JoinPath(Env("JAVA_HOME"), "bin"), kWindows ? "keytool.exe" : "keytool") : "keytool";
-    if (r.settings.icon[0] && Exists(r.settings.icon)) br.iconPng = r.settings.icon;
+    if (const std::string icon = IconFrom(r.settings, r.mobile); !icon.empty() && Exists(icon)) br.iconPng = icon;
     std::vector<std::string> problems;
     std::vector<oa::Step> steps = oa::PlanBuild(br, problems);
     if (!problems.empty()) { err = problems.front(); for (const std::string& p : problems) AddLine("cannot build: " + p); return false; }

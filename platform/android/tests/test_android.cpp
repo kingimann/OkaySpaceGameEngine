@@ -94,55 +94,56 @@ static void TestTouchAndPads() {
     CHECK(PadState::Stick(3.0f) == 32767 && PadState::Trigger(-1.0f) == 0);
 }
 
-static bool HasEvent(const LifecycleActions& a, MobileEvent e) { for (auto x : a.events) if (x == e) return true; return false; }
+static bool HasEvent(const LifecycleActions& a, P::EventType e) { for (auto x : a.events) if (x == e) return true; return false; }
 
 static void TestLifecycle() {
-    Lifecycle l;
+    using ET = P::EventType;
+    AndroidLifecycle l;
     CHECK(!l.ShouldRender());
-    l.Apply(AppCommand::Start);
-    LifecycleActions a = l.Apply(AppCommand::Resume);
-    CHECK(a.resumeAudio && !a.createSurface && a.events.empty());   // first resume: no window yet, no "resumed" event
-    a = l.Apply(AppCommand::WindowCreated);
-    CHECK(a.createSurface && l.ShouldRender());
-    a = l.Apply(AppCommand::FocusGained);
-    CHECK(l.Focused());
-    a = l.Apply(AppCommand::Pause);
-    CHECK(a.pauseAudio && a.saveNow && HasEvent(a, MobileEvent::AppWillSuspend) && !l.ShouldRender() && !l.ShouldRunLogic());
-    a = l.Apply(AppCommand::Pause);   // a second pause changes nothing
-    CHECK(!a.pauseAudio && a.events.empty());
-    a = l.Apply(AppCommand::WindowDestroyed);
-    CHECK(a.destroySurface && !l.HasWindow());
-    a = l.Apply(AppCommand::Stop);
-    CHECK(HasEvent(a, MobileEvent::AppSuspended));
-    l.Apply(AppCommand::Start);
+    LifecycleActions a = l.Apply(AppCommand::Start);
+    CHECK(a.events.empty() && l.Engine().Phase() == P::AppPhase::Active);
     a = l.Apply(AppCommand::Resume);
-    CHECK(HasEvent(a, MobileEvent::AppResumed) && a.resumeAudio && !a.createSurface);
+    CHECK(a.resumeAudio && !a.createSurface && a.events.empty());   // first resume: no window yet, nothing to resume from
+    a = l.Apply(AppCommand::WindowCreated);
+    CHECK(a.createSurface && a.insetsMayChange && l.ShouldRender());
+    l.Apply(AppCommand::FocusGained);
+    CHECK(l.Focused());
+    a = l.Apply(AppCommand::Pause);   // onPause -> platform::Lifecycle::WillSuspend -> AppWillSuspend
+    CHECK(a.pauseAudio && HasEvent(a, ET::AppWillSuspend) && l.Engine().Phase() == P::AppPhase::Inactive);
+    CHECK(l.ShouldRender());   // Inactive: still on screen behind a dialog
+    a = l.Apply(AppCommand::Pause);   // a second pause changes nothing
+    CHECK(a.events.empty());
+    a = l.Apply(AppCommand::WindowDestroyed);
+    CHECK(a.destroySurface && !l.HasWindow() && !l.ShouldRender());
+    a = l.Apply(AppCommand::Stop);   // onStop -> Suspending -> AppSuspended (the player saves)
+    CHECK(HasEvent(a, ET::AppSuspended) && l.Engine().Phase() == P::AppPhase::Suspended && l.Engine().SuspendReady());
+    a = l.Apply(AppCommand::Start);
+    CHECK(HasEvent(a, ET::AppWillResume));
+    a = l.Apply(AppCommand::Resume);   // onResume -> Resuming -> AppResumed
+    CHECK(HasEvent(a, ET::AppResumed) && a.resumeAudio && !a.createSurface && l.Engine().Phase() == P::AppPhase::Active);
     a = l.Apply(AppCommand::WindowCreated);
     CHECK(a.createSurface);
     a = l.Apply(AppCommand::ConfigChanged);
-    CHECK(a.resized && HasEvent(a, MobileEvent::OrientationChanged) && HasEvent(a, MobileEvent::SafeAreaChanged));
-    a = l.Apply(AppCommand::LowMemory);
-    CHECK(a.saveNow && HasEvent(a, MobileEvent::LowMemory));
+    CHECK(a.resized && a.configChanged && a.insetsMayChange && a.events.empty());
+    a = l.Apply(AppCommand::LowMemory);   // onLowMemory -> LowMemory -> AppLowMemory
+    CHECK(HasEvent(a, ET::AppLowMemory));
+    l.Back();
+    a = l.Apply(AppCommand::WindowRedraw);
+    CHECK(a.events.empty());   // the back press is not an app event (it reaches the game as Escape)
     a = l.Apply(AppCommand::Destroy);
-    CHECK(a.quit && a.destroySurface && HasEvent(a, MobileEvent::Quit) && l.Quitting());
+    CHECK(a.quit && a.destroySurface && HasEvent(a, ET::Quit) && l.Quitting());
     a = l.Apply(AppCommand::Resume);
-    CHECK(!a.resumeAudio && !l.ShouldRunLogic());   // nothing after destroy
-    CHECK(Lifecycle::MustWait(AppCommand::WindowDestroyed) && Lifecycle::MustWait(AppCommand::Pause) && !Lifecycle::MustWait(AppCommand::FocusGained));
-    // A paused app keeps its window (a dialog on top): the surface is not remade twice on resume.
-    Lifecycle m;
+    CHECK(!a.resumeAudio && a.events.empty());   // nothing after destroy
+    CHECK(AndroidLifecycle::MustWait(AppCommand::WindowDestroyed) && AndroidLifecycle::MustWait(AppCommand::Pause) && !AndroidLifecycle::MustWait(AppCommand::FocusGained));
+    // A paused app keeps its window (a dialog on top): resuming does not make the surface twice.
+    AndroidLifecycle m;
     m.Apply(AppCommand::Start); m.Apply(AppCommand::Resume); m.Apply(AppCommand::WindowCreated);
     m.Apply(AppCommand::Pause);
     a = m.Apply(AppCommand::Resume);
-    CHECK(!a.createSurface && HasEvent(a, MobileEvent::AppResumed) && m.ShouldRender());
+    CHECK(!a.createSurface && HasEvent(a, ET::AppResumed) && m.ShouldRender());
 }
 
 static void TestDeviceFeed() {
-    CHECK(std::string(DeviceEventName(MobileEvent::AppWillSuspend)) == "on_application_pause");
-    CHECK(std::string(DeviceEventArg(MobileEvent::AppWillSuspend)) == "true");
-    CHECK(std::string(DeviceEventName(MobileEvent::AppResumed)) == "on_application_pause");
-    CHECK(std::string(DeviceEventArg(MobileEvent::AppResumed)) == "false");
-    CHECK(std::string(DeviceEventName(MobileEvent::LowMemory)) == "on_low_memory");
-    CHECK(DeviceEventName(MobileEvent::SafeAreaChanged) == nullptr);   // no script event for it
     CHECK(std::string(ConnectionName(0)) == "none" && std::string(ConnectionName(1)) == "wifi" && std::string(ConnectionName(2)) == "cellular");
     CHECK(std::abs(BatteryFraction(50, 100) - 0.5f) < 1e-6f && BatteryFraction(-1, 100) < 0 && BatteryFraction(5, 0) < 0);
     SafeArea s = SafeAreaFractions(1080, 2400, 0, 90, 0, 60);
@@ -151,6 +152,17 @@ static void TestDeviceFeed() {
     CHECK(s.left == 0 && s.top == 0);
     s = SafeAreaFractions(100, 100, 80, 0, 80, 0);   // nonsense insets are clamped to half the screen
     CHECK(s.left == 0.5f && s.right == 0.5f);
+    namespace mo = okay::mobile;
+    CHECK(OrientationFromRotation(0, true) == mo::Orientation::Portrait && OrientationFromRotation(1, true) == mo::Orientation::LandscapeLeft &&
+          OrientationFromRotation(2, true) == mo::Orientation::PortraitUpsideDown && OrientationFromRotation(3, true) == mo::Orientation::LandscapeRight);
+    CHECK(OrientationFromRotation(0, false) == mo::Orientation::LandscapeLeft && OrientationFromRotation(3, false) == mo::Orientation::Portrait);
+    CHECK(ThermalFromStatus(0) == okay::hw::ThermalState::Nominal && ThermalFromStatus(1) == okay::hw::ThermalState::Nominal &&
+          ThermalFromStatus(2) == okay::hw::ThermalState::Fair && ThermalFromStatus(3) == okay::hw::ThermalState::Serious &&
+          ThermalFromStatus(6) == okay::hw::ThermalState::Critical);
+    CHECK(ScreenOrientationFor(mo::kOrientPortrait) == 1 && ScreenOrientationFor(mo::kOrientLandscape) == 6 && ScreenOrientationFor(mo::kOrientAll) == 10 &&
+          ScreenOrientationFor(mo::kOrientSensor) == 2 && ScreenOrientationFor(mo::kOrientLandscapeRight) == 8 &&
+          ScreenOrientationFor(mo::kOrientPortrait | mo::kOrientLandscapeLeft) == -1);
+    CHECK(FormFactorFor(411) == okay::hw::FormFactor::Phone && FormFactorFor(600) == okay::hw::FormFactor::Tablet);
 }
 
 static void TestManifest() {
@@ -216,12 +228,12 @@ static void TestSigning() {
     CHECK(CheckSigning(dbg, getenv, exists).empty());
     SigningConfig rel; rel.release = true;
     auto pr = CheckSigning(rel, getenv, exists);
-    CHECK(AnyHas(pr, "keystore file") && AnyHas(pr, "alias") && AnyHas(pr, "OKAY_ANDROID_KEYSTORE_PASS"));
+    CHECK(AnyHas(pr, "keystore file") && AnyHas(pr, "alias") && AnyHas(pr, "OKAY_ANDROID_KEYSTORE_PASSWORD"));
     rel.keystorePath = "/k/release.jks"; rel.keyAlias = "upload";
     pr = CheckSigning(rel, getenv, exists);
     CHECK(AnyHas(pr, "does not exist"));
     files.insert("/k/release.jks");
-    env["OKAY_ANDROID_KEYSTORE_PASS"] = "s3cret"; env["OKAY_ANDROID_KEY_PASS"] = "k3y";
+    env["OKAY_ANDROID_KEYSTORE_PASSWORD"] = "s3cret"; env["OKAY_ANDROID_KEY_PASSWORD"] = "k3y";
     CHECK(CheckSigning(rel, getenv, exists).empty());
     rel.keyPassEnv = "";
     CHECK(CheckSigning(rel, getenv, exists).empty());
@@ -256,11 +268,11 @@ static void TestCommands() {
     CHECK(sd[0] == "java" && sd[1] == "-jar" && HasArg(sd, "androiddebugkey") && HasArg(sd, "pass:android") && sd.back() == "a.apk" && HasArg(sd, "s.apk"));
     SigningConfig rel; rel.release = true; rel.keystorePath = "/r.jks"; rel.keyAlias = "upload";
     const Command sr = ApksignerSign(s, rel, "a.apk", "s.apk");
-    CHECK(HasArg(sr, "env:OKAY_ANDROID_KEYSTORE_PASS") && HasArg(sr, "env:OKAY_ANDROID_KEY_PASS") && HasArg(sr, "upload"));
+    CHECK(HasArg(sr, "env:OKAY_ANDROID_KEYSTORE_PASSWORD") && HasArg(sr, "env:OKAY_ANDROID_KEY_PASSWORD") && HasArg(sr, "upload"));
     for (const auto& a : sr) CHECK(a.rfind("pass:", 0) != 0);   // a release password never appears on the command line
     rel.keyPassEnv = "";
     const Command sr2 = ApksignerSign(s, rel, "a.apk", "s.apk");
-    size_t envs = 0; for (const auto& a : sr2) if (a == "env:OKAY_ANDROID_KEYSTORE_PASS") ++envs;
+    size_t envs = 0; for (const auto& a : sr2) if (a == "env:OKAY_ANDROID_KEYSTORE_PASSWORD") ++envs;
     CHECK(envs == 2);
     const Command kt = KeytoolDebugKeystore("keytool", "/d.ks");
     CHECK(kt[1] == "-genkeypair" && HasArg(kt, "RSA") && HasArg(kt, "androiddebugkey"));

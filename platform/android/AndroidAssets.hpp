@@ -4,10 +4,10 @@
 // The export writes the game's data into <export>/assets/ (editor/BuildGame.cpp); aapt2 link -A puts that folder into the
 // APK's assets/. On the device the files are read through the NDK's AAssetManager (<android/asset_manager.h>). Its
 // AAssetDir lists only files, never sub-folders, so the packer also writes assets/okay_assets.txt: a stamp line and every
-// file's path. On start the runtime copies the files to the app's internal storage (filesDir/game/) once per stamp, so the
-// engine's ordinary file reads (std::ifstream, std::filesystem) work unchanged.
-// TODO(mobile-core): when the read-only asset-reader seam lands, the engine reads straight from AAssetManager and the copy
-// becomes optional (the index stays: it is the only way to list folders).
+// file's path; it is also how Paths::AssetReader::List answers on Android (native/AndroidBackend.cpp, ApkAssetReader).
+// Paths::Assets() reads straight from the APK. The engine's loaders (scenes, images, sounds, models, the config) still open
+// plain files, so the runtime also copies the files to the app's internal storage (filesDir/game/) once per stamp; that copy
+// goes away when they read through Paths::ReadAsset.
 // Written by us from the AAssetManager / AAssetDir reference and the APK layout (assets/, lib/<abi>/).
 #include "okay/Core/StringId.hpp"
 #include <cstdint>

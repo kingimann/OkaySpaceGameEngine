@@ -13,6 +13,7 @@ enum class Then { Nothing, Run, Debug };
 
 struct StartRequest {
     BuildSettings settings;
+    okay::mobile::Settings mobile;   // the project's (Project Settings > Mobile)
     std::string productName;
     std::string exportDir;     // the folder ExportForPlatform wrote (assets/ inside)
     std::string editorDir;     // the editor's own folder (prebuilt player libraries in android/<abi>/)

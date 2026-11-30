@@ -20,10 +20,15 @@
 #include "../AndroidDevice.hpp"
 #include "../AndroidInput.hpp"
 #include "okay/Components/UISafeArea.hpp"
-#if __has_include("okay/Core/DeviceStatus.hpp")
 #include "okay/Core/DeviceStatus.hpp"
-#define OKAY_ANDROID_DEVICE_STATUS 1
-#endif
+#include "okay/Core/Paths.hpp"
+#include "okay/Platform/Hardware.hpp"
+#include "okay/Platform/Mobile.hpp"
+#include "okay/Platform/MobileSettings.hpp"   // AndroidManifestPermissions
+#include "../AndroidAssets.hpp"
+#include <algorithm>
+#include <android/asset_manager.h>
+#include <android/window.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <aaudio/AAudio.h>
@@ -373,6 +378,162 @@ private:
     mutable int lastW_ = 1280, lastH_ = 720;
 };
 
+// ---- okay::mobile::Services on Android (Mobile.hpp): vibration, permissions, orientation, screen-on, settings page, share, keyboard ----
+// NativeActivity does not pass Activity.onRequestPermissionsResult to native code, so the answer is read when the activity comes
+// back to the front after the system dialog (the dialog pauses it): PostPermissionAnswers on AppResumed.
+class AndroidServices : public mobile::Services {
+public:
+    const char* Name() const override { return "android"; }
+    bool Vibrate(const mobile::Vibration& v) override { return !v.pattern.empty() && jni::VibratePattern(v.pattern); }
+    void CancelVibration() override { jni::CancelVibration(); }
+    mobile::PermissionStatus GetPermission(mobile::Permission p) override {
+        const std::vector<std::string> names = mobile::AndroidManifestPermissions(p);
+        if (names.empty()) return mobile::PermissionStatus::Granted;
+        bool all = true;
+        for (const std::string& n : names) if (!jni::HasPermission(n)) all = false;
+        if (all) return mobile::PermissionStatus::Granted;
+        if (!asked_[(int)p]) return mobile::PermissionStatus::NotDetermined;
+        // Asked and refused: Android shows the rationale until the player ticked "Don't ask again" (then it is denied for good).
+        return jni::ShouldShowRationale(names[0]) ? mobile::PermissionStatus::Denied : mobile::PermissionStatus::DeniedAlways;
+    }
+    bool RequestPermission(mobile::Permission p) override {
+        const std::vector<std::string> names = mobile::AndroidManifestPermissions(p);
+        if (names.empty()) { mobile::PostPermissionResult(p, mobile::PermissionStatus::Granted); return true; }
+        asked_[(int)p] = true; waiting_[(int)p] = true;
+        jni::RequestPermissions(names);
+        return true;
+    }
+    bool ShouldShowRationale(mobile::Permission p) override {
+        const std::vector<std::string> names = mobile::AndroidManifestPermissions(p);
+        return !names.empty() && jni::ShouldShowRationale(names[0]);
+    }
+    bool SetAllowedOrientations(std::uint32_t mask) override { return jni::SetRequestedOrientation(ScreenOrientationFor(mask)); }
+    bool SetKeepScreenOn(bool on) override {   // the window flag, through the NDK (ANativeActivity_setWindowFlags posts it to the UI thread)
+        ANativeActivity* a = TheApp().activity;
+        if (!a) return false;
+        ANativeActivity_setWindowFlags(a, on ? AWINDOW_FLAG_KEEP_SCREEN_ON : 0, on ? 0 : AWINDOW_FLAG_KEEP_SCREEN_ON);
+        return true;
+    }
+    bool OpenAppSettings() override { return jni::OpenAppSettings(); }
+    bool ShareText(const std::string& text, const std::string& subject) override { return jni::ShareText(text, subject); }
+    bool SetKeyboardVisible(bool visible) override {   // InputMethodManager, through the NDK's ANativeActivity_show/hideSoftInput
+        ANativeActivity* a = TheApp().activity;
+        if (!a) return false;
+        if (visible) ANativeActivity_showSoftInput(a, ANATIVEACTIVITY_SHOW_SOFT_INPUT_FORCED);
+        else ANativeActivity_hideSoftInput(a, 0);
+        return true;
+    }
+    /// After the activity came back: the answers to the permission dialogs that were open.
+    void PostAnswers() {
+        for (int i = 0; i < (int)mobile::Permission::Count; ++i) {
+            if (!waiting_[i]) continue;
+            waiting_[i] = false;
+            mobile::PostPermissionResult((mobile::Permission)i, GetPermission((mobile::Permission)i));
+        }
+    }
+private:
+    bool asked_[(int)mobile::Permission::Count] = {};
+    bool waiting_[(int)mobile::Permission::Count] = {};
+};
+AndroidServices& Services() { static AndroidServices s; return s; }
+void PostPermissionAnswers() { Services().PostAnswers(); }
+
+// ---- The game's shipped files through AAssetManager (Paths::AssetReader) ----
+// AAssetDir lists files only, never folders, so List() answers from the packed index (assets/okay_assets.txt, AndroidAssets.hpp).
+class ApkAssetReader : public Paths::AssetReader {
+public:
+    const char* Name() const override { return "apk"; }
+    bool Exists(const std::string& relative) override {
+        if (IsAbsolute(relative)) return FileOk(relative);
+        AAsset* a = Open(relative);
+        if (!a) return false;
+        AAsset_close(a);
+        return true;
+    }
+    bool Read(const std::string& relative, std::string& bytes) override {
+        bytes.clear();
+        if (IsAbsolute(relative)) {
+            FILE* f = std::fopen(relative.c_str(), "rb");
+            if (!f) return false;
+            char buf[65536]; size_t n;
+            while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) bytes.append(buf, n);
+            std::fclose(f);
+            return true;
+        }
+        AAsset* a = Open(relative);
+        if (!a) return false;
+        const off64_t len = AAsset_getLength64(a);
+        bytes.resize(len > 0 ? (size_t)len : 0);
+        const int got = len > 0 ? AAsset_read(a, &bytes[0], bytes.size()) : 0;
+        AAsset_close(a);
+        if (got < 0 || (size_t)got != bytes.size()) { bytes.clear(); return false; }
+        return true;
+    }
+    bool List(const std::string& folder, std::vector<std::string>& names) override {
+        names.clear();
+        if (!LoadIndex()) return false;
+        std::string pre = SafeAssetPath(folder);
+        if (!folder.empty() && folder != "." && pre.empty()) return false;
+        if (!pre.empty()) pre += '/';
+        bool found = pre.empty();
+        for (const std::string& f : index_.files) {
+            if (f.compare(0, pre.size(), pre) != 0) continue;
+            found = true;
+            const std::string rest = f.substr(pre.size());
+            const std::string name = rest.substr(0, rest.find('/'));
+            if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+        }
+        std::sort(names.begin(), names.end());
+        return found;
+    }
+private:
+    static bool IsAbsolute(const std::string& p) { return !p.empty() && p[0] == '/'; }
+    static bool FileOk(const std::string& p) { struct stat st; return stat(p.c_str(), &st) == 0; }
+    static AAsset* Open(const std::string& relative) {
+        ANativeActivity* act = TheApp().activity;
+        const std::string safe = SafeAssetPath(relative);
+        if (!act || safe.empty()) return nullptr;
+        return AAssetManager_open(act->assetManager, safe.c_str(), AASSET_MODE_STREAMING);
+    }
+    bool LoadIndex() {
+        if (indexed_) return true;
+        std::string text;
+        AAsset* a = Open(kAssetIndexName);
+        if (!a) return false;
+        char buf[65536]; int n;
+        while ((n = AAsset_read(a, buf, sizeof buf)) > 0) text.append(buf, (size_t)n);
+        AAsset_close(a);
+        indexed_ = ParseAssetIndex(text, index_);
+        return indexed_;
+    }
+    AssetIndex index_;
+    bool indexed_ = false;
+};
+
+// ---- hw::SetPlatformProbe: the phone's own facts for okay::hw (Hardware.hpp) ----
+void AndroidProbe(hw::Snapshot& s) {
+    App& app = TheApp();
+    hw::DeviceInfo& d = s.device;
+    AConfiguration* cfg = app.config;
+    d.form = FormFactorFor(cfg ? AConfiguration_getSmallestScreenWidthDp(cfg) : 0);
+    d.manufacturer = jni::Manufacturer();
+    d.model = jni::DeviceModel();
+    const int density = cfg ? AConfiguration_getDensity(cfg) : 0;
+    if (cfg && density > 0 && density < 0xfffe) {
+        const int wdp = AConfiguration_getScreenWidthDp(cfg), hdp = AConfiguration_getScreenHeightDp(cfg);
+        const int a = wdp * density / 160, b = hdp * density / 160;
+        d.screenW = std::min(a, b); d.screenH = std::max(a, b);   // natural orientation: portrait on a phone (the app's window size)
+        d.screenDpi = (float)density;
+    }
+    d.osApiLevel = app.activity ? app.activity->sdkVersion : 0;
+    d.gpuClass = hw::GpuClass::Unknown;   // the 3D view is the software renderer here; GL_RENDERER is not read
+    s.os.family = "Android";
+    s.os.version = "API " + std::to_string(d.osApiLevel);
+    if (const uint64_t ram = jni::TotalMemoryBytes()) s.memory.totalBytes = ram;
+    s.power.thermal = ThermalFromStatus(jni::ThermalStatus());
+    s.power.lowPowerMode = jni::PowerSaveMode();
+}
+
 // ---- The backend ----------------------------------------------------------------------------------------------------------
 class AndroidBackend : public Backend {
 public:
@@ -400,7 +561,8 @@ public:
     void PumpEvents() override {
         if (!PumpLooper(0)) return;
         // Paused or without a window: wait here (the game does not run in the background) until Android brings it back.
-        while (!TheApp().lifecycle.ShouldRender() && !TheApp().lifecycle.Quitting()) {
+        // Events still queued (AppSuspended: the player saves on it) are handed over first; the wait starts once they were taken.
+        while (queue_.empty() && !TheApp().lifecycle.ShouldRender() && !TheApp().lifecycle.Quitting()) {
             if (!PumpLooper(-1)) break;
         }
         PollDevice();
@@ -419,7 +581,7 @@ public:
     int TouchDeviceCount() override { return 1; }
     uint32_t KeyboardFocusWindowId() override { return window_ ? 1 : 0; }
     uint32_t MouseFocusWindowId() override { return window_ ? 1 : 0; }
-    void StartTextInput() override { textInput_ = true; }   // the on-screen keyboard is not shown yet (needs InputMethodManager through JNI)
+    void StartTextInput() override { textInput_ = true; }   // typed characters arrive as TextInput; the on-screen keyboard is AndroidServices::SetKeyboardVisible
     void StopTextInput() override { textInput_ = false; }
     bool IsKeyDown(Key k) override { return (int)k > 0 && (int)k < kKeyCount && keys_[(int)k]; }
     uint32_t MouseState(int* x, int* y) override { if (x) *x = mx_; if (y) *y = my_; return buttons_; }
@@ -476,27 +638,30 @@ public:
     std::unique_ptr<Gamepad> OpenGamepad(int i) override { return IsGamepad(i) ? std::make_unique<AndroidPad>(pads_[(size_t)i].get()) : nullptr; }
 
     // ---- From the glue (game thread) ----
+    // The lifecycle as the platform's events: App* from platform::Lifecycle (AndroidLifecycle.hpp), then SafeAreaChanged and
+    // OrientationChanged when they really changed. The player feeds them to platform::AppRunState (pause, save, free memory) and
+    // to okay::mobile::OnPlatformEvent (DeviceStatus's paused flag and the scripts' on_application_pause / on_low_memory /
+    // on_orientation_changed / on_safe_area_changed).
     void OnLifecycle(const LifecycleActions& a) {
         if (a.destroySurface && window_) window_->DropSurface();
         if (a.pauseAudio && audio_) audio_->Pause(true);
         if (a.resumeAudio && audio_) audio_->Pause(false);
-        if (a.resized) {
+        const uint32_t ms = (uint32_t)TicksMs();
+        if (a.resized && window_) {
             int w = 0, h = 0;
-            if (window_) { window_->LogicalSize(w, h); Event e; e.type = EventType::WindowResized; e.windowId = 1; e.width = w; e.height = h; e.timestampMs = (uint32_t)TicksMs(); queue_.push_back(e); }
-            UpdateSafeArea();
+            window_->LogicalSize(w, h);
+            Event e; e.type = EventType::WindowResized; e.windowId = 1; e.width = w; e.height = h; e.timestampMs = ms; queue_.push_back(e);
         }
-        for (MobileEvent m : a.events) {
-            Event e; e.windowId = 1; e.timestampMs = (uint32_t)TicksMs();
-            if (m == MobileEvent::AppWillSuspend) { e.type = EventType::WindowFocusLost; queue_.push_back(e); ReleaseHeld(); }
-            else if (m == MobileEvent::AppResumed) { e.type = EventType::WindowFocusGained; queue_.push_back(e); }
-            else if (m == MobileEvent::Quit) { e.type = EventType::Quit; queue_.push_back(e); }
-            // TODO(mobile-core): push AppWillSuspend / AppSuspended / AppResumed / LowMemory / SafeAreaChanged / OrientationChanged
-            // as platform events once Platform.hpp has them.
-#if OKAY_ANDROID_DEVICE_STATUS
-            if (const char* name = DeviceEventName(m)) okay::device::Post(name, DeviceEventArg(m));
-            if (m == MobileEvent::AppWillSuspend || m == MobileEvent::AppSuspended) okay::device::Current().appPaused = true;
-            if (m == MobileEvent::AppResumed) okay::device::Current().appPaused = false;
-#endif
+        for (EventType t : a.events) {
+            if (t == EventType::AppWillSuspend) ReleaseHeld();   // keys and touches held now never send their release
+            Event e; e.type = t; e.windowId = 1; e.timestampMs = ms;
+            queue_.push_back(e);
+            if (t == EventType::AppResumed) PostPermissionAnswers();   // a permission dialog pauses the activity: its answer is read on the way back
+        }
+        if (a.insetsMayChange && UpdateSafeArea()) { Event e; e.type = EventType::SafeAreaChanged; e.windowId = 1; e.timestampMs = ms; queue_.push_back(e); }
+        if (a.configChanged || a.resized) {
+            const int o = (int)jni::CurrentOrientation();
+            if (o != orientation_) { orientation_ = o; Event e; e.type = EventType::OrientationChanged; e.x = o; e.windowId = 1; e.timestampMs = ms; queue_.push_back(e); }
         }
     }
     bool OnInput(AInputEvent* ev) {
@@ -541,9 +706,10 @@ private:
         if (code == AKEYCODE_VOLUME_UP || code == AKEYCODE_VOLUME_DOWN || code == AKEYCODE_VOLUME_MUTE) return false;   // the system's
         const Key k = KeyFor(code);
         if (k == Key::Unknown) return false;
-#if OKAY_ANDROID_DEVICE_STATUS
-        if (code == AKEYCODE_BACK && down) okay::device::Post("on_device_button", "back");
-#endif
+        if (code == AKEYCODE_BACK && down) {   // the back button: platform::Lifecycle's BackRequested, the scripts' on_device_button("back"), and Escape below
+            TheApp().lifecycle.Back();
+            okay::device::Post("on_device_button", "back");
+        }
         Event e;
         e.type = down ? EventType::KeyDown : EventType::KeyUp;
         e.key = k; e.windowId = 1; e.mods = ModsFor((uint32_t)AKeyEvent_getMetaState(ev));
@@ -551,10 +717,9 @@ private:
         e.timestampMs = (uint32_t)TicksMs();
         keys_[(int)k] = down;
         queue_.push_back(e);
-        if (down && textInput_) {
-            char c = CharForKey(k);
-            if (c >= 'a' && c <= 'z' && (e.mods & (ModShift | ModCaps))) c = (char)(c - 'a' + 'A');
-            if (c) { Event t; t.type = EventType::TextInput; t.windowId = 1; t.text = std::string(1, c); t.timestampMs = e.timestampMs; queue_.push_back(t); }
+        if (down && textInput_) {   // the character the key types (KeyEvent.getUnicodeChar with its meta state: the keyboard's layout, shift, caps)
+            const std::string ch = jni::UnicodeChar(code, AKeyEvent_getMetaState(ev));
+            if (!ch.empty()) { Event t; t.type = EventType::TextInput; t.windowId = 1; t.text = ch; t.timestampMs = e.timestampMs; queue_.push_back(t); }
         }
         return true;   // the Back key is ours: the player's Escape handling decides (a pause menu, or leaving the game)
     }
@@ -604,17 +769,19 @@ private:
         buttons_ = 0; mouseFinger_ = -1;
         for (auto& p : pads_) p->state = PadState();
     }
-    void UpdateSafeArea() {
+    /// Read the insets into UISafeInsets(); true when they changed.
+    bool UpdateSafeArea() {
         int l = 0, t = 0, r = 0, b = 0, pw = 0, ph = 0;
-        if (!window_ || !jni::WindowInsetsPx(l, t, r, b)) return;
+        if (!window_ || !jni::WindowInsetsPx(l, t, r, b)) return false;
         window_->PhysicalSize(pw, ph);
         const SafeArea s = SafeAreaFractions(pw, ph, l, t, r, b);
         UISafeInsetFractions& f = UISafeInsets();
+        const bool changed = f.left != s.left || f.top != s.top || f.right != s.right || f.bottom != s.bottom;
         f.left = s.left; f.top = s.top; f.right = s.right; f.bottom = s.bottom;
+        return changed;
     }
     // Battery and network every 10 seconds (JNI calls are not free), the language once.
     void PollDevice() {
-#if OKAY_ANDROID_DEVICE_STATUS
         const uint64_t now = TicksMs();
         if (deviceAt_ != 0 && now - deviceAt_ < 10000) return;
         deviceAt_ = now ? now : 1;
@@ -626,7 +793,10 @@ private:
         s.connection = ConnectionName(jni::Connection());
         const std::vector<std::string> loc = PreferredLocales();
         if (!loc.empty()) s.systemLanguage = loc[0];
-#endif
+        hw::PowerInfo p;   // Hardware.hpp: the heat and Battery Saver, for the mobile power rules (MobilePower.hpp)
+        p.thermal = ThermalFromStatus(jni::ThermalStatus());
+        p.lowPowerMode = jni::PowerSaveMode();
+        hw::SetPower(p);
     }
     std::deque<Event> queue_;
     AndroidWindow* window_ = nullptr;
@@ -639,16 +809,31 @@ private:
     bool textInput_ = false;
     std::string error_, clip_;
     uint64_t start_ = 0;
-    [[maybe_unused]] uint64_t deviceAt_ = 0;   // PollDevice (only with DeviceStatus.hpp)
+    uint64_t deviceAt_ = 0;   // PollDevice: the last read
+    int orientation_ = -1;    // the last OrientationChanged sent
 };
 
 } // namespace
 
 std::unique_ptr<Backend> CreateOwnBackend() { return std::make_unique<AndroidBackend>(); }
 
+namespace {
+ApkAssetReader& AssetReaderInstance() { static ApkAssetReader r; return r; }
+Paths::Env& EnvInstance() { static Paths::Env e; return e; }
+}
+
 } // namespace okay::platform
 
 namespace okay::android {
+void InstallPlatformServices(const std::string& filesDir, const std::string& cacheDir) {
+    Paths::Env& e = platform::EnvInstance();
+    e = Paths::Env::Current();
+    e.home = filesDir; e.filesDir = filesDir; e.cacheDir = cacheDir;
+    Paths::SetEnvOverride(&e);                                   // per-user folders: filesDir / cacheDir (Paths.hpp's Android rule)
+    Paths::SetAssetReader(&platform::AssetReaderInstance());     // shipped files from the APK's assets
+    hw::SetPlatformProbe(platform::AndroidProbe);                // before the first hw::Current()
+    mobile::SetServices(&platform::Services());
+}
 void BackendOnLifecycle(const LifecycleActions& a) { if (platform::g_backend) platform::g_backend->OnLifecycle(a); }
 bool BackendOnInput(AInputEvent* e) { return platform::g_backend ? platform::g_backend->OnInput(e) : false; }
 } // namespace okay::android

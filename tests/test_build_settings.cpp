@@ -305,33 +305,60 @@ int main() {
         CHECK(PageShown(kAndroid, 2) && !PageShown(kAndroid, 0) && !PageShown(kAndroid, 4) && PageShown(kPlayer, 2));
         CHECK(std::string(PageName(kAndroid)) == "Android");
         BuildSettings s;
+        okay::mobile::Settings m;   // the project's mobile settings (Project Settings > Mobile): the Android app values live there
         std::snprintf(s.bundleId, sizeof s.bundleId, "%s", "com.acme.moon_game");
         std::snprintf(s.version, sizeof s.version, "%s", "1.2.3");
-        std::snprintf(s.androidPermissions, sizeof s.androidPermissions, "%s", "VIBRATE; INTERNET,,CAMERA ");
-        s.androidOrientation = 2; s.developmentBuild = true;
-        const oa::AppSettings a = andr::AppSettingsFrom(s, "Moon Game");
+        std::snprintf(s.androidPermissions, sizeof s.androidPermissions, "%s", "VIBRATE; INTERNET,, ");
+        s.developmentBuild = true;
+        m.orientations = okay::mobile::kOrientPortrait; m.android.versionCode = 10203;
+        m.SetRequest(okay::mobile::Permission::Camera, true); m.SetRequest(okay::mobile::Permission::Location, true);
+        oa::AppSettings a = andr::AppSettingsFrom(s, m, "Moon Game");
+        // No package id in the project: the Player page's Identifier (it is a valid Android id); no version name: the project version.
         CHECK(a.packageId == "com.acme.moon_game" && a.label == "Moon Game" && a.versionName == "1.2.3" && oa::EffectiveVersionCode(a) == 10203);
-        CHECK(a.permissions.size() == 3 && a.permissions[2] == "CAMERA" && a.orientation == oa::Orientation::Portrait && a.debuggable);
-        CHECK(andr::AppSettingsFrom(s, "").label == "OkaySpace Game");
+        // The project's runtime permissions in the manifest's words, then the install-time extras.
+        CHECK(a.permissions.size() == 5 && a.permissions[0] == "android.permission.CAMERA" && a.permissions[1] == "android.permission.ACCESS_FINE_LOCATION" &&
+              a.permissions[3] == "VIBRATE" && a.permissions[4] == "INTERNET");
+        CHECK(a.orientation == oa::Orientation::Portrait && a.debuggable);
+        CHECK(a.minSdk == 26 && m.android.minSdk == 24);   // the project's API 24 is raised to the engine's 26 in the APK
+        m.android.packageId = "com.acme.moon"; m.android.versionName = "2.0 beta"; m.android.minSdk = 28; m.android.targetSdk = 27;
+        a = andr::AppSettingsFrom(s, m, "Moon Game");
+        CHECK(a.packageId == "com.acme.moon" && a.versionName == "2.0 beta" && a.minSdk == 28 && a.targetSdk == 28);
+        std::snprintf(s.bundleId, sizeof s.bundleId, "%s", "not valid");
+        CHECK(andr::EffectivePackageId(s, okay::mobile::Settings(), "Moon Game") == "com.okayspace.moon_game");   // company "OkaySpace"
+        CHECK(andr::AppSettingsFrom(s, m, "").label == "OkaySpace Game");
+        namespace mo = okay::mobile;
+        CHECK(andr::OrientationFrom(mo::kOrientLandscape) == oa::Orientation::SensorLandscape && andr::OrientationFrom(mo::kOrientAll) == oa::Orientation::FullSensor &&
+              andr::OrientationFrom(mo::kOrientSensor) == oa::Orientation::Sensor && andr::OrientationFrom(mo::kOrientLandscapeRight) == oa::Orientation::ReverseLandscape &&
+              andr::OrientationFrom(mo::kOrientPortrait | mo::kOrientPortraitUpsideDown) == oa::Orientation::SensorPortrait &&
+              andr::OrientationFrom(mo::kOrientPortrait | mo::kOrientLandscapeLeft) == oa::Orientation::Any);
         CHECK(andr::PermissionList("").empty() && andr::PermissionList(" ; ,").empty());
         CHECK(andr::AbisFrom(s).size() == 1 && andr::AbisFrom(s)[0] == oa::Abi::Arm64);
         s.androidX86_64 = true; CHECK(andr::AbisFrom(s).size() == 2);
-        // Signing: debug uses the per-user debug keystore; release takes the project's file and alias and only the variable NAMES.
-        oa::SigningConfig dbg = andr::SigningFrom(s, "/home/u");
+        // Icon: the project's Android icon, else the Player page's.
+        std::snprintf(s.icon, sizeof s.icon, "%s", "Assets/icon.png");
+        CHECK(andr::IconFrom(s, m) == "Assets/icon.png"); m.android.icon = "Assets/android.png"; CHECK(andr::IconFrom(s, m) == "Assets/android.png");
+        // Signing: no keystore in the project = the debug key in the per-user keystore; a keystore = release, passwords only by variable NAME.
+        CHECK(!andr::ReleaseSigning(m));
+        oa::SigningConfig dbg = andr::SigningFrom(m, "/home/u");
         CHECK(!dbg.release && dbg.keystorePath == "/home/u/.okayspace/android/debug.keystore");
-        s.androidRelease = true;
-        std::snprintf(s.androidKeystore, sizeof s.androidKeystore, "%s", "/k/up.jks"); std::snprintf(s.androidKeyAlias, sizeof s.androidKeyAlias, "%s", "upload");
-        oa::SigningConfig rel = andr::SigningFrom(s, "/home/u");
-        CHECK(rel.release && rel.keystorePath == "/k/up.jks" && rel.keyAlias == "upload" && rel.storePassEnv == "OKAY_ANDROID_KEYSTORE_PASS");
+        m.android.keystorePath = "/k/up.jks"; m.android.keyAlias = "upload";
+        oa::SigningConfig rel = andr::SigningFrom(m, "/home/u");
+        CHECK(rel.release && rel.keystorePath == "/k/up.jks" && rel.keyAlias == "upload" && rel.storePassEnv == "OKAY_ANDROID_KEYSTORE_PASSWORD" &&
+              rel.keyPassEnv == "OKAY_ANDROID_KEY_PASSWORD");
         auto noEnv = [](const char*) -> const char* { return nullptr; };
         auto haveEnv = [](const char*) -> const char* { return "x"; };
         std::set<std::string> files = {"/k/up.jks"};
         auto ex = [&](const std::string& p) { return files.count(p) > 0; };
-        auto probs = andr::SettingsProblems(s, "Moon Game", "/home/u", noEnv, ex);
+        std::snprintf(s.bundleId, sizeof s.bundleId, "%s", "com.acme.moon_game");
+        m.android.targetSdk = 34;
+        auto probs = andr::SettingsProblems(s, m, "Moon Game", "/home/u", noEnv, ex);
         CHECK(probs.size() == 2);   // the two password variables are not set
-        CHECK(andr::SettingsProblems(s, "Moon Game", "/home/u", haveEnv, ex).empty());
+        CHECK(andr::SettingsProblems(s, m, "Moon Game", "/home/u", haveEnv, ex).empty());
+        m.android.packageId = "bad id";   // the project's own check (MobileSettings) and the manifest's both speak
+        CHECK(andr::SettingsProblems(s, m, "Moon Game", "/home/u", haveEnv, ex).size() >= 1);
+        m.android.packageId = "com.acme.moon";
         s.androidArm64 = s.androidX86_64 = false;
-        CHECK(andr::SettingsProblems(s, "Moon Game", "/home/u", haveEnv, ex).size() == 1);
+        CHECK(andr::SettingsProblems(s, m, "Moon Game", "/home/u", haveEnv, ex).size() == 1);
         // Package id suggestion.
         CHECK(andr::SuggestPackageId("Acme Games!", "Moon - Game 2") == "com.acme_games.moon_game_2");
         CHECK(andr::SuggestPackageId("", "123") == "com.studio.game");
@@ -369,23 +396,22 @@ int main() {
         const auto sum = BuildSummary(si);
         CHECK(!sum.empty() && sum[0].find("Moon.apk") != std::string::npos && sum[0].find("arm64-v8a") != std::string::npos && sum[1].find("debug key") != std::string::npos);
         ValidateInput vi; vi.s = v; vi.platform = 2; vi.productName = "Moon Game"; vi.outputDir = "/out";
-        std::snprintf(vi.s.bundleId, sizeof vi.s.bundleId, "%s", "moon");
-        vi.s.androidArm64 = false; vi.s.androidMinSdk = 21;
+        vi.s.androidArm64 = false;
+        vi.mobile.android.packageId = "moon";   // MobileSettings' own check: an id needs two parts
         std::vector<Issue> iss = Validate(vi);
-        int androidErrors = 0; bool fixPid = false, fixAbi = false, fixMin = false;
-        for (const Issue& i : iss) if (i.page == kAndroid && i.sev == Severity::Error) { ++androidErrors; fixPid |= i.fix == Fix::AndroidPackageId; fixAbi |= i.fix == Fix::AndroidArm64; fixMin |= i.fix == Fix::AndroidMinSdk; }
-        CHECK(androidErrors == 3 && fixPid && fixAbi && fixMin);
+        int androidErrors = 0; bool fixAbi = false, raised = false;
+        for (const Issue& i : iss) {
+            if (i.page == kAndroid && i.sev == Severity::Error) { ++androidErrors; fixAbi |= i.fix == Fix::AndroidArm64; }
+            if (i.page == kAndroid && i.sev == Severity::Info && i.text.find("API 26") != std::string::npos) raised = true;
+        }
+        CHECK(androidErrors == 2 && fixAbi && raised);
         std::string pn = vi.productName;
-        CHECK(ApplyFix(Fix::AndroidPackageId, vi.s, pn) && std::string(vi.s.bundleId) == "com.okayspace.moon_game");
         CHECK(ApplyFix(Fix::AndroidArm64, vi.s, pn) && vi.s.androidArm64);
-        CHECK(ApplyFix(Fix::AndroidMinSdk, vi.s, pn) && vi.s.androidMinSdk == 26);
-        iss = Validate(vi);
-        CHECK(!HasErrors(iss));
-        vi.s.androidRelease = true;
-        CHECK(HasErrors(Validate(vi)));   // release without a keystore and alias
+        vi.mobile.android.packageId = "com.acme.moon";
+        CHECK(!HasErrors(Validate(vi)));
         // The Android settings are on the Android page and a page reset puts them back.
-        BuildSettings r; r.androidMinSdk = 30; std::snprintf(r.androidDevice, sizeof r.androidDevice, "%s", "emulator-5554");
-        CHECK(PageChanged(kAndroid, r) && ResetPage(kAndroid, r) == 2 && r.androidMinSdk == 26 && !r.androidDevice[0]);
+        BuildSettings r; r.androidX86_64 = true; std::snprintf(r.androidDevice, sizeof r.androidDevice, "%s", "emulator-5554");
+        CHECK(PageChanged(kAndroid, r) && ResetPage(kAndroid, r) == 2 && !r.androidX86_64 && !r.androidDevice[0]);
     }
     TEST_MAIN_RESULT();
 }

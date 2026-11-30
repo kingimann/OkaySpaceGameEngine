@@ -33,6 +33,8 @@ struct BuildWindowCtx {
     std::string projectDir;
     std::function<void(const std::string&)> openFolder;   // "Open output folder"
     std::function<void(int then)> androidBuild;           // Android page: export, then Build APK (0), Build and Run (1) or Debug (2)
+    okay::mobile::Settings* mobile = nullptr;             // the project's mobile settings (Project Settings > Mobile; the Android page edits them too)
+    std::function<void()> mobileChanged;                  // save the project after the Android page changed them
 };
 
 /// The left list: a search box, then the pages (a dot marks a page with changed settings) or the search results.

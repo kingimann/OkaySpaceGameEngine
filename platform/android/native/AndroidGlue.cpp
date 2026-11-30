@@ -45,7 +45,7 @@ void LogLine(int prio, const char* fmt, ...) {
 namespace {
 
 void Post(App& app, AppCommand c, ANativeWindow* win = nullptr, AInputQueue* q = nullptr, bool setWin = false, bool setQueue = false) {
-    const bool wait = Lifecycle::MustWait(c);
+    const bool wait = AndroidLifecycle::MustWait(c);
     pthread_mutex_lock(&app.mu);
     if (setWin) app.pendingWindow = win;
     if (setQueue) app.pendingQueue = q;
@@ -128,7 +128,9 @@ std::string ReadSmallFile(const std::string& path) {
     return s;
 }
 
-/// Copy the packed game out of the APK once per stamp (AndroidAssets.hpp explains why). False with a reason.
+/// Copy the packed game out of the APK once per stamp. Paths::Assets() reads straight from the APK (ApkAssetReader), but the engine's
+// loaders (scenes, images, sounds, models, the config) still open plain files, so the player gets a copy in filesDir/game/ until they
+// read through Paths::ReadAsset. False with a reason.
 bool ExtractGame(App& app, std::string& err) {
     AAssetManager* am = app.activity->assetManager;
     std::string idxText;
@@ -158,6 +160,7 @@ void* GameThread(void*) {
     pthread_cond_broadcast(&app.cond);
     pthread_mutex_unlock(&app.mu);
 
+    InstallPlatformServices(app.filesDir, jni::CacheDir());   // Paths, the APK asset reader, hw's probe, mobile::Services
     okay::platform::Default();   // the backend exists before the first command is handled
     DeviceDirs dirs; dirs.files = app.filesDir;
     app.gameDir = dirs.Game(); app.saveDir = dirs.Saves();
@@ -202,7 +205,7 @@ void HandleCommand(App& app, AppCommand c) {
     const LifecycleActions a = app.lifecycle.Apply(c);
     BackendOnLifecycle(a);   // drops the EGL surface on WindowDestroyed before the window pointer goes
     if (c == AppCommand::WindowDestroyed) app.window = nullptr;
-    if (Lifecycle::MustWait(c)) {
+    if (AndroidLifecycle::MustWait(c)) {
         pthread_mutex_lock(&app.mu);
         ++app.handled;
         pthread_cond_broadcast(&app.cond);

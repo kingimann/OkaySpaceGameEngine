@@ -11868,6 +11868,8 @@ void DrawFileDialogs(EditorState& ed) {
         bctx.openFolder = [](const std::string& p) { extide::RevealInFiles(p); };
         static int s_androidThen = -1;   // the Android page's Build APK (0) / Build and Run (1) / Debug (2): export, then the APK build
         bctx.androidBuild = [](int then) { s_androidThen = then; };
+        bctx.mobile = &g_project.mobile;                   // one set of Android values: Project Settings > Mobile
+        bctx.mobileChanged = [] { SaveProjectSettings(); };
         if (g_buildPlatform == 3) ImGui::TextDisabled("Export a dedicated server:  the game with no window, plus server.cfg and deploy scripts");
         else ImGui::TextDisabled("Export a standalone game:  <Name>.exe + <Name>_Data/ (scenes, only the assets they use, StreamingAssets, build.json)");
         ImGui::Spacing();
@@ -12602,7 +12604,7 @@ void DrawFileDialogs(EditorState& ed) {
                 std::error_code aec;
                 if (std::filesystem::exists(std::filesystem::path(outDir) / "assets" / "game.okayscene", aec)) {
                     oked::andr::StartRequest ar;
-                    ar.settings = g_build; ar.productName = g_buildNameBuf; ar.exportDir = outDir;
+                    ar.settings = g_build; ar.mobile = g_project.mobile; ar.productName = g_buildNameBuf; ar.exportDir = outDir;
                     ar.editorDir = oked::andr::EditorDir(); ar.home = oked::andr::Home();
                     ar.then = androidThen == 2 ? oked::andr::Then::Debug : (doRun || androidThen == 1) ? oked::andr::Then::Run : oked::andr::Then::Nothing;
                     std::string aerr;

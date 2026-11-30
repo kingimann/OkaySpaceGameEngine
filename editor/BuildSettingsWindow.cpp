@@ -256,9 +256,9 @@ void DrawBuildPageMore(BuildWindowCtx& c, int page) {
 
 bool DrawBuildSummary(BuildWindowCtx& c) {
     BuildSettings& b = *c.settings;
-    SummaryInput si; si.s = b; si.productName = c.name ? c.name : ""; si.outputDir = c.dir ? c.dir : ""; si.platform = c.platform; si.enabledScenes = c.enabledScenes;
+    SummaryInput si; si.s = b; if (c.mobile) si.mobile = *c.mobile; si.productName = c.name ? c.name : ""; si.outputDir = c.dir ? c.dir : ""; si.platform = c.platform; si.enabledScenes = c.enabledScenes;
     si.lastBytes = LastGoodSize(History(c.projectDir)); si.estimateBytes = c.estimateBytes;
-    ValidateInput vi; vi.s = b; vi.productName = si.productName; vi.outputDir = si.outputDir; vi.platform = c.platform; vi.enabledScenes = c.enabledScenes; vi.openSceneSaved = c.openSceneSaved;
+    ValidateInput vi; vi.s = b; if (c.mobile) vi.mobile = *c.mobile; vi.productName = si.productName; vi.outputDir = si.outputDir; vi.platform = c.platform; vi.enabledScenes = c.enabledScenes; vi.openSceneSaved = c.openSceneSaved;
     {
         std::error_code ec;
         vi.iconMissing = b.icon[0] && !std::filesystem::exists(std::filesystem::path(b.icon), ec) && !std::filesystem::exists(std::filesystem::path(c.projectDir) / std::filesystem::path(b.icon), ec);

@@ -50,6 +50,10 @@ function on_update(dt) {   // runs every frame; dt is the seconds since the last
 The hooks (`on_start`, `on_update`, `on_hit_begin` ...) and the engine functions are listed in
 [okay_api.md](okay_api.md). A new OkayScript file starts with exactly this shape (Script Editor, New Script).
 
+The examples on this page use `print(...)`, which the `okayscript` command line has. In a game script write
+`Okay.log(...)`: it goes to the editor's Console (`print` and the other engine's names, such as `Start` and `Update`,
+are not part of the OkayEngine API, and a script that uses one says so at its line and column).
+
 Comments are `// ...`, `# ...` or `/* ... */`. Semicolons are optional; a statement ends at the end of its line when
 it is complete.
 

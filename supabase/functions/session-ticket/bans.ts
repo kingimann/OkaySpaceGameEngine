@@ -47,3 +47,27 @@ export function bannedBody(b: BanAnswer): Record<string, unknown> {
     until: typeof b.until === "string" ? b.until : null,
   };
 }
+
+// Does this account, the machine it says it's on, or the address it calls from have an active anti-cheat ban?
+// `call(fn, body)` posts to a database function as the service role (/rest/v1/rpc/<fn>); the session-ticket and
+// okay-gateway functions each pass their own. The machine hash and device parts come from the player, so they're only
+// hints: they can find a machine ban, never hide an account or address ban. ac_ban_check (docs/sql/anticheat_bans.sql)
+// answers with the kind, the reason and the end; a project that hasn't run that file falls back to ac_is_banned
+// (anticheat.sql: account and machine hash only); a project with neither has nobody banned. Any other failure throws,
+// and the caller refuses.
+export type RpcCall = (fn: string, body: unknown) => Promise<Response>;
+export async function checkBans(call: RpcCall, sub: string, hw: string | null, parts: string[] | null, ips: string[]): Promise<BanAnswer> {
+  const missing = async (r: Response) => r.status === 404 && (await r.json().catch(() => null))?.code === "PGRST202";
+  const r = await call("ac_ban_check", { p_user: sub, p_hw_hash: hw, p_hw_parts: parts, p_ips: ips });
+  if (r.ok) {
+    const a = await r.json();
+    return a && typeof a === "object" && a.banned === true ? a as BanAnswer : { banned: false };
+  }
+  if (!(await missing(r))) throw new Error(`ban lookup failed (${r.status})`);
+  const old = await call("ac_is_banned", { p_user: sub, p_hw_hash: hw });
+  if (!old.ok) {
+    if (await missing(old)) return { banned: false };
+    throw new Error(`ban lookup failed (${old.status})`);
+  }
+  return (await old.json()) === true ? { banned: true, kind: "account" } : { banned: false };
+}

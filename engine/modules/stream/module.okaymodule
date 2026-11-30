@@ -1,0 +1,16 @@
+# Module manifest. Format: docs/engine/modular_engine.md. One key per line, lists are comma separated.
+# OkayLive (docs/engine/okaylive_plan.md): stream overlay games played through chat. Round 1 is pure logic with no network.
+name=stream
+title=Stream overlays (OkayLive)
+area=Multiplayer
+description=Stream events, chat commands, cooldowns, viewer table, simulator.
+default=on
+core=0
+requires=core
+provides=IStream
+components=
+serializers=
+vs_group=
+editor=
+sources=include/okay/Stream/* src/Stream/*
+tests=okaylive_*

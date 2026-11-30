@@ -5,6 +5,7 @@ __declspec(dllimport) int HeapFree(void *heap, unsigned int flags, void *mem);
 
 void *malloc(unsigned long long n) { return HeapAlloc(GetProcessHeap(), 0, n); }
 
+
 void free(void *p) {
     if (p != 0) HeapFree(GetProcessHeap(), 0, p);
 }

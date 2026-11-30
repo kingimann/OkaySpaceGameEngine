@@ -88,3 +88,26 @@ typedef struct _OSVERSIONINFOW {
 } OSVERSIONINFOW, *POSVERSIONINFOW, *LPOSVERSIONINFOW, RTL_OSVERSIONINFOW, *PRTL_OSVERSIONINFOW;
 
 OKAY_WIN32_IMPORT BOOL GetComputerNameW(LPWSTR buffer, LPDWORD size);
+
+// The registry's value reader (Round 43, engine/include/okay/AntiCheat/AntiCheatHardware.hpp's machine GUID), written
+// from Microsoft's documentation of RegGetValueW (advapi32.dll): the predefined keys, the RRF_ flags that restrict the
+// value's type and pick the 64-bit view, and the function. A status of 0 (ERROR_SUCCESS) is success.
+typedef LONG LSTATUS;
+#define HKEY_CLASSES_ROOT ((HKEY)(ULONG_PTR)0x80000000ull)
+#define HKEY_CURRENT_USER ((HKEY)(ULONG_PTR)0x80000001ull)
+#define HKEY_LOCAL_MACHINE ((HKEY)(ULONG_PTR)0x80000002ull)
+#define HKEY_USERS ((HKEY)(ULONG_PTR)0x80000003ull)
+#define RRF_RT_REG_NONE 0x00000001
+#define RRF_RT_REG_SZ 0x00000002
+#define RRF_RT_REG_EXPAND_SZ 0x00000004
+#define RRF_RT_REG_BINARY 0x00000008
+#define RRF_RT_REG_DWORD 0x00000010
+#define RRF_RT_REG_MULTI_SZ 0x00000020
+#define RRF_RT_REG_QWORD 0x00000040
+#define RRF_RT_ANY 0x0000ffff
+#define RRF_NOEXPAND 0x10000000
+#define RRF_ZEROONFAILURE 0x20000000
+#define RRF_SUBKEY_WOW6464KEY 0x00010000
+#define RRF_SUBKEY_WOW6432KEY 0x00020000
+OKAY_WIN32_IMPORT LSTATUS RegGetValueW(HKEY key, LPCWSTR subkey, LPCWSTR value, DWORD flags, LPDWORD type, void* data,
+                                       LPDWORD size);

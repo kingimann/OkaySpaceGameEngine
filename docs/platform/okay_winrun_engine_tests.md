@@ -1,0 +1,211 @@
+# okay-winrun: the engine's Windows tests (round 5)
+
+The first 200 tests of the engine's Windows test list (the build's test order: OkayUI's tests, then `tests/CMakeLists.txt`),
+built with MinGW (`tools/okaywinrun/engine_ctest.py`, 2026-11-29, branch `claude2/okay-winrun-5`; main was merged in after
+the first 128, so the rest were built from the merged sources) and run
+under okay-winrun and under Wine 9.0 (a prefix of its own). "Same output": the standard output is the same once timings are
+left out. The run was stopped after 200 tests for time (about one test a minute on this busy machine: building each
+program is the slow part). See `okay_winrun.md`, Results.
+
+| Test | okay-winrun | Wine | Output |
+|---|---|---|---|
+| okayui_soft | pass (0.1 s) | pass | same output |
+| okayui_behaviour | pass (0.3 s) | pass | same output |
+| okayui_golden | pass (0.5 s) | pass | same output |
+| okayui_drawlist | pass (0.9 s) | pass | same output |
+| okayui_fuzz | pass (1.3 s) | pass | same output |
+| okayui_painter | pass (0.5 s) | pass | same output |
+| okayui_values | pass (0.5 s) | pass | same output |
+| okayui_codeedit | pass (1.1 s) | pass | same output |
+| okayui_codeedit_fuzz | pass (2.6 s) | pass | same output |
+| okayui_dock | pass (0.4 s) | pass | same output |
+| okayui_dock_fuzz | pass (5.9 s) | pass | same output |
+| okayui_compose | pass (0.7 s) | pass | same output |
+| okayui_windows | pass (1.0 s) | pass | same output |
+| okayui_windows_fuzz | pass (8.8 s) | pass | same output |
+| okayui_color | pass (3.8 s) | pass | same output |
+| okayui_widgets | pass (3.0 s) | pass | same output |
+| okayui_tables | pass (3.2 s) | pass | same output |
+| okayui_render | pass (5.4 s) | pass | same output |
+| okayui_render_gl | not built: dlfcn.h (a Linux header) | not built | |
+| okayui_render_bench | not built: dlfcn.h (a Linux header) | not built | |
+| okayui_screens | pass (0.3 s) | pass | same output |
+| okayui_host | pass (0.1 s) | pass | same output |
+| okayui_compat | pass (0.1 s) | pass | same output |
+| okayui_scopes | pass (0.2 s) | pass | same output |
+| okayui_internals | pass (0.1 s) | pass | same output |
+| okayui_dockbuilder | pass (0.2 s) | pass | same output |
+| okayui_panels | pass (0.5 s) | pass | same output |
+| okayui_itemedit | pass (0.1 s) | pass | same output |
+| okayui_calls | pass (0.2 s) | pass | same output |
+| okayui_names | pass (0.1 s) | pass | same output |
+| okayui_host_platform | pass (0.1 s) | pass | same output |
+| okayui_docknodes | pass (0.2 s) | pass | same output |
+| okayui_channels | pass (0.6 s) | pass | same output |
+| okayui_host_shapes | pass (0.1 s) | pass | same output |
+| okayui_fonts | pass (0.4 s) | pass | same output |
+| okayui_frameloop | pass (0.1 s) | pass | same output |
+| okayui_dockaware | pass (0.1 s) | pass | same output |
+| okayui_imvector | pass (0.0 s) | pass | same output |
+| okayui_numfmt | pass (0.1 s) | pass | same output |
+| okayui_editor_panels | pass (1.4 s) | pass | same output |
+| okayui_hierarchy | pass (0.4 s) | pass | same output |
+| okayui_imcompat | pass (0.1 s) | pass | same output |
+| okayui_capture | pass (0.3 s) | pass | same output |
+| okayui_frame_budget | pass (0.4 s) | pass | same output |
+| okayui_browser | pass (0.3 s) | pass | same output |
+| okayui_design | pass (0.8 s) | pass | same output |
+| okayui_contexts | pass (0.1 s) | pass | same output |
+| okayui_browser_pages | pass (1.1 s) | pass | same output |
+| okayui_browser_app | pass (0.3 s) | pass | same output |
+| okayui_port_console | not built: redefines time() | not built | |
+| okayui_port_modalguard | pass (0.1 s) | pass | same output |
+| okayui_port_versions | not built: redefines time() | not built | |
+| okayui_port_project | pass (0.2 s) | pass | same output |
+| okayui_port_project2 | pass (0.4 s) | pass | same output |
+| okayui_frametick | pass (0.0 s) | pass | same output |
+| okayui_port_scenemanager | pass (1.0 s) | pass | same output |
+| okayui_sceneview | pass (0.6 s) | pass | same output |
+| okayui_script_adapter | pass (0.2 s) | pass | same output |
+| modules | pass (0.4 s) | pass | same output |
+| module_vs_weapons | pass (0.4 s) | pass | same output |
+| module_props_sky | pass (0.5 s) | pass | same output |
+| module_weapons_save | pass (0.4 s) | pass | same output |
+| module_weapons_script | pass (0.4 s) | pass | same output |
+| module_weapons_menu | pass (0.6 s) | pass | same output |
+| particles_module_overlay | pass (0.4 s) | pass | same output |
+| module_vehicles_save | pass (0.6 s) | pass | same output |
+| module_survival_save | pass (0.5 s) | pass | same output |
+| modules_model | pass (0.6 s) | pass | same output |
+| module_records_kept | pass (0.6 s) | pass | same output |
+| sandbox | pass (0.0 s) | pass | same output |
+| math | pass (0.0 s) | pass | same output |
+| scene | pass (0.5 s) | pass | same output |
+| structure_version | pass (0.6 s) | pass | same output |
+| serialize | pass (0.4 s) | pass | same output |
+| grid_inventory_fixes | pass (0.4 s) | pass | same output |
+| parent_cycles | pass (0.6 s) | pass | same output |
+| instantiate | pass (0.5 s) | pass | same output |
+| scene_records | pass (0.4 s) | pass | same output |
+| scene_safe_load | pass (7.0 s) | pass | same output |
+| remove_component | pass (0.5 s) | pass | same output |
+| audio | pass (0.3 s) | pass | same output |
+| audio_mixer | pass (0.4 s) | pass | same output |
+| audio_feed | pass (6.3 s) | pass | differs only in a measured queue length (timing) |
+| spatial_audio | not built: a name windows.h defines as a macro | not built | |
+| audio_formats | pass (0.5 s) | pass | same output |
+| own_wav | not built: setenv (not in MinGW) | not built | |
+| flac_import | pass (0.6 s) | pass | same output |
+| flac_hostile | pass (15.9 s) | pass | same output |
+| audio_stereo | pass (0.5 s) | pass | same output |
+| audio_stream | pass (124.6 s) | pass | same output |
+| vorbis_decoder | pass (34.3 s) | pass | same output |
+| mp3_decoder | pass (6.4 s) | pass | same output |
+| audio_music | pass (0.5 s) | pass | same output |
+| physics_layers | pass (0.5 s) | pass | same output |
+| physics_nan | pass (0.6 s) | pass | same output |
+| physics3d | pass (1.1 s) | pass | same output |
+| physics3d_determinism | pass (4.5 s) | pass | same output |
+| meshcollider3d | pass (0.8 s) | pass | same output |
+| physics_callback_removal | pass (0.6 s) | pass | same output |
+| physics_dispatch_removal | pass (0.7 s) | pass | same output |
+| scriptapi | pass (0.5 s) | pass | same output |
+| material | pass (0.5 s) | pass | same output |
+| actionlist | pass (0.5 s) | pass | same output |
+| charctrl | pass (0.5 s) | pass | same output |
+| transform_input | pass (0.9 s) | pass | same output |
+| core_features | pass (0.6 s) | pass | same output |
+| scheduler_reentry | pass (0.6 s) | pass | same output |
+| scheduler_hardening | pass (0.7 s) | pass | same output |
+| scheduler_owner_clock | pass (0.8 s) | pass | same output |
+| scheduler_scale | pass (1.0 s) | pass | same output |
+| gameplay | pass (0.6 s) | pass | same output |
+| prefs | pass (0.6 s) | pass | same output |
+| inventory_core | pass (0.4 s) | pass | same output |
+| prefs_misc | pass (0.7 s) | pass | same output |
+| inventory_wiring | pass (0.4 s) | pass | same output |
+| inventory_ops | pass (0.7 s) | pass | same output |
+| inventory_textfit | pass (0.1 s) | pass | same output |
+| inventory_moves | pass (0.6 s) | pass | same output |
+| inventory_durability | pass (0.8 s) | pass | same output |
+| inventory_use | pass (0.6 s) | pass | same output |
+| inventory_arbiter | pass (0.1 s) | pass | same output |
+| item_database | pass (0.6 s) | pass | same output |
+| item_loot_recipes | pass (0.8 s) | pass | same output |
+| inventory_gameplay | pass (0.8 s) | pass | same output |
+| inventory_persist_craft | pass (0.7 s) | pass | same output |
+| inventory_equipment | not built: a name windows.h defines as a macro | not built | |
+| inventory_holding | pass (1.1 s) | pass | same output |
+| inventory_script | pass (0.7 s) | pass | same output |
+| pathfinding | pass (0.5 s) | pass | same output |
+| easing | pass (0.5 s) | pass | same output |
+| spring | pass (0.4 s) | pass | same output |
+| templates | pass (0.5 s) | pass | same output |
+| image | pass (0.5 s) | pass | same output |
+| loaders_robust | not built: sys/resource.h (a Linux header) | not built | |
+| text | pass (0.3 s) | pass | same output |
+| bitmap_font | pass (0.3 s) | pass | same output |
+| ttf | pass (0.1 s) | pass | same output |
+| ui_font_policy | pass (0.0 s) | pass | same output |
+| ttf_rasterizer | pass (0.5 s) | pass | same output |
+| block_builder | pass (0.4 s) | pass | same output |
+| structure_builder | pass (0.4 s) | pass | same output |
+| inventory_build_charge | pass (0.4 s) | pass | same output |
+| builder_mode | pass (0.5 s) | pass | same output |
+| build_mode | pass (0.5 s) | pass | same output |
+| io_links | pass (0.5 s) | pass | same output |
+| loading_screen | pass (0.7 s) | pass | same output |
+| inventory_ui | pass (0.5 s) | pass | same output |
+| grid_inventory | not built: a name windows.h defines as a macro | not built | |
+| spriteanim | pass (0.6 s) | pass | same output |
+| wav | pass (0.4 s) | pass | same output |
+| script_spawn | pass (0.4 s) | pass | same output |
+| script_spawn_path_guard | pass (0.6 s) | pass | same output |
+| script_components | pass (0.4 s) | pass | same output |
+| script_bindings | pass (0.6 s) | pass | same output |
+| script_assist_bindings | pass (0.4 s) | pass | same output |
+| scene_load | pass (0.5 s) | pass | same output |
+| script_physics | pass (0.4 s) | pass | same output |
+| script_api_parity | pass (0.5 s) | pass | same output |
+| script_events | pass (0.4 s) | pass | same output |
+| assets | pass (0.4 s) | pass | same output |
+| tilemap_collision | pass (0.6 s) | pass | same output |
+| particles_serialize | pass (0.6 s) | pass | same output |
+| particles_fx | pass (0.5 s) | pass | same output |
+| world_edges | pass (1.4 s) | pass | same output |
+| profiler | pass (0.0 s) | pass | same output |
+| profiler_export | pass (0.0 s) | pass | same output |
+| log | pass (0.1 s) | pass | same output |
+| core_log_profiler | pass (0.0 s) | pass | same output |
+| debug_frame_history | pass (0.1 s) | pass | same output |
+| debug_gpu_stats | pass (0.0 s) | pass | same output |
+| debug_memory | pass (0.0 s) | pass | same output |
+| debug_memory_hooks | pass (0.0 s) | pass | same output |
+| debug_draw_calls | pass (0.0 s) | pass | same output |
+| debug_console | pass (0.0 s) | pass | same output |
+| diagnostics | pass (0.4 s) | pass | same output |
+| debug_overlay | pass (0.0 s) | pass | same output |
+| datapack | pass (0.7 s) | pass | same output |
+| timescale | pass (0.7 s) | pass | same output |
+| gravity | pass (0.9 s) | pass | same output |
+| master_volume | pass (0.7 s) | pass | same output |
+| script_arrays | pass (0.6 s) | pass | same output |
+| script_lang2 | pass (0.6 s) | pass | same output |
+| ui | pass (0.6 s) | pass | same output |
+| mesh3d | not built: a name windows.h defines as a macro | not built | |
+| meshedit | pass (0.6 s) | pass | same output |
+| player | pass (17.0 s) | pass | same output |
+| stop_settle | pass (0.6 s) | pass | same output |
+| software_renderer | pass (0.6 s) | pass | same output |
+| script_maps | pass (0.6 s) | pass | same output |
+| script_lang3 | pass (0.6 s) | pass | same output |
+| script_util | pass (0.6 s) | pass | same output |
+| script_lib | pass (0.6 s) | pass | same output |
+| script_camera | pass (0.6 s) | pass | same output |
+| script_fx | pass (0.6 s) | pass | same output |
+| script_objects | pass (0.7 s) | pass | same output |
+| script_tilemap | pass (0.8 s) | pass | same output |
+| physics | pass (0.6 s) | pass | same output |
+| 3d | pass (0.6 s) | pass | same output |
+| animation | pass (0.5 s) | pass | same output |
+| physics_queries | not built: a name windows.h defines as a macro | not built | |

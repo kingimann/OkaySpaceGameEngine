@@ -44,14 +44,41 @@ terminate_handler get_terminate() noexcept;
 [[noreturn]] void terminate() noexcept;
 int uncaught_exceptions() noexcept;
 
-// A shared handle on an exception object ([propagation]); empty when it holds none.
+// A kept exception's box (runtime/eh.c, Round 43): the object, its destructor, its type names, the count of owners and
+// the function that lets go of one owner. The header counts copies itself and reaches the runtime only through that
+// function pointer, so a program that makes an empty exception_ptr links without the exception runtime.
+struct __okay_exc_box {
+    void* obj;
+    void* dtor;
+    char* types;
+    long long refs;
+    void (*release)(void*);
+};
+inline void __okay_box_ref(void* box, int delta) {
+    if (box == 0) return;
+    __okay_exc_box* b = (__okay_exc_box*)box;
+    if (delta > 0) b->refs = b->refs + 1;
+    else b->release(box);
+}
 class exception_ptr {
 public:
     void* object__;
     exception_ptr() noexcept : object__(0) {}
-    exception_ptr(const exception_ptr& o) noexcept : object__(o.object__) {}
+    exception_ptr(const exception_ptr& o) noexcept : object__(o.object__) { __okay_box_ref(object__, 1); }
+    exception_ptr(exception_ptr&& o) noexcept : object__(o.object__) { o.object__ = 0; }
+    ~exception_ptr() { __okay_box_ref(object__, -1); }
     exception_ptr& operator=(const exception_ptr& o) noexcept {
+        __okay_box_ref(o.object__, 1);
+        __okay_box_ref(object__, -1);
         object__ = o.object__;
+        return *this;
+    }
+    exception_ptr& operator=(exception_ptr&& o) noexcept {
+        if (this != &o) {
+            __okay_box_ref(object__, -1);
+            object__ = o.object__;
+            o.object__ = 0;
+        }
         return *this;
     }
     explicit operator bool() const noexcept { return object__ != 0; }

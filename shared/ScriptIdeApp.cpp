@@ -179,8 +179,7 @@ const scripteditor::LanguageWords& DefaultWordsFor(const std::string& language) 
         w.blockStart = "/*"; w.blockEnd = "*/";
     } else if (language == "csharp") {
         w.keywords = okay::CSharpScriptVM::Keywords();
-        for (const char* t : {"GameObject", "Transform", "Vector3", "Input", "Time", "Debug", "Mathf", "Rigidbody", "Random", "KeyCode",
-                              "MonoBehaviour", "IEnumerator", "Coroutine", "Collider", "List", "Dictionary", "WaitForSeconds"})
+        for (const char* t : {"Okay", "Script", "GameObject", "Vector3", "List", "Dictionary", "Action", "Func", "Exception", "Math"})
             w.types.push_back(t);
         w.lineComments = {"//"};
         w.blockStart = "/*"; w.blockEnd = "*/";

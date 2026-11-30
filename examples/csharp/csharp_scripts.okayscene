@@ -34,37 +34,37 @@ gameobject 3 "Spinner"
   transform -4 1 0 0 0 0 1 1 1 1
   mesh "Cube" 0.8235294 0.3137255 0.27450982 1 0 "" 0
   material 0 0 0 0 16 0 "" 1 1
-  script "csharp" "using UnityEngine;
+  script "csharp" "using Okay;
 
 // Spinner: turns around Y and bobs up and down.
-// Public fields and [SerializeField] private fields are settings you can change in the Inspector.
-public class Spinner : MonoBehaviour
+// Its public fields are settings you can change in the Inspector; a \"// setting\" line above one describes it.
+public class Spinner : Script
 {
-    [Header(\"Turning\")]
-    [Range(0, 360)]
+    // setting group=\"Turning\" range=0..360 unit=\"deg/s\" tip=\"How fast it turns\"
     public float degreesPerSecond = 90f;
 
-    [Header(\"Bobbing\")]
-    [SerializeField] private float bobHeight = 0.5f;
-    [SerializeField] private float bobSpeed = 2f;
+    // setting group=\"Bobbing\" range=0..3 unit=\"m\" tip=\"How far it bobs up and down\"
+    public float bobHeight = 0.5f;
+    // setting group=\"Bobbing\" range=0..10 tip=\"How fast it bobs\"
+    public float bobSpeed = 2f;
 
-    private Vector3 start;
-    private float time;
+    Vector3 start;
+    float time;
 
     // A property: the height above the start, worked out when it is read.
-    public float Height => Mathf.Sin(time * bobSpeed) * bobHeight;
+    public float Height => Math.Sin(time * bobSpeed) * bobHeight;
 
-    void Start()
+    void OnStart()
     {
-        start = transform.position;
-        Debug.Log($\"{gameObject.name} starts spinning at {degreesPerSecond} degrees a second\");
+        start = Okay.Transform.Position();
+        Okay.Log($\"{Okay.Objects.Name()} starts spinning at {degreesPerSecond} degrees a second\");
     }
 
-    void Update()
+    void OnUpdate(float dt)
     {
-        time += Time.deltaTime;
-        transform.Rotate(0, degreesPerSecond * Time.deltaTime, 0);
-        transform.position = start + Vector3.up * Height;
+        time += dt;
+        Okay.Transform.TurnBy(new Vector3(0, degreesPerSecond * dt, 0));
+        Okay.Transform.SetPosition(start + new Vector3(0, Height, 0));
     }
 }
 " "" 0
@@ -76,43 +76,47 @@ gameobject 4 "Player"
   transform 0 0.5 2 0 0 0 1 1 1 1
   mesh "Sphere" 0.27450982 0.5882353 0.8235294 1 0 "" 0
   material 0 0 0 0 16 0 "" 1 1
-  script "csharp" "using UnityEngine;
-using System.Collections;
+  script "csharp" "using Okay;
 
-// PlayerMover: W A S D (or a controller stick) move the ball; Space jumps (a coroutine).
-public class PlayerMover : MonoBehaviour
+// PlayerMover: W A S D move the ball; Space jumps (an arc worked out every frame).
+public class PlayerMover : Script
 {
+    // setting group=\"Movement\" range=0..20 unit=\"m/s\" tip=\"How fast the ball rolls\"
     public float speed = 6f;
+    // setting group=\"Movement\" range=0..10 unit=\"m\" tip=\"How high it jumps\"
     public float jumpHeight = 2f;
 
     public int Jumps { get; private set; }
-    private bool jumping;
+    float jumpTime = -1f;   // below 0: not jumping
+    float baseY;
 
-    void Update()
+    void OnUpdate(float dt)
     {
-        var move = new Vector3(Input.GetAxis(\"Horizontal\"), 0, Input.GetAxis(\"Vertical\"));
-        transform.Translate(move * speed * Time.deltaTime);
-        if (Input.GetKeyDown(KeyCode.Space) && !jumping)
-            StartCoroutine(Jump());
-    }
+        float x = 0, z = 0;
+        if (Okay.Input.KeyHeld(\"a\")) x -= 1;
+        if (Okay.Input.KeyHeld(\"d\")) x += 1;
+        if (Okay.Input.KeyHeld(\"w\")) z += 1;
+        if (Okay.Input.KeyHeld(\"s\")) z -= 1;
+        Okay.Transform.MoveBy(new Vector3(x, 0, z) * speed * dt);
 
-    // A coroutine: it runs a little every frame until the jump is over.
-    IEnumerator Jump()
-    {
-        jumping = true;
-        Jumps++;
-        float baseY = transform.position.y;
-        float t = 0f;
-        while (t < 1f)
+        if (Okay.Input.KeyPressed(\"space\") && jumpTime < 0)
         {
-            t += Time.deltaTime * 2f;
-            var p = transform.position;
-            p.y = baseY + Mathf.Sin(Mathf.Min(t, 1f) * Mathf.PI) * jumpHeight;
-            transform.position = p;
-            yield return null;
+            jumpTime = 0;
+            baseY = Okay.Transform.Position().y;
+            Jumps++;
         }
-        jumping = false;
-        Debug.Log($\"Jump number {Jumps} done\");
+        if (jumpTime >= 0)
+        {
+            jumpTime = Math.Min(jumpTime + dt * 2f, 1f);
+            var p = Okay.Transform.Position();
+            p.y = baseY + Math.Sin(jumpTime * Math.PI) * jumpHeight;
+            Okay.Transform.SetPosition(p);
+            if (jumpTime >= 1f)
+            {
+                jumpTime = -1f;
+                Okay.Log($\"Jump number {Jumps} done\");
+            }
+        }
     }
 }
 " "" 0
@@ -124,39 +128,41 @@ gameobject 5 "Pulser"
   transform 4 1 0 0 0 0 1 1 1 1
   mesh "Cube" 0.9 0.75 0.25 1 0 "" 0
   material 0 0 0 0 16 0 "" 1 1
-  script "csharp" "using UnityEngine;
-using System.Collections;
+  script "csharp" "using Okay;
 using System.Collections.Generic;
 
-// Pulser: IEnumerator Start() is a coroutine. Every second it changes the cube's size and says so in the Console.
-public class Pulser : MonoBehaviour
+// Pulser: every `interval` seconds it changes the cube's size and says so in the Console.
+// Okay.Timer.Every runs a method again and again on the scene's clock, until the object is removed.
+public class Pulser : Script
 {
-    [Tooltip(\"Seconds between steps\")]
+    // setting range=0.1..5 unit=\"s\" tip=\"Seconds between steps\"
     public float interval = 1f;
 
-    private List<float> sizes = new List<float> { 1f, 1.5f, 2f, 1.5f };
-    private Dictionary<string, int> counts = new Dictionary<string, int>();
-    private int step;
+    List<float> sizes = new List<float> { 1f, 1.5f, 2f, 1.5f };
+    Dictionary<string, int> counts = new Dictionary<string, int>();
+    int step;
 
-    IEnumerator Start()
+    void OnStart()
     {
-        while (true)
+        Pulse();
+        Okay.Timer.Every(interval, Pulse);
+    }
+
+    void Pulse()
+    {
+        float size = sizes[step % sizes.Count];
+        Okay.Transform.SetScale(new Vector3(size, size, size));
+        string word;
+        switch (step % 4)
         {
-            float size = sizes[step % sizes.Count];
-            transform.localScale = Vector3.one * size;
-            string word;
-            switch (step % 4)
-            {
-                case 0: word = \"small\"; break;
-                case 2: word = \"big\"; break;
-                default: word = \"middle\"; break;
-            }
-            if (!counts.ContainsKey(word)) counts[word] = 0;
-            counts[word] += 1;
-            Debug.Log($\"Pulser step {step}: {word} ({size:F1}), {counts[word]} times so far\");
-            step++;
-            yield return new WaitForSeconds(interval);
+            case 0: word = \"small\"; break;
+            case 2: word = \"big\"; break;
+            default: word = \"middle\"; break;
         }
+        if (!counts.ContainsKey(word)) counts[word] = 0;
+        counts[word] += 1;
+        Okay.Log($\"Pulser step {step}: {word} ({size:F1}), {counts[word]} times so far\");
+        step++;
     }
 }
 " "" 0

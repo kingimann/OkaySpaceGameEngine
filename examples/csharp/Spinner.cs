@@ -1,33 +1,33 @@
-using UnityEngine;
+using Okay;
 
 // Spinner: turns around Y and bobs up and down.
-// Public fields and [SerializeField] private fields are settings you can change in the Inspector.
-public class Spinner : MonoBehaviour
+// Its public fields are settings you can change in the Inspector; a "// setting" line above one describes it.
+public class Spinner : Script
 {
-    [Header("Turning")]
-    [Range(0, 360)]
+    // setting group="Turning" range=0..360 unit="deg/s" tip="How fast it turns"
     public float degreesPerSecond = 90f;
 
-    [Header("Bobbing")]
-    [SerializeField] private float bobHeight = 0.5f;
-    [SerializeField] private float bobSpeed = 2f;
+    // setting group="Bobbing" range=0..3 unit="m" tip="How far it bobs up and down"
+    public float bobHeight = 0.5f;
+    // setting group="Bobbing" range=0..10 tip="How fast it bobs"
+    public float bobSpeed = 2f;
 
-    private Vector3 start;
-    private float time;
+    Vector3 start;
+    float time;
 
     // A property: the height above the start, worked out when it is read.
-    public float Height => Mathf.Sin(time * bobSpeed) * bobHeight;
+    public float Height => Math.Sin(time * bobSpeed) * bobHeight;
 
-    void Start()
+    void OnStart()
     {
-        start = transform.position;
-        Debug.Log($"{gameObject.name} starts spinning at {degreesPerSecond} degrees a second");
+        start = Okay.Transform.Position();
+        Okay.Log($"{Okay.Objects.Name()} starts spinning at {degreesPerSecond} degrees a second");
     }
 
-    void Update()
+    void OnUpdate(float dt)
     {
-        time += Time.deltaTime;
-        transform.Rotate(0, degreesPerSecond * Time.deltaTime, 0);
-        transform.position = start + Vector3.up * Height;
+        time += dt;
+        Okay.Transform.TurnBy(new Vector3(0, degreesPerSecond * dt, 0));
+        Okay.Transform.SetPosition(start + new Vector3(0, Height, 0));
     }
 }

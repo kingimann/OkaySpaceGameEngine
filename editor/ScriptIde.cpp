@@ -827,23 +827,24 @@ std::vector<ScriptTemplate> TemplatesFor(const std::string& language) {
                        "        Okay.Timer.every(this.interval, () => {\n            this.ticks++;\n            Okay.log(\"tick \" + this.ticks);\n        });\n    }\n}\n"});
         return out;
     }
-    if (language == "csharp") {   // our own C# interpreter (CSharpScriptVM): every template compiles and runs there
-        out.push_back({"empty", "Empty", "using UnityEngine;\n\npublic class {Name} : MonoBehaviour\n{\n}\n"});
+    if (language == "csharp") {   // our own C# interpreter (CSharpScriptVM) on the OkayEngine API: every template compiles and runs
+        out.push_back({"empty", "Empty", "using Okay;\n\npublic class {Name} : Script\n{\n}\n"});
         out.push_back({"trigger", "Trigger zone",
-                       "using UnityEngine;\n\npublic class {Name} : MonoBehaviour\n{\n"
-                       "    // Runs when another object enters this object's trigger.\n"
-                       "    void OnTriggerEnter(Collider other)\n    {\n        Debug.Log($\"{other.name} entered {gameObject.name}\");\n    }\n\n"
-                       "    // Runs when it leaves.\n    void OnTriggerExit(Collider other)\n    {\n    }\n}\n"});
+                       "using Okay;\n\npublic class {Name} : Script\n{\n"
+                       "    // Runs when another object comes into this object's trigger zone.\n"
+                       "    void OnOverlapBegin(GameObject other)\n    {\n        Okay.Log($\"{Okay.Objects.Name(other)} came into {Okay.Objects.Name()}\");\n    }\n\n"
+                       "    // Runs when it leaves.\n    void OnOverlapEnd(GameObject other)\n    {\n    }\n}\n"});
         out.push_back({"mover", "Mover (moves every frame)",
-                       "using UnityEngine;\n\npublic class {Name} : MonoBehaviour\n{\n"
-                       "    [Range(0, 20)] public float speed = 2f;   // settings show in the Inspector\n\n"
-                       "    void Update()\n    {\n        transform.position += Vector3.right * speed * Time.deltaTime;\n    }\n}\n"});
-        out.push_back({"coroutine", "Coroutine (waits and repeats)",
-                       "using UnityEngine;\nusing System.Collections;\n\npublic class {Name} : MonoBehaviour\n{\n"
+                       "using Okay;\n\npublic class {Name} : Script\n{\n"
+                       "    // setting range=0..20 unit=\"m/s\" tip=\"How fast it moves\"\n"
+                       "    public float speed = 2f;   // settings show in the Inspector\n\n"
+                       "    void OnUpdate(float dt)\n    {\n        Okay.Transform.MoveBy(new Vector3(speed * dt, 0, 0));\n    }\n}\n"});
+        out.push_back({"timer", "Timer (waits and repeats)",
+                       "using Okay;\n\npublic class {Name} : Script\n{\n"
                        "    public float interval = 1f;\n\n"
-                       "    // IEnumerator Start() runs as a coroutine: it can wait with yield return.\n"
-                       "    IEnumerator Start()\n    {\n        while (true)\n        {\n"
-                       "            Debug.Log(\"tick\");\n            yield return new WaitForSeconds(interval);\n        }\n    }\n}\n"});
+                       "    void OnStart()\n    {\n        // Tick runs every `interval` seconds until the object is removed\n"
+                       "        Okay.Timer.Every(interval, Tick);\n    }\n\n"
+                       "    void Tick()\n    {\n        Okay.Log(\"tick\");\n    }\n}\n"});
         return out;
     }
     out.push_back({"empty", "Empty", "// {Name}\n"});
@@ -1068,18 +1069,20 @@ const std::vector<Snippet>& BuiltinSnippets() {
                 "on_update(dt) {\n    set(\"time\", get(\"time\") + dt)\n}\n"},
     };
     static const std::pair<const char*, const char*> kCs[] = {
-            {"Public Field",      "public float speed = 5f;\n"},
-            {"Start + Update",    "void Start()\n{\n}\n\nvoid Update()\n{\n}\n"},
-            {"Coroutine",         "IEnumerator Routine()\n{\n    yield return new WaitForSeconds(1f);\n}\n"},
-            {"Trigger Handler",   "void OnTriggerEnter2D(Collider2D other)\n{\n    if (other.CompareTag(\"Player\"))\n    {\n    }\n}\n"},
-            {"Collision Handler", "void OnCollisionEnter(Collision other)\n{\n    Debug.Log(other.name);\n}\n"},
-            {"GetComponent",      "var rb = GetComponent<Rigidbody>();\n"},
+            {"Setting",           "// setting range=0..10 tip=\"How fast\"\npublic float speed = 5f;\n"},
+            {"Start + Update",    "void OnStart()\n{\n}\n\nvoid OnUpdate(float dt)\n{\n}\n"},
+            {"After a Wait",      "Okay.Timer.After(1f, () => Okay.Log(\"a second later\"));\n"},
+            {"Overlap Handler",   "void OnOverlapBegin(GameObject other)\n{\n    if (Okay.Objects.HasTag(\"Player\", other))\n    {\n    }\n}\n"},
+            {"Hit Handler",       "void OnHitBegin(GameObject other)\n{\n    Okay.Log(Okay.Objects.Name(other));\n}\n"},
+            {"Move With Keys",    "Okay.Transform.MoveBy(Okay.Input.ActionDirection(\"Move\") * 5f * Okay.Time.Delta());\n"},
             {"List",              "List<int> items = new List<int>();\n"},
             {"Dictionary",        "Dictionary<string, int> scores = new Dictionary<string, int>();\n"},
             {"foreach Loop",      "foreach (var item in items)\n{\n}\n"},
             {"Enum",              "public enum State { Idle, Run, Jump }\n"},
             {"Auto Property",     "public int Lives { get; set; } = 3;\n"},
-            {"Repeating Timer",   "IEnumerator Tick()\n{\n    while (true)\n    {\n        yield return new WaitForSeconds(1f);\n    }\n}\n"},
+            {"Repeating Timer",   "Okay.Timer.Every(1f, () => Okay.Log(\"tick\"));\n"},
+            {"Send a Message",    "Okay.Events.Send(\"hurt\", 10, Okay.Objects.Find(\"Enemy\"));\n"},
+            {"try / catch",       "try\n{\n}\ncatch (Exception e)\n{\n    Okay.Error(e.Message);\n}\n"},
     };
     static const std::vector<Snippet> all = [] {
         std::vector<Snippet> v;
@@ -1092,21 +1095,21 @@ const std::vector<Snippet>& BuiltinSnippets() {
 
 const std::vector<std::pair<std::string, std::string>>& CSharpQuickReference() {
     static const char* kRows[][2] = {
-            {"public float speed = 5;  [Header(\"Move\")]", "Inspector fields + a heading for them"},
-            {"int lives = 3;  float t;  bool on;  string name;", "typed: int drops decimals, wrong kinds are errors"},
-            {"const float G = 9.8;  static int alive;", "never changes / shared by every object"},
-            {"void Start() / Update() / FixedUpdate() / OnDestroy()", "lifecycle (Time.deltaTime inside)"},
-            {"transform.position += Vector3.up * 2;", "Vector3 maths, transform.Translate/Rotate"},
-            {"Input.GetAxis(\"Horizontal\"), GetKeyDown(KeyCode.Space)", "input"},
+            {"public class Player : Script { ... }", "a script (using Okay;), its public fields are settings"},
+            {"// setting group=\"Move\" range=0..10 tip=\"..\"", "the line above a setting describes it in the Inspector"},
+            {"void OnStart() / OnUpdate(float dt) / OnStep(float dt) / OnRemove()", "hooks the engine calls"},
+            {"Okay.Transform.MoveBy(new Vector3(0, 1, 0))", "the engine: Okay.<Area>.<Function>(..., target)"},
+            {"Okay.Input.KeyHeld(\"w\"), Okay.Input.ActionPressed(\"Jump\")", "input"},
             {"List<int>, Dictionary<string,int>, int[]", "collections + Add/Remove/Count/..."},
             {"xs.Where(x => x > 2).Select(x => x * 10)", "lambdas + LINQ-style helpers"},
-            {"(int)f, $\"hp {hp}\", s.ToUpper(), n.ToString(\"F2\")", "casts, strings"},
-            {"enum State { Idle, Run }  switch (state) { case State.Run: }", "enums + switch"},
-            {"IEnumerator Blink() { yield return new WaitForSeconds(1); }", "coroutines (StartCoroutine)"},
-            {"GetComponent<Rigidbody2D>().velocity = v;", "components: Rigidbody(2D), Animator, Renderer, Text, AudioSource"},
-            {"void OnTriggerEnter2D(Collider2D other) { other.CompareTag(..) }", "physics events"},
-            {"Destroy(gameObject, 2), Instantiate(prefab, pos, rot)", "objects"},
-            {"Invoke(\"Fire\", 1), InvokeRepeating(..), Debug.Log(..)", "timers + logging"},
+            {"(int)f, $\"hp {hp:F1}\", s.ToUpper(), n.ToString(\"D3\")", "casts, text and number formats"},
+            {"class Enemy : Unit { public override void Hit() { base.Hit(); } }", "inheritance, interfaces, structs, generics"},
+            {"try { ... } catch (Exception e) { ... } finally { ... }", "exceptions"},
+            {"Okay.Timer.After(2f, Explode), Okay.Timer.Every(1f, () => ...)", "waiting and repeating"},
+            {"void OnOverlapBegin(GameObject other) { ... }", "trigger zones (OnHitBegin for bodies)"},
+            {"Okay.Objects.FromPrefab(\"Bullet.okayprefab\", pos), Okay.Objects.Remove(other)", "objects"},
+            {"Okay.Events.Send(\"hurt\", 10, enemy), Okay.Store.Set(\"coins\", 3)", "talking to other scripts, any language"},
+            {"Okay.Log(..), Okay.Warn(..), Okay.Error(..)", "the Console"},
     };
     static const std::vector<std::pair<std::string, std::string>> rows = [] {
         std::vector<std::pair<std::string, std::string>> v;

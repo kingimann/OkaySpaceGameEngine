@@ -258,13 +258,13 @@ int main() {
         const auto ot = TemplatesFor("okayscript");
         CHECK(ot.size() >= 3 && ot[0].body.find("function on_update(dt)") != std::string::npos);
         CHECK(FillTemplate("// {Name} {Name}", "Door") == "// Door Door");
-        // C# (our own interpreter): .cs files are C#, New Script makes a MonoBehaviour named after the file
+        // C# (our own interpreter): .cs files are C#, New Script makes a Script class (the OkayEngine API) named after the file
         const auto ct = TemplatesFor("csharp");
-        CHECK(ct.size() == 5 && ct[0].body.find(": MonoBehaviour") != std::string::npos);
+        CHECK(ct.size() == 5 && ct[0].body.find(": Script") != std::string::npos);
         for (const auto& t : ct) CHECK(t.body.find("class ") != std::string::npos);
         CHECK(LanguageForPath("/p/Assets/Scripts/Door.cs") == "csharp" && LanguageForPath("Door.CS") == "csharp");
         CHECK(ExtensionFor("csharp") == "cs");
-        CHECK(StarterScriptNamed("csharp", "My Door").find("public class My_Door : MonoBehaviour") != std::string::npos);
+        CHECK(StarterScriptNamed("csharp", "My Door").find("public class My_Door : Script") != std::string::npos);
         CHECK(DefaultScriptPath("/p", "Door", "csharp") == "/p/Assets/Scripts/Door.cs");
     }
 

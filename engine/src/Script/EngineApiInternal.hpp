@@ -154,4 +154,12 @@ struct Ctx {
     void BindMathf();
 };
 
+// The C# table's extra types (EngineApi_CSharp.cpp, EngineApi_CSharpValues.cpp): the members of string, int,
+// float, bool and char values, Vector2, Quaternion, Color and Exception, number formats.
+void BindCSharpValues(Ctx& ctx);
+inline SmallVal Sv(SmallKind k, float x, float y, float z = 0.0f, float w = 0.0f) {
+    SmallVal v; v.kind = (std::uint8_t)k; v.x = x; v.y = y; v.z = z; v.w = w; return v;
+}
+inline SmallVal SV(const Value& v) { if (auto* p = std::get_if<SmallVal>(&v)) return *p; return SmallVal{}; }
+
 } // namespace okay::script::engine_api

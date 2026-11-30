@@ -6,11 +6,41 @@
 #include "okay/Scene/Component.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
+#include "okay/Math/Quat.hpp"
+#include "okay/Scene/Transform.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <exception>
 
 namespace okay::script {
+
+const char* SmallKindName(int kind) {
+    switch (kind) { case 0: return "Vector2"; case 1: return "Quaternion"; case 2: return "Color"; default: return "value"; }
+}
+
+// ---- C# exceptions (ECMA-334 21): the types scripts throw and catch, each with the one it derives from ----
+namespace {
+struct ExceptionType { const char* name; int base; };
+const ExceptionType kExceptions[] = {
+    {"Exception", -1}, {"SystemException", 0}, {"ArgumentException", 1}, {"ArgumentNullException", 2},
+    {"ArgumentOutOfRangeException", 2}, {"InvalidOperationException", 1}, {"NullReferenceException", 1},
+    {"IndexOutOfRangeException", 1}, {"DivideByZeroException", 1}, {"KeyNotFoundException", 1}, {"FormatException", 1},
+    {"NotImplementedException", 1}, {"NotSupportedException", 1}, {"OverflowException", 1}, {"TimeoutException", 1},
+};
+constexpr int kExceptionCount = (int)(sizeof(kExceptions) / sizeof(kExceptions[0]));
+} // namespace
+int CSharpExceptionCount() { return kExceptionCount; }
+const char* CSharpExceptionName(int id) { return id >= 0 && id < kExceptionCount ? kExceptions[id].name : "Exception"; }
+int CSharpExceptionIndex(const std::string& name) {
+    for (int i = 0; i < kExceptionCount; ++i) if (name == kExceptions[i].name) return i;
+    return -1;
+}
+bool CSharpExceptionIsA(int id, int base) {
+    for (int k = id, guard = 0; k >= 0 && guard < 16; k = kExceptions[k].base, ++guard) if (k == base) return true;
+    return false;
+}
 
 std::string ValueToString(const Value& v) {
     struct V {
@@ -32,7 +62,15 @@ std::string ValueToString(const Value& v) {
             return g ? g->name : "(destroyed)";
         }
         std::string operator()(const ArrayRef& a) const { return a ? a->typeName : "null"; }
-        std::string operator()(const ObjPtr& o) const { return o ? o->className : "null"; }
+        std::string operator()(const ObjPtr& o) const {
+            if (o && o->cls == ScriptObj::kExceptionCls && !o->fields.empty()) return o->className + ": " + std::visit(*this, o->fields[0]);
+            return o ? o->className : "null";
+        }
+        std::string operator()(const SmallVal& v) const {
+            if (v.kind == (std::uint8_t)SmallKind::Vector2) return "(" + (*this)(v.x) + ", " + (*this)(v.y) + ")";
+            if (v.kind == (std::uint8_t)SmallKind::Color) return "RGBA(" + (*this)(v.x) + ", " + (*this)(v.y) + ", " + (*this)(v.z) + ", " + (*this)(v.w) + ")";
+            return "(" + (*this)(v.x) + ", " + (*this)(v.y) + ", " + (*this)(v.z) + ", " + (*this)(v.w) + ")";
+        }
         std::string operator()(const DictRef& d) const { return d ? d->typeName : "null"; }
         std::string operator()(const FuncRef& f) const { return f ? f->typeName : "null"; }
         std::string operator()(const CellRef& c) const { return c ? std::visit(*this, c->v) : "null"; }
@@ -113,8 +151,59 @@ Value DefaultFor(const Type& t) {
         case TK::Float: return Value{0.0f};
         case TK::String: return Value{std::string()};
         case TK::Vector3: return Value{Vec3::Zero};
+        case TK::Small: {   // C#: Vector2 (0, 0), Color (0, 0, 0, 0); a Quaternion starts as no turn (the engine's identity)
+            SmallVal v;
+            v.kind = (std::uint8_t)t.id;
+            if (t.id == (int)SmallKind::Quaternion) v.w = 1.0f;
+            return Value{v};
+        }
         default: return Value{};
     }
+}
+SmallVal AsS(const Value& v) { if (auto* p = std::get_if<SmallVal>(&v)) return *p; return SmallVal{}; }
+SmallVal MakeSmall(SmallKind k, float x, float y, float z = 0.0f, float w = 0.0f) {
+    SmallVal v; v.kind = (std::uint8_t)k; v.x = x; v.y = y; v.z = z; v.w = w; return v;
+}
+Quat ToQuat(const SmallVal& v) { return Quat{v.x, v.y, v.z, v.w}; }
+SmallVal FromQuat(const Quat& q) { return MakeSmall(SmallKind::Quaternion, q.x, q.y, q.z, q.w); }
+
+// An error the script can't catch: it stops the callback (an endless loop or endless recursion).
+RuntimeError Fatal(const std::string& m, SrcLoc l) { RuntimeError e(m, l); e.fatal = true; return e; }
+
+// C#: an exception object of type `id` with this message.
+Value MakeException(int id, const std::string& message) {
+    auto o = std::make_shared<ScriptObj>();
+    o->cls = ScriptObj::kExceptionCls;
+    o->className = CSharpExceptionName(id);
+    o->fields.push_back(Value{message});
+    return Value{std::move(o)};
+}
+// The exception a caught error is: what the script threw, or the C# exception a runtime error matches.
+Value ExceptionOf(const RuntimeError& e) {
+    if (!std::holds_alternative<std::monostate>(e.thrown)) return e.thrown;
+    const std::string m = e.what();
+    auto has = [&](const char* s) { return m.find(s) != std::string::npos; };
+    int id = 0;
+    if (has("is null") || has("reference is null") || has("was destroyed") || has("got null")) id = CSharpExceptionIndex("NullReferenceException");
+    else if (has("Division by zero")) id = CSharpExceptionIndex("DivideByZeroException");
+    else if (has("is outside the")) id = CSharpExceptionIndex(has("array") || has("the text") ? "IndexOutOfRangeException" : "ArgumentOutOfRangeException");
+    else if (has("The key ") && has(" isn't in ")) id = CSharpExceptionIndex("KeyNotFoundException");
+    else if (has("isn't a whole number") || has("isn't a number") || has("isn't true or false")) id = CSharpExceptionIndex("FormatException");
+    else if (has("doesn't fit")) id = CSharpExceptionIndex("OverflowException");
+    else if (has("found nothing") || has("of an empty")) id = CSharpExceptionIndex("InvalidOperationException");
+    return MakeException(id < 0 ? 0 : id, m);
+}
+int ExceptionTypeOf(const Value& v) {
+    auto* o = std::get_if<ObjPtr>(&v);
+    if (!o || !*o || (*o)->cls != ScriptObj::kExceptionCls) return 0;
+    const int id = CSharpExceptionIndex((*o)->className);
+    return id < 0 ? 0 : id;
+}
+std::string ExceptionMessage(const Value& v) {
+    auto* o = std::get_if<ObjPtr>(&v);
+    if (!o || !*o || (*o)->fields.empty()) return "";
+    auto* s = std::get_if<std::string>(&(*o)->fields[0]);
+    return s ? *s : std::string();
 }
 
 // The most items one array can hold, so a bad length is an error instead of
@@ -130,7 +219,7 @@ thread_local int g_depth = 0;
 constexpr int kMaxDepth = 200;
 struct DepthGuard {
     DepthGuard(const std::string& what, SrcLoc loc) {
-        if (g_depth >= kMaxDepth) throw RuntimeError(what + " calls itself too deeply (endless recursion?)", loc);
+        if (g_depth >= kMaxDepth) throw Fatal(what + " calls itself too deeply (endless recursion?)", loc);
         ++g_depth;
     }
     ~DepthGuard() { --g_depth; }
@@ -241,6 +330,12 @@ public:
         } catch (...) { locals_ = saved; fn_ = savedFn; throw; }
         locals_ = saved;
         fn_ = savedFn;
+        // C#: out / ref parameters go back to the caller (copied in at the call, copied back here)
+        for (std::size_t i = 0; i < m.params.size() && i < args.size(); ++i)
+            if (m.params[i].isOut || m.params[i].isRef) {
+                const Value& v = frame[i];
+                args[i] = std::holds_alternative<CellRef>(v) ? std::get<CellRef>(v)->v : v;
+            }
         return ret;
     }
 
@@ -381,6 +476,84 @@ private:
     std::vector<Value>* locals_ = nullptr;
     const FuncObj* fn_ = nullptr;   ///< the lambda running now (its captures)
     Value retVal_;
+    std::vector<Value> caught_;     ///< C#: the exceptions the catch blocks running now hold (`throw;` throws the last again)
+
+    // C#: try / catch / finally (ECMA-334 13.11). An error inside the try - one the script threw, or a runtime
+    // error, which counts as the matching C# exception - goes to the first catch whose type it is; finally runs
+    // however the try ends. Errors that stop a runaway script (fatal) aren't caught.
+    Flow RunTry(const Stmt& s) {
+        Flow f = Flow::Normal;
+        std::exception_ptr pending;
+        try {
+            f = Run(*s.then);
+        } catch (const RuntimeError& err) {
+            if (err.fatal) throw;
+            const Value ex = ExceptionOf(err);
+            const int id = ExceptionTypeOf(ex);
+            const CatchClause* hit = nullptr;
+            for (const CatchClause& c : s.catches) if (CSharpExceptionIsA(id, c.typeId)) { hit = &c; break; }
+            if (!hit) pending = std::current_exception();
+            else {
+                if (hit->slot >= 0) (*locals_)[(std::size_t)hit->slot] = ex;
+                caught_.push_back(ex);
+                try { f = Run(*hit->body); } catch (...) { pending = std::current_exception(); }
+                caught_.pop_back();
+            }
+        }
+        if (s.otherwise) {
+            Value keep = retVal_;   // a return inside the try or catch keeps its value through finally
+            Run(*s.otherwise);      // (the checker doesn't let break, continue or return leave a finally)
+            retVal_ = std::move(keep);
+        }
+        if (pending) std::rethrow_exception(pending);
+        return f;
+    }
+
+    // A call's values: an `out` argument starts as its type's default, the rest are worked out in order.
+    std::vector<Value> ArgValues(const Expr& e) {
+        std::vector<Value> args;
+        args.reserve(e.args.size());
+        for (auto& a : e.args) args.push_back(a->isOut ? DefaultFor(a->type) : Eval(*a));
+        return args;
+    }
+    // After the call: what the method left in its out / ref parameters goes into the caller's variables.
+    void WriteBack(const Expr& e, const std::vector<Value>& args) {
+        for (std::size_t i = 0; i < e.args.size() && i < args.size(); ++i)
+            if (e.args[i]->isOut || e.args[i]->isRef) Store(*e.args[i], args[i]);
+    }
+
+    // Vector2, Quaternion and Color arithmetic (C#): + and - part by part; * and / by a number; Vector2 and Color
+    // * and / part by part; Quaternion * Quaternion (one turn after the other) and Quaternion * Vector3 (turns it).
+    static Value SmallArith(T op, const Value& a, const Value& b, SrcLoc loc) {
+        const SmallVal* x = std::get_if<SmallVal>(&a);
+        const SmallVal* y = std::get_if<SmallVal>(&b);
+        if (x && y) {
+            if (x->kind == (std::uint8_t)SmallKind::Quaternion && op == T::Star) return Value{FromQuat(ToQuat(*x) * ToQuat(*y))};
+            SmallVal r = *x;
+            switch (op) {
+                case T::Plus: r.x += y->x; r.y += y->y; r.z += y->z; r.w += y->w; return Value{r};
+                case T::Minus: r.x -= y->x; r.y -= y->y; r.z -= y->z; r.w -= y->w; return Value{r};
+                case T::Star: r.x *= y->x; r.y *= y->y; r.z *= y->z; r.w *= y->w; return Value{r};
+                case T::Slash:
+                    if (y->x == 0.0f || y->y == 0.0f || (r.kind == (std::uint8_t)SmallKind::Color && (y->z == 0.0f || y->w == 0.0f)))
+                        throw RuntimeError("Division by zero", loc);
+                    r.x /= y->x; r.y /= y->y; r.z = y->z != 0.0f ? r.z / y->z : 0.0f; r.w = y->w != 0.0f ? r.w / y->w : 0.0f;
+                    return Value{r};
+                default: return Value{r};
+            }
+        }
+        if (x && std::holds_alternative<Vec3>(b)) return Value{ToQuat(*x) * std::get<Vec3>(b)};
+        const SmallVal v = x ? *x : *y;
+        const float f = AsF(x ? b : a);
+        SmallVal r = v;
+        if (op == T::Slash) {
+            if (f == 0.0f) throw RuntimeError("Division by zero", loc);
+            r.x /= f; r.y /= f; r.z /= f; r.w /= f;
+        } else {
+            r.x *= f; r.y *= f; r.z *= f; r.w *= f;
+        }
+        return Value{r};
+    }
 
     Value RunFunc(const FuncObj& f, std::vector<Value>& args, SrcLoc loc) {
         const LambdaDecl& L = *f.decl;
@@ -435,7 +608,7 @@ private:
 
     void Step(SrcLoc loc) {
         if (++inst_.steps > inst_.stepLimit)
-            throw RuntimeError("This ran too long and was stopped (an endless loop?)", loc);
+            throw Fatal("This ran too long and was stopped (an endless loop?)", loc);
     }
 
     // The switch section for value `v`: the case that matches, else default, else none.
@@ -510,6 +683,14 @@ private:
             case SK::Break: return Flow::Break;
             case SK::Continue: return Flow::Continue;
             case SK::Yield: case SK::YieldBreak: return Flow::Normal;   // only in coroutines, which Resume runs
+            case SK::Try: return RunTry(s);
+            case SK::Throw: {
+                Value ex = s.expr ? Eval(*s.expr) : (caught_.empty() ? Value{} : caught_.back());
+                if (IsNull(ex)) ex = MakeException(CSharpExceptionIndex("NullReferenceException"), "throw got null instead of an exception");
+                RuntimeError err(ValueToString(ex), s.loc);
+                err.thrown = std::move(ex);
+                throw err;
+            }
             case SK::Switch: {
                 // The checker made sure no section runs into the next one.
                 const SwitchSection* hit = SectionFor(s, Eval(*s.expr));
@@ -858,7 +1039,7 @@ private:
         for (auto& a : e.args) args.push_back(Eval(*a));
         const ClassDecl& k = prog_.classes[(std::size_t)e.slot];
         // A field that starts as `new` of its own class would recurse in here forever.
-        if (g_depth >= kMaxDepth) throw RuntimeError("Making a " + k.name + " makes more objects without end (a field that starts as new " + k.name + "?)", e.loc);
+        if (g_depth >= kMaxDepth) throw Fatal("Making a " + k.name + " makes more objects without end (a field that starts as new " + k.name + "?)", e.loc);
         DepthGuard depth(k.name, e.loc);
         auto o = std::make_shared<ScriptObj>();
         o->cls = e.slot;
@@ -894,6 +1075,8 @@ private:
     Value Eval(const Expr& e) {
         Value v = EvalRaw(e);
         if (e.toFloat) if (auto* i = std::get_if<std::int32_t>(&v)) v = Value{(float)*i};
+        if (e.convert == 1) { const SmallVal s2 = AsS(v); v = Value{Vec3{s2.x, s2.y, 0.0f}}; }
+        else if (e.convert == 2) { const Vec3 p = AsV(v); v = Value{MakeSmall(SmallKind::Vector2, p.x, p.y)}; }
         if (e.enumStr >= 0)
             if (auto* i = std::get_if<std::int32_t>(&v)) {
                 const std::string* n = prog_.enums[(std::size_t)e.enumStr].NameOf(*i);
@@ -941,6 +1124,17 @@ private:
                     else if (w->kind == WaitKind::Until || w->kind == WaitKind::While) w->cond = std::get<FuncRef>(Receiver(*e.args[0]));
                     return MakeNative(std::move(w), TypeName(e.type));
                 }
+                if (e.bind == Bind::NewSmall) {   // new Vector2(x, y), new Quaternion(x, y, z, w), new Color(r, g, b[, a])
+                    float c[4] = {0, 0, 0, 0};
+                    for (std::size_t i = 0; i < e.args.size() && i < 4; ++i) c[i] = AsF(Eval(*e.args[i]));
+                    if (e.member == (int)SmallKind::Color && e.args.size() == 3) c[3] = 1.0f;
+                    return Value{MakeSmall((SmallKind)e.member, c[0], c[1], c[2], c[3])};
+                }
+                if (e.bind == Bind::NewException) {
+                    const std::string name = CSharpExceptionName(e.member);
+                    const std::string msg = e.args.empty() ? "Exception of type '" + name + "' was thrown." : ValueToString(Eval(*e.args[0]));
+                    return MakeException(e.member, msg);
+                }
                 if (e.bind == Bind::NewCollection) {
                     if (e.type.kind == TK::Dict) {
                         auto d = std::make_shared<DictObj>();
@@ -961,6 +1155,7 @@ private:
                 if (e.op == T::Not) return Value{!AsB(a)};
                 if (auto* i = std::get_if<std::int32_t>(&a)) return Value{Wrap(-(std::int64_t)*i)};
                 if (auto* f = std::get_if<float>(&a)) return Value{-*f};
+                if (auto* sv = std::get_if<SmallVal>(&a)) { SmallVal r = *sv; r.x = -r.x; r.y = -r.y; r.z = -r.z; r.w = -r.w; return Value{r}; }
                 return Value{AsV(a) * -1.0f};
             }
             case EK::Binary: return Binary(e);
@@ -992,7 +1187,15 @@ private:
                 return Value{AsF(a)};
             }
             case EK::Conditional: return AsB(Eval(*e.third)) ? Eval(*e.lhs) : Eval(*e.rhs);
-            case EK::Index: return *PlaceOf(e).v;
+            case EK::Index:
+                if (e.bind == Bind::CharAt) {   // C#: s[i], a one-letter string
+                    const std::string text = std::get<std::string>(Receiver(*e.object, e.nullCond));
+                    const std::int32_t i = AsI(Eval(*e.lhs));
+                    if (i < 0 || (std::size_t)i >= text.size())
+                        throw RuntimeError("Index " + std::to_string(i) + " is outside the text (length " + std::to_string(text.size()) + ")", e.loc);
+                    return Value{std::string(1, text[(std::size_t)i])};
+                }
+                return *PlaceOf(e).v;
             case EK::NullCond:
                 try { return Eval(*e.lhs); } catch (const NullSkip&) { return Value{}; }
             case EK::NewArray: case EK::ArrayLit: return MakeArray(e);
@@ -1004,6 +1207,11 @@ private:
             }
             case EK::Format: {
                 const Value v = Eval(*e.lhs);
+                if (e.ival < 0) {   // C#: any number format
+                    std::string out, err;
+                    if (!FormatNumber(v, e.sval, out, err)) throw RuntimeError(err, e.loc);
+                    return Value{out};
+                }
                 const auto* i = std::get_if<std::int32_t>(&v);
                 if (!i && !std::isfinite(AsF(v))) return Value{ValueToString(v)};
                 char buf[96];
@@ -1056,6 +1264,10 @@ private:
                 Vec3 v = AsV(Eval(*e.object));
                 return Value{e.member == 0 ? v.x : e.member == 1 ? v.y : v.z};
             }
+            case Bind::SmallField: {
+                const SmallVal v = AsS(Eval(*e.object));
+                return Value{e.member == 0 ? v.x : e.member == 1 ? v.y : e.member == 2 ? v.z : v.w};
+            }
             case Bind::ApiProp: {
                 Value self = Receiver(*e.object, e.nullCond);
                 ctx_.loc = e.loc;
@@ -1091,6 +1303,12 @@ private:
                 Store(*e.object, Value{p});
                 return;
             }
+            case Bind::SmallField: {
+                SmallVal p = AsS(Load(*e.object));
+                (e.member == 0 ? p.x : e.member == 1 ? p.y : e.member == 2 ? p.z : p.w) = AsF(v);
+                Store(*e.object, Value{p});
+                return;
+            }
             case Bind::ApiProp: {
                 Value self = Receiver(*e.object);
                 ctx_.loc = e.loc;
@@ -1108,6 +1326,7 @@ private:
 
     Value Arith(T op, const Value& a, const Value& b, const Type& type, bool pl, bool pr, SrcLoc loc) {
         if (type.kind == TK::String) return Value{ValueToString(a) + ValueToString(b)};
+        if (std::holds_alternative<SmallVal>(a) || std::holds_alternative<SmallVal>(b)) return SmallArith(op, a, b, loc);
         if (type.kind == TK::Vector3) {
             const bool av = std::holds_alternative<Vec3>(a), bv = std::holds_alternative<Vec3>(b);
             switch (op) {
@@ -1237,10 +1456,10 @@ private:
     Value Call(const Expr& e) {
         switch (e.bind) {
             case Bind::Method: {
-                std::vector<Value> args;
-                args.reserve(e.args.size());
-                for (auto& a : e.args) args.push_back(Eval(*a));
-                return CallMethod(e.slot, args);
+                std::vector<Value> args = ArgValues(e);
+                Value r = CallMethod(e.slot, args);
+                WriteBack(e, args);
+                return r;
             }
             case Bind::CollMethod: return CollCall(e);
             case Bind::Invoke: {
@@ -1252,20 +1471,69 @@ private:
             }
             case Bind::ObjMethod: {
                 ObjPtr o = std::get<ObjPtr>(Receiver(*e.object, e.nullCond));
-                std::vector<Value> args;
-                args.reserve(e.args.size());
-                for (auto& a : e.args) args.push_back(Eval(*a));
-                return As(o, [&] { return CallMethod(e.slot, args); });
+                std::vector<Value> args = ArgValues(e);
+                Value r = As(o, [&] { return CallMethod(e.slot, args); });
+                WriteBack(e, args);
+                return r;
             }
             case Bind::ApiStaticMethod: case Bind::ApiMethod: {
                 const ApiType& t = api_.types[(std::size_t)e.slot];
                 const ApiMethod& m = e.bind == Bind::ApiMethod ? t.methods[(std::size_t)e.member] : t.staticMethods[(std::size_t)e.member];
                 Value self = e.bind == Bind::ApiMethod ? Receiver(*e.object, e.nullCond) : Value{};
-                std::vector<Value> args;
-                args.reserve(e.args.size());
-                for (auto& a : e.args) args.push_back(Eval(*a));
+                std::vector<Value> args = ArgValues(e);
                 ctx_.loc = e.loc;
-                return m.fn(self, args, ctx_);
+                Value r = m.fn(self, args, ctx_);
+                if (m.outMask | m.refMask) WriteBack(e, args);
+                return r;
+            }
+            case Bind::ToText: return Value{ValueToString(Receiver(*e.object, e.nullCond))};
+            case Bind::Instantiate: {   // Instantiate(original[, parent] | [, position, rotation[, parent]])
+                const ObjRef r = AsRef(Receiver(*e.args[0]));
+                GameObject* g = Resolve(r, e.args[0]->loc);
+                Scene* sc = ctx_.self && ctx_.self->scene() ? ctx_.self->scene() : g->scene();
+                if (!sc) throw RuntimeError("Instantiate needs a scene to put the copy in", e.loc);
+                auto parentOf = [&](const Expr& x) -> Transform* {
+                    const Value v = Eval(x);
+                    if (IsNull(v)) return nullptr;
+                    return Resolve(AsRef(v), x.loc)->transform;
+                };
+                GameObject* clone = nullptr;
+                if (e.args.size() == 1) clone = sc->Instantiate(*g);
+                else if (e.args.size() == 2) clone = sc->Instantiate(*g, parentOf(*e.args[1]), false);
+                else {
+                    const Vec3 pos = AsV(Eval(*e.args[1]));
+                    const Quat rot = ToQuat(AsS(Eval(*e.args[2])));
+                    clone = e.args.size() == 4 ? sc->Instantiate(*g, pos, rot, parentOf(*e.args[3])) : sc->Instantiate(*g, pos, rot);
+                }
+                if (!clone) throw RuntimeError("Instantiate couldn't copy '" + g->name + "'", e.loc);
+                return MakeRef(clone, r.type);
+            }
+            case Bind::DestroyLater: {
+                GameObject* g = Resolve(AsRef(Eval(*e.args[0])), e.args[0]->loc);
+                const float t = AsF(Eval(*e.args[1]));
+                if (Scene* sc = g->scene()) sc->Destroy(g, t);
+                return Value{};
+            }
+            case Bind::InvokeLater: {
+                const float delay = AsF(Eval(*e.args[1]));
+                float repeat = -1.0f;
+                if (e.args.size() == 3) {
+                    repeat = AsF(Eval(*e.args[2]));
+                    if (!(repeat > 0.0f)) throw RuntimeError("InvokeRepeating needs a repeat time above 0 seconds, not " + ValueToString(Value{repeat}), e.args[2]->loc);
+                }
+                inst_.InvokeLater(e.slot, delay, repeat);
+                return Value{};
+            }
+            case Bind::CancelInvoke: inst_.CancelInvoke(e.slot); return Value{};
+            case Bind::IsInvoking: return Value{inst_.IsInvoking(e.slot)};
+            case Bind::AddComponent: {
+                GameObject* g = nullptr;
+                if (e.object) g = Resolve(AsRef(Receiver(*e.object, e.nullCond)), e.object->loc);
+                else g = ctx_.self;
+                if (!g) throw RuntimeError("This script isn't attached to an object", e.loc);
+                const ApiType& t = api_.types[(std::size_t)e.slot];
+                if (!t.add || !t.add(g)) throw RuntimeError("Couldn't add a " + t.name + " to '" + g->name + "'", e.loc);
+                return MakeRef(g, e.slot);
             }
             case Bind::GetComponent: {
                 GameObject* g = nullptr;
@@ -1362,7 +1630,32 @@ Value Instance::Call(int method, std::vector<Value> args) {
 struct Instance::Routines {
     std::vector<std::shared_ptr<CoState>> list;
     std::uint64_t frame = 0;   ///< counts Update ticks
+    /// Invoke / InvokeRepeating: a component method to call when `left` runs out (then every `repeat` seconds).
+    struct Timer { int method = -1; float left = 0.0f, repeat = -1.0f; bool done = false; };
+    std::vector<Timer> timers;
 };
+
+void Instance::InvokeLater(int method, float delay, float repeat) {
+    if (!routines_) routines_ = std::make_shared<Routines>();
+    Routines::Timer t;
+    t.method = method;
+    t.left = std::isfinite(delay) && delay > 0.0f ? delay : 0.0f;
+    t.repeat = repeat;
+    routines_->timers.push_back(t);
+}
+
+void Instance::CancelInvoke(int method) {
+    if (!routines_) return;
+    for (auto& t : routines_->timers) if (method < 0 || t.method == method) t.done = true;
+}
+
+bool Instance::IsInvoking(int method) const {
+    if (!routines_) return false;
+    for (const auto& t : routines_->timers) if (!t.done && (method < 0 || t.method == method)) return true;
+    return false;
+}
+
+bool Instance::HasPendingWork() const { return RunningCoroutines() > 0 || IsInvoking(-1); }
 
 Value Instance::StartCoroutine(const Value& routine, SrcLoc loc) {
     std::shared_ptr<CoState> co = CoOf(routine);
@@ -1402,6 +1695,27 @@ int Instance::RunningCoroutines() const {
 void Instance::TickCoroutines(Tick when, float dt, float realDt, const std::function<void(const std::string&, const RuntimeError&)>& onError) {
     if (!routines_) return;
     Routines& R = *routines_;
+    if (when == Tick::Update && !R.timers.empty()) {   // Invoke / InvokeRepeating: at most one call per timer a frame
+        const std::size_t count = R.timers.size();   // calls made while this runs wait for the next frame
+        for (std::size_t i = 0; i < count && i < R.timers.size(); ++i) {
+            if (R.timers[i].done) continue;
+            R.timers[i].left -= dt;
+            if (R.timers[i].left > 0.0f) continue;
+            const int method = R.timers[i].method;
+            if (R.timers[i].repeat > 0.0f) R.timers[i].left = std::max(0.0f, R.timers[i].left + R.timers[i].repeat);
+            else R.timers[i].done = true;
+            steps = 0;
+            try {
+                Exec ex(*prog_, fields_, ctx_, *this);
+                std::vector<Value> none;
+                ex.CallMethod(method, none);
+            } catch (const RuntimeError& e) {
+                if (method >= 0 && i < R.timers.size()) R.timers[i].done = true;   // a failing repeat stops
+                if (onError) onError(prog_->Component()->methods[(std::size_t)method].name, e);
+            }
+        }
+        R.timers.erase(std::remove_if(R.timers.begin(), R.timers.end(), [](const Routines::Timer& t) { return t.done; }), R.timers.end());
+    }
     const std::size_t n = R.list.size();   // coroutines started while this runs have run already
     for (std::size_t i = 0; i < n && i < R.list.size(); ++i) {
         std::shared_ptr<CoState> co = R.list[i];
@@ -1481,9 +1795,52 @@ bool Instance::SetField(const std::string& name, const Value& v) {
             fields_[i] = v;
             return true;
         }
+        if (k == TK::Small) {   // C#: a Vector2 from the Inspector's (x, y, z), or "new Color(1, 0, 0, 1)" as text
+            SmallVal out = AsS(DefaultFor(f.resolved));
+            if (auto* p = std::get_if<Vec3>(&v)) { out.x = p->x; out.y = p->y; out.z = p->z; fields_[i] = Value{out}; return true; }
+            if (auto* p = std::get_if<SmallVal>(&v); p && p->kind == out.kind) { fields_[i] = v; return true; }
+            const std::string* text = std::get_if<std::string>(&v);
+            if (!text) return false;
+            const std::size_t lp = text->find('('), rp = text->rfind(')');
+            if (lp == std::string::npos || rp == std::string::npos || rp <= lp) return false;
+            float c[4] = {out.x, out.y, out.z, out.w};
+            std::string inside = text->substr(lp + 1, rp - lp - 1);
+            int n = 0;
+            for (std::size_t at = 0; at <= inside.size() && n < 4; ++n) {
+                const std::size_t comma = inside.find(',', at);
+                const std::string part = inside.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+                char* end = nullptr;
+                const float x = std::strtof(part.c_str(), &end);
+                if (end == part.c_str()) return false;
+                c[n] = x;
+                if (comma == std::string::npos) { ++n; break; }
+                at = comma + 1;
+            }
+            if (out.kind == (std::uint8_t)SmallKind::Color && n == 3) c[3] = 1.0f;
+            out.x = c[0]; out.y = c[1]; out.z = c[2]; out.w = c[3];
+            fields_[i] = Value{out};
+            return true;
+        }
+        if (k == TK::Object && std::holds_alternative<std::string>(v)) {   // C#: the Inspector names the object; found when the script starts
+            namedRefs_.emplace_back(i, std::get<std::string>(v));
+            ResolveNamedRefs();
+            return true;
+        }
         return false;
     }
     return false;
+}
+
+void Instance::ResolveNamedRefs() {
+    if (namedRefs_.empty() || !ctx_.self || !ctx_.self->scene()) return;
+    const ClassDecl* c = prog_->Component();
+    for (const auto& nr : namedRefs_) {
+        if (!c || nr.first >= fields_.size()) continue;
+        if (nr.second.empty()) { fields_[nr.first] = Value{}; continue; }
+        const std::vector<GameObject*> found = ctx_.self->scene()->FindGameObjectsWithName(nr.second);   // switched off ones too (a template to copy)
+        fields_[nr.first] = found.empty() ? Value{} : MakeRef(found.front(), c->fields[nr.first].resolved.id);
+    }
+    namedRefs_.clear();
 }
 
 } // namespace okay::script

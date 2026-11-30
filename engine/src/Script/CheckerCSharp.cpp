@@ -87,17 +87,16 @@ int WaitKindOf(const std::string& n) {
 const char* UnsupportedType(const std::string& n) {
     static const std::pair<const char*, const char*> t[] = {
         {"long", "use int"}, {"ulong", "use int"}, {"uint", "use int"}, {"short", "use int"}, {"ushort", "use int"},
-        {"byte", "use int"}, {"sbyte", "use int"}, {"char", "use string"}, {"decimal", "use float"},
+        {"byte", "use int"}, {"sbyte", "use int"}, {"decimal", "use float"},
         {"object", ""}, {"dynamic", ""}, {"Object", ""},
-        {"Quaternion", "use Vector3 angles: transform.eulerAngles or transform.Rotate"},
-        {"Vector2", "use Vector3 (z = 0)"}, {"Vector4", ""}, {"Vector2Int", "use Vector3"}, {"Vector3Int", "use Vector3"},
-        {"Color", ""}, {"Color32", ""}, {"Rect", ""}, {"Bounds", ""}, {"Ray", ""}, {"RaycastHit", ""},
-        {"Material", ""}, {"Texture", ""}, {"Texture2D", ""}, {"Sprite", ""}, {"AudioClip", ""}, {"Renderer", ""},
-        {"MeshRenderer", ""}, {"Camera", ""}, {"Light", ""}, {"Animation", ""}, {"Rigidbody2D", "use Rigidbody"},
+        {"Vector4", ""}, {"Vector2Int", "use Vector2"}, {"Vector3Int", "use Vector3"},
+        {"Color32", "use Color (parts from 0 to 1)"}, {"Rect", ""}, {"Bounds", ""}, {"Ray", ""}, {"RaycastHit", ""},
+        {"Texture", ""}, {"Texture2D", ""}, {"Sprite", ""}, {"AudioClip", ""},
+        {"Camera", ""}, {"Light", ""}, {"Animation", ""}, {"Rigidbody2D", "use Rigidbody"},
         {"CharacterController", ""}, {"MonoBehaviour", "a script can't hold another script yet"},
         {"Behaviour", "a script can't hold another script yet"}, {"UnityEvent", "use an Action<...> field"},
         {"StringBuilder", "join text with + or $\"...\""}, {"HashSet", "use a List or a Dictionary"},
-        {"Queue", "use a List"}, {"Stack", "use a List"}, {"Tuple", ""}, {"Exception", ""},
+        {"Queue", "use a List"}, {"Stack", "use a List"}, {"Tuple", ""},
     };
     for (const auto& p : t) if (n == p.first) return p.second;
     return nullptr;
@@ -113,6 +112,13 @@ bool Checker::CSharpType(const TypeRef& t, Type& out) {
     if (n == "IEnumerator" || n == "Coroutine") { out = Type{TK::Enumerator, -1}; return true; }
     if (n == "Collider" || n == "Collider2D" || n == "Collision" || n == "Collision2D") { out = Type::Obj(api_.collider); return true; }
     if (int w = WaitKindOf(n); w >= 0) { out = Type{TK::Wait, w}; return true; }
+    if (EnumIndex(n) < 0 && ClassIndex(n) < 0) {   // the C# value types and exceptions (before the table's own names)
+        if (n == "Vector2") { out = Type{TK::Small, (int)SmallKind::Vector2}; return true; }
+        if (n == "Quaternion") { out = Type{TK::Small, (int)SmallKind::Quaternion}; return true; }
+        if (n == "Color") { out = Type{TK::Small, (int)SmallKind::Color}; return true; }
+        if (n == "char" || n == "Char") { out = Type::Of(TK::String); return true; }   // a char is a one-letter string here
+        if (int x = CSharpExceptionIndex(n); x >= 0) { out = Type{TK::Exception, x}; return true; }
+    }
     if (EnumIndex(n) >= 0 || ClassIndex(n) >= 0 || api_.Find(n) >= 0) return false;
     if (const char* hint = UnsupportedType(n)) {
         Error(t.loc, "C# type '" + n + "' isn't supported yet" + (*hint ? std::string(": ") + hint : std::string()));
@@ -144,6 +150,7 @@ bool Checker::CSharpEventSignature(MethodDecl& m) {
 bool Checker::MarkYields(Stmt& s) {
     bool y = s.kind == SK::Yield || s.kind == SK::YieldBreak;
     for (auto& c : s.body) y = MarkYields(*c) || y;
+    for (auto& c : s.catches) if (c.body) y = MarkYields(*c.body) || y;
     if (s.then) y = MarkYields(*s.then) || y;
     if (s.otherwise) y = MarkYields(*s.otherwise) || y;
     if (s.loopBody) y = MarkYields(*s.loopBody) || y;
@@ -157,6 +164,10 @@ bool Checker::CheckYield(Stmt& s) {
     if (lambda_) { Error(s.loc, "yield doesn't work inside a lambda: put it in the coroutine itself"); return s.kind == SK::Yield; }
     if (!method_ || !method_->isCoroutine) {
         Error(s.loc, "yield only works in a coroutine: a method that returns IEnumerator, started with StartCoroutine(Name())");
+        return s.kind == SK::Yield;
+    }
+    if (tryDepth_ > 0) {
+        Error(s.loc, "C# feature 'yield inside try / catch / finally' isn't supported yet: put the yield outside the try");
         return s.kind == SK::Yield;
     }
     if (s.kind == SK::YieldBreak) return false;
@@ -219,23 +230,19 @@ bool Checker::CheckCSharpCall(Expr& e) {
         e.name = "Log";
         return false;   // checked as Debug.Log(...)
     }
-    if (n == "typeof" || n == "nameof" || n == "sizeof" || n == "default") {
+    if ((n == "typeof" || n == "sizeof" || n == "default") && MethodIdx(n) < 0) {
+        for (auto& a : e.args) CheckExpr(*a);
         Error(e.loc, "C# feature '" + n + "' isn't supported yet");
         return true;
     }
-    if (n == "Destroy" && e.args.size() == 2) {
-        for (auto& a : e.args) CheckExpr(*a);
-        Error(e.loc, "C# feature 'Destroy(object, delay)' isn't supported yet: wait in a coroutine (yield return new WaitForSeconds(delay)), then Destroy(object)");
-        return true;
-    }
-    static const char* const kNotYet[] = {"Instantiate", "Invoke", "InvokeRepeating", "CancelInvoke", "IsInvoking", "FindObjectOfType",
-                                          "FindObjectsOfType", "FindAnyObjectByType", "SendMessage", "BroadcastMessage", "GetComponentInChildren",
-                                          "GetComponentInParent", "GetComponents", "GetComponentsInChildren", "DontDestroyOnLoad", "AddComponent"};
+    if (CheckCSharpEngineCall(e)) return true;   // Instantiate, Destroy(obj, t), Invoke..., nameof
+    static const char* const kNotYet[] = {"FindObjectOfType", "FindObjectsOfType", "FindAnyObjectByType", "SendMessage", "BroadcastMessage",
+                                          "GetComponentInChildren", "GetComponentInParent", "GetComponents", "GetComponentsInChildren",
+                                          "DontDestroyOnLoad"};
     for (const char* x : kNotYet)
         if (n == x && MethodIdx(n) < 0) {
             for (auto& a : e.args) CheckExpr(*a);
-            Error(e.loc, "'" + n + "' isn't available to C# scripts yet" +
-                         std::string(n == "Invoke" || n == "InvokeRepeating" ? ": use a coroutine with WaitForSeconds" : ""));
+            Error(e.loc, "'" + n + "' isn't available to C# scripts yet");
             return true;
         }
     return false;
@@ -244,6 +251,35 @@ bool Checker::CheckCSharpCall(Expr& e) {
 bool Checker::CheckCSharpNew(Expr& e) {
     const std::string& n = e.typeArg.name;
     if (!e.typeArg.args.empty() || e.typeArg.rank > 0) return false;
+    if (EnumIndex(n) < 0 && ClassIndex(n) < 0) {
+        Type t;
+        if ((n == "Vector2" || n == "Quaternion" || n == "Color") && CSharpType(e.typeArg, t)) {   // new Vector2(x, y)...
+            if (e.hasInit) { Error(e.loc, "new " + n + " takes ( ), not { }"); return true; }
+            const std::size_t k = e.args.size();
+            const bool ok = t.id == (int)SmallKind::Vector2 ? (k == 0 || k == 2)
+                          : t.id == (int)SmallKind::Quaternion ? (k == 0 || k == 4) : (k == 0 || k == 3 || k == 4);
+            if (!ok) {
+                Error(e.loc, t.id == (int)SmallKind::Vector2 ? "new Vector2 takes (x, y)"
+                             : t.id == (int)SmallKind::Quaternion ? "new Quaternion takes (x, y, z, w); for a turn in degrees use Quaternion.Euler(x, y, z)"
+                                                                  : "new Color takes (r, g, b) or (r, g, b, a), each from 0 to 1");
+                return true;
+            }
+            for (auto& a : e.args) Expect(*a, Type::Of(TK::Float), "A " + n + " part");
+            e.bind = Bind::NewSmall;
+            e.member = t.id;
+            e.type = t;
+            return true;
+        }
+        if (const int x = CSharpExceptionIndex(n); x >= 0) {   // new InvalidOperationException("message")
+            if (e.hasInit) { Error(e.loc, "new " + n + " takes ( ), not { }"); return true; }
+            if (e.args.size() > 1) { Error(e.loc, "new " + n + " takes the message only: new " + n + "(\"what went wrong\")"); return true; }
+            if (e.args.size() == 1) Expect(*e.args[0], Type::Of(TK::String), "The message");
+            e.bind = Bind::NewException;
+            e.member = x;
+            e.type = Type{TK::Exception, x};
+            return true;
+        }
+    }
     const int w = WaitKindOf(n);
     if (w < 0) {
         if (EnumIndex(n) < 0 && ClassIndex(n) < 0)

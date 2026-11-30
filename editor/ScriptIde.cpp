@@ -1052,6 +1052,12 @@ const std::vector<Snippet>& BuiltinSnippets() {
             {"Enum",              "public enum State { Idle, Run, Jump }\n"},
             {"Auto Property",     "public int Lives { get; set; } = 3;\n"},
             {"Repeating Timer",   "IEnumerator Tick()\n{\n    while (true)\n    {\n        yield return new WaitForSeconds(1f);\n    }\n}\n"},
+            {"Spawn a Copy",      "public GameObject prefab;\n\npublic void Spawn()\n{\n    Instantiate(prefab, transform.position, Quaternion.identity);\n}\n"},
+            {"Turn with a Quaternion", "transform.rotation = Quaternion.Euler(0f, 90f, 0f);\n"},
+            {"Invoke Repeating",  "void Start()\n{\n    InvokeRepeating(\"Tick\", 1f, 1f);\n}\n\nvoid Tick()\n{\n}\n"},
+            {"try / catch",       "try\n{\n}\ncatch (Exception e)\n{\n    Debug.LogException(e);\n}\n"},
+            {"Parse a Number",    "if (int.TryParse(\"42\", out int number))\n{\n    Debug.Log(number);\n}\n"},
+            {"Format Text",       "Debug.Log(string.Format(\"{0} of {1} ({2:P0})\", 3, 10, 0.3f));\n"},
     };
     static const std::vector<Snippet> all = [] {
         std::vector<Snippet> v;

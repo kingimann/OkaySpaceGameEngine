@@ -27,6 +27,10 @@ std::string DefaultText(const Value& v, const Type& t, const Program& prog) {
     if (auto* f = std::get_if<float>(&v)) return Number(*f);
     if (auto* s = std::get_if<std::string>(&v)) return "\"" + *s + "\"";
     if (auto* p = std::get_if<Vec3>(&v)) return "new Vector3(" + Number(p->x) + ", " + Number(p->y) + ", " + Number(p->z) + ")";
+    if (auto* p = std::get_if<SmallVal>(&v)) {   // C#: new Vector2(x, y), new Quaternion(x, y, z, w), new Color(r, g, b, a)
+        if (p->kind == (std::uint8_t)SmallKind::Vector2) return "new Vector2(" + Number(p->x) + ", " + Number(p->y) + ")";
+        return std::string("new ") + SmallKindName(p->kind) + "(" + Number(p->x) + ", " + Number(p->y) + ", " + Number(p->z) + ", " + Number(p->w) + ")";
+    }
     (void)t; (void)prog;
     return "";
 }
@@ -78,7 +82,7 @@ const std::vector<std::string>& CSharpScriptVM::Keywords() {
         "if", "in", "int", "interface", "internal", "is", "long", "namespace", "new", "null", "object", "override",
         "private", "protected", "public", "readonly", "return", "sealed", "set", "static", "string", "struct",
         "switch", "this", "throw", "true", "try", "using", "value", "var", "virtual", "void", "while", "yield",
-        "partial", "typeof", "async", "await"};
+        "partial", "typeof", "async", "await", "out", "ref", "params", "nameof"};
     return k;
 }
 
@@ -132,8 +136,26 @@ std::string CSharpScriptVM::CompletionDoc(const std::string& name) {
         {"OnDisable", "void OnDisable(): when the object is switched off (its coroutines stop)"},
         {"OnDestroy", "void OnDestroy(): when the object is destroyed"},
         {"using", "using UnityEngine;: accepted; the engine's types are always there"},
+        {"Instantiate", "Instantiate(prefab) or Instantiate(prefab, position, rotation[, parent]): a copy of an object (a public GameObject field set in the Inspector)"},
+        {"Destroy", "Destroy(gameObject) at the end of this frame, or Destroy(gameObject, seconds) later"},
+        {"Invoke", "Invoke(\"Method\", seconds): call a method of this script once, later"},
+        {"InvokeRepeating", "InvokeRepeating(\"Method\", delay, every): call a method of this script again and again"},
+        {"CancelInvoke", "CancelInvoke() or CancelInvoke(\"Method\"): stop the Invoke calls still waiting"},
+        {"IsInvoking", "IsInvoking() or IsInvoking(\"Method\"): true while an Invoke call is waiting"},
+        {"AddComponent", "AddComponent<Rigidbody>(): add a component to the object (Rigidbody, SpriteRenderer, LineRenderer)"},
+        {"nameof", "nameof(Method): the name as text, e.g. Invoke(nameof(Spawn), 1f)"},
+        {"try", "try { ... } catch (Exception e) { ... } finally { ... }: catch an error instead of stopping"},
+        {"catch", "catch (Exception e) { Debug.Log(e.Message); }: runs when the try throws that kind of exception"},
+        {"finally", "finally { ... }: always runs after the try (and any catch)"},
+        {"throw", "throw new InvalidOperationException(\"why\");: stop with an error a catch can catch"},
+        {"out", "int.TryParse(text, out int n) or void Get(out int x): the method sets the variable"},
+        {"ref", "Mathf.SmoothDamp(a, b, ref velocity, 0.3f): the method reads and changes the variable"},
+        {"params", "void Add(params int[] xs): any number of values become an array"},
+        {"char", "'a': one letter (a one-letter string here); s[i] is one; char.IsDigit(c)"},
     };
     for (const auto& d : kDocs) if (name == d.n) return d.d;
+    for (int i = 0; i < CSharpExceptionCount(); ++i)
+        if (name == CSharpExceptionName(i)) return std::string("exception ") + name + ": throw new " + name + "(\"message\"); catch (" + name + " e) { e.Message }";
     for (const auto& e : CSharpEventMethods())
         if (name == e.name) return "void " + name + "(Collider other): " + e.when;
     for (const std::string& k : Keywords()) if (name == k) return "C# keyword";

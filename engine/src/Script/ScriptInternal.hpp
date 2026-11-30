@@ -60,7 +60,20 @@ enum class TK : std::uint8_t {
     Lambda,   ///< a lambda whose Func / Action type comes from where it's used (checker only)
     Enumerator, ///< C#: IEnumerator (a coroutine not started yet) and Coroutine (a started one)
     Wait,     ///< C#: new WaitForSeconds(...) and the other wait objects: id = WaitKind
+    Small,    ///< C#: Vector2, Quaternion or Color (a value of four floats): id = SmallKind
+    Exception,///< C#: Exception and the built-in exception types: id = CSharpExceptionIndex(name)
 };
+/// C#'s small value types (TK::Small's id). Each is four floats at runtime (SmallVal).
+enum class SmallKind : int { Vector2 = 0, Quaternion = 1, Color = 2 };
+/// The name of a SmallKind ("Vector2", "Quaternion", "Color").
+const char* SmallKindName(int kind);
+/// The C# exception types scripts can throw and catch (TK::Exception's id): their names, and which
+/// one each derives from (-1 for Exception itself). Written from ECMA-334 21 (exceptions) and the
+/// names game scripts use.
+int CSharpExceptionCount();
+const char* CSharpExceptionName(int id);
+int CSharpExceptionIndex(const std::string& name);   ///< -1 when `name` isn't one
+bool CSharpExceptionIsA(int id, int base);           ///< `id` is `base` or derives from it
 /// What a C# coroutine waits for after `yield return` (TK::Wait's id).
 enum class WaitKind : int { Seconds = 0, Realtime = 1, Until = 2, While = 3, EndOfFrame = 4, FixedUpdate = 5 };
 struct Type {
@@ -91,13 +104,20 @@ struct ScriptObj;
 struct DictObj;
 struct FuncObj;
 struct Cell;
+/// C#: a Vector2, Quaternion or Color (which one is `kind`, a SmallKind). Vector2 uses x and y;
+/// a Color keeps r, g, b, a in x, y, z, w. A value, like Vector3.
+struct SmallVal {
+    float x = 0.0f, y = 0.0f, z = 0.0f, w = 0.0f;
+    std::uint8_t kind = 0;
+    bool operator==(const SmallVal& o) const { return kind == o.kind && x == o.x && y == o.y && z == o.z && w == o.w; }
+};
 using ArrayRef = std::shared_ptr<ArrayObj>;
 using ObjPtr = std::shared_ptr<ScriptObj>;
 using DictRef = std::shared_ptr<DictObj>;
 using FuncRef = std::shared_ptr<FuncObj>;
 using CellRef = std::shared_ptr<Cell>;
 /// CellRef only appears in a method's local slots (a local that a lambda captured); reading the local gives what's inside.
-using Value = std::variant<std::monostate, bool, std::int32_t, float, std::string, Vec3, ObjRef, ArrayRef, ObjPtr, DictRef, FuncRef, CellRef>;
+using Value = std::variant<std::monostate, bool, std::int32_t, float, std::string, Vec3, ObjRef, ArrayRef, ObjPtr, DictRef, FuncRef, CellRef, SmallVal>;
 /// A T[], a List<T> or a KeyValuePair (items = key, value) at runtime. Arrays
 /// and lists are references: copies share the items.
 struct ArrayObj {
@@ -124,6 +144,9 @@ struct ScriptObj {
     /// C#'s built-in objects (a coroutine, a WaitForSeconds): cls is kNativeCls and this holds the state.
     std::shared_ptr<void> native;
     static constexpr int kNativeCls = -100;
+    /// C#: an exception object (new InvalidOperationException("...") or a runtime error caught by catch):
+    /// className is its type, fields[0] its Message.
+    static constexpr int kExceptionCls = -101;
     ~ScriptObj();                ///< frees long chains (linked lists) without deep recursion
 };
 
@@ -146,12 +169,21 @@ struct FuncObj {
 };
 
 std::string ValueToString(const Value& v);
+/// C#: a number as C# formats it with `spec` ("F2", "N0", "D3", "P1", "E2", "X4", "G4", "0.00", "#,##0" or ""), or
+/// false and `err` (what is wrong with the format) when it isn't one scripts know (EngineApi_CSharpValues.cpp).
+bool FormatNumber(const Value& v, const std::string& spec, std::string& out, std::string& err);
+/// What is wrong with a number format for an int (forInt) or a float, or "" (checks formats written as text).
+std::string FormatProblem(const std::string& spec, bool forInt);
 
 /// A runtime failure inside a script (destroyed object, division by zero, ...),
 /// reported with the line it happened on.
 struct RuntimeError : std::runtime_error {
     SrcLoc loc;
     RuntimeError(const std::string& m, SrcLoc l) : std::runtime_error(m), loc(l) {}
+    /// C#: an exception the script threw (throw new X("...")): the exception object, else null.
+    Value thrown;
+    /// Stops the script whatever catches it (an endless loop, endless recursion): catch can't hold it.
+    bool fatal = false;
 };
 
 // ---- Engine bindings -------------------------------------------------------
@@ -184,6 +216,12 @@ struct ApiMethod {
     /// No side effects (maths, queries): the visual-script node generated from it
     /// is a value node instead of a step in the flow.
     bool pure = false;
+    /// C#: bit i set = parameter i is `out` (int.TryParse(text, out n)): the call's argument must be written
+    /// `out x`, and what `fn` leaves in args[i] is stored into it after the call.
+    unsigned outMask = 0;
+    /// C#: bit i set = parameter i is `ref` (Mathf.SmoothDamp(a, b, ref velocity, t)): written `ref x`, read before
+    /// the call and stored back after it.
+    unsigned refMask = 0;
 };
 struct ApiType {
     std::string name;
@@ -195,6 +233,8 @@ struct ApiType {
     std::string doc;
     /// Components only: the component of this type on `go`, or nullptr.
     std::function<Component*(GameObject* go)> find;
+    /// C# only, components that AddComponent<T>() can add: adds one to `go` (or returns the one there).
+    std::function<Component*(GameObject* go)> add;
 };
 
 /// The engine binding registry (built once).
@@ -202,6 +242,11 @@ struct EngineApi {
     std::vector<ApiType> types;
     int gameObject = -1, transform = -1, vector3 = -1, rigidbody = -1;
     int collider = -1;   ///< C# table only: Collider (what OnTriggerEnter gets)
+    /// C# table only: the members of values that aren't objects - string, int, float, bool, char
+    /// (s.Length, x.ToString("F2"), and the statics string.Format, int.Parse...), Vector2, Quaternion,
+    /// Color (SmallKind order) and Exception (e.Message). -1 in the shared table.
+    int text = -1, intType = -1, floatType = -1, boolType = -1, charType = -1, exception = -1;
+    int small[3] = {-1, -1, -1};
     int Find(const std::string& name) const;
     static const EngineApi& Get();
     /// The table C# scripts use: Get()'s types at the same indexes, plus a few C# names (Random,
@@ -283,6 +328,17 @@ enum class Bind : std::uint8_t {
     StopCoroutine /*StopCoroutine(c) or StopCoroutine("Routine"): slot as above*/,
     StopAllCoroutines,
     NewWait /*new WaitForSeconds(x) ...: member = WaitKind*/,
+    SmallField /*v.x / q.w / c.r of a Vector2, Quaternion or Color: member = 0..3*/,
+    NewSmall /*new Vector2(...), new Quaternion(...), new Color(...): member = SmallKind*/,
+    NewException /*new InvalidOperationException("..."): member = the exception type*/,
+    ToText /*x.ToString() of any value: object = x*/,
+    Instantiate /*Instantiate(original[, position, rotation][, parent]): member = how many values*/,
+    DestroyLater /*Destroy(gameObject, seconds)*/,
+    InvokeLater /*Invoke("M", t) / InvokeRepeating("M", t, rate): slot = method*/,
+    CancelInvoke /*CancelInvoke() or CancelInvoke("M"): slot = method or -1*/,
+    IsInvoking /*IsInvoking() or IsInvoking("M"): slot = method or -1*/,
+    AddComponent /*AddComponent<T>(): slot = api type*/,
+    CharAt /*s[i] of a string (C#: a char, here a one-letter string): object = s, lhs = i*/,
 };
 /// Methods of List<T> and Dictionary<K, V> (Bind::CollMethod's member).
 enum class CollOp : std::uint8_t {
@@ -322,13 +378,28 @@ struct Expr {
     bool hasInit = false;           ///< NewArray: has a { ... } list
     bool nullCond = false;          ///< Member/Call reached with ?. (its receiver may be null)
     int prop = -1, propClass = -1;  ///< C#: a property read turned into its getter call (PropertyDecl index, its class)
+    /// C#: an argument written `out x`, `out var x` / `out int x` (outDecl: declares x) or `ref x`.
+    bool isOut = false, isRef = false, outDecl = false;
+    /// C#: convert where it's used: 1 = Vector2 -> Vector3 (z = 0), 2 = Vector3 -> Vector2 (drops z).
+    std::uint8_t convert = 0;
     std::unique_ptr<LambdaDecl> lambda;   ///< Lambda
 };
 
 enum class SK : std::uint8_t { Block, Expr, Local, If, While, For, Return, Break, Continue, Switch, Foreach, DoWhile,
-                               Yield /*C#: yield return expr; (expr may be null)*/, YieldBreak /*C#: yield break;*/ };
+                               Yield /*C#: yield return expr; (expr may be null)*/, YieldBreak /*C#: yield break;*/,
+                               Try /*C#: try { then } catches... finally { otherwise }*/,
+                               Throw /*C#: throw expr; (expr null: throw; again inside a catch)*/ };
 struct Stmt;
 using StmtPtr = std::unique_ptr<Stmt>;
+/// C#: one `catch (Type name) { ... }` of a try (type empty: catch everything).
+struct CatchClause {
+    TypeRef type;
+    std::string name;     ///< may be empty: catch (Exception) { }
+    SrcLoc loc, nameLoc;
+    std::unique_ptr<Stmt> body;
+    int typeId = 0;       ///< checked: the exception type it catches
+    int slot = -1;        ///< checked: the local holding the exception (-1 = none)
+};
 struct LocalDecl { TypeRef type; std::string name; SrcLoc loc; ExprPtr init; int slot = -1; Type resolved; bool promote = false; };
 /// One `case a: case b: ... statements` group of a switch.
 struct SwitchSection {
@@ -352,6 +423,7 @@ struct Stmt {
     bool promoteReturn = false;
     std::vector<SwitchSection> sections; ///< Switch (expr = the value switched on)
     bool yields = false;                ///< C#: a yield is in here (a coroutine runs it step by step)
+    std::vector<CatchClause> catches;   ///< Try
     // Foreach: locals[0] is the loop variable, expr the array.
 };
 
@@ -373,7 +445,13 @@ struct FieldDecl {
     bool promote = false;
     bool read = false;
 };
-struct Param { TypeRef type; std::string name; SrcLoc loc; Type resolved; };
+struct Param {
+    TypeRef type; std::string name; SrcLoc loc; Type resolved;
+    ExprPtr def;                         ///< C#: the default value (int count = 1), or null
+    Value defValue;                      ///< checked: that default worked out (it must be fixed)
+    bool isOut = false, isRef = false;   ///< C#: out / ref (the value is copied back to the caller when the method returns)
+    bool isParams = false;               ///< C#: params T[] (the last parameter takes the rest of the values)
+};
 struct LambdaDecl {
     std::vector<Param> params;
     ExprPtr value;                  ///< x => value
@@ -504,6 +582,9 @@ public:
     bool HasMethod(const std::string& name) const { return prog_->MethodIndex(name) >= 0; }
     Value GetField(const std::string& name) const;
     bool SetField(const std::string& name, const Value& v);
+    /// C#: object fields the Inspector set by name (a GameObject slot stores the object's name) are looked
+    /// up in the scene of the object this runs on; call once that object is known (NextScriptVM::Bind).
+    void ResolveNamedRefs();
     CallContext& Context() { return ctx_; }
     const Program& program() const { return *prog_; }
     const std::shared_ptr<Program>& programPtr() const { return prog_; }
@@ -530,6 +611,15 @@ public:
     void TickCoroutines(Tick when, float dt, float realDt, const std::function<void(const std::string&, const RuntimeError&)>& onError);
     /// How many coroutines are running (started, not finished or stopped).
     int RunningCoroutines() const;
+    // ---- C# Invoke / InvokeRepeating (run on the Update tick, with the coroutines) ----
+    /// Call component method `method` (no parameters) after `delay` seconds, then every `repeat` seconds
+    /// (repeat < 0: once). Negative delays count as 0.
+    void InvokeLater(int method, float delay, float repeat);
+    /// Cancel the waiting calls of `method` (-1: all of them).
+    void CancelInvoke(int method);
+    bool IsInvoking(int method) const;
+    /// Coroutines or Invoke calls are waiting (TickCoroutines has work).
+    bool HasPendingWork() const;
     struct Routines;   ///< the running coroutines (Interpreter.cpp)
 private:
     std::shared_ptr<Routines> routines_;
@@ -539,6 +629,7 @@ private:
     std::shared_ptr<StaticStore> statics_;
     CallContext ctx_;
     std::shared_ptr<char> alive_ = std::make_shared<char>(0);
+    std::vector<std::pair<std::size_t, std::string>> namedRefs_;   ///< (field, object name) still to find
 };
 
 } // namespace okay::script

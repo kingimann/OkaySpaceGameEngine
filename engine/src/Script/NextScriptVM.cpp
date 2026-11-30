@@ -38,8 +38,10 @@ std::vector<std::string> NextScriptVM::BuiltinNames() const {
         for (const auto& l : CSharpEventMethods()) names.insert(l.name);
         for (const char* n : {"MonoBehaviour", "StartCoroutine", "StopCoroutine", "StopAllCoroutines", "IEnumerator", "Coroutine",
                               "WaitForSeconds", "WaitForSecondsRealtime", "WaitUntil", "WaitWhile", "WaitForEndOfFrame",
-                              "WaitForFixedUpdate", "KeyCode", "print", "Collider", "Collision", "Collider2D", "Collision2D"})
+                              "WaitForFixedUpdate", "KeyCode", "print", "Collider", "Collision", "Collider2D", "Collision2D",
+                              "Instantiate", "Invoke", "InvokeRepeating", "CancelInvoke", "IsInvoking", "AddComponent", "nameof"})
             names.insert(n);
+        for (int i = 0; i < CSharpExceptionCount(); ++i) names.insert(CSharpExceptionName(i));
     }
     return {names.begin(), names.end()};
 }
@@ -89,6 +91,7 @@ void NextScriptVM::Bind(ScriptHost* host) {
     if (m_impl->inst && host) {
         m_impl->inst->Context().self = host->gameObject;
         m_impl->inst->Context().component = host->component;
+        m_impl->inst->ResolveNamedRefs();   // C#: GameObject fields the Inspector set by name
         if (host->gameObject && host->gameObject->scene()) {
             try {
                 m_impl->inst->AttachStatics(SceneStatics(host->gameObject->scene(), m_impl->source));
@@ -128,7 +131,7 @@ int NextScriptVM::RunningCoroutines() const { return m_impl->inst ? m_impl->inst
 
 // C#: resume the coroutines whose wait is over (0 after Update, 1 after FixedUpdate, 2 after LateUpdate).
 void NextScriptVM::TickCoroutines(int when, float dt) {
-    if (!m_csharp || !m_impl->inst || m_impl->inst->RunningCoroutines() == 0) return;
+    if (!m_csharp || !m_impl->inst || !m_impl->inst->HasPendingWork()) return;   // coroutines, Invoke calls
     CallContext& c = m_impl->inst->Context();
     if (m_host) { c.self = m_host->gameObject; c.component = m_host->component; c.deltaTime = m_host->deltaTime; }
     const float real = Time::UnscaledDeltaTime() > 0.0f ? Time::UnscaledDeltaTime() : dt;
@@ -201,6 +204,7 @@ vs::VsValue ToVs(const Value& v) {
     if (auto* f = std::get_if<float>(&v)) return vs::VsValue{*f};
     if (auto* s = std::get_if<std::string>(&v)) return vs::VsValue{*s};
     if (auto* p = std::get_if<Vec3>(&v)) return vs::VsValue{*p};
+    if (auto* p = std::get_if<SmallVal>(&v)) return vs::VsValue{Vec3{p->x, p->y, p->z}};   // C#: Vector2 / Quaternion / Color (first three parts)
     // An object (GameObject / Transform / component) is its object.
     if (auto* o = std::get_if<ObjRef>(&v)) return vs::VsValue::Object(o->go);
     return vs::VsValue{};

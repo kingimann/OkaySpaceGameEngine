@@ -39,7 +39,9 @@ const ApiMethod* Checker::PickOverload(const std::vector<ApiMethod>& ms, const s
 }
 
 void Checker::BindArgs(Expr& e, const ApiMethod& m) {
+    if (cs_) CheckApiOutArgs(e, m);   // out arguments (int.TryParse(text, out n)) and stray out / ref
     for (std::size_t i = 0; i < e.args.size(); ++i) {
+        if ((((m.outMask | m.refMask) >> i) & 1u) || e.args[i]->isOut || e.args[i]->isRef) continue;
         Expect(*e.args[i], m.params[i], m.paramNames[i]);
         if (m.checkLiteral && e.args[i]->kind == EK::StringLit) {
             std::string msg = m.checkLiteral((int)i, e.args[i]->sval);
@@ -99,6 +101,7 @@ void Checker::CheckCall(Expr& e) {
     if (inFieldInit_ && !e.object) { Error(e.loc, "A field's starting value can't call methods: set it up in Start()"); return; }
     // GetComponent<T>() (on this object or another)
     if (e.name == "GetComponent") { CheckGetComponent(e); return; }
+    if (cs_ && e.name == "AddComponent") { CheckAddComponent(e); return; }
     if (!e.typeArg.name.empty()) { Error(e.loc, e.name + " doesn't take a <type>"); return; }
     if (!e.object || e.object->kind == EK::This || IsOwnClass(*e.object)) {
         if (e.object && e.object->kind == EK::This && method_ && method_->isStatic) {
@@ -213,9 +216,11 @@ void Checker::CheckCall(Expr& e) {
             e.bind = Bind::ObjMethod; e.slot = (int)i; e.member = ot.id; e.type = m.retType;
             return;
         }
+        if (cs_ && CheckCSharpValueCall(e, ot)) return;   // obj.ToString()
         Error(e.loc, k.name + " has no method '" + e.name + "'" + Suggest(e.name, opts));
         return;
     }
+    if (cs_ && CheckCSharpValueCall(e, ot)) return;   // s.Substring(1), x.ToString("F2"), q.eulerAngles...
     if (ot.kind != TK::Object) { Error(e.loc, TypeName(ot) + " values have no methods"); return; }
     const ApiType& t = api_.types[(std::size_t)ot.id];
     const ApiMethod* m = PickOverload(t.methods, "", e);

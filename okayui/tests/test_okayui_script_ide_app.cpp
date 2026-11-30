@@ -984,7 +984,7 @@ int main() {
         CHECK(app.PickRow(0) && app.ActiveText().find("key_down(\"p\")") != std::string::npos);
         int cs = 0;
         for (const auto& sn : si::BuiltinSnippets()) if (sn.group == "C#") ++cs;
-        CHECK(cs == 12 && si::BuiltinSnippets().size() > 60 && si::CSharpQuickReference().size() == 15);
+        CHECK(cs == 18 && si::BuiltinSnippets().size() > 60 && si::CSharpQuickReference().size() == 15);
         CHECK(si::CallTemplate("move", "move(x, y)") == "move(x, y)" && si::CallTemplate("f", "f(a | b)") == "f(");
         app.ShowQuickReference();
         CHECK(app.QuickReferenceOpen());

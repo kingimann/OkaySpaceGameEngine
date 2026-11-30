@@ -43,8 +43,6 @@ const std::unordered_map<std::string, const char*>& NotYet() {
 // internal, readonly, yield, partial, sealed) are not here.
 const std::unordered_map<std::string, const char*>& CSharpNotYet() {
     static const std::unordered_map<std::string, const char*> m = {
-        {"try", "C# feature 'try / catch / finally' isn't supported yet"},
-        {"throw", "C# feature 'throw' isn't supported yet: use Debug.LogError and return"},
         {"struct", "C# feature 'struct' isn't supported yet: use a class"},
         {"interface", "C# feature 'interface' isn't supported yet"},
         {"override", "C# feature 'override' isn't supported yet (scripts don't inherit from each other yet): delete it, Start and Update are found by name"},
@@ -395,14 +393,21 @@ private:
             Expect(T::LParen, "'('");
             if (!Is(T::RParen)) {
                 do {
-                    if (cs_ && (IsWord("ref") || IsWord("out") || IsWord("in") || IsWord("params") || IsWord("this")))
+                    if (cs_ && (IsWord("in") || IsWord("this")))
                         throw ParseError{Peek().loc, "C# feature '" + Peek().text + "' parameters isn't supported yet"};
-                    Attributes();
                     Param p;
+                    if (cs_ && IsWord("out")) { p.isOut = true; ++pos_; }   // ECMA-334 15.6.2: out / ref / params parameters
+                    else if (cs_ && IsWord("ref")) { p.isRef = true; ++pos_; }
+                    else if (cs_ && IsWord("params")) { p.isParams = true; ++pos_; }
+                    Attributes();
                     p.type = Type(false);
                     p.loc = Peek().loc;
                     p.name = Expect(T::Ident, "a parameter name").text;
-                    if (Is(T::Assign)) throw ParseError{Peek().loc, cs_ ? "C# feature 'default parameter values' isn't supported yet" : "Default parameter values aren't supported yet"};
+                    if (Is(T::Assign)) {
+                        if (!cs_) throw ParseError{Peek().loc, "Default parameter values aren't supported yet"};
+                        ++pos_;
+                        p.def = Expression();   // C#: an optional parameter (int count = 1)
+                    }
                     m.params.push_back(std::move(p));
                 } while (Match(T::Comma));
             }
@@ -599,6 +604,34 @@ private:
             throw ParseError{Peek().loc, "static only works on fields and methods, not on a variable inside a method"};
         SrcLoc loc = Peek().loc;
         NestGuard guard(stmtNesting_, loc, "code");   // blocks, ifs, loops and switches recurse here
+        if (cs_ && IsWord("try") && Is(T::LBrace, 1)) {   // ECMA-334 13.11: try { } catch (T e) { } finally { }
+            ++pos_;
+            auto s = std::make_unique<Stmt>(); s->kind = SK::Try; s->loc = loc;
+            s->then = Block();
+            while (IsWord("catch")) {
+                CatchClause c;
+                c.loc = Peek().loc;
+                ++pos_;
+                if (Match(T::LParen)) {
+                    c.type = Type(false);
+                    if (Is(T::Ident)) { c.nameLoc = Peek().loc; c.name = Peek().text; ++pos_; }
+                    Expect(T::RParen, "')'");
+                }
+                if (IsWord("when")) throw ParseError{Peek().loc, "C# feature 'catch ... when' isn't supported yet: use an if inside the catch"};
+                c.body = Block();
+                s->catches.push_back(std::move(c));
+            }
+            if (IsWord("finally")) { ++pos_; s->otherwise = Block(); }
+            if (s->catches.empty() && !s->otherwise) throw ParseError{Peek().loc, "A try needs a catch or a finally after it"};
+            return s;
+        }
+        if (cs_ && IsWord("throw") && !Is(T::Assign, 1) && !Is(T::Dot, 1)) {   // throw new X("..."); or throw; inside a catch
+            ++pos_;
+            auto s = std::make_unique<Stmt>(); s->kind = SK::Throw; s->loc = loc;
+            if (!Is(T::Semicolon)) s->expr = Expression();
+            Expect(T::Semicolon, "';'");
+            return s;
+        }
         if (Is(T::LBrace)) return Block();
         if (Match(T::Semicolon)) throw ParseError{loc, "An empty statement does nothing. Delete the extra ';'"};
         if (Match(T::KwIf)) {
@@ -920,9 +953,41 @@ private:
     std::vector<ExprPtr> Args() {
         std::vector<ExprPtr> a;
         Expect(T::LParen, "'('");
-        if (!Is(T::RParen)) do { a.push_back(Expression()); } while (Match(T::Comma));
+        if (!Is(T::RParen)) do { a.push_back(Argument()); } while (Match(T::Comma));
         Expect(T::RParen, "')'");
         return a;
+    }
+    // One argument of a call. C# (ECMA-334 12.6.2): `out x`, `out var x` / `out int x` (declares x), `ref x`.
+    ExprPtr Argument() {
+        if (!cs_) return Expression();
+        if (Is(T::Ident) && Is(T::Colon, 1))
+            throw ParseError{Peek().loc, "C# feature 'named arguments' isn't supported yet: give the values in order"};
+        if (IsWord("in") && !Is(T::Comma, 1) && !Is(T::RParen, 1))
+            throw ParseError{Peek().loc, "C# feature 'in' arguments isn't supported yet: pass the value itself"};
+        const bool out = IsWord("out"), ref = IsWord("ref");
+        if ((!out && !ref) || Is(T::Comma, 1) || Is(T::RParen, 1)) return Expression();   // a variable called out
+        ++pos_;
+        bool decl = false;
+        if (out) {
+            switch (Peek().type) {
+                case T::KwVar: case T::KwInt: case T::KwFloat: case T::KwBool: case T::KwString: decl = Is(T::Ident, 1); break;
+                case T::Ident: { const std::size_t end = TypeEndAhead(); decl = end > 0 && Is(T::Ident, end); break; }
+                default: break;
+            }
+        }
+        if (decl) {
+            TypeRef t = Type(true);
+            auto e = Make(EK::Name, Peek().loc);
+            e->name = Expect(T::Ident, "a variable name").text;
+            e->typeArg = std::move(t);
+            e->outDecl = true;
+            e->isOut = true;
+            return e;
+        }
+        ExprPtr e = Unary();
+        e->isOut = out;
+        e->isRef = ref;
+        return e;
     }
     bool IsGenericCallAhead() const { return Is(T::Lt) && Is(T::Ident, 1) && Is(T::Gt, 2) && Is(T::LParen, 3); }
     ExprPtr Postfix() {
@@ -1100,6 +1165,7 @@ private:
                 return e;
             }
             case T::Ident: {
+                if (cs_ && t.text == "throw") throw ParseError{l, "C# feature 'throw' inside an expression isn't supported yet: use an if, then a throw statement"};
                 ++pos_;
                 if (IsGenericCallAhead()) {
                     auto c = Make(EK::Call, l);
@@ -1113,7 +1179,12 @@ private:
                 return e;
             }
             case T::KwInt: case T::KwFloat: case T::KwBool: case T::KwString: {
-                // int.Parse etc. would go here; not supported yet.
+                if (cs_ && Is(T::Dot, 1)) {   // C#: int.Parse, string.Format, float.MaxValue: the type's static members
+                    ++pos_;
+                    auto e = Make(EK::Name, l);
+                    e->name = t.type == T::KwInt ? "int" : t.type == T::KwFloat ? "float" : t.type == T::KwBool ? "bool" : "string";
+                    return e;
+                }
                 throw ParseError{l, "'" + t.text + "' can't be used as a value here"};
             }
             default:

@@ -189,6 +189,10 @@ bool Checker::Convertible(const Type& from, const Type& to) {
     if (from.kind == TK::Int && to.kind == TK::Float) return true;
     if (from.kind == TK::Null && CanBeNull(to)) return true;
     if (from.kind == TK::Lambda) return to.kind == TK::Func || to.kind == TK::Any;   // the lambda itself is checked by Expect
+    // C#: Vector2 and Vector3 turn into each other (z = 0, or z dropped); an exception is also each type it derives from
+    if (from.kind == TK::Small && from.id == (int)SmallKind::Vector2 && to.kind == TK::Vector3) return true;
+    if (from.kind == TK::Vector3 && to.kind == TK::Small && to.id == (int)SmallKind::Vector2) return true;
+    if (from.kind == TK::Exception && to.kind == TK::Exception) return CSharpExceptionIsA(from.id, to.id);
     return false;
 }
 
@@ -206,6 +210,8 @@ void Checker::Expect(Expr& e, const Type& to, const std::string& what) {
     if (!Convertible(e.type, to)) { Error(e.loc, ConvertError(e.type, to, what)); return; }
     if (e.type.kind == TK::Int && to.kind == TK::Float) e.toFloat = true;
     if (e.type.kind == TK::Enum && to.kind == TK::Any) e.enumStr = e.type.id;
+    if (e.type.kind == TK::Small && to.kind == TK::Vector3) e.convert = 1;
+    if (e.type.kind == TK::Vector3 && to.kind == TK::Small) e.convert = 2;
 }
 
 // Check a starting value, which may be a { ... } list when `to` is an array.

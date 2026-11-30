@@ -98,8 +98,11 @@ bool Checker::CheckStmt(Stmt& s) {
             return !( !s.expr && !ContainsBreak(*s.loopBody));
         }
         case SK::Yield: case SK::YieldBreak: return CheckYield(s);
+        case SK::Try: return CheckTry(s);
+        case SK::Throw: return CheckThrow(s);
         case SK::Return: {
             if (lambda_) return CheckLambdaReturn(s);
+            if (finallyDepth_ > 0) { if (s.expr) CheckExpr(*s.expr); Error(s.loc, "return can't leave a finally block: finally always runs to its end"); return false; }
             const Type& rt = method_->retType;
             if (method_->isCoroutine) {
                 if (s.expr) CheckExpr(*s.expr);
@@ -118,10 +121,12 @@ bool Checker::CheckStmt(Stmt& s) {
             return false;
         }
         case SK::Break:
-            if (loopDepth_ == 0 && switchDepth_ == 0) Error(s.loc, "break only works inside a loop or a switch");
+            if (loopDepth_ == 0 && switchDepth_ == 0)
+                Error(s.loc, finallyDepth_ > 0 ? "break can't leave a finally block: finally always runs to its end" : "break only works inside a loop or a switch");
             return false;
         case SK::Continue:
-            if (loopDepth_ == 0) Error(s.loc, "continue only works inside a loop");
+            if (loopDepth_ == 0)
+                Error(s.loc, finallyDepth_ > 0 ? "continue can't leave a finally block: finally always runs to its end" : "continue only works inside a loop");
             return false;
         case SK::Switch: return CheckSwitch(s);
         case SK::Foreach: {
@@ -132,6 +137,8 @@ bool Checker::CheckStmt(Stmt& s) {
             if (ct.kind == TK::Array) elem = prog_.arrays[(std::size_t)ct.id];
             else if (ct.kind == TK::List) elem = Gen(ct).a;
             else if (ct.kind == TK::Dict) elem = prog_.GenericOf(TK::Pair, Gen(ct).a, Gen(ct).b);
+            else if (cs_ && ct.kind == TK::String)
+                Error(s.expr->loc, "C# feature 'foreach over text' isn't supported yet: use for (int i = 0; i < s.Length; i++) and s[i]");
             else if (ct.kind != TK::Error) Error(s.expr->loc, "foreach needs an array, a List or a Dictionary, not " + TypeName(ct));
             Type t = d.type.name == "var" && d.type.rank == 0 ? elem : ResolveType(d.type, false);
             if (d.type.name != "var" && !Convertible(elem, t))

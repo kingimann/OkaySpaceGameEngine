@@ -36,8 +36,8 @@ void Checker::CheckExpr(Expr& e) {
             return;
         case EK::Name: CheckName(e); return;
         case EK::Member: CheckMember(e); return;
-        case EK::Call: CheckCall(e); return;
-        case EK::New: CheckNew(e); return;
+        case EK::Call: CheckCall(e); if (cs_ && e.kind == EK::Call) RejectStrayRefArgs(e); return;
+        case EK::New: CheckNew(e); if (cs_) RejectStrayRefArgs(e); return;
         case EK::Unary: CheckUnary(e); return;
         case EK::Binary: CheckBinary(e); return;
         case EK::Assign: CheckAssign(e); return;
@@ -67,6 +67,14 @@ void Checker::CheckExpr(Expr& e) {
         case EK::Format: {
             CheckExpr(*e.lhs);
             const std::string& f = e.sval;
+            if (cs_) {   // C#: every number format string.Format knows ({x:F2}, {n:D3}, {p:P0}, {x:0.00})
+                if (!e.lhs->type.IsNumeric()) { if (e.lhs->type.kind != TK::Error) Error(e.loc, ":" + f + " needs a number, not " + TypeName(e.lhs->type)); return; }
+                const std::string problem = FormatProblem(f, e.lhs->type.kind == TK::Int);
+                if (!problem.empty()) { Error(e.loc, "This format doesn't work: " + problem); return; }
+                e.ival = -1;
+                e.type = Type::Of(TK::String);
+                return;
+            }
             const bool digits = f.size() >= 2 && f.size() <= 3 && std::all_of(f.begin() + 1, f.end(), [](char ch) { return std::isdigit((unsigned char)ch); });
             if ((f.empty() || (f[0] != 'F' && f[0] != 'f')) || (f.size() > 1 && !digits)) {
                 Error(e.loc, "Only :F formats work here, like {time:F1} (F and the number of decimals)");
@@ -223,6 +231,12 @@ void Checker::CheckIndex(Expr& e) {
         e.type = Gen(at).b;
         return;
     }
+    if (cs_ && at.kind == TK::String) {   // s[i]: the letter at i (a char, here a one-letter string)
+        if (e.lhs->type.kind != TK::Int && e.lhs->type.kind != TK::Error) Error(e.lhs->loc, "A text index must be an int, not " + TypeName(e.lhs->type));
+        e.bind = Bind::CharAt;
+        e.type = Type::Of(TK::String);
+        return;
+    }
     if (at.kind != TK::Array && at.kind != TK::List) { Error(e.loc, TypeName(at) + " values can't be indexed with [ ]"); return; }
     if (e.lhs->type.kind != TK::Int && e.lhs->type.kind != TK::Error)
         Error(e.lhs->loc, std::string(at.kind == TK::List ? "A list" : "An array") + " index must be an int, not " + TypeName(e.lhs->type));
@@ -287,6 +301,11 @@ bool Checker::BindOwnMember(Expr& e) {
 }
 
 void Checker::CheckName(Expr& e) {
+    if (cs_ && e.isOut && e.name == "_" && !e.outDecl && !FindLocal("_")) { e.outDecl = true; e.typeArg.name = "var"; }   // out _: a discard
+    if (e.outDecl) {   // C#: out var x / out int x: declared once the call's parameter is known (CheckRefArg)
+        e.type = e.typeArg.name == "var" && e.typeArg.rank == 0 ? Type{} : ResolveType(e.typeArg, false);
+        return;
+    }
     if (inEnumValue_)
         for (const ClassDecl& k : prog_.classes)
             for (const FieldDecl& f : k.fields)
@@ -323,7 +342,7 @@ int Checker::Receiver(Expr& obj, int& typeId) {
     if (IsOwnClass(obj)) return 4;
     if (obj.kind == EK::Name && !FindLocal(obj.name) && FieldIndex(obj.name) < 0 && !IsSelfMemberName(obj.name)) {
         if (int ei = EnumIndex(obj.name); ei >= 0) { typeId = ei; return 3; }
-        int ti = api_.Find(obj.name);
+        int ti = api_.Find(cs_ ? CSharpTypeAlias(obj.name) : obj.name);   // C#: String, Int32, double... are string, int, float
         if (ti >= 0) { obj.bind = Bind::StaticType; obj.slot = ti; obj.isStaticRecv = true; typeId = ti; return 1; }
     }
     CheckExpr(obj);
@@ -411,6 +430,7 @@ void Checker::CheckMember(Expr& e) {
         Error(e.loc, "Vector3 has no '" + e.name + "'" + Suggest(e.name, opts));
         return;
     }
+    if (cs_ && CheckCSharpMember(e, ot)) return;   // v.x, q.eulerAngles, c.r, s.Length, e.Message
     if (ot.kind == TK::Object) {
         const ApiType& t = api_.types[(std::size_t)ot.id];
         for (std::size_t i = 0; i < t.props.size(); ++i)

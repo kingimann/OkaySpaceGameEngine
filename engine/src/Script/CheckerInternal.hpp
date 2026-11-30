@@ -262,6 +262,39 @@ private:
     void AssignProperty(Expr& e);
     /// The yield statement and coroutine rules.
     bool CheckYield(Stmt& s);
+
+    // ---- C#, round 2 (CheckerCSharpMore.cpp) ----
+    int tryDepth_ = 0;       ///< inside a try, catch or finally (no yield there yet)
+    int catchDepth_ = 0;     ///< inside a catch (`throw;` works)
+    int finallyDepth_ = 0;   ///< inside a finally (nothing may jump out of it)
+    /// The binding-table type holding the members of a value of type `t` (string, int, float, bool, Vector2,
+    /// Quaternion, Color, Exception), or -1.
+    int ValueApi(const Type& t) const;
+    /// A C# alias of a type name used as a receiver (String, Int32, Single, double...) -> the table's name.
+    static std::string CSharpTypeAlias(const std::string& n);
+    /// v.x of a Vector2 / Quaternion / Color, s.Length, e.Message...: true when `e` was one (or an error was given).
+    bool CheckCSharpMember(Expr& e, const Type& ot);
+    /// s.Substring(1), x.ToString("F2"), q.eulerAngles..., any value's ToString(): true when handled.
+    bool CheckCSharpValueCall(Expr& e, const Type& ot);
+    /// The arguments of a call to an engine method with out parameters (int.TryParse(s, out n)).
+    void CheckApiOutArgs(Expr& e, const ApiMethod& m);
+    /// An argument written `out x` / `ref x` / `out var x` for a parameter of type `t` (isOut / isRef: what the parameter is).
+    void CheckRefArg(Expr& a, const Type& t, bool isOut, bool isRef, const std::string& what);
+    /// C#'s method call rules: optional parameters take their defaults, params T[] takes the rest, out / ref.
+    bool ArgsFitCSharp(Expr& e, const MethodDecl& m);
+    /// A method's default parameter values: checked and worked out (they must be fixed).
+    void CheckParamDefaults(MethodDecl& m);
+    /// Vector2 / Quaternion / Color operators: true when `e` is one of them (its type set).
+    bool CheckSmallBinary(Expr& e, const Type& a, const Type& b);
+    /// AddComponent<T>() on this object or another.
+    void CheckAddComponent(Expr& e);
+    /// Instantiate / Destroy(obj, t) / Invoke / InvokeRepeating / CancelInvoke / IsInvoking / nameof: true when `e` was one.
+    bool CheckCSharpEngineCall(Expr& e);
+    /// try / catch / finally and throw.
+    bool CheckTry(Stmt& s);
+    bool CheckThrow(Stmt& s);
+    /// out / ref written on an argument of something that has no out / ref parameters.
+    void RejectStrayRefArgs(Expr& e);
 };
 
 } // namespace okay::script::checker_detail

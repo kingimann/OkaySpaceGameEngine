@@ -38,6 +38,8 @@ std::string TypeName(const Type& t) {
             return t.id >= 0 && t.id < (int)cs.types.size() ? cs.types[(std::size_t)t.id].name : "object";
         }
         case TK::Enumerator: return t.id == 1 ? "Coroutine" : "IEnumerator";
+        case TK::Small: return SmallKindName(t.id);
+        case TK::Exception: return CSharpExceptionName(t.id);
         case TK::Wait: {
             static const char* names[] = {"WaitForSeconds", "WaitForSecondsRealtime", "WaitUntil", "WaitWhile", "WaitForEndOfFrame", "WaitForFixedUpdate"};
             return t.id >= 0 && t.id < 6 ? names[t.id] : "a wait";
@@ -189,7 +191,11 @@ void Checker::Run() {
 }
 
 /// An engine binding's type in this program's terms (string[] gets the program's array type).
-Type Checker::FromApi(const Type& t) { return t == Type::ApiStrings() ? prog_.ArrayOf(Type::Of(TK::String)) : t; }
+Type Checker::FromApi(const Type& t) {
+    if (t == Type::ApiStrings()) return prog_.ArrayOf(Type::Of(TK::String));
+    if (t.kind == TK::Array && t.id == -3) return prog_.ArrayOf(Type::Obj(api_.gameObject));   // C#: GameObject[] (FindGameObjectsWithTag)
+    return t;
+}
 
 bool Checker::HasErrors() const { for (auto& d : prog_.diags) if (d.severity == 0) return true; return false; }
 
@@ -227,6 +233,7 @@ void Checker::DeclareMembers(ClassDecl& c) {
     for (std::size_t i = 0; i < c.methods.size(); ++i) {
         MethodDecl& m = c.methods[i];
         for (auto& p : m.params) p.resolved = ResolveType(p.type, false);
+        if (cs_) CheckParamDefaults(m);   // optional, out / ref and params parameters
         if (m.isCtor) {
             m.retType = Type::Of(TK::Void);
             if (comp) Error(m.loc, "A Behaviour script has no constructor: set things up in Awake() or Start()");
@@ -255,6 +262,7 @@ void Checker::DeclareMembers(ClassDecl& c) {
 
 // The method's parameters take the call's (checked) arguments.
 bool Checker::ArgsFit(Expr& e, const MethodDecl& m) {
+    if (cs_) return ArgsFitCSharp(e, m);
     if (e.args.size() != m.params.size()) {
         Error(e.loc, e.name + "() takes " + Values(m.params.size()) + ", not " + std::to_string(e.args.size()));
         return false;

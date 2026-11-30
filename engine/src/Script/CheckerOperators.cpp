@@ -18,13 +18,14 @@ void Checker::CheckUnary(Expr& e) {
         e.type = Type::Of(TK::Bool);
         return;
     }
+    if (cs_ && t.kind == TK::Small && t.id == (int)SmallKind::Vector2) { e.type = t; return; }   // -v
     if (!t.IsNumeric() && t.kind != TK::Vector3) { Error(e.loc, "- needs a number or a Vector3, not " + TypeName(t)); return; }
     e.type = t;
 }
 
 bool Checker::CanBeNull(const Type& t) {
     return t.kind == TK::Object || t.kind == TK::Array || t.kind == TK::Class || t.kind == TK::List || t.kind == TK::Dict ||
-           t.kind == TK::Func || t.kind == TK::Enumerator || t.kind == TK::Wait;
+           t.kind == TK::Func || t.kind == TK::Enumerator || t.kind == TK::Wait || t.kind == TK::Exception;
 }
 
 std::string Checker::Article(const std::string& n) { return (std::string("aeiouAEIOU").find(n[0]) != std::string::npos ? "an " : "a ") + n; }
@@ -48,6 +49,7 @@ void Checker::CheckBinary(Expr& e) {
         return;
     }
     if (a.kind == TK::Void || b.kind == TK::Void) { Error(e.loc, "A method that returns nothing can't be used in a calculation"); return; }
+    if (cs_ && (a.kind == TK::Small || b.kind == TK::Small) && CheckSmallBinary(e, a, b)) return;   // Vector2, Quaternion, Color
     auto numeric = [&]() {
         if (a.kind == TK::Float || b.kind == TK::Float) {
             e.type = Type::Of(TK::Float);
@@ -113,6 +115,10 @@ void Checker::CheckBinary(Expr& e) {
 
 // Can `e` be assigned to? Explains why not.
 bool Checker::Assignable(Expr& e) {
+    if (e.kind == EK::Index && e.bind == Bind::CharAt) {
+        Error(e.loc, "Text can't be changed one letter at a time: make new text (Substring, Replace, +)");
+        return false;
+    }
     if (e.kind == EK::Index) return true;
     switch (e.bind) {
         case Bind::StaticField: return true;
@@ -161,6 +167,7 @@ bool Checker::Assignable(Expr& e) {
             if (!p.set) { Error(e.loc, "'" + p.name + "' can only be read"); return false; }
             return true;
         }
+        case Bind::SmallField:
         case Bind::VecField: {
             Expr& o = *e.object;
             if (o.bind == Bind::Local || o.bind == Bind::Captured || o.bind == Bind::Field || o.bind == Bind::VecField || o.bind == Bind::ObjField || o.kind == EK::Index)
@@ -209,6 +216,15 @@ void Checker::CheckAssign(Expr& e) {
         case T::StarEq: case T::SlashEq: ok = (lt.IsNumeric() && rt.IsNumeric()) || (lt.kind == TK::Vector3 && rt.IsNumeric()); break;
         case T::PercentEq: ok = lt.IsNumeric() && rt.IsNumeric(); break;
         default: break;
+    }
+    if (!ok && cs_ && lt.kind == TK::Small) {   // v += w, c *= 0.5f, q *= Quaternion.Euler(...)
+        const bool q = lt.id == (int)SmallKind::Quaternion;
+        switch (e.op) {
+            case T::PlusEq: case T::MinusEq: ok = !q && rt == lt; break;
+            case T::StarEq: ok = q ? rt == lt : (rt.IsNumeric() || rt == lt); break;
+            case T::SlashEq: ok = !q && (rt.IsNumeric() || (lt.id == (int)SmallKind::Vector2 && rt == lt)); break;
+            default: break;
+        }
     }
     if (!ok) { Error(e.loc, "Can't use " + std::string(TokenName(e.op)) + " with " + TypeName(lt) + " and " + TypeName(rt)); return; }
     if (lt.kind == TK::Int && rt.kind == TK::Float)

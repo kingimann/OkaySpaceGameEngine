@@ -104,7 +104,7 @@ inline const VsPaletteCategory kPaletteCategories[] = {
     {"Lighting & Sky",  "Ambient light, background color and the lights in a scene.", "Scenes & Environment"},
     {"Weather & Fog",   "Weather, wind and fog.", "Scenes & Environment"},
     {"Post Effects",    "Full-screen looks: bloom, exposure, color grade and the like.", "Scenes & Environment"},
-    {"Window & Display", "Screen size, display modes, refresh rate and the game window.", "Scenes & Environment"},
+    {"Window & Display", "Screen size, display modes, the game window, and the phone the game runs on: its battery, sensors and location.", "Scenes & Environment"},
     {"Cutscenes",       "Play a cutscene (a sequence) and build one from tweens.", "Scenes & Environment"},
     // ---- Input
     {"Keyboard",        "Is a key held, pressed or released.", "Input"},
@@ -252,6 +252,9 @@ inline const VsPaletteSub kPaletteSubs[] = {
     {"Bars & Layout", "Themes", "Apply a theme or a style to the screen."},
     {"Popups & Dialogs", "Toasts & Tooltips", "Small messages and hover tips."},
     {"Popups & Dialogs", "Modals & Sheets", "Modal windows with a title and buttons, and bottom sheets."},
+    // Scenes and the environment
+    {"Window & Display", "Phone Screen", "Pixels per inch, which way the screen is turned, the safe area, dark mode and the on-screen keyboard."},
+    {"Window & Display", "Phone Status & Sensors", "Battery, network, volume, app paused, location, tilt and turning rate."},
     // Input
     {"Mouse & Touch", "Touch & Gestures", "Touch screens, swipes, pinches and twists."},
     {"Gamepad & Controls", "Named Actions", "Define an action, read its value, rebind its key and rumble the pad."},

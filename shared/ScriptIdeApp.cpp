@@ -202,7 +202,9 @@ std::vector<CompletionItem> DefaultCompletions(const scripteditor::LanguageWords
                                                const std::string& prefix, std::size_t maxItems) {
     // Three tiers: names that start with the prefix as typed, then ones that start with it in any case, then (only when there is
     // nothing in the first two) fuzzy matches. Shorter names first within a prefix tier, the better fuzzy score first in the last.
-    struct Scored { int tier, score; CompletionItem item; };
+    // Between two names of the same length, one this file already uses comes first (the file's own `Script` before the
+    // engine's `Screen`), then the alphabet.
+    struct Scored { int tier, score; CompletionItem item; bool inFile = false; };
     std::vector<Scored> out;
     std::set<std::string> seen{prefix};
     std::string lowPrefix = prefix;
@@ -232,23 +234,26 @@ std::vector<CompletionItem> DefaultCompletions(const scripteditor::LanguageWords
     for (const std::string& t : words.types) offer(t, 'T', std::string());
     for (const std::string& k : words.known) offer(k, 'f', std::string());
     // the words of the text (identifiers), one pass
+    std::set<std::string> fileWords;
     for (std::size_t i = 0; i < text.size();) {
         const unsigned char c = (unsigned char)text[i];
         if (std::isalpha(c) || c == '_') {
             std::size_t j = i + 1;
             while (j < text.size() && (std::isalnum((unsigned char)text[j]) || text[j] == '_')) ++j;
-            if (j - i <= 64) offer(text.substr(i, j - i), 'v', "in this file");
+            if (j - i <= 64) { fileWords.insert(text.substr(i, j - i)); offer(text.substr(i, j - i), 'v', "in this file"); }
             i = j;
         } else if (std::isdigit(c)) {
             while (i < text.size() && (std::isalnum((unsigned char)text[i]) || text[i] == '_')) ++i;
         } else ++i;
     }
+    for (Scored& s : out) s.inFile = fileWords.count(s.item.label) > 0;
     const bool anyPrefix = std::any_of(out.begin(), out.end(), [](const Scored& s) { return s.tier < 2; });
     if (anyPrefix) out.erase(std::remove_if(out.begin(), out.end(), [](const Scored& s) { return s.tier == 2; }), out.end());
     std::stable_sort(out.begin(), out.end(), [](const Scored& a, const Scored& b) {
         if (a.tier != b.tier) return a.tier < b.tier;
         if (a.tier == 2 && a.score != b.score) return a.score < b.score;
         if (a.item.label.size() != b.item.label.size()) return a.item.label.size() < b.item.label.size();
+        if (a.inFile != b.inFile) return a.inFile;
         return a.item.label < b.item.label;
     });
     std::vector<CompletionItem> items;

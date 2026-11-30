@@ -91,7 +91,7 @@ How to build a game with the editor and the ready-made parts.
 **Exporting a game**
 - [Build pipeline](release/build_pipeline.md): what File > Build Settings makes.
 - [Content delivery](release/content_delivery.md): updating a shipped game's data.
-- [Web and mobile](platform/web_mobile.md), [Xbox export (experimental)](platform/xbox_uwp.md), [Releasing on Steam](release/steam_release.md).
+- [Web and mobile](platform/web_mobile.md), [Xbox export (experimental)](platform/xbox_uwp.md), [iOS platform code (written, not compiled)](platform/ios.md), [Releasing on Steam](release/steam_release.md).
 
 ## For engine developers
 

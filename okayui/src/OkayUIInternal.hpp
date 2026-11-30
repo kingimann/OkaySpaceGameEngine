@@ -352,7 +352,7 @@ extern int g_editId;
 extern bool g_inMenuBar;
 extern int g_popupSubOpen;
 extern float g_barX, g_barY, g_barH;
-void menuBarReset();
+void menuBarReset(bool newFrame = true);   // newFrame false: a context reset (nothing from before is kept)
 void regionReset();   // OkayUI_Windows.cpp: regions left open are forgotten (BeginFrame, ResetState)   // a BeginMenuBar left without EndMenuBar is forgotten (BeginFrame, ResetState)
 extern int g_menuDepth;
 extern bool g_framedWidgets;
@@ -522,7 +522,8 @@ struct PopupCtx { LayoutState lay; int id; float x, y, w; float* hSlot; float* w
                   int clipBase = 0;      // (clipBase: g_clipBase before the popup began) the sub-menu lists opened from its rows this frame (a press there is inside)
                   bool menu = false, wasOverlay = false;   // menu: the body of an open menu's list (CurMenu::body); wasOverlay: g_toOverlay before it
                   int childTop = 0;      // g_childTop when it began: a child region begun inside it is deeper
-                  bool capped = false; };   // a modal as wide as the display allows: a text line too long for it wraps
+                  bool capped = false;   // a modal as wide as the display allows: a text line too long for it wraps
+                  bool natural = false; int tblId = 0; };   // a list that fits its rows (not a modal): a Selectable right in it (not in a table begun in it; tblId: the table it was opened in) measures its label, not the whole row
 constexpr int kPopupStackMax = 8;   // popups and open menu lists, nested
 extern PopupCtx g_popupStack[kPopupStackMax];
 extern int g_popupTop;

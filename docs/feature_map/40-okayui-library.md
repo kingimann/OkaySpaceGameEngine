@@ -23,11 +23,11 @@ OkayUI is the one own UI toolkit that is meant to replace Dear ImGui over time (
 - **Editor:** View > Rendering & Performance > Test UI draws the sample panel over the editor; Game view overlays
 - **Docs:** `docs/ui/in_game_ui.md` (Building blocks, Theming), `docs/scripting/scripting.md` (OkayUI section)
 - **Tests:** `okayui` (the software painter, reads pixels back: widgets, windows, launcher look), `okayui_behaviour` (synthetic mouse, keys and text: button, checkbox, sliders, input text, combo, tree, scrolling child, layout, windows, popups), `okayui_fuzz`, `okayui_itemedit` (edit tracking, item width, window context popup)
-- **Status:** Works - implemented (about 2.8k-line .cpp) and used by the player and editor; text field edits whole UTF-8 characters with caret and selection; open combos and popups block the mouse below them
+- **Status:** Works - implemented (about 2.8k-line .cpp) and used by the player and editor; text field edits whole UTF-8 characters with caret and selection; open combos and popups block the mouse below them; a combo's list is as wide as its longest row (capped to the display) and, when taller than the room beside its box, scrolls with the wheel and the keys (`okayui_values` ComboFitTests)
 - **Open:** see "Not done" in `docs/ui/own_ui_toolkit.md` (no window z-order, no `BeginGroup`, no `##` label hiding, no public draw-list API, no cursor and content-region queries, no docking); stale header comment says "v1 scope: OkayUI::Button" while the file has about 70 widgets; header says "no STL" but the .cpp includes `<algorithm>`
 - **Related:** 40.2, 40.4, 12.4
 - **Words:** OkayUI, immediate mode, IMGUI, Button, Checkbox, Slider, TextField, Begin End window, SameLine, table, combo, tree node, popup
-- **Seen as:** a button does not click in the player; a window cannot be dragged; text typed into a field goes to the game; a table column is the wrong width; a Combo list draws under other widgets
+- **Seen as:** a button does not click in the player; a window cannot be dragged; a dropdown's rows run past its edge or off the bottom of the screen; text typed into a field goes to the game; a table column is the wrong width; a Combo list draws under other widgets
 - **Ask me like:** "work on 40.1.4, add keyboard navigation to OkayUI"; "OkayUI InputText loses focus on click"
 
 ### 40.2 Designs, theme and fonts

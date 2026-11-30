@@ -117,7 +117,6 @@ class FakeDb {
 
 function setup(over: Partial<Config> = {}) {
   const db = new FakeDb();
-  let seed = 1;
   const deps: Deps = {
     authUser: async (t) => {
       if (!db.sessions.has(t)) return null;
@@ -126,7 +125,7 @@ function setup(over: Partial<Config> = {}) {
     },
     rpc: db.rpc,
     now: () => NOW,
-    random: (n) => Uint8Array.from({ length: n }, () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) & 255),
+    random: (n) => crypto.getRandomValues(new Uint8Array(n)),
   };
   const cfg: Config = { publicUrl: "https://proj.example.test", keyPepper: PEPPER,
                         callers: { relay: { secret: SVC_SECRET, scopes: ["security.report", "users.read"] }, stats: { secret: SVC_SECRET, scopes: ["stats.write"] } },

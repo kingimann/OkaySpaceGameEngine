@@ -585,17 +585,21 @@ begin
   return 'ok';
 end $$;
 
--- The two gateway permissions, in admin.sql's model (re-running keeps the owner's changes, as admin.sql does).
-with defaults (permission, kind, description, roles) as (values
-  ('gateway.keys',     'write', 'Revoke any developer API key at the gateway',                '{owner,admin}'),
-  ('gateway.security', 'read',  'Read the gateway''s security log and incidents; close them', '{owner,admin}')
-), added as (
-  insert into public.admin_permissions (permission, kind, description)
-  select permission, kind, description from defaults on conflict (permission) do nothing returning permission
-)
-insert into public.admin_role_permissions (role, permission)
-select r, d.permission from defaults d join added a on a.permission = d.permission, unnest(d.roles::text[]) r
-on conflict do nothing;
+-- The two gateway permissions, in admin.sql's model: owner and admin hold them. Only added the first time, so a
+-- later change by the owner (which roles hold them) stays when this file runs again.
+do $$
+begin
+  if not exists (select 1 from public.admin_permissions where permission = 'gateway.keys') then
+    insert into public.admin_permissions (permission, kind, description)
+      values ('gateway.keys', 'write', 'Revoke any developer API key at the gateway');
+    insert into public.admin_role_permissions (role, permission) values ('owner', 'gateway.keys'), ('admin', 'gateway.keys');
+  end if;
+  if not exists (select 1 from public.admin_permissions where permission = 'gateway.security') then
+    insert into public.admin_permissions (permission, kind, description)
+      values ('gateway.security', 'read', 'Read the gateway''s security log and incidents; close them');
+    insert into public.admin_role_permissions (role, permission) values ('owner', 'gateway.security'), ('admin', 'gateway.security');
+  end if;
+end $$;
 
 -- ---------------------------------------------------------------------------
 -- Developer reads (API keys with a scope): narrow columns only.

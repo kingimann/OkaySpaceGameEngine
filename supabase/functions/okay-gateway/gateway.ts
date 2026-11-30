@@ -15,7 +15,7 @@
 // This file has no Deno APIs: index.ts gives it the real Supabase calls (service role, from the function's environment
 // only) and gateway_test.ts gives it a fake, so the tests run on Node 22 and Deno. Written for OkaySpace from the
 // Supabase and PostgreSQL documentation, RFC 7519, RFC 2104 and our own design; no outside code.
-import { type BanAnswer, bannedBody, checkBans, clientAddresses } from "../session-ticket/bans.ts";
+import { type BanAnswer, bannedBody, checkBans, cleanAddress, clientAddresses } from "../session-ticket/bans.ts";
 import { CALLER, canonicalRequest, fromB64url, hmacHex, keyHash, NONCE, newKeyId, newKeySecret, parseApiKey,
          readSessionToken, sameText, type TokenClaims } from "./gwcrypto.ts";
 import { ABSOLUTE_MAX_BODY, API_VERSIONS, CURRENT_VERSION, findRoute, GLOBAL_RATE, groupOfPath, type Group,
@@ -45,8 +45,6 @@ export interface Config {
   ipSource: "cf-connecting-ip" | "x-real-ip" | "xff-last" | "xff-first";   // OKAY_GATEWAY_CLIENT_IP
   skewSeconds: number;                  // how far a signed request's timestamp may be from now
 }
-
-const ADDR = /^[0-9A-Fa-f:.]{2,45}$/;
 
 /** The gateway's settings from its environment, and what is wrong with them (names only, never values). */
 export function configFromEnv(get: (name: string) => string | undefined): { cfg: Config; problems: string[] } {
@@ -79,13 +77,7 @@ export function configFromEnv(get: (name: string) => string | undefined): { cfg:
 
 /** The one address rate limits and logs use. Which header carries it depends on the hosting (see the doc). */
 export function clientIp(h: Headers, source: Config["ipSource"]): string | null {
-  const clean = (s: string | null | undefined): string | null => {
-    if (!s) return null;
-    let a = s.trim();
-    if (a.startsWith("[") && a.includes("]")) a = a.slice(1, a.indexOf("]"));
-    else if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(a)) a = a.slice(0, a.lastIndexOf(":"));
-    return ADDR.test(a) && (a.includes(".") || a.includes(":")) ? a.toLowerCase() : null;
-  };
+  const clean = (s: string | null | undefined): string | null => (s ? cleanAddress(s)?.toLowerCase() ?? null : null);
   if (source === "cf-connecting-ip" || source === "x-real-ip") return clean(h.get(source));
   const list = (h.get("x-forwarded-for") ?? "").split(",").map((s) => s.trim()).filter((s) => s !== "");
   return clean(source === "xff-last" ? list[list.length - 1] : list[0]);

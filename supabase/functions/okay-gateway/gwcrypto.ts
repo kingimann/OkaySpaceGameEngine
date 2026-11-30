@@ -3,6 +3,8 @@
 // RFC 2104 (HMAC), FIPS 180-4 (SHA-256, through Web Crypto), RFC 4648 section 5 (base64url) and RFC 7519 (JWT); no
 // outside code. Nothing here prints or logs a secret.
 
+import { base64UrlDecode, base64UrlEncode } from "../session-ticket/ticket.ts";   // one base64url for both functions
+
 const enc = new TextEncoder();
 
 export function hex(bytes: Uint8Array): string {
@@ -11,18 +13,8 @@ export function hex(bytes: Uint8Array): string {
   return s;
 }
 
-export function b64url(bytes: Uint8Array): string {
-  let bin = "";
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-export function fromB64url(text: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) throw new Error("bad base64url");
-  const pad = text.length % 4 === 0 ? "" : "=".repeat(4 - (text.length % 4));
-  const bin = atob(text.replace(/-/g, "+").replace(/_/g, "/") + pad);
-  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
-}
+export const b64url = base64UrlEncode;
+export const fromB64url = base64UrlDecode;
 
 export async function sha256Hex(data: Uint8Array | string): Promise<string> {
   const bytes = typeof data === "string" ? enc.encode(data) : data;

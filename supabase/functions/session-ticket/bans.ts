@@ -22,13 +22,19 @@ export function parseHwParts(v: unknown): string[] | null {
 // refuses the ticket: so a fake entry can't hide a banned address. Only text that looks like an IPv4 or IPv6
 // address is kept (Postgres parses it again).
 const ADDR = /^[0-9A-Fa-f:.]{2,45}$/;
+/** One header entry as an address ("[v6]:port" and "v4:port" lose the port), or null when it does not look like one.
+ *  Shared with okay-gateway's clientIp. */
+export function cleanAddress(s: string): string | null {
+  let a = s.trim();
+  if (a.startsWith("[") && a.includes("]")) a = a.slice(1, a.indexOf("]"));           // [v6]:port
+  else if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(a)) a = a.slice(0, a.lastIndexOf(":"));   // v4:port
+  return ADDR.test(a) && (a.includes(".") || a.includes(":")) ? a : null;
+}
 export function clientAddresses(get: (name: string) => string | null): string[] {
   const out: string[] = [];
   const add = (s: string) => {
-    let a = s.trim();
-    if (a.startsWith("[") && a.includes("]")) a = a.slice(1, a.indexOf("]"));           // [v6]:port
-    else if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(a)) a = a.slice(0, a.lastIndexOf(":"));   // v4:port
-    if (ADDR.test(a) && (a.includes(".") || a.includes(":")) && !out.includes(a) && out.length < 8) out.push(a);
+    const a = cleanAddress(s);
+    if (a !== null && !out.includes(a) && out.length < 8) out.push(a);
   };
   for (const h of ["x-forwarded-for", "x-real-ip", "cf-connecting-ip", "fly-client-ip"]) {
     const v = get(h);

@@ -9,7 +9,7 @@
 #   sql       1a. run docs/sql/gateway.sql (new tables and functions, storage rules current clients already follow)
 #   secrets   1b. set the function's secrets from this shell's environment: OKAY_GATEWAY_KEY_PEPPER (required),
 #                 OKAY_GATEWAY_CALLERS, OKAY_GATEWAY_ADMIN_IPS, OKAY_GATEWAY_ADMIN_MFA, OKAY_GATEWAY_CLIENT_IP (optional)
-#   function  1c. deploy supabase/functions/okay-gateway (with session-ticket/bans.ts, which it shares) with verify_jwt off
+#   function  1c. deploy supabase/functions/okay-gateway (with session-ticket/bans.ts and ticket.ts, which it shares) with verify_jwt off
 #   check     1d. call the public status route and print the answer
 #   lockdown  3.  run docs/sql/gateway_lockdown.sql: ONLY after a launcher that sends admin actions to the gateway has been
 #                 released and players have updated (step 2 is that release; nothing to run here)
@@ -82,7 +82,7 @@ PY
 function)
     F="$ROOT/supabase/functions"
     files=(okay-gateway/index.ts okay-gateway/gateway.ts okay-gateway/gwcrypto.ts okay-gateway/routes.ts okay-gateway/validate.ts
-           session-ticket/bans.ts)
+           session-ticket/bans.ts session-ticket/ticket.ts)
     for f in "${files[@]}"; do [ -f "$F/$f" ] || die "missing $f"; done
     python3 -I scripts/check_shipped_secrets.py "${files[@]/#/$F/}" >/dev/null || die "a secret-looking value is in the function's files"
     meta='{"entrypoint_path":"okay-gateway/index.ts","name":"okay-gateway","verify_jwt":false}'

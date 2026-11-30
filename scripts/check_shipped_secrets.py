@@ -109,7 +109,7 @@ def self_test():
         (b"x sb_secret_" + b"A" * 30 + b" y", 1, "an sb_secret_ key"),
         (b"token sbp_" + b"0" * 40, 1, "a management token"),
         (b"okk_abcdefghijkl_" + b"Q" * 43, 1, "a gateway API key"),
-        (b"-----BEGIN PRIVATE KEY-----\nMII", 1, "a private key"),
+        (b"-----BEGIN " + b"PRIVATE KEY-----\nMII", 1, "a private key"),
         (b"SUPABASE_SERVICE_ROLE_KEY=" + b"x" * 40, 1, "a server-only setting with a value"),
         (b'getenv("SUPABASE_SERVICE_ROLE_KEY")', 0, "the setting's name alone"),
         (b"sb_secret_" + b"B" * 30 + b"  // lint-allow: secret (made up)", 0, "an allowed test value"),

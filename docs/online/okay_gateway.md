@@ -273,7 +273,7 @@ nor write any of them, nor call any of the functions, when talking to the tables
 
 Without `--apply` each step only prints what it would do. The token comes from the environment only and goes to curl
 through a private temp file. **Unverified:** the function upload through the Management API (`functions/deploy` with the
-shared `session-ticket/bans.ts`); if it is refused, `supabase functions deploy okay-gateway --no-verify-jwt` does the same.
+shared `session-ticket/bans.ts` and `ticket.ts`); if it is refused, `supabase functions deploy okay-gateway --no-verify-jwt` does the same.
 
 ## 13. How to try it
 
@@ -291,7 +291,7 @@ Nothing is deployed, so nothing can be tried in the Windows release yet. After s
 | Test | What | Result |
 |---|---|---|
 | `supabase/functions/okay-gateway/gateway_test.ts` (`okay_gateway_function`, CI's ticket job) | every group's rules, roles, scopes, key create / revoke / rotate / expiry, rate limits and blocks, payload limits, validation, internal signing and replay, the log events, version routing, no secret in any answer | 26 of 26 on Node 22 and on Deno 2.1.4 |
-| `tests/scripts/test_gateway_sql.sh` (CI's SQL job) | all of `docs/sql/` loaded, `gateway.sql` twice; anon, a player, a player using another's id and the owner with a session against the gateway tables, functions, user tables and storage; keys, rate limits with backoff, nonces, detection and incidents, admin functions, the audit; then the lock-down twice and its checks; `admin.sql` again after it must show in the audit | 240 + 15 checks pass |
+| `tests/scripts/test_gateway_sql.sh` (CI's SQL job) | all of `docs/sql/` loaded, `gateway.sql` twice; anon, a player, a player using another's id and the owner with a session against the gateway tables, functions, user tables and storage; keys, rate limits with backoff, nonces, detection and incidents, admin functions, the audit; then the lock-down twice and its checks; `admin.sql` again after it must show in the audit | 239 + 15 checks pass |
 | `tests/scripts/test_gateway_pg.sh` (CI's SQL job) | the gateway's TypeScript with every database call going to that real SQL through psql: keys end to end, misuse becoming an incident, admin bans and refusals, signed calls and replay blocking the caller, rate limits and brute force against the real counters | 6 of 6 on Node 22 and on Deno |
 | `tests/test_gateway_client.cpp` (`gateway_client`) | admin writes go to the gateway with the session, fall back only when it is not deployed, never after a refusal; cut to the gateway's limits | 44 checks pass |
 | `supabase/functions/session-ticket/bans_test.ts` | the shared `checkBans` | passes |

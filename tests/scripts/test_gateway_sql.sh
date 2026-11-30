@@ -12,16 +12,11 @@
 set -uo pipefail
 source "$(dirname "$0")/sql_test_lib.sh"
 sqltest_begin gateway_sql okay_gateway_sqltest
-for f in tests/sql/supabase_stub.sql tests/sql/storage_stub.sql docs/sql/social.sql docs/sql/profile_showcase.sql \
-         docs/sql/profile_extras.sql docs/sql/forum_sections.sql docs/sql/follows.sql docs/sql/group_chats.sql \
-         docs/sql/admin.sql docs/sql/anticheat.sql docs/sql/anticheat_bans.sql docs/sql/anticheat_incidents.sql \
-         docs/sql/app_config.sql docs/sql/blocks.sql docs/sql/chat_extras.sql docs/sql/chat_invites.sql docs/sql/chat_media.sql \
-         docs/sql/chat_receipts.sql docs/sql/cloud_saves.sql docs/sql/leaderboards.sql docs/sql/crash_reports.sql \
-         docs/sql/game_servers.sql docs/sql/matches.sql docs/sql/matchmaking.sql docs/sql/member_moderation.sql \
-         docs/sql/official_game_admin.sql docs/sql/parties.sql docs/sql/public_names.sql docs/sql/reactions_privacy.sql \
-         docs/sql/reports.sql docs/sql/gateway.sql docs/sql/gateway.sql; do
+while read -r f; do
+    case "$f" in ''|'#'*) continue ;; esac
     sqltest_load -f "$REPO/$f"
-done
+done < "$REPO/tests/sql/gateway_load_order.txt"   # the files in order, gateway.sql last
+sqltest_load -f "$REPO/docs/sql/gateway.sql"      # twice: it must be idempotent
 sqltest_checks 200 -f "$REPO/tests/sql/test_gateway.sql"
 sqltest_load -f "$REPO/docs/sql/gateway_lockdown.sql"
 sqltest_load -f "$REPO/docs/sql/gateway_lockdown.sql"

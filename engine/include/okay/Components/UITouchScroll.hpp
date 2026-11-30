@@ -88,10 +88,14 @@ inline Vec2 UITouchReachPx(const Vec2& drawnPx, float minDp, float pxPerDp) {
     return {rx, ry};
 }
 
-/// Is screen point `lp` (already mapped into the control's layout frame by UIControlPoint, whose rect is `o`, `extent`) within
-/// the touch-target margin around control `go`? The margin is worked out in screen pixels (where the host says the control is
+/// Is screen point `sp` (`lp`: mapped into the control's layout frame by UIControlPoint, whose rect is `o`, `extent`) within
+/// the touch-target margin around control `go`, with no other tappable widget right under it? The margin is worked out in screen pixels (where the host says the control is
 /// drawn: inside its parent, at the Canvas scale), so a small button in a scaled-down canvas still gets a whole finger.
-inline bool UITouchNear(GameObject* go, const Vec2& lp, const Vec2& o, const Vec2& extent) {
+/// True when another tappable widget (not `go`, not a container `go` sits in) is right under screen point `p`: then the
+/// finger is on that one, and `go`'s touch-target margin does not count (engine/src/Components/EventSystem.cpp).
+bool UITouchOtherTargetUnder(GameObject* go, const Vec2& p);
+
+inline bool UITouchNear(GameObject* go, const Vec2& sp, const Vec2& lp, const Vec2& o, const Vec2& extent) {
     float kx = 1.0f, ky = 1.0f;   // screen pixels per layout unit
     Vec2 so, ss;
     if (go && UIWorld().rectOf && UIWorld().rectOf(go, so, ss)) {
@@ -100,7 +104,16 @@ inline bool UITouchNear(GameObject* go, const Vec2& lp, const Vec2& o, const Vec
     }
     const Vec2 r = UITouchReachPx({extent.x * kx, extent.y * ky}, UIMinTouchTargetDp(), UIScreenPxPerDp());
     const float rx = r.x / kx, ry = r.y / ky;
-    return lp.x >= o.x - rx && lp.y >= o.y - ry && lp.x <= o.x + extent.x + rx && lp.y <= o.y + extent.y + ry;
+    if (rx <= 0.0f && ry <= 0.0f) return false;   // big enough: its own shape is the whole target
+    if (!(lp.x >= o.x - rx && lp.y >= o.y - ry && lp.x <= o.x + extent.x + rx && lp.y <= o.y + extent.y + ry)) return false;
+    return !UITouchOtherTargetUnder(go, sp);
+}
+
+/// The touch-target test for a widget with the usual rect fields: `sp` is within its margin (see UITouchNear).
+inline bool UITouchNearRect(GameObject* go, UIAnchor anchor, const Vec2& position, const Vec2& size, const Vec2& sp) {
+    Vec2 o, sz;
+    const Vec2 lp = UIControlPoint(go, anchor, position, size, sp, o, sz);
+    return UITouchNear(go, sp, lp, o, sz);
 }
 
 /// Which control holds each finger: a control whose own shape is under the finger wins it from one that only reaches it through
@@ -135,9 +148,13 @@ struct UITouchPress {
     bool tracking = false;    // a finger that landed here is down
     bool cancelled = false;   // ...and it became a drag
     bool inside = false;      // ...and it is over the control now
+    /// False for controls the finger drags (sliders, scroll bars): moving never cancels, the finger keeps them until lifted.
+    bool dragCancels = true;
+    Vec2 pos{0.0f, 0.0f};     // where the finger is (kept on the frame it lifts)
+    Vec2 start{0.0f, 0.0f};   // where it landed
 
-    /// `exact(p)`: the control's own shape is under screen point p. `nearHit(p)`: p is within the touch-target margin.
-    /// `owner`: the control (claims the finger).
+    /// `exact(p)`: the control's own shape is under screen point p. `nearHit(p)`: p is within the touch-target margin (and no
+    /// other control is right under it, UITouchNear). `owner`: the control (claims the finger).
     template <class Exact, class Near>
     Step Update(const void* owner, Exact exact, Near nearHit) {
         UIPruneTouchOwners();
@@ -155,6 +172,7 @@ struct UITouchPress {
                     UITouchOwners().push_back(UITouchOwner{t.id, owner, ex});
                 }
                 id = t.id; tracking = true; cancelled = false; inside = true;
+                pos = t.position; start = t.start;
                 if (t.phase == Input::Touch::Phase::Ended) return Finish(t, exact, nearHit);   // a tap inside one frame
                 return Step::Down;
             }
@@ -165,9 +183,10 @@ struct UITouchPress {
             if (Input::GetTouch(i).id == id) { t = &Input::GetTouch(i); break; }
         const UITouchOwner* o = t ? UIFindTouchOwner(id) : nullptr;
         if (!t || !o || o->owner != owner) { Reset(); return Step::Lost; }
+        pos = t->position;
         inside = exact(t->position) || nearHit(t->position);
         if (t->phase == Input::Touch::Phase::Ended) return Finish(*t, exact, nearHit);
-        if (!cancelled && (t->position - t->start).SqrMagnitude() > Input::kTouchDragPixels * Input::kTouchDragPixels) {
+        if (dragCancels && !cancelled && (t->position - t->start).SqrMagnitude() > Input::kTouchDragPixels * Input::kTouchDragPixels) {
             cancelled = true;
             return Step::Cancel;
         }
@@ -180,11 +199,52 @@ struct UITouchPress {
 private:
     template <class Exact, class Near>
     Step Finish(const Input::Touch& t, Exact& exact, Near& nearHit) {
-        const bool moved = (t.position - t.start).SqrMagnitude() > Input::kTouchDragPixels * Input::kTouchDragPixels;
+        const bool moved = dragCancels && (t.position - t.start).SqrMagnitude() > Input::kTouchDragPixels * Input::kTouchDragPixels;
         const bool tap = !cancelled && !moved && (exact(t.position) || nearHit(t.position));
         Reset();
         return tap ? Step::Tap : Step::Up;
     }
+};
+
+/// The pointer one widget follows this frame, the same for the mouse and a finger, so a widget's press / drag code is written
+/// once: with the mouse it is the mouse; on a touch screen it is the widget's own finger (UITouchPress), so two fingers drag two
+/// sliders at once and the touch-target margin applies. Call Update once a frame, then read:
+///   pos      where the pointer is (the finger's position, also on the frame it lifts)
+///   pressed  it went down ON the widget this frame (the mouse: the left button went down over `exact`)
+///   down     it is held, having gone down on the widget (a finger that turned into a drag is let go when `dragCancels`)
+///   tap      touch: lifted on the widget without dragging (fire buttons-like widgets here); mouse: the same as `pressed`
+///   released it was let go this frame (lifted, cancelled or lost)
+///   finger   a finger drives it (no hover)
+struct UIWidgetPointer {
+    UITouchPress touch;
+    Vec2 pos{0.0f, 0.0f};
+    bool pressed = false, down = false, tap = false, released = false, finger = false;
+
+    template <class Exact, class Near>
+    void Update(const void* owner, Exact exact, Near nearHit, bool dragCancels) {
+        const bool wasDown = down;
+        pressed = tap = released = false;
+        if (Input::PointerIsTouch() || touch.tracking) {
+            finger = true;
+            touch.dragCancels = dragCancels;
+            const bool before = touch.tracking;
+            const UITouchPress::Step st = touch.Update(owner, exact, nearHit);
+            using S = UITouchPress::Step;
+            pos = touch.pos;
+            pressed = st == S::Down || (!before && (st == S::Tap || st == S::Up));   // a tap inside one frame still pressed it
+            tap = st == S::Tap;
+            down = touch.tracking && !touch.cancelled;
+            released = (wasDown || pressed) && !down;
+            return;
+        }
+        finger = false;
+        pos = Input::MousePosition();
+        pressed = Input::GetMouseButtonDown(0) && exact(pos);
+        tap = pressed;
+        down = (wasDown || pressed) && Input::GetMouseButton(0);
+        released = wasDown && !down;
+    }
+    void Reset() { touch.Reset(); down = pressed = tap = false; }
 };
 
 } // namespace okay

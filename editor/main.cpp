@@ -41712,13 +41712,19 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         ImGui::SameLine();
         if (oked::TipButton("Zoom in", "+##uizp", ImVec2(ImGui::GetFrameHeight(), 0))) g_uiEditZoom = Mathf::Clamp(g_uiEditZoom + 0.1f, 0.25f, 4.0f);
         ImGui::PopStyleVar();
-        ImGui::SameLine();
+        // The row wraps instead of running off a narrow view: each later control goes on the next line when it does not fit.
+        auto rowNext = [&](float w) {
+            ImGui::SameLine();
+            if (ImGui::GetContentRegionAvail().x < w) ImGui::NewLine();
+        };
+        auto textW = [&](const char* t) { return ImGui::CalcTextSize(t).x + vst.FramePadding.x * 2.0f; };
+        rowNext(150.0f + ImGui::GetFrameHeight() + vst.ItemSpacing.x);   // the device dropdown (and Rotate)
         // The screen the UI is laid out against = the SAME resolution the Game view
         // renders at, so the UI editor and the Game tab always agree. A picked phone
         // (the device simulator) wins: its dropdown and rotate button replace the screen list.
         const bool uiDevice = DevEmuUIEditToolbar();
         if (!uiDevice) {
-            ImGui::SameLine();
+            rowNext(140.0f);
             ImGui::SetNextItemWidth(140);
             int gi = g_gameResPreset; if (gi < 0 || gi >= kGameResCount) gi = 0;
             if (ImGui::BeginCombo("##uiscreen", kGameResPresets[gi].name)) {
@@ -41731,15 +41737,15 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         }
         if (!uiDevice && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "The game screen the UI is laid out against (same as the Game view).\nWidgets that run off-screen are outlined red. 'Free Aspect' uses the whole panel.");
         if (!uiDevice && g_gameResPreset == kGameResCustomIdx) {   // custom W/H, mirrored from the Game tab
-            ImGui::SameLine(); ImGui::SetNextItemWidth(64);
+            rowNext(64.0f); ImGui::SetNextItemWidth(64);
             if (ImGui::DragInt("##uicw", &g_gameCustomW, 1.0f, 16, 8192, "W %d")) SaveSettings();
-            ImGui::SameLine(); ImGui::SetNextItemWidth(64);
+            rowNext(64.0f); ImGui::SetNextItemWidth(64);
             if (ImGui::DragInt("##uich", &g_gameCustomH, 1.0f, 16, 8192, "H %d")) SaveSettings();
             g_gameCustomW = g_gameCustomW < 16 ? 16 : g_gameCustomW;
             g_gameCustomH = g_gameCustomH < 16 ? 16 : g_gameCustomH;
         }
         // Overlays (guides, bounds, safe area, subdivision grid) in one dropdown.
-        ImGui::SameLine();
+        rowNext(textW("Overlays"));
         bool anyOverlay = g_uiShowGuides || g_uiShowAllBounds || g_uiShowSafeArea || g_uiShowSubdiv;
         if (AccentToggleButton("Overlays", anyOverlay)) ImGui::OpenPopup("##uioverlays");
         if (ImGui::BeginPopup("##uioverlays")) {
@@ -41765,7 +41771,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         if (ed.selected()) {
             UIRect ar = GetUIRect(ed.selected());
             if (ar.anchorPtr && ar.position) {
-                ImGui::SameLine();
+                rowNext(textW("Anchor"));
                 if (ImGui::Button("Anchor")) ImGui::OpenPopup("##anchorpreset");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Snap this UI element to a canvas anchor (corner / edge / center)");
                 if (ImGui::BeginPopup("##anchorpreset")) {
@@ -41797,7 +41803,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         }
         // Align & distribute the multi-selection (Ctrl/Shift-click widgets to build it).
         if (ed.MultiSelection().size() >= 2) {
-            ImGui::SameLine();
+            rowNext(textW("Align"));
             if (ImGui::Button("Align")) ImGui::OpenPopup("##uialign");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Align, distribute, match sizes, stack into a row / column, or wrap the selected widgets in a panel");
             if (ImGui::BeginPopup("##uialign")) {
@@ -45696,6 +45702,10 @@ int main(int argc, char** argv) {
                 ed.Play(); g_paused = false; ConsoleLog("Play");
                 g_playTextHandoff = true; ImGui::ClearActiveID();
             }
+            // OKAY_UI_DEMO=mobileui with OKAY_UI_PLAY: the text field takes the focus once playing (the keyboard picture).
+            if (const char* dm = std::getenv("OKAY_UI_DEMO"); dm && std::string(dm) == "mobileui" && ed.isPlaying() && s_focusFrames == 75)
+                if (GameObject* fg = ed.scene().Find("Name Field"))
+                    if (auto* in = fg->GetComponent<UIInputField>()) in->BeginEdit();
             // OKAY_UI_UIADD=Lobby: the UI editing view with that prebuilt screen added
             // (screenshots of the UI editor and its "+ Add" menu).
             if (const char* ua = std::getenv("OKAY_UI_UIADD"); ua && s_focusFrames == 32) {
@@ -45874,6 +45884,12 @@ int main(int argc, char** argv) {
                         ub->size = {100, 48};
                         ub->label = b->name;
                         ub->fontScale = 1.5f;
+                    }
+                    {   // a text field low on the screen: with OKAY_UI_PLAY it gets the focus, the keyboard opens and it moves above it
+                        GameObject* fg = ed.scene().CreateGameObject("Name Field");
+                        fg->transform->SetParent(root->transform, false);
+                        auto* in = fg->AddComponent<UIInputField>();
+                        in->anchor = UIAnchor::TopLeft; in->position = {40, 640}; in->size = {300, 44};
                     }
                     GameObject* risky = ed.scene().CreateGameObject("Not In Safe Area");
                     risky->transform->SetParent(root->transform, false);

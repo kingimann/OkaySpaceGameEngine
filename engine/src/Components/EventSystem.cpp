@@ -65,6 +65,21 @@ bool UIIsPointerTarget(GameObject* go) {
     return MoreNav::Focusable(go);
 }
 
+bool UITouchOtherTargetUnder(GameObject* go, const Vec2& p) {
+    Scene* sc = go ? go->scene() : nullptr;
+    if (!sc) return false;
+    const float w = UIWorld().screenW > 0.0f ? UIWorld().screenW : UICanvas::Width();
+    const float h = UIWorld().screenH > 0.0f ? UIWorld().screenH : UICanvas::Height();
+    for (const auto& up : sc->Objects()) {
+        GameObject* g = up.get();
+        if (g == go || !g->active || !UIIsPointerTarget(g)) continue;
+        if (UIIsSelfOrAncestor(g, go) || UIIsSelfOrAncestor(go, g)) continue;   // the scroll view or panel it sits in; its own parts
+        if (UIHidden(g)) continue;
+        if (UIScreenContains(g, p, w, h)) return true;
+    }
+    return false;
+}
+
 GameObject* UIRaycastTarget(Scene& scene, const Vec2& point, float canvasW, float canvasH) {
     GameObject* hit = nullptr;
     for (const auto& up : scene.Objects()) {

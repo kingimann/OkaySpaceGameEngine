@@ -76,9 +76,7 @@ public:
     }
     /// A finger at `sp` is close enough to flip it: within the touch-target margin (UIMinTouchTargetDp) of a small toggle.
     bool TouchNear(const Vec2& sp) const {
-        Vec2 o, sz;
-        const Vec2 p = UIControlPoint(gameObject, anchor, position, size, sp, o, sz);
-        return UITouchNear(gameObject, p, o, sz);
+        return UITouchNearRect(gameObject, anchor, position, size, sp);
     }
 
     bool interactable = true;   // when false: greyed out, ignores clicks

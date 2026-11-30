@@ -4,6 +4,7 @@
 #include "okay/Components/ScriptComponent.hpp"
 #include "okay/Components/UIAnchor.hpp"
 #include "okay/Components/UIWorldContext.hpp"   // UIToLocal
+#include "okay/Components/UITouchScroll.hpp"    // UIWidgetPointer: the mouse or this widget's own finger
 #include "okay/Render/Color.hpp"
 #include "okay/Math/Vec2.hpp"
 #include "okay/Math/Mathf.hpp"
@@ -91,7 +92,23 @@ public:
     }
 
     void Update(float) override {
-        if (readOnly) { m_hovering = false; return; }
+        if (readOnly) { m_hovering = false; m_ptr.Reset(); return; }
+        if (Input::PointerIsTouch() || m_ptr.touch.tracking) {
+            // A finger has no hover: a tap (lifted without dragging, this widget's own finger) sets the star it landed on;
+            // a finger just outside a small row (the touch-target margin) counts for the nearest star.
+            m_ptr.Update(this, [this](const Vec2& p) { return StarAt(ToLocal(p)) >= 0; },
+                         [this](const Vec2& p) { return UITouchNearRect(gameObject, anchor, position, size, p); }, /*dragCancels*/ true);
+            m_hovering = false;
+            if (m_ptr.tap) {
+                Vec2 o, sz; UIControlRect(anchor, position, size, o, sz);
+                Vec2 lp = ToLocal(m_ptr.touch.start);
+                lp.x = Mathf::Clamp(lp.x, o.x, o.x + sz.x); lp.y = Mathf::Clamp(lp.y, o.y, o.y + sz.y);
+                float v = ValueAt(lp);
+                if (v == value) v = 0.0f;
+                SetValue(v);
+            }
+            return;
+        }
         Vec2 m = ToLocal(Input::MousePosition());   // StarAt / ValueAt work in the widget's frame
         m_hovering = StarAt(m) >= 0;                      // pointer is over the stars
         if (!m_hovering) return;
@@ -104,6 +121,7 @@ public:
     }
 
 private:
+    UIWidgetPointer m_ptr;
     bool  m_focused = false;
     bool  m_hovering = false;
     float m_hoverValue = 0.0f;

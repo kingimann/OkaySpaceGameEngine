@@ -6,6 +6,7 @@
 #include "test_framework.hpp"
 #include "okay/UI/UIBatcher.hpp"
 #include "okay/UI/UIRenderer.hpp"
+#include "okay/UI/UILayoutUpdate.hpp"
 #include <Okay.hpp>
 #include <algorithm>
 #include <atomic>
@@ -211,6 +212,91 @@ int main() {
         s.Objects()[5000]->AddComponent<UIPanel>()->shape = UIShape::Rectangle;
         frame();
         CHECK(backend.triangles > before);
+    }
+
+    // ---- The mobile tier (mobile UI, 2026-11-30): a phone screen (orientation, 460 dpi, safe area, a Constant Physical Size
+    // canvas), two fingers holding a button and dragging a slider, a focused text field over the keyboard. The whole frame as the
+    // player runs it (layout, widget updates, the UI pass) allocates nothing once warm. ----
+    {
+        UICanvas::Set(1170.0f, 2532.0f);
+        UICanvas::Orientation() = 0; UICanvas::Dpi() = 460.0f;
+        // What the player installs each frame (the UI pass clears it): widgets hit-test where they are drawn (inside the safe
+        // area, at the canvas scale).
+        auto installHitTests = [] {
+            UIWorld().rectOf = [](GameObject* go, Vec2& o, Vec2& sz) { return GetUIScreenRect(go, 1170.0f, 2532.0f, o, sz); };
+            UIWorld().screenW = 1170.0f; UIWorld().screenH = 2532.0f;
+        };
+        installHitTests();
+        UISafeInsets() = UISafeInsetFractions{0.0f, 0.05f, 0.0f, 0.03f};
+        Scene m("phone"); m.physicsEnabled = false;
+        GameObject* root = m.CreateGameObject("canvas");
+        root->AddComponent<Canvas>()->scaleMode = Canvas::ScaleMode::ConstantPhysicalSize;
+        GameObject* safe = m.CreateGameObject("safe");
+        safe->AddComponent<UISafeArea>();
+        safe->transform->SetParent(root->transform, false);
+        UIButton* held = nullptr; UISlider* dragged = nullptr; UIInputField* field = nullptr;
+        for (int i = 0; i < 60; ++i) {
+            GameObject* g = m.CreateGameObject("w");
+            g->transform->SetParent(safe->transform, false);
+            const Vec2 at{10.0f + (i % 3) * 120.0f, 10.0f + (i / 3) * 40.0f};
+            switch (i % 6) {
+                case 0: { auto* b = g->AddComponent<UIButton>(); b->position = at; b->size = {100, 34}; b->label = "Play"; if (!held) held = b; break; }
+                case 1: { auto* t = g->AddComponent<UIToggle>(); t->position = at; t->label = "Sound"; break; }
+                case 2: { auto* sl = g->AddComponent<UISlider>(); sl->position = at; sl->size = {100, 16}; if (!dragged) dragged = sl; break; }
+                case 3: { auto* in = g->AddComponent<UIInputField>(); in->position = at; in->size = {100, 30}; field = in; break; }   // the lowest field: under the keyboard
+                case 4: { auto* p = g->AddComponent<UIPanel>(); p->position = at; p->size = {100, 30}; break; }
+                default: { auto* st = g->AddComponent<UIStepper>(); st->position = at; st->size = {100, 30}; break; }
+            }
+        }
+        m.Start();
+        UICanvas::KeyboardHeight() = 900.0f;
+        const float k = UIScaleFor(held->gameObject, 1170.0f, 2532.0f);
+        Vec2 bo, bs, so, ss;
+        GetUIScreenRect(held->gameObject, 1170.0f, 2532.0f, bo, bs);
+        GetUIScreenRect(dragged->gameObject, 1170.0f, 2532.0f, so, ss);
+        const Vec2 onButton{bo.x + bs.x * 0.5f, bo.y + bs.y * 0.5f};
+        int step = 0;
+        auto phoneFrame = [&]() {
+            Input::ClearTypedText();
+            if (step == 0) {   // the two fingers land (the OS's mouse follows the first)
+                Input::FeedTouch(71, 0, onButton);
+                Input::FeedTouch(72, 0, Vec2{so.x + 4.0f, so.y + ss.y * 0.5f});
+            }
+            const float x = so.x + 4.0f + (float)(step++ % 40) * ss.x / 40.0f;   // the second finger drags along the slider
+            Input::FeedTouch(72, 1, Vec2{x, so.y + ss.y * 0.5f});
+            Input::FeedMouse(onButton, 1);
+            installHitTests();
+            UpdateUILayouts(m);
+            m.Update(1.0f / 60.0f);
+            backend.drawCalls = 0;
+            RenderSceneUI(m, batch, 1170, 2532);
+            batch.Flush();
+        };
+        // Warm up for one whole sweep of the slider: the text cache meets each value label once (a new label is shaped and
+        // kept the first time it is drawn; that is a cache filling, not a per-frame cost).
+        for (int i = 0; i < 45; ++i) {
+            phoneFrame();
+            if (i == 0) {
+                CHECK(held->IsPressed());          // the first finger holds the button (until the keyboard pan moves it away)
+                field->BeginEdit();                // after the fingers landed (a finger landing elsewhere takes the focus away)
+            }
+        }
+        CHECK(dragged->IsDragging());                // the second finger drags the slider
+        CHECK(UICanvas::KeyboardPan() > 0.0f || k <= 0.0f);   // the focused field was moved above the keyboard
+        const long b0 = g_allocs.load();
+        for (int i = 0; i < 50; ++i) phoneFrame();
+        const long phoneAllocs = g_allocs.load() - b0;
+        std::snprintf(d, sizeof(d), "%ld allocations over 50 phone frames", phoneAllocs);
+        Report("0 allocations per frame on the mobile tier (layout, touch, update, draw)", phoneAllocs == 0, d);
+        CHECK(phoneAllocs == 0);
+        Input::FeedTouch(71, 2, onButton); Input::FeedTouch(72, 2, Vec2{so.x, so.y});
+        Input::ClearTypedText(); Input::ClearTypedText();
+        Input::FeedMouse(onButton, 0);
+        field->focused = false;
+        UICanvas::KeyboardHeight() = 0.0f;
+        UIKeyboardAvoidState().Restore();
+        UICanvas::Orientation() = -1; UICanvas::Dpi() = 96.0f; UISafeInsets() = UISafeInsetFractions{};
+        UIWorld().rectOf = nullptr; UIWorld().screenW = UIWorld().screenH = 0.0f;
     }
 
     TEST_MAIN_RESULT();

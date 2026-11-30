@@ -1583,6 +1583,7 @@ struct UIEditSaved {
     float w = 0.0f, h = 0.0f, dpi = 96.0f, keyboard = 0.0f;
     int orientation = -1;
     bool dark = false;
+    float pan = 0.0f;   // the keyboard pan (a game in Play may have one; the UI view lays out without it)
 };
 UIEditSaved s_uiEdit;
 Drawing s_uiDraw;
@@ -1599,7 +1600,9 @@ bool DevEmuUIEditBegin(ImVec2 sp, ImVec2 se) {
     p.scale = p.screen.w / (float)w;   // view units per device pixel, the UI view's zoom included
     s_uiDraw = Drawing{d, s_set.orientation, p, 1};
     s_uiEdit = UIEditSaved{true, okay::UISafeInsets(), okay::UICanvas::Width(), okay::UICanvas::Height(), okay::UICanvas::Dpi(),
-                           okay::UICanvas::KeyboardHeight(), okay::UICanvas::Orientation(), okay::UICanvas::DarkTheme()};
+                           okay::UICanvas::KeyboardHeight(), okay::UICanvas::Orientation(), okay::UICanvas::DarkTheme(),
+                           okay::UICanvas::KeyboardPan()};
+    okay::UICanvas::KeyboardPan() = 0.0f;
     const dm::ScreenReport r = dm::MakeScreenReport(*d, s_set.orientation, p, 0.0f, s_set.darkTheme);   // no keyboard while editing
     okay::UICanvas::Set(r.width, r.height);
     okay::UICanvas::Dpi() = r.dpi;
@@ -1618,6 +1621,7 @@ void DevEmuUIEditEnd() {
     okay::UICanvas::Orientation() = s_uiEdit.orientation;
     okay::UICanvas::KeyboardHeight() = s_uiEdit.keyboard;
     okay::UICanvas::DarkTheme() = s_uiEdit.dark;
+    okay::UICanvas::KeyboardPan() = s_uiEdit.pan;
     s_uiEdit.on = false;
 }
 

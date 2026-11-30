@@ -178,9 +178,7 @@ public:
     }
     /// A finger at `sp` is close enough to press it: within the touch-target margin (UIMinTouchTargetDp) of a small button.
     bool TouchNear(const Vec2& sp) const {
-        Vec2 o, sz;
-        const Vec2 p = UIControlPoint(gameObject, anchor, position, size, sp, o, sz);
-        return UITouchNear(gameObject, p, o, sz);
+        return UITouchNearRect(gameObject, anchor, position, size, sp);
     }
 
     void Update(float dt) override {

@@ -2,10 +2,12 @@
 // view's layer, the game's start / frame / stop, the lifecycle actions, and the platform layer's CreateOwnBackend so
 // okay::platform::Default() is the iOS backend. Objective-C++ with ARC. WRITTEN, NOT COMPILED (no Mac here); never run.
 //
-// Device status and events go where the engine reads them (agreed on issue #422): okay::device::Current() is filled
-// from IosDevice.hpp's report, and on_application_pause / on_low_memory are posted with okay::device::Post
-// (okay/Core/DeviceStatus.hpp, PR #1465). Until #1465 is on main, the __has_include guard leaves those calls out. Touch and
-// pads reach the device model (okay/Input/DeviceModel) through the engine's normal pad and finger paths.
+// It plugs the backend into the engine's shared mobile layer: Paths (the sandbox home, the bundle as the asset reader), the
+// hardware probe (hw::SetPlatformProbe), the services seam (mobile::SetServices), and the device status and power facts
+// (IosBackend::RefreshDevice, again on every battery / thermal / power / network notification). The lifecycle events go to the
+// game loop, which pauses, saves and posts on_application_pause / on_low_memory through platform::AppRunState and
+// mobile::OnPlatformEvent like every platform. Touch and pads reach the device model (okay/Input/DeviceModel) through the
+// engine's normal finger and pad paths.
 //
 // Written from Apple's UIKit and Foundation documentation (UIViewController presentation, NSBundle, NSFileManager) and
 // the engine's own headers. No other project's code.
@@ -14,10 +16,9 @@
 #include "IosAppleGlue.h"
 #include "okay/Render/RHI/MetalDevice.hpp"
 #include "okay/Render/RHI/PixelBlit.hpp"
-#if __has_include("okay/Core/DeviceStatus.hpp")
-#include "okay/Core/DeviceStatus.hpp"
-#define OKAY_IOS_HAVE_DEVICE_STATUS 1
-#endif
+#include "okay/Core/Paths.hpp"
+#include "okay/Platform/Hardware.hpp"
+#include "okay/Platform/Mobile.hpp"
 
 #include <memory>
 #include <string>
@@ -32,25 +33,28 @@ public:
 
     void* MetalLayer() override { return layer; }
     platform::PullAudioHost* Audio() override { return apple::AudioOutput(); }
-    ContainerRoots Roots() override { return apple::Roots(); }
+    std::string Home() override { return apple::Home(); }
     std::string ResourceRoot() override { return apple::ResourceRoot(); }
     std::vector<std::string> Locales() override { return apple::Locales(); }
     bool SetClipboard(const std::string& t) override { return apple::SetClipboard(t); }
     std::string GetClipboard() override { return apple::GetClipboard(); }
     void ShowMessage(const std::string& title, const std::string& text) override { apple::ShowMessage(title, text, vc); }
-    void ShowKeyboard(bool on) override { [vc showKeyboard:on ? YES : NO]; }
     bool PresentPixels(const std::uint8_t* rgba, int w, int h) override;
     void SetFrameRate(int fps) override { [vc setPreferredFps:fps]; }
     int MaxFrameRate() override { return (int)[UIScreen mainScreen].maximumFramesPerSecond; }
-    void PlayHaptic(const HapticPlan& p) override { apple::PlayHaptic(p); }
+    DeviceReport Device() override { return apple::ReadDevice(); }
+    // The mobile services seam (IosServiceHost; IosServices.hpp decides, these do).
+    bool HasHaptics() override { return apple::HasHaptics(); }
+    void PlayHaptics(const std::vector<HapticPlan>& p) override { apple::PlayHaptics(p); }
+    void StopHaptics() override { apple::StopHaptics(); }
     PermissionStatus Permission(okay::ios::Permission p) override { return apple::PermissionNow(p); }
     bool HasUsageKey(okay::ios::Permission p) override { return apple::HasUsageKey(p); }
     void RequestPermission(okay::ios::Permission p, std::function<void(PermissionStatus)> done) override { apple::RequestPermission(p, std::move(done)); }
-    DeviceReport Device() override { return apple::ReadDevice(); }
-    void SetKeepAwake(bool on) override { apple::SetKeepAwake(on); }
-    void SetOrientations(std::uint8_t bits) override { vc.allowedOrientations = bits; }
+    bool SetOrientations(std::uint32_t bits) override { if (!vc) return false; vc.allowedOrientations = bits; return true; }
+    bool SetKeepAwake(bool on) override { return apple::SetKeepAwake(on); }
     bool OpenSettings() override { return apple::OpenSettings(); }
-    bool ShareText(const std::string& t) override { return apple::ShareText(t, vc); }
+    bool ShareText(const std::string& t, const std::string& subject) override { return apple::ShareText(t, subject, vc); }
+    bool ShowKeyboard(bool on) override { return vc && [vc showKeyboard:on ? YES : NO]; }
 };
 
 struct App {
@@ -64,23 +68,12 @@ struct App {
     std::unique_ptr<IosGame> game;
     bool started = false;
     rhi::PixelBlit blit;   // PresentPixels: a software frame over the back buffer
+    BundleAssetReader* assets = nullptr;   // the bundle as the engine's asset reader (kept for the whole process)
+    Paths::Env env;                        // the sandbox home for Paths' iOS folders
 };
 App& TheApp() { static App a; return a; }
 
-void PostDevice(const char* name, const char* arg) {
-#if OKAY_IOS_HAVE_DEVICE_STATUS
-    okay::device::Post(name, arg);
-#else
-    (void)name; (void)arg;
-#endif
-}
-void FillDevice(IosBackend& b) {
-#if OKAY_IOS_HAVE_DEVICE_STATUS
-    FillStatus(okay::device::Current(), b.DeviceInfo());
-#else
-    (void)b;
-#endif
-}
+void DeviceChanged() { if (TheApp().backend) TheApp().backend->RefreshDevice(); }
 
 } // namespace
 
@@ -95,26 +88,31 @@ bool AppStart(void* layer, void* viewController) {
     a.host.vc = (__bridge OkayViewController*)viewController;
     IosBackend& b = a.Backend();
     b.Init(platform::InitFlags());
-    b.onPause = [](bool paused) { PostDevice("on_application_pause", paused ? "true" : "false"); FillDevice(*TheApp().backend); };
-    b.onLowMemory = []() { PostDevice("on_low_memory", ""); };
-    b.onSave = []() {};   // the game saves in its own on_application_pause handler; nothing engine-wide to write yet
+    // The engine's shared mobile layer: folders, shipped files, the hardware probe, the services seam, the device status.
+    a.env = SandboxEnv(apple::Home());
+    Paths::SetEnvOverride(&a.env);
+    if (!a.assets) a.assets = new BundleAssetReader(apple::ResourceRoot());
+    Paths::SetAssetReader(a.assets);
+    hw::SetPlatformProbe(&apple::Probe);   // before the first hw::Current()
+    mobile::SetServices(&b.Services());
+    b.RefreshDevice();
+    apple::WatchDevice(&DeviceChanged);
     apple::StartGamepads(&b);
     a.window = b.MakeWindow(platform::WindowDesc());
     a.device = rhi::CreateMetalDevice(nullptr, layer);
     if (!a.device) { b.ShowErrorBox("OkaySpace", "This device has no Metal GPU.", nullptr); return false; }
     int w = 0, h = 0; a.window->GetSize(w, h);
     a.swap = a.device->CreateSwapChain(w > 0 ? w : 1, h > 0 ? h : 1);
-    FillDevice(b);
     if (!a.game) { b.ShowErrorBox("OkaySpace", "No game was given to the iOS shell (okay::ios::SetGame).", nullptr); return false; }
     if (!a.game->Start(b, *a.window, *a.device)) return false;
     a.started = true;
-    if (b.Life().FramesRunning()) [a.host.vc startFrames];
+    if (b.Life().ShouldRender()) [a.host.vc startFrames];
     return true;
 }
 
 void AppFrame(double dt) {
     App& a = TheApp();
-    if (!a.started || !a.backend || !a.backend->Life().FramesRunning()) return;
+    if (!a.started || !a.backend || !a.backend->Life().ShouldRender()) return;
     int w = 0, h = 0; a.window->GetSize(w, h);
     int sw = 0, sh = 0;
     rhi::TextureHandle bb = a.device->BackBuffer(a.swap);
@@ -127,12 +125,18 @@ void AppFrame(double dt) {
 
 void AppLifecycle(UiEvent e) {
     App& a = TheApp();
-    const std::vector<LifeAction> acts = a.Backend().PushLifecycle(e);
-    for (LifeAction act : acts) {
-        if (act == LifeAction::StartFrames && a.started) [a.host.vc startFrames];
-        if (act == LifeAction::StopFrames) [a.host.vc stopFrames];
-        if (act == LifeAction::Quit && a.game) { a.game->Stop(); a.started = false; }
+    IosBackend& b = a.Backend();
+    const std::vector<platform::EventType> ev = b.PushLifecycle(e);   // the game loop reads them (AppRunState, mobile::OnPlatformEvent)
+    if (a.started) {
+        if (b.Life().ShouldRender()) [a.host.vc startFrames];
+        else [a.host.vc stopFrames];   // no GPU work in the background
     }
+    for (platform::EventType t : ev)
+        if (t == platform::EventType::AppTerminating && a.game) {
+            a.game->Frame(0.0);   // one last frame: the game sees AppTerminating and Quit and saves (no frame follows)
+            a.game->Stop();
+            a.started = false;
+        }
 }
 
 bool AppleHost::PresentPixels(const std::uint8_t* rgba, int w, int h) {

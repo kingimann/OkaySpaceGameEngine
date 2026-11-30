@@ -32,14 +32,15 @@ Every line below is marked:
 | Metal RHI device | `engine/src/Render/RHI/MetalDevice.mm`, `engine/include/okay/Render/RHI/MetalDevice.hpp` | **[written]**, **[device]** | Metal and CAMetalLayer documentation |
 | Pixel blit | `engine/src/Render/RHI/PixelBlit.cpp` | **[Linux]** on the Software device (`rhi_pixel_blit`); Metal **[written]** | the RHI's rules |
 | Pull audio device | `engine/include/okay/Platform/PullAudio.hpp` | **[Linux]** (moved unchanged from the Xbox port; `xbox_uwp_runtime` and `ios` test it) | WASAPI shared-mode description, C++ standard |
-| Lifecycle | `platform/ios/IosLifecycle.hpp` | **[Linux]** | UIKit "Managing your app's life cycle", UISceneDelegate, UIApplicationDelegate |
+| Lifecycle | `platform/ios/IosLifecycle.hpp`: UIKit callbacks into the shared `platform::Lifecycle` and its events | **[Linux]** | UIKit "Managing your app's life cycle", UISceneDelegate, UIApplicationDelegate |
 | Touch ids | `platform/ios/IosTouch.hpp` | **[Linux]** | UITouch, UIResponder touch methods |
-| Safe area, scale, orientation | `platform/ios/IosDisplay.hpp` | **[Linux]** | UIView.safeAreaInsets, UIScreen.scale, UIInterfaceOrientation(Mask) |
-| Permissions | `platform/ios/IosPermissions.hpp` | **[Linux]** mapping; prompts **[written]** in `app/IosServices.mm` | AVCaptureDevice, CLLocationManager, UNUserNotificationCenter, PHPhotoLibrary, CMMotionActivityManager, Info.plist keys |
-| Device status, haptics plan | `platform/ios/IosDevice.hpp` | **[Linux]** | UIDevice battery, ProcessInfo thermal / low power, NWPathMonitor, UIImpactFeedbackGenerator, Core Haptics |
+| Safe area, scale, orientation | `platform/ios/IosDisplay.hpp`: pixels and `UISafeInsets()` fractions; `mobile::Orientation` | **[Linux]** | UIView.safeAreaInsets, UIScreen.scale, UIInterfaceOrientation(Mask) |
+| Permissions | `platform/ios/IosPermissions.hpp`: Apple statuses as `mobile::PermissionStatus` | **[Linux]** mapping; prompts **[written]** in `app/IosServices.mm` | AVCaptureDevice, CLLocationManager, UNUserNotificationCenter, PHPhotoLibrary, CMMotionActivityManager, CBManager, Info.plist keys |
+| Device status, power, probe facts, haptics plan | `platform/ios/IosDevice.hpp`: `device::Status`, `hw::PowerInfo`, `hw::Snapshot` (platform probe), haptics for a `mobile::Vibration` | **[Linux]** | UIDevice, ProcessInfo, NWPathMonitor, UIScreen, uname, MTLDevice, UIImpactFeedbackGenerator, Core Haptics |
+| Mobile services | `platform/ios/IosServices.hpp`: `mobile::Services` for iOS (installed with `mobile::SetServices`) | **[Linux]** over a fake host | Platform/Mobile.hpp, the APIs in `app/IosServices.mm` |
 | GameController pads | `platform/ios/IosGamepad.hpp` (mapping), `app/IosGamepads.mm` | mapping **[Linux]**; reading pads **[written]**, **[device]** | GCController, GCExtendedGamepad, GCDeviceBattery, GCDeviceHaptics |
-| Info.plist text | `platform/ios/IosInfoPlist.hpp` | **[Linux]** (a string generator; no export) | Information Property List key reference, PLIST DTD, asset catalog colour sets |
-| Bundle reader, PrefPath | `platform/ios/IosBundle.hpp` | **[Linux]** (a temporary folder stands in for the bundle) | File System Programming Guide, NSBundle, NSFileManager |
+| Info.plist text | `platform/ios/IosInfoPlist.hpp`: from `mobile::Settings` (+ `PlistApp`), checked by `mobile::Validate` | **[Linux]** (a string generator; no export) | Information Property List key reference, PLIST DTD, asset catalog colour sets |
+| Bundle reader, PrefPath | `platform/ios/IosBundle.hpp`: `BundleAssetReader` (a `Paths::AssetReader`), the sandbox `Paths::Env` | **[Linux]** (a temporary folder stands in for the bundle) | File System Programming Guide, NSBundle, NSFileManager |
 | Platform backend | `platform/ios/IosBackend.hpp` | **[Linux]** over a fake host (`ios`) | Platform.hpp, the Xbox backend's shape |
 | App and scene delegates | `platform/ios/app/IosAppDelegate.mm` | **[written]**, **[device]** | UIApplicationDelegate, UIWindowSceneDelegate |
 | View controller, frame loop, touch, keys | `platform/ios/app/IosViewController.mm` | **[written]**, **[device]** | UIView, CAMetalLayer, CADisplayLink, UIResponder, UIKey, UIKeyInput |
@@ -53,14 +54,31 @@ Every line below is marked:
 `main()` gives the shell a game (`okay::ios::SetGame`) and calls `okay::ios::RunApp` (UIApplicationMain). UIKit makes the
 scene; `OkaySceneDelegate` makes the window and `OkayViewController`, whose view's layer is a `CAMetalLayer`. `AppStart`
 (IosHost.mm) makes the backend (`IosBackend` over `AppleHost`), the Metal RHI device on the layer and its swap chain, and
-starts the game. The display link calls `AppFrame` while `IosLifecycle` says frames run (never in the background: no GPU
+starts the game. The display link calls `AppFrame` while the lifecycle says frames run (never in the background: no GPU
 work there). UIKit's callbacks become backend events (`PushLifecycle`, `PushLayout`, `PushTouch`, `PushKey`, `PushText`,
 `PadConnected` / `PadState`).
 
-Device status and events use the engine's device status (agreed on issue #422): `IosDevice.hpp`'s report fills
-`okay::device::Current()` and the shell posts `on_application_pause` and `on_low_memory` with `okay::device::Post`
-(`okay/Core/DeviceStatus.hpp`, PR #1465, branch `claude2/device-simulator`; guarded with `__has_include` until it is on
-main). Touch and pads go through the engine's normal finger and pad paths to the device model (`okay/Input/DeviceModel`); `IosGamepad` gives it the vendor / product ids, name, battery, `Bus()` and `Serial()`.
+iOS is wired into the shared mobile layer (branch `claude/mobile-1`, merged in):
+
+- Lifecycle: `IosLifecycle` drives the shared `platform::Lifecycle` (willResignActive -> WillSuspend, didEnterBackground ->
+  Suspending, didBecomeActive -> Resuming, memory warning -> LowMemory) and adds AppWillResume (willEnterForeground) and
+  AppTerminating then Quit (willTerminate). The game loop reacts with `platform::AppRunState` and `mobile::OnPlatformEvent`
+  (pause, save, `on_application_pause`, `on_low_memory`), as on every platform; the shell posts no script events itself.
+- Screen: a layout sets `UISafeInsets()` and pushes SafeAreaChanged; a turn pushes OrientationChanged (x = `mobile::Orientation`).
+  UIKit's LandscapeLeft (the home button on the left) is mapped to `mobile::Orientation::LandscapeLeft` by name.
+- Services: `IosServices` is the `mobile::Services` (vibration as impact taps or Core Haptics events, permissions with the
+  answer through `mobile::PostPermissionResult`, orientations, keep the screen on, Settings, share text with a subject, the
+  keyboard). iOS asks once, so its "denied" is `DeniedAlways`.
+- Facts: `RefreshDevice` fills `device::Current()` (battery, charging, network, language) and `hw::SetPower` (thermal, Low
+  Power Mode), at start and on every battery / thermal / power / network notification; `apple::Probe` is the
+  `hw::SetPlatformProbe` function (form, model, screen, notch, GPU class, RAM, cores, OS). Frame rate and quality under heat or
+  low battery are the shared `mobile::DecidePower`.
+- Files: `Paths::SetEnvOverride` with the sandbox home (Application Support and Caches by Paths' iOS rules), and the bundle as
+  `Paths::SetAssetReader`. The iOS library defines `OKAY_PLATFORM_IOS`.
+- Settings: the Info.plist text comes from `mobile::Settings` (its iOS fields and usage texts) and `mobile::IosUsageKey`.
+
+Touch and pads go through the engine's normal finger and pad paths to the device model (`okay/Input/DeviceModel`);
+`IosGamepad` gives it the vendor / product ids, name, battery, `Bus()` and `Serial()`.
 
 ## Metal
 
@@ -89,8 +107,7 @@ The Metal backend is an RHI backend (`rhi::Backend::Metal`), not a second render
 - No 2D / UI painter on the RHI (`platform::Painter` has Software and OpenGL kinds only), so the UI on iOS also goes
   through the software painter's pixels.
 - No audio capture (microphone input), no text-composition events from the keyboard (only committed text).
-- The other mobile helper's lifecycle events in `Platform.hpp`, read-only asset-reader seam, `Paths::Platform` iOS value,
-  Mobile API interface and mobile project settings were not on any branch when this was written; `IosBackend`'s
-  services (`Vibrate`, `RequestPermission`, `DeviceInfo`, `LockOrientation`, `KeepScreenOn`, `OpenSettings`, `ShareText`,
-  `Assets`), `IosAppSettings` and `BundleReader` are what they map onto.
+- The engine library compiled for iOS would also need `OKAY_PLATFORM_IOS` on its own sources (Paths.cpp reads it); only
+  the iOS library defines it today.
+- No suspend deadline handling with `beginBackgroundTaskWithExpirationHandler:` (the save runs on the AppSuspended frame).
 - No export, signing, Xcode project or packaging: by the owner's decision.

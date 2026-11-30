@@ -37,7 +37,7 @@
     v.multipleTouchEnabled = YES;
     v.contentScaleFactor = [UIScreen mainScreen].nativeScale;
     self.view = v;
-    self.allowedOrientations = okay::ios::kAllowPortrait | okay::ios::kAllowLandscape;
+    self.allowedOrientations = okay::mobile::AllowedOrientations();   // the project's allow-list (mobile::ApplyAtStart)
 }
 
 - (CAMetalLayer*)metalLayer { return (CAMetalLayer*)self.view.layer; }
@@ -76,12 +76,12 @@
     if (!b) return;
     const UIEdgeInsets in = self.view.safeAreaInsets;
     okay::ios::InsetsPt i; i.top = (float)in.top; i.left = (float)in.left; i.bottom = (float)in.bottom; i.right = (float)in.right;
-    okay::ios::Orientation o = okay::ios::Orientation::Unknown;
+    okay::mobile::Orientation o = b->Metrics().orientation;   // unknown (face up / down): keep the last one
     switch (self.view.window.windowScene.interfaceOrientation) {
-        case UIInterfaceOrientationPortrait: o = okay::ios::Orientation::Portrait; break;
-        case UIInterfaceOrientationPortraitUpsideDown: o = okay::ios::Orientation::PortraitUpsideDown; break;
-        case UIInterfaceOrientationLandscapeLeft: o = okay::ios::Orientation::LandscapeLeft; break;
-        case UIInterfaceOrientationLandscapeRight: o = okay::ios::Orientation::LandscapeRight; break;
+        case UIInterfaceOrientationPortrait: o = okay::mobile::Orientation::Portrait; break;
+        case UIInterfaceOrientationPortraitUpsideDown: o = okay::mobile::Orientation::PortraitUpsideDown; break;
+        case UIInterfaceOrientationLandscapeLeft: o = okay::mobile::Orientation::LandscapeLeft; break;
+        case UIInterfaceOrientationLandscapeRight: o = okay::mobile::Orientation::LandscapeRight; break;
         default: break;
     }
     b->PushLayout((float)sz.width, (float)sz.height, (float)scale, i, o);
@@ -91,13 +91,13 @@
 
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
     UIInterfaceOrientationMask m = 0;
-    if (self.allowedOrientations & okay::ios::kAllowPortrait) m |= UIInterfaceOrientationMaskPortrait;
-    if (self.allowedOrientations & okay::ios::kAllowPortraitUpsideDown) m |= UIInterfaceOrientationMaskPortraitUpsideDown;
-    if (self.allowedOrientations & okay::ios::kAllowLandscapeLeft) m |= UIInterfaceOrientationMaskLandscapeLeft;
-    if (self.allowedOrientations & okay::ios::kAllowLandscapeRight) m |= UIInterfaceOrientationMaskLandscapeRight;
+    if (self.allowedOrientations & okay::mobile::kOrientPortrait) m |= UIInterfaceOrientationMaskPortrait;
+    if (self.allowedOrientations & okay::mobile::kOrientPortraitUpsideDown) m |= UIInterfaceOrientationMaskPortraitUpsideDown;
+    if (self.allowedOrientations & okay::mobile::kOrientLandscapeLeft) m |= UIInterfaceOrientationMaskLandscapeLeft;
+    if (self.allowedOrientations & okay::mobile::kOrientLandscapeRight) m |= UIInterfaceOrientationMaskLandscapeRight;
     return m ? m : UIInterfaceOrientationMaskAll;
 }
-- (void)setAllowedOrientations:(uint8_t)bits {
+- (void)setAllowedOrientations:(uint32_t)bits {
     _allowedOrientations = bits;
     if (@available(iOS 16.0, *)) [self setNeedsUpdateOfSupportedInterfaceOrientations];
 }
@@ -131,10 +131,11 @@
 
 // ---- on-screen keyboard ----
 - (BOOL)canBecomeFirstResponder { return _keyboard; }
-- (void)showKeyboard:(BOOL)show {
+- (BOOL)showKeyboard:(BOOL)show {
     _keyboard = show;
-    if (show) [self becomeFirstResponder];
-    else [self resignFirstResponder];
+    if (show) return [self becomeFirstResponder];
+    [self resignFirstResponder];
+    return YES;
 }
 - (BOOL)hasText { return YES; }   // so deleteBackward always reaches the game
 - (void)insertText:(NSString*)text {

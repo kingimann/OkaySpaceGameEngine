@@ -16,15 +16,19 @@
 // popoverPresentationController on iPad), UIPasteboard, UIAlertController, NSFileManager URLsForDirectory:inDomains:,
 // NSBundle (resourcePath, objectForInfoDictionaryKey:). No other project's code.
 #import <AVFoundation/AVFoundation.h>
+#import <CoreBluetooth/CoreBluetooth.h>
 #import <CoreHaptics/CoreHaptics.h>
 #import <CoreLocation/CoreLocation.h>
 #import <CoreMotion/CoreMotion.h>
+#import <Metal/Metal.h>
 #import <Network/Network.h>
 #import <Photos/Photos.h>
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 
 #include "IosAppleGlue.h"
+
+#include <sys/utsname.h>
 
 #include <atomic>
 
@@ -41,6 +45,32 @@
     self.done = nil;
     d(m.authorizationStatus);
 }
+@end
+
+// The Bluetooth prompt answers through the central manager's state callback.
+@interface OkayBluetoothAsker : NSObject <CBCentralManagerDelegate>
+@property(strong, nonatomic) CBCentralManager* manager;
+@property(copy, nonatomic) void (^done)(void);
+@end
+@implementation OkayBluetoothAsker
+- (void)centralManagerDidUpdateState:(CBCentralManager*)central {
+    (void)central;
+    if (CBManager.authorization == CBManagerAuthorizationNotDetermined || !self.done) return;
+    void (^d)(void) = self.done;
+    self.done = nil;
+    d();
+}
+@end
+
+// The share sheet's item: the text for every target, the subject for those that use one.
+@interface OkayShareItem : NSObject <UIActivityItemSource>
+@property(copy, nonatomic) NSString* text;
+@property(copy, nonatomic) NSString* subject;
+@end
+@implementation OkayShareItem
+- (id)activityViewControllerPlaceholderItem:(UIActivityViewController*)c { (void)c; return self.text ?: @""; }
+- (id)activityViewController:(UIActivityViewController*)c itemForActivityType:(UIActivityType)t { (void)c; (void)t; return self.text; }
+- (NSString*)activityViewController:(UIActivityViewController*)c subjectForActivityType:(UIActivityType)t { (void)c; (void)t; return self.subject ?: @""; }
 @end
 
 namespace okay::ios::apple {
@@ -81,6 +111,14 @@ UnStatus Un(UNAuthorizationStatus s) {
         default: return UnStatus::NotDetermined;
     }
 }
+CbStatus Cb(CBManagerAuthorization s) {
+    switch (s) {
+        case CBManagerAuthorizationRestricted: return CbStatus::Restricted;
+        case CBManagerAuthorizationDenied: return CbStatus::Denied;
+        case CBManagerAuthorizationAllowedAlways: return CbStatus::AllowedAlways;
+        default: return CbStatus::NotDetermined;
+    }
+}
 CmStatus Cm(CMAuthorizationStatus s) {
     switch (s) {
         case CMAuthorizationStatusRestricted: return CmStatus::Restricted;
@@ -91,7 +129,7 @@ CmStatus Cm(CMAuthorizationStatus s) {
 }
 
 // The notification status only comes back asynchronously; the last answer is kept (refreshed on every ask).
-std::atomic<int> g_notify{(int)PermissionStatus::NotAsked};
+std::atomic<int> g_notify{(int)PermissionStatus::NotDetermined};
 void RefreshNotify() {
     [[UNUserNotificationCenter currentNotificationCenter] getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings* s) {
         g_notify.store((int)FromUn(Un(s.authorizationStatus)));
@@ -100,6 +138,7 @@ void RefreshNotify() {
 
 // The network path, kept current by a monitor on its own queue.
 std::atomic<int> g_net{(int)NetPath::Unknown};
+void (*g_netChanged)() = nullptr;
 void StartNetMonitor() {
     static nw_path_monitor_t monitor = nullptr;
     if (monitor) return;
@@ -113,12 +152,16 @@ void StartNetMonitor() {
             else if (nw_path_uses_interface_type(path, nw_interface_type_wired)) p = NetPath::Wired;
             else p = NetPath::Other;
         }
-        g_net.store((int)p);
+        if (g_net.exchange((int)p) != (int)p && g_netChanged) {
+            void (*cb)() = g_netChanged;
+            dispatch_async(dispatch_get_main_queue(), ^{ cb(); });
+        }
     });
     nw_path_monitor_start(monitor);
 }
 
 OkayLocationAsker* Asker() { static OkayLocationAsker* a = [OkayLocationAsker new]; return a; }
+OkayBluetoothAsker* BtAsker() { static OkayBluetoothAsker* a = [OkayBluetoothAsker new]; return a; }
 CMMotionActivityManager* Motion() { static CMMotionActivityManager* m = [CMMotionActivityManager new]; return m; }
 
 void OnMain(std::function<void(PermissionStatus)> done, PermissionStatus s) {
@@ -133,53 +176,73 @@ UIViewController* Top(UIViewController* vc) {
 
 } // namespace
 
-void PlayHaptic(const HapticPlan& plan) {
-    if (!plan.continuous) {
-        UIImpactFeedbackStyle st = UIImpactFeedbackStyleMedium;
-        switch (plan.style) {
-            case ImpactStyle::Light: st = UIImpactFeedbackStyleLight; break;
-            case ImpactStyle::Medium: st = UIImpactFeedbackStyleMedium; break;
-            case ImpactStyle::Heavy: st = UIImpactFeedbackStyleHeavy; break;
-            case ImpactStyle::Soft: st = UIImpactFeedbackStyleSoft; break;
-            case ImpactStyle::Rigid: st = UIImpactFeedbackStyleRigid; break;
-        }
-        UIImpactFeedbackGenerator* g = [[UIImpactFeedbackGenerator alloc] initWithStyle:st];
-        [g prepare];
-        [g impactOccurredWithIntensity:plan.intensity];
-        return;
-    }
-    if (![CHHapticEngine capabilitiesForHardware].supportsHaptics) return;
+CHHapticEngine* HapticEngine() {
     static CHHapticEngine* engine = nil;
+    if (![CHHapticEngine capabilitiesForHardware].supportsHaptics) return nil;
     NSError* e = nil;
     if (!engine) { engine = [[CHHapticEngine alloc] initAndReturnError:&e]; engine.autoShutdownEnabled = YES; }
-    if (!engine || ![engine startAndReturnError:&e]) return;
-    CHHapticEventParameter* in = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:plan.intensity];
-    CHHapticEventParameter* sh = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:plan.sharpness];
-    CHHapticEvent* ev = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[in, sh] relativeTime:0 duration:plan.seconds];
-    CHHapticPattern* pat = [[CHHapticPattern alloc] initWithEvents:@[ev] parameters:@[] error:&e];
+    if (!engine || ![engine startAndReturnError:&e]) return nil;
+    return engine;
+}
+id<CHHapticPatternPlayer>& CurrentPlayer() { static id<CHHapticPatternPlayer> p = nil; return p; }
+
+bool HasHaptics() { return true; }   // impact taps work on every iPhone with a Taptic Engine; Core Haptics is checked when used
+
+void PlayHaptics(const std::vector<HapticPlan>& plan) {
+    // Taps (UIImpactFeedbackGenerator) at their times; the continuous steps as one Core Haptics pattern, each at its relative time.
+    NSMutableArray<CHHapticEvent*>* events = [NSMutableArray array];
+    for (const HapticPlan& h : plan) {
+        if (!h.continuous) {
+            UIImpactFeedbackStyle st = h.style == ImpactStyle::Light ? UIImpactFeedbackStyleLight
+                                     : h.style == ImpactStyle::Heavy ? UIImpactFeedbackStyleHeavy : UIImpactFeedbackStyleMedium;
+            const CGFloat intensity = h.intensity;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)h.atMs * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                UIImpactFeedbackGenerator* g = [[UIImpactFeedbackGenerator alloc] initWithStyle:st];
+                [g prepare];
+                [g impactOccurredWithIntensity:intensity];
+            });
+            continue;
+        }
+        CHHapticEventParameter* in = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:h.intensity];
+        CHHapticEventParameter* sh = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:h.sharpness];
+        [events addObject:[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[in, sh]
+                                                      relativeTime:h.atMs / 1000.0 duration:h.seconds]];
+    }
+    if (events.count == 0) return;
+    CHHapticEngine* engine = HapticEngine();
+    if (!engine) return;
+    NSError* e = nil;
+    CHHapticPattern* pat = [[CHHapticPattern alloc] initWithEvents:events parameters:@[] error:&e];
     id<CHHapticPatternPlayer> player = pat ? [engine createPlayerWithPattern:pat error:&e] : nil;
     [player startAtTime:CHHapticTimeImmediate error:&e];
+    CurrentPlayer() = player;
+}
+
+void StopHaptics() {
+    NSError* e = nil;
+    [CurrentPlayer() stopAtTime:CHHapticTimeImmediate error:&e];
+    CurrentPlayer() = nil;
 }
 
 PermissionStatus PermissionNow(Permission p) {
     switch (p) {
         case Permission::Camera: return FromAv(Av([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo]));
         case Permission::Microphone: return FromAv(Av([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]));
-        case Permission::Location: return FromCl(Cl([CLLocationManager new].authorizationStatus), false);
-        case Permission::LocationAlways: return FromCl(Cl([CLLocationManager new].authorizationStatus), true);
+        case Permission::Location: return FromCl(Cl([CLLocationManager new].authorizationStatus));
         case Permission::Notifications: RefreshNotify(); return (PermissionStatus)g_notify.load();
         case Permission::Photos: return FromPh(Ph([PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite]));
         case Permission::Motion:
-            if (![CMMotionActivityManager isActivityAvailable]) return PermissionStatus::Unavailable;
+            if (![CMMotionActivityManager isActivityAvailable]) return PermissionStatus::Restricted;   // no motion coprocessor
             return FromCm(Cm([CMMotionActivityManager authorizationStatus]));
+        case Permission::Bluetooth: return FromCb(Cb(CBManager.authorization));
         case Permission::Count: break;
     }
-    return PermissionStatus::Unavailable;
+    return PermissionStatus::Restricted;
 }
 
 bool HasUsageKey(Permission p) {
-    const char* k = UsageKey(p);
-    if (!k[0]) return true;
+    const char* k = mobile::IosUsageKey(p);
+    if (!k || !k[0]) return true;
     id v = [[NSBundle mainBundle] objectForInfoDictionaryKey:[NSString stringWithUTF8String:k]];
     return [v isKindOfClass:[NSString class]] && [(NSString*)v length] > 0;
 }
@@ -190,18 +253,22 @@ void RequestPermission(Permission p, std::function<void(PermissionStatus)> done)
         case Permission::Microphone: {
             AVMediaType t = p == Permission::Camera ? AVMediaTypeVideo : AVMediaTypeAudio;
             [AVCaptureDevice requestAccessForMediaType:t completionHandler:^(BOOL granted) {
-                OnMain(done, granted ? PermissionStatus::Granted : PermissionStatus::Denied);
+                OnMain(done, granted ? PermissionStatus::Granted : PermissionStatus::DeniedAlways);
             }];
             return;
         }
-        case Permission::Location:
-        case Permission::LocationAlways: {
+        case Permission::Location: {
             OkayLocationAsker* a = Asker();
             if (!a.manager) { a.manager = [CLLocationManager new]; a.manager.delegate = a; }
-            const bool always = p == Permission::LocationAlways;
-            a.done = ^(CLAuthorizationStatus s) { OnMain(done, FromCl(Cl(s), always)); };
-            if (always) [a.manager requestAlwaysAuthorization];
-            else [a.manager requestWhenInUseAuthorization];
+            a.done = ^(CLAuthorizationStatus s) { OnMain(done, FromCl(Cl(s))); };
+            [a.manager requestWhenInUseAuthorization];
+            return;
+        }
+        case Permission::Bluetooth: {
+            // CoreBluetooth asks the first time a manager is made; its state callback comes after the answer.
+            OkayBluetoothAsker* a = BtAsker();
+            a.done = ^{ OnMain(done, FromCb(Cb(CBManager.authorization))); };
+            a.manager = [[CBCentralManager alloc] initWithDelegate:a queue:dispatch_get_main_queue()];
             return;
         }
         case Permission::Notifications:
@@ -209,7 +276,7 @@ void RequestPermission(Permission p, std::function<void(PermissionStatus)> done)
                 requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
                               completionHandler:^(BOOL granted, NSError* error) {
                                   (void)error;
-                                  const PermissionStatus s = granted ? PermissionStatus::Granted : PermissionStatus::Denied;
+                                  const PermissionStatus s = granted ? PermissionStatus::Granted : PermissionStatus::DeniedAlways;
                                   g_notify.store((int)s);
                                   OnMain(done, s);
                               }];
@@ -231,7 +298,7 @@ void RequestPermission(Permission p, std::function<void(PermissionStatus)> done)
         }
         case Permission::Count: break;
     }
-    OnMain(done, PermissionStatus::Unavailable);
+    OnMain(done, PermissionStatus::Restricted);
 }
 
 DeviceReport ReadDevice() {
@@ -246,10 +313,10 @@ DeviceReport ReadDevice() {
     }
     r.batteryLevel = d.batteryLevel;
     switch ([NSProcessInfo processInfo].thermalState) {
-        case NSProcessInfoThermalStateFair: r.thermal = Thermal::Fair; break;
-        case NSProcessInfoThermalStateSerious: r.thermal = Thermal::Serious; break;
-        case NSProcessInfoThermalStateCritical: r.thermal = Thermal::Critical; break;
-        default: r.thermal = Thermal::Nominal; break;
+        case NSProcessInfoThermalStateFair: r.thermal = hw::ThermalState::Fair; break;
+        case NSProcessInfoThermalStateSerious: r.thermal = hw::ThermalState::Serious; break;
+        case NSProcessInfoThermalStateCritical: r.thermal = hw::ThermalState::Critical; break;
+        default: r.thermal = hw::ThermalState::Nominal; break;
     }
     r.lowPower = [NSProcessInfo processInfo].lowPowerModeEnabled;
     StartNetMonitor();
@@ -258,7 +325,7 @@ DeviceReport ReadDevice() {
     return r;
 }
 
-void SetKeepAwake(bool on) { [UIApplication sharedApplication].idleTimerDisabled = on ? YES : NO; }
+bool SetKeepAwake(bool on) { [UIApplication sharedApplication].idleTimerDisabled = on ? YES : NO; return true; }
 
 bool OpenSettings() {
     NSURL* url = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
@@ -267,10 +334,12 @@ bool OpenSettings() {
     return true;
 }
 
-bool ShareText(const std::string& text, UIViewController* from) {
+bool ShareText(const std::string& text, const std::string& subject, UIViewController* from) {
     if (!from) return false;
-    UIActivityViewController* a = [[UIActivityViewController alloc] initWithActivityItems:@[[NSString stringWithUTF8String:text.c_str()]]
-                                                                    applicationActivities:nil];
+    OkayShareItem* item = [OkayShareItem new];   // gives the text, and the subject to targets that use one (Mail)
+    item.text = [NSString stringWithUTF8String:text.c_str()];
+    item.subject = [NSString stringWithUTF8String:subject.c_str()];
+    UIActivityViewController* a = [[UIActivityViewController alloc] initWithActivityItems:@[item] applicationActivities:nil];
     UIViewController* top = Top(from);
     a.popoverPresentationController.sourceView = top.view;   // iPad shows it as a popover and needs an anchor
     a.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(top.view.bounds), CGRectGetMidY(top.view.bounds), 1, 1);
@@ -293,15 +362,40 @@ void ShowMessage(const std::string& title, const std::string& text, UIViewContro
     [Top(from) presentViewController:a animated:YES completion:nil];
 }
 
-ContainerRoots Roots() {
-    ContainerRoots r;
-    NSFileManager* fm = [NSFileManager defaultManager];
-    NSURL* support = [[fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
-    NSURL* caches = [[fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask] firstObject];
-    if (support) r.applicationSupport = [support.path UTF8String];
-    if (caches) r.caches = [caches.path UTF8String];
-    r.tmp = [NSTemporaryDirectory() UTF8String];
-    return r;
+std::string Home() { NSString* h = NSHomeDirectory(); return h ? std::string([h UTF8String]) : std::string(); }
+
+void Probe(hw::Snapshot& snap) {
+    DeviceFacts f;
+    UIDevice* d = [UIDevice currentDevice];
+    f.pad = d.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+    struct utsname u;
+    if (uname(&u) == 0) f.machine = u.machine;
+    const CGRect nb = [UIScreen mainScreen].nativeBounds;
+    f.nativeW = (int)nb.size.width; f.nativeH = (int)nb.size.height;
+    UIWindow* w = nil;
+    for (UIScene* sc in [UIApplication sharedApplication].connectedScenes)
+        if ([sc isKindOfClass:[UIWindowScene class]]) { w = ((UIWindowScene*)sc).windows.firstObject; break; }
+    f.notch = w && w.safeAreaInsets.top > 24.0;
+    id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
+    if (gpu) f.gpuName = [gpu.name UTF8String];
+    f.ramBytes = [NSProcessInfo processInfo].physicalMemory;
+    f.cores = (int)[NSProcessInfo processInfo].activeProcessorCount;
+    f.osVersion = [d.systemVersion UTF8String];
+    FillSnapshot(snap, f);
+    snap.power = ToPower(ReadDevice());
+}
+
+void WatchDevice(void (*changed)()) {
+    static bool once = false;
+    if (once || !changed) return;
+    once = true;
+    [UIDevice currentDevice].batteryMonitoringEnabled = YES;
+    NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+    for (NSNotificationName n in @[UIDeviceBatteryStateDidChangeNotification, UIDeviceBatteryLevelDidChangeNotification,
+                                   NSProcessInfoThermalStateDidChangeNotification, NSProcessInfoPowerStateDidChangeNotification])
+        [nc addObserverForName:n object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification*) { changed(); }];
+    g_netChanged = changed;
+    StartNetMonitor();
 }
 
 std::string ResourceRoot() { NSString* p = [NSBundle mainBundle].resourcePath; return p ? std::string([p UTF8String]) : std::string(); }

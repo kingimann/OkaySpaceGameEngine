@@ -1,19 +1,20 @@
 #pragma once
-// The app bundle as a read-only asset reader, and the app's writable folders. Pure C++ (std::filesystem, no Apple
-// headers), compiled and tested on Linux with a temporary folder standing in for the bundle.
+// The app bundle as the engine's read-only asset reader (okay::Paths::AssetReader, Core/Paths.hpp), and the sandbox home the
+// engine's folders come from. Pure C++ (std::filesystem, no Apple headers), compiled and tested on Linux with a temporary
+// folder standing in for the bundle.
 //
-// An iOS app's bundle (NSBundle.mainBundle.resourcePath) is read-only and signed: the game reads its assets from it and
-// never writes there. Writable data lives in the app's container: Application Support for saves and settings
-// (NSFileManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask; it is NOT created for the app,
-// so PrefPath creates it), Caches for things the system may delete, tmp for scratch. app/IosHost.mm asks Foundation for
-// the three roots once and passes them as strings.
+// An iOS app's bundle (NSBundle.mainBundle.resourcePath) is read-only and signed: the game reads its shipped files from it and
+// never writes there. app/IosHost.mm installs a BundleAssetReader with Paths::SetAssetReader, and sets the sandbox home
+// (NSHomeDirectory) through Paths::SetEnvOverride, so Paths' iOS rules give Application Support (saves, settings) and Caches.
 //
-// Asset paths are relative, '/'-separated, inside the bundle's game folder: "..", absolute paths, backslashes and empty
-// parts are refused, so a scene file cannot name something outside the bundle. The read-only asset-reader seam another
-// helper is adding to the engine (not on main yet) takes this reader as its iOS implementation.
+// Asset paths are relative, '/'-separated, inside the bundle's game folder: "..", backslashes, NULs and empty or "." parts are
+// refused, so a scene file cannot name something outside the bundle. An absolute path is read as a plain file, as every
+// AssetReader does.
 //
-// Written from Apple's File System Programming Guide ("iOS standard directories", "Where you should put your app's
-// files"), NSBundle and NSFileManager documentation, and the C++17 <filesystem> standard.
+// Written from Apple's File System Programming Guide ("iOS standard directories"), NSBundle documentation and the C++17
+// <filesystem> standard.
+#include "okay/Core/Paths.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
@@ -24,7 +25,7 @@
 
 namespace okay::ios {
 
-/// A relative asset path made safe: "" when it is absolute, has "..", a backslash, a NUL, or an empty / "." part.
+/// A relative asset path made safe: "" when it has "..", a backslash, a NUL, or an empty / "." part.
 inline std::string CleanAssetPath(const std::string& rel) {
     if (rel.empty() || rel.front() == '/' || rel.find('\\') != std::string::npos || rel.find('\0') != std::string::npos) return std::string();
     std::string out, part;
@@ -42,84 +43,66 @@ inline std::string CleanAssetPath(const std::string& rel) {
     return out;
 }
 
-class BundleReader {
+class BundleAssetReader : public Paths::AssetReader {
 public:
-    /// `resourceRoot` = NSBundle.mainBundle.resourcePath; `gameFolder` = the folder inside it the game's files are in
-    /// ("" = the resource root itself).
-    BundleReader(const std::string& resourceRoot, const std::string& gameFolder = std::string())
-        : root_(gameFolder.empty() ? std::filesystem::path(resourceRoot) : std::filesystem::path(resourceRoot) / gameFolder) {}
+    /// `resourceRoot` = NSBundle.mainBundle.resourcePath; `gameFolder` = the folder inside it the game's files are in ("" = the
+    /// resource root itself). Files over `maxBytes` are refused (a hostile size cannot exhaust a phone's memory).
+    explicit BundleAssetReader(const std::string& resourceRoot, const std::string& gameFolder = std::string(), std::uint64_t maxBytes = 1ull << 31)
+        : root_(gameFolder.empty() ? std::filesystem::path(resourceRoot) : std::filesystem::path(resourceRoot) / gameFolder), max_(maxBytes) {}
 
+    const char* Name() const override { return "ios-bundle"; }
     const std::filesystem::path& Root() const { return root_; }
     /// The full path of an asset, or "" for a refused path.
     std::string FullPath(const std::string& rel) const {
+        if (Paths::IsAbsolute(rel)) return rel;
         const std::string c = CleanAssetPath(rel);
         return c.empty() ? std::string() : (root_ / c).string();
     }
-    bool Exists(const std::string& rel) const {
+    bool Exists(const std::string& rel) override {
         const std::string p = FullPath(rel);
         std::error_code ec;
         return !p.empty() && std::filesystem::is_regular_file(p, ec);
     }
-    /// The whole file; false for a refused path or a read error. Files over `maxBytes` are refused (a corrupt or
-    /// hostile size cannot exhaust a phone's memory).
-    bool Read(const std::string& rel, std::vector<std::uint8_t>& out, std::uint64_t maxBytes = 1ull << 31) const {
-        out.clear();
+    bool Read(const std::string& rel, std::string& bytes) override {
+        bytes.clear();
         const std::string p = FullPath(rel);
         if (p.empty()) return false;
         std::error_code ec;
         const std::uintmax_t size = std::filesystem::file_size(p, ec);
-        if (ec || size > maxBytes) return false;
+        if (ec || size > max_) return false;
         std::ifstream f(p, std::ios::binary);
         if (!f) return false;
-        out.resize((std::size_t)size);
-        if (size && !f.read(reinterpret_cast<char*>(out.data()), (std::streamsize)size)) { out.clear(); return false; }
+        bytes.resize((std::size_t)size);
+        if (size && !f.read(&bytes[0], (std::streamsize)size)) { bytes.clear(); return false; }
         return true;
     }
-    /// The files and folders directly in `relDir` ("" = the root), names only, sorted; folders end with '/'.
-    std::vector<std::string> List(const std::string& relDir) const {
-        std::vector<std::string> v;
+    bool List(const std::string& folder, std::vector<std::string>& names) override {
+        names.clear();
         std::filesystem::path d = root_;
-        if (!relDir.empty()) { const std::string c = CleanAssetPath(relDir); if (c.empty()) return v; d /= c; }
+        if (!folder.empty()) { const std::string c = CleanAssetPath(folder); if (c.empty()) return false; d /= c; }
         std::error_code ec;
-        for (std::filesystem::directory_iterator it(d, ec), end; !ec && it != end; it.increment(ec)) {
-            std::string n = it->path().filename().string();
-            if (it->is_directory(ec)) n += '/';
-            v.push_back(n);
-        }
-        std::sort(v.begin(), v.end());
-        return v;
+        if (!std::filesystem::is_directory(d, ec)) return false;
+        for (std::filesystem::directory_iterator it(d, ec), end; !ec && it != end; it.increment(ec)) names.push_back(it->path().filename().string());
+        std::sort(names.begin(), names.end());
+        return true;
     }
-    /// Writing is never allowed (the bundle is signed and read-only).
-    bool Write(const std::string&, const void*, std::size_t) const { return false; }
 
 private:
     std::filesystem::path root_;
+    std::uint64_t max_;
 };
 
-/// The app container's writable roots (from Foundation).
-struct ContainerRoots {
-    std::string applicationSupport;   // .../Library/Application Support
-    std::string caches;               // .../Library/Caches
-    std::string tmp;                  // NSTemporaryDirectory()
-};
+/// The Paths environment of an iOS app: only the sandbox home matters (Paths' iOS rules put Application Support and Caches
+/// under it).
+inline Paths::Env SandboxEnv(const std::string& home) { Paths::Env e; e.home = home; return e; }
 
-/// platform::Backend::PrefPath on iOS: Application Support/<org>/<app>/ (created), with a trailing '/'. The parts are
-/// cleaned like asset paths ("" parts are skipped); "" when the folder cannot be made.
-inline std::string PrefPath(const ContainerRoots& r, const std::string& org, const std::string& app) {
-    if (r.applicationSupport.empty()) return std::string();
-    std::filesystem::path p(r.applicationSupport);
-    for (const std::string& part : {org, app}) {
-        if (part.empty()) continue;
-        const std::string c = CleanAssetPath(part);
-        if (c.empty() || c.find('/') != std::string::npos) return std::string();
-        p /= c;
-    }
-    std::error_code ec;
-    std::filesystem::create_directories(p, ec);
-    if (!std::filesystem::is_directory(p, ec)) return std::string();
-    std::string s = p.string();
-    if (s.empty() || s.back() != '/') s += '/';
-    return s;
+/// platform::Backend::PrefPath on iOS: the engine's user data folder for iOS (Application Support inside the sandbox; the
+/// sandbox is already per app, so the org and app names add no folder), created, with a trailing '/'. "" when it cannot be made.
+inline std::string PrefPath(const std::string& home) {
+    if (home.empty()) return std::string();
+    const std::string d = Paths::UserDataDirFor(Paths::Platform::IOS, SandboxEnv(home), Paths::AppName());
+    if (!Paths::EnsureDir(d)) return std::string();
+    return d.back() == '/' ? d : d + "/";
 }
 
 } // namespace okay::ios

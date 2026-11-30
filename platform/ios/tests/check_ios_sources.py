@@ -20,7 +20,7 @@ import tempfile
 
 APPLE_FRAMEWORKS = {
     "UIKit", "Foundation", "QuartzCore", "Metal", "MetalKit", "GameController", "AudioToolbox", "AVFoundation", "CoreAudio",
-    "CoreHaptics", "UserNotifications", "CoreLocation", "Photos", "CoreMotion", "Network", "CoreGraphics", "CoreFoundation",
+    "CoreHaptics", "CoreBluetooth", "UserNotifications", "CoreLocation", "Photos", "CoreMotion", "Network", "CoreGraphics", "CoreFoundation",
     "Security", "os",
 }
 STD_HEADERS = set("""
@@ -28,7 +28,7 @@ algorithm array atomic cassert cctype cerrno cfloat chrono climits cmath cstddef
 deque exception filesystem fstream functional initializer_list iomanip ios iosfwd iostream istream iterator limits list
 map memory mutex new numeric optional ostream queue random ratio set sstream stack stdexcept string string_view
 system_error tuple type_traits typeinfo unordered_map unordered_set utility variant vector
-dispatch/dispatch.h stdint.h stddef.h string.h math.h
+dispatch/dispatch.h stdint.h stddef.h string.h math.h sys/utsname.h
 """.split())
 
 INCLUDE_RE = re.compile(r'^\s*#\s*(?:include|import)\s*([<"])([^>"]+)[>"]', re.M)

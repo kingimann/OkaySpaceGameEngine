@@ -5,11 +5,12 @@
 // WRITTEN, NOT COMPILED (no Mac here), never run on a device.
 //
 // It follows the Xbox UWP backend's shape (platform/xbox_uwp/XboxUwpBackend.hpp: a backend over a host interface, the glue
-// pushes events) and reuses what is shared: the pull audio device (okay/Platform/PullAudio.hpp, the same one the Xbox
-// WASAPI thread reads), BackendWait.cpp's WaitEvents. What is iOS's own is in the headers next to it: IosLifecycle (UIKit
-// states), IosTouch (UITouch ids), IosDisplay (points, scale, safe area, orientation), IosGamepad (GameController pads),
-// IosBundle (the bundle as read-only assets, Application Support as PrefPath), IosDevice (battery, thermal, haptics),
-// IosPermissions.
+// pushes events) and is wired into the engine's shared mobile layer: the app lifecycle (okay/Platform/Lifecycle.hpp, through
+// IosLifecycle), its events (AppWillSuspend ... AppTerminating, SafeAreaChanged, OrientationChanged), the safe-area fact
+// (okay::UISafeInsets), the device status and power facts (okay::device::Status, hw::SetPower), the services seam
+// (okay::mobile::Services: IosServices.hpp), Paths' iOS folders and asset reader (IosBundle.hpp), and the pull audio device
+// (okay/Platform/PullAudio.hpp, the same one the Xbox WASAPI thread reads). What is iOS's own is in the headers next to it:
+// IosTouch (UITouch ids), IosDisplay (points, scale, insets), IosGamepad (GameController pads), IosDevice, IosPermissions.
 //
 // Reports Kind() == Own (our own code). Windows have no OpenGL (iOS draws with Metal: rhi::CreateMetalDevice on the
 // layer NativeHandle() returns). No <thread>, no <mutex>: every Push* call comes from the main thread, the audio render
@@ -24,7 +25,11 @@
 #include "IosGamepad.hpp"
 #include "IosLifecycle.hpp"
 #include "IosPermissions.hpp"
+#include "IosServices.hpp"
 #include "IosTouch.hpp"
+#include "okay/Components/UISafeArea.hpp"
+#include "okay/Core/DeviceStatus.hpp"
+#include "okay/Platform/Hardware.hpp"
 #include "okay/Platform/Platform.hpp"
 #include "okay/Platform/PullAudio.hpp"
 #include "okay/Platform/SystemWindow.hpp"
@@ -37,33 +42,22 @@
 
 namespace okay::ios {
 
-/// What the backend needs from UIKit / Foundation (app/IosHost.mm implements it).
-struct IosHost {
+/// What the backend needs from UIKit / Foundation (app/IosHost.mm implements it). The services part is IosServiceHost.
+struct IosHost : IosServiceHost {
     virtual ~IosHost() = default;
     virtual void* MetalLayer() = 0;                       // the view's CAMetalLayer (as void*), for rhi::CreateMetalDevice
     virtual platform::PullAudioHost* Audio() = 0;         // the RemoteIO unit; null = no audio output
     virtual platform::AudioOutputFormat AudioFormat() { return platform::AudioOutputFormat{48000, 2}; }
-    virtual ContainerRoots Roots() = 0;
+    virtual std::string Home() = 0;                       // NSHomeDirectory(): the sandbox Paths' iOS folders are under
     virtual std::string ResourceRoot() = 0;               // NSBundle.mainBundle.resourcePath
     virtual std::vector<std::string> Locales() { return {"en-US"}; }   // NSLocale.preferredLanguages
     virtual bool SetClipboard(const std::string&) { return false; }    // UIPasteboard.generalPasteboard.string
     virtual std::string GetClipboard() { return std::string(); }
     virtual void ShowMessage(const std::string&, const std::string&) {} // UIAlertController
-    virtual void ShowKeyboard(bool) {}                    // becomeFirstResponder / resignFirstResponder (UIKeyInput)
     virtual bool PresentPixels(const std::uint8_t*, int, int) { return false; }   // a software frame through Metal
     virtual void SetFrameRate(int) {}                     // CADisplayLink preferredFrameRateRange (0 = the display's)
     virtual int MaxFrameRate() { return 60; }             // UIScreen.maximumFramesPerSecond
-    // Services (the Mobile API on another helper's branch maps onto these).
-    virtual void PlayHaptic(const HapticPlan&) {}
-    virtual PermissionStatus Permission(okay::ios::Permission) { return PermissionStatus::Unavailable; }
-    virtual bool HasUsageKey(okay::ios::Permission) { return false; }
-    /// Shows the system prompt; `done` runs on the main thread with the answer.
-    virtual void RequestPermission(okay::ios::Permission, std::function<void(PermissionStatus)> done) { if (done) done(PermissionStatus::Unavailable); }
-    virtual DeviceReport Device() { return DeviceReport(); }
-    virtual void SetKeepAwake(bool) {}                    // UIApplication.idleTimerDisabled
-    virtual void SetOrientations(std::uint8_t) {}         // supportedInterfaceOrientations + setNeedsUpdateOfSupportedInterfaceOrientations
-    virtual bool OpenSettings() { return false; }         // UIApplicationOpenSettingsURLString
-    virtual bool ShareText(const std::string&) { return false; }       // UIActivityViewController
+    virtual DeviceReport Device() { return DeviceReport(); }   // battery, thermal, network, languages
 };
 
 class IosBackend;
@@ -86,40 +80,41 @@ private:
 
 class IosBackend : public platform::SystemBackend {
 public:
-    explicit IosBackend(IosHost* host) : host_(host) {}
+    explicit IosBackend(IosHost* host) : host_(host), services_(host) {}
+
+    /// The services seam for this backend; app/IosHost.mm installs it with mobile::SetServices.
+    IosServices& Services() { return services_; }
 
     // ---- pushed by app/ from UIKit callbacks (main thread) ----------------------------------------------------------
-    /// One lifecycle callback; returns the actions (the host also posts the device events for them: Paused / Resumed
-    /// -> on_application_pause, LowMemory -> on_low_memory; see app/IosHost.mm).
-    std::vector<LifeAction> PushLifecycle(UiEvent e) {
-        const std::vector<LifeAction> acts = life_.Feed(e);
-        for (LifeAction a : acts) {
-            switch (a) {
-                case LifeAction::FocusGained: Push(platform::EventType::WindowFocusGained); break;
-                case LifeAction::FocusLost: {
-                    std::vector<platform::Event> ev; touch_.CancelAll(Ms(), ev); Route(ev);
-                    Push(platform::EventType::WindowFocusLost);
-                    break;
-                }
-                case LifeAction::Quit: Push(platform::EventType::Quit); break;
-                case LifeAction::SaveNow: if (onSave) onSave(); break;
-                case LifeAction::Paused: case LifeAction::Resumed: if (onPause) onPause(a == LifeAction::Paused); break;
-                case LifeAction::LowMemory: if (onLowMemory) onLowMemory(); break;
-                case LifeAction::StartFrames: case LifeAction::StopFrames: break;   // the host's display link reads FramesRunning()
-            }
+    /// One lifecycle callback: its events go to the queue (live touches are cancelled when focus is lost). Returns them too.
+    std::vector<platform::EventType> PushLifecycle(UiEvent e) {
+        const std::vector<platform::EventType> ev = life_.Feed(e, TicksMs());
+        for (platform::EventType t : ev) {
+            if (t == platform::EventType::WindowFocusLost) { std::vector<platform::Event> f; touch_.CancelAll(Ms(), f); Route(f); }
+            Push(t);
         }
-        return acts;
+        return ev;
     }
-    Lifecycle& Life() { return life_; }
+    IosLifecycle& Life() { return life_; }
 
-    /// viewDidLayoutSubviews / viewSafeAreaInsetsDidChange / a rotation: the view in points, its scale and insets.
-    MetricsChange PushLayout(float widthPt, float heightPt, float scale, const InsetsPt& insets, Orientation o) {
+    /// viewDidLayoutSubviews / viewSafeAreaInsetsDidChange / a rotation: the view in points, its scale, insets and orientation.
+    /// Size -> WindowResized (and the shared lifecycle's size); safe area -> UISafeInsets() and SafeAreaChanged; orientation ->
+    /// OrientationChanged (x = mobile::Orientation).
+    MetricsChange PushLayout(float widthPt, float heightPt, float scale, const InsetsPt& insets, mobile::Orientation o) {
         const ViewMetrics m = ComputeMetrics(widthPt, heightPt, scale, insets, o);
-        const MetricsChange c = Compare(metrics_, m);
+        const MetricsChange c = haveMetrics_ ? Compare(metrics_, m) : MetricsChange{true, true, true};
+        haveMetrics_ = true;
         metrics_ = m;
         touch_.SetView(m.widthPx, m.heightPx, m.scale);
+        life_.Shared().Resized((float)m.widthPx, (float)m.heightPx, 96.0f);   // pixels already
+        life_.Shared().Take();
         if (c.size) { platform::Event e = Base(platform::EventType::WindowResized); e.width = m.widthPx; e.height = m.heightPx; q_.push_back(e); }
-        if ((c.safeArea || c.orientation) && onSafeArea) onSafeArea(m);
+        if (c.safeArea) {
+            UISafeInsetFractions& f = UISafeInsets();
+            f.left = m.fracLeft; f.top = m.fracTop; f.right = m.fracRight; f.bottom = m.fracBottom;
+            Push(platform::EventType::SafeAreaChanged);
+        }
+        if (c.orientation) { platform::Event e = Base(platform::EventType::OrientationChanged); e.x = (int)m.orientation; q_.push_back(e); }
         return c;
     }
     const ViewMetrics& Metrics() const { return metrics_; }
@@ -162,31 +157,13 @@ public:
     void PushText(const std::string& utf8) { if (!textInput_ || utf8.empty()) return; platform::Event e = Base(platform::EventType::TextInput); e.text = utf8; q_.push_back(e); }
     void PushBackspace() { PushKey((int)platform::Key::Backspace, true); PushKey((int)platform::Key::Backspace, false); }
 
-    // Hooks the host sets (it posts okay::device events from them; see the file comment).
-    std::function<void()> onSave;
-    std::function<void(bool paused)> onPause;
-    std::function<void()> onLowMemory;
-    std::function<void(const ViewMetrics&)> onSafeArea;
-
-    // ---- services: the Mobile API's iOS side ------------------------------------------------------------------------
-    void Vibrate(int ms, float strength) { const HapticPlan p = PlanHaptic(ms, strength); if (p.intensity > 0.0f) host_->PlayHaptic(p); }
-    PermissionStatus PermissionOf(Permission p) { return host_->Permission(p); }
-    /// Ask for a permission. Refused (no prompt, `done` gets the current status) when it was decided before or the
-    /// Info.plist lacks the usage string (asking then would end the app).
-    void RequestPermission(Permission p, std::function<void(PermissionStatus)> done) {
-        const PermissionStatus now = host_->Permission(p);
-        if (!CanRequest(p, now, host_->HasUsageKey(p))) { if (done) done(now); return; }
-        host_->RequestPermission(p, std::move(done));
+    /// Battery, network and language into okay::device::Status, thermal state and Low Power Mode into hw::SetPower (the host
+    /// calls it at start and on UIDeviceBatteryStateDidChange / thermal / power-state / path notifications).
+    void RefreshDevice() {
+        const DeviceReport r = host_->Device();
+        FillStatus(device::Current(), r);
+        hw::SetPower(ToPower(r));
     }
-    DeviceReport DeviceInfo() { DeviceReport r = host_->Device(); r.paused = life_.Paused(); return r; }
-    /// The frame-rate cap the thermal state asks for (IosDevice.hpp), applied to the display link.
-    int ApplyThermal(Thermal t) { const int cap = FrameCapForThermal(t); host_->SetFrameRate(cap); return cap; }
-    void KeepScreenOn(bool on) { host_->SetKeepAwake(on); }
-    void LockOrientation(std::uint8_t bits) { orientations_ = (bits & kAllowAll) ? bits : (std::uint8_t)kAllowAll; host_->SetOrientations(orientations_); }
-    std::uint8_t Orientations() const { return orientations_; }
-    bool OpenSettings() { return host_->OpenSettings(); }
-    bool ShareText(const std::string& t) { return !t.empty() && host_->ShareText(t); }
-    BundleReader Assets(const std::string& gameFolder = std::string()) { return BundleReader(host_->ResourceRoot(), gameFolder); }
 
     // ---- Backend ----------------------------------------------------------------------------------------------------
     bool Init(const platform::InitFlags&) override { inited_ = true; err_.clear(); return true; }
@@ -207,7 +184,7 @@ public:
     bool IsCursorShown() override { return false; }
     bool ShowErrorBox(const std::string& title, const std::string& text, platform::Window*) override { Log(title + ": " + text); host_->ShowMessage(title, text); return true; }
     std::string BasePath() override { std::string p = host_->ResourceRoot(); if (!p.empty() && p.back() != '/') p += '/'; return p; }
-    std::string PrefPath(const std::string& org, const std::string& app) override { return okay::ios::PrefPath(host_->Roots(), org, app); }
+    std::string PrefPath(const std::string&, const std::string&) override { return okay::ios::PrefPath(host_->Home()); }
     std::vector<std::string> PreferredLocales() override { return host_->Locales(); }
     int DisplayCount() override { return 1; }
     bool DisplayAt(int index, platform::DisplayInfo& out) override {
@@ -295,10 +272,12 @@ private:
 
     friend class IosWindow;
     IosHost* host_;
+    IosServices services_;
+    bool haveMetrics_ = false;
     bool inited_ = false, textInput_ = false;
     std::string err_;
     std::deque<platform::Event> q_;
-    Lifecycle life_;
+    IosLifecycle life_;
     ViewMetrics metrics_;
     TouchIds touch_;
     std::vector<std::shared_ptr<IosGamepad>> pads_;
@@ -306,15 +285,14 @@ private:
     std::vector<bool> keys_ = std::vector<bool>((std::size_t)platform::kKeyCount, false);
     int mx_ = 0, my_ = 0, mouseFinger_ = -1;
     std::uint32_t mouse_ = 0;
-    std::uint8_t orientations_ = kAllowPortrait | kAllowLandscape;
 };
 
 inline void* IosWindow::NativeHandle() const { return b_->host_->MetalLayer(); }
 inline void IosWindow::GetSize(int& w, int& h) const { w = b_->metrics_.widthPx; h = b_->metrics_.heightPx; }
-inline bool IosWindow::IsFocused() const { return b_->life_.State() == LifeState::Active; }
-inline bool IosWindow::IsMinimized() const { return b_->life_.State() == LifeState::Background; }
+inline bool IosWindow::IsFocused() const { return b_->life_.Focused(); }
+inline bool IosWindow::IsMinimized() const { return b_->life_.InBackground(); }
 inline int IosWindow::Dpi() const { return (int)(96.0f * b_->metrics_.scale + 0.5f); }
 inline int IosWindow::RefreshRateHz() const { return b_->host_->MaxFrameRate(); }
-inline bool IosWindow::PresentPixels(const std::uint8_t* rgba, int w, int h) { return b_->life_.FramesRunning() && b_->host_->PresentPixels(rgba, w, h); }
+inline bool IosWindow::PresentPixels(const std::uint8_t* rgba, int w, int h) { return b_->life_.ShouldRender() && b_->host_->PresentPixels(rgba, w, h); }
 
 } // namespace okay::ios

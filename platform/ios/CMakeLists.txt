@@ -37,11 +37,13 @@ if(OKAY_BUILD_IOS)
         add_library(okay::ios ALIAS okay_ios)
         target_include_directories(okay_ios PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/app)
         target_link_libraries(okay_ios PUBLIC okay::engine okay::ios_headers)
+        # Paths and the engine pick the iOS rules with it (Core/Paths.cpp: Apple's TargetConditionals would need an Apple header there).
+        target_compile_definitions(okay_ios PUBLIC OKAY_PLATFORM_IOS=1)
         target_compile_options(okay_ios PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
         target_link_libraries(okay_ios PUBLIC
             "-framework UIKit" "-framework Foundation" "-framework QuartzCore" "-framework Metal" "-framework GameController"
             "-framework AudioToolbox" "-framework AVFoundation" "-framework CoreHaptics" "-framework UserNotifications"
-            "-framework CoreLocation" "-framework Photos" "-framework CoreMotion" "-framework Network")
+            "-framework CoreLocation" "-framework Photos" "-framework CoreMotion" "-framework Network" "-framework CoreBluetooth")
     else()
         message(STATUS "OKAY_BUILD_IOS is ON, but this is not an iOS toolchain (CMAKE_SYSTEM_NAME ${CMAKE_SYSTEM_NAME}): the iOS app "
                        "library is written, not compiled here. Only its pure headers' tests are built.")

@@ -9,12 +9,12 @@
 
 /// The view controller (IosViewController.mm): a CAMetalLayer-backed view, the display link, touches, keys, layout.
 @interface OkayViewController : UIViewController <UIKeyInput>
-@property(nonatomic) uint8_t allowedOrientations;   // IosDisplay.hpp bits
+@property(nonatomic) uint32_t allowedOrientations;   // okay::mobile::OrientationBits
 - (CAMetalLayer*)metalLayer;
 - (void)startFrames;
 - (void)stopFrames;
 - (void)setPreferredFps:(int)fps;
-- (void)showKeyboard:(BOOL)show;
+- (BOOL)showKeyboard:(BOOL)show;
 @end
 
 namespace okay::ios::apple {
@@ -26,19 +26,26 @@ platform::PullAudioHost* AudioOutput();
 void StartGamepads(IosBackend* backend);
 void PollGamepads(IosBackend* backend);
 
-// IosServices.mm: the services behind IosHost (haptics, permissions, device status, settings, sharing, clipboard).
-void PlayHaptic(const HapticPlan& plan);
+// IosServices.mm: what IosHost and the mobile services seam call (haptics, permissions, device status and the hardware
+// probe, settings, sharing, clipboard, alerts, folders).
+bool HasHaptics();
+void PlayHaptics(const std::vector<HapticPlan>& plan);
+void StopHaptics();
 PermissionStatus PermissionNow(Permission p);
 bool HasUsageKey(Permission p);
 void RequestPermission(Permission p, std::function<void(PermissionStatus)> done);
 DeviceReport ReadDevice();
-void SetKeepAwake(bool on);
+/// hw::SetPlatformProbe's function: the device, memory, core and OS facts (IosDevice.hpp FillSnapshot) plus the power facts.
+void Probe(hw::Snapshot& s);
+/// Call `changed` on the main thread when the battery, thermal, Low Power Mode or network state changes.
+void WatchDevice(void (*changed)());
+bool SetKeepAwake(bool on);
 bool OpenSettings();
-bool ShareText(const std::string& text, UIViewController* from);
+bool ShareText(const std::string& text, const std::string& subject, UIViewController* from);
 bool SetClipboard(const std::string& text);
 std::string GetClipboard();
 void ShowMessage(const std::string& title, const std::string& text, UIViewController* from);
-ContainerRoots Roots();
+std::string Home();
 std::string ResourceRoot();
 std::vector<std::string> Locales();
 

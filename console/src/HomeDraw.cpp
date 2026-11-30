@@ -1,10 +1,11 @@
-// Console mode's drawing (ConsoleModeUI.hpp) over its model (ConsoleMode.hpp). Our own drawing: rounded boxes, gradients and
+// OkayConsole's home screen drawn (HomeDraw.hpp) over its model (Home.hpp). Our own drawing: rounded boxes, gradients and
 // text from the theme's colours; the button pictures are the input layer's own glyphs (shared/ControllersPageUI.hpp
 // DrawPromptGlyph / DrawKeyCap) for the pad family used last. Written for this launcher from the model's layout; no artwork,
 // sounds, fonts or wording taken from any console's interface.
-#include "ConsoleModeUI.hpp"
+#include "HomeDraw.hpp"
 #include "OkayTheme.hpp"            // the theme's colours (no hard-coded colour in launcher/: tests/test_launcher_theme.cpp)
 #include "ControllersPageUI.hpp"    // DrawPromptGlyph, DrawKeyCap: the input layer's own button pictures
+#include "TextFit.hpp"              // okaytext::FitText (the launcher's)
 
 #include <algorithm>
 #include <cmath>
@@ -12,9 +13,8 @@
 #include <string>
 #include <vector>
 
-namespace okl { std::string FitText(const std::string& s, float maxW); }   // launcher/main.cpp: s shortened with "..." to fit
 
-namespace okayconsole {
+namespace okay::console {
 namespace {
 
 // The animations: the row's scroll, each tile's growth toward the focused size, the background's fade after the focus moves.
@@ -40,7 +40,7 @@ struct Pen {
     float Width(const std::string& s, float px) const { Size(px); return ImGui::CalcTextSize(s.c_str()).x; }
     void Text(ImDrawList* dl, float px, ImVec2 p, ImU32 col, const std::string& s, float maxW = 0.0f) const {
         Size(px);
-        const std::string t = maxW > 0.0f ? okl::FitText(s, maxW) : s;
+        const std::string t = maxW > 0.0f ? okaytext::FitText(s, maxW) : s;
         dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), p, col, t.c_str());
     }
 };
@@ -153,22 +153,29 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
         const bool overlay = m.CurrentOverlay() != Overlay::None;
         const char* aWords = overlay ? "Select" : (m.CurrentRow() == Row::Tiles || (m.CurrentRow() == Row::Actions && m.ActionIndex() == 0)) && ft && ActionPressable(ft->action)
                                                       ? ActionLabel(ft->action, ft->on) : "Select";
+        const bool inSettings = sec == Section::Settings && m.CurrentRow() != Row::Tabs;
+        if (inSettings) aWords = m.SettingsColumn() == 0 ? "Open" : "Change";
         hints.push_back(Hint{{okay::Input::PadA}, {"Enter"}, aWords});
         hints.push_back(Hint{{okay::Input::PadB}, {"Backspace"}, overlay ? "Close" : "Back"});
-        if (!overlay && ft && (m.CurrentRow() == Row::Tiles || m.CurrentRow() == Row::Actions)) hints.push_back(Hint{{okay::Input::PadY}, {}, "Options"});
+        if (!overlay && !inSettings && ft && (m.CurrentRow() == Row::Tiles || m.CurrentRow() == Row::Actions)) hints.push_back(Hint{{okay::Input::PadY}, {}, "Options"});
+        if (!overlay && sec == Section::Library && m.CurrentRow() != Row::Tabs) {
+            hints.push_back(Hint{{okay::Input::PadX}, {}, "Order"});
+            hints.push_back(Hint{{okay::Input::PadBack}, {}, "Show"});
+        }
         if (!overlay) hints.push_back(Hint{{okay::Input::PadLB, okay::Input::PadRB}, {"Tab"}, "Sections"});
-        hints.push_back(Hint{{okay::Input::PadStart}, {"Esc"}, overlay ? "Close" : host.padActive ? "Menu" : "Desktop mode"});
+        hints.push_back(Hint{{okay::Input::PadStart}, {"Esc"}, overlay ? "Close" : "Menu"});
         if (!host.padActive) hints.erase(std::remove_if(hints.begin(), hints.end(), [](const Hint& h) { return h.keys.empty(); }), hints.end());
     }
     LayoutIn li;
-    li.w = W; li.h = H; li.uiScale = host.uiScale;
+    li.w = W; li.h = H; li.uiScale = host.uiScale; li.textScale = host.textScale;
     for (int s = 0; s < (int)Section::Count; ++s) li.tabNames.push_back(SectionName((Section)s));
     li.tileCount = (int)tiles.size(); li.focus = ft ? fi : -1; li.grow = grow;
     li.cardCount = (int)cards.size();
-    li.userName = host.userName.empty() ? std::string("Sign in on the desktop") : host.userName;
+    li.userName = host.userName.empty() ? std::string("Not signed in") : host.userName;
     li.clock = host.clock;
+    if (host.unread > 0) li.badge = std::to_string(host.unread) + " new";
     if (ft) { li.title = ft->title; li.line = ft->line; li.about = ft->about; li.primaryLabel = ActionLabel(ft->action, ft->on); }
-    li.cardsLabel = sec == Section::Friends ? "Activity" : "News and friends";
+    li.cardsLabel = sec == Section::Library ? host.libraryNote : "News";
     const Measure measure = [&](const std::string& s, float px) { return pen.Width(s, px); };
     Layout lo = ComputeLayout(li, measure, an.scroll);
     {
@@ -239,6 +246,12 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
             pen.Text(dl, s.bodyPx, ImVec2(ac.x - iw * 0.5f, ac.y - s.bodyPx * 0.6f), okaytheme::OnColorU32(1.0f), ini);
         }
         pen.Text(dl, s.bodyPx, P(ck), okaytheme::OnColorU32(0.92f), host.clock);
+        if (lo.badge.w > 0) {   // notifications not read yet: a pill in the accent colour
+            const L::Rect b = Off(lo.badge, o);
+            dl->AddRectFilled(P(b), Q(b), okaytheme::U32(acc), b.h * 0.5f);
+            const float bw = pen.Width(li.badge, s.smallPx);
+            pen.Text(dl, s.smallPx, ImVec2(b.x + (b.w - bw) * 0.5f, b.y + (b.h - s.smallPx * 1.2f) * 0.5f), OnAccent(acc), li.badge);
+        }
     }
 
     // ---- The tiles ----
@@ -273,9 +286,8 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
         }
         dl->PopClipRect();
         if (tiles.empty()) {
-            const char* none = sec == Section::Friends ? "No friends to show yet. Add friends on the desktop's Friends page."
-                             : "No games yet. Games you export or install show here.";
-            pen.Text(dl, s.bodyPx, ImVec2(o.x + s.margin, row.y + row.h * 0.5f - s.bodyPx * 0.6f), okaytheme::OnColorU32(0.7f), none, W - 2 * s.margin);
+            const char* none = "No games yet. Games you export or install show here.";
+            if (sec == Section::Home || sec == Section::Library) pen.Text(dl, s.bodyPx, ImVec2(o.x + s.margin, row.y + row.h * 0.5f - s.bodyPx * 0.6f), okaytheme::OnColorU32(0.7f), none, W - 2 * s.margin);
         }
     }
 
@@ -290,8 +302,9 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
             const bool can = ActionPressable(ft->action);
             const bool focus = m.CurrentRow() == Row::Actions && m.ActionIndex() == 0 && !overlayOpen;
             dl->AddRectFilled(P(r), Q(r), can ? okaytheme::U32(acc) : okaytheme::OnColorU32(0.18f), r.h * 0.5f);
-            if (focus) Ring(dl, r, std::round(4 * s.u), r.h * 0.5f, std::max(2.0f, std::round(4 * s.u)), acc);
-            const std::string lbl = ActionLabel(ft->action, ft->on);
+            if (focus) Ring(dl, r, std::round(5 * s.u), r.h * 0.5f, std::max(3.0f, std::round(5 * s.u)), acc);   // as clear as the tile's ring
+            std::string lbl = ActionLabel(ft->action, ft->on);
+            if (ft->action == TileAction::Working && ft->progress >= 0.0f) lbl += "  " + std::to_string((int)(std::clamp(ft->progress, 0.0f, 1.0f) * 100.0f)) + "%";
             const float lw = pen.Width(lbl, s.bodyPx);
             const ImU32 ink = can ? OnAccent(acc) : okaytheme::OnColorU32(0.7f);
             pen.Text(dl, s.bodyPx, ImVec2(r.x + (r.w - lw) * 0.5f, r.y + (r.h - s.bodyPx * 1.2f) * 0.5f), ink, lbl);
@@ -350,21 +363,89 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
         }
     }
 
+    // ---- Store, Friends, Messages: stage 2. Say so plainly, and where it is today ----
+    if (SectionIsPlaceholder(sec) && tiles.empty()) {
+        const char* what = sec == Section::Store ? "Browse and get games from the Marketplace and the Workshop."
+                         : sec == Section::Friends ? "Your friends, who is online and what they play."
+                         : "Your conversations and group chats, with an on-screen keyboard for the controller.";
+        const float y0 = o.y + lo.tilesRow.y + std::round(40 * s.u);
+        pen.Text(dl, s.titlePx, ImVec2(o.x + s.margin, y0), okaytheme::OnColorU32(1.0f), SectionName(sec));
+        pen.Text(dl, s.bodyPx, ImVec2(o.x + s.margin, y0 + s.titlePx * 1.4f), okaytheme::OnColorU32(0.85f), what, W - 2 * s.margin);
+        pen.Text(dl, s.bodyPx, ImVec2(o.x + s.margin, y0 + s.titlePx * 1.4f + s.bodyPx * 1.6f), okaytheme::OnColorU32(0.6f),
+                 "Coming to OkayConsole next. Until then it is in the launcher on the desktop.", W - 2 * s.margin);
+    }
+
+    // ---- The Library's order and filter, where Home has its cards' label ----
+    if (sec == Section::Library && !host.libraryNote.empty())
+        pen.Text(dl, s.smallPx, P(Off(lo.cardsLabel, o)), okaytheme::OnColorU32(0.7f), host.libraryNote, W - 2 * s.margin);
+
+    // ---- Settings: categories on the left, the chosen one's rows on the right, each value at the right of its row ----
+    if (sec == Section::Settings) {
+        const std::vector<SettingCategory>& cats = m.Settings();
+        const int ci = std::clamp(m.SettingsCategory(), 0, std::max(0, (int)cats.size() - 1));
+        const std::vector<SettingRow> noRows;
+        const std::vector<SettingRow>& rows = cats.empty() ? noRows : cats[(std::size_t)ci].rows;
+        const SettingsLayout sl = ComputeSettings(lo, (int)cats.size(), (int)rows.size());
+        const bool body = m.CurrentRow() != Row::Tabs && !overlayOpen;
+        for (std::size_t i = 0; i < sl.cats.size(); ++i) {
+            const L::Rect r = Off(sl.cats[i], o);
+            const bool chosen = (int)i == ci, focus = body && chosen && m.SettingsColumn() == 0;
+            if (chosen) dl->AddRectFilled(P(r), Q(r), focus ? okaytheme::U32(acc) : okaytheme::OnColorU32(0.12f), s.rounding * 0.7f);
+            if (focus) Ring(dl, r, std::round(4 * s.u), s.rounding * 0.7f, std::max(3.0f, std::round(4 * s.u)), acc);
+            pen.Text(dl, s.bodyPx, ImVec2(r.x + std::round(24 * s.u), r.y + (r.h - s.bodyPx * 1.2f) * 0.5f),
+                     focus ? OnAccent(acc) : okaytheme::OnColorU32(chosen ? 1.0f : 0.72f), cats[i].name, r.w - std::round(48 * s.u));
+            pointer("setcat", (int)i, sl.cats[i], [&, i] { m.FocusSettingsCategory((int)i); });
+        }
+        if (rows.empty() && !cats.empty()) {
+            pen.Text(dl, s.bodyPx, ImVec2(o.x + sl.area.x + (sl.cats.empty() ? 0.0f : sl.cats[0].w) + std::round(40 * s.u), o.y + sl.area.y + std::round(12 * s.u)),
+                     okaytheme::OnColorU32(0.6f), "Nothing to set here yet.");
+        }
+        for (std::size_t i = 0; i < sl.rows.size(); ++i) {
+            const L::Rect r = Off(sl.rows[i], o);
+            const SettingRow& row = rows[i];
+            const bool focus = body && m.SettingsColumn() == 1 && m.SettingsRow() == (int)i;
+            dl->AddRectFilled(P(r), Q(r), focus ? okaytheme::U32(acc) : okaytheme::U32(okaytheme::kRaised, 0.85f), s.rounding * 0.7f);
+            if (focus) Ring(dl, r, std::round(4 * s.u), s.rounding * 0.7f, std::max(3.0f, std::round(4 * s.u)), acc);
+            const ImU32 ink = focus ? OnAccent(acc) : okaytheme::OnColorU32(row.enabled ? 0.95f : 0.5f);
+            const float ty = r.y + (r.h - s.bodyPx * 1.2f) * 0.5f, pad = std::round(28 * s.u);
+            const float vx = o.x + sl.valueX;
+            pen.Text(dl, s.bodyPx, ImVec2(r.x + pad, ty), ink, row.label, vx - r.x - 2 * pad);
+            const float vw = std::min(pen.Width(row.value, s.bodyPx), r.R() - pad - vx);
+            pen.Text(dl, s.bodyPx, ImVec2(r.R() - pad - vw, ty), focus ? ink : okaytheme::OnColorU32(row.enabled ? 0.75f : 0.45f), row.value, vw + 1.0f);
+            pointer("setrow", (int)i, sl.rows[i], [&, i] { m.FocusSettingsRow((int)i); });
+        }
+    }
+
     // ---- The hints ----
     for (std::size_t i = 0; i < lo.hintItems.size() && i < hints.size(); ++i) {
         const L::Rect r = Off(lo.hintItems[i], o);
         DrawHint(dl, pen, host, hints[i], P(r), r.h, s.hintPx, true);
     }
 
-    // ---- The menu / the options: a sheet on the right over a darkened screen ----
+    ImGui::SetWindowFontScale(1.0f);
+    ImGui::End();
+    // ---- The menu / the options: a sheet on the right over a darkened screen, in a window of its own above the home screen ----
+    // (OkayUI draws a window's text after its shapes, so in the same window the words underneath showed through the sheet.)
     if (overlayOpen) {
+        ImGui::SetNextWindowPos(vp->Pos);
+        ImGui::SetNextWindowSize(vp->Size);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, okaytheme::WithAlpha(okaytheme::kDeep, 0.0f));   // see-through: the darkening is drawn below
+        ImGui::Begin("##consolemenu", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings);
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(3);
+        dl = ImGui::GetWindowDrawList();
         dl->AddRectFilled(o, ImVec2(o.x + W, o.y + H), okaytheme::Shade(150));
         const L::Rect panel = Off(OverlayPanel(lo), o), hd = Off(OverlayHeader(lo), o);
-        dl->AddRectFilled(P(panel), Q(panel), okaytheme::U32(okaytheme::kRaised, 0.98f));
+        dl->AddRectFilled(P(panel), Q(panel), okaytheme::U32(okaytheme::kRaised, 1.0f));
         dl->AddLine(P(panel), ImVec2(panel.x, panel.B()), okaytheme::OnColorU32(0.12f), std::max(1.0f, s.u));
         const bool menu = m.CurrentOverlay() == Overlay::Menu;
         const std::string head = menu ? std::string("Menu") : (m.OptionsTile() >= 0 && m.OptionsTile() < (int)tiles.size() ? tiles[(std::size_t)m.OptionsTile()].title : std::string("Options"));
         pen.Text(dl, s.titlePx * 0.8f, P(hd), okaytheme::OnColorU32(1.0f), head, hd.w);
+        const float otp = OverlayTextPx(lo);
         const int n = menu ? (int)MenuItem::Count : (int)m.Options().size();
         const std::vector<L::Rect> rows = OverlayRows(lo, n);
         for (int i = 0; i < (int)rows.size(); ++i) {
@@ -374,7 +455,7 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
             if (on) dl->AddRectFilled(P(r), Q(r), okaytheme::U32(acc, 0.9f), s.rounding * 0.7f);
             const std::string lbl = menu ? MenuLabel(MenuItemAt(i)) : m.Options()[(std::size_t)i].label;
             const ImU32 ink = on ? OnAccent(acc) : okaytheme::OnColorU32(enabled ? 0.92f : 0.40f);
-            pen.Text(dl, s.bodyPx, ImVec2(r.x + std::round(24 * s.u), r.y + (r.h - s.bodyPx * 1.2f) * 0.5f), ink, lbl, r.w - std::round(48 * s.u));
+            pen.Text(dl, otp, ImVec2(r.x + std::round(24 * s.u), r.y + (r.h - otp * 1.2f) * 0.5f), ink, lbl, r.w - std::round(48 * s.u));
             ImGui::PushID("ovl"); ImGui::PushID(i);
             ImGui::SetCursorScreenPos(P(r));
             const bool clicked = ImGui::InvisibleButton("##row", ImVec2(r.w, r.h));
@@ -387,12 +468,11 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
         if (ImGui::IsMouseClicked(0) && out.cmd == Cmd::None && !ImGui::IsMouseHoveringRect(P(panel), Q(panel)) && m.CurrentOverlay() != Overlay::None) {
             m.CloseOverlay(); out = Command{Cmd::Moved};
         }
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::End();
     }
-
-    ImGui::SetWindowFontScale(1.0f);
-    ImGui::End();
     an.settled = true;
     return out;
 }
 
-}  // namespace okayconsole
+}  // namespace okay::console

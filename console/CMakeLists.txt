@@ -1,0 +1,37 @@
+# OkayConsole (OkayConsole.exe; system "OkayConsole", docs/feature_map/17-launcher-platform.md 17.21): the fullscreen,
+# controller-first home for a TV, its own program beside the launcher. Drawn by OkayUI on our own platform layer through the same
+# frame loop as the browser and OkayInstaller (shared/OkayUIFrameLoop.hpp). It shares the launcher's library, covers and sign-in
+# code (shared/GameLibrary.cpp, shared/CoverArt.cpp, shared/AccountSetup.hpp): no second copy. Built with the launcher.
+if(NOT TARGET okay_ui OR NOT TARGET okay_ui_soft OR NOT TARGET okay::engine)
+    return()
+endif()
+
+add_executable(okayconsole
+    main.cpp
+    src/HomeDraw.cpp                                 # the home screen drawn (its model is src/Home.hpp, tested by okayconsole_home)
+    ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp       # the game library, play history and playtime (the launcher's)
+    ${CMAKE_SOURCE_DIR}/shared/CoverArt.cpp          # covers and the no-cover art (the launcher's)
+    ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)  # okay's one place that starts a program (the player; no shell)
+target_include_directories(okayconsole BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/okayui/probe)   # "imgui.h" is OkayUI's
+target_include_directories(okayconsole PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/shared
+    ${CMAKE_SOURCE_DIR}/launcher
+    ${CMAKE_SOURCE_DIR}/editor
+    ${CMAKE_SOURCE_DIR}/tools/okay-cli
+    ${CMAKE_SOURCE_DIR}/engine/include
+    ${CMAKE_SOURCE_DIR}/okayui/include)
+target_link_libraries(okayconsole PRIVATE okay_ui okay_ui_soft okay::engine)
+target_compile_features(okayconsole PRIVATE cxx_std_17)
+target_compile_definitions(okayconsole PRIVATE ${OKAY_VERSION_DEFINE})
+if(OKAY_ENABLE_TEST_HOOKS)   # scripted input and pictures for headless runs (shared/TestHooks.hpp); never in a release
+    target_compile_definitions(okayconsole PRIVATE OKAY_ENABLE_TEST_HOOKS=1)
+endif()
+okay_win_version(okayconsole "OkayConsole" "OkayConsole.exe" ICON "${CMAKE_SOURCE_DIR}/launcher/okayspace.ico")
+set_target_properties(okayconsole PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+if(WIN32)
+    set_target_properties(okayconsole PROPERTIES OUTPUT_NAME "OkayConsole" WIN32_EXECUTABLE TRUE)
+    target_link_libraries(okayconsole PRIVATE winhttp)
+else()
+    set_target_properties(okayconsole PROPERTIES OUTPUT_NAME "OkayConsole")
+endif()

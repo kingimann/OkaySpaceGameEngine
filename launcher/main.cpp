@@ -17,7 +17,10 @@
 #include "OkayTheme.hpp"  // the design's palette for Dear ImGui (launcher + editor)
 #include "AppearanceUI.hpp"  // Settings > Appearance: the design picker and the person's options (shared with the editor)
 #include "ControllersPageUI.hpp"   // Settings > Controllers: connected controllers, live test, gamepad menu navigation (OkayInput stage 2)
-#include "ConsoleModeUI.hpp"   // console mode: the fullscreen, controller-first home screen (launcher/ConsoleMode.hpp is its model)
+#include "GameLibrary.hpp"   // the game library, play history and playtime (shared with OkayConsole)
+#include "CoverArt.hpp"     // NameColor (shared with OkayConsole)
+#include "AccountSetup.hpp"  // which account server (shared with OkayConsole: one sign-in)
+#include "TextFit.hpp"       // FitText (shared with OkayConsole)
 #include "NavSidebarLayout.hpp"   // which sidebar layout fits a short window (pure maths, tested)
 #include "LauncherDemo.hpp"   // okay::IsLauncherDemoMode(): the one list of demo / screenshot env variables
 #include "StartupUpdate.hpp"  // the start-up "Checking for updates" screen: when it runs, what it says (docs/release/updater.md)
@@ -191,7 +194,8 @@ namespace okl {
 
 std::string g_exeDir = ".";
 std::string g_selfPath;   // absolute path of the running launcher exe
-std::vector<std::string> g_libraryDirs;  // extra folders to scan for games (persisted)
+okaygames::History g_history;   // favourites, recently played, play counts, library folders (launcher.cfg; OkayConsole reads them too)
+std::vector<std::string>& g_libraryDirs = g_history.libraryDirs;  // extra folders to scan for games (persisted)
 okay::pb::Renderer* g_renderer = nullptr;      // set in main(); used to upload cover-art textures
 static okay::pb::Renderer* g_mainRenderer = nullptr;   // the launcher window's renderer (g_renderer is the chat window's while it draws)
 // The chat can live in its own OS window (Steam-style) with its own
@@ -1565,10 +1569,7 @@ static void CreditPlaytime(const std::string& key, const std::string& title, lon
     SavePlaytime();
     g_playtimeDirty = true;
 }
-static std::string PlaytimeLabel(std::string s) {   // safe for the '|' file and the server
-    for (char& c : s) if (c == '|' || c == '\n' || c == '\r') c = '/';
-    return s.substr(0, 120);
-}
+static std::string PlaytimeLabel(std::string s) { return okaygames::PlaytimeLabel(std::move(s)); }   // safe for the '|' file and the server
 // Start `exe args` and track how long it runs. False if it couldn't start.
 bool SpawnTracked(const std::string& exe, const std::string& args, const std::string& key, const std::string& title) {
     if (UpdateBlocksLaunch()) return false;   // an update is being installed
@@ -1664,18 +1665,7 @@ bool PlaytimeRunning(const std::string& key) {
     return false;
 }
 // A readable game title from its scene path ("…/Asteroids/main.okayscene" -> "Asteroids").
-std::string GameTitleFromPath(const std::string& path) {
-    fs::path p(path);
-    std::string stem = p.stem().string(), low = stem;
-    for (auto& c : low) c = (char)std::tolower((unsigned char)c);
-    if ((low == "main" || low == "scene" || low == "game" || low == "index" || low == "start") && p.has_parent_path()) {
-        stem = p.parent_path().filename().string();
-        // An exported game keeps its scene in Data/ or <Game>_Data/ (editor/BuildGame.cpp): the game is the folder above.
-        if (stem == "Data" && p.parent_path().has_parent_path()) stem = p.parent_path().parent_path().filename().string();
-        else if (stem.size() > 5 && stem.compare(stem.size() - 5, 5, "_Data") == 0) stem.resize(stem.size() - 5);
-    }
-    return stem.empty() ? std::string("Game") : stem;
-}
+std::string GameTitleFromPath(const std::string& path) { return okaygames::GameTitleFromPath(path); }   // shared/GameLibrary.cpp
 
 // ---- Anti-cheat (opt-in; docs/online/anticheat.md) -----------------------------------
 // Settings > Behavior > Anti-cheat. Off (the default) checks nothing. Otherwise a
@@ -1981,12 +1971,8 @@ static bool IsOfficialDir(const fs::directory_entry& e) {
 // Scan a few likely folders for built games (*.okayscene).
 // The folders overlap (the launcher's folder holds the other three), so each file is listed once
 // (shared/LibraryScan.hpp); it used to show every community game twice.
-std::vector<fs::path> FindScenes() {
-    fs::path base(g_exeDir);
-    std::vector<fs::path> roots = {base, base / "games", base / "Projects",
-                                   base / "community"};   // installed/shared community content
-    for (const auto& d : g_libraryDirs) roots.push_back(fs::path(d));   // user-added libraries
-    return okaylib::FindScenesUnder(roots, [](const fs::directory_entry& e) { return IsOfficialDir(e); });
+std::vector<fs::path> FindScenes() {   // shared/GameLibrary.cpp (OkayConsole scans the same folders)
+    return okaygames::FindScenes(fs::path(g_exeDir), g_libraryDirs, [](const fs::directory_entry& e) { return IsOfficialDir(e); });
 }
 
 // Scan the same folders for HTML5 / JavaScript web games — a folder containing
@@ -1994,72 +1980,17 @@ std::vector<fs::path> FindScenes() {
 // loose *.html file. Returns the path to the .html to open; playing one just
 // opens it in the system's default browser (OpenExternal).
 std::vector<fs::path> FindWebGames() {
-    std::vector<fs::path> out;
-    std::error_code ec;
-    auto scan = [&](const fs::path& dir) {
-        if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return;
-        for (auto it = fs::recursive_directory_iterator(dir, ec);
-             it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (IsOfficialDir(*it)) { it.disable_recursion_pending(); continue; }
-            if (!it->is_regular_file(ec)) continue;
-            std::string ext;
-            for (char c : it->path().extension().string()) ext += (char)std::tolower((unsigned char)c);
-            if (ext != ".html" && ext != ".htm") continue;
-            std::string stem;
-            for (char c : it->path().stem().string()) stem += (char)std::tolower((unsigned char)c);
-            // Prefer index.html per folder; a loose single .html also counts.
-            if (stem == "index") out.push_back(it->path());
-            else {
-                // Only include a non-index .html if its folder has no index.html.
-                std::error_code iec;
-                if (!fs::exists(it->path().parent_path() / "index.html", iec) &&
-                    !fs::exists(it->path().parent_path() / "index.htm", iec))
-                    out.push_back(it->path());
-            }
-        }
-    };
-    fs::path base(g_exeDir);
-    scan(base / "games");
-    scan(base / "community");
-    scan(base / "Projects");
-    scan(base / "webgames");
-    for (const auto& d : g_libraryDirs) scan(fs::path(d));
-    std::sort(out.begin(), out.end());
-    out.erase(std::unique(out.begin(), out.end()), out.end());
-    return out;
+    return okaygames::FindWebGames(fs::path(g_exeDir), g_libraryDirs, [](const fs::directory_entry& e) { return IsOfficialDir(e); });
 }
 
 // ---- Exported games: the only things the launcher plays (owner, 2026-11-28) -------------------------------------
 // The rule is okaylib::IsExportedGame (shared/LibraryScan.hpp: what the editor's Build writes, tested in
 // tests/test_library_scan.cpp). It looks in folders, so the answer is kept per path for a few seconds, together with what
 // the Play page shows about the game: its title (title= in game.okayconfig), its folder, version and size on disk.
-struct ExportInfo {
-    bool exported = false;
-    fs::path root;                    // the export's folder (the program's)
-    std::string title, version;       // "" = not known
-    unsigned long long bytes = 0; bool sized = false;
-    std::uint32_t checkedAt = 0;
-};
-static std::map<std::string, ExportInfo> g_exportInfo;
-static void ForgetExportInfo() { g_exportInfo.clear(); }   // Refresh, a drop, a removal
-static ExportInfo& ExportInfoOf(const fs::path& scene) {
-    ExportInfo& e = g_exportInfo[scene.string()];
-    const std::uint32_t now = okay::platform::TicksMs32();
-    if (e.checkedAt != 0 && now - e.checkedAt < 10000) return e;
-    e.checkedAt = now ? now : 1;
-    e.root = okaylib::ExportedGameRoot(scene);
-    e.exported = !e.root.empty();
-    e.title.clear();
-    if (e.exported) {
-        std::ifstream cf(scene.parent_path() / "game.okayconfig", std::ios::binary);   // a packed (encrypted) config just has no title= line
-        std::string line;
-        for (int n = 0; n < 200 && std::getline(cf, line); ++n)
-            if (line.rfind("title=", 0) == 0) { e.title = line.substr(6); while (!e.title.empty() && (e.title.back() == '\r' || e.title.back() == ' ')) e.title.pop_back(); break; }
-        if (e.title.empty()) e.title = e.root.filename().string();
-        if (e.version.empty()) e.version = okay::buildpipe::ManifestVersionNear("", scene.string());
-    }
-    return e;
-}
+using ExportInfo = okaygames::ExportInfo;   // shared/GameLibrary.hpp
+static okaygames::ExportCache g_exportCache;
+static void ForgetExportInfo() { g_exportCache.Forget(); }   // Refresh, a drop, a removal
+static ExportInfo& ExportInfoOf(const fs::path& scene) { return g_exportCache.Of(scene, okay::platform::TicksMs32()); }
 bool IsExportedGame(const fs::path& scene) { return ExportInfoOf(scene).exported; }
 bool PlayerMayRun(const std::string& scene) {
     if (IsExportedGame(fs::u8path(scene))) return true;
@@ -2068,18 +1999,7 @@ bool PlayerMayRun(const std::string& scene) {
     return false;
 }
 // The size of an exported game's folder, walked once (at most 20000 files) and kept until Refresh.
-static unsigned long long ExportBytes(const fs::path& scene) {
-    ExportInfo& e = ExportInfoOf(scene);
-    if (e.sized || !e.exported) return e.bytes;
-    std::error_code ec;
-    int n = 0;
-    for (auto f = fs::recursive_directory_iterator(e.root, ec); !ec && f != fs::recursive_directory_iterator() && n < 20000; f.increment(ec), ++n) {
-        std::error_code fe;
-        if (f->is_regular_file(fe)) e.bytes += f->file_size(fe);
-    }
-    e.sized = true;
-    return e.bytes;
-}
+static unsigned long long ExportBytes(const fs::path& scene) { return g_exportCache.Bytes(scene, okay::platform::TicksMs32()); }
 
 // How many playable games the library holds: exported games + web games. Editor
 // projects / loose dev scenes don't count. Cached (re-checked every 2s or when
@@ -2129,21 +2049,7 @@ std::string InstallToCommunity(const std::string& src) {
 
 // The community sub-folder a given scene path belongs to (the item to reveal/remove).
 // Empty if the path isn't under the community library.
-fs::path CommunityItemRoot(const fs::path& scenePath) {
-    std::error_code ec;
-    fs::path comm = fs::weakly_canonical(CommunityDir(), ec);
-    fs::path p = fs::weakly_canonical(scenePath, ec);
-    fs::path acc;
-    for (auto it = p.begin(); it != p.end(); ++it) {
-        acc /= *it;
-        if (fs::weakly_canonical(acc, ec) == comm) {
-            ++it;
-            if (it != p.end()) return acc / *it;   // community/<item>
-            break;
-        }
-    }
-    return {};
-}
+fs::path CommunityItemRoot(const fs::path& scenePath) { return okaygames::CommunityItemRoot(CommunityDir(), scenePath); }
 
 // Friends-tab personalization, persisted in launcher.cfg: pinned (favorite)
 // friends float to the top, and a private per-friend nickname overrides the
@@ -2248,12 +2154,10 @@ okay::PadSet g_pads;
 okaycontrollers::PageState g_ctrlPage;
 OkayUI::GamepadNavRepeat g_padNavRepeat;
 bool g_padNav = true;
-// Console mode (launcher/ConsoleMode.hpp): the fullscreen home screen for a controller. On with the sidebar's "Console mode", `--console`,
-// the pad's Guide / Home button, or at start with Settings > Controllers "Start in console mode" (console_start in launcher.cfg).
-okayconsole::Model g_console;
+// OkayConsole (console/, its own program): the fullscreen, controller-first home screen. Started by the sidebar's "Console mode",
+// `--console`, the pad's Guide / Home button while the launcher has the focus, or at start with Settings > Controllers
+// "Start OkayConsole with the launcher" (console_start in launcher.cfg).
 bool g_consoleStart = false;
-okayconsole::Input g_consolePad;   // this frame's presses for it (the controllers block fills it)
-bool g_consoleGuide = false;       // the Guide / Home button was pressed this frame (turns console mode on)
 void Toast(const std::string& m, int kind = 0) {
     g_toastPad = false;
     const std::uint32_t now = okay::platform::TicksMs32();
@@ -2266,8 +2170,8 @@ void ControllerToast(const std::string& m) {
     Toast(m, 0);
     if (g_toastMsg == m) g_toastPad = true;   // (not when an anti-cheat warning holds the corner)
 }
-std::vector<std::string> g_favorites;   // favorited game paths (persisted)
-std::vector<std::string> g_recent;       // recently played, most-recent first (persisted)
+std::vector<std::string>& g_favorites = g_history.favorites;   // favorited game paths (persisted)
+std::vector<std::string>& g_recent = g_history.recent;         // recently played, most-recent first (persisted)
 int g_playSort = 0;               // 0 Favorites first, 1 Name A–Z, 2 Recently played, 3 Most played
 int g_playView = 0;               // 0 List rows, 1 Grid tiles
 int g_playShelf = 0;              // okay::launcherlayout::PlayShelf: 0 All, 1 Favourites, 2 Recently played, 3 Installed, 4 Your games, 5 Web
@@ -2275,8 +2179,8 @@ std::string g_wizardTemplateRequest;   // a Templates-page card asks the Create 
 int g_lastTab = 0;                // section shown when the launcher was last closed
 
 // Per-game play stats (persisted): how many times launched + when last played.
-struct PlayStat { int count = 0; long last = 0; };
-std::map<std::string, PlayStat> g_stats;
+using PlayStat = okaygames::PlayStat;
+std::map<std::string, PlayStat>& g_stats = g_history.stats;
 // Set by the Play tab's "Publish to Marketplace" action; the Market tab reads it
 // once to prefill + open its publish form, then clears it.
 std::string g_pendingPublishTitle;
@@ -2633,19 +2537,14 @@ std::string AgoText(long when) {
     return b;
 }
 
-bool IsFavorite(const std::string& p) {
-    return std::find(g_favorites.begin(), g_favorites.end(), p) != g_favorites.end();
-}
+bool IsFavorite(const std::string& p) { return okaygames::IsFavorite(g_history, p); }
 void ToggleFavorite(const std::string& p) {
     auto it = std::find(g_favorites.begin(), g_favorites.end(), p);
     if (it != g_favorites.end()) g_favorites.erase(it);
     else g_favorites.push_back(p);
 }
 // Index in the recent list (0 = most recent), or a large number if not present.
-std::size_t RecentRank(const std::string& p) {
-    auto it = std::find(g_recent.begin(), g_recent.end(), p);
-    return it == g_recent.end() ? (std::size_t)1e9 : (std::size_t)(it - g_recent.begin());
-}
+std::size_t RecentRank(const std::string& p) { return okaygames::RecentRank(g_history, p); }
 
 // ---- Collections (Steam-style library categories) ------------------------
 // name -> game paths. Persisted; names can't contain '|' (the save delimiter).
@@ -2757,24 +2656,7 @@ static void LoadAppearance() {
 
 // Stable pastel color hashed from a name — every game/template gets its own
 // hue so lists read as a gallery instead of a wall of identical rows.
-ImVec4 NameColor(const std::string& s) {
-    unsigned h = 2166136261u;
-    for (char ch : s) h = (h ^ (unsigned char)ch) * 16777619u;
-    float hue = (float)(h % 360u) / 360.0f;
-    const float v = 0.80f, sat = 0.52f;
-    float i = std::floor(hue * 6.0f), f = hue * 6.0f - i;
-    float p = v * (1.0f - sat), q = v * (1.0f - sat * f), t = v * (1.0f - sat * (1.0f - f));
-    float r, g, b;
-    switch ((int)i % 6) {
-        case 0:  r = v; g = t; b = p; break;
-        case 1:  r = q; g = v; b = p; break;
-        case 2:  r = p; g = v; b = t; break;
-        case 3:  r = p; g = q; b = v; break;
-        case 4:  r = t; g = p; b = v; break;
-        default: r = v; g = p; b = q; break;
-    }
-    return ImVec4(r, g, b, 1.0f);
-}
+ImVec4 NameColor(const std::string& s) { return okaycover::NameColor(s); }   // shared/CoverArt.cpp
 
 // Day bucket (YYYYMMDD in local time) for a unix timestamp — used to draw a
 // date separator in chat when the day rolls over between messages.
@@ -3598,7 +3480,7 @@ void LoadPrefs() {
         else if (k == "tray_minimize") g_minimizeToTray = (v == "1");
         else if (k == "close_to_tray") g_closeToTray = (v != "0");
         else if (k == "gamepad_nav") g_padNav = (v != "0");   // Settings > Controllers
-        else if (k == "console_start") g_consoleStart = (v == "1");   // Settings > Controllers: start in console mode
+        else if (k == "console_start") g_consoleStart = (v == "1");   // Settings > Controllers: start OkayConsole with the launcher
         else if (k == "tray_hint_shown") g_trayHintShown = (v == "1");
         else if (k == "last_startup_check") { try { g_suLastCheckEpoch = std::stoll(v); } catch (...) {} }
         else if (k == "official_auto_update") g_officialAutoUpdate = (v != "0");
@@ -3628,7 +3510,7 @@ void LoadPrefs() {
             long id = 0, when = 0;
             if (std::sscanf(v.c_str() + 2, "%ld|%ld", &id, &when) >= 1 && id > 0) (v[0] == 'g' ? g_pinsGroup : g_pinsDm)[id] = when;
         }
-        else if (k == "fav" && !v.empty()) g_favorites.push_back(v);
+        else if (okaygames::ApplyHistoryPref(k, v, g_history)) {}   // fav, recent, libdir, stat (shared/GameLibrary.cpp)
         else if (k == "favfriend" && !v.empty()) g_favFriends.insert(v);
         else if (k == "pinchat" && !v.empty()) g_pinnedChats.insert(v);
         else if (k == "mutechat" && !v.empty()) g_mutedChats.insert(v);
@@ -3658,24 +3540,12 @@ void LoadPrefs() {
         else if (k == "forums_sections_folded") g_foSectionsFolded = (v != "0");
         else if (k == "market_rail_folded") g_mktRailFolded = (v != "0");
         else if (k == "nick" && !v.empty()) { auto bar = v.find('|'); if (bar != std::string::npos && bar + 1 < v.size()) g_friendNicks[v.substr(0, bar)] = v.substr(bar + 1); }
-        else if (k == "recent" && !v.empty()) g_recent.push_back(v);
-        else if (k == "libdir" && !v.empty()) g_libraryDirs.push_back(v);
         else if (k == "wish" && !v.empty()) { try { g_wishlist.push_back(std::stol(v)); } catch (...) {} }
         else if (k == "collname" && !v.empty()) g_collections[v];   // ensure (possibly empty) collection
         else if (k == "coll" && !v.empty()) {
             auto bar = v.find('|');
             if (bar != std::string::npos)
                 g_collections[v.substr(0, bar)].push_back(v.substr(bar + 1));
-        }
-        else if (k == "stat" && !v.empty()) {
-            // stat=<count>|<lastunix>|<path>  (path may itself contain '|')
-            auto a = v.find('|'), b = (a == std::string::npos) ? a : v.find('|', a + 1);
-            if (a != std::string::npos && b != std::string::npos) {
-                PlayStat st; std::string path = v.substr(b + 1);
-                try { st.count = std::stoi(v.substr(0, a)); } catch (...) {}
-                try { st.last  = std::stol(v.substr(a + 1, b - a - 1)); } catch (...) {}
-                if (!path.empty()) g_stats[path] = st;
-            }
         }
         else if (k == "win_w") { try { g_winW = std::stoi(v); } catch (...) {} }
         else if (k == "chat_window") g_chatSeparate = (v != "0");
@@ -3917,19 +3787,7 @@ static const ImVec4& kChatSideBg  = okaytheme::kSunken;
 #define kChatSideSel okaytheme::Mix(okaytheme::kSunken, okaytheme::Current().ink, 0.07f)   // side bg + the selected-row wash
 
 // Truncate to fit maxW pixels with an ellipsis, never splitting a UTF-8 sequence.
-std::string FitText(const std::string& s, float maxW) {
-    if (maxW <= 0.0f) return std::string();
-    if (ImGui::CalcTextSize(s.c_str()).x <= maxW) return s;
-    const char* ell = "\xE2\x80\xA6";
-    const float ew = ImGui::CalcTextSize(ell).x;
-    std::size_t n = s.size();
-    while (n > 0) {
-        --n;
-        while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) --n;
-        if (ImGui::CalcTextSize(s.c_str(), s.c_str() + n).x + ew <= maxW) break;
-    }
-    return s.substr(0, n) + ell;
-}
+std::string FitText(const std::string& s, float maxW) { return okaytext::FitText(s, maxW); }   // shared/TextFit.hpp (OkayConsole's too)
 
 // One line of text with emoji drawn inline (Unicode, custom, shortcodes),
 // clipped to maxW with an ellipsis — for previews (AddText alone would show
@@ -13495,44 +13353,17 @@ static bool g_playWebScanned = false;
 static std::map<std::string, bool> g_playInstalled;   // path -> in the community folder (Marketplace, Downloads, a drop)
 static void ForgetPlayLibrary() { g_playWebScanned = false; g_playInstalled.clear(); }
 static std::vector<okay::launcherlayout::PlayGame> PlayLibrary(const std::vector<fs::path>& scenes) {
-    namespace PL = okay::launcherlayout;
     if (!g_playWebScanned || g_webNeedRescan) { g_playWebGames = FindWebGames(); g_playWebScanned = true; g_webNeedRescan = false; g_webGameCount = (int)g_playWebGames.size(); }
     LoadPlaytime();
     std::map<std::string, long> secsByKey;
     for (const auto& e : g_playtime) secsByKey[e.key] = e.seconds;
-    std::vector<PL::PlayGame> games;
-    auto fillStats = [&](PL::PlayGame& g) {
-        g.favorite = IsFavorite(g.path);
-        const std::size_t rr = RecentRank(g.path);
-        g.recentRank = rr < g_recent.size() ? rr : PL::kPlayNotRecent;
-        g.plays = PlayCount(g.path);
-        g.lastPlayed = LastPlayed(g.path);
-        auto it = secsByKey.find(PlaytimeLabel("game:" + GameTitleFromPath(g.path)));   // SpawnTracked's key
-        g.seconds = it == secsByKey.end() ? 0 : it->second;
-        g.inCollection = g_collFilter.empty() || InCollection(g_collFilter, g.path);
+    auto installed = [](const std::string& path) {
+        auto ins = g_playInstalled.find(path);
+        if (ins == g_playInstalled.end()) ins = g_playInstalled.emplace(path, !CommunityItemRoot(fs::path(path)).empty()).first;
+        return ins->second;
     };
-    for (const fs::path& sc : scenes) {
-        const ExportInfo& ei = ExportInfoOf(sc);
-        if (!ei.exported) continue;   // a project or a loose scene: not playable here
-        PL::PlayGame g;
-        g.path = sc.string();
-        g.name = ei.title.empty() ? GameTitleFromPath(g.path) : ei.title;
-        auto ins = g_playInstalled.find(g.path);
-        if (ins == g_playInstalled.end()) ins = g_playInstalled.emplace(g.path, !CommunityItemRoot(sc).empty()).first;
-        g.installed = ins->second;
-        g.bytes = ei.sized ? ei.bytes : 0;
-        fillStats(g);
-        games.push_back(g);
-    }
-    for (const fs::path& wg : g_playWebGames) {
-        PL::PlayGame g;
-        g.path = wg.string(); g.web = true;
-        g.name = wg.parent_path().filename().string();
-        if (g.name.empty() || g.name == "community" || g.name == "games" || g.name == "webgames") g.name = wg.stem().string();
-        fillStats(g);
-        games.push_back(g);
-    }
-    return games;
+    auto inCollection = [](const std::string& path) { return g_collFilter.empty() || InCollection(g_collFilter, path); };
+    return okaygames::CollectLibrary(scenes, g_playWebGames, g_exportCache, okay::platform::TicksMs32(), g_history, secsByKey, installed, inCollection);
 }
 // Play one library game the way the Play page does (a web game opens in the browser).
 static void PlayLibraryGame(const okay::launcherlayout::PlayGame& g, const std::string& player) {
@@ -13541,278 +13372,13 @@ static void PlayLibraryGame(const okay::launcherlayout::PlayGame& g, const std::
     if (Launch(player, g.path)) { RecordPlayed(g.path); SavePrefs(); Toast("Playing " + g.name); }
 }
 
-// ---- Console mode (launcher/ConsoleMode.hpp): what the home screen shows, and what its buttons do, from what the launcher has ----
-// The rows are filled each frame from the Play page's library (PlayLibrary), the official game (OfficialNow), the notifications and
-// the friends list; Play, Install and Update are the same calls the desktop pages make (PlayLibraryGame, PlayOfficial, StartOfficialJob).
-
-// Enter: remember the window's place, then fullscreen on its monitor (Window::SetFullscreen: borderless, the whole monitor).
-static void EnterConsoleMode(okay::platform::Window* w) {
-    if (g_console.Active() || !w) return;
-    if (lw::IsMinimized(w)) lw::Restore(w);
-    okayconsole::WindowRect r;
-    lw::GetPos(w, &r.x, &r.y); lw::GetSize(w, &r.w, &r.h);
-    g_console.Enter(r);
-    okayconsole::ResetAnimations();
-    w->SetFullscreen(true);
-    lw::Raise(w);
-}
-// Leave: out of fullscreen, then the place and size it had.
-static void LeaveConsoleMode(okay::platform::Window* w) {
-    if (!g_console.Active()) return;
-    const okayconsole::WindowRect r = g_console.Leave();
-    if (!w) return;
-    w->SetFullscreen(false);
-    if (r.Valid()) { lw::SetSize(w, r.w, r.h); lw::SetPos(w, r.x, r.y); }
-}
-
-// The controllers' presses for console mode: the menu navigation's (D-pad / stick with repeat, A, B, LB, RB) plus Start, Y and the
-// Guide button, each once per press. Only while the launcher has the keyboard focus (a game in front keeps its pad to itself).
-static void ConsolePadFrame(const OkayUI::GamepadNav& nav, bool focused) {
-    static bool prevStart = false, prevY = false, prevGuide = false;
-    bool start = false, y = false, guide = false;
-    for (const okay::DeviceIdentity& d : okay::DeviceRegistry::Gamepads()) {
-        const okay::LivePad& l = okay::DeviceRegistry::Live(d.slot);
-        start = start || l.Down(okay::Input::PadStart);
-        y = y || l.Down(okay::Input::PadY);
-        guide = guide || l.Down(okay::Input::PadGuide);
-    }
-    okayconsole::Input in;
-    if (focused) {
-        in.up = nav.up; in.down = nav.down; in.left = nav.left; in.right = nav.right;
-        in.accept = nav.accept; in.back = nav.back; in.prevTab = nav.prevTab; in.nextTab = nav.nextTab;
-        in.menu = start && !prevStart; in.options = y && !prevY;
-    }
-    g_consoleGuide = focused && guide && !prevGuide;
-    if (g_consoleGuide && g_console.Active()) in.menu = true;   // in console mode the Guide button opens the menu
-    prevStart = start; prevY = y; prevGuide = guide;
-    g_consolePad = in;
-}
-
-// What console mode asks main() to do (it owns the window, the page and closing).
-struct ConsoleResult { bool leave = false, exit = false; int gotoTab = -1, setCat = -1; };
-
-static ConsoleResult ConsoleFrame(okay::account::AccountService& account, const std::vector<fs::path>& scenes, const std::string& player, const char* demoUser) {
-    namespace C = okayconsole;
-    namespace PL = okay::launcherlayout;
-    const char* kDot = "  \xC2\xB7  ";
-    ConsoleResult res;
-    // What each tile stands for (its art and its actions), by key.
-    struct Ref { int kind = 0; PL::PlayGame game; std::string avatar, name; };   // kind: 0 game, 1 official, 2 friend, 3 setting
-    static std::map<std::string, Ref> refs;
-    refs.clear();
-
-    // ---- The games: the official one first, then the library (Home: most recent first; Library: A to Z) ----
-    const std::vector<PL::PlayGame> games = PlayLibrary(scenes);
-    auto gameTile = [&](const PL::PlayGame& g) {
-        C::Tile t;
-        t.key = "g:" + g.path; t.title = g.name;
-        if (g.web) { t.line = "Web game"; t.about = "Opens in your browser"; t.action = C::TileAction::PlayWeb; }
-        else {
-            t.line = g.lastPlayed > 0 ? "Played " + AgoText(g.lastPlayed) : std::string("Never played");
-            const std::string pt = PL::PlaytimeText(g.seconds);
-            if (!pt.empty()) t.line += kDot + pt;
-            const ExportInfo& ei = ExportInfoOf(fs::path(g.path));
-            t.about = g.installed ? "Installed game" : "Your exported game";
-            if (!ei.version.empty()) t.about += kDot + std::string("v") + ei.version;
-            t.action = player.empty() ? C::TileAction::Working : C::TileAction::Play;
-            if (player.empty()) t.about = "The game player is missing: reinstall this version from Versions.";
-        }
-        Ref r; r.kind = 0; r.game = g; refs[t.key] = r;
-        return t;
-    };
-    std::vector<C::Tile> home, library;
-    const OfficialView ov = OfficialNow();
-    if (ov.Visible()) {
-        const og::Manifest& shown = ov.Shown();
-        C::Tile t; t.key = "official"; t.title = shown.name.empty() ? std::string("Official game") : shown.name;
-        std::string note = shown.notes.substr(0, shown.notes.find('\n'));
-        note.erase(0, std::min(note.find_first_not_of(" -*\t"), note.size()));
-        t.about = !ov.lastError.empty() && ov.job == Off_Idle ? ov.lastError : note;
-        if (ov.installing) {
-            t.action = C::TileAction::Working;
-            t.progress = ov.job == Off_Applying ? 1.0f : ov.bTot > 0 ? (float)((double)ov.bNow / (double)ov.bTot) : 0.0f;
-            t.line = ov.job == Off_Waiting ? "Downloaded: installs when you close the game"
-                   : ov.job == Off_Applying ? "Installing" : "Downloading  " + std::to_string((int)(t.progress * 100.0f)) + "%";
-        } else if (!g_offIsInstalled) {
-            t.action = C::TileAction::Install; t.line = "Official game" + std::string(kDot) + "free" + kDot + OffBytes((long long)shown.size);
-        } else if (ov.running) {
-            t.action = C::TileAction::Running; t.line = "Official game" + std::string(kDot) + "running now";
-        } else if (ov.updateReady) {
-            t.action = ov.job == Off_Idle ? C::TileAction::Update : C::TileAction::Working;
-            t.line = "Update ready: v" + ov.remote.version;
-        } else {
-            t.action = C::TileAction::Play; t.line = "Official game" + std::string(kDot) + "v" + shown.version;
-        }
-        Ref r; r.kind = 1; r.name = t.title; refs[t.key] = r;
-        home.push_back(t); library.push_back(t);
-    }
-    {
-        const std::vector<std::size_t> recent = PL::PlayOrder(games, 2, PL::PlayShelf::All, "");
-        for (std::size_t k = 0; k < recent.size() && home.size() < 12; ++k) home.push_back(gameTile(games[recent[k]]));
-        for (std::size_t i : PL::PlayOrder(games, 1, PL::PlayShelf::All, "")) library.push_back(gameTile(games[i]));
-    }
-
-    // ---- Friends (the Friends worker's list; asked for every 10 s while console mode is on) ----
-    static std::uint32_t s_friendsNext = 0;
-    if (account.IsLoggedIn()) KickFriendsList(okay::platform::TicksMs32(), s_friendsNext);
-    std::vector<okay::Friend> friends;
-    if (g_frMutex) {
-        okay::thr::LockMutex(g_frMutex);
-        for (const auto& f : g_frList) if (f.status == "accepted") friends.push_back(f);
-        okay::thr::UnlockMutex(g_frMutex);
-    }
-    std::stable_sort(friends.begin(), friends.end(), [](const okay::Friend& a, const okay::Friend& b) { return a.online && !b.online; });
-    std::vector<C::Tile> friendTiles;
-    std::vector<C::Card> homeCards;
-    for (const okay::Friend& f : friends) {
-        C::Tile t; t.key = "f:" + f.id; t.title = f.display.empty() ? f.username : f.display;
-        t.line = f.online ? (f.playing.empty() ? std::string("Online") : "Online" + std::string(kDot) + f.playing) : std::string("Offline");
-        t.about = !f.customStatus.empty() ? f.customStatus : f.bio.substr(0, f.bio.find('\n'));
-        t.action = C::TileAction::None;
-        Ref r; r.kind = 2; r.avatar = f.avatar; r.name = t.title; refs[t.key] = r;
-        friendTiles.push_back(t);
-    }
-    // ---- Home's cards: the newest notifications, then friends online ----
-    for (std::size_t i = 0; i < g_notifs.size() && homeCards.size() < 2; ++i)
-        homeCards.push_back(C::Card{"n:" + g_notifs[i].key, g_notifs[i].title, g_notifs[i].body, 0, false});
-    for (const okay::Friend& f : friends) {
-        if (!f.online || homeCards.size() >= 4) continue;
-        C::Card c; c.key = "f:" + f.id; c.kind = 1; c.online = true; c.title = f.display.empty() ? f.username : f.display;
-        c.line = f.playing.empty() ? std::string("Online") : "Playing " + f.playing;
-        homeCards.push_back(c);
-    }
-    static std::map<std::string, std::string> s_cardAvatar;
-    s_cardAvatar.clear();
-    for (const okay::Friend& f : friends) s_cardAvatar["f:" + f.id] = f.avatar;
-
-    // ---- Settings ----
-    std::vector<C::Tile> settings;
-    auto setting = [&](const char* key, const char* title, const char* about, C::TileAction a, bool on) {
-        C::Tile t; t.key = key; t.title = title; t.about = about; t.action = a; t.on = on;
-        t.line = a == C::TileAction::Toggle ? (on ? "On" : "Off") : "";
-        Ref r; r.kind = 3; refs[t.key] = r;
-        settings.push_back(t);
-    };
-    setting("set:start", "Start in console mode", "Open the launcher in console mode every time it starts.", C::TileAction::Toggle, g_consoleStart);
-    setting("set:padnav", "Controller on the desktop", "Move around the desktop pages with a controller too.", C::TileAction::Toggle, g_padNav);
-    setting("set:controllers", "Controller settings", "Test your controllers and change the button layout (opens on the desktop).", C::TileAction::Open, false);
-    setting("set:desktop", "Desktop mode", "Back to the launcher's normal window.", C::TileAction::Open, false);
-
-    g_console.SetContent(C::Section::Home, home, homeCards);
-    g_console.SetContent(C::Section::Library, library, {});
-    g_console.SetContent(C::Section::Friends, friendTiles, {});
-    g_console.SetContent(C::Section::Settings, settings, {});
-
-    // ---- Draw ----
-    C::Host host;
-    host.accent = kAccent;
-    host.uiScale = g_uiScale;
-    const okay::DeviceIdentity active = okay::DeviceRegistry::Active();
-    host.padActive = active.kind == okay::DeviceKind::Gamepad;
-    host.padStyle = active.style;
-    host.userName = demoUser ? std::string(demoUser) : account.IsLoggedIn() ? account.CurrentSession().username : std::string();
-    {
-        const std::time_t now = std::time(nullptr);
-        char hm[16] = "";
-        if (const std::tm* lt = std::localtime(&now)) std::strftime(hm, sizeof(hm), "%H:%M", lt);
-        host.clock = hm;
-    }
-    host.drawArt = [](ImDrawList* dl, const C::Tile& t, ImVec2 a, ImVec2 b, float rounding, bool background) {
-        auto it = refs.find(t.key);
-        const int kind = it == refs.end() ? 3 : it->second.kind;
-        if (kind == 0) { DrawGameArt(dl, it->second.game.web ? std::string() : it->second.game.path, t.title, a, b, rounding); return; }
-        if (kind == 1) {
-            const std::string cover = OfficialCoverPath();
-            if (okay::ui2d::Tex tex = cover.empty() ? nullptr : GameCover(cover, std::max(b.x - a.x, b.y - a.y))) DrawCoverFill(dl, tex, a, b, rounding);
-            else DrawCoverPlaceholder(dl, t.title, a, b, rounding);
-            return;
-        }
-        if (kind == 2) {
-            if (okay::ui2d::Tex tex = AvatarTexture(it->second.avatar, std::max(b.x - a.x, b.y - a.y))) DrawCoverFill(dl, tex, a, b, rounding);
-            else DrawCoverPlaceholder(dl, t.title, a, b, rounding);
-            return;
-        }
-        // A setting: an accent tile with a drawn mark (the pad for the controller ones, a window for Desktop mode).
-        dl->AddRectFilled(a, b, ImGui::GetColorU32(okaytheme::Mix(kAccent, okaytheme::kDeep, background ? 0.78f : 0.55f)), rounding);
-        if (background) return;
-        const ImVec2 c((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
-        const float sz = std::min(b.x - a.x, b.y - a.y) * 0.46f;
-        if (t.key == "set:desktop") {
-            const ImU32 ink = okaytheme::OnColorU32(0.92f);
-            const float th = std::max(2.0f, sz * 0.06f);
-            dl->AddRect(ImVec2(c.x - sz * 0.5f, c.y - sz * 0.36f), ImVec2(c.x + sz * 0.5f, c.y + sz * 0.26f), ink, sz * 0.06f, 0, th);
-            dl->AddLine(ImVec2(c.x, c.y + sz * 0.26f), ImVec2(c.x, c.y + sz * 0.40f), ink, th);
-            dl->AddLine(ImVec2(c.x - sz * 0.22f, c.y + sz * 0.40f), ImVec2(c.x + sz * 0.22f, c.y + sz * 0.40f), ink, th);
-        } else DrawGamepadIcon(dl, c, sz, okaytheme::OnColorU32(0.92f));
-    };
-    if (okay::ui2d::Tex at = AvatarTexture(g_myAvatarSlot ? *g_myAvatarSlot : std::string(), 96.0f))   // else the drawing shows the initial on a disc
-        host.drawProfile = [at](ImDrawList* dl, ImVec2 c, float d) {
-            dl->AddImageRounded((ImTextureID)(intptr_t)at, ImVec2(c.x - d * 0.5f, c.y - d * 0.5f), ImVec2(c.x + d * 0.5f, c.y + d * 0.5f), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, d * 0.5f);
-        };
-    host.drawCardPicture = [](ImDrawList* dl, const C::Card& card, ImVec2 c, float d) {
-        auto it = s_cardAvatar.find(card.key);
-        if (it == s_cardAvatar.end()) return false;
-        okay::ui2d::Tex at = AvatarTexture(it->second, d);
-        if (!at) return false;
-        dl->AddImageRounded((ImTextureID)(intptr_t)at, ImVec2(c.x - d * 0.5f, c.y - d * 0.5f), ImVec2(c.x + d * 0.5f, c.y + d * 0.5f), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, d * 0.5f);
-        return true;
-    };
-    const C::Command cmd = C::Draw(g_console, host, g_consolePad);
-
-    // ---- What was asked ----
-    const std::vector<C::Tile>& tiles = g_console.Tiles(g_console.CurrentSection());
-    const C::Tile* tile = cmd.tile >= 0 && cmd.tile < (int)tiles.size() ? &tiles[(std::size_t)cmd.tile] : nullptr;
-    const Ref* ref = nullptr;
-    if (tile) { auto it = refs.find(tile->key); if (it != refs.end()) ref = &it->second; }
-    switch (cmd.cmd) {
-        case C::Cmd::Primary:
-            if (!tile || !ref) break;
-            if (ref->kind == 0) PlayLibraryGame(ref->game, player);
-            else if (ref->kind == 1) {
-                if (tile->action == C::TileAction::Install || tile->action == C::TileAction::Update) StartOfficialJob(true, true);
-                else if (tile->action == C::TileAction::Play) PlayOfficial();
-            } else if (ref->kind == 3) {
-                if (tile->key == "set:start") { g_consoleStart = !g_consoleStart; SavePrefs(); }
-                else if (tile->key == "set:padnav") { g_padNav = !g_padNav; SavePrefs(); }
-                else if (tile->key == "set:controllers") { res.leave = true; res.gotoTab = 4; res.setCat = 11; }
-                else if (tile->key == "set:desktop") res.leave = true;
-            }
-            break;
-        case C::Cmd::OpenOptions: {
-            if (!tile || !ref) break;
-            std::vector<C::Option> opts;
-            if (ref->kind == 0) {
-                opts.push_back({ref->game.web ? "Play in browser" : "Play", 1, ref->game.web || !player.empty()});
-                opts.push_back({ref->game.favorite ? "Remove from favourites" : "Add to favourites", 2, true});
-                opts.push_back({"Open folder", 3, true});
-                opts.push_back({"Show on the Play page", 4, true});
-            } else if (ref->kind == 1) {
-                opts.push_back({"Check for updates", 10, ov.job == Off_Idle});
-                if (g_offIsInstalled) opts.push_back({"Open folder", 11, true});
-                opts.push_back({"Show on the Play page", 4, true});
-            }
-            g_console.ShowOptions(cmd.tile, opts);
-            break;
-        }
-        case C::Cmd::Option:
-            if (!tile || !ref) break;
-            if (cmd.option == 1) PlayLibraryGame(ref->game, player);
-            else if (cmd.option == 2) { ToggleFavorite(ref->game.path); SavePrefs(); }
-            else if (cmd.option == 3) OpenExternal((ref->game.web ? fs::path(ref->game.path).parent_path() : ExportInfoOf(fs::path(ref->game.path)).root).string());
-            else if (cmd.option == 4) { res.leave = true; res.gotoTab = 1; }
-            else if (cmd.option == 10) StartOfficialJob(false, true);
-            else if (cmd.option == 11) OpenExternal(OfficialDir().string());
-            break;
-        case C::Cmd::Card: {
-            const std::vector<C::Card>& cards = g_console.Cards(g_console.CurrentSection());
-            if (cmd.card >= 0 && cmd.card < (int)cards.size()) { res.leave = true; res.gotoTab = cards[(std::size_t)cmd.card].kind == 1 ? 6 : 16; }   // Friends / Notifications
-            break;
-        }
-        case C::Cmd::Leave: res.leave = true; break;
-        case C::Cmd::Exit: res.exit = true; break;
-        default: break;
-    }
-    return res;
+// Start OkayConsole (console/main.cpp), the program beside this one, and step aside (minimised) while it runs.
+static void StartOkayConsole(okay::platform::Window* w) {
+    const std::string exe = FindExe({"OkayConsole.exe", "OkayConsole"});
+    if (exe.empty()) { Toast("OkayConsole is missing: reinstall this version from Versions.", 2); return; }
+    if (!Launch(exe)) { Toast("Couldn't start OkayConsole", 2); return; }
+    Toast("Starting OkayConsole", 1);
+    lw::Minimize(w);
 }
 
 int main(int argc, char** argv) {
@@ -13994,20 +13560,7 @@ int main(int argc, char** argv) {
     // the launcher (account_server.txt / account_apikey.txt). With nothing
     // configured, a local on-device account works for development.
     namespace acct = okay::account;
-    auto trimEol = [](std::string& s) {
-        while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' '))
-            s.pop_back();
-    };
-    auto fromEnvOrFile = [&](const char* env, const char* file) {
-        std::string v;
-        if (const char* e = std::getenv(env)) v = e;
-        if (v.empty()) {
-            std::ifstream f(fs::path(g_exeDir) / file);
-            if (f) std::getline(f, v);
-        }
-        trimEol(v);
-        return v;
-    };
+    auto fromEnvOrFile = [&](const char* env, const char* file) { return okayaccountsetup::FromEnvOrFile(fs::path(g_exeDir), env, file); };   // shared/AccountSetup.hpp (OkayConsole reads the same)
     std::string serverUrl = fromEnvOrFile("OKAY_ACCOUNT_SERVER", "account_server.txt");
     std::string apiKey    = fromEnvOrFile("OKAY_ACCOUNT_API_KEY", "account_apikey.txt");
     // Fall back to values baked into the build. Ignore an empty or junk server
@@ -14143,7 +13696,7 @@ int main(int argc, char** argv) {
     g_pads.OpenAll();   // controllers already plugged in (Settings > Controllers; GamepadAdded / GamepadRemoved keep it current)
     std::uint64_t lastEventCounter = okay::platform::PerfCounter();   // when the last event of any kind arrived
     okay::SettledPicture settledPicture;                               // has the launcher's picture stopped changing?
-    if (launchArgs.console || g_consoleStart) EnterConsoleMode(window);   // `--console`, or Settings > Controllers "Start in console mode"
+    if (launchArgs.console || g_consoleStart) StartOkayConsole(window);   // `--console`, or Settings > Controllers "Start OkayConsole with the launcher"
     okay::StartupMark("[startup] launcher", "main loop starts");
     while (running) {
         okay::thr::AtomicSet(&g_programsRunning, AnyProgramRunning() ? 1 : 0);   // every frame, minimized or not (the update worker reads it before swapping files)
@@ -14534,12 +14087,17 @@ int main(int argc, char** argv) {
             g_pads.Watch();
             std::string padToast;
             while (okaycontrollers::NextToast(padToast)) ControllerToast(padToast);
-            OkayUI::SetGamepadNavEnabled(g_padNav && !g_console.Active());   // console mode reads the pad itself (ConsolePadFrame)
+            OkayUI::SetGamepadNavEnabled(g_padNav);
             const OkayUI::GamepadNavHeld held = okaycontrollers::HeldFromPads();
             const OkayUI::GamepadNav nav = g_padNavRepeat.Step(held, (double)okay::platform::TicksMs() / 1000.0);
-            if (g_padNav && !g_console.Active()) OkayUI::SubmitGamepadNav(nav);
-            ConsolePadFrame(nav, lw::HasInputFocus(window));
-            if (g_consoleGuide && !g_console.Active()) EnterConsoleMode(window);   // the Guide / Home button turns console mode on
+            if (g_padNav) OkayUI::SubmitGamepadNav(nav);
+            {   // The Guide / Home button starts OkayConsole (only while the launcher has the focus: a game in front keeps its pad).
+                static bool s_guideWas = false;
+                bool guide = false;
+                for (const okay::DeviceIdentity& d : okay::DeviceRegistry::Gamepads()) guide = guide || okay::DeviceRegistry::Live(d.slot).Down(okay::Input::PadGuide);
+                if (guide && !s_guideWas && lw::HasInputFocus(window)) StartOkayConsole(window);
+                s_guideWas = guide;
+            }
             if (held.up || held.down || held.left || held.right || held.accept || held.back || held.prevTab || held.nextTab)
                 lastEventCounter = okay::platform::PerfCounter();   // a held button keeps the full frame rate (repeats, the live test view)
         }
@@ -14924,15 +14482,6 @@ int main(int argc, char** argv) {
         PumpTokenRefresh(account);
         if (tab == 11 && g_myRank == 0) tab = 0;   // lost the role
 
-        if (g_console.Active()) {   // ---- Console mode (launcher/ConsoleMode.hpp): the fullscreen home screen in place of the pages ----
-            const ConsoleResult cr = ConsoleFrame(account, scenes, player, std::getenv("OKAY_UI_DEMO_USER"));
-            if (cr.leave) {
-                LeaveConsoleMode(window);
-                if (cr.gotoTab >= 0) { tab = cr.gotoTab; g_lastTab = cr.gotoTab; ClosePublicProfile(); }
-                if (cr.setCat >= 0) g_setCatJump = cr.setCat;
-            }
-            if (cr.exit) quitLauncher();
-        } else {   // ---- the desktop pages (the block runs to the end of the "##launcher" window; not indented, to keep the history readable) ----
         ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(vp->WorkPos);
         ImGui::SetNextWindowSize(vp->WorkSize);
@@ -15162,8 +14711,8 @@ int main(int argc, char** argv) {
         if (navRow("##navbrowser", "Browser", kIcoGlobe, tab == kBrowserTab && !g_pfOpen, 0, 0)) { tab = kBrowserTab; ClosePublicProfile(); }
         if (navRow("##navver", "Versions", kIcoRefresh, tab == 15 && !g_pfOpen, okayversionsui::InstallRunning() ? 1 : 0, navAccent)) { tab = 15; ClosePublicProfile(); }
         if (navRow("##navcli", "Command line", kIcoTerminal, tab == 17 && !g_pfOpen, 0, 0)) { tab = 17; ClosePublicProfile(); }
-        if (navRow("##navconsole", "Console mode", kIcoGamepad, false, 0, 0)) EnterConsoleMode(window);   // fullscreen, for a controller
-        if (!g_navCollapsed && ImGui::IsItemHovered()) ImGui::SetTooltip("Fullscreen home screen for playing with a controller (Esc or the menu goes back)");
+        if (navRow("##navconsole", "Console mode", kIcoGamepad, false, 0, 0)) StartOkayConsole(window);   // OkayConsole: fullscreen, for a controller
+        if (!g_navCollapsed && ImGui::IsItemHovered()) ImGui::SetTooltip("Start OkayConsole: the fullscreen home screen for playing with a controller");
         // The Script Editor and Visual Script are programs of their own: these rows start them (shown only when installed).
         for (const okaylcli::FoundProgram& p : CommandLineHost().programs) {
             const int ico = p.label == "Script Editor" ? kIcoCode : p.label == "Visual Script" ? kIcoNodes : -1;
@@ -18224,14 +17773,14 @@ int main(int argc, char** argv) {
                             "D-pad or left stick: move.  A (Cross on PlayStation, B on Nintendo pads: the bottom button): select.  "
                             "The right button: back.  LB / RB: switch category. Prompts on this page follow the device you used last."))
                         SavePrefs();
-                    {   // Console mode (launcher/ConsoleMode.hpp): a fullscreen home screen for the controller; on at start when this is on.
+                    {   // OkayConsole (console/): the fullscreen home screen for a controller; started with the launcher when this is on.
                         ImGui::Dummy(ImVec2(0, UiPx(6.0f)));
                         if (ToggleSwitch("##consolestart", &g_consoleStart)) SavePrefs();
                         ImGui::SameLine();
-                        ImGui::TextUnformatted("Start in console mode");
+                        ImGui::TextUnformatted("Start OkayConsole with the launcher");
                         ImGui::SameLine(0, UiPx(16.0f));
-                        if (ImGui::Button("Open console mode now", ImVec2(FitButtonW("Open console mode now", UiPx(180.0f)), 0))) EnterConsoleMode(window);
-                        ImGui::TextDisabled("Fullscreen, made for a controller. The Guide / Home button or --console opens it too; Esc or its menu goes back.");
+                        if (ImGui::Button("Start OkayConsole now", ImVec2(FitButtonW("Start OkayConsole now", UiPx(180.0f)), 0))) StartOkayConsole(window);
+                        ImGui::TextDisabled("Fullscreen, made for a controller. The Guide / Home button or --console starts it too; its menu returns to the desktop.");
                     }
                     cardEnd();
                 } else
@@ -23160,7 +22709,6 @@ int main(int argc, char** argv) {
 
         ImGui::EndChild();
         ImGui::End();
-        }   // the desktop pages (console mode draws instead while it is on)
         focusSearch = false;   // Ctrl+F is consumed the frame it's pressed
         if (TakePanelShortcut()) { g_navCollapsed = !g_navCollapsed; SavePrefs(); }   // Ctrl+B no page took: the launcher sidebar
 
@@ -23233,8 +22781,7 @@ int main(int argc, char** argv) {
 
     if (okay::MemoryReportWanted()) okay::EmitMemoryReport("[memory] launcher at exit");   // before anything is freed
     if (!g_staySignedIn) accountPtr->Logout();   // "Stay signed in" was unticked: the next start asks again
-    // Remember the window size for next launch (out of console mode first: its size, not the fullscreen one).
-    LeaveConsoleMode(window);
+    // Remember the window size for next launch.
     ChatHostSaveGeometry();
     { int w = 0, h = 0; lw::GetSize(window, &w, &h);
       if (w > 0 && h > 0) { g_winW = w; g_winH = h; SavePrefs(); } }

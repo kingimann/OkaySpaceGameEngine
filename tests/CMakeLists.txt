@@ -4570,12 +4570,21 @@ if(TARGET okay_ui)
     target_compile_definitions(test_launcher_page_layout PRIVATE OKAY_LAYOUT_REAL_FONT=1)
 endif()
 add_test(NAME launcher_page_layout COMMAND test_launcher_page_layout)
-# The launcher's console mode (launcher/ConsoleMode.hpp): focus, sections, A / B / Start / Y, entering and leaving fullscreen, and the
-# layout at 1280 x 720, 1920 x 1080 and 3840 x 2160 (UI scale 1 and 1.5). The model only: std, no ImGui.
-add_executable(test_launcher_console_mode test_launcher_console_mode.cpp)
-target_include_directories(test_launcher_console_mode PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
-target_compile_features(test_launcher_console_mode PRIVATE cxx_std_17)
-add_test(NAME launcher_console_mode COMMAND test_launcher_console_mode)
+# OkayConsole's home screen (console/src/Home.hpp): focus, sections, A / B / Start / Y / X / View, the Settings page, and the layout
+# at 1280 x 720, 1920 x 1080 and 3840 x 2160 (UI scale 1 and 1.5, text size 1 and 1.3). The model only: std, no ImGui.
+add_executable(test_okayconsole_home test_okayconsole_home.cpp)
+target_include_directories(test_okayconsole_home PRIVATE ${CMAKE_SOURCE_DIR}/console/src ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_features(test_okayconsole_home PRIVATE cxx_std_17)
+add_test(NAME okayconsole_home COMMAND test_okayconsole_home)
+# The game library the launcher and OkayConsole share (shared/GameLibrary.cpp): scanning, export info, the history's launcher.cfg
+# keys, playtime and the library list, on a temporary folder.
+if(TARGET okay::engine)
+    add_executable(test_game_library test_game_library.cpp ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp)
+    target_include_directories(test_game_library PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/engine/include)
+    target_link_libraries(test_game_library PRIVATE okay::engine)
+    target_compile_features(test_game_library PRIVATE cxx_std_17)
+    add_test(NAME game_library COMMAND test_game_library)
+endif()
 # The launcher's themes (shared/OkayTheme.hpp): text contrast in every theme, the themes differ, and no hard-coded colour in
 # launcher/ (it reads the sources). Needs only imgui.h: OkayUI's, as in the launcher.
 if(TARGET okay_ui)

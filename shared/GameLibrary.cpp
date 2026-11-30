@@ -1,0 +1,212 @@
+// The game library (GameLibrary.hpp). Moved out of launcher/main.cpp (FindScenes, FindWebGames, ExportInfoOf, ExportBytes,
+// GameTitleFromPath, CommunityItemRoot, the history's launcher.cfg keys, LoadPlaytime and the Play page's list) so the launcher
+// and OkayConsole share one copy. Our own code.
+#include "GameLibrary.hpp"
+#include "okay/Core/BuildPipeline.hpp"   // okay::buildpipe::ManifestVersionNear: an export's version
+
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <sstream>
+
+namespace okaygames {
+
+std::string GameTitleFromPath(const std::string& path) {
+    fs::path p(path);
+    std::string stem = p.stem().string(), low = stem;
+    for (auto& c : low) c = (char)std::tolower((unsigned char)c);
+    if ((low == "main" || low == "scene" || low == "game" || low == "index" || low == "start") && p.has_parent_path()) {
+        stem = p.parent_path().filename().string();
+        // An exported game keeps its scene in Data/ or <Game>_Data/ (editor/BuildGame.cpp): the game is the folder above.
+        if (stem == "Data" && p.parent_path().has_parent_path()) stem = p.parent_path().parent_path().filename().string();
+        else if (stem.size() > 5 && stem.compare(stem.size() - 5, 5, "_Data") == 0) stem.resize(stem.size() - 5);
+    }
+    return stem.empty() ? std::string("Game") : stem;
+}
+
+// The folders overlap (the program's folder holds the other three), so each file is listed once (LibraryScan.hpp).
+std::vector<fs::path> FindScenes(const fs::path& base, const std::vector<std::string>& libraryDirs,
+                                 const std::function<bool(const fs::directory_entry&)>& skipDir) {
+    std::vector<fs::path> roots = {base, base / "games", base / "Projects", base / "community"};   // installed / shared community content
+    for (const auto& d : libraryDirs) roots.push_back(fs::path(d));   // the person's own library folders
+    return okaylib::FindScenesUnder(roots, skipDir);
+}
+
+std::vector<fs::path> FindWebGames(const fs::path& base, const std::vector<std::string>& libraryDirs,
+                                   const std::function<bool(const fs::directory_entry&)>& skipDir) {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    auto scan = [&](const fs::path& dir) {
+        if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return;
+        for (auto it = fs::recursive_directory_iterator(dir, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (skipDir && skipDir(*it)) { it.disable_recursion_pending(); continue; }
+            if (!it->is_regular_file(ec)) continue;
+            std::string ext;
+            for (char c : it->path().extension().string()) ext += (char)std::tolower((unsigned char)c);
+            if (ext != ".html" && ext != ".htm") continue;
+            std::string stem;
+            for (char c : it->path().stem().string()) stem += (char)std::tolower((unsigned char)c);
+            // Prefer index.html per folder; a loose single .html also counts.
+            if (stem == "index") out.push_back(it->path());
+            else {
+                // Only include a non-index .html if its folder has no index.html.
+                std::error_code iec;
+                if (!fs::exists(it->path().parent_path() / "index.html", iec) &&
+                    !fs::exists(it->path().parent_path() / "index.htm", iec))
+                    out.push_back(it->path());
+            }
+        }
+    };
+    scan(base / "games");
+    scan(base / "community");
+    scan(base / "Projects");
+    scan(base / "webgames");
+    for (const auto& d : libraryDirs) scan(fs::path(d));
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+fs::path CommunityItemRoot(const fs::path& communityDir, const fs::path& scenePath) {
+    std::error_code ec;
+    fs::path comm = fs::weakly_canonical(communityDir, ec);
+    fs::path p = fs::weakly_canonical(scenePath, ec);
+    fs::path acc;
+    for (auto it = p.begin(); it != p.end(); ++it) {
+        acc /= *it;
+        if (fs::weakly_canonical(acc, ec) == comm) {
+            ++it;
+            if (it != p.end()) return acc / *it;   // community/<item>
+            break;
+        }
+    }
+    return {};
+}
+
+ExportInfo& ExportCache::Of(const fs::path& scene, std::uint32_t nowMs) {
+    ExportInfo& e = m_[scene.string()];
+    if (e.checkedAt != 0 && nowMs - e.checkedAt < 10000) return e;
+    e.checkedAt = nowMs ? nowMs : 1;
+    e.root = okaylib::ExportedGameRoot(scene);
+    e.exported = !e.root.empty();
+    e.title.clear();
+    if (e.exported) {
+        std::ifstream cf(scene.parent_path() / "game.okayconfig", std::ios::binary);   // a packed (encrypted) config just has no title= line
+        std::string line;
+        for (int n = 0; n < 200 && std::getline(cf, line); ++n)
+            if (line.rfind("title=", 0) == 0) { e.title = line.substr(6); while (!e.title.empty() && (e.title.back() == '\r' || e.title.back() == ' ')) e.title.pop_back(); break; }
+        if (e.title.empty()) e.title = e.root.filename().string();
+        if (e.version.empty()) e.version = okay::buildpipe::ManifestVersionNear("", scene.string());
+    }
+    return e;
+}
+
+unsigned long long ExportCache::Bytes(const fs::path& scene, std::uint32_t nowMs) {
+    ExportInfo& e = Of(scene, nowMs);
+    if (e.sized || !e.exported) return e.bytes;
+    std::error_code ec;
+    int n = 0;
+    for (auto f = fs::recursive_directory_iterator(e.root, ec); !ec && f != fs::recursive_directory_iterator() && n < 20000; f.increment(ec), ++n) {
+        std::error_code fe;
+        if (f->is_regular_file(fe)) e.bytes += f->file_size(fe);
+    }
+    e.sized = true;
+    return e.bytes;
+}
+
+bool ApplyHistoryPref(const std::string& k, const std::string& v, History& h) {
+    if (k == "fav") { if (!v.empty()) h.favorites.push_back(v); return true; }
+    if (k == "recent") { if (!v.empty()) h.recent.push_back(v); return true; }
+    if (k == "libdir") { if (!v.empty()) h.libraryDirs.push_back(v); return true; }
+    if (k == "stat") {
+        // stat=<count>|<lastunix>|<path>  (path may itself contain '|')
+        auto a = v.find('|'), b = (a == std::string::npos) ? a : v.find('|', a + 1);
+        if (a != std::string::npos && b != std::string::npos) {
+            PlayStat st; std::string path = v.substr(b + 1);
+            try { st.count = std::stoi(v.substr(0, a)); } catch (...) {}
+            try { st.last = std::stol(v.substr(a + 1, b - a - 1)); } catch (...) {}
+            if (!path.empty()) h.stats[path] = st;
+        }
+        return true;
+    }
+    return false;
+}
+
+History ReadHistory(const fs::path& launcherCfg) {
+    History h;
+    std::ifstream f(launcherCfg);
+    std::string line;
+    while (std::getline(f, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        ApplyHistoryPref(line.substr(0, eq), line.substr(eq + 1), h);
+    }
+    return h;
+}
+
+bool IsFavorite(const History& h, const std::string& p) { return std::find(h.favorites.begin(), h.favorites.end(), p) != h.favorites.end(); }
+std::size_t RecentRank(const History& h, const std::string& p) {
+    auto it = std::find(h.recent.begin(), h.recent.end(), p);
+    return it == h.recent.end() ? (std::size_t)1e9 : (std::size_t)(it - h.recent.begin());
+}
+
+std::string PlaytimeLabel(std::string s) {
+    for (char& c : s) if (c == '|' || c == '\n' || c == '\r') c = '/';
+    return s.substr(0, 120);
+}
+
+std::map<std::string, long> ReadPlaytimeSeconds(const fs::path& file) {
+    std::map<std::string, long> out;
+    std::ifstream f(file);
+    std::string line;
+    while (std::getline(f, line)) {
+        std::vector<std::string> parts; std::stringstream ss(line); std::string t;
+        while (std::getline(ss, t, '|')) parts.push_back(t);
+        if (parts.size() < 3 || parts[0].empty()) continue;
+        out[parts[0]] = std::atol(parts[2].c_str());
+    }
+    return out;
+}
+
+std::vector<okay::launcherlayout::PlayGame> CollectLibrary(const std::vector<fs::path>& scenes, const std::vector<fs::path>& webGames,
+                                                            ExportCache& exports, std::uint32_t nowMs, const History& history,
+                                                            const std::map<std::string, long>& playtimeSeconds,
+                                                            const std::function<bool(const std::string&)>& installed,
+                                                            const std::function<bool(const std::string&)>& inCollection) {
+    namespace PL = okay::launcherlayout;
+    std::vector<PL::PlayGame> games;
+    auto fillStats = [&](PL::PlayGame& g) {
+        g.favorite = IsFavorite(history, g.path);
+        const std::size_t rr = RecentRank(history, g.path);
+        g.recentRank = rr < history.recent.size() ? rr : PL::kPlayNotRecent;
+        auto st = history.stats.find(g.path);
+        g.plays = st == history.stats.end() ? 0 : st->second.count;
+        g.lastPlayed = st == history.stats.end() ? 0 : st->second.last;
+        auto it = playtimeSeconds.find(PlaytimeLabel("game:" + GameTitleFromPath(g.path)));   // the launcher's SpawnTracked key
+        g.seconds = it == playtimeSeconds.end() ? 0 : it->second;
+        g.inCollection = !inCollection || inCollection(g.path);
+    };
+    for (const fs::path& sc : scenes) {
+        const ExportInfo& ei = exports.Of(sc, nowMs);
+        if (!ei.exported) continue;   // a project or a loose scene: not playable here
+        PL::PlayGame g;
+        g.path = sc.string();
+        g.name = ei.title.empty() ? GameTitleFromPath(g.path) : ei.title;
+        g.installed = installed && installed(g.path);
+        g.bytes = ei.sized ? ei.bytes : 0;
+        fillStats(g);
+        games.push_back(g);
+    }
+    for (const fs::path& wg : webGames) {
+        PL::PlayGame g;
+        g.path = wg.string(); g.web = true;
+        g.name = wg.parent_path().filename().string();
+        if (g.name.empty() || g.name == "community" || g.name == "games" || g.name == "webgames") g.name = wg.stem().string();
+        fillStats(g);
+        games.push_back(g);
+    }
+    return games;
+}
+
+}  // namespace okaygames

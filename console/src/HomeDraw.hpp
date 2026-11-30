@@ -1,14 +1,14 @@
 #pragma once
-// Console mode's drawing (ConsoleMode.cpp) over its model (ConsoleMode.hpp): the whole window, drawn with OkayUI through Dear
-// ImGui's names, with the pictures and words the launcher hands over in a Host. Read ConsoleMode.hpp first.
+// OkayConsole's home screen drawn (HomeDraw.cpp) over its model (Home.hpp): the whole window, drawn with OkayUI through Dear
+// ImGui's names, with the pictures and words console/main.cpp hands over in a Host. Read Home.hpp first.
 #include "imgui.h"   // OkayUI's (okayui/probe)
-#include "ConsoleMode.hpp"
+#include "Home.hpp"
 #include "okay/Input/DeviceModel.hpp"   // okay::GlyphStyle (the button pictures of the connected pad's family)
 
 #include <functional>
 #include <string>
 
-namespace okayconsole {
+namespace okay::console {
 
 struct Host {
     /// A tile's picture filling a..b (the cover art, else the launcher's own placeholder art; a friend's picture; a setting's icon).
@@ -22,6 +22,9 @@ struct Host {
     std::string clock;       ///< "14:05"
     ImVec4 accent;           ///< the launcher's accent colour (Settings > Appearance)
     float uiScale = 1.0f;
+    float textScale = 1.0f;  ///< Settings > Display > Text size
+    std::string libraryNote; ///< the Library's order and filter in words ("Recently played  ·  All games")
+    int unread = 0;          ///< notifications not read yet (a pill in the top bar)
     bool padActive = false;  ///< a controller was used last: hints show its buttons, else the keyboard's keys
     okay::GlyphStyle padStyle = okay::GlyphStyle::Generic;
 };
@@ -32,4 +35,4 @@ Command Draw(Model& m, const Host& host, const Input& pad);
 /// Forget the animations (the next Draw starts settled: no slide, no fade).
 void ResetAnimations();
 
-}  // namespace okayconsole
+}  // namespace okay::console

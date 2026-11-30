@@ -23,7 +23,6 @@ set(OKAY_LAUNCHER_SOURCES main.cpp
     VersionsInstall.cpp   # ...installing (through OkayInstaller's core), keeping, removing and pruning editor versions (no UI; tested by launcher_versions)
     VersionsNet.cpp       # the cancellable download behind it (NativeFetch: WinHTTP / our own client)
     VersionsUI.cpp        # the page itself
-    ConsoleMode.cpp       # console mode: the fullscreen, controller-first home screen (its model is ConsoleMode.hpp; tested by launcher_console_mode)
     InstallVerify.cpp     # "Verify files": check every installed file against the release's list, repair the bad ones (no UI; tested by install_verify)
     VerifyFilesJob.cpp    # ...run on a worker thread with the real download and the release zip
     CommandLine.cpp       # the Command line page's rules: words, Tab completion, history, running okay (no ImGui; tested by launcher_cli)
@@ -33,6 +32,8 @@ set(OKAY_LAUNCHER_SOURCES main.cpp
     ${CMAKE_SOURCE_DIR}/tools/okay-cli/CommandInput.cpp   # okay's typed-line rules: words, Tab completion, history, output lines (shared with the editor's panel)
     ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp        # okay's one place that starts a program (no shell)
     ${CMAKE_SOURCE_DIR}/shared/BrowserHost.cpp                        # the Browser page's fetches and images (shared with browser/)
+    ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp                        # the game library, play history and playtime (shared with OkayConsole)
+    ${CMAKE_SOURCE_DIR}/shared/CoverArt.cpp                           # cover places, the crop, the no-cover art, NameColor (shared with OkayConsole)
     ${CMAKE_SOURCE_DIR}/shared/FileDialog.cpp                         # file picker (chat attachments): system dialogs or the built-in browser
     ${CMAKE_SOURCE_DIR}/shared/FileDialogUI.cpp
     ${CMAKE_SOURCE_DIR}/engine/src/Net/ServerQuery.cpp                # server browser queries (+ LAN scan)

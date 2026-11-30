@@ -335,6 +335,7 @@ endif()
 # ---- Self-updating launcher ------------------------------------------
 if(OKAY_BUILD_LAUNCHER)
     add_subdirectory(launcher)
+    add_subdirectory(console)   # OkayConsole: the fullscreen, controller-first home for a TV, shipped beside the launcher
     if(OKAY_AC_TRUSTED_KEYS AND TARGET okayspace-launcher)
         target_compile_definitions(okayspace-launcher PRIVATE OKAY_AC_TRUSTED_KEYS="${OKAY_AC_TRUSTED_KEYS}")
     endif()

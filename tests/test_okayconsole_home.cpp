@@ -1,14 +1,15 @@
-// Console mode of the launcher (launcher/ConsoleMode.hpp): the model with no UI. Focus moves (clamped in rows, wrapping in
-// the sections and menus), LB / RB switch sections, A / B / Start / Y do what they say, the focus follows a game when the
-// list changes, entering and leaving give back the window's place and size, and the layout at 1280 x 720, 1920 x 1080 and
-// 3840 x 2160 (UI scale 1 and 1.5) keeps everything on the screen with no text on top of other text.
+// OkayConsole's home screen (console/src/Home.hpp): the model with no UI. Focus moves (clamped in rows, wrapping in the
+// sections and menus), LB / RB switch sections, A / B / Start / Y / X / View do what they say, the Settings page's two columns,
+// the focus follows a game when the list changes, entering and leaving give back the window's place and size, and the layout
+// at 1280 x 720, 1920 x 1080 and 3840 x 2160 (UI scale 1 and 1.5, text size 1 and 1.3) keeps everything on the screen with no
+// text on top of other text.
 #include "test_framework.hpp"
-#include "ConsoleMode.hpp"
+#include "Home.hpp"
 
 #include <string>
 #include <vector>
 
-namespace C = okayconsole;
+namespace C = okay::console;
 namespace L = okay::launcherlayout;
 
 namespace {
@@ -31,7 +32,7 @@ C::Input Press(const char* what) {
     C::Input in; const std::string w = what;
     in.up = w == "up"; in.down = w == "down"; in.left = w == "left"; in.right = w == "right";
     in.accept = w == "a"; in.back = w == "b"; in.prevTab = w == "lb"; in.nextTab = w == "rb";
-    in.menu = w == "start"; in.options = w == "y"; in.escape = w == "esc";
+    in.menu = w == "start"; in.options = w == "y"; in.escape = w == "esc"; in.sort = w == "x"; in.filter = w == "view";
     return in;
 }
 // A stand-in for the font: every character is 0.52 of the pixel size wide.
@@ -43,7 +44,6 @@ C::Model Ready() {
     m.Enter(r);
     m.SetContent(C::Section::Home, Games(5), News(3));
     m.SetContent(C::Section::Library, Games(8), {});
-    m.SetContent(C::Section::Friends, {}, {});
     return m;
 }
 
@@ -93,7 +93,7 @@ void TestFocusMoves() {
     m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Tiles && m.TileIndex() == 3);   // each section remembers its game
     // A section with no games and no cards: down from the tabs stays on the tabs.
     m.Step(Press("up")); m.Step(Press("right")); m.Step(Press("right"));
-    CHECK(m.CurrentSection() == C::Section::Friends);
+    CHECK(m.CurrentSection() == C::Section::Store && C::SectionIsPlaceholder(C::Section::Store));
     m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Tabs);
     CHECK(m.FocusedTile() == nullptr);
 }
@@ -102,11 +102,13 @@ void TestSections() {
     C::Model m = Ready();
     CHECK(m.Step(Press("rb")).cmd == C::Cmd::Section && m.CurrentSection() == C::Section::Library);
     m.Step(Press("right")); m.Step(Press("right")); CHECK(m.TileIndex() == 2);
-    m.Step(Press("rb")); CHECK(m.CurrentSection() == C::Section::Friends);
-    CHECK(m.CurrentRow() == C::Row::Tabs);   // nothing to focus there: the tab keeps it
-    m.Step(Press("rb")); m.Step(Press("rb")); CHECK(m.CurrentSection() == C::Section::Home);   // wraps
+    m.Step(Press("rb")); CHECK(m.CurrentSection() == C::Section::Store);
+    CHECK(m.CurrentRow() == C::Row::Tabs);   // nothing to focus there (a stage 2 page): the tab keeps it
+    m.Step(Press("rb")); m.Step(Press("rb")); m.Step(Press("rb")); CHECK(m.CurrentSection() == C::Section::Settings);
+    m.Step(Press("rb")); CHECK(m.CurrentSection() == C::Section::Home);   // wraps
     m.Step(Press("lb")); CHECK(m.CurrentSection() == C::Section::Settings);
-    m.Step(Press("lb")); m.Step(Press("lb")); CHECK(m.CurrentSection() == C::Section::Library && m.TileIndex() == 2);
+    for (int i = 0; i < 4; ++i) m.Step(Press("lb"));
+    CHECK(m.CurrentSection() == C::Section::Library && m.TileIndex() == 2);
 }
 
 void TestButtons() {
@@ -153,17 +155,15 @@ void TestMenuAndOptions() {
     m.Step(Press("start")); m.Step(Press("down"));
     CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Settings);
     CHECK(m.Step(Press("a")).cmd == C::Cmd::Section && m.CurrentSection() == C::Section::Settings && m.CurrentOverlay() == C::Overlay::None);
-    // Desktop mode: Leave.
-    m.Step(Press("start")); m.Step(Press("down")); m.Step(Press("down"));
-    CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Desktop);
-    CHECK(m.Step(Press("a")).cmd == C::Cmd::Leave);
-    // Exit.
+    // Return to desktop: Leave (the last item; up from the first wraps to it).
     m.Step(Press("start")); m.Step(Press("up"));
-    CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Exit);
-    CHECK(m.Step(Press("a")).cmd == C::Cmd::Exit);
-    // Escape: closes what is open, else leaves console mode.
+    CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Desktop);
+    CHECK(std::string(C::MenuLabel(C::MenuItem::Desktop)) == "Return to desktop");
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::Leave);
+    // Escape: closes what is open, else opens the menu (Return to desktop is one press away, never one key away).
     m.Step(Press("start")); CHECK(m.Step(Press("esc")).cmd == C::Cmd::Moved && m.CurrentOverlay() == C::Overlay::None);
-    CHECK(m.Step(Press("esc")).cmd == C::Cmd::Leave);
+    CHECK(m.Step(Press("esc")).cmd == C::Cmd::Moved && m.CurrentOverlay() == C::Overlay::Menu);
+    m.Step(Press("b"));
     // Y: the focused game's options; the host fills them, A picks one, a greyed one does nothing.
     m.SetContent(C::Section::Home, Games(3), {});
     m.FocusSection(C::Section::Home); m.FocusTile(2);
@@ -225,14 +225,15 @@ bool NoneOverlap(const std::vector<L::Rect>& v) {
 void TestLayout() {
     const float sizes[3][2] = {{1280, 720}, {1920, 1080}, {3840, 2160}};
     for (const auto& sz : sizes) {
+      for (float ts : {1.0f, 1.3f}) {
         for (float ui : {1.0f, 1.5f}) {
             for (int nGames : {0, 1, 4, 30}) {
                 C::LayoutIn in;
-                in.w = sz[0]; in.h = sz[1]; in.uiScale = ui;
-                in.tabNames = {"Home", "Library", "Friends", "Settings"};
+                in.w = sz[0]; in.h = sz[1]; in.uiScale = ui; in.textScale = ts;
+                in.tabNames = {"Home", "Library", "Store", "Friends", "Messages", "Settings"};
                 in.tileCount = nGames; in.focus = nGames > 0 ? nGames / 2 : -1;
                 in.cardCount = 3;
-                in.userName = "a_rather_long_player_name_here"; in.clock = "12:45";
+                in.userName = "a_rather_long_player_name_here"; in.clock = "12:45"; in.badge = "12 new";
                 in.title = "A very long game title that goes on and on and on and does not stop anywhere soon at all";
                 in.line = "Played 2 hours ago  -  3 h 20 min"; in.about = "What the game is about, in one line, which can be long too and is cut to fit.";
                 in.primaryLabel = "Update"; in.cardsLabel = "News and friends";
@@ -250,7 +251,8 @@ void TestLayout() {
                 CHECK(lo.cards.size() >= 1);
                 // Text on text: tabs, name, clock; title, line, about; buttons; the cards' label; the hints.
                 std::vector<L::Rect> text = lo.tabs;
-                text.push_back(lo.name); text.push_back(lo.avatar); text.push_back(lo.clock);
+                text.push_back(lo.name); text.push_back(lo.avatar); text.push_back(lo.clock); text.push_back(lo.badge);
+                CHECK(L::Inside(lo.badge, screen) && lo.badge.w > 0);
                 CHECK(NoneOverlap(text));
                 CHECK(NoneOverlap({lo.tilesRow, lo.title, lo.line, lo.about, lo.primary, lo.cardsLabel, lo.hints}));
                 CHECK(NoneOverlap({lo.title, lo.line, lo.about, lo.options}));
@@ -276,8 +278,23 @@ void TestLayout() {
                 const std::vector<L::Rect> rows = C::OverlayRows(lo, (int)C::MenuItem::Count);
                 CHECK(NoneOverlap(rows));
                 for (const L::Rect& r : rows) CHECK(L::Inside(r, panel));
+                CHECK(C::OverlayTextPx(lo) > lo.s.bodyPx);
+                // The Settings page: inside the area between the top bar and the hints, the two columns apart.
+                const C::SettingsLayout sl = C::ComputeSettings(lo, 7, 4);
+                CHECK(sl.cats.size() >= 6 && sl.rows.size() == 4);
+                CHECK(L::Inside(sl.area, screen) && sl.area.y >= lo.topBar.B() && sl.area.B() <= lo.hints.y);
+                for (const L::Rect& r : sl.cats) CHECK(L::Inside(r, sl.area));
+                for (const L::Rect& r : sl.rows) CHECK(L::Inside(r, sl.area));
+                std::vector<L::Rect> both = sl.cats; both.insert(both.end(), sl.rows.begin(), sl.rows.end());
+                CHECK(NoneOverlap(both));
             }
         }
+      }
+    }
+    // A bigger text size gives bigger words.
+    {
+        C::LayoutIn a; a.tabNames = {"Home"}; C::LayoutIn b = a; b.textScale = 1.3f;
+        CHECK(C::ComputeLayout(b, Measure).s.bodyPx > C::ComputeLayout(a, Measure).s.bodyPx);
     }
     // Bigger screens give bigger tiles; the UI scale makes them bigger again where there is room.
     C::LayoutIn a; a.w = 1280; a.h = 720; a.tileCount = 3; a.focus = 0; a.tabNames = {"Home"};
@@ -295,10 +312,51 @@ void TestLayout() {
     CHECK(C::ComputeLayout(r, Measure, far).scrollTarget <= far);
 }
 
+void TestSettings() {
+    C::Model m = Ready();
+    m.SetSettings({{"Display", {{"ui", "UI scale", "100%", true}, {"text", "Text size", "Normal", true}}},
+                   {"Controllers", {{"pads", "Connected", "1", false}}},
+                   {"Power", {}}});
+    m.Step(Press("lb"));
+    CHECK(m.CurrentSection() == C::Section::Settings && m.CurrentRow() == C::Row::Tiles);
+    CHECK(m.SettingsColumn() == 0 && m.SettingsCategory() == 0);
+    m.Step(Press("down")); CHECK(m.SettingsCategory() == 1);
+    m.Step(Press("down")); m.Step(Press("down")); CHECK(m.SettingsCategory() == 2);   // clamped
+    m.Step(Press("right")); CHECK(m.SettingsColumn() == 0);                         // Power has no rows yet
+    m.Step(Press("up")); m.Step(Press("up")); CHECK(m.SettingsCategory() == 0);
+    m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Tabs);                     // up from the top: the tabs
+    m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Tiles && m.SettingsCategory() == 0);
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::Moved && m.SettingsColumn() == 1 && m.SettingsRow() == 0);   // A: into the rows
+    m.Step(Press("down"));
+    C::Command c = m.Step(Press("a"));
+    CHECK(c.cmd == C::Cmd::Setting && c.setting == "text");
+    m.Step(Press("left")); CHECK(m.SettingsColumn() == 0);
+    m.Step(Press("down")); m.Step(Press("right")); CHECK(m.SettingsColumn() == 1);
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::None);                                   // a row you cannot change
+    m.Step(Press("b")); CHECK(m.SettingsColumn() == 0);
+    CHECK(m.Step(Press("b")).cmd == C::Cmd::Section && m.CurrentSection() == C::Section::Home);
+    // Fewer rows after a change: the focus stays inside.
+    m.FocusSettingsCategory(0); m.FocusSettingsRow(1);
+    m.SetSettings({{"Display", {{"ui", "UI scale", "125%", true}}}});
+    CHECK(m.SettingsRow() == 0);
+    // The menu's Settings goes to the categories.
+    m.Step(Press("start")); m.Step(Press("down")); m.Step(Press("a"));
+    CHECK(m.CurrentSection() == C::Section::Settings && m.SettingsColumn() == 0);
+}
+
+void TestLibrary() {
+    C::Model m = Ready();
+    CHECK(m.Step(Press("x")).cmd == C::Cmd::None);   // X and View only mean something in the Library
+    m.Step(Press("rb"));
+    CHECK(m.Step(Press("x")).cmd == C::Cmd::Sort);
+    CHECK(m.Step(Press("view")).cmd == C::Cmd::Filter);
+    m.Step(Press("up")); CHECK(m.Step(Press("x")).cmd == C::Cmd::None);   // not on the tabs
+}
+
 }  // namespace
 
 int main() {
-    RUN_SUITE("launcher console mode: model and layout");
+    RUN_SUITE("OkayConsole home: model and layout");
     TestEnterLeave();
     TestFocusMoves();
     TestSections();
@@ -306,5 +364,7 @@ int main() {
     TestMenuAndOptions();
     TestContentChanges();
     TestLayout();
+    TestSettings();
+    TestLibrary();
     TEST_MAIN_RESULT();
 }

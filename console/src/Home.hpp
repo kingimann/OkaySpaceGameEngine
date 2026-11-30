@@ -1,20 +1,20 @@
 #pragma once
-// Console mode of the launcher (owner, 2026-11-30: "a console mode for our launcher so when users want to play with controller
-// they can easily navigate and control", fullscreen, laid out like a games-console home screen). This file is the model, with no
-// UI: the sections and their rows, where the focus is, what each button does, the window place to give back on the way out, and
-// where every piece goes on a screen of any size. tests/test_launcher_console_mode.cpp checks it headless. The drawing is
-// ConsoleMode.cpp; launcher/main.cpp fills the rows from what it already has (the Play page's library and its Play / Install /
-// Update, the official game, notifications, friends) and runs the commands this model returns.
+// OkayConsole's home screen (console/, its own program: the fullscreen, controller-first home for a TV; owner 2026-11-30). This file
+// is the model, with no UI: the sections and their rows, where the focus is, what each button does, the Settings page's categories
+// and rows, and where every piece goes on a screen of any size. tests/test_okayconsole_home.cpp checks it headless. The drawing is
+// HomeDraw.cpp; console/main.cpp fills the rows from the shared game library (shared/GameLibrary.hpp, the launcher's own code)
+// and runs the commands this model returns. (It began as the launcher's in-window "console mode" the same day.)
 //
 // The screen, top to bottom: a top bar (section tabs on the left; the signed-in name, picture and clock on the right), a row of
 // game tiles (the focused one bigger, with a ring), the focused game's title, a line about it and a big Play button with an
-// options button beside it, a row of smaller cards (news, friends), and a strip of button hints. Behind it all, the focused game's
-// art fills the screen, darkened. Our own design and wording, written from plain box-layout arithmetic; no artwork, names or
-// measurements taken from any console's interface.
+// options button beside it, a row of smaller cards, and a strip of button hints. Behind it all, the focused game's art fills the
+// screen, darkened. Settings is its own page: categories on the left, big rows with their values on the right. Our own design and
+// wording, written from plain box-layout arithmetic; no artwork, names or measurements taken from any console's interface.
 //
 // The pad: D-pad / left stick move the focus (rows clamp at their ends, the tabs and menus wrap), A selects, B goes back, LB / RB
-// switch sections, Start opens the menu (Resume, Settings, Desktop mode, Exit), Y opens the focused game's options. The keyboard:
-// arrows, Enter, Backspace, Tab / Shift+Tab, and Escape (closes what is open, else leaves console mode).
+// switch sections, Start (or Guide) opens the menu (Back to Home, Settings, Return to desktop), Y opens the focused game's options,
+// X changes the Library's order and View its filter. The keyboard: arrows, Enter, Backspace, Tab / Shift+Tab, Escape (closes what
+// is open, else opens the menu).
 #include "PageLayout.hpp"   // Rect, Overlaps, Inside (pure maths, no ImGui)
 
 #include <algorithm>
@@ -24,17 +24,21 @@
 #include <utility>
 #include <vector>
 
-namespace okayconsole {
+namespace okay::console {
 namespace L = okay::launcherlayout;
 
 // ---- What is on the screen -------------------------------------------------------------------------------------------
 
-enum class Section : int { Home, Library, Friends, Settings, Count };
+enum class Section : int { Home, Library, Store, Friends, Messages, Settings, Count };
+/// Store, Friends and Messages are stage 2 (the launcher's data code moves into the shared library first): their pages say so.
+inline bool SectionIsPlaceholder(Section s) { return s == Section::Store || s == Section::Friends || s == Section::Messages; }
 inline const char* SectionName(Section s) {
     switch (s) {
         case Section::Home: return "Home";
         case Section::Library: return "Library";
+        case Section::Store: return "Store";
         case Section::Friends: return "Friends";
+        case Section::Messages: return "Messages";
         case Section::Settings: return "Settings";
         default: return "";
     }
@@ -50,7 +54,7 @@ inline const char* ActionLabel(TileAction a, bool on = false) {
         case TileAction::Install: return "Install";
         case TileAction::Update: return "Update";
         case TileAction::Running: return "Running";
-        case TileAction::Working: return "Please wait";
+        case TileAction::Working: return "Installing";
         case TileAction::Open: return "Open";
         case TileAction::Toggle: return on ? "Turn off" : "Turn on";
         default: return "";
@@ -75,14 +79,13 @@ struct Option { std::string label; int id = 0; bool enabled = true; };
 
 enum class Row : int { Tabs, Tiles, Actions, Cards };
 enum class Overlay : int { None, Menu, Options };
-enum class MenuItem : int { Resume, Settings, Desktop, Exit, Count };
+enum class MenuItem : int { Resume, Settings, Desktop, Count };
 inline MenuItem MenuItemAt(int i) { return (i >= 0 && i < (int)MenuItem::Count) ? (MenuItem)i : MenuItem::Resume; }
 inline const char* MenuLabel(MenuItem m) {
     switch (m) {
-        case MenuItem::Resume: return "Back to the home screen";
+        case MenuItem::Resume: return "Back to Home";
         case MenuItem::Settings: return "Settings";
-        case MenuItem::Desktop: return "Desktop mode";
-        case MenuItem::Exit: return "Exit OkaySpace";
+        case MenuItem::Desktop: return "Return to desktop";
         default: return "";
     }
 }
@@ -92,12 +95,22 @@ struct Input {
     bool up = false, down = false, left = false, right = false;
     bool accept = false, back = false, prevTab = false, nextTab = false;
     bool menu = false, options = false, escape = false;
-    bool Any() const { return up || down || left || right || accept || back || prevTab || nextTab || menu || options || escape; }
+    bool sort = false, filter = false;   ///< X and View: the Library's order and filter
+    bool Any() const { return up || down || left || right || accept || back || prevTab || nextTab || menu || options || escape || sort || filter; }
 };
 
 /// What the host should do after a press. Moved / Section only say the picture changed.
-enum class Cmd : int { None, Moved, Section, Primary, OpenOptions, Option, Card, Leave, Exit };
-struct Command { Cmd cmd = Cmd::None; int tile = -1, option = -1, card = -1; };
+enum class Cmd : int { None, Moved, Section, Primary, OpenOptions, Option, Card, Leave, Sort, Filter, Setting };
+struct Command {
+    Cmd cmd = Cmd::None; int tile = -1, option = -1, card = -1;
+    std::string setting;   ///< Cmd::Setting: the row's key
+    Command() = default;
+    explicit Command(Cmd c, int t = -1, int o = -1, int k = -1) : cmd(c), tile(t), option(o), card(k) {}
+};
+
+/// One row of the Settings page: its words, its value on the right ("125%", "On"), and whether A changes it.
+struct SettingRow { std::string key, label, value; bool enabled = true; };
+struct SettingCategory { std::string name; std::vector<SettingRow> rows; };
 
 /// The launcher window's place and size before console mode made it fullscreen.
 struct WindowRect { int x = 0, y = 0, w = 0, h = 0; bool Valid() const { return w > 0 && h > 0; } };
@@ -141,6 +154,23 @@ public:
             if (autoRow_ && HasTiles()) { row_ = Row::Tiles; autoRow_ = false; }   // the games arrived after the focus had to wait on the tabs
             FixRow();
         }
+    }
+    /// The Settings page's categories and rows. The focus stays on the same category and row by position.
+    void SetSettings(std::vector<SettingCategory> cats) {
+        settings_ = std::move(cats);
+        setCat_ = settings_.empty() ? 0 : std::clamp(setCat_, 0, (int)settings_.size() - 1);
+        const int n = settings_.empty() ? 0 : (int)settings_[(std::size_t)setCat_].rows.size();
+        setRow_ = n ? std::clamp(setRow_, 0, n - 1) : 0;
+        if (setCol_ == 1 && n == 0) setCol_ = 0;
+    }
+    const std::vector<SettingCategory>& Settings() const { return settings_; }
+    int SettingsColumn() const { return setCol_; }   ///< 0 the categories, 1 the rows
+    int SettingsCategory() const { return setCat_; }
+    int SettingsRow() const { return setRow_; }
+    void FocusSettingsCategory(int i) { if (i >= 0 && i < (int)settings_.size()) { section_ = Section::Settings; row_ = Row::Tiles; setCat_ = i; setCol_ = 0; setRow_ = 0; } }
+    void FocusSettingsRow(int i) {
+        if (settings_.empty() || i < 0 || i >= (int)settings_[(std::size_t)setCat_].rows.size()) return;
+        section_ = Section::Settings; row_ = Row::Tiles; setCol_ = 1; setRow_ = i;
     }
     const std::vector<Tile>& Tiles(Section s) const { return tiles_[(int)s]; }
     const std::vector<Card>& Cards(Section s) const { return cards_[(int)s]; }
@@ -191,13 +221,15 @@ public:
     Command Step(const Input& in) {
         if (!in.Any()) return {};
         if (overlay_ != Overlay::None) return StepOverlay(in);
-        if (in.escape) return Command{Cmd::Leave};
+        if (in.escape) { OpenMenu(); return Command{Cmd::Moved}; }   // Escape opens the menu (Return to desktop is in it)
         if (in.menu) { OpenMenu(); return Command{Cmd::Moved}; }
         if (in.prevTab || in.nextTab) { StepSection(in.nextTab ? 1 : -1); return Command{Cmd::Section}; }
         if (in.options) {
             if (FocusedTile() && (row_ == Row::Tiles || row_ == Row::Actions)) return Command{Cmd::OpenOptions, TileIndex()};
             return {};
         }
+        if (section_ == Section::Library && row_ != Row::Tabs && (in.sort || in.filter)) return Command{in.sort ? Cmd::Sort : Cmd::Filter};
+        if (section_ == Section::Settings && row_ != Row::Tabs) return StepSettings(in);
         if (in.accept) return Activate();
         if (in.back) return Back();
         const int dx = in.left ? -1 : in.right ? 1 : 0, dy = in.up ? -1 : in.down ? 1 : 0;
@@ -208,10 +240,11 @@ public:
     /// What A does on the current focus (also a mouse click after Focus*).
     Command Activate() {
         if (overlay_ != Overlay::None) return StepOverlay(Accept());
+        if (section_ == Section::Settings && row_ != Row::Tabs) return StepSettings(Accept());
         const Tile* t = FocusedTile();
         switch (row_) {
             case Row::Tabs:
-                if (t) { row_ = Row::Tiles; return Command{Cmd::Moved}; }
+                if (t || (section_ == Section::Settings && !settings_.empty())) { row_ = Row::Tiles; return Command{Cmd::Moved}; }
                 return {};
             case Row::Tiles: return t && ActionPressable(t->action) ? Command{Cmd::Primary, TileIndex()} : Command{};
             case Row::Actions:
@@ -227,7 +260,7 @@ private:
     static constexpr int kSections = (int)Section::Count;
     static Input Accept() { Input i; i.accept = true; return i; }
     int OverlayCount() const { return overlay_ == Overlay::Menu ? (int)MenuItem::Count : (int)options_.size(); }
-    bool HasTiles() const { return !tiles_[(int)section_].empty(); }
+    bool HasTiles() const { return section_ == Section::Settings ? !settings_.empty() : !tiles_[(int)section_].empty(); }
     bool HasCards() const { return !cards_[(int)section_].empty(); }
     bool HasActions() const { return FocusedTile() && FocusedTile()->action != TileAction::None; }   // a tile with no buttons (a friend) has no button row
     void SetTile(int i) {
@@ -286,6 +319,33 @@ private:
         }
         return {};
     }
+    // The Settings page: up / down in the column, right (or A) from a category into its rows, left (or B) back to the
+    // categories, B from the categories back to Home; up from the top goes to the tabs. A on a row asks to change it.
+    Command StepSettings(const Input& in) {
+        const int nCat = (int)settings_.size();
+        const int nRow = nCat ? (int)settings_[(std::size_t)setCat_].rows.size() : 0;
+        if (in.up || in.down) {
+            int& at = setCol_ == 0 ? setCat_ : setRow_;
+            const int n = setCol_ == 0 ? nCat : nRow, to = at + (in.down ? 1 : -1);
+            if (to < 0) { row_ = Row::Tabs; return Command{Cmd::Moved}; }
+            if (to >= n) return {};
+            at = to;
+            if (setCol_ == 0) setRow_ = 0;
+            return Command{Cmd::Moved};
+        }
+        if ((in.right || (in.accept && setCol_ == 0)) && setCol_ == 0) {
+            if (nRow == 0) return {};
+            setCol_ = 1; setRow_ = 0; return Command{Cmd::Moved};
+        }
+        if ((in.left || in.back) && setCol_ == 1) { setCol_ = 0; return Command{Cmd::Moved}; }
+        if (in.back) { section_ = Section::Home; row_ = Row::Tiles; FixRow(); return Command{Cmd::Section}; }
+        if (in.accept && setCol_ == 1 && setRow_ < nRow) {
+            const SettingRow& r = settings_[(std::size_t)setCat_].rows[(std::size_t)setRow_];
+            if (!r.enabled) return {};
+            Command c{Cmd::Setting}; c.setting = r.key; return c;
+        }
+        return {};
+    }
     // B: back to the tiles, then to the first tile, then to Home. Never out of console mode (that is the menu, or Escape).
     Command Back() {
         if (row_ != Row::Tiles && HasTiles()) { row_ = Row::Tiles; return Command{Cmd::Moved}; }
@@ -305,9 +365,8 @@ private:
             CloseOverlay();
             switch (m) {
                 case MenuItem::Resume: return Command{Cmd::Moved};
-                case MenuItem::Settings: section_ = Section::Settings; row_ = Row::Tiles; FixRow(); return Command{Cmd::Section};
+                case MenuItem::Settings: section_ = Section::Settings; row_ = Row::Tiles; setCol_ = 0; FixRow(); return Command{Cmd::Section};
                 case MenuItem::Desktop: return Command{Cmd::Leave};
-                case MenuItem::Exit: return Command{Cmd::Exit};
                 default: return {};
             }
         }
@@ -322,7 +381,7 @@ private:
     WindowRect saved_;
     Section section_ = Section::Home;
     Row row_ = Row::Tiles;
-    int tile_[kSections] = {0, 0, 0, 0};
+    int tile_[kSections] = {0, 0, 0, 0, 0, 0};
     std::string tileKey_[kSections];
     int action_ = 0, card_ = 0;
     std::vector<Tile> tiles_[kSections];
@@ -331,7 +390,9 @@ private:
     int overlayIndex_ = 0;
     std::vector<Option> options_;
     int optionsTile_ = -1;
-    bool autoRow_ = false;   ///< the focus is on the tabs / cards only because the section had no tiles (it goes to them when they come)
+    bool autoRow_ = false;
+    std::vector<SettingCategory> settings_;
+    int setCol_ = 0, setCat_ = 0, setRow_ = 0;   ///< the focus is on the tabs / cards only because the section had no tiles (it goes to them when they come)
 };
 
 // ---- Where things go --------------------------------------------------------------------------------------------------
@@ -357,9 +418,13 @@ inline float StackUnits() {
     const float hints = 28 + 48 + 24;
     return top + row + hero + cards + hints;
 }
-inline Sizes SizesFor(float w, float h, float uiScale) {
+/// `textScale` (Settings > Display > Text size) makes the words bigger (1, 1.15, 1.3); the stack still fits.
+inline Sizes SizesFor(float w, float h, float uiScale, float textScale = 1.0f) {
+    textScale = std::clamp(textScale, 0.8f, 1.6f);
     float u = std::min(w / 1920.0f, h / 1080.0f) * std::max(0.5f, uiScale);
-    u = std::min(u, h / StackUnits());          // the UI scale never pushes the stack off the screen
+    const Sizes base;
+    const float textExtra = (textScale - 1.0f) * 1.25f * (base.titlePx + base.smallPx * 2 + base.bodyPx);   // the taller text lines
+    u = std::min(u, h / (StackUnits() + textExtra));   // the UI scale never pushes the stack off the screen
     u = std::min(u, w / 1100.0f);               // nor the top bar off its width
     u = std::max(u, 0.25f);
     Sizes s;
@@ -368,23 +433,25 @@ inline Sizes SizesFor(float w, float h, float uiScale) {
     for (float* v : {&s.margin, &s.tabPx, &s.titlePx, &s.bodyPx, &s.smallPx, &s.hintPx, &s.tileW, &s.tileH, &s.tileFocusW, &s.tileFocusH,
                      &s.tileGap, &s.ring, &s.cardW, &s.cardH, &s.cardGap, &s.buttonH, &s.avatar, &s.rounding}) k(*v);
     s.ring = std::max(2.0f, s.ring);
+    for (float* v : {&s.tabPx, &s.titlePx, &s.bodyPx, &s.smallPx, &s.hintPx}) *v = std::round(*v * textScale);
     return s;
 }
 
 struct LayoutIn {
-    float w = 1920, h = 1080, uiScale = 1.0f;
+    float w = 1920, h = 1080, uiScale = 1.0f, textScale = 1.0f;
     std::vector<std::string> tabNames;
     int tileCount = 0, focus = -1;
     std::vector<float> grow;   ///< per tile 0..1 (how far it has grown toward the focused size); empty = the focused one at 1
     int cardCount = 0;
     std::string userName, clock;
+    std::string badge;   ///< the notifications pill left of the name ("3 new"); "" = none
     std::string title, line, about, primaryLabel, cardsLabel;
     std::vector<float> hintWidths;   ///< each hint's width (glyph and words), placed from the right
 };
 struct Layout {
     Sizes s;
     float scroll = 0.0f, scrollTarget = 0.0f;
-    L::Rect screen, topBar, name, avatar, clock;
+    L::Rect screen, topBar, name, avatar, clock, badge;
     std::vector<L::Rect> tabs;
     L::Rect tilesRow;
     std::vector<L::Rect> tiles;      ///< every tile, scrolled (some may be off the screen; draw only those on it)
@@ -398,7 +465,7 @@ struct Layout {
 /// Where every piece goes. `scroll` is how far the tile row is scrolled now (the drawing eases it toward scrollTarget).
 inline Layout ComputeLayout(const LayoutIn& in, const Measure& measure, float scroll = 0.0f) {
     Layout lo;
-    const Sizes s = SizesFor(in.w, in.h, in.uiScale);
+    const Sizes s = SizesFor(in.w, in.h, in.uiScale, in.textScale);
     lo.s = s;
     const float u = s.u, W = in.w, H = in.h, M = s.margin;
     lo.screen = {0, 0, W, H};
@@ -419,9 +486,14 @@ inline Layout ComputeLayout(const LayoutIn& in, const Measure& measure, float sc
     const float clockW = fitW(in.clock, s.bodyPx, 200 * u);
     lo.clock = {W - M - clockW, barMid - textH(s.bodyPx) * 0.5f, clockW, textH(s.bodyPx)};
     lo.avatar = {lo.clock.x - std::round(28 * u) - s.avatar, barMid - s.avatar * 0.5f, s.avatar, s.avatar};
-    const float nameRoom = std::max(0.0f, lo.avatar.x - std::round(16 * u) - (tabsR + std::round(32 * u)));
+    const float badgeW = in.badge.empty() ? 0.0f : std::ceil(measure(in.badge, s.smallPx)) + std::round(28 * u), badgeGap = in.badge.empty() ? 0.0f : std::round(20 * u);
+    const float nameRoom = std::max(0.0f, lo.avatar.x - std::round(16 * u) - badgeW - badgeGap - (tabsR + std::round(32 * u)));
     const float nameW = fitW(in.userName, s.bodyPx, std::min(nameRoom, 360 * u));
     lo.name = {lo.avatar.x - std::round(16 * u) - nameW, barMid - textH(s.bodyPx) * 0.5f, nameW, textH(s.bodyPx)};
+    if (badgeW > 0.0f) {
+        const float bh = textH(s.smallPx) + std::round(8 * u);
+        lo.badge = {lo.name.x - badgeGap - badgeW, barMid - bh * 0.5f, badgeW, bh};
+    }
 
     // The tiles: the focused one grows toward tileFocus size, all centred on the row's middle line.
     lo.tilesRow = {0, lo.topBar.B() + std::round(40 * u), W, s.tileFocusH + 2 * s.ring};
@@ -496,6 +568,24 @@ inline Layout ComputeLayout(const LayoutIn& in, const Measure& measure, float sc
     return lo;
 }
 
+/// The Settings page: a column of categories on the left and the chosen category's rows on the right, between the top bar and
+/// the hints.
+struct SettingsLayout { L::Rect area; std::vector<L::Rect> cats, rows; float valueX = 0; };
+inline SettingsLayout ComputeSettings(const Layout& lo, int nCats, int nRows) {
+    SettingsLayout sl;
+    const float u = lo.s.u, M = lo.s.margin;
+    sl.area = {M, lo.tilesRow.y, lo.screen.w - 2 * M, lo.hints.y - std::round(24 * u) - lo.tilesRow.y};
+    const float catW = std::min(std::round(440 * u), sl.area.w * 0.36f), gap = std::round(40 * u);
+    const float catH = std::round(lo.s.bodyPx * 2.3f), rowH = std::round(lo.s.bodyPx * 2.9f), step = std::round(8 * u);
+    float y = sl.area.y;
+    for (int i = 0; i < nCats && y + catH <= sl.area.B(); ++i) { sl.cats.push_back({sl.area.x, y, catW, catH}); y += catH + step; }
+    const float rx = sl.area.x + catW + gap, rw = sl.area.R() - rx;
+    y = sl.area.y;
+    for (int i = 0; i < nRows && y + rowH <= sl.area.B(); ++i) { sl.rows.push_back({rx, y, rw, rowH}); y += rowH + step; }
+    sl.valueX = rx + rw * 0.62f;
+    return sl;
+}
+
 /// The menu / options panel: a full-height sheet on the right.
 inline L::Rect OverlayPanel(const Layout& lo) {
     const float w = std::min(lo.screen.w - 2 * lo.s.margin, std::round(620 * lo.s.u));
@@ -507,10 +597,14 @@ inline L::Rect OverlayHeader(const Layout& lo) {
     const float pad = std::round(48 * lo.s.u);
     return {p.x + pad, std::round(64 * lo.s.u), p.w - 2 * pad, std::ceil(lo.s.titlePx * 0.8f * 1.25f)};
 }
+/// The menu's words are a size up from the body text (read from a couch).
+inline float OverlayTextPx(const Layout& lo) { return std::round(lo.s.bodyPx * 1.2f); }
+inline float OverlayRowH(const Layout& lo) { return std::max(std::round(84 * lo.s.u), std::round(OverlayTextPx(lo) * 2.4f));
+}
 /// Its rows (as many as fit under the header).
 inline std::vector<L::Rect> OverlayRows(const Layout& lo, int n) {
     const L::Rect p = OverlayPanel(lo), hd = OverlayHeader(lo);
-    const float pad = std::round(32 * lo.s.u), rowH = std::round(76 * lo.s.u), gap = std::round(8 * lo.s.u);
+    const float pad = std::round(32 * lo.s.u), rowH = OverlayRowH(lo), gap = std::round(8 * lo.s.u);
     std::vector<L::Rect> rows;
     float y = hd.B() + std::round(32 * lo.s.u);
     for (int i = 0; i < n; ++i) {
@@ -521,4 +615,4 @@ inline std::vector<L::Rect> OverlayRows(const Layout& lo, int n) {
     return rows;
 }
 
-}  // namespace okayconsole
+}  // namespace okay::console

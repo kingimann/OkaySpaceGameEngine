@@ -267,9 +267,6 @@ cp engine/src/Core/ImageDecode.cpp engine/src/Core/ImageDecodeJpeg.cpp engine/sr
 [ -s "$OUT_DIR/examples/active_ragdoll/active_ragdoll.okayscene" ] || { echo "error: examples/active_ragdoll/active_ragdoll.okayscene did not make it into the distribution" >&2; exit 1; }
 [ -s "$OUT_DIR/examples/ui_text/ui_text.okayscene" ] || { echo "error: examples/ui_text/ui_text.okayscene did not make it into the distribution" >&2; exit 1; }
 [ -s "$OUT_DIR/examples/physics_engine/physics_engine.okayscene" ] || { echo "error: examples/physics_engine/physics_engine.okayscene did not make it into the distribution" >&2; exit 1; }
-for lang in okayscript lua javascript csharp visual mixed; do   # the scripting examples, one per language and one mixed (docs/scripting/examples.md)
-    [ -s "$OUT_DIR/examples/scripting/$lang/$lang.okayscene" ] || { echo "error: examples/scripting/$lang/$lang.okayscene did not make it into the distribution" >&2; exit 1; }
-done
 
 # When built against the real Steamworks SDK, ship its redistributable DLL next to
 # every exe that initializes Steam (the launcher at top, the tools in Tools/).

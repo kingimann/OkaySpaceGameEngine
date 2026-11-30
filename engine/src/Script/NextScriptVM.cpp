@@ -3,6 +3,7 @@
 #include "ScriptInternal.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Scene/GameObject.hpp"
+#include "okay/Core/Time.hpp"
 #include <cmath>
 #include <set>
 
@@ -19,11 +20,12 @@ struct NextScriptVM::Impl {
 void NextScriptVM::ForgetSceneStatics(const Scene* scene) { script::ForgetSceneStatics(scene); }
 
 NextScriptVM::NextScriptVM() : m_impl(std::make_unique<Impl>()) {}
+NextScriptVM::NextScriptVM(CSharpTag) : m_impl(std::make_unique<Impl>()), m_language("csharp"), m_csharp(true) {}
 NextScriptVM::~NextScriptVM() = default;
 
 std::vector<std::string> NextScriptVM::BuiltinNames() const {
     std::set<std::string> names;
-    for (const ApiType& t : EngineApi::Get().types) {
+    for (const ApiType& t : (m_csharp ? EngineApi::CSharp() : EngineApi::Get()).types) {
         names.insert(t.name);
         for (auto& p : t.props) names.insert(p.name);
         for (auto& p : t.staticProps) names.insert(p.name);
@@ -32,6 +34,13 @@ std::vector<std::string> NextScriptVM::BuiltinNames() const {
     }
     for (const auto& l : LifecycleMethods()) names.insert(l.name);
     for (const char* n : {"gameObject", "transform", "enabled", "GetComponent", "Destroy", "Behaviour"}) names.insert(n);
+    if (m_csharp) {
+        for (const auto& l : CSharpEventMethods()) names.insert(l.name);
+        for (const char* n : {"MonoBehaviour", "StartCoroutine", "StopCoroutine", "StopAllCoroutines", "IEnumerator", "Coroutine",
+                              "WaitForSeconds", "WaitForSecondsRealtime", "WaitUntil", "WaitWhile", "WaitForEndOfFrame",
+                              "WaitForFixedUpdate", "KeyCode", "print", "Collider", "Collision", "Collider2D", "Collision2D"})
+            names.insert(n);
+    }
     return {names.begin(), names.end()};
 }
 
@@ -39,12 +48,12 @@ namespace {
 std::string FirstError(const Program& p) {
     for (const auto& d : p.diags)
         if (d.severity == 0) return "line " + std::to_string(d.line) + ": " + d.message;
-    return "the script has no class extending Behaviour";
+    return p.CSharp() ? "the script has no class extending MonoBehaviour" : "the script has no class extending Behaviour";
 }
 } // namespace
 
 bool NextScriptVM::Load(const std::string& source, std::string* error) {
-    auto prog = Compile(source);
+    auto prog = Compile(source, m_csharp ? Dialect::CSharp : Dialect::OkayScript);
     if (!prog->ok()) {
         if (error) *error = FirstError(*prog);
         m_impl->prog.reset();
@@ -65,14 +74,14 @@ bool NextScriptVM::Load(const std::string& source, std::string* error) {
 }
 
 bool NextScriptVM::Validate(const std::string& source, std::string* error) {
-    auto prog = Compile(source);
+    auto prog = Compile(source, m_csharp ? Dialect::CSharp : Dialect::OkayScript);
     if (prog->ok()) return true;
     if (error) *error = FirstError(*prog);
     return false;
 }
 
 std::vector<ScriptDiagnostic> NextScriptVM::ValidateAll(const std::string& source) {
-    return Compile(source)->diags;
+    return Compile(source, m_csharp ? Dialect::CSharp : Dialect::OkayScript)->diags;
 }
 
 void NextScriptVM::Bind(ScriptHost* host) {
@@ -103,7 +112,9 @@ bool NextScriptVM::RunMethod(const std::string& name) {
         c.deltaTime = m_host->deltaTime;
     }
     try {
-        m_impl->inst->Call(idx, {});
+        Value r = m_impl->inst->Call(idx, {});
+        // C#: IEnumerator Start() (or another handler written as a coroutine) runs as a coroutine
+        if (m_csharp && m_impl->prog->Component()->methods[(std::size_t)idx].isCoroutine) m_impl->inst->StartCoroutine(r, {});
     } catch (const RuntimeError& e) {
         ++m_errorCount;
         const std::string obj = c.self ? c.self->name : std::string("?");
@@ -111,6 +122,22 @@ bool NextScriptVM::RunMethod(const std::string& name) {
         Log::Error("Script on '", obj, "', ", name, "() line ", e.loc.line, ": ", e.what());
     }
     return true;
+}
+
+int NextScriptVM::RunningCoroutines() const { return m_impl->inst ? m_impl->inst->RunningCoroutines() : 0; }
+
+// C#: resume the coroutines whose wait is over (0 after Update, 1 after FixedUpdate, 2 after LateUpdate).
+void NextScriptVM::TickCoroutines(int when, float dt) {
+    if (!m_csharp || !m_impl->inst || m_impl->inst->RunningCoroutines() == 0) return;
+    CallContext& c = m_impl->inst->Context();
+    if (m_host) { c.self = m_host->gameObject; c.component = m_host->component; c.deltaTime = m_host->deltaTime; }
+    const float real = Time::UnscaledDeltaTime() > 0.0f ? Time::UnscaledDeltaTime() : dt;
+    m_impl->inst->TickCoroutines((Instance::Tick)when, dt, real, [&](const std::string& method, const RuntimeError& e) {
+        ++m_errorCount;
+        const std::string obj = c.self ? c.self->name : std::string("?");
+        m_lastError = "line " + std::to_string(e.loc.line) + ": " + e.what();
+        Log::Error("Script on '", obj, "', coroutine ", method, "() line ", e.loc.line, ": ", e.what());
+    });
 }
 
 void NextScriptVM::CallStart() {
@@ -122,14 +149,19 @@ void NextScriptVM::CallStart() {
 void NextScriptVM::CallUpdate(float deltaTime) {
     if (m_host) m_host->deltaTime = deltaTime;
     RunMethod("Update");
+    TickCoroutines(0, deltaTime);
 }
 
 void NextScriptVM::CallEvent(const std::string& function) {
     // Engine lifecycle events arrive under their engine names.
-    if (function == "on_fixed_update") { RunMethod("FixedUpdate"); return; }
-    if (function == "on_late_update") { RunMethod("LateUpdate"); return; }
+    if (function == "on_fixed_update") { RunMethod("FixedUpdate"); TickCoroutines(1, m_host ? m_host->deltaTime : 0.0f); return; }
+    if (function == "on_late_update") { RunMethod("LateUpdate"); TickCoroutines(2, m_host ? m_host->deltaTime : 0.0f); return; }
     if (function == "on_enable") { RunMethod("OnEnable"); return; }
-    if (function == "on_disable") { RunMethod("OnDisable"); return; }
+    if (function == "on_disable") {
+        RunMethod("OnDisable");
+        if (m_csharp && m_impl->inst) m_impl->inst->StopAllCoroutines();   // C#: switching an object off stops its coroutines
+        return;
+    }
     if (function == "on_destroy") { RunMethod("OnDestroy"); return; }
     // Anything else is a public method by name (e.g. a UI button's On Click). An
     // engine event's snake_case name also reaches the handler spelled the C# way
@@ -229,7 +261,19 @@ bool NextScriptVM::HasEvent(const std::string& function) const {
 vs::VsValue NextScriptVM::CallEventArgs(const std::string& function, const std::vector<vs::VsValue>& given,
                                         std::string* error) {
     if (!m_impl->inst) return {};
-    const int idx = m_impl->prog->MethodIndex(function);
+    int idx = m_impl->prog->MethodIndex(function);
+    if (idx < 0 && m_csharp && function.rfind("on_", 0) == 0) {   // C#: on_trigger_enter -> OnTriggerEnter(Collider other) or OnTriggerEnter2D
+        std::string name;
+        bool up = true;
+        for (char ch : function) {
+            if (ch == '_') { up = true; continue; }
+            name += up ? (char)std::toupper((unsigned char)ch) : ch;
+            up = false;
+        }
+        idx = m_impl->prog->MethodIndex(name);
+        if (idx < 0) idx = m_impl->prog->MethodIndex(name + "2D");
+        if (idx >= 0 && m_impl->prog->Component()->methods[(std::size_t)idx].eventArg < 0) idx = -1;
+    }
     if (idx < 0) { CallEvent(function); return {}; }   // engine lifecycle names, or no such method
     const MethodDecl& m = m_impl->prog->Component()->methods[(std::size_t)idx];
     auto fail = [&](const std::string& msg) {

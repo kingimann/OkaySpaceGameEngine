@@ -799,6 +799,7 @@ int main(int argc, char** argv) {
 #include "okay/Scripting/StarterScripts.hpp"
 #include "okay/Lua/LuaScriptVM.hpp"          // Lua scripts: colours, checks and autocomplete (our own interpreter)
 #include "okay/JavaScript/JavaScriptVM.hpp"   // JavaScript scripts: the same (our own engine, okay::js)
+#include "okay/Scripting/CSharpScriptVM.hpp"  // C# scripts: the same (our own interpreter, the typed pipeline reading C#)
 #include "okay/Scene/EnsureCamera.hpp"       // every scene keeps a camera
 #include "EmbeddedFonts.hpp" // embedded Roboto Medium (Apache 2.0, the UI font) and JetBrains Mono (OFL, the code font)
 #include "ScriptAssist.hpp"     // Scripting Reference, completion, signatures, docs, C# members, palette (ScriptAssist.cpp)
@@ -2867,6 +2868,7 @@ std::string g_matAssetPath;
 GameObject* g_newScriptGO = nullptr;
 bool  g_newScriptOpen = false;
 char  g_newScriptName[96] = "";
+std::string g_newScriptLang = "okayscript";   // "okayscript" (New Script...) or "csharp" (New C# Script...)
 
 // Extra panels / tools.
 bool  g_showStats = false;           // closed in the default layout; View menu opens it
@@ -4190,7 +4192,7 @@ bool AttachScriptAsset(okay::editor::EditorState& ed, okay::GameObject* go, cons
     std::string ext;
     if (auto d = path.find_last_of('.'); d != std::string::npos) ext = path.substr(d);
     for (auto& c : ext) c = (char)std::tolower((unsigned char)c);
-    if (ext == ".okay" || ext == ".lua" || ext == ".js") {
+    if (ext == ".okay" || ext == ".lua" || ext == ".js" || ext == ".cs") {
         ed.PushUndo();
         // Always a new component (objects can hold several, even the same script twice).
         auto* nsc = go->AddComponent<okay::ScriptComponent>(okay::ScriptLanguageForExtension(ext));
@@ -9082,6 +9084,12 @@ void DrawProject(EditorState& ed) {
             return g_pb->MakeFile(d, n, extide::RenameScriptClass(extide::StarterScript("okayscript"), extide::ClassIdent(stem)));
         }, [](const std::string& p) { OpenScriptFileInEditor(NativePath(p)); g_showScriptEditor = true; });
     };
+    auto mkCSharpScript = [&]{   // a C# MonoBehaviour (our own interpreter, docs/scripting/csharp.md)
+        askCreate("New C# script", "A C# script (a MonoBehaviour) you attach to objects.", "NewScript", ".cs", "C# script", [](const std::string& d, const std::string& n) {
+            std::string stem = fs::path(fs::u8path(n)).stem().string();
+            return g_pb->MakeFile(d, n, extide::RenameScriptClass(extide::StarterScript("csharp"), extide::ClassIdent(stem)));
+        }, [](const std::string& p) { OpenScriptFileInEditor(NativePath(p)); g_showScriptEditor = true; });
+    };
     auto mkMaterial = [&]{
         askCreate("New material", "How a surface looks.", "New Material", ".okaymat", "material", [](const std::string& d, const std::string& n) {
             std::error_code te;
@@ -9413,6 +9421,7 @@ void DrawProject(EditorState& ed) {
             const std::string what = act.substr(7);
             if      (what == "folder")       mkFolder();
             else if (what == "script")       mkScript();
+            else if (what == "csharp")       mkCSharpScript();
             else if (what == "visualscript") mkVisualScript();
             else if (what == "scene")        mkScene();
             else if (what == "prefab")       mkPrefab();
@@ -23334,6 +23343,22 @@ static bool s_uniformScale = false;
 // returned table for Lua (LuaScriptVM::Settings runs the chunk once per source text); the exported class's
 // fields for JavaScript (JavaScriptVM::Settings, the same way).
 static std::vector<ScriptField> ScriptFieldsFor(ScriptComponent* sc, const std::string& src) {
+    if (sc->Language() == okay::CSharpScriptVM::kLanguage || sc->Language() == "cs") {
+        // C#: the MonoBehaviour's public and [SerializeField] fields, from the compiled script (CSharpScriptVM::Settings)
+        static std::unordered_map<std::size_t, std::vector<ScriptField>> s_csCache;
+        const std::size_t h = std::hash<std::string>{}(src);
+        if (auto it = s_csCache.find(h); it != s_csCache.end()) return it->second;
+        if (s_csCache.size() > 64) s_csCache.clear();
+        std::vector<ScriptField> out;
+        for (const auto& st : okay::CSharpScriptVM::Settings(src)) {
+            ScriptField f;
+            f.name = st.name; f.type = st.type; f.def = st.defaultText;
+            f.header = st.header; f.tooltip = st.tooltip;
+            f.hasRange = st.hasRange; f.rmin = st.rangeMin; f.rmax = st.rangeMax;
+            out.push_back(f);
+        }
+        return s_csCache[h] = out;
+    }
     const bool js = sc->Language() == okay::JavaScriptVM::kLanguage;
     if (sc->Language() != okay::LuaScriptVM::kLanguage && !js) return ParseScriptFields(src);
     static std::unordered_map<std::size_t, std::vector<ScriptField>> s_cache;
@@ -35712,15 +35737,20 @@ void DrawInspector(EditorState& ed) {
                     if (!e.is_regular_file()) continue;
                     std::string ext = e.path().extension().string();
                     for (auto& c : ext) c = (char)std::tolower((unsigned char)c);
-                    if (ext != ".okay" && ext != ".okayvs") continue;
+                    if (ext != ".okay" && ext != ".okayvs" && ext != ".lua" && ext != ".js" && ext != ".cs") continue;
                     std::string full = e.path().string();
                     std::string rel = fs::relative(e.path(), assets, ec).string();
-                    std::string lbl = rel + (ext == ".okayvs" ? "  (visual)" : "");
+                    std::string lbl = rel + (ext == ".okayvs" ? "  (visual)" : ext == ".cs" ? "  (C#)" : ext == ".lua" ? "  (Lua)"
+                                             : ext == ".js" ? "  (JavaScript)" : "");
                     if (item(true, lbl.c_str())) AttachScriptAsset(ed, go, full);
                 }
             }
             if (item(true, "New Script...")) {
-                g_newScriptGO = go; g_newScriptOpen = true;
+                g_newScriptGO = go; g_newScriptOpen = true; g_newScriptLang = "okayscript";
+                std::snprintf(g_newScriptName, sizeof(g_newScriptName), "%sScript", go->name.c_str());
+            }
+            if (item(true, "New C# Script...")) {   // our own C# interpreter (docs/scripting/csharp.md)
+                g_newScriptGO = go; g_newScriptOpen = true; g_newScriptLang = okay::CSharpScriptVM::kLanguage;
                 std::snprintf(g_newScriptName, sizeof(g_newScriptName), "%sScript", go->name.c_str());
             }
             if (item(true, "New Visual Script (nodes)")) {
@@ -36007,14 +36037,19 @@ void DrawInspector(EditorState& ed) {
     // to the target object.
     if (g_newScriptOpen && !ImGui::IsPopupOpen("New Script")) ImGui::OpenPopup("New Script");
     if (ImGui::BeginPopupModal("New Script", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextDisabled("Creates Assets/<name>.okay and attaches it.");
+        const std::string nsExt = "." + extide::ExtFor(g_newScriptLang);   // .okay or .cs
+        auto withExt = [&](std::string b) {
+            if (b.size() < nsExt.size() || b.substr(b.size() - nsExt.size()) != nsExt) b += nsExt;
+            return b;
+        };
+        ImGui::TextDisabled(g_newScriptLang == "csharp" ? "Creates Assets/<name>.cs (a C# MonoBehaviour) and attaches it."
+                                                        : "Creates Assets/<name>.okay and attaches it.");
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         bool enter = ImGui::InputText("Name", g_newScriptName, sizeof(g_newScriptName),
                                       ImGuiInputTextFlags_EnterReturnsTrue);
         {   // Live preview of the file that will be created (+ duplicate warning).
             namespace fs = std::filesystem;
-            std::string base = g_newScriptName[0] ? g_newScriptName : "MyScript";
-            if (base.size() < 5 || base.substr(base.size() - 5) != ".okay") base += ".okay";
+            std::string base = withExt(g_newScriptName[0] ? g_newScriptName : "MyScript");
             ImGui::TextDisabled("-> Assets/%s", base.c_str());
             fs::path assets = ed.projectDir().empty() ? fs::path("Assets")
                                                       : fs::path(ed.projectDir()) / "Assets";
@@ -36031,17 +36066,19 @@ void DrawInspector(EditorState& ed) {
             fs::path assets = ed.projectDir().empty() ? fs::path("Assets")
                                                       : fs::path(ed.projectDir()) / "Assets";
             std::error_code se; fs::create_directories(assets, se);
-            std::string base = g_newScriptName;
-            if (base.size() < 5 || base.substr(base.size() - 5) != ".okay") base += ".okay";
+            std::string base = withExt(g_newScriptName);
             fs::path p = assets / base;
             if (fs::exists(p, se)) {
                 ConsoleLog("Script already exists: " + p.string());
             } else {
                 // Class name follows the file name.
-                std::ofstream(p) << extide::StarterScriptNamed("okayscript", p.stem().string());
+                std::ofstream(p) << extide::StarterScriptNamed(g_newScriptLang, p.stem().string());
             }
-            auto* nsc = g_newScriptGO->AddComponent<ScriptComponent>("okayscript");
+            auto* nsc = g_newScriptGO->AddComponent<ScriptComponent>(g_newScriptLang);
             std::string err; nsc->LoadFile(p.string(), &err); nsc->SetPath(p.string());
+            if (!err.empty()) ConsoleLog("Script error in " + p.string() + ": " + err, 2);
+            SetCodeBuffer(nsc, nsc->Source());
+            if (g_newScriptLang == "csharp") { OpenScriptFileInEditor(p.string()); g_showScriptEditor = true; }   // straight into the Script Editor
             ConsoleLog("Created + attached " + p.string());
             ed.dirty = true;
             g_newScriptOpen = false; g_newScriptGO = nullptr; ImGui::CloseCurrentPopup();
@@ -45874,8 +45911,13 @@ int main(int argc, char** argv) {
                     const std::string mode = us;
                     if (mode != "open") {
                         const bool lua = mode == "lua" || mode == "luaerr";
-                        auto* scr = g->AddComponent<ScriptComponent>(lua ? "lua" : "okayscript");
-                        std::string src = extide::StarterScriptNamed(lua ? "lua" : "okayscript", "Player");
+                        const bool cs = mode == "cs" || mode == "cserr";   // =cs: a C# starter; =cserr: C# with an unsupported feature
+                        const char* lang = lua ? "lua" : cs ? "csharp" : "okayscript";
+                        auto* scr = g->AddComponent<ScriptComponent>(lang);
+                        std::string src = extide::StarterScriptNamed(lang, "Player");
+                        if (mode == "cserr")
+                            src = "using UnityEngine;\n\npublic class Player : MonoBehaviour\n{\n    Quaternion turn;\n\n"
+                                  "    void Update()\n    {\n        try { transform.Rotate(0, 1, 0); } catch { }\n    }\n}\n";
                         if (mode == "luaerr")
                             src = "local Player = { speed = 5 }\n\nfunction Player:Update(dt)\n"
                                   "    if Input.GetKeyy(\"space\") then\n        self.transform:Translate(0, self.speed * dt, 0)\n"

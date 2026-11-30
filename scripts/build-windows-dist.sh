@@ -186,6 +186,7 @@ active_ragdoll
 behavior_trees
 boat
 camera
+csharp
 cutscene
 fp_hand
 input
@@ -307,6 +308,9 @@ examples/ example scenes to try: in the editor use File > Open and pick
                         examples\physics_engine\physics_engine.okayscene (our own physics
                         engine: a tower, a pyramid, cone-twist limb chains, a powered
                         arm and fast shots at a thin wall; physics_engine_5k has 5,000).
+                        examples\csharp\csharp_scripts.okayscene (C# scripts on the
+                        engine's own C# interpreter: a spinner, a pulsing cube with a
+                        coroutine, a ball you move with W A S D and jump with Space).
                         More in docs/try_it.md.
 EOF
 

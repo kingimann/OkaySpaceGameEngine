@@ -273,6 +273,7 @@ add_library(okay_engine
     src/Script/CheckerStatements.cpp
     src/Script/CheckerTypes.cpp
     src/Script/CheckerExpressions.cpp
+    src/Script/CheckerCSharp.cpp
     src/Script/Interpreter.cpp
     src/Script/EngineApi.cpp
     src/Script/EngineApi_Math.cpp
@@ -284,7 +285,9 @@ add_library(okay_engine
     src/Script/EngineApi_Input.cpp
     src/Script/EngineApi_Ui.cpp
     src/Script/EngineApi_Core.cpp
+    src/Script/EngineApi_CSharp.cpp
     src/Script/NextScriptVM.cpp
+    src/Script/CSharpScriptVM.cpp
     src/Lua/LuaCompiler.cpp
     src/Lua/LuaState.cpp
     src/Lua/LuaLibBase.cpp

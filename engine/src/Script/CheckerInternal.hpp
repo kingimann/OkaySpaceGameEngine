@@ -20,13 +20,14 @@ struct LocalVar {
 
 class Checker {
 public:
-    explicit Checker(Program& p) : prog_(p), api_(EngineApi::Get()) {}
+    explicit Checker(Program& p) : prog_(p), api_(p.api ? *p.api : EngineApi::Get()), cs_(p.CSharp()) {}
 
     void Run();
 
 private:
     Program& prog_;
     const EngineApi& api_;
+    const bool cs_;   ///< checking C# (Dialect::CSharp)
     /// An engine binding's type in this program's terms (string[] gets the program's array type).
     Type FromApi(const Type& t);
     ClassDecl* cls_ = nullptr;
@@ -240,6 +241,27 @@ private:
     void CheckCast(Expr& e);
 
     void CheckConditional(Expr& e);
+
+    // ---- C# (CheckerCSharp.cpp) ----
+    /// The C# names of built-in types (double, IEnumerator, Collider, WaitForSeconds...): true and `out` set when
+    /// `name` is one (an error type when it is a C# type that isn't supported yet, after an error).
+    bool CSharpType(const TypeRef& t, Type& out);
+    /// OnTriggerEnter(Collider other) and the other engine events: marks `m` (an event or not).
+    bool CSharpEventSignature(MethodDecl& m);
+    /// Marks every statement holding a yield (Stmt::yields); true when `s` holds one.
+    static bool MarkYields(Stmt& s);
+    /// StartCoroutine / StopCoroutine / StopAllCoroutines / print / typeof...: true when `e` was one of them.
+    bool CheckCSharpCall(Expr& e);
+    /// new WaitForSeconds(x) and the other waits: true when `e` was one of them.
+    bool CheckCSharpNew(Expr& e);
+    /// KeyCode.Space and the like: true when `e` was one (it becomes the key's name as text).
+    bool CheckKeyCode(Expr& e);
+    /// `e` (a name or member already resolved to class `k`) is property `name` of `k`: bind it to the getter.
+    bool BindProperty(Expr& e, ClassDecl& k, bool viaObject);
+    /// `prop = value` / `prop += value` on a property with code: a call of its setter.
+    void AssignProperty(Expr& e);
+    /// The yield statement and coroutine rules.
+    bool CheckYield(Stmt& s);
 };
 
 } // namespace okay::script::checker_detail

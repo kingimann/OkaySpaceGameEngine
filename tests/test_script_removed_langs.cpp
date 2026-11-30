@@ -8,10 +8,10 @@
 using namespace okay;
 using namespace okay::testing;
 
-// The optional third-party Lua and Mono C# backends were removed. Lua runs again on
-// our own interpreter (okay::lua), so an old scene naming "lua" loads and its script
-// runs. An old scene naming the removed C# backend must still load (no crash), keep
-// its script text, and say clearly that the language is no longer supported.
+// The optional third-party Lua and Mono C# backends were removed. Both languages run again on
+// our own interpreters: Lua on okay::lua, C# ("csharp", and "cs" from old scenes) on the typed
+// pipeline reading C# (CSharpScriptVM). An old scene naming either loads; a C# script our
+// interpreter can run runs, and one it can't says why with a line number (not silently).
 int main() {
     RUN_SUITE("script_removed_langs");
 
@@ -19,12 +19,13 @@ int main() {
     auto has = [&](const char* l) { return std::find(langs.begin(), langs.end(), l) != langs.end(); };
     CHECK(has("okayscript"));
     CHECK(has("lua"));
-    CHECK(!has("csharp") && !has("cs"));
+    CHECK(has("csharp") && !has("cs"));   // "cs" is an alias that old scenes use, not a separate language
     CHECK(CreateScriptVM("lua") != nullptr);
     CHECK(RemovedScriptLanguageMessage("lua").empty());
     for (const char* lang : {"csharp", "cs"}) {
-        CHECK(CreateScriptVM(lang) == nullptr);
-        CHECK(RemovedScriptLanguageMessage(lang).find("no longer supported") != std::string::npos);
+        auto vm = CreateScriptVM(lang);
+        CHECK(vm != nullptr && std::string(vm->Language()) == "csharp");
+        CHECK(RemovedScriptLanguageMessage(lang).empty());
     }
     CHECK(RemovedScriptLanguageMessage("okayscript").empty());
     CHECK(RemovedScriptLanguageMessage("nonsense").empty());
@@ -32,14 +33,18 @@ int main() {
     std::vector<std::string> logged;
     Log::sink = [&](Log::Level l, const std::string& m) { if (l >= Log::Level::Error) logged.push_back(m); };
 
-    // Build a scene as an old version would have saved it: a Lua script and a C# script.
+    // Build a scene as an old version would have saved it: a Lua script, a C# script written for the old
+    // backend (no MonoBehaviour base: ours can't run it) and a C# MonoBehaviour under the old "cs" name.
     std::string text;
+    const std::string goodCs = "using UnityEngine;\npublic class Counter : MonoBehaviour {\n    public int ticks;\n    void Update() { ticks++; }\n}\n";
     {
         Scene scene("Old");
         GameObject* a = scene.CreateGameObject("LuaThing");
         a->AddComponent<ScriptComponent>("lua")->LoadSource("ticks = 0\nfunction update(dt) ticks = ticks + 1 end");
         GameObject* b = scene.CreateGameObject("CsThing");
         b->AddComponent<ScriptComponent>("csharp")->LoadSource("class Script { void Update(float dt) {} }");
+        GameObject* c = scene.CreateGameObject("CsGood");
+        c->AddComponent<ScriptComponent>("cs")->LoadSource(goodCs);
         text = SceneSerializer::Serialize(scene);
     }
     CHECK(text.find("\"lua\"") != std::string::npos);
@@ -61,27 +66,29 @@ int main() {
         CHECK(e.empty());
         CHECK(la->VM() != nullptr);
     }
-    if (lb) {
+    if (lb) {   // the old-backend script: kept, and the reason it can't run, with its line
         CHECK(lb->Language() == "csharp");
+        CHECK(lb->Source() == "class Script { void Update(float dt) {} }");
         std::string e;
         CHECK(!lb->LoadSource(lb->Source(), &e));
-        CHECK(e.find("no longer supported") != std::string::npos);
+        CHECK(e.find("line 1") != std::string::npos && e.find("MonoBehaviour") != std::string::npos);
     }
-    bool sawMsg = false;
-    for (const auto& m : logged) if (m.find("no longer supported") != std::string::npos) sawMsg = true;
-    CHECK(sawMsg);   // the Console shows it too, not just the return value
+    auto* lc = loaded.Find("CsGood") ? loaded.Find("CsGood")->GetComponent<ScriptComponent>() : nullptr;
+    CHECK(lc != nullptr && lc->Language() == "cs" && lc->VM() != nullptr);
 
-    // Running the scene runs the Lua script; the C# one does nothing and does not crash.
+    // Running the scene runs the Lua script and the C# MonoBehaviour; the old-backend one does nothing and does not crash.
     loaded.Start();
     for (int i = 0; i < 5; ++i) loaded.Update(1.0f / 60.0f);
     if (la && la->VM()) CHECK(la->VM()->GetGlobal("ticks").AsFloat() == 5.0f);
+    if (lc && lc->VM()) CHECK(lc->VM()->GetGlobal("ticks").AsFloat() == 5.0f);
 
-    // The scene validator names the problem clearly (only the C# script now).
+    // The scene validator names the problem clearly: the old-backend script does not compile, and says why.
     ValidationReport rep = SceneValidator::Validate(loaded);
-    CHECK(rep.CountCode("script.backend") == 1);
+    CHECK(rep.CountCode("script.backend") == 0);
+    CHECK(rep.CountCode("script.compile") == 1);
     bool clear = false;
     for (const auto& i : rep.issues)
-        if (i.code == "script.backend" && i.message.find("no longer supported") != std::string::npos) clear = true;
+        if (i.code == "script.compile" && i.message.find("MonoBehaviour") != std::string::npos) clear = true;
     CHECK(clear);
 
     TEST_MAIN_RESULT();

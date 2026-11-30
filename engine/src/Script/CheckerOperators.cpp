@@ -24,7 +24,7 @@ void Checker::CheckUnary(Expr& e) {
 
 bool Checker::CanBeNull(const Type& t) {
     return t.kind == TK::Object || t.kind == TK::Array || t.kind == TK::Class || t.kind == TK::List || t.kind == TK::Dict ||
-           t.kind == TK::Func;
+           t.kind == TK::Func || t.kind == TK::Enumerator || t.kind == TK::Wait;
 }
 
 std::string Checker::Article(const std::string& n) { return (std::string("aeiouAEIOU").find(n[0]) != std::string::npos ? "an " : "a ") + n; }
@@ -115,7 +115,20 @@ void Checker::CheckBinary(Expr& e) {
 bool Checker::Assignable(Expr& e) {
     if (e.kind == EK::Index) return true;
     switch (e.bind) {
-        case Bind::StaticField: case Bind::ObjField: return true;
+        case Bind::StaticField: return true;
+        case Bind::ObjField: {
+            if (e.object && e.object->type.kind == TK::Class) {
+                ClassDecl& k = prog_.classes[(std::size_t)e.object->type.id];
+                FieldDecl& f = k.fields[(std::size_t)e.slot];
+                if (f.isReadonly && !(method_ && method_->isCtor && &k == cls_)) {
+                    Error(e.loc, "'" + f.name + "' is " + (f.isProperty ? "a property without set" : "readonly") +
+                                 ", so only its starting value or " + k.name + "'s constructor can set it");
+                    return false;
+                }
+                if (f.setterPrivate && &k != cls_) { Error(e.loc, "'" + f.name + "' has a private set: only " + k.name + " can change it"); return false; }
+            }
+            return true;
+        }
         case Bind::Local: case Bind::Captured:
             if (LocalVar* v = FindLocal(e.name); v && v->readOnly) {
                 Error(e.loc, "'" + e.name + "' is the foreach variable, so it can't be changed");
@@ -127,6 +140,11 @@ bool Checker::Assignable(Expr& e) {
         case Bind::Field: {
             FieldDecl& f = cls_->fields[(std::size_t)e.slot];
             if (f.isConst) { Error(e.loc, "'" + f.name + "' is const, so it can't change"); return false; }
+            if (f.isReadonly && !(method_ && method_->isCtor)) {
+                Error(e.loc, "'" + f.name + "' is " + (f.isProperty ? "a property without set" : "readonly") +
+                             ", so only its starting value or a constructor can set it");
+                return false;
+            }
             return true;
         }
         case Bind::SelfMember:
@@ -168,6 +186,7 @@ void Checker::CheckAssign(Expr& e) {
     CheckExpr(*e.lhs);
     if (lv) lv->used = wasUsed;
     if (fd) fd->read = wasUsed;
+    if (e.lhs->prop >= 0) { AssignProperty(e); return; }   // C#: a property with code
     CheckExpr(*e.rhs);
     if (e.lhs->type.kind == TK::Error) return;
     if (!Assignable(*e.lhs)) return;
@@ -201,6 +220,11 @@ void Checker::CheckAssign(Expr& e) {
 void Checker::CheckIncDec(Expr& e) {
     CheckExpr(*e.lhs);
     if (e.lhs->type.kind == TK::Error) return;
+    if (e.lhs->prop >= 0) {
+        Error(e.loc, "C# feature '" + std::string(TokenName(e.op)) + " on a property with code' isn't supported yet: write " +
+                     prog_.classes[(std::size_t)e.lhs->propClass].props[(std::size_t)e.lhs->prop].name + (e.op == T::PlusPlus ? " += 1" : " -= 1"));
+        return;
+    }
     if (!e.lhs->type.IsNumeric()) { Error(e.loc, std::string(TokenName(e.op)) + " needs a number, not " + TypeName(e.lhs->type)); return; }
     if (!Assignable(*e.lhs)) return;
     e.type = e.lhs->type;

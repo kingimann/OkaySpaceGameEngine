@@ -1,7 +1,11 @@
 #!/bin/sh
 # Standalone build for tools/okayms. The engine CMake build does not call this.
 # Usage, from anywhere: tools/okayms/build.sh
-# SAN=1 turns on AddressSanitizer and UndefinedBehaviorSanitizer.
+# SAN=1 turns on AddressSanitizer and UndefinedBehaviorSanitizer (then nothing is optimised, as before).
+# OPT= sets the optimisation of the tools (src/ and cmd/): -O2 by default, so okay-link links the engine's largest
+# programs quickly (the player: about 45 s unoptimised). OPT=-O0 gives the old unoptimised build. The test programs
+# (tests/) stay unoptimised: they only drive the tools.
+# A test program that passes is deleted after it runs (KEEP_TESTS=1 keeps them all); a failing one stays in build/.
 # One file is compiled at a time (disk and CPU stay small).
 set -eu
 cd "$(dirname "$0")"
@@ -10,6 +14,9 @@ CXX=${CXX:-g++}
 
 rm -rf build
 mkdir -p build
+
+OPT=${OPT--O2}
+if [ "${SAN:-0}" = "1" ]; then OPT=""; fi
 
 cc() {
   if [ "${SAN:-0}" = "1" ]; then
@@ -27,7 +34,8 @@ if [ -d src ]; then
   for s in src/*.cpp; do
     [ -f "$s" ] || continue
     base=$(basename "$s" .cpp)
-    cc -c "$s" -o "build/${base}.o"
+    # shellcheck disable=SC2086
+    cc $OPT -c "$s" -o "build/${base}.o"
     objs="$objs build/${base}.o"
   done
 fi
@@ -37,7 +45,7 @@ if [ -d cmd ]; then
     [ -f "$c" ] || continue
     base=$(basename "$c" .cpp)
     # shellcheck disable=SC2086
-    cc "$c" $objs -o "build/${base}"
+    cc $OPT "$c" $objs -o "build/${base}"
   done
 fi
 
@@ -72,6 +80,10 @@ for t in tests/test_*.cpp; do
   echo "== ${name} =="
   if ! "build/${name}" "$ROOT"; then
     fail=1
+  elif [ "${KEEP_TESTS:-0}" != "1" ]; then
+    # A passing test program is deleted (each one links all of okay-ms: about 2 GB for all of them, and disk is
+    # tight); a failing one stays for running it again on its own. KEEP_TESTS=1 keeps them all.
+    rm -f "build/${name}"
   fi
 done
 

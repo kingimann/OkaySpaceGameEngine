@@ -1412,6 +1412,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - Device emulator (12.9.4)
 - Device feed (7.1.6)
 - device frame (12.9)
+- Device model and Controllers page (OkayInput stage 2, 2026-11-30; `claude2/okayinput-2`) (8.2.5)
 - Device Portal (18.10)
 - DevLog (1.10, 15.11, 23.4)
 - Diagnostics (1.10, 13.1.5, 15.11, 23.4, 23.4.5)

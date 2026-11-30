@@ -333,17 +333,17 @@ Back to the [code index](../code_index.md). 32 headers, 316 names.
 - `GamepadAxis` enum, line 283: ---- Game controllers ----------------------------------------------------------
 - `GamepadButton` enum, line 284
 - `Gamepad` class, line 289
-- `InitFlags` struct, line 334: ---- The backend ---------------------------------------------------------------
-- `Backend` class, line 338
-- `CpuCount` function, line 480: Logical processors and physical memory (megabytes) of this machine; 0 when unknown. No backend needed.
-- `SystemRamMB` function, line 481
-- `TicksMs` function, line 486: ---- Free functions on the default backend ------------------------------------
-- `TicksMs32` function, line 488: Drop-in for SDL_GetTicks(): the same 32-bit millisecond count (wraps after 49 days).
-- `PerfCounter` function, line 489
-- `PerfFrequency` function, line 490
-- `DelayMs` function, line 491
-- `WakeMainLoop` function, line 494: WakeWait on the default backend (nothing when there is none). Safe from any thread: a background job calls it when its
-- `Log` function, line 496: Log one line through the default backend (stderr when there is none).
+- `InitFlags` struct, line 339: ---- The backend ---------------------------------------------------------------
+- `Backend` class, line 343
+- `CpuCount` function, line 485: Logical processors and physical memory (megabytes) of this machine; 0 when unknown. No backend needed.
+- `SystemRamMB` function, line 486
+- `TicksMs` function, line 491: ---- Free functions on the default backend ------------------------------------
+- `TicksMs32` function, line 493: Drop-in for SDL_GetTicks(): the same 32-bit millisecond count (wraps after 49 days).
+- `PerfCounter` function, line 494
+- `PerfFrequency` function, line 495
+- `DelayMs` function, line 496
+- `WakeMainLoop` function, line 499: WakeWait on the default backend (nothing when there is none). Safe from any thread: a background job calls it when its
+- `Log` function, line 501: Log one line through the default backend (stderr when there is none).
 
 ## `engine/include/okay/Platform/PlayFab/PlayFab.hpp`
 

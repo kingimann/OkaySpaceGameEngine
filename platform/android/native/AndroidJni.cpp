@@ -239,6 +239,35 @@ void RequestPermissions(const std::vector<std::string>& names) {
     e->DeleteLocalRef(str);
 }
 
+bool PadInfo(int deviceId, std::string& name, int& vendor, int& product) {
+    vendor = product = 0;
+    JNIEnv* e = Env();
+    if (!e) return false;
+    jclass c = e->FindClass("android/view/InputDevice");
+    if (!c || Clear(e)) return false;
+    bool ok = false;
+    jmethodID get = e->GetStaticMethodID(c, "getDevice", "(I)Landroid/view/InputDevice;");
+    jobject dev = (get && !Clear(e)) ? e->CallStaticObjectMethod(c, get, (jint)deviceId) : nullptr;
+    if (Clear(e)) dev = nullptr;
+    if (dev) {
+        jmethodID gn = e->GetMethodID(c, "getName", "()Ljava/lang/String;");
+        jmethodID gv = e->GetMethodID(c, "getVendorId", "()I");
+        jmethodID gp = e->GetMethodID(c, "getProductId", "()I");
+        Clear(e);
+        if (gn) {
+            jstring s = (jstring)e->CallObjectMethod(dev, gn);
+            if (s && !Clear(e)) { const char* u = e->GetStringUTFChars(s, nullptr); if (u) { name = u; e->ReleaseStringUTFChars(s, u); } e->DeleteLocalRef(s); }
+            Clear(e);
+        }
+        if (gv) { vendor = e->CallIntMethod(dev, gv); if (Clear(e)) vendor = 0; }
+        if (gp) { product = e->CallIntMethod(dev, gp); if (Clear(e)) product = 0; }
+        ok = true;
+        e->DeleteLocalRef(dev);
+    }
+    e->DeleteLocalRef(c);
+    return ok;
+}
+
 std::string DeviceModel() {
     JNIEnv* e = Env();
     if (!e) return std::string();

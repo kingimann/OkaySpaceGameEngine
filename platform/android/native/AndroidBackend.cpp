@@ -174,7 +174,7 @@ private:
 };
 
 // ---- Gamepads -------------------------------------------------------------------------------------------------------------
-struct PadSlot { int deviceId = 0; PadState state; std::string name = "Android gamepad"; };
+struct PadSlot { int deviceId = 0; PadState state; std::string name = "Android gamepad"; int vendor = 0, product = 0; };
 
 class AndroidPad : public Gamepad {
 public:
@@ -184,6 +184,8 @@ public:
     int16_t Axis(GamepadAxis a) const override { return s_->state.axes[(int)a]; }
     bool Button(GamepadButton b) const override { return s_->state.Button(b); }
     bool Rumble(uint16_t, uint16_t, uint32_t) override { return false; }   // pad rumble needs InputDevice.getVibrator (JNI): not done
+    uint16_t VendorId() const override { return (uint16_t)s_->vendor; }     // OkayInput's device model names the pad from these
+    uint16_t ProductId() const override { return (uint16_t)s_->product; }
 private:
     const PadSlot* s_;
 };
@@ -519,6 +521,8 @@ private:
         for (auto& p : pads_) if (p->deviceId == deviceId) return *p;
         auto p = std::make_unique<PadSlot>();
         p->deviceId = deviceId;
+        std::string name;
+        if (jni::PadInfo(deviceId, name, p->vendor, p->product) && !name.empty()) p->name = name;
         pads_.push_back(std::move(p));
         Event e; e.type = EventType::GamepadAdded; e.deviceId = (int)pads_.size() - 1; e.timestampMs = (uint32_t)TicksMs();
         queue_.push_back(e);   // a pad is seen at its first event (removal is not reported: InputManager listener through JNI, not done)

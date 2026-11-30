@@ -17,6 +17,9 @@ int Connection();
 bool WindowInsetsPx(int& left, int& top, int& right, int& bottom);
 bool HasPermission(const std::string& fullName);       // "android.permission.CAMERA"
 void RequestPermissions(const std::vector<std::string>& fullNames);   // the system asks the person; the answer is read later with HasPermission
+/// A game controller's name and USB vendor / product ids (InputDevice.getDevice(id): getName, getVendorId, getProductId;
+/// the ids need API 19). False when Android does not know the device.
+bool PadInfo(int deviceId, std::string& name, int& vendor, int& product);
 std::string DeviceModel();                              // android.os.Build.MODEL
 int SdkLevel();                                         // android.os.Build.VERSION.SDK_INT
 void Detach();                                          // the game thread is ending

@@ -22,6 +22,24 @@ inline std::string UpperAscii(std::string s) {
     return s;
 }
 
+// Text for an XML attribute or element: & < > " ' as entities, every other byte as it is (the Xbox AppxManifest and the
+// Android AndroidManifest.xml writers).
+inline std::string XmlEscape(const std::string& s) {
+    std::string o;
+    o.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+            case '&': o += "&amp;"; break;
+            case '<': o += "&lt;"; break;
+            case '>': o += "&gt;"; break;
+            case '"': o += "&quot;"; break;
+            case '\'': o += "&apos;"; break;
+            default: o += c;
+        }
+    }
+    return o;
+}
+
 // One byte of LowerAscii (for readers that fold as they scan).
 inline char LowerAsciiChar(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
 

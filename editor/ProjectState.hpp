@@ -145,6 +145,14 @@ struct BuildSettings {
     char  liveKeys[160] = "";              // the PUBLIC key(s) updates must be signed with (64 hex, two with a comma when rotating)
     int   liveApply = 0;                   // when an update shows if its publisher says nothing: 0 next start, 1 immediately, 2 next scene load, 3 between matches
     int   liveCheckMinutes = 10;           // minutes between checks while the game runs (0 = only at start)
+    // ---- Android build choices (Build Settings > Android; platform/android, docs/platform/android.md). The app's own values (package
+    // id, version code and name, API levels, icon, orientations, runtime permissions, signing) are the project's okay::mobile::Settings
+    // (ProjectSettings::mobile, Project Settings > Mobile): one set, not copied here. These are only what that set has no field for. ----
+    char  androidPermissions[512] = "VIBRATE";   // extra install-time permissions, ';'-separated: VIBRATE;INTERNET;ACCESS_NETWORK_STATE
+    bool  androidArm64 = true;             // arm64-v8a (phones and tablets)
+    bool  androidX86_64 = false;           // x86_64 (the emulator on a PC)
+    char  androidSdk[260] = "";            // the Android SDK folder ("" = ANDROID_SDK_ROOT, ANDROID_HOME, or where Get the Android tools put it)
+    char  androidDevice[64] = "";          // the adb serial for Build and Run ("" = the only device connected)
 };
 // ---- Build profiles -------------
 // Persist the full Build Settings under named profiles in the project's
@@ -242,6 +250,9 @@ inline void WriteBuildProfileBlock(std::ostream& o, const BuildProfile& p) {
     o << "exclude=" << EscapeProfileValue(b.excludeList) << "\n";
     o << "liveUrl=" << EscapeProfileValue(b.liveUrl) << "\n" << "liveGame=" << EscapeProfileValue(b.liveGame) << "\n";
     o << "liveKeys=" << EscapeProfileValue(b.liveKeys) << "\n" << "liveApply=" << b.liveApply << "\n" << "liveCheck=" << b.liveCheckMinutes << "\n";
+    o << "andPermissions=" << EscapeProfileValue(b.androidPermissions) << "\n";
+    o << "andArm64=" << b.androidArm64 << "\n" << "andX86_64=" << b.androidX86_64 << "\n";
+    o << "andSdk=" << EscapeProfileValue(b.androidSdk) << "\n" << "andDevice=" << EscapeProfileValue(b.androidDevice) << "\n";
     for (const BuildScene& sc : b.scenes) o << "scene=" << (sc.on ? 1 : 0) << "|" << EscapeProfileValue(sc.path) << "\n";
 }
 
@@ -348,6 +359,11 @@ inline void ApplyBuildProfileKV(BuildProfile& p, const std::string& k, const std
     else if (k == "sampleRate") b.sampleRate = I();
     else if (k == "autoQuality") b.autoQuality = B();
     else if (k == "exclude")   S(b.excludeList, sizeof(b.excludeList));
+    else if (k == "andPermissions") S(b.androidPermissions, sizeof(b.androidPermissions));
+    else if (k == "andArm64") b.androidArm64 = B();
+    else if (k == "andX86_64") b.androidX86_64 = B();
+    else if (k == "andSdk") S(b.androidSdk, sizeof(b.androidSdk));
+    else if (k == "andDevice") S(b.androidDevice, sizeof(b.androidDevice));
 }
 
 

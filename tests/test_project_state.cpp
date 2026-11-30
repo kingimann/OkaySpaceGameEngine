@@ -260,6 +260,8 @@ int main() {
         a.renderer = 2; a.particleCap = 150; a.gamepadDeadzone = 0.3f; a.sampleRate = 48000; a.autoQuality = false; Put(a.excludeList, "Assets/a b.png;Assets/Old/");
         Put(a.liveUrl, "https://cdn.example/live=1|x"); Put(a.liveGame, "acme.game-1");
         Put(a.liveKeys, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"); a.liveApply = 3; a.liveCheckMinutes = 45;
+        Put(a.androidPermissions, "VIBRATE;INTERNET"); a.androidArm64 = false; a.androidX86_64 = true;
+        Put(a.androidSdk, "D:/Android/sdk"); Put(a.androidDevice, "emulator-5554");
 
         const std::string text = WriteBuildProfiles({pa});
         const std::vector<BuildProfile> back = ParseBuildProfiles(text);
@@ -291,12 +293,14 @@ int main() {
             COVER(a, b, d, description); COVER(a, b, d, allowBuildCommands); COVER(a, b, d, preBuildCommand); COVER(a, b, d, postBuildCommand);
             COVER(a, b, d, renderer); COVER(a, b, d, particleCap); COVER(a, b, d, gamepadDeadzone); COVER(a, b, d, sampleRate); COVER(a, b, d, autoQuality); COVER(a, b, d, excludeList);
             COVER(a, b, d, liveUrl); COVER(a, b, d, liveGame); COVER(a, b, d, liveKeys); COVER(a, b, d, liveApply); COVER(a, b, d, liveCheckMinutes);
-            g_values += 91 - 1 + 3 + 4;   // scenes count as three entries, plus the profile's own four fields
+            COVER(a, b, d, androidPermissions); COVER(a, b, d, androidArm64); COVER(a, b, d, androidX86_64);
+            COVER(a, b, d, androidSdk); COVER(a, b, d, androidDevice);
+            g_values += 96 - 1 + 3 + 4;   // scenes count as three entries, plus the profile's own four fields
             const std::set<std::string> declared = DeclaredFields(header, "BuildSettings");
             CHECK(g_covered == declared);
             for (const auto& f : declared) if (!g_covered.count(f)) std::cerr << "    BuildSettings." << f << " has no line in this test\n";
             for (const auto& f : g_covered) if (!declared.count(f)) std::cerr << "    " << f << " is not a BuildSettings member\n";
-            CHECK(declared.size() == 91);
+            CHECK(declared.size() == 96);
             CHECK(WriteBuildProfiles(back) == text);                      // stable
         }
         {   // the profile's own members

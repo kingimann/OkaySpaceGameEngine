@@ -1,7 +1,8 @@
 /* D3DCompile and the ID3DBlob it hands out (tools/okayms/tests/test_winrun_d3d.cpp runs this with okay-winrun and with
- * Wine). `compile.exe TAG` compiles every case in cases.h, writes NAME.TAG.vs and NAME.TAG.ps, and checks the blob
- * object and the documented failures. Prints "ok N name" / "FAIL N name"; exits with the number of failed checks.
- * Written from Microsoft's documentation of D3DCompile, D3DCreateBlob and ID3D10Blob. */
+ * Wine). `compile.exe TAG` compiles every case in cases.h for shader model 4.0 (NAME.TAG.vs, NAME.TAG.ps), 5.0
+ * (NAME.TAG5.*) and 5.1 (NAME.TAG51.*), and checks the blob object and the documented failures. Prints "ok N name" /
+ * "FAIL N name"; exits with the number of failed checks.
+ * Written from Microsoft's documentation of D3DCompile, D3DCreateBlob, ID3D10Blob and ID3DInclude. */
 #include <windows.h>
 #include <d3dcompiler.h>
 #include <stdio.h>
@@ -24,10 +25,30 @@ static int write_blob(ID3DBlob* b, const char* path) {
     return n == b->lpVtbl->GetBufferSize(b);
 }
 
+/* The "include" case's files, from memory (ID3DInclude: Open, Close). */
+static HRESULT STDMETHODCALLTYPE inc_open(ID3DInclude* self, D3D_INCLUDE_TYPE type, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) {
+    (void)self;
+    (void)parent;
+    const char* text = 0;
+    if (type == D3D_INCLUDE_LOCAL && strcmp(name, "okay_inc.hlsli") == 0) text = INCLUDE_A;
+    if (type == D3D_INCLUDE_SYSTEM && strcmp(name, "okay_inc2.hlsli") == 0) text = INCLUDE_B;
+    if (!text) return E_FAIL;
+    *data = text;
+    *bytes = (UINT)strlen(text);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE inc_close(ID3DInclude* self, LPCVOID data) {
+    (void)self;
+    (void)data;
+    return S_OK;
+}
+static ID3DIncludeVtbl g_incVtbl = {inc_open, inc_close};
+static ID3DInclude g_include = {&g_incVtbl};
+
 static int compile_one(const char* text, const char* entry, const char* target, const char* path) {
     ID3DBlob* code = 0;
     ID3DBlob* err = 0;
-    HRESULT hr = D3DCompile(text, strlen(text), "case", 0, 0, entry, target, 0, 0, &code, &err);
+    HRESULT hr = D3DCompile(text, strlen(text), "case", 0, &g_include, entry, target, 0, 0, &code, &err);
     if (FAILED(hr) || !code) {
         fprintf(stderr, "%s %s: hr %08lx: %s\n", entry, target, (unsigned long)hr,
                 err ? (const char*)err->lpVtbl->GetBufferPointer(err) : "(no message)");
@@ -44,14 +65,17 @@ static int compile_one(const char* text, const char* entry, const char* target, 
 int main(int argc, char** argv) {
     const char* tag = argc > 1 ? argv[1] : "own";
     char path[256], what[256];
-    for (int i = 0; i < CASE_COUNT; ++i) {
-        snprintf(path, sizeof path, "%s.%s.vs", kCases[i].name, tag);
-        snprintf(what, sizeof what, "%s vs_4_0", kCases[i].name);
-        check(compile_one(kCases[i].text, "VSMain", "vs_4_0", path), what);
-        snprintf(path, sizeof path, "%s.%s.ps", kCases[i].name, tag);
-        snprintf(what, sizeof what, "%s ps_4_0", kCases[i].name);
-        check(compile_one(kCases[i].text, "PSMain", "ps_4_0", path), what);
-    }
+    setvbuf(stdout, 0, _IONBF, 0); /* every line out at once, also when a compiler crashes */
+    static const char* const kModels[3][3] = {{"", "vs_4_0", "ps_4_0"}, {"5", "vs_5_0", "ps_5_0"}, {"51", "vs_5_1", "ps_5_1"}};
+    for (int m = 0; m < 3; ++m)
+        for (int i = 0; i < CASE_COUNT; ++i) {
+            snprintf(path, sizeof path, "%s.%s%s.vs", kCases[i].name, tag, kModels[m][0]);
+            snprintf(what, sizeof what, "%s %s", kCases[i].name, kModels[m][1]);
+            check(compile_one(kCases[i].text, "VSMain", kModels[m][1], path), what);
+            snprintf(path, sizeof path, "%s.%s%s.ps", kCases[i].name, tag, kModels[m][0]);
+            snprintf(what, sizeof what, "%s %s", kCases[i].name, kModels[m][2]);
+            check(compile_one(kCases[i].text, "PSMain", kModels[m][2], path), what);
+        }
 
     /* The blob: QueryInterface for ID3D10Blob gives the same object; reference counts. */
     static const char kShader[] = "float4 main(float3 p : POSITION) : SV_POSITION { return float4(p, 1.0); }";

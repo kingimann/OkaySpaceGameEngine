@@ -2,7 +2,7 @@
 
 # Code index: engine-Input
 
-Back to the [code index](../code_index.md). 22 headers, 115 names.
+Back to the [code index](../code_index.md). 24 headers, 178 names.
 
 ## `engine/include/okay/Input/ActionEditor.hpp`
 
@@ -165,6 +165,8 @@ Back to the [code index](../code_index.md). 22 headers, 115 names.
 - `AppendExtendedKeys` function, line 88: Add every held extended key to 'down' (the vector given to Input::FeedKeys): F1-F12, Tab, the navigation block,
 - `InputMouseMask` function, line 120: The Input::FeedMouse button mask (bit 0 left, 1 right, 2 middle, 3 and 4 the side buttons) for a platform mouse
 - `InputMouseButton` function, line 130: The Input mouse button (0..4) of a platform MouseButton (an event's 'button'), or -1.
+- `FeedMouseWheelEvent` function, line 144: Feed one MouseWheel event to Input: both axes (the sideways wheel too), in the operating system's own scrolling
+- `GameViewButtons` function, line 155: The mouse buttons a game shown inside a bigger window gets (the editor's Game view), as Input::FeedMouse bits (0 left,
 
 ## `engine/include/okay/Input/PlayerInput.hpp`
 
@@ -184,3 +186,70 @@ Back to the [code index](../code_index.md). 22 headers, 115 names.
 - `RemapRows` function, line 76: Every action (except 'hidden' ones), in definition order, with its two device columns.
 - `RemapDirectionChoices` function, line 80: The bindings the stick / d-pad direction actions can take, as InputBinding text:
 - `RemapAllConflicts` function, line 89: Every pair of actions that share an input right now.
+
+## `engine/include/okay/Input/VirtualPad.hpp`
+
+- `VirtualPadKind` enum, line 34
+- `VirtualPadAvailability` enum, line 42: Why virtual output cannot be used right now. Each has a plain sentence (VirtualPadReasonText).
+- `VirtualPadReasonText` function, line 53
+- `VirtualPadUnavailable` struct, line 78
+- `VirtualPadError` enum, line 83
+- `VirtualPadCaps` struct, line 93
+- `VirtualPadDesc` struct, line 102
+- `VirtualPadState` struct, line 110: What the virtual device reports. Sticks -1..1, triggers 0..1 (they are axes too), hats 0..7 or -1 = released.
+- `VirtualPadOutput` struct, line 121: What a game sent back to the virtual device. Motors 0..1.
+- `VirtualPadAxisToWire` function, line 130: ---- Conversions to and from the protocol (shared by the fake and the future driver backend) ----------------------
+- `VirtualPadAxisFromWire` function, line 136
+- `VirtualPadToWire` function, line 139
+- `VirtualPadOutputFromWire` function, line 152
+- `VirtualPadCreateRequest` function, line 163
+- `VirtualPad` class, line 181: ---- The interfaces ------------------------------------------------------------------------------------------------
+- `VirtualPadBackend` class, line 192
+- `UnavailableVirtualPadBackend` class, line 216: ---- Unavailable (the default) -------------------------------------------------------------------------------------
+- `FakeVirtualPadBackend` class, line 248: ---- Fake, in memory (tests; the app's UI before the driver exists) ------------------------------------------------
+- `MakeVirtualPadBackend` function, line 429: The backend OkayInput uses. There is no driver backend yet, so this is always "unavailable" with the reason; the
+
+## `engine/include/okay/Input/VirtualPadProtocol.hpp`
+
+- `Kind` enum, line 45: ---- Device kinds --------------------------------------------------------------------------------------------------
+- `KindBit` function, line 51
+- `KindKnown` function, line 52
+- `MsgType` enum, line 55: ---- Message types and IOCTL codes ---------------------------------------------------------------------------------
+- `ControlCode` function, line 76
+- `AccessFor` function, line 80: Queries need a handle opened for reading; anything that creates, changes or removes a device needs read and write.
+- `IoctlFor` function, line 83
+- `TypeForIoctl` function, line 94: The message type an IOCTL code stands for, or 0 for a code that is not ours.
+- `Status` enum, line 103: ---- Status codes --------------------------------------------------------------------------------------------------
+- `MsgHeader` struct, line 126: ---- Layouts -------------------------------------------------------------------------------------------------------
+- `ReplyHeader` struct, line 135
+- `GetVersionRequest` struct, line 141
+- `GetVersionReply` struct, line 142
+- `GetCapsRequest` struct, line 150
+- `CapsFlag` enum, line 151
+- `OutputField` enum, line 156
+- `GetCapsReply` struct, line 165
+- `CreateDeviceRequest` struct, line 177
+- `CreateDeviceReply` struct, line 189
+- `DestroyDeviceRequest` struct, line 195
+- `DestroyDeviceReply` struct, line 200
+- `InputReport` struct, line 202
+- `SubmitInputRequest` struct, line 207
+- `SubmitInputReply` struct, line 213
+- `ReadOutputRequest` struct, line 215
+- `OutputReport` struct, line 220
+- `ReadOutputReply` struct, line 229
+- `RequestSize` function, line 255: Fixed sizes per type (index = MsgType), 0 for an undefined type.
+- `ReplySize` function, line 260
+- `InterfaceGuid` struct, line 270: ---- Labels the driver must use (design section 6.7: visibly virtual, never hidden) --------------------------------
+- `Verdict` struct, line 299
+- `Pass` function, line 303
+- `Fail` function, line 304
+- `CheckCreate` function, line 331: Step 2: the fields of each request, on the private copy.
+- `CheckDestroy` function, line 346
+- `CheckReadOutput` function, line 351
+- `CheckSubmit` function, line 369
+- `ValidateReply` function, line 375: User mode checks the driver's replies too (a driver of another version, or a broken one, must not crash the app).
+- `MakeHeader` function, line 391: ---- Building messages ---------------------------------------------------------------------------------------------
+- `MakeReply` function, line 402
+- `NeutralReport` function, line 410
+- `StatusText` function, line 418: Plain words for a status (logs and the app's explanation line).

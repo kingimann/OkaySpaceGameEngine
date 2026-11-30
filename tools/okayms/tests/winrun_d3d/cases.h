@@ -148,6 +148,118 @@ static const ShaderCase kCases[] = {
      "  float4 d = tex.Sample(pointSampler, i.uv * 0.5, int2(1, 0));\n"
      "  return a * 0.5 + b * 0.25 + d * 0.125;\n"
      "}\n"},
+    /* Round 5: switch, arrays outside constant buffers, structs in constant buffers, other texture types, #include,
+     * overloads by type, $Globals packing. */
+    {"switchcase", LAYOUT_NONE,
+     FULLSCREEN_VS
+     "int pick(int v) { switch (v) { case 0: return 10; case 1: case 2: return 20; default: return 30; } }\n"
+     "float4 PSMain(VOut i) : SV_Target {\n"
+     "  int sel = (int)(i.uv.x * 4) + (int)(i.uv.y * 2) * 4;\n"
+     "  float4 c = 0;\n"
+     "  switch (sel) {\n"
+     "    case 0: c = float4(1, 0, 0, 1); break;\n"
+     "    case 1: case 2: c = float4(0, 1, 0, 1); break;\n"
+     "    case 5: { c.r = 0.5; if (i.uv.y > 0.75) { c.g = 0.25; break; } c.b = 0.75; } break;\n"
+     "    default: c = float4(0.1, 0.2, 0.3, 0.4); break;\n"
+     "  }\n"
+     "  uint u = (uint)sel;\n"
+     "  switch (u) { case 3u: c.a += 0.5; break; case 7u: c.a -= 0.25; break; }\n"
+     "  float acc = 0;\n"
+     "  for (int k = 0; k < 4; ++k) { switch (k) { case 1: acc += 0.5; break; case 3: acc += 100; break; default: acc += k; break; } }\n"
+     "  return c + float4(pick(sel - 4) * 0.01, acc * 0.001, 0, 0);\n"
+     "}\n"},
+    {"arrays", LAYOUT_NONE,
+     FULLSCREEN_VS
+     "static const float2 kPts[3] = { float2(0.1, 0.2), float2(0.3, 0.4), float2(0.5, 0.6) };\n"
+     "static float gAcc[4];\n"
+     "float4 PSMain(VOut i) : SV_Target {\n"
+     "  float w[4] = { 0.5, 0.25, 0.125, 0.0625 };\n"
+     "  int n = (int)(i.uv.x * 3);\n"
+     "  float3x3 ms[2] = { float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1), float3x3(0.5, 0, 0, 0, 0.5, 0, 0.25, 0, 0.5) };\n"
+     "  for (int k = 0; k < 4; ++k) gAcc[k] = w[k] * (k + 1);\n"
+     "  w[n] = 1.0;\n"
+     "  float s = 0;\n"
+     "  for (int j = 0; j < 4; ++j) s += w[j] * gAcc[3 - j];\n"
+     "  float3 v = mul(ms[n & 1], float3(i.uv, 1));\n"
+     "  return float4(kPts[n], s * 0.1, 1) * 0.5 + float4(v * 0.25, 0);\n"
+     "}\n"},
+    {"vsarray", LAYOUT_NONE,
+     "struct VOut2 { float4 pos : SV_Position; float3 col : COLOR0; };\n"
+     "VOut2 VSMain(uint id : SV_VertexID) {\n"
+     "  const float2 p[3] = { float2(-1, 1), float2(3, 1), float2(-1, -3) };\n"
+     "  const float3 c[3] = { float3(1, 0.2, 0.2), float3(0.2, 1, 0.2), float3(0.2, 0.4, 1) };\n"
+     "  VOut2 o;\n"
+     "  o.pos = float4(p[(int)id], 0, 1);\n"
+     "  o.col = c[(int)id];\n" /* Wine 9.0's compiler stops on an assertion with a uint index into these const arrays */
+     "  return o;\n"
+     "}\n"
+     "float4 PSMain(VOut2 i) : SV_Target { return float4(i.col, 1); }\n"},
+    {"cbstruct", LAYOUT_NONE,
+     FULLSCREEN_VS
+     "struct Light { float3 dir; float power; float4 col; };\n"
+     "struct Pair2 { float a; float2 b; };\n"
+     "cbuffer K : register(b0) {\n"
+     "  float4 head;\n"        /* floats 0-3 */
+     "  Light lights[2];\n"    /* 4-11, 12-19 */
+     "  Pair2 p;\n"            /* 20, 21-22 */
+     "  float tail;\n"         /* 24: a new register after a struct */
+     "  Light one;\n"          /* 28-35 */
+     "};\n"
+     "float4 PSMain(VOut i) : SV_Target {\n"
+     "  int idx = (int)(i.uv.x * 2);\n"
+     "  Light l = lights[idx & 1];\n"
+     "  return head * 0.1 + float4(l.dir, l.power) * 0.2 + l.col * 0.1 + float4(p.a, p.b, tail) + one.col * 0.05 +\n"
+     "         float4(lights[1].dir, 0) * 0.1;\n"
+     "}\n"},
+    {"texkinds", LAYOUT_NONE,
+     FULLSCREEN_VS
+     "Texture1D t1d : register(t1);\n"
+     "Texture2DArray t2a : register(t2);\n"
+     "Texture3D t3d : register(t3);\n"
+     "TextureCube tc : register(t4);\n"
+     "Texture2D<uint4> tu : register(t5);\n"
+     "SamplerState pointSampler : register(s0);\n"
+     "float4 PSMain(VOut i) : SV_Target {\n"
+     "  float4 a = t1d.Sample(pointSampler, i.uv.x);\n"
+     "  float4 b = t2a.Sample(pointSampler, float3(i.uv, i.uv.y > 0.5 ? 1 : 0));\n"
+     "  float4 c = t3d.SampleLevel(pointSampler, float3(i.uv, 0.75), 0);\n"
+     "  float4 d = tc.Sample(pointSampler, float3(i.uv.x * 2 - 1, 1, i.uv.y * 2 - 1));\n"
+     "  uint4 e = tu.Load(int3(int2(i.uv * 2), 0));\n"
+     "  float4 f = t1d.Load(int2(3, 0)) + t2a.Load(int4(1, 0, 1, 0)) + t3d.Load(int4(1, 1, 1, 0));\n"
+     "  return a * 0.1 + b * 0.1 + c * 0.1 + d * 0.1 + float4(e) / 255.0 * 0.1 + f * 0.05;\n"
+     "}\n"},
+    {"texquery", LAYOUT_NONE,
+     FULLSCREEN_VS
+     "Texture1D t1d : register(t1);\n"
+     "Texture2DArray t2a : register(t2);\n"
+     "Texture3D t3d : register(t3);\n"
+     "SamplerState pointSampler : register(s0);\n"
+     "float4 PSMain(VOut i) : SV_Target {\n"
+     "  uint w, h, el, lv;\n"
+     "  t2a.GetDimensions(0, w, h, el, lv);\n"
+     "  float fw, fh, fd;\n"
+     "  t3d.GetDimensions(fw, fh, fd);\n"
+     "  float4 g = t2a.SampleBias(pointSampler, float3(i.uv, 1), 0.5) + t1d.SampleGrad(pointSampler, i.uv.x, 0.01, 0.01);\n"
+     "  return float4(w, h, el, lv) * 0.01 + float4(fw, fh, fd, 0) * 0.02 + g * 0.05;\n"
+     "}\n"},
+    {"include", LAYOUT_NONE,
+     "#include \"okay_inc.hlsli\"\n"
+     FULLSCREEN_VS
+     "float4 PSMain(VOut i) : SV_Target { return IncColor(i.uv); }\n"},
+    {"overload", LAYOUT_NONE,
+     FULLSCREEN_VS
+     "float f(float x) { return x * 2; }\n"
+     "float2 f(float2 x) { return x * 3; }\n"
+     "float3 f(float3 x) { return x * 4; }\n"
+     "int f(int x) { return x + 1; }\n"
+     "float4 PSMain(VOut i) : SV_Target { return float4(f(i.uv) * 0.25, f(i.uv.x) * 0.25, f(2) * 0.1); }\n"},
+    {"globals", LAYOUT_NONE,
+     FULLSCREEN_VS
+     "float gA;\n"   /* float 0 of b0 ($Globals takes the lowest free register) */
+     "float gB;\n"   /* 1 */
+     "float2 gC;\n"  /* 2-3 */
+     "float4 gD;\n"  /* 4-7 */
+     "float4 PSMain(VOut i) : SV_Target { return float4(gA, gB, gC) + gD * i.uv.x; }\n"},
     /* Wine's compiler has no inverse trigonometry: the test compares this one with the values it works out itself
      * (pixel centre uv = ((x + 0.5) / 8, (y + 0.5) / 8)). */
     {"trig", LAYOUT_NONE,
@@ -158,4 +270,7 @@ static const ShaderCase kCases[] = {
      "}\n"},
 };
 /* dup-allow-end */
+/* The files the "include" case includes (compile.c's ID3DInclude hands them out). */
+#define INCLUDE_A "#include <okay_inc2.hlsli>\nfloat4 IncColor(float2 uv) { return float4(uv, INC_K, 1); }\n"
+#define INCLUDE_B "#define INC_K 0.375\n"
 #define CASE_COUNT ((int)(sizeof(kCases) / sizeof(kCases[0])))

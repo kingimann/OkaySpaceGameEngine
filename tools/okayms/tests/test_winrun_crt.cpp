@@ -45,6 +45,7 @@ const Program kPrograms[] = {
     {"cpp.cpp", "", 4, true, ""},
     {"sys.c", "", 0, false, " -lws2_32"},
     {"fs.cpp", "", 0, true, ""},
+    {"seek.c", "", 0, false, ""},
 };
 
 // TMPDIR is left out for Wine (it crashed at start with it set in a sandbox, program_check.hpp). time.c leaves out %Z:

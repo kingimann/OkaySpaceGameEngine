@@ -128,6 +128,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a function returns nothing | [14.3](14-visual-scripting.md#143-functions-loops-control-flow) Functions, loops, control flow |
 | a game shows old content after a publish | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
 | a game starts the wrong player | [17.13](17-launcher-platform.md#1713-play-page-library-web-games-collections-playtime) Play page: library, web games, collections, playtime |
+| a game that only reads Xbox controllers does not see my remapped pad | [8.8](08-input.md#88-okayinput-driver-virtual-controller-output-designed-not-built) OkayInput Driver: virtual controller output (designed, not built) |
 | a generated node's pins differ from the table | [14.7](14-visual-scripting.md#147-engine-api-nodes) Engine API nodes |
 | a golden image test fails | [12.11](12-ingame-ui.md#1211-ui-renderer-painters-and-batching) UI renderer, painters and batching |
 | a graph loads with "custom node ... is missing | [24.3](20-35-planned.md#243-custom-nodes) Custom nodes |
@@ -246,6 +247,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a public field is missing or reset in the Inspector | [13.4](13-scripting.md#134-script-components-and-script-ui) Script components and script UI |
 | a quest cannot be restarted | [10.3](10-story-cinematics.md#103-quests-and-story-variables) Quests and story variables |
 | a quest never completes after collecting the items | [10.3](10-story-cinematics.md#103-quests-and-story-variables) Quests and story variables |
+| a raid floods my game with commands | [16.16](16-networking.md#1616-okaylive-stream-events-chat-commands-simulator-round-1) OkayLive: stream events, chat commands, simulator (round 1) |
 | a ray hits the shooter's own body | [6.5](06-physics.md#65-queries-and-debug-draw) Queries and debug draw |
 | a ray misses a rotated box | [36.6](36-math-geometry.md#366-geometry-helpers-elsewhere) Geometry helpers elsewhere |
 | a rebinding is forgotten after restart | [8.3](08-input.md#83-input-actions-and-rebinding-ui) Input actions and rebinding UI |
@@ -663,6 +665,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | I want a script to drive the editor | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
 | I want an AI agent to build my level | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
 | I want an example plugin to copy | [42.5](42-examples-samples.md#425-editor-plugin-examples) Editor plugin examples |
+| I want my stream chat to play a game on my overlay | [16.16](16-networking.md#1616-okaylive-stream-events-chat-commands-simulator-round-1) OkayLive: stream events, chat commands, simulator (round 1) |
 | I want players to design their character | [30.1](20-35-planned.md#301-customization) Customization |
 | I want to build without CMake | [41.16](41-build-tools-infra.md#4116-our-own-build-tool-and-compilers-off-not-used-by-the-engine-yet) Our own build tool and compilers (off, not used by the engine yet) |
 | I want to change what a built-in node does | [24.3](20-35-planned.md#243-custom-nodes) Custom nodes |
@@ -1304,6 +1307,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | vibration cannot be turned off by the player | [8.6](08-input.md#86-rumble-and-haptics) Rumble and haptics |
 | View as OkayScript names a node it cannot export | [14.8](14-visual-scripting.md#148-converting-between-graphs-and-scripts) Converting between graphs and scripts |
 | vignette drawn twice | [2.5](02-rendering-world.md#25-post-processing) Post-processing |
+| Virtual controller output" is greyed out in OkayInput | [8.8](08-input.md#88-okayinput-driver-virtual-controller-output-designed-not-built) OkayInput Driver: virtual controller output (designed, not built) |
 | W A S D dead on a Russian keyboard | [8.7](08-input.md#87-input-upgrade-timing-curves-per-player-actions-recording-the-input-panel) Input upgrade: timing, curves, per-player actions, recording, the Input panel |
 | Wait skips | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
 | waiting to be sent" never changes | [17.16](17-launcher-platform.md#1716-crash-reports-launcher-side) Crash reports (launcher side) |

@@ -2134,8 +2134,10 @@ int main(int argc, char** argv) {
     std::unique_ptr<okayac::ClientScanner> acScanner;
     int acWarningsShown = 0;
     if (acMode != okayac::Mode::Off && !dedicatedServer) {
+        // The game's title, worked out here too: gameTitle above only exists outside the web build.
+        const std::string acTitle = !cfg.title.empty() && cfg.title != "OkaySpace Game" ? cfg.title : scene.Name();
         std::string slug;
-        for (char c : gameTitle) {
+        for (char c : acTitle) {
             const char l = (char)std::tolower((unsigned char)c);
             if ((l >= 'a' && l <= 'z') || (l >= '0' && l <= '9')) slug += l;
             else if (!slug.empty() && slug.back() != '-') slug += '-';

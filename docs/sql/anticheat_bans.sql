@@ -110,8 +110,10 @@ begin
     end if;
     return new;
   end if;
-  -- UPDATE: who, what and when it was made stay; lifting is stamped once and stays.
-  new.net := old.net; new.banned_by := old.banned_by; new.created_at := old.created_at;
+  -- UPDATE: who, what and when it was made stay; lifting is stamped once and stays. The one change to the issuer: the service
+  -- key (no auth.uid()) may clear it, which the delete-account Edge function does when that admin deletes their account.
+  new.net := old.net; new.created_at := old.created_at;
+  new.banned_by := case when auth.uid() is null and new.banned_by is null then null else old.banned_by end;
   if old.lifted then
     new.lifted := true; new.lifted_at := old.lifted_at; new.lifted_by := old.lifted_by;
   elsif new.lifted then

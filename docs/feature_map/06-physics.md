@@ -1,11 +1,11 @@
-# 6. Physics
+# 6. Physics (OkayPhysics)
 
 Rigid bodies, colliders, joints, scene queries and the debug view in 2D and 3D, plus destructibles and projectiles. Code is
 `engine/include/okay/Physics/*` (11 headers, about 2.7k lines in `engine/src/Physics`) and two joint headers in `Components/`.
 No dedicated physics doc exists (only the layer matrix in `docs/gameplay/cameras.md`). Ragdolls are 5.8, controllers are area 4.
 Since #575 (scene hierarchy) both step functions skip bodies under an inactive parent (`ActiveInHierarchy`, 1.17).
 
-## 6. Physics
+## 6. Physics (OkayPhysics)
 
 ### 6.1 2D bodies and colliders
 - **System:** Physics
@@ -29,7 +29,7 @@ Since #575 (scene hierarchy) both step functions skip bodies under an inactive p
 
 ### 6.2 3D bodies and colliders, collider fit
 - **System:** Physics - Moves solid 2D and 3D objects under gravity, makes them collide, bounce and join, and answers "what is here?" (cloth, soft bodies and crowds are planned).
-  Home: `engine/include/okay/Physics/`, `engine/src/Physics/`. Entry: `engine/include/okay/Physics/Physics3D.hpp`. Also called: Classic physics, Improved physics, PhysicsQuality, own core, Physics Engine, Physics2D, Physics3D, physicsquality.
+  Home: `engine/include/okay/Physics/`, `engine/src/Physics/`. Entry: `engine/include/okay/Physics/Physics3D.hpp`. Also called: OkayPhysics, Classic physics, Improved physics, PhysicsQuality, own core, Physics Engine, Physics2D, Physics3D, physicsquality.
 - **What:** Rigidbody3D bodies and 3D colliders (oriented boxes, spheres, capsules, cylinders, exact triangle meshes) stepped by Physics3D, including heightmap terrain ground-following and voxel terrain collision.
 - **Parts:**
   - 6.2.1 3D solver - `Physics/Physics3D` - Step: integrate, oriented-box (SAT) contacts, friction, bounce, sleeping, terrain ground-follow, tunnelled-floor catch (finds the real lowest point of a compound, plane, heightfield or hull-less mesh body; it used to read them as boxes, so a compound body moved differently from run to run), triggers; the same scene gives bit-identical results wherever the heap puts it (`physics3d_determinism`)

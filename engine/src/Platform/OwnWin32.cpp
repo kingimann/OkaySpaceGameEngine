@@ -15,6 +15,7 @@
 #include "Win32Ime.hpp"
 #include "Win32XInput.hpp"
 #include "Win32Messages.hpp"
+#include "Win32KeyMouse.hpp"
 #include "DisplayModeMath.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -465,19 +466,29 @@ public:
 
     void StartTextInput() override { m_text = true; }
     void StopTextInput() override { m_text = false; }
-    bool IsKeyDown(Key k) override {
-        static const struct { Key k; int vk; } kMap[] = {{Key::LShift, VK_LSHIFT}, {Key::RShift, VK_RSHIFT}, {Key::LCtrl, VK_LCONTROL},
-            {Key::RCtrl, VK_RCONTROL}, {Key::LAlt, VK_LMENU}, {Key::RAlt, VK_RMENU}, {Key::Space, VK_SPACE}, {Key::Return, VK_RETURN},
-            {Key::Escape, VK_ESCAPE}, {Key::Tab, VK_TAB}, {Key::Backspace, VK_BACK}, {Key::Left, VK_LEFT}, {Key::Right, VK_RIGHT},
-            {Key::Up, VK_UP}, {Key::Down, VK_DOWN}};
-        const int ik = (int)k;
-        int vk = 0;
-        if (ik >= (int)Key::A && ik <= (int)Key::Z) vk = 'A' + (ik - (int)Key::A);
-        else if (ik >= (int)Key::N1 && ik <= (int)Key::N9) vk = '1' + (ik - (int)Key::N1);
-        else if (k == Key::N0) vk = '0';
-        else if (ik >= (int)Key::F1 && ik <= (int)Key::F12) vk = VK_F1 + (ik - (int)Key::F1);
-        else for (auto& m : kMap) if (m.k == k) vk = m.vk;
-        return vk && (GetAsyncKeyState(vk) & 0x8000);
+    // Held keys from our own windows' key messages (HeldInput, filled in WndProc and emptied when the focus leaves us). It used
+    // to be GetAsyncKeyState, which reads the keyboard whichever program has the focus: a player in the background walked
+    // when W was typed into another window, and only 15 named keys plus letters, digits and F-keys were known at all.
+    bool IsKeyDown(Key k) override { return m_held.KeyDown(k); }
+    // The key that types `c` on the current layout: VkKeyScanW gives the virtual key, MapVirtualKeyW its scan code, and the
+    // scan code table our Key (so AZERTY's W is the key labelled W, as on X11). Cached per keyboard layout (HKL).
+    Key KeyForChar(char c) override {
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ' ')) return Key::Unknown;
+        HKL layout = GetKeyboardLayout(0);
+        if (layout != m_charLayout) {
+            m_charLayout = layout;
+            for (int i = 0; i < 128; ++i) {
+                m_charKeys[i] = Key::Unknown;
+                const SHORT r = VkKeyScanExW((WCHAR)i, layout);
+                if (r == -1 || (r & 0xFF) == 0xFF) continue;
+                const UINT vsc = MapVirtualKeyExW((UINT)(r & 0xFF), 4 /* MAPVK_VK_TO_VSC_EX */, layout);
+                int scan = 0; bool ext = false;
+                win32kbm::ScanOf(0, vsc, scan, ext);
+                m_charKeys[i] = win32keys::KeyFromScan(scan, ext);
+            }
+        }
+        return m_charKeys[(unsigned char)c & 0x7F];
     }
     uint32_t KeyboardFocusWindowId() override {
         HWND f = GetFocus();   // only ever one of this thread's windows
@@ -494,18 +505,27 @@ public:
         for (auto& kv : m_wins) if ((uint32_t)(uintptr_t)kv.first == id) return kv.first;   // the id is the handle's low 32 bits
         return nullptr;
     }
-    uint32_t ModState() override { return CurrentMods(); }   // GetKeyState: held keys, and the Caps / Num Lock toggles
+    // Shift, Ctrl, Alt and Windows from the held table (nothing is held while another program has the focus); the Caps and
+    // Num Lock toggles from GetKeyState.
+    uint32_t ModState() override {
+        uint32_t m = m_held.HeldMods();
+        if (GetKeyState(VK_CAPITAL) & 1) m |= ModCaps;
+        if (GetKeyState(VK_NUMLOCK) & 1) m |= ModNum;
+        return m;
+    }
+    // The pointer in client pixels of our focused window (else the window the mouse last moved over, else the first one),
+    // and the buttons held from our windows' button messages: all five, and none after the focus or the capture left us.
+    // (It was GetAsyncKeyState for three buttons, so a click in another program clicked in the game, and the position was
+    // measured from whatever program was in front.)
     uint32_t MouseState(int* x, int* y) override {
-        POINT p; GetCursorPos(&p);
-        HWND f = GetForegroundWindow();
-        if (f) ScreenToClient(f, &p);
+        POINT p = {0, 0}; GetCursorPos(&p);
+        HWND target = OurForeground();
+        if (!target && m_mouseWnd && m_wins.count(m_mouseWnd)) target = m_mouseWnd;
+        if (!target && !m_wins.empty()) target = m_wins.begin()->first;
+        if (target) ScreenToClient(target, &p);
         if (x) *x = p.x;
         if (y) *y = p.y;
-        uint32_t m = 0;
-        if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) m |= MouseMask(MouseLeft);
-        if (GetAsyncKeyState(VK_MBUTTON) & 0x8000) m |= MouseMask(MouseMiddle);
-        if (GetAsyncKeyState(VK_RBUTTON) & 0x8000) m |= MouseMask(MouseRight);
-        return m;
+        return m_held.Buttons();
     }
     bool GlobalMouseState(int* x, int* y, uint32_t* buttons) override {
         POINT p;
@@ -766,19 +786,38 @@ public:
         }
         case WM_DEVICECHANGE: b->m_xslots.DeviceChangeHint(); break;   // a device came or went: ask every XInput slot on the next poll
         case WM_SETFOCUS: e.type = EventType::WindowFocusGained; b->m_pending.push_back(e); return 0;
-        case WM_KILLFOCUS:
+        case WM_ACTIVATEAPP:   // wParam FALSE: another program is being activated; let go of everything (alt-tab)
+            if (win32kbm::ReleaseOnFocusMessage(m, (uint64_t)wp, false)) b->m_held.ReleaseAll(e, b->m_pending);
+            break;
+        case WM_CAPTURECHANGED:   // another window took the mouse: the button-ups go to it, so release the buttons now
+            if (win32kbm::ReleaseButtonsOnCapture(m, (uint64_t)(uintptr_t)lp, (uint64_t)(uintptr_t)h)) b->m_held.ReleaseButtons(e, b->m_pending);
+            break;
+        case WM_KILLFOCUS: {
+            // The key-ups of keys let go in the next program never come here: release every held key and button first
+            // (with KeyUp / MouseButtonUp events), unless the focus only moves to another window of ours.
+            HWND next = (HWND)wp;
+            const bool nextOurs = next && b->m_wins.count(GetAncestor(next, GA_ROOT)) != 0;
+            if (win32kbm::ReleaseOnFocusMessage(m, (uint64_t)wp, nextOurs)) b->m_held.ReleaseAll(e, b->m_pending);
             for (const win32ime::Editing& ed : win->m_ime.FocusLost()) {
                 Event t = e; t.type = EventType::TextEditing; t.text = ed.text; t.x = ed.cursor; t.clauses = ed.clauses;
                 b->m_pending.push_back(t);
             }
             e.type = EventType::WindowFocusLost; b->m_pending.push_back(e); return 0;
+        }
         case WM_PAINT: { PAINTSTRUCT ps; BeginPaint(h, &ps); EndPaint(h, &ps); e.type = EventType::WindowExposed; b->m_pending.push_back(e); return 0; }
         case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: {
-            e.type = (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) ? EventType::KeyDown : EventType::KeyUp;
-            e.key = win32keys::KeyFromScan((int)((lp >> 16) & 0xFF), (lp & (1 << 24)) != 0);
-            e.repeat = e.type == EventType::KeyDown && (lp & (1 << 30)) != 0;
             e.mods = CurrentMods();
-            b->m_pending.push_back(e);
+            int scan = 0; bool ext = false;
+            win32kbm::ScanOf((int64_t)lp, ((lp >> 16) & 0xFF) ? 0u : MapVirtualKeyW((UINT)wp, 4 /* MAPVK_VK_TO_VSC_EX */), scan, ext);
+            const Event key = win32kbm::KeyEvent(b->m_held, m, scan, ext, (int64_t)lp, e);
+            b->m_pending.push_back(key);
+            // With both Shift keys down, Windows sends no key-up for the first one let go, only for the last. So when a Shift
+            // key goes up and the thread's key state (GetKeyState follows the messages already read) has no Shift down,
+            // the other Shift is released too.
+            if (key.type == EventType::KeyUp && (key.key == Key::LShift || key.key == Key::RShift) && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+                b->m_held.Sync(Key::LShift, false, e, b->m_pending);
+                b->m_held.Sync(Key::RShift, false, e, b->m_pending);
+            }
             if (m == WM_SYSKEYDOWN || m == WM_SYSKEYUP) break;   // let Alt+F4 / Alt+Space through
             return 0;
         }
@@ -794,27 +833,24 @@ public:
         }
         case WM_MOUSEMOVE: {
             e.type = EventType::MouseMove; e.x = (short)LOWORD(lp); e.y = (short)HIWORD(lp);
-            if (b->m_relative) {
-                RECT r; GetClientRect(h, &r);
-                const int cx = r.right / 2, cy = r.bottom / 2;
-                if (e.x == cx && e.y == cy) return 0;
-                e.dx = e.x - cx; e.dy = e.y - cy;
-                b->CenterCursor();
-            } else { e.dx = e.x - b->m_lastX; e.dy = e.y - b->m_lastY; }
+            b->m_mouseWnd = h;
+            RECT r; GetClientRect(h, &r);
+            const win32kbm::Move mv = win32kbm::MouseMove(b->m_relative, b->OurForeground() == h, e.x, e.y, r.right / 2, r.bottom / 2,
+                                                         b->m_lastX, b->m_lastY);
+            if (!mv.emit) return 0;
+            e.dx = mv.dx; e.dy = mv.dy;
+            if (mv.recentre) b->CenterCursor(h);
             b->m_lastX = e.x; b->m_lastY = e.y;
-            b->m_relAccX += e.dx; b->m_relAccY += e.dy;
+            if (mv.accumulate) { b->m_relAccX += e.dx; b->m_relAccY += e.dy; }
             b->m_pending.push_back(e);
             return 0;
         }
         case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_MBUTTONDOWN: case WM_MBUTTONUP:
         case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_XBUTTONDOWN: case WM_XBUTTONUP: {
-            const bool down = m == WM_LBUTTONDOWN || m == WM_MBUTTONDOWN || m == WM_RBUTTONDOWN || m == WM_XBUTTONDOWN;
-            e.type = down ? EventType::MouseButtonDown : EventType::MouseButtonUp;
-            e.button = (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP) ? MouseLeft
-                     : (m == WM_MBUTTONDOWN || m == WM_MBUTTONUP) ? MouseMiddle
-                     : (m == WM_RBUTTONDOWN || m == WM_RBUTTONUP) ? MouseRight
-                     : (HIWORD(wp) == XBUTTON1 ? MouseX1 : MouseX2);
-            e.x = (short)LOWORD(lp); e.y = (short)HIWORD(lp);
+            // The held mask changes before SetCapture / ReleaseCapture: their WM_CAPTURECHANGED must see it already.
+            if (!win32kbm::ButtonEvent(b->m_held, m, (uint64_t)wp, (int64_t)lp, e, e)) break;
+            const bool down = e.type == EventType::MouseButtonDown;
+            b->m_mouseWnd = h;
             // 1 single, 2 double, 3 triple: counted with the system's double-click time and box (Win32Messages.hpp).
             e.clicks = down ? b->m_clicks.Down(e.button, e.x, e.y, (uint32_t)GetMessageTime(), (uint32_t)GetDoubleClickTime(),
                                               GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK))
@@ -830,10 +866,8 @@ public:
             break;
         case WM_MENUCHAR: return (LRESULT)win32msg::MenuCharReply();   // Alt+key with no menu: no beep
         case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: {
-            e.type = EventType::MouseWheel;
-            const float notches = (float)(short)HIWORD(wp) / (float)WHEEL_DELTA;
-            if (m == WM_MOUSEWHEEL) e.wheelY = notches; else e.wheelX = notches;
-            b->m_pending.push_back(e);
+            Event w;
+            if (win32kbm::WheelEvent(m, (uint64_t)wp, e, w)) b->m_pending.push_back(w);
             return 0;
         }
         case WM_DROPFILES: {
@@ -901,12 +935,19 @@ public:
         return v;
     }
 
-    void CenterCursor() {
+    // The foreground window when it is one of ours, else null.
+    HWND OurForeground() const {
         HWND f = GetForegroundWindow();
-        if (!f) return;
-        RECT r; GetClientRect(f, &r);
+        return f && m_wins.count(f) ? f : nullptr;
+    }
+    // Put the pointer at the centre of `h` (default: our foreground window). Never another program's window: with ours in
+    // the background it does nothing.
+    void CenterCursor(HWND h = nullptr) {
+        if (!h) h = OurForeground();
+        if (!h) return;
+        RECT r; GetClientRect(h, &r);
         POINT p = {r.right / 2, r.bottom / 2};
-        ClientToScreen(f, &p);
+        ClientToScreen(h, &p);
         SetCursorPos(p.x, p.y);
     }
 
@@ -918,6 +959,10 @@ public:
     HCURSOR m_shapeCursor = nullptr;   // set by SetCursorShape; null = the window class's arrow
     int m_lastX = 0, m_lastY = 0;
     int m_relAccX = 0, m_relAccY = 0;
+    HeldInput m_held;              // keys and mouse buttons held, from our windows' messages (IsKeyDown, MouseState)
+    HWND m_mouseWnd = nullptr;     // the window of ours the mouse last moved over or clicked in
+    HKL m_charLayout = nullptr;    // the keyboard layout m_charKeys was made for (KeyForChar)
+    Key m_charKeys[128] = {};
     RECT m_imeRect = {0, 0, 0, 0};
     bool m_imeRectSet = false;
     std::string m_err;

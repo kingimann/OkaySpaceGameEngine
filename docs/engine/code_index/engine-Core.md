@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 86 headers, 555 names.
+Back to the [code index](../code_index.md). 86 headers, 556 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -517,7 +517,7 @@ Back to the [code index](../code_index.md). 86 headers, 555 names.
 
 ## `engine/include/okay/Core/Paths.hpp`
 
-- `Paths` class, line 19: Where a game keeps its files, in one place: the per-user data / config / cache
+- `Paths` class, line 24: Where a game keeps its files, in one place: the per-user data / config / cache
 
 ## `engine/include/okay/Core/Prefs.hpp`
 
@@ -679,11 +679,12 @@ Back to the [code index](../code_index.md). 86 headers, 555 names.
 
 - `LowerAscii` function, line 12: ASCII-only lowercase: bytes 'A'..'Z' become 'a'..'z', every other byte (UTF-8 included) is left as it is.
 - `UpperAscii` function, line 19: ASCII-only uppercase: bytes 'a'..'z' become 'A'..'Z', every other byte is left as it is (the DOM's tagName).
-- `LowerAsciiChar` function, line 26: One byte of LowerAscii (for readers that fold as they scan).
-- `EqualsNoCaseAscii` function, line 29: ASCII-only case-blind compare: "Jump" equals "jUMP" (no copy, no allocation).
-- `Trim` function, line 41: 's' without the spaces, tabs, carriage returns and newlines at its two ends (ASCII whitespace only).
-- `SplitTrimmed` function, line 50: 's' cut at every 'sep', each piece trimmed (Trim), the empty pieces left out: "a, b,,c " -> {"a", "b", "c"}.
-- `HexDigitValue` function, line 64: The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
+- `XmlEscape` function, line 29: Text for an XML attribute or element: & < > " ' as entities, the control characters XML 1.0 does not allow (everything
+- `LowerAsciiChar` function, line 48: One byte of LowerAscii (for readers that fold as they scan).
+- `EqualsNoCaseAscii` function, line 51: ASCII-only case-blind compare: "Jump" equals "jUMP" (no copy, no allocation).
+- `Trim` function, line 63: 's' without the spaces, tabs, carriage returns and newlines at its two ends (ASCII whitespace only).
+- `SplitTrimmed` function, line 72: 's' cut at every 'sep', each piece trimmed (Trim), the empty pieces left out: "a, b,,c " -> {"a", "b", "c"}.
+- `HexDigitValue` function, line 86: The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
 
 ## `engine/include/okay/Core/Subtitles.hpp`
 

@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 52 headers, 521 names.
+Back to the [code index](../code_index.md). 54 headers, 529 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -370,26 +370,26 @@ Back to the [code index](../code_index.md). 52 headers, 521 names.
 
 ## `engine/include/okay/Render/OkayShader.hpp`
 
-- `Type` enum, line 45
-- `TypeName` function, line 46
-- `Width` function, line 47
-- `Diagnostic` struct, line 50: One problem in a source file, with its 1-based line and column.
-- `Property` struct, line 58: A declared property: a value the material sets (shown in the Inspector).
-- `TextureSlot` struct, line 69: A declared texture: sampled with sample(name, uv). The material can name a
-- `Compiled` struct, line 77: The result of compiling one source text.
-- `Compile` function, line 99: Compile a source. Never throws; hostile input gives errors, not crashes.
-- `SurfaceIn` struct, line 110
-- `SurfaceOut` struct, line 123
-- `CpuInstructionCount` function, line 135: The CPU program's size (instructions), for tests.
-- `ResolveProperties` function, line 142: 4 floats per property, defaults first, then the values in 'text'.
-- `ResolveTexture` function, line 144: The picture for texture slot i (the material's, else the default, else "").
-- `GetParam` function, line 146: Read / write one value in the text (n = number of floats).
-- `SetParam` function, line 147
-- `GetTextParam` function, line 148
-- `SetTextParam` function, line 149
-- `ShaderFile` struct, line 157: Compiled shader of a file, cached. The file is checked again for changes at
-- `LoadShaderFile` function, line 162
-- `ClearShaderFileCache` function, line 164: Forget every cached file (tests; the editor after a project switch).
+- `Type` enum, line 46
+- `TypeName` function, line 47
+- `Width` function, line 48
+- `Diagnostic` struct, line 51: One problem in a source file, with its 1-based line and column.
+- `Property` struct, line 59: A declared property: a value the material sets (shown in the Inspector).
+- `TextureSlot` struct, line 70: A declared texture: sampled with sample(name, uv). The material can name a
+- `Compiled` struct, line 78: The result of compiling one source text.
+- `Compile` function, line 108: Compile a source. Never throws; hostile input gives errors, not crashes.
+- `SurfaceIn` struct, line 119
+- `SurfaceOut` struct, line 132
+- `CpuInstructionCount` function, line 144: The CPU program's size (instructions), for tests.
+- `ResolveProperties` function, line 151: 4 floats per property, defaults first, then the values in 'text'.
+- `ResolveTexture` function, line 153: The picture for texture slot i (the material's, else the default, else "").
+- `GetParam` function, line 155: Read / write one value in the text (n = number of floats).
+- `SetParam` function, line 156
+- `GetTextParam` function, line 157
+- `SetTextParam` function, line 158
+- `ShaderFile` struct, line 166: Compiled shader of a file, cached. The file is checked again for changes at
+- `LoadShaderFile` function, line 171
+- `ClearShaderFileCache` function, line 173: Forget every cached file (tests; the editor after a project switch).
 
 ## `engine/include/okay/Render/PostQualityMath.hpp`
 
@@ -404,59 +404,73 @@ Back to the [code index](../code_index.md). 52 headers, 521 names.
 
 ## `engine/include/okay/Render/RHI/BloomPass.hpp`
 
-- `BloomPass` class, line 24
+- `FullscreenVertCpu` function, line 27
+- `BloomPassShaderDescs` function, line 31: The pass's three shaders (bright, blur, add) as descriptions, for every backend: what Init makes. Also lets the
+- `BloomPass` class, line 33
+
+## `engine/include/okay/Render/RHI/MetalDevice.hpp`
+
+- `CreateMetalDevice` function, line 19: A Metal device. 'mtlDevice' = an id<MTLDevice> (null: MTLCreateSystemDefaultDevice()), 'metalLayer' = the view's
+- `QueryMetalCaps` function, line 22: The caps a Metal device reports (what CreateMetalDevice fills).
+
+## `engine/include/okay/Render/RHI/PixelBlit.hpp`
+
+- `PixelBlitShaderDesc` function, line 21: The copy shader as a description (what Init makes; lets the text checks run anywhere).
+- `PixelBlit` class, line 23
 
 ## `engine/include/okay/Render/RHI/RHI.hpp`
 
-- `Backend` enum, line 46
-- `BackendName` function, line 47
-- `Handle` struct, line 51: ---- Handles --------------------------------------------------------------------
-- `BufferTag` struct, line 57
-- `Format` enum, line 66: ---- Resource descriptions --------------------------------------------------------
-- `IsDepth` function, line 67
-- `BytesPerPixel` function, line 68
-- `BufferUsage` enum, line 70
-- `BufferDesc` struct, line 71
-- `TextureDesc` struct, line 79
-- `Filter` enum, line 88
-- `Wrap` enum, line 89
-- `SamplerDesc` struct, line 92: No mip levels yet, so minification and magnification read the same level; the Software
-- `UniformType` enum, line 98: ---- Shaders ----------------------------------------------------------------------
-- `UniformTypeSize` function, line 99
-- `UniformField` struct, line 103: One field of a shader's uniform block. Offsets follow the 16-byte rule of HLSL
-- `FragmentContext` struct, line 110: What a CPU (Software backend) fragment function sees.
-- `ShaderDesc` struct, line 131
-- `ValidateShaderDesc` function, line 154: Checks a description for mistakes every backend would make (layout overlaps,
-- `ValidateHlslDesc` function, line 158: Checks the HLSL of a description against the Direct3D 11 rules above (entry points, rhiClip,
-- `VertexFormat` enum, line 161: ---- Pipelines --------------------------------------------------------------------
-- `VertexAttribute` struct, line 162
-- `VertexLayout` struct, line 167
-- `BlendFactor` enum, line 172
-- `BlendState` struct, line 176
-- `CompareOp` enum, line 188
-- `DepthState` struct, line 189
-- `CullMode` enum, line 193
-- `Topology` enum, line 194
-- `PipelineDesc` struct, line 196
-- `ValidatePipelineDesc` function, line 207: Checks a pipeline's vertex layout (locations in range and not repeated, each attribute inside
-- `LoadOp` enum, line 210: ---- Render passes ------------------------------------------------------------------
-- `RenderPassDesc` struct, line 211
-- `ResourceState` enum, line 221: The state a texture is in, for the backends that need barriers between uses
-- `IndexType` enum, line 224: ---- Command lists ------------------------------------------------------------------
-- `CommandList` class, line 226
-- `Caps` struct, line 274: ---- Capabilities -------------------------------------------------------------------
-- `Stats` struct, line 289
-- `Device` class, line 295: ---- Device ------------------------------------------------------------------------
-- `CreateSoftwareDevice` function, line 360: A CPU device: rasterizes the command lists itself. Always available; the reference
-- `GLDeviceOptions` struct, line 362
-- `CreateOpenGLDevice` function, line 369: An OpenGL device on the CURRENT context. Needs GLRenderer::LoadGL() to have
-- `QueryOpenGLCaps` function, line 372: The caps an OpenGL device on the CURRENT context has (what CreateOpenGLDevice fills), without making a device or
-- `WrapGLTexture` function, line 375: OpenGL only: use an existing GL texture (made by other code) as an RHI texture. The
-- `AbandonGLDevice` function, line 378: OpenGL only: the context is gone (or not current) and the device is being thrown away;
-- `CreateD3D11Device` function, line 385: A Direct3D 11 device on an EXISTING ID3D11Device (passed as void* so this header needs no
-- `QueryD3D11Caps` function, line 388: The caps a Direct3D 11 device on 'd3d11Device' has (what CreateD3D11Device fills), without making an RHI device.
-- `WrapD3D11Texture` function, line 391: Direct3D 11 only: use an existing ID3D11Texture2D (void*) as an RHI texture. The RHI makes
-- `ToHardwareInfo` function, line 396: The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).
+- `Backend` enum, line 47: Metal: Apple's API (iOS). Its device (RHI/MetalDevice.hpp, MetalDevice.mm) is written, not compiled: there is no Mac here.
+- `BackendName` function, line 48
+- `Handle` struct, line 52: ---- Handles --------------------------------------------------------------------
+- `BufferTag` struct, line 58
+- `Format` enum, line 67: ---- Resource descriptions --------------------------------------------------------
+- `IsDepth` function, line 68
+- `BytesPerPixel` function, line 69
+- `BufferUsage` enum, line 71
+- `BufferDesc` struct, line 72
+- `TextureDesc` struct, line 80
+- `Filter` enum, line 89
+- `Wrap` enum, line 90
+- `SamplerDesc` struct, line 93: No mip levels yet, so minification and magnification read the same level; the Software
+- `UniformType` enum, line 99: ---- Shaders ----------------------------------------------------------------------
+- `UniformTypeSize` function, line 100
+- `UniformField` struct, line 104: One field of a shader's uniform block. Offsets follow the 16-byte rule of HLSL
+- `FragmentContext` struct, line 111: What a CPU (Software backend) fragment function sees.
+- `ShaderDesc` struct, line 132
+- `ValidateShaderDesc` function, line 163: Checks a description for mistakes every backend would make (layout overlaps,
+- `ValidateHlslDesc` function, line 167: Checks the HLSL of a description against the Direct3D 11 rules above (entry points, rhiClip,
+- `CheckMslText` function, line 176: A structural check of MSL text (ours, from the MSL specification's grammar; not Apple's compiler): comments and
+- `ValidateMslDesc` function, line 180: Checks the MSL of a description against the Metal rules above (entry points, rhiClip, [[stage_in]] with one
+- `VertexFormat` enum, line 183: ---- Pipelines --------------------------------------------------------------------
+- `VertexAttribute` struct, line 184
+- `VertexLayout` struct, line 189
+- `BlendFactor` enum, line 194
+- `BlendState` struct, line 198
+- `CompareOp` enum, line 210
+- `DepthState` struct, line 211
+- `CullMode` enum, line 215
+- `Topology` enum, line 216
+- `PipelineDesc` struct, line 218
+- `ValidatePipelineDesc` function, line 229: Checks a pipeline's vertex layout (locations in range and not repeated, each attribute inside
+- `LoadOp` enum, line 232: ---- Render passes ------------------------------------------------------------------
+- `RenderPassDesc` struct, line 233
+- `ResourceState` enum, line 243: The state a texture is in, for the backends that need barriers between uses
+- `IndexType` enum, line 246: ---- Command lists ------------------------------------------------------------------
+- `CommandList` class, line 248
+- `Caps` struct, line 296: ---- Capabilities -------------------------------------------------------------------
+- `Stats` struct, line 311
+- `Device` class, line 317: ---- Device ------------------------------------------------------------------------
+- `CreateSoftwareDevice` function, line 382: A CPU device: rasterizes the command lists itself. Always available; the reference
+- `GLDeviceOptions` struct, line 384
+- `CreateOpenGLDevice` function, line 391: An OpenGL device on the CURRENT context. Needs GLRenderer::LoadGL() to have
+- `QueryOpenGLCaps` function, line 394: The caps an OpenGL device on the CURRENT context has (what CreateOpenGLDevice fills), without making a device or
+- `WrapGLTexture` function, line 397: OpenGL only: use an existing GL texture (made by other code) as an RHI texture. The
+- `AbandonGLDevice` function, line 400: OpenGL only: the context is gone (or not current) and the device is being thrown away;
+- `CreateD3D11Device` function, line 407: A Direct3D 11 device on an EXISTING ID3D11Device (passed as void* so this header needs no
+- `QueryD3D11Caps` function, line 410: The caps a Direct3D 11 device on 'd3d11Device' has (what CreateD3D11Device fills), without making an RHI device.
+- `WrapD3D11Texture` function, line 413: Direct3D 11 only: use an existing ID3D11Texture2D (void*) as an RHI texture. The RHI makes
+- `ToHardwareInfo` function, line 418: The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).
 
 ## `engine/include/okay/Render/RHI/SurfaceShader.hpp`
 

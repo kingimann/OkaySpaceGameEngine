@@ -11,6 +11,7 @@
 // run. The names and the "Windows.Universal" device family come from the documentation; whether
 // an Xbox One in Developer Mode accepts the result is not known.
 // ---------------------------------------------------------------------------
+#include "okay/Core/StringUtil.hpp"
 #include <cctype>
 #include <string>
 #include <vector>
@@ -34,20 +35,7 @@ struct ManifestOptions {
     bool vclibsDependency = true;                            // needs the Microsoft.VCLibs.140.00 framework package at install time
 };
 
-inline std::string XmlEscape(const std::string& s) {
-    std::string o;
-    for (char c : s) {
-        switch (c) {
-            case '&': o += "&amp;"; break;
-            case '<': o += "&lt;"; break;
-            case '>': o += "&gt;"; break;
-            case '"': o += "&quot;"; break;
-            case '\'': o += "&apos;"; break;
-            default:  o += c;
-        }
-    }
-    return o;
-}
+using okay::str::XmlEscape;   // okay/Core/StringUtil.hpp (shared with the Android manifest)
 
 namespace detail {
 inline bool HasControl(const std::string& s) {

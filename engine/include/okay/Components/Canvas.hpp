@@ -15,12 +15,15 @@ namespace okay {
 ///  - ScaleWithScreenSize: widgets scale relative to a `referenceResolution`,
 ///    blending the width- and height-based scale by `matchWidthOrHeight`
 ///    (0 = follow width, 1 = follow height) — a log2 blend.
+///  - ConstantPhysicalSize: a design pixel is 1/`referenceDpi` inch (160 = Android's
+///    dp, about an iOS point), so a button is the same size under the thumb on every
+///    phone and tablet whatever its resolution (UIPhysicalScale). A desktop draws it 1:1.
 ///
 /// `sortOrder` lets multiple canvases stack (higher draws on top). The runtime
 /// and editor query ScaleFactor() to size the UI for the current view.
 class Canvas final : public Behaviour {
 public:
-    enum class ScaleMode { ConstantPixelSize, ScaleWithScreenSize };
+    enum class ScaleMode { ConstantPixelSize, ScaleWithScreenSize, ConstantPhysicalSize };   // appended: saved as its index
 
     // New canvases scale with the screen (a HUD that keeps its layout at any window
     // size); saved canvases keep the mode they were saved with.
@@ -35,7 +38,8 @@ public:
     enum class ScreenMatch { MatchWidthOrHeight, Expand, Shrink };
     ScreenMatch screenMatch = ScreenMatch::MatchWidthOrHeight;   // the editor makes new canvases Expand
     float matchWidthOrHeight = 0.5f;   // 0 = width, 1 = height
-    float scaleFactor = 1.0f;          // extra user multiplier (applied in BOTH modes)
+    float scaleFactor = 1.0f;          // extra user multiplier (applied in every mode)
+    float referenceDpi = 160.0f;       // Constant Physical Size: design pixels per inch (160 = dp)
     int   sortOrder = 0;
     bool  visible = true;              // hide/show every widget under this canvas
     float opacity = 1.0f;             // 0..1 master fade for this canvas's widgets
@@ -58,6 +62,8 @@ public:
     float ScaleFactor(float screenW, float screenH) const {
         if (scaleMode == ScaleMode::ConstantPixelSize)
             return scaleFactor * UIResolutionScale();   // preview a fixed-px HUD at any resolution
+        if (scaleMode == ScaleMode::ConstantPhysicalSize)
+            return scaleFactor * UIPhysicalScale(referenceDpi);
         float rw = referenceResolution.x > 1.0f ? referenceResolution.x : 1.0f;
         float rh = referenceResolution.y > 1.0f ? referenceResolution.y : 1.0f;
         const float sw = screenW > 1.0f ? screenW : 1.0f, sh = screenH > 1.0f ? screenH : 1.0f;

@@ -3134,6 +3134,7 @@ void BindUIButton() {
         {"PressShift", {}, 0, ArgKind::Float, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<UIButton&>(self); return V{static_cast<float>(s.PressShift())}; }, true},
         {"IsWorldSpaceUI", {}, 0, ArgKind::Bool, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<UIButton&>(self); return V{s.IsWorldSpaceUI()}; }, true},
         {"Contains", {ArgKind::Vec2}, 1, ArgKind::Bool, [](Component& self, const V* a, int n) -> V { (void)n; auto& s = static_cast<UIButton&>(self); return V{s.Contains(sb::ArgVec2(a[0]))}; }, true},
+        {"TouchNear", {ArgKind::Vec2}, 1, ArgKind::Bool, [](Component& self, const V* a, int n) -> V { (void)n; auto& s = static_cast<UIButton&>(self); return V{s.TouchNear(sb::ArgVec2(a[0]))}; }, true},
     };
     AddClass(std::move(c));
 }
@@ -3936,6 +3937,7 @@ void BindUIToggle() {
         {"Toggle", {}, 0, ArgKind::Void, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<UIToggle&>(self); s.Toggle(); return V{}; }, false},
         {"ToLocal", {ArgKind::Vec2}, 1, ArgKind::Vec2, [](Component& self, const V* a, int n) -> V { (void)n; auto& s = static_cast<UIToggle&>(self); return sb::RetVec2(s.ToLocal(sb::ArgVec2(a[0]))); }, true},
         {"Contains", {ArgKind::Vec2}, 1, ArgKind::Bool, [](Component& self, const V* a, int n) -> V { (void)n; auto& s = static_cast<UIToggle&>(self); return V{s.Contains(sb::ArgVec2(a[0]))}; }, true},
+        {"TouchNear", {ArgKind::Vec2}, 1, ArgKind::Bool, [](Component& self, const V* a, int n) -> V { (void)n; auto& s = static_cast<UIToggle&>(self); return V{s.TouchNear(sb::ArgVec2(a[0]))}; }, true},
         {"AnimT", {}, 0, ArgKind::Float, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<UIToggle&>(self); return V{static_cast<float>(s.AnimT())}; }, true},
         {"Select", {}, 0, ArgKind::Void, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<UIToggle&>(self); s.Select(); return V{}; }, false},
         {"RadioSelected", {}, 0, ArgKind::Component, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<UIToggle&>(self); return sb::RetComponent(s.RadioSelected()); }, true},

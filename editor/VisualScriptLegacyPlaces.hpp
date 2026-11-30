@@ -211,6 +211,8 @@ inline VsPlace VsLegacyPlaceForNode(const char* type) {
     if (VsIs(type, "OnCheatDetected") || VsPre(type, "OnValidate") || VsIs(type, "OnNetRpc") ||
         VsIs(type, "OnNetworkEvent") || VsPre(type, "OnPlayer") || VsIs(type, "OnOwnershipChanged") || VsIs(type, "OnHostMigrated")) return VsAt("Online");
     if (VsIs(type, "OnLanguageChanged")) return VsAt("Text", "Language");
+    if (VsIs(type, "OnApplicationPause") || VsIs(type, "OnLowMemory") || VsIs(type, "OnDeviceButton") || VsIs(type, "OnPermissionResult") ||
+        VsIs(type, "OnOrientationChanged") || VsIs(type, "OnSafeAreaChanged")) return VsAt("Events");
     if (VsIs(type, "OnObjectPlaced") || VsIs(type, "OnObjectRemoved") || VsIs(type, "OnLogicSignal")) return VsAt("Scene");
     if (VsIs(type, "OnStart") || VsIs(type, "OnUpdate") || VsIs(type, "OnLateUpdate") || VsIs(type, "OnEnable") ||
         VsIs(type, "OnDisable") || VsIs(type, "OnDestroy") || VsIs(type, "OnEvent")) return VsAt("Events");

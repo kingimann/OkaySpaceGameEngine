@@ -6,6 +6,10 @@
 #include <cmath>
 #include <utility>
 
+namespace okay::mobile::detail {
+void AddMobileScriptApi(std::vector<ScriptApiEntry>& out);   // engine/src/Platform/MobileScriptApi.cpp: Device.Vibrate, permissions, orientation ...
+}
+
 namespace okay {
 
 namespace {
@@ -14,6 +18,7 @@ std::vector<ScriptApiEntry>& Table() {
     static std::vector<ScriptApiEntry> t = [] {
         std::vector<ScriptApiEntry> v;
         detail::RegisterCoreScriptApis(v);
+        mobile::detail::AddMobileScriptApi(v);   // the Mobile system's calls (okay/Platform/Mobile.hpp)
         return v;
     }();
     return t;

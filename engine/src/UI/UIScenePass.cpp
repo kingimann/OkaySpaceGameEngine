@@ -429,7 +429,7 @@ void ui_pass::RenderSceneUIImpl(Scene& scene, Painter& target, int w, int h, con
             float want = 1.0f;
             Canvas* ucv = _slot.canvas;
             if (ucv && !ucv->worldSpace && !WorldUIRoot(up.get()) &&
-                ucv->scaleMode == Canvas::ScaleMode::ScaleWithScreenSize)
+                ucv->scaleMode != Canvas::ScaleMode::ConstantPixelSize)   // scale with the screen, or keep a physical size
                 want = ucv->ScaleFactor((float)uiFullW, (float)uiFullH);
             uiUseScale(want > 0.05f ? want : 1.0f);
         }

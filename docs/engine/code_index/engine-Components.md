@@ -2,7 +2,7 @@
 
 # Code index: engine-Components
 
-Back to the [code index](../code_index.md). 261 headers, 746 names.
+Back to the [code index](../code_index.md). 261 headers, 761 names.
 
 ## `engine/include/okay/Components/ActionList.hpp`
 
@@ -163,7 +163,7 @@ Back to the [code index](../code_index.md). 261 headers, 746 names.
 
 ## `engine/include/okay/Components/Canvas.hpp`
 
-- `Canvas` class, line 21: The root of a screen-space UI, mirroring Canvas + CanvasScaler. A
+- `Canvas` class, line 24: The root of a screen-space UI, mirroring Canvas + CanvasScaler. A
 
 ## `engine/include/okay/Components/CaptionOverlay.hpp`
 
@@ -1070,8 +1070,9 @@ Back to the [code index](../code_index.md). 261 headers, 746 names.
 - `UIAnchor` enum, line 16: Where a UI element's position is measured from. 'TopLeft' is the classic
 - `AnchorIsStretch` function, line 28: Does this anchor stretch a widget across a canvas axis (rather than pin it at a
 - `UICanvas` struct, line 39: Current UI canvas (render-target) size in pixels. The runtime sets this each
-- `UIResolutionScale` function, line 60: Extra scale applied to Constant-Pixel-Size UI so the editor's Game view can preview
-- `ResolveAnchor` function, line 88: Convenience overload using the current UICanvas size (for hit-testing).
+- `UIResolutionScale` function, line 64: Extra scale applied to Constant-Pixel-Size UI so the editor's Game view can preview
+- `UIPhysicalScale` function, line 70: Screen (canvas) pixels per 1/referenceDpi inch, for UI that keeps the same physical size on every screen (Canvas's Constant
+- `ResolveAnchor` function, line 101: Convenience overload using the current UICanvas size (for hit-testing).
 
 ## `engine/include/okay/Components/UIAnimation.hpp`
 
@@ -1112,7 +1113,7 @@ Back to the [code index](../code_index.md). 261 headers, 746 names.
 
 ## `engine/include/okay/Components/UIButton.hpp`
 
-- `UIButton` class, line 27: A screen-space clickable button (the core of in-game UI: menus, HUD buttons).
+- `UIButton` class, line 28: A screen-space clickable button (the core of in-game UI: menus, HUD buttons).
 
 ## `engine/include/okay/Components/UIColorPicker.hpp`
 
@@ -1154,7 +1155,7 @@ Back to the [code index](../code_index.md). 261 headers, 746 names.
 
 ## `engine/include/okay/Components/UIDropdown.hpp`
 
-- `UIDropdown` class, line 26: A screen-space dropdown / option selector: a header box
+- `UIDropdown` class, line 27: A screen-space dropdown / option selector: a header box
 
 ## `engine/include/okay/Components/UIElement.hpp`
 
@@ -1187,21 +1188,22 @@ Back to the [code index](../code_index.md). 261 headers, 746 names.
 - `UIScrollBelowParent` function, line 722: The scroll offset a widget adds on top of its UI parent's rect: the scroll
 - `UIButtonTextChild` function, line 737: A button's text child: the first active direct child carrying a screen-space
 - `UIDesignRect` function, line 751: A widget's rect in its world-space Canvas's DESIGN pixel space (no projection):
-- `ScrollViewContentHeight` function, line 843: Total height of a Scroll View's content: the furthest bottom edge of its direct
-- `ScrollViewContentWidth` function, line 859: Total width of a Scroll View's content: the furthest right edge of its direct
-- `UIResolveSize` function, line 873
-- `UIResolveOrigin` function, line 880: The top-left screen pixel of a widget, resolved WITHIN its UI parent when it has
-- `UITextDrawOrigin` function, line 968: The draw origin for a screen-space TextRenderer that RESPECTS its UI parent:
-- `UIScreenContains` function, line 975: Whether a point (screen pixels) falls inside a widget's scaled rect.
-- `UIClipsChildren` function, line 988: Does this object clip its UI descendants (a scroll view, a list view or a mask)?
-- `UIClipRectLogical` function, line 996: The rect a widget's drawing is clipped to, in the renderer's frame
-- `UIClipContains` function, line 1016: Hit-test clipping: is screen point 'p' inside every clipping ancestor of 'go'
-- `UIPreOrderBefore` function, line 1028: Does 'a' come before 'b' in hierarchy pre-order (a parent before its children,
-- `UIDrawsAbove` function, line 1057: Is 'a' drawn over 'b'? The same order the renderer uses: owning Canvas sort order, then
-- `UIIsSelfOrAncestor` function, line 1068: Is 'go' an ancestor of (or the same object as) 'child'?
-- `UIPointerBlockedByPanel` function, line 1077: Is the point 'p' covered by a pointer-blocking panel drawn above 'go'? (A panel with
-- `UIEventSystemReaches` function, line 1095: The scene's Event System lets the pointer at 'p' reach 'go': no other interactive widget drawn
-- `UIClipHitTest` function, line 1100: The host's 'UIWorld().clipContains': clip hover, presses and releases to the
+- `UIKeyboardPanPx` function, line 776: Resolve a widget to its final screen rect. Offsets/sizes scale by the owning
+- `ScrollViewContentHeight` function, line 850: Total height of a Scroll View's content: the furthest bottom edge of its direct
+- `ScrollViewContentWidth` function, line 866: Total width of a Scroll View's content: the furthest right edge of its direct
+- `UIResolveSize` function, line 880
+- `UIResolveOrigin` function, line 887: The top-left screen pixel of a widget, resolved WITHIN its UI parent when it has
+- `UITextDrawOrigin` function, line 979: The draw origin for a screen-space TextRenderer that RESPECTS its UI parent:
+- `UIScreenContains` function, line 986: Whether a point (screen pixels) falls inside a widget's scaled rect.
+- `UIClipsChildren` function, line 999: Does this object clip its UI descendants (a scroll view, a list view or a mask)?
+- `UIClipRectLogical` function, line 1007: The rect a widget's drawing is clipped to, in the renderer's frame
+- `UIClipContains` function, line 1027: Hit-test clipping: is screen point 'p' inside every clipping ancestor of 'go'
+- `UIPreOrderBefore` function, line 1039: Does 'a' come before 'b' in hierarchy pre-order (a parent before its children,
+- `UIDrawsAbove` function, line 1068: Is 'a' drawn over 'b'? The same order the renderer uses: owning Canvas sort order, then
+- `UIIsSelfOrAncestor` function, line 1079: Is 'go' an ancestor of (or the same object as) 'child'?
+- `UIPointerBlockedByPanel` function, line 1088: Is the point 'p' covered by a pointer-blocking panel drawn above 'go'? (A panel with
+- `UIEventSystemReaches` function, line 1106: The scene's Event System lets the pointer at 'p' reach 'go': no other interactive widget drawn
+- `UIClipHitTest` function, line 1111: The host's 'UIWorld().clipContains': clip hover, presses and releases to the
 
 ## `engine/include/okay/Components/UIFilePicker.hpp`
 
@@ -1233,7 +1235,8 @@ Back to the [code index](../code_index.md). 261 headers, 746 names.
 
 ## `engine/include/okay/Components/UIInputField.hpp`
 
-- `UIInputField` class, line 33: A screen-space text input box. Click it to focus, then
+- `UIKeyboardFollower` struct, line 24: A phone's on-screen keyboard follows the game's text focus: when a field takes the focus the keyboard is shown, when no field
+- `UIInputField` class, line 50: A screen-space text input box. Click it to focus, then
 
 ## `engine/include/okay/Components/UIInputValidator.hpp`
 
@@ -1297,11 +1300,11 @@ Back to the [code index](../code_index.md). 261 headers, 746 names.
 
 ## `engine/include/okay/Components/UIRangeSlider.hpp`
 
-- `UIRangeSlider` class, line 18: A track with a low handle and a high handle. The low handle never goes above
+- `UIRangeSlider` class, line 19: A track with a low handle and a high handle. The low handle never goes above
 
 ## `engine/include/okay/Components/UIRating.hpp`
 
-- `UIRating` class, line 18: A star-rating control: 'count' stars, 'value' of them filled. The player clicks
+- `UIRating` class, line 19: A star-rating control: 'count' stars, 'value' of them filled. The player clicks
 
 ## `engine/include/okay/Components/UIRawImage.hpp`
 
@@ -1327,7 +1330,7 @@ Back to the [code index](../code_index.md). 261 headers, 746 names.
 
 ## `engine/include/okay/Components/UISlider.hpp`
 
-- `UISlider` class, line 22: A screen-space horizontal slider the player drags to pick a value in
+- `UISlider` class, line 23: A screen-space horizontal slider the player drags to pick a value in
 
 ## `engine/include/okay/Components/UISlotGrid.hpp`
 
@@ -1335,7 +1338,7 @@ Back to the [code index](../code_index.md). 261 headers, 746 names.
 
 ## `engine/include/okay/Components/UIStepper.hpp`
 
-- `UIStepper` class, line 19: A numeric stepper: a [-] button, the current value, and a [+] button, for
+- `UIStepper` class, line 20: A numeric stepper: a [-] button, the current value, and a [+] button, for
 
 ## `engine/include/okay/Components/UIStyleVariant.hpp`
 
@@ -1343,9 +1346,9 @@ Back to the [code index](../code_index.md). 261 headers, 746 names.
 
 ## `engine/include/okay/Components/UITabs.hpp`
 
-- `UITabsLayout` struct, line 33: Where every part of a tab bar sits, in bar-local pixels (origin = the bar's
-- `UITabsDraw` struct, line 63: One drawing step for a tab bar, in bar-local pixels. UITabs::Paint turns the
-- `UITabs` class, line 87: A tab bar: a row (or column) of tabs where exactly one is selected (settings
+- `UITabsLayout` struct, line 34: Where every part of a tab bar sits, in bar-local pixels (origin = the bar's
+- `UITabsDraw` struct, line 64: One drawing step for a tab bar, in bar-local pixels. UITabs::Paint turns the
+- `UITabs` class, line 88: A tab bar: a row (or column) of tabs where exactly one is selected (settings
 
 ## `engine/include/okay/Components/UITextBind.hpp`
 
@@ -1366,15 +1369,27 @@ Back to the [code index](../code_index.md). 261 headers, 746 names.
 
 ## `engine/include/okay/Components/UIToggle.hpp`
 
-- `UIToggle` class, line 22: A screen-space checkbox: a square box (toggled fill) plus a text label to its
+- `UIToggle` class, line 23: A screen-space checkbox: a square box (toggled fill) plus a text label to its
 
 ## `engine/include/okay/Components/UITooltip.hpp`
 
-- `UITooltip` class, line 15: Shows a small text box near the cursor while the pointer hovers over the
+- `UITooltip` class, line 16: Shows a small text box near the cursor while the pointer hovers over the
 
 ## `engine/include/okay/Components/UITouchScroll.hpp`
 
-- `UITouchScroll` struct, line 13: Finger drag-scrolling for Scroll Views and List Views: a finger that lands in
+- `UITouchScroll` struct, line 16: Finger drag-scrolling for Scroll Views and List Views: a finger that lands in
+- `UIMinTouchTargetDp` function, line 76: The smallest area a finger should have to hit, in dp (1/160 inch, Android's density-independent pixel; an iOS point is the same
+- `UIScreenPxPerDp` function, line 79: Screen pixels per dp on the screen now (UIPhysicalScale(160): UICanvas::Dpi() / 160 on a phone or tablet, 1:1 on a desktop).
+- `UITouchReachPx` function, line 83: The extra reach on each side (x, y), in screen pixels, for a control drawn 'drawnPx' big so a finger has at least 'minDp' of
+- `UITouchOtherTargetUnder` function, line 96: Is screen point 'sp' ('lp': mapped into the control's layout frame by UIControlPoint, whose rect is 'o', 'extent') within
+- `UITouchNear` function, line 98
+- `UITouchNearRect` function, line 113: The touch-target test for a widget with the usual rect fields: 'sp' is within its margin (see UITouchNear).
+- `UITouchOwner` struct, line 121: Which control holds each finger: a control whose own shape is under the finger wins it from one that only reaches it through
+- `UITouchOwners` function, line 122
+- `UIFindTouchOwner` function, line 123
+- `UIPruneTouchOwners` function, line 128: Forget fingers that are no longer on the screen (each control calls it; a few fingers, no allocation once warm).
+- `UITouchPress` struct, line 145: One finger pressing one control (a button, a toggle). Each control follows its own finger, so two thumbs press two buttons at
+- `UIWidgetPointer` struct, line 218: The pointer one widget follows this frame, the same for the mouse and a finger, so a widget's press / drag code is written
 
 ## `engine/include/okay/Components/UIVars.hpp`
 
@@ -1389,10 +1404,10 @@ Back to the [code index](../code_index.md). 261 headers, 746 names.
 
 ## `engine/include/okay/Components/UIWidgetUtil.hpp`
 
-- `UIWidgetCharW` function, line 18
-- `FireUIEvent` function, line 20
-- `UIWidgetLower` function, line 37
-- `UIWidgetTrim` function, line 43
+- `UIWidgetCharW` function, line 19
+- `FireUIEvent` function, line 21
+- `UIWidgetLower` function, line 44
+- `UIWidgetTrim` function, line 50
 
 ## `engine/include/okay/Components/UIWidgetsMore.hpp`
 

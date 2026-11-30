@@ -14,6 +14,8 @@
   #endif
   #include <windows.h>
   #include <bcrypt.h>
+#elif defined(__ANDROID__) && __ANDROID_API__ < 28
+  #include <cstdio>   // Android before API 28 has no getrandom() in its C library: /dev/urandom (the #else path)
 #elif defined(__linux__)
   #include <errno.h>
   #include <sys/random.h>
@@ -38,7 +40,7 @@ void RandomBytes(void* out, std::size_t n) {
         if (BCryptGenRandom(nullptr, p, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) Die("BCryptGenRandom");
         p += chunk; n -= chunk;
     }
-#elif defined(__linux__)
+#elif defined(__linux__) && !(defined(__ANDROID__) && __ANDROID_API__ < 28)
     while (n > 0) {
         const ssize_t r = getrandom(p, n > 256 ? 256 : n, 0);
         if (r < 0) { if (errno == EINTR) continue; Die("getrandom"); }

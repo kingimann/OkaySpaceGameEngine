@@ -165,8 +165,10 @@ add_library(okay_engine
     src/Render/RHI/SoftwareDevice.cpp
     src/Render/RHI/GLDevice.cpp
     src/Render/RHI/D3D11Device.cpp
+    src/Render/RHI/MslCheck.cpp
     src/Render/RHI/SurfaceShader.cpp
     src/Render/RHI/BloomPass.cpp
+    src/Render/RHI/PixelBlit.cpp
     src/Render/D3D11Renderer.cpp
     src/Render/D3D12Renderer.cpp
     src/Scene/Component.cpp
@@ -371,6 +373,9 @@ add_library(okay_engine
     src/Platform/Steam/Steam.cpp
     src/Components/SteamManager.cpp
     src/Platform/Account/Account.cpp
+    src/Platform/Mobile.cpp          # okay::mobile: the shared phone and tablet layer (okay/Platform/Mobile.hpp)
+    src/Platform/MobileSettings.cpp  # the project's Mobile settings and their checks (okay/Platform/MobileSettings.hpp)
+    src/Platform/MobileScriptApi.cpp # Device.* script calls for vibration, permissions, orientation ... (shared script table)
     src/Physics/Physics2D.cpp
     src/Physics/Physics3D.cpp
     src/Physics/ColliderShapes3D.cpp

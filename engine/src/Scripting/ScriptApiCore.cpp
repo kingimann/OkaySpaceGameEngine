@@ -35,8 +35,8 @@ using V = vs::VsValue;
 using Args = std::vector<V>;
 using T = ScriptApiType;
 
-ScriptApiParam P(const char* name, T type) { ScriptApiParam p; p.name = name; p.type = type; return p; }
-ScriptApiParam Opt(const char* name, T type, V def) { ScriptApiParam p = P(name, type); p.optional = true; p.def = std::move(def); return p; }
+ScriptApiParam P(const char* name, T type) { return ApiParam(name, type); }
+ScriptApiParam Opt(const char* name, T type, V def) { return ApiOptParam(name, type, std::move(def)); }
 
 ScriptApiEntry Fn(const char* okay, const char* type, const char* member, std::vector<ScriptApiParam> params, T ret,
                   ScriptApiFn fn, const char* doc) {

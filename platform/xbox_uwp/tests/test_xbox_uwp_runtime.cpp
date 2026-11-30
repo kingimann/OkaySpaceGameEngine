@@ -5,7 +5,8 @@
 #include "XboxDisplay.hpp"
 #include "XboxBuildPlan.hpp"
 #include "XboxBuildHost.hpp"
-#include "XboxLifecycle.hpp"
+#include "okay/Platform/Lifecycle.hpp"
+#include "okay/Platform/SuspendSave.hpp"
 #include "XboxInput.hpp"
 #include "XboxPaths.hpp"
 #include "XboxAudio.hpp"
@@ -20,7 +21,6 @@
 #include "XboxOwnHttp.hpp"
 #include "XboxTitleSafe.hpp"
 #include "XboxPadSync.hpp"
-#include "XboxSuspend.hpp"
 #include "XboxTextEntry.hpp"
 #include "okay/Core/Paths.hpp"
 #include <cmath>
@@ -100,6 +100,8 @@ static void ShaderTests() {
 }
 
 using namespace okay::xbox;
+using okay::platform::SaveLayout; using okay::platform::SaveLayoutFor; using okay::platform::SuspendRemainingMs; using okay::platform::FlushBudgetMs;
+using okay::platform::kSuspendFallbackMs; using okay::platform::kSuspendMaxMs; using okay::platform::SuspendFlush; using okay::platform::SuspendReport;
 static void DisplayTests() {
     CHECK(DipsToPixels(1920, 96) == 1920); CHECK(DipsToPixels(960, 192) == 1920); CHECK(DipsToPixels(1280, 150) == 2000);
     CHECK(DipsToPixels(0, 96) == 0); CHECK(DipsToPixels(-5, 96) == 0); CHECK(DipsToPixels(0.2f, 96) == 1); CHECK(DipsToPixels(100, 0) == 100);
@@ -970,7 +972,7 @@ static void PadSyncTests() {
     g0.reset(); g1.reset(); Drain(b);
 }
 
-// ---- suspend: where saves and settings go, the time budget, the ordered flush (XboxSuspend.hpp) ----
+// ---- suspend: where saves and settings go, the time budget, the ordered flush (okay/Platform/SuspendSave.hpp) ----
 // Before: the runtime never set Save::SetBaseDir (a game's own save slots resolved into the read-only install folder), never loaded
 // or saved Prefs (settings were lost on every exit or suspend), and the shell passed a fixed 4500 ms instead of the real deadline.
 static void SuspendTests() {

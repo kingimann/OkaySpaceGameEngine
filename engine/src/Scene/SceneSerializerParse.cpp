@@ -4644,7 +4644,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     int sm = 0;
                     in >> sm >> cv->referenceResolution.x >> cv->referenceResolution.y
                        >> cv->matchWidthOrHeight >> cv->scaleFactor >> cv->sortOrder;
-                    cv->scaleMode = (Canvas::ScaleMode)sm;
+                    cv->scaleMode = (Canvas::ScaleMode)std::clamp(sm, 0, 2);   // 2 = Constant Physical Size
                     cv->screenMatch = Canvas::ScreenMatch::MatchWidthOrHeight;   // what canvases saved before it used
                     in >> std::ws;                       // optional visible + opacity
                     int p = in.peek();
@@ -4661,6 +4661,11 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                             if (std::isdigit(p3) || p3 == '-') { int bb = 1; in >> bb; cv->billboard = (bb != 0); }
                             in >> std::ws;
                             if (LooksNumeric(in)) { int smm = 0; in >> smm; cv->screenMatch = (Canvas::ScreenMatch)std::clamp(smm, 0, 2); }
+                            in >> std::ws;
+                            if (LooksNumeric(in)) {   // Constant Physical Size's DPI (newest; older files keep 160)
+                                float dpi = 160.0f; in >> dpi;
+                                cv->referenceDpi = (std::isfinite(dpi) && dpi >= 1.0f) ? dpi : 160.0f;
+                            }
                         }
                     }
                 } else if (field == "worldui3d") {
@@ -4675,7 +4680,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                 } else if (field == "eventsystem") {
                     auto* es = go->AddComponent<EventSystem>();
                     KvIn k(in);   // a bare record (older files) keeps every default
-                    k.f("drag", es->dragThreshold); k.b("nav", es->navigation); k.b("blockWorld", es->blockWorldClicks);
+                    k.f("drag", es->dragThreshold); k.f("touchTarget", es->minTouchTarget); k.b("nav", es->navigation); k.b("blockWorld", es->blockWorldClicks);
                     k.str("submit", es->submitAction); k.str("cancel", es->cancelAction);
                     k.str("navigate", es->navigateAction); k.str("first", es->firstSelected);
                 } else if (field == "uiprogress") {

@@ -4,6 +4,7 @@
 #include "okay/Components/ScriptComponent.hpp"
 #include "okay/Components/UIAnchor.hpp"
 #include "okay/Components/UIWorldContext.hpp"   // UIToLocal
+#include "okay/Components/UITouchScroll.hpp"    // UIWidgetPointer: the mouse or this widget\'s own finger
 #include "okay/UI/UIShape.hpp"
 #include "okay/Render/Color.hpp"
 #include "okay/Math/Vec2.hpp"
@@ -234,22 +235,30 @@ public:
         if (ClickClaim() && ClickClaim() != self) return true;
         Scene* sc = self ? self->scene() : nullptr;
         if (!sc) return false;
-        for (auto* d : sc->FindObjectsOfType<UIDropdown>()) {
-            if (!d || !d->open || !d->enabled || !d->gameObject || d->gameObject == self) continue;
-            if (!BranchActive(d->gameObject)) continue;
-            return true;
-        }
-        for (auto* m : sc->FindObjectsOfType<UIContextMenu>()) {
-            if (!m || !m->IsOpen() || !m->gameObject || m->gameObject == self) continue;
-            if (!BranchActive(m->gameObject)) continue;
-            return true;
+        // Walks the objects instead of FindObjectsOfType (which builds a list): every button and toggle asks this each
+        // frame a finger or the mouse is held, and the UI must not allocate per frame on a phone.
+        for (const auto& up : sc->Objects()) {
+            GameObject* g = up.get();
+            if (!g || g == self) continue;
+            if (const auto* d = g->GetComponent<UIDropdown>(); d && d->open && d->enabled && BranchActive(g)) return true;
+            if (const auto* m = g->GetComponent<UIContextMenu>(); m && m->IsOpen() && BranchActive(g)) return true;
         }
         return false;
     }
     static void ClaimClick(GameObject* self) { if (Input::GetMouseButton(0)) ClickClaim() = self; }
 
     void Update(float) override {
-        if (!interactable) { m_hover = false; m_hoverOption = -1; open = false; return; }
+        if (!interactable) { m_hover = false; m_hoverOption = -1; open = false; m_ptr.Reset(); return; }
+        // The header follows its own finger: on a touch screen it opens and closes when the finger is lifted on it without
+        // dragging (a scroll that starts on it does not open it), and a small header takes a finger near it.
+        const bool touchNow = Input::PointerIsTouch();
+        m_ptr.Update(this, [this](const Vec2& sp) { return HeaderContains(ToLocal(sp)); },
+                     [this](const Vec2& sp) { return UITouchNearRect(gameObject, anchor, position, size, sp); }, /*dragCancels*/ true);
+        auto toggle = [&] {
+            open = !open;                       // toggle the list
+            if (open) EnsureVisible(value);     // opens with the chosen option on screen
+            if (!open) m_filter.clear();
+        };
         // Claim before the list closes, so a button that updates later this frame
         // still sees the popup as the owner of the click.
         if (open && Input::GetMouseButtonDown(0)) ClaimClick(gameObject);
@@ -266,13 +275,14 @@ public:
         // Drag-to-scroll (mouse, or a finger: touch drives the same pointer). A press on an
         // option of a scrolling list only arms a pick; moving past kTouchDragPixels turns it into
         // a scroll, and the pick happens on release over the same row (a tap). A drag never picks.
-        if (open && Scrolls() && Input::GetMouseButtonDown(0) && !m_hover && m_hoverOption >= 0) {
+        // A finger picks any list's option on lift the same way (it may be the start of a scroll of the screen).
+        if (open && (Scrolls() || touchNow) && Input::GetMouseButtonDown(0) && !m_hover && m_hoverOption >= 0) {
             m_pressOption = m_hoverOption; m_pressStartY = m.y; m_pressScroll = ScrollOffset();
-            m_pressing = true; m_dragging = false;
+            m_pressing = true; m_dragging = false; m_pressTouch = touchNow;
             ClaimClick(gameObject);
         }
         if (m_pressing) {
-            if (!open || !Scrolls()) { m_pressing = false; m_dragging = false; }
+            if (!open || (!Scrolls() && !m_pressTouch)) { m_pressing = false; m_dragging = false; }
             else if (Input::GetMouseButton(0)) {
                 const float dy = m.y - m_pressStartY;
                 if (!m_dragging && (dy > Input::kTouchDragPixels || dy < -Input::kTouchDragPixels)) m_dragging = true;
@@ -296,10 +306,8 @@ public:
         } else if (m_pressing) {
             // finger / button still down: nothing else reacts to this press
         } else if (Input::GetMouseButtonDown(0)) {
-            if (m_hover) {
-                open = !open;                       // toggle the list
-                if (open) EnsureVisible(value);     // opens with the chosen option on screen
-                if (!open) m_filter.clear();
+            if (m_hover || (touchNow && m_ptr.pressed)) {
+                if (!touchNow) toggle();            // the mouse toggles on press; a finger on lift (below)
             } else if (open && m_hoverOption == kSearchRow) {
                 // The filter row stays open so the player can type.
             } else if (open && m_hoverOption >= 0) {
@@ -311,6 +319,7 @@ public:
                 m_filter.clear();
             }
         }
+        if (m_ptr.finger && m_ptr.tap && !m_pressing) toggle();
         // grok/ui-controls: typing filters a searchable list, unless a text field has focus.
         if (open && searchable && !FieldFocused()) {
             for (char c : Input::TypedText()) {
@@ -356,6 +365,8 @@ private:
     bool m_focused = false;
     int  m_hoverOption = -1;
     bool m_pressing = false;   // runtime only: a press on a scrolling list's option is being decided (tap or drag)
+    bool m_pressTouch = false; // runtime only: ...by a finger (any list, not only a scrolling one)
+    UIWidgetPointer m_ptr;     // the mouse or the header's own finger
     bool m_dragging = false;
     int  m_pressOption = -1;
     int  m_pressScroll = 0;

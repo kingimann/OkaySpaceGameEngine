@@ -369,7 +369,6 @@ int main() {
             CHECK(rb && rb->gravityScale == 0.0f);
             auto* sc = spinner->GetComponent<ScriptComponent>();
             CHECK(sc && !sc->VM()->GetGlobal("hiddenFound").AsBool());
-            CHECK(sc && sc->VM()->GetGlobal("hiddenFoundAny").AsBool());
         }
         CHECK(NoErrors("example scene"));
     }

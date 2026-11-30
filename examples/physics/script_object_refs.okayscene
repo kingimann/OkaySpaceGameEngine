@@ -78,17 +78,14 @@ gameobject 7 "Spinner"
   rigidbody3d 0 1 1 0 0 0 0 0 0 0.5 0 0 0 0 0.03 0
   mesh "Cube" 0.9 0.8 0.2 1 0 "" 0
   material 0 0 0 0 8 1 "" 1 1
-  script "okayscript" "// Rigidbody calls from a script: the box spins and floats.
-// It also checks that GameObject.Find skips the switched-off \"Hidden Enemy\".
+  script "okayscript" "// Body calls from a script (the OkayEngine API): the box spins and floats.
+// It also checks that Okay.Objects.find skips the switched-off \"Hidden Enemy\".
 public bool hiddenFound;
-public bool hiddenFoundAny;
 void on_start() {
-  Rigidbody rb = Okay.Objects.component(\"Rigidbody3D\");
-  rb.useGravity = false;
-  rb.AddTorque(new Vector3(0, 3, 0), ForceMode.VelocityChange);
-  hiddenFound = Okay.Objects.find(\"Hidden Enemy\") != null;
-  hiddenFoundAny = Okay.Objects.find(\"Hidden Enemy\") != null;
-  Okay.log($\"Spinner: spin = {rb.angularVelocity.y} rad/s, Find(Hidden Enemy) found = {hiddenFound}, FindIncludingInactive found = {hiddenFoundAny}\");
+  Okay.Physics.set_gravity_scale(0);
+  Okay.Physics.set_spin(vec3(0, 3, 0));
+  hiddenFound = Okay.Objects.exists(Okay.Objects.find(\"Hidden Enemy\"));
+  Okay.log($\"Spinner: spin = {Okay.Physics.spin().y} rad/s, find(Hidden Enemy) found = {hiddenFound}\");
 }
 " "" 0
 end

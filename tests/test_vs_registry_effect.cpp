@@ -75,6 +75,9 @@ static const char* kKnownSilentBindings[] = {
     // Drawing between steps does not move the saved pose. With one step per frame the
     // drawn pose and the physics pose are the same, so the snapshot does not change.
     "Time.smoothPhysics=",
+    // Stopping a vibration when none plays: a desktop has no motor and the call returns nothing (the services' log counts it,
+    // tests/test_mobile.cpp checks that).
+    "Device.CancelVibration/0",
     // These only reach the running game's Live Updates client (LiveUpdates.hpp hooks), which an exported game
     // installs; a headless scene has none, so there is nothing to see. The client is tested in test_live_updates_game.
     "LiveUpdate.CheckNow/0", "LiveUpdate.SetInMatch/1",

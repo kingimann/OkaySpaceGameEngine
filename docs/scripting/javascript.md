@@ -1,8 +1,14 @@
 # JavaScript scripts (okay::js)
 
+> **Status (2026-11-30, branch `claude2/lua-js-okay-1`):** JavaScript is bound to the OkayEngine script API (`Okay.*`), the
+> other engine's names are refused, and the shared debugger and hot reload work. Tested on Linux: `lua_js_debug`
+> (101 checks, 0 failures), `lua_script` (172 checks, 0 failures), `js_script` (174 checks, 0 failures). Not run: `starter_script`, `script_ide`, `scripting`, `vs_types`,
+> `examples_work`, `display_names`, `okay_api`, `scripting_examples`, precheck. Unfinished: `setting` lines in the
+> Inspector, okay.js (web) still on the older API, nothing built on Windows.
+
 Internal record of our own JavaScript engine and how `.js` scripts bind to the engine. Feature map row 13.9.
 Part 1 of the owner's request ("our own JavaScript engine, like three.js on top of this engine"): JavaScript as a game
-scripting language next to OkayScript, Lua and C#. Part 2, okay.js (`web/okayjs/`, feature map 18.12, `docs/scripting/okayjs.md`), is a browser library with the same script API: the same game script runs in both.
+scripting language next to OkayScript, Lua and C#. Part 2, okay.js (`web/okayjs/`, feature map 18.12, `docs/scripting/okayjs.md`), is a browser library; it still has the older script API, so game scripts written for the engine's OkayEngine API (below) do not run there yet.
 The engine's core (`Js*.cpp`) is its own library, `okay_js` (`engine/CMakeLists.txt`), linked by the engine (game scripts,
 `JavaScriptVM.cpp`) and by our own web browser's page engine (`okay_browser`: page scripts and the DOM binding,
 `engine/src/Browser/Script.cpp`, feature map 17.18.17): one copy, two users.
@@ -31,7 +37,7 @@ values in the tests are worked out by hand from the specification), and their st
 | `engine/src/JavaScript/JsLibJson.cpp` | 25.5 JSON (ECMA-404 grammar, InternalizeJSONProperty, SerializeJSONProperty, QuoteJSONString); structuredClone from the HTML Standard 2.7 (StructuredSerializeInternal, StructuredDeserialize, StructuredSerializeWithTransfer) and 8.10 |
 | `engine/src/JavaScript/JsRegExp.cpp` | 22.2 RegExp (the pattern grammar of 22.2.1, the flags of 22.2.3, 22.2.7.2 RegExpBuiltinExec) and the String methods that take one; our own backtracking machine with an explicit stack and the empty-loop check of 22.2.2.3.1; 12.9.5 for the literal (a `/` starts one where an expression may start, chosen from the previous token) |
 | `engine/src/JavaScript/JsLibCollections.cpp` | 7.4 (iterator operations), 27.1 (iteration), 23.1.5 / 22.1.5 (array and string iterators), 24.1 Map, 24.2 Set, 27.5 generator objects, 27.2 Promise with the jobs of 27.2.2 |
-| `engine/src/JavaScript/JavaScriptVM.cpp` | the engine's `IScriptVM`, the typed binding table (`engine/src/Script/EngineApi.cpp`) and the generated binding layer (`okay/Scripting/ScriptBindings.hpp`) |
+| `engine/src/JavaScript/JavaScriptVM.cpp` | the engine's `IScriptVM` and the OkayEngine script API (`docs/scripting/okay_api.md`, `okay/Scripting/OkayApi.hpp`, the shared table `ScriptApis()`); the debugger interface (`okay/Scripting/ScriptDebug.hpp`) and hot reload (`okay/Scripting/ScriptHotReload.hpp`) |
 | `engine/src/Scripting/ScriptLanguageGlue.cpp` | language-neutral helpers (handler names, engine-set names, type words, signatures, the deny rules for typed methods); Lua's private copies of these can move onto it (Lua was Claude 3's lane when this was written; Claude 3 is out since 2026-11-27 and the coordinator has the lane) |
 
 Why bytecode and not a tree walker: generators and async functions must not use operating system threads (rule 21a).
@@ -48,7 +54,8 @@ ReferenceError), functions, arrow functions, closures (a fresh binding per loop 
 default and rest parameters, `arguments`, spread in calls, arrays and objects, destructuring (array, object, nested,
 defaults, rest, in parameters, declarations, assignments, `for` heads and `catch`), template literals and tagged
 templates (`String.raw`), classes with `extends`, `super(...)`, `super.x` (also inside arrows), `static` members,
-`static { }` blocks, instance and static fields, `#private` fields, methods, getters and setters (instance and static,
+`static { }` blocks, instance and static fields (also computed ones, `[key] = value`: the key is worked out once, when
+the class is made, in member order, 15.7.10), `#private` fields, methods, getters and setters (instance and static,
 `#x in obj`, the early errors for an undeclared or duplicate name), getters and setters, computed method keys,
 `new.target`, `for` / `for-in` / `for-of` / `for await`, `while`, `do`, `switch`, `break` and `continue` with labels,
 `try` / `catch` (with or without a binding) / `finally` (also around `return`, `break` and `continue`), `throw`, the
@@ -74,14 +81,15 @@ starts to run, not when it is linked (in a cycle, a call before that sees undefi
 
 Not supported (yet): Unicode property escapes `\p{...}` and the `v` flag in regular expressions (they need Unicode
 Character Database tables, which we do not ship: a clear SyntaxError; without the `u` flag `\p` is a plain `p`), the
-`d` flag's indices (accepted, no `indices`), computed class field names, `super()` inside an arrow function, getters /
+`d` flag's indices (accepted, no `indices`), `super()` inside an arrow function, getters /
 setters through `super` in compound assignments, labelled function declarations (an error in strict code, as the spec
 says), `String.prototype.normalize` (returns the string), locale rules (`localeCompare` compares code units, case
 mapping covers ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic), resizable / growable buffers
 (`ArrayBuffer(n, { maxByteLength })` makes a fixed one; no `resize`), `Atomics.wait` (the only thread can not block:
-a TypeError) and `waitAsync`, iterator helpers (`Iterator`), `Array.fromAsync`. `yield*` forwards `next` values and
-`return` but not `throw` to the inner iterator, and an exception thrown inside a `for-of` body does not call the
-iterator's `return` (a `break` or `return` does).
+a TypeError) and `waitAsync`, iterator helpers (`Iterator`), `Array.fromAsync`. `yield*` forwards `next`, `throw` (an inner iterator without `throw()` is closed and
+the `yield*` throws a TypeError) and `return` (closing the inner iterator) to the inner iterator. A `for-of` loop closes its iterator (`return()`) when it is left by
+`break`, `continue` to an outer loop, `return` or a throw (14.7.5.7; on a throw an error from `return()` is dropped and
+the first throw goes on); `for await` closes on `break` and `return` only.
 
 There is no `eval` and no `Function` constructor: game scripts can not compile code from strings (they throw an
 EvalError).
@@ -168,45 +176,78 @@ comparator that allocates and shrinks the array, map / filter / reduce, a JSON r
 adds, getters, spread of generators) with a collection at every safe point, under ASan and UBSan, and checks the
 results match the normal run.
 
-## Game scripts
+## Game scripts: the OkayEngine API
 
-A script exports its behaviour. `export default class` is the usual form; its instance fields are the Inspector
-settings (numbers, strings, booleans and Vector3), and the engine calls the lifecycle methods by name: `Awake`,
-`Start`, `Update(dt)`, `LateUpdate`, `FixedUpdate(dt)`, `OnEnable`, `OnDisable`, `OnDestroy`, `OnTriggerEnter(other)`,
-`OnTriggerStay`, `OnTriggerExit`, `OnCollisionEnter(other)`, `OnCollisionStay`, `OnCollisionExit`, and any other event
-the engine fires (`on_sequence_event` reaches `OnSequenceEvent`). `export default { ... }` works the same, and a script
-with no export uses its global functions (`function Update(dt) {}`, the old `function update(dt) {}` too) and its
-top-level variables. `this.gameObject` and `this.transform` are set before the first callback (also globals
-`gameObject` / `transform`). Promise jobs run at the end of each callback.
+JavaScript scripts use the OkayEngine script API (`docs/scripting/okay_api.md`), the same one every language of the
+engine uses, spelled camelCase. Nothing of another engine's API is left: no `GameObject`, `Transform`,
+`Input.GetKey`, `Time.deltaTime`, `Debug.Log`, `GetComponent`, `Start` / `Update`.
 
-Engine objects are host objects that hold an object id (and which component), so a destroyed object is an error
-("This object was destroyed"), never freed memory. The same engine object always gives the same JavaScript object, so
-`===` compares them. Bindings, in order (the same two tables Lua uses, no second binding system):
+```js
+export default class Player {
+    speed = 5;                                   // fields are the Inspector settings
+    onStart() { Okay.log("ready: " + Okay.Objects.name()); }
+    onUpdate(dt) {
+        if (Okay.Input.keyHeld("d")) Okay.Transform.moveBy(new Vector3(this.speed * dt, 0, 0));
+    }
+    onOverlapBegin(other) { Okay.Events.send("pickedUp", 1, other); }
+}
+```
 
-1. The typed binding table (Script/EngineApi): `GameObject`, `Transform`, `Vector3`, `Input`, `Time`, `Debug`,
-   `Mathf`, ... Static types are global objects whose static properties are accessors and whose static methods are
-   functions (`Input.GetKey("d")`, `Time.deltaTime`, `GameObject.Find("Enemy")`). Instance members are properties and
-   methods (`this.transform.position`, `this.transform.Translate(0, 1, 0)`). A wrong call is a TypeError naming the
-   expected signature.
-2. The generated binding layer (Scripting/ScriptBindings) for every other component and for members the typed table
-   lacks: `GetComponent("Light").intensity = 2`, `GetComponent("Rigidbody").InvMass()`.
-
-`GetComponent(name)` (global, or `obj.GetComponent(name)`) gives the component or `null`; `Destroy(obj)` removes an
-object. `Vector3` is a constructor (`new Vector3(1, 2, 3)`, also callable without `new`) with the static members of the
-typed table (`Vector3.up`, `Vector3.Distance(a, b)`), and vectors have `x`, `y`, `z`, the typed table's members
-(`magnitude`, `normalized`, ...) and JavaScript helpers (JavaScript has no operator overloading): `add`, `sub`,
-`scale` (a number or a vector), `div`, `negate`, `equals`, `clone`, `set`, `toString`. Setting an unknown or read-only
-property on an engine object is a TypeError (no silent typos); reading an unknown one gives `undefined`, as in
-JavaScript.
+- **Hooks**: methods of the exported class (or object, or global functions for a script without an export) named like
+  the API hooks in camelCase: `onCreate`, `onStart`, `onUpdate(dt)`, `onStep(dt)`, `onAfterUpdate(dt)`, `onSwitchOn`,
+  `onSwitchOff`, `onRemove`, `onHitBegin(other)` / `onHitContinue` / `onHitEnd`, `onOverlapBegin(other)` /
+  `onOverlapContinue` / `onOverlapEnd`, the pointer hooks, `onClick`, `onAnimationMark`. Every other method is public:
+  messages, calls, timers and listeners from any language reach it by its name. Promise jobs run at the end of each
+  call.
+- **The engine**: the global `Okay` with one object per area (`Okay.Time`, `Okay.Objects`, `Okay.Transform`,
+  `Okay.Physics`, `Okay.Input`, `Okay.Audio`, `Okay.Animation`, `Okay.UI`, `Okay.Camera`, `Okay.Net`, `Okay.Timer`,
+  `Okay.Events`, `Okay.Store`, `Okay.Scripts`, `Okay.Scenes`, `Okay.Save`, `Okay.Inventory`, `Okay.Math`) and
+  `Okay.log` / `Okay.warn` / `Okay.error`, bound from the shared table (`ScriptApis()`, generated from
+  `scripts/okay_api.json`); JavaScript only converts its values, the engine work is written once in C++. The target
+  object is the last argument and may be left out (the script's own object). A call the target can't do writes one
+  warning per line to the Console and gives the empty answer. The area objects are read-only host objects; reading a
+  name an area does not have is a TypeError naming the nearest real one.
+- **Function values**: `Okay.Timer.after(2, () => boom())` and `Okay.Timer.every` take a function too (the scene's
+  scheduler runs it; it is dropped with its object or on a hot swap).
+- **Values**: numbers, booleans, strings; `new Vector3(x, y, z)` (also without `new`) with `x`, `y`, `z` and `add`,
+  `sub`, `scale`, `div`, `negate`, `length`, `lengthSquared`, `normalized`, `dot`, `cross`, `distance`, `lerp`,
+  `equals`, `clone`, `set`, `toString` (JavaScript has no operator overloading); objects are host objects holding the
+  object id, the same object always giving the same JavaScript object (`===` works), `String(obj)` is "object 'Name'";
+  what an object is, is asked through the areas. Arrays are lists, `{r, g, b, a}` colours.
+- **Names of the other engine's API** are refused when a script is loaded or checked, with the line, the column and the
+  replacement, from the one list every language uses (`FindRemovedApiUses`), also hooks defined with an old name.
+- **Talking across languages**: `Okay.Events`, `Okay.Store` and `Okay.Scripts` go through the engine, so a JavaScript
+  script and a Lua, C#, OkayScript or visual script send and receive messages, share values and call each other's
+  public functions. Tests: `js_script` and `lua_script` run the same game scripts in both languages
+  (`tests/okay_api_script_cases.hpp`) and check the engine state after Play frames.
 
 ## Editor
 
-The Script Editor gets JavaScript colours, hover docs and completion words (`oked::JavaScriptLanguageWords`,
-`LanguageWordsFor`), member completion after `.` (`JavaScriptVM::CompletionMembers`), errors with line and column and
-warnings for engine names that do not exist and misspelled handlers (`JavaScriptVM::ValidateAll`, `Lint`), Format
-Document by brackets (`JavaScriptVM::Format`), the Inspector's settings from the exported class
-(`JavaScriptVM::Settings`), New Script with "JavaScript (.js)" and the starter script (`StarterScriptSource("javascript")`).
-`.js` files open, list and attach as JavaScript (`ScriptLanguageForExtension`).
+The Script Editor gets JavaScript colours, hover docs and completion words (the API names `Okay.Transform.moveBy` ...
+and hooks, `JavaScriptVM::CompletionNames`, `CompletionMembers` after `Okay.` and `Okay.<Area>.`, `CompletionDoc` with
+the signature), errors with line and column, the other engine's names as errors and warnings for API names that do
+not exist and misspelled hooks (`ValidateAll`, `Lint`), Format Document by brackets (`Format`), the Inspector's
+settings from the exported class (`Settings`), New Script with "JavaScript (.js)", the starter script
+(`StarterScriptSource("javascript")`) and the templates (empty, trigger zone, mover, timer). `.js` files open, list
+and attach as JavaScript (`ScriptLanguageForExtension`). okay.js (`web/okayjs/`, the browser library) still has the
+older API (not changed here).
+
+## Debugging and errors
+
+- A thrown error carries its stack (`e.stack`: "  in name at chunk:line" lines) and the Console line names the handler
+  and the line.
+- The shared script debugger (`okay/Scripting/ScriptDebug.hpp`, `docs/scripting/debugging.md`): `JavaScriptVM` is an
+  `IDebugTarget` (call stack, the variables of each frame and its `this`, the script's fields, top-level variables and
+  globals, watches). The bytecode loop has a line hook (`Runtime::lineHook`, before the first instruction of each new
+  line and on a jump back) and an error hook (`Runtime::errorHook`, for a throw no `try` catches outside async
+  functions and promise jobs, called before the frame is left). The compiler records each named variable's slot and
+  the instructions where it is in scope (`Proto::locals`); captured variables are read through their cells. There is
+  no `eval`, so a watch is compiled as `export default function (locals...) { return (expression); }` and called with
+  the frame's values and `this`. The VM sets the hooks only for a call that starts while the debugger may stop.
+- Hot reload (`okay/Scripting/ScriptHotReload.hpp`): the "javascript" state carrier (`JavaScriptVM::CarryState`) copies
+  the script object's fields, top-level `let` / `const` and globals that the new version also has with the same kind
+  of value; arrays and plain objects are copied deeply (cycles kept), vectors and object references cross, functions,
+  class instances and Maps do not. Tests: `lua_js_debug`.
 
 ## Speed
 
@@ -232,7 +273,11 @@ Simple loops against our Lua on the same machine (`-O2`, one run each, wall time
   `tests/javascript/conformance.js` (checks written from the spec section by section, also run with a collection at
   every safe point), 40 hostile one-liners, the memory limit, the rooting script, the host API, and a mutation fuzz
   (`OKAY_JS_FUZZ_ITERS`). Clean under ASan and UBSan.
-- `js_script`: game scripts on real GameObjects (lifecycle, settings and Inspector overrides, input and time, events
-  with the other object, GetComponent and identity, errors with lines, destroyed objects, the budget, global-function
-  scripts, syntax errors, bad engine calls, generators and async in scripts, the scene round trip, editor support,
-  Format, the generated binding layer, the sandbox, the deny rules, inheritance and contact globals, garbage per frame).
+- `js_script`: game scripts on the OkayEngine API on real objects, the same cases as `lua_script`
+  (`tests/okay_api_script_cases.hpp`: hooks and settings, logging and time, objects, transform, input, physics, hit and
+  overlap hooks, audio, animation, UI, camera, timers with names and functions, store, save settings, maths, scenes,
+  inventory, net, vectors, talking to a Lua script both ways, the other engine's names refused, errors with lines,
+  removed objects), plus Inspector overrides, the budget, global-function scripts, syntax errors, generators and async,
+  the scene round trip, editor support, Format, the sandbox, inheritance and garbage per frame.
+- `lua_js_debug`: breakpoints, step into / over / out, locals, watches, stop on errors and hot reload, for both
+  languages.

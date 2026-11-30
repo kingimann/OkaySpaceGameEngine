@@ -310,6 +310,8 @@ void EnterClosure(Runtime& rt, Closure* fn, int argc, std::uint8_t flags, Object
     f.newTarget = newTarget;
     f.gen = nullptr;
     f.extra = extra;
+    f.hookLine = -1;
+    f.hookPc = nullptr;
 }
 
 Value CallNative(Runtime& rt, NativeFunc* f, Value* argv, int argc, const Value& thisv, Object* newTarget) {
@@ -524,6 +526,8 @@ Value ResumeGenerator(Runtime& rt, GenObj* g, int mode, const Value& v) {
     f.newTarget = g->newTarget;
     f.gen = g;
     f.extra = g->extra;
+    f.hookLine = -1;
+    f.hookPc = nullptr;
     for (const Handler& h : g->handlers) M.handlers.push_back(h);
     bool wasStart = g->state == GS_Start;
     g->saved.clear();
@@ -588,6 +592,29 @@ Value Execute(Runtime& rt, int entry) {
         try {
             for (;;) {
                 if (--left == 0) rt.BudgetOut();
+                if (rt.lineHook && !rt.inHook_) {
+                    const std::size_t at = (std::size_t)(pc - cl->code->code.data());
+                    const int ln = at < cl->code->lines.size() ? cl->code->lines[at] : 0;
+                    bool fire = ln != f->hookLine || (f->hookPc && pc <= f->hookPc);
+                    // a function's set-up instructions carry its header line: the first stop is the body's first line
+                    if (f->hookLine == -1 && ln == cl->code->line && cl->code->line > 1)
+                        for (int l2 : cl->code->lines) if (l2 != ln) { fire = false; break; }
+                    f->hookLine = ln;
+                    f->hookPc = pc;
+                    if (fire && ln > 0) {
+                        f->pc = pc;
+                        rt.inHook_ = true;
+                        try {
+                            rt.lineHook(rt, ln);
+                        } catch (...) {
+                            rt.inHook_ = false;
+                            throw;
+                        }
+                        rt.inHook_ = false;
+                        LOAD();
+                        pc = f->pc;
+                    }
+                }
                 const Instr I = *pc;
                 f->pc = pc;
                 ++pc;
@@ -1736,6 +1763,28 @@ Value Execute(Runtime& rt, int entry) {
                         }
                         *SP++ = r;
                         LOAD();
+                        break;
+                    }
+                    case OP_ResumeDelegate: {   // yield*: [value] stays for every way of resuming
+                        int mode = M.resumeMode;
+                        M.resumeMode = 0;
+                        if (mode == 0) pc = cl->code->code.data() + I.a;
+                        else if (mode == 2) ++pc;   // over the throw path's jump: the return path
+                        break;
+                    }
+                    case OP_IterThrow: {   // [iterator record, value] -> [result object]
+                        IterRec* r = static_cast<IterRec*>(SP[-2].O());
+                        Value m = r->fast ? Value() : rt.Get(r->iter, rt.Intern("throw"));
+                        if (m.IsNullish()) {
+                            IterClose(rt, r);
+                            rt.ThrowType("yield*: the inner iterator has no throw method");
+                        }
+                        if (!rt.IsCallable(m)) rt.ThrowType("the iterator's throw is not a function");
+                        Value arg = SP[-1];
+                        Value res = rt.Call(m, r->iter, &arg, 1);
+                        if (!res.IsObj()) rt.ThrowType("an iterator's throw() must return an object");
+                        SP[-2] = res;
+                        --SP;
                         break;
                     }
                     case OP_ResumeCheck: {

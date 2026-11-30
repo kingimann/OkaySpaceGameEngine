@@ -800,14 +800,31 @@ CaretCall CallAtCaret(const std::string& text, std::size_t caret) {
 std::vector<ScriptTemplate> TemplatesFor(const std::string& language) {
     std::vector<ScriptTemplate> out;
     out.push_back({"behaviour", "Behaviour (Start and Update)", okay::StarterScriptSource(language)});
-    if (language == "lua") {
+    if (language == "lua") {   // our own Lua (LuaScriptVM) on the OkayEngine API: every template loads and runs there
         out.push_back({"empty", "Empty", "local Script = {}\n\nreturn Script\n"});
         out.push_back({"trigger", "Trigger zone",
-                       "local Script = {}\n\n-- Runs when another object enters this object's trigger.\nfunction Script:OnTriggerEnter(other)\n"
-                       "    print(\"{Name}: entered\")\nend\n\n-- Runs when it leaves.\nfunction Script:OnTriggerExit(other)\nend\n\nreturn Script\n"});
+                       "local Script = {}\n\n-- Runs when another object comes into this object's trigger zone.\nfunction Script:on_overlap_begin(other)\n"
+                       "    Okay.log(Okay.Objects.name(other) .. \" entered {Name}\")\nend\n\n-- Runs when it leaves.\nfunction Script:on_overlap_end(other)\nend\n\nreturn Script\n"});
         out.push_back({"mover", "Mover (moves every frame)",
-                       "local Script = {\n    speed = 2,   -- settings show in the Inspector\n}\n\nfunction Script:Update(dt)\n"
-                       "    self.transform.position = self.transform.position + Vector3.new(self.speed * dt, 0, 0)\nend\n\nreturn Script\n"});
+                       "local Script = {\n    speed = 2,   -- settings show in the Inspector\n}\n\nfunction Script:on_update(dt)\n"
+                       "    Okay.Transform.move_by(Vector3(self.speed * dt, 0, 0))\nend\n\nreturn Script\n"});
+        out.push_back({"timer", "Timer (waits and repeats)",
+                       "local Script = {\n    interval = 1,\n    ticks = 0,\n}\n\nfunction Script:on_start()\n"
+                       "    Okay.Timer.every(self.interval, function()\n        self.ticks = self.ticks + 1\n        Okay.log(\"tick \" .. self.ticks)\n    end)\nend\n\nreturn Script\n"});
+        return out;
+    }
+    if (language == "javascript") {   // our own JavaScript (JavaScriptVM) on the OkayEngine API
+        out.push_back({"empty", "Empty", "export default class {Name} {\n}\n"});
+        out.push_back({"trigger", "Trigger zone",
+                       "export default class {Name} {\n    // Runs when another object comes into this object's trigger zone.\n"
+                       "    onOverlapBegin(other) {\n        Okay.log(Okay.Objects.name(other) + \" entered {Name}\");\n    }\n\n"
+                       "    // Runs when it leaves.\n    onOverlapEnd(other) {\n    }\n}\n"});
+        out.push_back({"mover", "Mover (moves every frame)",
+                       "export default class {Name} {\n    speed = 2;   // settings show in the Inspector\n\n"
+                       "    onUpdate(dt) {\n        Okay.Transform.moveBy(new Vector3(this.speed * dt, 0, 0));\n    }\n}\n"});
+        out.push_back({"timer", "Timer (waits and repeats)",
+                       "export default class {Name} {\n    interval = 1;\n    ticks = 0;\n\n    onStart() {\n"
+                       "        Okay.Timer.every(this.interval, () => {\n            this.ticks++;\n            Okay.log(\"tick \" + this.ticks);\n        });\n    }\n}\n"});
         return out;
     }
     if (language == "csharp") {   // our own C# interpreter (CSharpScriptVM): every template compiles and runs there

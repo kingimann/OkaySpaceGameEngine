@@ -40,7 +40,7 @@ int main() {
     {
         Scene scene("Old");
         GameObject* a = scene.CreateGameObject("LuaThing");
-        a->AddComponent<ScriptComponent>("lua")->LoadSource("ticks = 0\nfunction update(dt) ticks = ticks + 1 end");
+        a->AddComponent<ScriptComponent>("lua")->LoadSource("ticks = 0\nfunction on_update(dt) ticks = ticks + 1 end");
         GameObject* b = scene.CreateGameObject("CsThing");
         b->AddComponent<ScriptComponent>("csharp")->LoadSource("class Script { void Update(float dt) {} }");
         GameObject* c = scene.CreateGameObject("CsGood");
@@ -60,7 +60,7 @@ int main() {
     CHECK(lb != nullptr);
     if (la) {   // Lua runs again: the old script loads without an error
         CHECK(la->Language() == "lua");
-        CHECK(la->Source() == "ticks = 0\nfunction update(dt) ticks = ticks + 1 end");
+        CHECK(la->Source() == "ticks = 0\nfunction on_update(dt) ticks = ticks + 1 end");
         std::string e;
         CHECK(la->LoadSource(la->Source(), &e));
         CHECK(e.empty());

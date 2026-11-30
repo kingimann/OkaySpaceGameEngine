@@ -595,7 +595,10 @@ Value Execute(Runtime& rt, int entry) {
                 if (rt.lineHook && !rt.inHook_) {
                     const std::size_t at = (std::size_t)(pc - cl->code->code.data());
                     const int ln = at < cl->code->lines.size() ? cl->code->lines[at] : 0;
-                    const bool fire = ln != f->hookLine || (f->hookPc && pc <= f->hookPc);
+                    bool fire = ln != f->hookLine || (f->hookPc && pc <= f->hookPc);
+                    // a function's set-up instructions carry its header line: the first stop is the body's first line
+                    if (f->hookLine == -1 && ln == cl->code->line && cl->code->line > 1)
+                        for (int l2 : cl->code->lines) if (l2 != ln) { fire = false; break; }
                     f->hookLine = ln;
                     f->hookPc = pc;
                     if (fire && ln > 0) {

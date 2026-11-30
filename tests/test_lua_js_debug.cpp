@@ -226,7 +226,7 @@ void LuaErrorsCarryStack() {
     g_errs.clear();
     World w("lua", "local T = {}\n"
                    "local function inner(t) return t.missing.x end\n"
-                   "local function outer() return inner({}) end\n"
+                   "local function outer() local r = inner({}) return r end\n"
                    "function T:on_update() outer() end\n"
                    "return T\n");
     w.Frames(1);

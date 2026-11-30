@@ -364,8 +364,12 @@ int OkayCall(State& L, int n) {
 // An unknown name in an area (a typo, a function that does not exist) is an error with the nearest real name.
 int AreaIndex(State& L, int n) {
     (void)n;
-    const std::string area = L.Current()->frames.back().ncl->up[0].Str()->s;
+    const lua::NClosure* self = L.Current()->frames.back().ncl;
+    const std::string area = self->up[0].Str()->s;
     LV key = L.Arg(1);
+    // the functions live in a hidden table, so the area table itself stays empty and every write reaches __newindex
+    const LV found = self->up[1].Tab()->Get(key);
+    if (!found.IsNil()) { L.Push(found); return 1; }
     const std::string k = key.IsString() ? key.Str()->s : std::string("?");
     std::string best;
     int bestD = 3;
@@ -419,17 +423,24 @@ void InstallBindings(LuaScriptVM::Impl& I) {
     SetField(L, vmt, "__call", LV::Obj(L.NewNative(VecNew, "Vector3")));
     // Okay and its areas: every API entry of the shared table
     I.entries = OkayApiEntries();
+    // each area is an empty table whose __index reads a hidden table of its functions (read-only: writes go to
+    // __newindex, which refuses them)
     lua::Table* okay = L.NewTable();
     L.SetGlobal("Okay", LV::Obj(okay));
-    std::unordered_map<std::string, lua::Table*> areas;
+    lua::Table* okayFns = L.NewTable();
+    L.Ref(LV::Obj(okayFns));
+    std::unordered_map<std::string, std::pair<lua::Table*, lua::Table*>> areas;   // area -> (table, its functions)
     auto areaTable = [&](const std::string& area) -> lua::Table* {
-        if (area == "Okay") return okay;
+        if (area == "Okay") return okayFns;
         auto it = areas.find(area);
-        if (it != areas.end()) return it->second;
+        if (it != areas.end()) return it->second.second;
         lua::Table* t = L.NewTable();
-        SetField(L, okay, area.c_str(), LV::Obj(t));
-        areas[area] = t;
-        return t;
+        lua::Table* fns = L.NewTable();
+        L.Ref(LV::Obj(t));
+        L.Ref(LV::Obj(fns));
+        SetField(L, okayFns, area.c_str(), LV::Obj(t));
+        areas[area] = {t, fns};
+        return fns;
     };
     for (std::size_t i = 0; i < I.entries.size(); ++i) {
         const ScriptApiEntry& e = *I.entries[i];
@@ -437,15 +448,15 @@ void InstallBindings(LuaScriptVM::Impl& I) {
         areaTable(e.area)->Set(L, Str(L, fn), LV::Obj(L.NewNative(OkayCall, fn.c_str(), {LV::Int((std::int64_t)i)})));
     }
     // read-only, and a misspelled name says what it should be
-    auto guard = [&](lua::Table* t, const std::string& area) {
+    auto guard = [&](lua::Table* t, lua::Table* fns, const std::string& area) {
         lua::Table* mt = L.NewTable();
         t->meta = mt;
-        SetField(L, mt, "__index", LV::Obj(L.NewNative(AreaIndex, "__index", {Str(L, area)})));
+        SetField(L, mt, "__index", LV::Obj(L.NewNative(AreaIndex, "__index", {Str(L, area), LV::Obj(fns)})));
         SetField(L, mt, "__newindex", LV::Obj(L.NewNative(AreaNewIndex, "__newindex")));
         SetField(L, mt, "__metatable", Str(L, "Okay"));
     };
-    guard(okay, "Okay");
-    for (auto& [name, t] : areas) guard(t, name);
+    guard(okay, okayFns, "Okay");
+    for (auto& [name, tf] : areas) guard(tf.first, tf.second, name);
     // what is there before the script runs is not the script's own
     LV k, v;
     while (L.Globals()->Next(L, k, v))

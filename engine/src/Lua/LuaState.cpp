@@ -719,7 +719,8 @@ std::vector<State::StackEntry> State::CallStack() {
         if (!f.cl) continue;
         const Proto* p = f.cl->p;
         StackEntry e;
-        const int pc = f.pc > 0 ? f.pc - 1 : 0;
+        // in the line hook the innermost frame has not run its instruction yet: pc is the one about to run
+        const int pc = (lineHookFrame_ == (int)i) ? f.pc : (f.pc > 0 ? f.pc - 1 : 0);
         e.line = pc < (int)p->lines.size() ? p->lines[(std::size_t)pc] : p->lineDefined;
         e.chunk = p->chunk;
         if (p->lineDefined == 0) e.function = "main chunk";
@@ -727,6 +728,9 @@ std::vector<State::StackEntry> State::CallStack() {
             // "function 'Update'" -> "Update"
             std::size_t a = p->name.find('\''), b = p->name.rfind('\'');
             e.function = a != std::string::npos && b > a ? p->name.substr(a + 1, b - a - 1) : p->name;
+            // "Player:on_update" / "M.helper" -> the function's own name
+            const std::size_t sep = e.function.find_last_of(".:");
+            if (sep != std::string::npos && sep + 1 < e.function.size()) e.function = e.function.substr(sep + 1);
         } else e.function = "function <" + p->chunk + ":" + std::to_string(p->lineDefined) + ">";
         e.frameIndex = (int)i;
         out.push_back(std::move(e));
@@ -740,7 +744,7 @@ std::vector<std::pair<std::string, Value>> State::Locals(int level) {
     if (level < 0 || level >= (int)st.size()) return out;
     const Frame& f = co_->frames[(std::size_t)st[(std::size_t)level].frameIndex];
     const Proto* p = f.cl->p;
-    const int pc = f.pc > 0 ? f.pc - 1 : 0;
+    const int pc = lineHookFrame_ == st[(std::size_t)level].frameIndex ? f.pc : (f.pc > 0 ? f.pc - 1 : 0);
     for (const Proto::LocalInfo& li : p->locals) {
         if (pc < li.startPc || pc >= li.endPc) continue;
         const int idx = f.base + li.slot;
@@ -770,7 +774,8 @@ std::string State::Traceback() {
 
 void State::RunLineHook(int line) {
     inHook_ = true;
-    struct Clear { bool& b; ~Clear() { b = false; } } clear{inHook_};
+    lineHookFrame_ = (int)co_->frames.size() - 1;
+    struct Clear { bool& b; int& f; ~Clear() { b = false; f = -1; } } clear{inHook_, lineHookFrame_};
     lineHook(*this, line);
 }
 
@@ -1940,7 +1945,10 @@ newframe:
         if (lineHook && !inHook_) {
             Frame& hf = FR;
             const int ln = hf.pc < (int)p->lines.size() ? p->lines[(std::size_t)hf.pc] : 0;
-            const bool fire = ln != hf.hookLine || hf.pc <= hf.hookPc;
+            bool fire = ln != hf.hookLine || hf.pc <= hf.hookPc;
+            // a function's set-up instructions carry its header line: the first stop is the first line of the body
+            if (hf.hookLine == -1 && ln == p->lineDefined && p->lineDefined > 0)
+                for (int l2 : p->lines) if (l2 != ln) { fire = false; break; }
             hf.hookLine = ln;
             hf.hookPc = hf.pc;
             if (fire && ln > 0) RunLineHook(ln);

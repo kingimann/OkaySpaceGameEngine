@@ -105,12 +105,12 @@ return S
         {"log and time",
          R"(local S = { dt = 0, frames = 0 }
 function S:on_start() Okay.log("hello from lua") Okay.warn("careful") end
-function S:on_update(dt) self.dt = Okay.Time.delta() self.frames = self.frames + 1 end
+function S:on_update(dt) self.dt = Okay.Time.delta() self.hookDt = dt self.frames = self.frames + 1 end
 return S
 )",
-         R"(export default class S { dt = 0; frames = 0;
+         R"(export default class S { dt = 0; hookDt = 0; frames = 0;
   onStart() { Okay.log("hello from js"); Okay.warn("careful"); }
-  onUpdate(dt) { this.dt = Okay.Time.delta(); this.frames++; }
+  onUpdate(dt) { this.dt = Okay.Time.delta(); this.hookDt = dt; this.frames++; }
 }
 )",
          nullptr,
@@ -118,7 +118,9 @@ return S
              w.Frames(3);
              CHECK(Has(g_logs, "hello from"));
              CHECK(Has(g_warns, "careful"));
-             CHECK_NEAR(w.Num("dt"), kDt, 1e-5);
+             CHECK_NEAR(w.Num("hookDt"), kDt, 1e-5);              // the hook's dt is the frame's
+             CHECK_NEAR(w.Num("dt"), Time::DeltaTime(), 1e-6);   // Okay.Time.delta reads the engine clock
+             CHECK(w.Num("frames") == 3.0f);
          }},
         // ---- objects
         {"objects",
@@ -433,7 +435,8 @@ var text = String(new Vector3(1, 0.5, -2));
              CHECK(w.Num("dist") == 5.0f);
              CHECK(w.Num("mid") == 5.0f);
              CHECK(w.Num("sum") == 33.0f);
-             CHECK(w.Text("text") == "(1, 0.5, -2)");
+             // each language prints numbers its own way: Lua keeps the float's ".0"
+             CHECK(w.Text("text") == (w.sc->Language() == "lua" ? "(1.0, 0.5, -2.0)" : "(1, 0.5, -2)"));
          }},
     };
     return cases;
@@ -579,7 +582,7 @@ return E
 )");
     w.Frames(4);
     CHECK(w.Num("n") == 4.0f);
-    CHECK(Has(g_errs, lua ? "script:6:" : "script:6"));
+    CHECK(Has(g_errs, lua ? ":6: attempt to index a nil value (local 'missing')" : "script:6: TypeError"));
     ClearLog();
     World d(lang, lua ? R"(local D = { pos = 1 }
 function D:on_start() self.keep = Okay.Objects.find("Victim") end

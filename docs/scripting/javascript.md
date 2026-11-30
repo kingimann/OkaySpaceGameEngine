@@ -1,5 +1,12 @@
 # JavaScript scripts (okay::js)
 
+> **Status (2026-11-30, branch `claude2/lua-js-okay-1`):** JavaScript is bound to the OkayEngine script API (`Okay.*`), the
+> other engine's names are refused, and the shared debugger and hot reload work. Tested on Linux: `lua_js_debug`
+> (101 checks, 0 failures); `lua_script` / `js_script` last full run had 4 / 1 failures that were test expectations
+> (fixed after, rerun not finished when work stopped). Not run: `starter_script`, `script_ide`, `scripting`, `vs_types`,
+> `examples_work`, `display_names`, `okay_api`, `scripting_examples`, precheck. Unfinished: `setting` lines in the
+> Inspector, okay.js (web) still on the older API, nothing built on Windows.
+
 Internal record of our own JavaScript engine and how `.js` scripts bind to the engine. Feature map row 13.9.
 Part 1 of the owner's request ("our own JavaScript engine, like three.js on top of this engine"): JavaScript as a game
 scripting language next to OkayScript, Lua and C#. Part 2, okay.js (`web/okayjs/`, feature map 18.12, `docs/scripting/okayjs.md`), is a browser library; it still has the older script API, so game scripts written for the engine's OkayEngine API (below) do not run there yet.

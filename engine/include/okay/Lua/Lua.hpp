@@ -448,6 +448,7 @@ private:
     Table* globals_ = nullptr;
     std::uint64_t budget_ = 0, used_ = 0;
     bool inHook_ = false;
+    int lineHookFrame_ = -1;   ///< the frame the line hook stopped before (its pc is the instruction about to run)
     int protect_ = 0;       ///< PCall calls running (host or library)
     int hostProtect_ = 0;   ///< protect_ inside the outermost PCallHost: deeper means a script's own pcall
     bool ErrorIsCaught() const;

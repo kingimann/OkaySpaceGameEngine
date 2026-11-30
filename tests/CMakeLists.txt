@@ -1215,7 +1215,7 @@ add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --wa
 # physics scenes move bit-for-bit the same with either one (docs/engine/perf_log.md)
 # OkayScript, the standalone language (okayscript/, docs/scripting/scripting.md "Standalone OkayScript"): its tests link
 # only okayscript_lang, never the engine. Lexer, parser, interpreter, natives and errors run real code and check output.
-foreach(_oks lexer parser interpreter native errors classes vm)
+foreach(_oks lexer parser interpreter native errors classes vm bytecode fuzz)
     add_executable(test_okayscript_lang_${_oks} ${PROJECT_SOURCE_DIR}/okayscript/tests/test_${_oks}.cpp)
     target_link_libraries(test_okayscript_lang_${_oks} PRIVATE okayscript::lang)
     add_test(NAME okayscript_lang_${_oks} COMMAND test_okayscript_lang_${_oks})
@@ -1223,6 +1223,10 @@ endforeach()
 # vm: the bytecode machine gives the recorded output, errors and lines (vm_expected.txt; every CLI case script too).
 target_compile_definitions(test_okayscript_lang_vm PRIVATE OKS_CLI_CASES="${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli"
                            OKS_VM_EXPECTED="${PROJECT_SOURCE_DIR}/okayscript/tests/vm_expected.txt")
+# bytecode: the .okbc format (versions, checksum, refusals), the verifier and the run limits (VM1 and VM2,
+# docs/scripting/okayscript_bytecode.md). fuzz: damaged, cut and random .okbc files are refused or run safely, never
+# crash (run it under -fsanitize=address,undefined for the full check; OKS_FUZZ_ROUNDS sets how many).
+target_compile_definitions(test_okayscript_lang_fuzz PRIVATE OKS_CLI_CASES="${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli")
 # The same core instantiated for the engine's own value (vs::VsValue), as the engine's OkayScriptVM runs it.
 add_executable(test_okayscript_engine_value test_okayscript_engine_value.cpp)
 target_link_libraries(test_okayscript_engine_value PRIVATE okay::engine okayscript::lang)
@@ -1253,6 +1257,19 @@ foreach(_n IN LISTS _oks_names)
     add_test(NAME okayscript_cli_${_n}
              COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli
                      -DCASE=${_n} -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
+    # The same case from a bytecode file: compiled with --compile, then run as .okbc (same output, errors and code).
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli/${_n}.okay)
+        add_test(NAME okayscript_cli_bc_${_n}
+                 COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli
+                         -DCASE=${_n} -DBYTECODE=ON -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
+    endif()
+endforeach()
+# The shipped example (examples/okayscript_bytecode, docs/try_it/vm1-okayscript-bytecode.md): the same output from source and
+# from its bytecode file, as the try-it steps promise.
+foreach(_bc OFF ON)
+    add_test(NAME okayscript_example_bytecode_demo_${_bc}
+             COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${PROJECT_SOURCE_DIR}/examples/okayscript_bytecode
+                     -DCASE=bytecode_demo -DBYTECODE=${_bc} -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
 endforeach()
 # The language and its CLI do not depend on the engine: no engine include in okayscript/, no engine library anywhere in
 # the link closure of okayscript_lang or the CLI.
@@ -4507,6 +4524,17 @@ target_compile_definitions(bench_fbx_reader PRIVATE OKAY_SOURCE_DIR="${PROJECT_S
 add_executable(test_editor_layout test_editor_layout.cpp)
 target_include_directories(test_editor_layout PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 add_test(NAME editor_layout COMMAND test_editor_layout)
+# The Game view's device emulator model (editor/DeviceEmulatorModel.hpp, no UI library): the device table and safe areas in all four
+# orientations, screen placement and mouse-to-touch mapping, touch emulation with a second finger, rotation, the on-screen keyboard,
+# the motion sensor, conditions, multi-device layout, screenshots, settings with the old keys, and the Screen API values; and the
+# Simulator window's model: performance caps and throttle, touch in every turn and zoom, sensors, location, network timing, the
+# app lifecycle events, custom devices, the AVI recording file, and the engine's device status queue (okay/Core/DeviceStatus.hpp).
+# Since the Mobile layer (2026-11-30) the model also calls okay::mobile and okay::hw (the permission prompt text, the device's hardware facts and tier), so it links the engine.
+add_executable(test_device_emulator test_device_emulator.cpp ${CMAKE_SOURCE_DIR}/editor/DeviceEmulatorModel.cpp)
+target_link_libraries(test_device_emulator PRIVATE okay::engine)
+target_include_directories(test_device_emulator PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_features(test_device_emulator PRIVATE cxx_std_17)
+add_test(NAME device_emulator COMMAND test_device_emulator)
 add_executable(test_launcher_nav_layout test_launcher_nav_layout.cpp)
 target_include_directories(test_launcher_nav_layout PRIVATE ${CMAKE_SOURCE_DIR}/launcher)
 add_test(NAME launcher_nav_layout COMMAND test_launcher_nav_layout)
@@ -5827,6 +5855,11 @@ add_executable(test_editor_preview_framing test_editor_preview_framing.cpp)   # 
 target_include_directories(test_editor_preview_framing PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 target_link_libraries(test_editor_preview_framing PRIVATE okay::engine)
 add_test(NAME editor_preview_framing COMMAND test_editor_preview_framing)
+# The device simulator's engine side (okay/Core/DeviceStatus.hpp, okay/Scene/SceneDeviceEvents.hpp): the status read by OkayScript through
+# the shared script table, the accelerometer through Input, and on_application_pause / on_low_memory / on_device_button reaching scripts.
+add_executable(test_device_events test_device_events.cpp)
+target_link_libraries(test_device_events PRIVATE okay::engine)
+add_test(NAME device_events COMMAND test_device_events)
 
 # OkayShader's MSL emitter and the RHI's MSL checks (golden text + our structural check; Apple's compiler is not here).
 add_executable(test_okayshader_msl test_okayshader_msl.cpp)
@@ -5856,3 +5889,10 @@ foreach(_okl events sim parser rules viewers hub stress)
     target_link_libraries(test_okaylive_${_okl} PRIVATE okay_stream_testlib)
     add_test(NAME okaylive_${_okl} COMMAND test_okaylive_${_okl})
 endforeach()
+
+# The shared Mobile layer (feature map 37.10): app lifecycle and run state, platform events into DeviceStatus, the services seam and
+# its desktop defaults, orientation / permission / vibration / safe-area rules, the phone tier in okay::hw, the Mobile settings and
+# their checks, the battery rule, phone folders, the asset reader seam and the Device.* script calls.
+add_executable(test_mobile test_mobile.cpp)
+target_link_libraries(test_mobile PRIVATE okay::engine)
+add_test(NAME mobile COMMAND test_mobile)

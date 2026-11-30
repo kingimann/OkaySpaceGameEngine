@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 #include "okay/Core/Log.hpp"
+#include "okay/Platform/MobileSettings.hpp"   // ProjectSettings::mobile
 #include "okay/Scene/ProjectLists.hpp"
 #include "../shared/ProjectCreate.hpp"
 
@@ -136,6 +137,7 @@ struct BuildSettings {
     int   particleCap = 0;                 // 0 = no extra limit
     float gamepadDeadzone = 0.18f;         // stick dead zone
     int   sampleRate = 0;                  // 0 = 44100
+    bool  autoQuality = true;              // the built game applies the quality level picked for the player's PC on its first run
     char  excludeList[1024] = "";          // project files left out of the build: "Assets/a.png;Assets/Old/" (a trailing / is a whole folder)
     // ---- Live Updates (docs/design/live_updates.md): where the shipped game looks for signed content updates; never a secret ----
     char  liveUrl[512] = "";               // the storage provider's address: https://... or file:///folder ("" = off)
@@ -235,6 +237,7 @@ inline void WriteBuildProfileBlock(std::ostream& o, const BuildProfile& p) {
     o << "preBuild=" << EscapeProfileValue(b.preBuildCommand) << "\n" << "postBuild=" << EscapeProfileValue(b.postBuildCommand) << "\n";
     o << "renderer=" << b.renderer << "\n" << "particleCap=" << b.particleCap << "\n";
     o << "gamepadDeadzone=" << FloatText(b.gamepadDeadzone) << "\n" << "sampleRate=" << b.sampleRate << "\n";
+    o << "autoQuality=" << b.autoQuality << "\n";
     o << "exclude=" << EscapeProfileValue(b.excludeList) << "\n";
     o << "liveUrl=" << EscapeProfileValue(b.liveUrl) << "\n" << "liveGame=" << EscapeProfileValue(b.liveGame) << "\n";
     o << "liveKeys=" << EscapeProfileValue(b.liveKeys) << "\n" << "liveApply=" << b.liveApply << "\n" << "liveCheck=" << b.liveCheckMinutes << "\n";
@@ -342,6 +345,7 @@ inline void ApplyBuildProfileKV(BuildProfile& p, const std::string& k, const std
     else if (k == "liveApply") b.liveApply = std::max(0, std::min(3, I()));
     else if (k == "liveCheck") b.liveCheckMinutes = std::max(0, std::min(100000, I()));
     else if (k == "sampleRate") b.sampleRate = I();
+    else if (k == "autoQuality") b.autoQuality = B();
     else if (k == "exclude")   S(b.excludeList, sizeof(b.excludeList));
 }
 
@@ -433,6 +437,9 @@ struct ProjectSettings {
     /// Engine modules this project uses, comma separated (ModulesModel.hpp, Project Settings > Modules). Empty = every
     /// module, which is what a project made before modules has; nothing is written to the file then.
     std::string modules;
+    /// Project Settings > Mobile (okay/Platform/MobileSettings.hpp): orientation, safe area, battery, tiers, the Android and iOS ids,
+    /// permissions and signing. Saved as mobile_* lines, only those that differ from the defaults.
+    okay::mobile::Settings mobile;
 };
 
 /// The text of project.okayproj for `s`, then `lists`: the tag list and layer names lines (ProjectLists::Write()).
@@ -457,6 +464,7 @@ inline std::string WriteProjectSettings(const ProjectSettings& s, const std::str
     f << "splash_bg_top=" << v3(s.splashBgTop) << "\n";
     f << "splash_bg_bot=" << v3(s.splashBgBot) << "\n";
     f << "splash_accent=" << v3(s.splashAccent) << "\n";
+    f << okay::mobile::WriteSettings(s.mobile);   // nothing for a project that never changed them
     f << lists;
     return f.str();
 }
@@ -540,6 +548,11 @@ inline bool ApplyProjectSettingLine(ProjectSettings& s, const std::string& k, co
     else if (k == "splash_bg_top") floats(s.splashBgTop, 3, 0.0f, 1.0f);
     else if (k == "splash_bg_bot") floats(s.splashBgBot, 3, 0.0f, 1.0f);
     else if (k == "splash_accent") floats(s.splashAccent, 3, 0.0f, 1.0f);
+    else if (k.compare(0, 7, "mobile_") == 0) {   // Project Settings > Mobile
+        std::string w;
+        if (!okay::mobile::ApplySettingLine(s.mobile, k, v, &w)) return false;
+        if (!w.empty() && warning) *warning = "project.okayproj: " + w;
+    }
     else return false;
     return true;
 }

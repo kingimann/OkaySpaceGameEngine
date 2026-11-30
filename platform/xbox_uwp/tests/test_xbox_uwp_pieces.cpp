@@ -1,6 +1,6 @@
-// Linux test for the pure Xbox UWP pieces added in round 3: XboxPendingSave.hpp, XboxSplash.hpp, XboxKeyLayout.hpp, XboxClipboard.hpp.
+// Linux test for the pure Xbox UWP pieces added in round 3: okay/Platform/SuspendSave.hpp (PendingSaves, moved from XboxPendingSave.hpp), XboxSplash.hpp, XboxKeyLayout.hpp, XboxClipboard.hpp.
 // Fake clock, fake storage, fake clipboard host. Expected values are worked out by hand. UNVERIFIED on Windows and on a console.
-#include "XboxPendingSave.hpp"
+#include "okay/Platform/SuspendSave.hpp"
 #include "XboxSplash.hpp"
 #include "XboxKeyLayout.hpp"
 #include "XboxClipboard.hpp"
@@ -13,6 +13,7 @@
 static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++g_fail; } } while (0)
 using namespace okay::xbox;
+using namespace okay::platform;   // PendingSaves (okay/Platform/SuspendSave.hpp)
 
 static void PendingTests() {
     std::uint64_t t = 0;

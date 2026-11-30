@@ -74,7 +74,9 @@ struct FakeAuthServer {
     }
 };
 static std::vector<std::string> SavedSessionLines(const fs::path& d) {
-    std::vector<std::string> v; std::ifstream f(d / "session.txt"); std::string l;
+    std::vector<std::string> v; std::string text;   // decoded: session.txt is DPAPI-protected on Windows
+    if (!acc::detail::ReadSecretFile(d / "session.txt", text)) return v;
+    std::istringstream f(text); std::string l;
     while (std::getline(f, l)) v.push_back(l);
     return v;
 }

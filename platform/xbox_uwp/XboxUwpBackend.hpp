@@ -10,7 +10,8 @@
 #include "XboxClipboard.hpp"
 #include "XboxInput.hpp"
 #include "XboxKeyLayout.hpp"
-#include "XboxLifecycle.hpp"
+#include "XboxDisplay.hpp"
+#include "okay/Platform/Lifecycle.hpp"   // the shared app lifecycle (was XboxLifecycle.hpp)
 #include "XboxPadHub.hpp"
 #include "XboxPaths.hpp"
 #include "XboxTouch.hpp"
@@ -26,6 +27,11 @@
 #include <set>
 
 namespace okay::xbox {
+
+// The app lifecycle is the engine's shared one (okay/Platform/Lifecycle.hpp); these names keep the Xbox code and tests unchanged.
+using platform::AppPhase;
+using platform::Lifecycle;
+using platform::LifecyclePending;
 
 /// What the backend needs from the Windows side.
 struct UwpHost {
@@ -323,6 +329,11 @@ private:
         }
         if (p.resized) { platform::Event e = Base(platform::EventType::WindowResized); e.width = life_.Size().w; e.height = life_.Size().h; q_.push_back(e); }
         if (p.resumed) { q_.push_back(Base(platform::EventType::WindowFocusGained)); if (onResume) onResume(); }
+        {   // the shared lifecycle events (AppWillSuspend, AppSuspended, AppResumed, AppLowMemory) for the game loop (okay/Platform/Lifecycle.hpp)
+            std::vector<platform::EventType> lev;
+            platform::LifecycleEvents(p, lev);
+            for (platform::EventType t : lev) q_.push_back(Base(t));
+        }
         if (p.back && !quitSent_) ++backPresses_;
         if (p.exitRequested && !quitSent_) { quitSent_ = true; q_.push_back(Base(platform::EventType::Quit)); }
     }

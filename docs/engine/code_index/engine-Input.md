@@ -2,7 +2,7 @@
 
 # Code index: engine-Input
 
-Back to the [code index](../code_index.md). 27 headers, 228 names.
+Back to the [code index](../code_index.md). 28 headers, 243 names.
 
 ## `engine/include/okay/Input/ActionEditor.hpp`
 
@@ -188,17 +188,35 @@ Back to the [code index](../code_index.md). 27 headers, 228 names.
 
 ## `engine/include/okay/Input/PadRemap.hpp`
 
-- `RemapAxisShape` struct, line 59: One stick's or trigger's own numbers. A has* flag says the block set it; unset ones keep the player's setting.
-- `RemapMatch` enum, line 66
-- `PadRemapEntry` struct, line 68
-- `PadRemapProfile` struct, line 88
-- `ParsePadRemap` function, line 96: False (and 'error' names the line) when the text is not a profile this build reads. Unknown statements go to 'warnings'.
-- `WritePadRemap` function, line 97
-- `PadRawFrame` struct, line 101: One frame of a controller before Input: sticks -1..1 with +y up, triggers 0..1, buttons as Input::PadButton bits
-- `PadFedFrame` struct, line 103: What Input is fed: processed sticks and triggers, buttons with PadLT / PadRT set from the trigger threshold.
-- `RemapControls` function, line 107: The block's button moves, stick swap and inversions (no shaping yet). A trigger used as a button counts as pressed
-- `ProcessRemapped` function, line 110: Everything: RemapControls, then each stick and trigger through the player's settings with the block's numbers in
-- `PadRemaps` class, line 113: The active profiles.
+- `SharedUserFile` function, line 74: The player's profile for every game on this computer, written by the launcher's Controllers page: input.okayremap in the
+- `PadOutKind` enum, line 78: What a button sends instead of a pad button: one of the game's keys or a mouse button (stage 5, engine side).
+- `PadOutput` struct, line 79
+- `StickOutKind` enum, line 89: What a stick does instead of being a stick: four keys, or the mouse.
+- `StickOutput` struct, line 90
+- `MouseButtonFromName` function, line 99: "mouse <button> <name>" names: "left" .. "forward"; -1 when unknown.
+- `MouseButtonName` function, line 100
+- `KeyToken` function, line 102: A key as one word for the file ("space", "pageup", "f5", "a"); KeyFromName reads it back to the same key.
+- `RemapLayer` struct, line 105: A layer of a block: the buttons and sticks it names replace the block's while its hold button is held.
+- `RemapAxisShape` struct, line 117: One stick's or trigger's own numbers. A has* flag says the block set it; unset ones keep the player's setting.
+- `RemapMatch` enum, line 124
+- `PadRemapEntry` struct, line 126
+- `PadRemapProfile` struct, line 153
+- `ParsePadRemap` function, line 161: False (and 'error' names the line) when the text is not a profile this build reads. Unknown statements go to 'warnings'.
+- `WritePadRemap` function, line 162
+- `PadRawFrame` struct, line 166: One frame of a controller before Input: sticks -1..1 with +y up, triggers 0..1, buttons as Input::PadButton bits
+- `PadFedFrame` struct, line 168: What Input is fed: processed sticks and triggers, buttons with PadLT / PadRT set from the trigger threshold.
+- `PadEmitFrame` struct, line 171: What a frame sends to the game's keyboard and mouse (stage 5, engine side), besides the pad state.
+- `RemapControls` function, line 181: The block's button moves, stick swap and inversions (no shaping yet). A trigger used as a button counts as pressed
+- `ProcessRemapped` function, line 184: Everything: RemapControls, then each stick and trigger through the player's settings with the block's numbers in
+- `ProcessWithOutputs` function, line 187: ProcessRemapped plus the layer in use and what goes to the game's keys and mouse. 'dt' (seconds since the last frame)
+- `PadOutputs` class, line 191: The keys and mouse the controllers send to the game this frame (filled by FeedPadAt, emptied by PadSet::Feed before it
+- `PadPointer` struct, line 203: The pad's push on a free (not locked) pointer: kept on top of the system pointer until the real mouse moves, and kept
+- `PadRemaps` class, line 211: The active profiles.
+
+## `engine/include/okay/Input/PadRemapEditor.hpp`
+
+- `PadRemapEditor` class, line 21
+- `DefaultRemapScope` function, line 152: The default scope for a controller: its model when its USB ids are known, else its name, else its type.
 
 ## `engine/include/okay/Input/PadSlots.hpp`
 
@@ -212,9 +230,9 @@ Back to the [code index](../code_index.md). 27 headers, 228 names.
 - `LooksLikeGamepad` function, line 45: A raw joystick worth offering as a controller: sticks and some buttons, or plenty of buttons.
 - `ReadDeviceIdentity` function, line 50: OkayInput stage 2: what the host says about a pad, as a DeviceIdentity (okay/Input/DeviceModel.hpp).
 - `ReadLivePad` function, line 60: The pad's controls now, for the live test view: through 'map' when one drives this pad, else the host's own layout.
-- `FeedPadAt` function, line 94: Feed one controller's state as player 'player' (pad may be null: empty slot).
-- `FeedPad` function, line 159: Feed this frame's first controller (pad may be null: nothing connected).
-- `PadSet` class, line 169: Up to Input::kMaxGamepads (8) controllers, one per player slot. A pad takes the slot it had
+- `FeedPadAt` function, line 96: Feed one controller's state as player 'player' (pad may be null: empty slot).
+- `FeedPad` function, line 163: Feed this frame's first controller (pad may be null: nothing connected).
+- `PadSet` class, line 173: Up to Input::kMaxGamepads (8) controllers, one per player slot. A pad takes the slot it had
 
 ## `engine/include/okay/Input/PlatformKeys.hpp`
 

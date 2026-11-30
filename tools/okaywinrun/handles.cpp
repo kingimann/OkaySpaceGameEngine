@@ -115,7 +115,14 @@ int WaitOn(const std::vector<std::shared_ptr<KernelObject>>& objects, bool all, 
                 }
         }
         if (ms == 0) return -1;
-        if (ms == kInfinite) {
+        bool poll = false;
+        for (const auto& o : objects) poll = poll || (o && o->NeedsPolling());
+        if (poll) {
+            auto next = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+            if (ms != kInfinite && next > deadline) next = deadline;
+            WaitChanged().wait_until(lock, next);
+            if (ms != kInfinite && std::chrono::steady_clock::now() >= deadline) ms = 0;
+        } else if (ms == kInfinite) {
             WaitChanged().wait(lock);
         } else if (WaitChanged().wait_until(lock, deadline) == std::cv_status::timeout) {
             // One last look, then time out (an object signalled exactly at the deadline still counts).

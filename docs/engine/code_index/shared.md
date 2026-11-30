@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 70 headers, 1004 names.
+Back to the [code index](../code_index.md). 70 headers, 1010 names.
 
 ## `shared/AppIcon.hpp`
 
@@ -188,15 +188,21 @@ Back to the [code index](../code_index.md). 70 headers, 1004 names.
 
 ## `shared/ControllersPageUI.hpp`
 
-- `PageState` struct, line 21
-- `Col` function, line 25
-- `DrawPromptGlyph` function, line 29: One prompt glyph centred on 'c', 'size' across: a round badge with the letter (Xbox, Nintendo, generic, keys) or one of
-- `DrawKeyCap` function, line 59: A keyboard key as a prompt: a rounded key cap with its name.
-- `DrawPromptRow` function, line 69: A row of prompts for the device used last: "[A] Select  [B] Back  [LB][RB] Switch" with a pad, "[Enter] Select
-- `DrawPadTestView` function, line 98: The live picture of a pad: shoulders and triggers on top, d-pad left, face buttons right, both sticks below, the
-- `DrawControllersPage` function, line 151: The whole page. 'gamepadNav' (may be null): the "navigate menus with a controller" switch; 'navNote' is shown under it.
-- `HeldFromPads` function, line 197: Which navigation inputs any connected controller holds now (the device model's live snapshots): D-pad or left stick
-- `NextToast` function, line 214: The connect / disconnect toast text of the next device event (and true), skipping active-device changes.
+- `PageState` struct, line 29
+- `Col` function, line 45
+- `DrawPromptGlyph` function, line 49: One prompt glyph centred on 'c', 'size' across: a round badge with the letter (Xbox, Nintendo, generic, keys) or one of
+- `DrawKeyCap` function, line 79: A keyboard key as a prompt: a rounded key cap with its name.
+- `DrawPromptRow` function, line 89: A row of prompts for the device used last: "[A] Select  [B] Back  [LB][RB] Switch" with a pad, "[Enter] Select
+- `DrawPadTestView` function, line 118: The live picture of a pad: shoulders and triggers on top, d-pad left, face buttons right, both sticks below, the
+- `PressedGameKey` function, line 172: The keyboard key pressed this frame as an Input key code (0: none), for "press a key".
+- `RemapKeyChoices` function, line 196: The keys offered in the list (for a controller or a mouse: no typing needed).
+- `RemapButtonOrder` function, line 199: How the buttons are listed: face buttons, shoulders and triggers, the middle ones, the sticks' clicks, the d-pad.
+- `DrawCurveGraph` function, line 209: A stick's response: input push (0..1, across) against what the game gets (up), with a dot where the stick is now.
+- `RemapSlider` function, line 233: One slider with its value as text after it (the OkayUI slider shows no number by itself).
+- `DrawRemapEditor` function, line 246: The editor for the controller in 'r' (its live state in 'm'). Returns true when the file was saved.
+- `DrawControllersPage` function, line 482: The whole page. 'gamepadNav' (may be null): the "navigate menus with a controller" switch; 'navNote' is shown under it.
+- `HeldFromPads` function, line 529: Which navigation inputs any connected controller holds now (the device model's live snapshots): D-pad or left stick
+- `NextToast` function, line 551: The connect / disconnect toast text of the next device event (and true), skipping active-device changes.
 
 ## `shared/CrashContext.hpp`
 

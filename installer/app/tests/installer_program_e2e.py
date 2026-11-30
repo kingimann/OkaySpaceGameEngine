@@ -160,9 +160,8 @@ def main():
         put(os.path.join(root2, "Projects", "game", "main.okayscene"), "my game")
         m2 = [m for m in maint if get(m) == get(PROGRAM)]
         # the copy of the offline install: run it to uninstall (Apps & features' QuietUninstallString does the same on Windows)
+        # (both copies are the same program, so either one uninstalls either install)
         rc, out = run(["--uninstall", "--quiet", "--root", root2], program=maint[0])
-        if rc != 0:   # it was the other install's copy: both copies are the same program, either one uninstalls either install
-            pass
         check(rc == 0 and not os.path.exists(os.path.join(root2, "OkaySpace.exe")), "the maintenance copy uninstalls")
         check(get(os.path.join(root2, "Projects", "game", "main.okayscene")) == b"my game", "uninstall keeps the person's project")
         check("kept" in out, "uninstall lists what it kept")
@@ -175,7 +174,7 @@ def main():
             check(rc == 99, "the crash hook stops the program (%d)" % rc)
             check(os.path.exists(os.path.join(root3, ".okayinstall", "txn", "plan.json")), "the journal is on the disk after the crash")
             rc, out = run(["--list"])
-            check("Pending" in out or "pending" in out.lower(), "--list shows the interrupted install")
+            check("okayspace 2.905.0 user unfinished" in out and root3 in out, "--list shows the interrupted install")
             rc, out = run(["--recover", choice, "--quiet", "--payload", rel1])
             check(rc == 0, "--recover " + choice)
             if choice == "undo":

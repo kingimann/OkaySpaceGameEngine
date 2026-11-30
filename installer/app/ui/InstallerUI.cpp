@@ -415,8 +415,8 @@ void InstallerWindow::Frame(float X, float Y, float W, float H) {
                 if (button("Undo it")) notice_ = model_.RequestRecover(RecoverChoice::Undo, why) ? "" : why;
                 break;
             case Page::Progress: {
-                const bool paused = session_ && session_->Paused();
-                const bool running = thread_ != nullptr;
+                const bool paused = frozen_ ? frozen_->paused : session_ && session_->Paused();
+                const bool running = thread_ != nullptr || frozen_ != nullptr;
                 if (button("Cancel", running) && session_) session_->Cancel();
                 if (button(paused ? "Resume" : "Pause", running) && session_) { if (paused) session_->Resume(); else session_->Pause(); }
                 break;

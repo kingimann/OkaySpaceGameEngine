@@ -151,7 +151,22 @@ offline installer carries the unsigned copies until signing moves before it (sig
 
 ## 8. Tests and results (2026-11-30)
 
-RESULTS_TABLE
+| Where | What ran | Result |
+|---|---|---|
+| Linux, g++ 13 | `installer_app`: the command line (every option, aliases, 16 kinds of error, `ToArgs` round trip, exit codes, channels); the container (stored and appended, 3 MB in pieces, `CopyPrefix`, 13 refusals of hostile containers, a stored and a fixed-Huffman DEFLATE entry); sources (folder, file, appended, damaged, next to the program, online with `{channel}`, the pin, http refused); whole jobs on a fake platform (install, a second install refused, verify, repair with the wrong and the right version, modify, update, side by side, uninstall keeping the person's file, the maintenance copy and its sweep); rights, a forbidden folder, no space, busy, no files; pause with nothing moving, resume, cancel while fetching / while paused / while applying / during an update (the old version back exactly); a crash then finish and undo from the Recovery page; a fetch that stopped then finish (only the missing file fetched again) and undo; every page's model | 248 checks, 0 failed |
+| Linux | `installer_app_ui`: every page drawn headless with OkayUI's software renderer (header, body and footer must draw), Install / Back / Uninstall / Finish clicked with the test pointer, a real install and uninstall on the worker thread; run 3 times | 39 checks, 0 failed |
+| Linux | `installer_program_e2e`: the real `okay-installer` with its own HOME on a fake release folder (section 1's list: errors and exit codes, install, list, verify 0 and 12, repair, modify, update, an offline installer made by `okayinstaller_pack.py --deflate`, the maintenance copy uninstalling while a project stays, a crash during an install then `--recover undo` and `--recover finish`, a crash during an uninstall then the next run, online from `range_server.py` with a pin, a wrong pin, a damaged file and a missing manifest) | 55 checks, 0 failed |
+| Linux, Xvfb | `installer_program_window_starts`: the real window opens on Welcome with a payload, draws 5 frames, ends | passes |
+| Linux | `installer_core` 1378, `installer_download` 15, `installer_windows` 1432 checks, and both no-engine checks, after the merge with main | all pass |
+| Linux | `scripts/okayinstaller_pack.py --self-test`, `scripts/install_manifest.py --self-test` | ok |
+| MinGW (`x86_64-w64-mingw32-g++-win32`, `-Wall -Wextra`) | `installer/app/tools/build_cli_mingw.sh`: the whole program but the window, linked statically; `-fsyntax-only` of `ui/InstallerUI.cpp`, `main.cpp` and `shared/FileDialogUI.cpp` | no warnings, no errors |
+| Wine 64-bit (own prefix, `LANG=C.UTF-8`, the `wine` wrapper script) | that build's command line: errors and exit codes, install into a folder with a space and "é", `--list`, the Apps & features entry under HKCU with its values, Start menu and desktop shortcuts, verify 0 / 12, repair, modify, update (the entry shows the new version), an offline installer (the Windows program with a payload appended) and its two maintenance copies, uninstall with the maintenance copy keeping a project (its entry gone), online through WinHTTP from `range_server.py`, plain http elsewhere refused, an install for everyone into Program Files with its HKLM entry and its uninstall | 27 checks, 0 failed |
+
+Pictures of every page (headless OkayUI) were saved outside the repository for the owner.
+
+**Not run:** the full Windows `OkayInstaller.exe` with its window (built only by CMake with the engine and OkayUI for
+Windows; its window files were only syntax-checked with MinGW); anything on a real Windows PC; `installer_app` under ASan
+and UBSan. The crash hook (`OKAY_INSTALLER_FAULT`) exists only in the Linux test build, so the Wine run has no crash test.
 
 ## 9. Not done, and what needs someone else
 

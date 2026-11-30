@@ -82,6 +82,14 @@ if(OKAY_BUILD_TESTS AND NOT WIN32)
         set_tests_properties(installer_program_e2e PROPERTIES TIMEOUT 300)
     endif()
 
+    # The real window starts with a payload folder, draws a few frames on the Welcome page and ends by itself, on a private
+    # Xvfb display (skipped without Xvfb).
+    add_test(NAME installer_program_window_starts
+             COMMAND sh ${PROJECT_SOURCE_DIR}/tests/run_under_xvfb.sh $<TARGET_FILE:okay-installer> --frames 5
+                     --payload ${CMAKE_CURRENT_SOURCE_DIR}/tests/window_payload)
+    set_tests_properties(installer_program_window_starts PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "OKAY_OWN_PAINTER=software;HOME=${CMAKE_CURRENT_BINARY_DIR}/window_home;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/window_home/data"
+                         PASS_REGULAR_EXPRESSION "\\[okayinstaller\\] page welcome, source payload folder")
+
     if(OKAY_BUILD_OKAYUI_TESTS AND TARGET okay_ui_render)
         # Every page drawn headless with OkayUI's software renderer (each must draw something, and the buttons lead where
         # they should). OKAY_INSTALLER_SHOTS=<folder> also saves a picture of each page there.

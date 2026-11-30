@@ -2,7 +2,9 @@
 // something in its body and its footer, the footer's buttons lead where they should (clicked with the test pointer), and
 // the progress page follows a job. OKAY_INSTALLER_SHOTS=<folder> also saves a PNG of each page (pictures for people, kept
 // outside the repository). Written for this repository.
+#include <chrono>
 #include <cstdlib>
+#include <thread>
 
 #include "OkayUITestKit.hpp"
 #include "TestSupport.hpp"
@@ -94,6 +96,14 @@ void ClickFooter(Sim& sim, InstallerWindow& win, float fromRight) {
     sim.Click(W - 24 - fromRight, H - 58 + 12 + 17, [&] { win.Frame(0, 0, W, H); });
 }
 
+// Draw frames until the job on the worker thread has finished (at most 30 s).
+void WaitForJob(Sim& sim, InstallerWindow& win) {
+    for (int i = 0; i < 6000 && win.model().page() == Page::Progress; ++i) {
+        sim.Frame([&] { win.Frame(0, 0, W, H); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -161,7 +171,7 @@ int main() {
         InstallerWindow win(rig.st);
         std::string why;
         CHECK(win.model().RequestInstall(true, why));
-        for (int i = 0; i < 2000 && win.model().page() == Page::Progress; ++i) sim.Frame([&] { win.Frame(0, 0, W, H); });
+        WaitForJob(sim, win);
         CHECK_MSG(win.model().page() == Page::Done && win.ExitCode() == 0, win.model().result().message);
         Shot(sim, win, "5-done");
         // 6. Maintenance: the same window, back to the installs; then a window started with another version's installer
@@ -173,7 +183,7 @@ int main() {
         win.model().RequestUninstall();
         Shot(sim, win, "8-uninstall-confirm");
         ClickFooter(sim, win, 48);   // "Uninstall": runs on the worker thread
-        for (int i = 0; i < 2000 && win.model().page() == Page::Progress; ++i) sim.Frame([&] { win.Frame(0, 0, W, H); });
+        WaitForJob(sim, win);
         CHECK_MSG(win.model().page() == Page::Done && win.model().installs().empty(), win.model().result().message);
         Shot(sim, win, "9-uninstalled");
     }
@@ -197,12 +207,13 @@ int main() {
         bad.logFile = rig.base / "logs" / "install-20261130T120000Z.log";
         win.model().JobFinished(bad);
         Shot(sim, win, "10-error");
-        // 11. Recovery: a crash in the middle of an update
-        rig.st.env.fault = [](const std::string& p) { return p == "op3:after" ? Fault::Crash : Fault::None; };
+        // 11. Recovery: a crash in the middle of an update (its one step: the two releases differ only in their record)
+        rig.st.env.fault = [](const std::string& p) { return p == "op0:after" ? Fault::Crash : Fault::None; };
         Session u(rig.st.env, &other.st.source);
         j.action = Action::Update;
         j.root = rig.base / "home" / "programs" / "OkaySpace";
-        CHECK(u.Run(j).outcome == Outcome::Crashed);
+        const JobResult ur = u.Run(j);
+        CHECK_MSG(ur.outcome == Outcome::Crashed, ur.message);
         InstallerWindow rec(other.st);
         rec.SetRunJobs(false);
         CHECK(rec.model().page() == Page::Recovery);

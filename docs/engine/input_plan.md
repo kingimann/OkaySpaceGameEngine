@@ -19,6 +19,8 @@
 >
 > **Stage 1 (2026-11-29, branch `claude2/okayinput-1`): built, Linux-tested, never run on Windows.** See "Stage 1 status"
 > under section 13.
+> **Stage 2 (device model) built 2026-11-30** on branch `claude2/okayinput-2` (not merged): see section 13.1. Tested
+> headless on Linux with fake pads; the Windows parts compile with MinGW only; no real controller has touched it.
 
 **Name.** The system is called **OkayInput** (owner approved the Okay names, 2026-11-29). It is one core library used
 by the engine, exported games and a small standalone app, `OkayInput.exe` (name to confirm, decision 10).
@@ -450,6 +452,30 @@ AZERTY, side buttons and `WM_CAPTURECHANGED` are compiled with MinGW and tested 
 one frame in the editor's Play is not caught (the player catches it through `FeedMouseTap`). Keys held while focus moves
 between two windows of our own on X11 are released (Windows keeps them). Relative mouse is still `WM_MOUSEMOVE` plus
 re-centring, not Raw Input (a later stage).
+### 13.1 Stage 2 status (2026-11-30, branch `claude2/okayinput-2`)
+
+Owner request of 2026-11-30: "i want the launcher/editor to recognize the controllers like steam does".
+
+| Part | Where | State |
+|---|---|---|
+| Device identity: vendor / product id, model name, type, connection, capabilities, battery, player slot, stable id across replugs | `engine/include/okay/Input/DeviceModel.hpp`, `engine/src/Input/DeviceModel.cpp` | Built, tested (`device_model`) |
+| Events `Connected`, `Disconnected`, `ActiveChanged`; keyboard and mouse as one device | `DeviceRegistry` | Built, tested |
+| `platform::Gamepad::Bus()` and `Serial()` (USB, Bluetooth, wireless receiver, virtual) | `engine/include/okay/Platform/Platform.hpp` | Built |
+| Windows: XInput slots paired with Raw Input "IG_" devices for their ids; battery from `XInputGetBatteryInformation`; `XINPUT_CAPS_WIRELESS`; Bluetooth paths; hot-plug through `WM_INPUT_DEVICE_CHANGE` and the existing `WM_DEVICECHANGE` hint | `engine/src/Platform/Win32PadIdentity.hpp` (pure, tested), `OwnWin32.cpp` (`WinPad`, `ServiceXInput`, new `PairXInputDevices`, `XInfo`, `XIdentityOf`, `XBus`, `LoadXInput`), `OwnWin32Hid.cpp` (`RawPads::Impl::Add` / `Remove`, `PopXInputDevice`, `RawPad::Bus`) | Compile-only (MinGW); pairing rules tested with fake data |
+| Linux evdev ids (`EVIOCGID`, `EVIOCGUNIQ`) | `OwnLinuxEvdev.cpp`, `OwnLinux.hpp` | Tested through the pipe harness |
+| Id table (Microsoft, Sony, Nintendo, Valve ... ) and model names | `GamepadInfo.cpp` (the existing table), `DeviceModel.cpp` (`MakerName`, `ControllerProductName`) | Tested |
+| Prompt glyphs per style (A B X Y; Cross Circle Square Triangle as drawn shapes; Nintendo B A Y X) following the device used last | `PromptGlyphFor`, `ActivePromptStyle`, `shared/ControllersPageUI.hpp` (`DrawPromptGlyph`, `DrawPromptRow`) | Tested (choice); drawing headless only |
+| Controllers page: list (name, type, connection, battery, player), live test view, menu-navigation switch | `shared/ControllersPageUI.hpp`; launcher Settings > Controllers; editor Project Settings > Input > Controllers (decision 4) | Tested headless (`controllers_page_ui`); never opened on Windows |
+| Toasts on connect and disconnect with a pad picture of our own | launcher `ControllerToast`, OkayUI toast kind 3 (editor, outside Play) | Not run in a window |
+| OkayUI gamepad navigation (D-pad / left stick move, A select, B back, LB / RB tabs); launcher on by default, editor off and never during Play | `okayui/include/okay/UI/OkayUIGamepadNav.hpp`, `OkayUI.cpp` (`padNavigate`, `navFrameStart`, `InvisibleButton`), `OkayUI_Tabs.cpp` | Tested headless (`okayui_gamepad_nav`) |
+
+Not done in stage 2: the appended buttons and axes (Share, touchpad click, paddles) and the PlayStation / Switch protocol
+drivers (stages 10, 11: those pads still read through the generic HID layout); battery for Raw Input pads and on Linux;
+glyph artwork files (stage 12); manual setup from these pages (stage 9). Unverified on Windows: everything in the Windows
+row above, the launcher and editor pages, the toasts. Known limits: a slot whose "IG_" device arrives after it connects
+is announced as "Xbox controller" and renamed a moment later; two different Xbox models connected within the same
+moment may be paired the wrong way round (the pairing says "guess"); Steam, when running, can hide PlayStation and
+Switch pads behind virtual Xbox pads (section 6.3).
 
 Stages 1 to 6 need no hardware. Stages 10, 11, 13 and 14 stay "unverified" until the owner sends captures. Stage 17
 waits for signing.

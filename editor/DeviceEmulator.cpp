@@ -967,6 +967,7 @@ void DevEmuDevHook() {
         return s.substr(at, end == std::string::npos ? std::string::npos : end - at);
     };
     if (frame == 30) {
+        LoadProjectMobile();   // the project's name and Mobile settings
         s_simShown = true;
         const std::string dev = value("device");
         PickDevice(dev.empty() ? std::string("iphone-17-pro") : dev);

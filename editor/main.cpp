@@ -13430,7 +13430,13 @@ static void DrawTagsAndLayersSettings(EditorState& ed) {
 // quick "apply to current scene" for physics/rendering.
 void DrawProjectSettings(EditorState& ed) {
     if (!g_showProjectSettings) return;
-    if (std::getenv("OKAY_UI_PROJECT")) {
+    const char* uiProject = std::getenv("OKAY_UI_PROJECT");
+    const bool mobileShot = uiProject && std::string(uiProject) == "mobile";   // dev screenshot hook: only the Mobile section, open
+    if (mobileShot) {
+        ImGui::SetNextWindowPos(ImVec2(40, 40), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(760, 740), ImGuiCond_Always);
+        ImGui::SetNextWindowFocus();
+    } else if (uiProject) {
         // A floating window becomes its own viewport and is missing from a
         // renderer screenshot. Dock it into the Inspector, which is on screen.
         if (ImGuiWindow* insp = ImGui::FindWindowByName("Inspector"))
@@ -13444,6 +13450,7 @@ void DrawProjectSettings(EditorState& ed) {
         ImGui::TextWrapped("Defaults a new build/scene inherits. Saved with the project as you change it.");
         ImGui::PopStyleColor();
         // Player, Physics, Rendering and Tags and Layers are drawn by OkayUI only (editor/OkayPanels.cpp); the rules are here.
+        if (mobileShot) ImGui::SetNextItemOpen(false, ImGuiCond_Always);
         if (ImGui::CollapsingHeader("Player", ImGuiTreeNodeFlags_DefaultOpen)) {
             okaypanels::PlayerSettingsModel pm;
             pm.company = g_project.company; pm.companySize = sizeof(g_project.company);
@@ -13452,6 +13459,7 @@ void DrawProjectSettings(EditorState& ed) {
             okaypanels::PlayerSettingsIntent pin;
             oked::DrawPlayerSettingsOkayUI(pm, pin);   // edited in place; saved with the project when it changes
         }
+        if (mobileShot) ImGui::SetNextItemOpen(false, ImGuiCond_Always);
         if (ImGui::CollapsingHeader("Physics", ImGuiTreeNodeFlags_DefaultOpen)) {
             okaypanels::PhysicsSettingsModel pm;
             pm.gravity2D = g_project.gravity2D; pm.gravity3D = g_project.gravity3D;
@@ -13484,6 +13492,7 @@ void DrawProjectSettings(EditorState& ed) {
                 ed.dirty = true; ConsoleLog("Applied project physics to the scene");
             }
         }
+        if (mobileShot) ImGui::SetNextItemOpen(false, ImGuiCond_Always);
         if (ImGui::CollapsingHeader("Rendering", ImGuiTreeNodeFlags_DefaultOpen)) {
             okaypanels::RenderingSettingsModel rm;
             rm.ambient = &g_project.ambient; rm.skybox = &g_project.skybox;

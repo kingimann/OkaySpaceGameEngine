@@ -110,6 +110,8 @@ private:
         return i;
     }
 
+    /// `line` at the start of a statement: its line (a) and column (b).
+    void EmitLine(const Stmt& st) { c.code[Emit(Op::Line, st.line)].b = st.column; }
     std::size_t Emit(Op op, int a = 0, int k = -1, Tok tok = Tok::End) {
         Instr in;
         in.op = op; in.a = a; in.k = k; in.tok = tok;
@@ -492,12 +494,12 @@ private:
     void Statement(const Stmt& st) {
         switch (st.kind) {
             case StmtKind::Expr:
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 StepExpression(*static_cast<const ExprStmt&>(st).e);
                 return;
             case StmtKind::VarDecl: {
                 auto& s = static_cast<const VarDeclStmt&>(st);
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 if (s.kind & KStatic) {   // set once, by the first run of the source; later runs skip the initializer
                     const std::size_t skip = Emit(Op::StaticSetJump, 0, Str(s.n));
                     StartValue(s);
@@ -516,14 +518,14 @@ private:
             }
             case StmtKind::Throw: {
                 auto& s = static_cast<const ThrowStmt&>(st);
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 if (s.e) { Expression(*s.e); c.code[Emit(Op::Throw, st.line)].b = 1; Drop(); }
                 else Emit(Op::Throw, st.line);
                 return;
             }
             case StmtKind::Yield: {
                 auto& s = static_cast<const YieldStmt&>(st);
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 if (s.e) Expression(*s.e); else { Emit(Op::PushNull); Push(); }
                 Emit(s.generator ? Op::GenYield : Op::Yield, st.line);
                 if (s.generator) c.generator = true;
@@ -533,7 +535,7 @@ private:
             case StmtKind::Destructure: {
                 // The value once; each name takes its item (list pattern) or key (map pattern).
                 auto& s = static_cast<const DestructureStmt&>(st);
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 Expression(*s.init);
                 for (std::size_t i = 0; i < s.names.size(); ++i) {
                     if (s.names[i].empty()) continue;
@@ -547,7 +549,7 @@ private:
             }
             case StmtKind::Import: {
                 auto& s = static_cast<const ImportStmt&>(st);
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 Emit(Op::Import, st.line, Str(s.path));
                 Push();
                 DeclareFromTop(s.alias, true);
@@ -559,7 +561,7 @@ private:
                 // the finally runs and the error goes on. The finally code runs on every way out (it is emitted at
                 // each: the end, the error path, and before a return, break or continue that leaves the body).
                 auto& s = static_cast<const TryStmt&>(st);
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 const int outer = tryDepth;
                 if (s.hasFinally) finallies.push_back({outer, &s.finallyB});
                 const std::size_t begin = Emit(Op::TryBegin);
@@ -600,7 +602,7 @@ private:
                 // The subject once; each case's value in order until one matches (text compares as text, anything
                 // else as numbers); else the default. Bodies fall through until a break.
                 auto& s = static_cast<const SwitchStmt&>(st);
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 Expression(*s.subject);
                 std::vector<std::size_t> toBody(s.cases.size(), (std::size_t)-1);
                 for (std::size_t i = 0; i < s.cases.size(); ++i) {
@@ -631,7 +633,7 @@ private:
             }
             case StmtKind::Return: {
                 auto& s = static_cast<const ReturnStmt&>(st);
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 if (s.e) { Expression(*s.e); LeaveFinallies(0); Emit(Op::Return); Drop(); }
                 else { LeaveFinallies(0); Emit(Op::ReturnNone); }
                 return;
@@ -639,7 +641,7 @@ private:
             case StmtKind::Break:
             case StmtKind::Continue: {
                 // break: the nearest loop or switch; continue: the nearest loop (a switch passes it on).
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 const bool brk = st.kind == StmtKind::Break;
                 LoopTargets* target = nullptr;
                 for (auto it = loops.rbegin(); it != loops.rend(); ++it)
@@ -651,11 +653,11 @@ private:
                 (brk ? target->breaks : target->continues).push_back(j);
                 return;
             }
-            case StmtKind::Block: Emit(Op::Line, st.line); List(static_cast<const BlockStmt&>(st).body); return;
-            case StmtKind::Multi: Emit(Op::Line, st.line); List(static_cast<const MultiStmt&>(st).list); return;
+            case StmtKind::Block: EmitLine(st); List(static_cast<const BlockStmt&>(st).body); return;
+            case StmtKind::Multi: EmitLine(st); List(static_cast<const MultiStmt&>(st).list); return;
             case StmtKind::If: {
                 auto& s = static_cast<const IfStmt&>(st);
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 Expression(*s.cond);
                 const std::size_t jf = JumpIfFalse();
                 List(s.thenB);
@@ -668,7 +670,7 @@ private:
             }
             case StmtKind::While: {
                 auto& s = static_cast<const WhileStmt&>(st);
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 const int counter = c.loops++;
                 Emit(Op::LoopInit, counter);
                 const int top = Here();
@@ -685,7 +687,7 @@ private:
             }
             case StmtKind::DoWhile: {
                 auto& s = static_cast<const DoWhileStmt&>(st);
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 const int counter = c.loops++;
                 Emit(Op::LoopInit, counter);
                 const int top = Here();
@@ -703,7 +705,7 @@ private:
                 // The collection once, the variable declared here, a list's length taken at the start
                 // (items added while looping are not visited), a map's keys copied first. No iteration limit.
                 auto& s = static_cast<const ForEachStmt&>(st);
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 Expression(*s.iterable);
                 const int it = c.iterators++;
                 const int slot = SlotOf(s.var);
@@ -722,7 +724,7 @@ private:
             }
             case StmtKind::For: {
                 auto& s = static_cast<const ForStmt&>(st);
-                Emit(Op::Line, st.line);
+                EmitLine(st);
                 if (s.init) Statement(*s.init);
                 const int counter = c.loops++;
                 Emit(Op::LoopInit, counter);

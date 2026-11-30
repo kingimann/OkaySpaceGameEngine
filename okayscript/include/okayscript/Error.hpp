@@ -36,10 +36,12 @@ struct LimitError : RuntimeError {
     LimitError(Kind k, const std::string& msg, int ln = 0) : RuntimeError(msg, ln), kind(k) {}
 };
 
-/// "file:line: message" (the CLI's format). `file` may be empty (then the error's own file, if any); line 0 is left out.
+/// "file:line:column: message" (the CLI's format, as compilers write it). `file` may be empty (then the error's own
+/// file, if any); line 0 is left out, and so is column 0.
 inline std::string FormatError(const std::string& file, const ScriptError& e) {
     std::string s = file.empty() ? e.file : file;
     if (e.line > 0) s += (s.empty() ? "" : ":") + std::to_string(e.line);
+    if (e.line > 0 && e.column > 0) s += ":" + std::to_string(e.column);
     if (!s.empty()) s += ": ";
     return s + e.what();
 }

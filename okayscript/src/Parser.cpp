@@ -747,9 +747,10 @@ private:
     };
     StmtPtr ParseStatement() {
         StmtNestGuard guard(m_stmtNesting, *this);
-        const int line = Peek().line;
+        const int line = Peek().line, column = Peek().column;
         StmtPtr s = ParseStatementInner();
         if (s && s->line == 0) s->line = line;
+        if (s && s->column == 0 && s->line == line) s->column = column;
         return s;
     }
     StmtPtr ParseStatementInner() {

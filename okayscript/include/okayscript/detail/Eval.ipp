@@ -332,8 +332,10 @@ template <class V> bool BasicRuntime<V>::Resume(Generator<V>& g, V& out) {
     if (g.done) return false;
     if (g.running) throw RuntimeError("a generator can't ask itself for its next value", 0);
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, [] { return std::string("a generator"); });
-    const int callerLine = curLine;
+    const int callerLine = curLine, callerCol = curCol;
     scopes.push_back(Env{});
+    { static const std::string kGen("generator"); scopes.back().fnName = &kGen; }
+    scopes.back().callerLine = callerLine; scopes.back().callerCol = callerCol;
     Env& e = scopes.back();
     if (!g.slots.empty()) { e.chunk = g.code.get(); e.slots = g.slots.data(); e.slotState = g.state.data(); }
     e.env = g.env;
@@ -349,10 +351,10 @@ template <class V> bool BasicRuntime<V>::Resume(Generator<V>& g, V& out) {
         f = RunChunk(*g.code, g.slots.empty() ? nullptr : g.slots.data(), g.state.empty() ? nullptr : g.state.data(), &g.run);
     } catch (...) {
         g.done = true;
-        curLine = callerLine;
+        curLine = callerLine; curCol = callerCol;
         throw;
     }
-    curLine = callerLine;
+    curLine = callerLine; curCol = callerCol;
     if (f == Flow::Yield) { out = std::move(g.run.value); return true; }
     g.done = true;   // it returned: its frame is no longer needed
     g.slots.clear();
@@ -559,3 +561,4 @@ template <class V> V BasicRuntime<V>::EvalCode(const Expr* e, ChunkPtr& code) {
 }
 
 } // namespace okayscript
+#include "okayscript/detail/Debug.ipp"

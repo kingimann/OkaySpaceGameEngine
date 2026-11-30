@@ -798,8 +798,9 @@ V BasicRuntime<V>::Invoke(const FunctionDecl& fn, const V* args, std::size_t arg
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, what);
     const Chunk& code = CodeFor(fn.params, fn.body, fn.code);
     detail::Frame<V> frame(code);   // the locals: slots, not a scope map
-    const int callerLine = curLine;
+    const int callerLine = curLine, callerCol = curCol;
     scopes.push_back(Env{});
+    scopes.back().fnName = &fn.name; scopes.back().callerLine = callerLine; scopes.back().callerCol = callerCol;
     frame.Attach(scopes.back(), code);
     if (!code.boxNames.empty()) { scopes.back().env = V::MakeMap(); scopes.back().boxed = &code.boxNames; }
     BumpVars();
@@ -830,13 +831,13 @@ V BasicRuntime<V>::Invoke(const FunctionDecl& fn, const V* args, std::size_t arg
     }
     BumpVars();   // the parameters are new names in this scope
     if (code.generator) {   // a `yield value` in it: the call makes a generator, the body runs as it is asked
-        curLine = callerLine;
+        curLine = callerLine; curCol = callerCol;
         return MakeGenerator(fn.code, frame.slots, frame.state, frame.n, scopes.back().env, scopes.back().boxed);
     }
     V ret;
     // A stray break/continue (no loop around it) ends the function, like return.
     if (RunChunk(code, frame.slots, frame.state) == Flow::Return) ret = std::move(retVal);
-    curLine = callerLine;
+    curLine = callerLine; curCol = callerCol;
     if (fn.returnKind & 0x0F) return CoerceToKind<V>(fn.returnKind, ret, what());
     return ret;
 }
@@ -949,7 +950,7 @@ template <class V> V BasicRuntime<V>::CallLambda(const V& f, std::vector<V>& arg
     auto lb = lambdas.find(detail::SafeInt(it->second.AsFloat()));
     if (lb == lambdas.end()) throw RuntimeError("lambda is no longer available", 0);
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, [] { return std::string("a lambda"); });
-    const int callerLine = curLine;
+    const int callerLine = curLine, callerCol = curCol;
     const std::shared_ptr<const LambdaProto> proto = lb->second;   // kept alive while it runs
     const auto& ps = proto->params;
     std::vector<char> present;
@@ -959,6 +960,8 @@ template <class V> V BasicRuntime<V>::CallLambda(const V& f, std::vector<V>& arg
     detail::Frame<V> frame(code);
     V closure = ClosureOf(f);   // the box of the code it was made in (closures)
     scopes.push_back(Env{});
+    { static const std::string kLambda("lambda"); scopes.back().fnName = &kLambda; }
+    scopes.back().callerLine = callerLine; scopes.back().callerCol = callerCol;
     frame.Attach(scopes.back(), code);
     if (!code.boxNames.empty()) {
         scopes.back().env = V::MakeMap();
@@ -976,12 +979,12 @@ template <class V> V BasicRuntime<V>::CallLambda(const V& f, std::vector<V>& arg
         Define(ps[i], v);
     }
     if (code.generator) {
-        curLine = callerLine;
+        curLine = callerLine; curCol = callerCol;
         return MakeGenerator(proto->body, frame.slots, frame.state, frame.n, scopes.back().env, scopes.back().boxed);
     }
     V ret;
     if (RunChunk(code, frame.slots, frame.state) == Flow::Return) ret = std::move(retVal);
-    curLine = callerLine;
+    curLine = callerLine; curCol = callerCol;
     return ret;
 }
 

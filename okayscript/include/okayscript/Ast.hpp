@@ -74,6 +74,7 @@ struct Expr {
 struct Stmt {
     const StmtKind kind;
     int line = 0;
+    int column = 0;   ///< 1-based column where the statement starts (0 = not known); runtime errors and the debugger use it
     explicit Stmt(StmtKind k) : kind(k) {}
     virtual ~Stmt() = default;
     virtual std::string Dump() const = 0;

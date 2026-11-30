@@ -9,6 +9,8 @@
 //   okayscript --disasm file          list the instructions of a source or bytecode file
 //   okayscript --version | --help
 // Limits, before the file: --max-instructions N, --max-memory N (bytes; K, M or G after the number), --max-depth N.
+// --debug before the file: a debugger prompt on stderr, commands read from stdin (`help` lists them); it stops at the
+// first statement, at breakpoints and at an error nothing catches.
 //
 // The extra arguments are the global list `args` (and main's first parameter, when it has one).
 // Exit codes: 0 success, 1 runtime error (also out of memory and a limit), 2 syntax error or a bytecode file that
@@ -18,6 +20,7 @@
 #include "okayscript/OkayScript.hpp"
 #include "okayscript/Bytecode.hpp"
 #include "okayscript/Parser.hpp"
+#include "okayscript/Debug.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -85,6 +88,7 @@ void Usage(std::ostream& o) {
          "       okayscript --version\n"
          "Runs the program's top level, then main() if it is defined.\n"
          "Limits: --max-instructions N, --max-memory N[K|M|G], --max-depth N.\n"
+         "--debug: stop at the first statement and take debugger commands from stdin (help lists them).\n"
          "Exit codes: 0 ok, 1 runtime error, 2 syntax error or unreadable bytecode, 64 usage error, 66 unreadable file;\n"
          "exit(n) in a script ends with n.\n";
 }
@@ -116,7 +120,75 @@ struct Options {
     long long maxInstructions = 0;
     std::size_t maxMemory = 0;
     int maxDepth = 0;
+    bool debug = false;
 };
+
+// ---- --debug: a line debugger on the terminal ----
+std::string Shown(okayscript::Runtime& rt, const okayscript::Value& v) {
+    std::string t = rt.Text(v);
+    if (v.IsString()) t = "\"" + t + "\"";
+    return t;
+}
+void DebugPrompt(okayscript::LineDebugger& dbg, okayscript::Runtime& rt, const char* why, int line,
+                 const std::string& message) {
+    std::ostream& o = std::cerr;
+    std::cout.flush();
+    o << "[debug] stopped (" << why << ") at line " << line;
+    if (!message.empty()) o << ": " << message;
+    o << "\n";
+    int frame = 0;
+    std::string cmd;
+    for (;;) {
+        o << "(okdb) " << std::flush;
+        if (!std::getline(std::cin, cmd)) { dbg.breakpoints.clear(); dbg.RequestStep(okayscript::DebugStep::None); return; }
+        std::istringstream in(cmd);
+        std::string w;
+        in >> w;
+        if (w.empty()) continue;
+        if (w == "c" || w == "continue") { dbg.RequestStep(okayscript::DebugStep::None); return; }
+        if (w == "s" || w == "step") { dbg.RequestStep(okayscript::DebugStep::Into); return; }
+        if (w == "n" || w == "next") { dbg.RequestStep(okayscript::DebugStep::Over); return; }
+        if (w == "o" || w == "out") { dbg.RequestStep(okayscript::DebugStep::Out); return; }
+        if (w == "q" || w == "quit") throw okayscript::ExitRequest{1};
+        if (w == "b" || w == "break" || w == "d" || w == "delete") {
+            int n = 0;
+            if (!(in >> n) || n <= 0) { o << "give a line number\n"; continue; }
+            if (w[0] == 'b') dbg.breakpoints.insert(n); else dbg.breakpoints.erase(n);
+            o << (w[0] == 'b' ? "breakpoint at line " : "no breakpoint at line ") << n << "\n";
+            continue;
+        }
+        if (w == "bt" || w == "stack") {
+            const auto st = rt.DebugStack();
+            for (std::size_t i = 0; i < st.size(); ++i)
+                o << (i == (std::size_t)frame ? "* " : "  ") << "#" << i << " " << st[i].function << " line " << st[i].line << "\n";
+            continue;
+        }
+        if (w == "f" || w == "frame") {
+            int n = 0;
+            if (!(in >> n) || n < 0 || n >= (int)rt.DebugStack().size()) { o << "no such frame\n"; continue; }
+            frame = n;
+            o << "frame " << n << "\n";
+            continue;
+        }
+        if (w == "l" || w == "locals" || w == "g" || w == "globals") {
+            const auto vars = w[0] == 'l' ? rt.DebugLocals(frame) : rt.DebugGlobals();
+            if (vars.empty()) o << "(none)\n";
+            for (const auto& kv : vars) o << kv.first << " = " << Shown(rt, kv.second) << "\n";
+            continue;
+        }
+        if (w == "p" || w == "print") {
+            std::string expr;
+            std::getline(in, expr);
+            okayscript::Value v;
+            std::string err;
+            if (rt.DebugEvaluate(expr, frame, v, err)) o << Shown(rt, v) << "\n";
+            else o << "can't work that out: " << err << "\n";
+            continue;
+        }
+        o << "commands: c(ontinue) s(tep into) n(ext: step over) o(ut) b(reak) N  d(elete) N  bt  f(rame) N  l(ocals)  "
+             "g(lobals)  p(rint) <expression>  q(uit)\n";
+    }
+}
 
 /// `file` is where the program came from (imports are found next to it); `shown` names it in error messages.
 int RunProgram(const std::string& source, const std::string& file, const std::string& shown,
@@ -132,6 +204,14 @@ int RunProgram(const std::string& source, const std::string& file, const std::st
     okayscript::Value args = okayscript::Value::MakeArray();
     for (const std::string& a : extra) args.AsArray()->push_back(okayscript::Value{a});
     in.SetGlobal("args", args);
+    okayscript::LineDebugger dbg;
+    if (opt.debug) {
+        dbg.onStop = [&dbg](okayscript::Runtime& rt, const char* why, int line, const std::string& msg) {
+            DebugPrompt(dbg, rt, why, line, msg);
+        };
+        dbg.RequestPause();   // stop at the first statement
+        in.Rt().debug = &dbg;
+    }
     try {
         in.Run(source, file);
         if (in.HasFunction("main")) {
@@ -301,8 +381,10 @@ int main(int argc, char** argv) {
         return first == "--verify" ? Verify(argsIn[1]) : Disasm(argsIn[1]);
     }
     Options opt;
-    while (at < argsIn.size() && (argsIn[at] == "--max-instructions" || argsIn[at] == "--max-memory" || argsIn[at] == "--max-depth")) {
+    while (at < argsIn.size() && (argsIn[at] == "--max-instructions" || argsIn[at] == "--max-memory" ||
+                                  argsIn[at] == "--max-depth" || argsIn[at] == "--debug")) {
         const std::string flag = argsIn[at];
+        if (flag == "--debug") { opt.debug = true; ++at; continue; }
         long long n = 0;
         if (at + 1 >= argsIn.size() || !ParseCount(argsIn[at + 1], n) ||
             (flag == "--max-depth" && n > 1000000)) {

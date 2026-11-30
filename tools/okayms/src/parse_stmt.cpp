@@ -2419,6 +2419,19 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
         store_stmt.kids.push_back(std::move(store));
         out->kids.push_back(std::move(store_stmt));
     }
+    // The end iterator (or pointer) is taken once, before the loop.
+    const auto store_end = [&]() {
+        Node assign;
+        assign.kind = Node::Assign;
+        assign.op = TAssign;
+        assign.number = 1;
+        assign.kids.push_back(node_name(range_end.name));
+        assign.kids.push_back(std::move(end_call));
+        Node stmt;
+        stmt.kind = Node::ExprStmt;
+        stmt.kids.push_back(std::move(assign));
+        out->kids.push_back(std::move(stmt));
+    };
     if (iters_in_scope) {
         // The begin iterator, then the end one ([stmt.ranged] 1), made before the loop and recorded as objects of the
         // scope around it (Round 46).
@@ -2431,18 +2444,7 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
         zero.type.base = 1;
         loop.kids[0] = std::move(zero);
         for (const std::string& n : {index.name, range_end.name}) {
-            if (n == range_end.name) {
-                Node assign;
-                assign.kind = Node::Assign;
-                assign.op = TAssign;
-                assign.number = 1;
-                assign.kids.push_back(node_name(range_end.name));
-                assign.kids.push_back(std::move(end_call));
-                Node stmt;
-                stmt.kind = Node::ExprStmt;
-                stmt.kids.push_back(std::move(assign));
-                out->kids.push_back(std::move(stmt));
-            }
+            if (n == range_end.name) store_end();
             if (eh_)
                 for (const DObj& d : dscopes.back())
                     if (d.name == n && !d.rec.empty() &&
@@ -2450,17 +2452,7 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
                         return false;
         }
     } else if (class_range) {
-        // The end pointer is taken once, before the loop.
-        Node assign;
-        assign.kind = Node::Assign;
-        assign.op = TAssign;
-        assign.number = 1;
-        assign.kids.push_back(node_name(range_end.name));
-        assign.kids.push_back(std::move(end_call));
-        Node stmt;
-        stmt.kind = Node::ExprStmt;
-        stmt.kids.push_back(std::move(assign));
-        out->kids.push_back(std::move(stmt));
+        store_end();
     }
     out->kids.push_back(std::move(loop));
     if (braced_class) {

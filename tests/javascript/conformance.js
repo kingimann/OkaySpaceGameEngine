@@ -767,6 +767,32 @@ eq("email-ish", /^[\w.+-]+@[\w-]+\.[\w.]+$/.test("a.b+c@d-e.fg"), true);
     eq("computed fields are own enumerable", Object.keys(c1).join(), "a,b,fn,c");
 }
 
+// ---- 14.7.5.7 / 7.4.11: a throw out of a for-of body closes the iterator; an error from return() is dropped
+{
+    let closed = 0;
+    const iterable = { [Symbol.iterator]() { let i = 0; return { next() { return { value: i++, done: i > 5 }; },
+                                                               return() { closed++; return {}; } }; } };
+    let caught = "";
+    try { for (const x of iterable) { if (x === 2) throw new Error("stop"); } } catch (e) { caught = e.message; }
+    eq("for-of throw closes the iterator", closed + ":" + caught, "1:stop");
+    const noisy = { [Symbol.iterator]() { return { next() { return { value: 1, done: false }; },
+                                                   return() { throw new Error("from return"); } }; } };
+    try { for (const x of noisy) throw new Error("first"); } catch (e) { caught = e.message; }
+    eq("for-of keeps the first throw", caught, "first");
+    closed = 0;
+    for (const x of iterable) { if (x === 1) continue; if (x === 3) break; }
+    eq("for-of break closes once", closed, 1);
+    closed = 0;
+    for (const x of iterable) {}
+    eq("for-of to the end does not close", closed, 0);
+    function* gen() { try { yield 1; yield 2; } finally { closed = 10; } }
+    try { for (const v of gen()) throw 0; } catch (e) {}
+    eq("for-of throw runs a generator's finally", closed, 10);
+    let n = 0;
+    outer: for (const a of [1, 2]) { for (const b of iterable) { n++; if (b === 1) continue outer; } }
+    eq("labelled continue through a closing loop", n, 4);
+}
+
 // ---- eval and Function are not available (sandbox)
 throws("no eval", () => eval("1"), EvalError);
 throws("no Function", () => Function("return 1"), EvalError);

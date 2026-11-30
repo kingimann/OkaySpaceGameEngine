@@ -1094,6 +1094,14 @@ struct Compiler {
             Patch(Emit(OP_ResumeCheck, -1));
             Patch(jskip);
         } else jdone = Emit(of ? OP_IterNext : OP_ForInNext, -1);
+        // 14.7.5.7 step 6.k / 7.4.11: a throw out of the body closes a sync iterator (its return() runs; an error from
+        // return() is dropped and the first throw goes on). break, continue and return close it through EmitJumpOut.
+        const bool closeOnThrow = of && !isAwait;
+        int bodyHandler = -1;
+        if (closeOnThrow) {
+            bodyHandler = Emit(OP_TryBegin, -1);
+            PushCtl(CK_Try);
+        }
         PushScope();
         Node* head = n->a;
         if (head->k == NK::VarDecl) {
@@ -1110,7 +1118,25 @@ struct Compiler {
         } else BindPattern(head, 0);
         Stmt(n->d);
         PopScope();
+        if (closeOnThrow) {
+            Emit(OP_TryEnd);
+            fs->ctl.pop_back();
+        }
         Emit(OP_Jump, top);
+        if (closeOnThrow) {
+            Patch(bodyHandler);   // [exception]
+            fs->depth = 1;
+            const int quiet = Emit(OP_TryBegin, -1);
+            Emit(OP_GetLoc, it);
+            Emit(OP_IterClose);
+            Emit(OP_TryEnd);
+            const int closed = EmitJump(OP_Jump);
+            Patch(quiet);         // [exception, error from return()]
+            fs->depth = 2;
+            Emit(OP_Pop);
+            Patch(closed);
+            Emit(OP_Throw);
+        }
         Patch(jdone);
         PopCtl(top, Here());
     }

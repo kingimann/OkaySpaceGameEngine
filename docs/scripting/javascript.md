@@ -81,8 +81,9 @@ says), `String.prototype.normalize` (returns the string), locale rules (`localeC
 mapping covers ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic), resizable / growable buffers
 (`ArrayBuffer(n, { maxByteLength })` makes a fixed one; no `resize`), `Atomics.wait` (the only thread can not block:
 a TypeError) and `waitAsync`, iterator helpers (`Iterator`), `Array.fromAsync`. `yield*` forwards `next` values and
-`return` but not `throw` to the inner iterator, and an exception thrown inside a `for-of` body does not call the
-iterator's `return` (a `break` or `return` does).
+`return` but not `throw` to the inner iterator. A `for-of` loop closes its iterator (`return()`) when it is left by
+`break`, `continue` to an outer loop, `return` or a throw (14.7.5.7; on a throw an error from `return()` is dropped and
+the first throw goes on); `for await` closes on `break` and `return` only.
 
 There is no `eval` and no `Function` constructor: game scripts can not compile code from strings (they throw an
 EvalError).

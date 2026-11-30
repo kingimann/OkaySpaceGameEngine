@@ -390,8 +390,21 @@ private:
         RefreshConfirm();
     }
 
+    /// The Quality list has the "Auto (High)" row (index kQualityLevels, after Low / Medium / High) when the game allows
+    /// the automatic pick or the saved level already is the automatic one (round H3).
+    bool QualityHasAutoRow() const {
+        return m_quality && m_quality->options.size() == (std::size_t)DisplaySettings::kQualityLevels + 1;
+    }
+    int QualityShown() const {
+        return QualityHasAutoRow() && DisplaySettings::QualityAuto() ? DisplaySettings::kQualityLevels : DisplaySettings::Quality();
+    }
+
     void Pull() {
+        // Load re-reads what is saved; a level in force for this run only (OKAY_QUALITY, the software renderer) stays.
+        const bool runOnly = DisplaySettings::QualityForThisRun();
+        const int runLevel = DisplaySettings::Quality();
         DisplaySettings::Load();
+        if (runOnly) DisplaySettings::SetQualityForThisRun(runLevel);
         AudioMixer::LoadSettings();
         if (m_music) m_music->value = AudioMixer::groupVolume[(int)AudioGroup::Music];
         if (m_effects) m_effects->value = AudioMixer::groupVolume[(int)AudioGroup::SFX];
@@ -399,9 +412,14 @@ private:
         PullDisplay();
         if (m_vsync) m_vsync->on = DisplaySettings::VSync();
         if (m_quality) {
-            m_quality->value = DisplaySettings::Quality();
-            if (m_quality->options.size() == (std::size_t)DisplaySettings::kQualityLevels)   // "High (recommended)" for this PC
-                for (int i = 0; i < DisplaySettings::kQualityLevels; ++i) m_quality->options[(std::size_t)i] = DisplaySettings::QualityOptionLabel(i);
+            const std::size_t n = (std::size_t)DisplaySettings::kQualityLevels;
+            if (m_quality->options.size() == n || m_quality->options.size() == n + 1) {   // our own list (a custom one is left alone)
+                std::vector<std::string> labels;
+                for (int i = 0; i < DisplaySettings::kQualityLevels; ++i) labels.push_back(DisplaySettings::QualityOptionLabel(i));   // "High (recommended)"
+                if (DisplaySettings::AutoQualityEnabled() || DisplaySettings::QualityAuto()) labels.push_back(DisplaySettings::AutoQualityLabel());   // "Auto (High)"
+                m_quality->options = std::move(labels);
+            }
+            m_quality->value = QualityShown();
         }
         const AccessibilitySettings& a = Accessibility::Get();
         if (m_textSize) m_textSize->value = TextSizeIndex(a.textScale);
@@ -429,7 +447,10 @@ private:
         if (audio) AudioMixer::SaveSettings();
         if (m_full && m_full->on != DisplaySettings::Fullscreen()) DisplaySettings::SetFullscreen(m_full->on);
         if (m_vsync && m_vsync->on != DisplaySettings::VSync()) DisplaySettings::SetVSync(m_vsync->on);
-        if (m_quality && m_quality->value != DisplaySettings::Quality()) DisplaySettings::SetQuality(m_quality->value);
+        if (m_quality && m_quality->value != QualityShown()) {
+            if (QualityHasAutoRow() && m_quality->value == DisplaySettings::kQualityLevels) DisplaySettings::UseAutoQuality();   // back to Auto
+            else DisplaySettings::SetQuality(m_quality->value);   // the player's own choice from now on
+        }
         // Accessibility: each row changes its setting the moment it changes, so the screen redraws at the new size.
         const AccessibilitySettings& a = Accessibility::Get();
         if (m_textSize && m_textSize->value != TextSizeIndex(a.textScale)) Accessibility::SetTextScale(TextSizeScale(m_textSize->value));

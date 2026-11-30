@@ -29,6 +29,29 @@ struct char_traits<char> {
             if (a[i] != b[i]) return (unsigned char)a[i] < (unsigned char)b[i] ? -1 : 1;
         return 0;
     }
+    // [char.traits.require]: the first of the n characters at p equal to c, or null; copy, move
+    // (the ranges may overlap) and fill.
+    static const char *find(const char *p, unsigned long n, const char &c) {
+        for (unsigned long i = 0; i < n; ++i)
+            if (p[i] == c) return p + i;
+        return nullptr;
+    }
+    static char *copy(char *d, const char *s, unsigned long n) {
+        for (unsigned long i = 0; i < n; ++i) d[i] = s[i];
+        return d;
+    }
+    static char *move(char *d, const char *s, unsigned long n) {
+        if (d < s)
+            for (unsigned long i = 0; i < n; ++i) d[i] = s[i];
+        else
+            for (unsigned long i = n; i-- > 0;) d[i] = s[i];
+        return d;
+    }
+    static char *assign(char *d, unsigned long n, char c) {
+        for (unsigned long i = 0; i < n; ++i) d[i] = c;
+        return d;
+    }
+    static void assign(char &d, const char &c) { d = c; }
 };
 class string;
 class string_view {

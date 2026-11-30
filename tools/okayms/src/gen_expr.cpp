@@ -31,6 +31,85 @@ bool interlocked_intrinsic(const std::string& name, int* op, int* width) {
     return false;
 }
 
+// The processor-information intrinsics (Round 44; Microsoft's documentation of __cpuid, __cpuidex and _xgetbv): 1
+// __cpuid(int info[4], int leaf), 2 __cpuidex(int info[4], int leaf, int subleaf), 3 _xgetbv(unsigned int xcr). They are
+// compiled inline as the CPUID and XGETBV instructions (Intel and AMD manuals); 0 for any other name.
+int cpu_intrinsic(const std::string& name) {
+    if (name == "__cpuid") return 1;
+    if (name == "__cpuidex") return 2;
+    if (name == "_xgetbv") return 3;
+    return 0;
+}
+
+bool Gen::gen_cpu_intrinsic(const Node& node, int which) {
+    if (which == 3) {
+        if (!gen_expr(node.kids[0])) return false;  // the register number, in eax
+        b(0x51);                                    // push rcx (rcx and rdx may hold locals)
+        b(0x52);                                    // push rdx
+        b(0x89);                                    // mov ecx, eax
+        b(0xC1);
+        b(0x0F);  // xgetbv: edx:eax = XCR[ecx]
+        b(0x01);
+        b(0xD0);
+        b(0x89);  // mov eax, eax (clears the high half)
+        b(0xC0);
+        b(0x48);  // shl rdx, 32
+        b(0xC1);
+        b(0xE2);
+        b(0x20);
+        b(0x48);  // or rax, rdx
+        b(0x09);
+        b(0xD0);
+        b(0x5A);  // pop rdx
+        b(0x59);  // pop rcx
+        last_type = Type{};
+        last_type.base = 1;
+        last_type.wide = true;
+        last_type.is_unsigned = true;
+        return true;
+    }
+    if (!gen_expr(node.kids[0])) return false;  // the address of the four ints
+    const int ptr_slot = spill();
+    if (!gen_expr(node.kids[1])) return false;  // the leaf
+    int leaf_slot = -1;
+    if (which == 2) {
+        leaf_slot = spill();
+        if (!gen_expr(node.kids[2])) return false;  // the subleaf, in eax
+    }
+    b(0x53);  // push rbx (callee-saved, and rbx, rcx and rdx may hold locals)
+    b(0x51);  // push rcx
+    b(0x52);  // push rdx
+    if (which == 2) {
+        b(0x89);  // mov ecx, eax: the subleaf
+        b(0xC1);
+        b(0x8B);  // mov eax, [rbp+slot]: the leaf
+        b(0x85);
+        disp(leaf_slot);
+        --temp_depth;
+    } else {
+        b(0x31);  // xor ecx, ecx: __cpuid asks for subleaf 0
+        b(0xC9);
+    }
+    b(0x0F);  // cpuid
+    b(0xA2);
+    b(0x4C);  // mov r10, [rbp+slot]: the whole 64-bit address
+    b(0x8B);
+    b(0x95);
+    disp(ptr_slot);
+    --temp_depth;
+    static const uint8_t store[] = {0x41, 0x89, 0x02,         // mov [r10], eax
+                                    0x41, 0x89, 0x5A, 0x04,   // mov [r10+4], ebx
+                                    0x41, 0x89, 0x4A, 0x08,   // mov [r10+8], ecx
+                                    0x41, 0x89, 0x52, 0x0C};  // mov [r10+12], edx
+    for (uint8_t x : store) b(x);
+    b(0x5A);  // pop rdx
+    b(0x59);  // pop rcx
+    b(0x5B);  // pop rbx
+    last_type = Type{};
+    last_type.base = 0;
+    return true;
+}
+
 bool Gen::gen_interlocked(const Node& node, int op, int width) {
     // The size prefixes of an instruction on [r10] with a register operand: 66 for 16 bits, REX.W for 64; REX.B for r10.
     auto prefix = [&](bool reg_r11) {
@@ -885,6 +964,8 @@ bool Gen::gen_expr(const Node& node) {
         if (interlocked_intrinsic(node.text, &lk_op, &lk_width) &&
             node.kids.size() == static_cast<size_t>(lk_op == 3 ? 3 : (lk_op >= 4 ? 1 : 2)))
             return gen_interlocked(node, lk_op, lk_width);
+        if (const int cpu = cpu_intrinsic(node.text))
+            if (node.kids.size() == static_cast<size_t>(cpu == 1 ? 2 : cpu == 2 ? 3 : 1)) return gen_cpu_intrinsic(node, cpu);
         if (node.text == "__okay_setjmp" && node.kids.size() == 1) {
             // The registers a restore must bring back go to the buffer: rbx rbp rdi rsi r12 to r15
             // rsp and the address after this sequence (the Windows x64 callee-saved set). The

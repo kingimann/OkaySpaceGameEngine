@@ -140,6 +140,7 @@ inline const std::vector<SettingInfo>& Registry() {
         OKAY_BS_FIELD("Prefer Direct3D 12", kGraphics, "dx12 renderer", preferD3D12),
         OKAY_BS_FIELD("3D renderer", kGraphics, "direct3d directx opengl software fallback gpu", renderer),
         OKAY_BS_FIELD("Particle limit", kGraphics, "particles cap effects fewer", particleCap),
+        OKAY_BS_FIELD("Pick quality for this PC on first run", kGraphics, "auto automatic hardware low medium high preset detect", autoQuality),
         OKAY_BS_FIELD("Gamepad dead zone", kAudioInput, "controller stick drift", gamepadDeadzone),
         OKAY_BS_FIELD("Sound quality (sample rate)", kAudioInput, "audio hz khz output", sampleRate),
         OKAY_BS_FIELD("Files left out of the build", kOutput, "exclude skip ignore assets", excludeList),
@@ -515,6 +516,7 @@ inline okay::buildpipe::ExtraConfig ExtraFrom(const BuildSettings& s) {
     for (const char* p = s.description; *p; ++p) c.description.push_back(*p == '\n' || *p == '\r' ? ' ' : *p);
     c.env = okay::buildpipe::ParseEnvList(s.envVars);
     c.renderer = s.renderer; c.particleCap = s.particleCap; c.gamepadDeadzone = s.gamepadDeadzone; c.sampleRate = s.sampleRate;
+    c.autoQuality = s.autoQuality;
     return c;
 }
 

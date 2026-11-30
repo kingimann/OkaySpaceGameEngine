@@ -116,6 +116,7 @@ typedef struct okay_win32_hbrush_* HBRUSH;
 typedef struct okay_win32_hmenu_* HMENU;
 typedef struct okay_win32_hmonitor_* HMONITOR;
 typedef struct okay_win32_hbitmap_* HBITMAP;
+typedef struct okay_win32_hkl_* HKL;  // an input locale (keyboard layout) handle (Round 44)
 typedef struct okay_win32_hgdiobj_* HGDIOBJ;
 typedef struct okay_win32_hglrc_* HGLRC;
 typedef HANDLE HGLOBAL;

@@ -36,6 +36,7 @@
 #include "LibraryScan.hpp"    // Play / Community: the library scan, each scene once; IsExportedGame (only exported games play)
 #include "okay/Core/BuildPipeline.hpp"   // ManifestVersionNear: an exported game's version (Play page details)
 #include "ProjectCreate.hpp"  // Create page: template list, name and version checks
+#include "SavedSecret.hpp"    // the Tenor GIF key: its own protected file in the per-user folder, not a line in launcher.cfg
 #include "CommandLine.hpp"    // the Projects page's Git buttons: git with an argument list, no shell (RunGitSteps)
 #include "BrowserPage.hpp"   // the Browser page (sidebar > Browser): the browser program's browser inside the launcher
 #include "NetGuard.hpp"   // Content-Length parsing, GIF dims bounds, SSRF host guard (tests/test_net_guard.cpp)
@@ -3179,7 +3180,10 @@ std::string ExpandCustomEmoji(const std::string& text) {
 }
 
 // ---- GIF search (Tenor) -----------------------------------------------------------
-std::string g_tenorKey;            // persisted (tenor_key=); empty = search off
+std::string g_tenorKey;            // persisted in tenor_key.txt (okaysecret::TenorKeyFile, protected); empty = search off
+static bool g_tenorLoaded = false;          // LoadPrefs has run: only then may SavePrefs touch the key's file
+static std::string g_tenorSaved;            // the key as tenor_key.txt holds it now (saved again only when it changes)
+static fs::path TenorKeyPath() { return okaysecret::TenorKeyFile(okay::account::DefaultConfigDir(fs::path(g_exeDir))); }
 struct GifResult { std::string preview, full, desc; int w = 0, h = 0; };
 static okay::thr::Mutex* g_gifMutex = nullptr;
 static std::vector<GifResult> g_gifResults;   // (guarded)
@@ -3570,7 +3574,7 @@ static void SaveNotifyPrefs(std::ofstream& f) {
 }
 void LoadPrefs() {
     std::ifstream f(fs::path(g_exeDir) / "launcher.cfg");
-    std::string line;
+    std::string line, cfgTenor;
     while (std::getline(f, line)) {
         auto eq = line.find('=');
         if (eq == std::string::npos) continue;
@@ -3597,7 +3601,7 @@ void LoadPrefs() {
         else if (k == "crash_notice") g_crashNoticeSeen = (v == "1");
         else if (k == "link_previews") g_linkPreviews = (v != "0");
         else if (k == "voice_speed") g_voiceSpeed = std::clamp(std::atoi(v.c_str()), 0, 2);
-        else if (k == "tenor_key") g_tenorKey = v;
+        else if (k == "tenor_key") cfgTenor = v;   // older launchers kept the key here in plain text: moved out below
         else if (k == "chat_list_folded") g_chatListFolded = (v == "1");
         else if (k == "play_sort") { try { g_playSort = std::stoi(v); } catch (...) {} }
         else if (k == "online_status") { try { g_onlineStatus = std::stoi(v); } catch (...) {} }
@@ -3706,6 +3710,19 @@ void LoadPrefs() {
     if (g_themeIndex < 0 || g_themeIndex > 2) g_themeIndex = 0;
     if (g_uiScale < 0.8f) g_uiScale = 0.8f;
     if (g_uiScale > 1.6f) g_uiScale = 1.6f;
+    f.close();
+    // The Tenor key lives in its own protected file. An old plain tenor_key= line is moved there, then removed from
+    // launcher.cfg (only that line); if the file cannot be saved the line stays, so the key is not lost.
+    const bool drop = okaysecret::LoadOrMigrateSecret(TenorKeyPath(), cfgTenor, g_tenorKey);
+    g_tenorSaved = (drop || cfgTenor.empty()) ? g_tenorKey : std::string();
+    g_tenorLoaded = true;
+    if (drop) {
+        const fs::path file = fs::path(g_exeDir) / "launcher.cfg";
+        std::string text;
+        { std::ifstream in(file, std::ios::binary); text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); }
+        std::ofstream out(file, std::ios::trunc | std::ios::binary);
+        out << okaysecret::DropKeyLines(text, "tenor_key");
+    }
 }
 void SavePrefs() {
     std::ofstream f(fs::path(g_exeDir) / "launcher.cfg", std::ios::trunc);
@@ -3726,7 +3743,11 @@ void SavePrefs() {
     f << "crash_notice=" << (g_crashNoticeSeen ? 1 : 0) << "\n";
     f << "voice_speed=" << g_voiceSpeed << "\n";
     f << "link_previews=" << (g_linkPreviews ? 1 : 0) << "\n";
-    if (!g_tenorKey.empty()) f << "tenor_key=" << g_tenorKey << "\n";
+    if (g_tenorLoaded && g_tenorKey != g_tenorSaved) {   // the Tenor key: its own protected file (tenor_key.txt), never launcher.cfg
+        if (okaysecret::SaveSecret(TenorKeyPath(), g_tenorKey)) g_tenorSaved = g_tenorKey;
+    }
+    if (g_tenorLoaded && g_tenorKey != g_tenorSaved && !g_tenorKey.empty())
+        f << "tenor_key=" << g_tenorKey << "\n";   // only when that file could not be saved: kept as before, so it is not lost
     f << "chat_list_folded=" << (g_chatListFolded ? 1 : 0) << "\n";
     f << "play_sort=" << g_playSort << "\n";
     f << "online_status=" << g_onlineStatus << "\n";
@@ -12393,6 +12414,16 @@ static const okayversionsui::Host& VersionsHost() {
             if (okl::notify::Post(ev).route == okl::notify::Route::TabOnly) Toast(msg, ok ? 1 : 2);   // switched off: the toast as before
         };
         h.fetchText = [](const std::string& url, std::string& out) { return FetchTextFile(url, out); };
+        h.log = [](const std::string& line) { okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", line); };
+        // "Verify files" replaced the running launcher's own file: the same restart as after a self-update (the helper waits for this
+        // process, checks the new file is this version, and puts the previous one back if it does not start).
+        h.launcherRepaired = [] {
+            const std::string v = LocalVersion();
+            SetUpVers(v, v);
+            RecordSelfUpdate(v, v, true, "");
+            g_upRelaunchNeeded = true;
+            SetState(Up_Updated);
+        };
     }
     if (builtAt == 0 || now - builtAt > 1000) {
         builtAt = now;
@@ -12400,6 +12431,8 @@ static const okayversionsui::Host& VersionsHost() {
         h.currentVersion = LocalVersion();
         h.launcherVersion = OKAY_ENGINE_VERSION;
         h.sources = VersionSources();
+        h.selfExe = SelfProgramPath();
+        { const UpState us = GetState(); h.updateBusy = us == Up_Checking || us == Up_Downloading; }
         h.editorRunning = EditorRunning();
         h.runningEditorVersion = g_editorStartedVersion;
         h.programsNote = okayupdater::MismatchSentence(h.currentVersion, okayupdater::MismatchedPrograms(h.currentVersion, InstalledProgramVersions()));
@@ -13692,6 +13725,7 @@ int main(int argc, char** argv) {
     int tab = RestoreTab(g_lastTab);   // any sidebar page up to the Browser page, never Admin
     if (const char* dt = std::getenv("OKAY_UI_DEMO_TAB")) tab = std::atoi(dt);   // dev screenshot hook
     if (launchArgs.versions) { okayversionsui::RequestPage(launchArgs.version); tab = 15; }
+    if (launchArgs.verify) okayversionsui::RequestVerify(launchArgs.version);   // --verify-files (the editor's Help > Verify Files)
     bool focusSearch = false;     // Ctrl+F jumps to the current tab's search box
     StartupUpdateBegin();   // check at start-up (default on; OKAY_UPDATE_ON_LAUNCH=0 / the Settings toggle turn it off) and show the start-up screen
     if (std::getenv("OKAY_CHAT_DEMO")) g_chatWinOpen = true;   // dev screenshot hook: open the chat
@@ -13994,6 +14028,7 @@ int main(int argc, char** argv) {
                 okayversions::LauncherArgs ha;
                 if (okayversions::TakeHandoff(okayversions::HandoffFile(), (long long)std::time(nullptr), &ha)) {
                     okayversionsui::RequestPage(ha.version);
+                    if (ha.verify) okayversionsui::RequestVerify(ha.version);
                     RestoreLauncher(window);
                 }
             }

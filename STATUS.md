@@ -67,13 +67,14 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayGuard (anti-cheat): bans, rule packs, cheat simulator | `Tools\OkaySpacePlayer.exe --server --cheat-sim` | [ac-cheat-sim](docs/try_it/ac-cheat-sim-anti-cheat-watch-the-server-catch-a-chea.md), [ac-bans](docs/try_it/ac-bans-anti-cheat-account-address-and-device-bans.md), [ac-detect](docs/try_it/ac-detect-okayac-rules-detectors-enforcement.md) |
 | OkayHardware (hardware detection) | Editor: Help > System Information; player: F3 (Windows unverified) | [hw](docs/try_it/hw-hardware-detection.md) |
 | Test builds of a branch | Launcher: Settings > Behavior > Get test builds | [7v](docs/try_it/7v-test-builds-try-a-branch-before-it-is-re.md) |
+| Verify files (launcher and editor): check every installed file, repair the bad ones | Launcher: Versions > Verify files (this install, or a row under Installed); editor: Help > Verify Files... Every file from the next release on; older versions and test builds: only the programs (Windows unverified) | [updater.md "Verify files"](docs/release/updater.md#verify-files) |
 
 ## Being worked on now
 
 | What | How far | Next |
 |---|---|---|
-| OkayMS (`okay-ms`, our own Microsoft-style C++ compiler) | round 42: 523 of 526 engine files compile | link and run more engine tests ([own_msvc_plan.md](docs/platform/own_msvc_plan.md)) |
-| OkayCC (`okay-cc`, our own GCC-style C++ compiler) | round 37: 471 of 523 engine files compile; not in the build | more files ([own_compiler_plan.md](docs/platform/own_compiler_plan.md)) |
+| OkayMS (`okay-ms`, our own Microsoft-style C++ compiler) | round 44: 535 of 538 engine files compile; 247 of 402 engine unit tests compile, 18 linked and run | smaller stack frames (test_jobs), global C library names, link and run more engine tests ([own_msvc_plan.md](docs/platform/own_msvc_plan.md)) |
+| OkayCC (`okay-cc`, our own GCC-style C++ compiler) | round 38: 518 of 538 engine files compile; not in the build | more files ([own_compiler_plan.md](docs/platform/own_compiler_plan.md)) |
 | OkayLink (our own linker) | round 2: the player links and runs the same as with GNU ld; off, releases refuse it | link the launcher and editor; run the link.exe CI job ([okaylink.md](docs/platform/okaylink.md)) |
 | OkayWinRun (`okay-winrun`, our own Wine replacement, a developer tool) | round 4: okay-ms's tests all pass, the player runs, 23 engine tests | the editor, Direct3D 11, the whole Windows test list ([okay_winrun.md](docs/platform/okay_winrun.md)) |
 | OkayVM (the script VM: OkayScript saved as bytecode files) | rounds 1-2 of 5 in PR #1443 (not merged) | debugger, precompiled scripts in games ([infrastructure_plan.md](docs/engine/infrastructure_plan.md)) |
@@ -83,6 +84,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayEditor redesign (simpler editor) | plan done (#1416), plain part names done (#1425) | the six build steps: menus, icons, layout, ... ([editor_redesign.md](docs/design/editor_redesign.md) section 8) |
 | OkayEditor on OkayUI (our own UI) | the only UI; tested on Linux only | panels in their own windows; a Windows run (item 5) |
 | OkayInput (input): controllers recognised like Steam does | stage 2 of 17 on branch `claude2/okayinput-2` (not merged): maker and model, USB / Bluetooth, battery, toasts, launcher Settings > Controllers and editor Project Settings > Input with a live test, prompts per pad, menu navigation with a controller; tested on Linux with fake pads, Windows compile-only, no real controller tried | stage 1 (keys and focus) merges; then stage 3, capture and replay ([input_plan.md](docs/engine/input_plan.md)) |
+| OkayInput (input): capture, replay and remapping profiles | stage 3 on branch `claude2/okayinput-3` (not merged, on top of stage 2): record controllers to a file and replay it in the player with the same seed (`--pad-capture` / `--pad-replay`); remap buttons, invert axes, set dead zones and curves per controller in `input.okayremap`; tested on Linux with fake pads only, never run on Windows | a screen to edit profiles; raw HID capture with stage 10 ([input_plan.md](docs/engine/input_plan.md) section 13.2) |
 | Splitting `editor/main.cpp` into files | about 58.8k lines left | next move ([modularization_plan.md](docs/engine/modularization_plan.md)) |
 | OkayUpdate Live Updates (games update their content while running) | rounds 1-2 done | the editor's Live Updates window ([live_updates.md](docs/design/live_updates.md)) |
 | OkayLive (livestream overlay games; `okay::stream` in code) | planned; round 1 in progress in PR #1453 (not merged) | the plan `docs/engine/okaylive_plan.md` arrives with that PR |

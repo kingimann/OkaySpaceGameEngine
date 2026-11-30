@@ -450,6 +450,43 @@ template <typename It, typename Less> void sort_heap(It first, It last, Less les
         sift_down_(first, 0, end, less);
     }
 }
+// [alg.merge] (Round 44): both ranges sorted; the result is sorted and stable (of equal elements, those of the first
+// range come first, each range in its own order).
+template <typename It1, typename It2, typename Out, typename Less>
+Out merge(It1 first1, It1 last1, It2 first2, It2 last2, Out out, Less less) {
+    for (; first1 != last1; ++out) {
+        if (first2 == last2) {
+            for (; first1 != last1; ++first1, ++out) *out = *first1;
+            return out;
+        }
+        if (less(*first2, *first1)) {
+            *out = *first2;
+            ++first2;
+        } else {
+            *out = *first1;
+            ++first1;
+        }
+    }
+    for (; first2 != last2; ++first2, ++out) *out = *first2;
+    return out;
+}
+template <typename It1, typename It2, typename Out> Out merge(It1 first1, It1 last1, It2 first2, It2 last2, Out out) {
+    for (; first1 != last1; ++out) {
+        if (first2 == last2) {
+            for (; first1 != last1; ++first1, ++out) *out = *first1;
+            return out;
+        }
+        if (*first2 < *first1) {
+            *out = *first2;
+            ++first2;
+        } else {
+            *out = *first1;
+            ++first1;
+        }
+    }
+    for (; first2 != last2; ++first2, ++out) *out = *first2;
+    return out;
+}
 // [set.union] and [set.difference] (Round 30): both ranges sorted by operator<; the result is sorted.
 template <typename It1, typename It2, typename Out> Out set_union(It1 first1, It1 last1, It2 first2, It2 last2, Out out) {
     while (first1 != last1 && first2 != last2) {

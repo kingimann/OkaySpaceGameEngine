@@ -226,6 +226,12 @@ public:
         o.__p = nullptr;
         o.__c = nullptr;
     }
+    // The aliasing constructor ([util.smartptr.shared.const] p14-p15): shares o's ownership and
+    // points at p (a member of o's object, or anything o keeps alive).
+    template <typename U>
+    shared_ptr(const shared_ptr<U> &o, T *p) : __p(p), __c(o.__c) {
+        if (__c) __c->__add_use();
+    }
     ~shared_ptr() {
         if (__c) __c->__drop_use();
     }

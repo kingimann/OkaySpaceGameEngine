@@ -26,6 +26,9 @@
 #endif
 #include "okay/Input/PlatformGamepad.hpp"   // controller -> Input (sticks, triggers, rumble), via okay::platform
 #include "okay/Input/InputRuntime.hpp"      // the game's own input asset at start-up
+#include "okay/Input/PadCapture.hpp"        // OkayInput stage 3: --pad-capture / --pad-replay
+#include "okay/Input/PadRemap.hpp"          // controller remapping profiles (input.okayremap)
+#include "okay/Core/Random.hpp"
 #include "okay/Scene/EnsureCamera.hpp"
 #include "okay/Core/SystemCost.hpp"       // F3 second page: ms per system
 #include "okay/Core/FrameOverlay.hpp"     // the F3 overlay text (shared with the editor)
@@ -1178,6 +1181,10 @@ int main(int argc, char** argv) {
                         "A game from the browser (browser/, docs/platform/browser_plan.md):\n"
                         "  --game-dir DIR       run the game in DIR instead of the one beside this program\n"
                         "  --save-dir DIR       write saves and settings in DIR\n\n"
+                        "Controllers (OkayInput, docs/engine/input_plan.md section 13.2):\n"
+                        "  --pad-capture FILE   write every controller's input to FILE (.okaypadcap), with the scene and random seed\n"
+                        "  --pad-replay FILE    play FILE back instead of the real controllers (same seed; warns on another scene)\n"
+                        "  OKAY_PAD_REMAP=FILE  use this remapping profile (.okayremap) instead of <saves>/input.okayremap\n\n"
                         "Build:\n"
                         "  --build-info         print which build this is (version, build number, engine, date) and exit\n\n%s", argv[0], argv[0], okay::DedicatedServerUsage());
             return 0;
@@ -1205,7 +1212,7 @@ int main(int argc, char** argv) {
     for (const char* v : {"join", "connect", "password", "room", "match-players", "match-min", "region",
                           "login", "log", "config", "scene", "port", "name", "max-players", "tick",
                           "status", "run-for", "public-addr", "max-speed", "rate-limit", "kick-after",
-                          "anticheat", "host-key", "game-dir", "save-dir"})
+                          "anticheat", "host-key", "game-dir", "save-dir", "pad-capture", "pad-replay"})
         pcl.Value(v, "VALUE");
     pcl.OptionalValue("find-match", "MODE");
     for (const char* f : {"server", "auth", "no-encryption", "report-kicks", "fixed-tick", "authoritative",
@@ -1588,6 +1595,48 @@ int main(int argc, char** argv) {
     else if (!cfg.startup.empty()) scenePath = contentPath(cfg.startup);
     else scenePath = contentPath("game.okayscene");
 
+    // OkayInput stage 3 and remapping (docs/engine/input_plan.md section 13.2). Set up before the scene loads so the random
+    // seed a capture or replay uses is in place for the scene's own start-up.
+    okay::PadStreamSession padStream;
+    if (!dedicatedServer) {
+        const std::string padCapturePath = !pcl.Get("pad-capture").empty() ? pcl.Get("pad-capture") : std::string(std::getenv("OKAY_PAD_CAPTURE") ? std::getenv("OKAY_PAD_CAPTURE") : "");
+        const std::string padReplayPath = !pcl.Get("pad-replay").empty() ? pcl.Get("pad-replay") : std::string(std::getenv("OKAY_PAD_REPLAY") ? std::getenv("OKAY_PAD_REPLAY") : "");
+        if (!padReplayPath.empty()) {
+            std::string perr;
+            if (!padStream.BeginReplay(padReplayPath, &perr)) {
+                okay::Log::Error("[input] controller replay: ", perr);
+            } else {
+                const okay::PadCapture& cap = padStream.Replay().Capture();
+                if (cap.hasSeed) okay::Random::Shared().Seed(cap.seed);
+                const std::string want = "scene=" + scenePath;
+                if (!cap.note.empty() && cap.note != want) okay::Log::Warning("[input] controller replay was captured with '", cap.note, "', this run has '", want, "'");
+                okay::Log::Info("[input] replaying ", padReplayPath, ": ", cap.events.size(), " records, ", cap.ConnectCount(), " controller(s), ", cap.endFrame, " frames; real controllers are ignored");
+            }
+        } else if (!padCapturePath.empty()) {
+            const std::uint64_t seed = okay::Random::HashSeed(std::to_string(okay::platform::PerfCounter()) + scenePath);
+            okay::Random::Shared().Seed(seed);
+            padStream.BeginCapture(padCapturePath, "scene=" + scenePath, seed);
+            okay::Log::Info("[input] capturing controllers to ", padCapturePath, " (seed ", seed, ")");
+        }
+        // The game's own remapping profile (<data>/Assets/input.okayremap), then the player's (OKAY_PAD_REMAP, else <saves>/input.okayremap).
+        std::string rerr;
+        std::vector<std::string> rwarn;
+        const std::string gameRemap = baseDir + okay::padremap::kProjectRef;
+        if (std::ifstream(gameRemap).good()) {
+            if (okay::PadRemaps::LoadFile(okay::PadRemaps::Game, gameRemap, &rerr, &rwarn)) okay::Log::Info("[input] remapping profile: ", gameRemap);
+            else okay::Log::Error("[input] ", rerr);
+        }
+        const char* userRemapEnv = std::getenv("OKAY_PAD_REMAP");
+        const std::string userRemap = userRemapEnv && *userRemapEnv ? std::string(userRemapEnv) : saveDir + okay::padremap::kUserFile;
+        if (std::ifstream(userRemap).good()) {
+            if (okay::PadRemaps::LoadFile(okay::PadRemaps::User, userRemap, &rerr, &rwarn)) okay::Log::Info("[input] remapping profile: ", userRemap);
+            else okay::Log::Error("[input] ", rerr);
+        } else if (userRemapEnv && *userRemapEnv) {
+            okay::Log::Error("[input] OKAY_PAD_REMAP: cannot open ", userRemap);
+        }
+        for (const std::string& w : rwarn) okay::Log::Warning("[input] remapping profile ", w);
+    }
+
 
     // Persistent prefs (high scores, settings) live in the save folder.
     std::string prefsPath = saveDir + "game.okayprefs";
@@ -1603,7 +1652,9 @@ int main(int argc, char** argv) {
     okay::DisplaySettings::Restore();   // the player's saved fullscreen, vsync and quality apply on the first frame (the watcher below)
     // What this PC is (CPU, memory, OS, drives, graphics cards) and which quality profile applies: logged as "[hw]" lines and
     // shown on the F3 overlay. OKAY_QUALITY=low|medium|high|auto sets the level for this run. Nothing leaves the machine.
-    okay::hwstartup::Begin({{"game", baseDir}, {"saves", saveDir}}, true);
+    // Build Settings > Graphics > "Pick quality for this PC on first run" (on by default): a player who never chose a level starts
+    // at the automatic pick, saved as "Auto" (round H3).
+    okay::hwstartup::Begin({{"game", baseDir}, {"saves", saveDir}}, true, cfg.extra.autoQuality);
     DataAsset::SetBaseDir(baseDir);   // read-only .okaydata assets stay beside the game
     Character::SetAssetBaseDir(baseDir);   // a Character's relative clips file, too
     AntiCheatConfig::SetAssetBaseDir(baseDir);   // a relative anti-cheat rules file (.okayac) is looked for in the data folder
@@ -2019,7 +2070,8 @@ int main(int argc, char** argv) {
 
     // Open every connected game controller (up to Input::kMaxGamepads, one per player).
     okay::PadSet pads;
-    pads.OpenAll();
+    if (!padStream.Replaying()) pads.OpenAll();   // a replay plays only the captured controllers
+    std::uint64_t padStreamLastMs = okay::platform::TicksMs(), padStreamFlushMs = padStreamLastMs;
 
     bool running = true;
 #ifdef OKAY_HAVE_OKAYUI
@@ -2210,8 +2262,8 @@ int main(int argc, char** argv) {
             else if (e.type == ET::WindowFocusLost) { windowFocused = false; cursorReleased = true; }
             // A click in the window gives a released cursor back to the game.
             if (e.type == ET::MouseButtonDown && cursorReleased) cursorReleased = false;
-            if (e.type == ET::GamepadAdded) pads.Add(e.deviceId);
-            if (e.type == ET::GamepadRemoved) pads.Remove(e.deviceId);
+            if (e.type == ET::GamepadAdded && !padStream.Replaying()) pads.Add(e.deviceId);
+            if (e.type == ET::GamepadRemoved && !padStream.Replaying()) pads.Remove(e.deviceId);
             if (keyDown && !e.repeat) {   // a tap shorter than one frame is still a press (the held-key poll below would miss it)
                 std::vector<char> tapped;
                 okay::TapCharsForKey(e.key, [&](char c) { return okay::KeyForLetter(*pb, c); }, tapped);
@@ -2266,6 +2318,18 @@ int main(int argc, char** argv) {
         std::vector<char> down;
         okay::AppendHeldMainKeys(*pb, down);
         okay::AppendExtendedKeys(*pb, down);
+        if (padStream.Capturing() || padStream.Replaying()) {   // --pad-capture / --pad-replay: before the feed, so a replayed pad goes the live way
+            const std::uint64_t nowMs = okay::platform::TicksMs();
+            const bool wasDone = padStream.ReplayFinished();
+            padStream.Frame(pads, (float)(nowMs - padStreamLastMs) / 1000.0f);
+            padStreamLastMs = nowMs;
+            if (!wasDone && padStream.ReplayFinished()) okay::Log::Info("[input] controller replay finished at frame ", padStream.FrameIndex());
+            if (padStream.Capturing() && nowMs - padStreamFlushMs > 5000) {   // every few seconds, so a crash still leaves a capture
+                padStreamFlushMs = nowMs;
+                std::string ferr;
+                if (!padStream.Flush(&ferr)) okay::Log::Error("[input] controller capture: ", ferr);
+            }
+        }
         pads.Feed(down);   // every controller (sticks, triggers, buttons, rumble); the first also types WASD / Space
         if (consoleOpen) down.clear();   // typing in the console does not move the player
         Input::FeedKeys(down);
@@ -3230,6 +3294,11 @@ int main(int argc, char** argv) {
         acFileReport(acGuard.Findings().front().check, all);
     }
 
+    if (padStream.Capturing()) {
+        std::string ferr;
+        if (padStream.Flush(&ferr)) okay::Log::Info("[input] controller capture written (", padStream.Recorder().Capture().events.size(), " records)");
+        else okay::Log::Error("[input] controller capture: ", ferr);
+    }
     AudioMixer::SaveSettings();
     okay::devlog::Stop();
     Prefs::Save(prefsPath); // persist any prefs the game set this session

@@ -521,7 +521,10 @@ bool OkayScriptVM::Load(const std::string& source, std::string* error) {
         m_impl->rt.classStatics.clear();             // and the static fields of its classes
         m_impl->rt.statics = Runtime::SharedStatics(source);
         m_impl->program = std::make_unique<okayscript::Program>();
-        okayscript::ParseSource(source, *m_impl->program);   // as before, a syntax error leaves nothing loaded
+        // Source, or a precompiled bytecode file (.okbc, okayscript/include/okayscript/BytecodeFile.hpp: checked by the
+        // verifier before anything runs). As before, a syntax error or a refused file leaves nothing loaded.
+        okayscript::LoadProgram(source, *m_impl->program);
+        if (m_impl->program->fromBytecode) Log::Info("OkayScript: running precompiled bytecode (", source.size(), " bytes)");
         for (auto& kv : m_impl->program->functions) m_impl->rt.functions[kv.first] = &kv.second;
         m_impl->rt.BumpCalls();   // cached call targets in bytecode are stale
         for (auto& kv : m_impl->program->classes) m_impl->rt.classes[kv.first] = &kv.second;
@@ -530,7 +533,7 @@ bool OkayScriptVM::Load(const std::string& source, std::string* error) {
         // Bare mode: no functions defined -> the top-level statements ARE the update
         // loop (run every frame), so a whole script can be a single line. Otherwise run
         // top-level once now for globals/setup.
-        m_impl->bareMode = m_impl->rt.functions.empty() && !topLevel.empty();
+        m_impl->bareMode = m_impl->rt.functions.empty() && okayscript::HasTopLevel(*m_impl->program);
         // Always run the top-level once now so globals/setup exist right after
         // Load (the contract every caller relies on). In bare mode the top-level
         // is also the per-frame loop, so this first run is the first tick — the
@@ -596,7 +599,7 @@ bool OkayScriptVM::Validate(const std::string& source, std::string* error) {
     // parse errors; runtime/semantic errors still surface on a real Load/Run.
     try {
         okayscript::Program throwaway;
-        okayscript::ParseSource(source, throwaway);
+        okayscript::LoadProgram(source, throwaway);   // a bytecode file is read and verified, not run
         return true;
     } catch (const ScriptError& e) {
         if (error) {
@@ -620,6 +623,11 @@ std::vector<ScriptDiagnostic> OkayScriptVM::ValidateAll(const std::string& sourc
     // the editor's Problems panel. Lexer errors (unterminated string, bad char) can't
     // be recovered from, so those surface as a single diagnostic.
     std::vector<ScriptDiagnostic> diags;
+    if (okayscript::IsBytecode(source)) {   // a precompiled file: one diagnostic when it can't be read
+        std::string error;
+        if (!Validate(source, &error)) diags.push_back({0, error, 0, 0});
+        return diags;
+    }
     for (const okayscript::Diagnostic& d : okayscript::ValidateSource(source))
         diags.push_back({d.line, d.message, d.severity, d.column});
     return diags;

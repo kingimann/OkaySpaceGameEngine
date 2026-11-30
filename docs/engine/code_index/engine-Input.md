@@ -2,7 +2,7 @@
 
 # Code index: engine-Input
 
-Back to the [code index](../code_index.md). 25 headers, 205 names.
+Back to the [code index](../code_index.md). 27 headers, 228 names.
 
 ## `engine/include/okay/Input/ActionEditor.hpp`
 
@@ -165,11 +165,40 @@ Back to the [code index](../code_index.md). 25 headers, 205 names.
 
 - `InputRuntime` class, line 13
 
+## `engine/include/okay/Input/PadCapture.hpp`
+
+- `PadCaptureDevice` struct, line 52: Who a captured controller said it was. No serial: a capture is meant to be sent to someone.
+- `PadSample` struct, line 63: A controller's controls at one moment.
+- `PadCaptureEventType` enum, line 74
+- `PadCaptureEvent` struct, line 75
+- `PadCapture` struct, line 84: A whole capture: header, events in order and where it ends.
+- `SamplePad` function, line 99: What a platform pad reports now, and who it says it is.
+- `DescribePad` function, line 100
+- `PadRecorder` class, line 103: Builds a capture frame by frame from up to padcap::kSlots controllers.
+- `ReplayPadState` struct, line 124: The state a ReplayGamepad shows; the PadReplay that made it changes it as the capture plays.
+- `ReplayGamepad` class, line 132: A controller that shows a captured one. Bus() is 4 (virtual): the Controllers page says "Virtual" for it.
+- `PadReplay` class, line 157: Plays a capture into a PadSet: Connect attaches a ReplayGamepad, State changes what it shows, Disconnect removes it.
+- `PadStreamSession` class, line 184: The player's glue (and any host's): capture to a file, or replay one, once per frame before PadSet::Feed.
+
 ## `engine/include/okay/Input/PadProfiles.hpp`
 
 - `PadProfile` struct, line 16
 - `PadEvent` struct, line 38
 - `PadProfiles` class, line 44
+
+## `engine/include/okay/Input/PadRemap.hpp`
+
+- `RemapAxisShape` struct, line 59: One stick's or trigger's own numbers. A has* flag says the block set it; unset ones keep the player's setting.
+- `RemapMatch` enum, line 66
+- `PadRemapEntry` struct, line 68
+- `PadRemapProfile` struct, line 88
+- `ParsePadRemap` function, line 96: False (and 'error' names the line) when the text is not a profile this build reads. Unknown statements go to 'warnings'.
+- `WritePadRemap` function, line 97
+- `PadRawFrame` struct, line 101: One frame of a controller before Input: sticks -1..1 with +y up, triggers 0..1, buttons as Input::PadButton bits
+- `PadFedFrame` struct, line 103: What Input is fed: processed sticks and triggers, buttons with PadLT / PadRT set from the trigger threshold.
+- `RemapControls` function, line 107: The block's button moves, stick swap and inversions (no shaping yet). A trigger used as a button counts as pressed
+- `ProcessRemapped` function, line 110: Everything: RemapControls, then each stick and trigger through the player's settings with the block's numbers in
+- `PadRemaps` class, line 113: The active profiles.
 
 ## `engine/include/okay/Input/PadSlots.hpp`
 
@@ -177,15 +206,15 @@ Back to the [code index](../code_index.md). 25 headers, 205 names.
 
 ## `engine/include/okay/Input/PlatformGamepad.hpp`
 
-- `PadRawStick` function, line 20: A raw stick, -1..1 with up as +y. Dead zone, outer zone and curve are applied
-- `ReadPadIdentity` function, line 25: Who a platform pad says it is (ids, name, host type, raw counts) for the classifier.
-- `ReadPadRaw` function, line 34: The pad's numbered axes, buttons and hats as they are now (empty for a backend that has no raw access).
-- `LooksLikeGamepad` function, line 44: A raw joystick worth offering as a controller: sticks and some buttons, or plenty of buttons.
-- `ReadDeviceIdentity` function, line 49: OkayInput stage 2: what the host says about a pad, as a DeviceIdentity (okay/Input/DeviceModel.hpp).
-- `ReadLivePad` function, line 59: The pad's controls now, for the live test view: through 'map' when one drives this pad, else the host's own layout.
-- `FeedPadAt` function, line 93: Feed one controller's state as player 'player' (pad may be null: empty slot).
-- `FeedPad` function, line 148: Feed this frame's first controller (pad may be null: nothing connected).
-- `PadSet` class, line 158: Up to Input::kMaxGamepads (8) controllers, one per player slot. A pad takes the slot it had
+- `PadRawStick` function, line 21: A raw stick, -1..1 with up as +y. Dead zone, outer zone and curve are applied
+- `ReadPadIdentity` function, line 26: Who a platform pad says it is (ids, name, host type, raw counts) for the classifier.
+- `ReadPadRaw` function, line 35: The pad's numbered axes, buttons and hats as they are now (empty for a backend that has no raw access).
+- `LooksLikeGamepad` function, line 45: A raw joystick worth offering as a controller: sticks and some buttons, or plenty of buttons.
+- `ReadDeviceIdentity` function, line 50: OkayInput stage 2: what the host says about a pad, as a DeviceIdentity (okay/Input/DeviceModel.hpp).
+- `ReadLivePad` function, line 60: The pad's controls now, for the live test view: through 'map' when one drives this pad, else the host's own layout.
+- `FeedPadAt` function, line 94: Feed one controller's state as player 'player' (pad may be null: empty slot).
+- `FeedPad` function, line 159: Feed this frame's first controller (pad may be null: nothing connected).
+- `PadSet` class, line 169: Up to Input::kMaxGamepads (8) controllers, one per player slot. A pad takes the slot it had
 
 ## `engine/include/okay/Input/PlatformKeys.hpp`
 

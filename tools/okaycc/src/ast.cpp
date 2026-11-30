@@ -52,6 +52,7 @@ std::unique_ptr<Decl> cloneDecl(const Decl& d) {
     n->asmName = d.asmName;
     n->methodTag = d.methodTag;
     n->vt = d.vt;
+    n->usingAt = d.usingAt;
     n->line = d.line;
     n->col = d.col;
     n->file = d.file;

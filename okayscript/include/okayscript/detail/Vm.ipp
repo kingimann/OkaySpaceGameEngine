@@ -51,10 +51,17 @@ template <class V> V Arith(Tok op, const V& a, const V& b);
 } // namespace detail
 
 template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots, unsigned char* const state, GenRun<V>* const gen) {
+    // Without an instruction budget (nearly always) the machine runs with no counting at all.
+    if (Budgets().instructions < 0) return RunChunkLoop<false>(c, slots, state, gen);
+    return RunChunkLoop<true>(c, slots, state, gen);
+}
+
+template <class V> template <bool Counted>
+Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char* const state, GenRun<V>* const gen) {
     auto& stack = detail::ValueStack<V>::ForThisThread();
     detail::StackSlots<V> frameSlots{stack, stack.Take((std::size_t)c.maxStack), (std::size_t)(c.maxStack ? c.maxStack : 1)};
     V* const bp = frameSlots.p;
-    long long fixedCounters[8];
+    long long fixedCounters[8] = {};
     std::unique_ptr<long long[]> moreCounters;
     long long* counters = fixedCounters;
     if (c.loops > 8) { moreCounters.reset(new long long[(std::size_t)c.loops]); counters = moreCounters.get(); }
@@ -65,6 +72,7 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
     std::vector<std::exception_ptr> pending;   // errors a finally runs for, rethrown at its end
     NameCache* const caches = c.caches.data();
     const Instr* const code = c.code.data();
+    const std::string* const strs = c.strings.data();
     int sp = 0;
     int pc = 0;
     if (gen && gen->started) {   // a generator going on after its `yield`: everything it had in flight
@@ -90,25 +98,26 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
     for (;;) {
         try {
             for (;;) {
+                if constexpr (Counted) detail::ChargeInstruction();
                 const Instr& in = code[pc++];
                 switch (in.op) {
                     case Op::Line: curLine = in.a; break;
                     case Op::PushNum: bp[sp++].SetNumber(in.f); break;
-                    case Op::PushInt: bp[sp++] = detail::MakeInt<V>(*static_cast<const std::int64_t*>(in.p)); break;
+                    case Op::PushInt: bp[sp++] = detail::MakeInt<V>(c.ints[(std::size_t)in.k]); break;
                     case Op::PushBool: bp[sp++].SetBool(in.a != 0); break;
-                    case Op::PushStr: bp[sp++] = V{*static_cast<const std::string*>(in.p)}; break;
+                    case Op::PushStr: bp[sp++] = V{strs[in.k]}; break;
                     case Op::PushNull: bp[sp++] = V{}; break;
                     case Op::PushDefault: bp[sp++] = DefaultForKind<V>((unsigned char)in.a); break;
                     case Op::Pop: --sp; break;
                     case Op::Load: {
                         NameCache& nc = caches[in.b];
                         if (CacheGood(nc)) { detail::CopyValue(bp[sp++], *static_cast<const V*>(nc.value)); break; }
-                        LoadName(*static_cast<const std::string*>(in.p), &nc, bp[sp++]);
+                        LoadName(strs[in.k], &nc, bp[sp++]);
                         break;
                     }
                     case Op::LoadSlot:
                         if (state[in.a] & kDeclared) { detail::CopyValue(bp[sp++], slots[in.a]); break; }
-                        LoadName(*static_cast<const std::string*>(in.p), &caches[in.b], bp[sp++]);   // not declared yet
+                        LoadName(strs[in.k], &caches[in.b], bp[sp++]);   // not declared yet
                         break;
                     case Op::Store:
                     case Op::StorePop: {
@@ -120,7 +129,7 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
                             else if (in.op == Op::StorePop) to = std::move(v);
                             else to = v;
                         } else {
-                            AssignCached(*static_cast<const std::string*>(in.p), v, nc);
+                            AssignCached(strs[in.k], v, nc);
                         }
                         if (in.op == Op::StorePop) --sp;
                         break;
@@ -134,40 +143,39 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
                             else if (in.op == Op::StoreSlotPop) to = std::move(v);
                             else to = v;
                         } else if (state[in.a] & kDeclared) {
-                            detail::StoreTypedSlot<V>(slots[in.a], state[in.a], v, *static_cast<const std::string*>(in.p));
+                            detail::StoreTypedSlot<V>(slots[in.a], state[in.a], v, strs[in.k]);
                         } else {
-                            AssignCached(*static_cast<const std::string*>(in.p), v, caches[in.b]);
+                            AssignCached(strs[in.k], v, caches[in.b]);
                         }
                         if (in.op == Op::StoreSlotPop) --sp;
                         break;
                     }
                     case Op::Define:
-                        Define(*static_cast<const std::string*>(in.p), bp[sp - 1]);
+                        Define(strs[in.k], bp[sp - 1]);
                         --sp;
                         break;
                     case Op::DefineSlot: --sp; declare(in.a, std::move(bp[sp])); break;
                     case Op::DefineTyped: {
-                        auto& s = *static_cast<const VarDeclStmt*>(in.p);
+                        const std::string& name = strs[in.k];
+                        const unsigned char kind = (unsigned char)in.b;
                         const V& v = bp[--sp];
-                        if (in.a < 0) { DefineTyped(s.n, v, s.kind); break; }
-                        slots[in.a] = (s.kind & 0x0F) ? CoerceToKind<V>(s.kind, v, s.n) : v;
-                        state[in.a] = (unsigned char)(kDeclared | (s.kind & 0x1F));
+                        if (in.a < 0) { DefineTyped(name, v, kind); break; }
+                        slots[in.a] = (kind & 0x0F) ? CoerceToKind<V>(kind, v, name) : v;
+                        state[in.a] = (unsigned char)(kDeclared | (kind & 0x1F));
                         BumpVars();
                         break;
                     }
                     case Op::StaticSetJump:
-                        if (statics && statics->vars.count(*static_cast<const std::string*>(in.p))) pc = in.a;
+                        if (statics && statics->vars.count(strs[in.k])) pc = in.a;
                         break;
-                    case Op::DefineStatic: {
-                        auto& s = *static_cast<const VarDeclStmt*>(in.p);
+                    case Op::DefineStatic:
                         --sp;
-                        DefineStatic(s.n, bp[sp], (unsigned char)(s.kind & ~KStatic));
+                        DefineStatic(strs[in.k], bp[sp], (unsigned char)in.b);
                         break;
-                    }
-                    case Op::LoadQualified: bp[sp] = ReadQualified(*static_cast<const VarExpr*>(in.p)); ++sp; break;
-                    case Op::AssignQualified: WriteQualified(static_cast<const AssignExpr*>(in.p)->n, bp[sp - 1]); break;
-                    case Op::GetName: bp[sp] = Get(*static_cast<const std::string*>(in.p)); ++sp; break;
-                    case Op::AssignName: Assign(*static_cast<const std::string*>(in.p), bp[sp - 1]); break;
+                    case Op::LoadQualified: bp[sp] = ReadQualified(strs[in.k]); ++sp; break;
+                    case Op::AssignQualified: WriteQualified(strs[in.k], bp[sp - 1]); break;
+                    case Op::GetName: bp[sp] = Get(strs[in.k]); ++sp; break;
+                    case Op::AssignName: Assign(strs[in.k], bp[sp - 1]); break;
                     case Op::Binary: {
                         V& a = bp[sp - 2];
                         V& b = bp[sp - 1];
@@ -243,7 +251,7 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
                         break;
                     }
                     case Op::Call: {
-                        auto& e = *static_cast<const CallExpr*>(in.p);
+                        const std::string& name = strs[in.k];
                         const int argc = in.a;
                         CallCache& cc = c.calls[(std::size_t)in.b];
                         if (cc.fn && cc.epoch == callEpoch && cc.builtins == builtins.size() && cc.natives == natives.size() &&
@@ -254,8 +262,8 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
                             bp[sp++] = std::move(r);
                             break;
                         }
-                        if (selfClass.empty() && (scriptFunctionsFirst || !builtins.count(e.name)) && !natives.count(e.name)) {
-                            auto f = functions.find(e.name);
+                        if (selfClass.empty() && (scriptFunctionsFirst || !builtins.count(name)) && !natives.count(name)) {
+                            auto f = functions.find(name);
                             if (f != functions.end()) {
                                 cc.fn = f->second;
                                 cc.epoch = callEpoch;
@@ -267,21 +275,21 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
                         vals.reserve((std::size_t)argc);
                         for (int i = sp - argc; i < sp; ++i) vals.push_back(std::move(bp[i]));
                         sp -= argc;
-                        bp[sp] = Call(e.name, vals, nullptr, e.line);
+                        bp[sp] = Call(name, vals, nullptr, in.d);
                         ++sp;
                         break;
                     }
                     case Op::CallNamed: {
-                        auto& e = *static_cast<const CallExpr*>(in.p);
+                        const std::vector<std::string>& argNames = c.lists[(std::size_t)in.b];
                         std::vector<V> vals;
                         std::vector<std::string> names;
                         vals.reserve((std::size_t)in.a);
                         for (int i = 0; i < in.a; ++i) {
-                            names.push_back(i < (int)e.argNames.size() ? e.argNames[(std::size_t)i] : std::string());
+                            names.push_back(i < (int)argNames.size() ? argNames[(std::size_t)i] : std::string());
                             vals.push_back(std::move(bp[sp - in.a + i]));
                         }
                         sp -= in.a;
-                        bp[sp] = Call(e.name, vals, &names, e.line);
+                        bp[sp] = Call(strs[in.k], vals, &names, in.d);
                         ++sp;
                         break;
                     }
@@ -299,31 +307,30 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
                         break;
                     }
                     case Op::IndexCompound: {
-                        V r = IndexCompound(bp[sp - 3], bp[sp - 2], bp[sp - 1], *static_cast<const IndexCompoundAssignExpr*>(in.p));
+                        V r = IndexCompound(bp[sp - 3], bp[sp - 2], bp[sp - 1], in.tok);
                         sp -= 3;
                         bp[sp++] = std::move(r);
                         break;
                     }
                     case Op::Member: {
-                        V r = ReadMember(bp[sp - 1], *static_cast<const MemberExpr*>(in.p));
+                        V r = ReadMember(bp[sp - 1], strs[in.k], in.d);
                         bp[sp - 1] = std::move(r);
                         break;
                     }
                     case Op::MemberSet: {
-                        WriteMember(bp[sp - 2], *static_cast<const MemberAssignExpr*>(in.p), bp[sp - 1]);
+                        WriteMember(bp[sp - 2], strs[in.k], in.d, bp[sp - 1]);
                         bp[sp - 2] = std::move(bp[sp - 1]);
                         --sp;
                         break;
                     }
-                    case Op::Cast: bp[sp - 1] = CastValue(static_cast<const CastExpr*>(in.p)->type, bp[sp - 1]); break;
+                    case Op::Cast: bp[sp - 1] = CastValue(strs[in.k], bp[sp - 1]); break;
                     case Op::MethodCall: {
-                        auto& e = *static_cast<const MethodCallExpr*>(in.p);
                         const int argc = in.a;
                         std::vector<V> vals;
                         vals.reserve((std::size_t)argc);
                         for (int k = sp - argc; k < sp; ++k) vals.push_back(std::move(bp[k]));
                         sp -= argc;
-                        V r = CallMethodOn(bp[sp - 1], e, vals);
+                        V r = CallMethodOn(bp[sp - 1], strs[in.k], in.d, vals);
                         bp[sp - 1] = std::move(r);
                         break;
                     }
@@ -339,25 +346,25 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
                     case Op::MakeMap: {
                         V v = V::MakeMap();
                         auto m = v.AsMap();
-                        const auto& keys = *static_cast<const std::vector<std::string>*>(in.p);
+                        const auto& keys = c.lists[(std::size_t)in.k];
                         for (int k = 0; k < in.a; ++k) (*m)[keys[(std::size_t)k]] = std::move(bp[sp - in.a + k]);
                         sp -= in.a;
                         bp[sp++] = std::move(v);
                         break;
                     }
-                    case Op::MakeLambda: bp[sp] = MakeLambda(*static_cast<const LambdaExpr*>(in.p)); ++sp; break;
+                    case Op::MakeLambda: bp[sp] = MakeLambda(c.lambdas[(std::size_t)in.k]); ++sp; break;
                     case Op::New: {
                         std::vector<V> vals;
                         vals.reserve((std::size_t)in.a);
                         for (int k = sp - in.a; k < sp; ++k) vals.push_back(std::move(bp[k]));
                         sp -= in.a;
-                        bp[sp] = MakeInstance(static_cast<const NewExpr*>(in.p)->type, vals);
+                        bp[sp] = MakeInstance(strs[in.k], vals);
                         ++sp;
                         break;
                     }
                     case Op::AppendLit: {
                         std::string* s = bp[sp - 1].StringPtr();
-                        const std::string& t = *static_cast<const std::string*>(in.p);
+                        const std::string& t = strs[in.k];
                         detail::CheckTextLength(s->size() + t.size());
                         s->append(t);
                         break;
@@ -371,15 +378,15 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
                     }
                     case Op::EventVar: {
                         V fn;
-                        if (SubscribeByName(*static_cast<const EventOrCompoundExpr*>(in.p), fn)) {
+                        if (SubscribeByName(strs[in.k], strs[in.b], in.c != 0, fn)) {
                             bp[sp++] = std::move(fn);
                             pc = in.a;
                         }
                         break;
                     }
-                    case Op::Subscribe: Subscribe(*static_cast<const EventOrCompoundExpr*>(in.p), bp[sp - 1]); break;
-                    case Op::CompoundCur: bp[sp] = CompoundCurrent(*static_cast<const EventOrCompoundExpr*>(in.p)); ++sp; break;
-                    case Op::CompoundStore: WriteQualified(static_cast<const EventOrCompoundExpr*>(in.p)->name, bp[sp - 1]); break;
+                    case Op::Subscribe: Subscribe(strs[in.k], in.c != 0, bp[sp - 1]); break;
+                    case Op::CompoundCur: bp[sp] = CompoundCurrent(strs[in.k]); ++sp; break;
+                    case Op::CompoundStore: WriteQualified(strs[in.k], bp[sp - 1]); break;
                     case Op::SwitchCase: {
                         const V& m = bp[--sp];
                         const V& v = bp[sp - 1];
@@ -416,11 +423,11 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
                     }
                     case Op::Unpack: {
                         const V& from = bp[sp - 1];
-                        V item = in.p ? IndexRead(from, V{*static_cast<const std::string*>(in.p)}) : IndexRead(from, V{(float)in.a});
+                        V item = in.k >= 0 ? IndexRead(from, V{strs[in.k]}) : IndexRead(from, V{(float)in.a});
                         bp[sp++] = std::move(item);
                         break;
                     }
-                    case Op::Import: bp[sp] = Import(static_cast<const ImportStmt*>(in.p)->path, in.a); ++sp; break;
+                    case Op::Import: bp[sp] = Import(strs[in.k], in.a); ++sp; break;
                     case Op::Yield: {
                         V v = std::move(bp[--sp]);
                         if (!hooks || !hooks->YieldValue(*this, v))
@@ -431,13 +438,12 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
                     case Op::ReturnNone: retVal = V{}; return Flow::Return;
                     case Op::EndFlow: return (Flow)in.a;
                     case Op::ForEachStart: {
-                        auto& s = *static_cast<const ForEachStmt*>(in.p);
                         auto& st = iters[(std::size_t)in.a];
                         st.coll = std::move(bp[--sp]);
                         st.i = 0;
                         st.keys.clear();
                         // the loop variable lives in the current scope
-                        if (in.c >= 0) declare(in.c, V{}); else Define(s.var, V{});
+                        if (in.c >= 0) declare(in.c, V{}); else Define(strs[in.k], V{});
                         st.kind = 0;
                         if (GeneratorOf(st.coll)) { st.kind = 1; break; }
                         if (!classes.empty() && detail::IsClassInstance(st.coll)) {   // an iterator object
@@ -458,9 +464,9 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
                         break;
                     }
                     case Op::ForEachNext: {
-                        auto& s = *static_cast<const ForEachStmt*>(in.p);
+                        const std::string& var = strs[in.k];
                         auto& st = iters[(std::size_t)in.a];
-                        auto put = [&](const V& v) { if (in.c >= 0) assignSlot(in.c, v, s.var); else Assign(s.var, v); };
+                        auto put = [&](const V& v) { if (in.c >= 0) assignSlot(in.c, v, var); else Assign(var, v); };
                         if (st.kind == 1) {   // a generator: its next value
                             V v;
                             Generator<V>* g = GeneratorOf(st.coll);
@@ -477,7 +483,7 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
                         } else if (auto m = st.coll.AsMap()) {
                             if (st.i >= st.n) { st.coll = V{}; pc = in.b; break; }
                             const std::string& k = st.keys[st.i++];
-                            if (s.pairs) {
+                            if (in.d) {
                                 V kv = V::MakeMap();
                                 (*kv.AsMap())["Key"] = V{k};
                                 auto f = m->find(k);
@@ -492,8 +498,9 @@ template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots
                         break;
                     }
                     case Op::LoopInit: counters[in.a] = 0; break;
-                    case Op::LoopCount: CountIteration(counters[in.a], static_cast<const char*>(in.p)); break;
+                    case Op::LoopCount: CountIteration(counters[in.a], strs[in.k].c_str()); break;
                     case Op::End: return Flow::Normal;
+                    case Op::Count: return Flow::Normal;   // never in verified or compiled code
                 }
             }
         } catch (const std::exception& ex) {

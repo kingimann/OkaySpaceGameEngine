@@ -1,6 +1,7 @@
 #pragma once
 // A tiny test harness for the OkayScript tests (standard library only, like the language itself).
 #include "okayscript/OkayScript.hpp"
+#include <cstdint>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -38,6 +39,17 @@ inline std::string Run(const std::string& src, okayscript::Interpreter* use = nu
     }
     in.SetOutput(nullptr);
     return out.str();
+}
+
+/// Put the length and checksum of a bytecode file (BytecodeFile.hpp) right again after changing its bytes, so the checks
+/// behind them (tables, indexes, the verifier) are what a test reaches.
+inline void FixBytecodeHeader(std::string& b) {
+    if (b.size() < okayscript::kBytecodeHeaderSize) return;
+    const std::uint32_t len = (std::uint32_t)(b.size() - okayscript::kBytecodeHeaderSize);
+    for (int i = 0; i < 4; ++i) b[24 + (std::size_t)i] = (char)((len >> (8 * i)) & 0xFF);
+    for (int i = 0; i < 4; ++i) b[28 + (std::size_t)i] = 0;
+    const std::uint32_t crc = okayscript::Crc32(reinterpret_cast<const unsigned char*>(b.data()), b.size());
+    for (int i = 0; i < 4; ++i) b[28 + (std::size_t)i] = (char)((crc >> (8 * i)) & 0xFF);
 }
 
 /// The value of a one-expression program (`return <expr>` is not needed: the expression's value is printed).

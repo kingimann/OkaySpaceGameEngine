@@ -1,5 +1,6 @@
 // <unordered_map> for okay-cc (ISO/IEC 14882 [unord.map]). Our own header: std::unordered_map over
-// the hash table of <__hash_table>. unordered_multimap is not done.
+// the hash table of <__hash_table>. std::unordered_multimap ([unord.multimap]) keeps equal keys,
+// side by side in a walk.
 #pragma once
 #include <__hash_table>
 namespace std {
@@ -103,6 +104,77 @@ public:
         ++next;
         __t.eraseNode(it.n);
         return next;
+    }
+    void swap(unordered_map<K, V, H, E> &o) { __t.swapWith(o.__t); }
+};
+template <typename K, typename V, typename H = hash<K>, typename E = equal_to<K>>
+class unordered_multimap {
+public:
+    typedef K key_type;
+    typedef V mapped_type;
+    typedef pair<const K, V> value_type;
+    typedef __hash_it<K, V> iterator;
+    typedef __hash_it<K, V> const_iterator;
+    typedef __hash_node<K, V> node;
+    __hash_table<K, V, H, E> __t;
+
+    unordered_multimap() {}
+    unordered_multimap(const unordered_multimap<K, V, H, E> &o) {
+        for (iterator it = o.begin(); it != o.end(); ++it) __t.insertMulti(*it);
+    }
+    unordered_multimap(unordered_multimap<K, V, H, E> &&o) { __t.takeFrom(o.__t); }
+    unordered_multimap(initializer_list<value_type> il) {
+        for (const value_type *p = il.begin(); p != il.end(); ++p) __t.insertMulti(*p);
+    }
+    unordered_multimap<K, V, H, E> &operator=(const unordered_multimap<K, V, H, E> &o) {
+        if (this != &o) {
+            __t.clear();
+            for (iterator it = o.begin(); it != o.end(); ++it) __t.insertMulti(*it);
+        }
+        return *this;
+    }
+    unsigned long size() const { return __t.__n; }
+    bool empty() const { return __t.__n == 0; }
+    void clear() { __t.clear(); }
+    iterator begin() const { return __t.begin(); }
+    iterator end() const { return __t.end(); }
+    iterator find(const K &k) const { return __t.at(__t.findNode(k)); }
+    // [unord.req.general]: the group of elements with key k (adjacent in a walk), or two end()s.
+    pair<iterator, iterator> equal_range(const K &k) const {
+        iterator first = find(k);
+        iterator last = first;
+        while (last != end() && __t.__eq(last->first, k)) ++last;
+        return pair<iterator, iterator>(first, last);
+    }
+    unsigned long count(const K &k) const {
+        unsigned long n = 0;
+        pair<iterator, iterator> r = equal_range(k);
+        for (iterator it = r.first; it != r.second; ++it) ++n;
+        return n;
+    }
+    bool contains(const K &k) const { return __t.findNode(k) != nullptr; }
+    iterator insert(const value_type &kv) { return __t.at(__t.insertMulti(kv)); }
+    template <typename A, typename B>
+    iterator emplace(A &&a, B &&b) {
+        return insert(value_type(std::forward<A>(a), std::forward<B>(b)));
+    }
+    iterator erase(iterator it) {
+        iterator next = it;
+        ++next;
+        __t.eraseNode(it.n);
+        return next;
+    }
+    iterator erase(iterator first, iterator last) {
+        while (first != last) first = erase(first);
+        return last;
+    }
+    unsigned long erase(const K &k) {
+        unsigned long n = 0;
+        while (node *x = __t.findNode(k)) {
+            __t.eraseNode(x);
+            ++n;
+        }
+        return n;
     }
 };
 }  // namespace std

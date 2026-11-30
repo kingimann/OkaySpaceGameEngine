@@ -15,6 +15,7 @@
 #include "okay/Core/BuildPipeline.hpp"
 #include "WebRun.hpp"                // the web game folder's sizes (Build Settings > Web)
 #include "okay/Input/InputRuntime.hpp"   // kProjectAssetRef: the project's input asset ships with the game
+#include "okay/Input/PadRemap.hpp"       // padremap::kProjectRef: so does its controller remapping profile
 #if defined(OKAY_XBOX_UWP_EXPORT)               // EXPERIMENTAL Xbox One Developer Mode (UWP) export: platform/xbox_uwp, docs/platform/xbox_uwp.md
 #include "XboxExport.hpp"
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)
@@ -324,6 +325,8 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
     ws.projectDir = ed.projectDir();
     // The project's input asset ships even when no scene names it: the game loads it at start-up (InputRuntime::UseProjectAsset).
     if (!ed.projectDir().empty() && !bp::ResolveAssetFile(okay::InputRuntime::kProjectAssetRef, "", ws).empty()) roots.push_back({okay::InputRuntime::kProjectAssetRef, ""});
+    // So does its controller remapping profile (okay/Input/PadRemap.hpp), which the player reads from the same folder.
+    if (!ed.projectDir().empty() && !bp::ResolveAssetFile(okay::padremap::kProjectRef, "", ws).empty()) roots.push_back({okay::padremap::kProjectRef, ""});
     for (const SceneEntry& se : built) if (!se.src.empty()) ws.searchDirs.push_back(se.src.parent_path().string());
     bp::WalkResult walk = bp::WalkAssets(roots, ws);
     std::vector<std::string> shippedSources;

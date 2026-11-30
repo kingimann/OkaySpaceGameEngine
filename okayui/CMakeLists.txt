@@ -121,6 +121,12 @@ if(OKAY_BUILD_OKAYUI_TESTS AND OKAY_BUILD_TESTS)
     okayui_port_test(okayui_port_versions ../launcher/VersionsUI.cpp ../launcher/VersionsManager.cpp ../launcher/VersionsInstall.cpp
                      ../launcher/VersionsNet.cpp ../launcher/InstallVerify.cpp ../launcher/VerifyFilesJob.cpp)   # VersionsUI.cpp uses "Verify files" (#1458)
     target_link_libraries(test_okayui_port_versions PRIVATE okayinstall_core)   # Verify files and installing go through OkayInstaller's core
+    # The launcher's console mode drawn headless (launcher/ConsoleMode.cpp): three screen sizes, the menu and options sheets, mouse clicks, pad families.
+    if(TARGET okay::engine)
+        okayui_port_test(okayui_port_consolemode ../launcher/ConsoleMode.cpp)
+        target_include_directories(test_okayui_port_consolemode PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+        target_link_libraries(test_okayui_port_consolemode PRIVATE okay::engine)
+    endif()
     # Build Settings > Android (editor/AndroidBuildPage.cpp, editor/AndroidBuild.cpp over platform/android): no SDK, then a stand-in SDK.
     if(TARGET okay::engine)
         okayui_port_test(okayui_port_android ../editor/AndroidBuildPage.cpp ../editor/AndroidBuild.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)

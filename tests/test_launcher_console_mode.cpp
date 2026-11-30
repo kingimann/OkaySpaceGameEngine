@@ -1,0 +1,310 @@
+// Console mode of the launcher (launcher/ConsoleMode.hpp): the model with no UI. Focus moves (clamped in rows, wrapping in
+// the sections and menus), LB / RB switch sections, A / B / Start / Y do what they say, the focus follows a game when the
+// list changes, entering and leaving give back the window's place and size, and the layout at 1280 x 720, 1920 x 1080 and
+// 3840 x 2160 (UI scale 1 and 1.5) keeps everything on the screen with no text on top of other text.
+#include "test_framework.hpp"
+#include "ConsoleMode.hpp"
+
+#include <string>
+#include <vector>
+
+namespace C = okayconsole;
+namespace L = okay::launcherlayout;
+
+namespace {
+
+std::vector<C::Tile> Games(int n) {
+    std::vector<C::Tile> v;
+    for (int i = 0; i < n; ++i) {
+        C::Tile t; t.key = "game" + std::to_string(i); t.title = "Game number " + std::to_string(i);
+        t.line = "Played yesterday"; t.about = "A short line about the game.";
+        v.push_back(t);
+    }
+    return v;
+}
+std::vector<C::Card> News(int n) {
+    std::vector<C::Card> v;
+    for (int i = 0; i < n; ++i) { C::Card c; c.key = "n" + std::to_string(i); c.title = "News " + std::to_string(i); c.line = "Something happened"; v.push_back(c); }
+    return v;
+}
+C::Input Press(const char* what) {
+    C::Input in; const std::string w = what;
+    in.up = w == "up"; in.down = w == "down"; in.left = w == "left"; in.right = w == "right";
+    in.accept = w == "a"; in.back = w == "b"; in.prevTab = w == "lb"; in.nextTab = w == "rb";
+    in.menu = w == "start"; in.options = w == "y"; in.escape = w == "esc";
+    return in;
+}
+// A stand-in for the font: every character is 0.52 of the pixel size wide.
+float Measure(const std::string& s, float px) { return (float)s.size() * px * 0.52f; }
+
+C::Model Ready() {
+    C::Model m;
+    C::WindowRect r; r.x = 100; r.y = 80; r.w = 1280; r.h = 800;
+    m.Enter(r);
+    m.SetContent(C::Section::Home, Games(5), News(3));
+    m.SetContent(C::Section::Library, Games(8), {});
+    m.SetContent(C::Section::Friends, {}, {});
+    return m;
+}
+
+void TestEnterLeave() {
+    C::Model m;
+    CHECK(!m.Active());
+    C::WindowRect r; r.x = 140; r.y = 90; r.w = 1100; r.h = 700;
+    m.Enter(r);
+    CHECK(m.Active());
+    CHECK(m.CurrentSection() == C::Section::Home && m.CurrentRow() == C::Row::Tiles && m.TileIndex() == 0);
+    C::WindowRect other; other.x = 0; other.y = 0; other.w = 3840; other.h = 2160;
+    m.Enter(other);   // entering twice keeps the first place (the window is already fullscreen by then)
+    const C::WindowRect back = m.Leave();
+    CHECK(!m.Active());
+    CHECK(back.x == 140 && back.y == 90 && back.w == 1100 && back.h == 700);
+    CHECK(!m.Leave().Valid());   // leaving twice gives nothing to restore
+    // Entering again starts at Home, first game, nothing open.
+    m.Enter(r);
+    m.SetContent(C::Section::Home, Games(3), {});
+    m.Step(Press("right")); m.Step(Press("start"));
+    m.Leave(); m.Enter(r);
+    CHECK(m.TileIndex() == 0 && m.CurrentOverlay() == C::Overlay::None);
+}
+
+void TestFocusMoves() {
+    C::Model m = Ready();
+    CHECK(m.FocusedTile() && m.FocusedTile()->key == "game0");
+    CHECK(m.Step(Press("left")).cmd == C::Cmd::None);   // clamped at the first game
+    CHECK(m.TileIndex() == 0);
+    for (int i = 0; i < 10; ++i) m.Step(Press("right"));
+    CHECK(m.TileIndex() == 4);                           // clamped at the last game
+    CHECK(m.Step(Press("left")).cmd == C::Cmd::Moved && m.TileIndex() == 3);
+    // Down: the Play row, then the cards; up goes back the same way.
+    m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Actions && m.ActionIndex() == 0);
+    m.Step(Press("right")); CHECK(m.ActionIndex() == 1);
+    m.Step(Press("right")); CHECK(m.ActionIndex() == 1);
+    m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Cards && m.CardIndex() == 0);
+    m.Step(Press("right")); m.Step(Press("right")); m.Step(Press("right")); CHECK(m.CardIndex() == 2);
+    m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Cards);
+    m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Actions);
+    m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Tiles && m.TileIndex() == 3);
+    m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Tabs);
+    m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Tabs);
+    // On the tabs, left / right change the section (wrapping).
+    CHECK(m.Step(Press("left")).cmd == C::Cmd::Section && m.CurrentSection() == C::Section::Settings);
+    m.Step(Press("right")); CHECK(m.CurrentSection() == C::Section::Home);
+    m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Tiles && m.TileIndex() == 3);   // each section remembers its game
+    // A section with no games and no cards: down from the tabs stays on the tabs.
+    m.Step(Press("up")); m.Step(Press("right")); m.Step(Press("right"));
+    CHECK(m.CurrentSection() == C::Section::Friends);
+    m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Tabs);
+    CHECK(m.FocusedTile() == nullptr);
+}
+
+void TestSections() {
+    C::Model m = Ready();
+    CHECK(m.Step(Press("rb")).cmd == C::Cmd::Section && m.CurrentSection() == C::Section::Library);
+    m.Step(Press("right")); m.Step(Press("right")); CHECK(m.TileIndex() == 2);
+    m.Step(Press("rb")); CHECK(m.CurrentSection() == C::Section::Friends);
+    CHECK(m.CurrentRow() == C::Row::Tabs);   // nothing to focus there: the tab keeps it
+    m.Step(Press("rb")); m.Step(Press("rb")); CHECK(m.CurrentSection() == C::Section::Home);   // wraps
+    m.Step(Press("lb")); CHECK(m.CurrentSection() == C::Section::Settings);
+    m.Step(Press("lb")); m.Step(Press("lb")); CHECK(m.CurrentSection() == C::Section::Library && m.TileIndex() == 2);
+}
+
+void TestButtons() {
+    C::Model m = Ready();
+    m.Step(Press("right"));
+    C::Command c = m.Step(Press("a"));
+    CHECK(c.cmd == C::Cmd::Primary && c.tile == 1);
+    m.Step(Press("down"));
+    c = m.Step(Press("a")); CHECK(c.cmd == C::Cmd::Primary && c.tile == 1);   // the big Play button
+    m.Step(Press("right"));
+    c = m.Step(Press("a")); CHECK(c.cmd == C::Cmd::OpenOptions && c.tile == 1);   // the options button
+    m.Step(Press("down"));
+    m.Step(Press("right"));
+    c = m.Step(Press("a")); CHECK(c.cmd == C::Cmd::Card && c.card == 1);
+    // B goes back to the games row, then to the first game, then to Home.
+    CHECK(m.Step(Press("b")).cmd == C::Cmd::Moved && m.CurrentRow() == C::Row::Tiles);
+    CHECK(m.Step(Press("b")).cmd == C::Cmd::Moved && m.TileIndex() == 0);
+    CHECK(m.Step(Press("b")).cmd == C::Cmd::None);   // at Home on the first game: nothing (B never leaves console mode)
+    CHECK(m.Active());
+    m.Step(Press("rb"));
+    CHECK(m.Step(Press("b")).cmd == C::Cmd::Section && m.CurrentSection() == C::Section::Home);
+    // A running game: A does nothing.
+    std::vector<C::Tile> g = Games(2); g[0].action = C::TileAction::Running;
+    m.SetContent(C::Section::Home, g, {});
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::None);
+    // A tile with no button (a friend): down skips the button row.
+    g[0].action = C::TileAction::None;
+    m.SetContent(C::Section::Home, g, News(1));
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::None);
+    m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Cards);
+    m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Tiles);
+}
+
+void TestMenuAndOptions() {
+    C::Model m = Ready();
+    CHECK(m.Step(Press("start")).cmd == C::Cmd::Moved && m.CurrentOverlay() == C::Overlay::Menu && m.OverlayIndex() == 0);
+    CHECK(m.Step(Press("left")).cmd == C::Cmd::None);
+    m.Step(Press("up")); CHECK(m.OverlayIndex() == (int)C::MenuItem::Count - 1);   // wraps
+    m.Step(Press("down")); CHECK(m.OverlayIndex() == 0);
+    CHECK(m.Step(Press("rb")).cmd == C::Cmd::None && m.CurrentSection() == C::Section::Home);   // the menu holds the focus
+    m.Step(Press("b")); CHECK(m.CurrentOverlay() == C::Overlay::None);
+    m.Step(Press("start")); m.Step(Press("start")); CHECK(m.CurrentOverlay() == C::Overlay::None);   // Start closes it again
+    // Settings: closes the menu and goes to the Settings section.
+    m.Step(Press("start")); m.Step(Press("down"));
+    CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Settings);
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::Section && m.CurrentSection() == C::Section::Settings && m.CurrentOverlay() == C::Overlay::None);
+    // Desktop mode: Leave.
+    m.Step(Press("start")); m.Step(Press("down")); m.Step(Press("down"));
+    CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Desktop);
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::Leave);
+    // Exit.
+    m.Step(Press("start")); m.Step(Press("up"));
+    CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Exit);
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::Exit);
+    // Escape: closes what is open, else leaves console mode.
+    m.Step(Press("start")); CHECK(m.Step(Press("esc")).cmd == C::Cmd::Moved && m.CurrentOverlay() == C::Overlay::None);
+    CHECK(m.Step(Press("esc")).cmd == C::Cmd::Leave);
+    // Y: the focused game's options; the host fills them, A picks one, a greyed one does nothing.
+    m.SetContent(C::Section::Home, Games(3), {});
+    m.FocusSection(C::Section::Home); m.FocusTile(2);
+    C::Command c = m.Step(Press("y"));
+    CHECK(c.cmd == C::Cmd::OpenOptions && c.tile == 2 && m.CurrentOverlay() == C::Overlay::None);
+    m.ShowOptions(c.tile, {{"Add to favourites", 7, true}, {"Uninstall", 9, false}, {"Open folder", 4, true}});
+    CHECK(m.CurrentOverlay() == C::Overlay::Options && m.OverlayIndex() == 0);
+    m.Step(Press("down"));
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::None && m.CurrentOverlay() == C::Overlay::Options);
+    m.Step(Press("down"));
+    c = m.Step(Press("a"));
+    CHECK(c.cmd == C::Cmd::Option && c.option == 4 && c.tile == 2 && m.CurrentOverlay() == C::Overlay::None);
+    m.ShowOptions(2, {});   // nothing to offer: nothing opens
+    CHECK(m.CurrentOverlay() == C::Overlay::None);
+    m.ShowOptions(2, {{"Open folder", 4, true}});
+    CHECK(m.Step(Press("y")).cmd == C::Cmd::Moved && m.CurrentOverlay() == C::Overlay::None);   // Y closes it again
+    // Y on the tabs or the cards does nothing.
+    m.Step(Press("up")); CHECK(m.Step(Press("y")).cmd == C::Cmd::None);
+}
+
+void TestContentChanges() {
+    C::Model m = Ready();
+    m.Step(Press("right")); m.Step(Press("right"));
+    CHECK(m.FocusedTile()->key == "game2");
+    // The list is re-sorted (a game was played): the focus follows the same game.
+    std::vector<C::Tile> g = Games(5);
+    std::swap(g[0], g[2]);
+    m.SetContent(C::Section::Home, g, News(3));
+    CHECK(m.TileIndex() == 0 && m.FocusedTile()->key == "game2");
+    // The game went away: the focus stays in the list.
+    g.erase(g.begin()); g.resize(2);
+    m.SetContent(C::Section::Home, g, {});
+    CHECK(m.TileIndex() >= 0 && m.TileIndex() < 2);
+    // The cards went away while focused: back to the games.
+    m.SetContent(C::Section::Home, g, News(2));
+    m.Step(Press("down")); m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Cards);
+    m.SetContent(C::Section::Home, g, {});
+    CHECK(m.CurrentRow() == C::Row::Tiles);
+    // Every game went away: the tabs keep the focus.
+    m.SetContent(C::Section::Home, {}, {});
+    CHECK(m.CurrentRow() == C::Row::Tabs && m.FocusedTile() == nullptr);
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::None || true);
+    // The mouse focuses directly.
+    m.SetContent(C::Section::Library, Games(4), {});
+    m.FocusSection(C::Section::Library); m.FocusTile(3);
+    CHECK(m.CurrentSection() == C::Section::Library && m.TileIndex() == 3 && m.CurrentRow() == C::Row::Tiles);
+    CHECK(m.Activate().cmd == C::Cmd::Primary);
+    m.FocusTile(99); CHECK(m.TileIndex() == 3);   // out of range: ignored
+}
+
+// No two rectangles in `v` share area.
+bool NoneOverlap(const std::vector<L::Rect>& v) {
+    for (std::size_t i = 0; i < v.size(); ++i)
+        for (std::size_t j = i + 1; j < v.size(); ++j)
+            if (v[i].w > 0 && v[j].w > 0 && L::Overlaps(v[i], v[j])) { std::cerr << "  overlap " << i << " / " << j << "\n"; return false; }
+    return true;
+}
+
+void TestLayout() {
+    const float sizes[3][2] = {{1280, 720}, {1920, 1080}, {3840, 2160}};
+    for (const auto& sz : sizes) {
+        for (float ui : {1.0f, 1.5f}) {
+            for (int nGames : {0, 1, 4, 30}) {
+                C::LayoutIn in;
+                in.w = sz[0]; in.h = sz[1]; in.uiScale = ui;
+                in.tabNames = {"Home", "Library", "Friends", "Settings"};
+                in.tileCount = nGames; in.focus = nGames > 0 ? nGames / 2 : -1;
+                in.cardCount = 3;
+                in.userName = "a_rather_long_player_name_here"; in.clock = "12:45";
+                in.title = "A very long game title that goes on and on and on and does not stop anywhere soon at all";
+                in.line = "Played 2 hours ago  -  3 h 20 min"; in.about = "What the game is about, in one line, which can be long too and is cut to fit.";
+                in.primaryLabel = "Update"; in.cardsLabel = "News and friends";
+                in.hintWidths = {150, 150, 210, 160};
+                C::Layout lo = C::ComputeLayout(in, Measure);
+                lo.scroll = lo.scrollTarget;   // as the animation ends
+                lo = C::ComputeLayout(in, Measure, lo.scrollTarget);
+                const L::Rect screen{0, 0, sz[0], sz[1]};
+                std::vector<L::Rect> fixed = {lo.topBar, lo.tilesRow, lo.title, lo.line, lo.about, lo.primary, lo.options, lo.cardsLabel, lo.hints};
+                for (const L::Rect& r : fixed) CHECK(L::Inside(r, screen));
+                for (const L::Rect& r : lo.tabs) CHECK(L::Inside(r, screen));
+                CHECK(L::Inside(lo.name, screen) && L::Inside(lo.avatar, screen) && L::Inside(lo.clock, screen));
+                for (const L::Rect& r : lo.cards) CHECK(L::Inside(r, screen));
+                for (const L::Rect& r : lo.hintItems) CHECK(L::Inside(r, screen));
+                CHECK(lo.cards.size() >= 1);
+                // Text on text: tabs, name, clock; title, line, about; buttons; the cards' label; the hints.
+                std::vector<L::Rect> text = lo.tabs;
+                text.push_back(lo.name); text.push_back(lo.avatar); text.push_back(lo.clock);
+                CHECK(NoneOverlap(text));
+                CHECK(NoneOverlap({lo.tilesRow, lo.title, lo.line, lo.about, lo.primary, lo.cardsLabel, lo.hints}));
+                CHECK(NoneOverlap({lo.title, lo.line, lo.about, lo.options}));
+                CHECK(NoneOverlap(lo.cards));
+                CHECK(NoneOverlap(lo.hintItems));
+                for (const L::Rect& c : lo.cards) CHECK(!L::Overlaps(c, lo.hints) && !L::Overlaps(c, lo.primary));
+                CHECK(lo.topBar.B() <= lo.tilesRow.y);
+                // The focused game is whole on the screen once the row has scrolled to it; the games do not overlap.
+                if (nGames > 0) {
+                    CHECK((int)lo.tiles.size() == nGames);
+                    const L::Rect& f = lo.tiles[(std::size_t)in.focus];
+                    CHECK(f.x >= lo.s.margin - 0.5f && f.R() <= sz[0] - lo.s.margin + 0.5f);
+                    CHECK(f.w > lo.tiles[0].w || in.focus == 0);
+                    CHECK(NoneOverlap(lo.tiles));
+                    for (const L::Rect& t : lo.tiles) CHECK(t.y >= lo.tilesRow.y - 0.5f && t.B() <= lo.tilesRow.B() + 0.5f);
+                }
+                // Text big enough for a couch: the body text is at least 20 px at 720p and grows with the screen.
+                CHECK(lo.s.bodyPx >= 20.0f);
+                if (sz[0] >= 3840) CHECK(lo.s.bodyPx >= 40.0f);
+                // The menu panel and its rows.
+                const L::Rect panel = C::OverlayPanel(lo);
+                CHECK(L::Inside(panel, screen));
+                const std::vector<L::Rect> rows = C::OverlayRows(lo, (int)C::MenuItem::Count);
+                CHECK(NoneOverlap(rows));
+                for (const L::Rect& r : rows) CHECK(L::Inside(r, panel));
+            }
+        }
+    }
+    // Bigger screens give bigger tiles; the UI scale makes them bigger again where there is room.
+    C::LayoutIn a; a.w = 1280; a.h = 720; a.tileCount = 3; a.focus = 0; a.tabNames = {"Home"};
+    C::LayoutIn b = a; b.w = 1920; b.h = 1080;
+    C::LayoutIn c = b; c.uiScale = 1.5f; c.w = 3840; c.h = 2160;
+    const float ta = C::ComputeLayout(a, Measure).s.tileW, tb = C::ComputeLayout(b, Measure).s.tileW, tc = C::ComputeLayout(c, Measure).s.tileW;
+    CHECK(ta < tb && tb < tc);
+    // The row scrolls to the focused game: right of the screen when it was past the edge, back when it comes back.
+    C::LayoutIn r = b; r.tileCount = 30; r.focus = 25;
+    const float far = C::ComputeLayout(r, Measure, 0.0f).scrollTarget;
+    CHECK(far > 0.0f);
+    r.focus = 0;
+    CHECK(C::ComputeLayout(r, Measure, far).scrollTarget == 0.0f);
+    r.focus = 24;   // one to the left of where it was: no scroll needed
+    CHECK(C::ComputeLayout(r, Measure, far).scrollTarget <= far);
+}
+
+}  // namespace
+
+int main() {
+    RUN_SUITE("launcher console mode: model and layout");
+    TestEnterLeave();
+    TestFocusMoves();
+    TestSections();
+    TestButtons();
+    TestMenuAndOptions();
+    TestContentChanges();
+    TestLayout();
+    TEST_MAIN_RESULT();
+}

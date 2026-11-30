@@ -4570,6 +4570,12 @@ if(TARGET okay_ui)
     target_compile_definitions(test_launcher_page_layout PRIVATE OKAY_LAYOUT_REAL_FONT=1)
 endif()
 add_test(NAME launcher_page_layout COMMAND test_launcher_page_layout)
+# The launcher's console mode (launcher/ConsoleMode.hpp): focus, sections, A / B / Start / Y, entering and leaving fullscreen, and the
+# layout at 1280 x 720, 1920 x 1080 and 3840 x 2160 (UI scale 1 and 1.5). The model only: std, no ImGui.
+add_executable(test_launcher_console_mode test_launcher_console_mode.cpp)
+target_include_directories(test_launcher_console_mode PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_features(test_launcher_console_mode PRIVATE cxx_std_17)
+add_test(NAME launcher_console_mode COMMAND test_launcher_console_mode)
 # The launcher's themes (shared/OkayTheme.hpp): text contrast in every theme, the themes differ, and no hard-coded colour in
 # launcher/ (it reads the sources). Needs only imgui.h: OkayUI's, as in the launcher.
 if(TARGET okay_ui)

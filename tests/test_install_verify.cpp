@@ -466,6 +466,9 @@ int main() {
         const okayversions::LauncherArgs b = okayversions::ParseLauncherArgs({"--verify-files"});
         CHECK(b.verify && b.versions && b.version.empty());
         CHECK(!okayversions::ParseLauncherArgs({"--versions", "2.905.0"}).verify);
+        // --console starts the launcher in console mode (launcher/ConsoleMode.hpp) and opens no page.
+        CHECK(okayversions::ParseLauncherArgs({"--console"}).console && !okayversions::ParseLauncherArgs({"--console"}).versions);
+        CHECK(!okayversions::ParseLauncherArgs({"--versions", "2.905.0"}).console);
         // A launcher that is already running gets it through the hand-off note, verify flag included.
         TempDir t;
         const fs::path note = t.path / "handoff.txt";

@@ -5303,6 +5303,27 @@ private:
         for (auto& k : e.kids)
             if (k) boundConsts(*k);
     }
+    // An inline static member function of the class, tag::__okay_sinit_<name>, whose body is 'st',
+    // called among the file's global initializers: a static data member's dynamic initialization,
+    // read as in a member function of the class ([class.static.data] p4).
+    void staticInitFunction(const std::string& tag, const Parsed& d, std::unique_ptr<Stmt> st, const Pos& gp) {
+        auto fnT = ty(Type::Kind::Function);
+        fnT->inner = ty(Type::Kind::Void);
+        auto init = std::make_unique<Decl>();
+        init->name = mangleFunc(tag + "::__okay_sinit_" + d.name, *fnT);
+        init->function = true;
+        init->staticMember = true;
+        init->isInline = true;
+        init->methodTag = tag;
+        init->line = d.line;
+        init->col = d.col;
+        init->file = d.file;
+        init->type = std::move(fnT);
+        init->body = sBlock(gp);
+        init->body->stmts.push_back(std::move(st));
+        globalInit_.push_back(sExpr(eCall(eName(init->name, gp), {}, gp), gp));
+        extras_.push_back(std::move(init));
+    }
     void staticMember(const std::string& tag, Parsed& d, std::unique_ptr<Type> type, const Type* base = nullptr,
                       bool inl = false) {
         if (!type || d.name.empty()) {
@@ -5403,49 +5424,14 @@ private:
             decl->isStatic = false;
             decl->isExtern = false;
             decl->isInline = true;
-            auto iff = std::make_unique<Stmt>();
-            iff->kind = Stmt::Kind::If;
-            iff->line = gp.line;
-            iff->col = gp.col;
-            iff->file = gp.file;
-            auto neg = std::make_unique<Expr>();
-            neg->kind = Expr::Kind::Unary;
-            neg->text = "!";
-            neg->line = gp.line;
-            neg->col = gp.col;
-            neg->file = gp.file;
-            neg->kids.push_back(eName(guard, gp));
-            iff->expr = std::move(neg);
-            iff->thenS = std::move(thenB);
-            auto fnT = ty(Type::Kind::Function);
-            fnT->inner = ty(Type::Kind::Void);
-            auto init = std::make_unique<Decl>();
-            init->name = mangleFunc(tag + "::__okay_sinit_" + d.name, *fnT);
-            init->function = true;
-            init->staticMember = true;
-            init->isInline = true;
-            init->methodTag = tag;
-            init->line = d.line;
-            init->col = d.col;
-            init->file = d.file;
-            init->type = std::move(fnT);
-            init->body = sBlock(gp);
-            init->body->stmts.push_back(std::move(iff));
-            globalInit_.push_back(sExpr(eCall(eName(init->name, gp), {}, gp), gp));
-            extras_.push_back(std::move(init));
+            auto iff = guardIf(guard, std::move(thenB), gp);
+            staticInitFunction(tag, d, std::move(iff), gp);
             if (ct->needDtor) globalObjs_.push_back(DVar{q, ctag, 0, guard});
-            if (base && eatP(",")) {
-                beforeDecls_.push_back(std::move(decl));
-                Parsed d2 = parseDeclarator(true);
-                staticMember(tag, d2, apply(cloneType(*base), d2.mods), base, inl);
-                return;
-            }
-            expectP(";", ";");
-            beforeDecls_.push_back(std::move(decl));
-            return;
+        } else if (decl->init) {
+            decl->isStatic = true;
+        } else {
+            decl->isExtern = true;
         }
-        if (decl->init) decl->isStatic = true;
-        else decl->isExtern = true;
         if (decl->init && decl->type && !topLevelConst(*decl->type)) {
             // static inline bool s_frozen = false;: an inline variable, one object in the program
             // ([dcl.inline] p6, [class.static.data] p4), a weak symbol every file that uses it
@@ -5471,22 +5457,7 @@ private:
             a.push_back(eAddr(eName(q, gp), gp));
             a.push_back(std::move(decl->init));
             decl->init.reset();
-            auto fnT = ty(Type::Kind::Function);
-            fnT->inner = ty(Type::Kind::Void);
-            auto init = std::make_unique<Decl>();
-            init->name = mangleFunc(tag + "::__okay_sinit_" + d.name, *fnT);
-            init->function = true;
-            init->staticMember = true;
-            init->isInline = true;
-            init->methodTag = tag;
-            init->line = d.line;
-            init->col = d.col;
-            init->file = d.file;
-            init->type = std::move(fnT);
-            init->body = sBlock(gp);
-            init->body->stmts.push_back(sExpr(eCall(eName("\x01" "cinit:" + decl->type->tag, gp), std::move(a), gp), gp));
-            globalInit_.push_back(sExpr(eCall(eName(init->name, gp), {}, gp), gp));
-            extras_.push_back(std::move(init));
+            staticInitFunction(tag, d, sExpr(eCall(eName("\x01" "cinit:" + decl->type->tag, gp), std::move(a), gp), gp), gp);
         }
         if (decl->init && decl->type && (decl->type->kind == Type::Kind::Int || decl->type->kind == Type::Kind::Long ||
                                          decl->type->kind == Type::Kind::Short || decl->type->kind == Type::Kind::Char ||

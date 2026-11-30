@@ -7,6 +7,7 @@
 #include "okay/Input/DeviceModel.hpp"
 #include "okay/Input/Input.hpp"
 #include "okay/Input/PadProfiles.hpp"
+#include "okay/Input/PadRemap.hpp"
 #include "okay/Input/PadSlots.hpp"
 #include "okay/Platform/Platform.hpp"
 #include <cmath>
@@ -125,7 +126,17 @@ inline void FeedPadAt(int player, platform::Gamepad* pad, std::vector<char>* key
         if (pad->Button(GamepadButton::Guide)) mask |= 1u << Input::PadGuide;
     }
     // Processed first so the keyboard stand-in keys follow the dead zone too.
-    Input::FeedGamepadRaw(player, left, right, lt, rt, mask, pad != nullptr);
+    if (const PadRemapEntry* remap = pad ? PadRemaps::For(player) : nullptr) {
+        // A remapping profile block is for this controller (okay/Input/PadRemap.hpp): its button moves, inversions and
+        // its own dead zones, curves and sensitivity, before Input and the actions see anything.
+        PadRawFrame raw; raw.left = left; raw.right = right; raw.lt = lt; raw.rt = rt; raw.mask = mask;
+        const PadFedFrame fed = ProcessRemapped(*remap, Input::GamepadSettings(player), raw);
+        Input::FeedGamepadAt(player, fed.left, fed.mask);
+        Input::FeedGamepadExtraAt(player, fed.right, fed.lt, fed.rt, true);
+        mask = fed.mask;   // the keyboard stand-in keys below follow the remapped d-pad and A
+    } else {
+        Input::FeedGamepadRaw(player, left, right, lt, rt, mask, pad != nullptr);
+    }
     if (pad && keys) {
         const Vec2 l = Input::GamepadAxis(player);
         if (l.x > 0.4f  || (mask & (1u << Input::PadRight))) keys->push_back('d');

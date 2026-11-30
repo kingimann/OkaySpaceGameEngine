@@ -281,16 +281,18 @@ std::string OkayApiAreaSummary(const std::string& area, ApiCase c) {
     return "Okay." + area + ": " + fns;
 }
 
+std::string NearestApiName(const std::string& word, const std::vector<std::string>& names) {
+    std::string best;
+    int bestD = 3;
+    for (const std::string& n : names) {
+        const int d = script::checker_detail::EditDistance(word, n);
+        if (d < bestD) { bestD = d; best = n; }
+    }
+    return best;
+}
+
 std::string OkayApiUnknownName(const std::string& first, const std::string& second, ApiCase c, bool& onSecond) {
-    auto nearest = [](const std::string& w, const std::vector<std::string>& names) {
-        std::string best;
-        int bestD = 3;
-        for (const std::string& n : names) {
-            const int d = script::checker_detail::EditDistance(w, n);
-            if (d < bestD) { bestD = d; best = n; }
-        }
-        return best;
-    };
+    const auto& nearest = NearestApiName;
     std::vector<std::string> areas;
     for (const ScriptApiEntry* e : OkayApiEntries())
         if (e->area != "Okay" && std::find(areas.begin(), areas.end(), e->area) == areas.end()) areas.push_back(e->area);

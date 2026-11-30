@@ -1094,17 +1094,8 @@ std::vector<std::string> JavaScriptVM::CompletionMembers(const std::string& rece
 
 std::vector<ScriptDiagnostic> JavaScriptVM::Lint(const std::string& source) {
     std::vector<ScriptDiagnostic> out;
-    const std::set<std::string> areas = AreaNames();
     std::vector<LintTok> t = LintTokens(source);
-    auto nearest = [](const std::string& w, const std::vector<std::string>& names) {
-        std::string best;
-        int bestD = 3;
-        for (const std::string& n : names) {
-            const int d = script::checker_detail::EditDistance(w, n);
-            if (d < bestD) { bestD = d; best = n; }
-        }
-        return best;
-    };
+    const auto& nearest = NearestApiName;
     // Okay.<Area>.<name> and Okay.<name>: a name the API does not have
     for (std::size_t i = 0; i + 2 < t.size(); ++i) {
         if (t[i].text != "Okay" || t[i + 1].text != "." || (i > 0 && t[i - 1].text == ".")) continue;

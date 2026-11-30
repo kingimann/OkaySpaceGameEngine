@@ -73,6 +73,8 @@ std::vector<ScriptDiagnostic> FindRemovedApiUses(const std::string& source, cons
 const char* OkayApiKindWord(ScriptApiType t, const char* listWord);
 /// "Okay.<area>: fn, fn, ..." in the language's case (the hover text of an area's name).
 std::string OkayApiAreaSummary(const std::string& area, ApiCase c);
+/// The name in `names` closest to `word` (at most 2 letters different), or "" (for "did you mean").
+std::string NearestApiName(const std::string& word, const std::vector<std::string>& names);
 /// The Script Editor's check of a name after `Okay.`: `first` is the word after `Okay.`, `second` the word after
 /// `Okay.<first>.` (empty when there is none). Gives "" for a real name, else the message ("'Okay.Transform.move_bye' is
 /// not part of the OkayEngine API; did you mean 'Okay.Transform.move_by'?"); `onSecond` says which word is wrong.

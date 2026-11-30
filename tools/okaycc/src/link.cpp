@@ -1,6 +1,8 @@
 #include "link.hpp"
 
 #include <cstdint>
+#include <cstdlib>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -288,6 +290,16 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
         out = it->second;
         return true;
     };
+    // OKAYLD_MAP=file writes "address name" for every named symbol with a section (a link map for a debugger;
+    // the executable itself has no symbol table).
+    if (const char* mapPath = std::getenv("OKAYLD_MAP")) {
+        std::ofstream map(mapPath);
+        if (needStart) map << std::hex << startVa << " _start\n";
+        for (const Obj& o : objs)
+            for (const Sym& s : o.syms)
+                if (s.shndx != 0 && !s.name.empty() && secVa(o, s.shndx) != 0)
+                    map << std::hex << secVa(o, s.shndx) + s.value << ' ' << s.name << '\n';
+    }
     std::vector<unsigned char> image(static_cast<std::size_t>(va - (kBase + kLoad)), 0);
     auto place = [&](std::uint64_t at, const std::vector<unsigned char>& bytes) {
         if (bytes.empty()) return;

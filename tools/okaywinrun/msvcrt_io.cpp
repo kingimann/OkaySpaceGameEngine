@@ -229,20 +229,22 @@ int64_t SeekFd(int fd, int64_t offset, int origin) {
     return r;
 }
 int64_t MSABI LseekI64(int fd, int64_t offset, int origin) { return SeekFd(fd, offset, origin); }
-long MSABI Lseek(int fd, long offset, int origin) {
+// Microsoft's long is 32 bits (Linux x86-64's is 64): every long parameter and result here is int32_t, or a negative
+// offset would arrive as a large positive one.
+int32_t MSABI Lseek(int fd, int32_t offset, int origin) {
     const int64_t r = SeekFd(fd, offset, origin);
     if (r > INT_MAX) { Errno() = kEINVAL; return -1; }
-    return static_cast<long>(r);
+    return static_cast<int32_t>(r);
 }
 int64_t MSABI TellI64(int fd) { return SeekFd(fd, 0, 1); }
-long MSABI Tell(int fd) { return Lseek(fd, 0, 1); }
+int32_t MSABI Tell(int fd) { return Lseek(fd, 0, 1); }
 
 int64_t MSABI FileLengthI64(int fd) {
     struct stat st;
     if (BadFd(fd)) return -1;
     return fstat(fd, &st) == 0 ? st.st_size : FailFromLinux();
 }
-long MSABI FileLength(int fd) { return static_cast<long>(FileLengthI64(fd)); }
+int32_t MSABI FileLength(int fd) { return static_cast<int32_t>(FileLengthI64(fd)); }
 
 int MSABI Eof(int fd) {
     if (BadFd(fd)) return -1;
@@ -262,7 +264,7 @@ int MSABI ChsizeS(int fd, int64_t size) {
     if (size < 0) return Errno() = kEINVAL;
     return ftruncate(fd, size) == 0 ? 0 : (FailFromLinux(), Errno());
 }
-int MSABI Chsize(int fd, long size) { return ChsizeS(fd, size) == 0 ? 0 : -1; }
+int MSABI Chsize(int fd, int32_t size) { return ChsizeS(fd, size) == 0 ? 0 : -1; }
 
 int MSABI Dup(int fd) {
     if (BadFd(fd)) return -1;

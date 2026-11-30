@@ -6,6 +6,7 @@
 #include "okay/Platform/NativeFetch.hpp"     // the HTTP seam: FetchToFile, HeadDump
 #include "FileLock.hpp"                      // shared/: the lock the two programs' queue files are written under
 #include "NotificationFeed.hpp"              // shared/: okay::feed::Feed::Esc / Unesc (the tab-split line escapes)
+#include "okay/Core/StringUtil.hpp"          // okay::str::SplitExact
 
 #include <algorithm>
 #include <cctype>
@@ -157,7 +158,7 @@ namespace {
 // The fields are escaped as the notification feed's file is (\\ \t \n): one way to write a tab-split line.
 std::string Esc(const std::string& v) { return okay::feed::Feed::Esc(v); }
 std::string Unesc(const std::string& v) { return okay::feed::Feed::Unesc(v); }
-std::vector<std::string> Fields(const std::string& line) { return okay::feed::Feed::SplitTabs(line); }
+std::vector<std::string> Fields(const std::string& line) { return okay::str::SplitExact(line, '\t'); }
 std::string StateLine(const View& v, bool handOver) {
     Status st = v.status;
     long long got = v.received;

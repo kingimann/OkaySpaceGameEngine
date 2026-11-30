@@ -19,6 +19,10 @@ InstallDir "$LOCALAPPDATA\OkaySpace"
 InstallDirRegKey HKCU "Software\OkaySpace" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+; The programs share most of their engine code but are 60-90 MB each: an 8 MB window (the default) cannot reach
+; the copy in the previous program, so the installer passed 100 MB (the storage limit) once OkayConsole.exe was added.
+; A 128 MB window finds it. Unpacking needs that much memory once, which any PC that runs the editor has.
+SetCompressorDictSize 128
 BrandingText "OkaySpace ${VERSION}"
 
 Var IsUpdate                 ; 1 when an existing OkaySpace install was found

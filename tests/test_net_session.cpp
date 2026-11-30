@@ -92,7 +92,7 @@ struct Peer {
             "node 1 OnHostMigrated\nnode 2 AddVar migrated\nnode 3 Const 1\ndata 2 0 3 0\nexec 1 0 2\nentry OnHostMigrated 1\n", &err));
         logic->AddComponent<ScriptComponent>("okayscript")->LoadSource(
             "var moved = -1; var shown = 0;\n"
-            "function start() { }\n"
+            "function on_start() { }\n"
             "function show() { net.show_stats(true); shown = 1; }\n"
             "function on_host_migrated(prev) { moved = prev; }\n");
         nm->OnHostMigrated([this](std::uint32_t prev) { migratedArgs.push_back(prev); });

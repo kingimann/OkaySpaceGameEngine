@@ -34,7 +34,7 @@ int main() {
         "function on_application_pause(p) { if (p) { paused = paused + 1 } else { resumes = resumes + 1 } }\n"
         "function on_low_memory() { low = low + 1 }\n"
         "function on_device_button(name) { button = name }\n"
-        "function update() {\n"
+        "function on_update() {\n"
         "  battery = battery_level()\n"
         "  net = network_reachability()\n"
         "  lat = location_latitude()\n"

@@ -4,12 +4,11 @@
 namespace okay {
 
 /// The script a new, empty script file starts with, (OkayScript for every language name): the two
-/// functions every script wants, empty, with a line saying when each runs. The
-/// same shape as an empty component script in a C#-style engine. It lives here (not in the editor)
+/// functions every script wants, empty, with a line saying when each runs. It lives here (not in the editor)
 /// so a test can load it into the real script engine.
 ///
 /// OkayScript has no class or base type: the file's fields and functions ARE the
-/// component, and the engine calls Start and Update by name.
+/// component, and the engine calls on_start and on_update by name.
 inline const char* StarterScriptSource(const std::string& lang) {
     // Lua (our own interpreter, okay::lua): a chunk returning a table; its fields are
     // the Inspector settings and the engine calls Start and Update(dt) by name.
@@ -60,13 +59,14 @@ inline const char* StarterScriptSource(const std::string& lang) {
                "    {\n"
                "    }\n"
                "}\n";
+    // OkayScript: the OkayEngine hooks (docs/scripting/okay_api.md).
     return "// Runs once, before the first frame.\n"
-           "void Start()\n"
+           "function on_start()\n"
            "{\n"
            "}\n"
            "\n"
-           "// Runs every frame.\n"
-           "void Update()\n"
+           "// Runs every frame; dt is the seconds since the last frame.\n"
+           "function on_update(dt)\n"
            "{\n"
            "}\n";
 }

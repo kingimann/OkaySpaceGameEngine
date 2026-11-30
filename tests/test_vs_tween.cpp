@@ -240,7 +240,7 @@ int main() {
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
             "var a = 0; var b = 0; var c = 0; var d = 0; var e = 0; var f = 0;\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "  a = ease_curve(0.5, \"InQuad\");\n"
             "  b = ease_curve(0.3, \"steps(4)\");\n"
             "  c = ease_curve(0.5, \"cubic-bezier(0.4, 0, 0.2, 1)\");\n"

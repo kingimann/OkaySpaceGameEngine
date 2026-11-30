@@ -28,7 +28,7 @@ int main() {
         auto* st = orc->AddComponent<Stats>(); st->defense = 0;
         auto* sc = Load(hero,
             "var a = 0\nvar b = 0\nvar c = 0\nvar d = 1\nvar lv = 0\nvar dead0 = 1\nvar dead1 = 0\n"
-            "func start() {\n"
+            "func on_start() {\n"
             "  hurt(\"Orc\", 30)\n a = get_hp(\"Orc\")\n"
             "  heal(\"Orc\", 10)\n b = get_hp(\"Orc\")\n"
             "  c = get_max_hp(\"Orc\")\n"
@@ -61,7 +61,7 @@ int main() {
         g1->transform->SetParent(ship->transform, true); g2->transform->SetParent(ship->transform, true);
         auto* sc = Load(hero,
             "var n = 0\nvar c0 = \"\"\nvar c1 = \"\"\nvar c2 = \"x\"\nvar p = \"\"\nvar p0 = \"x\"\n"
-            "func start() {\n n = child_count(\"Ship\")\n c0 = get_child(\"Ship\", 0)\n c1 = get_child(\"Ship\", 1)\n"
+            "func on_start() {\n n = child_count(\"Ship\")\n c0 = get_child(\"Ship\", 0)\n c1 = get_child(\"Ship\", 1)\n"
             " c2 = get_child(\"Ship\", 2)\n p = parent_of(\"Gun2\")\n p0 = parent_of(\"Ship\")\n}\n");
         CHECK(sc != nullptr);
         if (sc) {
@@ -78,7 +78,7 @@ int main() {
         Scene s; auto* hero = s.CreateGameObject("Hero"); auto* lamp = s.CreateGameObject("Lamp");
         auto* l = lamp->AddComponent<Light>();
         auto* sc = Load(hero,
-            "func start() {\n set_light_intensity(\"Lamp\", 2.5)\n set_light_range(\"Lamp\", 33)\n"
+            "func on_start() {\n set_light_intensity(\"Lamp\", 2.5)\n set_light_range(\"Lamp\", 33)\n"
             " set_light_angle(\"Lamp\", 60)\n set_light_color(\"Lamp\", 1, 0.5, 0.25)\n}\n");
         CHECK(sc != nullptr);
         if (sc) {
@@ -93,10 +93,10 @@ int main() {
         auto* sc = Load(hero,
             "using System.Collections;\npublic class P : Component {\n"
             "  bool gate; bool wdone; bool udone; bool early; bool wgate; int frames;\n"
-            "  IEnumerator U() { yield return new WaitUntil(() => gate); udone = true; }\n"
-            "  IEnumerator W() { yield return new WaitWhile(() => !wgate); wdone = true; }\n"
-            "  void Start() { StartCoroutine(U()); StartCoroutine(W()); }\n"
-            "  void Update() { frames++; if (frames == 5) { early = udone || wdone; gate = true; wgate = true; } }\n"
+            "  void U() { yield return wait_until(() => gate); udone = true; }\n"
+            "  void W() { yield return wait_while(() => !wgate); wdone = true; }\n"
+            "  void on_start() { start_routine(U()); start_routine(W()); }\n"
+            "  void on_update() { frames++; if (frames == 5) { early = udone || wdone; gate = true; wgate = true; } }\n"
             "}\n");
         CHECK(sc != nullptr);
         if (sc) {

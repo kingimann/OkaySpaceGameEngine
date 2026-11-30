@@ -10,6 +10,10 @@ namespace okay::mobile::detail {
 void AddMobileScriptApi(std::vector<ScriptApiEntry>& out);   // engine/src/Platform/MobileScriptApi.cpp: Device.Vibrate, permissions, orientation ...
 }
 
+namespace okay::okayapi {
+void RegisterOkayApi(std::vector<ScriptApiEntry>& out);   // OkayApiGenerated.cpp: the OkayEngine script API (scripts/okay_api.json)
+}
+
 namespace okay {
 
 namespace {
@@ -19,6 +23,7 @@ std::vector<ScriptApiEntry>& Table() {
         std::vector<ScriptApiEntry> v;
         detail::RegisterCoreScriptApis(v);
         mobile::detail::AddMobileScriptApi(v);   // the Mobile system's calls (okay/Platform/Mobile.hpp)
+        okayapi::RegisterOkayApi(v);             // Okay.* (docs/scripting/okay_api.md)
         return v;
     }();
     return t;
@@ -31,6 +36,9 @@ vs::VsValue Empty(const ScriptApiEntry& e) {
         case ScriptApiType::Bool:    return e.boolAsNumber ? vs::VsValue(0.0f) : vs::VsValue(false);
         case ScriptApiType::String:  return vs::VsValue(std::string());
         case ScriptApiType::Vector3: return vs::VsValue(Vec3::Zero);
+        case ScriptApiType::Object:
+        case ScriptApiType::Any:     return vs::VsValue();
+        case ScriptApiType::List:    return vs::VsValue::MakeArray();
         default:                     return vs::VsValue(0.0f);
     }
 }
@@ -45,7 +53,8 @@ vs::VsValue As(ScriptApiType t, const vs::VsValue& v) {
         case ScriptApiType::Float:   return vs::VsValue(v.AsFloat());
         case ScriptApiType::String:  return vs::VsValue(v.AsString());
         case ScriptApiType::Vector3: return vs::VsValue(v.AsVec3());
-        default:                     return v;
+        case ScriptApiType::List:    return v.IsArray() ? v : vs::VsValue::MakeArray();
+        default:                     return v;   // Object, Any: as passed
     }
 }
 

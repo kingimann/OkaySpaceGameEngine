@@ -58,7 +58,7 @@ gameobject 7 "Demo"
   active 1
   parent 3
   transform 0 0 0 0 0 0 1 1 1 1
-  script "okayscript" "function start() {
+  script "okayscript" "function on_start() {
   start_quest(\"wolves\");
   run_action(\"array_push scores 120 ; array_push scores 85 ; array_push scores 40\");
 }

@@ -20,7 +20,7 @@ int main() {
         Scene s("D"); s.physicsEnabled = false;
         GameObject* go = s.CreateGameObject("Logic");
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  print(\"hello\", 42);\n"
             "  log_warn(\"careful\");\n"
             "  watch(\"hp\", 7);\n"
@@ -54,7 +54,7 @@ int main() {
             "var e = snap(7.3, 0.5);\n"          // 7.5
             "var f = max3(2, 9, 4);\n"           // 9
             "var g = str_repeat(\"ab\", 3);\n"   // "ababab"
-            "function start() {}\n");
+            "function on_start() {}\n");
         s.Start();
         auto* vm = sc->VM();
         CHECK_NEAR(vm->GetGlobal("a").AsFloat(), 3.0f, 1e-4f);
@@ -75,7 +75,7 @@ int main() {
             "var s = to_string(123);\n"     // alias of to_str
             "var n = num(\"4.5\");\n"        // alias of to_num
             "var d = distance(0, 0, 3, 4);\n" // alias of dist -> 5
-            "function start() {}\n");
+            "function on_start() {}\n");
         s.Start();
         auto* vm = sc->VM();
         CHECK(vm->GetGlobal("s").AsString() == "123");

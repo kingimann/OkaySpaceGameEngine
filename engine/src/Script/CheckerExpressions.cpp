@@ -326,6 +326,12 @@ int Checker::Receiver(Expr& obj, int& typeId) {
         int ti = api_.Find(obj.name);
         if (ti >= 0) { obj.bind = Bind::StaticType; obj.slot = ti; obj.isStaticRecv = true; typeId = ti; return 1; }
     }
+    // Okay.Transform, Okay.Physics ...: an area of the OkayEngine script API is a static type named "Okay.<Area>".
+    if (obj.kind == EK::Member && obj.object && obj.object->kind == EK::Name && obj.object->name == "Okay" &&
+        !FindLocal("Okay") && FieldIndex("Okay") < 0) {
+        int ti = api_.Find("Okay." + obj.name);
+        if (ti >= 0) { obj.bind = Bind::StaticType; obj.slot = ti; obj.isStaticRecv = true; typeId = ti; return 1; }
+    }
     CheckExpr(obj);
     if (obj.type.kind == TK::Error) return -1;
     return 0;

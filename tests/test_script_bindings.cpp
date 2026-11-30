@@ -116,7 +116,7 @@ int main() {
               "function t_trauma() { return GetComponent(\"Camera\").ShakeTrauma(); }\n"
               "function t_defaults() { var c = GetComponent(\"Camera\"); c.Shake(); return c.ShakeTrauma(); }\n"
               "function t_invMass() { var rb = GetComponent(\"Rigidbody\"); rb.mass = 4; return rb.InvMass(); }\n"
-              "function t_otherLight() { return GameObject.Find(\"Other\").GetComponent(\"Light\").intensity; }\n"
+              "function t_otherLight() { return Okay.Objects.find(\"Other\").GetComponent(\"Light\").intensity; }\n"
               "function t_rbProp() { var rb = GetComponent(\"Rigidbody\"); rb.continuousCollision = true; return rb.continuousCollision; }\n");
         CHECK(r.loaded);
         CHECK_NEAR(r.Run("t_defaults").AsFloat(), 0.5f, 1e-5f);   // Shake(strength = 0.5): the C++ default filled in
@@ -167,7 +167,7 @@ int main() {
     // ---- Destroyed objects and removed components read as null ----
     {
         Rig r("var h = null;\n"
-              "function t_grab() { h = GameObject.Find(\"Other\").GetComponent(\"Light\"); return h.intensity; }\n"
+              "function t_grab() { h = Okay.Objects.find(\"Other\").GetComponent(\"Light\"); return h.intensity; }\n"
               "function t_isNull() { return h == null; }\n"
               "function t_truthy() { if (h) { return 1; } return 0; }\n"
               "function t_useIt() { return h.intensity; }\n"

@@ -153,3 +153,20 @@ The test fails if one detection takes over 2 seconds.
 - Linux video memory for NVIDIA and Intel drivers (sysfs does not say); GPU names on Linux are PCI ids plus the driver.
 - The OpenGL version is only known once a context runs (the "OpenGL library" line says the DLL exists).
 - macOS: parked (rule 14).
+
+## Phones and tablets
+
+Added 2026-11-30 for the Mobile system (feature map 37.10). `Snapshot::device` (form, maker, model, screen, density,
+notch, GPU class, Android API level) and `Snapshot::power` (heat, low power mode) are filled by a platform's probe
+(`hw::SetPlatformProbe`, run at the end of every `Detect`); a desktop leaves them at Desktop / unknown. `SetPower` keeps
+`Current().power` up to date. Battery level and charging stay in `okay::device::Status`.
+
+**GPU class** (`GpuClassFromName`, our own reading of the GPU families, not a benchmark): Adreno 640 and up, Adreno
+7xx/8xx, Mali-G7x / G7xx / G9xx, Immortalis, Xclipse and Apple GPUs are High; Adreno 600-639 and Mali-G5x / G6x /
+G5xx / G6xx are Mid; other Adreno, Mali and PowerVR are Low; any other name is Unknown.
+
+**The phone rule** (`PickMobileProfile`; `PickProfile` uses it when the form is Phone or Tablet, since the PC thresholds
+would put every phone at Low): the software renderer, under 3 GB of memory (2.75 GiB, what a "3 GB" phone reports),
+fewer than 4 cores or a Low GPU class: Low. A High GPU class with at least 6 GB (5.5 GiB) and 6 cores: High. Otherwise
+Medium. Heat does not change the tier; the battery rule (`okay/Platform/MobilePower.hpp`) lowers the quality while hot.
+

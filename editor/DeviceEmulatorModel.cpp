@@ -1015,4 +1015,87 @@ std::string RecordingName(const std::string& device, int y, int mo, int d, int h
     return n;
 }
 
+// ---- the shared Mobile layer --------------------------------------------------------------------------------------------------
+bool RotateAllowed(const DeviceSpec& d, Orientation o, std::uint32_t allowedMask) {
+    if (o == Orientation::PortraitUpsideDown && !d.upsideDown) return false;
+    return (allowedMask & okay::mobile::OrientationBit(ToMobile(o))) != 0;
+}
+
+std::vector<okay::platform::EventType> PlatformEventsFor(const AppEvent& e) {
+    using ET = okay::platform::EventType;
+    switch (e.kind) {
+        case AppEvent::Kind::Pause: return {ET::AppWillSuspend, ET::AppSuspended};
+        case AppEvent::Kind::Resume: return {ET::AppWillResume, ET::AppResumed};
+        case AppEvent::Kind::LowMemory: return {ET::AppLowMemory};
+        default: return {};
+    }
+}
+
+void FillHardware(const DeviceSpec& d, okay::hw::Snapshot& s) {
+    namespace hw = okay::hw;
+    s.device = hw::DeviceInfo{};
+    s.device.form = d.form == Form::Tablet ? hw::FormFactor::Tablet : hw::FormFactor::Phone;
+    s.device.manufacturer = d.platform == Platform::Ios ? "Apple" : "";
+    s.device.model = d.name;
+    s.device.screenW = d.width; s.device.screenH = d.height; s.device.screenDpi = d.ppi;
+    s.device.notch = d.cutout == Cutout::Notch || d.cutout == Cutout::Island || d.cutout == Cutout::PunchHole;
+    s.device.gpuClass = d.tier == Tier::High ? hw::GpuClass::High : d.tier == Tier::Mid ? hw::GpuClass::Mid : hw::GpuClass::Low;
+    s.cpu.logicalThreads = d.tier == Tier::Low ? 4 : 8;
+    s.cpu.physicalCores = s.cpu.logicalThreads;
+    s.memory.totalBytes = (std::uint64_t)std::max(0, d.ramMB) * 1024ull * 1024ull;
+    s.memory.availableBytes = s.memory.totalBytes / 2;
+    s.os.family = d.platform == Platform::Ios ? "iOS" : "Android";
+    s.renderer = hw::RendererInfo{};   // a phone's GPU renderer, not the editor's
+}
+
+PermissionPrompt MakePermissionPrompt(Platform p, okay::mobile::Permission perm, const std::string& gameName, const std::string& usage) {
+    using P = okay::mobile::Permission;
+    const std::string game = gameName.empty() ? std::string("the game") : gameName;
+    PermissionPrompt out;
+    if (p == Platform::Ios) {
+        const char* what = "";
+        switch (perm) {
+            case P::Camera: what = "access the camera"; break;
+            case P::Microphone: what = "access the microphone"; break;
+            case P::Location: what = "use your location"; break;
+            case P::Notifications: what = "send you notifications"; break;
+            case P::Photos: what = "access your photos"; break;
+            case P::Motion: what = "access your motion and fitness activity"; break;
+            case P::Bluetooth: what = "use Bluetooth"; break;
+            default: what = "do this"; break;
+        }
+        out.title = "\"" + game + "\" would like to " + what;
+        out.body = usage.empty() ? std::string("(The project has no usage text for this permission: iOS would end the app here.)") : usage;
+        out.allow = perm == P::Location ? "Allow While Using App" : "Allow";
+        out.deny = "Don't Allow";
+    } else {
+        const char* what = "";
+        switch (perm) {
+            case P::Camera: what = "take pictures and record video"; break;
+            case P::Microphone: what = "record audio"; break;
+            case P::Location: what = "access this device's location"; break;
+            case P::Notifications: what = "send you notifications"; break;
+            case P::Photos: what = "access photos and videos on this device"; break;
+            case P::Motion: what = "access your physical activity"; break;
+            case P::Bluetooth: what = "find, connect to and see the position of nearby devices"; break;
+            default: what = "do this"; break;
+        }
+        out.title = "Allow " + game + " to " + what + "?";
+        out.body.clear();
+        out.allow = (perm == P::Location || perm == P::Camera || perm == P::Microphone) ? "While using the app" : "Allow";
+        out.deny = "Don't allow";
+    }
+    return out;
+}
+
+float VibrationShake(double start, double seconds, float strength, double now) {
+    if (!(seconds > 0.0) || now < start || now >= start + seconds) return 0.0f;
+    const double t = now - start;
+    const double fade = 1.0 - t / seconds;
+    const float s = std::isfinite(strength) ? std::clamp(strength, 0.0f, 1.0f) : 1.0f;
+    return (float)(4.0 * s * fade * std::sin(t * 2.0 * 3.14159265358979 * 30.0));
+}
+
+const char* ThermalLabel(okay::hw::ThermalState t) { return okay::hw::ThermalStateName(t); }
+
 } // namespace okay::devemu

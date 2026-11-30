@@ -133,6 +133,8 @@ then this file gets updated. Keep this file short and true.
     - **The pipeline stays fast.** A slow path to a test build or a release is a bug to fix first (the sharded test job
       takes about 30 minutes). Do not merge to main while a release's full run is going: each push cancels the run.
     - **Say the time** in plain words, and only times that are real.
+    - **Claude 2 and Claude 3 never start a release, only test builds** (owner, 2026-11-30: "he wont do any releases
+      anymore only test builds"). Only the coordinator dispatches `release.yml`, and only when the owner says "release".
     - Rules 6, 12 and 13 still hold: never merge or publish anything red, never re-run an existing version, always
       check the checksums.
 12. **Never re-run the release workflow for a version that already exists.** It rebuilds the programs and changes
@@ -141,8 +143,10 @@ then this file gets updated. Keep this file short and true.
     having a SHA-256 for `OkaySpace.exe`, `OkayEngine.exe` and `OkaySpacePlayer.exe`. If the workflow publish
     fails, publish with the local script (`scripts/publish-supabase.sh`) and tell the owner the secret is wrong.
     A release without checksums must not become "latest" (players get "no checksum" update errors).
-14. Windows only for now. **Linux and macOS builds are parked** until the owner says otherwise. Windows code
-    signing and Apple signing and notarization are the owner's, later.
+14. Windows first. **Linux and macOS builds are parked** until the owner says otherwise. **Android and iOS are allowed
+    for the mobile work** (owner, 2026-11-30, rule 24e): Android games built with the official SDK and NDK, and iOS
+    features usable from the engine and scripts (iOS is not compiled or exported by us). Windows code signing and Apple
+    signing and notarization are the owner's, later.
 
 ## Security and secrets
 
@@ -321,6 +325,17 @@ then this file gets updated. Keep this file short and true.
     `tools/okayms/include/`. Their interface facts (method names and order, interface IDs, structure layouts, constants)
     must match Microsoft's for programs to work; they are taken from Microsoft's public documentation pages, never by
     opening or copying the SDK's header files, and recorded in `docs/status/THIRD_PARTY.md`. Rule 19a holds otherwise.
+24e. **Exception: the official Android and Apple developer tools for mobile games (owner 2026-11-30: native Android and
+    iOS game development; "i dont want ios to be compiled, i want to be able to add ios features into the engine", "no i
+    dont want to export").** The official Android SDK, NDK and command-line tools, and Apple's official SDK and frameworks,
+    may be used as build tools and APIs that the developer installs; nothing from them is copied into the repository or
+    redistributed, and no unofficial copy of Apple's SDK is used. Code that needs them sits behind CMake options that are
+    OFF by default (Android in `platform/android/`, iOS in `platform/ios/`); the shared, SDK-free part is the Mobile
+    system (`engine/include/okay/Platform/Mobile*.hpp`), on in every build. iOS is not compiled or exported by us: its
+    features are written so the engine and scripts can use them, and the editor's device simulator stands in for a phone.
+    Signing passwords are never stored in a project; they come from environment variables or the OS credential store
+    at build time (rule 15). Say "unverified" for anything not run on a real device. Rule 19a still holds for everything
+    else.
 25. **Claude 2 and Claude 3 report their usage.** With each result each of them posts `Usage: about N% left` on issue #422, and
     `HANDOFF SOON` at about 20% and `HANDOFF NOW` at about 5%, naming its branches and what is unfinished, so the
     coordinator can take its branches over. Each pushes only its own lane's branches (`claude2/*` or `claude3/*`), and starts a

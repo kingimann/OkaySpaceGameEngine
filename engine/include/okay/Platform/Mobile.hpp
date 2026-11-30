@@ -213,8 +213,8 @@ bool ShareText(const std::string& text, const std::string& subject = std::string
 /// get the posted events through DispatchDeviceEvents. True when the event was one of these.
 bool OnPlatformEvent(const platform::Event& e);
 
-/// Everything back to the start (tests; the simulator's Play stopped): the desktop services' logs, the allow-list, rationale texts,
+/// Everything back to the start (a new Play in the simulator, tests): the desktop services' logs, the allow-list, rationale texts,
 /// permission results, keep-screen-on. Does not touch device::Status (device::Reset does).
-void ResetForTests();
+void ResetSession();
 
 } // namespace okay::mobile

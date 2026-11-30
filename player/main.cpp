@@ -79,6 +79,11 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include "okay/Platform/Lifecycle.hpp"       // the app lifecycle events: pause, save on suspend, resume
+#include "okay/Platform/Mobile.hpp"          // the lifecycle and screen events into DeviceStatus and the scripts
+#include "okay/Platform/MobilePower.hpp"     // battery saving on a phone or tablet
+#include "okay/Platform/MobileSettings.hpp"  // the mobile_* lines of game.okayconfig
+#include "okay/Scene/SceneDeviceEvents.hpp"  // on_application_pause, on_low_memory, on_permission_result to the scripts
 #include "WebPlayer.hpp"   // platform/web: the IndexedDB save folder and the prefs write timing (the page side is okay_web.js)
 // The page (platform/web/okay_web.js) calls this when it is hidden or closed: write the prefs now, then it stores the saves.
 static std::function<void()> g_webFlush;
@@ -1375,6 +1380,7 @@ int main(int argc, char** argv) {
         bool smoothPhysics = true;
         bool sawPhysics = false;
         okay::buildpipe::ExtraConfig extra;   // Build Settings > Game (docs/editor/build_settings_upgrade.md)
+        okay::mobile::Settings mobile;        // Project Settings > Mobile: orientations, safe area, battery, tiers (okay/Platform/MobileSettings.hpp)
     } cfg;
     {
         // Read the whole config and transparently decode it if it was obfuscated at
@@ -1451,6 +1457,7 @@ int main(int argc, char** argv) {
                 cfg.smoothPhysics = std::atoi(v.c_str()) != 0;
                 cfg.sawPhysics = true;
             }
+            else if (k.compare(0, 7, "mobile_") == 0) okay::mobile::ApplySettingLine(cfg.mobile, k, v);   // a mobile build's settings
             else okay::buildpipe::ApplyExtraKey(cfg.extra, k, v);   // time_scale, music_volume, log_level, env ...
         }
     }
@@ -1462,6 +1469,7 @@ int main(int argc, char** argv) {
         ::setenv(kv.first.c_str(), kv.second.c_str(), 1);
 #endif
     }
+    okay::mobile::ApplyAtStart(cfg.mobile);   // the orientation allow-list, the permission texts, the safe-area mode (a desktop: no effect)
     // Where the game WRITES saves: a per-user, writable
     // app folder when enabled — so saving works even from a read-only install (e.g.
     // Program Files) and two games never clash. Falls back to beside-the-exe.
@@ -2158,6 +2166,11 @@ int main(int argc, char** argv) {
         acLog("[anti-cheat] detectors: " + acScanner->Available() + "; rule pack version " + std::to_string(acRules->Version()) +
               (acRules->Version() ? "" : " (built-in rules only)"));
     }
+    // The app lifecycle (okay/Platform/Lifecycle.hpp): a phone's or the Xbox app's backend sends AppWillSuspend / AppSuspended /
+    // AppResumed / AppLowMemory; the desktop backends never do, so a desktop game is unchanged.
+    okay::platform::AppRunState appRun;
+    double lastInputAt = 0.0;          // the battery rule's idle clock (seconds, PerfCounter time)
+    int mobileQuality = -1;            // the quality level the battery rule set for this run (-1 = none yet)
     auto frame = [&]() {
         std::uint64_t fStart = okay::platform::PerfCounter();
         Input::ClearTypedText();                 // collect this frame's typed chars
@@ -2172,6 +2185,15 @@ int main(int argc, char** argv) {
             // The wheel as the OS user set it up (natural scrolling flips it), as SDL reported it.
             const float osWheelY = e.wheelFlipped ? -e.wheelY : e.wheelY;
             if (e.type == ET::Quit) running = false;
+            okay::mobile::OnPlatformEvent(e);   // lifecycle and screen events into DeviceStatus and the scripts' events
+            {
+                const okay::platform::AppRunState::Actions act = appRun.OnEvent(e.type);
+                if (act.pauseChanged && audioDev) audioDev->Pause(appRun.Paused());   // no sound while covered or in the background
+                if (act.saveNow) { Prefs::Save(prefsPath); pb->Log("App suspended: settings saved"); }
+                if (act.resetFrameClock) okay::platform::Log("App resumed");
+            }
+            if (e.type == ET::KeyDown || e.type == ET::MouseButtonDown || e.type == ET::FingerDown || e.type == ET::MouseWheel)
+                lastInputAt = (double)okay::platform::PerfCounter() / (double)okay::platform::PerfFrequency();
             if (consoleAllowed && keyDown && !e.repeat && e.key == PK::Grave) { consoleOpen = !consoleOpen; continue; }
             if (consoleOpen) {   // the console owns the keyboard while open
                 if (e.type == ET::TextInput) consoleLine.Type(e.text);
@@ -2255,6 +2277,8 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        // In the background (AppSuspended) there may be no surface to draw on: draw nothing and sleep until the app is back.
+        if (!appRun.ShouldRender()) { okay::platform::DelayMs(50); return; }
 
 #if !defined(__EMSCRIPTEN__)
         pumpPresence();
@@ -2441,7 +2465,11 @@ int main(int argc, char** argv) {
         // Focus behaviour: optionally pause the sim and/or mute audio
         // when the window isn't focused.
         AudioMixer::focusMuted = cfg.muteOnFocusLoss && !windowFocused;
-        const bool tick = windowFocused || cfg.runInBackground;
+        const bool tick = (windowFocused || cfg.runInBackground) && !appRun.Paused();   // a suspended app's game time stops
+        {   // the device's events (pause, low memory, a permission's answer) to the scripts
+            std::vector<okay::device::Event> devEvents = okay::device::TakeEvents();
+            if (!devEvents.empty()) okay::DispatchDeviceEvents(scene, devEvents);
+        }
 
         // --- Built-in Builder Mode (an engine feature, not a component to add): F2
         // toggles in-game modeling on the main camera's player. Left-click places the
@@ -3162,8 +3190,22 @@ int main(int argc, char** argv) {
         // Optional frame-rate cap: sleep the remainder of the frame budget. Not in the browser: there a wait would
         // spin the page's only thread, so the cap is given to the browser's own frame loop below.
 #ifndef __EMSCRIPTEN__
-        if (cfg.fpsCap > 0) {
-            double budget = 1.0 / cfg.fpsCap;
+        int fpsCap = cfg.fpsCap;
+        if (okay::hw::IsMobile(okay::hw::Current().device.form)) {
+            // A phone or tablet: the battery rule (okay/Platform/MobilePower.hpp) picks the cap and the quality.
+            okay::mobile::PowerInputs pin;
+            pin.batteryLevel = okay::mobile::BatteryLevel();
+            pin.charging = okay::mobile::Charging();
+            pin.lowPowerMode = okay::mobile::LowPowerMode();
+            pin.thermal = okay::mobile::Thermal();
+            pin.secondsSinceInput = (float)((double)okay::platform::PerfCounter() / (double)okay::platform::PerfFrequency() - lastInputAt);
+            pin.baseQuality = cfg.mobile.tierQuality[std::clamp((int)okay::mobile::Tier().profile, 0, 2)];
+            const okay::mobile::PowerDecision pd = okay::mobile::DecidePower(pin, cfg.mobile.power);
+            if (pd.fpsCap > 0 && (fpsCap <= 0 || pd.fpsCap < fpsCap)) fpsCap = pd.fpsCap;
+            if (pd.quality != mobileQuality) { okay::DisplaySettings::SetQualityForThisRun(pd.quality); mobileQuality = pd.quality; pb->Log("Battery rule: " + pd.reason); }
+        }
+        if (fpsCap > 0) {
+            double budget = 1.0 / fpsCap;
             double freq = (double)okay::platform::PerfFrequency();
             double elapsed = (okay::platform::PerfCounter() - fStart) / freq;
             double remain = budget - elapsed;

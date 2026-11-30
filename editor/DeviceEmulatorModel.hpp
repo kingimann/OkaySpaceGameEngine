@@ -12,6 +12,9 @@
 // layout documentation (iOS safe-area insets in points, Android status / navigation bar heights in dp); every number in
 // the table is our own reading of those, rounded. No simulator or SDK code, frames or pictures: the frame is drawn by our
 // own vector code from these numbers.
+#include "okay/Platform/Hardware.hpp"   // the simulated device as okay::hw facts (tier)
+#include "okay/Platform/Mobile.hpp"     // orientation allow-list, permissions, vibration
+#include "okay/Platform/Platform.hpp"   // the lifecycle events a button raises
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -382,6 +385,31 @@ void ParseSettings(const std::string& text, Settings& s);
 /// The old editor-wide keys in okay_settings.txt (frozen names): gamedevice, gamedevice2, gamedeviceland, gamesafearea.
 /// True when `key` was one of them.
 bool ApplyLegacySetting(Settings& s, const std::string& key, int value);
+// ---- the shared Mobile layer (okay/Platform/Mobile.hpp, Lifecycle.hpp, Hardware.hpp): the simulator as a stand-in phone ------------
+/// The simulator's orientation number as the engine's (the same order: portrait, landscape left, upside down, landscape right).
+inline okay::mobile::Orientation ToMobile(Orientation o) { return (okay::mobile::Orientation)(int)o; }
+/// May the screen turn to `o`? The device must allow it (upside down only where `upsideDown`) and the game's allow-list
+/// (the project's Mobile setting, narrowed by a script's Device.LockOrientation) must have it.
+bool RotateAllowed(const DeviceSpec& d, Orientation o, std::uint32_t allowedMask);
+/// The platform lifecycle events a simulated app event raises, in order, as a phone's system would send them: Pause -> AppWillSuspend,
+/// AppSuspended; Resume -> AppWillResume, AppResumed; LowMemory -> AppLowMemory; a button -> none (it stays on_device_button).
+std::vector<okay::platform::EventType> PlatformEventsFor(const AppEvent& e);
+/// The device as okay::hw facts, so Hardware's one quality pick gives its tier: form (phone / tablet), maker and model, memory,
+/// cores and GPU class from the speed class (High: 8 cores, High GPU; Mid: 8 cores, Mid GPU; Low: 4 cores, Low GPU - our own rough
+/// stand-ins, not the real chips), the portrait screen, its density and whether a camera cut-out takes part of it. The rest of `s`
+/// (the PC's CPU name, drives) is left as it was.
+void FillHardware(const DeviceSpec& d, okay::hw::Snapshot& s);
+/// A permission dialog as the device's system would word it. iOS: "Allow "Game" to use your camera?" with the project's usage text
+/// (NS...UsageDescription) as its body, buttons "Allow" / "Don't Allow". Android: "Allow Game to take pictures and record video?" and
+/// "While using the app" / "Don't allow"; the usage text is not shown by Android (the game shows its own rationale first).
+struct PermissionPrompt { std::string title, body, allow, deny; };
+PermissionPrompt MakePermissionPrompt(Platform p, okay::mobile::Permission perm, const std::string& gameName, const std::string& usage);
+/// How far the frame is pushed sideways `now` seconds into a vibration that started at `start` and lasts `seconds` (strength 0..1):
+/// a 30 Hz wobble of up to 4 view units, fading out; 0 outside it.
+float VibrationShake(double start, double seconds, float strength, double now);
+/// The thermal states the panel offers, as hw::ThermalState names.
+const char* ThermalLabel(okay::hw::ThermalState t);
+
 /// The project file's name inside ProjectSettings/ and its place in an older project.
 inline const char* kSettingsFile = "device_emulator.cfg";
 inline const char* kLegacySettingsFile = ".okay/device_emulator.cfg";

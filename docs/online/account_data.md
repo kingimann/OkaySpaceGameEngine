@@ -66,6 +66,8 @@ Every table in `docs/sql/*.sql` and `docs/online/supabase-backend.md` that refer
 | `community_bans`, `ac_bans`, `ac_ip_bans`, `forum_section_bans` | `banned_by` set to null (the ban stays, the moderator link goes; the ban tables' guards let only the service key clear it) |
 | `ac_report_servers` | `added_by` set to null |
 | `reports` | `reviewed_by` set to null (the moderator's review stays, the link to the reviewer goes) |
+| `gw_security_log` | `user_id` and `ip` set to null (the gateway's log of refused requests stays; docs/online/okay_gateway.md) |
+| `gw_incidents`, `gw_api_keys` | `closed_by` / `revoked_by` set to null |
 
 **Deleted:** `message_reactions`, `forum_votes`, `forum_posts`, `forum_threads`,
 `forum_section_members`, `forum_section_bans`, `forum_sections`,
@@ -75,7 +77,7 @@ Every table in `docs/sql/*.sql` and `docs/online/supabase-backend.md` that refer
 `privacy_settings`, `typing_state`, `message_reads`, `message_pins`, `messages` (sent and received), `friendships`, `follows`,
 `activity`, `user_achievements`, `user_playtime`, `profile_badges`,
 `cloud_saves`, `leaderboards`, `player_stats`, `match_players`, `match_tickets`,
-`party_members`, `parties`, `game_sessions`, `ac_reports` (filed by or about
+`party_members`, `parties`, `game_sessions`, `gw_api_keys` (your developer API keys), `ac_reports` (filed by or about
 you), `reports` (user reports you filed, and reports about you or your content;
 their snapshot holds your words), `ac_devices` (machines your account used), `ac_appeals`, `ac_report_servers`, `ac_incidents` (the evidence log a game server account wrote), `profiles`; every file under
 `<your id>/` in the `chat` and `workshop` storage buckets; then the auth user.

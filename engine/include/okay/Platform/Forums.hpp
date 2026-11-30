@@ -4,6 +4,7 @@
 // Friends/Workshop). Threads and posts are world-readable; writing needs a
 // signed-in account. Gracefully no-ops offline / signed out.
 #include "okay/Platform/Account/AccountService.hpp"
+#include "okay/Platform/Admin.hpp"   // verify and badges: one path, through the gateway
 #include <string>
 #include <vector>
 #include <map>
@@ -291,14 +292,10 @@ public:
         auto r = acct_.Api("/rest/v1/profile_badges?select=badge&badge=eq.staff&owner=eq." + me, "GET");
         return r.ok && !SplitObjects(r.body).empty();
     }
-    bool SetVerified(const std::string& uid, bool on) {
-        return acct_.Api("/rest/v1/profiles?id=eq." + uid, "PATCH", on ? "{\"verified\":true}" : "{\"verified\":false}").ok;
-    }
-    bool AwardBadge(const std::string& uid, const std::string& badge, bool on) {
-        if (on) return acct_.Api("/rest/v1/profile_badges", "POST", "{\"owner\":" + JStr(uid) + ",\"badge\":" + JStr(badge) + "}",
-                                 "Prefer: resolution=ignore-duplicates").ok;
-        return acct_.Api("/rest/v1/profile_badges?owner=eq." + uid + "&badge=eq." + badge, "DELETE").ok;
-    }
+    // Verify and badges are admin actions: one path for both pages, through OkayGateway's admin routes first
+    // (okay/Platform/Admin.hpp, docs/online/okay_gateway.md).
+    bool SetVerified(const std::string& uid, bool on) { return okay::Admin(acct_).SetVerified(uid, on); }
+    bool AwardBadge(const std::string& uid, const std::string& badge, bool on) { return okay::Admin(acct_).SetBadge(uid, badge, on); }
 
 private:
     okay::account::AccountService& acct_;

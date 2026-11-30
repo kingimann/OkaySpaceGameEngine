@@ -60,7 +60,12 @@ export const STEPS: Step[] = [
   { id: "community_bans.banned_by", kind: "anonymise", table: "community_bans", filter: eq("banned_by"), patch: { banned_by: null } },
   // a moderator's review of a report stays for the people it concerns; only the link to the reviewer goes
   { id: "reports.reviewed_by", kind: "anonymise", table: "reports", filter: eq("reviewed_by"), patch: { reviewed_by: null } },
+  // the gateway's security log and incidents stay (docs/sql/gateway.sql); the account and its address go from them
+  { id: "gw_security_log.user_id", kind: "anonymise", table: "gw_security_log", filter: eq("user_id"), patch: { user_id: null, ip: null } },
+  { id: "gw_incidents.closed_by", kind: "anonymise", table: "gw_incidents", filter: eq("closed_by"), patch: { closed_by: null } },
+  { id: "gw_api_keys.revoked_by", kind: "anonymise", table: "gw_api_keys", filter: eq("revoked_by"), patch: { revoked_by: null } },
   // --- deleted ---
+  { id: "gw_api_keys", kind: "delete", table: "gw_api_keys", filter: eq("owner") },
   { id: "message_reactions", kind: "delete", table: "message_reactions", filter: eq("reactor") },
   { id: "forum_votes", kind: "delete", table: "forum_votes", filter: eq("voter") },
   { id: "forum_posts", kind: "delete", table: "forum_posts", filter: eq("author") },

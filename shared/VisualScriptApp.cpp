@@ -235,7 +235,13 @@ void VisualScriptApp::Impl::checkNow() {
         std::string key = vsed::VsCheckKey(text);
         if (key == s.checkedText) { checkJob.reset(); return; }
         if (!checkJob || checkJobKey != key) { checkJob.reset(new vsed::VsValidateJob(s.g, root())); checkJobKey = std::move(key); }
-        if (!inFrame) checkJob->Finish();   // the API asked: the results now
+        if (!inFrame) {   // the API asked: the results now
+            checkJob->Finish();
+            s.issues = checkJob->Issues();
+            s.exportIssues = checkJob->ExportIssues();
+            s.checkedText = checkJobKey;
+            checkJob.reset();
+        }
         return;   // in a frame: pumpWork does the steps
     }
     vsed::VsRefreshChecks(s, s.g, s.g.toText(), root());

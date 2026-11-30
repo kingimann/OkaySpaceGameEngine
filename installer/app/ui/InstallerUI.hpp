@@ -6,7 +6,9 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <utility>
 
+#include "BrandLook.hpp"
 #include "okayinstall/app/Model.hpp"
 #include "okayinstall/app/Program.hpp"
 
@@ -30,6 +32,12 @@ public:
     // Tests and pictures: show a fixed progress instead of a running job's, and do not start jobs (the test runs them).
     void FreezeProgress(const ProgressSnapshot& p) { frozen_.reset(new ProgressSnapshot(p)); }
     void SetRunJobs(bool on) { runJobs_ = on; }
+    /// How the game's logo and background become textures (main.cpp: the window's painter). Without one the pages show
+    /// the game's name and colours only.
+    void SetTextureMaker(MakeTextureFn make) { makeTex_ = std::move(make); picturesTried_ = false; }
+    /// The look in use (branded or plain) and where the last frame put the pictures (tests paste them there).
+    const BrandLook& Look() const { return look_; }
+    const BrandRects& LastBrandRects() const { return rects_; }
     bool JobRunning() const;
 
 private:
@@ -49,6 +57,11 @@ private:
     bool quit_ = false;
     int exitCode_ = 0;
     std::string notice_;                // a refused button's reason, shown under the page
+    MakeTextureFn makeTex_;
+    bool picturesTried_ = false;
+    BrandPicture logo_, background_;
+    BrandLook look_;
+    BrandRects rects_;
     char folderBuf_[2048] = {};
     std::string folderShown_;
 };

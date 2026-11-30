@@ -15,6 +15,8 @@ add_library(okayinstall_app STATIC
     src/Session.cpp
     src/Model.cpp
     src/Program.cpp
+    src/Branding.cpp        # stage 4: a game's branding (name, colours, logo, background, shortcuts, online address)
+    src/GameInstaller.cpp   # stage 4: the installer builder for exported games (the editor's Game Installer window)
 )
 target_include_directories(okayinstall_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(okayinstall_app PRIVATE ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/shared)
@@ -38,12 +40,13 @@ endif()
 
 add_library(okayinstall_app_ui STATIC
     ui/InstallerUI.cpp
+    ui/BrandLook.cpp                                 # stage 4: a game's header, colours and pictures (also the editor's preview)
     ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp      # Browse...: the system's folder dialog
     ${PROJECT_SOURCE_DIR}/shared/FileDialogUI.cpp)   # ...or our own built-in folder browser
 target_include_directories(okayinstall_app_ui BEFORE PRIVATE ${PROJECT_SOURCE_DIR}/okayui/probe)   # "imgui.h" is OkayUI's (FileDialogUI)
 target_include_directories(okayinstall_app_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ui ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(okayinstall_app_ui PRIVATE ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/okayui/include)
-target_link_libraries(okayinstall_app_ui PUBLIC okayinstall_app okay_ui)
+target_link_libraries(okayinstall_app_ui PUBLIC okayinstall_app okay_ui okay::engine)   # okay::DecodeImage for a game's pictures
 if(WIN32)
     target_link_libraries(okayinstall_app_ui PUBLIC shell32 comdlg32 ole32 user32)
 endif()
@@ -59,6 +62,43 @@ okay_win_version(okay-installer "OkaySpace Installer" "OkayInstaller.exe" ICON "
 set_target_properties(okay-installer PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 if(WIN32)
     set_target_properties(okay-installer PROPERTIES OUTPUT_NAME "OkayInstaller" WIN32_EXECUTABLE TRUE)
+endif()
+
+# okay-game-installer (stage 4): the editor's installer builder on the command line (GameInstaller.hpp), with the engine's PNG
+# decoder and DEFLATE encoder. The end-to-end test runs it; a game's own build script can too. Not shipped yet.
+add_executable(okay-game-installer tools/game_installer_tool.cpp)
+target_include_directories(okay-game-installer PRIVATE ${PROJECT_SOURCE_DIR}/engine/include)
+target_link_libraries(okay-game-installer PRIVATE okayinstall_app okay::engine)
+set_target_properties(okay-game-installer PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+if(OKAY_BUILD_TESTS AND NOT WIN32)
+    # Stage 4, installers for games: the branding and settings round trips and refusals, PNG checks, patterns, a fake game
+    # packed (offline, deflated, and the online stub with its tree), read back as the program reads itself, the page model
+    # with the branding, an install with components chosen, Modify, Uninstall, a pinned manifest refused, a signed container.
+    add_executable(test_installer_game tests/test_installer_game.cpp)
+    target_include_directories(test_installer_game PRIVATE ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/installer/core/tests)
+    target_link_libraries(test_installer_game PRIVATE okayinstall_app okay::engine)
+    add_test(NAME installer_game COMMAND test_installer_game)
+    set_tests_properties(installer_game PROPERTIES TIMEOUT 300)
+
+    # Stage 4 end to end: okay-game-installer builds <Game>-Setup from a fake exported game on the real okay-installer, then the
+    # produced Setup installs it with --quiet (components chosen), lists, verifies, uninstalls through its maintenance copy; the
+    # online stub installs from a server on 127.0.0.1; a JPEG logo is refused.
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME installer_game_e2e
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/installer_game_e2e.py
+                         $<TARGET_FILE:okay-installer> $<TARGET_FILE:okay-game-installer> ${PROJECT_SOURCE_DIR}/installer/windows/probe/range_server.py)
+        set_tests_properties(installer_game_e2e PROPERTIES TIMEOUT 300)
+    endif()
+
+    # Stage 4, the editor's File > Game Installer... window model (editor/InstallerBuilderModel.cpp), without the editor.
+    add_executable(test_installer_builder_model tests/test_installer_builder_model.cpp ${PROJECT_SOURCE_DIR}/editor/InstallerBuilderModel.cpp)
+    target_include_directories(test_installer_builder_model PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared
+                                                                    ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/installer/core/tests)
+    target_link_libraries(test_installer_builder_model PRIVATE okayinstall_app okay::engine)
+    add_test(NAME installer_builder_model COMMAND test_installer_builder_model)
+    set_tests_properties(installer_builder_model PROPERTIES TIMEOUT 120)
 endif()
 
 if(OKAY_BUILD_TESTS AND NOT WIN32)
@@ -98,5 +138,15 @@ if(OKAY_BUILD_TESTS AND NOT WIN32)
         target_link_libraries(test_installer_app_ui PRIVATE okayinstall_app_ui okay_ui_render)
         add_test(NAME installer_app_ui COMMAND test_installer_app_ui)
         set_tests_properties(installer_app_ui PROPERTIES TIMEOUT 300)
+
+        # Stage 4 headless: the branded Welcome page of the real window and the editor's Game Installer window with its live
+        # preview (editor/InstallerBuilderPanel.cpp compiled here without the editor). OKAY_INSTALLER_SHOTS=<folder> saves them.
+        add_executable(test_installer_brand_ui tests/test_installer_brand_ui.cpp
+                       ${PROJECT_SOURCE_DIR}/editor/InstallerBuilderModel.cpp ${PROJECT_SOURCE_DIR}/editor/InstallerBuilderPanel.cpp)
+        target_include_directories(test_installer_brand_ui PRIVATE ${PROJECT_SOURCE_DIR}/okayui/tests ${PROJECT_SOURCE_DIR}/installer/core/tests
+                                                                   ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+        target_link_libraries(test_installer_brand_ui PRIVATE okayinstall_app_ui okay_ui_render)
+        add_test(NAME installer_brand_ui COMMAND test_installer_brand_ui)
+        set_tests_properties(installer_brand_ui PROPERTIES TIMEOUT 300)
     endif()
 endif()

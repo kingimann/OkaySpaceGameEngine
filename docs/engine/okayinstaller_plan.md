@@ -7,10 +7,12 @@
 > tested on Linux, and its Win32 calls were run under Wine and partly under okay-winrun; it was never run on Windows.
 > Stage 3 (the program, `OkayInstaller.exe`) is built and tested on Linux, its command line run under Wine, its window drawn
 > headless only; never run on Windows, and not the published Setup ([okayinstaller_app.md](okayinstaller_app.md)).
-> Stages 4 to 6 are not started.
+> Stage 4 (the installer builder for exported games: File > Game Installer... in the editor) is built and tested on Linux,
+> a produced Setup's command line run under Wine; never run on Windows ([okayinstaller_app.md](okayinstaller_app.md)
+> section 10). Stages 5 and 6 are not started.
 >
-> **Last checked:** 2026-11-30. Stage 1: merged (#1475). Stage 2: merged (#1477). Stage 3: branch
-> `claude2/okayinstaller-3`.
+> **Last checked:** 2026-11-30. Stage 1: merged (#1475). Stage 2: merged (#1477). Stage 3: merged (#1478). Stage 4: branch
+> `claude2/okayinstaller-4`.
 
 ## Contents
 
@@ -172,6 +174,24 @@ tested; "unverified" means not run on the platform it is for.
   editor page model tested like the other Build Settings pages.
 - **Needs external:** an `Agree:` from the Build window's owner (the coordinator's lane); the game developer's own
   certificate to sign their installer (optional; documented, never stored by us).
+- **Done (2026-11-30, branch `claude2/okayinstaller-4`; details in [okayinstaller_app.md](okayinstaller_app.md) section 10):**
+  not a page in Build Settings but its own window, **File > Game Installer...** (`editor/InstallerBuilderPanel.cpp`), because
+  the Build window is the coordinator's (claimed for Android on #422): the editor's whole hook is one menu item and one draw
+  call (`editor/InstallerBuilderHook.hpp`). The settings are saved with the project (`ProjectSettings/installer.json`):
+  name, publisher, version, description, logo, background, accent and header colours, licence text or file, the default
+  folder name and scope, optional components (groups of exported files by folder or pattern), shortcuts, offline and / or
+  online (an address the developer hosts, the manifest pinned). A live preview draws the installer's Welcome page with the
+  installer program's own code (`installer/app/ui/BrandLook.cpp`). "Build installer" makes `<Game>-Setup.exe` (stage 3's
+  program with the game appended in the same OKPK container; `installer/app/src/GameInstaller.cpp`, C++, no Python at run
+  time) and optionally `<Game>-Setup-Online.exe` plus the `online/` tree to upload. The program reads a branding block
+  (`installer-branding.json` and two PNGs) from its payload or from beside it and shows the game's name, logo, background
+  and colours; without one it keeps the plain look. The produced Setup takes stage 3's command line unchanged. Pictures must
+  be PNGs the engine's decoder reads; anything else is refused with a plain sentence. Also fixed on the way: a container
+  appended to a program is still found after the program is signed with Authenticode (the certificate table moves the
+  trailer), and the maintenance copy of a signed Setup drops its now broken signature entry.
+- **Not done in stage 4:** the Setup's icon and version resource are still OkayInstaller's (changing a PE's resources
+  needs our own resource writer); the build does not run by itself after each export (one more call in the Build window,
+  listed for its owner); signing (the developer's certificate); `okay-game-installer` is not shipped in the release yet.
 
 ### Stage 5: the SDK manager
 
@@ -279,6 +299,7 @@ read by OkayInstaller's Android provider. The format is theirs to define; we rea
 | Item | Needs |
 |---|---|
 | Signing `OkayInstaller.exe` and Setup so SmartScreen does not warn | The owner's code-signing certificate (an EV certificate builds reputation fastest), as a GitHub secret |
+| Signing a game's `<Game>-Setup.exe` (stage 4) | The game developer's own certificate, used by them with signtool after the build (never stored by us) |
 | Checking signatures of what we download (WinVerifyTrust) | Signed files to check, so the certificate above |
 | All-users installs, the UAC prompt, Apps & features, shortcuts | A run on a real Windows PC by the owner |
 | Any driver (none planned) | Microsoft attestation signing, Hardware Dev Center account |
@@ -454,3 +475,7 @@ The owner can change any of these.
    the signed `versions.json` before trusting the manifest (section 5).
 4. A Windows-portable core test, so the nightly Windows job runs it (stage 2).
 5. Post the claim and the SDK seam on #422 for `claude/mobile-1` to agree.
+7. Stage 4: build the game installer right after an export (a setting "Build the installer after each export" and one call,
+   `oked::instbuild` after `builder::Build` in the Build window), with the Build window's owner.
+8. Stage 4: the Setup's own icon and version resource (the game's), with our own PE resource writer.
+9. Stage 4: ship `okay-game-installer` (the builder on the command line) in Tools/ for game developers' build scripts.

@@ -10,6 +10,7 @@
 //   { "schema": 2, "kind": "okay-install", "product": "okayspace", "name": "OkaySpace", "version": "2.905.0",
 //     "channel": "stable",
 //     "package": "OkaySpace-windows-v2.905.0.zip", "packageRoot": "OkaySpace-windows-v2.905.0/",   (optional)
+//     "installFolder": "My Game",                                                                      (optional, stage 4)
 //     "components": [ { "id": "editor", "name": "Editor", "description": "...", "required": true, "default": true } ],
 //     "files": [ { "path": "Tools/OkayEngine.exe", "size": 123, "sha256": "<64 hex>", "component": "editor",
 //                  "source": "OkayEngine.exe" } ] }                                                   (source optional)
@@ -67,6 +68,9 @@ struct Manifest {
     std::string version;               ///< digits and dots, 1 to 4 numbers ("2.905.0", a test build "2.905.0.17")
     Channel channel = Channel::Stable;
     std::string package, packageRoot;  ///< optional: the release zip that holds the files (offline installs, repairs)
+    /// Optional ("installFolder", stage 4): the default folder's name under the programs folder, one plain name without
+    /// '/' (a game whose name has ':' or '?' still gets a folder Windows accepts). Empty: the display name (DefaultRoot).
+    std::string installFolder;
     std::vector<Component> components;
     std::vector<FileEntry> files;
 

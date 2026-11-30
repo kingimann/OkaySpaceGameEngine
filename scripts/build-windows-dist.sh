@@ -141,6 +141,9 @@ done
 [ -f "$BUILD_DIR/bin/okay-texture.exe" ] && cp "$BUILD_DIR/bin/okay-texture.exe" "$OUT_DIR/Tools/"
 # OkayUI's standalone Direct3D 11 demo: a raw DX11 app rendering OkayUI.
 [ -f "$BUILD_DIR/bin/okayui_d3d11_demo.exe" ] && cp "$BUILD_DIR/bin/okayui_d3d11_demo.exe" "$OUT_DIR/Tools/"
+# OkayInstaller.exe beside the editor: the editor's File > Game Installer... builds a game's <Game>-Setup.exe on it (installer
+# stage 4, docs/engine/okayinstaller_app.md section 10). The program alone, without a payload.
+[ -f "$BUILD_DIR/bin/OkayInstaller.exe" ] && cp "$BUILD_DIR/bin/OkayInstaller.exe" "$OUT_DIR/Tools/"
 # Own platform layer check (built only with -DOKAY_BUILD_PLATFORM_SELFTEST=ON; docs/try_it/11-*.md).
 [ -f "$BUILD_DIR/bin/okay-platform-selftest.exe" ] && cp "$BUILD_DIR/bin/okay-platform-selftest.exe" "$OUT_DIR/Tools/"
 # VERSION.txt is the single source of truth for the self-updater: the launcher

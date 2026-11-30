@@ -3,6 +3,7 @@
 
 #include <system_error>
 
+#include "okay/Core/StringUtil.hpp"
 #include "okay/Crypto/Sha256.hpp"
 #include "okayinstall/Durable.hpp"
 #include "okayinstall/SafePath.hpp"
@@ -27,8 +28,53 @@ bool TakeManifest(const std::string& text, const std::string& where, Source& out
     return true;
 }
 
+// The branding from a container: the JSON, then each picture it names (each checked as a PNG of the allowed size).
+void BrandingFromContainer(const Container& c, LoadedBranding& b) {
+    b = LoadedBranding();
+    if (!c.Find(kBrandingName)) return;
+    std::string text, why;
+    if (!c.ReadText(kBrandingName, text, kMaxBrandingBytes, why) || !ParseBranding(text, b.branding, why)) { b.problem = why; return; }
+    auto picture = [&](const std::string& name, int maxSide, const char* what, std::vector<std::uint8_t>& bytes) {
+        if (name.empty()) return true;
+        std::string t;
+        if (!c.ReadText(name, t, kMaxBrandPngBytes, why)) return false;
+        bytes.assign(t.begin(), t.end());
+        return CheckBrandPng(bytes, maxSide, what, why);
+    };
+    if (!picture(b.branding.logo, kMaxLogoSide, "The logo", b.logoPng) ||
+        !picture(b.branding.background, kMaxBackgroundSide, "The background", b.backgroundPng)) {
+        b = LoadedBranding();
+        b.problem = why;
+        return;
+    }
+    b.has = true;
+}
+
+void BrandingFromFolder(const fs::path& folder, LoadedBranding& b) {
+    b = LoadedBranding();
+    std::error_code ec;
+    if (!fs::is_regular_file(folder / kBrandingName, ec)) return;
+    std::string text, why;
+    if (!ReadSmallFile(folder / kBrandingName, text, kMaxBrandingBytes, why) || !ParseBranding(text, b.branding, why)) { b.problem = why; return; }
+    auto picture = [&](const std::string& name, int maxSide, const char* what, std::vector<std::uint8_t>& bytes) {
+        if (name.empty()) return true;
+        std::string t;
+        if (!ReadSmallFile(folder / fs::u8path(name), t, kMaxBrandPngBytes, why)) return false;
+        bytes.assign(t.begin(), t.end());
+        return CheckBrandPng(bytes, maxSide, what, why);
+    };
+    if (!picture(b.branding.logo, kMaxLogoSide, "The logo", b.logoPng) ||
+        !picture(b.branding.background, kMaxBackgroundSide, "The background", b.backgroundPng)) {
+        b = LoadedBranding();
+        b.problem = why;
+        return;
+    }
+    b.has = true;
+}
+
 bool FromContainer(const fs::path& file, SourceKind kind, Source& out, std::string& err) {
     if (!out.container.Open(file, err)) return false;
+    BrandingFromContainer(out.container, out.brand);
     std::string text;
     if (!out.container.ReadText(kManifestName, text, kMaxManifestBytes, err)) return false;
     if (!TakeManifest(text, PathText(file), out, err)) return false;
@@ -45,6 +91,7 @@ bool FromFolder(const fs::path& folder, Source& out, std::string& err) {
     if (!TakeManifest(text, PathText(folder), out, err)) return false;
     std::string lic, ignored;
     if (ReadSmallFile(folder / kLicenceName, lic, 1u << 20, ignored)) out.licence = lic;
+    BrandingFromFolder(folder, out.brand);
     out.kind = SourceKind::Folder;
     out.folder = folder;
     out.where = PathText(folder);
@@ -120,46 +167,75 @@ bool FetchTextHttp(const std::string& url, std::string& body, std::string& err) 
     return ok;
 }
 
+namespace {
+
+// Online: <base>/install-manifest.json (pinned when `pin` is given), then LICENCE.txt when there is one.
+bool FromOnline(const FindSourceInput& in, const std::string& url, const std::string& pin, Source& out, std::string& err) {
+    const Options& o = in.options;
+    const ServerChannel sc = ServerChannelFor(o.channel, o.lts);
+    out.baseUrl = ResolveBaseUrl(url, sc);
+    const std::string murl = JoinUrl(out.baseUrl, kManifestName);
+    std::string why;
+    if (!win::AllowedUrl(murl, why)) return Fail(err, "that address cannot be used: " + why);
+    if (!in.fetchText) return Fail(err, "online installs are not available here");
+    std::string text;
+    if (!in.fetchText(murl, text, err)) return false;
+    if (!pin.empty() && Sha256Of(text) != okay::str::LowerAscii(pin))
+        return Fail(err, o.manifestSha256.empty() ? "the online manifest does not match the one this installer was built for (refused)"
+                                                  : "the online manifest does not match --manifest-sha256 (refused)");
+    if (!TakeManifest(text, win::UrlForLog(murl), out, err)) return false;
+    std::string lic;
+    std::string ignored;
+    if (in.fetchText(JoinUrl(out.baseUrl, kLicenceName), lic, ignored)) out.licence = lic;
+    out.kind = SourceKind::Online;
+    out.where = win::UrlForLog(out.baseUrl);
+    out.note = sc.note;
+    return true;
+}
+
+}  // namespace
+
 bool FindSource(const FindSourceInput& in, Source& out, std::string& err) {
     out = Source();
     const Options& o = in.options;
-    const ServerChannel sc = ServerChannelFor(o.channel, o.lts);
     std::error_code ec;
     if (!o.payload.empty()) {
         const fs::path p = fs::u8path(o.payload);
-        if (fs::is_directory(p, ec)) return FromFolder(p, out, err);
-        if (!fs::is_regular_file(p, ec)) return Fail(err, "the payload " + o.payload + " was not found");
-        return FromContainer(p, SourceKind::ContainerFile, out, err);
-    }
-    if (!o.sourceUrl.empty()) {
-        out.baseUrl = ResolveBaseUrl(o.sourceUrl, sc);
-        const std::string murl = JoinUrl(out.baseUrl, kManifestName);
+        if (fs::is_directory(p, ec)) { if (!FromFolder(p, out, err)) return false; }
+        else if (!fs::is_regular_file(p, ec)) return Fail(err, "the payload " + o.payload + " was not found");
+        else if (!FromContainer(p, SourceKind::ContainerFile, out, err)) return false;
+    } else if (!o.sourceUrl.empty()) {
+        // A branded online installer started with --source-url keeps its own look.
+        LoadedBranding keep;
+        Container probe;
         std::string why;
-        if (!win::AllowedUrl(murl, why)) return Fail(err, "that address cannot be used: " + why);
-        if (!in.fetchText) return Fail(err, "online installs are not available here");
-        std::string text;
-        if (!in.fetchText(murl, text, err)) return false;
-        if (!o.manifestSha256.empty() && Sha256Of(text) != o.manifestSha256)
-            return Fail(err, "the online manifest does not match --manifest-sha256 (refused)");
-        if (!TakeManifest(text, win::UrlForLog(murl), out, err)) return false;
-        std::string lic;
-        std::string ignored;
-        if (in.fetchText(JoinUrl(out.baseUrl, kLicenceName), lic, ignored)) out.licence = lic;
-        out.kind = SourceKind::Online;
-        out.where = win::UrlForLog(out.baseUrl);
-        out.note = sc.note;
-        return true;
-    }
-    if (!in.selfExe.empty()) {
+        if (!in.selfExe.empty() && probe.Open(in.selfExe, why)) BrandingFromContainer(probe, keep);
+        if (!FromOnline(in, o.sourceUrl, o.manifestSha256, out, err)) return false;
+        out.brand = std::move(keep);
+    } else if (!in.selfExe.empty()) {
         std::string why;
         Container probe;
-        if (probe.Open(in.selfExe, why)) return FromContainer(in.selfExe, SourceKind::Embedded, out, err);
+        if (probe.Open(in.selfExe, why)) {
+            if (!probe.Find(kManifestName)) {
+                // An online installer: the program, its branding and the address of the files (no files of its own).
+                LoadedBranding b;
+                BrandingFromContainer(probe, b);
+                if (!b.has) return Fail(err, b.problem.empty() ? "the files built into this installer have no manifest" : "the installer's branding was refused: " + b.problem);
+                if (b.branding.onlineUrl.empty()) return Fail(err, "this installer carries no files and no address to download them from");
+                if (!FromOnline(in, b.branding.onlineUrl, b.branding.manifestSha256, out, err)) return false;
+                out.brand = std::move(b);
+                return true;
+            }
+            return FromContainer(in.selfExe, SourceKind::Embedded, out, err);
+        }
         if (probe.Found()) return Fail(err, "the files built into this installer are damaged: " + why);
         const fs::path dir = in.selfExe.parent_path();
-        if (fs::is_directory(dir / "payload", ec)) return FromFolder(dir / "payload", out, err);
-        if (fs::is_regular_file(dir / "payload.okpk", ec)) return FromContainer(dir / "payload.okpk", SourceKind::ContainerFile, out, err);
+        if (fs::is_directory(dir / "payload", ec)) { if (!FromFolder(dir / "payload", out, err)) return false; }
+        else if (fs::is_regular_file(dir / "payload.okpk", ec)) { if (!FromContainer(dir / "payload.okpk", SourceKind::ContainerFile, out, err)) return false; }
     }
-    return true;   // no source
+    // No branding with the files: a branding next to the program (installer-branding.json and branding/) still applies.
+    if (!out.brand.has && out.brand.problem.empty() && !in.selfExe.empty()) BrandingFromFolder(in.selfExe.parent_path(), out.brand);
+    return true;   // a source, or none
 }
 
 Payload PayloadFor(const Source& s, Downloader* downloader) {

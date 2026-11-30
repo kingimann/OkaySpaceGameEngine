@@ -6,6 +6,8 @@
 
 #include "OkayThreads.hpp"   // okay::thr: the current file's name is shared with the window's thread (rule 21a: no <mutex>)
 #include "okayinstall/Durable.hpp"
+#include "okayinstall/LongPath.hpp"   // SysPath / MakeDirs: paths over 260 characters on Windows (stage 8)
+#include "LongPathForm.hpp"   // ListDir / WalkTree / RemoveAll / IsEmptyDir: folder walks safe past MAX_PATH
 #include "okayinstall/SafePath.hpp"
 #include "okayinstall/Transaction.hpp"
 #include "okayinstall/Verify.hpp"      // CheckFiles: the one check (the launcher's Verify files runs it too)
@@ -70,10 +72,12 @@ int SweepMaintenancePrograms(const Environment& env) {
         std::set<std::string> keep;
         for (const IndexEntry& e : index.entries) keep.insert(win::AppsEntryKeyName(e.product, e.root));
         std::error_code ec;
-        for (fs::directory_iterator it(idx / "programs", ec), end; !ec && it != end; it.increment(ec)) {
-            if (keep.count(it->path().filename().u8string())) continue;
+        std::vector<okaylongpath::DirEntry> entries;
+        okaylongpath::ListDir(idx / "programs", entries, ec);
+        for (const okaylongpath::DirEntry& e : entries) {
+            if (keep.count(e.path.filename().u8string())) continue;
             std::error_code e2;
-            if (fs::remove_all(it->path(), e2) > 0 && !e2) ++n;
+            if (okaylongpath::RemoveAll(e.path, e2) > 0 && !e2) ++n;
         }
     }
     return n;
@@ -204,13 +208,13 @@ Context Session::MakeContext(const JobRequest& req, const fs::path& maintenanceE
 void Session::DiscardFreshInstall(const fs::path& root, Scope scope) {
     std::error_code ec;
     if (HasPending(root)) return;   // a journal is the core's to finish
-    fs::remove_all(StagingFolder(root), ec);
+    okaylongpath::RemoveAll(StagingFolder(root), ec);
     Index index;
     std::string err;
     const fs::path folder = IndexFolderOf(env_, scope);
     if (LoadIndex(folder, index, err) && index.Remove(root)) SaveIndex(folder, index, err);
-    if (!fs::exists(MetaFolder(root) / "record.json", ec)) fs::remove_all(MetaFolder(root), ec);
-    if (fs::is_empty(root, ec)) fs::remove(root, ec);
+    if (!fs::exists(SysPath(MetaFolder(root) / "record.json"), ec)) okaylongpath::RemoveAll(MetaFolder(root), ec);
+    if (okaylongpath::IsEmptyDir(root, ec)) fs::remove(SysPath(root), ec);
     log_.Info("nothing is left of the cancelled install in " + PathText(root));
 }
 
@@ -271,18 +275,18 @@ JobResult Session::Run(const JobRequest& req) {
     auto copyMaintenance = [&] {
         if (env_.selfExe.empty() || maint.empty()) return;
         std::error_code e2;
-        if (fs::exists(maint, e2) && fs::equivalent(maint, env_.selfExe, e2)) return;   // running from it
-        const std::uint64_t n = env_.selfBytes ? env_.selfBytes : fs::file_size(env_.selfExe, e2);
+        if (fs::exists(SysPath(maint), e2) && fs::equivalent(SysPath(maint), SysPath(env_.selfExe), e2)) return;   // running from it
+        const std::uint64_t n = env_.selfBytes ? env_.selfBytes : fs::file_size(SysPath(env_.selfExe), e2);
         std::string err;
         if (CopyPrefix(env_.selfExe, n, maint, err)) {
 #ifndef _WIN32
-            fs::permissions(maint, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add, e2);
+            fs::permissions(SysPath(maint), fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add, e2);
 #endif
             log_.Info("the maintenance program is " + PathText(maint));
             for (const auto& f : env_.maintenanceFiles) {
                 std::string w;
                 const fs::path to = maint.parent_path() / RelPath(f.first);
-                fs::create_directories(to.parent_path(), e2);
+                MakeDirs(to.parent_path(), e2);
                 if (!WriteDurable(to, f.second, w)) log_.Warn("could not write " + PathText(to) + " next to it: " + w);
             }
         } else {
@@ -321,7 +325,7 @@ JobResult Session::Run(const JobRequest& req) {
                 std::string e2;
                 if (LoadIndex(IndexFolderOf(env_, req.scope), index, e2) && !index.Find(tv.folder)) {
                     std::error_code ec2;
-                    fs::remove_all(maint.parent_path(), ec2);
+                    okaylongpath::RemoveAll(maint.parent_path(), ec2);
                 }
             }
             if (rep.ok()) r.message = "Installed " + m->displayName + " " + m->version + " in " + PathText(tv.folder) + ".";
@@ -440,7 +444,7 @@ JobResult Session::Run(const JobRequest& req) {
             r.kept = rep.kept;
             if (rep.ok() && !maint.empty()) {   // the maintenance copy (it stays when it is the program running now: the next run sweeps it)
                 std::error_code e2;
-                if (!(fs::exists(maint, e2) && !env_.selfExe.empty() && fs::equivalent(maint, env_.selfExe, e2))) fs::remove_all(maint.parent_path(), e2);
+                if (!(fs::exists(SysPath(maint), e2) && !env_.selfExe.empty() && fs::equivalent(SysPath(maint), SysPath(env_.selfExe), e2))) okaylongpath::RemoveAll(maint.parent_path(), e2);
             }
             if (rep.ok()) {
                 r.message = "Removed. Your projects, settings and other files were kept";

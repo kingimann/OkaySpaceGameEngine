@@ -10,6 +10,7 @@
 //   * a retry rule so an update that keeps failing is not attempted again and again by the automatic check (a person can always retry);
 //   * a rollback that puts the previous program file back.
 // Nothing here touches a path other than the program file, its ".old" backup, its ".failed" leftover and the state file.
+#include "LongPathForm.hpp"   // SysPath: install folders over 260 characters on Windows (stage 8)
 #include "ProjectVersion.hpp"
 
 #include <cstddef>
@@ -106,10 +107,10 @@ inline State Parse(const std::string& text) {
 
 inline State Read(const fs::path& file) {
     std::error_code ec;
-    if (!fs::is_regular_file(file, ec)) return State{};
-    const auto sz = fs::file_size(file, ec);
+    if (!fs::is_regular_file(okaylongpath::SysPath(file), ec)) return State{};
+    const auto sz = fs::file_size(okaylongpath::SysPath(file), ec);
     if (ec || sz > kMaxStateBytes) return State{};
-    std::ifstream in(file, std::ios::binary);
+    std::ifstream in(okaylongpath::SysPath(file), std::ios::binary);
     std::ostringstream ss;
     ss << in.rdbuf();
     return Parse(ss.str());
@@ -120,22 +121,22 @@ inline bool Write(const fs::path& file, const State& s, std::string& error) {
     std::error_code ec;
     fs::path tmp = file; tmp += ".tmp";
     {
-        std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
+        std::ofstream o(okaylongpath::SysPath(tmp), std::ios::binary | std::ios::trunc);
         if (!o) { error = "couldn't write " + file.filename().string(); return false; }
         o << Serialize(s);
         o.flush();
-        if (!o) { fs::remove(tmp, ec); error = "couldn't write " + file.filename().string(); return false; }
+        if (!o) { fs::remove(okaylongpath::SysPath(tmp), ec); error = "couldn't write " + file.filename().string(); return false; }
     }
-    fs::rename(tmp, file, ec);
-    if (ec) { fs::remove(tmp, ec); error = "couldn't save " + file.filename().string() + ": " + ec.message(); return false; }
+    fs::rename(okaylongpath::SysPath(tmp), okaylongpath::SysPath(file), ec);
+    if (ec) { fs::remove(okaylongpath::SysPath(tmp), ec); error = "couldn't save " + file.filename().string() + ": " + ec.message(); return false; }
     return true;
 }
 
 inline void Clear(const fs::path& file) {
     std::error_code ec;
-    fs::remove(file, ec);
+    fs::remove(okaylongpath::SysPath(file), ec);
     fs::path tmp = file; tmp += ".tmp";
-    fs::remove(tmp, ec);
+    fs::remove(okaylongpath::SysPath(tmp), ec);
 }
 
 // ---- the new program's answer before it is started for real ----------------------------------------------------------------------------
@@ -261,25 +262,25 @@ struct RollbackResult {
 /// On any failure the program file is left as it was and the message says where the previous one is.
 inline RollbackResult RollBack(const fs::path& program, const fs::path& backup) {
     std::error_code ec;
-    if (backup.empty() || !fs::is_regular_file(backup, ec) || ec)
+    if (backup.empty() || !fs::is_regular_file(okaylongpath::SysPath(backup), ec) || ec)
         return {false, "there is no previous file to go back to (" + backup.filename().string() + " is missing)"};
     std::error_code sz;
-    if (fs::file_size(backup, sz) == 0 || sz)
+    if (fs::file_size(okaylongpath::SysPath(backup), sz) == 0 || sz)
         return {false, "the previous file (" + backup.filename().string() + ") is empty, so it was not put back"};
     const fs::path failed = FailedPath(program);
-    fs::remove(failed, ec);
+    fs::remove(okaylongpath::SysPath(failed), ec);
     bool moved = false;
-    if (fs::exists(program, ec)) {
+    if (fs::exists(okaylongpath::SysPath(program), ec)) {
         ec.clear();
-        fs::rename(program, failed, ec);
+        fs::rename(okaylongpath::SysPath(program), okaylongpath::SysPath(failed), ec);
         if (ec) return {false, "couldn't move the new file aside (" + ec.message() + "); the previous file is still at " + backup.string()};
         moved = true;
     }
     ec.clear();
-    fs::rename(backup, program, ec);
+    fs::rename(okaylongpath::SysPath(backup), okaylongpath::SysPath(program), ec);
     if (ec) {
         std::error_code e2;
-        if (moved) fs::rename(failed, program, e2);
+        if (moved) fs::rename(okaylongpath::SysPath(failed), okaylongpath::SysPath(program), e2);
         return {false, "couldn't put the previous file back (" + ec.message() + "); it is still at " + backup.string()};
     }
     return {true, "restored the previous file"};

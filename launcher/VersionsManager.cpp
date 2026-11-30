@@ -14,6 +14,7 @@
 #include <sstream>
 
 #include "OfficialGame.hpp"   // the strict JSON reader and the bundled SHA-256
+#include "LongPathForm.hpp"   // SysPath / MakeDirs: install folders over 260 characters on Windows (stage 8)
 #include "TestBuild.hpp"      // test builds (four-number versions): the real list ignores them, the dev list keeps only them
 #include "okay/Backend/SupabaseRoutes.hpp"   // the releases bucket's public route (the updater's address; never follows a provider switch)
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)
@@ -542,10 +543,10 @@ InstallPlan PlanInstall(const Index& index, const std::string& versionIn, const 
         f.verified = listed && f.sha256.size() == 64;
         if (a == Asset::Sdl && !listed) {                       // not in the index: the launcher's own copy (same SDL 2.x)
             std::error_code ec;
-            if (!localSdl.empty() && fs::is_regular_file(localSdl, ec)) {
+            if (!localSdl.empty() && fs::is_regular_file(okaylongpath::SysPath(localSdl), ec)) {
                 f.localCopy = localSdl;
                 f.verified = true;
-                const std::uintmax_t sz = fs::file_size(localSdl, ec);
+                const std::uintmax_t sz = fs::file_size(okaylongpath::SysPath(localSdl), ec);
                 f.size = ec ? 0 : (std::uint64_t)sz;
                 p.files.push_back(f);
             } else if (requireSdl) {
@@ -620,12 +621,12 @@ const char* OutcomeName(Outcome o) {
 
 std::string VerifyFile(const fs::path& path, std::uint64_t size, const std::string& sha256) {
     std::error_code ec;
-    if (!fs::is_regular_file(path, ec)) return "the file is missing";
-    const std::uintmax_t got = fs::file_size(path, ec);
+    if (!fs::is_regular_file(okaylongpath::SysPath(path), ec)) return "the file is missing";
+    const std::uintmax_t got = fs::file_size(okaylongpath::SysPath(path), ec);
     if (ec) return "its size can't be read";
     if (size != 0 && got != size) return "it is " + Num(got) + " bytes, not the " + Num(size) + " it should be";
     if (!sha256.empty()) {
-        const std::string h = okayofficial::FileSha256(path);
+        const std::string h = okayofficial::FileSha256(okaylongpath::SysPath(path));
         if (h.empty()) return "it can't be read to check it";
         if (h != sha256) return "its checksum does not match";
     }
@@ -831,13 +832,13 @@ bool WriteHandoff(const fs::path& file, const LauncherArgs& args, long long nowS
 
 bool TakeHandoff(const fs::path& file, long long nowSeconds, LauncherArgs* out) {
     std::error_code ec;
-    if (!fs::is_regular_file(file, ec)) return false;
+    if (!fs::is_regular_file(okaylongpath::SysPath(file), ec)) return false;
     std::string line;
     {
         std::ifstream f(file, std::ios::binary);
         std::getline(f, line);
     }
-    fs::remove(file, ec);
+    fs::remove(okaylongpath::SysPath(file), ec);
     std::istringstream ss(line);
     std::string kind, ver;
     long long when = 0;

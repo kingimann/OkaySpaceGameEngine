@@ -71,7 +71,13 @@ Options: `--dir <folder>` (also `--root`, which the Apps & features entry uses),
 `--repair`), `--help`, `--version`.
 
 Long paths (stage 7): an install folder, or a file in it, may be longer than 260 characters. The installer hands such
-paths to Windows in the `\\?\` form itself, so this needs no Windows setting (not yet tried on Windows).
+paths to Windows in the `\\?\` form itself, so this needs no Windows setting (not yet tried on Windows). Since stage 8 this
+covers the whole program too: shortcut files, the Apps & features entry, downloads, the signature check, the OKPK container,
+payload folders and the game installer builder. Two things stay in the ordinary form because other programs read them: the
+paths inside a shortcut (target, working folder, icon) and the Apps & features values. A shortcut to a program whose path is
+260 characters or longer is not made (a Windows shortcut cannot hold it), and the log says which program to start from its
+folder instead. The Apps & features entry is still written, and its step says which values Windows opens only when long
+paths are turned on for this PC (plan section 10e).
 
 ### Exit codes
 

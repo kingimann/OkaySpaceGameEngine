@@ -34,6 +34,7 @@
 10b. [Stage 2 in detail](#10b-stage-2-in-detail)
 10c. [Stage 6 in detail](#10c-stage-6-in-detail)
 10d. [Stage 7 in detail](#10d-stage-7-in-detail)
+10e. [Stage 8 in detail](#10e-stage-8-in-detail)
 11. [Decisions taken (safe defaults)](#11-decisions-taken-safe-defaults)
 12. [Follow-ups](#12-follow-ups)
 
@@ -244,6 +245,15 @@ tested; "unverified" means not run on the platform it is for.
   start, off the UI thread, with no list showing a half-installed version.
 - **Done (2026-11-30, branch `claude2/okayinstaller-7`):** all three, with tests on Linux (also under ASan and UBSan).
   Not run on Windows: the `\\?\` form, the manifest entry and the directory rename (`MoveFileExW` on a folder) are unverified there.
+
+### Stage 8: long paths outside the core
+
+- **Delivers:** follow-up 15 (section 10e): the Windows backend, the OkayInstaller program and the launcher's own file code
+  (Verify files, the Versions page, the self-updater) make every file call through the same long-path helper as the core,
+  and keep the ordinary form wherever a path is stored for, or handed to, another program.
+- **Done (2026-11-30, branch `claude2/okayinstaller-8`):** with tests on Linux, including install, update, repair and
+  uninstall with shortcuts and the Apps & features entry, the program's jobs, Verify files and a Versions install under folders
+  of more than 300 characters. Not run on Windows.
 
 ## 5. Security
 
@@ -588,6 +598,92 @@ Windows file code (MoveFileExW, the lock) for the first time.
 | `installer_app` | the option and exit 13; Repair, Verify, Update and Recover on a damaged journal (exit 13, the path, nothing changed); the Recovery page's button; a crash at each set-aside point, then the job again; files back to the record's version, the person's file kept, the journal kept | 398 checks, 0 failed |
 | `launcher_versions` | a cut-off version is never listed by `okayver::InstalledVersions` (6 checks failed before the fix), the recovery at start on its thread for half of the crash points, no thread when nothing is cut off, a damaged version folder left alone and listed by `VersionsNeedingCheck` until its check | 15905 checks, 0 failed |
 
+## 10e. Stage 8 in detail
+
+### One helper for every program
+
+- `shared/LongPathForm.hpp` (new, header-only, namespace `okaylongpath`) holds the stage 7 code, moved, so the editor and
+  the launcher's header-only updater can use it without linking the core; `installer/core/src/LongPath.cpp` is now the core's
+  names for it (one implementation, one threshold). New pure decisions: `ExtendedIfLong` (what `SysPath` does to an absolute,
+  normalised Windows path), `PlainPath` (the ordinary form), `WindowsLength` and `PastMaxPath` (a path's length in UTF-16
+  units, as Windows counts it, on every OS, so the decision is tested on Linux).
+- Two kinds of places. A **file call** (std::filesystem, the file streams, `_wfopen`, `MoveFileExW`, `CopyFileOver`, the
+  `.lnk` file's `IPersistFile::Save` and `Load`, the file `WinVerifyTrust` opens, a download's destination) gets `SysPath`.
+  A **path kept for, or handed to, another program** gets `PlainPath`, never the `\\?\` form.
+- Written from Microsoft's "Naming Files, Paths, and Namespaces", "Maximum Path Length Limitation" and the API pages named in
+  each file's header; our own code. Those pages were not re-read in this session (learn.microsoft.com is not reachable from
+  here); the limits below are stated as those pages describe them, and none was tried on Windows.
+
+### A bug in stage 7 found here: folder walks past MAX_PATH listed the wrong folder
+
+- **What.** MinGW's `std::filesystem` lists a folder through the C runtime's `_wopendir`, which first makes the path absolute
+  in a buffer of MAX_PATH characters. A longer path, even in the `\\?\` form, does not fit. Under Wine, the probe below
+  showed `directory_iterator` on such a path listing the **current folder** instead, and `remove_all` on it hung while it
+  walked that folder. So stage 7's core, which walked and removed folders with `directory_iterator(SysPath(...))` and
+  `remove_all(SysPath(...))`, could have walked (and removed from) the wrong folder for an install folder over 260
+  characters. Under Wine, an install there hung when the journal was cleaned up. Paths under 260 characters were never
+  affected, and our Linux tests could not see it (Linux has no such limit).
+- **Fix.** `okaylongpath::ListDir`, `WalkTree`, `IsEmptyDir` and `RemoveAll` (in `LongPathForm.hpp`). On Windows they list
+  with `_wfindfirst64` on the `\\?\` form, which hands the pattern to FindFirstFileW as it is. Each child's path is built from
+  the folder's ordinary path. A link or junction (reparse point) is never followed. Every folder walk and tree removal in the
+  core, the program and the launcher now uses them; no `directory_iterator`, `recursive_directory_iterator`, `remove_all` or
+  `is_empty` is given a long path any more. Tried under Wine with a small program first (in an empty folder, so a wrong
+  listing could not touch anything), then through the probe.
+
+### What moved onto the helper
+
+- **Windows backend** (`installer/windows/src/`): the shortcut step (the `.lnk` exists, is backed up, removed, saved and
+  loaded through `SysPath`), the WinHTTP transfer (`.part`, `.etag`, `_wfopen`, the final `MoveFileExW`), the signature
+  wrapper's removal and `WinVerifyTrust`'s file, the NSIS takeover's checks and its removal of `Uninstall.exe`, the lock
+  check's file list.
+- **OkayInstaller program** (`installer/app/src/`): the OKPK container (open, extract, write, rename), payload folders and
+  the copy of a fetched payload, the game installer builder (its walk of the export folder now lists `SysPath(folder)` and takes
+  names relative to it), the job's clean-up and the maintenance copy. `SelfExecutable` returns the ordinary form.
+- **Launcher**: `VersionsInstall.cpp` (the install marker, sizes, copies, the walks of the Versions folder, removal),
+  `VersionsManager.cpp` (`VerifyFile`, the kept editor), `VersionsNet.cpp` (the download's folder and file),
+  `VerifyFilesJob.cpp` and `InstallVerify.cpp`, `UpdaterCore.hpp` (stage, commit, put back), `shared/AppRestart.hpp`
+  (`SwapFile`, also used by the editor's updater), `shared/SelfUpdate.hpp` (the state file and the rollback),
+  `shared/UpdateGuard.hpp`, `shared/ProjectVersion.hpp` (`IsInstalled`, `HasOpenChange`, `InstalledVersions`).
+
+### Places that stay in the ordinary form, and why
+
+| Place | What is stored or passed | Why not `\\?\` |
+|---|---|---|
+| Apps & features entry (`InstallLocation`, `DisplayIcon`, `UninstallString`, `ModifyPath`) | the ordinary path (`PlainPath`) | Windows' Apps & features and Explorer read the value and use it as it is; the prefix is for the file functions, and the "Maximum Path Length Limitation" page warns that the shell may not handle paths the file functions can make |
+| Inside a `.lnk`: target, working folder, icon (`StoredLinkSpec`) | the ordinary path | the shell reads them back and opens them; Microsoft's IShellLinkW pages size these fields by MAX_PATH |
+| `ShellExecuteExW` (the "runas" restart for administrator rights) | the program path as given | a shell function, not one of the file functions the prefix is documented for |
+| Restart Manager (`RmRegisterResources`) | the ordinary file names | its page asks for full file names and does not name the prefix; if it refuses one, the lock check reports "could not check" and the change still stops and rolls back on a file in use |
+| Starting a program (`CreateProcessW` in `launcher/VersionsNet.cpp`, the editor and player starts in `launcher/main.cpp`, `shared/AppRestart.hpp`) | unchanged | not changed in this stage: the current folder and the program path of a new process are not among the file calls this stage covers (follow-up 16) |
+
+**Shortcuts past MAX_PATH are not made.** Under Wine, a shell link given a target of 369 characters saved without an error
+but read back one stray character, so the shortcut would point nowhere and the uninstall could not tell it was ours.
+okay-winrun keeps the whole target, but that says nothing about Windows. The safe default: a shortcut whose target or
+working folder is 260 characters or longer is not made, and the change's log says so, naming the program to start
+(`PlanWindowsSteps` notes, written by `AttachWindowsSteps`). The Apps & features entry is still written; its step says which
+values are 260 characters or longer and that Windows opens them only with long paths turned on (`EntryValuesPastMaxPath`).
+Nothing here changes any Windows setting or asks for administrator rights.
+
+**WinVerifyTrust.** It is given the `\\?\` form (it opens the file itself). Under Wine it answered ERROR_INVALID_PARAMETER
+(0x57) for a file past MAX_PATH. That is read as "the signature could not be checked", which the policy treats as invalid, so
+a download that needs the check is refused there (the safe side). With the prefix on a short path Wine answers normally.
+okay-winrun answers "unsigned". Unverified on Windows.
+
+### Tests and results (2026-11-30, Linux, g++ 13.3; Wine; okay-winrun)
+
+| Test | Result |
+|---|---|
+| `installer_hardening` (the shared decisions added) | all pass, 0 failed |
+| `installer_windows` (`TestLongPaths` added) | 0 failed |
+| `installer_app` (`TestLongFolders` added) | 0 failed |
+| `install_verify`, `launcher_versions` (a long-folder block each) | 0 failed |
+| the probe under Wine (own prefix, `LANG=C.UTF-8`), all sections plus the new `longpath` section | 47 passed, 0 failed |
+| the probe under okay-winrun, all sections | 47 passed, 1 failed: `locks` (okay-winrun does not keep a file shared between two processes; not touched by this stage) |
+
+Counts for each test are in the stage 8 PR text. New checks: `installer_hardening` (the shared decisions),
+`installer_windows` (`TestLongPaths`: what a shortcut and the entry store, which values are past MAX_PATH, the five step notes,
+install / update / repair / uninstall with shortcuts and the entry under a folder of over 300 characters), `installer_app`
+(`TestLongFolders`), `install_verify` and `launcher_versions` (a block each under such a folder).
+
 ## 11. Decisions taken (safe defaults)
 
 The owner can change any of these.
@@ -657,6 +753,9 @@ The owner can change any of these.
 14. **Done in stage 7** (section 10d). Recovery of a version folder runs when the Versions page opens (`CleanStale`), not at launcher start; until then
    `okayver::InstalledVersions` (which the editor's "Open with" reads) can list a cut-off version whose editor is already in
    place. The Versions page itself never lists it.
-15. Long paths outside the core (stage 7): the Windows backend (shortcuts, Apps & features) and the launcher's own file code
+15. **Done in stage 8** (section 10e). Long paths outside the core (stage 7): the Windows backend (shortcuts, Apps & features) and the launcher's own file code
    use ordinary paths; they work beyond 260 characters only when the PC's LongPathsEnabled setting is on (the manifest says
-   `longPathAware`). Moving them onto `SysPath` would close it. And a run on Windows of the `\\?\` form itself.
+   `longPathAware`). Moving them onto `SysPath` would close it. And a run on Windows of the `\\?\` form itself (still owed).
+16. Starting programs from a folder over 260 characters (stage 8): `CreateProcessW` (the editor, the player, the tools, the
+   restart helper) and the current folder were not moved onto the helper; what Windows allows there needs checking on a real
+   PC first. The rest of `launcher/main.cpp`'s file code (projects, logs, the news cache) is also outside this stage.

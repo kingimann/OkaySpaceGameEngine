@@ -33,6 +33,7 @@
 #include "okayinstall/Detect.hpp"
 #include "okayinstall/Durable.hpp"
 #include "okayinstall/LongPath.hpp"
+#include "LongPathForm.hpp"   // the shared helper the core wraps (stage 8): its pure decisions
 #include "okayinstall/Manifest.hpp"
 #include "okayinstall/Operations.hpp"
 #include "okayinstall/SafePath.hpp"
@@ -447,6 +448,51 @@ void TestExtendedLengthForm() {
     // Off Windows the core's paths are handed over as they are.
     const fs::path p = fs::path("/tmp") / std::string(300, 'z') / "f";
     CHECK(SysPath(p) == p);
+#endif
+}
+
+// ---- stage 8, follow-up 15: the shared helper's decisions (shared/LongPathForm.hpp) ---------------------------------------
+
+void TestSharedLongPathDecisions() {
+    namespace lp = okaylongpath;
+    // SysPath's decision on an absolute, normalised Windows path: short ones as they are, long ones in the extended form,
+    // ones that cannot be converted as they are, prefixed ones unchanged.
+    std::wstring longPath = L"C:\\Games";
+    while (longPath.size() < lp::kExtendedFrom) longPath += L"\\part-abcdefgh";
+    const std::wstring shortPath = L"C:\\Games\\OkaySpace";
+    CHECK(lp::ExtendedIfLong(shortPath) == shortPath);
+    CHECK(lp::ExtendedIfLong(longPath) == L"\\\\?\\" + longPath);
+    CHECK(lp::ExtendedIfLong(longPath.substr(0, lp::kExtendedFrom - 1)) == longPath.substr(0, lp::kExtendedFrom - 1));
+    CHECK(lp::ExtendedIfLong(longPath.substr(0, lp::kExtendedFrom)) == L"\\\\?\\" + longPath.substr(0, lp::kExtendedFrom));
+    CHECK(lp::ExtendedIfLong(L"\\\\?\\" + longPath) == L"\\\\?\\" + longPath);
+    const std::wstring withDots = longPath + L"\\..\\x";
+    CHECK(lp::ExtendedIfLong(withDots) == withDots);   // not normalised: refused, used as it is
+    const std::wstring unc = L"\\\\server\\share" + longPath.substr(2);
+    CHECK(lp::ExtendedIfLong(unc) == L"\\\\?\\UNC\\server\\share" + longPath.substr(2));
+    // The core's names are the shared helper's.
+    CHECK(ToExtendedLength(longPath) == lp::ToExtendedLength(longPath));
+    CHECK(kExtendedFrom == lp::kExtendedFrom);
+    // MAX_PATH: 259 characters still fit, 260 do not; the prefix does not count (the ordinary form is what is stored).
+    const std::wstring p259 = L"C:\\" + std::wstring(256, L'x');
+    CHECK(p259.size() == 259);
+    CHECK(!lp::PastMaxPath(std::wstring_view(p259)));
+    CHECK(lp::PastMaxPath(std::wstring_view(p259 + L"y")));
+    CHECK(!lp::PastMaxPath(std::wstring_view(L"\\\\?\\" + p259)));
+    // Counted as Windows counts, on every OS: one UTF-16 unit per character, two above U+FFFF.
+    CHECK(lp::WindowsLength(fs::u8path("C:/" + std::string(10, 'a'))) == 13);
+    CHECK(lp::WindowsLength(fs::u8path("\xC3\xA9\xE2\x82\xAC")) == 2);          // e-acute and the euro sign: one unit each
+    CHECK(lp::WindowsLength(fs::u8path("\xF0\x9F\x8E\xAE")) == 2);                // a game controller emoji: a surrogate pair
+    CHECK(!PastMaxPath(fs::u8path("C:/" + std::string(256, 'a'))));
+    CHECK(PastMaxPath(fs::u8path("C:/" + std::string(257, 'a'))));
+    std::string emoji;
+    for (int i = 0; i < 129; ++i) emoji += "\xF0\x9F\x8E\xAE";               // 129 characters, 258 units
+    CHECK(PastMaxPath(fs::u8path("C:/" + emoji)));
+    // PlainPath and SysPath leave paths alone off Windows; on Windows PlainPath undoes SysPath.
+    const fs::path deep = fs::u8path("/tmp/" + std::string(300, 'q'));
+#if defined(_WIN32)
+    CHECK(PlainPath(SysPath(deep)) == fs::absolute(deep).lexically_normal());
+#else
+    CHECK(PlainPath(deep) == deep && SysPath(deep) == deep);
 #endif
 }
 
@@ -1020,6 +1066,7 @@ int main() {
     TestCheckAndRepair();
     TestUnusualNames();
     TestExtendedLengthForm();
+    TestSharedLongPathDecisions();
     TestLongPathRoundTrip();
     TestDamagedJournal();
     const int fuzz = EnvInt("OKAY_FUZZ_ROUNDS", 3000);

@@ -17,6 +17,7 @@
 #include "VersionsNet.hpp"
 #include "VerifyFilesJob.hpp"   // "Verify files": the check and the repair on a worker thread
 #include "TestBuild.hpp"   // V(): a test build says so
+#include "LongPathForm.hpp"   // SysPath / MakeDirs: install folders over 260 characters on Windows (stage 8)
 #include "NavIcons.hpp"   // okl::SlateCombo: the launcher's one dropdown look
 #include "OkayTheme.hpp"   // the theme palette's colours
 
@@ -515,7 +516,7 @@ void DrawThisVersion(const Host& h) {
     ImGui::SameLine(0, gap);
     if (ImGui::Button("Open install folder", ImVec2(b2, bh))) {
         std::error_code ec;
-        fs::create_directories(okayver::VersionsDir(h.launcherDir), ec);
+        okaylongpath::MakeDirs(okayver::VersionsDir(h.launcherDir), ec);
         if (h.openFolder) h.openFolder(okayver::VersionsDir(h.launcherDir).string());
     }
     ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + rowH));

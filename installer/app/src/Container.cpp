@@ -14,6 +14,7 @@
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Crypto/Sha256.hpp"
 #include "okayinstall/Durable.hpp"
+#include "okayinstall/LongPath.hpp"   // SysPath / MakeDirs: paths over 260 characters on Windows (stage 8)
 #include "okayinstall/SafePath.hpp"
 
 namespace okayinstall::app {
@@ -27,14 +28,14 @@ using FilePtr = std::unique_ptr<std::FILE, FileCloser>;
 
 FilePtr OpenRead(const fs::path& p) {
 #ifdef _WIN32
-    return FilePtr(_wfopen(p.wstring().c_str(), L"rb"));
+    return FilePtr(_wfopen(SysPath(p).wstring().c_str(), L"rb"));
 #else
     return FilePtr(std::fopen(p.c_str(), "rb"));
 #endif
 }
 FilePtr OpenWrite(const fs::path& p) {
 #ifdef _WIN32
-    return FilePtr(_wfopen(p.wstring().c_str(), L"wb"));
+    return FilePtr(_wfopen(SysPath(p).wstring().c_str(), L"wb"));
 #else
     return FilePtr(std::fopen(p.c_str(), "wb"));
 #endif
@@ -119,7 +120,7 @@ bool Container::Open(const fs::path& file, std::string& err) {
     *this = Container();
     file_ = file;
     std::error_code ec;
-    std::uint64_t size = fs::file_size(file, ec);   // the container's end (moved before a signature, below)
+    std::uint64_t size = fs::file_size(SysPath(file), ec);   // the container's end (moved before a signature, below)
     if (ec) return Fail(err, "cannot read " + PathText(file) + ": " + ec.message());
     FilePtr f = OpenRead(file);
     if (!f) return Fail(err, "cannot open " + PathText(file));
@@ -218,7 +219,7 @@ bool Container::Extract(const ContainerEntry& e, const fs::path& dest, std::stri
     FilePtr in = OpenRead(file_);
     if (!in) return Fail(err, "cannot open " + PathText(file_));
     std::error_code ec;
-    fs::remove(dest, ec);
+    fs::remove(SysPath(dest), ec);
     bool ok = false;
     {
         FilePtr out = OpenWrite(dest);
@@ -249,7 +250,7 @@ bool Container::Extract(const ContainerEntry& e, const fs::path& dest, std::stri
         }
         if (ok && std::fflush(out.get()) != 0) ok = Fail(err, "cannot write (is the disk full?)");
     }
-    if (!ok) fs::remove(dest, ec);
+    if (!ok) fs::remove(SysPath(dest), ec);
     return ok;
 }
 
@@ -261,7 +262,7 @@ bool Container::ReadText(const std::string& name, std::string& out, std::size_t 
     if (!Extract(*e, tmp, err)) return false;
     const bool ok = ReadSmallFile(tmp, out, maxBytes, err);
     std::error_code ec;
-    fs::remove(tmp, ec);
+    fs::remove(SysPath(tmp), ec);
     return ok;
 }
 
@@ -279,11 +280,11 @@ bool CopyPrefix(const fs::path& from, std::uint64_t bytes, const fs::path& to, s
     FilePtr in = OpenRead(from);
     if (!in) return Fail(err, "cannot open " + PathText(from));
     std::error_code ec;
-    fs::create_directories(to.parent_path(), ec);
+    MakeDirs(to.parent_path(), ec);
     // A signed installer: the copy ends before the certificate table, so its directory entry would point past the end.
     // Clear it in the copy (an unsigned program, as the program part was before signing) instead of leaving a broken one.
     std::uint64_t certAt = 0, entryAt = 0;
-    const std::uint64_t size = fs::file_size(from, ec);
+    const std::uint64_t size = fs::file_size(SysPath(from), ec);
     const bool clearCert = !ec && PeCertificateTable(in.get(), size, certAt, entryAt) && certAt >= bytes && entryAt + 8 <= bytes;
     bool ok;
     {
@@ -297,14 +298,14 @@ bool CopyPrefix(const fs::path& from, std::uint64_t bytes, const fs::path& to, s
         }
         ok = ok && std::fflush(out.get()) == 0;
     }
-    if (!ok) fs::remove(to, ec);
+    if (!ok) fs::remove(SysPath(to), ec);
     return ok;
 }
 
 bool WriteContainer(const fs::path& outPath, const std::vector<WriteEntry>& entries, std::string& err, const fs::path& prefix,
                     const CompressFn& compress, const WriteProgressFn& progress) {
     std::error_code ec;
-    fs::create_directories(outPath.parent_path(), ec);
+    MakeDirs(outPath.parent_path(), ec);
     const fs::path tmp = outPath.string() + kTempSuffix;
     bool ok = true;
     {
@@ -312,9 +313,9 @@ bool WriteContainer(const fs::path& outPath, const std::vector<WriteEntry>& entr
         if (!out) return Fail(err, "cannot write " + PathText(tmp));
         if (!prefix.empty()) {
             FilePtr in = OpenRead(prefix);
-            const std::uint64_t n = fs::file_size(prefix, ec);
-            if (!in || ec) { fs::remove(tmp, ec); return Fail(err, "cannot read " + PathText(prefix)); }
-            if (!CopyRange(in.get(), 0, n, out.get(), nullptr, err, {})) { out.reset(); fs::remove(tmp, ec); return false; }
+            const std::uint64_t n = fs::file_size(SysPath(prefix), ec);
+            if (!in || ec) { fs::remove(SysPath(tmp), ec); return Fail(err, "cannot read " + PathText(prefix)); }
+            if (!CopyRange(in.get(), 0, n, out.get(), nullptr, err, {})) { out.reset(); fs::remove(SysPath(tmp), ec); return false; }
         }
         std::uint64_t pos = 8;   // relative to the container's start
         if (std::fwrite(kContainerStart, 1, 8, out.get()) != 8) ok = Fail(err, "cannot write");
@@ -326,7 +327,7 @@ bool WriteContainer(const fs::path& outPath, const std::vector<WriteEntry>& entr
             if (!IsSafeRelative(w.name, &why)) { ok = Fail(err, "\"" + w.name + "\": " + why); break; }
             if (names[FoldNameCase(w.name)]++) { ok = Fail(err, "\"" + w.name + "\" is listed twice"); break; }
             FilePtr in = OpenRead(w.from);
-            const std::uint64_t n = fs::file_size(w.from, ec);
+            const std::uint64_t n = fs::file_size(SysPath(w.from), ec);
             if (!in || ec) { ok = Fail(err, "cannot read " + PathText(w.from)); break; }
             std::uint64_t written = n;
             const char* method = "store";
@@ -381,9 +382,9 @@ bool WriteContainer(const fs::path& outPath, const std::vector<WriteEntry>& entr
                 ok = Fail(err, "cannot write (is the disk full?)");
         }
     }
-    if (!ok) { fs::remove(tmp, ec); return false; }
-    fs::rename(tmp, outPath, ec);
-    if (ec) { fs::remove(tmp, ec); return Fail(err, "cannot rename to " + PathText(outPath)); }
+    if (!ok) { fs::remove(SysPath(tmp), ec); return false; }
+    fs::rename(SysPath(tmp), SysPath(outPath), ec);
+    if (ec) { fs::remove(SysPath(tmp), ec); return Fail(err, "cannot rename to " + PathText(outPath)); }
     return true;
 }
 

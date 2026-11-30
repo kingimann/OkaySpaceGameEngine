@@ -2,6 +2,7 @@
 // Our own design; the repair steps run through the core's journal (Transaction.cpp).
 #include "okayinstall/Verify.hpp"
 #include "okayinstall/LongPath.hpp"
+#include "LongPathForm.hpp"   // ListDir / WalkTree / RemoveAll / IsEmptyDir: folder walks safe past MAX_PATH (stage 8)
 
 #include <algorithm>
 #include <set>
@@ -133,10 +134,12 @@ CheckReport CheckFiles(const fs::path& root, const std::vector<FileEntry>& files
         const fs::path dir = d.empty() ? root : ResolveInside(root, d);
         if (dir.empty()) continue;
         std::vector<std::string> names;
-        for (fs::directory_iterator it(SysPath(dir), ec), end; !ec && it != end; it.increment(ec)) {
+        std::vector<okaylongpath::DirEntry> entries;
+        okaylongpath::ListDir(dir, entries, ec);
+        for (const okaylongpath::DirEntry& e : entries) {
             std::error_code e2;
-            if (!it->is_regular_file(e2)) continue;
-            names.push_back(it->path().filename().u8string());
+            if (e.directory || e.link || !fs::is_regular_file(SysPath(e.path), e2)) continue;
+            names.push_back(e.path.filename().u8string());
             if (names.size() > 20000) break;
         }
         std::sort(names.begin(), names.end());
@@ -186,13 +189,15 @@ bool TidyMetaFolder(const fs::path& root) {
     RemoveTempLeftovers(meta);
     // Our own staged repair copies that a roll-back left (nothing else: an install that is paused keeps its downloads there).
     std::vector<fs::path> ours;
-    for (fs::directory_iterator it(SysPath(StagingFolder(root)), ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().filename().u8string().rfind("repair-", 0) == 0) ours.push_back(it->path());
+    std::vector<okaylongpath::DirEntry> staged;
+    okaylongpath::ListDir(StagingFolder(root), staged, ec);
+    for (const okaylongpath::DirEntry& e : staged)
+        if (e.path.filename().u8string().rfind("repair-", 0) == 0) ours.push_back(e.path);
     for (const fs::path& p : ours) fs::remove(SysPath(p), ec);
     ec.clear();
-    if (fs::is_empty(SysPath(StagingFolder(root)), ec)) fs::remove(SysPath(StagingFolder(root)), ec);
-    if (fs::is_directory(SysPath(TxnFolder(root)), ec) && fs::is_empty(SysPath(TxnFolder(root)), ec)) fs::remove(SysPath(TxnFolder(root)), ec);
-    if (fs::is_empty(SysPath(meta), ec)) fs::remove(SysPath(meta), ec);
+    if (okaylongpath::IsEmptyDir(StagingFolder(root), ec)) fs::remove(SysPath(StagingFolder(root)), ec);
+    if (fs::is_directory(SysPath(TxnFolder(root)), ec) && okaylongpath::IsEmptyDir(TxnFolder(root), ec)) fs::remove(SysPath(TxnFolder(root)), ec);
+    if (okaylongpath::IsEmptyDir(meta, ec)) fs::remove(SysPath(meta), ec);
     return !fs::exists(SysPath(meta), ec);
 }
 

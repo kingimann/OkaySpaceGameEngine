@@ -475,6 +475,41 @@ void TestJobs() {
     CHECK(SweepMaintenancePrograms(mc.env) == 1);
 }
 
+// Stage 8 (follow-up 15): the program's own file code under folders of more than 300 characters: a payload folder and an
+// OKPK container there, the install folder there, and install, verify, repair, update and uninstall through the job.
+void TestLongFolders() {
+    Machine mc("long");
+    const fs::path deep = mc.base / ("payloads " + std::string(150, 'P')) / ("release " + std::string(150, 'Q'));
+    CHECK(PathText(deep).size() > 300);
+    const Release r1 = MakeRelease(deep / "rel1", "2.900.0");
+    const Release r2 = MakeRelease(deep / "rel2", "2.901.0", "-new");
+    const Source s1 = FolderSource(r1);
+    std::string err;
+    std::vector<WriteEntry> ents{{kManifestName, r2.folder / kManifestName}, {kLicenceName, r2.folder / kLicenceName}};
+    for (const FileEntry& f : r2.m.files) ents.push_back({f.path, r2.folder / RelPath(f.path)});
+    CHECK_MSG(WriteContainer(deep / "rel2.okpk", ents, err), err);
+    Source s2;
+    FindSourceInput in;
+    in.options.payload = PathText(deep / "rel2.okpk");
+    CHECK_MSG(FindSource(in, s2, err) && s2.kind == SourceKind::ContainerFile, err);
+    const fs::path root = mc.Programs() / ("Okay " + std::string(150, 'L')) / ("Space " + std::string(150, 'M'));
+    CHECK(PathText(root / "examples/b/scene.okayscene").size() > 320);
+    JobResult res = RunJob(mc, &s1, Job(Action::Install, root));
+    CHECK_MSG(res.ok() && Get(root / "Tools/OkayEngine.exe") == "editor 2.900.0" && Exists(root / "examples/b/scene.okayscene"), res.message);
+    Put(root / "Tools/OkayEngine.exe", "tampered");
+    res = RunJob(mc, nullptr, Job(Action::Verify, root));
+    CHECK(res.exitCode == kExitDamaged && res.bad.size() == 1);
+    res = RunJob(mc, &s1, Job(Action::Repair, root));
+    CHECK_MSG(res.ok() && Get(root / "Tools/OkayEngine.exe") == "editor 2.900.0", res.message);
+    res = RunJob(mc, &s2, Job(Action::Update, root));   // from the container: each file extracted under the long folder
+    CHECK_MSG(res.ok() && Get(root / "OkaySpace.exe") == "launcher 2.901.0-new", res.message);
+    auto all = DetectInstalls(mc.env);
+    CHECK(all.size() == 1 && all[0].entry.version == "2.901.0" && all[0].entry.root == root);
+    res = RunJob(mc, nullptr, Job(Action::Uninstall, root));
+    CHECK_MSG(res.ok() && !Exists(root), res.message);
+    CHECK(DetectInstalls(mc.env).empty());
+}
+
 void TestRightsSpaceBusy() {
     Machine mc("rights");
     const Release r1 = MakeRelease(mc.base / "rel1", "2.900.0");
@@ -1010,6 +1045,7 @@ int main() {
     TestSdksArgsAndToolsModel();
     TestExitCodes();
     TestDamagedJournal();
+    TestLongFolders();
     std::error_code ec;
     fs::remove_all(g_base, ec);
     std::printf("installer_app: %d checks, %d failed\n", g_checks, g_fail);

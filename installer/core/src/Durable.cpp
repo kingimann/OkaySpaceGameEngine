@@ -3,6 +3,7 @@
 // MinGW, not run on Windows (unverified).
 #include "okayinstall/Durable.hpp"
 #include "okayinstall/LongPath.hpp"
+#include "LongPathForm.hpp"   // ListDir / WalkTree / RemoveAll / IsEmptyDir: folder walks safe past MAX_PATH (stage 8)
 
 #include <algorithm>
 #include <fstream>
@@ -135,10 +136,12 @@ int RemoveTempLeftovers(const fs::path& dir) {
     std::error_code ec;
     const std::string suffix = kTempSuffix;
     std::vector<fs::path> found;
-    for (fs::directory_iterator it(SysPath(dir), ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().u8string();
+    std::vector<okaylongpath::DirEntry> entries;
+    okaylongpath::ListDir(dir, entries, ec);
+    for (const okaylongpath::DirEntry& e : entries) {
+        const std::string name = e.path.filename().u8string();
         if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)
-            found.push_back(it->path());
+            found.push_back(e.path);
     }
     for (const fs::path& p : found) {
         std::error_code e2;

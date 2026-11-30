@@ -8,6 +8,7 @@
 #include <system_error>
 
 #include "okayinstall/HardwareFacts.hpp"
+#include "okayinstall/LongPath.hpp"   // PlainPath: the program's own path in the ordinary form (stage 8)
 #include "okayinstall/sdk/Host.hpp"   // --sdks (stage 5)
 #include "okayinstall/win/Elevation.hpp"
 #include "okayinstall/win/Registry.hpp"
@@ -36,7 +37,7 @@ fs::path SelfExecutable(const char* argv0) {
     (void)argv0;
     std::wstring buf(32768, L'\0');
     const DWORD n = GetModuleFileNameW(nullptr, &buf[0], DWORD(buf.size()));
-    if (n > 0 && n < buf.size()) { buf.resize(n); return fs::path(buf); }
+    if (n > 0 && n < buf.size()) { buf.resize(n); return PlainPath(fs::path(buf)); }   // ordinary form: it goes into Apps & features
     return fs::path();
 #else
     const fs::path self = fs::read_symlink("/proc/self/exe", ec);

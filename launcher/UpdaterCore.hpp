@@ -9,6 +9,7 @@
 #include "VersionsManager.hpp"
 #include "AppRestart.hpp"
 #include "TestBuild.hpp"   // DisplayVersion: "v2.903.8.115 (test build)"
+#include "LongPathForm.hpp"   // SysPath: install folders over 260 characters on Windows (stage 8)
 
 #include <cctype>
 #include <cstdint>
@@ -65,17 +66,17 @@ inline Outcome Stage(const std::string& name, const std::string& url, const fs::
     fs::path tmp = dest; tmp += ".new";
     std::error_code ec;
     if (const std::string why = RequireChecksum(name, check); !why.empty()) { o.reason = why; return o; }
-    fs::remove(tmp, ec);
+    fs::remove(okaylongpath::SysPath(tmp), ec);
     std::string err;
-    if (!fetch(url, tmp, err)) {
-        fs::remove(tmp, ec);
+    if (!fetch(url, okaylongpath::SysPath(tmp), err)) {   // the fetch writes it: the long form on Windows (LongPathForm.hpp)
+        fs::remove(okaylongpath::SysPath(tmp), ec);
         o.reason = "Could not download " + name + (err.empty() ? std::string() : " (" + err + ")") +
                    ". Nothing was installed and your current version is unchanged.";
         return o;
     }
     const std::string why = okayversions::VerifyFile(tmp, check->size, check->sha256);
     if (!why.empty()) {
-        fs::remove(tmp, ec);
+        fs::remove(okaylongpath::SysPath(tmp), ec);
         o.reason = "The downloaded " + name + " is not the published file (" + why +
                    "). Nothing was installed and your current version is unchanged.";
         return o;
@@ -92,7 +93,7 @@ inline Outcome Commit(const std::string& name, const fs::path& dest, std::uint64
     const okay::restart::SwapResult sw = okay::restart::SwapFile(dest, tmp, old, minBytes, keepBackup);
     std::error_code ec;
     if (!sw.ok) {
-        fs::remove(tmp, ec);
+        fs::remove(okaylongpath::SysPath(tmp), ec);
         o.reason = "Could not replace " + name + ": " + sw.error + ". The previous file was kept.";
         return o;
     }
@@ -139,7 +140,7 @@ inline std::vector<ToolDownload> PlanTools(const okayversions::Entry* entry, con
         if (it == entry->files.end() || !RequireChecksum(name, &it->second).empty()) continue;   // not published with this version
         fs::path found;
         for (const fs::path& d : {launcherDir / okayver::ToolsDirName(), launcherDir})
-            if (fs::is_regular_file(d / name, ec)) { found = d / name; break; }
+            if (fs::is_regular_file(okaylongpath::SysPath(d / name), ec)) { found = d / name; break; }
         if (repair && !found.empty()) continue;
         out.push_back({name, found.empty() ? launcherDir / okayver::ToolsDirName() / name : found, &it->second});
     }
@@ -168,11 +169,11 @@ inline Outcome CommitAll(const std::vector<CommitItem>& items, std::uint64_t min
         for (auto r = done.rbegin(); r != done.rend(); ++r) {
             fs::path old = (*r)->dest; old += ".old";
             std::error_code e2;
-            if (fs::exists(old, e2)) {
-                fs::rename(old, (*r)->dest, e2);   // (replaces the new file: a rename over an existing file is atomic on every OS we ship)
+            if (fs::exists(okaylongpath::SysPath(old), e2)) {
+                fs::rename(okaylongpath::SysPath(old), okaylongpath::SysPath((*r)->dest), e2);   // (replaces the new file: a rename over an existing file is atomic on every OS we ship)
                 if (e2) restoreNote += " " + (*r)->name + " could not be put back (" + e2.message() + "); the previous one is " + old.filename().string() + ".";
             } else {
-                fs::remove((*r)->dest, e2);
+                fs::remove(okaylongpath::SysPath((*r)->dest), e2);
             }
         }
         for (const CommitItem& any : items) Discard(any.dest);
@@ -183,7 +184,7 @@ inline Outcome CommitAll(const std::vector<CommitItem>& items, std::uint64_t min
     for (const CommitItem* d : done) {
         if (d->keepBackup) continue;
         fs::path old = d->dest; old += ".old";
-        fs::remove(old, ec);
+        fs::remove(okaylongpath::SysPath(old), ec);
     }
     o.ok = true;
     return o;
@@ -193,7 +194,7 @@ inline Outcome CommitAll(const std::vector<CommitItem>& items, std::uint64_t min
 inline void Discard(const fs::path& dest) {
     fs::path tmp = dest; tmp += ".new";
     std::error_code ec;
-    fs::remove(tmp, ec);
+    fs::remove(okaylongpath::SysPath(tmp), ec);
 }
 
 // ---- which version a program really is -------------------------------------------------------------------------------------
@@ -238,7 +239,7 @@ inline std::string ProgramVersionInBytes(std::string_view bytes, std::uint64_t b
 /// The ProductVersion of the program at `exe` ("" = no file, no version resource). Reads the file in 4 MiB pieces (overlapping, so a block
 /// across two pieces is still seen).
 inline std::string ProgramVersion(const fs::path& exe) {
-    std::ifstream in(exe, std::ios::binary);
+    std::ifstream in(okaylongpath::SysPath(exe), std::ios::binary);
     if (!in) return {};
     constexpr std::size_t kPiece = 4u << 20, kOverlap = 512;          // kPiece - kOverlap is a multiple of 4: offsets stay aligned
     std::string buf(kPiece, '\0'), found;

@@ -1,5 +1,7 @@
 #pragma once
-// Long paths on Windows (docs/engine/okayinstaller_plan.md, stage 7, follow-up 12).
+// Long paths on Windows (docs/engine/okayinstaller_plan.md, stage 7, follow-up 12; stage 8, follow-up 15). The one
+// implementation is the header-only shared/LongPathForm.hpp (namespace okaylongpath), which the Windows backend, the
+// installer program and the launcher's own file code also use; these are the core's names for it.
 //
 // Windows limits a path to 260 characters (MAX_PATH) unless the path is written in the "extended-length" form: "\\?\"
 // before a drive path ("\\?\C:\Games\...") or "\\?\UNC\" in place of the two backslashes of a network path
@@ -45,6 +47,15 @@ std::wstring FromExtendedLength(std::wstring_view path);
 /// The path to give the operating system: on Windows, the extended form of an absolute path of kExtendedFrom characters
 /// or more (made absolute and normalised first; when it cannot be converted, `p` as it is). Elsewhere `p` itself.
 fs::path SysPath(const fs::path& p);
+
+/// The ordinary form of `p` (no "\\?\" prefix): what to keep in the registry or inside a shortcut, hand to the shell or
+/// another program, or show. On other systems `p` itself.
+fs::path PlainPath(const fs::path& p);
+
+/// True when PlainPath(p) is MAX_PATH (260) UTF-16 units or longer, counted as Windows counts it (on every OS, so the
+/// decision is tested on Linux): on Windows a program that is handed it (Explorer, a shortcut, ShellExecuteExW) opens it
+/// only when the PC's LongPathsEnabled setting is on.
+bool PastMaxPath(const fs::path& p);
 
 /// std::filesystem::create_directories through SysPath: each missing folder from the deepest existing one down is made
 /// with its own extended path, so a long chain of folders can be made on Windows. False with `ec` set when a folder

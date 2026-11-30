@@ -609,6 +609,26 @@ int main() {
         CHECK(ChooseExpected(entry, true, t2.path, nullptr, "").files.size() == 2);
     }
 
+    // ---- stage 8, follow-up 15: Verify files on an install in a folder of more than 300 characters -----------------------------------
+    {
+        TempDir t;
+        const fs::path root = t.path / ("Okay " + std::string(150, 'L')) / ("Space " + std::string(150, 'M'));
+        CHECK(root.u8string().size() > 300);
+        Install(root, Release());
+        const Expected e = Parse(ManifestFor(Release()));
+        CHECK(Scan(root, e).bad.empty());
+        fs::remove(root / "Tools/OkaySpacePlayer.exe");
+        Write(root / "README.txt", "short");
+        const Report r = Scan(root, e);
+        CHECK(r.bad.size() == 2);
+        FakeServer server;
+        const RepairResult rr = Repair(root, e, r, LauncherRepair(server));
+        CHECK(rr.ok() && rr.repaired.size() == 2 && server.calls == 2);
+        CHECK(Read(root / "Tools/OkaySpacePlayer.exe") == Release()["Tools/OkaySpacePlayer.exe"]);
+        CHECK(Scan(root, e).bad.empty());
+        for (const auto& kv : Release()) CHECK(!fs::exists(root / fs::u8path(kv.first + kStageSuffix)));
+    }
+
     // ---- install-manifest.json schema 1 through the core: the part rule, case, and a schema 2 list is still refused --------------------
     {
         const Expected e = Parse(ManifestFor(Release()));

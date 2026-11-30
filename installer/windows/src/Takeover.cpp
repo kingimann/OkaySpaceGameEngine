@@ -3,6 +3,7 @@
 
 #include "okay/Core/StringUtil.hpp"
 #include "okayinstall/Detect.hpp"
+#include "okayinstall/LongPath.hpp"
 #include "okayinstall/SafePath.hpp"
 #include "okayinstall/Transaction.hpp"
 #include "okayinstall/win/CommandLine.hpp"
@@ -35,10 +36,10 @@ bool ReadNsisFacts(Registry& reg, NsisFacts& out, std::string& err) {
 FileComparer HashComparer() {
     return [](const fs::path& file, const FileEntry& e) {
         std::error_code ec;
-        const fs::file_status st = fs::symlink_status(file, ec);
+        const fs::file_status st = fs::symlink_status(SysPath(file), ec);
         if (ec || !fs::exists(st)) return FileMatch::Missing;
         if (st.type() != fs::file_type::regular) return FileMatch::Changed;
-        if (fs::file_size(file, ec) != e.size || ec) return FileMatch::Changed;
+        if (fs::file_size(SysPath(file), ec) != e.size || ec) return FileMatch::Changed;
         std::string got;
         return HashFile(file, got) && got == e.sha256 ? FileMatch::Same : FileMatch::Changed;
     };
@@ -59,8 +60,8 @@ AdoptPlan PlanAdopt(const NsisFacts& facts, const Manifest& m, const std::set<st
     p.root = !facts.installLocation.empty() ? facts.installLocation : facts.installDir;
     if (p.root.empty() || !p.root.has_root_directory()) { p.reason = "the old Setup's keys name no folder"; return p; }
     std::error_code ec;
-    if (!fs::is_directory(p.root, ec)) { p.reason = "the old Setup's folder " + PathText(p.root) + " is gone"; return p; }
-    if (fs::exists(MetaFolder(p.root) / "record.json", ec)) { p.reason = "that folder is already managed by OkayInstaller"; return p; }
+    if (!fs::is_directory(SysPath(p.root), ec)) { p.reason = "the old Setup's folder " + PathText(p.root) + " is gone"; return p; }
+    if (fs::exists(SysPath(MetaFolder(p.root) / "record.json"), ec)) { p.reason = "that folder is already managed by OkayInstaller"; return p; }
     if (DetectLegacy({p.root}, markers).empty()) {
         p.reason = "the folder " + PathText(p.root) + " does not hold OkaySpace's programs";
         return p;
@@ -122,8 +123,8 @@ AdoptResult AdoptNsis(const NsisFacts& facts, const AdoptPlan& plan, const Manif
     }
     if (!plan.nsisUninstaller.empty()) {
         std::error_code ec;
-        if (fs::exists(plan.nsisUninstaller, ec)) {
-            fs::remove(plan.nsisUninstaller, ec);
+        if (fs::exists(SysPath(plan.nsisUninstaller), ec)) {
+            fs::remove(SysPath(plan.nsisUninstaller), ec);
             if (ec) { allGone = false; r.notes.push_back("Could not remove the old Setup's Uninstall.exe: " + ec.message()); }
             else r.notes.push_back("Removed the old Setup's Uninstall.exe.");
         }

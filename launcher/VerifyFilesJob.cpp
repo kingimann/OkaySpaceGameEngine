@@ -7,6 +7,7 @@
 #include "OkayThreads.hpp"   // our own threads and mutexes (the launcher uses no std::thread)
 #include "SelfUpdate.hpp"    // okay::selfupdate::BackupPath: where the running launcher's previous file goes (the restart cleans it up)
 #include "TestBuild.hpp"
+#include "LongPathForm.hpp"   // SysPath / MakeDirs: install folders over 260 characters on Windows (stage 8)
 #include "VersionsNet.hpp"   // the real download (WinHTTP / our own client)
 #include "okayinstall/Verify.hpp"   // RecoverFolder: a repair that was cut off is put back before anything is checked
 #include "okayinstall/Transaction.hpp"   // InspectJournal / SetAsideDamagedJournal / ClearFullCheckOwed (stage 7)
@@ -29,9 +30,9 @@ void SetStep(Job& j, const std::string& s) {
 
 bool ReadAll(const fs::path& p, std::string& out, std::uint64_t cap) {
     std::error_code ec;
-    const auto sz = fs::file_size(p, ec);
+    const auto sz = fs::file_size(okaylongpath::SysPath(p), ec);
     if (ec || sz > cap) return false;
-    std::ifstream in(p, std::ios::binary);
+    std::ifstream in(okaylongpath::SysPath(p), std::ios::binary);
     if (!in) return false;
     std::ostringstream ss;
     ss << in.rdbuf();
@@ -86,16 +87,16 @@ int VerifyWorker(void* p) {
             const std::string url = FileUrl(r.sources.bucketBase, index.bucketPath, r.version, kManifestName);
             const fs::path tmp = TempFile("okayspace_verify_manifest.json");
             std::error_code ec;
-            fs::remove(tmp, ec);
+            fs::remove(okaylongpath::SysPath(tmp), ec);
             const okayversions::DownloadResult d = url.empty() ? okayversions::DownloadResult{okayversions::DownloadStatus::Failed, "no address"}
                                                                : okayversions::net::DownloadFile(url, tmp, okayversions::kMaxIndexBytes, {}, cancelled);
-            if (d.status == okayversions::DownloadStatus::Cancelled || cancelled()) { fs::remove(tmp, ec); j.report.cancelled = true; j.done = true; return 0; }
+            if (d.status == okayversions::DownloadStatus::Cancelled || cancelled()) { fs::remove(okaylongpath::SysPath(tmp), ec); j.report.cancelled = true; j.done = true; return 0; }
             if (d.status != okayversions::DownloadStatus::Ok) problem = "it could not be downloaded" + (d.error.empty() ? std::string() : " (" + d.error + ")");
             else if (const std::string why = okayversions::VerifyFile(tmp, it->second.size, it->second.sha256); !why.empty())
                 problem = "the downloaded list is not the published one (" + why + ")";
             else if (!ReadAll(tmp, manifestText, okayversions::kMaxIndexBytes)) problem = "it could not be read";
             else haveManifest = true;
-            fs::remove(tmp, ec);
+            fs::remove(okaylongpath::SysPath(tmp), ec);
         }
     }
     // A repair that was cut off (a crash, a power cut) left its journal in <root>/.okayinstall: put back first, so the check sees whole files.
@@ -181,17 +182,17 @@ int RepairWorker(void* p) {
             SetStep(j, "Downloading the release zip (" + j.expected.package + ")");
             const std::string url = FileUrl(r.sources.bucketBase, j.bucketPath, r.version, j.expected.package);
             std::error_code ec;
-            fs::remove(zipFile, ec);
+            fs::remove(okaylongpath::SysPath(zipFile), ec);
             const okayversions::DownloadResult d = url.empty() ? okayversions::DownloadResult{okayversions::DownloadStatus::Failed, "no address"}
                                                                : okayversions::net::DownloadFile(url, zipFile, 1024ull * okayversions::kMiB, onBytes, cancelled);
             if (d.status != okayversions::DownloadStatus::Ok) zipError = "the release zip could not be downloaded" + (d.error.empty() ? std::string() : " (" + d.error + ")");
             else if (!ReadAll(zipFile, zipBytes, 1024ull * okayversions::kMiB)) zipError = "the release zip could not be read";
-            fs::remove(zipFile, ec);
+            fs::remove(okaylongpath::SysPath(zipFile), ec);
         }
         if (!zipError.empty()) { err = zipError; return false; }
         std::string bytes;
         if (!ExtractFromZip(zipBytes, j.expected.packageRoot + f.path, bytes, err)) return false;
-        std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+        std::ofstream out(okaylongpath::SysPath(dest), std::ios::binary | std::ios::trunc);
         out.write(bytes.data(), (std::streamsize)bytes.size());
         out.flush();
         if (!out) { err = "it could not be written (is the disk full?)"; return false; }

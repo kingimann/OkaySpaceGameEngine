@@ -56,6 +56,10 @@ CustomHandler AppsEntryHandler(Registry& registry);
 CustomHandler ShortcutHandler(Shell& shell);
 
 /// The steps for one change (what AttachWindowsSteps installs as ctx.platformSteps). Exposed for tests.
-bool PlanWindowsSteps(const WindowsSetup& setup, const StepRequest& req, std::vector<Op>& out, std::string& err);
+/// Long paths (stage 8): a shortcut whose target or working folder is 260 characters or longer is not made (a Windows
+/// shortcut cannot hold it: under Wine the target came back as one stray character), and `notes` gets a plain-words line
+/// for each, which AttachWindowsSteps writes to the change's log. Every other step is planned as before.
+bool PlanWindowsSteps(const WindowsSetup& setup, const StepRequest& req, std::vector<Op>& out, std::string& err,
+                      std::vector<std::string>* notes = nullptr);
 
 }  // namespace okayinstall::win

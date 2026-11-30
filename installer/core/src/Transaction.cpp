@@ -3,6 +3,7 @@
 // installer's code was looked at. See the header for the on-disk rules.
 #include "okayinstall/Transaction.hpp"
 #include "okayinstall/LongPath.hpp"
+#include "LongPathForm.hpp"   // ListDir / WalkTree / RemoveAll / IsEmptyDir: folder walks safe past MAX_PATH (stage 8)
 
 #include <algorithm>
 #include <system_error>
@@ -225,7 +226,7 @@ struct Runner {
 
     static bool IsEmptyDir(const fs::path& p) {
         std::error_code ec;
-        return fs::is_directory(fs::symlink_status(SysPath(p), ec)) && fs::is_empty(SysPath(p), ec) && !ec;
+        return fs::is_directory(fs::symlink_status(SysPath(p), ec)) && okaylongpath::IsEmptyDir(p, ec) && !ec;
     }
 
     // An empty marker file, on the disk before the step changes anything.
@@ -373,8 +374,8 @@ struct Runner {
 
     void Cleanup(bool removeStaging) {
         std::error_code ec;
-        fs::remove_all(SysPath(BackupFolder(root)), ec);
-        if (removeStaging) fs::remove_all(SysPath(StagingFolder(root)), ec);
+        okaylongpath::RemoveAll(BackupFolder(root), ec);
+        if (removeStaging) okaylongpath::RemoveAll(StagingFolder(root), ec);
         fs::remove(SysPath(JournalPath(root)), ec);   // the plan first: a state file alone only means "clean up"
         SyncFolder(TxnFolder(root));
         fs::remove(SysPath(StatePath(root)), ec);
@@ -385,10 +386,10 @@ struct Runner {
 
     void RemoveNewRoot() {
         std::error_code ec;
-        fs::remove_all(SysPath(StagingFolder(root)), ec);
+        okaylongpath::RemoveAll(StagingFolder(root), ec);
         RemoveTempLeftovers(MetaFolder(root));
-        if (fs::is_empty(SysPath(MetaFolder(root)), ec)) fs::remove(SysPath(MetaFolder(root)), ec);
-        if (fs::is_empty(SysPath(root), ec)) fs::remove(SysPath(root), ec);
+        if (okaylongpath::IsEmptyDir(MetaFolder(root), ec)) fs::remove(SysPath(MetaFolder(root)), ec);
+        if (okaylongpath::IsEmptyDir(root, ec)) fs::remove(SysPath(root), ec);
     }
 
     // Undo steps t.cursor..0 (the cursor step may be partly done). Outcome RolledBack, RollbackFailed or Crashed.
@@ -494,7 +495,7 @@ TxnResult Apply(const Plan& plan, TxnHooks& hooks) {
     // back" over a new file (stage 6, bug 1). The journal is gone, so they belong to nothing: removed, or this change waits.
     if (fs::exists(SysPath(TxnFolder(plan.root)), ec)) {
         run.Cleanup(false);
-        if (fs::exists(SysPath(BackupFolder(plan.root)), ec) && !fs::is_empty(SysPath(BackupFolder(plan.root)), ec)) {
+        if (fs::exists(SysPath(BackupFolder(plan.root)), ec) && !okaylongpath::IsEmptyDir(BackupFolder(plan.root), ec)) {
             r.outcome = Outcome::Busy;
             r.error = "files left by an earlier change in " + PathText(BackupFolder(plan.root)) +
                       " cannot be removed yet (is one of them open?); nothing was changed";

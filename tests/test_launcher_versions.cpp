@@ -747,6 +747,36 @@ int main() {
         CHECK(r.outcome == Outcome::Refused && srv.requested.empty());
     }
 
+    // ---- stage 8, follow-up 15: an install folder of more than 300 characters: Versions install, list, remove, self-update ---------
+    {
+        TempDir t;
+        const fs::path deep = t.path / ("Okay " + std::string(150, 'L')) / ("Space " + std::string(150, 'M'));
+        const fs::path launcher = MakeLauncher(deep, "2.856.0");
+        CHECK(launcher.u8string().size() > 300);
+        const Index idx = ParseIndex(IndexJson({EntryJson("2.856.0", "latest", true), EntryJson("2.850.1", "lts", true)}, "2.856.0", "2.850.1"));
+        Server srv;
+        srv.AddRelease("2.850.1", true, true);
+        IO io = MakeIO(srv);
+        const Result r = Install(launcher, PlanFor(idx, "2.850.1", launcher), {}, io);
+        CHECK(r.ok() && Complete(launcher, "2.850.1") && NoScratch(launcher) && NoPartFiles(launcher));
+        CHECK(okayver::InstalledVersions(launcher) == std::vector<std::string>{"2.850.1"});
+        const std::vector<Installed> list = ListInstalled(launcher);
+        CHECK(list.size() == 1 && list[0].bytes > 2000 && list[0].source == "installed");
+        CHECK(VersionsNeedingCheck(launcher).empty() && CutOffInstalls(launcher).empty());
+        RemoveGuards g;
+        g.running = g.launcher = "2.856.0";
+        CHECK(Remove(launcher, "2.850.1", g).ok() && okayver::InstalledVersions(launcher).empty() && NoScratch(launcher));
+        // The self-updater's stage and swap in the same folder.
+        const fs::path dest = launcher / "Tools" / "OkayEngine.exe";
+        Put(dest, std::string(200, 'O'));
+        const std::string newBody(300, 'N');
+        FileInfo good; good.size = newBody.size(); good.sha256 = Sha(newBody);
+        okayupdater::FetchFn fetch = [&](const std::string&, const fs::path& to, std::string&) { Put(to, newBody); return true; };
+        CHECK(okayupdater::Stage("OkayEngine.exe", "https://example.invalid/OkayEngine.exe", dest, &good, fetch).ok);
+        CHECK(okayupdater::CommitAll({{"OkayEngine.exe", dest, true}}, 1).ok && Get(dest) == newBody);
+        CHECK(fs::exists(fs::path(dest.string() + ".old")));
+    }
+
     // ---- removing ----------------------------------------------------------------------------------------------------------------
     {
         TempDir t;

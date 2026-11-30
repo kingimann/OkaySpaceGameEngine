@@ -11,6 +11,8 @@
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Crypto/Sha256.hpp"
 #include "okayinstall/Durable.hpp"
+#include "okayinstall/LongPath.hpp"   // SysPath / MakeDirs: paths over 260 characters on Windows (stage 8)
+#include "LongPathForm.hpp"   // ListDir / WalkTree / RemoveAll / IsEmptyDir: folder walks safe past MAX_PATH
 #include "okayinstall/SafePath.hpp"
 #include "okayinstall/win/WinHttp.hpp"   // AllowedUrl
 
@@ -319,7 +321,7 @@ Branding BrandingFrom(const GameInstallerSettings& s, bool hasLogo, bool hasBack
 bool MakeGameManifest(const GameInstallerSettings& s, const fs::path& exportDir, Manifest& m, std::string& err) {
     m = Manifest();
     std::error_code ec;
-    if (!fs::is_directory(exportDir, ec)) return Fail(err, "the exported game folder " + PathText(exportDir) + " was not found (build the game first)");
+    if (!fs::is_directory(SysPath(exportDir), ec)) return Fail(err, "the exported game folder " + PathText(exportDir) + " was not found (build the game first)");
     m.product = s.productId.empty() ? ProductIdFrom(s.productName) : s.productId;
     m.displayName = s.productName;
     m.version = s.version;
@@ -338,15 +340,17 @@ bool MakeGameManifest(const GameInstallerSettings& s, const fs::path& exportDir,
         groupIds.push_back(c.id);
     }
     std::vector<std::string> rels;
-    for (fs::recursive_directory_iterator it(exportDir, fs::directory_options::none, ec), end; !ec && it != end; it.increment(ec)) {
-        const fs::directory_entry& e = *it;
-        if (e.is_symlink(ec)) return Fail(err, "the export has a link (" + PathText(e.path()) + "); installers carry only plain files");
-        if (!e.is_regular_file(ec)) continue;
-        const std::string rel = PathText(fs::relative(e.path(), exportDir, ec));
-        std::string r = rel;
+    fs::path link;
+    okaylongpath::WalkTree(exportDir, [&](const okaylongpath::DirEntry& e) {   // entries are exportDir's path plus their names
+        if (e.link) { link = e.path; return false; }
+        std::error_code e2;
+        if (e.directory || !fs::is_regular_file(SysPath(e.path), e2)) return true;
+        std::string r = PathText(e.path.lexically_relative(exportDir));
         std::replace(r.begin(), r.end(), '\\', '/');
         rels.push_back(r);
-    }
+        return true;
+    }, ec);
+    if (!link.empty()) return Fail(err, "the export has a link (" + PathText(link) + "); installers carry only plain files");
     if (ec) return Fail(err, "cannot read the exported game folder: " + ec.message());
     if (rels.empty()) return Fail(err, "the exported game folder is empty (build the game first)");
     std::sort(rels.begin(), rels.end());
@@ -358,7 +362,7 @@ bool MakeGameManifest(const GameInstallerSettings& s, const fs::path& exportDir,
         FileEntry f;
         f.path = r;
         const fs::path abs = exportDir / RelPath(r);
-        f.size = fs::file_size(abs, ec);
+        f.size = fs::file_size(SysPath(abs), ec);
         if (ec || !HashFile(abs, f.sha256)) return Fail(err, "cannot read " + PathText(abs));
         f.component = "game";
         for (std::size_t i = 0; i < s.groups.size() && f.component == "game"; ++i)
@@ -394,7 +398,7 @@ bool BuildGameInstaller(const GameBuildInput& in, GameBuildResult& out) {
     const std::vector<std::string> problems = CheckGameInstallerSettings(s);
     if (!problems.empty()) return Fail(out.error, problems[0]);
     std::error_code ec;
-    if (!fs::is_regular_file(in.installerProgram, ec))
+    if (!fs::is_regular_file(SysPath(in.installerProgram), ec))
         return Fail(out.error, "OkayInstaller was not found at " + PathText(in.installerProgram) + " (it ships with the editor)");
     {   // the program we build on must not carry a payload of its own
         Container probe;
@@ -410,7 +414,7 @@ bool BuildGameInstaller(const GameBuildInput& in, GameBuildResult& out) {
         if (p.empty()) return true;
         const fs::path f = InProject(in.projectDir, p);
         std::string why;
-        if (!fs::is_regular_file(f, ec)) return Fail(out.error, what + " " + PathText(f) + " was not found");
+        if (!fs::is_regular_file(SysPath(f), ec)) return Fail(out.error, what + " " + PathText(f) + " was not found");
         if (!ReadBytes(f, bytes, kMaxBrandPngBytes, why)) return Fail(out.error, what + " cannot be read (" + why + "); at most 8 MB");
         if (!CheckBrandPng(bytes, maxSide, what, why)) return Fail(out.error, why);
         if (in.checkImage && !in.checkImage(bytes, why)) return Fail(out.error, what + " cannot be read by the engine: " + why);
@@ -434,11 +438,11 @@ bool BuildGameInstaller(const GameBuildInput& in, GameBuildResult& out) {
     std::string why;
     if (!ValidateBranding(brand, why)) return Fail(out.error, "the branding: " + why);
 
-    fs::create_directories(in.outDir, ec);
+    MakeDirs(in.outDir, ec);
     if (ec) return Fail(out.error, "cannot make " + PathText(in.outDir) + ": " + ec.message());
     const fs::path work = in.outDir / (".okayinstaller-build-" + RandomTag());
-    fs::create_directories(work / "branding", ec);
-    struct Cleanup { fs::path p; ~Cleanup() { std::error_code e; fs::remove_all(p, e); } } cleanup{work};
+    MakeDirs(work / "branding", ec);
+    struct Cleanup { fs::path p; ~Cleanup() { std::error_code e; okaylongpath::RemoveAll(p, e); } } cleanup{work};
 
     const std::string manifestText = WriteManifest(out.manifest);
     out.manifestSha256 = Sha256Text(manifestText);
@@ -467,7 +471,7 @@ bool BuildGameInstaller(const GameBuildInput& in, GameBuildResult& out) {
         out.setupExe = in.outDir / (stem + "-Setup.exe");
         if (!WriteContainer(out.setupExe, e, why, in.installerProgram, s.compress ? in.compress : CompressFn(), in.progress))
             return Fail(out.error, "cannot write " + PathText(out.setupExe) + ": " + why);
-        out.setupBytes = fs::file_size(out.setupExe, ec);
+        out.setupBytes = fs::file_size(SysPath(out.setupExe), ec);
         out.notes.push_back("Offline installer: " + PathText(out.setupExe) + " (" + SizeText(out.setupBytes) + ").");
     }
     if (s.online) {
@@ -476,24 +480,24 @@ bool BuildGameInstaller(const GameBuildInput& in, GameBuildResult& out) {
         const fs::path tmp = in.outDir / ("online.tmp-" + RandomTag());
         for (const FileEntry& f : out.manifest.files) {
             const fs::path to = tmp / RelPath(f.path);
-            fs::create_directories(to.parent_path(), ec);
-            fs::copy_file(in.exportDir / RelPath(f.path), to, fs::copy_options::overwrite_existing, ec);
-            if (ec) { fs::remove_all(tmp, ec); return Fail(out.error, "cannot copy " + f.path + " to the online folder: " + ec.message()); }
+            MakeDirs(to.parent_path(), ec);
+            fs::copy_file(SysPath(in.exportDir / RelPath(f.path)), SysPath(to), fs::copy_options::overwrite_existing, ec);
+            if (ec) { okaylongpath::RemoveAll(tmp, ec); return Fail(out.error, "cannot copy " + f.path + " to the online folder: " + ec.message()); }
         }
         if (!WriteDurable(tmp / kManifestName, manifestText, why) || (!licence.empty() && !WriteDurable(tmp / kLicenceName, licence, why))) {
-            fs::remove_all(tmp, ec);
+            okaylongpath::RemoveAll(tmp, ec);
             return Fail(out.error, why);
         }
         // Replace an earlier online/ only when it is one of ours (it has a manifest): never someone else's folder.
-        if (fs::exists(folder, ec)) {
-            if (!fs::is_regular_file(folder / kManifestName, ec)) {
-                fs::remove_all(tmp, ec);
+        if (fs::exists(SysPath(folder), ec)) {
+            if (!fs::is_regular_file(SysPath(folder / kManifestName), ec)) {
+                okaylongpath::RemoveAll(tmp, ec);
                 return Fail(out.error, PathText(folder) + " exists and was not made by the installer builder; move it away first");
             }
-            fs::remove_all(folder, ec);
+            okaylongpath::RemoveAll(folder, ec);
         }
-        fs::rename(tmp, folder, ec);
-        if (ec) { fs::remove_all(tmp, ec); return Fail(out.error, "cannot rename the online folder: " + ec.message()); }
+        fs::rename(SysPath(tmp), SysPath(folder), ec);
+        if (ec) { okaylongpath::RemoveAll(tmp, ec); return Fail(out.error, "cannot rename the online folder: " + ec.message()); }
         out.onlineFolder = folder;
 
         Branding ob = brand;

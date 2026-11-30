@@ -2,9 +2,11 @@
 // key buffer of CCH_RM_SESSION_KEY + 1 characters), RmRegisterResources (file names; it may be called several times),
 // RmGetList (call with no buffer to learn the count, ERROR_MORE_DATA when the list grew in between), RM_PROCESS_INFO,
 // RM_APP_TYPE, RM_REBOOT_REASON and RmEndSession. It only lists; RmShutdown and RmRestart are never called. Compiled
-// with MinGW; run under Wine by the probe; NOT run on Windows (unverified). Our own code.
+// with MinGW; run under Wine by the probe; the file names are given in the ordinary form (PlainPath): the
+// RmRegisterResources page asks for full file names and does not name the "\\?\" form (stage 8, plan section 10e); NOT run on Windows (unverified). Our own code.
 #include "okayinstall/win/WinText.hpp"
 #include "okayinstall/win/FileLocks.hpp"
+#include "okayinstall/LongPath.hpp"
 
 #include <restartmanager.h>
 
@@ -25,7 +27,7 @@ LockScan FindLockingApps(const std::vector<fs::path>& files) {
 
     std::vector<std::wstring> names;
     names.reserve(files.size());
-    for (const fs::path& f : files) names.push_back(f.wstring());
+    for (const fs::path& f : files) names.push_back(PlainPath(f).wstring());
     const std::size_t group = 256;
     for (std::size_t at = 0; at < names.size(); at += group) {
         std::vector<LPCWSTR> ptrs;

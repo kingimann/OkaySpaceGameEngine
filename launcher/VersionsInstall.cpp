@@ -15,6 +15,7 @@
 #include <set>
 
 #include "OfficialGame.hpp"   // the bundled SHA-256 (the launcher's own SDL2.dll and the kept copy are checked by it)
+#include "LongPathForm.hpp"   // SysPath / MakeDirs: install folders over 260 characters on Windows (stage 8)
 #include "TestBuild.hpp"      // a test build (four numbers) is an "experimental" install
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)
 #include "okayinstall/Operations.hpp"   // OkayInstaller's core: an editor version is installed by one journaled transaction
@@ -42,7 +43,7 @@ std::uintmax_t Available(const IO& io, const fs::path& where) {
         const std::uintmax_t a = io.availableSpace(where, ec);
         return ec ? 0 : a;
     }
-    const fs::space_info si = fs::space(where, ec);
+    const fs::space_info si = fs::space(okaylongpath::SysPath(where), ec);
     return ec ? 0 : si.available;
 }
 
@@ -62,14 +63,14 @@ std::string TodayText() {
 }
 
 bool WriteMarker(const fs::path& versionDir, const std::string& version, const std::string& source) {
-    std::ofstream f(versionDir / "install.txt", std::ios::binary | std::ios::trunc);
+    std::ofstream f(okaylongpath::SysPath(versionDir / "install.txt"), std::ios::binary | std::ios::trunc);
     if (!f) return false;
     f << "okayspace install 1\nversion=" << version << "\nsource=" << source << "\ndate=" << TodayText() << "\n";
     f.flush();
     return (bool)f;
 }
 void ReadMarker(const fs::path& versionDir, std::string* source, std::string* date) {
-    std::ifstream f(versionDir / "install.txt", std::ios::binary);
+    std::ifstream f(okaylongpath::SysPath(versionDir / "install.txt"), std::ios::binary);
     std::string line;
     int n = 0;
     while (n++ < 16 && std::getline(f, line)) {
@@ -81,7 +82,7 @@ void ReadMarker(const fs::path& versionDir, std::string* source, std::string* da
 
 void SetExecutable(const fs::path& p) {
     std::error_code ec;
-    fs::permissions(p, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add, ec);
+    fs::permissions(okaylongpath::SysPath(p), fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add, ec);
 }
 
 }  // namespace
@@ -141,9 +142,9 @@ Result InstallVersion(const fs::path& launcherDir, const std::string& v, std::ve
         }
     }
     if (Hook(io, steps.create)) return Make(Outcome::Failed, steps.createFailed + ".");
-    fs::remove_all(root, ec);   // a folder of that name without an editor in it (the caller checked) is in the way: replaced whole
+    okaylongpath::RemoveAll(root, ec);   // a folder of that name without an editor in it (the caller checked) is in the way: replaced whole
     ec.clear();
-    fs::create_directories(root / okayver::ToolsDirName(), ec);
+    okaylongpath::MakeDirs(root / okayver::ToolsDirName(), ec);
     if (ec) return Make(NoSpace(ec) ? Outcome::NotEnoughSpace : Outcome::Failed, steps.createFailed + " (" + ec.message() + ").");
     // Whatever goes wrong from here, the folder goes (unless a journal must stay for the recovery).
     struct Cleanup {
@@ -151,7 +152,7 @@ Result InstallVersion(const fs::path& launcherDir, const std::string& v, std::ve
         bool keep = false;
         ~Cleanup() {
             std::error_code e;
-            if (!keep && !okayinstall::HasPending(root)) fs::remove_all(root, e);
+            if (!keep && !okayinstall::HasPending(root)) okaylongpath::RemoveAll(root, e);
         }
     } cleanup{root};
     if (Hook(io, steps.marker) || !WriteMarker(root, v, source)) return Make(Outcome::Failed, steps.markerFailed + ".");
@@ -268,7 +269,7 @@ Result Install(const fs::path& launcherDir, const InstallPlan& plan, const Insta
         const fs::path versions = VersionsRoot(launcherDir);
         std::error_code ec;
         if (Hook(io, "create-versions")) return done(Outcome::Failed, "Couldn't create the Versions folder.");
-        fs::create_directories(versions, ec);
+        okaylongpath::MakeDirs(versions, ec);
         if (ec) return done(NoSpace(ec) ? Outcome::NotEnoughSpace : Outcome::Failed, "Couldn't create the Versions folder (" + ec.message() + ").");
         if (Hook(io, "space")) return done(Outcome::NotEnoughSpace, "Not enough free disk space.");
         const std::uint64_t avail = Available(io, versions);
@@ -299,16 +300,16 @@ Result Install(const fs::path& launcherDir, const InstallPlan& plan, const Insta
             vf.isEditor = f.asset == Asset::Editor;
             if (!f.localCopy.empty()) {   // the launcher's own SDL2.dll: its size and SHA-256 now; the core checks the copy against them
                 std::error_code e2;
-                vf.size = (std::uint64_t)fs::file_size(f.localCopy, e2);
-                vf.sha256 = e2 ? std::string() : okayofficial::FileSha256(f.localCopy);
+                vf.size = (std::uint64_t)fs::file_size(okaylongpath::SysPath(f.localCopy), e2);
+                vf.sha256 = e2 ? std::string() : okayofficial::FileSha256(okaylongpath::SysPath(f.localCopy));
                 if (vf.sha256.empty()) return done(Outcome::Failed, "Couldn't copy " + f.indexName + " (it cannot be read).");
                 vf.fetch = [&, f](const fs::path& dest, Result& fail) {
                     startFile(f);
                     if (Hook(io, "copy:" + f.indexName)) { fail = Make(Outcome::Failed, "Couldn't copy " + f.indexName + "."); return false; }
                     std::error_code e3;
-                    okay::CopyFileOver(f.localCopy, dest, e3);
+                    okay::CopyFileOver(okaylongpath::SysPath(f.localCopy), okaylongpath::SysPath(dest), e3);
                     if (e3) { fail = Make(NoSpace(e3) ? Outcome::NotEnoughSpace : Outcome::Failed, "Couldn't copy " + f.indexName + " (" + e3.message() + ")."); return false; }
-                    const std::uintmax_t sz = fs::file_size(dest, e3);
+                    const std::uintmax_t sz = fs::file_size(okaylongpath::SysPath(dest), e3);
                     doneBytes += e3 ? f.size : (std::uint64_t)sz;
                     return true;
                 };
@@ -321,7 +322,7 @@ Result Install(const fs::path& launcherDir, const InstallPlan& plan, const Insta
                     std::string lastError = "no download address", verifyError;   // a file that did not check out is what to report, not a later "no connection"
                     for (const std::string& url : f.urls) {
                         std::error_code e3;
-                        fs::remove(dest, e3);
+                        fs::remove(okaylongpath::SysPath(dest), e3);
                         if (Hook(io, "download:" + f.indexName)) { lastError = "the download failed"; continue; }
                         const DownloadResult dr = io.download(url, dest, f.size ? f.size + 64 * 1024 : kMaxFileBytes,
                             [&](std::uint64_t b) { prog.fileBytes = b; prog.doneBytes = doneBytes + b; report(); }, cancelled);
@@ -337,7 +338,7 @@ Result Install(const fs::path& launcherDir, const InstallPlan& plan, const Insta
                                             : f.indexName + ": " + why + ".";
                             continue;
                         }
-                        const std::uintmax_t sz = fs::file_size(dest, e3);
+                        const std::uintmax_t sz = fs::file_size(okaylongpath::SysPath(dest), e3);
                         doneBytes += e3 ? f.size : (std::uint64_t)sz;
                         return true;
                     }
@@ -374,14 +375,14 @@ Result Install(const fs::path& launcherDir, const InstallPlan& plan, const Insta
 std::uint64_t DirectorySize(const fs::path& dir) {
     std::uint64_t total = 0;
     std::error_code ec;
-    int n = 0;
-    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end && n < 200000; it.increment(ec), ++n) {
+    okaylongpath::WalkTree(dir, [&](const okaylongpath::DirEntry& e) {   // safe past MAX_PATH (LongPathForm.hpp)
         std::error_code e2;
-        if (it->is_regular_file(e2) && !e2) {
-            const std::uintmax_t s = it->file_size(e2);
+        if (!e.directory && !e.link) {
+            const std::uintmax_t s = fs::file_size(okaylongpath::SysPath(e.path), e2);
             if (!e2) total += s;
         }
-    }
+        return true;
+    }, ec, 200000);
     return total;
 }
 
@@ -409,21 +410,23 @@ int CleanStale(const fs::path& launcherDir, std::chrono::seconds busyFor, fs::fi
     auto busy = [&](const fs::path& dir) {                         // anything in it (the folder itself included) written within `busyFor`
         if (busyFor.count() <= 0) return false;
         std::error_code e;
-        auto recent = [&](const fs::path& p) { const auto t = fs::last_write_time(p, e); return !e && now - t < busyFor; };
+        auto recent = [&](const fs::path& p) { const auto t = fs::last_write_time(okaylongpath::SysPath(p), e); return !e && now - t < busyFor; };
         if (recent(dir)) return true;
-        int n = 0;
-        for (fs::recursive_directory_iterator it(dir, e), end; !e && it != end && n < 1000; it.increment(e), ++n)
-            if (recent(it->path())) return true;
-        return false;
+        bool found = false;
+        std::error_code walkEc;
+        okaylongpath::WalkTree(dir, [&](const okaylongpath::DirEntry& x) { found = recent(x.path); return !found; }, walkEc, 1000);
+        return found;
     };
-    for (fs::directory_iterator it(VersionsRoot(launcherDir), ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().string();
-        if (name.rfind(".partial-", 0) == 0 && busy(it->path())) continue;
-        if (name.rfind(".partial-", 0) == 0 || name.rfind(".removing-", 0) == 0) stale.push_back(it->path());
+    std::vector<okaylongpath::DirEntry> entries;
+    okaylongpath::ListDir(VersionsRoot(launcherDir), entries, ec);
+    for (const okaylongpath::DirEntry& d : entries) {
+        const std::string name = d.path.filename().string();
+        if (name.rfind(".partial-", 0) == 0 && busy(d.path)) continue;
+        if (name.rfind(".partial-", 0) == 0 || name.rfind(".removing-", 0) == 0) stale.push_back(d.path);
     }
     for (const fs::path& p : stale) {
         std::error_code e2;
-        fs::remove_all(p, e2);
+        okaylongpath::RemoveAll(p, e2);
         if (!e2) ++removed;
     }
     return removed + RecoverCutOffInstalls(launcherDir);
@@ -432,8 +435,10 @@ int CleanStale(const fs::path& launcherDir, std::chrono::seconds busyFor, fs::fi
 std::vector<fs::path> CutOffInstalls(const fs::path& launcherDir) {
     std::vector<fs::path> out;
     std::error_code ec;
-    for (fs::directory_iterator it(VersionsRoot(launcherDir), ec), end; !ec && it != end; it.increment(ec))
-        if (okayinstall::HasPending(it->path())) out.push_back(it->path());
+    std::vector<okaylongpath::DirEntry> entries;
+    okaylongpath::ListDir(VersionsRoot(launcherDir), entries, ec);
+    for (const okaylongpath::DirEntry& d : entries)
+        if (okayinstall::HasPending(d.path)) out.push_back(d.path);
     return out;
 }
 
@@ -448,7 +453,7 @@ int RecoverCutOffInstalls(const fs::path& launcherDir) {
         const std::string v = p.filename().u8string();
         std::error_code e2;
         if (!okayver::IsInstalled(launcherDir, v) && !okayinstall::HasPending(p)) {
-            fs::remove_all(p, e2);
+            okaylongpath::RemoveAll(p, e2);
             if (!e2) ++removed;
         }
     }
@@ -458,15 +463,17 @@ int RecoverCutOffInstalls(const fs::path& launcherDir) {
 std::vector<NeedsCheck> VersionsNeedingCheck(const fs::path& launcherDir) {
     std::vector<NeedsCheck> out;
     std::error_code ec;
-    for (fs::directory_iterator it(VersionsRoot(launcherDir), ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().u8string();
+    std::vector<okaylongpath::DirEntry> entries;
+    okaylongpath::ListDir(VersionsRoot(launcherDir), entries, ec);
+    for (const okaylongpath::DirEntry& d : entries) {
+        const std::string name = d.path.filename().u8string();
         if (okayver::NormalizeVersion(name) != name) continue;
-        const okayinstall::JournalCheck jc = okayinstall::InspectJournal(it->path());
-        const bool owed = okayinstall::FullCheckOwed(it->path());
+        const okayinstall::JournalCheck jc = okayinstall::InspectJournal(d.path);
+        const bool owed = okayinstall::FullCheckOwed(d.path);
         if (!jc.damaged && !(owed && !jc.pending)) continue;
         NeedsCheck n;
         n.version = name;
-        n.dir = it->path();
+        n.dir = d.path;
         n.damagedJournal = jc.damaged;
         n.journalFile = jc.file;
         n.why = jc.damaged ? jc.why : "a damaged journal was set aside; the full check has not finished";
@@ -531,11 +538,11 @@ Result Remove(const fs::path& launcherDir, const std::string& versionIn, const R
         const fs::path trash = VersionsRoot(launcherDir) / ScratchName(".removing-", v);
         std::error_code ec;
         if (Hook(io, "remove-rename")) return done(Outcome::Failed, "Couldn't remove v" + v + ". Is one of its files in use?");
-        fs::rename(dir, trash, ec);
+        fs::rename(okaylongpath::SysPath(dir), okaylongpath::SysPath(trash), ec);
         if (ec) return done(Outcome::Failed, "Couldn't remove v" + v + " (" + ec.message() + "). Is one of its files in use?");
         std::error_code e2;
         if (Hook(io, "remove-delete")) e2 = std::make_error_code(std::errc::io_error);
-        else fs::remove_all(trash, e2);
+        else okaylongpath::RemoveAll(trash, e2);
         if (e2) return done(Outcome::Removed, "Removed v" + v + ". Some of its files could not be deleted yet; they are deleted the next time the launcher starts.");
         return done(Outcome::Removed, "Removed v" + v + ".");
     } catch (const std::exception& ex) {
@@ -551,8 +558,8 @@ void DiscardKept(const fs::path& launcherDir, const std::string& versionIn) {
     if (source != "kept") return;                                   // only ever a copy the update itself made
     std::error_code ec;
     const fs::path trash = VersionsRoot(launcherDir) / ScratchName(".removing-", v);
-    fs::rename(VersionsRoot(launcherDir) / v, trash, ec);
-    if (!ec) fs::remove_all(trash, ec);
+    fs::rename(okaylongpath::SysPath(VersionsRoot(launcherDir) / v), okaylongpath::SysPath(trash), ec);
+    if (!ec) okaylongpath::RemoveAll(trash, ec);
 }
 
 // ---- keeping the current editor --------------------------------------------------------------------------------------------
@@ -563,7 +570,7 @@ CurrentInstall FindCurrentInstall(const fs::path& launcherDir) {
     auto find = [&](const std::string& name) -> fs::path {
         for (const fs::path& d : {launcherDir / okayver::ToolsDirName(), launcherDir}) {
             const fs::path p = d / name;
-            if (fs::is_regular_file(p, ec)) return p;
+            if (fs::is_regular_file(okaylongpath::SysPath(p), ec)) return p;
         }
         return {};
     };
@@ -591,9 +598,9 @@ Result KeepCurrent(const fs::path& launcherDir, const std::string& currentVersio
             return done(Outcome::AlreadyInstalled, "v" + v + " is already kept.");
         }
         std::error_code ec;
-        if (cur.editor.empty() || !fs::is_regular_file(cur.editor, ec)) return done(Outcome::Skipped, "The current editor was not found, so there is nothing to keep.");
-        const bool havePlayer = !cur.player.empty() && fs::is_regular_file(cur.player, ec);
-        const bool haveSdl = !cur.sdl.empty() && fs::is_regular_file(cur.sdl, ec);
+        if (cur.editor.empty() || !fs::is_regular_file(okaylongpath::SysPath(cur.editor), ec)) return done(Outcome::Skipped, "The current editor was not found, so there is nothing to keep.");
+        const bool havePlayer = !cur.player.empty() && fs::is_regular_file(okaylongpath::SysPath(cur.player), ec);
+        const bool haveSdl = !cur.sdl.empty() && fs::is_regular_file(okaylongpath::SysPath(cur.sdl), ec);
         if (requireSdl && !haveSdl) return done(Outcome::Skipped, "SDL2.dll was not found next to the current editor, so v" + v + " was not kept.");
 
         struct Item { fs::path from; Asset asset; bool exec; };
@@ -601,12 +608,12 @@ Result KeepCurrent(const fs::path& launcherDir, const std::string& currentVersio
         if (havePlayer) items.push_back({cur.player, Asset::Player, true});
         if (haveSdl) items.push_back({cur.sdl, Asset::Sdl, false});
         for (const auto& t : cur.tools)                                 // the tool programs that are there (optional: an older install has none)
-            if (!t.second.empty() && fs::is_regular_file(t.second, ec)) items.push_back({t.second, t.first, true});
+            if (!t.second.empty() && fs::is_regular_file(okaylongpath::SysPath(t.second), ec)) items.push_back({t.second, t.first, true});
         std::uint64_t need = 0;
-        for (const Item& it : items) { const std::uintmax_t s = fs::file_size(it.from, ec); if (!ec) need += s; }
+        for (const Item& it : items) { const std::uintmax_t s = fs::file_size(okaylongpath::SysPath(it.from), ec); if (!ec) need += s; }
 
         const fs::path versions = VersionsRoot(launcherDir);
-        fs::create_directories(versions, ec);
+        okaylongpath::MakeDirs(versions, ec);
         if (ec) return done(Outcome::Failed, "Couldn't keep v" + v + ": the Versions folder could not be made (" + ec.message() + ").");
         const std::uint64_t avail = Hook(io, "keep-space") ? 0 : Available(io, versions);
         if (avail < need + kSpaceReserve)
@@ -623,15 +630,15 @@ Result KeepCurrent(const fs::path& launcherDir, const std::string& currentVersio
             vf.exec = it.exec;
             vf.isEditor = it.asset == Asset::Editor;
             std::error_code e2;
-            vf.size = (std::uint64_t)fs::file_size(it.from, e2);
-            vf.sha256 = e2 ? std::string() : okayofficial::FileSha256(it.from);
+            vf.size = (std::uint64_t)fs::file_size(okaylongpath::SysPath(it.from), e2);
+            vf.sha256 = e2 ? std::string() : okayofficial::FileSha256(okaylongpath::SysPath(it.from));
             if (vf.sha256.empty()) return done(Outcome::Failed, "Couldn't keep v" + v + ": " + vf.diskName + " could not be read.");
             const fs::path from = it.from;
             const std::string name = vf.diskName;
             vf.fetch = [&io, from, name, v](const fs::path& dest, Result& fail) {
                 if (Hook(io, "keep-copy:" + name)) { fail = Make(Outcome::Failed, "Couldn't keep v" + v + ": copying " + name + " failed."); return false; }
                 std::error_code e3;
-                okay::CopyFileOver(from, dest, e3);
+                okay::CopyFileOver(okaylongpath::SysPath(from), okaylongpath::SysPath(dest), e3);
                 if (e3) { fail = Make(Outcome::Failed, "Couldn't keep v" + v + ": copying " + name + " failed (" + e3.message() + ")."); return false; }
                 return true;
             };

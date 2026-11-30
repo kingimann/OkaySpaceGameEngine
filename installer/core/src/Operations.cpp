@@ -2,6 +2,7 @@
 // transaction (Transaction.cpp); see the header for the rules.
 #include "okayinstall/Operations.hpp"
 #include "okayinstall/LongPath.hpp"
+#include "LongPathForm.hpp"   // ListDir / WalkTree / RemoveAll / IsEmptyDir: folder walks safe past MAX_PATH (stage 8)
 
 #include <algorithm>
 #include <map>
@@ -49,8 +50,10 @@ bool NothingInstalledIn(const fs::path& root) {
     std::error_code ec;
     if (!fs::exists(SysPath(root), ec)) return true;
     if (fs::exists(SysPath(MetaFolder(root) / "record.json"), ec)) return false;
-    for (fs::directory_iterator it(SysPath(root), ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().filename() != kMetaDir) return false;
+    std::vector<okaylongpath::DirEntry> entries;
+    okaylongpath::ListDir(root, entries, ec);
+    for (const okaylongpath::DirEntry& e : entries)
+        if (e.path.filename() != kMetaDir) return false;
     return true;
 }
 
@@ -368,33 +371,33 @@ void RemoveLeftovers(const fs::path& root, bool wholeMeta) {
         // person may want to look at it; stage 7, follow-up 13).
         std::vector<fs::path> ours;
         bool keep = false;
-        for (fs::directory_iterator it(SysPath(MetaFolder(root)), ec), end; !ec && it != end; it.increment(ec)) {
-            const std::string name = it->path().filename().u8string();
+        std::vector<okaylongpath::DirEntry> entries;
+        okaylongpath::ListDir(MetaFolder(root), entries, ec);
+        for (const okaylongpath::DirEntry& e : entries) {
+            const std::string name = e.path.filename().u8string();
             const std::string suffix = kDamagedSuffix;
             if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) keep = true;
-            else ours.push_back(it->path());
+            else ours.push_back(e.path);
         }
         ec.clear();
-        if (!keep) fs::remove_all(SysPath(MetaFolder(root)), ec);
+        if (!keep) okaylongpath::RemoveAll(MetaFolder(root), ec);
         else
-            for (const fs::path& p : ours) fs::remove_all(p, ec);
+            for (const fs::path& p : ours) okaylongpath::RemoveAll(p, ec);
     } else {
         fs::remove(SysPath(LockPath(root)), ec);
-        if (fs::is_empty(SysPath(MetaFolder(root)), ec)) fs::remove(SysPath(MetaFolder(root)), ec);
+        if (okaylongpath::IsEmptyDir(MetaFolder(root), ec)) fs::remove(SysPath(MetaFolder(root)), ec);
     }
-    if (fs::is_empty(SysPath(root), ec)) fs::remove(SysPath(root), ec);
+    if (okaylongpath::IsEmptyDir(root, ec)) fs::remove(SysPath(root), ec);
 }
 
 std::vector<std::string> FilesLeft(const fs::path& root, std::size_t max) {
     std::vector<std::string> out;
     std::error_code ec;
-    const fs::path sysRoot = SysPath(root);   // entries come back in that form: relative to it
-    for (fs::recursive_directory_iterator it(sysRoot, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
-         it.increment(ec)) {
-        if (out.size() >= max) break;
-        std::error_code e2;
-        if (!it->is_directory(e2)) out.push_back(it->path().lexically_relative(sysRoot).generic_u8string());
-    }
+    okaylongpath::WalkTree(root, [&](const okaylongpath::DirEntry& e) {   // entries are root's path plus their names
+        if (out.size() >= max) return false;
+        if (!e.directory) out.push_back(e.path.lexically_relative(root).generic_u8string());
+        return true;
+    }, ec);
     std::sort(out.begin(), out.end());
     return out;
 }

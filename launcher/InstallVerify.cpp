@@ -15,6 +15,7 @@
 
 #include "OfficialGame.hpp"    // safe relative paths (programs from versions.json), lower-casing
 #include "TestBuild.hpp"       // a test build (four numbers) lives under dev/
+#include "LongPathForm.hpp"   // SysPath / MakeDirs: install folders over 260 characters on Windows (stage 8)
 #include "../engine/src/Render/ZipLite.hpp"   // the engine's own ZIP reader (stored and deflate, capped); internal, so by its path
 #include "okayinstall/Manifest.hpp"   // the core's reader of install-manifest.json (schema 1 as it is)
 #include "okayinstall/Verify.hpp"     // the core's check and its journaled repair
@@ -150,8 +151,8 @@ std::string MainInstallPlace(const fs::path& root, const std::string& name) {
     if (name == "OkaySpace.exe") return name;
     std::error_code ec;
     const std::string tools = std::string(okayver::ToolsDirName()) + "/" + name;
-    if (fs::is_regular_file(root / okayver::ToolsDirName() / name, ec)) return tools;
-    if (fs::is_regular_file(root / name, ec)) return name;
+    if (fs::is_regular_file(okaylongpath::SysPath(root / okayver::ToolsDirName() / name), ec)) return tools;
+    if (fs::is_regular_file(okaylongpath::SysPath(root / name), ec)) return name;
     return tools;
 }
 

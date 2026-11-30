@@ -9,6 +9,7 @@
 // TODO(mobile-core): when the read-only asset-reader seam lands, the engine reads straight from AAssetManager and the copy
 // becomes optional (the index stays: it is the only way to list folders).
 // Written by us from the AAssetManager / AAssetDir reference and the APK layout (assets/, lib/<abi>/).
+#include "okay/Core/StringId.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -39,12 +40,12 @@ inline std::string SafeAssetPath(const std::string& in) {
     return out;
 }
 
-/// A stamp that changes whenever the packed files change: FNV-1a 64 over each path and size, plus the version code.
+/// A stamp that changes whenever the packed files change: the engine's string hash (okay::StringId::HashOf, FNV-1a 64) of
+/// the version code and every path and size.
 inline std::string AssetStamp(const std::vector<std::pair<std::string, uint64_t>>& files, int versionCode) {
-    uint64_t h = 1469598103934665603ull;
-    auto mix = [&h](const std::string& s) { for (unsigned char c : s) { h ^= c; h *= 1099511628211ull; } h ^= 0xff; h *= 1099511628211ull; };
-    mix(std::to_string(versionCode));
-    for (const auto& f : files) { mix(f.first); mix(std::to_string(f.second)); }
+    std::string all = std::to_string(versionCode);
+    for (const auto& f : files) { all += '\n'; all += f.first; all += '\t'; all += std::to_string(f.second); }
+    const uint64_t h = (uint64_t)okay::StringId::HashOf(all);
     static const char* hex = "0123456789abcdef";
     std::string s;
     for (int i = 15; i >= 0; --i) s += hex[(h >> (i * 4)) & 15];

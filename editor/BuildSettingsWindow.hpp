@@ -11,6 +11,16 @@
 
 namespace oked {
 
+namespace bsw {   // the small drawing helpers every Build Settings page uses (BuildSettingsWindow.cpp, AndroidBuildPage.cpp)
+inline void Tip(const char* t) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); }
+inline void Header(const char* t) { ImGui::Spacing(); ImGui::TextDisabled("%s", t); ImGui::Separator(); }
+/// A text box on a fixed char array.
+template <std::size_t N> bool Text(const char* label, char (&buf)[N], const char* hint, float w = 300) {
+    ImGui::SetNextItemWidth(w);
+    return ImGui::InputTextWithHint(label, hint, buf, N);
+}
+}  // namespace bsw
+
 /// What the window needs from the editor each frame.
 struct BuildWindowCtx {
     BuildSettings* settings = nullptr;

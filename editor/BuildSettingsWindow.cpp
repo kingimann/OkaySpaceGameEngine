@@ -23,14 +23,9 @@ const std::vector<HistoryEntry>& History(const std::string& projectDir) {
 std::vector<std::string> s_log;   // the last build's log lines
 const ImVec4 kWarn(0.95f, 0.80f, 0.35f, 1), kErr(1.0f, 0.5f, 0.45f, 1), kInfo(0.6f, 0.75f, 0.95f, 1), kDot(0.35f, 0.75f, 1.0f, 1);
 
-void Tip(const char* t) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); }
-void Header(const char* t) { ImGui::Spacing(); ImGui::TextDisabled("%s", t); ImGui::Separator(); }
-
-// A text box on a fixed char array.
-template <std::size_t N> bool Text(const char* label, char (&buf)[N], const char* hint, float w = 300) {
-    ImGui::SetNextItemWidth(w);
-    return ImGui::InputTextWithHint(label, hint, buf, N);
-}
+using bsw::Tip;      // BuildSettingsWindow.hpp: shared with the Android page (AndroidBuildPage.cpp)
+using bsw::Header;
+using bsw::Text;
 }  // namespace
 
 void DrawBuildNav(BuildWindowCtx& c, int& page) {

@@ -11,12 +11,9 @@ namespace oked {
 namespace {
 namespace oa = okay::android;
 
-void Tip(const char* t) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); }
-void Header(const char* t) { ImGui::Spacing(); ImGui::TextDisabled("%s", t); ImGui::Separator(); }
-template <std::size_t N> bool Text(const char* label, char (&buf)[N], const char* hint, float w = 300) {
-    ImGui::SetNextItemWidth(w);
-    return ImGui::InputTextWithHint(label, hint, buf, N);
-}
+using bsw::Tip;   // BuildSettingsWindow.hpp
+using bsw::Header;
+using bsw::Text;
 const ImVec4 kGood(0.45f, 0.85f, 0.5f, 1), kBad(1.0f, 0.5f, 0.45f, 1), kWarn(0.95f, 0.80f, 0.35f, 1);
 
 struct ApiLevel { int api; const char* name; };

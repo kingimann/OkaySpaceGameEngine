@@ -10,6 +10,7 @@
 // TODO(mobile-core): the shared mobile project settings (package id, version, SDK levels, permissions, signing) land in
 // the engine from the claude/mobile-1 work; when they do, AppSettingsFrom(<that struct>) fills this one, and the Build
 // window reads the project's values instead of its own copy.
+#include "okay/Core/StringUtil.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -124,20 +125,7 @@ inline std::vector<std::string> CheckSettings(const AppSettings& s) {
     return out;
 }
 
-inline std::string XmlEscape(const std::string& s) {
-    std::string o;
-    for (char c : s) {
-        switch (c) {
-        case '&': o += "&amp;"; break;
-        case '<': o += "&lt;"; break;
-        case '>': o += "&gt;"; break;
-        case '"': o += "&quot;"; break;
-        case '\'': o += "&apos;"; break;
-        default: o += c;
-        }
-    }
-    return o;
-}
+using okay::str::XmlEscape;   // okay/Core/StringUtil.hpp (shared with the Xbox manifest)
 
 /// AndroidManifest.xml for a NativeActivity game with no Java code (android:hasCode="false").
 inline std::string ManifestXml(const AppSettings& s) {

@@ -2,7 +2,7 @@
 
 # Code index: engine-Platform
 
-Back to the [code index](../code_index.md). 31 headers, 274 names.
+Back to the [code index](../code_index.md). 32 headers, 316 names.
 
 ## `engine/include/okay/Platform/Account/Account.hpp`
 
@@ -127,6 +127,51 @@ Back to the [code index](../code_index.md). 31 headers, 274 names.
 - `ReadPresence` function, line 163: ---- launcher side ---------------------------------------------------------
 - `TakeInviteRequests` function, line 184: Every game asking for the invite window (consumes the requests).
 - `PostJoin` function, line 197: Tell a running game to join 'link'.
+
+## `engine/include/okay/Platform/Hardware.hpp`
+
+- `Isa` enum, line 42: ---- CPU ------------------------------------------------------------------------------------------------------
+- `IsaName` function, line 50: The usual short name ("SSE4.2", "AVX-512F", "x86-64").
+- `CpuidRegs` struct, line 53: The raw cpuid registers the decoder reads, so tests can feed fixed values (no CPU needed).
+- `CpuidDump` struct, line 54
+- `CpuInfo` struct, line 66
+- `DecodeCpuid` function, line 83: Decode a cpuid dump (pure: used by tests with fixed values and by Detect with the real ones).
+- `ReadCpuid` function, line 85: Read the real registers (x86 / x86-64 only; 'valid' stays false elsewhere).
+- `IsaList` function, line 87: The usable instruction sets as text, in Isa order: "SSE SSE2 ... AVX2 SHA". "" when none are known.
+- `MemoryInfo` struct, line 90: ---- Memory, OS, storage --------------------------------------------------------------------------------------
+- `OsInfo` struct, line 95
+- `DriveKind` enum, line 109
+- `DriveKindName` function, line 110
+- `StorageInfo` struct, line 112
+- `QueryStorage` function, line 121: Free / total space and the drive type of the drive that holds 'path' (a folder that exists).
+- `DriveKindFromSysfs` function, line 124: Linux helper, pure (tested): the drive kind from a block device name and its sysfs "rotational" / "removable"
+- `GpuInfo` struct, line 127: ---- GPU and rendering APIs (round H2) ------------------------------------------------------------------------
+- `FeatureLevelName` function, line 139: "11_0", "12_1" for a feature-level code; "" for 0.
+- `GpuVendorName` function, line 141: The vendor's short name for a PCI vendor id ("" when not one we know).
+- `RendererInfo` struct, line 144: The renderer that actually started, filled from its own caps (rhi::Caps, GL strings, the D3D11 device).
+- `RenderApis` struct, line 155
+- `Snapshot` struct, line 164: ---- The snapshot and the one interface ---------------------------------------------------------------------
+- `DetectOptions` struct, line 178
+- `Detect` function, line 185: Run every detector (no caching). Never fails: what cannot be read stays empty / 0 / false.
+- `Current` function, line 189: The process-wide snapshot: detected on the first call (with the GPU part, no folders) and kept. Use from the main
+- `SetCurrent` function, line 191: Replace the process-wide snapshot (a host that detected with folders, or a test with a fake machine).
+- `NoteRenderer` function, line 193: Record the renderer that started (the player and editor call this once a renderer is up).
+- `Has` function, line 195: Shortcut: Current().cpu.Has(i).
+- `LogicalThreads` function, line 198: Cheap single facts, no snapshot needed (okay::platform::CpuCount / SystemRamMB and AssetManager use these).
+- `TotalRamBytes` function, line 199
+- `AvailableRamBytes` function, line 200
+- `Profile` enum, line 204: ---- Performance profile (Low / Medium / High) ---------------------------------------------------------------
+- `ProfileName` function, line 205
+- `ParseProfile` function, line 207: "low" / "medium" / "high" / "0" / "1" / "2" (any case). "auto" and anything else -> false.
+- `ProfilePick` struct, line 209
+- `PickProfile` function, line 214: The automatic choice for a machine (pure; rules in docs/engine/hardware_detection.md "How the profile is picked").
+- `ProfileSource` enum, line 216
+- `ProfileSourceName` function, line 217
+- `ResolvedProfile` struct, line 218
+- `ResolveProfile` function, line 225: Who wins: an OKAY_QUALITY value ("low"/"medium"/"high"; "auto" = the automatic pick) for this run, then the level
+- `SummaryLine` function, line 230: ---- Text for logs and the System Information window ---------------------------------------------------------
+- `Report` function, line 232: Several lines, everything in the snapshot (the editor's Help > System Information and its Copy button).
+- `FormatBytes` function, line 234: "12.0 GB", "512 MB" (binary units, one decimal from 1 GB).
 
 ## `engine/include/okay/Platform/Invites.hpp`
 

@@ -24,10 +24,11 @@ try it. The rest of okay-ms (the compiler `okay-cl` and the librarian `okay-lib`
 | `tools/okayms/include/okayms/implib.hpp`, `src/implib.cpp` | `.def` files and import libraries (shared with `okay-lib`). |
 | `tools/okayms/include/okayms/link_gnu.hpp`, `src/link_gnu.cpp` | Round 2: GNU ld's command line (what MinGW's g++ passes), response files, the `-l` search. |
 | `tools/okayms/include/okayms/link_rsrc.hpp`, `src/link_rsrc.cpp` | Round 2: resources: reads the resource trees of windres and cvtres objects, merges them, writes one `.rsrc`. |
+| `tools/okayms/include/okayms/link_delay.hpp`, `src/link_delay.cpp` | Round 3: the delay-load import table (`/DELAYLOAD`), its thunks and their unwind information. |
 | `tools/okayms/cmd/okay-link.cpp` | The command line: link.exe's options, or GNU ld's when started as `ld`, `collect2`, `*-ld` or with `-flavor gnu`. |
 | `tools/okayms/cmd/okay-pedump.cpp` | Prints and compares the facts of a finished EXE or DLL. |
 | `tools/okayms/linkcompat/` | The test programs both comparisons use, and the link.exe comparison script. |
-| `tools/okayms/tests/test_okaylink.cpp` | Round 1's and round 2's tests (the older linker tests are `test_link`, `test_comdat`, `test_import`, `test_dll`, `test_basereloc`, `test_mingw`, ...). |
+| `tools/okayms/tests/test_okaylink.cpp` | Round 1's, 2's and 3's tests (the older linker tests are `test_link`, `test_comdat`, `test_import`, `test_dll`, `test_basereloc`, `test_mingw`, ...). |
 
 ## Written from
 
@@ -60,6 +61,9 @@ Wine, or any other linker. The sources are documents:
 | GNU ld's command line (round 2): the options, `-l` and its search order on Windows targets, response files | The GNU ld manual: "Command Line Options", "Options Specific to i386 PE Targets", "ld and WIN32 (cygwin/mingw)"; and the command lines `x86_64-w64-mingw32-g++ -v` shows |
 | GNU auto-import (round 2): the runtime pseudo-relocation list | The documented layout of the list MinGW's start-up code reads (mingw-w64's `pseudo-reloc.c`, version 2: a header of three 32-bit words 0, 0, 1, then {import slot RVA, field RVA, field size in bits} per place); only the data structure, not its code |
 | Resources (round 2): the `.rsrc` tree | "PE Format", "The .rsrc Section" (directory tables, entries, strings, data entries); windres and cvtres objects as they are (data entries are ADDR32NB relocations) |
+| Delay-loaded imports (round 3) | "PE Format", "Delay-Load Import Tables (Image Only)" (the 32-byte directory entry, name table, address table, module handle); Microsoft's "Linker support for delay-loaded DLLs" and "Understanding the delay load helper function" (`__delayLoadHelper2(descriptor, address table entry)`, the attribute `dlattrRva` = 1); "x64 exception handling" for the thunk's unwind codes; the Intel and AMD manuals for the thunk's instructions |
+| `--allow-multiple-definition` (round 3) | The GNU ld manual: "the first definition will be used", and its description of how archives are searched where they stand on the command line |
+| Debug information (round 3): DWARF sections kept, COFF symbol table, long section names | "PE Format", "Section Table" (a name longer than 8 bytes is `/` and an offset into the string table), "COFF Symbol Table" and "COFF String Table"; the GNU ld manual (`-s` strips all symbols, `-S` the debug sections) |
 
 Some things GNU's tools put into objects are not in any of these documents. OkayLink reads them as the objects show
 them, and says so in the code:
@@ -90,7 +94,7 @@ The owner's list (2026-11-29), one row each. "Round 1" is this change.
 | Resolve symbols and external function references | Library search like link.exe's (first library that defines the symbol wins, then `/DEFAULTLIB` libraries), weak definitions, `/INCLUDE`, entry point picked like link.exe's, `__imp_X` for a local `X` (link.exe's LNK4217 case), dead code may name what nothing defines (like `/OPT:REF`). | `/OPT:ICF` (folding equal functions) is not done; the image is a little bigger than link.exe's. |
 | Relocations, memory alignment, executable sections | All x64 relocation types that objects use in images; section alignment from each piece's flags; grouped sections ordered; `.pdata` sorted; base relocations for every 64-bit address; section flags merged. | `/MERGE` and `/SECTION` are accepted and ignored. No incremental linking (not needed). |
 | Valid Windows x64 EXE and DLL files | Headers, sections, imports, exports, base relocations, TLS directory, exception table, load configuration, an optional CodeView debug directory. Round 2: resources (icons, version information, manifests, string tables, any resource) from windres and cvtres objects, several objects' trees merged into one `.rsrc`. Wine, okay-winrun and (for okay-cl programs) the earlier rounds run them. | No PDB file (`/DEBUG` writes only the directory). `/MANIFEST` (link.exe making a manifest itself) is not done: the manifest comes from a resource object. No checksum. Never run on real Windows yet (the link.exe job will). |
-| Windows SDK libraries, DLL imports and exports | Short-form import libraries (the SDK's and okay-lib's) and long-form (MinGW's), also both in one program; exports from `/EXPORT`, `.def`, and `.drectve`, with `name=internal`, `@ordinal`, `NONAME`, `DATA`, `PRIVATE` and forwarders; the name table sorted; `/IMPLIB` writes the DLL's import library. | Delay-loaded imports (`/DELAYLOAD`) not done. (Round 2: import by ordinal from a short import member, a `NONAME` export, works: the lookup entry is the ordinal with the high bit set.) |
+| Windows SDK libraries, DLL imports and exports | Short-form import libraries (the SDK's and okay-lib's) and long-form (MinGW's), also both in one program; exports from `/EXPORT`, `.def`, and `.drectve`, with `name=internal`, `@ordinal`, `NONAME`, `DATA`, `PRIVATE` and forwarders; the name table sorted; `/IMPLIB` writes the DLL's import library. Round 3: delay-loaded imports (`/DELAYLOAD:dll`, also in `.drectve`). | `/DELAY:UNLOAD` and `/DELAY:NOBIND` are accepted and ignored (no unload or bound tables). (Round 2: import by ordinal from a short import member, a `NONAME` export, works: the lookup entry is the ordinal with the high bit set.) |
 | Detailed error reporting and diagnostics | Undefined symbols: all of them listed, each with the object and section that use it. Duplicates: both objects. Relocation overflow: the symbol, the relocation type's PE Format name, the offset, object and section. `/VERBOSE`: every archive member pulled, the symbol it was pulled for and who wanted it, the default libraries opened, the `.drectve` options ignored, unused code that names undefined symbols, unreadable archive members. `/MAP`: sections, every input piece with its object and size, every public symbol with its address and defining object, the imports. | No "did you mean" for mangled C++ names, no undecorated names in messages yet. The map is our own plain format, not link.exe's. |
 | Designed for future Linux and ARM64 | Relocations and the import stub are behind the `Machine` table (`link_target.hpp`); the x64 one is `link_amd64.cpp`. Reading objects, resolving symbols and placing sections do not depend on the machine. | The PE writing is still inside `link_executable` (see "Future targets"). No ELF output, no ARM64 table yet. |
 
@@ -102,11 +106,11 @@ environment variable, as link.exe does.
 
 Options that do something: `/OUT:` `/ENTRY:` `/NOENTRY` `/SUBSYSTEM:CONSOLE|WINDOWS` `/DLL` `/LIBPATH:` `/DEFAULTLIB:`
 `/NODEFAULTLIB[:name]` `/INCLUDE:` `/ALTERNATENAME:from=to` `/EXPORT:` `/DEF:` `/IMPLIB:` `/MAP[:file]` `/VERBOSE`
-`/DEBUG` `/BASE:` `/STACK:` `/HEAP:` `/MACHINE:X64`.
+`/DEBUG` `/BASE:` `/STACK:` `/HEAP:` `/MACHINE:X64`, and (round 3) `/DELAYLOAD:dll`.
 
 Accepted with no effect yet (so existing command lines work): `/NOLOGO` `/INCREMENTAL[:NO]` `/OPT:*` `/DYNAMICBASE`
 `/NXCOMPAT` `/LARGEADDRESSAWARE` `/HIGHENTROPYVA` `/RELEASE` `/MANIFEST*` `/PDB:` `/ERRORREPORT:*` `/TIME` `/GUARD:*`
-`/VERSION:` `/IGNORE:` `/NATVIS:` `/LTCG*` `/MERGE:` `/FILEALIGN:` `/CETCOMPAT*` and a few more (the list is in
+`/VERSION:` `/IGNORE:` `/NATVIS:` `/LTCG*` `/MERGE:` `/FILEALIGN:` `/CETCOMPAT*` `/DELAY:` and a few more (the list is in
 `cmd/okay-link.cpp`). Any other option is an error, so nothing is silently ignored. GNU ld's command line is the next
 section.
 
@@ -134,11 +138,12 @@ Options that do something: `-o` `-L` `-l` (also `-l:file`) `-Bstatic` `-Bdynamic
 their `--disable-` forms, `--no-isolation`, `--no-bind`, `--enable-auto-import`, `--disable-auto-import`
 (`--enable/--disable-runtime-pseudo-reloc`), `--allow-multiple-definition` / `-z muldefs`, `-u` / `--undefined` /
 `--require-defined`, `-Map`, `--def` and a `.def` file given as an input, `--verbose`, `--version` / `-v`, `--help`,
-`@file` (GNU's quoting: quotes group, a backslash takes the next character).
+`@file` (GNU's quoting: quotes group, a backslash takes the next character), and (round 3) `-s` / `--strip-all` (no
+symbol table, no DWARF) and `-S` / `--strip-debug` (no DWARF).
 
 Accepted with no effect (they change nothing in what OkayLink writes): `--start-group` / `--end-group` (OkayLink always
 searches every library again, like link.exe), `-plugin`, `-plugin-opt`, `--sysroot`, `-O<n>`, `--gc-sections`,
-`--no-gc-sections`, `-s`, `-S`, `--enable-auto-image-base`, `--disable-auto-image-base`, `--as-needed`,
+`--no-gc-sections`, `--enable-auto-image-base`, `--disable-auto-image-base`, `--as-needed`,
 `--no-insert-timestamp`, `--no-undefined`, `--nostdlib`, `--large-address-aware`, `--build-id`, and a few more
 (`kIgnored` in `src/link_gnu.cpp`; `--verbose` lists each one it ignored). Any other option is an error that names it
 (`unknown option --frobnicate`), and so are `-T` (linker scripts), `--export-all-symbols`, another emulation than
@@ -182,6 +187,75 @@ order, then the numbered ones in increasing order; then the strings, the data en
 points at it. The same type, name and language given twice keeps the first one (the program's own objects come before
 library members) and warns, naming both objects. `okay-pedump` lists every resource with its size and a checksum of its
 bytes, and `okay-pedump --compare` compares them.
+
+## Round 3: delay loading, the multiple-definition rule, debug information, speed
+
+**Delay-loaded imports (`/DELAYLOAD:dll`).** Imports of that DLL (from short import members, the SDK's and okay-lib's
+form) leave the import table and go into the delay-load table ("PE Format", "Delay-Load Import Tables"), which the
+linker builds as one object of its own (`link_delay.cpp`):
+
+* `.rdata`: one 32-byte entry per DLL (Attributes 1, the RVAs of the DLL name, its module handle slot, its address table
+  and its name table) and a null entry; data directory 13 points at them. The name tables (hint/name RVAs, or the
+  ordinal with the high bit set), the hint/name entries and the DLL names.
+* `.data`: the delay address tables, whose entries first hold the address of a load thunk (with a base relocation), and
+  one module handle slot per DLL.
+* `.text`: per function a stub `X: jmp [__imp_X]` (for calls without `dllimport`) and a load thunk
+  `lea rax, [__imp_X]; jmp __tailMerge_<dll>`; per DLL the shared thunk, which saves the four argument registers and
+  the four argument XMM registers, calls `__delayLoadHelper2(descriptor, rax)` and jumps to the address it returns (the
+  helper has written it into the address table, so later calls go straight to the DLL).
+* `.pdata` / `.xdata`: unwind information for the shared thunk (it pushes registers; an exception the helper raises,
+  for a missing DLL, must unwind through it).
+
+`__delayLoadHelper2` comes from the runtime: the MSVC runtime's `delayimp.lib`, or MinGW's `libmingwex.a`. A variable of a
+delay-loaded DLL is refused (`cannot delay-load x.dll: v is a variable`), and a `/DELAYLOAD` DLL nothing imports is a
+warning, both as link.exe does. GNU ld has no such option (MinGW programs delay-load through `dlltool --output-delaylib`,
+ordinary objects that OkayLink already links). The engine does not use delay loading today, and its build does not use
+`--export-all-symbols` (checked: no CMake file passes it), so that option is still refused with a message.
+
+**`--allow-multiple-definition`, GNU ld's rule.** Round 2 let the first definition win, but "first" was OkayLink's own
+order: all objects of the command line, then the archive members. GNU ld loads files in command-line order and an
+archive member at its archive's place, so for `main.o libpick.a other.o` the member's `pick` comes before `other.o`'s.
+OkayLink now orders the program the same way when it runs with GNU's command line (`LinkOptions::object_order`), and a
+use of the symbol by name, also from an object with its own copy, goes to the first definition. (GCC writes a file's use
+of its own function or variable through the section, not the name, so `other.o`'s own uses keep its own copy, under GNU
+ld too.) `test_okaylink multiple_definition` checks both against GNU ld.
+
+**Debug information.** GNU ld keeps the DWARF sections (`.debug_info`, `.debug_line`, ...) and writes a COFF symbol table
+into the image unless `-s` or `-S` is given; OkayLink dropped both, so the shipped editor (built with `-g` so that
+`okay_crash.txt` names functions and lines through dbghelp) would have lost its names. With GNU's command line OkayLink
+now keeps each DWARF section as an image section of its own full name after the others (no base relocations for the
+addresses in it), writes the long names as `/<offset>` into the string table, and writes one symbol record per defined
+external symbol and per static function. Wine's dbghelp only reads the long section names when there are symbols, so
+both are needed. `-s` drops both, `-S` only the DWARF. `test_okaylink debug_info` asks dbghelp under Wine for a
+function's name and line in GNU ld's and OkayLink's program and gets the same answer (with `-gdwarf-4`: Wine 9's dbghelp
+does not read GCC 13's default DWARF 5, whichever linker made the program).
+
+**An unresolved weak function.** libstdc++'s `tzdb.o` calls `zoneinfo_dir_override()` only after testing its address;
+the weak symbol has no definition, so its value is the absolute 0, which a REL32 call cannot reach. GNU ld writes the
+low 32 bits; OkayLink stopped with "REL32 relocation does not fit" (seen linking all of libstdc++ with
+`--whole-archive`). It now writes the same low bits, only for a weak symbol that resolved to an absolute value.
+
+**Speed.** `tools/okayms/build.sh` builds the tools with `-O2` (`OPT=` changes it, `OPT=-O0` is the old build; `SAN=1`
+stays unoptimised). Profiling okay-link (gprof) on engine links showed three costs, now fixed: reading files a byte at a
+time (`read_file` now reads a file in one read); copying every object several times (the linker now owns and moves its
+objects, and the driver hands its archives over so pulled members are moved, not copied); and COMDAT selection, which
+walked every symbol of an object for every COMDAT section (quadratic in the engine's objects, which have thousands of
+both; now one pass per object). A fourth showed in small links (the Browser took 1.6 s against GNU ld's 0.7 s): every
+member of every archive was read, also the ones never pulled; now `read_archive_lazy` reads the archive's symbol index
+and reads a member's object only when the link pulls it (0.7 to 0.9 s). The player's link, okay-link called directly with the command line g++ gives it, on this
+machine while other builds ran (three runs each):
+
+| Linker | Wall time | User time |
+|---|---|---|
+| GNU ld 2.41 | 1.85 to 2.35 s | 1.03 to 1.16 s |
+| okay-link round 2 (`-O2`) | 4.50 to 4.88 s | 2.79 to 3.05 s |
+| okay-link round 3 (`-O2`) | 1.96 to 2.14 s | 1.16 to 1.31 s |
+
+A last run with the final okay-link of this round (after lazy archives), three runs each: GNU ld 2.18 to 2.69 s wall
+(1.07 to 1.17 s user), okay-link 2.46 to 2.53 s (1.19 to 1.22 s user). So the two are about even; the measurements move
+with the other work on the machine. (Round 2 measured 4.4 s against GNU ld's 2.8 s on a quieter machine. The whole g++ command, which also runs
+`scripts/module_sizes.py`, took about 4 to 5.4 s with GNU ld and 5.3 s with okay-link round 3, against 7.6 to 8.0 s with
+round 2.) The player is now 47.6 MB (GNU ld's 61.6 MB; round 2's 38.7 MB without a symbol table).
 
 ## Design for future targets
 
@@ -254,6 +328,19 @@ Round 2 adds (`test_okaylink` now `tests 17, checks passed 229, failed 0`; 18 te
 | `auto_import` | `autoimport_main.c` uses the test DLL's variable without `dllimport` (read, written, its address in initialised data): DLL and EXE linked through g++ by okay-link (`-shared`, a `.def` file, `--out-implib`), and okay-link's EXE with GNU ld's DLL and import library; `--disable-auto-import` makes it an undefined symbol | exit 42 | exit 42, same output (Wine and okay-winrun, both DLLs) |
 | `resources` | `rsrc_main.c` with two windres objects (`rsrc_version.rc`: version information, a manifest, the launcher's icon; `rsrc_extra.rc`: an RCDATA and a string table): the program reads its version, icon group, manifest, RCDATA and string; `okay-pedump --compare` finds every resource the same as in GNU ld's image; a duplicate leaf keeps the first and warns | exit 3 | exit 3, same output (Wine and okay-winrun; okay-winrun got `FindResource`, `LoadResource`, `LoadString` and friends in this round) |
 
+Round 3 adds (`test_okaylink` now `tests 22, checks passed 290, failed 0`):
+
+| Test | What it covers | GNU ld | okay-link |
+|---|---|---|---|
+| `weak_undefined_call` | a REL32 call to a weak function nothing defines (libstdc++'s `tzdb.o`): the low 32 bits are written | - | links, the same bytes |
+| `mingw_static_library` (extended) | `read_archive_lazy` on GNU ar's archive: the index names the member, members stay unread until pulled | - | as expected |
+| `multiple_definition` | `--allow-multiple-definition`: a use by name in an object with its own copy goes to the first definition; `main.o libpick.a other.o` through g++ keeps the archive member's definitions | exit 127 | exit 127, same output (Wine and okay-winrun) |
+| `delay_load` | `/DELAYLOAD:okdll.dll` with an okay-lib import library against a GNU ld program using dlltool's delay-import library: the DLL is not loaded before the first call and is after; a data import is refused; an unused `/DELAYLOAD` warns | exit 48 | exit 48, same output (Wine and okay-winrun) |
+| `debug_info` | dbghelp's names and lines for two functions (`-gdwarf-4`), the same with `-s` (no names), and C++ with `-g` (`.debug_frame$...` pieces joined) | exit 7, exit 22 | the same output under Wine (and okay-winrun for the C++ program) |
+
+`test_okaylink` also passed built with the `SAN=1` flags (AddressSanitizer and UBSan; 22 tests, 279 checks at that
+point, before the editor fixes), and okay-link built that way linked the player with no report.
+
 ### Engine programs (round 2)
 
 The MinGW cross build of the engine (`cmake/mingw-w64-x86_64.toolchain.cmake`, Release, tests and player on,
@@ -289,6 +376,63 @@ The CMake option was also tried end to end: a separate tree configured with `-DO
 okay-link (its header says linker version 0.1; GNU ld writes 2.41) and that program passed under Wine (80 checks, 0
 failures). Configuring with `-DOKAY_REQUIRE_SODIUM=ON` (what a release build passes) and `OKAY_USE_OKAYLINK=ON` stops
 with an error.
+
+### Engine programs (round 3)
+
+A MinGW cross build configured with `-DOKAY_USE_OKAYLINK=ON` (Release, tests, launcher, player and editor on,
+`OKAY_USE_SODIUM=OFF`, `CMAKE_CROSSCOMPILING_EMULATOR` set to a Wine wrapper so ctest runs the `.exe` tests). The link
+named `collect2` in `<build>/okaylink-driver/` was pointed at MinGW's real `collect2` for the build, so ninja linked with
+GNU ld; then each program's own link command (`ninja -t commands`) was run twice more with `-B` pointing at a folder whose
+`collect2` is GNU's or okay-link, writing the two programs side by side. Each pair was run from sibling folders under Wine
+and okay-winrun, on a virtual X display (Xvfb) for the windowed programs (a screenshot after 20 s, compared pixel by
+pixel), and compared with `okay-pedump --compare`.
+
+| Program | What was run | GNU ld | okay-link | `okay-pedump --compare` |
+|---|---|---|---|---|
+| `OkaySpacePlayer.exe` | `--help`; `OKAY_PRINT_STACK_AND_EXIT=1`; `game.okayscene --server --cheat-sim` (Wine and okay-winrun); `examples/physics_toys/physics_toys.okayscene` on the virtual display | exit 0, 0, 0 ("8 of 8 cheats caught"); the scene runs | the same exits and output (the cheat run apart from ports, temporary names, times and random ids); the scene renders the same picture: 0.76 % of the pixels differ, the falling bodies | facts agree |
+| `OkaySpace.exe` (launcher) | `OKAY_PRINT_STACK_AND_EXIT=1`; `--version` (no display: exit 1 under Wine, 127 under okay-winrun, which has no `RegisterWindowMessageA` yet); on the virtual display | the sign-in screen | the same exits and output; the same sign-in screen (5 of 1 024 000 pixels differ) | facts agree |
+| `OkaySpaceScriptEditor.exe` | `--help`; `OKAY_PRINT_STACK_AND_EXIT=1`; on the virtual display | its start page | the same output; the same picture, 0 pixels differ | facts agree |
+| `OkaySpaceVisualScript.exe` | `--help`; `OKAY_PRINT_STACK_AND_EXIT=1`; on the virtual display | its start page | the same output; 0 pixels differ | facts agree |
+| `OkaySpaceBrowser.exe` | `--help`; `OKAY_PRINT_STACK_AND_EXIT=1`; on the virtual display | its start page | the same output; 0 pixels differ | facts agree |
+| `OkayEngine.exe` (editor; built with `-g`, so its DWARF and symbol table are kept) | `--version`; `OKAY_PRINT_STACK_AND_EXIT=1`; `--selftest` (Wine; okay-winrun stops both programs with exit 139); `OKAY_TEST_CRASH=1` (the crash handler writes `okay_crash.txt`); `--dev` on the virtual display | exit 0, 0, 0 ("editor selftest: OK"), the crash report, the editor window with its sign-in box | the same exits and output; the same crash report backtrace (the same module offsets; Wine's dbghelp names no frame for either, it does not read GCC 13's DWARF 5); the same window (0.08 % of the pixels differ: the clock and frame counter) | facts agree |
+| The installer | Not a linker's job: `OkaySpaceSetup.exe` is made by NSIS (`makensis`, `scripts/okayspace-installer.nsi` in `release.yml`), which writes its own prebuilt stub; neither GNU ld nor OkayLink links it | - | - | - |
+
+Link times of these programs (the whole g++ link command, one run each, while other builds ran): the player 4.3 to
+5.4 s with GNU ld, 4.9 s with okay-link (it includes `scripts/module_sizes.py`); the launcher 2.8 to 4.5 s and 2.4 to
+3.4 s; the Script Editor 3.1 s and 2.6 s; Visual Script 3.0 s and 2.8 s; the Browser 0.7 to 0.8 s and 0.7 to 0.9 s; the
+editor (731 MB with its DWARF) 13.9 s and 9.4 to 10.9 s.
+
+The editor showed two more differences, both fixed: `read_coff` refused a section over 32 MB (its `main.cpp` object has a
+larger `.debug_info`; a section is now bounded by the file only), and GCC's DWARF of inline functions,
+`.debug_frame$<function>`, became one image section each, thousands of them, so Wine refused to start the program (they
+now join `.debug_frame`). Its `main.cpp` was compiled with `-O1` instead of the release's `-O3`: at `-O3 -g` the
+compiler needs more than 5 GB, more than the memory limit shared by the sessions on this machine left; both linkers
+linked the same objects.
+
+### The engine's Windows tests (round 3)
+
+The same build's ctest set (1135 tests; each `.exe` test runs under Wine through `CMAKE_CROSSCOMPILING_EMULATOR`). There
+was neither the disk nor the time here to build all 1006 test programs (each links the whole engine), so every tenth
+test was taken plus the ones the Windows CI jobs run (`math`, `scene`, `serialize`, `physics3d`, `vs_acceptance`,
+`self_update`, `launcher_versions`, ...): 131 tests. In batches of six: build with GNU ld, run ctest; link each program
+again in place with okay-link (its own link command, `-B` pointing at okay-link), run ctest again; delete the programs.
+
+| | With GNU ld | With okay-link |
+|---|---|---|
+| Passed | 122 | 122 (the same tests) |
+| Failed | 3: `vs_registry_effect`, `launcher_versions`, `md5_reader` | the same 3 |
+| Not built (the MinGW build fails before linking, with either linker) | 5 | 5 |
+| Not a program (a CMake script test, `okayscript_cli_imports`) | 1 | 1 |
+
+No test passed with one linker and failed with the other. The five that do not build are engine problems on Windows,
+not linker ones, and are worth fixing: `test_physics2d_casts.cpp`, `test_queries.cpp` (`physics_queries`) and
+`test_perception.cpp` name variables `near` and `far`, which `<windows.h>` defines as macros; `test_amf_reader.cpp` uses
+`setenv` and `unsetenv`, which MinGW does not have; `test_okay_backend_golden_storage` calls WinHTTP but its link line
+has no `-lwinhttp` (GNU ld and okay-link both refuse it, naming the same undefined `__imp_WinHttp*` functions). The
+three failures fail the same way with both linkers (`launcher_versions` also failed under Wine in round 2). Not run:
+the other 1004 tests.
+
+
 
 ## The CMake option (round 2)
 
@@ -347,24 +491,26 @@ entire engine, including exception handling, thread-local storage and runtime in
 | 5 | link.exe comparison job in CI | Written, not yet run |
 | 6 | Fix what the link.exe job finds (real cl.exe objects, the MSVC runtime) | Next |
 | 7 | A GNU-ld-style front end (`-o`, `-L`, `-l`, `--start-group`, ...) so g++ (through `-B`) or a CMake option can call OkayLink for MinGW builds; GNU auto-import (pseudo relocations) | Done (round 2) |
-| 8 | Link the engine's real programs (start with the player, then the editor and launcher) from the release build's objects, compare with GNU ld | Started (round 2): `OkaySpacePlayer.exe` and seven test programs link and run the same as with GNU ld; the launcher, editor and other programs next |
-| 9 | Resources (`.rsrc`: icon, version, manifest) done (round 2); PDB or at least a symbol map for crash reports, `/OPT:ICF` | Resources done; the rest planned |
+| 8 | Link the engine's real programs (start with the player, then the editor and launcher) from the release build's objects, compare with GNU ld | Round 2: `OkaySpacePlayer.exe` and seven test programs. Round 3: the launcher, editor, Script Editor, Visual Script and Browser too, and 125 of the engine's tests pass and fail the same as with GNU ld |
+| 9 | Resources (`.rsrc`: icon, version, manifest) done (round 2); PDB or at least a symbol map for crash reports, `/OPT:ICF` | Resources done; round 3: DWARF and the COFF symbol table kept like GNU ld (crash reports name functions); PDB and `/OPT:ICF` planned |
 | 10 | Opt-in CMake option (off) done (round 2: `OKAY_USE_OKAYLINK`, releases refuse it); owner's approval, flip, fallback kept a release | Option done; the rest waits for the "Switch only when" list |
 | 11 | ARM64 machine table; then ELF output for Linux | Planned |
 
 ## Gap list towards "links the whole engine", in order
 
-Done in round 2: the GNU-ld command line, the opt-in CMake option, GNU auto-import, resources (the old items 2, 3 and 4).
+Done in round 2: the GNU-ld command line, the opt-in CMake option, GNU auto-import, resources. Done in round 3: the
+`-O2` build and the speed of large links, the launcher, editor, Script Editor, Visual Script and Browser, 125 engine tests, `/DELAYLOAD`, GNU ld's
+`--allow-multiple-definition` rule, DWARF and the COFF symbol table, unresolved weak calls (`--export-all-symbols` is
+not used by the build, so it stays refused).
 
 1. Run the link.exe job and fix what it shows (MSVC runtime libraries, `__guard_*` and load configuration, real cl.exe
    COMDAT and `.xdata` forms).
-2. Link the remaining release programs (`OkaySpace.exe`, `OkayEngine.exe`, Script Editor, Visual Script, Browser,
-   the installer) and more test programs; compare each with GNU ld. Build okay-link optimised for that (`-O2`: 4.4 s
-   for the player).
-3. Run the engine's Windows test suite (ctest on the Windows CI runner) with an `OKAY_USE_OKAYLINK=ON` build: a CI job
-   (not required) like the link.exe one; and the owner trying such a build on real Windows.
-4. `/DELAYLOAD`, `--export-all-symbols`.
-5. Debug information good enough for crash reports (a PDB, or our own map), `/OPT:ICF`; speed on the largest programs.
+2. Build the editor with `-O3` as the release does and compare it again (here its `main.cpp` was `-O1`: memory).
+3. Run the whole engine test suite (1135 ctest tests; round 3 ran 125 of them here) with an
+   `OKAY_USE_OKAYLINK=ON` build: a CI job (not required) like the link.exe one, on the Windows runner; and the owner
+   trying such a build on real Windows.
+4. A PDB (or our own symbol map) for MSVC-style crash reports, `/OPT:ICF`.
+5. `--export-all-symbols` if a DLL of the engine ever needs it.
 
 ## How to try it
 
@@ -392,6 +538,32 @@ Through g++, as the engine's build would call it (round 2):
 mkdir -p /tmp/okl && ln -sf ~/OkaySpaceGameEngine/tools/okayms/build/okay-link /tmp/okl/collect2
 x86_64-w64-mingw32-gcc -B/tmp/okl/ -o hi.exe hi.c -Wl,--verbose   # --verbose lists what okay-link pulled and ignored
 wine hi.exe; echo $?                                                 # hello from OkayLink, then 3
+```
+
+Round 3: `/DELAYLOAD`, a DLL loaded on the first call (MinGW's libmingwex has `__delayLoadHelper2`):
+
+```sh
+printf '__declspec(dllexport) int twice(int x) { return 2 * x; }\n' > lib.c
+cat > main.c <<'END'
+#include <stdio.h>
+#include <windows.h>
+__declspec(dllimport) int twice(int x);
+int main(void) {
+    printf("before: %p\n", (void*)GetModuleHandleA("lib.dll"));   /* null: not loaded yet */
+    printf("twice: %d\n", twice(21));
+    printf("after: %p\n", (void*)GetModuleHandleA("lib.dll"));    /* an address: loaded by the first call */
+    return 0;
+}
+END
+x86_64-w64-mingw32-gcc -shared -o lib.dll lib.c
+printf 'LIBRARY lib.dll\nEXPORTS\n twice\n' > lib.def
+~/OkaySpaceGameEngine/tools/okayms/build/okay-lib /DEF:lib.def /OUT:lib.lib
+x86_64-w64-mingw32-gcc -c main.c
+f() { x86_64-w64-mingw32-gcc -print-file-name=$1; }
+~/OkaySpaceGameEngine/tools/okayms/build/okay-link /DELAYLOAD:lib.dll /OUT:main.exe $(f crt2.o) $(f crtbegin.o) main.o lib.lib \
+  $(f libmingw32.a) $(f libgcc.a) $(f libmoldname.a) $(f libmingwex.a) $(f libmsvcrt.a) $(f libkernel32.a) $(f crtend.o)
+wine main.exe                                                   # before: 0000000000000000, twice: 42, after: an address
+~/OkaySpaceGameEngine/tools/okayms/build/okay-pedump main.exe | grep delay   # delay-import lib.dll!twice
 ```
 
 The whole MinGW cross build with OkayLink (a developer build; never for a release):

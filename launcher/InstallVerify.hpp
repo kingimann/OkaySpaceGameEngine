@@ -14,15 +14,24 @@
 //  * A version without that list (older releases, test builds): only the programs, from versions.json ("full check not available").
 //  * An editor version under Versions/<v>/: its programs, from versions.json. That folder holds nothing else, so this is its full check.
 //
+// Who does what: this file keeps the launcher's own rules (what is user data, where a program lives, what to check against, the words).
+// Reading the list, checking the files and repairing them is OkayInstaller's core (installer/core: okayinstall::ParseManifest, CheckFiles
+// and RepairFiles in Verify.hpp), the same check and repair the installer program uses, so there is one repair, not two
+// (docs/engine/okayinstaller_plan.md, follow-ups 2 and 3).
+//
 // Rules the code keeps (and the tests check):
 //  * Only files the list names are ever written. A list entry that points at user data (Versions/, Games/, Projects/, saves, settings and
-//    logs: IsUserData) is ignored, and every path must stay inside the install folder (okayofficial::SafeRelPath / ResolveInside).
+//    logs: IsUserData) is ignored, and every path must stay inside the install folder, never through a link (okayinstall::ResolveInside).
 //  * Files the list does not name are only listed ("extra"), never deleted. The one exception is our own leftovers: a "<file>.verify-new"
 //    a crashed repair left behind.
-//  * A repair downloads each bad file to "<file>.verify-new", checks its size and SHA-256 against the list, and only then swaps it in
-//    (okay::restart::SwapFile: the old file is moved aside first and put back if the swap fails). A download that does not match is
-//    deleted and the installed file is left as it was.
+//  * A repair downloads each bad file to "<file>.verify-new", checks its size and SHA-256 against the list, and only then puts it in place
+//    through the core's journal (<install>/.okayinstall/txn): the old file is moved into the journal's backup (the running launcher's is
+//    kept as OkaySpace.exe.old for the restart to clean up), and a failure or a crash half-way is rolled back (by the next Verify files,
+//    which recovers first). A download that does not match is deleted and the installed file is left as it was. The installer's folder
+//    .okayinstall is removed again when the repair ends (an install without a record keeps nothing there).
 //  * Scanning and repairing can be cancelled between (and during) files; what was already repaired stays repaired and is correct.
+//  * An editor version under Versions/<v>/ that the Versions page installed has an install record: it is checked against that record (its
+//    files, sizes and SHA-256 from when it was installed, cross-checked with versions.json); older ones against versions.json's programs.
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -41,7 +50,7 @@ inline constexpr const char* kManifestName = "install-manifest.json";
 inline constexpr int kManifestSchema = 1;
 /// The suffix a repair downloads to (and the only extra file a scan deletes: a leftover of a repair that did not finish).
 inline constexpr const char* kStageSuffix = ".verify-new";
-/// The suffix a replaced file is moved to before the swap (removed after it, unless it is the running launcher).
+/// The default name the running launcher's replaced file is kept under (RepairIO::backupFor gives the real one: OkaySpace.exe.old).
 inline constexpr const char* kBackupSuffix = ".verify-old";
 
 struct ExpectedFile {
@@ -66,10 +75,13 @@ struct Expected {
 /// game, projects, saves, settings and logs. `rel` is relative to the install folder, forward slashes.
 bool IsUserData(std::string_view rel);
 
-/// Read install-manifest.json (untrusted until its SHA-256 matched versions.json; even then every path is checked). False with a plain
-/// reason for anything malformed. `full` is true on success.
+/// Read install-manifest.json (untrusted until its SHA-256 matched versions.json; even then every path is checked) with the core's reader,
+/// schema 1 only. False with a plain reason for anything malformed. `full` is true on success.
 bool ParseManifest(std::string_view text, Expected& out, std::string& err);
 
+/// The install record OkayInstaller's core keeps in <root>/.okayinstall/record.json (an editor version the Versions page installed): its
+/// files, sizes and SHA-256. False with a reason when there is none or it cannot be read.
+bool FromRecord(const fs::path& root, Expected& out, std::string& err);
 /// The programs of a versions.json entry, for an install that has no per-file list. `place(name)` says where the program named `name`
 /// (as in versions.json) lives, relative to the install folder ("" = leave it out). The per-file list itself is never one of them.
 Expected FromIndexEntry(const okayversions::Entry& entry, const std::function<std::string(const std::string& name)>& place);
@@ -82,8 +94,8 @@ std::string SideBySidePlace(const std::string& name);
 /// Every program versions.json lists for this version must have the same size and SHA-256 in the per-file list. "" = they agree.
 std::string CheckAgainstIndex(const Expected& manifest, const okayversions::Entry& entry);
 
-/// What to check an install against. `sideBySide`: an editor version under Versions/<v>/ (its programs from versions.json: complete for that
-/// folder). Otherwise the launcher's install folder `root`: the per-file list when `manifestText` holds it (already checked against the
+/// What to check an install against. `sideBySide`: an editor version under Versions/<v>/ (its install record when it has one, else its
+/// programs from versions.json: complete for that folder). Otherwise the launcher's install folder `root`: the per-file list when `manifestText` holds it (already checked against the
 /// SHA-256 versions.json lists for it), else the programs from versions.json with a note saying why the check is not complete.
 /// `manifestProblem` is why the list could not be had ("" = this version was published without one).
 Expected ChooseExpected(const okayversions::Entry& entry, bool sideBySide, const fs::path& root, const std::string* manifestText,
@@ -146,6 +158,7 @@ struct RepairProgress {
 };
 
 /// Download the published copy of `file` to `dest` (a "<file>.verify-new" beside it). False with a plain reason.
+/// (The core checks it; the move into place is the core's journaled step.)
 using FetchFn = std::function<bool(const ExpectedFile& file, const fs::path& dest, std::string& error)>;
 
 struct RepairIO {
@@ -154,9 +167,10 @@ struct RepairIO {
     std::function<void(const RepairProgress&)> progress;
     /// True when this file belongs to a program that is running (the editor): it is skipped with "close it first".
     std::function<bool(const ExpectedFile&)> inUse;
-    /// Where the installed copy is moved before the swap (default "<file>.verify-old", deleted after it).
+    /// Where a kept copy goes (default "<file>.verify-old"). Only used for files `keepBackup` keeps.
     std::function<fs::path(const fs::path& file)> backupFor;
-    /// Keep that copy after the swap (the running launcher: Windows cannot delete it until it exits; the restart cleans it up).
+    /// Keep the replaced copy (the running launcher: Windows cannot delete it until it exits; the restart cleans it up). Other replaced
+    /// files go into the core's journal and are deleted when their step is done.
     std::function<bool(const fs::path& file)> keepBackup;
 };
 
@@ -168,7 +182,7 @@ struct RepairResult {
     bool ok() const { return failed.empty() && !cancelled && notTried == 0; }
 };
 
-/// Repair the bad files of `report` (missing, changed or unreadable). Only those files are written.
+/// Repair the bad files of `report` (missing, changed or unreadable) with okayinstall::RepairFiles. Only those files are written.
 RepairResult Repair(const fs::path& root, const Expected& expected, const Report& report, const RepairIO& io);
 
 // ---- the release zip --------------------------------------------------------------------------------------------------------------

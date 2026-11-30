@@ -15,6 +15,7 @@ add_library(okayinstall_core STATIC
     src/Download.cpp
     src/HttpTransfer.cpp
     src/Operations.cpp
+    src/Verify.cpp
 )
 target_include_directories(okayinstall_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(okayinstall_core PRIVATE ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/shared)
@@ -54,6 +55,13 @@ if(OKAY_BUILD_TESTS AND NOT WIN32)
         add_test(NAME installer_download COMMAND test_installer_download)
         set_tests_properties(installer_download PROPERTIES TIMEOUT 120)
     endif()
+    # Stage 6 hardening: two bugs it found, CheckFiles / RepairFiles (the repair without a record the launcher's Verify files
+    # runs on) with a crash at every point, long paths and unusual names, fuzzing of the manifest, record, list of installs
+    # and journal, and a soak test of install / update / modify / repair / uninstall with random crashes.
+    add_executable(test_installer_hardening tests/test_installer_hardening.cpp)
+    target_link_libraries(test_installer_hardening PRIVATE okayinstall_core)
+    add_test(NAME installer_hardening COMMAND test_installer_hardening)
+    set_tests_properties(installer_hardening PROPERTIES TIMEOUT 600)
     # The core includes nothing from the engine but the header-only files listed at the top of this file.
     add_test(NAME installer_core_no_engine
              COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_no_engine.cmake)

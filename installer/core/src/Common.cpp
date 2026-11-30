@@ -33,17 +33,23 @@ std::string HexOf(const std::uint8_t* p, std::size_t n) {
     return out;
 }
 
-bool HashFile(const fs::path& file, std::string& sha256, const std::function<bool()>& cancelled) {
+bool HashFile(const fs::path& file, std::string& sha256, const std::function<bool()>& cancelled,
+              const std::function<void(std::uint64_t)>& onBytes) {
     sha256.clear();
     std::ifstream in(file, std::ios::binary);
     if (!in) return false;
     okay::crypto::Sha256 h;
     std::vector<char> buf(1u << 20);
+    std::uint64_t done = 0;
     while (in) {
         if (cancelled && cancelled()) return false;
         in.read(buf.data(), std::streamsize(buf.size()));
         const std::streamsize got = in.gcount();
-        if (got > 0) h.Update(reinterpret_cast<const std::uint8_t*>(buf.data()), std::size_t(got));
+        if (got > 0) {
+            h.Update(reinterpret_cast<const std::uint8_t*>(buf.data()), std::size_t(got));
+            done += std::uint64_t(got);
+            if (onBytes) onBytes(done);
+        }
     }
     if (in.bad()) return false;
     std::uint8_t d[32];

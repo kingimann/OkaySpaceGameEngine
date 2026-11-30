@@ -27,8 +27,8 @@
 #include "IosTouch.hpp"
 #include "okay/Platform/Platform.hpp"
 #include "okay/Platform/PullAudio.hpp"
+#include "okay/Platform/SystemWindow.hpp"
 
-#include <chrono>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -68,38 +68,25 @@ struct IosHost {
 
 class IosBackend;
 
-class IosWindow : public platform::Window {
+/// The app's one view: sized by the system, full screen, no title bar and no OpenGL (SystemWindow answers those calls).
+class IosWindow : public platform::SystemWindow {
 public:
     explicit IosWindow(IosBackend* b) : b_(b) {}
     std::uint32_t Id() const override { return 1; }
     void* NativeHandle() const override;                 // the CAMetalLayer
     void GetSize(int& w, int& h) const override;
-    void GetPosition(int& x, int& y) const override { x = y = 0; }
-    void SetTitle(const std::string&) override {}        // an iOS app has no title bar
-    void SetSize(int, int) override {}                   // sized by the system
-    void SetPosition(int, int) override {}
-    void SetMinimumSize(int, int) override {}
-    void Show() override {} void Hide() override {} void Raise() override {} void Minimize() override {} void Restore() override {}
-    void SetFullscreen(bool) override {}
     bool IsFocused() const override;
     bool IsMinimized() const override;                   // in the background
-    bool IsFullscreen() const override { return true; }
     int Dpi() const override;                            // 96 x scale: the engine's "100 percent" is one point
     int RefreshRateHz() const override;
     bool PresentPixels(const std::uint8_t* rgba, int w, int h) override;
-    bool CreateGLContext(const platform::GLAttributes&) override { return false; }   // no OpenGL: Metal
-    void DestroyGLContext() override {}
-    bool MakeCurrent() override { return false; }
-    void SwapBuffers() override {}
-    bool SetSwapInterval(int) override { return false; }
-    void GetDrawableSize(int& w, int& h) const override { GetSize(w, h); }
 private:
     IosBackend* b_;
 };
 
 class IosBackend : public platform::Backend {
 public:
-    explicit IosBackend(IosHost* host) : host_(host), t0_(std::chrono::steady_clock::now()) {}
+    explicit IosBackend(IosHost* host) : host_(host) {}
 
     // ---- pushed by app/ from UIKit callbacks (main thread) ----------------------------------------------------------
     /// One lifecycle callback; returns the actions (the host also posts the device events for them: Paused / Resumed
@@ -206,9 +193,9 @@ public:
     bool Init(const platform::InitFlags&) override { inited_ = true; err_.clear(); return true; }
     void Shutdown() override { inited_ = false; }
     std::string LastError() const override { return err_; }
-    std::uint64_t TicksMs() override { return (std::uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0_).count(); }
-    std::uint64_t PerfCounter() override { return (std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0_).count(); }
-    std::uint64_t PerfFrequency() override { return 1000000000ull; }
+    std::uint64_t TicksMs() override { return clock_.Ms(); }
+    std::uint64_t PerfCounter() override { return clock_.Ns(); }
+    std::uint64_t PerfFrequency() override { return platform::MonotonicClock::kNsPerSecond; }
     void DelayMs(std::uint32_t) override {}   // the display link paces the frame; sleeping the main thread would freeze UIKit
     std::unique_ptr<platform::Window> MakeWindow(const platform::WindowDesc&) override { return std::unique_ptr<platform::Window>(new IosWindow(this)); }
     bool PollEvent(platform::Event& out) override { if (q_.empty()) return false; out = q_.front(); q_.pop_front(); return true; }
@@ -315,7 +302,7 @@ private:
 
     friend class IosWindow;
     IosHost* host_;
-    std::chrono::steady_clock::time_point t0_;
+    platform::MonotonicClock clock_;
     bool inited_ = false, textInput_ = false;
     std::string err_;
     std::deque<platform::Event> q_;

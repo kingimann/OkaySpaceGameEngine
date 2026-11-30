@@ -49,20 +49,6 @@ bool Golden(const std::string& name, const std::string& text) {
     return true;
 }
 
-const char* kLava =
-    "shader \"Lava\";\n"
-    "property float speed = 0.3 range(0, 2);\n"
-    "property color hot = (1.0, 0.55, 0.1);\n"
-    "property vec2 scale = vec2(4.0, 4.0);\n"
-    "texture detail = \"proc:noise\";\n"
-    "surface {\n"
-    "    float n = noise(uv * scale + vec2(0.0, time * speed));\n"
-    "    vec3 cool = vec3(0.2, 0.02, 0.0);\n"
-    "    albedo = mix(cool, hot, n) * sample(detail, uv).rgb;\n"
-    "    emission = hot * smoothstep(0.6, 1.0, n);\n"
-    "    if (n < 0.1) { discard; }\n"
-    "}\n";
-
 // Every built-in function, a loop, if / else, a swizzle store, bools and the ternary operator.
 const char* kEverything =
     "shader \"Everything\";\n"
@@ -96,7 +82,6 @@ struct Case { const char* name; std::string src; };
 
 int main() {
     std::vector<Case> cases = {
-        {"lava_inline", kLava},
         {"everything", kEverything},
         {"lava", Source("examples/shaders/lava.okayshader")},
         {"rim_glow", Source("examples/shaders/rim_glow.okayshader")},

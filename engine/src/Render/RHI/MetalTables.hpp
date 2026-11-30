@@ -11,11 +11,13 @@
 // 4 bytes on Apple GPUs; we use 256 everywhere so one rule fits both), and "Synchronizing CPU and GPU work" (frames in
 // flight with a semaphore)). No code from MoltenVK or any other project.
 #include "okay/Render/RHI/RHI.hpp"
+#include "okay/Core/StringId.hpp"     // StringId::HashOf (the one FNV-1a)
 #include "okay/Texture/Convert.hpp"   // tex::FloatToHalf / HalfToFloat (the one half-float conversion)
 
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 #include <vector>
 
 namespace okay {
@@ -151,12 +153,11 @@ struct PipelineKey {
     bool hasDepth = false;
     bool operator==(const PipelineKey& o) const { return pipeline == o.pipeline && hasColor == o.hasColor && color == o.color && hasDepth == o.hasDepth; }
 };
-/// FNV-1a over the key's fields (64-bit offset basis 14695981039346656037, prime 1099511628211).
+/// The key's fields as bytes, hashed with the engine's one string hash (okay::StringId::HashOf, FNV-1a).
 inline std::uint64_t HashKey(const PipelineKey& k) {
-    std::uint64_t h = 14695981039346656037ull;
-    auto mix = [&](std::uint64_t v, int bytes) { for (int i = 0; i < bytes; ++i) { h ^= (v >> (8 * i)) & 0xFF; h *= 1099511628211ull; } };
-    mix(k.pipeline, 4); mix(k.hasColor, 1); mix((std::uint64_t)k.color, 1); mix(k.hasDepth, 1);
-    return h;
+    char b[7] = {(char)(k.pipeline & 0xFF), (char)((k.pipeline >> 8) & 0xFF), (char)((k.pipeline >> 16) & 0xFF), (char)(k.pipeline >> 24),
+                 (char)k.hasColor, (char)k.color, (char)k.hasDepth};
+    return StringId::HashOf(std::string_view(b, sizeof b));
 }
 struct PipelineKeyHash { std::size_t operator()(const PipelineKey& k) const { return (std::size_t)HashKey(k); } };
 

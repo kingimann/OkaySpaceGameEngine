@@ -11,6 +11,7 @@
 // XML format (the PLIST 1.0 DTD), and the asset catalog "Contents.json" colour set format. No other project's code.
 #include "IosDisplay.hpp"
 #include "IosPermissions.hpp"
+#include "okay/Core/XmlEscape.hpp"
 
 #include <cctype>
 #include <cstdint>
@@ -78,21 +79,8 @@ inline std::vector<std::string> CheckSettings(const IosAppSettings& s) {
     return err;
 }
 
-inline std::string PlistEscape(const std::string& s) {
-    std::string o;
-    for (char c : s) {
-        switch (c) {
-            case '&': o += "&amp;"; break;
-            case '<': o += "&lt;"; break;
-            case '>': o += "&gt;"; break;
-            case '"': o += "&quot;"; break;
-            default:
-                if ((unsigned char)c < 0x20 && c != '\n' && c != '\t') break;   // XML 1.0 forbids other control characters
-                o += c;
-        }
-    }
-    return o;
-}
+/// XML text for a plist value: the engine's one XML escape (okay/Core/XmlEscape.hpp).
+inline std::string PlistEscape(const std::string& s) { return okay::xml::Escape(s); }
 
 /// The orientation constants for the bits, in a fixed order.
 inline std::vector<std::string> OrientationKeys(std::uint8_t bits) {

@@ -68,6 +68,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | Device simulator (phones and tablets): rotate, Home, Lock, sensors, location, network, interruptions, recording | Editor: View > Simulator, or the Game view's Device menu (branch `claude2/device-simulator`, not merged; never run in a window yet) | [in_game_ui.md](docs/ui/in_game_ui.md) (Phones and tablets) |
 | OkayHardware (hardware detection) | Editor: Help > System Information; player: F3 (Windows unverified) | [hw](docs/try_it/hw-hardware-detection.md) |
 | Test builds of a branch | Launcher: Settings > Behavior > Get test builds | [7v](docs/try_it/7v-test-builds-try-a-branch-before-it-is-re.md) |
+| Verify files (launcher and editor): check every installed file, repair the bad ones | Launcher: Versions > Verify files (this install, or a row under Installed); editor: Help > Verify Files... Every file from the next release on; older versions and test builds: only the programs (Windows unverified) | [updater.md "Verify files"](docs/release/updater.md#verify-files) |
 
 ## Being worked on now
 
@@ -84,6 +85,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayEditor redesign (simpler editor) | plan done (#1416), plain part names done (#1425) | the six build steps: menus, icons, layout, ... ([editor_redesign.md](docs/design/editor_redesign.md) section 8) |
 | OkayEditor on OkayUI (our own UI) | the only UI; tested on Linux only | panels in their own windows; a Windows run (item 5) |
 | OkayInput (input): controllers recognised like Steam does | stage 2 of 17 on branch `claude2/okayinput-2` (not merged): maker and model, USB / Bluetooth, battery, toasts, launcher Settings > Controllers and editor Project Settings > Input with a live test, prompts per pad, menu navigation with a controller; tested on Linux with fake pads, Windows compile-only, no real controller tried | stage 1 (keys and focus) merges; then stage 3, capture and replay ([input_plan.md](docs/engine/input_plan.md)) |
+| OkayInput (input): capture, replay and remapping profiles | stage 3 on branch `claude2/okayinput-3` (not merged, on top of stage 2): record controllers to a file and replay it in the player with the same seed (`--pad-capture` / `--pad-replay`); remap buttons, invert axes, set dead zones and curves per controller in `input.okayremap`; tested on Linux with fake pads only, never run on Windows | a screen to edit profiles; raw HID capture with stage 10 ([input_plan.md](docs/engine/input_plan.md) section 13.2) |
 | Splitting `editor/main.cpp` into files | about 58.8k lines left | next move ([modularization_plan.md](docs/engine/modularization_plan.md)) |
 | OkayUpdate Live Updates (games update their content while running) | rounds 1-2 done | the editor's Live Updates window ([live_updates.md](docs/design/live_updates.md)) |
 | OkayLive (livestream overlay games; `okay::stream` in code) | planned; round 1 in progress in PR #1453 (not merged) | the plan `docs/engine/okaylive_plan.md` arrives with that PR |

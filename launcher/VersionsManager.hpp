@@ -433,6 +433,7 @@ bool MustCloseEditorFirst(bool editorRunning, const std::string& runningVersion,
 struct LauncherArgs {
     bool versions = false;     ///< --versions [<version>]: open the Versions page
     std::string version;       ///< the version to highlight (normalized), "" = none
+    bool verify = false;       ///< --verify-files [<version>]: also check that install's files (the editor's Help > Verify Files); implies versions
 };
 LauncherArgs ParseLauncherArgs(const std::vector<std::string>& args);
 /// A second launcher cannot open a page in the first, so it leaves a note in this file and exits; the first one polls it.

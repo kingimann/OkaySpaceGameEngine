@@ -154,6 +154,14 @@ public:
         }
         return o;
     }
+    /// A line's tab-separated fields (the escapes stay: Unesc each one). The download queue's files use the same lines.
+    static std::vector<std::string> SplitTabs(const std::string& line) {
+        std::vector<std::string> c;
+        std::size_t st = 0;
+        for (std::size_t i = 0; i <= line.size(); ++i)
+            if (i == line.size() || line[i] == '\t') { c.push_back(line.substr(st, i - st)); st = i + 1; }
+        return c;
+    }
     bool Unsaved(const std::string& key) const {
         for (const auto& p : unsavedPrefixes) if (key.rfind(p, 0) == 0) return true;
         return false;
@@ -186,10 +194,7 @@ public:
         std::string line;
         while (std::getline(f, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();   // a file written in text mode on Windows
-            std::vector<std::string> c;
-            std::size_t st = 0;
-            for (std::size_t i = 0; i <= line.size(); ++i)
-                if (i == line.size() || line[i] == '\t') { c.push_back(line.substr(st, i - st)); st = i + 1; }
+            const std::vector<std::string> c = SplitTabs(line);
             if (c.size() == 2 && c[0] == "r") readSigs.insert(Unesc(c[1]));
             else if (c.size() == 2 && c[0] == "x") goneSigs.insert(Unesc(c[1]));
             else if (c.size() == 8 && c[0] == "n" && items.size() < kMaxItems) {

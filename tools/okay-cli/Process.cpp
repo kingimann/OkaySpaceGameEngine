@@ -34,6 +34,18 @@ extern char** environ;
 #endif
 
 namespace okaycli {
+
+// The start of every Child start (Start and StartDetached, on both systems): nothing running, the state reset, something to
+// run, and the program found. Returns the program's full path, or "" with `error` set.
+template <class ImplT>
+std::string BeginChildStart(ImplT& impl, const std::vector<std::string>& argv, std::string& error) {
+    if (impl.running) { error = "A command is still running."; return {}; }
+    impl = ImplT();
+    if (argv.empty()) { error = "Nothing to run."; return {}; }
+    std::string exe = ResolveProgram(argv[0]);
+    if (exe.empty()) error = "Could not find " + argv[0] + ".";
+    return exe;
+}
 namespace fs = std::filesystem;
 
 std::string SelfPath() { return okay::restart::Utf8(okay::restart::CurrentExecutable()); }
@@ -269,12 +281,9 @@ Child::~Child() {
 }
 
 bool Child::StartDetached(const std::vector<std::string>& argv, const std::string& cwd, std::string& error) {
-    if (impl_->running) { error = "A command is still running."; return false; }
-    if (impl_->detached && impl_->process) CloseHandle(impl_->process);
-    *impl_ = Impl();
-    if (argv.empty()) { error = "Nothing to run."; return false; }
-    const std::string exe = ResolveProgram(argv[0]);
-    if (exe.empty()) { error = "Could not find " + argv[0] + "."; return false; }
+    if (!impl_->running && impl_->detached && impl_->process) { CloseHandle(impl_->process); impl_->process = nullptr; }
+    const std::string exe = BeginChildStart(*impl_, argv, error);
+    if (exe.empty()) return false;
     const std::wstring app = okay::restart::Utf8ToWide(exe);
     std::wstring cmd = CommandLine(argv);
     const std::wstring wd = okay::restart::Utf8ToWide(cwd);
@@ -294,11 +303,8 @@ bool Child::StartDetached(const std::vector<std::string>& argv, const std::strin
 }
 
 bool Child::Start(const std::vector<std::string>& argv, const std::string& cwd, std::string& error) {
-    if (impl_->running) { error = "A command is still running."; return false; }
-    *impl_ = Impl();
-    if (argv.empty()) { error = "Nothing to run."; return false; }
-    const std::string exe = ResolveProgram(argv[0]);
-    if (exe.empty()) { error = "Could not find " + argv[0] + "."; return false; }
+    const std::string exe = BeginChildStart(*impl_, argv, error);
+    if (exe.empty()) return false;
     const std::wstring app = okay::restart::Utf8ToWide(exe);
     std::wstring cmd = CommandLine(argv);
     const std::wstring wd = okay::restart::Utf8ToWide(cwd);
@@ -747,11 +753,8 @@ Child::~Child() {
 }
 
 bool Child::StartDetached(const std::vector<std::string>& argv, const std::string& cwd, std::string& error) {
-    if (impl_->running) { error = "A command is still running."; return false; }
-    *impl_ = Impl();
-    if (argv.empty()) { error = "Nothing to run."; return false; }
-    const std::string exe = ResolveProgram(argv[0]);
-    if (exe.empty()) { error = "Could not find " + argv[0] + "."; return false; }
+    const std::string exe = BeginChildStart(*impl_, argv, error);
+    if (exe.empty()) return false;
     int execP[2] = {-1, -1};
     if (::pipe(execP) != 0) { error = "Could not make a pipe."; return false; }
     ::fcntl(execP[1], F_SETFD, FD_CLOEXEC);
@@ -779,11 +782,8 @@ bool Child::StartDetached(const std::vector<std::string>& argv, const std::strin
 }
 
 bool Child::Start(const std::vector<std::string>& argv, const std::string& cwd, std::string& error) {
-    if (impl_->running) { error = "A command is still running."; return false; }
-    *impl_ = Impl();
-    if (argv.empty()) { error = "Nothing to run."; return false; }
-    const std::string exe = ResolveProgram(argv[0]);
-    if (exe.empty()) { error = "Could not find " + argv[0] + "."; return false; }
+    const std::string exe = BeginChildStart(*impl_, argv, error);
+    if (exe.empty()) return false;
     int outP[2] = {-1, -1}, errP[2] = {-1, -1}, execP[2] = {-1, -1};
     if (::pipe(outP) != 0 || ::pipe(errP) != 0 || ::pipe(execP) != 0) {
         ClosePipes(outP, errP, execP);

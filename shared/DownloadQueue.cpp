@@ -157,13 +157,7 @@ namespace {
 // The fields are escaped as the notification feed's file is (\\ \t \n): one way to write a tab-split line.
 std::string Esc(const std::string& v) { return okay::feed::Feed::Esc(v); }
 std::string Unesc(const std::string& v) { return okay::feed::Feed::Unesc(v); }
-std::vector<std::string> Fields(const std::string& line) {
-    std::vector<std::string> c;
-    std::size_t st = 0;
-    for (std::size_t i = 0; i <= line.size(); ++i)
-        if (i == line.size() || line[i] == '\t') { c.push_back(line.substr(st, i - st)); st = i + 1; }
-    return c;
-}
+std::vector<std::string> Fields(const std::string& line) { return okay::feed::Feed::SplitTabs(line); }
 std::string StateLine(const View& v, bool handOver) {
     Status st = v.status;
     long long got = v.received;

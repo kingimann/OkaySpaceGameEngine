@@ -7864,6 +7864,28 @@ private:
 
     std::set<std::string> voidRv_;  // hidden return values (__rvN) of a void call: dropped
     int stmtLine_ = 0;  // the line of the statement being checked (for OKDBG messages)
+    // A condition with temporaries, before its statement: the temporaries declared, T cv = cond;
+    // (s.expr moves into it) and their destructors ([stmt.select] p2, [class.temporary] p4).
+    std::vector<std::unique_ptr<Stmt>> condPrelude(Stmt& s, std::vector<TempInfo>& condTemps, const std::string& cv,
+                                                   std::unique_ptr<Type> type) {
+        std::vector<std::unique_ptr<Stmt>> parts;
+        declareTemps(parts, condTemps);
+        auto d = std::make_unique<Decl>();
+        d->name = cv;
+        d->line = s.line;
+        d->col = s.col;
+        d->file = s.file;
+        d->type = std::move(type);
+        d->init = std::move(s.expr);
+        auto ds = std::make_unique<Stmt>();
+        ds->kind = Stmt::Kind::Decl;
+        ds->line = s.line;
+        ds->col = s.col;
+        ds->decl = std::move(d);
+        parts.push_back(std::move(ds));
+        for (auto& dt : dtorStmts(condTemps, s.line, s.col, s.file)) parts.push_back(std::move(dt));
+        return parts;
+    }
     // The cases of a switch, in order: one default at most, integer case values, each body.
     void checkCases(std::vector<std::unique_ptr<Stmt>>& cases) {
         bool sawDef = false;
@@ -8015,22 +8037,8 @@ private:
                 inner->expr->checked = prim(Type::Kind::Long);
                 inner->thenS = std::move(s.thenS);
                 inner->elseS = std::move(s.elseS);
-                std::vector<std::unique_ptr<Stmt>> parts;
-                declareTemps(parts, condTemps);
-                auto d = std::make_unique<Decl>();
-                d->name = cv;
-                d->line = s.line;
-                d->col = s.col;
-                d->file = s.file;
-                d->type = prim(Type::Kind::Long);  // wide enough for a pointer condition
-                d->init = std::move(s.expr);
-                auto ds = std::make_unique<Stmt>();
-                ds->kind = Stmt::Kind::Decl;
-                ds->line = s.line;
-                ds->col = s.col;
-                ds->decl = std::move(d);
-                parts.push_back(std::move(ds));
-                for (auto& dt : dtorStmts(condTemps, s.line, s.col, s.file)) parts.push_back(std::move(dt));
+                // (a long: wide enough for a pointer condition)
+                std::vector<std::unique_ptr<Stmt>> parts = condPrelude(s, condTemps, cv, prim(Type::Kind::Long));
                 parts.push_back(std::move(inner));
                 s.kind = Stmt::Kind::Block;
                 s.stmts = std::move(parts);
@@ -8230,22 +8238,7 @@ private:
                 inner->expr = mkName(cv, at);
                 inner->expr->checked = cloneType(*c.type);
                 inner->stmts = std::move(s.stmts);
-                std::vector<std::unique_ptr<Stmt>> parts;
-                declareTemps(parts, condTemps);
-                auto d = std::make_unique<Decl>();
-                d->name = cv;
-                d->line = s.line;
-                d->col = s.col;
-                d->file = s.file;
-                d->type = cloneType(*c.type);
-                d->init = std::move(s.expr);
-                auto ds = std::make_unique<Stmt>();
-                ds->kind = Stmt::Kind::Decl;
-                ds->line = s.line;
-                ds->col = s.col;
-                ds->decl = std::move(d);
-                parts.push_back(std::move(ds));
-                for (auto& dt : dtorStmts(condTemps, s.line, s.col, s.file)) parts.push_back(std::move(dt));
+                std::vector<std::unique_ptr<Stmt>> parts = condPrelude(s, condTemps, cv, cloneType(*c.type));
                 ++switches_;
                 checkCases(inner->stmts);
                 --switches_;

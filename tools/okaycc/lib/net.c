@@ -207,6 +207,18 @@ in_addr_t inet_addr(const char *text) {
     if (!__okay_parse_v4(text, (unsigned char *)&a)) return INADDR_NONE;
     return a;
 }
+/* Four bytes as dotted decimal "a.b.c.d" (no terminating zero); returns the characters written. */
+static int __okay_put_v4(const unsigned char *b, char *out) {
+    int n = 0, i;
+    for (i = 0; i < 4; ++i) {
+        int v = b[i];
+        if (i) out[n++] = '.';
+        if (v >= 100) out[n++] = (char)('0' + v / 100);
+        if (v >= 10) out[n++] = (char)('0' + v / 10 % 10);
+        out[n++] = (char)('0' + v % 10);
+    }
+    return n;
+}
 /* IPv6 text in the recommended form (RFC 5952 section 4): lowercase hex, no leading zeros, the
  * longest run of two or more zero groups (the first of equal runs) written "::", and an IPv4-mapped
  * address (::ffff:0:0/96) with its last 32 bits dotted (section 5). */
@@ -229,13 +241,7 @@ static const char *__okay_ntop6(const unsigned char *b, char *out, socklen_t siz
     if (best == 0 && bestLen == 5 && g[5] == 0xffff) {
         const char *p = "::ffff:";
         while (*p) tmp[n++] = *p++;
-        for (i = 12; i < 16; ++i) {
-            int v = b[i];
-            if (i > 12) tmp[n++] = '.';
-            if (v >= 100) tmp[n++] = (char)('0' + v / 100);
-            if (v >= 10) tmp[n++] = (char)('0' + v / 10 % 10);
-            tmp[n++] = (char)('0' + v % 10);
-        }
+        n += __okay_put_v4(b + 12, tmp + n);
     } else {
         for (i = 0; i < 8; ++i) {
             int shift, started = 0;
@@ -272,13 +278,7 @@ const char *inet_ntop(int family, const void *addr, char *out, socklen_t size) {
         *__okay_errno() = 97;
         return 0;
     }
-    for (i = 0; i < 4; ++i) {
-        int v = b[i];
-        if (i) tmp[n++] = '.';
-        if (v >= 100) tmp[n++] = (char)('0' + v / 100);
-        if (v >= 10) tmp[n++] = (char)('0' + v / 10 % 10);
-        tmp[n++] = (char)('0' + v % 10);
-    }
+    n += __okay_put_v4(b, tmp + n);
     tmp[n++] = 0;
     if ((socklen_t)n > size) {
         *__okay_errno() = 28; /* ENOSPC */

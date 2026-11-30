@@ -160,6 +160,44 @@ struct RenderApis {
     bool vulkanLoader = false;     ///< vulkan-1.dll / libvulkan.so.1 is present (we have no Vulkan renderer)
 };
 
+// ---- The device and its power (phones and tablets; Mobile round M1, 2026-11-30) --------------------------------
+/// What kind of machine this is. A desktop backend leaves Desktop; the Android and iOS backends set Phone or Tablet through
+/// their platform probe (SetPlatformProbe), the Xbox app Console, the web player Web.
+enum class FormFactor : int { Desktop = 0, Phone, Tablet, Console, Web };
+const char* FormFactorName(FormFactor f);   ///< "desktop", "phone", "tablet", "console", "web"
+inline bool IsMobile(FormFactor f) { return f == FormFactor::Phone || f == FormFactor::Tablet; }
+
+/// A rough speed class of a phone or tablet GPU (our own reading of the GPU families, not a benchmark).
+enum class GpuClass : int { Unknown = 0, Low, Mid, High };
+const char* GpuClassName(GpuClass c);       ///< "unknown", "low", "mid", "high"
+/// The class from the renderer or GPU name a phone reports (GL_RENDERER, MTLDevice.name). Pure; rules in
+/// docs/engine/hardware_detection.md "Phones and tablets": Adreno 640 and up, Adreno 7xx/8xx, Mali-G7x/G7xx/G9xx, Immortalis,
+/// Xclipse and Apple GPUs are High; Adreno 600-639 and Mali-G5x/G6x/G5xx/G6xx are Mid; other Adreno, Mali, PowerVR are Low;
+/// anything else (a desktop GPU name included) is Unknown.
+GpuClass GpuClassFromName(const std::string& name);
+
+struct DeviceInfo {
+    FormFactor form = FormFactor::Desktop;
+    std::string manufacturer;      ///< "Google", "Apple", "Samsung" ("" on a desktop or when unknown)
+    std::string model;             ///< "Pixel 8", "iPhone16,1", "SM-S921B" ("" on a desktop or when unknown)
+    int screenW = 0, screenH = 0;  ///< the built-in screen in pixels, natural orientation (portrait on a phone); 0 = unknown
+    float screenDpi = 0.0f;        ///< its pixels per inch; 0 = unknown
+    bool notch = false;            ///< a camera cut-out (notch, island, punch hole) takes part of the screen
+    GpuClass gpuClass = GpuClass::Unknown;
+    int osApiLevel = 0;            ///< Android API level (34 = Android 14); 0 elsewhere
+};
+
+/// The device's heat, in the four steps iOS reports (ProcessInfo.ThermalState); Android's PowerManager thermal status maps onto
+/// them (NONE / LIGHT -> Nominal, MODERATE -> Fair, SEVERE -> Serious, CRITICAL and above -> Critical).
+enum class ThermalState : int { Nominal = 0, Fair, Serious, Critical };
+const char* ThermalStateName(ThermalState t);   ///< "nominal", "fair", "serious", "critical"
+
+/// Power facts that change while the game runs (battery level and charging are okay::device::Status, Core/DeviceStatus.hpp).
+struct PowerInfo {
+    ThermalState thermal = ThermalState::Nominal;
+    bool lowPowerMode = false;     ///< iOS Low Power Mode / Android Battery Saver is on
+};
+
 // ---- The snapshot and the one interface ---------------------------------------------------------------------
 struct Snapshot {
     CpuInfo cpu;
@@ -170,6 +208,8 @@ struct Snapshot {
     RenderApis apis;
     RendererInfo renderer;         ///< empty backend until NoteRenderer
     bool gpusDetected = false;     ///< the GPU part ran (DetectOptions::gpus)
+    DeviceInfo device;             ///< Desktop with nothing else known, unless a platform probe filled it (phones, tablets)
+    PowerInfo power;               ///< at detection time; SetPower keeps Current() up to date
 
     /// The adapter most likely to draw: the hardware one with the most dedicated memory; null when none.
     const GpuInfo* BestGpu() const;
@@ -194,6 +234,14 @@ void NoteRenderer(const RendererInfo& r);
 /// Shortcut: Current().cpu.Has(i).
 bool Has(Isa i);
 
+/// A platform's own detector, run at the end of every Detect (null = none, the default). The Android and iOS backends install one
+/// that fills `device` (form, model, screen, notch, GPU class), the memory and core counts their APIs report, and `power`
+/// (ActivityManager.MemoryInfo, Build.MODEL, DisplayMetrics; UIDevice, UIScreen, ProcessInfo). Install it before the first Current().
+using PlatformProbe = void (*)(Snapshot& s);
+void SetPlatformProbe(PlatformProbe probe);
+/// The power facts changed (a thermal or low-power notification): Current().power becomes `p`.
+void SetPower(const PowerInfo& p);
+
 // Cheap single facts, no snapshot needed (okay::platform::CpuCount / SystemRamMB and AssetManager use these).
 int LogicalThreads();                 ///< 0 = unknown
 std::uint64_t TotalRamBytes();        ///< 0 = unknown
@@ -210,8 +258,12 @@ struct ProfilePick {
     Profile profile = Profile::Medium;
     std::string reason;            ///< "dedicated GPU with 8 GB, 32 GB RAM, 16 threads"
 };
-/// The automatic choice for a machine (pure; rules in docs/engine/hardware_detection.md "How the profile is picked").
+/// The automatic choice for a machine (pure; rules in docs/engine/hardware_detection.md "How the profile is picked"). A phone or
+/// tablet (device.form) is picked by PickMobileProfile instead: the desktop thresholds would put every phone at Low.
 ProfilePick PickProfile(const Snapshot& s);
+/// The rule for phones and tablets (pure; docs/engine/hardware_detection.md "Phones and tablets"): the software renderer, under
+/// 3 GB of memory, fewer than 4 cores or a Low GPU class -> Low; a High GPU class with at least 6 GB and 6 cores -> High; else Medium.
+ProfilePick PickMobileProfile(const Snapshot& s);
 
 enum class ProfileSource { Auto, Saved, Override };
 const char* ProfileSourceName(ProfileSource s);   ///< "auto", "saved", "OKAY_QUALITY"

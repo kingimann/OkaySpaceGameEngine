@@ -19,9 +19,15 @@
 #if defined(OKAY_XBOX_UWP_EXPORT)               // EXPERIMENTAL Xbox One Developer Mode (UWP) export: platform/xbox_uwp, docs/platform/xbox_uwp.md
 #include "XboxExport.hpp"
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)
+
 #endif
 
 namespace oked {
+
+// The Mobile settings' run-time lines for game.okayconfig (okay/Platform/MobileSettings.hpp; the player reads them back with
+// okay::mobile::ApplySettingLine). Only the run-time lines that differ from the defaults (no ids, versions or keystore path), so a project that never set them builds the
+// same config as before. One small function so the Android build's own changes to this file stay apart from it.
+static std::string MobileConfigLines() { return okay::mobile::WriteRuntimeSettings(g_project.mobile); }
 
 // ---- Build Game: export the current scene as a standalone runnable game ----
 // A shipped game is just <Game>.exe (a copy of the player runtime) + a
@@ -454,6 +460,7 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
         cf << "boot_bar=" << (opt.bootBar ? 1 : 0) << "\n";
         cf << "startup=game.okayscene\n";
         cf << okay::buildpipe::WriteExtraConfig(opt.extra);   // nothing at the defaults, so old projects build the same config
+        cf << MobileConfigLines();                            // Project Settings > Mobile (nothing at the defaults)
         for (const std::string& s : sceneFiles) cf << "scene=" << s << "\n";
         if (opt.antiCheat) cf << "anticheat=" << okayac::ModeName((okayac::Mode)opt.antiCheat) << "\n";
         settingsText = cf.str();

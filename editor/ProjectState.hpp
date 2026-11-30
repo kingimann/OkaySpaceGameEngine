@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 #include "okay/Core/Log.hpp"
+#include "okay/Platform/MobileSettings.hpp"   // ProjectSettings::mobile
 #include "okay/Scene/ProjectLists.hpp"
 #include "../shared/ProjectCreate.hpp"
 
@@ -473,6 +474,9 @@ struct ProjectSettings {
     /// Engine modules this project uses, comma separated (ModulesModel.hpp, Project Settings > Modules). Empty = every
     /// module, which is what a project made before modules has; nothing is written to the file then.
     std::string modules;
+    /// Project Settings > Mobile (okay/Platform/MobileSettings.hpp): orientation, safe area, battery, tiers, the Android and iOS ids,
+    /// permissions and signing. Saved as mobile_* lines, only those that differ from the defaults.
+    okay::mobile::Settings mobile;
 };
 
 /// The text of project.okayproj for `s`, then `lists`: the tag list and layer names lines (ProjectLists::Write()).
@@ -497,6 +501,7 @@ inline std::string WriteProjectSettings(const ProjectSettings& s, const std::str
     f << "splash_bg_top=" << v3(s.splashBgTop) << "\n";
     f << "splash_bg_bot=" << v3(s.splashBgBot) << "\n";
     f << "splash_accent=" << v3(s.splashAccent) << "\n";
+    f << okay::mobile::WriteSettings(s.mobile);   // nothing for a project that never changed them
     f << lists;
     return f.str();
 }
@@ -580,6 +585,11 @@ inline bool ApplyProjectSettingLine(ProjectSettings& s, const std::string& k, co
     else if (k == "splash_bg_top") floats(s.splashBgTop, 3, 0.0f, 1.0f);
     else if (k == "splash_bg_bot") floats(s.splashBgBot, 3, 0.0f, 1.0f);
     else if (k == "splash_accent") floats(s.splashAccent, 3, 0.0f, 1.0f);
+    else if (k.compare(0, 7, "mobile_") == 0) {   // Project Settings > Mobile
+        std::string w;
+        if (!okay::mobile::ApplySettingLine(s.mobile, k, v, &w)) return false;
+        if (!w.empty() && warning) *warning = "project.okayproj: " + w;
+    }
     else return false;
     return true;
 }

@@ -56,6 +56,11 @@ inline VsPlace VsLegacyPlaceForBuiltin(const char* name) {
     for (char& c : low) c = (char)std::tolower((unsigned char)c);
     auto has = [&](const char* t) { return VsTokenIs(low, t); };
     if (has("clipboard")) return VsAt("Text");   // get_clipboard_text, set_clipboard_text
+    // The phone and the screen (the device simulator and the Mobile system): new since the old topics, kept in Scene / Input.
+    if (low.rfind("device_", 0) == 0 || low.rfind("battery_", 0) == 0 || low.rfind("location_", 0) == 0 || low == "thermal_state" ||
+        low == "low_power_mode" || low == "network_reachability" || low == "app_paused" || low == "system_language")
+        return VsAt("Scene");
+    if (low.rfind("safe_area_", 0) == 0 || low == "keyboard_height") return VsAt("UI");
     if (has("print") || has("log") || has("warn") || has("assert") || has("debug") || has("trace"))
         return VsAt("Debug");
     if (low.rfind("game_", 0) == 0 && (has("save") || has("load") || has("slot") || has("continue") || has("autosave")))
@@ -211,6 +216,8 @@ inline VsPlace VsLegacyPlaceForNode(const char* type) {
     if (VsIs(type, "OnCheatDetected") || VsPre(type, "OnValidate") || VsIs(type, "OnNetRpc") ||
         VsIs(type, "OnNetworkEvent") || VsPre(type, "OnPlayer") || VsIs(type, "OnOwnershipChanged") || VsIs(type, "OnHostMigrated")) return VsAt("Online");
     if (VsIs(type, "OnLanguageChanged")) return VsAt("Text", "Language");
+    if (VsIs(type, "OnApplicationPause") || VsIs(type, "OnLowMemory") || VsIs(type, "OnDeviceButton") || VsIs(type, "OnPermissionResult") ||
+        VsIs(type, "OnOrientationChanged") || VsIs(type, "OnSafeAreaChanged")) return VsAt("Events");
     if (VsIs(type, "OnObjectPlaced") || VsIs(type, "OnObjectRemoved") || VsIs(type, "OnLogicSignal")) return VsAt("Scene");
     if (VsIs(type, "OnStart") || VsIs(type, "OnUpdate") || VsIs(type, "OnLateUpdate") || VsIs(type, "OnEnable") ||
         VsIs(type, "OnDisable") || VsIs(type, "OnDestroy") || VsIs(type, "OnEvent")) return VsAt("Events");
@@ -352,6 +359,8 @@ inline VsPlace VsLegacyPlaceForApi(const char* apiType, const char* member) {
     if (!apiType) return {};
     if (!member) member = "";
     if (VsIs(apiType, "GameObject")) return VsAt("Objects");
+    if (VsIs(apiType, "Device") || VsIs(apiType, "Location")) return VsAt("Scene");   // the phone (Mobile system, device simulator)
+    if (VsIs(apiType, "Screen")) return VsAt("UI");
     if (VsIs(apiType, "Transform")) {
         if (VsIs(member, "eulerAngles") || VsIs(member, "localEulerAngles") || VsIs(member, "Rotate") ||
             VsIs(member, "LookAt") || VsIs(member, "forward") || VsIs(member, "right") || VsIs(member, "up"))

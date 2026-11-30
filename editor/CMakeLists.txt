@@ -51,6 +51,8 @@ add_executable(okay-editor main.cpp EditorState.cpp FpHandsWindow.cpp
     WorkerCall.cpp                                                     # one call on its own thread, collected on a later frame (update check, Problems pass)
     SceneManagerPanel.cpp                                              # Scene Manager window
     NetSimPanel.cpp                                                    # net simulator + traffic panel
+    MobileSettingsPanel.cpp                                           # Project Settings > Mobile (okay/Platform/MobileSettings.hpp)
+    DeviceEmulator.cpp DeviceEmulatorModel.cpp DeviceFrameDraw.cpp     # the device simulator (Game view + View > Simulator): UI, model (devices, touch, sensors, lifecycle, settings), device pictures
     AntiCheatSetupUi.cpp                                               # easy anti-cheat setup: presets, Add Anti-Cheat, checklist
     UIInspectorLayout.cpp                                              # flex / mask / list view inspectors
     UIInspectorOverlay.cpp                                             # modal / context menu / keybind inspectors

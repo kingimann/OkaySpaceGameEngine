@@ -1322,6 +1322,7 @@ also: Canvas | UI Canvas
 basic: scaleMode referenceResolution visible opacity
 field scaleMode: Fit to Window | How the screen grows and shrinks with the window size.
 field referenceResolution: Designed For Size | The window size you designed the screen for.
+field referenceDpi: Pixels Per Inch | With Constant Physical Size: how many of your pixels make one inch (160 is a phone's dp).
 field visible: Show | Untick to hide the whole screen.
 field opacity: See-Through | 1 is solid, 0 is invisible.
 
@@ -1546,6 +1547,7 @@ also: Event System | EventSystem
 basic: navigation blockWorldClicks
 field navigation: Keys and Gamepad | Lets the player move between buttons with keys or a gamepad.
 field blockWorldClicks: Stop Clicks Behind | A click on a button does not also click the world behind it.
+field minTouchTarget: Finger Target Size | A small button still takes a finger this close (in dp, 1/160 inch).
 
 part UIDocument = Screen From File
 in: Screen & Menus (UI)

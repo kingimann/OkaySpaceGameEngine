@@ -433,7 +433,7 @@ int AudioMixer::RenderStereo(Scene& scene, float* out, int frames) {
         }
     }
 
-    const float gain = (muted || focusMuted) ? 0.0f : masterVolume;
+    const float gain = (muted || focusMuted) ? 0.0f : masterVolume * Mathf::Clamp(deviceVolume, 0.0f, 1.0f);
     peak[0] = peak[1] = 0.0f;
     for (int i = 0; i < 2 * frames; ++i) {
         const float v = out[i] * gain;

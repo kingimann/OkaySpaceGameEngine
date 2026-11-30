@@ -7,6 +7,7 @@
 #include "okay/Components/UIRangeSlider.hpp"
 #include "okay/Components/UIDraggable.hpp"
 #include "okay/Components/UIWidgetUtil.hpp"   // FireUIEvent (and ScriptComponent)
+#include "okay/Components/UITouchScroll.hpp"   // UIMinTouchTargetDp
 #include "okay/Input/InputActions.hpp"
 #include "okay/Core/Time.hpp"
 #include "okay/Core/Log.hpp"
@@ -62,6 +63,21 @@ bool UIIsPointerTarget(GameObject* go) {
         return true;
     if (const UIPanel* pn = go->GetComponent<UIPanel>(); pn && pn->enabled && pn->blocksPointer) return true;
     return MoreNav::Focusable(go);
+}
+
+bool UITouchOtherTargetUnder(GameObject* go, const Vec2& p) {
+    Scene* sc = go ? go->scene() : nullptr;
+    if (!sc) return false;
+    const float w = UIWorld().screenW > 0.0f ? UIWorld().screenW : UICanvas::Width();
+    const float h = UIWorld().screenH > 0.0f ? UIWorld().screenH : UICanvas::Height();
+    for (const auto& up : sc->Objects()) {
+        GameObject* g = up.get();
+        if (g == go || !g->active || !UIIsPointerTarget(g)) continue;
+        if (UIIsSelfOrAncestor(g, go) || UIIsSelfOrAncestor(go, g)) continue;   // the scroll view or panel it sits in; its own parts
+        if (UIHidden(g)) continue;
+        if (UIScreenContains(g, p, w, h)) return true;
+    }
+    return false;
 }
 
 GameObject* UIRaycastTarget(Scene& scene, const Vec2& point, float canvasW, float canvasH) {
@@ -139,6 +155,7 @@ void EventSystem::Update(float) {
     if (!sc) return;
     Scene::worldPointerFilter = &UIBlocksWorldPointer;
     if (SceneEventSystem(*sc) != this) return;   // a second Event System does nothing (the Inspector warns)
+    UIMinTouchTargetDp() = minTouchTarget > 0.0f ? minTouchTarget : 0.0f;   // the buttons' and toggles' finger reach
     Pump(*sc, Input::MousePosition(), Input::GetMouseButton(0), Input::GetMouseButtonDown(0));
     const bool cancel = Input::GetKeyDown(static_cast<char>(27)) || Input::GetGamepadButtonDown(1) ||
                         (ActionDefined(cancelAction) && InputActions::Down(cancelAction));

@@ -1,6 +1,9 @@
 #include "okay/Core/Paths.hpp"
 #include <cstdlib>
+#include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -47,6 +50,10 @@ Paths::Env Paths::Env::Current() {
 Paths::Platform Paths::CurrentPlatform() {
 #if defined(_WIN32)
     return Platform::Windows;
+#elif defined(__ANDROID__)
+    return Platform::Android;
+#elif defined(__APPLE__) && defined(OKAY_PLATFORM_IOS)
+    return Platform::IOS;   // the iOS platform code defines it (Apple's TargetConditionals TARGET_OS_IOS would need an Apple header here)
 #elif defined(__APPLE__)
     return Platform::MacOS;
 #else
@@ -67,8 +74,19 @@ std::string Paths::Join(const std::string& a, const std::string& b) {
     return a + "/" + b;
 }
 
+namespace {
+// Android: the app's private files and cache folders (no app-name folder: the sandbox is the app's own).
+std::string AndroidFiles(const Paths::Env& e) { return e.filesDir.empty() ? Paths::Join(Norm(e.home), "files") : Norm(e.filesDir); }
+std::string AndroidCache(const Paths::Env& e) { return e.cacheDir.empty() ? Paths::Join(Norm(e.home), "cache") : Norm(e.cacheDir); }
+// iOS: inside the app's sandbox home (NSHomeDirectory).
+std::string IosSupport(const Paths::Env& e) { return Paths::Join(Norm(e.home), "Library/Application Support"); }
+std::string IosCaches(const Paths::Env& e) { return Paths::Join(Norm(e.home), "Library/Caches"); }
+}
+
 std::string Paths::UserDataDirFor(Platform p, const Env& e, const std::string& app) {
     switch (p) {
+        case Platform::Android: return AndroidFiles(e);
+        case Platform::IOS: return IosSupport(e);
         case Platform::Windows:
             return Join(Pick(e.appData, Join(Norm(e.home), "AppData/Roaming"), ""), app);
         case Platform::MacOS:
@@ -81,11 +99,15 @@ std::string Paths::ConfigDirFor(Platform p, const Env& e, const std::string& app
     switch (p) {
         case Platform::Windows: return Join(UserDataDirFor(p, e, app), "config");
         case Platform::MacOS:   return Join(UserDataDirFor(p, e, app), "config");
+        case Platform::Android:
+        case Platform::IOS:     return Join(UserDataDirFor(p, e, app), "config");
         default:                return Join(Pick(e.xdgConfig, e.home, ".config"), app);
     }
 }
 std::string Paths::CacheDirFor(Platform p, const Env& e, const std::string& app) {
     switch (p) {
+        case Platform::Android: return AndroidCache(e);
+        case Platform::IOS: return IosCaches(e);
         case Platform::Windows:
             return Join(Join(Pick(e.localAppData, Join(Norm(e.home), "AppData/Local"), ""), app), "cache");
         case Platform::MacOS:
@@ -96,6 +118,8 @@ std::string Paths::CacheDirFor(Platform p, const Env& e, const std::string& app)
 }
 std::string Paths::LogDirFor(Platform p, const Env& e, const std::string& app) {
     switch (p) {
+        case Platform::Android: return Join(AndroidFiles(e), "logs");
+        case Platform::IOS: return Join(IosCaches(e), "logs");
         case Platform::Windows:
             return Join(Join(Pick(e.localAppData, Join(Norm(e.home), "AppData/Local"), ""), app), "logs");
         case Platform::MacOS:
@@ -154,5 +178,36 @@ void Paths::RemoveAssetBaseDirListener(int id) {
     auto& l = Listeners();
     for (auto it = l.begin(); it != l.end(); ++it) if (it->id == id) { l.erase(it); return; }
 }
+
+// ---- the asset reader seam ----
+bool Paths::FileAssetReader::Exists(const std::string& relative) {
+    std::error_code ec;
+    return std::filesystem::is_regular_file(std::filesystem::u8path(Resolve(relative)), ec);
+}
+bool Paths::FileAssetReader::Read(const std::string& relative, std::string& bytes) {
+    bytes.clear();
+    std::ifstream f(std::filesystem::u8path(Resolve(relative)), std::ios::binary);
+    if (!f) return false;
+    bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return !f.bad();
+}
+bool Paths::FileAssetReader::List(const std::string& folder, std::vector<std::string>& names) {
+    names.clear();
+    std::error_code ec;
+    const std::filesystem::path dir = std::filesystem::u8path(Resolve(folder));
+    if (!std::filesystem::is_directory(dir, ec)) return false;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) names.push_back(it->path().filename().u8string());
+    std::sort(names.begin(), names.end());
+    return true;
+}
+
+namespace { Paths::AssetReader* g_assetReader = nullptr; }
+void Paths::SetAssetReader(AssetReader* reader) { g_assetReader = reader; }
+Paths::AssetReader& Paths::Assets() {
+    static FileAssetReader files;
+    return g_assetReader ? *g_assetReader : static_cast<AssetReader&>(files);
+}
+bool Paths::ReadAsset(const std::string& relative, std::string& bytes) { return Assets().Read(relative, bytes); }
+bool Paths::AssetExists(const std::string& relative) { return Assets().Exists(relative); }
 
 } // namespace okay

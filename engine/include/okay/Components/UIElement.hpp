@@ -771,6 +771,10 @@ inline bool UIDesignRect(GameObject* go, float dW, float dH, Vec2& origin, Vec2&
 /// resolves WITHIN the parent's rect (so moving/resizing the parent moves the
 /// child —); otherwise it anchors against the whole screen. This is the
 /// single source of truth shared by rendering, hit-testing and the editor.
+/// The keyboard pan (UICanvas::KeyboardPan) in the units of a screen `screenH` high: top-level screen-space widgets are laid
+/// out this much higher while the on-screen keyboard would otherwise cover the focused field.
+inline float UIKeyboardPanPx(float screenH) { return UICanvas::KeyboardPan() * screenH; }
+
 inline bool GetUIScreenRect(GameObject* go, float screenW, float screenH,
                             Vec2& origin, Vec2& size, float* outScale = nullptr) {
     UIRect r = GetUIRect(go);
@@ -804,7 +808,7 @@ inline bool GetUIScreenRect(GameObject* go, float screenW, float screenH,
     }
     float s = UIScaleFor(go, screenW, screenH);
     if (const UIAspectRatio* ar = go->GetComponent<UIAspectRatio>()) {   // a box of a fixed shape inside the parent
-        Vec2 co{0.0f, 0.0f}, cs{screenW, screenH};
+        Vec2 co{0.0f, -UIKeyboardPanPx(screenH)}, cs{screenW, screenH};   // a top-level box moves up with the keyboard pan
         if (GameObject* parent = OwningUIParent(go)) { Vec2 po, ps; if (GetUIScreenRect(parent, screenW, screenH, po, ps)) { co = po; cs = ps; } }
         ar->Resolve(co, cs, origin, size);
         if (outScale) *outScale = s;
@@ -812,8 +816,10 @@ inline bool GetUIScreenRect(GameObject* go, float screenW, float screenH,
     }
     if (const UISafeArea* sa = go->GetComponent<UISafeArea>()) {   // the screen minus the phone's insets
         Vec2 co{0.0f, 0.0f}, cs{screenW, screenH};
-        if (GameObject* parent = OwningUIParent(go)) { Vec2 po, ps; if (GetUIScreenRect(parent, screenW, screenH, po, ps)) { co = po; cs = ps; } }
+        GameObject* parent = OwningUIParent(go);
+        if (parent) { Vec2 po, ps; if (GetUIScreenRect(parent, screenW, screenH, po, ps)) { co = po; cs = ps; } }
         sa->Resolve(screenW, screenH, co, cs, origin, size);
+        if (!parent) origin.y -= UIKeyboardPanPx(screenH);   // a top-level safe area moves up with the keyboard pan
         if (outScale) *outScale = s;
         return true;
     }
@@ -831,6 +837,7 @@ inline bool GetUIScreenRect(GameObject* go, float screenW, float screenH,
         }
     }
     r.ResolveWith(scaledPos, scaledSize, screenW, screenH, origin, size);
+    origin.y -= UIKeyboardPanPx(screenH);             // a top-level widget moves up with the keyboard pan
     // Widgets inside a Scroll View move up as it scrolls.
     origin = origin - UIScrollBelowParent(go) * s;
     if (outScale) *outScale = s;
@@ -901,13 +908,16 @@ inline Vec2 UIResolveOrigin(GameObject* go, float screenW, float screenH) {
     if (const UIAspectRatio* ar = go->GetComponent<UIAspectRatio>()) {
         Vec2 co{0.0f, 0.0f}, cs{screenW, screenH};
         if (GameObject* parent = OwningUIParent(go)) { co = UIResolveOrigin(parent, screenW, screenH); cs = UIResolveSize(parent, screenW, screenH); }
+        else co.y = -UIKeyboardPanPx(screenH);
         Vec2 o, sz; ar->Resolve(co, cs, o, sz);
         return o;
     }
     if (const UISafeArea* sa = go->GetComponent<UISafeArea>()) {
         Vec2 co{0.0f, 0.0f}, cs{screenW, screenH};
-        if (GameObject* parent = OwningUIParent(go)) { co = UIResolveOrigin(parent, screenW, screenH); cs = UIResolveSize(parent, screenW, screenH); }
+        GameObject* parent = OwningUIParent(go);
+        if (parent) { co = UIResolveOrigin(parent, screenW, screenH); cs = UIResolveSize(parent, screenW, screenH); }
         Vec2 o, sz; sa->Resolve(screenW, screenH, co, cs, o, sz);
+        if (!parent) o.y -= UIKeyboardPanPx(screenH);
         return o;
     }
     if (GameObject* parent = OwningUIParent(go)) {
@@ -923,6 +933,7 @@ inline Vec2 UIResolveOrigin(GameObject* go, float screenW, float screenH) {
         }
     }
     Vec2 o, sz; r.ResolveWith(*r.position, r.size, screenW, screenH, o, sz);
+    o.y -= UIKeyboardPanPx(screenH);   // a top-level widget moves up with the keyboard pan
     return o;
 }
 

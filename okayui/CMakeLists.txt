@@ -113,6 +113,9 @@ if(OKAY_BUILD_OKAYUI_TESTS AND OKAY_BUILD_TESTS)
         add_test(NAME ${name} COMMAND test_${name})
     endfunction()
     okayui_port_test(okayui_port_console ../editor/ConsolePanel.cpp ../editor/EditorWidgets.cpp)
+    # The device simulator's pictures (editor/DeviceFrameDraw.cpp: generic bezels, status bar, cut-outs, app screens) and a golden image.
+    okayui_port_test(okayui_port_devframe ../editor/DeviceFrameDraw.cpp ../editor/DeviceEmulatorModel.cpp)
+    target_include_directories(test_okayui_port_devframe PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
     # editor/ModalGuard.hpp's OkayUI part (the editor built on OkayUI): one question at a time, undrawn modals closed, the trail.
     okayui_port_test(okayui_port_modalguard)
     okayui_port_test(okayui_port_versions ../launcher/VersionsUI.cpp ../launcher/VersionsManager.cpp ../launcher/VersionsNet.cpp

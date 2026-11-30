@@ -1069,9 +1069,9 @@ Back to the [code index](../code_index.md). 261 headers, 746 names.
 
 - `UIAnchor` enum, line 16: Where a UI element's position is measured from. 'TopLeft' is the classic
 - `AnchorIsStretch` function, line 28: Does this anchor stretch a widget across a canvas axis (rather than pin it at a
-- `UICanvas` struct, line 36: Current UI canvas (render-target) size in pixels. The runtime sets this each
-- `UIResolutionScale` function, line 47: Extra scale applied to Constant-Pixel-Size UI so the editor's Game view can preview
-- `ResolveAnchor` function, line 75: Convenience overload using the current UICanvas size (for hit-testing).
+- `UICanvas` struct, line 39: Current UI canvas (render-target) size in pixels. The runtime sets this each
+- `UIResolutionScale` function, line 60: Extra scale applied to Constant-Pixel-Size UI so the editor's Game view can preview
+- `ResolveAnchor` function, line 88: Convenience overload using the current UICanvas size (for hit-testing).
 
 ## `engine/include/okay/Components/UIAnimation.hpp`
 

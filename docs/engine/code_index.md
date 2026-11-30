@@ -18,7 +18,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Browser | 15 | 206 | [code_index/engine-Browser.md](code_index/engine-Browser.md) |
 | engine-Combat | 1 | 6 | [code_index/engine-Combat.md](code_index/engine-Combat.md) |
 | engine-Components | 261 | 746 | [code_index/engine-Components.md](code_index/engine-Components.md) |
-| engine-Core | 85 | 549 | [code_index/engine-Core.md](code_index/engine-Core.md) |
+| engine-Core | 86 | 555 | [code_index/engine-Core.md](code_index/engine-Core.md) |
 | engine-Crypto | 2 | 21 | [code_index/engine-Crypto.md](code_index/engine-Crypto.md) |
 | engine-Debug | 11 | 83 | [code_index/engine-Debug.md](code_index/engine-Debug.md) |
 | engine-Environment | 5 | 51 | [code_index/engine-Environment.md](code_index/engine-Environment.md) |
@@ -35,7 +35,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Physics | 30 | 156 | [code_index/engine-Physics.md](code_index/engine-Physics.md) |
 | engine-Platform | 32 | 316 | [code_index/engine-Platform.md](code_index/engine-Platform.md) |
 | engine-Render | 52 | 521 | [code_index/engine-Render.md](code_index/engine-Render.md) |
-| engine-Scene | 29 | 152 | [code_index/engine-Scene.md](code_index/engine-Scene.md) |
+| engine-Scene | 30 | 155 | [code_index/engine-Scene.md](code_index/engine-Scene.md) |
 | engine-Script | 1 | 12 | [code_index/engine-Script.md](code_index/engine-Script.md) |
 | engine-Scripting | 7 | 89 | [code_index/engine-Scripting.md](code_index/engine-Scripting.md) |
 | engine-Stream | 8 | 57 | [code_index/engine-Stream.md](code_index/engine-Stream.md) |

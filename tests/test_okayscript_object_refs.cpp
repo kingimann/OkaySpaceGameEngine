@@ -70,8 +70,8 @@ int main() {
     // ---- 108: a bullet destroys the copy it hit, not the first one ----
     {
         g_errs.clear();
-        Arena a(3, "void OnCollisionEnter(string other) {\n"
-                   "  if (other.CompareTag(\"Foe\")) { Destroy(other); }\n"
+        Arena a(3, "void on_hit_begin(string other) {\n"
+                   "  if (other.Okay.Objects.has_tag(\"Foe\")) { Okay.Objects.remove(other); }\n"
                    "}\n");
         CHECK(a.ok);
         a.Hit(a.enemies[2]);
@@ -84,8 +84,8 @@ int main() {
     {
         g_errs.clear();
         Arena a(3, "string seen; bool named; bool eq;\n"
-                   "void OnCollisionEnter(string other) {\n"
-                   "  other.GetComponent<Rigidbody>().velocity = new Vector3(0, 7, 0);\n"
+                   "void on_hit_begin(string other) {\n"
+                   "  Okay.Objects.component(\"Rigidbody3D\", other).velocity = new Vector3(0, 7, 0);\n"
                    "  other.transform.position = new Vector3(42, 0, 0);\n"
                    "  seen = $\"{other}\";\n"
                    "  named = other == \"Enemy\";\n"
@@ -108,8 +108,8 @@ int main() {
     // ---- 108: "destroy every enemy" destroys all of them ----
     {
         g_errs.clear();
-        Arena a(5, "void Start() {\n"
-                   "  foreach (var e in GameObject.FindGameObjectsWithTag(\"Foe\")) { Destroy(e); }\n"
+        Arena a(5, "void on_start() {\n"
+                   "  foreach (var e in Okay.Objects.all_tagged(\"Foe\")) { Okay.Objects.remove(e); }\n"
                    "}\n");
         CHECK(a.ok);
         int alive = 0;
@@ -122,8 +122,8 @@ int main() {
     {
         g_errs.clear();
         Arena a(2, "bool same; bool diff; bool notNull;\n"
-                   "void Start() {\n"
-                   "  var all = GameObject.FindGameObjectsWithTag(\"Foe\");\n"
+                   "void on_start() {\n"
+                   "  var all = Okay.Objects.all_tagged(\"Foe\");\n"
                    "  var x = all[0]; var y = all[0]; var z = all[1];\n"
                    "  same = x == y; diff = x != z; notNull = x != null;\n"
                    "}\n");
@@ -136,7 +136,7 @@ int main() {
     // ---- 108: an old script that passes a plain name keeps its behaviour ----
     {
         g_errs.clear();
-        Arena a(3, "void Start() { Destroy(\"Enemy\"); }\n");
+        Arena a(3, "void on_start() { Okay.Objects.remove(\"Enemy\"); }\n");
         CHECK(a.ok);
         CHECK(!a.Alive(a.enemies[0]));   // the first one with that name, as before
         CHECK(a.Alive(a.enemies[1]));
@@ -154,10 +154,10 @@ int main() {
             CHECK(SceneSerializer::SaveObjectToFile(*p, prefab));
         }
         Arena a(1, "bool made; string nm;\n"
-                   "void Start() {\n"
-                   "  var e = Instantiate(\"" + prefab + "\", new Vector3(3, 0, 0), Quaternion.identity);\n"
+                   "void on_start() {\n"
+                   "  var e = Okay.Objects.copy(\"" + prefab + "\", new Vector3(3, 0, 0), Quaternion.identity);\n"
                    "  made = e != null; nm = $\"{e}\";\n"
-                   "  e.GetComponent<Rigidbody>().velocity = new Vector3(0, 0, 9);\n"
+                   "  Okay.Objects.component(\"Rigidbody3D\", e).velocity = new Vector3(0, 0, 9);\n"
                    "}\n");
         CHECK(a.ok);
         CHECK(a.Global("made").AsBool());
@@ -192,7 +192,7 @@ int main() {
         struct Case { const char* what; std::string src; int frames; };
         auto once = [](const std::string& body) {
             return "bool done; float got; Vector3 gv;\nvoid Update() { if (done) return; done = true;\n"
-                   "  Rigidbody rb = GetComponent<Rigidbody>();\n  " + body + "\n}\n";
+                   "  Rigidbody rb = Okay.Objects.component(\"Rigidbody\");\n  " + body + "\n}\n";
         };
         std::string err;
         Rigidbody3D* rb = nullptr;
@@ -244,7 +244,7 @@ int main() {
             Scene s("Read"); GameObject* box = s.CreateGameObject("Box");
             auto* r = box->AddComponent<Rigidbody3D>(); r->mass = 6.0f; r->gravityScale = 1.0f;
             auto* sc = box->AddComponent<ScriptComponent>("okayscript");
-            CHECK(sc->LoadSource("float m; bool g; bool k;\nvoid Start() { Rigidbody rb = GetComponent<Rigidbody>(); m = rb.mass; g = rb.useGravity; k = rb.isKinematic; }\n"));
+            CHECK(sc->LoadSource("float m; bool g; bool k;\nvoid Start() { Rigidbody rb = Okay.Objects.component(\"Rigidbody\"); m = rb.mass; g = rb.useGravity; k = rb.isKinematic; }\n"));
             s.Start();
             CHECK_NEAR(sc->VM()->GetGlobal("m").AsFloat(), 6.0f, 1e-4f);
             CHECK(sc->VM()->GetGlobal("g").AsBool());
@@ -263,7 +263,7 @@ int main() {
         auto* rb = box->AddComponent<Rigidbody2D>(); rb->gravityScale = 0.0f; rb->freezeRotation = false;
         auto* sc = box->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource("bool done;\nvoid Update() { if (done) return; done = true;\n"
-                             "  Rigidbody2D rb = GetComponent<Rigidbody2D>();\n"
+                             "  Rigidbody2D rb = Okay.Objects.component(\"Rigidbody2D\");\n"
                              "  rb.mass = 2; rb.AddForce(new Vector2(0, 8), ForceMode2D.Impulse); rb.angularVelocity = 1.5f;\n}\n"));
         s.Start(); s.Update(1.0f / 60.0f);
         CHECK_NEAR(rb->mass, 2.0f, 1e-4f);
@@ -284,12 +284,12 @@ int main() {
         GameObject* sw = s.CreateGameObject("Switch");
         auto* sc = sw->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource("float fx; float tx; bool doorFound; bool doorTag; bool doorAny; float anyX;\n"
-                             "void Start() {\n"
-                             "  fx = GameObject.Find(\"Enemy\").transform.position.x;\n"
-                             "  tx = GameObject.FindWithTag(\"Foe\").transform.position.x;\n"
-                             "  doorFound = GameObject.Find(\"Door\") != null;\n"
-                             "  doorTag = GameObject.FindWithTag(\"DoorTag\") != null;\n"
-                             "  var d = GameObject.FindIncludingInactive(\"Door\");\n"
+                             "void on_start() {\n"
+                             "  fx = Okay.Objects.find(\"Enemy\").transform.position.x;\n"
+                             "  tx = Okay.Objects.find_tagged(\"Foe\").transform.position.x;\n"
+                             "  doorFound = Okay.Objects.find(\"Door\") != null;\n"
+                             "  doorTag = Okay.Objects.find_tagged(\"DoorTag\") != null;\n"
+                             "  var d = Okay.Objects.find(\"Door\");\n"
                              "  doorAny = d != null; anyX = d.transform.position.x;\n"
                              "}\n"));
         s.Start();
@@ -315,13 +315,13 @@ int main() {
         trb->velocity = {0, 0, 0}; brb->velocity = {0, -0.25f, 0};
         auto* sc = ball->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource("float seen = -1; bool same;\n"
-                             "void OnCollisionEnter(string other) {\n"
+                             "void on_hit_begin(string other) {\n"
                              "  if (other == \"Target\") {\n"
-                             "    seen = other.GetComponent<Rigidbody>().velocity.y;\n"
-                             "    other.GetComponent<Rigidbody>().AddForce(new Vector3(6, 0, 0), ForceMode.VelocityChange);\n"
-                             "    Rigidbody r = other.GetComponent<Rigidbody>(); r.angularVelocity = new Vector3(0, 1, 0);\n"
-                             "    other.GetComponent<Renderer>().color = Color.red;\n"
-                             "    same = GetComponent<Rigidbody>() == other.GetComponent<Rigidbody>();\n"
+                             "    seen = Okay.Objects.component(\"Rigidbody3D\", other).velocity.y;\n"
+                             "    Okay.Objects.component(\"Rigidbody3D\", other).AddForce(new Vector3(6, 0, 0), ForceMode.VelocityChange);\n"
+                             "    Rigidbody r = Okay.Objects.component(\"Rigidbody3D\", other); r.angularVelocity = new Vector3(0, 1, 0);\n"
+                             "    Okay.Objects.component(\"SpriteRenderer\", other).color = Color.red;\n"
+                             "    same = Okay.Objects.component(\"Rigidbody\") == Okay.Objects.component(\"Rigidbody3D\", other);\n"
                              "  }\n"
                              "}\n"));
         s.Start();

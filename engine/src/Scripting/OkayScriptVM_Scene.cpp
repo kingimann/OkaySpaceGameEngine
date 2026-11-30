@@ -4,24 +4,23 @@ namespace okay {
 
 void OkayScriptVM::Impl::RegisterCoroutineBuiltins(BuiltinCtx& c) {
         auto& b = c.b;
-        auto alias = c.alias;
-        // ---- Coroutines: StartCoroutine(Routine()) + yield return new WaitForSeconds(t) ----
-        b["WaitForSeconds"] = [](std::vector<Value>& a) {
+        // ---- Routines: start_routine(routine()) + yield return wait_seconds(t) ----
+        b["wait_seconds"] = [](std::vector<Value>& a) {
             Value v = Value::MakeMap(); (*v.AsMap())["__wait"] = Value{a.empty() ? 0.0f : a[0].AsFloat()}; return v;
         };
-        b["WaitForSecondsRealtime"] = [](std::vector<Value>& a) {   // ignores Time.timeScale
+        b["wait_real_seconds"] = [](std::vector<Value>& a) {   // ignores the time scale
             Value v = Value::MakeMap(); (*v.AsMap())["__wait"] = Value{a.empty() ? 0.0f : a[0].AsFloat()}; (*v.AsMap())["__real"] = Value{true}; return v;
         };
-        // yield return new WaitUntil(() => cond) / WaitWhile(() => cond)
-        b["WaitUntil"] = [](std::vector<Value>& a) {
+        // yield return wait_until(() => cond) / wait_while(() => cond)
+        b["wait_until"] = [](std::vector<Value>& a) {
             Value v = Value::MakeMap(); (*v.AsMap())["__until"] = a.empty() ? Value{} : a[0]; return v;
         };
-        b["WaitWhile"] = [](std::vector<Value>& a) {
+        b["wait_while"] = [](std::vector<Value>& a) {
             Value v = Value::MakeMap(); (*v.AsMap())["__while"] = a.empty() ? Value{} : a[0]; return v;
         };
-        b["WaitForEndOfFrame"] = [](std::vector<Value>&) { return Value{}; };
-        alias("WaitForFixedUpdate", "WaitForEndOfFrame");
-        b["StartCoroutine"] = [this](std::vector<Value>& a) {
+        b["wait_frame"] = [](std::vector<Value>&) { return Value{}; };
+
+        b["start_routine"] = [this](std::vector<Value>& a) {
             if (a.empty()) return Value{};
             std::vector<Value> args(a.begin() + 1, a.end());
             std::vector<std::string> names;
@@ -30,7 +29,7 @@ void OkayScriptVM::Impl::RegisterCoroutineBuiltins(BuiltinCtx& c) {
             int id = rt.StartCoroutine(a[0].AsString(), std::move(args), std::move(names));
             Value v = Value::MakeMap(); (*v.AsMap())["__co"] = Value{(float)id}; return v;
         };
-        b["StopCoroutine"] = [this](std::vector<Value>& a) {
+        b["stop_routine"] = [this](std::vector<Value>& a) {
             if (a.empty()) return Value{};
             if (auto m = a[0].AsMap()) {
                 if (auto it = m->find("__co"); it != m->end())
@@ -40,7 +39,7 @@ void OkayScriptVM::Impl::RegisterCoroutineBuiltins(BuiltinCtx& c) {
             rt.StopCoroutines(a[0].AsString().empty() ? std::string("\x01") : a[0].AsString());
             return Value{};
         };
-        b["StopAllCoroutines"] = [this](std::vector<Value>&) { rt.StopCoroutines(""); return Value{}; };
+        b["stop_all_routines"] = [this](std::vector<Value>&) { rt.StopCoroutines(""); return Value{}; };
 
 }
 
@@ -65,7 +64,6 @@ void OkayScriptVM::Impl::RegisterObjectLifecycleBuiltins(BuiltinCtx& c) {
             if (g && g->scene()) g->scene()->Destroy(g);
             return Value{};
         };
-        alias("Object.Destroy", "Destroy");
         b["Instantiate"] = [this](std::vector<Value>& a) {
             if (a.empty()) return Value{};
             if (a.size() >= 2 && a[1].IsVec3()) {   // Instantiate(prefab, position, rotation)
@@ -75,7 +73,6 @@ void OkayScriptVM::Impl::RegisterObjectLifecycleBuiltins(BuiltinCtx& c) {
             }
             return rt.Call("spawn", a);
         };
-        alias("Object.Instantiate", "Instantiate");
         // GameObject.Find("Enemy") -> a reference to the first ACTIVE object with that
         // name (or a "Parent/Child" path), or null. #888 F110: it used to return a
         // switched-off object too. FindIncludingInactive is the explicit "any" variant.
@@ -99,7 +96,6 @@ void OkayScriptVM::Impl::RegisterObjectLifecycleBuiltins(BuiltinCtx& c) {
             if (s && !a.empty()) for (const auto& up : s->Objects()) if (up && up->ActiveInHierarchy() && up->tag == a[0].AsString()) return ObjectRef(up.get());
             return Value{};
         };
-        alias("GameObject.FindGameObjectWithTag", "GameObject.FindWithTag");
         b["GameObject.FindGameObjectsWithTag"] = [this](std::vector<Value>& a) -> Value {
             Value out = Value::MakeArray();
             Scene* s = (rt.host && rt.host->gameObject) ? rt.host->gameObject->scene() : nullptr;
@@ -109,7 +105,6 @@ void OkayScriptVM::Impl::RegisterObjectLifecycleBuiltins(BuiltinCtx& c) {
         b["CompareTag"] = [go](std::vector<Value>& a) {
             GameObject* g = go(); return Value{g && !a.empty() && g->tag == a[0].AsString()};
         };
-        alias("gameObject.CompareTag", "CompareTag");
         b["__object_CompareTag"] = [findNamed](std::vector<Value>& a) {
             GameObject* g = a.empty() ? nullptr : findNamed(a[0]);
             return Value{g && a.size() > 1 && g->tag == a[1].AsString()};
@@ -190,8 +185,6 @@ void OkayScriptVM::Impl::RegisterComponentAccessBuiltins(BuiltinCtx& c) {
             const std::string c = a[0].AsString();
             return compOf(rt.host->gameObject, c) ? Value{"@" + c} : boundHandle(rt.host->gameObject, c);
         };
-        alias("gameObject.GetComponent", "GetComponent");
-        alias("TryGetComponent", "GetComponent");
         // other.GetComponent<T>(): "@T#<id>" names that object's component, so
         // what is done with it lands on `other` (#888 F111: it used to be "@T",
         // which every handler below read as this script's own component).

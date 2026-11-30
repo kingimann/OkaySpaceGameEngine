@@ -107,7 +107,7 @@ static Outcome Run(const ScriptApiEntry& e, std::size_t nargs, bool typed) {
         else call = e.typedType + "." + e.typedName + "(" + typedArgs + ")";
         src = "class T : Behaviour {\n";
         if (hasResult) src += std::string("    public ") + TypedTypeName(e.ret) + " r;\n";
-        src += "    void Start() { " + (hasResult ? "r = " + call : call) + "; }\n}\n";
+        src += "    void on_start() { " + (hasResult ? "r = " + call : call) + "; }\n}\n";
     }
     auto* sc = go->AddComponent<ScriptComponent>(typed ? NextScriptVM::kLanguage : "okayscript");
     Outcome o;
@@ -158,6 +158,7 @@ int main() {
     for (std::size_t k = 0; k < ScriptApis().size(); ++k) {
         const ScriptApiEntry e = ScriptApis()[k];
         if (e.typedType.empty()) continue;   // OkayScript-only (a module's own function)
+        if (!e.area.empty()) continue;       // the OkayEngine API (Okay.*): checked in a real scene by test_okay_api
         ++entries;
         for (const ScriptApiParam& p : e.params)
             if (!SampleFor(p).known) { std::printf("  no sample argument for '%s' of %s: add one to SampleFor\n", p.name.c_str(), e.name.c_str()); CHECK(false); }
@@ -202,7 +203,7 @@ int main() {
         for (const ScriptApiEntry& e : ScriptApis()) {
             CHECK(has(okayNames, e.name));
             for (const auto& a : e.aliases) CHECK(has(okayNames, a));
-            if (!e.typedType.empty()) CHECK(has(typedNames, e.typedName));
+            if (!e.typedType.empty() && e.area.empty()) CHECK(has(typedNames, e.typedName));
         }
         CHECK(ScriptApiDuplicateCount() == 0);   // no second, hand-written copy in either language
         CHECK(!Logged(g_errs, "already has it"));
@@ -225,8 +226,8 @@ int main() {
             s.Update(kDt);
             return rb->velocity;
         };
-        CHECK(Near(velocityAfter("function start() { add_impulse(1, 2, 3); }"),
-                   velocityAfter("function start() { add_impulse(vec3(1, 2, 3)); }")));
+        CHECK(Near(velocityAfter("function on_start() { add_impulse(1, 2, 3); }"),
+                   velocityAfter("function on_start() { add_impulse(vec3(1, 2, 3)); }")));
         SaveGame::Delete("save1");
         Scene s("Slot");
         GameObject* go = s.CreateGameObject("S");
@@ -247,7 +248,7 @@ int main() {
         CHECK(okay->LoadSource("var after = 0;\nfunction update(dt) { add_force(0, 1, 0); after = after + 1; }\n"));
         GameObject* b = s.CreateGameObject("NoBodyB");
         auto* typed = b->AddComponent<ScriptComponent>(NextScriptVM::kLanguage);
-        CHECK(typed->LoadSource("class T : Behaviour { void Start() { GetComponent<Rigidbody>().AddForce(Vector3.up); } }\n"));
+        CHECK(typed->LoadSource("class T : Behaviour { void on_start() { Okay.Objects.component(\"Rigidbody\").AddForce(Vector3.up); } }\n"));
         // (A typed script reaches the binding through GetComponent, which is null here; the binding's own
         // "has no Rigidbody" message is what a visual-script node with a Target shows: vs_acceptance checks it.)
         s.Start();

@@ -14,7 +14,7 @@ int main() {
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
             "var n = 0;\n"
-            "function update(d) { n = n + 1; set_text(\"Score: \" + n); }\n"));
+            "function on_update(d) { n = n + 1; set_text(\"Score: \" + n); }\n"));
         scene.Start();
         scene.Update(0.016f);
         CHECK(tr->text == "Score: 1");
@@ -28,7 +28,7 @@ int main() {
         GameObject* go = scene.CreateGameObject("Box");
         auto* sr = go->AddComponent<SpriteRenderer>();
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function start() { set_color(1, 0, 0, 1); }"));
+        CHECK(sc->LoadSource("function on_start() { set_color(1, 0, 0, 1); }"));
         scene.Start();
         CHECK_NEAR(sr->color.r, 1.0f, 0.001f);
         CHECK_NEAR(sr->color.g, 0.0f, 0.001f);
@@ -43,7 +43,7 @@ int main() {
         au->clip = AudioClip::Sine(440.0f, 0.1f);
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() { set_texture(\"hero.png\"); play_sound(); }"));
+            "function on_start() { set_texture(\"hero.png\"); play_sound(); }"));
         scene.Start();
         CHECK(sr->texture == "hero.png");
         CHECK(au->IsPlaying());

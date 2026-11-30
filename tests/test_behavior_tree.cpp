@@ -699,7 +699,7 @@ int main() {
         auto* sc2 = other->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc2->LoadSource(
             "var seen = 0;\nvar name = \"\";\n"
-            "function start() { bt_set(\"Guard\", \"hp\", 42); bt_set(\"Guard\", \"name\", \"Bob\"); seen = bt_get(\"Guard\", \"hp\"); name = bt_get(\"Guard\", \"name\"); }\n"));
+            "function on_start() { bt_set(\"Guard\", \"hp\", 42); bt_set(\"Guard\", \"name\", \"Bob\"); seen = bt_get(\"Guard\", \"hp\"); name = bt_get(\"Guard\", \"name\"); }\n"));
         s.Update(0.1f);
         CHECK(sc2->VM()->GetGlobal("seen").AsFloat() == 42.0f);
         CHECK(sc2->VM()->GetGlobal("name").AsString() == "Bob");

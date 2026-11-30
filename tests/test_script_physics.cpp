@@ -22,7 +22,7 @@ int main() {
         GameObject* probe = scene.CreateGameObject("Probe");
         auto* sc = probe->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  if (overlap(0, 0))   { set_x(1); }\n"
             "  if (overlap(50, 50)) { set_y(1); }\n"
             "}\n"));
@@ -38,7 +38,7 @@ int main() {
         GameObject* probe = scene.CreateGameObject("Probe");
         auto* sc = probe->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  if (raycast_hit(-10, 0, 1, 0, 100))  { set_x(1); }\n"  // toward +X
             "  if (raycast_hit(-10, 0, -1, 0, 100)) { set_y(1); }\n"  // away -X
             "}\n"));
@@ -54,7 +54,7 @@ int main() {
         GameObject* probe = scene.CreateGameObject("Probe");
         auto* sc = probe->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  raycast(-10, 0, 1, 0, 100);\n"               // hits the wall at x=-1
             "  if (ray_hit()) { set_x(ray_dist()); }\n"     // distance 9
             "  if (ray_object() == \"Wall\") { set_y(1); }\n"
@@ -71,7 +71,7 @@ int main() {
         GameObject* probe = scene.CreateGameObject("Probe");
         auto* sc = probe->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  raycast(-10, 0, -1, 0, 100);\n"              // away from the wall
             "  if (ray_hit()) { set_x(1); }\n"
             "  if (ray_object() == \"\") { set_y(1); }\n"
@@ -89,8 +89,8 @@ int main() {
         rb->bodyType = Rigidbody2D::BodyType::Kinematic; // moves by velocity only
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() { set_velocity(3, 4); }\n"
-            "function update(dt) {\n"
+            "function on_start() { set_velocity(3, 4); }\n"
+            "function on_update(dt) {\n"
             "  if (velocity_x() > 0) { set_vx(velocity_x() + 1); }\n"
             "}\n"));
         scene.Start();
@@ -108,7 +108,7 @@ int main() {
         rb->bodyType = Rigidbody2D::BodyType::Dynamic;
         rb->mass = 2.0f;                                  // impulse halved
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function start() { add_impulse(0, 10); }"));
+        CHECK(sc->LoadSource("function on_start() { add_impulse(0, 10); }"));
         scene.Start();
         CHECK_NEAR(rb->velocity.y, 5.0f, 0.001f);        // 10 * (1/2)
     }
@@ -120,7 +120,7 @@ int main() {
         auto* im = go->AddComponent<UIImage>();
         im->texture = "off.png";
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function start() { set_image(\"on.png\"); }"));
+        CHECK(sc->LoadSource("function on_start() { set_image(\"on.png\"); }"));
         scene.Start();
         CHECK(im->texture == "on.png");
     }

@@ -258,6 +258,14 @@ then this file gets updated. Keep this file short and true.
     editor words are in `docs/design/editor_redesign.md` (Object, Objects, Object Settings, Part, Object Template,
     Position, Rotation & Size, Files, Export Game, Messages, Fixed Object).
 
+19b. **Script APIs are our own.** (Owner rule, 2026-11-30: "you copied unity and just pasted, i dont want anything
+    copyright or thats copy and paste. do the same with okayscript".) Every script language (OkayScript, C#, Lua,
+    JavaScript, visual scripts) uses one OkayEngine API (`docs/scripting/okay_api.md`), described once in
+    `scripts/okay_api.json` and written once in C++ ("Do not implement engine functionality separately for each
+    language"). Do not copy any other engine's script API: no class, function, hook, event or attribute names taken
+    from it. Names come from our engine's own code and plain words. A removed name gives an error with its line and
+    column that says what to use instead.
+
 ## Machine and agents
 
 20. **Disk is tight.** Run `df -h /` before big builds, stop at under 5 GB free, build with `ninja -j2` and only

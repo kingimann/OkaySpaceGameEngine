@@ -291,7 +291,7 @@ entry OnStart 0
     {
         Scene s("OffThenDestroy"); GameObject* go = s.CreateGameObject("Lamp");
         auto* sc = go->AddComponent<ScriptComponent>();
-        CHECK(sc->LoadSource("function OnDisable() { print(\"lamp-off\") }\nfunction OnDestroy() { print(\"lamp-gone\") }\n"));
+        CHECK(sc->LoadSource("function on_switch_off() { print(\"lamp-off\") }\nfunction OnDestroy() { print(\"lamp-gone\") }\n"));
         s.Start(); Tick(s, 2);
         g_log.clear();
         go->active = false; Tick(s, 2);
@@ -792,7 +792,7 @@ entry OnStart 0
         auto* sc = bs->AddComponent<ScriptComponent>(NextScriptVM::kLanguage);
         std::string err;
         CHECK(sc->LoadSource("class Kick : Behaviour {\n"
-                             "    void Start() { GetComponent<Rigidbody>().AddImpulse(Vector3.up); }\n"
+                             "    void on_start() { Okay.Objects.component(\"Rigidbody\").AddImpulse(Vector3.up); }\n"
                              "}\n", &err));
         if (!err.empty()) std::cerr << "  script error: " << err << "\n";
         s.Start(); Tick(s, 30);

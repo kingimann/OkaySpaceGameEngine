@@ -426,13 +426,13 @@ int main() {
         const std::string port = std::to_string(FreePort());
         const std::string hostSrc =
             "var got = \"\"; var who = -1; var joined = 0; var left = 0; var count = 0;\n"
-            "function start() { net.host_or_join(" + port + "); net.on(\"hello\", \"on_hello\"); }\n"
+            "function on_start() { net.host_or_join(" + port + "); net.on(\"hello\", \"on_hello\"); }\n"
             "function on_hello(data, sender) { got = data; who = sender; var ps = net.players(); count = ps.Count; }\n"
             "function on_player_joined(id, name) { joined = joined + 1; }\n"
             "function on_player_left(id) { left = left + 1; }\n";
         const std::string clientSrc =
             "var sent = 0; var echo = \"\"; var host = -1;\n"
-            "function start() { net.host_or_join(" + port + "); net.on(\"hello\", (data, sender) => { echo = data; }); }\n"
+            "function on_start() { net.host_or_join(" + port + "); net.on(\"hello\", (data, sender) => { echo = data; }); }\n"
             "function on_player_joined(id, name) {\n"
             "  host = id;\n"
             "  if (sent == 0) { net.send(\"hello\", \"hi from \" + net.id()); sent = 1; }\n"

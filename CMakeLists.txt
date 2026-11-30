@@ -318,6 +318,9 @@ if(OKAY_BUILD_INSTALLER AND NOT EMSCRIPTEN)   # (the web build has no installs)
     add_subdirectory(console/system)
 endif()
 
+# ---- OkayInput core: the input library with no engine link (docs/engine/input_plan.md section 7, stage 4) ----
+# Before the engine: okay_engine links okay_input PUBLIC and fills in its seams (storage, accessibility, controllers).
+add_subdirectory(okayinput)
 include(${CMAKE_SOURCE_DIR}/cmake/OkayModules.cmake)
 okay_modules_read()
 add_subdirectory(engine)

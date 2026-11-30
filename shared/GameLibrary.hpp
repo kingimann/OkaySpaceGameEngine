@@ -66,6 +66,27 @@ History ReadHistory(const fs::path& launcherCfg);
 bool IsFavorite(const History& h, const std::string& path);
 std::size_t RecentRank(const History& h, const std::string& path);   ///< 0 = most recent; a large number when not there
 
+/// A play of `path` at `now` (unix seconds): first in the recently played list (at most 16 kept), its count one more and its
+/// last time `now`. Both programs record a play with this (the launcher's RecordPlayed, OkayConsole through RecordPlayInFile).
+void RecordPlay(History& h, const std::string& path, long now);
+/// Fold the play history another program wrote (`disk`, read from launcher.cfg) into `mine`: per game the higher count and the
+/// later time, and the recently played list in order of the last play. Favourites and library folders are left as `mine`
+/// has them (they change only in the launcher). True when `mine` changed.
+bool MergeHistory(History& mine, const History& disk);
+/// Record a play straight in launcher.cfg (OkayConsole, which does not own the file): read it, RecordPlay, write the
+/// history's recent= and stat= lines back with every other line as it was (a temporary file, then renamed). The launcher
+/// folds it in with MergeHistory before it next writes the file. False when the file could not be written.
+bool RecordPlayInFile(const fs::path& launcherCfg, const std::string& path, long now);
+
+/// The key a game's playtime is kept under ("game:<title>", the launcher's SpawnTracked key).
+std::string PlaytimeKeyFor(const std::string& gamePath);
+/// Add `secs` to a playtime entry in playtime.txt and write it back, most played first: read, add, write, so the launcher and
+/// OkayConsole never overwrite each other's time. `out` (optional) gets every entry after the change.
+bool CreditPlaytime(const fs::path& file, const std::string& key, const std::string& title, long secs, long now,
+                    std::vector<okay::PlaytimeEntry>* out = nullptr);
+/// Write every entry (key|title|seconds|last per line; a temporary file, then renamed).
+bool WritePlaytime(const fs::path& file, const std::vector<okay::PlaytimeEntry>& entries);
+
 /// playtime.txt (key|title|seconds|last): every entry, and as key -> seconds; and the key a title is kept under.
 std::vector<okay::PlaytimeEntry> ReadPlaytime(const fs::path& file);
 std::map<std::string, long> ReadPlaytimeSeconds(const fs::path& file);

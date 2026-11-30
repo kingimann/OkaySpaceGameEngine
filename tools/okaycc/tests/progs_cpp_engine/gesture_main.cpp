@@ -1,4 +1,4 @@
-// Drives the engine's own engine/src/Input/GestureRecognizer.cpp, compiled unchanged by okay-cc
+// Drives the engine's own okayinput/src/GestureRecognizer.cpp, compiled unchanged by okay-cc
 // (round 20: `if (Finger *f = Find(id))`, vector::erase of a range with std::remove_if, lambdas,
 // std::string members of a struct, atan2 and hypot-style math on Vec2).
 #include "okay/Input/GestureRecognizer.hpp"

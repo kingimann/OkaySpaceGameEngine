@@ -171,6 +171,92 @@ std::vector<okay::PlaytimeEntry> ReadPlaytime(const fs::path& file) {
     return out;
 }
 
+void RecordPlay(History& h, const std::string& path, long now) {
+    auto it = std::find(h.recent.begin(), h.recent.end(), path);
+    if (it != h.recent.end()) h.recent.erase(it);
+    h.recent.insert(h.recent.begin(), path);
+    if (h.recent.size() > 16) h.recent.resize(16);
+    PlayStat& st = h.stats[path];   // the lifetime play count and the last-played time
+    st.count += 1;
+    st.last = now;
+}
+
+bool MergeHistory(History& mine, const History& disk) {
+    bool changed = false;
+    for (const auto& [path, d] : disk.stats) {
+        PlayStat& m = mine.stats[path];
+        if (d.count > m.count) { m.count = d.count; changed = true; }
+        if (d.last > m.last) { m.last = d.last; changed = true; }
+    }
+    // The recent list: both lists' games, the one played last first (a game with no time keeps its place after them).
+    std::vector<std::string> all = mine.recent;
+    for (const std::string& p : disk.recent) if (std::find(all.begin(), all.end(), p) == all.end()) { all.push_back(p); changed = true; }
+    auto lastOf = [&](const std::string& p) { auto f = mine.stats.find(p); return f == mine.stats.end() ? 0L : f->second.last; };
+    std::stable_sort(all.begin(), all.end(), [&](const std::string& a, const std::string& b) { return lastOf(a) > lastOf(b); });
+    if (all.size() > 16) all.resize(16);
+    if (all != mine.recent) { mine.recent = all; changed = true; }
+    return changed;
+}
+
+bool RecordPlayInFile(const fs::path& launcherCfg, const std::string& path, long now) {
+    History h = ReadHistory(launcherCfg);
+    RecordPlay(h, path, now);
+    std::vector<std::string> keep;   // every line that is not the play history
+    {
+        std::ifstream f(launcherCfg);
+        std::string line;
+        while (std::getline(f, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.rfind("recent=", 0) == 0 || line.rfind("stat=", 0) == 0) continue;
+            keep.push_back(line);
+        }
+    }
+    std::error_code ec;
+    const fs::path tmp = launcherCfg.string() + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::trunc);
+        if (!f) return false;
+        for (const std::string& l : keep) f << l << "\n";
+        for (const std::string& p : h.recent) f << "recent=" << p << "\n";
+        for (const auto& kv : h.stats) f << "stat=" << kv.second.count << "|" << kv.second.last << "|" << kv.first << "\n";
+        if (!f) return false;
+    }
+    fs::rename(tmp, launcherCfg, ec);
+    if (ec) { fs::remove(tmp, ec); return false; }
+    return true;
+}
+
+std::string PlaytimeKeyFor(const std::string& gamePath) { return PlaytimeLabel("game:" + GameTitleFromPath(gamePath)); }
+
+bool WritePlaytime(const fs::path& file, const std::vector<okay::PlaytimeEntry>& entries) {
+    std::error_code ec;
+    const fs::path tmp = file.string() + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::trunc);
+        if (!f) return false;
+        for (const auto& e : entries) f << e.key << '|' << e.title << '|' << e.seconds << '|' << e.lastPlayed << '\n';
+        if (!f) return false;
+    }
+    fs::rename(tmp, file, ec);
+    if (ec) { fs::remove(tmp, ec); return false; }
+    return true;
+}
+
+bool CreditPlaytime(const fs::path& file, const std::string& key, const std::string& title, long secs, long now,
+                    std::vector<okay::PlaytimeEntry>* out) {
+    std::vector<okay::PlaytimeEntry> all = ReadPlaytime(file);
+    if (secs > 0) {
+        auto it = std::find_if(all.begin(), all.end(), [&](const okay::PlaytimeEntry& e) { return e.key == key; });
+        if (it == all.end()) { okay::PlaytimeEntry e; e.key = key; e.title = title; all.push_back(e); it = all.end() - 1; }
+        it->seconds += secs; it->lastPlayed = now;
+        if (!title.empty()) it->title = title;
+        std::sort(all.begin(), all.end(), [](const okay::PlaytimeEntry& a, const okay::PlaytimeEntry& b) { return a.seconds > b.seconds; });
+    }
+    const bool ok = secs <= 0 || WritePlaytime(file, all);
+    if (out) *out = std::move(all);
+    return ok;
+}
+
 std::map<std::string, long> ReadPlaytimeSeconds(const fs::path& file) {
     std::map<std::string, long> out;
     for (const okay::PlaytimeEntry& e : ReadPlaytime(file)) out[e.key] = e.seconds;

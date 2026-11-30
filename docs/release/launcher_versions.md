@@ -32,7 +32,7 @@ open that project with its own version. Install v2.850.1 below.") and the matchi
 ```
 <launcher dir>/Versions/<version>/Tools/OkayEngine.exe          <version> is canonical: 2.850.1
                                        /OkaySpacePlayer.exe
-                                       /OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe (when listed)
+                                       /OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkayConsole.exe (when listed)
                                        /SDL2.dll (only versions from before 2026-11-27)
 <launcher dir>/Versions/<version>/install.txt                   source=kept | installed, date
 <launcher dir>/Versions/<version>/.okayinstall/record.json      every file with its size and SHA-256 (OkayInstaller's install record)

@@ -383,7 +383,7 @@ workers and verify returned results; fall back to local compiling when no worker
 | Fixed time step loop, one order of events per frame | `engine/include/okay/Core/GameLoop.hpp` | 345 | 50 steps/s default; order documented in [loop_and_time.md](loop_and_time.md); test `test_game_loop` |
 | Deterministic RNG with named streams and saved state (PCG32) | `engine/include/okay/Core/Rng.hpp` | 183 | `okay::Random` (xorshift128+) kept for old seeds |
 | Frame recorder and player (timing replay) | `engine/include/okay/Core/FrameRecord.hpp` | 230 | test `test_frame_record` |
-| Input recorder | `engine/include/okay/Input/InputRecorder.hpp` | 49 | small |
+| Input recorder | `okayinput/include/okay/Input/InputRecorder.hpp` | 49 | small |
 | Physics core, deterministic whatever the thread count, `StateHash()` | `engine/include/okay/Physics/Core/World.hpp` | | test `test_physics3d_determinism` (0, 1, 3, 7 workers) |
 | Rollback netcode (input delay, prediction, rewind, desync checksum of game state) | `engine/include/okay/Net/Rollback.hpp`, `engine/src/Net/Rollback.cpp` | 136 + 358 | game supplies save/load of its state |
 | Play-mode tests at fixed 1/60 | `engine/include/okay/Testing/PlayTest.hpp` | 248 | wall-clock reads break it (UNFINISHED 33.1) |

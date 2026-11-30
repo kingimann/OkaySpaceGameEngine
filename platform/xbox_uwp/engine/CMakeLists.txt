@@ -28,8 +28,9 @@ okay_uwp_collect(okay_crypto "${_eng_cmake}" _crypto_srcs)
 okay_uwp_collect(okay_engine "${_eng_cmake}" _engine_srcs)
 okay_uwp_collect(okay_anticheat "${_eng_cmake}" _anticheat_srcs)   # OkayAntiCheat: its own object library on the desktop, compiled into this one here
 list(APPEND _engine_srcs ${_anticheat_srcs})
+okay_uwp_collect(okay_input "${OKAY_SOURCE_ROOT}/okayinput/CMakeLists.txt" _input_srcs)   # the input core (okayinput/, OkayInput stage 4)
 okay_uwp_excluded("${CMAKE_CURRENT_LIST_DIR}/uwp_exclude.txt" _excluded)
-if(NOT _engine_srcs OR NOT _crypto_srcs OR NOT _anticheat_srcs)
+if(NOT _engine_srcs OR NOT _crypto_srcs OR NOT _anticheat_srcs OR NOT _input_srcs)
     message(FATAL_ERROR "Could not read the source lists from ${_eng_cmake}")
 endif()
 set(_kept "")
@@ -38,13 +39,16 @@ foreach(_s IN LISTS _engine_srcs)
         list(APPEND _kept "${OKAY_SOURCE_ROOT}/engine/${_s}")
     endif()
 endforeach()
+foreach(_s IN LISTS _input_srcs)
+    list(APPEND _kept "${OKAY_SOURCE_ROOT}/okayinput/${_s}")
+endforeach()
 set(_crypto "")
 foreach(_s IN LISTS _crypto_srcs)
     list(APPEND _crypto "${OKAY_SOURCE_ROOT}/engine/${_s}")
 endforeach()
 
 set(_defs OKAY_XBOX_UWP=1 WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS OKAY_ENGINE_VERSION="uwp-experimental")
-set(_incs ${OKAY_SOURCE_ROOT}/engine/include ${OKAY_SOURCE_ROOT}/engine/src ${OKAY_SOURCE_ROOT}/shared)
+set(_incs ${OKAY_SOURCE_ROOT}/okayinput/include ${OKAY_SOURCE_ROOT}/engine/include ${OKAY_SOURCE_ROOT}/engine/src ${OKAY_SOURCE_ROOT}/shared)
 
 add_library(okay_crypto_uwp STATIC ${_crypto})
 target_include_directories(okay_crypto_uwp PUBLIC ${OKAY_SOURCE_ROOT}/engine/include)
@@ -56,6 +60,9 @@ target_link_libraries(okay_crypto_uwp PUBLIC bcrypt)
 # Painter.cpp: the shared part of okay::platform::Painter (texture cache, font atlas upload); the engine adds it with target_sources, not in the add_library list.
 add_library(okay_engine_uwp STATIC ${_kept} ${OKAY_SOURCE_ROOT}/engine/src/Platform/Painter.cpp ${OKAY_SOURCE_ROOT}/engine/src/Platform/BackendWait.cpp ${OKAY_SOURCE_ROOT}/platform/xbox_uwp/UwpPlatform.cpp)
 target_include_directories(okay_engine_uwp PUBLIC ${_incs} ${OKAY_SOURCE_ROOT}/platform/xbox_uwp)
+# The engine's side of the input core's seams installs itself before main() from an object nothing names: compiled into the
+# app itself (an INTERFACE source), as the desktop engine does, so the linker cannot leave it out.
+target_sources(okay_engine_uwp INTERFACE ${OKAY_SOURCE_ROOT}/engine/src/Input/EngineInputHost.cpp)
 target_compile_definitions(okay_engine_uwp PUBLIC ${_defs})
 set_target_properties(okay_engine_uwp PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)   # the engine is C++17 even when the shell is C++20
 target_compile_features(okay_engine_uwp PUBLIC cxx_std_17)

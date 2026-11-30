@@ -227,7 +227,7 @@ jobs:
           WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
         run: |
           scripts/sign-windows.sh build-win-dist/OkaySpace.exe build-win-dist/Tools/OkayEngine.exe build-win-dist/Tools/OkaySpacePlayer.exe \
-            build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe build-win-dist/Tools/OkaySpaceVisualScript.exe
+            build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe build-win-dist/Tools/OkaySpaceVisualScript.exe build-win-dist/Tools/OkayConsole.exe
 
       - name: Package zip
         id: pkg
@@ -317,6 +317,7 @@ jobs:
             build-win-dist/Tools/OkaySpaceBrowser.exe
             build-win-dist/Tools/OkaySpaceScriptEditor.exe
             build-win-dist/Tools/OkaySpaceVisualScript.exe
+            build-win-dist/Tools/OkayConsole.exe
             build-win-dist/VERSION.txt
             build-win-symbols/OkayEngine.debug
             dist/CHANGELOG.txt

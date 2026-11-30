@@ -6,36 +6,26 @@
 // (docs/scripting/okay_api.md: the hooks are its hook table in C#'s PascalCase). No code from any C# compiler,
 // runtime or game engine.
 #include "CheckerInternal.hpp"
+#include "okay/Scripting/OkayApi.hpp"
 #include <algorithm>
 #include <cctype>
 
 namespace okay::script {
 
 const std::vector<CSharpHook>& CSharpHooks() {
-    // The engine event each hook answers (what ScriptComponent hands the VM) and what the hook gets.
-    static const std::vector<CSharpHook> h = {
-        {"Awake", "OnCreate", 0, "once, when the script is created in a running scene"},
-        {"Start", "OnStart", 0, "once, before the first OnUpdate"},
-        {"Update", "OnUpdate", 1, "every frame; dt is the seconds since the last frame"},
-        {"on_fixed_update", "OnStep", 1, "every physics step (50 a second by default)"},
-        {"on_late_update", "OnAfterUpdate", 1, "every frame, after every OnUpdate (a camera that follows)"},
-        {"on_enable", "OnSwitchOn", 0, "when the object is switched on"},
-        {"on_disable", "OnSwitchOff", 0, "when the object is switched off"},
-        {"on_destroy", "OnRemove", 0, "when the object is removed"},
-        {"on_collision_enter", "OnHitBegin", 2, "this object's body started touching another solid one"},
-        {"on_collision_stay", "OnHitContinue", 2, "every step while it keeps touching"},
-        {"on_collision_exit", "OnHitEnd", 2, "it stopped touching"},
-        {"on_trigger_enter", "OnOverlapBegin", 2, "another object came into this object's trigger zone (or this one into another's)"},
-        {"on_trigger_stay", "OnOverlapContinue", 2, "every step while it stays inside"},
-        {"on_trigger_exit", "OnOverlapEnd", 2, "it left the zone"},
-        {"on_mouse_enter", "OnPointerEnter", 0, "the pointer moved onto the object"},
-        {"on_mouse_exit", "OnPointerLeave", 0, "the pointer moved off the object"},
-        {"on_mouse_over", "OnPointerOver", 0, "every frame the pointer is over the object"},
-        {"on_mouse_down", "OnPointerPress", 0, "a press began over the object"},
-        {"on_mouse_up", "OnPointerRelease", 0, "the press that began on it ended"},
-        {"on_click", "OnClick", 0, "the object (or its UI button) was clicked"},
-        {"on_anim_event", "OnAnimationMark", 0, "a mark in a playing animation was passed"},
-    };
+    // The OkayEngine API's hook table (OkayApiHooks, generated from scripts/okay_api.json) in C#'s PascalCase.
+    static const std::vector<CSharpHook> h = [] {
+        static std::vector<std::string> names;   // keeps the cased names alive for the const char* below
+        const auto& hooks = OkayApiHooks();
+        names.reserve(hooks.size());
+        std::vector<CSharpHook> out;
+        for (const OkayApiHook& x : hooks) {
+            names.push_back(OkayApiCased(x.hook, ApiCase::Pascal));
+            const std::string args = x.args ? x.args : "";
+            out.push_back({x.event, names.back().c_str(), args == "dt" ? 1 : args == "other" ? 2 : 0, x.doc});
+        }
+        return out;
+    }();
     return h;
 }
 

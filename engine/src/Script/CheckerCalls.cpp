@@ -9,6 +9,13 @@
 
 namespace okay::script::checker_detail {
 
+// An engine call's value: what Convertible allows, and (C#) an object's name where the call takes an object (the
+// OkayEngine API's rule: "a target is an object reference or an object's name in quotes").
+bool Checker::ApiArgFits(const Type& from, const Type& to) const {
+    if (Convertible(from, to)) return true;
+    return cs_ && from.kind == TK::String && to.kind == TK::Object && to.id == api_.gameObject;
+}
+
 // Pick the overload whose parameters fit the (already checked) arguments.
 const ApiMethod* Checker::PickOverload(const std::vector<ApiMethod>& ms, const std::string& owner, Expr& e) {
     std::vector<const ApiMethod*> named;
@@ -17,7 +24,7 @@ const ApiMethod* Checker::PickOverload(const std::vector<ApiMethod>& ms, const s
     for (const ApiMethod* m : named) {
         if (m->params.size() != e.args.size()) continue;
         bool ok = true;
-        for (std::size_t i = 0; i < e.args.size(); ++i) if (!Convertible(e.args[i]->type, m->params[i])) { ok = false; break; }
+        for (std::size_t i = 0; i < e.args.size(); ++i) if (!ApiArgFits(e.args[i]->type, m->params[i])) { ok = false; break; }
         if (ok) return m;
     }
     // Explain why nothing fits.
@@ -30,7 +37,7 @@ const ApiMethod* Checker::PickOverload(const std::vector<ApiMethod>& ms, const s
     } else {
         for (const ApiMethod* m : named) if (m->params.size() == e.args.size())
             for (std::size_t i = 0; i < e.args.size(); ++i)
-                if (!Convertible(e.args[i]->type, m->params[i])) {
+                if (!ApiArgFits(e.args[i]->type, m->params[i])) {
                     Error(e.args[i]->loc, ConvertError(e.args[i]->type, m->params[i], owner + e.name + "'s " + m->paramNames[i]));
                     return nullptr;
                 }
@@ -58,6 +65,7 @@ void Checker::BindArgs(Expr& e, const ApiMethod& m) {
             }
             continue;
         }
+        if (cs_ && e.args[i]->type.kind == TK::String && m.params[i].kind == TK::Object && m.params[i].id == api_.gameObject) continue;   // an object by its name
         Expect(*e.args[i], m.params[i], m.paramNames[i]);
         if (m.checkLiteral && e.args[i]->kind == EK::StringLit) {
             std::string msg = m.checkLiteral((int)i, e.args[i]->sval);
@@ -294,6 +302,18 @@ void Checker::CheckCall(Expr& e) {
     if (r < 0 || BadNullCond(e, r)) return;
     if (r == 3) { Error(e.loc, prog_.enums[(std::size_t)typeId].name + " has no method '" + e.name + "'"); return; }
     if (r == 5 || r == 6) { Error(e.loc, prog_.classes[(std::size_t)typeId].name + " has no method '" + e.name + "'"); return; }
+    if (r == 1 && cs_ && api_.types[(std::size_t)typeId].name == "Okay.Timer" && (e.name == "After" || e.name == "Every") &&
+        (e.args.size() == 2 || e.args.size() == 3) &&
+        (e.args[1]->type.kind == TK::Lambda || e.args[1]->type.kind == TK::MethodGroup || e.args[1]->type.kind == TK::Func)) {
+        // C#: Okay.Timer.After(2f, () => ...) / Okay.Timer.Every(1f, Tick): the function itself goes to the scheduler
+        Expect(*e.args[0], Type::Of(TK::Float), "The seconds");
+        Expect(*e.args[1], prog_.FuncOf({}, Type::Of(TK::Void)), "What to run");
+        if (e.args.size() == 3) Expect(*e.args[2], Type::Obj(api_.gameObject), "The object it belongs to");
+        e.bind = Bind::TimerFn;
+        e.member = e.name == "Every" ? 1 : 0;
+        e.type = Type::Of(TK::Int);
+        return;
+    }
     if (r == 1) {
         const ApiType& t = api_.types[(std::size_t)typeId];
         const ApiMethod* m = PickOverload(t.staticMethods, t.name + ".", e);

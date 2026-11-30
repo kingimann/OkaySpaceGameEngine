@@ -194,6 +194,7 @@ private:
     // Pick the overload whose parameters fit the (already checked) arguments.
     const ApiMethod* PickOverload(const std::vector<ApiMethod>& ms, const std::string& owner, Expr& e);
     void BindArgs(Expr& e, const ApiMethod& m);
+    bool ApiArgFits(const Type& from, const Type& to) const;
 
     // f(x) / f.Invoke(x): call the function `e.object` holds.
     void CheckInvoke(Expr& e);

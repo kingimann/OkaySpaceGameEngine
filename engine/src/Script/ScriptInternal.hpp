@@ -332,6 +332,8 @@ enum class Bind : std::uint8_t {
     CharAt /*s[i] of a string: object = s, lhs = i*/,
     TextApi /*a member of a string / char / number value (s.Length, s.ToUpper()...): slot = value api type, member = index*/,
     ConstValue /*a value the checker worked out (nameof(x), char.MaxValue...): sval / ival / fval by type*/,
+    AnyCast /*(int)x, (string)x ... of a value of any kind (what Okay.Store.Get gives): checked while playing*/,
+    TimerFn /*Okay.Timer.After / Every with a lambda or a method: member = 0 After, 1 Every; args = seconds, function[, target]*/,
 };
 /// Methods of List<T> and Dictionary<K, V> (Bind::CollMethod's member).
 enum class CollOp : std::uint8_t {

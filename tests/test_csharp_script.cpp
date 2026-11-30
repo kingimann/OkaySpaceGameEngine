@@ -6,6 +6,15 @@
 #include "test_framework.hpp"
 #include <Okay.hpp>
 #include "okay/Scripting/CSharpScriptVM.hpp"
+#include "okay/Components/AnimStateMachine.hpp"
+#include "okay/Components/AudioSource.hpp"
+#include "okay/Components/Camera.hpp"
+#include "okay/Components/Inventory.hpp"
+#include "okay/Components/TextRenderer.hpp"
+#include "okay/Components/VisualScriptComponent.hpp"
+#include "okay/Physics/Collider3D.hpp"
+#include "okay/Physics/Rigidbody3D.hpp"
+#include "okay/Scripting/OkayApi.hpp"
 #include "okay/Scripting/StarterScripts.hpp"
 #include "okay/Scripting/ScriptDebug.hpp"
 #include "okay/Scripting/ScriptHotReload.hpp"
@@ -570,6 +579,315 @@ static void HotReload() {
     CHECK(w.S("count") == "text");
 }
 
+// ---- every area of the OkayEngine API from C#, checked against real engine state; messages to and from Lua,
+// JavaScript, OkayScript and a visual script ----
+static void EngineAreas() {
+    okayapi::ResetServices();
+    Scene s("CsAreas");
+    GameObject* floor = s.CreateGameObject("Floor");
+    floor->transform->SetPosition({0, 0, 0});
+    floor->AddComponent<BoxCollider3D>()->size = {40, 1, 40};
+    GameObject* cam = s.CreateGameObject("Cam");
+    cam->transform->SetPosition({0, 3, -10});
+    auto* camera = cam->AddComponent<Camera>();
+    GameObject* label = s.CreateGameObject("Label");
+    auto* text = label->AddComponent<TextRenderer>();
+
+    GameObject* door = s.CreateGameObject("Door");   // Lua: answers a call, and calls C# back
+    door->AddComponent<ScriptComponent>("lua")->LoadSource(
+        "local Door = { heard = \"\", from_cs = 0 }\n"
+        "function Door:double_it(x) return x * 2 end\n"
+        "function Door:on_start() self.from_cs = Okay.Scripts.call(\"take_hit\", 5, \"Player\") end\n"
+        "return Door\n");
+    GameObject* panel = s.CreateGameObject("Panel");   // JavaScript
+    panel->AddComponent<ScriptComponent>("javascript")->LoadSource("export default class Panel {\n    triple(x) { return x * 3; }\n}\n");
+    GameObject* note = s.CreateGameObject("Note");   // OkayScript: sends the C# script a message
+    auto* noteSc = note->AddComponent<ScriptComponent>("okayscript");
+    CHECK(noteSc->LoadSource("var read = 0;\nfunction on_update(dt) { read = Okay.Store.get(\"cs_score\", 0); Okay.Events.send(\"bump\", 2, \"Player\"); }\n"));
+    GameObject* graph = s.CreateGameObject("Graph");   // a visual script: hears "hello", announces "ping" with it
+    auto* vsc = graph->AddComponent<VisualScriptComponent>();
+    std::string vsErr;
+    CHECK(vsc->LoadFromText(
+        "node 1 OnEvent hello\nentry OnEvent:hello 1\nnode 2 EventValue\nnode 3 SetVar got\nexec 1 0 3\ndata 3 0 2 0\n"
+        "node 4 Const \"ping\"\nnode 5 Okay.Events.Announce/2\nexec 3 0 5\ndata 5 0 4 0\ndata 5 1 2 0\n", &vsErr));
+
+    GameObject* player = s.CreateGameObject("Player");
+    player->transform->SetPosition({0, 4, 0});
+    auto* body = player->AddComponent<Rigidbody3D>();
+    player->AddComponent<BoxCollider3D>();
+    auto* src = player->AddComponent<AudioSource>();
+    src->clip.samples.assign(44100, 0.1f);
+    auto* machine = player->AddComponent<AnimStateMachine>();
+    auto* inv = player->AddComponent<Inventory>();
+    inv->capacity = 4;
+    auto* sc = player->AddComponent<ScriptComponent>("csharp");
+    std::string err;
+    CHECK(sc->LoadSource(
+        "using Okay;\n"
+        "public class Hero : Script\n"
+        "{\n"
+        "    public int timerFired, everyCount, hit, luaAnswer, jsAnswer, sent, coins, stored, health = 100, bumps;\n"
+        "    public string heard = \"\", found = \"\", labelText = \"\";\n"
+        "    public float startX, delta;\n"
+        "    public bool playing, key, lambdaRan, removedOk;\n"
+        "    void OnStart()\n"
+        "    {\n"
+        "        Okay.Log(\"C# area test starting\");\n"
+        "        Okay.Transform.SetPosition(new Vector3(1, 4, 0));\n"
+        "        Okay.Transform.MoveBy(new Vector3(1, 0, 0));\n"
+        "        startX = Okay.Transform.Position().x;\n"
+        "        Okay.Objects.SetTag(\"Hero\");\n"
+        "        found = Okay.Objects.Name(Okay.Objects.FindTagged(\"Hero\"));\n"
+        "        Okay.Physics.SetVelocity(new Vector3(0, -6, 0));\n"
+        "        Okay.Audio.Play();\n"
+        "        playing = Okay.Audio.IsPlaying();\n"
+        "        Okay.Animation.SetNumber(\"speed\", 3.5f);\n"
+        "        Okay.Animation.SetFlag(\"grounded\", true);\n"
+        "        Okay.UI.SetText(\"Score 5\", \"Label\");\n"
+        "        labelText = Okay.UI.Text(\"Label\");\n"
+        "        Okay.Camera.SetMain(\"Cam\");\n"
+        "        Okay.Camera.SetFov(48);\n"
+        "        Okay.Timer.After(0.05f, \"Tick\");\n"
+        "        Okay.Timer.Every(0.02f, Count);\n"
+        "        Okay.Timer.After(0.1f, () => lambdaRan = true);\n"
+        "        Okay.Events.Listen(\"ping\", \"OnPing\");\n"
+        "        Okay.Store.Set(\"cs_score\", 7);\n"
+        "        stored = (int)Okay.Store.Get(\"cs_score\", 0);\n"
+        "        luaAnswer = (int)Okay.Scripts.Call(\"double_it\", 21, \"Door\");\n"
+        "        jsAnswer = (int)Okay.Scripts.Call(\"triple\", 5, \"Panel\");\n"
+        "        sent = Okay.Events.Send(\"hello\", \"from csharp\", \"Graph\");\n"
+        "        Okay.Inventory.Add(\"apple\", 3);\n"
+        "        Okay.Inventory.Take(\"apple\", 1);\n"
+        "        coins = Okay.Inventory.Count(\"apple\");\n"
+        "        key = Okay.Input.KeyHeld(\"space\");\n"
+        "        GameObject temp = Okay.Objects.Create(\"Temp\");\n"
+        "        Okay.Objects.Remove(temp);\n"
+        "    }\n"
+        "    public void Tick() { timerFired++; }\n"
+        "    void Count() { everyCount++; }\n"
+        "    public void OnPing(string p) { heard = p; }\n"
+        "    public int TakeHit(int n) { health -= n; return health; }\n"
+        "    public void Bump(int n) { bumps += n; }\n"
+        "    void OnUpdate(float dt) { delta = dt; }\n"
+        "    void OnHitBegin(GameObject other) { if (Okay.Objects.Name(other) == \"Floor\") hit = 1; }\n"
+        "}\n", &err));
+    if (!err.empty()) std::printf("    csharp: %s\n", err.c_str());
+    s.Start();
+    s.Update(kDt);
+    auto G = [&](const char* n) { return sc->VM()->GetGlobal(n); };
+    CHECK_NEAR(player->transform->Position().x, 2.0f, 1e-3f);   // Transform
+    CHECK_NEAR(G("startX").AsFloat(), 2.0f, 1e-3f);
+    CHECK(player->tag == "Hero" && G("found").AsString() == "Player");   // Objects
+    CHECK(!s.Find("Temp"));
+    CHECK(body->velocity.y <= -6.0f + 1e-3f);                         // Physics
+    CHECK(G("playing").AsBool() && src->IsPlaying());                   // Audio
+    CHECK_NEAR(machine->GetFloat("speed"), 3.5f, 1e-4f);                // Animation
+    CHECK(machine->GetBool("grounded"));
+    CHECK(text->text == "Score 5" && G("labelText").AsString() == "Score 5");   // UI
+    CHECK(s.mainCamera == camera);                                       // Camera
+    CHECK_NEAR(camera->fieldOfView, 48.0f, 1e-4f);
+    CHECK_NEAR(G("stored").AsFloat(), 7.0f, 1e-6f);                      // Store
+    CHECK(inv->Count("apple") == 2 && G("coins").AsFloat() == 2.0f);     // Inventory
+    CHECK(!G("key").AsBool());                                           // Input: nothing held
+    CHECK_NEAR(G("delta").AsFloat(), kDt, 1e-6f);                        // OnUpdate(float dt)
+    // C# -> Lua and JavaScript with answers back; C# -> visual script -> announce -> C# listener
+    CHECK_NEAR(G("luaAnswer").AsFloat(), 42.0f, 1e-6f);
+    CHECK_NEAR(G("jsAnswer").AsFloat(), 15.0f, 1e-6f);
+    CHECK_NEAR(G("sent").AsFloat(), 1.0f, 1e-6f);
+    CHECK(vsc->GetVariable("got").AsString() == "from csharp");
+    CHECK(G("heard").AsString() == "from csharp");
+    // Lua -> C# (take_hit reaches the public TakeHit, its answer goes back); OkayScript -> C# message and the shared store
+    CHECK_NEAR(door->GetComponent<ScriptComponent>()->VM()->GetGlobal("from_cs").AsFloat(), 95.0f, 1e-6f);
+    CHECK_NEAR(G("health").AsFloat(), 95.0f, 1e-6f);
+    CHECK_NEAR(noteSc->VM()->GetGlobal("read").AsFloat(), 7.0f, 1e-6f);
+    CHECK(G("bumps").AsFloat() >= 2.0f);
+    for (int i = 0; i < 90; ++i) s.Update(kDt);                          // Timer and the hit hook need time
+    CHECK_NEAR(G("timerFired").AsFloat(), 1.0f, 1e-6f);
+    CHECK(G("everyCount").AsFloat() >= 40.0f);
+    CHECK(G("lambdaRan").AsBool());
+    CHECK_NEAR(G("hit").AsFloat(), 1.0f, 1e-6f);                         // fell onto the floor: OnHitBegin(other = Floor)
+    // an object the call needs isn't there: a runtime error at the line (C# stops the call, the game keeps running)
+    g_errs.clear();
+    World w(Cs("    void OnStart() { Okay.Physics.Kick(new Vector3(0, 1, 0)); }"));
+    w.Frames(1);
+    CHECK(ErrHas("OnStart() line 6"));
+}
+
+// ---- the other engine's names are refused, with line, column and what to use ----
+static void RemovedNames() {
+    CHECK(ErrorAt("using UnityEngine;\npublic class A : MonoBehaviour { }\n", "is not part of the OkayEngine API", 2, 18));
+    CHECK(ErrorAt(Cs("void Update() { }"), "'Update' is not part of the OkayEngine API; use 'OnUpdate'", 6, 6));
+    CHECK(ErrorAt(Cs("void OnStart() { Debug.Log(\"x\"); }"), "'Debug.Log' is not part of the OkayEngine API; use 'Okay.Log'", 6, 18));
+    CHECK(ErrorAt(Cs("void OnUpdate(float dt) { float t = Time.deltaTime; }"), "use 'Okay.Time.Delta'", 6, 37));
+    CHECK(ErrorAt(Cs("void OnStart() { bool b = Input.GetKey(KeyCode.Space); }"), "use 'Okay.Input.KeyHeld'", 6, 27));
+    CHECK(ErrorAt(Cs("[SerializeField] int speed;"), "'SerializeField' is not part of the OkayEngine API", 6, 2));
+    CHECK(ErrorAt(Cs("void OnTriggerEnter(GameObject other) { }"), "use 'OnOverlapBegin'", 6, 6));
+    CHECK(ErrorAt(Cs("void OnStart() { Destroy(Okay.Objects.Self()); }"), "use 'Okay.Objects.Remove'", 6, 18));
+    {   // several at once, each with its own line
+        auto d = Diags(Cs("void Start() { }\nvoid OnStart() { print(\"x\"); }"));
+        CHECK(Has(d, 0, "'Start' is not part of the OkayEngine API", 6));
+        CHECK(Has(d, 0, "'print' is not part of the OkayEngine API", 7));
+    }
+}
+
+// ---- Inspector settings: public fields, described by a "// setting" line ----
+static void Settings() {
+    const std::string src = Cs(
+        "    // setting group=\"Movement\" range=0..10 unit=\"m/s\" tip=\"How fast\"\n"
+        "    public float speed = 2.5f;\n"
+        "    // setting tip=\"How many\"\n"
+        "    int lives = 3;\n"
+        "    public string title = \"Hero\";\n"
+        "    public bool flying;\n"
+        "    public Vector3 offset = new Vector3(1, 2, 3);\n"
+        "    private float secret = 9;\n"
+        "    public int Score { get; set; }\n"
+        "    public const int Max = 3;\n"
+        "    public GameObject target;\n"
+        "    void OnUpdate(float dt) { secret += lives; }\n");
+    auto st = CSharpScriptVM::Settings(src);
+    std::vector<std::string> names;
+    for (auto& x : st) names.push_back(x.name);
+    CHECK((names == std::vector<std::string>{"speed", "lives", "title", "flying", "offset", "target"}));
+    if (st.size() == 6) {
+        CHECK(st[0].type == "float" && st[0].defaultText == "2.5" && st[0].header == "Movement" && st[0].hasRange &&
+              st[0].rangeMax == 10.0f && st[0].unit == "m/s" && st[0].tooltip == "How fast");
+        CHECK(st[1].type == "int" && st[1].defaultText == "3" && st[1].tooltip == "How many");
+        CHECK(st[2].defaultText == "\"Hero\"");
+        CHECK(st[4].type == "Vector3" && st[4].defaultText == "new Vector3(1, 2, 3)");
+        CHECK(st[5].type == "GameObject");
+    }
+    World w(src);
+    CHECK(w.loaded);
+    w.sc->fields["speed"] = "7";
+    w.sc->fields["lives"] = "5";
+    w.sc->ApplyFieldOverrides();
+    CHECK_NEAR(w.F("speed"), 7.0f, 1e-6f);
+    CHECK_NEAR(w.F("lives"), 5.0f, 1e-6f);
+    CHECK(CSharpScriptVM::Settings(Cs("    object q;")).empty());   // doesn't compile: no settings
+}
+
+// ---- the hooks: when the engine calls them ----
+static void Hooks() {
+    World w(Cs(
+        "    public string order = \"\";\n"
+        "    public int steps, updates, afters;\n"
+        "    public float stepDt;\n"
+        "    void OnCreate() { order += \"create \"; }\n"
+        "    void OnSwitchOn() { order += \"on \"; }\n"
+        "    void OnStart() { order += \"start \"; }\n"
+        "    void OnUpdate() { updates++; }\n"
+        "    void OnStep(float dt) { steps++; stepDt = dt; }\n"
+        "    void OnAfterUpdate(float dt) { afters++; }\n"
+        "    void OnSwitchOff() { order += \"off \"; }\n"
+        "    void OnOverlapBegin(GameObject other) { order += \"overlap:\" + Okay.Objects.Name(other) + \" \"; }\n"));
+    CHECK(w.loaded);
+    w.Frames(30);
+    CHECK(w.S("order") == "create on start ");
+    CHECK_NEAR(w.F("updates"), 30.0f, 1e-6f);
+    CHECK_NEAR(w.F("afters"), 30.0f, 1e-6f);
+    CHECK(w.F("steps") >= 20.0f && w.F("stepDt") > 0.0f);
+    GameObject* coin = w.scene.CreateGameObject("Coin");
+    w.sc->FireWithObject("on_trigger_enter", coin);
+    w.go->active = false;
+    w.sc->OnDisable();
+    CHECK(w.S("order") == "create on start overlap:Coin off ");
+    CHECK(ErrorAt(Cs("void OnUpdate(int dt) { }"), "OnUpdate() gets the seconds as a float", 6, 19));
+    CHECK(ErrorAt(Cs("void OnOverlapBegin(string other) { }"), "write OnOverlapBegin(GameObject other)", 6, 28));
+}
+
+// ---- the shipped example (examples/csharp): it compiles clean and visibly does things in Play ----
+static void Example() {
+    const std::string dir = std::string(OKAY_SOURCE_DIR) + "/examples/csharp/";
+    for (const char* f : {"Spinner.cs", "PlayerMover.cs", "Pulser.cs"}) {
+        const std::string src = ReadFile(dir + f);
+        CHECK(!src.empty());
+        auto d = Diags(src);
+        if (Count(d, 0) || Count(d, 1)) { std::printf("    %s:\n", f); Dump(d); }
+        CHECK(Count(d, 0) == 0 && Count(d, 1) == 0);
+    }
+    auto settings = CSharpScriptVM::Settings(ReadFile(dir + "Spinner.cs"));
+    CHECK(settings.size() == 3);
+    if (settings.size() == 3)
+        CHECK(settings[0].name == "degreesPerSecond" && settings[0].header == "Turning" && settings[0].hasRange &&
+              settings[1].name == "bobHeight" && settings[2].name == "bobSpeed");
+    Scene s("example");
+    std::string err;
+    CHECK(SceneSerializer::LoadFromFile(s, dir + "csharp_scripts.okayscene", &err));
+    GameObject* spinner = s.Find("Spinner");
+    GameObject* pulser = s.Find("Pulser");
+    GameObject* player = s.Find("Player");
+    CHECK(spinner && pulser && player);
+    if (!spinner || !pulser || !player) return;
+    for (auto* go : {spinner, pulser, player}) {
+        auto* sc = go->GetComponent<ScriptComponent>();
+        CHECK(sc && sc->Language() == "csharp" && sc->VM());
+        // the scene's copy of each script is the file beside it
+        if (sc) CHECK(sc->Source() == ReadFile(dir + (go == spinner ? "Spinner.cs" : go == pulser ? "Pulser.cs" : "PlayerMover.cs")));
+    }
+    g_errs.clear();
+    g_logs.clear();
+    s.Start();
+    const Vec3 spin0 = spinner->transform->Rotation().ToEuler();
+    const float y0 = spinner->transform->Position().y;
+    for (int i = 0; i < 30; ++i) s.Update(kDt);   // half a second: about 45 degrees
+    const Vec3 spin1 = spinner->transform->Rotation().ToEuler();
+    CHECK(std::fabs(spin1.y - spin0.y) > 30.0f && std::fabs(spin1.y - spin0.y) < 60.0f);
+    CHECK(std::fabs(spinner->transform->Position().y - y0) > 0.1f);   // it bobs
+    for (int i = 0; i < 130; ++i) s.Update(kDt);   // past two seconds: the pulser's third step
+    CHECK(LogHas("Spinner starts spinning at 90 degrees a second"));
+    CHECK(LogHas("Pulser step 0: small (1.0), 1 times so far"));
+    CHECK(LogHas("Pulser step 1: middle (1.5)"));
+    CHECK(LogHas("Pulser step 2: big (2.0)"));
+    CHECK_NEAR(pulser->transform->Scale().x, 2.0f, 1e-4f);
+    for (auto& e : g_errs) std::printf("    %s\n", e.c_str());
+    CHECK(g_errs.empty());
+    const std::string text = SceneSerializer::Serialize(s);   // a scene with C# scripts saves and loads again
+    CHECK(text.find("script \"csharp\"") != std::string::npos);
+    Scene back("back");
+    CHECK(SceneSerializer::Deserialize(back, text));
+    GameObject* again = back.Find("Pulser");
+    CHECK(again && again->GetComponent<ScriptComponent>() && again->GetComponent<ScriptComponent>()->VM());
+}
+
+// ---- the Script Editor's data: completion, templates, snippets ----
+static void EditorData() {
+    auto names = CSharpScriptVM::CompletionNames();
+    for (const char* n : {"Okay", "Script", "OnUpdate", "OnOverlapBegin", "foreach", "try", "interface"})
+        CHECK(std::find(names.begin(), names.end(), n) != names.end());
+    for (const char* n : {"MonoBehaviour", "StartCoroutine", "KeyCode", "WaitForSeconds"})
+        CHECK(std::find(names.begin(), names.end(), n) == names.end());
+    CHECK(CSharpScriptVM::CompletionDoc("OnUpdate").find("void OnUpdate(float dt)") != std::string::npos);
+    CHECK(!CSharpScriptVM::CompletionDoc("Okay.Transform.MoveBy").empty());
+    auto members = CSharpScriptVM::CompletionMembers("Okay.Transform");
+    CHECK(std::find(members.begin(), members.end(), "MoveBy") != members.end());
+    const auto& kw = CSharpScriptVM::Keywords();
+    CHECK(std::find(kw.begin(), kw.end(), "foreach") != kw.end());
+    const auto ts = scriptide::TemplatesFor("csharp");
+    CHECK(ts.size() == 5);
+    for (const auto& t : ts) {   // every New C# Script template compiles clean and runs
+        const std::string src = scriptide::FillTemplate(t.body, "Door");
+        auto d = Diags(src);
+        if (Count(d, 0) || Count(d, 1)) { std::printf("    template %s:\n", t.id.c_str()); Dump(d); }
+        CHECK(Count(d, 0) == 0 && Count(d, 1) == 0);
+        World w(src);
+        CHECK(w.loaded);
+        w.Frames(3);
+    }
+    CHECK(Clean(scriptide::StarterScriptNamed("csharp", "My Door")));
+    CHECK(scriptide::LanguageForPath("Assets/Scripts/Door.cs") == std::string(ScriptLanguageForExtension(".cs")));
+    for (const auto& sn : scriptide::BuiltinSnippets()) {   // the C# snippets compile as members or inside a method
+        if (sn.language != "csharp") continue;
+        const bool member = sn.body.find("void ") != std::string::npos || sn.body.find("public ") != std::string::npos ||
+                            sn.body.find("setting") != std::string::npos;
+        const std::string src = member ? Cs("    List<int> items = new List<int>();\n" + sn.body)
+                                       : Cs("    List<int> items = new List<int>();\n    void Use()\n    {\n" + sn.body + "\n    }\n    void OnStart() { Use(); }");
+        auto d = Diags(src);
+        if (Count(d, 0)) { std::printf("    snippet %s:\n", sn.title.c_str()); Dump(d); }
+        CHECK(Count(d, 0) == 0);
+    }
+}
+
 int main() {
     RUN_SUITE("csharp_script");
     Log::sink = [](Log::Level l, const std::string& m) {
@@ -577,6 +895,10 @@ int main() {
     };
     Registry();
     Basics();
+    Hooks();
+    Settings();
+    EngineAreas();
+    RemovedNames();
     Inheritance();
     Structs();
     StaticClasses();
@@ -588,6 +910,8 @@ int main() {
     MoreLanguageErrors();
     Debugger();
     HotReload();
+    Example();
+    EditorData();
     Fuzz();
     Log::sink = nullptr;
     TEST_MAIN_RESULT();

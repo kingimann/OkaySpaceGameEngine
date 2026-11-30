@@ -298,6 +298,16 @@ void Checker::CheckCast(Expr& e) {
     const Type& from = e.lhs->type;
     if (from.kind == TK::Error || to.kind == TK::Error) return;
     if (cs_) {
+        if (from.kind == TK::Any) {   // a value of any kind (Okay.Store.Get, Okay.Scripts.Call): checked while playing
+            const TK k = to.kind;
+            if (k == TK::Int || k == TK::Float || k == TK::Bool || k == TK::String || k == TK::Vector3 || (k == TK::Object && to.id == api_.gameObject)) {
+                e.bind = Bind::AnyCast;
+                e.type = to;
+                return;
+            }
+            Error(e.loc, "A value of any kind can be turned into int, float, bool, string, Vector3 or GameObject, not " + TypeName(to));
+            return;
+        }
         if ((to.kind == TK::Char && (from.IsNumeric() || from.kind == TK::Char)) || (from.kind == TK::Char && to.IsNumeric())) {
             e.type = to;   // (char)65 is 'A', (int)'A' is 65
             return;

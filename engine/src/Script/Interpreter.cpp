@@ -7,6 +7,8 @@
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scripting/ScriptDebug.hpp"
+#include "okay/Scripting/OkayApi.hpp"
+#include "okay/Core/Log.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cctype>
@@ -1385,6 +1387,28 @@ private:
             }
             case EK::Cast: {
                 Value a = Eval(*e.lhs);
+                if (e.bind == Bind::AnyCast) {   // (int)x of a value of any kind: an InvalidCastException when it isn't one
+                    const auto bad = [&](const char* want) {
+                        return RuntimeError(std::string("This value (") + ValueToString(a) + ") isn't " + want, e.loc, "InvalidCastException");
+                    };
+                    switch (e.type.kind) {
+                        case TK::Int: {
+                            if (auto* i = std::get_if<std::int32_t>(&a)) return a;
+                            auto* f = std::get_if<float>(&a);
+                            if (!f || !std::isfinite(*f) || *f < -2147483648.0f || *f > 2147483647.0f) throw bad("a whole number");
+                            return Value{(std::int32_t)std::trunc(*f)};
+                        }
+                        case TK::Float:
+                            if (std::holds_alternative<std::int32_t>(a) || std::holds_alternative<float>(a)) return Value{AsF(a)};
+                            throw bad("a number");
+                        case TK::Bool: if (std::holds_alternative<bool>(a)) return a; throw bad("true or false");
+                        case TK::String: if (std::holds_alternative<std::string>(a)) return a; throw bad("text");
+                        case TK::Vector3: if (std::holds_alternative<Vec3>(a)) return a; throw bad("a Vector3");
+                        default:
+                            if (std::holds_alternative<ObjRef>(a) || std::holds_alternative<std::monostate>(a)) return a;
+                            throw bad("an object");
+                    }
+                }
                 if (e.bind == Bind::ClassCast) {   // (Derived)baseValue: checked now (ECMA-334 12.9.7)
                     if (IsNull(a)) return Value{};
                     const auto* o = std::get_if<ObjPtr>(&a);
@@ -1701,6 +1725,29 @@ private:
                     default: return DefaultOfType(e.type);
                 }
             case Bind::DefaultOf: return DefaultOfType(e.type);
+            case Bind::TimerFn: {   // C#: a lambda or method on the scene's scheduler (okayapi::After / Every)
+                const float seconds = AsF(Eval(*e.args[0]));
+                const Value fv = Receiver(*e.args[1]);
+                FuncRef f = std::get<FuncRef>(fv);
+                GameObject* owner = ctx_.self;
+                if (e.args.size() > 2) owner = Resolve(AsRef(Receiver(*e.args[2])), e.args[2]->loc);
+                if (!owner) throw RuntimeError("Okay.Timer." + e.name + " needs the script's object (it stops with it)", e.loc);
+                const SrcLoc at = e.loc;
+                auto timer = std::make_shared<int>(0);
+                auto run = [f, at, timer] {
+                    // the script that made it is gone (removed, or swapped by hot reload): the timer ends quietly
+                    if (f->alive.expired() && f->multi.empty()) { okayapi::CancelTimer(*timer); return; }
+                    try {
+                        std::vector<Value> none;
+                        InvokeFunction(f, none, at);
+                    } catch (const RuntimeError& err) {
+                        Log::Error("Script timer (line ", at.line, "), line ", err.loc.line, ": ", err.Describe());
+                    }
+                };
+                const int id = e.member == 1 ? okayapi::Every(owner, seconds, run) : okayapi::After(owner, seconds, run);
+                *timer = id;
+                return Value{(std::int32_t)id};
+            }
             case Bind::TypeOfExpr: return Value{e.sval};
             case Bind::GetTypeOf: {
                 const Value v = Receiver(*e.object, e.nullCond);

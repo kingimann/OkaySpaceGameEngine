@@ -2,6 +2,7 @@
 // that wouldn't run, or would run but do nothing. Only a program with no errors
 // is executed.
 #include "CheckerInternal.hpp"
+#include "okay/Scripting/OkayApi.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -652,6 +653,25 @@ std::shared_ptr<Program> Compile(const std::string& src, Dialect dialect) {
     Parse(toks, *p);
     if (dialect == Dialect::CSharp && !p->classes.empty()) AddCSharpPrelude(*p);
     Check(*p);
+    if (dialect == Dialect::CSharp) {
+        // The other engine's names (MonoBehaviour, Debug.Log, void Update(), [SerializeField]...) are not part of the
+        // OkayEngine API: one error each, with what to use (the shared removed-name table, okay_api.md). The checker's
+        // own errors on those lines would only repeat the same problem in other words, so they go.
+        std::vector<ScriptDiagnostic> removed = FindRemovedApiUses(src, "csharp");
+        if (!removed.empty()) {
+            std::vector<ScriptDiagnostic> kept;
+            for (ScriptDiagnostic& d : p->diags) {
+                bool sameLine = false;
+                for (const ScriptDiagnostic& r : removed) if (r.line == d.line) sameLine = true;
+                if (!sameLine) kept.push_back(std::move(d));
+            }
+            for (ScriptDiagnostic& r : removed) kept.push_back(std::move(r));
+            p->diags = std::move(kept);
+            std::stable_sort(p->diags.begin(), p->diags.end(), [](const ScriptDiagnostic& a, const ScriptDiagnostic& b) {
+                return a.line != b.line ? a.line < b.line : a.column < b.column;
+            });
+        }
+    }
     return p;
 }
 

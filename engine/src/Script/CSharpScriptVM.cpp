@@ -3,6 +3,7 @@
 // Keywords from the C# language specification (ECMA-334 6.4.4); the rest from the engine's binding table.
 #include "okay/Scripting/CSharpScriptVM.hpp"
 #include "okay/Scripting/ScriptHotReload.hpp"
+#include "okay/Scripting/OkayApi.hpp"
 #include "ScriptInternal.hpp"
 #include <cmath>
 #include <cstdio>
@@ -86,43 +87,17 @@ std::string DefaultText(const Value& v, const Type& t, const Program& prog) {
     (void)t; (void)prog;
     return "";
 }
-// A "// setting ..." line (docs/scripting/okay_api.md, Settings): group="..." label="..." tip="..." unit="..."
-// range=low..high, in any order, every word optional. False when the line isn't one.
+// A "// setting ..." line (docs/scripting/okay_api.md, Settings), read by the shared ParseSettingLine. False when the
+// line isn't one.
 bool SettingLine(const std::string& raw, CSharpScriptVM::Setting& s) {
-    std::size_t i = raw.find_first_not_of(" \t");
-    if (i == std::string::npos || raw.compare(i, 2, "//") != 0) return false;
-    i = raw.find_first_not_of(" \t", i + 2);
-    if (i == std::string::npos || raw.compare(i, 7, "setting") != 0) return false;
-    i += 7;
-    if (i < raw.size() && !std::isspace((unsigned char)raw[i])) return false;
-    while (i < raw.size()) {
-        while (i < raw.size() && std::isspace((unsigned char)raw[i])) ++i;
-        std::string key;
-        while (i < raw.size() && (std::isalnum((unsigned char)raw[i]) || raw[i] == '_')) key += raw[i++];
-        if (key.empty() || i >= raw.size() || raw[i] != '=') break;
-        ++i;
-        std::string val;
-        if (i < raw.size() && raw[i] == '"') {
-            ++i;
-            while (i < raw.size() && raw[i] != '"') val += raw[i++];
-            ++i;
-        } else {
-            while (i < raw.size() && !std::isspace((unsigned char)raw[i])) val += raw[i++];
-        }
-        if (key == "group") s.header = val;
-        else if (key == "tip") s.tooltip = val;
-        else if (key == "unit") s.unit = val;
-        else if (key == "label") s.label = val;
-        else if (key == "range") {
-            const std::size_t dots = val.find("..");
-            if (dots != std::string::npos) {
-                char* e1 = nullptr; char* e2 = nullptr;
-                const std::string lo = val.substr(0, dots), hi = val.substr(dots + 2);
-                const float a = std::strtof(lo.c_str(), &e1), b = std::strtof(hi.c_str(), &e2);
-                if (e1 && !*e1 && e2 && !*e2 && !lo.empty() && !hi.empty()) { s.hasRange = true; s.rangeMin = a; s.rangeMax = b; }
-            }
-        }
-    }
+    const ScriptSettingInfo info = ParseSettingLine(raw);
+    if (!info.ok) return false;
+    s.header = info.group;
+    s.tooltip = info.tip;
+    s.unit = info.unit;
+    s.label = info.label;
+    s.hasRange = info.hasRange;
+    if (info.hasRange) { s.rangeMin = info.low; s.rangeMax = info.high; }
     return true;
 }
 } // namespace
@@ -205,7 +180,7 @@ std::string CSharpScriptVM::CompletionDoc(const std::string& name) {
         return std::string("void ") + name + (h->arg == 1 ? "(float dt)" : h->arg == 2 ? "(GameObject other)" : "()") + ": " + h->when;
     for (const std::string& k : Keywords()) if (name == k) return "C# keyword";
     const EngineApi& api = EngineApi::CSharp();
-    const std::size_t dot = name.find('.');
+    const std::size_t dot = name.rfind('.');   // Okay.Transform.MoveBy: the type is everything before the last dot
     if (dot != std::string::npos) {
         const std::string tn = name.substr(0, dot), m = name.substr(dot + 1);
         const int idx = api.Find(tn);

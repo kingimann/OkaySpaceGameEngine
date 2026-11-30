@@ -358,6 +358,35 @@ int entry(void) {
 )OKMS", 0);
 }
 
+// A pointer to a function declared in an if condition ([stmt.pre] 1, [stmt.select]; shared/OkayThreads.hpp's
+// `if (void (*hook)() = ThreadFinishedHook().load()) hook();`, before "expected an expression"), and the predefined
+// __DATE__ and __TIME__ ([cpp.predefined] 1: "Mmm dd yyyy" and "hh:mm:ss"; before "unknown name __TIME__",
+// tests/test_browser_game.cpp).
+static void r44_condition_and_date(Tally& tally) {
+    std::printf("r44_condition_and_date\n");
+    okayms_test::run_both(kRunEh, tally, "condition_and_date", R"OKMS(
+#include <cstring>
+static int n = 0;
+static void bump() { ++n; }
+static void (*g)() = bump;
+static void (*none)() = 0;
+int entry(void) {
+  if (void (*hook)() = g) hook();
+  if (void (*h2)() = none) h2(); else n += 10;
+  CK(1, n == 11);
+  const char* d = __DATE__;
+  const char* t = __TIME__;
+  CK(2, std::strlen(d) == 11 && d[3] == ' ' && d[6] == ' ' && d[7] >= '1' && d[7] <= '9');
+  CK(3, std::strlen(t) == 8 && t[2] == ':' && t[5] == ':');
+  static const char* const months = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  bool month_ok = false;
+  for (int i = 0; i < 12; ++i) if (std::strncmp(months + 3 * i, d, 3) == 0) month_ok = true;
+  CK(4, month_ok);
+  return 0;
+}
+)OKMS", 0);
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -372,5 +401,6 @@ int main(int argc, char** argv) {
     r44_array_new(tally);
     r44_multiset(tally);
     r44_template_vs_plain(tally);
-    return tally.finish(10);
+    r44_condition_and_date(tally);
+    return tally.finish(11);
 }

@@ -426,6 +426,49 @@ int main() {
         CHECK(FileUrl("", "v{version}/{file}", "2.905.0", "OkayEngine.exe").empty());
         CHECK(FileUrl(bucket, "v{version}/{file}", "2.905.0", "../x").empty());
         CHECK(FileUrl("http://evil.example/", "v{version}/{file}", "2.905.0", "a.exe").empty());   // https only
+
+        // The installer is offered only when the version list names it with a checksum (owner, v2.904.0.540: the button opened a "not found"
+        // page because test builds had no installer and the address was made up).
+        okayversions::Entry dev = entry;
+        dev.version = "2.904.0.540";
+        dev.inBucket = true;
+        CHECK(InstallerUrl(dev, false, bucket, "v{version}/{file}").empty());                 // not listed: no link
+        dev.files[kInstallerName] = {1234, std::string(64, 'a')};
+        CHECK(InstallerUrl(dev, false, bucket, "v{version}/{file}") == bucket + "dev/v2.904.0.540/OkaySpace-Setup.exe");
+        CHECK(InstallerUrl(dev, true, bucket, "v{version}/{file}").empty());                  // an editor version beside the launcher: never
+        okayversions::Entry gone = dev;
+        gone.inBucket = false;
+        CHECK(InstallerUrl(gone, false, bucket, "v{version}/{file}").empty());                // pruned from the bucket: nothing to download
+        okayversions::Entry nosum = dev;
+        nosum.files[kInstallerName].sha256.clear();
+        CHECK(InstallerUrl(nosum, false, bucket, "v{version}/{file}").empty());               // listed without a checksum: not offered
+        okayversions::Entry rel = entry;
+        rel.inBucket = true;
+        rel.files[kInstallerName] = {1234, std::string(64, 'b')};
+        CHECK(InstallerUrl(rel, false, bucket, "") == bucket + "v2.905.0/OkaySpace-Setup.exe");
+
+        // Reinstalling is needed only when a file by file repair cannot put everything back.
+        Report rep;
+        rep.full = true;
+        CHECK(!NeedsReinstall(full, rep));                                                     // all fine
+        rep.full = false;
+        CHECK(NeedsReinstall(none, rep));                                                      // only the programs were checked
+        Expected noZip = full;
+        noZip.package.clear();
+        std::size_t dataIdx = 0, progIdx = 0;
+        for (std::size_t k = 0; k < noZip.files.size(); ++k) (noZip.files[k].source.empty() ? dataIdx : progIdx) = k;
+        CHECK(noZip.files[dataIdx].source.empty() && !noZip.files[progIdx].source.empty());
+        Report broken;
+        broken.full = true;
+        broken.bad.push_back({progIdx, State::Changed, ""});
+        CHECK(!NeedsReinstall(noZip, broken));                                                    // a program comes down on its own
+        broken.bad.push_back({dataIdx, State::Missing, ""});
+        CHECK(NeedsReinstall(noZip, broken));                                                     // a data file with no zip to take it from
+        Expected withZip = noZip;
+        withZip.package = "OkaySpace-windows-v2.905.0.zip";
+        CHECK(!NeedsReinstall(withZip, broken));                                                  // the release zip has it
+        broken.cancelled = true;
+        CHECK(!NeedsReinstall(noZip, broken));                                                    // a stopped check says nothing
     }
 
     // ---- taking files out of the release zip ------------------------------------------------------------------------------------------

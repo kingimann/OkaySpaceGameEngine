@@ -17,7 +17,7 @@ THIRD_PARTY_NOTICES.txt
 Tools/
   OkayEngine.exe        the editor (make games)
   OkaySpacePlayer.exe   standalone runtime that plays an exported game
-  OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkaySpaceBrowser.exe   programs of their own (required)
+  OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkaySpaceBrowser.exe, OkayConsole.exe   programs of their own (required)
   okayspace-relay.exe   optional multiplayer NAT relay (see relay.md)
   VERSION.txt
   THIRD_PARTY_NOTICES.txt

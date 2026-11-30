@@ -16,6 +16,7 @@
 #include "OwnStack.hpp"   // OKAY_OWN_STACK=1 dogfood switch + the one-line startup stack report
 #include "OkayTheme.hpp"  // the design's palette for Dear ImGui (launcher + editor)
 #include "AppearanceUI.hpp"  // Settings > Appearance: the design picker and the person's options (shared with the editor)
+#include "ControllersPageUI.hpp"   // Settings > Controllers: connected controllers, live test, gamepad menu navigation (OkayInput stage 2)
 #include "NavSidebarLayout.hpp"   // which sidebar layout fits a short window (pure maths, tested)
 #include "LauncherDemo.hpp"   // okay::IsLauncherDemoMode(): the one list of demo / screenshot env variables
 #include "StartupUpdate.hpp"  // the start-up "Checking for updates" screen: when it runs, what it says (docs/release/updater.md)
@@ -35,6 +36,7 @@
 #include "LibraryScan.hpp"    // Play / Community: the library scan, each scene once; IsExportedGame (only exported games play)
 #include "okay/Core/BuildPipeline.hpp"   // ManifestVersionNear: an exported game's version (Play page details)
 #include "ProjectCreate.hpp"  // Create page: template list, name and version checks
+#include "SavedSecret.hpp"    // the Tenor GIF key: its own protected file in the per-user folder, not a line in launcher.cfg
 #include "CommandLine.hpp"    // the Projects page's Git buttons: git with an argument list, no shell (RunGitSteps)
 #include "BrowserPage.hpp"   // the Browser page (sidebar > Browser): the browser program's browser inside the launcher
 #include "NetGuard.hpp"   // Content-Length parsing, GIF dims bounds, SSRF host guard (tests/test_net_guard.cpp)
@@ -2238,11 +2240,24 @@ std::map<std::string, std::string> g_blockedNames;   // uid -> name, for the Blo
 std::string g_toastMsg;
 std::uint32_t g_toastUntil = 0;
 int g_toastKind = 0;
+bool g_toastPad = false;   // the toast is about a controller: a little pad picture instead of the dot (ControllerToast)
+// Controllers (OkayInput stage 2, Settings > Controllers): every connected pad, the page's state and gamepad menu navigation
+// (on by default here; saved as gamepad_nav in launcher.cfg).
+okay::PadSet g_pads;
+okaycontrollers::PageState g_ctrlPage;
+OkayUI::GamepadNavRepeat g_padNavRepeat;
+bool g_padNav = true;
 void Toast(const std::string& m, int kind = 0) {
+    g_toastPad = false;
     const std::uint32_t now = okay::platform::TicksMs32();
     if (kind < 2 && now < g_toastHoldUntil) return;   // keep an anti-cheat warning readable
     g_toastMsg = m; g_toastKind = kind;
     g_toastUntil = now + std::max<std::uint32_t>(2600, now < g_toastHoldUntil ? g_toastHoldUntil - now : 0);
+}
+// "DualSense Wireless Controller connected": an info toast with the pad picture (DrawGamepadIcon, our own drawing).
+void ControllerToast(const std::string& m) {
+    Toast(m, 0);
+    if (g_toastMsg == m) g_toastPad = true;   // (not when an anti-cheat warning holds the corner)
 }
 std::vector<std::string> g_favorites;   // favorited game paths (persisted)
 std::vector<std::string> g_recent;       // recently played, most-recent first (persisted)
@@ -3165,7 +3180,10 @@ std::string ExpandCustomEmoji(const std::string& text) {
 }
 
 // ---- GIF search (Tenor) -----------------------------------------------------------
-std::string g_tenorKey;            // persisted (tenor_key=); empty = search off
+std::string g_tenorKey;            // persisted in tenor_key.txt (okaysecret::TenorKeyFile, protected); empty = search off
+static bool g_tenorLoaded = false;          // LoadPrefs has run: only then may SavePrefs touch the key's file
+static std::string g_tenorSaved;            // the key as tenor_key.txt holds it now (saved again only when it changes)
+static fs::path TenorKeyPath() { return okaysecret::TenorKeyFile(okay::account::DefaultConfigDir(fs::path(g_exeDir))); }
 struct GifResult { std::string preview, full, desc; int w = 0, h = 0; };
 static okay::thr::Mutex* g_gifMutex = nullptr;
 static std::vector<GifResult> g_gifResults;   // (guarded)
@@ -3556,7 +3574,7 @@ static void SaveNotifyPrefs(std::ofstream& f) {
 }
 void LoadPrefs() {
     std::ifstream f(fs::path(g_exeDir) / "launcher.cfg");
-    std::string line;
+    std::string line, cfgTenor;
     while (std::getline(f, line)) {
         auto eq = line.find('=');
         if (eq == std::string::npos) continue;
@@ -3572,6 +3590,7 @@ void LoadPrefs() {
         // person turns it on again, which is saved under the new key.
         else if (k == "tray_minimize") g_minimizeToTray = (v == "1");
         else if (k == "close_to_tray") g_closeToTray = (v != "0");
+        else if (k == "gamepad_nav") g_padNav = (v != "0");   // Settings > Controllers
         else if (k == "tray_hint_shown") g_trayHintShown = (v == "1");
         else if (k == "last_startup_check") { try { g_suLastCheckEpoch = std::stoll(v); } catch (...) {} }
         else if (k == "official_auto_update") g_officialAutoUpdate = (v != "0");
@@ -3582,7 +3601,7 @@ void LoadPrefs() {
         else if (k == "crash_notice") g_crashNoticeSeen = (v == "1");
         else if (k == "link_previews") g_linkPreviews = (v != "0");
         else if (k == "voice_speed") g_voiceSpeed = std::clamp(std::atoi(v.c_str()), 0, 2);
-        else if (k == "tenor_key") g_tenorKey = v;
+        else if (k == "tenor_key") cfgTenor = v;   // older launchers kept the key here in plain text: moved out below
         else if (k == "chat_list_folded") g_chatListFolded = (v == "1");
         else if (k == "play_sort") { try { g_playSort = std::stoi(v); } catch (...) {} }
         else if (k == "online_status") { try { g_onlineStatus = std::stoi(v); } catch (...) {} }
@@ -3691,6 +3710,19 @@ void LoadPrefs() {
     if (g_themeIndex < 0 || g_themeIndex > 2) g_themeIndex = 0;
     if (g_uiScale < 0.8f) g_uiScale = 0.8f;
     if (g_uiScale > 1.6f) g_uiScale = 1.6f;
+    f.close();
+    // The Tenor key lives in its own protected file. An old plain tenor_key= line is moved there, then removed from
+    // launcher.cfg (only that line); if the file cannot be saved the line stays, so the key is not lost.
+    const bool drop = okaysecret::LoadOrMigrateSecret(TenorKeyPath(), cfgTenor, g_tenorKey);
+    g_tenorSaved = (drop || cfgTenor.empty()) ? g_tenorKey : std::string();
+    g_tenorLoaded = true;
+    if (drop) {
+        const fs::path file = fs::path(g_exeDir) / "launcher.cfg";
+        std::string text;
+        { std::ifstream in(file, std::ios::binary); text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); }
+        std::ofstream out(file, std::ios::trunc | std::ios::binary);
+        out << okaysecret::DropKeyLines(text, "tenor_key");
+    }
 }
 void SavePrefs() {
     std::ofstream f(fs::path(g_exeDir) / "launcher.cfg", std::ios::trunc);
@@ -3700,6 +3732,7 @@ void SavePrefs() {
     f << "update_on_launch=" << (g_updateOnLaunch ? 1 : 0) << "\n";
     f << "tray_minimize=" << (g_minimizeToTray ? 1 : 0) << "\nclose_to_tray=" << (g_closeToTray ? 1 : 0)
       << "\ntray_hint_shown=" << (g_trayHintShown ? 1 : 0) << "\n";
+    f << "gamepad_nav=" << (g_padNav ? 1 : 0) << "\n";
     if (g_suLastCheckEpoch > 0) f << "last_startup_check=" << g_suLastCheckEpoch << "\n";
     okayversions::WriteSettings(okayversions::GlobalSettings(), f);
     f << "official_auto_update=" << (g_officialAutoUpdate ? 1 : 0) << "\n";
@@ -3710,7 +3743,11 @@ void SavePrefs() {
     f << "crash_notice=" << (g_crashNoticeSeen ? 1 : 0) << "\n";
     f << "voice_speed=" << g_voiceSpeed << "\n";
     f << "link_previews=" << (g_linkPreviews ? 1 : 0) << "\n";
-    if (!g_tenorKey.empty()) f << "tenor_key=" << g_tenorKey << "\n";
+    if (g_tenorLoaded && g_tenorKey != g_tenorSaved) {   // the Tenor key: its own protected file (tenor_key.txt), never launcher.cfg
+        if (okaysecret::SaveSecret(TenorKeyPath(), g_tenorKey)) g_tenorSaved = g_tenorKey;
+    }
+    if (g_tenorLoaded && g_tenorKey != g_tenorSaved && !g_tenorKey.empty())
+        f << "tenor_key=" << g_tenorKey << "\n";   // only when that file could not be saved: kept as before, so it is not lost
     f << "chat_list_folded=" << (g_chatListFolded ? 1 : 0) << "\n";
     f << "play_sort=" << g_playSort << "\n";
     f << "online_status=" << g_onlineStatus << "\n";
@@ -10774,12 +10811,19 @@ static void DrawToastOverlay() {
             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
             ImGuiWindowFlags_AlwaysAutoResize)) {
-            // Status dot in the toast's kind color (info/success/error).
+            // Status dot in the toast's kind color (info/success/error); a controller toast shows a little pad instead.
             float r = ImGui::GetFontSize() * 0.24f;
             ImVec2 dp = ImGui::GetCursorScreenPos();
-            ImGui::GetWindowDrawList()->AddCircleFilled(
-                ImVec2(dp.x + r, dp.y + ImGui::GetTextLineHeight() * 0.55f), r,
-                ImGui::GetColorU32(ImVec4(tcol.x, tcol.y, tcol.z, alpha)));
+            if (g_toastPad) {
+                const float s = ImGui::GetTextLineHeight() * 1.3f;
+                DrawGamepadIcon(ImGui::GetWindowDrawList(), ImVec2(dp.x + s * 0.5f, dp.y + ImGui::GetTextLineHeight() * 0.55f), s,
+                                ImGui::GetColorU32(ImVec4(tcol.x, tcol.y, tcol.z, alpha)));
+                r = s * 0.5f;
+            } else {
+                ImGui::GetWindowDrawList()->AddCircleFilled(
+                    ImVec2(dp.x + r, dp.y + ImGui::GetTextLineHeight() * 0.55f), r,
+                    ImGui::GetColorU32(ImVec4(tcol.x, tcol.y, tcol.z, alpha)));
+            }
             ImGui::Dummy(ImVec2(r * 2.0f + 2.0f, ImGui::GetTextLineHeight()));
             ImGui::SameLine(0, 6);
             ImGui::TextUnformatted(g_toastMsg.c_str());
@@ -12370,6 +12414,16 @@ static const okayversionsui::Host& VersionsHost() {
             if (okl::notify::Post(ev).route == okl::notify::Route::TabOnly) Toast(msg, ok ? 1 : 2);   // switched off: the toast as before
         };
         h.fetchText = [](const std::string& url, std::string& out) { return FetchTextFile(url, out); };
+        h.log = [](const std::string& line) { okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", line); };
+        // "Verify files" replaced the running launcher's own file: the same restart as after a self-update (the helper waits for this
+        // process, checks the new file is this version, and puts the previous one back if it does not start).
+        h.launcherRepaired = [] {
+            const std::string v = LocalVersion();
+            SetUpVers(v, v);
+            RecordSelfUpdate(v, v, true, "");
+            g_upRelaunchNeeded = true;
+            SetState(Up_Updated);
+        };
     }
     if (builtAt == 0 || now - builtAt > 1000) {
         builtAt = now;
@@ -12377,6 +12431,8 @@ static const okayversionsui::Host& VersionsHost() {
         h.currentVersion = LocalVersion();
         h.launcherVersion = OKAY_ENGINE_VERSION;
         h.sources = VersionSources();
+        h.selfExe = SelfProgramPath();
+        { const UpState us = GetState(); h.updateBusy = us == Up_Checking || us == Up_Downloading; }
         h.editorRunning = EditorRunning();
         h.runningEditorVersion = g_editorStartedVersion;
         h.programsNote = okayupdater::MismatchSentence(h.currentVersion, okayupdater::MismatchedPrograms(h.currentVersion, InstalledProgramVersions()));
@@ -13669,6 +13725,7 @@ int main(int argc, char** argv) {
     int tab = RestoreTab(g_lastTab);   // any sidebar page up to the Browser page, never Admin
     if (const char* dt = std::getenv("OKAY_UI_DEMO_TAB")) tab = std::atoi(dt);   // dev screenshot hook
     if (launchArgs.versions) { okayversionsui::RequestPage(launchArgs.version); tab = 15; }
+    if (launchArgs.verify) okayversionsui::RequestVerify(launchArgs.version);   // --verify-files (the editor's Help > Verify Files)
     bool focusSearch = false;     // Ctrl+F jumps to the current tab's search box
     StartupUpdateBegin();   // check at start-up (default on; OKAY_UPDATE_ON_LAUNCH=0 / the Settings toggle turn it off) and show the start-up screen
     if (std::getenv("OKAY_CHAT_DEMO")) g_chatWinOpen = true;   // dev screenshot hook: open the chat
@@ -13718,6 +13775,7 @@ int main(int argc, char** argv) {
         }
         if (fx.quit) quitLauncher();
     };
+    g_pads.OpenAll();   // controllers already plugged in (Settings > Controllers; GamepadAdded / GamepadRemoved keep it current)
     std::uint64_t lastEventCounter = okay::platform::PerfCounter();   // when the last event of any kind arrived
     okay::SettledPicture settledPicture;                               // has the launcher's picture stopped changing?
     okay::StartupMark("[startup] launcher", "main loop starts");
@@ -13749,6 +13807,10 @@ int main(int argc, char** argv) {
             lastEventCounter = okay::platform::PerfCounter();   // (the idle frame rate below: any event is input)
             if (ChatHostEvent(e)) continue;   // belonged to the chat's own window
             FeedImGuiEvent(g_imguiFeed, e);
+            // Controllers come and go; a key or the mouse makes the keyboard the device prompts follow (OkayInput stage 2).
+            if (e.type == EvT::GamepadAdded) g_pads.Add(e.deviceId);
+            else if (e.type == EvT::GamepadRemoved) g_pads.Remove(e.deviceId);
+            else if (e.type == EvT::KeyDown || e.type == EvT::MouseButtonDown || e.type == EvT::MouseWheel) okay::DeviceRegistry::NoteActive(okay::DeviceKind::Keyboard);
             // Clicking the window's [X] (or Alt+F4) asks whether to exit or just
             // minimize, rather than quitting outright. (With the chat window
             // around, SDL reports the launcher's [X] as a window close, not a quit.)
@@ -13966,6 +14028,7 @@ int main(int argc, char** argv) {
                 okayversions::LauncherArgs ha;
                 if (okayversions::TakeHandoff(okayversions::HandoffFile(), (long long)std::time(nullptr), &ha)) {
                     okayversionsui::RequestPage(ha.version);
+                    if (ha.verify) okayversionsui::RequestVerify(ha.version);
                     RestoreLauncher(window);
                 }
             }
@@ -14100,6 +14163,18 @@ int main(int argc, char** argv) {
         okay::StartupMark("[startup] launcher", "first page starts");
         g_imguiFeed.NewFrame(ImGui::GetIO());
         if (OkayUI::design::Poll(ImGui::GetTime()) || s_designRevision != OkayUI::design::Revision()) DarkTheme();   // another program, or Settings, changed the design
+        {   // Controllers (OkayInput stage 2): battery, live controls and the device used last; connect / disconnect toasts;
+            // menu navigation with any controller (D-pad or left stick, A select, B back, LB / RB switch) when it is on.
+            g_pads.Watch();
+            std::string padToast;
+            while (okaycontrollers::NextToast(padToast)) ControllerToast(padToast);
+            OkayUI::SetGamepadNavEnabled(g_padNav);
+            const OkayUI::GamepadNavHeld held = okaycontrollers::HeldFromPads();
+            const OkayUI::GamepadNav nav = g_padNavRepeat.Step(held, (double)okay::platform::TicksMs() / 1000.0);
+            if (g_padNav) OkayUI::SubmitGamepadNav(nav);
+            if (held.up || held.down || held.left || held.right || held.accept || held.back || held.prevTab || held.nextTab)
+                lastEventCounter = okay::platform::PerfCounter();   // a held button keeps the full frame rate (repeats, the live test view)
+        }
         ImGui::NewFrame();
         OkayUI::PushStyleVar(OkayUI::StyleVar_FramedWidgets, 1.0f);   // Dear ImGui's layout rules for children, fields and combos (popped before Render)
         OkayUI::PushStyleVar(OkayUI::StyleVar_TextRowHeight, -1.0f);  // and its text rows: a line of text is the text's own height
@@ -17733,10 +17808,16 @@ int main(int argc, char** argv) {
                 {"Voice & Audio",        kIcoChat,    "Microphone, speakers and voice calls."},
                 {"Crash reports",        kIcoAlert,   "What went wrong when the editor closed unexpectedly."},
                 {"Experimental",         kIcoRefresh, "Switches for new parts of our own code. Each starts on; untick one to turn it off."},
+                {"Controllers",          kIcoGamepad, "Connected controllers, a live button test, and moving through menus with a controller."},
             };
-            static const int kSetOrder[] = {0, 1, 7, 8, 2, 3, 4, 10, 5, 9, 6};   // rail order (new pages sit with Chat)
+            static const int kSetOrder[] = {0, 1, 7, 8, 11, 2, 3, 4, 10, 5, 9, 6};   // rail order (new pages sit with Chat; Controllers after Voice & Audio)
             const int nCats = (int)(sizeof(kSetCats) / sizeof(kSetCats[0]));
             setCat = std::clamp(setCat, 0, nCats - 1);
+            if (const int padStep = OkayUI::GamepadTabStep(true)) {   // a controller's LB / RB: the category above / below in the rail
+                int at = 0;
+                for (int oi = 0; oi < nCats; ++oi) if (kSetOrder[oi] == setCat) at = oi;
+                setCat = kSetOrder[((at + padStep) % nCats + nCats) % nCats];
+            }
             const float availW = ImGui::GetContentRegionAvail().x;
             const float bodyH = ImGui::GetContentRegionAvail().y - PageFooterH();
             const bool iconOnly = availW < 600.0f;
@@ -17794,6 +17875,14 @@ int main(int argc, char** argv) {
                 ImGui::PopTextWrapPos();
                 ImGui::Dummy(ImVec2(0, 8));
 
+                if (setCat == 11) {   // ---- Controllers (OkayInput stage 2; shared/ControllersPageUI.hpp, also the editor's page) ----
+                    cardBegin("##sc_pads", "CONTROLLERS");
+                    if (okaycontrollers::DrawControllersPage(g_ctrlPage, &g_padNav,
+                            "D-pad or left stick: move.  A (Cross on PlayStation, B on Nintendo pads: the bottom button): select.  "
+                            "The right button: back.  LB / RB: switch category. Prompts on this page follow the device you used last."))
+                        SavePrefs();
+                    cardEnd();
+                } else
                 if (setCat == 0) {   // ---- Appearance ----
                     // The design picker and the person's options (shared/AppearanceUI.hpp, the same controls as the editor's
                     // Edit > Appearance). Changes apply at once here and in every other open program (appearance.json).

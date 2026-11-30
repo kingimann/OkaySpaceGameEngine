@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 85 headers, 550 names.
+Back to the [code index](../code_index.md). 85 headers, 549 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -77,13 +77,13 @@ Back to the [code index](../code_index.md). 85 headers, 550 names.
 ## `engine/include/okay/Core/BuildConfigExtra.hpp`
 
 - `ExtraConfig` struct, line 17
-- `IsValidEnvName` function, line 34
-- `IsBlockedEnvName` function, line 42: Variables a game may not set: they change which programs or libraries the system loads.
-- `ParseEnvList` function, line 51: Read "KEY=VALUE;KEY2=VALUE2" (what the window stores). Bad or blocked names are skipped; 'bad' (optional)
-- `NormalizeLogLevel` function, line 73: "warn" / "warning" / "info" / "trace" / "error" in any case -> the word the engine's Log::Configure reads; "" if not a level.
-- `CleanLogFileName` function, line 82: A log file name inside the save folder: no folders, no "..", at most 64 characters, else "".
-- `ApplyExtraKey` function, line 89: One key=value line of game.okayconfig. Returns true if the key is one of ours.
-- `WriteExtraConfig` function, line 112: The game.okayconfig lines for these settings: only the ones that differ from the defaults.
+- `IsValidEnvName` function, line 37
+- `IsBlockedEnvName` function, line 45: Variables a game may not set: they change which programs or libraries the system loads.
+- `ParseEnvList` function, line 54: Read "KEY=VALUE;KEY2=VALUE2" (what the window stores). Bad or blocked names are skipped; 'bad' (optional)
+- `NormalizeLogLevel` function, line 76: "warn" / "warning" / "info" / "trace" / "error" in any case -> the word the engine's Log::Configure reads; "" if not a level.
+- `CleanLogFileName` function, line 85: A log file name inside the save folder: no folders, no "..", at most 64 characters, else "".
+- `ApplyExtraKey` function, line 92: One key=value line of game.okayconfig. Returns true if the key is one of ours.
+- `WriteExtraConfig` function, line 116: The game.okayconfig lines for these settings: only the ones that differ from the defaults.
 
 ## `engine/include/okay/Core/BuildInfo.hpp`
 
@@ -225,7 +225,7 @@ Back to the [code index](../code_index.md). 85 headers, 550 names.
 ## `engine/include/okay/Core/DisplaySettings.hpp`
 
 - `QualityPreset` struct, line 11: What a quality level sets in the renderer's shared switches (declared in
-- `DisplaySettings` struct, line 36: The values the Settings screen drives: window mode, resolution, vsync and the
+- `DisplaySettings` struct, line 37: The values the Settings screen drives: window mode, resolution, vsync and the
 
 ## `engine/include/okay/Core/DrivingSettings.hpp`
 
@@ -292,10 +292,9 @@ Back to the [code index](../code_index.md). 85 headers, 550 names.
 
 ## `engine/include/okay/Core/HardwareStartup.hpp`
 
-- `Begin` function, line 21: Detect, keep and log. Then pick the profile: OKAY_QUALITY for this run (low / medium / high / auto), else the
-- `NoteRenderer` function, line 25: The renderer that started (or the software fallback): kept in hw::Current(), logged, and the pick redone (the
-- `Resolved` function, line 28: The profile resolved by the last Begin / NoteRenderer (Medium, source Auto, before Begin).
-- `ProfileText` function, line 31: "High (auto)", "Low (OKAY_QUALITY)", "Medium (saved; auto would pick High)": for the overlay and the editor.
+- `NoteRenderer` function, line 30: The renderer that started (or the software fallback): kept in hw::Current(), logged, and the pick redone (the
+- `Resolved` function, line 33: The profile resolved by the last Begin / NoteRenderer (Medium, source Auto, before Begin).
+- `ProfileText` function, line 36: "High (auto)", "Low (OKAY_QUALITY)", "Medium (saved; auto would pick High)": for the overlay and the editor.
 
 ## `engine/include/okay/Core/ImageDecode.hpp`
 

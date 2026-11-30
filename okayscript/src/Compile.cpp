@@ -21,8 +21,6 @@ struct LoopTargets {
     int tryDepth = 0;                     ///< try bodies open where it starts (a jump out leaves the ones inside)
 };
 
-const std::string kEmptyText;
-
 class Compiler {
 public:
     Chunk c;
@@ -93,10 +91,10 @@ private:
     void DeclareFromTop(const std::string& n, bool declare) {
         const int slot = SlotOf(n);
         if (declare) {
-            if (slot >= 0) Emit(Op::DefineSlot, slot, &n);
-            else Emit(Op::Define, 0, &n);
+            if (slot >= 0) Emit(Op::DefineSlot, slot, Str(n));
+            else Emit(Op::Define, 0, Str(n));
         } else {
-            c.code[Emit(slot >= 0 ? Op::StoreSlotPop : Op::StorePop, slot, &n)].b = NewCache();
+            c.code[Emit(slot >= 0 ? Op::StoreSlotPop : Op::StorePop, slot, Str(n))].b = NewCache();
         }
         Drop();
     }
@@ -112,9 +110,9 @@ private:
         return i;
     }
 
-    std::size_t Emit(Op op, int a = 0, const void* p = nullptr, Tok tok = Tok::End) {
+    std::size_t Emit(Op op, int a = 0, int k = -1, Tok tok = Tok::End) {
         Instr in;
-        in.op = op; in.a = a; in.p = p; in.tok = tok;
+        in.op = op; in.a = a; in.k = k; in.tok = tok;
         c.code.push_back(in);
         return c.code.size() - 1;
     }
@@ -136,6 +134,39 @@ private:
         return Emit(Op::JumpIfFalse);
     }
     int NewCall() { c.calls.emplace_back(); return (int)c.calls.size() - 1; }
+
+    // ---- The chunk's pools: each text, number, list and lambda once ----
+    std::unordered_map<std::string, int> strIndex;
+    int Str(const std::string& t) {
+        auto it = strIndex.find(t);
+        if (it != strIndex.end()) return it->second;
+        const int i = (int)c.strings.size();
+        c.strings.push_back(t);
+        strIndex.emplace(t, i);
+        return i;
+    }
+    int Int(std::int64_t v) {
+        for (std::size_t i = 0; i < c.ints.size(); ++i) if (c.ints[i] == v) return (int)i;
+        c.ints.push_back(v);
+        return (int)c.ints.size() - 1;
+    }
+    int KeyList(const std::vector<std::string>& names) {
+        for (std::size_t i = 0; i < c.lists.size(); ++i) if (c.lists[i] == names) return (int)i;
+        c.lists.push_back(names);
+        return (int)c.lists.size() - 1;
+    }
+    /// A lambda this code makes: compiled now (its body as a function body, its defaults as expressions).
+    int Lambda(const LambdaExpr& e) {
+        auto proto = std::make_shared<LambdaProto>();
+        proto->id = e.id;
+        proto->params = e.params;
+        proto->defaults.resize(e.defaults.size());
+        for (std::size_t i = 0; i < e.defaults.size(); ++i)
+            if (e.defaults[i]) proto->defaults[i] = CompileExpr(*e.defaults[i]);
+        proto->body = CompileFunction(e.params, e.body);
+        c.lambdas.push_back(std::move(proto));
+        return (int)c.lambdas.size() - 1;
+    }
     void PatchTo(std::size_t at, int target) { c.code[at].a = target; }
     int NewCache() { c.caches.emplace_back(); return (int)c.caches.size() - 1; }
 
@@ -199,27 +230,27 @@ private:
         if (k.k == K::Num) { c.code[Emit(Op::PushNum)].f = k.n; Push(); return; }
         if (k.k == K::Bool) { Emit(Op::PushBool, k.b ? 1 : 0); Push(); return; }
         switch (ex.kind) {
-            case ExprKind::String: Emit(Op::PushStr, 0, &static_cast<const StringExpr&>(ex).v); Push(); return;
+            case ExprKind::String: Emit(Op::PushStr, 0, Str(static_cast<const StringExpr&>(ex).v)); Push(); return;
             case ExprKind::Var: {
                 auto& e = static_cast<const VarExpr&>(ex);
-                if (e.dotted || e.thisPrefix) { Emit(Op::LoadQualified, 0, &e); Push(); return; }
+                if (e.dotted || e.thisPrefix) { Emit(Op::LoadQualified, 0, Str(e.n)); Push(); return; }
                 const int slot = SlotOf(e.n);
-                c.code[Emit(slot >= 0 ? Op::LoadSlot : Op::Load, slot, &e.n)].b = NewCache();
+                c.code[Emit(slot >= 0 ? Op::LoadSlot : Op::Load, slot, Str(e.n))].b = NewCache();
                 Push();
                 return;
             }
             case ExprKind::Assign: {
                 auto& e = static_cast<const AssignExpr&>(ex);
                 Expression(*e.value);
-                if (!e.plain) { Emit(Op::AssignQualified, 0, &e); return; }
+                if (!e.plain) { Emit(Op::AssignQualified, 0, Str(e.n)); return; }
                 const int slot = SlotOf(e.n);
-                c.code[Emit(slot >= 0 ? Op::StoreSlot : Op::Store, slot, &e.n)].b = NewCache();
+                c.code[Emit(slot >= 0 ? Op::StoreSlot : Op::Store, slot, Str(e.n))].b = NewCache();
                 return;
             }
             case ExprKind::Unary: {
                 auto& e = static_cast<const UnaryExpr&>(ex);
                 Expression(*e.e);
-                Emit(Op::Unary, 0, nullptr, e.op);
+                Emit(Op::Unary, 0, -1, e.op);
                 return;
             }
             case ExprKind::Binary: {
@@ -227,11 +258,11 @@ private:
                 Expression(*e.l);
                 const Const k = Fold(*e.r);
                 if (k.k == K::Num) {   // x op number: no push for the constant
-                    c.code[Emit(Op::BinaryK, 0, nullptr, e.op)].f = k.n;
+                    c.code[Emit(Op::BinaryK, 0, -1, e.op)].f = k.n;
                     return;
                 }
                 Expression(*e.r);
-                Emit(Op::Binary, 0, nullptr, e.op);
+                Emit(Op::Binary, 0, -1, e.op);
                 Drop();
                 return;
             }
@@ -297,7 +328,7 @@ private:
                 c.code[skip].b = 2;
                 c.code[skip].c = 0;
                 Expression(*e.index);
-                Emit(Op::IndexCompound, 0, &e);
+                Emit(Op::IndexCompound, 0, -1, e.op);
                 Drop(2);
                 PatchTo(skip, Here());
                 return;
@@ -308,7 +339,7 @@ private:
                 std::size_t skip = 0;
                 if (e.safe) skip = Emit(Op::JumpIfNullishNull);   // `v?.M(x)` skips its arguments when v is null
                 for (auto& a : e.args) Expression(*a);
-                Emit(Op::MethodCall, (int)e.args.size(), &e);
+                c.code[Emit(Op::MethodCall, (int)e.args.size(), Str(e.name))].d = e.line;
                 Drop((int)e.args.size());
                 if (e.safe) PatchTo(skip, Here());
                 return;
@@ -318,18 +349,19 @@ private:
                 bool named = false;
                 for (auto& n : e.argNames) if (!n.empty()) named = true;
                 for (auto& a : e.args) Expression(*a);
-                const std::size_t at = Emit(named ? Op::CallNamed : Op::Call, (int)e.args.size(), &e);
-                if (!named) c.code[at].b = NewCall();
+                const std::size_t at = Emit(named ? Op::CallNamed : Op::Call, (int)e.args.size(), Str(e.name));
+                c.code[at].d = e.line;
+                c.code[at].b = named ? KeyList(e.argNames) : NewCall();
                 Drop((int)e.args.size());
                 Push();
                 return;
             }
             case ExprKind::InterpString: {
                 auto& e = static_cast<const InterpStringExpr&>(ex);
-                Emit(Op::PushStr, 0, &kEmptyText);
+                Emit(Op::PushStr, 0, Str(std::string()));
                 Push();
                 for (auto& g : e.segs) {
-                    if (!g.isExpr) { Emit(Op::AppendLit, 0, &g.lit); continue; }
+                    if (!g.isExpr) { Emit(Op::AppendLit, 0, Str(g.lit)); continue; }
                     Expression(*g.expr);
                     Emit(Op::AppendText);
                     Drop();
@@ -347,12 +379,12 @@ private:
             }
             case ExprKind::NullishAssign: {
                 auto& e = static_cast<const NullishAssignExpr&>(ex);
-                Emit(Op::GetName, 0, &e.n);
+                Emit(Op::GetName, 0, Str(e.n));
                 Push();
                 const std::size_t j = Emit(Op::JumpUnlessNullishKeep);
                 Drop();
                 Expression(*e.value);
-                Emit(Op::AssignName, 0, &e.n);
+                Emit(Op::AssignName, 0, Str(e.n));
                 PatchTo(j, Here());
                 return;
             }
@@ -361,7 +393,7 @@ private:
                 Expression(*e.obj);
                 std::size_t skip = 0;
                 if (e.safe) skip = Emit(Op::JumpIfNullishNull);
-                Emit(Op::Member, 0, &e);
+                c.code[Emit(Op::Member, 0, Str(e.name))].d = e.line;
                 if (e.safe) PatchTo(skip, Here());
                 return;
             }
@@ -369,14 +401,14 @@ private:
                 auto& e = static_cast<const MemberAssignExpr&>(ex);
                 Expression(*e.obj);
                 Expression(*e.value);
-                Emit(Op::MemberSet, 0, &e);
+                c.code[Emit(Op::MemberSet, 0, Str(e.name))].d = e.line;
                 Drop();
                 return;
             }
             case ExprKind::Cast: {
                 auto& e = static_cast<const CastExpr&>(ex);
                 Expression(*e.e);
-                Emit(Op::Cast, 0, &e);
+                Emit(Op::Cast, 0, Str(e.type));
                 return;
             }
             case ExprKind::Array: {
@@ -390,16 +422,16 @@ private:
             case ExprKind::Map: {
                 auto& e = static_cast<const MapExpr&>(ex);
                 for (auto& v : e.values) Expression(*v);
-                Emit(Op::MakeMap, (int)e.values.size(), &e.keys);
+                Emit(Op::MakeMap, (int)e.values.size(), KeyList(e.keys));
                 Drop((int)e.values.size());
                 Push();
                 return;
             }
-            case ExprKind::Lambda: Emit(Op::MakeLambda, 0, &ex); Push(); return;
+            case ExprKind::Lambda: Emit(Op::MakeLambda, 0, Lambda(static_cast<const LambdaExpr&>(ex))); Push(); return;
             case ExprKind::New: {
                 auto& e = static_cast<const NewExpr&>(ex);
                 for (auto& a : e.args) Expression(*a);
-                Emit(Op::New, (int)e.args.size(), &e);
+                Emit(Op::New, (int)e.args.size(), Str(e.type));
                 Drop((int)e.args.size());
                 Push();
                 return;
@@ -409,23 +441,27 @@ private:
                 auto& e = static_cast<const EventOrCompoundExpr&>(ex);
                 if (e.rhs->kind == ExprKind::Lambda) {
                     Expression(*e.rhs);
-                    Emit(Op::Subscribe, 0, &e);
+                    c.code[Emit(Op::Subscribe, 0, Str(e.name))].c = e.remove ? 1 : 0;
                     return;
                 }
                 std::size_t taken = 0;
                 const bool byName = e.rhs->kind == ExprKind::Var;
-                if (byName) taken = Emit(Op::EventVar, 0, &e);
-                Emit(Op::CompoundCur, 0, &e);
+                if (byName) {
+                    taken = Emit(Op::EventVar, 0, Str(e.name));
+                    c.code[taken].b = Str(static_cast<const VarExpr&>(*e.rhs).n);
+                    c.code[taken].c = e.remove ? 1 : 0;
+                }
+                Emit(Op::CompoundCur, 0, Str(e.name));
                 Push();
                 Expression(*e.rhs);
-                Emit(Op::Binary, 0, nullptr, e.bin);
+                Emit(Op::Binary, 0, -1, e.bin);
                 Drop();
-                Emit(Op::CompoundStore, 0, &e);
+                Emit(Op::CompoundStore, 0, Str(e.name));
                 if (byName) PatchTo(taken, Here());
                 return;
             }
             case ExprKind::Number:   // only 123L gets here (other numbers are folded above)
-                Emit(Op::PushInt, 0, &static_cast<const NumberExpr&>(ex).iv);
+                Emit(Op::PushInt, 0, Int(static_cast<const NumberExpr&>(ex).iv));
                 Push();
                 return;
             case ExprKind::Bool: break;   // folded above
@@ -441,7 +477,7 @@ private:
             auto& a = static_cast<const AssignExpr&>(e);
             Expression(*a.value);
             const int slot = SlotOf(a.n);
-            c.code[Emit(slot >= 0 ? Op::StoreSlotPop : Op::StorePop, slot, &a.n)].b = NewCache();
+            c.code[Emit(slot >= 0 ? Op::StoreSlotPop : Op::StorePop, slot, Str(a.n))].b = NewCache();
             Drop();
             return;
         }
@@ -463,18 +499,18 @@ private:
                 auto& s = static_cast<const VarDeclStmt&>(st);
                 Emit(Op::Line, st.line);
                 if (s.kind & KStatic) {   // set once, by the first run of the source; later runs skip the initializer
-                    const std::size_t skip = Emit(Op::StaticSetJump, 0, &s.n);
+                    const std::size_t skip = Emit(Op::StaticSetJump, 0, Str(s.n));
                     StartValue(s);
-                    Emit(Op::DefineStatic, 0, &s);
+                    c.code[Emit(Op::DefineStatic, 0, Str(s.n))].b = (unsigned char)(s.kind & ~KStatic);
                     Drop();
                     PatchTo(skip, Here());
                     return;
                 }
                 StartValue(s);
                 const int slot = SlotOf(s.n);
-                if (s.kind != KAny) Emit(Op::DefineTyped, slot, &s);
-                else if (slot >= 0) Emit(Op::DefineSlot, slot, &s.n);
-                else Emit(Op::Define, 0, &s.n);
+                if (s.kind != KAny) c.code[Emit(Op::DefineTyped, slot, Str(s.n))].b = s.kind;
+                else if (slot >= 0) Emit(Op::DefineSlot, slot, Str(s.n));
+                else Emit(Op::Define, 0, Str(s.n));
                 Drop();
                 return;
             }
@@ -501,7 +537,7 @@ private:
                 Expression(*s.init);
                 for (std::size_t i = 0; i < s.names.size(); ++i) {
                     if (s.names[i].empty()) continue;
-                    Emit(Op::Unpack, (int)i, s.isMap ? &s.keys[i] : nullptr);
+                    Emit(Op::Unpack, (int)i, s.isMap ? Str(s.keys[i]) : -1);
                     Push();
                     DeclareFromTop(s.names[i], s.declare);
                 }
@@ -512,7 +548,7 @@ private:
             case StmtKind::Import: {
                 auto& s = static_cast<const ImportStmt&>(st);
                 Emit(Op::Line, st.line);
-                Emit(Op::Import, st.line, &s);
+                Emit(Op::Import, st.line, Str(s.path));
                 Push();
                 DeclareFromTop(s.alias, true);
                 return;
@@ -641,7 +677,7 @@ private:
                 OpenLoop();
                 List(s.body);
                 const int count = Here();
-                Emit(Op::LoopCount, counter, "while loop");
+                Emit(Op::LoopCount, counter, Str("while loop"));
                 Emit(Op::Jump, top);
                 EndLoop(Here(), count);
                 PatchTo(jf, Here());
@@ -656,7 +692,7 @@ private:
                 OpenLoop();
                 List(s.body);
                 const int count = Here();
-                Emit(Op::LoopCount, counter, "do-while loop");
+                Emit(Op::LoopCount, counter, Str("do-while loop"));
                 Expression(*s.cond);
                 Emit(Op::JumpIfTrue, top);
                 Drop();
@@ -671,11 +707,12 @@ private:
                 Expression(*s.iterable);
                 const int it = c.iterators++;
                 const int slot = SlotOf(s.var);
-                c.code[Emit(Op::ForEachStart, it, &s)].c = slot;
+                c.code[Emit(Op::ForEachStart, it, Str(s.var))].c = slot;
                 Drop();
                 const int top = Here();
-                const std::size_t next = Emit(Op::ForEachNext, it, &s);
+                const std::size_t next = Emit(Op::ForEachNext, it, Str(s.var));
                 c.code[next].c = slot;
+                c.code[next].d = s.pairs ? 1 : 0;
                 OpenLoop();
                 List(s.body);
                 Emit(Op::Jump, top);
@@ -696,7 +733,7 @@ private:
                 List(s.body);
                 const int step = Here();
                 if (s.step) StepExpression(*s.step);
-                Emit(Op::LoopCount, counter, "for loop");
+                Emit(Op::LoopCount, counter, Str("for loop"));
                 Emit(Op::Jump, top);
                 EndLoop(Here(), step);
                 if (s.cond) PatchTo(jf, Here());
@@ -721,6 +758,8 @@ private:
         for (std::size_t j : t.continues) PatchTo(j, cont);
     }
 };
+
+} // namespace
 
 const char* OpName(Op op) {
     switch (op) {
@@ -758,11 +797,10 @@ const char* OpName(Op op) {
         case Op::Return: return "return"; case Op::ReturnNone: return "return_none";
         case Op::EndFlow: return "end_flow"; case Op::LoopInit: return "loop_init"; case Op::LoopCount: return "loop_count";
         case Op::End: return "end";
+        case Op::Count: break;
     }
     return "?";
 }
-
-} // namespace
 
 ChunkPtr CompileBody(const StmtList& body) {
     Compiler comp;
@@ -780,49 +818,73 @@ ChunkPtr CompileExpr(const Expr& e) {
     return std::make_shared<const Chunk>(std::move(comp.c));
 }
 
+namespace {
+void CompileDecl(const FunctionDecl& fn) {
+    if (!fn.code) fn.code = CompileFunction(fn.params, fn.body);
+    if (fn.defaultCode.size() < fn.defaults.size()) fn.defaultCode.resize(fn.defaults.size());
+    for (std::size_t i = 0; i < fn.defaults.size(); ++i)
+        if (fn.defaults[i] && !fn.defaultCode[i]) fn.defaultCode[i] = CompileExpr(*fn.defaults[i]);
+}
+void CompileFields(const std::vector<FieldDef>& fields) {
+    for (const FieldDef& f : fields) if (f.init && !f.initCode) f.initCode = CompileExpr(*f.init);
+}
+} // namespace
+
+void CompileProgram(const Program& prog) {
+    if (!prog.topCode) prog.topCode = CompileBody(prog.top);
+    for (const auto& kv : prog.functions) CompileDecl(kv.second);
+    for (const auto& kv : prog.classes) {
+        const UserClass& k = kv.second;
+        CompileFields(k.fields);
+        CompileFields(k.staticFields);
+        for (const auto& m : k.methods) CompileDecl(m.second.decl);
+        for (const auto& m : k.ctors) CompileDecl(m.second.decl);
+        for (const auto& m : k.staticMethods) CompileDecl(m.second.decl);
+    }
+}
+
 std::string Disassemble(const Chunk& c) {
     std::ostringstream o;
+    auto str = [&c](int k) -> const std::string& {
+        static const std::string bad = "<bad string>";
+        return k >= 0 && k < (int)c.strings.size() ? c.strings[(std::size_t)k] : bad;
+    };
     for (std::size_t i = 0; i < c.code.size(); ++i) {
         const Instr& in = c.code[i];
         o << i << ' ' << OpName(in.op);
         switch (in.op) {
             case Op::PushNum: o << ' ' << in.f; break;
-            case Op::PushInt: o << ' ' << *static_cast<const std::int64_t*>(in.p); break;
+            case Op::PushInt:
+                if (in.k >= 0 && in.k < (int)c.ints.size()) o << ' ' << c.ints[(std::size_t)in.k];
+                break;
             case Op::PushBool: o << ' ' << (in.a ? "true" : "false"); break;
             case Op::PushStr: case Op::Load: case Op::Store: case Op::StorePop: case Op::Define: case Op::GetName:
-            case Op::AssignName: case Op::AppendLit:
-                o << ' ' << *static_cast<const std::string*>(in.p); break;
-            case Op::LoadSlot: case Op::StoreSlot: case Op::StoreSlotPop: case Op::DefineSlot:
-                o << ' ' << in.a << ' ' << *static_cast<const std::string*>(in.p); break;
-            case Op::StaticSetJump: o << ' ' << *static_cast<const std::string*>(in.p) << ' ' << in.a; break;
-            case Op::DefineTyped: o << ' ' << in.a << ' ' << static_cast<const VarDeclStmt*>(in.p)->n; break;
-            case Op::DefineStatic: o << ' ' << static_cast<const VarDeclStmt*>(in.p)->n; break;
-            case Op::LoadQualified: o << ' ' << static_cast<const VarExpr*>(in.p)->n; break;
-            case Op::AssignQualified: o << ' ' << static_cast<const AssignExpr*>(in.p)->n; break;
-            case Op::Member: o << ' ' << static_cast<const MemberExpr*>(in.p)->name; break;
-            case Op::MemberSet: o << ' ' << static_cast<const MemberAssignExpr*>(in.p)->name; break;
-            case Op::Cast: o << ' ' << static_cast<const CastExpr*>(in.p)->type; break;
-            case Op::New: o << ' ' << static_cast<const NewExpr*>(in.p)->type << '/' << in.a; break;
-            case Op::EventVar: case Op::Subscribe: case Op::CompoundCur: case Op::CompoundStore:
-                o << ' ' << static_cast<const EventOrCompoundExpr*>(in.p)->name;
-                if (in.op == Op::EventVar) o << ' ' << in.a;
-                break;
-            case Op::Binary: case Op::Unary: o << ' ' << TokName(in.tok); break;
+            case Op::AssignName: case Op::AppendLit: case Op::LoadQualified: case Op::AssignQualified: case Op::Member:
+            case Op::MemberSet: case Op::Cast: case Op::DefineStatic: case Op::Subscribe: case Op::CompoundCur:
+            case Op::CompoundStore:
+                o << ' ' << str(in.k); break;
+            case Op::LoadSlot: case Op::StoreSlot: case Op::StoreSlotPop: case Op::DefineSlot: case Op::DefineTyped:
+                o << ' ' << in.a << ' ' << str(in.k); break;
+            case Op::StaticSetJump: o << ' ' << str(in.k) << ' ' << in.a; break;
+            case Op::New: o << ' ' << str(in.k) << '/' << in.a; break;
+            case Op::EventVar: o << ' ' << str(in.k) << ' ' << in.a; break;
+            case Op::Binary: case Op::Unary: case Op::IndexCompound: o << ' ' << TokName(in.tok); break;
             case Op::BinaryK: o << ' ' << TokName(in.tok) << ' ' << in.f; break;
             case Op::CompareJump: o << ' ' << TokName(in.tok) << ' ' << in.a; break;
             case Op::CompareJumpK: o << ' ' << TokName(in.tok) << ' ' << in.f << ' ' << in.a; break;
-            case Op::Call: case Op::CallNamed: o << ' ' << static_cast<const CallExpr*>(in.p)->name << '/' << in.a; break;
-            case Op::MethodCall: o << ' ' << static_cast<const MethodCallExpr*>(in.p)->name << '/' << in.a; break;
+            case Op::Call: case Op::CallNamed: case Op::MethodCall: o << ' ' << str(in.k) << '/' << in.a; break;
             case Op::Line: case Op::Jump: case Op::JumpIfFalse: case Op::JumpIfTrue: case Op::JumpIfFalseKeep:
-            case Op::JumpIfTrueKeep: case Op::EndFlow: case Op::LoopInit: case Op::LoopCount: case Op::PushDefault:
+            case Op::JumpIfTrueKeep: case Op::EndFlow: case Op::LoopInit: case Op::PushDefault:
             case Op::JumpIfNullishNull: case Op::JumpUnlessNullishKeep: case Op::SwitchCase: case Op::TryPop:
             case Op::MakeList: case Op::MakeMap: case Op::Throw: case Op::Yield: case Op::GenYield:
                 o << ' ' << in.a; break;
+            case Op::LoopCount: o << ' ' << in.a << ' ' << str(in.k); break;
+            case Op::MakeLambda: o << ' ' << in.k; break;
             case Op::Unpack:
                 o << ' ' << in.a;
-                if (in.p) o << ' ' << *static_cast<const std::string*>(in.p);
+                if (in.k >= 0) o << ' ' << str(in.k);
                 break;
-            case Op::Import: o << ' ' << static_cast<const ImportStmt*>(in.p)->path; break;
+            case Op::Import: o << ' ' << str(in.k); break;
             case Op::TryBegin: case Op::SkipUnlessIndexable: o << ' ' << in.a << ' ' << in.b; break;
             case Op::ForEachStart: case Op::ForEachNext: o << ' ' << in.a << ' ' << in.b << ' ' << in.c; break;
             default: break;

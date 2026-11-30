@@ -110,23 +110,6 @@ public:
         flushOutDefs(tu);
         emitGlobalObjects(tu);
         if (eh_) emitEhBuiltins(tu);
-        {
-            // void __okay_deleted_copy(char *class_name) (lib/eh.c): where the checker found a copy
-            // of a class whose copy constructor is deleted inside code that may never run (a
-            // member of a class template instance, a function defined in a class), the copy stops
-            // the program with a message instead.
-            std::vector<Param> one(1);
-            one[0].type = ty(Type::Kind::Pointer);
-            one[0].type->inner = ty(Type::Kind::Char);
-            auto fn = fnTypeOf(one);
-            fn->inner = ty(Type::Kind::Void);
-            auto d = std::make_unique<Decl>();
-            d->name = "__okay_deleted_copy";
-            d->file = toks_.empty() ? FileName() : toks_[0].file;
-            d->type = std::move(fn);
-            d->function = true;
-            tu.decls.push_back(std::move(d));
-        }
         emitAsmBuiltins(tu);
         localizeAnonClasses(tu);
         tu.lambdas = std::move(lambdas_);

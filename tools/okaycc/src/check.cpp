@@ -5158,6 +5158,21 @@ private:
                                 "copy of '" + tag + "', whose copy constructor is deleted (use std::move)");
                             return bad(e.line, e.col);
                         }
+                        if (!scopes_.front().count("__okay_deleted_copy")) {
+                            // void __okay_deleted_copy(char *class_name) (lib/eh.c), declared the
+                            // first time it is needed
+                            std::vector<Param> one(1);
+                            one[0].type = ptrTo(prim(Type::Kind::Char));
+                            auto fn = prim(Type::Kind::Function);
+                            fn->inner = prim(Type::Kind::Void);
+                            fn->params = std::move(one);
+                            auto d = std::make_unique<Decl>();
+                            d->name = "__okay_deleted_copy";
+                            d->function = true;
+                            d->type = cloneType(*fn);
+                            add(d->name, std::move(fn), true, e.line, e.col);
+                            if (tu_) tu_->decls.push_back(std::move(d));
+                        }
                         auto trap = mkE(Expr::Kind::Call, *e.kids[2]);
                         trap->kids.push_back(mkName("__okay_deleted_copy", *e.kids[2]));
                         auto name = mkE(Expr::Kind::String, *e.kids[2]);

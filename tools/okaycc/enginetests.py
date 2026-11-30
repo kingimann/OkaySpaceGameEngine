@@ -32,7 +32,7 @@ import threading
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 LIBC = ['write', 'exit', 'mem', 'str', 'printf', 'extra', 'alloc', 'eh', 'm', 'stdio', 'time', 'signal', 'net', 'sys']
-INC = ['-I', 'engine/include', '-I', 'okayscript/include']
+INC = ['-I', 'engine/include', '-I', 'okayinput/include', '-I', 'okayscript/include']
 
 
 def limited(cpu, mem):

@@ -91,7 +91,9 @@ inline LivePad ReadLivePad(const platform::Gamepad& pad, const ControllerMapping
 /// Raw sticks and triggers go through that player's Input::GamepadSettings. When
 /// `keys` is non-null (player 0 only, normally) the left stick, d-pad and A also
 /// push W/A/S/D and Space, so games written against the keyboard play on a pad.
-inline void FeedPadAt(int player, platform::Gamepad* pad, std::vector<char>* keys = nullptr) {
+/// A remapping block that sends buttons or sticks to the game's keys or mouse (okay/Input/PadRemap.hpp) adds them to
+/// PadOutputs; `dt` (seconds since the last frame) scales stick-to-mouse movement.
+inline void FeedPadAt(int player, platform::Gamepad* pad, std::vector<char>* keys = nullptr, float dt = 0.0f) {
     using platform::GamepadAxis;
     using platform::GamepadButton;
     Vec2 left, right; unsigned mask = 0; float lt = 0.0f, rt = 0.0f;
@@ -130,7 +132,9 @@ inline void FeedPadAt(int player, platform::Gamepad* pad, std::vector<char>* key
         // A remapping profile block is for this controller (okay/Input/PadRemap.hpp): its button moves, inversions and
         // its own dead zones, curves and sensitivity, before Input and the actions see anything.
         PadRawFrame raw; raw.left = left; raw.right = right; raw.lt = lt; raw.rt = rt; raw.mask = mask;
-        const PadFedFrame fed = ProcessRemapped(*remap, Input::GamepadSettings(player), raw);
+        const PadEmitFrame em = ProcessWithOutputs(*remap, Input::GamepadSettings(player), raw, dt);
+        const PadFedFrame& fed = em.fed;
+        if (!em.keys.empty() || em.mouse || em.mouseMove.x != 0.0f || em.mouseMove.y != 0.0f) PadOutputs::Add(em);   // the game's own keys and mouse
         Input::FeedGamepadAt(player, fed.left, fed.mask);
         Input::FeedGamepadExtraAt(player, fed.right, fed.lt, fed.rt, true);
         mask = fed.mask;   // the keyboard stand-in keys below follow the remapped d-pad and A
@@ -229,15 +233,26 @@ public:
         for (int p : {a, b}) { if (m_pads[p]) Announce(p, false); else { PadProfiles::Disconnect(p, false); DeviceRegistry::Disconnect(p, false); } }
     }
     platform::Gamepad* Pad(int player) const { return player >= 0 && player < Input::kMaxGamepads ? m_pads[player].get() : nullptr; }
-    /// Feed every slot (empty ones as disconnected). Player 0 also drives `keys`.
+    /// Feed every slot (empty ones as disconnected). Player 0 also drives `keys`, and every pad whose remapping block
+    /// sends keys adds them to `keys` (the game's own keyboard; PadOutputs keeps the mouse part for the host).
     void Feed(std::vector<char>& keys) {
+        const std::uint64_t now = platform::TicksMs();
+        const float dt = m_lastFeedMs && now > m_lastFeedMs ? (float)(now - m_lastFeedMs) / 1000.0f : 0.0f;
+        m_lastFeedMs = now;
+        Feed(keys, dt);
+    }
+    /// The same with the frame time given (tests, replays).
+    void Feed(std::vector<char>& keys, float dt) {
         int sa = 0, sb = 0;
         if (PadProfiles::TakeSwap(sa, sb)) Swap(sa, sb);
+        PadOutputs::BeginFrame();
         for (int p = 0; p < Input::kMaxGamepads; ++p) {
             platform::Gamepad* pad = m_pads[p].get();
             if (pad) Observe(p, *pad);
-            FeedPadAt(p, pad, p == 0 ? &keys : nullptr);
+            FeedPadAt(p, pad, p == 0 ? &keys : nullptr, dt);
         }
+        const std::vector<char>& extra = PadOutputs::Keys();
+        keys.insert(keys.end(), extra.begin(), extra.end());
     }
     /// Keep the device model current (battery, live controls, the device used last, late ids) without feeding Input:
     /// for a host that shows the Controllers page outside a game (the launcher, the editor while not playing). Feed does
@@ -303,6 +318,7 @@ private:
     std::unique_ptr<platform::Gamepad> m_pads[Input::kMaxGamepads];
     PadSlotAllocator m_slots{Input::kMaxGamepads};
     bool m_full = false;
+    std::uint64_t m_lastFeedMs = 0;
 };
 
 } // namespace okay

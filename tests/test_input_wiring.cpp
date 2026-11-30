@@ -206,7 +206,8 @@ void TestMouseSideButtonsAndWheel() {
     CHECK(InputMouseButton(pf::MouseX1) == 3 && InputMouseButton(pf::MouseX2) == 4 && InputMouseButton(9) == -1);
     // The player feeds them from the platform layer.
     const std::string player = Slurp(std::string(OKAY_SOURCE_DIR) + "/player/main.cpp");
-    CHECK(Has(player, "Input::FeedMouse(s_virtualMouse, okay::InputMouseMask(mb))"));
+    CHECK(Has(player, "Input::FeedMouse(s_virtualMouse, okay::InputMouseMask(mb) | okay::PadOutputs::MouseButtons())"));   // + a remapped pad's mouse buttons (stage 5)
+    CHECK(Has(player, "okay::PadOutputs::TakeMouseMove()"));
     CHECK(Has(player, "Input::FeedMouseTap(okay::InputMouseButton(e.button))"));
     CHECK(Has(player, "Input::FeedMouseWheelX("));
     QuietInput();

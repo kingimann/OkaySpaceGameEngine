@@ -15,6 +15,7 @@
 // (SRWLOCK_INIT, CONDITION_VARIABLE_INIT), so they keep their whole state in their own 32-bit word, with futexes.
 #include "files.hpp"
 #include "handles.hpp"
+#include "text.hpp"
 #include "winrun.hpp"
 
 #include <atomic>
@@ -28,9 +29,11 @@
 #include <linux/futex.h>
 #include <signal.h>
 #include <sys/ucontext.h>
+#include <map>
 #include <mutex>
 #include <pthread.h>
 #include <sched.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
@@ -106,13 +109,29 @@ thread_local ThreadObject* tSelfRaw = nullptr;  // the same, for the signal hand
 
 DWORD WINAPI GetCurrentThreadId();
 
+// Every thread's object by thread id, for OpenThread (round 6). Threads register as they start; the main thread at
+// start (RegisterProgramMainThread, called by the loader).
+std::mutex& ThreadIdsLock() {
+    static std::mutex m;
+    return m;
+}
+std::map<DWORD, std::weak_ptr<ThreadObject>>& ThreadIds() {
+    static std::map<DWORD, std::weak_ptr<ThreadObject>> ids;
+    return ids;
+}
+void RegisterThread(const std::shared_ptr<ThreadObject>& t) {
+    std::lock_guard<std::mutex> lock(ThreadIdsLock());
+    ThreadIds()[t->tid.load()] = t;
+}
+
 std::shared_ptr<ThreadObject> SelfObject() {
     if (!tSelf) {
         tSelf = std::make_shared<ThreadObject>();
-        tSelf->tid.store(GetCurrentThreadId());
+        tSelf->tid.store(static_cast<DWORD>(syscall(SYS_gettid)));  // the TEB's ClientId (it may not be made yet)
         tSelf->thread = pthread_self();
         tSelf->ran.store(true);
         tSelfRaw = tSelf.get();
+        RegisterThread(tSelf);
     }
     return tSelf;
 }
@@ -156,6 +175,7 @@ void* ThreadMain(void* arg) {
     tSelf = keep;
     tSelfRaw = keep.get();
     keep->tid.store(static_cast<DWORD>(syscall(SYS_gettid)));
+    RegisterThread(keep);
     FutexWake(Word(&keep->tid), INT_MAX);
     for (uint32_t c; (c = keep->suspendCount.load()) > 0;) FutexWait(&keep->suspendCount, c, kInfinite);
     {   // every Windows thread starts with the documented floating-point state (see RunImage)
@@ -657,6 +677,264 @@ BOOL WINAPI ReleaseSemaphore(HANDLE h, int32_t count, int32_t* previous) {
     return 1;
 }
 
+// ---- mutexes (Microsoft's CreateMutex / OpenMutex / ReleaseMutex: a mutex is signalled while no thread owns it; the
+// owning thread may wait on it again, and must release it as many times as it acquired it; ReleaseMutex by another
+// thread fails with ERROR_NOT_OWNER). A name is shared inside this process (a second CreateMutex of the same name gives
+// a handle to the same mutex and ERROR_ALREADY_EXISTS), not between processes. An owner that ends without releasing is
+// not detected (no WAIT_ABANDONED). ----
+struct MutexObject : KernelObject {
+    long owner = 0;  // Linux thread id of the owner, 0 when free (under WaitLock)
+    int depth = 0;
+    bool Signalled() const override { return depth == 0 || owner == static_cast<long>(syscall(SYS_gettid)); }
+    void Acquire() override {
+        owner = static_cast<long>(syscall(SYS_gettid));
+        ++depth;
+    }
+};
+std::mutex& MutexNamesLock() {
+    static std::mutex m;
+    return m;
+}
+std::vector<std::pair<std::u16string, std::weak_ptr<MutexObject>>>& MutexNames() {
+    static std::vector<std::pair<std::u16string, std::weak_ptr<MutexObject>>> names;
+    return names;
+}
+std::shared_ptr<MutexObject> FindMutex(const std::u16string& name) {
+    for (auto& entry : MutexNames())
+        if (entry.first == name) return entry.second.lock();
+    return nullptr;
+}
+std::u16string WideFromAnsi(const char* s) {
+    std::u16string w;
+    if (s) w = Utf8ToUtf16(s);
+    return w;
+}
+constexpr uint32_t kErrorAlreadyExists = 183, kErrorNotOwner = 288, kErrorFileNotFound = 2;
+HANDLE WINAPI CreateMutexW(void* /*security*/, BOOL initialOwner, const char16_t* name) {
+    std::shared_ptr<MutexObject> m;
+    bool existed = false;
+    {
+        std::lock_guard<std::mutex> lock(MutexNamesLock());
+        if (name && *name) m = FindMutex(name);
+        existed = m != nullptr;
+        if (!m) {
+            m = std::make_shared<MutexObject>();
+            if (name && *name) MutexNames().push_back({std::u16string(name), m});
+        }
+    }
+    if (initialOwner && !existed) {
+        std::lock_guard<std::mutex> lock(WaitLock());
+        m->Acquire();
+    }
+    HANDLE h = NewHandle(m);
+    if (!h) { SetLastErrorValue(kErrorNotEnoughMemory); return nullptr; }
+    SetLastErrorValue(existed ? kErrorAlreadyExists : 0);
+    return h;
+}
+HANDLE WINAPI CreateMutexA(void* security, BOOL initialOwner, const char* name) {
+    const std::u16string w = WideFromAnsi(name);
+    return CreateMutexW(security, initialOwner, name ? w.c_str() : nullptr);
+}
+HANDLE WINAPI OpenMutexW(DWORD /*access*/, BOOL /*inherit*/, const char16_t* name) {
+    std::shared_ptr<MutexObject> m;
+    {
+        std::lock_guard<std::mutex> lock(MutexNamesLock());
+        if (name && *name) m = FindMutex(name);
+    }
+    if (!m) { SetLastErrorValue(kErrorFileNotFound); return nullptr; }
+    return NewHandle(m);
+}
+HANDLE WINAPI OpenMutexA(DWORD access, BOOL inherit, const char* name) {
+    const std::u16string w = WideFromAnsi(name);
+    return OpenMutexW(access, inherit, name ? w.c_str() : nullptr);
+}
+BOOL WINAPI ReleaseMutex(HANDLE h) {
+    auto m = HandleAs<MutexObject>(h);
+    if (!m) { SetLastErrorValue(kErrorInvalidHandle); return 0; }
+    {
+        std::lock_guard<std::mutex> lock(WaitLock());
+        if (m->depth == 0 || m->owner != static_cast<long>(syscall(SYS_gettid))) {
+            SetLastErrorValue(kErrorNotOwner);
+            return 0;
+        }
+        if (--m->depth == 0) m->owner = 0;
+    }
+    NotifyWaiters();
+    return 1;
+}
+
+// ---- fibers (round 6; Microsoft's ConvertThreadToFiber, CreateFiber(Ex), SwitchToFiber, DeleteFiber, IsThreadAFiber,
+// ConvertFiberToThread, and the documented TEB fields: NT_TIB.StackBase 0x08, StackLimit 0x10, FiberData 0x20, which
+// GetCurrentFiber reads; GetFiberData reads the fiber's first field, its parameter). A fiber is our own Fiber record:
+// its parameter first, then its saved stack pointer and stack. SwitchToFiber saves the System V callee-saved
+// registers on the current stack and loads the other fiber's (okwr_fiber_switch below, our own assembly); the
+// Microsoft-only callee-saved registers (rsi, rdi, xmm6-xmm15) are saved by the compiler around that call, because
+// SwitchToFiber is a Microsoft-convention function calling a System V one. A fiber whose start routine returns ends
+// its thread, as documented. ----
+struct Fiber {
+    void* parameter = nullptr;  // offset 0: GetFiberData
+    void* sp = nullptr;         // the saved stack pointer while not running
+    void* stack = nullptr;      // mmap'ed stack (null for a converted thread)
+    size_t stackSize = 0;
+    void* stackBase = nullptr, *stackLimit = nullptr;  // the TEB bounds while it runs
+    void(WINAPI* start)(void*) = nullptr;
+    bool converted = false;     // made by ConvertThreadToFiber
+};
+
+extern "C" void okwr_fiber_switch(void** saveSp, void* newSp);
+extern "C" void okwr_fiber_entry();
+extern "C" __attribute__((used)) void okwr_fiber_run(Fiber* f);
+asm(R"(
+    .text
+    .globl okwr_fiber_switch
+    .type okwr_fiber_switch, @function
+okwr_fiber_switch:
+    pushq %rbp
+    pushq %rbx
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    subq $8, %rsp
+    stmxcsr (%rsp)
+    fnstcw 4(%rsp)
+    movq %rsp, (%rdi)
+    movq %rsi, %rsp
+    ldmxcsr (%rsp)
+    fldcw 4(%rsp)
+    addq $8, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbx
+    popq %rbp
+    ret
+    .size okwr_fiber_switch, .-okwr_fiber_switch
+
+    .globl okwr_fiber_entry
+    .type okwr_fiber_entry, @function
+okwr_fiber_entry:
+    movq %r12, %rdi
+    call okwr_fiber_run
+    ud2
+    .size okwr_fiber_entry, .-okwr_fiber_entry
+)");
+
+void* TebField(int offset) {
+    void* v;
+    asm volatile("movq %%gs:(%1), %0" : "=r"(v) : "r"(static_cast<intptr_t>(offset)));
+    return v;
+}
+void SetTebField(int offset, void* v) { asm volatile("movq %0, %%gs:(%1)" : : "r"(v), "r"(static_cast<intptr_t>(offset)) : "memory"); }
+constexpr int kTebStackBase = 0x08, kTebStackLimit = 0x10, kTebFiberData = 0x20;
+thread_local bool tIsFiber = false;
+
+void* WINAPI ConvertThreadToFiberEx(void* parameter, DWORD /*flags*/) {
+    if (tIsFiber) { SetLastErrorValue(1280); return nullptr; }  // ERROR_ALREADY_FIBER
+    Fiber* f = new Fiber;
+    f->parameter = parameter;
+    f->converted = true;
+    f->stackBase = TebField(kTebStackBase);
+    f->stackLimit = TebField(kTebStackLimit);
+    SetTebField(kTebFiberData, f);
+    tIsFiber = true;
+    return f;
+}
+void* WINAPI ConvertThreadToFiber(void* parameter) { return ConvertThreadToFiberEx(parameter, 0); }
+BOOL WINAPI ConvertFiberToThread() {
+    if (!tIsFiber) { SetLastErrorValue(1281); return 0; }  // ERROR_ALREADY_THREAD
+    Fiber* f = static_cast<Fiber*>(TebField(kTebFiberData));
+    SetTebField(kTebFiberData, nullptr);
+    tIsFiber = false;
+    if (f && f->converted) delete f;
+    return 1;
+}
+BOOL WINAPI IsThreadAFiber() { return tIsFiber ? 1 : 0; }
+
+void* WINAPI CreateFiberEx(size_t /*commit*/, size_t reserve, DWORD /*flags*/, void(WINAPI* start)(void*), void* parameter) {
+    const size_t page = 4096;
+    size_t size = reserve ? reserve : (1u << 20);  // the documented default: the executable's reserve, 1 MB for ours
+    size = (size + page - 1) / page * page;
+    void* mem = mmap(nullptr, size + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (mem == MAP_FAILED) { SetLastErrorValue(kErrorNotEnoughMemory); return nullptr; }
+    mprotect(mem, page, PROT_NONE);  // a guard page below the stack
+    Fiber* f = new Fiber;
+    f->parameter = parameter;
+    f->start = start;
+    f->stack = mem;
+    f->stackSize = size + page;
+    f->stackLimit = static_cast<char*>(mem) + page;
+    f->stackBase = static_cast<char*>(mem) + size + page;
+    // The first switch "returns" into okwr_fiber_entry with r12 = the fiber; the frame matches okwr_fiber_switch's
+    // pops: control words, r15, r14, r13, r12, rbx, rbp, then the return address. The stack is 16-byte aligned at the
+    // entry's call, as System V wants.
+    uint64_t* top = reinterpret_cast<uint64_t*>(f->stackBase);
+    *--top = 0;                                             // alignment: rsp is 16-byte aligned after the
+    *--top = 0;                                             // return into okwr_fiber_entry, before its call
+    *--top = reinterpret_cast<uint64_t>(&okwr_fiber_entry);  // return address
+    *--top = 0;                                             // rbp
+    *--top = 0;                                             // rbx
+    *--top = reinterpret_cast<uint64_t>(f);                 // r12
+    *--top = 0;                                             // r13
+    *--top = 0;                                             // r14
+    *--top = 0;                                             // r15
+    uint32_t mxcsr;
+    uint16_t fpcw;
+    asm volatile("stmxcsr %0" : "=m"(mxcsr));
+    asm volatile("fnstcw %0" : "=m"(fpcw));
+    uint64_t words = mxcsr | (static_cast<uint64_t>(fpcw) << 32);
+    *--top = words;
+    f->sp = top;
+    return f;
+}
+void* WINAPI CreateFiber(size_t stackSize, void(WINAPI* start)(void*), void* parameter) {
+    return CreateFiberEx(stackSize, stackSize, 0, start, parameter);
+}
+
+void WINAPI SwitchToFiber(void* to) {
+    Fiber* next = static_cast<Fiber*>(to);
+    Fiber* cur = static_cast<Fiber*>(TebField(kTebFiberData));
+    if (!next || !cur || next == cur) return;
+    cur->stackBase = TebField(kTebStackBase);
+    cur->stackLimit = TebField(kTebStackLimit);
+    SetTebField(kTebFiberData, next);
+    SetTebField(kTebStackBase, next->stackBase);
+    SetTebField(kTebStackLimit, next->stackLimit);
+    okwr_fiber_switch(&cur->sp, next->sp);
+}
+
+void WINAPI DeleteFiber(void* fiber) {
+    Fiber* f = static_cast<Fiber*>(fiber);
+    if (!f) return;
+    if (f == TebField(kTebFiberData)) ExitThread(0);  // deleting the running fiber ends the thread, as documented
+    if (f->stack) munmap(f->stack, f->stackSize);
+    delete f;
+}
+
+extern "C" __attribute__((used)) void okwr_fiber_run(Fiber* f) {
+    f->start(f->parameter);
+    ExitThread(0);  // a fiber's start routine returned: its thread ends
+}
+
+// OpenThread: a new handle to a thread of this process by its id (ERROR_INVALID_PARAMETER for an id that names no live
+// thread, as documented). The access rights are not checked.
+HANDLE WINAPI OpenThread(DWORD /*access*/, BOOL /*inherit*/, DWORD id) {
+    std::shared_ptr<ThreadObject> t;
+    {
+        std::lock_guard<std::mutex> lock(ThreadIdsLock());
+        auto it = ThreadIds().find(id);
+        if (it != ThreadIds().end()) t = it->second.lock();
+    }
+    bool live = false;
+    if (t) {
+        std::lock_guard<std::mutex> lock(WaitLock());
+        live = !t->done;
+    }
+    if (!live) { SetLastErrorValue(kErrorInvalidParameter); return nullptr; }
+    return NewHandle(t);
+}
+
 // ---- DuplicateHandle (within this process only) and GetHandleInformation ----
 BOOL WINAPI DuplicateHandle(HANDLE sourceProcess, HANDLE source, HANDLE targetProcess, HANDLE* target, DWORD /*access*/,
                             BOOL /*inherit*/, DWORD options) {
@@ -722,6 +1000,20 @@ const Export kThreadExports[] = {
     {"kernel32.dll", "CreateSemaphoreW", reinterpret_cast<void*>(&CreateSemaphoreW)},
     {"kernel32.dll", "CreateSemaphoreA", reinterpret_cast<void*>(&CreateSemaphoreA)},
     {"kernel32.dll", "ReleaseSemaphore", reinterpret_cast<void*>(&ReleaseSemaphore)},
+    {"kernel32.dll", "CreateMutexW", reinterpret_cast<void*>(&CreateMutexW)},
+    {"kernel32.dll", "OpenThread", reinterpret_cast<void*>(&OpenThread)},
+    {"kernel32.dll", "ConvertThreadToFiber", reinterpret_cast<void*>(&ConvertThreadToFiber)},
+    {"kernel32.dll", "ConvertThreadToFiberEx", reinterpret_cast<void*>(&ConvertThreadToFiberEx)},
+    {"kernel32.dll", "ConvertFiberToThread", reinterpret_cast<void*>(&ConvertFiberToThread)},
+    {"kernel32.dll", "IsThreadAFiber", reinterpret_cast<void*>(&IsThreadAFiber)},
+    {"kernel32.dll", "CreateFiber", reinterpret_cast<void*>(&CreateFiber)},
+    {"kernel32.dll", "CreateFiberEx", reinterpret_cast<void*>(&CreateFiberEx)},
+    {"kernel32.dll", "SwitchToFiber", reinterpret_cast<void*>(&SwitchToFiber)},
+    {"kernel32.dll", "DeleteFiber", reinterpret_cast<void*>(&DeleteFiber)},
+    {"kernel32.dll", "CreateMutexA", reinterpret_cast<void*>(&CreateMutexA)},
+    {"kernel32.dll", "OpenMutexW", reinterpret_cast<void*>(&OpenMutexW)},
+    {"kernel32.dll", "OpenMutexA", reinterpret_cast<void*>(&OpenMutexA)},
+    {"kernel32.dll", "ReleaseMutex", reinterpret_cast<void*>(&ReleaseMutex)},
     {"kernel32.dll", "DuplicateHandle", reinterpret_cast<void*>(&DuplicateHandle)},
     {"kernel32.dll", "GetHandleInformation", reinterpret_cast<void*>(&GetHandleInformation)},
     {"kernel32.dll", "ExitThread", reinterpret_cast<void*>(&ExitThread)},
@@ -762,6 +1054,8 @@ const Export kThreadExports[] = {
 const RegisterExports<sizeof(kThreadExports) / sizeof(kThreadExports[0])> gThreadExports(kThreadExports);
 
 }  // namespace
+
+void RegisterProgramMainThread() { SelfObject(); }
 
 std::shared_ptr<KernelObject> EventObjectOf(void* h) { return HandleAs<EventObject>(h); }
 void SignalEventObject(const std::shared_ptr<KernelObject>& event) {

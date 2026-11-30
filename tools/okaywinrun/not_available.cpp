@@ -10,6 +10,10 @@
 //   HidD_GetProductString: FALSE with ERROR_INVALID_HANDLE; HidP_*: HIDP_STATUS_INVALID_PREPARSED_DATA (there is never a
 //     device, so never parsed data); HidP_MaxUsageListLength: 0.
 //   RegGetValueW: ERROR_FILE_NOT_FOUND (the value does not exist).
+//   (round 6) dbghelp's SymInitialize, SymFromAddr, SymGetLineFromAddr64: FALSE with ERROR_NOT_SUPPORTED (no symbol
+//     handler: a crash report then names modules and offsets only); SymSetOptions gives back the options; SymCleanup
+//     succeeds. shell32's ShellExecuteW: SE_ERR_NOASSOC (31, no program is associated: okay-winrun opens no Linux
+//     program for a document or a web address); SHCreateItemFromParsingName: E_NOTIMPL (no shell namespace).
 //
 // Written from Microsoft's documentation of each function and of the DXGI_ERROR, HIDP_STATUS, IMM_ERROR and system error
 // codes named here. Our own code.
@@ -68,6 +72,28 @@ int32_t WINAPI RegGetValueW(void*, const char16_t*, const char16_t*, uint32_t, u
     return 2;  // ERROR_FILE_NOT_FOUND
 }
 
+// ---- dbghelp and the shell (round 6) ----
+constexpr uint32_t kErrorNotSupported = 50;
+int WINAPI SymInitialize(void*, const char*, int) { SetLastErrorValue(kErrorNotSupported); return 0; }
+int WINAPI SymInitializeW(void*, const char16_t*, int) { SetLastErrorValue(kErrorNotSupported); return 0; }
+int WINAPI SymCleanup(void*) { return 1; }
+uint32_t WINAPI SymSetOptions(uint32_t options) { return options; }
+uint32_t WINAPI SymGetOptions() { return 0; }
+int WINAPI SymFromAddr(void*, uint64_t, uint64_t*, void*) { SetLastErrorValue(kErrorNotSupported); return 0; }
+int WINAPI SymGetLineFromAddr64(void*, uint64_t, uint32_t*, void*) { SetLastErrorValue(kErrorNotSupported); return 0; }
+void* WINAPI ShellExecuteW(void*, const char16_t*, const char16_t*, const char16_t*, const char16_t*, int) {
+    SetLastErrorValue(1155);  // ERROR_NO_ASSOCIATION
+    return reinterpret_cast<void*>(static_cast<uintptr_t>(31));  // SE_ERR_NOASSOC
+}
+void* WINAPI ShellExecuteA(void*, const char*, const char*, const char*, const char*, int) {
+    SetLastErrorValue(1155);
+    return reinterpret_cast<void*>(static_cast<uintptr_t>(31));
+}
+int32_t WINAPI SHCreateItemFromParsingName(const char16_t*, void*, const void*, void** out) {
+    if (out) *out = nullptr;
+    return static_cast<int32_t>(0x80004001);  // E_NOTIMPL
+}
+
 #define X(dll, name) {dll, #name, reinterpret_cast<void*>(&name)}
 const Export kAbsentExports[] = {
     X("d3d11.dll", D3D11CreateDevice), X("d3d12.dll", D3D12CreateDevice),
@@ -77,6 +103,10 @@ const Export kAbsentExports[] = {
     X("hid.dll", HidP_GetValueCaps), X("hid.dll", HidP_GetUsages), X("hid.dll", HidP_GetUsageValue),
     X("hid.dll", HidP_MaxUsageListLength),
     X("advapi32.dll", RegGetValueW),
+    X("dbghelp.dll", SymInitialize), X("dbghelp.dll", SymInitializeW), X("dbghelp.dll", SymCleanup),
+    X("dbghelp.dll", SymSetOptions), X("dbghelp.dll", SymGetOptions), X("dbghelp.dll", SymFromAddr),
+    X("dbghelp.dll", SymGetLineFromAddr64), X("shell32.dll", ShellExecuteW), X("shell32.dll", ShellExecuteA),
+    X("shell32.dll", SHCreateItemFromParsingName),
 };
 #undef X
 const RegisterExports<sizeof(kAbsentExports) / sizeof(kAbsentExports[0])> gAbsentExports(kAbsentExports);

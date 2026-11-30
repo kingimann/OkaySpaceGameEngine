@@ -14,8 +14,15 @@
 // Input::GamepadSettings value for that stick or trigger (so a block can lower the dead zone below the default); numbers
 // it does not set keep the player's.
 //
-// Remapping to keyboard keys, the mouse or other programs is not here: that is the rest of stage 5 and stage 6 (virtual
-// output), which must stay a separate, visible, opt-in stage (section 11).
+// A block can also send a button or a stick to the GAME'S OWN keyboard keys and mouse (stage 5, engine side), so a game
+// made for the keyboard plays with a pad: FeedPadAt collects them in PadOutputs, PadSet::Feed adds the keys to the keys the
+// host feeds Input with, and the host adds the mouse buttons and movement to the mouse it feeds. This is input inside our
+// own process only: nothing is sent to Windows or to other programs (no SendInput, no virtual device, no driver). Output to
+// other programs is stage 6, separate and later (section 11).
+//
+// Layers: "layer <name> hold <button>" starts a layer. While that button is held (it then does nothing else), the layer's
+// own map / swap / off / key / mouse / stick lines replace the block's for the buttons and sticks they name; the others keep
+// the block's. With several layers held, the first one in the file wins.
 //
 // The file, version 1 (".okayremap"). One statement per line, '#' starts a comment:
 //   okayremap 1                         first line
@@ -32,6 +39,14 @@
 //   curve left|right|lt|rt <exponent>               0.2..5 (1 straight, 2 finer near the centre)
 //   sensitivity left|right|lt|rt <factor>           0.1..5, applied after the curve, capped at full
 //   shape left|right radial|axial
+//   key <button> <key name>                         the button presses one of the game's keys (Input::KeyFromName names:
+//                                                   space, enter, escape, shift, f5, a, 7 ...) instead of being a button
+//   mouse <button> left|right|middle|back|forward   the button presses a mouse button instead
+//   stick-keys left|right <up> <left> <down> <right>   the stick presses four keys past half way (e.g. w a s d)
+//   stick-mouse left|right <pixels per second>      the stick moves the game's mouse (50..10000 at full push)
+//   stick-pad left|right                            in a layer: the stick is a plain stick again
+//   layer <name> hold <button>                      the lines below, up to the next layer or device line, form a layer
+//                                                   (only map, swap, off, key, mouse and the stick-* lines; at most 8)
 // Unknown statements are skipped with a warning (a newer file still loads); a known statement with a bad value is an
 // error with its line number.
 //
@@ -53,7 +68,50 @@ constexpr std::size_t kMaxEntries = 256;
 constexpr const char* kProjectRef = "Assets/input.okayremap";
 /// The player's own profile, in the save folder.
 constexpr const char* kUserFile = "input.okayremap";
+constexpr int kMaxLayers = 8;
+/// The player's profile for every game on this computer, written by the launcher's Controllers page: input.okayremap in the
+/// per-user OkaySpace folder (next to appearance.json). A game uses it when its own save folder has no input.okayremap.
+std::string SharedUserFile();
 } // namespace padremap
+
+/// What a button sends instead of a pad button: one of the game's keys or a mouse button (stage 5, engine side).
+enum class PadOutKind : unsigned char { None, Key, Mouse };
+struct PadOutput {
+    PadOutKind kind = PadOutKind::None;
+    char key = 0;      ///< Key: an Input key code (Input::KeyFromName)
+    int mouse = 0;     ///< Mouse: 0 left, 1 right, 2 middle, 3 back, 4 forward (Input::FeedMouse bits)
+    bool Any() const { return kind != PadOutKind::None; }
+    bool operator==(const PadOutput& o) const { return kind == o.kind && key == o.key && mouse == o.mouse; }
+    static PadOutput Key(char k) { PadOutput o; o.kind = PadOutKind::Key; o.key = k; return o; }
+    static PadOutput Mouse(int b) { PadOutput o; o.kind = PadOutKind::Mouse; o.mouse = b; return o; }
+};
+/// What a stick does instead of being a stick: four keys, or the mouse.
+enum class StickOutKind : unsigned char { Pad, Keys, Mouse };
+struct StickOutput {
+    StickOutKind kind = StickOutKind::Pad;
+    char keys[4] = {0, 0, 0, 0};   ///< up, left, down, right
+    float speed = 0.0f;            ///< Mouse: pixels per second at full push
+    bool operator==(const StickOutput& o) const {
+        return kind == o.kind && keys[0] == o.keys[0] && keys[1] == o.keys[1] && keys[2] == o.keys[2] && keys[3] == o.keys[3] && speed == o.speed;
+    }
+};
+/// "mouse <button> <name>" names: "left" .. "forward"; -1 when unknown.
+int MouseButtonFromName(const std::string& name);
+const char* MouseButtonName(int b);
+/// A key as one word for the file ("space", "pageup", "f5", "a"); KeyFromName reads it back to the same key.
+std::string KeyToken(char key);
+
+/// A layer of a block: the buttons and sticks it names replace the block's while its hold button is held.
+struct RemapLayer {
+    std::string name;
+    int hold = -1;                            ///< the Input::PadButton that switches to it
+    bool set[Input::PadButtonCount] = {};     ///< this layer says what the button does
+    int target[Input::PadButtonCount];        ///< as PadRemapEntry::target, where set
+    PadOutput out[Input::PadButtonCount];     ///< as PadRemapEntry::out, where set
+    bool stickSet[2] = {false, false};
+    StickOutput stick[2];
+    RemapLayer() { for (int i = 0; i < Input::PadButtonCount; ++i) target[i] = i; }
+};
 
 /// One stick's or trigger's own numbers. A has* flag says the block set it; unset ones keep the player's setting.
 struct RemapAxisShape {
@@ -75,9 +133,16 @@ struct PadRemapEntry {
     bool swapSticks = false;
     bool invert[4] = {};                      ///< lx, ly, rx, ry
     RemapAxisShape stick[2], trigger[2];      ///< left, right
+    PadOutput out[Input::PadButtonCount];     ///< a key or mouse button the button sends instead (then target is unused)
+    StickOutput stickOut[2];                  ///< left, right as the game gets them (after swap-sticks)
+    std::vector<RemapLayer> layers;
     int line = 0;                             ///< where the block starts in its file
 
     PadRemapEntry() { for (int i = 0; i < Input::PadButtonCount; ++i) target[i] = i; }
+    /// True when the block sends anything to keys or the mouse, or has layers.
+    bool HasOutputs() const;
+    /// The same device line (what it matches), ignoring the settings.
+    bool SameDevice(const PadRemapEntry& o) const;
     bool Matches(const DeviceIdentity& d) const;
     /// Id 4, Usb 3, Name 2, Type 1, Any 0.
     int Specificity() const;
@@ -102,12 +167,45 @@ struct PadRawFrame { Vec2 left, right; float lt = 0.0f, rt = 0.0f; unsigned mask
 /// What Input is fed: processed sticks and triggers, buttons with PadLT / PadRT set from the trigger threshold.
 struct PadFedFrame { Vec2 left, right; float lt = 0.0f, rt = 0.0f; unsigned mask = 0; };
 
+/// What a frame sends to the game's keyboard and mouse (stage 5, engine side), besides the pad state.
+struct PadEmitFrame {
+    PadFedFrame fed;              ///< the pad as Input gets it (buttons and sticks that went to keys or the mouse read as idle)
+    std::vector<char> keys;       ///< the game's keys held now
+    unsigned mouse = 0;           ///< mouse buttons held now (Input::FeedMouse bits)
+    Vec2 mouseMove;               ///< pixels to move the mouse this frame (+y down, as the screen)
+    int layer = 0;                ///< 0 the block itself, else 1 + the index of the layer in use
+};
+
 /// The block's button moves, stick swap and inversions (no shaping yet). A trigger used as a button counts as pressed
 /// past half; a button mapped to a trigger pulls it fully; a trigger mapped away reads 0.
 PadRawFrame RemapControls(const PadRemapEntry& e, const PadRawFrame& raw);
 /// Everything: RemapControls, then each stick and trigger through the player's settings with the block's numbers in
 /// their place, then the sensitivity. With a block that changes nothing this gives what Input::FeedGamepadRaw would.
 PadFedFrame ProcessRemapped(const PadRemapEntry& e, const Input::PadSettings& player, const PadRawFrame& raw);
+/// ProcessRemapped plus the layer in use and what goes to the game's keys and mouse. `dt` (seconds since the last frame)
+/// scales stick-to-mouse movement. A button pressed when a trigger reads past half; a stick sends a key past half way.
+PadEmitFrame ProcessWithOutputs(const PadRemapEntry& e, const Input::PadSettings& player, const PadRawFrame& raw, float dt);
+
+/// The keys and mouse the controllers send to the game this frame (filled by FeedPadAt, emptied by PadSet::Feed before it
+/// feeds the pads). Our own process only: hosts add these to what they feed Input.
+class PadOutputs {
+public:
+    static void BeginFrame();                    ///< forget last frame's keys and buttons (the movement waits to be taken)
+    static void Add(const PadEmitFrame& f);
+    static const std::vector<char>& Keys();
+    static unsigned MouseButtons();
+    static Vec2 TakeMouseMove();                 ///< the movement since the last call, then zero
+    static void Reset();
+};
+
+/// The pad's push on a free (not locked) pointer: kept on top of the system pointer until the real mouse moves, and kept
+/// inside the window. Hosts with a locked pointer add the movement to their virtual position instead.
+struct PadPointer {
+    Vec2 offset, lastSystem;
+    bool seen = false;
+    /// The position to feed Input. `w`, `h`: the area (0: no limit). With no push at all the system position comes back as it is.
+    Vec2 Apply(Vec2 system, Vec2 move, float w, float h);
+};
 
 /// The active profiles.
 class PadRemaps {

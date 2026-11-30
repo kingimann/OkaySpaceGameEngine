@@ -2,8 +2,16 @@
 // areas in both orientations, placing the screen (Fit / 100% / zoom) and mapping a mouse point to the game's touch
 // pixels and back, touch emulation with a second finger, rotation, the on-screen keyboard, the motion sensor, the
 // conditions, the multi-device layout, screenshots, settings (with the old keys), and what the Screen API reports.
+// The Simulator window's model (feature map 12.9.5): performance profiles and the frame-cap / throttle maths, touch mapping
+// in every turn and zoom (Physical size included), sensors (presets, gyro, shake), location, network timing, the app's
+// lifecycle events (Home, Lock, a call, low memory, volume), custom devices, the AVI recording file, and the engine's
+// device status queue (okay/Core/DeviceStatus.hpp) that carries the events to scripts.
 #include "test_framework.hpp"
 #include "DeviceEmulatorModel.hpp"
+#include "okay/Core/DeviceStatus.hpp"
+#include <cstdio>
+#include <fstream>
+#include <iterator>
 #include "okay/Components/UIAnchor.hpp"
 #include "okay/Components/UISafeArea.hpp"
 #include <cmath>
@@ -339,6 +347,275 @@ int main() {
         c.width = 5; c.ppi = 0; c.topPt = 1e6f;
         ClampCustomDevice(c);
         CHECK(c.width >= 64 && c.ppi >= 50 && c.topPt * c.scale <= c.height * 0.5f);
+    }
+
+
+    {   // Performance profiles: every device has memory, a refresh rate and a speed class; the cap and throttle maths.
+        for (const DeviceSpec& d : Devices()) {
+            CHECK(d.ramMB >= 2048 && d.ramMB <= 16384);
+            CHECK(d.refreshHz == 60 || d.refreshHz == 90 || d.refreshHz == 120);
+            CHECK(MemoryBudgetMB(d) == d.ramMB / 2);
+        }
+        const DeviceSpec& top = Dev("iphone-16-pro");
+        CHECK(top.ramMB == 8192 && top.refreshHz == 120 && top.tier == Tier::High);
+        CHECK(Dev("android-16x9").tier == Tier::Low && Dev("android-16x9").ramMB == 2048);
+        CHECK(ThrottleFactor(Tier::High) == 1.0f && ThrottleFactor(Tier::Mid) > 1.0f && ThrottleFactor(Tier::Low) > ThrottleFactor(Tier::Mid));
+        CHECK_NEAR(ThrottleSleepSeconds(0.010, 2.5f), 0.015, 1e-9);     // a 10 ms frame made 2.5 times as long
+        CHECK_NEAR(ThrottleSleepSeconds(0.010, 1.6f), 0.006, 1e-9);
+        CHECK(ThrottleSleepSeconds(0.010, 1.0f) == 0.0 && ThrottleSleepSeconds(-1.0, 2.0f) == 0.0);
+        CHECK_NEAR(ThrottleSleepSeconds(1.0, 2.5f), 0.1, 1e-12);          // never more than maxSleep
+        CHECK_NEAR(ThrottleSleepSeconds(1.0, 2.5f, 0.25), 0.25, 1e-12);
+        CHECK(DeviceFpsCap(top, 30, true) == 30);                         // the user's cap wins
+        CHECK(DeviceFpsCap(top, 0, true) == 120 && DeviceFpsCap(Dev("pixel-7a"), 0, true) == 90);
+        CHECK(DeviceFpsCap(top, 0, false) == 0);
+        CHECK(EffectiveFpsCap(0, 120, true, true) == 120);                // the editor runs free: the device's cap
+        CHECK(EffectiveFpsCap(60, 120, true, true) == 60);                // the editor's lower cap stays
+        CHECK(EffectiveFpsCap(144, 30, true, true) == 30);
+        CHECK(EffectiveFpsCap(144, 30, false, true) == 144 && EffectiveFpsCap(144, 30, true, false) == 144);   // only while playing on a device
+        CHECK(std::string(TierName(Tier::Low)) == "Low-end");
+    }
+    {   // Touch mapping in every turn and every zoom: the screen's corners are the game's (0, 0) and (w, h), and a point
+        // goes view -> device -> view unchanged. Physical size: the screen is as many inches wide as the real phone.
+        const Box view{40, 30, 900, 700};
+        const DeviceSpec& d = Dev("pixel-8");
+        for (int oi = 0; oi < 4; ++oi) {
+            const Orientation o = (Orientation)oi;
+            int w = 0, h = 0;
+            ScreenPixels(d, o, w, h);
+            struct Z { Zoom z; float pct; float fb; };
+            const Z zooms[] = {{Zoom::Fit, 100, 1.0f}, {Zoom::Actual, 100, 1.0f}, {Zoom::Actual, 100, 2.0f}, {Zoom::Percent, 50, 1.0f},
+                               {Zoom::Percent, PhysicalZoomPercent(d.ppi, 96.0f), 1.0f}, {Zoom::Percent, PhysicalZoomPercent(d.ppi, 192.0f), 2.0f}};
+            for (const Z& z : zooms) {
+                const Placement p = PlaceScreen(view, w, h, z.z, z.pct, z.fb, Pt{-30, 20}, FrameRoom(view));
+                const Pt tl = ViewToDevice(p, Pt{p.screen.x, p.screen.y}), br = ViewToDevice(p, Pt{p.screen.Right(), p.screen.Bottom()});
+                CHECK_NEAR(tl.x, 0.0f, 0.01f); CHECK_NEAR(tl.y, 0.0f, 0.01f);
+                CHECK_NEAR(br.x, (float)w, 0.05f); CHECK_NEAR(br.y, (float)h, 0.05f);
+                const Pt g = ViewToGame(p, Pt{p.screen.Right(), p.screen.Bottom()});
+                CHECK_NEAR(g.x, p.screen.w, 0.01f); CHECK_NEAR(g.y, p.screen.h, 0.01f);
+                const Pt m{p.screen.x + p.screen.w * 0.3f, p.screen.y + p.screen.h * 0.7f};
+                const Pt rt = DeviceToView(p, ViewToDevice(p, m));
+                CHECK_NEAR(rt.x, m.x, 0.01f); CHECK_NEAR(rt.y, m.y, 0.01f);
+                if (z.z == Zoom::Actual) CHECK_NEAR(p.scale * z.fb, 1.0f, 1e-5f);   // one device pixel per display pixel
+            }
+            // Physical: on a 96 ppi monitor the screen's width in inches equals the phone's.
+            const Placement ph = PlaceScreen(view, w, h, Zoom::Percent, PhysicalZoomPercent(d.ppi, 96.0f), 1.0f, {}, FrameRoom(view));
+            CHECK_NEAR(ph.screen.w / 96.0f, (float)w / d.ppi, 1e-3f);
+            const Placement ph2 = PlaceScreen(view, w, h, Zoom::Percent, PhysicalZoomPercent(d.ppi, 192.0f), 2.0f, {}, FrameRoom(view));
+            CHECK_NEAR(ph2.screen.w * 2.0f / 192.0f, (float)w / d.ppi, 1e-3f);   // high-DPI: the same inches
+        }
+        CHECK_NEAR(PhysicalZoomPercent(400.0f, 100.0f), 25.0f, 1e-4f);
+        CHECK(PhysicalZoomPercent(0.0f, 100.0f) == 100.0f && PhysicalZoomPercent(400.0f, 0.0f) == 100.0f);
+        CHECK_NEAR(MonitorPpiFromLength(323.5f, kCardWidthMm), 96.0f, 0.05f);   // a bank card on a 96 ppi monitor
+        CHECK(MonitorPpiFromLength(0.0f, 85.6f) == 0.0f && MonitorPpiFromLength(100.0f, 0.0f) == 0.0f);
+    }
+    {   // Sensors: the presets give the right gravity and the right auto-rotate turn; the gyro is the rate of the tilt's change;
+        // a shake wobbles the accelerometer for its length and then stops.
+        float p = 0, r = 0;
+        TiltPresetAngles(TiltPreset::FlatFaceUp, p, r);
+        Vec3f g = TiltToGravity(p, r);
+        CHECK_NEAR(g.z, -1.0f, 1e-5f); CHECK_NEAR(g.x, 0.0f, 1e-5f);
+        TiltPresetAngles(TiltPreset::Upright, p, r);
+        g = TiltToGravity(p, r);
+        CHECK_NEAR(g.y, -1.0f, 1e-5f);
+        CHECK(OrientationForGravity(g, Orientation::LandscapeLeft, false) == Orientation::Portrait);
+        TiltPresetAngles(TiltPreset::LandscapeLeft, p, r);
+        CHECK(OrientationForGravity(TiltToGravity(p, r), Orientation::Portrait, false) == Orientation::LandscapeLeft);
+        TiltPresetAngles(TiltPreset::LandscapeRight, p, r);
+        CHECK(OrientationForGravity(TiltToGravity(p, r), Orientation::Portrait, false) == Orientation::LandscapeRight);
+        TiltPresetAngles(TiltPreset::UpsideDown, p, r);
+        CHECK(OrientationForGravity(TiltToGravity(p, r), Orientation::Portrait, true) == Orientation::PortraitUpsideDown);
+        CHECK(OrientationForGravity(TiltToGravity(p, r), Orientation::Portrait, false) == Orientation::Portrait);   // a phone stays
+        TiltPresetAngles(TiltPreset::FaceDown, p, r);
+        CHECK_NEAR(TiltToGravity(p, r).z, 1.0f, 1e-5f);
+        for (int i = 0; i < kTiltPresetCount; ++i) CHECK(std::string(TiltPresetName((TiltPreset)i)).size() > 3);
+        MotionSim m;
+        MotionFrame f = m.Update(1.0, 0.0f, 0.0f);
+        CHECK(f.gyro.x == 0.0f && f.gyro.z == 0.0f);                       // the first reading has no rate yet
+        f = m.Update(1.5, 45.0f, 0.0f);
+        CHECK_NEAR(f.gyro.x, 3.14159265f / 4.0f / 0.5f, 1e-4f);             // 45 degrees in half a second
+        f = m.Update(2.0, 45.0f, 170.0f);
+        f = m.Update(2.5, 45.0f, -170.0f);                                  // the short way across 180: 20 degrees, not 340
+        CHECK_NEAR(std::fabs(f.gyro.z), 20.0f * 3.14159265f / 180.0f / 0.5f, 1e-3f);
+        f = m.Update(3.0, 45.0f, -170.0f);
+        CHECK_NEAR(f.gyro.x, 0.0f, 1e-6f); CHECK_NEAR(f.gyro.z, 0.0f, 1e-6f);   // held still
+        m.Shake(10.0, 0.8);
+        CHECK(m.Shaking(10.1) && !m.Shaking(10.9));
+        float most = 0.0f;
+        for (int i = 0; i < 16; ++i) {
+            f = m.Update(10.0 + i * 0.03, 0.0f, 0.0f);
+            CHECK(f.shaking);
+            most = std::max(most, std::fabs(f.accel.x));
+        }
+        CHECK(most > 0.8f && most <= 2.0f + 1e-4f);
+        f = m.Update(11.0, 0.0f, 0.0f);
+        CHECK(!f.shaking); CHECK_NEAR(f.accel.x, 0.0f, 1e-5f); CHECK_NEAR(f.accel.y, -1.0f, 1e-5f);
+    }
+    {   // Location.
+        CHECK(LocationPresets().size() >= 6);
+        for (const LocationPreset& l : LocationPresets()) CHECK(ValidLocation(l.latitude, l.longitude));
+        CHECK(ValidLocation(90.0, -180.0) && !ValidLocation(90.5, 0.0) && !ValidLocation(0.0, 181.0) && !ValidLocation(std::nan(""), 0.0));
+    }
+    {   // Network conditions: what each sends to the net simulator, what scripts read, and how long a transfer takes.
+        CHECK(!NetworkValues(Network::Online).enabled);
+        CHECK(NetworkValues(Network::Slow3G).latencyMs > NetworkValues(Network::Lte).latencyMs);
+        CHECK(NetworkValues(Network::Lte).latencyMs > NetworkValues(Network::Wifi).latencyMs);
+        CHECK(NetworkValues(Network::Wifi).loss == 0.0f && NetworkValues(Network::Offline).loss == 1.0f);
+        CHECK(TransferSeconds(Network::Online, 1e6) == 0.0);
+        CHECK(TransferSeconds(Network::Offline, 10) < 0.0);
+        CHECK_NEAR(TransferSeconds(Network::Slow3G, 0), 0.6, 1e-9);                         // one round trip, 2 x 300 ms
+        CHECK_NEAR(TransferSeconds(Network::Slow3G, 1024.0 * 1024.0), 0.6 + 1024.0 / 50.0, 1e-6);   // plus 1 MB at 50 KB/s
+        CHECK_NEAR(TransferSeconds(Network::Lte, 1500.0 * 1024.0), 0.07 + 1.0, 1e-6);
+        CHECK(TransferSeconds(Network::Wifi, 1e6) < TransferSeconds(Network::Lte, 1e6));
+        CHECK(TransferSeconds(Network::Slow3G, -5) == TransferSeconds(Network::Slow3G, 0));
+        CHECK(std::string(NetworkReachability(Network::Offline)) == "none");
+        CHECK(std::string(NetworkReachability(Network::Slow3G)) == "cellular" && std::string(NetworkReachability(Network::Lte)) == "cellular");
+        CHECK(std::string(NetworkReachability(Network::Wifi)) == "wifi" && std::string(NetworkReachability(Network::Online)) == "wifi");
+        CHECK(std::string(NetworkName(Network::Slow)) == "Slow 3G");   // the old name, the same condition
+        Settings n;
+        ParseSettings("network=1\n", n); CHECK(n.network == Network::Slow3G);
+        ParseSettings("network=4\n", n); CHECK(n.network == Network::Wifi);
+        ParseSettings("network=9\n", n); CHECK(n.network == Network::Wifi);   // out of range: kept
+    }
+    {   // The app's life: Home, Lock, a call, low memory and the volume, and the pause / resume events the game gets.
+        Lifecycle l;
+        std::vector<AppEvent> ev;
+        auto kinds = [&](std::initializer_list<AppEvent::Kind> k) {
+            if (ev.size() != k.size()) return false;
+            std::size_t i = 0;
+            for (AppEvent::Kind x : k) if (ev[i++].kind != x) return false;
+            return true;
+        };
+        CHECK(l.State() == AppState::Running && !l.Paused());
+        l.Home(ev);
+        CHECK(kinds({AppEvent::Kind::Button, AppEvent::Kind::Pause}) && ev[0].detail == "home" && ev[1].detail == "background");
+        CHECK(l.State() == AppState::Background && l.Paused());
+        ev.clear(); l.Home(ev);
+        CHECK(kinds({AppEvent::Kind::Button, AppEvent::Kind::Resume}) && !l.Paused());
+        ev.clear(); l.Lock(ev);
+        CHECK(kinds({AppEvent::Kind::Button, AppEvent::Kind::Pause}) && ev[1].detail == "locked" && l.State() == AppState::Locked);
+        ev.clear(); l.Lock(ev);
+        CHECK(kinds({AppEvent::Kind::Button, AppEvent::Kind::Resume}) && l.State() == AppState::Running);
+        // Locked from the home screen: waking goes back to the home screen, no Resume (still paused).
+        ev.clear(); l.Home(ev); ev.clear(); l.Lock(ev);
+        CHECK(kinds({AppEvent::Kind::Button}) && l.State() == AppState::Locked);
+        ev.clear(); l.Lock(ev);
+        CHECK(kinds({AppEvent::Kind::Button}) && l.State() == AppState::Background);
+        ev.clear(); l.Home(ev);
+        CHECK(kinds({AppEvent::Kind::Button, AppEvent::Kind::Resume}));
+        ev.clear(); l.IncomingCall(ev);
+        CHECK(kinds({AppEvent::Kind::Pause}) && ev[0].detail == "call" && l.State() == AppState::InCall);
+        ev.clear(); l.IncomingCall(ev);
+        CHECK(ev.empty());                                               // already on a call
+        ev.clear(); l.EndCall(ev);
+        CHECK(kinds({AppEvent::Kind::Resume}) && !l.Paused());
+        ev.clear(); l.EndCall(ev);
+        CHECK(ev.empty());
+        ev.clear(); l.LowMemory(ev);
+        CHECK(kinds({AppEvent::Kind::LowMemory}) && l.State() == AppState::Running);
+        const int v0 = l.VolumeLevel();
+        ev.clear(); l.Volume(+1, ev);
+        CHECK(l.VolumeLevel() == v0 + 1 && kinds({AppEvent::Kind::Button}) && ev[0].detail == "volume_up");
+        for (int i = 0; i < 40; ++i) { ev.clear(); l.Volume(-1, ev); }
+        CHECK(l.VolumeLevel() == 0 && ev[0].detail == "volume_down");
+        for (int i = 0; i < 40; ++i) { ev.clear(); l.Volume(+1, ev); }
+        CHECK(l.VolumeLevel() == Lifecycle::kVolumeSteps);
+        ev.clear(); l.Home(ev); l.Reset();
+        CHECK(l.State() == AppState::Running);
+        CHECK(std::string(AppStateName(AppState::InCall)) == "Incoming call");
+    }
+    {   // The engine's device status: the events reach scripts in order; Reset drops them and the values.
+        okay::device::Reset();
+        CHECK(okay::device::Current().batteryLevel < 0.0f && okay::device::Current().connection == "unknown");
+        okay::device::Post("on_application_pause", "true");
+        okay::device::Post("on_low_memory");
+        okay::device::Post("on_device_button", "volume_up");
+        const auto e = okay::device::TakeEvents();
+        CHECK(e.size() == 3 && e[0].name == "on_application_pause" && e[0].arg == "true" && e[1].arg.empty() && e[2].arg == "volume_up");
+        CHECK(okay::device::TakeEvents().empty());
+        for (int i = 0; i < 300; ++i) okay::device::Post("on_device_button", std::to_string(i));
+        const auto many = okay::device::TakeEvents();
+        CHECK(many.size() == 256 && many.back().arg == "299");            // nobody took them: the newest kept
+        okay::device::Current().batteryLevel = 0.5f;
+        okay::device::Post("on_low_memory");
+        okay::device::Reset();
+        CHECK(okay::device::Current().batteryLevel < 0.0f && okay::device::TakeEvents().empty());
+    }
+    {   // Custom devices: several, saved in the project's file, with their memory, refresh and speed class.
+        Settings s;
+        s.custom.name = "First";
+        DeviceSpec two = DefaultCustomDevice(); two.id = CustomDeviceId(1); two.name = "Second"; two.width = 1000; two.ramMB = 3072; two.tier = Tier::Low;
+        DeviceSpec three = DefaultCustomDevice(); three.id = CustomDeviceId(2); three.name = "Third"; three.refreshHz = 90; three.upsideDown = true;
+        s.moreCustom = {two, three};
+        s.device = "custom3";
+        s.locationOn = true; s.latitude = -33.8688; s.longitude = 151.2093; s.language = "fr"; s.charging = true;
+        s.matchRefresh = true; s.throttle = true; s.fingerIsMouse = false; s.monitorPpi = 110.0f; s.sidePanel = false; s.zoom = Zoom::Physical;
+        Settings r;
+        ParseSettings(WriteSettings(s), r);
+        CHECK(r.moreCustom.size() == 2);
+        CHECK(FindDevice("custom2", r) && FindDevice("custom2", r)->name == "Second" && FindDevice("custom2", r)->width == 1000);
+        CHECK(FindDevice("custom2", r)->ramMB == 3072 && FindDevice("custom2", r)->tier == Tier::Low);
+        CHECK(FindDevice("custom3", r) && FindDevice("custom3", r)->refreshHz == 90 && FindDevice("custom3", r)->upsideDown);
+        CHECK(FindDevice("custom", r) == &r.custom && r.custom.name == "First");
+        CHECK(FindDevice("pixel-8", r) == FindDevice("pixel-8") && !FindDevice("custom4", r) && !FindDevice("", r));
+        CHECK(r.device == "custom3" && r.locationOn && std::fabs(r.latitude + 33.8688) < 1e-5 && std::fabs(r.longitude - 151.2093) < 1e-5);
+        CHECK(r.language == "fr" && r.charging && r.matchRefresh && r.throttle && !r.fingerIsMouse && !r.sidePanel && r.zoom == Zoom::Physical);
+        CHECK_NEAR(r.monitorPpi, 110.0f, 1e-4f);
+        CHECK(CustomDeviceId(0) == "custom" && CustomDeviceId(3) == "custom4");
+        DeviceSpec bad = DefaultCustomDevice();
+        bad.id = "bogus"; bad.ramMB = 5; bad.refreshHz = 1000;
+        ClampCustomDevice(bad);
+        CHECK(bad.id == "custom" && bad.ramMB == 256 && bad.refreshHz == 240);
+        DeviceSpec keep = DefaultCustomDevice(); keep.id = "custom5";
+        ClampCustomDevice(keep);
+        CHECK(keep.id == "custom5");
+        Settings junk;
+        ParseSettings("custom99_name=x\ncustom2_width=700\nlatitude=500\nlongitude=-74\nmonitor_ppi=0\n", junk);
+        CHECK(junk.moreCustom.size() == 1 && junk.moreCustom[0].id == "custom2" && junk.moreCustom[0].width == 700);
+        CHECK(std::fabs(junk.latitude - 51.5074) < 1e-6 && std::fabs(junk.longitude + 74.0) < 1e-9 && junk.monitorPpi == 0.0f);
+    }
+    {   // Screen recording: an AVI file with the frame count and sizes filled in, frames bottom row first in blue-green-red.
+        int w = 0, h = 0;
+        RecordSize(1206, 2622, 1280, w, h);
+        CHECK(h <= 1280 && w % 2 == 0 && h % 2 == 0 && std::fabs((float)w / h - 1206.0f / 2622.0f) < 0.01f);
+        RecordSize(300, 200, 1280, w, h);
+        CHECK(w == 300 && h == 200);                                       // never scaled up
+        RecordSize(301, 201, 1280, w, h);
+        CHECK(w == 300 && h == 200);                                       // even sides
+        std::vector<std::uint8_t> src(4 * 4 * 4);
+        for (int i = 0; i < 16; ++i) { src[i * 4] = (std::uint8_t)(i * 10); src[i * 4 + 3] = 255; }
+        const auto half = ResizeRgbaNearest(src, 4, 4, 2, 2);
+        CHECK(half.size() == 16 && ResizeRgbaNearest(src, 4, 4, 4, 4) == src && ResizeRgbaNearest(src, 0, 4, 2, 2).empty());
+        CHECK(RecordingName("iPhone 16 Pro", 2026, 11, 30, 10, 15, 0) == "iPhone_16_Pro_20261130_101500.avi");
+        const std::string path = "test_device_emulator_rec.avi";
+        AviWriter a;
+        CHECK(!a.Open(path, 0, 2, 15));
+        CHECK(a.Open(path, 3, 2, 15));
+        std::vector<std::uint8_t> fr(3 * 2 * 4, 0);
+        fr[0] = 10; fr[1] = 20; fr[2] = 30;                 // top-left pixel (red 10, green 20, blue 30)
+        fr[(1 * 3 + 2) * 4 + 0] = 200;                      // bottom-right pixel's red
+        CHECK(a.AddFrame(fr.data()) && a.AddFrame(fr.data()) && a.Frames() == 2);
+        CHECK(a.Close() && !a.IsOpen());
+        std::ifstream in(path, std::ios::binary);
+        const std::string b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        auto u32 = [&](std::size_t at) { return at + 4 <= b.size() ? (std::uint32_t)(unsigned char)b[at] | ((std::uint32_t)(unsigned char)b[at + 1] << 8) |
+                                                                     ((std::uint32_t)(unsigned char)b[at + 2] << 16) | ((std::uint32_t)(unsigned char)b[at + 3] << 24) : 0u; };
+        CHECK(b.compare(0, 4, "RIFF") == 0 && b.compare(8, 4, "AVI ") == 0 && b.compare(20, 4, "hdrl") == 0 && b.compare(24, 4, "avih") == 0);
+        CHECK(u32(4) == b.size() - 8);
+        CHECK(u32(32) == 1000000u / 15u && u32(48) == 2 && u32(56) == 1 && u32(64) == 3 && u32(68) == 2);
+        CHECK(b.compare(108, 4, "vids") == 0 && u32(132) == 15 && u32(140) == 2);
+        const std::size_t movi = b.find("movi");
+        CHECK(movi != std::string::npos && b.compare(movi + 4, 4, "00db") == 0);
+        const std::uint32_t row = 12;                        // 3 pixels x 3 bytes = 9, padded to 4
+        CHECK(u32(movi + 8) == row * 2);
+        const std::size_t px = movi + 12;                    // the bottom row first
+        CHECK((unsigned char)b[px + 2 * 3 + 2] == 200);      // bottom-right: red is the third byte
+        CHECK((unsigned char)b[px + row] == 30 && (unsigned char)b[px + row + 1] == 20 && (unsigned char)b[px + row + 2] == 10);   // top-left as B, G, R
+        CHECK(u32(movi - 4) == (std::uint32_t)(b.find("idx1") - movi));   // the movi list's size
+        const std::size_t idx = b.find("idx1");
+        CHECK(idx != std::string::npos && u32(idx + 4) == 32 && b.compare(idx + 8, 4, "00db") == 0 && u32(idx + 16) == 4);
+        CHECK(u32(idx + 32) == 4 + 8 + row * 2);              // the second frame's offset from "movi"
+        std::remove(path.c_str());
     }
 
     TEST_MAIN_RESULT();

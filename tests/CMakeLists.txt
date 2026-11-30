@@ -4460,8 +4460,10 @@ target_include_directories(test_editor_layout PRIVATE ${CMAKE_SOURCE_DIR}/editor
 add_test(NAME editor_layout COMMAND test_editor_layout)
 # The Game view's device emulator model (editor/DeviceEmulatorModel.hpp, no UI library): the device table and safe areas in all four
 # orientations, screen placement and mouse-to-touch mapping, touch emulation with a second finger, rotation, the on-screen keyboard,
-# the motion sensor, conditions, multi-device layout, screenshots, settings with the old keys, and the Screen API values.
-add_executable(test_device_emulator test_device_emulator.cpp ${CMAKE_SOURCE_DIR}/editor/DeviceEmulatorModel.cpp)
+# the motion sensor, conditions, multi-device layout, screenshots, settings with the old keys, and the Screen API values; and the
+# Simulator window's model: performance caps and throttle, touch in every turn and zoom, sensors, location, network timing, the
+# app lifecycle events, custom devices, the AVI recording file, and the engine's device status queue (okay/Core/DeviceStatus.hpp).
+add_executable(test_device_emulator test_device_emulator.cpp ${CMAKE_SOURCE_DIR}/editor/DeviceEmulatorModel.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/DeviceStatus.cpp)
 target_include_directories(test_device_emulator PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
 target_compile_features(test_device_emulator PRIVATE cxx_std_17)
 add_test(NAME device_emulator COMMAND test_device_emulator)

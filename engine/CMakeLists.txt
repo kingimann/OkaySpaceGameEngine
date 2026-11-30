@@ -179,6 +179,7 @@ add_library(okay_engine
     src/Scene/SceneSerializerParse.cpp
     src/Scene/ComponentSerializer.cpp
     src/Scene/SceneLocalization.cpp
+    src/Scene/SceneDeviceEvents.cpp   # the device simulator's app events to scripts (okay/Scene/SceneDeviceEvents.hpp)
     src/Components/Camera.cpp
     src/Components/WorldStreamer.cpp
     src/Components/LookAtIK.cpp
@@ -921,6 +922,7 @@ target_sources(okay_engine PRIVATE
     src/Core/FrameRecord.cpp
     src/Core/FrameStats.cpp
     src/Core/Memory.cpp
+    src/Core/DeviceStatus.cpp      # battery, connection, location, language, app pause (okay/Core/DeviceStatus.hpp)
     src/Core/FrameOverlay.cpp
     src/Core/HardwareStartup.cpp   # okay::hw start-up step (docs/engine/hardware_detection.md)
     src/Core/TimeSnapshot.cpp

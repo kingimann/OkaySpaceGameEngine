@@ -1,11 +1,17 @@
 #pragma once
-// The Game view's device emulator (feature map 12.9.4), the Dear ImGui part: the toolbar controls, the device frame drawn
-// by our own vector code, the status bar, the on-screen keyboard, touch points, the rotate animation, screenshots and
-// what the frame loop feeds the game (touches, keys, the motion sensor, the Screen API, the conditions). The maths and
-// the device table are in DeviceEmulatorModel.hpp (tested without a UI library). editor/main.cpp only calls these.
+// The device simulator (feature map 12.9.4 and 12.9.5), the UI part: the Game view's Device controls, the Simulator window's
+// toolbar and its sensors and environment panel, the on-screen keyboard, touch points, the rotate animation, the app
+// screens (home, lock, call), screenshots and screen recording, and what the frame loop feeds the game (touches, keys,
+// the motion sensors, the Screen API, the device status, app events, the conditions). Drawn with OkayUI through the
+// editor's Dear-ImGui-named API (okayui/probe/imgui.h); the device pictures are in DeviceFrameDraw.hpp, the maths and the
+// device table in DeviceEmulatorModel.hpp (tested without a UI). editor/main.cpp only calls these.
 #include "imgui.h"
 #include "DeviceEmulatorModel.hpp"
+#include <cstdint>
 #include <string>
+#include <vector>
+
+namespace okay { class Scene; }
 
 namespace oked {
 
@@ -63,10 +69,39 @@ int DevEmuTakeBackspaces();
 bool DevEmuTakeEnter();
 bool DevEmuTakeBack();
 /// Once a frame, after the Game view: the Screen API (size, dpi, orientation, safe area, keyboard, theme), the motion
-/// sensor, auto-rotate, the network condition, "this is a touch screen"; and their desktop values back when it is off.
-void DevEmuPublish(bool playing);
-/// The frame cap to sleep to: the device's slow-device cap while playing on it, when lower than the editor's.
+/// sensors, auto-rotate, the device status (battery, connection, location, language, volume), the app's pause, the
+/// network condition, "this is a touch screen"; and their desktop values back when it is off. While playing, the app
+/// events (pause / resume, low memory, buttons) go to `scene`'s scripts.
+void DevEmuPublish(bool playing, okay::Scene* scene);
+/// The frame cap to sleep to: the device's cap while playing on it (its own setting, or its screen's refresh rate),
+/// when lower than the editor's.
 int DevEmuFpsCap(int editorCap, bool playing);
+/// The low-end throttle: extra seconds to sleep after a frame whose work took `workSeconds` (0 when off). An
+/// approximation of a slower device, not its real speed.
+double DevEmuThrottleSleep(double workSeconds, bool playing);
+/// True while the device turns the desktop mouse into a finger: the wheel and the right / middle buttons stay out of the game.
+bool DevEmuTouchOnly();
+/// Screen recording: true when a frame is due now, with the device screen's rectangle in the main window's pixels;
+/// then hand the cut-out picture to DevEmuRecordFrame.
+bool DevEmuRecordDue(int& x, int& y, int& w, int& h);
+void DevEmuRecordFrame(const std::vector<std::uint8_t>& rgba, int w, int h);
+
+// ---- the Simulator window (View > Simulator) ----
+/// The window is open (saved with the editor settings: "devsimwindow").
+bool& DevEmuSimulatorShown();
+/// Open it (a device is picked when none is).
+void DevEmuOpenSimulator();
+/// True while the Simulator window was drawn last frame with a device: it shows the game, the Game view a note.
+bool DevEmuSimulatorHostsGame();
+/// The window's toolbar: device, rotate left / right, Home, Lock, volume, screenshot, record, zoom, the side panel.
+void DevEmuSimulatorToolbar(bool playing);
+/// Width of the sensors and environment panel on the window's right (0 when hidden), and the panel itself.
+float DevEmuSidePanelWidth(float windowWidth);
+void DevEmuSimulatorSidePanel(bool playing);
+/// Call once a frame from the window's body, so DevEmuSimulatorHostsGame knows it is shown.
+void DevEmuMarkSimulatorDrawn();
+/// The app screens over the game (home, lock, call) and the volume pop-up, with their clicks. After DevEmuDrawOverlay.
+void DevEmuDrawAppLayer(ImDrawList* dl, bool hovered);
 /// A screenshot asked for: its file and the device screen's rectangle in the main window's pixels. False: none due.
 bool DevEmuTakeShot(std::string& path, int& x, int& y, int& w, int& h);
 

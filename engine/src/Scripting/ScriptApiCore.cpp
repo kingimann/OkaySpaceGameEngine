@@ -8,6 +8,7 @@
 #include "okay/Components/UIAnchor.hpp"     // UICanvas: the Screen facts
 #include "okay/Components/UISafeArea.hpp"   // UISafeInsets
 #include "okay/Core/LiveUpdates.hpp"
+#include "okay/Core/DeviceStatus.hpp"   // Device.*, Location.*, Input.gyroRate
 #include "okay/Core/Log.hpp"
 #include "okay/Core/SaveGame.hpp"
 #include "okay/Core/Time.hpp"
@@ -264,6 +265,32 @@ void RegisterCoreScriptApis(std::vector<ScriptApiEntry>& out) {
             const Vec2 xy = Input::AccelerationXY();
             return V(Vec3{xy.x, xy.y, Input::AccelerationZ()});
         }, "Gravity as the device feels it, in g (upright: 0, -1, 0; flat face up: 0, 0, -1; no sensor: 0, 0, 0)."));
+    add(Prop("device_gyro", "Input", "gyroRate", T::Vector3, [](GameObject*, Args&) {
+            const float* g = device::Current().gyro;
+            return V(Vec3{g[0], g[1], g[2]});
+        }, "How fast the device is turning, radians a second about its x (across the screen), y (up) and z (out of the screen) axes; 0 with no gyroscope."));
+    // ---- Device: battery, connection, language, volume, app pause (okay/Core/DeviceStatus.hpp; the editor's device simulator feeds it) ----
+    add(Prop("battery_level", "Device", "batteryLevel", T::Float, [](GameObject*, Args&) { return V(device::Current().batteryLevel); },
+        "Battery charge 0..1, or -1 when unknown (a desktop)."));
+    add(Prop("battery_charging", "Device", "batteryCharging", T::Bool, [](GameObject*, Args&) { return V(device::Current().charging); },
+        "True while the device is plugged in and charging."));
+    add(Prop("network_reachability", "Device", "networkReachability", T::String, [](GameObject*, Args&) { return V(device::Current().connection); },
+        "The connection: \"none\", \"cellular\", \"wifi\" or \"unknown\"."));
+    add(Prop("system_language", "Device", "systemLanguage", T::String, [](GameObject*, Args&) { return V(device::Current().systemLanguage); },
+        "The device's language code (\"en\", \"fr\", \"pt-BR\"), or \"\" when unknown."));
+    add(Prop("device_volume", "Device", "volume", T::Float, [](GameObject*, Args&) { return V(device::Current().volume); },
+        "The device's volume 0..1, or -1 when unknown. The volume buttons also call on_device_button(\"volume_up\" / \"volume_down\")."));
+    add(Prop("app_paused", "Device", "appPaused", T::Bool, [](GameObject*, Args&) { return V(device::Current().appPaused); },
+        "True while the app is in the background, the screen is locked or a call is on (on_application_pause(true) ran)."));
+    // ---- Location ----
+    add(Prop("location_enabled", "Location", "enabled", T::Bool, [](GameObject*, Args&) { return V(device::Current().locationOn); },
+        "True when the location service is on and has a position."));
+    add(Prop("location_latitude", "Location", "latitude", T::Float, [](GameObject*, Args&) { return V((float)device::Current().latitude); },
+        "Latitude in degrees (north positive); 0 when there is no position."));
+    add(Prop("location_longitude", "Location", "longitude", T::Float, [](GameObject*, Args&) { return V((float)device::Current().longitude); },
+        "Longitude in degrees (east positive); 0 when there is no position."));
+    add(Prop("location_accuracy", "Location", "accuracy", T::Float, [](GameObject*, Args&) { return V(device::Current().locationAccuracyM); },
+        "How far off the position may be, in metres."));
     // ---- Live Updates (okay/Core/LiveUpdates.hpp): the exported game fills the hooks; elsewhere they answer "off" ----
     {
         using liveupdates::Current;

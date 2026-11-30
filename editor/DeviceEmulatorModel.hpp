@@ -3,7 +3,10 @@
 // safe-area geometry per orientation, placing the screen in the view (Fit / 100% / zoom), the mouse-as-finger touch
 // emulation (a second finger for pinch, rotate and two-finger pan), the on-screen keyboard, the motion sensor, the
 // rotate animation, the slow-device and network conditions, the multi-device layout, screenshot names and the
-// per-project settings file. Drawn by editor/DeviceEmulator.cpp (Dear ImGui); tested by tests/test_device_emulator.cpp.
+// per-project settings file, and the Simulator window's parts (feature map 12.9.5): performance profiles, sensors (tilt,
+// gyro, shake), location presets, the app lifecycle (Home, Lock, a call, low memory), hardware buttons, network
+// conditions with timing, physical-size zoom and the screen recording file. Drawn by editor/DeviceEmulator.cpp and
+// editor/DeviceFrameDraw.cpp (OkayUI, through the editor's Dear-ImGui-named API); tested by tests/test_device_emulator.cpp.
 //
 // Written for this engine from public device spec sheets (screen pixels, pixel density) and the platforms' public
 // layout documentation (iOS safe-area insets in points, Android status / navigation bar heights in dp); every number in
@@ -33,6 +36,8 @@ enum class Cutout : unsigned char { None, Notch, Island, PunchHole, HomeButton }
 enum class Nav : unsigned char { Gesture, ThreeButton, HomeButton };
 /// The device's turn. LandscapeLeft: turned a quarter counter-clockwise, its top edge (the camera) on the left.
 enum class Orientation : unsigned char { Portrait, LandscapeLeft, PortraitUpsideDown, LandscapeRight };
+/// How fast a device is, roughly: a recent flagship, a mid-range phone, a budget or old one.
+enum class Tier : unsigned char { High, Mid, Low };
 
 /// One device. Pixel sizes are the portrait screen. Lengths in `pt` are the platform's own units (iOS points, Android
 /// dp): pixels = pt * scale.
@@ -54,6 +59,9 @@ struct DeviceSpec {
     bool bothSides = false;            // landscape: the camera side's inset on both sides (iOS keeps the layout symmetric)
     Nav nav = Nav::Gesture;
     bool upsideDown = false;           // the system turns to portrait upside down (tablets)
+    int ramMB = 4096;                  // the device's memory (the makers' published figure, rounded)
+    int refreshHz = 60;                // the screen's top refresh rate
+    Tier tier = Tier::Mid;             // our own rough speed class (not a benchmark)
 };
 
 /// The built-in devices. The first 24 are in the order of the old list (okay_settings.txt "gamedevice2" 1..24).
@@ -68,8 +76,12 @@ int LegacyDeviceIndex(const std::string& id);
 std::string LegacyShortListId(int value);
 /// A custom device to start editing from (a 1080 x 2400 punch-hole phone).
 DeviceSpec DefaultCustomDevice();
-/// Keep a custom device sane: pixel sizes 64..8192, density 50..1000, scale 0.5..5, insets 0..half the screen.
+/// Keep a custom device sane: pixel sizes 64..8192, density 50..1000, scale 0.5..5, insets 0..half the screen, memory
+/// 256..65536 MB, refresh 24..240 Hz. Its id stays "custom" or "customN" (N 2..kMaxCustomDevices); anything else becomes "custom".
 void ClampCustomDevice(DeviceSpec& d);
+/// The id of the n-th custom device (0: "custom", 1: "custom2", ...).
+std::string CustomDeviceId(int n);
+constexpr int kMaxCustomDevices = 8;
 
 const char* PlatformName(Platform p);
 const char* FormName(Form f);
@@ -96,7 +108,8 @@ CutoutShape CutoutPx(const DeviceSpec& d, Orientation o);
 
 // ---- placing the screen in the view -------------------------------------------------------------------------------
 /// Fit: as large as fits (with room for the frame). Actual: one device pixel per display pixel. Percent: that zoom of Actual.
-enum class Zoom : unsigned char { Fit, Actual, Percent };
+/// Physical: the real phone's size on this monitor (the monitor's pixels per inch against the device's).
+enum class Zoom : unsigned char { Fit, Actual, Percent, Physical };
 struct Placement {
     Box screen;           // the device screen in view units (Dear ImGui's logical pixels)
     float scale = 1.0f;   // view units per device pixel
@@ -104,6 +117,13 @@ struct Placement {
 /// `framebufferScale`: display pixels per view unit (2 on a high-DPI display), so Actual is truly 1:1 on the display.
 /// `pan` moves a zoomed screen that is larger than the view (view units). `frameRoom` is kept free around a Fit screen.
 Placement PlaceScreen(Box view, int screenW, int screenH, Zoom zoom, float percent, float framebufferScale, Pt pan, float frameRoom);
+/// The zoom (percent of Actual) that shows the device at its real size on a monitor of `monitorPpi` display pixels per
+/// inch: 100 * monitorPpi / devicePpi. Pass the result as Zoom::Percent.
+float PhysicalZoomPercent(float devicePpi, float monitorPpi);
+/// A monitor's pixels per inch from a measured length: `pixels` display pixels cover `millimetres` of the real screen
+/// (the calibration card: a bank card is 85.6 mm wide). 0 when either is not positive.
+float MonitorPpiFromLength(float pixels, float millimetres);
+constexpr float kCardWidthMm = 85.6f;   // ISO/IEC 7810 ID-1 card width
 /// The room Fit keeps around the screen for the frame: 6% of the view's short side plus 10 units.
 float FrameRoom(Box view);
 /// A point in the view to the game's own pixels (Input::MousePosition, touches, UI): measured from the screen's corner.
@@ -191,13 +211,126 @@ private:
 };
 
 // ---- conditions ---------------------------------------------------------------------------------------------------------
-enum class Network : unsigned char { Online, Slow, Offline };
-struct NetValues { bool enabled = false; float latencyMs = 0.0f, jitterMs = 0.0f, loss = 0.0f; };
-/// What the network simulator (okay::net::Simulator) gets for each condition. Online: nothing changed.
+/// Online: the desktop's own network, unchanged. The numbers for the others are our own rough figures for a typical
+/// connection of that kind (not a measurement of any carrier). Slow is the old name of Slow3G (saved as 1).
+enum class Network : unsigned char { Online, Slow3G, Offline, Lte, Wifi, Slow = Slow3G };
+constexpr int kNetworkCount = 5;
+struct NetValues { bool enabled = false; float latencyMs = 0.0f, jitterMs = 0.0f, loss = 0.0f, bandwidthKBps = 0.0f; };
+/// What the network simulator (okay::net::Simulator) gets for each condition (latency one way). Online: nothing changed.
 NetValues NetworkValues(Network n);
 const char* NetworkName(Network n);
+/// What a script reads as the connection: "none" (Offline), "cellular" (Slow 3G, LTE) or "wifi" (WiFi, Online).
+const char* NetworkReachability(Network n);
+/// How long a request of `bytes` takes on the condition: one round trip (twice the one-way latency) plus the bytes at
+/// its bandwidth. 0 for Online (not simulated); a negative number for Offline (it never arrives).
+double TransferSeconds(Network n, double bytes);
 /// The frame cap the editor sleeps to: the device's cap while it plays on an emulated device, when it is lower.
 int EffectiveFpsCap(int editorCap, int deviceCap, bool playing, bool emulating);
+
+// ---- performance profile (an approximation: the editor's PC is not the phone) -------------------------------------------
+const char* TierName(Tier t);
+/// How much longer a frame takes on the tier than on the PC, as a rough stand-in: High 1, Mid 1.6, Low 2.5.
+float ThrottleFactor(Tier t);
+/// The extra sleep that makes a frame whose own work took `workSeconds` look `factor` times as slow: work * (factor - 1),
+/// never negative and at most `maxSleep`.
+double ThrottleSleepSeconds(double workSeconds, float factor, double maxSleep = 0.1);
+/// The frame cap for the device: `userCap` when set (> 0); else its screen's refresh rate when `matchRefresh`; else 0.
+int DeviceFpsCap(const DeviceSpec& d, int userCap, bool matchRefresh);
+/// Roughly how much memory one app may use before the system closes it: half of the device's memory (an
+/// approximation; the real limit depends on the system and what else runs).
+int MemoryBudgetMB(const DeviceSpec& d);
+
+// ---- sensors -----------------------------------------------------------------------------------------------------------
+enum class TiltPreset : unsigned char { Upright, FlatFaceUp, LandscapeLeft, LandscapeRight, UpsideDown, FaceDown };
+constexpr int kTiltPresetCount = 6;
+const char* TiltPresetName(TiltPreset p);
+/// The tilt control's angles (TiltToGravity) for a preset.
+void TiltPresetAngles(TiltPreset p, float& pitchDeg, float& rollDeg);
+/// What the motion sensors read this frame: gravity (accelerometer, in g) and the turning rate (gyroscope, radians per
+/// second about the device's x (across the screen), y (up the screen) and z (out of the screen) axes).
+struct MotionFrame { Vec3f accel; Vec3f gyro; bool shaking = false; };
+/// The tilt control turned into sensor readings: the gyroscope is how fast the tilt changed since the last update, and a
+/// shake adds a fast side-to-side wobble (8 shakes a second, up to 2 g, fading out) for its length.
+class MotionSim {
+public:
+    void Shake(double now, double seconds = 0.8);
+    MotionFrame Update(double now, float pitchDeg, float rollDeg);
+    bool Shaking(double now) const { return m_shake0 >= 0.0 && now < m_shake0 + m_shakeLen; }
+private:
+    double m_last = -1.0, m_shake0 = -1.0, m_shakeLen = 0.0;
+    float m_pitch = 0.0f, m_roll = 0.0f;
+};
+
+// ---- location ----------------------------------------------------------------------------------------------------------
+struct LocationPreset { const char* name; double latitude, longitude; };
+/// A few well-known places (city centres, rounded to four decimals).
+const std::vector<LocationPreset>& LocationPresets();
+/// Latitude -90..90 and longitude -180..180, both finite.
+bool ValidLocation(double latitude, double longitude);
+
+// ---- the app's life on the phone: Home, Lock, a call, low memory, hardware buttons ---------------------------------------
+enum class AppState : unsigned char { Running, Background, Locked, InCall };
+const char* AppStateName(AppState s);
+struct AppEvent {
+    enum class Kind : unsigned char { Pause, Resume, LowMemory, Button };
+    Kind kind = Kind::Pause;
+    std::string detail;   // Pause: "background", "locked" or "call"; Button: "volume_up", "volume_down", "home", "lock"
+};
+/// The app's state as the phone's buttons change it. The game is paused in every state but Running: leaving Running sends
+/// one Pause, coming back one Resume (moving between paused states sends nothing).
+class Lifecycle {
+public:
+    AppState State() const { return m_state; }
+    bool Paused() const { return m_state != AppState::Running; }
+    /// Home: the app goes to the background; pressed again (or the app's icon), it comes back. From Locked or a call:
+    /// back to the app.
+    void Home(std::vector<AppEvent>& out);
+    /// Lock / sleep: the screen goes off; pressed again it wakes to where it was (the app, or the home screen).
+    void Lock(std::vector<AppEvent>& out);
+    void IncomingCall(std::vector<AppEvent>& out);
+    void EndCall(std::vector<AppEvent>& out);
+    /// The system's low-memory warning (the state does not change).
+    void LowMemory(std::vector<AppEvent>& out);
+    /// A volume button: the level steps by one in 0..kVolumeSteps and a Button event goes to the game.
+    void Volume(int direction, std::vector<AppEvent>& out);
+    int VolumeLevel() const { return m_volume; }
+    void SetVolumeLevel(int v);
+    /// Back to Running with no events (Play stopped, the device changed).
+    void Reset() { m_state = AppState::Running; m_beforeLock = AppState::Running; }
+    static constexpr int kVolumeSteps = 16;
+private:
+    void Go(AppState to, std::vector<AppEvent>& out);
+    AppState m_state = AppState::Running, m_beforeLock = AppState::Running;
+    int m_volume = 10;
+};
+
+// ---- screen recording: an uncompressed AVI (RIFF) file -------------------------------------------------------------------
+/// Writes 24-bit frames into an AVI file as they come (Microsoft's RIFF / AVI 1.0 layout: hdrl, movi with one '00db' chunk
+/// a frame, idx1), the frame count and sizes patched in by Close. Plays in common players; large (no compression).
+class AviWriter {
+public:
+    ~AviWriter();
+    bool Open(const std::string& path, int width, int height, int fps);
+    /// One frame, RGBA top row first, exactly width x height.
+    bool AddFrame(const std::uint8_t* rgba);
+    bool Close();
+    bool IsOpen() const { return m_file != nullptr; }
+    int Frames() const { return (int)m_offsets.size(); }
+    int Width() const { return m_w; }
+    int Height() const { return m_h; }
+private:
+    void* m_file = nullptr;   // std::FILE*
+    int m_w = 0, m_h = 0, m_fps = 30;
+    long m_moviStart = 0;
+    std::vector<std::uint32_t> m_offsets;
+};
+/// The recording's size for a screen of w x h: scaled down (never up) so the longer side is at most `maxLong`, and both
+/// sides even.
+void RecordSize(int w, int h, int maxLong, int& outW, int& outH);
+/// Nearest-pixel resize of an RGBA picture.
+std::vector<std::uint8_t> ResizeRgbaNearest(const std::vector<std::uint8_t>& src, int sw, int sh, int dw, int dh);
+/// "iPhone_16_Pro_20261130_101500.avi".
+std::string RecordingName(const std::string& device, int y, int mo, int d, int h, int mi, int s);
 
 // ---- several devices at once ----------------------------------------------------------------------------------------------
 /// `n` cells (1..4) side by side in `view` (2 x 2 for four in a view taller than wide), `gap` apart.
@@ -226,9 +359,22 @@ struct Settings {
     Network network = Network::Online;
     float tiltPitch = 0.0f, tiltRoll = 0.0f;
     int battery = 80;
+    bool charging = false;
     std::vector<std::string> extra;      // more devices shown beside it (up to 3)
     DeviceSpec custom = DefaultCustomDevice();
+    std::vector<DeviceSpec> moreCustom;  // more custom devices ("custom2" ...), up to kMaxCustomDevices - 1
+    // The Simulator window (feature map 12.9.5).
+    bool locationOn = false;
+    double latitude = 51.5074, longitude = -0.1278;
+    std::string language;                // the system language the game sees ("" = the editor's)
+    bool matchRefresh = false;           // cap Play at the device screen's refresh rate
+    bool throttle = false;               // pad each frame to the device tier's rough speed
+    bool fingerIsMouse = true;           // the first finger also drives the mouse's left button, as the phone's system does
+    float monitorPpi = 0.0f;             // this monitor's pixels per inch for the Physical zoom (0 = from the display's DPI)
+    bool sidePanel = true;               // the Simulator window's sensors and environment panel is open
 };
+/// The device with this id among the table and the settings' custom devices.
+const DeviceSpec* FindDevice(const std::string& id, const Settings& s);
 constexpr int kMaxExtraDevices = 3;
 /// The file's text (key=value lines) and back. Unknown keys are skipped; a bad number keeps the old value.
 std::string WriteSettings(const Settings& s);

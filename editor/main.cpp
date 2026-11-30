@@ -6040,7 +6040,8 @@ static bool* MenuFlag(const std::string& id) {
         {"tool.modeling", &g_showModeling}, {"tool.uveditor", &g_showUVEditor}, {"tool.spriteeditor", &g_showSpriteEditor},
         {"tool.uieditor", &g_showUIEditor}, {"tool.uigallery", &okay::editor::UIGalleryOpenFlag()}, {"tool.uitheme", &g_showUIThemer}, {"tool.items", &g_showItemDatabase},
         {"tool.weapons", &g_showWeapons}, {"tool.localization", &g_showLocalization}, {"tool.inputactions", &g_showInputActions}, {"view.uionly", &g_uiOnlyMode},
-        {"view.automation", &oked::automation::PanelFlag()},   // View > Automation Link: the Connect to Claude panel (AutomationPanel.cpp)
+        {"view.automation", &oked::automation::PanelFlag()},
+        {"view.simulator", &DevEmuSimulatorShown()},   // View > Simulator: the device simulator window (DeviceEmulator.cpp)   // View > Automation Link: the Connect to Claude panel (AutomationPanel.cpp)
     };
     for (const auto& f : kFlags) if (id == f.first) return f.second;
     return nullptr;
@@ -42528,6 +42529,12 @@ void DrawGameView(EditorState& ed) {
     // behind the Scene view. SetWindowFocus() must be called before Begin().
     if (g_focusGameOnPlay) { ImGui::SetNextWindowFocus(); g_focusGameOnPlay = false; }
     if (!ImGui::Begin("Game", &g_showGame, ImGuiWindowFlags_NoNavInputs)) { ImGui::End(); return; }   // the game gets Tab and Space, not a focus walk
+    if (DevEmuSimulatorHostsGame()) {   // the Simulator window shows the game on the device (DeviceEmulator.cpp); one surface feeds the input
+        ImGui::TextDisabled("The game is shown in the Simulator window.");
+        if (ImGui::Button("Close the Simulator")) { DevEmuSimulatorShown() = false; SaveSettings(); }
+        ImGui::End();
+        return;
+    }
 
     Camera* mc = SceneCamera(ed.scene());
     bool persp = mc && mc->projection == Camera::Projection::Perspective;
@@ -42723,6 +42730,7 @@ void DrawGameView(EditorState& ed) {
     okay::UIResolutionScale() = 1.0f;   // never leak the preview scale outside the Game view
     if (devOnView) {
         DevEmuDrawOverlay(dl, canvasPos, canvasEnd, ed.isPlaying(), g_gameCanvasHovered);
+        DevEmuDrawAppLayer(dl, g_gameCanvasHovered);   // the home / lock / call screens and the volume pop-up
         DevEmuRotateEnd(dl, mainOrigin, mainAvail);
         dl->PopClipRect();
     }
@@ -42949,6 +42957,68 @@ void DrawGameView(EditorState& ed) {
         box({&ov.perf, &ov.scene}, graphOn);
         if (!ov.timers.empty()) box({&ov.timers}, false);
         dl->PopClipRect();
+    }
+    ImGui::End();
+}
+
+// The Simulator window (View > Simulator, feature map 12.9.5): the game on the picked device in its own window, like a
+// phone simulator, with the device's buttons on top and the sensors and environment panel on the right. The device parts
+// are DeviceEmulator.cpp's; this draws the game into the device screen the same way the Game view does, and while it is
+// shown it is the game's surface (the mouse, touches and the UI canvas follow it; the Game view shows a note).
+void DrawSimulatorWindow(EditorState& ed) {
+    bool& open = DevEmuSimulatorShown();
+    if (!open) return;
+    if (!DevEmuActive()) DevEmuOpenSimulator();   // opened from the menu with no device: pick one
+    ImGui::SetNextWindowSize(ImVec2(820, 860), ImGuiCond_FirstUseEver);
+    const bool wasOpen = open;
+    if (!ImGui::Begin("Simulator", &open, ImGuiWindowFlags_NoNavInputs)) { ImGui::End(); if (wasOpen != open) SaveSettings(); return; }
+    if (wasOpen != open) SaveSettings();
+    DevEmuSimulatorToolbar(ed.isPlaying());
+    if (!DevEmuActive()) { ImGui::TextDisabled("Pick a device above."); ImGui::End(); return; }
+    DevEmuMarkSimulatorDrawn();
+    Camera* mc = SceneCamera(ed.scene());
+    const bool persp = mc && mc->projection == Camera::Projection::Perspective;
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    avail.x = std::max(avail.x, 120.0f); avail.y = std::max(avail.y, 120.0f);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float side = DevEmuSidePanelWidth(avail.x);
+    const ImVec2 view(std::max(80.0f, avail.x - side), avail.y);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(origin, ImVec2(origin.x + view.x, origin.y + view.y), IM_COL32(8, 8, 10, 255));
+    ImVec2 canvasPos, canvasSize; float resScale = 1.0f;
+    LetterboxGameScreen(origin, view, canvasPos, canvasSize, resScale, /*fitOnly*/ false);
+    const ImVec2 canvasEnd(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y);
+    g_playCanvasPos = canvasPos;
+    g_playCanvasSize = canvasSize;
+    g_playPersp = persp;
+    g_gameCanvasHovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(canvasPos, canvasEnd);
+    g_gameCanvasHoveredFrame = ImGui::GetFrameCount();
+    dl->PushClipRect(origin, ImVec2(origin.x + view.x, origin.y + view.y), true);
+    DevEmuRotateBegin(dl);
+    DevEmuDrawBody(dl, canvasPos, canvasEnd);
+    const Color bg = mc ? mc->backgroundColor : Color::Black;
+    dl->AddRectFilled(canvasPos, canvasEnd, IM_COL32((int)(bg.r * 255), (int)(bg.g * 255), (int)(bg.b * 255), 255));
+    ImGui::InvisibleButton("simcanvas", view);
+    UICanvas::Set(canvasSize.x, canvasSize.y);
+    okay::ScriptUIOriginX() = canvasPos.x - ImGui::GetMainViewport()->Pos.x;
+    okay::ScriptUIOriginY() = canvasPos.y - ImGui::GetMainViewport()->Pos.y;
+    okay::ScriptUICanvasW() = canvasSize.x; okay::ScriptUICanvasH() = canvasSize.y;
+    okay::UIResolutionScale() = resScale;
+    if (!mc) dl->AddText(ImVec2(canvasPos.x + 10, canvasPos.y + 40), IM_COL32(200, 120, 120, 255), "No main Camera in the scene.");
+    else if (persp) DrawScene3D(ed, dl, canvasPos, canvasSize, canvasEnd, false, ImGui::GetIO(), /*gameView*/ true);
+    else DrawScene2D(ed, dl, canvasPos, canvasSize, canvasEnd, false, ImGui::GetIO(), /*gameView*/ true);
+    okay::UIResolutionScale() = 1.0f;
+    DevEmuDrawOverlay(dl, canvasPos, canvasEnd, ed.isPlaying(), g_gameCanvasHovered);
+    DevEmuDrawAppLayer(dl, g_gameCanvasHovered);
+    DevEmuRotateEnd(dl, origin, view);
+    if (!ed.isPlaying())
+        dl->AddText(ImVec2(origin.x + 8, origin.y + view.y - ImGui::GetTextLineHeight() - 6), IM_COL32(170, 176, 190, 200), "Edit mode  \xc2\xb7  Play to run on the device");
+    dl->PopClipRect();
+    if (side > 0.0f) {
+        ImGui::SetCursorScreenPos(ImVec2(origin.x + view.x + 6.0f, origin.y));
+        ImGui::BeginChild("##simside", ImVec2(side - 6.0f, view.y), true);
+        DevEmuSimulatorSidePanel(ed.isPlaying());
+        ImGui::EndChild();
     }
     ImGui::End();
 }
@@ -44794,7 +44864,7 @@ int main(int argc, char** argv) {
             // while an ImGui field — inspector/markup box — is capturing text).
             if (e.type == EvT::TextInput && ed.isPlaying() && !ImGui::GetIO().WantTextInput)
                 Input::FeedText(e.text.c_str());
-            if (e.type == EvT::MouseWheel && ed.isPlaying())
+            if (e.type == EvT::MouseWheel && ed.isPlaying() && !DevEmuTouchOnly())   // a simulated phone has no wheel
                 Input::FeedMouseWheel(e.wheelFlipped ? -e.wheelY : e.wheelY);   // the OS's own scrolling direction
             if (((e.type == EvT::FingerDown || e.type == EvT::FingerMotion) && ed.isPlaying()) || e.type == EvT::FingerUp) {
                 // Touches relative to the Game view, like the mouse; a finger must land on it
@@ -46062,6 +46132,7 @@ int main(int argc, char** argv) {
         { OKAY_PROFILE("UI.DataAssetEditor"); DrawDataAssetEditor(); }
         { OKAY_PROFILE("UI.MaterialEditor"); DrawMaterialEditor(ed); }
         { OKAY_PROFILE("UI.GameView"); if (g_showGame)      DrawGameView(ed); }
+        { OKAY_PROFILE("UI.Simulator"); DrawSimulatorWindow(ed); }   // View > Simulator (draws nothing while closed)
         { OKAY_PROFILE("UI.Profiler"); if (g_showProfiler)  DrawProfiler(ed); }
         if (g_showTimers) {   // OkayUI draws the window (no Dear ImGui version; docs/ui/own_ui_toolkit.md section 30)
             if (std::getenv("OKAY_UI_TIMERS")) {
@@ -46149,7 +46220,7 @@ int main(int argc, char** argv) {
         // The emulated device's screen for the next tick (DeviceEmulator.cpp): UI Safe Area containers keep clear of its
         // notch, status bar, home bar and keyboard; scripts read its size, dpi and turn; the tilt control is the motion
         // sensor; the network condition; the desktop's values again when the emulator is off.
-        DevEmuPublish(ed.isPlaying());
+        DevEmuPublish(ed.isPlaying(), &ed.scene());
         TickTweenPreview(ed, ImGui::GetIO().DeltaTime);
 
         // Play-mode tint: a colored border around the whole window so it's
@@ -46220,6 +46291,15 @@ int main(int argc, char** argv) {
                 } else ConsoleLog("Couldn't take the device screenshot (the screen could not be read).", 1);
             }
         }
+        {   // the device simulator's screen recording: the device screen cut out of the window, 15 times a second (Logs/Recordings)
+            int rx = 0, ry = 0, rw = 0, rh = 0;
+            if (DevEmuRecordDue(rx, ry, rw, rh)) {
+                int sw = 0, sh = 0, cw = 0, ch = 0;
+                std::vector<std::uint8_t> px;
+                if (okay::pb::ReadPixels(renderer, px, sw, sh) && sw > 0 && sh > 0)
+                    DevEmuRecordFrame(okay::devemu::CropRgba(px, sw, sh, rx, ry, rw, rh, cw, ch), cw, ch);
+            }
+        }
 #ifdef OKAY_ENABLE_TEST_HOOKS
         for (const std::string& shot : testHooks.TakeShots())
             if (!okay::testhooks::SavePicture(*okay::pb::For(renderer), shot)) std::fprintf(stderr, "[test-hook] could not save %s\n", shot.c_str());
@@ -46231,6 +46311,12 @@ int main(int argc, char** argv) {
         if (StartSplash().finish.Done()) okay::StartupMark("[startup] editor", "interactive (loading screen gone)");
 
 
+        {   // The device simulator's low-end throttle (off by default): pad the frame as a slower phone would take longer. A rough
+            // stand-in, not the phone's real speed (DeviceEmulator.cpp, Performance).
+            const double work = (double)(okay::platform::PerfCounter() - g_frameT0) / (double)okay::platform::PerfFrequency();
+            const double pad = DevEmuThrottleSleep(work, ed.isPlaying());
+            if (pad >= 0.001) { OKAY_PROFILE("Pacing.DeviceThrottle"); okay::platform::DelayMs((uint32_t)(pad * 1000.0)); }
+        }
         {   // Frame limiter (View > Rendering, off by default) and idle throttle (on by default): sleep out the rest of the frame budget.
             const okay::editor::perf::PacingSettings ps{DevEmuFpsCap(g_fpsCapEditor, ed.isPlaying()), g_idleThrottle, g_idleFps, 0.75};   // a slow emulated device caps Play lower
             if (!winSeam->HasInputFocus()) g_keysHeld = 0;   // a key released in another window sends no KeyUp here

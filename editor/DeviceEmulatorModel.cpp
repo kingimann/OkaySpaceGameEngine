@@ -82,6 +82,34 @@ const Row kRows[] = {
 };
 constexpr int kLegacyCount = 24;
 
+// Memory (MB, the makers' published figures; a row standing for several models takes the smallest), the screen's top
+// refresh rate, and our own rough speed class. By id, so the screen table above stays as it was.
+struct PerfRow { const char* id; int ramMB; int hz; Tier tier; };
+const PerfRow kPerf[] = {
+    {"iphone-16-pro", 8192, 120, Tier::High},   {"iphone-16-pro-max", 8192, 120, Tier::High},
+    {"iphone-15", 6144, 60, Tier::High},        {"iphone-15-pro-max", 8192, 120, Tier::High},
+    {"iphone-13", 4096, 60, Tier::Mid},         {"iphone-13-mini", 4096, 60, Tier::Mid},
+    {"iphone-se", 3072, 60, Tier::Mid},         {"pixel-8", 8192, 120, Tier::High},
+    {"pixel-8-pro", 12288, 120, Tier::High},    {"galaxy-s24", 8192, 120, Tier::High},
+    {"galaxy-s24-ultra", 12288, 120, Tier::High}, {"galaxy-a54", 6144, 120, Tier::Mid},
+    {"galaxy-z-flip", 8192, 120, Tier::High},   {"oneplus-12", 12288, 120, Tier::High},
+    {"xiaomi-14", 12288, 120, Tier::High},      {"android-720p", 3072, 60, Tier::Low},
+    {"android-16x9", 2048, 60, Tier::Low},      {"ipad-pro-12-9", 8192, 120, Tier::High},
+    {"ipad-pro-11", 8192, 120, Tier::High},     {"ipad-air", 4096, 60, Tier::Mid},
+    {"ipad-mini", 4096, 60, Tier::Mid},         {"galaxy-tab-s9", 8192, 120, Tier::High},
+    {"pixel-fold", 12288, 120, Tier::High},     {"fire-hd-10", 3072, 60, Tier::Low},
+    {"iphone-16e", 8192, 60, Tier::High},       {"iphone-16-plus", 6144, 60, Tier::High},
+    {"iphone-x", 3072, 60, Tier::Low},          {"iphone-11", 4096, 60, Tier::Mid},
+    {"iphone-8-plus", 3072, 60, Tier::Low},     {"pixel-9", 12288, 120, Tier::High},
+    {"pixel-9-pro-xl", 16384, 120, Tier::High}, {"pixel-7a", 8192, 90, Tier::Mid},
+    {"galaxy-s24-plus", 12288, 120, Tier::High}, {"galaxy-a15", 4096, 90, Tier::Low},
+    {"moto-g-power", 4096, 90, Tier::Low},      {"android-budget", 2048, 60, Tier::Low},
+    {"galaxy-z-fold-open", 12288, 120, Tier::High}, {"galaxy-z-fold-cover", 12288, 120, Tier::High},
+    {"pixel-fold-cover", 12288, 120, Tier::High}, {"ipad-pro-13", 8192, 120, Tier::High},
+    {"ipad-9", 3072, 60, Tier::Low},            {"pixel-tablet", 8192, 60, Tier::Mid},
+    {"galaxy-tab-a9-plus", 4096, 90, Tier::Low},
+};
+
 DeviceSpec FromRow(const Row& r) {
     DeviceSpec d;
     d.id = r.id; d.name = r.name; d.platform = r.platform; d.form = r.form;
@@ -89,6 +117,8 @@ DeviceSpec FromRow(const Row& r) {
     d.cutout = r.cutout; d.cutoutWPt = r.cutW; d.cutoutHPt = r.cutH;
     d.topPt = r.top; d.bottomPt = r.bottom; d.landSidePt = r.landSide; d.landBottomPt = r.landBottom; d.landTopPt = r.landTop;
     d.bothSides = r.bothSides; d.nav = r.nav; d.upsideDown = r.upsideDown;
+    for (const PerfRow& p : kPerf)
+        if (d.id == p.id) { d.ramMB = p.ramMB; d.refreshHz = p.hz; d.tier = p.tier; break; }
     return d;
 }
 
@@ -111,6 +141,13 @@ const DeviceSpec* FindDevice(const std::string& id, const DeviceSpec* custom) {
     for (const DeviceSpec& d : Devices()) if (d.id == id) return &d;
     return nullptr;
 }
+const DeviceSpec* FindDevice(const std::string& id, const Settings& s) {
+    if (id.empty()) return nullptr;
+    if (id == "custom") return &s.custom;
+    for (const DeviceSpec& d : s.moreCustom) if (d.id == id) return &d;
+    return FindDevice(id, nullptr);
+}
+std::string CustomDeviceId(int n) { return n <= 0 ? std::string("custom") : "custom" + std::to_string(n + 1); }
 
 std::string LegacyDeviceId(int index) {
     if (index < 1 || index > kLegacyCount) return {};
@@ -132,7 +169,12 @@ DeviceSpec DefaultCustomDevice() {
     return d;
 }
 void ClampCustomDevice(DeviceSpec& d) {
-    d.id = "custom";
+    bool okId = d.id == "custom";
+    for (int n = 1; n < kMaxCustomDevices && !okId; ++n) okId = d.id == CustomDeviceId(n);
+    if (!okId) d.id = "custom";
+    d.ramMB = std::clamp(d.ramMB, 256, 65536);
+    d.refreshHz = std::clamp(d.refreshHz, 24, 240);
+    if ((int)d.tier > 2) d.tier = Tier::Mid;
     if (d.name.empty()) d.name = "Custom device";
     d.width = std::clamp(d.width, 64, 8192);
     d.height = std::clamp(d.height, 64, 8192);
@@ -235,6 +277,15 @@ CutoutShape CutoutPx(const DeviceSpec& d, Orientation o) {
     }
     c.box = b;
     return c;
+}
+
+float PhysicalZoomPercent(float devicePpi, float monitorPpi) {
+    if (!(devicePpi > 0.0f) || !(monitorPpi > 0.0f)) return 100.0f;
+    return Clampf(100.0f * monitorPpi / devicePpi, 5.0f, 800.0f);
+}
+float MonitorPpiFromLength(float pixels, float millimetres) {
+    if (!(pixels > 0.0f) || !(millimetres > 0.0f)) return 0.0f;
+    return pixels / (millimetres / 25.4f);
 }
 
 float FrameRoom(Box view) { return std::min(view.w, view.h) * 0.06f + 10.0f; }
@@ -472,11 +523,34 @@ float RotateAnimation::Angle(double now) const {
 // ---- conditions ----
 NetValues NetworkValues(Network n) {
     NetValues v;
-    if (n == Network::Slow) { v.enabled = true; v.latencyMs = 300.0f; v.jitterMs = 120.0f; v.loss = 0.03f; }   // a weak mobile signal
-    else if (n == Network::Offline) { v.enabled = true; v.latencyMs = 0.0f; v.jitterMs = 0.0f; v.loss = 1.0f; }
+    switch (n) {
+        case Network::Slow3G: v = NetValues{true, 300.0f, 120.0f, 0.03f, 50.0f}; break;    // a weak mobile signal
+        case Network::Lte: v = NetValues{true, 35.0f, 10.0f, 0.002f, 1500.0f}; break;
+        case Network::Wifi: v = NetValues{true, 6.0f, 3.0f, 0.0f, 6000.0f}; break;
+        case Network::Offline: v = NetValues{true, 0.0f, 0.0f, 1.0f, 0.0f}; break;
+        default: break;
+    }
     return v;
 }
-const char* NetworkName(Network n) { return n == Network::Slow ? "Slow" : n == Network::Offline ? "Offline" : "Online"; }
+const char* NetworkName(Network n) {
+    switch (n) {
+        case Network::Slow3G: return "Slow 3G";
+        case Network::Offline: return "Offline";
+        case Network::Lte: return "LTE";
+        case Network::Wifi: return "WiFi";
+        default: return "Online (no change)";
+    }
+}
+const char* NetworkReachability(Network n) {
+    return n == Network::Offline ? "none" : (n == Network::Slow3G || n == Network::Lte) ? "cellular" : "wifi";
+}
+double TransferSeconds(Network n, double bytes) {
+    if (n == Network::Online) return 0.0;
+    if (n == Network::Offline) return -1.0;
+    const NetValues v = NetworkValues(n);
+    const double b = bytes > 0.0 ? bytes : 0.0;
+    return 2.0 * (double)v.latencyMs / 1000.0 + (v.bandwidthKBps > 0.0f ? b / ((double)v.bandwidthKBps * 1024.0) : 0.0);
+}
 int EffectiveFpsCap(int editorCap, int deviceCap, bool playing, bool emulating) {
     if (!playing || !emulating || deviceCap <= 0) return editorCap;
     return editorCap > 0 ? std::min(editorCap, deviceCap) : deviceCap;
@@ -549,6 +623,59 @@ bool ReadInt(const std::string& v, int& out) {
     return true;
 }
 std::string Num(float v) { char b[32]; std::snprintf(b, sizeof b, "%g", v); return b; }
+
+void WriteCustom(std::ostringstream& o, const std::string& pre, const DeviceSpec& c) {
+    o << pre << "name=" << c.name << "\n";
+    o << pre << "platform=" << (int)c.platform << "\n";
+    o << pre << "form=" << (int)c.form << "\n";
+    o << pre << "width=" << c.width << "\n";
+    o << pre << "height=" << c.height << "\n";
+    o << pre << "ppi=" << Num(c.ppi) << "\n";
+    o << pre << "scale=" << Num(c.scale) << "\n";
+    o << pre << "corner=" << Num(c.cornerPt) << "\n";
+    o << pre << "cutout=" << (int)c.cutout << "\n";
+    o << pre << "cutout_w=" << Num(c.cutoutWPt) << "\n";
+    o << pre << "cutout_h=" << Num(c.cutoutHPt) << "\n";
+    o << pre << "top=" << Num(c.topPt) << "\n";
+    o << pre << "bottom=" << Num(c.bottomPt) << "\n";
+    o << pre << "land_side=" << Num(c.landSidePt) << "\n";
+    o << pre << "land_bottom=" << Num(c.landBottomPt) << "\n";
+    o << pre << "land_top=" << Num(c.landTopPt) << "\n";
+    o << pre << "both_sides=" << (c.bothSides ? 1 : 0) << "\n";
+    o << pre << "nav=" << (int)c.nav << "\n";
+    o << pre << "upside_down=" << (c.upsideDown ? 1 : 0) << "\n";
+    o << pre << "ram_mb=" << c.ramMB << "\n";
+    o << pre << "refresh_hz=" << c.refreshHz << "\n";
+    o << pre << "tier=" << (int)c.tier << "\n";
+}
+
+// One custom-device key (without its "custom_" / "customN_" prefix). False when it is not one.
+bool ParseCustom(DeviceSpec& c, const std::string& k, const std::string& v, bool hasI, int i, bool hasF, float f) {
+    if (k == "name") c.name = v;
+    else if (k == "platform") { if (hasI && (i == 0 || i == 1)) c.platform = (Platform)i; }
+    else if (k == "form") { if (hasI && i >= 0 && i < 3) c.form = (Form)i; }
+    else if (k == "width") { if (hasI) c.width = i; }
+    else if (k == "height") { if (hasI) c.height = i; }
+    else if (k == "ppi") { if (hasF) c.ppi = f; }
+    else if (k == "scale") { if (hasF) c.scale = f; }
+    else if (k == "corner") { if (hasF) c.cornerPt = f; }
+    else if (k == "cutout") { if (hasI && i >= 0 && i < 5) c.cutout = (Cutout)i; }
+    else if (k == "cutout_w") { if (hasF) c.cutoutWPt = f; }
+    else if (k == "cutout_h") { if (hasF) c.cutoutHPt = f; }
+    else if (k == "top") { if (hasF) c.topPt = f; }
+    else if (k == "bottom") { if (hasF) c.bottomPt = f; }
+    else if (k == "land_side") { if (hasF) c.landSidePt = f; }
+    else if (k == "land_bottom") { if (hasF) c.landBottomPt = f; }
+    else if (k == "land_top") { if (hasF) c.landTopPt = f; }
+    else if (k == "both_sides") { if (hasI) c.bothSides = i != 0; }
+    else if (k == "nav") { if (hasI && i >= 0 && i < 3) c.nav = (Nav)i; }
+    else if (k == "upside_down") { if (hasI) c.upsideDown = i != 0; }
+    else if (k == "ram_mb") { if (hasI) c.ramMB = i; }
+    else if (k == "refresh_hz") { if (hasI) c.refreshHz = i; }
+    else if (k == "tier") { if (hasI && i >= 0 && i < 3) c.tier = (Tier)i; }
+    else return false;
+    return true;
+}
 }  // namespace
 
 std::string WriteSettings(const Settings& s) {
@@ -573,25 +700,18 @@ std::string WriteSettings(const Settings& s) {
     o << "extra=";
     for (std::size_t i = 0; i < s.extra.size(); ++i) o << (i ? "," : "") << s.extra[i];
     o << "\n";
-    const DeviceSpec& c = s.custom;
-    o << "custom_name=" << c.name << "\n";
-    o << "custom_platform=" << (int)c.platform << "\n";
-    o << "custom_form=" << (int)c.form << "\n";
-    o << "custom_width=" << c.width << "\n";
-    o << "custom_height=" << c.height << "\n";
-    o << "custom_ppi=" << Num(c.ppi) << "\n";
-    o << "custom_scale=" << Num(c.scale) << "\n";
-    o << "custom_corner=" << Num(c.cornerPt) << "\n";
-    o << "custom_cutout=" << (int)c.cutout << "\n";
-    o << "custom_cutout_w=" << Num(c.cutoutWPt) << "\n";
-    o << "custom_cutout_h=" << Num(c.cutoutHPt) << "\n";
-    o << "custom_top=" << Num(c.topPt) << "\n";
-    o << "custom_bottom=" << Num(c.bottomPt) << "\n";
-    o << "custom_land_side=" << Num(c.landSidePt) << "\n";
-    o << "custom_land_bottom=" << Num(c.landBottomPt) << "\n";
-    o << "custom_land_top=" << Num(c.landTopPt) << "\n";
-    o << "custom_both_sides=" << (c.bothSides ? 1 : 0) << "\n";
-    o << "custom_nav=" << (int)c.nav << "\n";
+    o << "charging=" << (s.charging ? 1 : 0) << "\n";
+    o << "location_on=" << (s.locationOn ? 1 : 0) << "\n";
+    { char b[64]; std::snprintf(b, sizeof b, "%.6f", s.latitude); o << "latitude=" << b << "\n";
+      std::snprintf(b, sizeof b, "%.6f", s.longitude); o << "longitude=" << b << "\n"; }
+    o << "language=" << s.language << "\n";
+    o << "match_refresh=" << (s.matchRefresh ? 1 : 0) << "\n";
+    o << "throttle=" << (s.throttle ? 1 : 0) << "\n";
+    o << "finger_is_mouse=" << (s.fingerIsMouse ? 1 : 0) << "\n";
+    o << "monitor_ppi=" << Num(s.monitorPpi) << "\n";
+    o << "side_panel=" << (s.sidePanel ? 1 : 0) << "\n";
+    WriteCustom(o, "custom_", s.custom);
+    for (const DeviceSpec& c : s.moreCustom) WriteCustom(o, c.id + "_", c);
     return o.str();
 }
 
@@ -608,7 +728,7 @@ void ParseSettings(const std::string& text, Settings& s) {
         if (k == "device") s.device = v;
         else if (k == "orientation") { if (hasI && i >= 0 && i < 4) s.orientation = (Orientation)i; }
         else if (k == "rotation_lock") flag(s.rotationLock);
-        else if (k == "zoom") { if (hasI && i >= 0 && i < 3) s.zoom = (Zoom)i; }
+        else if (k == "zoom") { if (hasI && i >= 0 && i < 4) s.zoom = (Zoom)i; }
         else if (k == "zoom_percent") { if (hasF) s.zoomPercent = Clampf(f, 5.0f, 800.0f); }
         else if (k == "safe_area") flag(s.safeArea);
         else if (k == "status_bar") flag(s.statusBar);
@@ -618,7 +738,7 @@ void ParseSettings(const std::string& text, Settings& s) {
         else if (k == "dark_theme") flag(s.darkTheme);
         else if (k == "device_resolution") flag(s.deviceResolution);
         else if (k == "fps_cap") { if (hasI) s.fpsCap = std::clamp(i, 0, 240); }
-        else if (k == "network") { if (hasI && i >= 0 && i < 3) s.network = (Network)i; }
+        else if (k == "network") { if (hasI && i >= 0 && i < kNetworkCount) s.network = (Network)i; }
         else if (k == "tilt_pitch") { if (hasF) s.tiltPitch = Clampf(f, -90.0f, 90.0f); }
         else if (k == "tilt_roll") { if (hasF) s.tiltRoll = Clampf(f, -180.0f, 180.0f); }
         else if (k == "battery") { if (hasI) s.battery = std::clamp(i, 0, 100); }
@@ -628,25 +748,31 @@ void ParseSettings(const std::string& text, Settings& s) {
             std::istringstream ps(v);
             while (std::getline(ps, part, ',') && (int)s.extra.size() < kMaxExtraDevices) if (!part.empty()) s.extra.push_back(part);
         }
-        else if (k == "custom_name") c.name = v;
-        else if (k == "custom_platform") { if (hasI && (i == 0 || i == 1)) c.platform = (Platform)i; }
-        else if (k == "custom_form") { if (hasI && i >= 0 && i < 3) c.form = (Form)i; }
-        else if (k == "custom_width") { if (hasI) c.width = i; }
-        else if (k == "custom_height") { if (hasI) c.height = i; }
-        else if (k == "custom_ppi") { if (hasF) c.ppi = f; }
-        else if (k == "custom_scale") { if (hasF) c.scale = f; }
-        else if (k == "custom_corner") { if (hasF) c.cornerPt = f; }
-        else if (k == "custom_cutout") { if (hasI && i >= 0 && i < 5) c.cutout = (Cutout)i; }
-        else if (k == "custom_cutout_w") { if (hasF) c.cutoutWPt = f; }
-        else if (k == "custom_cutout_h") { if (hasF) c.cutoutHPt = f; }
-        else if (k == "custom_top") { if (hasF) c.topPt = f; }
-        else if (k == "custom_bottom") { if (hasF) c.bottomPt = f; }
-        else if (k == "custom_land_side") { if (hasF) c.landSidePt = f; }
-        else if (k == "custom_land_bottom") { if (hasF) c.landBottomPt = f; }
-        else if (k == "custom_land_top") { if (hasF) c.landTopPt = f; }
-        else if (k == "custom_both_sides") flag(c.bothSides);
-        else if (k == "custom_nav") { if (hasI && i >= 0 && i < 3) c.nav = (Nav)i; }
+        else if (k == "charging") flag(s.charging);
+        else if (k == "location_on") flag(s.locationOn);
+        else if (k == "latitude") { const double d = std::strtod(v.c_str(), nullptr); if (hasF && ValidLocation(d, 0.0)) s.latitude = d; }
+        else if (k == "longitude") { const double d = std::strtod(v.c_str(), nullptr); if (hasF && ValidLocation(0.0, d)) s.longitude = d; }
+        else if (k == "language") s.language = v.size() <= 16 ? v : std::string();
+        else if (k == "match_refresh") flag(s.matchRefresh);
+        else if (k == "throttle") flag(s.throttle);
+        else if (k == "finger_is_mouse") flag(s.fingerIsMouse);
+        else if (k == "monitor_ppi") { if (hasF) s.monitorPpi = f <= 0.0f ? 0.0f : Clampf(f, 40.0f, 1000.0f); }
+        else if (k == "side_panel") flag(s.sidePanel);
+        else if (k.compare(0, 7, "custom_") == 0) ParseCustom(c, k.substr(7), v, hasI, i, hasF, f);
+        else if (k.compare(0, 6, "custom") == 0 && k.size() > 8 && std::isdigit((unsigned char)k[6])) {   // customN_key
+            const std::size_t us = k.find('_');
+            if (us == std::string::npos) continue;
+            const std::string id = k.substr(0, us);
+            int n = 0;
+            for (int j = 1; j < kMaxCustomDevices; ++j) if (id == CustomDeviceId(j)) n = j;
+            if (n == 0) continue;
+            DeviceSpec* d = nullptr;
+            for (DeviceSpec& x : s.moreCustom) if (x.id == id) d = &x;
+            if (!d) { s.moreCustom.push_back(DefaultCustomDevice()); d = &s.moreCustom.back(); d->id = id; d->name = "Custom device " + std::to_string(n + 1); }
+            ParseCustom(*d, k.substr(us + 1), v, hasI, i, hasF, f);
+        }
     }
+    for (DeviceSpec& d : s.moreCustom) ClampCustomDevice(d);
     ClampCustomDevice(c);
 }
 
@@ -656,6 +782,237 @@ bool ApplyLegacySetting(Settings& s, const std::string& key, int value) {
     if (key == "gamedeviceland") { s.orientation = value != 0 ? Orientation::LandscapeLeft : Orientation::Portrait; return true; }
     if (key == "gamesafearea") { s.safeArea = value != 0; return true; }
     return false;
+}
+
+// ---- performance profile ----
+const char* TierName(Tier t) { return t == Tier::High ? "High-end" : t == Tier::Low ? "Low-end" : "Mid-range"; }
+float ThrottleFactor(Tier t) { return t == Tier::High ? 1.0f : t == Tier::Low ? 2.5f : 1.6f; }
+double ThrottleSleepSeconds(double workSeconds, float factor, double maxSleep) {
+    if (!(workSeconds > 0.0) || !(factor > 1.0f)) return 0.0;
+    const double s = workSeconds * ((double)factor - 1.0);
+    return s < maxSleep ? s : (maxSleep > 0.0 ? maxSleep : 0.0);
+}
+int DeviceFpsCap(const DeviceSpec& d, int userCap, bool matchRefresh) {
+    if (userCap > 0) return userCap;
+    return matchRefresh ? std::max(1, d.refreshHz) : 0;
+}
+int MemoryBudgetMB(const DeviceSpec& d) { return std::max(128, d.ramMB / 2); }
+
+// ---- sensors ----
+const char* TiltPresetName(TiltPreset p) {
+    switch (p) {
+        case TiltPreset::FlatFaceUp: return "Flat on a table";
+        case TiltPreset::LandscapeLeft: return "Landscape left";
+        case TiltPreset::LandscapeRight: return "Landscape right";
+        case TiltPreset::UpsideDown: return "Upside down";
+        case TiltPreset::FaceDown: return "Face down";
+        default: return "Upright (portrait)";
+    }
+}
+void TiltPresetAngles(TiltPreset p, float& pitch, float& roll) {
+    pitch = 0.0f; roll = 0.0f;
+    switch (p) {
+        case TiltPreset::FlatFaceUp: pitch = 90.0f; break;
+        case TiltPreset::LandscapeLeft: roll = -90.0f; break;    // its right side up: the top edge points left
+        case TiltPreset::LandscapeRight: roll = 90.0f; break;
+        case TiltPreset::UpsideDown: roll = 180.0f; break;
+        case TiltPreset::FaceDown: pitch = -90.0f; break;
+        default: break;
+    }
+}
+void MotionSim::Shake(double now, double seconds) { m_shake0 = now; m_shakeLen = seconds > 0.0 ? seconds : 0.8; }
+MotionFrame MotionSim::Update(double now, float pitchDeg, float rollDeg) {
+    MotionFrame f;
+    f.accel = TiltToGravity(pitchDeg, rollDeg);
+    const float kRad = 3.14159265358979f / 180.0f;
+    if (m_last >= 0.0 && now > m_last) {
+        const float dt = (float)(now - m_last);
+        float dr = rollDeg - m_roll;
+        while (dr > 180.0f) dr -= 360.0f;
+        while (dr < -180.0f) dr += 360.0f;
+        f.gyro.x = (pitchDeg - m_pitch) * kRad / dt;   // tipping back turns about the screen's x axis
+        f.gyro.z = -dr * kRad / dt;                     // rolling right side down turns clockwise seen from the front
+    }
+    m_last = now; m_pitch = pitchDeg; m_roll = rollDeg;
+    if (Shaking(now)) {
+        const double t = now - m_shake0;
+        const float fade = 1.0f - (float)(t / m_shakeLen);
+        const float w = (float)std::sin(t * 2.0 * 3.14159265358979 * 8.0);
+        f.accel.x += 2.0f * fade * w;
+        f.gyro.z += 3.0f * fade * (float)std::cos(t * 2.0 * 3.14159265358979 * 8.0);
+        f.shaking = true;
+    }
+    return f;
+}
+
+// ---- location ----
+const std::vector<LocationPreset>& LocationPresets() {
+    static const std::vector<LocationPreset> k = {
+        {"London", 51.5074, -0.1278},      {"New York", 40.7128, -74.0060}, {"San Francisco", 37.7749, -122.4194},
+        {"Tokyo", 35.6762, 139.6503},      {"Sydney", -33.8688, 151.2093},  {"Paris", 48.8566, 2.3522},
+        {"Sao Paulo", -23.5505, -46.6333}, {"Cape Town", -33.9249, 18.4241}, {"Mumbai", 19.0760, 72.8777},
+    };
+    return k;
+}
+bool ValidLocation(double lat, double lon) {
+    return std::isfinite(lat) && std::isfinite(lon) && lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0;
+}
+
+// ---- the app's life ----
+const char* AppStateName(AppState s) {
+    switch (s) {
+        case AppState::Background: return "In the background (Home)";
+        case AppState::Locked: return "Screen locked";
+        case AppState::InCall: return "Incoming call";
+        default: return "Running";
+    }
+}
+void Lifecycle::Go(AppState to, std::vector<AppEvent>& out) {
+    if (to == m_state) return;
+    const bool wasRunning = m_state == AppState::Running;
+    m_state = to;
+    if (wasRunning) {
+        AppEvent e; e.kind = AppEvent::Kind::Pause;
+        e.detail = to == AppState::Locked ? "locked" : to == AppState::InCall ? "call" : "background";
+        out.push_back(e);
+    } else if (to == AppState::Running) {
+        AppEvent e; e.kind = AppEvent::Kind::Resume;
+        out.push_back(e);
+    }
+}
+void Lifecycle::Home(std::vector<AppEvent>& out) {
+    out.push_back(AppEvent{AppEvent::Kind::Button, "home"});
+    Go(m_state == AppState::Running ? AppState::Background : AppState::Running, out);
+}
+void Lifecycle::Lock(std::vector<AppEvent>& out) {
+    out.push_back(AppEvent{AppEvent::Kind::Button, "lock"});
+    if (m_state == AppState::Locked) { Go(m_beforeLock, out); return; }
+    m_beforeLock = m_state == AppState::InCall ? AppState::Running : m_state;
+    Go(AppState::Locked, out);
+}
+void Lifecycle::IncomingCall(std::vector<AppEvent>& out) { Go(AppState::InCall, out); }
+void Lifecycle::EndCall(std::vector<AppEvent>& out) { if (m_state == AppState::InCall) Go(AppState::Running, out); }
+void Lifecycle::LowMemory(std::vector<AppEvent>& out) { out.push_back(AppEvent{AppEvent::Kind::LowMemory, ""}); }
+void Lifecycle::SetVolumeLevel(int v) { m_volume = std::clamp(v, 0, kVolumeSteps); }
+void Lifecycle::Volume(int direction, std::vector<AppEvent>& out) {
+    SetVolumeLevel(m_volume + (direction > 0 ? 1 : direction < 0 ? -1 : 0));
+    out.push_back(AppEvent{AppEvent::Kind::Button, direction >= 0 ? "volume_up" : "volume_down"});
+}
+
+// ---- screen recording ----
+namespace {
+void Put32(std::FILE* f, std::uint32_t v) {
+    const unsigned char b[4] = {(unsigned char)(v & 255), (unsigned char)((v >> 8) & 255), (unsigned char)((v >> 16) & 255), (unsigned char)(v >> 24)};
+    std::fwrite(b, 1, 4, f);
+}
+void Put16(std::FILE* f, std::uint16_t v) { const unsigned char b[2] = {(unsigned char)(v & 255), (unsigned char)(v >> 8)}; std::fwrite(b, 1, 2, f); }
+void PutTag(std::FILE* f, const char* t) { std::fwrite(t, 1, 4, f); }
+std::uint32_t RowBytes(int w) { return ((std::uint32_t)w * 3u + 3u) & ~3u; }
+// File offsets of the fields Close fills in (the layout written by Open is fixed).
+constexpr long kRiffSize = 4, kTotalFrames = 48, kStreamLength = 140;
+}  // namespace
+
+AviWriter::~AviWriter() { Close(); }
+
+bool AviWriter::Open(const std::string& path, int width, int height, int fps) {
+    Close();
+    if (width <= 0 || height <= 0 || width > 8192 || height > 8192) return false;
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    m_file = f; m_w = width; m_h = height; m_fps = std::clamp(fps, 1, 240);
+    m_offsets.clear();
+    const std::uint32_t frameBytes = RowBytes(width) * (std::uint32_t)height;
+    PutTag(f, "RIFF"); Put32(f, 0); PutTag(f, "AVI ");
+    PutTag(f, "LIST"); Put32(f, 4 + 8 + 56 + 8 + 4 + 8 + 56 + 8 + 40); PutTag(f, "hdrl");
+    PutTag(f, "avih"); Put32(f, 56);
+    Put32(f, (std::uint32_t)(1000000 / m_fps));   // microseconds a frame
+    Put32(f, frameBytes * (std::uint32_t)m_fps);  // max bytes a second
+    Put32(f, 0);                                  // padding granularity
+    Put32(f, 0x10);                               // flags: has an index
+    Put32(f, 0);                                  // total frames (offset 48, filled by Close)
+    Put32(f, 0);                                  // initial frames
+    Put32(f, 1);                                  // streams
+    Put32(f, frameBytes);                         // suggested buffer size
+    Put32(f, (std::uint32_t)width); Put32(f, (std::uint32_t)height);
+    Put32(f, 0); Put32(f, 0); Put32(f, 0); Put32(f, 0);
+    PutTag(f, "LIST"); Put32(f, 4 + 8 + 56 + 8 + 40); PutTag(f, "strl");
+    PutTag(f, "strh"); Put32(f, 56);
+    PutTag(f, "vids"); PutTag(f, "DIB ");
+    Put32(f, 0); Put16(f, 0); Put16(f, 0); Put32(f, 0);
+    Put32(f, 1); Put32(f, (std::uint32_t)m_fps);  // scale, rate: fps frames a second
+    Put32(f, 0);                                  // start
+    Put32(f, 0);                                  // length in frames (offset 140, filled by Close)
+    Put32(f, frameBytes); Put32(f, 0xFFFFFFFFu); Put32(f, 0);
+    Put16(f, 0); Put16(f, 0); Put16(f, (std::uint16_t)width); Put16(f, (std::uint16_t)height);
+    PutTag(f, "strf"); Put32(f, 40);              // BITMAPINFOHEADER
+    Put32(f, 40); Put32(f, (std::uint32_t)width); Put32(f, (std::uint32_t)height);
+    Put16(f, 1); Put16(f, 24); Put32(f, 0); Put32(f, frameBytes);
+    Put32(f, 2835); Put32(f, 2835); Put32(f, 0); Put32(f, 0);
+    PutTag(f, "LIST");
+    m_moviStart = std::ftell(f);
+    Put32(f, 0); PutTag(f, "movi");
+    return !std::ferror(f);
+}
+
+bool AviWriter::AddFrame(const std::uint8_t* rgba) {
+    std::FILE* f = (std::FILE*)m_file;
+    if (!f || !rgba) return false;
+    const std::uint32_t rb = RowBytes(m_w);
+    std::vector<std::uint8_t> row(rb, 0);
+    m_offsets.push_back((std::uint32_t)(std::ftell(f) - (m_moviStart + 4)));
+    PutTag(f, "00db"); Put32(f, rb * (std::uint32_t)m_h);
+    for (int y = m_h - 1; y >= 0; --y) {   // bottom row first, blue-green-red
+        const std::uint8_t* src = rgba + (std::size_t)y * (std::size_t)m_w * 4u;
+        for (int x = 0; x < m_w; ++x) { row[x * 3] = src[x * 4 + 2]; row[x * 3 + 1] = src[x * 4 + 1]; row[x * 3 + 2] = src[x * 4]; }
+        std::fwrite(row.data(), 1, rb, f);
+    }
+    return !std::ferror(f);
+}
+
+bool AviWriter::Close() {
+    std::FILE* f = (std::FILE*)m_file;
+    if (!f) return false;
+    const long moviEnd = std::ftell(f);
+    const std::uint32_t frameBytes = RowBytes(m_w) * (std::uint32_t)m_h;
+    PutTag(f, "idx1"); Put32(f, (std::uint32_t)m_offsets.size() * 16u);
+    for (std::uint32_t off : m_offsets) { PutTag(f, "00db"); Put32(f, 0x10); Put32(f, off); Put32(f, frameBytes); }
+    const long end = std::ftell(f);
+    std::fseek(f, kRiffSize, SEEK_SET); Put32(f, (std::uint32_t)(end - 8));
+    std::fseek(f, kTotalFrames, SEEK_SET); Put32(f, (std::uint32_t)m_offsets.size());
+    std::fseek(f, kStreamLength, SEEK_SET); Put32(f, (std::uint32_t)m_offsets.size());
+    std::fseek(f, m_moviStart, SEEK_SET); Put32(f, (std::uint32_t)(moviEnd - m_moviStart - 4));
+    const bool ok = !std::ferror(f);
+    std::fclose(f);
+    m_file = nullptr;
+    return ok;
+}
+
+void RecordSize(int w, int h, int maxLong, int& outW, int& outH) {
+    outW = outH = 0;
+    if (w <= 0 || h <= 0) return;
+    const int lim = maxLong > 16 ? maxLong : 16;
+    const float k = std::min(1.0f, (float)lim / (float)std::max(w, h));
+    outW = std::max(2, ((int)std::lround(w * k)) & ~1);
+    outH = std::max(2, ((int)std::lround(h * k)) & ~1);
+}
+std::vector<std::uint8_t> ResizeRgbaNearest(const std::vector<std::uint8_t>& src, int sw, int sh, int dw, int dh) {
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || src.size() < (std::size_t)sw * (std::size_t)sh * 4u) return {};
+    std::vector<std::uint8_t> out((std::size_t)dw * (std::size_t)dh * 4u);
+    for (int y = 0; y < dh; ++y) {
+        const int sy = std::min(sh - 1, (int)(((long long)y * sh + sh / 2) / dh));
+        for (int x = 0; x < dw; ++x) {
+            const int sx = std::min(sw - 1, (int)(((long long)x * sw + sw / 2) / dw));
+            std::copy_n(src.begin() + ((std::size_t)sy * (std::size_t)sw + (std::size_t)sx) * 4u, 4, out.begin() + ((std::size_t)y * (std::size_t)dw + (std::size_t)x) * 4u);
+        }
+    }
+    return out;
+}
+std::string RecordingName(const std::string& device, int y, int mo, int d, int h, int mi, int s) {
+    std::string n = ScreenshotName(device, Orientation::Portrait, y, mo, d, h, mi, s);
+    const std::size_t at = n.find("_portrait_");
+    if (at != std::string::npos) n.erase(at, 9);
+    if (n.size() > 4) n.replace(n.size() - 4, 4, ".avi");
+    return n;
 }
 
 } // namespace okay::devemu

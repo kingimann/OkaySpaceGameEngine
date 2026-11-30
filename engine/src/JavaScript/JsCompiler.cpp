@@ -599,6 +599,16 @@ struct Compiler {
                     continue;
                 }
                 Emit(OP_LoadThis);
+                if (field->flags & NF_Computed) {   // [this key value] -> CreateDataPropertyOrThrow with the kept key
+                    EmitLoad(field->c->str, field->c);
+                    if (field->a) {
+                        Expr(field->a);
+                        if (field->a->k == NK::Func || field->a->k == NK::Class) Emit(OP_SetName);
+                    } else Emit(OP_Undef);
+                    Emit(OP_DefField);
+                    Emit(OP_Pop);
+                    continue;
+                }
                 if (field->a) Expr(field->a);
                 else Emit(OP_Undef);
                 Emit(OP_DefFieldK, AtomConst(field->str));
@@ -1886,7 +1896,7 @@ struct Compiler {
         struct Leave { int& d; ~Leave() { --d; } } leave{classDepth};
         ClassInfo* ci = n->ci;
         bool named = !n->str.empty();
-        const bool scoped = named || !ci->privNames.empty();
+        const bool scoped = named || !ci->privNames.empty() || !ci->fieldKeys.empty();
         if (scoped) PushScope();
         auto declareEmpty = [&](const std::u16string& name) {
             Var* v = Declare(name, VK_Const, n);
@@ -1904,11 +1914,20 @@ struct Compiler {
             MarkInit(pn);
         }
         for (const std::u16string& h : ci->privHidden) declareEmpty(h);
+        for (const std::u16string& h : ci->fieldKeys) declareEmpty(h);
         Proto* ctor = CompileFunction(ci->ctor, false);
         fs->p->protos.push_back(ctor);
         Emit(OP_Class, (int)fs->p->protos.size() - 1, ci->heritage ? 1 : 0);   // [heritage] -> [ctor proto]
+        std::size_t fieldKey = 0;
         for (Node* m : n->list) {
             line = m->line;
+            if (m->op == 3) {   // a computed field key: evaluated now, kept for the field initializer
+                PushKey(m);
+                const std::u16string& h = ci->fieldKeys[fieldKey++];
+                EmitStore(h, false, m, true);
+                MarkInit(h);
+                continue;
+            }
             bool isStatic = (m->flags & NF_Static) != 0;
             if (isStatic) { Emit(OP_Dup2); Emit(OP_Pop); }
             else Emit(OP_Dup);

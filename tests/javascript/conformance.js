@@ -741,6 +741,32 @@ throws("quantified lookbehind", () => new RegExp("(?<=a)*b"), SyntaxError);
 eq("json-ish", /^\s*\{.*\}\s*$/.test(' {"a":1} '), true);
 eq("email-ish", /^[\w.+-]+@[\w-]+\.[\w.]+$/.test("a.b+c@d-e.fg"), true);
 
+// ---- 15.7.10 computed class field names: each key is evaluated once, when the class is defined, in member order
+{
+    const order = [];
+    const key = (k) => { order.push(k); return k; };
+    let made = 0;
+    class C {
+        [key("a")] = ++made;
+        m() { return 1; }
+        static [key("s")] = "st";
+        [key("b")];
+        [Symbol.for("sym")] = "sv";
+        ["f" + "n"] = function () {};
+        [key("c")] = () => this.a;
+    }
+    eq("computed field keys evaluated in order once", order.join(), "a,s,b,c");
+    const c1 = new C(), c2 = new C();
+    eq("computed field values per instance", c1.a + "," + c2.a, "1,2");
+    eq("computed static field", C.s, "st");
+    eq("computed field without value", "b" in c1 && c1.b === undefined, true);
+    eq("computed symbol field", c1[Symbol.for("sym")], "sv");
+    eq("computed field function name", c1.fn.name, "fn");
+    eq("computed field arrow this", c2.c(), 2);
+    eq("computed keys evaluated once", order.length, 4);
+    eq("computed fields are own enumerable", Object.keys(c1).join(), "a,b,fn,c");
+}
+
 // ---- eval and Function are not available (sandbox)
 throws("no eval", () => eval("1"), EvalError);
 throws("no Function", () => Function("return 1"), EvalError);

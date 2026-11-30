@@ -131,6 +131,7 @@ struct ClassInfo {
     std::vector<std::u16string> privNames;    ///< the #names this class declares (15.7.6 PrivateBoundIdentifiers), "#x"
     std::vector<std::u16string> privHidden;   ///< bindings for its private methods: "#x:m", "#x:g", "#x:s"
     int privInstMethods = 0;                  ///< instance private methods at the front of instFields' body
+    std::vector<std::u16string> fieldKeys;    ///< hidden bindings holding computed field keys (" key0", ...), 15.7.14 step 27
     Node* heritage = nullptr;
     FuncInfo* ctor = nullptr;
     FuncInfo* instFields = nullptr;

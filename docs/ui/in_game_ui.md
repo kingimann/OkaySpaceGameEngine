@@ -188,6 +188,13 @@ whenever the tab changes.
   resolution and density; the Safe Area container and `Screen.safeArea*` use its insets for the
   current turn (four turns), with the on-screen keyboard outside the safe area while it is open.
   The mouse is a finger (Alt: a second finger). Settings: `ProjectSettings/device_emulator.cfg`.
+- **Device simulator window** (View > Simulator; record in feature map 12.9.5): the same devices in
+  their own window with our own generic bezels (no maker artwork), a toolbar (rotate, Home, Lock,
+  volume, screenshot, an AVI recording, zoom Fit / 100% / Physical size) and a sensors and
+  environment panel (tilt, shake, gyro, location, battery, theme, language, network, Home / Lock /
+  call / low-memory interruptions, frame cap and a rough low-end throttle, memory budget). Scripts
+  read `Device.*`, `Location.*`, `Input.gyroRate` and get `on_application_pause`, `on_low_memory`,
+  `on_device_button`. Linux-tested model and pictures only; not run on Windows.
 - Text in the launcher font scales down with the canvas, so small screens and
   previews keep their layout.
 

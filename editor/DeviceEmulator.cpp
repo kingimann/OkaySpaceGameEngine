@@ -76,6 +76,7 @@ double s_memAt = -10.0;
 double s_memNowMB = 0.0, s_memPlayStartMB = -1.0;
 std::string s_appliedLanguage;
 int s_editCustom = 0;
+bool s_playingNow = false, s_wasPlaying = false;
 // The device being drawn now: the main one, or an extra one (DevEmuBeginExtra).
 struct Drawing { const dm::DeviceSpec* dev = nullptr; dm::Orientation o = dm::Orientation::Portrait; dm::Placement place; int slot = 1; };
 Drawing s_draw;
@@ -146,19 +147,21 @@ void PickDevice(const std::string& id) {
 
 // ---- the app's life: what a button did goes to the game as events, and to the Console so it can be seen ----
 void SendEvents(const std::vector<dm::AppEvent>& ev) {
+    // Outside Play the screens change (a preview) but no script runs to get the events.
+    const std::string to = s_playingNow ? "; scripts got " : "; while playing, scripts get ";
     for (const dm::AppEvent& e : ev) {
         switch (e.kind) {
             case dm::AppEvent::Kind::Pause:
                 okay::device::Post("on_application_pause", "true");
-                ConsoleLog("Simulator: the app is paused (" + e.detail + "); scripts got on_application_pause(true).");
+                ConsoleLog("Simulator: the app is paused (" + e.detail + ")" + to + "on_application_pause(true).");
                 break;
             case dm::AppEvent::Kind::Resume:
                 okay::device::Post("on_application_pause", "false");
-                ConsoleLog("Simulator: the app is back; scripts got on_application_pause(false).");
+                ConsoleLog("Simulator: the app is back" + to + "on_application_pause(false).");
                 break;
             case dm::AppEvent::Kind::LowMemory:
                 okay::device::Post("on_low_memory");
-                ConsoleLog("Simulator: low-memory warning; scripts got on_low_memory().");
+                ConsoleLog("Simulator: low-memory warning" + to + "on_low_memory().");
                 break;
             case dm::AppEvent::Kind::Button:
                 okay::device::Post("on_device_button", e.detail);
@@ -1054,6 +1057,7 @@ bool DevEmuTakeEnter() { const bool e = s_enter; s_enter = false; return e; }
 bool DevEmuTakeBack() { const bool b = s_back; s_back = false; return b; }
 
 void DevEmuPublish(bool playing, okay::Scene* scene) {
+    s_playingNow = playing;
     const dm::DeviceSpec* d = Device();
     const bool active = d && s_placed;
     // The game's memory, twice a second: the process now, and what it was when Play started.
@@ -1120,7 +1124,8 @@ void DevEmuPublish(bool playing, okay::Scene* scene) {
     }
     const std::vector<okay::device::Event> events = okay::device::TakeEvents();
     if (playing && scene && !events.empty()) okay::DispatchDeviceEvents(*scene, events);
-    if (!playing && s_life.Paused()) s_life.Reset();
+    if (playing != s_wasPlaying) s_life.Reset();   // Play starts or stops: the app runs (a preview of the home screen ends)
+    s_wasPlaying = playing;
     if (s_rec.IsOpen() && Now() - s_recStart > 300.0) StopRecording();
     if (!d) s_placed = false;
     s_wasActive = active;

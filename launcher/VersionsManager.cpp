@@ -58,6 +58,7 @@ const char* IndexName(Asset a) {
         case Asset::Browser: return "OkaySpaceBrowser.exe";
         case Asset::ScriptEditor: return "OkaySpaceScriptEditor.exe";
         case Asset::VisualScript: return "OkaySpaceVisualScript.exe";
+        case Asset::Console: return "OkayConsole.exe";
     }
     return "";
 }

@@ -399,12 +399,19 @@ void DrawVerify(const Host& h) {
             else if (!j.inBucket) ImGui::TextDisabled("This version can no longer be downloaded, so it cannot be repaired.");
             else ImGui::TextDisabled("Only these files are downloaded again, from %s. Your projects and settings are not touched.", V(j.req.version).c_str());
         }
-        if (!r.full && !j.installerUrl.empty() && h.openFolder) {
+        // Reinstalling is offered only when a file by file repair cannot put everything back, and the installer only when the version list
+        // names it (okayverify::InstallerUrl): never a link that leads nowhere.
+        if (okayverify::NeedsReinstall(j.expected, r)) {
             ImGui::Dummy(ImVec2(0, 2));
-            if (ImGui::Button("Download the installer")) h.openFolder(j.installerUrl);
-            ImGui::SameLine(0, 10);
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("Reinstalling puts every file back; your projects and settings stay.");
+            if (!j.installerUrl.empty() && h.openFolder) {
+                if (ImGui::Button("Download the installer")) h.openFolder(j.installerUrl);
+                ImGui::SameLine(0, 10);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextDisabled("Reinstalling puts every file back; your projects and settings stay.");
+            } else {
+                ImGui::TextDisabled("There is no installer for this version on the release server. Repair downloads its programs again (with "
+                                    "their checksums); for anything else, install the newest version.");
+            }
         }
     } else {
         const bool good = j.repair.ok();
@@ -474,7 +481,7 @@ void DrawThisVersion(const Host& h) {
     }
     std::string sub;
     const std::string launcher = okayver::NormalizeVersion(h.launcherVersion);
-    if (!h.programsNote.empty()) sub = "The editor or the player is not this version: see below.";   // (said in full under the row, with Repair)
+    if (!h.programsNote.empty()) sub = "Some programs need a repair: see below.";   // (said in full under the row, with Repair: another version, or missing)
     else if (launcher.empty() || cur.empty() || launcher == cur) sub = "The launcher, the editor and the player are all this version.";
     else sub = "The editor and player are " + V(cur) + "; this launcher window is still " + V(launcher) + " until you restart it.";
     DrawTextAt(dl, ImVec2(p0.x, p0.y + titleH + okl::UiPx(6.0f)), Fit(sub, textW).c_str(), ImGui::GetColorU32(ImGuiCol_TextDisabled));

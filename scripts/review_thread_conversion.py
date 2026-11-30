@@ -37,6 +37,9 @@ ALLOWED = [(r'SDL_AtomicIncRef\(&(\w+)\)', r'okay::thr::AtomicAdd(&\1, 1)'), (r'
 # g_programsInstalled: an update put the Browser, Script Editor and Visual Script in place; the Tools page looks again (#1406).
 ADDED_SINCE = {'launcher/main.cpp': {'okay::thr::ThreadFinishedHook': 1, 'okay::thr::AtomicInt': 1, 'okay::thr::AtomicGet': 1,
                                      'okay::thr::AtomicSet': 2}}
+# The launcher's download manager moved to shared/DownloadQueue.cpp and was rewritten there for OkayConsole (#1495: a
+# queue with pause and resume, checked by test_download_queue), so its calls left this file and are not a pure move.
+REMOVED_SINCE = {'launcher/main.cpp': {'okay::thr::CreateMutex': -1, 'okay::thr::CreateThread': -1, 'okay::thr::DestroyMutex': -1, 'okay::thr::LockMutex': -13, 'okay::thr::Mutex': -1, 'okay::thr::Thread': -3, 'okay::thr::UnlockMutex': -13, 'okay::thr::WaitThread': -3}}
 TOKEN = re.compile(r'okay::thr::\w+|SDL_(Create|Detach|Wait|Destroy|Lock|Unlock)(Thread|Mutex)\b|SDL_Atomic\w*|SDL_atomic_t|SDL_mutex\b|SDL_Thread\b')
 NEW_NAMES = re.compile(r'okay::thr::(\w+)')
 
@@ -72,6 +75,7 @@ def main():
         if left: print('%s: SDL thread names still present: %s' % (f, sorted(set(left)))); bad += 1
         want, have = dict(base[f]), counts_new(new)
         for k, n in ADDED_SINCE.get(f, {}).items(): want[k] = want.get(k, 0) + n
+        for k, n in REMOVED_SINCE.get(f, {}).items(): want[k] = want.get(k, 0) + n
         for k in sorted(set(want) | set(have)):
             if want.get(k, 0) != have.get(k, 0):
                 print('%s: %s: baseline %d, now %d' % (f, k, want.get(k, 0), have.get(k, 0))); bad += 1

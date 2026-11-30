@@ -205,9 +205,15 @@ the check: a kept editor checks its own `Versions/<v>` folder, the main editor t
   `v<version>/install-manifest.json` and puts its size and SHA-256 in `versions.json`, so the signed index covers it the same way it covers
   the programs. The launcher downloads it, refuses it unless its SHA-256 matches `versions.json` and every program in it matches
   `versions.json` too, then checks every file.
-- Without it (every release before the first one made with this change, and all test builds: dev-build.yml makes no zip), only the programs
-  are checked, from `versions.json`, and the result says "Full check not available for this version" with a "Download the installer"
-  button (the installer at `v<version>/OkaySpace-Setup.exe`).
+- Test builds (since 2026-11-30) get the list too: dev-build.yml makes it without a zip (no `package`), so a damaged program is downloaded
+  again on its own and any other damaged file is put back by reinstalling.
+- Without it (every release before the first one made with this change, and test builds before 2026-11-30), only the programs
+  are checked, from `versions.json`, and the result says "Full check not available for this version".
+- **The installer** (`OkaySpace-Setup.exe`, NSIS) is offered ("Download the installer") only when the check was not complete or a damaged
+  file cannot be repaired file by file, and only when the version's entry in `versions.json` / `dev/versions.json` lists
+  `OkaySpace-Setup.exe` with a size and SHA-256 (`okayverify::InstallerUrl`): `publish-supabase.sh` and `publish-supabase-dev.sh` list it
+  when they upload it. Otherwise the page says there is no installer for this version and that Repair downloads its programs again; it never
+  shows an address that does not exist (owner, v2.904.0.540: the button opened a "not found" page because test builds had no installer).
 - An editor version under `Versions/<v>/` holds only its programs. One the Versions page installed (from the release after this change on)
   has an install record, `Versions/<v>/.okayinstall/record.json`, with every file it put there and its SHA-256: it is checked against the
   record (SDL2.dll included), when the record agrees with `versions.json`. Older ones are checked against `versions.json`'s programs.

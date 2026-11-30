@@ -107,7 +107,7 @@ cmake --build "$BUILD_DIR" -j "$JOBS"
 #   Tools/
 #     OkayEngine.exe         (the editor)
 #     OkaySpacePlayer.exe    (standalone game runtime)
-#     OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkaySpaceBrowser.exe   (the programs of their own)
+#     OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkaySpaceBrowser.exe, OkayConsole.exe   (the programs of their own)
 #     okayspace-relay.exe    (multiplayer NAT relay, if built)
 #     okayscript.exe         (the OkayScript command line: run and compile scripts without the editor)
 #     VERSION.txt
@@ -118,9 +118,10 @@ mkdir -p "$OUT_DIR/Tools"
 cp "$BUILD_DIR/bin/OkaySpace.exe" "$OUT_DIR/"
 
 # Tools/: the editor, the player, and the programs of their own the launcher's Create and Browser pages start: the Script Editor
-# (scripteditor/), Visual Script (visualscript/) and the Browser (browser/). All five are REQUIRED: a missing one stops the build here,
-# because test builds and releases publish them with their checksums (publish-supabase*.sh) and the launcher's updater installs them.
-for f in OkayEngine.exe OkaySpacePlayer.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkaySpaceBrowser.exe; do
+# (scripteditor/), Visual Script (visualscript/), the Browser (browser/) and OkayConsole (console/, the launcher's Console mode). All six are
+# REQUIRED: a missing one stops the build here, because test builds and releases publish them with their checksums (publish-supabase*.sh) and
+# the launcher's updater installs them.
+for f in OkayEngine.exe OkaySpacePlayer.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkaySpaceBrowser.exe OkayConsole.exe; do
     [ -s "$BUILD_DIR/bin/$f" ] || { echo "error: $BUILD_DIR/bin/$f was not built; the Windows package needs it (is OkayUI on?)" >&2; exit 1; }
     cp "$BUILD_DIR/bin/$f" "$OUT_DIR/Tools/"
 done
@@ -281,6 +282,7 @@ Everything else lives in  Tools/:
   OkaySpacePlayer.exe   the standalone runtime that plays an exported game
   OkaySpaceScriptEditor.exe  the Script Editor on its own: OkaySpaceScriptEditor.exe <project folder>
   OkaySpaceVisualScript.exe  the Visual Script editor on its own: OkaySpaceVisualScript.exe <project folder | graph.okayvs>
+  OkayConsole.exe       the fullscreen home screen for a controller (the launcher's Console mode)
   okay.exe              the command line: okay new, okay open, okay play, okay vc save ...
   okayspace-relay.exe   optional multiplayer relay for NAT traversal
                         (run on a reachable host; see docs/online/relay.md)

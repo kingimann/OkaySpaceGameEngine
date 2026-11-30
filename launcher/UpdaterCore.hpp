@@ -117,7 +117,8 @@ inline Outcome StageFromUrls(const std::string& name, const std::vector<std::str
 }
 
 // ---- the tool programs (owner, 2026-11-28: "Browser is not installed") ----------------------------------------------------------
-// OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe and OkaySpaceVisualScript.exe (okayversions::kToolAssets) ship in Tools/ beside the editor.
+// OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe and OkayConsole.exe (okayversions::kToolAssets) ship in Tools/
+// beside the editor.
 // An update installs each one the version list has with a valid SHA-256, by the same Stage / CommitAll rules as the player. A list from
 // before they were published (or a tool without a usable checksum) is no error: that tool is simply not installed. A repair (same version)
 // downloads only the tools that are missing.
@@ -144,6 +145,60 @@ inline std::vector<ToolDownload> PlanTools(const okayversions::Entry* entry, con
         out.push_back({name, found.empty() ? launcherDir / okayver::ToolsDirName() / name : found, &it->second});
     }
     return out;
+}
+
+/// The plain name of a tool program for messages ("OkayConsole.exe" -> "OkayConsole", "OkaySpaceBrowser.exe" -> "the Browser").
+inline std::string ToolLabel(const std::string& name) {
+    if (name == okayversions::IndexName(okayversions::Asset::Browser)) return "the Browser";
+    if (name == okayversions::IndexName(okayversions::Asset::ScriptEditor)) return "the Script Editor";
+    if (name == okayversions::IndexName(okayversions::Asset::VisualScript)) return "Visual Script";
+    if (name == okayversions::IndexName(okayversions::Asset::Console)) return "OkayConsole";
+    return name;
+}
+
+/// The tool programs (kToolAssets) that are not in the install at `launcherDir`: neither in Tools/ nor beside the launcher.
+inline std::vector<std::string> MissingTools(const fs::path& launcherDir) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (okayversions::Asset a : okayversions::kToolAssets) {
+        const std::string name = okayversions::IndexName(a);
+        if (!fs::is_regular_file(launcherDir / okayver::ToolsDirName() / name, ec) && !fs::is_regular_file(launcherDir / name, ec)) out.push_back(name);
+    }
+    return out;
+}
+
+/// The missing tool programs that `entry` (the installed version's entry in its list) does not publish with a usable checksum: a repair
+/// cannot get them, only a newer version can (a version made before OkayConsole shipped, for example). No entry: every missing tool.
+inline std::vector<std::string> ToolsNotInVersion(const okayversions::Entry* entry, const fs::path& launcherDir) {
+    std::vector<std::string> out;
+    for (const std::string& name : MissingTools(launcherDir)) {
+        const okayversions::FileInfo* f = nullptr;
+        if (entry) { const auto it = entry->files.find(name); if (it != entry->files.end()) f = &it->second; }
+        if (!RequireChecksum(name, f).empty()) out.push_back(name);
+    }
+    return out;
+}
+
+/// "OkayConsole", "the Browser and OkayConsole", "the Browser, Visual Script and OkayConsole".
+inline std::string ToolList(const std::vector<std::string>& names) {
+    std::string s;
+    for (std::size_t i = 0; i < names.size(); ++i) s += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + ToolLabel(names[i]);
+    return s;
+}
+
+/// The Versions page's note for tool programs missing from this install ("" when none is), with what fixes it.
+inline std::string MissingToolsSentence(const std::string& installed, const std::vector<std::string>& missing) {
+    if (missing.empty()) return {};
+    const char* it = missing.size() == 1 ? "it" : "them";
+    return "Not in this install: " + ToolList(missing) + ". Repair downloads " + it + " if " + okay::testbuild::DisplayVersion(installed) +
+           " includes " + it + "; a version made before " + it + " doesn't, so then update to a newer test build.";
+}
+
+/// What a repair says about the missing tools this version does not have ("" when none): only a newer version brings them.
+inline std::string NotInVersionSentence(const std::string& installed, const std::vector<std::string>& notIn) {
+    if (notIn.empty()) return {};
+    return okay::testbuild::DisplayVersion(installed) + " doesn't include " + ToolList(notIn) + ": update to a newer test build to get " +
+           (notIn.size() == 1 ? "it" : "them") + ".";
 }
 
 /// One file of a multi-file update.

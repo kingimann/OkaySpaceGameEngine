@@ -1428,34 +1428,34 @@ Back to the [code index](../code_index.md). 261 headers, 761 names.
 
 ## `engine/include/okay/Components/VehicleControlScheme.hpp`
 
-- `Binding` struct, line 24: One physical input. Key: code is the engine key char (letters are lower case, 16 = Shift, 32 = Space). Mouse: 0 left,
-- `Action` enum, line 49
-- `ActionName` function, line 52
-- `ActionFromName` function, line 57
-- `IsAnalog` function, line 59: Actions that are a continuous 0..1 amount (the rest are buttons).
-- `ActionConfig` struct, line 62: How one action reads its input: two slots (keyboard or mouse in 'primary', gamepad in 'pad') plus its shaping.
-- `CameraViewName` function, line 71
-- `ControlScheme` struct, line 73
-- `Set` function, line 88
-- `ClassicScheme` function, line 91: The scheme the vehicle had before this file: W S A D, space handbrake, H horn, L lights, C camera, B look back, E.
-- `StreetScheme` function, line 109: A street-driving scheme: gas and brake are separate analog axes (right and left trigger, or W and S), steering on the
-- `ArcadeScheme` function, line 127: Arcade: Street controls with a lot of steering help and gentle response, easy for a first drive.
-- `RealisticScheme` function, line 129: Realistic: Street controls, manual-friendly: little steering help, a firmer response curve, slower camera recentre.
-- `DefaultPresetName` function, line 132: The default for a new vehicle (zero tweaking): the street scheme.
-- `PresetNames` function, line 133
-- `Preset` function, line 134
-- `Shape` function, line 145: ---- shaping -------------------------------------------------------------------------------------------------------
-- `SteerValue` function, line 155: Steering from the two halves: right minus left, both shaped, then inverted if asked.
-- `SteerLimit` function, line 162: Speed-sensitive steering: the share of full lock allowed at 'speed' (m/s) for a car whose top speed is 'maxSpeed'.
-- `NextCamera` function, line 169: ---- camera ----------------------------------------------------------------------------------------------------------
-- `CameraRecentre` struct, line 172: The camera's yaw offset from straight behind the car (degrees, -180..180). Look input moves it; after 'delay' seconds
-- `EnterHold` struct, line 190: ---- enter / exit key ------------------------------------------------------------------------------------------------ lint-allow: secret
-- `Rebind` function, line 208: ---- rebinding and conflicts -------------------------------------------------------------------------------------------
-- `Conflicts` function, line 215: Other actions that use the same binding in the same slot.
-- `CaptureRebind` function, line 228: "Press the key you want": the window passes the input it just saw. Applies it and returns a plain-words message: empty
-- `ToText` function, line 240: ---- save / load ------------------------------------------------------------------------------------------------------------
-- `Fail` function, line 257: Reads text made by ToText. All or nothing: any bad line (wrong header, unknown action, NaN, out-of-range number, illegal
-- `FromText` function, line 261
+- `Binding` struct, line 25: One physical input. Key: code is the engine key char (letters are lower case, 16 = Shift, 32 = Space). Mouse: 0 left,
+- `Action` enum, line 50
+- `ActionName` function, line 53
+- `ActionFromName` function, line 58
+- `IsAnalog` function, line 60: Actions that are a continuous 0..1 amount (the rest are buttons).
+- `ActionConfig` struct, line 63: How one action reads its input: two slots (keyboard or mouse in 'primary', gamepad in 'pad') plus its shaping.
+- `CameraViewName` function, line 72
+- `ControlScheme` struct, line 74
+- `Set` function, line 89
+- `ClassicScheme` function, line 92: The scheme the vehicle had before this file: W S A D, space handbrake, H horn, L lights, C camera, B look back, E.
+- `StreetScheme` function, line 110: A street-driving scheme: gas and brake are separate analog axes (right and left trigger, or W and S), steering on the
+- `ArcadeScheme` function, line 128: Arcade: Street controls with a lot of steering help and gentle response, easy for a first drive.
+- `RealisticScheme` function, line 130: Realistic: Street controls, manual-friendly: little steering help, a firmer response curve, slower camera recentre.
+- `DefaultPresetName` function, line 133: The default for a new vehicle (zero tweaking): the street scheme.
+- `PresetNames` function, line 134
+- `Preset` function, line 135
+- `Shape` function, line 146: ---- shaping -------------------------------------------------------------------------------------------------------
+- `SteerValue` function, line 156: Steering from the two halves: right minus left, both shaped, then inverted if asked.
+- `SteerLimit` function, line 163: Speed-sensitive steering: the share of full lock allowed at 'speed' (m/s) for a car whose top speed is 'maxSpeed'.
+- `NextCamera` function, line 170: ---- camera ----------------------------------------------------------------------------------------------------------
+- `CameraRecentre` struct, line 173: The camera's yaw offset from straight behind the car (degrees, -180..180). Look input moves it; after 'delay' seconds
+- `EnterHold` struct, line 191: ---- enter / exit key ------------------------------------------------------------------------------------------------ lint-allow: secret
+- `Rebind` function, line 198: ---- rebinding and conflicts -------------------------------------------------------------------------------------------
+- `Conflicts` function, line 205: Other actions that use the same binding in the same slot.
+- `CaptureRebind` function, line 218: "Press the key you want": the window passes the input it just saw. Applies it and returns a plain-words message: empty
+- `ToText` function, line 230: ---- save / load ------------------------------------------------------------------------------------------------------------
+- `Fail` function, line 247: Reads text made by ToText. All or nothing: any bad line (wrong header, unknown action, NaN, out-of-range number, illegal
+- `FromText` function, line 251
 
 ## `engine/include/okay/Components/VehicleController.hpp`
 

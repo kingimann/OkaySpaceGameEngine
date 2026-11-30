@@ -2,7 +2,11 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 70 headers, 1012 names.
+Back to the [code index](../code_index.md). 75 headers, 1034 names.
+
+## `shared/AccountSetup.hpp`
+
+- `FromEnvOrFile` function, line 13: The value of 'env', else the first line of 'file' in 'dir', without a trailing newline or spaces; "" when neither.
 
 ## `shared/AppIcon.hpp`
 
@@ -203,6 +207,13 @@ Back to the [code index](../code_index.md). 70 headers, 1012 names.
 - `DrawControllersPage` function, line 482: The whole page. 'gamepadNav' (may be null): the "navigate menus with a controller" switch; 'navNote' is shown under it.
 - `HeldFromPads` function, line 529: Which navigation inputs any connected controller holds now (the device model's live snapshots): D-pad or left stick
 - `NextToast` function, line 551: The connect / disconnect toast text of the next device event (and true), skipping active-device changes.
+
+## `shared/CoverArt.hpp`
+
+- `CoverCandidates` function, line 17: The places a game's cover image may be, in order: <stem>.png / .jpg beside the scene, cover.png / .jpg / .jpeg there,
+- `LoadRgbaFile` function, line 20: An image file decoded to a malloc'd RGBA8 buffer (free with std::free), its longest side at most 'maxSide' (0 = as is,
+- `NameColor` function, line 22: The stable colour of a name (a user, a game): the same name gives the same colour everywhere.
+- `DrawCoverFill` function, line 24: A 'texW' x 'texH' picture filling a..b, cropped to keep its shape (the middle of a wider or taller picture).
 
 ## `shared/CrashContext.hpp`
 
@@ -573,6 +584,22 @@ Back to the [code index](../code_index.md). 70 headers, 1012 names.
 
 - `ValidateContentFile` function, line 21
 
+## `shared/GameLibrary.hpp`
+
+- `GameTitleFromPath` function, line 22: A readable game title from its scene path ("…/Asteroids/main.okayscene" -> "Asteroids"; an export's Data/ is skipped).
+- `CommunityItemRoot` function, line 33: The community sub-folder a scene belongs to (community/<item>), "" when it is not under 'communityDir'.
+- `ExportInfo` struct, line 36: What an exported game says about itself, kept per scene for ten seconds (the rule looks in folders).
+- `ExportCache` class, line 43
+- `PlayStat` struct, line 55: The play history kept in launcher.cfg.
+- `History` struct, line 56
+- `ApplyHistoryPref` function, line 63: One launcher.cfg line 'k=v' into 'h': true when the key was one of the history's.
+- `ReadHistory` function, line 65: Only the history's keys from a launcher.cfg file (OkayConsole reads the launcher's file; the launcher writes it).
+- `IsFavorite` function, line 66
+- `RecentRank` function, line 67
+- `ReadPlaytime` function, line 70: playtime.txt (key/title/seconds/last): every entry, and as key -> seconds; and the key a title is kept under.
+- `ReadPlaytimeSeconds` function, line 71
+- `PlaytimeLabel` function, line 72
+
 ## `shared/HierarchyPanelModel.hpp`
 
 - `HierCol` function, line 32: A colour packed as the draw lists of both toolkits take it: 0xAABBGGRR (bytes R, G, B, A in memory).
@@ -660,6 +687,12 @@ Back to the [code index](../code_index.md). 70 headers, 1012 names.
 - `ExportedGameRoot` function, line 107: The root folder of the exported game that 'p' belongs to, or "" when it is not one. 'p' is a scene (*.okayscene)
 - `IsExportedGame` function, line 138: THE check for "may the launcher play this?": only an exported game (ExportedGameRoot). A project folder, an
 - `NotExportedMessage` function, line 141: What the launcher says when it refuses to play something that is not an exported game.
+
+## `shared/NotificationFeed.hpp`
+
+- `Kind` enum, line 30: What a notification is about. The launcher used 0..3 before the move; OkayConsole adds the rest.
+- `Item` struct, line 32
+- `Feed` class, line 43
 
 ## `shared/OfficialGame.hpp`
 
@@ -1173,6 +1206,10 @@ Back to the [code index](../code_index.md). 70 headers, 1012 names.
 - `ToEvents` function, line 116: Turn one command into the platform events to push (not 'shot' and 'exit': the app handles those). 'windowId' is the main window's Id().
 - `SavePicture` function, line 145: Save what the painter drew this frame as a PNG (RGBA read-back). False when the painter cannot read pixels or the file cannot be written.
 - `Runner` class, line 154: The runner an app owns. Call Frame(...) once per frame before it polls events, and Shots(...) after the frame is drawn, before the present.
+
+## `shared/TextFit.hpp`
+
+- `FitText` function, line 10: 's' as is when it fits 'maxW', else cut at a whole UTF-8 character and ended with "…" ("" when nothing fits).
 
 ## `shared/UpdateGuard.hpp`
 

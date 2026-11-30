@@ -73,7 +73,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 
 | What | How far | Next |
 |---|---|---|
-| OkayMS (`okay-ms`, our own Microsoft-style C++ compiler) | round 44: 535 of 538 engine files compile; 247 of 402 engine unit tests compile, 18 linked and run | smaller stack frames (test_jobs), global C library names, link and run more engine tests ([own_msvc_plan.md](docs/platform/own_msvc_plan.md)) |
+| OkayMS (`okay-ms`, our own Microsoft-style C++ compiler) | round 45: 536 of 541 engine files compile; 264 of 409 engine unit tests compile, 43 linked and run | test_jobs still needs a bigger stack than 1 MB; wrong code at /O2 in test_wind_field; link more engine tests ([own_msvc_plan.md](docs/platform/own_msvc_plan.md)) |
 | OkayCC (`okay-cc`, our own GCC-style C++ compiler) | round 38: 518 of 538 engine files compile; not in the build | more files ([own_compiler_plan.md](docs/platform/own_compiler_plan.md)) |
 | OkayLink (our own linker) | round 2: the player links and runs the same as with GNU ld; off, releases refuse it | link the launcher and editor; run the link.exe CI job ([okaylink.md](docs/platform/okaylink.md)) |
 | OkayWinRun (`okay-winrun`, our own Wine replacement, a developer tool) | round 4: okay-ms's tests all pass, the player runs, 23 engine tests | the editor, Direct3D 11, the whole Windows test list ([okay_winrun.md](docs/platform/okay_winrun.md)) |

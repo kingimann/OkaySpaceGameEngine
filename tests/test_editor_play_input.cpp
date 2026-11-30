@@ -17,5 +17,10 @@ int main() {
     CHECK(src.find("okay::PadSet g_pads") != std::string::npos);
     CHECK(src.find("g_pads.Feed(down)") != std::string::npos);
     CHECK(src.find("okay::FeedPad(g_pad.get()") == std::string::npos);   // the one-controller path
+    // All five mouse buttons and the sideways wheel, through the player's shared helpers (OkayInput stage 1).
+    CHECK(src.find("Input::FeedMouse(s_gameVMouse, okay::InputMouseMask(rmb))") != std::string::npos);   // captured: 5 buttons
+    CHECK(src.find("okay::GameViewButtons(down, pressed, overGame, s_heldFromGame)") != std::string::npos);  // over the Game view
+    CHECK(src.find("okay::FeedMouseWheelEvent(e)") != std::string::npos);                                // both wheels
+    CHECK(src.find("Input::FeedMouseWheel(e.wheelFlipped") == std::string::npos);                        // not the Y-only copy
     TEST_MAIN_RESULT();
 }

@@ -44923,7 +44923,7 @@ int main(int argc, char** argv) {
             if (e.type == EvT::TextInput && ed.isPlaying() && !ImGui::GetIO().WantTextInput)
                 Input::FeedText(e.text.c_str());
             if (e.type == EvT::MouseWheel && ed.isPlaying())
-                Input::FeedMouseWheel(e.wheelFlipped ? -e.wheelY : e.wheelY);   // the OS's own scrolling direction
+                okay::FeedMouseWheelEvent(e);   // both wheels (the sideways one too), the OS's own scrolling direction, as the player
             if (((e.type == EvT::FingerDown || e.type == EvT::FingerMotion) && ed.isPlaying()) || e.type == EvT::FingerUp) {
                 // Touches relative to the Game view, like the mouse; a finger must land on it
                 // (a lift always goes through so a touch never sticks after Stop).
@@ -45161,11 +45161,7 @@ int main(int argc, char** argv) {
                     s_gameVMouse.x += (float)dxp;
                     s_gameVMouse.y += (float)dyp;
                 }
-                unsigned mask = 0;
-                if (rmb & okay::platform::MouseMask(okay::platform::MouseLeft))   mask |= 1u << 0;
-                if (rmb & okay::platform::MouseMask(okay::platform::MouseRight))  mask |= 1u << 1;
-                if (rmb & okay::platform::MouseMask(okay::platform::MouseMiddle)) mask |= 1u << 2;
-                Input::FeedMouse(s_gameVMouse, mask);
+                Input::FeedMouse(s_gameVMouse, okay::InputMouseMask(rmb));   // all five buttons, the side buttons too (as the player)
             } else {
                 if (s_playLookLocked) {
                     { if (okay::platform::Backend* pb = okay::platform::Default()) pb->SetRelativeMouse(false); }
@@ -45199,14 +45195,21 @@ int main(int argc, char** argv) {
                 // click in the game (place a block, fire...). A drag that started on the
                 // Game view keeps its button held until it's released.
                 const bool overGame = g_gameCanvasHovered && ImGui::GetFrameCount() - g_gameCanvasHoveredFrame <= 1;
-                static bool s_heldFromGame[3] = {false, false, false};
+                // Left, right and middle from the UI's mouse state; the two side buttons (which the UI does not track)
+                // from the platform's held buttons, with their press edge worked out here.
+                static unsigned s_heldFromGame = 0, s_prevSide = 0;
                 const ImGuiMouseButton kButtons[3] = {ImGuiMouseButton_Left, ImGuiMouseButton_Right, ImGuiMouseButton_Middle};
-                unsigned mask = 0;
+                unsigned down = 0, pressed = 0;
                 for (int b = 0; b < 3; ++b) {
-                    if (!ImGui::IsMouseDown(kButtons[b])) { s_heldFromGame[b] = false; continue; }
-                    if (ImGui::IsMouseClicked(kButtons[b])) s_heldFromGame[b] = overGame;
-                    if (s_heldFromGame[b]) mask |= 1u << b;
+                    if (ImGui::IsMouseDown(kButtons[b])) down |= 1u << b;
+                    if (ImGui::IsMouseClicked(kButtons[b])) pressed |= 1u << b;
                 }
+                unsigned side = 0;
+                if (okay::platform::Backend* pb = okay::platform::Default()) side = okay::InputMouseMask(pb->MouseState(nullptr, nullptr)) & 0x18u;
+                down |= side;
+                pressed |= side & ~s_prevSide;
+                s_prevSide = side;
+                const unsigned mask = okay::GameViewButtons(down, pressed, overGame, s_heldFromGame);
                 if (confined) {
                     if (rx < 0.0f) rx = 0.0f;
                     if (ry < 0.0f) ry = 0.0f;

@@ -16,6 +16,11 @@ struct pair {
     B second;
     pair() : first(), second() {}
     pair(const A& a, const B& b) : first(a), second(b) {}
+    // A pair of other member types, each converted ([pairs.pair] 14; Round 43): `std::pair<const T*, int> k =
+    // std::make_pair(&t, 1)` with t not const. Before, okay-ms copied the other pair's bytes without a check
+    // (Browser/Layout.cpp's cache key), and from Round 43 such a copy is refused.
+    template <typename U, typename V>
+    pair(const pair<U, V>& o) : first(o.first), second(o.second) {}
 };
 template <typename A, typename B> pair<A, B> make_pair(const A& a, const B& b) { return pair<A, B>(a, b); }
 // [pairs.spec] (Round 31): == compares both members, < compares first and then second. Before, there were none, and

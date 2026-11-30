@@ -1,6 +1,7 @@
 // OkayInstaller core: the index of installs and detection (Detect.hpp). Our own design; JSON through the engine's
 // strict reader (okay/Core/Json.hpp); versions compared with okayver::CompareVersions (shared/ProjectVersion.hpp).
 #include "okayinstall/Detect.hpp"
+#include "okayinstall/LongPath.hpp"
 
 #include <algorithm>
 #include <system_error>
@@ -48,7 +49,7 @@ bool LoadIndex(const fs::path& indexFolder, Index& out, std::string& err) {
     out = Index();
     std::error_code ec;
     const fs::path file = IndexFile(indexFolder);
-    if (!fs::exists(file, ec)) return true;
+    if (!fs::exists(SysPath(file), ec)) return true;
     std::string text;
     if (!ReadSmallFile(file, text, 16u << 20, err)) return false;
     json::Value root;
@@ -117,15 +118,22 @@ std::vector<Installation> Detect(const std::vector<fs::path>& indexFolders, std:
             std::error_code ec;
             const fs::path recordFile = MetaFolder(e.root) / "record.json";
             std::string text, why;
-            const bool haveRecord = fs::exists(recordFile, ec) && ReadSmallFile(recordFile, text, kMaxManifestBytes, why) &&
+            const bool haveRecord = fs::exists(SysPath(recordFile), ec) && ReadSmallFile(recordFile, text, kMaxManifestBytes, why) &&
                                     ParseRecord(text, in.record, why);
-            if (HasPending(e.root) || (e.pending && !haveRecord)) {
+            const JournalCheck jc = InspectJournal(e.root);
+            if (jc.damaged) {
+                in.state = InstallState::Pending;
+                in.journalDamaged = true;
+                in.journalFile = jc.file;
+                in.problem = "the journal of an interrupted change is damaged and cannot be read (" + jc.why +
+                             "); set it aside and check all files";
+            } else if (jc.pending || (e.pending && !haveRecord)) {
                 in.state = InstallState::Pending;
                 in.problem = "a change was interrupted; it is put back (or finished) the next time the installer runs";
-            } else if (!fs::is_directory(e.root, ec)) {
+            } else if (!fs::is_directory(SysPath(e.root), ec)) {
                 in.state = InstallState::Missing;
                 in.problem = "the folder is gone";
-            } else if (!fs::exists(recordFile, ec)) {
+            } else if (!fs::exists(SysPath(recordFile), ec)) {
                 in.state = InstallState::Missing;
                 in.problem = "the install's record is gone";
             } else if (!haveRecord) {
@@ -137,6 +145,10 @@ std::vector<Installation> Detect(const std::vector<fs::path>& indexFolders, std:
             } else {
                 in.state = InstallState::Installed;
                 in.entry.version = in.record.manifest.version;   // the record is the truth
+            }
+            if (FullCheckOwed(e.root) && !jc.pending) {
+                in.fullCheckOwed = true;
+                if (in.problem.empty()) in.problem = "a damaged journal was set aside; Repair checks every file and puts back what is wrong";
             }
             out.push_back(std::move(in));
         }
@@ -157,10 +169,10 @@ std::vector<LegacyInstall> DetectLegacy(const std::vector<fs::path>& candidates,
     std::vector<LegacyInstall> out;
     for (const fs::path& c : candidates) {
         std::error_code ec;
-        if (c.empty() || !fs::is_directory(c, ec) || fs::exists(MetaFolder(c) / "record.json", ec)) continue;
+        if (c.empty() || !fs::is_directory(SysPath(c), ec) || fs::exists(SysPath(MetaFolder(c) / "record.json"), ec)) continue;
         bool all = !markers.empty();
         for (const std::string& m : markers)
-            if (!fs::is_regular_file(c / RelPath(m), ec)) { all = false; break; }
+            if (!fs::is_regular_file(SysPath(c / RelPath(m)), ec)) { all = false; break; }
         if (!all) continue;
         bool dup = false;
         for (const LegacyInstall& l : out) dup = dup || okayproj::Normalized(l.root) == okayproj::Normalized(c);

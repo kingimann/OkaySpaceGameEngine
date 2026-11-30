@@ -2,7 +2,8 @@
 // The installer window's pages as plain state (no drawing): what each page shows, what its buttons may do, and where
 // they lead. The window (installer/app/ui/InstallerUI.cpp) draws it with OkayUI; tests drive it directly.
 //
-//   Recovery     at start, when an earlier change was interrupted: Finish it, or Undo it.
+//   Recovery     at start, when an earlier change was interrupted: Finish it, or Undo it. When its journal is damaged
+//                beyond reading, neither can help: "Set the damaged journal aside and check all files" (stage 7).
 //   Welcome      simple mode: the product, the folder it goes to (for you only), Install, and an "Options" link.
 //   Options      advanced mode: the folder (typed or browsed), for you or for everyone (administrator rights only then),
 //                optional components with their sizes, shortcuts, the channel, the licence, and the command line that
@@ -98,6 +99,13 @@ public:
     bool ConfirmUninstall(std::string& why);
     void RequestSideBySide();                        ///< Maintenance -> Options with a new side-by-side folder
     bool RequestRecover(RecoverChoice c, std::string& why);
+    /// The install whose journal is damaged beyond reading (stage 7, follow-up 13): the chosen one when it is, else the first
+    /// such install. Null when there is none. Finish and Undo cannot help it.
+    const Installation* DamagedJournal() const;
+    /// "Set the damaged journal aside and check all files" (Recovery and Maintenance pages): a Repair of DamagedJournal()
+    /// that first renames its journal to .okayinstall/txn-<date>.damaged (kept, never deleted), then checks every file
+    /// against the record and repairs what is wrong. False with `why` when there is no damaged journal.
+    bool RequestSetAsideJournal(std::string& why);
 
     // ---- the job ----
     bool HasJob() const { return jobReady_; }

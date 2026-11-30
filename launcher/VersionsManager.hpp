@@ -332,6 +332,34 @@ std::uint64_t DirectorySize(const fs::path& dir);
 int CleanStale(const fs::path& launcherDir, std::chrono::seconds busyFor = std::chrono::seconds(0),
                fs::file_time_type now = fs::file_time_type::clock::now());
 
+/// The version folders whose install was cut off (OkayInstaller's journal is in <v>/.okayinstall/txn). One file check per folder.
+std::vector<fs::path> CutOffInstalls(const fs::path& launcherDir);
+/// Roll back (or finish, when it had committed) each of them; a folder left without an editor is removed, one another install holds is
+/// left alone, one with a damaged journal is left as it is (VersionsNeedingCheck). Returns how many folders were removed. CleanStale
+/// runs this too.
+int RecoverCutOffInstalls(const fs::path& launcherDir);
+
+/// A version folder that only a full check can make usable again (stage 7, follow-up 13): its journal is damaged beyond reading, or a
+/// damaged journal was set aside and the full check has not finished. No list shows it (okayver::HasOpenChange); the Versions page
+/// shows it with "Set the damaged journal aside and check all files" (or "Check all files").
+struct NeedsCheck {
+    std::string version;
+    fs::path dir;
+    bool damagedJournal = false;         ///< true: the journal is still there and damaged; false: it was set aside already
+    fs::path journalFile;
+    std::string why;                     ///< plain words
+};
+std::vector<NeedsCheck> VersionsNeedingCheck(const fs::path& launcherDir);
+
+/// Recovery at launcher start (stage 7, follow-up 14): before the editor's "Open with" or any list can show a half-installed version, the
+/// launcher calls StartStartupRecovery once. When no version folder has a journal (the usual case) it does nothing and returns null;
+/// otherwise RecoverCutOffInstalls runs on a worker thread (it may hash and move many files). The lists skip those folders meanwhile
+/// (okayver::InstalledVersions and ListInstalled check for an open journal). FinishStartupRecovery waits for it and frees it.
+struct StartupRecovery;
+StartupRecovery* StartStartupRecovery(const fs::path& launcherDir);
+bool StartupRecoveryDone(StartupRecovery* r);          ///< true for null
+int FinishStartupRecovery(StartupRecovery* r);         ///< waits; returns how many folders were removed (0 for null)
+
 struct RemoveGuards {
     std::string running;                 ///< the version of the editor/launcher in use (the one in Tools/): never removed
     std::string launcher;                ///< the version this launcher was built as: never removed

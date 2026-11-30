@@ -23,6 +23,10 @@ struct Request {
     okayversions::Sources sources;
     okayversions::FetchTextFn fetchText;
     bool editorBusy = false;                   ///< an editor from this folder is open: its files are not replaced
+    /// "Set the damaged journal aside and check all files" (stage 7, follow-up 13): the journal in <root>/.okayinstall is damaged beyond
+    /// reading; rename it to .okayinstall/txn-<date>.damaged (kept, never deleted) before checking. The check is always a full one, and the
+    /// page starts the repair of what it finds by itself.
+    bool setAsideJournal = false;
 };
 
 struct Job {
@@ -47,6 +51,8 @@ struct Job {
     bool inBucket = true;                      ///< the version's files can still be downloaded
     bool launcherReplaced = false;             ///< the running launcher's file was repaired: restart to finish
     std::string installerUrl;                  ///< the installer of this version on the release server ("" = none)
+    std::string damagedJournal;                ///< error: the journal of an earlier repair or install is damaged (its file); "" = not that
+    std::string setAsideTo;                    ///< setAsideJournal: where the damaged journal now is
     ~Job();
 };
 

@@ -1,6 +1,7 @@
 // The pure half of FileLocks.hpp: what a Restart Manager scan means, and which files to ask about. Our own code.
 #include "okayinstall/win/FileLocks.hpp"
 
+#include "okayinstall/LongPath.hpp"
 #include "okayinstall/SafePath.hpp"
 
 namespace okayinstall::win {
@@ -58,7 +59,7 @@ std::vector<fs::path> FilesToCheck(const fs::path& root, const Record& record, s
         const fs::path p = ResolveInside(root, f.path);
         if (p.empty()) continue;
         std::error_code ec;
-        if (fs::is_regular_file(fs::symlink_status(p, ec))) out.push_back(p);
+        if (fs::is_regular_file(fs::symlink_status(SysPath(p), ec))) out.push_back(p);
     }
     return out;
 }

@@ -47,6 +47,7 @@ const char* ExitCodeText(int code) {
         case kExitCancelled: return "Cancelled; everything was put back as it was.";
         case kExitElevation: return "Administrator rights were needed and not given.";
         case kExitDamaged: return "Some installed files are missing or changed.";
+        case kExitJournalDamaged: return "The journal of an earlier change is damaged and cannot be read; nothing was changed (--repair --set-aside-damaged-journal sets it aside and checks every file).";
         default: return "Unknown exit code.";
     }
 }
@@ -160,6 +161,7 @@ bool ParseArgs(const std::vector<std::string>& args, Options& o, std::string& er
             o.manifestSha256 = okay::str::LowerAscii(v);
         }
         else if (a == "--side-by-side") o.sideBySide = true;
+        else if (a == "--set-aside-damaged-journal") o.setAsideJournal = true;
         else if (a == "--no-start-menu") o.startMenu = false;
         else if (a == "--desktop-shortcut") o.desktop = true;
         else if (a == "--help") o.help = true;
@@ -172,6 +174,7 @@ bool ParseArgs(const std::vector<std::string>& args, Options& o, std::string& er
                           o.action == Action::Update || o.action == Action::Uninstall;
     if (o.quiet && needsDir && o.dir.empty()) { err = std::string("--") + ActionName(o.action) + " --quiet needs --dir <the install's folder>"; return false; }
     if (o.quiet && o.action == Action::None && !o.help && !o.version) { err = "--quiet needs an action (--install, --modify, --repair, --verify, --update, --uninstall, --recover, --list or --sdks)"; return false; }
+    if (o.setAsideJournal && o.action != Action::Repair) { err = "--set-aside-damaged-journal is only for --repair"; return false; }
     if ((o.json || o.details || o.sdkTargets) && o.action != Action::Sdks) { err = "--json, --details and --targets are only for --sdks"; return false; }
     if (o.componentsGiven && o.action != Action::Install && o.action != Action::Modify && o.action != Action::None) {
         err = "--components is only for --install and --modify";
@@ -200,6 +203,7 @@ std::vector<std::string> ToArgs(const Options& o) {
     if (!o.sourceUrl.empty()) { a.push_back("--source-url"); a.push_back(o.sourceUrl); }
     if (!o.manifestSha256.empty()) { a.push_back("--manifest-sha256"); a.push_back(o.manifestSha256); }
     if (o.sideBySide) a.push_back("--side-by-side");
+    if (o.setAsideJournal) a.push_back("--set-aside-damaged-journal");
     if (!o.startMenu) a.push_back("--no-start-menu");
     if (o.desktop) a.push_back("--desktop-shortcut");
     if (o.json) a.push_back("--json");
@@ -241,12 +245,17 @@ std::string UsageText() {
         "  --side-by-side          install next to other versions: the default folder gets the version number\n"
         "  --no-start-menu         no Start menu shortcut\n"
         "  --desktop-shortcut      also a desktop shortcut\n"
+        "  --set-aside-damaged-journal\n"
+        "                          with --repair: when the journal of an interrupted change is damaged and cannot be read,\n"
+        "                          rename it to .okayinstall/txn-<date>.damaged (it is kept), then check every file and\n"
+        "                          repair what is wrong. Nothing is ever undone from a damaged journal.\n"
         "  --help, --version\n"
         "\n"
         "Exit codes: 0 done, 1 unexpected error, 2 bad command line, 3 licence not accepted, 4 no files or refused files,\n"
         "5 folder cannot be used or nothing installed there, 6 checks before installing failed, 7 failed and put back,\n"
         "8 failed and could not be put back (run again), 9 another installer is busy, 10 cancelled and put back,\n"
-        "11 administrator rights not given, 12 verify found missing or changed files.\n";
+        "11 administrator rights not given, 12 verify found missing or changed files, 13 the journal of an earlier change\n"
+        "is damaged (see --set-aside-damaged-journal).\n";
 }
 
 }  // namespace okayinstall::app

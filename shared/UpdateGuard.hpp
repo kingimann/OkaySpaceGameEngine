@@ -19,6 +19,7 @@
 #include <string>
 #include <system_error>
 
+#include "LongPathForm.hpp"   // SysPath / MakeDirs: install folders over 260 characters on Windows (stage 8)
 #include "ProjectVersion.hpp"
 #include "UpdateSignature.hpp"
 
@@ -54,7 +55,7 @@ inline constexpr const char* kFloorName = "okay_update_floor.txt";
 
 /// The remembered version ("" = none, or unreadable / not a version: never a reason to refuse).
 inline std::string ReadFloor(const std::filesystem::path& file) {
-    std::ifstream f(file);
+    std::ifstream f(okaylongpath::SysPath(file));
     std::string line;
     if (!f || !std::getline(f, line)) return {};
     if (line.size() > 64) return {};
@@ -64,8 +65,8 @@ inline std::string ReadFloor(const std::filesystem::path& file) {
 
 inline bool WriteFloor(const std::filesystem::path& file, const std::string& version, std::string* err = nullptr) {
     std::error_code ec;
-    if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
-    std::ofstream f(file, std::ios::trunc);
+    if (file.has_parent_path()) okaylongpath::MakeDirs(file.parent_path(), ec);
+    std::ofstream f(okaylongpath::SysPath(file), std::ios::trunc);
     if (f) f << version << "\n";
     if (f && f.flush()) return true;
     if (err) *err = "could not write " + file.string();

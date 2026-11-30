@@ -231,7 +231,13 @@ listed and never deleted, except our own `<file>.verify-new` left by a repair th
 written, whatever a list says: `Versions/`, `Games/`, `Projects/`, saves, logs, dot-folders, and `.cfg`, `.ini`, `.log`, `.db`, `.sav` files.
 Repair downloads each bad file to `<file>.verify-new`, checks size and SHA-256 against the list, then puts it in place through the core's
 journal (`<install>/.okayinstall/txn`): the old file goes into the journal's backup and is deleted when the step is done, and a failure, a
-crash or a power cut half-way is rolled back (the next Verify files puts back a cut-off repair before it checks anything). One small
+crash or a power cut half-way is rolled back (the next Verify files puts back a cut-off repair before it checks anything). If that journal is
+damaged and cannot be read (stage 7), Verify files says so with its path and offers **Set the damaged journal aside and check all files**:
+the journal is renamed to `.okayinstall/txn-<date>.damaged` (kept, never deleted), every file is checked, and the repair of the wrong ones
+starts by itself; nothing is ever undone from a damaged journal. An editor version in that state is shown under **Needs a full check** on
+the Versions page, with the same button, and no list or "Open with" shows it until its check is done. An install folder longer
+than 260 characters works too (OkayInstaller stage 8): Verify files, its repair, Versions installs and removals and the self-updater's
+stage and swap hand such paths to Windows in the `\\?\` form, with no Windows setting needed (not yet tried on Windows). One small
 transaction per file, so a file that cannot be replaced does not undo the others. A bad download is deleted and the installed file left
 alone. The installer's folder `.okayinstall` is removed again when the repair ends (this install has no record). The six programs
 come from `v<version>/<name>`; every other file comes out of the release zip `v<version>/OkaySpace-windows-v<version>.zip` (published by

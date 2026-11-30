@@ -128,3 +128,39 @@ long sysconf(int name) {
     return -1;
 }
 int pause(void) { return (int)sysResult(syscall(34, 0, 0, 0, 0, 0, 0)); }
+
+/* realpath (POSIX <stdlib.h>): the absolute path of an existing file with no ".", ".." or symbolic
+ * link in it. The kernel resolves it: open(2) with O_PATH (010000000) finds the file without
+ * reading it, and the link /proc/self/fd/N names the path it found (proc(5)), read with
+ * readlink(2). resolved may be null: the result is then allocated with malloc. A path that does
+ * not exist fails (-1 from open, errno set) and gives a null pointer. */
+int open(char *path, int flags, ...);
+int close(int fd);
+long readlink(char *path, char *buf, unsigned long n);
+void *malloc(unsigned long n);
+char *realpath(char *path, char *resolved) {
+    int fd = open(path, 010000000 | 02000000, 0);
+    if (fd < 0) return 0;
+    char link[40] = "/proc/self/fd/";
+    char digits[12];
+    int nd = 0;
+    int v = fd;
+    do {
+        digits[nd++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v > 0);
+    int at = 14;
+    while (nd > 0) link[at++] = digits[--nd];
+    link[at] = 0;
+    char buf[4096];
+    long n = readlink(link, buf, sizeof buf - 1);
+    close(fd);
+    if (n < 0) return 0;
+    buf[n] = 0;
+    if (!resolved) {
+        resolved = (char *)malloc((unsigned long)n + 1);
+        if (!resolved) return 0;
+    }
+    for (long k = 0; k <= n; ++k) resolved[k] = buf[k];
+    return resolved;
+}

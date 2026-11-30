@@ -130,6 +130,11 @@ inline double __okay_from_bits(unsigned long u) { return *(double *)&u; }
 #define HUGE_VALF ((float)HUGE_VAL)
 #define INFINITY ((float)HUGE_VAL)
 #define NAN ((float)::std::__okay_from_bits(9221120237041090560UL))
+// nan, nanf, nanl (C 7.12.11.2): a quiet NaN; the tag string's meaning is the implementation's, and
+// okay-cc gives the same NaN for every tag.
+inline double nan(const char *) { return __okay_from_bits(9221120237041090560UL); }
+inline float nanf(const char *) { return (float)__okay_from_bits(9221120237041090560UL); }
+inline long double nanl(const char *) { return __okay_from_bits(9221120237041090560UL); }
 // x = m * 2^(e - 1075) with 2^52 <= m < 2^53 for a finite x that is not zero.
 inline void __okay_split(double x, unsigned long &m, int &e) {
     unsigned long u = __okay_bits(x);

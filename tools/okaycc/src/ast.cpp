@@ -88,6 +88,7 @@ std::unique_ptr<Type> classByName(const Type& in) {
     sh->hasVptr = in.hasVptr;
     sh->needCtor = in.needCtor;
     sh->needDtor = in.needDtor;
+    sh->alignAs = in.alignAs;
     // (not the vtable slot names: they are read from the finished class, and copying them with
     // every named class type was a large part of compile time)
     return sh;
@@ -115,6 +116,8 @@ std::unique_ptr<Type> cloneType(const Type& t, bool withDefaults) {
     n->enumOf = t.enumOf;
     n->signedChar = t.signedChar;
     n->longLong = t.longLong;
+    n->nullT = t.nullT;
+    n->alignAs = t.alignAs;
     n->base = t.base;
     n->nonpod = t.nonpod;
     n->hasVptr = t.hasVptr;
@@ -439,6 +442,7 @@ bool sameType(const Type& a, const Type& b) {
     if (a.kind == Type::Kind::Long && a.longLong != b.longLong) return false;      // long, long long
     if (a.kind == Type::Kind::Reference && a.rref != b.rref) return false;
     if (a.kind == Type::Kind::Pointer && a.memberOf != b.memberOf) return false;
+    if (a.kind == Type::Kind::Pointer && a.nullT != b.nullT) return false;  // std::nullptr_t and void *
     if (a.kind == Type::Kind::Pointer || a.kind == Type::Kind::Array || a.kind == Type::Kind::Reference) {
         return a.inner && b.inner && sameType(*a.inner, *b.inner);
     }

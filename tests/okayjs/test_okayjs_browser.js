@@ -101,7 +101,7 @@ let base = '';
             check(bright(badge) < bright(bg) - 60, 'the 2D sprite (orthographic camera) is drawn in the top-left corner', JSON.stringify(badge));
             await resume(p);
             const log = await p.evaluate(() => window.okayExample.game.log.map(l => l.text));
-            check(log.includes('spinning Cube'), 'the script ran Start (Debug.Log reached the game log)', JSON.stringify(log));
+            check(log.includes('spinning Cube'), 'the script ran onStart (Okay.log reached the game log)', JSON.stringify(log));
             const yaw0 = await p.evaluate(() => window.okayExample.script.Get('yaw'));
             await frames(p, 10);
             const yaw1 = await p.evaluate(() => window.okayExample.script.Get('yaw'));
@@ -111,7 +111,7 @@ let base = '';
             await p.keyboard.press('Space');
             await frames(p, 3);
             const st = await p.evaluate(() => ({ presses: window.okayExample.script.Get('presses'), speed: window.okayExample.script.Get('speed') }));
-            check(st.presses === 1 && st.speed < 0, 'a Space press reaches the script (Input.GetKeyDown("space"))', JSON.stringify(st));
+            check(st.presses === 1 && st.speed < 0, 'a Space press reaches the script (Okay.Input.keyPressed("space"))', JSON.stringify(st));
             const scroll = await p.evaluate(() => window.scrollY);
             check(scroll === 0, 'Space does not scroll the page');
 
@@ -171,7 +171,7 @@ let base = '';
             await frames(p, 5);
             const st = await p.evaluate(() => ({ moved: window.okayExample.script.Get('moved'), x: window.okayExample.player.transform.position.x,
                                                  dt: window.okayExample.script.Get('dtSeen') }));
-            check(st.moved >= 15 && st.x > x0 + 0.1, 'holding D moves the ball (key_mover.js: Input.GetKey, Translate, Vector3.right.scale)', JSON.stringify(st));
+            check(st.moved >= 15 && st.x > x0 + 0.1, 'holding D moves the ball (key_mover.js: Okay.Input.keyHeld, Okay.Transform.moveBy)', JSON.stringify(st));
             check(st.dt > 0 && st.dt <= 0.25, 'Time.deltaTime reads the frame time', String(st.dt));
             const moved = st.moved;
             await frames(p, 5);

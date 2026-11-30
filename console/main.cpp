@@ -326,7 +326,11 @@ private:
                                           !known ? std::string("Windows only") : st == okay::console::sys::StartupState::On ? std::string("On") : std::string("Off"), known}}});
         }
         cats.push_back({"Store", {{"autoupdate", "Update games automatically", m_settings.autoUpdate ? std::string("On") : std::string("Off"), true}}});
-        cats.push_back({"Account", {{"user", "Signed in as", m_account->IsLoggedIn() ? m_account->CurrentSession().username : std::string("Not signed in"), false}}});
+        {   // Account: who is signed in; signed out (or the sign-in expired): signing in is the launcher's, one press away
+            std::vector<C::SettingRow> rows{{"user", "Signed in as", m_account->IsLoggedIn() ? m_account->CurrentSession().username : std::string("Not signed in"), false}};
+            if (!m_account->IsLoggedIn() && !m_demo) rows.push_back({"signin", "Sign in", "Opens the launcher", true});
+            cats.push_back({"Account", rows});
+        }
         cats.push_back({"About", {{"ver", "OkaySpace", "v" OKAY_ENGINE_VERSION, false}}});
         m_model.SetSettings(cats);
     }
@@ -444,6 +448,7 @@ private:
                     m_settings.uiScalePct = kUiScales[(i + 1) % 4];
                 } else if (c.setting == "text") m_settings.textSize = (m_settings.textSize + 1) % 3;
                 else if (c.setting == "autoupdate") m_settings.autoUpdate = !m_settings.autoUpdate;
+                else if (c.setting == "signin") { ReturnToDesktop(); break; }   // the launcher's sign-in (OkayConsole stays in the background)
                 else if (c.setting == "notes_read") m_notes->MarkAllRead();
                 else if (c.setting == "notes_clear") m_notes->ClearAll();
                 else if (c.setting == "startup" && m_reg) {
@@ -565,7 +570,7 @@ private:
             m_social->Run([chk](okay::account::AccountService& a) {
                 switch (a.CheckSession()) {
                     case okay::account::SessionCheck::Rejected:
-                        chk->notice = "Your sign-in has expired. Sign in again in the launcher (Menu > Exit OkayConsole)."; break;
+                        chk->notice = "Your sign-in has expired. Sign in again: Settings > Account > Sign in."; break;
                     case okay::account::SessionCheck::Unreachable:
                         chk->notice = "Couldn't reach the account server. Friends and the Store may be out of date."; break;
                     default: break;

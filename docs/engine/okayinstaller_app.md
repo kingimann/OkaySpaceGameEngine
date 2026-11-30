@@ -9,7 +9,11 @@
 > only. **Never run on a real Windows PC (unverified).** **Not the published Setup:** the NSIS Setup stays the one
 > `release.yml` publishes until the owner approves the switch (plan section 7).
 >
-> **Last checked:** 2026-11-30. Stage 3 merged (#1478); stage 4 (section 10) on branch `claude2/okayinstaller-4`.
+> **Last checked:** 2026-11-30. Stage 3 merged (#1478); stage 4 (section 10) merged (#1480); stage 5 (section 11) on branch
+> `claude2/okayinstaller-5`.
+>
+> **Stage 5** (section 11, the Development tools page and `--sdks`): built and tested on Linux, `--sdks` run under Wine with
+> stand-in SDK folders, the page drawn headless only. Never run on Windows (unverified).
 
 ## 1. What it is
 
@@ -336,3 +340,139 @@ syntax-checked by precheck); anything on a real Windows PC; signtool on a real S
   (one call after a successful Desktop build) is for the Build window's owner (plan follow-up 7).
 - **`okay-game-installer` is not shipped** in the release (plan follow-up 9).
 - The online installer has no "check for updates" for the game; a new version is a new Setup (Update is offered by it).
+## 11. Development tools: the SDK and dependency manager (stage 5)
+
+Section 10 is stage 4 (installers for games, merged in #1480). This section is stage 5, on branch `claude2/okayinstaller-5`.
+
+### What it does
+
+The person ticks what they make games for: **Windows, Web, Xbox (Developer Mode), Android** (saved in
+`<user data>/OkayInstaller/dev_targets.json`; Windows when nothing was saved). For those targets only, OkayInstaller lists
+each development tool with one state and one plain sentence:
+
+| State | Means | Shown as |
+|---|---|---|
+| Found | there, and at least the oldest version accepted | "Found 10.0.22621.0" |
+| Missing | not on this PC | "Missing", what to install, "Get it" |
+| Too old | there, but older than the table below | "Too old (14.29.30133)", what to install |
+| Incompatible | there but not usable: a half-removed SDK, Visual Studio without the C++ compiler, a 32-bit or non-Windows GCC | what is wrong and how to fix it |
+
+A target is **Ready** when every *needed* row is Found. Optional rows are shown for information.
+
+**It only looks.** OkayInstaller never downloads, redistributes or installs an SDK. "Get it" opens the vendor's official page in
+the browser (https only); "Licence" opens the vendor's licence page; nothing is recorded. The person installs from the vendor,
+under the vendor's licence (plan section 6). The vendor addresses below were written from memory: this build machine cannot
+reach them, so **they were not opened (unverified)**.
+
+### What each target needs
+
+| Target | Row | Needed? | Found by | Official page |
+|---|---|---|---|---|
+| Windows | Visual Studio C++ build tools (MSVC) | optional: only for building C++ code; exporting a Windows game needs nothing extra (the player is shipped) | `vswhere -format json` (the editor's Xbox probe, reused), then `VC/Tools/MSVC/<v>/bin/Hostx64/x64/cl.exe` | visualstudio.microsoft.com/visual-cpp-build-tools, licence visualstudio.microsoft.com/license-terms |
+| Windows | Windows SDK | optional | HKLM `SOFTWARE\Microsoft\Windows Kits\Installed Roots` (`KitsRoot10`, one subkey per version) and its `WOW6432Node` twin, and `Program Files (x86)\Windows Kits\10`; each version needs `Include\<v>\um\windows.h` and `Lib\<v>\um\x64\kernel32.lib` | developer.microsoft.com/windows/downloads/windows-sdk |
+| Windows | MinGW-w64 GCC | optional (builds OkaySpace from source the way the release is) | `x86_64-w64-mingw32-g++.exe` or `g++.exe` on PATH; the version from `<prefix>/lib/gcc/x86_64-w64-mingw32/<v>` (no program is run) | www.mingw-w64.org/downloads |
+| Web | Emscripten SDK | needed (`build-web.sh`) | `%EMSDK%\upstream\emscripten` or `emcc` on PATH; `emscripten-version.txt` | emscripten.org/docs/getting_started/downloads.html |
+| Xbox | MSVC, Windows SDK | needed | as above | as above |
+| Xbox | Microsoft GDK | optional, **detected / not detected only** | `%GameDK%` or `Program Files (x86)\Microsoft GDK\<edition>\GRDK` | github.com/microsoft/GDK |
+| Android | the rows in `sdks.json` | needed | `<user data>/OkaySpace/sdks.json` only (below) | from the file (https only) |
+
+The Xbox rows check the compiler and the SDK. The UWP parts (the UWP C++ toolset, WindowsApp.lib, SignTool) are still checked
+in detail by the editor's Xbox page (`platform/xbox_uwp/XboxSdkCheck.hpp`). The GDK row never says Too old or Incompatible, and
+its page has only its official link: using the GDK needs the owner's approval (CLAUDE.md rule 24d).
+
+### Minimum versions (the one table)
+
+The build states no minimum for these tools (`CMakeLists.txt` asks only for C++17 and CMake 3.16), so the table takes the
+numbers the repository already uses, in `installer/sdk/src/Sdk.cpp` `MinimumTable()`:
+
+| Tool | Oldest accepted | Where the number comes from |
+|---|---|---|
+| Windows SDK | 10.0.17763.0 | `XboxSdkCheck.hpp` `MinSdkVersion()` (Windows 10 version 1809); the Xbox export's choice, used for Windows too (a test checks they agree) |
+| MSVC toolset | 14.30 | Visual Studio 2022's first toolset; `XboxSdkCheck.hpp` asks for "Visual Studio 2022 or newer" (v143) |
+| MinGW-w64 GCC | 13 | the release's own cross-compiler (`scripts/ci-install-mingw.sh`, GCC 13, win32 threads); a choice, not a proven need. The check cannot tell the thread model and says so |
+| Emscripten | any | `scripts/build-web.sh` states none |
+| GDK | none | detection only |
+| Android | the Android tools decide | `sdks.json` |
+
+### The command line
+
+```
+OkayInstaller --sdks [--targets windows,web,xbox,android|all] [--details] [--json]
+```
+
+Without `--targets` it uses the page's saved choice. It prints the same list as the page (`--details`: every copy found, its
+folder and the oldest version accepted) and ends with exit 0. `--json`, `--details` and `--targets` without `--sdks` are exit 2.
+`--json` prints `{"format": "okayinstaller-sdks-report", "version": 1, "targets": [{"target", "title", "ready", "managed",
+"summary", "rows": [{"id", "name", "version", "path", "state", "note", "licenceUrl", "getUrl", "managedBy", "required", "why",
+"todo", "minimum", "copies": [...]}]}]}`; `state` is `found`, `missing`, `too-old` or `incompatible` (the GDK's `found` means
+detected).
+
+### The page
+
+"Development tools" in `OkayInstaller.exe`: a link on the Welcome, Maintenance, Done and Error pages (so a bare
+`OkayInstaller.exe` with no payload reaches it too). Four boxes for the targets, then per target one line ("Web: 1 thing to
+do.") and its rows with Get it / Licence buttons; "Show details" adds what each row is for, the oldest version accepted and every
+copy with its folder. "Check again" runs the check again; it runs on a worker thread because vswhere may take up to 5 seconds.
+
+### The mobile seam: sdks.json (pending Agree from claude/mobile-1)
+
+OkayInstaller reads `<user data>/OkaySpace/sdks.json` and nothing else about Android (on Windows `%LOCALAPPDATA%\OkaySpace`). It
+never writes it and has no Android, NDK or iOS code. The format is the mobile tools' to define; until `claude/mobile-1` agrees,
+the reader accepts only this minimal version 1:
+
+```
+{"format": "okayspace-sdks", "version": 1, "writer": "optional text",
+ "sdks": [{"id": "android-sdk", "name": "Android SDK", "version": "34.0.0", "path": "C:/Android/Sdk",
+           "state": "found|missing|too-old|incompatible", "note": "one sentence",
+           "licenceUrl": "https://...", "getUrl": "https://..."}]}
+```
+
+`id` and `state` are required; unknown fields are ignored; addresses that are not https are dropped; at most 64 entries and
+64 KB. **Any other version, a damaged file or no file** is shown as one row, "Managed by the Android tools", with the reason; it
+is never guessed at. The `Sdk` struct gained one field for this, `managedBy`, which is part of what `claude/mobile-1` is asked
+to agree (plan section 8).
+
+### Files
+
+| File | What it is | Written from |
+|---|---|---|
+| `installer/sdk/include/okayinstall/sdk/Sdk.hpp`, `src/Sdk.cpp` | states, targets, the minimum table, the provider registry, the report text and JSON, the saved targets | our design (plan section 8's seam) |
+| `Providers.hpp`, `src/Providers.cpp` | the Windows SDK, MSVC, MinGW-w64, GDK, Emscripten and Android providers on a `SystemView` | Microsoft's "Windows Kits\10" folder layout and the Installed Roots key, the Visual Studio Locator (vswhere) page, the MSVC folder layout (all as in `XboxSdkCheck.hpp`); GCC's documented `libdir/gcc/<target>/<version>` layout; the GDK and Emscripten folder layouts as remembered (unverified) |
+| `MobileSeam.hpp`, `src/MobileSeam.cpp` | the sdks.json reader | our design; RFC 8259 through `okay/Core/Json.hpp` |
+| `Host.hpp`, `src/Host.cpp` | this PC's registry, folders, PATH and vswhere; opening a page; the saved targets | Microsoft: GetEnvironmentVariableW, ShellExecuteW; POSIX posix_spawnp (xdg-open) |
+| `installer/app/include/okayinstall/app/ToolsModel.hpp`, `src/ToolsModel.cpp` | the page as plain state | our design |
+| `installer/app/ui/InstallerUI.cpp` (`DrawTools`), `src/Args.cpp`, `src/Program.cpp` | the page, `--sdks` | OkayUI's layout calls; our design |
+| `installer/sdk/tests/test_installer_sdk.cpp`, `installer/app/tests/installer_sdks_cli.py` | the tests | ours |
+
+Reused, not copied: `okay::xbox::FsView`, `ParseDottedVersion(Loose)`, `VersionLess`, `MinSdkVersion` (`XboxSdkCheck.hpp`),
+`ParseVswhereJson` (`XboxVswhereJson.hpp`), `ProbeThisPc` and `RealFs` (`XboxSdkProbe.hpp`), the stage 2 registry
+(`okayinstall::win::Registry`, its in-memory fake for tests). Note: `XboxSdkCheck.hpp` has no GDK check (it is about UWP), so
+the GDK provider is new and reuses only its folder view and version parsing. No code was copied from vswhere, CMake's Visual
+Studio finder, any SDK manager or any other project.
+
+### Tests and results (2026-11-30)
+
+| Where | What ran | Result |
+|---|---|---|
+| Linux, g++ 13 | `installer_sdk`: every provider on a fake registry (the stage 2 in-memory one), a fake folder tree, a fake PATH and fake vswhere JSON. Windows SDK: missing; five versions from the registry (an EXPAND_SZ root) with one too old, two found, one without its x64 libraries and one listed but removed; found from the folder alone; the WOW6432Node key; a KitsRoot10 of the wrong type. MSVC: no vswhere, damaged and empty answers, three installs (2022 with two toolsets and a folder without cl.exe, 2019 too old, Build Tools without the compiler). MinGW: none, found, too old, 32-bit, Cygwin, no lib/gcc, duplicate PATH entries, the Linux cross compiler's `13-win32`. GDK: none, two editions, a folder without GRDK, `%GameDK%`. Emscripten: none, EMSDK without emcc, found with its version. sdks.json: good, empty list, no file, version 2, 14 kinds of damage, 65 entries, non-https addresses dropped. The registry and report: each provider runs once, rows by id, readiness per target, text, details and JSON; the saved targets; the minimum table agreeing with `XboxSdkCheck.hpp` | 185 checks, 0 failed |
+| Linux | `installer_sdks_cli`: the real `okay-installer --sdks` with its own HOME: errors (exit 2), the default target, a MinGW-w64 GCC on PATH found and then too old, `--details`, all targets, `--json` parsed, sdks.json good / version 2 / damaged, the saved choice | 27 checks, 0 failed |
+| Linux | `installer_app` (now with `--sdks` options and the page's state) and `installer_app_ui` (now with the Development tools page drawn headless on a fake developer PC and a fresh PC, Check again and Back clicked, the choice saved) | 272 and 58 checks, 0 failed |
+| Linux | every installer test after merging main (stage 4): `ctest -R installer`, 15 tests | all pass |
+| MinGW (`x86_64-w64-mingw32-g++-win32`, `-Wall -Wextra`) | `installer/app/tools/build_cli_mingw.sh` (now with `installer/sdk`), and `-fsyntax-only` of the window's files | no warnings, no errors |
+| Wine 64-bit (own prefix, `LANG=C.UTF-8`, the `wine` wrapper) | that build's `--sdks`: first on an empty prefix (Windows: Ready, three optional rows Missing); then with stand-ins: an HKLM Installed Roots key (`reg add`, 64-bit view) naming `C:\Kits\10` with versions 10.0.16299.0, 10.0.22621.0 and one with no folder, a stand-in `vswhere.exe` (a small MinGW program printing vswhere-shaped JSON) at Visual Studio Installer's path with `C:\VS2022\VC\Tools\MSVC\14.40.33807\bin\Hostx64\x64\cl.exe`, `C:\mingw64` on WINEPATH, `EMSDK=C:\emsdk`, a GDK edition folder, and sdks.json in `%LOCALAPPDATA%\OkaySpace` (none, good, version 7, damaged); `--targets all --json`, `--details`, `--targets nope` (exit 2), `--json` alone (exit 2) | every row as expected: the real registry read, the stand-in vswhere started and its JSON read, the too old and the broken SDK version reported, Xbox Ready, the GDK "Detected 241000", Android managed / found / missing as the file said |
+
+Pictures of the page (headless OkayUI) were saved outside the repository for the owner.
+
+**Not run:** anything on a real Windows PC; a real `vswhere.exe`; the window of the Windows build (its files were only
+syntax-checked with MinGW); "Get it" opening a browser (only the refusal of a non-https address is tested).
+
+### Not done, and unverified
+
+- **Unverified on real Windows: all of it.** In particular: the real Installed Roots key and folders of a real Windows SDK, a real
+  `vswhere.exe` answer, a real GDK folder name, `ShellExecuteW` opening the browser, the page's window on Windows.
+- **The vendor addresses** were never opened from here (no access).
+- **Needs approval:** the GDK beyond "detected / not detected" (owner, rule 24d); the `sdks.json` format (`claude/mobile-1`).
+- **Not done:** the editor's "Tools check" (Help > System Information is a non-Build-window place for it; it needs the library
+  linked into the editor and an editor build and run, plan follow-up 10); a .NET SDK provider (follow-up 11); the Xbox row does
+  not check the UWP parts (the editor's Xbox page does).
+

@@ -282,6 +282,13 @@ int main() {
         std::string why;
         for (unsigned t : {sdk::kWeb, sdk::kXbox, sdk::kAndroid}) CHECK(win.tools().SetTarget(t, true, why));
         Shot(sim, win, "12-tools");
+        if (!g_shots.empty()) {   // the whole page at once (a tall window), for the owner's pictures
+            const float tallH = 1700.0f;
+            Sim tall(W, tallH);
+            tall.Frames(3, [&] { win.Frame(0, 0, W, tallH); });
+            const std::string p = g_shots + "/12-tools-whole-page.png";
+            std::printf("%s %s\n", okayuitest::WritePng(p, tall.Draw(10, 10, 10)) ? "wrote" : "FAILED to write", p.c_str());
+        }
         CHECK(win.model().page() == Page::Tools && win.tools().HasReport() && win.tools().report().perTarget.size() == 4);
         CHECK_MSG(checks >= 1, std::to_string(checks));
         const sdk::Report& rep = win.tools().report();

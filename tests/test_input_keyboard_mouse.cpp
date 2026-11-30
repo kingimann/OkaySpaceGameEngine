@@ -389,8 +389,10 @@ int main() {
         };
         CHECK(player() && player()->Set() && player()->Set()->Held("Jump"));
         // The game reloads its level (the frame order of player/main.cpp: feed, tick, then the scene, which applies the load).
+        scene.CreateGameObject("MadeAtRunTime");   // gone after the reload: proves the scene was really replaced
         scene.RequestLoad(path);
         os.Frame(); scene.Update(1.0f / 60.0f);
+        CHECK(!scene.HasPendingLoad() && scene.Find("MadeAtRunTime") == nullptr);
         os.Frame(); scene.Update(1.0f / 60.0f);   // the new scene's components start
         os.Frame(); scene.Update(1.0f / 60.0f);
         CHECK(player() != nullptr);

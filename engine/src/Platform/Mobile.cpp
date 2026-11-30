@@ -237,12 +237,17 @@ bool OnPlatformEvent(const platform::Event& e) {
             device::Post("on_low_memory");
             return true;
         case ET::OrientationChanged:
-            if (e.x >= 0 && e.x < 4) UICanvas::Orientation() = e.x;
+            if (e.x >= 0 && e.x < 4) {
+                UICanvas::Orientation() = e.x;
+                device::Post("on_orientation_changed", OrientationName((Orientation)e.x));
+            }
+            return true;
+        case ET::SafeAreaChanged:
+            device::Post("on_safe_area_changed");   // the backend set UISafeInsets itself
             return true;
         case ET::AppWillResume:
         case ET::AppTerminating:
-        case ET::SafeAreaChanged:
-            return true;   // nothing to copy: the backend set UISafeInsets itself; the player saves on AppTerminating
+            return true;   // nothing to copy: the player saves on AppTerminating
         default:
             return false;
     }

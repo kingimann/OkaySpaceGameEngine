@@ -65,7 +65,28 @@ struct DeviceSpec {
     int ramMB = 4096;                  // the device's memory (the makers' published figure, rounded)
     int refreshHz = 60;                // the screen's top refresh rate
     Tier tier = Tier::Mid;             // our own rough speed class (not a benchmark)
+    // Who made it and when (the makers' announcements); 0 / "" for a custom device.
+    std::string maker;                 // "Apple", "Google", "Samsung" ... ("Generic" for the stand-in rows)
+    int year = 0, month = 0;           // release (first sale) year and month
+    float inches = 0.0f;               // the screen's diagonal
+    std::string osAtLaunch;            // "iOS 18", "Android 14"
+    std::uint32_t estimated = 0;       // which values are our own estimate, not a published figure (kEst... bits)
 };
+/// The `estimated` bits: a value the maker does not publish, worked out from what it does publish (the screen resolution, the
+/// cut-out's size in its pictures, the platform's bar heights). Shown as "estimated" in the simulator.
+enum EstimatedBits : std::uint32_t {
+    kEstCorner = 1u,     // the screen's corner radius
+    kEstInsets = 2u,     // the safe-area insets (Android makers publish none; iOS documents them per model)
+    kEstCutout = 4u,     // the camera cut-out's size
+    kEstMemory = 8u,     // the memory (Apple publishes none)
+    kEstDate = 16u,      // a stand-in device ("Generic"): a typical year, not one model's
+};
+/// "corner, insets" for the bits that are set ("" for none).
+std::string EstimatedText(std::uint32_t bits);
+/// The device picker's list: the table's devices grouped by maker (Apple, Google, Samsung, OnePlus, Xiaomi, Motorola, Nothing, Sony,
+/// then other makers A-Z, the Generic stand-ins last), newest first in each group (by year and month, then name). `search`
+/// keeps the devices whose name, maker, id or year contains every word of it (any case); "" keeps all.
+std::vector<const DeviceSpec*> PickerOrder(const std::string& search);
 
 /// The built-in devices. The first 24 are in the order of the old list (okay_settings.txt "gamedevice2" 1..24).
 const std::vector<DeviceSpec>& Devices();

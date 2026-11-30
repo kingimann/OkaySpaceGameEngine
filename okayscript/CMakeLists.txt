@@ -9,6 +9,8 @@ add_library(okayscript_lang STATIC
     src/Value.cpp
     src/Ast.cpp
     src/Compile.cpp
+    src/Verify.cpp
+    src/BytecodeFile.cpp
     src/Parser.cpp
     src/Instantiate.cpp
     src/Stdlib.cpp

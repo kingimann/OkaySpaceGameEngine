@@ -10,18 +10,31 @@ namespace okayscript {
 namespace detail {
 template <class V> V Arith(Tok op, const V& a, const V& b);   // Eval.ipp
 // The error names the function only when it is raised: building that text on every call cost a heap allocation.
-/// One step of the thread's StepBudget (Runtime.hpp): a loop turn or a call.
+/// The memory meter went over the run's limit (RunBudgets).
+[[noreturn]] inline void MemoryOver(const RunBudgets& b) {
+    throw LimitError(LimitError::Kind::Memory, "the script used more than " + std::to_string(b.memoryGiven) +
+                                               " bytes of memory and was stopped", 0);
+}
+/// One step of the thread's StepBudget (Runtime.hpp): a loop turn or a call. The memory limit is checked here too.
 inline void ChargeStep() {
-    long long& left = StepBudget();
+    RunBudgets& b = Budgets();
+    if (b.meter && b.meter() > b.memoryLimit) MemoryOver(b);
+    long long& left = b.steps;
     if (left < 0) return;
-    if (left == 0) throw RuntimeError("the script used up its step budget and was stopped (an endless loop?)", 0);
+    if (left == 0) throw LimitError(LimitError::Kind::Steps, "the script used up its step budget and was stopped (an endless loop?)", 0);
     --left;
+}
+/// One instruction of the thread's instruction budget (counted runs only: Limits::maxInstructions).
+inline void ChargeInstruction() {
+    long long& left = Budgets().instructions;
+    if (left == 0) throw LimitError(LimitError::Kind::Instructions, "the script ran out of its instruction budget and was stopped (an endless loop?)", 0);
+    if (left > 0) --left;
 }
 struct CallDepthGuard {
     int& depth;
     template <class MakeWhat> CallDepthGuard(int& d, int max, MakeWhat what) : depth(d) {
         ChargeStep();
-        if (depth >= max) throw RuntimeError(std::string(what()) + " calls itself too deeply (endless recursion?)", 0);
+        if (depth >= max) throw LimitError(LimitError::Kind::CallDepth, std::string(what()) + " calls itself too deeply (endless recursion?)", 0);
         ++depth;
     }
     ~CallDepthGuard() { --depth; }
@@ -494,7 +507,7 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
     for (auto k = chain.rbegin(); k != chain.rend(); ++k) {
         detail::SelfScope<V> scope(*this, inst, type, *k);
         for (auto& f : (*k)->fields) {
-            V v = f.init ? EvalCode(*f.init, f.initCode) : DefaultForKind<V>(f.kind);
+            V v = f.HasInit() ? EvalCode(f.init.get(), f.initCode) : DefaultForKind<V>(f.kind);
             if (f.kind & 0x0F) v = CoerceToKind<V>(f.kind, v, f.name);
             (*inst.AsMap())[f.name] = std::move(v);
         }
@@ -525,7 +538,7 @@ template <class V> V* BasicRuntime<V>::StaticField(const UserClass* c, const std
             box = V::MakeMap();
             detail::SelfScope<V> scope(*this, V{}, c->name, c);
             for (auto& sf : c->staticFields) {
-                V v = sf.init ? EvalCode(*sf.init, sf.initCode) : DefaultForKind<V>(sf.kind);
+                V v = sf.HasInit() ? EvalCode(sf.init.get(), sf.initCode) : DefaultForKind<V>(sf.kind);
                 if (sf.kind & 0x0F) v = CoerceToKind<V>(sf.kind, v, sf.name);
                 (*box.AsMap())[sf.name] = std::move(v);
             }
@@ -657,7 +670,7 @@ template <class V> void BasicRuntime<V>::FireSubs(const std::string& event, std:
 template <class V> void BasicRuntime<V>::CountIteration(long long& n, const char* what) const {
     detail::ChargeStep();
     if (limits.maxLoopIterations > 0 && ++n > limits.maxLoopIterations)
-        throw RuntimeError(std::string(what) + " exceeded iteration limit", 0);
+        throw LimitError(LimitError::Kind::LoopIterations, std::string(what) + " exceeded iteration limit", 0);
 }
 
 // ---- Dotted names ------------------------------------------------------------------------------------------------
@@ -741,11 +754,10 @@ template <class V> void BindParam(BasicRuntime<V>& rt, const Chunk& code, Frame<
     frame.slots[at] = (kind & 0x0F) ? CoerceToKind<V>(kind, v, name) : std::move(v);
     frame.state[at] = (unsigned char)(kDeclared | (kind & 0x1F));
 }
-/// Default argument i (worked out in the called function's frame, so it sees the parameters before it).
-template <class V> V DefaultArg(BasicRuntime<V>& rt, const std::vector<ExprPtr>& defaults, std::vector<ChunkPtr>& code,
-                                std::size_t i) {
-    if (code.size() < defaults.size()) code.resize(defaults.size());
-    return rt.EvalCode(*defaults[i], code[i]);
+/// Default argument i of a function (worked out in the called function's frame, so it sees the parameters before it).
+template <class V> V DefaultArg(BasicRuntime<V>& rt, const FunctionDecl& fn, std::size_t i) {
+    if (fn.defaultCode.size() <= i) fn.defaultCode.resize(fn.defaults.size() > i ? fn.defaults.size() : i + 1);
+    return rt.EvalCode(i < fn.defaults.size() ? fn.defaults[i].get() : nullptr, fn.defaultCode[i]);
 }
 } // namespace detail
 
@@ -768,7 +780,7 @@ V BasicRuntime<V>::Invoke(const FunctionDecl& fn, const V* args, std::size_t arg
             const unsigned char k = i < fn.paramKinds.size() ? fn.paramKinds[i] : 0;
             V v;
             if (i < argc) v = args[i];
-            else if (i < fn.defaults.size() && fn.defaults[i]) v = detail::DefaultArg(*this, fn.defaults, fn.defaultCode, i);
+            else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else if (k) v = DefaultForKind<V>(k);
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
@@ -780,7 +792,7 @@ V BasicRuntime<V>::Invoke(const FunctionDecl& fn, const V* args, std::size_t arg
             const unsigned char k = i < fn.paramKinds.size() ? fn.paramKinds[i] : 0;
             V v;
             if (present[i]) v = slot[i];
-            else if (i < fn.defaults.size() && fn.defaults[i]) v = detail::DefaultArg(*this, fn.defaults, fn.defaultCode, i);
+            else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else v = k ? DefaultForKind<V>(k) : V{};
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
@@ -894,12 +906,12 @@ template <class V> V BasicRuntime<V>::CallLambda(const V& f, std::vector<V>& arg
     if (lb == lambdas.end()) throw RuntimeError("lambda is no longer available", 0);
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, [] { return std::string("a lambda"); });
     const int callerLine = curLine;
-    const auto& ps = *lb->second.params;
-    const std::vector<ExprPtr>* defs = lb->second.defaults;
+    const std::shared_ptr<const LambdaProto> proto = lb->second;   // kept alive while it runs
+    const auto& ps = proto->params;
     std::vector<char> present;
     std::vector<V> slot;
     detail::PlaceArgs<V>(ps, args, names, present, slot, "lambda");
-    const Chunk& code = CodeFor(ps, *lb->second.body, *lb->second.code);
+    const Chunk& code = *proto->body;
     detail::Frame<V> frame(code);
     V closure = ClosureOf(f);   // the box of the code it was made in (closures)
     scopes.push_back(Env{});
@@ -916,12 +928,12 @@ template <class V> V BasicRuntime<V>::CallLambda(const V& f, std::vector<V>& arg
     for (std::size_t i = 0; i < ps.size(); ++i) {
         V v;
         if (present[i]) v = slot[i];
-        else if (defs && i < defs->size() && (*defs)[i]) v = detail::DefaultArg(*this, *defs, *lb->second.defaultCode, i);
+        else if (i < proto->defaults.size() && proto->defaults[i]) { RunChunk(*proto->defaults[i]); v = std::move(retVal); }
         Define(ps[i], v);
     }
     if (code.generator) {
         curLine = callerLine;
-        return MakeGenerator(*lb->second.code, frame.slots, frame.state, frame.n, scopes.back().env, scopes.back().boxed);
+        return MakeGenerator(proto->body, frame.slots, frame.state, frame.n, scopes.back().env, scopes.back().boxed);
     }
     V ret;
     if (RunChunk(code, frame.slots, frame.state) == Flow::Return) ret = std::move(retVal);

@@ -124,6 +124,7 @@ release job or the installer build for this change.
 | tex1 | Texture tools (our own): mipmaps, atlas, BC compression, DDS | Windows release: `examples\texture\try_texture.bat` (needs `Tools\okay-texture.exe`); editor: Project panel > pick a picture > Import Settings > "Generate mipmaps / compress" | Unverified on Windows; Linux tests and CLI run |
 | ui-quality-1 | In-game UI looks sharper: crisp text at any scale, smooth soft shadows, filtered pictures, even borders, kerning; a "UI Quality" setting (Fast / Good / Best / Old look) | Open `examples/ui_quality/ui_quality.okayscene` (File > Open), Lighting window > UI Font > **UI Quality**; or start with `OKAY_CLASSIC_UI=1` to see the old look | Written and unit-tested; pictures and numbers come from the headless software renderer on Linux only. Never run in a real editor or player window, on Windows, on an OpenGL or Direct3D 11 renderer, or on a high-DPI screen (unverified) |
 | vehicle-1 | Open-world driving: cars, presets, Driving World | New Project template **Driving World (open-world cars)**, or `examples\driving\driving_world.okayscene`; **GameObject > Vehicles**; Inspector on a Vehicle Controller | New; built and tested on Linux only, not run on Windows or by a person |
+| vm1 | OkayScript bytecode files: compile a script to `.okbc`, run it without its source, a damaged file is refused, limits stop an endless script | `Tools\okayscript.exe` with `examples\okayscript_bytecode` | New on `claude2/infra-vm`, not merged or released; tested on Linux, the Windows steps are unverified |
 | vpa | Multi-window panels start cleanly on every video driver | `Tools\OkayEngine.exe`: drag a panel tab outside the editor | Linux only (Xvfb, a build with assertions on); Windows unverified |
 | vsclarity | Visual Script nodes explain themselves (plain line, What is this? card, Needs input, Next steps, Try this node, What do you want to do? list) | `Tools\OkayEngine.exe`: View > Editors & Tools > Visual Script, drop any node | Compiled and unit-tested (`vs_guide`); never drawn in a real window, Windows unverified |
 | water1 | Water that is never flat: presets, sea states, foam, splashes | `examples\water\lake.okayscene`, `ocean`, `river`, `shore` (File > Open, Play), **GameObject > 3D Object > Water** (pick a kind), Water Inspector > **Look** | New in this change; software-renderer pictures and headless tests only, Windows, GPU and the editor window not run |
@@ -2831,6 +2832,42 @@ much longer to stop.
 **Status.** Built and tested headless on Linux (`test_vehicle_drive`, `test_vehicle_world`; numbers in the doc). The editor
 menus and Inspector tabs are written but the editor was not built here. Not run on Windows, no GPU, and nobody has driven it by
 hand: the feel is unverified.
+
+## vm1. OkayScript bytecode files (VM1 and VM2 of the infrastructure plan, branch `claude2/infra-vm`, not merged or released yet)
+
+OkayScript can now be compiled to a bytecode file (`.okbc`) and run from it, without the source and without the editor.
+The file has a version and a checksum, and every file is checked before it runs, so a damaged file gives a plain
+error instead of a crash. Endless scripts can be stopped with limits. Guide:
+[okayscript_bytecode.md](../scripting/okayscript_bytecode.md). Games do not use bytecode files yet (that is round VM4).
+
+Open a Command Prompt in the folder where you unpacked the release (the one with `OkaySpace.exe`).
+
+1. Run the demo from its source:
+   `Tools\okayscript.exe examples\okayscript_bytecode\bytecode_demo.okay`
+   You should see four lines, the same as in `examples\okayscript_bytecode\bytecode_demo.out`, starting with
+   `Okay One (fuel 80) | Okay Two (fuel 50) | ships built: 2`.
+2. Compile it: `Tools\okayscript.exe --compile examples\okayscript_bytecode\bytecode_demo.okay -o demo.okbc`
+   You should see `okayscript: compiled ... to demo.okbc (about 6500 bytes, bytecode format 1.0)`.
+3. Run the bytecode: `Tools\okayscript.exe demo.okbc`. The same four lines.
+4. See what the file holds: `Tools\okayscript.exe --verify demo.okbc` says `ok, bytecode format 1.0, language 1`, and
+   how many chunks, instructions, functions, classes and lambdas. `Tools\okayscript.exe --disasm demo.okbc` lists
+   every instruction.
+5. Damage it. In PowerShell:
+   `$b = [IO.File]::ReadAllBytes("demo.okbc"); $b[200] = $b[200] -bxor 1; [IO.File]::WriteAllBytes("broken.okbc", $b)`
+   then `Tools\okayscript.exe broken.okbc`. You should see
+   `broken.okbc: bytecode: the checksum does not match: the file is damaged` and nothing runs (exit code 2).
+   A cut file: `[IO.File]::WriteAllBytes("cut.okbc", $b[0..99])` then `Tools\okayscript.exe cut.okbc`:
+   `... (cut short or extra bytes)`.
+6. Limits. `Tools\okayscript.exe --max-instructions 100000 examples\okayscript_bytecode\endless.okay` stops with
+   `endless.okay:6: the script ran out of its instruction budget and was stopped (an endless loop?)`.
+   `Tools\okayscript.exe --max-memory 20M examples\okayscript_bytecode\endless.okay` stops with
+   `the script used more than 20971520 bytes of memory and was stopped`. Without a limit that script runs until you
+   press Ctrl+C.
+
+Verified: all of the above on Linux with the same program built there (tests `okayscript_example_bytecode_demo_*`,
+`okayscript_cli_bc_*`, `okayscript_cli_limit_*`, `okayscript_lang_bytecode`, `okayscript_lang_fuzz`). Unverified:
+the Windows build of `okayscript.exe` and the PowerShell steps; that `scripts/build-windows-dist.sh` now copies
+`okayscript.exe` into `Tools\` was not run (no Windows build here).
 
 ## vpa. Multi-window panels: set once, before the first frame
 

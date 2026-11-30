@@ -673,5 +673,40 @@ int main() {
         CHECK(std::string(ThermalLabel(hw::ThermalState::Serious)) == "serious");
     }
 
+    {   // The device table's eight years (2026-11-30): every device has every field, the picker is newest first per maker, search.
+        int makersSeen = 0, apple = 0, google = 0, samsung = 0, others = 0;
+        for (const DeviceSpec& d : Devices()) {
+            CHECK(!d.maker.empty() && !d.osAtLaunch.empty());
+            CHECK(d.year >= 2016 && d.year <= 2026 && d.month >= 1 && d.month <= 12);
+            CHECK(d.inches >= 4.0f && d.inches <= 14.0f);
+            CHECK(d.ramMB >= 2048 && d.refreshHz >= 60);
+            CHECK((d.estimated & ~31u) == 0);
+            if (d.maker == "Generic") CHECK(d.estimated & kEstDate);
+            if (d.platform == Platform::Android && d.maker != "Generic") CHECK(d.estimated & kEstInsets);
+            if (d.maker == "Apple") CHECK(d.estimated & kEstMemory);
+            // the screen's density agrees with its size and pixels (within 6%: the makers round both)
+            const float diag = std::sqrt((float)d.width * d.width + (float)d.height * d.height) / d.ppi;
+            if (d.maker != "Generic") { CHECK(std::fabs(diag - d.inches) / d.inches < 0.06f); if (std::fabs(diag - d.inches) / d.inches >= 0.06f) std::printf("    %s: %.2f in from the pixels, %.2f listed\n", d.id.c_str(), diag, d.inches); }
+            apple += d.maker == "Apple"; google += d.maker == "Google"; samsung += d.maker == "Samsung";
+            others += d.maker == "OnePlus" || d.maker == "Xiaomi" || d.maker == "Motorola" || d.maker == "Nothing" || d.maker == "Sony";
+        }
+        CHECK(Devices().size() >= 150 && apple >= 30 && google >= 20 && samsung >= 40 && others >= 25);
+        CHECK(FindDevice("iphone-17-pro") && FindDevice("pixel-3") && FindDevice("galaxy-s10") && FindDevice("galaxy-z-fold7"));
+        CHECK(Dev("pixel-8").year == 2023 && Dev("pixel-8").month == 10 && Dev("pixel-8").maker == "Google");
+        CHECK(EstimatedText(kEstCorner | kEstMemory) == "corner, memory" && EstimatedText(0).empty());
+        const auto order = PickerOrder("");
+        CHECK(order.size() == Devices().size());
+        CHECK(!order.empty() && order.front()->maker == "Apple" && order.back()->maker == "Generic");
+        bool sorted = true;
+        for (std::size_t k = 1; k < order.size(); ++k)
+            if (order[k]->maker == order[k - 1]->maker && order[k]->year * 12 + order[k]->month > order[k - 1]->year * 12 + order[k - 1]->month) sorted = false;
+        CHECK(sorted);
+        CHECK(order.front()->year >= 2025);   // the newest iPhone first
+        const auto pixels = PickerOrder("pixel 2019");
+        CHECK(!pixels.empty());
+        for (const DeviceSpec* d : pixels) CHECK(d->maker == "Google" && d->year == 2019);
+        CHECK(PickerOrder("SAMSUNG fold").size() >= 5 && PickerOrder("no such phone at all").empty());
+    }
+
     TEST_MAIN_RESULT();
 }

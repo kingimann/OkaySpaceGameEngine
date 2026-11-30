@@ -46,7 +46,7 @@ The OkaySpace user (the "creator") makes the game in the editor. The streamer ru
 | Borderless, always-on-top window | **Exists (Windows)** | `engine/include/okay/Platform/Platform.hpp` (`WindowDesc::borderless`, `SetBordered`, `SetAlwaysOnTop`), `engine/src/Platform/OwnWin32.cpp` lines 204, 358 | Always-on-top is Windows only (not Linux, not web). |
 | Per-pixel transparent window | **Missing** | none | `GLAttributes` has no alpha bits; no layered window or DWM blur-behind code. A plain colour background (chroma key) works today with no engine change. |
 | Game UI for overlays | **Exists** | `docs/feature_map/12-ingame-ui.md` (canvas, anchors, text, panels, progress bars, data binding 12.13), `engine/include/okay/UI/` | Name labels, bars, speech bubbles are all doable with what is there. |
-| Credential storage for tokens | **Partial** | `engine/include/okay/Platform/Account/AccountService.hpp` (`SaveSession`, `session.txt`), `AccountDetail.hpp` (`WriteFileAtomic`) | The launcher keeps its own sign-in as plain text in `session.txt` in the config folder. Nothing encrypts it. OkayLive needs a better store (round 5). |
+| Credential storage for tokens | **Partial** | `engine/include/okay/Platform/Account/AccountService.hpp` (`SaveSession`, `session.txt`), `AccountDetail.hpp` (`WriteFileAtomic`) | The launcher keeps its own sign-in in `session.txt` in the config folder, protected on disk since `claude2/session-file-protect` (DPAPI on Windows, owner-only `0600` on Linux and macOS: `detail::WriteSecretFile` / `ReadSecretFile`, `docs/online/accounts.md`). OkayLive can reuse those helpers for its own token file (round 5). |
 | Chat display helpers | **Partial, launcher only** | `launcher/ChatText.hpp/.cpp` (emoji shortcodes, markup), `launcher/main.cpp` chat poller | The launcher's own chat (Supabase, polled). Not a stream chat. The text formatting could move to `shared/` later if overlays want it; not needed for round 1. |
 | Moderation | **Partial, different job** | `shared/MemberModeration.hpp` | Kick/ban for launcher servers. Not reusable for stream chat; no banned-word filter exists in the engine. |
 | Live Updates | **Exists, not related** | `docs/design/live_updates.md`, `shared/ContentLiveConfig.hpp` | Downloadable content. **Name clash:** its config files already use the extension `.okaylive` and header `okay-live 1`. See section 8, D1. |
@@ -206,7 +206,7 @@ after a set idle time. This is what marble races and avatar banners are built on
   launcher's config (not in the project, not in the build, never logged, never sent anywhere but the platform it is for).
   On Windows, wrap the file with the system's per-user data protection (DPAPI, part of Windows, not a library) — that is
   a platform service like WinHTTP, not our own crypto. A "Disconnect" button deletes the token and asks the platform to
-  revoke it. Today's `session.txt` is plain text; OkayLive does not copy that.
+  revoke it. `session.txt` already does this (`detail::WriteSecretFile`); OkayLive's file can use the same helper.
 - Nothing is sent to OkaySpace's servers. No analytics.
 
 ## 5. Engine side

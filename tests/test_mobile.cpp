@@ -100,6 +100,9 @@ static void EventTests() {
     e.type = ET::OrientationChanged; e.x = 3; m::OnPlatformEvent(e);
     CHECK(UICanvas::Orientation() == 3 && m::CurrentOrientation() == m::Orientation::LandscapeRight);
     e.x = 9; m::OnPlatformEvent(e); CHECK(UICanvas::Orientation() == 3);   // nonsense ignored
+    e.type = ET::SafeAreaChanged; m::OnPlatformEvent(e);
+    ev = device::TakeEvents();
+    CHECK(ev.size() == 2 && HasEvent(ev, "on_orientation_changed", "landscape_right") && HasEvent(ev, "on_safe_area_changed", ""));
     UICanvas::Orientation() = -1;
     e.type = ET::KeyDown; CHECK(!m::OnPlatformEvent(e));
     device::Reset();
@@ -237,6 +240,15 @@ static void SettingsTests() {
     while (std::getline(in, line)) { const auto eq = line.find('='); std::string w; CHECK(m::ApplySettingLine(b, line.substr(0, eq), line.substr(eq + 1), &w)); CHECK(w.empty()); ++lines; }
     CHECK(b == a && lines >= 30);
     CHECK(m::WriteSettings(b) == text);
+    {   // game.okayconfig gets only the run-time part: no keystore path, ids or versions in a shipped game
+        const std::string rt = m::WriteRuntimeSettings(a);
+        CHECK(rt.find("keystore") == std::string::npos && rt.find("android_package") == std::string::npos && rt.find("ios_team") == std::string::npos);
+        CHECK(rt.find("mobile_orientations=") != std::string::npos && rt.find("mobile_ios_usage_camera=To scan") != std::string::npos);
+        m::Settings back; std::istringstream rin(rt); std::string l;
+        while (std::getline(rin, l)) { const auto eq = l.find('='); m::ApplySettingLine(back, l.substr(0, eq), l.substr(eq + 1)); }
+        CHECK(back.power == a.power && back.orientations == a.orientations && back.permissions == a.permissions && back.android == m::AndroidSettings{});
+        CHECK(m::WriteRuntimeSettings(d).empty());
+    }
 
     RUN_SUITE("mobile settings: bad lines keep the old value and say why; passwords are refused");
     m::Settings c; std::string w;
@@ -402,6 +414,15 @@ static void ScriptTests() {
         CHECK(vm->GetGlobal("kind").AsString() == "desktop" && vm->GetGlobal("heat").AsString() == "nominal");
     }
     CHECK(sim.vibrations.size() == 1 && sim.vibrations[0].pattern[0] == 25 && sim.allowedOrientations == m::kOrientPortrait);
+
+    // The PascalCase handler names work too (like OnCollisionEnter beside on_collision_enter).
+    CHECK(sc->LoadSource("var p = 0\nvar low = 0\nvar r = \"\"\nfunction OnApplicationPause(x) { if (x) { p = 1 } }\nfunction OnLowMemory() { low = 1 }\n"
+                         "function OnPermissionResult(s) { r = s }\n"));
+    s.Start(); s.Update(1.0f / 60.0f);
+    device::Post("on_application_pause", "true"); device::Post("on_low_memory"); m::PostPermissionResult(m::Permission::Photos, m::PermissionStatus::Denied);
+    DispatchDeviceEvents(s, device::TakeEvents());
+    vm = sc->VM();
+    CHECK(vm && vm->GetGlobal("p").AsFloat() == 1.0f && vm->GetGlobal("low").AsFloat() == 1.0f && vm->GetGlobal("r").AsString() == "photos:denied");
     m::SetServices(nullptr); m::ResetSession(); device::Reset();
 }
 

@@ -9,36 +9,43 @@
 // (dynamic scoping). Every node has instructions: this is the only way OkayScript runs.
 // Design note: docs/scripting/okayscript_vm.md.
 #include "okayscript/Ast.hpp"
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace okayscript {
 
+// The instruction set ("OkayScript IR"). Every operand is a plain number: a, b, c, d are small integers whose meaning
+// each instruction states, f is a 32-bit float, and k indexes one of the chunk's own pools (strings, ints, lists,
+// lambdas: which one each instruction states). Nothing points into the syntax tree, so a chunk can be saved, loaded,
+// checked (Verify.hpp) and later handed to a JIT or an AOT compiler. The numbers of the ops are the file encoding
+// (BytecodeFile.hpp): new ops are added before Count only, and the format version goes up. Full table with stack
+// effects: docs/scripting/okayscript_bytecode.md.
 enum class Op : unsigned char {
     Line,          ///< curLine = a (the start of a statement)
     PushNum,       ///< push the number f
-    PushInt,       ///< push the whole number *(const std::int64_t*)p (a 123L literal; a float where V has no Int)
+    PushInt,       ///< push the whole number ints[k] (a 123L literal; a float where V has no Int)
     PushBool,      ///< push a != 0
-    PushStr,       ///< push the text *(const std::string*)p
+    PushStr,       ///< push the text strings[k]
     PushNull,      ///< push 0 (an unset value)
     PushDefault,   ///< push the starting value of a variable of kind a (DefaultForKind)
     Pop,           ///< drop the top value
-    Load,          ///< push the variable *(const std::string*)p, found by name (cache b)
-    Store,         ///< assign the top value to the variable p by name (cache b), keep it on the stack
+    Load,          ///< push the variable strings[k], found by name (cache b)
+    Store,         ///< assign the top value to the variable strings[k] by name (cache b), keep it on the stack
     StorePop,      ///< the same, and drop it (an assignment used as a statement)
-    LoadSlot,      ///< push local slot a; while the slot is not declared yet, as Load (name p, cache b)
+    LoadSlot,      ///< push local slot a; while the slot is not declared yet, as Load (name strings[k], cache b)
     StoreSlot,     ///< assign the top value to local slot a (its type rule applies); while not declared, as Store
     StoreSlotPop,  ///< the same, and drop it
-    Define,        ///< `var p = <top>` by name in the current scope (top-level code), drop the value
-    DefineSlot,    ///< `var <slot a> = <top>`: declare local slot a, drop the value
-    DefineTyped,   ///< a typed or const declaration (const VarDeclStmt*)p of the top value: slot a, or by name when a < 0
-    StaticSetJump, ///< go to a when the static (const std::string*)p is already set (its initializer does not run again)
-    DefineStatic,  ///< `static` declaration (const VarDeclStmt*)p of the top value, drop it
-    LoadQualified, ///< push a dotted or `this.` name ((const VarExpr*)p)
-    AssignQualified,   ///< assign the top value to a dotted or `this.` name ((const AssignExpr*)p), keep it
-    GetName,       ///< push the variable or field *(const std::string*)p (no host names), for `x ??= v`
-    AssignName,    ///< assign the top value to the name *(const std::string*)p, keep it
+    Define,        ///< `var strings[k] = <top>` by name in the current scope (top-level code), drop the value
+    DefineSlot,    ///< `var <slot a> = <top>` (named strings[k]): declare local slot a, drop the value
+    DefineTyped,   ///< a typed or const declaration of strings[k], kind b, of the top value: slot a, or by name when a < 0
+    StaticSetJump, ///< go to a when the static strings[k] is already set (its initializer does not run again)
+    DefineStatic,  ///< `static` declaration of strings[k], kind b (without KStatic), of the top value; drop it
+    LoadQualified, ///< push the dotted or `this.` name strings[k]
+    AssignQualified,   ///< assign the top value to the dotted or `this.` name strings[k], keep it
+    GetName,       ///< push the variable or field strings[k] (no host names), for `x ??= v`
+    AssignName,    ///< assign the top value to the name strings[k], keep it
     Binary,        ///< a op b (op = tok), both popped, the result pushed
     BinaryK,       ///< top op f (a number constant on the right), in place
     CompareJump,   ///< pop b and a; go to a when `a tok b` is false (a comparison and an if/loop test, fused)
@@ -56,24 +63,24 @@ enum class Op : unsigned char {
                            ///< 0, and go to a (an index is then never worked out, as before)
     Index,         ///< pop the index and a; push a[index]
     IndexStore,    ///< pop the index, the value and a; a[index] = value; push the value
-    IndexCompound, ///< pop the index, the value and a; a[index] op= value ((const IndexCompoundAssignExpr*)p); push the result
-    Member,        ///< the top value's member (const MemberExpr*)p
-    MemberSet,     ///< pop the value and the target; target.name = value ((const MemberAssignExpr*)p); push the value
-    Cast,          ///< (type)top ((const CastExpr*)p)
-    MethodCall,    ///< (const MethodCallExpr*)p on the value under its a arguments
-    Call,          ///< call (const CallExpr*)p with the top a values as its positional arguments (call cache b)
-    CallNamed,     ///< call (const CallExpr*)p with the top a values, some of them named
+    IndexCompound, ///< pop the index, the value and a; a[index] (op tok)= value; push the result
+    Member,        ///< the top value's member strings[k] (line d for the error)
+    MemberSet,     ///< pop the value and the target; target.strings[k] = value (line d); push the value
+    Cast,          ///< (strings[k])top: the type word of the cast
+    MethodCall,    ///< the method strings[k] on the value under its a arguments (line d)
+    Call,          ///< call strings[k] with the top a values as its positional arguments (call cache b, line d)
+    CallNamed,     ///< call strings[k] with the top a values; lists[b] names them ("" = positional) (line d)
     MakeList,      ///< pop a values into a new list
-    MakeMap,       ///< pop a values into a new map, under the keys *(const std::vector<std::string>*)p
-    MakeLambda,    ///< push the lambda (const LambdaExpr*)p
-    New,           ///< `new` (const NewExpr*)p with the top a values
-    AppendLit,     ///< append the text *(const std::string*)p to the text on top
+    MakeMap,       ///< pop a values into a new map, under the keys lists[k]
+    MakeLambda,    ///< push the lambda lambdas[k]
+    New,           ///< `new strings[k]` with the top a values
+    AppendLit,     ///< append the text strings[k] to the text on top
     AppendText,    ///< pop a value and append it as text to the text under it
-    EventVar,      ///< `name += f` / `-= f` ((const EventOrCompoundExpr*)p) with f a lambda variable or a function
-                   ///< name: subscribe, push it and go to a; else go on (plain compound assignment follows)
-    Subscribe,     ///< subscribe / unsubscribe the top value for the event of (const EventOrCompoundExpr*)p, keep it
-    CompoundCur,   ///< push the current value of the name `name op= rhs` changes ((const EventOrCompoundExpr*)p)
-    CompoundStore, ///< store the top value back into that name, keep it
+    EventVar,      ///< `strings[k] += f` / `-= f` (c = 1 for -=) with f the name strings[b], a lambda variable or a
+                   ///< function name: subscribe, push it and go to a; else go on (plain compound assignment follows)
+    Subscribe,     ///< subscribe (c == 0) / unsubscribe (c == 1) the top value for the event strings[k], keep it
+    CompoundCur,   ///< push the current value of the name strings[k] (`name op= rhs`)
+    CompoundStore, ///< store the top value back into the name strings[k], keep it
     SwitchCase,    ///< pop a case value; when it matches the subject under it, pop the subject too and go to a
     Throw,         ///< throw the top value as an error on line a (b == 0: "error", nothing on the stack)
     TryBegin,      ///< an error until the matching TryEnd goes to a, first pushing (b) 0: nothing, 1: the thrown value
@@ -84,17 +91,18 @@ enum class Op : unsigned char {
     TryPop,        ///< leave a try bodies (a break or continue out of them)
     Yield,         ///< pop the value and hand it to the host's coroutine (line a)
     GenYield,      ///< a generator's `yield value`: pop the value, keep the frame and end with Flow::Yield (line a)
-    Unpack,        ///< push item a of the value on top (a list), or its key *(const std::string*)p when p is set
-    Import,        ///< push the module (const ImportStmt*)p, loading it the first time
+    Unpack,        ///< push item a of the value on top (a list), or its key strings[k] when k >= 0
+    Import,        ///< push the module strings[k] (the path as written), loading it the first time (line a)
     Return,        ///< pop into retVal and end the body with Flow::Return
     ReturnNone,    ///< retVal = 0 and end with Flow::Return
     EndFlow,       ///< end the body with Flow a (a stray break or continue: no loop around it here)
-    ForEachStart,  ///< pop a list or map into iterator a; declare the loop variable (slot c, or by name)
-                   ///< ((const ForEachStmt*)p)
-    ForEachNext,   ///< iterator a's next item into the loop variable, or go to b when there is none
+    ForEachStart,  ///< pop a list or map into iterator a; declare the loop variable strings[k] (slot c, or by name)
+    ForEachNext,   ///< iterator a's next item into the loop variable strings[k] (slot c, or by name), or go to b when
+                   ///< there is none; d = 1: a map gives {Key, Value} pairs
     LoopInit,      ///< loop counter a = 0
-    LoopCount,     ///< count one iteration of loop a ((const char*)p names it in the error)
-    End            ///< the end of the body: Flow::Normal
+    LoopCount,     ///< count one iteration of loop a (strings[k] names it in the error)
+    End,           ///< the end of the body: Flow::Normal
+    Count          ///< not an instruction: the number of ops
 };
 
 struct Instr {
@@ -102,9 +110,10 @@ struct Instr {
     Tok tok = Tok::End;
     int a = 0;
     int b = 0;
-    float f = 0.0f;
     int c = -1;
-    const void* p = nullptr;
+    int d = 0;
+    int k = -1;          ///< an index into one of the chunk's pools (which one: see the op)
+    float f = 0.0f;
 };
 
 /// Where a Load/Store found its variable, valid while the runtime's varEpoch (or, for a global no local can hide,
@@ -123,9 +132,16 @@ struct CallCache {
     const FunctionDecl* fn = nullptr;
 };
 
+struct LambdaProto;
+
 struct Chunk {
     std::vector<Instr> code;
     int maxStack = 0;    ///< operand stack slots it needs
+    // ---- The chunk's own pools (Instr::k) ----
+    std::vector<std::string> strings;                 ///< text constants and names
+    std::vector<std::int64_t> ints;                   ///< 64-bit whole-number constants
+    std::vector<std::vector<std::string>> lists;      ///< key lists (MakeMap) and argument names (CallNamed)
+    std::vector<std::shared_ptr<const LambdaProto>> lambdas;   ///< the lambdas MakeLambda makes
     /// The body's local variables, one slot each: parameters first (paramSlot), then every name a declaration in the
     /// body gives (var, a typed declaration, foreach, catch). A lambda's body is its own chunk. Top-level code has none.
     std::vector<std::string> slotNames;
@@ -136,9 +152,23 @@ struct Chunk {
     /// shared box (BasicEnvironment::env), so a lambda made here keeps them after the body returns.
     std::vector<std::string> boxNames;
     bool generator = false;   ///< a `yield value` in the body: calling it makes a generator
+    // ---- Run-time caches (not saved: a loaded chunk gets empty ones of these sizes) ----
     mutable std::vector<NameCache> caches;
     mutable std::vector<CallCache> calls;
 };
+
+/// A lambda the code can make: its parameters, default arguments (null: none) and body, all compiled. `id` keys
+/// BasicRuntime::lambdas; ids are unique in the process (NextLambdaId).
+struct LambdaProto {
+    int id = 0;
+    std::vector<std::string> params;
+    std::vector<ChunkPtr> defaults;
+    ChunkPtr body;
+};
+
+/// `count` new lambda ids in a row, unique in the process (the parser's counter: source and loaded bytecode share
+/// it); returns the first.
+int NextLambdaId(int count = 1);
 
 /// Compile top-level code (no local slots: its declarations are globals).
 ChunkPtr CompileBody(const StmtList& body);
@@ -157,7 +187,13 @@ inline const Chunk& CodeFor(const std::vector<std::string>& params, const StmtLi
     return *slot;
 }
 
+/// Compile every body of a program now (top level, functions, methods, constructors, defaults, field starting values;
+/// lambdas are compiled with the chunk that makes them). Running compiles lazily; the bytecode writer needs it all.
+void CompileProgram(const Program& prog);
+
 /// A readable listing of a chunk, one instruction per line (for tests and debugging).
 std::string Disassemble(const Chunk& c);
+/// The op's name in listings ("load_slot"), "?" for a number that is no op.
+const char* OpName(Op op);
 
 } // namespace okayscript

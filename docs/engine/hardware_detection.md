@@ -1,12 +1,13 @@
 # Hardware capability detection (`okay::hw`)
 
 > **What this is:** the one place the engine asks "what can this PC do?". Infrastructure plan system 8
-> ([infrastructure_plan.md](infrastructure_plan.md), rounds H1 and H2).
+> ([infrastructure_plan.md](infrastructure_plan.md), rounds H1, H2 and H3).
 >
 > **Status:** H1 (CPU, memory, OS, storage) and H2 (graphics adapters, rendering APIs, the renderer in use) are built
 > and tested on Linux. The Windows code is compiled with MinGW only: **nothing of it has run on Windows yet**
-> (unverified). The automatic profile pick is computed, logged and shown, but **not applied on its own** (round H3,
-> see "What is not done").
+> (unverified). H3 (owner approval 2026-11-29): a game applies the automatic pick on its first run, saved as "Auto";
+> the player's own choice and `OKAY_QUALITY` still win; a game can turn it off in Build Settings. Tested on Linux.
+> H4 is not done (see "What is not done").
 >
 > **Last checked:** 2026-11-29.
 
@@ -72,20 +73,32 @@ Who wins (`okay::hw::ResolveProfile`): `OKAY_QUALITY` for this run (`low`, `medi
 automatic pick), then the level the player saved in the game's Settings screen, then the automatic pick. A bad
 `OKAY_QUALITY` value is ignored with a warning in the log.
 
-What is applied today:
+What is applied (round H3 since 2026-11-29):
 
 - **`OKAY_QUALITY` set:** the player applies that level for this run only (`DisplaySettings::SetQualityForThisRun`):
   shadows, lighting and post effects follow the preset, and nothing is saved. Choosing a level in Settings ends it.
-- **The player saved a level:** that level, as before.
-- **Neither:** the game's own render settings (Build Settings) stay in force, as before. The automatic pick is only
-  shown: the Settings screen's Quality list marks it "(recommended)", the F3 overlay and the log name it. Applying it
-  by itself on the first run is round H3 and changes how existing games look, so it waits for the owner's approval.
+- **The player chose a level in Settings:** that level, as before. A settings file from before H3 that holds a level
+  counts as chosen, so an existing player sees no change.
+- **Never chosen (first run):** the automatic pick is applied and saved as the starting level, marked as Auto
+  (`video.quality` plus `video.quality.auto=1` in the game's prefs file). The Settings screen's Quality list shows
+  "Auto (High)" as a fourth row after Low / Medium / High; the level that fits also still says "(recommended)".
+- **Saved as Auto:** picked again on every start, so a new graphics card moves it. Picking Low, Medium or High in
+  Settings makes it the player's choice from then on; picking "Auto (...)" goes back.
+- **The software renderer is drawing** (no GPU renderer started) while the level is Auto: Low for this run only; the
+  saved Auto level stays, so the next start with a working GPU renderer picks again. A level the player chose is kept
+  even then (their choice wins).
+- **The game turned the pick off** (Build Settings > Graphics > "Pick quality for this PC on first run", on by
+  default; `auto_quality=0` in `game.okayconfig`): the game's own render settings stay until the player chooses, as
+  before H3, and the Settings screen has no Auto row.
+
+The decision is written to the log as one `[hw] quality:` line (examples below).
 
 ## Start-up
 
 `okay::hwstartup::Begin(folders, applyOverride)` (`okay/Core/HardwareStartup.hpp`) is the shared start-up step:
 
-- **Player:** right after the saved display settings load, with the folders `game` and `saves`, override applied.
+- **Player:** right after the saved display settings load, with the folders `game` and `saves`, override applied,
+  and the first-run pick when the game allows it (`Begin(folders, true, cfg.extra.autoQuality)`).
   After the renderer starts, `hwstartup::NoteRenderer` records it (D3D12, D3D11, OpenGL or Software, in the same order
   the frame loop uses) and redoes the pick (the software fallback turns Auto into Low).
 - **Editor:** after the GPU renderers start (splash step "Checking this PC"), with the editor settings folder; no
@@ -97,9 +110,17 @@ Log lines (the game's log file when Build Settings > Game sets one, else stderr;
 [hw] CPU AMD Ryzen 7 5800X 8-Core Processor (8 cores / 16 threads, x86-64, AVX2), 31.9 GB RAM, Windows 11 Pro 24H2 (10.0.26100), GPU NVIDIA GeForce RTX 3060 (12.0 GB, D3D 12_1)
 [hw] instruction sets: MMX SSE SSE2 SSE3 SSSE3 SSE4.1 SSE4.2 SSE4a POPCNT LZCNT ... AVX AVX2 ...
 [hw] game folder: 812.4 GB free of 931.5 GB, NVMe SSD
-[hw] quality profile: High (auto) - automatic pick High because dedicated graphics (NVIDIA with 12.0 GB); 31.9 GB RAM, 16 threads; not applied until ...
+[hw] quality profile: High (auto) - automatic pick High because dedicated graphics (NVIDIA with 12.0 GB); 31.9 GB RAM, 16 threads
+[hw] quality: first run: applied the automatic pick High and saved it as Auto (the player can change it in Settings)
 [hw] renderer: Direct3D 11 - Direct3D 11 (feature level 11) - feature level 12_1 - max texture 16384
 ```
+
+The `[hw] quality:` line says what was applied and why. The other forms: "Auto - High (saved as the automatic pick,
+unchanged)", "Auto: the automatic pick changed from Medium to High, applied and saved", "Medium chosen by the player in
+Settings - kept", "applied Low for this run (OKAY_QUALITY), nothing saved", "applied Low for this run because the
+software renderer is drawing (the saved Auto level is kept)" (after the renderer line), and "the automatic first-run
+pick is off for this game (Build Settings > Graphics); the game's own render settings apply until the player chooses a
+level in Settings".
 
 (The example values are illustrative; the format is what the code prints.)
 
@@ -118,6 +139,8 @@ Log lines (the game's log file when Build Settings > Game sets one, else stderr;
 | `hw::SummaryLine`, `hw::Report`, `hw::IsaList`, `hw::FormatBytes` | text for logs and the System Information window |
 | `rhi::QueryOpenGLCaps()`, `rhi::QueryD3D11Caps(dev)`, `rhi::ToHardwareInfo(caps)` | the renderer's caps without making a device, and their `hw::RendererInfo` form |
 | `DisplaySettings::SetQualityForThisRun`, `SetDetectedQuality`, `QualityOptionLabel` | the run-only level and the "(recommended)" label |
+| `DisplaySettings::SetQualityAuto`, `QualityAuto`, `PlayerQuality`, `UseAutoQuality`, `SetAutoQualityEnabled`, `AutoQualityLabel` | H3: the saved Auto level, the player's own level, back to Auto, the game's switch, "Auto (High)" |
+| `buildpipe::ExtraConfig::autoQuality` (`auto_quality=0`) | H3: the game's off switch, written by Build Settings only when off |
 | `hwstartup::Begin`, `NoteRenderer`, `Resolved`, `ProfileText` | the player / editor start-up step |
 
 Files: `engine/include/okay/Platform/Hardware.hpp`; `engine/src/Platform/Hardware.cpp` (OS part),
@@ -136,7 +159,11 @@ OS-state rules for AVX and AVX-512, leaves above the CPU's maximum ignored, bran
 profile pick on 16 fake machines, who wins (override, saved, auto, bad values), the run-only quality level and its
 saving rules, the "(recommended)" label, the caps hand-over, real detection on the test machine (cross-checked with
 `CpuCount`, `SystemRamMB` and the SHA-256 code's own SHA-NI check), storage for a real and a missing folder, the
-start-up step with `OKAY_QUALITY`, and a benchmark.
+start-up step with `OKAY_QUALITY`, round H3 (first run applies and saves Auto, the software renderer gives Low for
+the run and keeps Auto, a stale Auto level is picked again, the player's choice wins, back to Auto, `OKAY_QUALITY` wins
+and saves nothing, an old settings file counts as chosen, the game's off switch, the editor never applies, the
+`auto_quality` line), and a benchmark. `ctest -R display_settings` checks the storage (the Auto mark, old files, run-only
+levels on top of Auto); `ctest -R ui_input_guard` the Settings screen's "Auto (Medium)" row.
 
 Benchmark (printed by the test; two runs on the Linux container, 2026-11-29, Release -O1, 4-thread Xeon VM): one full
 `Detect()` took 3.6-4.0 ms (most of it is opening libGL / libvulkan to see whether they exist), 0.11-0.65 ms without the
@@ -146,10 +173,15 @@ The test fails if one detection takes over 2 seconds.
 ## What is not done
 
 - **Windows has not run any of this.** The DXGI, D3D, registry and storage-ioctl code is compiled with MinGW only.
-- **H3:** applying the automatic pick on a game's first run (it is shown and logged, not applied).
+- **H3 on Windows:** the first-run pick is tested on Linux only; on Windows it depends on the unverified DXGI facts.
 - **H4:** the systems that should read `okay::hw` (job worker count, texture budget, the SHA-NI path in
   `Crypto/Sha256.hpp`, a future JIT) still read their own facts or nothing; the SHA-NI check stays in the header-only
-  SHA-256 code because tools that do not link the engine use it (the test checks both agree).
+  SHA-256 code because tools that do not link the engine use it (the test checks both agree). Looked at on 2026-11-29
+  and left: `JobSystem::DefaultWorkerCount` gives the same number as `hw::LogicalThreads` on PCs up to 64 threads, but
+  `Jobs.cpp` is built alone (without the platform files) by the okay-winrun engine test list, so making it call
+  `okay::hw` would break that build; the texture budget (`AssetManager::VramBudget`) would change on every PC with a
+  known video memory if `hwstartup` reported it (`ReportVideoMemory` has no caller today), so it is not "unchanged
+  machines keep their behaviour".
 - Linux video memory for NVIDIA and Intel drivers (sysfs does not say); GPU names on Linux are PCI ids plus the driver.
 - The OpenGL version is only known once a context runs (the "OpenGL library" line says the DLL exists).
 - macOS: parked (rule 14).

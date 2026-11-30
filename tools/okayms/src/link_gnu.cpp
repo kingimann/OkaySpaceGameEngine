@@ -88,8 +88,7 @@ const char* const kWithValue[] = {"out-implib",  "subsystem",          "entry", 
 
 // Accepted with no effect: OkayLink already does what they ask, or they do not change a Windows image it writes.
 const char* const kIgnored[] = {
-    "start-group", "end-group", "(", ")", "no-undefined", "gc-sections", "no-gc-sections", "strip-all", "strip-debug",
-    "s", "S", "enable-auto-image-base", "disable-auto-image-base", "as-needed", "no-as-needed", "insert-timestamp",
+    "start-group", "end-group", "(", ")", "no-undefined", "gc-sections", "no-gc-sections", "enable-auto-image-base", "disable-auto-image-base", "as-needed", "no-as-needed", "insert-timestamp",
     "no-insert-timestamp", "enable-stdcall-fixup", "disable-stdcall-fixup", "exclude-all-symbols", "fatal-warnings",
     "no-fatal-warnings", "trace", "t", "demangle", "no-demangle", "large-address-aware", "eh-frame-hdr", "relax",
     "no-relax", "warn-common", "no-warn-mismatch", "no-keep-memory", "reduce-memory-overheads", "sort-common",
@@ -103,7 +102,7 @@ const char* const kFlags[] = {
     "disable-high-entropy-va", "tsaware", "disable-tsaware", "no-isolation", "no-bind", "enable-auto-import",
     "enable-runtime-pseudo-reloc", "enable-runtime-pseudo-reloc-v2", "disable-auto-import",
     "disable-runtime-pseudo-reloc", "allow-multiple-definition", "verbose", "version", "help", "nostdlib",
-    "export-all-symbols"};
+    "export-all-symbols", "strip-all", "strip-debug", "s", "S"};
 
 bool in_list(const char* const* list, size_t count, const std::string& name) {
     for (size_t i = 0; i < count; ++i)
@@ -142,6 +141,8 @@ Result<GnuLinkPlan> parse_gnu_link_args(const std::vector<std::string>& raw) {
     o.dll_characteristics = 0x0040 | 0x0100 | 0x0020;
     o.exact_dll_characteristics = true;
     o.gnu_map = true;
+    o.keep_dwarf = true;    // GNU ld keeps DWARF debug sections unless -s / -S
+    o.keep_symbols = true;  // and writes a COFF symbol table unless -s
     bool image_base_given = false;
     bool static_mode = false;
     bool whole_archive = false;
@@ -303,6 +304,11 @@ Result<GnuLinkPlan> parse_gnu_link_args(const std::vector<std::string>& raw) {
             o.auto_import = true;
         } else if (name == "disable-auto-import" || name == "disable-runtime-pseudo-reloc") {
             o.auto_import = false;
+        } else if (name == "strip-all" || name == "s") {
+            o.keep_dwarf = false;  // -s: no symbol table and no DWARF
+            o.keep_symbols = false;
+        } else if (name == "strip-debug" || name == "S") {
+            o.keep_dwarf = false;  // -S: no DWARF; the symbol table stays
         } else if (name == "allow-multiple-definition") {
             o.allow_multiple_definitions = true;
         } else if (name == "verbose") {

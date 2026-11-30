@@ -4125,6 +4125,23 @@ endif()
 add_executable(test_platform_gamepad test_platform_gamepad.cpp)
 target_link_libraries(test_platform_gamepad PRIVATE okay::engine)
 add_test(NAME platform_gamepad COMMAND test_platform_gamepad)
+# OkayInput stage 2, the device model (docs/engine/input_plan.md): the Windows XInput <-> Raw Input pairing (pure), the id
+# table, evdev ids through the pipe harness (Linux), hot-plug with fake pads, the active device, prompt glyphs, the Controllers page model.
+add_executable(test_device_model test_device_model.cpp)
+target_link_libraries(test_device_model PRIVATE okay::engine)
+target_include_directories(test_device_model PRIVATE ${CMAKE_SOURCE_DIR}/engine/src/Platform)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(test_device_model PRIVATE OKAY_TEST_EVDEV)
+endif()
+add_test(NAME device_model COMMAND test_device_model)
+# The Controllers page (shared/ControllersPageUI.hpp) drawn headless with OkayUI over fake pads, worked with gamepad navigation.
+if(TARGET okay_ui_render)
+    add_executable(test_controllers_page_ui test_controllers_page_ui.cpp)
+    target_include_directories(test_controllers_page_ui BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/okayui/probe)
+    target_include_directories(test_controllers_page_ui PRIVATE ${CMAKE_SOURCE_DIR}/okayui/tests ${CMAKE_SOURCE_DIR}/shared)
+    target_link_libraries(test_controllers_page_ui PRIVATE okay_ui_render okay::engine)
+    add_test(NAME controllers_page_ui COMMAND test_controllers_page_ui)
+endif()
 
 # Pure tests for the Windows audio helpers (WASAPI formats, buffer maths, byte queue, pump decisions) and the
 # Win32 scan code table. They need no Windows, so they run everywhere the Windows code is checked from.

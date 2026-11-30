@@ -3,6 +3,8 @@
 // backend) into Input: both sticks, both triggers and every button, and plays
 // Input::Rumble requests on it. Shared by the player and the editor's Play mode.
 // Header-only; no SDL types appear here.
+#include "okay/Core/StringUtil.hpp"
+#include "okay/Input/DeviceModel.hpp"
 #include "okay/Input/Input.hpp"
 #include "okay/Input/PadProfiles.hpp"
 #include "okay/Input/PadSlots.hpp"
@@ -41,6 +43,47 @@ inline RawPadState ReadPadRaw(const platform::Gamepad& pad) {
 /// A raw joystick worth offering as a controller: sticks and some buttons, or plenty of buttons.
 inline bool LooksLikeGamepad(int axes, int buttons, int hats) {
     return (axes >= 2 && buttons >= 4) || buttons >= 8 || (hats >= 1 && buttons >= 4);
+}
+
+/// OkayInput stage 2: what the host says about a pad, as a DeviceIdentity (okay/Input/DeviceModel.hpp).
+inline DeviceIdentity ReadDeviceIdentity(const platform::Gamepad& pad) {
+    std::uint32_t host = 0;
+    if (pad.HasTriggerRumble()) host |= CapTriggerRumble;
+    if (pad.HasSensor(0)) host |= CapGyro;
+    if (pad.HasSensor(1)) host |= CapAccel;
+    if (pad.TouchpadCount() > 0) host |= CapTouchpad;
+    const char* serial = pad.Serial();
+    return IdentifyGamepad(ReadPadIdentity(pad), pad.Bus(), serial ? serial : "", pad.PowerLevel(), host);
+}
+/// The pad's controls now, for the live test view: through `map` when one drives this pad, else the host's own layout.
+inline LivePad ReadLivePad(const platform::Gamepad& pad, const ControllerMapping* map) {
+    using platform::GamepadAxis;
+    using platform::GamepadButton;
+    static const GamepadButton kOrder[] = {   // Input::PadButton order (PadA .. PadRightStick; LT / RT from the triggers)
+        GamepadButton::A, GamepadButton::B, GamepadButton::X, GamepadButton::Y, GamepadButton::Back, GamepadButton::Start,
+        GamepadButton::LeftShoulder, GamepadButton::RightShoulder, GamepadButton::DpadUp, GamepadButton::DpadDown,
+        GamepadButton::DpadLeft, GamepadButton::DpadRight, GamepadButton::LeftStick, GamepadButton::RightStick};
+    LivePad l; l.present = true;
+    if (map) {
+        const LogicalPadState st = ApplyMapping(*map, ReadPadRaw(pad));
+        l.lx = st.axis[LAxLeftX] / 32767.0f; l.ly = -st.axis[LAxLeftY] / 32767.0f;
+        l.rx = st.axis[LAxRightX] / 32767.0f; l.ry = -st.axis[LAxRightY] / 32767.0f;
+        l.lt = st.axis[LAxTriggerLeft] / 32767.0f; l.rt = st.axis[LAxTriggerRight] / 32767.0f;
+        for (int i = 0; i < (int)(sizeof(kOrder) / sizeof(kOrder[0])); ++i) if (st.button[(int)kOrder[i]]) l.buttons |= 1u << i;
+        if (st.button[LBtGuide]) l.buttons |= 1u << Input::PadGuide;
+    } else {
+        l.lx = pad.Axis(GamepadAxis::LeftX) / 32767.0f; l.ly = -pad.Axis(GamepadAxis::LeftY) / 32767.0f;
+        l.rx = pad.Axis(GamepadAxis::RightX) / 32767.0f; l.ry = -pad.Axis(GamepadAxis::RightY) / 32767.0f;
+        l.lt = pad.Axis(GamepadAxis::TriggerLeft) / 32767.0f; l.rt = pad.Axis(GamepadAxis::TriggerRight) / 32767.0f;
+        for (int i = 0; i < (int)(sizeof(kOrder) / sizeof(kOrder[0])); ++i) if (pad.Button(kOrder[i])) l.buttons |= 1u << i;
+        if (pad.Button(GamepadButton::Guide)) l.buttons |= 1u << Input::PadGuide;
+    }
+    auto clampf = [](float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; };
+    l.lx = clampf(l.lx, -1, 1); l.ly = clampf(l.ly, -1, 1); l.rx = clampf(l.rx, -1, 1); l.ry = clampf(l.ry, -1, 1);
+    l.lt = clampf(l.lt, 0, 1); l.rt = clampf(l.rt, 0, 1);
+    if (l.lt > 0.5f) l.buttons |= 1u << Input::PadLT;
+    if (l.rt > 0.5f) l.buttons |= 1u << Input::PadRT;
+    return l;
 }
 
 /// Feed one controller's state as player `player` (pad may be null: empty slot).
@@ -160,6 +203,7 @@ public:
                 m_pads[p].reset();
                 m_slots.Release(p);
                 PadProfiles::Disconnect(p);
+                DeviceRegistry::Disconnect(p);
                 Input::SetGamepadFamily(p, Input::PadFamily::Xbox);
                 if (m_full) { m_full = false; Rescan(); }   // a pad that did not fit may fit now
                 return p;
@@ -171,7 +215,7 @@ public:
         if (a < 0 || b < 0 || a >= Input::kMaxGamepads || b >= Input::kMaxGamepads || a == b) return;
         std::swap(m_pads[a], m_pads[b]);
         m_slots.Swap(a, b);
-        for (int p : {a, b}) { if (m_pads[p]) Announce(p, false); else PadProfiles::Disconnect(p, false); }
+        for (int p : {a, b}) { if (m_pads[p]) Announce(p, false); else { PadProfiles::Disconnect(p, false); DeviceRegistry::Disconnect(p, false); } }
     }
     platform::Gamepad* Pad(int player) const { return player >= 0 && player < Input::kMaxGamepads ? m_pads[player].get() : nullptr; }
     /// Feed every slot (empty ones as disconnected). Player 0 also drives `keys`.
@@ -184,8 +228,16 @@ public:
             FeedPadAt(p, pad, p == 0 ? &keys : nullptr);
         }
     }
+    /// Keep the device model current (battery, live controls, the device used last, late ids) without feeding Input:
+    /// for a host that shows the Controllers page outside a game (the launcher, the editor while not playing). Feed does
+    /// the same itself, so call one or the other in a frame.
+    void Watch() {
+        int sa = 0, sb = 0;
+        if (PadProfiles::TakeSwap(sa, sb)) Swap(sa, sb);
+        for (int p = 0; p < Input::kMaxGamepads; ++p) if (m_pads[p]) Observe(p, *m_pads[p]);
+    }
     void CloseAll() {
-        for (int p = 0; p < Input::kMaxGamepads; ++p) if (m_pads[p]) { m_pads[p].reset(); m_slots.Release(p); PadProfiles::Disconnect(p); }
+        for (int p = 0; p < Input::kMaxGamepads; ++p) if (m_pads[p]) { m_pads[p].reset(); m_slots.Release(p); PadProfiles::Disconnect(p); DeviceRegistry::Disconnect(p, false); }
     }
 private:
     static std::string DeviceKeyOf(const platform::Gamepad& g) {
@@ -206,9 +258,19 @@ private:
         PadProfiles::Edit(p).hostGyro = g.HasSensor(0);
         PadProfiles::Edit(p).hostAccel = g.HasSensor(1);
         PadProfiles::Edit(p).hostTriggerRumble = g.HasTriggerRumble();
+        DeviceRegistry::Connect(p, ReadDeviceIdentity(g), event);   // OkayInput stage 2: name, type, connection, battery, stable id
     }
     void Observe(int p, platform::Gamepad& g) {
         PadProfiles::Update(p, ReadPadRaw(g), g.PowerLevel());
+        if (const DeviceIdentity* known = DeviceRegistry::Gamepad(p)) {   // ids that arrive late (Windows pairs XInput slots a moment after)
+            const char* raw = g.Name();
+            const std::string nm = str::Trim(raw ? raw : "");   // compared as IdentifyGamepad keeps it
+            if (known->vendor != g.VendorId() || known->product != g.ProductId() || known->hostName != nm ||
+                (int)known->connection != (int)ConnectionFromBus(g.Bus()))
+                DeviceRegistry::Refresh(p, ReadDeviceIdentity(g));
+        }
+        DeviceRegistry::SetBattery(p, g.PowerLevel());
+        DeviceRegistry::SetLive(p, ReadLivePad(g, PadProfiles::Mapping(p)));
         PadProfile& prof = PadProfiles::Edit(p);
         for (int f = 0; f < 2 && prof.touchpads > 0; ++f) {
             bool down; float x, y, pr;

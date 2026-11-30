@@ -408,7 +408,8 @@ void focusRing(float x, float y, float w, float h, float rad);
 // to each other is one Tab stop (a list is reached with Tab, walked with the arrows); in an open popup with nothing focused, Down and Up
 // go to its first and last row.
 enum class NavKind : unsigned char { Control, Text, Value, Row, Tree };
-struct NavEntry { int id = 0, win = 0; float wx = 0, wy = 0, ww = 0, wh = 0; bool text = false; NavKind kind = NavKind::Control; bool popup = false; };
+struct NavEntry { int id = 0, win = 0; float wx = 0, wy = 0, ww = 0, wh = 0; bool text = false; NavKind kind = NavKind::Control; bool popup = false;
+                  float x = 0, y = 0, w = 0, h = 0; };   // x..h: the control's own box (gamepad navigation picks by position)
 struct NavState {
     static constexpr int kMax = 512;
     int id = 0, activate = 0, selectAll = 0;
@@ -420,6 +421,10 @@ struct NavState {
     int nPrev = 0, nNow = 0;
     NavEntry prev[kMax], now[kMax];
     bool childOff[8] = {};   // per open child region (g_childStack): begun with Window_NoNav / Window_NoNavInputs
+    // Gamepad navigation (okay/UI/OkayUIGamepadNav.hpp): on/off, the presses submitted for the next frame, and this frame's.
+    bool padOn = false;
+    bool padPend[8] = {}, padNow[8] = {};   // up, down, left, right, accept, back, prevTab, nextTab
+    int tabStep = 0;                        // this frame's prevTab / nextTab, until a tab bar uses it
 };
 extern NavState g_nav;
 bool navItem(int id, float x, float y, float w, float h, float rad, bool text = false);
@@ -653,7 +658,8 @@ struct TabOrder { int bar = 0; int n = 0; int ids[32] = {}; float w[32] = {}; un
                   float shown[32] = {}; unsigned long long shownFrame[32] = {}; float grab = 0; };
 // heldX / heldW: the dragged tab of a reorderable bar, once drawn this frame (the tabs drawn after it leave its place uncovered).
 struct TabBarCtx { bool active = false; int id = 0; float x = 0, y = 0, w = 0, h = 0, cx = 0, tr = 0; int* sel = nullptr; bool seenSel = false; int firstId = 0;
-                   int flags = 0; TabOrder* ord = nullptr; int seen[32] = {}; int nSeen = 0; bool fresh = false; bool held = false; float heldX = 0, heldW = 0; };
+                   int flags = 0; TabOrder* ord = nullptr; int seen[32] = {}; int nSeen = 0; bool fresh = false; bool held = false; float heldX = 0, heldW = 0;
+                   int padStep = 0; };   // padStep: a controller's LB / RB taken by this bar (EndTabBar picks the tab before / after)
 // Tabs moved along their strip (the dock's strips and reorderable tab bars share these): a tab whose slot moved eases from where it was
 // drawn last frame to the slot, about 90% of the way in 0.13 s, and is at the slot once within half a pixel; a held tab follows the
 // pointer where it was grabbed, kept inside its strip.

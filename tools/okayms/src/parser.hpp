@@ -2460,7 +2460,14 @@ struct Parser {
         if (!ns_names(ns, q)) return -1;
         if (ns == q) return 1;
         const std::string outer = ns.substr(0, ns.size() - q.size() - 2);
-        return ns_encloses(outer, current_ns) ? 1 + static_cast<int>(outer.size()) + 1 : 0;
+        if (ns_encloses(outer, current_ns)) return 1 + static_cast<int>(outer.size()) + 1;
+        // Round 44: E::q for a namespace E named by a using-directive ([namespace.udir] 2: its names are found as if
+        // declared in an enclosing namespace). Before, `backend::Request` after `using namespace okayac;` could be
+        // okay::backend::Request as well as okayac::backend::Request (a suffix match each, the first one won), and the
+        // returned okayac::backend::Request then "could not be converted" (tests/test_anticheat_rules.cpp).
+        for (const std::string& u : using_namespaces)
+            if (ns_names(outer, u)) return 1;
+        return 0;
     }
     // The class `name` at namespace scope in the namespace q names (the best by ns_qual_rank), or -1.
     int struct_in_qual(const std::string& name, const std::string& q, bool complete_only) const {
@@ -2787,7 +2794,12 @@ struct Parser {
             }
             if (cur().text == "dllimport") *imported = true;
             else if (cur().text == "dllexport") *exported = true;
-            else {
+            else if (cur().text == "noinline" || cur().text == "noreturn" || cur().text == "nothrow" ||
+                     cur().text == "noalias" || cur().text == "restrict") {
+                // Round 44 (AntiCheat/CheatSim.cpp's __declspec(noinline)): hints in Microsoft's "__declspec" page that
+                // do not change what a correct program does. okay-cl takes them and does nothing more (its inliner only
+                // copies a body into a caller, the function itself stays).
+            } else {
                 error = "unknown declspec " + cur().text;
                 return false;
             }
@@ -4200,8 +4212,11 @@ struct Parser {
     bool try_fold(Node* out, bool* folded);
     bool parse_new(Node* out);
     std::string hold_new_pointer(Node made);
+    bool call_plain_or_template(const std::string& plain, const std::string& tmpl, Node* out);
+    Node zero_bytes_loop(Node p, int size);
     Node malloc_of(const Type& ty);
-    bool ensure_vector_helpers(int sid);
+    bool ensure_vector_helpers(int sid, bool nothrow = false);
+    std::string vector_helper_name(const char* which, int sid) const;
     bool parse_delete(Node* out);
     bool method_call(Node* out, Node object, bool arrow, const std::string& name, std::vector<TArg> targs = {},
                      std::vector<Node>* preparsed = nullptr);
@@ -6037,9 +6052,9 @@ struct Parser {
     void add_stmt_temp(const std::string& name, int sid) {
         Temp t{name, sid};
         if (eh_ && cur_locals != nullptr && find_method(sid, "<dtor>", 0) != nullptr) {
-            const int before = eh_count;
+            const long before = eh_records_given_;
             if (!eh_push_object(&stmt_pre, node_addr(node_name(name)), sid, 0, cur_locals)) return;
-            if (eh_count > before) t.rec = "__eh" + std::to_string(eh_count - 1);
+            if (eh_records_given_ > before) t.rec = last_eh_record_;
         }
         stmt_temps.push_back(std::move(t));
     }
@@ -6273,7 +6288,7 @@ struct Parser {
                         if (!eh_push_object(&rec_nodes, node_addr(node_name(hidden.name)), pt.struct_id, 0, cur_locals))
                             return false;
                         if (rec_nodes.size() > before) {
-                            const std::string rec = "__eh" + std::to_string(eh_count - 1);
+                            const std::string rec = last_eh_record_;
                             for (Node& n : rec_nodes) stmt_pre.push_back(std::move(n));
                             arg.handoff = rec;
                             stmt_temps.push_back(Temp{hidden.name, pt.struct_id, rec, true});
@@ -9843,16 +9858,7 @@ struct Parser {
     // The decorated spelling of a template argument's type. A pointer to a function (a lambda without captures is
     // one here) is P6A, the result, the parameters and @Z, so two lambdas of other signatures make two instances
     // (Round 30: both were PEAH, and the second call used the first one's instance: wrong code).
-    std::string targ_type_code(const Type& t) const {
-        if (t.func_id >= 0 && t.pointers == 1 && !t.is_ref && static_cast<size_t>(t.func_id) < func_types.size()) {
-            const FuncType& ft = func_types[static_cast<size_t>(t.func_id)];
-            std::string out = "P6A" + targ_type_code(ft.ret);
-            if (ft.params.empty() && !ft.vararg) return out + "XZ";
-            for (const Type& p : ft.params) out += targ_type_code(p);
-            return out + (ft.vararg ? "ZZ" : "@Z");
-        }
-        return cxx_type(t, &structs);
-    }
+    std::string targ_type_code(const Type& t) const { return cxx_type(t, &structs); }
     std::string arg_code(const TArg& a) const {
         if (a.is_pack) {  // MSVC writes the elements of a pack one after the other
             std::string out;
@@ -11756,13 +11762,31 @@ struct Parser {
         return c;
     }
     // A hidden record (14 pointers) in the current function; returns its name.
-    std::string eh_record_local(std::vector<Local>* locals) {
+    // The records of try statements that have ended (Round 44): a later try or catch in the same function takes one
+    // instead of a new 128-byte local, as a record is linked into the runtime's frame list only while its try block or
+    // handler runs. Before, a function with five try statements (Core/Jobs.cpp's Execute) had ten records in its frame.
+    // A name is taken only when it is a local of the function being read (names are unique in the file).
+    std::vector<std::string> eh_free_records_[2]{};  // [0] six-slot records, [1] try frames
+    std::string last_eh_record_{};  // the record eh_record_local gave last
+    long eh_records_given_ = 0;     // how many it has given
+    // A record (runtime/eh.c): 16 pointers for a try frame (slots 6 to 15 keep its registers), 6 for the others (an object,
+    // an array, a handler, a handed-over argument read slots 0 to 5 only; Round 44, they were 16 too).
+    std::string eh_record_local(std::vector<Local>* locals, bool try_frame = false) {
+        std::vector<std::string>& pool = eh_free_records_[try_frame ? 1 : 0];
+        ++eh_records_given_;
+        while (!pool.empty()) {
+            const std::string name = pool.back();
+            pool.pop_back();
+            for (const Local& l : *locals)
+                if (l.name == name) return last_eh_record_ = name;
+        }
         Local rec;
         rec.name = "__eh" + std::to_string(eh_count++);
         rec.type = void_ptr();
-        rec.type.array_len = 16;
+        rec.type.array_len = try_frame ? 16 : 6;
         place_local(locals, rec);
-        return rec.name;
+        locals->back().scope = 0;  // seen in the whole function, so a later block can take it from the pool
+        return last_eh_record_ = rec.name;
     }
     Node rec_slot(const std::string& rec, int i) const {
         Node ix;
@@ -11865,7 +11889,7 @@ struct Parser {
     // try { } catch (T e) { } catch (...) { }
     bool parse_try(Node* out, std::vector<Local>* locals, int stmt_line) {
         next();  // try
-        const std::string tr = eh_record_local(locals);
+        const std::string tr = eh_record_local(locals, true);
         Node block;
         block.kind = Node::Block;
         block.line = stmt_line;
@@ -11886,6 +11910,7 @@ struct Parser {
             Node block;
         };
         std::vector<Handler> handlers;
+        std::vector<std::string> done_handlers;
         if (!(is(TIdent) && cur().text == "catch")) {
             error = "a try block needs a handler";
             return false;
@@ -11901,6 +11926,7 @@ struct Parser {
             Node hb;
             hb.kind = Node::Block;
             const std::string cr = eh_record_local(locals);
+            done_handlers.push_back(cr);
             hb.kids.push_back(rec_store(cr, 1, int_node(3)));
             hb.kids.push_back(eh_call("__okay_eh_begin", {node_name(cr)}));
             if (accept(TEllipsis)) {
@@ -12002,6 +12028,8 @@ struct Parser {
         top.kids.push_back(std::move(chain));
         block.kids.push_back(std::move(top));
         *out = std::move(block);
+        eh_free_records_[1].push_back(tr);
+        for (const std::string& r : done_handlers) eh_free_records_[0].push_back(r);
         return true;
     }
 
@@ -13673,10 +13701,13 @@ struct Parser {
                 funcs.push_back(std::move(fn));
                 continue;
             }
-            if (!current_ns.empty() && fn.ret.deduce == 0) {
+            if (fn.ret.deduce == 0) {
                 // A function of a namespace that calls itself (Round 29): its name is known in its own body
                 // ([basic.scope.pdecl] 1, the point of declaration is before the body). The declaration made here is
-                // merged with the definition at the end of the file (finish_program).
+                // merged with the definition at the end of the file (finish_program). Round 44: a function at global
+                // scope too. Before, its call from a lambda in its own body (tests/test_jobs.cpp's FibJobs) was a call
+                // of an unknown function, and a captured reference given to its reference parameter passed the
+                // object's bytes instead of its address (a hang or an access violation).
                 bool known = false;
                 for (const FuncDecl& f : funcs)
                     if (f.name == fn.name) known = true;

@@ -7,6 +7,7 @@ namespace okayms {
 namespace compiler {
 // The interlocked intrinsics compiled inline (gen_expr.cpp): op and width of a name, or false.
 bool interlocked_intrinsic(const std::string& name, int* op, int* width);
+int cpu_intrinsic(const std::string& name);
 
 struct Gen {
     std::vector<FuncDecl>& funcs;
@@ -25,6 +26,7 @@ struct Gen {
     std::vector<Local> locals;
     std::vector<std::pair<std::string, uint32_t>> string_at;
     int temp_depth = 0;
+    int max_temp_depth = 0;  // the most spill slots in use at once in the function (Round 44: sizes its frame)
     int temp_base = 0;
     int frame = 0x20;
     // First byte of the caller-made copies of big struct arguments.
@@ -153,7 +155,7 @@ struct Gen {
     }
     // Room for spilled values below the locals (Round 30: 16 before; a call with 35 arguments, ThirdPersonController's
     // PlaceThirdPersonOrbit, needed more; Round 39: 64, SoftwareRendererMeshes.cpp's TrianglePhong call has 51 arguments
-    // and the object). emit.cpp sizes the frame with it.
+    // and the object). Round 44: the most a function uses at once sizes its frame (emit.cpp), not this limit.
     static constexpr int kTempSlots = 64;
     int spill() {
         if (temp_depth >= kTempSlots) {
@@ -162,6 +164,7 @@ struct Gen {
         }
         const int off = temp_base - temp_depth * 8;
         ++temp_depth;
+        if (temp_depth > max_temp_depth) max_temp_depth = temp_depth;
         if (is_fp_t(last_type)) {
             b(last_type.base == 6 ? 0xF2 : 0xF3);
             b(0x0F);
@@ -194,6 +197,7 @@ struct Gen {
 
     bool gen_expr(const Node& node);
     bool gen_interlocked(const Node& node, int op, int width);
+    bool gen_cpu_intrinsic(const Node& node, int which);
     bool store_init(const Type& type, int offset, const Node& node);
     bool gen_stmt(const Node& node);
     // A statement that is not generated (a branch with a constant condition) still takes the scope numbers its blocks

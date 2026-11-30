@@ -80,6 +80,10 @@ std::vector<std::pair<Type, Type>>& memptr_types();
 // The pointer-to-member-function types read so far (Type::memfn indexes it; Round 31), for their decorated names.
 struct MemFnType;
 std::vector<MemFnType>& memfn_types();
+// The function types of the file being compiled (Type::func_id indexes it; Round 44), so that cxx_type can decorate a
+// pointer to a function (P6A, the result, the parameters, Z). Set by compile_c while its parser lives, else null.
+struct FuncType;
+const std::vector<FuncType>*& func_types_for_names();
 
 struct Type {
     int pointers = 0;

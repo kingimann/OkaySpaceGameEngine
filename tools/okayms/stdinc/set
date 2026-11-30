@@ -5,7 +5,7 @@
 // iterators, pointers and references stay valid until their own element is erased ([associative.reqmts.general] 9;
 // before, the elements were in the array and every insert or erase invalidated them). Iterators are bidirectional and
 // constant ([set.overview] 2: iterator and const_iterator both give const T&). Ordering is by the comparator C
-// (std::less<T>, operator< on the element type, unless another is given). No allocator, no multiset.
+// (std::less<T>, operator< on the element type, unless another is given). No allocator. Round 44: std::multiset.
 #pragma once
 #include <cstddef>
 #include <initializer_list>
@@ -112,5 +112,102 @@ public:
     // (SaveFramework.hpp's `m_values == o.m_values` on a std::map).
     bool operator==(const set& o) const { return items_.same(o.items_); }
     bool operator!=(const set& o) const { return !(*this == o); }
+};
+// std::multiset ([multiset]; Round 44: tests/test_guided*.cpp's multiset of tuples): the same nodes, where several
+// elements may be equal; a new element goes after the elements equal to it, so equal elements keep the order they were
+// inserted in ([associative.reqmts.general] 9: insert puts it at the upper bound of its equal range).
+template <typename T, typename C = less<T> >
+class multiset {
+    __okay_node_list<T> items_;
+    C cmp_;
+
+    size_t lower(const T& value) const {
+        size_t lo = 0;
+        size_t hi = items_.size();
+        while (lo < hi) {
+            const size_t mid = lo + (hi - lo) / 2;
+            if (cmp_(items_.at(mid), value)) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+    size_t upper(const T& value) const {
+        size_t lo = 0;
+        size_t hi = items_.size();
+        while (lo < hi) {
+            const size_t mid = lo + (hi - lo) / 2;
+            if (!cmp_(value, items_.at(mid))) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+public:
+    typedef T key_type;
+    typedef T value_type;
+    typedef C key_compare;
+    typedef size_t size_type;
+    typedef __okay_node_iter<T, const T> iterator;
+    typedef __okay_node_iter<T, const T> const_iterator;
+    typedef std::reverse_iterator<__okay_node_iter<T, const T> > reverse_iterator;
+    typedef std::reverse_iterator<__okay_node_iter<T, const T> > const_reverse_iterator;
+
+    multiset() {}
+    multiset(initializer_list<T> list) {
+        for (size_t i = 0; i < list.size(); ++i) insert(list.begin()[i]);
+    }
+    template <typename It>
+    multiset(It first, It last) {
+        for (; first != last; ++first) insert(*first);
+    }
+    size_t size() const { return items_.size(); }
+    bool empty() const { return items_.size() == 0; }
+    iterator begin() const { return iterator(items_.first()); }
+    iterator end() const { return iterator(items_.end()); }
+    iterator cbegin() const { return begin(); }
+    iterator cend() const { return end(); }
+    reverse_iterator rbegin() const { return reverse_iterator(end()); }
+    reverse_iterator rend() const { return reverse_iterator(begin()); }
+    void clear() { items_.free_all(); }
+    void swap(multiset& other) { items_.swap(other.items_); }
+    size_t count(const T& value) const { return upper(value) - lower(value); }
+    bool contains(const T& value) const { return lower(value) < upper(value); }
+    iterator find(const T& value) const {
+        const size_t at = lower(value);
+        return at < upper(value) ? iterator(items_.pos(at)) : end();
+    }
+    template <typename It> void insert(It first, It last) {
+        for (; first != last; ++first) insert(*first);
+    }
+    iterator insert(const T& value) { return iterator(items_.insert_at(upper(value), value)); }
+    iterator emplace(const T& value) { return insert(value); }
+    iterator erase(iterator pos) {
+        __okay_link* next = pos.at__->next__;
+        items_.erase_at(items_.index_of(pos.at__));
+        return iterator(next);
+    }
+    iterator erase(iterator first, iterator last) {
+        __okay_link* p = first.at__;
+        while (p != last.at__) {
+            __okay_link* next = p->next__;
+            items_.erase_at(items_.index_of(p));
+            p = next;
+        }
+        return iterator(p);
+    }
+    // After erase(iterator) (see set::erase): every element equal to the value.
+    size_t erase(const T& value) {
+        const size_t from = lower(value);
+        const size_t n = upper(value) - from;
+        for (size_t i = 0; i < n; ++i) items_.erase_at(from);
+        return n;
+    }
+    iterator lower_bound(const T& value) const { return iterator(items_.pos(lower(value))); }
+    iterator upper_bound(const T& value) const { return iterator(items_.pos(upper(value))); }
+    pair<iterator, iterator> equal_range(const T& value) const {
+        return pair<iterator, iterator>(iterator(items_.pos(lower(value))), iterator(items_.pos(upper(value))));
+    }
+    bool operator==(const multiset& o) const { return items_.same(o.items_); }
+    bool operator!=(const multiset& o) const { return !(*this == o); }
 };
 }

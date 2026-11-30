@@ -61,3 +61,12 @@ inline unsigned __int64 _umul128(unsigned __int64 a, unsigned __int64 b, unsigne
     *high = a1 * b1 + (t >> 32) + (u >> 32);
     return (u << 32) | (low & 0xFFFFFFFFull);
 }
+
+// The processor's identification and extended control registers (Round 44), as Microsoft documents __cpuid, __cpuidex
+// and _xgetbv: info receives EAX, EBX, ECX and EDX of CPUID for the leaf (and subleaf; __cpuid asks for subleaf 0), and
+// _xgetbv returns the 64-bit XCR register. okay-ms compiles them inline as the instructions; no function is linked.
+extern "C" {
+void __cpuid(int* info, int leaf);
+void __cpuidex(int* info, int leaf, int subleaf);
+unsigned __int64 _xgetbv(unsigned int xcr);
+}

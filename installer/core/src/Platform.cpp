@@ -12,6 +12,7 @@
 #include <system_error>
 
 #include "ProjectCreate.hpp"   // okayproj::NearestExisting
+#include "FileLock.hpp"        // shared/: okayfile::FileLock (the lock itself, shared with the launcher and OkayConsole)
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -137,39 +138,15 @@ fs::path IndexFolder(const Platform& p, Scope scope) {
     return base.empty() ? fs::path() : base / "OkayInstaller";
 }
 
+FileLock::FileLock() : lock_(new okayfile::FileLock()) {}
+FileLock::~FileLock() = default;
+bool FileLock::Held() const { return lock_->Held(); }
+void FileLock::Release() { lock_->Release(); }
 bool FileLock::Acquire(const fs::path& file, std::string& err) {
-    Release();
-    std::error_code ec;
-    if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
-#if defined(_WIN32)
-    HANDLE h = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        err = GetLastError() == ERROR_SHARING_VIOLATION ? "another installer is working on this install right now"
-                                                        : "cannot create the lock file " + PathText(file);
-        return false;
-    }
-    handle_ = (long long)(intptr_t)h;
-#else
-    const int fd = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
-    if (fd < 0) { err = "cannot create the lock file " + PathText(file); return false; }
-    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
-        ::close(fd);
-        err = "another installer is working on this install right now";
-        return false;
-    }
-    handle_ = fd;
-#endif
-    return true;
-}
-
-void FileLock::Release() {
-    if (handle_ == kNone) return;
-#if defined(_WIN32)
-    CloseHandle((HANDLE)(intptr_t)handle_);
-#else
-    ::close(int(handle_));
-#endif
-    handle_ = kNone;
+    bool busy = false;
+    if (lock_->TryAcquire(file, err, &busy)) return true;
+    err = busy ? "another installer is working on this install right now" : "cannot create the lock file " + PathText(file);
+    return false;
 }
 
 }  // namespace okayinstall

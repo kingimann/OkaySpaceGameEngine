@@ -1561,7 +1561,7 @@ add_test(NAME okay_backend_golden_db COMMAND test_okay_backend_golden_db)
 # and time limits included, to the golden texts recorded before the move, and the Supabase provider called directly the
 # same; the updater's releases address must keep its exact text and never follow the backend setting. Fake server only.
 # Small on purpose: the shared account (Account.cpp) and the version list reader are compiled in, not the whole engine.
-add_executable(test_okay_backend_golden_storage test_okay_backend_golden_storage.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp
+add_executable(test_okay_backend_golden_storage test_okay_backend_golden_storage.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp
     ${PROJECT_SOURCE_DIR}/engine/src/Platform/Account/Account.cpp)
 target_compile_features(test_okay_backend_golden_storage PRIVATE cxx_std_17)
 target_include_directories(test_okay_backend_golden_storage PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared
@@ -2687,7 +2687,7 @@ add_test(NAME project_version COMMAND test_project_version)
 # keeping the current editor on update, the Latest / LTS channel, project badges and "Open with" command lines, the `--versions` hand-off. No SDL, ImGui, engine link or network.
 find_package(Threads REQUIRED)
 add_executable(test_launcher_versions test_launcher_versions.cpp
-    ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsInstall.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsNet.cpp)
+    ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsInstall.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsNet.cpp)
 target_compile_features(test_launcher_versions PRIVATE cxx_std_17)
 target_include_directories(test_launcher_versions PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)
 target_link_libraries(test_launcher_versions PRIVATE Threads::Threads okay::crypto)   # okay::crypto: okay/AntiCheat/AntiCheatCrypto.hpp (signed versions.json)
@@ -2700,7 +2700,7 @@ add_test(NAME launcher_versions COMMAND test_launcher_versions)
 # "Verify files" (launcher/InstallVerify.cpp): the per-file list, scanning a fake install (missing, changed, extra, read-only, unreadable,
 # cancel), repairing from a fake server (a bad download refused, temp name then rename, a file in use, cancel), the release zip, user data.
 add_executable(test_install_verify test_install_verify.cpp
-    ${PROJECT_SOURCE_DIR}/launcher/InstallVerify.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp
+    ${PROJECT_SOURCE_DIR}/launcher/InstallVerify.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp
     ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecode.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeJpeg.cpp
     ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeWebp.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeSvg.cpp)   # (okay::Inflate for the zip)
 target_compile_features(test_install_verify PRIVATE cxx_std_17)
@@ -2723,7 +2723,7 @@ endif()
 # The same download through our own HTTP client (docs/platform/own_http.md): only with -DOKAY_OWN_HTTP=ON, loopback server, no network.
 if(OKAY_OWN_HTTP AND UNIX AND NOT APPLE)
     add_executable(test_launcher_download_own test_launcher_download_own.cpp
-        ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsNet.cpp)
+        ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsNet.cpp)
     target_compile_features(test_launcher_download_own PRIVATE cxx_std_17)
     target_compile_definitions(test_launcher_download_own PRIVATE OKAY_OWN_HTTP=1)
     target_include_directories(test_launcher_download_own PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)
@@ -2750,7 +2750,7 @@ endif()
 
 # The self-update decisions (shared/SelfUpdate.hpp, launcher/UpdaterCore.hpp): state file, start-up verdict, retry rule, self-check, rollback,
 # all-or-nothing swap, hostile versions.json. Temp folders only; no window, no network.
-add_executable(test_self_update test_self_update.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp)
+add_executable(test_self_update test_self_update.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp)
 target_compile_features(test_self_update PRIVATE cxx_std_17)
 target_include_directories(test_self_update PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)
 target_link_libraries(test_self_update PRIVATE Threads::Threads okay::crypto)
@@ -2761,7 +2761,7 @@ add_test(NAME self_update COMMAND test_self_update)
 
 # Signed releases: versions.json must verify under a trusted ed25519 key (shared/UpdateSignature.hpp, LoadIndex), key rotation, refusal wording,
 # the transition without a key, and the publish tool scripts/sign_index.py against the C++ verifier. Throwaway keys, fake server, no network.
-add_executable(test_update_signature test_update_signature.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp)
+add_executable(test_update_signature test_update_signature.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp)
 target_compile_features(test_update_signature PRIVATE cxx_std_17)
 target_link_libraries(test_update_signature PRIVATE okay::crypto)   # okay/AntiCheat/AntiCheatCrypto.hpp is a thin wrapper over okay::crypto
 target_include_directories(test_update_signature PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)
@@ -2792,7 +2792,7 @@ add_test(NAME content_validators COMMAND test_content_validators)
 
 # SEC1 item 3: the update path against a hostile release server (tampered / truncated / mixed-up files, damaged and replayed signed lists, the
 # signature ON/OFF status line). A map of address -> bytes plays the server; throwaway keys; no network.
-add_executable(test_update_security test_update_security.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsInstall.cpp)
+add_executable(test_update_security test_update_security.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsInstall.cpp)
 target_link_libraries(test_update_security PRIVATE okayinstall_core)   # (VersionsInstall.cpp installs through OkayInstaller's core)
 target_compile_features(test_update_security PRIVATE cxx_std_17)
 target_link_libraries(test_update_security PRIVATE okay::crypto)
@@ -2802,7 +2802,7 @@ add_test(NAME update_security COMMAND test_update_security)
 # Test builds (the dev channel; shared/TestBuild.hpp, LoadDevIndex in launcher/VersionsManager.cpp, scripts/dev_index.py): the order of a four-number version, the
 # real list and VERSION.txt ignoring such versions, the dev list read from dev/ only and signed like the real one, ChooseTarget (what the update check installs),
 # the "Get test builds" setting (off by default, nothing written when off) and the same install rules. No window, no network; python3 is run when it is there.
-add_executable(test_dev_channel test_dev_channel.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp)
+add_executable(test_dev_channel test_dev_channel.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp)
 target_compile_features(test_dev_channel PRIVATE cxx_std_17)
 target_include_directories(test_dev_channel PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)
 target_link_libraries(test_dev_channel PRIVATE okay::crypto)   # okay::crypto: okay/AntiCheat/AntiCheatCrypto.hpp (signed lists)
@@ -4586,7 +4586,7 @@ add_test(NAME okayconsole_home COMMAND test_okayconsole_home)
 # The game library the launcher and OkayConsole share (shared/GameLibrary.cpp): scanning, export info, the history's launcher.cfg
 # keys, playtime and the library list, on a temporary folder.
 if(TARGET okay::engine)
-    add_executable(test_game_library test_game_library.cpp ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp ${CMAKE_SOURCE_DIR}/shared/ChatSeen.cpp)
+    add_executable(test_game_library test_game_library.cpp ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp ${CMAKE_SOURCE_DIR}/shared/ChatSeen.cpp ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp)
     target_include_directories(test_game_library PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/engine/include)
     target_link_libraries(test_game_library PRIVATE okay::engine)
     target_compile_features(test_game_library PRIVATE cxx_std_17)
@@ -5963,8 +5963,21 @@ add_executable(test_onscreen_keyboard test_onscreen_keyboard.cpp)
 target_include_directories(test_onscreen_keyboard PRIVATE ${CMAKE_SOURCE_DIR}/shared)
 target_compile_features(test_onscreen_keyboard PRIVATE cxx_std_17)
 add_test(NAME onscreen_keyboard COMMAND test_onscreen_keyboard)
+# The launcher and OkayConsole as one experience (docs/platform/okayconsole.md "One experience"): the program link (one copy of each,
+# the hand-off notes, Console mode / Return to desktop / Exit), the cross-program file lock (no lost update on launcher.cfg and
+# playtime.txt), one download queue for both (two in-process queues on one folder, a fake fetch), a detached game outliving its
+# starter, a sign-out seen by the other program, the shared notifications file and the news cards. Threads: not built for Windows.
 if(TARGET okay::engine AND NOT WIN32)
-    add_executable(test_download_queue test_download_queue.cpp ${CMAKE_SOURCE_DIR}/shared/DownloadQueue.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
+    add_executable(test_program_link test_program_link.cpp ${CMAKE_SOURCE_DIR}/shared/ProgramLink.cpp ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp
+        ${CMAKE_SOURCE_DIR}/shared/DownloadQueue.cpp ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
+    target_include_directories(test_program_link PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/tools/okay-cli ${CMAKE_SOURCE_DIR}/engine/include)
+    target_link_libraries(test_program_link PRIVATE okay::engine)
+    target_compile_features(test_program_link PRIVATE cxx_std_17)
+    add_test(NAME program_link COMMAND test_program_link)
+    set_tests_properties(program_link PROPERTIES TIMEOUT 120)
+endif()
+if(TARGET okay::engine AND NOT WIN32)
+    add_executable(test_download_queue test_download_queue.cpp ${CMAKE_SOURCE_DIR}/shared/DownloadQueue.cpp ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
     target_include_directories(test_download_queue PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/tools/okay-cli ${CMAKE_SOURCE_DIR}/engine/include)
     target_link_libraries(test_download_queue PRIVATE okay::engine)
     target_compile_features(test_download_queue PRIVATE cxx_std_17)

@@ -87,9 +87,11 @@ void TestFocusMoves() {
     m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Tiles && m.TileIndex() == 3);
     m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Tabs);
     m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Tabs);
-    // On the tabs, left / right change the section (wrapping).
-    CHECK(m.Step(Press("left")).cmd == C::Cmd::Section && m.CurrentSection() == C::Section::Settings);
-    m.Step(Press("right")); CHECK(m.CurrentSection() == C::Section::Home);
+    // On the tabs, left / right change the section; past either end is the top bar's Exit button, and they wrap through it.
+    CHECK(m.Step(Press("left")).cmd == C::Cmd::Moved && m.ExitFocused() && m.CurrentSection() == C::Section::Home);
+    CHECK(m.Step(Press("left")).cmd == C::Cmd::Section && !m.ExitFocused() && m.CurrentSection() == C::Section::Settings);
+    m.Step(Press("right")); CHECK(m.ExitFocused());
+    m.Step(Press("right")); CHECK(!m.ExitFocused() && m.CurrentSection() == C::Section::Home && m.CurrentRow() == C::Row::Tabs);
     m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Tiles && m.TileIndex() == 3);   // each section remembers its game
     // A page section (Store, Friends, Messages; console/src/Pages.hpp): down from the tabs goes into the page, and every press
     // there is the page's (Cmd::Page), apart from LB / RB and the menu.
@@ -179,8 +181,13 @@ void TestMenuAndOptions() {
     CHECK(pw.cmd == C::Cmd::Option && pw.option == 399);
     m.ShowOptions(-1, {{"Restart", 302, true}, {"Cancel", 399, true}}, "Restart the PC?", "", 1);
     CHECK(m.Step(Press("b")).cmd == C::Cmd::Moved && m.CurrentOverlay() == C::Overlay::None);
-    // Return to desktop: Leave (the last item; up from the first wraps to it).
+    // Exit OkayConsole: the last item (up from the first wraps to it); it ends OkayConsole (Cmd::Exit), unlike Return to desktop.
     m.Step(Press("start")); m.Step(Press("up"));
+    CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Exit);
+    CHECK(std::string(C::MenuLabel(C::MenuItem::Exit)) == "Exit OkayConsole");
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::Exit && m.CurrentOverlay() == C::Overlay::None);
+    // Return to desktop: Leave (just above Exit).
+    m.Step(Press("start")); m.Step(Press("up")); m.Step(Press("up"));
     CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Desktop);
     CHECK(std::string(C::MenuLabel(C::MenuItem::Desktop)) == "Return to desktop");
     CHECK(m.Step(Press("a")).cmd == C::Cmd::Leave);
@@ -379,6 +386,37 @@ void TestLibrary() {
 
 }  // namespace
 
+// The top bar's Exit button (owner, 2026-11-30: "there is not option to exit the console mode"): always there, reached with the
+// pad past the last tab, focused by the mouse, A on it is Exit; moving down or changing section leaves it.
+void TestExitButton() {
+    RUN_SUITE("the Exit button");
+    C::Model m = Ready();
+    CHECK(!m.ExitFocused());
+    m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Tabs);
+    for (int i = 0; i < 5; ++i) m.Step(Press("right"));
+    CHECK(m.CurrentSection() == C::Section::Settings && !m.ExitFocused());
+    m.Step(Press("right")); CHECK(m.ExitFocused());
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::Exit);
+    CHECK(m.Activate().cmd == C::Cmd::Exit);                    // the mouse's click after FocusExit
+    m.Step(Press("down")); CHECK(!m.ExitFocused());
+    m.FocusExit(); CHECK(m.ExitFocused() && m.CurrentRow() == C::Row::Tabs);
+    m.Step(Press("rb")); CHECK(!m.ExitFocused());                // LB / RB change sections only
+    m.FocusExit(); m.Step(Press("start")); CHECK(!m.ExitFocused());   // the menu has the focus while it is open
+    m.Step(Press("b")); m.FocusTab(); CHECK(!m.ExitFocused());
+    // On the screen: right of the clock, inside the top bar, apart from the tabs, the name, the picture and the clock.
+    for (const float w : {1280.0f, 1920.0f, 3840.0f}) {
+        C::LayoutIn in; in.w = w; in.h = w * 9.0f / 16.0f; in.uiScale = 1.75f; in.textScale = 1.3f;
+        in.tabNames = {"Home", "Library", "Store", "Friends", "Messages", "Settings"};
+        in.userName = "a_rather_long_player_name_here"; in.clock = "12:45"; in.badge = "12 new";
+        const C::Layout lo = C::ComputeLayout(in, Measure);
+        CHECK(lo.exit.w > 0 && L::Inside(lo.exit, lo.screen) && lo.exit.x > lo.clock.R());
+        CHECK(lo.exit.y >= lo.topBar.y - 0.5f && lo.exit.B() <= lo.topBar.B() + 0.5f);
+        std::vector<L::Rect> bar = lo.tabs;
+        bar.push_back(lo.name); bar.push_back(lo.avatar); bar.push_back(lo.clock); bar.push_back(lo.badge); bar.push_back(lo.exit);
+        CHECK(NoneOverlap(bar));
+    }
+}
+
 int main() {
     RUN_SUITE("OkayConsole home: model and layout");
     TestEnterLeave();
@@ -390,5 +428,6 @@ int main() {
     TestLayout();
     TestSettings();
     TestLibrary();
+    TestExitButton();
     TEST_MAIN_RESULT();
 }

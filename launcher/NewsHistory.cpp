@@ -3,6 +3,7 @@
 #include "LauncherShared.hpp"
 #include "NewsHistory.hpp"
 #include "TestBuild.hpp"
+#include "FileLock.hpp"   // shared/: news.cfg is replaced whole, so OkayConsole never reads half of it
 #include <algorithm>
 
 namespace okl {
@@ -14,23 +15,12 @@ namespace okl {
 // "v\t<version>" starts a release, "l\t<text>" is one of its notes.
 std::vector<NewsRelease> g_newsHistory;
 std::string g_newsSeen;            // newest version whose notes were opened (prefs)
+// The file's format is shared/NewsFeed.hpp's (OkayConsole's News cards read the same file).
 static void SaveNewsHistory() {
-    std::ofstream f(fs::path(g_exeDir) / "news.cfg", std::ios::trunc);
-    for (const auto& r : g_newsHistory) {
-        f << "v\t" << r.ver << "\n";
-        for (const auto& l : r.lines) f << "l\t" << l << "\n";
-    }
+    okayfile::RewriteLocked(fs::path(g_exeDir) / "news.cfg", [](std::string& text) { text = okaynews::HistoryText(g_newsHistory); return true; });
 }
 void LoadNewsHistory() {
-    g_newsHistory.clear();
-    std::ifstream f(fs::path(g_exeDir) / "news.cfg");
-    std::string ln;
-    while (std::getline(f, ln)) {
-        while (!ln.empty() && (ln.back() == '\r' || ln.back() == '\n')) ln.pop_back();
-        if (ln.size() < 3 || ln[1] != '\t') continue;
-        if (ln[0] == 'v') g_newsHistory.push_back({ln.substr(2), {}});
-        else if (ln[0] == 'l' && !g_newsHistory.empty()) g_newsHistory.back().lines.push_back(ln.substr(2));
-    }
+    g_newsHistory = okaynews::ReadHistory(fs::path(g_exeDir) / "news.cfg");
     // Test builds are not releases: an older launcher recorded them here (v2.903.1.3 ...), so drop them on load.
     const std::size_t before = g_newsHistory.size();
     g_newsHistory.erase(std::remove_if(g_newsHistory.begin(), g_newsHistory.end(), [](const NewsRelease& r) {

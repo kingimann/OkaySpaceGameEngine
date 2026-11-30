@@ -37,6 +37,7 @@
 
 #include "ProjectVersion.hpp"
 #include "UpdateGuard.hpp"
+#include "ProgramLink.hpp"   // shared/: the note file the --versions hand-off is written in (okaylink::Note)
 
 namespace okayversions {
 namespace fs = std::filesystem;
@@ -453,8 +454,10 @@ LauncherArgs ParseLauncherArgs(const std::vector<std::string>& args);
 /// A second launcher cannot open a page in the first, so it leaves a note in this file and exits; the first one polls it.
 fs::path HandoffFile();
 bool WriteHandoff(const fs::path& file, const LauncherArgs& args, long long nowSeconds);
-/// Read and delete the note. Notes older than two minutes (a crash left them) are deleted and ignored.
+/// Read and delete the notes; true with the first "versions" one. Notes older than two minutes (a crash left them) are ignored.
 bool TakeHandoff(const fs::path& file, long long nowSeconds, LauncherArgs* out);
+/// A note taken with okaylink::TakeNotes that is a "versions" request, as LauncherArgs.
+bool HandoffFromNote(const okaylink::Note& n, LauncherArgs* out);
 
 // ---- words -----------------------------------------------------------------------------------------------------------------
 

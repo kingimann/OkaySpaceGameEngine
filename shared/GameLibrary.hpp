@@ -63,6 +63,7 @@ struct History {
 bool ApplyHistoryPref(const std::string& k, const std::string& v, History& h);
 /// Only the history's keys from a launcher.cfg file (OkayConsole reads the launcher's file; the launcher writes it).
 History ReadHistory(const fs::path& launcherCfg);
+History HistoryFromText(const std::string& launcherCfgText);
 bool IsFavorite(const History& h, const std::string& path);
 std::size_t RecentRank(const History& h, const std::string& path);   ///< 0 = most recent; a large number when not there
 
@@ -73,8 +74,9 @@ void RecordPlay(History& h, const std::string& path, long now);
 /// later time, and the recently played list in order of the last play. Favourites and library folders are left as `mine`
 /// has them (they change only in the launcher). True when `mine` changed.
 bool MergeHistory(History& mine, const History& disk);
-/// Record a play straight in launcher.cfg (OkayConsole, which does not own the file): read it, RecordPlay, write the
-/// history's recent= and stat= lines back with every other line as it was (a temporary file, then renamed). The launcher
+/// Record a play straight in launcher.cfg (OkayConsole, which does not own the file): under the file's lock
+/// (shared/FileLock.hpp, which the launcher's SavePrefs takes too) read it, RecordPlay, write the history's recent= and stat=
+/// lines back with every other line as it was (a temporary file, then renamed). The launcher
 /// folds it in with MergeHistory before it next writes the file. False when the file could not be written.
 bool RecordPlayInFile(const fs::path& launcherCfg, const std::string& path, long now);
 
@@ -84,13 +86,32 @@ std::string PlaytimeKeyFor(const std::string& gamePath);
 /// OkayConsole never overwrite each other's time. `out` (optional) gets every entry after the change.
 bool CreditPlaytime(const fs::path& file, const std::string& key, const std::string& title, long secs, long now,
                     std::vector<okay::PlaytimeEntry>* out = nullptr);
-/// Write every entry (key|title|seconds|last per line; a temporary file, then renamed).
+/// Write every entry (key|title|seconds|last per line; under the file's lock, a temporary file, then renamed).
 bool WritePlaytime(const fs::path& file, const std::vector<okay::PlaytimeEntry>& entries);
 
 /// playtime.txt (key|title|seconds|last): every entry, and as key -> seconds; and the key a title is kept under.
 std::vector<okay::PlaytimeEntry> ReadPlaytime(const fs::path& file);
+std::vector<okay::PlaytimeEntry> PlaytimeFromText(const std::string& text);
+std::string PlaytimeText(const std::vector<okay::PlaytimeEntry>& entries);
 std::map<std::string, long> ReadPlaytimeSeconds(const fs::path& file);
 std::string PlaytimeLabel(std::string s);   ///< safe for the '|' file and the server (at most 120 bytes)
+
+// ---- Starting a game: the same checks in the launcher and OkayConsole --------------------------------------------------
+
+/// The folder of the built game a scene belongs to (game.okayconfig beside it, or the scene is in the game's Data/ folder);
+/// "" for a project scene. Moved out of the launcher's AntiCheatAllowsSceneLaunch.
+fs::path BuiltGameRoot(const std::string& scene);
+/// The anti-cheat setting the launcher saved in launcher.cfg (anticheat=off|report|enforce; Settings > Behavior): 0, 1 or 2.
+int AntiCheatModeOf(const fs::path& launcherCfg);
+struct LaunchCheck {
+    bool allow = true;
+    std::string message;   ///< why it was refused, or the anti-cheat warning of a game that starts anyway ("" = nothing)
+};
+/// Whether a scene may be played, as the launcher's Launch decides it (okaylib::IsExportedGame's rule and anti-cheat; the
+/// launcher adds its own "an update is installing" check): only exported games (`exported`), and with anti-cheat on
+/// (`antiCheatMode` 1 report / 2 enforce) a built game's files checked against its manifest (okayac::CheckLaunch, no trusted
+/// keys: the official game is not started this way). OkayConsole calls it before every Play.
+LaunchCheck CheckGameLaunch(const std::string& scene, bool exported, int antiCheatMode);
 
 /// The library: every exported game in `scenes` and every web game, with what the history and the playtime say.
 /// `installed(path)` says whether a game came from the community folder; `inCollection(path)` filters (null = all in).

@@ -1,5 +1,8 @@
 // Which chat messages were seen (ChatSeen.hpp): the launcher's chat_seen file, moved out of launcher/main.cpp. Our own code.
 #include "ChatSeen.hpp"
+#include "FileLock.hpp"   // shared/: the file is written under the lock both programs take
+
+#include <sstream>
 
 #include <algorithm>
 #include <cctype>
@@ -17,9 +20,10 @@ std::string SafeUserFileName(const std::string& user) {
 
 fs::path SeenFile(const fs::path& dir, const std::string& user) { return dir / ("chat_seen_" + SafeUserFileName(user) + ".cfg"); }
 
-SeenMarks ReadSeen(const fs::path& file) {
+SeenMarks ReadSeen(const fs::path& file) { return SeenFromText(okayfile::ReadAll(file)); }
+SeenMarks SeenFromText(const std::string& text) {
     SeenMarks m;
-    std::ifstream f(file);
+    std::istringstream f(text);
     std::string kind, key; long id = 0;
     while (f >> kind >> key >> id) {
         if (kind == "d") m.dm[key] = id;
@@ -29,20 +33,19 @@ SeenMarks ReadSeen(const fs::path& file) {
     return m;
 }
 
-bool WriteSeen(const fs::path& file, const SeenMarks& m) {
-    std::error_code ec;
-    const fs::path tmp = file.string() + ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::trunc);
-        if (!f) return false;
+bool WriteSeen(const fs::path& file, const SeenMarks& marks) {
+    // Under the file's lock, what the other program wrote meanwhile is folded in first (the newer id wins), so neither
+    // undoes the other's marks (docs/platform/okayconsole.md "One experience").
+    return okayfile::RewriteLocked(file, [&](std::string& text) {
+        SeenMarks m = marks;
+        MergeSeen(m, SeenFromText(text));
+        std::ostringstream f;
         for (const auto& [k, v] : m.dm) if (v > 0 && !k.empty() && k.find_first_of(" \t\n") == std::string::npos) f << "d " << k << ' ' << v << '\n';
         for (const auto& [k, v] : m.group) if (v > 0) f << "g " << k << ' ' << v << '\n';
         f << "f - " << m.floor << '\n';
-        if (!f) return false;
-    }
-    fs::rename(tmp, file, ec);
-    if (ec) { fs::remove(tmp, ec); return false; }
-    return true;
+        text = f.str();
+        return true;
+    });
 }
 
 long SeenChecksum(const SeenMarks& m) {

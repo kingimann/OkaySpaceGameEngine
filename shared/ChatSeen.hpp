@@ -26,7 +26,9 @@ std::string SafeUserFileName(const std::string& user);
 std::filesystem::path SeenFile(const std::filesystem::path& dir, const std::string& user);
 /// The marks in a file (empty when there is none).
 SeenMarks ReadSeen(const std::filesystem::path& file);
-/// Write the marks (a temporary file, then renamed over the old one). False when it could not be written.
+SeenMarks SeenFromText(const std::string& text);
+/// Write the marks under the file's lock (shared/FileLock.hpp), the file's own marks folded in first (MergeSeen: the newer id
+/// wins), through a temporary file renamed over the old one. False when it could not be written.
 bool WriteSeen(const std::filesystem::path& file, const SeenMarks& marks);
 /// A cheap checksum (changed marks give another number).
 long SeenChecksum(const SeenMarks& marks);

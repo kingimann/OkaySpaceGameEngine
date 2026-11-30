@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-11-30 (after #1482) - OkayInstaller stage 6 (hardening; Verify files and the Versions page on the core) on `claude2/okayinstaller-6`
+Last updated: 2026-11-30 (after #1496) - OkayConsole and the launcher as one experience on `claude/okayconsole-sync`
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -92,6 +92,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayBackend (one layer over Supabase, plus a local backend) | round 6 of 17; no open branch seen | round 7 ([okay_backend.md](docs/platform/okay_backend.md)) |
 | OkayBrowser (our own browser) | step 1: our pages open from chat links | [browser_plan.md](docs/platform/browser_plan.md) |
 | Modular engine (OkayEngine modules, part of OkayPlugins) | stage 0 (module list, report-only check) | [modular_status.md](docs/design/modular_status.md) |
+| OkayConsole (TV / controller home) with the launcher | on main; branch `claude/okayconsole-sync` (not merged): one copy of each program and the hand-off both ways, an Exit button and "Exit OkayConsole", one download queue, one notifications list, a lock on the shared files, the launcher's news; tested on Linux only | a run on Windows: Console mode, Exit, Alt+F4, a Get in one program seen in the other |
 | OkayCode (script editor IDE), JavaScript, Lua, web export, Xbox (experimental) | first rounds built, tested on Linux | see [UNFINISHED.md](docs/status/UNFINISHED.md) |
 
 Everything else that is partly built (141 feature-map areas) is listed in [UNFINISHED.md](docs/status/UNFINISHED.md).

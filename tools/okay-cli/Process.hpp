@@ -54,13 +54,18 @@ bool StartDetached(const std::vector<std::string>& argv, const std::string& cwd,
 class Child {
 public:
     Child();
-    ~Child();   ///< a program still running is stopped
+    ~Child();   ///< a program still running is stopped (not one started with StartDetached)
     Child(const Child&) = delete;
     Child& operator=(const Child&) = delete;
 
     /// Start `argv` (argv[0] goes through ResolveProgram; the rest are passed one by one, never through a shell) in
     /// `cwd` ("" = the current folder). False with a plain reason when it could not start.
     bool Start(const std::vector<std::string>& argv, const std::string& cwd, std::string& error);
+    /// Start `argv` on its own, as StartDetached does (no output read: it goes nowhere; Windows: DETACHED_PROCESS and
+    /// CREATE_NEW_PROCESS_GROUP, no job object; POSIX: its own session, stdin/stdout/stderr on /dev/null), but still watched:
+    /// Poll says when it ended. Destroying this Child leaves it running (a game OkayConsole started keeps going when
+    /// OkayConsole closes); Stop still ends it.
+    bool StartDetached(const std::vector<std::string>& argv, const std::string& cwd, std::string& error);
     /// Append what the program wrote since the last call to `out` and `err`. True while it runs or output is left.
     bool Poll(std::string& out, std::string& err);
     /// It was started and Poll has not yet seen it end.

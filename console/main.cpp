@@ -22,6 +22,9 @@
 #include "DownloadQueue.hpp"     // shared/: the launcher's download queue (Store's Get, the install queue)
 #include "ChatSeen.hpp"          // shared/: which messages were read (the launcher's chat_seen file)
 #include "OnScreenKeyboard.hpp"  // shared/: the controller's keyboard
+#include "ProgramLink.hpp"       // shared/: one OkayConsole, and the hand-off with the launcher (Return to desktop, Exit, Console mode)
+#include "FileLock.hpp"          // shared/: console.cfg and the launcher's files are written under the lock both programs take
+#include "NewsFeed.hpp"          // shared/: the launcher's news (news.cfg) for the News cards
 #include "okayconsole/system/Notifications.hpp"   // console/system: the notifications and the toasts
 #include "okay/Platform/ChatDelivery.hpp"         // okay::chat::CountUnread, SeenWithFloor
 #include "GameLibrary.hpp"       // shared/: the launcher's library code
@@ -91,8 +94,10 @@ ConsoleSettings LoadSettings(const fs::path& file) {
     return s;
 }
 void SaveSettings(const fs::path& file, const ConsoleSettings& s) {
-    std::ofstream f(file, std::ios::trunc);
-    f << "ui_scale=" << s.uiScalePct << "\ntext_size=" << s.textSize << "\n";
+    okayfile::RewriteLocked(file, [&](std::string& text) {
+        text = "ui_scale=" + std::to_string(s.uiScalePct) + "\ntext_size=" + std::to_string(s.textSize) + "\n";
+        return true;
+    });
 }
 
 // The order and the filter of the Library, cycled with X and View.
@@ -103,7 +108,9 @@ class Console {
 public:
     explicit Console(okay::platform::Painter& painter) : m_painter(painter) {
         const fs::path self = okay::restart::CurrentExecutable();
-        m_dir = self.empty() ? fs::current_path() : self.parent_path();
+        // The launcher's folder (OkayConsole is installed in its Tools/ folder): launcher.cfg, downloads/, notifications.cfg,
+        // chat_seen_*.cfg, news.cfg, community/ and the account files are the launcher's, read and written there.
+        m_dir = okaylink::SharedDataFolder(self.empty() ? fs::current_path() : self.parent_path());
         m_settings = LoadSettings(m_dir / "console.cfg");
         const std::string url = okayaccountsetup::FromEnvOrFile(m_dir, "OKAY_ACCOUNT_SERVER", "account_server.txt");
         std::string key = okayaccountsetup::FromEnvOrFile(m_dir, "OKAY_ACCOUNT_API_KEY", "account_apikey.txt");
@@ -117,6 +124,7 @@ public:
         m_exe = self.string();
         m_demo = std::getenv("OKAY_UI_DEMO_USER") != nullptr;   // the screenshot runs: sample friends, messages and store
         m_queue.reset(new okaydl::Queue(m_dir / "downloads", okaydl::DefaultFetch(), 2));
+        if (!m_demo) m_queue->Share();   // one queue with the launcher: the program that runs first runs the downloads
         m_notes.reset(new okay::console::sys::Notifications(m_demo ? std::string() : m_dir.string()));
         m_notes->Load((std::uint32_t)okay::platform::TicksMs(), (long)std::time(nullptr));
         if (m_demo) FillDemo();
@@ -134,6 +142,9 @@ public:
         for (auto& kv : m_covers) if (kv.second.tex) m_painter.DestroyTexture(kv.second.tex);
     }
     bool WantsQuit() const { return m_quit; }
+    void SetWindow(okay::platform::Window* w) { m_win = w; }
+    /// The program is ending and nothing asked for it (Alt+F4, the window's close message): the launcher comes back.
+    void WindowClosed() { if (!m_quit) Leave(okaylink::Leave::WindowClosed); }
 
     void Frame(float w, float h) {
         const std::uint32_t now = (std::uint32_t)okay::platform::TicksMs();
@@ -143,6 +154,7 @@ public:
         PumpSocial();     // friends, conversations, the store, from the worker
         PumpQueue();      // downloads: start, finish, install
         SyncSeen(false);  // what the launcher marked read meanwhile
+        PumpLink();       // the launcher's requests (come forward), its sign-in / sign-out and notifications
         Fill();
         C::Input pad = PadInput();
         // The on-screen keyboard takes every press while it is open (the screen under it gets none).
@@ -176,6 +188,7 @@ private:
     void Rescan() {
         m_lastScan = (std::uint32_t)okay::platform::TicksMs();
         m_history = okaygames::ReadHistory(m_dir / "launcher.cfg");   // the launcher writes it; OkayConsole reads it
+        m_news = okaynews::ReadHistory(m_dir / "news.cfg");              // the launcher's What's New notes
         const auto skipOfficial = [this](const fs::directory_entry& e) {
             std::error_code ec;
             return e.is_directory(ec) && fs::equivalent(e.path(), m_dir / "Games" / "Official", ec);
@@ -231,15 +244,14 @@ private:
         const PL::PlayShelf shelf = (PL::PlayShelf)(m_filter % (int)PL::PlayShelf::Count);
         for (std::size_t i : PL::PlayOrder(m_library, kSorts[m_sort % 4], shelf, "")) library.push_back(TileOf(m_library[i]));
         std::vector<C::Card> news;
-        {   // What's new: the version, the friends online and the unread messages, the library
-            C::Card c; c.key = "about"; c.title = "OkaySpace v" OKAY_ENGINE_VERSION; c.line = "OkayConsole"; news.push_back(c);
+        {   // News: the launcher's release notes (news.cfg, shared/NewsFeed.hpp), then the friends online and the unread messages
+            for (const okaynews::Card& n : okaynews::Cards(m_news, 3)) { C::Card c; c.key = n.key; c.title = n.title; c.line = n.line; news.push_back(c); }
+            if (m_news.empty()) { C::Card c; c.key = "about"; c.title = "OkaySpace v" OKAY_ENGINE_VERSION; c.line = "News shows here once the launcher has it"; news.push_back(c); }
             int online = 0; for (const okayfriends::Person& p : m_friends.People()) if (p.kind == okayfriends::Kind::Friend && p.presence() != okayfriends::Presence::Offline) ++online;
             C::Card f; f.key = "friends"; f.kind = 1; f.online = online > 0; f.title = std::to_string(online) + (online == 1 ? " friend online" : " friends online");
             f.line = "Friends"; news.push_back(f);
             const int unread = C::TotalUnread(m_messages.Conversations());
             C::Card mg; mg.key = "messages"; mg.title = unread ? std::to_string(unread) + " unread" : std::string("No new messages"); mg.line = "Messages"; news.push_back(mg);
-            C::Card g; g.key = "count"; g.title = std::to_string(m_library.size()) + (m_library.size() == 1 ? " game" : " games");
-            g.line = "in your library"; news.push_back(g);
         }
         m_model.SetContent(C::Section::Home, home, news);
         m_model.SetContent(C::Section::Library, library, {});
@@ -409,16 +421,56 @@ private:
                 SaveSettings(m_dir / "console.cfg", m_settings);
                 break;
             case C::Cmd::Leave: ReturnToDesktop(); break;
+            case C::Cmd::Exit: Leave(okaylink::Leave::Exit); break;
             default: break;
         }
     }
 
-    // Return to desktop: console/system minimises OkayConsole and brings the desktop forward (it keeps running, so it comes back
-    // as it was); where that cannot be done (not on Windows) OkayConsole ends instead.
-    void ReturnToDesktop() {
-        std::string err;
-        if (!m_sys || !m_sys->ShowDesktop(err)) m_quit = true;
+    // Return to desktop: OkayConsole steps aside (minimised, still running, so it comes back as it was) and the launcher comes
+    // forward (started when it was not running); with no launcher, console/system brings the desktop forward.
+    void ReturnToDesktop() { Leave(okaylink::Leave::ReturnToDesktop); }
+    // Every way out goes through the program link's decision (shared/ProgramLink.hpp DecideLeave).
+    void Leave(okaylink::Leave how) {
         m_escape.Reset();
+        const fs::path launcher = okaylink::LauncherProgram(m_dir);
+        const okaylink::LeaveStep st = okaylink::DecideLeave(how, okaylink::IsRunning(okaylink::Program::Launcher), !launcher.empty());
+        const long long now = (long long)std::time(nullptr);
+        if (st.showLauncher) okaylink::Ask(okaylink::Program::Launcher, "show", "", now);   // (it may take the foreground: we have it now)
+        if (st.startLauncher && !okaycli::StartDetached({launcher.string()}, m_dir.string()))
+            std::fprintf(stderr, "[okayconsole] could not start the launcher %s\n", launcher.string().c_str());
+        if (st.minimiseConsole) {
+            std::string err;
+            if (st.showDesktop) { if (!m_sys || !m_sys->ShowDesktop(err)) { if (m_win) m_win->Minimize(); else m_quit = true; } }
+            else if (m_win) m_win->Minimize();
+            else m_quit = true;
+        }
+        if (st.quitConsole) m_quit = true;   // games this program started keep running (they were started on their own)
+    }
+    // ---- The program link: requests for us, and what the launcher changed in the files both programs use ----
+    void PumpLink() {
+        const std::uint32_t now = (std::uint32_t)okay::platform::TicksMs();
+        if ((std::int32_t)(now - m_linkNext) < 0) return;
+        m_linkNext = now + 300;
+        for (const okaylink::Note& n : okaylink::TakeNotes(okaylink::NoteFile(okaylink::Program::Console), (long long)std::time(nullptr)))
+            if (n.kind == "show") BringForward();   // the launcher's Console mode, or a second OkayConsole
+        if ((std::int32_t)(now - m_slowNext) < 0) return;
+        m_slowNext = now + 1500;
+        // Sign-in / sign-out in the launcher: session.txt changed (one sign-in for both programs).
+        const long long stamp = m_account->SessionFileStamp();
+        if (stamp != m_sessionStamp) {
+            m_sessionStamp = stamp;
+            if (m_account->SyncSessionFromDisk()) {
+                if (m_social) m_social->RefreshSoon();
+                if (!m_account->IsLoggedIn()) { m_snap = C::SocialSnapshot(); FillSocial(); }   // signed out: nothing of the account stays on the screen
+            }
+        }
+        if (!m_demo && m_notes->Refresh(now, (long)std::time(nullptr))) {}   // read / cleared in the launcher shows here
+    }
+    void BringForward() {
+        if (!m_win) return;
+        m_win->Show();
+        if (m_win->IsMinimized()) m_win->Restore();
+        m_win->Raise();
     }
 
     // ---- Power (console/system's PowerMenu): the list, then its confirmation step, then the Windows call ----
@@ -473,11 +525,18 @@ private:
 #endif
         } else if (t.action == C::TileAction::Play) {
             if (Player().empty()) return;
+            // The launcher's checks before a game starts (shared/GameLibrary.hpp CheckGameLaunch): only exported games, and
+            // anti-cheat as Settings > Behavior in the launcher has it.
+            const bool exported = m_exports.Of(fs::path(t.key), (std::uint32_t)okay::platform::TicksMs()).exported;
+            const okaygames::LaunchCheck chk = okaygames::CheckGameLaunch(t.key, exported, okaygames::AntiCheatModeOf(m_dir / "launcher.cfg"));
+            if (!chk.allow) { m_model.ShowOptions(-1, {{"OK", 299, true}}, "Can't play " + t.title, chk.message); return; }
+            if (!chk.message.empty()) Note(okay::feed::System, "anticheat:" + t.key, "Anti-cheat", chk.message, -1, (std::uint32_t)okay::platform::TicksMs(), (long)std::time(nullptr));
             argv = {Player(), t.key};
         } else return;
         std::unique_ptr<okaycli::Child> child(new okaycli::Child());
         std::string err;
-        if (child->Start(argv, fs::path(t.key).parent_path().string(), err)) {
+        // On its own (okaycli::Child::StartDetached): the game keeps running when OkayConsole closes; it is still watched for playtime.
+        if (child->StartDetached(argv, fs::path(t.key).parent_path().string(), err)) {
             Running r; r.child = std::move(child); r.path = t.key; r.title = t.title; r.lastCredit = NowSec();
             m_games.push_back(std::move(r));
             // The play goes into the launcher's history (launcher.cfg: recently played, the count, the time), as a launcher play would.
@@ -492,7 +551,8 @@ private:
     // A notification, posted once per key in this run (Post saves the file; the lists are read again every few seconds).
     void Note(int kind, const std::string& id, const std::string& title, const std::string& body, int page, std::uint32_t ticks, long wall) {
         if (!m_posted.insert(std::to_string(kind) + ":" + id + "\n" + body).second) return;
-        m_notes->Post(kind, id, title, body, page, ticks, wall);
+        (void)page;   // one notifications.cfg for both programs: no page number (the launcher would read it as one of its tabs)
+        m_notes->Post(kind, id, title, body, -1, ticks, wall);
     }
     static double NowSec() { return (double)okay::platform::TicksMs() / 1000.0; }
     C::PageStyle Style() const {
@@ -723,9 +783,16 @@ private:
     void Get(const C::StoreItem& it) {
         for (const okay::WorkshopItem& w : m_snap.store) {
             if (w.id != it.id || w.url.empty()) continue;
-            const int id = m_queue->Add(w.url, w.title, w.kind, w.author, std::to_string(w.id));
-            auto in = m_installs.find(w.id);   // an update goes into the folder it is installed in
-            if (id && in != m_installs.end() && !in->second.folder.empty()) m_installTo[id] = in->second.folder;
+            // A .zip is installed when it has downloaded, by whichever program runs the downloads (the queue does it): an update
+            // into the folder it is installed in, else community/<file name>.
+            const std::string file = okaydl::FileNameFromUrl(w.url, w.title.empty() ? std::string("download") : w.title);
+            std::string installTo;
+            okaydl::View probe; probe.dest = file;
+            if (probe.IsZip()) {
+                auto in = m_installs.find(w.id);
+                installTo = (in != m_installs.end() && !in->second.folder.empty() ? in->second.folder : m_dir / "community" / fs::path(file).stem()).string();
+            }
+            const int id = m_queue->Add(w.url, w.title, w.kind, w.author, std::to_string(w.id), installTo);
             if (m_social) m_social->Run([wid = w.id, dls = w.downloads](okay::account::AccountService& a) { okay::Workshop(a).NoteDownload(wid, dls); return std::string(); });
             Note(okay::feed::Download, "queued:" + std::to_string(id), "Added to your downloads", w.title, (int)C::Section::Store,
                           (std::uint32_t)okay::platform::TicksMs(), (long)std::time(nullptr));
@@ -735,23 +802,21 @@ private:
     // Downloads: start what may start; a finished .zip is unpacked into the community folder (installed), then the library sees it.
     void PumpQueue() {
         m_queue->Pump(NowSec());
-        for (const okaydl::View& d : m_queue->Items()) {
+        const std::vector<okaydl::View> items = m_queue->Items();
+        if (!m_queueSeeded) {   // what finished before this program started (the launcher's list) says nothing now
+            m_queueSeeded = true;
+            for (const okaydl::View& d : items) if (okaydl::Finished(d.status)) m_queueTold.insert(d.id);
+        }
+        for (const okaydl::View& d : items) {
             if (!okaydl::Finished(d.status) || !m_queueTold.insert(d.id).second) continue;
             const std::uint32_t ticks = (std::uint32_t)okay::platform::TicksMs();
             const long wall = (long)std::time(nullptr);
             if (d.status == okaydl::Status::Failed)
                 Note(okay::feed::Download, std::to_string(d.id), "Download failed", d.title, (int)C::Section::Store, ticks, wall);
             if (d.status != okaydl::Status::Done) continue;
-            if (!d.IsZip()) { Note(okay::feed::Download, std::to_string(d.id), "Download finished", d.title, (int)C::Section::Store, ticks, wall); continue; }
-            auto to = m_installTo.find(d.id);
-            const fs::path folder = to != m_installTo.end() ? to->second : m_dir / "community" / fs::path(d.dest).stem();
-            const std::string zip = d.dest, title = d.title;
-            auto install = [zip, folder, title]() {
-                return okaydl::ExtractZip(zip, folder.string()) ? title + " is installed" : "Couldn't install " + title;
-            };
-            if (m_social) m_social->Run([install](okay::account::AccountService&) { return install(); });   // off the screen's thread
-            else Note(okay::feed::Download, std::to_string(d.id) + ":installed", install(), "", (int)C::Section::Home, ticks, wall);
-            Note(okay::feed::Download, std::to_string(d.id), "Download finished", title + " is being installed", (int)C::Section::Home, ticks, wall);
+            if (d.install == 2) Note(okay::feed::Download, std::to_string(d.id), "Installed", d.title + " is ready to play", (int)C::Section::Home, ticks, wall);
+            else if (d.install == 3) Note(okay::feed::Download, std::to_string(d.id), "Couldn't install", d.title, (int)C::Section::Store, ticks, wall);
+            else Note(okay::feed::Download, std::to_string(d.id), "Download finished", d.title, (int)C::Section::Store, ticks, wall);
             m_lastScan = 0;   // look for the new game soon
         }
     }
@@ -1024,8 +1089,9 @@ private:
     C::SocialSnapshot m_snap;
     int m_saidCount = 0;
     std::unique_ptr<okaydl::Queue> m_queue;
-    std::map<int, fs::path> m_installTo;   // download id -> the community folder it installs into (an update: where it is)
     std::set<int> m_queueTold;
+    bool m_queueSeeded = false;
+    std::vector<okaynews::Release> m_news;
     std::map<long, Install> m_installs;
     std::unique_ptr<okay::console::sys::Notifications> m_notes;
     okay::feed::Item m_toast;
@@ -1039,6 +1105,10 @@ private:
     std::set<std::string> m_posted;
     bool m_firstFriends = true;
     std::map<std::string, std::vector<C::ChatLine>> m_demoThreads;
+    // The program link (shared/ProgramLink.hpp)
+    okay::platform::Window* m_win = nullptr;
+    std::uint32_t m_linkNext = 0, m_slowNext = 0;
+    long long m_sessionStamp = -3;   // session.txt's stamp as last seen (-3: not looked yet)
 };
 
 }  // namespace
@@ -1050,6 +1120,12 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         if (a == "--windowed") windowed = true;
         else if (a == "--frames" && i + 1 < argc) frames = std::atoi(argv[++i]);
+    }
+    // One OkayConsole (shared/ProgramLink.hpp): a second start asks the running one to come forward and ends.
+    okaylink::Instance single;
+    if (okaylink::DecideStart(!single.Hold(okaylink::Program::Console)) == okaylink::StartStep::HandOverAndQuit) {
+        okaylink::Ask(okaylink::Program::Console, "show", "", (long long)std::time(nullptr));
+        return 0;
     }
     okayuihost::platform::ProgramDesc desc;
     desc.tag = "okayconsole";
@@ -1067,10 +1143,14 @@ int main(int argc, char** argv) {
     okay::platform::Painter* painterPtr = nullptr;
 #endif
     okayuihost::platform::ProgramHooks hooks;
+    okay::platform::Window* window = nullptr;
+    bool hookQuit = false;
+    hooks.window = [&](okay::platform::Window& w) { window = &w; };   // brought forward when the launcher asks (PumpLink)
     hooks.start = [&](okay::platform::Backend& be, okay::platform::Painter& painter) {
         OkayUI::design::FollowUserFile();   // the person's design (appearance.json), shared with the launcher
         OkayUI::UseLauncherLook(true);      // the launcher's look and its UI font
         app.reset(new Console(painter));
+        app->SetWindow(window);
 #ifdef OKAY_ENABLE_TEST_HOOKS
         hooksRun.Start(&be, 0); painterPtr = &painter;
 #else
@@ -1089,11 +1169,18 @@ int main(int argc, char** argv) {
     };
     hooks.wantsQuit = [&] {
 #ifdef OKAY_ENABLE_TEST_HOOKS
-        if (hooksRun.QuitNow()) return true;
+        if (hooksRun.QuitNow()) { hookQuit = true; return true; }
 #endif
         return app && app->WantsQuit();
     };
     hooks.title = [] { return std::string("OkayConsole"); };
-    hooks.stop = [&] { app.reset(); };
+    // The window was closed (Alt+F4, the close message) rather than Exit / a test run's frame count: the launcher comes back too.
+    int drawn = 0;
+    const auto frameHook = hooks.frame;
+    hooks.frame = [&, frameHook](float w, float h) { ++drawn; frameHook(w, h); };
+    hooks.stop = [&] {
+        if (app && !hookQuit && !(frames > 0 && drawn >= frames)) app->WindowClosed();
+        app.reset();   // the downloads are handed to the launcher (okaydl::Queue::Shutdown), the games keep running
+    };
     return okayuihost::platform::RunProgram(desc, hooks);
 }

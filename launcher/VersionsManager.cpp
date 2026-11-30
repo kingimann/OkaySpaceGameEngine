@@ -819,41 +819,29 @@ LauncherArgs ParseLauncherArgs(const std::vector<std::string>& args) {
     return out;
 }
 
-fs::path HandoffFile() {
-    std::error_code ec;
-    return fs::temp_directory_path(ec) / "okayspace_launcher_open.txt";
-}
+// The note file and its lines are the program link's (shared/ProgramLink.hpp), which OkayConsole uses too; a "versions" line
+// reads as it always did ("versions <version or -> <time> [verify]").
+fs::path HandoffFile() { return okaylink::NoteFile(okaylink::Program::Launcher); }
 
 bool WriteHandoff(const fs::path& file, const LauncherArgs& args, long long nowSeconds) {
-    std::ofstream f(file, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    f << "versions " << (args.version.empty() ? "-" : args.version) << " " << nowSeconds << (args.verify ? " verify" : "") << "\n";   // (older launchers read the first three words)
-    f.flush();
-    return (bool)f;
+    okaylink::Note n; n.kind = "versions"; n.arg = args.version; n.when = nowSeconds; n.extra = args.verify ? "verify" : "";
+    return okaylink::AppendNote(file, n);
+}
+
+bool HandoffFromNote(const okaylink::Note& n, LauncherArgs* out) {
+    if (n.kind != "versions") return false;
+    if (out) {
+        out->versions = true;
+        out->version = n.arg.empty() ? std::string() : okayver::NormalizeVersion(n.arg);
+        out->verify = n.extra == "verify";
+    }
+    return true;
 }
 
 bool TakeHandoff(const fs::path& file, long long nowSeconds, LauncherArgs* out) {
-    std::error_code ec;
-    if (!fs::is_regular_file(file, ec)) return false;
-    std::string line;
-    {
-        std::ifstream f(file, std::ios::binary);
-        std::getline(f, line);
-    }
-    fs::remove(file, ec);
-    std::istringstream ss(line);
-    std::string kind, ver;
-    long long when = 0;
-    if (!(ss >> kind >> ver >> when) || kind != "versions") return false;
-    if (when < nowSeconds - 120 || when > nowSeconds + 120) return false;    // stale (a crash left it) or from a wrong clock
-    std::string extra;
-    ss >> extra;
-    if (out) {
-        out->versions = true;
-        out->version = ver == "-" ? std::string() : okayver::NormalizeVersion(ver);
-        out->verify = extra == "verify";
-    }
-    return true;
+    for (const okaylink::Note& n : okaylink::TakeNotes(file, nowSeconds))
+        if (HandoffFromNote(n, out)) return true;
+    return false;
 }
 
 // ---- words -----------------------------------------------------------------------------------------------------------------

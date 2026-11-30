@@ -244,11 +244,17 @@ public:
     // [string.cons] 4: the part [pos, pos + n) of a string_view (Round 35: with `explicit` constructors left out of
     // implicit conversions, these string_view members are needed where a string_view was made into a string before).
     string(string_view v, size_t pos, size_t n) : data_(0), size_(0), cap_(0) { assign(v, pos, n); }
-    // The characters of [first, last) for any input iterator ([string.cons] 12), e.g. istreambuf_iterator.
+    // The characters of [first, last) for any input iterator ([string.cons] 12), e.g. istreambuf_iterator. Two numbers are
+    // a count and a character (Round 45; [string.cons] 12 with [container.reqmts]: a type that is not an iterator does not
+    // take this constructor). Before, `std::string(100, 'a' + i)` took it with It = int and pushed *100, *101, ...).
     template <typename It>
     string(It first, It last) : data_(0), size_(0), cap_(0) {
         reserve_exact(0);
-        for (; first != last; ++first) push_back(*first);
+        if constexpr (is_arithmetic<It>::value) {
+            for (size_t i = 0; i < (size_t)first; ++i) push_back((char)last);
+        } else {
+            for (; first != last; ++first) push_back(*first);
+        }
     }
     string(string&& other) : data_(other.data_), size_(other.size_), cap_(other.cap_) {
         other.data_ = 0;
@@ -551,6 +557,24 @@ public:
         return *this;
     }
     string& erase(size_t pos) { return erase(pos, npos); }
+    string& erase() { return erase(0, npos); }
+    // A position written as a literal (`s.erase(0)`) is a position, not a null iterator: these match it exactly.
+    string& erase(int pos) { return erase((size_t)pos, npos); }
+    string& erase(unsigned pos) { return erase((size_t)pos, npos); }
+    // The character at p, and the characters of [first, last) ([string.erase] 4 and 7; Round 45: before, there were no
+    // iterator forms, and `s.erase(s.begin())` (Account/AccountDetail.hpp's PublicName) took erase(size_t) with the
+    // pointer as the position: nothing was erased and the loop around it never ended). They return where the erased
+    // characters were.
+    char* erase(const char* p) {
+        const size_t at = (size_t)(p - data_);
+        erase(at, 1);
+        return data_ + at;
+    }
+    char* erase(const char* first, const char* last) {
+        const size_t at = (size_t)(first - data_);
+        erase(at, (size_t)(last - first));
+        return data_ + at;
+    }
     string& insert(size_t pos, const char* s, size_t n) {
         if (pos > size_) pos = size_;
         string tail(data_ + pos, size_ - pos);

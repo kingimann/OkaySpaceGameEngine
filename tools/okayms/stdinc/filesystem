@@ -560,6 +560,11 @@ bool create_directory(const path& p, error_code& ec);
 bool create_directories(const path& p);
 bool create_directories(const path& p, error_code& ec);
 void create_hard_link(const path& to, const path& link, error_code& ec);
+// Symbolic links (Round 45, runtime/fs_links.cpp; [fs.op.create.symlink], [fs.op.create.dir.symlk]).
+void create_symlink(const path& target, const path& link);
+void create_symlink(const path& target, const path& link, error_code& ec);
+void create_directory_symlink(const path& target, const path& link);
+void create_directory_symlink(const path& target, const path& link, error_code& ec);
 bool remove(const path& p);
 bool remove(const path& p, error_code& ec);
 std::uintmax_t remove_all(const path& p);
@@ -575,6 +580,7 @@ path absolute(const path& p, error_code& ec);
 path weakly_canonical(const path& p);
 path weakly_canonical(const path& p, error_code& ec);
 path canonical(const path& p, error_code& ec);
+path canonical(const path& p);  // Round 45
 path relative(const path& p, const path& base);
 path relative(const path& p, const path& base, error_code& ec);
 path current_path();

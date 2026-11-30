@@ -148,13 +148,18 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         std::set<std::string> shadowed;
         for (const auto& item : name_count)
             if (item.second > 1) shadowed.insert(item.first);
+        // The reference locals (Round 45, ref_bound): a local bound to one is changed through it.
+        std::set<std::string> ref_locals;
+        for (const Local& local : fn.locals)
+            if (local.type.is_ref) ref_locals.insert(local.name);
         if (opt_level >= 2) {
             std::map<std::string, uint64_t> known;
             std::map<std::string, Type> ltypes;
             std::set<std::string> no_prop = shadowed;
             for (const Local& local : fn.locals) {
                 ltypes[local.name] = local.type;
-                if (address_taken(fn.body, local.name)) no_prop.insert(local.name);
+                if (address_taken(fn.body, local.name) || (!ref_locals.empty() && ref_bound(fn.body, local.name, ref_locals)))
+                    no_prop.insert(local.name);
             }
             const std::function<bool(const Node&)> sets_jmp = [&](const Node& n) {
                 if (n.kind == Node::Call && n.text == "__okay_setjmp") return true;
@@ -166,14 +171,14 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         }
         int max_args = count_args(fn.body);
         const int outgoing = max_args > 0 ? 32 + 8 * std::max(0, max_args - 4) : 0;
-        const int local_end = fn.locals.empty() ? 0 : -fn.locals.back().offset;
+        int local_end = locals_extent(fn.locals);
         const int copy_bytes = struct_arg_space(fn.body, by_name, gen);
         // The frame (Round 44): the locals, then the copies of by-value class arguments, then the spill slots this
         // function's code really uses, then the outgoing arguments. The number of spill slots is known only after the
         // body is generated, so `sub rsp, imm32` is patched then (and the unwind data gets the same size). Before, every
         // function reserved all 64 slots (512 bytes): tests/test_jobs.cpp's jobs that wait inside jobs (a helping thread
         // runs a job inside its wait, many levels deep) overflowed the 1 MB main thread stack at about 7.5 KB a level.
-        const int local_al = (local_end + 7) & ~7;
+        int local_al = (local_end + 7) & ~7;
         const int copy_al = (copy_bytes + 7) & ~7;
         int frame = 0;
         bool needs_nv = false;
@@ -250,6 +255,7 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
                     local.type.base == 6 || local.type.wide || local.type.is_bool || local.type.bits >= 0)
                     continue;
                 if (address_taken(fn.body, local.name) || modified_in_place(fn.body, local.name)) continue;
+                if (!ref_locals.empty() && ref_bound(fn.body, local.name, ref_locals)) continue;
                 const auto found = range.find(local.name);
                 if (found == range.end()) continue;
                 // A parameter arrives in its register-home before the first use in the body.
@@ -285,6 +291,32 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
                 }
                 active.push_back({span.end, reg});
             }
+        }
+        {
+            // A local kept in a register is also written to its stack slot around calls and around code that needs its
+            // register (Gen::spill_caller, spill_reg), whether or not it is alive there. Since Round 45 a slot can be
+            // shared with locals whose lifetimes do not overlap (Parser::place_local), so a register local whose slot
+            // is shared gets a slot of its own below the others (Round 45: tests/test_round41.cpp's assign_order wrote
+            // a dead loop variable over a later pointer at /O1 and /O2).
+            for (Local& local : fn.locals) {
+                if (local.reg == 0 || local.is_static || local.bytes <= 0) continue;
+                const int from = -local.offset - local.bytes;
+                const int to = -local.offset;
+                bool shared = false;
+                for (const Local& other : fn.locals) {
+                    if (&other == &local || other.is_static || other.bytes <= 0) continue;
+                    const int ofrom = -other.offset - other.bytes;
+                    const int oto = -other.offset;
+                    if (ofrom < to && from < oto) shared = true;
+                }
+                if (!shared) continue;
+                const int size = std::max(1, gen.size_of(local.type));
+                const int align = size >= 8 ? 8 : size >= 4 ? 4 : size >= 2 ? 2 : 1;
+                const int end = ((local_end + align - 1) & ~(align - 1)) + size;
+                local.offset = -end;
+                local_end = end;
+            }
+            local_al = (local_end + 7) & ~7;
         }
         if (needs_nv) extra_regs = {3, 6, 7};
         const bool odd_pushes = ((static_cast<int>(extra_regs.size()) + 1) % 2) == 0;

@@ -19,6 +19,27 @@ bool address_taken(const Node& node, const std::string& name) {
     return false;
 }
 
+// Whether a reference local is bound to `name` somewhere in the node (Round 45): `int& r = y;`, `int& r = (f(), y);`,
+// `int& r = c ? y : z;` are written as an assignment to r whose right side is the lvalue ([dcl.init.ref] 5.1: r is then
+// y itself). y is changed through r afterwards, so its value cannot be propagated, and its name must stay a name (the
+// code takes its address). Before, /O2 put y's constant there ("not an address: a constant"), or, when y got its value
+// after the binding, kept that value after `r = 9;` (silent wrong code).
+static bool lvalue_names(const Node& value, const std::string& name) {
+    if (value.kind == Node::Name) return value.text == name;
+    if (value.kind == Node::Binary && value.op == TComma && value.kids.size() == 2) return lvalue_names(value.kids[1], name);
+    if (value.kind == Node::Ternary && value.kids.size() == 3)
+        return lvalue_names(value.kids[1], name) || lvalue_names(value.kids[2], name);
+    return false;
+}
+bool ref_bound(const Node& node, const std::string& name, const std::set<std::string>& ref_locals) {
+    if (node.kind == Node::Assign && node.kids.size() == 2 && node.kids[0].kind == Node::Name &&
+        ref_locals.count(node.kids[0].text) != 0 && lvalue_names(node.kids[1], name))
+        return true;
+    for (const Node& kid : node.kids)
+        if (ref_bound(kid, name, ref_locals)) return true;
+    return false;
+}
+
 // The locals a conditional lvalue can name when it is assigned or incremented: `(c ? a : b) += 1` changes a or b
 // through its address ([expr.cond] 4; Round 41, tests/test_brotli.cpp: /O2 put the constant of a in its place, "not an
 // address: a constant").
@@ -326,11 +347,13 @@ void rename_names(Node* node, const std::map<std::string, std::string>& ren) {
 }
 
 void place_extra(FuncDecl* fn, Local local, const Gen& gen) {
-    const int used = fn->locals.empty() ? 0 : -fn->locals.back().offset;
+    const int used = locals_extent(fn->locals);
     int size = std::max(1, gen.size_of(local.type));
     int align = size >= 8 ? 8 : size >= 4 ? 4 : size >= 2 ? 2 : 1;
     const int aligned = (used + align - 1) & ~(align - 1);
     local.offset = -(aligned + size);
+    local.bytes = size;
+    local.released = false;
     local.scope = 0;
     local.reg = 0;
     fn->locals.push_back(local);

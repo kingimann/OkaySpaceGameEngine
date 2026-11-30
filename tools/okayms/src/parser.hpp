@@ -1201,6 +1201,7 @@ struct Parser {
         int sid = -1;
         int count = 0;  // above 0: an array of that many objects
         int kind = 0;   // 0 object, 1 try frame (popped), 2 handler (ended)
+        std::string rec{};  // its exception record, given back at the end of its block (Round 45; empty: none known)
     };
     // A global or static object whose destructor runs when the program ends.
     struct GlobalObj {
@@ -2230,6 +2231,16 @@ struct Parser {
         return true;
     }
 
+    // The natural end of the innermost destructor scope (Round 45): the records of its objects are off the runtime's
+    // list (dtor_nodes popped them), so later objects can take them.
+    void close_dscope(const std::vector<Local>* locals) {
+        if (dscopes.empty()) return;
+        for (const DObj& d : dscopes.back())
+            if (d.kind == 0) eh_free_record(locals, d.rec);
+        dscopes.pop_back();
+    }
+    // The record eh_push_object gave for the object it just recorded, or empty when it gave none.
+    std::string record_given_since(long before) const { return eh_records_given_ > before ? last_eh_record_ : std::string(); }
     void push_scope() {
         const int id = static_cast<int>(scope_parent.size());
         scope_parent.push_back(scope_depth);
@@ -2628,17 +2639,110 @@ struct Parser {
         return size == 1 || size == 2 || size == 4 || size == 8;
     }
     int local_seq = 0;  // locals declared so far, in the whole file (Local::seq)
+    // Frame bytes given back by locals whose lifetimes ended (Round 45), per list of locals (one list per function being
+    // read): [from, from + size) counted down from the frame pointer. A later local takes the first piece it fits in, so
+    // locals and temporaries whose lifetimes do not overlap share stack bytes ([basic.stc.auto] 1: an automatic object
+    // lasts until its block exits; [class.temporary] 4: a temporary until the end of its full-expression). Before,
+    // every local and temporary had its own bytes for the whole function: tests/test_jobs.cpp's jobs that wait inside
+    // jobs overflowed the 1 MB stack at FibJobs(14).
+    struct FreeBytes {
+        int from = 0;
+        int size = 0;
+    };
+    struct FrameSpace {
+        std::vector<FreeBytes> free;
+        size_t count = 0;  // the list's length when this was last brought up to date
+        int top = 0;       // the frame bytes the list takes (locals_extent)
+        // Exception records no longer on the runtime's list, by size (eh_pool_of): a later record takes one. Kept per
+        // function (Round 45; before, one list for the file, and a lambda body read inside a statement threw away the
+        // enclosing function's free records).
+        std::vector<std::string> records[3];
+    };
+    std::map<const std::vector<Local>*, FrameSpace> frame_space_{};
+    // Above 0 while locals that must follow one another in the frame are placed (the elements of an initializer list's
+    // array): each goes below the deepest local, not into given-back bytes.
+    int place_contiguous_ = 0;
+    FrameSpace& frame_space(const std::vector<Local>* locals) {
+        FrameSpace& fs = frame_space_[locals];
+        if (locals->empty() || fs.count != locals->size()) {
+            // A new function's list (a list's address can be used again), or one shortened or grown elsewhere (a
+            // speculative parse rolled back): no given-back bytes are trusted.
+            fs.free.clear();
+            for (std::vector<std::string>& pool : fs.records) pool.clear();
+            fs.top = locals_extent(*locals);
+            fs.count = locals->size();
+        }
+        return fs;
+    }
     void place_local(std::vector<Local>* locals, Local local) {
-        const int used = locals->empty() ? 0 : -locals->back().offset;
+        FrameSpace& fs = frame_space(locals);
         int align = align_of(local.type);
         int size = size_of(local.type);
         if (align < 1) align = 1;
         if (size < 1) size = 1;
-        const int aligned = (used + align - 1) & ~(align - 1);
-        local.offset = -(aligned + size);
+        int end = -1;  // the local's deepest byte, counted down from the frame pointer (its offset is -end)
+        for (size_t i = 0; i < fs.free.size() && end < 0 && place_contiguous_ == 0; ++i) {
+            const FreeBytes piece = fs.free[i];
+            const int e = (piece.from + size + align - 1) & ~(align - 1);
+            if (e - size < piece.from || e > piece.from + piece.size) continue;
+            end = e;
+            fs.free.erase(fs.free.begin() + static_cast<std::ptrdiff_t>(i));
+            if (e - size > piece.from) fs.free.push_back({piece.from, e - size - piece.from});
+            if (e < piece.from + piece.size) fs.free.push_back({e, piece.from + piece.size - e});
+        }
+        if (end < 0) {
+            const int aligned = (fs.top + align - 1) & ~(align - 1);
+            end = aligned + size;
+        }
+        if (end > fs.top) fs.top = end;
+        local.offset = -end;
+        local.bytes = size;
+        local.released = false;
         local.scope = scope_depth;
         local.seq = ++local_seq;
         locals->push_back(local);
+        fs.count = locals->size();
+    }
+    // The local's lifetime has ended: its bytes can be given to a later local (Round 45). A static local has no frame
+    // bytes; a local is given back once.
+    void release_local(std::vector<Local>* locals, Local* local) {
+        if (local->released || local->is_static || local->bytes <= 0) return;
+        FrameSpace& fs = frame_space(locals);
+        local->released = true;
+        int from = -local->offset - local->bytes;
+        int size = local->bytes;
+        // Join it with the pieces next to it, so that a bigger local fits later.
+        for (bool joined = true; joined;) {
+            joined = false;
+            for (size_t i = 0; i < fs.free.size(); ++i) {
+                const FreeBytes piece = fs.free[i];
+                if (piece.from + piece.size == from || from + size == piece.from) {
+                    from = std::min(from, piece.from);
+                    size += piece.size;
+                    fs.free.erase(fs.free.begin() + static_cast<std::ptrdiff_t>(i));
+                    joined = true;
+                    break;
+                }
+            }
+        }
+        fs.free.push_back({from, size});
+    }
+    void release_named(std::vector<Local>* locals, const std::string& name) {
+        if (locals == nullptr || name.empty()) return;
+        for (size_t i = locals->size(); i-- > 0;)
+            if ((*locals)[i].name == name) {
+                release_local(locals, &(*locals)[i]);
+                return;
+            }
+    }
+    // The end of the block scope_depth (Round 45): its locals' bytes are given back, then the scope is left. Only the
+    // natural end of a block calls this (a return or break inside it leaves the block in the generated code, but the
+    // parser goes on reading the block's later statements, which still see its locals).
+    void close_scope(std::vector<Local>* locals) {
+        if (locals != nullptr)
+            for (Local& l : *locals)
+                if (l.scope == scope_depth && scope_depth != 0) release_local(locals, &l);
+        pop_scope();
     }
 
     // After a class type: C::name, where name is a typedef or using declared in the class. While a
@@ -3491,6 +3595,16 @@ struct Parser {
         const bool rref = ft.ret.rref;
         call->type = ft.ret;
         *call = reference_result(std::move(*call), true, rref);
+    }
+    // A name an unqualified call can name here (Round 45): a function declared so far, a global (a pointer to a function
+    // or an object with operator()), or one of the names the code generator knows itself.
+    bool declared_callee(const std::string& name) const {
+        if (first_func(name) != nullptr) return true;
+        for (const Global& g : globals)
+            if (g.name == name) return true;
+        return name == "va_start" || name == "va_end" || name == "va_arg" || name == "__okay_setjmp" ||
+               name == "__okay_longjmp" || name.compare(0, 2, "__") == 0 || name.compare(0, 12, "_Interlocked") == 0 ||
+               name == "_xgetbv";
     }
     // A name that is a function (and not a local or global variable).
     bool names_function(const std::string& name) const {
@@ -6070,6 +6184,15 @@ struct Parser {
         }
         stmt_temps.push_back(std::move(t));
     }
+    // The statement's temporaries have ended (Round 45, at the end of the statement that made them, [class.temporary] 4):
+    // their records are off the runtime's list and their bytes can be given to later locals; one the statement hands on
+    // (kept, a return's object) keeps its bytes.
+    void end_stmt_temps(std::vector<Local>* locals, const std::vector<Temp>& temps) {
+        for (const Temp& t : temps) {
+            eh_free_record(locals, t.rec);
+            if (!t.kept) release_named(locals, t.name);
+        }
+    }
     // The end actions of `temps`, latest first, appended to `out`.
     bool temp_ends(const std::vector<Temp>& temps, std::vector<Node>* out) {
         for (size_t ti = temps.size(); ti-- > 0;) {
@@ -6108,7 +6231,7 @@ struct Parser {
             }
             const Method* dm = find_method(t.sid, "<dtor>", 0);
             if (dm == nullptr) return false;
-            const std::string rec = eh_record_local(cur_locals);
+            const std::string rec = eh_record_local(cur_locals, 4);
             stmt_pre.push_back(rec_store(rec, 1, int_node(0)));
             stmt_pre.push_back(rec_store(rec, 2, node_addr(node_name(t.name))));
             stmt_pre.push_back(rec_store(rec, 3, node_name(dm->qname)));
@@ -6121,6 +6244,9 @@ struct Parser {
         return false;
     }
     std::vector<Temp> stmt_temps{};
+    // Round 45: temporaries of the statement being read that have nothing to destroy (a closure that captures only
+    // references): at the end of the statement their bytes are given back like those of stmt_temps.
+    std::vector<std::string> stmt_storage_{};
     std::vector<Node> stmt_pre{};
     bool keep_cond_value(Node* cond, const std::vector<Temp>& temps, std::vector<Local>* locals, std::vector<Node>* stmts,
                          std::string* hidden_name);
@@ -6425,7 +6551,7 @@ struct Parser {
                 if (dm != nullptr && class_needs_dtor(structs[static_cast<size_t>(pt.struct_id)])) {
                     // The copy is made while the arguments are evaluated: __okay_eh_push_at records it once it is
                     // built, so unwinding destroys it if a later argument throws; the call hands it over (Round 37).
-                    const std::string rec = eh_record_local(cur_locals);
+                    const std::string rec = eh_record_local(cur_locals, 4);
                     stmt_pre.push_back(rec_store(rec, 1, int_node(0)));
                     stmt_pre.push_back(rec_store(rec, 3, node_name(dm->qname)));
                     Node pushed = eh_call_value("__okay_eh_push_at", {node_name(rec), std::move(call)}, cm->ret);
@@ -10064,7 +10190,11 @@ struct Parser {
         bool had_pack = false;
         std::vector<Type> old_pack;
     };
+    // How many template parameter lists are bound now (Round 45): above 0 while a template's instance is read, where an
+    // unqualified call names a dependent function found where the template is instantiated ([temp.dep.candidate]).
+    int bound_params_ = 0;
     std::vector<Binding> bind_params(const TDecl& td, const std::vector<TArg>& args) {
+        ++bound_params_;
         std::vector<Binding> saved;
         for (size_t i = 0; i < td.params.size() && i < args.size(); ++i) {
             Binding b;
@@ -10102,6 +10232,7 @@ struct Parser {
         return saved;
     }
     void unbind_params(const std::vector<Binding>& saved) {
+        if (bound_params_ > 0) --bound_params_;
         for (size_t i = saved.size(); i-- > 0;) {
             const Binding& b = saved[i];
             typedefs.erase(b.name);
@@ -11778,13 +11909,14 @@ struct Parser {
     // instead of a new 128-byte local, as a record is linked into the runtime's frame list only while its try block or
     // handler runs. Before, a function with five try statements (Core/Jobs.cpp's Execute) had ten records in its frame.
     // A name is taken only when it is a local of the function being read (names are unique in the file).
-    std::vector<std::string> eh_free_records_[2]{};  // [0] six-slot records, [1] try frames
     std::string last_eh_record_{};  // the record eh_record_local gave last
     long eh_records_given_ = 0;     // how many it has given
-    // A record (runtime/eh.c): 16 pointers for a try frame (slots 6 to 15 keep its registers), 6 for the others (an object,
-    // an array, a handler, a handed-over argument read slots 0 to 5 only; Round 44, they were 16 too).
-    std::string eh_record_local(std::vector<Local>* locals, bool try_frame = false) {
-        std::vector<std::string>& pool = eh_free_records_[try_frame ? 1 : 0];
+    static int eh_pool_of(int slots) { return slots == 16 ? 1 : slots == 4 ? 0 : 2; }
+    // A record (runtime/eh.c): 16 pointers for a try frame (slots 6 to 15 keep its registers), 6 for an array or a handler
+    // (slots 0 to 5; Round 44, they were 16 too), 4 for one object or a handed-over argument (Round 45: runtime/eh.c reads
+    // slots 4 and 5 only of an array, kind 1, and a handler, kind 3).
+    std::string eh_record_local(std::vector<Local>* locals, int slots = 6) {
+        std::vector<std::string>& pool = frame_space(locals).records[eh_pool_of(slots)];
         ++eh_records_given_;
         while (!pool.empty()) {
             const std::string name = pool.back();
@@ -11795,10 +11927,20 @@ struct Parser {
         Local rec;
         rec.name = "__eh" + std::to_string(eh_count++);
         rec.type = void_ptr();
-        rec.type.array_len = try_frame ? 16 : 6;
+        rec.type.array_len = slots;
         place_local(locals, rec);
         locals->back().scope = 0;  // seen in the whole function, so a later block can take it from the pool
         return last_eh_record_ = rec.name;
+    }
+    // A record that is no longer on the runtime's list (Round 45): the end of its object's block, or of the statement
+    // whose temporary it recorded. A later object takes it instead of a new record. Its size is read from the local.
+    void eh_free_record(const std::vector<Local>* locals, const std::string& name) {
+        if (name.empty() || locals == nullptr) return;
+        for (const Local& l : *locals)
+            if (l.name == name) {
+                frame_space(locals).records[eh_pool_of(l.type.array_len)].push_back(name);
+                return;
+            }
     }
     Node rec_slot(const std::string& rec, int i) const {
         Node ix;
@@ -11824,7 +11966,7 @@ struct Parser {
         if (!eh_ || locals == nullptr) return true;
         const Method* dm = find_method(sid, "<dtor>", 0);
         if (dm == nullptr) return true;
-        const std::string rec = eh_record_local(locals);
+        const std::string rec = eh_record_local(locals, count > 0 ? 6 : 4);
         out->push_back(rec_store(rec, 1, int_node(count > 0 ? 1 : 0)));
         out->push_back(rec_store(rec, 2, std::move(obj_addr)));
         out->push_back(rec_store(rec, 3, node_name(dm->qname)));
@@ -11901,7 +12043,7 @@ struct Parser {
     // try { } catch (T e) { } catch (...) { }
     bool parse_try(Node* out, std::vector<Local>* locals, int stmt_line) {
         next();  // try
-        const std::string tr = eh_record_local(locals, true);
+        const std::string tr = eh_record_local(locals, 16);
         Node block;
         block.kind = Node::Block;
         block.line = stmt_line;
@@ -11916,6 +12058,10 @@ struct Parser {
         dscopes.pop_back();
         if (!body_ok) return false;
         body.kids.push_back(eh_call("__okay_eh_pop", {}));
+        // The frame is off the runtime's list once the body ends or a throw reaches it (runtime/eh.c's unwind takes it
+        // off before it jumps), and its saved registers are not read again: a try statement inside a handler can take
+        // it (Round 45; before, Core/Jobs.cpp's Execute had two 128-byte frames, one for the try in its catch).
+        eh_free_record(locals, tr);
         struct Handler {
             bool all = false;
             std::string name;
@@ -11983,9 +12129,11 @@ struct Parser {
                     hb.kids.push_back(std::move(st));
                     if (obj_needs_dtor(t) && !t.is_ref) {
                         std::vector<Node> rec_nodes;
+                        const long rec_before = eh_records_given_;
                         eh_push_object(&rec_nodes, node_addr(node_name(var.name)), t.struct_id, 0, locals);
                         for (Node& n : rec_nodes) hb.kids.push_back(std::move(n));
                         DObj obj_d;
+                        obj_d.rec = record_given_since(rec_before);
                         obj_d.name = var.name;
                         obj_d.sid = t.struct_id;
                         dscopes.back().push_back(std::move(obj_d));
@@ -11999,7 +12147,7 @@ struct Parser {
             std::vector<Node> dt;
             if (!dtor_nodes(dscopes.size() - 1, &dt)) return false;
             for (Node& n : dt) hb.kids.push_back(std::move(n));
-            dscopes.pop_back();
+            close_dscope(locals);
             h.block = std::move(hb);
             handlers.push_back(std::move(h));
         }
@@ -12040,8 +12188,7 @@ struct Parser {
         top.kids.push_back(std::move(chain));
         block.kids.push_back(std::move(top));
         *out = std::move(block);
-        eh_free_records_[1].push_back(tr);
-        for (const std::string& r : done_handlers) eh_free_records_[0].push_back(r);
+        for (const std::string& r : done_handlers) eh_free_record(locals, r);
         return true;
     }
 

@@ -337,15 +337,7 @@ public:
                 }
                 case SK::Switch: {
                     if (fr.phase == 0) {
-                        const Value v = Eval(*s.expr);
-                        const SwitchSection* hit = nullptr;
-                        const SwitchSection* def = nullptr;
-                        for (const SwitchSection& sec : s.sections) {
-                            if (sec.isDefault) def = &sec;
-                            for (const Value& c : sec.values) if (Equal(v, c)) { hit = &sec; break; }
-                            if (hit) break;
-                        }
-                        fr.sec = hit ? hit : def;
+                        fr.sec = SectionFor(s, Eval(*s.expr));
                         fr.phase = 1;
                     }
                     if (fr.sec && fr.pc < fr.sec->body.size()) { const Stmt* next = fr.sec->body[fr.pc++].get(); co.stack.push_back(CoFrame{next}); }
@@ -446,6 +438,16 @@ private:
             throw RuntimeError("This ran too long and was stopped (an endless loop?)", loc);
     }
 
+    // The switch section for value `v`: the case that matches, else default, else none.
+    static const SwitchSection* SectionFor(const Stmt& s, const Value& v) {
+        const SwitchSection* def = nullptr;
+        for (const SwitchSection& sec : s.sections) {
+            if (sec.isDefault) def = &sec;
+            for (const Value& c : sec.values) if (Equal(v, c)) return &sec;
+        }
+        return def;
+    }
+
     // A break, continue or return from a statement a coroutine ran whole: leave the frames it ends.
     // False when the coroutine is over (a return).
     static bool Unwind(CoState& co, Flow f) {
@@ -510,15 +512,7 @@ private:
             case SK::Yield: case SK::YieldBreak: return Flow::Normal;   // only in coroutines, which Resume runs
             case SK::Switch: {
                 // The checker made sure no section runs into the next one.
-                const Value v = Eval(*s.expr);
-                const SwitchSection* hit = nullptr;
-                const SwitchSection* def = nullptr;
-                for (const SwitchSection& sec : s.sections) {
-                    if (sec.isDefault) def = &sec;
-                    for (const Value& c : sec.values) if (Equal(v, c)) { hit = &sec; break; }
-                    if (hit) break;
-                }
-                if (!hit) hit = def;
+                const SwitchSection* hit = SectionFor(s, Eval(*s.expr));
                 if (!hit) return Flow::Normal;
                 for (auto& st : hit->body) {
                     Flow f = Run(*st);

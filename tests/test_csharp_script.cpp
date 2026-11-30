@@ -7,7 +7,8 @@
 #include "okay/Scripting/CSharpScriptVM.hpp"
 #include "okay/Scripting/StarterScripts.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
-#include "ScriptIde.hpp"   // the Script Editor's model: New Script templates and file languages
+#include "ScriptIde.hpp"
+#include "typed_script_test_kit.hpp"   // the Script Editor's model: New Script templates and file languages
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
@@ -21,18 +22,9 @@ static std::vector<std::string> g_errs, g_logs;
 static const float kDt = 1.0f / 60.0f;
 
 static std::vector<ScriptDiagnostic> Diags(const std::string& src) { CSharpScriptVM vm; return vm.ValidateAll(src); }
-static bool Has(const std::vector<ScriptDiagnostic>& d, int sev, const std::string& text, int line = -1, int col = -1) {
-    return std::any_of(d.begin(), d.end(), [&](const ScriptDiagnostic& x) {
-        return x.severity == sev && x.message.find(text) != std::string::npos && (line < 0 || x.line == line) &&
-               (col < 0 || x.column == col);
-    });
-}
-static int Count(const std::vector<ScriptDiagnostic>& d, int sev) {
-    return (int)std::count_if(d.begin(), d.end(), [&](const ScriptDiagnostic& x) { return x.severity == sev; });
-}
-static void Dump(const std::vector<ScriptDiagnostic>& d) {
-    for (auto& x : d) std::printf("    %s %d:%d: %s\n", x.severity ? "warning" : "error", x.line, x.column, x.message.c_str());
-}
+using typedtest::Has;
+using typedtest::Count;
+using typedtest::Dump;
 static bool Clean(const std::string& src) {
     auto d = Diags(src);
     if (Count(d, 0) != 0) { Dump(d); return false; }
@@ -49,12 +41,8 @@ static bool ErrorAt(const std::string& src, const std::string& text, int line, i
 static std::string Mono(const std::string& body) {
     return "using UnityEngine;\nusing System.Collections;\nusing System.Collections.Generic;\n\npublic class T : MonoBehaviour\n{\n" + body + "\n}\n";
 }
-static bool ErrHas(const std::string& s) {
-    return std::any_of(g_errs.begin(), g_errs.end(), [&](const std::string& l) { return l.find(s) != std::string::npos; });
-}
-static bool LogHas(const std::string& s) {
-    return std::any_of(g_logs.begin(), g_logs.end(), [&](const std::string& l) { return l.find(s) != std::string::npos; });
-}
+static bool ErrHas(const std::string& s) { return typedtest::AnyHas(g_errs, s); }
+static bool LogHas(const std::string& s) { return typedtest::AnyHas(g_logs, s); }
 static std::string ReadFile(const std::string& p) {
     std::ifstream f(p, std::ios::binary);
     std::stringstream ss;
@@ -62,23 +50,9 @@ static std::string ReadFile(const std::string& p) {
     return ss.str();
 }
 
-struct World {
-    Scene scene{"W"};
-    GameObject* go = nullptr;
-    ScriptComponent* sc = nullptr;
-    bool loaded = false;
-    std::string error;
-    explicit World(const std::string& src, const char* language = CSharpScriptVM::kLanguage) {
-        go = scene.CreateGameObject("Player");
-        sc = go->AddComponent<ScriptComponent>(language);
-        loaded = sc->LoadSource(src, &error);
-        if (!loaded) std::printf("    load failed: %s\n", error.c_str());
-        scene.Start();
-    }
-    void Frames(int n) { for (int i = 0; i < n; ++i) scene.Update(kDt); }
-    float F(const char* n) { return sc->VM()->GetGlobal(n).AsFloat(); }
-    std::string S(const char* n) { return sc->VM()->GetGlobal(n).AsString(); }
-    bool B(const char* n) { return sc->VM()->GetGlobal(n).AsBool(); }
+struct World : typedtest::World {
+    GameObject* go;
+    explicit World(const std::string& src, const char* language = CSharpScriptVM::kLanguage) : typedtest::World(src, language), go(player) {}
     NextScriptVM* Vm() { return static_cast<NextScriptVM*>(sc->VM()); }
 };
 
@@ -560,16 +534,14 @@ static void NewScriptTemplates() {
 // ---- hostile input: never crashes, always ends ----
 static void Fuzz() {
     const std::string base = ReadFile(std::string(OKAY_SOURCE_DIR) + "/examples/csharp/Pulser.cs");
-    unsigned seed = 12345;
+    Random rng(12345);
     int n = 0;
     for (int i = 0; i < 200 && !base.empty(); ++i) {
         std::string s = base;
         for (int k = 0; k < 4; ++k) {
-            seed = seed * 1103515245u + 12345u;
-            const std::size_t at = (seed >> 8) % s.size();
+            const std::size_t at = (std::size_t)rng.Range(0, (int)s.size());
             const char* junk[] = {"{", "}", "yield", ";", "(", "\"", "'", "#if", "=>", "get;", "@\"", "<", "IEnumerator", "[", "]"};
-            seed = seed * 1103515245u + 12345u;
-            s.insert(at, junk[(seed >> 8) % 15]);
+            s.insert(at, junk[rng.Range(0, 15)]);
         }
         auto d = Diags(s);
         if (Count(d, 0) == 0) {

@@ -1026,27 +1026,33 @@ private:
         while (m_toks[i].type == Tok::Ident || m_toks[i].type == Tok::Comma || m_toks[i].type == Tok::Colon) ++i;
         return m_toks[i].type == close && m_toks[i + 1].type == Tok::In;
     }
+    // `[a, _, c]` or `{x, y: py}`: the names to unpack into, from the opening bracket through the closing one.
+    void ParseUnpackNames(DestructureStmt& st) {
+        st.isMap = Check(Tok::LBrace);
+        const Tok close = st.isMap ? Tok::RBrace : Tok::RBracket;
+        ++m_pos;   // '[' or '{'
+        while (!Check(close)) {
+            std::string key = Expect(Tok::Ident, "a name to unpack into").text;
+            if (key.find('.') != std::string::npos) throw ScriptError("can't unpack into '" + key + "': use a plain name", Prev().line, Prev().column);
+            std::string name = key;
+            if (st.isMap && Match(Tok::Colon)) name = Expect(Tok::Ident, "a name after ':'").text;   // {x: px}
+            if (!st.isMap && name == "_") name.clear();
+            for (auto& prev : st.names)
+                if (!name.empty() && prev == name) throw ScriptError("'" + name + "' is unpacked twice", Prev().line, Prev().column);
+            st.names.push_back(name);
+            if (st.isMap) st.keys.push_back(key);
+            if (!Match(Tok::Comma)) break;
+        }
+        Expect(close, st.isMap ? "'}'" : "']'");
+        if (st.names.empty()) throw ScriptError("nothing to unpack", Peek().line, Peek().column);
+    }
     // The rest of `for [a, b] in xs body` (or `foreach (var [a, b] in xs) body` when `paren`): a loop over a hidden
     // variable whose body starts by unpacking it (`var [a, b] = item`).
     StmtPtr ParseUnpackLoop(bool paren) {
         auto un = std::make_unique<DestructureStmt>();
         un->declare = true;
-        un->isMap = Check(Tok::LBrace);
-        const Tok close = un->isMap ? Tok::RBrace : Tok::RBracket;
         un->line = Peek().line;
-        ++m_pos;
-        while (!Check(close)) {
-            std::string key = Expect(Tok::Ident, "a name to unpack into").text;
-            if (key.find('.') != std::string::npos) throw ScriptError("can't unpack into '" + key + "': use a plain name", Prev().line, Prev().column);
-            std::string name = key;
-            if (un->isMap && Match(Tok::Colon)) name = Expect(Tok::Ident, "a name after ':'").text;
-            if (!un->isMap && name == "_") name.clear();
-            un->names.push_back(name);
-            if (un->isMap) un->keys.push_back(key);
-            if (!Match(Tok::Comma)) break;
-        }
-        Expect(close, un->isMap ? "'}'" : "']'");
-        if (un->names.empty()) throw ScriptError("nothing to unpack", Peek().line, Peek().column);
+        ParseUnpackNames(*un);
         Expect(Tok::In, "'in'");
         auto fe = std::make_unique<ForEachStmt>();
         fe->var = "__item" + std::to_string(m_unpackLoops++);
@@ -1072,23 +1078,7 @@ private:
     StmtPtr ParseDestructure(bool declare) {
         auto st = std::make_unique<DestructureStmt>();
         st->declare = declare;
-        st->isMap = Check(Tok::LBrace);
-        const Tok close = st->isMap ? Tok::RBrace : Tok::RBracket;
-        ++m_pos;   // '[' or '{'
-        while (!Check(close)) {
-            std::string key = Expect(Tok::Ident, "a name to unpack into").text;
-            if (key.find('.') != std::string::npos) throw ScriptError("can't unpack into '" + key + "': use a plain name", Prev().line, Prev().column);
-            std::string name = key;
-            if (st->isMap && Match(Tok::Colon)) name = Expect(Tok::Ident, "a name after ':'").text;   // {x: px}
-            if (!st->isMap && name == "_") name.clear();
-            for (auto& prev : st->names)
-                if (!name.empty() && prev == name) throw ScriptError("'" + name + "' is unpacked twice", Prev().line, Prev().column);
-            st->names.push_back(name);
-            if (st->isMap) st->keys.push_back(key);
-            if (!Match(Tok::Comma)) break;
-        }
-        Expect(close, st->isMap ? "'}'" : "']'");
-        if (st->names.empty()) throw ScriptError("nothing to unpack", Peek().line, Peek().column);
+        ParseUnpackNames(*st);
         Expect(Tok::Assign, "'=' after the names to unpack");
         st->init = ParseExpression();
         Match(Tok::Semicolon);

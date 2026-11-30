@@ -18,9 +18,8 @@
 // The mixed scene: five relays in OkayScript, Lua, JavaScript, C# and a visual script pass a number round the ring through
 // Okay.Events.send; each one's count rises and the numbers they last saw are all in the scene's shared store.
 //
-// The text scripts are written in the OkayEngine script API (docs/scripting/okay_api.md). A language whose build does not have
-// that API bound yet is reported as NOT RUN with the reason, plainly, and is not counted as a pass. The visual-script scene uses
-// the engine's own blocks and always runs.
+// The text scripts are written in the OkayEngine script API (docs/scripting/okay_api.md); the visual-script scene uses the
+// engine's own blocks. A scene file that is missing fails the test.
 //
 // `test_scripting_examples --write-scenes` builds the six scene files with the engine (objects, components and the script files
 // of each folder) and saves them with SceneSerializer: the one place they are made, so they never drift from the scripts.
@@ -57,25 +56,6 @@ namespace fs = std::filesystem;
 namespace {
 constexpr float DT = 1.0f / 60.0f;
 
-// True when `language` has the OkayEngine API bound in this build: a script that calls one API function at its top level loads.
-bool ApiBound(const std::string& language, std::string& why) {
-    std::unique_ptr<IScriptVM> vm = CreateScriptVM(language);
-    if (!vm) { why = "no " + language + " backend in this build"; return false; }
-    const char* probe = language == "okayscript" ? "var probe = Okay.Time.frame()\n"
-                      : language == "lua" ? "local Probe = {}\nProbe.frame = Okay.Time.frame()\nreturn Probe\n"
-                      : language == "javascript" ? "var probe = Okay.Time.frame();\n"
-                      : "public class Probe { public int frame; void OnStart() { frame = Okay.Time.Frame(); } }\n";
-    std::string err;
-    if (!vm->Load(probe, &err)) { why = "the OkayEngine API is not bound for " + language + " yet (" + err + ")"; return false; }
-    if (language == "csharp") {   // the call is in a hook: run it
-        vm->CallStart();
-        if (vm->GetGlobal("frame").IsNumber()) return true;
-        why = "the OkayEngine API is not bound for C# yet (Okay.Time.Frame() gave nothing)";
-        return false;
-    }
-    return true;
-}
-
 double Num(IScriptVM* vm, const char* name) { return vm ? vm->GetGlobal(name).AsFloat() : 0.0; }
 bool Flag(IScriptVM* vm, const char* name) { return vm && vm->GetGlobal(name).AsBool(); }
 
@@ -85,7 +65,7 @@ struct ExportedGame {
     bool loaded = false;
     std::string error;
     ExportedGame(const fs::path& src, const std::string& sceneFile, const std::string& tag) {
-        if (!fs::is_regular_file(src / sceneFile)) { error = "the scene file is not made yet (examples/scripting is unfinished)"; return; }
+        if (!fs::is_regular_file(src / sceneFile)) { error = "no scene file " + (src / sceneFile).string() + " (make it with --write-scenes)"; return; }
         dir = fs::temp_directory_path() / ("okay_scripting_example_" + tag);
         std::error_code ec;
         fs::remove_all(dir, ec);
@@ -237,14 +217,9 @@ int main(int argc, char** argv) {
     const fs::path root = fs::path(OKAY_EXAMPLES_DIR) / "scripting";
     if (argc > 1 && std::strcmp(argv[1], "--write-scenes") == 0) return WriteScenes(root);
     RUN_SUITE("scripting example scenes, run as an exported game (no editor) in every language");
-    int notRun = 0;
-
     struct Lang { const char* dir; const char* lang; };
     for (const Lang& l : {Lang{"okayscript", "okayscript"}, Lang{"lua", "lua"}, Lang{"javascript", "javascript"}, Lang{"csharp", "csharp"}}) {
-        std::string why;
-        if (!ApiBound(l.lang, why)) { std::printf("  NOT RUN %s: %s\n", l.dir, why.c_str()); ++notRun; continue; }
         ExportedGame g(root / l.dir, std::string(l.dir) + ".okayscene", l.dir);
-        if (g.dir.empty()) { std::printf("  NOT RUN %s: %s\n", l.dir, g.error.c_str()); ++notRun; continue; }
         CHECK(g.loaded);
         if (!g.loaded) { std::fprintf(stderr, "  %s: %s\n", l.dir, g.error.c_str()); continue; }
         GameObject* player = g.scene.Find("Player");
@@ -267,13 +242,13 @@ int main(int argc, char** argv) {
 
     {   // the visual-script scene: the engine's own blocks, always runs
         ExportedGame g(root / "visual", "visual.okayscene", "visual");
-        if (g.dir.empty()) { std::printf("  NOT RUN visual: %s\n", g.error.c_str()); ++notRun; }
-        else CHECK(g.loaded);
+        CHECK(g.loaded);
+        if (!g.loaded) std::fprintf(stderr, "  visual: %s\n", g.error.c_str());
         GameObject* player = g.scene.Find("Player");
         GameObject* target = g.scene.Find("Target");
         auto* pv = player ? player->GetComponent<VisualScriptComponent>() : nullptr;
         auto* tv = target ? target->GetComponent<VisualScriptComponent>() : nullptr;
-        if (!g.dir.empty()) CHECK(pv && tv);
+        CHECK(pv && tv);
         if (pv && tv) {
             g.scene.Start();
             Input::FeedKeys({Input::KeyRight});
@@ -290,32 +265,21 @@ int main(int argc, char** argv) {
     }
 
     {   // the five languages together
-        std::string why, all;
-        bool every = true;
-        for (const char* l : {"okayscript", "lua", "javascript", "csharp"})
-            if (!ApiBound(l, why)) { every = false; all += (all.empty() ? "" : "; ") + why; }
-        if (!every) {
-            std::printf("  NOT RUN mixed: %s\n", all.c_str());
-            ++notRun;
-        } else {
-            ExportedGame g(root / "mixed", "mixed.okayscene", "mixed");
-            if (g.dir.empty()) { std::printf("  NOT RUN mixed: %s\n", g.error.c_str()); ++notRun; }
-            else CHECK(g.loaded);
-            if (!g.dir.empty()) g.Run(300, 0);   // 5 s: the number goes round the ring several times
-            auto got = [&](const char* name) -> double {
-                GameObject* o = g.scene.Find(name);
-                if (!o) return 0;
-                if (auto* sc = o->GetComponent<ScriptComponent>()) return Num(sc->VM(), "got");
-                if (auto* vc = o->GetComponent<VisualScriptComponent>()) return vc->GetVariable("got").AsFloat();
-                return 0;
-            };
-            const char* names[] = {"Relay OkayScript", "Relay Lua", "Relay JavaScript", "Relay CSharp", "Relay Visual"};
-            for (const char* n : names) {
-                std::printf("  mixed: %s got %.0f\n", n, got(n));
-                if (!g.dir.empty()) CHECK(got(n) >= 3);
-            }
+        ExportedGame g(root / "mixed", "mixed.okayscene", "mixed");
+        CHECK(g.loaded);
+        if (!g.loaded) std::fprintf(stderr, "  mixed: %s\n", g.error.c_str());
+        g.Run(300, 0);   // 5 s: the number goes round the ring several times
+        auto got = [&](const char* name) -> double {
+            GameObject* o = g.scene.Find(name);
+            if (!o) return 0;
+            if (auto* sc = o->GetComponent<ScriptComponent>()) return Num(sc->VM(), "got");
+            if (auto* vc = o->GetComponent<VisualScriptComponent>()) return vc->GetVariable("got").AsFloat();
+            return 0;
+        };
+        for (const char* n : {"Relay OkayScript", "Relay Lua", "Relay JavaScript", "Relay CSharp", "Relay Visual"}) {
+            std::printf("  mixed: %s got %.0f\n", n, got(n));
+            CHECK(got(n) >= 3);
         }
     }
-    if (notRun) std::printf("\n%d example scene(s) NOT RUN: their language has no OkayEngine API in this build yet.\n", notRun);
     TEST_MAIN_RESULT();
 }

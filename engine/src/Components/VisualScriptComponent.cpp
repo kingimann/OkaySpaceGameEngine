@@ -116,17 +116,7 @@ bool VisualScriptComponent::LoadFromFile(const std::string& path, std::string* e
 // Hot reload while the game runs (hotreload::Watching): a saved graph file goes into this object. Its variables stay (they live in
 // the context, not the graph), running flows are matched by node id (AdoptGraph), a graph that does not parse keeps the old one.
 void VisualScriptComponent::PollHotReload(float dt) {
-    if (m_path.empty() || !hotreload::Watching()) return;
-    m_watchTimer += dt > 0.0f ? dt : 0.0f;
-    if (m_watchTimer < hotreload::Interval()) return;
-    m_watchTimer = 0.0f;
-    std::error_code ec;
-    const auto t = std::filesystem::last_write_time(std::filesystem::u8path(m_path), ec);
-    if (ec) return;
-    const long long stamp = (long long)t.time_since_epoch().count();
-    if (m_fileStamp < 0) { m_fileStamp = stamp; return; }
-    if (stamp == m_fileStamp) return;
-    m_fileStamp = stamp;
+    if (!hotreload::FileChanged(m_path, dt, m_watchTimer, m_fileStamp)) return;
     std::string err;
     hotreload::ReloadEvent ev;
     ev.file = m_path;

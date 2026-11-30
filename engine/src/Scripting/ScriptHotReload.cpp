@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 
 namespace okay {
@@ -81,6 +82,21 @@ bool Watching() {
 }
 void SetInterval(float seconds) { S().interval = seconds > 0.01f ? seconds : 0.01f; }
 float Interval() { return S().interval; }
+
+bool FileChanged(const std::string& path, float dt, float& timer, long long& stamp) {
+    if (path.empty() || !Watching()) return false;
+    timer += dt > 0.0f ? dt : 0.0f;
+    if (timer < Interval()) return false;
+    timer = 0.0f;
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(std::filesystem::u8path(path), ec);
+    if (ec) return false;
+    const long long now = (long long)t.time_since_epoch().count();
+    if (stamp < 0) { stamp = now; return false; }
+    if (now == stamp) return false;
+    stamp = now;   // a broken save is tried once, not every half second
+    return true;
+}
 
 std::vector<HotReloadResult> ReloadFile(Scene& scene, const std::string& path, const std::string& text) {
     std::vector<HotReloadResult> out;

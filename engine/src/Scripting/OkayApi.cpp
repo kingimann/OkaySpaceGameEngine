@@ -2,6 +2,8 @@
 // every entry body uses (docs/scripting/okay_api.md). Written for this engine; no other engine's code or text.
 #include "OkayApiInternal.hpp"
 #include "okay/Core/Log.hpp"
+#include "../Script/CheckerInternal.hpp"   // EditDistance for "did you mean"
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -256,6 +258,69 @@ std::vector<ScriptDiagnostic> FindRemovedApiUses(const std::string& src, const s
         }
     }
     return out;
+}
+
+const char* OkayApiKindWord(ScriptApiType t, const char* listWord) {
+    switch (t) {
+        case ScriptApiType::Bool: return "boolean";
+        case ScriptApiType::Int: return "whole number";
+        case ScriptApiType::Float: return "number";
+        case ScriptApiType::String: return "string";
+        case ScriptApiType::Vector3: return "Vector3";
+        case ScriptApiType::Object: return "object";
+        case ScriptApiType::List: return listWord;
+        case ScriptApiType::Any: return "any value";
+        default: return "nothing";
+    }
+}
+
+std::string OkayApiAreaSummary(const std::string& area, ApiCase c) {
+    std::string fns;
+    for (const ScriptApiEntry* e : OkayApiEntries())
+        if (e->area == area) fns += (fns.empty() ? "" : ", ") + OkayApiCased(e->apiName, c);
+    return "Okay." + area + ": " + fns;
+}
+
+std::string OkayApiUnknownName(const std::string& first, const std::string& second, ApiCase c, bool& onSecond) {
+    auto nearest = [](const std::string& w, const std::vector<std::string>& names) {
+        std::string best;
+        int bestD = 3;
+        for (const std::string& n : names) {
+            const int d = script::checker_detail::EditDistance(w, n);
+            if (d < bestD) { bestD = d; best = n; }
+        }
+        return best;
+    };
+    std::vector<std::string> areas;
+    for (const ScriptApiEntry* e : OkayApiEntries())
+        if (e->area != "Okay" && std::find(areas.begin(), areas.end(), e->area) == areas.end()) areas.push_back(e->area);
+    onSecond = false;
+    if (std::find(areas.begin(), areas.end(), first) != areas.end()) {
+        if (second.empty()) return "";
+        std::vector<std::string> fns;
+        for (const ScriptApiEntry* e : OkayApiEntries())
+            if (e->area == first) fns.push_back(OkayApiCased(e->apiName, c));
+        if (std::find(fns.begin(), fns.end(), second) != fns.end()) return "";
+        onSecond = true;
+        const std::string best = nearest(second, fns);
+        return "'Okay." + first + "." + second + "' is not part of the OkayEngine API" +
+               (best.empty() ? "" : "; did you mean 'Okay." + first + "." + best + "'?");
+    }
+    std::vector<std::string> roots = areas;
+    for (const ScriptApiEntry* e : OkayApiEntries())
+        if (e->area == "Okay") {
+            roots.push_back(OkayApiCased(e->apiName, c));
+            if (roots.back() == first) return "";
+        }
+    const std::string best = nearest(first, roots);
+    return "'Okay." + first + "' is not part of the OkayEngine API" + (best.empty() ? "" : "; did you mean 'Okay." + best + "'?");
+}
+
+bool WarnApiCallOnce(std::set<std::string>& warnedAt, const ScriptApiEntry& e, int line, const std::string& objectName,
+                     const std::string& spelled, const std::string& err) {
+    if (!warnedAt.insert(e.area + "." + e.apiName + ":" + std::to_string(line)).second) return false;
+    Log::Warning("Script on '", objectName, "', line ", line, ": ", spelled, ": ", err);
+    return true;
 }
 
 bool RemovedApiNamesOk(const std::string& source, const std::string& language, std::string* error) {

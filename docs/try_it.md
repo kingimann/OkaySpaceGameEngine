@@ -2173,16 +2173,16 @@ Issue #888, Findings 108 to 111. Before: a bullet that hit the third "Enemy" des
 3. Press **Play** and open **View > Console**.
 4. Expect: the ball falls on the right enemy and **that** enemy disappears (the left and middle ones stay). The
    Console shows `Ball hit Enemy at x = 3`. Before this fix the left enemy (x = -3) vanished instead.
-5. Expect: the yellow Spinner floats (its script turns gravity off with `Okay.Physics.set_gravity_scale(0)`) and spins
-   about its vertical axis (`Okay.Physics.set_spin(vec3(0, 3, 0))`). The Console shows
-   `Spinner: spin = 3 rad/s, find(Hidden Enemy) found = false` ("Hidden Enemy" is switched off in the Hierarchy).
-   (Since 2026-11-30 the scripts use our own OkayEngine API, `docs/scripting/okay_api.md`.)
-6. Try your own: select the Ball, open its script and change `Okay.Objects.remove(other);` to
-   `Okay.UI.set_color(vec3(0, 1, 0), other);`. Press Play: the hit enemy turns green, not the ball.
+5. Expect: the yellow Spinner floats (its script turns gravity off with `rb.useGravity = false`) and spins about its
+   vertical axis (`rb.AddTorque(..., ForceMode.VelocityChange)`). The Console shows
+   `Spinner: spin = 3 rad/s, Find(Hidden Enemy) found = false, FindIncludingInactive found = true`
+   ("Hidden Enemy" is switched off in the Hierarchy).
+6. Try your own: select the Ball, open its script and change `Destroy(other);` to
+   `other.GetComponent<Renderer>().color = Color.green;`. Press Play: the hit enemy turns green, not the ball.
 
-What changed for scripts: `other`, `gameObject`, `Okay.Objects.find(..)`, `find_tagged(..)`, `all_tagged(..)` and
-what `Okay.Objects.copy` / `spawn` return now carry the object's unique id. They still print and compare as the name,
-and a quoted name (`Okay.Objects.remove("Enemy")`) still means the first object with that name.
+What changed for scripts: `other`, `gameObject`, `GameObject.Find(..)`, `FindWithTag(..)`,
+`FindGameObjectsWithTag(..)` and what `Instantiate` / `spawn` return now carry the object's unique id. They still
+print and compare as the name, and a quoted name (`Destroy("Enemy")`) still means the first object with that name.
 Details: [scripting.md](../scripting/scripting.md#object-references).
 
 **Status.** Engine tests run on Linux (see the PR). The editor and the Windows build were not run here, so steps 4

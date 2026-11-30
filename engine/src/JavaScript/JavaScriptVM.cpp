@@ -285,11 +285,7 @@ Value OkayCall(js::Runtime& rt, js::CallArgs& a) {
     }
     if (!err.empty()) {
         // the API's rule for JavaScript: one warning per place in the script, and the call gives an empty answer
-        const int line = CurrentLine(rt);
-        if (I.warnedAt.insert(e.area + "." + e.apiName + ":" + std::to_string(line)).second) {
-            const GameObject* g = I.self;
-            Log::Warning("Script on '", g ? g->name : std::string("?"), "', line ", line, ": ", Spelled(e), ": ", err);
-        }
+        WarnApiCallOnce(I.warnedAt, e, CurrentLine(rt), I.self ? I.self->name : std::string("?"), Spelled(e), err);
     }
     if (e.ret == ScriptApiType::Void) return Value();
     return FromVs(rt, r);
@@ -999,19 +995,7 @@ bool IsJsKeyword(const std::string& w) {
     return false;
 }
 
-const char* KindWord(ScriptApiType t) {
-    switch (t) {
-        case ScriptApiType::Bool: return "boolean";
-        case ScriptApiType::Int: return "whole number";
-        case ScriptApiType::Float: return "number";
-        case ScriptApiType::String: return "string";
-        case ScriptApiType::Vector3: return "Vector3";
-        case ScriptApiType::Object: return "object";
-        case ScriptApiType::List: return "array";
-        case ScriptApiType::Any: return "any value";
-        default: return "nothing";
-    }
-}
+const char* KindWord(ScriptApiType t) { return OkayApiKindWord(t, "array"); }
 
 // "Okay.Transform.moveBy(offset: Vector3, target?: object)"
 std::string JsSignature(const ScriptApiEntry& e) {
@@ -1084,12 +1068,7 @@ std::string JavaScriptVM::CompletionDoc(const std::string& name) {
         if (name == full || name == OkayApiCased(e->apiName, ApiCase::Camel)) return JsSignature(*e) + ". " + e->doc;
     }
     for (const std::string& a : AreaNames())
-        if (name == a || name == "Okay." + a) {
-            std::string fns;
-            for (const ScriptApiEntry* e : OkayApiEntries())
-                if (e->area == a) fns += (fns.empty() ? "" : ", ") + OkayApiCased(e->apiName, ApiCase::Camel);
-            return "Okay." + a + ": " + fns;
-        }
+        if (name == a || name == "Okay." + a) return OkayApiAreaSummary(a, ApiCase::Camel);
     return "";
 }
 
@@ -1130,31 +1109,12 @@ std::vector<ScriptDiagnostic> JavaScriptVM::Lint(const std::string& source) {
     for (std::size_t i = 0; i + 2 < t.size(); ++i) {
         if (t[i].text != "Okay" || t[i + 1].text != "." || (i > 0 && t[i - 1].text == ".")) continue;
         const LintTok& a = t[i + 2];
-        if (areas.count(a.text)) {
-            if (i + 4 >= t.size() || t[i + 3].text != ".") continue;
-            const LintTok& f = t[i + 4];
-            std::vector<std::string> fns;
-            for (const ScriptApiEntry* e : OkayApiEntries())
-                if (e->area == a.text) fns.push_back(OkayApiCased(e->apiName, ApiCase::Camel));
-            if (std::find(fns.begin(), fns.end(), f.text) != fns.end()) continue;
-            const std::string best = nearest(f.text, fns);
-            out.push_back(ScriptDiagnostic{f.line, "'Okay." + a.text + "." + f.text + "' is not part of the OkayEngine API" +
-                                                       (best.empty() ? "" : "; did you mean 'Okay." + a.text + "." + best + "'?"),
-                                           1, f.col});
-            continue;
-        }
-        std::vector<std::string> roots(areas.begin(), areas.end());
-        bool isRoot = false;
-        for (const ScriptApiEntry* e : OkayApiEntries())
-            if (e->area == "Okay") {
-                roots.push_back(OkayApiCased(e->apiName, ApiCase::Camel));
-                if (roots.back() == a.text) isRoot = true;
-            }
-        if (isRoot) continue;
-        const std::string best = nearest(a.text, roots);
-        out.push_back(ScriptDiagnostic{a.line, "'Okay." + a.text + "' is not part of the OkayEngine API" +
-                                                   (best.empty() ? "" : "; did you mean 'Okay." + best + "'?"),
-                                       1, a.col});
+        const bool hasSecond = i + 4 < t.size() && t[i + 3].text == ".";
+        bool onSecond = false;
+        const std::string msg = OkayApiUnknownName(a.text, hasSecond ? t[i + 4].text : std::string(), ApiCase::Camel, onSecond);
+        if (msg.empty()) continue;
+        const LintTok& at = onSecond ? t[i + 4] : a;
+        out.push_back(ScriptDiagnostic{at.line, msg, 1, at.col});
     }
     // a function or method definition whose name is close to a hook's: `function name(` or `name(...) {`
     std::vector<std::string> hooks;

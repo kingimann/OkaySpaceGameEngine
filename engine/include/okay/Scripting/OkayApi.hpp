@@ -14,6 +14,7 @@
 #include "okay/Scripting/ScriptVM.hpp"   // ScriptDiagnostic
 #include "okay/VisualScript/VsValue.hpp"
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -68,6 +69,18 @@ std::string RemovedApiMessage(const std::string& oldName, const OkayApiRemoved& 
 /// Scan a script's source (any of our languages: comments //, /* */, -- and --[[ ]], strings '', "", ``) for
 /// removed names and give one error per use with its line and column (1-based). `language` is the script language id.
 std::vector<ScriptDiagnostic> FindRemovedApiUses(const std::string& source, const std::string& language);
+/// The word a hover text uses for a value kind ("number", "Vector3"...); `listWord` is the language's word for a list.
+const char* OkayApiKindWord(ScriptApiType t, const char* listWord);
+/// "Okay.<area>: fn, fn, ..." in the language's case (the hover text of an area's name).
+std::string OkayApiAreaSummary(const std::string& area, ApiCase c);
+/// The Script Editor's check of a name after `Okay.`: `first` is the word after `Okay.`, `second` the word after
+/// `Okay.<first>.` (empty when there is none). Gives "" for a real name, else the message ("'Okay.Transform.move_bye' is
+/// not part of the OkayEngine API; did you mean 'Okay.Transform.move_by'?"); `onSecond` says which word is wrong.
+std::string OkayApiUnknownName(const std::string& first, const std::string& second, ApiCase c, bool& onSecond);
+/// The API's rule when a call can't be done: one Console warning per place in a script. `warnedAt` remembers the
+/// places of one script; `spelled` is the call as the language writes it. True when the warning was written now.
+bool WarnApiCallOnce(std::set<std::string>& warnedAt, const ScriptApiEntry& e, int line, const std::string& objectName,
+                     const std::string& spelled, const std::string& err);
 /// True when `source` uses no removed name; otherwise false with "line L, column C: <message> (and N more)" in `error`.
 bool RemovedApiNamesOk(const std::string& source, const std::string& language, std::string* error);
 

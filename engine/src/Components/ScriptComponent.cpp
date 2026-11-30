@@ -169,17 +169,7 @@ void ScriptComponent::PollHotReload(float dt) {
         HotSwap(std::move(m_pendingSwap));
         m_pendingSwap.clear();
     }
-    if (m_path.empty() || !hotreload::Watching()) return;
-    m_watchTimer += dt > 0.0f ? dt : 0.0f;
-    if (m_watchTimer < hotreload::Interval()) return;
-    m_watchTimer = 0.0f;
-    std::error_code ec;
-    const auto t = std::filesystem::last_write_time(std::filesystem::u8path(m_path), ec);
-    if (ec) return;
-    const long long stamp = (long long)t.time_since_epoch().count();
-    if (m_fileStamp < 0) { m_fileStamp = stamp; return; }
-    if (stamp == m_fileStamp) return;
-    m_fileStamp = stamp;   // a broken save is tried once, not every half second
+    if (!hotreload::FileChanged(m_path, dt, m_watchTimer, m_fileStamp)) return;
     std::ifstream f(std::filesystem::u8path(m_path), std::ios::binary);
     if (!f) return;
     std::stringstream ss;

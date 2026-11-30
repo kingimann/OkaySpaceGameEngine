@@ -28,7 +28,9 @@ IO_REPARSE_TAG_SYMLINK and WIN32_FIND_DATAW's dwReserved0, GetFinalPathNameByHan
 RmStartSession, RmRegisterResources, RmGetList, RM_PROCESS_INFO and RmEndSession, WinVerifyTrust, WINTRUST_DATA,
 WINTRUST_FILE_INFO and the TRUST_E_* values, ShellExecuteExW and SHELLEXECUTEINFOW, WinHttpAddRequestHeaders, CreateMutex's
 named objects, CREATE_SUSPENDED and ResumeThread, PeekNamedPipe; "PE Format" (the certificate table, data directory 4);
-for the Linux side the man pages of fcntl (open file description locks), tee, readlink and symlink, and proc(5).
+for the Linux side the man pages of fcntl (open file description locks), tee, readlink and symlink, and proc(5). Round 7, like
+every round, was written from Microsoft's API pages, the PE Format spec and Linux man pages; nothing was copied from
+Wine or any other project.
 
 ## Use it
 
@@ -208,6 +210,35 @@ import points at a small trap, and if the program calls it, okay-winrun prints
   `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`, as Microsoft documents: `IsFormatSupported` of another format gives `S_FALSE`
   and the mix format as the closest match, and `Initialize` gives `AUDCLNT_E_UNSUPPORTED_FORMAT`. Wine (on ALSA)
   accepts other formats directly (`S_OK`).
+
+## Results (2026-11-30, round 7)
+
+- **Round 7: calls that said "done" but did nothing now work.** `CreateFileW` honours share modes; `DeleteFileW` and
+  `MoveFileExW` refuse a file that is open without `FILE_SHARE_DELETE`; `ReadFile` / `WriteFile` use the OVERLAPPED
+  offset and give `ERROR_HANDLE_EOF` at the end; `WriteFile` sets the last error; `PeekNamedPipe` copies the bytes;
+  `CREATE_SUSPENDED` waits for `ResumeThread`; `strftime` knows `%#c` and `%#x`. New: `LockFile(Ex)` /
+  `UnlockFile(Ex)`, `ReplaceFileW` / `A`, `MoveFileExA` / `MoveFileA` with `MOVEFILE_COPY_ALLOWED` and
+  `MOVEFILE_WRITE_THROUGH`, real `CreateSymbolicLinkW` / `A`, `GetFinalPathNameByHandleW` / `A`, the Restart Manager
+  (read from `/proc`), `WinVerifyTrust` (never says "trusted"), `ShellExecuteExW`, `WinHttpAddRequestHeaders` /
+  `WinHttpWriteData`, and named mutexes that other okay-winrun processes can see. `engine_ctest.py --before OLD_RUNNER`
+  compares a second okay-winrun build too.
+- **OkayInstaller's tests.** `installer_core` and `installer_windows` now give Wine's exact output (before: one check
+  differed, and exit code 127). `launcher_versions` and `install_verify` give the same output before and after.
+- **Checks.** `crt_tests.sh` gets two new programs, `tests/files.c` (sharing, locks, replace, links, final paths, the
+  Restart Manager, `WinVerifyTrust`) and `tests/own.c` (what Wine does differently from Microsoft's pages, so it runs
+  under okay-winrun only); `tests/process.c` is extended. On the final build, after merging main: **10 of 10 runs pass**
+  (8 the same as Wine byte for byte, `own.c` 58 checks passed in both builds). Round 6's okay-winrun fails 4 of the 10.
+  okay-ms with `OKAYMS_RUNNER=own` (run before the merge): `test_winrun` 26/0, `_com` 12/0, `_crt` 209/0, `_d3d` 79/0,
+  `_gui` 4/0, `test_round45` 88/0; `test_engine_link` 984 passed, 3 failed, all in `link_path_safety`: with okay-winrun
+  making real links, okay-ms's build now runs 268 of those checks where the g++ build skips some and runs 262. That is an
+  okay-ms test to fix, found here, not fixed.
+- **Engine tests not run before.** Started over the ~607 tests round 6 did not run, comparing the new okay-winrun,
+  round 6's and Wine. It is slow and was stopped early: **40 of ~607 ran; 39 give Wine's exact output under both the new
+  build and round 6's.** The other, `okayscript_lang_fuzz`, differs from Wine under both by the same amount (3,318
+  refused against Wine's 3,349). It is not random per run: the test reads its seed files with `directory_iterator`,
+  which does not sort, so the seeds come in a different order when the folder is listed in a different order (Linux's
+  order under okay-winrun, sorted under Wine). Not fixed. The full count is still round 6's, **495 of 1,094**; a new full
+  count was not measured.
 
 ## Results (2026-11-30)
 
@@ -555,7 +586,8 @@ Not started: nothing of this is written yet. The shader translator is the larges
   array of structs as type "float" (ours says void, as for a single struct); the test leaves the type of structs out.
   The custom-surface variants were drawn but not compared with anything (Wine's compiler has no overloads); the
   `overload` case is what checks overload choice.
-- Engine unit tests (rounds 5 and 6): 495 of the 1,094 tests in the Windows list were run (458 built; 457 pass, and the
+- Engine unit tests (rounds 5 to 7): round 7 ran 40 more (39 the same as Wine, `okayscript_lang_fuzz` differs from Wine
+  by its folder listing order) and was stopped early. Rounds 5 and 6: 495 of the 1,094 tests in the Windows list were run (458 built; 457 pass, and the
   one failure fails under Wine too); the other 599 were not run (time). 37 do not build with MinGW (test code and test
   link lines, listed in `okay_winrun_engine_tests.md`).
   Tests that need a GPU, a window or the network were not singled out: they ran like the others, and those that ran

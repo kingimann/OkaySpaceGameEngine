@@ -1,5 +1,6 @@
 #include "okay/Net/Matchmaker.hpp"
 #include "okay/Input/InputRuntime.hpp"
+#include "okay/Input/PadRemap.hpp"
 #include "okay/Net/NetworkManager.hpp"
 #include "EditorState.hpp"
 #include "okay/Modeling/MeshAsset.hpp"
@@ -1130,6 +1131,14 @@ void EditorState::Play() {
     m_dirtyAtPlay = dirty;
     m_scene.UseFixedStepPhysics(true);   // physics as the game runs it: fixed steps, drawn smoothly
     InputRuntime::UseProjectAsset(m_projectDir);   // a fresh set of local players on the project's input asset (or the default)
+    {   // the project's controller remapping profile (Assets/input.okayremap, okay/Input/PadRemap.hpp), as the built game loads it
+        PadRemaps::Clear(PadRemaps::Game);
+        const std::string remap = m_projectDir.empty() ? std::string() : m_projectDir + "/" + padremap::kProjectRef;
+        std::string rerr;
+        std::vector<std::string> rwarn;
+        if (!remap.empty() && std::ifstream(remap).good() && !PadRemaps::LoadFile(PadRemaps::Game, remap, &rerr, &rwarn)) Log::Error("Controller remapping: ", rerr);
+        for (const std::string& w : rwarn) Log::Warning("Controller remapping: ", remap, " ", w);
+    }
     Character::SetAssetBaseDir(m_projectDir);   // a Character's project-relative clips file
     PoseCapture::SetAssetBaseDir(m_projectDir.empty() ? std::string() : m_projectDir + "/Assets");
     for (const auto& up : m_scene.Objects())

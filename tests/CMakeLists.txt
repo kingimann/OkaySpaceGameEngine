@@ -4148,6 +4148,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(test_device_model PRIVATE OKAY_TEST_EVDEV)
 endif()
 add_test(NAME device_model COMMAND test_device_model)
+# OkayInput stage 3 (docs/engine/input_plan.md section 13.2): controller capture and replay (.okaypadcap), a replay that
+# matches the live run frame for frame, and the remapping profiles (.okayremap) applied before Input. Fake pads only.
+add_executable(test_pad_capture test_pad_capture.cpp)
+target_link_libraries(test_pad_capture PRIVATE okay::engine)
+add_test(NAME pad_capture COMMAND test_pad_capture)
+add_executable(test_input_replay_determinism test_input_replay_determinism.cpp)
+target_link_libraries(test_input_replay_determinism PRIVATE okay::engine)
+add_test(NAME input_replay_determinism COMMAND test_input_replay_determinism)
+add_executable(test_pad_remap test_pad_remap.cpp)
+target_link_libraries(test_pad_remap PRIVATE okay::engine)
+add_test(NAME pad_remap COMMAND test_pad_remap)
 # The Controllers page (shared/ControllersPageUI.hpp) drawn headless with OkayUI over fake pads, worked with gamepad navigation.
 if(TARGET okay_ui_render)
     add_executable(test_controllers_page_ui test_controllers_page_ui.cpp)

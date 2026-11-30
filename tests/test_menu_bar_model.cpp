@@ -280,9 +280,9 @@ int main() {
         CHECK(FindId(ViewMenu(iso), "view.isolate")->enabled);
     }
 
-    {   // Help: docs, shortcuts, updates, bug report, system information, about.
+    {   // Help: docs, shortcuts, updates, verify files, bug report, system information, about.
         CHECK((Ids(HelpMenu(State{})) == std::vector<std::string>{
-            "help.scripting", "help.shortcuts", "---", "help.updates", "help.bug", "help.sysinfo", "---", "help.about"}));
+            "help.scripting", "help.shortcuts", "---", "help.updates", "help.verify", "help.bug", "help.sysinfo", "---", "help.about"}));
     }
 
     {   // The checker really finds the old problems: the pre-2026-11-15 File menu listed "Examples" three times and the old View

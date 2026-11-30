@@ -124,6 +124,7 @@ release job or the installer build for this change.
 | tex1 | Texture tools (our own): mipmaps, atlas, BC compression, DDS | Windows release: `examples\texture\try_texture.bat` (needs `Tools\okay-texture.exe`); editor: Project panel > pick a picture > Import Settings > "Generate mipmaps / compress" | Unverified on Windows; Linux tests and CLI run |
 | ui-quality-1 | In-game UI looks sharper: crisp text at any scale, smooth soft shadows, filtered pictures, even borders, kerning; a "UI Quality" setting (Fast / Good / Best / Old look) | Open `examples/ui_quality/ui_quality.okayscene` (File > Open), Lighting window > UI Font > **UI Quality**; or start with `OKAY_CLASSIC_UI=1` to see the old look | Written and unit-tested; pictures and numbers come from the headless software renderer on Linux only. Never run in a real editor or player window, on Windows, on an OpenGL or Direct3D 11 renderer, or on a high-DPI screen (unverified) |
 | vehicle-1 | Open-world driving: cars, presets, Driving World | New Project template **Driving World (open-world cars)**, or `examples\driving\driving_world.okayscene`; **GameObject > Vehicles**; Inspector on a Vehicle Controller | New; built and tested on Linux only, not run on Windows or by a person |
+| vm1 | OkayScript bytecode files: compile a script to `.okbc`, run it without its source, a damaged file is refused, limits stop an endless script | `Tools\okayscript.exe` with `examples\okayscript_bytecode` | New on `claude2/infra-vm`, not merged or released; tested on Linux, the Windows steps are unverified |
 | vpa | Multi-window panels start cleanly on every video driver | `Tools\OkayEngine.exe`: drag a panel tab outside the editor | Linux only (Xvfb, a build with assertions on); Windows unverified |
 | vsclarity | Visual Script nodes explain themselves (plain line, What is this? card, Needs input, Next steps, Try this node, What do you want to do? list) | `Tools\OkayEngine.exe`: View > Editors & Tools > Visual Script, drop any node | Compiled and unit-tested (`vs_guide`); never drawn in a real window, Windows unverified |
 | water1 | Water that is never flat: presets, sea states, foam, splashes | `examples\water\lake.okayscene`, `ocean`, `river`, `shore` (File > Open, Play), **GameObject > 3D Object > Water** (pick a kind), Water Inspector > **Look** | New in this change; software-renderer pictures and headless tests only, Windows, GPU and the editor window not run |
@@ -142,7 +143,7 @@ release job or the installer build for this change.
 | 15 | One shared inflate (zlib/gzip) decoder: PNG, `.blend`, FBX, `.x`, `.zgl`, 3MF/AMF, HTTP gzip | open a PNG texture; `examples\own_readers\cube_gzip.blend`, `cube_compressed_arrays.fbx` | PNG always on; the readers need their switch; HTTP gzip is Linux only |
 | 15b | Blender reader applies Mirror and Subdivision Surface modifiers (off by default, like the reader) | `OKAY_OWN_BLEND=1`, `examples\own_readers\mirror_subdiv_box.blend` | Tests only (Linux); not run in a Windows editor |
 | 15c | Blender reader: Subdivision Surface options of Blender 2.9+ (UV Smooth, Boundary Smooth keep corners, limit surface, creases by DeRose's rules) | `OKAY_OWN_BLEND=1`, `examples\own_readers\subsurf_options_42.blend` | Tests only (Linux); synthetic file, not written by Blender |
-| okaylink | OkayLink, our own linker (`okay-link`): links MinGW and MSVC objects into Windows EXEs and DLLs; g++ can use it, and `-DOKAY_USE_OKAYLINK=ON` links a MinGW build with it | **not in the release** (a developer tool; releases refuse the switch); from a checkout on Linux, see below | Verified here on Linux under Wine and okay-winrun; the link.exe comparison job has not run yet; never run on real Windows |
+| okaylink | OkayLink, our own linker (`okay-link`): links MinGW and MSVC objects into Windows EXEs and DLLs; g++ can use it, and `-DOKAY_USE_OKAYLINK=ON` links a MinGW build with it | **not in the release** (a developer tool; releases refuse the switch); from a checkout on Linux, see below | Verified here on Linux under Wine and okay-winrun (round 3: the player, launcher, editor, Script Editor, Visual Script, Browser and 125 engine tests); the link.exe comparison job has not run yet; never run on real Windows |
 | ci1 | CI and release speed-up: how to tell it worked | GitHub Actions (not in the Windows release) | Unverified until a real CI run |
 
 ---
@@ -2832,6 +2833,42 @@ much longer to stop.
 menus and Inspector tabs are written but the editor was not built here. Not run on Windows, no GPU, and nobody has driven it by
 hand: the feel is unverified.
 
+## vm1. OkayScript bytecode files (VM1 and VM2 of the infrastructure plan, branch `claude2/infra-vm`, not merged or released yet)
+
+OkayScript can now be compiled to a bytecode file (`.okbc`) and run from it, without the source and without the editor.
+The file has a version and a checksum, and every file is checked before it runs, so a damaged file gives a plain
+error instead of a crash. Endless scripts can be stopped with limits. Guide:
+[okayscript_bytecode.md](../scripting/okayscript_bytecode.md). Games do not use bytecode files yet (that is round VM4).
+
+Open a Command Prompt in the folder where you unpacked the release (the one with `OkaySpace.exe`).
+
+1. Run the demo from its source:
+   `Tools\okayscript.exe examples\okayscript_bytecode\bytecode_demo.okay`
+   You should see four lines, the same as in `examples\okayscript_bytecode\bytecode_demo.out`, starting with
+   `Okay One (fuel 80) | Okay Two (fuel 50) | ships built: 2`.
+2. Compile it: `Tools\okayscript.exe --compile examples\okayscript_bytecode\bytecode_demo.okay -o demo.okbc`
+   You should see `okayscript: compiled ... to demo.okbc (about 6500 bytes, bytecode format 1.0)`.
+3. Run the bytecode: `Tools\okayscript.exe demo.okbc`. The same four lines.
+4. See what the file holds: `Tools\okayscript.exe --verify demo.okbc` says `ok, bytecode format 1.0, language 1`, and
+   how many chunks, instructions, functions, classes and lambdas. `Tools\okayscript.exe --disasm demo.okbc` lists
+   every instruction.
+5. Damage it. In PowerShell:
+   `$b = [IO.File]::ReadAllBytes("demo.okbc"); $b[200] = $b[200] -bxor 1; [IO.File]::WriteAllBytes("broken.okbc", $b)`
+   then `Tools\okayscript.exe broken.okbc`. You should see
+   `broken.okbc: bytecode: the checksum does not match: the file is damaged` and nothing runs (exit code 2).
+   A cut file: `[IO.File]::WriteAllBytes("cut.okbc", $b[0..99])` then `Tools\okayscript.exe cut.okbc`:
+   `... (cut short or extra bytes)`.
+6. Limits. `Tools\okayscript.exe --max-instructions 100000 examples\okayscript_bytecode\endless.okay` stops with
+   `endless.okay:6: the script ran out of its instruction budget and was stopped (an endless loop?)`.
+   `Tools\okayscript.exe --max-memory 20M examples\okayscript_bytecode\endless.okay` stops with
+   `the script used more than 20971520 bytes of memory and was stopped`. Without a limit that script runs until you
+   press Ctrl+C.
+
+Verified: all of the above on Linux with the same program built there (tests `okayscript_example_bytecode_demo_*`,
+`okayscript_cli_bc_*`, `okayscript_cli_limit_*`, `okayscript_lang_bytecode`, `okayscript_lang_fuzz`). Unverified:
+the Windows build of `okayscript.exe` and the PowerShell steps; that `scripts/build-windows-dist.sh` now copies
+`okayscript.exe` into `Tools\` was not run (no Windows build here).
+
 ## vpa. Multi-window panels: set once, before the first frame
 
 What changed: the editor turns on Dear ImGui's multi-window panels ("viewports") once, before its first frame, and only when the
@@ -3408,26 +3445,32 @@ nothing changes for players. The guide, with what it can and cannot do yet: `doc
 
 **You cannot try it in the Windows release.** It is a developer tool, like the rest of okay-ms, and is not shipped, and
 a release build refuses the switch that would use it (`OKAY_USE_OKAYLINK`). What is missing before a release could use
-it: the engine's Windows tests run with an OkayLink build, the link.exe job, and your approval (the guide's "Switch only
+it: the whole engine test suite run with an OkayLink build, the link.exe job, and your approval (the guide's "Switch only
 when"). Until then it is tried from a checkout on Linux with MinGW and Wine:
 
-1. `sh tools/okayms/build.sh`. Among its tests, `test_okaylink` links programs (C, C++ exceptions, thread_local, static
-   constructors, weak symbols, a big object, a static library, a DLL with an EXE that uses it, Windows SDK imports, a DLL
-   variable used without dllimport, resources) with both MinGW's linker and OkayLink and runs each under Wine and
-   okay-winrun. You should see lines like `cxx_exceptions under Wine: GNU ld exit 22, okay-link exit 22, output same`,
-   `auto-import under Wine: GNU ld exit 42, okay-link exit 42 (with GNU's DLL 42), output same`,
-   `resources under Wine: GNU ld exit 3, okay-link exit 3, output same`, and at the end
-   `tests 18, checks passed 229, failed 0`.
+1. `sh tools/okayms/build.sh` (round 3: the tools are built with `-O2` now). Among its tests, `test_okaylink` links
+   programs (C, C++ exceptions, thread_local, static constructors, weak symbols, a big object, a static library, a DLL
+   with an EXE that uses it, Windows SDK imports, a DLL variable used without dllimport, resources, and in round 3
+   `--allow-multiple-definition`, a delay-loaded DLL and debug information) with both MinGW's linker and OkayLink and
+   runs each under Wine and okay-winrun. You should see lines like
+   `cxx_exceptions under Wine: GNU ld exit 22, okay-link exit 22, output same`,
+   `delay-load under Wine: GNU ld exit 48, okay-link exit 48, output same`,
+   `dbghelp names under Wine: GNU ld exit 7, okay-link exit 7, output same`,
+   `C++ with -g under Wine: GNU ld exit 22, okay-link exit 22, output same`, and at the end
+   `tests 22, checks passed 290, failed 0`.
 2. g++ with OkayLink as its linker: make a folder with a link named `collect2` to `tools/okayms/build/okay-link`, then
    `x86_64-w64-mingw32-gcc -B<that folder>/ -o hi.exe hi.c` and `wine hi.exe`. Add `-Wl,--verbose` to see what OkayLink
-   did (which library members it pulled and why). The exact commands are in the guide's "How to try it".
+   did (which library members it pulled and why). The exact commands are in the guide's "How to try it", with a
+   round 3 example of `/DELAYLOAD` (a DLL that is loaded only when the program first calls it: the program prints
+   `before: 0000000000000000`, `twice: 42`, then the DLL's address).
 3. A whole MinGW build linked by OkayLink: after step 1, configure the MinGW cross build with
    `-DOKAY_USE_OKAYLINK=ON` (cmake prints a warning that it is a developer build), build a program with `ninja -j2`
    and run it with Wine. Expected: it behaves like the GNU-ld build; `x86_64-w64-mingw32-objdump -p` on it shows linker
-   version 0.1 (GNU ld writes 2.41), which is how you can tell which linker made it. Done here (round 2):
-   `OkaySpacePlayer.exe` linked this way gives the same output as the GNU-ld build for `--help`, for
-   `OKAY_PRINT_STACK_AND_EXIT=1`, and for `game.okayscene --server --cheat-sim` ("8 of 8 cheats caught"), under Wine and
-   okay-winrun.
+   version 0.1 (GNU ld writes 2.41), which is how you can tell which linker made it. Done here in round 3: the player
+   (`--help`, `--server --cheat-sim`, and the physics toys scene on a virtual display), the launcher (its sign-in
+   screen), the Script Editor, Visual Script and the Browser give the same output and the same screenshots as the
+   GNU-ld builds; so does the editor (`--version`, `--selftest`, a forced crash report with `OKAY_TEST_CRASH=1`, and
+   its window with `--dev`); and 125 of the engine's tests run with both linkers: the same 122 pass and the same 3 fail.
 4. On Windows with Visual Studio: `pwsh -File tools/okayms/linkcompat/run_linkexe_compat.ps1` links the same programs
    with link.exe and with OkayLink and compares them. The CI job "OkayLink vs link.exe (not required)" runs this on
    main. **Not run yet** (no Windows machine here); its first results will be in that job's log.

@@ -109,6 +109,7 @@ cmake --build "$BUILD_DIR" -j "$JOBS"
 #     OkaySpacePlayer.exe    (standalone game runtime)
 #     OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkaySpaceBrowser.exe   (the programs of their own)
 #     okayspace-relay.exe    (multiplayer NAT relay, if built)
+#     okayscript.exe         (the OkayScript command line: run and compile scripts without the editor)
 #     VERSION.txt
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/Tools"
@@ -133,6 +134,9 @@ done
 # okay: the engine's command line (tools/okay-cli): new, open, play, build, test, and version control with git (okay vc).
 # It sits beside the editor and the player so it finds them.
 [ -f "$BUILD_DIR/bin/okay.exe" ] && cp "$BUILD_DIR/bin/okay.exe" "$OUT_DIR/Tools/"
+# okayscript.exe: the OkayScript command line (okayscript/cli): runs a script without the editor, compiles it to a bytecode
+# file (--compile) and runs that (docs/scripting/okayscript_bytecode.md; examples\okayscript_bytecode shows how).
+[ -f "$BUILD_DIR/okayscript/okayscript.exe" ] && cp "$BUILD_DIR/okayscript/okayscript.exe" "$OUT_DIR/Tools/"
 # okay-texture.exe: our texture tool (mips, atlas, compress to DDS); examples\texture shows how to use it.
 [ -f "$BUILD_DIR/bin/okay-texture.exe" ] && cp "$BUILD_DIR/bin/okay-texture.exe" "$OUT_DIR/Tools/"
 # OkayUI's standalone Direct3D 11 demo: a raw DX11 app rendering OkayUI.
@@ -188,6 +192,7 @@ modeling
 modeling_tools
 node_playground
 obj_texture_paths
+okayscript_bytecode
 old_project
 own_readers
 own_wav

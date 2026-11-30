@@ -227,6 +227,10 @@ void DrawBuildPageMore(BuildWindowCtx& c, int page) {
         ImGui::InputInt("Particle limit", &b.particleCap, 50, 500);
         b.particleCap = std::max(0, std::min(100000, b.particleCap));
         Tip("The most particles any one effect may keep alive. 0 means no extra limit. Lower it for weaker computers.");
+        ImGui::Checkbox("Pick quality for this PC on first run", &b.autoQuality);
+        Tip("On (the default): the first time the game runs, it looks at the player's computer and starts at Low, Medium or High.\n"
+            "The player's Settings screen shows it as \"Auto (High)\" and they can change it. Off: the graphics settings above\n"
+            "stay in force until the player picks a quality level.");
     }
     if (page == kOutput) {
         Header("Files left out of the build");

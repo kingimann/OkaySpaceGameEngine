@@ -31,8 +31,9 @@ struct QualityPreset {
 ///  * `Resolutions()` lists what a settings screen offers (the display's modes when the host
 ///    gives them, else a standard list), sorted small to large, with no repeats;
 ///  * `EffectiveResolution()` is the size to apply for the current mode;
-///  * the quality preset is applied only once the player chose one (SetQuality, or a saved
-///    `video.quality`), so a game's own render settings (Build Settings) stay in force until then.
+///  * the quality preset is applied only once a level was chosen (SetQuality, a saved `video.quality`, or
+///    the automatic first-run pick, SetQualityAuto), so a game's own render settings (Build Settings) stay in
+///    force until then.
 struct DisplaySettings {
     static constexpr int kMinWidth = kDisplayMinWidth, kMinHeight = kDisplayMinHeight;
     static constexpr int kMaxWidth = kDisplayMaxWidth, kMaxHeight = kDisplayMaxHeight;
@@ -133,7 +134,7 @@ struct DisplaySettings {
     // ---- Quality ----
     static int  Quality();          ///< 0 low, 1 medium, 2 high
     static void SetQuality(int q);  ///< clamped to 0..2; applies the preset and bumps Generation()
-    static bool QualityChosen();    ///< true once the player (or a saved setting) chose a level
+    static bool QualityChosen();    ///< true once a level was chosen (the player, a saved setting, or the auto pick)
     static const QualityPreset& Preset(int quality);   ///< the table row for a level (clamped)
     static const char* QualityName(int quality);       ///< "Low", "Medium", "High"
     /// Set the renderer's shadow, lighting and post switches from level `quality`, chosen or not.
@@ -152,6 +153,27 @@ struct DisplaySettings {
     static int  DetectedQuality();
     /// "High", or "High (recommended)" for the detected level. What the Settings screen's Quality list shows.
     static std::string QualityOptionLabel(int quality);
+
+    // ---- The automatic pick on a game's first run (round H3, docs/engine/hardware_detection.md) ----
+    // Saved as video.quality plus video.quality.auto=1. A saved level without the mark (every file written before H3)
+    // is the player's own choice. hwstartup::Begin does the deciding; these are the storage and the Settings screen's
+    // "Auto (High)" row.
+    /// Set `q` as the automatic pick: applied (preset, Generation bumps) and saved, marked as auto. While a run-only
+    /// level is in force only the saved level changes. SetQuality (the player's choice) clears the mark.
+    static void SetQualityAuto(int q);
+    /// True when the saved level is the automatic pick (not the player's choice).
+    static bool QualityAuto();
+    /// The level the player chose and saved; -1 when there is none, or the saved level is the automatic pick.
+    static int  PlayerQuality();
+    /// "Auto" in Settings: back to the automatic pick (DetectedQuality(), else the level in force). Ends a run-only
+    /// level, applies and saves like SetQuality, marked as auto.
+    static void UseAutoQuality();
+    /// Whether the game allows the automatic pick (Build Settings > Graphics > "Pick quality for this PC on first
+    /// run", on by default). Off until hwstartup::Begin turns it on; the Settings screen offers "Auto" only when on.
+    static void SetAutoQualityEnabled(bool on);
+    static bool AutoQualityEnabled();
+    /// "Auto (High)": the Settings screen's Auto row (DetectedQuality(), else the level in force).
+    static std::string AutoQualityLabel();
 
     // ---- Persistence ----
     static int  Generation();       ///< bumps on every Set*, not on Load

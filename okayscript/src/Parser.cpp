@@ -2,6 +2,7 @@
 // OkayScriptVM.cpp (written for this project); changes: statement and call lines for runtime errors, lines inside
 // interpolated strings, declaration words stop at the end of their line, top-level statement words are not functions.
 #include "okayscript/Parser.hpp"
+#include "okayscript/Bytecode.hpp"
 #include "okayscript/Environment.hpp"
 #include "okayscript/Error.hpp"
 #include "okayscript/Lexer.hpp"
@@ -19,6 +20,8 @@ namespace okayscript {
 namespace {
 std::atomic<int> g_nextLambda{1};   // lambda ids are unique across every program in the process
 } // namespace
+
+int NextLambdaId(int count) { return g_nextLambda.fetch_add(count); }
 
 class ParserImpl {
     friend class Parser;

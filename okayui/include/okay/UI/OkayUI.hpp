@@ -933,8 +933,8 @@ bool ListItem(const char* title, const char* subtitle = nullptr, const char* rig
 void KeyValue(const char* label, const char* value);
 /// A spinning "busy" ring. size 0 = one row tall.
 void Spinner(float size = 0.0f);
-/// Show a toast in the bottom-right corner (kind: 0 info, 1 success, 2 error).
-/// Call from anywhere; it stays up for `seconds`.
+/// Show a toast in the bottom-right corner (kind: 0 info, 1 success, 2 error, 3 a controller connected or left: a small
+/// gamepad picture of our own instead of the dot). Call from anywhere; it stays up for `seconds`.
 void Toast(const char* text, int kind = 0, float seconds = 3.0f);
 /// Scale the text of the following widgets (1 = normal) until PopTextScale().
 void PushTextScale(float scale);

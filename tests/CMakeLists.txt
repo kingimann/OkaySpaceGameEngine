@@ -112,6 +112,8 @@ if(OKAY_PYTHON)
     add_test(NAME versions_index COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/versions_index.py --self-test)
     # scripts/dev_index.py maintains dev/versions.json, the list of test builds (the dev channel; docs/release/release_channels.md "Test builds").
     add_test(NAME dev_index COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/dev_index.py --self-test)
+    # scripts/install_manifest.py writes the per-file list the launcher's "Verify files" checks an install against.
+    add_test(NAME install_manifest COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/install_manifest.py --self-test)
     # scripts/run_windows_tests.py runs the cross-compiled tests on the Windows runner; its self-test includes printing a
     # test's non-ASCII output to a cp1252 console without stopping the run.
     add_test(NAME run_windows_tests_script COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/run_windows_tests.py --self-test)
@@ -1213,7 +1215,7 @@ add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --wa
 # physics scenes move bit-for-bit the same with either one (docs/engine/perf_log.md)
 # OkayScript, the standalone language (okayscript/, docs/scripting/scripting.md "Standalone OkayScript"): its tests link
 # only okayscript_lang, never the engine. Lexer, parser, interpreter, natives and errors run real code and check output.
-foreach(_oks lexer parser interpreter native errors classes vm)
+foreach(_oks lexer parser interpreter native errors classes vm bytecode fuzz)
     add_executable(test_okayscript_lang_${_oks} ${PROJECT_SOURCE_DIR}/okayscript/tests/test_${_oks}.cpp)
     target_link_libraries(test_okayscript_lang_${_oks} PRIVATE okayscript::lang)
     add_test(NAME okayscript_lang_${_oks} COMMAND test_okayscript_lang_${_oks})
@@ -1221,6 +1223,10 @@ endforeach()
 # vm: the bytecode machine gives the recorded output, errors and lines (vm_expected.txt; every CLI case script too).
 target_compile_definitions(test_okayscript_lang_vm PRIVATE OKS_CLI_CASES="${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli"
                            OKS_VM_EXPECTED="${PROJECT_SOURCE_DIR}/okayscript/tests/vm_expected.txt")
+# bytecode: the .okbc format (versions, checksum, refusals), the verifier and the run limits (VM1 and VM2,
+# docs/scripting/okayscript_bytecode.md). fuzz: damaged, cut and random .okbc files are refused or run safely, never
+# crash (run it under -fsanitize=address,undefined for the full check; OKS_FUZZ_ROUNDS sets how many).
+target_compile_definitions(test_okayscript_lang_fuzz PRIVATE OKS_CLI_CASES="${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli")
 # The same core instantiated for the engine's own value (vs::VsValue), as the engine's OkayScriptVM runs it.
 add_executable(test_okayscript_engine_value test_okayscript_engine_value.cpp)
 target_link_libraries(test_okayscript_engine_value PRIVATE okay::engine okayscript::lang)
@@ -1251,6 +1257,19 @@ foreach(_n IN LISTS _oks_names)
     add_test(NAME okayscript_cli_${_n}
              COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli
                      -DCASE=${_n} -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
+    # The same case from a bytecode file: compiled with --compile, then run as .okbc (same output, errors and code).
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli/${_n}.okay)
+        add_test(NAME okayscript_cli_bc_${_n}
+                 COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli
+                         -DCASE=${_n} -DBYTECODE=ON -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
+    endif()
+endforeach()
+# The shipped example (examples/okayscript_bytecode, docs/try_it/vm1-okayscript-bytecode.md): the same output from source and
+# from its bytecode file, as the try-it steps promise.
+foreach(_bc OFF ON)
+    add_test(NAME okayscript_example_bytecode_demo_${_bc}
+             COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${PROJECT_SOURCE_DIR}/examples/okayscript_bytecode
+                     -DCASE=bytecode_demo -DBYTECODE=${_bc} -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
 endforeach()
 # The language and its CLI do not depend on the engine: no engine include in okayscript/, no engine library anywhere in
 # the link closure of okayscript_lang or the CLI.
@@ -2657,6 +2676,18 @@ if(WIN32)
     target_link_libraries(test_launcher_versions PRIVATE winhttp)   # VersionsNet.cpp downloads through the HTTP seam (WinHTTP)
 endif()
 add_test(NAME launcher_versions COMMAND test_launcher_versions)
+
+# "Verify files" (launcher/InstallVerify.cpp): the per-file list, scanning a fake install (missing, changed, extra, read-only, unreadable,
+# cancel), repairing from a fake server (a bad download refused, temp name then rename, a file in use, cancel), the release zip, user data.
+add_executable(test_install_verify test_install_verify.cpp
+    ${PROJECT_SOURCE_DIR}/launcher/InstallVerify.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecode.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeJpeg.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeWebp.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeSvg.cpp)   # (okay::Inflate for the zip)
+target_compile_features(test_install_verify PRIVATE cxx_std_17)
+target_include_directories(test_install_verify PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include
+                           ${PROJECT_SOURCE_DIR}/engine/src/Render)
+target_link_libraries(test_install_verify PRIVATE Threads::Threads okay::crypto)
+add_test(NAME install_verify COMMAND test_install_verify)
 
 # The HTTP seam (NativeFetch.hpp) on WinHTTP against a loopback server, with the curl fallback off: downloads, retries, a size
 # cap, cancel, resume with Range, HEAD, a prefix fetch, a POST. Windows only (the Windows test job runs it).
@@ -4125,6 +4156,34 @@ endif()
 add_executable(test_platform_gamepad test_platform_gamepad.cpp)
 target_link_libraries(test_platform_gamepad PRIVATE okay::engine)
 add_test(NAME platform_gamepad COMMAND test_platform_gamepad)
+# OkayInput stage 2, the device model (docs/engine/input_plan.md): the Windows XInput <-> Raw Input pairing (pure), the id
+# table, evdev ids through the pipe harness (Linux), hot-plug with fake pads, the active device, prompt glyphs, the Controllers page model.
+add_executable(test_device_model test_device_model.cpp)
+target_link_libraries(test_device_model PRIVATE okay::engine)
+target_include_directories(test_device_model PRIVATE ${CMAKE_SOURCE_DIR}/engine/src/Platform)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(test_device_model PRIVATE OKAY_TEST_EVDEV)
+endif()
+add_test(NAME device_model COMMAND test_device_model)
+# OkayInput stage 3 (docs/engine/input_plan.md section 13.2): controller capture and replay (.okaypadcap), a replay that
+# matches the live run frame for frame, and the remapping profiles (.okayremap) applied before Input. Fake pads only.
+add_executable(test_pad_capture test_pad_capture.cpp)
+target_link_libraries(test_pad_capture PRIVATE okay::engine)
+add_test(NAME pad_capture COMMAND test_pad_capture)
+add_executable(test_input_replay_determinism test_input_replay_determinism.cpp)
+target_link_libraries(test_input_replay_determinism PRIVATE okay::engine)
+add_test(NAME input_replay_determinism COMMAND test_input_replay_determinism)
+add_executable(test_pad_remap test_pad_remap.cpp)
+target_link_libraries(test_pad_remap PRIVATE okay::engine)
+add_test(NAME pad_remap COMMAND test_pad_remap)
+# The Controllers page (shared/ControllersPageUI.hpp) drawn headless with OkayUI over fake pads, worked with gamepad navigation.
+if(TARGET okay_ui_render)
+    add_executable(test_controllers_page_ui test_controllers_page_ui.cpp)
+    target_include_directories(test_controllers_page_ui BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/okayui/probe)
+    target_include_directories(test_controllers_page_ui PRIVATE ${CMAKE_SOURCE_DIR}/okayui/tests ${CMAKE_SOURCE_DIR}/shared)
+    target_link_libraries(test_controllers_page_ui PRIVATE okay_ui_render okay::engine)
+    add_test(NAME controllers_page_ui COMMAND test_controllers_page_ui)
+endif()
 
 # Pure tests for the Windows audio helpers (WASAPI formats, buffer maths, byte queue, pump decisions) and the
 # Win32 scan code table. They need no Windows, so they run everywhere the Windows code is checked from.

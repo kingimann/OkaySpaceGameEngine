@@ -1,0 +1,7 @@
+// A script that never stops: run it with a limit and it is stopped with a plain error instead of hanging.
+//   Tools\okayscript.exe --max-instructions 100000 examples\okayscript_bytecode\endless.okay
+//   Tools\okayscript.exe --max-memory 20M examples\okayscript_bytecode\endless.okay
+var stars = []
+while (true) {
+    stars.Add("star number " + stars.Count)
+}

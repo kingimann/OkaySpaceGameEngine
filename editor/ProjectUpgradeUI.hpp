@@ -56,6 +56,9 @@ void ProjectUpgradeDraw(okay::editor::EditorState& ed);
 bool ProjectUpgradeExitRequested();
 /// File > Project Upgrade...
 void ProjectUpgradeMenuItem(okay::editor::EditorState& ed);
+/// Help > Verify Files: start the launcher with --verify-files <this version>; it checks every file of this install (or of this editor
+/// version under Versions/) and offers to repair the bad ones (launcher/InstallVerify.cpp). "" = started, else why not, in plain words.
+std::string OpenLauncherVerifyFiles();
 /// After the main loop: start the editor of another version, or this one again, that the person asked for (once this process is gone).
 void ProjectUpgradeAtExit();
 

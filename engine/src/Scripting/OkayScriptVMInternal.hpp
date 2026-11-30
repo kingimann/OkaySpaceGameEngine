@@ -159,6 +159,7 @@
 #include "okay/Math/Easing.hpp"
 #include "okayscript/Lexer.hpp"      // Tok, Token, ScriptError, Lexer (the engine-independent OkayScript core)
 #include "okayscript/Parser.hpp"     // the OkayScript parser and syntax tree
+#include "okayscript/BytecodeFile.hpp"   // precompiled scripts (.okbc): LoadProgram reads source or bytecode
 #include "okayscript/Runtime.hpp"    // the interpreter core (a template over the value type)
 #include "okayscript/detail/Support.hpp"
 #include "okayscript/CoreBuiltins.hpp"    // the builtins the engine and the okayscript CLI share

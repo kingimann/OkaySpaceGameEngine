@@ -30,7 +30,23 @@ inline std::vector<uint8_t> read_file(const std::string& path, std::string* erro
         *error = "cannot open " + path;
         return {};
     }
-    return std::vector<uint8_t>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    // One read of the whole file (its size from the end position). A stream that cannot tell its size (a pipe) is read
+    // byte by byte as before. (OkayLink round 3: reading the libraries a byte at a time showed at the top of okay-link's
+    // profile.)
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    if (size < 0) {
+        in.clear();
+        in.seekg(0, std::ios::beg);
+        return std::vector<uint8_t>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    in.seekg(0, std::ios::beg);
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    if (size > 0 && !in.read(reinterpret_cast<char*>(bytes.data()), size)) {
+        *error = "cannot read " + path;
+        return {};
+    }
+    return bytes;
 }
 
 inline bool write_file(const std::string& path, const std::vector<uint8_t>& bytes, std::string* error) {

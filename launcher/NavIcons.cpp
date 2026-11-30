@@ -173,6 +173,13 @@ void DrawNavIcon(ImDrawList* dl, int id, ImVec2 c, ImU32 col) {
         d->AddBezierCubic(ImVec2(c.x - r * 0.2f, c.y - r * 0.5f), ImVec2(c.x + r * 0.2f, c.y - r * 0.5f),
                           ImVec2(c.x - r * 0.2f, c.y + r * 0.5f), ImVec2(c.x + r * 0.2f, c.y + r * 0.5f), col, t);
         break;
+    case kIcoGamepad:   // Controllers (Settings > Controllers, OkayInput stage 2): a pad outline, a d-pad cross and two buttons
+        d->AddRect(ImVec2(c.x - r, c.y - r * 0.55f), ImVec2(c.x + r, c.y + r * 0.55f), col, r * 0.5f, 0, t);
+        d->AddLine(ImVec2(c.x - r * 0.68f, c.y), ImVec2(c.x - r * 0.2f, c.y), col, t);
+        d->AddLine(ImVec2(c.x - r * 0.44f, c.y - r * 0.24f), ImVec2(c.x - r * 0.44f, c.y + r * 0.24f), col, t);
+        d->AddCircle(ImVec2(c.x + r * 0.32f, c.y + r * 0.12f), 1.1f, col, 8, t);
+        d->AddCircle(ImVec2(c.x + r * 0.58f, c.y - r * 0.14f), 1.1f, col, 8, t);
+        break;
     case kIcoSearch:    // Search: a magnifier
         d->AddCircle(ImVec2(c.x - 1.4f, c.y - 1.4f), 5.0f, col, 20, t);
         d->AddLine(ImVec2(c.x + 2.4f, c.y + 2.4f), ImVec2(c.x + 6.2f, c.y + 6.2f), col, t + 0.4f);

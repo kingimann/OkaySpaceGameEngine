@@ -2,7 +2,7 @@
 
 # Code index: engine-Input
 
-Back to the [code index](../code_index.md). 24 headers, 176 names.
+Back to the [code index](../code_index.md). 24 headers, 178 names.
 
 ## `engine/include/okay/Input/ActionEditor.hpp`
 
@@ -165,6 +165,8 @@ Back to the [code index](../code_index.md). 24 headers, 176 names.
 - `AppendExtendedKeys` function, line 88: Add every held extended key to 'down' (the vector given to Input::FeedKeys): F1-F12, Tab, the navigation block,
 - `InputMouseMask` function, line 120: The Input::FeedMouse button mask (bit 0 left, 1 right, 2 middle, 3 and 4 the side buttons) for a platform mouse
 - `InputMouseButton` function, line 130: The Input mouse button (0..4) of a platform MouseButton (an event's 'button'), or -1.
+- `FeedMouseWheelEvent` function, line 144: Feed one MouseWheel event to Input: both axes (the sideways wheel too), in the operating system's own scrolling
+- `GameViewButtons` function, line 155: The mouse buttons a game shown inside a bigger window gets (the editor's Game view), as Input::FeedMouse bits (0 left,
 
 ## `engine/include/okay/Input/PlayerInput.hpp`
 

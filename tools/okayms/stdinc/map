@@ -1,14 +1,15 @@
 // okay-ms own standard header: std::map and std::multimap, written from ISO/IEC 14882 [map] and [multimap]. Own minimal
 // version, the same ordering design as <set>: the entries are found by binary search in an array kept sorted by key, so
-// an insert or erase in the middle moves the array after it (linear time, where the standard says logarithmic). Round
-// 42: the array holds pointers to entries that each have their own allocation, so a reference or pointer to an entry
-// stays valid until that entry is erased ([associative.reqmts.general] 9; before, the entries themselves were in the
-// array and `V& a = m[k];` dangled after the next insert: Core/DataAsset.cpp's cache, tests/test_dataasset_file_appears).
-// Iterators (__okay_node_iter) point into the array, so they are still invalidated by an insert or erase. Differences
-// from the standard: the element is pair<K, V>, not pair<const K, V> (the key can be written through an iterator, which
-// the standard forbids); ordering is by the comparator C (std::less<K>, operator< on the key, unless another is given).
-// at() of a missing key throws out_of_range ([map.access]) in a file that uses exceptions; in a file that does not, it
-// returns a value-initialized V kept in a static of at() (Round 32). No allocator.
+// an insert or erase in the middle moves the array after it (linear time, where the standard says logarithmic). Each
+// entry has its own allocation (a node) and the array holds pointers to the nodes (Round 42), so a reference or pointer
+// to an entry stays valid until that entry is erased ([associative.reqmts.general] 9). Round 43: the nodes are also
+// linked in order in a ring with a head node (the end), and an iterator is a pointer to a node, so iterators too stay
+// valid across inserts and erases of other entries, as the standard says; they are bidirectional
+// ([associative.reqmts.general] 6). Differences from the standard: the element is pair<K, V>, not pair<const K, V>
+// (the key can be written through an iterator, which the standard forbids); ordering is by the comparator C
+// (std::less<K>, operator< on the key, unless another is given). at() of a missing key throws out_of_range
+// ([map.access]) in a file that uses exceptions; in a file that does not, it returns a value-initialized V kept in a
+// static of at() (Round 32). No allocator.
 #pragma once
 #include <cstddef>
 #include <initializer_list>
@@ -17,62 +18,8 @@
 #include <iterator>
 #include <stdexcept>
 #include <type_traits>
+#include <okay_nodes>
 namespace std {
-// The iterator of map, multimap and unordered_map (Round 42): a pointer into the container's array of entry pointers.
-// N is the entry type (pair<K, V>), P is N or const N (what * gives). A random-access iterator ([random.access.iterators]).
-template <typename N, typename P>
-class __okay_node_iter {
-public:
-    N* const* at__;
-    typedef N value_type;
-    typedef long long difference_type;
-    typedef P* pointer;
-    typedef P& reference;
-    typedef random_access_iterator_tag iterator_category;
-    __okay_node_iter() : at__(0) {}
-    explicit __okay_node_iter(N* const* at) : at__(at) {}
-    // An iterator converts to the const iterator ([container.reqmts] 5).
-    template <typename Q>
-    __okay_node_iter(const __okay_node_iter<N, Q>& o) : at__(o.at__) {}
-    P& operator*() const { return **at__; }
-    P* operator->() const { return *at__; }
-    P& operator[](long long n) const { return *at__[n]; }
-    __okay_node_iter& operator++() {
-        ++at__;
-        return *this;
-    }
-    __okay_node_iter operator++(int) {
-        __okay_node_iter old = *this;
-        ++at__;
-        return old;
-    }
-    __okay_node_iter& operator--() {
-        --at__;
-        return *this;
-    }
-    __okay_node_iter operator--(int) {
-        __okay_node_iter old = *this;
-        --at__;
-        return old;
-    }
-    __okay_node_iter& operator+=(long long n) {
-        at__ += n;
-        return *this;
-    }
-    __okay_node_iter& operator-=(long long n) {
-        at__ -= n;
-        return *this;
-    }
-    __okay_node_iter operator+(long long n) const { return __okay_node_iter(at__ + n); }
-    __okay_node_iter operator-(long long n) const { return __okay_node_iter(at__ - n); }
-    long long operator-(const __okay_node_iter& o) const { return (long long)(at__ - o.at__); }
-    bool operator==(const __okay_node_iter& o) const { return at__ == o.at__; }
-    bool operator!=(const __okay_node_iter& o) const { return at__ != o.at__; }
-    bool operator<(const __okay_node_iter& o) const { return at__ < o.at__; }
-    bool operator>(const __okay_node_iter& o) const { return at__ > o.at__; }
-    bool operator<=(const __okay_node_iter& o) const { return at__ <= o.at__; }
-    bool operator>=(const __okay_node_iter& o) const { return at__ >= o.at__; }
-};
 // The node handle of map::extract ([container.node]; Round 33, Localization.cpp's rename): own simplification, it holds a
 // copy of the entry; empty() when nothing was extracted.
 template <typename K, typename V>
@@ -85,59 +32,9 @@ struct __okay_map_node {
     K& key() { return entry__.first; }
     V& mapped() { return entry__.second; }
 };
-// The array of entry pointers shared by map and multimap: each entry is made with new and destroyed with delete, a copy
-// copies the entries, a move takes the array.
-template <typename K, typename V>
-class __okay_entry_array {
-public:
-    vector<pair<K, V>*> items_;
-    __okay_entry_array() {}
-    __okay_entry_array(const __okay_entry_array& o) {
-        items_.reserve(o.items_.size());
-        for (size_t i = 0; i < o.items_.size(); ++i) items_.push_back(new pair<K, V>(*o.items_[i]));
-    }
-    __okay_entry_array(__okay_entry_array&& o) : items_(std::move(o.items_)) {}
-    __okay_entry_array& operator=(const __okay_entry_array& o) {
-        if (this == &o) return *this;
-        free_all();
-        items_.reserve(o.items_.size());
-        for (size_t i = 0; i < o.items_.size(); ++i) items_.push_back(new pair<K, V>(*o.items_[i]));
-        return *this;
-    }
-    __okay_entry_array& operator=(__okay_entry_array&& o) {
-        if (this == &o) return *this;
-        free_all();
-        items_.swap(o.items_);
-        return *this;
-    }
-    ~__okay_entry_array() { free_all(); }
-    void free_all() {
-        for (size_t i = 0; i < items_.size(); ++i) {
-            pair<K, V>* e = items_[i];
-            delete e;
-        }
-        items_.clear();
-    }
-    pair<K, V>& at(size_t i) { return *items_[i]; }
-    const pair<K, V>& at(size_t i) const { return *items_[i]; }
-    size_t size() const { return items_.size(); }
-    void insert_at(size_t i, const pair<K, V>& entry) { items_.insert(items_.begin() + i, new pair<K, V>(entry)); }
-    void erase_at(size_t i) {
-        pair<K, V>* e = items_[i];
-        delete e;
-        items_.erase(items_.begin() + i);
-    }
-    pair<K, V>* const* base() const { return items_.data(); }
-    bool same(const __okay_entry_array& o) const {
-        if (items_.size() != o.items_.size()) return false;
-        for (size_t i = 0; i < items_.size(); ++i)
-            if (!(*items_[i] == *o.items_[i])) return false;
-        return true;
-    }
-};
 template <typename K, typename V, typename C = less<K> >
 class map {
-    __okay_entry_array<K, V> items_;
+    __okay_node_list<pair<K, V> > items_;
     C cmp_;
 
     // The index of the first entry whose key is not less than key.
@@ -174,10 +71,10 @@ public:
     }
     size_t size() const { return items_.size(); }
     bool empty() const { return items_.size() == 0; }
-    iterator begin() { return iterator(items_.base()); }
-    const_iterator begin() const { return const_iterator(items_.base()); }
-    iterator end() { return iterator(items_.base() + items_.size()); }
-    const_iterator end() const { return const_iterator(items_.base() + items_.size()); }
+    iterator begin() { return iterator(items_.first()); }
+    const_iterator begin() const { return const_iterator(items_.first()); }
+    iterator end() { return iterator(items_.end()); }
+    const_iterator end() const { return const_iterator(items_.end()); }
     const_iterator cbegin() const { return begin(); }
     const_iterator cend() const { return end(); }
     reverse_iterator rbegin() { return reverse_iterator(end()); }
@@ -186,16 +83,16 @@ public:
     const_reverse_iterator rend() const { return const_reverse_iterator(begin()); }
     void clear() { items_.free_all(); }
     // Exchanges the contents with another map ([map.overview], [container.reqmts]).
-    void swap(map& other) { items_.items_.swap(other.items_.items_); }
+    void swap(map& other) { items_.swap(other.items_); }
     size_t count(const K& key) const { return found_at(lower(key), key) ? 1 : 0; }
     bool contains(const K& key) const { return found_at(lower(key), key); }
     iterator find(const K& key) {
         const size_t at = lower(key);
-        return found_at(at, key) ? begin() + (long long)at : end();
+        return found_at(at, key) ? iter__(at) : end();
     }
     const_iterator find(const K& key) const {
         const size_t at = lower(key);
-        return found_at(at, key) ? begin() + (long long)at : end();
+        return found_at(at, key) ? iter__(at) : end();
     }
     // The entry of key, made with a value-initialized V when there is none ([map.access]).
     V& operator[](const K& key) {
@@ -222,36 +119,44 @@ public:
     // The position of the entry and whether it was new; an existing entry is left as it is.
     pair<iterator, bool> insert(const pair<K, V>& entry) {
         const size_t at = lower(entry.first);
-        if (found_at(at, entry.first)) return pair<iterator, bool>(begin() + (long long)at, false);
+        if (found_at(at, entry.first)) return pair<iterator, bool>(iter__(at), false);
         items_.insert_at(at, entry);
-        return pair<iterator, bool>(begin() + (long long)at, true);
+        return pair<iterator, bool>(iter__(at), true);
     }
     pair<iterator, bool> emplace(const K& key, const V& value) { return insert(pair<K, V>(key, value)); }
     pair<iterator, bool> insert_or_assign(const K& key, const V& value) {
         const size_t at = lower(key);
         if (found_at(at, key)) {
             items_.at(at).second = value;
-            return pair<iterator, bool>(begin() + (long long)at, false);
+            return pair<iterator, bool>(iter__(at), false);
         }
         items_.insert_at(at, pair<K, V>(key, value));
-        return pair<iterator, bool>(begin() + (long long)at, true);
+        return pair<iterator, bool>(iter__(at), true);
     }
+    // Only the erased entries' iterators become invalid ([associative.reqmts.general] 9); the result is the next one.
+    iterator erase(const_iterator pos) {
+        __okay_link* next = pos.at__->next__;
+        items_.erase_at(items_.index_of(pos.at__));
+        return iterator(next);
+    }
+    iterator erase(const_iterator first, const_iterator last) {
+        __okay_link* p = first.at__;
+        while (p != last.at__) {
+            __okay_link* next = p->next__;
+            items_.erase_at(items_.index_of(p));
+            p = next;
+        }
+        return iterator(p);
+    }
+    // The position of the i-th entry, or the end (Round 43).
+    iterator iter__(size_t i) { return iterator(items_.pos(i)); }
+    const_iterator iter__(size_t i) const { return const_iterator(items_.pos(i)); }
+    // After erase(const_iterator), so that a braced key (`m.erase({a, b})`) goes here (see <set>).
     size_t erase(const K& key) {
         const size_t at = lower(key);
         if (!found_at(at, key)) return 0;
         items_.erase_at(at);
         return 1;
-    }
-    iterator erase(const_iterator pos) {
-        const size_t at = (size_t)(pos.at__ - items_.base());
-        items_.erase_at(at);
-        return begin() + (long long)at;
-    }
-    iterator erase(const_iterator first, const_iterator last) {
-        const size_t from = (size_t)(first.at__ - items_.base());
-        const size_t n = (size_t)(last.at__ - first.at__);
-        for (size_t i = 0; i < n; ++i) items_.erase_at(from);
-        return begin() + (long long)from;
     }
     typedef __okay_map_node<K, V> node_type;
     // extract(key) and insert(node) ([map.modifiers]): the entry taken out, and put back (under a key that may have been
@@ -269,17 +174,17 @@ public:
         if (n.has__) insert(n.entry__);
         n.has__ = false;
     }
-    iterator lower_bound(const K& key) { return begin() + (long long)lower(key); }
-    const_iterator lower_bound(const K& key) const { return begin() + (long long)lower(key); }
+    iterator lower_bound(const K& key) { return iter__(lower(key)); }
+    const_iterator lower_bound(const K& key) const { return iter__(lower(key)); }
     iterator upper_bound(const K& key) {
         size_t at = lower(key);
         if (found_at(at, key)) ++at;
-        return begin() + (long long)at;
+        return iter__(at);
     }
     const_iterator upper_bound(const K& key) const {
         size_t at = lower(key);
         if (found_at(at, key)) ++at;
-        return begin() + (long long)at;
+        return iter__(at);
     }
     // [container.reqmts] == and != (Round 31): equal entries in the same order.
     bool operator==(const map& o) const { return items_.same(o.items_); }
@@ -290,7 +195,7 @@ public:
 // keys keep the order they were inserted in ([associative.reqmts] 9).
 template <typename K, typename V, typename C = less<K> >
 class multimap {
-    __okay_entry_array<K, V> items_;
+    __okay_node_list<pair<K, V> > items_;
     C cmp_;
 
     size_t lower(const K& key) const {
@@ -325,45 +230,53 @@ public:
     multimap() {}
     size_t size() const { return items_.size(); }
     bool empty() const { return items_.size() == 0; }
-    iterator begin() { return iterator(items_.base()); }
-    const_iterator begin() const { return const_iterator(items_.base()); }
-    iterator end() { return iterator(items_.base() + items_.size()); }
-    const_iterator end() const { return const_iterator(items_.base() + items_.size()); }
+    iterator begin() { return iterator(items_.first()); }
+    const_iterator begin() const { return const_iterator(items_.first()); }
+    iterator end() { return iterator(items_.end()); }
+    const_iterator end() const { return const_iterator(items_.end()); }
     void clear() { items_.free_all(); }
     iterator insert(const pair<K, V>& entry) {
         const size_t at = upper(entry.first);
         items_.insert_at(at, entry);
-        return begin() + (long long)at;
+        return iter__(at);
     }
     iterator emplace(const K& key, const V& value) { return insert(pair<K, V>(key, value)); }
     size_t count(const K& key) const { return upper(key) - lower(key); }
     iterator find(const K& key) {
         const size_t at = lower(key);
-        return at < upper(key) ? begin() + (long long)at : end();
+        return at < upper(key) ? iter__(at) : end();
     }
     const_iterator find(const K& key) const {
         const size_t at = lower(key);
-        return at < upper(key) ? begin() + (long long)at : end();
+        return at < upper(key) ? iter__(at) : end();
     }
-    iterator lower_bound(const K& key) { return begin() + (long long)lower(key); }
-    iterator upper_bound(const K& key) { return begin() + (long long)upper(key); }
+    iterator lower_bound(const K& key) { return iter__(lower(key)); }
+    iterator upper_bound(const K& key) { return iter__(upper(key)); }
     pair<iterator, iterator> equal_range(const K& key) {
-        return pair<iterator, iterator>(begin() + (long long)lower(key), begin() + (long long)upper(key));
+        return pair<iterator, iterator>(iter__(lower(key)), iter__(upper(key)));
     }
     pair<const_iterator, const_iterator> equal_range(const K& key) const {
-        return pair<const_iterator, const_iterator>(begin() + (long long)lower(key), begin() + (long long)upper(key));
+        return pair<const_iterator, const_iterator>(iter__(lower(key)), iter__(upper(key)));
     }
+    // Only the erased entries' iterators become invalid ([associative.reqmts.general] 9); the result is the next one.
     iterator erase(const_iterator pos) {
-        const size_t at = (size_t)(pos.at__ - items_.base());
-        items_.erase_at(at);
-        return begin() + (long long)at;
+        __okay_link* next = pos.at__->next__;
+        items_.erase_at(items_.index_of(pos.at__));
+        return iterator(next);
     }
     iterator erase(const_iterator first, const_iterator last) {
-        const size_t from = (size_t)(first.at__ - items_.base());
-        const size_t n = (size_t)(last.at__ - first.at__);
-        for (size_t i = 0; i < n; ++i) items_.erase_at(from);
-        return begin() + (long long)from;
+        __okay_link* p = first.at__;
+        while (p != last.at__) {
+            __okay_link* next = p->next__;
+            items_.erase_at(items_.index_of(p));
+            p = next;
+        }
+        return iterator(p);
     }
+    // The position of the i-th entry, or the end (Round 43).
+    iterator iter__(size_t i) { return iterator(items_.pos(i)); }
+    const_iterator iter__(size_t i) const { return const_iterator(items_.pos(i)); }
+    // After erase(const_iterator), so that a braced key (`m.erase({a, b})`) goes here (see <set>).
     size_t erase(const K& key) {
         const size_t from = lower(key);
         const size_t n = upper(key) - from;

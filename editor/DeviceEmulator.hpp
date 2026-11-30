@@ -105,6 +105,9 @@ void DevEmuSimulatorSidePanel(bool playing);
 void DevEmuMarkSimulatorDrawn();
 /// The app screens over the game (home, lock, call) and the volume pop-up, with their clicks. After DevEmuDrawOverlay.
 void DevEmuDrawAppLayer(ImDrawList* dl, bool hovered);
+/// Dev screenshot hook (call once a frame): OKAY_UI_SIM="device=iphone-17-pro;turn=landscape_left;prompt=camera;usage=To scan
+/// cards" opens View > Simulator with that device, turns it, and shows the permission dialog a game's request would show.
+void DevEmuDevHook();
 /// A screenshot asked for: its file and the device screen's rectangle in the main window's pixels. False: none due.
 bool DevEmuTakeShot(std::string& path, int& x, int& y, int& w, int& h);
 

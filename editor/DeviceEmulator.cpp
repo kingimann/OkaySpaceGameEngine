@@ -31,6 +31,7 @@
 #include "okay/Scene/SceneDeviceEvents.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -950,6 +951,39 @@ float MonitorPpi() {
 
 // ---- the device and its settings ----
 bool DevEmuActive() { return Device() != nullptr; }
+
+void DevEmuDevHook() {
+    const char* spec = std::getenv("OKAY_UI_SIM");
+    if (!spec) return;
+    static int frame = 0;
+    if (frame > 200) return;
+    ++frame;
+    auto value = [&](const char* key) {
+        const std::string s = spec, k = std::string(key) + "=";
+        std::size_t at = s.find(k);
+        if (at == std::string::npos) return std::string();
+        at += k.size();
+        const std::size_t end = s.find(';', at);
+        return s.substr(at, end == std::string::npos ? std::string::npos : end - at);
+    };
+    if (frame == 30) {
+        s_simShown = true;
+        const std::string dev = value("device");
+        PickDevice(dev.empty() ? std::string("iphone-17-pro") : dev);
+        s_set.sidePanel = true;
+    }
+    if (frame == 60) {
+        mo::Orientation o;
+        if (mo::ParseOrientation(value("turn"), o)) { s_projMobile.orientations = mo::kOrientAll; Turn((dm::Orientation)(int)o); }
+    }
+    if (frame == 80) {
+        mo::Permission p;
+        if (mo::ParsePermission(value("prompt"), p)) {
+            mo::SetRationaleText(p, value("usage"));
+            Sim().RequestPermission(p);
+        }
+    }
+}
 int DevEmuGeneration() { return s_generation; }
 const dm::DeviceSpec* DevEmuDevice() { return Device(); }
 dm::Orientation DevEmuOrientation() { return s_set.orientation; }

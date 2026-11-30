@@ -13509,6 +13509,7 @@ void DrawProjectSettings(EditorState& ed) {
             static std::string modulesNote;
             if (okaymod::DrawModulesSettings(g_project.modules, ed.scene(), modulesNote)) SaveProjectSettings();
         }
+        if (const char* pv = std::getenv("OKAY_UI_PROJECT"); pv && std::string(pv) == "mobile") ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // dev screenshot hook
         if (ImGui::CollapsingHeader("Mobile")) {   // Android and iOS: orientation, battery, tiers, ids, permissions, signing (okay/Platform/MobileSettings.hpp)
             if (oked::DrawMobileProjectSettings(g_project.mobile)) SaveProjectSettings();
         }
@@ -45632,6 +45633,7 @@ int main(int argc, char** argv) {
             }
             NavigationDevHooks(ed);   // OKAY_UI_NAV / NAVBAKE / NAVAGENT / NAVSEND / NAVDEST
             InspectAllDevHook(ed);    // OKAY_UI_INSPECTALL
+            DevEmuDevHook();          // OKAY_UI_SIM: the Simulator with a device, turned, a permission dialog
             if (std::getenv("OKAY_UI_TIMERS")) {
                 g_showTimers = true;
                 if (s_focusFrames == 40) {

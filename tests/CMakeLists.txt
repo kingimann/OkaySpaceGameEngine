@@ -5971,3 +5971,9 @@ if(TARGET okay::engine AND NOT WIN32)
     add_test(NAME download_queue COMMAND test_download_queue)
     set_tests_properties(download_queue PROPERTIES TIMEOUT 60)
 endif()
+
+# The script debugger shared by every language (breakpoints, stepping by call depth, watches, error stops, the visual-script
+# bridge) and script hot reload on a real OkayScript component (values kept, a broken save keeps the old version, the file watch).
+add_executable(test_script_debug_reload test_script_debug_reload.cpp)
+target_link_libraries(test_script_debug_reload PRIVATE okay::engine)
+add_test(NAME script_debug_reload COMMAND test_script_debug_reload)

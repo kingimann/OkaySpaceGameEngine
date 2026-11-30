@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A fake of the part of the Supabase Storage API that the publish scripts use, for tests. Loopback only; nothing leaves this machine.
 
-  fake_storage.py --root DIR --log FILE --key KEY --port-file FILE
+  fake_storage.py --root DIR --log FILE --key KEY --port-file FILE [--control FILE]
 
 Objects are plain files under DIR/<bucket>/<path>, so a test seeds the "bucket" and looks at the result with ordinary file tools, and can empty
 or refill it between cases while the server keeps running (it keeps no state of its own). Every request is appended to --log as one line,
@@ -13,6 +13,11 @@ or refill it between cases while the server keeps running (it keeps no state of 
   POST   /storage/v1/object/list/<bucket>               {"prefix": "...", "limit": N} -> the names directly under the prefix (folders have "id": null)
   DELETE /storage/v1/object/<bucket>                    {"prefixes": ["a/b", ...]}
   POST   /storage/v1/bucket                             logged and answered 200 (a test asserts the dev publisher never calls it)
+  PUT    /storage/v1/bucket/<bucket>                    "update bucket": logged and answered 200, or the control file's "bucket_update_status"
+
+--control names an optional JSON file, read on every request (so a test can change it while the server runs; missing = no settings):
+  {"max_upload_bytes": N}        an upload bigger than N bytes is refused with 413 "Payload too large", as the real service does over its limit
+  {"bucket_update_status": 500}  the answer to PUT /storage/v1/bucket/<bucket>
 """
 import argparse
 import http.server
@@ -64,6 +69,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _split(self):
         return urllib.parse.unquote(self.path.split("?")[0]).split("/")   # (percent-decoded like the real service) ['', 'storage', 'v1', 'object', ...]
 
+    def _control(self):
+        try:
+            with open(self.server.control, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError, TypeError):
+            return {}
+
     def _not_found(self):
         self._send(400, {"statusCode": "404", "error": "not_found", "message": "Object not found"})
 
@@ -111,10 +123,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(400, {"error": "bad path"})
             if os.path.exists(path) and (self.headers.get("x-upsert") or "").lower() != "true":
                 return self._send(409, {"statusCode": "409", "error": "Duplicate", "message": "The resource already exists"})
+            limit = self._control().get("max_upload_bytes")
+            if isinstance(limit, int) and len(body) > limit:
+                return self._send(413, {"statusCode": "413", "error": "Payload too large", "message": "The object exceeded the maximum allowed size"})
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "wb") as f:
                 f.write(body)
             return self._send(200, {"Key": "/".join(p[4:])})
+        self._send(404, {"error": "no such endpoint"})
+
+    def do_PUT(self):
+        p = self._split()
+        self._body()
+        if not self._authorized():
+            return self._send(401, {"statusCode": "401", "error": "Unauthorized"})
+        if p[:4] == ["", "storage", "v1", "bucket"] and len(p) == 5:
+            status = self._control().get("bucket_update_status", 200)
+            return self._send(status if isinstance(status, int) else 200, {"message": "Successfully updated"})
         self._send(404, {"error": "no such endpoint"})
 
     def do_DELETE(self):
@@ -148,10 +173,12 @@ def main(argv):
     ap.add_argument("--log", required=True)
     ap.add_argument("--key", required=True)
     ap.add_argument("--port-file", required=True)
+    ap.add_argument("--control", default="")
     a = ap.parse_args(argv)
     os.makedirs(a.root, exist_ok=True)
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     srv.root, srv.log, srv.key, srv.lock = os.path.abspath(a.root), a.log, a.key, threading.Lock()
+    srv.control = a.control
     tmp = a.port_file + ".tmp"
     with open(tmp, "w") as f:
         f.write(str(srv.server_address[1]))

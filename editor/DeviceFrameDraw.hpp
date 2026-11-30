@@ -29,8 +29,10 @@ struct Look {
 
 /// The body's colour (the screen corners and the notch are painted in it).
 ImU32 BodyColour(const dm::DeviceSpec& d);
-/// The bezel widths around the screen (view units) for a screen whose short side is `shortSide`.
-void Bezels(const dm::DeviceSpec& d, dm::Orientation o, float shortSide, float& left, float& top, float& right, float& bottom);
+/// The bezel widths around the screen (view units) for a screen whose short side is `shortSide`. `cornerRadius` (view
+/// units): the bezel is at least wide enough that the screen's square corners stay inside the rounded body.
+void Bezels(const dm::DeviceSpec& d, dm::Orientation o, float shortSide, float& left, float& top, float& right, float& bottom,
+            float cornerRadius = 0.0f);
 /// Text centred on a point, at a pixel size.
 void CentredText(ImDrawList* dl, float size, ImVec2 centre, ImU32 colour, const char* text);
 

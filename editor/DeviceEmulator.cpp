@@ -446,14 +446,12 @@ bool SectionMotion() {
     bool ch = false;
     if (TiltPad()) ch = true;
     ImGui::SameLine();
-    ImGui::BeginGroup();
-    ImGui::SetNextItemWidth(130);
-    ch |= ImGui::SliderFloat("Roll##tilt", &s_set.tiltRoll, -180.0f, 180.0f, "%.0f deg");
-    ImGui::SetNextItemWidth(130);
-    ch |= ImGui::SliderFloat("Tip back##tilt", &s_set.tiltPitch, -90.0f, 90.0f, "%.0f deg");
     if (ImGui::Button("Shake")) s_motion.Shake(Now());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shake the device for a moment: the accelerometer swings side to side (up to 2 g).");
-    ImGui::EndGroup();
+    ImGui::SetNextItemWidth(200);
+    ch |= ImGui::SliderFloat("Roll##tilt", &s_set.tiltRoll, -180.0f, 180.0f, "%.0f deg");
+    ImGui::SetNextItemWidth(200);
+    ch |= ImGui::SliderFloat("Tip back##tilt", &s_set.tiltPitch, -90.0f, 90.0f, "%.0f deg");
     for (int i = 0; i < dm::kTiltPresetCount; ++i) {
         if (i % 3) ImGui::SameLine();
         if (ImGui::SmallButton(dm::TiltPresetName((dm::TiltPreset)i))) { dm::TiltPresetAngles((dm::TiltPreset)i, s_set.tiltPitch, s_set.tiltRoll); ch = true; }
@@ -479,7 +477,7 @@ bool SectionLocation() {
         if (ImGui::SmallButton(presets[i].name)) { s_set.latitude = presets[i].latitude; s_set.longitude = presets[i].longitude; ch = true; }
     }
     ImGui::EndDisabled();
-    ImGui::TextDisabled("Scripts: Location.latitude / longitude / enabled");
+    ImGui::TextDisabled("Scripts: Location.latitude,\nLocation.longitude, Location.enabled");
     return ch;
 }
 
@@ -511,13 +509,13 @@ bool SectionNetwork() {
     bool ch = false;
     int net = (int)s_set.network;
     ImGui::SetNextItemWidth(200);
-    if (ImGui::Combo("Network", &net, "Online (no change)\0Slow 3G\0Offline\0LTE\0WiFi\0")) { s_set.network = (dm::Network)net; ch = true; }
+    if (ImGui::Combo("Connection##devnet", &net, "Online (no change)\0Slow 3G\0Offline\0LTE\0WiFi\0")) { s_set.network = (dm::Network)net; ch = true; }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Through the network simulator (View > Panels > Net): its delay and lost packets for the game's\nmultiplayer traffic, and Device.networkReachability for scripts. Web requests are not slowed.");
     const dm::NetValues v = dm::NetworkValues(s_set.network);
     if (v.enabled && s_set.network != dm::Network::Offline) {
         const double t = dm::TransferSeconds(s_set.network, 1024.0 * 1024.0);
-        ImGui::TextDisabled("%.0f ms delay, %.1f%% lost; 1 MB would take about %.1f s", v.latencyMs, v.loss * 100.0f, t);
-    } else if (s_set.network == dm::Network::Offline) ImGui::TextDisabled("Every packet is dropped; reachability \"none\"");
+        ImGui::TextDisabled("%.0f ms delay, %.1f%% lost\n1 MB takes about %.1f s", v.latencyMs, v.loss * 100.0f, t);
+    } else if (s_set.network == dm::Network::Offline) ImGui::TextDisabled("Every packet is dropped;\nreachability \"none\"");
     return ch;
 }
 
@@ -530,8 +528,8 @@ void SectionInterruptions(bool playing) {
     if (ImGui::Button(st == dm::AppState::InCall ? "End the call" : "Incoming call")) { if (st == dm::AppState::InCall) EndCall(); else StartCall(); }
     ImGui::SameLine();
     if (ImGui::Button("Low-memory warning")) LowMemory();
-    ImGui::TextDisabled(playing ? "Scripts get on_application_pause(paused), on_low_memory(),\non_device_button(name); the game pauses while away."
-                                : "Press Play: the events go to the game's scripts while it plays.");
+    ImGui::TextWrapped("%s", playing ? "Scripts get on_application_pause(paused), on_low_memory() and on_device_button(name); the game pauses while away."
+                                     : "Press Play: the events go to the game's scripts while it plays.");
 }
 
 bool SectionPerformance(const dm::DeviceSpec& d) {
@@ -551,12 +549,12 @@ bool SectionPerformance(const dm::DeviceSpec& d) {
         ImGui::SetTooltip("Pads every frame while playing (x%.1f for a %s device). A rough stand-in for a slower\nphone, not its real speed: your PC's CPU and GPU are not the phone's.", dm::ThrottleFactor(d.tier), dm::TierName(d.tier));
     const int budget = dm::MemoryBudgetMB(d);
     if (s_memNowMB > 0.0) {
-        ImGui::TextDisabled("Memory: about %d MB for one app on this device (half its memory)", budget);
+        ImGui::TextDisabled("Memory: about %d MB for one app\n(half of this device's memory)", budget);
         if (s_memPlayStartMB >= 0.0) {
             const double grew = std::max(0.0, s_memNowMB - s_memPlayStartMB);
             ImGui::ProgressBar(std::min(1.0f, (float)(grew / budget)), ImVec2(200, 0));
-            ImGui::TextDisabled("The game added %.0f MB since Play (the editor's own %.0f MB not counted)", grew, s_memPlayStartMB);
-        } else ImGui::TextDisabled("Editor process now %.0f MB; press Play to measure the game", s_memNowMB);
+            ImGui::TextDisabled("The game added %.0f MB since Play\n(the editor's own %.0f MB not counted)", grew, s_memPlayStartMB);
+        } else ImGui::TextDisabled("Editor now %.0f MB;\npress Play to measure the game", s_memNowMB);
     }
     return ch;
 }
@@ -898,7 +896,9 @@ bool DevEmuBeginExtra(int i, ImVec2 origin, ImVec2 avail, ImVec2& pos, ImVec2& s
 void DevEmuEndExtra(ImDrawList* dl) {
     if (s_draw.dev && dl) {   // its name under the screen
         const dm::Box& s = s_draw.place.screen;
-        df::CentredText(dl, ImGui::GetFontSize() * 0.9f, ImVec2(s.x + s.w * 0.5f, s.Bottom() + ImGui::GetFontSize() * 1.6f), Col(170, 176, 190), s_draw.dev->name.c_str());
+        float bl, bt, br, bb;   // below the body (a home-button phone has a tall chin)
+        df::Bezels(*s_draw.dev, s_draw.o, std::min(s.w, s.h), bl, bt, br, bb, dm::CornerPx(*s_draw.dev) * s_draw.place.scale);
+        df::CentredText(dl, ImGui::GetFontSize() * 0.9f, ImVec2(s.x + s.w * 0.5f, s.Bottom() + bb + ImGui::GetFontSize() * 0.9f), Col(170, 176, 190), s_draw.dev->name.c_str());
     }
     okay::UISafeInsets() = s_mainInsets;
     okay::UICanvas::Set(s_mainCanvasW, s_mainCanvasH);

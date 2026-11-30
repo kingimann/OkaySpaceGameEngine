@@ -45,8 +45,10 @@ float TextWidth(float size, const char* text) { return ImGui::GetFont()->CalcTex
 
 ImU32 BodyColour(const dm::DeviceSpec& d) { return d.platform == dm::Platform::Ios ? Col(52, 52, 56) : Col(26, 27, 31); }
 
-void Bezels(const dm::DeviceSpec& d, dm::Orientation o, float shortSide, float& l, float& t, float& r, float& b) {
-    const float bezel = std::max(6.0f, shortSide * (d.form == dm::Form::Tablet ? 0.045f : 0.035f));
+void Bezels(const dm::DeviceSpec& d, dm::Orientation o, float shortSide, float& l, float& t, float& r, float& b, float cornerRadius) {
+    // The body's corner shares the screen corner's centre with a radius one bezel larger; the screen's square corner is
+    // cornerRadius * (sqrt 2 - 1) out from the arc, so a bezel at least that wide keeps it inside the body.
+    const float bezel = std::max({6.0f, shortSide * (d.form == dm::Form::Tablet ? 0.045f : 0.035f), cornerRadius * 0.415f + 1.0f});
     l = t = r = b = bezel;
     if (d.cutout == dm::Cutout::HomeButton) {
         const float big = shortSide * (d.form == dm::Form::Tablet ? 0.09f : 0.20f);
@@ -60,11 +62,21 @@ void CentredText(ImDrawList* dl, float size, ImVec2 centre, ImU32 c, const char*
     dl->AddText(f, size, ImVec2(centre.x - ts.x * 0.5f, centre.y - ts.y * 0.5f), c, text);
 }
 
+namespace {
+// Centred text made smaller to fit `maxWidth`; not drawn when it would be too small to read.
+void FitText(ImDrawList* dl, float size, float maxWidth, ImVec2 centre, ImU32 c, const char* text) {
+    const float w = TextWidth(size, text);
+    if (w > maxWidth && w > 0.0f) size *= maxWidth / w;
+    if (size < 7.0f || TextWidth(size, text) > maxWidth * 1.05f) return;
+    CentredText(dl, size, centre, c, text);
+}
+}  // namespace
+
 void DrawBody(ImDrawList* dl, const dm::DeviceSpec& d, dm::Orientation o, const dm::Placement& p) {
     const ImVec2 sp(p.screen.x, p.screen.y), se(p.screen.Right(), p.screen.Bottom());
     const float shortSide = std::min(se.x - sp.x, se.y - sp.y);
     float bl, bt, br, bb;
-    Bezels(d, o, shortSide, bl, bt, br, bb);
+    Bezels(d, o, shortSide, bl, bt, br, bb, dm::CornerPx(d) * p.scale);
     const ImVec2 b0(sp.x - bl, sp.y - bt), b1(se.x + br, se.y + bb);
     const float bodyR = dm::CornerPx(d) * p.scale + std::min(bl, bt);
     const bool ios = d.platform == dm::Platform::Ios;
@@ -228,9 +240,22 @@ void DrawOverlay(ImDrawList* dl, const dm::DeviceSpec& d, dm::Orientation o, con
     // The rounded screen corners: a thick rounded outline in the body's colour over the square corners.
     const ImU32 body = BodyColour(d);
     const float rad = dm::CornerPx(d) * sc;
-    if (rad > 1.0f) {
-        const float t = rad * 0.75f + 2.0f;
-        dl->AddRect(ImVec2(sp.x - t * 0.5f, sp.y - t * 0.5f), ImVec2(se.x + t * 0.5f, se.y + t * 0.5f), body, rad + t * 0.5f, 0, t);
+    if (rad > 1.0f) {   // each corner: the square corner and the quarter circle as one shape, so the straight edges stay uncovered
+        const float r = std::min(rad, std::min(se.x - sp.x, se.y - sp.y) * 0.5f);
+        const ImVec2 corners[4] = {sp, ImVec2(se.x, sp.y), se, ImVec2(sp.x, se.y)};
+        const ImVec2 centres[4] = {ImVec2(sp.x + r, sp.y + r), ImVec2(se.x - r, sp.y + r), ImVec2(se.x - r, se.y - r), ImVec2(sp.x + r, se.y - r)};
+        const float kPi = 3.14159265f;
+        const float start[4] = {kPi, 1.5f * kPi, 0.0f, 0.5f * kPi};
+        constexpr int n = 12;
+        for (int k = 0; k < 4; ++k) {
+            ImVec2 pts[n + 2];
+            pts[0] = corners[k];
+            for (int i = 0; i <= n; ++i) {
+                const float a = start[k] + 0.5f * kPi * (float)i / (float)n;
+                pts[i + 1] = ImVec2(centres[k].x + std::cos(a) * r, centres[k].y + std::sin(a) * r);
+            }
+            dl->AddConcavePolyFilled(pts, n + 2, body);
+        }
     }
     // The camera cut-out.
     const dm::CutoutShape c = dm::CutoutPx(d, o);
@@ -265,14 +290,16 @@ void CallButtons(const dm::Placement& p, ImVec2& decline, ImVec2& accept, float&
 void DrawAppScreen(ImDrawList* dl, const dm::DeviceSpec& d, const dm::Placement& p, dm::AppState st, const Look& look) {
     if (st == dm::AppState::Running) return;
     const dm::Box& s = p.screen;
-    const ImVec2 s0(s.x, s.y), s1(s.Right(), s.Bottom());
+    dl->PushClipRect(ImVec2(std::floor(s.x), std::floor(s.y)), ImVec2(std::ceil(s.Right()) + 1.0f, std::ceil(s.Bottom()) + 1.0f), true);
+    const ImVec2 s0(std::floor(s.x), std::floor(s.y)), s1(std::ceil(s.Right()) + 1.0f, std::ceil(s.Bottom()) + 1.0f);   // cover the game's edge pixels too
+    struct PopClip { ImDrawList* d; ~PopClip() { d->PopClipRect(); } } popClip{dl};
     const float u = std::min(s.w, s.h);
     char clock[16];
     std::snprintf(clock, sizeof clock, "%d:%02d", look.hour, look.minute);
     if (st == dm::AppState::Locked) {   // the screen is off: black, with the time faintly (an always-on display)
         dl->AddRectFilled(s0, s1, Col(0, 0, 0));
-        CentredText(dl, std::max(10.0f, u * 0.16f), ImVec2(s.x + s.w * 0.5f, s.y + s.h * 0.22f), Col(120, 124, 136), clock);
-        CentredText(dl, std::max(8.0f, u * 0.045f), ImVec2(s.x + s.w * 0.5f, s.y + s.h * 0.90f), Col(90, 94, 104), "Locked - press Lock to wake");
+        FitText(dl, std::max(10.0f, u * 0.16f), s.w * 0.9f, ImVec2(s.x + s.w * 0.5f, s.y + s.h * 0.22f), Col(120, 124, 136), clock);
+        FitText(dl, std::max(8.0f, u * 0.045f), s.w * 0.9f, ImVec2(s.x + s.w * 0.5f, s.y + s.h * 0.90f), Col(90, 94, 104), "Press Lock to wake");
         return;
     }
     if (st == dm::AppState::Background) {   // a home screen of plain tiles: a gradient wallpaper and a grid
@@ -292,17 +319,17 @@ void DrawAppScreen(ImDrawList* dl, const dm::DeviceSpec& d, const dm::Placement&
                 dl->AddRectFilled(t0, t1, kTiles[n % 8], tile * 0.24f);
                 if (n == 0) {   // the game: its tile ringed
                     dl->AddRect(ImVec2(t0.x - 2, t0.y - 2), ImVec2(t1.x + 2, t1.y + 2), Col(255, 255, 255), tile * 0.26f, 0, 2.0f);
-                    CentredText(dl, std::max(7.0f, tile * 0.22f), ImVec2(cx, t1.y + tile * 0.22f), Col(255, 255, 255), "Game");
+                    FitText(dl, std::max(7.0f, tile * 0.22f), s.w * 0.9f, ImVec2(cx, t1.y + tile * 0.22f), Col(255, 255, 255), "Game");
                 }
             }
-        CentredText(dl, std::max(8.0f, u * 0.045f), ImVec2(s.x + s.w * 0.5f, s.Bottom() - cell * 0.6f), Col(255, 255, 255, 220),
-                    "In the background - press Home to return");
+        FitText(dl, std::max(8.0f, u * 0.045f), s.w * 0.9f, ImVec2(s.x + s.w * 0.5f, s.Bottom() - cell * 0.6f), Col(255, 255, 255, 220),
+                    "Press Home to return");
         return;
     }
     // An incoming call over a dark screen.
     dl->AddRectFilledMultiColor(s0, s1, Col(30, 34, 44), Col(30, 34, 44), Col(10, 12, 16), Col(10, 12, 16));
-    CentredText(dl, std::max(8.0f, u * 0.05f), ImVec2(s.x + s.w * 0.5f, s.y + s.h * 0.16f), Col(170, 176, 190), "Incoming call");
-    CentredText(dl, std::max(10.0f, u * 0.09f), ImVec2(s.x + s.w * 0.5f, s.y + s.h * 0.24f), Col(245, 246, 250), "Test Caller");
+    FitText(dl, std::max(8.0f, u * 0.05f), s.w * 0.9f, ImVec2(s.x + s.w * 0.5f, s.y + s.h * 0.16f), Col(170, 176, 190), "Incoming call");
+    FitText(dl, std::max(10.0f, u * 0.09f), s.w * 0.9f, ImVec2(s.x + s.w * 0.5f, s.y + s.h * 0.24f), Col(245, 246, 250), "Test Caller");
     dl->AddCircleFilled(ImVec2(s.x + s.w * 0.5f, s.y + s.h * 0.42f), u * 0.14f, Col(80, 86, 100), 40);   // a plain avatar
     dl->AddCircleFilled(ImVec2(s.x + s.w * 0.5f, s.y + s.h * 0.40f), u * 0.05f, Col(150, 156, 170), 24);
     dl->AddRectFilled(ImVec2(s.x + s.w * 0.5f - u * 0.08f, s.y + s.h * 0.44f), ImVec2(s.x + s.w * 0.5f + u * 0.08f, s.y + s.h * 0.48f), Col(150, 156, 170), u * 0.04f);
@@ -310,9 +337,9 @@ void DrawAppScreen(ImDrawList* dl, const dm::DeviceSpec& d, const dm::Placement&
     CallButtons(p, dec, acc, r);
     dl->AddCircleFilled(dec, r, Col(230, 60, 55), 32);
     dl->AddCircleFilled(acc, r, Col(60, 200, 90), 32);
-    CentredText(dl, std::max(8.0f, r * 0.42f), dec, Col(255, 255, 255), "Decline");
-    CentredText(dl, std::max(8.0f, r * 0.42f), acc, Col(255, 255, 255), "Accept");
-    CentredText(dl, std::max(7.0f, u * 0.04f), ImVec2(s.x + s.w * 0.5f, dec.y + r * 1.6f), Col(170, 176, 190), "The game is paused until the call ends");
+    FitText(dl, std::max(8.0f, r * 0.45f), s.w * 0.4f, ImVec2(dec.x, dec.y + r * 1.4f), Col(255, 255, 255), "Decline");
+    FitText(dl, std::max(8.0f, r * 0.45f), s.w * 0.4f, ImVec2(acc.x, acc.y + r * 1.4f), Col(255, 255, 255), "Accept");
+    FitText(dl, std::max(7.0f, u * 0.04f), s.w * 0.9f, ImVec2(s.x + s.w * 0.5f, dec.y + r * 2.6f), Col(170, 176, 190), "The game is paused");
 }
 
 void DrawVolumePopup(ImDrawList* dl, const dm::Placement& p, int level, int steps, float alpha) {

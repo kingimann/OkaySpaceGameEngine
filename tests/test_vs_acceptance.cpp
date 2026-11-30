@@ -792,7 +792,7 @@ entry OnStart 0
         auto* sc = bs->AddComponent<ScriptComponent>(NextScriptVM::kLanguage);
         std::string err;
         CHECK(sc->LoadSource("class Kick : Behaviour {\n"
-                             "    void on_start() { Okay.Objects.component(\"Rigidbody\").AddImpulse(Vector3.up); }\n"
+                             "    void Start() { GetComponent<Rigidbody>().AddImpulse(Vector3.up); }\n"
                              "}\n", &err));
         if (!err.empty()) std::cerr << "  script error: " << err << "\n";
         s.Start(); Tick(s, 30);

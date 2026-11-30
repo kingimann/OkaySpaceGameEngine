@@ -118,16 +118,21 @@ void ScriptComponent::Update(float dt) {
     m_fixedAcc = std::min(m_fixedAcc + dt, kFixedStep * 5.0f);
     if (m_fixedAcc >= kFixedStep) {
         m_host.deltaTime = kFixedStep;
+        okayapi::SetScriptDelta(kFixedStep);   // Okay.Time.delta inside on_step
         while (m_fixedAcc >= kFixedStep) { m_fixedAcc -= kFixedStep; m_vm->CallEvent("on_fixed_update"); }
     }
     m_host.deltaTime = dt;
+    okayapi::SetScriptDelta(dt);
     m_vm->CallUpdate(dt);
+    okayapi::SetScriptDelta(-1.0f);
 }
 
-void ScriptComponent::LateUpdate(float) {
+void ScriptComponent::LateUpdate(float dt) {
     if (m_vm && !m_startDeferred && ScriptsRun(gameObject)) {
         ConsoleSourceScope scope(ScriptLogSource(gameObject, Path()));
+        okayapi::SetScriptDelta(dt);
         m_vm->CallEvent("on_late_update");
+        okayapi::SetScriptDelta(-1.0f);
     }
 }
 

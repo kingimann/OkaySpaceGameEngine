@@ -117,9 +117,9 @@ int main() {
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
             "void on_start() {\n"
-            "    transform.rotation = Quaternion.Euler(0, 0, 90);\n"
-            "    transform.position.y = transform.eulerAngles.z;\n"   // read it back
-            "    if (AddComponent<Rigidbody2D>()) { transform.position.x = 1; }\n"
+            "    Okay.Transform.set_rotation(vec3(0, 0, 90));\n"
+            "    transform.position.y = Okay.Transform.rotation().z;\n"   // read it back
+            "    if (Okay.Objects.add_component(\"Rigidbody2D\")) { transform.position.x = 1; }\n"
             "}\n"));
         s.Start();
         CHECK_NEAR(go->transform->Position().x, 1.0f, 0.001f);    // component added

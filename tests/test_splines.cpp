@@ -835,20 +835,20 @@ int main() {
             "class T : Behaviour {\n"
             "    public float len; public Vector3 mid; public Vector3 dir; public Vector3 near; public int count;\n"
             "    public bool closed; public float dist; public bool playing; public int lineCount; public float w;\n"
-            "    void on_start() {\n"
-            "        Spline s = Okay.Objects.find(\"Rail\").GetComponent<Spline>();\n"
+            "    void Start() {\n"
+            "        Spline s = GameObject.Find(\"Rail\").GetComponent<Spline>();\n"
             "        len = s.Length(); mid = s.EvaluatePosition(0.5f); dir = s.EvaluateTangent(0.5f);\n"
             "        near = s.NearestPoint(new Vector3(3, 4, 0)); count = s.pointCount; closed = s.closed;\n"
-            "        SplineFollower f = Okay.Objects.find(\"Cart\").GetComponent<SplineFollower>();\n"
+            "        SplineFollower f = GameObject.Find(\"Cart\").GetComponent<SplineFollower>();\n"
             "        f.speed = 3; f.distance = 2.5f; f.Stop(); dist = f.distance; playing = f.isPlaying;\n"
-            "        LineRenderer l = Okay.Objects.component(\"LineRenderer\");\n"
+            "        LineRenderer l = GetComponent<LineRenderer>();\n"
             "        l.SetPositions(new Vector3[] { new Vector3(0, 0, 0), new Vector3(1, 0, 0) });\n"
             "        l.SetPosition(2, new Vector3(1, 2, 3));\n"
             "        lineCount = l.positionCount; l.width = 0.25f; w = l.width;\n"
             "        List<Vector3> pts = new List<Vector3>(); pts.Add(new Vector3(5, 5, 5));\n"
-            "        TrailRenderer t = Okay.Objects.component(\"TrailRenderer\"); t.emitting = false; t.Clear();\n"
+            "        TrailRenderer t = GetComponent<TrailRenderer>(); t.emitting = false; t.Clear();\n"
             "    }\n"
-            "    public void UseList() { List<Vector3> pts = new List<Vector3>(); pts.Add(new Vector3(5, 5, 5)); Okay.Objects.component(\"LineRenderer\").SetPositions(pts); }\n"
+            "    public void UseList() { List<Vector3> pts = new List<Vector3>(); pts.Add(new Vector3(5, 5, 5)); GetComponent<LineRenderer>().SetPositions(pts); }\n"
             "}\n", &err));
         if (!err.empty()) std::printf("  script error: %s\n", err.c_str());
         s.Start();
@@ -875,7 +875,7 @@ int main() {
         f->spline = "Rail"; f->speed = 2.0f; f->wrap = SplineFollower::Wrap::Once; f->orient = false;
         auto* sc = cart->AddComponent<ScriptComponent>(NextScriptVM::kLanguage);
         std::string err;
-        CHECK(sc->LoadSource("class E : Behaviour {\n    public int ends;\n    public void on_spline_end() { ends += 1; }\n}\n", &err));
+        CHECK(sc->LoadSource("class E : Behaviour {\n    public int ends;\n    public void OnSplineEnd() { ends += 1; }\n}\n", &err));
         s.Start();
         for (int i = 0; i < 60; ++i) s.Update(1.0f / 60.0f);
         CHECK(sc->VM()->GetGlobal("ends").AsFloat() == 1.0f && !f->IsPlaying());

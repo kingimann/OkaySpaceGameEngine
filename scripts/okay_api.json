@@ -224,6 +224,7 @@
     {"area": "Math", "name": "random", "args": ["low:number=0", "high:number=1"], "result": "number", "doc": "A random number from low up to high.", "engine": "Random::Range"},
     {"area": "Math", "name": "random_whole", "args": ["low:int", "high:int"], "result": "int", "doc": "A random whole number from low to high, both included.", "engine": "Random::RangeInt"},
     {"area": "Math", "name": "lerp", "args": ["a:number", "b:number", "t:number"], "result": "number", "pure": true, "doc": "The number t of the way from a to b (t 0 to 1).", "engine": "Mathf::Lerp"},
+    {"area": "Math", "name": "pi", "args": [], "result": "number", "pure": true, "doc": "The number pi (3.14159...), half a turn in radians.", "engine": "Mathf::PI"},
     {"area": "Math", "name": "clamp", "args": ["value:number", "low:number", "high:number"], "result": "number", "pure": true, "doc": "The value kept between low and high.", "engine": "Mathf::Clamp"}
   ],
   "hooks": [

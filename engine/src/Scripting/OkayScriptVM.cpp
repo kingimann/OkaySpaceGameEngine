@@ -752,6 +752,11 @@ void OkayScriptVM::CallUpdate(float deltaTime) {
 }
 
 void OkayScriptVM::CallEvent(const std::string& function) {
+    // on_step(dt) and on_after_update(dt) get the step the engine is in (ScriptComponent keeps it on the host).
+    if ((function == "on_fixed_update" || function == "on_late_update") && m_impl->rt.host) {
+        CallEventWith(function, vs::VsValue(m_impl->rt.host->deltaTime));
+        return;
+    }
     CallEventWith(function, vs::VsValue{});
 }
 

@@ -105,6 +105,10 @@ bool StoreHas(Scene* scene, const std::string& key);
 void StoreErase(Scene* scene, const std::string& key);
 /// The touch a hit or overlap hook is about to run for (ScriptComponent sets it): Okay.Physics.contact_point & co.
 void SetContact(const Vec3& point, const Vec3& normal, float impactSpeed);
+/// The step the script about to run is in (ScriptComponent sets it before on_update and each on_step): what
+/// Okay.Time.delta answers. A negative value = not inside a script call (Okay.Time.delta reads okay::Time then).
+void SetScriptDelta(float dt);
+float ScriptDelta();
 /// For tests: forget every listener, stored value and the last ray.
 void ResetServices();
 

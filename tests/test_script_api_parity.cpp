@@ -107,7 +107,7 @@ static Outcome Run(const ScriptApiEntry& e, std::size_t nargs, bool typed) {
         else call = e.typedType + "." + e.typedName + "(" + typedArgs + ")";
         src = "class T : Behaviour {\n";
         if (hasResult) src += std::string("    public ") + TypedTypeName(e.ret) + " r;\n";
-        src += "    void on_start() { " + (hasResult ? "r = " + call : call) + "; }\n}\n";
+        src += "    void Start() { " + (hasResult ? "r = " + call : call) + "; }\n}\n";
     }
     auto* sc = go->AddComponent<ScriptComponent>(typed ? NextScriptVM::kLanguage : "okayscript");
     Outcome o;
@@ -248,7 +248,7 @@ int main() {
         CHECK(okay->LoadSource("var after = 0;\nfunction on_update(dt) { add_force(0, 1, 0); after = after + 1; }\n"));
         GameObject* b = s.CreateGameObject("NoBodyB");
         auto* typed = b->AddComponent<ScriptComponent>(NextScriptVM::kLanguage);
-        CHECK(typed->LoadSource("class T : Behaviour { void on_start() { Okay.Objects.component(\"Rigidbody\").AddForce(Vector3.up); } }\n"));
+        CHECK(typed->LoadSource("class T : Behaviour { void Start() { GetComponent<Rigidbody>().AddForce(Vector3.up); } }\n"));
         // (A typed script reaches the binding through GetComponent, which is null here; the binding's own
         // "has no Rigidbody" message is what a visual-script node with a Target shows: vs_acceptance checks it.)
         s.Start();

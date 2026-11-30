@@ -365,6 +365,10 @@ int IntArg(const V& v) {
 
 Contact& CurrentContact() { static Contact c; return c; }
 
+namespace { thread_local float t_scriptDelta = -1.0f; }
+void SetScriptDelta(float dt) { t_scriptDelta = dt; }
+float ScriptDelta() { return t_scriptDelta; }
+
 } // namespace okayapi
 
 void okayapi::SetContact(const Vec3& point, const Vec3& normal, float impactSpeed) {

@@ -217,7 +217,7 @@ int main() {
                        "bool grounded;\n"
                        "void on_start() { spawned++; }\n"
                        "void on_update() {\n"
-                       "    float h = input_axis(\"Horizontal\");\n"
+                       "    float h = axis_x();\n"
                        "    transform.position += new Vector3(h, 0, 0) * speed * Okay.Time.delta();\n"
                        "}\n"
                        "void Blink() { yield return wait_seconds(0.2); }\n");

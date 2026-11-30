@@ -28,7 +28,14 @@ V OkayWarn(GameObject*, Args& a) { Log::Warning(a[0].AsString()); return V(); }
 V OkayError(GameObject*, Args& a) { Log::Error(a[0].AsString()); return V(); }
 
 // ---- Time ----
-V TimeDelta(GameObject*, Args&) { return V(Time::InFixedStep() ? Time::FixedDeltaTime() : Time::DeltaTime()); }
+namespace {
+float FrameDelta() {
+    const float d = ScriptDelta();
+    if (d >= 0.0f) return d;
+    return Time::InFixedStep() ? Time::FixedDeltaTime() : Time::DeltaTime();
+}
+}
+V TimeDelta(GameObject*, Args&) { return V(FrameDelta()); }
 V TimeStepDelta(GameObject*, Args&) { return V(Time::FixedDeltaTime()); }
 V TimeRealDelta(GameObject*, Args&) { return V(Time::UnscaledDeltaTime()); }
 V TimeSinceStart(GameObject*, Args&) { return V(Time::ElapsedTime()); }
@@ -177,7 +184,7 @@ V TransformFace(GameObject* self, Args& a) { TransformOf(Me(self, a[1])).LookAt(
 V TransformMoveToward(GameObject* self, Args& a) {
     Transform& t = TransformOf(Me(self, a[2]));
     const Vec3 to = a[0].AsVec3(), at = t.Position();
-    const float step = std::max(0.0f, a[1].AsFloat()) * (Time::InFixedStep() ? Time::FixedDeltaTime() : Time::DeltaTime());
+    const float step = std::max(0.0f, a[1].AsFloat()) * FrameDelta();
     const Vec3 d = to - at;
     const float dist = d.Magnitude();
     if (dist <= step || dist < 1e-6f) { t.SetPosition(to); return V(true); }
@@ -200,6 +207,7 @@ V MathRandomWhole(GameObject*, Args& a) {
     Random::SharedLock lock;
     return V((float)Random::Shared().Range(lo, hi == std::numeric_limits<int>::max() ? hi : hi + 1));
 }
+V MathPi(GameObject*, Args&) { return V(Mathf::PI); }
 V MathLerp(GameObject*, Args& a) { return V(Mathf::Lerp(a[0].AsFloat(), a[1].AsFloat(), a[2].AsFloat())); }
 V MathClamp(GameObject*, Args& a) { return V(Mathf::Clamp(a[0].AsFloat(), a[1].AsFloat(), a[2].AsFloat())); }
 

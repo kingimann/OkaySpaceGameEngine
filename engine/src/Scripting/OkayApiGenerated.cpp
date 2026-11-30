@@ -206,6 +206,7 @@ V InventoryBuildAt(GameObject* self, Args& a);
 V MathRandom(GameObject* self, Args& a);
 V MathRandomWhole(GameObject* self, Args& a);
 V MathLerp(GameObject* self, Args& a);
+V MathPi(GameObject* self, Args& a);
 V MathClamp(GameObject* self, Args& a);
 
 void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
@@ -812,6 +813,9 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Math", "lerp", {P("a", T::Float), P("b", T::Float), P("t", T::Float)}, T::Float, static_cast<ScriptApiFnPtr>(&MathLerp), true,
         "The number t of the way from a to b (t 0 to 1).",
         "Mathf::Lerp"));
+    out.push_back(Entry("Math", "pi", {}, T::Float, static_cast<ScriptApiFnPtr>(&MathPi), true,
+        "The number pi (3.14159...), half a turn in radians.",
+        "Mathf::PI"));
     out.push_back(Entry("Math", "clamp", {P("value", T::Float), P("low", T::Float), P("high", T::Float)}, T::Float, static_cast<ScriptApiFnPtr>(&MathClamp), true,
         "The value kept between low and high.",
         "Mathf::Clamp"));

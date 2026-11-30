@@ -38,14 +38,14 @@ int main() {
     CHECK(Try("Update() no dt + Okay.Time.delta()", CLS("float t;\nbool ok;\nvoid on_update() { t += Okay.Time.delta(); ok = t > 0; }"), "ok"));
     CHECK(Try("Debug.Log", CLS("bool ok;\nvoid on_start() { Okay.log(\"hi\"); Okay.warn(\"w\"); ok = true; }"), "ok"));
     CHECK(Try("Okay.Input.key_held(\"space\")", CLS("bool ok;\nvoid on_update() { if (Okay.Input.key_held(\"space\")) {} if (Okay.Input.key_pressed(\"w\")) {} ok = true; }"), "ok"));
-    CHECK(Try("Input.GetAxis", CLS("bool ok;\nvoid on_update() { float h = input_axis(\"Horizontal\"); float v = input_axis(\"Vertical\"); ok = h == 0 && v == 0; }"), "ok"));
+    CHECK(Try("Input.GetAxis", CLS("bool ok;\nvoid on_update() { float h = axis_x(); float v = axis_y(); ok = h == 0 && v == 0; }"), "ok"));
     CHECK(Try("Input.GetMouseButtonDown", CLS("bool ok;\nvoid on_update() { if (Okay.Input.mouse_pressed(0)) {} ok = true; }"), "ok"));
-    CHECK(Try("new Vector3 + Translate", CLS("bool ok;\nvoid on_start() { move(new Vector3(1, 2, 3)); ok = transform.position.x == 1 && transform.position.z == 3; }"), "ok"));
+    CHECK(Try("new Vector3 + Translate", CLS("bool ok;\nvoid on_start() { Okay.Transform.move_by(new Vector3(1, 2, 3)); ok = transform.position.x == 1 && transform.position.z == 3; }"), "ok"));
     CHECK(Try("Translate(x,y,z)", CLS("bool ok;\nvoid on_start() { move(1, 0, 0); ok = transform.position.x == 1; }"), "ok"));
     CHECK(Try("position += Vector3.up", CLS("bool ok;\nvoid on_start() { transform.position += Vector3.up * 2; ok = transform.position.y == 2; }"), "ok"));
     CHECK(Try("transform.Rotate", CLS("bool ok;\nvoid on_start() { rotate(0, 90, 0); ok = true; }"), "ok"));
     CHECK(Try("localScale = Vector3.one*2", CLS("bool ok;\nvoid on_start() { transform.localScale = Vector3.one * 2; ok = transform.localScale.x == 2; }"), "ok"));
-    CHECK(Try("Mathf.*", CLS("bool ok;\nvoid on_start() { float a = clamp(5, 0, 3); float b = abs(-2); float c = lerp(0, 10, 0.5f); ok = a == 3 && b == 2 && c == 5 && max(1, 2) == 2 && PI > 3; }"), "ok"));
+    CHECK(Try("Mathf.*", CLS("bool ok;\nvoid on_start() { float a = clamp(5, 0, 3); float b = abs(-2); float c = lerp(0, 10, 0.5f); ok = a == 3 && b == 2 && c == 5 && max(1, 2) == 2 && Okay.Math.pi() > 3; }"), "ok"));
     CHECK(Try("Random.Range", CLS("bool ok;\nvoid on_start() { float r = Okay.Math.random(1f, 2f); int i = Okay.Math.random(0, 10); ok = r >= 1 && r <= 2 && i >= 0; }"), "ok"));
     CHECK(Try("int/string/bool typed", CLS("int count = 3;\nstring nm = \"a\";\nbool ok;\nvoid on_start() { count++; nm += \"b\"; ok = count == 4 && nm == \"ab\"; }"), "ok"));
     CHECK(Try("const + static", CLS("const float MAX = 3f;\nstatic int hits = 0;\nbool ok;\nvoid on_start(){ hits += 1; ok = MAX == 3 && hits == 1; }"), "ok"));
@@ -64,14 +64,14 @@ int main() {
     CHECK(Try("Vector3.Distance", CLS("bool ok;\nvoid on_start() { float d = vec_distance(Vector3.zero, new Vector3(3, 4, 0)); ok = d == 5; }"), "ok"));
     CHECK(Try("vector .x member write", CLS("bool ok;\nvoid on_start() { Vector3 p = transform.position; p.x = 4; transform.position = p; ok = transform.position.x == 4; }"), "ok"));
     CHECK(Try("OnCollisionEnter sig", CLS("bool ok = true;\nvoid on_hit_begin(Collision other) { }\nvoid on_overlap_begin(Collider2D c) { }"), "ok"));
-    CHECK(Try("Invoke(\"Fn\", t)", CLS("bool ok = true;\nvoid Fire() { }\nvoid on_start() { Invoke(\"Fire\", 0.5f); }"), "ok"));
+    CHECK(Try("Invoke(\"Fn\", t)", CLS("bool ok = true;\nvoid Fire() { }\nvoid on_start() { Okay.Timer.after(0.5f, \"Fire\"); }"), "ok"));
     CHECK(Try("Okay.Time.since_start()", CLS("bool ok;\nvoid on_update() { ok = Okay.Time.since_start() >= 0; }"), "ok"));
     CHECK(Try("float literal 1.5f / 2.0", CLS("bool ok;\nvoid on_start() { float a = 1.5f; double b = 2.0; ok = a + b == 3.5; }"), "ok"));
     CHECK(Try("logical ops / !", CLS("bool ok;\nvoid on_start() { bool a = true; bool b = !a; ok = a && !b || false; }"), "ok"));
     CHECK(Try("// and /* */ comments", CLS("bool ok;\n/* block\ncomment */\nvoid on_start() { ok = true; // done\n}"), "ok"));
     CHECK(Try("Awake + OnEnable", CLS("bool ok;\nvoid on_create() { ok = true; }"), "ok"));
     CHECK(Try("Okay.Objects.component(\"T\")", CLS("bool ok = true;\nvoid on_start() { var rb = Okay.Objects.component(\"Rigidbody2D\"); }"), "ok"));
-    CHECK(Try("Quaternion.Euler rot", CLS("bool ok;\nvoid on_start() { transform.rotation = Quaternion.Euler(0, 45, 0); ok = true; }"), "ok"));
+    CHECK(Try("Quaternion.Euler rot", CLS("bool ok;\nvoid on_start() { Okay.Transform.set_rotation(new Vector3(0, 45, 0)); ok = true; }"), "ok"));
     CHECK(Try("sin(Okay.Time.since_start())", CLS("bool ok;\nvoid on_update() { transform.position = new Vector3(sin(Okay.Time.since_start()), 0, 0); ok = true; }"), "ok"));
     CHECK(Try("namespace wrapper", "namespace Game {\npublic class P : Component {\n bool ok;\n void on_start() { ok = true; }\n}\n}\n", "ok"));
     CHECK(Try("string.Length / ToUpper", CLS("bool ok;\nvoid on_start() { string s = \"ab\"; ok = s.Length == 2 && s.ToUpper() == \"AB\"; }"), "ok"));
@@ -86,9 +86,9 @@ int main() {
     CHECK(Try("(a-b).normalized", CLS("bool ok;\nvoid on_start() { Vector3 t = new Vector3(3, 0, 0); var d = (t - transform.position).normalized; ok = d.x == 1; }"), "ok"));
     CHECK(Try("Vector3.MoveTowards", CLS("bool ok;\nvoid on_start() { transform.position = vec_move_towards(transform.position, new Vector3(10, 0, 0), 2); ok = transform.position.x == 2; }"), "ok"));
     CHECK(Try("transform.forward*speed", CLS("bool ok;\nfloat speed = 2;\nvoid on_start() { transform.position += transform.forward * speed; ok = transform.position.z == 2; }"), "ok"));
-    CHECK(Try("localEulerAngles", CLS("bool ok;\nvoid on_start() { transform.localEulerAngles = new Vector3(0, 90, 0); ok = abs(transform.eulerAngles.y - 90) < 0.1f; }"), "ok"));
+    CHECK(Try("localEulerAngles", CLS("bool ok;\nvoid on_start() { Okay.Transform.set_rotation(new Vector3(0, 90, 0)); ok = abs(Okay.Transform.rotation().y - 90) < 0.1f; }"), "ok"));
     CHECK(Try("CompareTag / tag", CLS("bool ok;\nvoid on_start() { gameObject.tag = \"Player\"; ok = Okay.Objects.has_tag(\"Player\") && Okay.Objects.has_tag(\"Player\"); }"), "ok"));
-    CHECK(Try("Okay.Objects.remove(gameObject, 2f)", CLS("bool ok = true;\nvoid on_start() { Okay.Objects.remove(gameObject, 5f); }"), nullptr));
+    CHECK(Try("Okay.Objects.remove(gameObject, 2f)", CLS("bool ok = true;\nvoid on_start() { Okay.Objects.remove_after(5f, gameObject); }"), nullptr));
     CHECK(Try("Okay.Objects.copy(prefab,pos,rot)", CLS("public GameObject bullet;\nbool ok = true;\nvoid on_start() { if (bullet != null) Okay.Objects.copy(bullet, transform.position, Quaternion.identity); }"), "ok"));
     CHECK(Try("transform.LookAt", CLS("bool ok = true;\nvoid on_start() { look_at3(new Vector3(0, 0, 5)); }"), "ok"));
     CHECK(Try("Vector3.forward/back", CLS("bool ok;\nvoid on_start() { ok = Vector3.forward.z == 1 && Vector3.back.z == -1; }"), "ok"));
@@ -134,7 +134,7 @@ int main() {
     {
         Scene s; auto* go = s.CreateGameObject("Hero"); s.CreateGameObject("Enemy");
         auto* sc = go->AddComponent<ScriptComponent>(); std::string e;
-        CHECK(sc->LoadSource(CLS("void on_start() { var e = Okay.Objects.find(\"Enemy\"); if (e != null) Okay.Objects.remove(e); Okay.Objects.remove(gameObject, 0.25f); }"), &e));
+        CHECK(sc->LoadSource(CLS("void on_start() { var e = Okay.Objects.find(\"Enemy\"); if (e != null) Okay.Objects.remove(e); Okay.Objects.remove_after(0.25f, gameObject); }"), &e));
         s.Start(); s.Update(1.0f / 60.0f);
         CHECK(s.Find("Enemy") == nullptr);
         CHECK(s.Find("Hero") != nullptr);
@@ -146,7 +146,7 @@ int main() {
         Scene s; auto* go = s.CreateGameObject("Hero"); auto* coin = s.CreateGameObject("Coin"); coin->tag = "Pickup";
         auto* sc = go->AddComponent<ScriptComponent>(); std::string e;
         CHECK(sc->LoadSource(CLS("string hit = \"\";\nbool tagged;\n"
-                                 "void on_overlap_begin(Collider2D other) { hit = other.name; tagged = other.Okay.Objects.has_tag(\"Pickup\") && other.tag == \"Pickup\"; }"), &e));
+                                 "void on_overlap_begin(Collider2D other) { hit = other.name; tagged = Okay.Objects.has_tag(\"Pickup\", other) && other.tag == \"Pickup\"; }"), &e));
         s.Start();
         auto* col = coin->AddComponent<BoxCollider2D>();
         sc->OnTriggerEnter2D(col);

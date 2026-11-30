@@ -71,7 +71,7 @@ int main() {
     {
         g_errs.clear();
         Arena a(3, "void on_hit_begin(string other) {\n"
-                   "  if (other.Okay.Objects.has_tag(\"Foe\")) { Okay.Objects.remove(other); }\n"
+                   "  if (Okay.Objects.has_tag(\"Foe\", other)) { Okay.Objects.remove(other); }\n"
                    "}\n");
         CHECK(a.ok);
         a.Hit(a.enemies[2]);

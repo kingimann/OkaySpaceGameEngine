@@ -427,6 +427,7 @@ JobResult Session::Run(const JobRequest& req) {
             break;
         }
         case Action::List:
+        case Action::Sdks:
         case Action::None: rep.outcome = Outcome::Ok; break;
     }
     if (rep.outcome == Outcome::Crashed) {   // tests only: the process "loses power" here (Unattended ends at once)

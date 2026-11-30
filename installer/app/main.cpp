@@ -79,7 +79,7 @@ static int Main(int argc, char** argv) {
         return state.platform ? kExitUsage : kExitInternal;
     }
     const Options& o = state.options;
-    if (o.quiet || o.help || o.version || o.action == Action::List) return RunUnattended(state);
+    if (o.quiet || o.help || o.version || o.action == Action::List || o.action == Action::Sdks) return RunUnattended(state);
 #ifdef OKAY_INSTALLER_NO_WINDOW
     (void)frames;
     std::fprintf(stderr, "OkayInstaller: this build has no window; use --quiet (see --help)\n");

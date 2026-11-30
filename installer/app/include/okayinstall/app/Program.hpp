@@ -14,6 +14,7 @@
 #include "okayinstall/app/Args.hpp"
 #include "okayinstall/app/Session.hpp"
 #include "okayinstall/app/Source.hpp"
+#include "okayinstall/sdk/Sdk.hpp"
 
 namespace okayinstall::win {
 class Registry;
@@ -61,6 +62,12 @@ int RelaunchElevatedIfNeeded(const ProgramState& state, const Options& o);
 
 /// The --quiet run (and --list, --help, --version): prints plain lines to stdout / stderr, returns the exit code.
 int RunUnattended(ProgramState& state);
+
+/// The development tools check on this machine (stage 5; installer/sdk): the registry, folders, PATH and vswhere through
+/// okayinstall::sdk::MakeHostView. May wait for vswhere (at most 5 seconds): the window runs it on a worker thread.
+sdk::Report CheckDevelopmentTools(const fs::path& userData, unsigned targets);
+/// What --sdks prints: the report as text (or JSON with --json) for --targets, or for the targets saved by the page.
+std::string SdksText(const ProgramState& state, const Options& o);
 
 /// The JobRequest the command line asks for.
 JobRequest JobFromOptions(const Options& o);

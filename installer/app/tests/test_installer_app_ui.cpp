@@ -4,6 +4,8 @@
 // outside the repository). Written for this repository.
 #include <chrono>
 #include <cstdlib>
+#include <map>
+#include <set>
 #include <thread>
 
 #include "OkayUITestKit.hpp"
@@ -11,6 +13,8 @@
 #include "InstallerUI.hpp"
 #include "okayinstall/Transaction.hpp"
 #include "okayinstall/app/Container.hpp"
+#include "okayinstall/sdk/Providers.hpp"
+#include "okayinstall/win/Registry.hpp"
 
 using namespace okayinstall;
 using namespace okayinstall::app;
@@ -103,6 +107,48 @@ void WaitForJob(Sim& sim, InstallerWindow& win) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 }
+
+// A developer's PC for the Development tools page (stage 5): Visual Studio 2022 with MSVC 14.40, Windows SDKs 10.0.16299 (too old)
+// and 10.0.22621, an old MinGW-w64 GCC 12 on PATH, no Emscripten, the GDK, and the Android tools' sdks.json.
+struct FakePc {
+    std::map<std::string, std::set<std::string>> kids;
+    std::map<std::string, std::string> files;
+    win::FakeRegistry reg;
+    sdk::SystemView view;
+    void Add(const std::string& path, const std::string& bytes = "") {
+        files[path] = bytes;
+        std::string p = path;
+        for (std::size_t cut; (cut = p.find_last_of('/')) != std::string::npos; p = p.substr(0, cut)) kids[p.substr(0, cut)].insert(p.substr(cut + 1));
+    }
+    explicit FakePc(bool empty) {
+        view.fs.list = [this](const std::string& d) {
+            auto it = kids.find(d);
+            return it == kids.end() ? std::vector<std::string>() : std::vector<std::string>(it->second.begin(), it->second.end());
+        };
+        view.fileExists = [this](const std::string& p) { return files.count(p) > 0; };
+        view.readFile = [this](const std::string& p) { auto it = files.find(p); return it == files.end() ? std::string() : it->second; };
+        view.registry = &reg;
+        view.userData = "C:/Users/dev/AppData/Local";
+        if (empty) return;
+        const std::string kits = "C:/Program Files (x86)/Windows Kits/10";
+        for (const char* v : {"10.0.16299.0", "10.0.22621.0"}) {
+            Add(kits + "/Include/" + v + "/um/windows.h");
+            Add(kits + "/Lib/" + v + "/um/x64/kernel32.lib");
+        }
+        Add("C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.40.33807/bin/Hostx64/x64/cl.exe");
+        view.vswhereFound = true;
+        sdk::SetVswhereJson(view, "[{\"installationPath\": \"C:\\\\Program Files\\\\Microsoft Visual Studio\\\\2022\\\\Community\", "
+                                  "\"installationVersion\": \"17.10.35013.160\", \"displayName\": \"Visual Studio Community 2022\"}]");
+        Add("C:/mingw64/bin/g++.exe");
+        Add("C:/mingw64/lib/gcc/x86_64-w64-mingw32/12.2.0/.keep");
+        view.pathEnv = "C:\\mingw64\\bin;C:\\Windows";
+        Add("C:/Program Files (x86)/Microsoft GDK/241000/GRDK/.keep");
+        Add(view.userData + "/OkaySpace/sdks.json",
+            "{\"format\": \"okayspace-sdks\", \"version\": 1, \"sdks\": [{\"id\": \"android-sdk\", \"name\": \"Android SDK\", \"version\": \"34.0.0\", "
+            "\"state\": \"found\"}, {\"id\": \"android-ndk\", \"name\": \"Android NDK\", \"state\": \"missing\", "
+            "\"note\": \"Install the NDK with the Android tools.\"}]}");
+    }
+};
 
 }  // namespace
 
@@ -220,6 +266,42 @@ int main() {
         Shot(sim, rec, "11-recovery");
         ClickFooter(sim, rec, 48);   // "Finish it"
         CHECK(rec.model().page() == Page::Progress && rec.model().job().recover == RecoverChoice::Finish);
+    }
+    // 12. Development tools (stage 5): reached from Welcome's link (Go), every target on a developer's PC, the details, then
+    // a fresh PC with only Windows chosen; Back returns to Welcome, Check again checks again.
+    {
+        Rig rig("tools", {}, rel);
+        FakePc pc(false), fresh(true);
+        InstallerWindow win(rig.st);
+        win.SetRunJobs(false);
+        int checks = 0;
+        sdk::SystemView* use = &pc.view;
+        win.SetToolsCheck([&](unsigned t) { ++checks; return sdk::MakeStandardRegistry(*use).Check(t); });
+        CHECK(win.tools().targets() == sdk::kWindows);   // nothing saved yet
+        win.model().Go(Page::Tools);
+        std::string why;
+        for (unsigned t : {sdk::kWeb, sdk::kXbox, sdk::kAndroid}) CHECK(win.tools().SetTarget(t, true, why));
+        Shot(sim, win, "12-tools");
+        CHECK(win.model().page() == Page::Tools && win.tools().HasReport() && win.tools().report().perTarget.size() == 4);
+        CHECK_MSG(checks >= 1, std::to_string(checks));
+        const sdk::Report& rep = win.tools().report();
+        CHECK(rep.perTarget[0].ready && !rep.perTarget[1].ready && rep.perTarget[2].ready && !rep.perTarget[3].ready);
+        win.tools().details = true;
+        Shot(sim, win, "12b-tools-details");
+        use = &fresh.view;
+        win.tools().details = false;
+        for (unsigned t : {sdk::kWeb, sdk::kXbox, sdk::kAndroid}) CHECK(win.tools().SetTarget(t, false, why));
+        Shot(sim, win, "12c-tools-fresh-pc-windows");
+        CHECK(win.tools().report().perTarget.size() == 1 && win.tools().report().perTarget[0].rows.size() == 3);
+        const int before = checks;
+        ClickFooter(sim, win, 96 + 10 + 60);   // "Check again" (left of "Back")
+        sim.Frames(2, [&] { win.Frame(0, 0, W, H); });
+        CHECK_MSG(checks == before + 1, std::to_string(checks - before));
+        ClickFooter(sim, win, 48);   // "Back"
+        CHECK_MSG(win.model().page() == Page::Welcome, PageName(win.model().page()));
+        // The choice was saved for the next start (and for --sdks).
+        InstallerWindow next(rig.st);
+        CHECK(next.tools().targets() == sdk::kWindows);
     }
     std::error_code ec;
     fs::remove_all(relDir, ec);

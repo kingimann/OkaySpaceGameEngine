@@ -1,7 +1,8 @@
 #pragma once
 // OkayInstaller's command line (docs/engine/okayinstaller_plan.md, stage 3; docs/engine/okayinstaller_app.md has the table).
 //
-//   OkayInstaller [--install | --modify | --repair | --verify | --update | --uninstall | --recover finish|undo | --list]
+//   OkayInstaller [--install | --modify | --repair | --verify | --update | --uninstall | --recover finish|undo | --list
+//                  | --sdks [--json] [--details] [--targets windows,web,xbox,android|all]]
 //                 [--dir <folder>] [--scope user|machine] [--components a,b] [--channel stable|beta|experimental]
 //                 [--quiet] [--log <file>] [--accept-licence] [--payload <file or folder>] [--source-url <url>]
 //                 [--manifest-sha256 <hex>] [--side-by-side] [--no-start-menu] [--desktop-shortcut] [--help] [--version]
@@ -18,7 +19,7 @@
 
 namespace okayinstall::app {
 
-enum class Action { None, Install, Modify, Repair, Verify, Update, Uninstall, Recover, List };
+enum class Action { None, Install, Modify, Repair, Verify, Update, Uninstall, Recover, List, Sdks };
 const char* ActionName(Action a);   ///< "install", ...; "" for None
 
 enum class RecoverChoice { Ask, Finish, Undo };
@@ -64,6 +65,10 @@ struct Options {
     bool desktop = false;                  ///< --desktop-shortcut turns it on
     bool help = false, version = false;
     bool elevatedCopy = false;             ///< the elevated relaunch's marker (installer/windows Elevation.hpp)
+    // --sdks (stage 5, the development tools check): only with --sdks
+    bool json = false;                     ///< --json: the report as JSON (okayinstaller_app.md section 11)
+    bool details = false;                  ///< --details: every copy found, with its folder and the oldest version accepted
+    unsigned sdkTargets = 0;               ///< --targets: okayinstall::sdk::Target bits (0 = the saved choice)
 };
 
 /// Read the arguments (without the program name). False with a plain reason.

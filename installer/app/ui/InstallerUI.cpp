@@ -9,6 +9,7 @@
 #include "OkayThreads.hpp"    // okay::thr: the job's worker thread (rule 21a)
 #include "OkayUIAppKit.hpp"   // okayuiapp: the design's colours, a filled bare window
 #include "okay/UI/OkayUI.hpp"
+#include "okayinstall/sdk/Host.hpp"   // OpenInBrowser ("Get it" opens the vendor's page; nothing is downloaded)
 
 namespace okayinstall::app {
 
@@ -81,6 +82,9 @@ Options OptionsForJob(const JobRequest& j, const Options& cli) {
 }  // namespace
 
 InstallerWindow::InstallerWindow(ProgramState& st) : st_(st) {
+    const fs::path userData = st.platform->Paths().userData;
+    tools_.Start(userData);
+    toolsCheck_ = [userData](unsigned targets) { return CheckDevelopmentTools(userData, targets); };
     model_.Start(st.options, st.source.Has() ? &st.source : nullptr, *st.platform, DetectInstalls(st.env), st.elevated);
     if (!st.sourceError.empty() && model_.page() == Page::Error) {
         JobResult r;
@@ -91,6 +95,11 @@ InstallerWindow::InstallerWindow(ProgramState& st) : st_(st) {
 }
 
 InstallerWindow::~InstallerWindow() {
+    if (toolsThread_) {   // the check only reads; it ends by itself (vswhere has a 5 second limit)
+        int status = 0;
+        okay::thr::WaitThread(static_cast<okay::thr::Thread*>(toolsThread_), &status);
+        toolsThread_ = nullptr;
+    }
     if (thread_) {
         if (session_) session_->Cancel();
         int status = 0;
@@ -148,10 +157,108 @@ void InstallerWindow::PollJob() {
     exitCode_ = jobResult_.exitCode;
 }
 
+int InstallerWindow::ToolsThread(void* p) {
+    InstallerWindow* w = static_cast<InstallerWindow*>(p);
+    w->toolsResult_ = w->toolsCheck_ ? w->toolsCheck_(w->toolsTargets_) : sdk::Report();
+    w->toolsDone_.store(true);
+    return 0;
+}
+
+void InstallerWindow::StartToolsCheck() {
+    if (toolsThread_) return;   // one at a time: the new choice is checked when this one is collected
+    toolsTargets_ = tools_.TakeCheck();
+    tools_.checking = true;
+    toolsDone_.store(false);
+    if (runJobs_) toolsThread_ = okay::thr::CreateThread(&InstallerWindow::ToolsThread, "okayinstaller-tools", this);
+    if (!toolsThread_) {   // tests (SetRunJobs(false)), or no thread: check here
+        ToolsThread(this);
+        tools_.SetReport(toolsResult_);
+        tools_.checking = false;
+    }
+}
+
+void InstallerWindow::PollToolsCheck() {
+    if (!toolsThread_ || !toolsDone_.load()) return;
+    int status = 0;
+    okay::thr::WaitThread(static_cast<okay::thr::Thread*>(toolsThread_), &status);
+    toolsThread_ = nullptr;
+    tools_.SetReport(toolsResult_);
+    tools_.checking = false;
+}
+
+void InstallerWindow::DrawTools() {
+    Wrapped("Choose what you make games for. OkayInstaller checks the tools each one needs on this PC. It only looks: it never "
+            "downloads, installs or copies them.");
+    Heading("I make games for");
+    const std::vector<unsigned>& all = sdk::AllTargetList();
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        bool on = tools_.Has(all[i]);
+        if (i) UI::SameLine(0.0f, 22.0f);
+        if (UI::Checkbox(sdk::TargetTitle(all[i]), &on)) {
+            std::string why;
+            notice_ = tools_.SetTarget(all[i], on, why) ? "" : why;
+        }
+    }
+    UI::Checkbox("Show details", &tools_.details);
+    UI::Spacing(4.0f);
+    if (!tools_.targets()) { Dim("Tick at least one platform."); return; }
+    if (!tools_.HasReport()) { Dim("Checking this PC..."); return; }
+    if (tools_.checking) Dim("Checking again...");
+    const sdk::Report& rep = tools_.report();
+    for (const sdk::TargetResult& t : rep.perTarget) {
+        UI::Spacing(8.0f);
+        Colored(t.ready ? kAccent : t.managed ? kDim : kWarn, ToolsModel::TargetLine(t));
+        for (std::size_t i = 0; i < t.rows.size(); ++i) {
+            const sdk::Row& r = t.rows[i];
+            UI::PushID(int(t.target * 100 + i));
+            UI::Indent(14.0f);
+            const int tone = ToolsModel::Tone(r);
+            const std::string line = r.name + (r.required ? "" : " (optional)") + ":  " + ToolsModel::StateText(r);
+            Colored(tone == 1 ? kWarn : tone == 2 ? kDim : kText, line);
+            UI::Indent(18.0f);
+            if (!r.todo.empty() && r.id != "gdk") Dim(r.todo);
+            else if (r.id == "gdk") Dim(r.best.note);
+            const std::string get = ToolsModel::GetLabel(r);
+            bool sameLine = false;
+            if (!get.empty() && UI::SmallButton(get.c_str())) {
+                std::string why;
+                notice_ = sdk::OpenInBrowser(r.best.getUrl, why) ? "" : "Could not open the page (" + why + "): " + r.best.getUrl;
+            }
+            sameLine = !get.empty();
+            if (r.id != "gdk" && r.best.state != sdk::State::Found && !r.best.licenceUrl.empty()) {
+                if (sameLine) UI::SameLine();
+                if (UI::SmallButton("Licence")) {
+                    std::string why;
+                    notice_ = sdk::OpenInBrowser(r.best.licenceUrl, why) ? "" : "Could not open the page (" + why + "): " + r.best.licenceUrl;
+                }
+            }
+            if (tools_.details) {
+                Dim("For: " + r.why);
+                const std::string min = sdk::MinimumOf(r.id);
+                if (r.id != "gdk") Dim("Oldest version accepted: " + (min.empty() ? std::string("any") : min));
+                for (const sdk::Sdk& c : r.copies) {
+                    const std::string word = r.id == "gdk" ? (c.state == sdk::State::Found ? "Detected" : "Not detected") : sdk::StateWords(c.state);
+                    Dim("- " + word + (c.version.empty() ? "" : " " + c.version) + (c.path.empty() ? "" : "   " + c.path));
+                    if (!c.note.empty() && r.copies.size() > 1) { UI::Indent(12.0f); Dim(c.note); UI::Unindent(12.0f); }
+                }
+                if (!r.best.getUrl.empty()) Dim("Official page: " + r.best.getUrl);
+            }
+            UI::Unindent(18.0f);
+            UI::Unindent(14.0f);
+            UI::PopID();
+        }
+    }
+    UI::Spacing(10.0f);
+    Dim("\"Get it\" opens the vendor's own page in your browser. You install from there, under the vendor's licence. "
+        "Nothing is downloaded or recorded by OkayInstaller.");
+}
+
 void InstallerWindow::Frame(float X, float Y, float W, float H) {
     okayuiapp::FollowDesignColours();
     if (model_.HasJob()) StartJob();
     PollJob();
+    PollToolsCheck();
+    if (model_.page() == Page::Tools && tools_.WantsCheck()) StartToolsCheck();
     std::string why;
 
     if (okayuiapp::BeginFilled("##okayinstaller", X, Y, W, H, okayuiapp::kBack)) {
@@ -184,6 +291,8 @@ void InstallerWindow::Frame(float X, float Y, float W, float H) {
                 if (UI::TextLink("Read the licence")) model_.Go(Page::Licence);
                 UI::Spacing(10.0f);
                 if (UI::TextLink("Options: folder, for everyone, components, shortcuts, channel")) model_.Go(Page::Options);
+                UI::Spacing(6.0f);
+                if (UI::TextLink("Development tools: check the SDKs for the platforms you make games for")) model_.Go(Page::Tools);
                 break;
             }
             case Page::Options: {
@@ -308,6 +417,8 @@ void InstallerWindow::Frame(float X, float Y, float W, float H) {
                     UI::SameLine();
                     Dim("Another version in its own folder; the installed ones stay.");
                 }
+                UI::Spacing(12.0f);
+                if (UI::TextLink("Development tools: check the SDKs for the platforms you make games for")) model_.Go(Page::Tools);
                 break;
             }
             case Page::Modify: {
@@ -368,8 +479,11 @@ void InstallerWindow::Frame(float X, float Y, float W, float H) {
                     UI::Spacing(8.0f);
                     Dim("The log: " + PathText(r.logFile));
                 }
+                UI::Spacing(12.0f);
+                if (UI::TextLink("Development tools: check the SDKs for the platforms you make games for")) model_.Go(Page::Tools);
                 break;
             }
+            case Page::Tools: DrawTools(); break;
         }
         if (!notice_.empty()) { UI::Spacing(8.0f); Colored(kError, notice_); }
         UI::EndChild();
@@ -424,6 +538,10 @@ void InstallerWindow::Frame(float X, float Y, float W, float H) {
             case Page::Done:
                 if (button("Close")) quit_ = true;
                 if (!model_.installs().empty() && button("Back to the installs")) { model_.selected = 0; model_.Go(Page::Maintenance); }
+                break;
+            case Page::Tools:
+                if (button("Back")) { notice_.clear(); model_.Back(); }
+                if (button("Check again", !toolsThread_)) tools_.RequestCheck();
                 break;
             case Page::Error:
                 if (button("Close")) quit_ = true;

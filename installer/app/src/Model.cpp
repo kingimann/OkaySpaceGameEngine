@@ -20,6 +20,7 @@ const char* PageName(Page p) {
         case Page::Progress: return "progress";
         case Page::Done: return "done";
         case Page::Error: return "error";
+        case Page::Tools: return "tools";
     }
     return "";
 }
@@ -132,6 +133,7 @@ std::string Model::Title() const {
         case Page::Progress: return JobTitle();
         case Page::Done: return "Done";
         case Page::Error: return "That did not work";
+        case Page::Tools: return "Development tools";
         case Page::Welcome: break;
     }
     return source_ ? "Install " + name + " " + source_->manifest.version : "Install " + name;

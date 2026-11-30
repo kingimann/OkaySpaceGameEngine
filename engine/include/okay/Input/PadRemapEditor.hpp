@@ -30,6 +30,8 @@ public:
         LayerHold   ///< the next pad button becomes the hold button of a new layer
     };
 
+    PadRemapEditor() : m_savedText(WritePadRemap(PadRemapProfile())) {}
+
     // ---- The file ------------------------------------------------------------------------------------------------------
     /// Read `path` into the editor (a missing file is an empty profile, not an error). False, with the line, when the file
     /// is not a profile this build reads; the editor then starts empty and Save will not overwrite the file until the

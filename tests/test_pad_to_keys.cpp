@@ -97,6 +97,8 @@ void Format() {
         const char k = (char)c;
         const std::string tok = KeyToken(k);
         if (tok.empty() || !Input::IsKnownKeyName(Input::KeyName(k))) continue;
+        const char lower = k >= 'A' && k <= 'Z' ? (char)(k - 'A' + 'a') : k;
+        if (Input::KeyFromName(Input::KeyName(k)) != lower) continue;   // an alias ('\n' reads as Enter, '\r')
         if (Input::KeyFromName(tok) != (k >= 'A' && k <= 'Z' ? (char)(k - 'A' + 'a') : k)) { CHECK(false); std::printf("  key %d -> %s\n", c, tok.c_str()); }
     }
     // errors with their line

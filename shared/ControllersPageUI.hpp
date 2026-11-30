@@ -323,13 +323,15 @@ inline bool DrawRemapEditor(PageState& st, const okay::ControllerPageModel& m, c
         if (b == okay::Input::PadGuide && !dev->Has(okay::CapGuide)) continue;
         ImGui::PushID(b);
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        DrawPromptGlyph(dl, ImVec2(p.x + gh * 0.5f + 2.0f, p.y + gh * 0.5f), gh, okay::PromptGlyphFor(style, b), live.Down(b));
-        ImGui::Dummy(ImVec2(gh + 8.0f, gh));
+        const okay::PromptGlyph g = okay::PromptGlyphFor(style, b);
+        const float colW = std::max(gh, ImGui::CalcTextSize("D-pad Right").x + 14.0f);   // one column for every glyph (long names are pills)
+        DrawPromptGlyph(dl, ImVec2(p.x + colW * 0.5f, p.y + gh * 0.5f), gh, g, live.Down(b));
+        ImGui::Dummy(ImVec2(colW + 8.0f, gh));
         ImGui::SameLine(0, 0);
         std::string text = glyphName(b) + "   ->   " + ed.Describe(b, style) + (ed.Changed(b) ? "   (changed)" : "");
         if (ImGui::Selectable(text.c_str(), ed.Picked() == b)) ed.Pick(ed.Picked() == b ? -1 : b);
         if (ed.Picked() == b && !ed.HoldsLayer(b)) {
-            ImGui::Indent(gh + 8.0f);
+            ImGui::Indent(colW + 8.0f);
             ImGui::SetNextItemWidth(160.0f);
             const okay::PadOutput o = ed.Output(b);
             const int t = ed.Target(b);
@@ -365,7 +367,7 @@ inline bool DrawRemapEditor(PageState& st, const okay::ControllerPageModel& m, c
                     if (ImGui::Selectable(okay::MouseButtonName(mb), o.kind == okay::PadOutKind::Mouse && o.mouse == mb)) { ed.SetMouse(b, mb); ImGui::CloseCurrentPopup(); }
                 ImGui::EndCombo();
             }
-            ImGui::Unindent(gh + 8.0f);
+            ImGui::Unindent(colW + 8.0f);
         }
         ImGui::PopID();
     }

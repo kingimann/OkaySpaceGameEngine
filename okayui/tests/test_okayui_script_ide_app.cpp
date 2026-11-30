@@ -315,7 +315,7 @@ int main() {
             e->SetCaret(UI::CodePos{2, (int)e->Line(2).size()});
             e->InsertText("\n");
             sim.Frame(ui);
-            sim.Type("Scri");   // "Scri", not "Scr": the Screen type (device simulator, #1465) is as short as Script and sorts first
+            sim.Type("Scr");
             sim.Frame(ui);
             CHECK(app.CompletionOpen());
             bool offered = false;
@@ -368,7 +368,7 @@ int main() {
         sim.Hold(UI::KeyId_F8, true); sim.Frame(ui); sim.Hold(UI::KeyId_F8, false); sim.Frame(ui);
         sim.Hold(UI::KeyId_F10, true); sim.Frame(ui); sim.Hold(UI::KeyId_F10, false); sim.Frame(ui);
         CHECK(debugCalls == (std::vector<std::string>{"continue", "step"}));
-        // the picture: the component's tab, two breakpoints, the paused line, the completion list open after "Scr" (Screen and Script)
+        // the picture: the component's tab, two breakpoints, the paused line, the completion list open after "Scr"
         CHECK(app.ReloadDocument(spec.key, kEnemy));
         CHECK(app.SetExecutionLine(spec.key, 6));
         sim.Frames(2, ui);   // the paused line is shown (the caret goes there)

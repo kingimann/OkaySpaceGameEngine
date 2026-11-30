@@ -132,7 +132,7 @@ here now, so "where does my script start?" has one answer. The test checks it.
 |  | Lighting & Sky | Ambient light, background color and the lights in a scene. |  |
 |  | Weather & Fog | Weather, wind and fog. |  |
 |  | Post Effects | Full-screen looks: bloom, exposure, color grade and the like. |  |
-|  | Window & Display | Screen and safe area, display modes, the game window, and the phone or device: vibration and permissions. | Phone & Device, Vibration & Permissions, Screen & Safe Area |
+|  | Window & Display | Screen size, display modes, the game window, and the phone the game runs on: battery, sensors, location, vibration, permissions. | Phone Screen, Phone Status & Sensors, Vibration & Permissions |
 |  | Cutscenes | Play a cutscene (a sequence) and build one from tweens. |  |
 | **Input** | Keyboard | Is a key held, pressed or released. |  |
 |  | Mouse & Touch | The mouse position and buttons, the cursor, taps and swipes. | Touch & Gestures |

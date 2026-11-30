@@ -44,6 +44,15 @@ Payload DownloadPayload(Downloader& downloader, std::function<std::string(const 
     return p;
 }
 
+bool NothingInstalledIn(const fs::path& root) {
+    std::error_code ec;
+    if (!fs::exists(root, ec)) return true;
+    if (fs::exists(MetaFolder(root) / "record.json", ec)) return false;
+    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().filename() != kMetaDir) return false;
+    return true;
+}
+
 bool ReadRecordAt(const fs::path& root, Record& out, std::string& err) {
     std::string text;
     if (!ReadSmallFile(MetaFolder(root) / "record.json", text, kMaxManifestBytes, err)) {
@@ -87,16 +96,6 @@ void AfterRecover(Context& ctx, Scope scope, const fs::path& root, const Recover
                                  (rr.error.empty() ? "" : " (" + rr.error + ")"));
 }
 
-// The folder does not exist, or holds nothing but the installer's own folder with no record in it (left by an install
-// that never finished).
-bool NothingInstalledIn(const fs::path& root) {
-    std::error_code ec;
-    if (!fs::exists(root, ec)) return true;
-    if (fs::exists(MetaFolder(root) / "record.json", ec)) return false;
-    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().filename() != kMetaDir) return false;
-    return true;
-}
 
 // Checks shared by every operation: the folder, the lock, an interrupted earlier change. False with rep filled.
 bool Begin(const fs::path& rootIn, Scope scope, Context& ctx, FileLock& lock, OpReport& rep, fs::path& root, bool create) {
@@ -272,6 +271,32 @@ OpReport Execute(const fs::path& root, const Change& ch, Context& ctx) {
         op.kind = OpKind::RemoveDir;
         op.path = d;
         plan.ops.push_back(op);
+    }
+
+    // The platform's own steps (Apps & features, shortcuts): after the files, before the record.
+    if (ctx.platformSteps) {
+        StepRequest sr;
+        sr.kind = ch.kind;
+        sr.scope = ch.scope;
+        sr.root = root;
+        sr.old = ch.old;
+        sr.next = ch.next;
+        if (ch.next) sr.selection = ch.selection;
+        std::vector<Op> extra;
+        std::string err;
+        if (!ctx.platformSteps(sr, extra, err)) {
+            rep.outcome = Outcome::BadPlan;
+            rep.error = "Nothing was changed: " + err;
+            return rep;
+        }
+        for (Op& op : extra) {
+            if (op.kind != OpKind::Custom || !ctx.hooks.custom.count(op.handler)) {
+                rep.outcome = Outcome::BadPlan;
+                rep.error = "a platform step names no known handler (\"" + op.handler + "\")";
+                return rep;
+            }
+            plan.ops.push_back(std::move(op));
+        }
     }
 
     // The record goes last: an install whose record is there is complete.

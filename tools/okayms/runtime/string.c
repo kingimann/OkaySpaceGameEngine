@@ -61,6 +61,8 @@ char *strcat(char *dst, char *src) {
     return dst;
 }
 
+/* ISO/IEC 9899 7.22.1.2: atoi is strtol(s, NULL, 10) as an int, and 7.22.1.4 has strtol skip leading white space (the
+   isspace characters) and take one sign, + or - (Round 45: before, " 77" and "+5" read as 0). */
 int atoi(char *s) {
     int n;
     int sign;
@@ -68,9 +70,12 @@ int atoi(char *s) {
     n = 0;
     sign = 1;
     i = 0;
-    if (s[0] == '-') {
+    while (s[i] == ' ' || (s[i] >= 9 && s[i] <= 13)) i = i + 1;
+    if (s[i] == '-') {
         sign = -1;
-        i = 1;
+        i = i + 1;
+    } else if (s[i] == '+') {
+        i = i + 1;
     }
     while (s[i] >= '0' && s[i] <= '9') {
         n = n * 10 + (s[i] - '0');
@@ -198,6 +203,11 @@ long long strtoll(char *s, char **end, int base) { return (long long)strtoull(s,
 unsigned long strtoul(char *s, char **end, int base) { return (unsigned long)strtoull(s, end, base); }
 
 long strtol(char *s, char **end, int base) { return (long)strtoull(s, end, base); }
+
+/* atol and atoll (ISO/IEC 9899 7.22.1.2: strtol and strtoll with base 10; Round 45, Platform/Messages.hpp's atol was
+   declared by <cstdlib> but missing here). long is 32 bits on Windows x64. */
+long atol(char *s) { return strtol(s, 0, 10); }
+long long atoll(char *s) { return strtoll(s, 0, 10); }
 
 /* strtod (ISO/IEC 9899 7.22.1.3), correctly rounded (Round 39; before, the digits were summed in double arithmetic and
    scaled by repeated multiplication, so a 16-digit decimal such as 999999999999999.9 came out one unit off and every

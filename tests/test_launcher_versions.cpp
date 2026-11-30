@@ -1833,5 +1833,24 @@ int main() {
         CHECK(!kr.ok() && !fs::exists(okayver::VersionsDir(l4) / "2.855.0") && ListInstalled(l4).empty());
     }
 
+    // ---- a test build's list names its installer and its file list (2026-11-30): both are read, and neither is ever installed as a program ----
+    {
+        const std::string ver = "2.904.0.540";
+        std::string entry = EntryJson(ver, "", true);
+        entry.insert(entry.size() - 2, ", " + FileJson(ver, "OkaySpace-Setup.exe") + ", " + FileJson(ver, "install-manifest.json"));
+        const Index dev = ParseIndex(IndexJson({entry}, "", ""), IndexKind::TestBuilds);
+        CHECK(dev.ok && dev.Find(ver));
+        if (const Entry* e = dev.Find(ver)) {
+            const auto it = e->files.find("OkaySpace-Setup.exe");
+            CHECK(it != e->files.end() && it->second.sha256.size() == 64 && it->second.size > 0);
+            CHECK(e->files.count("install-manifest.json") == 1);
+        }
+        TempDir t;
+        const fs::path launcher = MakeLauncher(t.path, "2.904.0");
+        const InstallPlan plan = PlanInstall(Index{}, dev, ver, kBucket, launcher / "Tools" / "SDL2.dll", false);
+        CHECK(plan.ok);
+        for (const PlanFile& f : plan.files) CHECK(f.indexName != "OkaySpace-Setup.exe" && f.indexName != "install-manifest.json");
+    }
+
     TEST_MAIN_RESULT();
 }

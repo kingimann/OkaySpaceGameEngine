@@ -11,7 +11,9 @@
 #     a missing Browser / Script Editor / Visual Script program, a bad branch / commit / key / setting are refused with NOTHING written;
 #   * only the newest DEV_KEEP builds stay; old ones and leftovers of a half publish are deleted, only under dev/v<ver>/, and stay listed as gone;
 #   * the key and the signing seed never appear in any output, log or object;
-#   * scripts/publish-supabase.sh refuses CHANNEL=dev and a four-number version.
+#   * scripts/publish-supabase.sh refuses CHANNEL=dev and a four-number version;
+#   * the installer and the per-file list (dev-build.yml makes both) go up under dev/v<ver>/ and into dev/versions.json with their checksums; a
+#     build without them is listed without them (so the launcher never offers an installer that is not there); a bad one is refused.
 export OKAY_DEFAULT_ACCOUNT_URL=https://abcdefghij.supabase.co   # (an override; without it the scripts read config/public-account.json)
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -129,6 +131,7 @@ for name, rel in (("OkaySpace.exe", "OkaySpace.exe"), ("OkayEngine.exe", "Tools/
                   ("OkaySpaceVisualScript.exe", "Tools/OkaySpaceVisualScript.exe"), ("OkayConsole.exe", "Tools/OkayConsole.exe")):
     data = open(os.path.join(d, rel), "rb").read()
     assert e["files"][name] == {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}, name
+assert "OkaySpace-Setup.exe" not in e["files"] and "install-manifest.json" not in e["files"], "a build without an installer must not list one"
 PY
 head -1 "$REL/dev/NOTES-DEV.txt" | grep -qxF "Test build of walk-vs-run (0123456)" || bad "first publish: NOTES-DEV.txt does not start with the title"
 grep -q "$KEY" "$T/out.txt" && bad "first publish: the key is in the output"
@@ -252,6 +255,45 @@ grep -qF "$SEED" "$T/requests.log" && bad "signed publish: the seed is in the re
 grep -qF "$KEY" "$T/out.txt" && bad "signed publish: the key is in the output"
 [ "$(fp_stable)" = "$stable_seven" ] || bad "signed publish: the real release files changed"
 
+# ---- 7b. the installer and the per-file list: uploaded under dev/v<ver>/, listed with their checksums -------------------------------------------------
+mkextras() {   # mkextras <version> : the per-file list (the real scripts/install_manifest.py) and a fake installer in the build output
+    python3 -I "$REPO/scripts/install_manifest.py" make --dist "$T/dist" --version "$1" --out "$T/dist/install-manifest.json" > /dev/null
+    printf 'MZ setup %s' "$1" > "$T/dist/OkaySpace-Setup.exe"
+}
+reset_store; mkdist 2.876.0.33; mkextras 2.876.0.33
+code="$(publish -u SUPABASE_SERVICE_KEY DRY_RUN=1)"
+[ "$code" = 0 ] || bad "dry run with an installer: exit $code ($(out | tail -3 | tr '\n' '|'))"
+for want in dev/v2.876.0.33/OkaySpace-Setup.exe dev/v2.876.0.33/install-manifest.json; do out | grep -qF "  $want" || bad "dry run: '$want' is not in the list"; done
+code="$(publish)"
+[ "$code" = 0 ] || bad "publish with an installer: exit $code ($(out | tail -4 | tr '\n' '|'))"
+cmp -s "$REL/dev/v2.876.0.33/OkaySpace-Setup.exe" "$T/dist/OkaySpace-Setup.exe" || bad "publish with an installer: the installer was not uploaded as it is"
+cmp -s "$REL/dev/v2.876.0.33/install-manifest.json" "$T/dist/install-manifest.json" || bad "publish with an installer: the file list was not uploaded as it is"
+python3 -I - "$REL/dev/versions.json" "$T/dist" <<'PY' || bad "publish with an installer: the list does not carry the installer's and the file list's checksums"
+import json, sys, hashlib, os
+j = json.load(open(sys.argv[1])); d = sys.argv[2]
+e = j["versions"][0]
+assert e["version"] == "2.876.0.33", e
+for name in ("OkaySpace-Setup.exe", "install-manifest.json"):
+    data = open(os.path.join(d, name), "rb").read()
+    assert e["files"][name] == {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}, name
+PY
+w="$(writes)"; echo "$w" | grep -vE '^POST /storage/v1/object/releases/dev/[A-Za-z0-9._/-]+ 200$' && bad "publish with an installer: a write outside dev/"
+inst_idx="$(echo "$w" | grep -n 'OkaySpace-Setup.exe' | head -1 | cut -d: -f1)"; list_idx="$(echo "$w" | grep -n 'dev/versions.json ' | head -1 | cut -d: -f1)"
+[ -n "$inst_idx" ] && [ -n "$list_idx" ] && [ "$inst_idx" -lt "$list_idx" ] || bad "publish with an installer: the installer is not uploaded before the list"
+# refused, with nothing written: a file list for another version, an installer that is not a Windows program
+reset_store; mkdist 2.876.0.34; mkextras 2.876.0.99
+refuse_case "a file list for another version" "not a schema-1 file list for v2.876.0.34"
+mkdist 2.876.0.34; mkextras 2.876.0.34; printf 'not a program' > "$T/dist/OkaySpace-Setup.exe"
+refuse_case "an installer that is not a Windows program" "OkaySpace-Setup.exe isn't a Windows program"
+# an installer over the size limit is left out (and so never offered); the build still goes out
+reset_store; mkdist 2.876.0.35; mkextras 2.876.0.35; { printf 'MZ'; head -c $((2 * 1024 * 1024)) /dev/zero; } > "$T/dist/OkaySpace-Setup.exe"
+code="$(publish MAX_MB=1)"
+[ "$code" = 0 ] || bad "an installer over the limit: exit $code ($(out | tail -3 | tr '\n' '|'))"
+out | grep -qF "over the 1 MB file limit: published without it" || bad "an installer over the limit: not said"
+[ -e "$REL/dev/v2.876.0.35/OkaySpace-Setup.exe" ] && bad "an installer over the limit was uploaded"
+python3 -I -c 'import json, sys; e = json.load(open(sys.argv[1]))["versions"][0]; sys.exit(0 if "OkaySpace-Setup.exe" not in e["files"] and "install-manifest.json" in e["files"] else 1)' "$REL/dev/versions.json" ||
+    bad "an installer over the limit: the list names it anyway (or lost the file list)"
+
 # ---- 8. the REAL release publisher refuses what must not go out as a release -------------------------------------------------------------------------
 reset_store; mkdist 2.876.0.32; : > "$T/requests.log"; fp="$(fp_all)"
 env DIST_DIR="$T/dist" CHANNEL=dev SUPABASE_SERVICE_KEY="$KEY" DRY_RUN=1 bash "$REPO/scripts/publish-supabase.sh" > "$T/out.txt" 2>&1
@@ -273,6 +315,15 @@ for n in $TOOLS; do
     [ $? -ne 0 ] || bad "publish-supabase.sh accepted a release without $n"
     out | grep -qF "missing $T/dist/Tools/$n" || bad "publish-supabase.sh: a release without $n is refused without saying why ($(out | tail -2 | tr '\n' '|'))"
 done
+# The release's installer is listed in versions.json when it is there (the launcher offers it only then); a bad one is refused.
+mkdist 2.877.0; printf 'not a program' > "$T/setup.exe"
+env DIST_DIR="$T/dist" CHANNEL=latest SUPABASE_SERVICE_KEY="$KEY" DRY_RUN=1 INSTALLER="$T/setup.exe" bash "$REPO/scripts/publish-supabase.sh" > "$T/out.txt" 2>&1
+[ $? -ne 0 ] || bad "publish-supabase.sh accepted an installer that is not a Windows program"
+printf 'MZ setup' > "$T/setup.exe"
+env DIST_DIR="$T/dist" CHANNEL=latest SUPABASE_SERVICE_KEY="$KEY" DRY_RUN=1 INSTALLER="$T/setup.exe" bash "$REPO/scripts/publish-supabase.sh" > "$T/out.txt" 2>&1
+[ $? -eq 0 ] || bad "publish-supabase.sh: a release with its installer is refused in a dry run ($(out | tail -2 | tr '\n' '|'))"
+env DIST_DIR="$T/dist" CHANNEL=latest SUPABASE_SERVICE_KEY="$KEY" DRY_RUN=1 INSTALLER="$T/none.exe" bash "$REPO/scripts/publish-supabase.sh" > "$T/out.txt" 2>&1
+[ $? -eq 0 ] && out | grep -qF "will not offer an installer" || bad "publish-supabase.sh: a release without an installer is not published with a note"
 [ -z "$(writes)" ] && [ "$(fp_all)" = "$fp" ] || bad "the release publisher wrote something in a dry run"
 
 [ "$fail" = 0 ] && echo "dev_publish: ok"

@@ -143,7 +143,9 @@ can be started at all (GitHub only starts workflows from the default branch). On
 **What happens.** (1) The build job checks out the ref, numbers it, and builds the Windows launcher, editor and player (and, since #1406, the Browser, Script
 Editor and Visual Script programs) exactly like the release job.
 (2) The publish job uploads them to the `dev/` folder of the release bucket and writes the list. (3) The run page says in plain words which version, which
-branch and what the owner does next. There is no GitHub Release, no tag, no installer, no Linux server, no zip and no Windows code signing.
+branch and what the owner does next. Since 2026-11-30 the build job also makes the installer (`OkaySpace-Setup.exe`, the release's NSIS
+script) and the per-file list (`install-manifest.json`), published in `dev/v<version>/` and listed with their checksums, so the launcher's Verify
+files checks every file and can offer the installer. There is no GitHub Release, no tag, no Linux server, no zip and no Windows code signing.
 
 ### The number
 
@@ -184,7 +186,8 @@ are never used again.
 | | Normal release | Test build |
 |---|---|---|
 | Who gets it | everyone | only a launcher with **Get test builds** switched on |
-| GitHub Release, tag, installer, zip, Linux server | yes | no |
+| GitHub Release, tag, zip, Linux server | yes | no |
+| Installer and per-file list in the bucket, with checksums | yes | yes (since 2026-11-30) |
 | `VERSION.txt`, `versions.json`, "latest" | written | never touched |
 | Checksums for every program, refused when missing | yes | yes (same rule, same code) |
 | Signed list | when a key exists | when a key exists (same key) |

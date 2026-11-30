@@ -3,7 +3,8 @@
 without it (a workflow nobody has seen run is a risk, and this is how that risk is kept small):
 
   * the shape: only workflow_dispatch with the inputs ref and note, read-only permissions, two jobs, a timeout on each, the publish job serialized;
-  * the promises in the workflow's header, as checks: no GitHub release, tag or push; no signing, installer, zip or Linux server; the real release
+  * the promises in the workflow's header, as checks: no GitHub release, tag or push; no signing, zip or Linux server; the installer and the
+    per-file list are made by one step, the way release.yml makes them (and that step is RUN here with a fake makensis); the real release
     publisher (scripts/publish-supabase.sh) is never called, only scripts/publish-supabase-dev.sh; no `set -x`;
   * secrets: the build job (which runs the branch's own scripts) never receives a secret's value, only whether the publish key exists; the key and the
     signing seed are given to one step of the publish job; the publish job runs the scripts of the workflow's own commit, not the built branch;
@@ -105,7 +106,6 @@ for pat, why in (
     (r"action-gh-release|gh release|--latest|make_latest|releases/latest", "no GitHub Release and no 'latest'"),
     (r"git tag|git push|git commit|git config", "no tag, push or commit"),
     (r"publish-supabase\.sh", "the real release publisher is never called (only publish-supabase-dev.sh)"),
-    (r"makensis|okayspace-installer|OkaySpace-Setup|\.nsi\b", "no installer"),
     (r"sign-windows|WINDOWS_SIGN|PFX", "no code signing, so the signing secrets stay out"),
     (r"linux-server|okay-server-linux|okay-player\b", "no Linux server"),
     (r"\bzip -r|package zip", "no zip"),
@@ -162,11 +162,19 @@ def idx(n):
 
 
 order = ["Check this run was started from the default branch", "Check the publish key exists", "actions/checkout@v6", "Record the branch and commit",
-         "Number this test build", "Build Windows distribution", "Check the programs carry the test version", "Collect the files for the publish job",
-         "Keep the files for the publish job"]
+         "Number this test build", "Build Windows distribution", "Check the programs carry the test version", "Make the file list and the installer",
+         "Collect the files for the publish job", "Keep the files for the publish job"]
 check(all(idx(n) >= 0 for n in order), "build steps missing: %r" % [n for n in order if idx(n) < 0])
 check([idx(n) for n in order] == sorted(idx(n) for n in order), "the build steps are in the wrong order")
 check(idx("Refuse own crypto and the own-stack switch") < idx("Build Windows distribution"), "the own-crypto refusal runs before the build")
+nsis_steps = [n for n, st in bsteps.items() if "makensis" in str(st.get("run", ""))]
+check(nsis_steps == ["Make the file list and the installer"], "only the one installer step runs makensis: %r" % nsis_steps)
+rel_nsis = steps_by_name(rel["jobs"]["windows-exe"]).get("Build Windows installer (NSIS)", {}).get("run", "")
+dev_nsis = bsteps.get("Make the file list and the installer", {}).get("run", "")
+for part in ("scripts/okayspace-installer.nsi", '-DDISTDIR="$PWD/build-win-dist"', '-DOUTFILE="$PWD/OkaySpace-Setup.exe"'):
+    check(part in rel_nsis and part in dev_nsis, "the test build's installer is made like release.yml's (%s)" % part)
+check("scripts/install_manifest.py make --dist build-win-dist" in dev_nsis, "the test build makes the per-file list with scripts/install_manifest.py")
+check(not any("makensis" in str(st.get("run", "")) for st in publish["steps"]), "the publish job builds nothing")
 check(idx("Restore compiler cache") < idx("Build Windows distribution"), "the compiler cache is restored before the build")
 
 # ---- the copy of release.yml's first job ---------------------------------------------------------------------------------------------
@@ -331,9 +339,35 @@ with tempfile.TemporaryDirectory() as tmp:
     for rel_ in ["OkaySpace.exe", "Tools/OkayEngine.exe", "Tools/OkaySpacePlayer.exe"] + ["Tools/" + t for t in TOOL_EXES]:
         with open(os.path.join(w, "build-win-dist", rel_), "wb") as f:
             f.write(b"MZ 2.876.0.17")
+    with open(os.path.join(w, "build-win-dist", "VERSION.txt"), "w") as f:
+        f.write("2.876.0.17\n")
+    rc11b, _, _, _ = run_step("Collect the files for the publish job", {"VER": "2.876.0.17"}, w, None, True)
+    check(rc11b != 0, "the collect step refuses a build without its installer")
+
+    # ---- the file list and the installer: the real scripts/install_manifest.py, and a fake makensis that records how it was called
+    os.symlink(os.path.join(ROOT, "scripts"), os.path.join(w, "scripts"))
+    nsis_bin = os.path.join(tmp, "nsisbin")
+    os.makedirs(nsis_bin)
+    with open(os.path.join(nsis_bin, "makensis"), "w") as f:
+        f.write('#!/bin/sh\necho "$@" > makensis.args\nfor a in "$@"; do case "$a" in -DOUTFILE=*) printf "MZ setup" > "${a#-DOUTFILE=}";; esac; done\n')
+    os.chmod(os.path.join(nsis_bin, "makensis"), 0o755)
+    py_dir = os.path.dirname(sys.executable)
+    rc12, out12, _, _ = run_step("Make the file list and the installer", {"VER": "2.876.0.17"}, w, nsis_bin + ":" + py_dir, True)
+    check(rc12 == 0 and os.path.isfile(os.path.join(w, "OkaySpace-Setup.exe")) and os.path.isfile(os.path.join(w, "install-manifest.json")),
+          "the installer step makes OkaySpace-Setup.exe and install-manifest.json: %s" % out12[-300:])
+    if rc12 == 0:
+        args = open(os.path.join(w, "makensis.args")).read()
+        check("-DVERSION=2.876.0.17" in args and ("-DDISTDIR=%s/build-win-dist" % w) in args and args.strip().endswith("scripts/okayspace-installer.nsi"),
+              "makensis gets the test version, the build folder and the release's .nsi: %s" % args)
+        m = json.load(open(os.path.join(w, "install-manifest.json")))
+        check(m.get("schema") == 1 and m.get("version") == "2.876.0.17" and "package" not in m
+              and {"OkaySpace.exe", "Tools/OkayEngine.exe", "VERSION.txt"} <= {f["path"] for f in m.get("files", [])},
+              "the file list is schema 1, for the test version, every file of the build, and names no zip (a test build has none)")
     rc11, out11, _, _ = run_step("Collect the files for the publish job", {"VER": "2.876.0.17"}, w, None, True)
     check(rc11 == 0 and all(os.path.isfile(os.path.join(w, "dev-dist", "Tools", t)) for t in TOOL_EXES + ("OkayEngine.exe", "OkaySpacePlayer.exe"))
           and os.path.isfile(os.path.join(w, "dev-dist", "OkaySpace.exe")), "the collect step keeps the launcher, the editor, the player and the three tools: %s" % out11[-200:])
+    check(rc11 == 0 and all(os.path.isfile(os.path.join(w, "dev-dist", n)) for n in ("OkaySpace-Setup.exe", "install-manifest.json")),
+          "the collect step keeps the installer and the file list for the publish job")
 
     # ---- the guard and the key check
     w = os.path.join(tmp, "guard")

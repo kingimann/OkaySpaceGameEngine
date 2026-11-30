@@ -48,6 +48,8 @@ namespace fs = std::filesystem;
 /// The per-file list's name, in the version's folder on the server and in versions.json.
 inline constexpr const char* kManifestName = "install-manifest.json";
 inline constexpr int kManifestSchema = 1;
+/// The version's installer, in its folder on the server and (with its size and SHA-256) in versions.json / dev/versions.json.
+inline constexpr const char* kInstallerName = "OkaySpace-Setup.exe";
 /// The suffix a repair downloads to (and the only extra file a scan deletes: a leftover of a repair that did not finish).
 inline constexpr const char* kStageSuffix = ".verify-new";
 /// The default name the running launcher's replaced file is kept under (RepairIO::backupFor gives the real one: OkaySpace.exe.old).
@@ -103,6 +105,10 @@ Expected ChooseExpected(const okayversions::Entry& entry, bool sideBySide, const
 /// The address of `file` of `version`: <bucket>[dev/]<bucketPath with the names filled in>. A test build (four numbers) is under dev/.
 /// "" when there is no bucket or the result is not an address the updater may fetch.
 std::string FileUrl(const std::string& bucketBase, const std::string& bucketPath, const std::string& version, const std::string& file);
+/// The address of this version's installer, only when the version list says it is there: the entry lists kInstallerName with a size and a
+/// SHA-256 and the version is still in the bucket. "" otherwise (an editor version beside the launcher never gets one), so the launcher
+/// never offers a link that does not exist (test builds before 2026-11-30 and older releases had none).
+std::string InstallerUrl(const okayversions::Entry& entry, bool sideBySide, const std::string& bucketBase, const std::string& bucketPath);
 
 // ---- scanning ---------------------------------------------------------------------------------------------------------------------
 
@@ -148,6 +154,9 @@ struct Report {
 /// Check every file of `expected` under `root`. Extra files are looked for only in folders that hold listed files (never in user data),
 /// and never deleted.
 Report Scan(const fs::path& root, const Expected& expected, const ScanIO& io = {});
+/// True when a damaged file can not be repaired file by file (it has no download of its own and the version has no release zip), or when the
+/// check was not complete: only then is reinstalling (the installer) the way to put every file back.
+bool NeedsReinstall(const Expected& expected, const Report& report);
 
 // ---- repairing ----------------------------------------------------------------------------------------------------------------------
 

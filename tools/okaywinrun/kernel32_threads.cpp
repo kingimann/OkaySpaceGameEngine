@@ -17,6 +17,7 @@
 #include "handles.hpp"
 #include "text.hpp"
 #include "winrun.hpp"
+#include "okay/Core/StringId.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -724,7 +725,7 @@ std::shared_ptr<MutexObject> FindMutex(const std::u16string& name) {
 // A named mutex's presence between processes: a file per name in a folder of this Linux user's, holding a shared open
 // file description lock (fcntl F_OFD_SETLK, man 2 fcntl) while a process has the mutex. Taking a write lock first tells
 // whether another process holds one; the write lock is then turned into a read lock in one step (a lock conversion is
-// atomic). The file name is the FNV-1a 64-bit hash of the name's UTF-8 text. Returns the descriptor (or -1 when the
+// atomic). The file name is the engine's string hash (okay::StringId::HashOf) of the name's UTF-8 text. Returns the descriptor (or -1 when the
 // folder cannot be used: then the name is only shared inside this process) and whether another process has the name.
 int NameLock(const std::u16string& name, bool create, bool& elsewhere) {
     elsewhere = false;
@@ -732,8 +733,7 @@ int NameLock(const std::u16string& name, bool create, bool& elsewhere) {
     if (mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return -1;
     struct stat st;
     if (lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) return -1;
-    uint64_t h = 1469598103934665603ull;
-    for (unsigned char c : Utf16ToUtf8(name.c_str())) { h ^= c; h *= 1099511628211ull; }
+    const uint64_t h = okay::StringId::HashOf(Utf16ToUtf8(name.c_str()));
     char file[64];
     std::snprintf(file, sizeof file, "/mutex-%016llx", static_cast<unsigned long long>(h));
     const int fd = open((dir + file).c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | (create ? O_CREAT : 0), 0600);

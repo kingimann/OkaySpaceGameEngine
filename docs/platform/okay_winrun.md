@@ -225,9 +225,9 @@ import points at a small trap, and if the program calls it, okay-winrun prints
 - **OkayInstaller's tests.** `installer_core` and `installer_windows` now give Wine's exact output (before: one check
   differed, and exit code 127). `launcher_versions` and `install_verify` give the same output before and after.
 - **Checks.** `crt_tests.sh` gets two new programs, `tests/files.c` (sharing, locks, replace, links, final paths, the
-  Restart Manager, `WinVerifyTrust`) and `tests/own.c` (what Wine does differently from Microsoft's pages, so it runs
+  Restart Manager, `WinVerifyTrust`) and `tests/documented.c` (what Wine does differently from Microsoft's pages, so it runs
   under okay-winrun only); `tests/process.c` is extended. On the final build, after merging main: **10 of 10 runs pass**
-  (8 the same as Wine byte for byte, `own.c` 58 checks passed in both builds). Round 6's okay-winrun fails 4 of the 10.
+  (8 the same as Wine byte for byte, `documented.c` 58 checks passed in both builds). Round 6's okay-winrun fails 4 of the 10.
   okay-ms with `OKAYMS_RUNNER=own` (run before the merge): `test_winrun` 26/0, `_com` 12/0, `_crt` 209/0, `_d3d` 79/0,
   `_gui` 4/0, `test_round45` 88/0; `test_engine_link` 984 passed, 3 failed, all in `link_path_safety`: with okay-winrun
   making real links, okay-ms's build now runs 268 of those checks where the g++ build skips some and runs 262. That is an

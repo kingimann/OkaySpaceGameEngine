@@ -2,7 +2,7 @@
 # okay-winrun's own C runtime checks (round 6): each program in tools/okaywinrun/tests is built with MinGW (C programs
 # twice: against msvcrt's own functions, and fully static), run under okay-winrun and, when it is installed, under Wine,
 # and the stdout and exit code of the two runs must be the same, byte for byte. Without Wine only okay-winrun's exit
-# code (0) is checked. own.c (round 7) checks what Wine does differently from Microsoft's documentation, so it is only
+# code (0) is checked. documented.c (round 7) checks what Wine does differently from Microsoft's documentation, so it is only
 # run under okay-winrun and must exit 0. Our own script; the okay-ms suite's test_winrun_crt does the same for its
 # programs.
 #
@@ -23,7 +23,7 @@ export WINEDEBUG=-all
 failed=0; passed=0
 # program, then what its standard input gets (and, after a second "|", the libraries it links)
 for entry in "wscan.c|12 stdin-word" "kernel.c|" "process.c|" "files.c||-lrstrtmgr -lwintrust -lshell32" \
-             "own.c||-lrstrtmgr -lshell32"; do
+             "documented.c||-lrstrtmgr -lshell32"; do
     src=${entry%%|*}; rest=${entry#*|}; input=${rest%%|*}; libs=""
     case "$rest" in *"|"*) libs=${rest#*|} ;; esac
     for build in msvcrt static; do
@@ -33,7 +33,7 @@ for entry in "wscan.c|12 stdin-word" "kernel.c|" "process.c|" "files.c||-lrstrtm
             echo "$src ($build): BUILD FAILED (see $exe.log)"; failed=$((failed + 1)); continue
         fi
         (cd "$work" && printf '%s\n' "$input" | env -u TMPDIR timeout 60 "$runner" "$exe" >"$exe.own" 2>"$exe.own.err"); own=$?
-        if [ "$src" = own.c ]; then
+        if [ "$src" = documented.c ]; then
             if [ "$own" -eq 0 ]; then echo "$src ($build): okay-winrun exit 0, $(tail -n 1 "$exe.own")"; passed=$((passed + 1))
             else echo "$src ($build): okay-winrun exit $own; see $exe.own"; failed=$((failed + 1)); fi
         elif [ -n "$wine" ]; then

@@ -3,7 +3,7 @@
 // byte-range locks against each other (LockFileEx / UnlockFileEx), ReadFile / WriteFile at an OVERLAPPED offset,
 // GetFinalPathNameByHandleW, RmStartSession, WinVerifyTrust on an unsigned program, and ShellExecuteExW starting a
 // program. Compared with Wine. What Wine does differently on purpose (ReplaceFileW without a backup name, locks keeping
-// ReadFile / WriteFile out, what the Restart Manager lists) is checked against Microsoft's documentation in own.c.
+// ReadFile / WriteFile out, what the Restart Manager lists) is checked against Microsoft's documentation in documented.c.
 // Our own test.
 #include <windows.h>
 #include <restartmanager.h>
@@ -127,11 +127,11 @@ int main(int argc, char** argv) {
     SHOW("lock a again 5", LockFile(a, 5, 0, 1, 0));
     SHOW("lock b 8..12", LockFile(b, 8, 0, 4, 0));
     SHOW("lock b 8..12 again", LockFile(b, 8, 0, 4, 0));
-    printf("unlock a wrong range: %d\n", UnlockFile(a, 4, 0, 2, 0));  // its error: own.c (Wine says ERROR_LOCK_VIOLATION)
+    printf("unlock a wrong range: %d\n", UnlockFile(a, 4, 0, 2, 0));  // its error: documented.c (Wine says ERROR_LOCK_VIOLATION)
     SHOW("unlock a", UnlockFileEx(a, 0, 4, 0, &ov));
-    printf("unlock b 6: %d\n", UnlockFile(b, 6, 0, 1, 0));  // its error: own.c (Wine says ERROR_LOCK_VIOLATION)
+    printf("unlock b 6: %d\n", UnlockFile(b, 6, 0, 1, 0));  // its error: documented.c (Wine says ERROR_LOCK_VIOLATION)
     SHOW("unlock b 8..12", UnlockFile(b, 8, 0, 4, 0));
-    printf("unlock b again: %d\n", UnlockFile(b, 8, 0, 4, 0));  // its error: own.c (Wine says ERROR_LOCK_VIOLATION)
+    printf("unlock b again: %d\n", UnlockFile(b, 8, 0, 4, 0));  // its error: documented.c (Wine says ERROR_LOCK_VIOLATION)
     SHOW("lock b 6 shared now", LockFileEx(b, LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &o6));
     SHOW("lock a 6 shared too", LockFileEx(a, LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &o6));
     SHOW("lock a 0..10 exclusive", LockFileEx(a, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 10, 0, &(OVERLAPPED){0}));
@@ -177,7 +177,7 @@ int main(int argc, char** argv) {
     DWORD session = 0;
     WCHAR key[CCH_RM_SESSION_KEY + 1] = {0};
     DWORD rc = RmStartSession(&session, 0, key);
-    printf("rm start: %lu\n", rc);  // the key: own.c (Wine's is empty)
+    printf("rm start: %lu\n", rc);  // the key: documented.c (Wine's is empty)
     wchar_t full[MAX_PATH];
     GetFullPathNameW(L"okwr7_old.txt", MAX_PATH, full, NULL);
     LPCWSTR files[1] = {full};

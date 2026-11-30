@@ -1,10 +1,10 @@
 #pragma once
 // Shared pieces of the backends whose one window belongs to the system (the Xbox UWP app's CoreWindow, an iOS app's
-// view): the window is always full screen, sized and placed by the system, and has no OpenGL context (those apps draw with
+// view, an Android NativeActivity's window): the window is always full screen, sized and placed by the system, and has no OpenGL context (those apps draw with
 // Direct3D or Metal). SystemWindow answers every such call once; a backend only implements what it really has (id, handle,
 // size, focus, pixels). MonotonicClock is the steady clock those backends count TicksMs / PerfCounter from, and SystemBackend the backend
 // calls they answer alike.
-// Pure C++ (no OS headers, no <thread> / <mutex>). Written from Platform.hpp. Used by platform/xbox_uwp and platform/ios.
+// Pure C++ (no OS headers, no <thread> / <mutex>). Written from Platform.hpp. Used by platform/xbox_uwp, platform/ios and platform/android (its window only).
 #include "okay/Platform/Platform.hpp"
 
 #include <chrono>

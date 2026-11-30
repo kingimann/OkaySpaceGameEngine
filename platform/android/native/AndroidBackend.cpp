@@ -14,6 +14,7 @@
 // so its long side is at most 1280 pixels (OKAY_ANDROID_MAX_SIDE changes that), because the 3D view is rendered on the CPU.
 // A second (hidden) window for the desktop OpenGL 3D renderer is refused, so the player uses its software 3D renderer.
 #include "okay/Platform/Platform.hpp"
+#include "okay/Platform/SystemWindow.hpp"   // SystemWindow: the calls a system-owned full-screen window answers alike
 #include "../../../engine/src/Platform/Internal.hpp"
 #include "AndroidApp.hpp"
 #include "AndroidJni.hpp"
@@ -196,24 +197,14 @@ private:
 };
 
 // ---- The window -----------------------------------------------------------------------------------------------------------
-class AndroidWindow : public Window {
+// The system owns the one full-screen window (okay/Platform/SystemWindow.hpp answers the calls a phone has no use for: title,
+// size, position, show, full screen, no OpenGL context); this class adds the surface, the EGL present and the facts.
+class AndroidWindow : public SystemWindow {
 public:
     ~AndroidWindow() override { DropSurface(); DropContext(); }
     uint32_t Id() const override { return 1; }
     void* NativeHandle() const override { return TheApp().window; }
     void GetSize(int& w, int& h) const override { LogicalSize(w, h); }
-    void GetPosition(int& x, int& y) const override { x = y = 0; }
-    void SetTitle(const std::string&) override {}
-    void SetSize(int, int) override {}
-    void SetPosition(int, int) override {}
-    void SetMinimumSize(int, int) override {}
-    void Show() override {}
-    void Hide() override {}
-    void Raise() override {}
-    void Minimize() override {}
-    void Restore() override {}
-    void SetFullscreen(bool) override {}
-    bool IsFullscreen() const override { return true; }
     bool IsFocused() const override { return TheApp().lifecycle.Focused(); }
     bool IsMinimized() const override { return !TheApp().lifecycle.ShouldRender(); }
     int Dpi() const override {
@@ -221,12 +212,11 @@ public:
         return (d > 0 && d < 0xfffe ? d : 160) * 96 / 160 / Scale();
     }
     int RefreshRateHz() const override { return 60; }
-    bool CreateGLContext(const GLAttributes&) override { return false; }   // the desktop OpenGL 3D renderer is not ported to GLES
-    void DestroyGLContext() override {}
+    // CreateGLContext stays SystemWindow's "no": the desktop OpenGL 3D renderer is not ported to GLES. The EGL surface below
+    // is only for presenting the software-drawn frame.
     bool MakeCurrent() override { return EnsureSurface(); }
     void SwapBuffers() override { if (surface_ != EGL_NO_SURFACE) eglSwapBuffers(display_, surface_); }
     bool SetSwapInterval(int i) override { interval_ = i; if (EnsureSurface()) eglSwapInterval(display_, i); return true; }
-    void GetDrawableSize(int& w, int& h) const override { LogicalSize(w, h); }
 
     bool PresentPixels(const uint8_t* rgba, int w, int h) override {
         if (!TheApp().lifecycle.ShouldRender()) return true;   // paused: the frame is dropped

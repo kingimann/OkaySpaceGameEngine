@@ -13,6 +13,7 @@
 #include "OkayTheme.hpp"
 
 #include <cstdio>
+#include <functional>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -285,6 +286,26 @@ int main() {
                     CHECK(WritePng(path, s.Draw(18, 20, 26)));
                     std::printf("  %s\n", path);
                 }
+            }
+            // The loading screen (Loading.hpp) and "Starting <game>" / "Welcome back" over the screen, drawn with no drop.
+            {
+                RUN_SUITE("OkayConsole: the loading screen and the game start screen");
+                auto cover = [&](const char* name, const std::function<void()>& draw) {
+                    for (int i = 0; i < 6; ++i) s.Frame([&] { ui2(); draw(); });
+                    CHECK(UI::GetDrawData().dropped == 0);
+                    const Bitmap b = s.Draw(18, 20, 26);
+                    CHECK(CountNot(b, 0, 0, 1920, 1080, Rgba(18, 20, 26)) > 1000);   // something drawn over the deep colour
+                    if (shots) {
+                        char path[512]; std::snprintf(path, sizeof(path), "%s/%02d_%s.png", shots, ++shot, name);
+                        CHECK(WritePng(path, b));
+                        std::printf("  %s\n", path);
+                    }
+                };
+                cover("okayconsole_loading", [&] { C::DrawLoading(pageLo, "Getting friends, messages and the Store\xE2\x80\xA6", 0.45f, 1.0f, 1.3, st, "Any button skips this"); });
+                cover("okayconsole_loading_summary", [&] { C::DrawLoading(pageLo, "2 updates ready  \xC2\xB7  3 friends online  \xC2\xB7  1 new message", 1.0f, 1.0f, 2.0, st, "OkaySpace v2.910"); });
+                const C::Tile game = Game("g1", "Starfall Drift", "", "");
+                cover("okayconsole_starting_game", [&] { C::DrawGameStart(pageLo, game, "Starting Starfall Drift\xE2\x80\xA6", 1.0f, 0.7, st, host.drawArt); });
+                cover("okayconsole_welcome_back", [&] { C::DrawGameStart(pageLo, game, "Welcome back", 0.6f, 0.2, st, host.drawArt); });
             }
             // A click on a store card opens it.
             m.FocusPage(C::Section::Store); sp.ShowView(C::StorePage::Browse);

@@ -24,6 +24,10 @@ public:
     /// "Return to desktop": minimise this program's windows and bring the Windows desktop forward. OkayConsole keeps
     /// running (the guide button or the taskbar brings it back); closing instead is the app's own choice.
     virtual bool ShowDesktop(std::string& err) = 0;
+    /// Whether the program with this process id has a visible top-level window yet (EnumWindows,
+    /// GetWindowThreadProcessId, IsWindowVisible): 1 yes, 0 not yet, -1 cannot tell (OkayConsole's "Starting <game>" screen
+    /// steps aside when the game's window is up).
+    virtual int ProgramHasWindow(unsigned long pid) { (void)pid; return -1; }
 };
 
 /// The host for this machine: the Windows one on Windows, null elsewhere (every model then works without it).

@@ -393,6 +393,7 @@ bool Child::Poll(std::string& out, std::string& err) {
 bool Child::Running() const { return impl_->running; }
 bool Child::Stopped() const { return impl_->stopped; }
 int Child::ExitCode() const { return impl_->exitCode; }
+unsigned long Child::ProcessId() const { return impl_->process ? (unsigned long)GetProcessId(impl_->process) : 0ul; }
 
 void Child::Stop() {
     Impl& m = *impl_;
@@ -860,6 +861,7 @@ bool Child::Poll(std::string& out, std::string& err) {
 bool Child::Running() const { return impl_->running; }
 bool Child::Stopped() const { return impl_->stopped; }
 int Child::ExitCode() const { return impl_->exitCode; }
+unsigned long Child::ProcessId() const { return impl_->pid > 0 ? (unsigned long)impl_->pid : 0ul; }
 
 void Child::Stop() {
     Impl& m = *impl_;

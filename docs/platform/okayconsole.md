@@ -89,6 +89,29 @@ Owner, 2026-11-30: "the console mode and launcher still more work to be able to 
 - **News.** The Home cards show the launcher's release notes (`news.cfg`, format moved to `shared/NewsFeed.hpp`): up to
   three notes of the newest releases, then friends online and unread messages.
 
+- **The loading screen** (owner, 2026-11-30: "adding a loading screen to console mode would be nice", then "i want the
+  loading screen to actually do something"; model `console/src/Loading.hpp`, drawing `DrawLoading` in
+  `console/src/PagesDraw.cpp`). Shown from the first frame (OkayConsole no longer scans before its first frame); it is
+  where OkayConsole gets ready, every step real work with its own words, share of the bar and time limit, side by side:
+  the sign-in checked with the server on the social worker (`AccountService::CheckSession`: renewed when it can; expired
+  or unreachable becomes a notification, signing in stays the launcher's), the library and the installed programs
+  (launcher, player, editor there and not empty; anything missing points to Versions > Verify files) on a worker thread
+  of its own, the covers of Home's first 16 games decoded into textures two a frame (at most 96 MB of pixels), friends,
+  messages and the Store list (the social worker's first round), updates for Store games from that list (queued in the
+  shared download queue when Settings > Store > "Update games automatically" is on, which it is by default; the queue
+  carries on what was downloading), and the controllers. The bar moves only by finished work and reaches 100% only
+  when every step has finished, failed or run out of time; a failure is a notification, never a stuck screen. At the
+  end a summary ("2 updates ready · 3 friends online · 1 new message") shows for 1.2 s, then the screen fades into Home
+  (`okay::SplashFinish`, the splash's fade, moved with `SplashSteps` and the mark's shape `SplashCube` into
+  `shared/SplashSteps.hpp`). Any press skips it; the steps carry on behind. The mark is the splash's own isometric cube.
+- **Starting a game** (`GameStartScreen`, `DrawGameStart`): "Starting <game>…" over the game's cover until its window is
+  up (`SystemHost::ProgramHasWindow`: EnumWindows on Windows) or 15 s (3 s where that cannot be told), then OkayConsole
+  minimises; when the game ends OkayConsole comes back with a short "Welcome back" fade.
+
+Not done for the loading screen: updates of OkayConsole itself and of the launcher are not checked there (the
+launcher's updater does that); the library's files are read on the worker but the list is put together (export checks)
+on the screen's thread when the scan has finished.
+
 Not done / unverified: nothing of this has run on Windows (the named mutexes, `AllowSetForegroundWindow` and whether
 Windows lets the other window take the focus, `MoveFileExW` over a file the other program is reading, a detached
 player);

@@ -2,6 +2,7 @@
 // kit of the home screen (HomeDraw.hpp: Pen, Ring, OnAccent), the launcher's no-cover art for store items and its name colours
 // for pictures nobody uploaded (shared/CoverArt.hpp). Text on a fill is the fill's own "on" colour (4.5:1 or better).
 #include "PagesDraw.hpp"
+#include "SplashSteps.hpp"   // shared/: okay::SplashCube, the splash's OkaySpace mark
 #include "OkayTheme.hpp"
 #include "CoverArt.hpp"            // DrawCoverPlaceholder, NameColor
 #include "ControllersPageUI.hpp"   // DrawPromptGlyph, DrawKeyCap: the input layer's own button pictures
@@ -576,6 +577,99 @@ void DrawToast(const Layout& lo, const std::string& title, const std::string& bo
     pen.Text(dl, s.bodyPx, ImVec2(p.x + pad, p.y + std::round(20 * u)), okaytheme::OnColorU32(a), title, w - 2 * pad);
     pen.Text(dl, s.smallPx, ImVec2(p.x + pad, p.y + std::round(20 * u) + s.bodyPx * 1.3f), okaytheme::OnColorU32(0.8f * a), body, w - 2 * pad);
     ImGui::SetWindowFontScale(1.0f);
+    ImGui::End();
+}
+
+
+// ---- The loading screen and the game start screen (Loading.hpp) ----
+namespace {
+// A full-window layer of its own, above the screen under it, taking no input.
+ImDrawList* BeginCover(const char* id) {
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->Pos);
+    ImGui::SetNextWindowSize(vp->Size);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, okaytheme::WithAlpha(okaytheme::kDeep, 0.0f));
+    ImGui::Begin(id, nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoInputs |
+                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
+    return ImGui::GetWindowDrawList();
+}
+// The OkaySpace mark: the splash's isometric cube (okay::SplashCube) in the accent's three shades, with a rim on its top edges.
+void DrawMark(ImDrawList* dl, ImVec2 c, float size, const ImVec4& acc, float a) {
+    const okay::SplashCubeMark k = okay::SplashCube(c.x, c.y, size);
+    auto P = [](const okay::SplashCubeMark::P& p) { return ImVec2(p.x, p.y); };
+    auto shade = [&](float m) { return ImGui::GetColorU32(ImVec4(acc.x * m, acc.y * m, acc.z * m, a)); };
+    dl->AddQuadFilled(P(k.top), P(k.right), P(k.mid), P(k.left), shade(1.0f));
+    dl->AddQuadFilled(P(k.left), P(k.mid), P(k.midBottom), P(k.leftBottom), shade(0.52f));
+    dl->AddQuadFilled(P(k.mid), P(k.right), P(k.rightBottom), P(k.midBottom), shade(0.76f));
+    const ImU32 rim = ImGui::GetColorU32(ImVec4(acc.x + (1 - acc.x) * 0.6f, acc.y + (1 - acc.y) * 0.6f, acc.z + (1 - acc.z) * 0.6f, 0.9f * a));
+    dl->AddLine(P(k.top), P(k.left), rim, std::max(1.5f, size * 0.02f));
+    dl->AddLine(P(k.top), P(k.right), rim, std::max(1.5f, size * 0.02f));
+}
+}  // namespace
+
+void DrawLoading(const Layout& lo, const std::string& status, float progress, float opacity, double timeSec, const PageStyle& st,
+                 const std::string& footer) {
+    if (opacity <= 0.0f) return;
+    ImDrawList* dl = BeginCover("##consoleloading");
+    const Pen pen = MakePen();
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 o = vp->Pos;
+    const float W = vp->Size.x, H = vp->Size.y, u = lo.s.u, a = std::clamp(opacity, 0.0f, 1.0f);
+    dl->AddRectFilled(o, ImVec2(o.x + W, o.y + H), okaytheme::U32(okaytheme::kDeep, a));
+    // A soft glow behind the mark that breathes (a time-based sine: cheap, smooth at any frame rate).
+    const float pulse = 0.5f + 0.5f * (float)std::sin(timeSec * 1.6);
+    const ImVec2 c(o.x + W * 0.5f, o.y + H * 0.42f + (float)std::sin(timeSec * 2.2) * 5.0f * u);
+    for (int i = 6; i >= 1; --i)
+        dl->AddCircleFilled(c, (90.0f + 22.0f * i + pulse * 18.0f) * u, okaytheme::U32(st.accent, a * 0.025f * (7 - i)), 48);
+    DrawMark(dl, c, std::round(150 * u), st.accent, a);
+    // The words and the bar.
+    const float px = lo.s.bodyPx, barW = std::round(std::min(W * 0.4f, 620 * u)), barH = std::max(4.0f, std::round(8 * u));
+    const float y = o.y + H * 0.42f + std::round(150 * u);
+    const float tw = pen.Width(status, px);
+    pen.Text(dl, px, ImVec2(o.x + (W - std::min(tw, W - 2 * lo.s.margin)) * 0.5f, y), okaytheme::OnColorU32(0.92f * a), status, W - 2 * lo.s.margin);
+    const ImVec2 b0(o.x + (W - barW) * 0.5f, y + px * 1.6f), b1(b0.x + barW, b0.y + barH);
+    dl->AddRectFilled(b0, b1, okaytheme::OnColorU32(0.14f * a), barH * 0.5f);
+    const float f = std::clamp(progress, 0.0f, 1.0f);
+    if (f > 0.0f) dl->AddRectFilled(b0, ImVec2(b0.x + std::max(barH, barW * f), b1.y), okaytheme::U32(st.accent, a), barH * 0.5f);
+    if (!footer.empty()) {
+        const float fw = pen.Width(footer, lo.s.smallPx);
+        pen.Text(dl, lo.s.smallPx, ImVec2(o.x + (W - fw) * 0.5f, o.y + H - lo.s.margin - lo.s.smallPx), okaytheme::OnColorU32(0.55f * a), footer);
+    }
+    ImGui::End();
+}
+
+void DrawGameStart(const Layout& lo, const Tile& game, const std::string& words, float opacity, double timeSec, const PageStyle& st,
+                   const std::function<void(ImDrawList*, const Tile&, ImVec2, ImVec2, float, bool)>& drawArt) {
+    if (opacity <= 0.0f) return;
+    ImDrawList* dl = BeginCover("##consolegamestart");
+    const Pen pen = MakePen();
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 o = vp->Pos;
+    const float W = vp->Size.x, H = vp->Size.y, u = lo.s.u, a = std::clamp(opacity, 0.0f, 1.0f);
+    dl->AddRectFilled(o, ImVec2(o.x + W, o.y + H), okaytheme::U32(okaytheme::kDeep, a));
+    if (drawArt) {   // the cover over the whole screen, darkened, and once more in the middle
+        drawArt(dl, game, o, ImVec2(o.x + W, o.y + H), 0.0f, true);
+        dl->AddRectFilled(o, ImVec2(o.x + W, o.y + H), okaytheme::U32(okaytheme::kDeep, 0.72f));
+        const float cw = std::round(360 * u), ch = std::round(360 * u);
+        const ImVec2 c0(o.x + (W - cw) * 0.5f, o.y + H * 0.40f - ch * 0.5f);
+        drawArt(dl, game, c0, ImVec2(c0.x + cw, c0.y + ch), lo.s.rounding, false);
+    }
+    if (a < 1.0f) dl->AddRectFilled(o, ImVec2(o.x + W, o.y + H), okaytheme::U32(okaytheme::kDeep, 1.0f - a));   // the fade
+    const float px = std::round(lo.s.bodyPx * 1.3f), y = o.y + H * 0.40f + std::round(220 * u);
+    const float tw = pen.Width(words, px);
+    pen.Text(dl, px, ImVec2(o.x + (W - std::min(tw, W - 2 * lo.s.margin)) * 0.5f, y), okaytheme::OnColorU32(a), words, W - 2 * lo.s.margin);
+    // A small spinner of dots under the words (time-based).
+    const ImVec2 sc(o.x + W * 0.5f, y + px * 2.2f);
+    for (int i = 0; i < 8; ++i) {
+        const float ang = (float)i / 8.0f * 6.2831853f, lit = (float)std::fmod(timeSec * 1.2 + 1.0 - i / 8.0, 1.0);
+        dl->AddCircleFilled(ImVec2(sc.x + std::cos(ang) * 18 * u, sc.y + std::sin(ang) * 18 * u), std::max(2.0f, 4 * u),
+                            okaytheme::U32(st.accent, a * (0.25f + 0.75f * lit)), 12);
+    }
     ImGui::End();
 }
 

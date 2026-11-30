@@ -74,6 +74,8 @@ public:
     void Stop();
     /// It ended because Stop was called.
     bool Stopped() const;
+    /// The operating system's id of the program (0 before it started).
+    unsigned long ProcessId() const;
     /// Its exit code once it ended (-1 before).
     int ExitCode() const;
 
@@ -115,6 +117,8 @@ public:
     void Stop();
     bool Running() const;
     bool Stopped() const;
+    /// The operating system's id of the program (0 before it started).
+    unsigned long ProcessId() const;
     /// Its exit code once it ended (-1 before).
     int ExitCode() const;
 

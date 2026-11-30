@@ -5271,6 +5271,41 @@ private:
                     if (f.name == mem.kids[1]->text && !f.mangled.empty() && !isSpecialName(f.name))
                         cands.push_back(&f);
                 hideBaseMembers(cands, st->tag);
+                {
+                    // A const and a non-const member function of one parameter list (const Viewer
+                    // *Who() const; Viewer *Who();): the object expression's constness chooses
+                    // ([over.match.funcs] p4-p5: the implicit object parameter is const T& for the
+                    // const one; a non-const object binds better to T&). It took the first declared:
+                    // const_cast<StreamEvent *>(this)->Who() in the const one called itself forever.
+                    const Type* ot = obj.type.get();
+                    if (mem.text == "->" && ot && isPtr(*ot) && ot->inner) ot = ot->inner.get();
+                    else if (ot && ot->kind == Type::Kind::Reference && ot->inner) ot = ot->inner.get();
+                    // (this in a const member function points to a const object, [class.this] p1;
+                    // okay-cc's 'this' parameter is not marked const, so the function's name says it)
+                    const bool constThis = mem.text == "->" && mem.kids[0]->kind == Expr::Kind::Name &&
+                                           mem.kids[0]->text == "this" && curFn_ &&
+                                           curFn_->name.compare(0, 4, "_ZNK") == 0;
+                    const bool objConst = (ot && ot->cnst) || constThis;
+                    auto sameParams = [&](const Param* x, const Param* y) {
+                        if (!x->type || !y->type || x->type->params.size() != y->type->params.size()) return false;
+                        for (std::size_t k = 0; k < x->type->params.size(); ++k) {
+                            const Type* a = x->type->params[k].type.get();
+                            const Type* b = y->type->params[k].type.get();
+                            if (!a || !b || !sameType(*a, *b)) return false;
+                        }
+                        return true;
+                    };
+                    std::vector<const Param*> kept;
+                    for (const Param* c : cands) {
+                        bool drop = false;
+                        for (const Param* o : cands)
+                            if (o != c && o->cmethod != c->cmethod && sameParams(c, o) &&
+                                c->cmethod != objConst)
+                                drop = true;
+                        if (!drop) kept.push_back(c);
+                    }
+                    if (!kept.empty()) cands = std::move(kept);
+                }
                 if (cands.empty()) {
                     // A member function of a base after the primary one: called on that subobject
                     // (the subobject is the object expression, so 'this' is adjusted).

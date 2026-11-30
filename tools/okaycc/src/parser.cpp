@@ -2575,6 +2575,35 @@ private:
             } else if (mi && mi->args.size() == 1) {
                 body->stmts.push_back(
                     sExpr(eAssign(eArrow(eName("this", p), f.first, p), std::move(mi->args[0]), p), p));
+            } else if (!mi && dm && dm->kind == Expr::Kind::Brace && f.second && f.second->kind == Type::Kind::Array &&
+                       arrayElemClass(f.second) && classOf(arrayElemClass(f.second)->tag) &&
+                       (classOf(arrayElemClass(f.second)->tag)->needCtor ||
+                        classOf(arrayElemClass(f.second)->tag)->needDtor || hasCopyCtor(classOf(arrayElemClass(f.second)->tag)))) {
+                // std::string names[3] = {"root", "child", "extra"}; each element is copy-initialized
+                // from its value, the rest default-initialized ([dcl.init.aggr] p4-p5, [class.base.init]
+                // p9). They were assigned with operator= before being built (a crash in
+                // std::string::operator= on the stack's garbage: tests/pmxlws_fixtures.hpp's PmxOpts).
+                const std::string et = arrayElemClass(f.second)->tag;
+                const std::uint64_t n = f.second->bound->ival;
+                for (std::uint64_t k = 0; k < n; ++k) {
+                    auto at = std::make_unique<Expr>();
+                    at->kind = Expr::Kind::Index;
+                    at->line = p.line;
+                    at->col = p.col;
+                    at->file = p.file;
+                    at->kids.push_back(eArrow(eName("this", p), f.first, p));
+                    at->kids.push_back(eInt(k, p));
+                    if (k < dm->kids.size() && dm->kids[k]) {
+                        std::unique_ptr<Expr> v = cloneExpr(*dm->kids[k]);
+                        if (v->kind == Expr::Kind::Brace) v = braceTemp(*arrayElemClass(f.second), std::move(v->kids), p);
+                        std::vector<std::unique_ptr<Expr>> a;
+                        a.push_back(eAddr(std::move(at), p));
+                        a.push_back(std::move(v));
+                        body->stmts.push_back(sExpr(eCall(eName("\x01" "cinit:" + et, p), std::move(a), p), p));
+                    } else {
+                        body->stmts.push_back(sExpr(ctorCall(et, eAddr(std::move(at), p), {}, p), p));
+                    }
+                }
             } else if (dm && f.second && f.second->kind == Type::Kind::Array && dm->kind == Expr::Kind::Brace) {
                 // int a[4] = {1, 2}; float m[3][3] = {{1, 0, 0}, ...}: each named element, the rest zero.
                 arrayInit(body->stmts, *eArrow(eName("this", p), f.first, p), f.second, dm, p);

@@ -22,8 +22,9 @@ using namespace okay;
 // is its own. These tests forge packets from a joined player's address (the server hands
 // them over as if they came from there: FeedDatagramAsPeerForTest) with no cookie and with
 // a wrong one, and check none of them is applied: inputs (InputCmd), reliable messages,
-// direct messages, ready. The real player's own packets still work, with and without
-// encryption, and an older client (no cookie on its inputs) still plays.
+// direct messages, ready; inputs also against an idle player, whose own inputs cannot crowd
+// forged ones out. The real player's own packets still work, with and without encryption,
+// and an older client (no cookie on its inputs) still plays.
 namespace {
 void Nap() { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
 
@@ -169,6 +170,55 @@ void SpoofedInputsDoNotMove(bool encrypt, const std::string& prefab) {
     if (!encrypt) CHECK(g.host->CookieDrops() - d0 == 6u);   // nothing of A's own was refused
 }
 
+// The same forged inputs against a player that sends no inputs of its own (it is idle, or
+// has not taken its character yet). Above, the real player's own inputs fill the server's
+// input queue and push forged ones out, so the pawn would barely move even if the server
+// took them; here nothing competes, and only the cookie check keeps the pawn still.
+void SpoofedInputsIdlePlayer() {
+    Scene hs{"Host"}, as{"A"};
+    auto* host = hs.CreateGameObject("Net")->AddComponent<NetworkManager>();
+    host->netTickRate = 30.0f;
+    host->authoritativeMovement = true;
+    host->maxMessagesPerSecond = 0;
+    host->interpolationRate = 0.0f;
+    host->encryption = false;
+    CHECK(host->StartServer(0));
+    auto* a = as.CreateGameObject("Net")->AddComponent<NetworkManager>();
+    a->interpolationRate = 0.0f;
+    a->encryption = false;
+    CHECK(a->StartClient("127.0.0.1", host->ServerPort()));
+    hs.Start(); as.Start();
+    auto pump = [&](int frames) { for (int i = 0; i < frames; ++i) { hs.Update(1.0f / 30.0f); as.Update(1.0f / 30.0f); Nap(); } };
+    for (int i = 0; i < 300 && !a->Joined(); ++i) pump(1);
+    CHECK(a->Joined());
+    pump(30);
+    // A's character on the server, as its spawn would make it: "sp/<A's id>/1".
+    const std::string pawn = "sp/" + std::to_string(a->LocalId()) + "/1";
+    GameObject* body = hs.CreateGameObject("IdlePawn");
+    auto* cc = body->AddComponent<CharacterController3D>();
+    cc->speed = 5.0f; cc->canJump = false; cc->fallResetY = 0.0f; cc->driveAnimation = false;
+    host->RegisterSync(pawn, body->transform, false);
+    const Vec3 start = body->transform->localPosition;
+    const std::uint32_t dropsBefore = host->CookieDrops();
+    std::uint32_t seq = 0;
+    int sent = 0;
+    for (int i = 0; i < 120; ++i) {   // 60 without a cookie, 60 with a wrong one: 4 s of full forward (~20 units if taken)
+        const auto b = InputCmd(pawn, host->NetTick(), ++seq, i < 60 ? 0 : kWrongCookie);
+        if (host->FeedDatagramAsPeerForTest(a->LocalId(), b.data(), b.size())) ++sent;
+        pump(1);
+    }
+    pump(10);
+    const Vec3 end = body->transform->localPosition;
+    const float moved = std::fabs(end.z - start.z) + std::fabs(end.x - start.x);
+    CHECK(sent == 120);
+    CHECK(moved < 0.05f);
+    if (moved >= 0.05f) std::cerr << "  (forged inputs moved an idle player's pawn " << moved << " units)\n";
+    CHECK(host->CookieDrops() - dropsBefore == 120u);
+    CHECK(a->Joined() && !a->WasKicked());
+    a->Stop();
+    host->Stop();
+}
+
 // An older client: its Join has no capability byte and its inputs no cookie. The server
 // still takes its inputs (it cannot do better for it) and still gives it a cookie.
 void OlderClientStillPlays() {
@@ -243,6 +293,7 @@ int main() {
     SpoofedInputsDoNotMove(/*encrypt=*/false, prefab);
     if (net::SecureChannel::Available()) SpoofedInputsDoNotMove(/*encrypt=*/true, prefab);
     else std::cout << "  (built without encryption: the encrypted case was not run)\n";
+    SpoofedInputsIdlePlayer();
     OlderClientStillPlays();
 
     std::remove(prefab.c_str());

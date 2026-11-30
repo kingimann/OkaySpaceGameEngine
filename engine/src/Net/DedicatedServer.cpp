@@ -157,7 +157,7 @@ const char* DedicatedServerUsage() {
         "  --no-audit-log         with the anti-cheat on, don't write okay_anticheat_audit.log\n"
         "  --cheat-sim            run the cheat simulator on this machine (a rogue client against a\n"
         "                         local server), print what the anti-cheat caught, and exit\n"
-        "  --cheat-sim-only LIST  just these cheats: speed,teleport,garbage,servervar,flood,hitclaim,macro,ban,bans\n"
+        "  --cheat-sim-only LIST  just these cheats: speed,teleport,garbage,servervar,flood,hitclaim,macro,ban,bans,spoof\n"
         "  --ban IDENT            add a ban to the ban file and exit (a running server applies it in a few seconds):\n"
         "                         u:<account>, ip:<address or range, e.g. 198.51.100.0/24 or 2001:db8::/48>, hw:<device id>\n"
         "  --hours H              how long (0 = until lifted; default 168 for an address, else until lifted)\n"

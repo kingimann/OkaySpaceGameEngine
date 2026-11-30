@@ -478,6 +478,8 @@ CheatSimReport RunCheatSim(const CheatSimOptions& opts) {
             res.caught = srv->net->anticheat.detector.Count(rogue.id, DetectKind::InputRegularity) > 0;
         if (res.name == "spoof") res.caught = spoofOk;   // every forged packet refused, the character never moved
         res.how = Summary(*srv, rogue);
+        if (res.name == "spoof" && res.how == "nothing")   // the refusals are counted, not reported as a cheat by the rogue
+            res.how = std::to_string(srv->net->CookieDrops()) + " packets without the session cookie refused";
         res.honestHarmed = res.honestHarmed || honest.net->WasKicked() || !honest.net->Joined();
         say(std::string("    ") + (res.caught ? "CAUGHT" : "MISSED") + ": " + res.how);
         say(std::string("    the normal client next to it: ") + (res.honestHarmed ? "HARMED (kicked or dropped)" : "untouched, still playing"));

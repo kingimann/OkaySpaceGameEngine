@@ -223,7 +223,8 @@ inline void WriteBuildProfileBlock(std::ostream& o, const BuildProfile& p) {
     o << "buildNumber=" << b.buildNumber << "\n" << "autoBuild=" << b.autoBuildNumber << "\n" << "archiveName=" << EscapeProfileValue(b.archiveName) << "\n";
     o << "fsToggle=" << b.fullscreenToggle << "\n";
     o << "srvTarget=" << b.srvTarget << "\n" << "srvName=" << EscapeProfileValue(b.srvName) << "\n" << "srvPort=" << b.srvPort << "\n";
-    o << "srvMax=" << b.srvMaxPlayers << "\n" << "srvTick=" << b.srvTick << "\n" << "srvPassword=" << EscapeProfileValue(b.srvPassword) << "\n";
+    // srvPassword is never written here: project files are shared and committed. It is kept per user (BuildSecrets.hpp).
+    o << "srvMax=" << b.srvMaxPlayers << "\n" << "srvTick=" << b.srvTick << "\n";
     o << "srvAuth=" << b.srvAuth << "\n" << "srvAdvertise=" << b.srvAdvertise << "\n" << "srvAddr=" << EscapeProfileValue(b.srvPublicAddr) << "\n";
     o << "srvRegion=" << EscapeProfileValue(b.srvRegion) << "\n" << "srvMaxSpeed=" << FloatText(b.srvMaxSpeed) << "\n" << "srvRate=" << b.srvRateLimit << "\n";
     o << "srvKick=" << b.srvKickAfter << "\n";
@@ -315,7 +316,7 @@ inline void ApplyBuildProfileKV(BuildProfile& p, const std::string& k, const std
     else if (k == "srvPort")   b.srvPort = I();
     else if (k == "srvMax")    b.srvMaxPlayers = I();
     else if (k == "srvTick")   b.srvTick = I();
-    else if (k == "srvPassword") S(b.srvPassword, sizeof(b.srvPassword));
+    else if (k == "srvPassword") S(b.srvPassword, sizeof(b.srvPassword));   // older files only; moved out by LoadBuildSecrets
     else if (k == "srvAuth")   b.srvAuth = B();
     else if (k == "srvAdvertise") b.srvAdvertise = B();
     else if (k == "srvAddr")   S(b.srvPublicAddr, sizeof(b.srvPublicAddr));

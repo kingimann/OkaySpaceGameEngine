@@ -85,7 +85,10 @@ These made a scene in `Assets/Scenes` (where Save As already defaulted) look lik
 
 Already in the person's settings folder (`%APPDATA%/OkaySpace/config/editor`): `okay_settings.txt`, `okay_recent.txt`,
 `okay_layouts.txt`, `okay_custom_actions.txt`, `okay_projectview.txt`, `editor_layout.ini` (`editor/main.cpp:2573`), and
-`okay_uihost.txt` (`editor/OkayUIHostMode.cpp:43`).
+`okay_uihost.txt` (`editor/OkayUIHostMode.cpp:43`). The game server passwords of the Build Settings are there too, one
+protected file per project (`project_secrets/<hash of the project path>.txt`, `editor/BuildSecrets.hpp`); they are never
+written to the project folder. The launcher's Tenor GIF key is `tenor_key.txt` in `%APPDATA%/OkaySpace` (beside
+`session.txt`), not in `launcher.cfg` (see `docs/online/accounts.md`, "Other saved secrets").
 
 ### 2.5 Every `.txt` the programs write
 
@@ -109,6 +112,8 @@ Already in the person's settings folder (`%APPDATA%/OkaySpace/config/editor`): `
 | `VERSION.txt`, `LTS.txt`, `NOTES.txt`, `install.txt`, `CHANGELOG.txt` | release, launcher | install / version folders | release files the launcher needs: kept | on install |
 | `okayspace_launcher_open.txt`, `okayspace_notes_sb.txt`, `okayspace_changelog.txt`, `okayspace_official_ver.txt` | launcher, editor | system temp folder | downloads and a single-instance marker | per fetch |
 | `account_server.txt`, `account_apikey.txt`, `password_reset_url.txt` | read only (launcher) | next to the launcher | optional overrides; never written | never |
+| `tenor_key.txt` | launcher | per-user config folder (beside `session.txt`) | the Tenor GIF key, protected (DPAPI on Windows, mode 0600 elsewhere) | when the key is saved or removed |
+| `project_secrets/<hash>.txt` | editor | editor's per-user folder | a project's game server passwords (Build Settings > Server), protected | when a password changes |
 | `playtime.txt`, `profile_showcase.txt` | launcher | achievements folder (per person) | play time, profile showcase | on change |
 | `.okay/favourites.txt`, `.okay/projectview.txt` | editor | project | Project panel tabs and favourites of this project | on change |
 | `.okay/recent_scripts.txt` | editor | project | recent scripts of this project | on open |

@@ -4,7 +4,11 @@
 // (the conversions d, i, u, o, x, X, c, s, [set], e, f, g, a, p, n; the * that skips an assignment; a width; the size
 // prefixes h, hh, l, ll, I64, I32, L; l means 32 bits for integers and double for floating point; scanf returns the
 // number of fields assigned, or EOF when the input ends before the first conversion) and the C standard's description
-// of each conversion. The arguments are pointers read from a Microsoft x64 va_list (one 8-byte slot each). Our own code.
+// of each conversion. The arguments are pointers read from a Microsoft x64 va_list (one 8-byte slot each). The wide
+// family (swscanf, fwscanf, wscanf and their v forms, round 6) reads a wide format and wide text; there %s, %c and %[
+// store wide characters unless written %hs / %hc, and %S / %C mean the other width, as that page documents. A wide
+// stream is read one byte per character (the "C" locale); a stream in Unicode mode (_O_U16TEXT) is not handled.
+// Our own code.
 #include "msvcrt.hpp"
 #include "winrun.hpp"
 
@@ -12,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <type_traits>
 
 namespace okaywinrun {
 namespace crt {
@@ -19,12 +24,14 @@ namespace {
 
 // Where the characters come from: a string, or a stream through ReadStreamChar / UnreadStreamChar.
 struct Input {
-    const char* text = nullptr;  // string input
-    void* stream = nullptr;      // FILE* input
+    const char* text = nullptr;      // string input
+    const char16_t* wtext = nullptr;  // wide string input (swscanf)
+    void* stream = nullptr;          // FILE* input
     size_t used = 0;             // characters consumed (for %n)
     int Get() {
         int c;
         if (text) c = *text ? static_cast<unsigned char>(*text++) : -1;
+        else if (wtext) c = *wtext ? static_cast<int>(*wtext++) : -1;
         else c = ReadStreamChar(stream);
         if (c >= 0) ++used;
         return c;
@@ -33,6 +40,7 @@ struct Input {
         if (c < 0) return;
         --used;
         if (text) --text;
+        else if (wtext) --wtext;
         else UnreadStreamChar(stream, c);
     }
     int Peek() {
@@ -47,7 +55,8 @@ struct Field {
     Input& in;
     int max, n = 0;
     int Peek() { return n < max ? in.Peek() : -1; }
-    void Take(std::string& text) { text += static_cast<char>(in.Get()); ++n; }
+    void Take(std::string& text) { text += static_cast<char>(in.Get()); ++n; }  // number text: ASCII only
+    void Take(std::u16string& text) { text += static_cast<char16_t>(in.Get()); ++n; }
 };
 
 bool Space(int c) { return c == ' ' || (c >= 9 && c <= 13); }
@@ -72,19 +81,23 @@ class Scanner {
 public:
     Scanner(Input& in, const char* args) : in_(in), args_(args) {}
 
-    int Run(const char* f) {
+    // CharT is char for the scanf family and char16_t for the wscanf family (the format's code units).
+    template <typename CharT>
+    int Run(const CharT* f) {
+        wide_ = sizeof(CharT) == 2;
+        auto unit = [](CharT ch) { return static_cast<int>(static_cast<std::make_unsigned_t<CharT>>(ch)); };
         int assigned = 0;
         while (*f) {
-            if (Space(static_cast<unsigned char>(*f))) {
-                while (Space(static_cast<unsigned char>(*f))) ++f;
+            if (Space(unit(*f))) {
+                while (Space(unit(*f))) ++f;
                 in_.Unget(SkipSpace(in_));
                 continue;
             }
             if (*f != '%' || f[1] == '%') {
-                const char want = *f == '%' ? (++f, '%') : *f;
+                const int want = *f == '%' ? (++f, '%') : unit(*f);
                 ++f;
                 const int c = want == '%' ? SkipSpace(in_) : in_.Get();
-                if (c != static_cast<unsigned char>(want)) {
+                if (c != want) {
                     in_.Unget(c);
                     return (c < 0 && assigned == 0 && in_.used == 0) ? -1 : assigned;
                 }
@@ -109,17 +122,17 @@ public:
                     default: more = false;
                 }
             }
-            const char conv = *f;
-            if (!conv) break;
+            if (!*f) break;
+            const char conv = unit(*f) < 128 ? static_cast<char>(*f) : '?';
             ++f;
-            std::string set;
+            std::u16string set;
             if (conv == '[') {
                 // the set ends at the first ']' that is not the first character (after an optional '^')
-                const char* start = f;
+                const CharT* start = f;
                 if (*f == '^') ++f;
                 if (*f == ']') ++f;
                 while (*f && *f != ']') ++f;
-                set.assign(start, static_cast<size_t>(f - start));
+                for (const CharT* q = start; q < f; ++q) set += static_cast<char16_t>(unit(*q));
                 if (*f) ++f;
             }
             const int r = Convert(conv, size, width, skip, set);
@@ -132,6 +145,7 @@ public:
 private:
     Input& in_;
     const char* args_;
+    bool wide_ = false;  // the wscanf family: characters are stored wide unless the format says otherwise
 
     void* NextPointer() {
         void* p;
@@ -154,13 +168,21 @@ private:
 
     // Returns 1 when a field was assigned, 0 when matched but skipped, -1 on a matching failure, -2 when the input
     // ended first.
-    int Convert(char conv, Size size, int width, bool skip, const std::string& set) {
+    int Convert(char conv, Size size, int width, bool skip, const std::u16string& set) {
         if (conv == 'n') {
             if (!skip) StoreInt(size, in_.used);
             return 0;
         }
-        const int max = width > 0 ? width : (conv == 'c' ? 1 : INT32_MAX);
-        if (conv == 'c' || conv == 's' || conv == '[') return Characters(conv, max, skip, set, size == Size::LongDouble);
+        const int max = width > 0 ? width : ((conv == 'c' || conv == 'C') ? 1 : INT32_MAX);
+        if (conv == 'c' || conv == 's' || conv == '[' || conv == 'C' || conv == 'S') {
+            // Which width the target has: h narrow, l wide; with no prefix, the function's own width for c / s / [
+            // and the other width for C / S.
+            bool wideTarget = (conv == 'C' || conv == 'S') ? !wide_ : wide_;
+            if (size == Size::Short || size == Size::Char) wideTarget = false;
+            else if (size == Size::LongDouble) wideTarget = true;
+            const char base = conv == 'C' ? 'c' : conv == 'S' ? 's' : conv;
+            return Characters(base, max, skip, set, wideTarget);
+        }
         const int first = SkipSpace(in_);
         if (first < 0) return -2;
         in_.Unget(first);
@@ -193,7 +215,7 @@ private:
         return 1;
     }
 
-    int Characters(char conv, int max, bool skip, const std::string& set, bool wideTarget) {
+    int Characters(char conv, int max, bool skip, const std::u16string& set, bool wideTarget) {
         if (conv == 's') in_.Unget(SkipSpace(in_));
         if (in_.Peek() < 0) return -2;
         const bool negate = conv == '[' && !set.empty() && set[0] == '^';
@@ -201,16 +223,16 @@ private:
             bool hit = false;
             for (size_t i = negate ? 1 : 0; i < set.size() && !hit; ++i) {
                 if (i + 2 < set.size() && set[i + 1] == '-') {  // a-z: a range when '-' stands between two characters
-                    hit = ch >= static_cast<unsigned char>(set[i]) && ch <= static_cast<unsigned char>(set[i + 2]);
+                    hit = ch >= set[i] && ch <= set[i + 2];
                     i += 2;
                 } else {
-                    hit = ch == static_cast<unsigned char>(set[i]);
+                    hit = ch == set[i];
                 }
             }
             return hit != negate;
         };
         Field fl{in_, max};
-        std::string got;
+        std::u16string got;  // code units: bytes for the scanf family, UTF-16 units for the wscanf family
         for (int c; (c = fl.Peek()) >= 0;) {
             if (conv == 's' && Space(c)) break;
             if (conv == '[' && !inSet(c)) break;
@@ -220,13 +242,13 @@ private:
         if (skip) return 0;
         void* p = NextPointer();
         if (!p) return 1;
-        if (wideTarget) {  // %ls / %lc: the bytes as wide characters of the same numbers ("C" locale)
-            auto* w = static_cast<char16_t*>(p);
-            for (size_t i = 0; i < got.size(); ++i) w[i] = static_cast<unsigned char>(got[i]);
-            if (conv != 'c') w[got.size()] = 0;
-        } else {
-            std::memcpy(p, got.data(), got.size());
-            if (conv != 'c') static_cast<char*>(p)[got.size()] = 0;
+        if (wideTarget) {  // a byte becomes the wide character of the same number ("C" locale)
+            std::memcpy(p, got.data(), got.size() * 2);
+            if (conv != 'c') static_cast<char16_t*>(p)[got.size()] = 0;
+        } else {  // a wide character above 255 has no byte in the "C" locale: '?' stands for it
+            auto* b = static_cast<char*>(p);
+            for (size_t i = 0; i < got.size(); ++i) b[i] = got[i] < 256 ? static_cast<char>(got[i]) : '?';
+            if (conv != 'c') b[got.size()] = 0;
         }
         return 1;
     }
@@ -282,6 +304,22 @@ int ScanStream(void* stream, const char* format, const char* args) {
     return s.Run(format);
 }
 
+int ScanWideString(const char16_t* text, const char16_t* format, const char* args) {
+    if (!text || !format) { Errno() = kEINVAL; return -1; }
+    Input in;
+    in.wtext = text;
+    Scanner s(in, args);
+    return s.Run(format);
+}
+
+int ScanWideStream(void* stream, const char16_t* format, const char* args) {
+    if (!stream || !format) { Errno() = kEINVAL; return -1; }
+    Input in;
+    in.stream = stream;
+    Scanner s(in, args);
+    return s.Run(format);
+}
+
 int MSABI Sscanf(const char* text, const char* format, ...) {
     __builtin_ms_va_list ap;
     __builtin_ms_va_start(ap, format);
@@ -305,10 +343,40 @@ int MSABI Scanf(const char* format, ...) {
 }
 int MSABI Vsscanf(const char* text, const char* format, const char* args) { return ScanString(text, format, args); }
 int MSABI Vfscanf(void* stream, const char* format, const char* args) { return ScanStream(stream, format, args); }
+int MSABI Vscanf(const char* format, const char* args) { return ScanStream(StandardStream(0), format, args); }
+
+int MSABI Swscanf(const char16_t* text, const char16_t* format, ...) {
+    __builtin_ms_va_list ap;
+    __builtin_ms_va_start(ap, format);
+    const int n = ScanWideString(text, format, ap);
+    __builtin_ms_va_end(ap);
+    return n;
+}
+int MSABI Fwscanf(void* stream, const char16_t* format, ...) {
+    __builtin_ms_va_list ap;
+    __builtin_ms_va_start(ap, format);
+    const int n = ScanWideStream(stream, format, ap);
+    __builtin_ms_va_end(ap);
+    return n;
+}
+int MSABI Wscanf(const char16_t* format, ...) {
+    __builtin_ms_va_list ap;
+    __builtin_ms_va_start(ap, format);
+    const int n = ScanWideStream(StandardStream(0), format, ap);
+    __builtin_ms_va_end(ap);
+    return n;
+}
+int MSABI Vswscanf(const char16_t* text, const char16_t* format, const char* args) {
+    return ScanWideString(text, format, args);
+}
+int MSABI Vfwscanf(void* stream, const char16_t* format, const char* args) { return ScanWideStream(stream, format, args); }
+int MSABI Vwscanf(const char16_t* format, const char* args) { return ScanWideStream(StandardStream(0), format, args); }
 
 #define X(name, fn) {"msvcrt.dll", name, reinterpret_cast<void*>(fn)}
 const Export kScan[] = {
     X("sscanf", &Sscanf), X("fscanf", &Fscanf), X("scanf", &Scanf), X("vsscanf", &Vsscanf), X("vfscanf", &Vfscanf),
+    X("vscanf", &Vscanf), X("swscanf", &Swscanf), X("fwscanf", &Fwscanf), X("wscanf", &Wscanf),
+    X("vswscanf", &Vswscanf), X("vfwscanf", &Vfwscanf), X("vwscanf", &Vwscanf),
 };
 #undef X
 const RegisterExports<sizeof(kScan) / sizeof(kScan[0])> gScan(kScan);

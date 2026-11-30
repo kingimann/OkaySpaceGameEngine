@@ -761,10 +761,12 @@ private:
 
     // ---- session persistence ------------------------------------------
     /// session.txt as a signed-in Session (user, token, optional refresh token, one per line). False when there is no file
-    /// or it holds no sign-in.
+    /// or it holds no sign-in. The file is protected on disk (detail::ReadSecretFile: DPAPI on Windows, owner-only on Linux
+    /// and macOS); an older plain file still loads, and a protected file that cannot be opened counts as signed out.
     bool ReadSessionFile(Session& out) const {
-        std::ifstream f(SessionPath());
-        if (!f) return false;
+        std::string text;
+        if (!detail::ReadSecretFile(SessionPath(), text)) return false;
+        std::istringstream f(text);
         std::string user, token, refresh;
         std::getline(f, user);
         std::getline(f, token);
@@ -790,8 +792,8 @@ private:
         if (ReadSessionFile(disk)) session_ = disk;
     }
 
-    void SaveSession() {   // whole-file and atomic: the other program never reads half a session
-        detail::WriteFileAtomic(SessionPath(), session_.username + "\n" + session_.token + "\n" + session_.refreshToken + "\n");
+    void SaveSession() {   // whole-file and atomic: the other program never reads half a session; protected on disk (WriteSecretFile)
+        detail::WriteSecretFile(SessionPath(), session_.username + "\n" + session_.token + "\n" + session_.refreshToken + "\n");
     }
 
     /// Our sign-in was rejected and could not be renewed. When session.txt still holds it (or nothing), sign out (the file

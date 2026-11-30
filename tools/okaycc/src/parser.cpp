@@ -10503,6 +10503,15 @@ static bool word(const Token& t, const char* s) { return t.isName() && t.text ==
 // Attributes ([dcl.attr.grammar]): [[noreturn]], [[nodiscard]], [[deprecated("..")]],
 // [[fallthrough]] and the rest change no meaning okay-cc gives a program, so the whole
 // specifier is dropped here too. Two '[' in a row only ever start one (p7).
+// The ')' that closes the '(' at in[open], or in.size() when none does.
+static std::size_t closingParen(const std::vector<Token>& in, std::size_t open) {
+    int depth = 0;
+    for (std::size_t k = open; k < in.size() && in[k].kind != Tok::End; ++k) {
+        if (punct(in[k], "(")) ++depth;
+        else if (punct(in[k], ")") && --depth == 0) return k;
+    }
+    return in.size();
+}
 static std::vector<Token> dropAttributesAndInlineNamespaces(const std::vector<Token>& in) {
     std::set<std::string> names;
     std::vector<int> drop;  // for each open '{': 1 if it opens an inline namespace
@@ -10563,13 +10572,8 @@ static std::vector<Token> dropAttributesAndInlineNamespaces(const std::vector<To
         if (word(in[i], "__declspec") && i + 1 < in.size() && punct(in[i + 1], "(")) {
             // __declspec(noinline) and its kin (a Microsoft spelling of an attribute, which code
             // for a compiler without __GNUC__ writes): no meaning for okay-cc, dropped as [[..]] is.
-            std::size_t k = i + 1;
-            int depth = 0;
-            for (; k < in.size() && in[k].kind != Tok::End; ++k) {
-                if (punct(in[k], "(")) ++depth;
-                else if (punct(in[k], ")") && --depth == 0) break;
-            }
-            if (k < in.size() && depth == 0) {
+            const std::size_t k = closingParen(in, i + 1);
+            if (k < in.size()) {
                 i = k;
                 continue;
             }
@@ -10582,12 +10586,8 @@ static std::vector<Token> dropAttributesAndInlineNamespaces(const std::vector<To
             // it is dropped before char, signed char, unsigned char, std::uint8_t and std::byte
             // (where it changes no layout okay-cc and g++ give a class of ours other than that
             // padding). Elsewhere (a class, another type) it stays and is refused.
-            std::size_t k = i + 1;
-            int depth = 0;
-            for (; k < in.size() && in[k].kind != Tok::End; ++k) {
-                if (punct(in[k], "(")) ++depth;
-                else if (punct(in[k], ")") && --depth == 0) break;
-            }
+            const std::size_t k = closingParen(in, i + 1);
+            const int depth = k < in.size() ? 0 : 1;
             std::size_t n = k + 1;
             while (n < in.size() && (word(in[n], "static") || word(in[n], "const") || word(in[n], "thread_local"))) ++n;
             if (n + 2 < in.size() && word(in[n], "std") && punct(in[n + 1], "::")) n += 2;

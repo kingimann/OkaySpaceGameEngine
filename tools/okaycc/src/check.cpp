@@ -64,18 +64,6 @@ public:
                 if (d->function) checkFunction(*d);
                 else checkVar(*d);
             }
-            for (bool more = true; more && !closureWait.empty();) {
-                more = false;
-                for (std::size_t w = 0; w < closureWait.size(); ++w) {
-                    if (!closuresReady(*closureWait[w]->type)) continue;
-                    Decl* d = closureWait[w];
-                    closureWait.erase(closureWait.begin() + static_cast<std::ptrdiff_t>(w));
-                    checkFunction(*d);
-                    more = true;
-                    break;
-                }
-            }
-
             while (!deferredAuto_.empty()) {  // (not called in this file)
                 Decl* d = deferredAuto_.begin()->second;
                 deferredAuto_.erase(deferredAuto_.begin());
@@ -1815,6 +1803,13 @@ private:
         }
     }
 
+    // Member f is operator op with one parameter: that parameter's type without references, else null.
+    static const Type* oneParamOf(const Param& f, const std::string& op) {
+        if (f.name != op || f.mangled.empty() || !f.type || f.type->params.size() != 1) return nullptr;
+        const Type* pt = f.type->params[0].type.get();
+        while (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
+        return pt;
+    }
     // A lambda expression anywhere in e: checking e makes the lambda's function, so e is not checked
     // twice just to learn its type.
     static bool holdsLambda(const Expr& e) {
@@ -1928,9 +1923,7 @@ private:
                 const Type* rc = canonOf(rty);
                 bool fits = false;
                 for (const Param& f : st->params) {
-                    if (f.name != op || f.mangled.empty() || !f.type || f.type->params.size() != 1) continue;
-                    const Type* pt = f.type->params[0].type.get();
-                    while (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
+                    const Type* pt = oneParamOf(f, op);
                     if (!pt || pt->kind != Type::Kind::Struct) continue;
                     if (f.mangled.compare(0, 7, "\x01" "mtmpl:") == 0 && pt->tag.find('\x02') != std::string::npos &&
                         rc && (pt->tag[0] == '\x02' || (pt->tag.find('<') != std::string::npos &&
@@ -1969,9 +1962,7 @@ private:
             if (rc && (rc->tag == st->tag || derivedFrom(*rc, *st))) {
                 bool copyOp = false;
                 for (const Param& f : st->params) {
-                    if (f.name != op || f.mangled.empty() || !f.type || f.type->params.size() != 1) continue;
-                    const Type* pt = f.type->params[0].type.get();
-                    while (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
+                    const Type* pt = oneParamOf(f, op);
                     if (pt && (pt->kind == Type::Kind::Struct || pt->kind == Type::Kind::Union)) copyOp = true;
                 }
                 if (!copyOp) found = false;

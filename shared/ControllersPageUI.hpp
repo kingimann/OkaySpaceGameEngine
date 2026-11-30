@@ -8,19 +8,39 @@
 // Everything it shows comes from okay::BuildControllerPage (okay/Input/DeviceModel.hpp); the host keeps the device model
 // current with a PadSet (Feed or Watch every frame). The pictures (the prompt badges, the PlayStation shapes, the pad
 // outline) are drawn here with lines and circles: our own drawings, no maker logos.
+//
+// The remapping editor (OkayInput stage 5, docs/engine/input_plan.md section 13.3) sits under the test view when the host
+// gives PageState a file (remapPath): the launcher the player's profile for every game (padremap::SharedUserFile), the
+// editor the game's own Assets/input.okayremap. Its model is okay::PadRemapEditor (okay/Input/PadRemapEditor.hpp); this
+// file only draws it and passes on presses and typed keys.
 #include "imgui.h"
 #include "okay/Input/DeviceModel.hpp"
+#include "okay/Input/PadRemapEditor.hpp"
 #include "okay/Input/PlatformGamepad.hpp"
 #include "okay/UI/OkayUIGamepadNav.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 
 namespace okaycontrollers {
 
 struct PageState {
     std::uint32_t selectedId = 0;   ///< the row the person clicked (0: follow the active pad)
+    // The remapping editor. The host sets remapPath (and remapWhere, one line on what the file is for); empty: no editor.
+    okay::PadRemapEditor remap;
+    std::string remapPath, remapWhere;
+    std::uint32_t remapFor = 0;     ///< the controller the editor was last given
+    int remapListenFrame = -1;      ///< the frame listening started (a key pressed in that frame does not count)
+    bool remapOpen = false;         ///< open the editor's section on the next frame (tests, screenshots)
 };
+
+namespace detail {
+/// The frame the remapping editor last waited for a press: while it does, controller presses do not move the menus.
+inline int& ListenStamp() { static int f = -100; return f; }
+inline bool& NavHeldBack() { static bool b = false; return b; }
+} // namespace detail
 
 inline ImU32 Col(OkayUI::Col c, float a = 1.0f) { return ImGui::GetColorU32(c, a); }
 
@@ -146,6 +166,315 @@ inline void DrawPadTestView(const okay::ControllerPageModel& m, okay::GlyphStyle
     stick(ImVec2(o.x + w * 0.63f, o.y + h * 0.75f), l.rx, l.ry, okay::Input::PadRightStick);
 }
 
+// ---- The remapping editor ------------------------------------------------------------------------------------------------
+
+/// The keyboard key pressed this frame as an Input key code (0: none), for "press a key".
+inline char PressedGameKey() {
+    using namespace OkayUI;
+    struct K { KeyId id; char key; };
+    static const K kKeys[] = {
+        {KeyId_Space, ' '}, {KeyId_Enter, '\r'}, {KeyId_Escape, (char)27}, {KeyId_Tab, '\t'}, {KeyId_Backspace, (char)8},
+        {KeyId_Up, okay::Input::KeyUp}, {KeyId_Down, okay::Input::KeyDown}, {KeyId_Left, okay::Input::KeyLeft}, {KeyId_Right, okay::Input::KeyRight},
+        {KeyId_LeftShift, okay::Input::KeyLShift}, {KeyId_RightShift, okay::Input::KeyRShift}, {KeyId_LeftCtrl, okay::Input::KeyLCtrl},
+        {KeyId_RightCtrl, okay::Input::KeyRCtrl}, {KeyId_LeftAlt, okay::Input::KeyLAlt}, {KeyId_RightAlt, okay::Input::KeyRAlt},
+        {KeyId_Insert, okay::Input::KeyInsert}, {KeyId_Delete, okay::Input::KeyDelete}, {KeyId_Home, okay::Input::KeyHome},
+        {KeyId_End, okay::Input::KeyEnd}, {KeyId_PageUp, okay::Input::KeyPageUp}, {KeyId_PageDown, okay::Input::KeyPageDown},
+        {KeyId_Minus, '-'}, {KeyId_Equal, '='}, {KeyId_Slash, '/'}, {KeyId_Backslash, '\\'}, {KeyId_Period, '.'}, {KeyId_Comma, ','},
+        {KeyId_LeftBracket, '['}, {KeyId_RightBracket, ']'}, {KeyId_Semicolon, ';'}, {KeyId_Apostrophe, '\''}, {KeyId_GraveAccent, '`'},
+        {KeyId_KeypadAdd, okay::Input::KeyKpPlus}, {KeyId_KeypadSubtract, okay::Input::KeyKpMinus},
+        {KeyId_KeypadMultiply, okay::Input::KeyKpMultiply}, {KeyId_KeypadDivide, okay::Input::KeyKpDivide}, {KeyId_KeypadDecimal, okay::Input::KeyKpPeriod},
+    };
+    for (const K& k : kKeys) if (IsKeyPressed(k.id, false)) return k.key;
+    for (int i = 0; i < 26; ++i) if (IsKeyPressed((KeyId)(KeyId_A + i), false)) return (char)('a' + i);
+    for (int i = 0; i < 10; ++i) if (IsKeyPressed((KeyId)(KeyId_0 + i), false)) return (char)('0' + i);
+    for (int i = 0; i < 10; ++i) if (IsKeyPressed((KeyId)(KeyId_Keypad0 + i), false)) return okay::Input::KeyKp(i);
+    for (int i = 0; i < 12; ++i) if (IsKeyPressed((KeyId)(KeyId_F1 + i), false)) return okay::Input::KeyF(i + 1);
+    return 0;
+}
+
+/// The keys offered in the list (for a controller or a mouse: no typing needed).
+inline const char* RemapKeyChoices() { return " \r\x1b\t\x08wasdqerfgcvzxb1234567890"; }
+
+/// How the buttons are listed: face buttons, shoulders and triggers, the middle ones, the sticks' clicks, the d-pad.
+inline const int* RemapButtonOrder(int& n) {
+    static const int kOrder[] = {okay::Input::PadA, okay::Input::PadB, okay::Input::PadX, okay::Input::PadY, okay::Input::PadLB,
+        okay::Input::PadRB, okay::Input::PadLT, okay::Input::PadRT, okay::Input::PadBack, okay::Input::PadStart,
+        okay::Input::PadLeftStick, okay::Input::PadRightStick, okay::Input::PadUp, okay::Input::PadDown, okay::Input::PadLeft,
+        okay::Input::PadRight, okay::Input::PadGuide};
+    n = (int)(sizeof(kOrder) / sizeof(kOrder[0]));
+    return kOrder;
+}
+
+/// A stick's response: input push (0..1, across) against what the game gets (up), with a dot where the stick is now.
+inline void DrawCurveGraph(const okay::Input::StickSettings& s, float sensitivity, float liveRaw, float size) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(size, size));
+    dl->AddRectFilled(o, ImVec2(o.x + size, o.y + size), Col(ImGuiCol_FrameBg), 4.0f);
+    dl->AddLine(ImVec2(o.x, o.y + size), ImVec2(o.x + size, o.y), Col(ImGuiCol_Border, 2.0f), 1.0f);   // straight, for comparison
+    auto out = [&](float x) {
+        okay::Input::StickSettings t = s;
+        t.shape = okay::Input::StickSettings::Shape::Radial;
+        const float v = okay::Input::ProcessStick(okay::Vec2{x, 0.0f}, t).x * sensitivity;
+        return v > 1.0f ? 1.0f : v;
+    };
+    ImVec2 prev(o.x, o.y + size);
+    for (int i = 1; i <= 32; ++i) {
+        const float x = i / 32.0f;
+        const ImVec2 p(o.x + x * size, o.y + size - out(x) * size);
+        dl->AddLine(prev, p, Col(ImGuiCol_CheckMark), 2.0f);
+        prev = p;
+    }
+    const float r = liveRaw < 0.0f ? 0.0f : liveRaw > 1.0f ? 1.0f : liveRaw;
+    dl->AddCircleFilled(ImVec2(o.x + r * size, o.y + size - out(r) * size), 4.0f, Col(ImGuiCol_Text), 12);
+}
+
+/// One slider with its value as text after it (the OkayUI slider shows no number by itself).
+inline bool RemapSlider(const char* id, const char* label, float* v, float lo, float hi, const char* fmt) {
+    ImGui::PushID(id);
+    ImGui::SetNextItemWidth(180.0f);
+    const bool changed = ImGui::SliderFloat("##s", v, lo, hi);
+    ImGui::SameLine(0, 8);
+    char b[64];
+    std::snprintf(b, sizeof b, fmt, *v);
+    ImGui::Text("%s  %s", label, b);
+    ImGui::PopID();
+    return changed;
+}
+
+/// The editor for the controller in `r` (its live state in `m`). Returns true when the file was saved.
+inline bool DrawRemapEditor(PageState& st, const okay::ControllerPageModel& m, const okay::ControllerRow& r) {
+    okay::PadRemapEditor& ed = st.remap;
+    if (ed.Path() != st.remapPath) ed.Open(st.remapPath);
+    const okay::DeviceIdentity* dev = okay::DeviceRegistry::Gamepad(r.slot);
+    if (!dev) return false;
+    if (st.remapFor != r.id || !ed.HasDevice()) { ed.Select(*dev); st.remapFor = r.id; }
+    const okay::GlyphStyle style = r.style;
+    const okay::LivePad& live = m.live;
+    bool saved = false;
+    // Presses and keys go to the editor first, so a press that answers "press a button" is not also a click.
+    bool tookKey = false;
+    if (ed.Listening() == okay::PadRemapEditor::Listen::Key && ImGui::GetFrameCount() > st.remapListenFrame) {
+        const char k = PressedGameKey();
+        if (k) tookKey = ed.FeedKey(k);
+    }
+    ed.FeedPad(live);   // answers a "press a button", and keeps the list of held buttons current
+    if (ed.Listening() != okay::PadRemapEditor::Listen::None) detail::ListenStamp() = ImGui::GetFrameCount();
+    auto listen = [&](okay::PadRemapEditor::Listen what, int b) {
+        if (tookKey) return;   // the Space or Enter just taken as the answer does not press a focused button again
+        ed.StartListen(what, b, &live);
+        st.remapListenFrame = ImGui::GetFrameCount();
+        detail::ListenStamp() = ImGui::GetFrameCount();
+    };
+    auto glyphName = [&](int b) { return okay::PromptGlyphFor(style, b).text; };
+
+    ImGui::Dummy(ImVec2(0, 6));
+    if (st.remapOpen) { ImGui::SetNextItemOpen(true); st.remapOpen = false; }
+    if (!ImGui::CollapsingHeader("Remap this controller")) return false;
+    ImGui::PushID("remap");
+    ImGui::PushTextWrapPos(0.0f);
+    if (!st.remapWhere.empty()) ImGui::TextDisabled("%s", st.remapWhere.c_str());
+    ImGui::TextDisabled("Only this program reads it: nothing is sent to Windows or to other programs.");
+    ImGui::PopTextWrapPos();
+
+    // Who the changes are for.
+    const okay::RemapMatch scopes[] = {okay::RemapMatch::Id, okay::RemapMatch::Usb, okay::RemapMatch::Name, okay::RemapMatch::Type, okay::RemapMatch::Any};
+    ImGui::SetNextItemWidth(320.0f);
+    if (ImGui::BeginCombo("Applies to", okay::PadRemapEditor::ScopeLabel(ed.Scope(), *dev).c_str())) {
+        for (okay::RemapMatch sc : scopes) {
+            if (sc == okay::RemapMatch::Usb && dev->vendor == 0 && dev->product == 0) continue;
+            if (ImGui::Selectable(okay::PadRemapEditor::ScopeLabel(sc, *dev).c_str(), sc == ed.Scope())) { ed.SetScope(sc); ImGui::CloseCurrentPopup(); }
+        }
+        ImGui::EndCombo();
+    }
+    if (ed.Shadowed()) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "A more exact setting in this file wins for this controller.");
+
+    // Layers: tabs as buttons.
+    {
+        const int layers = ed.LayerCount();
+        if (ImGui::RadioButton("Normal", ed.Layer() == 0)) ed.SetLayer(0);
+        for (int l = 1; l <= layers; ++l) {
+            ImGui::SameLine(0, 10);
+            char lab[64];
+            std::snprintf(lab, sizeof lab, "Layer %d (hold %s)", l, glyphName(ed.Block().layers[(size_t)l - 1].hold).c_str());
+            if (ImGui::RadioButton(lab, ed.Layer() == l)) ed.SetLayer(l);
+        }
+        ImGui::SameLine(0, 14);
+        if (layers < okay::padremap::kMaxLayers && ImGui::SmallButton("Add a layer...")) listen(okay::PadRemapEditor::Listen::LayerHold, -1);
+        if (ed.Layer() > 0) { ImGui::SameLine(0, 8); if (ImGui::SmallButton("Remove this layer")) ed.RemoveLayer(ed.Layer()); }
+        if (ed.Layer() > 0)
+            ImGui::TextDisabled("While the hold button is held, the buttons you change here replace the normal ones; the others stay as they are.");
+    }
+
+    // Waiting for a press.
+    if (ed.Listening() != okay::PadRemapEditor::Listen::None) {
+        ImGui::TextColored(ImVec4(0.55f, 0.85f, 1.0f, 1.0f), "%s", ed.ListenPrompt(style).c_str());
+        ImGui::SameLine(0, 10);
+        if (ImGui::SmallButton("Cancel")) ed.CancelListen();
+    } else if (ImGui::Button("Press a controller button to change it")) listen(okay::PadRemapEditor::Listen::Pick, -1);
+
+    // The buttons.
+    int n = 0;
+    const int* order = RemapButtonOrder(n);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float gh = ImGui::GetTextLineHeight() + 6.0f;
+    for (int i = 0; i < n; ++i) {
+        const int b = order[i];
+        if (b == okay::Input::PadGuide && !dev->Has(okay::CapGuide)) continue;
+        ImGui::PushID(b);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        DrawPromptGlyph(dl, ImVec2(p.x + gh * 0.5f + 2.0f, p.y + gh * 0.5f), gh, okay::PromptGlyphFor(style, b), live.Down(b));
+        ImGui::Dummy(ImVec2(gh + 8.0f, gh));
+        ImGui::SameLine(0, 0);
+        std::string text = glyphName(b) + "   ->   " + ed.Describe(b, style) + (ed.Changed(b) ? "   (changed)" : "");
+        if (ImGui::Selectable(text.c_str(), ed.Picked() == b)) ed.Pick(ed.Picked() == b ? -1 : b);
+        if (ed.Picked() == b && !ed.HoldsLayer(b)) {
+            ImGui::Indent(gh + 8.0f);
+            ImGui::SetNextItemWidth(160.0f);
+            const okay::PadOutput o = ed.Output(b);
+            const int t = ed.Target(b);
+            const std::string cur = o.Any() ? std::string("(a key or mouse)") : t < 0 ? std::string("Off") : glyphName(t);
+            if (ImGui::BeginCombo("Acts as", cur.c_str())) {
+                for (int j = 0; j < n; ++j)
+                    if (ImGui::Selectable(glyphName(order[j]).c_str(), !o.Any() && t == order[j])) { ed.Rebind(b, order[j]); ImGui::CloseCurrentPopup(); }
+                if (ImGui::Selectable("Off", !o.Any() && t < 0)) { ed.Disable(b); ImGui::CloseCurrentPopup(); }
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine(0, 8);
+            if (ImGui::SmallButton("Swap with...")) listen(okay::PadRemapEditor::Listen::SwapWith, b);
+            ImGui::SameLine(0, 8);
+            if (ImGui::SmallButton("Give to...")) listen(okay::PadRemapEditor::Listen::Assign, b);
+            ImGui::SameLine(0, 8);
+            if (ImGui::SmallButton("Turn off")) ed.Disable(b);
+            ImGui::SameLine(0, 8);
+            if (ImGui::SmallButton("Reset")) ed.ResetButton(b);
+            // A key or a mouse button of the game instead.
+            ImGui::SetNextItemWidth(160.0f);
+            const std::string keyNow = o.kind == okay::PadOutKind::Key ? okay::Input::KeyName(o.key) : std::string("(none)");
+            if (ImGui::BeginCombo("Game key", keyNow.c_str())) {
+                for (const char* k = RemapKeyChoices(); *k; ++k)
+                    if (ImGui::Selectable(okay::Input::KeyName(*k).c_str(), o.kind == okay::PadOutKind::Key && o.key == *k)) { ed.SetKey(b, *k); ImGui::CloseCurrentPopup(); }
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine(0, 8);
+            if (ImGui::SmallButton("Press a key...")) listen(okay::PadRemapEditor::Listen::Key, b);
+            ImGui::SameLine(0, 8);
+            ImGui::SetNextItemWidth(130.0f);
+            if (ImGui::BeginCombo("Mouse", o.kind == okay::PadOutKind::Mouse ? okay::MouseButtonName(o.mouse) : "(none)")) {
+                for (int mb = 0; mb < 5; ++mb)
+                    if (ImGui::Selectable(okay::MouseButtonName(mb), o.kind == okay::PadOutKind::Mouse && o.mouse == mb)) { ed.SetMouse(b, mb); ImGui::CloseCurrentPopup(); }
+                ImGui::EndCombo();
+            }
+            ImGui::Unindent(gh + 8.0f);
+        }
+        ImGui::PopID();
+    }
+
+    // Sticks and triggers.
+    const okay::Input::PadSettings& player = okay::Input::GamepadSettings(r.slot >= 0 ? r.slot : 0);
+    ImGui::Dummy(ImVec2(0, 4));
+    if (ed.Layer() == 0) {
+        bool swap = ed.Block().swapSticks;
+        if (ImGui::Checkbox("Swap the sticks", &swap)) ed.SetSwapSticks(swap);
+    }
+    static const char* kStickNames[2] = {"Left stick", "Right stick"};
+    for (int stIdx = 0; stIdx < 2; ++stIdx) {
+        ImGui::PushID(100 + stIdx);
+        ImGui::SeparatorText(kStickNames[stIdx]);
+        const okay::StickOutput so = ed.StickOut(stIdx);
+        const char* sends = so.kind == okay::StickOutKind::Mouse ? "The mouse" : so.kind == okay::StickOutKind::Keys ? "Four keys" : "A stick (normal)";
+        ImGui::SetNextItemWidth(200.0f);
+        if (ImGui::BeginCombo("Sends", sends)) {
+            if (ImGui::Selectable("A stick (normal)", so.kind == okay::StickOutKind::Pad)) { ed.SetStickPad(stIdx); ImGui::CloseCurrentPopup(); }
+            if (ImGui::Selectable("Keys W A S D", false)) { ed.SetStickKeys(stIdx, 'w', 'a', 's', 'd'); ImGui::CloseCurrentPopup(); }
+            if (ImGui::Selectable("Arrow keys", false)) { ed.SetStickKeys(stIdx, okay::Input::KeyUp, okay::Input::KeyLeft, okay::Input::KeyDown, okay::Input::KeyRight); ImGui::CloseCurrentPopup(); }
+            if (ImGui::Selectable("Keys I J K L", false)) { ed.SetStickKeys(stIdx, 'i', 'j', 'k', 'l'); ImGui::CloseCurrentPopup(); }
+            if (ImGui::Selectable("The mouse", so.kind == okay::StickOutKind::Mouse)) { ed.SetStickMouse(stIdx, so.speed > 0 ? so.speed : 900.0f); ImGui::CloseCurrentPopup(); }
+            ImGui::EndCombo();
+        }
+        if (so.kind == okay::StickOutKind::Keys) {
+            ImGui::SameLine(0, 8);
+            ImGui::TextDisabled("%s %s %s %s", okay::Input::KeyName(so.keys[0]).c_str(), okay::Input::KeyName(so.keys[1]).c_str(),
+                                okay::Input::KeyName(so.keys[2]).c_str(), okay::Input::KeyName(so.keys[3]).c_str());
+        }
+        if (so.kind == okay::StickOutKind::Mouse) {
+            float speed = so.speed;
+            if (RemapSlider("speed", "Pointer speed", &speed, 50.0f, 3000.0f, "%.0f px/s")) ed.SetStickMouse(stIdx, speed);
+        }
+        if (ed.Layer() == 0) {
+            const okay::Input::StickSettings ss = ed.StickFor(stIdx, player);
+            const float raw = stIdx == 0 ? std::sqrt(live.lx * live.lx + live.ly * live.ly) : std::sqrt(live.rx * live.rx + live.ry * live.ry);
+            ImGui::BeginGroup();
+            DrawCurveGraph(ss, ed.SensitivityOf(stIdx), raw, 110.0f);
+            ImGui::EndGroup();
+            ImGui::SameLine(0, 14);
+            ImGui::BeginGroup();
+            bool ix = ed.Block().invert[stIdx * 2], iy = ed.Block().invert[stIdx * 2 + 1];
+            if (ImGui::Checkbox("Invert left / right", &ix)) ed.SetInvert(stIdx * 2, ix);
+            ImGui::SameLine(0, 10);
+            if (ImGui::Checkbox("Invert up / down", &iy)) ed.SetInvert(stIdx * 2 + 1, iy);
+            float dz = ss.deadZone, oz = ss.outerZone, cv = ss.curve, sens = ed.SensitivityOf(stIdx);
+            if (RemapSlider("dz", "Dead zone", &dz, 0.0f, 0.5f, "%.2f")) ed.SetDeadZone(stIdx, dz);
+            if (RemapSlider("oz", "Outer zone", &oz, 0.5f, 1.0f, "%.2f")) ed.SetOuterZone(stIdx, oz);
+            if (RemapSlider("cv", "Curve", &cv, 0.2f, 3.0f, "%.2f")) ed.SetCurve(stIdx, cv);
+            if (RemapSlider("se", "Sensitivity", &sens, 0.1f, 3.0f, "%.2f")) ed.SetSensitivity(stIdx, sens);
+            if (ImGui::SmallButton("Reset this stick")) ed.ResetShape(stIdx);
+            ImGui::EndGroup();
+        }
+        ImGui::PopID();
+    }
+    if (ed.Layer() == 0) {
+        ImGui::SeparatorText("Triggers");
+        for (int tIdx = 0; tIdx < 2; ++tIdx) {
+            ImGui::PushID(200 + tIdx);
+            const okay::RemapAxisShape& a = ed.Block().trigger[tIdx];
+            float dz = a.hasInner ? a.inner : player.triggers.deadZone, oz = a.hasOuter ? a.outer : 1.0f;
+            float cv = a.hasCurve ? a.curve : player.triggers.curve, sens = a.sensitivity;
+            ImGui::Text("%s", glyphName(tIdx == 0 ? okay::Input::PadLT : okay::Input::PadRT).c_str());
+            if (RemapSlider("dz", "Dead zone", &dz, 0.0f, 0.5f, "%.2f")) ed.SetDeadZone(2 + tIdx, dz);
+            if (RemapSlider("oz", "Full pull at", &oz, 0.5f, 1.0f, "%.2f")) ed.SetOuterZone(2 + tIdx, oz);
+            if (RemapSlider("cv", "Curve", &cv, 0.2f, 3.0f, "%.2f")) ed.SetCurve(2 + tIdx, cv);
+            if (RemapSlider("se", "Sensitivity", &sens, 0.1f, 3.0f, "%.2f")) ed.SetSensitivity(2 + tIdx, sens);
+            ImGui::PopID();
+        }
+    }
+
+    // What the game gets, live.
+    ImGui::SeparatorText("What the game gets now");
+    const okay::PadEmitFrame pv = ed.Preview(live, player, 1.0f);   // dt 1: the pointer movement reads as pixels per second
+    okay::ControllerPageModel shown = m;
+    shown.live = okay::PadRemapEditor::LiveOf(pv.fed);
+    DrawPadTestView(shown, style, std::min(ImGui::GetContentRegionAvail().x, 420.0f));
+    {
+        std::string keys;
+        for (char k : pv.keys) { if (!keys.empty()) keys += ", "; keys += okay::Input::KeyName(k); }
+        std::string mouse;
+        for (int mb = 0; mb < 5; ++mb) if (pv.mouse & (1u << mb)) { if (!mouse.empty()) mouse += ", "; mouse += okay::MouseButtonName(mb); }
+        ImGui::Text("Keys: %s    Mouse buttons: %s", keys.empty() ? "none" : keys.c_str(), mouse.empty() ? "none" : mouse.c_str());
+        ImGui::Text("Pointer: %+.0f, %+.0f px/s    Layer: %s", pv.mouseMove.x, pv.mouseMove.y,
+                    pv.layer ? std::to_string(pv.layer).c_str() : "normal");
+    }
+
+    // Saving.
+    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::BeginDisabled(!ed.Dirty());
+    if (ImGui::Button("Save")) saved = ed.Save();
+    ImGui::SameLine(0, 8);
+    if (ImGui::Button("Undo changes")) { ed.Open(ed.Path()); st.remapFor = 0; }
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, 8);
+    ImGui::BeginDisabled(!ed.HasBlock());
+    if (ImGui::Button("Reset this controller")) ed.RemoveBlock();
+    ImGui::EndDisabled();
+    if (!ed.Status().empty()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s%s", ed.Dirty() ? "Not saved yet.  " : "", ed.Status().c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::PopID();
+    return saved;
+}
+
 /// The whole page. `gamepadNav` (may be null): the "navigate menus with a controller" switch; `navNote` is shown under it.
 /// Returns true when the switch was changed.
 inline bool DrawControllersPage(PageState& st, bool* gamepadNav, const char* navNote) {
@@ -179,6 +508,7 @@ inline bool DrawControllersPage(PageState& st, bool* gamepadNav, const char* nav
             ImGui::TextDisabled("%s", m.notes.c_str());
             ImGui::PopTextWrapPos();
         }
+        if (!st.remapPath.empty()) DrawRemapEditor(st, m, r);
     }
     if (gamepadNav) {
         ImGui::Dummy(ImVec2(0, 6));
@@ -196,6 +526,7 @@ inline bool DrawControllersPage(PageState& st, bool* gamepadNav, const char* nav
 /// to move, the bottom face button to select, the right one to go back, the shoulder buttons to switch tabs.
 inline OkayUI::GamepadNavHeld HeldFromPads() {
     OkayUI::GamepadNavHeld h;
+    const bool listening = ImGui::GetFrameCount() - detail::ListenStamp() <= 2;   // the remapping editor waits for a press
     for (const okay::DeviceIdentity& d : okay::DeviceRegistry::Gamepads()) {
         const okay::LivePad& l = okay::DeviceRegistry::Live(d.slot);
         h.up = h.up || l.Down(okay::Input::PadUp) || l.ly > 0.6f;
@@ -207,6 +538,10 @@ inline OkayUI::GamepadNavHeld HeldFromPads() {
         h.prevTab = h.prevTab || l.Down(okay::Input::PadLB);
         h.nextTab = h.nextTab || l.Down(okay::Input::PadRB);
     }
+    // While the remapping editor waits for a press, and until every button is let go after it, the pad moves no menu.
+    const bool any = h.up || h.down || h.left || h.right || h.accept || h.back || h.prevTab || h.nextTab;
+    if (listening) { detail::NavHeldBack() = true; return OkayUI::GamepadNavHeld(); }
+    if (detail::NavHeldBack()) { if (any) return OkayUI::GamepadNavHeld(); detail::NavHeldBack() = false; }
     return h;
 }
 

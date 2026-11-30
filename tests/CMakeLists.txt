@@ -4188,6 +4188,13 @@ add_test(NAME input_replay_determinism COMMAND test_input_replay_determinism)
 add_executable(test_pad_remap test_pad_remap.cpp)
 target_link_libraries(test_pad_remap PRIVATE okay::engine)
 add_test(NAME pad_remap COMMAND test_pad_remap)
+# OkayInput stage 5: a pad sends the game's own keys and mouse (layers too), and the remapping editor's model.
+add_executable(test_pad_to_keys test_pad_to_keys.cpp)
+target_link_libraries(test_pad_to_keys PRIVATE okay::engine)
+add_test(NAME pad_to_keys COMMAND test_pad_to_keys)
+add_executable(test_pad_remap_editor test_pad_remap_editor.cpp)
+target_link_libraries(test_pad_remap_editor PRIVATE okay::engine)
+add_test(NAME pad_remap_editor COMMAND test_pad_remap_editor)
 # The Controllers page (shared/ControllersPageUI.hpp) drawn headless with OkayUI over fake pads, worked with gamepad navigation.
 if(TARGET okay_ui_render)
     add_executable(test_controllers_page_ui test_controllers_page_ui.cpp)

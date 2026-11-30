@@ -134,6 +134,7 @@ add_library(okay_engine
     src/Input/DeviceModel.cpp
     src/Input/PadCapture.cpp
     src/Input/PadRemap.cpp
+    src/Input/PadRemapEditor.cpp
     src/Input/ControllerMapping.cpp
     src/Input/PadProfiles.cpp
     src/Input/ActionSet.cpp

@@ -1,6 +1,7 @@
 // OkayInput: controller remapping profiles (okay/Input/PadRemap.hpp). Our own code, written from the file description in
 // that header and Input's stick model; no other project's remapping format or code.
 #include "okay/Input/PadRemap.hpp"
+#include "okay/Core/Paths.hpp"
 #include "okay/Core/StringUtil.hpp"
 #include <cmath>
 #include <cstdio>
@@ -69,6 +70,49 @@ std::string PadRemapEntry::DeviceLine() const {
         case RemapMatch::Id: std::snprintf(b, sizeof b, "device id %08x", (unsigned)id); return b;
         default: return "device any";
     }
+}
+
+bool PadRemapEntry::HasOutputs() const {
+    if (!layers.empty()) return true;
+    for (const PadOutput& o : out) if (o.Any()) return true;
+    return stickOut[0].kind != StickOutKind::Pad || stickOut[1].kind != StickOutKind::Pad;
+}
+
+bool PadRemapEntry::SameDevice(const PadRemapEntry& o) const {
+    if (match != o.match) return false;
+    switch (match) {
+        case RemapMatch::Type: return style == o.style;
+        case RemapMatch::Usb: return vendor == o.vendor && product == o.product;
+        case RemapMatch::Name: return str::LowerAscii(name) == str::LowerAscii(o.name);
+        case RemapMatch::Id: return id == o.id;
+        default: return true;
+    }
+}
+
+int MouseButtonFromName(const std::string& name) {
+    static const char* kNames[] = {"left", "right", "middle", "back", "forward"};
+    const std::string l = str::LowerAscii(name);
+    for (int i = 0; i < 5; ++i) if (l == kNames[i]) return i;
+    return -1;
+}
+
+const char* MouseButtonName(int b) {
+    static const char* kNames[] = {"left", "right", "middle", "back", "forward"};
+    return b >= 0 && b < 5 ? kNames[b] : "left";
+}
+
+std::string KeyToken(char key) {
+    if (key == 0) return "";
+    const std::string n = Input::KeyName(key);
+    if (n.size() == 1) return std::string(1, (char)(key >= 'A' && key <= 'Z' ? key - 'A' + 'a' : key));
+    std::string t;
+    for (char c : n) if (c != ' ') t += (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    return t;
+}
+
+std::string padremap::SharedUserFile() {
+    const std::string dir = Paths::ConfigDirFor(Paths::CurrentPlatform(), Paths::Env::Current(), "OkaySpace");
+    return dir.empty() ? std::string() : Paths::Join(dir, kUserFile);
 }
 
 const PadRemapEntry* PadRemapProfile::Find(const DeviceIdentity& d) const {
@@ -153,6 +197,7 @@ bool ParsePadRemap(const std::string& text, PadRemapProfile& out, std::string* e
     int ln = 0;
     bool header = false;
     PadRemapEntry* cur = nullptr;
+    RemapLayer* layer = nullptr;   // the layer the lines go to, or null for the block itself
     auto fail = [&](const std::string& why) {
         if (error) *error = "line " + std::to_string(ln) + ": " + why;
         return false;
@@ -212,24 +257,84 @@ bool ParsePadRemap(const std::string& text, PadRemapProfile& out, std::string* e
             } else return fail("device needs: any, type <t>, usb <vvvv:pppp>, name <text> or id <hex>");
             p.entries.push_back(e);
             cur = &p.entries.back();
+            layer = nullptr;
             continue;
         }
         const bool known = kw == "map" || kw == "swap" || kw == "off" || kw == "swap-sticks" || kw == "invert" || kw == "deadzone" ||
-                           kw == "curve" || kw == "sensitivity" || kw == "shape";
+                           kw == "curve" || kw == "sensitivity" || kw == "shape" || kw == "key" || kw == "mouse" || kw == "stick-keys" ||
+                           kw == "stick-mouse" || kw == "stick-pad" || kw == "layer";
         if (!known) { warn("skipped unknown statement \"" + w[0] + "\""); continue; }
         if (!cur) return fail("\"" + w[0] + "\" before any device line");
+        // What a button does, in the layer being read or in the block itself.
+        auto setButton = [&](int b, int target, const PadOutput& o) {
+            if (layer) { layer->set[b] = true; layer->target[b] = o.Any() ? b : target; layer->out[b] = o; }
+            else { cur->target[b] = o.Any() ? b : target; cur->out[b] = o; }
+        };
+        auto setStick = [&](int st, const StickOutput& o) {
+            if (layer) { layer->stickSet[st] = true; layer->stick[st] = o; }
+            else cur->stickOut[st] = o;
+        };
+        auto stickIndex = [](const std::string& word) { const std::string l = str::LowerAscii(word); return l == "left" ? 0 : l == "right" ? 1 : -1; };
+        auto keyOf = [](const std::string& name, char& k) { if (name.empty() || !Input::IsKnownKeyName(name)) return false; k = Input::KeyFromName(name); return k != 0; };
+        if (kw == "layer") {
+            if (w.size() != 4 || str::LowerAscii(w[2]) != "hold") return fail("layer needs: layer <name> hold <button>");
+            const int h = Input::GamepadButtonFromName(w[3]);
+            if (h < 0) return fail("unknown button \"" + w[3] + "\"");
+            if ((int)cur->layers.size() >= padremap::kMaxLayers) return fail("too many layers (at most 8 in a block)");
+            RemapLayer L;
+            L.name = w[1];
+            L.hold = h;
+            cur->layers.push_back(L);
+            layer = &cur->layers.back();
+            continue;
+        }
+        if (layer && (kw == "swap-sticks" || kw == "invert" || kw == "deadzone" || kw == "curve" || kw == "sensitivity" || kw == "shape"))
+            return fail(kw + " belongs to the block, not to a layer (put it above the first layer line)");
         if (kw == "map" || kw == "swap") {
             if (w.size() != 3) return fail(kw + " needs two buttons");
             const int a = Input::GamepadButtonFromName(w[1]), b = Input::GamepadButtonFromName(w[2]);
             if (a < 0) return fail("unknown button \"" + w[1] + "\"");
             if (b < 0) return fail("unknown button \"" + w[2] + "\"");
-            if (kw == "map") cur->target[a] = b;
-            else { cur->target[a] = b; cur->target[b] = a; }
+            if (kw == "map") setButton(a, b, PadOutput());
+            else { setButton(a, b, PadOutput()); setButton(b, a, PadOutput()); }
         } else if (kw == "off") {
             if (w.size() != 2) return fail("off needs one button");
             const int a = Input::GamepadButtonFromName(w[1]);
             if (a < 0) return fail("unknown button \"" + w[1] + "\"");
-            cur->target[a] = -1;
+            setButton(a, -1, PadOutput());
+        } else if (kw == "key") {
+            if (w.size() < 3) return fail("key needs a button and a key name");
+            const int a = Input::GamepadButtonFromName(w[1]);
+            if (a < 0) return fail("unknown button \"" + w[1] + "\"");
+            std::string r = str::Trim(t.substr(w[0].size()));
+            r = str::Trim(r.substr(w[1].size()));
+            char k = 0;
+            if (!keyOf(r, k)) return fail("unknown key \"" + r + "\"");
+            setButton(a, a, PadOutput::Key(k));
+        } else if (kw == "mouse") {
+            if (w.size() != 3) return fail("mouse needs a button and left, right, middle, back or forward");
+            const int a = Input::GamepadButtonFromName(w[1]);
+            if (a < 0) return fail("unknown button \"" + w[1] + "\"");
+            const int m = MouseButtonFromName(w[2]);
+            if (m < 0) return fail("mouse button is left, right, middle, back or forward");
+            setButton(a, a, PadOutput::Mouse(m));
+        } else if (kw == "stick-keys") {
+            if (w.size() != 6 || stickIndex(w[1]) < 0) return fail("stick-keys needs left or right, then four keys (up left down right)");
+            StickOutput o;
+            o.kind = StickOutKind::Keys;
+            for (int i = 0; i < 4; ++i) if (!keyOf(w[(size_t)i + 2], o.keys[i])) return fail("unknown key \"" + w[(size_t)i + 2] + "\"");
+            setStick(stickIndex(w[1]), o);
+        } else if (kw == "stick-mouse") {
+            float v = 0;
+            if (w.size() != 3 || stickIndex(w[1]) < 0) return fail("stick-mouse needs left or right, then pixels per second");
+            if (!ParseDecimal(w[2], v) || v < 50.0f || v > 10000.0f) return fail("stick-mouse speed must be 50 to 10000");
+            StickOutput o;
+            o.kind = StickOutKind::Mouse;
+            o.speed = v;
+            setStick(stickIndex(w[1]), o);
+        } else if (kw == "stick-pad") {
+            if (w.size() != 2 || stickIndex(w[1]) < 0) return fail("stick-pad needs left or right");
+            setStick(stickIndex(w[1]), StickOutput());
         } else if (kw == "swap-sticks") {
             if (w.size() != 1) return fail("swap-sticks takes nothing");
             cur->swapSticks = true;
@@ -284,10 +389,25 @@ std::string WritePadRemap(const PadRemapProfile& p) {
         PadRemapEntry safe = e;
         if (safe.match == RemapMatch::Name) safe.name = oneLine(safe.name);
         o += "\n" + safe.DeviceLine() + "\n";
+        auto output = [&](int b, const PadOutput& out) {
+            if (out.kind == PadOutKind::Key) o += "key " + Input::GamepadButtonKey(b) + " " + KeyToken(out.key) + "\n";
+            else o += "mouse " + Input::GamepadButtonKey(b) + " " + MouseButtonName(out.mouse) + "\n";
+        };
+        auto button = [&](int b, int target) {
+            if (target < 0 || target >= Input::PadButtonCount) o += "off " + Input::GamepadButtonKey(b) + "\n";
+            else o += "map " + Input::GamepadButtonKey(b) + " " + Input::GamepadButtonKey(target) + "\n";
+        };
+        auto stickLine = [&](int st, const StickOutput& so) {
+            if (so.kind == StickOutKind::Keys)
+                o += std::string("stick-keys ") + kAxis[st] + " " + KeyToken(so.keys[0]) + " " + KeyToken(so.keys[1]) + " " +
+                     KeyToken(so.keys[2]) + " " + KeyToken(so.keys[3]) + "\n";
+            else if (so.kind == StickOutKind::Mouse) o += std::string("stick-mouse ") + kAxis[st] + " " + Decimal(so.speed) + "\n";
+            else o += std::string("stick-pad ") + kAxis[st] + "\n";
+        };
         for (int b = 0; b < Input::PadButtonCount; ++b) {
+            if (e.out[b].Any()) { output(b, e.out[b]); continue; }
             if (e.target[b] == b) continue;
-            if (e.target[b] < 0 || e.target[b] >= Input::PadButtonCount) o += "off " + Input::GamepadButtonKey(b) + "\n";
-            else o += "map " + Input::GamepadButtonKey(b) + " " + Input::GamepadButtonKey(e.target[b]) + "\n";
+            button(b, e.target[b]);
         }
         if (e.swapSticks) o += "swap-sticks\n";
         for (int i = 0; i < 4; ++i) if (e.invert[i]) o += std::string("invert ") + kInv[i] + "\n";
@@ -300,13 +420,31 @@ std::string WritePadRemap(const PadRemapProfile& p) {
         };
         for (int i = 0; i < 2; ++i) shape(e.stick[i], kAxis[i], true);
         for (int i = 0; i < 2; ++i) shape(e.trigger[i], kTrig[i], false);
+        for (int i = 0; i < 2; ++i) if (e.stickOut[i].kind != StickOutKind::Pad) stickLine(i, e.stickOut[i]);
+        for (std::size_t li = 0; li < e.layers.size() && li < (std::size_t)padremap::kMaxLayers; ++li) {
+            const RemapLayer& L = e.layers[li];
+            std::string nm;
+            for (char c : L.name) nm += (c == ' ' || c == '\t' || c == '\n' || c == '\r') ? '-' : c;
+            if (nm.empty()) nm = "layer" + std::to_string(li + 1);
+            const int hold = L.hold >= 0 && L.hold < Input::PadButtonCount ? L.hold : Input::PadLB;
+            o += "layer " + nm + " hold " + Input::GamepadButtonKey(hold) + "\n";
+            for (int b = 0; b < Input::PadButtonCount; ++b) {
+                if (!L.set[b]) continue;
+                if (L.out[b].Any()) output(b, L.out[b]);
+                else button(b, L.target[b]);
+            }
+            for (int i = 0; i < 2; ++i) if (L.stickSet[i]) stickLine(i, L.stick[i]);
+        }
     }
     return o;
 }
 
 // ---- Applying --------------------------------------------------------------------------------------------------------
 
-PadRawFrame RemapControls(const PadRemapEntry& e, const PadRawFrame& raw) {
+namespace {
+
+/// RemapControls with the button targets given (the block's, or the ones in force with a layer and outputs).
+PadRawFrame RemapWith(const PadRemapEntry& e, const int* target, const PadRawFrame& raw) {
     PadRawFrame o;
     // Buttons. The physical state of every button first (triggers count as pressed past half), then each goes where the
     // block sends it.
@@ -314,10 +452,10 @@ PadRawFrame RemapControls(const PadRemapEntry& e, const PadRawFrame& raw) {
     for (int b = 0; b < Input::PadButtonCount; ++b) down[b] = ((raw.mask >> b) & 1u) != 0;
     down[Input::PadLT] = raw.lt > 0.5f;
     down[Input::PadRT] = raw.rt > 0.5f;
-    o.lt = e.target[Input::PadLT] == Input::PadLT ? raw.lt : 0.0f;   // a trigger moved elsewhere no longer pulls
-    o.rt = e.target[Input::PadRT] == Input::PadRT ? raw.rt : 0.0f;
+    o.lt = target[Input::PadLT] == Input::PadLT ? raw.lt : 0.0f;   // a trigger moved elsewhere no longer pulls
+    o.rt = target[Input::PadRT] == Input::PadRT ? raw.rt : 0.0f;
     for (int b = 0; b < Input::PadButtonCount; ++b) {
-        const int t = e.target[b];
+        const int t = target[b];
         if (!down[b] || t < 0 || t >= Input::PadButtonCount) continue;
         if (t == Input::PadLT) { if (b != Input::PadLT) o.lt = 1.0f; }
         else if (t == Input::PadRT) { if (b != Input::PadRT) o.rt = 1.0f; }
@@ -332,6 +470,10 @@ PadRawFrame RemapControls(const PadRemapEntry& e, const PadRawFrame& raw) {
     if (e.invert[3]) o.right.y = -o.right.y;
     return o;
 }
+
+} // namespace
+
+PadRawFrame RemapControls(const PadRemapEntry& e, const PadRawFrame& raw) { return RemapWith(e, e.target, raw); }
 
 namespace {
 
@@ -365,10 +507,8 @@ float TriggerWith(float raw, Input::TriggerSettings s, const RemapAxisShape& r) 
     return v > 1.0f ? 1.0f : v;
 }
 
-} // namespace
-
-PadFedFrame ProcessRemapped(const PadRemapEntry& e, const Input::PadSettings& player, const PadRawFrame& raw) {
-    const PadRawFrame m = RemapControls(e, raw);
+PadFedFrame ShapeAndFeed(const PadRemapEntry& e, const int* target, const Input::PadSettings& player, const PadRawFrame& raw) {
+    const PadRawFrame m = RemapWith(e, target, raw);
     PadFedFrame f;
     const Input::StickSettings ls = StickWith(player.left, e.stick[0]), rs = StickWith(player.right, e.stick[1]);
     f.left = Sensitive(Input::ProcessStick(m.left, ls), e.stick[0].sensitivity, ls.shape);
@@ -379,6 +519,96 @@ PadFedFrame ProcessRemapped(const PadRemapEntry& e, const Input::PadSettings& pl
     if (f.lt >= player.triggers.threshold && f.lt > 0.0f) f.mask |= 1u << Input::PadLT;   // the rule Input::FeedGamepadRaw uses
     if (f.rt >= player.triggers.threshold && f.rt > 0.0f) f.mask |= 1u << Input::PadRT;
     return f;
+}
+
+} // namespace
+
+PadEmitFrame ProcessWithOutputs(const PadRemapEntry& e, const Input::PadSettings& player, const PadRawFrame& raw, float dt) {
+    PadEmitFrame out;
+    if (!e.HasOutputs()) { out.fed = ShapeAndFeed(e, e.target, player, raw); return out; }   // the usual case: as before
+    // The physical buttons (a trigger counts past half, as RemapControls does).
+    bool down[Input::PadButtonCount] = {};
+    for (int b = 0; b < Input::PadButtonCount; ++b) down[b] = ((raw.mask >> b) & 1u) != 0;
+    down[Input::PadLT] = raw.lt > 0.5f;
+    down[Input::PadRT] = raw.rt > 0.5f;
+    // The layer in use: the first one whose hold button is held.
+    const RemapLayer* L = nullptr;
+    for (std::size_t i = 0; i < e.layers.size(); ++i) {
+        const int h = e.layers[i].hold;
+        if (h >= 0 && h < Input::PadButtonCount && down[h]) { L = &e.layers[i]; out.layer = (int)i + 1; break; }
+    }
+    // The rule in force for each button. A layer's hold button does nothing else; a button that sends a key or a mouse
+    // button is no pad button.
+    int target[Input::PadButtonCount];
+    PadOutput rule[Input::PadButtonCount];
+    for (int b = 0; b < Input::PadButtonCount; ++b) {
+        const bool fromLayer = L && L->set[b];
+        target[b] = fromLayer ? L->target[b] : e.target[b];
+        rule[b] = fromLayer ? L->out[b] : e.out[b];
+        if (rule[b].Any()) target[b] = -1;
+    }
+    for (const RemapLayer& l : e.layers)
+        if (l.hold >= 0 && l.hold < Input::PadButtonCount) { target[l.hold] = -1; rule[l.hold] = PadOutput(); }
+    out.fed = ShapeAndFeed(e, target, player, raw);
+    for (int b = 0; b < Input::PadButtonCount; ++b) {
+        if (!down[b] || !rule[b].Any()) continue;
+        if (rule[b].kind == PadOutKind::Key) out.keys.push_back(rule[b].key);
+        else if (rule[b].mouse >= 0 && rule[b].mouse < 5) out.mouse |= 1u << rule[b].mouse;
+    }
+    // Sticks, as the game would get them (after swap, inversion, dead zone, curve and sensitivity).
+    for (int st = 0; st < 2; ++st) {
+        const StickOutput& so = (L && L->stickSet[st]) ? L->stick[st] : e.stickOut[st];
+        if (so.kind == StickOutKind::Pad) continue;
+        Vec2& v = st == 0 ? out.fed.left : out.fed.right;
+        if (so.kind == StickOutKind::Keys) {
+            const char k[4] = {v.y > 0.5f ? so.keys[0] : (char)0, v.x < -0.5f ? so.keys[1] : (char)0,
+                               v.y < -0.5f ? so.keys[2] : (char)0, v.x > 0.5f ? so.keys[3] : (char)0};
+            for (char c : k) if (c) out.keys.push_back(c);
+        } else if (dt > 0.0f) {
+            const float step = so.speed * (dt > 0.25f ? 0.25f : dt);   // a long stall does not throw the pointer across the screen
+            out.mouseMove.x += v.x * step;
+            out.mouseMove.y -= v.y * step;   // stick up (+y) moves the pointer up the screen
+        }
+        v = Vec2{0.0f, 0.0f};
+    }
+    return out;
+}
+
+PadFedFrame ProcessRemapped(const PadRemapEntry& e, const Input::PadSettings& player, const PadRawFrame& raw) {
+    return ProcessWithOutputs(e, player, raw, 0.0f).fed;
+}
+
+// ---- What the controllers send to the game's keys and mouse ------------------------------------------------------------
+
+namespace {
+struct Outputs { std::vector<char> keys; unsigned mouse = 0; Vec2 move; };
+Outputs& O() { static Outputs o; return o; }
+} // namespace
+
+void PadOutputs::BeginFrame() { O().keys.clear(); O().mouse = 0; }
+void PadOutputs::Add(const PadEmitFrame& f) {
+    O().keys.insert(O().keys.end(), f.keys.begin(), f.keys.end());
+    O().mouse |= f.mouse;
+    O().move.x += f.mouseMove.x;
+    O().move.y += f.mouseMove.y;
+}
+const std::vector<char>& PadOutputs::Keys() { return O().keys; }
+unsigned PadOutputs::MouseButtons() { return O().mouse; }
+Vec2 PadOutputs::TakeMouseMove() { const Vec2 m = O().move; O().move = Vec2{0.0f, 0.0f}; return m; }
+void PadOutputs::Reset() { O() = Outputs(); }
+
+Vec2 PadPointer::Apply(Vec2 system, Vec2 move, float w, float h) {
+    if (seen && (system.x != lastSystem.x || system.y != lastSystem.y)) offset = Vec2{0.0f, 0.0f};   // the real mouse moved: it wins
+    seen = true;
+    lastSystem = system;
+    if (move.x == 0.0f && move.y == 0.0f && offset.x == 0.0f && offset.y == 0.0f) return system;   // no pad push: the pointer as it is
+    offset.x += move.x;
+    offset.y += move.y;
+    Vec2 p{system.x + offset.x, system.y + offset.y};
+    if (w > 0.0f) p.x = p.x < 0.0f ? 0.0f : p.x > w - 1.0f ? w - 1.0f : p.x;
+    if (h > 0.0f) p.y = p.y < 0.0f ? 0.0f : p.y > h - 1.0f ? h - 1.0f : p.y;
+    offset = Vec2{p.x - system.x, p.y - system.y};   // no push builds up past the edge
+    return p;
 }
 
 // ---- The active profiles ---------------------------------------------------------------------------------------------

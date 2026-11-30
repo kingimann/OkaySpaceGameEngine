@@ -46,10 +46,14 @@ namespace {
 // while the suite runs elsewhere).
 const std::string kDir = std::getenv("OKAYMS_D3D_DIR") ? std::getenv("OKAYMS_D3D_DIR") : "/tmp/okayms-winrun-d3d";
 
+// FONTCONFIG_FILE is dropped: a suite run with an empty font configuration (to keep fontconfig quiet) left Wine with no
+// fonts at all (Ubuntu's Wine ships none of its own), and the console window that `cmd /c` opens in the virtual desktop
+// then divided by a zero character size, crashed and restarted until the X server had no clients left; nothing was
+// drawn and 22 checks failed (Round 46).
 std::string WineEnv(const std::string& disp) {
     const char* home = std::getenv("HOME");
     const char* prefix = std::getenv("OKAYMS_WINEPREFIX");
-    return "env -u TMPDIR WINEDEBUG=-all WINEPREFIX=" + (prefix ? std::string(prefix) : std::string(home ? home : "/root") + "/.okayms-wine") +
+    return "env -u TMPDIR -u FONTCONFIG_FILE WINEDEBUG=-all WINEPREFIX=" + (prefix ? std::string(prefix) : std::string(home ? home : "/root") + "/.okayms-wine") +
            " DISPLAY=" + disp;
 }
 

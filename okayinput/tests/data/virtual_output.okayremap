@@ -1,0 +1,9 @@
+okayremap 1
+# okay-input-cli's test profile (okayinput/tests/cli_replay.cmake, OkayInput stage 6).
+name virtual output test
+keyboard-map capslock escape
+device any
+key a space
+key b space
+mouse x left
+stick-mouse right 1200

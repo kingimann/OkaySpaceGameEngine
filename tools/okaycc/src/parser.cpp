@@ -106,6 +106,7 @@ public:
         emitGlobalObjects(tu);
         if (eh_) emitEhBuiltins(tu);
         emitAsmBuiltins(tu);
+        localizeAnonClasses(tu);
         tu.lambdas = std::move(lambdas_);
         tu.usingNs = usingNs_;
         tu.usingDecl = usingDecl_;
@@ -321,6 +322,43 @@ private:
         ~NsScope() { ns = std::move(saved); }
     };
     int anonNs_ = 0;
+    // Classes (and class templates) defined in an unnamed namespace: they and their members have
+    // internal linkage ([basic.link] p4), so two files may each have their own class of one name
+    // (struct Builder in Browser/Html.cpp and in Browser/Layout.cpp). Their member functions were
+    // weak global symbols: the linker kept one file's ~Builder for both, which freed the wrong members.
+    std::set<std::string> anonTags_;
+    bool inAnonClass(const std::string& tag) const {
+        if (anonTags_.empty() || tag.empty()) return false;
+        if (anonTags_.count(tag)) return true;
+        int depth = 0;
+        for (std::size_t k = 0; k < tag.size(); ++k) {  // an enclosing class, or the template of an instance
+            if (tag[k] == '<') {
+                if (depth == 0 && anonTags_.count(tag.substr(0, k))) return true;
+                ++depth;
+            } else if (tag[k] == '>') {
+                --depth;
+            } else if (depth == 0 && tag.compare(k, 2, "::") == 0 && anonTags_.count(tag.substr(0, k))) {
+                return true;
+            }
+        }
+        return false;
+    }
+    void localizeAnonClasses(Tu& tu) {
+        if (anonTags_.empty()) return;
+        std::set<std::string> names;  // vtables and array helpers of those classes
+        for (const auto& kv : structs_)
+            if (inAnonClass(kv.first)) {
+                names.insert(vtName(kv.first));
+                names.insert("__vnew_" + mangleNested(kv.first));
+                names.insert("__vdel_" + mangleNested(kv.first));
+            }
+        for (auto& d : tu.decls) {
+            if (!d) continue;
+            if ((!d->methodTag.empty() && inAnonClass(d->methodTag)) || names.count(d->name)) {
+                d->isStatic = true;  // (still inline: kept only where used; a local symbol, not a weak one)
+            }
+        }
+    }
     int bodyDepth_ = 0;  // inside a function body
     bool cLink_ = false;  // inside extern "C"  // depth of unnamed namespaces around the current declaration
     std::set<std::string> implicitTags_;
@@ -3674,6 +3712,7 @@ private:
         auto t = ty(isUnion ? Type::Kind::Union : Type::Kind::Struct);
         t->alignAs = alignReq;
         t->tag = tag;
+        if (anonNs_ > 0 && !tag.empty()) anonTags_.insert(tag);
         bool completing = preDeclared;
         if (!tag.empty() && !structs_.count(tag)) {
             auto inc = ty(isUnion ? Type::Kind::Union : Type::Kind::Struct);
@@ -6322,6 +6361,12 @@ private:
             return false;
         }
         if (isKw("class") || isKw("struct")) {
+            if (i_ + 1 < toks_.size() && toks_[i_ + 1].kind == Tok::Ident && anonNs_ > 0) {
+                // its instances are the file's own too (an instance's tag, Box<int>, does not carry
+                // the namespace yet, so the bare name is recorded as well)
+                anonTags_.insert(qualify(toks_[i_ + 1].text));
+                anonTags_.insert(toks_[i_ + 1].text);
+            }
             if (i_ + 1 < toks_.size() && toks_[i_ + 1].kind == Tok::Ident) ctmpl_[toks_[i_ + 1].text] = td;
             else err("expected a class template name");
             i_ = td.end;

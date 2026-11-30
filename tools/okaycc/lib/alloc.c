@@ -1,4 +1,4 @@
-long syscall(long n, long a, long b, long c);
+long syscall(long n, long a, long b, long c, long d, long e, long f);
 void *memset(void *dst, int c, int n);
 void *memcpy(void *dst, void *src, int n);
 
@@ -49,11 +49,11 @@ int blk_grow(int n) {
     struct Blk *b;
     int span;
     if (!heap_on) {
-        cur = syscall(12, 0, 0, 0);
+        cur = syscall(12, 0, 0, 0, 0, 0, 0);
         base = (cur + 15) & ~15L;
         need = base + 8192;
         if (need < base + 32 + n) need = base + 32 + n + 256;
-        got = syscall(12, need, 0, 0);
+        got = syscall(12, need, 0, 0, 0, 0, 0);
         if (got < base + 32 + n) return 0;
         b = (struct Blk *)base;
         span = (int)(got - base - 32);
@@ -70,7 +70,7 @@ int blk_grow(int n) {
     }
     cur = (long)heap_hi;
     need = cur + 32 + n;
-    got = syscall(12, need, 0, 0);
+    got = syscall(12, need, 0, 0, 0, 0, 0);
     if (got < need) return 0;
     b = (struct Blk *)cur;
     span = (int)(got - cur - 32);
@@ -118,8 +118,62 @@ struct Blk *blk_take(int n) {
     return b;
 }
 
+/* OKAY_MALLOC_GUARD=1 in the environment (a debugging aid, read at the first allocation): every
+ * block gets pages of its own from mmap (Linux mmap(2), system call 9), ending at a page made
+ * inaccessible with mprotect (system call 10), so a write past the end of a block stops the program
+ * at that write; free makes the block's pages inaccessible too, so a use after free stops it as well.
+ * The pages are never reused. Words before the block hold its mapping, mapping size and length. */
+char *getenv(char *name);
+int guard_mode = -1;
+int guard_on(void) {
+    char *v;
+    if (guard_mode < 0) {
+        v = getenv("OKAY_MALLOC_GUARD");
+        guard_mode = v != 0 && v[0] == '1';
+    }
+    return guard_mode;
+}
+char *guard_malloc(int n) {
+    long body;
+    long total;
+    long base;
+    char *p;
+    if (n < 0) return 0;
+    body = n;
+    if (body % 16) body = body + (16 - body % 16);
+    total = ((body + 32 + 4095) & ~4095L) + 4096;
+    base = syscall(9, 0, total, 3, 0x22, -1, 0);  /* PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS */
+    if (base < 0 && base > -4096) return 0;
+    syscall(10, base + total - 4096, 4096, 0, 0, 0, 0);
+    p = (char *)(base + total - 4096 - body);
+    ((long *)p)[-1] = base;
+    ((long *)p)[-2] = total;
+    ((long *)p)[-3] = n;
+    return p;
+}
+void guard_free(char *p) {
+    long base;
+    long total;
+    if (p == 0) return;
+    base = ((long *)p)[-1];
+    total = ((long *)p)[-2];
+    syscall(10, base, total, 0, 0, 0, 0);
+}
+char *guard_realloc(char *p, int n) {
+    char *np;
+    long old;
+    if (p == 0) return guard_malloc(n);
+    np = guard_malloc(n);
+    if (np == 0) return 0;
+    old = ((long *)p)[-3];
+    memcpy(np, p, (int)(old < n ? old : n));
+    guard_free(p);
+    return np;
+}
+
 char *malloc(int n) {
     struct Blk *b;
+    if (guard_on()) return guard_malloc(n);
     n = blk_round(n);
     b = blk_take(n);
     if (!b) {
@@ -135,6 +189,10 @@ void free(char *p) {
     struct Blk *n;
     struct Blk *prev;
     if (p == 0) return;
+    if (guard_mode > 0) {
+        guard_free(p);
+        return;
+    }
     b = (struct Blk *)(p - 32);
     if (!b->used) return;
     b->used = 0;
@@ -161,6 +219,7 @@ char *realloc(char *p, int n) {
     char *np;
     int old;
     int need;
+    if (guard_on()) return guard_realloc(p, n);
     if (p == 0) return malloc(n);
     if (n <= 0) {
         free(p);

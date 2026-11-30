@@ -957,29 +957,34 @@ private:
                 return checkExprBody(e);
             }
             if (a.type && b.type && a.type->kind == Type::Kind::Struct && sameType(*a.type, *b.type) && quiet_ <= quietBase_) {
-                // Two objects of one class, not both lvalues: a branch that is a temporary gets a
-                // name (destroyed after the full expression only if that branch ran, by its flag),
-                // and the result is *(c ? &x : &y) as above.
+                // Two objects of one class, not both lvalues: the result is a prvalue, a temporary
+                // initialized from the branch that runs ([expr.cond] p7.1, [class.temporary]): the
+                // copy constructor copies an lvalue branch, a temporary branch is moved in (its own
+                // destruction is then dropped). The result was *(c ? &x : &tmp), an lvalue naming x
+                // itself, which a caller taking it as a temporary copied byte for byte and destroyed
+                // (ParseGridLine(slash == npos ? v : v.substr(0, slash)) in Browser/Css.cpp freed v's
+                // buffer).
+                const std::string tag = a.type->tag;
+                const std::string tmp = "__cq" + std::to_string(tempN_++);
                 for (int bi = 1; bi <= 2; ++bi) {
                     auto& k = e.kids[static_cast<std::size_t>(bi)];
-                    const ET& t = bi == 1 ? a : b;
-                    if (t.lvalue) {
-                        k = eUnary("&", std::move(k), e);
-                    } else if (k->kind == Expr::Kind::Comma && k->ival == 9 && !k->text.empty()) {
-                        std::string nm = k->text;
-                        k = eCommaNode(std::move(k), eUnary("&", mkName(nm, e), e), e);
-                    } else {
-                        std::string tmp = newTemp(*t.type, e, true);
-                        auto assign = withFlag(eAssignNode(mkName(tmp, e), std::move(k), e), e);
-                        k = eCommaNode(std::move(assign), eUnary("&", mkName(tmp, e), e), e);
-                    }
+                    auto call = mkE(Expr::Kind::Call, e);
+                    call->kids.push_back(mkName("\x01" "cinit:" + tag, e));
+                    call->kids.push_back(eUnary("&", mkName(tmp, e), e));
+                    k->checked.reset();
+                    call->kids.push_back(std::move(k));
+                    k = eCommaNode(std::move(call), mkE(Expr::Kind::Int, e), e);  // (both branches int)
                 }
                 auto cond = mkE(Expr::Kind::Cond, e);
                 cond->kids = std::move(e.kids);
-                e.kind = Expr::Kind::Unary;
-                e.text = "*";
+                e.kind = Expr::Kind::Comma;
+                e.ival = 7;
+                e.text = tmp;
+                e.ty = cloneType(*a.type);
+                e.ty->cnst = false;
                 e.kids.clear();
                 e.kids.push_back(std::move(cond));
+                e.kids.push_back(mkName(tmp, e));
                 return checkExprBody(e);
             }
             if (a.type && b.type && a.type->kind == Type::Kind::Struct && sameType(*a.type, *b.type) && quiet_ > quietBase_) {
@@ -3837,6 +3842,15 @@ private:
             }
             return;
         }
+        if (ft.kind == Type::Kind::Reference && dst->kind == Expr::Kind::Member) {
+            // A reference member is bound to its value, not assigned through ([dcl.init.aggr] p4,
+            // [dcl.init.ref]), as in Parser::braceTemp: its slot (ival 11) takes the address.
+            // Builder b{sheets, &ctx, {}, {..}} (brace elision, Browser/Layout.cpp) wrote through
+            // the slot's zero: a crash.
+            dst->ival = 11;
+            addE(eAssignNode(std::move(dst), eUnary("&", std::move(v), at), at));
+            return;
+        }
         if (v->kind == Expr::Kind::Brace && ft.kind == Type::Kind::Struct) braceToTemp(*v, ft);
         if (builds) {
             auto call = mkE(Expr::Kind::Call, at);
@@ -5471,6 +5485,9 @@ private:
                     if (checkExpr(cm).bad) return bad(e.line, e.col);
                     continue;
                 }
+                if (!src.lvalue && e.kids[i + 1]->kind == Expr::Kind::Cond && quiet_ > quietBase_ && src.type &&
+                    src.type->kind == Type::Kind::Struct)
+                    continue;  // c ? x : f() of a class, in a probe: the real check makes it a named temporary
                 if (!src.lvalue) {
                     // A reference to const may bind to a temporary: copy the value into a hidden
                     // local and pass its address.

@@ -346,6 +346,8 @@ int main() {
         engineDiff("tests/progs_cpp_multi/statics40_main.cpp", "tests/progs_cpp_multi/statics40_b.cpp");
         // Round 41: namespace-scope constants of a header two files include (internal linkage).
         engineDiff("tests/progs_cpp_multi/link41_main.cpp", "tests/progs_cpp_multi/link41_b.cpp");
+        // Round 41: a class of one name in the unnamed namespace of each of two files (internal linkage).
+        engineDiff("tests/progs_cpp_multi/anon41_main.cpp", "tests/progs_cpp_multi/anon41_b.cpp");
         // Round 40: four of the engine's own unit tests, with the engine files each needs (the closure
         // tools/okaycc/enginetests.py found); test_browser_css guards the conditional-lvalue fix.
         engineDiffFiles({"../../tests/test_base64.cpp"});

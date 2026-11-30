@@ -236,8 +236,10 @@ Placement place_section(const std::string& name) {
     if (p.image.compare(0, 7, ".debug_") == 0 || p.image.compare(0, 8, ".zdebug_") == 0) {
         p.drop = true;  // unless DWARF is kept (link_image)
         p.dwarf = true;
-        p.image = name;
-        p.key.clear();
+        // The image section is the name before any '$' (GCC writes the DWARF of an inline function as a COMDAT
+        // ".debug_frame$<function>"; all of them go into ".debug_frame"), ordered by the text after it, like any
+        // grouped section. Round 3: the editor had thousands of ".debug_frame$..." image sections before this.
+        p.image = dollar == std::string::npos ? name : name.substr(0, dollar);
         return p;
     }
     if (dollar == std::string::npos) {
@@ -1576,6 +1578,8 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
         debug_section = static_cast<int>(outs.size()) - 1;
     }
 
+    // NumberOfSections is 16 bits ("PE Format", "COFF File Header").
+    if (outs.size() > 0xFFFFu) return Result<std::vector<uint8_t>>::fail("too many image sections (" + std::to_string(outs.size()) + ")");
     const uint32_t header_bytes = 64u + 4u + 20u + 240u + 40u * static_cast<uint32_t>(outs.size());
     uint32_t size_of_headers = 0;
     if (!align_up(header_bytes, options.file_alignment, &size_of_headers, &error)) {

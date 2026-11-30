@@ -1085,6 +1085,17 @@ void test_debug_info(Tally& tally) {
                     a.output == b.output ? "same" : "DIFFERENT");
         if (a.output != b.output) std::fprintf(stderr, "  GNU ld:\n%s\n  okay-link:\n%s\n", a.output.c_str(), b.output.c_str());
     }
+    // C++ with -g: GCC writes the DWARF of each inline function as a COMDAT ".debug_frame$<function>"; every piece goes
+    // into the one image section ".debug_frame" (round 3: the editor got thousands of image sections, and Wine refused
+    // to start it). The program still runs like GNU ld's.
+    const std::string cxx = g_dir + "/dwarf_eh.o";
+    if (!compile_mingw(tally, "eh.cpp", cxx, "-g")) return;
+    CHECK(tally, has(capture("x86_64-w64-mingw32-objdump -h " + cxx), ".debug_frame$"));
+    CHECK(tally, sh("x86_64-w64-mingw32-g++ -static -o " + g_dir + "/dwarf-eh-ref.exe " + cxx) == 0);
+    CHECK(tally, sh("x86_64-w64-mingw32-g++ -B" + drv + " -static -o " + g_dir + "/dwarf-eh-our.exe " + cxx) == 0);
+    const std::string sections = capture("x86_64-w64-mingw32-objdump -h " + g_dir + "/dwarf-eh-our.exe");
+    CHECK(tally, has(sections, ".debug_frame") && !has(sections, ".debug_frame$") && !has(sections, ".debug_info$"));
+    compare_runs(tally, "C++ with -g", g_dir, "dwarf-eh-ref.exe", "dwarf-eh-our.exe", 22);
 }
 
 }  // namespace

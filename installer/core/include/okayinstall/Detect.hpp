@@ -9,7 +9,8 @@
 // folders (side by side); two entries never share a folder.
 //
 // Installs made before OkayInstaller (the NSIS Setup, an unzipped copy) have no record: DetectLegacy recognises them by
-// their files. Reading the NSIS registry keys (HKCU\Software\OkaySpace, the Apps & features entry) is stage 2.
+// their files. Reading the NSIS registry keys (HKCU\Software\OkaySpace, the Apps & features entry) and taking such
+// an install over is the Windows backend's (installer/windows/include/okayinstall/win/Takeover.hpp, stage 2).
 // Our own design.
 #include <string>
 #include <string_view>

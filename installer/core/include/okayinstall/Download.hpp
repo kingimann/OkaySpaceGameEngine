@@ -12,8 +12,9 @@
 // The bytes come through a transfer function (the HTTP seam), so the queue is tested with a fake one and with a real
 // local server. HttpTransfer() is the real one: on Linux our own HTTP client's DownloadToFile
 // (engine/include/okay/Platform/OwnHttpDownload.hpp, -DOKAY_OWN_HTTP=ON: Range resume with If-Range, its own retries,
-// SHA-256 while streaming). The Windows transfer (WinHTTP through okay::http, okay/Platform/NativeFetch.hpp) is stage 2;
-// until then HttpTransfer() on Windows answers "not available". Our own design; no download manager's code was used.
+// SHA-256 while streaming). On Windows HttpTransfer() answers "not available": the Windows transfer
+// is okayinstall::win::WinHttpTransfer() in the Windows backend (installer/windows/include/okayinstall/win/WinHttp.hpp,
+// stage 2), which the installer program passes to the Downloader. Our own design; no download manager's code was used.
 #include <atomic>
 #include <cstdint>
 #include <functional>

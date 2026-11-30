@@ -130,6 +130,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a game shows old content after a publish | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
 | a game starts the wrong player | [17.13](17-launcher-platform.md#1713-play-page-library-web-games-collections-playtime) Play page: library, web games, collections, playtime |
 | a game that only reads Xbox controllers does not see my remapped pad | [8.8](08-input.md#88-okayinput-driver-virtual-controller-output-designed-not-built) OkayInput Driver: virtual controller output (designed, not built) |
+| a game with accented file names | [18.18](18-build-export-release.md#1818-okayinstaller-hardening-and-one-repair-for-the-launcher-stage-6) OkayInstaller: hardening, and one repair for the launcher (stage 6) |
 | a generated node's pins differ from the table | [14.7](14-visual-scripting.md#147-engine-api-nodes) Engine API nodes |
 | a golden image test fails | [12.11](12-ingame-ui.md#1211-ui-renderer-painters-and-batching) UI renderer, painters and batching |
 | a graph loads with "custom node ... is missing | [24.3](20-35-planned.md#243-custom-nodes) Custom nodes |
@@ -260,6 +261,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a remote player can be driven by my keys | [16.8](16-networking.md#168-network-player-spawning-and-avatar-motion) Network player spawning and avatar motion |
 | a remote player's controller fights the network | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | a renamed item disappears from old saves | [11.2](11-gameplay-systems.md#112-items-and-loot) Items and loot |
+| a repair stopped by a power cut | [18.18](18-build-export-release.md#1818-okayinstaller-hardening-and-one-repair-for-the-launcher-stage-6) OkayInstaller: hardening, and one repair for the launcher (stage 6) |
 | a reused bullet keeps its old speed or state | [1.13](01-core-scene.md#113-object-pooling) Object pooling |
 | a rig's skeleton spikes during a walk | [19.3](19-docs-tests-health.md#193-qa-workflow-rig-sweep-test) QA workflow, rig sweep test |
 | a road has gaps | [2.11](02-rendering-world.md#211-splines-and-spline-tools) Splines and spline tools |
@@ -393,6 +395,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an edited file does not show until restart | [1.11](01-core-scene.md#111-asset-manager) Asset manager |
 | an edited mesh reverts after reopening the scene | [3.5](03-modeling-import.md#35-mesh-assets-and-primitives) Mesh assets and primitives |
 | an edited mesh updates a moment late | [38.9](38-render-backends.md#389-gpu-resources) GPU resources |
+| an editor version that was half installed after a crash | [18.18](18-build-export-release.md#1818-okayinstaller-hardening-and-one-repair-for-the-launcher-stage-6) OkayInstaller: hardening, and one repair for the launcher (stage 6) |
 | an effect object lingers | [11.10](11-gameplay-systems.md#1110-no-code-behaviours-move-spin-lifetime) No-code behaviours: move, spin, lifetime |
 | an enemy cannot climb a ladder | [9.6](09-ai-navigation.md#96-nav-areas-and-off-mesh-links) Nav areas and off-mesh links |
 | an enemy never notices the player or notices from behind | [9.5](09-ai-navigation.md#95-npcs-and-perception) NPCs and perception |
@@ -1329,6 +1332,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | V does not switch view or the camera pops | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | vague one-letter names | [19.4](19-docs-tests-health.md#194-splitting-the-largest-files-subsystem-boundaries-and-naming-engine-wide-modularization) Splitting the largest files, subsystem boundaries and naming (engine-wide modularization) |
 | values reset after editing | [15.2](15-editor.md#152-inspector-add-component-menu-character-model-panel) Inspector, Add Component menu, Character Model panel |
+| Verify files on an editor version | [18.18](18-build-export-release.md#1818-okayinstaller-hardening-and-one-repair-for-the-launcher-stage-6) OkayInstaller: hardening, and one repair for the launcher (stage 6) |
 | vibration cannot be turned off by the player | [8.6](08-input.md#86-rumble-and-haptics) Rumble and haptics |
 | View as OkayScript names a node it cannot export | [14.8](14-visual-scripting.md#148-converting-between-graphs-and-scripts) Converting between graphs and scripts |
 | vignette drawn twice | [2.5](02-rendering-world.md#25-post-processing) Post-processing |

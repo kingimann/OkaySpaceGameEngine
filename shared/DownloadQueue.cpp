@@ -176,7 +176,7 @@ bool ParseState(const std::string& text, std::vector<View>& out) {
     std::string line;
     while (std::getline(in, line)) {
         const std::vector<std::string> c = Fields(line);
-        if (c.size() != 15 || c[0] != "i") continue;
+        if (c.size() != 14 || c[0] != "i") continue;
         View v;
         v.id = std::atoi(c[1].c_str());
         const int st = std::atoi(c[2].c_str());

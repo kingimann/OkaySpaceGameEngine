@@ -369,10 +369,10 @@ static void TestSharedNotifications() {
     }
     Notifications launcher(dir.u8string()), console(dir.u8string());   // (the launcher's own code merges the same way: SaveNotifs)
     CHECK(std::string(kNotificationsFile) == "notifications.cfg");
-    CHECK(!launcher.Load(1000, 1700000000));
+    CHECK(launcher.Load(1000, 1700000000));                                   // the first to start folds the old file in, once
+    CHECK(!fs::exists(dir / kOldNotificationsFile));
     CHECK(launcher.Post(okay::feed::Update, "2.1", "Update ready", "OkaySpace 2.1", -1, 1000, 1700000000));
     CHECK(console.Load(1000, 1700000001));
-    CHECK(!fs::exists(dir / kOldNotificationsFile));                          // folded in once
     CHECK(console.Feed().items.size() == 2 && console.Unread() == 2);         // the launcher's, and the old one
     CHECK(console.Post(okay::feed::FriendOnline, "u-sam", "Sam is online", "", -1, 2000, 1700000010));
     CHECK(console.MarkRead("update:2.1"));

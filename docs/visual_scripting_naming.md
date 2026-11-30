@@ -71,7 +71,7 @@ here now, so "where does my script start?" has one answer. The test checks it.
 <!-- topics:start -->
 | Section | Topic | What goes here | Subcategories |
 |---|---|---|---|
-| **Events** | Game Events | Where a script starts: the frame, being switched on or off, a message, a changed value, a death. |  |
+| **Events** | Game Events | Where a script starts: the frame, being switched on or off, a message, a changed value, a death, the app or device. | Device & App |
 |  | Input Events | When a key, a mouse button, a touch or a controller action happens. |  |
 |  | Collision & Trigger Events | When things touch, enter an area or leave it, and what the touch was like. |  |
 |  | Inventory & Quest Events | When an item is added or used, a quest moves on, or a conversation ends. |  |
@@ -132,7 +132,7 @@ here now, so "where does my script start?" has one answer. The test checks it.
 |  | Lighting & Sky | Ambient light, background color and the lights in a scene. |  |
 |  | Weather & Fog | Weather, wind and fog. |  |
 |  | Post Effects | Full-screen looks: bloom, exposure, color grade and the like. |  |
-|  | Window & Display | Screen size, display modes, the game window, and the phone the game runs on: its battery, sensors and location. | Phone Screen, Phone Status & Sensors |
+|  | Window & Display | Screen size, display modes, the game window, and the phone the game runs on: battery, sensors, location, vibration, permissions. | Phone Screen, Phone Status & Sensors, Vibration & Permissions |
 |  | Cutscenes | Play a cutscene (a sequence) and build one from tweens. |  |
 | **Input** | Keyboard | Is a key held, pressed or released. |  |
 |  | Mouse & Touch | The mouse position and buttons, the cursor, taps and swipes. | Touch & Gestures |

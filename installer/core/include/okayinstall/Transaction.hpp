@@ -85,6 +85,8 @@ struct TxnHooks {
     InstallLog* log = nullptr;
     std::function<void(std::size_t done, std::size_t total)> progress;
     std::function<bool()> cancelled;   ///< asked between steps; a cancel rolls back
+    /// Told the plan just before it is applied (a log, a page that shows the steps, tests that map fault points).
+    std::function<void(const Plan&)> planned;
 };
 
 enum class Outcome {

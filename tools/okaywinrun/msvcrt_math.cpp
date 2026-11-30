@@ -234,7 +234,9 @@ bool FormatTime(std::string& out, const char* f, const MsTm& t) {
                 else if (!FormatTime(out, "%m/%d/%y %H:%M:%S", t)) return false;
                 break;
             case 'x':
-                if (alt) { if (!FormatTime(out, "%A, %B %#d, %Y", t)) return false; }
+                // The "C" locale's long date is "dddd, MMMM dd, yyyy": the day keeps its leading zero (round 7: was
+                // "%#d"; Wine and okay-ms's own runtime both print "November 04").
+                if (alt) { if (!FormatTime(out, "%A, %B %d, %Y", t)) return false; }
                 else if (!FormatTime(out, "%m/%d/%y", t)) return false;
                 break;
             case 'X': if (!FormatTime(out, "%H:%M:%S", t)) return false; break;

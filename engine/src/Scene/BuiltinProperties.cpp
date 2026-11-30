@@ -680,8 +680,10 @@ void RegisterSimpleBehaviours() {
 
 void RegisterCanvas() {
     PropertyBuilder<Canvas> b("Canvas", "canvas", "UI");
-    b.AddEnum("scaleMode", &Canvas::scaleMode, {"ConstantPixelSize", "ScaleWithScreenSize"})
+    b.AddEnum("scaleMode", &Canvas::scaleMode, {"ConstantPixelSize", "ScaleWithScreenSize", "ConstantPhysicalSize"})
      .AddVec2("referenceResolution", &Canvas::referenceResolution).Range(1, 100000, 1).Tooltip("The resolution the layout was designed at")
+     .AddFloat("referenceDpi", &Canvas::referenceDpi).Range(1, 2000, 1)
+         .Tooltip("Constant Physical Size: design pixels per inch (160 = Android's dp, about an iOS point)")
      .AddEnum("screenMatch", &Canvas::screenMatch, {"MatchWidthOrHeight", "Expand", "Shrink"})
      .AddFloat("matchWidthOrHeight", &Canvas::matchWidthOrHeight).Range(0, 1, 0.01).Tooltip("0 follows the width, 1 the height")
      .AddFloat("scaleFactor", &Canvas::scaleFactor).Range(0.01, 100, 0.05).Tooltip("An extra UI zoom")

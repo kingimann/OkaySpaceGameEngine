@@ -8,6 +8,7 @@
 #include "okay/Components/UIInputField.hpp"
 #include "okay/Components/Canvas.hpp"
 #include "okay/Components/UIWorldContext.hpp"   // UIToLocal, rectOf
+#include "okay/Components/UITouchScroll.hpp"    // UIWidgetPointer: the mouse or this widget\'s own finger
 #include "okay/Graphics/Font.hpp"
 #include "okay/Graphics/TtfFont.hpp"
 #include "okay/UI/UIShape.hpp"
@@ -666,25 +667,31 @@ public:
             if (L.overflow) { Reveal(L, ClampIndex(value)); L = Layout(sz.x, sz.y, k); }
         }
 
-        const Vec2 m = Input::MousePosition();
+        // The mouse, or this bar's own finger: a finger picks a tab when lifted without dragging (the strip scrolls under it).
+        m_ptr.Update(this,
+                     [&](const Vec2& p) { return p.x >= o.x && p.y >= o.y && p.x <= o.x + sz.x && p.y <= o.y + sz.y; },
+                     [this](const Vec2& p) { return UITouchNearRect(gameObject, anchor, position, size, p); }, /*dragCancels*/ false);
+        m_mouseHeld = m_ptr.down;
+        const Vec2 m = m_ptr.pos;
         const float lx = m.x - o.x, ly = m.y - o.y;
-        m_hover = lx >= 0.0f && ly >= 0.0f && lx <= sz.x && ly <= sz.y;
-        const int hit = m_hover ? HitTest(L, lx, ly) : kNoHit;
-        m_hoverTab = (hit >= 0 && IsTabEnabled(hit)) ? hit : -1;
+        const bool inBar = lx >= 0.0f && ly >= 0.0f && lx <= sz.x && ly <= sz.y;
+        m_hover = m_ptr.finger ? (inBar && (m_ptr.down || m_ptr.pressed)) : inBar;   // a finger has no hover
+        const int hit = inBar ? HitTest(L, lx, ly) : kNoHit;
+        m_hoverTab = (m_hover && hit >= 0 && IsTabEnabled(hit)) ? hit : -1;
         const float along = L.vertical ? m.y : m.x;
 
-        if (m_hover && L.overflow) {                         // wheel scrolls the strip
+        if (m_hover && L.overflow && !m_ptr.finger) {        // wheel scrolls the strip
             const float wh = Input::MouseWheel();
             if (wh != 0.0f) m_scroll -= wh * 40.0f;
         }
-        if (m_hover && Input::GetMouseButtonDown(0)) {
+        if (m_ptr.pressed) {
             const float page = (L.vertical ? L.viewH : L.viewW) * 0.6f / k;
             if (closable && hit <= kClose) CloseTab(-hit - 100);
             else if (hit == kPrevArrow) m_scroll -= page;
             else if (hit == kNextArrow) m_scroll += page;
-            else if (L.overflow) {
-                // Overflowing: a press may be the start of a drag-scroll, so the tab
-                // is chosen on release (if the pointer didn't travel).
+            else if (L.overflow || m_ptr.finger) {
+                // Overflowing (or a finger): a press may be the start of a drag-scroll, so the
+                // tab is chosen on release (if the pointer didn't travel).
                 m_pressing = true; m_dragging = false;
                 m_pressAlong = along; m_pressScroll = m_scroll;
                 m_pressTab = m_hoverTab;
@@ -693,7 +700,7 @@ public:
             }
         }
         if (m_pressing) {
-            if (Input::GetMouseButton(0)) {
+            if (m_ptr.down) {
                 const float d = along - m_pressAlong;
                 if (!m_dragging && std::fabs(d) > 4.0f * k) { m_dragging = true; m_pressTab = -1; }
                 if (m_dragging) m_scroll = m_pressScroll - d / k;
@@ -773,6 +780,7 @@ private:
     int   m_hoverTab = -1;       // enabled tab under the pointer
     int   m_pressTab = -1;       // tab pressed (overflowing bars pick on release)
     bool  m_mouseHeld = false;
+    UIWidgetPointer m_ptr;   // the mouse or this bar's own finger
     float m_anim = -1.0f;        // indicator position (fractional index; -1 = snap)
     float m_scroll = 0.0f;       // overflow scroll, authored px
     int   m_revealed = -1;       // value last scrolled into view

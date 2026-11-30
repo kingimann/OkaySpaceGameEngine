@@ -2,7 +2,7 @@
 
 # Code index: engine-UI
 
-Back to the [code index](../code_index.md). 15 headers, 71 names.
+Back to the [code index](../code_index.md). 15 headers, 74 names.
 
 ## `engine/include/okay/UI/FocusGraph.hpp`
 
@@ -74,8 +74,11 @@ Back to the [code index](../code_index.md). 15 headers, 71 names.
 
 ## `engine/include/okay/UI/UILayoutUpdate.hpp`
 
-- `UpdateUILayouts` function, line 13: Per-frame UI layout, shared by the game and the editor (so the edit-time
-- `ConvertSceneToUIFrames` function, line 17: Give every widget in the scene a UIFrame placing it where its anchor preset
+- `UpdateUILayouts` function, line 14: Per-frame UI layout, shared by the game and the editor (so the edit-time
+- `UIKeyboardLift` function, line 19: How far (screen pixels, never negative) to move a text field whose top and bottom are 'top', 'bottom' up so its bottom
+- `UIKeyboardAvoid` struct, line 25: Keeps the focused text field above the on-screen keyboard (UpdateUILayouts runs it every frame). While a field of the
+- `UIKeyboardAvoidState` function, line 34
+- `ConvertSceneToUIFrames` function, line 38: Give every widget in the scene a UIFrame placing it where its anchor preset
 
 ## `engine/include/okay/UI/UIPainter.hpp`
 

@@ -10,7 +10,16 @@
 #include "EditorWidgets.hpp"    // BeginDropdown, IconButton
 #include "MainShared.hpp"       // SaveSettings
 #include "ProjectCreate.hpp"    // okayproj::layout (ProjectSettings/, Logs/), WriteTextAtomic, ReadText
+#include "okay/Audio/AudioMixer.hpp"
 #include "okay/Core/DeviceStatus.hpp"
+#include "okay/Core/DisplaySettings.hpp"
+#include "okay/Core/Prefs.hpp"
+#include "okay/Platform/Hardware.hpp"
+#include "okay/Platform/Lifecycle.hpp"
+#include "okay/Platform/Mobile.hpp"
+#include "okay/Platform/MobilePower.hpp"
+#include "okay/Platform/MobileSettings.hpp"
+#include "okay/Platform/SuspendSave.hpp"
 #include "okay/Core/Game.hpp"
 #include "okay/Core/Localization.hpp"
 #include "okay/Core/Memory.hpp"
@@ -22,6 +31,7 @@
 #include "okay/Scene/SceneDeviceEvents.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -86,13 +96,143 @@ float s_mainCanvasW = 0.0f, s_mainCanvasH = 0.0f, s_mainResScale = 1.0f;
 int s_rotVtx = -1;
 
 const dm::DeviceSpec* Device() { return dm::FindDevice(s_set.device, s_set); }
+double Now();
+
+// ---- the simulator as the phone's system for the Mobile layer (okay/Platform/Mobile.hpp) ----------------------------------
+namespace mo = okay::mobile;
+std::vector<std::string> s_log;                 // the Simulator window's event log, newest last
+double s_vibStart = -10.0, s_vibLen = 0.0;      // the frame shakes while a vibration plays
+float s_vibStrength = 0.0f;
+int s_promptPerm = -1;                          // a permission dialog on the screen (a Permission), -1 = none
+mo::Settings s_projMobile;                      // the project's Mobile settings (project.okayproj mobile_* lines)
+okay::hw::ThermalState s_thermal = okay::hw::ThermalState::Nominal;
+bool s_lowPower = false;
+bool s_hwSwapped = false;                       // hw::Current() holds the simulated device (the PC's own facts kept in s_realHw)
+okay::hw::Snapshot s_realHw;
+std::string s_hwFor;                            // the device id the simulated facts are for
+okay::platform::AppRunState s_run;              // what the game loop does with the lifecycle events
+mo::PowerDecision s_power;                      // the battery rule's answer this frame
+double s_lastInputAt = 0.0;
+int s_appliedQuality = -1;
+int s_generation = 0;                           // DevEmuGeneration: device, orientation or insets changed
+okay::UISafeInsetFractions s_lastInsets;
+
+void LogEvent(const std::string& line) {
+    s_log.push_back(line);
+    if (s_log.size() > 60) s_log.erase(s_log.begin());
+    ConsoleLog("Simulator: " + line);
+}
+
+std::string PatternText(const mo::Vibration& v) {
+    std::string t;
+    for (int ms : v.pattern) { if (!t.empty()) t += ','; t += std::to_string(ms); }
+    return t;
+}
+
+// The simulated phone's answers: everything is possible, and every request shows in the event log.
+struct SimServices : mo::DesktopServices {
+    SimServices() { name = "simulator"; asksPermissions = true; hasKeyboard = true; canVibrate = canRotate = canKeepScreenOn = canOpenSettings = canShare = true; }
+    // The game's Show / HideKeyboard: the simulated keyboard opens or closes (as if a text field had the focus).
+    bool SetKeyboardVisible(bool visible) override {
+        mo::DesktopServices::SetKeyboardVisible(visible);
+        s_kbPinned = visible;
+        if (visible) s_kbHidden = false;
+        LogEvent(visible ? "show the on-screen keyboard" : "hide the on-screen keyboard");
+        return true;
+    }
+    bool Vibrate(const mo::Vibration& v) override {
+        mo::DesktopServices::Vibrate(v);
+        if (v.pattern.empty()) return false;
+        s_vibStart = Now(); s_vibLen = v.TotalMs() / 1000.0; s_vibStrength = v.strength;
+        char b[64]; std::snprintf(b, sizeof b, " at strength %.2f", v.strength);
+        LogEvent("vibrate " + PatternText(v) + " ms" + b);
+        return true;
+    }
+    void CancelVibration() override { mo::DesktopServices::CancelVibration(); s_vibLen = 0.0; LogEvent("vibration cancelled"); }
+    bool RequestPermission(mo::Permission p) override {
+        const int i = (int)p;
+        const mo::PermissionStatus st = asked[i] ? status[i] : mo::PermissionStatus::NotDetermined;
+        // A system shows its dialog only while the answer is open: once granted, or refused for good, the answer comes back at once.
+        const bool final = st == mo::PermissionStatus::Granted || st == mo::PermissionStatus::DeniedAlways || st == mo::PermissionStatus::Restricted;
+        if (final) { mo::PostPermissionResult(p, st); LogEvent(std::string("asks for ") + mo::PermissionName(p) + ": already " + mo::PermissionStatusName(st)); return true; }
+        s_promptPerm = i;
+        LogEvent(std::string("asks for ") + mo::PermissionName(p) + ": the dialog is on the screen");
+        return true;
+    }
+    bool SetAllowedOrientations(std::uint32_t mask) override {
+        mo::DesktopServices::SetAllowedOrientations(mask);
+        LogEvent("orientations allowed: " + mo::OrientationMaskText(mask));
+        return true;
+    }
+    bool SetKeepScreenOn(bool on) override { mo::DesktopServices::SetKeepScreenOn(on); LogEvent(on ? "keep the screen on" : "the screen may lock again"); return true; }
+    bool OpenAppSettings() override { mo::DesktopServices::OpenAppSettings(); LogEvent("opened the app's settings page"); return true; }
+    bool ShareText(const std::string& text, const std::string& subject) override {
+        mo::DesktopServices::ShareText(text, subject);
+        LogEvent("share sheet: \"" + text + "\"" + (subject.empty() ? std::string() : " (subject \"" + subject + "\")"));
+        return true;
+    }
+};
+SimServices& Sim() { static SimServices s; return s; }
+
+// The dialog's answer, as the device's system records it: iOS asks once (a refusal is final), Android twice.
+void AnswerPrompt(bool allow) {
+    if (s_promptPerm < 0) return;
+    const int i = s_promptPerm;
+    s_promptPerm = -1;
+    SimServices& sim = Sim();
+    const dm::DeviceSpec* d = Device();
+    const bool ios = d && d->platform == dm::Platform::Ios;
+    mo::PermissionStatus st = mo::PermissionStatus::Granted;
+    if (!allow) st = (ios || (sim.asked[i] && sim.status[i] == mo::PermissionStatus::Denied)) ? mo::PermissionStatus::DeniedAlways : mo::PermissionStatus::Denied;
+    sim.asked[i] = true;
+    sim.status[i] = st;
+    mo::PostPermissionResult((mo::Permission)i, st);
+    LogEvent(std::string(mo::PermissionName((mo::Permission)i)) + ": " + mo::PermissionStatusName(st));
+}
+
+// The project's Mobile settings, read from its project.okayproj (only the mobile_* lines).
+void LoadProjectMobile() {
+    s_projMobile = mo::Settings{};
+    if (s_projectDir.empty()) return;
+    std::string text;
+    if (!okayproj::ReadText((std::filesystem::u8path(s_projectDir) / "project.okayproj").u8string(), text)) return;
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        std::size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(pos, end - pos);
+        pos = end + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::size_t eq = line.find('=');
+        if (eq != std::string::npos && line.compare(0, 7, "mobile_") == 0) mo::ApplySettingLine(s_projMobile, line.substr(0, eq), line.substr(eq + 1));
+    }
+}
+
+// Hand one simulated platform event to the shared layer, as a phone's backend would: DeviceStatus and the script events
+// (okay::mobile::OnPlatformEvent), then the game loop's run state (save on suspend, as the player does).
+void RaisePlatformEvent(okay::platform::EventType t, int x = 0) {
+    okay::platform::Event e;
+    e.type = t; e.x = x;
+    mo::OnPlatformEvent(e);
+    const okay::platform::AppRunState::Actions a = s_run.OnEvent(t);
+    if (a.saveNow) {
+        // The shared suspend save (okay/Platform/SuspendSave.hpp) with a phone's 5-second budget: the game's settings first.
+        okay::platform::SuspendFlush f;
+        const std::string prefs = s_projectDir.empty() ? std::string() : (std::filesystem::u8path(s_projectDir) / "Logs" / "simulator.okayprefs").u8string();
+        f.Add("settings", [prefs](std::string& err) { if (prefs.empty()) return true; if (okay::Prefs::Save(prefs)) return true; err = "could not write " + prefs; return false; });
+        const okay::platform::SuspendReport r = f.Run([] { return (std::uint64_t)(Now() * 1000.0); }, okay::platform::FlushBudgetMs(okay::platform::SuspendRemainingMs(0, 0)));
+        LogEvent("suspend save: " + r.Summary());
+    }
+    if (a.freeMemory) LogEvent("low memory: the game should free what it can");
+}
 dm::Box ToBox(ImVec2 o, ImVec2 s) { return dm::Box{o.x, o.y, s.x, s.y}; }
 ImU32 Col(int r, int g, int b, int a = 255) { return IM_COL32(r, g, b, a); }
 double Now() { return ImGui::GetTime(); }
 
 std::string ShortLabel(const dm::DeviceSpec& d) {
     char b[128];
-    std::snprintf(b, sizeof b, "%s   %dx%d", d.name.c_str(), d.width, d.height);
+    if (d.year > 0) std::snprintf(b, sizeof b, "%s   %dx%d   %d", d.name.c_str(), d.width, d.height, d.year);
+    else std::snprintf(b, sizeof b, "%s   %dx%d", d.name.c_str(), d.width, d.height);
     return b;
 }
 
@@ -117,7 +257,11 @@ df::Look MakeLook() {
 }
 
 // Orientations the device itself allows (phones without a home button do not turn upside down).
-bool Allowed(const dm::DeviceSpec& d, dm::Orientation o) { return o != dm::Orientation::PortraitUpsideDown || d.upsideDown; }
+// Orientations the device itself allows (phones without a home button do not turn upside down) and the game allows: the project's
+// Mobile setting, narrowed while playing by a script's Device.LockOrientation / AllowOrientations.
+bool Allowed(const dm::DeviceSpec& d, dm::Orientation o) {
+    return dm::RotateAllowed(d, o, s_playingNow ? mo::AllowedOrientations() : s_projMobile.orientations);
+}
 
 void Turn(dm::Orientation to) {
     if (to == s_set.orientation) return;
@@ -125,6 +269,12 @@ void Turn(dm::Orientation to) {
     s_set.orientation = to;
     s_pan = {};
     DevEmuSave();
+    // As a phone's system: the screen turned, and its safe area changed with it (ApplyScreenReport writes the device table's insets
+    // for the new orientation into UISafeInsets this frame).
+    ++s_generation;
+    RaisePlatformEvent(okay::platform::EventType::OrientationChanged, (int)to);
+    RaisePlatformEvent(okay::platform::EventType::SafeAreaChanged);
+    LogEvent(std::string("turned to ") + dm::OrientationName(to));
 }
 void TurnNext(bool clockwise) {
     const dm::DeviceSpec* d = Device();
@@ -139,6 +289,7 @@ void TurnNext(bool clockwise) {
 
 void PickDevice(const std::string& id) {
     s_set.device = id;
+    ++s_generation;
     if (const dm::DeviceSpec* d = Device(); d && !Allowed(*d, s_set.orientation)) s_set.orientation = dm::Orientation::Portrait;
     s_pan = {};
     s_life.Reset();
@@ -151,17 +302,19 @@ void SendEvents(const std::vector<dm::AppEvent>& ev) {
     const std::string to = s_playingNow ? "; scripts got " : "; while playing, scripts get ";
     for (const dm::AppEvent& e : ev) {
         switch (e.kind) {
+            // Pause, resume and low memory go through the shared lifecycle as a phone's backend sends them (AppWillSuspend,
+            // AppSuspended, AppWillResume, AppResumed, AppLowMemory): DeviceStatus, the script events and the suspend save.
             case dm::AppEvent::Kind::Pause:
-                okay::device::Post("on_application_pause", "true");
-                ConsoleLog("Simulator: the app is paused (" + e.detail + ")" + to + "on_application_pause(true).");
+                for (okay::platform::EventType t : dm::PlatformEventsFor(e)) RaisePlatformEvent(t);
+                LogEvent("the app is paused (" + e.detail + ")" + to + "on_application_pause(true).");
                 break;
             case dm::AppEvent::Kind::Resume:
-                okay::device::Post("on_application_pause", "false");
-                ConsoleLog("Simulator: the app is back" + to + "on_application_pause(false).");
+                for (okay::platform::EventType t : dm::PlatformEventsFor(e)) RaisePlatformEvent(t);
+                LogEvent("the app is back" + to + "on_application_pause(false).");
                 break;
             case dm::AppEvent::Kind::LowMemory:
-                okay::device::Post("on_low_memory");
-                ConsoleLog("Simulator: low-memory warning" + to + "on_low_memory().");
+                for (okay::platform::EventType t : dm::PlatformEventsFor(e)) RaisePlatformEvent(t);
+                LogEvent("low-memory warning" + to + "on_low_memory().");
                 break;
             case dm::AppEvent::Kind::Button:
                 okay::device::Post("on_device_button", e.detail);
@@ -286,21 +439,25 @@ const char* kNoDevice = "Off (no device)";
 
 void DeviceMenu() {
     if (ImGui::Selectable(kNoDevice, s_set.device.empty())) { s_set.device.clear(); DevEmuSave(); }
-    struct Group { const char* title; dm::Platform p; dm::Form f; bool anyPlatform; };
-    const Group groups[] = {
-        {"iPhone", dm::Platform::Ios, dm::Form::Phone, false},
-        {"Android phones", dm::Platform::Android, dm::Form::Phone, false},
-        {"Foldables", dm::Platform::Android, dm::Form::Foldable, true},
-        {"iPad", dm::Platform::Ios, dm::Form::Tablet, false},
-        {"Android tablets", dm::Platform::Android, dm::Form::Tablet, false},
-    };
-    for (const Group& g : groups) {
-        ImGui::Separator();
-        ImGui::TextDisabled("%s", g.title);
-        for (const dm::DeviceSpec& d : dm::Devices()) {
-            if (d.form != g.f || (!g.anyPlatform && d.platform != g.p)) continue;
-            const std::string lbl = ShortLabel(d) + "##" + d.id;
-            if (ImGui::Selectable(lbl.c_str(), s_set.device == d.id)) PickDevice(d.id);
+    // Grouped by maker, newest first, with a search box (PickerOrder in the model).
+    static char s_search[64] = "";
+    ImGui::SetNextItemWidth(220);
+    ImGui::InputTextWithHint("##devsearch", "Search devices (name, maker, year)", s_search, (int)sizeof s_search, 0, nullptr);
+    std::string maker = "\x01";
+    for (const dm::DeviceSpec* d : dm::PickerOrder(s_search)) {
+        if (d->maker != maker) {
+            maker = d->maker;
+            ImGui::Separator();
+            ImGui::TextDisabled("%s", maker == "Generic" ? "Stand-ins (typical devices)" : maker.c_str());
+        }
+        const std::string lbl = ShortLabel(*d) + "##" + d->id;
+        if (ImGui::Selectable(lbl.c_str(), s_set.device == d->id)) PickDevice(d->id);
+        if (ImGui::IsItemHovered()) {
+            char b[256];
+            std::snprintf(b, sizeof b, "%s, %.1f\" %d x %d, %.0f ppi, %d Hz, %.0f GB, %s at launch, %04d-%02d%s%s", d->name.c_str(), d->inches, d->width,
+                          d->height, d->ppi, d->refreshHz, d->ramMB / 1024.0, d->osAtLaunch.c_str(), d->year, d->month,
+                          d->estimated ? "\nEstimated (not published): " : "", dm::EstimatedText(d->estimated).c_str());
+            ImGui::SetTooltip("%s", b);
         }
     }
     ImGui::Separator();
@@ -316,8 +473,8 @@ bool DeviceCombo(const char* id, std::string& pick) {
     ImGui::SetNextItemWidth(220);
     if (BeginDropdown(id, cur ? cur->name.c_str() : "(none)")) {
         if (ImGui::Selectable("(none)", pick.empty())) { pick.clear(); changed = true; }
-        for (const dm::DeviceSpec& d : dm::Devices())
-            if (ImGui::Selectable((ShortLabel(d) + "##x" + d.id).c_str(), pick == d.id)) { pick = d.id; changed = true; }
+        for (const dm::DeviceSpec* d : dm::PickerOrder(""))   // grouped by maker, newest first
+            if (ImGui::Selectable((ShortLabel(*d) + "##x" + d->id).c_str(), pick == d->id)) { pick = d->id; changed = true; }
         if (ImGui::Selectable((s_set.custom.name + "##xcustom").c_str(), pick == "custom")) { pick = "custom"; changed = true; }
         for (const dm::DeviceSpec& c : s_set.moreCustom)
             if (ImGui::Selectable((c.name + "##x" + c.id).c_str(), pick == c.id)) { pick = c.id; changed = true; }
@@ -453,7 +610,7 @@ bool SectionMotion() {
     ImGui::SetNextItemWidth(200);
     ch |= ImGui::SliderFloat("Tip back##tilt", &s_set.tiltPitch, -90.0f, 90.0f, "%.0f deg");
     for (int i = 0; i < dm::kTiltPresetCount; ++i) {
-        if (i % 3) ImGui::SameLine();
+        if (i) SameLineIfFits(ButtonWidth(dm::TiltPresetName((dm::TiltPreset)i), true));   // wrap instead of running off the panel
         if (ImGui::SmallButton(dm::TiltPresetName((dm::TiltPreset)i))) { dm::TiltPresetAngles((dm::TiltPreset)i, s_set.tiltPitch, s_set.tiltRoll); ch = true; }
     }
     const dm::MotionFrame& m = s_motionNow;
@@ -491,7 +648,13 @@ bool SectionSystem() {
     // The system language: the project's localization languages (Localization > String Table), or the editor's.
     const std::vector<std::string> langs = okay::Localization::Languages();
     const std::string cur = s_set.language.empty() ? std::string("(the editor's)") : s_set.language;
-    ImGui::SetNextItemWidth(160);
+    {   // as wide as the longest choice
+        std::vector<std::string> names{"(the editor's)"};
+        for (const std::string& code : langs) names.push_back(code);
+        std::vector<const char*> items;
+        for (const std::string& n : names) items.push_back(n.c_str());
+        ImGui::SetNextItemWidth(FitComboWidth("Language##devlang", items.data(), (int)items.size()));
+    }
     if (BeginDropdown("Language##devlang", cur.c_str())) {
         if (ImGui::Selectable("(the editor's)", s_set.language.empty())) { s_set.language.clear(); ch = true; }
         for (const std::string& code : langs) {
@@ -508,8 +671,7 @@ bool SectionSystem() {
 bool SectionNetwork() {
     bool ch = false;
     int net = (int)s_set.network;
-    ImGui::SetNextItemWidth(200);
-    if (ImGui::Combo("Connection##devnet", &net, "Online (no change)\0Slow 3G\0Offline\0LTE\0WiFi\0")) { s_set.network = (dm::Network)net; ch = true; }
+    if (FitCombo("Connection##devnet", &net, "Online (no change)\0Slow 3G\0Offline\0LTE\0WiFi\0")) { s_set.network = (dm::Network)net; ch = true; }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Through the network simulator (View > Panels > Net): its delay and lost packets for the game's\nmultiplayer traffic, and Device.networkReachability for scripts. Web requests are not slowed.");
     const dm::NetValues v = dm::NetworkValues(s_set.network);
     if (v.enabled && s_set.network != dm::Network::Offline) {
@@ -532,6 +694,42 @@ void SectionInterruptions(bool playing) {
                                      : "Press Play: the events go to the game's scripts while it plays.");
 }
 
+// Each permission as the simulated phone has it, with Reset (never asked), Grant and Deny.
+void SectionPermissions() {
+    SimServices& sim = Sim();
+    for (int i = 0; i < (int)mo::Permission::Count; ++i) {
+        const mo::Permission p = (mo::Permission)i;
+        ImGui::PushID(i);
+        const mo::PermissionStatus st = sim.asked[i] ? sim.status[i] : mo::PermissionStatus::NotDetermined;
+        ImGui::Text("%-13s %s", mo::PermissionName(p), mo::PermissionStatusName(st));
+        ImGui::SameLine(200);
+        if (ImGui::SmallButton("Reset")) { sim.asked[i] = false; sim.status[i] = mo::PermissionStatus::NotDetermined; LogEvent(std::string(mo::PermissionName(p)) + " reset (never asked)"); }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Grant")) { sim.asked[i] = true; sim.status[i] = mo::PermissionStatus::Granted; mo::PostPermissionResult(p, sim.status[i]); LogEvent(std::string(mo::PermissionName(p)) + " granted in the settings"); }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Deny")) { sim.asked[i] = true; sim.status[i] = mo::PermissionStatus::DeniedAlways; mo::PostPermissionResult(p, sim.status[i]); LogEvent(std::string(mo::PermissionName(p)) + " denied in the settings"); }
+        ImGui::PopID();
+    }
+    if (s_promptPerm >= 0) ImGui::TextWrapped("A permission dialog is on the screen: answer it there.");
+}
+
+// The phone's heat and Low Power Mode, and what the battery rule and the tier make of them.
+void SectionPower(bool playing) {
+    int th = (int)s_thermal;
+    if (FitCombo("Heat##devheat", &th, "Nominal\0Fair\0Serious (hot)\0Critical\0")) { s_thermal = (okay::hw::ThermalState)th; LogEvent(std::string("heat: ") + dm::ThermalLabel(s_thermal)); }
+    if (ImGui::Checkbox("Low Power Mode / Battery Saver", &s_lowPower)) LogEvent(s_lowPower ? "low power mode on" : "low power mode off");
+    const okay::hw::ProfilePick tier = okay::hw::PickProfile(okay::hw::Current());
+    ImGui::TextWrapped("Tier: %s (%s)", okay::hw::ProfileName(tier.profile), tier.reason.c_str());
+    ImGui::TextWrapped("Battery rule: %s, quality %s (%s)%s", s_power.fpsCap == 0 ? "uncapped" : s_power.fpsCap == 1 ? "1 fps (idle)" : (std::to_string(s_power.fpsCap) + " fps").c_str(),
+                       okay::DisplaySettings::QualityName(s_power.quality), s_power.reason.c_str(), playing ? "" : "\n(applies while playing)");
+}
+
+void SectionEventLog() {
+    if (ImGui::SmallButton("Clear##devlog")) s_log.clear();
+    if (s_log.empty()) { ImGui::TextDisabled("Nothing yet: vibration, permissions, turns, the app's pause, sharing ... show here."); return; }
+    for (auto it = s_log.rbegin(); it != s_log.rend(); ++it) ImGui::TextWrapped("%s", it->c_str());
+}
+
 bool SectionPerformance(const dm::DeviceSpec& d) {
     bool ch = false;
     ImGui::TextDisabled("%s, %d Hz screen, %.1f GB memory", dm::TierName(d.tier), d.refreshHz, d.ramMB / 1024.0f);
@@ -539,8 +737,7 @@ bool SectionPerformance(const dm::DeviceSpec& d) {
     static const char* kCapNames[] = {"Full speed", "120 fps", "60 fps", "30 fps (older phone)", "20 fps (slow phone)", "15 fps"};
     int sel = 0;
     for (int i = 0; i < 6; ++i) if (kCaps[i] == s_set.fpsCap) sel = i;
-    ImGui::SetNextItemWidth(200);
-    if (ImGui::Combo("Frame rate while playing", &sel, kCapNames, 6)) { s_set.fpsCap = kCaps[sel]; ch = true; }
+    if (FitCombo("Frame rate while playing", &sel, kCapNames, 6)) { s_set.fpsCap = kCaps[sel]; ch = true; }
     ImGui::BeginDisabled(s_set.fpsCap > 0);
     ch |= ImGui::Checkbox("Cap at the screen's refresh rate", &s_set.matchRefresh);
     ImGui::EndDisabled();
@@ -755,6 +952,41 @@ float MonitorPpi() {
 
 // ---- the device and its settings ----
 bool DevEmuActive() { return Device() != nullptr; }
+
+void DevEmuDevHook() {
+    const char* spec = std::getenv("OKAY_UI_SIM");
+    if (!spec) return;
+    static int frame = 0;
+    if (frame > 200) return;
+    ++frame;
+    auto value = [&](const char* key) {
+        const std::string s = spec, k = std::string(key) + "=";
+        std::size_t at = s.find(k);
+        if (at == std::string::npos) return std::string();
+        at += k.size();
+        const std::size_t end = s.find(';', at);
+        return s.substr(at, end == std::string::npos ? std::string::npos : end - at);
+    };
+    if (frame == 30) {
+        LoadProjectMobile();   // the project's name and Mobile settings
+        s_simShown = true;
+        const std::string dev = value("device");
+        PickDevice(dev.empty() ? std::string("iphone-17-pro") : dev);
+        s_set.sidePanel = true;
+    }
+    if (frame == 60) {
+        mo::Orientation o;
+        if (mo::ParseOrientation(value("turn"), o)) { s_projMobile.orientations = mo::kOrientAll; Turn((dm::Orientation)(int)o); }
+    }
+    if (frame == 80) {
+        mo::Permission p;
+        if (mo::ParsePermission(value("prompt"), p)) {
+            mo::SetRationaleText(p, value("usage"));
+            Sim().RequestPermission(p);
+        }
+    }
+}
+int DevEmuGeneration() { return s_generation; }
 const dm::DeviceSpec* DevEmuDevice() { return Device(); }
 dm::Orientation DevEmuOrientation() { return s_set.orientation; }
 void DevEmuScreenPixels(int& w, int& h) {
@@ -787,7 +1019,9 @@ void DevEmuLoadProject(const std::string& projectDir) {
         dm::ParseSettings(text, fresh);
         s_set = fresh;
     }
-    if (const dm::DeviceSpec* d = Device(); d && !Allowed(*d, s_set.orientation)) s_set.orientation = dm::Orientation::Portrait;
+    LoadProjectMobile();   // the project's orientations, usage texts, battery and tier settings
+    if (const dm::DeviceSpec* d = Device(); d && !Allowed(*d, s_set.orientation))
+        s_set.orientation = (dm::Orientation)(int)mo::ChooseOrientation(dm::ToMobile(s_set.orientation), dm::ToMobile(s_set.orientation), s_projMobile.orientations);
 }
 void DevEmuSave() {
     SaveSettings();   // the old keys in okay_settings.txt, for an older editor
@@ -911,6 +1145,7 @@ void DevEmuDrawBody(ImDrawList* dl, ImVec2 sp, ImVec2 se) {
     if (!d) return;
     dm::Placement p = s_draw.place;
     p.screen = dm::Box{sp.x, sp.y, se.x - sp.x, se.y - sp.y};
+    if (s_draw.slot == 1) p.screen.x += dm::VibrationShake(s_vibStart, s_vibLen, s_vibStrength, Now());   // a vibration shakes the phone
     df::DrawBody(dl, *d, s_draw.o, p);
 }
 
@@ -967,6 +1202,54 @@ void DevEmuDrawAppLayer(ImDrawList* dl, bool hovered) {
                 const float cell = p.screen.w / (p.screen.w > p.screen.h ? 6.0f : 4.0f);
                 if (m.x < p.screen.x + cell && m.y < p.screen.y + p.screen.h * 0.3f) PressHome();
             }
+        }
+    }
+    if (s_promptPerm >= 0 && st == dm::AppState::Running) {   // the system's permission dialog over the game
+        const mo::Permission perm = (mo::Permission)s_promptPerm;
+        const dm::PermissionPrompt pr = dm::MakePermissionPrompt(d->platform, perm, CurrentGameName(), mo::RationaleText(perm));   // read now: a project opened later counts
+        const dm::Box& sc = p.screen;
+        dl->AddRectFilled(ImVec2(sc.x, sc.y), ImVec2(sc.Right(), sc.Bottom()), Col(0, 0, 0, 110));
+        const bool ios = d->platform == dm::Platform::Ios;
+        const float w = std::min(sc.w * 0.78f, 320.0f), pad = 14.0f, fs = std::max(11.0f, std::min(16.0f, sc.w * 0.04f));
+        ImFont* f = ImGui::GetFont();
+        const float textW = w - pad * 2.0f;
+        // Wrapped heights: the one-line width over the room gives the line count (rounded up a little for word breaks).
+        auto wrapped = [&](float size, const std::string& t) {
+            if (t.empty()) return ImVec2(0, 0);
+            const ImVec2 one = f->CalcTextSizeA(size, 1e9f, 0.0f, t.c_str());
+            const int lines = std::max(1, (int)std::ceil(one.x * 1.08f / std::max(1.0f, textW)));
+            return ImVec2(std::min(one.x, textW), one.y * (float)lines);
+        };
+        const ImVec2 ts = wrapped(fs, pr.title);
+        const ImVec2 bs = wrapped(fs * 0.85f, pr.body);
+        const float btnH = fs * 2.4f;
+        const float h = pad * 2.0f + ts.y + (pr.body.empty() ? 0.0f : bs.y + pad * 0.6f) + btnH * (ios ? 1.0f : 2.0f) + pad;
+        const ImVec2 a(sc.x + (sc.w - w) * 0.5f, sc.y + (sc.h - h) * 0.5f), b(a.x + w, a.y + h);
+        const ImU32 bg = s_set.darkTheme ? Col(44, 44, 46) : Col(242, 242, 247), fg = s_set.darkTheme ? Col(240, 240, 245) : Col(20, 20, 24);
+        dl->AddRectFilled(a, b, bg, ios ? 14.0f : 24.0f);
+        float y = a.y + pad;
+        dl->AddText(f, fs, ImVec2(a.x + pad, y), fg, pr.title.c_str(), nullptr, textW);
+        y += ts.y + pad * 0.6f;
+        if (!pr.body.empty()) { dl->AddText(f, fs * 0.85f, ImVec2(a.x + pad, y), Col(120, 120, 128), pr.body.c_str(), nullptr, textW); y += bs.y + pad * 0.6f; }
+        const ImU32 accent = ios ? Col(10, 132, 255) : Col(60, 110, 200);
+        ImVec2 denyA, denyB, allowA, allowB;
+        if (ios) {   // two buttons side by side under a line
+            dl->AddLine(ImVec2(a.x, y), ImVec2(b.x, y), Col(160, 160, 168, 120));
+            denyA = ImVec2(a.x, y); denyB = ImVec2(a.x + w * 0.5f, y + btnH); allowA = ImVec2(a.x + w * 0.5f, y); allowB = ImVec2(b.x, y + btnH);
+            dl->AddLine(ImVec2(a.x + w * 0.5f, y), ImVec2(a.x + w * 0.5f, b.y), Col(160, 160, 168, 120));
+        } else {     // Android: the buttons one above the other
+            allowA = ImVec2(a.x + pad, y); allowB = ImVec2(b.x - pad, y + btnH * 0.85f);
+            denyA = ImVec2(a.x + pad, y + btnH); denyB = ImVec2(b.x - pad, y + btnH * 1.85f);
+            dl->AddRectFilled(allowA, allowB, Col(210, 222, 245), btnH * 0.4f);
+            dl->AddRectFilled(denyA, denyB, Col(210, 222, 245), btnH * 0.4f);
+        }
+        df::CentredText(dl, fs, ImVec2((denyA.x + denyB.x) * 0.5f, (denyA.y + denyB.y) * 0.5f), accent, pr.deny.c_str());
+        df::CentredText(dl, fs, ImVec2((allowA.x + allowB.x) * 0.5f, (allowA.y + allowB.y) * 0.5f), accent, pr.allow.c_str());
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            const ImVec2 m = ImGui::GetMousePos();
+            auto in = [&](ImVec2 p0, ImVec2 p1) { return m.x >= p0.x && m.x <= p1.x && m.y >= p0.y && m.y <= p1.y; };
+            if (in(allowA, allowB)) AnswerPrompt(true);
+            else if (in(denyA, denyB)) AnswerPrompt(false);
         }
     }
     const double since = Now() - s_volumeShownAt;
@@ -1028,7 +1311,8 @@ bool DevEmuFeedPointer(float& x, float& y, unsigned& mask, bool twoFinger, bool 
     if (!d || !s_set.touchInput || !s_placed) return false;
     dm::PointerFrame in;
     in.pos = dm::Pt{x, y};
-    in.down = (mask & 1u) != 0 && s_life.State() == dm::AppState::Running;   // the home / lock / call screens take the clicks
+    in.down = (mask & 1u) != 0 && s_life.State() == dm::AppState::Running && s_promptPerm < 0;   // the home / lock / call screens and a permission dialog take the clicks
+    if ((mask & 1u) != 0) s_lastInputAt = Now();   // a touch: the battery rule's idle clock starts again
     in.twoFinger = twoFinger;
     in.pan = pan && twoFinger;
     const dm::Box screen{0.0f, 0.0f, s_place.screen.w, s_place.screen.h};
@@ -1049,9 +1333,52 @@ bool DevEmuTakeEnter() { const bool e = s_enter; s_enter = false; return e; }
 bool DevEmuTakeBack() { const bool b = s_back; s_back = false; return b; }
 
 void DevEmuPublish(bool playing, okay::Scene* scene) {
+    if (playing && !s_wasPlaying) {   // Play starts: the project's Mobile settings apply, as a built game's start does
+        LoadProjectMobile();
+        mo::ResetSession();
+        mo::ApplyAtStart(s_projMobile);
+        Sim().ResetLogs();
+        s_promptPerm = -1; s_run = okay::platform::AppRunState{}; s_lastInputAt = Now(); s_appliedQuality = -1;
+    }
     s_playingNow = playing;
     const dm::DeviceSpec* d = Device();
     const bool active = d && s_placed;
+    // The simulator is the phone's system while a device is shown: its services answer the game, its device is okay::hw's machine
+    // (so the tier is the phone's), and its heat and low-power switches are the power facts.
+    if (active) {
+        mo::SetServices(&Sim());
+        if (!s_hwSwapped) { s_realHw = okay::hw::Current(); s_hwSwapped = true; s_hwFor.clear(); }
+        if (s_hwFor != d->id) {
+            okay::hw::Snapshot sim = s_realHw;
+            dm::FillHardware(*d, sim);
+            okay::hw::SetCurrent(sim);
+            s_hwFor = d->id;
+            LogEvent(std::string("device ") + d->name + ": tier " + okay::hw::ProfileName(okay::hw::PickProfile(sim).profile) + " (" + okay::hw::PickProfile(sim).reason + ")");
+        }
+        okay::hw::PowerInfo pw; pw.thermal = s_thermal; pw.lowPowerMode = s_lowPower;
+        okay::hw::SetPower(pw);
+        if (!Allowed(*d, s_set.orientation)) Turn((dm::Orientation)(int)mo::ChooseOrientation(dm::ToMobile(s_set.orientation), dm::ToMobile(s_set.orientation),
+                                                                                            playing ? mo::AllowedOrientations() : s_projMobile.orientations));
+        // The battery rule (okay/Platform/MobilePower.hpp), as the player runs it on a phone.
+        mo::PowerInputs in;
+        in.batteryLevel = (float)std::clamp(s_set.battery, 0, 100) / 100.0f;
+        in.charging = s_set.charging;
+        in.lowPowerMode = s_lowPower;
+        in.thermal = s_thermal;
+        in.secondsSinceInput = (float)(Now() - s_lastInputAt);
+        const int tier = (int)okay::hw::PickProfile(okay::hw::Current()).profile;
+        in.baseQuality = s_projMobile.tierQuality[std::clamp(tier, 0, 2)];
+        const mo::PowerDecision before = s_power;
+        s_power = mo::DecidePower(in, s_projMobile.power);
+        if (playing && (s_power.reason != before.reason || s_power.quality != before.quality))
+            LogEvent("battery rule: " + std::string(s_power.fpsCap == 0 ? "uncapped" : std::to_string(s_power.fpsCap) + " fps") + ", quality " +
+                     okay::DisplaySettings::QualityName(s_power.quality) + " (" + s_power.reason + ")");
+        if (playing && s_power.quality != s_appliedQuality) { okay::DisplaySettings::SetQualityForThisRun(s_power.quality); s_appliedQuality = s_power.quality; }
+    } else if (s_hwSwapped) {   // off: the PC's own facts, services and power again
+        mo::SetServices(nullptr);
+        okay::hw::SetCurrent(s_realHw);
+        s_hwSwapped = false; s_hwFor.clear(); s_promptPerm = -1;
+    }
     // The game's memory, twice a second: the process now, and what it was when Play started.
     if (Now() - s_memAt > 0.5) {
         s_memAt = Now();
@@ -1083,6 +1410,7 @@ void DevEmuPublish(bool playing, okay::Scene* scene) {
         st.locationAccuracyM = s_set.locationOn ? 5.0f : 0.0f;
         st.systemLanguage = s_set.language;
         st.volume = (float)s_life.VolumeLevel() / (float)dm::Lifecycle::kVolumeSteps;
+        okay::AudioMixer::deviceVolume = playing ? st.volume : 1.0f;   // the phone's volume buttons change what the game sounds like
         st.gyro[0] = s_motionNow.gyro.x; st.gyro[1] = s_motionNow.gyro.y; st.gyro[2] = s_motionNow.gyro.z;
         st.appPaused = s_life.Paused();
         if (s_set.language != s_appliedLanguage) {   // the phone's language: the game's localized text follows
@@ -1103,6 +1431,7 @@ void DevEmuPublish(bool playing, okay::Scene* scene) {
         okay::Input::FeedAcceleration(0.0f, 0.0f, 0.0f);
         okay::Input::SetTouchScreen(false);   // the frame loop sets it again for a real touch screen
         okay::device::Reset();
+        okay::AudioMixer::deviceVolume = 1.0f;
         s_kbShown = s_kbPinned = false;
         s_life.Reset();
         s_appliedLanguage.clear();
@@ -1120,13 +1449,20 @@ void DevEmuPublish(bool playing, okay::Scene* scene) {
     s_wasPlaying = playing;
     if (s_rec.IsOpen() && Now() - s_recStart > 300.0) StopRecording();
     if (!d) s_placed = false;
+    {   // the insets the game sees changed (a keyboard, the safe-area switch, another device): one more generation
+        const okay::UISafeInsetFractions& f = okay::UISafeInsets();
+        if (f.left != s_lastInsets.left || f.top != s_lastInsets.top || f.right != s_lastInsets.right || f.bottom != s_lastInsets.bottom) { s_lastInsets = f; ++s_generation; }
+    }
     s_wasActive = active;
     ApplyNetwork();
 }
 
 int DevEmuFpsCap(int editorCap, bool playing) {
     const dm::DeviceSpec* d = Device();
-    return dm::EffectiveFpsCap(editorCap, d ? dm::DeviceFpsCap(*d, s_set.fpsCap, s_set.matchRefresh) : 0, playing, d != nullptr);
+    int deviceCap = d ? dm::DeviceFpsCap(*d, s_set.fpsCap, s_set.matchRefresh) : 0;
+    // The battery rule's cap (30 on a low battery or a hot phone, 1 when idle) when it is lower.
+    if (d && s_placed && s_power.fpsCap > 0 && (deviceCap == 0 || s_power.fpsCap < deviceCap)) deviceCap = s_power.fpsCap;
+    return dm::EffectiveFpsCap(editorCap, deviceCap, playing, d != nullptr);
 }
 
 double DevEmuThrottleSleep(double workSeconds, bool playing) {
@@ -1225,12 +1561,20 @@ void DevEmuSimulatorSidePanel(bool playing) {
     const dm::DeviceSpec* d = Device();
     if (!d) return;
     bool ch = false;
-    ImGui::TextDisabled("%s %s, %d x %d, %.0f ppi", dm::PlatformName(d->platform), dm::FormName(d->form), d->width, d->height, d->ppi);
+    // The device's facts, wrapped to the panel (a long "estimated" list ran off its edge).
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+    ImGui::TextWrapped("%s %s, %d x %d, %.0f ppi", dm::PlatformName(d->platform), dm::FormName(d->form), d->width, d->height, d->ppi);
+    if (d->year > 0) ImGui::TextWrapped("%s, %04d-%02d, %s at launch%s%s", d->maker.c_str(), d->year, d->month, d->osAtLaunch.c_str(),
+                                        d->estimated ? "; estimated: " : "", dm::EstimatedText(d->estimated).c_str());
+    ImGui::PopStyleColor();
     if (ImGui::CollapsingHeader("Sensors", ImGuiTreeNodeFlags_DefaultOpen)) ch |= SectionMotion();
     if (ImGui::CollapsingHeader("Location")) ch |= SectionLocation();
     if (ImGui::CollapsingHeader("Battery, theme, language", ImGuiTreeNodeFlags_DefaultOpen)) ch |= SectionSystem();
     if (ImGui::CollapsingHeader("Network", ImGuiTreeNodeFlags_DefaultOpen)) ch |= SectionNetwork();
     if (ImGui::CollapsingHeader("Interruptions", ImGuiTreeNodeFlags_DefaultOpen)) SectionInterruptions(playing);
+    if (ImGui::CollapsingHeader("Permissions", ImGuiTreeNodeFlags_DefaultOpen)) SectionPermissions();
+    if (ImGui::CollapsingHeader("Heat, power and tier", ImGuiTreeNodeFlags_DefaultOpen)) SectionPower(playing);
+    if (ImGui::CollapsingHeader("Event log", ImGuiTreeNodeFlags_DefaultOpen)) SectionEventLog();
     if (ImGui::CollapsingHeader("Performance")) ch |= SectionPerformance(*d);
     if (ImGui::CollapsingHeader("Touch and keyboard")) ch |= SectionTouch(*d);
     if (ImGui::CollapsingHeader("Turn")) ch |= SectionTurn(*d);
@@ -1238,6 +1582,85 @@ void DevEmuSimulatorSidePanel(bool playing) {
     if (ImGui::CollapsingHeader("Capture")) SectionCapture();
     if (ImGui::CollapsingHeader("Your devices")) ch |= SectionCustomDevices();
     if (ch) DevEmuSave();
+}
+
+// ---- the UI editor (the Scene window's UI view and the UI tab; called by editor/main.cpp's DrawViewport) ----
+// Kept in this one block so the simulator's own code above stays as it is. The UI view lays the game's UI out on the picked
+// device's screen: its safe area, density and orientation are the engine's screen facts while the view is drawn and edited, and
+// its frame, rounded corners, cut-out and bars are drawn over it, so a layout made here is what the phone shows.
+namespace {
+struct UIEditSaved {
+    bool on = false;
+    okay::UISafeInsetFractions insets;
+    float w = 0.0f, h = 0.0f, dpi = 96.0f, keyboard = 0.0f;
+    int orientation = -1;
+    bool dark = false;
+    float pan = 0.0f;   // the keyboard pan (a game in Play may have one; the UI view lays out without it)
+};
+UIEditSaved s_uiEdit;
+Drawing s_uiDraw;
+} // namespace
+
+bool DevEmuUIEditBegin(ImVec2 sp, ImVec2 se) {
+    const dm::DeviceSpec* d = Device();
+    if (!d || s_uiEdit.on || se.x - sp.x < 1.0f || se.y - sp.y < 1.0f) return false;
+    int w = 0, h = 0;
+    dm::ScreenPixels(*d, s_set.orientation, w, h);
+    if (w <= 0 || h <= 0) return false;
+    dm::Placement p;
+    p.screen = dm::Box{sp.x, sp.y, se.x - sp.x, se.y - sp.y};
+    p.scale = p.screen.w / (float)w;   // view units per device pixel, the UI view's zoom included
+    s_uiDraw = Drawing{d, s_set.orientation, p, 1};
+    s_uiEdit = UIEditSaved{true, okay::UISafeInsets(), okay::UICanvas::Width(), okay::UICanvas::Height(), okay::UICanvas::Dpi(),
+                           okay::UICanvas::KeyboardHeight(), okay::UICanvas::Orientation(), okay::UICanvas::DarkTheme(),
+                           okay::UICanvas::KeyboardPan()};
+    okay::UICanvas::KeyboardPan() = 0.0f;
+    const dm::ScreenReport r = dm::MakeScreenReport(*d, s_set.orientation, p, 0.0f, s_set.darkTheme);   // no keyboard while editing
+    okay::UICanvas::Set(r.width, r.height);
+    okay::UICanvas::Dpi() = r.dpi;
+    okay::UICanvas::Orientation() = r.orientation;
+    okay::UICanvas::KeyboardHeight() = 0.0f;
+    okay::UICanvas::DarkTheme() = r.darkTheme;
+    okay::UISafeInsets() = okay::UISafeInsetFractions{r.safe.left, r.safe.top, r.safe.right, r.safe.bottom};
+    return true;
+}
+
+void DevEmuUIEditEnd() {
+    if (!s_uiEdit.on) return;
+    okay::UISafeInsets() = s_uiEdit.insets;
+    okay::UICanvas::Set(s_uiEdit.w, s_uiEdit.h);
+    okay::UICanvas::Dpi() = s_uiEdit.dpi;
+    okay::UICanvas::Orientation() = s_uiEdit.orientation;
+    okay::UICanvas::KeyboardHeight() = s_uiEdit.keyboard;
+    okay::UICanvas::DarkTheme() = s_uiEdit.dark;
+    okay::UICanvas::KeyboardPan() = s_uiEdit.pan;
+    s_uiEdit.on = false;
+}
+
+void DevEmuUIEditBody(ImDrawList* dl) {
+    if (s_uiEdit.on && dl) df::DrawBody(dl, *s_uiDraw.dev, s_uiDraw.o, s_uiDraw.place);
+}
+
+void DevEmuUIEditOverlay(ImDrawList* dl) {
+    if (!s_uiEdit.on || !dl) return;
+    df::Look look = MakeLook();
+    look.safeArea = true;   // the UI view always shows what the phone covers (its own "Safe area" guide switch hides the outline)
+    df::DrawOverlay(dl, *s_uiDraw.dev, s_uiDraw.o, s_uiDraw.place, look);
+}
+
+bool DevEmuUIEditToolbar() {
+    const dm::DeviceSpec* d = Device();
+    ImGui::SetNextItemWidth(150);
+    if (BeginDropdown("##uidevice", d ? d->name.c_str() : "Device: off")) { DeviceMenu(); ImGui::EndCombo(); }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Lay the UI out on a phone or tablet: its resolution, density, safe area, notch and rounded corners.\n"
+                          "The same device as the Game view and the Simulator.");
+    d = Device();
+    if (!d) return false;
+    ImGui::SameLine();
+    if (IconButton("##uidevrot", TbIcon::Rotate, "Turn the device a quarter (right-click: the other way)")) TurnNext(false);
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) TurnNext(true);
+    return true;
 }
 
 } // namespace oked

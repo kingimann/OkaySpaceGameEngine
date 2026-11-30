@@ -98,6 +98,9 @@ void OpenExternal(const std::string& path);   // in a text editor of the system 
 // The open project's settings (main.cpp; the struct is in ProjectState.hpp).
 struct ProjectSettings;
 extern ProjectSettings g_project;
+// The game's name now (main.cpp): Build Settings' product name when set, else the open project's folder name, else "".
+// Read it when it is needed (a project opened later changes it).
+std::string CurrentGameName();
 #if defined(OKAY_XBOX_UWP_EXPORT)
 // The last Xbox export's result (main.cpp), set by Build Game's Xbox export.
 extern bool g_xboxExportOk;

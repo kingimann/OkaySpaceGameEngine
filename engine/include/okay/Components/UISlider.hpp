@@ -5,6 +5,7 @@
 #include "okay/Components/ScriptComponent.hpp"
 #include "okay/Components/UIAnchor.hpp"
 #include "okay/Components/UIWorldContext.hpp"   // UIToLocal
+#include "okay/Components/UITouchScroll.hpp"    // UIWidgetPointer: the mouse or this widget\'s own finger
 #include "okay/UI/UIShape.hpp"
 #include "okay/Render/Color.hpp"
 #include "okay/Math/Vec2.hpp"
@@ -129,10 +130,13 @@ public:
     bool interactable = true;   // when false: greyed out, ignores drag
 
     void Update(float) override {
-        if (!interactable) { m_dragging = false; return; }
-        Vec2 m = Input::MousePosition();
-        if (Input::GetMouseButtonDown(0) && Contains(m)) m_dragging = true;
-        if (!Input::GetMouseButton(0)) m_dragging = false;
+        if (!interactable) { m_dragging = false; m_ptr.Reset(); return; }
+        // The mouse, or this slider's own finger (two fingers drag two sliders; a small slider takes a finger near it).
+        m_ptr.Update(this, [this](const Vec2& p) { return Contains(p); },
+                     [this](const Vec2& p) { return UITouchNearRect(gameObject, anchor, position, size, p); }, /*dragCancels*/ false);
+        const Vec2 m = m_ptr.pos;
+        if (m_ptr.pressed) m_dragging = true;
+        if (!m_ptr.down && !m_ptr.pressed) m_dragging = false;
         Vec2 trackO, trackSz;
         UIControlRect(anchor, position, size, trackO, trackSz);
         if (size.x > 0.0f) trackSz.x *= TrackWidth() / size.x;   // the value readout is not part of the track
@@ -149,9 +153,11 @@ public:
                         if (sc->VM()) sc->VM()->CallEvent("on_change");
             }
         }
+        if (!m_ptr.down) m_dragging = false;   // a tap inside one frame set the value once
     }
 
 private:
+    UIWidgetPointer m_ptr;
     bool m_dragging = false;
     bool m_focused = false;
 };

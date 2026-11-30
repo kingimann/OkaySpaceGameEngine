@@ -8,6 +8,7 @@
 // device status queue (okay/Core/DeviceStatus.hpp) that carries the events to scripts.
 #include "test_framework.hpp"
 #include "DeviceEmulatorModel.hpp"
+#include "EditorPanelModels.hpp"   // okaypanels::ComboFieldWidth, FitsOnLine (the layout rules the Simulator and Mobile pages use)
 #include "okay/Core/DeviceStatus.hpp"
 #include <cstdio>
 #include <fstream>
@@ -616,6 +617,142 @@ int main() {
         CHECK(idx != std::string::npos && u32(idx + 4) == 32 && b.compare(idx + 8, 4, "00db") == 0 && u32(idx + 16) == 4);
         CHECK(u32(idx + 32) == 4 + 8 + row * 2);              // the second frame's offset from "movi"
         std::remove(path.c_str());
+    }
+
+    {   // The simulator as a stand-in phone for the shared Mobile layer (okay/Platform/Mobile.hpp, Lifecycle.hpp, Hardware.hpp).
+        namespace mo = okay::mobile;
+        namespace hw = okay::hw;
+        using ET = okay::platform::EventType;
+        // Every device: its tier comes from Hardware's one quality pick, and its insets fit inside the screen in every turn.
+        int counted = 0;
+        for (const DeviceSpec& d : Devices()) {
+            hw::Snapshot s;
+            FillHardware(d, s);
+            CHECK(hw::IsMobile(s.device.form) && s.device.model == d.name && s.memory.totalBytes > 0);
+            const hw::Profile p = hw::PickProfile(s).profile;
+            CHECK(p == hw::Profile::Low || p == hw::Profile::Medium || p == hw::Profile::High);
+            if (d.tier == Tier::Low) CHECK(p == hw::Profile::Low);
+            for (int o = 0; o < 4; ++o) {
+                int w = 0, h = 0; ScreenPixels(d, (Orientation)o, w, h);
+                const Insets in = SafeInsetsPx(d, (Orientation)o);
+                CHECK(in.left >= 0 && in.right >= 0 && in.top >= 0 && in.bottom >= 0 && in.left + in.right < w && in.top + in.bottom < h);
+            }
+            ++counted;
+        }
+        CHECK(counted == (int)Devices().size());
+        // A fast phone with 8 GB is High, the table's budget phone Low.
+        const DeviceSpec* pro = FindDevice("iphone-16-pro");
+        if (pro) { hw::Snapshot s; FillHardware(*pro, s); CHECK(hw::PickProfile(s).profile == hw::Profile::High && s.device.notch); }
+        // Rotation: the device and the game's allow-list both decide.
+        const DeviceSpec* ph = FindDevice("pixel-8");
+        CHECK(ph != nullptr);
+        if (ph) {
+            CHECK(RotateAllowed(*ph, Orientation::LandscapeLeft, mo::kOrientSensor));
+            CHECK(!RotateAllowed(*ph, Orientation::LandscapeLeft, mo::kOrientPortrait));
+            CHECK(!RotateAllowed(*ph, Orientation::PortraitUpsideDown, mo::kOrientAll) || ph->upsideDown);
+        }
+        // The lifecycle events the buttons raise, in a phone's order.
+        AppEvent pause; pause.kind = AppEvent::Kind::Pause;
+        AppEvent resume; resume.kind = AppEvent::Kind::Resume;
+        AppEvent low; low.kind = AppEvent::Kind::LowMemory;
+        AppEvent btn; btn.kind = AppEvent::Kind::Button;
+        CHECK((PlatformEventsFor(pause) == std::vector<ET>{ET::AppWillSuspend, ET::AppSuspended}));
+        CHECK((PlatformEventsFor(resume) == std::vector<ET>{ET::AppWillResume, ET::AppResumed}));
+        CHECK((PlatformEventsFor(low) == std::vector<ET>{ET::AppLowMemory}) && PlatformEventsFor(btn).empty());
+        // The permission dialog's words.
+        const PermissionPrompt ip = MakePermissionPrompt(Platform::Ios, mo::Permission::Camera, "Racer", "To scan cards");
+        CHECK(ip.title == "\"Racer\" would like to access the camera" && ip.body == "To scan cards" && ip.allow == "Allow" && ip.deny == "Don't Allow");
+        CHECK(MakePermissionPrompt(Platform::Ios, mo::Permission::Location, "Racer", "").body.find("no usage text") != std::string::npos);
+        CHECK(GameDisplayName("Racer", "/p/CardGame") == "Racer" && GameDisplayName("MyGame", "/p/CardGame/") == "CardGame");
+        CHECK(GameDisplayName("", "C:\\Games\\Kart") == "Kart" && GameDisplayName("MyGame", "").empty());
+        const PermissionPrompt ap = MakePermissionPrompt(Platform::Android, mo::Permission::Microphone, "Racer", "ignored");
+        CHECK(ap.title == "Allow Racer to record audio?" && ap.body.empty() && ap.allow == "While using the app" && ap.deny == "Don't allow");
+        for (int i = 0; i < (int)mo::Permission::Count; ++i) CHECK(!MakePermissionPrompt(Platform::Android, (mo::Permission)i, "", "").title.empty());
+        // The vibration shake: only while it plays, and fading.
+        CHECK(VibrationShake(1.0, 0.5, 1.0f, 0.9) == 0.0f && VibrationShake(1.0, 0.5, 1.0f, 1.6) == 0.0f);
+        float peak = 0.0f; for (int k = 0; k < 50; ++k) peak = std::max(peak, std::fabs(VibrationShake(1.0, 0.5, 1.0f, 1.0 + k * 0.01)));
+        CHECK(peak > 1.0f && peak <= 4.0f);
+        CHECK(VibrationShake(1.0, 0.5, 0.0f, 1.01) == 0.0f);
+        CHECK(std::string(ThermalLabel(hw::ThermalState::Serious)) == "serious");
+    }
+
+    {   // The device table's eight years (2026-11-30): every device has every field, the picker is newest first per maker, search.
+        int makersSeen = 0, apple = 0, google = 0, samsung = 0, others = 0;
+        for (const DeviceSpec& d : Devices()) {
+            CHECK(!d.maker.empty() && !d.osAtLaunch.empty());
+            CHECK(d.year >= 2016 && d.year <= 2026 && d.month >= 1 && d.month <= 12);
+            CHECK(d.inches >= 4.0f && d.inches <= 14.0f);
+            CHECK(d.ramMB >= 2048 && d.refreshHz >= 60);
+            CHECK((d.estimated & ~31u) == 0);
+            if (d.maker == "Generic") CHECK(d.estimated & kEstDate);
+            if (d.platform == Platform::Android && d.maker != "Generic") CHECK(d.estimated & kEstInsets);
+            if (d.maker == "Apple") CHECK(d.estimated & kEstMemory);
+            // the screen's density agrees with its size and pixels (within 6%: the makers round both)
+            const float diag = std::sqrt((float)d.width * d.width + (float)d.height * d.height) / d.ppi;
+            if (d.maker != "Generic") { CHECK(std::fabs(diag - d.inches) / d.inches < 0.06f); if (std::fabs(diag - d.inches) / d.inches >= 0.06f) std::printf("    %s: %.2f in from the pixels, %.2f listed\n", d.id.c_str(), diag, d.inches); }
+            apple += d.maker == "Apple"; google += d.maker == "Google"; samsung += d.maker == "Samsung";
+            others += d.maker == "OnePlus" || d.maker == "Xiaomi" || d.maker == "Motorola" || d.maker == "Nothing" || d.maker == "Sony";
+        }
+        CHECK(Devices().size() >= 150 && apple >= 30 && google >= 20 && samsung >= 40 && others >= 25);
+        CHECK(FindDevice("iphone-17-pro") && FindDevice("pixel-3") && FindDevice("galaxy-s10") && FindDevice("galaxy-z-fold7"));
+        CHECK(Dev("pixel-8").year == 2023 && Dev("pixel-8").month == 10 && Dev("pixel-8").maker == "Google");
+        CHECK(EstimatedText(kEstCorner | kEstMemory) == "corner, memory" && EstimatedText(0).empty());
+        const auto order = PickerOrder("");
+        CHECK(order.size() == Devices().size());
+        CHECK(!order.empty() && order.front()->maker == "Apple" && order.back()->maker == "Generic");
+        bool sorted = true;
+        for (std::size_t k = 1; k < order.size(); ++k)
+            if (order[k]->maker == order[k - 1]->maker && order[k]->year * 12 + order[k]->month > order[k - 1]->year * 12 + order[k - 1]->month) sorted = false;
+        CHECK(sorted);
+        CHECK(order.front()->year >= 2025);   // the newest iPhone first
+        const auto pixels = PickerOrder("pixel 2019");
+        CHECK(!pixels.empty());
+        for (const DeviceSpec* d : pixels) CHECK(d->maker == "Google" && d->year == 2019);
+        CHECK(PickerOrder("SAMSUNG fold").size() >= 5 && PickerOrder("no such phone at all").empty());
+    }
+
+    {   // Layout: nothing cut short or off the panel's edge at the default panel width (340) and at UI scale 1.5. Text widths use a
+        // simple model (0.56 of the font size a character; our UI font measures about 0.5 for these strings), so this checks the rules
+        // the panels use (okaypanels::ComboFieldWidth, FitsOnLine), not the real glyphs; the headless editor pictures show the real ones.
+        for (float scale : {1.0f, 1.5f}) {
+            const float font = 15.0f * scale, padX = 8.0f * scale, padY = 4.0f * scale, spacing = 8.0f * scale, inner = 6.0f * scale;
+            const float frameH = font + 2.0f * padY, panel = 340.0f * scale - 2.0f * 8.0f * scale;
+            auto width = [&](const std::string& t) { return 0.56f * font * (float)t.size(); };
+            struct ComboCase { std::string label; std::vector<std::string> items; };
+            const std::vector<ComboCase> combos = {
+                {"Safe area", {"Keep UI clear of notches and bars", "Ignore (the game handles its edges)"}},
+                {"On-screen controls", {"None", "Joystick", "Joystick and buttons", "D-pad"}},
+                {"Frame cap", {"30 fps", "60 fps", "Uncapped (the screen's rate)"}},
+                {"Heat", {"Nominal", "Fair", "Serious (hot)", "Critical"}},
+                {"Connection", {"Online (no change)", "Slow 3G", "Offline", "LTE", "WiFi"}},
+                {"Language", {"(the editor's)", "pt-BR"}},
+            };
+            for (const ComboCase& c : combos) {
+                float widest = 0.0f;
+                for (const std::string& it : c.items) widest = std::max(widest, width(it));
+                const float labelW = width(c.label);
+                // On the Mobile page (a wide window, 760) every choice fits whole; in the side panel the field is capped to the room left.
+                const float wide = okaypanels::ComboFieldWidth(widest, padX, frameH, 760.0f * scale, labelW, inner);
+                CHECK(wide >= widest + 2.0f * padX + frameH - 0.01f);
+                const float narrow = okaypanels::ComboFieldWidth(widest, padX, frameH, panel, labelW, inner);
+                CHECK(narrow + labelW + inner <= panel + 0.01f && narrow >= 0.0f);
+            }
+            // The tilt presets wrap onto rows that all stay inside the panel.
+            float x = 0.0f, right = 0.0f;
+            int rows = 1;
+            for (int i = 0; i < kTiltPresetCount; ++i) {
+                const float w = width(TiltPresetName((TiltPreset)i)) + 2.0f * padX;
+                if (i == 0 || !okaypanels::FitsOnLine(x, spacing, w, panel)) { if (i) ++rows; x = w; }
+                else x += spacing + w;
+                right = std::max(right, x);
+            }
+            CHECK(right <= panel + 0.5f && rows >= 2);
+        }
+        CHECK(okaypanels::ComboFieldWidth(100.0f, 8.0f, 20.0f, 1000.0f, 50.0f, 6.0f) == 136.0f);    // longest choice, padding, arrow
+        CHECK(okaypanels::ComboFieldWidth(100.0f, 8.0f, 20.0f, 150.0f, 50.0f, 6.0f) == 94.0f);      // the room left of the label
+        CHECK(okaypanels::ComboFieldWidth(100.0f, 8.0f, 20.0f, 40.0f, 50.0f, 6.0f) == 0.0f);        // never negative
+        CHECK(okaypanels::ImportComboWidth(20.0f, 12.0f, 34.0f, 900.0f, 40.0f, 8.0f) == 160.0f);   // the import panel keeps its 160 floor
+        CHECK(okaypanels::FitsOnLine(100.0f, 8.0f, 50.0f, 158.0f) && !okaypanels::FitsOnLine(100.0f, 8.0f, 51.0f, 158.0f));
     }
 
     TEST_MAIN_RESULT();

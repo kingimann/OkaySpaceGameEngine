@@ -508,6 +508,8 @@ StorageInfo QueryStorage(const std::string& label, const std::string& path) {
 // HardwareGpu.cpp
 void DetectGpus(Snapshot& s);
 
+namespace { PlatformProbe g_platformProbe = nullptr; }
+
 Snapshot Detect(const DetectOptions& opt) {
     Snapshot s;
     DecodeCpuid(ReadCpuid(), s.cpu);
@@ -519,8 +521,11 @@ Snapshot Detect(const DetectOptions& opt) {
     FillOs(s.os, s.cpu);
     for (const auto& f : opt.folders) s.storage.push_back(QueryStorage(f.first, f.second));
     if (opt.gpus) { DetectGpus(s); s.gpusDetected = true; }
+    if (PlatformProbe probe = g_platformProbe) probe(s);   // a phone's own facts (form, model, screen, notch, GPU class, power)
     return s;
 }
+
+void SetPlatformProbe(PlatformProbe probe) { g_platformProbe = probe; }
 
 namespace {
 struct CurrentHolder { bool ready = false; Snapshot snap; };
@@ -542,6 +547,11 @@ void SetCurrent(const Snapshot& s) {
 void NoteRenderer(const RendererInfo& r) {
     Current();
     Holder().snap.renderer = r;
+}
+
+void SetPower(const PowerInfo& p) {
+    Current();
+    Holder().snap.power = p;
 }
 
 bool Has(Isa i) { return Current().cpu.Has(i); }

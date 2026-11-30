@@ -10,7 +10,7 @@
 > (`engine/src/Platform/WebBackend.cpp`) and draws with the OpenGL painter on WebGL 2 (`-sMAX_WEBGL_VERSION=2`, no `-sUSE_SDL=2`):
 > see `docs/platform/sdl_removal_plan.md`, top section. `emscripten_set_main_loop` and `scripts/build-web.sh` are still used. The
 > **Mobile** section below (SDL2 Android / iOS templates, `engine/third_party`) no longer applies: there is no SDL2 and no
-> `engine/third_party`, and no Android or iOS backend exists (Linux and macOS are parked too, CLAUDE.md rule 14). The editor is no
+> `engine/third_party`; mobile now goes through the Mobile system (section below; Linux and macOS stay parked, CLAUDE.md rule 14). The editor is no
 > longer a Dear ImGui app (OkayUI). The rest is kept as history.
 
 The OkaySpace **player** (`player/`) is plain C++17 + SDL2 with a frame-callback
@@ -39,22 +39,29 @@ browser through SDL2; networking (UDP) does not.
 
 ## Mobile
 
-SDL2 officially supports Android and iOS, and the player is a standard SDL2
-`main()`, so it builds with the usual SDL mobile project setup.
+**Updated 2026-11-30.** The SDL2 templates that stood here are gone. Phones and tablets now go through one shared
+system, **Mobile** (feature map 37.10, `engine/include/okay/Platform/Mobile.hpp`), which the Android backend
+(`platform/android/`, Android SDK and NDK, CLAUDE.md rule 24e) and the iOS code (`platform/ios/`, not compiled or
+exported by us) plug into, and which the editor's device simulator stands in for:
 
-### Android
-1. Use the **SDL2 Android project template** (`SDL/android-project`).
-2. Add `player/main.cpp` and the engine sources (`engine/src/**`, include
-   `engine/include` and `engine/third_party`) to the `jni/src` build.
-3. Bundle `game.okayscene` and assets under `app/src/main/assets`; SDL maps that
-   to the base path, so the player's `SDL_GetBasePath()` lookups resolve.
-4. Build the APK with Gradle / Android Studio (NDK).
+- App lifecycle: `okay/Platform/Lifecycle.hpp` (shared with the Xbox app) and the platform events AppWillSuspend,
+  AppSuspended, AppWillResume, AppResumed, AppLowMemory, AppTerminating, SafeAreaChanged, OrientationChanged. The
+  player pauses time and sound on them, saves its settings on suspend and draws nothing in the background.
+- What the OS does when asked (vibrate, permissions, orientation lock, keep screen on, app settings, share):
+  `okay::mobile::Services`, installed by a platform with `SetServices`; the desktop answers through `DesktopServices`.
+- Facts: battery and pause in `okay::device::Status`, device model / memory / cores / GPU class / screen / notch / heat /
+  low power in `okay::hw` (filled by a platform's `hw::SetPlatformProbe`), the tier from `hw::PickProfile`.
+- Settings: `okay/Platform/MobileSettings.hpp`, `mobile_*` lines in project.okayproj and game.okayconfig, checked by
+  `okay::mobile::Validate`. Signing passwords are never stored: they come from the environment variables the settings name.
+- Packaged files: `Paths::AssetReader` (an APK's assets, an app bundle); `Paths::Platform::Android` and `IOS` folders.
 
-### iOS
-1. Use the **SDL2 Xcode iOS template**.
-2. Add `player/main.cpp` + the engine sources and headers to the target.
-3. Add `game.okayscene` and assets to the app bundle (Copy Bundle Resources).
-4. Build and run from Xcode.
+### Battery
+
+`okay/Platform/MobilePower.hpp` (`DecidePower`), run by the player once a frame on a phone or tablet only:
+start from the project's cap (30, 60 or uncapped) and the tier's quality; low power mode, or (when "lower quality on
+battery" is on) a known battery under the low level while not charging: cap 30 and one quality step down; hot
+(Serious): one step down and cap 30; Critical: Low and cap 30; no input for the idle time while nothing asks to keep
+drawing: one frame a second. The steps add up; quality never goes below Low; an unknown battery never counts as low.
 
 ### Touch input
 The player reads SDL finger events on desktop and in the web build and keeps

@@ -178,6 +178,17 @@ BOOL WINAPI WinHttpReadData(void* request, void*, DWORD, DWORD* read) {
     if (read) *read = 0;
     return NoAnswer(request);
 }
+// WinHttpAddRequestHeaders (round 7): headers for a request; kept nowhere, since sending fails anyway. A null or empty
+// header text is ERROR_INVALID_PARAMETER, as documented. WinHttpWriteData (a request body) needs a sent request.
+BOOL WINAPI WinHttpAddRequestHeaders(void* request, const char16_t* headers, DWORD length, DWORD) {
+    if (!InternetOf(request, InternetObject::Request)) return 0;
+    if (!headers || length == 0 || !*headers) { SetLastErrorValue(kErrorInvalidParameter); return 0; }
+    return 1;
+}
+BOOL WINAPI WinHttpWriteData(void* request, const void*, DWORD, DWORD* written) {
+    if (written) *written = 0;
+    return NoAnswer(request);
+}
 BOOL WINAPI WinHttpCloseHandle(void* h) {
     if (!HandleAs<InternetObject>(h)) { SetLastErrorValue(kErrorInvalidHandle); return 0; }
     CloseHandleImpl(h);
@@ -204,6 +215,7 @@ const Export kWinHttpExports[] = {
     X(WinHttpCrackUrl), X(WinHttpOpen), X(WinHttpConnect), X(WinHttpOpenRequest), X(WinHttpSendRequest),
     X(WinHttpReceiveResponse), X(WinHttpQueryHeaders), X(WinHttpQueryDataAvailable), X(WinHttpReadData),
     X(WinHttpCloseHandle), X(WinHttpSetOption), X(WinHttpQueryOption), X(WinHttpSetTimeouts),
+    X(WinHttpAddRequestHeaders), X(WinHttpWriteData),
 };
 #undef X
 const RegisterExports<sizeof(kWinHttpExports) / sizeof(kWinHttpExports[0])> gWinHttpExports(kWinHttpExports);

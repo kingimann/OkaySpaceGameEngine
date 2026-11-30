@@ -34,7 +34,7 @@ Escape hatches: **Get Property**, **Set Property**, **Call Method** (`Type.Metho
 
 ## Builtin parity
 
-Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1668 builtins are nodes.
+Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1688 builtins are nodes.
 
 | Builtin | Node |
 | --- | --- |
@@ -398,7 +398,25 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `destroy_self` | `Fn.destroy_self` |
 | `detach` | `Fn.detach` |
 | `device_acceleration` | `Fn.device_acceleration` |
+| `device_allow_orientations` | `Fn.device_allow_orientations` |
+| `device_allowed_orientations` | `Fn.device_allowed_orientations` |
+| `device_cancel_vibration` | `Fn.device_cancel_vibration` |
 | `device_gyro` | `Fn.device_gyro` |
+| `device_hide_keyboard` | `Fn.device_hide_keyboard` |
+| `device_keep_screen_on` | `Fn.device_keep_screen_on` |
+| `device_kind` | `Fn.device_kind` |
+| `device_lock_orientation` | `Fn.device_lock_orientation` |
+| `device_model` | `Fn.device_model` |
+| `device_open_app_settings` | `Fn.device_open_app_settings` |
+| `device_permission` | `Fn.device_permission` |
+| `device_permission_rationale` | `Fn.device_permission_rationale` |
+| `device_request_permission` | `Fn.device_request_permission` |
+| `device_share_text` | `Fn.device_share_text` |
+| `device_should_explain_permission` | `Fn.device_should_explain_permission` |
+| `device_show_keyboard` | `Fn.device_show_keyboard` |
+| `device_tier` | `Fn.device_tier` |
+| `device_vibrate` | `Fn.device_vibrate` |
+| `device_vibrate_pattern` | `Fn.device_vibrate_pattern` |
 | `device_volume` | `Fn.device_volume` |
 | `dialogue_active` | `Fn.dialogue_active` |
 | `die` | `Fn.die` |
@@ -716,6 +734,7 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `look_at` | `Fn.look_at` |
 | `look_at3` | `Fn.look_at3` |
 | `loot_roll` | `Fn.loot_roll` |
+| `low_power_mode` | `Fn.low_power_mode` |
 | `lower` | `Fn.lower` |
 | `mantle` | `Fn.mantle` |
 | `map` | `Fn.map` |
@@ -1449,6 +1468,7 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `tag` | `Fn.tag` |
 | `tag_of` | `Fn.tag_of` |
 | `tan` | `Fn.tan` |
+| `thermal_state` | `Fn.thermal_state` |
 | `tile_h` | `Fn.tile_h` |
 | `tile_resize` | `Fn.tile_resize` |
 | `tile_w` | `Fn.tile_w` |

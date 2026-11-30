@@ -855,6 +855,13 @@ inline std::vector<VsDef> VsBuiltinRegistry() {
         {"GetLanguage",       "Get Language",        CAT_DATA, false, {}, {}, {"Code"}, 0, nullptr},
         {"SetLanguage",       "Set Language",        CAT_ACTION, true, {""}, {"Code"}, {}, 1, "code (fr, de...)"},
         {"OnLanguageChanged", "On Language Changed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        // The device: the app's pause, low memory, buttons, permission answers, turns and the safe area (okay/Platform/Mobile.hpp).
+        {"OnApplicationPause", "On App Paused or Resumed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnLowMemory", "On Low Memory", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnDeviceButton", "On Device Button", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnPermissionResult", "On Permission Answered", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnOrientationChanged", "On Screen Turned", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnSafeAreaChanged", "On Safe Area Changed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
         // Math.
         {"Noise",           "Perlin Noise",     CAT_MATH, false, {}, {"X", "Y"}, {"Value"}, 0, nullptr},
         {"Snap",            "Snap To Step",     CAT_MATH, false, {}, {"Value", "Step"}, {"Out"}, 0, nullptr},
@@ -1103,6 +1110,8 @@ inline std::string VsEntryName(const std::string& type, const std::string& arg) 
     if (type == "OnNetRpc") return "OnNetRpc:" + tok(arg, "rpc");
     if (type == "OnNetworkEvent") return "OnNetworkEvent:" + tok(arg, "event");
     if (type == "OnVarChanged" || type == "OnSceneVarChanged" || type == "OnGlobalVarChanged") return type + ":" + tok(arg, "x");
+    if (type == "OnApplicationPause" || type == "OnLowMemory" || type == "OnDeviceButton" || type == "OnPermissionResult" ||
+        type == "OnOrientationChanged" || type == "OnSafeAreaChanged") return type;
     if (type == "OnLanguageChanged" || type == "OnInteract" || type == "OnDeath" || type == "OnHealthChanged" || type == "OnDamaged") return type;
     if (type == "OnButtonClicked") return "OnButtonClicked:" + tok(arg, "Button");
     if (type == "OnTagEnter" || type == "OnTagStay" || type == "OnTagExit" || type == "OnCollisionTag")
@@ -2804,6 +2813,19 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
             }
         }
         if (opened) out += "    }\n";
+    }
+    // The device's events as typed-language handlers (the engine calls them by these names, okay/Scene/SceneDeviceEvents.hpp).
+    {
+        static const char* const kDevice[][2] = {{"OnApplicationPause", "void OnApplicationPause(bool paused)"}, {"OnLowMemory", "void OnLowMemory()"},
+            {"OnDeviceButton", "void OnDeviceButton(string event_name)"}, {"OnPermissionResult", "void OnPermissionResult(string event_name)"},
+            {"OnOrientationChanged", "void OnOrientationChanged(string event_name)"}, {"OnSafeAreaChanged", "void OnSafeAreaChanged()"}};
+        for (const auto& d : kDevice) {
+            if (auto v = ofType(d[0]); !v.empty()) {
+                open(d[1]);
+                for (auto* n : v) chain(n->id, "        ");
+                out += "    }\n";
+            }
+        }
     }
     // A change of language: OnLanguageChanged(event_name), event_name = the new language's code.
     if (auto v = ofType("OnLanguageChanged"); !v.empty()) {

@@ -16,16 +16,16 @@ namespace js { class Runtime; }
 ///
 ///     export default class Player {
 ///         speed = 5;                        // fields are the Inspector settings
-///         Start() { console.log("hi " + this.gameObject.name); }
-///         Update(dt) { this.transform.Translate(0, 0, this.speed * dt); }
-///         OnTriggerEnter(other) { console.log(other.name); }
+///         onStart() { Okay.log("hi " + Okay.Objects.name()); }
+///         onUpdate(dt) { Okay.Transform.moveBy(new Vector3(0, 0, this.speed * dt)); }
+///         onOverlapBegin(other) { Okay.log(Okay.Objects.name(other)); }
 ///     }
 ///
-/// `export default { speed: 5, Update(dt) { ... } }` works the same, and a
-/// script without an export uses its global functions (`function Update(dt) {}`).
-/// The engine API is the same one Lua and the C#-style language get: the typed
-/// binding table (Script/EngineApi) first, then the generated binding layer
-/// (Scripting/ScriptBindings) for every other component and member.
+/// `export default { speed: 5, onUpdate(dt) { ... } }` works the same, and a
+/// script without an export uses its global functions (`function onUpdate(dt) {}`).
+/// The engine API is the OkayEngine script API (docs/scripting/okay_api.md): the
+/// object `Okay` with one object per area, bound from the shared table every
+/// language uses (okay/Scripting/OkayApi.hpp), spelled camelCase.
 class JavaScriptVM : public IScriptVM {
 public:
     static constexpr const char* kLanguage = "javascript";
@@ -45,6 +45,12 @@ public:
     /// script object's fields, top-level let / const and globals the new version also has with the same kind of value;
     /// arrays and plain objects are copied deeply. Registered as the carrier for "javascript".
     static void CarryState(JavaScriptVM& from, JavaScriptVM& to, HotReloadResult& result);
+    /// Run a function the script handed the engine (Okay.Timer.after(2, () => boom())), kept by its reference.
+    /// Internal: the timer the API made calls it.
+    void CallFunctionRef(int ref);
+    /// False with "line L, column C: 'X' is not part of the OkayEngine API; use 'Y'" when the source uses a name of the
+    /// other engine's API (FindRemovedApiUses, okay/Scripting/OkayApi.hpp).
+    static bool RemovedNamesOk(const std::string& source, std::string* error);
     int ErrorCount() const { return m_errorCount; }
     /// Change the per-callback budget (tests).
     void SetBudget(std::uint64_t instructions) { m_budget = instructions; }
@@ -53,12 +59,12 @@ public:
 
     /// The JavaScript words, library names and bound engine names (for the editor).
     static std::vector<std::string> CompletionNames();
-    /// What can follow `receiver.` ("Input", "this.transform", "Math"), for member autocomplete.
+    /// What can follow `receiver.` ("Okay", "Okay.Transform", "Math"), for member autocomplete.
     static std::vector<std::string> CompletionMembers(const std::string& receiver);
     /// A one-line description of a completion name for hover tooltips, or "".
     static std::string CompletionDoc(const std::string& name);
-    /// Warnings a syntax check can not see: an engine name that does not exist (Input.GetKeyy)
-    /// and a handler that is never called (Updte).
+    /// Warnings a syntax check can not see: an API name that does not exist (Okay.Transform.movBy)
+    /// and a hook that is never called (onUpdte).
     static std::vector<ScriptDiagnostic> Lint(const std::string& source);
     /// One Inspector setting: a field of the exported class or object (or a top-level variable)
     /// holding a number, string, boolean or Vector3.
@@ -81,7 +87,6 @@ private:
     std::size_t m_memoryLimit = 256u << 20;
     bool m_quiet = false;
     bool Run(const std::string& handler, const std::vector<vs::VsValue>& args, vs::VsValue* ret, std::string* error);
-    void BindObjects(js::Runtime& rt, ScriptHost* host);
 };
 
 } // namespace okay

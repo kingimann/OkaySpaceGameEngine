@@ -18,7 +18,7 @@ other Lua implementation was used, ported or followed (CLAUDE.md rule 19a). Per 
 | `engine/src/Lua/LuaLibString.cpp` | manual 6.4, 6.4.1 (string functions and patterns) and 6.4.2 (pack format strings); our own backtracking matcher and format reader |
 | `engine/src/Lua/LuaLibTable.cpp` | manual 6.6 (table functions); our own quicksort |
 | `engine/src/Lua/LuaLibUtf8.cpp` | manual 6.5 (UTF-8 support) and the UTF-8 encoding rules |
-| `engine/src/Lua/LuaScriptVM.cpp` | the engine's `IScriptVM` interface, the typed-language binding table (`engine/src/Script/EngineApi.cpp`) and the generated binding layer (`okay/Scripting/ScriptBindings.hpp`) |
+| `engine/src/Lua/LuaScriptVM.cpp` | the engine's `IScriptVM` interface and the OkayEngine script API (`docs/scripting/okay_api.md`, `okay/Scripting/OkayApi.hpp`, the shared table `ScriptApis()`); the debugger interface (`okay/Scripting/ScriptDebug.hpp`) and hot reload (`okay/Scripting/ScriptHotReload.hpp`) |
 
 Why bytecode and not a tree-walker: coroutines must not use operating system threads (rule 21a). With an explicit frame
 stack a yield saves the frames and returns; resuming continues the same loop. The instruction counter for the run budget
@@ -84,34 +84,74 @@ slots, 200 syntax levels, strings up to 1 GB. Pattern matching and big string bu
   are copied deeply (cycles kept), vectors and object references cross, functions and coroutines do not (the new code
   brings its own). Tests: `lua_js_debug`.
 
-## Scripts on objects
+## Scripts on objects: the OkayEngine API
 
-A script returns a table. Fields holding a number, string, boolean or Vector3 are Inspector settings; functions named
-like the lifecycle run by name with the table as `self`: `Awake`, `OnEnable`, `Start`, `Update(dt)`, `LateUpdate`,
-`FixedUpdate(dt)`, `OnDisable`, `OnDestroy`, and engine events in either spelling (`on_trigger_enter` or
-`OnTriggerEnter(other)`; `other` is the other GameObject). A script that returns nothing uses its global functions
-(old scenes: `function update(dt)`), with lowercase names allowed.
+Lua scripts use the OkayEngine script API (`docs/scripting/okay_api.md`), the same one every language of the engine
+uses, spelled snake_case. Nothing of another engine's API is left: no `GameObject`, `Transform`, `Input.GetKey`,
+`Time.deltaTime`, `Debug.Log`, `GetComponent`, `Start` / `Update`.
 
-Engine access comes from two existing binding tables, never a Lua copy: the typed table `Script/EngineApi` first,
-then the generated binding layer `Scripting/ScriptBindings` (the one OkayScript uses, `docs/scripting/script_bindings.md`)
-for every component and member the typed table does not list. The generator's file, network, platform and clipboard
-rules (`docs/scripting/script_bindings.md`, "Side effects scripts cannot reach") hold on both: a typed-table type or
-method they deny is not reachable from Lua either (`scriptbind::IsDeniedClass` / `IsDeniedMethod`).
-- `self.gameObject`, `self.transform` (also globals `gameObject`, `transform`), `GetComponent("Rigidbody")`,
-  `obj:GetComponent(...)`, `Destroy(obj)`.
-- Instance members: `obj.prop`, `obj.prop = v`, `obj:Method(args)` (overloads chosen by argument count and types).
-- Static types are global tables: `Input.GetKey("space")`, `Time.deltaTime`, `Debug.Log(x)`, `GameObject.Find("A")`,
-  `Vector3.up`, `Vector3.Distance(a, b)`.
-- `Vector3.new(x, y, z)` or `Vector3(x, y, z)`; `v.x`, `v.magnitude`, `v.normalized`, `+ - * /`, unary `-`, `==`,
-  `tostring`, `..`.
-- Any other component: `local l = GetComponent("Light")` gives a component handle (`l.intensity = 2`, `l.type = "Spot"`,
-  `l:FlickerFactor()`, `l.gameObject`); a typed-table component reaches the generated methods too
-  (`GetComponent("Rigidbody"):InvMass()`). Values cross as the layer's `vs::VsValue`: numbers, booleans, strings,
-  Vector3, objects, handles, and colours as `{r, g, b, a}` tables. A handle is looked up again on every use, so a
-  removed component raises "... is null ...".
-- Engine objects are userdata holding an object id: a destroyed object raises "This object was destroyed", never
-  touches freed memory. A property read returns a copy of a Vector3, so `transform.position.x = 1` changes the copy;
-  assign the whole vector back.
+```lua
+local Player = { speed = 5 }          -- fields are the Inspector settings
 
-Each script object has its own interpreter (`LuaScriptVM` owns one `okay::lua::State`); share data through engine
-objects or `ScriptHost::globals`.
+function Player:on_start()
+    Okay.log("ready: " .. Okay.Objects.name())
+end
+
+function Player:on_update(dt)
+    if Okay.Input.key_held("d") then
+        Okay.Transform.move_by(Vector3(self.speed * dt, 0, 0))
+    end
+end
+
+function Player:on_overlap_begin(other)
+    Okay.Events.send("picked_up", 1, other)      -- runs picked_up(1) on other's scripts, any language
+end
+
+return Player
+```
+
+- **Hooks**: a function of the returned table (or a global function, for a script that returns nothing) named like an
+  API hook: `on_create`, `on_start`, `on_update(dt)`, `on_step(dt)`, `on_after_update(dt)`, `on_switch_on`,
+  `on_switch_off`, `on_remove`, `on_hit_begin(other)` / `on_hit_continue` / `on_hit_end`, `on_overlap_begin(other)`
+  / `on_overlap_continue` / `on_overlap_end`, the pointer hooks, `on_click`, `on_animation_mark`. The engine's event
+  names map to them through `OkayApiHooks()`. Any other function is public: `Okay.Events.send`, `Okay.Scripts.call`,
+  timers and listeners from any language reach it by its name.
+- **The engine**: the table `Okay` with one table per area (`Okay.Time`, `Okay.Objects`, `Okay.Transform`,
+  `Okay.Physics`, `Okay.Input`, `Okay.Audio`, `Okay.Animation`, `Okay.UI`, `Okay.Camera`, `Okay.Net`, `Okay.Timer`,
+  `Okay.Events`, `Okay.Store`, `Okay.Scripts`, `Okay.Scenes`, `Okay.Save`, `Okay.Inventory`, `Okay.Math`) and
+  `Okay.log` / `Okay.warn` / `Okay.error`. Each function is an entry of the shared table (`ScriptApis()`, generated from
+  `scripts/okay_api.json`); Lua only converts its values (`CallScriptApiChecked`), so the engine work is written once
+  in C++. The object a call acts on is the last argument and may be left out (then it is the script's own object);
+  it may be an object reference or an object's name. A call the target can't do (no body for `Okay.Physics.push`)
+  writes one warning per line of the script to the Console and gives the empty answer (0, false, "", a zero vector).
+  The API tables are read-only; a misspelled name is an error that names the nearest real one
+  ("'Okay.Transform.move_bye' is not part of the OkayEngine API; did you mean 'Okay.Transform.move_by'?").
+- **Function values**: `Okay.Timer.after(2, function() ... end)` and `Okay.Timer.every` also take a Lua function; it
+  runs on the scene's scheduler like a handler name does, and is dropped when the object goes or the script is hot
+  swapped.
+- **Values**: numbers, booleans, strings; `Vector3(x, y, z)` (or `Vector3.new`) with `x`, `y`, `z`, `+ - * /`, unary
+  `-`, `==`, `tostring`, `..` and the methods `v:length()`, `v:length_squared()`, `v:normalized()`, `v:copy()`,
+  `v:dot(w)`, `v:cross(w)`, `v:distance(w)`, `v:lerp(w, t)`; objects are references (userdata holding the object
+  id, compared with `==`, `tostring` gives "object 'Name'"): what an object is, is asked through the areas
+  (`Okay.Objects.name(obj)`, `Okay.Transform.position(obj)`); a removed object is never freed memory. Lists are
+  sequences (`{a, b, c}`), colours `{r = , g = , b = , a = }`.
+- **Names of the other engine's API** are refused when a script is loaded or checked, with the line, the column and the
+  replacement ("line 4, column 5: 'Debug.Log' is not part of the OkayEngine API; use 'Okay.log'"): one list for every
+  language (`FindRemovedApiUses`, the `removed` part of `scripts/okay_api.json`), also hooks defined with an old name
+  (`function M:Update`).
+- **Talking across languages**: `Okay.Events.send` / `send_all` / `listen` / `announce`, `Okay.Store`,
+  `Okay.Scripts.call` / `get` / `set` all go through the engine, so a Lua script and a JavaScript, C#, OkayScript or
+  visual script on another object send and receive messages, share values and call each other's public functions.
+  Tests: `lua_script` and `js_script` run the same game scripts in both languages and check the engine state after
+  Play frames (`tests/okay_api_script_cases.hpp`), including a Lua script and a JavaScript script talking both ways.
+
+Each script object has its own interpreter (`LuaScriptVM` owns one `okay::lua::State`); share data through the API.
+
+## Editor
+
+The Script Editor gets the Lua words, the API names (`Okay.Transform.move_by` ...) and hooks for completion
+(`LuaScriptVM::CompletionNames`, `CompletionMembers` after `Okay.` and `Okay.<Area>.`), hover text with the signature
+and the description (`CompletionDoc`), warnings for API names that do not exist and hooks that are misspelled
+(`Lint`), errors for the other engine's names (`ValidateAll`), Format Document by blocks (`Format`), the Inspector's
+settings from the returned table (`Settings`), and the New Script templates for Lua (behaviour, empty, trigger zone,
+mover, timer).

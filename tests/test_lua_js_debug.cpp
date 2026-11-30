@@ -82,7 +82,7 @@ const char* kLuaProgram =
     "    local doubled = n * 2\n"                           // 3
     "    return doubled + 1\n"                              // 4
     "end\n"                                                 // 5
-    "function Thing:Update(dt)\n"                           // 6
+    "function Thing:on_update(dt)\n"                           // 6
     "    local step = 3\n"                                  // 7
     "    local got = helper(step)\n"                        // 8
     "    self.count = self.count + got\n"                   // 9
@@ -95,7 +95,7 @@ const char* kJsProgram =
     "        const doubled = n * 2;\n"                          // 3
     "        return doubled + 1;\n"                             // 4
     "    }\n"                                                   // 5
-    "    Update(dt) {\n"                                        // 6
+    "    onUpdate(dt) {\n"                                        // 6
     "        const step = 3;\n"                                 // 7
     "        const got = this.helper(step);\n"                  // 8
     "        this.count = this.count + got;\n"                  // 9
@@ -103,6 +103,7 @@ const char* kJsProgram =
     "}\n";                                                      // 11
 
 void Breakpoints(const std::string& lang, const char* program) {
+    const std::string upd = lang == "lua" ? "on_update" : "onUpdate";
     Reset();
     World w(lang, program);
     CHECK(w.loaded);
@@ -127,7 +128,7 @@ void Breakpoints(const std::string& lang, const char* program) {
         const scriptdbg::Variable* step = Find(e.locals, "step");
         CHECK(got && got->value == "7");
         CHECK(step && step->value == "3");
-        CHECK(!e.frames.empty() && e.frames[0].function == "Update" && e.frames[0].line == 9);
+        CHECK(!e.frames.empty() && e.frames[0].function == upd && e.frames[0].line == 9);
     }
     CHECK(rec.evals.size() == 2 && rec.evals[0] == "30");
     CHECK(w.Get("count").AsFloat() == 14.0f);   // the stops did not change what ran
@@ -152,7 +153,7 @@ void Breakpoints(const std::string& lang, const char* program) {
         CHECK(rec.stops[1].frames.size() >= 2 && rec.stops[1].frames[0].function == "helper");
         const scriptdbg::Variable* nv = Find(rec.stops[1].locals, "n");
         CHECK(nv && nv->value == "3");
-        CHECK(rec.stops[2].frames.size() >= 1 && rec.stops[2].frames[0].function == "Update");
+        CHECK(rec.stops[2].frames.size() >= 1 && rec.stops[2].frames[0].function == upd);
         CHECK(rec.stops[2].line == 8 || rec.stops[2].line == 9);
     }
 
@@ -169,7 +170,7 @@ void Breakpoints(const std::string& lang, const char* program) {
     w.Frames(1);
     CHECK(rec.stops.size() >= 3);
     bool allInUpdate = true;
-    for (const auto& s : rec.stops) if (s.frames.empty() || s.frames[0].function != "Update") allInUpdate = false;
+    for (const auto& s : rec.stops) if (s.frames.empty() || s.frames[0].function != upd) allInUpdate = false;
     CHECK(allInUpdate);
     if (rec.stops.size() >= 3) {
         CHECK(rec.stops[0].line == 7);
@@ -226,7 +227,7 @@ void LuaErrorsCarryStack() {
     World w("lua", "local T = {}\n"
                    "local function inner(t) return t.missing.x end\n"
                    "local function outer() return inner({}) end\n"
-                   "function T:Update() outer() end\n"
+                   "function T:on_update() outer() end\n"
                    "return T\n");
     w.Frames(1);
     auto* vm = dynamic_cast<LuaScriptVM*>(w.sc->VM());
@@ -237,7 +238,7 @@ void LuaErrorsCarryStack() {
     CHECK(tb.find("stack traceback:") == 0);
     CHECK(tb.find("in function 'inner'") != std::string::npos);
     CHECK(tb.find("in function 'outer'") != std::string::npos);
-    CHECK(tb.find("in function 'Update'") != std::string::npos);
+    CHECK(tb.find("in function 'on_update'") != std::string::npos);
     bool logged = false;
     for (const auto& e : g_errs) if (e.find("stack traceback:") != std::string::npos && e.find(w.sc->DebugFile()) != std::string::npos) logged = true;
     CHECK(logged);   // the Console line names the file and shows the stack
@@ -246,7 +247,7 @@ void LuaErrorsCarryStack() {
     ScriptDebugger& d = ScriptDebugger::Get();
     int stops = 0;
     d.onStop = [&](const StopEvent&) { ++stops; };
-    World w2("lua", "local T = {}\nfunction T:Update() ok = pcall(function() error('x') end) end\nreturn T\n");
+    World w2("lua", "local T = {}\nfunction T:on_update() ok = pcall(function() error('x') end) end\nreturn T\n");
     w2.Frames(1);
     CHECK(stops == 0);
     CHECK(!w2.Get("ok").AsBool());
@@ -293,7 +294,7 @@ int main() {
               "    local secret = 42\n"
               "    return x.y.z\n"
               "end\n"
-              "function T:Update() fail({}) end\n"
+              "function T:on_update() fail({}) end\n"
               "return T\n",
               4);
     ErrorStop("javascript",
@@ -301,22 +302,22 @@ int main() {
               "    const secret = 42;\n"
               "    throw new Error('boom ' + x);\n"
               "}\n"
-              "function Update(dt) { fail(1); }\n",
+              "function onUpdate(dt) { fail(1); }\n",
               3);
     LuaErrorsCarryStack();
 
     HotReload("lua",
               "local T = { hits = 0, mode = 1, bag = {'a', 'b', 'c'} }\n"
-              "function T:Update() self.hits = self.hits + 1 end\n"
+              "function T:on_update() self.hits = self.hits + 1 end\n"
               "return T\n",
               "local T = { hits = 0, mode = 'new', bag = {}, extra = true, bagSize = 0 }\n"
-              "function T:Update() self.hits = self.hits + 10; self.bag[#self.bag + 1] = 'd'; self.bagSize = #self.bag end\n"
+              "function T:on_update() self.hits = self.hits + 10; self.bag[#self.bag + 1] = 'd'; self.bagSize = #self.bag end\n"
               "return T\n");
     HotReload("javascript",
               "export default class T { hits = 0; mode = 1; bag = ['a', 'b', 'c'];\n"
-              "  Update() { this.hits += 1; } }\n",
+              "  onUpdate() { this.hits += 1; } }\n",
               "export default class T { hits = 0; mode = 'new'; bag = []; extra = true; bagSize = 0;\n"
-              "  Update() { this.hits += 10; this.bag.push('d'); this.bagSize = this.bag.length; } }\n");
+              "  onUpdate() { this.hits += 10; this.bag.push('d'); this.bagSize = this.bag.length; } }\n");
 
     Reset();
     TEST_MAIN_RESULT();

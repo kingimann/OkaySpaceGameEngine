@@ -2,7 +2,7 @@
 
 # Code index: okayui
 
-Back to the [code index](../code_index.md). 12 headers, 689 names.
+Back to the [code index](../code_index.md). 13 headers, 698 names.
 
 ## `okayui/include/okay/UI/OkayUI.hpp`
 
@@ -203,7 +203,7 @@ Back to the [code index](../code_index.md). 12 headers, 689 names.
 - `ListItem` function, line 931: A list row: avatar, title, dim subtitle, optional right-aligned text. True when clicked.
 - `KeyValue` function, line 933: A dim label on the left and its value on the right (stats, settings summaries).
 - `Spinner` function, line 935: A spinning "busy" ring. size 0 = one row tall.
-- `Toast` function, line 938: Show a toast in the bottom-right corner (kind: 0 info, 1 success, 2 error).
+- `Toast` function, line 938: Show a toast in the bottom-right corner (kind: 0 info, 1 success, 2 error, 3 a controller connected or left: a small
 - `PushTextScale` function, line 940: Scale the text of the following widgets (1 = normal) until PopTextScale().
 - `PopTextScale` function, line 941
 - `DragSource` function, line 949: ---- Drag and drop -------------------------------------------------------------
@@ -637,6 +637,18 @@ Back to the [code index](../code_index.md). 12 headers, 689 names.
 - `DockBuilderApplyNext` function, line 92: Called by DockBegin and DockReset (OkayUIDock.cpp); not for hosts.
 - `DockBuilderDropNext` function, line 93
 - `DockBuilderReset` function, line 94
+
+## `okayui/include/okay/UI/OkayUIGamepadNav.hpp`
+
+- `GamepadNavHeld` struct, line 23: Which navigation inputs are held this frame (any controller; the host decides which buttons count).
+- `GamepadNav` struct, line 29: This frame's presses (edges, and repeats for the four directions).
+- `GamepadNavRepeat` class, line 37: Edges and key-repeat from held states: a direction fires when pressed, again after 'firstDelay' seconds held, then
+- `SetGamepadNavEnabled` function, line 62: Turn gamepad navigation on or off for the current context (off by default).
+- `GamepadNavEnabled` function, line 63
+- `SubmitGamepadNav` function, line 66: This frame's presses, used by the next BeginFrame (ignored while navigation is off). A later call in the same frame
+- `GamepadBackPressed` function, line 68: In the frame after a submission with 'back': true (the host goes back a page).
+- `GamepadTabStep` function, line 71: -1 / +1 when prevTab / nextTab was pressed this frame and no tab bar has used it yet (0 otherwise). Reading it with
+- `GamepadNavFocusId` function, line 73: The control the controller (or the keyboard) has focused, 0 for none. For tests and hosts.
 
 ## `okayui/include/okay/UI/OkayUIInternals.hpp`
 

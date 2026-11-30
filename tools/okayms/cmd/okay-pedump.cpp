@@ -3,11 +3,14 @@
 // import directory and lookup tables, the export directory, the TLS directory and the x64 exception table). Our own
 // code: OkayLink's compatibility tests use it beside link.exe. Round 2 adds the resource directory ("The .rsrc Section"):
 // one line per resource with its type, name, language, size and a checksum of its bytes (FNV-1a, 32 bits) (docs/platform/okaylink.md, "Compatibility tests").
+// Round 3 adds the delay-load imports ("Delay-Load Import Tables": data directory 13, one 32-byte entry per DLL with the
+// RVAs of its name and of its name table), one line "delay-import dll!name" each.
 //   okay-pedump image.exe              every fact, one per line
 //   okay-pedump --compare ref.exe our.exe
 //        compares the facts two linkers must agree on; prints what differs; exit 0 when they agree, 1 when not.
 //        Extra imports in the second image are listed as notes, not failures (link.exe drops the imports of code
-//        that /OPT:REF removed; OkayLink keeps a little more).
+//        that /OPT:REF removed; OkayLink keeps a little more). So are extra delay imports (GNU ld leaves data directory 13
+//        empty even for a program that delay-loads through dlltool's delay-import library).
 
 #include "okayms/file_io.hpp"
 #include "okayms/link_rsrc.hpp"
@@ -31,6 +34,7 @@ struct Facts {
     std::vector<std::string> sections;  // "name rwx"
     std::set<std::string> imports;      // "dll!name" with the DLL name in lower case, or "dll!#ordinal"
     std::set<std::string> exports;      // names, or "#ordinal" for one with no name
+    std::set<std::string> delay_imports;  // "dll!name" (round 3), as imports
     bool tls = false;
     size_t tls_callbacks = 0;
     size_t exceptions = 0;
@@ -140,6 +144,24 @@ Facts read_facts(const std::string& path) {
             }
         }
     }
+    dir(13, &rva, &size);  // delay-load imports: {attributes, name, module handle, address table, name table, ...}
+    if (rva != 0) {
+        for (uint32_t d = 0; d < 4096; ++d) {
+            const size_t at = img.off(rva + d * 32u);
+            if (at == SIZE_MAX || !img.in(at, 32)) break;
+            const uint32_t name = img.u32(at + 4), names = img.u32(at + 16);
+            if (name == 0 && names == 0) break;
+            const std::string dll = okayms::lower_ascii(img.str(name));
+            for (uint32_t k = 0; k < 65536; ++k) {
+                const size_t e = img.off(names + k * 8u);
+                if (e == SIZE_MAX) break;
+                const uint64_t entry = img.u64(e);
+                if (entry == 0) break;
+                if ((entry >> 63) != 0) f.delay_imports.insert(dll + "!#" + std::to_string(entry & 0xFFFF));
+                else f.delay_imports.insert(dll + "!" + img.str(static_cast<uint32_t>(entry) + 2));
+            }
+        }
+    }
     dir(0, &rva, &size);  // exports
     if (rva != 0) {
         const size_t at = img.off(rva);
@@ -216,6 +238,7 @@ void print(const Facts& f) {
     std::printf("kind %s\nmachine %04x\nsubsystem %u\nentry %s\n", f.kind.c_str(), f.machine, f.subsystem, f.entry ? "yes" : "no");
     for (const std::string& s : f.sections) std::printf("section %s\n", s.c_str());
     for (const std::string& s : f.imports) std::printf("import %s\n", s.c_str());
+    for (const std::string& s : f.delay_imports) std::printf("delay-import %s\n", s.c_str());
     for (const std::string& s : f.exports) std::printf("export %s\n", s.c_str());
     std::printf("tls %s callbacks %zu\n", f.tls ? "yes" : "no", f.tls_callbacks);
     std::printf("exceptions %zu %s\n", f.exceptions, f.exceptions_sorted ? "sorted" : "NOT-SORTED");
@@ -265,6 +288,10 @@ int main(int argc, char** argv) {
             if (b.imports.count(i) == 0) same("import", i, "(missing)");
         for (const std::string& i : b.imports)
             if (a.imports.count(i) == 0) std::printf("note: extra import %s\n", i.c_str());
+        for (const std::string& i : a.delay_imports)
+            if (b.delay_imports.count(i) == 0) same("delay-import", i, "(missing)");
+        for (const std::string& i : b.delay_imports)
+            if (a.delay_imports.count(i) == 0) std::printf("note: extra delay-import %s\n", i.c_str());
         for (const std::string& r : a.resources)
             if (b.resources.count(r) == 0) same("resource", r, "(missing or different)");
         for (const std::string& r : b.resources)

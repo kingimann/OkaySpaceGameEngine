@@ -20,3 +20,11 @@
 #define LLONG_MIN (-9223372036854775807LL - 1)
 #define LLONG_MAX 9223372036854775807LL
 #define ULLONG_MAX 18446744073709551615ull
+// POSIX <limits.h> pathname values on Linux (limits.h(0p); the kernel's maximum path, with its
+// terminating null, and file name length).
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+#ifndef NAME_MAX
+#define NAME_MAX 255
+#endif

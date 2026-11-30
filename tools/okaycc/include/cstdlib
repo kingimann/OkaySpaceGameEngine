@@ -21,6 +21,7 @@ double strtod(const char *s, char **end);
 float strtof(const char *s, char **end);
 double atof(const char *s);
 char *getenv(const char *name);
+char *realpath(const char *path, char *resolved);  // POSIX (lib/sys.c)
 int rand(void);
 void srand(unsigned int seed);
 }
@@ -43,6 +44,7 @@ double strtod(const char *s, char **end);
 float strtof(const char *s, char **end);
 double atof(const char *s);
 char *getenv(const char *name);
+char *realpath(const char *path, char *resolved);  // POSIX (lib/sys.c)
 int rand(void);
 void srand(unsigned int seed);
 }

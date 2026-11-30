@@ -105,6 +105,7 @@ public:
         flushOutDefs(tu);
         emitGlobalObjects(tu);
         if (eh_) emitEhBuiltins(tu);
+        emitAsmBuiltins(tu);
         tu.lambdas = std::move(lambdas_);
         tu.usingNs = usingNs_;
         tu.usingDecl = usingDecl_;
@@ -8449,9 +8450,167 @@ private:
         return blk;
     }
 
+    // GNU inline assembly ([dcl.asm] leaves its meaning to the implementation): only the two forms
+    // engine/src/Platform/Hardware.cpp uses, CPUID and XGETBV (Intel SDM vol. 2A "CPUID", vol. 2C
+    // "XGETBV"; AMD APM vol. 3), with the register constraints a, b, c, d and a digit naming an
+    // output's register. The statement becomes a call of __okay_cpuid(eax, ecx, out) or
+    // __okay_xgetbv(ecx, out), which the code generators expand in place (elf.cpp asmCode), filling
+    // out[0..3] with eax, ebx, ecx, edx; then each output is assigned from its register's slot.
+    // Anything else is refused with a message.
+    bool asmCpuid_ = false, asmXgetbv_ = false;
+    int asmTemps_ = 0;
+    std::unique_ptr<Stmt> parseAsmStmt() {
+        Pos p = here();
+        advance();
+        if (isKw("__volatile__") || isKw("volatile") || isKw("__volatile")) advance();
+        expectP("(", "(");
+        std::string text;
+        while (!atEnd() && cur().kind == Tok::StringLit) {
+            text += cur().decoded;
+            advance();
+        }
+        std::string insn;
+        for (char ch : text)
+            if (!std::isspace(static_cast<unsigned char>(ch))) insn += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        const bool cpuid = insn == "cpuid";
+        const bool xgetbv = insn == "xgetbv" || insn == ".byte0x0f,0x01,0xd0";  // XGETBV is 0F 01 D0
+        struct Operand {
+            int reg = -1;  // 0 eax, 1 ebx, 2 ecx, 3 edx
+            std::unique_ptr<Expr> e;
+        };
+        std::vector<Operand> outs, ins;
+        auto regOf = [&](const std::string& c, bool output) -> int {
+            std::string k = c;
+            if (output) {
+                if (k.empty() || k[0] != '=') return -1;
+                k = k.substr(1);
+            }
+            if (k == "a") return 0;
+            if (k == "b") return 1;
+            if (k == "c") return 2;
+            if (k == "d") return 3;
+            if (!output && k.size() == 1 && k[0] >= '0' && k[0] <= '9') {
+                const std::size_t n = static_cast<std::size_t>(k[0] - '0');
+                return n < outs.size() ? outs[n].reg : -1;
+            }
+            return -1;
+        };
+        bool ok = cpuid || xgetbv;
+        for (int part = 0; part < 3 && eatP(":"); ++part) {
+            while (!atEnd() && cur().kind == Tok::StringLit) {
+                std::string c = cur().decoded;
+                advance();
+                if (part == 2) {  // clobbers
+                    if (!eatP(",")) break;
+                    continue;
+                }
+                Operand o;
+                o.reg = regOf(c, part == 0);
+                if (o.reg < 0) ok = false;
+                expectP("(", "(");
+                o.e = parseExpr();
+                expectP(")", ")");
+                (part == 0 ? outs : ins).push_back(std::move(o));
+                if (!eatP(",")) break;
+            }
+        }
+        expectP(")", ")");
+        expectP(";", ";");
+        auto block = sBlock(p);
+        if (!ok) {
+            err("inline assembly other than cpuid and xgetbv with the registers a, b, c and d is not supported");
+            return block;
+        }
+        std::unique_ptr<Expr> eax, ecx;
+        for (Operand& o : ins) {
+            if (o.reg == 0) eax = std::move(o.e);
+            else if (o.reg == 2) ecx = std::move(o.e);
+        }
+        auto u32 = [&]() {
+            auto t = ty(Type::Kind::Int);
+            t->unsign = true;
+            return t;
+        };
+        auto zero = [&]() {
+            auto z = std::make_unique<Expr>();
+            z->kind = Expr::Kind::Int;
+            z->line = p.line;
+            z->col = p.col;
+            z->file = p.file;
+            return z;
+        };
+        const std::string tmp = "__okay_asm" + std::to_string(asmTemps_++);
+        auto d = std::make_unique<Decl>();
+        d->name = tmp;
+        d->line = p.line;
+        d->col = p.col;
+        d->file = p.file;
+        d->type = ty(Type::Kind::Array);
+        d->type->inner = u32();
+        d->type->bound = zero();
+        d->type->bound->ival = 4;
+        block->stmts.push_back(declStmt(std::move(d)));
+        std::vector<std::unique_ptr<Expr>> args;
+        if (cpuid) args.push_back(eCastTo(u32(), eax ? std::move(eax) : zero(), p));
+        args.push_back(eCastTo(u32(), ecx ? std::move(ecx) : zero(), p));
+        args.push_back(eName(tmp, p));
+        if (cpuid) asmCpuid_ = true;
+        else asmXgetbv_ = true;
+        block->stmts.push_back(sExpr(eCall(eName(cpuid ? "__okay_cpuid" : "__okay_xgetbv", p), std::move(args), p), p));
+        for (Operand& o : outs) {
+            auto idx = std::make_unique<Expr>();
+            idx->kind = Expr::Kind::Index;
+            idx->line = p.line;
+            idx->col = p.col;
+            idx->file = p.file;
+            idx->kids.push_back(eName(tmp, p));
+            auto k = zero();
+            k->ival = static_cast<std::uint64_t>(o.reg);
+            idx->kids.push_back(std::move(k));
+            block->stmts.push_back(sExpr(eAssign(std::move(o.e), std::move(idx), p), p));
+        }
+        return block;
+    }
+    // Prototypes of the instructions inline assembly became (parseAsmStmt).
+    void emitAsmBuiltins(Tu& tu) {
+        Pos p{1, 1, toks_.empty() ? FileName() : toks_[0].file};
+        auto add = [&](const char* name, int words) {
+            std::vector<Param> params;
+            for (int k = 0; k < words; ++k) {
+                Param prm;
+                prm.type = ty(Type::Kind::Int);
+                prm.type->unsign = true;
+                params.push_back(std::move(prm));
+            }
+            Param out;
+            out.type = ty(Type::Kind::Pointer);
+            out.type->inner = ty(Type::Kind::Int);
+            out.type->inner->unsign = true;
+            params.push_back(std::move(out));
+            auto fn = fnTypeOf(params);
+            fn->inner = ty(Type::Kind::Void);
+            auto d = std::make_unique<Decl>();
+            d->name = name;
+            d->line = p.line;
+            d->col = p.col;
+            d->file = p.file;
+            d->type = std::move(fn);
+            d->function = true;
+            tu.decls.push_back(std::move(d));
+        };
+        if (asmCpuid_) add("__okay_cpuid", 2);
+        if (asmXgetbv_) add("__okay_xgetbv", 1);
+    }
+
     std::unique_ptr<Stmt> parseStmt() {
         Guard nest(*this);
         if (!nest) return std::make_unique<Stmt>();
+        if ((isKw("__asm__") || isKw("asm") || isKw("__asm")) &&
+            (nextIs("(") || (i_ + 2 < toks_.size() && (isKwTok(toks_[i_ + 1], "__volatile__") ||
+                                                        isKwTok(toks_[i_ + 1], "volatile") ||
+                                                        isKwTok(toks_[i_ + 1], "__volatile")) &&
+                             isP(toks_[i_ + 2], "("))))
+            return parseAsmStmt();
         if (!atEnd() && cur().kind == Tok::Ident && i_ + 1 < toks_.size() && toks_[i_ + 1].kind == Tok::Punct &&
             toks_[i_ + 1].text == ":") {
             auto s = std::make_unique<Stmt>();

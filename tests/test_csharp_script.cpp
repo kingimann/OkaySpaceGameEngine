@@ -790,7 +790,7 @@ static void Hooks() {
     CHECK_NEAR(w.F("afters"), 30.0f, 1e-6f);
     CHECK(w.F("steps") >= 20.0f && w.F("stepDt") > 0.0f);
     GameObject* coin = w.scene.CreateGameObject("Coin");
-    w.sc->FireWithObject("on_trigger_enter", coin);
+    w.sc->VM()->CallEventWith("on_trigger_enter", vs::VsValue::Object(coin->InstanceId()));   // what the physics step sends
     w.sc->OnDisable();   // the engine switching the object off
     CHECK(w.S("order") == "create on start overlap:Coin off ");
     CHECK(ErrorAt(Cs("void OnUpdate(int dt) { }"), "OnUpdate() gets the seconds as a float", 6, 19));
@@ -840,7 +840,7 @@ static void Example() {
     CHECK(LogHas("Pulser step 0: small (1.0), 1 times so far"));
     CHECK(LogHas("Pulser step 1: middle (1.5)"));
     CHECK(LogHas("Pulser step 2: big (2.0)"));
-    CHECK_NEAR(pulser->transform->Scale().x, 2.0f, 1e-4f);
+    CHECK_NEAR(pulser->transform->LossyScale().x, 2.0f, 1e-4f);
     for (auto& e : g_errs) std::printf("    %s\n", e.c_str());
     CHECK(g_errs.empty());
     const std::string text = SceneSerializer::Serialize(s);   // a scene with C# scripts saves and loads again

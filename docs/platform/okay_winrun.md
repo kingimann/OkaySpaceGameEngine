@@ -185,14 +185,24 @@ import points at a small trap, and if the program calls it, okay-winrun prints
   overloads) are accepted and drawn; the three Direct3D 12 5.1 blobs are their 5.0 code. This closes round 4's "never
   drawn with" for the Direct3D 11 renderer's shaders, with one limit: the inputs are made-up numbers, and the lit
   material path of `PSMain` came out one flat colour over the triangle, so not every branch of it ran.
+- **Gaps found and fixed this round (C runtime and kernel32).** After main was merged in, okay-ms's new
+  `link_runtime_files` (okay-ms's own file runtime, `test_engine_link`) failed on okay-winrun. Two causes: (1) `fseek`,
+  `_lseek`, `ftell`, `_tell` and `_chsize` took or gave Linux's 64-bit `long`, but Microsoft's `long` is 32 bits, so a
+  negative offset such as `fseek(f, -2, SEEK_CUR)` arrived as about 4 billion (MinGW's g++ build of the test failed
+  its check there; Wine passed it); (2) okay-ms's runtime calls `CopyFileW`, `SetFileTime`, `SetFileAttributesW`,
+  `FileTimeToLocalFileTime` and `LocalFileTimeToFileTime`, which okay-winrun did not have. All are now there, with
+  `CopyFileA`, `CopyFileExW`, `GetFileTime`, `SetFileAttributesA`, `GetFileAttributesExA` and `CompareFileTime`
+  (written from Microsoft's documentation of each). New `tests/winrun_crt/seek.c` checks them: the same output as Wine
+  for all three builds (msvcrt's printf, fully static, MinGW's printf), and it fails on the old okay-winrun
+  (`test_winrun_crt`: 41 of 41 runs the same as Wine, 209 checks, 0 failures).
 - **Hostile text still cannot crash it.** 6,000 damaged shader texts built from the new cases and the engine's shaders
   (cuts, insertions, stray brackets, an include handler handing back pieces of the text), under AddressSanitizer and
   UndefinedBehaviorSanitizer, for 4.0, 5.0 and 5.1: errors or code, never a crash.
-- **okay-ms's whole suite with `OKAYMS_RUNNER=own`** (round 5, on commit 6e0ee1665): 90 test programs, 6,013 checks
-  passed, 1 failed. The one failure was Wine's, not ours: in `test_winrun_crt`, Wine's reference run of `k32.c` crashed
-  at start ("Unhandled page fault ... starting debugger", seen now and then when several Wine programs share a prefix),
-  so its stderr differed while both outputs were the same. That program run again alone: **194 of 194 checks, 38 of
-  38 runs the same as Wine.** The round 4 engine tests (`engine_tests.sh`) still give 23 of 23.
+- **okay-ms's whole suite with `OKAYMS_RUNNER=own`, round 5: no failures** (on commit 657384dc3, this branch with main
+  merged in and the fixes above): **91 test programs, 6,402 checks passed, 0 failed**, exit code 0. (Before the merge,
+  on 6e0ee1665: 90 programs, 6,013 passed, 1 failed, and that one was Wine's own crash at start in a reference run; the
+  first run after the merge had 8 failures, all in `test_engine_link`'s new `link_runtime_files`: the gaps fixed
+  above.) The round 4 engine tests (`engine_tests.sh`) still give 23 of 23.
 
 - **Round 4: okay-ms's whole suite runs on okay-winrun with no failures** (`OKAYMS_RUNNER=own sh tools/okayms/build.sh`,
   on commit 1a25d6381 (this branch with main merged in): **90 test programs, 5,956 checks passed, 0 failed**, exit code 0 (before the merge, on 88a68415e: 89 programs, 5,803 checks, 0 failed)). Before this round the same run had 6 failures, all in two

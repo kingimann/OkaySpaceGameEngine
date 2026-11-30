@@ -15,6 +15,7 @@
 #include <share.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <sys/stat.h>
 
 // One call: its result, and the last error when it failed (a successful call may leave any value there).
@@ -225,6 +226,13 @@ int main(int argc, char** argv) {
   }
   const wchar_t* left[] = {L"okwr7_a.txt", L"okwr7_b.txt", L"okwr7_c.txt", L"okwr7_old.txt", L"okwr7_new.txt", L"okwr7_bak.txt", L"okwr7_l.txt"};
   for (int i = 0; i < 7; ++i) DeleteFileW(left[i]);
+  {  // strftime's long date (%#c / %#x): the "C" locale's day keeps its leading zero
+    struct tm t = {0};
+    t.tm_year = 123; t.tm_mon = 10; t.tm_mday = 4; t.tm_wday = 6; t.tm_hour = 22; t.tm_min = 3; t.tm_sec = 9;
+    char b[100];
+    strftime(b, sizeof b, "%#c|%#x|%#d", &t);
+    printf("strftime %s\n", b);
+  }
   printf("done\n");
   return 0;
 }

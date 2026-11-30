@@ -27,6 +27,9 @@ struct AudioMixer {
     /// Silences output while the window is in the background (the host sets it);
     /// unlike `muted` it is not a player setting and is never saved.
     static inline bool  focusMuted = false;
+    /// The device's own volume [0..1] on top of the game's (the editor's device simulator's volume buttons; a phone leaves its
+    /// media volume to the system and keeps 1). Never saved.
+    static inline float deviceVolume = 1.0f;
 
     /// Per-group level [0..1] and mute, under the master (AudioGroup order).
     static inline float groupVolume[(int)AudioGroup::Count] = {1.0f, 1.0f, 1.0f, 1.0f};

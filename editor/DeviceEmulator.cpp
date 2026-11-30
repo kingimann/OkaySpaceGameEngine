@@ -10,6 +10,7 @@
 #include "EditorWidgets.hpp"    // BeginDropdown, IconButton
 #include "MainShared.hpp"       // SaveSettings
 #include "ProjectCreate.hpp"    // okayproj::layout (ProjectSettings/, Logs/), WriteTextAtomic, ReadText
+#include "okay/Audio/AudioMixer.hpp"
 #include "okay/Core/DeviceStatus.hpp"
 #include "okay/Core/DisplaySettings.hpp"
 #include "okay/Core/Prefs.hpp"
@@ -1361,6 +1362,7 @@ void DevEmuPublish(bool playing, okay::Scene* scene) {
         st.locationAccuracyM = s_set.locationOn ? 5.0f : 0.0f;
         st.systemLanguage = s_set.language;
         st.volume = (float)s_life.VolumeLevel() / (float)dm::Lifecycle::kVolumeSteps;
+        okay::AudioMixer::deviceVolume = playing ? st.volume : 1.0f;   // the phone's volume buttons change what the game sounds like
         st.gyro[0] = s_motionNow.gyro.x; st.gyro[1] = s_motionNow.gyro.y; st.gyro[2] = s_motionNow.gyro.z;
         st.appPaused = s_life.Paused();
         if (s_set.language != s_appliedLanguage) {   // the phone's language: the game's localized text follows
@@ -1381,6 +1383,7 @@ void DevEmuPublish(bool playing, okay::Scene* scene) {
         okay::Input::FeedAcceleration(0.0f, 0.0f, 0.0f);
         okay::Input::SetTouchScreen(false);   // the frame loop sets it again for a real touch screen
         okay::device::Reset();
+        okay::AudioMixer::deviceVolume = 1.0f;
         s_kbShown = s_kbPinned = false;
         s_life.Reset();
         s_appliedLanguage.clear();

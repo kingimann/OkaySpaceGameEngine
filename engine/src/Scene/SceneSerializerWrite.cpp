@@ -2864,8 +2864,11 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             << " " << (cv->worldSpace ? 1 : 0) << " " << cv->designResolution.x
             << " " << cv->designResolution.y << " " << cv->worldPixelsPerUnit
             << " " << (cv->billboard ? 1 : 0)                                  // world-space canvas (optional)
-            << " " << (int)cv->screenMatch                                      // screen match mode (optional)
-            << " " << cv->referenceDpi << "\n";                                // newest: Constant Physical Size's DPI
+            << " " << (int)cv->screenMatch;                                     // screen match mode (optional)
+        // Newest: Constant Physical Size's DPI, written only when it is not the default 160 (the reader keeps 160 when it is
+        // missing), so a scene saved before the field existed saves back byte for byte the same.
+        if (cv->referenceDpi != 160.0f) out << " " << cv->referenceDpi;
+        out << "\n";
     }
     for (EventSystem* es : go->GetComponents<EventSystem>()) {
         // Settings as key=value, only those changed from the default, so a plain Event System still saves as the

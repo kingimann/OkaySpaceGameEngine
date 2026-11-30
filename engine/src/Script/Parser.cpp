@@ -556,7 +556,8 @@ private:
 
     bool IsLocalDeclStart() const {
         switch (Peek().type) {
-            case T::KwInt: case T::KwFloat: case T::KwBool: case T::KwString: case T::KwVar: case T::KwConst: return true;
+            case T::KwInt: case T::KwFloat: case T::KwBool: case T::KwString: return !(cs_ && Is(T::Dot, 1));   // C#: int.Parse(...);
+            case T::KwVar: case T::KwConst: return true;
             case T::Ident: {
                 const std::size_t end = TypeEndAhead();
                 return (end > 0 && Is(T::Ident, end)) || (Is(T::LBracket, 1) && Is(T::Comma, 2));

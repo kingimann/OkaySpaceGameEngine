@@ -52,6 +52,7 @@ public:
     Parser(const std::vector<Token>& toks, Diagnostics& diags) : toks_(toks), diags_(diags) {
         dmi_.clear();
         explicitMembers().clear();
+        tupleLikeTags().clear();
     }
     Parser(std::vector<Token>&& toks, Diagnostics& diags) : own_(std::move(toks)), toks_(own_), diags_(diags) {}
     Parser(const Parser&) = delete;
@@ -751,6 +752,14 @@ private:
         e->ival = t.uval;
         e->litUnsigned = t.isUnsigned;
         e->litRank = t.longRank;
+        // An octal or hexadecimal literal without 'u' takes the first of int, unsigned int, long,
+        // unsigned long (long long, unsigned long long) that holds it ([lex.icon] p3, Table 8):
+        // 0xFFFFFFFF is an unsigned int, 0xFFFFFFFFFFFFFFFFL an unsigned long. (A decimal one
+        // never becomes unsigned.)
+        if (t.base == 8 || t.base == 16) {
+            if (t.longRank == 0 && t.uval > 0x7fffffffULL && t.uval <= 0xffffffffULL) e->litUnsigned = true;
+            if (t.uval > 0x7fffffffffffffffULL) e->litUnsigned = true;
+        }
         return e;
     }
     std::unique_ptr<Expr> zeroAt() {
@@ -1334,11 +1343,12 @@ private:
         // the '}' an enumerator has the enumeration's type).
         std::vector<std::string> typedKeys;  // the enumTy_ keys this list set
         auto setEnumTy = [&](const std::string& key) {
-            if (et->enumOf.empty()) enumTy_.erase(key);
-            else {
-                enumTy_[key] = cloneType(*et);
-                typedKeys.push_back(key);
-            }
+            enumTy_[key] = cloneType(*et);
+            // An unnamed enumeration's enumerators are of its underlying type here ("\x03" in
+            // enumOf, which the checker drops): enum { kNeg = -1 }; makes kNeg an int, not an
+            // unsigned long from its bits ([dcl.enum] p5, p7).
+            if (et->enumOf.empty()) enumTy_[key]->enumOf = "\x03";
+            typedKeys.push_back(key);
         };
         std::int64_t next = 0;
         std::int64_t lowest = 0, highest = 0;
@@ -3634,7 +3644,9 @@ private:
             std::unique_ptr<Type> fieldType;
             std::unique_ptr<Type> fieldBase;  // for "int a, b;": the type before the first declarator
             if (!atEnd() && cur().kind == Tok::Ident && cur().text == "operator" && i_ + 1 < toks_.size() &&
-                isTypeKw(toks_[i_ + 1])) {
+                (isTypeKw(toks_[i_ + 1]) || (toks_[i_ + 1].kind == Tok::Ident && findTypedef(toks_[i_ + 1].text)))) {
+                // (operator P() with P a class: after 'operator' the name is a conversion-type-id,
+                // never a variable, so a class name before '(' is its type, [class.conv.fct] p1.)
                 // A conversion function: operator int() const { ... } (ISO/IEC 14882 [class.conv.fct]).
                 d.line = cur().line;
                 d.col = cur().column;
@@ -3940,6 +3952,30 @@ private:
         }
         expectP("]", "]");
         return names;
+    }
+    // After the hidden variable e of a structured binding: auto &&e_k = "sbget:e:k"; for each name.
+    // The checker makes it get<k>(e) (or e.get<k>()) when e is of a tuple-like class, so each get
+    // is called once, at the declaration ([dcl.struct.bind] p4), and drops it otherwise.
+    void addBindingRefs(std::vector<std::unique_ptr<Stmt>>& out, const Parsed& var, std::size_t n) {
+        for (std::size_t k = 0; k < n; ++k) {
+            Parsed r;
+            r.name = var.name + "_" + std::to_string(k);
+            r.line = var.line;
+            r.col = var.col;
+            r.file = var.file;
+            auto type = ty(Type::Kind::Reference);
+            type->rref = true;
+            type->inner = autoType();
+            auto decl = makeDecl(r, std::move(type), nullptr);
+            auto init = std::make_unique<Expr>();
+            init->kind = Expr::Kind::Name;
+            init->text = "\x01" "sbget:" + var.name + ":" + std::to_string(k);
+            init->line = var.line;
+            init->col = var.col;
+            init->file = var.file;
+            decl->init = std::move(init);
+            addLocal(out, std::move(decl), {}, false);
+        }
     }
     void bindNames(const std::vector<std::string>& names, const std::string& var) {
         for (std::size_t k = 0; k < names.size(); ++k) {
@@ -4338,6 +4374,10 @@ private:
         decl->type = std::move(type);
         decl->init = std::move(init);
         decl->function = decl->type && decl->type->kind == Type::Kind::Function;
+        // (the namespace-scope using-directives read so far: usingNs_ holds the block ones too,
+        // at its end, as blockUsing_ does)
+        if (decl->function && usingNs_.size() >= blockUsing_.size())
+            decl->usingAt = static_cast<int>(usingNs_.size() - blockUsing_.size());
         if (bodyDepth_ == 0) decl->name = qualify(decl->name);  // a local is never a namespace member
         if (bodyDepth_ == 0 && !ns_.empty() && decl->name.find("::") != std::string::npos && instFnName_.empty()) {
             // void N::f() {..} inside namespace M, with N a namespace of M: the member M::N::f
@@ -4979,11 +5019,30 @@ private:
             if (a.type && mangleType(*a.type).find('\x02') != std::string::npos) return true;
         return false;
     }
+    static bool namesDecltype(const Type* t) {
+        if (!t) return false;
+        if (t->kind == Type::Kind::Struct && (t->tag == "\x03" "decltype" || t->tag.compare(0, 7, "\x03" "xform:") == 0))
+            return true;
+        return namesDecltype(t->inner.get());
+    }
     std::unique_ptr<Type> useAliasTemplate() {
-        AliasTmpl at = aliasTmpl_[cur().text];
+        const std::string aliasName = cur().text;
+        AliasTmpl at = aliasTmpl_[aliasName];
         advance();
         std::vector<TArg> args;
         parseTemplateArgs(at.td, args);
+        if (args.size() == 1 && args[0].type && namesDecltype(args[0].type.get()) &&
+            (aliasName == "remove_pointer_t" || aliasName == "remove_reference_t" || aliasName == "remove_cv_t" ||
+             aliasName == "remove_const_t" || aliasName == "remove_cvref_t" || aliasName == "decay_t")) {
+            // std::remove_pointer_t<decltype(c)> with c a generic lambda's auto parameter (or any
+            // decltype the checker works out later): the transformation waits for the type
+            // ([meta.trans.ref], [meta.trans.ptr], [meta.trans.cv], [meta.trans.other]); the
+            // checker applies it where it resolves the decltype.
+            auto t = ty(Type::Kind::Struct);
+            t->tag = "\x03" "xform:" + aliasName;
+            t->inner = std::move(args[0].type);
+            return t;
+        }
         std::size_t after = i_;
         bool savedHalf = halfGt_;
         halfGt_ = false;
@@ -5593,6 +5652,9 @@ private:
             }
             tag += ">";
             specs_[tag] = sp;
+            if (name == "tuple_size" && ns_.size() == 1 && ns_[0] == "std" && args.size() == 1 && args[0].type &&
+                args[0].type->kind == Type::Kind::Struct && !args[0].type->tag.empty())
+                tupleLikeTags().insert(args[0].type->tag);  // std::tuple_size<E>: E is tuple-like
             i_ = td.end;
             return false;
         }
@@ -7340,8 +7402,15 @@ private:
             copyFrom = std::move(decl->init);
             hasInit = false;
         }
-        const bool autoLocal = !cls && ty0 && ty0->kind == Type::Kind::Struct && ty0->tag == "\x03" "auto" && hasInit &&
-                               !decl->isStatic && bodyDepth_ > 0 && !name.empty();
+        // T x; with T = decltype(e) or std::remove_pointer_t<decltype(e)> (in a generic lambda):
+        // the checker knows the class; it runs its constructor ("ctorlate") and its destructor
+        // ("dtorauto"), or nothing.
+        const bool lateLocal = !cls && ty0 && ty0->kind == Type::Kind::Struct &&
+                               (ty0->tag == "\x03" "decltype" || ty0->tag.compare(0, 7, "\x03" "xform:") == 0) &&
+                               !decl->isStatic && bodyDepth_ > 0 && !name.empty() && !haveCtorArgs;
+        const bool autoLocal = !cls && ty0 && ty0->kind == Type::Kind::Struct &&
+                               ((ty0->tag == "\x03" "auto" && hasInit) || lateLocal) && !decl->isStatic &&
+                               bodyDepth_ > 0 && !name.empty();
         // const T &r = e; and T &&r = e;: if the checker binds r to a temporary, the temporary
         // lives as long as r and is destroyed at the end of r's block ([class.temporary] p6-p7);
         // the checker runs its destructor there or nothing ("dtorref").
@@ -7350,6 +7419,11 @@ private:
         if (decl->isStatic && bodyDepth_ > 0 && !name.empty() && !localNames_.empty() && localNames_.back() == name)
             fnStatics_.push_back(FnStatic{name, decl.get(), "", localNames_.size() - 1});
         out.push_back(declStmt(std::move(decl)));
+        if (lateLocal && !hasInit && !copyFrom) {
+            std::vector<std::unique_ptr<Expr>> a;
+            a.push_back(eAddr(eName(name, p), p));
+            out.push_back(sExpr(eCall(eName("\x01" "ctorlate:", p), std::move(a), p), p));
+        }
         if (autoLocal && !dscopes_.empty()) dscopes_.back().push_back(DVar{name, "\x03" "auto", 0, "", 0});
         if (refLocal && !dscopes_.empty()) dscopes_.back().push_back(DVar{name, "\x03" "ref", 0, "", 0});
         if ((autoLocal || refLocal) && eh_ && !dscopes_.empty()) {
@@ -7449,6 +7523,7 @@ private:
             auto decl = makeDecl(d, std::move(type), nullptr);
             decl->init = std::move(init);
             addLocal(out, std::move(decl), {}, false);
+            addBindingRefs(out, d, names.size());
             bindNames(names, d.name);
             if (!condition) expectP(";", ";");
             return;
@@ -7474,6 +7549,38 @@ private:
                 auto decl = makeDecl(d, cloneType(*base), nullptr);
                 decl->isStatic = st;
                 addLocal(out, std::move(decl), std::move(args), true);
+            } else if (!td && base && !classBase && !atEnd() &&
+                       cur().kind == Tok::Ident && nextIs("(") && i_ + 2 < toks_.size() && !isP(toks_[i_ + 2], ")") &&
+                       (!isTypeKw(toks_[i_ + 2]) || typeThenValue(i_ + 2) || listHasValue(i_ + 1)) &&
+                       parenInitOne(i_ + 1)) {
+                // T x(e); for a scalar or a class without constructors of its own: a
+                // direct-initialization ([dcl.init] p16-p17), which may use an explicit conversion
+                // function ([class.conv.fct] p2, [over.match.conv] p1.2), as the explicit type
+                // conversion (T)e does for one value ([expr.cast] p4, [expr.static.cast] p4).
+                Parsed d;
+                d.name = cur().text;
+                d.line = cur().line;
+                d.col = cur().column;
+                d.file = cur().file;
+                Token at = toks_[i_ + 1];
+                advance();
+                advance();
+                auto value = parseAssign();
+                expectP(")", ")");
+                auto decl = makeDecl(d, cloneType(*base), nullptr);
+                decl->isStatic = st;
+                if (base->kind == Type::Kind::Struct || base->kind == Type::Kind::Union) {
+                    // auto x(e); deduces from e ([dcl.type.auto.deduct]); a class without
+                    // constructors of its own is copied from e or from e's conversion to it
+                    // (the checker's checkVar; an explicit one is not used here)
+                    decl->init = std::move(value);
+                } else {
+                    auto cast = ex(Expr::Kind::Cast, at);
+                    cast->ty = cloneType(*base);
+                    cast->kids.push_back(std::move(value));
+                    decl->init = std::move(cast);
+                }
+                addLocal(out, std::move(decl), {}, false);
             } else {
                 Parsed d = parseDeclarator(true);
                 auto type = apply(cloneType(*base), d.mods);
@@ -8430,6 +8537,14 @@ private:
         auto deref = mkE(Expr::Kind::Unary, "*");
         deref->kids.push_back(eName(rb, pos));
         addLocal(body->stmts, mkDecl(d.name, std::move(elemType), std::move(deref)), {}, false);
+        if (!sbNames.empty()) {
+            Parsed bd;
+            bd.name = d.name;
+            bd.line = pos.line;
+            bd.col = pos.col;
+            bd.file = pos.file;
+            addBindingRefs(body->stmts, bd, sbNames.size());
+        }
         std::size_t sbMark = localNames_.size();
         if (!sbNames.empty()) bindNames(sbNames, d.name);
         body->stmts.push_back(parseStmt());
@@ -8808,6 +8923,20 @@ private:
                 return false;
             } else if (depth == 1 && isP(t, ",")) {
                 itemStart = true;
+            }
+        }
+        return false;
+    }
+    // At toks_[k] a '(' whose list holds one item at the top level (no ',' outside brackets).
+    bool parenInitOne(std::size_t k) const {
+        int depth = 0;
+        for (std::size_t j = k; j < toks_.size(); ++j) {
+            const Token& t = toks_[j];
+            if (isP(t, "(") || isP(t, "{") || isP(t, "[")) ++depth;
+            else if (isP(t, ")") || isP(t, "}") || isP(t, "]")) {
+                if (--depth == 0) return true;
+            } else if (isP(t, ";") || (depth == 1 && isP(t, ","))) {
+                return false;
             }
         }
         return false;
@@ -9725,7 +9854,10 @@ private:
             if (isP("<")) {
                 std::vector<TArg> args;
                 parseTemplateArgs(td, args, true);
-                if (args.size() < td.params.size()) {
+                bool lateArg = false;  // an argument the checker works out (decltype in a generic lambda)
+                for (const TArg& a : args)
+                    if (a.type && namesDecltype(a.type.get())) lateArg = true;
+                if (args.size() < td.params.size() || lateArg) {
                     // Only the first template arguments are given: the checker deduces the rest from
                     // the call and finishes the instance. The given ones travel as carriers.
                     e->text = "\x01" "tmpl:" + name;

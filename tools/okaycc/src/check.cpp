@@ -452,6 +452,7 @@ private:
             if (e.ty && !e.ty->enumOf.empty()) {
                 // An enumerator: of its enumeration's type ([dcl.enum] p5; the parser's tagEnumerator).
                 r.type = cloneType(*e.ty);
+                if (e.ty->enumOf == "\x03") r.type.mut()->enumOf.clear();  // of an unnamed one: its underlying type
                 return r;
             }
             if (e.litRank > 0) r.type = prim(Type::Kind::Long);
@@ -2300,6 +2301,18 @@ private:
             if (f.name.compare(0, 9, "operator ") == 0 && !f.mangled.empty()) return true;
         return false;
     }
+    // The class has a conversion function, explicit or not, to class 'to' or a reference to it.
+    bool conversionFnTo(const Type& cls, const Type& to) {
+        const Type* st = canonOf(&cls);
+        if (!st) return false;
+        for (const Param& f : st->params) {
+            if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner) continue;
+            const Type* rt = f.type->inner.get();
+            if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+            if (rt->kind == Type::Kind::Struct && sameType(*rt, to)) return true;
+        }
+        return false;
+    }
     void convertIfNeeded(Expr& e, const Type* want = nullptr, Conv how = Conv::Implicit) {
         auto isCall = [](const Expr& x) {
             return x.kind == Expr::Kind::Call || (x.kind == Expr::Kind::Unary && x.text == "*" && !x.kids.empty() &&
@@ -3297,8 +3310,12 @@ private:
         for (std::size_t i = 0; i < nGiven && i < bound.size(); ++i) {
             const Expr* c = (*given)[i].get();
             if (!c) continue;
-            if (c->ty) bound[i] = cloneType(*c->ty);
-            else if (c->text == "v") {
+            if (c->ty) {
+                bound[i] = cloneType(*c->ty);
+                // obj.f<T>() with T = std::remove_pointer_t<decltype(p)> in a generic lambda: the
+                // type the decltype names here ([dcl.type.decltype])
+                if (hasDecltype(bound[i].get()) && !resolveDecltype(bound[i])) return {};
+            } else if (c->text == "v") {
                 isValue[i] = true;
                 values[i] = static_cast<std::int64_t>(c->ival);
             }
@@ -3676,6 +3693,59 @@ private:
         idx->kids.push_back(eUnary("-", std::move(one), at));
         return idx;
     }
+    // The class of the structured binding's hidden variable 'var' is tuple-like: the file writes
+    // std::tuple_size<E> for it ([dcl.struct.bind] p4). (std::tuple and std::array are read
+    // element by element in checkBinding instead.)
+    const Type* userTupleLike(const std::string& var, const Expr& at) {
+        if (tupleLikeTags().empty()) return nullptr;
+        ++quiet_;
+        auto probe = mkName(var, at);
+        ET v = checkExpr(*probe);
+        --quiet_;
+        if (v.bad || !v.type) return nullptr;
+        const Type* t = v.type.get();
+        if (t->kind == Type::Kind::Reference && t->inner) t = t->inner.get();
+        const Type* cs = t->kind == Type::Kind::Struct ? canonOf(t) : nullptr;
+        return cs && (tupleLikeTags().count(cs->tag) || tupleLikeTags().count(t->tag)) ? cs : nullptr;
+    }
+    // auto &&e_k = "sbget:e:k"; (the parser's addBindingRefs): for a tuple-like class, e.get<k>()
+    // when the class has a member template get, else get<k>(e) ([dcl.struct.bind] p4); for any
+    // other hidden variable, a dead int.
+    void bindingRef(Decl& d) {
+        std::string rest = d.init->text.substr(7);
+        std::size_t colon = rest.rfind(':');
+        std::string var = rest.substr(0, colon);
+        std::uint64_t index = std::stoull(rest.substr(colon + 1));
+        const Expr& at = *d.init;
+        const Type* cs = userTupleLike(var, at);
+        if (!cs) {
+            d.type = prim(Type::Kind::Int);
+            d.init = mkE(Expr::Kind::Int, at);
+            return;
+        }
+        auto carrier = mkE(Expr::Kind::Cast, at);
+        carrier->text = "v";
+        carrier->ival = index;
+        bool member = false;
+        for (const Param& f : cs->params)
+            if (f.name == "get" && f.mangled.compare(0, 7, "\x01" "mtmpl:") == 0) member = true;
+        auto call = mkE(Expr::Kind::Call, at);
+        if (member) {
+            auto fn = mkName("get", at);
+            fn->kids.push_back(std::move(carrier));
+            auto m = mkE(Expr::Kind::Member, at);
+            m->text = ".";
+            m->kids.push_back(mkName(var, at));
+            m->kids.push_back(std::move(fn));
+            call->kids.push_back(std::move(m));
+        } else {
+            auto fn = mkName("\x01" "tmpl:get", at);
+            fn->kids.push_back(std::move(carrier));
+            call->kids.push_back(std::move(fn));
+            call->kids.push_back(mkName(var, at));
+        }
+        d.init = std::move(call);
+    }
     // A structured binding's name ([dcl.struct.bind] p3-p5): element i of the hidden variable, an
     // array element or the i-th non-static data member (base class members first, as laid out).
     ET checkBinding(Expr& e) {
@@ -3706,6 +3776,13 @@ private:
         if (!cs) {
             err(e.line, e.col, "a structured binding needs a class or an array");
             return bad(e.line, e.col);
+        }
+        if (userTupleLike(var, e)) {
+            // A tuple-like class: name i is the hidden reference made from get<i> at the
+            // declaration (bindingRef).
+            e.text = var + "_" + std::to_string(index);
+            e.kids.clear();
+            return checkExpr(e);
         }
         auto isStd = [&](const char* name) {
             const std::string a = std::string("std::") + name + "<", b = std::string(name) + "<";
@@ -4147,7 +4224,10 @@ private:
                 std::vector<std::unique_ptr<Type>> b(cand.names.size());
                 bool ok = true;
                 for (std::size_t i = 0; i < c0.kids.size() && i < b.size(); ++i) {
-                    if (c0.kids[i] && c0.kids[i]->ty) b[i] = cloneType(*c0.kids[i]->ty);
+                    if (c0.kids[i] && c0.kids[i]->ty) {
+                        b[i] = cloneType(*c0.kids[i]->ty);
+                        if (hasDecltype(b[i].get()) && !resolveDecltype(b[i])) ok = false;
+                    }
                     bool wantsValue = i < cand.isType.size() && !cand.isType[i];
                     if (given[i] != wantsValue) ok = false;
                 }
@@ -4330,6 +4410,25 @@ private:
             e.kids.push_back(mkName(g, e));
             e.kids.push_back(std::move(init));
             return checkExpr(e);
+        } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "ctorlate:") {
+            // T x; with T a decltype the parser could not see through (its addLocal): a class
+            // with constructors runs its default one ([dcl.init] p7.1); anything else is left
+            // as it is (the call becomes 0).
+            const Type* lt = localTypeOfAddrArg(e);
+            const Type* st = lt && lt->kind == Type::Kind::Struct ? canonOf(lt) : nullptr;
+            bool hasCtor = false;
+            if (st)
+                for (const Param& q : st->params)
+                    if (q.name == "<ctor>") hasCtor = true;
+            if (!hasCtor) {
+                e.kind = Expr::Kind::Int;
+                e.ival = 0;
+                e.kids.clear();
+                e.text.clear();
+                return checkExpr(e);
+            }
+            c0.text = "\x01" "ctor:" + st->tag;
+            return checkCall(e);
         } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "dtorauto:") {
             // The end of an "auto x = e;" local: its class's destructor, if it has one.
             std::unique_ptr<Type> cls;
@@ -4396,6 +4495,25 @@ private:
             bool ctorTemplate = false;
             for (const Param* c : cands)
                 if (c->mangled.compare(0, 7, "\x01" "mtmpl:") == 0) ctorTemplate = true;
+            if (e.kids.size() == 3 && e.kids[2] && e.kids[2]->kind != Expr::Kind::Brace) {
+                // T x(obj); with obj of another class that has a conversion function to T and no
+                // converting constructor of T takes it: the copy constructor's reference binds to
+                // the conversion's result, and in a direct-initialization an explicit conversion
+                // function counts too ([dcl.init] p17.6.2, [over.match.copy] p1.2, [class.conv.fct]
+                // p2): std::string s(w); with explicit operator std::string.
+                ++quiet_;
+                ET src = decay(checkExpr(*e.kids[2]));
+                --quiet_;
+                Type want;
+                want.kind = Type::Kind::Struct;
+                want.tag = tag;
+                if (!src.bad && src.type && src.type->kind == Type::Kind::Struct && src.type->tag != tag &&
+                    !derivedFrom(*src.type, want) && conversionFnTo(*src.type, want) &&
+                    !hasConvertingCtor(want, *src.type)) {
+                    e.kids[2]->checked.reset();
+                    convertIfNeeded(*e.kids[2], &want, Conv::Explicit);
+                }
+            }
             if (e.kids.size() == 3 && e.kids[1] && e.kids[2] && e.kids[2]->kind != Expr::Kind::Brace &&
                 !ctorTemplate && !hasCopyCtor(it->second.get())) {
                 // T(obj) for a class whose only constructors are others (a default one for its
@@ -6408,6 +6526,43 @@ private:
     }
     bool resolveDecltype(std::unique_ptr<Type>& t) {
         if (!t) return true;
+        if (t->kind == Type::Kind::Struct && t->tag.compare(0, 7, "\x03" "xform:") == 0) {
+            // std::remove_pointer_t<decltype(e)> and its kin (the parser's useAliasTemplate): the
+            // type of e, then the transformation ([meta.trans.ref], [meta.trans.ptr],
+            // [meta.trans.cv], [meta.trans.other] for decay).
+            const std::string op = t->tag.substr(7);
+            const bool cnst = t->cnst;
+            std::unique_ptr<Type> in = std::move(t->inner);
+            if (!in || !resolveDecltype(in)) return false;
+            auto unref = [&] {
+                if (in->kind == Type::Kind::Reference && in->inner) in = std::move(in->inner);
+            };
+            if (op == "remove_pointer_t") {
+                if (in->kind == Type::Kind::Pointer && in->inner) in = std::move(in->inner);
+            } else if (op == "remove_reference_t") {
+                unref();
+            } else if (op == "remove_cv_t" || op == "remove_const_t") {
+                in->cnst = false;
+            } else if (op == "remove_cvref_t") {
+                unref();
+                in->cnst = false;
+            } else if (op == "decay_t") {
+                unref();
+                in->cnst = false;
+                if (in->kind == Type::Kind::Array && in->inner) {
+                    auto p = prim(Type::Kind::Pointer);
+                    p->inner = std::move(in->inner);
+                    in = std::move(p);
+                } else if (in->kind == Type::Kind::Function) {
+                    auto p = prim(Type::Kind::Pointer);
+                    p->inner = std::move(in);
+                    in = std::move(p);
+                }
+            }
+            if (cnst) in->cnst = true;
+            t = std::move(in);
+            return true;
+        }
         if (t->kind == Type::Kind::Struct && t->tag == "\x03" "decltype") {
             if (!t->bound) return false;
             if (const Type* m = qualifiedDataMember(*t->bound)) {
@@ -6444,7 +6599,8 @@ private:
     }
     static bool hasDecltype(const Type* t) {
         if (!t) return false;
-        if (t->kind == Type::Kind::Struct && t->tag == "\x03" "decltype") return true;
+        if (t->kind == Type::Kind::Struct && (t->tag == "\x03" "decltype" || t->tag.compare(0, 7, "\x03" "xform:") == 0))
+            return true;
         if (hasDecltype(t->inner.get())) return true;
         for (const Param& p : t->params)
             if (hasDecltype(p.type.get())) return true;
@@ -6584,6 +6740,7 @@ private:
             add(d.name, cloneType(*d.type), false, d.line, d.col);
             return;
         }
+        if (d.init && d.init->kind == Expr::Kind::Name && d.init->text.compare(0, 7, "\x01" "sbget:") == 0) bindingRef(d);
         if (deduceAuto(d)) return;
         if (d.type->kind == Type::Kind::Reference) {
             if (!d.init || !d.type->inner) {
@@ -6643,7 +6800,22 @@ private:
         } else if (d.init && d.init->kind == Expr::Kind::String && d.type->kind == Type::Kind::Array) {
             checkExpr(*d.init);
         } else if (d.init) {
-            if (d.type->kind != Type::Kind::Struct) convertTo(*d.init, d.type.get());
+            if (d.type->kind != Type::Kind::Struct) {
+                convertTo(*d.init, d.type.get());
+            } else if (!d.type->tag.empty()) {
+                // T x = obj; with obj of another class that converts to T by a (non-explicit)
+                // conversion function and no converting constructor of T takes it
+                // ([dcl.init] p17.6.3, [over.match.copy] p1.2).
+                ++quiet_;
+                ET probe = decay(checkExpr(*d.init));
+                --quiet_;
+                if (!probe.bad && probe.type && probe.type->kind == Type::Kind::Struct && !sameType(*probe.type, *d.type) &&
+                    !derivedFrom(*probe.type, *d.type) && conversionFnTo(*probe.type, *d.type) &&
+                    !hasConvertingCtor(*d.type, *probe.type)) {
+                    d.init->checked.reset();
+                    convertIfNeeded(*d.init, d.type.get(), Conv::Implicit);
+                }
+            }
             ET src = decay(checkExpr(*d.init));
             if (d.init->kind == Expr::Kind::Comma && d.init->ival == 9) {
                 consumed(*d.init);  // T x = T(args): built in place, the temporary is not destroyed
@@ -7094,8 +7266,12 @@ private:
     std::vector<std::string> usingList() const {
         if (!tu_) return {};
         std::vector<std::string> all(blockUsing_.rbegin(), blockUsing_.rend());
-        for (const std::string& u : tu_->usingNs)
-            if (std::find(all.begin(), all.end(), u) == all.end()) all.push_back(u);
+        // (in a function, only the directives written before it, Decl::usingAt)
+        std::size_t n = tu_->usingNs.size();
+        if (curFn_ && curFn_->usingAt >= 0 && static_cast<std::size_t>(curFn_->usingAt) < n)
+            n = static_cast<std::size_t>(curFn_->usingAt);
+        for (std::size_t k = 0; k < n; ++k)
+            if (std::find(all.begin(), all.end(), tu_->usingNs[k]) == all.end()) all.push_back(tu_->usingNs[k]);
         return all;
     }
     // The statements of a block, in the scope the caller opened. Its using-directives end with it.

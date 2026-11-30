@@ -54,6 +54,10 @@ std::set<std::string>& explicitMembers() {
     static std::set<std::string> s;
     return s;
 }
+std::set<std::string>& tupleLikeTags() {
+    static std::set<std::string> s;
+    return s;
+}
 std::set<std::string>& scopedEnums() {
     static std::set<std::string> s;
     return s;

@@ -1732,14 +1732,14 @@ private:
                 return o;
             }
             if (a.op.kind == Operand::Kind::Imm && a.op.imm != std::numeric_limits<std::int64_t>::min())
-                return Val{Operand::number(-a.op.imm), 0, 0};
+                return fit32(Val{Operand::number(-a.op.imm), 0, 0}, e.checked.get(), "neg");
             int dst = fresh();
             Inst in;
             in.op = Inst::Op::Neg;
             in.dst = dst;
             in.a = a.op;
             emit(in);
-            return Val{Operand::vreg(dst), 0, 0};
+            return fit32(Val{Operand::vreg(dst), 0, 0}, e.checked.get(), "neg");
         }
         if (e.text == "!") {
             if (a.op.kind == Operand::Kind::Imm) return Val{Operand::number(a.op.imm == 0 ? 1 : 0), 0, 0};
@@ -1748,14 +1748,14 @@ private:
             return Val{Operand::vreg(dst), 0, 0};
         }
         if (e.text == "~") {
-            if (a.op.kind == Operand::Kind::Imm) return Val{Operand::number(~a.op.imm), 0, 0};
+            if (a.op.kind == Operand::Kind::Imm) return fit32(Val{Operand::number(~a.op.imm), 0, 0}, e.checked.get(), "~");
             int dst = fresh();
             Inst in;
             in.op = Inst::Op::Not;
             in.dst = dst;
             in.a = a.op;
             emit(in);
-            return Val{Operand::vreg(dst), 0, 0};
+            return fit32(Val{Operand::vreg(dst), 0, 0}, e.checked.get(), "~");
         }
         err(e.line, e.col, "not lowered");
         return {};
@@ -1899,7 +1899,27 @@ private:
         return cvtFp(v, v.fpw, -(iw > 8 ? 8 : iw));
     }
 
+    // A value of a 32-bit integer type as its 64-bit register holds it: sign-extended for int,
+    // zero-extended for unsigned int. Arithmetic on such a value is done in 64 bits, so its upper
+    // half is made right here; a later widening (to long or long long, [conv.integral] p2) then
+    // needs nothing: unsigned a = 1, b = 2; long long d = a - b; is 4294967295 ([basic.fundamental]
+    // p2: unsigned arithmetic is modulo 2^32).
+    // Only where the 64-bit result can differ: for unsigned int after +, -, *, <<, ~ and negation
+    // (a carry or borrow past bit 31); for int after << only (1 << 31 is INT_MIN, [expr.shift] p2;
+    // a signed +, - or * whose result fits is already sign-extended, and one that does not fit is
+    // undefined, [expr.pre] p4). &, |, ^, / and >> of extended operands stay extended.
+    Val fit32(Val v, const Type* t, const std::string& op) {
+        if (!t || v.step != 0 || v.fpw || !isIntish(*t) || t->kind == Type::Kind::Long || sizeOf(t) != 4) return v;
+        const bool wraps = op == "+" || op == "-" || op == "*" || op == "<<" || op == "~" || op == "neg";
+        if (!wraps || (!t->unsign && op != "<<")) return v;
+        v.op = narrow(v.op, 4, t->unsign);
+        return v;
+    }
     Val lowerBin(Expr& e) {
+        Val r = lowerBin0(e);
+        return fit32(r, e.checked.get(), e.text);
+    }
+    Val lowerBin0(Expr& e) {
         if (e.kids.size() < 2 || !e.kids[0] || !e.kids[1]) return {};
         Val a = lowerExpr(*e.kids[0]);
         Val b = lowerExpr(*e.kids[1]);

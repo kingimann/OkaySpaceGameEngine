@@ -158,6 +158,9 @@ struct Decl {
     std::string asmName;
     std::string methodTag;
     std::vector<std::string> vt;  // vtable image: symbol per 8-byte slot ("" = zero)
+    // How many of the file's namespace-scope using-directives (Tu::usingNs, in file order) come
+    // before this declaration ([namespace.udir] p2: a directive holds from its place on); -1: all.
+    int usingAt = -1;
     int line = 1;
     int col = 1;
     FileName file;
@@ -365,6 +368,9 @@ bool plainConstant(const Expr& e);
 // The symbols of the constructors and conversion functions declared explicit ([class.conv.ctor]
 // p1, [class.conv.fct] p2) in the current round: they make no implicit conversion.
 std::set<std::string>& explicitMembers();
+// The classes E for which the file writes an explicit specialization std::tuple_size<E>: tuple-like
+// classes, whose structured bindings call get<i> ([dcl.struct.bind] p4).
+std::set<std::string>& tupleLikeTags();
 // The names (Type::enumOf) of the scoped enumerations, enum class E ([dcl.enum] p2): their values
 // convert to no other type implicitly ([conv.prom] p3 is for unscoped ones only).
 std::set<std::string>& scopedEnums();

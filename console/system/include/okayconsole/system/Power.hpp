@@ -85,9 +85,9 @@ PowerStatus FromWin32Fields(std::uint8_t acLineStatus, std::uint8_t batteryFlag,
 
 /// Which battery picture the top bar shows.
 enum class BatteryIcon { None, Charging, Full, High, Medium, Low, Critical, Unknown };
-BatteryIcon IconFor(const PowerStatus& s);
+BatteryIcon BatteryIconFor(const PowerStatus& s);
 /// Short text for the top bar: "78%", "78%, charging", "12% - about 25 min left", "" (no battery).
-std::string StatusText(const PowerStatus& s);
+std::string BatteryText(const PowerStatus& s);
 
 /// Warns once when the battery (on battery power) falls to `lowPercent`, once more at `criticalPercent`; plugging in
 /// re-arms both. Feed it every status read.

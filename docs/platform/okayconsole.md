@@ -19,7 +19,7 @@ refused with a reason on a PC that cannot sleep. `Perform` hands the action to t
 `ExitWindowsEx` with `SE_SHUTDOWN_NAME` enabled first (restart, power off), `ExitWindowsEx(EWX_LOGOFF)`, `LockWorkStation`.
 
 **Battery.** `FromWin32Fields` reads `GetSystemPowerStatus`'s fields (255 means unknown, BatteryFlag 128 means no
-battery, 8 means charging). `IconFor` and `StatusText` feed the top bar. `BatteryWarnings` warns once at 20% and once at
+battery, 8 means charging). `BatteryIconFor` and `BatteryText` feed the top bar. `BatteryWarnings` warns once at 20% and once at
 10% on battery; plugging in re-arms both.
 
 **Idle and keep awake.** `IdleTimer` counts only while OkayConsole is in front and nothing plays: it dims after 5 minutes,

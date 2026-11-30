@@ -3,7 +3,7 @@
 #include "okayinstall/Durable.hpp"
 #include "okayinstall/win/CommandLine.hpp"
 #include "okayinstall/win/Registry.hpp"
-#include <cctype>
+#include "okay/Core/StringUtil.hpp"   // okay::str::EqualsNoCaseAscii
 #include <filesystem>
 #include <sstream>
 
@@ -37,14 +37,10 @@ const char* StartupStateName(StartupState s) {
 }
 
 namespace {
-std::string Lower(std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-// The same command: the program compared without case (Windows paths), the arguments exactly.
+// The same command: the program compared without ASCII case (Windows paths), the arguments exactly.
 bool SameCommand(const std::string& a, const std::string& b) {
     const auto x = okayinstall::win::ParseCommandLine(a), y = okayinstall::win::ParseCommandLine(b);
-    if (x.empty() || x.size() != y.size() || Lower(x[0]) != Lower(y[0])) return false;
+    if (x.empty() || x.size() != y.size() || !okay::str::EqualsNoCaseAscii(x[0], y[0])) return false;
     for (std::size_t i = 1; i < x.size(); ++i) if (x[i] != y[i]) return false;
     return true;
 }
@@ -78,7 +74,7 @@ bool SetStartup(okayinstall::win::Registry& reg, bool on, const std::string& exe
     }
     RegValues next;
     for (const auto& v : k.values)
-        if (Lower(v.name) != Lower(kRunValue)) next.push_back(v);   // every other program's value, unchanged
+        if (!okay::str::EqualsNoCaseAscii(v.name, kRunValue)) next.push_back(v);   // every other program's value, unchanged
     if (on) next.push_back(okayinstall::win::Sz(kRunValue, cmd));
     return reg.Write(Hive::CurrentUser, kRunKey, next, err);
 }

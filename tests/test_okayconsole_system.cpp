@@ -91,21 +91,21 @@ static void TestBattery() {
     // Desktop PC: mains, no battery (BatteryFlag 128).
     PowerStatus d = FromWin32Fields(1, 128, 255, 0xFFFFFFFFu);
     CHECK(d.known && d.onMains && !d.hasBattery && d.percent == -1);
-    CHECK(IconFor(d) == BatteryIcon::None && StatusText(d).empty());
+    CHECK(BatteryIconFor(d) == BatteryIcon::None && BatteryText(d).empty());
     // Laptop charging at 78%.
     PowerStatus c = FromWin32Fields(1, 8, 78, 0xFFFFFFFFu);
     CHECK(c.hasBattery && c.charging && c.percent == 78);
-    CHECK(IconFor(c) == BatteryIcon::Charging && StatusText(c) == "78%, charging");
+    CHECK(BatteryIconFor(c) == BatteryIcon::Charging && BatteryText(c) == "78%, charging");
     // On battery, 12%, 25 minutes left (1500 s).
     PowerStatus b = FromWin32Fields(0, 2, 12, 1500);
-    CHECK(!b.onMains && b.secondsLeft == 1500 && IconFor(b) == BatteryIcon::Low);
-    CHECK(StatusText(b) == "12% - about 25 min left");
-    CHECK(StatusText(FromWin32Fields(0, 1, 80, 7500)) == "80% - about 2 h 5 min left");
-    CHECK(IconFor(FromWin32Fields(0, 4, 5, 0xFFFFFFFFu)) == BatteryIcon::Critical);
-    CHECK(StatusText(FromWin32Fields(1, 1, 100, 0xFFFFFFFFu)) == "100%, plugged in");
+    CHECK(!b.onMains && b.secondsLeft == 1500 && BatteryIconFor(b) == BatteryIcon::Low);
+    CHECK(BatteryText(b) == "12% - about 25 min left");
+    CHECK(BatteryText(FromWin32Fields(0, 1, 80, 7500)) == "80% - about 2 h 5 min left");
+    CHECK(BatteryIconFor(FromWin32Fields(0, 4, 5, 0xFFFFFFFFu)) == BatteryIcon::Critical);
+    CHECK(BatteryText(FromWin32Fields(1, 1, 100, 0xFFFFFFFFu)) == "100%, plugged in");
     // Everything unknown.
     PowerStatus u = FromWin32Fields(255, 255, 255, 0xFFFFFFFFu);
-    CHECK(!u.known && u.onMains && IconFor(u) == BatteryIcon::Unknown);
+    CHECK(!u.known && u.onMains && BatteryIconFor(u) == BatteryIcon::Unknown);
 
     BatteryWarnings w;
     CHECK(w.Update(FromWin32Fields(0, 1, 50, 0)) == BatteryWarnings::Alert::None);

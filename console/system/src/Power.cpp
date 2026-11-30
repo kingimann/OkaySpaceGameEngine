@@ -111,7 +111,7 @@ PowerStatus FromWin32Fields(std::uint8_t ac, std::uint8_t flag, std::uint8_t pct
     return s;
 }
 
-BatteryIcon IconFor(const PowerStatus& s) {
+BatteryIcon BatteryIconFor(const PowerStatus& s) {
     if (!s.known) return BatteryIcon::Unknown;
     if (!s.hasBattery) return BatteryIcon::None;
     if (s.charging) return BatteryIcon::Charging;
@@ -123,7 +123,7 @@ BatteryIcon IconFor(const PowerStatus& s) {
     return BatteryIcon::Critical;
 }
 
-std::string StatusText(const PowerStatus& s) {
+std::string BatteryText(const PowerStatus& s) {
     if (!s.known || !s.hasBattery || s.percent < 0) return std::string();
     std::string t = std::to_string(s.percent) + "%";
     if (s.charging) return t + ", charging";

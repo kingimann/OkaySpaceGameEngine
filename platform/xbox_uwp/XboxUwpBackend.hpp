@@ -60,7 +60,7 @@ private:
     UwpBackend* b_;
 };
 
-class UwpBackend : public platform::Backend {
+class UwpBackend : public platform::SystemBackend {
 public:
     UwpBackend(UwpHost* host, const PathRoots& roots) : host_(host), roots_(roots) {}
 
@@ -131,7 +131,6 @@ public:
     std::function<void()> onResume;
 
     // ---- Backend ----
-    platform::BackendKind Kind() const override { return platform::BackendKind::Own; }
     bool Init(const platform::InitFlags&) override { inited_ = true; err_.clear(); RefreshKeyLayout(); return true; }
     /// The key layout KeyForChar / KeyLabel follow (XboxKeyLayout.hpp). Init and RefreshKeyLayout take it from the host's language tag
     /// (US when the host says nothing we know); SetKeyLayout overrides it. UNVERIFIED on a console: the real language tag is the shell's.
@@ -142,10 +141,6 @@ public:
     std::string KeyLabel(platform::Key k) const { return KeyName(layout_, (int)k); }
     void Shutdown() override { inited_ = false; }
     std::string LastError() const override { return err_; }
-    std::uint64_t TicksMs() override { return clock_.Ms(); }
-    std::uint64_t PerfCounter() override { return clock_.Ns(); }
-    std::uint64_t PerfFrequency() override { return platform::MonotonicClock::kNsPerSecond; }
-    void DelayMs(std::uint32_t) override {}   // a UWP game loop paces itself with Present(1); a sleep would stall the dispatcher
     std::unique_ptr<platform::Window> MakeWindow(const platform::WindowDesc&) override { return std::unique_ptr<platform::Window>(new UwpWindow(this)); }
 
     bool PollEvent(platform::Event& out) override {
@@ -153,8 +148,6 @@ public:
         if (q_.empty()) return false;
         out = q_.front(); q_.pop_front(); return true;
     }
-    void* GLProcAddress(const char*) override { return nullptr; }
-    void ReleaseCurrent() override {}
     void StartTextInput() override { textInput_ = true; }
     void StopTextInput() override { if (comp_.Cancel() && textInput_) q_.push_back(Base(platform::EventType::TextEditing)); textInput_ = false; }
     void SetTextInputRect(int x, int y, int w, int h) override { imeRect_[0] = x; imeRect_[1] = y; imeRect_[2] = w; imeRect_[3] = h; }   // where the app wants the on-screen keyboard / candidates
@@ -334,7 +327,7 @@ private:
         if (p.exitRequested && !quitSent_) { quitSent_ = true; q_.push_back(Base(platform::EventType::Quit)); }
     }
     friend class UwpWindow;
-    UwpHost* host_; PathRoots roots_; platform::MonotonicClock clock_;
+    UwpHost* host_; PathRoots roots_;
     Lifecycle life_; std::deque<platform::Event> q_; std::set<int> keys_; std::vector<BackendPad*> pads_; int nextPadId_ = 1; std::unique_ptr<PadHub> hub_; std::vector<SlotProxy> proxies_;
     std::deque<std::string> log_; UwpClipboard clip_; std::string err_;
     int mx_ = 0, my_ = 0, relDx_ = 0, relDy_ = 0; std::uint32_t mouse_ = 0;

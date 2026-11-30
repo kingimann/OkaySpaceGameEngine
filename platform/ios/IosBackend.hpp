@@ -84,7 +84,7 @@ private:
     IosBackend* b_;
 };
 
-class IosBackend : public platform::Backend {
+class IosBackend : public platform::SystemBackend {
 public:
     explicit IosBackend(IosHost* host) : host_(host) {}
 
@@ -189,20 +189,13 @@ public:
     BundleReader Assets(const std::string& gameFolder = std::string()) { return BundleReader(host_->ResourceRoot(), gameFolder); }
 
     // ---- Backend ----------------------------------------------------------------------------------------------------
-    platform::BackendKind Kind() const override { return platform::BackendKind::Own; }
     bool Init(const platform::InitFlags&) override { inited_ = true; err_.clear(); return true; }
     void Shutdown() override { inited_ = false; }
     std::string LastError() const override { return err_; }
-    std::uint64_t TicksMs() override { return clock_.Ms(); }
-    std::uint64_t PerfCounter() override { return clock_.Ns(); }
-    std::uint64_t PerfFrequency() override { return platform::MonotonicClock::kNsPerSecond; }
-    void DelayMs(std::uint32_t) override {}   // the display link paces the frame; sleeping the main thread would freeze UIKit
     std::unique_ptr<platform::Window> MakeWindow(const platform::WindowDesc&) override { return std::unique_ptr<platform::Window>(new IosWindow(this)); }
     bool PollEvent(platform::Event& out) override { if (q_.empty()) return false; out = q_.front(); q_.pop_front(); return true; }
     bool HasPendingEvents() override { return !q_.empty(); }
     bool PushEvent(const platform::Event& e) override { q_.push_back(e); return true; }
-    void* GLProcAddress(const char*) override { return nullptr; }
-    void ReleaseCurrent() override {}
     int TouchDeviceCount() override { return 1; }
     void StartTextInput() override { textInput_ = true; host_->ShowKeyboard(true); }
     void StopTextInput() override { textInput_ = false; host_->ShowKeyboard(false); }
@@ -302,7 +295,6 @@ private:
 
     friend class IosWindow;
     IosHost* host_;
-    platform::MonotonicClock clock_;
     bool inited_ = false, textInput_ = false;
     std::string err_;
     std::deque<platform::Event> q_;

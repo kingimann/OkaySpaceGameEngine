@@ -2,7 +2,8 @@
 // Shared pieces of the backends whose one window belongs to the system (the Xbox UWP app's CoreWindow, an iOS app's
 // view): the window is always full screen, sized and placed by the system, and has no OpenGL context (those apps draw with
 // Direct3D or Metal). SystemWindow answers every such call once; a backend only implements what it really has (id, handle,
-// size, focus, pixels). MonotonicClock is the steady clock those backends count TicksMs / PerfCounter from.
+// size, focus, pixels). MonotonicClock is the steady clock those backends count TicksMs / PerfCounter from, and SystemBackend the backend
+// calls they answer alike.
 // Pure C++ (no OS headers, no <thread> / <mutex>). Written from Platform.hpp. Used by platform/xbox_uwp and platform/ios.
 #include "okay/Platform/Platform.hpp"
 
@@ -42,6 +43,21 @@ public:
     static constexpr std::uint64_t kNsPerSecond = 1000000000ull;
 private:
     std::chrono::steady_clock::time_point t0_ = std::chrono::steady_clock::now();
+};
+
+/// The calls such backends answer the same way: our own backend kind, time from a MonotonicClock, no sleeping (the system's
+/// frame callback paces the loop; sleeping its thread would stall the app), no OpenGL.
+class SystemBackend : public Backend {
+public:
+    BackendKind Kind() const override { return BackendKind::Own; }
+    std::uint64_t TicksMs() override { return clock_.Ms(); }
+    std::uint64_t PerfCounter() override { return clock_.Ns(); }
+    std::uint64_t PerfFrequency() override { return MonotonicClock::kNsPerSecond; }
+    void DelayMs(std::uint32_t) override {}
+    void* GLProcAddress(const char*) override { return nullptr; }
+    void ReleaseCurrent() override {}
+private:
+    MonotonicClock clock_;
 };
 
 } // namespace okay::platform

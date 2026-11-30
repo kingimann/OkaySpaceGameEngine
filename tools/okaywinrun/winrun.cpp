@@ -644,6 +644,7 @@ int RunImage(const std::vector<uint8_t>& bytes, const std::vector<std::string>& 
         void* teb = NewThreadBlock();
         if (!teb || !EnterThreadBlock(teb)) { *st->error = "could not point GS at the thread block"; return nullptr; }
         CatchCrashes();
+        RegisterProgramMainThread();  // OpenThread can find the program's main thread by its id
         // The floating-point state a Windows x64 thread starts with (Microsoft, "x64 calling convention": MXCSR 0x1F80,
         // the x87 control word 0x027F, which is 53-bit precision; Linux starts with 0x037F, 64-bit).
         const uint16_t fpcsr = 0x027F;

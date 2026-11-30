@@ -35,14 +35,20 @@ open that project with its own version. Install v2.850.1 below.") and the matchi
                                        /OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe (when listed)
                                        /SDL2.dll (only versions from before 2026-11-27)
 <launcher dir>/Versions/<version>/install.txt                   source=kept | installed, date
-<launcher dir>/Versions/.partial-<version>-N/                   scratch while a version is being made (never listed)
+<launcher dir>/Versions/<version>/.okayinstall/record.json      every file with its size and SHA-256 (OkayInstaller's install record)
+<launcher dir>/Versions/<version>/.okayinstall/txn, staging      only while it is being installed (the journal and the downloads)
+<launcher dir>/Versions/.partial-<version>-N/                   scratch of older launchers (cleaned up, never listed)
 <launcher dir>/Versions/.removing-<version>-N/                  scratch while one is being deleted (never listed)
 ```
 
-This is the layout the editor reads (`okayver::InstalledEditorPath`, `InstalledVersions`). A version folder is **whole or not there**:
-files are downloaded, checked and assembled in a `.partial-*` folder, and that folder is renamed into place as the very last step. A
-failed, cancelled or full-disk install removes its scratch folder; a remove renames the folder away first, so the version disappears at
-once or not at all. Leftover scratch folders from a crash are deleted when the launcher starts.
+This is the layout the editor reads (`okayver::InstalledEditorPath`, `InstalledVersions`). A version folder is **whole or not there**.
+Since OkayInstaller stage 6 ([okayinstaller_plan.md](../engine/okayinstaller_plan.md), follow-up 3) installing and keeping a version go
+through OkayInstaller's core (`launcher/VersionsInstall.cpp` over `installer/core`): the files are downloaded and checked (size and SHA-256)
+into `<version>/.okayinstall/staging`, then put in place by one journaled transaction, the editor last and the install record after it. A
+failed, cancelled or full-disk install is rolled back and its folder removed. A crash or a power cut half-way is rolled back the next time
+the Versions page opens (or that version is installed again), and until then the page does not list it, even when its editor is already
+in place. A remove renames the folder away first, so the version disappears at once or not at all (one rename is already all-or-nothing,
+so it needs no journal). Leftover scratch folders are deleted when the launcher starts.
 
 ## Where a version comes from, and how it is checked
 
@@ -134,7 +140,8 @@ Latest, Keep previous versions to 1, the default editor to "this version" and Ge
 | What | What happens |
 |---|---|
 | Not enough free space for an install | refused before downloading, says how much is needed and free |
-| The disk fills mid-download, or any step fails | the scratch folder is removed; no version folder; other versions untouched |
+| The disk fills mid-download, or any step fails | the change is rolled back and the folder removed; no version folder; other versions untouched |
+| The launcher crashes or the power goes while a version is being put in place | not listed; opening the Versions page rolls it back (or finishes it, when the crash came after the commit) |
 | Cancel | the curl child is stopped, the partial file removed, "Nothing was installed" |
 | A file does not match its checksum / size | not kept; the other source is tried; then "did not match its checksum, so it was not installed" |
 | No checksum known | refused before anything is downloaded ("no checksum in the version list"; there is no install-anyway) |

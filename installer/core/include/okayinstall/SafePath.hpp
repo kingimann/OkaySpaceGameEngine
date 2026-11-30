@@ -31,6 +31,12 @@ bool IsSafeRelative(std::string_view rel, std::string* why = nullptr);
 /// extension ("nul.txt"), without regard to case.
 bool IsReservedDeviceName(std::string_view part);
 
+/// A path folded so that two names Windows stores as one file compare equal: ASCII letters, and the upper- and lower-case
+/// pairs of Latin-1, Latin Extended-A, Greek, the basic Cyrillic block and the full-width Latin letters (U+FF21..). Not full
+/// Unicode case folding (NTFS uses its own table, $UpCase): letters outside those blocks are compared as they are.
+/// Written from the Unicode code charts for those blocks. Bytes that are not valid UTF-8 are kept as they are.
+std::string FoldNameCase(std::string_view utf8);
+
 /// root / rel when rel is safe and no part of it that exists below root is a link (or anything but a folder, for the
 /// parts before the last). Empty with a reason otherwise. `root` itself may be anything the caller already checked.
 fs::path ResolveInside(const fs::path& root, std::string_view rel, std::string* why = nullptr);

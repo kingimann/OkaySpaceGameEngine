@@ -192,9 +192,12 @@ bool ParseManifestValue(const json::Value& root, Manifest& m, std::string& err) 
         m.product = "okayspace";
         m.displayName = "OkaySpace";
         if (!ReadFiles(root, m, true, err)) return false;
+        // The launcher's rule for the part, as install_manifest.py writes it: "editor" for Tools/, else "launcher"; an
+        // explicit "part" counts only when it is one of the two (the launcher has always ignored anything else).
         std::set<std::string> parts;
         for (FileEntry& f : m.files) {
-            if (f.component.empty()) f.component = "launcher";
+            if (f.component != "editor" && f.component != "launcher")
+                f.component = okay::str::LowerAscii(f.path).rfind("tools/", 0) == 0 ? "editor" : "launcher";
             parts.insert(f.component);
         }
         for (const std::string& p : parts) {
@@ -213,8 +216,7 @@ bool ParseManifestValue(const json::Value& root, Manifest& m, std::string& err) 
         }
         if (!ReadComponents(root, m, err) || !ReadFiles(root, m, false, err)) return false;
     }
-    m.schema = kManifestSchema;
-    return ValidateManifest(m, err);
+    return ValidateManifest(m, err);   // (m.schema stays the one read: Verify files reads schema 1 only)
 }
 
 }  // namespace
@@ -236,7 +238,7 @@ bool ValidateManifest(const Manifest& m, std::string& err) {
             return Fail(err, "component \"" + c.id + "\" has a name or description that is too long");
     }
     if (m.files.size() > kMaxFiles) return Fail(err, "too many files");
-    std::set<std::string> seen;   // without case: two names Windows would store as one file are refused
+    std::set<std::string> seen;   // without case (FoldNameCase): two names Windows would store as one file are refused
     for (const FileEntry& f : m.files) {
         std::string why;
         if (!IsSafeRelative(f.path, &why)) return Fail(err, "unsafe path \"" + f.path.substr(0, 80) + "\": " + why);
@@ -244,7 +246,7 @@ bool ValidateManifest(const Manifest& m, std::string& err) {
         if (f.size > kMaxFileBytes) return Fail(err, "\"" + f.path + "\" is larger than the limit");
         if (!ids.count(f.component)) return Fail(err, "\"" + f.path + "\" names an unknown component");
         if (!f.source.empty() && !IsSafeRelative(f.source)) return Fail(err, "\"" + f.path + "\" has an unsafe source");
-        if (!seen.insert(okay::str::LowerAscii(f.path)).second) return Fail(err, "\"" + f.path + "\" is listed twice");
+        if (!seen.insert(FoldNameCase(f.path)).second) return Fail(err, "\"" + f.path + "\" is listed twice");
     }
     // A file may not also be a folder of another file ("a" and "a/b").
     for (const std::string& p : seen) {

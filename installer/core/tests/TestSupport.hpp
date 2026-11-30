@@ -1,6 +1,7 @@
 #pragma once
 // Shared pieces of OkayInstaller's tests (installer/core/tests and installer/windows/tests): the check counters and
 // macros, small file helpers, and a fake platform rooted in a temporary folder. Written for this repository.
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -85,6 +86,44 @@ public:
 private:
     fs::path base_;
 };
+
+/// A small, repeatable random source for the fuzz and soak tests (xorshift64*; not for anything secret).
+struct Rng {
+    std::uint64_t s;
+    explicit Rng(std::uint64_t seed) : s(seed ? seed : 0x9E3779B97F4A7C15ull) {}
+    std::uint64_t Next() {
+        s ^= s >> 12;
+        s ^= s << 25;
+        s ^= s >> 27;
+        return s * 0x2545F4914F6CDD1Dull;
+    }
+    std::size_t Below(std::size_t n) { return n ? std::size_t(Next() % n) : 0; }
+    bool Chance(int percent) { return int(Next() % 100) < percent; }
+};
+
+/// One to four random edits of `s`: a flipped bit, a cut, dropped bytes, a repeated piece, one of `tokens` put in, a digit
+/// replaced by one of `huge` (sizes and offsets at the edges), or any byte. The fuzz tests' one mutator.
+inline std::string Mutate(std::string s, Rng& rng, const std::vector<std::string>& tokens, const std::vector<std::string>& huge) {
+    const int edits = 1 + int(rng.Below(4));
+    for (int e = 0; e < edits; ++e) {
+        if (s.empty()) { s = tokens[rng.Below(tokens.size())]; continue; }
+        const std::size_t at = rng.Below(s.size());
+        switch (rng.Below(7)) {
+        case 0: s[at] = char(s[at] ^ (1u << rng.Below(8))); break;
+        case 1: s.resize(at); break;
+        case 2: s.erase(at, 1 + rng.Below(16)); break;
+        case 3: s.insert(at, s.substr(rng.Below(s.size()), rng.Below(64))); break;
+        case 4: s.insert(at, tokens[rng.Below(tokens.size())]); break;
+        case 5: {
+            const std::size_t d = s.find_first_of("0123456789", at);
+            if (d != std::string::npos) s.replace(d, 1, huge[rng.Below(huge.size())]);
+            break;
+        }
+        default: s[at] = char(rng.Below(256)); break;
+        }
+    }
+    return s;
+}
 
 }  // namespace okayinstall::test
 

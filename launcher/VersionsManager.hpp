@@ -10,12 +10,16 @@
 //   <launcher dir>/Versions/<version>/Tools/OkayEngine.exe, OkaySpacePlayer.exe, SDL2.dll     a complete copy of one release
 //                                          (and OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe when it has them)
 //   <launcher dir>/Versions/<version>/install.txt                                              how it got there (kept / installed)
+//   <launcher dir>/Versions/<version>/.okayinstall/record.json                                 every file with its SHA-256 (Verify files reads it)
 //   <launcher dir>/Versions/.partial-*  and  .removing-*                                       scratch folders, never listed
 //
 // Rules the code keeps (and the tests check):
-//  * A version folder appears whole or not at all: files are downloaded, checked and assembled in a scratch folder next
-//    to it, and that folder is renamed into place as the very last step. A failed, cancelled or full-disk install removes
-//    its scratch folder and leaves every other version alone.
+//  * A version folder appears whole or not at all. Installing goes through OkayInstaller's core (installer/core,
+//    launcher/VersionsInstall.cpp): files are downloaded and checked into <v>/.okayinstall/staging, then put in place by one
+//    journaled transaction with the editor last and the install record (<v>/.okayinstall/record.json) after it. A failed,
+//    cancelled or full-disk install is rolled back and its folder removed; a crash or a power cut is rolled back when the
+//    Versions page next opens (CleanStale) or by the next install of that version, and until then ListInstalled skips it. Every other version
+//    is left alone. Removing still renames the folder away first (one step: the version is gone at once or not at all).
 //  * A download is only ever run (moved into place) after its size and SHA-256 match versions.json. Without a checksum
 //    (no index) the size must match the server's and the person must confirm.
 //  * Nothing here touches a project folder, and nothing writes outside <launcher dir>/Versions.
@@ -274,6 +278,9 @@ struct IO {
     std::function<void(const Progress&)> progress;
     std::function<std::uintmax_t(const fs::path&, std::error_code&)> availableSpace;   ///< default: fs::space
     std::function<bool(const std::string& step)> fail;                 ///< tests only: true = this step fails (as a full disk would)
+    /// Tests only: true = stop at this point of OkayInstaller's journal ("op3:mid", "commit", "committed", ...) as a power cut would, leaving
+    /// the folder as it is for the next start's recovery (CleanStale). The install then answers Failed.
+    std::function<bool(const std::string& point)> crash;
 };
 struct InstallOptions {
     bool markKept = false;               ///< install.txt says "kept" (used by KeepCurrent) rather than "installed"
@@ -308,7 +315,8 @@ std::vector<Installed> ListInstalled(const fs::path& launcherDir);
 std::uint64_t DiskUsage(const fs::path& launcherDir);
 /// The sum of every file under `dir` (0 when it is not there); stops counting after 200000 entries.
 std::uint64_t DirectorySize(const fs::path& dir);
-/// Remove scratch folders (.partial-*, .removing-*) left by a crash or a failed delete. Returns how many were removed. A .partial- folder in
+/// Remove scratch folders (.partial-*, .removing-*) left by a crash or a failed delete, and roll back a version whose install was cut off
+/// (its journal is still in <v>/.okayinstall; a version folder left without an editor is then removed). Returns how many were removed. A .partial- folder in
 /// which something was written less than `busyFor` ago is left alone: it may be an install, or the update's copy of the current editor
 /// (KeepCurrent, on the update thread), still at work (the page's start-up clean-up used to delete those, and the kept copy never appeared).
 /// `now` is the time "ago" counts from (tests pass a later time instead of back-dating folders: Windows cannot set a folder's time).

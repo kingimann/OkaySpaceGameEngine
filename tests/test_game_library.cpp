@@ -3,9 +3,11 @@
 // launcher.cfg keys read back (and other keys left alone), playtime, and the list put together.
 #include "test_framework.hpp"
 #include "GameLibrary.hpp"
+#include "ChatSeen.hpp"   // shared/: the chat_seen file both programs read and write
 
 #include <algorithm>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <unistd.h>
 
@@ -27,6 +29,70 @@ void MakeExport(const fs::path& dir, const std::string& exe, const std::string& 
 const okay::launcherlayout::PlayGame* Find(const std::vector<okay::launcherlayout::PlayGame>& v, const std::string& name) {
     for (const auto& g : v) if (g.name == name) return &g;
     return nullptr;
+}
+
+// Sync: what one program writes, the other reads (OkayConsole and the launcher share launcher.cfg, playtime.txt and chat_seen).
+void TestSync() {
+    RUN_SUITE("sync between the launcher and OkayConsole");
+    const fs::path dir = fs::temp_directory_path() / ("okay_sync_" + std::to_string(::getpid()));
+    std::error_code ec; fs::remove_all(dir, ec); fs::create_directories(dir, ec);
+    const fs::path cfg = dir / "launcher.cfg";
+    // The launcher's file: other keys, a favourite, a play.
+    Write(cfg, "accent=3\nfav=/g/a.okayscene\nrecent=/g/a.okayscene\nstat=2|1000|/g/a.okayscene\nui_scale=1.25\n");
+    // The launcher has it in memory (as it does while it runs).
+    G::History launcher = G::ReadHistory(cfg);
+    CHECK(launcher.stats["/g/a.okayscene"].count == 2);
+    // OkayConsole records a play of another game straight in the file: the other lines stay.
+    CHECK(G::RecordPlayInFile(cfg, "/g/b.okayscene", 2000));
+    {
+        std::ifstream f(cfg); std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        CHECK(all.find("accent=3") != std::string::npos && all.find("ui_scale=1.25") != std::string::npos && all.find("fav=/g/a.okayscene") != std::string::npos);
+    }
+    G::History disk = G::ReadHistory(cfg);
+    CHECK(disk.recent.size() == 2 && disk.recent[0] == "/g/b.okayscene" && disk.stats["/g/b.okayscene"].count == 1 && disk.stats["/g/b.okayscene"].last == 2000);
+    // The launcher folds it in before it writes: OkayConsole's play is kept, the launcher's own play too.
+    G::RecordPlay(launcher, "/g/a.okayscene", 1500);
+    CHECK(G::MergeHistory(launcher, disk));
+    CHECK(launcher.stats["/g/a.okayscene"].count == 3 && launcher.stats["/g/b.okayscene"].count == 1);
+    CHECK(launcher.recent.size() == 2 && launcher.recent[0] == "/g/b.okayscene" && launcher.recent[1] == "/g/a.okayscene");
+    CHECK(!G::MergeHistory(launcher, disk));   // nothing new the second time
+    // A play recorded by the launcher, then by OkayConsole: the count is both.
+    CHECK(G::RecordPlayInFile(cfg, "/g/a.okayscene", 3000));
+    CHECK(G::ReadHistory(cfg).stats["/g/a.okayscene"].count == 3 && G::ReadHistory(cfg).recent[0] == "/g/a.okayscene");
+    // At most 16 recent.
+    G::History many;
+    for (int i = 0; i < 20; ++i) G::RecordPlay(many, "/g/" + std::to_string(i), i);
+    CHECK(many.recent.size() == 16 && many.recent[0] == "/g/19");
+
+    // Playtime: each program adds to what is in the file (neither overwrites the other's time).
+    const fs::path pt = dir / "playtime.txt";
+    CHECK(G::PlaytimeKeyFor("/x/Moss/main.okayscene") == "game:Moss");
+    CHECK(G::CreditPlaytime(pt, "game:Moss", "Moss", 60, 100));
+    std::vector<okay::PlaytimeEntry> launcherView;
+    CHECK(G::CreditPlaytime(pt, "game:Moss", "Moss", 30, 200, &launcherView));   // the other program
+    CHECK(launcherView.size() == 1 && launcherView[0].seconds == 90 && launcherView[0].lastPlayed == 200);
+    CHECK(G::CreditPlaytime(pt, "game:Kart", "Kart", 500, 300));
+    const auto all = G::ReadPlaytime(pt);
+    CHECK(all.size() == 2 && all[0].key == "game:Kart" && all[1].seconds == 90);   // most played first
+    CHECK(G::ReadPlaytimeSeconds(pt)["game:Moss"] == 90);
+
+    // Read marks: the launcher's chat_seen file, written by one program and read by the other; merges keep the newer id.
+    CHECK(okaychat::SafeUserFileName("a b/c") == "a_b_c");
+    const fs::path seenFile = okaychat::SeenFile(dir, "maya");
+    CHECK(seenFile.filename() == "chat_seen_maya.cfg");
+    okaychat::SeenMarks a; a.dm["u1"] = 40; a.group[7] = 50; a.floor = 10; a.haveFloor = true;
+    CHECK(okaychat::WriteSeen(seenFile, a));
+    okaychat::SeenMarks b = okaychat::ReadSeen(seenFile);
+    CHECK(b.dm["u1"] == 40 && b.group[7] == 50 && b.floor == 10 && b.haveFloor);
+    CHECK(okaychat::SeenChecksum(a) == okaychat::SeenChecksum(b));
+    b.dm["u1"] = 45; b.dm["u2"] = 3;   // OkayConsole read more
+    okaychat::SeenMarks launcherSeen = a; launcherSeen.group[7] = 60;   // the launcher read the group meanwhile
+    CHECK(okaychat::MergeSeen(launcherSeen, b));
+    CHECK(launcherSeen.dm["u1"] == 45 && launcherSeen.dm["u2"] == 3 && launcherSeen.group[7] == 60);
+    CHECK(!okaychat::MergeSeen(launcherSeen, b));
+    okaychat::SeenMarks none = okaychat::ReadSeen(dir / "missing.cfg");
+    CHECK(none.dm.empty() && !none.haveFloor);
+    fs::remove_all(dir, ec);
 }
 
 }  // namespace
@@ -87,5 +153,6 @@ int main() {
     CHECK(G::GameTitleFromPath(star) == "Starfall" && G::GameTitleFromPath("/x/Moss_Data/main.okayscene") == "Moss");
     CHECK(G::PlaytimeLabel("a|b\nc") == "a/b/c");
     fs::remove_all(root, ec);
+    TestSync();
     TEST_MAIN_RESULT();
 }

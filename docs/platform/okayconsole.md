@@ -6,6 +6,21 @@ services: `okay::console::sys`). It is a different system from the editor's Cons
 whose frozen namespace is `okayconsole::` (`shared/ConsoleScriptLink.hpp`); the two share nothing but the word. The UI (Home, Library, guide panel) has its own
 section, added by the UI work; this file starts with the system services.
 
+## Stage 2: Friends, Messages, Store, the keyboard, sync
+
+- Pages: `console/src/Pages.hpp` (models, layout; `okayconsole_pages`) and `PagesDraw.cpp`. Home's model gives a page every
+  press while its body has the focus (`Cmd::Page`); the page answers `LeaveUp` (to the tabs) or `LeaveBack` (to Home).
+- Data: `console/src/SocialSync.cpp`, one worker over `okay::Friends` / `okay::Messages` / `okay::Workshop` with an
+  `AccountService` from the launcher's saved session. The friend rules are the launcher's (`launcher/FriendsList.hpp`).
+- Keyboard: `shared/OnScreenKeyboard.hpp` (`okaykb::PadKeyboard`): A types, X deletes, Y space, LB shift (twice: caps),
+  Start done, B cancel; the physical keyboard types too. The editor's phone keyboard uses the same rows.
+- Downloads: `shared/DownloadQueue.cpp` (the launcher's queue, moved): two at once, pause / resume (from 0), cancel,
+  retry; a finished .zip is unpacked into `community/<file>` (an update into the folder it is in).
+- Sync files (both programs read and write): `launcher.cfg` `recent=` / `stat=` (OkayConsole rewrites only those lines;
+  the launcher merges before it writes), `playtime.txt` (read, add, write), `chat_seen_<account>.cfg` (merged, newer
+  id wins). A write by one program between the other's read and write can still be lost (no lock across programs).
+- OkayConsole finds the player beside it or in `Tools/`.
+
 ## System services
 
 Library `okayconsole_system` in `console/system/` (feature map 17.22). A pure core, tested on Linux

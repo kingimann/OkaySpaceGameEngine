@@ -45847,7 +45847,7 @@ int main(int argc, char** argv) {
                     // The UI view laid out on a phone (headless pictures of the device preview): a full-bleed background, a
                     // Safe Area holding a top bar and a bottom row of buttons, and one button put straight on the canvas at
                     // the top-left (under the notch: what the safe area is for). Pick the phone with okay_settings.txt's
-                    // "gamedevice2" and "gamedeviceland" lines.
+                    // "gamedevice2" and "gamedeviceland" lines; OKAY_UI_FOCUS=Scene brings the view to the front.
                     GameObject* root = ed.scene().CreateGameObject("Canvas");
                     auto* cv = root->AddComponent<Canvas>();
                     cv->scaleMode = Canvas::ScaleMode::ConstantPhysicalSize;   // one dp per design pixel on the phone

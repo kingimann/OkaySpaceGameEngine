@@ -80,8 +80,8 @@ setters through `super` in compound assignments, labelled function declarations 
 says), `String.prototype.normalize` (returns the string), locale rules (`localeCompare` compares code units, case
 mapping covers ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic), resizable / growable buffers
 (`ArrayBuffer(n, { maxByteLength })` makes a fixed one; no `resize`), `Atomics.wait` (the only thread can not block:
-a TypeError) and `waitAsync`, iterator helpers (`Iterator`), `Array.fromAsync`. `yield*` forwards `next` values and
-`return` but not `throw` to the inner iterator. A `for-of` loop closes its iterator (`return()`) when it is left by
+a TypeError) and `waitAsync`, iterator helpers (`Iterator`), `Array.fromAsync`. `yield*` forwards `next`, `throw` (an inner iterator without `throw()` is closed and
+the `yield*` throws a TypeError) and `return` (closing the inner iterator) to the inner iterator. A `for-of` loop closes its iterator (`return()`) when it is left by
 `break`, `continue` to an outer loop, `return` or a throw (14.7.5.7; on a throw an error from `return()` is dropped and
 the first throw goes on); `for await` closes on `break` and `return` only.
 

@@ -215,6 +215,7 @@ enum Op : std::uint16_t {
     OP_Arguments, OP_RestArgs, OP_CheckCoercible, OP_Debugger, OP_SetName, OP_NewRegExp,
     OP_SetProtoLit, OP_TemplateObj, OP_GetAsyncIter, OP_AsyncIterNext, OP_AsyncIterValue, OP_SetHome, OP_ImportCall,
     OP_NewPrivate, OP_GetPrivate, OP_SetPrivate, OP_DefPrivate, OP_HasPrivate, OP_UpToLocal,
+    OP_ResumeDelegate, OP_IterThrow,
     OP_Count
 };
 

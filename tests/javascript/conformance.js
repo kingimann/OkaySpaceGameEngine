@@ -793,6 +793,32 @@ eq("email-ish", /^[\w.+-]+@[\w-]+\.[\w.]+$/.test("a.b+c@d-e.fg"), true);
     eq("labelled continue through a closing loop", n, 4);
 }
 
+// ---- yield* hands throw() to the inner iterator (27.5: the delegating yield)
+{
+    function* inner() { try { yield 1; yield 2; } catch (e) { yield "inner caught " + e; return "inner done"; } }
+    function* outer() { const r = yield* inner(); yield "outer got " + r; }
+    const g = outer();
+    eq("yield* first", g.next().value, 1);
+    eq("yield* throw reaches the inner generator", g.throw("x").value, "inner caught x");
+    eq("yield* result after a throw", g.next().value, "outer got inner done");
+    eq("yield* finished", g.next().done, true);
+    let closed = false;
+    const plain = { [Symbol.iterator]() { return this; }, next() { return { value: 7, done: false }; },
+                    return() { closed = true; return {}; } };
+    function* over() { yield* plain; }
+    const h = over();
+    h.next();
+    throws("yield* throw without inner throw()", () => h.throw(new Error("no")), TypeError);
+    eq("yield* closes an inner iterator without throw()", closed, true);
+    function* arr() { yield* [1, 2]; }
+    const a = arr();
+    a.next();
+    throws("yield* throw into an array iterator", () => a.throw(1), TypeError);
+    const r = (function* () { yield* inner(); })();
+    r.next();
+    eq("yield* return still closes", JSON.stringify(r.return(5)), '{"value":5,"done":true}');
+}
+
 // ---- eval and Function are not available (sandbox)
 throws("no eval", () => eval("1"), EvalError);
 throws("no Function", () => Function("return 1"), EvalError);

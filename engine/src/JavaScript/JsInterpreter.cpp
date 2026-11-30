@@ -1762,6 +1762,28 @@ Value Execute(Runtime& rt, int entry) {
                         LOAD();
                         break;
                     }
+                    case OP_ResumeDelegate: {   // yield*: [value] stays for every way of resuming
+                        int mode = M.resumeMode;
+                        M.resumeMode = 0;
+                        if (mode == 0) pc = cl->code->code.data() + I.a;
+                        else if (mode == 2) ++pc;   // over the throw path's jump: the return path
+                        break;
+                    }
+                    case OP_IterThrow: {   // [iterator record, value] -> [result object]
+                        IterRec* r = static_cast<IterRec*>(SP[-2].O());
+                        Value m = r->fast ? Value() : rt.Get(r->iter, rt.Intern("throw"));
+                        if (m.IsNullish()) {
+                            IterClose(rt, r);
+                            rt.ThrowType("yield*: the inner iterator has no throw method");
+                        }
+                        if (!rt.IsCallable(m)) rt.ThrowType("the iterator's throw is not a function");
+                        Value arg = SP[-1];
+                        Value res = rt.Call(m, r->iter, &arg, 1);
+                        if (!res.IsObj()) rt.ThrowType("an iterator's throw() must return an object");
+                        SP[-2] = res;
+                        --SP;
+                        break;
+                    }
                     case OP_ResumeCheck: {
                         int mode = M.resumeMode;
                         M.resumeMode = 0;

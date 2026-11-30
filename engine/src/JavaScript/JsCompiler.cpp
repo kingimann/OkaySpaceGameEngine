@@ -182,7 +182,7 @@ struct Compiler {
             case OP_Gt: case OP_Ge: case OP_JumpF: case OP_JumpT: case OP_ArrPush: case OP_ArrSpread:
             case OP_DefFieldK: case OP_CopyProps: case OP_DelElem: case OP_RunFields: case OP_StoreThis:
             case OP_IterClose: case OP_IterStep: case OP_Throw: case OP_LtJumpF: case OP_Return:
-            case OP_Class: case OP_IterSend: case OP_SetFieldInit: case OP_NewRegExp: case OP_SetProtoLit:
+            case OP_Class: case OP_IterSend: case OP_IterThrow: case OP_SetFieldInit: case OP_NewRegExp: case OP_SetProtoLit:
                 return op == OP_LtJumpF ? -2 : op == OP_Class ? 1 : -1;
             case OP_SetElem: case OP_DefField: case OP_DefGetter: case OP_DefSetter: case OP_DefMethod:
             case OP_SuperGet:
@@ -2033,17 +2033,30 @@ struct Compiler {
             Emit(OP_GetLoc, it);
             Emit(OP_GetLoc, recv);
             Emit(OP_IterSend);   // [result object]
+            const int afterSend = Here();
             Emit(OP_Dup);
             Emit(OP_GetProp, AtomConst("done"));
             int jdone = EmitJump(OP_JumpT);
             Emit(OP_GetProp, AtomConst("value"));
             Emit(OP_Yield);
-            int jnext = Emit(OP_ResumeCheck, -1);
+            // next(v) -> jnext; throw(v) -> the next instruction; return(v) -> the one after it
+            int jnext = Emit(OP_ResumeDelegate, -1);
+            const int resumedDepth = fs->depth;
+            const int jthrow = EmitJump(OP_Jump);
             // return(v) on the outer generator: close the inner one, then return
             Emit(OP_GetLoc, it);
             Emit(OP_IterClose);
             EmitReturn();
+            // throw(v) on the outer generator goes to the inner one's throw (27.5.3.? yield* step 7.b); one without a
+            // throw method is closed and the yield* throws a TypeError
+            Patch(jthrow);
+            fs->depth = resumedDepth;
+            Emit(OP_GetLoc, it);
+            Emit(OP_Swap);
+            Emit(OP_IterThrow);   // [result object]
+            Emit(OP_Jump, afterSend);
             Patch(jnext);
+            fs->depth = resumedDepth;
             Emit(OP_PutLoc, recv);
             Emit(OP_Jump, top);
             Patch(jdone);

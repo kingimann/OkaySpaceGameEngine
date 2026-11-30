@@ -602,7 +602,7 @@ private:
     }
     void UpdateSafeArea() {
         int l = 0, t = 0, r = 0, b = 0, pw = 0, ph = 0;
-        if (!window_ || !jni::SafeInsets(l, t, r, b)) return;
+        if (!window_ || !jni::WindowInsetsPx(l, t, r, b)) return;
         window_->PhysicalSize(pw, ph);
         const SafeArea s = SafeAreaFractions(pw, ph, l, t, r, b);
         UISafeInsetFractions& f = UISafeInsets();

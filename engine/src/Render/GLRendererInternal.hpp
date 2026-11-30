@@ -16,6 +16,7 @@
 #endif
 #if defined(__ANDROID__)
 #  include <GLES3/gl3.h>    // Android (platform/android): OpenGL ES 3.0 types, enums and the core entry points the 1.1 header gave
+typedef double GLdouble;      // not in GLES (glClearDepthf takes a float); only the desktop GL path calls glClearDepth, never started on Android
 #else
 #  include <GL/gl.h>          // GL 1.1 types + enums only
 #endif

@@ -140,7 +140,7 @@ int Connection() {
     return kind;
 }
 
-bool SafeInsets(int& l, int& t, int& r, int& b) {
+bool WindowInsetsPx(int& l, int& t, int& r, int& b) {
     l = t = r = b = 0;
     JNIEnv* e = Env();
     jobject act = Activity();

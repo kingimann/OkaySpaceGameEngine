@@ -14,7 +14,7 @@ float Battery(bool* charging);
 /// 0 none, 1 Wi-Fi / Ethernet, 2 cellular, -1 unknown (needs ACCESS_NETWORK_STATE).
 int Connection();
 /// The safe-area insets in window pixels: the display cutout where Android 9+ reports one, else the system bars.
-bool SafeInsets(int& left, int& top, int& right, int& bottom);
+bool WindowInsetsPx(int& left, int& top, int& right, int& bottom);
 bool HasPermission(const std::string& fullName);       // "android.permission.CAMERA"
 void RequestPermissions(const std::vector<std::string>& fullNames);   // the system asks the person; the answer is read later with HasPermission
 std::string DeviceModel();                              // android.os.Build.MODEL

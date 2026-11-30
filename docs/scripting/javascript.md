@@ -48,7 +48,8 @@ ReferenceError), functions, arrow functions, closures (a fresh binding per loop 
 default and rest parameters, `arguments`, spread in calls, arrays and objects, destructuring (array, object, nested,
 defaults, rest, in parameters, declarations, assignments, `for` heads and `catch`), template literals and tagged
 templates (`String.raw`), classes with `extends`, `super(...)`, `super.x` (also inside arrows), `static` members,
-`static { }` blocks, instance and static fields, `#private` fields, methods, getters and setters (instance and static,
+`static { }` blocks, instance and static fields (also computed ones, `[key] = value`: the key is worked out once, when
+the class is made, in member order, 15.7.10), `#private` fields, methods, getters and setters (instance and static,
 `#x in obj`, the early errors for an undeclared or duplicate name), getters and setters, computed method keys,
 `new.target`, `for` / `for-in` / `for-of` / `for await`, `while`, `do`, `switch`, `break` and `continue` with labels,
 `try` / `catch` (with or without a binding) / `finally` (also around `return`, `break` and `continue`), `throw`, the
@@ -74,7 +75,7 @@ starts to run, not when it is linked (in a cycle, a call before that sees undefi
 
 Not supported (yet): Unicode property escapes `\p{...}` and the `v` flag in regular expressions (they need Unicode
 Character Database tables, which we do not ship: a clear SyntaxError; without the `u` flag `\p` is a plain `p`), the
-`d` flag's indices (accepted, no `indices`), computed class field names, `super()` inside an arrow function, getters /
+`d` flag's indices (accepted, no `indices`), `super()` inside an arrow function, getters /
 setters through `super` in compound assignments, labelled function declarations (an error in strict code, as the spec
 says), `String.prototype.normalize` (returns the string), locale rules (`localeCompare` compares code units, case
 mapping covers ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic), resizable / growable buffers
@@ -198,6 +199,23 @@ typed table (`Vector3.up`, `Vector3.Distance(a, b)`), and vectors have `x`, `y`,
 `scale` (a number or a vector), `div`, `negate`, `equals`, `clone`, `set`, `toString`. Setting an unknown or read-only
 property on an engine object is a TypeError (no silent typos); reading an unknown one gives `undefined`, as in
 JavaScript.
+
+## Debugging and errors
+
+- A thrown error carries its stack (`e.stack`: "  in name at chunk:line" lines) and the Console line names the handler
+  and the line.
+- The shared script debugger (`okay/Scripting/ScriptDebug.hpp`, `docs/scripting/debugging.md`): `JavaScriptVM` is an
+  `IDebugTarget` (call stack, the variables of each frame and its `this`, the script's fields, top-level variables and
+  globals, watches). The bytecode loop has a line hook (`Runtime::lineHook`, before the first instruction of each new
+  line and on a jump back) and an error hook (`Runtime::errorHook`, for a throw no `try` catches outside async
+  functions and promise jobs, called before the frame is left). The compiler records each named variable's slot and
+  the instructions where it is in scope (`Proto::locals`); captured variables are read through their cells. There is
+  no `eval`, so a watch is compiled as `export default function (locals...) { return (expression); }` and called with
+  the frame's values and `this`. The VM sets the hooks only for a call that starts while the debugger may stop.
+- Hot reload (`okay/Scripting/ScriptHotReload.hpp`): the "javascript" state carrier (`JavaScriptVM::CarryState`) copies
+  the script object's fields, top-level `let` / `const` and globals that the new version also has with the same kind
+  of value; arrays and plain objects are copied deeply (cycles kept), vectors and object references cross, functions,
+  class instances and Maps do not. Tests: `lua_js_debug`.
 
 ## Editor
 

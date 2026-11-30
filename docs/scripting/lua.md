@@ -34,10 +34,10 @@ arithmetic and bitwise events, `__eq`, `__lt`, `__le`, `__len`, `__concat`, `__u
 `close`); `error`, `pcall`, `xpcall` with "chunk:line:" positions and variable names ("attempt to index a nil value
 (global 'foo')"); `load` for text chunks (with an environment).
 
-Libraries (sandboxed): base (no `dofile`, `loadfile`, `require`), `string` (all functions but `dump`; `pack`,
+Libraries (sandboxed): base (no `dofile`, `loadfile`, `require`; with `warn`), `string` (all functions but `dump`; `pack`,
 `unpack` and `packsize` follow manual 6.4.2 with this build's sizes: int 4, long / integer / size_t 8, float 4,
-double 8, native order little-endian, native maximum alignment 8), `table`, `math`, `coroutine`, `utf8`, `os.clock`, `os.time`, `os.date`, `os.difftime`. Not
-present: `io`, `os.execute`, `os.exit`, `os.getenv`, `os.remove`, `package`, `debug`.
+double 8, native order little-endian, native maximum alignment 8), `table`, `math`, `coroutine`, `utf8`, `os.clock`, `os.time`, `os.date`, `os.difftime`, `debug.traceback`. Not
+present: `io`, `os.execute`, `os.exit`, `os.getenv`, `os.remove`, `package`, the rest of `debug`.
 
 Not supported (documented differences):
 - `__gc` finalizers (manual 2.5.3) work for tables: `setmetatable` with a `__gc` field marks the table; when nothing
@@ -63,6 +63,26 @@ Not supported (documented differences):
 Limits: an instruction budget (`State::SetBudget`; scripts get 20 million instructions per callback) that `pcall` can
 not catch, a memory limit (`State::memoryLimit`, 256 MB), 200 nested native calls, 200 000 frames, 1 000 000 stack
 slots, 200 syntax levels, strings up to 1 GB. Pattern matching and big string building count against the budget.
+
+## Debugging and errors
+
+- A runtime error names the line (`script:12: attempt to index a nil value (local 'enemy')`) and the Console line also
+  has the call stack, taken before the frames are left (`stack traceback: ... in function 'hit' ... in function
+  'on_update'`); the chunk name is replaced by the script's file. `LuaScriptVM::LastTraceback()` keeps it.
+- The shared script debugger (`okay/Scripting/ScriptDebug.hpp`, `docs/scripting/debugging.md`): `LuaScriptVM` is an
+  `IDebugTarget` (call stack, the locals of each frame, the script's fields and globals, watches). The interpreter has a
+  line hook (`State::lineHook`, called before the first instruction of each new line and on a jump back to a line) and
+  an error hook (`State::errorHook`, for errors no `pcall` will catch, called before unwinding so the faulting frame's
+  locals can be read). The compiler records each named local's slot and the instructions where it is in scope
+  (`Proto::locals`). The VM sets the hooks only for a call that starts while the debugger may stop, so a game without
+  breakpoints pays one test per instruction and nothing else. A watch is compiled as `return <expression>` with an
+  environment holding the frame's locals whose lookups fall back to the globals.
+- Library: `debug.traceback([message])` (the rest of the `debug` library stays out: it reaches other functions'
+  locals and metatables) and `warn(...)` (to the Console as "Lua warning: ..."; `warn("@off")` / `warn("@on")`).
+- Hot reload (`okay/Scripting/ScriptHotReload.hpp`): the "lua" state carrier (`LuaScriptVM::CarryState`) copies every
+  field of the script table and every script global that the new version also has with the same kind of value; tables
+  are copied deeply (cycles kept), vectors and object references cross, functions and coroutines do not (the new code
+  brings its own). Tests: `lua_js_debug`.
 
 ## Scripts on objects
 

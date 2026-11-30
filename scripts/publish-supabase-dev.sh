@@ -10,10 +10,11 @@
 # only: never put them in a file, never trace this script (it refuses `set -x` while a key is set).
 #
 # What it writes (public bucket "releases"; it must already exist; nothing else is ever written, read the assert_dev function):
-#   dev/v<ver>/OkaySpace.exe, OkayEngine.exe, OkaySpacePlayer.exe, OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe
+#   dev/v<ver>/OkaySpace.exe, OkayEngine.exe, OkaySpacePlayer.exe, OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe,
+#              OkayConsole.exe
 #                            the test build's files. Uploaded WITHOUT x-upsert: the storage service
 #                            itself refuses to overwrite a file that is there, so a published test build can never change.
-#   dev/versions.json        the list of test builds with the size and SHA-256 of the six programs (scripts/dev_index.py). The launcher
+#   dev/versions.json        the list of test builds with the size and SHA-256 of the seven programs (scripts/dev_index.py). The launcher
 #                            REFUSES a file with no checksum there, so the publish stops if one cannot be written or does not read back
 #   dev/versions.json.sig    ed25519 signature of that list (scripts/sign_index.py), made when OKAY_UPDATE_SIGNING_SEED is set
 #   dev/NOTES-DEV.txt        "Test build of <branch> (<sha>)", the note, and the base release: the launcher's "what's new" lines
@@ -37,7 +38,7 @@
 #   DEV_MAIN_COUNT, DEV_MAIN_SHA  the build's place on main (scripts/main_position.sh: git rev-list --count of the main commit it was built from
 #                or on top of, and that commit), written into dev/versions.json as mainCount / mainSha (optional; empty = not known)
 #   DIST_DIR     build output to publish (default build-win-dist): OkaySpace.exe, Tools/OkayEngine.exe, Tools/OkaySpacePlayer.exe,
-#                Tools/OkaySpaceBrowser.exe, Tools/OkaySpaceScriptEditor.exe, Tools/OkaySpaceVisualScript.exe, VERSION.txt
+#                Tools/OkaySpaceBrowser.exe, Tools/OkaySpaceScriptEditor.exe, Tools/OkaySpaceVisualScript.exe, Tools/OkayConsole.exe, VERSION.txt
 #   DEV_KEEP     how many test builds to keep in the bucket (default 3, at most 10)
 #   SUPABASE_URL project URL (default: the one baked into CMakeLists.txt)
 #   BUCKET       the bucket (default releases)
@@ -94,7 +95,7 @@ VER="$(head -n1 "$DIST_DIR/VERSION.txt" 2>/dev/null | tr -d '\r ' || true)"   # 
 BASE="${VER%.*}"                           # 2.876.0.17 -> 2.876.0 : the release it was made on
 # The editor, the player, the launcher, and the programs of their own the launcher's Create and Browser pages start (launcher/UpdaterCore.hpp
 # PlanTools installs them into Tools/). Every one is required here, with its size and SHA-256 in versions.json.
-declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe)
+declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkayConsole.exe)
 declare -A SRC=(
     [OkaySpace.exe]="$DIST_DIR/OkaySpace.exe"
     [OkayEngine.exe]="$DIST_DIR/Tools/OkayEngine.exe"
@@ -102,6 +103,7 @@ declare -A SRC=(
     [OkaySpaceBrowser.exe]="$DIST_DIR/Tools/OkaySpaceBrowser.exe"
     [OkaySpaceScriptEditor.exe]="$DIST_DIR/Tools/OkaySpaceScriptEditor.exe"
     [OkaySpaceVisualScript.exe]="$DIST_DIR/Tools/OkaySpaceVisualScript.exe"
+    [OkayConsole.exe]="$DIST_DIR/Tools/OkayConsole.exe"
 )
 for n in "${NAMES[@]}"; do
     f="${SRC[$n]}"

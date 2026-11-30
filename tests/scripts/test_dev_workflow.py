@@ -36,7 +36,7 @@ fails = []
 
 
 # The programs of their own every test build ships in Tools/ (scripts/build-windows-dist.sh, launcher/UpdaterCore.hpp PlanTools).
-TOOL_EXES = ("OkaySpaceBrowser.exe", "OkaySpaceScriptEditor.exe", "OkaySpaceVisualScript.exe")
+TOOL_EXES = ("OkaySpaceBrowser.exe", "OkaySpaceScriptEditor.exe", "OkaySpaceVisualScript.exe", "OkayConsole.exe")
 
 
 def check(cond, what):

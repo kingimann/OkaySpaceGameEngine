@@ -474,7 +474,7 @@ void DrawThisVersion(const Host& h) {
     }
     std::string sub;
     const std::string launcher = okayver::NormalizeVersion(h.launcherVersion);
-    if (!h.programsNote.empty()) sub = "The editor or the player is not this version: see below.";   // (said in full under the row, with Repair)
+    if (!h.programsNote.empty()) sub = "Some programs need a repair: see below.";   // (said in full under the row, with Repair: another version, or missing)
     else if (launcher.empty() || cur.empty() || launcher == cur) sub = "The launcher, the editor and the player are all this version.";
     else sub = "The editor and player are " + V(cur) + "; this launcher window is still " + V(launcher) + " until you restart it.";
     DrawTextAt(dl, ImVec2(p0.x, p0.y + titleH + okl::UiPx(6.0f)), Fit(sub, textW).c_str(), ImGui::GetColorU32(ImGuiCol_TextDisabled));

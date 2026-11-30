@@ -2326,6 +2326,22 @@ private:
         --quiet_;
         pick(n->text);
     }
+    // A new node with e's contents (kind, text, value, place, children, type), to put under e when
+    // e becomes a node around it (a conversion call or a cast).
+    static std::unique_ptr<Expr> takeNode(Expr& e) {
+        auto self = std::make_unique<Expr>();
+        self->kind = e.kind;
+        self->text = e.text;
+        self->ival = e.ival;
+        self->litUnsigned = e.litUnsigned;
+        self->litRank = e.litRank;
+        self->line = e.line;
+        self->col = e.col;
+        self->file = e.file;
+        self->kids = std::move(e.kids);
+        self->ty = std::move(e.ty);
+        return self;
+    }
     void convertTo(Expr& e, const Type* want, Conv how = Conv::Implicit) {
         overloadByTarget(e, want);
         if (!genericToPointer(e, want)) convertIfNeeded(e, want, how);
@@ -2337,17 +2353,7 @@ private:
             ET v = decay(checkExpr(e));
             --quiet_;
             if (v.bad || !v.type || (v.type->kind != Type::Kind::Pointer && v.type->kind != Type::Kind::Function)) return;
-            auto self = std::make_unique<Expr>();
-            self->kind = e.kind;
-            self->text = e.text;
-            self->ival = e.ival;
-            self->litUnsigned = e.litUnsigned;
-            self->litRank = e.litRank;
-            self->line = e.line;
-            self->col = e.col;
-            self->file = e.file;
-            self->kids = std::move(e.kids);
-            self->ty = std::move(e.ty);
+            auto self = takeNode(e);
             e.kind = Expr::Kind::Cast;
             e.text.clear();
             e.ival = 0;
@@ -2428,17 +2434,7 @@ private:
         if (exact) conv = exact;
         else if (want && want->kind == Type::Kind::Struct) return;  // a class only from its own conversion
         if (!conv) return;
-        auto self = std::make_unique<Expr>();
-        self->kind = e.kind;
-        self->text = e.text;
-        self->ival = e.ival;
-        self->litUnsigned = e.litUnsigned;
-        self->litRank = e.litRank;
-        self->line = e.line;
-        self->col = e.col;
-        self->file = e.file;
-        self->kids = std::move(e.kids);
-        self->ty = std::move(e.ty);
+        auto self = takeNode(e);
         auto member = mkE(Expr::Kind::Member, e);
         member->text = ".";
         member->kids.push_back(std::move(self));
@@ -4173,6 +4169,16 @@ private:
         return checkExpr(e);
     }
 
+    // An ordinary function (or overload set) named 'name' seen from the namespace being checked,
+    // innermost enclosing namespace first, then (fileScope) the file scope; empty if none.
+    std::string plainFunctionNamed(const std::string& name, bool fileScope) {
+        for (std::string sc = inNs_; !sc.empty();) {
+            if (scopes_.front().count(sc + "::" + name) || overloads_.count(sc + "::" + name)) return sc + "::" + name;
+            sc = outerScope(sc);
+        }
+        if (fileScope && (scopes_.front().count(name) || overloads_.count(name))) return name;
+        return {};
+    }
     ET checkCall(Expr& e) {
         if (e.kids.empty() || !e.kids[0]) return bad(e.line, e.col);
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
@@ -4357,13 +4363,7 @@ private:
                         return checkCall(e);
                     }
                 }
-                for (std::string sc = inNs_; plain.empty() && !sc.empty();) {
-                    if (scopes_.front().count(sc + "::" + name) || overloads_.count(sc + "::" + name))
-                        plain = sc + "::" + name;
-                    sc = outerScope(sc);
-                    if (sc.empty()) break;
-                }
-                if (plain.empty() && (scopes_.front().count(name) || overloads_.count(name))) plain = name;
+                plain = plainFunctionNamed(name, true);
                 if (!plain.empty()) {
                     c0.text = plain;
                     return checkCall(e);
@@ -4500,14 +4500,7 @@ private:
                 // functions of the name are candidates too ([over.match.funcs] p7), as when no
                 // template takes this many arguments (above): MixField(h, 1.5f) beside a template
                 // enabled only for enumerations.
-                std::string plain;
-                for (std::string sc = inNs_; plain.empty() && !sc.empty();) {
-                    if (scopes_.front().count(sc + "::" + name) || overloads_.count(sc + "::" + name))
-                        plain = sc + "::" + name;
-                    sc = outerScope(sc);
-                    if (sc.empty()) break;
-                }
-                if (plain.empty() && tmplQual.empty() && (scopes_.front().count(name) || overloads_.count(name))) plain = name;
+                std::string plain = plainFunctionNamed(name, tmplQual.empty());
                 if (!tmplQual.empty() && (scopes_.front().count(tmplQual + "::" + name) || overloads_.count(tmplQual + "::" + name)))
                     plain = tmplQual + "::" + name;
                 if (!plain.empty() && c0.kids.empty()) {

@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include "WorkProgress.hpp"   // the loading bars' counts
 #include <string>
 #include <vector>
 
@@ -89,6 +90,12 @@ public:
         /// Open a script at a 1-based line (the editor: its Script Editor). Used by a custom node's Edit node and by Make a custom
         /// version. Empty: the status line names the file and line.
         std::function<void(const std::string& path, int line)> openScript;
+        /// Graph files at least this big (bytes) load over several frames with a loading bar ("n of N nodes"). 0: always at once.
+        std::size_t largeGraphBytes = 48u * 1024u;
+        /// Graphs with at least this many blocks are checked over several frames ("n of N steps"). 0: always at once.
+        std::size_t largeCheckNodes = 250;
+        /// How long the loading bars' work may take in one frame, in milliseconds.
+        double workBudgetMs = 6.0;
     };
 
     explicit VisualScriptApp(Config config);
@@ -242,6 +249,22 @@ public:
     /// list or text), "pin<block>_<input>" (an unwired input's slot or text), "qk<block>_<field>" / "q<block>_<field>" (a Quick
     /// block's key / other field), "addstep<block>", "case<block>", "newvar" and "addvar" (the saved values panel).
     bool FieldOnScreen(const std::string& id, float& x0, float& y0, float& x1, float& y1) const;
+
+    // ---- loading bars ----
+    /// The work running now, one bar each: loading a large graph ("n of N nodes", then its wires), checking a large graph ("n of N
+    /// steps"), building the block library from the node registry and the engine API ("n of N blocks"). Empty when nothing runs.
+    std::vector<okay::work::WorkProgress> Work() const;
+    /// Cancel the work with this title ("" = all). A cancelled load opens nothing; a cancelled check keeps the last results.
+    void CancelWork(const std::string& title = "");
+    /// Do `budgetMs` of the running work (Frame does it every frame). False when nothing is left. FinishWork: all of it now.
+    bool PumpWork(double budgetMs);
+    void FinishWork();
+    /// Build the block library again over the next frames (also done when the registry changes).
+    void RebuildLibrary();
+    /// The library build's own counts (also while its bar is not shown yet: it shows after a quarter second), and how many of
+    /// its blocks were made from the engine API's binding table.
+    okay::work::WorkProgress LibraryProgress() const;
+    std::size_t LibraryApiBlocks() const;
 
     /// Draw the Visual Script app in (x, y, w, h) and act on what the person did. Between OkayUI::BeginFrame and EndFrame.
     void Frame(float x, float y, float w, float h);

@@ -1471,8 +1471,19 @@ public:
         path = p; dirty = false;
         return true;
     }
-    /// Replace the graph with OkayVS text (keeps the path). Used by load, undo and paste.
+    /// Replace the graph with OkayVS text (keeps the path). Used by load, undo and paste. The same three steps the loading bar's
+    /// loader (VsGraphLoadJob, VisualScriptLoad.hpp) spreads over frames: beginText, textLine for each line, endText.
     void fromText(const std::string& text) {
+        beginText(text);
+        LoadState st;
+        std::istringstream f(text);
+        std::string line;
+        while (std::getline(f, line)) textLine(line, st);
+        endText(st);
+    }
+    /// What a load keeps between lines: the highest id, and each node's index by id (a lookup per line instead of a search).
+    struct LoadState { int maxId = 0; std::unordered_map<int, std::size_t> index; };
+    void beginText(const std::string& text) {
         std::string keepPath = path;
         clear(); path = keepPath;
         // The custom-node scripts it names: loaded (once; again when they changed) so their nodes have pins.
@@ -1480,13 +1491,22 @@ public:
             nodeLibs = okay::vs::CustomNodeLibsInGraphText(text);
             okay::vs::LoadCustomNodeLibs(text, path);
         }
-        std::istringstream f(text);
-        std::string line;
-        int maxId = 0;
-        while (std::getline(f, line)) {
+    }
+    /// True when an OkayVS line makes a node ("node <id> <type> ..."): the loader counts these as its "nodes".
+    static bool IsNodeLine(const std::string& line) {
+        const std::size_t a = line.find_first_not_of(" \t");
+        return a != std::string::npos && line.compare(a, 5, "node ") == 0;
+    }
+    void textLine(const std::string& line, LoadState& st) {
+        int& maxId = st.maxId;
+        auto find = [&](int id) -> VsEditNode* {
+            auto it = st.index.find(id);
+            return it == st.index.end() ? nullptr : &nodes[it->second];
+        };
+        {
             // A '#' starts a comment line; inside quotes it's text (Format "#{0}").
             if (!line.empty() && line.find_first_not_of(" \t") != std::string::npos &&
-                line[line.find_first_not_of(" \t")] == '#') continue;
+                line[line.find_first_not_of(" \t")] == '#') return;
             std::istringstream ls(line); std::string kind; ls >> kind;
             auto restOf = [&](std::istringstream& is) {   // the rest of the line, unquoted
                 std::string r; std::getline(is, r);
@@ -1500,8 +1520,9 @@ public:
             };
             if (kind == "node") {
                 VsEditNode n;
-                if (!(ls >> n.id >> n.type) || n.id < 0 || n.id == std::numeric_limits<int>::max()) continue;   // no id to give the next node
+                if (!(ls >> n.id >> n.type) || n.id < 0 || n.id == std::numeric_limits<int>::max()) return;   // no id to give the next node
                 n.arg = restOf(ls);
+                st.index.emplace(n.id, nodes.size());   // the first node with an id is the one found, as before
                 nodes.push_back(n); maxId = std::max(maxId, n.id);
             } else if (kind == "default") {
                 int id = 0, pin = 0; ls >> id >> pin;
@@ -1509,7 +1530,7 @@ public:
                 if (auto* n = find(id)) n->pinDefault[pin] = v;
             } else if (kind == "pos") {
                 int id = 0; float x = 0, y = 0;
-                if (!(ls >> id) || !VsReadCoord(ls, x) || !VsReadCoord(ls, y)) continue;
+                if (!(ls >> id) || !VsReadCoord(ls, x) || !VsReadCoord(ls, y)) return;
                 if (auto* n = find(id)) { n->x = x; n->y = y; }
             } else if (kind == "exec") {
                 VsExecLink l{};
@@ -1551,20 +1572,23 @@ public:
                 }
             } else if (kind == "comment") {
                 VsComment c;
-                if (!VsReadCoord(ls, c.x) || !VsReadCoord(ls, c.y) || !VsReadCoord(ls, c.w) || !VsReadCoord(ls, c.h)) continue;
+                if (!VsReadCoord(ls, c.x) || !VsReadCoord(ls, c.y) || !VsReadCoord(ls, c.w) || !VsReadCoord(ls, c.h)) return;
                 ls >> c.color; ls.clear();
                 c.text = restOf(ls);
                 comments.push_back(c);
             } else if (kind == "knot") {
                 VsKnot k; std::string what;
-                if (!(ls >> what >> k.a >> k.b >> k.c) || (what != "e" && what != "d") || !VsReadCoord(ls, k.x) || !VsReadCoord(ls, k.y)) continue;
+                if (!(ls >> what >> k.a >> k.b >> k.c) || (what != "e" && what != "d") || !VsReadCoord(ls, k.x) || !VsReadCoord(ls, k.y)) return;
                 k.exec = what == "e";
                 knots.push_back(k);
             }
         }
+    }
+    void endText(LoadState& st) {
+        const int maxId = st.maxId;
         // Wires to nodes that weren't loaded (skipped ids, or never there) would
         // make the next save fail to load: drop them.
-        auto has = [&](int id) { return find(id) != nullptr; };
+        auto has = [&](int id) { return st.index.count(id) != 0; };
         execLinks.erase(std::remove_if(execLinks.begin(), execLinks.end(),
                         [&](const VsExecLink& l) { return !has(l.from) || !has(l.to); }), execLinks.end());
         dataLinks.erase(std::remove_if(dataLinks.begin(), dataLinks.end(),

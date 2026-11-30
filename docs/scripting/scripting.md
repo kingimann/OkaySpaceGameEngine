@@ -40,8 +40,8 @@ The whole point is minimal code:
 
   ```c
   // start() runs once, update(dt) runs every frame — no 'function' keyword.
-  start()      { set_pos(0, 0) }
-  update(dt)   { if (key_down("space")) jump(8) }   // no braces for one line
+  on_start()      { set_pos(0, 0) }
+  on_update(dt)   { if (key_down("space")) jump(8) }   // no braces for one line
   ```
 
 - **Movement one-liners are dt-scaled for you** — you never write `* dt`.
@@ -147,7 +147,7 @@ short native form for new code.
 ```c
 speed = 5
 
-update(dt) {
+on_update(dt) {
     // Move with the arrow/WASD axes.
     transform.position.x += axis_x() * speed * dt
     transform.position.y += axis_y() * speed * dt
@@ -278,7 +278,7 @@ named `OnHurt`, if there is one).
 
 ```
 function AddBonus(n) { print("BONUS " + n); }
-function start() {
+function on_start() {
     OnHurt += (n) => { print("HURT " + n); };
     OnHurt += AddBonus;
     raise("OnHurt", 3);    // HURT 3, then BONUS 3
@@ -296,7 +296,7 @@ Inside a collision or trigger handler these describe the touch:
 | `impact_speed` | how hard it hit (closing speed; 0 for triggers) |
 
 ```
-function on_collision_enter(other) {
+function on_hit_begin(other) {
     if (impact_speed > 8) spawn3("Sparks", contact_x, contact_y, contact_z)
 }
 ```
@@ -715,7 +715,7 @@ delay, pause...).
   `sine`, `expo`, `circ`, `back`, `elastic` or `bounce`.
 
 ```c
-function start() {
+function on_start() {
   tween_move(5, 0, 1.0, "out_quad", "arrived");          // calls arrived() when done
   tween_loops(tween_move_by(0, 0.3, 0.8, "in_out_sine"), -1, "yoyo");   // bob forever
   var intro = seq_new();
@@ -776,7 +776,7 @@ config). Create one by right-clicking in the Project panel: **Create → Data As
 | `data_save(path)` | write the asset back to disk |
 
 ```c
-function start() {
+function on_start() {
   var hp = data_num("data/goblin.okaydata", "health", 10);
   set_text(data_str("data/goblin.okaydata", "name", "?") + " HP:" + hp);
 }
@@ -1659,8 +1659,8 @@ docs/scripting/scripting.md).
 If this object has a collider, define either of these to react to contacts:
 
 ```
-function on_collision() { /* hit a solid */ }
-function on_trigger()   { /* entered a trigger volume */ }
+function on_hit_begin() { /* hit a solid */ }
+function on_overlap_begin()   { /* entered a trigger volume */ }
 ```
 
 ## Standalone OkayScript

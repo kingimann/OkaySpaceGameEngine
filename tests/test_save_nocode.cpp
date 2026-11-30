@@ -60,7 +60,7 @@ void WriteLevel(const fs::path& file) {
     auto* vc = player->AddComponent<VisualScriptComponent>();
     vc->LoadFromText("node 1 OnUpdate\nentry OnUpdate 1\n");
     auto* sc = player->AddComponent<ScriptComponent>("okayscript");
-    sc->LoadSource("var gold = 5\nvar title = \"hero\"\nfunction start() {}\n");
+    sc->LoadSource("var gold = 5\nvar title = \"hero\"\nfunction on_start() {}\n");
     GameObject* lamp = lvl.CreateGameObject("Lamp");
     lamp->AddComponent<Light>()->intensity = 2.0f;
     auto* ls = lamp->AddComponent<Saveable>();

@@ -74,7 +74,7 @@ int RunScript(const std::string& call, const std::string& path, const std::strin
     auto* sc = go->AddComponent<ScriptComponent>("okayscript");
     std::string c = call;
     c.replace(c.find("{P}"), 3, Lit(path));
-    const std::string src = "var done = 0;\nfunction update(d) {\n  if (done == 0) { " + c + "; done = 1; }\n}\n";
+    const std::string src = "var done = 0;\nfunction on_update(d) {\n  if (done == 0) { " + c + "; done = 1; }\n}\n";
     std::string err;
     CHECK(sc->LoadSource(src, &err));
     scene.Start();

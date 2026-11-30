@@ -280,7 +280,7 @@ entry OnStart 0
     {
         Scene s("ActScript"); GameObject* go = s.CreateGameObject("Lamp");
         auto* sc = go->AddComponent<ScriptComponent>();
-        CHECK(sc->LoadSource("var on = 0\nvar off = 0\nfunction OnEnable() { on = on + 1 }\nfunction OnDisable() { off = off + 1 }\n"));
+        CHECK(sc->LoadSource("var on = 0\nvar off = 0\nfunction on_switch_on() { on = on + 1 }\nfunction on_switch_off() { off = off + 1 }\n"));
         s.Start(); Tick(s, 2);
         go->active = false; Tick(s, 2);
         go->active = true; Tick(s, 2);
@@ -291,7 +291,7 @@ entry OnStart 0
     {
         Scene s("OffThenDestroy"); GameObject* go = s.CreateGameObject("Lamp");
         auto* sc = go->AddComponent<ScriptComponent>();
-        CHECK(sc->LoadSource("function on_switch_off() { print(\"lamp-off\") }\nfunction OnDestroy() { print(\"lamp-gone\") }\n"));
+        CHECK(sc->LoadSource("function on_switch_off() { print(\"lamp-off\") }\nfunction on_remove() { print(\"lamp-gone\") }\n"));
         s.Start(); Tick(s, 2);
         g_log.clear();
         go->active = false; Tick(s, 2);

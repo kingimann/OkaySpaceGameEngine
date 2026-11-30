@@ -592,7 +592,7 @@ int main() {
         for (const Case& c : {Case{"1", "+"}, Case{"true", "&&"}, Case{"false", "||"}, Case{"\"a\"", "+"}}) {
             const std::string big = chain(c.term, c.op, 100000);
             for (const std::string& src : {"var x = " + big + ";",
-                                           "function F() { return " + big + "; }\nvoid Start() { var y = F(); }"}) {
+                                           "function F() { return " + big + "; }\nvoid on_start() { var y = F(); }"}) {
                 auto vm = CreateScriptVM("okayscript");
                 std::string err;
                 CHECK(!vm->Load(src, &err));

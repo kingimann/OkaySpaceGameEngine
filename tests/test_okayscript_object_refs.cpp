@@ -191,7 +191,7 @@ int main() {
     {
         struct Case { const char* what; std::string src; int frames; };
         auto once = [](const std::string& body) {
-            return "bool done; float got; Vector3 gv;\nvoid Update() { if (done) return; done = true;\n"
+            return "bool done; float got; Vector3 gv;\nvoid on_update() { if (done) return; done = true;\n"
                    "  Rigidbody rb = Okay.Objects.component(\"Rigidbody\");\n  " + body + "\n}\n";
         };
         std::string err;
@@ -244,7 +244,7 @@ int main() {
             Scene s("Read"); GameObject* box = s.CreateGameObject("Box");
             auto* r = box->AddComponent<Rigidbody3D>(); r->mass = 6.0f; r->gravityScale = 1.0f;
             auto* sc = box->AddComponent<ScriptComponent>("okayscript");
-            CHECK(sc->LoadSource("float m; bool g; bool k;\nvoid Start() { Rigidbody rb = Okay.Objects.component(\"Rigidbody\"); m = rb.mass; g = rb.useGravity; k = rb.isKinematic; }\n"));
+            CHECK(sc->LoadSource("float m; bool g; bool k;\nvoid on_start() { Rigidbody rb = Okay.Objects.component(\"Rigidbody\"); m = rb.mass; g = rb.useGravity; k = rb.isKinematic; }\n"));
             s.Start();
             CHECK_NEAR(sc->VM()->GetGlobal("m").AsFloat(), 6.0f, 1e-4f);
             CHECK(sc->VM()->GetGlobal("g").AsBool());
@@ -262,7 +262,7 @@ int main() {
         Scene s("Rb2"); GameObject* box = s.CreateGameObject("Box2");
         auto* rb = box->AddComponent<Rigidbody2D>(); rb->gravityScale = 0.0f; rb->freezeRotation = false;
         auto* sc = box->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("bool done;\nvoid Update() { if (done) return; done = true;\n"
+        CHECK(sc->LoadSource("bool done;\nvoid on_update() { if (done) return; done = true;\n"
                              "  Rigidbody2D rb = Okay.Objects.component(\"Rigidbody2D\");\n"
                              "  rb.mass = 2; rb.AddForce(new Vector2(0, 8), ForceMode2D.Impulse); rb.angularVelocity = 1.5f;\n}\n"));
         s.Start(); s.Update(1.0f / 60.0f);

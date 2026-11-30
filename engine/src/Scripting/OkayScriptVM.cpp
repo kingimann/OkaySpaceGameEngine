@@ -547,13 +547,14 @@ bool OkayScriptVM::Load(const std::string& source, std::string* error) {
         m_impl->program = std::make_unique<okayscript::Program>();
         // Source, or a precompiled bytecode file (.okbc, okayscript/include/okayscript/BytecodeFile.hpp: checked by the
         // verifier before anything runs). As before, a syntax error or a refused file leaves nothing loaded.
+        okayscript::LoadProgram(source, *m_impl->program);   // syntax errors first, then the API's removed names
         if (const std::string removed = RemovedNameError(source); !removed.empty()) {
+            m_impl->program.reset();
             if (error) *error = removed;
             Log::Error("OkayScript: ", removed);
             m_impl->loaded = false;
             return false;
         }
-        okayscript::LoadProgram(source, *m_impl->program);
         if (m_impl->program->fromBytecode) Log::Info("OkayScript: running precompiled bytecode (", source.size(), " bytes)");
         for (auto& kv : m_impl->program->functions) m_impl->rt.functions[kv.first] = &kv.second;
         m_impl->rt.BumpCalls();   // cached call targets in bytecode are stale

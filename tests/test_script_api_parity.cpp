@@ -99,7 +99,7 @@ static Outcome Run(const ScriptApiEntry& e, std::size_t nargs, bool typed) {
     std::string src;
     if (!typed) {
         const std::string call = e.name + "(" + okayArgs + ")";
-        src = "var r = 0;\nfunction start() {\n    " + (hasResult ? "r = " + call : call) + ";\n}\n";
+        src = "var r = 0;\nfunction on_start() {\n    " + (hasResult ? "r = " + call : call) + ";\n}\n";
     } else {
         std::string call;
         if (e.kind == ScriptApiKind::StaticProperty) call = e.typedType + "." + e.typedName;
@@ -232,7 +232,7 @@ int main() {
         Scene s("Slot");
         GameObject* go = s.CreateGameObject("S");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("var ok = 0; var there = 0;\nfunction start() { ok = save_game(); there = has_save(\"save1\"); }\n"));
+        CHECK(sc->LoadSource("var ok = 0; var there = 0;\nfunction on_start() { ok = save_game(); there = has_save(\"save1\"); }\n"));
         s.Start();
         CHECK(sc->VM()->GetGlobal("ok").AsFloat() == 1.0f);
         CHECK(sc->VM()->GetGlobal("there").AsFloat() == 1.0f);
@@ -245,7 +245,7 @@ int main() {
         Scene s("Errors");
         GameObject* a = s.CreateGameObject("NoBodyA");
         auto* okay = a->AddComponent<ScriptComponent>("okayscript");
-        CHECK(okay->LoadSource("var after = 0;\nfunction update(dt) { add_force(0, 1, 0); after = after + 1; }\n"));
+        CHECK(okay->LoadSource("var after = 0;\nfunction on_update(dt) { add_force(0, 1, 0); after = after + 1; }\n"));
         GameObject* b = s.CreateGameObject("NoBodyB");
         auto* typed = b->AddComponent<ScriptComponent>(NextScriptVM::kLanguage);
         CHECK(typed->LoadSource("class T : Behaviour { void on_start() { Okay.Objects.component(\"Rigidbody\").AddForce(Vector3.up); } }\n"));

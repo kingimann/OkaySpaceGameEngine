@@ -81,7 +81,7 @@ int main() {
     // The motion sensor through the Input API, read by a script.
     Input::FeedAcceleration(0.0f, 0.0f, -1.0f);   // flat on a table
     CHECK(Input::HasAccelerometer());
-    sc->LoadSource("var az = 0\nvar gx = 0\nfunction update() { var a = device_acceleration()\n az = a.z\n var g = device_gyro()\n gx = g.x }\n");
+    sc->LoadSource("var az = 0\nvar gx = 0\nfunction on_update() { var a = device_acceleration()\n az = a.z\n var g = device_gyro()\n gx = g.x }\n");
     st.gyro[0] = 1.5f;
     s.Start();
     s.Update(1.0f / 60.0f);

@@ -269,7 +269,7 @@ void TestScriptCalls() {
     const std::string prefab = MakePrefab("test_pool_audit_bullet.okayprefab", [](GameObject& g) {
         g.AddComponent<SpriteRenderer>();
         auto* s = g.AddComponent<ScriptComponent>("okayscript");
-        s->LoadSource("var t = 0;\nfunction update(d) { t = t + d; if (t >= 0.25) { pool_release(); } }\n");
+        s->LoadSource("var t = 0;\nfunction on_update(d) { t = t + d; if (t >= 0.25) { pool_release(); } }\n");
     });
     Scene sc("s");
     GameObject* gun = sc.CreateGameObject("Gun");

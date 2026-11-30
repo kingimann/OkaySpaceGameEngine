@@ -340,7 +340,7 @@ int main() {
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource("function on_start(){ set_x(1); }");
         auto* b = go->AddComponent<ScriptComponent>("okayscript");
         b->fields["hp"] = "42";
-        b->LoadSource("public var hp = 1;\nfunction start(){ set_y(2); }");
+        b->LoadSource("public var hp = 1;\nfunction on_start(){ set_y(2); }");
         CHECK(go->GetComponents<ScriptComponent>().size() == 2);
 
         std::string text = SceneSerializer::Serialize(s);

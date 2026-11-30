@@ -1047,7 +1047,7 @@ int main() {
         // picking Glass in Play (the dropdown runs ui_theme_preset) also shows the glass blobs and the dark-blue backdrop
         CHECK(!s.Find("SwatchBlobA")->active);
         auto* ctrl = s.CreateGameObject("Ctrl")->AddComponent<ScriptComponent>("okayscript");
-        ctrl->LoadSource("var n = 0;\nfunction update() { n = n + 1; if (n == 1) { ui_theme_preset(\"Glass\"); } }\n");
+        ctrl->LoadSource("var n = 0;\nfunction on_update() { n = n + 1; if (n == 1) { ui_theme_preset(\"Glass\"); } }\n");
         s.Start(); s.Update(0.016f); s.Update(0.016f);
         CHECK(s.Find("SwatchBlobA")->active && s.Find("SwatchBlobB")->active);
         auto* bd = s.Find("SwatchBackdrop")->GetComponent<UIPanel>();

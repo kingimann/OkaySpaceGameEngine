@@ -136,7 +136,7 @@ int main() {
         GameLoop loop(opt);
         loop.BeginSession();
         CHECK(GameLoop::Current() != &loop);        // nothing has run on this one yet
-        Okay o("float fp; float hc;\nvoid Update() { fp = Time.fps; hc = Time.hitchCount; }");
+        Okay o("float fp; float hc;\nvoid on_update() { fp = Time.fps; hc = Time.hitchCount; }");
         CHECK(o.ok);
         loop.OnUpdate = [&](float) { o.scene.Update(Time::DeltaTime()); };
         for (int i = 0; i < 40; ++i) loop.BeginFrame(0.02);

@@ -68,13 +68,13 @@ int main() {
     }
     // ---- wrong kinds of value are errors, not silent ----
     {
-        Run r("int lives = 3;\nvoid Start() { lives = \"three\"; }\n");
+        Run r("int lives = 3;\nvoid on_start() { lives = \"three\"; }\n");
         CHECK(r.loaded);
         CHECK(AnyErrorContains("'lives' is an int, so it can't hold text"));
         CHECK_NEAR(r.Get("lives").AsFloat(), 3.0f, 1e-6f);    // unchanged
     }
     {
-        Run r("string title = \"a\";\nvoid Start() { title = 5; }\n");
+        Run r("string title = \"a\";\nvoid on_start() { title = 5; }\n");
         CHECK(AnyErrorContains("'title' is a string"));
         CHECK(r.Get("title").AsString() == "a");
     }
@@ -91,12 +91,12 @@ int main() {
         CHECK(r.Get("count").IsNumber());
     }
     {   // var and other types hold anything
-        Run r("var x = 1;\nvoid Start() { x = \"now text\"; }\n");
+        Run r("var x = 1;\nvoid on_start() { x = \"now text\"; }\n");
         CHECK(r.Get("x").AsString() == "now text");
         CHECK(g_errs.empty());
     }
     {   // locals are typed too
-        Run r("float result;\nvoid Start() { int n = 9.99; result = n; }\n");
+        Run r("float result;\nvoid on_start() { int n = 9.99; result = n; }\n");
         CHECK_NEAR(r.Get("result").AsFloat(), 9.0f, 1e-6f);
     }
     {   // the Inspector writes through the type as well
@@ -116,7 +116,7 @@ int main() {
         CHECK_NEAR(r.Get("total").AsFloat(), 3.0f, 1e-6f);    // int return: 3.75 -> 3
         CHECK(r.Get("label").AsString() == "ok");
         CHECK(g_errs.empty());
-        Run bad("void Hit(int dmg) { }\nvoid Start() { Hit(\"lots\"); }\n");
+        Run bad("void Hit(int dmg) { }\nvoid on_start() { Hit(\"lots\"); }\n");
         CHECK(AnyErrorContains("'dmg' is an int"));
         auto d = Check("void on_start() { return 5; }\nfunction Twice(x) { return x * 2; }\nvoid Ok() { var f = x => x + 1; return; }\n");
         CHECK_EQ(Count(d, 0, "Start() is void"), 1);
@@ -125,7 +125,7 @@ int main() {
 
     // ---- const / readonly ----
     {
-        Run r("const int MAX = 3;\nreadonly float RATE = 0.5;\nvoid Start() { MAX = 4; }\nvoid Update() { RATE = 1; }\n");
+        Run r("const int MAX = 3;\nreadonly float RATE = 0.5;\nvoid on_start() { MAX = 4; }\nvoid on_update() { RATE = 1; }\n");
         CHECK(r.loaded);
         r.Frames(1);
         CHECK(AnyErrorContains("'MAX' is const"));
@@ -136,7 +136,7 @@ int main() {
 
     // ---- static is shared by every object running the script ----
     {
-        const std::string src = "static int alive = 0;\nint seen;\nvoid Start() { alive++; }\nvoid Update() { seen = alive; }\n";
+        const std::string src = "static int alive = 0;\nint seen;\nvoid on_start() { alive++; }\nvoid on_update() { seen = alive; }\n";
         Scene s("statics");
         auto* a = s.CreateGameObject("A")->AddComponent<ScriptComponent>("okayscript");
         auto* b = s.CreateGameObject("B")->AddComponent<ScriptComponent>("okayscript");
@@ -147,7 +147,7 @@ int main() {
         CHECK_NEAR(a->VM()->GetGlobal("seen").AsFloat(), 3.0f, 1e-6f);
         CHECK_NEAR(c->VM()->GetGlobal("seen").AsFloat(), 3.0f, 1e-6f);
         // a different script has its own statics
-        Run other("static int alive = 0;\nint seen;\nvoid Start() { alive += 10; }\nvoid Update() { seen = alive; }\n// other\n");
+        Run other("static int alive = 0;\nint seen;\nvoid on_start() { alive += 10; }\nvoid on_update() { seen = alive; }\n// other\n");
         other.Frames(1);
         CHECK_NEAR(other.Get("seen").AsFloat(), 10.0f, 1e-6f);
     }
@@ -155,13 +155,13 @@ int main() {
     // ---- every lifecycle method runs ----
     {
         Run r("string order = \"\";\nint fixedSteps = 0;\n"
-              "void on_create() { order += \"A\"; }\nvoid OnEnable() { order += \"E\"; }\nvoid Start() { order += \"S\"; }\n"
+              "void on_create() { order += \"A\"; }\nvoid on_switch_on() { order += \"E\"; }\nvoid on_start() { order += \"S\"; }\n"
               "void on_step() { fixedSteps++; }\n");
         CHECK(r.Get("order").AsString() == "AES");
         r.Frames(60);                                           // one second at 60 fps
         const float steps = r.Get("fixedSteps").AsFloat();
         CHECK(steps >= 49.0f && steps <= 51.0f);                // 50 fixed steps per second
-        Run slow("int fixedSteps = 0;\nvoid FixedUpdate() { fixedSteps++; }\n");
+        Run slow("int fixedSteps = 0;\nvoid on_step() { fixedSteps++; }\n");
         slow.Frames(10, 0.1f);                                  // 10 fps: 5 steps a frame
         CHECK(slow.Get("fixedSteps").AsFloat() >= 49.0f);
     }
@@ -169,7 +169,7 @@ int main() {
         Scene s("destroy");
         auto* go = s.CreateGameObject("Dies");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("void on_switch_off() { set(\"x\", 1); }\nvoid OnDestroy() { log_error(\"destroyed-ok\"); }\n"));
+        CHECK(sc->LoadSource("void on_switch_off() { set(\"x\", 1); }\nvoid on_remove() { log_error(\"destroyed-ok\"); }\n"));
         s.Start();
         g_errs.clear();
         s.Destroy(go);
@@ -237,7 +237,7 @@ int main() {
         s.runScripts = false;
         auto* go = s.CreateGameObject("G");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("int starts = 0;\nint updates = 0;\nvoid Start() { starts++; }\nvoid Update() { updates++; }\n"
+        CHECK(sc->LoadSource("int starts = 0;\nint updates = 0;\nvoid on_start() { starts++; }\nvoid on_update() { updates++; }\n"
                              "void on_pointer_press() { starts += 100; }\n"));
         s.Start();
         for (int i = 0; i < 5; ++i) s.Update(0.0f);   // the editor's edit-mode flushes

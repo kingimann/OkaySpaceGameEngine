@@ -971,17 +971,17 @@ void TestScriptCommands(const fs::path& tmp) {
     const std::string P = proj.string();
     Said s;
     CHECK(Cli({"--project", P, "script", "new", "Player"}, s) == 0 && Has(s.out, "Assets/Scripts/Player.okay"));
-    CHECK(Has(Read(proj / "Assets" / "Scripts" / "Player.okay"), "void Start()"));
+    CHECK(Has(Read(proj / "Assets" / "Scripts" / "Player.okay"), "function on_start()"));
     CHECK(Cli({"--project", P, "script", "new", "Player"}, s) == 1 && Has(s.err, "already exists"));
     CHECK(Cli({"--project", P, "script", "new", "../evil"}, s) == 2);
     CHECK(Cli({"--project", P, "script", "check", "Assets/Scripts/Player.okay"}, s) == 0 && Has(s.out, "fine"));
-    Write(proj / "Assets" / "Scripts" / "Bad.okay", "void Start()\n{\n    let x = ;\n}\n");
+    Write(proj / "Assets" / "Scripts" / "Bad.okay", "function on_start()\n{\n    let x = ;\n}\n");
     CHECK(Cli({"--project", P, "script", "check", "Assets/Scripts/Bad.okay"}, s) == 1 && Has(s.err, "Assets/Scripts/Bad.okay:") &&
           Has(s.err, "error"));
     CHECK(Cli({"--project", P, "script", "check", "--json"}, s) == 1 && Has(s.out, "\"file\":\"Assets/Scripts/Bad.okay\"") &&
           Has(s.out, "\"severity\":\"error\"") && Has(s.out, "\"file\":\"Assets/Scripts/Player.okay\",\"problems\":[]"));
-    Write(proj / "Hello.okay", "void Start()\n{\n    print(\"hello from start\");\n}\nvoid Main()\n{\n    print(\"main ran\");\n}\n"
-                               "void Update()\n{\n    print(\"tick\");\n}\n");
+    Write(proj / "Hello.okay", "function on_start()\n{\n    print(\"hello from start\");\n}\nvoid Main()\n{\n    print(\"main ran\");\n}\n"
+                               "function on_update(dt)\n{\n    print(\"tick\");\n}\n");
     CHECK(Cli({"--project", P, "script", "run", (proj / "Hello.okay").string(), "--frames", "2", "a", "b"}, s) == 0);
     CHECK(Has(s.out, "hello from start") && Has(s.out, "main ran"));
     const std::size_t first = s.out.find("tick");

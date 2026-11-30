@@ -1,6 +1,7 @@
 // OkayInstaller core: install, repair, modify, update and uninstall (Operations.hpp). Our own design on top of the
 // transaction (Transaction.cpp); see the header for the rules.
 #include "okayinstall/Operations.hpp"
+#include "okayinstall/LongPath.hpp"
 
 #include <algorithm>
 #include <map>
@@ -21,7 +22,7 @@ Payload FolderPayload(const fs::path& folder) {
         const fs::path from = ResolveInside(folder, f.source.empty() ? f.path : f.source, &err);
         if (from.empty()) return false;
         std::error_code ec;
-        fs::copy_file(from, dest, fs::copy_options::overwrite_existing, ec);
+        fs::copy_file(SysPath(from), SysPath(dest), fs::copy_options::overwrite_existing, ec);
         if (ec) { err = "cannot copy " + PathText(from) + ": " + ec.message(); return false; }
         return true;
     };
@@ -46,9 +47,9 @@ Payload DownloadPayload(Downloader& downloader, std::function<std::string(const 
 
 bool NothingInstalledIn(const fs::path& root) {
     std::error_code ec;
-    if (!fs::exists(root, ec)) return true;
-    if (fs::exists(MetaFolder(root) / "record.json", ec)) return false;
-    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+    if (!fs::exists(SysPath(root), ec)) return true;
+    if (fs::exists(SysPath(MetaFolder(root) / "record.json"), ec)) return false;
+    for (fs::directory_iterator it(SysPath(root), ec), end; !ec && it != end; it.increment(ec))
         if (it->path().filename() != kMetaDir) return false;
     return true;
 }
@@ -86,7 +87,7 @@ void AfterRecover(Context& ctx, Scope scope, const fs::path& root, const Recover
     const bool haveRecord = ReadRecordAt(root, rec, err);
     if (rr.outcome == Outcome::Ok && haveRecord) {
         UpdateIndex(ctx, scope, root, &rec.manifest, false, false);
-    } else if (!haveRecord && rr.outcome != Outcome::RollbackFailed && !fs::exists(StagingFolder(root), ec)) {
+    } else if (!haveRecord && rr.outcome != Outcome::RollbackFailed && !fs::exists(SysPath(StagingFolder(root)), ec)) {
         UpdateIndex(ctx, scope, root, nullptr, false, true);   // a fresh install put back, or an uninstall finished
         if (canClean) RemoveLeftovers(root, true);
     }
@@ -109,14 +110,19 @@ bool Begin(const fs::path& rootIn, Scope scope, Context& ctx, FileLock& lock, Op
     }
     root = rep.target.folder;
     std::error_code ec;
-    if (!create && !fs::is_directory(MetaFolder(root), ec)) { rep.error = "no install was found in " + PathText(root); return false; }
+    if (!create && !fs::is_directory(SysPath(MetaFolder(root)), ec)) { rep.error = "no install was found in " + PathText(root); return false; }
     if (!lock.Acquire(LockPath(root), rep.error)) { rep.outcome = Outcome::Busy; return false; }
     if (HasPending(root)) {
         const RecoverResult rr = Recover(root, ctx.recoverMode, ctx.hooks);
         AfterRecover(ctx, scope, root, rr, false);
         if (rr.outcome == Outcome::RollbackFailed || rr.outcome == Outcome::Crashed) {
             rep.outcome = rr.outcome;
-            rep.error = "An earlier change to this install was interrupted and could not be put back: " + rr.error;
+            rep.journalDamaged = rr.damaged;
+            rep.journalFile = rr.journalFile;
+            rep.error = rr.damaged ? "The journal of an earlier, interrupted change is damaged and cannot be read (" + PathText(rr.journalFile) +
+                                         ": " + rr.error + "), so nothing can be undone from it. Set it aside and check all files "
+                                         "(--repair --set-aside-damaged-journal)."
+                                   : "An earlier change to this install was interrupted and could not be put back: " + rr.error;
             return false;
         }
     }
@@ -125,9 +131,9 @@ bool Begin(const fs::path& rootIn, Scope scope, Context& ctx, FileLock& lock, Op
 
 bool SameSizeAndHash(const fs::path& p, const FileEntry& f, bool hash) {
     std::error_code ec;
-    const fs::file_status st = fs::symlink_status(p, ec);
+    const fs::file_status st = fs::symlink_status(SysPath(p), ec);
     if (ec || st.type() != fs::file_type::regular) return false;
-    if (fs::file_size(p, ec) != f.size || ec) return false;
+    if (fs::file_size(SysPath(p), ec) != f.size || ec) return false;
     if (!hash) return true;
     std::string got;
     return HashFile(p, got) && got == f.sha256;
@@ -203,7 +209,7 @@ OpReport Execute(const fs::path& root, const Change& ch, Context& ctx) {
     // Stage every new file and check it. Staged files survive a failure here, so the next run reuses them.
     const fs::path staging = StagingFolder(root);
     std::error_code ec;
-    fs::create_directories(staging, ec);
+    MakeDirs(staging, ec);
     Plan plan;
     plan.kind = ch.kind;
     plan.root = root;
@@ -216,11 +222,12 @@ OpReport Execute(const fs::path& root, const Change& ch, Context& ctx) {
         const std::string name = f->sha256 + (n ? "." + std::to_string(n) : std::string());
         const fs::path dest = staging / name;
         if (!SameSizeAndHash(dest, *f, true)) {
-            fs::remove(dest, ec);
+            fs::remove(SysPath(dest), ec);
             std::string err;
             if (!ctx.payload.fetch) err = "no source for the files";
-            else if (ctx.payload.fetch(*f, dest, err) && !SameSizeAndHash(dest, *f, true)) {
-                fs::remove(dest, ec);
+            // (the payload writes `dest` itself: it gets the long form on Windows, LongPath.hpp)
+            else if (ctx.payload.fetch(*f, SysPath(dest), err) && !SameSizeAndHash(dest, *f, true)) {
+                fs::remove(SysPath(dest), ec);
                 err = "\"" + f->path + "\" does not match its SHA-256 (refused)";
             }
             if (!err.empty()) {
@@ -245,7 +252,7 @@ OpReport Execute(const fs::path& root, const Change& ch, Context& ctx) {
         for (const std::string& d : ParentsOf(f->path)) {
             if (made.count(FoldNameCase(d))) continue;
             made.insert(FoldNameCase(d));
-            if (!fs::exists(root / RelPath(d), ec)) {
+            if (!fs::exists(SysPath(root / RelPath(d)), ec)) {
                 Op op;
                 op.kind = OpKind::MakeDir;
                 op.path = d;
@@ -356,22 +363,37 @@ void UpdateIndex(Context& ctx, Scope scope, const fs::path& root, const Manifest
 // when nothing else is in it.
 void RemoveLeftovers(const fs::path& root, bool wholeMeta) {
     std::error_code ec;
-    if (wholeMeta) fs::remove_all(MetaFolder(root), ec);
-    else {
-        fs::remove(LockPath(root), ec);
-        if (fs::is_empty(MetaFolder(root), ec)) fs::remove(MetaFolder(root), ec);
+    if (wholeMeta) {
+        // Everything of ours goes, except a journal that was set aside as damaged: that one is never deleted by us (the
+        // person may want to look at it; stage 7, follow-up 13).
+        std::vector<fs::path> ours;
+        bool keep = false;
+        for (fs::directory_iterator it(SysPath(MetaFolder(root)), ec), end; !ec && it != end; it.increment(ec)) {
+            const std::string name = it->path().filename().u8string();
+            const std::string suffix = kDamagedSuffix;
+            if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) keep = true;
+            else ours.push_back(it->path());
+        }
+        ec.clear();
+        if (!keep) fs::remove_all(SysPath(MetaFolder(root)), ec);
+        else
+            for (const fs::path& p : ours) fs::remove_all(p, ec);
+    } else {
+        fs::remove(SysPath(LockPath(root)), ec);
+        if (fs::is_empty(SysPath(MetaFolder(root)), ec)) fs::remove(SysPath(MetaFolder(root)), ec);
     }
-    if (fs::is_empty(root, ec)) fs::remove(root, ec);
+    if (fs::is_empty(SysPath(root), ec)) fs::remove(SysPath(root), ec);
 }
 
 std::vector<std::string> FilesLeft(const fs::path& root, std::size_t max) {
     std::vector<std::string> out;
     std::error_code ec;
-    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
+    const fs::path sysRoot = SysPath(root);   // entries come back in that form: relative to it
+    for (fs::recursive_directory_iterator it(sysRoot, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
          it.increment(ec)) {
         if (out.size() >= max) break;
         std::error_code e2;
-        if (!it->is_directory(e2)) out.push_back(it->path().lexically_relative(root).generic_u8string());
+        if (!it->is_directory(e2)) out.push_back(it->path().lexically_relative(sysRoot).generic_u8string());
     }
     std::sort(out.begin(), out.end());
     return out;
@@ -397,7 +419,7 @@ OpReport Install(const InstallRequest& req, Context& ctx) {
     }
     FileLock lock;
     if (!Begin(req.root, req.scope, ctx, lock, rep, root, true)) return rep;
-    if (fs::exists(MetaFolder(root) / "record.json", ec)) {
+    if (fs::exists(SysPath(MetaFolder(root) / "record.json"), ec)) {
         Record have;
         ReadRecordAt(root, have, err);
         rep.outcome = Outcome::BadPlan;
@@ -414,7 +436,7 @@ OpReport Install(const InstallRequest& req, Context& ctx) {
     if (r.ok()) {
         UpdateIndex(ctx, req.scope, root, &req.manifest, false, false);
         RemoveLeftovers(root, false);
-    } else if (r.outcome == Outcome::RolledBack && HasPending(root) == false && !fs::exists(StagingFolder(root), ec)) {
+    } else if (r.outcome == Outcome::RolledBack && HasPending(root) == false && !fs::exists(SysPath(StagingFolder(root)), ec)) {
         UpdateIndex(ctx, req.scope, root, nullptr, false, true);       // rolled back completely: no trace
         if (ch.rootIsNew) RemoveLeftovers(root, true);
     } else if (r.outcome == Outcome::BadPlan) {
@@ -523,7 +545,7 @@ OpReport Uninstall(const fs::path& rootIn, Context& ctx) {
         UpdateIndex(ctx, rec.scope, root, nullptr, false, true);
         RemoveLeftovers(root, true);
         std::error_code ec;
-        if (fs::exists(root, ec)) {
+        if (fs::exists(SysPath(root), ec)) {
             r.kept = FilesLeft(root, 50);
             if (!r.kept.empty())
                 LogLine(ctx, LogLevel::Info, std::to_string(r.kept.size()) + " file(s) the install did not make were kept in " + PathText(root));

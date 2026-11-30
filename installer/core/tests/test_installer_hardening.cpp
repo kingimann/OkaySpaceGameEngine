@@ -14,6 +14,9 @@
 //   soak: many install / update / modify / repair / uninstall cycles with a crash at a random point and a random recovery;
 //     after each the folder is exactly one valid state and the person's files are untouched
 //   long paths and unusual names: spaces, non-ASCII, punctuation, 255-character parts, deep folders
+//   stage 7 (follow-ups 12 and 13): the extended-length path form ("\\?\", a pure function), an install, check and repair
+//     under a folder of more than 300 characters, and a journal damaged beyond reading: reported with its file, never undone
+//     from, set aside (with a crash at each point of that), then every file checked and repaired
 //
 // Seeds are fixed (a run is repeatable); OKAY_SOAK_ROUNDS and OKAY_FUZZ_ROUNDS make a longer run.
 #include <algorithm>
@@ -29,6 +32,7 @@
 #include "okayinstall/Common.hpp"
 #include "okayinstall/Detect.hpp"
 #include "okayinstall/Durable.hpp"
+#include "okayinstall/LongPath.hpp"
 #include "okayinstall/Manifest.hpp"
 #include "okayinstall/Operations.hpp"
 #include "okayinstall/SafePath.hpp"
@@ -380,6 +384,344 @@ void TestUnusualNames() {
     CHECK(!ValidateManifest(big, err));
 }
 
+// ---- stage 7, follow-up 12: long paths ------------------------------------------------------------------------------------
+
+void TestExtendedLengthForm() {
+    std::string why;
+    auto ok = [&](const std::wstring& in, const std::wstring& want) {
+        why.clear();
+        const std::wstring got = ToExtendedLength(in, &why);
+        CHECK_MSG(got == want, why);
+        CHECK(FromExtendedLength(got) != got || got.empty());   // the prefix comes off again
+    };
+    auto refused = [&](const std::wstring& in) {
+        why.clear();
+        CHECK(ToExtendedLength(in, &why).empty());
+        CHECK(!why.empty());
+    };
+    // Drive paths, either slash, repeated and trailing separators.
+    ok(L"C:\\Games\\OkaySpace", L"\\\\?\\C:\\Games\\OkaySpace");
+    ok(L"c:/Games//OkaySpace/", L"\\\\?\\c:\\Games\\OkaySpace");
+    ok(L"D:\\Games/mixed\\slashes/file.txt", L"\\\\?\\D:\\Games\\mixed\\slashes\\file.txt");
+    ok(L"C:\\", L"\\\\?\\C:\\");
+    ok(L"C:/", L"\\\\?\\C:\\");
+    // Network (UNC) paths.
+    ok(L"\\\\server\\share\\dir\\f.txt", L"\\\\?\\UNC\\server\\share\\dir\\f.txt");
+    ok(L"//server/share/dir/", L"\\\\?\\UNC\\server\\share\\dir");
+    ok(L"\\\\server\\share", L"\\\\?\\UNC\\server\\share");
+    // Already in the extended form: unchanged.
+    CHECK(ToExtendedLength(L"\\\\?\\C:\\already\\there") == L"\\\\?\\C:\\already\\there");
+    CHECK(ToExtendedLength(L"\\\\?\\UNC\\s\\x\\y") == L"\\\\?\\UNC\\s\\x\\y");
+    // Refused: relative, drive-relative, rooted without a drive, devices, a bad UNC path, "." and "..", trailing dots or
+    // spaces, NUL, empty.
+    refused(L"relative\\path");
+    refused(L"relative/path");
+    refused(L"file.txt");
+    refused(L"C:relative");
+    refused(L"C:");
+    refused(L"\\rooted\\no\\drive");
+    refused(L"/rooted");
+    refused(L"\\\\server");
+    refused(L"\\\\server\\");
+    refused(L"\\\\.\\COM1");
+    refused(L"//./PhysicalDrive0");
+    refused(L"//?/C:/written/with/slashes");
+    refused(L"C:\\a\\..\\b");
+    refused(L"C:\\a\\.\\b");
+    refused(L"\\\\server\\share\\..\\other");
+    refused(L"C:\\trailing.\\x");
+    refused(L"C:\\space \\x");
+    refused(std::wstring(L"C:\\a") + L'\0' + L"b");
+    refused(L"");
+    // Back to the ordinary form.
+    CHECK(FromExtendedLength(L"\\\\?\\C:\\a\\b") == L"C:\\a\\b");
+    CHECK(FromExtendedLength(L"\\\\?\\UNC\\server\\share\\a") == L"\\\\server\\share\\a");
+    CHECK(FromExtendedLength(L"C:\\plain") == L"C:\\plain");
+    CHECK(FromExtendedLength(L"/home/x") == L"/home/x");
+    // A long Windows path of 400 characters converts, and its parts are kept as they are.
+    std::wstring longPath = L"C:\\Games";
+    for (int i = 0; i < 20; ++i) longPath += L"\\part-" + std::wstring(16, wchar_t(L'a' + i));
+    CHECK(longPath.size() > 400);
+    CHECK(ToExtendedLength(longPath) == L"\\\\?\\" + longPath);
+#if !defined(_WIN32)
+    // Off Windows the core's paths are handed over as they are.
+    const fs::path p = fs::path("/tmp") / std::string(300, 'z') / "f";
+    CHECK(SysPath(p) == p);
+#endif
+}
+
+void TestLongPathRoundTrip() {
+    Base b("long");
+    Context ctx = b.Ctx();
+    // The install folder alone is more than 300 characters (each part stays under the 255 a file system allows).
+    const fs::path root = b.path / "home" / "programs" / ("Okay " + std::string(150, 'L')) / ("Space " + std::string(150, 'M'));
+    CHECK(PathText(root).size() > 300);
+    std::string deep;
+    for (int i = 0; i < 6; ++i) deep += "folder-" + std::to_string(i) + "-" + std::string(20, char('a' + i)) + "/";
+    const std::map<std::string, std::string> files = {{"App.exe", "the program"}, {"Tools/Engine.exe", "the engine"},
+                                                      {deep + "data.bin", "deep data"}, {"Docs/readme.txt", "readme"}};
+    Manifest m;
+    m.product = "long";
+    m.displayName = "Long";
+    m.version = "1.0.0";
+    m.components = {{"core", "Core", "", true, true}};
+    for (const auto& kv : files) m.files.push_back(Entry(kv.first, kv.second));
+    // MakeDirs makes the whole chain, and answers true when it is already there.
+    std::error_code ec;
+    CHECK(MakeDirs(root / RelPath(deep), ec) && !ec);
+    CHECK(fs::is_directory(root / RelPath(deep)));
+    CHECK(MakeDirs(root / RelPath(deep), ec) && !ec);
+    Put(root / "a-file", "x");
+    CHECK(!MakeDirs(root / "a-file" / "below", ec) && ec);
+    fs::remove_all(root, ec);
+
+    ctx.payload = MapPayload(files);
+    InstallRequest req;
+    req.manifest = m;
+    req.root = root;
+    const OpReport r = Install(req, ctx);
+    CHECK_MSG(r.ok(), r.error);
+    CHECK(PathText(root / RelPath(deep + "data.bin")).size() > 450);
+    for (const auto& kv : files) CHECK_MSG(Get(root / RelPath(kv.first)) == kv.second, kv.first);
+    // Verify (the check), then both repairs: with the record, and without one (the launcher's Verify files).
+    CHECK(CheckFiles(root, m.files).bad.empty());
+    Put(root / RelPath(deep + "data.bin"), "damaged");
+    fs::remove(root / "Tools" / "Engine.exe", ec);
+    const CheckReport bad = CheckFiles(root, m.files);
+    CHECK(bad.bad.size() == 2);
+    const OpReport rep = Repair(root, ctx);
+    CHECK_MSG(rep.ok() && rep.badFiles.size() == 2, rep.error);
+    CHECK(CheckFiles(root, m.files).bad.empty());
+    Put(root / "Docs" / "readme.txt", "changed");
+    FileRepairOptions ro;
+    ro.payload = MapPayload(files);
+    ro.stageSuffix = ".verify-new";
+    std::vector<std::size_t> which;
+    for (const FileCheck& c : CheckFiles(root, m.files).bad) which.push_back(c.index);
+    CHECK(which.size() == 1);
+    const FileRepairResult fr = RepairFiles(root, m.files, which, ro);
+    CHECK(fr.ok() && fr.repaired.size() == 1);
+    CHECK(Get(root / "Docs" / "readme.txt") == "readme");
+    // A crash in the middle of a repair under the long folder is put back by the next recovery.
+    Put(root / "App.exe", "damaged again");
+    FileRepairOptions crash = ro;
+    crash.fault = [](const std::string& pt) { return pt == "op0:mid" ? Fault::Crash : Fault::None; };
+    which.clear();
+    for (const FileCheck& c : CheckFiles(root, m.files).bad) which.push_back(c.index);
+    CHECK(RepairFiles(root, m.files, which, crash).crashed);
+    CHECK(HasPending(root));
+    const RecoverResult rec = RecoverFolder(root);
+    CHECK(rec.found && rec.outcome == Outcome::RolledBack);
+    CHECK(Get(root / "App.exe") == "damaged again");
+    CHECK(Repair(root, ctx).ok());
+    CHECK(CheckFiles(root, m.files).bad.empty());
+    const OpReport un = Uninstall(root, ctx);
+    CHECK_MSG(un.ok() && !fs::exists(root), un.error);
+}
+
+// ---- stage 7, follow-up 13: a journal damaged beyond reading ------------------------------------------------------------
+
+std::vector<fs::path> DamagedFolders(const fs::path& root) {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(MetaFolder(root), ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string n = it->path().filename().u8string();
+        if (n.rfind("txn-", 0) == 0 && n.size() > 8 && n.compare(n.size() - 8, 8, ".damaged") == 0) out.push_back(it->path());
+    }
+    return out;
+}
+
+void TestDamagedJournal() {
+    Base b("damaged");
+    Context ctx = b.Ctx();
+    const std::map<std::string, std::string> v1 = {{"App.exe", "app 1"}, {"Data/a.dat", "a 1"}, {"Data/b.dat", "b 1"}, {"Tools/E.exe", "e 1"}};
+    const std::map<std::string, std::string> v2 = {{"App.exe", "app 2"}, {"Data/a.dat", "a 2"}, {"Data/b.dat", "b 2"}, {"Tools/E.exe", "e 2"},
+                                                   {"Data/new.dat", "new in 2"}};
+    auto manifest = [](const std::string& version, const std::map<std::string, std::string>& files) {
+        Manifest m;
+        m.product = "dmg";
+        m.displayName = "Damaged";
+        m.version = version;
+        m.components = {{"core", "Core", "", true, true}};
+        for (const auto& kv : files) m.files.push_back(Entry(kv.first, kv.second));
+        return m;
+    };
+    const Manifest m1 = manifest("1.0.0", v1), m2 = manifest("2.0.0", v2);
+    // The template: 1.0.0 installed, then an update to 2.0.0 cut off half-way (two files new, the record still 1.0.0).
+    const fs::path tmpl = b.path / "home" / "programs" / "template";
+    ctx.payload = MapPayload(v1);
+    InstallRequest req;
+    req.manifest = m1;
+    req.root = tmpl;
+    CHECK(Install(req, ctx).ok());
+    Put(tmpl / "mine.txt", "the person's file");
+    ctx.payload = MapPayload(v2);
+    ctx.hooks.fault = [](const std::string& pt) { return pt == "op3:mid" ? Fault::Crash : Fault::None; };
+    CHECK(Update(tmpl, m2, ctx).outcome == Outcome::Crashed);
+    ctx.hooks.fault = nullptr;
+    CHECK(HasPending(tmpl));
+    {
+        const JournalCheck jc = InspectJournal(tmpl);
+        CHECK(jc.pending && !jc.damaged);   // a readable journal is never called damaged
+    }
+    const std::string goodPlan = Get(JournalPath(tmpl));
+    const std::string damagedPlan = goodPlan.substr(0, goodPlan.size() / 2) + "\x01 not json";
+    std::error_code ec;
+    int counter = 0;
+    auto fresh = [&](const std::string& planText) {
+        const fs::path root = b.path / "home" / "programs" / ("case" + std::to_string(counter++));
+        fs::remove_all(root, ec);
+        fs::copy(tmpl, root, fs::copy_options::recursive, ec);
+        Put(JournalPath(root), planText);
+        // The list of installs knows the copy (Detect reads it).
+        Index index;
+        std::string e;
+        LoadIndex(ctx.userIndexFolder, index, e);
+        IndexEntry en;
+        en.product = "dmg";
+        en.displayName = "Damaged";
+        en.version = "1.0.0";
+        en.root = root;
+        index.Upsert(en);
+        SaveIndex(ctx.userIndexFolder, index, e);
+        return root;
+    };
+    auto snapshotOf = [](const fs::path& root) { return Snap(root); };
+
+    // 1. The damage is reported, with the file, and nothing is touched: not by Recover, Repair, Update or RecoverFolder.
+    {
+        const fs::path root = fresh(damagedPlan);
+        const auto before = snapshotOf(root);
+        const JournalCheck jc = InspectJournal(root);
+        CHECK(jc.pending && jc.damaged && jc.file == JournalPath(root) && !jc.why.empty());
+        TxnHooks hooks;
+        const RecoverResult rr = Recover(root, RecoverMode::RollBack, hooks);
+        CHECK(rr.outcome == Outcome::RollbackFailed && rr.damaged && rr.journalFile == JournalPath(root));
+        ctx.payload = MapPayload(v1);
+        const OpReport rep = Repair(root, ctx);
+        CHECK(!rep.ok() && rep.journalDamaged && rep.journalFile == JournalPath(root));
+        CHECK_MSG(rep.error.find("damaged") != std::string::npos && rep.error.find("plan.json") != std::string::npos, rep.error);
+        CHECK(!Update(root, m2, ctx).ok());
+        const RecoverResult rf = RecoverFolder(root);
+        CHECK(rf.outcome == Outcome::RollbackFailed && rf.damaged);
+        CHECK(snapshotOf(root) == before);
+        CHECK(Get(JournalPath(root)) == damagedPlan);
+        bool seen = false;
+        for (const Installation& in : Detect({ctx.userIndexFolder}))
+            if (in.entry.root == root) {
+                seen = true;
+                CHECK(in.state == InstallState::Pending && in.journalDamaged && in.journalFile == JournalPath(root));
+            }
+        CHECK(seen);
+        // A readable journal is refused by the set-aside (it is recovered, never set aside).
+        const fs::path good = fresh(goodPlan);
+        const SetAsideResult sr = SetAsideDamagedJournal(good);
+        CHECK(!sr.ok && !sr.error.empty());
+        CHECK(Get(JournalPath(good)) == goodPlan && !FullCheckOwed(good));
+        // And a folder without any journal.
+        CHECK(!SetAsideDamagedJournal(b.path / "home" / "programs" / "nothing-here").ok);
+    }
+    // 2. Other kinds of damage: the state file, a plan that names an unsafe path, a state without its plan.
+    {
+        const fs::path root = fresh(goodPlan);
+        Put(TxnFolder(root) / "state.json", "{\"id\": 12");
+        const JournalCheck jc = InspectJournal(root);
+        CHECK(jc.damaged && jc.file == TxnFolder(root) / "state.json");
+        const fs::path root2 = fresh(goodPlan);
+        std::string unsafe = goodPlan;
+        const std::size_t at = unsafe.find("\"path\":\"");
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos) unsafe.insert(at + 8, "../../");
+        Put(JournalPath(root2), unsafe);
+        CHECK(InspectJournal(root2).damaged);
+        const fs::path root3 = fresh(goodPlan);
+        fs::remove(JournalPath(root3), ec);
+        const JournalCheck j3 = InspectJournal(root3);
+        CHECK(j3.damaged && j3.why.find("missing") != std::string::npos);
+        TxnHooks hooks;
+        const RecoverResult r3 = Recover(root3, RecoverMode::RollBack, hooks);
+        CHECK(r3.outcome == Outcome::RollbackFailed && r3.damaged);
+        const fs::path root4 = fresh(goodPlan);
+        Put(JournalPath(root4), std::string(64, ' ') + "{");   // not JSON
+        CHECK(InspectJournal(root4).damaged);
+    }
+    // 3. Set aside, with a failure and a crash at each point; then the full check and repair puts every file right.
+    for (const std::string& point : {std::string(), std::string("set-aside:begin"), std::string("set-aside:marked"), std::string("set-aside:moved")}) {
+        for (const Fault how : {Fault::Crash, Fault::Fail}) {
+            if (point.empty() && how == Fault::Fail) continue;
+            const fs::path root = fresh(damagedPlan);
+            const auto filesBefore = snapshotOf(root);
+            FaultHook hook = [&](const std::string& pt) { return pt == point ? how : Fault::None; };
+            SetAsideResult sr = SetAsideDamagedJournal(root, hook);
+            CHECK(snapshotOf(root) == filesBefore);   // setting aside never touches an installed file
+            CHECK(Get(root / "mine.txt") == "the person's file");
+            const bool moved = point.empty() || point == "set-aside:moved";
+            CHECK_MSG(sr.ok == point.empty(), point);
+            CHECK_MSG(sr.crashed == (!point.empty() && how == Fault::Crash), point);
+            CHECK_MSG(HasPending(root) == !moved, point);
+            CHECK_MSG(FullCheckOwed(root) == (point != "set-aside:begin"), point);
+            if (!moved) {
+                CHECK(InspectJournal(root).damaged && Get(JournalPath(root)) == damagedPlan);   // still there, still refused
+                sr = SetAsideDamagedJournal(root);                                             // asked again: it works now
+                CHECK_MSG(sr.ok, sr.error);
+            }
+            CHECK(!HasPending(root) && FullCheckOwed(root));
+            const std::vector<fs::path> aside = DamagedFolders(root);
+            CHECK(aside.size() == 1);
+            if (aside.size() == 1) {
+                CHECK(Get(aside[0] / "plan.json") == damagedPlan);   // kept, never deleted
+                CHECK(fs::exists(aside[0] / "state.json"));
+                CHECK(fs::is_directory(aside[0] / "backup"));        // with its backups
+                if (sr.ok) CHECK(sr.movedTo == aside[0]);
+            }
+            // Detect says the full check is owed.
+            for (const Installation& in : Detect({ctx.userIndexFolder}))
+                if (in.entry.root == root) CHECK(in.fullCheckOwed && !in.journalDamaged && !in.problem.empty());
+            // The full check and repair against the record (1.0.0: the update never committed).
+            ctx.payload = MapPayload(v1);
+            Record rec;
+            std::string e;
+            CHECK(ReadRecordAt(root, rec, e) && rec.manifest.version == "1.0.0");
+            const CheckReport check = CheckFiles(root, rec.manifest.files);
+            CHECK(!check.bad.empty());   // the update had replaced some files
+            const OpReport rep = Repair(root, ctx);
+            CHECK_MSG(rep.ok(), rep.error);
+            CHECK(CheckFiles(root, rec.manifest.files).bad.empty());
+            for (const auto& kv : v1) CHECK(Get(root / RelPath(kv.first)) == kv.second);
+            CHECK(Get(root / "mine.txt") == "the person's file");
+            CHECK(ClearFullCheckOwed(root) && !FullCheckOwed(root));
+            CHECK(DamagedFolders(root).size() == 1);   // the repair kept it too
+            // Later changes work again, and an uninstall keeps the set-aside journal (only the person deletes it).
+            ctx.payload = MapPayload(v2);
+            CHECK(Update(root, m2, ctx).ok());
+            CHECK(Uninstall(root, ctx).ok());
+            CHECK(DamagedFolders(root).size() == 1);
+            CHECK(!fs::exists(root / "App.exe") && Get(root / "mine.txt") == "the person's file");
+        }
+    }
+    // 4. Another program holds the folder's lock: the set-aside waits (busy) and changes nothing.
+    {
+        const fs::path root = fresh(damagedPlan);
+        FileLock held;
+        std::string e;
+        CHECK(held.Acquire(MetaFolder(root) / "lock", e));
+        const SetAsideResult sr = SetAsideDamagedJournal(root);
+        CHECK(!sr.ok && sr.busy);
+        CHECK(HasPending(root) && !FullCheckOwed(root));
+        held.Release();
+        CHECK(SetAsideDamagedJournal(root).ok);
+    }
+    // 5. Two set-asides in one second get two names.
+    {
+        const fs::path root = fresh(damagedPlan);
+        CHECK(SetAsideDamagedJournal(root).ok);
+        fs::create_directories(TxnFolder(root));
+        Put(JournalPath(root), damagedPlan);
+        CHECK(SetAsideDamagedJournal(root).ok);
+        CHECK(DamagedFolders(root).size() == 2);
+    }
+}
+
 // ---- fuzzing ------------------------------------------------------------------------------------------------------------
 
 const std::vector<std::string> kTokens = {"1e309", "-1", "18446744073709551616", "99999999999999999999999999", "1.5", "0", "-0", "null",
@@ -515,7 +857,7 @@ void FuzzJournal(int rounds) {
     Put(b.path / "home" / "programs" / "outside" / "sentinel.txt", "outside");
     Put(b.path / "home" / "programs" / "App.exe", "outside 2");
     Rng rng(0x5EED0003);
-    int finished = 0, kept = 0;
+    int finished = 0, kept = 0, setAside = 0;
     for (int i = 0; i < rounds; ++i) {
         const fs::path root = b.path / "home" / "programs" / "case";
         std::error_code ec;
@@ -534,12 +876,20 @@ void FuzzJournal(int rounds) {
         } else {
             ++kept;
             CHECK_MSG(rr.outcome == Outcome::RollbackFailed && HasPending(root), OutcomeName(rr.outcome));
+            // Stage 7: a journal that cannot be used is either reported as damaged (and can be set aside, after which
+            // nothing is pending) or it is not (a step's undo failed): then setting it aside is refused.
+            const JournalCheck jc = InspectJournal(root);
+            CHECK(jc.damaged == rr.damaged);
+            const SetAsideResult sr = SetAsideDamagedJournal(root);
+            CHECK(sr.ok == rr.damaged);
+            CHECK(HasPending(root) == !rr.damaged);
+            if (rr.damaged) { ++setAside; CHECK(FullCheckOwed(root)); }
         }
         CHECK(Get(root / "mine.txt") == "the person's file");
         CHECK(Get(b.path / "home" / "programs" / "outside" / "sentinel.txt") == "outside");
         CHECK(Get(b.path / "home" / "programs" / "App.exe") == "outside 2");
     }
-    std::printf("fuzz journal: %d rounds, %d recovered, %d kept for later\n", rounds, finished, kept);
+    std::printf("fuzz journal: %d rounds, %d recovered, %d kept for later (%d of them damaged and set aside)\n", rounds, finished, kept, setAside);
 }
 
 // ---- soak -----------------------------------------------------------------------------------------------------------------
@@ -669,6 +1019,9 @@ int main() {
     TestCaseFolding();
     TestCheckAndRepair();
     TestUnusualNames();
+    TestExtendedLengthForm();
+    TestLongPathRoundTrip();
+    TestDamagedJournal();
     const int fuzz = EnvInt("OKAY_FUZZ_ROUNDS", 3000);
     FuzzManifestsAndRecords(fuzz);
     FuzzIndex(fuzz / 3);

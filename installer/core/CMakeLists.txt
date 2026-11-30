@@ -4,6 +4,7 @@
 # ProjectCreate.hpp, ProjectDelete.hpp); the installer_core_no_engine test checks the includes.
 add_library(okayinstall_core STATIC
     src/Common.cpp
+    src/LongPath.cpp
     src/Manifest.cpp
     src/SafePath.cpp
     src/Durable.cpp

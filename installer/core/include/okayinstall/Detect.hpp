@@ -55,7 +55,10 @@ struct Installation {
     IndexEntry entry;
     InstallState state = InstallState::Missing;
     Record record;           ///< when state is Installed (or Pending with a readable record)
-    std::string problem;     ///< plain words when not Installed
+    std::string problem;     ///< plain words when not Installed (or when a full check is owed)
+    bool journalDamaged = false;   ///< Pending, and its journal cannot be read: only "set it aside and check all files" helps
+    fs::path journalFile;          ///< the damaged journal file
+    bool fullCheckOwed = false;    ///< a damaged journal was set aside and the full check has not finished yet
 };
 
 /// Every install in the given index folders (normally IndexFolder(platform, PerUser) and IndexFolder(platform,

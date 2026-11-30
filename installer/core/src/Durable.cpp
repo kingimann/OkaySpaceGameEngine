@@ -2,6 +2,7 @@
 // pages and Microsoft's CreateFileW / WriteFile / FlushFileBuffers / MoveFileExW pages. Windows half: compiled with
 // MinGW, not run on Windows (unverified).
 #include "okayinstall/Durable.hpp"
+#include "okayinstall/LongPath.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -27,7 +28,7 @@ bool Say(std::string& err, std::string why) { err = std::move(why); return false
 
 #if defined(_WIN32)
 bool WriteAndFlush(const fs::path& tmp, std::string_view bytes, std::string& err) {
-    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE h = CreateFileW(SysPath(tmp).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return Say(err, "cannot create " + PathText(tmp));
     bool ok = true;
     std::size_t done = 0;
@@ -77,7 +78,7 @@ bool SyncFolder(const fs::path& dir) {
 
 bool MoveDurable(const fs::path& from, const fs::path& to, std::string& err) {
 #if defined(_WIN32)
-    if (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    if (!MoveFileExW(SysPath(from).c_str(), SysPath(to).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         return Say(err, "cannot move " + PathText(from) + " to " + PathText(to) + " (error " + std::to_string(GetLastError()) + ")");
     return true;
 #else
@@ -89,22 +90,39 @@ bool MoveDurable(const fs::path& from, const fs::path& to, std::string& err) {
 #endif
 }
 
+bool RenameFolderDurable(const fs::path& from, const fs::path& to, std::string& err) {
+    std::error_code ec;
+    if (fs::exists(SysPath(to), ec)) return Say(err, PathText(to) + " is already there");
+#if defined(_WIN32)
+    // No MOVEFILE_REPLACE_EXISTING: it cannot replace a folder, and `to` is new. MOVEFILE_WRITE_THROUGH: on the disk on return.
+    if (!MoveFileExW(SysPath(from).c_str(), SysPath(to).c_str(), MOVEFILE_WRITE_THROUGH))
+        return Say(err, "cannot rename " + PathText(from) + " to " + PathText(to) + " (error " + std::to_string(GetLastError()) + ")");
+    return true;
+#else
+    if (::rename(from.c_str(), to.c_str()) != 0)
+        return Say(err, "cannot rename " + PathText(from) + " to " + PathText(to) + " (errno " + std::to_string(errno) + ")");
+    SyncFolder(to.parent_path());
+    if (from.parent_path() != to.parent_path()) SyncFolder(from.parent_path());
+    return true;
+#endif
+}
+
 bool WriteDurable(const fs::path& path, std::string_view bytes, std::string& err) {
     std::error_code ec;
-    if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
+    if (path.has_parent_path()) MakeDirs(path.parent_path(), ec);
     const fs::path tmp = path.parent_path() / (path.filename().u8string() + "." + RandomTag() + kTempSuffix);
-    if (!WriteAndFlush(tmp, bytes, err)) { fs::remove(tmp, ec); return false; }
-    if (!MoveDurable(tmp, path, err)) { fs::remove(tmp, ec); return false; }
+    if (!WriteAndFlush(tmp, bytes, err)) { fs::remove(SysPath(tmp), ec); return false; }
+    if (!MoveDurable(tmp, path, err)) { fs::remove(SysPath(tmp), ec); return false; }
     return true;
 }
 
 bool ReadSmallFile(const fs::path& path, std::string& out, std::size_t maxBytes, std::string& err) {
     out.clear();
     std::error_code ec;
-    const auto size = fs::file_size(path, ec);
+    const auto size = fs::file_size(SysPath(path), ec);
     if (ec) return Say(err, "cannot read " + PathText(path));
     if (size > maxBytes) return Say(err, PathText(path) + " is too large");
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(SysPath(path), std::ios::binary);
     if (!in) return Say(err, "cannot open " + PathText(path));
     out.resize(std::size_t(size));
     if (size) in.read(&out[0], std::streamsize(size));
@@ -117,14 +135,14 @@ int RemoveTempLeftovers(const fs::path& dir) {
     std::error_code ec;
     const std::string suffix = kTempSuffix;
     std::vector<fs::path> found;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    for (fs::directory_iterator it(SysPath(dir), ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().u8string();
         if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)
             found.push_back(it->path());
     }
     for (const fs::path& p : found) {
         std::error_code e2;
-        if (fs::remove(p, e2)) ++n;
+        if (fs::remove(SysPath(p), e2)) ++n;
     }
     return n;
 }

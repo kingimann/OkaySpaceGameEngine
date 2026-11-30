@@ -108,6 +108,10 @@ struct Settings {
 
 /// The "mobile_*" lines for `s`: only those that differ from the defaults ("" for a default Settings).
 std::string WriteSettings(const Settings& s);
+/// Only what the game needs while it runs (for game.okayconfig): orientation, safe area, touch controls, battery, tiers,
+/// permissions and their usage texts. The build-only values (ids, versions, icons, signing, the keystore's path) stay out of the
+/// shipped game.
+std::string WriteRuntimeSettings(const Settings& s);
 /// Apply one key=value line. False for a key that is not a Mobile setting. A value that is not usable keeps the old one and, like a
 /// refused password line, sets `warning` (when given) to one plain sentence.
 bool ApplySettingLine(Settings& s, const std::string& key, const std::string& value, std::string* warning = nullptr);

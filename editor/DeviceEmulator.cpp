@@ -232,7 +232,8 @@ double Now() { return ImGui::GetTime(); }
 
 std::string ShortLabel(const dm::DeviceSpec& d) {
     char b[128];
-    std::snprintf(b, sizeof b, "%s   %dx%d", d.name.c_str(), d.width, d.height);
+    if (d.year > 0) std::snprintf(b, sizeof b, "%s   %dx%d   %d", d.name.c_str(), d.width, d.height, d.year);
+    else std::snprintf(b, sizeof b, "%s   %dx%d", d.name.c_str(), d.width, d.height);
     return b;
 }
 
@@ -439,21 +440,25 @@ const char* kNoDevice = "Off (no device)";
 
 void DeviceMenu() {
     if (ImGui::Selectable(kNoDevice, s_set.device.empty())) { s_set.device.clear(); DevEmuSave(); }
-    struct Group { const char* title; dm::Platform p; dm::Form f; bool anyPlatform; };
-    const Group groups[] = {
-        {"iPhone", dm::Platform::Ios, dm::Form::Phone, false},
-        {"Android phones", dm::Platform::Android, dm::Form::Phone, false},
-        {"Foldables", dm::Platform::Android, dm::Form::Foldable, true},
-        {"iPad", dm::Platform::Ios, dm::Form::Tablet, false},
-        {"Android tablets", dm::Platform::Android, dm::Form::Tablet, false},
-    };
-    for (const Group& g : groups) {
-        ImGui::Separator();
-        ImGui::TextDisabled("%s", g.title);
-        for (const dm::DeviceSpec& d : dm::Devices()) {
-            if (d.form != g.f || (!g.anyPlatform && d.platform != g.p)) continue;
-            const std::string lbl = ShortLabel(d) + "##" + d.id;
-            if (ImGui::Selectable(lbl.c_str(), s_set.device == d.id)) PickDevice(d.id);
+    // Grouped by maker, newest first, with a search box (PickerOrder in the model).
+    static char s_search[64] = "";
+    ImGui::SetNextItemWidth(220);
+    ImGui::InputTextWithHint("##devsearch", "Search devices (name, maker, year)", s_search, (int)sizeof s_search, 0, nullptr);
+    std::string maker = "\x01";
+    for (const dm::DeviceSpec* d : dm::PickerOrder(s_search)) {
+        if (d->maker != maker) {
+            maker = d->maker;
+            ImGui::Separator();
+            ImGui::TextDisabled("%s", maker == "Generic" ? "Stand-ins (typical devices)" : maker.c_str());
+        }
+        const std::string lbl = ShortLabel(*d) + "##" + d->id;
+        if (ImGui::Selectable(lbl.c_str(), s_set.device == d->id)) PickDevice(d->id);
+        if (ImGui::IsItemHovered()) {
+            char b[256];
+            std::snprintf(b, sizeof b, "%s, %.1f\" %d x %d, %.0f ppi, %d Hz, %.0f GB, %s at launch, %04d-%02d%s%s", d->name.c_str(), d->inches, d->width,
+                          d->height, d->ppi, d->refreshHz, d->ramMB / 1024.0, d->osAtLaunch.c_str(), d->year, d->month,
+                          d->estimated ? "\nEstimated (not published): " : "", dm::EstimatedText(d->estimated).c_str());
+            ImGui::SetTooltip("%s", b);
         }
     }
     ImGui::Separator();
@@ -469,8 +474,8 @@ bool DeviceCombo(const char* id, std::string& pick) {
     ImGui::SetNextItemWidth(220);
     if (BeginDropdown(id, cur ? cur->name.c_str() : "(none)")) {
         if (ImGui::Selectable("(none)", pick.empty())) { pick.clear(); changed = true; }
-        for (const dm::DeviceSpec& d : dm::Devices())
-            if (ImGui::Selectable((ShortLabel(d) + "##x" + d.id).c_str(), pick == d.id)) { pick = d.id; changed = true; }
+        for (const dm::DeviceSpec* d : dm::PickerOrder(""))   // grouped by maker, newest first
+            if (ImGui::Selectable((ShortLabel(*d) + "##x" + d->id).c_str(), pick == d->id)) { pick = d->id; changed = true; }
         if (ImGui::Selectable((s_set.custom.name + "##xcustom").c_str(), pick == "custom")) { pick = "custom"; changed = true; }
         for (const dm::DeviceSpec& c : s_set.moreCustom)
             if (ImGui::Selectable((c.name + "##x" + c.id).c_str(), pick == c.id)) { pick = c.id; changed = true; }
@@ -1514,6 +1519,8 @@ void DevEmuSimulatorSidePanel(bool playing) {
     if (!d) return;
     bool ch = false;
     ImGui::TextDisabled("%s %s, %d x %d, %.0f ppi", dm::PlatformName(d->platform), dm::FormName(d->form), d->width, d->height, d->ppi);
+    if (d->year > 0) ImGui::TextDisabled("%s, %04d-%02d, %s at launch%s%s", d->maker.c_str(), d->year, d->month, d->osAtLaunch.c_str(),
+                                         d->estimated ? "; estimated: " : "", dm::EstimatedText(d->estimated).c_str());
     if (ImGui::CollapsingHeader("Sensors", ImGuiTreeNodeFlags_DefaultOpen)) ch |= SectionMotion();
     if (ImGui::CollapsingHeader("Location")) ch |= SectionLocation();
     if (ImGui::CollapsingHeader("Battery, theme, language", ImGuiTreeNodeFlags_DefaultOpen)) ch |= SectionSystem();

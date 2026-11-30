@@ -179,6 +179,15 @@ std::string WriteSettings(const Settings& s) {
     return o.str();
 }
 
+std::string WriteRuntimeSettings(const Settings& s) {
+    Settings r = s;
+    r.android = AndroidSettings{};
+    IosSettings ios;
+    for (int k = 0; k < (int)Permission::Count; ++k) ios.usage[k] = s.ios.usage[k];
+    r.ios = ios;
+    return WriteSettings(r);
+}
+
 bool ApplySettingLine(Settings& s, const std::string& key, const std::string& value, std::string* warning) {
     if (key.compare(0, 7, "mobile_") != 0) return false;
     const std::string k = key.substr(7);

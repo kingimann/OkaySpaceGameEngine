@@ -254,6 +254,8 @@ inline const VsPaletteSub kPaletteSubs[] = {
     {"Popups & Dialogs", "Modals & Sheets", "Modal windows with a title and buttons, and bottom sheets."},
     // Input
     {"Mouse & Touch", "Touch & Gestures", "Touch screens, swipes, pinches and twists."},
+    {"Window & Display", "Phone & Device", "Vibration, permissions, orientation lock, battery, heat, location and the device's facts."},
+    {"Game Events", "Device & App", "The app was paused or came back, memory ran low, a permission was answered, the screen turned."},
     {"Gamepad & Controls", "Named Actions", "Define an action, read its value, rebind its key and rumble the pad."},
     {"Gamepad & Controls", "Local Players", "A local player's typed actions: values, phases, action maps, control scheme and rebinding."},
     {"Gamepad & Controls", "Controllers", "Which controller is plugged in, its family and battery, lightbar, trigger rumble, Controller Setup and rumble patterns."},

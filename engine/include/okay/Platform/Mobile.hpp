@@ -221,7 +221,8 @@ bool KeyboardWanted();   ///< what was asked last
 
 /// Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
 /// on_application_pause(true) once; AppResumed clears it and posts on_application_pause(false); AppLowMemory posts on_low_memory;
-/// OrientationChanged sets UICanvas::Orientation (e.x). Other events are ignored. The player calls it for every event; the scripts
+/// OrientationChanged sets UICanvas::Orientation (e.x) and posts on_orientation_changed("landscape_left"); SafeAreaChanged posts
+/// on_safe_area_changed(). Other events are ignored. The player calls it for every event; the scripts
 /// get the posted events through DispatchDeviceEvents. True when the event was one of these.
 bool OnPlatformEvent(const platform::Event& e);
 

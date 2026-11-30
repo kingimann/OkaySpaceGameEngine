@@ -781,6 +781,13 @@ const std::unordered_map<std::string, std::vector<std::string>>& EventAliases() 
         {"on_language_changed",  {"OnLanguageChanged"}},
         // Splines (SplineFollower: "end" or "start").
         {"on_spline_end",        {"OnSplineEnd"}},
+        // The device (okay/Core/DeviceStatus.hpp, okay/Platform/Mobile.hpp): the app's pause, low memory, buttons, a permission's answer.
+        {"on_application_pause", {"OnApplicationPause"}},
+        {"on_low_memory",        {"OnLowMemory"}},
+        {"on_device_button",     {"OnDeviceButton"}},
+        {"on_permission_result", {"OnPermissionResult"}},
+        {"on_orientation_changed", {"OnOrientationChanged"}},
+        {"on_safe_area_changed",   {"OnSafeAreaChanged"}},
     };
     return kAliases;
 }

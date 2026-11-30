@@ -598,6 +598,7 @@ static std::vector<Ev> BuildEvents() {
         for (int i = 0; i < 6; ++i) s.Update(0.1f);
     }});
     for (const char* t : {"OnObjectPlaced", "OnObjectRemoved", "OnLogicSignal", "OnCheatDetected", "OnValidateRpc", "OnValidateHit", "OnLanguageChanged",
+                          "OnApplicationPause", "OnLowMemory", "OnDeviceButton", "OnPermissionResult", "OnOrientationChanged", "OnSafeAreaChanged",
                           "OnPlayerJoined", "OnPlayerLeft", "OnOwnershipChanged", "OnHostMigrated"})   // the real dispatch is in net_easy / net_session
         e.push_back({t, "", "bus", "Me", raise(t, "")});
     // A finger stream the recogniser turns into one gesture, then one scene update so the

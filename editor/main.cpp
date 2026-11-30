@@ -11995,7 +11995,10 @@ void DrawFileDialogs(EditorState& ed) {
         }
         // ---- Sections: a sidebar on the left, the chosen page on the right ----
         static int s_buildSec = 0;
-        if (const char* e = std::getenv("OKAY_UI_BUILDSEC")) { static bool once = false; if (!once) { once = true; s_buildSec = std::atoi(e); } }
+        if (const char* e = std::getenv("OKAY_UI_BUILDSEC")) {   // dev: open on this page (kept trying while OKAY_UI_BUILDPLATFORM switches the platform)
+            static int tries = 0;
+            if (tries < 240) { ++tries; if (oked::bsm::PageShown(std::atoi(e), g_buildPlatform)) { s_buildSec = std::atoi(e); tries = 240; } }
+        }
         if (!oked::bsm::PageShown(s_buildSec, g_buildPlatform)) s_buildSec = g_buildPlatform == 3 ? 6 : g_buildPlatform == 4 ? 7 : g_buildPlatform == 2 ? oked::bsm::kAndroid : 0;
         float buildFooterH = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() + 10.0f + 150.0f;   // 150 = the summary panel
         if (!g_vsBuildErrors.empty() || !g_buildWarnings.empty())   // room for the Problems block above the buttons
@@ -12008,6 +12011,8 @@ void DrawFileDialogs(EditorState& ed) {
         oked::DrawBuildPageHeader(bctx, s_buildSec);   // the page tip and "Reset page to defaults"
         ImGui::Separator();
         oked::DrawBuildPageExtra(bctx, s_buildSec);    // the Game and Advanced pages
+        if (s_buildSec == oked::bsm::kAndroid)
+            if (const char* sc = std::getenv("OKAY_UI_BUILDSCROLL")) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)std::atof(sc));   // dev: screenshots
         if (s_buildSec == 0) {   // ---- Scenes In Build ----
             namespace fs = std::filesystem;
             auto& L = g_build.scenes;
@@ -12468,6 +12473,7 @@ void DrawFileDialogs(EditorState& ed) {
         // makes sense for the desktop target (we can launch the .exe we produced).
         float footW = bw * 2.0f + ImGui::GetStyle().ItemSpacing.x;
         if (desktop) footW += (bw + ImGui::GetStyle().ItemSpacing.x) * 2.0f;
+        if (g_buildPlatform == 2) footW += bw + ImGui::GetStyle().ItemSpacing.x;   // Android: Build and Run beside Build APK
         ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - footW);
         if (ImGui::Button("Cancel", ImVec2(bw, 0))) ImGui::CloseCurrentPopup();
         bool doBuild = false, doRun = false;
@@ -46177,7 +46183,7 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            if (const char* bp = std::getenv("OKAY_UI_BUILDPLATFORM"); bp && s_focusFrames == 33)   // dev: Build Settings on a platform (2 = Android) for a screenshot
+            if (const char* bp = std::getenv("OKAY_UI_BUILDPLATFORM"); bp && s_focusFrames == 45)   // dev: Build Settings on a platform (2 = Android) for a screenshot (after OKAY_UI_BUILD opened it)
                 g_buildPlatform = std::max(0, std::min(3, std::atoi(bp)));
             if (const char* bs = std::getenv("OKAY_UI_BUILDSERVER"); bs && s_focusFrames == 33) {   // dev: Server build page + export
                 g_buildPlatform = 3; g_showBuildGame = true;

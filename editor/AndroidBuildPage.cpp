@@ -207,8 +207,17 @@ void DrawAndroidPage(BuildWindowCtx& c) {
         CheckRow("Make one from the name");
     }
     const oa::AppSettings app = andr::AppSettingsFrom(b, product);
+    // The number field draws its label after its steppers (Dear ImGui's look), so the column label is drawn here and the field is
+    // given a hidden one (OkayUI's composite-row recipe: LabelColumnWidth, AlignTextToFramePadding, Text, SameLine).
+    if (s_stacked) Labelled("Version code");
+    else {
+        const float col = OkayUI::LabelColumnWidth();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Version code");
+        ImGui::SameLine(col);
+    }
     ImGui::SetNextItemWidth(-1.0f);
-    ImGui::InputInt(Labelled("Version code"), &b.androidVersionCode);
+    ImGui::InputInt("##andvercode", &b.androidVersionCode);
     b.androidVersionCode = std::max(0, std::min(oa::kMaxVersionCode, b.androidVersionCode));
     Tip("A whole number that must grow with every release you upload. 0 works it out from the version: 1.2.3 becomes 10203.");
     CheckRow("Version code");

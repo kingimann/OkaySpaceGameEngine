@@ -50,7 +50,7 @@ inline const char* PageTip(int p) {
         "Xbox One Developer Mode package (experimental).",
         "How the game runs: speed, starting language and volumes, logging, environment variables.",
         "Commands before and after the build, version control file, build history.",
-        "The Android app: package, versions, screen, permissions, devices, signing, and the Android tools."};
+        "The Android app, its signing, the Android tools and devices."};
     return p >= 0 && p < kPageCount ? t[p] : "";
 }
 /// platform: 0 Desktop, 1 Web, 2 Android, 3 Server, 4 Xbox. The order is the order of the left list.

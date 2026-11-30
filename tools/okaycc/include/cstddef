@@ -3,9 +3,15 @@
 namespace std {
 typedef unsigned long size_t;
 typedef long ptrdiff_t;
-typedef long max_align_t;
-// nullptr is still the integer constant 0 to okay-cc's checker, so nullptr_t is int for now.
-typedef int nullptr_t;
+// The most strictly aligned scalar of System V AMD64 is long double (16 bytes, aligned to 16; the ABI's
+// table of scalar types), so max_align_t has that alignment ([support.types.layout] p5). okay-cc
+// keeps long double as a double, so its place is held by 16 bytes here.
+struct alignas(16) max_align_t {
+    long long __okay_ll;
+    char __okay_ld[16];
+};
+// std::nullptr_t ([support.types.nullptr]): the type of nullptr, a type of its own in okay-cc.
+typedef decltype(nullptr) nullptr_t;
 }  // namespace std
 #ifndef NULL
 #define NULL 0

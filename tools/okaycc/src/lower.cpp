@@ -22,6 +22,7 @@ public:
     }
     // The size of a type for the parser's constant expressions: 0 when it is not known yet (a class
     // not finished, a template parameter).
+    static int alignFor(const Type& t) { return typeSizeFor(t) > 0 ? alignOf(&t) : 0; }
     static int typeSizeFor(const Type& t) {
         const Type* c = &t;
         if (c->kind == Type::Kind::Struct || c->kind == Type::Kind::Union) {
@@ -164,6 +165,7 @@ private:
                 int fa = alignOf(p.type.get());
                 if (fa > a) a = fa;
             }
+            if (t->alignAs > a) a = t->alignAs;  // struct alignas(16) C ([dcl.align] p5: the strictest)
             return a;
         }
         default: return 1;
@@ -544,6 +546,10 @@ private:
             std::int64_t v = 0;
             if (e.text == "sizeof" && e.ty) {
                 out = sizeOf(e.ty.get());
+                return out > 0;
+            }
+            if (e.text == "alignof" && e.ty) {
+                out = alignOf(e.ty.get());
                 return out > 0;
             }
             if (e.text == "sizeof" && !e.kids.empty() && e.kids[0] && e.kids[0]->checked) {
@@ -1653,6 +1659,7 @@ private:
 
     Val lowerUnary(Expr& e) {
         if (e.text == "sizeof") return Val{Operand::number(sizeofOf(e)), 0, 0};
+        if (e.text == "alignof") return Val{Operand::number(e.ty ? alignOf(e.ty.get()) : 1), 0, 0};
         if (e.kids.empty() || !e.kids[0]) return {};
         if (e.text == "&") {
             if (e.kids[0]->kind == Expr::Kind::Name) {
@@ -3261,6 +3268,91 @@ private:
     }
 };
 
+// The hidden globals of a function's static local objects (the parser's __slN_name and its guard
+// __sgN, numbered per file) are named after the function, as the Itanium C++ ABI names a local
+// entity (5.1.6, <local-name>: _ZZ <function encoding> E <name> [_<discriminator>]; the guard
+// _ZGV and the same), and take the function's linkage: weak for an inline function, so every
+// file that uses it shares one object ([dcl.inline] p6: a static local of an inline function is
+// one object), and strong otherwise. Numbered per file, two files defined the same __sl1_s, and
+// the program did not link.
+namespace {
+void renameExpr(Expr& e, const std::map<std::string, std::string>& m) {
+    if (e.kind == Expr::Kind::Name) {
+        auto it = m.find(e.text);
+        if (it != m.end()) e.text = it->second;
+    }
+    for (auto& k : e.kids)
+        if (k) renameExpr(*k, m);
+}
+void renameStmt(Stmt& st, const std::map<std::string, std::string>& m) {
+    for (Expr* x : {st.expr.get(), st.expr2.get(), st.expr3.get()})
+        if (x) renameExpr(*x, m);
+    if (st.decl && st.decl->init) renameExpr(*st.decl->init, m);
+    for (auto& k : st.stmts)
+        if (k) renameStmt(*k, m);
+    for (Stmt* k : {st.thenS.get(), st.elseS.get(), st.body.get(), st.init.get()})
+        if (k) renameStmt(*k, m);
+}
+// The __slN_ globals a function's body binds its static locals to (T &x = __slN_x).
+void staticLocalsOf(const Stmt& st, std::vector<std::string>& out) {
+    if (st.kind == Stmt::Kind::Decl && st.decl && st.decl->init && st.decl->init->kind == Expr::Kind::Name &&
+        st.decl->init->text.compare(0, 4, "__sl") == 0 && st.decl->init->text.compare(0, 5, "__slc") != 0)
+        out.push_back(st.decl->init->text);
+    for (const auto& k : st.stmts)
+        if (k) staticLocalsOf(*k, out);
+    for (const Stmt* k : {st.thenS.get(), st.elseS.get(), st.body.get(), st.init.get()})
+        if (k) staticLocalsOf(*k, out);
+}
+}  // namespace
+
+void nameStaticLocals(Tu& tu) {
+    std::map<std::string, std::string> rename;
+    std::map<std::string, std::pair<bool, bool>> linkage;  // new name -> (inline, internal)
+    for (const auto& d : tu.decls) {
+        if (!d || !d->function || !d->body) continue;
+        std::vector<std::string> mine;
+        staticLocalsOf(*d->body, mine);
+        if (mine.empty()) continue;
+        const std::string fn = d->asmName.empty() ? d->name : d->asmName;
+        const std::string enc = fn.compare(0, 2, "_Z") == 0 ? fn.substr(2) : std::to_string(fn.size()) + fn;
+        std::map<std::string, int> seen;
+        for (const std::string& g : mine) {
+            if (rename.count(g)) continue;
+            const std::size_t cut = g.find('_', 4);
+            if (cut == std::string::npos) continue;
+            const std::string num = g.substr(4, cut - 4);
+            const std::string name = g.substr(cut + 1);
+            const int n = seen[name]++;
+            std::string local = "Z" + enc + "E" + std::to_string(name.size()) + name;
+            if (n > 0) local += "_" + std::to_string(n - 1);
+            rename[g] = "_Z" + local;
+            rename["__sg" + num] = "_ZGV" + local;
+            const bool inl = d->isInline && !d->isStatic;
+            linkage["_Z" + local] = linkage["_ZGV" + local] = std::make_pair(inl, d->isStatic);
+        }
+    }
+    for (auto& d : tu.decls) {
+        // (the hidden globals of a function the checker dropped, an inline one this file does not
+        // use: nothing refers to them; kept to this file)
+        if (d && !d->function && !rename.count(d->name) &&
+            (d->name.compare(0, 4, "__sl") == 0 || d->name.compare(0, 4, "__sg") == 0) && d->name.compare(0, 5, "__slc") != 0)
+            d->isStatic = true;
+    }
+    if (rename.empty()) return;
+    for (auto& d : tu.decls) {
+        if (!d) continue;
+        auto it = rename.find(d->name);
+        if (!d->function && it != rename.end()) {
+            d->name = it->second;
+            const auto& l = linkage[d->name];
+            d->isInline = l.first;
+            d->isStatic = l.second;
+        }
+        if (d->init) renameExpr(*d->init, rename);
+        if (d->body) renameStmt(*d->body, rename);
+    }
+}
+
 Module lowerProgram(const std::string& source, Diagnostics& diags, const std::string& fileName,
                      const std::vector<std::string>& includes) {
     MemoryFiles files;
@@ -3289,6 +3381,7 @@ Module lowerProgram(const std::string& source, Diagnostics& diags, const std::st
     toks.push_back(std::move(end));
     Tu tu = frontEnd(std::move(toks), diags);
     if (!diags.ok()) return {};
+    nameStaticLocals(tu);
     Lowerer lowerer(diags);
     return lowerer.run(tu);
 }
@@ -3310,6 +3403,7 @@ void setForceExceptions(bool on) { forceExceptions() = on; }
 namespace compiler {
 int memberOffset(const std::string& tag, const std::string& field) { return Lowerer::memberOffset(tag, field); }
 int typeSize(const Type& t) { return Lowerer::typeSizeFor(t); }
+int typeAlign(const Type& t) { return Lowerer::alignFor(t); }
 }  // namespace compiler
 
 }  // namespace okaycc

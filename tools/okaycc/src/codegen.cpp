@@ -25,6 +25,11 @@ const char* atomicAsm(const std::string& f) {
     if (f == "__okay_atomic_cas4") return "  movl %esi, %eax\n  lock cmpxchgl %edx, (%rdi)\n";
     if (f == "__okay_atomic_cas1") return "  movl %esi, %eax\n  lock cmpxchgb %dl, (%rdi)\n  movzbl %al, %eax\n";
     if (f == "__okay_atomic_fence") return "  mfence\n";
+    // inline assembly (parser.cpp parseAsmStmt; elf.cpp has the machine code)
+    if (f == "__okay_cpuid")
+        return "  pushq %rbx\n  movq %rdx, %r10\n  movl %edi, %eax\n  movl %esi, %ecx\n  cpuid\n"
+               "  movl %eax, (%r10)\n  movl %ebx, 4(%r10)\n  movl %ecx, 8(%r10)\n  movl %edx, 12(%r10)\n  popq %rbx\n";
+    if (f == "__okay_xgetbv") return "  movl %edi, %ecx\n  xgetbv\n  movl %eax, (%rsi)\n  movl %edx, 12(%rsi)\n";
     return nullptr;
 }
 const char* kPhys[] = {"%rbx", "%r12", "%r13", "%r14", "%r15", "%rsi", "%rdi", "%r8", "%r9", "%r10", "%r11"};

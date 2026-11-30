@@ -15,6 +15,7 @@
 #include "okay/Platform/Hardware.hpp"   // the simulated device as okay::hw facts (tier)
 #include "okay/Platform/Mobile.hpp"     // orientation allow-list, permissions, vibration
 #include "okay/Platform/Platform.hpp"   // the lifecycle events a button raises
+#include "../shared/OnScreenKeyboard.hpp"   // shared/: the keyboard's key rows and kinds
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -202,7 +203,7 @@ private:
 };
 
 // ---- the on-screen keyboard ----
-enum class KeyKind : unsigned char { Char, Shift, Backspace, Space, Enter, Symbols, Hide };
+using KeyKind = okaykb::KeyKind;   // the one set of key kinds (shared/OnScreenKeyboard.hpp; OkayConsole's pad keyboard too)
 struct KeyCap { Box box; KeyKind kind = KeyKind::Char; char ch = 0; std::string label; };
 struct KeyboardLayout { Box area; std::vector<KeyCap> keys; };
 /// Its height on a screen of w x h game pixels: about 40% of a portrait phone, 55% of a landscape one, 33% of a tablet;

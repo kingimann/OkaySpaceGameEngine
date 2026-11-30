@@ -9,7 +9,10 @@
 > autocomplete), `okayscript_lang_vm` (about 110 recorded programs), `okayscript_engine_lang` (scripts on objects in a
 > scene change real engine state, the engine debugger stops in them, hot reload keeps their state).
 >
-> **Last checked:** 2026-11-30.
+> **Last checked:** 2026-11-30. **Verified:** the `okayscript/` library and CLI tests (51, all pass on Linux). **Not run
+> yet:** the engine side (`okayscript_engine_lang`, the debugger bridge, the hot reload carrier, the editor completion
+> hook) compiled syntax-only for `OkayScriptVM.cpp`; the engine tests (`scripting`, `starter_script`, `examples_work`,
+> `okayscript_bench` ...) were not run after these changes; the editor file `ScriptEditorAppHost.cpp` was not compiled.
 
 OkayScript is designed for this engine: short to write, forgiving while you learn, and complete enough for a whole
 game. The engine functions a script calls (moving objects, input, sound, UI) are the OkayEngine API, described in

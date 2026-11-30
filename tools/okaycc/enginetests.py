@@ -78,12 +78,29 @@ def shared_files():
     return out
 
 
+def engine_headers(test, sources):
+    """How many engine headers the test includes (directly or not) that have an engine/src file of the
+    same name: a cheap guess at how much of the engine it needs (g++ -MM only preprocesses)."""
+    rc, out, _ = run(['g++', '-std=c++17', '-MM'] + INC + [test], cpu=60, mem=0)
+    if rc != 0:
+        return 1 << 30
+    n = 0
+    for dep in out.decode('utf-8', 'replace').replace('\\\n', ' ').split()[1:]:
+        if dep.startswith('engine/include/okay/') and dep.endswith('.hpp'):
+            if 'engine/src/' + dep[len('engine/include/okay/'):-4] + '.cpp' in sources:
+                n += 1
+    return n
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--objs', required=True, help='engine objects kept by survey.sh (SURVEY_KEEP)')
     ap.add_argument('--tests', default='tests/test_*.cpp', help='glob of test sources, from the repository root')
     ap.add_argument('--list', help='a file with one test source per line (instead of --tests)')
     ap.add_argument('--max', type=int, default=40, help='most engine files a test may need')
+    ap.add_argument('--small', type=int, default=12,
+                    help='only tests whose includes (g++ -MM) name at most this many engine headers that have a '
+                         'source file of the same name: the pure-logic tests (0: every test)')
     ap.add_argument('--out', default=os.path.join(HERE, 'build', 'enginetests'))
     ap.add_argument('--okaycc', default=os.path.join(HERE, 'build', 'okay-cc'))
     ap.add_argument('--okayld', default=os.path.join(HERE, 'build', 'okay-ld'))
@@ -143,6 +160,8 @@ def main():
         tests = [l.strip() for l in open(a.list) if l.strip() and not l.startswith('#')]
     else:
         tests = sorted(os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, a.tests)))
+    if a.small > 0 and not a.list:
+        tests = [t for t in tests if engine_headers(t, set(src_of.values())) <= a.small]
     counts = {}
 
     def report(kind, test, note=''):

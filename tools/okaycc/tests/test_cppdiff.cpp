@@ -342,6 +342,8 @@ int main() {
         // another file (arrays of it call them through the helpers made at the end of the class).
         engineDiff("tests/progs_cpp_engine/easing_main.cpp", nullptr);
         engineDiff("tests/progs_cpp_multi/later25_main.cpp", "tests/progs_cpp_multi/later25_def.cpp");
+        // Round 40: static locals of functions in two files, one in an inline function of a header.
+        engineDiff("tests/progs_cpp_multi/statics40_main.cpp", "tests/progs_cpp_multi/statics40_b.cpp");
     }
     if (files == 0) {
         std::fprintf(stderr, "FAIL no programs\n");

@@ -5424,6 +5424,12 @@ private:
                     if (checkExpr(*e.kids[i + 1]).bad) return bad(e.line, e.col);
                     continue;
                 }
+                // f(c ? y : x) with a float &: a conditional of two lvalues of one type is an lvalue
+                // ([expr.cond] p4-p5), and the reference binds to the operand chosen, not to a copy
+                // of it (Browser/Css.cpp's num(args[0], name == "scaley" ? y : x) set a copy).
+                if (fn.params[i].type->inner->kind != Type::Kind::Struct &&
+                    fn.params[i].type->inner->kind != Type::Kind::Union)
+                    lvalueCond(e.kids[i + 1]);
                 ET src = checkExpr(*e.kids[i + 1]);
                 if (src.bad) return bad(e.line, e.col);
                 const Type& want = *fn.params[i].type->inner;

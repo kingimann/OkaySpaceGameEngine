@@ -17,10 +17,11 @@ add_library(okayinstall_app STATIC
     src/Program.cpp
     src/Branding.cpp        # stage 4: a game's branding (name, colours, logo, background, shortcuts, online address)
     src/GameInstaller.cpp   # stage 4: the installer builder for exported games (the editor's Game Installer window)
+    src/ToolsModel.cpp
 )
 target_include_directories(okayinstall_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(okayinstall_app PRIVATE ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/shared)
-target_link_libraries(okayinstall_app PUBLIC okayinstall_windows okayinstall_hw)
+target_link_libraries(okayinstall_app PUBLIC okayinstall_windows okayinstall_sdk okayinstall_hw)
 target_compile_features(okayinstall_app PUBLIC cxx_std_17)
 target_compile_definitions(okayinstall_app PRIVATE OKAY_INSTALLER_VERSION="${PROJECT_VERSION}")
 find_package(Threads)
@@ -120,6 +121,11 @@ if(OKAY_BUILD_TESTS AND NOT WIN32)
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/installer_program_e2e.py
                          $<TARGET_FILE:okay-installer> ${PROJECT_SOURCE_DIR}/scripts/okayinstaller_pack.py)
         set_tests_properties(installer_program_e2e PROPERTIES TIMEOUT 300)
+        # --sdks (stage 5): the development tools check's text and JSON, a MinGW-w64 GCC on a PATH it is given, the mobile
+        # tools' sdks.json (none, good, another version, damaged) and the saved choice of targets.
+        add_test(NAME installer_sdks_cli
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/installer_sdks_cli.py $<TARGET_FILE:okay-installer>)
+        set_tests_properties(installer_sdks_cli PROPERTIES TIMEOUT 120)
     endif()
 
     # The real window starts with a payload folder, draws a few frames on the Welcome page and ends by itself, on a private

@@ -7,12 +7,14 @@
 > tested on Linux, and its Win32 calls were run under Wine and partly under okay-winrun; it was never run on Windows.
 > Stage 3 (the program, `OkayInstaller.exe`) is built and tested on Linux, its command line run under Wine, its window drawn
 > headless only; never run on Windows, and not the published Setup ([okayinstaller_app.md](okayinstaller_app.md)).
-> Stage 4 (the installer builder for exported games: File > Game Installer... in the editor) is built and tested on Linux,
-> a produced Setup's command line run under Wine; never run on Windows ([okayinstaller_app.md](okayinstaller_app.md)
-> section 10). Stages 5 and 6 are not started.
+> Stage 4 (the installer builder for exported games: File > Game Installer... in the editor) is merged (#1480): built and
+> tested on Linux, a produced Setup's command line run under Wine; never run on Windows ([okayinstaller_app.md](okayinstaller_app.md)
+> section 10). Stage 5 (the SDK and dependency manager, `installer/sdk`) is built and tested on Linux, its command line run
+> under Wine with stand-in SDK folders, its page drawn headless only; never run on Windows ([okayinstaller_app.md](okayinstaller_app.md)
+> section 11). Stage 6 is not started.
 >
-> **Last checked:** 2026-11-30. Stage 1: merged (#1475). Stage 2: merged (#1477). Stage 3: merged (#1478). Stage 4: branch
-> `claude2/okayinstaller-4`.
+> **Last checked:** 2026-11-30. Stage 1: merged (#1475). Stage 2: merged (#1477). Stage 3: merged (#1478). Stage 4: merged (#1480).
+> Stage 5: branch `claude2/okayinstaller-5`.
 
 ## Contents
 
@@ -81,7 +83,7 @@ installer/
   core/          the installation core: a library, no engine / launcher / editor link   (stage 1, built)
   windows/       Windows-only steps: Apps & features, shortcuts, elevation, WinHTTP, Restart Manager   (stage 2, built)
   app/           OkayInstaller.exe: the window (OkayUI) and the command line   (stage 3, built)
-  sdk/           the SDK manager: providers that detect and point to SDKs   (stage 5)
+  sdk/           the SDK manager: providers that detect and point to SDKs   (stage 5, built)
 editor/          the installer builder page in Build Settings   (stage 4, with the Build window's owner)
 ```
 
@@ -202,6 +204,18 @@ tested; "unverified" means not run on the platform it is for.
 - **Tests:** every provider with fake folders and fake command output on Linux.
 - **Needs external:** the SDKs themselves (installed by the person, from their vendors); Microsoft GDK only if the owner
   asks (section 6). Remote macOS builds for iOS are parked: the owner said on 2026-11-30 there is no iOS export.
+- **Done (2026-11-30, branch `claude2/okayinstaller-5`; details in [okayinstaller_app.md](okayinstaller_app.md) section
+  11):** the `okayinstall::sdk::Provider` interface and a registry of providers (`installer/sdk`); detection of the Windows
+  SDK (the registry's Installed Roots and the folders, every version), Visual Studio and the Build Tools with their MSVC
+  toolset (vswhere's JSON through `XboxVswhereJson.hpp`, reused), MinGW-w64 GCC on PATH, Emscripten (the Web target needs
+  it), and the Microsoft GDK as "detected / not detected" only; one table of minimum versions; the mobile seam's reader
+  (`sdks.json`, section 8); the platform choice (Windows, Web, Xbox, Android) saved per person; a "Development tools" page in
+  `OkayInstaller.exe` (beginner view and details); `OkayInstaller --sdks [--json] [--details] [--targets ...]`. "Get it"
+  only opens the vendor's page. Tests: `installer_sdk`, `installer_sdks_cli`, additions to `installer_app` and
+  `installer_app_ui`; MinGW `-Wall -Wextra`; `--sdks` under Wine.
+- **Changed from the first plan:** "Get it" never downloads, and no licence acceptance is recorded (section 6, owner's brief
+  2026-11-30). The .NET SDK (okay-cli's check) is not a provider yet, and the editor has no "Tools check" yet (follow-ups 10
+  and 11).
 
 ### Stage 6: hardening
 
@@ -239,12 +253,16 @@ tested; "unverified" means not run on the platform it is for.
 
 ## 6. Licensing and SDKs
 
-- Every SDK comes from its official source and with its own licence. The SDK manager shows that licence and the person
-  accepts it before anything is downloaded. We record which licence was accepted.
+- **OkayInstaller never downloads, redistributes or installs a Microsoft SDK (or any other SDK) itself.** The person
+  installs it from the vendor, under the vendor's licence. The SDK manager only detects what is there; its "Get it" button
+  opens the vendor's official page in the browser, next to a link to the vendor's licence, and records nothing (stage 5,
+  2026-11-30). This replaces the first plan's "download after the licence is accepted, and record the acceptance".
+- Every SDK comes from its official source and with its own licence.
 - We redistribute nothing proprietary: no Android SDK, NDK, Windows SDK, GDK or Visual Studio files in our installer,
-  our repository or our releases. We point to them or download them from the vendor's own address.
+  our repository or our releases.
 - The Windows SDK and Visual Studio tools only through Microsoft's official channels (rule 24d). The Microsoft GDK only
-  through Microsoft and only if the owner approves (rule 24d says no GDK without asking).
+  through Microsoft and only if the owner approves (rule 24d says no GDK without asking). Until then the SDK manager shows the
+  GDK only as "detected" or "not detected", with its official page, and nothing more.
 - Android SDK and NDK: the mobile lane fetches them as build tools (`claude/mobile-android-1`); OkayInstaller only
   detects them and points to them (section 8).
 - Our own installer code is ours (rule 19a). Branded game installers carry the developer's licence text, which they
@@ -293,6 +311,13 @@ The mobile lane already plans to keep its tool paths in its own settings. The si
 `<user data>/OkaySpace/sdks.json`, written by the mobile tools when they install or find the Android SDK and NDK, and
 read by OkayInstaller's Android provider. The format is theirs to define; we read it. Until they agree, stage 5 shows
 "Android: managed by the Android tools" and nothing more.
+
+**Status: pending Agree from claude/mobile-1.** Stage 5 built the reader behind the Provider interface for a minimal,
+versioned format (version 1, documented in [okayinstaller_app.md](okayinstaller_app.md) section 11 and in
+`installer/sdk/include/okayinstall/sdk/MobileSeam.hpp`). A missing file, a damaged one, or any other format version is shown as
+"Managed by the Android tools", never guessed at. OkayInstaller writes no Android, NDK or iOS code and never writes the file.
+One field was added to `Sdk` for this, `managedBy` ("android-tools" when the state is not ours to judge); it is part of what
+claude/mobile-1 is asked to agree.
 
 ## 9. What needs something from outside
 
@@ -475,7 +500,13 @@ The owner can change any of these.
    the signed `versions.json` before trusting the manifest (section 5).
 4. A Windows-portable core test, so the nightly Windows job runs it (stage 2).
 5. Post the claim and the SDK seam on #422 for `claude/mobile-1` to agree.
+   Stage 5's reader and its version 1 format (`MobileSeam.hpp`) are what to agree; pending Agree from claude/mobile-1.
 7. Stage 4: build the game installer right after an export (a setting "Build the installer after each export" and one call,
    `oked::instbuild` after `builder::Build` in the Build window), with the Build window's owner.
 8. Stage 4: the Setup's own icon and version resource (the game's), with our own PE resource writer.
 9. Stage 4: ship `okay-game-installer` (the builder on the command line) in Tools/ for game developers' build scripts.
+10. The editor's "Tools check": Help > System Information is a place outside the Build window where the same list could be
+   shown (`okayinstall::sdk::ReportText`). Not done in stage 5: it needs `okayinstall_sdk` linked into the editor and an editor
+   build and run, which this change did not do.
+11. A .NET SDK provider (okay-cli's check) for C# scripting, and the MSVC provider checking the UWP parts the Xbox page needs
+   (today the Xbox row checks the compiler and the editor's Xbox page checks the UWP parts).

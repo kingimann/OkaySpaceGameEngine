@@ -15,6 +15,7 @@
 #include <memory>
 
 #include "VersionsNet.hpp"
+#include "VerifyFilesJob.hpp"   // "Verify files": the check and the repair on a worker thread
 #include "TestBuild.hpp"   // V(): a test build says so
 #include "NavIcons.hpp"   // okl::SlateCombo: the launcher's one dropdown look
 #include "OkayTheme.hpp"   // the theme palette's colours
@@ -104,6 +105,12 @@ struct State {
     std::map<std::string, std::pair<std::string, int>> notes;   // per version: the last message and its kind (2 = error)
     std::string removeAsk;                              // a Remove confirmation is open for this version
     bool staleCleaned = false;
+    // "Verify files": the running check / repair, or the last one finished (kept so its result stays on the page until Close).
+    std::unique_ptr<okayverifyjob::Job> verify;
+    bool verifyReported = false;                        // the finished job's result was logged and toasted
+    bool verifyRequested = false;                       // --verify-files: start a check on the next frame
+    std::string verifyRequestVersion;
+    bool verifyShowExtra = false;
 };
 State& S() {
     static State s;
@@ -264,6 +271,158 @@ RemoveGuards MakeGuards(const Host& h) {
     return g;
 }
 
+// ---- "Verify files" ------------------------------------------------------------------------------------------------------------------
+
+/// Is an editor from this folder open? (Its files are not replaced while it runs.)
+bool EditorBusyFor(const Host& h, const std::string& version, bool sideBySide) {
+    if (!h.editorRunning) return false;
+    const std::string rv = okayver::NormalizeVersion(h.runningEditorVersion);
+    if (sideBySide) return rv == version;
+    return rv.empty() || rv == okayver::NormalizeVersion(h.currentVersion);
+}
+
+void StartVerify(const Host& h, const std::string& version, bool sideBySide) {
+    State& st = S();
+    if (st.verify && !st.verify->done) return;
+    if (st.verify) okayverifyjob::Join(*st.verify);
+    const std::string v = okayver::NormalizeVersion(version);
+    if (v.empty()) { Toast(h, "This is a development build: there is no published version to check its files against.", 2); return; }
+    okayverifyjob::Request req;
+    req.version = v;
+    req.sideBySide = sideBySide;
+    req.root = sideBySide ? okayver::VersionsDir(h.launcherDir) / v : h.launcherDir;
+    req.selfExe = h.selfExe;
+    req.sources = h.sources;
+    req.fetchText = h.fetchText;
+    req.editorBusy = EditorBusyFor(h, v, sideBySide);
+    st.verify = okayverifyjob::StartVerify(req);
+    st.verifyReported = false;
+    st.verifyShowExtra = false;
+    if (!st.verify) Toast(h, "Couldn't start checking the files.", 2);
+    else if (h.log) h.log("verify files: checking " + V(v) + (sideBySide ? " (Versions/" + v + ")" : " (this install)"));
+}
+
+void StartVerifyRepair(const Host& h) {
+    State& st = S();
+    if (!st.verify || !st.verify->done || st.verify->repairing) return;
+    okayverifyjob::Join(*st.verify);
+    const okayverifyjob::Request req = st.verify->req;
+    st.verify = okayverifyjob::StartRepair(std::move(st.verify), EditorBusyFor(h, req.version, req.sideBySide));
+    st.verifyReported = false;
+    if (!st.verify) Toast(h, "Couldn't start the repair. Check the files again.", 2);
+    else if (h.log) h.log("verify files: repairing " + std::to_string(st.verify->report.bad.size()) + " file(s) of " + V(req.version));
+}
+
+/// Collect a finished check or repair: the log lines and a toast. The result stays on the page.
+void TickVerify(const Host& h) {
+    State& st = S();
+    if (!st.verify || !st.verify->done || st.verifyReported) return;
+    okayverifyjob::Join(*st.verify);
+    st.verifyReported = true;
+    okayverifyjob::Job& j = *st.verify;
+    auto log = [&](const std::string& line) { if (h.log) h.log("verify files: " + line); };
+    if (!j.error.empty()) { log(j.error); Toast(h, j.error, 2); return; }
+    if (!j.repairing) {
+        const std::string sum = okayverify::ScanSummary(j.report);
+        log(V(j.req.version) + ": " + sum);
+        for (const std::string& l : okayverify::DetailLines(j.expected, j.report, 200)) log("  " + l);
+        for (const std::string& l : j.report.leftovers) log("  removed a leftover of an earlier repair: " + l);
+        Toast(h, sum, j.report.bad.empty() && !j.report.cancelled ? 1 : 2);
+        return;
+    }
+    const std::string sum = okayverify::RepairSummary(j.report, j.repair);
+    log(V(j.req.version) + ": " + sum);
+    for (const std::string& p : j.repair.repaired) log("  repaired " + p);
+    for (const auto& f : j.repair.failed) log("  not repaired " + f.first + ": " + f.second);
+    Toast(h, sum, j.repair.ok() ? 1 : 2);
+    if (j.launcherReplaced && h.launcherRepaired) h.launcherRepaired();   // the launcher's own file: restart the way an update does
+    st.installedDirty = true;
+}
+
+/// The "Verify files" card: progress with Cancel, then the result with Repair / Check again / Close.
+void DrawVerify(const Host& h) {
+    State& st = S();
+    if (!st.verify) return;
+    okayverifyjob::Job& j = *st.verify;
+    const std::string what = V(j.req.version) + (j.req.sideBySide ? " (in Versions)" : " (this install)");
+    CardBegin(h, "##ververify", "VERIFY FILES");
+    ImGui::PushTextWrapPos(0.0f);
+    if (!j.done) {
+        ImGui::TextUnformatted(((j.repairing ? "Repairing the files of " : "Checking the files of ") + what + "\xE2\x80\xA6").c_str());
+        const std::string step = okayverifyjob::Step(j);
+        const int n = j.count.load(), i = j.index.load();
+        const std::uint64_t done = j.doneBytes.load(), total = j.totalBytes.load();
+        float frac = 0.0f;
+        if (j.repairing) frac = n > 0 ? std::min(1.0f, ((float)(i - 1) + (total > 0 ? (float)((double)done / (double)total) : 0.0f)) / (float)n) : 0.0f;
+        else frac = total > 0 ? std::min(1.0f, (float)((double)done / (double)total)) : 0.0f;
+        const std::string overlay = n > 0 ? std::to_string(std::max(i, 1)) + " of " + std::to_string(n) : std::string();
+        ImGui::ProgressBar(std::max(0.0f, frac), ImVec2(okl::UiPx(320.0f), okl::UiPx(24.0f)), overlay.c_str());
+        ImGui::SameLine(0, 10);
+        if (ImGui::Button(j.cancel ? "Cancelling\xE2\x80\xA6" : "Cancel", ImVec2(okl::FitButtonW("Cancelling\xE2\x80\xA6", okl::UiPx(96.0f)), okl::UiPx(24.0f))))
+            j.cancel = true;
+        ImGui::TextDisabled("%s", Fit(step, ImGui::GetContentRegionAvail().x).c_str());
+        ImGui::PopTextWrapPos();
+        CardEnd();
+        return;
+    }
+    bool close = false, again = false;
+    if (!j.error.empty()) {
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kRed), "%s", j.error.c_str());
+    } else if (!j.repairing) {
+        const okayverify::Report& r = j.report;
+        const bool good = r.bad.empty() && !r.cancelled;
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(good ? kGreen : kAmber), "%s", (what + ": " + okayverify::ScanSummary(r)).c_str());
+        const std::vector<std::string> lines = okayverify::DetailLines(j.expected, r, 8);
+        for (const std::string& l : lines) ImGui::BulletText("%s", l.c_str());
+        if (!r.extra.empty()) {
+            if (ImGui::SmallButton(st.verifyShowExtra ? "Hide the extra files" : "Show the extra files")) st.verifyShowExtra = !st.verifyShowExtra;
+            if (st.verifyShowExtra) {
+                for (std::size_t k = 0; k < r.extra.size() && k < 50; ++k) ImGui::TextDisabled("  %s", r.extra[k].c_str());
+                if (r.extra.size() > 50) ImGui::TextDisabled("  ... and %d more", (int)(r.extra.size() - 50));
+                ImGui::TextDisabled("Extra files are never deleted: they may be yours.");
+            }
+        }
+        if (!r.bad.empty() && !r.cancelled) {
+            int editorBad = 0;
+            for (const okayverify::FileCheck& c : r.bad) if (c.index < j.expected.files.size() && j.expected.files[c.index].part == "editor") ++editorBad;
+            const bool editorBusy = editorBad > 0 && EditorBusyFor(h, j.req.version, j.req.sideBySide);
+            const bool blocked = editorBusy || h.updateBusy || !j.inBucket;
+            ImGui::Dummy(ImVec2(0, 4));
+            const std::string label = "Repair " + std::to_string(r.bad.size()) + (r.bad.size() == 1 ? " file" : " files");
+            ImGui::BeginDisabled(blocked);
+            if (AccentButton(h, label.c_str(), ImVec2(okl::FitButtonW(label.c_str(), okl::UiPx(140.0f)), okl::UiPx(30.0f)))) StartVerifyRepair(h);
+            ImGui::EndDisabled();
+            ImGui::SameLine(0, 10);
+            ImGui::AlignTextToFramePadding();
+            if (editorBusy) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kAmber), "Close the editor first: %d of the damaged files belong to it.", editorBad);
+            else if (h.updateBusy) ImGui::TextDisabled("An update is running. Repair when it has finished.");
+            else if (!j.inBucket) ImGui::TextDisabled("This version can no longer be downloaded, so it cannot be repaired.");
+            else ImGui::TextDisabled("Only these files are downloaded again, from %s. Your projects and settings are not touched.", V(j.req.version).c_str());
+        }
+        if (!r.full && !j.installerUrl.empty() && h.openFolder) {
+            ImGui::Dummy(ImVec2(0, 2));
+            if (ImGui::Button("Download the installer")) h.openFolder(j.installerUrl);
+            ImGui::SameLine(0, 10);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("Reinstalling puts every file back; your projects and settings stay.");
+        }
+    } else {
+        const bool good = j.repair.ok();
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(good ? kGreen : kAmber), "%s", (what + ": " + okayverify::RepairSummary(j.report, j.repair)).c_str());
+        for (std::size_t k = 0; k < j.repair.failed.size() && k < 8; ++k)
+            ImGui::BulletText("%s: %s", j.repair.failed[k].first.c_str(), j.repair.failed[k].second.c_str());
+        if (j.launcherReplaced) ImGui::TextDisabled("The launcher's own file was repaired: it restarts to finish.");
+    }
+    ImGui::Dummy(ImVec2(0, 4));
+    if (ImGui::Button("Check again")) again = true;
+    ImGui::SameLine(0, 8);
+    if (ImGui::Button("Close")) close = true;
+    ImGui::PopTextWrapPos();
+    CardEnd();
+    if (again) StartVerify(h, j.req.version, j.req.sideBySide);
+    else if (close) st.verify.reset();
+}
+
 // ---- the cards -----------------------------------------------------------------------------------------------------------------------
 
 void DrawRequestBanner(const Host& h) {
@@ -303,9 +462,10 @@ void DrawThisVersion(const Host& h) {
     const char* checkLbl = busy ? "Checking\xE2\x80\xA6" : "Check again";
     const float bh = ImGui::GetFrameHeight() + okl::UiPx(8.0f), gap = okl::UiPx(8.0f);
     const float b1 = okl::FitButtonW(checkLbl, okl::UiPx(120.0f)), b2 = okl::FitButtonW("Open install folder", okl::UiPx(150.0f));
+    const float b3 = okl::FitButtonW("Verify files", okl::UiPx(120.0f));   // every file of this install (launcher, editor, programs, examples)
     const float titleH = ImGui::GetTextLineHeight() * 1.18f, lineH = ImGui::GetTextLineHeight();
     const float rowH = std::max(titleH + okl::UiPx(6.0f) + lineH, bh) + okl::UiPx(6.0f);
-    const float textW = W - b1 - b2 - gap - okl::UiPx(20.0f);
+    const float textW = W - b1 - b2 - b3 - gap * 2.0f - okl::UiPx(20.0f);
     DrawTextAt(dl, ImVec2(p0.x, p0.y + 2), Fit(title, textW / 1.18f).c_str(), ImGui::GetColorU32(ImGuiCol_Text), 1.18f);
     float x = p0.x + std::min(TextWidth(title.c_str(), 1.18f), textW) + okl::UiPx(12.0f);
     if (st.haveIndex && st.index.ok && !cur.empty()) {
@@ -319,7 +479,12 @@ void DrawThisVersion(const Host& h) {
     else sub = "The editor and player are " + V(cur) + "; this launcher window is still " + V(launcher) + " until you restart it.";
     DrawTextAt(dl, ImVec2(p0.x, p0.y + titleH + okl::UiPx(6.0f)), Fit(sub, textW).c_str(), ImGui::GetColorU32(ImGuiCol_TextDisabled));
 
-    ImGui::SetCursorScreenPos(ImVec2(p0.x + W - b2 - gap - b1, p0.y + (rowH - bh) * 0.5f));
+    ImGui::SetCursorScreenPos(ImVec2(p0.x + W - b3 - gap - b2 - gap - b1, p0.y + (rowH - bh) * 0.5f));
+    ImGui::BeginDisabled(VerifyRunning() || cur.empty());
+    if (ImGui::Button("Verify files", ImVec2(b3, bh))) StartVerify(h, cur, false);
+    if (cur.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("A development build has no published files to check against.");
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, gap);
     ImGui::BeginDisabled(busy);
     if (ImGui::Button(checkLbl, ImVec2(b1, bh))) { StartIndex(h); st.installedDirty = true; }   // the lists, and what is in the Versions folder now
     ImGui::EndDisabled();
@@ -540,12 +705,17 @@ void DrawInstalled(const Host& h) {
         if (lts) sub += "  \xC2\xB7  only gets fixes";
         // The two buttons sized to their labels at the UI scale; the size and the detail line get what is left (they overlapped the buttons at a big scale).
         const float b1 = okl::FitButtonW("Make default", okl::UiPx(120.0f)), b2 = okl::FitButtonW("Remove", okl::UiPx(96.0f)), gap = okl::UiPx(8.0f);
-        const float btnW = b1 + gap + b2, bh = okl::UiPx(30.0f);
+        const float b0 = okl::FitButtonW("Verify files", okl::UiPx(110.0f));   // this editor version's programs, against versions.json
+        const float btnW = b0 + gap + b1 + gap + b2, bh = okl::UiPx(30.0f);
         const std::string size = HumanSize(in.bytes);
         const float sizeW = TextWidth(size.c_str());
         DrawTextAt(r.dl, ImVec2(r.p0.x, r.p0.y + okl::UiPx(33)), Fit(sub, r.width - btnW - sizeW - okl::UiPx(28.0f)).c_str(), ImGui::GetColorU32(ImGuiCol_TextDisabled));
         DrawTextAt(r.dl, ImVec2(r.p0.x + r.width - btnW - okl::UiPx(14.0f) - sizeW, r.p0.y + (r.height - ImGui::GetTextLineHeight()) * 0.5f), size.c_str(), ImGui::GetColorU32(ImGuiCol_TextDisabled));
         ImGui::SetCursorScreenPos(ImVec2(r.p0.x + r.width - btnW, r.p0.y + (r.height - bh) * 0.5f));
+        ImGui::BeginDisabled(VerifyRunning());
+        if (ImGui::Button("Verify files", ImVec2(b0, bh))) StartVerify(h, in.version, true);
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, gap);
         ImGui::BeginDisabled(isDefault);
         if (ImGui::Button(isDefault ? "Default" : "Make default", ImVec2(b1, bh))) { set.defaultEditor = in.version; if (h.savePrefs) h.savePrefs(); Toast(h, V(in.version) + " is now your default editor.", 1); }
         ImGui::EndDisabled();
@@ -730,6 +900,13 @@ bool TakePageRequest() {
     return r;
 }
 bool InstallRunning() { return S().job != nullptr; }
+bool VerifyRunning() { return S().verify && !S().verify->done; }
+void RequestVerify(const std::string& version) {
+    State& st = S();
+    st.pageRequested = true;
+    st.verifyRequested = true;
+    st.verifyRequestVersion = okayver::NormalizeVersion(version);
+}
 bool IndexBusy() { return S().indexJob != nullptr; }
 bool IndexLoaded() { return S().haveIndex; }
 
@@ -748,6 +925,15 @@ void Tick(const Host& h) {
     State& st = S();
     if (!st.staleCleaned) { st.staleCleaned = true; CleanStale(h.launcherDir, std::chrono::minutes(15)); }   // (not a copy the update thread is still making)
     st.running = h.currentVersion;
+    TickVerify(h);
+    if (st.verifyRequested && !VerifyRunning()) {   // --verify-files [<version>]: an editor version under Versions/ when it is one, else this install
+        st.verifyRequested = false;
+        const std::string v = st.verifyRequestVersion;
+        bool side = false;
+        if (!v.empty() && v != okayver::NormalizeVersion(h.currentVersion))
+            for (const Installed& i : ListInstalled(h.launcherDir)) if (i.version == v) side = true;
+        StartVerify(h, side ? v : h.currentVersion, side);
+    }
     if (st.indexJob && st.indexJob->done) {
         okay::thr::WaitThread(st.indexJob->th, nullptr);
         st.index = std::move(st.indexJob->result);
@@ -800,6 +986,7 @@ void DrawPage(const Host& h) {
     if (st.installedDirty || okay::platform::TicksMs32() - st.installedAt > 10000) RefreshInstalled(h);
     DrawRequestBanner(h);
     DrawThisVersion(h);
+    DrawVerify(h);
     DrawChannel(h);
     DrawInstalled(h);
     DrawAvailable(h);
@@ -819,6 +1006,11 @@ bool DrawChannelCombo(const Host& h, float width) {
 
 void Shutdown() {
     State& st = S();
+    if (st.verify) {
+        st.verify->cancel = true;
+        okayverifyjob::Join(*st.verify);
+        st.verify.reset();
+    }
     if (st.job) {
         st.job->cancel = true;
         okay::thr::WaitThread(st.job->th, nullptr);

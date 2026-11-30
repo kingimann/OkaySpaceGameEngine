@@ -186,6 +186,50 @@ when **Settings > Behavior > Get test builds** is on (off by default). What it i
 fake storage server, and a syntax-only compile of the launcher and editor). The restart, the self-check and the rollback of a real test build are the same
 code as for releases, but nobody has watched them do it for a four-number version.
 
+## Verify files
+
+Owner, 2026-11-29: "for launcher and editor can you add verify files". Like a game store's "verify integrity of game files": a button
+checks every installed file, says what is missing or changed, and downloads only those files again, from the same version.
+
+**Where.** The launcher's Versions page: "Verify files" in the THIS VERSION card (the whole install: `OkaySpace.exe`, `Tools/` with the
+editor, the player and the other programs, the examples, the starter assets) and on every row under "Installed next to this version" (that
+editor version's programs under `Versions/<v>/Tools`). The editor's Help > Verify Files... starts the launcher with
+`--verify-files <its version>` (a running launcher gets it through the same hand-off note as `--versions`), which shows the page and starts
+the check: a kept editor checks its own `Versions/<v>` folder, the main editor the whole install.
+
+**Against what.**
+- `install-manifest.json`, the per-file list of a release (schema 1: `version`, `package` = the release zip, `packageRoot` = its folder in
+  the zip, and `files[]` with `path`, `size`, `sha256`, `part` = `launcher` or `editor`, and `source` for the six programs that are
+  published on their own). `scripts/install_manifest.py` writes it in release.yml's "Package zip" step, after the programs are signed and
+  before the zip is made, so it lists exactly the zip's and the installer's bytes. `scripts/publish-supabase.sh` uploads it as
+  `v<version>/install-manifest.json` and puts its size and SHA-256 in `versions.json`, so the signed index covers it the same way it covers
+  the programs. The launcher downloads it, refuses it unless its SHA-256 matches `versions.json` and every program in it matches
+  `versions.json` too, then checks every file.
+- Without it (every release before the first one made with this change, and all test builds: dev-build.yml makes no zip), only the programs
+  are checked, from `versions.json`, and the result says "Full check not available for this version" with a "Download the installer"
+  button (the installer at `v<version>/OkaySpace-Setup.exe`).
+- An editor version under `Versions/<v>/` holds only its programs, so `versions.json` is its whole check.
+
+**Rules** (`launcher/InstallVerify.cpp`, tests `install_verify`): sizes first, then SHA-256 in pieces, on a worker thread with progress and
+Cancel. Missing, changed and unreadable files are listed; extra files (in the folders the release has files in, never in user data) are only
+listed and never deleted, except our own `<file>.verify-new` left by a repair that did not finish. User data is never read as extra and never
+written, whatever a list says: `Versions/`, `Games/`, `Projects/`, saves, logs, dot-folders, and `.cfg`, `.ini`, `.log`, `.db`, `.sav` files.
+Repair downloads each bad file to `<file>.verify-new`, checks size and SHA-256 against the list, then swaps it in with the updater's
+`SwapFile` (old file moved aside, put back if the swap fails); a bad download is deleted and the installed file left alone. The six programs
+come from `v<version>/<name>`; every other file comes out of the release zip `v<version>/OkaySpace-windows-v<version>.zip` (published by
+`publish-supabase-downloads.sh`), downloaded once per repair and read with the engine's own zip reader. A file of the editor is not replaced
+while that editor is open ("Close the editor first"); no repair while the launcher's own update runs. A repaired `OkaySpace.exe` (the
+running launcher) keeps its previous file as `OkaySpace.exe.old` and restarts through the self-update path (same helper, same start-up
+check and rollback). Results: "All 214 files OK.", "3 files were damaged and have been repaired.", and every file on its own line in
+`okay_update.log` (lines start with `verify files:`).
+
+**Note.** The in-app update replaces only the programs, so after an update the examples, the starter assets and `Tools/VERSION.txt` are
+still the older release's: Verify files reports them as changed and Repair brings them to the installed version. That is expected.
+
+**Not verified:** nothing ran on Windows or against the real release server; no release has published a per-file list yet (the first one
+is the next release made with release.yml). The Versions page buttons were compiled, not clicked. Tested on Linux: the rules with a fake
+install folder and a fake download source, the generator's self-test, and the publish script's refusal of a list for another version.
+
 ## The start-up update screen
 
 When the launcher opens it checks for updates, like Steam, and installs one before you start. It is on by default for new installs

@@ -2864,7 +2864,8 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             << " " << (cv->worldSpace ? 1 : 0) << " " << cv->designResolution.x
             << " " << cv->designResolution.y << " " << cv->worldPixelsPerUnit
             << " " << (cv->billboard ? 1 : 0)                                  // world-space canvas (optional)
-            << " " << (int)cv->screenMatch << "\n";                             // newest: screen match mode
+            << " " << (int)cv->screenMatch                                      // screen match mode (optional)
+            << " " << cv->referenceDpi << "\n";                                // newest: Constant Physical Size's DPI
     }
     for (EventSystem* es : go->GetComponents<EventSystem>()) {
         // Settings as key=value, only those changed from the default, so a plain Event System still saves as the
@@ -2873,6 +2874,7 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
         const EventSystem def;
         KvOut kv{out};
         if (es->dragThreshold != def.dragThreshold) kv("drag", es->dragThreshold);
+        if (es->minTouchTarget != def.minTouchTarget) kv("touchTarget", es->minTouchTarget);
         if (es->navigation != def.navigation) kv.b("nav", es->navigation);
         if (es->blockWorldClicks != def.blockWorldClicks) kv.b("blockWorld", es->blockWorldClicks);
         if (es->submitAction != def.submitAction) kv.str("submit", es->submitAction);

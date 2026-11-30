@@ -214,7 +214,96 @@ const char* ProfileSourceName(ProfileSource s) {
 }
 
 // The thresholds allow for memory the firmware keeps: a "16 GB" PC reports about 15.8 GB, an "8 GB" one about 7.8.
+// ---- Phones and tablets ---------------------------------------------------------------------------------------
+const char* FormFactorName(FormFactor f) {
+    switch (f) {
+        case FormFactor::Desktop: return "desktop";
+        case FormFactor::Phone: return "phone";
+        case FormFactor::Tablet: return "tablet";
+        case FormFactor::Console: return "console";
+        case FormFactor::Web: return "web";
+    }
+    return "desktop";
+}
+const char* GpuClassName(GpuClass c) {
+    switch (c) {
+        case GpuClass::Low: return "low";
+        case GpuClass::Mid: return "mid";
+        case GpuClass::High: return "high";
+        default: return "unknown";
+    }
+}
+const char* ThermalStateName(ThermalState t) {
+    switch (t) {
+        case ThermalState::Fair: return "fair";
+        case ThermalState::Serious: return "serious";
+        case ThermalState::Critical: return "critical";
+        default: return "nominal";
+    }
+}
+
+namespace {
+// The first run of digits after `at` in `s` (-1 when none follows within a few characters).
+int NumberAfter(const std::string& s, std::size_t at) {
+    std::size_t i = at;
+    while (i < s.size() && i < at + 8 && !(s[i] >= '0' && s[i] <= '9')) ++i;
+    if (i >= s.size() || !(s[i] >= '0' && s[i] <= '9')) return -1;
+    int n = 0;
+    while (i < s.size() && s[i] >= '0' && s[i] <= '9' && n < 100000) n = n * 10 + (s[i++] - '0');
+    return n;
+}
+} // namespace
+
+GpuClass GpuClassFromName(const std::string& name) {
+    const std::string n = str::LowerAscii(name);
+    if (n.find("apple") != std::string::npos || n.find("immortalis") != std::string::npos || n.find("xclipse") != std::string::npos)
+        return GpuClass::High;
+    std::size_t at = n.find("adreno");
+    if (at != std::string::npos) {
+        const int v = NumberAfter(n, at + 6);
+        if (v < 0) return GpuClass::Unknown;
+        if (v >= 640) return GpuClass::High;
+        if (v >= 600) return GpuClass::Mid;
+        return GpuClass::Low;
+    }
+    at = n.find("mali-g");
+    if (at == std::string::npos) at = n.find("mali g");
+    if (at != std::string::npos) {
+        const int v = NumberAfter(n, at + 6);
+        if (v < 0) return GpuClass::Low;
+        const int lead = v >= 100 ? v / 100 : v / 10;   // G710 -> 7, G78 -> 7, G57 -> 5
+        if (lead >= 7) return GpuClass::High;
+        if (lead >= 5) return GpuClass::Mid;
+        return GpuClass::Low;
+    }
+    if (n.find("mali") != std::string::npos || n.find("powervr") != std::string::npos) return GpuClass::Low;
+    return GpuClass::Unknown;
+}
+
+ProfilePick PickMobileProfile(const Snapshot& s) {
+    ProfilePick p;
+    const std::uint64_t ram = s.memory.totalBytes;
+    const int cores = s.cpu.logicalThreads;
+    char facts[200];
+    std::snprintf(facts, sizeof(facts), "%s %s, %s RAM, %d cores, %s GPU class", FormFactorName(s.device.form),
+                  s.device.model.empty() ? "(model unknown)" : s.device.model.c_str(), ram ? FormatBytes(ram).c_str() : "unknown",
+                  cores, GpuClassName(s.device.gpuClass));
+    if (!s.renderer.backend.empty() && !s.renderer.gpu) { p.profile = Profile::Low; p.reason = std::string("the software renderer draws; ") + facts; return p; }
+    // A "3 GB" phone reports about 2.8 GB to apps, a "6 GB" one about 5.6 GB.
+    if (ram && ram < (std::uint64_t)(2.75 * (double)kGiB)) { p.profile = Profile::Low; p.reason = std::string("under 3 GB of memory; ") + facts; return p; }
+    if (cores > 0 && cores < 4) { p.profile = Profile::Low; p.reason = std::string("fewer than 4 CPU cores; ") + facts; return p; }
+    if (s.device.gpuClass == GpuClass::Low) { p.profile = Profile::Low; p.reason = std::string("an entry-level GPU; ") + facts; return p; }
+    if (s.device.gpuClass == GpuClass::High && ram >= (std::uint64_t)(5.5 * (double)kGiB) && cores >= 6) {
+        p.profile = Profile::High; p.reason = std::string("a fast GPU, 6 GB or more and 6 or more cores; ") + facts; return p;
+    }
+    p.profile = Profile::Medium;
+    p.reason = std::string(s.device.gpuClass == GpuClass::Unknown ? "GPU class unknown" :
+                           s.device.gpuClass == GpuClass::Mid ? "a mid-range GPU" : "a fast GPU but under 6 GB or 6 cores") + "; " + facts;
+    return p;
+}
+
 ProfilePick PickProfile(const Snapshot& s) {
+    if (IsMobile(s.device.form)) return PickMobileProfile(s);
     ProfilePick p;
     const std::uint64_t ram = s.memory.totalBytes;
     const int threads = s.cpu.logicalThreads;
@@ -354,6 +443,19 @@ std::string Report(const Snapshot& s) {
     if (s.os.wine) line("  Wine", "yes");
     line("  Run-time code (JIT)", s.os.canGenerateCode ? "allowed" : "not allowed");
     line("  Restrictions", s.os.restrictions.empty() ? "none found" : s.os.restrictions);
+    if (s.device.form != FormFactor::Desktop) {   // a phone, tablet, console or the web (filled by the platform probe)
+        r += "Device\n";
+        line("  Kind", FormFactorName(s.device.form));
+        const std::string who = s.device.manufacturer + (s.device.manufacturer.empty() || s.device.model.empty() ? "" : " ") + s.device.model;
+        line("  Model", who.empty() ? "unknown" : who);
+        if (s.device.screenW > 0) {
+            std::snprintf(buf, sizeof(buf), "%d x %d pixels, %.0f ppi%s", s.device.screenW, s.device.screenH, (double)s.device.screenDpi, s.device.notch ? ", camera cut-out" : "");
+            line("  Screen", buf);
+        }
+        line("  GPU class", GpuClassName(s.device.gpuClass));
+        line("  Thermal state", ThermalStateName(s.power.thermal));
+        line("  Low power mode", s.power.lowPowerMode ? "on" : "off");
+    }
     if (!s.storage.empty()) {
         r += "Storage\n";
         for (const StorageInfo& st : s.storage) {

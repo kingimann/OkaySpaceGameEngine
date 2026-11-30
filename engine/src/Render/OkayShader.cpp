@@ -1,9 +1,9 @@
-// OkayShader: lexer, parser, type checker, GLSL / HLSL emitters, CPU register program,
+// OkayShader: lexer, parser, type checker, GLSL / HLSL / MSL emitters, CPU register program,
 // material property text and the shader file cache. See okay/Render/OkayShader.hpp and
 // docs/rendering/shaders.md.
 //
 // Written by us from the GLSL 1.20 / GLSL ES 3.00 and HLSL Shader Model 4 language
-// references and general compiler techniques (hand-written lexer, recursive descent with
+// references, Apple's Metal Shading Language Specification (the MSL emitter) and general compiler techniques (hand-written lexer, recursive descent with
 // one function per precedence level, a separate checking pass over a node pool, tree-walking
 // emitters, a linear register code with forward jumps and counted loops). No code taken from
 // any other shading language, compiler or engine.
@@ -915,11 +915,18 @@ private:
 };
 
 // =====================================================================================
-// GLSL / HLSL emitter
+// GLSL / HLSL / MSL emitter
 // =====================================================================================
+// MSL (Metal Shading Language, from Apple's Metal Shading Language Specification): the same
+// tree as GLSL and HLSL. Metal has no mutable program-scope variables and no global
+// uniforms, so the surface function takes its resources as trailing parameters instead:
+// `constant float4* okp` (property i is okp[i], one 16-byte slot each, the HLSL cbuffer's
+// slots), one `texture2d<float> okt_<name>` per texture and `sampler uSamp` (both only
+// when the shader declares them). `discard` becomes discard_fragment().
+enum class Lang : std::uint8_t { Glsl, Hlsl, Msl };
 class Emitter {
 public:
-    Emitter(const Parser& p, const Compiled& c, bool hlsl) : P(p), C(c), H(hlsl) {}
+    Emitter(const Parser& p, const Compiled& c, Lang lang) : P(p), C(c), H(lang == Lang::Hlsl), M(lang == Lang::Msl) {}
 
     std::string Run() {
         std::string o;
@@ -933,7 +940,7 @@ public:
                 o += "static " + Ty(C.props[i].type) + " okp_" + C.props[i].name + ";\n";
             for (std::size_t i = 0; i < C.textures.size(); ++i)
                 o += "Texture2D okt_" + C.textures[i].name + " : register(t" + std::to_string(kFirstTextureUnit + (int)i) + ");\n";
-        } else {
+        } else if (!M) {
             o += "uniform float uOkTime;\n";
             for (const Property& p : C.props) o += "uniform " + Ty(p.type) + " okp_" + p.name + ";\n";
             for (const TextureSlot& t : C.textures) o += "uniform sampler2D okt_" + t.name + ";\n";
@@ -943,7 +950,18 @@ public:
              " normal; float metallic; float specular; float shininess; };\n";
         const std::string v2 = Ty(Type::Vec2), v3 = Ty(Type::Vec3);
         o += "OkaySurface okaySurface(" + v2 + " ok_uv, " + v3 + " ok_pos, " + v3 + " ok_view, " + v3 + " ok_vcol, float ok_time, " +
-             v3 + " i_albedo, " + v3 + " i_emission, float i_alpha, " + v3 + " i_normal, float i_metallic, float i_specular, float i_shininess) {\n";
+             v3 + " i_albedo, " + v3 + " i_emission, float i_alpha, " + v3 + " i_normal, float i_metallic, float i_specular, float i_shininess";
+        if (M) {
+            if (!C.props.empty()) o += ", constant float4* okp";
+            for (const TextureSlot& t : C.textures) o += ", texture2d<float> okt_" + t.name;
+            if (!C.textures.empty()) o += ", sampler uSamp";
+        }
+        o += ") {\n";
+        if (M) {   // the property slots as named values
+            static const char* sw[] = {"", ".x", ".xy", ".xyz", ".xyzw"};
+            for (std::size_t i = 0; i < C.props.size(); ++i)
+                o += "  const " + Ty(C.props[i].type) + " okp_" + C.props[i].name + " = okp[" + std::to_string(i) + "]" + sw[Width(C.props[i].type)] + ";\n";
+        }
         if (H) {   // unpack the property block
             o += "  uOkTime = uOkTimeV.x;\n";
             for (const Property& p : C.props) {
@@ -962,15 +980,16 @@ private:
     const Parser& P;
     const Compiled& C;
     bool H;
+    bool M;   // MSL: float2/3/4 like HLSL, the GLSL names for most functions
     int m_loop = 0;
 
     std::string Ty(Type t) const {
         switch (t) {
             case Type::Bool: return "bool";
             case Type::Float: return "float";
-            case Type::Vec2: return H ? "float2" : "vec2";
-            case Type::Vec3: return H ? "float3" : "vec3";
-            case Type::Vec4: return H ? "float4" : "vec4";
+            case Type::Vec2: return H || M ? "float2" : "vec2";
+            case Type::Vec3: return H || M ? "float3" : "vec3";
+            case Type::Vec4: return H || M ? "float4" : "vec4";
             default: return "float";
         }
     }
@@ -980,7 +999,9 @@ private:
         const std::string types[4] = {"float", Ty(Type::Vec2), Ty(Type::Vec3), Ty(Type::Vec4)};
         for (const std::string& t : types) {
             o += t + " ok_mod(" + t + " a, " + t + " b) { return a - b * floor(a / b); }\n";
-            o += t + " ok_smooth(" + t + " a, " + t + " b, " + t + " x) { " + t + " t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }\n";
+            // MSL's clamp takes three values of one type, so its bounds are written as that type.
+            const std::string lo = M ? t + "(0.0)" : "0.0", hi = M ? t + "(1.0)" : "1.0";
+            o += t + " ok_smooth(" + t + " a, " + t + " b, " + t + " x) { " + t + " t = clamp((x - a) / (b - a), " + lo + ", " + hi + "); return t * t * (3.0 - 2.0 * t); }\n";
             o += t + " ok_norm(" + t + " v) { float l = length(v); return l > 1e-20 ? v / l : v * 0.0; }\n";
         }
         const std::string v2 = Ty(Type::Vec2), v3 = Ty(Type::Vec3);
@@ -1074,12 +1095,13 @@ private:
             case Bi::Sign: return f1("sign");
             case Bi::Floor: return f1("floor");
             case Bi::Ceil: return f1("ceil");
-            case Bi::Fract: return H ? f1("frac") : "(" + arg(0) + " - floor(" + arg(0) + "))";
-            case Bi::Saturate: return H ? f1("saturate") : "clamp(" + arg(0) + ", 0.0, 1.0)";
-            case Bi::Radians: return f1("radians");
-            case Bi::Degrees: return f1("degrees");
+            case Bi::Fract: return H ? f1("frac") : M ? f1("fract") : "(" + arg(0) + " - floor(" + arg(0) + "))";
+            case Bi::Saturate: return H || M ? f1("saturate") : "clamp(" + arg(0) + ", 0.0, 1.0)";
+            // MSL's standard library has no radians() / degrees(): the factor is written out (pi / 180, 180 / pi).
+            case Bi::Radians: return M ? "(" + arg(0) + " * 0.0174532925)" : f1("radians");
+            case Bi::Degrees: return M ? "(" + arg(0) + " * 57.2957795)" : f1("degrees");
             case Bi::Normalize: return f1("ok_norm");
-            case Bi::Atan2: return H ? f2("atan2") : f2("atan");
+            case Bi::Atan2: return H || M ? f2("atan2") : f2("atan");
             case Bi::Pow: return f2("pow");
             case Bi::Min: return f2("min");
             case Bi::Max: return f2("max");
@@ -1098,6 +1120,7 @@ private:
             case Bi::Hash: return nd.promote == Type::Vec2 ? f1("ok_hash2") : f1("ok_hash3");
             case Bi::Sample: {
                 const std::string tex = Expr(nd.kids[0]);
+                if (M) return tex + ".sample(uSamp, " + arg(1) + ")";
                 return H ? tex + ".Sample(uSamp, " + arg(1) + ")" : "texture2D(" + tex + ", " + arg(1) + ")";
             }
             default: break;
@@ -1149,7 +1172,7 @@ private:
                 break;
             }
             case SK::Discard:
-                o += pad + "discard;\n";
+                o += pad + (M ? "discard_fragment();\n" : "discard;\n");
                 break;
         }
     }
@@ -1458,8 +1481,9 @@ Compiled Compile(const std::string& source) {
     std::shared_ptr<CpuProgram> cpu = gen.Run(cerr);
     if (!cpu) { out.errors = cerr; out.props.clear(); out.textures.clear(); return out; }
     out.cpu = cpu;
-    out.glsl = Emitter(p, out, false).Run();
-    out.hlsl = Emitter(p, out, true).Run();
+    out.glsl = Emitter(p, out, Lang::Glsl).Run();
+    out.hlsl = Emitter(p, out, Lang::Hlsl).Run();
+    out.msl = Emitter(p, out, Lang::Msl).Run();
     out.ok = true;
     return out;
 }

@@ -22,6 +22,28 @@ inline std::string UpperAscii(std::string s) {
     return s;
 }
 
+// Text for an XML attribute or element: & < > " ' as entities, the control characters XML 1.0 does not allow (everything
+// below 0x20 but tab, newline and carriage return) dropped, every other byte as it is. The one copy for the manifests and
+// property lists the platform code writes (the Xbox AppxManifest, Android's AndroidManifest.xml, the iOS Info.plist).
+// Written from the XML 1.0 specification (section 2.2 Characters, 2.4 Character Data).
+inline std::string XmlEscape(const std::string& s) {
+    std::string o;
+    o.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+            case '&': o += "&amp;"; break;
+            case '<': o += "&lt;"; break;
+            case '>': o += "&gt;"; break;
+            case '"': o += "&quot;"; break;
+            case '\'': o += "&apos;"; break;
+            default:
+                if ((unsigned char)c < 0x20 && c != '\t' && c != '\n' && c != '\r') break;   // not allowed in XML 1.0
+                o += c;
+        }
+    }
+    return o;
+}
+
 // One byte of LowerAscii (for readers that fold as they scan).
 inline char LowerAsciiChar(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
 

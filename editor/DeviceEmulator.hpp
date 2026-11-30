@@ -20,6 +20,9 @@ bool DevEmuActive();                                   // a device is picked
 const okay::devemu::DeviceSpec* DevEmuDevice();        // the picked device (null: off)
 okay::devemu::Orientation DevEmuOrientation();
 void DevEmuScreenPixels(int& w, int& h);              // the picked device's screen as it is turned (0 x 0: off)
+/// A number that grows whenever the picked device, its orientation or the safe-area insets the game sees change (the UI editor
+/// and the game UI tools re-lay-out when it moves). Starts at 0.
+int DevEmuGeneration();
 /// The old editor-wide keys of okay_settings.txt (gamedevice, gamedevice2, gamedeviceland, gamesafearea): true when `key`
 /// was one. A project's own file, once loaded, wins over them.
 bool DevEmuLoadLegacySetting(const std::string& key, int value);
@@ -57,6 +60,20 @@ void DevEmuLabelOffsets(float& drop, float& in);
 bool DevEmuRenderSize(float canvasW, float canvasH, float framebufferScale, int& w, int& h);
 /// Which of the editor's 3D view textures the device being drawn uses (1 = the Game view's; extra devices 4, 5, 6).
 int DevEmuRenderSlot();
+
+// ---- the UI editor (the Scene window's UI view and the UI tab) ----
+/// The UI view draws the game screen at `sp`..`se` (after its zoom). With a device picked, Begin makes the engine's screen facts
+/// the device's for the drawing and the editing (UICanvas size, DPI, orientation and theme, UISafeInsets, no keyboard), so
+/// anchors, Safe Area containers and Constant Physical Size canvases lay out as on the phone; End puts back what was there.
+/// False (nothing changed) with no device.
+bool DevEmuUIEditBegin(ImVec2 sp, ImVec2 se);
+void DevEmuUIEditEnd();
+/// Between Begin and End: the device's body behind the screen, and over the UI its rounded corners, cut-out, status bar, home
+/// bar and the safe-area tint.
+void DevEmuUIEditBody(ImDrawList* dl);
+void DevEmuUIEditOverlay(ImDrawList* dl);
+/// The UI view's toolbar part: the device dropdown and the rotate button. True while a device is picked.
+bool DevEmuUIEditToolbar();
 
 // ---- the frame loop ----
 /// The mouse as a finger: turn this frame's pointer (game pixels, the buttons pressed on the Game view) into touch
@@ -102,6 +119,9 @@ void DevEmuSimulatorSidePanel(bool playing);
 void DevEmuMarkSimulatorDrawn();
 /// The app screens over the game (home, lock, call) and the volume pop-up, with their clicks. After DevEmuDrawOverlay.
 void DevEmuDrawAppLayer(ImDrawList* dl, bool hovered);
+/// Dev screenshot hook (call once a frame): OKAY_UI_SIM="device=iphone-17-pro;turn=landscape_left;prompt=camera;usage=To scan
+/// cards" opens View > Simulator with that device, turns it, and shows the permission dialog a game's request would show.
+void DevEmuDevHook();
 /// A screenshot asked for: its file and the device screen's rectangle in the main window's pixels. False: none due.
 bool DevEmuTakeShot(std::string& path, int& x, int& y, int& w, int& h);
 

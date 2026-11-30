@@ -21,3 +21,4 @@
 - [SHA-256: three copies compared, one kept](sha256_comparison.md): Owner decision 2026-11-15: "Yes merge duplicates, but make sure to compare and see which one is better" (found by Grok, issue #888).
 - [Web & mobile builds](web_mobile.md): Mostly outdated: the web player runs on our own web backend now; the SDL2 mobile notes no longer apply.
 - [Xbox One export (experimental)](xbox_uwp.md): The experimental Xbox One (UWP, Developer Mode) export, its audit, and where our own code is used in it.
+- [iOS platform code](ios.md): The iOS port written against Apple's frameworks (not compiled, not exported): what each part is and whether it was compiled on Linux, written only, or needs a device.

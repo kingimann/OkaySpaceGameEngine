@@ -23,6 +23,17 @@ static int bump() {
     thread_local int calls = 0;
     return ++calls;
 }
+// A local class's member functions use the function's thread_local, as they may a static local
+// ([class.local] p1; Core/Localization.cpp's Format).
+static int nested(int k) {
+    static thread_local int depthNow = 0;
+    if (depthNow >= 3) return depthNow;
+    struct Depth {
+        Depth() { ++depthNow; }
+        ~Depth() { --depthNow; }
+    } guard;
+    return k > 0 ? nested(k - 1) : depthNow;
+}
 static Noisy &noisy() {
     thread_local Noisy n;
     return n;
@@ -56,5 +67,6 @@ int main() {
     std::printf("items main %zu other %zu\n", ns::items.size(), otherItems);
     std::printf("bump main %d other %d\n", bump(), otherBump);
     std::printf("noisy main %d\n", noisy().v);
+    std::printf("nested %d %d\n", nested(1), nested(5));
     return 0;
 }

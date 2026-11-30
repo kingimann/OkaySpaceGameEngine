@@ -110,6 +110,23 @@ public:
         flushOutDefs(tu);
         emitGlobalObjects(tu);
         if (eh_) emitEhBuiltins(tu);
+        {
+            // void __okay_deleted_copy(char *class_name) (lib/eh.c): where the checker found a copy
+            // of a class whose copy constructor is deleted inside code that may never run (a
+            // member of a class template instance, a function defined in a class), the copy stops
+            // the program with a message instead.
+            std::vector<Param> one(1);
+            one[0].type = ty(Type::Kind::Pointer);
+            one[0].type->inner = ty(Type::Kind::Char);
+            auto fn = fnTypeOf(one);
+            fn->inner = ty(Type::Kind::Void);
+            auto d = std::make_unique<Decl>();
+            d->name = "__okay_deleted_copy";
+            d->file = toks_.empty() ? FileName() : toks_[0].file;
+            d->type = std::move(fn);
+            d->function = true;
+            tu.decls.push_back(std::move(d));
+        }
         emitAsmBuiltins(tu);
         localizeAnonClasses(tu);
         tu.lambdas = std::move(lambdas_);
@@ -8461,8 +8478,12 @@ private:
         bool hasInit = decl->init != nullptr;
         std::unique_ptr<Expr> copyFrom;
         if (cls && hasInit && !haveCtorArgs && decl->init->kind != Expr::Kind::Brace &&
-            (hasCopyCtor(cls) || cls->needCtor || cls->needDtor || inProgress(tag))) {
+            (hasCopyCtor(cls) || cls->needCtor || cls->needDtor || inProgress(tag) || cls->params.empty())) {
             // "T x = y;" runs the copy constructor when y is an object (decided by the checker).
+            // (Also for a class not defined yet, only declared: std::vector<Selector>'s members
+            // made while Selector is still to come, through a vector<Selector> member of a class
+            // Selector holds. They copied the bytes of "T keep = std::move(v);", so two Selectors
+            // owned one buffer.)
             copyFrom = std::move(decl->init);
             hasInit = false;
         }
@@ -10768,6 +10789,7 @@ private:
                 n->kind = Expr::Kind::Call;
                 n->line = e->line;
                 n->col = e->col;
+                n->argsRtl = true;
                 n->kids.push_back(std::move(e));
                 if (!eatP(")")) {
                     // An argument may be a braced list; the checker makes it an object of the
@@ -11805,6 +11827,14 @@ static std::vector<Token> threadLocalsAsStatic(const std::vector<Token>& in) {
     std::vector<Token> out;
     out.reserve(in.size() + 256);
     std::set<std::string> renamed;  // namespace-scope thread-locals: later uses call the function
+    // block-scope thread-locals: to the end of their block, each use is the object's lookup (so a
+    // local class's member functions can use it too, as they can a static local, [class.local] p1)
+    struct BlockTls {
+        std::string name;
+        std::size_t depth;  // braces.size() where it was declared
+        std::vector<Token> use;
+    };
+    std::vector<BlockTls> blockTls;
     bool prelude = false;
     int counter = 0;
     auto emit = [&](const std::string& text, const Token& at) {
@@ -11843,6 +11873,21 @@ static std::vector<Token> threadLocalsAsStatic(const std::vector<Token>& in) {
             braces.push_back(k);
         } else if (punct(t, "}") && !braces.empty()) {
             braces.pop_back();
+            while (!blockTls.empty() && blockTls.back().depth > braces.size()) blockTls.pop_back();
+        }
+        if (t.kind == Tok::Ident && !(i > 0 && (punct(in[i - 1], ".") || punct(in[i - 1], "->"))) &&
+            !(i + 1 < in.size() && punct(in[i + 1], "::"))) {
+            const BlockTls* bt = nullptr;
+            for (std::size_t k = blockTls.size(); k-- > 0 && !bt;)
+                if (blockTls[k].name == t.text) bt = &blockTls[k];
+            if (bt) {
+                for (Token u : bt->use) {
+                    u.line = t.line;
+                    u.column = t.column;
+                    out.push_back(std::move(u));
+                }
+                continue;
+            }
         }
         if (t.kind == Tok::Ident && renamed.count(t.text) && !(i > 0 && (punct(in[i - 1], ".") || punct(in[i - 1], "->"))) &&
             !(i + 1 < in.size() && punct(in[i + 1], "::"))) {
@@ -11964,10 +12009,20 @@ static std::vector<Token> threadLocalsAsStatic(const std::vector<Token>& in) {
         if (!nsScope) {
             add({txt("static std::__okay_tls_key __okay_tlsk" + n + "; using " + A + " =")});
             add(typePieces());
-            add({txt("; " + A + " &" + name + " = std::__okay_tls_get<" + A + ">(__okay_tlsk" + n + ", ")});
-            makeObj();
-            add({txt(")")});
             put(ps, t);
+            // each later use of the name in this block: (std::__okay_tls_get<A>(K, init))
+            ps.clear();
+            add({txt("(std::__okay_tls_get<" + A + ">(__okay_tlsk" + n + ", ")});
+            makeObj();
+            add({txt("))")});
+            BlockTls bt;
+            bt.name = name;
+            bt.depth = braces.size();
+            const std::size_t mark = out.size();
+            put(ps, t);
+            bt.use.assign(out.begin() + static_cast<std::ptrdiff_t>(mark), out.end());
+            out.resize(mark);
+            blockTls.push_back(std::move(bt));
             i = e - 1;  // the ';' is copied next
             continue;
         }

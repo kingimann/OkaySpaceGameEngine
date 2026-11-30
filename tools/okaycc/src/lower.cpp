@@ -2538,9 +2538,27 @@ private:
         int xmn = 0;
         std::vector<Operand> xmm;
         std::vector<int> xmmW;
+        // A written call's arguments are evaluated last to first (Expr::argsRtl); the object of a
+        // member call (its "this", first) still comes before them ([expr.call] p8: the postfix
+        // expression is sequenced before the arguments).
+        std::vector<Val> early(e.kids.size());
+        std::vector<bool> done(e.kids.size(), false);
+        if (e.argsRtl && e.kids.size() > 2) {
+            std::size_t first = 1;
+            if (fnty && !fnty->params.empty() && fnty->params[0].name == "this") {
+                if (e.kids[1]) early[1] = lowerExpr(*e.kids[1]);
+                done[1] = true;
+                first = 2;
+            }
+            for (std::size_t i = e.kids.size(); i-- > first;) {
+                if (!e.kids[i]) continue;
+                early[i] = lowerExpr(*e.kids[i]);
+                done[i] = true;
+            }
+        }
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
             if (!e.kids[i]) continue;
-            Val v = lowerExpr(*e.kids[i]);
+            Val v = done[i] ? early[i] : lowerExpr(*e.kids[i]);
             const Type* t = e.kids[i]->checked.get();
             int argi = static_cast<int>(i - 1);
             const Type* declared = nullptr;

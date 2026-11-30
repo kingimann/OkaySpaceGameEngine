@@ -190,6 +190,35 @@ inline double frexp(double x, int *exp) {
     return __okay_join(__okay_bits(x) & 9223372036854775808UL, m, 1022);
 }
 inline float frexp(float x, int *exp) { return (float)frexp((double)x, exp); }
+// hypot (C 7.12.7.3, [c.math.hypot3]): sqrt(x*x + y*y [+ z*z]) without overflow or underflow on
+// the way, by scaling with the largest magnitude; an infinity gives infinity even beside a NaN.
+inline double hypot(double x, double y) {
+    double a = x < 0 ? -x : x, b = y < 0 ? -y : y;
+    if (a == 1.0 / 0.0 || b == 1.0 / 0.0) return 1.0 / 0.0;
+    if (!(a == a) || !(b == b)) return a + b;
+    if (a < b) {
+        double t = a;
+        a = b;
+        b = t;
+    }
+    if (a == 0) return 0;
+    double r = b / a;
+    return a * sqrt(1.0 + r * r);
+}
+inline float hypot(float x, float y) { return (float)hypot((double)x, (double)y); }
+inline double hypot(double x, double y, double z) {
+    double a = x < 0 ? -x : x, b = y < 0 ? -y : y, c = z < 0 ? -z : z;
+    if (a == 1.0 / 0.0 || b == 1.0 / 0.0 || c == 1.0 / 0.0) return 1.0 / 0.0;
+    if (!(a == a) || !(b == b) || !(c == c)) return a + b + c;
+    double m = a > b ? a : b;
+    if (c > m) m = c;
+    if (m == 0) return 0;
+    a /= m;
+    b /= m;
+    c /= m;
+    return m * sqrt(a * a + b * b + c * c);
+}
+inline float hypot(float x, float y, float z) { return (float)hypot((double)x, (double)y, (double)z); }
 // ilogb and logb (C 7.12.6.5, 7.12.6.11): the exponent e of x = m * 2^e with 1 <= |m| < 2, one less
 // than frexp's (whose m is in [0.5, 1)). ilogb(0) and ilogb(NaN) are FP_ILOGB0 and FP_ILOGBNAN, here
 // both INT_MIN, and ilogb(+-infinity) is INT_MAX; logb gives -infinity, NaN and +infinity.

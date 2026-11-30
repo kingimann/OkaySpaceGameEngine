@@ -92,6 +92,10 @@ struct Expr {
     std::uint64_t ival = 0;
     bool litUnsigned = false;
     int litRank = 0;
+    // A call written as f(args) or obj.f(args): its arguments are evaluated last to first, as g++
+    // does on x86-64 (the order is unspecified, [expr.call] p8; matching g++ makes programs whose
+    // output depends on it print the same). Other calls (operators, braced lists) keep left to right.
+    bool argsRtl = false;
     int line = 1;
     int col = 1;
     FileName file;

@@ -1364,6 +1364,7 @@ private:
                 e.ival = k->ival;
                 e.litUnsigned = k->litUnsigned;
                 e.litRank = k->litRank;
+                e.argsRtl = k->argsRtl;
                 e.kids = std::move(k->kids);
                 e.ty = std::move(k->ty);
                 e.checked = std::move(k->checked);
@@ -2508,6 +2509,7 @@ private:
         self->ival = e.ival;
         self->litUnsigned = e.litUnsigned;
         self->litRank = e.litRank;
+        self->argsRtl = e.argsRtl;
         self->line = e.line;
         self->col = e.col;
         self->file = e.file;
@@ -3058,10 +3060,12 @@ private:
                 // C&& given an object of another class that converts to C (unique_ptr<Base>&& given a
                 // unique_ptr<Derived>): the reference binds to the converted temporary, an rvalue,
                 // and is a better binding than const C& to it ([over.ics.rank] p3.2.3).
+                // (only by a converting constructor of C, not by a conversion function of the
+                // argument's class, which would make an object of another type first)
                 auto asConst = cloneType(param);
                 asConst->rref = false;
                 asConst->inner->cnst = true;
-                const int cc = classConversion(*asConst, arg);
+                const int cc = hasConvertingCtor(*param.inner, *arg.type) ? classConversion(*asConst, arg) : -1;
                 if (cc >= 0) return cc - 1;
             }
             return -1;
@@ -5143,9 +5147,26 @@ private:
                     ET a = checkExpr(*e.kids[2]);
                     if (!a.bad && a.lvalue && !a.xvalue && a.type && a.type->kind == Type::Kind::Struct &&
                         a.type->tag == tag) {
-                        err(e.kids[2]->line, e.kids[2]->col,
-                            "copy of '" + tag + "', whose copy constructor is deleted (use std::move)");
-                        return bad(e.line, e.col);
+                        // In a function the program wrote (not inline, not a template instance's
+                        // member) the copy is refused. In code made for a class or a template
+                        // instance, which g++ refuses only where it is used ([temp.inst] p4,
+                        // [class.copy.ctor] p12: an implicit member is defined when odr-used) and
+                        // okay-cc makes whether used or not, the copy stops the program with a
+                        // message when it runs (lib/eh.c), never moving from the source.
+                        if (!curFn_ || (!curFn_->isInline && !curFn_->fromInstance)) {
+                            err(e.kids[2]->line, e.kids[2]->col,
+                                "copy of '" + tag + "', whose copy constructor is deleted (use std::move)");
+                            return bad(e.line, e.col);
+                        }
+                        auto trap = mkE(Expr::Kind::Call, *e.kids[2]);
+                        trap->kids.push_back(mkName("__okay_deleted_copy", *e.kids[2]));
+                        auto name = mkE(Expr::Kind::String, *e.kids[2]);
+                        name->text = tag;
+                        trap->kids.push_back(std::move(name));
+                        auto src = std::move(e.kids[2]);
+                        auto seq = eCommaNode(std::move(trap), std::move(src), *e.kids[1]);
+                        e.kids[2] = std::move(seq);
+                        e.kids[2]->checked.reset();
                     }
                 }
             }
@@ -5274,7 +5295,10 @@ private:
             }
             // Another type (an int for a constructor taking an int) is an ordinary constructor call;
             // an object of the class is copied (copy constructor, else bytes).
-            bool useCtor = !sameClass || ((src.lvalue || subobjectOfTemp(*e.kids[2])) && hasUserCopy(*src.type));
+            // (an xvalue, std::move(x), is another object: its move constructor makes the new one; a
+            // byte copy left both owning one buffer, freed twice, [class.copy.ctor] p3)
+            bool useCtor = !sameClass ||
+                           ((src.lvalue || src.xvalue || subobjectOfTemp(*e.kids[2])) && hasUserCopy(*src.type));
             if (useCtor) {
                 e.kids[0]->text = "\x01" "ctor:" + tag;
                 return checkCall(e);
@@ -5840,6 +5864,7 @@ private:
             inner->kind = e.kind;
             inner->text = e.text;
             inner->ival = 2;
+            inner->argsRtl = e.argsRtl;
             inner->line = e.line;
             inner->col = e.col;
             inner->file = e.file;

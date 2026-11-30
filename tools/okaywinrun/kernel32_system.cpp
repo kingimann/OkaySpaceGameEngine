@@ -103,6 +103,32 @@ DWORD WINAPI GetWindowsDirectoryW(char16_t* buffer, DWORD size) { return CopyOut
 DWORD WINAPI GetSystemWindowsDirectoryW(char16_t* buffer, DWORD size) { return CopyOut(u"C:\\windows", buffer, size); }
 DWORD WINAPI GetSystemDirectoryW(char16_t* buffer, DWORD size) { return CopyOut(u"C:\\windows\\system32", buffer, size); }
 
+// ---- the standard environment (round 6): every Windows process has USERPROFILE, APPDATA, LOCALAPPDATA, TEMP, TMP,
+// SystemRoot, windir, USERNAME, COMPUTERNAME and OS (Microsoft's "Recognized environment variables" page), and programs
+// build their settings paths from them (the engine's own_switches.cfg goes in %LOCALAPPDATA%\OkaySpace). Each one the
+// Linux environment does not already have is set when okay-winrun starts, from the Linux folders that serve the same
+// purpose: the home folder, ~/.config (roaming settings) and ~/.local/share (local data), TMPDIR or /tmp; they reach the
+// program as Z: paths. Wine makes its own folders under its prefix instead. ----
+struct StandardEnvironment {
+    StandardEnvironment() {
+        const char* home = std::getenv("HOME");
+        const std::string h = (home && *home) ? home : "/tmp";
+        auto win = [](const std::string& linux) { return Utf16ToUtf8(WidePathFromLinux(linux).c_str()); };
+        const char* tmp = std::getenv("TMPDIR");
+        const std::string t = (tmp && *tmp) ? tmp : "/tmp";
+        char host[256] = "okay-winrun";
+        gethostname(host, sizeof host - 1);
+        const char* user = std::getenv("USER");
+        const std::pair<const char*, std::string> vars[] = {
+            {"USERPROFILE", win(h)}, {"APPDATA", win(h + "/.config")}, {"LOCALAPPDATA", win(h + "/.local/share")},
+            {"TEMP", win(t)}, {"TMP", win(t)}, {"SystemRoot", "C:\\windows"}, {"windir", "C:\\windows"},
+            {"USERNAME", (user && *user) ? user : "user"}, {"COMPUTERNAME", host}, {"OS", "Windows_NT"},
+        };
+        for (const auto& v : vars)
+            if (!std::getenv(v.first)) setenv(v.first, v.second.c_str(), 0);
+    }
+} gStandardEnvironment;
+
 // ---- the Windows version (round 6): RtlGetVersion fills RTL_OSVERSIONINFOW (or the EX form, by its size field: 276 or
 // 284 bytes) with Windows 10 22H2, 10.0.19045, platform VER_PLATFORM_WIN32_NT (2), no service pack, a workstation
 // (VER_NT_WORKSTATION 1). The same version as the frame sizes okay-winrun gives windows. Microsoft's RtlGetVersion

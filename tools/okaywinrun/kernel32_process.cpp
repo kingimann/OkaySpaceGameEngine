@@ -18,8 +18,8 @@
 // running it (/proc/self/exe), with the arguments the documented parsing gives, its environment block, folder and
 // standard handles. Anything else (a Linux program, a .bat file) fails with ERROR_BAD_EXE_FORMAT (193), as a file
 // that is not a Windows program does on Windows. Exit codes are Linux's, so only the low 8 bits arrive (a program's
-// 0xC0000005 is 5). There is no cmd.exe: system() answers as Windows does without a command interpreter (0 for a null
-// command, else -1 with errno ENOENT). CREATE_SUSPENDED starts the program at once (the thread handle cannot resume it).
+// 0xC0000005 is 5). There is no cmd.exe: system() runs its command with Linux's /bin/sh instead (below).
+// CREATE_SUSPENDED starts the program at once (the thread handle cannot resume it).
 #include "files.hpp"
 #include "handles.hpp"
 #include "msvcrt.hpp"
@@ -571,15 +571,28 @@ intptr_t MSABI CWait(int* status, intptr_t handle, int /*action*/) {
     if (status) *status = static_cast<int>(c->exitCode);
     return handle;
 }
-// system: there is no command interpreter (cmd.exe) here.
-int MSABI System(const char* command) {
-    crt::Errno() = 2;  // ENOENT
-    return command ? -1 : 0;
+// system: there is no cmd.exe here, so Linux's /bin/sh stands in as the command interpreter: a command runs as
+// `/bin/sh -c command` in this process's folder with its standard handles and environment, and system gives back its
+// exit code (simple commands such as "exit 3" or running a program mean the same to both; cmd.exe's own commands and
+// quoting do not). system(NULL) is non-zero: an interpreter is there. The C runtime's streams are written out first.
+int RunShell(const std::string& command) {
+    crt::FlushAllStreams();
+    const pid_t pid = fork();
+    if (pid < 0) { crt::Errno() = 12; return -1; }  // ENOMEM
+    if (pid == 0) {
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, nullptr);
+        syscall(SYS_close_range, 3u, ~0u, 0u);
+        execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
-int MSABI WSystem(const char16_t* command) {
-    crt::Errno() = 2;
-    return command ? -1 : 0;
-}
+int MSABI System(const char* command) { return command ? RunShell(command) : 1; }
+int MSABI WSystem(const char16_t* command) { return command ? RunShell(Utf16ToUtf8(command)) : 1; }
 
 #define K(name) {"kernel32.dll", #name, reinterpret_cast<void*>(&name)}
 #define C(name, fn) {"msvcrt.dll", name, reinterpret_cast<void*>(&fn)}

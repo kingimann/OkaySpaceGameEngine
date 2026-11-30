@@ -1,6 +1,7 @@
 // okay-winrun test program (tools/okaywinrun/crt_tests.sh): starting other programs (CreateProcessW with its command
-// line rules, standard handles on a pipe, exit codes, TerminateProcess, job objects, _spawnv, _cwait), compared with
-// Wine. The program starts copies of itself with "child" arguments. Our own test.
+// line rules, standard handles on a pipe, exit codes, TerminateProcess, job objects, _spawnv, _cwait, system,
+// the standard environment variables), compared with Wine. The program starts copies of itself with "child"
+// arguments. Our own test.
 #include <windows.h>
 #include <process.h>
 #include <stdio.h>
@@ -62,6 +63,9 @@ int main(int argc, char** argv) {
   intptr_t r = _spawnv(_P_WAIT, selfA, av); printf("spawn wait=%d\n", (int)r);
   r = _spawnv(_P_NOWAIT, selfA, av); int status = -1; intptr_t w = _cwait(&status, r, 0); printf("spawn nowait same=%d status=%d\n", w == r, status);
   r = _spawnv(_P_WAIT, "okwr-no-such.exe", av); printf("spawn missing=%d errno=%d\n", (int)r, errno);
+  printf("system null=%d exit3=%d exit0=%d\n", system(NULL) != 0, system("exit 3"), system("exit 0"));
+  const char* names[] = {"USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "SystemRoot", "windir", "USERNAME", "COMPUTERNAME", "OS"};
+  for (int i = 0; i < 10; ++i) printf("%s=%d ", names[i], getenv(names[i]) != NULL); printf("\n");
   SIZE_T size = 0; ok = InitializeProcThreadAttributeList(NULL, 1, 0, &size); printf("attr size ok=%d err=%lu big=%d\n", ok, GetLastError(), size > 0);
   return 0;
 }

@@ -272,7 +272,7 @@ Details for every sub-area and numbered part: [docs/feature_map/07-audio.md](fea
 One input system (owner, 2026-11-23: "combine it so you have one"): polled keyboard, mouse, gamepad and touch state, ONE
 table of named actions with ONE rebinding store (the `.okayinput` asset plus the actions code defines; `InputActions`, the
 typed `ActionSet` calls, local players and both Controls screens all read and change it), cursor lock, rumble and gameplay
-input blocking. Code is `engine/include/okay/Input/*` (24 headers) and `engine/src/Input/*` (18 files, about 5,400 lines); `player/main.cpp` and
+input blocking. Code is the input core library `okay_input` (`okayinput/include/okay/Input/*`, `okayinput/src/*`, no engine link since OkayInput stage 4) plus the engine's part (`engine/include/okay/Input/GameInput.hpp`, `PlatformKeys.hpp`, `engine/src/Input/GameInput.cpp`, `TouchControls.cpp`, `EngineInputHost.cpp`); `player/main.cpp` and
 `editor/main.cpp` feed platform events in (`okay::platform`). Doc: `docs/engine/input.md`. Merged: #571 (F-keys, left/right modifiers, input contexts,
 dead zones, several controllers; in 2.849.0) and #574 (remap model for a Controls screen; in 2.850.0). Input wiring (`claude/input-wiring-1`, test `input_wiring`): a built game loads the project's `Assets/input.okayinput`, bound gestures drive actions, mouse side buttons and the sideways wheel, the Guide button, punctuation / numpad / lock keys, eight controllers, controller toasts. The editor's Play feeds the same keys and every controller (`PlatformKeys`, `PadSet`); it does not feed the mouse side buttons or the sideways wheel yet.
 

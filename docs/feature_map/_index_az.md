@@ -6236,6 +6236,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - The editor's game step and dock-aware windows (40.9.12)
 - The editor's window (14.9.4)
 - The focused field above the keyboard (12.9.9)
+- The input core as its own library (OkayInput stage 4, 2026-11-30; `claude2/okayinput-5`) (8.2.9)
 - The Inspector on OkayUI (preview, on by default) (40.10)
 - The launcher (18.9.5)
 - The launcher on OkayUI only (no Dear ImGui) (40.11)

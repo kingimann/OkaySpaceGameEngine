@@ -11,7 +11,7 @@
 
 namespace okay::android {
 
-// ---- Key codes (android.view.KeyEvent) ---------------------------------------------------------------------------------
+// ---- Key codes (android.view.KeyEvent) ----   lint-allow: secret (a line of dashes, not a key)
 namespace keycode {
 constexpr int Back = 4, N0 = 7, N9 = 16, DpadUp = 19, DpadDown = 20, DpadLeft = 21, DpadRight = 22, DpadCenter = 23;
 constexpr int A = 29, Z = 54, Comma = 55, Period = 56, AltLeft = 57, AltRight = 58, ShiftLeft = 59, ShiftRight = 60;

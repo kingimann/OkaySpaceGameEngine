@@ -148,6 +148,7 @@ struct Queue::Link {
     okayfile::FileLock owner;     // held while this program runs the downloads
     bool isOwner = false;
     std::vector<View> snapshot;   // a follower's copy of the owner's list (plus what it asked since)
+    std::vector<View> pending;    // a follower's Gets the owner's list does not show yet (kept in its copy until it does)
     std::string lastRead;         // the list's text as last read (a follower) or written (the owner)
     double nextLook = -1.0;       // when to look again (a follower: the list, and the lock every second)
     double nextLock = -1.0;
@@ -241,6 +242,7 @@ void Queue::BecomeOwner() {
         Lock l(mutex_);
         link_->isOwner = true;
         link_->snapshot.clear();
+        link_->pending.clear();   // (its Gets are in the requests file: taken below)
         for (View v : views) {
             bool known = false;
             for (const auto& d : items_) if (d->v.id == v.id) known = true;
@@ -305,6 +307,12 @@ void Queue::ReadPublished() {
     std::vector<View> views;
     ParseState(text, views);
     Lock l(mutex_);
+    auto& pend = link_->pending;
+    pend.erase(std::remove_if(pend.begin(), pend.end(), [&](const View& p) {
+        for (const View& v : views) if (v.id == p.id) return true;   // the owner has it now
+        return false;
+    }), pend.end());
+    for (const View& p : pend) views.push_back(p);   // not taken yet: still shown in line
     link_->snapshot = views;
 }
 
@@ -319,7 +327,13 @@ bool Queue::StepLocal(int id, int what) {
             case 1: if (v.status != Status::Paused && v.status != Status::Failed && v.status != Status::Cancelled) return false;
                     v.status = Status::Queued; v.received = 0; return true;
             case 2: if (Finished(v.status)) return false; v.status = Status::Cancelled; v.received = 0; return true;
-            case 3: if (v.status == Status::Downloading) return false; snap.erase(it); return true;
+            case 3: {
+                if (v.status == Status::Downloading) return false;
+                auto& pend = link_->pending;
+                pend.erase(std::remove_if(pend.begin(), pend.end(), [&](const View& p) { return p.id == id; }), pend.end());
+                snap.erase(it);
+                return true;
+            }
             case 4: { if (v.status != Status::Queued) return false; View keep = v; snap.erase(it); snap.insert(snap.begin(), keep); return true; }
             default: return false;
         }
@@ -342,6 +356,7 @@ int Queue::Add(const std::string& url, const std::string& title, const std::stri
         v.itemId = itemId; v.installTo = installTo;
         Lock l(mutex_);
         link_->snapshot.push_back(v);
+        link_->pending.push_back(v);
         return id;
     }
     return AddWithId(id, url, title, kind, author, itemId, installTo);

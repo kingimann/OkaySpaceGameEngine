@@ -148,6 +148,30 @@ int main() {
         CHECK(m.TileIndex() == 3);
         CHECK(last.cmd == C::Cmd::Primary && last.tile == 3);
         s.Move(-10, -10); s.Frames(2, ui);
+        // The way out (owner, 2026-11-30: "there is not option to exit the console mode"): the top bar's Exit button, reached
+        // with the pad past the last tab and by a mouse click, and "Exit OkayConsole" as the menu's last entry.
+        RUN_SUITE("OkayConsole: the Exit button and Exit OkayConsole");
+        host = MakeHost(okay::GlyphStyle::Xbox, true);
+        press("up", s); press("up", s);
+        for (int k = 0; k < 6 && !m.ExitFocused(); ++k) press("left", s);
+        CHECK(m.ExitFocused());
+        save(s, "okayconsole_exit_button_focused");
+        CHECK(press("a", s).cmd == C::Cmd::Exit);
+        press("down", s);
+        CHECK(!m.ExitFocused());
+        const L::Rect ex = lo.exit;
+        CHECK(ex.w > 0 && ex.x > 1500.0f);
+        s.Move(ex.x + ex.w * 0.5f, ex.y + ex.h * 0.5f); s.Frame(ui); s.Down(); s.Frame(ui); s.Up(); s.Frame(ui);
+        CHECK(m.ExitFocused() && last.cmd == C::Cmd::Exit);   // a click on it exits
+        s.Move(-10, -10); s.Frames(2, ui);
+        press("start", s);
+        for (int k = 0; k < 8 && C::MenuItemAt(m.OverlayIndex()) != C::MenuItem::Exit; ++k) press("down", s);
+        CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Exit);
+        save(s, "okayconsole_menu_exit");
+        CHECK(press("a", s).cmd == C::Cmd::Exit);
+        host = MakeHost(okay::GlyphStyle::Generic, false);   // the keyboard's hints: "Menu: exit and more" on Esc, first
+        press("down", s);
+        save(s, "okayconsole_hints_menu_first");
     }
     {   // ---- Stage 2: the pages (console/src/PagesDraw.cpp) with sample data, the keyboard and a toast ----
         RUN_SUITE("OkayConsole pages run headless");

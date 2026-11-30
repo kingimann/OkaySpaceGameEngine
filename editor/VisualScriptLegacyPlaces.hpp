@@ -375,6 +375,8 @@ inline VsPlace VsLegacyPlaceForApi(const char* apiType, const char* member) {
     if (VsIs(apiType, "PlayerView")) return VsAt("Camera");
     if (VsPre(apiType, "UI") || VsIs(apiType, "Crosshair")) return VsLegacyUiPlace(apiType);
     if (VsIs(apiType, "Time")) return VsAt("Time");
+    // Screen, Device, Location: the old menu put the matching text-script functions (screen_w, battery_level) in Advanced.
+    if (VsIs(apiType, "Screen") || VsIs(apiType, "Device") || VsIs(apiType, "Location")) return VsAt("Advanced");
     if (VsIs(apiType, "Debug") || VsIs(apiType, "Automation")) return VsAt("Debug");   // Automation.Call: script.run only
     if (VsIs(apiType, "Audio")) return VsAt("Audio");
     if (VsIs(apiType, "LiveUpdate")) return VsAt("Online");

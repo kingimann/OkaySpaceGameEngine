@@ -22,6 +22,7 @@ public:
     }
     // The size of a type for the parser's constant expressions: 0 when it is not known yet (a class
     // not finished, a template parameter).
+    static int alignFor(const Type& t) { return typeSizeFor(t) > 0 ? alignOf(&t) : 0; }
     static int typeSizeFor(const Type& t) {
         const Type* c = &t;
         if (c->kind == Type::Kind::Struct || c->kind == Type::Kind::Union) {
@@ -164,6 +165,7 @@ private:
                 int fa = alignOf(p.type.get());
                 if (fa > a) a = fa;
             }
+            if (t->alignAs > a) a = t->alignAs;  // struct alignas(16) C ([dcl.align] p5: the strictest)
             return a;
         }
         default: return 1;
@@ -544,6 +546,10 @@ private:
             std::int64_t v = 0;
             if (e.text == "sizeof" && e.ty) {
                 out = sizeOf(e.ty.get());
+                return out > 0;
+            }
+            if (e.text == "alignof" && e.ty) {
+                out = alignOf(e.ty.get());
                 return out > 0;
             }
             if (e.text == "sizeof" && !e.kids.empty() && e.kids[0] && e.kids[0]->checked) {
@@ -1653,6 +1659,7 @@ private:
 
     Val lowerUnary(Expr& e) {
         if (e.text == "sizeof") return Val{Operand::number(sizeofOf(e)), 0, 0};
+        if (e.text == "alignof") return Val{Operand::number(e.ty ? alignOf(e.ty.get()) : 1), 0, 0};
         if (e.kids.empty() || !e.kids[0]) return {};
         if (e.text == "&") {
             if (e.kids[0]->kind == Expr::Kind::Name) {
@@ -3310,6 +3317,7 @@ void setForceExceptions(bool on) { forceExceptions() = on; }
 namespace compiler {
 int memberOffset(const std::string& tag, const std::string& field) { return Lowerer::memberOffset(tag, field); }
 int typeSize(const Type& t) { return Lowerer::typeSizeFor(t); }
+int typeAlign(const Type& t) { return Lowerer::alignFor(t); }
 }  // namespace compiler
 
 }  // namespace okaycc

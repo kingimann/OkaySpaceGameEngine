@@ -75,11 +75,9 @@ class function<R(A...)> {
 public:
     typedef R result_type;
     function() : __p(nullptr) {}
+    // nullptr, also a forwarded one (make_shared<C>(nullptr), emplace(nullptr), of type
+    // std::nullptr_t): an empty function ([func.wrap.func.con] p1).
     function(nullptr_t) : __p(nullptr) {}
-    // A forwarded nullptr (make_shared<C>(nullptr), emplace(nullptr)) reaches here as a void *:
-    // okay-cc deduces that for std::nullptr_t, so this stands for function(nullptr_t)
-    // ([func.wrap.func.con] p1): an empty function.
-    function(void *) : __p(nullptr) {}
     function(const function<R(A...)> &o) : __p(o.__p ? o.__p->__clone() : nullptr) {}
     function(function<R(A...)> &o) : __p(o.__p ? o.__p->__clone() : nullptr) {}
     function(function<R(A...)> &&o) : __p(o.__p) { o.__p = nullptr; }

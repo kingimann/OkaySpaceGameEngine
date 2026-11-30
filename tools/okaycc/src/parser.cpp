@@ -1169,6 +1169,16 @@ private:
 
     std::unique_ptr<Type> parseBase0() {
         if (eatKw("auto")) return autoType();
+        if (isKw("decltype") && nextIs("(") && i_ + 3 < toks_.size() && isKwTok(toks_[i_ + 2], "nullptr") &&
+            isP(toks_[i_ + 3], ")")) {
+            // decltype(nullptr): std::nullptr_t ([basic.fundamental] p16, [support.types.nullptr]),
+            // a pointer-sized type of its own (Type::nullT).
+            i_ += 4;
+            auto t = ty(Type::Kind::Pointer);
+            t->inner = ty(Type::Kind::Void);
+            t->nullT = true;
+            return t;
+        }
         if (isKw("decltype") && nextIs("(")) {
             // decltype(auto) ([dcl.type.auto.deduct] p5): deduced from the initializer or the
             // returns; a return of an lvalue that is not a plain name keeps the reference (the
@@ -3308,6 +3318,24 @@ private:
         bool isUnion = at.text == "union";
         bool isClass = at.text == "class";
         advance();
+        // struct alignas(std::max_align_t) Chunk {..} ([dcl.align] p2-p5): the class is aligned to
+        // the strictest of these and of its members; alignas(T) is T's alignment, alignas(N) is N.
+        int alignReq = 0;
+        while ((isKw("alignas") || isKw("_Alignas")) && nextIs("(")) {
+            advance();
+            advance();
+            long n = 0;
+            if (!atEnd() && isTypeKw(cur())) {
+                auto at2 = parseTypeName();
+                n = at2 ? typeAlign(*at2) : 0;
+            } else {
+                auto v = parseAssign();
+                if (!v || !evalConst(*v, n)) n = 0;
+            }
+            expectP(")", ")");
+            if (n <= 0 || (n & (n - 1)) != 0) err("alignas needs a constant power of two or a complete type");
+            else if (n > alignReq) alignReq = static_cast<int>(n);
+        }
         std::string tag;
         if (!atEnd() && cur().kind == Tok::Ident) {
             tag = cur().text;
@@ -3512,6 +3540,7 @@ private:
             return cloneType(*it->second);
         }
         auto t = ty(isUnion ? Type::Kind::Union : Type::Kind::Struct);
+        t->alignAs = alignReq;
         t->tag = tag;
         bool completing = preDeclared;
         if (!tag.empty() && !structs_.count(tag)) {
@@ -4757,6 +4786,14 @@ private:
             return false;
         }
         case Expr::Kind::Unary: {
+            if (e.text == "alignof" && e.ty && e.kids.empty()) {
+                const int n = typeAlign(*e.ty);  // alignof(type) ([expr.alignof]), as laid out
+                if (n <= 0) return false;
+                out = n;
+                width = 8;
+                uns = true;
+                return true;
+            }
             if (e.text == "sizeof" && e.ty && e.kids.empty()) {
                 // sizeof(type) ([expr.sizeof]): of a scalar or a finished class, as laid out.
                 const int n = typeSize(*e.ty);
@@ -9739,6 +9776,17 @@ private:
             auto e = ex(Expr::Kind::Pre, op);
             e->text = op.text;
             e->kids.push_back(std::move(inner));
+            return e;
+        }
+        if ((isKw("alignof") || isKw("_Alignof") || isKw("__alignof__")) && nextIs("(")) {
+            // alignof(type-id) ([expr.alignof]); C11's _Alignof and GNU's __alignof__ are the same.
+            Token op = cur();
+            advance();
+            advance();
+            auto e = ex(Expr::Kind::Unary, op);
+            e->text = "alignof";
+            e->ty = parseTypeName();
+            expectP(")", ")");
             return e;
         }
         if (isKw("sizeof")) {

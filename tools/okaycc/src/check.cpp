@@ -460,7 +460,7 @@ private:
         case Expr::Kind::Unary:
             // sizeof of a type or of an expression: a constant; its operand is not evaluated
             // ([expr.sizeof] p1, [expr.const]; no variable-length arrays here).
-            if (e.text == "sizeof") return true;
+            if (e.text == "sizeof" || e.text == "alignof") return true;
             if (e.text == "&" && !e.kids.empty() && e.kids[0] && e.kids[0]->kind == Expr::Kind::Name &&
                 scopes_.size() == 1 && scopes_.front().count(e.kids[0]->text))
                 return true;  // the address of an object with static storage ([expr.const], ISO C 6.6 p9)
@@ -754,7 +754,18 @@ private:
         case Expr::Kind::Unary: {
             // sizeof(type) has no operand: only its type (it was taken for an error that was not
             // reported, which stopped the check of the arguments after it).
-            if (!need(0) && !(e.text == "sizeof" && e.ty)) return bad(e.line, e.col);
+            if (!need(0) && !((e.text == "sizeof" || e.text == "alignof") && e.ty)) return bad(e.line, e.col);
+            if (e.text == "alignof") {
+                // alignof(type) ([expr.alignof]): a std::size_t constant, of a complete object type.
+                if (!e.ty || (hasDecltype(e.ty.get()) && !resolveDecltype(e.ty))) return bad(e.line, e.col);
+                if (e.ty->kind == Type::Kind::Void || e.ty->kind == Type::Kind::Function) {
+                    err(e.line, e.col, "alignof this type is not allowed");
+                    return bad(e.line, e.col);
+                }
+                r.type = prim(Type::Kind::Long);
+                r.type.mut()->unsign = true;
+                return r;
+            }
             if (e.text == "!") convertIfNeeded(*e.kids[0], nullptr, Conv::ToBool);
             else if (e.text == "-" || e.text == "+" || e.text == "~") convertIfNeeded(*e.kids[0]);
             if (e.text == "sizeof") {
@@ -1056,6 +1067,13 @@ private:
                 const bool aCls = a.type->kind == Type::Kind::Struct;
                 std::size_t other = aCls ? 2 : 1;
                 ET from = decay(copyET(aCls ? b : a));
+                if ((aCls ? b : a).nullptrLit) {
+                    // c ? sp : nullptr: nullptr is a std::nullptr_t for the class's constructors
+                    auto nt = prim(Type::Kind::Pointer);
+                    nt->inner = prim(Type::Kind::Void);
+                    nt->nullT = true;
+                    from.type = std::move(nt);
+                }
                 if (from.type && convertingTemp(*e.kids[other], *from.type, aCls ? *a.type : *b.type))
                     return checkExprBody(e);
                 // ... or the class branch converts to the other's type by its conversion function
@@ -2992,6 +3010,18 @@ private:
     int fitScore(const Type& param, const ET& arg) {
         if (arg.bad || !arg.type) return 0;
         {
+            // std::nullptr_t ([conv.ptr] p1, [over.ics.scs]): nullptr or a value of that type is an
+            // exact match; a null pointer constant 0 converts to it; nothing else does. nullptr is
+            // not a number: a parameter of an arithmetic type does not take it ([conv.integral]).
+            const Type* pv = &param;
+            if (pv->kind == Type::Kind::Reference && pv->inner && (pv->inner->cnst || pv->rref)) pv = pv->inner.get();
+            if (pv->kind == Type::Kind::Pointer && pv->nullT) {
+                if (arg.nullptrLit || (arg.type->kind == Type::Kind::Pointer && arg.type->nullT)) return 0;
+                return arg.nullc ? 3 : -1;
+            }
+            if (arg.nullptrLit && isIntish(*pv) && pv->kind != Type::Kind::Bool) return -1;
+        }
+        {
             const Type* pv = &param;
             if (pv->kind == Type::Kind::Reference && pv->inner && (pv->inner->cnst || pv->rref)) pv = pv->inner.get();
             const int ef = pv->kind == Type::Kind::Reference ? -2 : enumFit(*pv, *arg.type);
@@ -3382,19 +3412,20 @@ private:
     // parameter of this template, [temp.deduct.call]/3) given an lvalue deduces T as an lvalue
     // reference, so std::forward<T> collapses back to T& ([dcl.ref]/6).
     bool deduceArg(const Type& pat, const ET& a, const TemplateSig& sig, std::vector<std::unique_ptr<Type>>& bound) {
-        // (also for a forwarding reference: emplace_back(nullptr) of a vector of pointers; <functional>
-        // takes the void * that a forwarded nullptr then is, make_shared<C>(nullptr) for a C made from
-        // a std::function)
+        // (also for a forwarding reference: emplace_back(nullptr) of a vector of pointers, and
+        // make_shared<C>(nullptr) for a C made from a std::function, whose function(nullptr_t)
+        // then takes the forwarded std::nullptr_t)
         if (a.nullptrLit) {
             // nullptr for T or const T& ([temp.deduct.call] p1): T is std::nullptr_t, which converts
-            // to every pointer type ([conv.ptr] p1); here a void * stands for it, so
-            // std::remove(v.begin(), v.end(), nullptr) compares pointers, not a pointer and an int.
+            // to every pointer type ([conv.ptr] p1), so std::remove(v.begin(), v.end(), nullptr)
+            // compares pointers, not a pointer and an int.
             const Type* p = &pat;
             if (p->kind == Type::Kind::Reference && p->inner) p = p->inner.get();
             if (p->kind == Type::Kind::Struct && p->tag.size() > 1 && p->tag[0] == '\x02') {
                 ET vp;
                 auto pt = prim(Type::Kind::Pointer);
                 pt->inner = prim(Type::Kind::Void);
+                pt->nullT = true;  // std::nullptr_t, a type of its own (Type::nullT)
                 vp.type = std::move(pt);
                 vp.nullc = true;
                 return deduceType(*p, *vp.type, sig, bound);

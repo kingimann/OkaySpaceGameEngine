@@ -28,6 +28,7 @@ const char* TokName(Tok t) {
         case Tok::RBracket: return "']'"; case Tok::Comma: return "','"; case Tok::Semicolon: return "';'";
         case Tok::Dot: return "'.'"; case Tok::PercentEq: return "'%='"; case Tok::BitAnd: return "'&'";
         case Tok::BitOr: return "'|'"; case Tok::BitXor: return "'^'"; case Tok::Arrow: return "'=>'";
+        case Tok::BitNot: return "'~'"; case Tok::Shl: return "'<<'"; case Tok::Shr: return "'>>'"; case Tok::Is: return "'is'";
     }
     return "token";
 }
@@ -228,6 +229,7 @@ Token Lexer::Operator() {
         case '/': { auto t = two('=', Tok::SlashEq); return t.type != Tok::End ? t : Token{Tok::Slash, "", 0, m_line}; }
         case '%': { auto t = two('=', Tok::PercentEq); return t.type != Tok::End ? t : Token{Tok::Percent, "", 0, m_line}; }
         case '^': return {Tok::BitXor, "", 0, m_line};
+        case '~': return {Tok::BitNot, "", 0, m_line};
         case '(': return {Tok::LParen, "", 0, m_line};
         case ')': return {Tok::RParen, "", 0, m_line};
         case '{': return {Tok::LBrace, "", 0, m_line};

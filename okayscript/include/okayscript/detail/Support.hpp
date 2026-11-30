@@ -80,10 +80,11 @@ template <class V> V ListOf(std::initializer_list<V> items) {
     for (const V& x : items) v.AsArray()->push_back(x);
     return v;
 }
-/// A value a call can run: a lambda, or a named function {"__fn": name} (a module's has "__mod" too).
+/// A value a call can run: a lambda, a named function {"__fn": name} (a module's has "__mod" too), or an event
+/// {"__event": name} (calling it raises the event).
 template <class V> bool IsCallableValue(const V& v) {
     auto m = v.AsMap();
-    return m && (m->count("__lambda") || m->count("__fn"));
+    return m && (m->count("__lambda") || m->count("__fn") || m->count("__event"));
 }
 /// A plain-class object: a map tagged with the class that made it.
 template <class V> bool IsClassInstance(const V& v) {

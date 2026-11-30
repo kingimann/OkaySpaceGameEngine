@@ -310,6 +310,9 @@ public:
     bool ClassOperator(Tok op, const V& a, const V& b, V& out);
     /// A binary operator off the number fast path: class operators, then the language's rules (detail::Arith).
     V BinarySlow(Tok op, const V& a, const V& b);
+    /// `v is type`: a class v's class is or extends, or a kind of value (number, int, string, bool, list, map,
+    /// function, event, vector, generator, null, object).
+    bool IsType(const V& v, const std::string& type);
     /// v as text: a class object with a ToString() method prints what it returns.
     std::string Text(const V& v);
     /// super(args) / super.Method(args) inside a method or constructor.

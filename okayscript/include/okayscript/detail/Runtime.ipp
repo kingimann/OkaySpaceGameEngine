@@ -581,7 +581,38 @@ template <class V> bool BasicRuntime<V>::ClassOperator(Tok op, const V& a, const
     }
     return false;
 }
+template <class V> bool BasicRuntime<V>::IsType(const V& v, const std::string& type) {
+    if (detail::IsClassInstance(v)) {
+        for (const UserClass* c = ClassOf(v); c; c = BaseOf(*c)) if (c->name == type) return true;
+        return type == "object";
+    }
+    if (type == "null") return IsNullish(v) && !v.IsBool();
+    if (type == "number" || type == "float" || type == "double") return v.IsNumber();
+    if (type == "int" || type == "long") {
+        if (detail::IntOf(v)) return true;
+        if (!v.IsNumber()) return false;
+        const float f = v.AsFloat();
+        return f == std::floor(f);
+    }
+    if (type == "string" || type == "text") return v.IsString();
+    if (type == "bool") return v.IsBool();
+    if (type == "vector" || type == "Vector3" || type == "Vector2") return v.IsVec3();
+    if (type == "function") return IsLambda(v) || detail::IsCallableValue(v);
+    if (type == "event") { auto m = v.AsMap(); return m && m->count("__event"); }
+    if (type == "list" || type == "List" || type == "array") return v.IsArray();
+    if (type == "map" || type == "Dictionary") {
+        auto m = v.AsMap();
+        return m && !m->count("__lambda") && !m->count("__fn") && !m->count("__event") && !m->count("__gen");
+    }
+    if (type == "generator") return GeneratorOf(v) != nullptr;
+    if (type == "object") return v.IsObject();
+    if (!FindClass(type))
+        throw RuntimeError("'is " + type + "': there is no class or kind of value named " + type +
+                           " (kinds: number, int, string, bool, list, map, function, event, vector, null)", 0);
+    return false;
+}
 template <class V> V BasicRuntime<V>::BinarySlow(Tok op, const V& a, const V& b) {
+    if (op == Tok::Is) return V{IsType(a, b.AsString())};
     if (!classes.empty() && (detail::IsClassInstance(a) || detail::IsClassInstance(b))) {
         V out;
         if (ClassOperator(op, a, b, out)) return out;
@@ -889,7 +920,11 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
             detail::LambdaInvoker<V> inv = [this](const V& fv, std::vector<V>& xs) { return CallLambda(fv, xs); };
             if (ok && detail::CallValueMethod<V>(obj, method, args, out, &inv)) return out;
         }
-        if (Has(name) && IsLambda(Get(name))) return CallLambda(Get(name), args, names);   // Action f = () => ...; f();
+        if (Has(name)) {   // Action f = () => ...; f(); a local function; an event (`event Hit` ... Hit(3))
+            const V held = Get(name);
+            if (IsLambda(held)) return CallLambda(held, args, names);
+            if (detail::IsCallableValue(held)) return CallValue(held, args, names);
+        }
         V out;
         if (hooks && hooks->CallUnknown(*this, name, args, out)) return out;
         throw RuntimeError("call to undefined function '" + name + "'", line);
@@ -951,6 +986,10 @@ template <class V> V BasicRuntime<V>::CallValue(const V& fn, std::vector<V>& arg
         }
     }
     if (fn.IsString()) return Call(fn.AsString(), args, names);
+    if (auto m = fn.AsMap()) {   // an event (`event Hit`): calling it raises it
+        auto it = m->find("__event");
+        if (it != m->end()) { FireSubs(it->second.AsString(), args); return V{}; }
+    }
     throw RuntimeError(std::string("not a function (") + detail::ValueKindName(fn) + ")", 0);
 }
 

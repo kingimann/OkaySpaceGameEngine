@@ -231,6 +231,10 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                             else if (const std::int64_t* i = detail::IntOf(v)) v = detail::MakeInt<V>((std::int64_t)(0 - (std::uint64_t)*i));
                             else v.SetNumber(-v.AsFloat());
                         } else if (in.tok == Tok::Not) v.SetBool(!v.AsBool());
+                        else if (in.tok == Tok::BitNot) {   // ~x: the bits of the whole part, flipped
+                            if (const std::int64_t* i = detail::IntOf(v)) v = detail::MakeInt<V>(~*i);
+                            else v.SetNumber((float)~detail::SafeInt64(v.AsFloat()));
+                        }
                         break;
                     }
                     case Op::ToBool: { V& v = bp[sp - 1]; if (!v.IsBool()) v.SetBool(v.AsBool()); break; }

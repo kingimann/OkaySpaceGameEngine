@@ -32,7 +32,7 @@ void UpdateUILayouts(Scene& scene) {
     UIKeyboardAvoidState().Step(scene);   // the focused text field stays above the on-screen keyboard
 }
 
-// ---- The focused field above the on-screen keyboard --------------------------------------------------------------------------
+// ---- The focused field above the on-screen keyboard ----
 // Written for this engine from the platforms' documented behaviour (Android's windowSoftInputMode "adjustPan": the window moves
 // up just enough to show the focused view; iOS apps scroll the field's scroll view by the keyboard's height).
 

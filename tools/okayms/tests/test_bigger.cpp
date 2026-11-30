@@ -58,7 +58,9 @@ bool build_libs(const std::string& cl, const std::string& root, const std::strin
     const auto lib = okayms::write_archive(archive);
     if (!lib.ok() || !write_bytes(dir + "/okayrt.lib", lib.value)) return false;
     okayms::Archive kernel;
-    for (const char* name : {"ExitProcess", "GetStdHandle", "WriteFile"}) {
+    // Round 44: runtime/startup.c splits the command line (GetCommandLineA) into argv, in a block from the process heap.
+    for (const char* name : {"ExitProcess", "GetStdHandle", "WriteFile", "GetCommandLineA", "GetProcessHeap",
+                             "HeapAlloc"}) {
         okayms::ArchiveMember member;
         member.name = name;
         member.is_import = true;

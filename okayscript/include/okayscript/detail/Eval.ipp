@@ -6,6 +6,7 @@
 #include "okayscript/detail/Runtime.ipp"
 #include "okayscript/detail/Vm.ipp"
 #include "okayscript/Parser.hpp"
+#include "okayscript/BytecodeFile.hpp"
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
@@ -137,19 +138,19 @@ template <class V> void BasicRuntime<V>::IndexWrite(const V& a, const V& val, co
     }
 }
 // `v.Name(args)` once v and the arguments are worked out: a class method, the host's, then the value's own.
-template <class V> V BasicRuntime<V>::CallMethodOn(const V& v, const MethodCallExpr& e, std::vector<V>& vals) {
+template <class V> V BasicRuntime<V>::CallMethodOn(const V& v, const std::string& name, int line, std::vector<V>& vals) {
     V out;
-    if (detail::IsClassInstance(v)) return CallMethod(v, e.name, vals, true);
-    if (hooks && hooks->CallMember(*this, v, e.name, vals, out)) return out;
-    if (GeneratorMethod(v, e.name, vals, out)) return out;
-    if (e.name == "Invoke" && detail::IsCallableValue(v)) return CallValue(v, vals);   // f(1)(2), fs[0](x)
+    if (detail::IsClassInstance(v)) return CallMethod(v, name, vals, true);
+    if (hooks && hooks->CallMember(*this, v, name, vals, out)) return out;
+    if (GeneratorMethod(v, name, vals, out)) return out;
+    if (name == "Invoke" && detail::IsCallableValue(v)) return CallValue(v, vals);   // f(1)(2), fs[0](x)
     if (auto m = v.AsMap()) {   // a lambda kept in a map, a module's function: (mod).add(1, 2)
-        auto it = m->find(e.name);
+        auto it = m->find(name);
         if (it != m->end() && detail::IsCallableValue(it->second)) return CallValue(it->second, vals);
     }
     detail::LambdaInvoker<V> inv = [this](const V& f, std::vector<V>& xs) { return CallLambda(f, xs); };
-    if (detail::CallValueMethod<V>(v, e.name, vals, out, &inv)) return out;
-    throw RuntimeError("no method '" + e.name + "' on this value", Ln(e.line));
+    if (detail::CallValueMethod<V>(v, name, vals, out, &inv)) return out;
+    throw RuntimeError("no method '" + name + "' on this value", Ln(line));
 }
 
 // ---- What the nodes do, once their operands are worked out (the stack machine's instructions call these) ----
@@ -169,9 +170,9 @@ template <class V> void BasicRuntime<V>::LoadName(const std::string& n, NameCach
 }
 // `xs.Count`, `Time.deltaTime`, `this.hp`: a property of a variable, the host's name, or (`this.` with no class
 // object) the global.
-template <class V> V BasicRuntime<V>::ReadQualified(const VarExpr& e) {
+template <class V> V BasicRuntime<V>::ReadQualified(const std::string& n) {
     std::string buf;
-    const std::string& key = detail::StripThis(e.n, self, buf);
+    const std::string& key = detail::StripThis(n, self, buf);
     if (key.find('.') != std::string::npos) {
         bool ok = false;
         V v = GetDotted(key, ok);
@@ -185,20 +186,20 @@ template <class V> void BasicRuntime<V>::WriteQualified(const std::string& n, co
     if (key.find('.') != std::string::npos && SetDotted(key, v)) return;
     Assign(key, v);
 }
-template <class V> V BasicRuntime<V>::ReadMember(const V& v, const MemberExpr& e) {
+template <class V> V BasicRuntime<V>::ReadMember(const V& v, const std::string& name, int line) {
     V out;
-    if (detail::IsClassInstance(v)) return GetMember(v, e.name, true);
-    if (hooks && hooks->GetMember(*this, v, e.name, out)) return out;
-    if (detail::ValueProperty<V>(v, e.name, out)) return out;
-    throw RuntimeError("no property '" + e.name + "' on this value", Ln(e.line));
+    if (detail::IsClassInstance(v)) return GetMember(v, name, true);
+    if (hooks && hooks->GetMember(*this, v, name, out)) return out;
+    if (detail::ValueProperty<V>(v, name, out)) return out;
+    throw RuntimeError("no property '" + name + "' on this value", Ln(line));
 }
-template <class V> void BasicRuntime<V>::WriteMember(const V& target, const MemberAssignExpr& e, const V& v) {
-    if (detail::IsClassInstance(target)) { SetMember(target, e.name, v, true); return; }
-    if (hooks && hooks->SetMember(*this, target, e.name, v)) return;
-    if (auto m = target.AsMap()) { (*m)[e.name] = v; return; }
+template <class V> void BasicRuntime<V>::WriteMember(const V& target, const std::string& name, int line, const V& v) {
+    if (detail::IsClassInstance(target)) { SetMember(target, name, v, true); return; }
+    if (hooks && hooks->SetMember(*this, target, name, v)) return;
+    if (auto m = target.AsMap()) { (*m)[name] = v; return; }
     throw RuntimeError(target.IsNumber() && target.AsFloat() == 0.0f
-        ? "can't set '" + e.name + "': the object is null"
-        : "can't assign '" + e.name + "' on this value", Ln(e.line));
+        ? "can't set '" + name + "': the object is null"
+        : "can't assign '" + name + "' on this value", Ln(line));
 }
 template <class V> V BasicRuntime<V>::CastValue(const std::string& type, const V& v) {
     using detail::SafeInt;
@@ -230,10 +231,11 @@ template <class V> V BasicRuntime<V>::CastValue(const std::string& type, const V
 // A lambda value: {"__lambda": id} ("__mod": the module that made it, when not the main program). Made in a body
 // with a box (it captures, or runs in a lambda that does), it keeps that box: its variables stay alive and shared
 // (closures by reference).
-template <class V> V BasicRuntime<V>::MakeLambda(const LambdaExpr& e) {
-    lambdas[e.id] = LambdaBody{&e.params, &e.body, &e.defaults, &e.code, &e.defaultCode};
+template <class V> V BasicRuntime<V>::MakeLambda(const std::shared_ptr<const LambdaProto>& proto) {
+    auto& slot = lambdas[proto->id];
+    if (slot != proto) slot = proto;
     V v = V::MakeMap();
-    (*v.AsMap())["__lambda"] = V{(float)e.id};
+    (*v.AsMap())["__lambda"] = V{(float)proto->id};
     if (moduleId) (*v.AsMap())["__mod"] = V{(float)moduleId};
     const V& env = scopes.back().env;
     if (env.IsMap()) {
@@ -404,7 +406,7 @@ template <class V> V BasicRuntime<V>::Import(const std::string& path, int line) 
     modules->byId.push_back(&r);
     mod->prog = std::make_unique<Program>();
     try {
-        ParseSource(source, *mod->prog);
+        LoadProgram(source, *mod->prog);   // a module may be source or a bytecode file
     } catch (const ScriptError& e) {
         modules->byId.back() = nullptr;
         throw RuntimeError("in " + path + (e.line ? ":" + std::to_string(e.line) : std::string()) + ": " + e.what(), Ln(line));
@@ -442,11 +444,11 @@ template <class V> V BasicRuntime<V>::Import(const std::string& path, int line) 
 }
 // `a[i] op= rhs` on a class object, a list or a map (the caller has checked it is one of those).
 template <class V>
-V BasicRuntime<V>::IndexCompound(const V& a, const V& rhs, const V& index, const IndexCompoundAssignExpr& e) {
+V BasicRuntime<V>::IndexCompound(const V& a, const V& rhs, const V& index, Tok op) {
     using detail::SafeInt;
     auto apply = [&](const V& cur) -> V {
-        if (detail::IntOf(cur) || detail::IntOf(rhs)) return detail::Arith<V>(e.op, cur, rhs);   // whole numbers stay exact
-        switch (e.op) {
+        if (detail::IntOf(cur) || detail::IntOf(rhs)) return detail::Arith<V>(op, cur, rhs);   // whole numbers stay exact
+        switch (op) {
             case Tok::Plus:  if (cur.IsString() || rhs.IsString()) return V{detail::JoinText(cur.AsString(), rhs.AsString())};
                              return V{cur.AsFloat() + rhs.AsFloat()};
             case Tok::Minus: return V{cur.AsFloat() - rhs.AsFloat()};
@@ -474,35 +476,37 @@ V BasicRuntime<V>::IndexCompound(const V& a, const V& rhs, const V& index, const
     return V{};
 }
 // `name += f` / `name -= f`: subscribe or unsubscribe f for the event `name`.
-template <class V> V BasicRuntime<V>::Subscribe(const EventOrCompoundExpr& e, const V& fn) {
-    if (e.remove) RemoveSub(e.name, fn); else AddSub(e.name, fn);
+template <class V> V BasicRuntime<V>::Subscribe(const std::string& event, bool remove, const V& fn) {
+    if (remove) RemoveSub(event, fn); else AddSub(event, fn);
     return fn;
 }
 // The right side is a name: a variable holding a lambda, or a script function no variable hides. False: neither, so
 // it is plain compound assignment.
-template <class V> bool BasicRuntime<V>::SubscribeByName(const EventOrCompoundExpr& e, V& out) {
-    const std::string& n = static_cast<const VarExpr&>(*e.rhs).n;
-    if (Has(n) && IsLambda(Get(n))) { out = Subscribe(e, Get(n)); return true; }
+template <class V> bool BasicRuntime<V>::SubscribeByName(const std::string& event, const std::string& n, bool remove, V& out) {
+    if (Has(n) && IsLambda(Get(n))) { out = Subscribe(event, remove, Get(n)); return true; }
     if (!Has(n) && functions.count(n)) {
         V fn = V::MakeMap();
         (*fn.AsMap())["__fn"] = V{n};
-        out = Subscribe(e, fn);
+        out = Subscribe(event, remove, fn);
         return true;
     }
     return false;
 }
 // The current value of the name `name op= rhs` changes (dotted names and `this.` included).
-template <class V> V BasicRuntime<V>::CompoundCurrent(const EventOrCompoundExpr& e) {
+template <class V> V BasicRuntime<V>::CompoundCurrent(const std::string& name) {
     std::string buf;
-    const std::string& key = detail::StripThis(e.name, self, buf);
+    const std::string& key = detail::StripThis(name, self, buf);
     bool ok = false;
     V cur;
     if (key.find('.') != std::string::npos) cur = GetDotted(key, ok);
     if (!ok) cur = (key == "this" && detail::IsClassInstance(self)) ? self : Get(key);
     return cur;
 }
-template <class V> V BasicRuntime<V>::EvalCode(const Expr& e, ChunkPtr& code) {
-    if (!code) code = CompileExpr(e);
+template <class V> V BasicRuntime<V>::EvalCode(const Expr* e, ChunkPtr& code) {
+    if (!code) {
+        if (!e) return V{};
+        code = CompileExpr(*e);
+    }
     RunChunk(*code);
     return std::move(retVal);
 }

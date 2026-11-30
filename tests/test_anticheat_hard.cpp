@@ -458,7 +458,7 @@ int main() {
         o.dir = TmpDir("sim");
         if (std::getenv("OKAY_TEST_SIM_VERBOSE")) o.out = stdout;   // see the report the owner sees: OKAY_TEST_SIM_VERBOSE=1 test_anticheat_hard
         const CheatSimReport rep = RunCheatSim(o);
-        CHECK(rep.results.size() == 15);   // 9 server cheats + 6 OkayAntiCheat rule-pack, detector and enforcement steps
+        CHECK(rep.results.size() == 16);   // 10 server cheats (... bans, spoof) + 6 OkayAntiCheat rule-pack, detector and enforcement steps
         for (const auto& r : rep.results) {
             if (!r.caught || r.honestHarmed) std::cerr << "  sim: " << r.name << " caught=" << r.caught << " harmed=" << r.honestHarmed << " how=" << r.how << "\n";
             CHECK(r.caught);

@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -13,9 +14,13 @@
 #include <ctime>
 #if !defined(_WIN32)
 #include <time.h>   // nanosleep (detail::NapMs)
+#include <fcntl.h>      // open (detail::WriteFileAtomic: the temp file is made owner-only, mode 0600)
+#include <sys/stat.h>   // fchmod
+#include <unistd.h>     // write, close
 #endif
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <string>
 #include <vector>
@@ -26,6 +31,7 @@
 #    include <bcrypt.h>
 #  endif
 #endif
+#include "okay/Core/StringUtil.hpp" // okay::str::HexDigitValue (detail::FromHex)
 #include "okay/Core/Json.hpp"       // okay::json::Escape (detail::JsonEscape)
 #include "okay/Crypto/Sha256.hpp"   // the engine's one SHA-256 / HMAC / PBKDF2
 
@@ -390,6 +396,9 @@ inline std::string NotReachedMessage(const std::string& base, const std::string&
 /// or the new one, never half of one. Windows refuses the rename while another program has the file open, so it is tried
 /// again for about a quarter of a second before the old file is removed to make room. False = not written (the temp
 /// file is removed). Used by AccountService::SaveSession and GameIpc::WriteAtomic.
+/// On Linux and macOS the temp file is created owner-only (mode 0600) BEFORE anything is written, so the finished file
+/// (the rename keeps the mode) is never readable by other users, not even for a moment (session.txt holds sign-in tokens;
+/// GameIpc's presence files are read only by the same user's launcher, so 0600 changes nothing for them).
 /// A short pause without <thread> (CLAUDE.md rule 21a: this header reaches the Windows programs).
 inline void NapMs(int ms) {
 #if defined(_WIN32)
@@ -404,6 +413,7 @@ inline bool WriteFileAtomic(const fs::path& path, const std::string& body) {
     std::error_code ec;
     if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
     const fs::path tmp = path.string() + "." + RandomHex(4) + ".tmp";
+#if defined(_WIN32)
     {
         std::ofstream f(tmp, std::ios::trunc | std::ios::binary);
         if (!f) return false;
@@ -411,6 +421,21 @@ inline bool WriteFileAtomic(const fs::path& path, const std::string& body) {
         f.flush();
         if (!f) { f.close(); fs::remove(tmp, ec); return false; }
     }
+#else
+    {   // POSIX open(2): O_EXCL makes a new file (never follows a planted link); 0600 is masked by the umask, so fchmod(2) sets it exactly.
+        const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0) return false;
+        bool ok = ::fchmod(fd, 0600) == 0;
+        std::size_t done = 0;
+        while (ok && done < body.size()) {
+            const ssize_t n = ::write(fd, body.data() + done, body.size() - done);
+            if (n < 0) { if (errno == EINTR) continue; ok = false; break; }
+            done += (std::size_t)n;
+        }
+        if (::close(fd) != 0) ok = false;
+        if (!ok) { fs::remove(tmp, ec); return false; }
+    }
+#endif
     for (int i = 0; i < 50; ++i) {
         ec.clear();
         fs::rename(tmp, path, ec);
@@ -425,6 +450,173 @@ inline bool WriteFileAtomic(const fs::path& path, const std::string& body) {
     fs::rename(tmp, path, ec);
     if (ec) { std::error_code e2; fs::remove(tmp, e2); }
     return !ec;
+}
+
+// ---- Saved sign-in files (session.txt): protected on disk ----
+// Written from Microsoft's DPAPI pages (CryptProtectData / CryptUnprotectData, "Data Protection API") and POSIX chmod(2).
+// No cipher of our own: on Windows the operating system protects the bytes for the signed-in Windows user (DPAPI, current-
+// user scope), so another Windows user cannot read them and the file is no longer plain text. On Linux and macOS the file
+// stays plain text but is owner-only (mode 0600; see WriteFileAtomic and FixSecretFileMode). Xbox (UWP) keeps plain text:
+// the app's own folder is already private to it, and DPAPI's desktop functions are not offered to UWP apps.
+//
+// A protected file is the marker line, then the protected bytes as lower-case hex on one line:
+//     okay-protected-session 1
+//     01000000d08c9ddf...
+// Anything else is an older plain file (user, token, refresh token, one per line), which still loads and is written
+// protected on the next save. A protected file that cannot be opened (another Windows user's, a damaged one, or one
+// copied to Linux) reads as "no sign-in": signed out, never a crash, and the token is never logged.
+
+inline constexpr const char* kProtectedMarker = "okay-protected-session 1";
+
+/// The bytes of a hex string (either case). False on an odd length or a character that is not hex.
+inline bool FromHex(const std::string& hex, std::string& out) {
+    if (hex.size() % 2) return false;
+    std::string r; r.reserve(hex.size() / 2);
+    for (std::size_t i = 0; i < hex.size(); i += 2) {
+        const int hi = okay::str::HexDigitValue(hex[i]), lo = okay::str::HexDigitValue(hex[i + 1]);
+        if (hi < 0 || lo < 0) return false;
+        r.push_back((char)((hi << 4) | lo));
+    }
+    out.swap(r);
+    return true;
+}
+
+/// True when `text` starts with the protected-file marker line.
+inline bool IsProtectedText(const std::string& text) {
+    const std::string m = kProtectedMarker;
+    if (text.compare(0, m.size(), m) != 0) return false;
+    return text.size() == m.size() || text[m.size()] == '\n' || text[m.size()] == '\r';
+}
+
+/// The protected file's text for the OS-protected bytes `blob`.
+inline std::string WrapProtected(const std::string& blob) {
+    return std::string(kProtectedMarker) + "\n" + ToHex(reinterpret_cast<const std::uint8_t*>(blob.data()), blob.size()) + "\n";
+}
+
+/// The OS-protected bytes inside a protected file's text. False when it is not one or is damaged (bad or empty hex).
+inline bool UnwrapProtected(const std::string& text, std::string& blob) {
+    if (!IsProtectedText(text)) return false;
+    std::size_t p = std::string(kProtectedMarker).size();
+    while (p < text.size() && (text[p] == '\r' || text[p] == '\n')) ++p;
+    std::size_t e = p;
+    while (e < text.size() && text[e] != '\r' && text[e] != '\n') ++e;
+    for (std::size_t q = e; q < text.size(); ++q)
+        if (text[q] != '\r' && text[q] != '\n') return false;   // anything after the hex line: damaged
+    if (e == p) return false;
+    return FromHex(text.substr(p, e - p), blob);
+}
+
+/// Protect / unprotect with the operating system (DPAPI on Windows desktop). Signature shared with the test fakes.
+using ProtectFn = bool (*)(const std::string& in, std::string& out);
+
+#if defined(_WIN32) && !defined(OKAY_XBOX_UWP)
+namespace dpapi {
+// The DATA_BLOB layout from Microsoft's DPAPI pages (a byte count, then a pointer), declared here so <wincrypt.h> is not
+// needed (it is left out under WIN32_LEAN_AND_MEAN). crypt32.dll is loaded at run time, the way OsRandom finds advapi32.
+struct Blob { DWORD cbData; BYTE* pbData; };
+typedef BOOL (WINAPI *ProtectProc)(Blob*, LPCWSTR, Blob*, PVOID, PVOID, DWORD, Blob*);
+typedef BOOL (WINAPI *UnprotectProc)(Blob*, LPWSTR*, Blob*, PVOID, PVOID, DWORD, Blob*);
+constexpr DWORD kUiForbidden = 0x1;   // CRYPTPROTECT_UI_FORBIDDEN: never show a prompt
+inline HMODULE Crypt32() { static HMODULE m = LoadLibraryA("crypt32.dll"); return m; }
+inline ProtectProc ProtectP() {
+    static ProtectProc f = Crypt32() ? reinterpret_cast<ProtectProc>(reinterpret_cast<void*>(GetProcAddress(Crypt32(), "CryptProtectData"))) : nullptr;
+    return f;
+}
+inline UnprotectProc UnprotectP() {
+    static UnprotectProc f = Crypt32() ? reinterpret_cast<UnprotectProc>(reinterpret_cast<void*>(GetProcAddress(Crypt32(), "CryptUnprotectData"))) : nullptr;
+    return f;
+}
+// Extra "entropy" bytes both calls must pass: ties the protected bytes to this use, so another program's DPAPI data
+// cannot be passed off as a session (and ours cannot be unprotected without them).
+inline Blob Entropy() {
+    static const char k[] = "OkaySpace session.txt v1";
+    Blob b; b.cbData = (DWORD)(sizeof(k) - 1); b.pbData = (BYTE*)k; return b;
+}
+} // namespace dpapi
+#endif
+
+/// Protect `plain` for the current Windows user. False when the OS offers no protection (Linux, macOS, Xbox) or it failed.
+inline bool OsProtect(const std::string& plain, std::string& blob) {
+#if defined(_WIN32) && !defined(OKAY_XBOX_UWP)
+    auto fn = dpapi::ProtectP();
+    if (!fn) return false;
+    dpapi::Blob in; in.cbData = (DWORD)plain.size(); in.pbData = (BYTE*)plain.data();
+    dpapi::Blob ent = dpapi::Entropy();
+    dpapi::Blob out; out.cbData = 0; out.pbData = nullptr;
+    if (!fn(&in, L"OkaySpace session", &ent, nullptr, nullptr, dpapi::kUiForbidden, &out) || !out.pbData) return false;
+    blob.assign(reinterpret_cast<const char*>(out.pbData), out.cbData);
+    LocalFree(out.pbData);
+    return true;
+#else
+    (void)plain; (void)blob;
+    return false;
+#endif
+}
+
+/// Unprotect bytes made by OsProtect. False when they belong to another Windows user, are damaged, or there is no DPAPI.
+inline bool OsUnprotect(const std::string& blob, std::string& plain) {
+#if defined(_WIN32) && !defined(OKAY_XBOX_UWP)
+    auto fn = dpapi::UnprotectP();
+    if (!fn || blob.empty()) return false;
+    dpapi::Blob in; in.cbData = (DWORD)blob.size(); in.pbData = (BYTE*)blob.data();
+    dpapi::Blob ent = dpapi::Entropy();
+    dpapi::Blob out; out.cbData = 0; out.pbData = nullptr;
+    if (!fn(&in, nullptr, &ent, nullptr, nullptr, dpapi::kUiForbidden, &out) || !out.pbData) return false;
+    plain.assign(reinterpret_cast<const char*>(out.pbData), out.cbData);
+    SecureZeroMemory(out.pbData, out.cbData);
+    LocalFree(out.pbData);
+    return true;
+#else
+    (void)blob; (void)plain;
+    return false;
+#endif
+}
+
+/// The text to save for the secret `plain`: protected with `protect` when it works, else `plain` unchanged (Linux, macOS
+/// and Xbox, or DPAPI missing: the file is then owner-only plain text, as before, so signing in never breaks).
+inline std::string EncodeSecretText(const std::string& plain, ProtectFn protect = &OsProtect) {
+    std::string blob;
+    if (protect && protect(plain, blob) && !blob.empty()) return WrapProtected(blob);
+    return plain;
+}
+
+/// The secret held in a saved file's `text`: an older plain file as it is; a protected one unprotected with `unprotect`.
+/// False when a protected file cannot be opened (treat it as signed out).
+inline bool DecodeSecretText(const std::string& text, std::string& plain, ProtectFn unprotect = &OsUnprotect) {
+    if (!IsProtectedText(text)) { plain = text; return true; }
+    std::string blob;
+    if (!UnwrapProtected(text, blob) || !unprotect) return false;
+    return unprotect(blob, plain);
+}
+
+/// Linux and macOS: make an existing secret file owner-only (0600) when it is readable or writable by others (files saved
+/// by older versions got the default mode). Nothing on Windows (it has no such mode bits). Best effort: errors are ignored.
+inline void FixSecretFileMode(const fs::path& path) {
+#if !defined(_WIN32)
+    std::error_code ec;
+    const fs::perms p = fs::status(path, ec).permissions();
+    if (ec || p == fs::perms::unknown) return;
+    if ((p & (fs::perms::group_all | fs::perms::others_all)) != fs::perms::none)
+        fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
+#else
+    (void)path;
+#endif
+}
+
+/// Read a secret file written by WriteSecretFile (or an older plain one): fixes its mode, then decodes it. False when
+/// there is no file or it cannot be opened (a protected file of another user, a damaged one).
+inline bool ReadSecretFile(const fs::path& path, std::string& plain, ProtectFn unprotect = &OsUnprotect) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    f.close();
+    FixSecretFileMode(path);
+    return DecodeSecretText(text, plain, unprotect);
+}
+
+/// Save a secret file whole and atomically (WriteFileAtomic: owner-only on Linux and macOS), protected where the OS can.
+inline bool WriteSecretFile(const fs::path& path, const std::string& plain, ProtectFn protect = &OsProtect) {
+    return WriteFileAtomic(path, EncodeSecretText(plain, protect));
 }
 
 /// Pick the account server address the way the launcher always has: a configured value (env var or file) counts only

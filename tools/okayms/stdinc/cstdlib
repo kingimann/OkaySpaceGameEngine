@@ -41,6 +41,12 @@ inline long long llabs(long long v) { return v < 0 ? -v : v; }
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
 #define RAND_MAX 0x7fff
+// Microsoft's _putenv_s and _putenv (Round 44, runtime/putenv.c), at global scope as Microsoft declares them: set a
+// variable, or remove it with an empty value.
+extern "C" {
+int _putenv_s(const char *name, const char *value);
+int _putenv(const char *text);
+}
 // POSIX.1-2017 setenv and unsetenv (Round 30), at global scope for the engine's POSIX paths (the plain survey). Declared
 // only when _WIN32 is not defined: the Microsoft runtime names them _putenv_s, so nothing that calls these links there.
 #if !defined(_WIN32)

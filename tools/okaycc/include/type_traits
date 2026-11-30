@@ -2,7 +2,7 @@
 // that need what the compiler knows of a class (is_base_of, is_abstract, is_final, ...) use okay-cc's
 // own builtins (__okay_is_*, src/parser.cpp typeTrait). The traits are constant at parse time, so
 // they work in static_assert, if constexpr, template arguments and the _v variable templates.
-// Not done: is_enum (an enumeration is an int in okay-cc), is_invocable, invoke_result and
+// is_enum reads the enumeration a type carries (__okay_is_enum). Not done: is_invocable, invoke_result and
 // common_type (they need decltype), is_constructible with arguments.
 #pragma once
 #include <cstddef>
@@ -120,7 +120,7 @@ template <class T> struct is_array<T[]> : true_type {};
 template <class T> struct is_const : false_type {};
 template <class T> struct is_const<const T> : true_type {};
 template <class T> struct is_class : integral_constant<bool, __okay_is_class(T)> {};
-template <class T> struct is_enum : false_type {};
+template <class T> struct is_enum : integral_constant<bool, __okay_is_enum(T)> {};
 template <class T> struct is_scalar : integral_constant<bool, is_arithmetic<T>::value || is_pointer<T>::value> {};
 template <class T> struct is_fundamental : integral_constant<bool, is_arithmetic<T>::value || is_void<T>::value> {};
 template <class T> struct is_signed : false_type {};

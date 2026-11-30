@@ -136,6 +136,7 @@ struct BuildSettings {
     int   particleCap = 0;                 // 0 = no extra limit
     float gamepadDeadzone = 0.18f;         // stick dead zone
     int   sampleRate = 0;                  // 0 = 44100
+    bool  autoQuality = true;              // the built game applies the quality level picked for the player's PC on its first run
     char  excludeList[1024] = "";          // project files left out of the build: "Assets/a.png;Assets/Old/" (a trailing / is a whole folder)
     // ---- Live Updates (docs/design/live_updates.md): where the shipped game looks for signed content updates; never a secret ----
     char  liveUrl[512] = "";               // the storage provider's address: https://... or file:///folder ("" = off)
@@ -222,7 +223,8 @@ inline void WriteBuildProfileBlock(std::ostream& o, const BuildProfile& p) {
     o << "buildNumber=" << b.buildNumber << "\n" << "autoBuild=" << b.autoBuildNumber << "\n" << "archiveName=" << EscapeProfileValue(b.archiveName) << "\n";
     o << "fsToggle=" << b.fullscreenToggle << "\n";
     o << "srvTarget=" << b.srvTarget << "\n" << "srvName=" << EscapeProfileValue(b.srvName) << "\n" << "srvPort=" << b.srvPort << "\n";
-    o << "srvMax=" << b.srvMaxPlayers << "\n" << "srvTick=" << b.srvTick << "\n" << "srvPassword=" << EscapeProfileValue(b.srvPassword) << "\n";
+    // srvPassword is never written here: project files are shared and committed. It is kept per user (BuildSecrets.hpp).
+    o << "srvMax=" << b.srvMaxPlayers << "\n" << "srvTick=" << b.srvTick << "\n";
     o << "srvAuth=" << b.srvAuth << "\n" << "srvAdvertise=" << b.srvAdvertise << "\n" << "srvAddr=" << EscapeProfileValue(b.srvPublicAddr) << "\n";
     o << "srvRegion=" << EscapeProfileValue(b.srvRegion) << "\n" << "srvMaxSpeed=" << FloatText(b.srvMaxSpeed) << "\n" << "srvRate=" << b.srvRateLimit << "\n";
     o << "srvKick=" << b.srvKickAfter << "\n";
@@ -235,6 +237,7 @@ inline void WriteBuildProfileBlock(std::ostream& o, const BuildProfile& p) {
     o << "preBuild=" << EscapeProfileValue(b.preBuildCommand) << "\n" << "postBuild=" << EscapeProfileValue(b.postBuildCommand) << "\n";
     o << "renderer=" << b.renderer << "\n" << "particleCap=" << b.particleCap << "\n";
     o << "gamepadDeadzone=" << FloatText(b.gamepadDeadzone) << "\n" << "sampleRate=" << b.sampleRate << "\n";
+    o << "autoQuality=" << b.autoQuality << "\n";
     o << "exclude=" << EscapeProfileValue(b.excludeList) << "\n";
     o << "liveUrl=" << EscapeProfileValue(b.liveUrl) << "\n" << "liveGame=" << EscapeProfileValue(b.liveGame) << "\n";
     o << "liveKeys=" << EscapeProfileValue(b.liveKeys) << "\n" << "liveApply=" << b.liveApply << "\n" << "liveCheck=" << b.liveCheckMinutes << "\n";
@@ -313,7 +316,7 @@ inline void ApplyBuildProfileKV(BuildProfile& p, const std::string& k, const std
     else if (k == "srvPort")   b.srvPort = I();
     else if (k == "srvMax")    b.srvMaxPlayers = I();
     else if (k == "srvTick")   b.srvTick = I();
-    else if (k == "srvPassword") S(b.srvPassword, sizeof(b.srvPassword));
+    else if (k == "srvPassword") S(b.srvPassword, sizeof(b.srvPassword));   // older files only; moved out by LoadBuildSecrets
     else if (k == "srvAuth")   b.srvAuth = B();
     else if (k == "srvAdvertise") b.srvAdvertise = B();
     else if (k == "srvAddr")   S(b.srvPublicAddr, sizeof(b.srvPublicAddr));
@@ -342,6 +345,7 @@ inline void ApplyBuildProfileKV(BuildProfile& p, const std::string& k, const std
     else if (k == "liveApply") b.liveApply = std::max(0, std::min(3, I()));
     else if (k == "liveCheck") b.liveCheckMinutes = std::max(0, std::min(100000, I()));
     else if (k == "sampleRate") b.sampleRate = I();
+    else if (k == "autoQuality") b.autoQuality = B();
     else if (k == "exclude")   S(b.excludeList, sizeof(b.excludeList));
 }
 

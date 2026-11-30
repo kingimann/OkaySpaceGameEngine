@@ -562,6 +562,10 @@ public:
     std::uint32_t LastAckedInput() const { return m_lastAckedSeq; }
     /// Server: inputs refused for being too far from the tick or over the budget.
     std::uint32_t InputsDropped() const { return m_inputsDropped; }
+    /// Server: packets dropped because they came from a joined player's address
+    /// without its session cookie, or with a wrong one (someone else forging the
+    /// address; plaintext sessions only). See docs/online/anticheat.md.
+    std::uint32_t CookieDrops() const { return m_cookieDrops; }
     /// Client: whether it is predicting its pawn now (authoritative movement
     /// from a host that acks positions, and a pawn with a controller).
     bool Predicting() const { return m_predicting; }
@@ -1177,10 +1181,14 @@ private:
         bool haveRepeatPose = false;
         bool sealedJoin = false;    // joined through the sealed handshake
         // Without encryption a client is only its address: the cookie its
-        // Welcome gave it proves a Leave / State / Message / SyncVar is its
-        // own. Required once it has sent one (an older client never does).
+        // Welcome gave it proves a packet is its own. An older client puts it on
+        // Leave / State / Message / SyncVar / snapshots / channels only, and it is
+        // required there once it has sent one. A client that said so in its Join
+        // (cookieAll) puts it on every packet it sends after the Welcome, inputs,
+        // reliable messages, ready and receipts included, and must, from the first.
         std::uint64_t cookie = 0;
         bool cookieSeen = false;
+        bool cookieAll = false;
         std::uint64_t resumeToken = 0;   // secret that lets this client take its state back after a drop
         bool resumed = false;            // it took its old state back (every Welcome it gets says so, retries included)
         float teleportUntil = -1.0f;     // server time until which its positions skip the move check (a respawn)
@@ -1216,7 +1224,7 @@ private:
     bool AllowMessage(Client& c, std::size_t bytes);
     void OnOrdered(net::ChannelEnd& link, const net::Endpoint& ackTo, std::uint32_t fromId,
                    Client* sender, net::Packet& p, std::size_t len);
-    void OnOrderedAck(net::ChannelEnd& link, net::Packet& p);
+    void OnOrderedAck(net::ChannelEnd& link, net::Packet& p, Client* sender = nullptr);
     void OnSequencedFromClient(Client& from, net::Packet& p, std::size_t len);
     void OnSequencedFromServer(net::Packet& p);
 
@@ -1271,6 +1279,10 @@ public:
                              std::vector<std::uint8_t>& out) { return TakeFragment(from, data, size, out); }
     /// Feed one piece receipt (FragAck) as if it came from `from` (tests: forged receipts).
     void FeedFragAckForTest(const net::Endpoint& from, const std::uint8_t* data, std::size_t size) { OnFragAck(from, data, size); }
+    /// Server, tests and the cheat simulator: hand the next receive one datagram as if
+    /// it came from joined player `peerId`'s address (a forged source address, which a
+    /// local socket cannot send). False when no such player is joined.
+    bool FeedDatagramAsPeerForTest(std::uint32_t peerId, const std::uint8_t* data, std::size_t size);
     /// Tests (relay security): the relay successor key this peer holds (the host's own, or a player's copy from
     /// the host's list), and a host-role hello sent from this peer's own relay registration (its socket, cookie
     /// and nonce) carrying `key`, as a player holding the key could send it.
@@ -1534,6 +1546,8 @@ private:
     void Reconcile(std::uint32_t seq, const Vec3& server);
     std::unordered_map<std::string, std::uint32_t> m_pawnOwner;   // server: player object -> peer
     std::uint32_t m_inputsDropped = 0;
+    mutable std::uint32_t m_cookieDrops = 0;   // CookieOk / CookieOkAll refusals
+    std::vector<std::pair<net::Endpoint, std::vector<std::uint8_t>>> m_testInbox;   // FeedDatagramAsPeerForTest
     double m_acClockMs = 0.0;     // server: the clock the heartbeat checks clients against
     double m_gameClockMs = 0.0;   // client: the game clock it answers with
     std::unordered_map<net::Endpoint, PendingJoin, net::EndpointHash> m_pendingJoins;
@@ -1767,6 +1781,7 @@ private:
     static void Restore(std::vector<Rewound>& saved);
     double ClampRewind(double viewTick, float rttSeconds) const;
     bool CookieOk(Client& c, net::Packet& p) const;
+    bool CookieOkAll(Client& c, net::Packet& p) const;   // packet types an older client sends without the cookie
     float m_lastRewind = 0.0f;
 public:
     /// Synced objects shown from the interpolation buffer (a fixed tick in force).

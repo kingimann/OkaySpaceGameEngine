@@ -108,11 +108,33 @@ MainArgs& Args() {
     for (char** e = environ; e && *e; ++e) a.wenvStore.push_back(Utf8ToUtf16(*e));
     for (std::u16string& s : a.wenvStore) a.wenvp.push_back(&s[0]);
     a.wenvp.push_back(nullptr);
-    // The command line: arguments with spaces are quoted, as a Windows command line would carry them.
+    // The command line: each argument written so that the rules of Microsoft's page "Parsing C command-line arguments"
+    // give it back. One with a space, a tab or a double quote, or an empty one, is quoted; inside it a double quote is
+    // written as \" and the backslashes just before a double quote (or before the closing quote) are doubled. argv[0]
+    // is only quoted (its rule has no escapes). Round 44 of okay-ms: before, only spaces were quoted, so a program that
+    // splits GetCommandLineA itself (okay-ms's runtime) got other arguments than __getmainargs gives.
     for (size_t i = 0; i < a.narrow.size(); ++i) {
         if (i) a.cmdline += ' ';
-        const bool quote = a.narrow[i].find_first_of(" \t") != std::string::npos || a.narrow[i].empty();
-        a.cmdline += quote ? "\"" + a.narrow[i] + "\"" : a.narrow[i];
+        const std::string& arg = a.narrow[i];
+        const bool quote = arg.find_first_of(" \t\"") != std::string::npos || arg.empty();
+        if (i == 0 || !quote) {
+            a.cmdline += quote ? "\"" + arg + "\"" : arg;
+            continue;
+        }
+        a.cmdline += '"';
+        size_t slashes = 0;
+        for (char c : arg) {
+            if (c == '\\') {
+                ++slashes;
+                continue;
+            }
+            if (c == '"') slashes = slashes * 2 + 1;
+            a.cmdline.append(slashes, '\\');
+            slashes = 0;
+            a.cmdline += c;
+        }
+        a.cmdline.append(slashes * 2, '\\');
+        a.cmdline += '"';
     }
     a.wcmdline = Utf8ToUtf16(a.cmdline);
     gAcmdln = &a.cmdline[0];
@@ -518,6 +540,12 @@ uint64_t MSABI Div(int num, int den) {
     return static_cast<uint32_t>(q) | (static_cast<uint64_t>(static_cast<uint32_t>(r)) << 32);
 }
 
+// kernel32's GetCommandLineA and GetCommandLineW (Microsoft's documentation: the command line of the process, kept by
+// the system for its whole life): the same text as _acmdln and _wcmdln. Round 44 of okay-ms: its own runtime splits this
+// line into argc and argv (tools/okayms/runtime/startup.c).
+char* MSABI GetCommandLineAImpl() { return &Args().cmdline[0]; }
+char16_t* MSABI GetCommandLineWImpl() { return &Args().wcmdline[0]; }
+
 int* MSABI ErrnoPtr() { return &Errno(); }
 unsigned long gDosErrno = 0;
 unsigned long* MSABI DosErrnoPtr() { return &gDosErrno; }
@@ -543,6 +571,8 @@ const Export kStart[] = {
     X("_getpid", &GetPid), X("rand", &Rand), X("srand", &Srand), X("qsort", &Qsort), X("bsearch", &Bsearch),
     X("abs", &Abs), X("labs", &Abs), X("llabs", &Abs64), X("_abs64", &Abs64), X("div", &Div), X("ldiv", &Div),
     X("_errno", &ErrnoPtr), X("__doserrno", &DosErrnoPtr),
+    {"kernel32.dll", "GetCommandLineA", reinterpret_cast<void*>(&GetCommandLineAImpl)},
+    {"kernel32.dll", "GetCommandLineW", reinterpret_cast<void*>(&GetCommandLineWImpl)},
 };
 #undef X
 const RegisterExports<sizeof(kStart) / sizeof(kStart[0])> gStart(kStart);

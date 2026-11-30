@@ -168,9 +168,14 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         const int outgoing = max_args > 0 ? 32 + 8 * std::max(0, max_args - 4) : 0;
         const int local_end = fn.locals.empty() ? 0 : -fn.locals.back().offset;
         const int copy_bytes = struct_arg_space(fn.body, by_name, gen);
-        int frame = local_end + 8 * Gen::kTempSlots + copy_bytes + outgoing;
-        frame = (frame + 15) & ~15;
-        if (frame < 0x20) frame = 0x20;
+        // The frame (Round 44): the locals, then the copies of by-value class arguments, then the spill slots this
+        // function's code really uses, then the outgoing arguments. The number of spill slots is known only after the
+        // body is generated, so `sub rsp, imm32` is patched then (and the unwind data gets the same size). Before, every
+        // function reserved all 64 slots (512 bytes): tests/test_jobs.cpp's jobs that wait inside jobs (a helping thread
+        // runs a job inside its wait, many levels deep) overflowed the 1 MB main thread stack at about 7.5 KB a level.
+        const int local_al = (local_end + 7) & ~7;
+        const int copy_al = (copy_bytes + 7) & ~7;
+        int frame = 0;
         bool needs_nv = false;
         for (const Local& local : fn.locals) {
             if (local.type.base == 3 && local.type.pointers == 0 && !gen.fits_register(local.type)) needs_nv = true;
@@ -282,13 +287,13 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
             }
         }
         if (needs_nv) extra_regs = {3, 6, 7};
-        if (((static_cast<int>(extra_regs.size()) + 1) % 2) == 0) frame += 8;
+        const bool odd_pushes = ((static_cast<int>(extra_regs.size()) + 1) % 2) == 0;
         gen.save_nv = !extra_regs.empty();
         gen.extra_pops.clear();
         gen.locals = fn.locals;
-        gen.temp_base = -(((local_end + 7) & ~7) + 8);
-        gen.struct_copy = -((((local_end + 7) & ~7) + 8 * Gen::kTempSlots + copy_bytes));
-        gen.frame = frame;
+        gen.struct_copy = -(local_al + copy_al);
+        gen.temp_base = -(local_al + copy_al + 8);
+        gen.max_temp_depth = 0;
         const uint32_t start = static_cast<uint32_t>(gen.text.size());
         gen.lines.clear();
         if (gen.debug_lines) gen.lines.push_back({start, fn.line});
@@ -317,18 +322,11 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         gen.b(0x89);
         gen.b(0xE5);
         const uint8_t frame_at = mark(3);
-        const bool large_alloc = frame > 127;
-        if (large_alloc) {
-            gen.b(0x48);
-            gen.b(0x81);
-            gen.b(0xEC);
-            gen.u32(static_cast<uint32_t>(frame));
-        } else {
-            gen.b(0x48);
-            gen.b(0x83);
-            gen.b(0xEC);
-            gen.b(static_cast<uint8_t>(frame));
-        }
+        gen.b(0x48);  // sub rsp, imm32 (the size is written after the body)
+        gen.b(0x81);
+        gen.b(0xEC);
+        const size_t frame_imm_at = gen.text.size();
+        gen.u32(0);
         if (fn.sret || fn.sret_small) {
             // The hidden result pointer: rcx, or rdx after a member function's `this` (Round 41). mov [rbp+off], rcx/rdx.
             gen.b(0x48);
@@ -469,6 +467,12 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
             return false;
         }
         if (gen.debug_lines) gen.lines.push_back({static_cast<uint32_t>(gen.text.size()), fn.end_line});
+        frame = local_al + copy_al + 8 * gen.max_temp_depth + outgoing;
+        frame = (frame + 15) & ~15;
+        if (frame < 0x20) frame = 0x20;
+        if (odd_pushes) frame += 8;
+        gen.frame = frame;
+        for (int i = 0; i < 4; ++i) gen.text[frame_imm_at + static_cast<size_t>(i)] = static_cast<uint8_t>(frame >> (8 * i));
         gen.epilogue();
         placed.push_back({fn.symbol.empty() ? fn.name : fn.symbol, start, static_cast<uint32_t>(gen.text.size()) - start, fn.exported, fn.is_static, {}});
         placed.back().lines = gen.lines;
@@ -484,7 +488,7 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         gen.gotos.clear();
         if (fn.exported) out->exports.push_back(fn.name);
         UnwindPrologue prolog;
-        prolog.size = static_cast<uint8_t>(frame_at + (large_alloc ? 7 : 4));
+        prolog.size = static_cast<uint8_t>(frame_at + 7);
         prolog.frame_register = 5;
         prolog.frame_at = frame_at;
         prolog.alloc = static_cast<uint32_t>(frame);
@@ -510,7 +514,7 @@ bool emit_functions(std::vector<FuncDecl>& funcs, const std::vector<StructDef>& 
         if (fn.defined) continue;
         int lk_op = 0;
         int lk_width = 0;
-        if (interlocked_intrinsic(fn.name, &lk_op, &lk_width)) continue;  // compiled inline, never called
+        if (interlocked_intrinsic(fn.name, &lk_op, &lk_width) || cpu_intrinsic(fn.name) != 0) continue;  // inline, never called
         // A call names the decorated symbol when the function has one (a namespace function).
         const std::string extern_name = fn.symbol.empty() ? fn.name : fn.symbol;
         std::string weak_default = fn.weak_default;

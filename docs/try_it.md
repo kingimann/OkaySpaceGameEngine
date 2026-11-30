@@ -124,6 +124,7 @@ release job or the installer build for this change.
 | tex1 | Texture tools (our own): mipmaps, atlas, BC compression, DDS | Windows release: `examples\texture\try_texture.bat` (needs `Tools\okay-texture.exe`); editor: Project panel > pick a picture > Import Settings > "Generate mipmaps / compress" | Unverified on Windows; Linux tests and CLI run |
 | ui-quality-1 | In-game UI looks sharper: crisp text at any scale, smooth soft shadows, filtered pictures, even borders, kerning; a "UI Quality" setting (Fast / Good / Best / Old look) | Open `examples/ui_quality/ui_quality.okayscene` (File > Open), Lighting window > UI Font > **UI Quality**; or start with `OKAY_CLASSIC_UI=1` to see the old look | Written and unit-tested; pictures and numbers come from the headless software renderer on Linux only. Never run in a real editor or player window, on Windows, on an OpenGL or Direct3D 11 renderer, or on a high-DPI screen (unverified) |
 | vehicle-1 | Open-world driving: cars, presets, Driving World | New Project template **Driving World (open-world cars)**, or `examples\driving\driving_world.okayscene`; **GameObject > Vehicles**; Inspector on a Vehicle Controller | New; built and tested on Linux only, not run on Windows or by a person |
+| vm1 | OkayScript bytecode files: compile a script to `.okbc`, run it without its source, a damaged file is refused, limits stop an endless script | `Tools\okayscript.exe` with `examples\okayscript_bytecode` | New on `claude2/infra-vm`, not merged or released; tested on Linux, the Windows steps are unverified |
 | vpa | Multi-window panels start cleanly on every video driver | `Tools\OkayEngine.exe`: drag a panel tab outside the editor | Linux only (Xvfb, a build with assertions on); Windows unverified |
 | vsclarity | Visual Script nodes explain themselves (plain line, What is this? card, Needs input, Next steps, Try this node, What do you want to do? list) | `Tools\OkayEngine.exe`: View > Editors & Tools > Visual Script, drop any node | Compiled and unit-tested (`vs_guide`); never drawn in a real window, Windows unverified |
 | water1 | Water that is never flat: presets, sea states, foam, splashes | `examples\water\lake.okayscene`, `ocean`, `river`, `shore` (File > Open, Play), **GameObject > 3D Object > Water** (pick a kind), Water Inspector > **Look** | New in this change; software-renderer pictures and headless tests only, Windows, GPU and the editor window not run |
@@ -1578,7 +1579,7 @@ ticket service.
 ## ac-cheat-sim. Anti-cheat: watch the server catch a cheater (cheat simulator)
 
 What this is: a self-test of the server's anti-cheat. It starts a server on your own machine (nothing goes on the
-network) and a fake "cheating" client, and the cheating client does nine things a modified game would do (the ninth, `bans`, is the account, address and device bans: see `ac-bans`). You read what
+network) and a fake "cheating" client, and the cheating client does ten things a modified game would do (the ninth, `bans`, is the account, address and device bans: see `ac-bans`; the tenth, `spoof`, forges input packets from the normal player's address to walk that player's character). You read what
 the server did. Details: `docs/online/anticheat.md` ("The cheat simulator"), the status table: `docs/online/anticheat.md`.
 
 **How to try it (Windows release).**
@@ -1586,12 +1587,13 @@ the server did. Details: `docs/online/anticheat.md` ("The cheat simulator"), the
 1. Open a Command Prompt in the `Tools` folder of the release (next to `OkaySpacePlayer.exe`).
 2. Run: `OkaySpacePlayer.exe --server --cheat-sim --log cheat_sim.txt`
    (The Windows player has no console window, so the output goes to the file. It needs no game and no scene.)
-3. Wait about a minute and a half. Open `cheat_sim.txt`. You should see nine blocks like
+3. Wait about a minute and a half. Open `cheat_sim.txt`. You should see sixteen blocks (the ten server cheats, then OkayAntiCheat's six rule-pack, detector and
+   enforcement steps) like
    `[speed] the rogue moves 60 units a second where 8 is the limit` followed by `CAUGHT: ...` and
    `the normal client next to it: untouched, still playing`.
 4. Near the end you should see the ban list (a line starting `a:2130706433`), the audit log (lines like
    `2026-11-16T18:31:28Z ban who=3fa9c21b07 ...`; check that no name and no address appears in it) and the last line
-   `Result: 9 of 9 cheats caught, normal players left alone: YES. The server's anti-cheat works.`
+   `Result: 16 of 16 cheats caught, normal players left alone: YES. The server's anti-cheat works.`
 5. To run only some steps: `OkaySpacePlayer.exe --server --cheat-sim-only speed,flood --log cheat_sim.txt`, or set the
    environment variable `OKAY_CHEAT_SIM=speed,flood` and run `OkaySpacePlayer.exe --server --log cheat_sim.txt`.
 6. The files the run wrote are in a new folder named in the first line of the log (`okay_cheatsim_...` in your temp folder).
@@ -1601,9 +1603,14 @@ the server did. Details: `docs/online/anticheat.md` ("The cheat simulator"), the
    folder. `--no-ban-file` and `--no-audit-log` turn them off. A real cheater who gets kicked 3 times, or whose risk
    score passes `detect.banAt`, is refused at the join with "banned from this server".
 
-**What is verified.** The test `anticheat_hard` runs the same code (all nine steps, the files, the no-personal-data check),
+**What is verified.** The test `anticheat_hard` runs the same code (all sixteen steps, the files, the no-personal-data check),
 on Linux over loopback. **Unverified:** nothing was run on Windows or on a real network; the simulator's cheating packets are not encrypted
 (only the `bans` step uses encrypted, sealed joins). Since 2026-11-29 the `macro` step sends real input packets.
+
+**The `spoof` step.** Its block should read `80 forged input packets: refused for the session cookie x80; the player's
+character moved 0.00 units` and then `CAUGHT`. Only: `--cheat-sim-only spoof`. A UDP socket cannot send from someone
+else's address, so the simulator hands the server the forged packets as if they came from the player's address
+(`NetworkManager::FeedDatagramAsPeerForTest`); a real forged packet on a network is unverified.
 
 ## ac-detect. OkayAntiCheat: rule packs, detectors and enforcement levels
 
@@ -2831,6 +2838,42 @@ much longer to stop.
 **Status.** Built and tested headless on Linux (`test_vehicle_drive`, `test_vehicle_world`; numbers in the doc). The editor
 menus and Inspector tabs are written but the editor was not built here. Not run on Windows, no GPU, and nobody has driven it by
 hand: the feel is unverified.
+
+## vm1. OkayScript bytecode files (VM1 and VM2 of the infrastructure plan, branch `claude2/infra-vm`, not merged or released yet)
+
+OkayScript can now be compiled to a bytecode file (`.okbc`) and run from it, without the source and without the editor.
+The file has a version and a checksum, and every file is checked before it runs, so a damaged file gives a plain
+error instead of a crash. Endless scripts can be stopped with limits. Guide:
+[okayscript_bytecode.md](../scripting/okayscript_bytecode.md). Games do not use bytecode files yet (that is round VM4).
+
+Open a Command Prompt in the folder where you unpacked the release (the one with `OkaySpace.exe`).
+
+1. Run the demo from its source:
+   `Tools\okayscript.exe examples\okayscript_bytecode\bytecode_demo.okay`
+   You should see four lines, the same as in `examples\okayscript_bytecode\bytecode_demo.out`, starting with
+   `Okay One (fuel 80) | Okay Two (fuel 50) | ships built: 2`.
+2. Compile it: `Tools\okayscript.exe --compile examples\okayscript_bytecode\bytecode_demo.okay -o demo.okbc`
+   You should see `okayscript: compiled ... to demo.okbc (about 6500 bytes, bytecode format 1.0)`.
+3. Run the bytecode: `Tools\okayscript.exe demo.okbc`. The same four lines.
+4. See what the file holds: `Tools\okayscript.exe --verify demo.okbc` says `ok, bytecode format 1.0, language 1`, and
+   how many chunks, instructions, functions, classes and lambdas. `Tools\okayscript.exe --disasm demo.okbc` lists
+   every instruction.
+5. Damage it. In PowerShell:
+   `$b = [IO.File]::ReadAllBytes("demo.okbc"); $b[200] = $b[200] -bxor 1; [IO.File]::WriteAllBytes("broken.okbc", $b)`
+   then `Tools\okayscript.exe broken.okbc`. You should see
+   `broken.okbc: bytecode: the checksum does not match: the file is damaged` and nothing runs (exit code 2).
+   A cut file: `[IO.File]::WriteAllBytes("cut.okbc", $b[0..99])` then `Tools\okayscript.exe cut.okbc`:
+   `... (cut short or extra bytes)`.
+6. Limits. `Tools\okayscript.exe --max-instructions 100000 examples\okayscript_bytecode\endless.okay` stops with
+   `endless.okay:6: the script ran out of its instruction budget and was stopped (an endless loop?)`.
+   `Tools\okayscript.exe --max-memory 20M examples\okayscript_bytecode\endless.okay` stops with
+   `the script used more than 20971520 bytes of memory and was stopped`. Without a limit that script runs until you
+   press Ctrl+C.
+
+Verified: all of the above on Linux with the same program built there (tests `okayscript_example_bytecode_demo_*`,
+`okayscript_cli_bc_*`, `okayscript_cli_limit_*`, `okayscript_lang_bytecode`, `okayscript_lang_fuzz`). Unverified:
+the Windows build of `okayscript.exe` and the PowerShell steps; that `scripts/build-windows-dist.sh` now copies
+`okayscript.exe` into `Tools\` was not run (no Windows build here).
 
 ## vpa. Multi-window panels: set once, before the first frame
 

@@ -1215,7 +1215,7 @@ add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --wa
 # physics scenes move bit-for-bit the same with either one (docs/engine/perf_log.md)
 # OkayScript, the standalone language (okayscript/, docs/scripting/scripting.md "Standalone OkayScript"): its tests link
 # only okayscript_lang, never the engine. Lexer, parser, interpreter, natives and errors run real code and check output.
-foreach(_oks lexer parser interpreter native errors classes vm)
+foreach(_oks lexer parser interpreter native errors classes vm bytecode fuzz)
     add_executable(test_okayscript_lang_${_oks} ${PROJECT_SOURCE_DIR}/okayscript/tests/test_${_oks}.cpp)
     target_link_libraries(test_okayscript_lang_${_oks} PRIVATE okayscript::lang)
     add_test(NAME okayscript_lang_${_oks} COMMAND test_okayscript_lang_${_oks})
@@ -1223,6 +1223,10 @@ endforeach()
 # vm: the bytecode machine gives the recorded output, errors and lines (vm_expected.txt; every CLI case script too).
 target_compile_definitions(test_okayscript_lang_vm PRIVATE OKS_CLI_CASES="${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli"
                            OKS_VM_EXPECTED="${PROJECT_SOURCE_DIR}/okayscript/tests/vm_expected.txt")
+# bytecode: the .okbc format (versions, checksum, refusals), the verifier and the run limits (VM1 and VM2,
+# docs/scripting/okayscript_bytecode.md). fuzz: damaged, cut and random .okbc files are refused or run safely, never
+# crash (run it under -fsanitize=address,undefined for the full check; OKS_FUZZ_ROUNDS sets how many).
+target_compile_definitions(test_okayscript_lang_fuzz PRIVATE OKS_CLI_CASES="${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli")
 # The same core instantiated for the engine's own value (vs::VsValue), as the engine's OkayScriptVM runs it.
 add_executable(test_okayscript_engine_value test_okayscript_engine_value.cpp)
 target_link_libraries(test_okayscript_engine_value PRIVATE okay::engine okayscript::lang)
@@ -1253,6 +1257,19 @@ foreach(_n IN LISTS _oks_names)
     add_test(NAME okayscript_cli_${_n}
              COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli
                      -DCASE=${_n} -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
+    # The same case from a bytecode file: compiled with --compile, then run as .okbc (same output, errors and code).
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli/${_n}.okay)
+        add_test(NAME okayscript_cli_bc_${_n}
+                 COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli
+                         -DCASE=${_n} -DBYTECODE=ON -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
+    endif()
+endforeach()
+# The shipped example (examples/okayscript_bytecode, docs/try_it/vm1-okayscript-bytecode.md): the same output from source and
+# from its bytecode file, as the try-it steps promise.
+foreach(_bc OFF ON)
+    add_test(NAME okayscript_example_bytecode_demo_${_bc}
+             COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${PROJECT_SOURCE_DIR}/examples/okayscript_bytecode
+                     -DCASE=bytecode_demo -DBYTECODE=${_bc} -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
 endforeach()
 # The language and its CLI do not depend on the engine: no engine include in okayscript/, no engine library anywhere in
 # the link closure of okayscript_lang or the CLI.
@@ -1364,6 +1381,12 @@ add_test(NAME build_pipeline COMMAND test_build_pipeline)
 add_executable(test_project_state test_project_state.cpp)
 target_link_libraries(test_project_state PRIVATE okay::engine)
 add_test(NAME project_state COMMAND test_project_state)
+# Secrets that were plain lines now live in protected per-user files (shared/SavedSecret.hpp, editor/BuildSecrets.hpp): the
+# Build Settings' game server password (was srvPassword= in the project folder) and the launcher's Tenor key (was tenor_key= in
+# launcher.cfg). Round trip, the move from the old line, no plain secret in the new file. A fake protector stands in for DPAPI.
+add_executable(test_saved_secrets test_saved_secrets.cpp)
+target_link_libraries(test_saved_secrets PRIVATE okay::engine)
+add_test(NAME saved_secrets COMMAND test_saved_secrets)
 
 # The Build Settings window's logic (pages, search, presets, validation, history, commands) and the player's extra config keys.
 add_executable(test_build_settings test_build_settings.cpp)
@@ -2540,6 +2563,12 @@ add_test(NAME net_tick COMMAND test_net_tick)
 add_executable(test_net_auth_move test_net_auth_move.cpp)
 target_link_libraries(test_net_auth_move PRIVATE okay::engine)
 add_test(NAME net_auth_move COMMAND test_net_auth_move)
+
+# The session cookie on plaintext sessions: forged inputs, reliable / direct messages and
+# ready from a player's address are refused; the player's own and an older client's work.
+add_executable(test_net_cookie_spoof test_net_cookie_spoof.cpp)
+target_link_libraries(test_net_cookie_spoof PRIVATE okay::engine)
+add_test(NAME net_cookie_spoof COMMAND test_net_cookie_spoof)
 # Net plan 5c: client prediction and reconciliation (through a delaying proxy)
 add_executable(test_net_predict test_net_predict.cpp)
 target_link_libraries(test_net_predict PRIVATE okay::engine)

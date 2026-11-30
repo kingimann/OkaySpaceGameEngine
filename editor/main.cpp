@@ -3027,6 +3027,7 @@ void LoadProjectSettingsFrom(const std::string& dir) {
     okay::Scene::SetProjectPhysicsRate(g_project.physicsHz, g_project.smoothPhysics);
     DevEmuLoadProject(dir);   // the Game view's device emulator: <project>/ProjectSettings/device_emulator.cfg
 }
+std::string CurrentGameName() { return okay::devemu::GameDisplayName(g_buildNameBuf, g_settingsProjectDir); }
 // Give a layer a name (empty = back to the default), save the project file, or say why not in `err`. Shared by the
 // right-click rename in the layer lists and the Tags and Layers section of Project Settings.
 static bool TryRenameLayer(int layer, const std::string& name, std::string& err) {

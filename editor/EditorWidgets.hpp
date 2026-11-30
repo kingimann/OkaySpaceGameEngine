@@ -34,6 +34,15 @@ bool TipArrowButton(const char* tip, const char* id, ImGuiDir dir);
 bool SearchField(const char* id, char* buf, std::size_t bufSize, const char* hint, float width);
 // Right-align the next `w` pixels of items on the current line.
 void SameLineRight(float w);
+// Combos sized from their longest choice (okaypanels::ComboFieldWidth, the editor's one rule), so a choice is never cut short
+// ("Keep UI clea"). The returned width is for SetNextItemWidth (in OkayUI it covers the label too).
+float FitComboWidth(const char* label, const char* const* items, int count);
+bool FitCombo(const char* label, int* current, const char* const* items, int count);
+bool FitCombo(const char* label, int* current, const char* zeroSeparatedItems);
+// SameLine() when an item `w` wide still fits on this line (okaypanels::FitsOnLine); otherwise the next item starts a new row.
+void SameLineIfFits(float w);
+// A button's width for SameLineIfFits.
+float ButtonWidth(const char* label, bool small = false);
 
 // ---- Controls with a state you can see -------------------------------------------------------------------------
 // An on / off switch drawn as a button with a check box inside it: the box is empty and outlined when off, filled with

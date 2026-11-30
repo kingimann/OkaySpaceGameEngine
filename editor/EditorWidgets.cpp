@@ -2,6 +2,10 @@
 // toolbar icons and the icon / search / toggle buttons every panel uses.
 #include "EditorCommon.hpp"
 #include "EditorWidgets.hpp"
+#include "EditorPanelModels.hpp"   // okaypanels::ComboFieldWidth, FitsOnLine (the editor's sizing rules)
+#include <algorithm>
+#include <cstring>
+#include <string>
 #include "ImGuiDropdown.hpp"   // the dropdown look shared with the launcher
 #include "okay/UI/OkayUIDesign.hpp"   // the accent of the design in force
 
@@ -396,6 +400,41 @@ void PopClearTabColors() { ImGui::PopStyleColor(kClearTabColorCount); }
 // Right-align the next `w` pixels of items on the current line.
 void SameLineRight(float w) {
     ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - w);
+}
+
+static float VisibleTextWidth(const char* label) {
+    if (!label) return 0.0f;
+    const char* hh = std::strstr(label, "##");
+    const std::string vis = hh ? std::string(label, hh) : std::string(label);
+    return vis.empty() ? 0.0f : ImGui::CalcTextSize(vis.c_str()).x;
+}
+float FitComboWidth(const char* label, const char* const* items, int count) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    float widest = 0.0f;
+    for (int i = 0; i < count; ++i) if (items[i]) widest = std::max(widest, ImGui::CalcTextSize(items[i]).x);
+    const float labelW = VisibleTextWidth(label);
+    const float gap = labelW > 0.0f ? st.ItemInnerSpacing.x : 0.0f;
+    const float frame = okaypanels::ComboFieldWidth(widest, st.FramePadding.x, ImGui::GetFontSize() + 2.0f * st.FramePadding.y,
+                                                    ImGui::GetContentRegionAvail().x, labelW, gap);
+    return frame + gap + labelW;
+}
+bool FitCombo(const char* label, int* current, const char* const* items, int count) {
+    ImGui::SetNextItemWidth(FitComboWidth(label, items, count));
+    return ImGui::Combo(label, current, items, count);
+}
+bool FitCombo(const char* label, int* current, const char* zs) {
+    const char* items[64]; int count = 0;
+    for (const char* p = zs; p && *p && count < 64; p += std::strlen(p) + 1) items[count++] = p;
+    return FitCombo(label, current, items, count);
+}
+void SameLineIfFits(float w) {
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float regionRight = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    if (okaypanels::FitsOnLine(ImGui::GetItemRectMax().x, spacing, w, regionRight)) ImGui::SameLine();
+}
+float ButtonWidth(const char* label, bool small) {
+    (void)small;   // a small button only loses its vertical padding
+    return VisibleTextWidth(label) + 2.0f * ImGui::GetStyle().FramePadding.x;
 }
 
 } // namespace oked

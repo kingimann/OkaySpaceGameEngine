@@ -4,13 +4,22 @@
 // Written for this engine; no outside code.
 #include "MobileSettingsPanel.hpp"
 #include "imgui.h"
+#include "EditorWidgets.hpp"   // FitCombo: combos as wide as their longest choice
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace oked {
 
 namespace {
 namespace mo = okay::mobile;
+
+// A slider or number field: a 160-pixel frame and its label (OkayUI's item width covers the label too).
+void FieldWidth(const char* label) {
+    const char* hh = std::strstr(label, "##");
+    const std::string vis = hh ? std::string(label, hh) : std::string(label);
+    ImGui::SetNextItemWidth(160.0f + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(vis.c_str()).x);
+}
 
 bool Text(const char* label, std::string& v, int cap = 256) {
     char buf[1024];
@@ -29,35 +38,31 @@ bool DrawMobileProjectSettings(okay::mobile::Settings& s) {
     static const char* kOrient[] = {"Portrait", "Landscape left", "Upside down", "Landscape right"};
     for (int i = 0; i < 4; ++i) {
         bool on = (s.orientations >> i) & 1u;
-        if (i) ImGui::SameLine();
+        if (i) SameLineIfFits(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(kOrient[i]).x);   // wraps on a narrow panel
         if (ImGui::Checkbox(kOrient[i], &on)) { if (on) s.orientations |= 1u << i; else s.orientations &= ~(1u << i); ch = true; }
     }
     int start = (int)s.startOrientation;
-    ImGui::SetNextItemWidth(180);
-    if (ImGui::Combo("Starts in", &start, kOrient, 4)) { s.startOrientation = (mo::Orientation)start; ch = true; }
+    if (FitCombo("Starts in", &start, kOrient, 4)) { s.startOrientation = (mo::Orientation)start; ch = true; }
     int safe = (int)s.safeArea;
-    ImGui::SetNextItemWidth(180);
-    if (ImGui::Combo("Safe area", &safe, "Keep UI clear of notches and bars\0Ignore (the game handles its edges)\0")) { s.safeArea = (mo::SafeAreaMode)safe; ch = true; }
+    if (FitCombo("Safe area", &safe, "Keep UI clear of notches and bars\0Ignore (the game handles its edges)\0")) { s.safeArea = (mo::SafeAreaMode)safe; ch = true; }
     int touch = (int)s.touchControls;
-    ImGui::SetNextItemWidth(180);
-    if (ImGui::Combo("On-screen controls", &touch, "None\0Joystick\0Joystick and buttons\0D-pad\0")) { s.touchControls = (mo::TouchControlsDefault)touch; ch = true; }
+    if (FitCombo("On-screen controls", &touch, "None\0Joystick\0Joystick and buttons\0D-pad\0")) { s.touchControls = (mo::TouchControlsDefault)touch; ch = true; }
 
     ImGui::SeparatorText("Battery");
     int cap = s.power.fpsCap == 30 ? 0 : s.power.fpsCap == 60 ? 1 : 2;
-    ImGui::SetNextItemWidth(180);
-    if (ImGui::Combo("Frame cap", &cap, "30 fps\00060 fps\0Uncapped (the screen's rate)\0")) { s.power.fpsCap = cap == 0 ? 30 : cap == 1 ? 60 : 0; ch = true; }
+    if (FitCombo("Frame cap", &cap, "30 fps\00060 fps\0Uncapped (the screen's rate)\0")) { s.power.fpsCap = cap == 0 ? 30 : cap == 1 ? 60 : 0; ch = true; }
     ch |= ImGui::Checkbox("Lower quality on a low battery", &s.power.lowerQualityOnBattery);
-    ImGui::SetNextItemWidth(180);
+    FieldWidth("Low battery level");
     ch |= ImGui::SliderFloat("Low battery level", &s.power.lowBatteryLevel, 0.05f, 0.5f, "%.2f");
     ch |= ImGui::Checkbox("Lower quality when the phone is hot", &s.power.lowerQualityWhenHot);
     ch |= ImGui::Checkbox("Pause drawing when nobody touches the screen", &s.power.pauseRenderingWhenIdle);
-    ImGui::SetNextItemWidth(180);
+    FieldWidth("Idle after (seconds)");
     ch |= ImGui::SliderFloat("Idle after (seconds)", &s.power.idleSeconds, 5.0f, 600.0f, "%.0f");
 
     ImGui::SeparatorText("Quality per device tier");
     static const char* kQ[] = {"Low", "Medium", "High"};
     static const char* kTier[] = {"Low-end phones", "Mid-range phones", "Fast phones"};
-    for (int t = 0; t < 3; ++t) { ImGui::SetNextItemWidth(180); ch |= ImGui::Combo(kTier[t], &s.tierQuality[t], kQ, 3); }
+    for (int t = 0; t < 3; ++t) ch |= FitCombo(kTier[t], &s.tierQuality[t], kQ, 3);
 
     ImGui::SeparatorText("Permissions the game asks for");
     for (int i = 0; i < (int)mo::Permission::Count; ++i) {
@@ -75,12 +80,12 @@ bool DrawMobileProjectSettings(okay::mobile::Settings& s) {
 
     ImGui::SeparatorText("Android");
     ch |= Text("Package id##and", s.android.packageId);
-    ImGui::SetNextItemWidth(180);
+    FieldWidth("Version code##and");
     ch |= ImGui::InputInt("Version code##and", &s.android.versionCode, 1, 10);
     ch |= Text("Version name##and", s.android.versionName, 64);
-    ImGui::SetNextItemWidth(180);
+    FieldWidth("Lowest Android (API)##and");
     ch |= ImGui::InputInt("Lowest Android (API)##and", &s.android.minSdk, 1, 1);
-    ImGui::SetNextItemWidth(180);
+    FieldWidth("Target Android (API)##and");
     ch |= ImGui::InputInt("Target Android (API)##and", &s.android.targetSdk, 1, 1);
     ch |= Text("Icon (PNG)##and", s.android.icon);
     ch |= Text("Release keystore##and", s.android.keystorePath);
@@ -97,8 +102,7 @@ bool DrawMobileProjectSettings(okay::mobile::Settings& s) {
     ch |= Text("Icon (PNG)##ios", s.ios.icon);
     ch |= Text("Launch screen colour##ios", s.ios.launchColor, 16);
     int sign = (int)s.ios.signing;
-    ImGui::SetNextItemWidth(180);
-    if (ImGui::Combo("Signing##ios", &sign, "Automatic\0Manual\0")) { s.ios.signing = (mo::IosSigning)sign; ch = true; }
+    if (FitCombo("Signing##ios", &sign, "Automatic\0Manual\0")) { s.ios.signing = (mo::IosSigning)sign; ch = true; }
     if (s.ios.signing == mo::IosSigning::Manual) ch |= Text("Provisioning profile##ios", s.ios.profileName);
 
     const std::vector<mo::Issue> issues = mo::Validate(s, mo::Target::Any);

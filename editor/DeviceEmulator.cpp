@@ -105,7 +105,6 @@ double s_vibStart = -10.0, s_vibLen = 0.0;      // the frame shakes while a vibr
 float s_vibStrength = 0.0f;
 int s_promptPerm = -1;                          // a permission dialog on the screen (a Permission), -1 = none
 mo::Settings s_projMobile;                      // the project's Mobile settings (project.okayproj mobile_* lines)
-std::string s_gameName;
 okay::hw::ThermalState s_thermal = okay::hw::ThermalState::Nominal;
 bool s_lowPower = false;
 bool s_hwSwapped = false;                       // hw::Current() holds the simulated device (the PC's own facts kept in s_realHw)
@@ -207,7 +206,6 @@ void LoadProjectMobile() {
         const std::size_t eq = line.find('=');
         if (eq != std::string::npos && line.compare(0, 7, "mobile_") == 0) mo::ApplySettingLine(s_projMobile, line.substr(0, eq), line.substr(eq + 1));
     }
-    s_gameName = std::filesystem::u8path(s_projectDir).filename().u8string();
 }
 
 // Hand one simulated platform event to the shared layer, as a phone's backend would: DeviceStatus and the script events
@@ -612,7 +610,7 @@ bool SectionMotion() {
     ImGui::SetNextItemWidth(200);
     ch |= ImGui::SliderFloat("Tip back##tilt", &s_set.tiltPitch, -90.0f, 90.0f, "%.0f deg");
     for (int i = 0; i < dm::kTiltPresetCount; ++i) {
-        if (i % 3) ImGui::SameLine();
+        if (i) SameLineIfFits(ButtonWidth(dm::TiltPresetName((dm::TiltPreset)i), true));   // wrap instead of running off the panel
         if (ImGui::SmallButton(dm::TiltPresetName((dm::TiltPreset)i))) { dm::TiltPresetAngles((dm::TiltPreset)i, s_set.tiltPitch, s_set.tiltRoll); ch = true; }
     }
     const dm::MotionFrame& m = s_motionNow;
@@ -650,7 +648,13 @@ bool SectionSystem() {
     // The system language: the project's localization languages (Localization > String Table), or the editor's.
     const std::vector<std::string> langs = okay::Localization::Languages();
     const std::string cur = s_set.language.empty() ? std::string("(the editor's)") : s_set.language;
-    ImGui::SetNextItemWidth(160);
+    {   // as wide as the longest choice
+        std::vector<std::string> names{"(the editor's)"};
+        for (const std::string& code : langs) names.push_back(code);
+        std::vector<const char*> items;
+        for (const std::string& n : names) items.push_back(n.c_str());
+        ImGui::SetNextItemWidth(FitComboWidth("Language##devlang", items.data(), (int)items.size()));
+    }
     if (BeginDropdown("Language##devlang", cur.c_str())) {
         if (ImGui::Selectable("(the editor's)", s_set.language.empty())) { s_set.language.clear(); ch = true; }
         for (const std::string& code : langs) {
@@ -667,8 +671,7 @@ bool SectionSystem() {
 bool SectionNetwork() {
     bool ch = false;
     int net = (int)s_set.network;
-    ImGui::SetNextItemWidth(200);
-    if (ImGui::Combo("Connection##devnet", &net, "Online (no change)\0Slow 3G\0Offline\0LTE\0WiFi\0")) { s_set.network = (dm::Network)net; ch = true; }
+    if (FitCombo("Connection##devnet", &net, "Online (no change)\0Slow 3G\0Offline\0LTE\0WiFi\0")) { s_set.network = (dm::Network)net; ch = true; }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Through the network simulator (View > Panels > Net): its delay and lost packets for the game's\nmultiplayer traffic, and Device.networkReachability for scripts. Web requests are not slowed.");
     const dm::NetValues v = dm::NetworkValues(s_set.network);
     if (v.enabled && s_set.network != dm::Network::Offline) {
@@ -713,8 +716,7 @@ void SectionPermissions() {
 // The phone's heat and Low Power Mode, and what the battery rule and the tier make of them.
 void SectionPower(bool playing) {
     int th = (int)s_thermal;
-    ImGui::SetNextItemWidth(200);
-    if (ImGui::Combo("Heat##devheat", &th, "Nominal\0Fair\0Serious (hot)\0Critical\0")) { s_thermal = (okay::hw::ThermalState)th; LogEvent(std::string("heat: ") + dm::ThermalLabel(s_thermal)); }
+    if (FitCombo("Heat##devheat", &th, "Nominal\0Fair\0Serious (hot)\0Critical\0")) { s_thermal = (okay::hw::ThermalState)th; LogEvent(std::string("heat: ") + dm::ThermalLabel(s_thermal)); }
     if (ImGui::Checkbox("Low Power Mode / Battery Saver", &s_lowPower)) LogEvent(s_lowPower ? "low power mode on" : "low power mode off");
     const okay::hw::ProfilePick tier = okay::hw::PickProfile(okay::hw::Current());
     ImGui::TextWrapped("Tier: %s (%s)", okay::hw::ProfileName(tier.profile), tier.reason.c_str());
@@ -735,8 +737,7 @@ bool SectionPerformance(const dm::DeviceSpec& d) {
     static const char* kCapNames[] = {"Full speed", "120 fps", "60 fps", "30 fps (older phone)", "20 fps (slow phone)", "15 fps"};
     int sel = 0;
     for (int i = 0; i < 6; ++i) if (kCaps[i] == s_set.fpsCap) sel = i;
-    ImGui::SetNextItemWidth(200);
-    if (ImGui::Combo("Frame rate while playing", &sel, kCapNames, 6)) { s_set.fpsCap = kCaps[sel]; ch = true; }
+    if (FitCombo("Frame rate while playing", &sel, kCapNames, 6)) { s_set.fpsCap = kCaps[sel]; ch = true; }
     ImGui::BeginDisabled(s_set.fpsCap > 0);
     ch |= ImGui::Checkbox("Cap at the screen's refresh rate", &s_set.matchRefresh);
     ImGui::EndDisabled();
@@ -1205,7 +1206,7 @@ void DevEmuDrawAppLayer(ImDrawList* dl, bool hovered) {
     }
     if (s_promptPerm >= 0 && st == dm::AppState::Running) {   // the system's permission dialog over the game
         const mo::Permission perm = (mo::Permission)s_promptPerm;
-        const dm::PermissionPrompt pr = dm::MakePermissionPrompt(d->platform, perm, s_gameName, mo::RationaleText(perm));
+        const dm::PermissionPrompt pr = dm::MakePermissionPrompt(d->platform, perm, CurrentGameName(), mo::RationaleText(perm));   // read now: a project opened later counts
         const dm::Box& sc = p.screen;
         dl->AddRectFilled(ImVec2(sc.x, sc.y), ImVec2(sc.Right(), sc.Bottom()), Col(0, 0, 0, 110));
         const bool ios = d->platform == dm::Platform::Ios;
@@ -1553,9 +1554,12 @@ void DevEmuSimulatorSidePanel(bool playing) {
     const dm::DeviceSpec* d = Device();
     if (!d) return;
     bool ch = false;
-    ImGui::TextDisabled("%s %s, %d x %d, %.0f ppi", dm::PlatformName(d->platform), dm::FormName(d->form), d->width, d->height, d->ppi);
-    if (d->year > 0) ImGui::TextDisabled("%s, %04d-%02d, %s at launch%s%s", d->maker.c_str(), d->year, d->month, d->osAtLaunch.c_str(),
-                                         d->estimated ? "; estimated: " : "", dm::EstimatedText(d->estimated).c_str());
+    // The device's facts, wrapped to the panel (a long "estimated" list ran off its edge).
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+    ImGui::TextWrapped("%s %s, %d x %d, %.0f ppi", dm::PlatformName(d->platform), dm::FormName(d->form), d->width, d->height, d->ppi);
+    if (d->year > 0) ImGui::TextWrapped("%s, %04d-%02d, %s at launch%s%s", d->maker.c_str(), d->year, d->month, d->osAtLaunch.c_str(),
+                                        d->estimated ? "; estimated: " : "", dm::EstimatedText(d->estimated).c_str());
+    ImGui::PopStyleColor();
     if (ImGui::CollapsingHeader("Sensors", ImGuiTreeNodeFlags_DefaultOpen)) ch |= SectionMotion();
     if (ImGui::CollapsingHeader("Location")) ch |= SectionLocation();
     if (ImGui::CollapsingHeader("Battery, theme, language", ImGuiTreeNodeFlags_DefaultOpen)) ch |= SectionSystem();

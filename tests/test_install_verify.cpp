@@ -144,6 +144,22 @@ std::string StoredZip(const std::map<std::string, std::string>& files) {
     return out;
 }
 
+// The launcher's list as the core's file entries, and a core repair that is served the release's bytes.
+std::vector<okayinstall::FileEntry> CoreFiles(const Expected& e) {
+    std::vector<okayinstall::FileEntry> files;
+    for (const ExpectedFile& f : e.files) {
+        okayinstall::FileEntry c;
+        c.path = f.path; c.size = f.size; c.sha256 = f.sha256; c.component = f.part;
+        files.push_back(c);
+    }
+    return files;
+}
+okayinstall::FileRepairOptions CoreRepair() {
+    okayinstall::FileRepairOptions o;
+    o.payload.fetch = [](const okayinstall::FileEntry& f, const fs::path& dest, std::string&) { Write(dest, Release()[f.path]); return true; };
+    return o;
+}
+
 Expected Parse(const std::string& text) {
     Expected e; std::string err;
     CHECK(ParseManifest(text, e, err));
@@ -486,14 +502,8 @@ int main() {
         const Report r = Scan(t.path, e);
         CHECK(r.bad.size() == 2);
         // The core's own repair of the same files, stopped half-way through moving the first one (as a power cut would).
-        std::vector<okayinstall::FileEntry> files;
-        for (const ExpectedFile& f : e.files) {
-            okayinstall::FileEntry c;
-            c.path = f.path; c.size = f.size; c.sha256 = f.sha256; c.component = f.part;
-            files.push_back(c);
-        }
-        okayinstall::FileRepairOptions o;
-        o.payload.fetch = [](const okayinstall::FileEntry& f, const fs::path& dest, std::string&) { Write(dest, Release()[f.path]); return true; };
+        const std::vector<okayinstall::FileEntry> files = CoreFiles(e);
+        okayinstall::FileRepairOptions o = CoreRepair();
         o.keepOldAt = [](const fs::path& p) { fs::path b = p; if (p.filename() == "OkaySpace.exe") b += ".old"; else b.clear(); return b; };
         o.fault = [](const std::string& pt) { return pt == "op1:mid" ? okayinstall::Fault::Crash : okayinstall::Fault::None; };
         std::vector<std::size_t> which;
@@ -528,14 +538,8 @@ int main() {
         Write(t.path / "Tools/OkaySpacePlayer.exe", "MZ damaged player");
         Write(t.path / "Projects/mine.okayscene", "the person's scene");
         const Expected e = Parse(ManifestFor(Release()));
-        std::vector<okayinstall::FileEntry> files;
-        for (const ExpectedFile& f : e.files) {
-            okayinstall::FileEntry c;
-            c.path = f.path; c.size = f.size; c.sha256 = f.sha256; c.component = f.part;
-            files.push_back(c);
-        }
-        okayinstall::FileRepairOptions o;
-        o.payload.fetch = [](const okayinstall::FileEntry& f, const fs::path& dest, std::string&) { Write(dest, Release()[f.path]); return true; };
+        const std::vector<okayinstall::FileEntry> files = CoreFiles(e);
+        okayinstall::FileRepairOptions o = CoreRepair();
         o.fault = [](const std::string& pt) { return pt == "op0:mid" ? okayinstall::Fault::Crash : okayinstall::Fault::None; };
         std::vector<std::size_t> which;
         for (const FileCheck& c : Scan(t.path, e).bad) which.push_back(c.index);

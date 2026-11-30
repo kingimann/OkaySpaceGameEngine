@@ -1783,6 +1783,13 @@ int main() {
         CHECK(rolledBack > 0 && finished > 0 && editorInPlace > 0 && atStart > 0);
         // With nothing cut off, the start-up recovery does nothing at all (no thread).
         CHECK(StartStartupRecovery(launcher) == nullptr && CutOffInstalls(launcher).empty() && FinishStartupRecovery(nullptr) == 0);
+        // An install of 2.850.1 cut off half-way by a power cut (used twice below).
+        auto crashMidInstall = [&]() {
+            Server s2 = srv.Clone();
+            IO io = MakeIO(s2);
+            io.crash = [&](const std::string& p) { return p == points[points.size() / 2]; };
+            return !Install(launcher, PlanFor(idx, "2.850.1", launcher), {}, io).ok();
+        };
         // okayver::HasOpenChange (header-only, used by the editor) names the core's own files.
         {
             const fs::path vx = okayver::VersionsDir(launcher) / "9.9.9";
@@ -1793,10 +1800,7 @@ int main() {
         // A version whose journal is damaged beyond reading (stage 7, follow-up 13): the start-up recovery and CleanStale leave it as it is;
         // no list shows it; VersionsNeedingCheck does, until it is set aside and fully checked.
         {
-            Server s2 = srv.Clone();
-            IO io = MakeIO(s2);
-            io.crash = [&](const std::string& p) { return p == points[points.size() / 2]; };
-            CHECK(!Install(launcher, PlanFor(idx, "2.850.1", launcher), {}, io).ok());
+            CHECK(crashMidInstall());
             const fs::path v1 = okayver::VersionsDir(launcher) / "2.850.1";
             Put(okayinstall::JournalPath(v1), "{\"id\": broken");
             const auto before = Snapshot(v1);
@@ -1816,10 +1820,7 @@ int main() {
         }
         // A crash, then the same install again without a restart in between: it recovers first and goes through.
         {
-            Server s2 = srv.Clone();
-            IO io = MakeIO(s2);
-            io.crash = [&](const std::string& p) { return p == points[points.size() / 2]; };
-            CHECK(!Install(launcher, PlanFor(idx, "2.850.1", launcher), {}, io).ok());
+            CHECK(crashMidInstall());
             CHECK(Install(launcher, PlanFor(idx, "2.850.1", launcher), {}, MakeIO(srv)).ok() && Complete(launcher, "2.850.1"));
             CHECK(!okayinstall::HasPending(okayver::VersionsDir(launcher) / "2.850.1"));
         }

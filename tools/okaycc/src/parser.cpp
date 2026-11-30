@@ -118,6 +118,32 @@ public:
     // made the way a new round would make it: a message, no declaration of that name (a
     // substitution failure, [temp.deduct] p8), or a new object for __okay_init_/__okay_fini_ (made
     // once, at the end of parseTu). The checker then asks for a new round, as before.
+    // A member of a class the checker found for a late type (lateMemberType, lateQualified): the
+    // member type "Tag::A" (a member enumeration, typedef or nested class), or, with value, the
+    // enumerator "Tag::e" and its enumeration's type ([class.qual], [dcl.enum] p11).
+    bool lateMember(const std::string& key, std::unique_ptr<Type>& out, std::int64_t* value) const {
+        if (value) {
+            auto it = enums_.find(key);
+            if (it == enums_.end()) return false;
+            *value = it->second;
+            auto et = enumTy_.find(key);
+            out = et != enumTy_.end() && et->second ? cloneType(*et->second) : nullptr;
+            if (!out) out = std::unique_ptr<Type>(new Type());
+            if (out->enumOf == "\x03") out->enumOf.clear();
+            return true;
+        }
+        auto mt = memberTypes_.find(key);
+        if (mt != memberTypes_.end() && mt->second) {
+            out = typeRef(*mt->second);
+            return true;
+        }
+        auto st = structs_.find(key);
+        if (st != structs_.end() && st->second) {
+            out = typeRef(*st->second);
+            return true;
+        }
+        return false;
+    }
     bool instantiate(Tu& tu, const InstReq& r) {
         if (stop_ || !lambdas_.empty()) return false;
         const std::size_t diagMark = diags_.items().size();
@@ -1266,7 +1292,18 @@ private:
             std::size_t ti = tmplAfterNs(i_, true);
             if (ti && ti + 1 < toks_.size() && isP(toks_[ti + 1], "<")) i_ = ti;  // std::vector<int>
         }
-        if (!atEnd() && cur().kind == Tok::Ident && aliasTmpl_.count(cur().text) && nextIs("<")) return useAliasTemplate();
+        if (!atEnd() && cur().kind == Tok::Ident && aliasTmpl_.count(cur().text) && nextIs("<")) {
+            auto t = useAliasTemplate();
+            if (isLateType(t.get())) t = lateMemberType(std::move(t), false);
+            return t;
+        }
+        if (!atEnd() && cur().kind == Tok::Ident && nextIs("::") && i_ + 2 < toks_.size() &&
+            toks_[i_ + 2].kind == Tok::Ident && isLateType(findTypedef(cur().text))) {
+            // C::Stance with using C = std::remove_pointer_t<decltype(c)>;
+            auto t = cloneType(*findTypedef(cur().text));
+            advance();
+            return lateMemberType(std::move(t), false);
+        }
         if (!atEnd() && cur().kind == Tok::Ident && ctmpl_.count(cur().text) &&
             (!findTypedef(cur().text) || nextIs("<"))) {
             auto inst = instantiateClass(cur().text);
@@ -3595,6 +3632,21 @@ private:
         }
         while (!atEnd() && !isP("}")) {
             if (isKw("using") && inheritCtors(cx, *t)) continue;
+            if (isKw("using") && i_ + 2 < toks_.size() && !isP(toks_[i_ + 2], "=")) {
+                // using std::num_get<char>::do_get; ([namespace.udecl] p3): a member of a base class
+                // template instance. Base members stay found through the base here, so, as for
+                // using Base::operator[], it adds nothing.
+                std::size_t k = i_ + 1;
+                bool tmplArgs = false;
+                while (k < toks_.size() && !isP(toks_[k], ";") && !isP(toks_[k], "{")) {
+                    if (isP(toks_[k], "<")) tmplArgs = true;
+                    ++k;
+                }
+                if (tmplArgs && k < toks_.size() && isP(toks_[k], ";")) {
+                    i_ = k + 1;
+                    continue;
+                }
+            }
             if (isKw("using")) {
                 parseUsing();
                 continue;
@@ -5103,6 +5155,45 @@ private:
             return true;
         return namesDecltype(t->inner.get());
     }
+    // A type the checker works out later: decltype(e), std::remove_pointer_t<decltype(e)> and its
+    // kin, and a member of one of those.
+    static bool isLateType(const Type* t) {
+        return t && t->kind == Type::Kind::Struct &&
+               (t->tag == "\x03" "decltype" || t->tag.compare(0, 7, "\x03" "xform:") == 0);
+    }
+    // L::A::B after a late type L (typename std::remove_pointer_t<decltype(c)>::Stance, [temp.res]
+    // p3, [class.qual]): each name is a member type of the class before it, looked up by the
+    // checker once it knows that class ("\x03xform:member:A", inner the type before it). With
+    // lastIsValue the last name is left for the caller (an enumerator or a static member).
+    std::unique_ptr<Type> lateMemberType(std::unique_ptr<Type> t, bool lastIsValue) {
+        while (isP("::") && i_ + 1 < toks_.size() && toks_[i_ + 1].kind == Tok::Ident) {
+            if (lastIsValue && !(i_ + 2 < toks_.size() && isP(toks_[i_ + 2], "::") && i_ + 3 < toks_.size() &&
+                                 toks_[i_ + 3].kind == Tok::Ident))
+                break;
+            auto m = ty(Type::Kind::Struct);
+            m->tag = "\x03" "xform:member:" + toks_[i_ + 1].text;
+            m->inner = std::move(t);
+            t = std::move(m);
+            advance();
+            advance();
+        }
+        return t;
+    }
+    // L::A::e in an expression, L a late type: the name e of the class L::A, as a Name the checker
+    // replaces by the enumerator's value once it knows the class ("\x01lateq:e", ty L::A).
+    std::unique_ptr<Expr> lateQualified(std::unique_ptr<Type> t, const Token& at) {
+        t = lateMemberType(std::move(t), true);
+        if (!(isP("::") && i_ + 1 < toks_.size() && toks_[i_ + 1].kind == Tok::Ident)) {
+            err("expected a member name after '::'");
+            return zeroAt();
+        }
+        advance();
+        auto e = ex(Expr::Kind::Name, at);
+        e->text = "\x01" "lateq:" + cur().text;
+        e->ty = std::move(t);
+        advance();
+        return e;
+    }
     std::unique_ptr<Type> useAliasTemplate() {
         const std::string aliasName = cur().text;
         AliasTmpl at = aliasTmpl_[aliasName];
@@ -6509,6 +6600,12 @@ private:
         if (!eatP(":")) return;
         while (!atEnd() && !isP("{") && !isP(";")) {
             MemInit mi;
+            if (cur().kind == Tok::Ident && nextIs("::")) {
+                // std::num_get<char>(refs): a base class template named through its namespace
+                // ([class.base.init] p2, a mem-initializer-id is a class-or-decltype).
+                std::size_t ti = tmplAfterNs(i_, true);
+                if (ti && ti + 1 < toks_.size() && isP(toks_[ti + 1], "<") && ctmpl_.count(toks_[ti].text)) i_ = ti;
+            }
             if (cur().kind == Tok::Ident && ctmpl_.count(cur().text) && nextIs("<")) {
                 auto bt = instantiateClass(cur().text);
                 mi.name = bt ? bt->tag : "";
@@ -7657,7 +7754,8 @@ private:
             // "T x(args);" for a class: constructor arguments, not a function declarator.
             if (classBase && !atEnd() && cur().kind == Tok::Ident && nextIs("(") && i_ + 2 < toks_.size() &&
                 !isP(toks_[i_ + 2], ")") &&
-                (!isTypeKw(toks_[i_ + 2]) || typeThenValue(i_ + 2) || listHasValue(i_ + 1))) {
+                (!isTypeKw(toks_[i_ + 2]) || typeThenValue(i_ + 2) || listHasValue(i_ + 1) ||
+                 enumeratorOverForeignClass(toks_[i_ + 2].text))) {
                 Parsed d;
                 d.name = cur().text;
                 d.line = cur().line;
@@ -7674,7 +7772,8 @@ private:
                 addLocal(out, std::move(decl), std::move(args), true);
             } else if (!td && base && !classBase && !atEnd() &&
                        cur().kind == Tok::Ident && nextIs("(") && i_ + 2 < toks_.size() && !isP(toks_[i_ + 2], ")") &&
-                       (!isTypeKw(toks_[i_ + 2]) || typeThenValue(i_ + 2) || listHasValue(i_ + 1)) &&
+                       (!isTypeKw(toks_[i_ + 2]) || typeThenValue(i_ + 2) || listHasValue(i_ + 1) ||
+                 enumeratorOverForeignClass(toks_[i_ + 2].text)) &&
                        parenInitOne(i_ + 1)) {
                 // T x(e); for a scalar or a class without constructors of its own: a
                 // direct-initialization ([dcl.init] p16-p17), which may use an explicit conversion
@@ -7692,11 +7791,19 @@ private:
                 expectP(")", ")");
                 auto decl = makeDecl(d, cloneType(*base), nullptr);
                 decl->isStatic = st;
-                if (base->kind == Type::Kind::Struct || base->kind == Type::Kind::Union) {
-                    // auto x(e); deduces from e ([dcl.type.auto.deduct]); a class without
-                    // constructors of its own is copied from e or from e's conversion to it
-                    // (the checker's checkVar; an explicit one is not used here)
+                if ((base->kind == Type::Kind::Struct || base->kind == Type::Kind::Union) &&
+                    (base->tag.empty() || base->tag[0] == '\x03' || value->kind == Expr::Kind::Brace)) {
+                    // auto x(e); deduces from e ([dcl.type.auto.deduct]); a late type is the
+                    // checker's to work out
                     decl->init = std::move(value);
+                } else if (base->kind == Type::Kind::Struct || base->kind == Type::Kind::Union) {
+                    // A class without constructors of its own: copied from e, or from e's
+                    // conversion to it, explicit or not ([dcl.init] p17.6.3, [over.match.copy]
+                    // p1.2): as (T)e.
+                    auto cast = ex(Expr::Kind::Cast, at);
+                    cast->ty = cloneType(*base);
+                    cast->kids.push_back(std::move(value));
+                    decl->init = std::move(cast);
                 } else {
                     auto cast = ex(Expr::Kind::Cast, at);
                     cast->ty = cloneType(*base);
@@ -9041,6 +9148,30 @@ private:
     // At toks_[k] a '(': some top-level item of the list is not a parameter declaration (it starts
     // with a literal or another token no declaration starts with, or is T(literal)), so the whole is
     // an expression list: std::vector<std::uint8_t> lens(std::size_t(n), 0); ([dcl.ambig.res] p1).
+    // A namespace-scope enumerator named n where the class that holds the bare name n (findTypedef)
+    // belongs to a namespace that neither encloses this place nor is named by a using-directive:
+    // unqualified lookup finds the enumerator, not that class ([basic.lookup.unqual]), as in
+    // net::Packet q(Query); with enum Msg { Query = 17 } in okay and a class css::Query elsewhere.
+    bool enumeratorOverForeignClass(const std::string& n) const {
+        if (!enums_.count(n)) return false;
+        auto ow = enumOwners_.find(n);
+        if (ow == enumOwners_.end() || !ow->second.count("")) return false;
+        const Type* td = findTypedef(n);
+        if (!td || (td->kind != Type::Kind::Struct && td->kind != Type::Kind::Union) || td->tag.empty() ||
+            td->tag.find('<') != std::string::npos)
+            return false;
+        const std::size_t cut = td->tag.rfind("::");
+        if (cut == std::string::npos) return false;
+        const std::string ns = td->tag.substr(0, cut);
+        std::string cur;
+        for (const std::string& part : ns_) {
+            cur += (cur.empty() ? "" : "::") + part;
+            if (cur == ns) return false;
+        }
+        for (const std::string& u : usingNs_)
+            if (u == ns) return false;
+        return true;
+    }
     bool listHasValue(std::size_t k) const {
         if (k >= toks_.size() || !isP(toks_[k], "(")) return false;
         int depth = 0;
@@ -9049,6 +9180,7 @@ private:
             const Token& t = toks_[j];
             if (depth == 1 && itemStart && !isP(t, ")")) {
                 if (!isTypeKw(t) && !isP(t, "...") && !isP(t, "::")) return true;
+                if (t.kind == Tok::Ident && enumeratorOverForeignClass(t.text)) return true;
                 if (typeThenValue(j)) return true;
             }
             itemStart = false;
@@ -9774,6 +9906,14 @@ private:
                 return e;
             }
         }
+        if (cur().kind == Tok::Ident && nextIs("::") && i_ + 2 < toks_.size() && toks_[i_ + 2].kind == Tok::Ident &&
+            isLateType(findTypedef(cur().text))) {
+            // C::Stance::Crouch with using C = std::remove_pointer_t<decltype(c)>;
+            Token at = cur();
+            auto t = cloneType(*findTypedef(cur().text));
+            advance();
+            return lateQualified(std::move(t), at);
+        }
         bool viaNs = false;  // N::f: a local named f does not hide it ([basic.lookup.qual])
         if (cur().kind == Tok::Ident && nextIs("::")) {
             // std::find(...), std::vector<int>(...): the template's bare name.
@@ -9799,6 +9939,7 @@ private:
             // conditional_t<B, X, Y>::value: a static member of the class the alias names.
             Token at = cur();
             auto t = useAliasTemplate();
+            if (isLateType(t.get()) && isP("::")) return lateQualified(std::move(t), at);
             if (t && t->kind == Type::Kind::Struct && isP("::") && i_ + 1 < toks_.size() && toks_[i_ + 1].kind == Tok::Ident) {
                 advance();
                 auto e = leafName(cur());
@@ -10362,6 +10503,15 @@ static bool word(const Token& t, const char* s) { return t.isName() && t.text ==
 // Attributes ([dcl.attr.grammar]): [[noreturn]], [[nodiscard]], [[deprecated("..")]],
 // [[fallthrough]] and the rest change no meaning okay-cc gives a program, so the whole
 // specifier is dropped here too. Two '[' in a row only ever start one (p7).
+// The ')' that closes the '(' at in[open], or in.size() when none does.
+static std::size_t closingParen(const std::vector<Token>& in, std::size_t open) {
+    int depth = 0;
+    for (std::size_t k = open; k < in.size() && in[k].kind != Tok::End; ++k) {
+        if (punct(in[k], "(")) ++depth;
+        else if (punct(in[k], ")") && --depth == 0) return k;
+    }
+    return in.size();
+}
 static std::vector<Token> dropAttributesAndInlineNamespaces(const std::vector<Token>& in) {
     std::set<std::string> names;
     std::vector<int> drop;  // for each open '{': 1 if it opens an inline namespace
@@ -10380,6 +10530,54 @@ static std::vector<Token> dropAttributesAndInlineNamespaces(const std::vector<To
                 continue;
             }
         }
+        if (word(in[i], "__attribute__") && i + 2 < in.size() && punct(in[i + 1], "(") && punct(in[i + 2], "(")) {
+            // GCC's __attribute__((a, b(..))), which code may write without testing __GNUC__: dropped
+            // when every attribute in it only advises the compiler (inlining, warnings, symbol
+            // visibility); one that changes layout or meaning (packed, aligned, ..) stays and is refused.
+            static const std::set<std::string> kAdvice = {
+                "always_inline", "noinline", "used", "unused", "maybe_unused", "cold", "hot", "noreturn", "const",
+                "pure", "deprecated", "nonnull", "warn_unused_result", "visibility", "format", "flatten",
+                "returns_nonnull", "malloc", "artificial", "gnu_inline", "nothrow", "leaf", "noclone"};
+            std::size_t k = i + 1;
+            int depth = 0;
+            bool advice = true;
+            bool itemStart = false;
+            for (; k < in.size() && in[k].kind != Tok::End; ++k) {
+                if (punct(in[k], "(")) {
+                    ++depth;
+                    if (depth == 2) itemStart = true;
+                    continue;
+                }
+                if (punct(in[k], ")")) {
+                    if (--depth == 0) break;
+                    continue;
+                }
+                if (depth == 2 && punct(in[k], ",")) {
+                    itemStart = true;
+                    continue;
+                }
+                if (depth == 2 && itemStart) {
+                    std::string n = in[k].text;
+                    if (n.size() > 4 && n.compare(0, 2, "__") == 0 && n.compare(n.size() - 2, 2, "__") == 0)
+                        n = n.substr(2, n.size() - 4);
+                    if (!in[k].isName() || !kAdvice.count(n)) advice = false;
+                    itemStart = false;
+                }
+            }
+            if (k < in.size() && depth == 0 && advice) {
+                i = k;
+                continue;
+            }
+        }
+        if (word(in[i], "__declspec") && i + 1 < in.size() && punct(in[i + 1], "(")) {
+            // __declspec(noinline) and its kin (a Microsoft spelling of an attribute, which code
+            // for a compiler without __GNUC__ writes): no meaning for okay-cc, dropped as [[..]] is.
+            const std::size_t k = closingParen(in, i + 1);
+            if (k < in.size()) {
+                i = k;
+                continue;
+            }
+        }
         if (word(in[i], "alignas") && i + 1 < in.size() && punct(in[i + 1], "(") &&
             !(!out.empty() && (word(out.back(), "struct") || word(out.back(), "class") || word(out.back(), "union")))) {
             // alignas(X) before a byte buffer, alignas(inotify_event) char buf[4096]
@@ -10388,12 +10586,8 @@ static std::vector<Token> dropAttributesAndInlineNamespaces(const std::vector<To
             // it is dropped before char, signed char, unsigned char, std::uint8_t and std::byte
             // (where it changes no layout okay-cc and g++ give a class of ours other than that
             // padding). Elsewhere (a class, another type) it stays and is refused.
-            std::size_t k = i + 1;
-            int depth = 0;
-            for (; k < in.size() && in[k].kind != Tok::End; ++k) {
-                if (punct(in[k], "(")) ++depth;
-                else if (punct(in[k], ")") && --depth == 0) break;
-            }
+            const std::size_t k = closingParen(in, i + 1);
+            const int depth = k < in.size() ? 0 : 1;
             std::size_t n = k + 1;
             while (n < in.size() && (word(in[n], "static") || word(in[n], "const") || word(in[n], "thread_local"))) ++n;
             if (n + 2 < in.size() && word(in[n], "std") && punct(in[n + 1], "::")) n += 2;
@@ -10657,8 +10851,12 @@ Tu frontEnd(std::vector<Token> raw, Diagnostics& diags) {
             // can be (Parser::instantiate), so a file needs another round only for the rest.
             if (!std::getenv("OKAYCC_NO_ONDEMAND"))
                 instantiateNow() = [&parser](Tu& t, const InstReq& r) { return parser.instantiate(t, r); };
+            lateMemberLookup() = [&parser](const std::string& k, std::unique_ptr<Type>& o, std::int64_t* v) {
+                return parser.lateMember(k, o, v);
+            };
             typecheckTu(tu, local);
             instantiateNow() = nullptr;
+            lateMemberLookup() = nullptr;
         }
         if (std::getenv("OKAYCC_ROUNDS"))
             std::fprintf(stderr, "round %d: %zu requests, dirty %d, %zu diags, parse %.2f s, check %.2f s\n", round,

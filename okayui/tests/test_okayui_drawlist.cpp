@@ -43,6 +43,194 @@ void ColourTests() {
     CHECK(((UI::GetColorU32(UI::Col_Text, 0.5f) >> 24) & 255u) == (unsigned)(t[3] * 0.5f + 0.5f));
 }
 
+// Edge anti-aliasing (owner request 2026-11-29: icons were pixelated). A slanted or curved edge has partial coverage pixels, not a
+// stair-step, and the shape keeps its area: the sum of the coverage is the true area of the circle, line or triangle.
+double Coverage(const Bitmap& b) {   // sum of the red channel over 255 on black = filled area in pixels
+    double s = 0; for (int y = 0; y < b.h; ++y) for (int x = 0; x < b.w; ++x) s += (double)((PixelAt(b, x, y) >> 24) & 255u) / 255.0;
+    return s;
+}
+int Partial(const Bitmap& b) {   // pixels that are neither black nor full red
+    int n = 0;
+    for (int y = 0; y < b.h; ++y) for (int x = 0; x < b.w; ++x) { const unsigned r = (PixelAt(b, x, y) >> 24) & 255u; if (r > 8 && r < 247) ++n; }
+    return n;
+}
+void AntiAliasTests() {
+    Sim sim(160, 120);
+    const UI::DrawList& dl = UI::GetWindowDrawList();
+    const float PI = 3.14159265f;
+    for (const float scale : {1.0f, 1.5f}) {
+        const float r = 10.0f * scale;
+        const Bitmap c = Render(sim, [&] { dl.AddCircleFilled({60.3f, 60.7f}, r, kRed); });
+        CHECK(std::fabs(Coverage(c) - PI * r * r) < 0.02 * PI * r * r);                // the area is the circle's
+        CHECK(Partial(c) > (int)(1.2f * PI * r));                                     // about one partial pixel per pixel of rim
+        const Bitmap rg = Render(sim, [&] { dl.AddCircle({60.3f, 60.7f}, r, kRed, 0, 1.6f * scale); });
+        const double want = 2.0 * PI * (r - 0.8f * scale) * 1.6f * scale;
+        CHECK(std::fabs(Coverage(rg) - want) < 0.04 * want);
+        CHECK(Partial(rg) > (int)(2.0f * PI * r));                                    // both rims of the ring are soft
+        const Bitmap ln = Render(sim, [&] { dl.AddLine({20.0f, 20.0f}, {20.0f + 60 * scale, 20.0f + 35 * scale}, kRed, 1.6f * scale); });
+        const double len = std::sqrt(60.0 * 60.0 + 35.0 * 35.0) * scale;
+        CHECK(std::fabs(Coverage(ln) - len * 1.6 * scale) < 0.05 * len * 1.6 * scale);
+        CHECK(Partial(ln) > (int)(len));                                              // a slanted line has soft pixels all along it
+        const Bitmap tr = Render(sim, [&] { dl.AddTriangleFilled({30, 20}, {30, 20 + 40 * scale}, {30 + 30 * scale, 20 + 22 * scale}, kRed); });
+        CHECK(std::fabs(Coverage(tr) - 0.5 * 40 * scale * 30 * scale) < 0.03 * 0.5 * 40 * scale * 30 * scale);
+        const Bitmap rr = Render(sim, [&] { dl.AddRectFilled({20, 20}, {20 + 50 * scale, 20 + 30 * scale}, kRed, 9.0f * scale); });
+        const double rra = 50.0 * 30 * scale * scale - (4.0 - PI) * 81.0 * scale * scale;
+        CHECK(std::fabs(Coverage(rr) - rra) < 0.01 * rra);
+        CHECK(Partial(rr) >= 4 * 8);                                                  // each corner has soft pixels
+    }
+    {   // a straight edge on whole pixels stays hard (separators and borders are not blurred)
+        const Bitmap b = Render(sim, [&] { dl.AddLine({10, 50}, {50, 50}, kRed, 2.0f); dl.AddRectFilled({60, 10}, {90, 40}, kRed, 0.0f); });
+        CHECK(Partial(b) == 0);
+    }
+}
+
+// Round 10 review: where the soft edges went too far.
+int Red(const Bitmap& b, int x, int y) { return (int)((PixelAt(b, x, y) >> 24) & 255u); }
+// Distance from (px, py) to the segment a..b.
+float SegDist(float px, float py, Vec2 a, Vec2 b) {
+    const float dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+    float t = l2 > 0.0f ? ((px - a.x) * dx + (py - a.y) * dy) / l2 : 0.0f;
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    const float ex = a.x + t * dx - px, ey = a.y + t * dy - py;
+    return std::sqrt(ex * ex + ey * ey);
+}
+bool InsidePoly(float px, float py, const Vec2* p, int n) {   // even-odd crossing test
+    bool in = false;
+    for (int i = 0, j = n - 1; i < n; j = i++)
+        if ((p[i].y > py) != (p[j].y > py) && px < (p[j].x - p[i].x) * (py - p[i].y) / (p[j].y - p[i].y) + p[i].x) in = !in;
+    return in;
+}
+void ReviewEdgeTests() {
+    Sim sim(160, 120);
+    const UI::DrawList& dl = UI::GetWindowDrawList();
+    {   // a 1-px line along the grid at a whole coordinate is one full-strength row (it was two rows at half strength)
+        const Bitmap h = Render(sim, [&] { dl.AddLine({10, 10}, {50, 10}, kRed, 1.0f); });
+        int full = 0; for (int x = 0; x < 160; ++x) for (int y = 0; y < 120; ++y) if (Red(h, x, y) == 255) ++full;
+        CHECK(Partial(h) == 0 && full == 40 && Red(h, 20, 10) == 255);
+        const Bitmap v = Render(sim, [&] { dl.AddLine({30, 20}, {30, 60}, kRed, 1.0f); dl.AddLine({60, 20}, {60, 60}, kRed, 3.0f); });
+        CHECK(Partial(v) == 0 && Red(v, 30, 40) == 255 && Red(v, 59, 40) == 255 && Red(v, 61, 40) == 255);
+        const Bitmap f = Render(sim, [&] { dl.AddLine({10, 10.5f}, {50, 10.5f}, kRed, 1.0f); dl.AddLine({10, 30}, {50, 30}, kRed, 2.0f); });
+        CHECK(Partial(f) == 0 && Lit(f) == 40 + 80);                                  // the lines that were crisp stay where they were
+    }
+    {   // a filled star (one concave outline) has no lighter seams inside, only its soft rim
+        Vec2 st[10];
+        for (int k = 0; k < 10; ++k) {
+            const float a = -1.5707963f + k * 0.6283185f, r = k % 2 == 0 ? 50.0f : 20.0f;
+            st[k] = Vec2{80.3f + std::cos(a) * r, 62.7f + std::sin(a) * r};
+        }
+        const Bitmap b = Render(sim, [&] { dl.AddConcavePolyFilled(st, 10, kRed); });
+        int seams = 0, inside = 0;
+        for (int y = 0; y < 120; ++y) for (int x = 0; x < 160; ++x) {
+            const float px = x + 0.5f, py = y + 0.5f;
+            if (!InsidePoly(px, py, st, 10)) continue;
+            float d = 1e9f; for (int k = 0; k < 10; ++k) d = std::min(d, SegDist(px, py, st[k], st[(k + 1) % 10]));
+            if (d < 1.0f) continue;   // the rim's ramp
+            ++inside; if (Red(b, x, y) != 255) ++seams;
+        }
+        CHECK(inside > 1000 && seams == 0);
+        if (seams) std::fprintf(stderr, "  star: %d of %d inner pixels lighter than the fill\n", seams, inside);
+        double area = 0; for (int k = 0; k < 10; ++k) area += st[k].x * st[(k + 1) % 10].y - st[(k + 1) % 10].x * st[k].y;
+        area = std::fabs(area) * 0.5;
+        CHECK(std::fabs(Coverage(b) - area) < 0.02 * area);                           // the area is the star's
+        CHECK(Partial(b) > 100);                                                      // and its outline is soft
+        // a stand-alone triangle keeps its soft edges
+        const Bitmap t = Render(sim, [&] { dl.AddTriangleFilled({30, 20}, {30, 80}, {90, 47}, kRed); });
+        CHECK(Partial(t) > 60);
+    }
+    {   // a thick small ring, translucent: no pixel is blended twice (darker than one blend)
+        const UI::Color32 half = UI::RGBA(255, 0, 0, 128);
+        const Bitmap b = Render(sim, [&] { dl.AddCircle({40.3f, 40.6f}, 4.0f, half, 0, 3.75f); dl.AddCircle({80.0f, 40.0f}, 6.0f, half, 0, 5.6f); });
+        int maxRed = 0; for (int y = 0; y < 120; ++y) for (int x = 0; x < 160; ++x) maxRed = std::max(maxRed, Red(b, x, y));
+        CHECK(maxRed > 100 && maxRed <= 129);
+        if (maxRed > 129) std::fprintf(stderr, "  thick ring: a pixel at red %d (one blend is 128)\n", maxRed);
+    }
+    {   // an explicit segment count is kept (an octagon stays an octagon); the automatic count stays smooth
+        const float r = 30.0f, oct = 2.0f * std::sqrt(2.0f) * r * r;
+        const Bitmap o = Render(sim, [&] { dl.AddCircleFilled({80.0f, 60.0f}, r, kRed, 8); });
+        CHECK(std::fabs(Coverage(o) - oct) < 0.01 * oct);
+        if (std::fabs(Coverage(o) - oct) >= 0.01 * oct) std::fprintf(stderr, "  octagon: area %.0f, an octagon's %.0f\n", Coverage(o), oct);
+        const Bitmap c = Render(sim, [&] { dl.AddCircleFilled({80.0f, 60.0f}, r, kRed, 0); });
+        CHECK(std::fabs(Coverage(c) - 3.14159265 * r * r) < 0.01 * 3.14159265 * r * r);
+        const float rc = r - 1.0f, per = 16.0f * rc * std::sin(3.14159265f / 8.0f);   // an octagon's outline along the stroke's centre
+        const Bitmap ro = Render(sim, [&] { dl.AddCircle({80.0f, 60.0f}, r, kRed, 8, 2.0f); });
+        CHECK(std::fabs(Coverage(ro) - per * 2.0) < 0.02 * per * 2.0);
+    }
+}
+
+// More clip and texture changes in a frame than the span table holds (round 10: a browser page drew a product card's text with the
+// shapes' texture, garbled letters). Every run of sharp text has the font's own texture, so each item below is two changes. Nothing may
+// be drawn with another texture than its own: what does not fit is dropped and counted in DrawData::dropped, never drawn wrong.
+void SpanOverflowTests() {
+    Reset(); UI::UseLauncherLook(true); UI::Style().caretBlink = false;
+    for (const int items : {900, 6000}) {
+        Sim sim(640, 480);
+        sim.Frame([&] {
+            const UI::DrawList& dl = UI::GetWindowDrawList();
+            for (int i = 0; i < items; ++i) {
+                const float x = (float)(i % 20) * 30.0f, y = (float)((i / 20) % 30) * 15.0f;
+                dl.AddRectFilled({x, y}, {x + 4, y + 4}, kRed);   // the shapes' texture (its white texel)
+                dl.AddText({x + 6, y}, kGreen, "Ag");               // the font face's own texture
+            }
+        });
+        const UI::DrawData d = UI::GetDrawData();
+        const UI::DrawVertex* v = static_cast<const UI::DrawVertex*>(d.vertices);
+        int wrong = 0, glyphIdx = 0;
+        for (int c = 0; c < d.cmdCount; ++c) {
+            const bool font = UI::FallbackFontOf(d.cmds[c].texture) != nullptr;
+            for (int k = d.cmds[c].idxOffset; k < d.cmds[c].idxOffset + d.cmds[c].idxCount; ++k) {
+                const UI::DrawVertex& p = v[d.indices[k]];
+                const bool text = p.g == 255 && p.r == 0;
+                if (text && font) ++glyphIdx;
+                if (text != font) ++wrong;
+            }
+        }
+        CHECK(wrong == 0);
+        if (wrong) std::fprintf(stderr, "  %d items: %d indices drawn with another texture than their own\n", items, wrong);
+        if (items == 900) CHECK(glyphIdx == items * 2 * 6 && d.dropped == 0);   // 1,800 changes: all fit
+        else CHECK(glyphIdx > 0 && d.dropped > 0);                              // 12,000: the rest is dropped and counted
+    }
+    UI::UseLauncherLook(false);
+}
+
+// The span table runs out inside a channel split (round 10 review): the point after which geometry is dropped must follow the geometry
+// when channels move it, or a merge drops good triangles of another channel and keeps wrongly textured ones.
+void SpanOverflowChannelTests() {
+    Reset(); UI::UseLauncherLook(true); UI::Style().caretBlink = false;
+    Sim sim(640, 480);
+    const int before = 4020, blues = 50;   // 8,040 spans before the split: the table (8,060) is nearly full
+    sim.Frame([&] {
+        const UI::DrawList& dl = UI::GetWindowDrawList();
+        for (int i = 0; i < before; ++i) {
+            const float x = (float)(i % 20) * 30.0f, y = (float)((i / 20) % 30) * 15.0f;
+            dl.AddRectFilled({x, y}, {x + 4, y + 4}, kRed);
+            dl.AddText({x + 6, y}, kGreen, "Ag");
+        }
+        dl.ChannelsSplit(2);
+        dl.ChannelsSetCurrent(1);   // drawn first, laid down last: it runs out of spans
+        for (int i = 0; i < 40; ++i) { dl.AddRectFilled({10, 300}, {14, 304}, kRed); dl.AddText({20, 300}, kGreen, "Ag"); }
+        dl.ChannelsSetCurrent(0);   // one texture change, then plain rectangles: it fits
+        for (int i = 0; i < blues; ++i) { const float x = 10.0f + (float)i * 6.0f; dl.AddRectFilled({x, 400}, {x + 4, 404}, kBlue); }
+        dl.ChannelsMerge();
+    });
+    const UI::DrawData d = UI::GetDrawData();
+    const UI::DrawVertex* v = static_cast<const UI::DrawVertex*>(d.vertices);
+    int wrong = 0, blueIdx = 0;
+    for (int c = 0; c < d.cmdCount; ++c) {
+        const bool font = UI::FallbackFontOf(d.cmds[c].texture) != nullptr;
+        for (int k = d.cmds[c].idxOffset; k < d.cmds[c].idxOffset + d.cmds[c].idxCount; ++k) {
+            const UI::DrawVertex& p = v[d.indices[k]];
+            const bool text = p.g == 255 && p.r == 0;
+            if (p.b == 255 && p.r == 0 && p.g == 0) ++blueIdx;
+            if (text != font) ++wrong;
+        }
+    }
+    CHECK(wrong == 0);
+    CHECK(blueIdx == blues * 6);   // channel 0's rectangles all drawn
+    CHECK(d.dropped > 0);          // channel 1's overflow dropped and counted
+    if (wrong || blueIdx != blues * 6) std::fprintf(stderr, "  channels: %d indices with another texture, %d of %d blue indices drawn\n", wrong, blueIdx, blues * 6);
+    UI::UseLauncherLook(false);
+}
+
 void ShapeTests() {
     Sim sim(160, 120);
     const UI::DrawList& dl = UI::GetWindowDrawList();
@@ -79,15 +267,15 @@ void ShapeTests() {
     }
     {   // circles: area, centre, ring
         const Bitmap f = Render(sim, [&] { dl.AddCircleFilled({60, 60}, 20.0f, kRed); });
-        const int area = Count(f, kPixRed);
-        CHECK(area > 1150 && area < 1300);                                  // pi * 400 = 1257
+        const int area = (int)Coverage(f);                                  // the rim pixels are partial: the coverage adds up to the area
+        CHECK(area > 1230 && area < 1280);                                  // pi * 400 = 1257
         CHECK(PixelAt(f, 60, 60) == kPixRed && PixelAt(f, 41, 60) == kPixRed && PixelAt(f, 39, 60) == kBlack && PixelAt(f, 42, 42) == kBlack);
         const Bitmap r = Render(sim, [&] { dl.AddCircle({60, 60}, 20.0f, kRed, 0, 2.0f); });
-        CHECK(PixelAt(r, 60, 60) == kBlack && PixelAt(r, 79, 60) == kPixRed && PixelAt(r, 81, 60) == kBlack && PixelAt(r, 60, 41) == kPixRed);
-        const int ring = Count(r, kPixRed);
+        CHECK(PixelAt(r, 60, 60) == kBlack && ((PixelAt(r, 79, 60) >> 24) & 255u) > 230 && PixelAt(r, 81, 60) == kBlack && ((PixelAt(r, 60, 41) >> 24) & 255u) > 230);   // (edge pixels are partial since the edges are anti-aliased)
+        const int ring = (int)Coverage(r);
         CHECK(ring > 200 && ring < 280);                                    // 2 * pi * 19 * 2 = 239
         const Bitmap coarse = Render(sim, [&] { dl.AddCircleFilled({60, 60}, 20.0f, kRed, 4); });   // a square-ish diamond with 4 segments
-        CHECK(Count(coarse, kPixRed) < area - 100);
+        CHECK((int)Coverage(coarse) < area - 100);
     }
     {   // triangles and quads
         const Bitmap t = Render(sim, [&] { dl.AddTriangleFilled({10, 10}, {70, 10}, {10, 70}, kGreen); });
@@ -127,7 +315,8 @@ void ShapeTests() {
         for (int i = 0; i < 6; ++i) hex[i] = {60 + 30 * std::cos(i * 1.0471976f), 60 + 30 * std::sin(i * 1.0471976f)};
         const Bitmap b = Render(sim, [&] { dl.AddConvexPolyFilled(hex, 6, kGreen); });
         CHECK(PixelAt(b, 60, 60) == kPixGreen && PixelAt(b, 85, 60) == kPixGreen && PixelAt(b, 5, 5) == kBlack);
-        const int n = Count(b, kPixGreen);
+        double g = 0; for (int y = 0; y < b.h; ++y) for (int x = 0; x < b.w; ++x) g += (double)((PixelAt(b, x, y) >> 16) & 255u) / 255.0;
+        const int n = (int)g;
         CHECK(n > 2300 && n < 2400);                                        // 3 * sqrt(3) / 2 * 900 = 2338
         const Bitmap none = Render(sim, [&] { dl.AddConvexPolyFilled(hex, 2, kGreen); dl.AddConvexPolyFilled(nullptr, 6, kGreen); dl.AddConvexPolyFilled(hex, 5000, kGreen); });
         CHECK(Lit(none) == 0);
@@ -219,6 +408,60 @@ void ForegroundTests() {
         UI::PopClipRect();
     });
     CHECK(Count(f, kPixGreen) == 200 && Count(f, kPixRed) == 600);
+}
+
+// A picture drawn inside a popup (the launcher's narrow Play page shows a game's cover in its details popup) is drawn on top of the
+// popup's own background, not under it: its command comes after every flat command that covers its rectangle. Before round 7 a
+// texture always went to the main batch, which the popup layer (the overlay) covers, so the picture never showed.
+int CmdIndexWithTexture(const UI::DrawData& d, const void* tex) {
+    for (int i = 0; i < d.cmdCount; ++i) if (d.cmds[i].texture == tex) return i;
+    return -1;
+}
+// The last command (in draw order) with a flat triangle covering the point.
+int LastFlatCmdCovering(const UI::DrawData& d, float px, float py) {
+    const auto* v = static_cast<const UI::DrawVertex*>(d.vertices);
+    int last = -1;
+    for (int c = 0; c < d.cmdCount; ++c) {
+        if (d.cmds[c].texture) continue;
+        for (int i = d.cmds[c].idxOffset; i + 2 < d.cmds[c].idxOffset + d.cmds[c].idxCount; i += 3) {
+            const UI::DrawVertex& a = v[d.indices[i]]; const UI::DrawVertex& b = v[d.indices[i + 1]]; const UI::DrawVertex& e = v[d.indices[i + 2]];
+            const auto side = [&](const UI::DrawVertex& p, const UI::DrawVertex& q) { return (q.x - p.x) * (py - p.y) - (q.y - p.y) * (px - p.x); };
+            const float s0 = side(a, b), s1 = side(b, e), s2 = side(e, a);
+            if (a.a > 0 && ((s0 >= 0 && s1 >= 0 && s2 >= 0) || (s0 <= 0 && s1 <= 0 && s2 <= 0))) { last = c; break; }
+        }
+    }
+    return last;
+}
+void PopupImageTests() {
+    Sim sim(400, 300);
+    static int texA = 0, texB = 0, texC = 0;   // any host pointer is a texture to OkayUI
+    Vec2 a{}, b{}, imgAt{};
+    auto ui = [&] {
+        if (UI::Begin("Behind", 0, 0, 400, 300)) {
+            UI::OpenPopup("##pic");
+            if (UI::BeginPopup("##pic")) {
+                const Vec2 p = UI::GetCursorScreenPos();
+                a = p; b = Vec2{p.x + 60, p.y + 40};
+                UI::GetWindowDrawList().AddImage(&texA, a, b);                                         // a plain picture
+                UI::GetWindowDrawList().AddImageRounded(&texB, Vec2{a.x, b.y + 4}, Vec2{b.x, b.y + 44}, Vec2{0, 0}, Vec2{1, 1}, kRed, 8.0f);   // rounded corners
+                UI::Dummy(60, 90);
+                imgAt = UI::GetCursorScreenPos();
+                UI::Image(&texC, 30, 20);                                                                 // the widget
+                UI::EndPopup();
+            }
+        }
+        UI::End();
+    };
+    Reset();
+    sim.Frames(3, ui);
+    const UI::DrawData& d = UI::GetDrawData();
+    const int ia = CmdIndexWithTexture(d, &texA), ib = CmdIndexWithTexture(d, &texB), ic = CmdIndexWithTexture(d, &texC);
+    CHECK(ia >= 0 && ib >= 0 && ic >= 0);
+    const int bgA = LastFlatCmdCovering(d, a.x + 30, a.y + 20), bgB = LastFlatCmdCovering(d, a.x + 30, b.y + 24), bgC = LastFlatCmdCovering(d, imgAt.x + 15, imgAt.y + 10);
+    CHECK(bgA >= 0 && bgB >= 0 && bgC >= 0);   // the popup's background is under them
+    CHECK(ia > bgA);   // drawn after (on top of) the popup background
+    CHECK(ib > bgB);
+    CHECK(ic > bgC);
 }
 
 void HostileInputTests() {
@@ -604,9 +847,14 @@ int main() {
     RUN_SUITE("okayui drawlist");
     ColourTests();
     ShapeTests();
+    AntiAliasTests();
+    SpanOverflowTests();
+    SpanOverflowChannelTests();
+    ReviewEdgeTests();
     PathTests();
     TextAndClipTests();
     ForegroundTests();
+    PopupImageTests();
     HostileInputTests();
     LargeDrawListTests();
     MeasureTests();

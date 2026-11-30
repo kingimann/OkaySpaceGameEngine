@@ -1,12 +1,19 @@
 # OkaySpace roadmap
 
+**Start here: [STATUS.md](STATUS.md)** - the one short page with what needs work; this file is the release history and plan.
+
 What is being worked on right now and what comes next. Kept current by the main
 (coordinating) Claude session; each item links its PR once one exists. A PR is
 checked before the push (`scripts/precheck.sh`), merges once its GitHub checks
 (branch-lint, the PR-body check and the Windows cross-compile) are green, and a
-release follows; the full suite runs on every push to main (`CLAUDE.md` rule 6).
+test build follows (a release only when the owner says so); the full suite runs on
+every push to main (`CLAUDE.md` rules 6 and 11).
 
-_Last updated: 2026-11-24 (the Releases table and "Now"; the sections from "Camera and animation smoothing" to "Waiting on Iman" are kept as they were on 2026-11-13)_
+_Last updated: 2026-11-29 (the header and "Now" checked; the Releases rows are history and were not rewritten; the sections from "Camera and animation smoothing" to "Waiting on the owner" are kept as they were on 2026-11-13)_
+
+_Releases (2026-11-29): 2.904.0 (2026-11-26) is the latest published release. 2.903.9 and 2.904.1 have rows and changelog
+blocks but no GitHub release or tag; 2.904.1 is the version in `CMakeLists.txt`. Only the owner starts a release; until then
+only test builds go out (`CLAUDE.md` rule 11)._
 
 ## Releases
 
@@ -118,14 +125,16 @@ _Last updated: 2026-11-24 (the Releases table and "Now"; the sections from "Came
 
 ## Now
 
-Three Claude sessions work in lanes (`docs/lanes.json`, `docs/process/collaboration.md`, claims on issue #422). Grok writes
-no code since 2026-11-24 (rule 24d); it only reports bugs on #888.
+Three Claude lanes (`docs/lanes.json`, `docs/process/collaboration.md`, claims on issue #422). Claude 2 and Claude 3 were out
+from 2026-11-27 and the coordinator took over both lanes (`CLAUDE.md` rule 2); Claude 2 came back on 2026-11-29, Claude 3 is
+still out. Grok writes no code since 2026-11-24 (rule 24d); it only reports bugs on #888. The current snapshot is
+`docs/status/work_board.md`.
 
 | Session | Lane |
 |---|---|
 | Coordinator (`claude/*`) | Unfinished features, our own replacements for third-party code, the Xbox UWP port, our own build tool and compilers, reviews, CI and releases |
 | Claude 2 (`claude2/*`) | Bug fixes, physics, duplicate code, the `editor/main.cpp` split |
-| Claude 3 (`claude3/*`) | Build window and export, streaming and LOD, Steam/Epic Store Kit, C# and Lua scripting (neither language is on main yet) |
+| Claude 3 (`claude3/*`, out; run by the coordinator) | Build window and export, streaming and LOD, Steam/Epic Store Kit, C# and Lua scripting (Lua is on main, `engine/src/Lua/`; hosted C# is not) |
 
 Merged 2026-11-22 to 2026-11-24: one HTTP seam with WinHTTP really on (#1186, #1229); ufbx and `SDL_LoadWAV` deleted (#1187);
 OkayUI-only editor windows and the script editor on CodeEdit (#1192, #1200); SDL2 calls into `okay::platform` (#1198); the
@@ -133,6 +142,10 @@ OkayUI-only editor windows and the script editor on CodeEdit (#1192, #1200); SDL
 bytecode machine with generated bindings (#1217, #1234); easy multiplayer, host migration and rollback (#1232); input review
 fixes (#1225); CI and release speed (#1219, #1222); large-file splits (#1178 to #1210); `okay-build`, `okay-cc` and
 `okay-ms` rounds (#1215, #1216, #1220).
+
+**Okay names** ([docs/engine/okay_names.md](docs/engine/okay_names.md), approved by the owner on 2026-11-29): every major
+system has an Okay family name (OkayRender, OkayGuard, OkayEditor, ...). Stage 1 (docs: the feature map, STATUS.md and the
+doc indexes) is done; stage 2 (the editor and launcher UI strings) is next. Code, files, exes and settings keep their names.
 
 What is still open is in `docs/status/UNFINISHED.md`; the third-party removal plan is `docs/status/own_code_roadmap.md`.
 
@@ -146,7 +159,7 @@ The rest of this section is the 2026-11-13 plan, kept for its history:
 5. [x] Controllers update before animation; spike guard in ModelAnimator (#342).
 6. [x] Online: eased corrections and a clean cut on a snap (#344).
 
-### IK, animation and rigging (Humanoid)
+### IK, animation and rigging (OkayAnimate; Humanoid)
 1. [x] Animator component on the built-in players; procedural animation baked into clips: 1a backend (#340), 1b default graph and baked clips (#346), 1c inspector (#348).
 2. [x] Smooth stance changes: stand, crouch and prone, moving in any direction. 2a core (#364); 2b animation (#371); 2c every controller (#375); 2d imported humanoids (#385).
 3. [x] IK core correctness: LimbIK, ChainIK, FootIK, FullBodyIK (#417, #507, #508).
@@ -156,7 +169,7 @@ The rest of this section is the 2026-11-13 plan, kept for its history:
 7. [x] Animator graph and preview for every character; import a clip into a state (#499, #531). A graph still uses the built-in fallback and stride matching for empty slots.
 8. [ ] One-click humanoid import with the default library on any rig; character script API.
 
-### Inventory (Robustness)
+### Inventory (OkayGameplay; Robustness)
 1. [x] Correctness: no dupes, no item loss, max stack respected (#335).
 2. [x] Grid fixes (#339).
 3. [x] Wiring (#343).
@@ -167,13 +180,13 @@ The rest of this section is the 2026-11-13 plan, kept for its history:
 8. [ ] UI polish.
 9. [ ] Networking: server-authoritative, on the anti-cheat RPC checks.
 
-### Anti-cheat hardening (QA, Release), from the 2026-10-26 audit
+### OkayGuard (anti-cheat) hardening (QA, Release), from the 2026-10-26 audit
 1. [x] Only safe, registered prefabs can be network-spawned (critical) (#351).
 2. [x] Host-key pinning can't be skipped by a plaintext Welcome, Reject or Kicked (#352).
 3. [x] Hit claims need a known weapon and are rate-limited (#353).
 4. [x] The hit origin isn't taken from positions the client can bank (#355).
-5. [x] Bans enforced when a join ticket is issued; no service_role key for game servers (Release). Code on main; the Edge function and SQL are not deployed yet (waits on Iman).
-6. [x] Tickets bound to one server, one client key and one connection. Code on main; the Edge function and SQL are not deployed yet (waits on Iman).
+5. [x] Bans enforced when a join ticket is issued; no service_role key for game servers (Release). Code on main; the Edge function and SQL are not deployed yet (waits on the owner).
+6. [x] Tickets bound to one server, one client key and one connection. Code on main; the Edge function and SQL are not deployed yet (waits on the owner).
 7. [x] Relay hellos need a cookie; caps per destination (Release) (#357). The live relay needs redeploying to get it; launcher voice calls still send old hellos, legacy hellos are now off by default (#733); `--legacy-hello=on` re-allows them.
 8. [x] Budgets and strikes survive a reconnect; rejoin cooldown after a kick.
 9. [x] Join checks: encryption first, rate-limited password and sign-in checks.
@@ -185,11 +198,14 @@ The rest of this section is the 2026-11-13 plan, kept for its history:
 
 Follow-up on `claude/anticheat-1` (status table: `docs/online/anticheat.md`): a ban list file, a local audit log, a packet ceiling for every message type, a bot / macro (input regularity) detector, a cheat simulator (`--server --cheat-sim`) and a typed hostile-field fuzz test.
 
-## Waiting on Iman
+## Waiting on the owner
 
-- **SQL and Edge-function changes in the hardening plan** need Iman's OK before they merge: PR 5 (#350, bans checked in `session-ticket`), PR 6 (#360, tickets bound to one server and client), and PR 14 when it's up.
+- **SQL and Edge-function changes in the hardening plan** need the owner's OK before they merge: PR 5 (#350, bans checked in `session-ticket`), PR 6 (#360, tickets bound to one server and client), and PR 14 when it's up.
 - **Join tickets (anti-cheat 3e).** The `session-ticket` edge function needs a
-  signing key that Iman creates and adds to Supabase.
+  signing key that the owner creates and adds to Supabase.
+- **Address and device bans in the backend (2026-11-29).** Run `docs/sql/anticheat_bans.sql` in the Supabase SQL
+  editor (after `anticheat.sql`), then deploy the `session-ticket` function again (it now sends `hw_parts` and the
+  caller's addresses to `ac_ban_check`). The game server's own bans (`--ban`, `okay_bans.txt`) work without this.
 - **"server_check" report kind.** A one-word addition to `anticheat.sql`.
 - **Nightly clean-up of old anti-cheat records.** Needs the pg_cron extension
   turned on in Supabase. Until then, run `select public.ac_purge_old();` by hand.

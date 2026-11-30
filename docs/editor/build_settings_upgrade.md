@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `editor/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (paths, links and the code names in backticks exist on main; the behaviour text was not re-checked).
 
 Owner request: "Building settings needs improvements. Much more settings."
 

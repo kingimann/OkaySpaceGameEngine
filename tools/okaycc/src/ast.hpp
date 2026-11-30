@@ -94,7 +94,7 @@ struct Expr {
     int litRank = 0;
     int line = 1;
     int col = 1;
-    std::string file;
+    FileName file;
     std::vector<std::unique_ptr<Expr>> kids;
     std::unique_ptr<Type> ty;
     SharedType checked;  // the type the checker gave the node (shared with its result)
@@ -120,6 +120,15 @@ struct Type {
     // A Pointer that is a pointer to a data member of this class (T C::*, [dcl.mptr]). Its value is
     // the member's offset plus one, so a null one is 0 (our own choice; Itanium keeps the offset and -1).
     std::string memberOf;
+    // An integral type that is an enumeration ([dcl.enum] p5: a distinct type with an underlying
+    // type): the enumeration's qualified name, or "" for every other type. Overloads, mangling and
+    // sameType tell two enumerations (and an enumeration and int) apart by it.
+    std::string enumOf;
+    // A Char written `signed char`, and a Long written `long long`: types distinct from plain
+    // `char` and `long` with the same size and values here ([basic.fundamental] p1-p2, p7), so
+    // overloads, specializations and mangling ('a', 'x', 'y') tell them apart.
+    bool signedChar = false;
+    bool longLong = false;
     std::vector<Param> params;
     // Class facts (Itanium C++ ABI layout of a single-inheritance class).
     std::string base;                // tag of the one base class, or empty
@@ -151,7 +160,7 @@ struct Decl {
     std::vector<std::string> vt;  // vtable image: symbol per 8-byte slot ("" = zero)
     int line = 1;
     int col = 1;
-    std::string file;
+    FileName file;
     Decl();
     ~Decl();
 };
@@ -161,7 +170,7 @@ struct Stmt {
         Kind::Empty;
     int line = 1;
     int col = 1;
-    std::string file;
+    FileName file;
     std::vector<std::unique_ptr<Stmt>> stmts;
     std::unique_ptr<Expr> expr;
     std::unique_ptr<Expr> expr2;
@@ -184,6 +193,9 @@ struct LambdaInfo {
     std::string tag;     // the closure class
     int mode = 0;        // capture default: 0 none, 1 [&], 2 [=]
     std::vector<std::pair<std::string, bool>> caps;  // explicit captures: name, by reference
+    // Init-captures [x = e] ([expr.prim.lambda.capture] p6): the hidden variable (also in caps, by
+    // copy; the body's x is renamed to it) and e. The checker declares it where the lambda is.
+    std::vector<std::pair<std::string, std::unique_ptr<Expr>>> inits;
     bool done = false;
 };
 
@@ -193,7 +205,9 @@ struct Tu {
     // references to others (checkLambda).
     std::deque<LambdaInfo> lambdas;
     std::vector<std::string> usingNs;                 // using namespace N; (qualified names)
+    std::set<std::string> explicitInst;  // template class X<A>; ([temp.explicit]): every member made
     std::map<std::string, std::string> usingDecl;     // using N::f;  f -> N::f
+    std::string unitSfx;  // the unit's file name as a symbol part (__okay_init_<unitSfx>)
 };
 
 // withDefaults false: the default arguments of function parameters are left out (a checked
@@ -260,6 +274,7 @@ std::string typeStr(const Type& t);
 std::string mangleNested(const std::string& qualified);
 std::map<std::string, std::unique_ptr<Type>>& canonStructs();
 bool sameType(const Type& a, const Type& b);
+bool sameSignature(const Type& a, const Type& b);  // and the const under pointers and references
 
 // ---- Templates ----
 // A function or class template is kept as a range of tokens. An instance is made by parsing those
@@ -347,9 +362,12 @@ std::map<std::string, std::map<std::string, std::unique_ptr<Expr>>>& memberDefau
 // A value made of literals only (numbers, characters, strings, braced lists and casts of them):
 // one that means the same wherever it is copied to.
 bool plainConstant(const Expr& e);
-// The symbols of the constructors declared explicit ([class.conv.ctor] p1) in the current round:
-// they make no implicit conversion.
-std::set<std::string>& explicitCtors();
+// The symbols of the constructors and conversion functions declared explicit ([class.conv.ctor]
+// p1, [class.conv.fct] p2) in the current round: they make no implicit conversion.
+std::set<std::string>& explicitMembers();
+// The names (Type::enumOf) of the scoped enumerations, enum class E ([dcl.enum] p2): their values
+// convert to no other type implicitly ([conv.prom] p3 is for unscoped ones only).
+std::set<std::string>& scopedEnums();
 bool& ehActive();
 bool& forceExceptions();
 bool& instDirty();
@@ -380,7 +398,7 @@ int memberOffset(const std::string& tag, const std::string& field);
 int typeSize(const Type& t);
 
 // parser.cpp
-Tu frontEnd(const std::vector<Token>& toks, Diagnostics& diags);
+Tu frontEnd(std::vector<Token> toks, Diagnostics& diags);
 
 }  // namespace compiler
 }  // namespace okaycc

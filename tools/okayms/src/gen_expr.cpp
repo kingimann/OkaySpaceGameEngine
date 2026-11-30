@@ -178,6 +178,13 @@ bool Gen::gen_expr(const Node& node) {
                 load_slot(local->offset, true);
                 Type referred = local->type;
                 referred.is_ref = false;
+                if (referred.is_array()) {
+                    // A reference to an array used as a value (`int* p = a;` for `int (&a)[5]`, [conv.array] 1): the
+                    // array's address, which the slot holds (Round 39; before, the first element was read and taken as
+                    // the address: silent wrong code).
+                    last_type = array_decay(referred);
+                    return true;
+                }
                 const int size = std::max(1, size_of(referred));
                 last_type = referred;
                 if (load_float_from_rax(referred)) return true;
@@ -200,8 +207,7 @@ bool Gen::gen_expr(const Node& node) {
             if (local->is_static) {
                 if (local->type.is_array()) {  // a static array used as a value is the address of its first element
                     if (!gen_addr(node)) return false;
-                    last_type = element_type(local->type);
-                    last_type.pointers += 1;
+                    last_type = array_decay(local->type);
                     return true;
                 }
                 const int size = size_of(local->type);
@@ -240,8 +246,7 @@ bool Gen::gen_expr(const Node& node) {
             }
             if (local->type.is_array()) {
                 if (!gen_addr(node)) return false;
-                last_type = element_type(local->type);
-                last_type.pointers += 1;
+                last_type = array_decay(local->type);
                 return true;
             }
             load_typed(local->offset, local->type);
@@ -252,8 +257,7 @@ bool Gen::gen_expr(const Node& node) {
         if (Global* global = find_global(node.text)) {
             if (global->type.is_array()) {
                 if (!gen_addr(node)) return false;
-                last_type = element_type(global->type);
-                last_type.pointers += 1;
+                last_type = array_decay(global->type);
                 return true;
             }
             if (global->tls) {
@@ -297,10 +301,14 @@ bool Gen::gen_expr(const Node& node) {
             return true;
         }
         if (FuncDecl* fn = find_func(node.text)) {
+            // lea rax, [rip+f]; an imported function's address is the value in its import slot ("dllimport, dllexport":
+            // the address of a dllimport function is read through __imp_f; Round 41, before "missing symbol f"):
+            // mov rax, [rip+__imp_f].
+            const std::string sym = fn->symbol.empty() ? fn->name : fn->symbol;
             b(0x48);
-            b(0x8D);
+            b(fn->imported ? 0x8B : 0x8D);
             b(0x05);
-            relocs.push_back({0, static_cast<uint32_t>(text.size()), fn->symbol.empty() ? fn->name : fn->symbol, kRelAmd64Rel32});
+            relocs.push_back({0, static_cast<uint32_t>(text.size()), fn->imported ? "__imp_" + sym : sym, kRelAmd64Rel32});
             u32(0);
             last_type = Type{};
             last_type.pointers = 1;
@@ -314,8 +322,7 @@ bool Gen::gen_expr(const Node& node) {
         if (!gen_addr(node)) return false;
         if (last_type.is_array()) {
             // An array member (or a row of a 2-D array) used as a value is the address of its first element.
-            last_type = element_type(last_type);
-            last_type.pointers += 1;
+            last_type = array_decay(last_type);
             return true;
         }
         const int size = std::max(1, size_of(last_type));
@@ -483,9 +490,17 @@ bool Gen::gen_expr(const Node& node) {
                 if (!error.empty()) return false;
             }
             if (w64) b(0x48);
-            b(0x83);
-            b(node.op == TPlusPlus ? 0xC0 : 0xE8);
-            b(static_cast<uint8_t>(step));
+            if (step >= -128 && step <= 127) {
+                b(0x83);  // add/sub eax or rax, imm8 (sign-extended)
+                b(node.op == TPlusPlus ? 0xC0 : 0xE8);
+                b(static_cast<uint8_t>(step));
+            } else {
+                // add/sub eax or rax, imm32. Round 41: a pointer to a class of 128 bytes or more stepped by the low byte
+                // of its size as a signed imm8 (224 became -32; a range-for over std::vector<BodyData>, 352 bytes, in
+                // engine/src/Physics/Core/World.cpp stepped 96 bytes and ran past the end).
+                b(node.op == TPlusPlus ? 0x05 : 0x2D);
+                u32(static_cast<uint32_t>(step));
+            }
             b(0x48);
             b(0x8B);
             b(0x8D);
@@ -508,8 +523,7 @@ bool Gen::gen_expr(const Node& node) {
             last_type.base = pointed.base;
             last_type.struct_id = pointed.struct_id;
             if (pointed.is_array()) {
-                last_type = element_type(pointed);
-                last_type.pointers += 1;
+                last_type = array_decay(pointed);
             }
             return true;
         }
@@ -561,6 +575,11 @@ bool Gen::gen_expr(const Node& node) {
         }
         if (node.op == TStar) {
             const Type elem = element_type(last_type);
+            if (elem.is_array()) {
+                // *p of a pointer to an array (Round 39): the array, used as a value, is the address of its first element.
+                last_type = array_decay(elem);
+                return true;
+            }
             last_type = elem;
             if (load_float_from_rax(elem)) return true;
             load_from_rax(std::max(1, size_of(elem)), elem.is_unsigned);
@@ -573,7 +592,23 @@ bool Gen::gen_expr(const Node& node) {
     if (node.kind == Node::Assign) {
         if (node.kids.size() == 2 && node.kids[1].kind == Node::Block && node.kids[1].text == "init" &&
             node.kids[0].kind == Node::Name) {
-            if (Local* local = find_local(node.kids[0])) return store_init(local->type, local->offset, node.kids[1]);
+            if (Local* local = find_local(node.kids[0])) {
+                const Type& t = local->type;
+                if (t.array_len < 0 && !(t.base == 3 && t.pointers == 0) && !t.is_ref && node.kids[1].kids.size() <= 1) {
+                    // `int k{7};` and `int v{};` ([dcl.init.list] 3.10, 3.11): a plain assignment of the value (or of 0),
+                    // so a local kept in a register gets it there (Round 41: /O1 stored it to the stack slot only).
+                    Node plain = node;
+                    if (node.kids[1].kids.empty()) {
+                        plain.kids[1] = Node{};
+                        plain.kids[1].kind = Node::IntLit;
+                        plain.kids[1].type.base = 1;
+                    } else {
+                        plain.kids[1] = node.kids[1].kids[0];
+                    }
+                    return gen_expr(plain);
+                }
+                return store_init(local->type, local->offset, node.kids[1]);
+            }
             error = "initializer is not a local";
             return false;
         }
@@ -599,6 +634,10 @@ bool Gen::gen_expr(const Node& node) {
                 if (local->reg != 0 && !is_bool_type(local->type)) {
                     if (!gen_expr(node.kids[1])) return false;
                     convert(last_type, local->type);
+                    // `unsigned char c = p[i];` kept in a register: the value is cut to the local's width, as a store to
+                    // its slot does (Round 34; before, 0xFF read as -1 stayed -1 at /O1 and /O2: silent wrong sums).
+                    const int width = slot_width(*local);
+                    if (width < 4) extend_reg(0, width, local->type.is_unsigned);
                     mov_reg_eax(local->reg);
                     return true;
                 }
@@ -739,7 +778,11 @@ bool Gen::gen_expr(const Node& node) {
             const int mark_depth = temp_depth;
             if (!gen_addr(node.kids[0])) return false;
             const Type target = last_type;
-            if (target.base == 3 && target.pointers == 0 && !target.is_array() && !fits_register(target)) {
+            // An array member copied whole (the implicit copy constructor's `this->f = o.f` for `bool f[3]`; Round 33):
+            // its bytes, as for a big struct. Before, nothing useful was stored (silent wrong copies).
+            const bool array_copy = target.is_array() && target.pointers == 0 && !target.is_ref && node.number == 1 &&
+                                    node.kids[1].kind != Node::Call;
+            if (array_copy || (target.base == 3 && target.pointers == 0 && !target.is_array() && !fits_register(target))) {
                 const int dest = spill_addr();
                 if (!error.empty()) return false;
                 if (node.kids[1].kind == Node::Call) {
@@ -900,7 +943,7 @@ bool Gen::gen_expr(const Node& node) {
                 error = "va_start parameter was not found";
                 return false;
             }
-            const int slot = index + (current->sret ? 1 : 0);
+            const int slot = current->slot_of(index);
             const int home = 16 + (slot + 1) * 8;
             if (!gen_addr(node.kids[0])) return false;
             b(0x48);
@@ -957,7 +1000,17 @@ bool Gen::gen_expr(const Node& node) {
         }
         Local* fp_local = node.text.empty() ? nullptr : find_local(node);
         if (fp_local != nullptr && fp_local->type.func_id < 0) fp_local = nullptr;
-        const bool indirect = node.text.empty() || fp_local != nullptr;
+        // A global (or namespace-scope) variable that holds a function pointer, called by its name ([expr.call] 1;
+        // Round 33, BehaviorTreeRunner.cpp's `g_pauseHook(*this, nodeId)`): its value is the target. Before, "unknown
+        // function".
+        Global* fp_global = nullptr;
+        if (fp_local == nullptr && !node.text.empty() && find_func(node.text) == nullptr) {
+            fp_global = find_global(node.text);
+            if (fp_global != nullptr && !(fp_global->type.func_id >= 0 && fp_global->type.pointers == 1 &&
+                                          !fp_global->type.is_array()))
+                fp_global = nullptr;
+        }
+        const bool indirect = node.text.empty() || fp_local != nullptr || fp_global != nullptr;
         FuncDecl* fn = nullptr;
         FuncType sig;
         int callee_slot = 0;
@@ -981,6 +1034,18 @@ bool Gen::gen_expr(const Node& node) {
             sig = (*func_types)[static_cast<size_t>(fp_local->type.func_id)];
             callee_slot = spill();
             if (!error.empty()) return false;
+        } else if (fp_global != nullptr) {
+            Node name;
+            name.kind = Node::Name;
+            name.text = node.text;
+            if (!gen_expr(name)) return false;
+            if (func_types == nullptr || static_cast<size_t>(fp_global->type.func_id) >= func_types->size()) {
+                error = "call target is not a function";
+                return false;
+            }
+            sig = (*func_types)[static_cast<size_t>(fp_global->type.func_id)];
+            callee_slot = spill();
+            if (!error.empty()) return false;
         } else if (indirect) {
             if (node.kids.empty() || !gen_expr(node.kids[0])) return false;
             if (last_type.func_id < 0 || func_types == nullptr ||
@@ -1001,6 +1066,7 @@ bool Gen::gen_expr(const Node& node) {
             sig.ret = fn->ret;
             sig.params = fn->params;
             sig.vararg = fn->vararg;
+            sig.member = fn->member;
         }
         // A reference parameter of a pointer's signature is passed as its address (the parser took it), and a reference
         // result comes back as one.
@@ -1024,9 +1090,16 @@ bool Gen::gen_expr(const Node& node) {
             error = "too few arguments to " + node.text;
             return false;
         }
-        const bool sret = sig.ret.base == 3 && sig.ret.pointers == 0 && !fits_register(sig.ret);
+        // Microsoft's rule for a class result (class_result, Round 41): a member function takes the hidden pointer after
+        // `this`, also for a class that fits a register; that one is read back from a temporary slot after the call.
+        const ClassResult result = class_result(sig.ret, sig.member, fits_register(sig.ret));
+        const bool sret = result.mem;
         int hidden = 0;
         bool hidden_ptr = false;
+        if (result.small) {
+            hidden = spill();
+            if (!error.empty()) return false;
+        }
         if (sret) {
             if (sret_dest_set) {
                 hidden = sret_dest_off;
@@ -1037,7 +1110,7 @@ bool Gen::gen_expr(const Node& node) {
                 hidden = current->sret_off;
                 hidden_ptr = true;
             } else {
-                error = "large struct return has no destination";
+                error = "large struct return has no destination: a call of " + node.text;
                 return false;
             }
         }
@@ -1073,9 +1146,24 @@ bool Gen::gen_expr(const Node& node) {
             saved.push_back(spill());
             if (!error.empty()) return false;
         }
-        const int reg_base = sret ? 1 : 0;
+        // Every argument is evaluated: the by-value objects the caller made are handed over to the callee, whose own
+        // record destroys them from here on (Node::handoff; Round 37). mov qword [rbp+record+8], 5.
+        for (size_t arg_i = 0; arg_i < nargs; ++arg_i) {
+            const Node& a = node.kids[arg0 + arg_i];
+            if (a.handoff.empty()) continue;
+            Local* rec = find_local(a.handoff);
+            if (rec == nullptr) {
+                error = "the exception record of an argument was not found";
+                return false;
+            }
+            b(0x48);
+            b(0xC7);
+            b(0x85);
+            disp(rec->offset + 8);
+            u32(5);
+        }
         for (int i = static_cast<int>(saved.size()) - 1; i >= 0; --i) {
-            const int reg = i + reg_base;
+            const int reg = arg_slot(i, result.hidden(), sig.member);
             if (reg < 4) continue;
             b(0x48);
             b(0x8B);
@@ -1148,14 +1236,15 @@ bool Gen::gen_expr(const Node& node) {
         }
         reload_reg(6);
         reload_reg(7);
-        if (sret) {
+        if (result.hidden()) {
+            // lea (or mov, for the function's own hidden pointer) rcx or rdx, [rbp+hidden].
             b(0x48);
             b(hidden_ptr ? 0x8B : 0x8D);
-            b(0x8D);
+            b(hidden_slot(sig.member) == 0 ? 0x8D : 0x95);
             disp(hidden);
         }
         for (int i = 0; i < static_cast<int>(saved.size()); ++i) {
-            const int reg = i + reg_base;
+            const int reg = arg_slot(i, result.hidden(), sig.member);
             const Type& at = saved_types[static_cast<size_t>(i)];
             const bool fp = at.pointers == 0 && (at.base == 5 || at.base == 6);
             if (fp && reg >= 0 && reg < 4) {
@@ -1171,7 +1260,7 @@ bool Gen::gen_expr(const Node& node) {
         }
         if (sig.vararg) {
             for (int i = 0; i < static_cast<int>(saved.size()); ++i) {
-                const int reg = i + reg_base;
+                const int reg = arg_slot(i, result.hidden(), sig.member);
                 const Type& at = saved_types[static_cast<size_t>(i)];
                 if (at.pointers != 0 || (at.base != 5 && at.base != 6) || reg < 0 || reg >= 4) continue;
                 b(0x66);
@@ -1233,6 +1322,19 @@ bool Gen::gen_expr(const Node& node) {
             b(hidden_ptr ? 0x8B : 0x8D);
             b(0x85);
             disp(hidden);
+        } else if (result.small) {
+            // The small class's bytes from the slot the callee filled: movzx eax, byte/word; mov eax; mov rax.
+            const int bytes = size_of(sig.ret);
+            if (bytes == 8) b(0x48);
+            if (bytes <= 2) {
+                b(0x0F);
+                b(bytes == 1 ? 0xB6 : 0xB7);
+            } else {
+                b(0x8B);
+            }
+            b(0x85);
+            disp(hidden);
+            promote(&last_type);
         } else {
             promote(&last_type);
         }
@@ -1282,8 +1384,7 @@ bool Gen::gen_expr(const Node& node) {
             --temp_depth;
             last_type = left_type;
             if (last_type.is_array()) {
-                last_type = element_type(last_type);
-                last_type.pointers += 1;
+                last_type = array_decay(last_type);
                 last_type.array_len = -1;
             }
             return true;
@@ -1310,8 +1411,7 @@ bool Gen::gen_expr(const Node& node) {
             --temp_depth;
             last_type = left_type;
             if (last_type.is_array()) {
-                last_type = element_type(last_type);
-                last_type.pointers += 1;
+                last_type = array_decay(last_type);
                 last_type.array_len = -1;
             }
             return true;

@@ -1,3 +1,4 @@
+#include "OkayUI_ContextState.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -22,26 +23,109 @@ int ListOpenPopups(PopupSlotInfo* out, int cap) {
         if (!p.used || !p.open || n >= cap) continue;
         PopupSlotInfo& o = out[n++];
         o.id = (unsigned)p.id; o.pos = Vec2{p.x, p.y}; o.modal = p.modal;
+        std::snprintf(o.name, sizeof o.name, "%s", p.name); o.openedFrame = p.opened; o.drawnFrame = p.drawn;
         o.size = Vec2{p.w > 0.0f ? p.w : 200.0f, *floatState(p.id ^ 0x9090, rowH() * 3.0f) + 12.0f};
     }
     return n;
 }
+bool ClosePopup(const char* name) {
+    if (!name) return false;
+    PopupSlot* p = popupSlot(hashLabel(name), false);
+    if (!p || !p->open) return false;
+    p->open = false;
+    return true;
+}
+bool ClosePopupById(unsigned id) {
+    PopupSlot* p = popupSlot((int)id, false);
+    if (!p || !p->open) return false;
+    p->open = false;
+    return true;
+}
+int CurrentPopupDepth() { return g_popupTop; }
 WindowRef* GetTopMostPopupModal() {
     static WindowRef ref;
     for (const PopupSlot& p : g_popups) if (p.used && p.open && p.modal) { ref = WindowRef(); ref.ID = (unsigned)p.id; ref.Pos = Vec2{p.x, p.y}; ref.Size = Vec2{p.w, 0.0f}; ref.Active = ref.WasActive = true; ref.RootWindow = &ref; return &ref; }
     return nullptr;
 }
+namespace { bool g_barReserved = false; LayoutState g_barSavedLay; }   // a Window_MenuBar row in use: the layout to give back at EndMenuBar
+void ui_core::menuBarReset() { g_barReserved = false; }
+
+// The menu bars' buttons, as drawn this frame and last frame, so a bar behaves as one control (standard menu-bar behaviour): while one
+// of its menus is open, moving the pointer onto another of its buttons switches to that menu without a click; Left / Right in an open menu
+// (with no sub-menu taking the key) go to the neighbouring menu; a tap of Alt alone opens the first menu of the first bar, keyboard-ready.
+namespace {
+struct BarBtn { unsigned bar; int id; float x, y, w, h; bool open; };
+constexpr int kBarBtnMax = 48;
+struct BarMem { BarBtn b[kBarBtnMax]; int n = 0; };
+BarMem g_barPrev, g_barNow;
+unsigned long long g_barFrame = ~0ull;
+unsigned g_curBar = 0;                 // the bar being drawn (from its place on screen)
+bool g_altAlone = false;               // Alt went down and nothing else happened since
+int g_barOpenReq = 0;                  // a menu to open when its button is drawn (Alt, Left / Right)
+int g_barKbOpen = 0;                   // that menu was opened from the keyboard: highlight its first row
+unsigned long long g_barKeyFrame = ~0ull;   // the frame Left / Right last switched menus (one switch per key press)
+void barFrame() {
+    if (g_barFrame == g_frameCount) return;
+    g_barFrame = g_frameCount;
+    g_barPrev = g_barNow; g_barNow.n = 0;
+}
+const BarBtn* barPrevOpen(unsigned bar) {
+    for (int i = 0; i < g_barPrev.n; ++i) if (g_barPrev.b[i].bar == bar && g_barPrev.b[i].open) return &g_barPrev.b[i];
+    return nullptr;
+}
+// The neighbour of menu `id` on its bar (last frame's order), `dir` -1 or +1, wrapping round.
+int barNeighbour(unsigned bar, int id, int dir) {
+    int idx[kBarBtnMax]; int n = 0, at = -1;
+    for (int i = 0; i < g_barPrev.n; ++i) if (g_barPrev.b[i].bar == bar) { if (g_barPrev.b[i].id == id) at = n; idx[n++] = i; }
+    if (at < 0 || n < 2) return 0;
+    return g_barPrev.b[idx[(at + dir + n) % n]].id;
+}
+}
 bool BeginMenuBar() {
     if (!g_lay.active) return false;
     const float h = rowH();
-    float x, y; place(fullW(), h, x, y);
-    if (!g_look || colorIsSet(Col_MenuBarBg)) quad(x, y, fullW(), h, pick(Col_MenuBarBg, g_theme.bgDown));
-    if (g_look) quad(x, y + h - 1.0f, fullW(), 1.0f, g_theme.border);
+    float x, y, bw = fullW();
+    if (g_we.open && g_we.menuBarH > 0.0f && g_childTop == 0 && g_popupTop == 0 && !g_barReserved) {
+        // the window kept a row for its menu bar: draw it there, wherever the window's cursor is, and lay the bar's items out on it
+        g_barSavedLay = g_lay; g_barReserved = true;
+        x = g_we.x; y = g_we.y + g_we.titleH; bw = g_we.w;
+        g_lay.cx = x; g_lay.cy = y; g_lay.pendingSameLine = false; g_lay.hasLineTop = false;
+        g_lay.prevX = x; g_lay.prevY = y; g_lay.prevW = 0.0f; g_lay.prevH = h;
+        g_lay.ox = x; g_lay.bottom = y + h;
+    } else {
+        place(bw, h, x, y);
+    }
+    barFrame();
+    {   // the bar's id from where it is drawn; a far-away place (a hidden window lays out at 1e30) is clamped first, because
+        // turning a float larger than any int into an int is undefined (UBSan: "1e+30 is outside the range of ... 'int'")
+        const auto cell = [](float v) { return (unsigned)(int)std::floor(std::fmax(-1.0e9f, std::fmin(1.0e9f, v))); };
+        g_curBar = (cell(x) * 73856093u) ^ (cell(y) * 19349663u) ^ 0x6ba5u;
+    }
+    {   // Alt tapped alone: open the first menu of the first bar (Windows' menu key); Alt again or Escape closes it
+        bool other = g_pressed || g_rPressed || g_mPressed || g_in.wheel != 0.0f || g_in.mouseDown || g_in.ctrl || g_in.shift
+                  || g_in.enter || g_in.escape || g_in.up || g_in.down || g_in.left || g_in.right || g_in.backspace || g_in.del || (g_in.text && *g_in.text);
+        for (int k = 1; k < KeyId_COUNT && !other; ++k) if (k != KeyId_Alt && k != KeyId_RightAlt && k != KeyId_ModAlt && IsKeyDown((KeyId)k)) other = true;   // any other key held with it: a chord
+        if (IsKeyPressed(KeyId_Alt, false) || IsKeyPressed(KeyId_RightAlt, false)) g_altAlone = !other;
+        else if (other) g_altAlone = false;
+        if (g_altAlone && !IsKeyDown(KeyId_Alt) && !IsKeyDown(KeyId_RightAlt) && (IsKeyReleased(KeyId_Alt) || IsKeyReleased(KeyId_RightAlt))) {
+            g_altAlone = false;
+            const bool firstBar = g_barNow.n == 0;
+            if (firstBar && g_popupTop == 0) {
+                if (const BarBtn* o = barPrevOpen(g_curBar)) *openState(o->id, false) = false;   // a bar menu is open: Alt closes it
+                else for (int i = 0; i < g_barPrev.n; ++i) if (g_barPrev.b[i].bar == g_curBar) { g_barOpenReq = g_barKbOpen = g_barPrev.b[i].id; break; }
+            }
+        }
+    }
+    if (colorIsSet(Col_MenuBarBg)) quad(x, y, bw, h, pick(Col_MenuBarBg, g_theme.track));
+    quad(x, y + h - 1.0f, bw, 1.0f, g_theme.border);   // a hairline under the bar
     g_inMenuBar = true; g_barX = x; g_barY = y; g_barH = h;
     return true;
 }
 
-void EndMenuBar() { g_inMenuBar = false; }
+void EndMenuBar() {
+    g_inMenuBar = false;
+    if (g_barReserved) { g_barReserved = false; g_lay = g_barSavedLay; }
+}
 
 
 namespace {
@@ -50,7 +134,17 @@ float menuRowH() { return g_curMenu.rowH > 0.0f ? g_curMenu.rowH : rowH(); }
 // The open list starts at `y` (level with its row, or under its bar button). Moved up when last frame's height would run past the
 // display's bottom (Input::displayH), as Dear ImGui keeps a menu inside its viewport; taller than the display, it starts at the top
 // and scrolls. Sets itemStartY (the visible top), virtTop and itemY (row 0, scroll included).
-void menuListBegin(int id, float y) {
+void menuBodyBegin();
+void menuListBegin(int id, float y, bool nested) {
+    // As wide as last frame's widest row or widget (Dear ImGui fits a menu to its content); kept inside the display.
+    float* wide = floatState(id ^ 0x6d1c0d, 0.0f);
+    g_curMenu.widthSlot = wide; g_curMenu.wantW = 0.0f;
+    if (*wide > g_curMenu.w) {
+        g_curMenu.w = *wide;
+        if (nested && g_curMenu.leftward) g_curMenu.x = std::max(0.0f, g_curMenu.anchorR - g_curMenu.w);   // a list on the left keeps its right edge
+        else if (g_dispW > 0.0f && g_curMenu.x + g_curMenu.w > g_dispW)
+            g_curMenu.x = nested ? std::max(0.0f, g_curMenu.bx - g_curMenu.w) : std::max(0.0f, g_dispW - g_curMenu.w);
+    }
     float* full = floatState(id ^ 0x6d1a0b, 0.0f);
     float* scroll = floatState(id ^ 0x6d1b0c, 0.0f);
     g_curMenu.heightSlot = full; g_curMenu.scrollSlot = scroll;
@@ -70,6 +164,87 @@ void menuListBegin(int id, float y) {
         }
     } else *scroll = 0.0f;
     g_curMenu.itemStartY = top; g_curMenu.virtTop = top - off; g_curMenu.itemY = top - off;
+    // The list's popover box, from last frame's height (the first frame of a new list has none: its rows paint their own
+    // background, as before).
+    g_curMenu.boxed = *full > 0.0f;
+    if (g_curMenu.boxed) {
+        const bool wasOverlay = g_toOverlay;
+        g_toOverlay = true;
+        const float bh = g_curMenu.clipY1 > g_curMenu.clipY0 ? g_curMenu.clipY1 - g_curMenu.clipY0 : *full;
+        popoverBox(g_curMenu.x, top - 4.0f, g_curMenu.w, bh + 8.0f, pick(Col_PopupBg, g_theme.overlay));
+        g_toOverlay = wasOverlay;
+    }
+    menuBodyBegin();
+}
+// The open list's body: a popup-window layout at the list (Dear ImGui's menus are popup windows), so any widget drawn between BeginMenu and
+// EndMenu is laid out in the list, below the rows before it, drawn on top, unclipped by the window under it, and takes the pointer by the
+// popup rules. Its rows keep their own cursor (itemY); menuRowSync keeps the two in step.
+void menuBodyBegin() {
+    g_curMenu.body = false;
+    if (g_popupTop >= kPopupStackMax) return;
+    PopupCtx& c = g_popupStack[g_popupTop++];
+    c = PopupCtx{};
+    c.lay = g_lay; c.id = g_curMenu.menuId; c.x = g_curMenu.x; c.y = g_curMenu.itemStartY; c.w = g_curMenu.w;
+    c.hSlot = g_curMenu.heightSlot; c.wSlot = g_curMenu.widthSlot; c.padX = g_curMenu.textInset; c.padY = 0.0f; c.exact = false;
+    c.menu = true; c.wasOverlay = g_toOverlay; c.childTop = g_childTop;
+    c.clipBase = g_clipBase; g_clipBase = g_clipTop; overlayClipOff();
+    g_toOverlay = true;
+    g_curMenu.body = true;
+    const float ox = g_curMenu.x + g_curMenu.textInset;
+    g_lay.active = true;
+    g_lay.ox = ox; g_lay.oy = g_curMenu.itemY;
+    g_lay.winX = g_curMenu.x; g_lay.winY = g_curMenu.itemStartY; g_lay.winW = g_curMenu.w;
+    g_lay.winH = g_curMenu.heightSlot ? *g_curMenu.heightSlot : 0.0f; g_lay.baseX = g_curMenu.x; g_lay.baseY = g_curMenu.itemStartY;
+    g_lay.cx = ox; g_lay.cy = g_curMenu.itemY;
+    g_lay.contentW = g_curMenu.w - 2.0f * g_curMenu.textInset;
+    g_lay.indent = 0.0f; g_lay.seed = g_curMenu.menuId;
+    g_lay.pendingSameLine = false; g_lay.hasLineTop = false;
+    // GetItemRect right after BeginMenu is the menu's row (or bar button), as in Dear ImGui
+    g_lay.prevX = g_curMenu.bx; g_lay.prevY = g_curMenu.by; g_lay.prevW = g_curMenu.bw; g_lay.prevH = g_curMenu.bh;
+    g_lay.maxRight = g_curMenu.x;
+    if (g_dispH > 0.0f) g_lay.bottom = g_dispH;   // a menu reaches down to the display's bottom at most
+}
+// The body ends (EndMenu): the list's height and width for next frame take in the widgets, the layout of what the menu was opened from
+// comes back.
+void menuBodyEnd() {
+    if (!g_curMenu.body || g_popupTop <= 0 || !g_popupStack[g_popupTop - 1].menu) return;
+    g_curMenu.itemY = std::max(g_curMenu.itemY, g_lay.cy - g_lay.spacingY * 0.5f);   // widgets after the last row
+    const float wide = std::max(g_curMenu.wantW, g_lay.maxRight > g_curMenu.x ? g_lay.maxRight - g_curMenu.x + g_curMenu.textInset : 0.0f);
+    if (g_curMenu.widthSlot) *g_curMenu.widthSlot = wide;
+    PopupCtx& c = g_popupStack[--g_popupTop];
+    while (g_clipTop > g_clipBase) PopClipRect();   // a child left open inside the list
+    g_clipBase = c.clipBase;
+    g_toOverlay = c.wasOverlay;
+    if (g_popupTop > 0) overlayClipToStack(); else overlayClipOff();
+    g_lay = c.lay;
+    g_curMenu.body = false;
+}
+// A row of the list (MenuItem, a sub-menu's row, a menu separator) is about to take the row cursor: it goes under any widget drawn since
+// the last row. `after` (once the row is placed): the widgets that follow go under it.
+void menuRowSync(bool after) {
+    if (!g_curMenu.body) return;
+    if (!after) { g_curMenu.itemY = std::max(g_curMenu.itemY, g_lay.cy - g_lay.spacingY * 0.5f); return; }
+    g_lay.cy = g_curMenu.itemY; g_lay.cx = g_lay.ox; g_lay.pendingSameLine = false; g_lay.hasLineTop = false;
+}
+// The width a row of the list needs: its label, a gap and its shortcut, the arrow of a sub-menu, the insets.
+void menuRowWant(const char* label, const char* shortcut, bool arrow) {
+    float w = g_curMenu.textInset * 2.0f + (label ? visW(label) : 0.0f);
+    if (shortcut && shortcut[0]) w += labelW(shortcut) + 24.0f;
+    if (arrow) w += 20.0f;
+    if (w > g_curMenu.wantW) g_curMenu.wantW = w;
+}
+// Close every menu of the open chain (and the popup a chain opened from a popup's row started from), as picking an item does.
+void closeMenuChain() {
+    *openState(g_curMenu.menuId, false) = false;
+    for (int i = 0; i < g_menuDepth; ++i) *openState(g_menuStack[i].menuId, false) = false;
+    for (int i = 0; i < g_menuDepth; ++i)
+        if (g_menuStack[i].popupId != 0) { if (PopupSlot* ps = popupSlot(g_menuStack[i].popupId, false)) ps->open = false; }
+}
+// A row of the open list: a soft rounded highlight inset from the box's edges (or, in an unboxed first frame, the row's own
+// background with the highlight on it).
+void menuRowBg(float x, float y, float w, float h, bool lit) {
+    if (!g_curMenu.boxed) quad(x, y, w, h, pick(Col_PopupBg, g_theme.overlay));
+    if (lit) rrect(x + 4.0f, y + 1.0f, w - 8.0f, h - 2.0f, g_theme.radiusSmall, pick(Col_HeaderHovered, g_theme.bgHover));
 }
 // Is a row at (y, h) of the open list inside its visible band? (always, unless the list scrolls)
 bool menuRowShown(float y, float h) {
@@ -110,6 +285,22 @@ void menuKeysBegin(int menuId, bool nestedMenu) {
 }
 
 namespace { bool popupRow(const char* label, const char* shortcut, bool selected, bool enabled, bool lit, bool arrow, float& x, float& y, float& w, float& h); }
+namespace {
+// Where a sub-menu's list goes (its width in g_curMenu.w; the chain so far in chainX0/chainX1, which include the row's own list): beside
+// the whole chain, first on the side the chain is going, then on the other; with no room on either side, against its row as before.
+void placeSubList(float rowX, float rowW) {
+    CurMenu& m = g_curMenu;
+    const float W = m.w;
+    const float rx = std::max(rowX + rowW, m.chainX1), lx = std::min(rowX, m.chainX0) - W;
+    const bool rightFits = !(g_dispW > 0.0f && rx + W > g_dispW), leftFits = lx >= 0.0f;
+    if (m.leftward ? leftFits : !rightFits && leftFits) { m.leftward = true; m.x = lx; }
+    else if (rightFits) { m.leftward = false; m.x = rx; }
+    else { m.leftward = true; m.x = std::max(0.0f, rowX - W); }   // no room beside the chain: on its row's left, as before
+    m.anchorR = m.x + W;
+}
+// The list is placed (and widened by menuListBegin): the chain now takes its width too.
+void chainAdd() { g_curMenu.chainX0 = std::min(g_curMenu.chainX0, g_curMenu.x); g_curMenu.chainX1 = std::max(g_curMenu.chainX1, g_curMenu.x + g_curMenu.w); }
+}
 bool BeginMenu(const char* label) {
     if (g_lay.active && !g_curMenu.active && !g_inMenuBar && label && g_popupTop > 0 && !g_framedWidgets) {   // a submenu of a plain popup: expands in place, indented
         if (!TreeNode(label)) return false;
@@ -132,13 +323,15 @@ bool BeginMenu(const char* label) {
         g_menuStack[g_menuDepth++] = from;
         g_curMenu = CurMenu();
         g_curMenu.active = true; g_curMenu.menuId = id;
-        g_curMenu.x = x + w; g_curMenu.w = g_popupW > 0.0f ? g_popupW : 180.0f;
+        g_curMenu.w = g_popupW > 0.0f ? g_popupW : 180.0f;
+        g_curMenu.chainX0 = x; g_curMenu.chainX1 = x + w;   // the popup (its row is as wide as the popup)
+        placeSubList(x, w);
         g_curMenu.bx = x; g_curMenu.by = y; g_curMenu.bw = w; g_curMenu.bh = h;
         g_curMenu.fromPopup = true;
         g_curMenu.rowH = h;   // the popup's own row height (a text line and the item spacing)
         g_curMenu.textInset = (g_popupPadX >= 0.0f ? g_popupPadX : g_lay.spacingX * 0.5f + 4.0f);
-        if (g_dispW > 0.0f && g_curMenu.x + g_curMenu.w > g_dispW) g_curMenu.x = std::max(0.0f, x - g_curMenu.w);   // no room on the right: the left
-        menuListBegin(id, y);
+        menuListBegin(id, y, true);
+        chainAdd();
         menuKeysBegin(id, true);
         return true;
     }
@@ -146,9 +339,13 @@ bool BeginMenu(const char* label) {
         if (g_menuDepth >= 4) return false;
         const int id = hashLabel(label) ^ g_curMenu.menuId ^ 0x5bu;
         bool* open = openState(id, false);
+        menuRowSync(false);
+        menuRowWant(label, nullptr, true);
         const float h = menuRowH(), s = g_theme.textScale;
         const float x = g_curMenu.x, w = g_curMenu.w, y = g_curMenu.itemY;
         g_curMenu.itemY += h;
+        menuRowSync(true);
+        g_lay.prevX = x; g_lay.prevY = y; g_lay.prevW = w; g_lay.prevH = h; g_lastId = id; g_prevInOverlay = true;
         const bool shown = menuRowShown(y, h);
         const bool ih = shown && hitOverlay(x, y, w, h);
         const int ord = g_curMenu.n++;
@@ -162,23 +359,25 @@ bool BeginMenu(const char* label) {
             const bool wasOverlay = g_toOverlay;   // inside a popup (a context menu's sub-menu) the popup's later rows stay on top too
             g_toOverlay = true;
             const float ty = y + (h - textH()) * 0.5f;
-            quad(x, y, w, h, (ih || *open || ksel) ? pick(Col_HeaderHovered, g_theme.bgHover) : pick(Col_PopupBg, g_theme.panel));
+            menuRowBg(x, y, w, h, ih || *open || ksel);
             drawText(x + g_curMenu.textInset, ty, label, s, g_theme.text);
             if (g_curMenu.fromPopup) {   // Dear ImGui's arrow, as on the popup's own sub-menu rows
-                const float th = textH(), r = th * 0.40f, cx = x + w - g_curMenu.textInset - th * 0.5f, cy = ty + th * 0.5f;
-                tri(cx + 0.750f * r, cy, cx - 0.750f * r, cy + 0.866f * r, cx - 0.750f * r, cy - 0.866f * r, g_theme.text);
-            } else drawText(x + w - labelW(">") - 8.0f, ty, ">", s, pick(Col_TextDisabled, g_theme.textDim));
+                const float th = textH(), cx = x + w - g_curMenu.textInset - th * 0.5f, cy = ty + th * 0.5f;
+                chevronDir(cx, cy, std::min(8.0f, th * 0.5f), 0, pick(Col_TextDisabled, g_theme.textDim));
+            } else chevron(x + w - 16.0f, y + h * 0.5f, 7.0f, false, pick(Col_TextDisabled, g_theme.textDim));
             g_toOverlay = wasOverlay;
         }
         if (!*open) { kbSlot(id)->idx = -1; return false; }
         if (pk) pk->childOpenNext = true;
         g_menuStack[g_menuDepth++] = g_curMenu;
         g_curMenu.menuId = id;
-        g_curMenu.x = x + w; g_curMenu.w = (g_curMenu.fromPopup && g_popupW > 0.0f) ? g_popupW : 180.0f;
-        if (g_dispW > 0.0f && g_curMenu.x + g_curMenu.w > g_dispW) g_curMenu.x = std::max(0.0f, x - g_curMenu.w);
+        g_curMenu.w = (g_curMenu.fromPopup && g_popupW > 0.0f) ? g_popupW : 180.0f;
+        placeSubList(x, w);   // beside every list of the chain
         g_curMenu.bx = x; g_curMenu.by = y; g_curMenu.bw = w; g_curMenu.bh = h;
         g_curMenu.subX = g_curMenu.subY = g_curMenu.subW = g_curMenu.subH = 0.0f;
-        menuListBegin(id, y);
+        g_curMenu.body = false; g_curMenu.widthSlot = nullptr; g_curMenu.wantW = 0.0f;
+        menuListBegin(id, y, true);
+        chainAdd();
         menuKeysBegin(id, true);
         return true;
     }
@@ -189,12 +388,30 @@ bool BeginMenu(const char* label) {
     const float bw = visW(label) + 16.0f;
     const float x = g_barX, y = g_barY;
     g_barX += bw;   // advance the bar cursor for the next menu
+    g_lay.prevX = x; g_lay.prevY = y; g_lay.prevW = bw; g_lay.prevH = h; g_lay.pendingSameLine = false;   // SameLine after a menu continues after it
 
     const bool inside = hit(x, y, bw, h);
     g_lastId = id; if (inside) g_hot = id;
+    barFrame();
+    {   // the bar as one control: hovering another button while a menu of this bar is open switches to it
+        const BarBtn* was = barPrevOpen(g_curBar);
+        if (inside && !*open && was && was->id != id) *open = true;
+        if (*open && !inside) {   // this menu is open and the pointer moved onto another button of the bar: it closes
+            for (int i = 0; i < g_barPrev.n; ++i) {
+                const BarBtn& o = g_barPrev.b[i];
+                if (o.bar == g_curBar && o.id != id && pointIn(g_in.mouseX, g_in.mouseY, o.x, o.y, o.w, o.h) && (g_mouseDX != 0.0f || g_mouseDY != 0.0f)) { *open = false; break; }
+            }
+        }
+        if (g_barOpenReq == id) { g_barOpenReq = 0; *open = true; }
+    }
     if (g_active == id) { if (g_released) { if (inside) *open = !*open; g_active = 0; } }
     else if (inside && g_pressed) g_active = id;
-    if (*open || inside) quad(x, y, bw, h, g_theme.bgHover);
+    if (g_barNow.n < kBarBtnMax) g_barNow.b[g_barNow.n++] = BarBtn{g_curBar, id, x, y, bw, h, *open};
+    {   // a soft rounded chip under the pointer or while its menu is open
+        unsigned char tmp[4];
+        const float over = anim(id, 0, *open || inside);
+        if (over > 0.0f) rrect(x + 2.0f, y + 3.0f, bw - 4.0f, h - 6.0f, g_theme.radiusSmall, withAlpha(g_theme.bgHover, over, tmp));
+    }
     drawText(x + 8.0f, y + (h - textH()) * 0.5f, VisLabel(label).b, s, g_theme.text);
 
     if (*open) {
@@ -202,7 +419,9 @@ bool BeginMenu(const char* label) {
         g_curMenu.active = true; g_curMenu.menuId = id;
         g_curMenu.x = x; g_curMenu.w = 180.0f;
         g_curMenu.bx = x; g_curMenu.by = y; g_curMenu.bw = bw; g_curMenu.bh = h;
-        menuListBegin(id, y + h);
+        if (g_barKbOpen == id) { g_barKbOpen = 0; kbSlot(id)->idx = 0; }   // opened from the keyboard: its first row is highlighted
+        menuListBegin(id, y + h, false);
+        g_curMenu.chainX0 = g_curMenu.x; g_curMenu.chainX1 = g_curMenu.x + g_curMenu.w;   // the bar's list starts the chain
         menuKeysBegin(id, false);
     } else kbSlot(id)->idx = -1;
     return *open;
@@ -219,7 +438,12 @@ bool popupRow(const char* label, const char* shortcut, bool selected, bool enabl
     x = ix - g_lay.spacingX * 0.5f; y = iy - g_lay.spacingY * 0.5f; w += g_lay.spacingX; h = th + g_lay.spacingY;
     const bool ih = enabled && hit(x, y, w, h);
     g_lay.prevX = x; g_lay.prevY = y; g_lay.prevW = w; g_lay.prevH = h;
-    if (ih || lit) quad(x, y, w, h, pick(Col_HeaderHovered, g_theme.bgHover));
+    {   // the row's real need (label, a gap and the shortcut, the tick or arrow): the popup grows to it, so a long row keeps a margin
+        // on the right instead of running into the edge ("Find References in Scene")
+        const float need = labelW(label) + (shortcut && shortcut[0] ? labelW(shortcut) + 24.0f : 0.0f) + (selected || arrow ? th + 4.0f : 0.0f) + g_lay.spacingX * 0.5f;
+        if (ix + need > g_lay.maxRight) g_lay.maxRight = ix + need;
+    }
+    if (ih || lit) rrect(x + 2.0f, y, w - 4.0f, h, std::min(g_theme.radiusSmall, h * 0.3f), pick(Col_HeaderHovered, g_theme.bgHover));   // a rounded highlight inset from the popup's sides
     const unsigned char* col = enabled ? g_theme.text : pick(Col_TextDisabled, g_theme.textDim);
     drawText(ix, iy, label, s, col);
     const float right = ix + w - g_lay.spacingX;
@@ -233,8 +457,8 @@ bool popupRow(const char* label, const char* shortcut, bool selected, bool enabl
         line(cx - a * 0.3f, cy + a * 0.9f, cx + a * 1.3f, cy - a * 0.9f, 2.0f, col);
     }
     if (arrow) {      // a right-pointing triangle a text line tall at the right end, as Dear ImGui's sub-menu rows have
-        const float r = th * 0.40f, cx = right - th * 0.5f, cy = iy + th * 0.5f;
-        tri(cx + 0.750f * r, cy, cx - 0.750f * r, cy + 0.866f * r, cx - 0.750f * r, cy - 0.866f * r, col);
+        const float cx = right - th * 0.5f, cy = iy + th * 0.5f;
+        chevronDir(cx, cy, std::min(8.0f, th * 0.5f), 0, col);
     }
     return ih;
 }
@@ -246,6 +470,8 @@ bool popupMenuItem(const char* label, const char* shortcut, bool selected, bool 
     bool clicked = false;
     if (g_active == iid) { if (g_released) { if (ih) clicked = true; g_active = 0; } }
     else if (ih && g_pressed) g_active = iid;
+    if (enabled && navRow(iid, x, y, w, h, g_theme.radiusSmall, NavKind::Row)) clicked = true;   // the arrows walk the menu; Enter or Space picks
+    if (enabled) navRowRing(iid, x, y, w, h, std::min(g_theme.radiusSmall, h * 0.3f));
     if (clicked) CloseCurrentPopup();
     return clicked;
 }
@@ -263,12 +489,17 @@ bool menuItemImpl(const char* label, const char* shortcut, bool selected, bool e
     // With StyleVar_FramedWidgets: Dear ImGui's menu row (one text line, the highlight reaching half the item spacing past it).
     if (g_lay.active && !g_curMenu.active && g_popupTop > 0 && label) return popupMenuItem(label, shortcut, selected, enabled);
     if (!g_lay.active || !g_curMenu.active || !label) return false;
+    menuRowSync(false);
+    menuRowWant(label, shortcut, selected && g_framedWidgets);   // (a tick at the right end needs the room an arrow does)
     const float h = menuRowH(), s = g_theme.textScale;
     const float x = g_curMenu.x, w = g_curMenu.w, y = g_curMenu.itemY;
     g_curMenu.itemY += h;
+    menuRowSync(true);
     const int iid = hashLabel(label) ^ g_curMenu.menuId;
     const bool shown = menuRowShown(y, h);
     const bool ih = shown && enabled && hitOverlay(x, y, w, h);
+    // the row is the last item: IsItemHovered / GetItemRect after MenuItem ask about it (a tooltip on a menu row), as in Dear ImGui
+    g_lay.prevX = x; g_lay.prevY = y; g_lay.prevW = w; g_lay.prevH = h; g_lastId = iid; g_prevInOverlay = true;
     if (ih) g_hot = iid;
     const int ord = g_curMenu.n++;
     if (enabled && ord < 64) g_curMenu.mask |= 1ull << ord;
@@ -277,27 +508,25 @@ bool menuItemImpl(const char* label, const char* shortcut, bool selected, bool e
     const bool ksel = kb && kb->idx == ord && enabled && !kb->childOpen;
     if (ksel && !shown && kb->keyMoved) menuRowReveal(y, h);
     bool clicked = false;
-    if (ksel && g_curMenu.activate) {   // Enter on the highlighted item
-        clicked = true; *openState(g_curMenu.menuId, false) = false;
-        for (int i = 0; i < g_menuDepth; ++i) *openState(g_menuStack[i].menuId, false) = false;
-    }
+    if (ksel && g_curMenu.activate) clicked = true;   // Enter on the highlighted item
     if (g_active == iid) {
-        if (g_released) { if (ih) { clicked = true; *openState(g_curMenu.menuId, false) = false; for (int i = 0; i < g_menuDepth; ++i) *openState(g_menuStack[i].menuId, false) = false; } g_active = 0; }
+        if (g_released) { if (ih) clicked = true; g_active = 0; }
     } else if (ih && g_pressed) g_active = iid;
-    if (clicked)   // a chain of sub-menus opened from a popup's row: the popup closes as well, as a context menu does
-        for (int i = 0; i < g_menuDepth; ++i)
-            if (g_menuStack[i].popupId != 0) { if (PopupSlot* ps = popupSlot(g_menuStack[i].popupId, false)) ps->open = false; }
+    if (clicked) closeMenuChain();   // the whole chain closes (and a popup it was opened from, as a context menu does)
     if (!shown) return clicked;
     const unsigned char* col = enabled ? g_theme.text : pick(Col_TextDisabled, g_theme.textDim);
     const bool wasOverlay = g_toOverlay;   // a sub-menu of a popup: the popup's rows after it must stay on top
     g_toOverlay = true;
     const float in = g_curMenu.textInset;
-    quad(x, y, w, h, (ih || ksel) ? pick(Col_HeaderHovered, g_theme.bgHover) : pick(Col_PopupBg, g_theme.panel));
-    if (selected) quad(x + 3.0f, y + (h - 6.0f) * 0.5f, 6.0f, 6.0f, col);   // a small filled square marks a checked item
+    menuRowBg(x, y, w, h, ih || ksel);
+    if (selected) {   // a tick marks a checked item: in the left inset, or at the right end in Dear ImGui's look (the inset there is too narrow: it covered the label)
+        const float tk = g_framedWidgets ? std::min(h - 6.0f, textH()) : std::min(h - 6.0f, in + 2.0f);
+        tickMark(g_framedWidgets ? x + w - in - tk : x + (in - tk) * 0.5f + 1.0f, y + (h - tk) * 0.5f, tk, g_theme.accent);
+    }
     drawText(x + in, y + (h - textH()) * 0.5f, VisLabel(label).b, s, col);
-    if (shortcut && shortcut[0]) {   // right-aligned, dim; skipped when it would run into the label
-        const float sw = labelW(shortcut), sx = x + w - sw - in;
-        if (sx > x + in + visW(label) + 12.0f) drawText(sx, y + (h - textH()) * 0.5f, shortcut, s, pick(Col_TextDisabled, g_theme.textDim));
+    if (shortcut && shortcut[0]) {   // right-aligned, faint; skipped when it would run into the label
+        const float sw = labelW(shortcut), sx = x + w - sw - in - (selected && g_framedWidgets ? textH() + 6.0f : 0.0f);
+        if (sx > x + in + visW(label) + 12.0f) drawText(sx, y + (h - textH()) * 0.5f, shortcut, s, pick(Col_TextDisabled, g_theme.textFaint));
     }
     g_toOverlay = wasOverlay;
     return clicked;
@@ -309,18 +538,21 @@ bool MenuItem(const char* label, const char* shortcut, bool selected, bool enabl
 
 void MenuSeparator() {
     if (!g_lay.active || !g_curMenu.active) return;
+    menuRowSync(false);
     const float x = g_curMenu.x, w = g_curMenu.w, y = g_curMenu.itemY, h = 8.0f;
     g_curMenu.itemY += h;
+    menuRowSync(true);
     if (!menuRowShown(y, h)) return;
     const bool wasOverlay = g_toOverlay;
     g_toOverlay = true;
-    quad(x, y, w, h, pick(Col_PopupBg, g_theme.panel));
-    quad(x + 6.0f, y + h * 0.5f, w - 12.0f, 1.0f, pick(Col_Separator, g_theme.border));
+    if (!g_curMenu.boxed) quad(x, y, w, h, pick(Col_PopupBg, g_theme.overlay));
+    quad(x + 8.0f, y + h * 0.5f, w - 16.0f, 1.0f, pick(Col_Separator, g_theme.border));
     g_toOverlay = wasOverlay;
 }
 
 void EndMenu() {
     if (!g_curMenu.active) { if (g_popupSubOpen > 0) { --g_popupSubOpen; TreePop(); } return; }
+    menuBodyEnd();
     const bool nested = g_menuDepth > 0;
     // A press outside both the menu button (or the sub-menu's row) and its item list closes the menu.
     // The list as drawn: from its visible top to its last row, or the band it scrolls in.
@@ -347,6 +579,8 @@ void EndMenu() {
     if (nested) {   // back to the menu this one was opened from; it needs to know where this list is
         const CurMenu child = g_curMenu;
         g_curMenu = g_menuStack[--g_menuDepth];
+        // the sub-menu's row in the list it was opened from is the last item again (not the last row of its own list)
+        g_lay.prevX = child.bx; g_lay.prevY = child.by; g_lay.prevW = child.bw; g_lay.prevH = child.bh; g_prevInOverlay = true;
         if (hasItems) {   // the bounding box of its list and of any list opened from it (a press in either is "inside" for the outer menus)
             float x0 = child.x, y0 = listY0, x1 = child.x + child.w, y1 = listY1;
             if (child.subW > 0.0f) { x0 = std::min(x0, child.subX); y0 = std::min(y0, child.subY); x1 = std::max(x1, child.subX + child.subW); y1 = std::max(y1, child.subY + child.subH); }
@@ -359,7 +593,15 @@ void EndMenu() {
         }
         return;
     }
+    // Left / Right in an open bar menu that no sub-menu took: the neighbouring menu of the bar opens instead (Escape closes, as before)
+    if (g_inMenuBar && g_curMenu.kb && !g_curMenu.kb->childOpen && !g_curMenu.kb->childOpenNext && (g_in.left || g_in.right) && *openState(g_curMenu.menuId, false)
+        && g_barKeyFrame != g_frameCount) {
+        const int nb = barNeighbour(g_curBar, g_curMenu.menuId, g_in.right ? 1 : -1);
+        if (nb != 0) { *openState(g_curMenu.menuId, false) = false; g_barOpenReq = g_barKbOpen = nb; *openState(nb, false) = true; g_barKeyFrame = g_frameCount; }
+    }
     g_curMenu.active = false;
+    // a bar menu ends: its button is the last item again (SameLine in the bar continues after it, not after the list's last row)
+    g_lay.prevX = g_curMenu.bx; g_lay.prevY = g_curMenu.by; g_lay.prevW = g_curMenu.bw; g_lay.prevH = g_curMenu.bh; g_prevInOverlay = !g_inMenuBar && g_popupTop > 0;
 }
 
 static bool selectableImpl(const char* label, bool selected, unsigned flags, Vec2 size, bool* p_sel) {
@@ -368,44 +610,60 @@ static bool selectableImpl(const char* label, bool selected, unsigned flags, Vec
     const int id = hashLabel(label);
     const bool disabled = (flags & Selectable_Disabled) != 0;
     const float s = g_theme.textScale;
-    const float h = (size.y > 0.0f && std::isfinite(size.y)) ? size.y : rowH();
+    // Dear ImGui's Selectable (StyleVar_FramedWidgets): a text line tall unless a height is given, the label at the item, and its highlight
+    // and hit box reach half the item spacing past it on every side, so consecutive rows touch (Selectable_Header keeps its own box).
+    const bool imguiRow = g_framedWidgets && !(flags & Selectable_Header);
+    const float h = (size.y > 0.0f && std::isfinite(size.y)) ? size.y : (imguiRow ? textH() : rowH());
     float w = (size.x > 0.0f && std::isfinite(size.x)) ? size.x : fullW();
     float x, y; place(w, h, x, y);
     const float textX = x;                        // the label starts at the cell, even when the highlight spans the table
+    const float itemY = y, itemH = h;
     if ((flags & Selectable_SpanAllColumns) && g_tbl.active) {
         x = g_tbl.x0 - (g_tbl.scrollX ? g_tbl.sx : 0.0f); w = g_tbl.fullW;
         g_lay.prevX = x; g_lay.prevW = w;
     }
-    const bool inside = !disabled && hit(x, y, w, h);
+    float bx = x, by = y, bw = w, bh = h;   // the highlight and hit box
+    if (imguiRow) { bx -= g_lay.spacingX * 0.5f; by -= g_lay.spacingY * 0.5f; bw += g_lay.spacingX; bh += g_lay.spacingY; }
+    x = bx; y = by; w = bw;
+    const float hh = bh;
+    const bool inside = !disabled && hit(x, y, w, hh);
     g_lastId = id; if (inside) g_hot = id;
     bool clicked = false;
     const bool dblOnly = (flags & Selectable_DoubleClickOnly) != 0;
     if (g_active == id) { if (g_released) { if (inside && !dblOnly) clicked = true; g_active = 0; } }
     else if (inside && g_pressed) { g_active = id; if (dblOnly && g_dblClick) clicked = true; }
     const unsigned char* tcol = disabled ? pick(Col_TextDisabled, g_theme.textDim) : g_theme.text;
-    const float ty = y + (h - textH()) * 0.5f;
-    if (flags & Selectable_Header) {   // Dear ImGui's rows: flat, square, the header colours; the label half the item spacing in
-        unsigned char tmp[4];
+    const float ty = itemY + (itemH - textH()) * 0.5f;
+    if ((flags & Selectable_Header) || imguiRow) {   // Dear ImGui's rows in their places, drawn OkayUI's way: the header colours on a rounded
+                                                     // highlight that eases in under the pointer; a selected row has an accent bar at its left end
+        unsigned char tmp[4], hv[4];
         const unsigned char* bg = nullptr;
+        const float over = anim(id, 0, inside && g_active != id);
         if (inside && g_active == id) bg = pick(Col_HeaderActive, g_theme.accent);
-        else if (inside)              bg = pick(Col_HeaderHovered, g_theme.bgHover);
         else if (selected)            bg = pick(Col_Header, withAlpha(g_theme.accent, 0.28f, tmp));
-        if (bg) quad(x, y, w, h, bg);
-        drawText(textX + g_lay.spacingX * 0.5f, ty, label, s, tcol);
-    } else if (g_look) {   // launcher rows: soft accent tint + bar when selected, faint white on hover
+        else if (over > 0.0f)         bg = withAlpha(pick(Col_HeaderHovered, g_theme.bgHover), over, hv);
+        const float rd = std::min(g_theme.radiusSmall, hh * 0.3f);
+        if (bg) rrect(x, y, w, hh, rd, bg);
+        if (selected && inside && g_active != id && over > 0.0f) rrect(x, y, w, hh, rd, withAlpha(g_theme.ink, 0.06f * over, hv));   // a selected row still reacts
+        if (selected && imguiRow && hh >= 10.0f) rrect(x + 1.0f, y + 3.0f, 2.0f, hh - 6.0f, 1.0f, g_theme.accent);
+        drawText(imguiRow ? textX : textX + g_lay.spacingX * 0.5f, ty, imguiRow ? VisLabel(label).b : label, s, tcol);
+    } else {   // the design's rows: a soft accent tint and a bar on the left when selected, a faint ink wash under the pointer
         unsigned char tmp[4];
-        const unsigned char white[4] = {255, 255, 255, 255};
-        if (selected) { rrect(x, y, w, h, 6.0f, withAlpha(g_theme.accent, 0.28f, tmp)); rrect(x, y + 5.0f, 3.0f, h - 10.0f, 1.5f, g_theme.accent); }
-        else if (inside) rrect(x, y, w, h, 6.0f, pick(Col_HeaderHovered, withAlpha(white, 0.06f, tmp)));
-        drawText(textX + 10.0f, ty, VisLabel(label).b, s, tcol);
-    } else {
-        if (selected)      quad(x, y, w, h, pick(Col_HeaderActive, g_theme.accent));
-        else if (inside)   quad(x, y, w, h, pick(Col_HeaderHovered, g_theme.bgHover));
-        drawText(textX + 6.0f, ty, VisLabel(label).b, s, tcol);
+        const float over = anim(id, 0, inside && !selected);
+        const float rd = std::min(g_theme.radiusSmall + 1.0f, h * 0.5f);
+        if (selected) { rrect(x, y, w, h, rd, pick(Col_HeaderActive, g_theme.selection)); rrect(x, y + 5.0f, 3.0f, h - 10.0f, 1.5f, g_theme.accent); }
+        else if (over > 0.0f) rrect(x, y, w, h, rd, pick(Col_HeaderHovered, withAlpha(g_theme.ink, 0.07f * over, tmp)));
+        drawText(textX + (g_look ? 10.0f : 6.0f), ty, VisLabel(label).b, s, tcol);
+    }
+    if (!disabled) {   // Tab reaches the list, the arrows walk its rows; Space or Enter picks the row
+        if (navRow(id, x, y, w, hh, g_theme.radiusSmall, NavKind::Row)) clicked = true;
+        navRowRing(id, x, y, w, hh, std::min(g_theme.radiusSmall, hh * 0.3f));
     }
     if (clicked) {
         if (p_sel) *p_sel = !*p_sel;
         if (flags & Selectable_ClosePopup) CloseCurrentPopup();
+        else if (imguiRow && !(flags & Selectable_DontClosePopups) && g_popupTop > 0 && g_childTop == g_popupStack[g_popupTop - 1].childTop)
+            CloseCurrentPopup();   // Dear ImGui: a Selectable right in a popup (a combo's list, a context menu) closes it; one in a child of it does not
     }
     return clicked;
 }
@@ -416,31 +674,50 @@ bool Selectable(const char* label, bool* p_selected, unsigned flags, Vec2 size) 
 
 void OpenPopup(const char* id) {
     PopupSlot* p = popupSlot(hashLabel(id), true);
-    if (p) { p->open = true; p->x = g_in.mouseX; p->y = g_in.mouseY; p->w = 0.0f; p->modal = false; p->fixedW = false; g_openPopupThisFrame = p->id; }
+    if (p && id && !p->open) { std::snprintf(p->name, sizeof p->name, "%s", id); p->opened = g_frameCount; }
+    if (p) { p->open = true; p->x = g_in.mouseX; p->y = g_in.mouseY; p->w = 0.0f; p->modal = false; p->fixedW = false; p->fixedH = 0.0f; p->shownW = 0.0f; g_openPopupThisFrame = p->id; }
 }
 
 void CloseCurrentPopup() {
-    if (g_popupTop > 0) { PopupSlot* p = popupSlot(g_popupStack[g_popupTop - 1].id, false); if (p) p->open = false; }
+    if (g_popupTop <= 0) return;
+    if (g_popupStack[g_popupTop - 1].menu && g_curMenu.active) { closeMenuChain(); return; }   // inside a menu's list: the menus close, as in Dear ImGui
+    PopupSlot* p = popupSlot(g_popupStack[g_popupTop - 1].id, false); if (p) p->open = false;
 }
 
 // Shared popup body setup: redirect layout into a floating overlay box at (px,py),
 // drawing the background using last frame's measured height. Returns true if open.
 bool ui_core::beginPopupBody(int id) {
+    clearNextWindowData();   // a popup uses up what SetNextWindow* set before it, open or not: it must not move or size the next window
     // Depth guard first: past the popup-stack capacity the parent layout cannot
     // be saved, so the popup cannot begin -- otherwise EndPopup would restore a
     // state that was never saved and stomp another popup's measured height.
-    if (g_popupTop >= 4) return false;
+    if (g_popupTop >= kPopupStackMax) return false;
     PopupSlot* p = popupSlot(id, false);
     if (!p || !p->open) return false;
+    p->drawn = g_frameCount;
     // StyleVar_PopupWidth / StyleVar_PopupPadding (when pushed) give the size; with a pushed padding the height is the content's
     // exactly (no item spacing after the last item), as in Dear ImGui.
-    const float padX = g_popupPadX >= 0.0f ? g_popupPadX : 6.0f, padY = g_popupPadY >= 0.0f ? g_popupPadY : 6.0f;
+    // A modal is a window: its padding is the window padding in force when it begins (Dear ImGui's WindowPadding, which the launcher's
+    // dialogs push; without it a dialog's text sat 6 pixels from its edge and the Software Update dialog's notes touched it).
+    const float modalPadX = std::clamp(std::isfinite(g_theme.windowPadding) ? g_theme.windowPadding : 14.0f, 6.0f, 40.0f);
+    const float modalPadY = std::clamp(g_childPadY >= 0.0f && std::isfinite(g_childPadY) ? g_childPadY : modalPadX, 6.0f, 40.0f);
+    const float padX = g_popupPadX >= 0.0f ? g_popupPadX : (p->modal ? modalPadX : 6.0f), padY = g_popupPadY >= 0.0f ? g_popupPadY : (p->modal ? modalPadY : 6.0f);
     float* hSlot = floatState(id ^ 0x9090, rowH() * 3.0f);
     float* wSlot = floatState(id ^ 0x9091, 0.0f);   // the widest line of last frame's content (plus padding): the popup grows to fit it
+    if (p->fixedH > 0.0f) *hSlot = std::max(0.0f, p->fixedH - 2.0f * padY);   // a height asked for: the box keeps it
     float w = p->w > 0.0f ? p->w : (g_popupW > 0.0f ? g_popupW : 160.0f);
-    if (!p->fixedW && !(g_popupW > 0.0f) && *wSlot > w) w = *wSlot;   // a pushed StyleVar_PopupWidth is the width (the Dear ImGui-looking menus); a popup with a width asked for (SetNextWindowSize before a modal) keeps it: items that fill the width would make it grow every frame
-    if (g_dispW > 32.0f && w > g_dispW - 16.0f) w = g_dispW - 16.0f;
-    if (p->modal && g_dispW > 0.0f) p->x = (g_dispW - w) * 0.5f;   // a modal stays centred when it grew
+    // A modal with a least width grows to its content in the frames after it opens; later only for a line that is clearly longer (more than
+    // 24 px over): a control sized from the space left (a field filling the row, a suffix after it) would otherwise widen it a little every frame.
+    const bool mayGrow = !p->leastW || g_frameCount <= p->opened + 3 || *wSlot > w + 24.0f;
+    if (!p->fixedW && !(g_popupW > 0.0f) && *wSlot > w && mayGrow) w = *wSlot;
+    // A modal given a width keeps it, unless its content clearly does not fit (more than 24 px over, so a field filling the row cannot
+    // widen it): then it is as wide as its content (round 8: at 150% the editor's 460-wide sign-in dialog had its "Forgot password?"
+    // button past its right edge). The display cap below still holds.
+    else if (p->fixedW && p->modal && !(g_popupW > 0.0f) && *wSlot > w + 24.0f) w = *wSlot;   // a pushed StyleVar_PopupWidth is the width (the Dear ImGui-looking menus); a popup with a width asked for (SetNextWindowSize before a modal) keeps it: items that fill the width would make it grow every frame
+    bool capped = false;   // as wide as the display allows: a longer line of text wraps (it used to run past the dialog's edge)
+    if (g_dispW > 32.0f && w >= g_dispW - 16.5f) { w = std::min(w, g_dispW - 16.0f); capped = true; }   // (grown there, or kept there from before)
+    if (p->modal && g_dispW > 0.0f) { p->x = (g_dispW - w) * 0.5f; if (!p->fixedW) p->w = w; }
+    p->shownW = w;   // a modal stays centred when it grew (and reports the width it has)
     float px = p->x, py = p->y;
     // A combo's list goes where Dear ImGui's documented combo placement puts it: under the box toward the right; if that does not fit
     // in the display, above the box toward the right; then under it toward the left (its right edge on the box's right edge); then
@@ -455,33 +732,67 @@ bool ui_core::beginPopupBody(int id) {
     // Kept inside the display (Input::displayW/H), as Dear ImGui keeps a popup inside its viewport: moved left and up as needed.
     if (!placed && g_framedWidgets && g_dispW > 0.0f && px + w > g_dispW) px = std::max(0.0f, g_dispW - w);
     if (!placed && g_framedWidgets && g_dispH > 0.0f && py + *hSlot + padY * 2.0f > g_dispH) py = std::max(0.0f, g_dispH - (*hSlot + padY * 2.0f));
+    // A modal taller than the display (round 7: the launcher's game details with its cover on a short window ran off the bottom, its
+    // Close button out of reach): the box is as tall as the display allows (less 16 pixels), and its content scrolls with the wheel, cut
+    // to the box, with a thin bar at the right showing where it is.
+    float boxH = *hSlot, scroll = 0.0f;
+    const bool scrolls = p->modal && !(p->fixedH > 0.0f) && g_dispH > 64.0f && *hSlot > g_dispH - 16.0f - 2.0f * padY + 0.5f;
+    if (scrolls) {
+        boxH = g_dispH - 16.0f - 2.0f * padY;
+        float* sc = floatState(id ^ 0x9093, 0.0f);
+        if (g_in.wheel != 0.0f && !g_wheelUsed && pointIn(g_in.mouseX, g_in.mouseY, px, py, w, boxH + 2.0f * padY)) { *sc -= g_in.wheel * rowH() * 2.0f; g_wheelUsed = true; }
+        *sc = std::clamp(*sc, 0.0f, *hSlot - boxH);
+        scroll = *sc;
+        if (py + boxH + 2.0f * padY > g_dispH) py = std::max(0.0f, g_dispH - (boxH + 2.0f * padY));
+    }
     // Frame (overlay so it sits above everything). Height is last frame's content.
-    registerOverlay(px, py, w, *hSlot + padY * 2.0f, true);
+    registerOverlay(px, py, w, boxH + padY * 2.0f, true);
     g_toOverlay = true;
-    panelColored(px, py, w, *hSlot + padY * 2.0f, pick(Col_PopupBg, pick(Col_WindowBg, g_theme.panel)));
+    popoverBox(px, py, w, boxH + padY * 2.0f, pick(Col_PopupBg, pick(Col_WindowBg, g_theme.overlay)));
+    if (scrolls) {   // the bar: a track inside the right padding and a thumb as long as the share shown
+        const float tx = px + w - 6.0f, ty = py + 6.0f, th = boxH + 2.0f * padY - 12.0f;
+        const float thumbH = std::max(24.0f, th * boxH / std::max(1.0f, *hSlot)), thumbY = ty + (th - thumbH) * (scroll / std::max(1.0f, *hSlot - boxH));
+        unsigned char tr[4], tb[4];
+        rrect(tx, ty, 3.0f, th, 1.5f, withAlpha(g_theme.ink, 0.06f, tr));
+        rrect(tx, thumbY, 3.0f, thumbH, 1.5f, withAlpha(g_theme.ink, 0.35f, tb));
+    }
     // Save parent layout; set up the popup's inner layout.
     PopupCtx& c = g_popupStack[g_popupTop++];
     c.lay = g_lay; c.id = id; c.x = px; c.y = py; c.w = w; c.hSlot = hSlot; c.wSlot = wSlot;
-    c.padX = padX; c.padY = padY; c.exact = g_popupPadY >= 0.0f;
+    // A popup is a top-level window: the clips of what it was opened over do not cut it; a child region inside it clips in the overlay.
+    c.clipBase = g_clipBase; g_clipBase = g_clipTop; overlayClipOff();
+    c.padX = padX; c.padY = padY; c.exact = g_popupPadY >= 0.0f; c.childTop = g_childTop; c.capped = capped && p->modal;
+    c.scrolls = scrolls; c.boxH = boxH; c.scroll = scroll;
     c.subX0 = c.subY0 = c.subX1 = c.subY1 = 0.0f;
     g_lay.active = true;
     g_lay.ox = px + padX; g_lay.oy = py + padY;
-    g_lay.cx = g_lay.ox; g_lay.cy = g_lay.oy;
+    g_lay.winX = px; g_lay.winY = py; g_lay.winW = w; g_lay.winH = boxH + padY * 2.0f; g_lay.baseX = px; g_lay.baseY = py - scroll;
+    g_lay.cx = g_lay.ox; g_lay.cy = g_lay.oy - scroll;
     g_lay.contentW = w - 2.0f * padX;
     g_lay.indent = 0.0f; g_lay.seed = id;
     g_lay.pendingSameLine = false;
     g_lay.prevX = g_lay.ox; g_lay.prevY = g_lay.oy; g_lay.prevW = 0.0f; g_lay.prevH = 0.0f;
     g_lay.maxRight = px;   // measure how far the content reaches
+    if (p->fixedH > 0.0f) g_lay.bottom = py + *hSlot + padY;   // GetContentRegionAvail ends at the box's inner bottom
+    if (scrolls) PushClipRect(px, py + 1.0f, w, boxH + 2.0f * padY - 2.0f);   // the content is cut to the box (EndPopup pops it)
     return true;
 }
 
 void EndPopup() {
     if (g_popupTop <= 0) return;
     PopupCtx& c = g_popupStack[--g_popupTop];
-    *c.hSlot = g_lay.cy - (c.y + c.padY) - (c.exact ? g_lay.spacingY : 0.0f);   // measured content height for next frame
-    if (*c.hSlot < 0.0f) *c.hSlot = 0.0f;
+    PopupSlot* fixedP = popupSlot(c.id, false);
+    if (!(fixedP && fixedP->fixedH > 0.0f)) {
+        *c.hSlot = g_lay.cy + c.scroll - (c.y + c.padY) - (c.exact ? g_lay.spacingY : 0.0f);   // measured content height for next frame (unscrolled)
+        if (*c.hSlot < 0.0f) *c.hSlot = 0.0f;
+    }
     *c.wSlot = g_lay.maxRight > c.x ? (g_lay.maxRight - c.x) + c.padX : 0.0f;   // and the width it needs, plus padding
+    const float shownH = c.scrolls ? c.boxH : *c.hSlot;   // the box's content height as drawn
+    while (g_clipTop > g_clipBase) PopClipRect();   // a child left open inside the popup
+    g_clipBase = c.clipBase;
     g_toOverlay = g_popupTop > 0;   // back in the popup this one was opened from: still on top
+    if (g_toOverlay) overlayClipToStack();
+    else overlayClipOff();
     // Dismiss on a left-click outside the popup box (but not the click that opened it).
     PopupSlot* p = popupSlot(c.id, false);
     // Escape closes the innermost popup, as in Dear ImGui: not while a text field in it has the keyboard (Escape gives the field up),
@@ -492,57 +803,89 @@ void EndPopup() {
         g_escapeUsed = true;
     }
     if (p && p->open && !p->modal && g_pressed && g_openPopupThisFrame != c.id) {
-        const bool inside = pointIn(g_in.mouseX, g_in.mouseY, c.x, c.y, c.w, *c.hSlot + c.padY * 2.0f);
+        const bool inside = pointIn(g_in.mouseX, g_in.mouseY, c.x, c.y, c.w, shownH + c.padY * 2.0f);
         const bool inSub = c.subX1 > c.subX0 && pointIn(g_in.mouseX, g_in.mouseY, c.subX0, c.subY0, c.subX1 - c.subX0, c.subY1 - c.subY0);
         if (!inside && !inSub) p->open = false;
     }
-    if (p && p->open && g_popCurN < 8) g_popCur[g_popCurN++] = PopRect{c.x, c.y, c.w, *c.hSlot + c.padY * 2.0f, g_popupTop + 1};
+    if (p && p->open && g_popCurN < 8) g_popCur[g_popCurN++] = PopRect{c.x, c.y, c.w, shownH + c.padY * 2.0f, g_popupTop + 1};
     // A popup opened from inside another one (a right-click menu on a row of an open list): a press in it is inside its parent too,
     // so the parent stays open while it is used, as in Dear ImGui.
     if (p && p->open && g_popupTop > 0) {
         PopupCtx& pc = g_popupStack[g_popupTop - 1];
-        const float x0 = c.x, y0 = c.y, x1 = c.x + c.w, y1 = c.y + *c.hSlot + c.padY * 2.0f;
+        const float x0 = c.x, y0 = c.y, x1 = c.x + c.w, y1 = c.y + shownH + c.padY * 2.0f;
         if (pc.subX1 <= pc.subX0) { pc.subX0 = x0; pc.subY0 = y0; pc.subX1 = x1; pc.subY1 = y1; }
         else { pc.subX0 = std::min(pc.subX0, x0); pc.subY0 = std::min(pc.subY0, y0); pc.subX1 = std::max(pc.subX1, x1); pc.subY1 = std::max(pc.subY1, y1); }
     }
     g_lay = c.lay;   // restore parent layout
 }
 
-bool BeginPopup(const char* id) { return beginPopupBody(hashLabel(id)); }
+bool BeginPopup(const char* id) {
+    const int pid = hashLabel(id);
+    if (id) if (PopupSlot* p = popupSlot(pid, false); p && p->open && !p->name[0]) std::snprintf(p->name, sizeof p->name, "%s", id);   // (opened by id: the name for IsPopupOpen)
+    return beginPopupBody(pid);   // (which uses up the SetNextWindow* calls made for it, open or not: Dear ImGui's rule)
+}
 // By id (what GetID(name) gives, which is also how a named popup is keyed): the popup opened with the same name or id.
 void OpenPopup(unsigned id, int) {
     PopupSlot* p = popupSlot((int)id, true);
-    if (p) { p->open = true; p->x = g_in.mouseX; p->y = g_in.mouseY; p->w = 0.0f; p->modal = false; p->fixedW = false; g_openPopupThisFrame = p->id; }
+    if (p && !p->open) p->opened = g_frameCount;
+    if (p) { p->open = true; p->x = g_in.mouseX; p->y = g_in.mouseY; p->w = 0.0f; p->modal = false; p->fixedW = false; p->fixedH = 0.0f; p->shownW = 0.0f; g_openPopupThisFrame = p->id; }
 }
 bool BeginPopupEx(unsigned id, int flags) { (void)flags; return beginPopupBody((int)id); }
 
 bool IsPopupOpen(const char* name) {
     if (!name) return false;
     const PopupSlot* p = popupSlot(hashLabel(name), false);
-    return p && p->open;
+    if (p && p->open) return true;
+    // Asked outside every window (after the frame, as tests and hosts do) about a popup opened inside one: its id took in that window, so it
+    // is found by the name it was opened or begun with.
+    if (!g_lay.active) for (const PopupSlot& q : g_popups) if (q.used && q.open && q.name[0] && std::strcmp(q.name, name) == 0) return true;
+    return false;
 }
 
 static bool g_modalNoTitle = false;   // BeginPopupModal(.., Window_NoTitleBar): no title line
-bool BeginPopupModal(const char* name, bool* open, int flags) { g_modalNoTitle = (flags & Window_NoTitleBar) != 0; const bool r = BeginPopupModal(name, open); g_modalNoTitle = false; return r; }
+static bool g_modalAutoFit = false;   // BeginPopupModal(.., Window_AlwaysAutoResize): the box is its content's size
+bool BeginPopupModal(const char* name, bool* open, int flags) {
+    g_modalNoTitle = (flags & Window_NoTitleBar) != 0; g_modalAutoFit = (flags & Window_AlwaysAutoResize) != 0;
+    const bool r = BeginPopupModal(name, open);
+    g_modalNoTitle = false; g_modalAutoFit = false;
+    return r;
+}
 bool BeginPopupModal(const char* name, bool* open) {
-    if (!g_lay.active || !name) return false;
+    if (!name) return false;   // (outside any window too: a modal is a top-level window in Dear ImGui, begun wherever the code is)
     const int id = hashLabel(name);
     PopupSlot* p = popupSlot(id, false);
-    if (!p || !p->open) { if (open) *open = false; return false; }
+    // Not open: the SetNextWindow* calls made for it are used up all the same, as Dear ImGui's BeginPopupModal does; they reached the
+    // next modal instead (the launcher's closed New Project dialog left 820 x 680 for "Close OkaySpace?", and for the corner toast).
+    if (!p || !p->open) { clearNextWindowData(); if (open) *open = false; return false; }
     p->modal = true;
+    if (!p->name[0]) std::snprintf(p->name, sizeof p->name, "%s", name);
+    if (g_modalAutoFit) {
+        // AlwaysAutoResize: the box is as big as last frame's content in both directions (no 320-pixel floor, no size left over from a
+        // SetNextWindowSize meant for something else); only a size given to it in this frame's SetNextWindowSize counts, axis by axis,
+        // as in Dear ImGui. (The launcher's "Close OkaySpace?" box was 820 x 680 around one line and three buttons.)
+        p->fixedW = false; p->fixedH = 0.0f; p->leastW = false;
+        const float* wSlot = floatState(id ^ 0x9091, 0.0f);
+        p->w = *wSlot > 0.0f ? *wSlot : 320.0f;
+    }
     if (g_nextWinSize.set) {   // SetNextWindowSize before a modal sets its width (the height follows the content); the position is always the centre
-        if (g_nextWinSize.x > 0.0f && std::isfinite(g_nextWinSize.x)) { p->w = g_nextWinSize.x < 120.0f ? 120.0f : (g_dispW > 0.0f && g_nextWinSize.x > g_dispW - 16.0f ? g_dispW - 16.0f : g_nextWinSize.x); p->fixedW = true; }
+        // An AlwaysAutoResize modal takes the width as its least: a longer line makes it grow to hold the line (beginPopupBody), as Dear
+        // ImGui's auto-fit does after the frame the size is given on (the editor's Project panel Delete dialog ran its text past the edge).
+        if (g_nextWinSize.x > 0.0f && std::isfinite(g_nextWinSize.x)) { p->w = g_nextWinSize.x < 120.0f ? 120.0f : (g_dispW > 0.0f && g_nextWinSize.x > g_dispW - 16.0f ? g_dispW - 16.0f : g_nextWinSize.x); p->fixedW = !g_modalAutoFit; p->leastW = g_modalAutoFit; if (p->leastW && p->shownW > p->w) p->w = std::min(p->shownW, g_dispW > 32.0f ? g_dispW - 16.0f : p->shownW); }
+        // a height too (Dear ImGui sizes the modal to it; the editor's file browser lays its list out from GetContentRegionAvail().y)
+        if (g_nextWinSize.y > 0.0f && std::isfinite(g_nextWinSize.y)) p->fixedH = g_dispH > 0.0f && g_nextWinSize.y > g_dispH - 16.0f ? g_dispH - 16.0f : g_nextWinSize.y;
         g_nextWinSize.set = false;
     }
     g_nextWinPos.set = false;   // consumed: it must not move the next window
     if (p->w <= 0.0f) p->w = 320.0f;
     if (g_in.escape) { p->open = false; if (open) *open = false; return false; }
-    const float pad = 6.0f;
+    const float pad = g_popupPadY >= 0.0f ? g_popupPadY : std::clamp(g_childPadY >= 0.0f && std::isfinite(g_childPadY) ? g_childPadY : (std::isfinite(g_theme.windowPadding) ? g_theme.windowPadding : 14.0f), 6.0f, 40.0f);   // as beginPopupBody pads it
     float* hSlot = floatState(id ^ 0x9090, rowH() * 3.0f);
+    if (p->fixedH > 0.0f) *hSlot = std::max(0.0f, p->fixedH - 2.0f * pad);   // centred by the height it was given
     const float titleH = rowH() + 4.0f;
     if (g_dispW > 0.0f && g_dispH > 0.0f) {   // centre it, using last frame's measured height
         p->x = (g_dispW - p->w) * 0.5f;
-        p->y = (g_dispH - (*hSlot + pad * 2.0f)) * 0.5f;
+        const float shown = (p->fixedH > 0.0f || g_dispH <= 64.0f) ? *hSlot : std::min(*hSlot, g_dispH - 16.0f - 2.0f * pad);   // a taller one scrolls (beginPopupBody)
+        p->y = (g_dispH - (shown + pad * 2.0f)) * 0.5f;
         if (p->y < 0.0f) p->y = 0.0f;
     }
     // Dim and block everything behind it.
@@ -575,12 +918,14 @@ bool BeginCombo(const char* label, const char* preview) {
     if (!g_lay.active) return false;
     const int id = hashLabel(label);
     const VisLabel vis(label);   // the "##id" part is not shown
+    LabelColumn lc(label);       // StyleVar_LabelColumn: the label in the column, the box after it
     const float h = rowH(), s = g_theme.textScale, b = g_theme.borderPx;
-    const float lw = visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
+    const float lw = !lc.on && visW(label) > 0.0f ? visW(label) + 8.0f : 0.0f;
     float w = availW();
     // an explicit width is the box's; the label is extra (with StyleVar_FramedWidgets the views pass the whole row's width, label included)
     if (lw > 0.0f && widthOverridden() && !g_framedWidgets) { const float room = realAvailW(); w = w + lw < room ? w + lw : room; }
     float x, y; place(w, h, x, y);
+    lc.placed(y, h);
     float boxW = w - lw; if (boxW < 48.0f) boxW = 48.0f;
     PopupSlot* ps = popupSlot(id ^ 0x77ca, true);
     // A press counts only when nothing lies over the box (hit()): a popup over it (an Inspector field's prefab menu over the Axis list
@@ -601,18 +946,16 @@ bool BeginCombo(const char* label, const char* preview) {
             g_comboCloseId = 0; g_active = 0;
         }
     } else if (takesPress && g_pressed) { g_active = id; g_comboCloseId = (ps && ps->open) ? id : 0; }
+    if (navItem(id, x, y, boxW, h, rnd()) && ps) {   // Tab reaches it; Space or Enter opens (or closes) its list
+        if (ps->open) ps->open = false;
+        else { ps->open = true; ps->x = x; ps->y = y + h; ps->w = std::max(boxW, g_popupW); g_openPopupThisFrame = ps->id; ps->combo = true; ps->boxTop = y; ps->boxRight = x + boxW; }
+    }
     const bool open = ps && ps->open;
     if (g_framedWidgets) framedComboBox(x, y, boxW, h, insideBox, preview);
-    else {
-    quad(x, y, boxW, h, g_theme.border);
-    if (boxW > 2 * b && h > 2 * b) quad(x + b, y + b, boxW - 2 * b, h - 2 * b, insideBox ? g_theme.bgHover : g_theme.bg);
-    PushClipRect(x, y, std::max(1.0f, boxW - 24.0f), h);
-    drawText(x + 6.0f, y + (h - textH()) * 0.5f, preview ? preview : "", s, g_theme.text);
-    PopClipRect();
-    if (g_look) chevron(x + boxW - 14.0f, y + h * 0.5f, 8.0f, true, pick(Col_TextDisabled, g_theme.textDim));
-    else drawText(x + boxW - fCharW() * s - 6.0f, y + (h - textH()) * 0.5f, open ? "-" : "+", s, g_theme.text);
-    }
+    else comboBox(id, x, y, boxW, h, insideBox, open, preview);
+    (void)b;
     if (lw > 0.0f) drawText(x + boxW + 8.0f, y + (h - textH()) * 0.5f, vis.b, s, g_theme.text);
+    lc.finish();   // (before the list's body begins: it has its own layout)
     if (!ps) return false;
     const bool shown = beginPopupBody(ps->id);
     if (shown) { g_lay.prevX = x; g_lay.prevY = y; g_lay.prevW = boxW; g_lay.prevH = h; }   // GetItemRect right after BeginCombo is the box
@@ -628,9 +971,27 @@ bool BeginPopupContextItem(const char* id) {
     // under a window in front, not in a disabled block, not under an open overlay.
     if (g_lay.active && g_rPressed && hit(g_lay.prevX, g_lay.prevY, g_lay.prevW, g_lay.prevH)) {
         PopupSlot* p = popupSlot(pid, true);
-        if (p) { p->open = true; p->x = g_in.mouseX; p->y = g_in.mouseY; p->w = 0.0f; g_openPopupThisFrame = pid; }
+        if (p) { p->open = true; p->x = g_in.mouseX; p->y = g_in.mouseY; p->w = 0.0f; g_openPopupThisFrame = pid; std::snprintf(p->name, sizeof p->name, "%s", id ? id : ""); }
     }
     return beginPopupBody(pid);
 }
 
+} // namespace OkayUI
+
+// ---- What belongs to one context (OkayUI_ContextState.hpp: each context keeps its own copy of these) ----
+namespace OkayUI {
+OKAYUI_CONTEXT_STATE(
+    OKAYUI_CTX_VAR(g_barReserved),
+    OKAYUI_CTX_VAR(g_barPrev),
+    OKAYUI_CTX_VAR(g_barNow),
+    OKAYUI_CTX_VAR(g_barFrame),
+    OKAYUI_CTX_VAR(g_curBar),
+    OKAYUI_CTX_VAR(g_altAlone),
+    OKAYUI_CTX_VAR(g_barOpenReq),
+    OKAYUI_CTX_VAR(g_barKbOpen),
+    OKAYUI_CTX_VAR(g_barKeyFrame),
+    OKAYUI_CTX_VAR(g_barSavedLay),
+    OKAYUI_CTX_VAR(g_comboCloseId),
+    OKAYUI_CTX_VAR(g_modalNoTitle),
+    OKAYUI_CTX_VAR(g_modalAutoFit))
 } // namespace OkayUI

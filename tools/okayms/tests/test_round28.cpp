@@ -462,18 +462,10 @@ static void r28_import_library(Tally& tally) {
     const auto util_bytes = okayms::write_coff(util_obj.value.object);
     CHECK(tally, util_bytes.ok() && okayms_test::write_bytes(dir + "/util.obj", util_bytes.value));
     CHECK(tally, okayms_test::run_shell("build/okay-lib /OUT:" + dir + "/util.lib " + dir + "/util.obj") == 0);
-    auto load = [&](const std::string& path, okayms::Archive* out) {
-        std::ifstream in(path.c_str(), std::ios::binary);
-        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        const auto a = okayms::read_archive(bytes.data(), bytes.size());
-        if (!a.ok()) return false;
-        *out = a.value;
-        return true;
-    };
     okayms::Archive k32;
     okayms::Archive utl;
-    CHECK(tally, load(dir + "/k32.lib", &k32) && k32.members.size() == 6);
-    CHECK(tally, load(dir + "/util.lib", &utl) && utl.members.size() == 1);
+    CHECK(tally, okayms_test::load_archive(dir + "/k32.lib", &k32) && k32.members.size() == 6);
+    CHECK(tally, okayms_test::load_archive(dir + "/util.lib", &utl) && utl.members.size() == 1);
     const std::string program = std::string(okayms_test::check_macro()) + R"OKMS(
 #include <windows.h>
 extern "C" int triple(int x);
@@ -489,31 +481,7 @@ int entry(void) {
   return 0;
 }
 )OKMS";
-    for (int level = 0; level <= 2; ++level) {
-        okayms::CompileInput in;
-        in.source = program;
-        in.opt_level = level;
-        in.optimize = level > 0;
-        in.include_paths.push_back("stdinc");
-        const auto compiled = okayms::compile_c(in);
-        CHECK(tally, compiled.ok());
-        if (!compiled.ok()) {
-            std::fprintf(stderr, "  /O%d: %s\n", level, compiled.error.c_str());
-            continue;
-        }
-        okayms::LinkOptions options;  // no imports: they come from k32.lib
-        const auto linked = okayms::link_with_libraries({compiled.value.object}, {k32, utl}, options);
-        CHECK(tally, linked.ok());
-        if (!linked.ok()) {
-            std::fprintf(stderr, "  %s\n", linked.error.c_str());
-            continue;
-        }
-        const std::string exe = dir + "/implib" + std::to_string(level) + ".exe";
-        CHECK(tally, okayms_test::write_bytes(exe, linked.value));
-        const int code = okayms_test::wine_exit(exe);
-        CHECK(tally, code == 0);
-        if (code != 0) std::fprintf(stderr, "  /O%d: exit %d\n", level, code);
-    }
+    okayms_test::run_with_libraries(tally, program, {k32, utl}, dir + "/implib");
 }
 
 // Smaller pieces the engine files stopped at: unary +, a member of an anonymous union in a member initializer,

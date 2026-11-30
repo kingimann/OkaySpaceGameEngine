@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace okayms {
@@ -23,10 +24,20 @@ struct ImportedSymbol {
     std::string dll;
     std::string name;
     uint16_t hint = 0;
+    // A variable (an import library's DATA or CONST member): only __imp_<name> is defined, no call stub.
+    bool data = false;
+    // Round 2: imported by ordinal (a short import member of name type IMPORT_ORDINAL): the lookup and address table
+    // entries are the ordinal with the high bit set, and there is no hint/name entry ("PE Format", "Import Lookup Table").
+    bool by_ordinal = false;
+    uint16_t ordinal = 0;
 };
 
 struct LinkOptions {
+    // The entry point symbol. Empty: link_with_libraries picks one like link.exe does (mainCRTStartup,
+    // WinMainCRTStartup or _DllMainCRTStartup by subsystem, or GNU's DllMainCRTStartup), or "entry" when an object
+    // defines that (okay-ms's own programs).
     std::string entry = "entry";
+    bool no_entry = false;  // /NOENTRY: AddressOfEntryPoint is zero (a DLL with no DllMain)
     std::vector<ImportedSymbol> imports;
     uint64_t image_base = 0x140000000ULL;
     uint32_t section_alignment = 0x1000;
@@ -51,6 +62,40 @@ struct LinkOptions {
     // When set, the image gets one IMAGE_DEBUG_DIRECTORY of type
     // IMAGE_DEBUG_TYPE_CODEVIEW (2) and a small RSDS record. There is no PDB.
     bool debug = false;
+    // Directories searched for the libraries that objects name with /DEFAULTLIB in their .drectve section.
+    std::vector<std::string> library_paths;
+    bool no_default_libraries = false;            // /NODEFAULTLIB
+    std::vector<std::string> no_default_library;  // /NODEFAULTLIB:name
+    std::vector<std::string> includes;            // /INCLUDE:symbol: symbols that must be linked in
+    // /ALTERNATENAME:from=to: a symbol still undefined at the end takes the definition of another.
+    std::vector<std::pair<std::string, std::string>> alternate_names;
+    // Alignments of common symbols asked for by GNU's .drectve "-aligncomm:name,log2" (name, bytes).
+    std::vector<std::pair<std::string, uint32_t>> common_alignments;
+    // When set, /VERBOSE: which archive member was pulled in and why, the default libraries opened, the .drectve
+    // options that were ignored.
+    std::string* verbose = nullptr;
+    // When set, receives the export list as linked: the given exports plus the /EXPORT options in objects' .drectve
+    // sections (GNU's __declspec(dllexport) writes those). The driver writes the import library from it.
+    std::vector<std::string>* exports_out = nullptr;
+    // When set, warnings (things link.exe also warns about) are appended here, one per line.
+    std::string* warnings = nullptr;
+
+    // ---- Round 2: what GNU ld's command line can ask for (link_gnu.hpp) ----
+    uint16_t major_image = 0;  // MajorImageVersion / MinorImageVersion of the optional header
+    uint16_t minor_image = 0;
+    // DllCharacteristics exactly as given. Off (link.exe's command line): dynamic base (0x0040) is always added.
+    bool exact_dll_characteristics = false;
+    // The map in GNU ld's layout (a "Linker script and memory map" line, then one row per input section: name, address,
+    // size, object), so tools that read GNU maps (scripts/module_sizes.py) read OkayLink's too.
+    bool gnu_map = false;
+    // GNU auto-import: a symbol X that nothing defines, while an import library gives __imp_X, is taken from the DLL
+    // through __imp_X; each place that uses X gets an entry in the runtime pseudo-relocation list MinGW's start-up code
+    // (pseudo-reloc.c, _pei386_runtime_relocator) patches before main. Off: such a symbol is undefined.
+    bool auto_import = true;
+    // Filled by link_with_libraries: the symbols that are auto-imported.
+    std::vector<std::string> auto_imports;
+    // --allow-multiple-definition / -z muldefs: the first definition of a symbol wins instead of an error.
+    bool allow_multiple_definitions = false;
 };
 
 // map_text, when not null, receives a text map: the preferred base, each

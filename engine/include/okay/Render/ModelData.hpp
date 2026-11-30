@@ -453,10 +453,10 @@ enum class ImportBackend {
 };
 
 /// True when `ext` (".stl", any case) has one of our own readers.
-/// Collada (.dae), 3DS (.3ds), BVH (.bvh) and Blender (.blend) are the odd ones out: their readers are off by default
-/// (docs/content/model_import.md); each runs when SetImportBackend(ext, Own), the environment variable
-/// OKAY_OWN_COLLADA=1 / OKAY_OWN_3DS=1 / OKAY_OWN_BVH=1 / OKAY_OWN_BLEND=1 or the matching CMake option says so
-/// (run-time choice beats the variable, which beats CMake; =0 forces it off).
+/// Formats with an OKAY_OWN_<FMT> switch (Collada, 3DS, BVH, Blender and the rest) are ON by default like the others. The
+/// environment variable (OKAY_OWN_3DS=0) or the CMake option OFF switches one off, and it is then not read;
+/// SetImportBackend(ext, Own) or OKAY_OWN_3DS=1 switches it on (run-time choice beats the variable, which beats CMake).
+/// NDO is the one that starts off (a seam that refuses every file).
 bool HasOwnReader(const std::string& ext);
 /// Choose the backend for one extension (".stl"), or for every format with
 /// an own reader when `ext` is "*". Returns false for an extension without an own

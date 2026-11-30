@@ -18,14 +18,14 @@
 namespace fs = std::filesystem;
 namespace oked {   // what main.cpp provides to the panel
 bool g_showScenes = true;
-bool g_showConsole = true, g_paused = false, g_consoleCollapse = false;
+bool g_showConsole = true, g_paused = false, g_consoleCollapse = false, g_clearConsoleOnPlay = false;   // (the Console options menu toggles a real bool now)
 void SaveSettings() {}
 void ActivateBoundConsoleSource(const okay::ConsoleSource&) {}
 void OpenScriptFileInEditorAt(const std::string&, int) {}
 static std::vector<SceneBuildEntry> g_build;
 std::vector<SceneBuildEntry> SceneBuildSnapshot() { return g_build; }
 void SceneBuildApply(okay::editor::EditorState&, const std::vector<SceneBuildEntry>& e) { g_build = e; }
-SDL_Texture* GetSceneThumb(const std::string&) { return nullptr; }
+OkayUI::Tex GetSceneThumb(const std::string&) { return nullptr; }
 void AddRecent(const std::string&) {}
 void RunAfterSavePrompt(okay::editor::EditorState&, const std::string&, std::function<void()> action, std::function<void()>) { if (action) action(); }
 void ShowErrorPopup(const std::string&, const std::string&) {}

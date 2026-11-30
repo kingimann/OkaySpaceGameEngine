@@ -1,14 +1,14 @@
-# 1. Core & scene
+# 1. Core & scene (OkayCore)
 
 The engine's spine: the main loop and clock, timers and tweens, the scene graph (Scene, GameObject, Transform, Component), scene loading and saving, prefabs, save games and prefs, localization, events and ECS, logging and profiling, the asset manager and asset database, and the runtime utilities, property registry and scene text tools that merged in waves 4 and 5.
-Covers `engine/include/okay/Core` (56 headers, 45 sources in `engine/src/Core`), `Scene` (26 headers, 20 sources; `SceneSerializer.cpp` alone is about 9.0k lines), `ECS` (5 headers, header-only) and three editor files. The data layers for undo, debugging, optimization and testing live in `Debug`, `Optimize` and `Testing` (areas 22, 23, 27, 33).
+Covers `engine/include/okay/Core` (56 headers, 45 sources in `engine/src/Core`), `Scene` (26 headers, 20 sources; `SceneSerializer.cpp` alone is about 9.0k lines) and three editor files (`ECS` was removed on 2026-11-22). The data layers for undo, debugging, optimization and testing live in `Debug`, `Optimize` and `Testing` (areas 22, 23, 27, 33).
 Everything is on main. 2.851.0 is live: it holds 2.850.0 (#574 tools wave 2, #575 scene hierarchy, #578 core wave 5, #579 loop and time pass 1) plus #581 (loop and time pass 2), #582 (scene text tools know `gravity3`), #577 (editor layout redesign) and the feature map (#576). Merged after it: the scene graph wave (#586, 1.3), timers and tweens (#587, 1.2) and the third loop and time pass (#585, 1.1). Release 2.852.0 (draft PR #588) is being cut and will contain #585, #586 and #587. Nothing else is open in this area.
 
-## 1. Core & scene
+## 1. Core & scene (OkayCore)
 
 ### 1.1 Loop and time
 - **System:** Game Loop and Time - Runs the game frame by frame and keeps the clock: frame time, time speed, pause and quit.
-  Home: `engine/include/okay/Core/`. Entry: `engine/include/okay/Core/GameLoop.hpp`. Also called: Application, game loop, Time, delta time, time scale.
+  Home: `engine/include/okay/Core/`. Entry: `engine/include/okay/Core/GameLoop.hpp`. Also called: OkayCore, Application, game loop, Time, delta time, time scale.
 - **What:** The game loop and the global clock: how a frame starts, how long it lasted, how fast time runs, whether the game is paused or asked to quit, plus the seedable random generator, UTF-8 helpers, timers you poll and the save snapshot of the clocks. Three passes are on main: #579 (one frame driver, `GameLoop`, named clocks, hit stop, pause and quit reasons, random extras), #581 (frame stepping, capture, recording, statistics) and #585 (the player on `GameLoop`, cooldowns, clock ramps, time snapshot, loop console).
 - **Parts:**
   - 1.1.1 Main loop - `Core/Application` - `Application::Run` is a thin loop on `GameLoop`; the terminal is closed by a destructor so a throwing component no longer leaves it raw; `Config::maxDelta`, `fixedStep`, `maxFixedSteps`, `catchExceptions`, `app.loop()`, `ExitCode()`; `Config::pacing` is `Pacing::Sleep` (default) or `Pacing::Limiter` (uses `FrameLimiter`, 1.18.7); options set on `loop()` before `Run` (capture, frame budget, statistics window) now stand; defaults to the console renderer (`sandbox/main.cpp`); the player and the editor's Play mode each run their own `GameLoop` (1.1.6)
@@ -244,7 +244,7 @@ Everything is on main. 2.851.0 is live: it holds 2.850.0 (#574 tools wave 2, #57
   - Logging - Writes messages for developers (info, warnings, errors) to log files and shows them in the editor Console and diagnostics panels. Code: `Core/Log`, `editor/ConsolePanel.*`, `Debug/ConsoleModel`, `Debug/DebugUtil`, `Debug/Debug`
     Home: `engine/include/okay/Core/Log.hpp`. Entry: `engine/include/okay/Core/Log.hpp`. Also called: Log, console log, DevLog, diagnostics.
   - Profiler - Measures where each frame's time and memory go, on the CPU and the GPU, so slow parts can be found. Code: `Core/Profiler`, `Debug/FrameHistory`, `Debug/GpuTimer`, `Debug/RenderStats`, `Debug/MemoryTracker`, `Debug/MemoryHooks`, `Debug/DrawCallRecorder`, `Debug/DebugStatsOverlay`
-    Home: `engine/include/okay/Debug/`. Entry: `engine/include/okay/Core/Profiler.hpp`. Also called: profiler markers, GpuTimer, MemoryTracker, frame debugger.
+    Home: `engine/include/okay/Debug/`. Entry: `engine/include/okay/Core/Profiler.hpp`. Also called: OkayProfiler, profiler markers, GpuTimer, MemoryTracker, frame debugger.
 - **What:** Messages for developers (levels, categories, file output) and a frame profiler with a scrubbable history and trace export.
 - **Parts:**
   - 1.10.1 Log - `Core/Log` - Trace/Info/Warning/Error, per-category levels, `Log::Configure("info,net=trace")` and `$OKAY_LOG`, timestamps, thread-safe lines, `Log::sink` hook
@@ -267,7 +267,7 @@ Everything is on main. 2.851.0 is live: it holds 2.850.0 (#574 tools wave 2, #57
 
 ### 1.11 Asset manager
 - **System:** Asset Manager - Loads each file from disk once, shares it, loads in the background and reloads it when the file changes.
-  Home: `engine/include/okay/Core/AssetManager.hpp`. Entry: `engine/include/okay/Core/AssetManager.hpp`. Also called: AssetManager, hot reload, asset loading, asset streaming, asset streamer, streaming budgets.
+  Home: `engine/include/okay/Core/AssetManager.hpp`. Entry: `engine/include/okay/Core/AssetManager.hpp`. Also called: OkayAssets, AssetManager, hot reload, asset loading, asset streaming, asset streamer, streaming budgets.
 - **What:** A central registry for files loaded from disk: typed handles with reference counts, one cache key per file, background loading and hot reload.
 - **Parts:**
   - 1.11.1 Handles and caching - `Core/AssetManager` - `AssetHandle<T>`, `Get<T>(path)`, weak cache freed with the last handle, failed loads never cached
@@ -417,7 +417,7 @@ Everything is on main. 2.851.0 is live: it holds 2.850.0 (#574 tools wave 2, #57
 
 ### 1.18 Core runtime utilities
 - **System:** Core Utilities - Small shared helpers used everywhere: command line, console variables, paths, jobs on several threads, events, object pools and IDs.
-  Home: `engine/include/okay/Core/`, `engine/src/Core/`. Entry: `engine/include/okay/Core/CommandLine.hpp`. Also called: Cvar, console variables, Jobs, EventBus, ObjectPool, StringUtil, Paths.
+  Home: `engine/include/okay/Core/`, `engine/src/Core/`. Entry: `engine/include/okay/Core/CommandLine.hpp`. Also called: OkayJobs, OkayMemory, Cvar, console variables, Jobs, EventBus, ObjectPool, StringUtil, Paths.
 - **What:** Small building blocks the rest of the engine and a game's own code lean on, with no scene or renderer needed: command-line parsing, console variables and commands, paths, build info, stopwatch, state machine, a job system, memory arenas and pools, generational handles, hashed string ids and frame pacing helpers. Merged in #571 (2.849.0) and #578 (2.850.0).
 - **Parts:**
   - 1.18.1 CLI, console and cvars - `Core/CommandLine`, `Core/Console`, `Core/Cvar`, `Core/DebugOverlay` - (#571) `CommandLine` flag and value parser (the player uses it, `player/main.cpp`); typed console variables (`Cvars::Int/Bool`, range, persistence, `OnChange`) and a command registry (`Console::Register/Execute`, history, completion); `DebugOverlay` builds the FPS and object-count lines, switched by the `debug.overlay` cvar; `Core/ConsoleHost` (the typed line with history and Tab completion, `--cvar NAME=VALUE`, the standard cvars `game.speed`, `r.vsync`, `debug.show_fps`, `debug.profile` and the `prof.save` / `prof.sections` commands) is what the hosts call: the player's backquote console (development builds, `--console` or `OKAY_CONSOLE=1`; drawn over the frame, runs `LoopConsole` on the run's GameLoop; without it a shipped game ignores `--cvar` with one warning; `r.vsync` is for the run only, never saved) and the editor Console panel's command line (Dear ImGui panel only; the Play loop's `time.*` commands)
@@ -449,16 +449,17 @@ Everything is on main. 2.851.0 is live: it holds 2.850.0 (#574 tools wave 2, #57
   - 1.19.3 Snapshot, diff, apply, copy - `Scene/PropertyRegistry` - `SnapshotProperties`, `DiffProperties`, `ApplyPropertyDiff` (revert or redo), `CopyProperties`
   - 1.19.4 Builder for your own components - `Scene/PropertyBuilder` - `PropertyBuilder<Torch>("Torch", "torch", "Gameplay").AddFloat(...).Commit()`
   - 1.19.5 Built-in registrations - `Scene/BuiltinProperties` - 334 properties on 26 types per docs, a few more since `space` was added to Mover and Spinner in #586 (GameObject, Transform, Camera, Light, SpriteRenderer, MeshRenderer, 2D and 3D rigidbodies and colliders, AudioSource, ParticleSystem, Mover, Spinner, Lifetime, CameraFollow, Canvas, UIPanel); `RegisterBuiltinProperties()`
+  - 1.19.7 Display names - `Scene/DisplayNames` (rows in `engine/src/Scene/DisplayNamesTable.cpp`) - THE single table of the words the editor shows about parts: plain name, group, one-line description, example, old names ("also called"), Basic settings and plain setting labels and tooltips, plus the editor's own words (Part, Object Settings, Object Template ...); `PropertyRegistry::Register` copies the setting words into `PropertyDesc::label`, `tooltip` and `level` (Simple = Basic); type names, scene records and script names never change
   - 1.19.6 Consumers - first one is `DOTween::Property` (1.2.11, #587: tweens any registered float, int, vector, colour or quaternion property by path, and the script `tween_prop`); planned: Inspector fields, per-property undo (22), keep-changes-from-Play (34.1), per-field prefab overrides (21.4) and visual-script nodes reading the registry instead of hand-written code per component
-- **Code:** `Scene/Properties`, `Scene/PropertyRegistry`, `Scene/PropertyBuilder`, `Scene/BuiltinProperties`
+- **Code:** `Scene/Properties`, `Scene/PropertyRegistry`, `Scene/PropertyBuilder`, `Scene/BuiltinProperties`, `Scene/DisplayNames`
 - **API:** `PropertyRegistry::GetProperty`, `SetProperty`, `SetPropertyFromText`, `AddChangeHook`, `ScopedHookSuppression`, `SnapshotProperties`, `DiffProperties`, `PropertyBuilder<T>`, `PropertyValue`, `PropertyDesc`, `RegisterBuiltinProperties`
 - **Editor:** none (nothing in the editor, the serializer, undo or prefab code calls it; the tween engine is the only caller)
 - **Docs:** `docs/engine/properties.md`
-- **Tests:** `property_registry`, `registry_serializer` (coverage gate: every component class in the engine headers is registered or listed in `tests/registry_known_gaps.inc`, which only shrinks)
+- **Tests:** `property_registry`, `display_names` (every addable part and Add Part row has a table row; saves unchanged), `registry_serializer` (coverage gate: every component class in the engine headers is registered or listed in `tests/registry_known_gaps.inc`, which only shrinks)
 - **Status:** Partial - the registry, builder and built-in registrations are on main (#578) with a cross-check against the scene serializer (per docs: all 325 stored properties pass); the tween engine (`DOTween::Property`) is the only consumer so far
 - **Open:** 125 component classes are still not registered (the list is `tests/registry_known_gaps.inc`, checked by `registry_serializer`; scripts, inventory, survival, terrain, voxel, spline, tilemap, animation and IK among them); only three types save through the generic record so far, every other one keeps its hand-written record; mesh geometry, particle curves and collider point lists are deliberately not properties; possible doc inconsistency: `docs/engine/properties.md` says the scene writer prints six significant digits but #575 writes the shortest exact float (`SceneSerializer.cpp` uses `std::to_chars`); subclass components need their own registration (matching is by exact type)
 - **Related:** 15.2, 22, 34, 21.4, 1.5, 14
-- **Words:** reflection, property registry, PropertyRegistry, PropertyBuilder, PropertyValue, property path, change hook, serialize field, inspector fields, snapshot, diff
+- **Words:** reflection, property registry, PropertyRegistry, PropertyBuilder, PropertyValue, property path, change hook, serialize field, inspector fields, snapshot, diff, display names, plain names, DisplayNames, Basic settings, Advanced settings, PropertyLevel
 - **Seen as:** each component needs hand-written Inspector and serializer code; a value edited in Play cannot be kept; undo cannot say what changed
 - **Ask me like:** "Register my component's fields once and get an Inspector for free"; "Set Light.intensity by name from a script"
 

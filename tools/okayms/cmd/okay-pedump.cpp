@@ -1,0 +1,278 @@
+// okay-pedump: prints the facts of a PE32+ image (EXE or DLL) that matter when two linkers' outputs are compared, and
+// compares two images. Written from Microsoft's "PE Format" document (the optional header's data directories, the
+// import directory and lookup tables, the export directory, the TLS directory and the x64 exception table). Our own
+// code: OkayLink's compatibility tests use it beside link.exe. Round 2 adds the resource directory ("The .rsrc Section"):
+// one line per resource with its type, name, language, size and a checksum of its bytes (FNV-1a, 32 bits) (docs/platform/okaylink.md, "Compatibility tests").
+//   okay-pedump image.exe              every fact, one per line
+//   okay-pedump --compare ref.exe our.exe
+//        compares the facts two linkers must agree on; prints what differs; exit 0 when they agree, 1 when not.
+//        Extra imports in the second image are listed as notes, not failures (link.exe drops the imports of code
+//        that /OPT:REF removed; OkayLink keeps a little more).
+
+#include "okayms/file_io.hpp"
+#include "okayms/link_rsrc.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct Facts {
+    bool ok = false;
+    std::string error;
+    std::string kind;  // exe or dll
+    uint16_t machine = 0;
+    uint16_t subsystem = 0;
+    bool entry = false;
+    std::vector<std::string> sections;  // "name rwx"
+    std::set<std::string> imports;      // "dll!name" with the DLL name in lower case, or "dll!#ordinal"
+    std::set<std::string> exports;      // names, or "#ordinal" for one with no name
+    bool tls = false;
+    size_t tls_callbacks = 0;
+    size_t exceptions = 0;
+    bool exceptions_sorted = true;
+    bool base_relocations = false;
+    bool load_config = false;
+    std::set<std::string> resources;  // "type name language size N fnv XXXXXXXX"
+};
+
+struct Image {
+    std::vector<uint8_t> bytes;
+    struct Sec {
+        uint32_t rva, vsize, raw, rawsize;
+    };
+    std::vector<Sec> secs;
+    uint64_t base = 0;
+    bool in(size_t at, size_t n) const { return at <= bytes.size() && n <= bytes.size() - at; }
+    uint16_t u16(size_t at) const { return in(at, 2) ? static_cast<uint16_t>(bytes[at] | (bytes[at + 1] << 8)) : 0; }
+    uint32_t u32(size_t at) const {
+        return in(at, 4) ? static_cast<uint32_t>(bytes[at]) | (static_cast<uint32_t>(bytes[at + 1]) << 8) |
+                               (static_cast<uint32_t>(bytes[at + 2]) << 16) | (static_cast<uint32_t>(bytes[at + 3]) << 24)
+                         : 0;
+    }
+    uint64_t u64(size_t at) const { return static_cast<uint64_t>(u32(at)) | (static_cast<uint64_t>(u32(at + 4)) << 32); }
+    // File offset of an RVA, or SIZE_MAX.
+    size_t off(uint32_t rva) const {
+        for (const Sec& s : secs) {
+            const uint32_t span = std::max(s.vsize, s.rawsize);
+            if (rva >= s.rva && rva < s.rva + span) {
+                if (rva - s.rva >= s.rawsize) return SIZE_MAX;  // zero-filled tail, not in the file
+                return static_cast<size_t>(s.raw) + (rva - s.rva);
+            }
+        }
+        return SIZE_MAX;
+    }
+    std::string str(uint32_t rva) const {
+        size_t at = off(rva);
+        std::string text;
+        while (at != SIZE_MAX && at < bytes.size() && bytes[at] != 0 && text.size() < 4096) text.push_back(static_cast<char>(bytes[at++]));
+        return text;
+    }
+};
+
+Facts read_facts(const std::string& path) {
+    Facts f;
+    Image img;
+    img.bytes = okayms::read_file(path, &f.error);
+    if (!f.error.empty()) return f;
+    if (img.bytes.size() < 0x40 || img.bytes[0] != 'M' || img.bytes[1] != 'Z') {
+        f.error = path + ": not an MZ file";
+        return f;
+    }
+    const uint32_t pe = img.u32(0x3C);
+    if (img.u32(pe) != 0x00004550u) {
+        f.error = path + ": no PE signature";
+        return f;
+    }
+    f.machine = img.u16(pe + 4);
+    const uint16_t nsec = img.u16(pe + 6);
+    const uint16_t opt_size = img.u16(pe + 20);
+    const uint16_t chars = img.u16(pe + 22);
+    const size_t opt = pe + 24;
+    if (img.u16(opt) != 0x20B) {
+        f.error = path + ": not PE32+";
+        return f;
+    }
+    f.kind = (chars & 0x2000) != 0 ? "dll" : "exe";
+    f.entry = img.u32(opt + 16) != 0;
+    img.base = img.u64(opt + 24);
+    f.subsystem = img.u16(opt + 68);
+    const uint32_t ndirs = img.u32(opt + 108);
+    auto dir = [&](uint32_t i, uint32_t* rva, uint32_t* size) {
+        *rva = i < ndirs ? img.u32(opt + 112 + i * 8) : 0;
+        *size = i < ndirs ? img.u32(opt + 112 + i * 8 + 4) : 0;
+    };
+    const size_t sh = opt + opt_size;
+    for (uint16_t i = 0; i < nsec; ++i) {
+        const size_t at = sh + i * 40u;
+        if (!img.in(at, 40)) break;
+        std::string name(reinterpret_cast<const char*>(img.bytes.data() + at), 8);
+        name = name.substr(0, name.find('\0'));
+        const uint32_t ch = img.u32(at + 36);
+        std::string rwx;
+        rwx += (ch & 0x40000000u) ? 'r' : '-';
+        rwx += (ch & 0x80000000u) ? 'w' : '-';
+        rwx += (ch & 0x20000000u) ? 'x' : '-';
+        f.sections.push_back(name + " " + rwx);
+        img.secs.push_back({img.u32(at + 12), img.u32(at + 8), img.u32(at + 20), img.u32(at + 16)});
+    }
+    uint32_t rva = 0, size = 0;
+    dir(1, &rva, &size);  // imports
+    if (rva != 0) {
+        for (uint32_t d = 0;; ++d) {
+            const size_t at = img.off(rva + d * 20u);
+            if (at == SIZE_MAX || !img.in(at, 20)) break;
+            const uint32_t ilt = img.u32(at), name = img.u32(at + 12), iat = img.u32(at + 16);
+            if (ilt == 0 && name == 0 && iat == 0) break;
+            const std::string dll = okayms::lower_ascii(img.str(name));
+            const uint32_t table = ilt != 0 ? ilt : iat;
+            for (uint32_t k = 0; k < 65536; ++k) {
+                const size_t e = img.off(table + k * 8u);
+                if (e == SIZE_MAX) break;
+                const uint64_t entry = img.u64(e);
+                if (entry == 0) break;
+                if ((entry >> 63) != 0) f.imports.insert(dll + "!#" + std::to_string(entry & 0xFFFF));
+                else f.imports.insert(dll + "!" + img.str(static_cast<uint32_t>(entry) + 2));
+            }
+        }
+    }
+    dir(0, &rva, &size);  // exports
+    if (rva != 0) {
+        const size_t at = img.off(rva);
+        if (at != SIZE_MAX) {
+            const uint32_t base = img.u32(at + 16), nfun = img.u32(at + 20), nnames = img.u32(at + 24);
+            const uint32_t fun = img.u32(at + 28), names = img.u32(at + 32), ords = img.u32(at + 36);
+            std::set<uint32_t> named;
+            for (uint32_t i = 0; i < nnames && i < 65536; ++i) {
+                f.exports.insert(img.str(img.u32(img.off(names + i * 4))));
+                named.insert(img.u16(img.off(ords + i * 2)));
+            }
+            for (uint32_t i = 0; i < nfun && i < 65536; ++i)
+                if (named.count(i) == 0 && img.u32(img.off(fun + i * 4)) != 0) f.exports.insert("#" + std::to_string(base + i));
+        }
+    }
+    dir(9, &rva, &size);  // TLS
+    if (rva != 0) {
+        f.tls = true;
+        const size_t at = img.off(rva);
+        const uint64_t callbacks = at == SIZE_MAX ? 0 : img.u64(at + 24);
+        if (callbacks != 0 && callbacks > img.base) {
+            for (uint32_t k = 0; k < 1024; ++k) {
+                const size_t e = img.off(static_cast<uint32_t>(callbacks - img.base) + k * 8u);
+                if (e == SIZE_MAX || img.u64(e) == 0) break;
+                ++f.tls_callbacks;
+            }
+        }
+    }
+    dir(3, &rva, &size);  // exceptions
+    if (rva != 0 && size >= 12) {
+        f.exceptions = size / 12u;
+        uint32_t last = 0;
+        for (size_t i = 0; i < f.exceptions; ++i) {
+            const size_t e = img.off(rva + static_cast<uint32_t>(i * 12));
+            const uint32_t begin = e == SIZE_MAX ? 0 : img.u32(e);
+            if (begin < last) f.exceptions_sorted = false;
+            last = begin;
+        }
+    }
+    dir(2, &rva, &size);  // resources
+    if (rva != 0 && size != 0) {
+        // The bytes from the directory to the end of its section (the data entries point into the same section).
+        for (const Image::Sec& sec : img.secs) {
+            if (rva < sec.rva || rva >= sec.rva + std::max(sec.vsize, sec.rawsize)) continue;
+            const size_t from = img.off(rva);
+            const size_t end = static_cast<size_t>(sec.raw) + sec.rawsize;
+            if (from == SIZE_MAX || end > img.bytes.size() || from > end) break;
+            const std::vector<uint8_t> bytes(img.bytes.begin() + static_cast<long>(from), img.bytes.begin() + static_cast<long>(end));
+            const auto leaves = okayms::read_image_resources(bytes, rva);
+            if (!leaves.ok()) {
+                f.resources.insert("UNREADABLE " + leaves.error);
+                break;
+            }
+            for (const okayms::ResourceLeaf& leaf : leaves.value) {
+                uint32_t hash = 2166136261u;  // dup-allow: okay-ms is standalone (no engine library)
+                for (uint8_t byte : leaf.data) hash = (hash ^ byte) * 16777619u;  // dup-allow: okay-ms is standalone
+                char tail[64];
+                std::snprintf(tail, sizeof tail, " size %zu fnv %08x", leaf.data.size(), hash);
+                f.resources.insert(okayms::resource_id_text(leaf.type) + " " + okayms::resource_id_text(leaf.name) + " " +
+                                   okayms::resource_id_text(leaf.language) + tail);
+            }
+            break;
+        }
+    }
+    dir(5, &rva, &size);
+    f.base_relocations = rva != 0 && size != 0;
+    dir(10, &rva, &size);
+    f.load_config = rva != 0 && size != 0;
+    f.ok = true;
+    return f;
+}
+
+void print(const Facts& f) {
+    std::printf("kind %s\nmachine %04x\nsubsystem %u\nentry %s\n", f.kind.c_str(), f.machine, f.subsystem, f.entry ? "yes" : "no");
+    for (const std::string& s : f.sections) std::printf("section %s\n", s.c_str());
+    for (const std::string& s : f.imports) std::printf("import %s\n", s.c_str());
+    for (const std::string& s : f.exports) std::printf("export %s\n", s.c_str());
+    std::printf("tls %s callbacks %zu\n", f.tls ? "yes" : "no", f.tls_callbacks);
+    std::printf("exceptions %zu %s\n", f.exceptions, f.exceptions_sorted ? "sorted" : "NOT-SORTED");
+    std::printf("base-relocations %s\nload-config %s\n", f.base_relocations ? "yes" : "no", f.load_config ? "yes" : "no");
+    for (const std::string& r : f.resources) std::printf("resource %s\n", r.c_str());
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc == 2) {
+        const Facts f = read_facts(argv[1]);
+        if (!f.ok) {
+            std::fprintf(stderr, "okay-pedump: %s\n", f.error.c_str());
+            return 2;
+        }
+        print(f);
+        return 0;
+    }
+    if (argc == 4 && std::string(argv[1]) == "--compare") {
+        const Facts a = read_facts(argv[2]);
+        const Facts b = read_facts(argv[3]);
+        if (!a.ok || !b.ok) {
+            std::fprintf(stderr, "okay-pedump: %s\n", (!a.ok ? a.error : b.error).c_str());
+            return 2;
+        }
+        int differ = 0;
+        auto same = [&](const char* what, const std::string& x, const std::string& y) {
+            if (x == y) return;
+            std::printf("DIFFERS %s: %s vs %s\n", what, x.c_str(), y.c_str());
+            differ = 1;
+        };
+        same("kind", a.kind, b.kind);
+        same("machine", std::to_string(a.machine), std::to_string(b.machine));
+        same("subsystem", std::to_string(a.subsystem), std::to_string(b.subsystem));
+        same("entry", a.entry ? "yes" : "no", b.entry ? "yes" : "no");
+        same("tls", a.tls ? "yes" : "no", b.tls ? "yes" : "no");
+        same("tls callbacks", std::to_string(a.tls_callbacks), std::to_string(b.tls_callbacks));
+        same("exception table", a.exceptions > 0 ? "yes" : "no", b.exceptions > 0 ? "yes" : "no");
+        same("exception table sorted", b.exceptions_sorted ? "yes" : "no", "yes");
+        same("base relocations", a.base_relocations ? "yes" : "no", b.base_relocations ? "yes" : "no");
+        for (const std::string& e : a.exports)
+            if (b.exports.count(e) == 0) same("export", e, "(missing)");
+        for (const std::string& e : b.exports)
+            if (a.exports.count(e) == 0) same("export", "(missing)", e);
+        for (const std::string& i : a.imports)
+            if (b.imports.count(i) == 0) same("import", i, "(missing)");
+        for (const std::string& i : b.imports)
+            if (a.imports.count(i) == 0) std::printf("note: extra import %s\n", i.c_str());
+        for (const std::string& r : a.resources)
+            if (b.resources.count(r) == 0) same("resource", r, "(missing or different)");
+        for (const std::string& r : b.resources)
+            if (a.resources.count(r) == 0) same("resource", "(missing or different)", r);
+        if (a.load_config != b.load_config) std::printf("note: load config %s vs %s\n", a.load_config ? "yes" : "no", b.load_config ? "yes" : "no");
+        std::printf("%s\n", differ ? "facts differ" : "facts agree");
+        return differ;
+    }
+    std::fprintf(stderr, "usage: okay-pedump image | okay-pedump --compare reference image\n");
+    return 2;
+}

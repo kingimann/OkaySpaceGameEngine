@@ -1,33 +1,33 @@
-# 37. Platform & windowing
+# 37. Platform & windowing (OkayPlatform)
 
 How the engine meets the operating system. `engine/include/okay/Platform/*` is NOT a windowing layer: it holds the online-service
 clients (accounts, friends, chat, Steam, PlayFab) and two OS helpers (`NativeHttp`, `GameIpc`). The window, DPI, focus, file dialog
-and web shims live in the host programs (`player/main.cpp`, `editor/main.cpp`, `launcher/main.cpp`, SDL2) plus `Core/DisplaySettings`,
-`Core/Application`, `Input/Cursor` and `Graphics/TtfFont`. No engine window, DPI or thread API exists. Games copy and paste text through `Core/Clipboard` (SDL in the player and editor Play mode, a memory clipboard in tests). 37.9 maps the
+and web shims live in the host programs (`player/main.cpp`, `editor/main.cpp`, `launcher/main.cpp`, over `okay::platform`) plus `Core/DisplaySettings`,
+`Core/Application`, `Input/Cursor` and `Graphics/TtfFont`. No engine window, DPI or thread API exists. Games copy and paste text through `Core/Clipboard` (`okay::platform` in the player and editor Play mode, a memory clipboard in tests). 37.9 maps the
 online clients, which area 17 also describes. Nothing here is in an open PR.
 
-## 37. Platform & windowing
+## 37. Platform & windowing (OkayPlatform)
 
 ### 37.1 Window, fullscreen and display settings
 - **System:** Display Settings
-- **What:** The game player creates its SDL window (size, resizable, borderless, fullscreen, start maximized, minimum size, icon, hidden until the splash is ready), is per-monitor DPI aware on Windows, and applies the Settings screen's monitor, display mode, resolution, refresh rate, vsync and quality. A shared SDL helper lists monitors and modes for the player and the editor.
+- **What:** The game player creates its window through `okay::platform` (size, resizable, borderless, fullscreen, start maximized, minimum size, icon, hidden until the splash is ready), is per-monitor DPI aware on Windows, and applies the Settings screen's monitor, display mode, resolution, refresh rate, vsync and quality. A shared helper (`shared/PlatformDisplays.cpp`) lists monitors and modes for the player and the editor.
 - **Parts:**
   - 37.1.1 Window creation - `player/main.cpp` - flags, centered position, minimum size, window icon PNG, hidden-then-reveal to avoid a black flash, optional boot splash
-  - 37.1.2 High DPI - `player/main.cpp`, `editor/main.cpp` - `SDL_HINT_WINDOWS_DPI_AWARENESS` per-monitor, `SDL_WINDOW_ALLOW_HIGHDPI`; the editor scales its Game view by `DisplayFramebufferScale`
+  - 37.1.2 High DPI - `player/main.cpp`, `editor/main.cpp` - `Backend::SetPerMonitorDpiAware`, `WindowDesc::highDpi`; the editor scales its Game view by `DisplayFramebufferScale`
   - 37.1.3 Fullscreen, vsync and quality settings - `Core/DisplaySettings` - Prefs-backed window mode, resolution, refresh, monitor, `VSync`, `Quality`; hosts re-apply when `Generation()` moves; the player also toggles on Alt+Enter and F11 when Build Settings allows
   - 37.1.4 Build Settings window options - `editor/main.cpp` - run in background, mute when unfocused, fullscreen toggle, start maximized, minimum size, company and save-to-user-folder, read by the player from its config
   - 37.1.5 Console host loop - `Core/Application` - the terminal game loop (`Application::Run`) with console renderer, frame pacing and quit-on-Q; used by tests and headless demos
   - 37.1.6 GPU preference - `player/main.cpp` - on Windows exports NVIDIA Optimus and AMD flags so hybrid laptops use the discrete GPU
-  - 37.1.7 Monitors, modes and the confirm clock - `Core/DisplayModes`, `shared/PlatformDisplays.cpp` (through `okay::platform` on either backend; was `shared/SdlDisplays.cpp`) - list, filter and fall back; Apply then "Keep these settings?" for 10 seconds, restored on the next launch if the question was never answered
+  - 37.1.7 Monitors, modes and the confirm clock - `Core/DisplayModes`, `shared/PlatformDisplays.cpp` (through `okay::platform`; was `shared/SdlDisplays.cpp`) - list, filter and fall back; Apply then "Keep these settings?" for 10 seconds, restored on the next launch if the question was never answered
 - **Code:** `player/main.cpp`, `editor/main.cpp`, `launcher/main.cpp`, `Core/DisplaySettings`, `Core/DisplayModes`, `shared/PlatformDisplays.hpp`, `shared/PlatformDisplays.cpp`, `Core/Application`
-- **API:** `DisplaySettings::SetMode`, `SetMonitorName`, `SetResolution`, `SetRefreshHz`, `BeginTrial`, `ResolveSaved`, `sdldisplay::ListMonitors`, `sdldisplay::Apply`, script `set_display_mode`, `set_monitor`, `begin_display_confirm`
-- **Editor:** Build Settings (window and presentation options); the Settings screen in play uses the same SDL helper on the editor window
+- **API:** `DisplaySettings::SetMode`, `SetMonitorName`, `SetResolution`, `SetRefreshHz`, `BeginTrial`, `ResolveSaved`, `platformdisplay::ListMonitors`, `platformdisplay::Apply`, script `set_display_mode`, `set_monitor`, `begin_display_confirm`
+- **Editor:** Build Settings (window and presentation options); the Settings screen in play uses the same helper on the editor window
 - **Docs:** `docs/engine/display_settings.md`, `docs/release/packaging.md`, `docs/platform/web_mobile.md`
 - **Tests:** `display_settings`, `display_screen`
-- **Status:** Works for the choice itself (filtering, fallback, the 10-second revert, the Settings screen and the script nodes are tested). The player and the editor apply it through SDL. Each host still creates its own window. The own-code platform backend (`okay::platform`, `docs/platform/platform_layer.md`) is opt-in (`OKAY_PLATFORM_BACKEND=own`, Settings > Experimental "Our own window layer", Linux only): the launcher then runs with no SDL window, renderer or event loop and draws with our own OpenGL painter (`okay::platform::CreateGLPainter`, GLX / WGL; `OKAY_OWN_PAINTER=software` for the CPU painter), checked under Xvfb only (2026-11-22). The editor uses the same OpenGL painter on the own backend since 2026-11-26 (Xvfb only).
-- **Open:** no single window class shared by the player, editor and launcher (each still creates its SDL window by default); the own backend and its OpenGL painter never run on Windows or a real GPU; no Linux or macOS DPI hint (the hint is Windows only)
+- **Status:** Works for the choice itself (filtering, fallback, the 10-second revert, the Settings screen and the script nodes are tested). The player and the editor apply it through `okay::platform`. Each host still creates its own window. Since 2026-11-27 our own platform backend (`okay::platform`, `docs/platform/platform_layer.md`) is the only one (X11 on Linux, Win32 on Windows, the browser on the web; SDL2 left every program, the web player included): the launcher, editor and the OkayUI programs draw with our own OpenGL painter (`okay::platform::CreateGLPainter`, GLX / WGL; `OKAY_OWN_PAINTER=software` for the CPU painter), the player with the software painter. Linux checked under Xvfb; Windows compiled with MinGW only.
+- **Open:** no single window class shared by the player, editor and launcher (each still creates its own); the own backend and its OpenGL painter never run on real Windows or a real GPU; no Linux or macOS DPI hint (the hint is Windows only)
 - **Related:** 7.4, 8.4, 12.8, 12.9, 15.7, 18.1, 2.1
-- **Words:** window, SDL window, fullscreen, borderless, windowed, resolution, refresh rate, monitor, vsync, DPI, high DPI, HiDPI, scaling, Windows 11 125%, Alt+Enter, F11, start maximized, minimum size, window icon, DisplaySettings, PlatformDisplays, SdlDisplays, keep these settings, Application
+- **Words:** window, fullscreen, borderless, windowed, resolution, refresh rate, monitor, vsync, DPI, high DPI, HiDPI, scaling, Windows 11 125%, Alt+Enter, F11, start maximized, minimum size, window icon, DisplaySettings, PlatformDisplays, keep these settings, Application
 - **Seen as:** the game looks blurry on a scaled display; the window flashes black at start; fullscreen does not toggle; the game window has the wrong icon or title; the Settings screen quality button changes nothing; the window cannot be resized
 - **Ask me like:** "make the game window resizable with a minimum size"; "add a fullscreen toggle on F11 to my build"
 
@@ -36,16 +36,16 @@ online clients, which area 17 also describes. Nothing here is in an open PR.
 - **What:** How the game behaves when the window loses focus (keep running or pause, mute audio, release a locked cursor), the OS text-input event for typing, and the clipboard games and scripts use to copy and paste text.
 - **Parts:**
   - 37.2.1 Focus handling - `player/main.cpp` - `runInBackground`, `muteOnFocusLoss` (sets `AudioMixer::focusMuted`), focus loss releases a locked cursor until the next click
-  - 37.2.2 Cursor lock and visibility - `Input/Cursor` - gameplay sets the wish, the player applies it with SDL relative mouse mode (see 8.4)
-  - 37.2.3 Text input - `player/main.cpp`, `Input/Input` - `SDL_StartTextInput` and `Input::FeedText` carry real typed characters (see 8.1)
-  - 37.2.4 Clipboard - `Core/Clipboard`, `shared/SdlClipboard.hpp`, `player/main.cpp`, `editor/main.cpp` - `GetClipboardText` / `SetClipboardText`; the player and editor Play mode install an SDL clipboard (SDL directly, not `okay::platform`); tests use the memory clipboard; a focused input field copies, cuts and pastes with Ctrl or Command; `get_clipboard_text` / `set_clipboard_text` and the visual-script nodes Get Clipboard Text and Set Clipboard Text. The editor's own copy buttons still use Dear ImGui, and the node editors keep an internal clipboard for nodes
-- **Code:** `Core/Clipboard`, `shared/SdlClipboard.hpp`, `player/main.cpp`, `editor/main.cpp`, `Components/UIInputField`, `Input/Cursor`
+  - 37.2.2 Cursor lock and visibility - `Input/Cursor` - gameplay sets the wish, the player applies it with `okay::platform` relative mouse mode (see 8.4)
+  - 37.2.3 Text input - `player/main.cpp`, `Input/Input` - `Backend::StartTextInput` and `Input::FeedText` carry real typed characters (see 8.1)
+  - 37.2.4 Clipboard - `Core/Clipboard`, `shared/PlatformClipboard.hpp`, `player/main.cpp`, `editor/main.cpp` - `GetClipboardText` / `SetClipboardText`; the player and editor Play mode install the `okay::platform` clipboard; tests use the memory clipboard; a focused input field copies, cuts and pastes with Ctrl or Command; `get_clipboard_text` / `set_clipboard_text` and the visual-script nodes Get Clipboard Text and Set Clipboard Text. The editor's own copy buttons still call `ImGui::SetClipboardText` (Dear ImGui's names, served by OkayUI), and the node editors keep an internal clipboard for nodes
+- **Code:** `Core/Clipboard`, `shared/PlatformClipboard.hpp`, `player/main.cpp`, `editor/main.cpp`, `Components/UIInputField`, `Input/Cursor`
 - **API:** `GetClipboardText`, `SetClipboardText`, `get_clipboard_text`, `set_clipboard_text`, `Cursor::Capture`, `AudioMixer::focusMuted`, `Input::TypedText`, Build Settings "run in background" and "mute when unfocused"
 - **Editor:** Build Settings; Play mode uses the same clipboard as a built game; Console panel Copy buttons
 - **Docs:** `docs/ui/in_game_ui.md` (text fields), `docs/scripting/scripting.md`, `docs/audio/audio.md` (mute when unfocused), `docs/engine/input.md`
 - **Tests:** `tests/test_clipboard.cpp` (sanitize, field copy/cut/paste, script and visual-script functions)
-- **Status:** Works - a focused game text field and scripts can copy and paste text; the player and editor Play mode use SDL; tests never write the operating-system clipboard
-- **Open:** the input field has no caret selection, so there is no select-all shortcut; node editor copy and paste stays inside each window; no IME composition handling beyond SDL text events
+- **Status:** Works - a focused game text field and scripts can copy and paste text; the player and editor Play mode use `okay::platform`; tests never write the operating-system clipboard
+- **Open:** the input field has no caret selection, so there is no select-all shortcut; node editor copy and paste stays inside each window; IME composition through `okay::platform`'s TextEditing event (own Windows backend; unverified on Windows)
 - **Related:** 7.4, 8.1, 8.4, 12.3
 - **Words:** clipboard, copy, paste, Ctrl+V, focus, alt-tab, background, run in background, mute when unfocused, IME, text input, cursor release, SetClipboardText
 - **Seen as:** the sound keeps playing when the window loses focus; the mouse stays captured after alt-tab; the game pauses (or does not) when minimized
@@ -53,11 +53,11 @@ online clients, which area 17 also describes. Nothing here is in an open PR.
 
 ### 37.3 File dialogs
 - **System:** Platform Layer
-- **What:** Open, save and choose-folder dialogs in the editor (animation clips, dialogue, quests, sequences, behavior trees, fonts, CSV, assets, scenes, build settings) and the launcher (chat attachments, project folders, marketplace files), written for OkaySpace in `shared/FileDialog.*` (no third-party library). The system's own dialog is used when there is one; otherwise a built-in ImGui browser opens, so picking a file never needs an outside tool. The shipped game has no file dialog.
+- **What:** Open, save and choose-folder dialogs in the editor (animation clips, dialogue, quests, sequences, behavior trees, fonts, CSV, assets, scenes, build settings) and the launcher (chat attachments, project folders, marketplace files), written for OkaySpace in `shared/FileDialog.*` (no third-party library). The system's own dialog is used when there is one; otherwise a built-in browser (drawn by OkayUI) opens, so picking a file never needs an outside tool. The shipped game has no file dialog.
 - **Parts:**
   - 37.3.1 Dialog API - `shared/FileDialog.hpp`, `shared/FileDialog.cpp` - `okay::filedialog::Open`, `Save`, `Folder` (and the `*One` forms) with a callback, filters, multi-select, extension enforcing on save; path, glob and result-parsing helpers
   - 37.3.2 System backends - `shared/FileDialog.cpp` - Windows: IFileOpenDialog / IFileSaveDialog (Unicode paths); Linux: zenity, then kdialog (argument vector, no shell); macOS: osascript; `OKAY_FILE_DIALOG=builtin` forces the built-in browser
-  - 37.3.3 Built-in browser - `shared/FileDialogUI.cpp`, `BrowserModel` in `shared/FileDialog.cpp` - modal ImGui window (places, folder list, name field, filter box, replace prompt); shows in the UI context that asked (the launcher's chat has its own window)
+  - 37.3.3 Built-in browser - `shared/FileDialogUI.cpp`, `BrowserModel` in `shared/FileDialog.cpp` - modal window in Dear ImGui's names, drawn by OkayUI (places, folder list, name field, filter box, replace prompt); shows in the UI context that asked (the launcher's chat has its own window)
   - 37.3.4 Callers - `editor/main.cpp`, `editor/TimelineWindow.*`, `editor/DialogueWindow.*`, `editor/BehaviorTreeWindow.*`, `editor/LocalizationWindow.*`, `editor/AnimatorWindow.*`, `launcher/main.cpp`
 - **Code:** `shared/FileDialog.hpp`, `shared/FileDialog.cpp`, `shared/FileDialogUI.cpp`
 - **API:** `okay::filedialog::Open`, `OpenOne`, `Save`, `SaveOne`, `Folder`, `FolderOne`, `DrawBuiltin` (editor and launcher only; no engine wrapper)
@@ -92,20 +92,20 @@ online clients, which area 17 also describes. Nothing here is in an open PR.
 
 ### 37.5 Web and mobile shims
 - **System:** Platform Layer
-- **What:** The same player compiles for the browser through Emscripten (frame callback loop, SDL2 port) and is documented for Android and iOS with the standard SDL2 templates; platform differences are `#ifdef` blocks in the player.
+- **What:** The same player compiles for the browser through Emscripten (frame callback loop, our own web backend; no SDL2 since 2026-11-27); Android and iOS are documented only with the old SDL2 templates, which no longer apply; platform differences are `#ifdef` blocks in the player.
 - **Parts:**
-  - 37.5.1 Web build - `scripts/build-web.sh`, `player/main.cpp` - `emscripten_set_main_loop`, no hidden window, no UDP networking in the browser, scene preloaded into the virtual file system
-  - 37.5.2 Mobile setup - `docs/platform/web_mobile.md` - SDL2 Android and iOS project steps; no project files in the repo
-  - 37.5.3 Touch feed - `player/main.cpp`, `editor/main.cpp` - SDL finger events into `Input::FeedTouch` (see 8.4)
+  - 37.5.1 Web build - `scripts/build-web.sh`, `player/main.cpp` - `emscripten_set_main_loop`, no hidden window, no UDP networking in the browser; the game's files are packed beside the player by `scripts/web_package.py` (18.2), not baked in
+  - 37.5.2 Mobile setup - `docs/platform/web_mobile.md` - SDL2 Android and iOS project steps from before SDL2 left (out of date); no project files in the repo
+  - 37.5.3 Touch feed - `player/main.cpp`, `editor/main.cpp` - the platform's `FingerDown` / `FingerMotion` / `FingerUp` events (web and Xbox UWP backends only) into `Input::FeedTouch` (see 8.4)
 - **Code:** `scripts/build-web.sh`, `player/main.cpp`, `docs/platform/web_mobile.md`
 - **API:** `scripts/build-web.sh <scene>`; `__EMSCRIPTEN__` blocks in the player
 - **Editor:** Build Settings export targets
 - **Docs:** `docs/platform/web_mobile.md`
 - **Tests:** -
 - **Status:** Partial - web build script and the `__EMSCRIPTEN__` main loop exist (read); Android and iOS are instructions only; the WebGL CI job is covered in area 18.3
-- **Open:** Android and iOS projects are not in the repo; web has no networking. The player feeds SDL finger events on desktop and web, and gestures and on-screen controls are described in `docs/engine/input.md`
+- **Open:** Android and iOS projects are not in the repo, and there is no Android or iOS platform backend; web has no networking. The player feeds the platform's finger events (sent only by the web and Xbox UWP backends), and gestures and on-screen controls are described in `docs/engine/input.md`
 - **Related:** 18.2, 18.3, 8.4, 12.9
-- **Words:** WebGL, Emscripten, WebAssembly, wasm, browser build, Android, iOS, mobile build, APK, SDL2 port, touch, build-web.sh
+- **Words:** WebGL, Emscripten, WebAssembly, wasm, browser build, Android, iOS, mobile build, APK, touch, build-web.sh
 - **Seen as:** the web build shows a blank page or freezes the tab; multiplayer does not connect in the browser; touch controls do not work on a phone; the mobile build has no project to open
 - **Ask me like:** "export my game to the browser"; "set up an Android project for the player"
 
@@ -150,9 +150,9 @@ online clients, which area 17 also describes. Nothing here is in an open PR.
 
 ### 37.8 Per-user folders
 - **System:** Platform Layer
-- **What:** Where per-user data goes: saves in the user's app folder (via SDL), launcher data under the OS config folder, and achievements in a folder shared by games and the launcher.
+- **What:** Where per-user data goes: saves in the user's app folder (via `okay::platform`), launcher data under the OS config folder, and achievements in a folder shared by games and the launcher.
 - **Parts:**
-  - 37.8.1 Save folder - `player/main.cpp` - `SDL_GetPrefPath(company, app)` when "save to user folder" is on
+  - 37.8.1 Save folder - `player/main.cpp` - `Backend::PrefPath(company, app)` when "save to user folder" is on
   - 37.8.2 Launcher config folder - `Platform/Account/AccountService` - `%APPDATA%/OkaySpace` on Windows, `$XDG_CONFIG_HOME` or `~/.config/OkaySpace` elsewhere; the IPC folder in 37.6 lives under it
   - 37.8.3 Achievements folder - `Platform/Achievements` - `%LOCALAPPDATA%\OkaySpace` on Windows, `~/.okayspace` elsewhere
 - **Code:** `player/main.cpp`, `Platform/Account/AccountService`, `Platform/Achievements`

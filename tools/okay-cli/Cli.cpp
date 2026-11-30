@@ -341,6 +341,7 @@ bool CreateEmptyProject(const std::string& root, const std::string& name, const 
     std::string text = oked::WriteProjectSettings(settings, "");
     const std::string stamp = okayver::NormalizeVersion(EngineVersion());
     if (!stamp.empty()) text = okayver::SetStampInText(text, stamp);
+    text = okayver::SetKeyInText(text, okayver::FormatKey(), std::to_string(okayver::kProjectFormat));   // a new project is in this build's format
     const fs::path settingsFile = okayproj::SettingsPath(root);
     const fs::path scene = okayproj::layout::FirstScenePath(fs::path(root), name);   // <root>/Assets/Scenes
     const fs::path input = fs::path(root) / "Assets" / "input.okayinput";
@@ -679,7 +680,7 @@ std::string StampWords(const std::string& projectStamp) {
     switch (okayver::Decide(projectStamp, EngineVersion())) {
         case D::Same: return "the same as this engine";
         case D::SamePatchLine: return "the same release line as this engine";
-        case D::Older: return "older than this engine (the editor offers to upgrade it when you open it)";
+        case D::Older: return "older than this engine (it opens as it is unless its project format is older)";
         case D::Newer: return "newer than this engine: use a newer okay and editor";
         case D::DevBuild: return "this engine is a development build";
         default: return "not recorded yet";
@@ -818,6 +819,8 @@ int CmdDoctor(const std::vector<std::string>& args, const std::string& project, 
 
 } // namespace
 
+AutomationFn& AutomationEntry() { static AutomationFn fn = nullptr; return fn; }
+
 int Main(const std::vector<std::string>& argsIn, const Io& io) {
     // --project FOLDER (or -C FOLDER) may come before the command, and only there: after the command every word
     // belongs to it (a save message, a file name, anything after --).
@@ -858,6 +861,13 @@ int Main(const std::vector<std::string>& argsIn, const Io& io) {
             a.push_back("--zip");
         for (const std::string& x : a) if (x == "--help" || x == "-h") { io.Say(HelpText("export")); return 0; }
         return CmdBuild(a, project, io);
+    }
+    if (cmd == "mcp" || cmd == "automation") {
+        if (!AutomationEntry()) {
+            io.Warn("okay " + cmd + " runs from a terminal (the okay program). Inside the editor, turn on View > Automation Link instead.");
+            return 1;
+        }
+        return AutomationEntry()(args, project, io);
     }
     if (cmd == "project") return detail::ProjectMain(rest, project, io);
     if (cmd == "scene") return detail::SceneMain(rest, project, io);

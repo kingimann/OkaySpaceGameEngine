@@ -40,6 +40,7 @@
 #include <vector>
 
 namespace okay {
+namespace hw { struct RendererInfo; }
 namespace rhi {
 
 enum class Backend : std::uint8_t { Software, OpenGL, D3D11, D3D12, Vulkan, WebGPU };
@@ -273,6 +274,8 @@ private:
 struct Caps {
     Backend backend = Backend::Software;
     std::string deviceName;            ///< "Software", or the GL_RENDERER string
+    std::string version;               ///< GL_VERSION, or "feature level 11_0" (Direct3D); "" when unknown
+    std::string vendor;                ///< GL_VENDOR when known
     int maxTextureSize = 0;
     int maxTextureSlots = kMaxTextureSlots;
     bool floatRenderTargets = false;   ///< RGBA16F / RGBA32F can be render targets
@@ -364,6 +367,9 @@ struct GLDeviceOptions {
 /// succeeded (the RHI shares the renderer's loaded GL entry points, no second loader).
 /// Null when GL is not loaded.
 std::unique_ptr<Device> CreateOpenGLDevice(const GLDeviceOptions& opt = {});
+/// The caps an OpenGL device on the CURRENT context has (what CreateOpenGLDevice fills), without making a device or
+/// any GL object. Needs GLRenderer::LoadGL(); a default (Software) Caps when GL is not loaded.
+Caps QueryOpenGLCaps();
 /// OpenGL only: use an existing GL texture (made by other code) as an RHI texture. The
 /// RHI never deletes it. Empty handle on other backends.
 TextureHandle WrapGLTexture(Device& dev, unsigned int glTexture, const TextureDesc& d);
@@ -377,11 +383,17 @@ void AbandonGLDevice(Device& dev);
 /// Null on other platforms or when `d3d11Device` is null. Swap chains are off-screen
 /// textures for now (like Software): the host reads or copies BackBuffer().
 std::unique_ptr<Device> CreateD3D11Device(void* d3d11Device);
+/// The caps a Direct3D 11 device on `d3d11Device` has (what CreateD3D11Device fills), without making an RHI device.
+/// A default (Software) Caps on other platforms or when `d3d11Device` is null.
+Caps QueryD3D11Caps(void* d3d11Device);
 /// Direct3D 11 only: use an existing ID3D11Texture2D (void*) as an RHI texture. The RHI makes
 /// its own views and holds a reference while the handle lives. Empty handle on other backends.
 TextureHandle WrapD3D11Texture(Device& dev, void* d3d11Texture2D, const TextureDesc& d);
 /// The text the Direct3D 11 backend puts before every HLSL stage (defines rhiClip).
 extern const char* const kHlslPrelude;
+
+/// The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).
+hw::RendererInfo ToHardwareInfo(const Caps& caps);
 
 } // namespace rhi
 } // namespace okay

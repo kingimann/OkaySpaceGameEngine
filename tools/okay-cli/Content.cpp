@@ -569,24 +569,33 @@ int ProjectMain(const std::vector<std::string>& args, const std::string& project
         return 2;
     }
     if (sub == "upgrade") {
-        using D = okayver::Decision;
-        const D d = okayver::Decide(st.version, EngineVersion());
-        if (d == D::Newer) { io.Warn("The project was saved by a newer engine (" + st.version + "). Use that okay and editor, or newer."); return 1; }
-        if (d == D::DevBuild) { io.Warn("This okay is a development build, so it can't stamp a version on the project."); return 1; }
-        if (d == D::Same || d == D::SamePatchLine) { io.Say("The project is already on this engine (" + st.version + "). Nothing to do."); return 0; }
-        // The editor's upgrade: a full backup first, every scene and prefab checked, then rewritten; on any failure the
+        // Decided on the project FORMAT, as the editor does (docs/editor/project_upgrade.md): another engine version of the
+        // same format needs no upgrade and no backup.
+        const std::string fmt = std::to_string(okayver::kProjectFormat);
+        switch (okayver::DecideFormat(st.format, okayver::kProjectFormat)) {
+            case okayver::FormatDecision::Newer:
+                if (st.format <= 0) io.Warn("The project's format can't be read (the project_format line in project.okayproj, or the file itself). Fix or remove that line.");
+                else io.Warn("The project uses project format " + std::to_string(st.format) + ", newer than this okay reads (format " + fmt + "). Use a newer okay and editor.");
+                return 1;
+            case okayver::FormatDecision::Same:
+                io.Say("The project is already in this engine's project format (format " + fmt + "). Nothing to do: no upgrade or backup is needed.");
+                return 0;
+            case okayver::FormatDecision::Older: break;
+        }
+        // The editor's upgrade: a backup first, every scene and prefab checked, then rewritten; on any failure the
         // files are put back.
         okayup::Options opt;
         opt.projectDir = root;
         opt.fromVersion = st.version;
         opt.toVersion = okayver::NormalizeVersion(EngineVersion());
+        opt.toFormat = okayver::kProjectFormat;
         okayup::UpgradeJob job(opt);
         job.Run();
         const okayup::Result& r = job.result();
         if (!r.ok) { io.Warn("The upgrade did not work: " + r.error + (r.restoreNote.empty() ? std::string() : " " + r.restoreNote)); return 1; }
         std::string e;
         okayup::StampProject(root, opt.toVersion, &e);
-        std::string t = "Upgraded the project to " + opt.toVersion + ": " + Plural((std::size_t)r.scenes, "scene", "scenes") + " and " +
+        std::string t = "Upgraded the project to project format " + fmt + ": " + Plural((std::size_t)r.scenes, "scene", "scenes") + " and " +
                         Plural((std::size_t)r.prefabs, "prefab", "prefabs") + " checked, " + std::to_string(r.rewritten) + " rewritten.";
         if (!r.backupDir.empty()) t += "\nThe project as it was is kept in " + r.backupDir + ".";
         for (const std::string& l : r.losses) t += "\nNote: " + l;

@@ -26,8 +26,10 @@ include(${CMAKE_CURRENT_LIST_DIR}/uwp_sources.cmake)
 set(_eng_cmake "${OKAY_SOURCE_ROOT}/engine/CMakeLists.txt")
 okay_uwp_collect(okay_crypto "${_eng_cmake}" _crypto_srcs)
 okay_uwp_collect(okay_engine "${_eng_cmake}" _engine_srcs)
+okay_uwp_collect(okay_anticheat "${_eng_cmake}" _anticheat_srcs)   # OkayAntiCheat: its own object library on the desktop, compiled into this one here
+list(APPEND _engine_srcs ${_anticheat_srcs})
 okay_uwp_excluded("${CMAKE_CURRENT_LIST_DIR}/uwp_exclude.txt" _excluded)
-if(NOT _engine_srcs OR NOT _crypto_srcs)
+if(NOT _engine_srcs OR NOT _crypto_srcs OR NOT _anticheat_srcs)
     message(FATAL_ERROR "Could not read the source lists from ${_eng_cmake}")
 endif()
 set(_kept "")
@@ -52,7 +54,7 @@ target_compile_features(okay_crypto_uwp PUBLIC cxx_std_17)
 target_link_libraries(okay_crypto_uwp PUBLIC bcrypt)
 
 # Painter.cpp: the shared part of okay::platform::Painter (texture cache, font atlas upload); the engine adds it with target_sources, not in the add_library list.
-add_library(okay_engine_uwp STATIC ${_kept} ${OKAY_SOURCE_ROOT}/engine/src/Platform/Painter.cpp ${OKAY_SOURCE_ROOT}/platform/xbox_uwp/UwpPlatform.cpp)
+add_library(okay_engine_uwp STATIC ${_kept} ${OKAY_SOURCE_ROOT}/engine/src/Platform/Painter.cpp ${OKAY_SOURCE_ROOT}/engine/src/Platform/BackendWait.cpp ${OKAY_SOURCE_ROOT}/platform/xbox_uwp/UwpPlatform.cpp)
 target_include_directories(okay_engine_uwp PUBLIC ${_incs} ${OKAY_SOURCE_ROOT}/platform/xbox_uwp)
 target_compile_definitions(okay_engine_uwp PUBLIC ${_defs})
 set_target_properties(okay_engine_uwp PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)   # the engine is C++17 even when the shell is C++20

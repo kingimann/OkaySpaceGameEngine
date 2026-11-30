@@ -2,7 +2,9 @@
 // ConsoleModel::Rows() so filters, collapse and the source link are the model's.
 #include "EditorCommon.hpp"
 #include "ConsolePanel.hpp"
+#include <atomic>
 #include "EditorWidgets.hpp"
+#include "EditorLayoutMath.hpp"     // PlanSearchRow: the search box gets its own row when the tools need the width
 #include "MainShared.hpp"
 #include "ProblemsPanel.hpp"
 #include "ConsoleScriptLink.hpp"   // shared/: which script and line an entry points to (also used by the OkayUI port)
@@ -17,11 +19,6 @@
 #include <ctime>
 #include <set>
 
-#ifdef OKAY_HAVE_OKAYUI
-#include "OkayUIHost.hpp"        // the hosted region
-#include "OkayUIHostImGui.hpp"   // is an ImGui popup in the way of it?
-#include "OkayUIScreens.hpp"     // the OkayUI port of this panel
-#endif
 
 namespace oked {
 
@@ -131,10 +128,13 @@ static void SaveConsoleLog(const std::string& text) {
     else ConsoleLog("Couldn't save the Console: " + err, 2);
 }
 void ConsoleSetMirror(void (*fn)(const std::string&, int)) { g_consoleMirror = fn; }
+static std::atomic<unsigned long long> g_consoleSerial{0};   // ConsoleLineSerial (atomic: a worker thread may log)
+unsigned long long ConsoleLineSerial() { return g_consoleSerial.load(std::memory_order_relaxed); }
 
 void ConsoleLog(const std::string& msg, int level) {
     if (level < 0) level = 0;
     if (level > 2) level = 2;
+    g_consoleSerial.fetch_add(1, std::memory_order_relaxed);
     okaycrash::ctx::ConsoleLine(level, msg.c_str());   // a copy for the crash report, kept as logged
     if (!g_clockSet) { g_model.SetClock(WallClock); g_clockSet = true; }
     std::string category, text = msg;
@@ -227,43 +227,6 @@ std::unique_ptr<okay::LoopConsole> ConsoleAttachHost(okay::GameLoop& loop, int a
     return cmds;
 }
 
-#ifdef OKAY_HAVE_OKAYUI
-// The Console panel drawn by OkayUI (View > Rendering & Performance > UI backend, or OKAY_UI_BACKEND=okayui). The ImGui window stays: it
-// is the dock tab, the title with the counts and the close box, and it hands its free area to OkayUI as one rectangle.
-namespace {
-okayuiscreens::ConsoleViewState g_okayView;
-}
-
-void DrawConsoleOkayUI(const char* title) {
-    g_model.SetPauseOnError(g_errorPause);
-    if (g_model.ConsumePauseRequest()) g_paused = true;
-    if (g_preferPending) { g_okayView.preferCategory = g_preferCategory; g_preferPending = false; }
-    if (ImGui::Begin(title, &g_showConsole, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse) &&
-        !okayuihost::HiddenInImGui(ImGui::GetCurrentWindow())) {   // a frame ImGui keeps hidden (a tab about to come to the front): nothing shows
-        const ImVec2 p = okayuihost::ToMainWindowPixels(ImGui::GetCursorScreenPos());   // OkayUI's pixels, not ImGui's desktop ones
-        ImVec2 a = ImGui::GetContentRegionAvail();
-        a.x = std::max(a.x, 8.0f); a.y = std::max(a.y, 8.0f);
-        ImGui::InvisibleButton("##okayui_console", a);   // the rectangle: an ImGui item, so ImGui does not move or scroll the window under it
-        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);    // the wheel scrolls the OkayUI log, not the ImGui window
-        OkayUIRegion().Offer(p.x, p.y, a.x, a.y, ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem));
-        okayuiscreens::ConsoleHost host;
-        host.clearOnPlay = &g_clearConsoleOnPlay;
-        host.pauseOnError = &g_errorPause;
-        g_okayView.collapse = g_consoleCollapse;   // one shared, remembered setting for both backends
-        host.copyText = [](const std::string& s) { ImGui::SetClipboardText(s.c_str()); };
-        host.saveLog = [](const std::string& text) { SaveConsoleLog(text); };
-        host.activateSource = [](const okay::ConsoleSource& s) { ActivateBoundConsoleSource(s); };
-        host.openScript = [](const std::string& path, int line) { OpenScriptFileInEditorAt(path, line); };
-        host.cleared = [] { RefreshCounts(); };
-        OkayUI::PushTextScale(g_uiScale);
-        okayuiscreens::DrawConsole(g_model, g_okayView, host, p.x, p.y, a.x, a.y);
-        if (g_okayView.collapse != g_consoleCollapse) { g_consoleCollapse = g_okayView.collapse; SaveSettings(); }
-        OkayUI::PopTextScale();
-        RefreshCounts();
-    }
-    ImGui::End();
-}
-#endif
 
 void DrawConsole() {
     static char filter[96] = "";
@@ -273,30 +236,16 @@ void DrawConsole() {
     static int catSel = 0;
 
     char conTitle[64];
-#ifdef OKAYUI_STABLE_PANEL_TITLES   // window mode (editor/OkayUIHostPanels.cpp): the dock layout names a window by its title, so the title must not carry the counts
-    std::snprintf(conTitle, sizeof(conTitle), "Console###Console");
-#else
+    // The title carries the counts; the "###Console" id keeps it one window (and one dock tab) while they change.
     if (g_consoleCounts[2] > 0)
         std::snprintf(conTitle, sizeof(conTitle), "Console  [x %d]###Console", g_consoleCounts[2]);
     else if (g_consoleCounts[1] > 0)
         std::snprintf(conTitle, sizeof(conTitle), "Console  [! %d]###Console", g_consoleCounts[1]);
     else
         std::snprintf(conTitle, sizeof(conTitle), "Console###Console");
-#endif
     g_model.SetPauseOnError(g_errorPause);
     if (g_model.ConsumePauseRequest()) g_paused = true;
 
-#ifdef OKAY_HAVE_OKAYUI
-    // The opt-in OkayUI backend: the same panel, drawn by OkayUI inside this window. OkayUI draws over every ImGui window, so
-    // while an ImGui popup (a menu, a modal) or a window in front is over the panel the Dear ImGui version below is drawn instead.
-    if (UseOkayUIBackend()) {
-        const ImGuiWindow* cw = ImGui::FindWindowByName(conTitle);
-        if (!cw || !okayuihost::CoveredInImGui(cw, cw->Pos.x, cw->Pos.y, cw->Size.x, cw->Size.y)) {
-            DrawConsoleOkayUI(conTitle);
-            return;
-        }
-    }
-#endif
     if (ImGui::Begin(conTitle, &g_showConsole)) {
         const ImVec4 cInfo(0.82f, 0.84f, 0.88f, 1.0f);
         const ImVec4 cWarn(0.95f, 0.80f, 0.35f, 1.0f);
@@ -318,20 +267,32 @@ void DrawConsole() {
         }
         if (catSel < 0 || catSel >= (int)cats.size()) catSel = 0;
 
-        if (IconButton("##cclear", TbIcon::Clear, "Clear the console")) { ConsoleClear(); selectedSeq = ~0ull; }
-        ImGui::SameLine();
-        const float catW = 128.0f;
+        const float catW = ImGui::GetFontSize() * 8.0f;   // (128 at 100%; it grows with the UI scale as its text does)
         auto pillW = [&](int count) {
             char b[16]; std::snprintf(b, sizeof(b), "%d", count);
             return ImGui::CalcTextSize(b).x + ImGui::GetFontSize() * 0.9f + cst.FramePadding.x * 2.0f;
         };
-        float pillsW = pillW(g_consoleCounts[0]) + pillW(g_consoleCounts[1]) + pillW(g_consoleCounts[2]) +
-                       cst.ItemSpacing.x * 0.5f * 2.0f;
         float moreW = ImGui::GetFrameHeight();
         const float collapseW = ImGui::CalcTextSize("Collapse").x + cst.FramePadding.x * 2.0f;
-        SearchField("##cfilter", filter, sizeof(filter), "Search log",
-                    -(pillsW + collapseW + moreW + catW + cst.ItemSpacing.x * 4.0f));
+        // The search box takes what the tools leave; when that is too little to read its hint it gets a row of its own above them,
+        // and when the tools do not fit that row either the level pills and Collapse move into the "..." menu from the right
+        // (okay::edlayout::PlanSearchRow: the tools ran past the panel's right edge at 125% and 150%).
+        const float clearW = ImGui::GetFrameHeight();
+        const float fixedW = clearW + catW + moreW + cst.ItemSpacing.x * 3.0f;   // Clear, the category list, "..." and their gaps
+        std::vector<okay::edlayout::ToolbarItem> movable;                         // the three level pills, then Collapse
+        for (int k = 0; k < 3; ++k) { const float w = pillW(g_consoleCounts[k]); movable.push_back({w, w, 0}); }
+        movable.push_back({collapseW, collapseW, 1});
+        const okay::edlayout::SearchRow sr = okay::edlayout::PlanSearchRow(ImGui::GetContentRegionAvail().x, fixedW, movable,
+                                                                          cst.ItemSpacing.x * 0.5f, cst.ItemSpacing.x, ImGui::GetFontSize() * 7.0f);
+        const ImVec4 levelCol[3] = {cInfo, cWarn, cErr};
+        bool* const levelOn[3] = {&showInfo, &showWarn, &showError};
+        static const char* const kPillId[3] = {"##cinfo", "##cwarn", "##cerr"};
+        static const char* const kPillTip[3] = {"Show / hide messages", "Show / hide warnings", "Show / hide errors"};
+        static const char* const kLevelName[3] = {"Messages", "Warnings", "Errors"};
+        if (sr.ownRow) SearchField("##cfilter", filter, sizeof(filter), "Search log", sr.searchW);
+        if (IconButton("##cclear", TbIcon::Clear, "Clear the console")) { ConsoleClear(); selectedSeq = ~0ull; }
         ImGui::SameLine();
+        if (!sr.ownRow) { SearchField("##cfilter", filter, sizeof(filter), "Search log", sr.searchW); ImGui::SameLine(); }
         ImGui::SetNextItemWidth(catW);
         if (ImGui::BeginCombo("##ccat", cats[catSel].c_str())) {
             for (int i = 0; i < (int)cats.size(); ++i) {
@@ -357,14 +318,15 @@ void DrawConsole() {
                 ImGui::GetColorU32(on ? col : ImVec4(col.x, col.y, col.z, 0.35f)));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
         };
-        ImGui::SameLine();
-        pill("##cinfo", showInfo,  cInfo, g_consoleCounts[0], "Show / hide messages");
-        ImGui::SameLine(0, cst.ItemSpacing.x * 0.5f);
-        pill("##cwarn", showWarn,  cWarn, g_consoleCounts[1], "Show / hide warnings");
-        ImGui::SameLine(0, cst.ItemSpacing.x * 0.5f);
-        pill("##cerr",  showError, cErr,  g_consoleCounts[2], "Show / hide errors");
-        ImGui::SameLine();
-        {   // Collapse: lit while on, remembered between sessions (okay_settings.txt)
+        bool firstPill = true;
+        for (int k = 0; k < 3; ++k) {
+            if (!sr.tools.shown[(std::size_t)k]) continue;   // (in the "..." menu)
+            ImGui::SameLine(0, firstPill ? -1.0f : cst.ItemSpacing.x * 0.5f);
+            pill(kPillId[k], *levelOn[k], levelCol[k], g_consoleCounts[k], kPillTip[k]);
+            firstPill = false;
+        }
+        if (sr.tools.shown[3]) {   // Collapse: lit while on, remembered between sessions (okay_settings.txt)
+            ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(g_consoleCollapse ? ImGuiCol_ButtonActive : ImGuiCol_FrameBg));
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(g_consoleCollapse ? ImGuiCol_Text : ImGuiCol_TextDisabled));
             if (ImGui::Button("Collapse##ccollapse", ImVec2(collapseW, 0))) { g_consoleCollapse = !g_consoleCollapse; SaveSettings(); }
@@ -374,6 +336,15 @@ void DrawConsole() {
         ImGui::SameLine();
         if (IconButton("##cmore", TbIcon::More, "Console options")) ImGui::OpenPopup("##conopts");
         if (ImGui::BeginPopup("##conopts")) {
+            if (sr.tools.overflowed > 0) {   // the tools the narrow row had no room for
+                for (int k = 0; k < 3; ++k) {
+                    if (sr.tools.shown[(std::size_t)k]) continue;
+                    char lbl[48]; std::snprintf(lbl, sizeof(lbl), "%s (%d)", kLevelName[k], g_consoleCounts[k]);
+                    ImGui::MenuItem(lbl, nullptr, levelOn[k]);
+                }
+                if (!sr.tools.shown[3] && ImGui::MenuItem("Collapse identical messages", nullptr, &g_consoleCollapse)) SaveSettings();
+                ImGui::Separator();
+            }
             ImGui::MenuItem("Auto-scroll", nullptr, &autoScroll);
             ImGui::MenuItem("Clear on Play", nullptr, &g_clearConsoleOnPlay);
             ImGui::MenuItem("Pause on error", nullptr, &g_errorPause);
@@ -397,7 +368,6 @@ void DrawConsole() {
         g_model.SetCollapse(g_consoleCollapse);
         const std::vector<okay::ConsoleRow> rows = g_model.Rows();
 
-        const ImVec4 levelCol[3] = {cInfo, cWarn, cErr};
         float detailsH = 90.0f + ImGui::GetFrameHeightWithSpacing();   // the details and the command line under the log
         ImGui::BeginChild("log", ImVec2(0, -detailsH));
         ImGuiListClipper clipper;

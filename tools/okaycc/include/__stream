@@ -306,6 +306,20 @@ public:
         x = (unsigned long)v;
         return *this;
     }
+    istream &operator>>(long long &x) {
+        long v;
+        bool neg;
+        __integer(v, neg);
+        x = v;
+        return *this;
+    }
+    istream &operator>>(unsigned long long &x) {
+        long v;
+        bool neg;
+        __integer(v, neg);
+        x = (unsigned long long)v;
+        return *this;
+    }
     istream &operator>>(unsigned short &x) {
         long v;
         bool neg;
@@ -467,6 +481,8 @@ public:
         return __unsigned(v);
     }
     ostream &operator<<(unsigned long v) { return __unsigned(v); }
+    ostream &operator<<(long long v) { return __signed((long)v); }
+    ostream &operator<<(unsigned long long v) { return __unsigned((unsigned long)v); }
     ostream &operator<<(unsigned short v) { return __unsigned(v); }
     ostream &operator<<(double v) { return __float(v); }
     ostream &operator<<(float v) { return __float(v); }
@@ -902,5 +918,36 @@ public:
 
 private:
     streambuf *__sb;
+};
+
+// istream_iterator ([istream.iterator]): the values operator>> reads from a stream, one by one. It
+// reads the first value when made and the next at each ++; once a read fails it equals the end
+// iterator (a default one). Two iterators are equal when both are at the end or both read the same
+// stream ([istream.iterator.ops]).
+template <typename T>
+class istream_iterator {
+public:
+    istream_iterator() : __in(nullptr), __val() {}
+    istream_iterator(istream &is) : __in(&is), __val() { __read(); }
+    const T &operator*() const { return __val; }
+    const T *operator->() const { return &__val; }
+    istream_iterator<T> &operator++() {
+        __read();
+        return *this;
+    }
+    istream_iterator<T> operator++(int) {
+        istream_iterator<T> old = *this;
+        __read();
+        return old;
+    }
+    bool operator==(const istream_iterator<T> &o) const { return __in == o.__in; }
+    bool operator!=(const istream_iterator<T> &o) const { return __in != o.__in; }
+
+private:
+    void __read() {
+        if (__in && !(*__in >> __val)) __in = nullptr;
+    }
+    istream *__in;
+    T __val;
 };
 }  // namespace std

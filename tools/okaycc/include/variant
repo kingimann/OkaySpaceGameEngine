@@ -5,7 +5,7 @@
 // class once per pack length, src/packs.cpp: at most fifteen alternatives). A value converts to
 // the alternative of exactly its type ([variant.ctor] chooses by overload resolution; here a
 // value of no alternative's type leaves the variant without a value, index() == variant_npos).
-// visit takes one variant. Not done: emplace, get<I> and get_if<I> by index, comparisons, moves (a move copies).
+// visit takes one variant. == and != compare. Not done: emplace, get<I> and get_if<I> by index, <, moves (a move copies).
 #pragma once
 #include <cstddef>
 #include <exception>
@@ -85,6 +85,17 @@ public:
         int j = 0;
         ((j++ == __i ? (void)f(*(T *)(void *)__s) : (void)0), ...);
     }
+    // [variant.relops]: equal when both hold the same alternative and those compare equal (both
+    // valueless: equal).
+    bool operator==(const variant<T...> &o) const {
+        if (__i != o.__i) return false;
+        if (__i < 0) return true;
+        bool r = false;
+        int j = 0;
+        ((j++ == __i ? (void)(r = *(const T *)(const void *)__s == *(const T *)(const void *)o.__s) : (void)0), ...);
+        return r;
+    }
+    bool operator!=(const variant<T...> &o) const { return !(*this == o); }
     void __copy(const variant<T...> &o) {
         int j = 0;
         ((j++ == __i ? (void)new ((void *)__s) T(*(const T *)(const void *)o.__s) : (void)0), ...);

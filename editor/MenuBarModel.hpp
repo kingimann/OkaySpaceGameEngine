@@ -217,7 +217,7 @@ inline std::vector<Entry> CreateCategories() {
         SlotMenu("create.player", "Player", "A fully set-up player (character, controller and physics) dropped into the scene."),
         SlotMenu("create.vehicles", "Vehicles", "Ready-made vehicles you can drive: cars, trucks, a bus, a buggy and a boat on the water."),
         SlotMenu("create.light", "Light", "Directional, point and spot lights."),
-        SlotMenu("create.camera", "Camera", "A camera, and the Cinemachine virtual cameras, brain and dolly rails."),
+        SlotMenu("create.camera", "Camera", "A camera, camera shots, the Camera Director and rail tracks."),
         SlotMenu("create.audio", "Audio", "A sound source and a music player."),
         SlotMenu("create.effects", "Effects", "Particles, splines, decals, cables, foliage and volumes."),
         SlotMenu("create.ui", "UI", "Every UI element is its own object, placed under the Canvas."),
@@ -304,6 +304,7 @@ inline std::vector<Entry> EditMenu(const State& s) {
     m.push_back(Sep());
     m.push_back(OnlyIf(Item("edit.darkmode", "Dark Mode", "", "Dark editor colours."), !s.darkMode, "The editor is already in dark mode."));
     m.push_back(OnlyIf(Item("edit.lightmode", "Light Mode", "", "Light editor colours."), s.darkMode, "The editor is already in light mode."));
+    m.push_back(SlotMenu("edit.appearance", "Appearance", "The design (eleven, Graphite the default) and your options: accent, density, roundness, text size, shadows, motion. Shared with the launcher."));
     m.push_back(Item("edit.projectsettings", "Project Settings..."));
     return m;
 }
@@ -398,6 +399,9 @@ inline std::vector<Entry> ViewMenu(const State& s) {
                             "Dim everything except the selected object and its children. Esc leaves isolation."),
                        s.isolating || s.selectedCount > 0, kNeedSelection));
     m.push_back(Toggle("view.uionly", "UI Editing Mode", "Lock THIS Scene view to a flat UI canvas with the 3D scene hidden.\nAlso available as the 'UI Only' button on the Scene toolbar."));
+    m.push_back(Toggle("view.automation", "Automation Link", "Connect to Claude: let an AI agent or a script work in this editor through okay mcp (its scene,\n"
+                       "selection, Undo and Play), set up Claude Desktop or Claude Code in one click, and allow or block its scripts.\n"
+                       "This computer only (127.0.0.1), with a new secret token each time, kept in a file only you can read. Remembered."));
     m.push_back(Sep());
     m.push_back(SlotMenu("view.overlays", "Scene Overlays"));
     m.push_back(SlotMenu("view.bookmarks", "Camera Bookmarks"));
@@ -413,6 +417,8 @@ inline std::vector<Entry> HelpMenu(const State&) {
     m.push_back(Sep());
     m.push_back(Item("help.updates", "Check for Updates..."));
     m.push_back(Item("help.bug", "Report a Bug...", "", "Open the Crash Log, where saved reports can be copied. The version line is copied first, so you can paste it into the report."));
+    m.push_back(Item("help.sysinfo", "System Information", "", "What this PC has (processor, instruction sets, memory, Windows version, drives, graphics cards,\n"
+                     "Direct3D / OpenGL), the renderer in use and the quality profile Auto would pick. Stays on this PC; Copy puts it on the clipboard."));
     m.push_back(Sep());
     m.push_back(Item("help.about", "About OkaySpace"));
     return m;

@@ -6,8 +6,7 @@
 // built and registered. A node that is none of these and not on the known list fails.
 #include "test_framework.hpp"
 #include "test_sandbox.hpp"
-#include "VisualScriptEditor.hpp"
-#include "VisualScriptPalette.hpp"
+#include "VisualScriptModel.hpp"
 #include "okay/Components/AnimStateMachine.hpp"
 #include "okay/Components/AudioSource.hpp"
 #include "okay/Components/BehaviorTreeRunner.hpp"
@@ -76,6 +75,9 @@ static const char* kKnownSilentBindings[] = {
     // Drawing between steps does not move the saved pose. With one step per frame the
     // drawn pose and the physics pose are the same, so the snapshot does not change.
     "Time.smoothPhysics=",
+    // These only reach the running game's Live Updates client (LiveUpdates.hpp hooks), which an exported game
+    // installs; a headless scene has none, so there is nothing to see. The client is tested in test_live_updates_game.
+    "LiveUpdate.CheckNow/0", "LiveUpdate.SetInMatch/1",
 };
 
 static std::vector<std::string> g_errs;

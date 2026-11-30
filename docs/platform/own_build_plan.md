@@ -4,11 +4,19 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-25 (round 18 added: the engine library and 20 engine test programs built with okay-build and compared with CMake+Ninja+CTest; the older rounds were not re-checked).
+> **Last checked:** 2026-11-29 (current state: still outside CMake and CI; the SDL2 and `engine/third_party` words were taken out of the tool on 2026-11-29; the rounds were not re-checked).
 
 Internal note, not a guide. Owner, 2026-11-17: start, do not replace CMake tomorrow. OFF: not in CMake, CI or releases.
 Written from general knowledge of build systems (action graph, compiler depfiles, content hashes, worker pool).
 No code from CMake, Ninja, Make, Meson, Bazel, MSBuild, ccache or sccache was read or used (rule 19a).
+
+**Now (2026-11-29).** The newest round in this note is 19 (2026-11-25, below). `CMakeLists.txt`, `cmake/` and `.github/` still do not
+name okay-build. SDL2 and Dear ImGui left the repository on 2026-11-27 and `engine/third_party/` is gone; on 2026-11-29 `okay-build native`
+stopped writing `/usr/include/SDL2`, `OKAY_PLATFORM_HAVE_SDL2`, `-lSDL2` and the `engine/third_party/stb` / `ufbx` paths and target (its
+platform list now follows the Linux list of `cmake/OkayPlatform.cmake`, and `OKAY_PLATFORM_X11_HEADERS` is written only when the X11 and
+GLX headers exist), and `package dist` no longer needs a `dll` (the engine ships none). Rounds below that mention SDL2, ufbx or the fetched
+Dear ImGui are history.
+Names such as `tests/test_math` below are build targets; `okayscript/.../Parser.hpp` and `engine/.../Platform.hpp` are shortened paths.
 
 ## Audit, re-done at cf85d6db and updated for claude/okaybuild-2 (owner brief: 12 subsystems, one build system)
 Read of `tools/okaybuild/okay-build.cpp` (about 2800 lines) and `test_okaybuild.cpp` on `grok/okaybuild-1` at `cf85d6db`, then each claim checked by running the tool (`sh tools/okaybuild/build.sh`: 194 checks passed before this branch's changes). One executable, one manifest format (`build.okay`), one state file (`.okaybuild/state`, binary OKB1). Nothing is wired into CMake, CI or releases. No Windows machine was used: Windows code is only cross-compiled with MinGW (a test does that) and, where Wine exists, run under Wine.
@@ -69,7 +77,7 @@ If `MAKEFLAGS` or `OKAY_JOBSERVER` contains `--jobserver-auth=fifo:PATH`, okay-b
 An imported command whose first word is gcc, g++, clang, clang++ or cl, and which passes `-c` or `/c`, is preprocessed and keyed like a structured compile. A later build that is missing the object copies it back and does not compile. Archives and links are left as ordinary commands.
 
 ## Native manifest (no CMake)
-`okay-build native <repo>` reads the source tree, not a CMake build directory. It writes a `build.okay` with `okay_crypto`, `okay_platform`, `ufbx`, `okay_engine` and `test_math`. Files that are only compiled for optional backends (Assimp, Steamworks, the Win32 platform file) are left out. Includes and the Linux defines (`OKAY_HAVE_SODIUM`, the platform SDL/own/X11 switches) are written into that manifest. The real `test_math` run is recorded below when it has been measured.
+`okay-build native <repo>` reads the source tree, not a CMake build directory. It writes a `build.okay` with `okay_crypto`, `okay_platform`, `okay_engine` and `test_math`. Files that are only compiled for other platforms or optional backends (Steamworks, the Win32 and web platform files) are left out. Includes and the Linux defines (`OKAY_HAVE_SODIUM`, `OKAY_NET_CRYPTO`, `OKAY_PLATFORM_HAVE_OWN`, and `OKAY_PLATFORM_X11_HEADERS` when those headers exist) are written into that manifest. The real `test_math` run is recorded below when it has been measured.
 
 ## Compact state (OKB1)
 The state file is now binary, version 1, magic `OKB1`. Paths are stored once. Hashes are 8-byte integers. The whole file is read in one shot (mapped, then copied into a pool the records point at). A file that still starts with `okaybuild-state 3` or `okaybuild-state 4` is read as the old text. A journal after a killed build is still text and is applied on top. The mtime+size shortcut is unchanged: a matching stamp is not hashed again. `--profile` prints plan time and state time apart.
@@ -117,7 +125,7 @@ An action may say `memory = N` (a plain integer, the unit is whatever the manife
 Each finished step is appended to `.okaybuild/state.journal` before the build ends. The final save folds that into `.okaybuild/state` and deletes the journal. If the process is killed first, the next run reads the journal and does not repeat a step that finished. Ctrl+C sets a flag, stops starting new steps, and ends the running command (its process group). The process then exits 130. ## Packaging
 `okay-build package` builds an exe and copies it into `dist/<name>/` with each `runtime` file beside it and each `assets` folder kept as a folder. `PACKAGE.txt` lists every copied path. Windows loads a DLL from the exe's own directory, so runtime files sit next to the exe on purpose.
 
-`scripts/build-windows-dist.sh` (read, not called) does more, and only for the whole engine: `OkaySpace.exe` and `SDL2.dll` at the top, a second `SDL2.dll` under `Tools/` next to the editor and the player, `VERSION.txt` in both places, `Assets/Textures`, `Assets/Fonts`, a curated `examples/` list, and `README.txt`. okay-build package is the general layout for one target. It does not assemble that full engine distribution.
+`scripts/build-windows-dist.sh` (read, not called) does more, and only for the whole engine: `OkaySpace.exe` at the top, the editor and the player under `Tools/` (no DLL since 2026-11-27; `dist` copies one only when a `dll` line names it), `VERSION.txt` in both places, `Assets/Textures`, `Assets/Fonts`, a curated `examples/` list, and `README.txt`. okay-build package is the general layout for one target. It does not assemble that full engine distribution.
 
 ## Packages and lockfiles
 A manifest may declare local packages: `package NAME`, then `path`, `version`, and `depend = OTHER VERSION`. There is no download and no registry. Resolving checks that every dependency names a package in the same manifest and the same version. A mismatch is an error that names both versions. The first build writes `okay.lock` (name, version, path, sorted). Later builds refuse to run when the lock and the manifest disagree, so the set of packages stays reproducible. `okay-build lock` writes or checks the same file.

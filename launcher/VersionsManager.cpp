@@ -128,6 +128,9 @@ const char* IndexName(Asset a) {
         case Asset::Editor: return "OkayEngine.exe";
         case Asset::Player: return "OkaySpacePlayer.exe";
         case Asset::Sdl: return "SDL2.dll";
+        case Asset::Browser: return "OkaySpaceBrowser.exe";
+        case Asset::ScriptEditor: return "OkaySpaceScriptEditor.exe";
+        case Asset::VisualScript: return "OkaySpaceVisualScript.exe";
     }
     return "";
 }
@@ -553,7 +556,7 @@ std::vector<AvailableRow> AvailableRows(const Index& releases, const Index& test
             auto part = [&](const std::string& s) { if (!s.empty()) r.detail += (r.detail.empty() ? "" : "  \xC2\xB7  ") + s; };
             part(e.date);
             std::uint64_t bytes = 0;
-            for (Asset a : {Asset::Editor, Asset::Player, Asset::Sdl}) {
+            for (Asset a : kReleaseAssets) {
                 const auto it = e.files.find(IndexName(a));
                 if (it != e.files.end()) bytes += it->second.size;
             }
@@ -601,7 +604,7 @@ InstallPlan PlanInstall(const Index& index, const std::string& versionIn, const 
     std::string base = bucketBase;
     if (!base.empty() && base.back() != '/') base += '/';
 
-    for (Asset a : {Asset::Editor, Asset::Player, Asset::Sdl}) {
+    for (Asset a : kReleaseAssets) {
         PlanFile f;
         f.asset = a;
         f.indexName = IndexName(a);
@@ -623,6 +626,9 @@ InstallPlan PlanInstall(const Index& index, const std::string& versionIn, const 
             }
             continue;
         }
+        // The tool programs are optional: a list from before they were published (or one without a usable checksum for a tool) installs the
+        // version without that tool; a tool is never downloaded unchecked.
+        if (IsToolAsset(a) && !f.verified) continue;
         auto add = [&](const std::string& url) {
             if (IsAcceptableUrl(url) && std::find(f.urls.begin(), f.urls.end(), url) == f.urls.end()) f.urls.push_back(url);
         };
@@ -840,11 +846,10 @@ std::vector<Installed> ListInstalled(const fs::path& launcherDir) {
     return out;
 }
 
-int CleanStale(const fs::path& launcherDir, std::chrono::seconds busyFor) {
+int CleanStale(const fs::path& launcherDir, std::chrono::seconds busyFor, fs::file_time_type now) {
     int removed = 0;
     std::error_code ec;
     std::vector<fs::path> stale;
-    const fs::file_time_type now = fs::file_time_type::clock::now();
     auto busy = [&](const fs::path& dir) {                         // anything in it (the folder itself included) written within `busyFor`
         if (busyFor.count() <= 0) return false;
         std::error_code e;
@@ -926,6 +931,10 @@ CurrentInstall FindCurrentInstall(const fs::path& launcherDir) {
     if (c.editor.empty() && DiskName(Asset::Editor) != IndexName(Asset::Editor)) c.editor = find(IndexName(Asset::Editor));
     c.player = find(DiskName(Asset::Player));
     c.sdl = find(DiskName(Asset::Sdl));
+    for (Asset a : kToolAssets) {
+        const fs::path p = find(DiskName(a));
+        if (!p.empty()) c.tools.push_back({a, p});
+    }
     return c;
 }
 
@@ -948,6 +957,8 @@ Result KeepCurrent(const fs::path& launcherDir, const std::string& currentVersio
         std::vector<Item> items{{cur.editor, DiskName(Asset::Editor), true}};
         if (havePlayer) items.push_back({cur.player, DiskName(Asset::Player), true});
         if (haveSdl) items.push_back({cur.sdl, DiskName(Asset::Sdl), false});
+        for (const auto& t : cur.tools)                                 // the tool programs that are there (optional: an older install has none)
+            if (!t.second.empty() && fs::is_regular_file(t.second, ec)) items.push_back({t.second, DiskName(t.first), true});
         std::uint64_t need = 0;
         for (const Item& it : items) { const std::uintmax_t s = fs::file_size(it.from, ec); if (!ec) need += s; }
 

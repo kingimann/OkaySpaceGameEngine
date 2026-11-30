@@ -16,14 +16,13 @@ extern int g_consoleCounts[3];   // info, warning, error currently stored in the
 // from an active ConsoleSourceScope.
 void ConsoleLog(const std::string& msg, int level = 0);
 void ConsoleClear();
+// Goes up by one with every ConsoleLog line: the idle throttle reads a change as activity (build output, a download, an import,
+// a file reload, a background job reporting), so the editor runs at full speed for a moment after it (EditorPerf.hpp QuietSeconds).
+unsigned long long ConsoleLineSerial();
 // A second reader of every line (window mode: the OkayUI Console copy). Null (the default) = none. Called after the line is stored.
 void ConsoleSetMirror(void (*fn)(const std::string&, int));
 // The Console window: severity filters with counts, category, search, collapse, details.
 void DrawConsole();
-#ifdef OKAY_HAVE_OKAYUI
-// The panel's OkayUI port (the opt-in backend): called by DrawConsole in place of the ImGui body.
-void DrawConsoleOkayUI(const char* windowTitle);
-#endif
 // The console commands behind the panel's command line: the standard cvars and commands (okay/Core/ConsoleHost.hpp),
 // the Play loop's time.* commands, and `--cvar NAME=VALUE` from the command line (a bad one is a warning here).
 // Keep the result alive while `loop` lives (it removes the time.* commands when destroyed).

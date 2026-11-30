@@ -1,10 +1,11 @@
-# 15. Editor
+# 15. Editor (OkayEditor, OkayPlugins)
 
 The OkayEngine editor (Dear ImGui on SDL): docked panels, Scene and Game views, Inspector, Project panel, many tool windows, Play mode and Build Game. About 65k lines in `editor/`, of which `editor/main.cpp` is still about 45k; the split-out panel files hold the rest.
 Only the headless logic (`EditorState`, tabs, game fiber, script text, graph model) has unit tests; the drawing code is checked by the CI `--selftest` run and by hand.
 Line ranges for `editor/main.cpp` are approximate (as of 2026-11-08) and move whenever the file is edited. (The animation windows used to be reserved for Grok's sessions; Grok no longer writes code since 2026-11-24, rule 24d.) PR #577 (a Cursor session, merged for 2.851.0) redesigned the Visual Script and Script Editor layouts and gave the whole editor a roomier layout; it edited `editor/main.cpp`, `editor/VisualScriptEditor.hpp`, `editor/ConsolePanel.cpp` and `editor/vendor/TextEditor.*` and added `editor/VsCanvasTools.hpp` (14.1.9, 13.5, 15.9.7). Draft PR #584 (updater restart after install, from the same kind of session) touches `editor/main.cpp`, `launcher/main.cpp` and adds `shared/AppRestart.hpp`; it is not on main.
+Redesign plan (2026-11-29, owner: simpler, plain words, our own look, nothing taken away): `docs/design/editor_redesign.md` (inventory, word list, layout, contexts, menus, click counts, build order in six PRs). Not built yet.
 
-## 15. Editor
+## 15. Editor (OkayEditor, OkayPlugins)
 
 ### 15.1 Hierarchy
 - **System:** Editor
@@ -36,7 +37,7 @@ Line ranges for `editor/main.cpp` are approximate (as of 2026-11-08) and move wh
 - **Parts:**
   - 15.2.1 Inspector shell - `editor/main.cpp` (`DrawInspector` ~27452-37264) - object header, per-component cards, enable checkbox, Remove, multi-edit
   - 15.2.2 Component headers and tints - `editor/main.cpp` (`CompHeader` ~25416), `editor/EditorWidgets.*` - category tint and icon per component, accent colour, icon and search buttons
-  - 15.2.3 Add Component menu - `editor/main.cpp` (~36708) - categories (Rendering, Animation, Physics, Lighting, Camera, Scripts, Audio, Gameplay, UI) with search; Scripts lists project `.okay` files and New Script
+  - 15.2.3 Add Part menu (was Add Component) - `editor/main.cpp` (~35300) - 14 groups from the display names table (Shapes & Looks, Lights & Camera, Physics, Characters & Movement, Animation, Sound, Effects & Weather, World & Terrain, Screen & Menus (UI), Game Rules (No-Code), Items, Stats & Quests, Online Play, Scripts, Tools & Advanced) plus Recent; rows show the plain name with the description as tooltip; search matches every word against the new and the old names ("rigidbody" finds Physics Body); Scripts lists project `.okay` files and New Script
   - 15.2.4 Component inspectors in main - `editor/main.cpp` - about 175 component headers by name (Sprite Renderer ~28032, Mesh Renderer ~28259, Character ~29603, Camera ~30006, controllers ~33446-34050, UI widgets ~34698-36498, Script ~31140, Visual Script ~28850)
   - 15.2.5 Inspectors in their own files - `editor/NavigationWindow.*`, `editor/BehaviorTreeWindow.*`, `editor/DialogueWindow.*`, `editor/SplineTools.*`, `editor/UIInspectorLayout.*`, `editor/UIInspectorOverlay.*` - split-out inspector bodies called from the main loop
   - 15.2.6 Character Model panel - `editor/main.cpp` (`CharacterModelPanel` ~7269-7390, auto-rig ~7391-7642) - swap model by drag and drop, Rig Model onto the humanoid skeleton
@@ -44,6 +45,7 @@ Line ranges for `editor/main.cpp` are approximate (as of 2026-11-08) and move wh
   - 15.2.8 Reference fields - `editor/InspectorPanel.*` (`AssetField`, `ObjectField`, ObjectRef properties) - drag and drop, picker and clear for asset and object references
   - 15.2.9 Component menu: Copy Values, Paste Values, Reset - `editor/InspectorPanel.*` - per-component rows in the header menu
   - 15.2.10 Prefab override UI - `editor/InspectorPanel.*`, `editor/PrefabEdit.*` (logic in `PrefabTools`) - read the differences of an instance, Revert and Apply per property or whole, with undo and updating the other instances (21.4)
+  - 15.2.12 Plain names, Basic and Advanced - `editor/InspectorPanel.*` (`PartHeaderTitle`, `PartBodyGate`, `AdvancedToggle`), `editor/InspectorModel.*` (`SplitFields`, `SplitsHandWrittenPanel`, `AdvancedOpenState`), words from `Scene/DisplayNames` (1.19.7) - every component header shows the plain name with the description, an example and the technical name as its tooltip (`displaynames::HeaderTitle`: a header that names this object keeps it, "Script (Door)", "Actions: Open gate", "Hit reaction (upper body)"; the transform section reads "Position, Rotation & Size"); every literal header in `main.cpp` has a table row (test `display_names`); registry-drawn fields use the plain labels and tooltips; Basic settings stay visible and the rest sit in an "Advanced" section that starts closed and is remembered per part type in the settings file (`advopen.<Type>`); guide `docs/editor/component_names.md`; a part with a hand-written panel and Basic settings in the table shows its Basic settings and keeps the whole hand-written panel under Advanced; "Show technical names" next to Lock Inspector (`technicalnames`, off by default)
   - 15.2.11 Play-mode note - `editor/InspectorPanel.cpp` (`DrawPlayModeNote`) - while playing, the Inspector says changes made there are not saved
 - **Code:** `editor/main.cpp`, `editor/EditorWidgets.*`, `editor/UIInspectorLayout.*`, `editor/UIInspectorOverlay.*`
 - **API:** View > Panels > Inspector; Add Component button under the component list
@@ -53,7 +55,7 @@ Line ranges for `editor/main.cpp` are approximate (as of 2026-11-08) and move wh
 - **Status:** Works - one header per component type exists; the 9.8k-line function is the biggest part of `main.cpp`; the editor-wide undo hooks that watch Inspector fields (`WatchEditUndo`) are compiled but not run in the GUI (`docs/editor/editor_undo.md`); the model behind them is tested headless
 - **Open:** polish (carried from the earlier map); `DrawInspector` is one 9.8k-line function (a splitting candidate, 15.10); values edited during Play are discarded when Play stops, on purpose (the Inspector shows a note, `DrawPlayModeNote`); keeping them is a planned feature (area 34); prefab overrides are shown and edited in the Inspector header, per property and in the Hierarchy (area 21)
 - **Related:** 15.10, 12.10, 13.4, 14.1, 21, 34
-- **Words:** Inspector, Add Component, component header, enable checkbox, Remove Component, tag, static, Character Model panel, Rig Model, script fields, component search
+- **Words:** Inspector, Object Settings, Add Component, Add Part, Part, component header, enable checkbox, Remove Component, tag, static, Fixed Object, Character Model panel, Rig Model, script fields, component search, plain names, Advanced section, Show technical names, Physics Body (Rigidbody), Sound Player (Audio Source), Detection Zone (Trigger Zone)
 - **Seen as:** a component has no card or a field is missing; Add Component search cannot find a component; values reset after editing; the Inspector is slow with many components
 - **Ask me like:** "work on 15.2.4, add Foot IK weights to the Inspector"; "Add Component should show recently used components"
 
@@ -184,7 +186,7 @@ Line ranges for `editor/main.cpp` are approximate (as of 2026-11-08) and move wh
 
 ### 15.8 Plugin system and Plugins menu
 - **System:** Editor Plugins - Lets people add their own panels, menu commands and nodes to the editor.
-  Home: `editor/main.cpp`, `examples/editor-plugins/`. Entry: `editor/main.cpp`. Also called: plugins, editor extensions, custom panels.
+  Home: `editor/main.cpp`, `examples/editor-plugins/`. Entry: `editor/main.cpp`. Also called: OkayPlugins, plugins, editor extensions, custom panels.
 - **What:** Editor plugins written in OkayScript: a file in `<project>/EditorPlugins/` or the editor's `plugins/` folder can add a panel, a menu command, and react to selection, through an `editor_*` API.
 - **Parts:**
   - 15.8.1 Plugin host - `editor/PluginsWindow.*` - plugin list, loading, hot reload on save, `// @name` headers, enable and disable, plugin panel bridge
@@ -267,7 +269,7 @@ Line ranges for `editor/main.cpp` are approximate (as of 2026-11-08) and move wh
   - 15.11.8 Problems panel - `editor/ProblemsPanel.*` (drawn by OkayUI only: `okayui/screens/OkayUIEditorPanels.cpp`), `Debug/Diagnostics`, `Debug/ProjectDiagnostics` - one live list of what is wrong, grouped by object, asset or script, with error / warning / info filters; a click selects the object, opens the script or frames the graph node; Fix adds a missing component, clears a broken reference, re-imports a file that is on disk, or adds a Main Camera; the scene's checks run when it changes, the project-wide one (every text asset of the project, `CollectProjectAssetDiagnostics`) on a worker every 20 s and after file changes (`editor/ProjectDiagRunner.*`, the worker a `WorkerCall`)
   - 15.11.10 Frame-time overlay and editor speed settings - `editor/EditorPerf.hpp`, `editor/main.cpp` (`DrawPerfOverlay`, drawn by OkayUI only: `okayui/screens/OkayUIEditorPanels.cpp`; `DrawRenderingMenuItems`, the frame limiter before the profiler's `EndFrame`) - View > Rendering: a small window with FPS, ms, 95th percentile, worst, a graph of the last 120 frames and where the frame goes (3D view render, upload, viewport gizmos, panels, ImGui, present, play mode, limiter sleep, not timed) with a Copy report button; frame rate limit, slow down when idle, viewport resolution, performance mode (cheaper Scene view only); all off by default and remembered in `okay_settings.txt`; `okay_editor_perf.log` gets a line for every frame over 250 ms (`OKAY_SLOW_FRAME_MS`) and once a minute an `fps summary` line (average and 1%-low FPS, the three scopes with the most self time per frame; `OKAY_FPS_SUMMARY_S`, 0 = off); a minimized editor (nothing playing) holds 10 FPS (`perf::kMinimizedFps`)
   - 15.11.11 Hang watchdog - `editor/HangWatchdog.*` (a thread through `okay::thr`), the heartbeat `okaycrash::ctx::NextFrame`, `okay::Profiler::LiveScopes` - when the main loop has not drawn a frame for 5 s (`OKAY_HANG_REPORT_S`, 0 = off) it writes a `HANG` line to `okay_editor_perf.log` and `okay_hang.txt` next to the crash reports (the open profiler scopes, the last breadcrumbs with the project-open steps, the scene and, on Windows, the main thread's stack as module+offset); after 15 s (`OKAY_HANG_ASK_S`) Windows asks "not responding: Wait / Close" and Close ends the editor with exit code 3; time in a native file dialog does not count; on by default
-  - 15.11.9 Inline markers - `editor/main.cpp` (Hierarchy rows, Inspector component headers), `editor/VisualScriptEditor.hpp` - a warning or error badge with a tooltip on the object and on the component; a long name is cut with an ellipsis before the badge; graph nodes keep an error or warning badge and a bad wire's pins are drawn red
+  - 15.11.9 Inline markers - `editor/main.cpp` (Hierarchy rows, Inspector component headers), `shared/VisualScriptAppCanvas.cpp` - a warning or error badge with a tooltip on the object and on the component; a long name is cut with an ellipsis before the badge; graph nodes keep an error or warning badge and a bad wire's pins are drawn red
 - **Code:** `editor/ConsolePanel.*`, `editor/ProblemsPanel.*`, `editor/NetSimPanel.*`, `editor/main.cpp`, `Debug/Diagnostics`, `Debug/ProjectDiagnostics`
 - **API:** `ConsoleLog(text, level)`; `EditorDiagnostics`, `CollectProjectDiagnostics`, `ApplyDiagnosticFix`, `AddNodeRequirement`; View > Panels > Console, Problems, Crash Log, Stats, Profiler, Net, Variables (watch)
 - **Editor:** each panel; Problems is docked with the Console
@@ -344,8 +346,8 @@ Line ranges for `editor/main.cpp` are approximate (as of 2026-11-08) and move wh
 - **Ask me like:** "work on 15.14.2, add a physics defaults section to Project Settings"
 
 ### 15.15 Editor shell, startup and lifecycle
-- **System:** Editor - The editor program: Hierarchy, Inspector, Scene and Game views, menus, content windows, settings and help.
-  Home: `editor/`. Entry: `editor/EditorCommon.hpp`. Also called: OkayEngine.exe, editor program, Inspector, Hierarchy, Scene view.
+- **System:** Editor - The program where you make games (`OkayEngine.exe`): Hierarchy, Inspector, Scene and Game views, menus, content windows, settings and help.
+  Home: `editor/`. Entry: `editor/EditorCommon.hpp`. Also called: OkayEditor, OkayEngine.exe, editor program, Inspector, Hierarchy, Scene view.
 - **What:** What runs around the panels: the main loop, menu and toolbar, dock space, the launcher handshake, single-instance guard, multi-window support, the self-updater and the headless selftest.
 - **Parts:**
   - 15.15.1 Menu and toolbar - `editor/MenuBarModel.hpp` (the menus as data), `editor/MenuEntriesUI.hpp` (the ImGui drawer), `editor/main.cpp` (`DrawMainMenus`, `RunMenuAction`, `DrawCreateSlot`; `DrawMenuAndToolbar`, `DrawDockSpace`) - File, Edit, GameObject, View, Plugins, Help menus (`docs/editor/editor_menus.md`); Play, Stop, Step (advance one frame) and Build buttons
@@ -353,7 +355,7 @@ Line ranges for `editor/main.cpp` are approximate (as of 2026-11-08) and move wh
   - 15.15.3 Launcher gate and handshake - `editor/main.cpp` (~43267, ~43572, `DrawProjectGate` ~16655, `DrawNewProjectPopup` ~16748) - open a project from the launcher, "save and close" requests; the launcher that started the editor (`--launcher <pid>`) is checked once a second (`editor/LauncherWatch.hpp`, a zero-wait check on a handle kept from start-up) and when it has gone the editor closes like File > Exit, through the Unsaved Changes prompt with a "launcher was closed" line (Cancel keeps it open). Tests: `editor_launcher_watch`. Unverified on Windows
   - 15.15.4 Single instance and multi-window - `editor/main.cpp` (~43329-43571) - hand-off to a running editor, dual-monitor viewport windows
   - 15.15.5 Self-updater - `editor/Updater.*` (`namespace updater`) - download and relaunch updates, runtime fetcher; the check (Engine > Check for Updates, the start-up check, the version question's "Update OkaySpace") and the download run on their own threads (`editor/WorkerCall.*`, collected by the main loop), never inside a frame; the editor update and the player fetch now require a SHA-256 from `versions.json` (`updater::FetchVerified`) and the restart helper self-checks the new editor and rolls back (`docs/release/updater.md`)
-  - 15.15.6 Theme and fonts - `editor/main.cpp` (~4273), `shared/OkayTheme.hpp` - Slate theme, accent colours, UI scale
+  - 15.15.6 Theme and fonts - `editor/main.cpp` (`ApplyTheme`), `shared/OkayTheme.hpp`, `shared/AppearanceUI.hpp` - the design in force (40.2: eleven designs, Graphite the default) and the person's options from Edit > Appearance, shared with the launcher; UI scale
   - 15.15.7 Headless selftest - `editor/main.cpp` (~1-445, `RunSelfTest`) - ctest `editor` runs `OkayEngine --selftest` with no display
 - **Code:** `editor/main.cpp`, `editor/EditorCommon.hpp`, `editor/EditorWidgets.*`, `editor/okayspace.rc`, `editor/okayspace.ico`
 - **API:** command line `--selftest`; env `OKAY_UI_*` dev hooks

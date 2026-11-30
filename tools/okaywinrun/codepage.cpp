@@ -1,0 +1,98 @@
+// okay-winrun's code pages (codepage.hpp says what they are written from).
+#include "codepage.hpp"
+
+#include "text.hpp"
+
+#include "okay/Browser/Encoding.hpp"
+
+namespace okaywinrun {
+namespace {
+
+// Unicode values of bytes 0x80..0xAF and 0xE0..0xFF in code page 437. Its box-drawing rows 0xB0..0xDF are the same as
+// IBM866's, which the engine's table has.
+const char16_t k437Letters[48] = {
+    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7, 0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5,
+    0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9, 0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192,
+    0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA, 0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB,
+};
+const char16_t k437Symbols[32] = {
+    0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4, 0x03A6, 0x0398, 0x03A9, 0x03B4, 0x221E, 0x03C6, 0x03B5, 0x2229,
+    0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248, 0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0,
+};
+
+// One byte of a single-byte code page as Unicode.
+char16_t SingleByte(uint32_t cp, unsigned char b) {
+    if (b < 0x80) return b;
+    if (cp == 437) {
+        if (b < 0xB0) return k437Letters[b - 0x80];
+        if (b >= 0xE0) return k437Symbols[b - 0xE0];
+        return static_cast<char16_t>(okay::browser::SingleByteCodePoint(okay::browser::TextEncoding::Ibm866, b));
+    }
+    // 1252: the engine's table (the WHATWG one, which is Windows' own: the five bytes 1252 leaves out map to the C1
+    // control of the same number).
+    if (cp == 1252) return static_cast<char16_t>(okay::browser::SingleByteCodePoint(okay::browser::TextEncoding::Windows1252, b));
+    return b;  // ISO 8859-1 (28591)
+}
+
+}  // namespace
+
+size_t WideLength(const char16_t* s) {
+    size_t n = 0;
+    if (s) while (s[n]) ++n;
+    return n;
+}
+
+std::u16string WideString(const char16_t* s) { return s ? std::u16string(s, WideLength(s)) : std::u16string(); }
+
+uint32_t ResolveCodePage(uint32_t cp) {
+    if (cp == kCpAcp || cp == kCpThreadAcp) return kAnsiCodePage;
+    if (cp == kCpOemcp) return kOemCodePage;
+    if (cp == 1252 || cp == 437 || cp == 28591 || cp == 20127 || cp == kCpUtf8) return cp;
+    return 0;
+}
+
+bool DecodeBytes(uint32_t cp, const char* s, size_t n, std::u16string& out, bool strict) {
+    cp = ResolveCodePage(cp);
+    if (cp == 0) return false;
+    const auto* b = reinterpret_cast<const unsigned char*>(s);
+    if (cp != kCpUtf8) {
+        for (size_t i = 0; i < n; ++i) {
+            if (cp == 20127 && b[i] >= 0x80) { if (strict) return false; out += u'?'; continue; }
+            out += SingleByte(cp, b[i]);
+        }
+        return true;
+    }
+    const std::string bytes(s, n);
+    const std::u16string w = Utf8ToUtf16(bytes);
+    if (strict && w.find(static_cast<char16_t>(0xFFFD)) != std::u16string::npos && Utf16ToUtf8(w.data(), static_cast<long>(w.size())) != bytes)
+        return false;
+    out += w;
+    return true;
+}
+
+bool EncodeWide(uint32_t cp, const char16_t* s, size_t n, std::string& out, const char* defaultChar, bool* usedDefault) {
+    cp = ResolveCodePage(cp);
+    if (cp == 0) return false;
+    if (cp == kCpUtf8) {
+        out += Utf16ToUtf8(s, static_cast<long>(n));
+        return true;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        const char16_t c = s[i];
+        int byte = -1;
+        if (c < 0x80) byte = c;
+        else if (cp != 20127) {
+            for (int b = 0x80; b < 0x100 && byte < 0; ++b)
+                if (SingleByte(cp, static_cast<unsigned char>(b)) == c) byte = b;
+        }
+        if (byte < 0) {
+            out += defaultChar && *defaultChar ? *defaultChar : '?';
+            if (usedDefault) *usedDefault = true;
+        } else {
+            out += static_cast<char>(byte);
+        }
+    }
+    return true;
+}
+
+}  // namespace okaywinrun

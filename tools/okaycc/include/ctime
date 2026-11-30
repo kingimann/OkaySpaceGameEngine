@@ -33,7 +33,17 @@ time_t mktime(struct tm *t);
 time_t timegm(struct tm *t);
 unsigned long strftime(char *s, unsigned long max, const char *fmt, const struct tm *t);
 long __okay_clock_ns(int clk);
+/* POSIX nanosleep (lib/stdio.c, the Linux x86-64 system call 35) and clock_gettime (lib/time.c,
+ * system call 228) with the Linux clock numbers: <time.h> is <ctime>, as POSIX systems' <ctime>
+ * declares <time.h>'s POSIX names too (Platform/OwnLinux.cpp includes <ctime>). */
+int nanosleep(struct timespec *req, struct timespec *rem);
+typedef int clockid_t;
+int clock_gettime(clockid_t clk, struct timespec *ts);
 }
+#define CLOCK_REALTIME 0
+#define CLOCK_MONOTONIC 1
+#define CLOCK_PROCESS_CPUTIME_ID 2
+#define CLOCK_THREAD_CPUTIME_ID 3
 namespace std {
 typedef long time_t;
 typedef long clock_t;

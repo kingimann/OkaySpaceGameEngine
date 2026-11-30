@@ -768,7 +768,6 @@ static void testDistLayout() {
     { std::istringstream ws(examples); examples.clear(); ws >> examples; } // the list may be one line or one name per line
     string firstEx = examples;
     write("fake/OkaySpace.exe", "launcher\n");
-    write("fake/SDL2.dll", "dll\n");
     write("fake/OkayEngine.exe", "editor\n");
     write("fake/OkaySpacePlayer.exe", "player\n");
     write("fake/README.txt", "hi\n");
@@ -776,7 +775,7 @@ static void testDistLayout() {
     write("fake/fonts/DejaVuSans.ttf", "font\n");
     write("fake/examples/" + firstEx + "/scene.okayscene", "scene\n");
     write("build.okay",
-          "dist\n launcher = fake/OkaySpace.exe\n dll = fake/SDL2.dll\n"
+          "dist\n launcher = fake/OkaySpace.exe\n"
           " tool = fake/OkayEngine.exe\n tool = fake/OkaySpacePlayer.exe\n"
           " version = 9.9.9\n textures = fake/textures\n fonts = fake/fonts\n"
           " example = fake/examples/" + firstEx + "\n readme = fake/README.txt\nend\n");
@@ -786,11 +785,11 @@ static void testDistLayout() {
     for (auto& e : fs::recursive_directory_iterator(gRoot / "dist")) if (e.is_regular_file())
         got.push_back(fs::relative(e.path(), gRoot / "dist").generic_string());
     std::sort(got.begin(), got.end());
-    std::vector<string> expect = {"Assets/Fonts/DejaVuSans.ttf", "Assets/Textures/grid.png", "OkaySpace.exe", "README.txt", "SDL2.dll",
-                             "Tools/OkayEngine.exe", "Tools/OkaySpacePlayer.exe", "Tools/SDL2.dll", "Tools/VERSION.txt", "VERSION.txt",
+    std::vector<string> expect = {"Assets/Fonts/DejaVuSans.ttf", "Assets/Textures/grid.png", "OkaySpace.exe", "README.txt",
+                             "Tools/OkayEngine.exe", "Tools/OkaySpacePlayer.exe", "Tools/VERSION.txt", "VERSION.txt",
                              "examples/" + firstEx + "/scene.okayscene"};
     std::sort(expect.begin(), expect.end());
-    check(got == expect, "layout matches the script's top exe, Tools DLL, version, assets and example", o);
+    check(got == expect, "layout matches the script's top exe, Tools, version, assets and example (no DLL since 2026-11-27)", o);
 }
 
 static void testImportedCache() {
@@ -814,20 +813,23 @@ static void testNativeManifest() {
     write("engine/src/Crypto/A.cpp", "int crypto(){return 1;}\n");
     write("engine/src/Platform/Platform.cpp", "int plat(){return 2;}\n");
     write("engine/src/Platform/OwnWin32.cpp", "int win(){return 0;}\n");
-    write("engine/src/Render/ModelImportAssimp.cpp", "int nope(){return 0;}\n");
+    write("engine/src/Platform/WebBackend.cpp", "int web(){return 0;}\n");
+    write("engine/src/Platform/Steam/SteamworksService.cpp", "int nope(){return 0;}\n");
     write("engine/src/Core/Core.cpp", "int core(){return 3;}\n");
-    write("engine/third_party/ufbx/ufbx.c", "int ufbx_add(){return 4;}\n");
     write("engine/include/okay/Math/Math.hpp", "#pragma once\n");
     write("shared/Shared.hpp", "#pragma once\n");
-    write("tests/test_math.cpp", "extern \"C\" int ufbx_add(); int crypto(); int plat(); int core(); int main(){return crypto()+plat()+core()+ufbx_add()==10?0:1;}\n");
+    write("tests/test_math.cpp", "int crypto(); int plat(); int core(); int main(){return crypto()+plat()+core()==6?0:1;}\n");
     int rc; string o = sh("native . -o build.okay", &rc);
     check(rc == 0 && o.find("test_math") != string::npos, "native writes a manifest", o);
     string man = readFile(gRoot / "build.okay");
-    check(man.find(" engine/third_party/ufbx shared /usr/include/SDL2") != string::npos, "the shared/ header directory is an include path", man);
+    check(man.find("  include = engine/include shared\n") != string::npos, "the shared/ header directory is an include path", man);
+    check(man.find("SDL") == string::npos && man.find("third_party") == string::npos && man.find("ufbx") == string::npos,
+          "no SDL2 or engine/third_party (both left the repository on 2026-11-27)", man);
     check(man.find("target okay_engine lib") != string::npos && man.find("target okay_crypto lib") != string::npos, "engine and crypto targets", man);
-    check(man.find("ModelImportAssimp") == string::npos && man.find("OwnWin32") == string::npos, "optional files are left out", man);
-    check(man.find("tests/test_math.cpp") != string::npos && man.find("ufbx.c") != string::npos, "test_math and ufbx are included", man);
-    if (string lp = linkProblem("-lsodium -lSDL2"); !lp.empty()) skip(2, "building and running test_math from the native manifest: " + lp);
+    check(man.find("SteamworksService") == string::npos && man.find("OwnWin32") == string::npos && man.find("WebBackend") == string::npos,
+          "optional files are left out", man);
+    check(man.find("tests/test_math.cpp") != string::npos, "test_math is included", man);
+    if (string lp = linkProblem("-lsodium"); !lp.empty()) skip(2, "building and running test_math from the native manifest: " + lp);
     else {
         o = sh("-j2 test_math", &rc);
         check(rc == 0, "the generated manifest builds test_math", o);
@@ -843,11 +845,11 @@ static void testNativeManifest() {
         fs::remove(gRoot / "engine/CMakeLists.txt"); sh("native . -o b3.okay"); string m3 = readFile(gRoot / "b3.okay");
         check(m3.find("engine/src/Crypto/A.cpp") < m3.find("engine/src/Crypto/B.cpp"), "without that file the order is by name", m3);
         fs::remove(gRoot / "engine/src/Crypto/B.cpp");
-        write("engine/src/Platform/SdlBackend.cpp", "int sdlb(){return 0;}\n");
-        write("cmake/OkayPlatform.cmake", "list(APPEND _srcs src/Platform/SdlBackend.cpp)\nlist(APPEND _srcs src/Platform/Platform.cpp)\n");
+        write("engine/src/Platform/OwnLinux.cpp", "int ownl(){return 0;}\n");
+        write("cmake/OkayPlatform.cmake", "list(APPEND _srcs src/Platform/OwnLinux.cpp)\nlist(APPEND _srcs src/Platform/Platform.cpp)\n");
         sh("native . -o b5.okay"); string m5 = readFile(gRoot / "b5.okay");
-        check(m5.find("engine/src/Platform/SdlBackend.cpp") < m5.find("engine/src/Platform/Platform.cpp"), "platform sources follow cmake/OkayPlatform.cmake", m5);
-        fs::remove(gRoot / "cmake/OkayPlatform.cmake"); fs::remove(gRoot / "engine/src/Platform/SdlBackend.cpp");
+        check(m5.find("engine/src/Platform/OwnLinux.cpp") < m5.find("engine/src/Platform/Platform.cpp"), "platform sources follow cmake/OkayPlatform.cmake", m5);
+        fs::remove(gRoot / "cmake/OkayPlatform.cmake"); fs::remove(gRoot / "engine/src/Platform/OwnLinux.cpp");
         write("CMakeLists.txt", "cmake_minimum_required(VERSION 3.16)\nproject(Fake\n    VERSION 1.2.3\n    LANGUAGES CXX)\n");
         sh("native . -o b4.okay"); string m4 = readFile(gRoot / "b4.okay");
         check(m4.find("\"OKAY_ENGINE_VERSION=\\\"1.2.3\\\"\"") != string::npos && m4.find("-Wno-narrowing") != string::npos, "the engine version from project(... VERSION x) becomes a define", m4);

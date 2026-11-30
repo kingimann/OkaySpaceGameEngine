@@ -320,8 +320,13 @@ private:
 
 class WinBackend final : public Backend {
 public:
-    WinBackend() { g_backend = this; QueryPerformanceFrequency(&m_freq); QueryPerformanceCounter(&m_t0); }
-    ~WinBackend() override { if (g_backend == this) g_backend = nullptr; if (m_rawWnd) DestroyWindow(m_rawWnd); if (m_xinput) FreeLibrary(m_xinput); }
+    WinBackend() { g_backend = this; QueryPerformanceFrequency(&m_freq); QueryPerformanceCounter(&m_t0); m_wakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr); }
+    ~WinBackend() override {
+        if (g_backend == this) g_backend = nullptr;
+        if (m_rawWnd) DestroyWindow(m_rawWnd);
+        if (m_xinput) FreeLibrary(m_xinput);
+        if (m_wakeEvent) CloseHandle(m_wakeEvent);
+    }
     BackendKind Kind() const override { return BackendKind::Own; }
 
     bool Init(const InitFlags&) override {
@@ -389,6 +394,25 @@ public:
     void Unregister(HWND h) { m_wins.erase(h); }
 
     void PumpEvents() override { PumpMessages(); }
+    // The idle wait: MsgWaitForMultipleObjectsEx returns when a message arrives for this thread (input, paint, size, focus,
+    // a timer) or when WakeWait sets the auto-reset event. MWMO_INPUTAVAILABLE also counts input that an earlier peek saw but
+    // left queued. XInput pads are polled, not signalled, so a pad does not wake the wait (the throttle's frame rate polls it).
+    bool WaitEvents(uint32_t timeoutMs) override {
+        PumpMessages();
+        if (TakeWake() || !m_pending.empty()) return true;
+        if (!m_wakeEvent) return Backend::WaitEvents(timeoutMs);
+        const uint64_t t0 = TicksMs();
+        for (;;) {
+            const uint64_t spent = TicksMs() - t0;
+            if (spent >= timeoutMs) return false;
+            const DWORD r = MsgWaitForMultipleObjectsEx(1, &m_wakeEvent, (DWORD)(timeoutMs - spent), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            PumpMessages();
+            if (TakeWake() || !m_pending.empty()) return true;
+            if (r == WAIT_TIMEOUT || r == WAIT_FAILED) return false;
+            // A message that made no event (a timer, a non-client message): wait out the rest.
+        }
+    }
+    void WakeWait() override { NoteWake(); if (m_wakeEvent) SetEvent(m_wakeEvent); }
     bool HasPendingEvents() override { return !m_pending.empty(); }   // the window procedures put what PumpMessages read there
     bool PushEvent(const Event& e) override {
         if (e.type == EventType::NoEvent || e.type == EventType::Other) return false;
@@ -470,6 +494,7 @@ public:
         for (auto& kv : m_wins) if ((uint32_t)(uintptr_t)kv.first == id) return kv.first;   // the id is the handle's low 32 bits
         return nullptr;
     }
+    uint32_t ModState() override { return CurrentMods(); }   // GetKeyState: held keys, and the Caps / Num Lock toggles
     uint32_t MouseState(int* x, int* y) override {
         POINT p; GetCursorPos(&p);
         HWND f = GetForegroundWindow();
@@ -499,6 +524,10 @@ public:
     bool SetNativeMessageHook(NativeMessageHook hook, void* user) override { m_msgHook = hook; m_msgHookUser = user; return true; }
     bool IsRelativeMouse() override { return m_relative; }
     bool SetRelativeMouse(bool on) override {
+        // Win32's ShowCursor keeps a display counter, so only touch it when the mode really changes: a second
+        // SetRelativeMouse(true) used to hide the pointer one level deeper, and one SetRelativeMouse(false) could
+        // no longer bring it back (the pointer stayed hidden after Play > Stop in the editor).
+        if (on == m_relative) { if (on) CenterCursor(); return true; }
         m_relative = on;
         if (on) { ::ShowCursor(FALSE); CenterCursor(); } else { ::ShowCursor(TRUE); ClipCursor(nullptr); }
         return true;
@@ -567,8 +596,10 @@ public:
         SetCursorPos(p.x, p.y);
     }
 
+    // Before Init the clipboard is not touched (as on X11, where it needs the display): headless tests that never start
+    // the window system keep their copy and paste inside OkayUI instead of racing on the desktop's clipboard.
     bool SetClipboardText(const std::string& t) override {
-        if (!OpenClipboard(nullptr)) return false;
+        if (!m_inited || !OpenClipboard(nullptr)) return false;
         EmptyClipboard();
         const std::wstring w = Wide(t);
         HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (w.size() + 1) * sizeof(wchar_t));
@@ -583,7 +614,7 @@ public:
     }
     std::string GetClipboardText() override {
         std::string out;
-        if (!OpenClipboard(nullptr)) return out;
+        if (!m_inited || !OpenClipboard(nullptr)) return out;
         if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
             if (const wchar_t* w = (const wchar_t*)GlobalLock(h)) { out = Utf8(w, (int)wcslen(w)); GlobalUnlock(h); }
         }
@@ -594,12 +625,15 @@ public:
     // Audio: WASAPI shared mode (OwnWin32Audio.cpp).
     std::unique_ptr<AudioDevice> OpenAudio(const AudioSpec& want, bool capture, const char* device, AudioSpec* got) override {
         std::string err;
-        auto d = own::OpenWasapi(want, capture, device, got, err);
+        auto d = NullAudioRequested() ? OpenNullAudio(want, capture, got, err) : own::OpenWasapi(want, capture, device, got, err);
         if (!d) m_err = err;
         return d;
     }
-    int AudioDeviceCount(bool capture) override { return own::WasapiDeviceCount(capture); }
-    std::string AudioDeviceName(int index, bool capture) override { return own::WasapiDeviceName(index, capture); }
+    int AudioDeviceCount(bool capture) override { return NullAudioRequested() ? 1 : own::WasapiDeviceCount(capture); }
+    std::string AudioDeviceName(int index, bool capture) override {
+        if (NullAudioRequested()) return index == 0 ? "null" : "";
+        return own::WasapiDeviceName(index, capture);
+    }
 
     // Controllers: XInput, four slots, loaded on first use.
     // Indices: the connected XInput slots first, then the other HID pads found through Raw Input.
@@ -910,6 +944,7 @@ private:
     typedef DWORD (WINAPI *GetStateFn)(DWORD, XINPUT_STATE*);
     typedef DWORD (WINAPI *SetStateFn)(DWORD, XINPUT_VIBRATION*);
     LARGE_INTEGER m_freq, m_t0;
+    HANDLE m_wakeEvent = nullptr;   // WakeWait sets it; WaitEvents waits on it with the message queue
     HMODULE m_xinput = nullptr;
     GetStateFn m_getState = nullptr;
     SetStateFn m_setState = nullptr;

@@ -4,10 +4,12 @@
 >
 > **Status:** combined on 2026-11-20 from 3 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-20, paths and links against main.
+> **Last checked:** 2026-11-29 (paths and links against main; the "was `docs/...`" names are the old pages; the text was not re-checked).
 >
 > **OkayAntiCheat:** on 2026-11-26 the owner asked for all of this as one module, OkayAntiCheat. The audit of what is
 > here and the plan in rounds are [okay_anticheat.md](okay_anticheat.md). This page stays the reference for what exists.
+> The signed rules database, the client detectors, the enforcement levels and the evidence log (2026-11-29) are described
+> in [okay_anticheat.md section 12](okay_anticheat.md#12-detection-rules-client-detectors-enforcement-levels-and-evidence-rounds-d1-to-d7).
 
 ## Contents
 
@@ -305,7 +307,7 @@ The source is in `supabase/functions/session-ticket/`:
   2. It checks anti-cheat bans: `public.ac_is_banned(account, hw_hash)` from
      `docs/sql/anticheat.sql`, called with the function's own service key. A
      banned account gets `403 {"error": "banned"}` and no ticket. The body may
-     also carry `"hw_hash"` (the machine hash from `shared/AntiCheatHardware.hpp`);
+     also carry `"hw_hash"` (the machine hash from `engine/include/okay/AntiCheat/AntiCheatHardware.hpp`);
      it comes from the player, so it can only find a machine ban, never hide an
      account ban. Without `anticheat.sql` nobody is banned; if the lookup fails
      for any other reason the function answers `503` and issues nothing.
@@ -341,7 +343,7 @@ Nothing is deployed. To go live:
 
 ##### Joining a server that needs a ticket
 
-The player installs a join gate (`NetworkManager::SetJoinGate`, `shared/TicketJoin.hpp`) when
+The player installs a join gate (`NetworkManager::SetJoinGate`, `engine/include/okay/AntiCheat/TicketJoin.hpp`) when
 `okay_tickets.cfg` is next to the game (one `key value` per line, `#` comments):
 
 ```
@@ -359,7 +361,7 @@ goes through the gate **before any socket is opened**:
    8 s limit).
 2. A ticket is presented as the auth token instead of the account's own token, so a game server
    never sees the Supabase token. A reconnect asks again: a bound ticket works for one connection.
-3. Answers (`shared/TicketClient.hpp`, `tests/test_ticket_client.cpp`):
+3. Answers (`engine/include/okay/AntiCheat/TicketClient.hpp`, `tests/test_ticket_client.cpp`):
 
    | Answer | What happens |
    |---|---|
@@ -477,10 +479,12 @@ lives on the server; nothing here is sent to any outside service.
      until you remove the line).
   2. At the join, a banned identity is refused with *"banned from this server (until ...)"*. It survives a restart,
      because the server reads the file at its first join.
-  3. The file is plain text, one ban per line: `identity <tab> made (unix) <tab> ends (unix, 0 = never) <tab> reason`.
-     The identity is `u:<account id>` for a signed-in player or `a:<address number>` for an anonymous one. To ban by
-     hand, add a line; to lift a ban, delete its line and restart the server. Lines that can't be read are skipped (the
-     server says how many in its log); the file holds at most 10,000 bans.
+  3. The file is plain text, one ban per line: `identity <tab> made (unix) <tab> ends (unix, 0 = never) <tab> reason <tab> by`
+     (files written before the `by` column still read). The identity is `u:<account id>` for a signed-in player or
+     `a:<address number>` for an anonymous one; address ranges and devices have their own kinds (next section). To ban
+     by hand, add a line; to lift a ban, delete its line. A running server reads the file again within about 2 seconds
+     of a change and kicks anyone it now bans. Lines that can't be read are skipped (the server says how many in its
+     log); the file holds at most 10,000 bans.
   4. With no `banFile`, bans last only until the server stops. A dedicated server with the anti-cheat on keeps
      `okay_bans.txt` in its folder unless you name another file or pass `--no-ban-file`.
   5. Limit: an anonymous player is known by its address, so a new address gets round an address ban (the same limit
@@ -501,6 +505,84 @@ lives on the server; nothing here is sent to any outside service.
 - **Bot and macro check** (`input_regularity`, in the detection engine table). Needs `detect.enabled` and the
   server-authoritative input path.
 
+### Bans: account, address, device
+
+Added 2026-11-29 (owner request: "for anti cheat allow hardware bans, ip bans, account bans"). It extends the ban list
+file above and the backend's `ac_bans` table; there is no second ban system. Three kinds, all enforced by the game
+server (and by the ticket service when tickets are used), never only by the client:
+
+| Kind | Identity in the ban file | Who it catches | Default length |
+|---|---|---|---|
+| Account | `u:<account id>` | the account, on any machine and address | until lifted (`--hours` to time it) |
+| Address | `ip:203.0.113.7`, `ip:198.51.100.0/24`, `ip:2001:db8::/48` | every player whose address is in the range, signed in or not | 7 days (168 h) from the tool |
+| Device | `hw:<device id>` | that machine, on any account, even after one part changes | until lifted |
+
+(`a:<address number>` stays: kicks make it for anonymous players, and it catches only anonymous players.)
+
+**A banned player sees** the kind, the reason and the end: *"banned from this server (address ban: cheat farm; until
+2026-12-06T10:00:00Z)"*; from the ticket service the launcher or game shows *"You can't join: your network address has
+an anti-cheat ban (cheat farm), until 2026-12-06 10:00 UTC."*
+
+**Addresses are shared.** A home router, a school, an internet cafe or a mobile carrier puts many people behind one
+address, and mobile and home addresses change. An address ban can lock out innocent players and is easy to get round, so
+the tool makes it timed (7 days) unless you pass `--hours 0`, and ranges wider than `/8` (IPv4) or `/16` (IPv6) are
+refused as typos. Prefer account and device bans. The game server itself speaks IPv4 today, so an IPv6 ban matters at the
+ticket service (which sees the player's real address) and in the matcher; IPv4-mapped addresses (`::ffff:1.2.3.4`) count
+as the IPv4 address.
+
+**Device ids and privacy.** The game reads three facts any program can read without admin rights: the machine id
+(Windows `MachineGuid` in the registry, Linux `/etc/machine-id`), the serial number of the system volume (Windows) and
+the CPU's name (CPUID). It never sends or stores them. Each is hashed on the player's machine:
+
+    first 16 bytes of HMAC-SHA256(key = "okayac-dev|" + deployment salt + "|" + the game's title, "<name>=<value>")
+
+and the device id is the three hashes, `<machine>.<volume>.<cpu>` (32 hex digits each, `-` for a part the machine
+doesn't have). The game's title is part of the key, so the same PC has unrelated ids in two games: they can't be linked.
+Without a machine id there is no device id at all (a CPU name alone is shared by thousands of PCs). Two ids are the
+same machine when the machine part is the same, or when two of the three parts are; so a new disk or a new CPU doesn't
+lift the ban, but another PC with the same CPU model is never caught. The HMAC is the engine's own SHA-256 /
+HMAC-SHA256 (`okay/Crypto/Sha256.hpp`), the same one the existing hardware hash and the audit tag use; it is not a
+libsodium replacement and nothing new was added to `okay::crypto` (rule 18).
+
+The device id travels only inside the **sealed join** (encrypted under the key exchange, `encryption` on) and in the
+HTTPS request to the ticket service. A plaintext join never carries it, and a server ignores one there. So device bans
+need encryption on (with `requireEncryption` a cheater can't just turn it off to dodge the device check).
+
+**A device ban is one signal, not proof.** A cheater can change every part: edit the registry's `MachineGuid`, reformat,
+run in a virtual machine, or patch the game to send a made-up id (or none). Use it with account bans and the detection
+engine, not instead of them.
+
+**Ban and unban** (rule 4a: all of these can be tried on the Windows release; `docs/try_it/anticheat-bans.md`):
+
+- *From the command line* (the server's folder; changes `okay_bans.txt`, a running server applies it within 2 s):
+  ```
+  OkaySpacePlayer.exe --server --ban u:<account id> --reason "aimbot" --by kim            (until lifted)
+  OkaySpacePlayer.exe --server --ban ip:198.51.100.0/24 --hours 24 --reason "cheat farm"   (default 168 h)
+  OkaySpacePlayer.exe --server --ban hw:<device id> --reason "wallhack"
+  OkaySpacePlayer.exe --server --unban ip:198.51.100.0/24
+  OkaySpacePlayer.exe --server --bans                                                      (list them)
+  ```
+  `--ban-file FILE` picks another file. Each joining player is printed in the server log with the three identities it
+  can be banned by: `anti-cheat: client 3 can be banned by: u:<account>  ip:203.0.113.7  hw:<device id>`.
+- *From game code* (C++): `NetworkManager::AddBan(ident, hours, reason, by)`, `RemoveBan(ident)`,
+  `BanPeer(peer, BanAccount | BanAddress | BanDevice, hours, reason, by)` (bans and kicks a connected player),
+  `BanIdentsOf(peer)`, `Bans()`.
+- *By hand*: edit the file; the server notices within 2 s.
+- *In the backend* (platform-wide, through the ticket service): admins insert into `ac_bans` (account, `hw_hash`, or the
+  new `hw_parts`) and `ac_ip_bans` (address ranges). The owner must run **`docs/sql/anticheat_bans.sql`** (after
+  `anticheat.sql`) in the Supabase SQL editor first; it adds `ac_ip_bans` (row-level security: admins only; the service
+  key for the ticket function), `ac_bans.hw_parts`, `ac_device_match` and `ac_ban_check`, which the ticket function calls
+  (it falls back to `ac_is_banned` when the file has not been run). The ticket function checks every address its proxies
+  report (a player can add a fake one but can't remove its real one). The launcher's admin pages don't have address or
+  device-part forms yet: use the SQL editor or the server tool.
+
+Tests: `anticheat_hard` (every kind blocks, expires and lifts; IPv4 and IPv6 CIDR; fuzzy device; the file's `by`
+column; the `--ban` tool; a live server reading the file again and kicking; `BanPeer`), `anticheat_backend` (device ids
+are salted per game, carry no raw value, and only hashes go to the ticket service; the banned message), the simulator's
+`bans` step (a sealed join carries the device id, a new disk doesn't help, a same-CPU PC gets in, a ban made during play
+kicks, a timed ban ends), `anticheat_sql` (25 checks of `anticheat_bans.sql` on a local Postgres) and
+`supabase/functions/session-ticket/bans_test.ts`.
+
 ### The cheat simulator
 
 To see all of this work without a cheater, run the simulator. It starts a server on your own machine (loopback; nothing
@@ -515,11 +597,12 @@ what a modified game would. Each cheat gets a fresh server and a normal client n
 | `servervar` | writes the server-only variable `score` | "forged sync var", kicked |
 | `flood` | 300 chat messages in a burst | "rpc flood", kicked |
 | `hitclaim` | claims hits with a weapon that doesn't exist | refused, no damage, logged once (not a violation: a game that hasn't listed its weapons yet must not get honest players kicked) |
-| `macro` | presses a button every 250 ms exactly (fed to the detector) | `input_regularity`; a human-like presser is left alone |
+| `macro` | presses the Use button every 250 ms exactly, in real input packets (`InputCmd`) to a server with authoritative movement | `input_regularity`; a human-like presser is left alone |
 | `ban` | speeds until banned, then the server restarts and the rogue rejoins | refused with "banned from this server" |
+| `bans` | is banned by account, by address range and by device (then "gets a new disk"); each ban is lifted; one is banned mid-game; one ban is timed | each join refused with the kind and reason, let in after the unban; a same-CPU PC gets in; the mid-game ban kicks; the timed ban ends (about 30 s, mostly waiting out the join limit) |
 
 It prints one line per step (CAUGHT or MISSED, and the normal client "untouched" or "HARMED"), then the ban list file and the
-audit log it wrote, and ends with `Result: N of 8 cheats caught`. The exit code is 0 when everything was caught and the
+audit log it wrote, and ends with `Result: N of 9 cheats caught`. The exit code is 0 when everything was caught and the
 normal client was left alone, 1 otherwise.
 
 ```
@@ -757,7 +840,7 @@ lines (`anticheatdetect`), so nothing is lost on save and load.
 - **Observe mode** sets `kickAt`, `banAt`, `shadowAt` and `rateLimitAt` to 0 (log and flag stay on): the detectors score and keep their evidence,
   nothing is done to a player. Unticking brings back the values that were there (the defaults if a file had them at 0). This is the "start in
   observe mode" advice of [Tuning](#tuning) as one click.
-- The logic (field table, tooltips, observe mode, text round trip) is `okay/Net/DetectInspector.hpp`, unit tested in `anticheat_wiring`.
+- The logic (field table, tooltips, observe mode, text round trip) is `okay/AntiCheat/DetectInspector.hpp`, unit tested in `anticheat_wiring`.
   A rules file (`file`) replaces the inline settings when it loads, so edit the file instead when one is set.
 
 #### Tuning
@@ -784,7 +867,7 @@ lines (`anticheatdetect`), so nothing is lost on save and load.
 
 #### Evidence bundles
 
-`EvidenceBundle` (okay/Net/CheatDetect.hpp) is what a server attaches to a report. It is a single compact JSON object:
+`EvidenceBundle` (okay/AntiCheat/CheatDetect.hpp) is what a server attaches to a report. It is a single compact JSON object:
 
 ```
 {"v":1,"peer":4,"risk":62.5,"action":"shadow_restrict","t":812.4,"trunc":false,"game":"demo","server":"arena-3",
@@ -1109,7 +1192,7 @@ Launcher > Admin > Anti-cheat uses the two device helpers of `anticheat.sql`:
   the account's ban plus one machine ban per machine not already banned, in one step under the admin's own rights (the ban policy and guard apply
   to every row, so an admin still can't ban themselves), and the launcher reports how many ban rows it made.
 
-The requests and the row parsing are plain functions in `shared/AntiCheatAdminTools.hpp` (`LinkedAccounts`, `ParseLinkedAccounts`,
+The requests and the row parsing are plain functions in `engine/include/okay/AntiCheat/AntiCheatAdminTools.hpp` (`LinkedAccounts`, `ParseLinkedAccounts`,
 `BanWithDevices`, `ParseBanCount`, `ReportEvidence`, `ParseReportEvidence`), unit tested in `anticheat_wiring`; the launcher only sends them.
 
 Anti-cheat bans are separate from site bans (`site_bans`). They're enforced
@@ -1183,7 +1266,7 @@ plus `OKAY_UI_DEMO_ACVIEW` / `OKAY_UI_DEMO_ACPOPUP` / `OKAY_UI_DEMO_ACBAN` /
 
 ##### Hardware hash
 
-`shared/AntiCheatHardware.hpp`. A ban can name a machine, so a cheater can't
+`engine/include/okay/AntiCheat/AntiCheatHardware.hpp`. A ban can name a machine, so a cheater can't
 come back on a new account. Only this leaves the machine:
 
 ```
@@ -1244,9 +1327,9 @@ localhost); ctest skips it otherwise. Never point it at a live database.
 
 - ed25519 comes from libsodium when the build has it (`OKAY_USE_SODIUM`, which
   the engine finds through pkg-config or `OKAY_SODIUM_PREFIX` for MinGW).
-  Otherwise (and with `-DOKAY_OWN_CRYPTO=ON`) `shared/AntiCheatCrypto.hpp` uses
+  Otherwise (and with `-DOKAY_OWN_CRYPTO=ON`) `engine/include/okay/AntiCheat/AntiCheatCrypto.hpp` uses
   `okay::crypto`, our own Ed25519 (`engine/src/Crypto/`, written from RFC 8032).
-  `shared/AntiCheatCrypto.hpp` itself holds no crypto code: the TweetNaCl-derived
+  `engine/include/okay/AntiCheat/AntiCheatCrypto.hpp` itself holds no crypto code: the TweetNaCl-derived
   port that used to be the fallback is deleted. `okay::crypto` makes the checks
   libsodium 1.0.18 makes before verifying: S must be canonical, R must not be a
   small-order point, and the public key must be canonical and not small-order
@@ -1262,7 +1345,7 @@ localhost); ctest skips it otherwise. Never point it at a live database.
 
 #### The runtime checks (Windows)
 
-`shared/AntiCheatChecks.hpp`, run from the player's frame loop. Each check runs
+`engine/include/okay/AntiCheat/AntiCheatChecks.hpp`, run from the player's frame loop. Each check runs
 every few seconds:
 
 - **Debugger**: `IsDebuggerPresent` and `CheckRemoteDebuggerPresent`, every 5 s.
@@ -1350,7 +1433,7 @@ symbols below were checked instead.
 | 2 | Host-key pinning can't be skipped by a plaintext Welcome, Reject or Kicked | Done on main | `pinnedHostKey` handling in `NetworkManager`; `net_anticheat_ph3` |
 | 3 | Hit claims need a known weapon and are rate-limited | Done on main | `HandleHitClaim`, `kHitClaimsPerSecond`, `weapon` rules; `net_anticheat_ph4`, `anticheat_sim` |
 | 4 | Hit origin isn't taken from positions the client can bank | Done on main | `hitOriginTolerance`, quarter-second move cap; `net_anticheat_ph4` |
-| 5 | Bans enforced when a join ticket is issued; no service_role key on game servers | Code on main, not deployed | `supabase/functions/session-ticket/index.ts` calls `ac_is_banned`; `anticheat_sql` (local Postgres). The Edge function has never run on the real Supabase project: the owner's step (ROADMAP "Waiting on Iman") |
+| 5 | Bans enforced when a join ticket is issued; no service_role key on game servers | Code on main, not deployed | `supabase/functions/session-ticket/index.ts` calls `ac_is_banned`; `anticheat_sql` (local Postgres). The Edge function has never run on the real Supabase project: the owner's step (ROADMAP "Waiting on the owner") |
 | 6 | Tickets bound to one server, one client key and one connection | Code on main, not deployed | `SessionTicket` claims `aud` and `cnf` (`KeyBinding`), checked at the join; `ticket_client`, `net_anticheat_p2`. Same deploy wait as 5 |
 | 7 | Relay hellos need a cookie; caps per destination | Done on main (live relay needs redeploying) | `RelayHello`, `kRelayCookieBytes`; `net_relay_hardening`, `relay_security` |
 | 8 | Budgets and strikes survive a reconnect; rejoin cooldown after a kick | Done on main; cooldown test added here | `AntiCheat::ParkPeer` / `RestorePeer`, `m_kickBans` (60 s doubling to 1 h); parking tested in `cheat_detect`; the kick cooldown had no test, `anticheat_hard` adds one |
@@ -1396,11 +1479,10 @@ now checks every player once a tick and acts on a kick or ban request whatever t
 * Items 5 and 6 are on main but the Edge function and SQL were never deployed or run on the real Supabase project.
 * The bot heuristic judges button presses only. It is fed from the server-authoritative input path (the player's
   `InputCmd` packets); a game that does not use authoritative movement has no per-press data. The "macro" step of the
-  simulator feeds the detector directly instead of sending real input packets, because real input needs a player pawn.
-* A ban is keyed by account (`u:<id>`) when the player signed in, else by address (`a:<number>`). An anonymous cheater
-  changes address to get around it; this is the same limit as the existing kick cooldown. Bans by machine hash exist
-  only in the backend (`ac_ban_with_devices`).
-* The ban list is a local file read at the first join; changing it by hand while the server runs is picked up only after
-  a restart.
+  simulator sends real input packets since 2026-11-29 (its player object is made on the server by the simulator, where
+  a game's spawn would make it).
+* Automatic bans (kicks, ban requests) are keyed by account (`u:<id>`) when the player signed in, else by address
+  (`a:<number>`). Admins can add address-range and device bans (2026-11-29, "Bans: account, address, device"), but an
+  anonymous cheater who changes address and fakes its device id still gets round them.
 * Not run on Windows, not run against a real network, no outside review. `okay::crypto` is unchanged and libsodium stays
   the default (CLAUDE.md rule 18); nothing here adds cryptography beyond one SHA-256 call (the engine's own) for the log tag.

@@ -23,6 +23,7 @@
 #   1. conflict markers in the files the branch changes
 #   2. the branch does not merge cleanly with the base (merge main in first)
 #   3. branch_lint all: Windows thread includes (rule 21a), secrets, built programs or big binaries, duplicate code
+#   4a. STATUS.md has no "Last updated" line, is over 200 lines or links to a missing file (scripts/check_status_page.py)
 #   4. the feature map pages are not valid (python3 scripts/gen_feature_map.py --validate: a sub-area without its
 #      What/Code/Status/Words lines, a bad System line, a part outside its sub-area; checks the working tree, so run it
 #      on the checked-out branch you push, which is what the hook does)
@@ -117,6 +118,12 @@ rm -f /tmp/precheck_prov.$$
 if python3 scripts/gen_feature_map.py --validate >/tmp/precheck_fm.$$ 2>&1; then ok "feature map pages valid"
 else fail "feature map pages (docs/feature_map/*.md):"; grep -E '^error:' /tmp/precheck_fm.$$ | head -10 | sed 's/^/        /'; fi
 rm -f /tmp/precheck_fm.$$
+# 4a. STATUS.md (the owner's one-page status) has its "Last updated" line, stays short and links to real files
+if [ -f scripts/check_status_page.py ]; then
+  if python3 scripts/check_status_page.py >/tmp/precheck_status.$$ 2>&1; then ok "STATUS.md valid"
+  else fail "STATUS.md (python3 scripts/check_status_page.py):"; head -10 /tmp/precheck_status.$$ | sed 's/^/        /'; fi
+  rm -f /tmp/precheck_status.$$
+fi
 if [ -f scripts/gen_try_it.py ] && ! python3 scripts/gen_try_it.py --check-entries >/dev/null 2>&1; then
   warn "a docs/try_it/ entry is not valid: python3 scripts/gen_try_it.py --check-entries"
 fi
@@ -174,7 +181,8 @@ if [ "$tests" = 1 ]; then
     if ! ninja -C "$build" -j "$jobs" $targets >/tmp/precheck_build.$$ 2>&1; then
       fail "build failed:"; grep -E 'error|FAILED' /tmp/precheck_build.$$ | head -10 | sed 's/^/        /'
     else
-      rebuilt=$(find "$build/tests" -maxdepth 1 -type f -name 'test_*' -newer "$stamp" -perm -u+x | sort)
+      # absolute paths: a test ctest does not know is run from inside the tests folder (a relative --build made it "not found")
+      rebuilt=$(find "$(cd "$build" && pwd)/tests" -maxdepth 1 -type f -name 'test_*' -newer "$stamp" -perm -u+x | sort)
       n=0; bad=""
       for t in $rebuilt; do
         n=$((n + 1)); name=$(basename "$t" | sed 's/^test_//')

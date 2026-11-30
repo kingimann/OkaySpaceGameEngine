@@ -781,7 +781,7 @@ auto MakeWriteFiles(const std::string& folder) {
     return [folder](const std::string& rt, std::string& err) {
         oked::ProjectSettings settings;
         const std::string generated = oked::WriteProjectSettings(settings, "");
-        const std::string text = okayver::ComposeProjectFile(generated, "", okayver::NormalizeVersion(kRunning), okayup::IsKnownProjectKey);
+        const std::string text = okayver::ComposeProjectFile(generated, "", okayver::NormalizeVersion(kRunning), okayup::IsKnownProjectKey, okayver::kProjectFormat);
         if (!okayproj::WriteTextAtomic(oked::ProjectSettingsFile(rt), text, &err)) return false;
         oked::BuildProfile live;
         live.productName = folder;
@@ -843,8 +843,12 @@ void RunTemplate(const std::string& title, oked::TemplateBuilder build, const Sp
     Expect(row, kCreate, fs::is_regular_file(okayproj::SettingsPath(root.string()), ec), "project.okayproj was not written");
     Expect(row, kCreate, !ed.HasUnsavedChanges() && !ed.dirty, "a brand new project already has unsaved changes");
     Expect(row, kCreate, ed.projectDir() == root.string() && ed.path() == scenePath.string(), "the editor did not open the new project");
-    // The version gate: stamped with this version, so no question. (A project nobody stamped would ask, which is the
-    // control in main() that shows the gate is really looking.)
+    // The version gate: stamped with this version and this build's project format, so no question. (A project in another
+    // format would ask, which is the control in main() that shows the gate is really looking.)
+    {
+        const okayver::Stamp st = okayver::ReadProjectStamp(root.string());
+        Expect(row, kCreate, st.hasFormat && st.format == okayver::kProjectFormat, "the new project has no project_format line of this build's format");
+    }
     Expect(row, kCreate, okayver::Decide(okayver::ReadProjectVersion(root.string()), kRunning) == okayver::Decision::Same,
            "the new project's version stamp is '" + okayver::ReadProjectVersion(root.string()) + "', not " + kRunning);
     {
@@ -852,7 +856,7 @@ void RunTemplate(const std::string& title, oked::TemplateBuilder build, const Sp
         okayup::ProjectGate gate(env);
         int go = 0, no = 0;
         gate.Open(scenePath.string(), [&] { ++go; }, [&] { ++no; });
-        Expect(row, kCreate, go == 1 && no == 0 && !gate.Busy(), "opening the new project asks a version question");
+        Expect(row, kCreate, go == 1 && no == 0 && !gate.Busy(), "opening the new project asks a project format question");
     }
     // Reopen it as a person would: a second editor loads the file.
     std::unique_ptr<EditorState> again(new EditorState);
@@ -1107,23 +1111,24 @@ void CheckNotOffered(const std::vector<NotOffered>& listed) {
 
 // ---- the version gate really looks ----------------------------------------------------------------------------------
 
-// A project with no stamp, and one from an older editor, DO ask, so "no question" for a new project means something.
+// A project in an older project format, and one in a newer one, DO ask, so "no question" for a new project means something.
 void CheckGateControls(const fs::path& dir) {
     std::error_code ec;
     fs::create_directories(dir / "Old" / "Assets", ec);
     { std::ofstream(dir / "Old" / "project.okayproj") << "engine_version=1.0.0\n"; }
     { std::ofstream(dir / "Old" / "Assets" / "Old.okayscene") << "okayscene 3\n"; }
     okayup::GateEnv env; env.running = kRunning;
-    okayup::ProjectGate gate(env);
+    okayup::GateEnv newer = env; newer.format = okayver::kProjectFormat + 1;   // stands in for an editor of the next format
+    okayup::ProjectGate gate(newer);
     int go = 0;
     gate.Open((dir / "Old" / "Assets" / "Old.okayscene").string(), [&] { ++go; });
     CHECK(gate.Busy() && gate.prompt().kind == okayup::PromptKind::Older && go == 0);
-    fs::create_directories(dir / "Bare" / "Assets", ec);
-    { std::ofstream(dir / "Bare" / "project.okayproj") << "company=x\n"; }
-    { std::ofstream(dir / "Bare" / "Assets" / "Bare.okayscene") << "okayscene 3\n"; }
+    fs::create_directories(dir / "Ahead" / "Assets", ec);
+    { std::ofstream(dir / "Ahead" / "project.okayproj") << "company=x\nproject_format=" << okayver::kProjectFormat + 1 << "\n"; }
+    { std::ofstream(dir / "Ahead" / "Assets" / "Ahead.okayscene") << "okayscene 3\n"; }
     okayup::ProjectGate gate2(env);
-    gate2.Open((dir / "Bare" / "Assets" / "Bare.okayscene").string(), [&] { ++go; });
-    CHECK(gate2.Busy() && gate2.prompt().kind == okayup::PromptKind::Unknown && go == 0);
+    gate2.Open((dir / "Ahead" / "Assets" / "Ahead.okayscene").string(), [&] { ++go; });
+    CHECK(gate2.Busy() && gate2.prompt().kind == okayup::PromptKind::Newer && go == 0);
 }
 
 }  // namespace

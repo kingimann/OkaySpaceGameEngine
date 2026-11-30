@@ -1,11 +1,11 @@
-# 42. Examples, samples & sandbox
+# 42. Examples, samples & sandbox (OkayPlayer)
 
 What a new person can run to see the engine do something: the console sandbox, two console feature demos, a reference account
 server, two editor plugins, the standalone player that runs every built game, and the starter assets. Files: `sandbox/`,
 `examples/`, `player/` and `assets/`. The sandbox and the two C++ demos draw in the terminal; they are not the editor. The
 player is the real runtime, with about 2,670 lines of its own. Nobody is touching these now.
 
-## 42. Examples, samples & sandbox
+## 42. Examples, samples & sandbox (OkayPlayer)
 
 ### 42.1 Sandbox demo (solar system)
 - **System:** Examples - Example scenes, demos, starter assets and sample plugins people can open and learn from.
@@ -78,7 +78,7 @@ player is the real runtime, with about 2,670 lines of its own. Nobody is touchin
 - **Docs:** `docs/online/accounts.md` (Your own server, Try it locally), `docs/online/supabase-backend.md`
 - **Tests:** none (the remote path of `account` needs a live server)
 - **Status:** Basic - reference implementation read; the docs say it is not production-ready
-- **Open:** possible issues: no request-size cap or rate limit, tokens are lost on restart; a compiled `__pycache__/server.cpython-311.pyc` is committed (19.6); no test runs the server against the engine's client
+- **Open:** possible issues: no request-size cap or rate limit, tokens are lost on restart; no test runs the server against the engine's client
 - **Related:** 17.2, 39.11, 19.6
 - **Words:** account server, reference server, server.py, custom backend, /register, /login, /cloud, /leaderboard, OKAY_ACCOUNT_SERVER
 - **Seen as:** I want to run my own account server; sign-in says it can't reach the server
@@ -105,8 +105,8 @@ player is the real runtime, with about 2,670 lines of its own. Nobody is touchin
 
 ### 42.6 Standalone player runtime
 - **System:** Game Player - The program that plays a built game (`OkaySpacePlayer.exe` or `<Game>.exe`).
-  Home: `player/`. Entry: `player/main.cpp`. Also called: OkaySpacePlayer.exe, player, runtime.
-- **What:** `okay-player` (shipped as `OkaySpacePlayer.exe` or `<Game>.exe`): the runtime that plays a built game with only SDL2 (no ImGui). It loads `game.okayscene` next to it, draws 2D and 3D, plays audio, reads keyboard, mouse and gamepad, and also runs headless as the dedicated server.
+  Home: `player/`. Entry: `player/main.cpp`. Also called: OkayPlayer, OkaySpacePlayer.exe, player, runtime.
+- **What:** `okay-player` (shipped as `OkaySpacePlayer.exe` or `<Game>.exe`): the runtime that plays a built game with only our own code (the `okay::platform` backend and its software painter; no SDL2 since 2026-11-27, no ImGui). It loads `game.okayscene` next to it, draws 2D and 3D, plays audio, reads keyboard, mouse and gamepad, and also runs headless as the dedicated server.
 - **Parts:**
   - 42.6.1 Startup and game files - `player/main.cpp` (`main` near L1110) - finds `Data/` or the flat layout, reads `game.okayconfig` (window, scene list, fullscreen toggle on Alt+Enter and F11), picks the startup scene (command line, config, `game.okayscene`), save folder, language
   - 42.6.2 Rendering - `player/main.cpp` (L1495-1640) - hidden window plus a branded boot splash, optional GPU renderer (Direct3D 11 on Windows, OpenGL elsewhere) with a software fallback, in-engine UI pass, Z-buffered 3D
@@ -114,7 +114,7 @@ player is the real runtime, with about 2,670 lines of its own. Nobody is touchin
   - 42.6.4 In-game windows - `player/main.cpp` (L371, L545) - "Find a server" browser window (`net_browser_open()`), "Finding a match" banner
   - 42.6.5 Launcher link - `player/main.cpp` (L1674-1780) - once a second writes presence and join link to the launcher through GameIpc, accepts join requests, Shift+Tab asks the launcher for the invite window
   - 42.6.6 Anti-cheat start - `player/main.cpp` (L1405-1480, L1750) - manifest check, runtime checks and the one client report (39.4, 39.5)
-  - 42.6.7 Item and inventory drawing - `player/main.cpp` (L158-1100) - icons, tooltips, grid inventory, crafting, chests drawn with SDL
+  - 42.6.7 Item and inventory drawing - `player/main.cpp` (about L110-1100) - icons, tooltips, grid inventory, crafting, chests drawn on the platform painter
   - 42.6.8 F1 test panel and OkayUI - `player/main.cpp`, `shared/OkayScriptUIBridge.hpp`, `shared/OkayTestPanel.hpp` - F1 toggles a panel with every OkayUI widget; script `ui_*` calls draw OkayUI widgets
   - 42.6.9 Build targets - `player/CMakeLists.txt` - `okay-player` (renamed `OkaySpacePlayer` and a GUI app on Windows), links OkayUI when present; a separate Emscripten branch builds `okay-player.html` (18.2)
 - **Code:** `player/main.cpp`, `player/CMakeLists.txt`

@@ -2,139 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 75 headers, 1134 names.
-
-## `shared/AntiCheatAdminTools.hpp`
-
-- `LinkedAccount` struct, line 15: Another account that shared a machine with the one looked up. A lead, not proof:
-- `LinkedAccounts` function, line 22
-- `ParseLinkedAccounts` function, line 32: The rows of ac_linked_accounts. False for anything that isn't a row list (an error object).
-- `LinkedSummary` function, line 51: "2 shared machines, last seen ..., banned" for the list line (the launcher adds the time).
-- `ParseBanCount` function, line 73: ac_ban_with_devices answers with a bare number: how many ban rows it made (the account's, plus one per machine).
-- `ReportEvidence` function, line 83: Evidence bundle of one report (admins only; the list request leaves it out to stay small).
-- `ParseReportEvidence` function, line 90: The bundle's JSON text out of that answer ("" = none attached, or not an array / not an object).
-
-## `shared/AntiCheatBackend.hpp`
-
-- `Request` struct, line 19
-- `SendTimed` function, line 29: Send through the signed-in account: a server function through its Functions, a table request through its Api. 'timeoutSec'
-- `Send` function, line 33
-- `IsUuid` function, line 36: ---- Values ------------------------------------------------------------------
-- `IsHwHash` function, line 45
-- `Text` function, line 50: Free text for the server: trimmed, control characters dropped, capped.
-- `JStr` function, line 53
-- `JStrOrNull` function, line 54
-- `DaysFromCivil` function, line 58: Days since 1970-01-01 for a civil date, and back (Howard Hinnant's algorithms):
-- `IsoTime` function, line 66
-- `ParseTime` function, line 85: "2026-10-25T12:00:00.123456+00:00" (PostgREST), "...Z", "... 12:00:00": seconds
-- `ExpiryFor` function, line 101: The ban lengths the Admin page offers: 0 permanent, 1 a day, 2 a week, 3 30 days, 4 a year.
-- `ValidStatus` function, line 107
-- `ValidEvidence` function, line 129: True when 'json' can ride in a report's evidence column: a JSON object within the cap.
-- `RedactPaths` function, line 175: What leaves the machine in a client_check report: every absolute path cut
-- `MyBans` function, line 223: My anti-cheat bans (by account, or by this machine's hash), with each one's latest appeal.
-- `FileAppeal` function, line 231
-- `ListReports` function, line 244: ---- Admin calls ---------------------------------------------------------------
-- `SetReportStatus` function, line 253
-- `Unban` function, line 284: Lift a ban (it stays on record; the server stamps who and when).
-- `ListBans` function, line 294
-- `ListAppeals` function, line 302
-- `DecideAppeal` function, line 311: Accepting an appeal lifts its ban (a trigger on the server).
-- `UserByName` function, line 322: A player by exact username (Admin > Anti-cheat > "Ban a player").
-- `Usernames` function, line 328
-- `SessionTicket` function, line 336: A session ticket for one game server (supabase/functions/session-ticket). The
-- `IsTicketAudience` function, line 344: What the ticket service accepts as a server id ("aud") and as a key binding ("cnf"): supabase/functions/session-ticket/index.ts, ticket.ts.
-- `IsKeyBinding` function, line 349
-- `Report` struct, line 368: ---- Rows ----------------------------------------------------------------------
-- `Ban` struct, line 374
-- `Appeal` struct, line 381
-- `MyBan` struct, line 387: One of my bans (rpc ac_my_bans): what I'm told, and where my appeal stands.
-- `ParseReports` function, line 418
-- `ParseBans` function, line 436
-- `ParseAppeals` function, line 454
-- `ParseMyBans` function, line 471
-- `ParseUsernames` function, line 488
-- `TicketReply` struct, line 501: The ticket service's answer: a ticket, or banned (403 {"error":"banned"}: the
-- `IsBannedReply` function, line 502
-- `ParseTicket` function, line 507
-- `ErrorText` function, line 520: A failed call, in words for a toast.
-
-## `shared/AntiCheatChecks.hpp`
-
-- `Finding` struct, line 28
-- `DebuggerProbes` struct, line 35: ---- Debugger ----------------------------------------------------------------
-- `CheckDebugger` function, line 40
-- `SystemDebuggerProbes` function, line 47
-- `ModuleAllowlist` struct, line 66: ---- Loaded modules ------------------------------------------------------------
-- `NormalizeModulePath` function, line 72
-- `AllowDir` function, line 81
-- `AllowFile` function, line 87
-- `AllowName` function, line 88
-- `ModuleAllowed` function, line 90
-- `CheckModules` function, line 100
-- `KnownOverlayModules` function, line 109: Overlays players commonly run (Steam, Discord). Matched by name only, so this
-- `DefaultModuleAllowlist` function, line 115
-- `LoadedModules` function, line 130
-- `ClockChallenge` struct, line 166
-- `ClockResponse` struct, line 170
-- `AnswerChallenge` function, line 190
-- `ClockHeartbeat` class, line 197
-- `GuardProbes` struct, line 283: ---- The guard the player runs ----------------------------------------------------
-- `SystemGuardProbes` function, line 292: The real probes: Windows only (elsewhere every probe is empty and the guard idles).
-- `RuntimeGuard` class, line 337: Call Tick() once a frame; it does real work only every second or so. Each new
-
-## `shared/AntiCheatCrypto.hpp`
-
-- `ToHex` function, line 42: ---- Hex -------------------------------------------------------------------
-- `FromHex` function, line 52: Strict: an even count of hex digits, with surrounding whitespace (a key file's
-- `Wipe` function, line 75: Zero key material (not optimised away).
-- `Hash` function, line 89: One-shot over several pieces (ed25519 hashes R // A // M without copying M).
-- `SodiumReady` function, line 107
-- `UseSodium` function, line 112
-- `Backend` function, line 121: The backend every caller uses.
-- `IsWeakKey` function, line 126: A public key no signature should be accepted for (non-canonical encoding or a small-order point): the identity key
-- `PublicKeyFromSeed` function, line 128
-- `Sign` function, line 142
-- `Verify` function, line 161
-
-## `shared/AntiCheatHardware.hpp`
-
-- `HardwareInfo` struct, line 56
-- `DeploymentSalt` function, line 60
-- `CanonicalHardware` function, line 63: The text that's hashed (documented above; tests pin it).
-- `UsableMachineId` function, line 78: A machine id that names one machine: present, long enough, and not a
-- `HardwareHash` function, line 90: "" (no hash at all) unless there's a real machine GUID / machine-id. The
-- `CollectHardware` function, line 140: This machine's parts (raw: they're hashed by HardwareHash and go nowhere else).
-- `MachineHash` function, line 174: This machine's hash for this deployment ("" if the platform offers nothing).
-
-## `shared/AntiCheatIntegrity.hpp`
-
-- `Mode` enum, line 50: ---- Mode ------------------------------------------------------------------
-- `ParseMode` function, line 52
-- `ModeName` function, line 58
-- `Stricter` function, line 61
-- `Integrity` struct, line 67
-- `KeyId` function, line 76
-- `SignedPayload` function, line 79: The signed bytes: the manifest without its signature.
-- `ToJson` function, line 93
-- `ParseIntegrity` function, line 112: Parse + validate (untrusted input). False, with a reason, for anything off.
-- `CheckSignature` function, line 165: The signature is valid for its embedded key (whether that key is trusted is the caller's call).
-- `SignIntegrity` function, line 169
-- `ScanForManifest` function, line 177: Every file under root (the shipped game) except hidden files / folders (the
-- `SigningKey` struct, line 218: The editor's signing key. 'present' false + empty 'error' = none configured
-- `ParseSeed` function, line 229: A private key: 64 hex digits (the 32-byte seed, as docs/online/anticheat.md makes it
-- `LoadSigningKey` function, line 251
-- `ParseKeyList` function, line 273: Public keys: exactly 64 hex digits each, separated by commas / spaces
-- `BuiltInTrustedKeys` function, line 296
-- `ParseBuiltInKeys` function, line 300: The built-in list, read exactly as cmake/OkayAntiCheatKeys.cmake allows it:
-- `TrustedKeySet` struct, line 309: The keys a manifest may be signed with, and whether a trusted signature is
-- `TrustedKeys` function, line 323: Keys built in with -DOKAY_AC_TRUSTED_KEYS are the only keys whenever that
-- `BuildManifestResult` struct, line 350: ---- Writing (File > Build Game) ---------------------------------------------
-- `VerifyResult` struct, line 388: ---- Verifying ---------------------------------------------------------------
-- `LoadIntegrity` function, line 406
-- `VerifyInstall` function, line 455: Check the install at root against its manifest. With 'trusted.required', the
-- `LaunchDecision` struct, line 506
-- `CheckLaunch` function, line 524: What the launcher does before running a game (and the player, in a build
-- `StartDecision` struct, line 547: What the player does at start.
+Back to the [code index](../code_index.md). 68 headers, 991 names.
 
 ## `shared/AppIcon.hpp`
 
@@ -173,6 +41,15 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 - `StartHelper` function, line 768: Starts the helper and returns. The caller must exit so the wait can finish.
 - `DispatchHelper` function, line 787: Run as the first thing in main. Returns -1 when this is a normal launch.
 
+## `shared/AppearanceUI.hpp`
+
+- `Commit` function, line 22: Make 'o' the live choice and save it (when the program follows the per-user file).
+- `DrawPreview` function, line 26: A small picture of a design at 'p' (w x h): its page, header rail, side list, a card with text lines, an accent button,
+- `DesignPicker` function, line 74: The design cards. Returns true when the person picked another design (already applied and saved).
+- `AccentChoice` struct, line 106: The accents offered besides the design's own (our own picks; one row of swatches).
+- `AccentChoices` function, line 107
+- `Customization` function, line 118: The person's options. 'showScale': the UI scale slider (the launcher; the editor sizes itself to the screen and multiplies).
+
 ## `shared/BrowserApp.hpp`
 
 - `BrowserApp` class, line 24
@@ -186,6 +63,16 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 
 - `OwnerOf` function, line 15
 
+## `shared/ClaudeConnect.hpp`
+
+- `DesktopConfigPath` function, line 40: Claude Desktop's config file for this user ("" when the folder that holds it cannot be found).
+- `FindOkayProgram` function, line 56: The okay program for a program in 'exeDir': beside it, in its Tools folder, or in the Tools folder beside its folder
+- `QuoteArg` function, line 72: A path as one command-line word: in double quotes when it has a space or a shell character in it (a Windows path
+- `ClaudeCodeCommand` function, line 80: The Claude Code line that adds this engine as an MCP server.
+- `MergeDesktopConfig` function, line 86: Merge the okayspace entry into the config text 'text' ("" = a new file). False with 'error' when 'text' is not a JSON
+- `SetupResult` struct, line 115
+- `AddToDesktopConfig` function, line 123: Add or update the okayspace entry in the config file at 'configPath' (DesktopConfigPath()). Writes the backup first.
+
 ## `shared/CommandLinePanel.hpp`
 
 - `CommandLinePanel` class, line 22
@@ -194,65 +81,110 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 
 - `ScriptLink` function, line 15: Fills 'path' and 'line' (0 = none) and returns true when the entry points to a script file; false (both cleared) otherwise.
 
+## `shared/ContentBackendStorage.hpp`
+
+- `StorageTransport` class, line 28
+
 ## `shared/ContentHttpTransport.hpp`
 
 - `HttpTransport` class, line 17
 - `UwpTransportStub` class, line 80: The Xbox / UWP transport. NOT IMPLEMENTED: it only fails, with a plain message, so a UWP build never pretends to download.
 - `MakeTransport` function, line 98: "" url -> nullptr. file://folder -> FileTransport. http(s):// -> HttpTransport, or the UWP stub when OKAY_XBOX_UWP is defined.
 
+## `shared/ContentLiveConfig.hpp`
+
+- `LiveConfig` class, line 38
+- `LiveConfigProblem` function, line 139: Why a live config file is refused ("" = fine): the content validator's check, before the file is visible.
+
 ## `shared/ContentManifest.hpp`
 
-- `Kind` enum, line 42
-- `KindName` function, line 44
-- `KindFromName` function, line 57
-- `Limits` struct, line 64: Hard limits. A client may pass tighter ones; a manifest that breaks any of them is refused whole.
-- `Entry` struct, line 72
-- `Manifest` struct, line 81
-- `PathProblem` function, line 137: Why a path is refused (empty = fine). Stricter than a script path: Portable rules plus no backslash (one spelling), no "." part,
-- `IsExecutableExtension` function, line 152: Extensions of native code and of things the system runs by itself. Content is data and scripts only; a manifest that lists one of
-- `EntryProblem` function, line 163: Validate one entry (paths, hash shape, size limits, names). Empty = fine.
-- `Problem` function, line 174: Check a whole manifest (also what Parse runs after reading). Empty = fine.
-- `Serialize` function, line 198: The exact bytes to sign and publish. Entries are written in path order (sorts a copy).
-- `Parse` function, line 212: Strict parse. False with a plain 'why' (and 'out' cleared) for anything outside the format or over a limit.
-- `SignedMessage` function, line 257
-- `MakeSignatureFile` function, line 260: The text of content.manifest.sig. For the publisher's tool and for tests with throw-away seeds; the real seed never lives in the repo.
-- `SigKind` enum, line 265
-- `SigVerdict` struct, line 266
-- `CheckSignature` function, line 276: 'trustedKeys' = "<64 hex>[,<64 hex>...]" (compiled in OKAY_CONTENT_TRUSTED_KEYS, or the game's config). Unlike the release index there is
-- `Sha256Hex` function, line 295: SHA-256 of bytes as 64 lowercase hex (the engine's okay::crypto::Sha256).
+- `Kind` enum, line 49
+- `KindName` function, line 51
+- `KindFromName` function, line 65
+- `Limits` struct, line 72: Hard limits. A client may pass tighter ones; a manifest that breaks any of them is refused whole.
+- `Entry` struct, line 80
+- `ApplyWhen` enum, line 90: When the publisher wants a version made visible (the manifest's 'apply' line). GameDefault = no line: the game decides.
+- `ApplyWhenName` function, line 92
+- `ApplyWhenFromName` function, line 102
+- `Manifest` struct, line 108
+- `PathProblem` function, line 166: Why a path is refused (empty = fine). Stricter than a script path: Portable rules plus no backslash (one spelling), no "." part,
+- `IsExecutableExtension` function, line 181: Extensions of native code and of things the system runs by itself. Content is data and scripts only; a manifest that lists one of
+- `EntryProblem` function, line 192: Validate one entry (paths, hash shape, size limits, names). Empty = fine.
+- `Problem` function, line 203: Check a whole manifest (also what Parse runs after reading). Empty = fine.
+- `Serialize` function, line 228: The exact bytes to sign and publish. Entries are written in path order (sorts a copy).
+- `Parse` function, line 244: Strict parse. False with a plain 'why' (and 'out' cleared) for anything outside the format or over a limit.
+- `Delta` struct, line 296: What changed from one manifest to the next, by path: a file is "changed" when its bytes (SHA-256 or size) differ. Kind, group or
+- `Diff` function, line 305: The delta from 'from' (what a client or the server has; an empty Manifest for nothing yet) to 'to'.
+- `SignedMessage` function, line 326
+- `MakeSignatureFile` function, line 329: The text of content.manifest.sig. For the publisher's tool and for tests with throw-away seeds; the real seed never lives in the repo.
+- `SigKind` enum, line 334
+- `SigVerdict` struct, line 335
+- `CheckSignature` function, line 345: 'trustedKeys' = "<64 hex>[,<64 hex>...]" (compiled in OKAY_CONTENT_TRUSTED_KEYS, or the game's config). Unlike the release index there is
+- `Sha256Hex` function, line 364: SHA-256 of bytes as 64 lowercase hex (the engine's okay::crypto::Sha256).
 
 ## `shared/ContentOverlay.hpp`
 
-- `Overlay` class, line 22
+- `Overlay` class, line 23
+
+## `shared/ContentPolicy.hpp`
+
+- `PeerVersions` struct, line 24: What one side runs. 'protocol' is the newest network protocol it speaks, 'minProtocol' the oldest (0 = only 'protocol').
+- `CompatRules` struct, line 32: How strict a game is. The defaults are the safe ones: same game version, same content version.
+- `CompatVerdict` enum, line 41
+- `UpdateSide` enum, line 42
+- `Compat` struct, line 44
+- `CheckCompat` function, line 61
+- `EncodePeerVersions` function, line 99: One line a peer sends at the multiplayer join (NetworkManager: the client in its Join, the server in its Welcome):
+- `DecodePeerVersions` function, line 105: Strict read of that line (at most 256 bytes); false for anything else.
+- `GameMoment` struct, line 130: What the game is doing right now (the game fills this in each time it asks).
+- `ApplyDecision` struct, line 136
+- `DecideApply` function, line 145: 'published' is the manifest's 'apply' (GameDefault = none given); 'gameDefault' is the game's own setting (GameDefault there means
+
+## `shared/ContentPublish.hpp`
+
+- `KindForPath` function, line 24: The manifest kind of a file, by extension. 'known' false for a type that is not content (refused by ScanFolder).
+- `PublishOptions` struct, line 72
+- `PublishResult` struct, line 78
+- `PublishVersion` function, line 89: Publish 'next' (its files are in 'folder', laid out by path) to 'store'. 'sigText' is content.manifest.sig for Serialize(next).
 
 ## `shared/ContentSync.hpp`
 
-- `Commit` struct, line 39: ---- The commit record ---------------------------------------------------------------------------------------------------------
-- `StorePaths` struct, line 113: Paths inside a content root.
-- `SerializeCommit` function, line 124
-- `ReadCommit` function, line 130: Strict read of current.txt. False when it is missing or damaged (the game then sees no downloaded content at all).
-- `ReadCommittedManifest` function, line 156: The manifest of the committed version, read from the store and parsed (not re-verified: see ContentOverlay for that).
-- `Rollback` function, line 166: Put the previous version back as the visible one (a bad release). Keeps 'floor'. False when there is no usable previous version.
-- `Phase` enum, line 187: ---- Configuration and result ----------------------------------------------------------------------------------------------------
-- `Progress` struct, line 189
-- `SyncConfig` struct, line 196
-- `Status` enum, line 216
-- `Reason` enum, line 217
-- `SyncResult` struct, line 219
-- `ReasonName` function, line 231
-- `SelectEntries` function, line 251: Which manifest entries this app wants: group filter and per-entry min-app. 'skipped' counts the rest.
-- `Sync` class, line 262
+- `Commit` struct, line 43: ---- The commit record ---------------------------------------------------------------------------------------------------------
+- `StorePaths` struct, line 117: Paths inside a content root.
+- `ReadRolledBack` function, line 135: Versions rolled back in this folder (rolled-back.txt: one number per line). Unreadable lines are ignored.
+- `AddRolledBack` function, line 142
+- `SerializeCommit` function, line 150
+- `ReadCommit` function, line 156: Strict read of current.txt. False when it is missing or damaged (the game then sees no downloaded content at all).
+- `ReadCommittedManifest` function, line 182: The manifest of the committed version, read from the store and parsed (not re-verified: see ContentOverlay for that).
+- `Rollback` function, line 194: Put the previous version back as the visible one (a bad release, a failed apply, or a start-up that keeps failing). Keeps 'floor',
+- `LaunchCheck` struct, line 221: ---- Start-up guard: roll back a version the game cannot start with ------------------------------------------------------------------
+- `LastGoodVersion` function, line 228
+- `BeginLaunch` function, line 235
+- `MarkLaunchGood` function, line 266: The game started with the visible version: trust it from now on.
+- `Phase` enum, line 275: ---- Configuration and result ----------------------------------------------------------------------------------------------------
+- `Progress` struct, line 277
+- `SyncConfig` struct, line 284
+- `Status` enum, line 306
+- `Reason` enum, line 307
+- `SyncResult` struct, line 310
+- `ReasonName` function, line 322
+- `SelectEntries` function, line 345: Which manifest entries this app wants: group filter and per-entry min-app. 'skipped' counts the rest.
+- `Sync` class, line 356
 
 ## `shared/ContentTransport.hpp`
 
-- `GetHead` struct, line 20: What the server answered, before the body.
-- `GetHandlers` struct, line 28: Hooks for one GET. onHead is called once, before any data; return false to stop (the transport then reports 'aborted').
-- `GetResult` struct, line 33
-- `Transport` class, line 39
-- `JoinUrl` function, line 51: "https://host/base" + "models/my ship.glb" -> "https://host/base/models/my%20ship.glb" (unreserved characters and '/' stay).
-- `FileTransport` class, line 65: Serves a local folder as if it were the server. Honours rangeFrom like a real server (206 with the right start; 416 past the end).
-- `FileUrlFolder` function, line 116: Pick a transport for a content URL: "file://<folder>" -> FileTransport. (http and https are made by the platform layer, see
-- `RetryPolicy` struct, line 126: Wait time before attempt number 'attempt' (1 = the first retry): base, 2x, 4x ... capped. Pure, so tests can check it.
+- `GetHead` struct, line 24: What the server answered, before the body.
+- `GetHandlers` struct, line 32: Hooks for one GET. onHead is called once, before any data; return false to stop (the transport then reports 'aborted').
+- `GetResult` struct, line 37
+- `Listed` struct, line 44: One name a provider holds (List).
+- `StoreResult` struct, line 50: The answer of Put and List.
+- `Transport` class, line 55
+- `WholeGet` struct, line 82: One whole-body GET into memory (a manifest, a signature, a config). 'status' is the reply's status (0 = no reply); 'tooBig' is set
+- `GetWhole` function, line 88
+- `JoinUrl` function, line 107: "https://host/base" + "models/my ship.glb" -> "https://host/base/models/my%20ship.glb" (unreserved characters and '/' stay).
+- `FileTransport` class, line 121: Serves a local folder as if it were the server. Honours rangeFrom like a real server (206 with the right start; 416 past the end).
+- `FileUrlFolder` function, line 209: Pick a transport for a content URL: "file://<folder>" -> FileTransport. (http and https are made by the platform layer, see
+- `RetryPolicy` struct, line 219: Wait time before attempt number 'attempt' (1 = the first retry): base, 2x, 4x ... capped. Pure, so tests can check it.
 
 ## `shared/CrashContext.hpp`
 
@@ -603,18 +535,23 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 
 ## `shared/GameContent.hpp`
 
-- `GameContentConfig` struct, line 35
-- `RealEnv` function, line 45
-- `Trim` function, line 47
-- `SplitGroups` function, line 53
-- `ParseConfigText` function, line 61: Read content.okayconfig text. Unknown keys and bad numbers are reported in 'why' and make it return false (a typo should not quietly
-- `ResolveConfig` function, line 83: Build the configuration: file text first, then the environment over it, then the compiled-in key over everything.
-- `SlurpFile` function, line 96
-- `StartOutcome` struct, line 103
+- `GameContentConfig` struct, line 39
+- `RealEnv` function, line 53
+- `Trim` function, line 55
+- `SplitGroups` function, line 61
+- `ParseConfigText` function, line 69: Read content.okayconfig text. Unknown keys and bad numbers are reported in 'why' and make it return false (a typo should not quietly
+- `WriteConfigText` function, line 95: The content.okayconfig text for a configuration (Build Game writes it from the project's Live Updates settings; ParseConfigText
+- `ResolveConfig` function, line 109: Build the configuration: file text first, then the environment over it, then the compiled-in key over everything.
+- `SlurpFile` function, line 124
+- `StartOutcome` struct, line 131
+- `LiveApplied` struct, line 194: What an apply changed, for the game to reload what it can.
+- `LiveState` enum, line 207
+- `LiveStateName` function, line 208
+- `LiveUpdates` class, line 221
 
 ## `shared/GameContentValidators.hpp`
 
-- `ValidateContentFile` function, line 19
+- `ValidateContentFile` function, line 21
 
 ## `shared/HierarchyPanelModel.hpp`
 
@@ -656,75 +593,24 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 
 - `BeginChevronCombo` function, line 15: Same arguments as ImGui::BeginCombo (the width comes from SetNextItemWidth / the item width), plus the smallest corner
 
-## `shared/ImGuiPainterRenderer.hpp`
-
-- `OwnRequested` function, line 31: Whether our own renderer runs, from OKAY_IMGUI_RENDER: "own" = yes, "sdl2" = no (imgui_impl_sdlrenderer2), unset or
-- `ActiveLine` function, line 37: The line the apps log at start-up so you can tell which renderer runs.
-- `Init` function, line 44: Mark the ImGui context as served by this renderer (call once after CreateContext). Textures are requested through ImTextureData and
-- `UpdateTexture` function, line 65: Answer one texture request. Safe to call for any status.
-- `Render` function, line 117: Draw one frame's draw data. 'p' is the painter of the window the data is for.
-- `Shutdown` function, line 167: Free every texture this renderer made (call before the painter or the ImGui context goes away).
-
 ## `shared/ImGuiPlatformFeed.hpp`
 
-- `OwnRequested` function, line 32
-- `ActiveLine` function, line 41: The line the apps log at start-up so you can tell which one runs.
-- `KeyToImGui` function, line 48: A seam key to an ImGuiKey (ImGuiKey_None for a key Dear ImGui has no name for). The seam numbers keys with USB HID
-- `ModBitOfKey` function, line 114: Dear ImGui wants the modifier state as its own key events (ImGuiMod_Ctrl ...) besides the left / right key events.
-- `ModKeyOfPair` function, line 124: The ImGuiMod_ key for a pair of bits (bit / 2).
-- `MouseButtonToImGui` function, line 135: A seam mouse button (MouseLeft = 1 ...) to Dear ImGui's button number (0 left, 1 right, 2 middle, 3 and 4 the side
-- `CursorToSeam` function, line 147: A seam cursor shape for an ImGuiMouseCursor (ImGuiMouseCursor_None has none: the caller hides the pointer).
-- `Action` struct, line 166: One thing to tell Dear ImGui's IO.
-- `Translate` function, line 178: Pure: what one platform event means for Dear ImGui. 'windowId' filters: an event for another window gives nothing
-- `Apply` function, line 213: Apply Actions to an ImGuiIO.
-- `FeedHost` struct, line 227: What the feed needs from a window and the backend. Empty members are skipped (a missing one is "not supported").
-- `Feed` class, line 260: One Dear ImGui context's feed (the launcher has two: the main window and the chat window). Use it with that context
-
-## `shared/InspectorFieldsModel.hpp`
-
-- `InspRowKind` enum, line 31
-- `InspPick` enum, line 75: What a click on a row opens (a small button, an asset field): a list with a search field, or a grid of thumbnails. The chosen
-- `InspRow` struct, line 77
-- `InspFieldHooks` struct, line 167: What a version asks the host for, only while it needs it.
-- `InspFieldList` struct, line 187
-- `InspVisibleLen` function, line 346: The label part a row shows ("Mass##rb3" -> "Mass"): the length before "##".
-- `InspMaskPreview` function, line 355: A layer mask's text in its closed combo, as the Camera's Culling Mask shows it: "Everything", "Nothing", or the first two layer
-- `InspAnchorPicture` struct, line 377: The little picture of anchor 'a' in the box (x0, y0)-(x1, y1), as the editor's AnchorCombo draws it: a rectangle, and inside it a
-- `InspAnchorFill` function, line 378
-- `InspGradientAt` function, line 392: ---- gradients and curves (the Particle System's over-life editors) ----------------------------------------------------------------
-- `InspCurveAt` function, line 408: A curve's value at t: the keys before and after t blended, straight or eased (smoothstep), as okay::ParticleCurve::Evaluate.
-- `InspCurveTop` function, line 425: The top of a curve's plot: 1.15 x its largest key, at least 1 (ParticleCurveEditor).
-- `InspNearestStop` function, line 432: The stop or key nearest to x (gradient: within 7 pixels in x) or to (x, y) (curve: within 8 pixels), or -1.
-- `InspNearestKey` function, line 440
-- `InspAddStop` function, line 450: Add a stop (or key) at the end, when there is room: its index, or -1.
-- `InspAddKey` function, line 457
-- `InspRemoveAt` function, line 464: Remove stop / key i, the ones after it moving down.
-- `InspFitText` function, line 473: A combo's closed text cut to fit 'maxW' with "..." at its end (whole characters), as both versions draw it (stage 6: "Bool false" and
+- `KeyToImGui` function, line 29: A seam key to an ImGuiKey (ImGuiKey_None for a key Dear ImGui has no name for). The seam numbers keys with USB HID
+- `ModBitOfKey` function, line 95: Dear ImGui wants the modifier state as its own key events (ImGuiMod_Ctrl ...) besides the left / right key events.
+- `ModKeyOfPair` function, line 105: The ImGuiMod_ key for a pair of bits (bit / 2).
+- `MouseButtonToImGui` function, line 112: A seam mouse button (MouseLeft = 1 ...) to Dear ImGui's button number (0 left, 1 right, 2 middle, 3 and 4 the side
+- `CursorToSeam` function, line 124: A seam cursor shape for an ImGuiMouseCursor (ImGuiMouseCursor_None has none: the caller hides the pointer).
+- `Action` struct, line 143: One thing to tell Dear ImGui's IO.
+- `Translate` function, line 155: Pure: what one platform event means for Dear ImGui. 'windowId' filters: an event for another window gives nothing
+- `Apply` function, line 190: Apply Actions to an ImGuiIO.
+- `FeedHost` struct, line 204: What the feed needs from a window and the backend. Empty members are skipped (a missing one is "not supported").
+- `Feed` class, line 237: One Dear ImGui context's feed (the launcher has two: the main window and the chat window). Use it with that context
 
 ## `shared/InspectorPanelModel.hpp`
 
-- `InspectorHeaderModel` struct, line 34
-- `InspectorHeaderState` struct, line 53: What the header keeps between frames (the add-tag field, the rename of a tag or a layer from its list, and the answers the
-- `InspectorHeaderIntent` struct, line 65
-- `InspGlyph` enum, line 94: The small drawn mark after a component's enable box (editor/EditorWidgets.cpp CategoryGlyph): 0 dot, 1 square (rendering),
-- `CompHeaderModel` struct, line 96
-- `CompHeaderIntent` struct, line 113
-- `CompMenuHead` function, line 134: The part of the menu every component has (Move Up and Down, Expand and Collapse All); the host adds the values and prefab rows and
-- `CompMenuTail` function, line 143: The end of the menu: Remove Component, or the note that it is required.
-- `InspDrawGlyph` function, line 154: The family mark after the enable box, in an 'fh' square whose top-left is (x, y) (written from the editor's CompHeader: a tinted
-- `CompHeaderTitle` function, line 181: The component's name cut to 'room' pixels with an ellipsis (whole UTF-8 characters), as the bar shows it. 'measure(text)' is the
-- `TransformModel` struct, line 196
-- `TransformIntent` struct, line 209
-- `TransformUniformScale` function, line 226: Uniform scale: when one axis was dragged from 'before' to 'after', the other two follow by the same ratio. Writes 'after'.
-- `InspAxisFormat` function, line 239: The format a vector cell shows: in a narrow Inspector fewer decimals rather than a cut number (the value keeps full precision).
-- `InspCellWidths` function, line 256: Dear ImGui's split of one field width into 'n' cells 'spacing' apart (PushMultiItemsWidths): every cell but the last is the
-- `MeshShader` enum, line 270
-- `MeshRendererValues` struct, line 276
-- `MeshRendererModel` struct, line 292
-- `MeshRendererIntent` struct, line 301
-- `MeshStatsText` function, line 309: The stats line: "117 verts  •  192 tris  •  UVs" ("" when there are no vertices).
-- `ColorByte` function, line 322: A colour field's channels as Dear ImGui's ColorEdit shows them: whole numbers 0 to 255.
-- `AddComponentWidth` function, line 331: The button's width: 260 pixels, centred, on a panel wider than 300; otherwise the whole width.
+- `CompHeaderTitle` function, line 23: The component's name cut to 'room' pixels with an ellipsis (whole UTF-8 characters), as the bar shows it. 'measure(text)' is the
+- `InspFitText` function, line 39: A combo's closed text cut to fit 'maxW' with "..." at its end (whole characters), as the editor's combos draw it ("Bool false" and
+- `ColorByte` function, line 52: A colour field's channels as Dear ImGui's ColorEdit shows them: whole numbers 0 to 255.
 
 ## `shared/JoinPlan.hpp`
 
@@ -748,6 +634,12 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 
 - `SceneKey` function, line 20: The same file always gives the same key, whichever folder it was reached through ("a/../b", symlinks).
 - `FindScenesUnder` function, line 35: Every *.okayscene under each folder of 'roots' (recursively), once each. 'skipDir' returns true for a folder
+- `IsGameProgram` function, line 68: Is 'f' a program a Build put at a game's root: a '.exe' (any case), or on other systems an executable file without
+- `HasProjectFile` function, line 85: Does folder 'd' hold a project file (*.okayproj)?
+- `HasGameProgram` function, line 96: Does folder 'd' hold a game program (IsGameProgram)?
+- `ExportedGameRoot` function, line 107: The root folder of the exported game that 'p' belongs to, or "" when it is not one. 'p' is a scene (*.okayscene)
+- `IsExportedGame` function, line 138: THE check for "may the launcher play this?": only an exported game (ExportedGameRoot). A project folder, an
+- `NotExportedMessage` function, line 141: What the launcher says when it refuses to play something that is not an exported game.
 
 ## `shared/OfficialGame.hpp`
 
@@ -790,7 +682,7 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 
 ## `shared/OkayScriptUIBridge.hpp`
 
-- `OkayUIScriptBridge` struct, line 20
+- `OkayUIScriptBridge` struct, line 19
 
 ## `shared/OkayTestPanel.hpp`
 
@@ -799,140 +691,95 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 
 ## `shared/OkayTheme.hpp`
 
-- `Palette` struct, line 20: ---- The palette: every colour the launcher draws comes from these named colours ------------------------------------------
-- `SlatePalette` function, line 30
-- `MidnightPalette` function, line 41: Midnight: near-black with an indigo tint, brighter text and stronger hairlines (an OLED-style high-contrast dark theme).
-- `LightPalette` function, line 52: Light: white cards on a pale grey page, near-black text, darker status colours (so they read as text on white).
-- `Current` function, line 62
-- `SetPalette` function, line 73
-- `Ink` function, line 86: A see-through tint over a surface (hover fills, hairlines, soft backgrounds): 'alpha' 0..255 as it was written for the dark
-- `InkV` function, line 91
-- `Shade` function, line 93: A shadow or a dim layer (black in every theme, lighter on Light).
-- `TextU32` function, line 94
-- `TextDimU32` function, line 95
-- `SuccessU32` function, line 96
-- `DangerU32` function, line 97
-- `WarningU32` function, line 98
-- `InfoU32` function, line 99
-- `OnColorU32` function, line 100
-- `SurfaceU32` function, line 101
-- `SuccessFill` function, line 103: Filled status colours (a badge, a dot, a button) keep their full colour in every theme: one per status.
-- `DangerFill` function, line 104
-- `WarningFill` function, line 105
-- `SuccessFillU32` function, line 106
-- `DangerFillU32` function, line 107
-- `WarningFillU32` function, line 108
-- `Luminance` function, line 111: WCAG contrast ratio of two opaque colours (1..21).
-- `Contrast` function, line 115
-- `Mix` function, line 120
-- `WithAlpha` function, line 123
-- `ReadableOn` function, line 125: Any colour (a section's, a category's) as text on the page: lightened on the dark themes, darkened on Light.
-- `OnFillSoft` function, line 132: The softer text on a filled colour (the time, "edited" and the receipt ticks on my chat bubble): the theme's onColor, made as
-- `AccentText` function, line 139: The accent as text or a selected label: lighter on the dark themes, darker on Light (so it reads on the page).
-- `ApplySlateMetrics` function, line 146: Rounding + borders (spacing/padding stay per-app). Call before ScaleAllSizes.
-- `ApplyColors` function, line 155: ImGui's colours from a palette and an accent (every theme; the editor passes Slate).
-- `ApplySlateColors` function, line 221: The Slate colours (the editor and the launcher's default theme).
+- `Palette` struct, line 22: ---- The palette: every colour the launcher draws comes from these named colours ------------------------------------------
+- `PaletteFrom` function, line 34
+- `DesignPalette` function, line 44: A built-in design's palette for one scheme (Auto: the design's own first choice).
+- `SlatePalette` function, line 49: The three palettes the launcher offered before designs (frozen names): Slate, Midnight, and Slate's light scheme.
+- `MidnightPalette` function, line 50
+- `LightPalette` function, line 51
+- `Current` function, line 52
+- `SetPalette` function, line 63
+- `Ink` function, line 76: A see-through tint over a surface (hover fills, hairlines, soft backgrounds): 'alpha' 0..255 as it was written for the dark
+- `InkV` function, line 81
+- `Shade` function, line 83: A shadow or a dim layer (black in every theme, lighter on Light).
+- `TextU32` function, line 84
+- `TextDimU32` function, line 85
+- `SuccessU32` function, line 86
+- `DangerU32` function, line 87
+- `WarningU32` function, line 88
+- `InfoU32` function, line 89
+- `OnColorU32` function, line 90
+- `SurfaceU32` function, line 91
+- `SuccessFill` function, line 93: Filled status colours (a badge, a dot, a button) keep their full colour in every theme: one per status.
+- `DangerFill` function, line 94
+- `WarningFill` function, line 95
+- `SuccessFillU32` function, line 96
+- `DangerFillU32` function, line 97
+- `WarningFillU32` function, line 98
+- `Luminance` function, line 101: WCAG contrast ratio of two opaque colours (1..21).
+- `Contrast` function, line 105
+- `Mix` function, line 110
+- `WithAlpha` function, line 113
+- `ReadableOn` function, line 115: Any colour (a section's, a category's) as text on the page: lightened on the dark themes, darkened on Light.
+- `OnFillSoft` function, line 122: The softer text on a filled colour (the time, "edited" and the receipt ticks on my chat bubble): the theme's onColor, made as
+- `AccentText` function, line 129: The accent as text or a selected label: lighter on the dark themes, darker on Light (so it reads on the page).
+- `ApplyDesignMetrics` function, line 136: Rounding + borders from the design (spacing/padding stay per-app; ApplyDensity scales them). Call before ScaleAllSizes.
+- `ApplyDensity` function, line 146: The person's density (Compact / Comfortable / Spacious): paddings and gaps times the design's spacing. Call before ScaleAllSizes.
+- `DesignAccent` function, line 154: The design's accent as an ImVec4.
+- `ApplyColors` function, line 157: ImGui's colours from a palette and an accent (every theme; the editor passes Slate).
+- `ApplyDesign` function, line 225: Everything a Dear ImGui host takes from the design in force: the live palette (SetPalette), rounding and borders, the
 
 ## `shared/OkayThreads.hpp`
 
-- `AtomicInt` struct, line 34: ---- atomics ----
-- `AtomicSet` function, line 40
-- `AtomicGet` function, line 41
-- `AtomicAdd` function, line 42
-- `AtomicCAS` function, line 43
-- `Mutex` struct, line 46: ---- recursive mutex ----
-- `CreateMutex` function, line 53
-- `DestroyMutex` function, line 66
-- `LockMutex` function, line 76: 0 on success (like SDL_LockMutex); locking a null mutex does nothing and succeeds.
-- `UnlockMutex` function, line 85
-- `Thread` struct, line 97
-- `CreateThread` function, line 122: Start 'fn(data)' on a new thread. 'name' is only for humans (kept for the call shape; not used). Null when the system refuses.
-- `WaitThread` function, line 136: Wait for the thread to end, store its return value in '*status' (when given) and free the record.
-- `DetachThread` function, line 148: Let the thread run on its own; its record is freed when it ends. Do not use the pointer afterwards.
+- `AtomicInt` struct, line 35: ---- atomics ----
+- `AtomicSet` function, line 41
+- `AtomicGet` function, line 42
+- `AtomicAdd` function, line 43
+- `AtomicCAS` function, line 44
+- `Mutex` struct, line 47: ---- recursive mutex ----
+- `CreateMutex` function, line 54
+- `DestroyMutex` function, line 67
+- `LockMutex` function, line 77: 0 on success (like SDL_LockMutex); locking a null mutex does nothing and succeeds.
+- `UnlockMutex` function, line 86
+- `Thread` struct, line 98
+- `CreateThread` function, line 128: Start 'fn(data)' on a new thread. 'name' is only for humans (kept for the call shape; not used). Null when the system refuses.
+- `WaitThread` function, line 142: Wait for the thread to end, store its return value in '*status' (when given) and free the record.
+- `DetachThread` function, line 154: Let the thread run on its own; its record is freed when it ends. Do not use the pointer afterwards.
+- `SleepMs` function, line 166: ---- sleep ----
 
-## `shared/OkayUIBackend.hpp`
+## `shared/OkayUIAppKit.hpp`
 
-- `Backend` enum, line 26
-- `CompiledIn` function, line 29: True when this binary can host OkayUI at all (the okay_ui library is linked in).
-- `BuildDefault` function, line 38: The build's default (the CMake option OKAY_UI_DEFAULT_BACKEND).
-- `Name` function, line 41: The short name stored in settings files and read from the environment: "imgui" or "okayui".
-- `Label` function, line 43: The words the settings screens show.
-- `Parse` function, line 47: Read a backend name: "imgui", "dear imgui", "okayui", "okay ui" (case and surrounding spaces ignored), or the numbers
-- `Normalize` function, line 58: What a settings file stores: the canonical name of 'text', or an empty string for anything unreadable (= "never chosen").
-- `FromSettingInt` function, line 63: The editor's settings file holds integers ("uibackend 1"): 1 is OkayUI, any other number Dear ImGui.
-- `ToSettingInt` function, line 65: The integer to save for a setting (never called for an empty one: nothing is saved then, so "never chosen" survives a save).
-- `DevMode` function, line 68: The developer flag: OKAY_DEV set to anything but empty or "0" (the same rule as the editor's launcher gate).
-- `SettingRowVisible` function, line 71: The settings rows that change the backend are shown only with the developer flag, and only where OkayUI is compiled in.
-- `Resolve` function, line 76: The backend to use: the environment value (null or unreadable = none) over the saved setting, and Dear ImGui when OkayUI is
-- `Source` function, line 85: Which source decided: 0 build default, 1 the saved setting, 2 the environment (for the settings row's note).
-- `InspectorOn` function, line 95: The Inspector drawn by OkayUI (a preview; docs/ui/own_ui_toolkit.md sections 14-22; on by default through the Settings > Experimental items since 2026-11-23). I
+- `Rgb` function, line 19
+- `FollowDesignColours` function, line 26
+- `BeginFilled` function, line 37: A bare OkayUI window over (X, Y, W, H) filled with 'fill', with a line along its top edge when 'topLine'. Call UI::End() after,
+- `BeginDialog` function, line 48: A dialog box of about bw x bh over the app's rectangle (X, Y, W, H), which is dimmed; (bx, by) is where its content starts.
+- `TabStripResult` struct, line 62: What a click on a tab strip did: the tab clicked (-1 none), the tab to close (its x or a middle click; -1 none), the tab
+- `ParseProgramArgs` function, line 97: A window program's command line: words that do not start with '-' are paths, "--frames N" ends the program after N frames
 
 ## `shared/OkayUIFrame.hpp`
 
-- `OkayUIHostState` function, line 15: OkayUI's own renderer state for the app's SDL renderers (OKAY_UI_OWN_RENDER, OkayUIRenderSDL.hpp).
-- `OkayUILastFrame` function, line 17: Which renderer drew the last OkayUI frame and why (tests, the About line).
-- `OkayUIForgetRenderer` function, line 19: Called by okay::pb::Forget (DestroyRenderer) while the renderer is still alive: frees the own renderer's GL objects for it.
-- `OkayUIEndFrame` function, line 21
+- `OkayUIForgetRenderer` function, line 21: Called by okay::pb::Forget (DestroyRenderer) while the painter is still alive: frees the drawer's textures for it.
+- `OkayUIEndFrame` function, line 23
 
 ## `shared/OkayUIFrameLoop.hpp`
 
-- `FrameLoop` class, line 37
-- `ProgramHooks` struct, line 70: A program that is one OkayUI app drawn over its whole window (the browser program, the Script Editor program): the backend,
-- `ProgramDesc` struct, line 77
-- `AppHooks` function, line 85: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
-- `RunProgram` function, line 92: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
+- `FrameLoop` class, line 43
+- `ProgramHooks` struct, line 77: A program that is one OkayUI app drawn over its whole window (the browser program, the Script Editor program): the backend,
+- `ProgramDesc` struct, line 84
+- `AppHooks` function, line 92: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
+- `RunProgram` function, line 99: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
 
 ## `shared/OkayUIHost.hpp`
 
-- `HostKeys` enum, line 31: Which keys the host hands OkayUI this frame (HostedKeys, below Region, says which).
-- `InputCollector` class, line 34: Collects what OkayUI needs from SDL events between two frames.
-- `Region` class, line 315: The rectangles hosted screens occupy inside ImGui windows, remembered from one frame to the next (the OkayUI frame starts
-- `HostedInputWanted` function, line 370: Should the host hand OkayUI the mouse, keys and text for its own hosted pieces this frame (with the "OkayUI screens" backend off)?
-- `HostedKeys` function, line 381: Which keys a host that draws Dear ImGui and hosted OkayUI pages hands OkayUI this frame (InputCollector::Build).
-- `WantsKeyboard` function, line 388: Whether ImGui should be told to leave the keyboard to OkayUI (call after the hosted screens ran this frame).
-- `KeyIdOf` function, line 412: The OkayUI key a platform key stands for (KeyId_None for keys OkayUI does not name).
-- `EventCollector` class, line 439: Collects what OkayUI needs from okay::platform events between two frames (the platform twin of InputCollector).
-- `Host` class, line 519: One window driven by OkayUI alone. Per frame:   while (backend->PollEvent(e)) host.Feed(e);   host.BeginFrame();   ...OkayUI calls...   host.EndFrame();
-
-## `shared/OkayUIHostImGui.hpp`
-
-- `PopupCoversRect` function, line 17: True when an open ImGui popup covers any part of the screen rectangle (x, y, w, h), or is a modal (which dims the whole view).
-- `WindowInFrontCovers` function, line 37: True when another ImGui window that Dear ImGui draws in front of 'win' overlaps the rectangle (x, y, w, h) (ImGui coordinates).
-- `CoveredInImGui` function, line 61: Popups and windows in front together: while this is true a host draws the Dear ImGui version, which ImGui layers correctly.
-- `ToMainWindowPixels` function, line 68: ImGui positions are desktop coordinates while multi-viewports are on (the editor turns them on): the main window's inside
-- `MouseInOtherViewport` function, line 76: Where OkayUI's mouse is while it is over another OS window of Dear ImGui's (a panel dragged out of the editor, or docked into a
-- `OutsideMainWindow` function, line 86: True when the ImGui window was dragged out into another OS window (a hosted panel then draws there and maps the mouse with
-- `HiddenInImGui` function, line 94: True when Dear ImGui shows nothing of the window this frame: a docked panel whose tab is not the selected one (the Inspector while
-
-## `shared/OkayUIHostMode.hpp`
-
-- `HostModeRequested` function, line 16: The three switches, as main() reads them (the three getenv values, any may be null). The saved settings file does not take part: window mode is
-- `HostModeState` struct, line 33
-- `ToPersisted` function, line 48: The state to save: the panel flags, the live dock layout text and the window's place. 'window' comes from the platform window.
-- `ApplyPersisted` function, line 50: Take a loaded state in: the panel flags and the layout (loaded by the first frame). The window part is the caller's (it makes the window).
-- `HostStatePath` function, line 53: Where window mode keeps its state file: the environment variable OKAY_UI_HOST_STATE if set, else okay_uihost.txt in 'prefDir' (a per-user folder with
-- `DrawHostModeUi` function, line 57: One frame of the window-mode UI: a dock space over the whole display with the "Window mode" status panel and the Audio Mixer (the engine's real mixer,
-- `RunOkayUIHostMode` function, line 61: Create the backend, window and painter, and run frames until the window is closed. Returns the process exit code (0 on a normal close, 1 when no
-
-## `shared/OkayUIHostState.hpp`
-
-- `WindowState` struct, line 26
-- `PersistedState` struct, line 32
-- `EscapeName` function, line 43
-- `UnescapeName` function, line 49
-- `Serialize` function, line 59
-- `Parse` function, line 72: Read a state. False (and 'out' untouched) when the text is not a state at all (no header, too big); otherwise every field that reads cleanly is
-- `Sanitize` function, line 106: Fit a remembered window onto the display: at least 320 x 200, not bigger than the display, and with a good part on it (a window left on a monitor that is
-- `LoadFile` function, line 118
-- `SaveFileAtomic` function, line 129: Write through a temporary file and rename it over the old one, so a crash leaves either the old state or the new one. False on any failure (the old
-- `StateSaver` class, line 150: Saves a state at most every 'intervalMs' while it keeps changing, and once more when asked to flush (the window is closing). The clock is passed in, so a
-
-## `shared/OkayUIImGuiEmbed.hpp`
-
-- `ImGuiEmbed` class, line 33
-- `SharedImGuiEmbed` function, line 154: The one embed the editor's hosted OkayUI widgets share (one set of textures).
-- `HostPanelArea` function, line 257: A rectangle of the current Dear ImGui window drawn by OkayUI, 'size' big at the cursor: HostPanelWindow's way for a page that
-- `HostPanelSection` function, line 288: A part of a Dear ImGui window drawn by OkayUI only, with no Dear ImGui copy (the editor's Project Settings sections Player,
+- `HostKeys` enum, line 24: Which keys the host hands OkayUI this frame (HostedKeys, below Region, says which).
+- `InputCollector` class, line 27: Collects what OkayUI needs from okay::platform events between two frames.
+- `Region` class, line 224: The rectangles hosted screens occupy inside ImGui windows, remembered from one frame to the next (the OkayUI frame starts
+- `HostedInputWanted` function, line 279: Should the host hand OkayUI the mouse, keys and text for its own hosted pieces this frame (with the "OkayUI screens" backend off)?
+- `HostedKeys` function, line 290: Which keys a host that draws Dear ImGui and hosted OkayUI pages hands OkayUI this frame (InputCollector::Build).
+- `WantsKeyboard` function, line 297: Whether ImGui should be told to leave the keyboard to OkayUI (call after the hosted screens ran this frame).
+- `KeyIdOf` function, line 321: The OkayUI key a platform key stands for (KeyId_None for keys OkayUI does not name).
+- `EventCollector` class, line 348: Collects what OkayUI needs from okay::platform events between two frames (the platform twin of InputCollector).
+- `Host` class, line 428: One window driven by OkayUI alone. Per frame:   while (backend->PollEvent(e)) host.Feed(e);   host.BeginFrame();   ...OkayUI calls...   host.EndFrame();
 
 ## `shared/OkayUIImGuiMap.hpp`
 
@@ -957,86 +804,84 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 
 ## `shared/OwnStack.hpp`
 
-- `ReaderSwitch` struct, line 38: One own reader that can be chosen at run time: the environment variable, the file extension the import table knows it
-- `Readers` function, line 40
-- `Setting` struct, line 53
-- `RuntimeSettings` function, line 58: Everything OKAY_OWN_STACK=1 sets (when not already set): the readers, the okay::platform backend and OkayUI (our HTTP client
-- `Requested` function, line 69: True when OKAY_OWN_STACK is "1" in the environment.
-- `SetIfUnset` function, line 74
-- `ApplyEnvironment` function, line 85: With OKAY_OWN_STACK=1, set every run-time switch that is not set yet. Returns how many it set (0 when not requested).
-- `Info` struct, line 94
-- `FormatLine` function, line 104: Pure text: '[okay] stack: platform=own http=own readers=own(fbx,dae,3ds,bvh) crypto=libsodium ui=imgui'.
-- `CryptoLabel` function, line 122: The 'crypto=' word of the startup line, honest about what Ed25519 (updates, anti-cheat manifest, host identity) really uses:
-- `PrintAndExitRequested` function, line 129: OKAY_PRINT_STACK_AND_EXIT=1 (exactly "1"): Startup() prints the line to STDOUT and exits 0 before the program does anything
-- `Gather` function, line 136: What this process would use right now. 'ui' is the UI toolkit the caller resolved ("imgui" / "okayui" / "none");
-- `Describe` function, line 171
-- `Startup` function, line 175: The one call each program makes at the top of main(): apply OKAY_OWN_STACK=1, then log the line to stderr.
+- `ReaderSwitch` struct, line 36: One own reader that can be chosen at run time: the environment variable, the file extension the import table knows it
+- `Readers` function, line 38
+- `Setting` struct, line 51
+- `RuntimeSettings` function, line 56: Everything OKAY_OWN_STACK=1 sets (when not already set): the readers and the okay::platform backend (our HTTP client and
+- `Requested` function, line 66: True when OKAY_OWN_STACK is "1" in the environment.
+- `SetIfUnset` function, line 71
+- `ApplyEnvironment` function, line 82: With OKAY_OWN_STACK=1, set every run-time switch that is not set yet. Returns how many it set (0 when not requested).
+- `Info` struct, line 91
+- `FormatLine` function, line 101: Pure text: '[okay] stack: platform=own http=own readers=own(fbx,dae,3ds,bvh) crypto=libsodium ui=imgui'.
+- `CryptoLabel` function, line 119: The 'crypto=' word of the startup line, honest about what Ed25519 (updates, anti-cheat manifest, host identity) really uses:
+- `PrintAndExitRequested` function, line 126: OKAY_PRINT_STACK_AND_EXIT=1 (exactly "1"): Startup() prints the line to STDOUT and exits 0 before the program does anything
+- `Gather` function, line 133: What this process would use right now. 'ui' is the UI toolkit the caller names ("okayui" / "none"); null: "okayui" where
+- `Describe` function, line 173
+- `Startup` function, line 177: The one call each program makes at the top of main(): apply OKAY_OWN_STACK=1, then log the line to stderr.
 
 ## `shared/OwnSwitches.hpp`
 
 - `Needs` enum, line 33: What an item needs from the build or the system. A screen passes what is true here; an unavailable item is hidden.
 - `Item` struct, line 35
-- `Items` function, line 47: The table. Everything here exists on main today and is chosen at run time (compile-time-only options are not listed). Every item is on
-- `AlternativeExe` struct, line 61: A second program built from the same sources against our own UI (CMake options OKAY_LAUNCHER_ON_OKAYUI / OKAY_EDITOR_ON_OKAYUI, off by default): the
-- `Alternative` function, line 65
-- `Context` struct, line 79: What is true on this machine: used to hide items that cannot work here.
-- `Available` function, line 94
-- `SplitIds` function, line 102
-- `JoinIds` function, line 111
-- `Has` function, line 116
-- `Find` function, line 120
-- `Select` function, line 126: The ids of 'items' for which 'pick(id)' is true, in table order.
-- `Parse` function, line 135: Read the file text and return the ids that are ON, in table order. Only the 'off=' line decides: every item not listed
-- `Serialize` function, line 145: Write the choice: 'off=' (what Parse reads) and 'on=' (what the older off-by-default programs read, so they agree).
-- `AllOn` function, line 152: The default: everything on.
-- `AllOff` function, line 154: "Back to the third-party parts": everything off.
-- `Set` function, line 155
-- `AppliedVar` function, line 164
-- `PutEnv` function, line 166
-- `DropEnv` function, line 173
-- `AppliedNow` function, line 180
-- `SetByUser` function, line 186: True when the person set the item's variable themselves (it is set and we did not set it).
-- `Apply` function, line 192: Set the variables of the chosen (on), available items (not over a variable the person set), remove the ones a parent program set that
-- `Status` enum, line 207
-- `StatusOf` function, line 210: 'chosen': the saved choice. 'runningWith': the ids that were on when this program started (the AppliedNow() taken in Startup).
-- `StatusText` function, line 217
-- `DefaultPath` function, line 228: Where the shared file lives (see the top). 'home' overrides are for the tests; "" = ask the environment.
-- `LoadFile` function, line 242
-- `SaveFile` function, line 249
-- `State` struct, line 260: What a running program keeps: the saved choice (what the screen edits) and what was applied at start.
-- `Global` function, line 265
-- `Startup` function, line 268: The one call at the top of main(), before OwnStack Startup(): load the file, set the variables.
-- `SaveChosen` function, line 275: Save the screen's choice to the file Startup() read.
+- `Items` function, line 50: The table. Everything here exists on main today and is chosen at run time (compile-time-only options are not listed). Every item is on
+- `Context` struct, line 58: What is true on this machine: used to hide items that cannot work here.
+- `Available` function, line 72
+- `SplitIds` function, line 80
+- `JoinIds` function, line 89
+- `Has` function, line 94
+- `Find` function, line 98
+- `Select` function, line 104: The ids of 'items' for which 'pick(id)' is true, in table order.
+- `Parse` function, line 113: Read the file text and return the ids that are ON, in table order. Only the 'off=' line decides: every item not listed
+- `Serialize` function, line 123: Write the choice: 'off=' (what Parse reads) and 'on=' (what the older off-by-default programs read, so they agree).
+- `AllOn` function, line 130: The default: everything on.
+- `AllOff` function, line 132: "Back to the third-party parts": everything off.
+- `Set` function, line 133
+- `AppliedVar` function, line 142
+- `PutEnv` function, line 144
+- `DropEnv` function, line 151
+- `AppliedNow` function, line 158
+- `SetByUser` function, line 164: True when the person set the item's variable themselves (it is set and we did not set it).
+- `Apply` function, line 170: Set the variables of the chosen (on), available items (not over a variable the person set), remove the ones a parent program set that
+- `Status` enum, line 185
+- `StatusOf` function, line 188: 'chosen': the saved choice. 'runningWith': the ids that were on when this program started (the AppliedNow() taken in Startup).
+- `StatusText` function, line 195
+- `DefaultPath` function, line 206: Where the shared file lives (see the top). 'home' overrides are for the tests; "" = ask the environment.
+- `LoadFile` function, line 220
+- `SaveFile` function, line 227
+- `State` struct, line 238: What a running program keeps: the saved choice (what the screen edits) and what was applied at start.
+- `Global` function, line 243
+- `Startup` function, line 246: The one call at the top of main(), before OwnStack Startup(): load the file, set the variables.
+- `SaveChosen` function, line 253: Save the screen's choice to the file Startup() read.
 
 ## `shared/PainterBridge.hpp`
 
-- `OwnFactory` function, line 34
-- `SetOwnPainterFactory` function, line 35
-- `For` function, line 38: The painter that stands for 'ren' (made on first use; null for a null renderer).
-- `OnForget` function, line 48
-- `Forget` function, line 50: Forget the wrapper of a renderer that is about to be destroyed (a new renderer may get the same address).
-- `Access` enum, line 52
-- `DestroyTexture` function, line 66
-- `UpdateTexture` function, line 68: Replace the pixels of 't' (rect null = all) with RGBA8 laid out with 'pitch' bytes per row. 'rect' is {x, y, w, h}.
-- `QueryTexture` function, line 74
-- `SetTextureBlend` function, line 79
-- `SetTextureLinear` function, line 82
-- `Clear` function, line 87: ---- the frame ----
-- `Present` function, line 88
-- `OutputSize` function, line 89
-- `SetVSync` function, line 90
-- `SetScale` function, line 91
-- `SetDrawColor` function, line 92
-- `GetDrawColor` function, line 93
-- `DrawPoint` function, line 96
-- `Flush` function, line 97
-- `ReadPixels` function, line 98
-- `DriverName` function, line 99
-- `IsAccelerated` function, line 100
-- `GetRenderTarget` function, line 101
-- `SetRenderTarget` function, line 102
-- `CreateRenderer` function, line 108: A renderer for an SDL window made by the sdl2 backend: accelerated, else any (what the apps asked SDL for). Null on failure.
-- `DestroyRenderer` function, line 126: Destroys a renderer made by CreateRenderer (its painter owns it); for one the app made another way, only forgets the wrapper.
+- `OwnFactory` function, line 33
+- `SetOwnPainterFactory` function, line 34
+- `For` function, line 37: The painter that stands for 'ren' (it is the painter; kept so call sites read the same as before).
+- `OnForget` function, line 41
+- `Forget` function, line 43: Tell the hook that 'ren' is about to go and drop it from the table (destroying it when the table owns it).
+- `Access` enum, line 45
+- `DestroyTexture` function, line 58
+- `UpdateTexture` function, line 60: Replace the pixels of 't' (rect null = all) with RGBA8 laid out with 'pitch' bytes per row. 'rect' is {x, y, w, h}.
+- `QueryTexture` function, line 65
+- `SetTextureBlend` function, line 70
+- `SetTextureLinear` function, line 73
+- `Clear` function, line 78: ---- the frame ----
+- `Present` function, line 79
+- `OutputSize` function, line 80
+- `SetVSync` function, line 81
+- `SetScale` function, line 82
+- `SetDrawColor` function, line 83
+- `GetDrawColor` function, line 84
+- `DrawPoint` function, line 87
+- `Flush` function, line 88
+- `ReadPixels` function, line 89
+- `DriverName` function, line 90
+- `IsAccelerated` function, line 91
+- `GetRenderTarget` function, line 92
+- `SetRenderTarget` function, line 93
+- `CreateRenderer` function, line 97: The painter for window 'w', made by the registered factory (OwnPainter.hpp: OpenGL, else software). Null on failure ('err' says
+- `DestroyRenderer` function, line 108: Destroys a renderer made by CreateRenderer.
 
 ## `shared/PlatformClipboard.hpp`
 
@@ -1058,52 +903,52 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 - `TempDir` function, line 64
 - `BuildsDir` function, line 65
 - `ScenesDir` function, line 66
-- `SettingsFile` function, line 72: A settings file 'name' of the project in 'root'. 'legacyRel' is where an older project keeps it ("project.okayproj",
-- `FirstScenePath` function, line 83: Where a new project's first scene goes: <root>/Assets/Scenes/<name>.okayscene.
-- `SaveTarget` enum, line 87
-- `CheckSaveTarget` function, line 94: Where saving 'path' would put the file, for the project in 'root' ("" = none open).
-- `InsideCopyPath` function, line 103: The place inside the project offered instead of 'path': <root>/Assets/<folder>/<the same file name>, or "<name> 2", "<name> 3"...
-- `DefaultBuildDir` function, line 113: The build folder a new project starts with (relative: inside the project, see ResolveInProject).
-- `ResolveInProject` function, line 116: A folder the person typed: a relative one is inside the project in 'root' (not the working folder, which is the
-- `LogFile` function, line 125: A log or report called 'name': in the project's Logs folder, or in 'userLogDir' (the person's log folder,
-- `NameCheck` struct, line 141
-- `Utf8Length` function, line 147
-- `IsReservedDeviceName` function, line 153
-- `CheckName` function, line 164: Check what the person typed in the Name box. The result's 'folder' is the name with the spaces
-- `SanitizeName` function, line 192: Turn any text into a name CheckName accepts: illegal characters become '-', the ends are
-- `TemplateInfo` struct, line 212: One starting scene a new project can begin from. 'title' is what the launcher passes as --template and
-- `Templates` function, line 214
-- `TemplateGroups` function, line 237: Group names; index 0 is "All".
-- `FindTemplate` function, line 242: The template called 'title', or null.
-- `Absolute` function, line 249
-- `NearestExisting` function, line 256: The nearest folder at or above 'p' that exists ("" when none does).
-- `CanWriteIn` function, line 269: True when a file can be made in 'dir' (tries it; permission bits alone lie on network
-- `CheckLocation` function, line 284: Why 'location' can't hold a new project, or "" when it can (it may not exist yet: it is made).
-- `LooksUsed` function, line 309: A folder counts as used when it holds a project that has files, or clutter that isn't a project.
-- `Plan` struct, line 321
-- `Made` struct, line 364: What a creation step made, so a failure can take back exactly that and nothing else.
-- `MakeDirs` function, line 370: Make 'dir' and any missing parents, recording each one that did not exist before.
-- `Undo` function, line 390: Remove what 'made' lists, newest first. A folder that still holds something (the person's files)
-- `MakeSkeleton` function, line 401: <root>, <root>/Assets and the standard folders. On failure everything this call made is removed
-- `IsEmptyShell` function, line 414: A folder a launcher (or a failed Create) left behind: only an empty Assets folder and nothing else.
-- `RemoveEmptyShell` function, line 425: Remove 'root' when it is an empty shell (see IsEmptyShell). True if it was removed.
-- `WriteTextAtomic` function, line 438: Replace 'path' with 'text' all at once: write 'path.tmp', check it, rename it over. The old file stays
-- `ReadText` function, line 477: Read a whole file; false if it can't be opened.
-- `SettingsPath` function, line 486: Where the settings of the project in 'root' live: <root>/ProjectSettings/project.okayproj, or <root>/project.okayproj
-- `HasSettingsFile` function, line 490: True when the project in 'root' has a project.okayproj (in either place).
-- `IsStarterTemplate` function, line 500: True for the few templates the Create page shows before "All templates" is opened.
-- `TemplateFeatureLines` function, line 503: Three short, true points about a template, shown on its card when it is selected.
-- `CheckProjectVersion` function, line 530: A project version the editor can store in project.okayproj (its field holds 31 characters).
-- `WizardMove` enum, line 551: The New Project popup. It is a three-step wizard (template, details, review). Creating is
-- `NewProjectWizard` struct, line 553
-- `WizardCanAdvance` function, line 563
-- `WizardOpen` function, line 570
-- `WizardOpenOnTemplate` function, line 582: A starter-template card is only a shortcut into the wizard: it opens the Details step with that
-- `WizardClose` function, line 590
-- `WizardNext` function, line 597
-- `WizardBack` function, line 604
-- `WizardBeginCreate` function, line 610
-- `ApplyWizardInput` function, line 619: Enter moves forward when the step is valid (and starts creation on the review step).
+- `SettingsFile` function, line 74: A settings file 'name' of the project in 'root'. 'legacyRel' is where an older project keeps it ("project.okayproj",
+- `FirstScenePath` function, line 85: Where a new project's first scene goes: <root>/Assets/Scenes/<name>.okayscene.
+- `SaveTarget` enum, line 89
+- `CheckSaveTarget` function, line 96: Where saving 'path' would put the file, for the project in 'root' ("" = none open).
+- `InsideCopyPath` function, line 105: The place inside the project offered instead of 'path': <root>/Assets/<folder>/<the same file name>, or "<name> 2", "<name> 3"...
+- `DefaultBuildDir` function, line 115: The build folder a new project starts with (relative: inside the project, see ResolveInProject).
+- `ResolveInProject` function, line 118: A folder the person typed: a relative one is inside the project in 'root' (not the working folder, which is the
+- `LogFile` function, line 127: A log or report called 'name': in the project's Logs folder, or in 'userLogDir' (the person's log folder,
+- `NameCheck` struct, line 143
+- `Utf8Length` function, line 149
+- `IsReservedDeviceName` function, line 155
+- `CheckName` function, line 166: Check what the person typed in the Name box. The result's 'folder' is the name with the spaces
+- `SanitizeName` function, line 194: Turn any text into a name CheckName accepts: illegal characters become '-', the ends are
+- `TemplateInfo` struct, line 214: One starting scene a new project can begin from. 'title' is what the launcher passes as --template and
+- `Templates` function, line 216
+- `TemplateGroups` function, line 239: Group names; index 0 is "All".
+- `FindTemplate` function, line 244: The template called 'title', or null.
+- `Absolute` function, line 251
+- `NearestExisting` function, line 258: The nearest folder at or above 'p' that exists ("" when none does).
+- `CanWriteIn` function, line 271: True when a file can be made in 'dir' (tries it; permission bits alone lie on network
+- `CheckLocation` function, line 286: Why 'location' can't hold a new project, or "" when it can (it may not exist yet: it is made).
+- `LooksUsed` function, line 311: A folder counts as used when it holds a project that has files, or clutter that isn't a project.
+- `Plan` struct, line 323
+- `Made` struct, line 366: What a creation step made, so a failure can take back exactly that and nothing else.
+- `MakeDirs` function, line 372: Make 'dir' and any missing parents, recording each one that did not exist before.
+- `Undo` function, line 392: Remove what 'made' lists, newest first. A folder that still holds something (the person's files)
+- `MakeSkeleton` function, line 403: <root>, <root>/Assets and the standard folders. On failure everything this call made is removed
+- `IsEmptyShell` function, line 416: A folder a launcher (or a failed Create) left behind: only an empty Assets folder and nothing else.
+- `RemoveEmptyShell` function, line 427: Remove 'root' when it is an empty shell (see IsEmptyShell). True if it was removed.
+- `WriteTextAtomic` function, line 440: Replace 'path' with 'text' all at once: write 'path.tmp', check it, rename it over. The old file stays
+- `ReadText` function, line 479: Read a whole file; false if it can't be opened.
+- `SettingsPath` function, line 488: Where the settings of the project in 'root' live: <root>/ProjectSettings/project.okayproj, or <root>/project.okayproj
+- `HasSettingsFile` function, line 492: True when the project in 'root' has a project.okayproj (in either place).
+- `IsStarterTemplate` function, line 502: True for the few templates the Create page shows before "All templates" is opened.
+- `TemplateFeatureLines` function, line 505: Three short, true points about a template, shown on its card when it is selected.
+- `CheckProjectVersion` function, line 532: A project version the editor can store in project.okayproj (its field holds 31 characters).
+- `WizardMove` enum, line 553: The New Project popup. It is a three-step wizard (template, details, review). Creating is
+- `NewProjectWizard` struct, line 555
+- `WizardCanAdvance` function, line 565
+- `WizardOpen` function, line 572
+- `WizardOpenOnTemplate` function, line 584: A starter-template card is only a shortcut into the wizard: it opens the Details step with that
+- `WizardClose` function, line 592
+- `WizardNext` function, line 599
+- `WizardBack` function, line 606
+- `WizardBeginCreate` function, line 612
+- `ApplyWizardInput` function, line 621: Enter moves forward when the step is valid (and starts creation on the review step).
 
 ## `shared/ProjectDelete.hpp`
 
@@ -1136,42 +981,58 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 
 ## `shared/ProjectVersion.hpp`
 
-- `StampKey` function, line 37: The key in project.okayproj.
-- `KeepVersionFlag` function, line 39: The command-line flag that says "the person already chose this version for this project: do not ask".
-- `VersionsDirName` function, line 41: The folder, beside the launcher, that holds editors of other versions: <launcher dir>/Versions/<ver>/Tools/<editor>.
-- `ToolsDirName` function, line 43: The folder the editor lives in inside an install (and inside every Versions/<ver>/ copy).
-- `EditorExeName` function, line 45: The editor's file name on this platform.
-- `Version` struct, line 57: A parsed version. 'parts' are the numeric components ("2.855.0" -> 2, 855, 0). A component too big for 64 bits
-- `TrimSpace` function, line 66
-- `ParseVersion` function, line 77: Read a version out of text: "2.855.0", "v2.855.0", "2.855" (missing parts are zero), " 2.855.0\r\n". A suffix after
-- `FormatVersion` function, line 116: The canonical text of a version: at least three numbers ("2.855" -> "2.855.0"), no "v". Empty when 'v' is not valid.
-- `NormalizeVersion` function, line 127: ParseVersion + FormatVersion: "v2.855" -> "2.855.0"; "" for text that is not a version (and for "dev").
-- `IsDevVersion` function, line 129: True for the unversioned development build ("dev").
-- `WithV` function, line 132: The version with exactly one leading "v": "2.903.6" and "v2.903.6" both give "v2.903.6" (no "vv2.903.6" when the text
-- `DisplayVersion` function, line 138: "v2.855.0" for a version, the text itself otherwise (what the dialogs print).
-- `CompareVersions` function, line 147: -1, 0 or 1 for a < b, a == b, a > b. Numbers compare one component at a time, a missing component is zero
-- `LineOf` function, line 165: The line of a version: its first two numbers ("2.850.1" -> "2.850", "v3" -> "3.0"); "" when 'text' is not a version.
-- `SameLine` function, line 171: True when both are versions of the same line ("2.850.0" and "2.850.1"; also true for two spellings of one version).
-- `LineLabel` function, line 176: How a dialog names a line: "v2.850.x"; "" when 'text' is not a version.
-- `ResolveKeepTarget` function, line 183: The installed editor that "Keep" should start for a project last written by 'projectVersion': the NEWEST installed
-- `Decision` enum, line 194
-- `DecisionName` function, line 203
-- `Decide` function, line 218: What the running editor should do about a project stamped 'projectVersion'. A development build (or a running
-- `FindStampInText` function, line 255: The raw value of the 'engine_version' line in 'text' (the last one if there are several). False when there is none.
-- `SetStampInText` function, line 270: 'text' with its 'engine_version' line set to 'version' and every other byte as it was: other lines, their order,
-- `KeepUnknownLines` function, line 301: The lines of 'existing' that a writer does not know, to be appended to the text it is about to write so a newer
-- `Stamp` struct, line 342: What <project>/project.okayproj says about the version.
-- `ProjectFile` function, line 350
-- `ReadProjectStamp` function, line 352
-- `ReadProjectVersion` function, line 367: The project's stamped version, normalized; "" when there is none (a project made before versions were recorded),
-- `RefreshStamp` function, line 373: Bring a remembered version up to date with the disk: re-read the stamp of the project in 'projectDir' into 'cached'
-- `WriteProjectVersion` function, line 384: Set the project's 'engine_version' and change nothing else in project.okayproj (see SetStampInText). A missing file
-- `LauncherDirOf` function, line 406: The launcher's folder, from the folder the running editor's exe is in: <L>/Tools -> <L>; a kept copy,
-- `VersionsDir` function, line 414: <launcher dir>/Versions
-- `InstalledEditorPath` function, line 416: <launcher dir>/Versions/<version>/Tools/<editor>; empty when 'version' is not a version.
-- `IsInstalled` function, line 422: True when that editor is there as a file.
-- `InstalledVersions` function, line 429: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
-- `KeepVersionArgs` function, line 445: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
+- `StampKey` function, line 49: The key in project.okayproj: the version that last saved the project (the name is frozen: older editors write it).
+- `FormatKey` function, line 51: The key of the project format number.
+- `IsVersionKey` function, line 53: The version lines a writer puts at the top of project.okayproj (KeepUnknownLines leaves them to ComposeProjectFile).
+- `KeepVersionFlag` function, line 60: The command-line flag that says "the person already chose this version for this project: do not ask".
+- `VersionsDirName` function, line 62: The folder, beside the launcher, that holds editors of other versions: <launcher dir>/Versions/<ver>/Tools/<editor>.
+- `ToolsDirName` function, line 64: The folder the editor lives in inside an install (and inside every Versions/<ver>/ copy).
+- `EditorExeName` function, line 66: The editor's file name on this platform.
+- `Version` struct, line 78: A parsed version. 'parts' are the numeric components ("2.855.0" -> 2, 855, 0). A component too big for 64 bits
+- `TrimSpace` function, line 87
+- `ParseVersion` function, line 98: Read a version out of text: "2.855.0", "v2.855.0", "2.855" (missing parts are zero), " 2.855.0\r\n". A suffix after
+- `FormatVersion` function, line 137: The canonical text of a version: at least three numbers ("2.855" -> "2.855.0"), no "v". Empty when 'v' is not valid.
+- `NormalizeVersion` function, line 148: ParseVersion + FormatVersion: "v2.855" -> "2.855.0"; "" for text that is not a version (and for "dev").
+- `IsDevVersion` function, line 150: True for the unversioned development build ("dev").
+- `WithV` function, line 153: The version with exactly one leading "v": "2.903.6" and "v2.903.6" both give "v2.903.6" (no "vv2.903.6" when the text
+- `DisplayVersion` function, line 159: "v2.855.0" for a version, the text itself otherwise (what the dialogs print).
+- `CompareVersions` function, line 168: -1, 0 or 1 for a < b, a == b, a > b. Numbers compare one component at a time, a missing component is zero
+- `LineOf` function, line 186: The line of a version: its first two numbers ("2.850.1" -> "2.850", "v3" -> "3.0"); "" when 'text' is not a version.
+- `SameLine` function, line 192: True when both are versions of the same line ("2.850.0" and "2.850.1"; also true for two spellings of one version).
+- `LineLabel` function, line 197: How a dialog names a line: "v2.850.x"; "" when 'text' is not a version.
+- `ResolveKeepTarget` function, line 204: The installed editor that "Keep" should start for a project last written by 'projectVersion': the NEWEST installed
+- `Decision` enum, line 215
+- `DecisionName` function, line 224
+- `Decide` function, line 239: What the running editor should do about a project stamped 'projectVersion'. A development build (or a running
+- `ParseFormat` function, line 253: The project format a 'project_format' value says: a whole number from 1 to 1000000; 0 for anything else.
+- `FormatDecision` enum, line 261
+- `FormatDecisionName` function, line 266
+- `DecideFormat` function, line 271: What an editor of format 'runningFormat' does with a project of format 'projectFormat' (0 = unreadable: Newer).
+- `FormatChange` struct, line 277: One row of the format table: which change raised the project format to 'format', from which release on.
+- `FormatChanges` function, line 285: The format table: every change that raised the project format, oldest first. A row is added in the change that raises
+- `FormatOfVersion` function, line 291: The project format the editor of 'version' writes, as far as this build knows (1 for every version before the first row
+- `FormatChangeLines` function, line 299: What upgrading a project from format 'from' to 'to' changes, one plain line per format step ("format 1 to 2: ...").
+- `ReadsFormat` function, line 310: Can the editor of 'version' open a project of 'format' without an upgrade? Only formats this build knows can be
+- `NewestReadingFormat` function, line 315: The newest of 'installedVersions' (other than 'exclude', the running editor) that opens a project of 'format' without an
+- `FindKeyInText` function, line 350: The raw value of the 'key' line in 'text' (the last one if there are several). False when there is none.
+- `FindStampInText` function, line 361: The raw value of the 'engine_version' line in 'text' (the last one if there are several). False when there is none.
+- `SetKeyInText` function, line 367: 'text' with its 'key' line set to 'value' and every other byte as it was: other lines, their order, their line endings
+- `SetStampInText` function, line 395: SetKeyInText for the 'engine_version' line. 'version' is written as given: pass NormalizeVersion's result.
+- `KeepUnknownLines` function, line 401: The lines of 'existing' that a writer does not know, to be appended to the text it is about to write so a newer
+- `Stamp` struct, line 446: What <project>/project.okayproj says about the version.
+- `ProjectFile` function, line 460
+- `ReadProjectStamp` function, line 462
+- `ReadProjectFormat` function, line 479: The project's format, as ReadProjectStamp works it out.
+- `ReadProjectVersion` function, line 483: The project's stamped version, normalized; "" when there is none (a project made before versions were recorded),
+- `RefreshStamp` function, line 489: Bring a remembered version up to date with the disk: re-read the stamp of the project in 'projectDir' into 'cached'
+- `WriteProjectVersion` function, line 515: Set the project's 'engine_version' and change nothing else in project.okayproj (see SetStampInText). A missing file
+- `WriteProjectFormat` function, line 521: Set the project's 'project_format' line to 'format' (1 or more) and change nothing else.
+- `LauncherDirOf` function, line 535: The launcher's folder, from the folder the running editor's exe is in: <L>/Tools -> <L>; a kept copy,
+- `VersionsDir` function, line 543: <launcher dir>/Versions
+- `InstalledEditorPath` function, line 545: <launcher dir>/Versions/<version>/Tools/<editor>; empty when 'version' is not a version.
+- `IsInstalled` function, line 551: True when that editor is there as a file.
+- `InstalledVersions` function, line 558: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
+- `KeepVersionArgs` function, line 574: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
 
 ## `shared/ScriptIdeApp.hpp`
 
@@ -1188,14 +1049,13 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 
 ## `shared/ScriptIdeAppImpl.hpp`
 
-- `EngineLanguageOf` function, line 30
-- `Rgb` function, line 33
-- `FileText` function, line 39
-- `WriteText` function, line 54
-- `Fit` function, line 68
-- `TimeText` function, line 75
-- `Normal` function, line 82
-- `ScriptIdeApp` struct, line 93
+- `EngineLanguageOf` function, line 32
+- `FileText` function, line 42
+- `WriteText` function, line 57
+- `Fit` function, line 71
+- `TimeText` function, line 78
+- `Normal` function, line 85
+- `ScriptIdeApp` struct, line 96
 
 ## `shared/SelfUpdate.hpp`
 
@@ -1230,9 +1090,9 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 - `SplashClamp01` function, line 72
 - `ComputeSplashLayout` function, line 74
 - `DrawSplashStyled` function, line 110: Draw one animated splash frame (into 'style') and present it:
-- `DrawSplash` function, line 313: Backward-compatible helper: draw the splash with just an accent colour.
-- `SplashSteps` class, line 322: A host's start-up as named steps with weights (how long each roughly takes), turned into the progress value
-- `SplashFinish` class, line 365: The end of the splash, drawn over the host's first frames: fully up while the host still holds it (a start-up
+- `DrawSplash` function, line 305: Backward-compatible helper: draw the splash with just an accent colour.
+- `SplashSteps` class, line 314: A host's start-up as named steps with weights (how long each roughly takes), turned into the progress value
+- `SplashFinish` class, line 357: The end of the splash, drawn over the host's first frames: fully up while the host still holds it (a start-up
 
 ## `shared/StartupUpdate.hpp`
 
@@ -1287,32 +1147,6 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 - `SavePicture` function, line 145: Save what the painter drew this frame as a PNG (RGBA read-back). False when the painter cannot read pixels or the file cannot be written.
 - `Runner` class, line 154: The runner an app owns. Call Frame(...) once per frame before it polls events, and Shots(...) after the frame is drawn, before the present.
 
-## `shared/TicketClient.hpp`
-
-- `Reply` struct, line 32: ---- Transport ----------------------------------------------------------------------------------------------------------------
-- `Mode` enum, line 41
-- `ModeName` function, line 42
-- `ParseMode` function, line 43
-- `Outcome` enum, line 51
-- `Result` struct, line 60
-- `Options` struct, line 72
-- `Client` class, line 99
-- `JoinTarget` struct, line 209: ---- What a join needs to decide -----------------------------------------------------------------------------------------------
-- `Config` struct, line 221: Client-side ticket settings, one file next to the game / launcher (okay_tickets.cfg), 'key value' per line, # comments:
-- `ParseConfig` function, line 228
-- `LoadConfig` function, line 249
-- `AudienceFor` function, line 260: The server id to ask for: the server's own line, else the config's audience, else the address itself when it is a valid id.
-- `Decision` struct, line 268
-- `Hooks` struct, line 276
-- `Decide` function, line 283: The one decision: may this join go ahead, and with what token? 'cnf' = the connection's key binding ("" = unbound).
-
-## `shared/TicketJoin.hpp`
-
-- `AccountTransport` function, line 15: Asks the ticket service through the signed-in account (the session's access token goes as the bearer; the service checks it and the
-- `LooksLikeTicket` function, line 26
-- `RestoreAccountToken` function, line 30: What a NetworkManager presents when no ticket is used: the account's own token, never a ticket left over from an earlier
-- `InstallJoinGate` function, line 36: The gate: for every client join, ask for a ticket bound to this connection (TicketBinding) and present it as the auth token;
-
 ## `shared/UpdateGuard.hpp`
 
 - `SigState` enum, line 27
@@ -1355,10 +1189,12 @@ Back to the [code index](../code_index.md). 75 headers, 1134 names.
 - `ParseRows` function, line 171
 - `ReasonLabel` function, line 191: The reason key as words ("harassment" -> "Harassment or bullying").
 
-## `shared/WindowHandles.hpp`
+## `shared/VisualScriptApp.hpp`
 
-- `WindowTable` function, line 11
-- `RegisterWindow` function, line 15
-- `UnregisterWindow` function, line 16
-- `WindowRef` class, line 19: The Window for 'handle': the registered one, else (an SDL_Window* the app made itself) a non-owning wrapper made for the call.
-- `Win` function, line 32
+- `AppSettings` struct, line 39: What the Visual Script app keeps between runs (one small JSON file, read with the engine's okay::json).
+- `AppCommand` struct, line 61: A command for the host's menus: its title, its keys as text ("" = none), what it does.
+- `VisualScriptApp` class, line 63
+
+## `shared/VisualScriptAppImpl.hpp`
+
+- `VisualScriptApp` struct, line 55

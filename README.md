@@ -1,21 +1,23 @@
 # OkaySpace Game Engine
 
+**Start here: [STATUS.md](STATUS.md)** - one short page with what needs work, what needs the owner and what works.
+
 OkaySpace is a game engine written in C++17. It comes as four parts:
 
 | Part | Program | What you do with it |
 |---|---|---|
-| **Launcher** | `OkaySpace.exe` | Sign in, find and create projects, install and update the editor, play and share games, talk to friends. |
-| **Editor** | `OkayEngine.exe` | Build scenes from objects and components, add scripts, press Play, and export a game. |
-| **Player** | `OkaySpacePlayer.exe` | Runs a finished game. An exported game is the player plus your project's files. |
-| **Engine** | (a C++ library) | The code under all three: scenes, rendering, physics, sound, scripting, networking and more. |
+| **OkayLauncher** (the launcher) | `OkaySpace.exe` | Sign in, find and create projects, install and update the editor, play and share games, talk to friends. |
+| **OkayEditor** (the editor) | `OkayEngine.exe` (the file keeps this name for now) | Build scenes from objects and components, add scripts, press Play, and export a game. |
+| **OkayPlayer** (the game player) | `OkaySpacePlayer.exe` | Runs a finished game. An exported game is the player plus your project's files. |
+| **OkayEngine** (the engine) | (a C++ library) | The code under all three: scenes, rendering, physics, sound, scripting, networking and more. |
 
 Releases are for **Windows** only for now. Linux and macOS builds are parked until the owner says otherwise (see
 [Platforms](#platforms)).
 
-The goal is to write every part ourselves. Most of the engine already is our own code. A few outside libraries are
-still in use while our replacements are finished (see [Our own code](#our-own-code)).
+The goal is to write every part ourselves. Almost all of the engine is our own code; the one outside library left in
+the build is libsodium, for encryption (see [Our own code](#our-own-code)).
 
-**Version on `main` when this page was written:** 2.903.3 (from `CMakeLists.txt`, 2026-11-23). What changed in each
+**Version on `main` when this page was last checked:** 2.904.1 (from `CMakeLists.txt`, 2026-11-29; the latest published release is 2.904.0). What changed in each
 release, in plain words: [dist/CHANGELOG.txt](dist/CHANGELOG.txt).
 
 ## Contents
@@ -49,25 +51,26 @@ You can make all of this without code (ready-made components, Action Lists and V
 
 ## The main systems
 
-Each system has one name. [docs/SYSTEMS.md](docs/SYSTEMS.md) lists every system with its status and main code, and
+Each system has one plain name, and each major system also has an Okay family name, shown in brackets below
+(OkayRender, OkayGuard, ...; the full list is [okay_names.md](docs/engine/okay_names.md)). [docs/SYSTEMS.md](docs/SYSTEMS.md) lists every system with its status and main code, and
 [docs/FEATURE_MAP.md](docs/FEATURE_MAP.md) says where each part's code, tests and docs are. Both pages are made by a
 script; do not edit them by hand.
 
-**Scenes and objects.** A level is a scene. A scene holds game objects; each object has a position, a parent and
+**Scenes and objects (OkayCore).** A level is a scene. A scene holds game objects; each object has a position, a parent and
 components (the parts that make it do things). Scenes are saved as readable text files (`.okayscene`). Prefabs save an
 object as a reusable file: change the file and every copy changes. There are save games with slots, a whole-scene
 save, timers and tweens, and a property registry that lets undo, live editing and saving reach any setting by name.
 Docs: [scene management](docs/engine/scene_management.md), [prefabs](docs/engine/prefabs.md),
 [save games](docs/engine/save_games.md), [loop and time](docs/engine/loop_and_time.md).
 
-**Rendering.** One `Renderer` interface with four backends: software, OpenGL, Direct3D 11 and Direct3D 12. On top:
+**Rendering (OkayRender).** One `Renderer` interface with four backends: software, OpenGL, Direct3D 11 and Direct3D 12. On top:
 materials and textures (one shared texture asset per picture, with our own mipmaps), sun, point, spot and area lights
 with shadows, post-processing (bloom, colour grading, depth of field, anti-aliasing), sky, fog, rain and snow,
 particles, and culling and LOD so big scenes stay fast. How well each backend works is written down honestly in the
 rendering page. Docs: [rendering](docs/rendering/rendering.md), [lighting](docs/rendering/lighting.md),
 [textures](docs/rendering/textures.md), [particles](docs/rendering/particles.md).
 
-**Physics.** Solid 2D and 3D objects fall, collide, bounce and join. 3D physics has one path: our own physics core,
+**Physics (OkayPhysics).** Solid 2D and 3D objects fall, collide, bounce and join. 3D physics has one path: our own physics core,
 `okay::phys` (its own library, `okay_physcore`). It was written only from published papers and textbooks, and each
 source file names the papers it follows. No code from Bullet, PhysX, Jolt, Box2D or any other engine was used. It has
 a broad phase, GJK and EPA contact finding, a sequential-impulse solver with warm starting, sleeping islands, and one
@@ -75,28 +78,28 @@ general joint (fixed, ball, hinge, slider, cone-twist, distance and six-axis are
 breaking. There are physics materials and "physics toys" that need no code. Docs: [physics](docs/physics/physics.md),
 [the physics core](docs/physics/physics_core.md).
 
-**Ragdolls.** Two kinds. The **Ragdoll** component makes a character go limp on death or flinch when hit; it is a
+**Ragdolls (part of OkayAnimate).** Two kinds. The **Ragdoll** component makes a character go limp on death or flinch when hit; it is a
 particle simulation over the 15 humanoid bones. The **Active Ragdoll** is a simulated body that follows its animation
 with joint "muscles", keeps its balance when pushed, steps to catch itself, falls, and gets up again. It is a first
 version (2026-11-22) that works in the unit tests on a flat floor and in its example scene. Docs:
 [ragdolls in the physics page](docs/physics/physics.md), [active ragdoll](docs/gameplay/active_ragdoll.md).
 
-**Animation and IK.** Keyframe clips, an Animator with state machines and two editor windows, imported model clips,
+**Animation and IK (OkayAnimate).** Keyframe clips, an Animator with state machines and two editor windows, imported model clips,
 a built-in humanoid with retargeting, root motion and skinning. IK (inverse kinematics: bending bones so a hand or
 foot reaches a target) covers feet, limbs, chains, look-at, aim and full body. Docs:
 [animation](docs/gameplay/animation.md), [IK](docs/gameplay/ik.md).
 
-**Characters and vehicles.** One Player Controller for first and third person (walk, run, jump, crouch, prone, swim),
+**Characters and vehicles (OkayHuman for the character creator, OkayGameplay).** One Player Controller for first and third person (walk, run, jump, crouch, prone, swim),
 ready-made controllers for top-down, platformer, twin-stick, shooter and click-to-move games, a character creator,
 seats, and cameras that follow, orbit, blend, shake and avoid walls. The Vehicle Controller drives cars (an open-world
 driving model and an older arcade model) and boats. Docs: [first game and Player Controller](docs/gameplay/making_a_game.md),
 [cameras](docs/gameplay/cameras.md), [vehicles](docs/gameplay/vehicles.md),
 [shooter and 2.5D controllers](docs/gameplay/shooter_and_25d_controllers.md).
 
-**Input.** Keyboard, mouse, gamepads and touch, controller rumble, input actions (name an action once, bind it to many
+**Input (OkayInput).** Keyboard, mouse, gamepads and touch, controller rumble, input actions (name an action once, bind it to many
 keys and buttons) and on-screen touch controls. Docs: [input](docs/engine/input.md).
 
-**Scripting.** Three ways to write game logic, all reading one shared table of engine functions
+**Scripting (OkayScript, OkayVisual).** Three ways to write game logic, all reading one shared table of engine functions
 ([script API registry](docs/scripting/script_api_registry.md)):
 - **OkayScript**, the default language. A script file is a component: its fields show in the Inspector, and `Start()`
   and `Update()` run by name. C#-style and C-style syntax both work. It has its own code editor, debugger and profiler.
@@ -111,23 +114,23 @@ keys and buttons) and on-screen touch controls. Docs: [input](docs/engine/input.
   [Visual Script format](docs/scripting/visual_scripting.md), [node list](docs/visual_scripting_nodes.md).
 - **Action Lists**: no-code rules, "when this happens, if this is true, do these steps".
 
-The old optional Lua and Mono C# backends were removed. A project that names them still loads; those scripts just do
-not run and say so. New C# (on the .NET runtime) and Lua (our own) are planned as alternatives next to OkayScript
-(`CLAUDE.md` rule 24c); neither is on main yet.
+The old optional Lua and Mono C# backends were removed. Their replacements are written by us: **Lua** scripts run on
+our own Lua 5.4 interpreter (`engine/src/Lua/`, [Lua](docs/scripting/lua.md)) and **JavaScript** scripts on our own
+JavaScript engine (`engine/src/JavaScript/`, [JavaScript](docs/scripting/javascript.md)), as alternatives next to
+OkayScript. Hosted C# on the .NET runtime (`CLAUDE.md` rule 24c) is not on main yet.
 
-**UI.** Two separate things. **Game UI** is the interface inside your game: a canvas with buttons, bars and the usual
+**UI (OkayUI).** Two separate things. **Game UI** is the interface inside your game: a canvas with buttons, bars and the usual
 widgets, keyboard and gamepad focus, HTML/CSS-style documents, in-world UI and localization
-([in-game UI](docs/ui/in_game_ui.md)). **OkayUI** (`okayui/`) is our own UI toolkit that is replacing Dear ImGui in the
-editor and launcher: the Crash Log, Audio Mixer and History windows and the script editor's code view are OkayUI only,
-most other screens are still Dear ImGui ([OkayUI](docs/ui/own_ui_toolkit.md), [catalogue](docs/ui_catalogue.md)).
+([in-game UI](docs/ui/in_game_ui.md)). **OkayUI** (`okayui/`) is our own UI toolkit. Since 2026-11-27 it draws the whole
+editor and launcher; Dear ImGui is deleted ([OkayUI](docs/ui/own_ui_toolkit.md), [catalogue](docs/ui_catalogue.md)).
 
-**Audio.** AudioSource components mixed into stereo, mixer groups, WAV, OGG and MP3, music, 3D sound with echo,
+**Audio (OkayAudio).** AudioSource components mixed into stereo, mixer groups, WAV, OGG and MP3, music, 3D sound with echo,
 pitch that follows speed and muffling through walls. WAV files are read by our own decoder. Docs:
 [audio](docs/audio/audio.md), [own WAV decoder](docs/audio/own_wav_decoder.md).
 
-**Networking and online.** Host or join over UDP with authenticated encryption, sync and prediction, remote calls,
+**Networking and online (OkayNetwork, OkaySocial, OkayBackend, OkayGuard).** Host or join over UDP with authenticated encryption, sync and prediction, remote calls,
 networked players, matchmaking and lobbies, a relay for players behind home routers, dedicated servers (the same
-player with no window), server-side anti-cheat and voice chat. An easy layer does host-or-join, events and the player list in one call or one node,
+player with no window), server-side anti-cheat (OkayGuard) and voice chat. An easy layer does host-or-join, events and the player list in one call or one node,
 with host migration on a LAN and a rollback mode. Online services (accounts, cloud saves, leaderboards)
 run on a Supabase backend that our own code talks to over its plain web API. The launcher adds friends, parties,
 chat, community servers and a workshop. Docs: [multiplayer](docs/online/multiplayer.md),
@@ -135,25 +138,25 @@ chat, community servers and a workshop. Docs: [multiplayer](docs/online/multipla
 [anti-cheat](docs/online/anticheat.md), [accounts](docs/online/accounts.md),
 [Supabase backend](docs/online/supabase-backend.md).
 
-**Saves.** Save slots and the save game framework, cloud saves through the online backend, and editor autosave and
+**Saves (OkayCore).** Save slots and the save game framework, cloud saves through the online backend, and editor autosave and
 crash recovery. Docs: [save games](docs/engine/save_games.md), [undo and recovery](docs/editor/undo_recovery.md).
 
-**World and terrain.** Heightmap terrain you sculpt and paint, voxel terrain you can dig, foliage and decals, water
+**World and terrain (OkayWorld, OkayStream).** Heightmap terrain you sculpt and paint, voxel terrain you can dig, foliage and decals, water
 that is not a flat plane, floating objects, wind, and world streaming that loads parts of a big world by distance.
 Docs: [terrain and water](docs/rendering/terrain_water.md), [level tools](docs/editor/level_tools.md),
 [wind](docs/gameplay/wind.md), [optimization tools](docs/engine/optimization_tools.md).
 
-**Modules and architecture.** The engine is described as layers and nine subsystems (rendering, physics, audio,
+**Modules and architecture (OkayPlugins for the modules).** The engine is described as layers and nine subsystems (rendering, physics, audio,
 animation, scripting, networking, world streaming, UI, platform) in [architecture](docs/engine/architecture.md).
 Engine modules (units a project can turn off, `engine/modules/<name>/module.okaymodule`) come from PR #1158; that
 folder is **not on `main`** when this was written. The plan for splitting big files is
 [modularization plan](docs/engine/modularization_plan.md).
 
-**Xbox export.** An **experimental** export to a UWP package that an Xbox One in Developer Mode can run, made with
+**Xbox export (part of OkayPackage).** An **experimental** export to a UWP package that an Xbox One in Developer Mode can run, made with
 Microsoft's public Windows SDK only. A minimal test package was built, installed and started on a Windows 11 PC by the
 owner (2026-11-18). Nothing has been verified on an Xbox console. Docs: [Xbox export](docs/platform/xbox_uwp.md).
 
-**Editor.** Dockable panels (Hierarchy, Scene, Game, Inspector, Console, Project), Play, Stop and Step, prefabs,
+**Editor (OkayEditor).** Dockable panels (Hierarchy, Scene, Game, Inspector, Console, Project), Play, Stop and Step, prefabs,
 materials, undo and redo, autosave and crash recovery, a built-in mesh editor, level tools, plugins written in
 OkayScript, and File > Build Settings (Ctrl+B) to export a game. Docs: [editor](docs/editor/editor.md),
 [menus](docs/editor/editor_menus.md), [build pipeline](docs/release/build_pipeline.md).
@@ -169,29 +172,30 @@ what is still outside code: [docs/status/THIRD_PARTY.md](docs/status/THIRD_PARTY
 
 **Ours and on by default:** the engine core, physics, our glTF and OBJ readers, our own readers for many other model
 formats (switched on 2026-11-17, and the only model readers since Assimp was removed on 2026-11-24), our own FBX reader (the only FBX
-reader since ufbx was deleted; it reads FBX 6.0 to 7.x), the texture library, and since 2.903.3 the OkayUI screens
-and Inspector and the OkayUI renderer (Settings > Experimental starts with every box ticked; untick one to go back), and
+reader since ufbx was deleted; it reads FBX 6.0 to 7.x), the texture library, OkayUI (the only UI toolkit of the editor and launcher since 2026-11-27), our own platform layer
+(window, input, audio, GL context; the only one since SDL2 was removed on 2026-11-27, desktop and web; the Win32 backend
+is cross-compiled and not yet run on real Windows), our own HTTP client on Linux (WinHTTP, part of Windows, on Windows), and
 our own WAV decoder (the only WAV reader since 2026-11-23).
 
-**Deleted on 2026-11-23:** ufbx, `SDL_LoadWAV` and the vendored ImGuiColorTextEdit text editor widget (the script
-editor uses our own `OkayUI::CodeEdit`).
+**Deleted:** ufbx, `SDL_LoadWAV` and the vendored ImGuiColorTextEdit text editor widget (2026-11-23; the script editor
+uses our own `OkayUI::CodeEdit`), Assimp (2026-11-24), curl (2026-11-25), SDL2 and Dear ImGui (2026-11-27).
 
-**HTTP:** every download and web call goes through one seam: WinHTTP (part of Windows) on Windows, our own HTTP client on
-Linux when switched on, and curl only as the last fallback.
+**HTTP:** every download and web call goes through one seam (`okay/Platform/NativeFetch.hpp`): WinHTTP on Windows, our
+own HTTP client on Linux. No program runs curl any more.
 
-**Ours but not the default yet:** the platform layer that replaces SDL2 (the Linux backend is tested, the Windows one
-is not yet), our own build tool `okay-build` (replaces CMake) and our own compiler work (outside CMake, CI and releases).
+**Ours but not the default yet:** our own build tool OkayBuild (`okay-build`, to replace CMake) and our own compilers
+OkayCC (`okay-cc`) and OkayMS (`okay-ms`) (outside CMake, CI and releases, rule 24a).
 
-**Outside code still in use:** SDL2, Dear ImGui, curl (last HTTP fallback) and libsodium (Assimp was deleted on
-2026-11-24, ufbx and the vendored text editor widget on 2026-11-23). No new outside libraries or SDKs may be added.
+**Outside code still in use:** libsodium only. No new outside libraries or SDKs may be added.
 
 **The crypto exception.** Encryption cannot be replaced on our word: it needs an outside review first, and the owner
-decided on 2026-11-14 not to hire one. So **libsodium stays the default in every release**, our own `okay::crypto`
+decided on 2026-11-14 not to hire one. So **libsodium stays the default in every release**, our own OkayCrypto (`okay::crypto`)
 stays off, and release builds refuse to configure with our own crypto. Docs: [crypto](docs/platform/crypto.md).
 
 ## Download and update
 
-1. Download the latest Windows build from the GitHub Releases page (an installer or a zip).
+1. Download the latest Windows build (an installer or a zip; players get it from our own Supabase project, not GitHub,
+   `CLAUDE.md` rule 19b).
 2. Run **`OkaySpace.exe`**, the launcher. Everything else is in a `Tools/` folder next to it.
 3. Create a project, make a scene, press **Play**, then **File > Build Settings…** (Ctrl+B) to export a game.
 
@@ -219,7 +223,7 @@ repository's scripts and CI use; check `.github/workflows/ci.yml` for the curren
 **Linux development build and tests** (what CI's "Build & test (Ubuntu)" job runs):
 
 ```bash
-sudo apt-get install -y cmake g++ ninja-build libsdl2-dev
+sudo apt-get install -y cmake g++ ninja-build libx11-dev libxrandr-dev libgl-dev libasound2-dev
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOKAY_BUILD_SANDBOX=OFF -DOKAY_BUILD_LAUNCHER=OFF
 cmake --build build -j2
 ctest --test-dir build --output-on-failure -j4 --timeout 300
@@ -244,11 +248,11 @@ cmake --build build-editor -j2
 
 ```bash
 sudo apt-get install -y mingw-w64 cmake ninja-build
-export SDL2_MINGW_PREFIX=/path/to/SDL2-<ver>/x86_64-w64-mingw32   # from SDL2-devel-<ver>-mingw.tar.gz
+export OKAY_SODIUM_MINGW_PREFIX="$(scripts/fetch-libsodium-mingw.sh <dir>)"   # the pinned libsodium prebuilt (required)
 ./scripts/build-windows-dist.sh
 ```
 
-The output goes to `build-win-dist/`: `OkaySpace.exe` and `SDL2.dll` at the top, the rest in `Tools/`. The script's
+The output goes to `build-win-dist/`: `OkaySpace.exe` at the top, the rest in `Tools/` (no third-party DLL is bundled). The script's
 header lists its other settings.
 
 **Useful CMake options** (all in the top `CMakeLists.txt`):
@@ -258,11 +262,11 @@ header lists its other settings.
 | `OKAY_BUILD_TESTS` | ON | The unit tests (CTest). |
 | `OKAY_BUILD_SANDBOX` | ON | The sandbox demo game. |
 | `OKAY_BUILD_LAUNCHER` | ON | The self-updating launcher. |
-| `OKAY_BUILD_EDITOR` | OFF | The editor (needs SDL2 and OpenGL). |
-| `OKAY_BUILD_PLAYER` | OFF | The game player runtime (needs SDL2). |
+| `OKAY_BUILD_EDITOR` | OFF | The editor (needs OpenGL; on Linux the X11 development headers). |
+| `OKAY_BUILD_PLAYER` | OFF | The game player runtime. |
 | `OKAY_USE_SODIUM` | ON | Packet encryption with libsodium. |
 | `OKAY_OWN_CRYPTO` | OFF | Our own crypto instead of libsodium. Unreviewed; keep off. |
-| `OKAY_OWN_<FORMAT>` | mostly ON | Our own reader for one model or sound format. |
+| `OKAY_OWN_<FORMAT>` | ON (all but `OKAY_OWN_NDO`) | Our own reader for one model format; OFF means that format is not read. |
 
 `./launch.sh` (Linux) builds the launcher once and hands off to it. The other build scripts are in `scripts/`
 (web: `build-web.sh`, Xbox: `build-xbox-uwp.ps1` on Windows).

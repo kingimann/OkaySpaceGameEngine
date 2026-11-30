@@ -1,15 +1,64 @@
-// okay-ms own standard header: <new>. Placement new (`new (p) T(args)`) and operator new/delete for a class are
-// built into the compiler (ISO/IEC 14882 [expr.new]); `new` calls the global `malloc` and `delete` calls `free`.
+// okay-ms own standard header: <new>. Placement new (`new (p) T(args)`) is built into the compiler (ISO/IEC 14882
+// [expr.new]); `new` calls the global `operator new` and `delete` the global `operator delete`, which are `malloc` and
+// `free` unless the program defines its own (Round 42; before, `new` called malloc and `delete` free directly). A class's
+// own operator new and delete are not called by okay-ms.
 #pragma once
+// dynamic_cast calls std::__okay_dynamic_cast of <typeinfo>; MSVC's headers reach <typeinfo> from <new> as well, and
+// engine files use dynamic_cast without including it (JsLibString.cpp; Round 33).
+#include <typeinfo>
 // A new-expression calls these, so they are declared here too (the same declarations as <cstdlib>): `new` works in a
 // file that includes only <new>.
 void *malloc(unsigned long long n);
 void free(void *p);
 namespace std {
+// The new handler ([new.handler], [set.new.handler], [get.new.handler]; Round 42, MemoryHooks.hpp's AllocateOrThrow calls
+// get_new_handler): one pointer for the program, kept in an inline variable. okay-ms's own `new` does not call it (it calls
+// malloc); code that allocates by itself and asks for the handler, as the engine's memory hooks do, gets what was set.
+typedef void (*new_handler)();
+}
+// The replaceable global allocation functions ([new.delete.single], [new.delete.array]; Round 42). A new-expression calls
+// the first two, a delete-expression the last two; a program may define its own ([replacement.functions]), and without
+// one they are malloc and free (okay-ms writes the calls as weak externals with those as the alternates).
+void* operator new(unsigned long long n);
+void* operator new[](unsigned long long n);
+void operator delete(void* p) noexcept;
+void operator delete[](void* p) noexcept;
+namespace std {
+inline new_handler __okay_new_handler = nullptr;
+inline new_handler set_new_handler(new_handler h) {
+    new_handler old = __okay_new_handler;
+    __okay_new_handler = h;
+    return old;
+}
+inline new_handler get_new_handler() { return __okay_new_handler; }
 // The tag of the non-throwing new ([new.syn]): `new (std::nothrow) T` is read by the compiler itself.
 struct nothrow_t {
     explicit nothrow_t() {}
 };
+// The tag object ([new.syn]; Round 42, tests/test_debug_memory_hooks.cpp's `::operator new(n, std::nothrow)`).
+inline const nothrow_t nothrow = nothrow_t();
+// The alignment given to the aligned allocation functions ([new.syn]; Round 42). A new-expression for a type aligned to
+// more than 16 bytes (__STDCPP_DEFAULT_NEW_ALIGNMENT__ on x64) calls them ([expr.new] 19); okay-cl defines
+// __cpp_aligned_new as Microsoft's compiler does in C++17.
+enum class align_val_t : unsigned long long {};
+}
+#define __STDCPP_DEFAULT_NEW_ALIGNMENT__ 16ull
+// Their defaults are the runtime's __okay_aligned_alloc and __okay_aligned_free (runtime/mem.c), weak like the others.
+void* operator new(unsigned long long n, std::align_val_t al);
+void* operator new[](unsigned long long n, std::align_val_t al);
+void operator delete(void* p, std::align_val_t al) noexcept;
+void operator delete[](void* p, std::align_val_t al) noexcept;
+void operator delete(void* p, unsigned long long n, std::align_val_t al) noexcept;
+void operator delete[](void* p, unsigned long long n, std::align_val_t al) noexcept;
+// The non-throwing and sized forms ([new.delete.single] 5-11, [new.delete.array]; Round 42), weak with malloc and free
+// behind them like the four above.
+void* operator new(unsigned long long n, const std::nothrow_t&) noexcept;
+void* operator new[](unsigned long long n, const std::nothrow_t&) noexcept;
+void operator delete(void* p, const std::nothrow_t&) noexcept;
+void operator delete[](void* p, const std::nothrow_t&) noexcept;
+void operator delete(void* p, unsigned long long n) noexcept;
+void operator delete[](void* p, unsigned long long n) noexcept;
+namespace std {
 // std::allocator ([default.allocator]; Round 32, FbxReader.hpp's `struct UninitAllocator : std::allocator<T>`): the
 // default allocator, memory from malloc and free like `new`. The standard declares it in <memory>; it is here so that
 // <vector> (which includes <new>) can name it as its default second argument, and <memory> includes <new>.
@@ -23,8 +72,10 @@ public:
     allocator(const allocator&) {}
     template <typename U>
     allocator(const allocator<U>&) {}
-    T* allocate(unsigned long long n) { return (T*)malloc(n * sizeof(T)); }
-    void deallocate(T* p, unsigned long long) { free(p); }
+    // Through the global allocation functions ([allocator.members] 5, 9; Round 42: before, malloc and free, so a program's
+    // own operator new did not see what the containers allocated).
+    T* allocate(unsigned long long n) { return (T*)::operator new(n * sizeof(T)); }
+    void deallocate(T* p, unsigned long long) { ::operator delete(p); }
     bool operator==(const allocator&) const { return true; }
     bool operator!=(const allocator&) const { return false; }
 };

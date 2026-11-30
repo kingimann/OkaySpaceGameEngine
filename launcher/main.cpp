@@ -4,19 +4,18 @@
 //   Marketplace browse starter templates to open in the editor
 //
 // It looks for OkayEngine.exe (editor) and OkaySpacePlayer.exe (runtime)
-// sitting next to it, and launches them. Built with Dear ImGui + SDL2.
-#define SDL_MAIN_HANDLED
-#include <SDL.h>
-#include "okay/Platform/Platform.hpp"   // okay::platform: timers (and the SDL seam)
+// sitting next to it, and launches them. Drawn with OkayUI on our own okay::platform.
+#include "okay/Platform/Platform.hpp"   // okay::platform: windows, events, timers
 #include "okay/Platform/WindowLogic.hpp" // frame-rate / flash / background decisions
 
 #include "WavPlayback.hpp"   // the one WAV loading seam: our own decoder (okay::wav) into an okay::platform::AudioSpec
 #include "VoiceChat.hpp"   // voice calls (first: winsock2.h must precede windows.h)
 #include "AppIcon.hpp"
 #include "OwnSwitches.hpp"   // Settings > Experimental: the table of own replacements that can be switched on
-#include "ImGuiPlatformFeed.hpp"   // our own Dear ImGui input feed over okay::platform (OKAY_PLATFORM_EVENTS=own; default stays imgui_impl_sdl2)
+#include "ImGuiPlatformFeed.hpp"   // the input feed: okay::platform events into OkayUI's IO
 #include "OwnStack.hpp"   // OKAY_OWN_STACK=1 dogfood switch + the one-line startup stack report
-#include "OkayTheme.hpp"  // shared Slate palette (launcher + editor)
+#include "OkayTheme.hpp"  // the design's palette for Dear ImGui (launcher + editor)
+#include "AppearanceUI.hpp"  // Settings > Appearance: the design picker and the person's options (shared with the editor)
 #include "NavSidebarLayout.hpp"   // which sidebar layout fits a short window (pure maths, tested)
 #include "LauncherDemo.hpp"   // okay::IsLauncherDemoMode(): the one list of demo / screenshot env variables
 #include "StartupUpdate.hpp"  // the start-up "Checking for updates" screen: when it runs, what it says (docs/release/updater.md)
@@ -25,21 +24,26 @@
 #include "CrashUpload.hpp"    // scrub + send crash reports (docs/online/crash_reports.md)
 #include "OfficialGame.hpp"   // the official game: manifest, diff and the safe update swap (Play page)
 #include "OfficialAdmin.hpp"  // the Official game admin tab's requests (releases bucket, official/)
-#include "AntiCheatIntegrity.hpp"   // opt-in anti-cheat: check a game against its Data/manifest.json before it starts
-#include "AntiCheatBackend.hpp"     // anti-cheat reports / bans / appeals (Admin > Anti-cheat, the ban banner)
-#include "AntiCheatAdminTools.hpp"  // linked accounts, ban with devices, report evidence (Admin > Anti-cheat)
+#include "okay/AntiCheat/AntiCheatIntegrity.hpp"   // opt-in anti-cheat: check a game against its Data/manifest.json before it starts
+#include "okay/AntiCheat/AntiCheatBackend.hpp"     // anti-cheat reports / bans / appeals (Admin > Anti-cheat, the ban banner)
+#include "okay/AntiCheat/AntiCheatAdminTools.hpp"  // linked accounts, ban with devices, report evidence (Admin > Anti-cheat)
 #include "UserReports.hpp"          // "Report" for players, messages, posts, listings, servers (Admin > Reports)
-#include "AntiCheatHardware.hpp"    // the salted hardware hash sent with appeals
-#include "TicketClient.hpp"         // session tickets: the ban / ticket check before a game is started to join a server
+#include "okay/AntiCheat/AntiCheatHardware.hpp"    // the salted hardware hash sent with appeals
+#include "okay/AntiCheat/TicketClient.hpp"         // session tickets: the ban / ticket check before a game is started to join a server
 #include "ProjectDelete.hpp"  // Create page: which folders "Delete project" may remove
 #include "ProjectList.hpp"    // Create page: the project list, "Remove from list", prefs lines
-#include "LibraryScan.hpp"    // Play / Community: the library scan, each scene once
+#include "LibraryScan.hpp"    // Play / Community: the library scan, each scene once; IsExportedGame (only exported games play)
+#include "okay/Core/BuildPipeline.hpp"   // ManifestVersionNear: an exported game's version (Play page details)
 #include "ProjectCreate.hpp"  // Create page: template list, name and version checks
+#include "CommandLine.hpp"    // the Projects page's Git buttons: git with an argument list, no shell (RunGitSteps)
 #include "BrowserPage.hpp"   // the Browser page (sidebar > Browser): the browser program's browser inside the launcher
 #include "NetGuard.hpp"   // Content-Length parsing, GIF dims bounds, SSRF host guard (tests/test_net_guard.cpp)
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/NativeFetch.hpp"   // the HTTP seam: WinHTTP / our own client (downloads, size probes)
 #include "okay/Platform/Account/AccountData.hpp"   // Account > Your data: export my data, delete my account
+#include "okay/Core/Memory.hpp"     // the memory report (OKAY_MEMORY_REPORT=1 prints it at exit)
+#include "okay/Core/FramePacing.hpp"   // SettledPicture, UiFrameRate: the idle frame rate
+#include "okay/Graphics/TtfFont.hpp"  // FontCacheBytes, for the memory report
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)
 #include "okay/Platform/Achievements.hpp"
 #include "okay/Platform/Friends.hpp"
@@ -57,10 +61,8 @@
 #include "okay/Net/ServerQuery.hpp"
 #include "okay/Platform/Parties.hpp"
 #include "okay/Net/MatchResults.hpp"
-#include "imgui.h"
-#include "imgui_internal.h"   // ClearActiveID: Esc leaves the name field
-#include "imgui_impl_sdl2.h"
-#include "imgui_impl_sdlrenderer2.h"
+#include "okay/UI/OkayUIImGuiNames.hpp"   // the launcher is drawn by OkayUI, written in Dear ImGui's names (okayui/include/okay/UI/OkayUICompat.hpp)
+#include "okay/UI/OkayUIInternals.hpp"   // ClearActiveID: Esc leaves the name field
 #include "EmbeddedFonts.hpp" // embedded Roboto Medium (Apache 2.0, shared with the editor) and JetBrains Mono (OFL, `code` in chat)
 #include "FileDialog.hpp"       // native file picker (chat attachments), or the built-in browser
 
@@ -68,17 +70,11 @@
 // launcher: it doesn't link the engine) for cover art, avatars, chat images and emoji.
 #include "okay/Core/ImageDecode.hpp"
 
-// The opt-in OkayUI backend (docs/ui/own_ui_toolkit.md, section 5): the setting and, when OkayUI is compiled in, the host.
-#include "OkayUIBackend.hpp"
+// The launcher is drawn by OkayUI (docs/ui/own_ui_toolkit.md section 31); What's New and Tips are OkayUI screens.
 #include "LauncherTips.hpp"
-#ifdef OKAY_HAVE_OKAYUI
-#include "OkayUIFrame.hpp"   // OkayUI end-of-frame on an SDL renderer or an own-backend painter
-#include "OkayUIHost.hpp"
-#include "OkayUIImGuiEmbed.hpp"  // HostPanelArea: the OkayUI pages drawn in Dear ImGui's draw order (popups and tooltips over them)
 #include "okay/UI/OkayUI.hpp"
-#include "OkayUIScreens.hpp"
+#include "OkayUIScreens.hpp"   // What's New and Tips, drawn by OkayUI
 #include "OkayUIPanels.hpp"
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -128,7 +124,7 @@
 #ifdef OKAY_ENABLE_TEST_HOOKS
 #include "TestHooks.hpp"   // scripted input and screenshots for headless test runs (OKAY_TEST_SCRIPT); not in normal builds
 #endif
-#include "ImGuiPainterRenderer.hpp"   // our own Dear ImGui renderer over okay::platform::Painter (OKAY_IMGUI_RENDER=own; default stays imgui_impl_sdlrenderer2)
+#include "ImGuiPainterRenderer.hpp"   // OkayUI's frame drawn through okay::platform::Painter (okayui/probe/ImGuiPainterRenderer.hpp)
 #include "OwnPainter.hpp"     // which painter draws an own-backend window (OpenGL, else software)
 #include "PainterBridge.hpp"   // the 2D renderer calls (textures, clear, present, size) through okay::platform::Painter
 #include "OkayThreads.hpp"   // our own threads, recursive mutexes, atomics (replaces SDL's)
@@ -136,12 +132,14 @@
 #include "ChatText.hpp"         // emoji, chat text formatting, link previews
 #include "AntiCheatPages.hpp"   // Admin > Anti-cheat, my bans and appeals, session tickets
 #include "CoverArtAvatars.hpp"  // game cover art, avatar textures
+#include "PictureCache.hpp"     // DropPicture: forget every size copy of a picture
 #include "NavIcons.hpp"         // the sidebar's line icons, round icon buttons, stars
 #include "okay/Core/Random.hpp"   // the welcome screen's star field
 #include "UpdateView.hpp"       // what the Software Update dialog shows for the updater's state (tested headless)
 #include "SignInGate.hpp"       // what the window may show before and after signing in (tested headless)
 #include "AuthForm.hpp"         // the welcome screen's fields, checks and plain-words errors (tested headless)
 #include "PageLayout.hpp"       // where the page toolbar, chips, card grids and listing cards go (tested headless)
+#include "HierarchyPanelModel.hpp"   // okaypanels::HierEllipsize: a small line cut to a width with "..." (the Account stat chips)
 #include "NewsHistory.hpp"      // What's New history (news.cfg)
 #include "AdminPage.hpp"        // reports, Admin > Reports, the Admin page, the ban banner
 #include "PublicProfilePage.hpp"   // public profiles: the page, showcase, social links table
@@ -149,11 +147,11 @@
 #include "GroupConversation.hpp"   // the open group conversation
 #include "Multiplayer.hpp"         // joining, inviting, presence, server browser, parties, the Multiplayer page
 
-// An RGBA8 picture (w * h * 4 bytes, top row first) as a texture of `renderer`; null when it cannot be made. The same texture
-// SDL_CreateTextureFromSurface gave (static, alpha blended, nearest sampling); the caller still draws it with SDL_RenderCopy and
-// frees it with SDL_DestroyTexture. Goes through okay::platform::Painter, which wraps the renderer and does not own it.
-SDL_Texture* TextureFromRgba(SDL_Renderer* renderer, const unsigned char* rgba, int w, int h) {
-    return okay::pb::CreateTexture(renderer, w, h, okay::pb::Access::Static, true, false, rgba);
+// An RGBA8 picture (w * h * 4 bytes, top row first) as a texture of `renderer` (static, alpha blended, bilinear sampling: cover
+// art, avatars and chat pictures are drawn at other sizes than their own, and nearest sampling made them blocky); null when it
+// cannot be made. Free it with okay::pb::DestroyTexture.
+okay::ui2d::Tex TextureFromRgba(okay::pb::Renderer* renderer, const unsigned char* rgba, int w, int h) {
+    return okay::pb::CreateTexture(renderer, w, h, okay::pb::Access::Static, true, true, rgba);
 }
 
 #if defined(_WIN32)
@@ -191,8 +189,9 @@ namespace okl {
 std::string g_exeDir = ".";
 std::string g_selfPath;   // absolute path of the running launcher exe
 std::vector<std::string> g_libraryDirs;  // extra folders to scan for games (persisted)
-SDL_Renderer* g_renderer = nullptr;      // set in main(); used to upload cover-art textures
-// The chat can live in its own OS window (Steam-style) with its own SDL
+okay::pb::Renderer* g_renderer = nullptr;      // set in main(); used to upload cover-art textures
+static okay::pb::Renderer* g_mainRenderer = nullptr;   // the launcher window's renderer (g_renderer is the chat window's while it draws)
+// The chat can live in its own OS window (Steam-style) with its own
 // renderer. Textures belong to one renderer, so every texture cache keeps a
 // copy per "render slot": 0 = launcher window, 1 = chat window. g_renderer and
 // g_rslot are switched while the chat window's frame is drawn.
@@ -212,17 +211,13 @@ static void ChatApplyPlace(okaychat::Place p) {
 }
 static void ChatTogglePop() { ChatApplyPlace(okaychat::TogglePop({true, g_chatInOwnWindow})); }
 extern bool g_chatOnTop;
-// The pin in the popped-out chat's header: keep it above other windows (sdl2 2.0.16+ / own Windows backend).
+// The pin in the popped-out chat's header: keep it above other windows (own Windows and Linux backends).
 static void ChatToggleOnTop();
 
 // Resolve an engine/player exe by name, searching next to the launcher and in the
 // Tools/ subfolder (defined fully below; forward-declared for the updater).
 std::string FindExe(std::initializer_list<const char*> names);
-#ifdef OKAY_ON_OKAYUI   // the launcher on our own UI starts the editor built on our own UI when it is next to it, else the normal one
-#define EDITOR_EXE_NAMES {"OkayEngineOkayUI.exe", "OkayEngineOkayUI", "okay-editor-okayui", "OkayEngine.exe", "OkaySpaceEngine.exe", "okay-editor.exe", "okay-editor", "OkayEngine"}
-#else
-#define EDITOR_EXE_NAMES {"OkayEngine.exe", "OkaySpaceEngine.exe", "okay-editor.exe", "okay-editor", "OkayEngine"}
-#endif
+#define EDITOR_EXE_NAMES {"OkayEngine.exe", "OkaySpaceEngine.exe", "okay-editor.exe", "okay-editor", "OkayEngine"}   // (the editor decides its own UI toolkit)
 
 // Where published builds live: only the public Supabase "releases" bucket (SupabaseReleasesBase below). The launcher never
 // needs GitHub at run time (owner decision 2026-11-20).
@@ -249,6 +244,7 @@ static int  g_afterEditor = 0;
 static long long g_suLastCheckEpoch = 0;   // when the last start-up check began (unix seconds, persisted: stops a restart loop)
 static bool g_suLocked = false;   // the start-up screen is installing an update: no editor or game may start (set each frame by StartupUpdateFrame)
 static okay::thr::AtomicInt g_upCommitting;       // the worker is swapping the program files in right now: nothing may start
+static okay::thr::AtomicInt g_programsInstalled;  // an update just put programs in place: the Create page's Tools look for them again at once
 static okay::thr::AtomicInt g_programsRunning;    // the editor or a game is running (main thread writes each frame, the update worker reads before it swaps files)
 static okay::thr::AtomicInt g_upReachedInstall;   // the worker got as far as downloading (set by the worker, so a fast Downloading -> Failed is never missed)
 static bool g_suRestartFailed = false;    // the restart helper could not start after the update
@@ -575,26 +571,17 @@ bool        g_gitWantRescan = false;  // re-list projects after a clone/pull
 
 static bool GitAvailable() {
     static int cached = -1;
-    if (cached < 0)
-        cached = (RunCmd(
-#if defined(_WIN32)
-            "git --version >nul 2>&1"
-#else
-            "git --version >/dev/null 2>&1"
-#endif
-            , true) == 0) ? 1 : 0;
+    if (cached < 0) cached = okaylcli::GitWorks() ? 1 : 0;
     return cached == 1;
 }
 
-struct GitJob { std::vector<std::string> cmds; std::string okMsg, failMsg; bool rescan = false; };
+// git runs with an argument list (launcher/CommandLine.hpp RunGitSteps, okaycli::Run): no shell, so a commit message,
+// URL or folder name is never read as a command (#888 F50).
+struct GitJob { std::string folder; std::vector<okaylcli::GitStep> steps; std::string okMsg, failMsg; bool rescan = false; };
 
 static int GitWorker(void* data) {
     GitJob* job = (GitJob*)data;
-    int rc = 0;
-    for (std::size_t i = 0; i < job->cmds.size(); ++i) {
-        int c = RunCmd(job->cmds[i], true);
-        if (i + 1 == job->cmds.size()) rc = c;   // the last command decides success
-    }
+    const int rc = okaylcli::RunGitSteps(job->folder, job->steps);   // the last step decides success
     okay::thr::LockMutex(g_gitMutex);
     g_gitBusy = false;
     g_gitResultReady = true;
@@ -617,8 +604,6 @@ static bool StartGit(GitJob* job) {
     if (t) okay::thr::DetachThread(t); else { okay::thr::LockMutex(g_gitMutex); g_gitBusy = false; okay::thr::UnlockMutex(g_gitMutex); delete job; return false; }
     return true;
 }
-static std::string GitQ(const std::string& s) { return "\"" + s + "\""; }
-static std::string GitC(const std::string& dir) { return "git -C " + GitQ(dir) + " "; }
 
 // Extract a .zip into destDir, best-effort, using whatever's on the system.
 bool ExtractZip(const std::string& zip, const std::string& destDir) {
@@ -712,7 +697,7 @@ bool DownloadProgress(const std::string& url, const fs::path& out) {
     const std::uint32_t t0 = okay::platform::TicksMs32();
     std::uint32_t lastGrow = t0; long long lastSize = -1;
     while (okay::thr::AtomicGet(&d->done) == 0) {
-        std::error_code ec; auto sz = fs::file_size(out, ec);   // (the PowerShell / wget last resort writes the file directly)
+        std::error_code ec; auto sz = fs::file_size(out, ec);   // (the seam writes the file only when it is complete, so the byte count below is the live figure)
         const long long cur = std::max<long long>(ec ? 0 : (long long)sz, (long long)okay::thr::AtomicGet(&d->bytes));
         okay::thr::AtomicSet(&g_upBytesNow, (int)cur);
         const std::uint32_t now = okay::platform::TicksMs32();
@@ -1143,8 +1128,7 @@ int RunUpdateCheck(void*) {
     SetState(Up_Downloading);
     bool ok = true;
     bool launcherOk = false;
-    // Three download steps: engine, player, launcher.
-    const int kSteps = 3;
+    // The download steps: engine, player, the tool programs the version list has (okayupdater::PlanTools), launcher.
     // versions.json lists the size and SHA-256 of every file and the update REQUIRES them: no index, no entry for this version or a
     // file without a checksum is a refusal with a reason (never "skip the check"). See launcher/UpdaterCore.hpp.
     const okayversions::Index vindex = target.test ? target.devIndex : okayversions::LoadIndex(VersionSources(), FetchTextFile);
@@ -1155,6 +1139,10 @@ int RunUpdateCheck(void*) {
         const auto it = ventry->files.find(name);
         return it == ventry->files.end() ? nullptr : &it->second;
     };
+    // The Browser, Script Editor and Visual Script programs: each one this version lists with a checksum (a repair: each one that is missing).
+    // An older list without them installs without them, never an error.
+    const std::vector<okayupdater::ToolDownload> tools = okayupdater::PlanTools(ventry, dir, repair);
+    const int kSteps = 3 + (int)tools.size();
     if (const std::string why = okayupdater::IndexProblem(vindex, ventry, latest); !why.empty()) {
         UpFail(why);
         if (newer) RecordSelfUpdate(local, latest, false, why);
@@ -1199,11 +1187,20 @@ int RunUpdateCheck(void*) {
             if (StageFile("OkaySpacePlayer.exe", base + "OkaySpacePlayer.exe", d, true, checkFor("OkaySpacePlayer.exe"))) items.push_back({"OkaySpacePlayer.exe", d, false});
             else ok = false;
         }
+        for (std::size_t i = 0; ok && i < tools.size(); ++i) {   // the tool programs, by the same rules as the player
+            const okayupdater::ToolDownload& t = tools[i];
+            SetUpMsg("Downloading " + t.name + " v" + latest + "...");
+            SetUpStep("Downloading " + t.name, 2 + (int)i, kSteps);
+            std::error_code dec;
+            fs::create_directories(t.dest.parent_path(), dec);   // (a fresh Tools folder; a failure shows as the download's own reason)
+            if (StageFile(t.name, base + t.name, t.dest, true, t.check)) items.push_back({t.name, t.dest, false});
+            else ok = false;
+        }
     }
     // Only self-update the launcher on a genuine version bump.
     if (ok && newer) {
         SetUpMsg("Updating launcher...");
-        SetUpStep("Updating launcher (OkaySpace)", 2, kSteps);
+        SetUpStep("Updating launcher (OkaySpace)", kSteps - 1, kSteps);
         const fs::path selfExe = SelfProgramPath();
         if (selfExe.empty()) {
             UpFail("Could not find the launcher's own file to update. Nothing was installed and your current version is unchanged.");
@@ -1244,6 +1241,7 @@ int RunUpdateCheck(void*) {
     }
 
     if (ok) {
+        okay::thr::AtomicSet(&g_programsInstalled, 1);   // (CommandLineHost re-finds the Browser, Script Editor and Visual Script on its next frame)
         std::ofstream(dir / "VERSION.txt") << latest << "\n";
         if (target.test) {   // which test build is installed, for About (a hint for the person, nothing depends on it)
             okay::testbuild::Marker m;
@@ -1274,7 +1272,7 @@ int RunUpdateCheck(void*) {
             ? "Updated to v" + latest + okay::testbuild::Suffix(latest) + " — restart the launcher to finish."
             : (newer ? "Updated engine & player to v" + latest + "."
                      : !skewed.empty() ? "Replaced the programs that were another version: everything is " + okay::testbuild::DisplayVersion(local) + " now."
-                                       : "Downloaded the missing runtime (v" + local + ").")) +
+                                       : "Downloaded the missing programs (v" + local + ").")) +
                  (behindNote.empty() ? std::string() : " " + behindNote) + (keepNote.empty() ? std::string() : " " + keepNote));
         SetState(Up_Updated);
     } else {
@@ -1667,8 +1665,12 @@ std::string GameTitleFromPath(const std::string& path) {
     fs::path p(path);
     std::string stem = p.stem().string(), low = stem;
     for (auto& c : low) c = (char)std::tolower((unsigned char)c);
-    if ((low == "main" || low == "scene" || low == "game" || low == "index" || low == "start") && p.has_parent_path())
+    if ((low == "main" || low == "scene" || low == "game" || low == "index" || low == "start") && p.has_parent_path()) {
         stem = p.parent_path().filename().string();
+        // An exported game keeps its scene in Data/ or <Game>_Data/ (editor/BuildGame.cpp): the game is the folder above.
+        if (stem == "Data" && p.parent_path().has_parent_path()) stem = p.parent_path().parent_path().filename().string();
+        else if (stem.size() > 5 && stem.compare(stem.size() - 5, 5, "_Data") == 0) stem.resize(stem.size() - 5);
+    }
     return stem.empty() ? std::string("Game") : stem;
 }
 
@@ -1713,13 +1715,16 @@ bool AntiCheatAllowsSceneLaunch(const std::string& scene) {
 
 // Launch an executable (detached), optionally with one argument. Launching a
 // game (the player with a scene) is tracked for playtime.
-void Launch(const std::string& exe, const std::string& arg = "") {
-    if (exe.empty()) return;
-    if (exe != g_selfPath && UpdateBlocksLaunch()) return;   // an update is being installed
-    if (!arg.empty() && exe != g_selfPath && !AntiCheatAllowsSceneLaunch(arg)) return;
+// False when it did not start: an update is installing, the game is not an exported one (PlayerMayRun), or anti-cheat
+// refused it.
+bool Launch(const std::string& exe, const std::string& arg = "") {
+    if (exe.empty()) return false;
+    if (exe != g_selfPath && UpdateBlocksLaunch()) return false;   // an update is being installed
+    if (!arg.empty() && exe != g_selfPath && !PlayerMayRun(arg)) return false;   // only exported games play (owner, 2026-11-28)
+    if (!arg.empty() && exe != g_selfPath && !AntiCheatAllowsSceneLaunch(arg)) return false;
     if (!arg.empty() && exe != g_selfPath) {
         const std::string title = GameTitleFromPath(arg);
-        if (SpawnTracked(exe, "\"" + arg + "\"", "game:" + title, title)) return;
+        if (SpawnTracked(exe, "\"" + arg + "\"", "game:" + title, title)) return true;
     }
 #if defined(_WIN32)
     std::string cmd = "start \"\" \"" + exe + "\"";
@@ -1730,6 +1735,7 @@ void Launch(const std::string& exe, const std::string& arg = "") {
     cmd += " >/dev/null 2>&1 &";
 #endif
     RunCmd(cmd, false);
+    return true;
 }
 
 // This launcher's process id (handed to the editor so it can verify the launcher
@@ -1907,7 +1913,8 @@ std::string CreateProject(const std::string& location, const std::string& rawNam
     }
     if (gitInit && GitAvailable()) {
         GitJob* j = new GitJob();
-        j->cmds = { GitC(root.string()) + "init" };
+        j->folder = root.string();
+        j->steps = { {"init"} };
         j->okMsg = "Started a Git repository in " + finalName;
         j->failMsg = "Couldn't start a Git repository in " + finalName;
         if (!StartGit(j)) Toast("Git is busy — the project was created without a repository", 2);
@@ -2019,15 +2026,59 @@ std::vector<fs::path> FindWebGames() {
     return out;
 }
 
-// A scene is a *built game* (vs a raw dev scene) when File > Build Game exported
-// it — that writes a game.okayconfig next to the scene. The Play tab shows only
-// built games; loose .okayscene dev files are hidden there.
-bool IsBuiltGame(const fs::path& scene) {
+// ---- Exported games: the only things the launcher plays (owner, 2026-11-28) -------------------------------------
+// The rule is okaylib::IsExportedGame (shared/LibraryScan.hpp: what the editor's Build writes, tested in
+// tests/test_library_scan.cpp). It looks in folders, so the answer is kept per path for a few seconds, together with what
+// the Play page shows about the game: its title (title= in game.okayconfig), its folder, version and size on disk.
+struct ExportInfo {
+    bool exported = false;
+    fs::path root;                    // the export's folder (the program's)
+    std::string title, version;       // "" = not known
+    unsigned long long bytes = 0; bool sized = false;
+    std::uint32_t checkedAt = 0;
+};
+static std::map<std::string, ExportInfo> g_exportInfo;
+static void ForgetExportInfo() { g_exportInfo.clear(); }   // Refresh, a drop, a removal
+static ExportInfo& ExportInfoOf(const fs::path& scene) {
+    ExportInfo& e = g_exportInfo[scene.string()];
+    const std::uint32_t now = okay::platform::TicksMs32();
+    if (e.checkedAt != 0 && now - e.checkedAt < 10000) return e;
+    e.checkedAt = now ? now : 1;
+    e.root = okaylib::ExportedGameRoot(scene);
+    e.exported = !e.root.empty();
+    e.title.clear();
+    if (e.exported) {
+        std::ifstream cf(scene.parent_path() / "game.okayconfig", std::ios::binary);   // a packed (encrypted) config just has no title= line
+        std::string line;
+        for (int n = 0; n < 200 && std::getline(cf, line); ++n)
+            if (line.rfind("title=", 0) == 0) { e.title = line.substr(6); while (!e.title.empty() && (e.title.back() == '\r' || e.title.back() == ' ')) e.title.pop_back(); break; }
+        if (e.title.empty()) e.title = e.root.filename().string();
+        if (e.version.empty()) e.version = okay::buildpipe::ManifestVersionNear("", scene.string());
+    }
+    return e;
+}
+bool IsExportedGame(const fs::path& scene) { return ExportInfoOf(scene).exported; }
+bool PlayerMayRun(const std::string& scene) {
+    if (IsExportedGame(fs::u8path(scene))) return true;
+    std::fprintf(stderr, "[play] refused, not an exported game: %s\n", scene.c_str());
+    Toast(okaylib::NotExportedMessage(), 2);
+    return false;
+}
+// The size of an exported game's folder, walked once (at most 20000 files) and kept until Refresh.
+static unsigned long long ExportBytes(const fs::path& scene) {
+    ExportInfo& e = ExportInfoOf(scene);
+    if (e.sized || !e.exported) return e.bytes;
     std::error_code ec;
-    return fs::exists(scene.parent_path() / "game.okayconfig", ec);
+    int n = 0;
+    for (auto f = fs::recursive_directory_iterator(e.root, ec); !ec && f != fs::recursive_directory_iterator() && n < 20000; f.increment(ec), ++n) {
+        std::error_code fe;
+        if (f->is_regular_file(fe)) e.bytes += f->file_size(fe);
+    }
+    e.sized = true;
+    return e.bytes;
 }
 
-// How many playable games the library holds: built games + web games. Editor
+// How many playable games the library holds: exported games + web games. Editor
 // projects / loose dev scenes don't count. Cached (re-checked every 2s or when
 // the scene list changes) so the sidebar badge doesn't hit the disk every frame.
 int g_webGameCount = -1;   // set by the Play tab's web-game scan (-1 = not scanned yet)
@@ -2037,7 +2088,7 @@ int LibraryGameCount(const std::vector<fs::path>& scenes) {
     if (g_webGameCount < 0) g_webGameCount = (int)FindWebGames().size();
     std::uint32_t now = okay::platform::TicksMs32();
     if (scenes.size() != lastN || now - lastAt > 2000) {
-        cached = (int)std::count_if(scenes.begin(), scenes.end(), IsBuiltGame);
+        cached = (int)std::count_if(scenes.begin(), scenes.end(), [](const fs::path& p) { return IsExportedGame(p); });
         lastN = scenes.size(); lastAt = now;
     }
     return cached + g_webGameCount;
@@ -2141,12 +2192,9 @@ float g_splashBgBot[3] = {0.051f, 0.051f, 0.059f};// backdrop gradient (bottom)
 bool  g_splashAccentOverride = false;             // use a custom accent for the splash
 float g_splashAccent[3] = {0.235f, 0.475f, 0.800f};
 bool  g_splashShowBar = true;                     // show the progress bar
-SDL_Texture* g_splashLogoTex = nullptr;           // loaded at startup from g_splashLogo
+okay::ui2d::Tex g_splashLogoTex = nullptr;           // loaded at startup from g_splashLogo
 int g_themeIndex = 0;             // 0 Dark, 1 Midnight, 2 Light (persisted)
 float g_uiScale = 1.0f;           // font/UI scale for high-DPI (persisted)
-std::string g_uiBackendSetting;   // "" = never chosen, else "imgui" / "okayui" (persisted as ui_backend; OKAY_UI_BACKEND overrides it)
-okayuibackend::Backend g_uiBackend = okayuibackend::Backend::ImGui;   // what the setting + environment resolve to (ResolveUiBackend)
-static void ResolveUiBackend() { g_uiBackend = okayuibackend::Resolve(std::getenv("OKAY_UI_BACKEND"), g_uiBackendSetting, okayuibackend::DevMode(std::getenv("OKAY_DEV"))); }
 bool g_navCollapsed = false;      // left sidebar collapsed to an icon-only rail (persisted)
 bool g_svChannelsFolded = false;  // Servers: the channel list folded away (persisted; PanelToggle / Ctrl+B)
 bool g_foSectionsFolded = false;  // Forums: the sections rail folded away (persisted)
@@ -2184,7 +2232,6 @@ std::vector<okay::privacy::PendingOp> g_blockPending;   // block/unblock changes
 std::string g_blocksSyncedFor;    // username the local block list was last synced for; "" = old PC-only list, uploaded once at sign-in (persisted)
 std::set<std::string> g_friendUids;   // accepted friends (filled when a friends list loads)
 std::map<std::string, std::string> g_blockedNames;   // uid -> name, for the Blocked list (persisted)  // last window size (persisted) — roomier first-launch default
-const char* kThemeNames[] = {"Slate", "Midnight", "Light"};
 
 // Transient toast notification (bottom-right of the window).
 // kind: 0 = info (accent), 1 = success (green), 2 = error (red).
@@ -2201,6 +2248,7 @@ std::vector<std::string> g_favorites;   // favorited game paths (persisted)
 std::vector<std::string> g_recent;       // recently played, most-recent first (persisted)
 int g_playSort = 0;               // 0 Favorites first, 1 Name A–Z, 2 Recently played, 3 Most played
 int g_playView = 0;               // 0 List rows, 1 Grid tiles
+int g_playShelf = 0;              // okay::launcherlayout::PlayShelf: 0 All, 1 Favourites, 2 Recently played, 3 Installed, 4 Your games, 5 Web
 std::string g_wizardTemplateRequest;   // a Templates-page card asks the Create page's New Project wizard to open on this template title (never creates anything)
 int g_lastTab = 0;                // section shown when the launcher was last closed
 
@@ -2631,12 +2679,16 @@ void RecordPlayed(const std::string& p) {
     }
 }
 
-// Apply the selected theme (g_themeIndex: 0 Slate, 1 Midnight, 2 Light), accent (kAccent) and UI scale. Every colour comes from
-// the theme's palette (shared/OkayTheme.hpp): ImGui's own colours here, and the page code's through the okaytheme tokens.
+// Apply the design in force (okay/UI/OkayUIDesign.hpp: Settings > Appearance, saved in the per-user appearance.json and shared
+// with the editor and every OkayUI program): its palette (ImGui's colours here, the page code's through the okaytheme tokens),
+// its rounding and borders, the person's accent, density, text size and UI scale.
+static unsigned s_designRevision = 0;   // the design revision DarkTheme last applied
 void DarkTheme() {
-    const okaytheme::Palette P = g_themeIndex == 1 ? okaytheme::MidnightPalette() : g_themeIndex == 2 ? okaytheme::LightPalette() : okaytheme::SlatePalette();
-    okaytheme::SetPalette(P);
-    if (P.light) ImGui::StyleColorsLight(); else ImGui::StyleColorsDark();
+    const OkayUI::design::Tokens tok = OkayUI::design::CurrentTokens();
+    g_uiScale = tok.uiScale;
+    kAccent = okaytheme::DesignAccent(tok);
+    kAccentDim = okaytheme::Mix(kAccent, okaytheme::kDeep, 0.28f);
+    if (tok.c.light) ImGui::StyleColorsLight(); else ImGui::StyleColorsDark();
     ImGuiStyle& s = ImGui::GetStyle();
     s.WindowPadding   = ImVec2(14, 12); s.FramePadding = ImVec2(10, 7);
     s.ItemSpacing     = ImVec2(9, 8);   s.ItemInnerSpacing = ImVec2(7, 6);
@@ -2645,20 +2697,38 @@ void DarkTheme() {
     s.SeparatorTextPadding = ImVec2(14, 5);
     s.TabBarBorderSize = 1.0f;
     s.DisabledAlpha = 0.55f;
-    okaytheme::ApplySlateMetrics(s);
+    okaytheme::ApplyDensity(s, tok);
+    okaytheme::ApplyDesign(s, tok);
     s.WindowRounding = 0.0f;           // the launcher's root window fills the OS window
-    okaytheme::ApplyColors(s, P, kAccent);
-    ImGui::GetIO().FontGlobalScale = g_uiScale;
+    ImGui::GetIO().FontGlobalScale = g_uiScale * tok.textSize;
+    s_designRevision = OkayUI::design::Revision();
 }
 
-// Apply an accent preset and restyle the whole UI live.
+// Restyle the whole UI live (the accent itself is the design's or the person's: Settings > Appearance). `idx` is kept for the
+// older settings that still name an accent preset (the splash, the profile banner).
 void ApplyAccent(int idx) {
     int n = (int)(sizeof(kAccentPresets) / sizeof(kAccentPresets[0]));
     if (idx < 0 || idx >= n) idx = 0;
     g_accentIndex = idx;
-    kAccent    = kAccentPresets[idx].col;
-    kAccentDim = kAccentPresets[idx].dim;
-    DarkTheme();          // re-apply the palette with the new accent
+    DarkTheme();
+}
+
+// The first start with designs: carry the launcher's old theme, accent and UI scale over (Slate 0 becomes the new default design;
+// Midnight stays Midnight; Light is Slate's light scheme), then save them so every program starts from the same choice.
+static void LoadAppearance() {
+    if (OkayUI::design::FollowUserFile()) return;
+    OkayUI::design::Options o;
+    if (g_themeIndex == 1) std::snprintf(o.design, sizeof o.design, "Midnight");
+    else if (g_themeIndex == 2) { std::snprintf(o.design, sizeof o.design, "Slate"); o.scheme = OkayUI::design::Scheme::Light; }
+    const int n = (int)(sizeof(kAccentPresets) / sizeof(kAccentPresets[0]));
+    if (g_accentIndex > 0 && g_accentIndex < n) {
+        const ImVec4 c = kAccentPresets[g_accentIndex].col;
+        o.customAccent = true;
+        o.accent = OkayUI::design::Rgba{(unsigned char)(c.x * 255.0f + 0.5f), (unsigned char)(c.y * 255.0f + 0.5f), (unsigned char)(c.z * 255.0f + 0.5f), 255};
+    }
+    o.uiScale = g_uiScale;
+    OkayUI::design::Set(o);
+    OkayUI::design::SaveUserFile();
 }
 
 // ---- Shared look-and-feel helpers ------------------------------------------
@@ -2834,7 +2904,7 @@ static const char* kEmojiCatNames[] = {"Smileys & Emotion", "People & Body", "An
 static constexpr int kEmojiCatCount = 9;
 static std::vector<EmojiInfo> g_emojiAll;                        // picker order (category, then sort_order)
 static std::map<std::string, std::pair<int, int>> g_emojiCells;  // "1F44D-1F3FB" -> sheet cell (incl. skin tones)
-static SDL_Texture* g_emojiSheets[2] = {nullptr, nullptr};
+static okay::ui2d::Tex g_emojiSheets[2] = {nullptr, nullptr};
 #define g_emojiSheet g_emojiSheets[g_rslot]
 static int g_emojiSheetW = 0, g_emojiSheetH = 0;
 static int g_emojiState = 0;   // 0 idle, 1 downloading/parsing, 2 ready, -1 unavailable
@@ -2969,7 +3039,7 @@ static bool EmojiCellFor(const std::string& code, int& sx, int& sy) {
 }
 
 // ---- Animated / still chat images ---------------------------------------------
-struct AnimImage { std::vector<SDL_Texture*> frames; std::vector<int> ends; int total = 0, w = 0, h = 0; bool ok = false; };
+struct AnimImage { std::vector<okay::ui2d::Tex> frames; std::vector<int> ends; int total = 0, w = 0, h = 0; bool ok = false; };
 static std::map<std::string, AnimImage> g_animImagesS[2];
 #define g_animImages g_animImagesS[g_rslot]
 static bool IsGifUrl(const std::string& url) {
@@ -2979,10 +3049,10 @@ static bool IsGifUrl(const std::string& url) {
 }
 // The texture to draw for an image URL right now (GIFs advance with time);
 // nullptr while it downloads. w/h receive the image size.
-SDL_Texture* ChatImageTexture(const std::string& url, int* w, int* h) {
+okay::ui2d::Tex ChatImageTexture(const std::string& url, int* w, int* h) {
     if (url.empty() || !g_renderer) return nullptr;
     if (!IsGifUrl(url)) {
-        SDL_Texture* t = AvatarTexture(url);
+        okay::ui2d::Tex t = AvatarTexture(url);
         if (t && (w || h)) { int tw = 0, th = 0; okay::pb::QueryTexture(g_renderer, t, &tw, &th); if (w) *w = tw; if (h) *h = th; }
         return t;
     }
@@ -3011,7 +3081,7 @@ SDL_Texture* ChatImageTexture(const std::string& url, int* w, int* h) {
                     if (d < 20) d = 100;   // browsers treat 0-10ms frames as 100ms
                     acc += d;
                     if (i % step != 0 && i != frames - 1) continue;
-                    SDL_Texture* tx = TextureFromRgba(g_renderer, px + (std::size_t)i * fw * fh * 4, fw, fh);
+                    okay::ui2d::Tex tx = TextureFromRgba(g_renderer, px + (std::size_t)i * fw * fh * 4, fw, fh);
                     if (!tx) continue;
                     a.frames.push_back(tx);
                     a.total += acc; a.ends.push_back(a.total); acc = 0;
@@ -3053,7 +3123,7 @@ void DrawEmojiToken(ImDrawList* dl, ImVec2 c, float s, const std::string& tok) {
         std::size_t c2 = tok.find(':', 2);
         std::string url = tok.substr(c2 + 1, tok.size() - c2 - 2);
         int iw = 0, ih = 0;
-        if (SDL_Texture* t = ChatImageTexture(url, &iw, &ih)) {
+        if (okay::ui2d::Tex t = ChatImageTexture(url, &iw, &ih)) {
             float k = (iw > 0 && ih > 0) ? std::min(s / iw, s / ih) : 1.0f;
             float hw = iw * k * 0.5f, hh = ih * k * 0.5f;
             dl->AddImage((ImTextureID)(intptr_t)t, ImVec2(c.x - hw, c.y - hh), ImVec2(c.x + hw, c.y + hh));
@@ -3358,7 +3428,7 @@ std::string ChatMediaPicker(const char* id, char* buf, std::size_t cap,
                     const GifResult& g = items[i];
                     int c = y[0] <= y[1] ? 0 : 1;
                     int iw = g.w, ih = g.h;
-                    SDL_Texture* t = ChatImageTexture(g.preview, iw ? nullptr : &iw, ih ? nullptr : &ih);
+                    okay::ui2d::Tex t = ChatImageTexture(g.preview, iw ? nullptr : &iw, ih ? nullptr : &ih);
                     float h = (iw > 0 && ih > 0) ? colW * ih / iw : colW * 0.7f;
                     h = std::clamp(h, 50.0f, 220.0f);
                     ImVec2 p(o.x + c * (colW + 8), o.y + y[c]);
@@ -3429,7 +3499,7 @@ std::string ChatMediaPicker(const char* id, char* buf, std::size_t cap,
                 ImDrawList* gdl = ImGui::GetWindowDrawList();
                 if (h) gdl->AddRectFilled(p, ImVec2(p.x + cell, p.y + cell), okaytheme::Ink(18), 10.0f);
                 int iw = 0, ih = 0;
-                if (SDL_Texture* t = ChatImageTexture(st.url, &iw, &ih)) {
+                if (okay::ui2d::Tex t = ChatImageTexture(st.url, &iw, &ih)) {
                     float s = cell - 12, k = (iw > 0 && ih > 0) ? std::min(s / iw, s / ih) : 1.0f;
                     ImVec2 c(p.x + cell * 0.5f, p.y + cell * 0.5f);
                     gdl->AddImage((ImTextureID)(intptr_t)t, ImVec2(c.x - iw * k * 0.5f, c.y - ih * k * 0.5f), ImVec2(c.x + iw * k * 0.5f, c.y + ih * k * 0.5f));
@@ -3461,50 +3531,6 @@ std::string ChatMediaPicker(const char* id, char* buf, std::size_t cap,
     return sendNow;
 }
 
-#ifdef OKAY_HAVE_OKAYUI
-// ---- The OkayUI backend host (docs/ui/own_ui_toolkit.md, section 5) ----
-// With Settings > Appearance > UI backend on "OkayUI (preview)" (or OKAY_UI_BACKEND=okayui), the pages that have an OkayUI
-// port (What's New) are drawn by OkayUI into a rectangle the ImGui page reserves; everything else stays Dear ImGui. OkayUI
-// shares ImGui's SDL_Renderer and is flushed after ImGui's draw data, so it needs no window or renderer of its own.
-okayuihost::InputCollector g_okayInput;   // typed text, key edges and wheel from the SDL events
-okayuihost::Region         g_okayRegion;  // where the hosted page was last frame: who owns the mouse there
-
-static void OkayUIFrameBegin() {
-    static bool looked = false;
-    if (!looked) { looked = true; OkayUI::SetFont(OkayUI::FontDefault()); OkayUI::UseLauncherLook(true); }
-    OkayUI::Theme& t = OkayUI::Style();   // follow the launcher's UI scale and accent, so the page does not look like a stranger
-    t.textScale = OkayUI::SlateTheme().textScale * g_uiScale;
-    {   // and the launcher's theme (Slate, Midnight or Light): the same palette tokens as the ImGui pages
-        auto put = [](unsigned char* d, const ImVec4& c, float a = 1.0f) {
-            d[0] = (unsigned char)(c.x * 255.0f + 0.5f); d[1] = (unsigned char)(c.y * 255.0f + 0.5f);
-            d[2] = (unsigned char)(c.z * 255.0f + 0.5f); d[3] = (unsigned char)(c.w * a * 255.0f + 0.5f); };
-        const okaytheme::Palette& P = okaytheme::Current();
-        put(t.bg, P.control); put(t.bgHover, okaytheme::Mix(P.control, P.ink, 0.08f)); put(t.bgDown, okaytheme::Mix(P.control, P.ink, 0.14f));
-        put(t.border, okaytheme::Mix(P.raised, P.ink, 0.10f)); put(t.text, P.text); put(t.textDim, P.textDim);
-        put(t.panel, P.base); put(t.track, P.sunken);   // (cards are a step up from the panel: OkayUI BeginCard) put(t.titleBg, P.deep); put(t.field, P.field);
-    }
-    t.accent[0] = (unsigned char)(kAccent.x * 255.0f + 0.5f); t.accent[1] = (unsigned char)(kAccent.y * 255.0f + 0.5f);
-    t.accent[2] = (unsigned char)(kAccent.z * 255.0f + 0.5f);
-    ImGuiIO& io = ImGui::GetIO();
-    g_okayRegion.NextFrame();
-    int mx = 0, my = 0;
-    const std::uint32_t mb = okay::platform::Default() ? okay::platform::Default()->MouseState(&mx, &my) : 0;   // MouseMask bits (button 1 = bit 0, as SDL_BUTTON)
-    const bool blocked = io.WantCaptureMouse && !g_okayRegion.Owns((float)mx, (float)my);
-    // An OkayUI field types: all the keys (an ImGui field being pressed or typed in keeps them). No field types but a hosted page is
-    // shown and focused (the Browser page): its shortcuts' keys, Ctrl+F, Ctrl+L, Ctrl+T ... (okayuihost::HostedKeys).
-    const okayuihost::HostKeys keys = okayuihost::HostedKeys(OkayUI::WantsTextInput(), ImGui::GetActiveID() != 0, io.WantTextInput,
-                                                             g_okayRegion.Active());
-    OkayUI::BeginFrame(g_okayInput.Build((float)mx, (float)my, (mb & okay::platform::MouseMask(okay::platform::MouseLeft)) != 0,
-                                         (mb & okay::platform::MouseMask(okay::platform::MouseRight)) != 0, blocked, keys));
-}
-// ImGui must not treat typing in a hosted OkayUI field as shortcuts or text for something else.
-static void OkayUIClaimKeyboard() {
-    if (!OkayUI::WantsTextInput()) return;
-    GImGui->PlatformImeData.WantTextInput = true;
-    ImGui::SetNextFrameWantCaptureKeyboard(true);
-    if (okay::platform::Default()) okay::platform::Default()->StartTextInput();
-}
-#endif
 
 // Desktop notification settings in launcher.cfg (Settings > Chat & Notifications). All on by default except Do not disturb.
 static void LoadNotifyPref(const std::string& k, const std::string& v) {
@@ -3539,7 +3565,7 @@ void LoadPrefs() {
         if (k == "accent") { try { g_accentIndex = std::stoi(v); } catch (...) {} }
         else if (k == "theme") { try { g_themeIndex = std::stoi(v); } catch (...) {} }
         else if (k == "ui_scale") { try { g_uiScale = std::stof(v); } catch (...) {} }
-        else if (k == "ui_backend") g_uiBackendSetting = okayuibackend::Normalize(v);   // "" for anything unreadable
+        else if (k == "ui_backend") {}   // (the old Dear ImGui / OkayUI choice: the launcher is OkayUI only now)
         else if (k == "update_on_launch") g_updateOnLaunch = (v == "1");
         // "minimize_to_tray" (2026-11-25, default ON) is ignored on purpose: every launcher saved it as 1, and minimizing to the
         // tray trapped the window for the owner ("when i minimize it i cant open it back up"). The option is OFF unless the
@@ -3565,6 +3591,7 @@ void LoadPrefs() {
         else if (k == "share_presence") g_sharePresence = (v != "0");
         else if (k == "party_follow") g_partyFollow = (v != "0");
         else if (k == "play_view") { try { g_playView = std::stoi(v) ? 1 : 0; } catch (...) {} }
+        else if (k == "play_shelf") { try { g_playShelf = std::clamp(std::stoi(v), 0, (int)okay::launcherlayout::PlayShelf::Count - 1); } catch (...) {} }
         else if (k == "tab") { try { g_lastTab = std::stoi(v); } catch (...) {} }
         else if (k == "news_seen") g_newsSeen = v;
         else if (k == "projects_dir") g_projectsDir = v;
@@ -3670,7 +3697,6 @@ void SavePrefs() {
     f << "accent=" << g_accentIndex << "\n";
     f << "theme=" << g_themeIndex << "\n";
     f << "ui_scale=" << g_uiScale << "\n";
-    if (!g_uiBackendSetting.empty()) f << "ui_backend=" << g_uiBackendSetting << "\n";
     f << "update_on_launch=" << (g_updateOnLaunch ? 1 : 0) << "\n";
     f << "tray_minimize=" << (g_minimizeToTray ? 1 : 0) << "\nclose_to_tray=" << (g_closeToTray ? 1 : 0)
       << "\ntray_hint_shown=" << (g_trayHintShown ? 1 : 0) << "\n";
@@ -3693,6 +3719,7 @@ void SavePrefs() {
     f << "share_presence=" << (g_sharePresence ? 1 : 0) << "\n";
     f << "party_follow=" << (g_partyFollow ? 1 : 0) << "\n";
     f << "play_view=" << g_playView << "\n";
+    f << "play_shelf=" << g_playShelf << "\n";
     f << "tab=" << g_lastTab << "\n";
     if (!g_newsSeen.empty()) f << "news_seen=" << g_newsSeen << "\n";
     if (!g_projectsDir.empty()) f << "projects_dir=" << g_projectsDir << "\n";
@@ -6677,7 +6704,7 @@ static void SetMyStatus(okay::account::AccountService& account, int status, bool
 }
 // A round avatar: the picture when there is one, else two initials on the name's colour.
 static void DrawPersonAvatar(ImDrawList* dl, ImVec2 c, float A, const std::string& avatarUrl, const std::string& name) {
-    if (SDL_Texture* tex = AvatarTexture(avatarUrl)) {
+    if (okay::ui2d::Tex tex = AvatarTexture(avatarUrl)) {
         dl->AddImageRounded((ImTextureID)(intptr_t)tex, ImVec2(c.x - A * 0.5f, c.y - A * 0.5f), ImVec2(c.x + A * 0.5f, c.y + A * 0.5f),
                             ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, A * 0.5f);
         return;
@@ -7780,7 +7807,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 ImVec2 ts = ImGui::CalcTextSize(init);
                 rdl->AddText(ImVec2(ac.x + 6 - ts.x * 0.5f, ac.y + 6 - ts.y * 0.5f), IM_COL32_WHITE, init);
             } else {
-                SDL_Texture* tex = AvatarTexture(r.avatar);
+                okay::ui2d::Tex tex = AvatarTexture(r.avatar);
                 if (tex) rdl->AddImageRounded((ImTextureID)(intptr_t)tex, ImVec2(ac.x - A * 0.5f, ac.y - A * 0.5f),
                                               ImVec2(ac.x + A * 0.5f, ac.y + A * 0.5f), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, A * 0.5f);
                 else {
@@ -8112,7 +8139,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     ImVec4 nc = NameColor(nm);
                     td->AddCircleFilled(ImVec2(ac.x + 3, ac.y + 3), 8.0f, ImGui::GetColorU32(kChatWinBg), 16);
                     td->AddCircleFilled(ImVec2(ac.x + 3, ac.y + 3), 6.5f, ImGui::GetColorU32(ImVec4(nc.x * 0.6f, nc.y * 0.6f, nc.z * 0.6f, 1)), 16);
-                } else if (SDL_Texture* at = AvatarTexture(t.avatar)) {
+                } else if (okay::ui2d::Tex at = AvatarTexture(t.avatar)) {
                     td->AddImageRounded((ImTextureID)(intptr_t)at, ImVec2(ac.x - A * 0.5f, ac.y - A * 0.5f), ImVec2(ac.x + A * 0.5f, ac.y + A * 0.5f),
                                         ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, A * 0.5f);
                 } else {
@@ -8362,7 +8389,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     ImVec2 tp = ImGui::GetCursorScreenPos();
                     if (ImGui::InvisibleButton("##thumb", ImVec2(th, th))) { lightboxUrl = imgs[k]; ImGui::CloseCurrentPopup(); }
                     ImDrawList* md = ImGui::GetWindowDrawList();
-                    if (SDL_Texture* tx = AvatarTexture(imgs[k]))
+                    if (okay::ui2d::Tex tx = AvatarTexture(imgs[k]))
                         md->AddImageRounded((ImTextureID)(intptr_t)tx, tp, ImVec2(tp.x + th, tp.y + th),
                                             ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 8.0f);
                     else
@@ -8652,7 +8679,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 if (!m.mine && !grouped) {
                     ImVec2 cp = ImGui::GetCursorScreenPos();
                     float ax = cp.x; float ay = cp.y;
-                    SDL_Texture* at = AvatarTexture(selAvatar);
+                    okay::ui2d::Tex at = AvatarTexture(selAvatar);
                     if (at) dl->AddImageRounded((ImTextureID)(intptr_t)at, ImVec2(ax,ay), ImVec2(ax+avatarW,ay+avatarW), ImVec2(0,0), ImVec2(1,1), IM_COL32_WHITE, avatarW*0.5f);
                     else {
                         ImVec4 col = NameColor(selName);
@@ -8719,7 +8746,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     ImVec2 ip = ImGui::GetCursorScreenPos();
                     bool mclick = ImGui::InvisibleButton("##media", mediaSz);
                     bool mhov = ImGui::IsItemHovered();
-                    if (SDL_Texture* mt = ChatImageTexture(mediaUrl))
+                    if (okay::ui2d::Tex mt = ChatImageTexture(mediaUrl))
                         bdl->AddImageRounded((ImTextureID)(intptr_t)mt, ip, ImVec2(ip.x + mediaSz.x, ip.y + mediaSz.y),
                                              ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, isSticker ? 0.0f : 12.0f);
                     else {   // loading placeholder
@@ -8749,7 +8776,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 }
                 // Inline image preview for an image link in the message.
                 if (!imgUrl.empty()) {
-                    if (SDL_Texture* it = ChatImageTexture(imgUrl)) {
+                    if (okay::ui2d::Tex it = ChatImageTexture(imgUrl)) {
                         int iw = 0, ih = 0; okay::pb::QueryTexture(g_renderer, it, &iw, &ih);
                         float availW = ImGui::GetContentRegionAvail().x;
                         float w = (iw > 0 && iw > availW) ? availW : (float)iw;
@@ -9309,7 +9336,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
                 ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav)) {
             ImVec2 sz = ImGui::GetContentRegionAvail();
-            SDL_Texture* it = ChatImageTexture(lightboxUrl);
+            okay::ui2d::Tex it = ChatImageTexture(lightboxUrl);
             if (it) {
                 int iw = 0, ih = 0; okay::pb::QueryTexture(g_renderer, it, &iw, &ih);
                 float w = (float)iw, h = (float)ih;
@@ -9368,7 +9395,7 @@ static void TrayApplySettings() {
 // game asking us to come forward, the --versions hand-off and the watchdog. okaytray::TrayController::Restore clears the
 // hidden state (so the loop draws at full speed again) and shows the window on Windows; the lw:: calls then bring it
 // back on every platform and keep the backend's own idea of the window (shown, not minimized) in step.
-static void RestoreLauncher(SDL_Window* window) {
+static void RestoreLauncher(okay::platform::Window* window) {
     if (g_tray) g_tray->Restore();
     if (!lw::IsVisible(window)) lw::Show(window);
     if (lw::IsMinimized(window)) lw::Restore(window);
@@ -10209,8 +10236,8 @@ static void PumpTokenRefresh(okay::account::AccountService& account) {
     if (now < next || g_tokRefreshBusy || !account.IsLoggedIn() || !account.UsesEmail() || g_pollCfgDir.empty()) return;
     next = now + 30000;
     account.ReloadSessionToken();   // a finished refresh (ours or the editor's) lands here
-    const long exp = account.TokenExpiresAt();
-    if (exp <= 0 || exp - (long)std::time(nullptr) > 600) return;
+    const long long exp = account.TokenExpiresAt();
+    if (exp <= 0 || exp - (long long)std::time(nullptr) > 600) return;
     g_tokRefreshBusy = true;
     if (okay::thr::Thread* t = okay::thr::CreateThread(TokenRefreshWorker, "okay-token", nullptr)) okay::thr::DetachThread(t);
     else g_tokRefreshBusy = false;
@@ -10765,32 +10792,59 @@ static void DrawToastOverlay() {
 }
 
 // ---- The chat's own window (Steam-style) ------------------------------------
-// A second SDL window + renderer + ImGui context hosting DrawChatWindow, so
+// A second window + renderer + UI context hosting DrawChatWindow, so
 // chat can sit beside a game or stay open while the launcher is minimized.
 // Created on first open; closing it just hides it.
 struct ChatWindowHost {
-    SDL_Window* win = nullptr; SDL_Renderer* ren = nullptr; ImGuiContext* ctx = nullptr;
+    okay::platform::Window* win = nullptr; okay::pb::Renderer* ren = nullptr; ImGuiContext* ctx = nullptr;
     ImFont* mono = nullptr; std::uint32_t id = 0; bool shown = false;
 };
 static ChatWindowHost g_chatHost;
-// Dear ImGui input: imgui_impl_sdl2 by default, or our own okay::platform feed with OKAY_PLATFORM_EVENTS=own
+// The renderer a render slot's textures belong to (0: the launcher window, 1: the chat's own window).
+static okay::pb::Renderer* SlotRenderer(int slot) { return slot == 1 ? g_chatHost.ren : g_mainRenderer; }
+
+// ---- The memory report's owners (OKAY_MEMORY_REPORT, okay/Core/Memory.hpp) ----
+// Each texture cache keeps one copy per render slot (0 = the launcher window, 1 = the chat window): the bytes of the textures
+// it holds, asked of the painter that made them.
+static std::size_t TextureMapBytes(const std::map<std::string, okay::ui2d::Tex>* slots) {
+    std::size_t n = 0;
+    for (int s = 0; s < 2; ++s) {
+        okay::pb::Renderer* ren = SlotRenderer(s);
+        if (!ren) continue;
+        for (const auto& kv : slots[s]) {
+            int w = 0, h = 0;
+            if (kv.second) okay::pb::QueryTexture(ren, kv.second, &w, &h);
+            n += (std::size_t)w * (std::size_t)h * 4;
+        }
+    }
+    return n;
+}
+static void AddLauncherMemoryCounters() {
+    OkayUI::AddMemoryReportCounters();   // textures, fonts (the editor's too)
+    okay::AddMemoryCounter("Chat: emoji sheet pixels (kept for the chat window)", [] {
+        return g_emojiPixels ? (std::size_t)g_emojiPxW * (std::size_t)g_emojiPxH * 4 : 0;
+    });
+    okay::AddMemoryCounter("of which textures: game covers", [] { return TextureMapBytes(g_coverCaches); });
+    okay::AddMemoryCounter("of which textures: avatars and chat photos", [] { return TextureMapBytes(g_avatarCaches); });
+    okay::AddMemoryCounter("of which textures: chat GIF frames", [] {
+        std::size_t n = 0;
+        for (const auto& slot : g_animImagesS)
+            for (const auto& kv : slot) n += (std::size_t)kv.second.w * (std::size_t)kv.second.h * 4 * kv.second.frames.size();
+        return n;
+    });
+}
+// The UI's input: our own okay::platform feed.
 // (shared/ImGuiPlatformFeed.hpp). One feed per ImGui context: the launcher window and the chat pop-out window.
-static bool g_imguiOwnFeed = false;
-static bool g_imguiOwnRender = false;   // OKAY_IMGUI_RENDER=own: our Painter-based renderer instead of imgui_impl_sdlrenderer2
 static okay::imguifeed::Feed g_imguiFeed, g_imguiChatFeed;
-static std::unique_ptr<okay::platform::Window> g_imguiMainWrap;   // non-owning wrapper over the launcher's SDL window for the feed
-static std::unique_ptr<okay::platform::Window> g_imguiChatWrap;
-// One platform event for Dear ImGui: our own feed takes it directly; imgui_impl_sdl2 (the default) takes the SDL record the sdl2
-// backend keeps in Event::native (valid only inside the poll loop pass that returned the event).
+// One platform event for the UI: our own feed takes it.
 static void FeedImGuiEvent(okay::imguifeed::Feed& feed, const okay::platform::Event& e) {
-    if (g_imguiOwnFeed) { feed.ProcessEvent(e, ImGui::GetIO()); return; }
-    if (e.native) ImGui_ImplSDL2_ProcessEvent((const SDL_Event*)e.native);
+    feed.ProcessEvent(e, ImGui::GetIO());
 }
 static okay::platform::Window* g_chatHostOwner = nullptr;   // owns g_chatHost.win
 // Keep a window reachable: when too little of it (or its title bar) is on any
 // display (a monitor was unplugged, a minimized position got saved...), put it
 // back in the middle of the first display, shrunk to fit.
-static void KeepWindowOnScreen(SDL_Window* w) {
+static void KeepWindowOnScreen(okay::platform::Window* w) {
     if (!w) return;
     if (lw::IsMinimized(w)) lw::Restore(w);
     int x = 0, y = 0, ww = 0, wh = 0;
@@ -10798,7 +10852,7 @@ static void KeepWindowOnScreen(SDL_Window* w) {
     okay::platform::Backend* pb = okay::platform::Default();
     const int nDisp = pb ? pb->DisplayCount() : 0;
     // Usable area (without the task bar) of display d, from okay::platform.
-    auto usable = [&](int d, SDL_Rect& r) {
+    auto usable = [&](int d, okay::ui2d::Rect& r) {
         okay::platform::DisplayInfo di;
         if (!pb || !pb->DisplayAt(d, di)) return false;
         const bool has = di.uw > 0 && di.uh > 0;
@@ -10806,13 +10860,13 @@ static void KeepWindowOnScreen(SDL_Window* w) {
         return true;
     };
     for (int d = 0; d < nDisp; ++d) {
-        SDL_Rect b;
+        okay::ui2d::Rect b;
         if (!usable(d, b)) continue;
         const int ix = std::min(x + ww, b.x + b.w) - std::max(x, b.x);
         const int iy = std::min(y + wh, b.y + b.h) - std::max(y, b.y);
         if (ix >= 160 && iy >= 80 && y >= b.y - 8 && y < b.y + b.h - 40) return;   // title bar visible
     }
-    SDL_Rect b;
+    okay::ui2d::Rect b;
     if (!usable(0, b)) return;
     ww = std::min(ww, b.w - 40); wh = std::min(wh, b.h - 40);
     lw::SetSize(w, ww, wh);
@@ -10829,17 +10883,16 @@ static void ChatHostSaveGeometry() {
 static bool ChatHostCreate() {
     if (g_chatHost.win) return true;
     ImGuiContext* mainCtx = ImGui::GetCurrentContext();
-    const int x = g_chatWinX >= 0 ? g_chatWinX : (int)SDL_WINDOWPOS_CENTERED, y = g_chatWinY >= 0 ? g_chatWinY : (int)SDL_WINDOWPOS_CENTERED;
+    const int x = g_chatWinX >= 0 ? g_chatWinX : okay::platform::kCentered, y = g_chatWinY >= 0 ? g_chatWinY : okay::platform::kCentered;
     okay::platform::Backend* sb = okay::platform::Default();
     okay::platform::WindowDesc cd;
     cd.title = "OkaySpace Chat"; cd.x = x; cd.y = y; cd.width = g_chatWinW; cd.height = g_chatWinH;
     cd.resizable = true; cd.highDpi = true; cd.hidden = true;
-    cd.opengl = okay::pb::OwnWindowsWantGL(sb);   // own backend: a GL pixel format for the OpenGL painter (sdl2: unchanged)
+    cd.opengl = okay::pb::OwnWindowsWantGL(sb);   // a GL pixel format for the OpenGL painter
     g_chatHostOwner = sb ? sb->MakeWindow(cd).release() : nullptr;
-    if (!g_chatHostOwner && sb && cd.opengl) { cd.opengl = false; g_chatHostOwner = sb->MakeWindow(cd).release(); }   // no GL here: the software painter   // owning; like before, the chat window lives until the process ends (never freed on purpose: it must not outlive SDL's shutdown in a static destructor)
-    g_chatHost.win = g_chatHostOwner ? (SDL_Window*)g_chatHostOwner->NativeHandle() : nullptr;
+    if (!g_chatHostOwner && sb && cd.opengl) { cd.opengl = false; g_chatHostOwner = sb->MakeWindow(cd).release(); }   // no GL here: the software painter. Owning; the chat window lives until the process ends (never freed on purpose: it must not outlive the backend's shutdown in a static destructor)
+    g_chatHost.win = g_chatHostOwner;
     if (!g_chatHost.win) return false;
-    okay::pb::RegisterWindow(*g_chatHostOwner);   // the lw:: helpers find the window by its native handle
     lw::SetMinSize(g_chatHost.win, 520, 380);
     okay::SetAppIcon(*g_chatHostOwner);
     // No VSync here: the launcher's present already paces the loop.
@@ -10855,15 +10908,15 @@ static bool ChatHostCreate() {
         fc.OversampleH = 2; fc.OversampleV = 2; fc.PixelSnapH = true;
         if (!okf::AddToAtlas(ImGui::GetIO().Fonts, okf::RobotoMediumTtf(), 17.0f, fc))
             ImGui::GetIO().Fonts->AddFontDefault();
-        MergeEmojiFallback(17.0f);
         g_chatHost.mono = okf::AddToAtlas(ImGui::GetIO().Fonts, okf::JetBrainsMonoTtf(), 16.0f, fc);
     }
-    if (g_imguiOwnFeed) {
+    {
         okay::platform::Window* feedWin = g_chatHostOwner;
-        if (g_chatHostOwner->Kind() == okay::platform::BackendKind::Sdl2) { g_imguiChatWrap = okay::platform::WrapSdl2Window(g_chatHost.win); feedWin = g_imguiChatWrap.get(); }
         g_imguiChatFeed.Init(ImGui::GetIO(), feedWin->Id(), okay::imguifeed::FeedHost::FromPlatform(okay::platform::Default(), feedWin));
-    } else ImGui_ImplSDL2_InitForSDLRenderer(g_chatHost.win, g_chatHost.ren);
-    if (g_imguiOwnRender) okay::imguirender::Init(ImGui::GetIO()); else ImGui_ImplSDLRenderer2_Init(g_chatHost.ren);
+    }
+    okay::imguirender::Init(ImGui::GetIO());
+    OkayUI::Style().textScale = 17.0f / 8.0f;   // the launcher's text: Roboto Medium 17 px
+    OkayUI::UseImGuiCoordinates(true);           // the launcher's code places things by Dear ImGui's coordinate rules
     ImGui::SetCurrentContext(mainCtx);
     return true;
 }
@@ -10918,7 +10971,7 @@ static int NotifyGotoTab(const okl::notify::Target& t) {
     }
 }
 static bool NotifyAppFocused() {
-    SDL_Window* w = g_launcherWindow;
+    okay::platform::Window* w = g_launcherWindow;
     if (!w || (g_tray && g_tray->Hidden())) return false;
     if (okay::platform::IsBackgroundWindow(lw::IsVisible(w), lw::IsMinimized(w))) return ChatHostFocused();
     return lw::HasInputFocus(w) || ChatHostFocused();
@@ -11078,17 +11131,8 @@ static bool ChatHostEvent(const okay::platform::Event& e) {
         case EvT::KeyDown: case EvT::KeyUp: case EvT::TextInput: case EvT::TextEditing:
         case EvT::MouseMove: case EvT::MouseButtonDown: case EvT::MouseButtonUp: case EvT::MouseWheel: case EvT::DropFile:
             wid = e.windowId; break;
-        case EvT::Other: {   // what the seam has no type for: other window events (pointer enter / leave, moved ...), IME composition, drop begin / complete
-            const SDL_Event* n = (const SDL_Event*)e.native;
-            if (!n) return false;
-            switch (n->type) {
-                case SDL_WINDOWEVENT: wid = n->window.windowID; break;
-                case SDL_TEXTEDITING: wid = n->edit.windowID; break;
-                case SDL_DROPBEGIN: case SDL_DROPCOMPLETE: wid = n->drop.windowID; break;
-                default: return false;
-            }
-            break;
-        }
+        case EvT::WindowDpiChanged:
+            wid = e.windowId; break;
         default: return false;
     }
     if (wid != g_chatHost.id) return false;
@@ -11143,23 +11187,24 @@ static void ChatHostFrame(okay::account::AccountService& account) {
     ImGuiContext* mainCtx = ImGui::GetCurrentContext();
     const ImGuiStyle style = ImGui::GetStyle();            // follow the launcher's theme/accent/scale
     const float fontScale = ImGui::GetIO().FontGlobalScale;
-    SDL_Renderer* prevRen = g_renderer; ImFont* prevMono = g_fontMono;
+    okay::pb::Renderer* prevRen = g_renderer; ImFont* prevMono = g_fontMono;
     ImGui::SetCurrentContext(g_chatHost.ctx);
     ImGui::GetStyle() = style; ImGui::GetIO().FontGlobalScale = fontScale;
     g_renderer = g_chatHost.ren; g_rslot = 1; g_fontMono = g_chatHost.mono; g_chatInOwnWindow = true;
-    if (!g_imguiOwnRender) ImGui_ImplSDLRenderer2_NewFrame();
-    if (g_imguiOwnFeed) g_imguiChatFeed.NewFrame(ImGui::GetIO()); else ImGui_ImplSDL2_NewFrame();
+    g_imguiChatFeed.NewFrame(ImGui::GetIO());
     ImGui::NewFrame();
+    OkayUI::PushStyleVar(OkayUI::StyleVar_FramedWidgets, 1.0f);
+    OkayUI::PushStyleVar(OkayUI::StyleVar_TextRowHeight, -1.0f);
     DrawChatWindow(account);
     DrawChatLinkConfirm();   // a link clicked in this window asks here
     DrawIncomingCall();
     okay::filedialog::DrawBuiltin();   // a file picked from the chat (attach, emoji) opens here, in the chat's own window
     DrawToastOverlay();
+    OkayUI::PopStyleVar(2);
     ImGui::Render();
     okay::pb::SetDrawColor(g_chatHost.ren, 21, 23, 29, 255);
     okay::pb::Clear(g_chatHost.ren);
-    if (g_imguiOwnRender) okay::imguirender::Render(*okay::pb::For(g_chatHost.ren), ImGui::GetDrawData());
-    else ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), g_chatHost.ren);
+    okay::imguirender::Render(*okay::pb::For(g_chatHost.ren), ImGui::GetDrawData());
     okay::pb::Present(g_chatHost.ren);
     g_renderer = prevRen; g_rslot = 0; g_fontMono = prevMono; g_chatInOwnWindow = false;
     ImGui::SetCurrentContext(mainCtx);
@@ -11410,15 +11455,13 @@ static std::string OfficialCoverPath() {   // the installed cover, else the publ
     OffLocked([&] { c = g_off.coverPreview; });
     return c;
 }
-// Forget the card's cover texture (the image on disk changed or went away).
-static void OfficialDropCover(const std::string& path) {
-    for (auto& cache : g_coverCaches) {
-        auto it = cache.find(path);
-        if (it == cache.end()) continue;
-        if (it->second) okay::pb::DestroyTexture(g_renderer, it->second);
-        cache.erase(it);
-    }
+// Forget a picture in both slots' caches: the copy as loaded and every smaller copy (PictureCache.hpp), each texture freed with the
+// renderer that made it.
+static void DropPictureEverywhere(std::map<std::string, okay::ui2d::Tex> (&caches)[2], const std::string& key) {
+    DropPicture(caches, 2, key, [](int slot, okay::ui2d::Tex t) { okay::pb::DestroyTexture(SlotRenderer(slot), t); });
 }
+// Forget the card's cover texture (the image on disk changed or went away).
+static void OfficialDropCover(const std::string& path) { DropPictureEverywhere(g_coverCaches, path); }
 static std::string OfficialPlayKey() { return "game:" + (g_offInstalled.name.empty() ? std::string("Official") : g_offInstalled.name); }
 
 // The installed game is running: launched from here (tracked for playtime), or,
@@ -11555,15 +11598,9 @@ static void DrawOfficialCard() {
     // Cover (cropped to fill), or an accent tile with a play glyph.
     const ImVec2 ca(cp.x + pad, cp.y + (cardH - coverH) * 0.5f), cb(ca.x + coverW, ca.y + coverH);
     const std::string coverPath = OfficialCoverPath();
-    SDL_Texture* tex = coverPath.empty() ? nullptr : GameCover(coverPath);
+    okay::ui2d::Tex tex = coverPath.empty() ? nullptr : GameCover(coverPath);
     if (tex) {
-        int tw = 0, th = 0;
-        okay::pb::QueryTexture(g_renderer, tex, &tw, &th);
-        const float ta = th > 0 ? (float)tw / (float)th : 1.0f, ba = coverW / coverH;
-        ImVec2 uv0(0, 0), uv1(1, 1);
-        if (ta > ba) { uv0.x = (1.0f - ba / ta) * 0.5f; uv1.x = 1.0f - uv0.x; }
-        else         { uv0.y = (1.0f - ta / ba) * 0.5f; uv1.y = 1.0f - uv0.y; }
-        dl->AddImageRounded((ImTextureID)(intptr_t)tex, ca, cb, uv0, uv1, IM_COL32_WHITE, 8.0f);
+        DrawCoverFill(dl, tex, ca, cb, 8.0f);
     } else {
         dl->AddRectFilled(ca, cb, ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.22f)), 8.0f);
         const ImVec2 cc((ca.x + cb.x) * 0.5f, (ca.y + cb.y) * 0.5f);
@@ -12028,7 +12065,7 @@ void DrawOfficialAdmin(okay::account::AccountService& account) {
     // ======================= Publish =======================
     card("##oa_pub");
     smallCaps("PUBLISH A NEW VERSION");
-    ImGui::TextDisabled("Pick the folder File > Build Game made (the game's .exe, SDL2.dll and Data/).");
+    ImGui::TextDisabled("Pick the folder File > Build Game made (the game's .exe and Data/).");
     ImGui::Dummy(ImVec2(0, 2));
     const bool publishing = s.job == Oa_Publish;
     ImGui::BeginDisabled(publishing);
@@ -12053,15 +12090,9 @@ void DrawOfficialAdmin(okay::account::AccountService& account) {
         const float coverW = 192.0f, coverH = 108.0f;
         const ImVec2 cp = ImGui::GetCursorScreenPos();
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        SDL_Texture* tex = pf.image.empty() ? nullptr : GameCover((fs::u8path(scannedDir) / fs::u8path(pf.image)).string());
+        okay::ui2d::Tex tex = pf.image.empty() ? nullptr : GameCover((fs::u8path(scannedDir) / fs::u8path(pf.image)).string());
         if (tex) {
-            int tw = 0, th = 0;
-            okay::pb::QueryTexture(g_renderer, tex, &tw, &th);
-            const float ta = th > 0 ? (float)tw / (float)th : 1.0f, ba = coverW / coverH;
-            ImVec2 uv0(0, 0), uv1(1, 1);
-            if (ta > ba) { uv0.x = (1.0f - ba / ta) * 0.5f; uv1.x = 1.0f - uv0.x; }
-            else         { uv0.y = (1.0f - ta / ba) * 0.5f; uv1.y = 1.0f - uv0.y; }
-            dl->AddImageRounded((ImTextureID)(intptr_t)tex, cp, ImVec2(cp.x + coverW, cp.y + coverH), uv0, uv1, IM_COL32_WHITE, 8.0f);
+            DrawCoverFill(dl, tex, cp, ImVec2(cp.x + coverW, cp.y + coverH), 8.0f);
         } else {
             dl->AddRectFilled(cp, ImVec2(cp.x + coverW, cp.y + coverH), ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.22f)), 8.0f);
             const char* t = "No cover.png";
@@ -12363,11 +12394,12 @@ static const okaylcli::Host& CommandLineHost() {
     static std::uint32_t builtAt = 0;
     const std::uint32_t now = okay::platform::TicksMs32();
     if (!h.toast) h.toast = [](const std::string& m, int kind) { Toast(m, kind); };
-    if (builtAt == 0 || now - builtAt > 2000) {
+    if (builtAt == 0 || now - builtAt > 2000 || okay::thr::AtomicGet(&g_programsInstalled)) {   // (and at once after an update put programs in place)
         builtAt = now;
+        okay::thr::AtomicSet(&g_programsInstalled, 0);
         h.okayExe = FindExe({"okay.exe", "okay"});
         h.toolsDir = h.okayExe.empty() ? std::string() : fs::path(h.okayExe).parent_path().string();
-        h.programs = okaylcli::FindPrograms({g_exeDir, (fs::path(g_exeDir) / "Tools").string()});   // browser, Script Editor, Visual Script
+        h.programs = okaylcli::FindPrograms(okaylcli::ProgramDirs(g_exeDir));   // browser, Script Editor, Visual Script
         h.projects.clear();
         const fs::path dir = g_projectsDir.empty() ? fs::path(g_exeDir) / "Projects" : fs::path(g_projectsDir);
         for (const auto& lp : okayproj::ScanProjects(dir, g_hiddenProjects, g_extraProjects))
@@ -12542,7 +12574,7 @@ static void DrawCommunityShowcase(okay::account::AccountService& account, int vi
     {
         static int pick = 0;
         std::vector<std::string> names;
-        for (const auto& sp : scenes) if (IsBuiltGame(sp) || sp.extension() == ".okayscene") names.push_back(sp.stem().string());
+        for (const auto& sp : scenes) if (sp.extension() == ".okayscene") names.push_back(sp.stem().string());
         const ImVec2 bp = ImGui::GetCursorScreenPos();
         const float shareW = FitButtonW("Share", UiPx(100.0f)), btnH = ImGui::GetFrameHeight() + UiPx(8.0f);
         const char* kTitle = "Showcase your game or level";
@@ -12725,22 +12757,22 @@ static void DrawCommunityShowcase(okay::account::AccountService& account, int vi
     }
 }
 
-#ifdef OKAY_HAVE_OKAYUI
-// An OkayUI page (What's New, Tips) in the rectangle `ra` at the cursor of the page area, hosted in Dear ImGui's draw order
-// (okayuihost::HostPanelArea): its shapes go into the page's draw list, so ImGui's popups, tooltips and windows in front (the chat
-// window, an incoming call, a toast) are drawn over it, and the page never swaps to its Dear ImGui copy while they show. It used to:
-// hovering the sidebar's profile row showed a tooltip over a corner of the page, and the whole What's New switched to the other
-// version until the mouse moved away (owner's recording, 2026-11-26). Which surface draws a page: launcher/PageLayout.hpp OkayUIDrawsPage.
-// The Browser page is hosted the same way; its page images are textures the launcher made (TextureFromRgba), which both of its
-// ImGui renderers take as an ImTextureID, as its own ImGui::Image calls do (okayuihost::ImGuiEmbed::SetHostTextures).
+// On OkayUI the whole launcher is one OkayUI frame: an OkayUI page is drawn in place, in the rectangle `ra` at the cursor.
 template <class Draw>
 static void HostOkayPage(const char* itemId, ImVec2 ra, Draw draw) {
-    static OkayUI::CapturedGeometry s_cap;
-    okayuihost::ImGuiEmbed& embed = okayuihost::SharedImGuiEmbed();
-    embed.SetHostTextures([](const void* t) { return (ImTextureID)(intptr_t)t; });
-    okayuihost::HostPanelArea(itemId, ra, g_okayRegion, embed, s_cap, draw);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::PushID(itemId);
+    // these pages are OkayUI's own code: its own layout rules while they draw (the rest of the launcher uses Dear ImGui's, see the frame start)
+    OkayUI::PushStyleVar(OkayUI::StyleVar_FramedWidgets, 0.0f);
+    OkayUI::PushStyleVar(OkayUI::StyleVar_TextRowHeight, 0.0f);
+    OkayUI::UseImGuiCoordinates(false);
+    draw(p, ra);
+    OkayUI::UseImGuiCoordinates(true);
+    OkayUI::PopStyleVar(2);
+    ImGui::PopID();
+    ImGui::SetCursorScreenPos(p);
+    ImGui::Dummy(ra);
 }
-#endif
 
 // ---- The Notifications page (sidebar > Notifications; it replaced the flyout over the current page, owner 2026-11-25) ----------
 // Header actions (Mark all read, Clear), filter chips, pending friend requests with Accept / Decline, then the feed grouped
@@ -13224,7 +13256,7 @@ static void DrawWelcomeScreen(okay::account::AccountService& account, okay::sign
             ImGui::PopStyleColor();
             ImGui::PopItemFlag();
             ImGui::SetCursorScreenPos(after);
-            if (active && (SDL_GetModState() & KMOD_CAPS)) {   // caps lock warning
+            if (active && okay::platform::Default() && (okay::platform::Default()->ModState() & okay::platform::ModCaps)) {   // caps lock warning
                 ImGui::PushStyleColor(ImGuiCol_Text, okaytheme::Current().warning);
                 ImGui::TextUnformatted("Caps Lock is on.");
                 ImGui::PopStyleColor();
@@ -13364,11 +13396,11 @@ static void DrawWelcomeScreen(okay::account::AccountService& account, okay::sign
 
 int main(int argc, char** argv) {
     if (int code = okay::restart::DispatchHelper(argc, argv); code >= 0) return code;
+    okay::StartupMark("[startup] launcher", "main() entered");   // OKAY_STARTUP_REPORT: the start-up milestones (okay/Core/Memory.hpp)
     if (int code = okay::selfupdate::SelfCheck(argc, argv, OKAY_ENGINE_VERSION); code >= 0) return code;   // `--okay-selfcheck <v>`: the updater asks the new file who it is
     okay::restart::RememberArguments(argc, argv);
     okay::ownswitches::Startup();   // Settings > Experimental: set the chosen own-code variables BEFORE anything reads them (the editor started from here inherits them)
     okay::ownstack::Startup();   // OKAY_OWN_STACK=1 sets the own-backend switches; logs which parts are ours (docs/status/own_stack_rollout.md)
-    // (SDL_SetMainReady is called by the sdl2 backend's Init, the first SDL call; nothing here needs it.)
     {
         std::error_code ec;
         fs::path self = okay::restart::CurrentExecutable();
@@ -13381,18 +13413,17 @@ int main(int argc, char** argv) {
         okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", sig.line);
     }
 
-    // Windows 11 / high-DPI: declare per-monitor-DPI-aware BEFORE SDL video init so
-    // the launcher renders crisp at 125%/150% scaling instead of bitmap-stretched.
-    // The backend is the build's default (SDL2) unless OKAY_PLATFORM_BACKEND=own asks for our own one. On the own backend the launcher
-    // needs our own Dear ImGui input feed and renderer (the SDL ones cannot see an own window); those are then switched on below.
-    okay::platform::Backend* sdlSeam = okay::platform::Default();
-    if (!sdlSeam) return 1;
-    sdlSeam->SetPerMonitorDpiAware();
+    // Windows 11 / high-DPI: declare per-monitor-DPI-aware BEFORE the window system starts so
+    // the launcher renders crisp at 125%/150% scaling instead of bitmap-stretched. Our own okay::platform backend.
+    okay::platform::Backend* plat = okay::platform::Default();
+    okay::thr::ThreadFinishedHook() = &okay::platform::WakeMainLoop;   // a finished background job ends the idle wait at once
+    if (!plat) return 1;
+    plat->SetPerMonitorDpiAware();
     okay::filedialog::SetContextGetter([]() -> void* { return ImGui::GetCurrentContext(); });   // the built-in file browser shows in the window (context) that asked
     {
         okay::platform::InitFlags vf; vf.audio = false; vf.gamepad = false;   // video (+ timers, events); audio is started later on demand
-        if (!sdlSeam->Init(vf)) return 1;
-        sdlSeam->StartTextInput();   // SDL2 starts with text input on and Dear ImGui's SDL backend relies on it
+        if (!plat->Init(vf)) return 1;
+        plat->StartTextInput();   // text input on from the start (the UI feed relies on it)
     }
 
     // `--versions [<version>]` opens the Versions page (the editor's "Open launcher" button starts the launcher this way).
@@ -13407,7 +13438,7 @@ int main(int argc, char** argv) {
     // With --versions it also leaves a note for the running one to open that page.
     if (!AcquireSingleInstance()) {
         if (launchArgs.versions) okayversions::WriteHandoff(okayversions::HandoffFile(), launchArgs, (long long)std::time(nullptr));
-        sdlSeam->Shutdown();
+        plat->Shutdown();
         return 0;
     }
     // Only the instance that stays up removes the previous exe. A second launch
@@ -13429,7 +13460,7 @@ int main(int argc, char** argv) {
     ApplyStartupUpdateVerdict();   // was the last launcher update confirmed, not applied, or rolled back? Say so before anything else.
 
     LoadPrefs();                 // preferences (incl. last window size) from launcher.cfg
-    ResolveUiBackend();          // Dear ImGui unless the setting or OKAY_UI_BACKEND says OkayUI
+    LoadAppearance();            // the design and the person's options (appearance.json, shared with the editor)
     LoadNotifs();                // the notifications feed + what was read / cleared
     LoadNewsHistory();           // release notes seen before (What's New page)
     LoadScheduled();             // chat messages waiting to be sent later
@@ -13440,26 +13471,27 @@ int main(int argc, char** argv) {
     okay::platform::WindowDesc mainDesc;
     mainDesc.title = "OkaySpace Launcher  v" OKAY_ENGINE_VERSION; mainDesc.width = g_winW; mainDesc.height = g_winH;
     mainDesc.resizable = true; mainDesc.highDpi = true; mainDesc.hidden = true;
-    mainDesc.opengl = okay::pb::OwnWindowsWantGL(sdlSeam);   // own backend: a GL pixel format for the OpenGL painter (sdl2: unchanged)
-    std::unique_ptr<okay::platform::Window> mainWinOwner = sdlSeam->MakeWindow(mainDesc);   // owns the window
-    if (!mainWinOwner && mainDesc.opengl) { mainDesc.opengl = false; mainWinOwner = sdlSeam->MakeWindow(mainDesc); }   // no GL here: the software painter
+    mainDesc.opengl = okay::pb::OwnWindowsWantGL(plat);   // a GL pixel format for the OpenGL painter
+    std::unique_ptr<okay::platform::Window> mainWinOwner = plat->MakeWindow(mainDesc);   // owns the window
+    if (!mainWinOwner && mainDesc.opengl) { mainDesc.opengl = false; mainWinOwner = plat->MakeWindow(mainDesc); }   // no GL here: the software painter
     if (!mainWinOwner) return 1;
-    SDL_Window* window = (SDL_Window*)mainWinOwner->NativeHandle();
-    okay::pb::RegisterWindow(*mainWinOwner);   // the lw:: helpers find the window by its native handle
+    okay::platform::Window* window = mainWinOwner.get();
     okay::pb::SetOwnPainterFactory(okay::pb::MakeOwnPainter);   // own-backend windows: the OpenGL painter, else the software one (shared/OwnPainter.hpp)
     g_launcherWindow = window;   // games ask us to come forward (Invite friends)
     lw::SetMinSize(window, 720, 480);   // the fixed layout needs this much
     okay::SetAppIcon(*mainWinOwner);   // placeholder OkaySpace logo
 #if defined(_WIN32)
-    sdlSeam->SetNativeMessageHook(OkayMsgHook, nullptr);   // the second-launch broadcast also reaches the main window
+    plat->SetNativeMessageHook(OkayMsgHook, nullptr);   // the second-launch broadcast also reaches the main window
     g_trayShell = okaytray::MakeWin32Shell(lw::Win32Handle(window), TrayOnMessage);   // the icon's own window gets its clicks
     if (g_trayShell) okaytray::InstallCrashCleanup();   // no ghost icon after a crash
 #endif
     g_tray.reset(new okaytray::TrayController(g_trayShell.get(), g_trayShell != nullptr));
     TrayApplySettings();   // Settings > Behavior: the icon is there while either tray option is on
-    SDL_Renderer* renderer = okay::pb::CreateRenderer(*mainWinOwner, true);   // accelerated with vsync, else any; its painter owns it
+    okay::pb::Renderer* renderer = okay::pb::CreateRenderer(*mainWinOwner, true);   // accelerated with vsync, else any; its painter owns it
     if (!renderer) return 1;
-    g_renderer = renderer;   // lets GameCover() upload cover-art textures
+    g_renderer = renderer; g_mainRenderer = renderer;   // lets GameCover() upload cover-art textures
+    okay::StartupMark("[startup] launcher", "window and painter made");
+    if (okay::MemoryReportWanted()) AddLauncherMemoryCounters();
     // Paint a loading frame into the back buffer, reveal the window, then present
     // again so the reveal lands on the splash (not a black frame), whatever the
     // platform's show-vs-present ordering.
@@ -13474,11 +13506,9 @@ int main(int argc, char** argv) {
     // Build the splash style from the user's loading-screen preferences.
     auto splashStyle = [&]() {
         okay::SplashStyle st;
-        int ai = g_accentIndex;
-        int an = (int)(sizeof(kAccentPresets) / sizeof(kAccentPresets[0]));
-        if (ai < 0 || ai >= an) ai = 0;
+        const ImVec4 acc = okaytheme::DesignAccent(OkayUI::design::CurrentTokens());   // the design's (or the person's) accent
         if (g_splashAccentOverride) { st.ar = g_splashAccent[0]; st.ag = g_splashAccent[1]; st.ab = g_splashAccent[2]; }
-        else { st.ar = kAccentPresets[ai].col.x; st.ag = kAccentPresets[ai].col.y; st.ab = kAccentPresets[ai].col.z; }
+        else { st.ar = acc.x; st.ag = acc.y; st.ab = acc.z; }
         auto C = [](const float* c) -> okay::ui2d::RGBA {
             auto u = [](float v){ return (std::uint8_t)((v < 0 ? 0 : v > 1 ? 1 : v) * 255.0f + 0.5f); };
             return okay::ui2d::RGBA{u(c[0]), u(c[1]), u(c[2]), 255}; };
@@ -13494,6 +13524,7 @@ int main(int argc, char** argv) {
     lw::Show(window);        // reveal with the splash already composited
     lw::Raise(window);
     firstSplash();                 // present once more so the shown frame is the splash
+    okay::StartupMark("[startup] launcher", "first frame drawn (loading screen)");   // OKAY_STARTUP_REPORT
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -13506,31 +13537,24 @@ int main(int argc, char** argv) {
         fc.OversampleH = 2; fc.OversampleV = 2; fc.PixelSnapH = true;
         if (!okf::AddToAtlas(ImGui::GetIO().Fonts, okf::RobotoMediumTtf(), 17.0f, fc))
             ImGui::GetIO().Fonts->AddFontDefault();
-        MergeEmojiFallback(17.0f);
         // JetBrains Mono (same as the editor's script editor) for `code` in chat.
         g_fontMono = okf::AddToAtlas(ImGui::GetIO().Fonts, okf::JetBrainsMonoTtf(), 16.0f, fc);
     }
+    okay::StartupMark("[startup] launcher", "fonts loaded");
     ApplyAccent(g_accentIndex);  // applies the saved accent/theme (calls DarkTheme)
-    // Which Dear ImGui input path runs: our own okay::platform feed (the default on every backend, rule 17) or imgui_impl_sdl2
-    // (OKAY_PLATFORM_EVENTS=sdl2, the way back while SDL2 is linked; only on the sdl2 backend). The own feed has no gamepad
-    // navigation; keys, text, mouse, wheel, focus, clipboard and the cursor shape work.
-    const bool ownBackend = sdlSeam->Kind() == okay::platform::BackendKind::Own;
-    g_imguiOwnFeed = ownBackend || okay::imguifeed::OwnRequested(std::getenv("OKAY_PLATFORM_EVENTS"), true);
-    std::fprintf(stderr, "platform backend: %s\n", sdlSeam->Name());
-    std::fprintf(stderr, "%s\n", okay::imguifeed::ActiveLine(g_imguiOwnFeed));
-    sdlSeam->ReportUnmappedEvents(!g_imguiOwnFeed);   // imgui_impl_sdl2 wants every SDL event (pointer enter / leave, display changes ...)
-    if (g_imguiOwnFeed) {
-        okay::platform::Window* feedWin = mainWinOwner.get();   // an own-backend window is used as it is; an SDL window through a non-owning wrapper
-        if (!ownBackend) { g_imguiMainWrap = okay::platform::WrapSdl2Window(window); feedWin = g_imguiMainWrap.get(); }
-        g_imguiFeed.Init(ImGui::GetIO(), feedWin->Id(), okay::imguifeed::FeedHost::FromPlatform(okay::platform::Default(), feedWin));
-    } else ImGui_ImplSDL2_InitForSDLRenderer(window, renderer);
-    g_imguiOwnRender = ownBackend || okay::imguirender::OwnRequested(std::getenv("OKAY_IMGUI_RENDER"), true);   // own by default; =sdl2 goes back
-    std::fprintf(stderr, "%s\n", okay::imguirender::ActiveLine(g_imguiOwnRender));
-    if (g_imguiOwnRender) okay::imguirender::Init(ImGui::GetIO()); else ImGui_ImplSDLRenderer2_Init(renderer);
+    // The UI's input is our own okay::platform feed on every backend (no gamepad navigation; keys, text, mouse, wheel, focus,
+    // clipboard and the cursor shape work); the UI is OkayUI, drawn through the window's okay::platform::Painter.
+    std::fprintf(stderr, "platform backend: %s\n", plat->Name());
+    g_imguiFeed.Init(ImGui::GetIO(), mainWinOwner->Id(), okay::imguifeed::FeedHost::FromPlatform(okay::platform::Default(), mainWinOwner.get()));
+    std::fprintf(stderr, "%s\n", okay::imguirender::ActiveLine());
+    okay::imguirender::Init(ImGui::GetIO());
+    OkayUI::Style().textScale = 17.0f / 8.0f;   // the launcher's text: Roboto Medium 17 px
+    OkayUI::UseImGuiCoordinates(true);           // the launcher's code places things by Dear ImGui's coordinate rules
 
     std::string editor = FindExe(EDITOR_EXE_NAMES);
     std::string player = FindExe({"OkaySpacePlayer.exe", "okay-player.exe", "okay-player"});
     std::vector<fs::path> scenes = FindScenes();
+    okay::StartupMark("[startup] launcher", "games found");
     bool rescannedAfterUpdate = false;
 
     // `tmpl` is the editor's New Project template title (passed via --template).
@@ -13659,7 +13683,7 @@ int main(int argc, char** argv) {
     bool running = true;
 #ifdef OKAY_ENABLE_TEST_HOOKS
     okay::testhooks::Runner testHooks;
-    testHooks.Start(sdlSeam, mainWinOwner->Id());
+    testHooks.Start(plat, mainWinOwner->Id());
     int testExitCode = 0;
 #endif
     bool closeConfirm = false;    // the [X] raises an Exit / Minimize confirm dialog
@@ -13694,9 +13718,11 @@ int main(int argc, char** argv) {
         }
         if (fx.quit) quitLauncher();
     };
+    std::uint64_t lastEventCounter = okay::platform::PerfCounter();   // when the last event of any kind arrived
+    okay::SettledPicture settledPicture;                               // has the launcher's picture stopped changing?
+    okay::StartupMark("[startup] launcher", "main loop starts");
     while (running) {
         okay::thr::AtomicSet(&g_programsRunning, AnyProgramRunning() ? 1 : 0);   // every frame, minimized or not (the update worker reads it before swapping files)
-        bool okayFrame = false;   // this frame has an OkayUI frame open (the OkayUI backend is on): closed after ImGui's draw data
         std::uint64_t frameStart = okay::platform::PerfCounter();   // for the frame-rate cap below
         // Current account service for this frame. Held by reference so existing
         // code reads naturally; the Settings tab may rebuild accountPtr (which
@@ -13718,13 +13744,11 @@ int main(int argc, char** argv) {
         if (testHooks.QuitNow()) { testExitCode = testHooks.ExitCode(); running = false; }
 #endif
         okay::platform::Event e;
-        while (sdlSeam->PollEvent(e)) {
+        while (plat->PollEvent(e)) {
             using EvT = okay::platform::EventType;
+            lastEventCounter = okay::platform::PerfCounter();   // (the idle frame rate below: any event is input)
             if (ChatHostEvent(e)) continue;   // belonged to the chat's own window
             FeedImGuiEvent(g_imguiFeed, e);
-#ifdef OKAY_HAVE_OKAYUI
-            g_okayInput.Feed(e, sdlSeam->CharForKey(e.key));   // typed text, key edges and the wheel for hosted OkayUI screens (a no-op for the Dear ImGui backend)
-#endif
             // Clicking the window's [X] (or Alt+F4) asks whether to exit or just
             // minimize, rather than quitting outright. (With the chat window
             // around, SDL reports the launcher's [X] as a window close, not a quit.)
@@ -13743,7 +13767,7 @@ int main(int argc, char** argv) {
                 bool toChat = false;
                 if (g_chatWinOpen && g_chatDropOk && (!g_chatDropUid.empty() || g_chatDropGroup > 0)) {
                     int gx = 0, gy = 0, wx = 0, wy = 0;
-                    sdlSeam->GlobalMouseState(&gx, &gy, nullptr);
+                    plat->GlobalMouseState(&gx, &gy, nullptr);
                     lw::GetPos(window, &wx, &wy);
                     float mx = (float)(gx - wx), my = (float)(gy - wy);
                     toChat = mx >= g_chatDropMin.x && mx <= g_chatDropMax.x && my >= g_chatDropMin.y && my <= g_chatDropMax.y;
@@ -13770,10 +13794,12 @@ int main(int argc, char** argv) {
                     Toast("Opening web game in your browser", 1);
                     tab = 1;
                 } else if (ext == ".okayscene" && !isDir && !player.empty()) {
-                    Launch(player, dropped);
-                    RecordPlayed(dropped); SavePrefs();
-                    Toast("Playing dropped game");
-                    tab = 1;
+                    // Only an exported game's scene plays; a project's scene is refused with the way to export it.
+                    if (Launch(player, dropped)) {
+                        RecordPlayed(dropped); SavePrefs();
+                        Toast("Playing dropped game");
+                        tab = 1;
+                    }
                 } else if (isDir || ext == ".okay" || ext == ".okayvs" || ext == ".obj" ||
                            ext == ".png" || ext == ".jpg" || ext == ".okayscene") {
                     std::string out = InstallToCommunity(dropped);
@@ -13782,8 +13808,10 @@ int main(int argc, char** argv) {
                         // If the installed folder is a web game, jump to Play so it's visible.
                         std::error_code wec;
                         bool web = fs::exists(fs::path(out) / "index.html", wec) || fs::exists(fs::path(out) / "index.htm", wec);
-                        Toast(web ? "Added a web game \xE2\x80\x94 see Play" : "Added to your community library", 1);
-                        tab = web ? 1 : 2;
+                        ForgetExportInfo();
+                        const bool game = okaylib::IsExportedGame(fs::u8path(out));   // an exported game joins Play; anything else the Community library
+                        Toast(web ? "Added a web game \xE2\x80\x94 see Play" : game ? "Added the game to your library \xE2\x80\x94 see Play" : "Added to your community library", 1);
+                        tab = web || game ? 1 : 2;
                     }
                     else Toast("Couldn't install that item", 2);
                 } else {
@@ -14068,14 +14096,14 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        if (!g_imguiOwnRender) ImGui_ImplSDLRenderer2_NewFrame();
-        if (g_imguiOwnFeed) g_imguiFeed.NewFrame(ImGui::GetIO()); else ImGui_ImplSDL2_NewFrame();
+        const std::uint64_t tUi = okay::platform::PerfCounter();   // (OKAY_PERF_DUMP: where the frame goes)
+        okay::StartupMark("[startup] launcher", "first page starts");
+        g_imguiFeed.NewFrame(ImGui::GetIO());
+        if (OkayUI::design::Poll(ImGui::GetTime()) || s_designRevision != OkayUI::design::Revision()) DarkTheme();   // another program, or Settings, changed the design
         ImGui::NewFrame();
-        okayFrame = false;
-#ifdef OKAY_HAVE_OKAYUI
-        if (g_uiBackend == okayuibackend::Backend::OkayUI) { OkayUIFrameBegin(); okayFrame = true; }
-#endif
-        SetBrowserHostAvailable(okayFrame);   // the Browser page draws with OkayUI: without a frame, links open in the system browser
+        OkayUI::PushStyleVar(OkayUI::StyleVar_FramedWidgets, 1.0f);   // Dear ImGui's layout rules for children, fields and combos (popped before Render)
+        OkayUI::PushStyleVar(OkayUI::StyleVar_TextRowHeight, -1.0f);  // and its text rows: a line of text is the text's own height
+        SetBrowserHostAvailable(true);   // the whole launcher is an OkayUI frame: the Browser page draws straight into it
         PumpBrowser();                        // its pages, downloads and games move along whichever page is shown
         if (TakeShowRequest()) { tab = kBrowserTab; ClosePublicProfile(); }   // a chat link opened in a new tab of the Browser page
 
@@ -14091,6 +14119,12 @@ int main(int argc, char** argv) {
                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
                 ImGui::TextUnformatted("Do you want to exit OkaySpace, or just minimize it?");
                 ImGui::Dummy(ImVec2(0, 10));
+                {   // the buttons at the bottom right of the box (it is as wide as the line above or the buttons)
+                    const float bw = okl::FitButtonW("Exit", okl::UiPx(120.0f)) + okl::FitButtonW("Minimize", okl::UiPx(120.0f)) +
+                                     okl::FitButtonW("Cancel", okl::UiPx(120.0f)) + ImGui::GetStyle().ItemSpacing.x * 2.0f;
+                    const float room = ImGui::GetContentRegionAvail().x - bw;
+                    if (room > 0.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + room);
+                }
                 if (ImGui::Button("Exit", ImVec2(okl::FitButtonW("Exit", okl::UiPx(120.0f)), 0))) {
                     if (EditorRunning()) g_afterEditor = 1;   // the editor closes (saved) first
                     else running = false;
@@ -14676,6 +14710,13 @@ int main(int argc, char** argv) {
         if (navRow("##navbrowser", "Browser", kIcoGlobe, tab == kBrowserTab && !g_pfOpen, 0, 0)) { tab = kBrowserTab; ClosePublicProfile(); }
         if (navRow("##navver", "Versions", kIcoRefresh, tab == 15 && !g_pfOpen, okayversionsui::InstallRunning() ? 1 : 0, navAccent)) { tab = 15; ClosePublicProfile(); }
         if (navRow("##navcli", "Command line", kIcoTerminal, tab == 17 && !g_pfOpen, 0, 0)) { tab = 17; ClosePublicProfile(); }
+        // The Script Editor and Visual Script are programs of their own: these rows start them (shown only when installed).
+        for (const okaylcli::FoundProgram& p : CommandLineHost().programs) {
+            const int ico = p.label == "Script Editor" ? kIcoCode : p.label == "Visual Script" ? kIcoNodes : -1;
+            if (ico < 0) continue;   // the Browser has its own page above
+            if (navRow(("##navprog" + p.label).c_str(), p.label.c_str(), ico, false, 0, 0)) okaylcli::OpenProgram(CommandLineHost(), p);
+            if (!g_navCollapsed && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", p.tip.c_str());
+        }
         navSection("SOCIAL");
         tabRow(6, g_friendRequests, navRed);              // pending friend requests
         if (navSignedIn && navRow("##navchat", "Chat", kIcoChat, g_chatWinOpen, ChatUnreadTotal(), navRed)) {
@@ -14832,7 +14873,7 @@ int main(int argc, char** argv) {
                 dl->AddCircleFilled(ac, A * 0.5f, okaytheme::Ink(22), 28);
                 DrawNavIcon(dl, 3, ImVec2(ac.x, ac.y + 1.0f), navIcon);
             } else {
-                SDL_Texture* at = AvatarTexture(g_myAvatarSlot ? *g_myAvatarSlot : std::string());
+                okay::ui2d::Tex at = AvatarTexture(g_myAvatarSlot ? *g_myAvatarSlot : std::string());
                 if (at) dl->AddImageRounded((ImTextureID)(intptr_t)at, ImVec2(ac.x - A * 0.5f, ac.y - A * 0.5f),
                                             ImVec2(ac.x + A * 0.5f, ac.y + A * 0.5f), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, A * 0.5f);
                 else {
@@ -14892,7 +14933,8 @@ int main(int argc, char** argv) {
         const ImVec4 kTitle = okaytheme::kText;
         // Page header: a large title with a short accent underline bar (tab-style),
         // an optional subtitle, and a faint full-width divider below it.
-        auto sectionHeader = [&](const char* title, const char* subtitle) {
+        // `count`: a small pill after the title ("12 games"), nullptr for none.
+        auto sectionHeader = [&](const char* title, const char* subtitle, const char* count = nullptr) {
             ImGui::Dummy(ImVec2(0, 2));
             ImVec2 tp = ImGui::GetCursorScreenPos();
             ImGui::SetWindowFontScale(1.34f);
@@ -14904,15 +14946,53 @@ int main(int argc, char** argv) {
             float uy = tp.y + tsz.y + 5.0f;
             hdl->AddRectFilled(ImVec2(tp.x, uy), ImVec2(tp.x + tsz.x, uy + 2.5f),
                                ImGui::GetColorU32(kAccent), 1.5f);
+            if (count && *count) {
+                const ImVec2 cs = ImGui::CalcTextSize(count);
+                const float ph = cs.y + UiPx(6.0f), px = tp.x + tsz.x + UiPx(12.0f), py = tp.y + (tsz.y - ph) * 0.5f;
+                hdl->AddRectFilled(ImVec2(px, py), ImVec2(px + cs.x + UiPx(18.0f), py + ph), okaytheme::Ink(16), ph * 0.5f);
+                hdl->AddText(ImVec2(px + UiPx(9.0f), py + UiPx(3.0f)), ImGui::GetColorU32(ImGuiCol_TextDisabled), count);
+            }
             ImGui::Dummy(ImVec2(0, subtitle && *subtitle ? 11 : 13));
-            if (subtitle && *subtitle) {
+            if (subtitle && *subtitle) {   // wrapped at the page's edge (round 9: cut mid-word at 150% on Versions and Command line)
+                ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextDisabled("%s", subtitle);
+                ImGui::PopTextWrapPos();
                 ImGui::Dummy(ImVec2(0, 8));
             }
             ImGui::PushStyleColor(ImGuiCol_Separator, okaytheme::InkV(0.05f));
             ImGui::Separator();
             ImGui::PopStyleColor();
             ImGui::Dummy(ImVec2(0, 8));
+        };
+        // Confirm before deleting a community game's folder from disk (Community > Your creations, and Play's Remove).
+        auto removeFromLibraryPopup = [&](const std::function<void()>& onRemoved) {
+            if (!commRemovePath.empty() && !ImGui::IsPopupOpen("Remove from library?"))
+                ImGui::OpenPopup("Remove from library?");
+            ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
+                                    ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+            if (ImGui::BeginPopupModal("Remove from library?", nullptr,
+                                       ImGuiWindowFlags_AlwaysAutoResize)) {
+                ImGui::Text("Remove \"%s\"?", commRemoveName.c_str());
+                ImGui::TextDisabled("This deletes its folder from disk and can't be undone.");
+                ImGui::Dummy(ImVec2(0, 6));
+                ImGui::PushStyleColor(ImGuiCol_Button, okaytheme::DangerFill());
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, okaytheme::DangerFill());
+                bool doRemove = ImGui::Button("Remove", ImVec2(okl::FitButtonW("Remove", okl::UiPx(110.0f)), 0));
+                ImGui::PopStyleColor(2);
+                if (doRemove) {
+                    std::error_code rec; fs::remove_all(commRemovePath, rec);
+                    Toast(rec ? "Remove failed" : "Removed from library", rec ? 2 : 1);
+                    onRemoved();
+                    commRemovePath.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel", ImVec2(okl::FitButtonW("Cancel", okl::UiPx(110.0f)), 0))) {
+                    commRemovePath.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
         };
         // Login gate for online-only tabs: returns true when signed in, else
         // renders a centered "sign in" card and returns false.
@@ -14954,15 +15034,11 @@ int main(int argc, char** argv) {
                 if (!po.marketSearch.empty()) std::snprintf(marketFilter, sizeof(marketFilter), "%s", po.marketSearch.c_str());
             }
         } else if (tab == kBrowserTab) {                  // ---- Browser: the browser program's browser, drawn by OkayUI ----
-            const BrowserPageMode mode = PageMode(BrowserSwitchOn(), okayFrame);
+            const BrowserPageMode mode = PageMode(BrowserSwitchOn(), true);
             if (mode == BrowserPageMode::Browser) {   // hosted in Dear ImGui's draw order, like What's New: ImGui's tooltips and popups lie over it
                 ImVec2 ra = ImGui::GetContentRegionAvail();
                 ra.x = std::max(ra.x, 8.0f); ra.y = std::max(ra.y - PageFooterH(), 8.0f);
-#ifdef OKAY_HAVE_OKAYUI
                 HostOkayPage("##okayui_browser", ra, [&](ImVec2 p, ImVec2 a) { DrawBrowserPage(p.x, p.y, a.x, a.y); });
-#else
-                ImGui::Dummy(ra);
-#endif
             } else if (mode == BrowserPageMode::SwitchedOff) {
                 sectionHeader("Browser", nullptr);
                 EmptyState(kIcoGlobe, "The browser is switched off", "Turn on Settings > Experimental > Browser and restart the launcher to browse the web here. Links open in your system browser meanwhile.", UiPx(40.0f));
@@ -14984,6 +15060,11 @@ int main(int argc, char** argv) {
             // ---- Projects: every <Location>/<Name>/Assets folder, plus ones opened from elsewhere ----
             struct CrProj { std::string name, scene, root; long long mtime = 0; bool extra = false; bool ready = false; bool missing = false; std::string ver; };   // ver: engine_version in project.okayproj ("" = none)
             static std::vector<CrProj> s_projects;
+            auto projectFolder = [](const CrProj& pr) {   // the folder that holds Assets (the command line and the tools start there)
+                fs::path root = fs::path(pr.scene).parent_path();
+                if (root.filename() == "Assets") root = root.parent_path();
+                return root;
+            };
             static std::string s_projScanned = "\x01";   // never equals a real path -> first scan
             auto sceneIn = [](const fs::path& root) -> std::string { return okayproj::SceneIn(root); };
             if (s_projScanned != std::string(npLoc) || g_projectsNeedRescan) {
@@ -15042,11 +15123,6 @@ int main(int argc, char** argv) {
                 if (it != s_projects.end() && it->ready && !editor.empty()) openProject(*it);
                 else Toast("That project can't be opened from here", 2);
             }
-            auto playProject = [&](const CrProj& pr) {
-                if (player.empty() || !pr.ready) return;
-                Launch(player, pr.scene); RecordPlayed(pr.scene); SavePrefs();
-                Toast("Playing " + pr.name);
-            };
             // Open a project folder from anywhere: find its scene, remember it, open it.
             auto openFolder = [&]() {
                 // The built-in browser answers on a later frame: the callback keeps values and statics only.
@@ -15159,6 +15235,48 @@ int main(int argc, char** argv) {
             ImGui::TextDisabled("New Project asks for a template and a name before anything is created.");
             ImGui::PopTextWrapPos();
 
+            // ---- Tools: the Script Editor, Visual Script and the browser, each a program of its own (owner, 2026-11-28) ----
+            {
+                ImGui::Dummy(ImVec2(0, 8));
+                const okaylcli::Host& ch = CommandLineHost();
+                {   // the label, centred on the buttons' height
+                    const ImVec2 at = ImGui::GetCursorScreenPos();
+                    const float bh = okl::UiPx(32.0f);
+                    ImGui::GetWindowDrawList()->AddText(ImVec2(at.x, at.y + (bh - ImGui::GetTextLineHeight()) * 0.5f),
+                                                        ImGui::GetColorU32(ImGuiCol_TextDisabled), "Tools");
+                    ImGui::Dummy(ImVec2(ImGui::CalcTextSize("Tools").x, bh));
+                }
+                for (const okaylcli::ToolProgram& tp : okaylcli::ToolPrograms()) {
+                    const bool have = std::any_of(ch.programs.begin(), ch.programs.end(), [&](const okaylcli::FoundProgram& f) { return f.label == tp.label; });
+                    ImGui::SameLine(0, 10);
+                    ImGui::PushID(tp.label.c_str());
+                    if (ImGui::Button(tp.label.c_str(), ImVec2(okl::FitButtonW(tp.label.c_str(), okl::UiPx(96.0f)), okl::UiPx(32.0f)))) {
+                        if (!have || tp.target == okaylcli::ToolTarget::Address) okaylcli::OpenTool(ch, tp.label, "");   // missing: the plain message
+                        else ImGui::OpenPopup("##toolpick");
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", have ? (tp.tip + (tp.target == okaylcli::ToolTarget::Folder ? " Pick a project, or none." : "")).c_str()
+                                                     : okaylcli::MissingProgramMessage(tp.label).c_str());
+                    if (ImGui::BeginPopup("##toolpick")) {
+                        if (ImGui::MenuItem("Without a project")) okaylcli::OpenTool(ch, tp.label, "");
+                        if (ImGui::MenuItem("Pick a project folder\xE2\x80\xA6")) {
+                            const std::string label = tp.label;   // the dialog answers on a later frame: values only
+                            okay::filedialog::FolderOne("Open a project folder in " + label, npLoc, [label](const std::string& picked) {
+                                if (!picked.empty()) okaylcli::OpenTool(CommandLineHost(), label, picked);
+                            });
+                        }
+                        int shown = 0;
+                        for (const CrProj& pr : s_projects) {
+                            if (pr.missing || shown >= 8) continue;
+                            if (shown++ == 0) { ImGui::Separator(); ImGui::TextDisabled("Recent projects"); }
+                            if (ImGui::MenuItem(pr.name.c_str())) okaylcli::OpenTool(ch, tp.label, projectFolder(pr).string());
+                        }
+                        ImGui::EndPopup();
+                    }
+                    ImGui::PopID();
+                }
+            }
+
             // ---- Your projects ----
             ImGui::Dummy(ImVec2(0, 22));
             static char projQ[64] = "";
@@ -15222,7 +15340,8 @@ int main(int argc, char** argv) {
                         if (nm.empty()) nm = "ClonedProject";
                         std::error_code cec; fs::create_directories(fs::path(npLoc), cec);
                         GitJob* j = new GitJob();
-                        j->cmds   = { GitC(npLoc) + "clone " + GitQ(url) + " " + GitQ(nm) };
+                        j->folder = npLoc;
+                        j->steps  = { {"clone", "--", url, nm} };
                         j->okMsg  = "Cloned " + nm + " with Git";
                         j->failMsg= "Clone failed — check the URL and your Git sign-in";
                         j->rescan = true;
@@ -15289,7 +15408,8 @@ int main(int argc, char** argv) {
                 int maxCols = availW >= 980.0f ? 3 : availW >= 620.0f ? 2 : 1;
                 int cols = (int)projList.size() < maxCols ? std::max(1, (int)projList.size()) : maxCols;
                 const float cardW = (availW - gap * (cols - 1)) / cols;
-                const bool stackBtns = cardW < 520.0f;
+                const float btnsW = 368.0f;   // Open, Remove, More and three round buttons (command line, Script Editor, Visual Script)
+                const bool stackBtns = cardW < btnsW + 232.0f;
                 const float cardH = stackBtns ? 148.0f : 112.0f;
                 int idx = 0;
                 for (const CrProj* prp : projList) {
@@ -15305,8 +15425,7 @@ int main(int argc, char** argv) {
                     const ImVec2 wp = ImGui::GetWindowPos();
                     ImGui::SetCursorPos(ImVec2(16, 18));
                     DrawGameIcon(pr.scene, pr.name, 64.0f);
-                    fs::path root = fs::path(pr.scene).parent_path();
-                    if (root.filename() == "Assets") root = root.parent_path();
+                    const fs::path root = projectFolder(pr);
                     std::string when;
                     if (s_openedAt.count(pr.scene)) when = "Opened just now";
                     else if (pr.missing) when = "Folder not found";
@@ -15320,7 +15439,7 @@ int main(int argc, char** argv) {
                     if (pr.ready) when += "  \xC2\xB7  " + (pr.ver.empty() ? std::string("version unknown") : badge.version);
                     if (pr.extra) when += "  \xC2\xB7  elsewhere";
                     const float tx = wp.x + 16 + 64 + 14;
-                    const float textRight = wp.x + cardW - 16 - (stackBtns ? 0.0f : 292.0f);
+                    const float textRight = wp.x + cardW - 16 - (stackBtns ? 0.0f : btnsW + 4.0f);
                     {
                         const float nameFs = ImGui::GetFontSize() * 1.08f;
                         float pillW = 0.0f;
@@ -15339,7 +15458,7 @@ int main(int argc, char** argv) {
                     dl->AddText(ImVec2(tx, wp.y + 40), crDim, FitText(root.string(), textRight - tx).c_str());
                     dl->AddText(ImVec2(tx, wp.y + 62), crDim, FitText(when, textRight - tx).c_str());
                     if (stackBtns) ImGui::SetCursorPos(ImVec2(16, cardH - 40));
-                    else ImGui::SetCursorPos(ImVec2(cardW - 16 - 288, (cardH - 34) * 0.5f));
+                    else ImGui::SetCursorPos(ImVec2(cardW - 16 - btnsW, (cardH - 34) * 0.5f));
                     ImGui::BeginDisabled(editor.empty() || !pr.ready);
                     if (PrimaryButton("Open", ImVec2(okl::FitButtonW("Open", okl::UiPx(78.0f)), okl::UiPx(34.0f)))) { s_openedAt[pr.scene] = okay::platform::TicksMs32(); openProject(pr); }
                     ImGui::EndDisabled();
@@ -15352,6 +15471,12 @@ int main(int argc, char** argv) {
                     if (RoundIconButton("##projcli", kIcoTerminal, 34.0f, okaytheme::Ink(16), okaytheme::Ink(32), crText,
                                         "Open command line: a terminal in this project's folder where okay works"))
                         okaylcli::OpenTerminalFor(CommandLineHost(), root.string(), pr.name);
+                    ImGui::SameLine(0, 6);   // the Script Editor and Visual Script on this project (programs of their own; a plain message when missing)
+                    if (RoundIconButton("##projscript", kIcoCode, 34.0f, okaytheme::Ink(16), okaytheme::Ink(32), crText, "Script Editor: this project's scripts, in a window of its own"))
+                        okaylcli::OpenTool(CommandLineHost(), "Script Editor", root.string());
+                    ImGui::SameLine(0, 6);
+                    if (RoundIconButton("##projvs", kIcoNodes, 34.0f, okaytheme::Ink(16), okaytheme::Ink(32), crText, "Visual Script: this project's graphs, in a window of its own"))
+                        okaylcli::OpenTool(CommandLineHost(), "Visual Script", root.string());
                     ImGui::EndDisabled();
                     if (ImGui::BeginPopupContextWindow("projctx", ImGuiPopupFlags_MouseButtonRight)) {
                         if (ImGui::MenuItem("Open in editor", nullptr, false, !editor.empty() && pr.ready)) { s_openedAt[pr.scene] = okay::platform::TicksMs32(); openProject(pr); }
@@ -15370,10 +15495,14 @@ int main(int argc, char** argv) {
                                 ImGui::EndMenu();
                             }
                         }
-                        if (ImGui::MenuItem("Play (no export)", nullptr, false, !player.empty() && pr.ready)) playProject(pr);
+                        // Projects are not played from the launcher (owner, 2026-11-28): Open it, then File > Build Game; the export shows on Play.
+                        ImGui::MenuItem("Play: export it first (Build)", nullptr, false, false);
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", okaylib::NotExportedMessage());
                         ImGui::Separator();
                         if (ImGui::MenuItem("Open command line", nullptr, false, !pr.missing)) okaylcli::OpenTerminalFor(CommandLineHost(), root.string(), pr.name);
                         if (ImGui::MenuItem("Command line in the launcher", nullptr, false, !pr.missing)) { okaylcli::SetProject(root.string(), pr.name); tab = 17; g_lastTab = 17; }
+                        if (ImGui::MenuItem("Open in Script Editor", nullptr, false, !pr.missing)) okaylcli::OpenTool(CommandLineHost(), "Script Editor", root.string());
+                        if (ImGui::MenuItem("Open in Visual Script", nullptr, false, !pr.missing)) okaylcli::OpenTool(CommandLineHost(), "Visual Script", root.string());
                         if (ImGui::MenuItem("Show in Explorer", nullptr, false, !pr.missing))
                             OpenExternal(fs::path(pr.scene).parent_path().parent_path().string());
                         if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(pr.scene.c_str());
@@ -15386,7 +15515,8 @@ int main(int argc, char** argv) {
                             if (hasGit) {
                                 if (ImGui::MenuItem("Git: Pull", nullptr, false, !g_gitBusy)) {
                                     GitJob* j = new GitJob();
-                                    j->cmds = { GitC(root) + "pull" };
+                                    j->folder = root;
+                                    j->steps = { {"pull"} };
                                     j->okMsg = "Pulled latest for " + pr.name;
                                     j->failMsg = "Pull failed for " + pr.name;
                                     j->rescan = true; StartGit(j);
@@ -15720,9 +15850,8 @@ int main(int argc, char** argv) {
                 ImGui::InputTextWithHint("##cmsg", "Commit message", gitCommitMsg, sizeof(gitCommitMsg));
                 if (ImGui::Button("Commit & Push", ImVec2(okl::FitButtonW("Commit & Push", okl::UiPx(150.0f)), 0)) && gitCommitMsg[0]) {
                     GitJob* j = new GitJob();
-                    j->cmds = { GitC(gitCommitRoot) + "add -A",
-                                GitC(gitCommitRoot) + "commit -m " + GitQ(gitCommitMsg),
-                                GitC(gitCommitRoot) + "push" };
+                    j->folder = gitCommitRoot;
+                    j->steps = { {"add", "-A"}, {"commit", "-m", gitCommitMsg}, {"push"} };
                     j->okMsg = "Pushed " + gitCommitName + " to its Git server";
                     j->failMsg = "Push failed — is a Git remote set up?";
                     StartGit(j);
@@ -15741,12 +15870,9 @@ int main(int argc, char** argv) {
                 ImGui::InputTextWithHint("##purl", "https://example.com/you/your-repo.git", gitPublishUrl, sizeof(gitPublishUrl));
                 if (ImGui::Button("Publish", ImVec2(okl::FitButtonW("Publish", okl::UiPx(130.0f)), 0)) && gitPublishUrl[0]) {
                     GitJob* j = new GitJob();
-                    j->cmds = { GitC(gitPublishRoot) + "init",
-                                GitC(gitPublishRoot) + "add -A",
-                                GitC(gitPublishRoot) + "commit -m " + GitQ("Initial commit"),
-                                GitC(gitPublishRoot) + "branch -M main",
-                                GitC(gitPublishRoot) + "remote add origin " + GitQ(gitPublishUrl),
-                                GitC(gitPublishRoot) + "push -u origin main" };
+                    j->folder = gitPublishRoot;
+                    j->steps = { {"init"}, {"add", "-A"}, {"commit", "-m", "Initial commit"}, {"branch", "-M", "main"},
+                                 {"remote", "add", "--", "origin", gitPublishUrl}, {"push", "-u", "origin", "main"} };
                     j->okMsg = "Published " + gitPublishName + " to its Git server";
                     j->failMsg = "Publish failed — check the URL and your Git sign-in";
                     StartGit(j);
@@ -15761,8 +15887,7 @@ int main(int argc, char** argv) {
 
         } else if (tab == 14) {                           // ---- Multiplayer ----
             DrawMultiplayerPage(account.IsLoggedIn() || kUiDemoUser);
-        } else if (tab == 12 && okay::launcherlayout::OkayUIDrawsPage(tab, okayFrame)) {   // ---- What's New, drawn by OkayUI ----
-#ifdef OKAY_HAVE_OKAYUI
+        } else if (tab == 12) {                           // ---- What's New (an OkayUI screen) ----
             // Same data and same actions as the Dear ImGui page below: your version, the update status with its button,
             // the newest notes, the earlier releases, the link to all releases. Differences are listed in
             // docs/ui/own_ui_toolkit.md section 5.
@@ -15822,207 +15947,7 @@ int main(int argc, char** argv) {
             if (wr.installNow) InstallOffered(wn.availableVersion);
             if (wr.restartNow) { if (EditorRunning()) g_afterEditor = 3; else { if (BeginUpdatedRestart()) running = false; } }
             if (wr.checkForUpdates) StartUpdateCheck();
-#endif
-        } else if (tab == 12) {                           // ---- What's New ----
-            sectionHeader("What's New", "Release notes for OkaySpace, newest first.");
-            if (!g_newsHistory.empty() && g_newsSeen != g_newsHistory[0].ver) { g_newsSeen = g_newsHistory[0].ver; SavePrefs(); }
-            const ImVec4 cardBg = okaytheme::kRaised;
-            // ---- Your version + update status ----
-            {
-                const UpState us = GetState();
-                const bool busy = us == Up_Checking || us == Up_Downloading;
-                const bool avail = !g_upAvailable.empty() && !busy && us != Up_Updated;
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, cardBg);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 12));
-                ImGui::BeginChild("##wnver", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_Borders);
-                const ImVec2 top = ImGui::GetCursorPos();
-                const float bw = 160.0f;
-                ImGui::SetWindowFontScale(1.12f);
-                ImGui::Text("You're on v%s%s", OKAY_ENGINE_VERSION, okay::testbuild::Suffix(OKAY_ENGINE_VERSION).c_str());
-                ImGui::SetWindowFontScale(1.0f);
-                const std::string skippedV = busy || us == Up_Updated ? std::string() : SkippedOfferVersion();   // the way back from "Skip this version"
-                if (avail && g_upAvailableSkipped) ImGui::TextColored(okaytheme::Current().success, "%s", okay::updateview::SkippedLine(g_upAvailable).c_str());
-                else if (avail) ImGui::TextColored(okaytheme::Current().success, "%s is ready to install.",
-                                              (g_upAvailableTitle.empty() ? "v" + g_upAvailable : g_upAvailableTitle + " (v" + g_upAvailable + ")").c_str());
-                else if (!skippedV.empty()) ImGui::TextDisabled("%s", okay::updateview::SkippedLine(skippedV).c_str());
-                else if (busy) ImGui::TextDisabled("%s", GetUpMsg().empty() ? "Checking for updates\xE2\x80\xA6" : GetUpMsg().c_str());
-                else if (us == Up_Updated) ImGui::TextColored(okaytheme::Current().success, "Update installed.");
-                else if (us == Up_Failed) ImGui::TextColored(okaytheme::Current().danger, "%s", GetUpMsg().c_str());
-                else if (!g_upAheadNote.empty()) ImGui::TextDisabled("%s", g_upAheadNote.c_str());   // a test build ahead of the release
-                else if (!g_upLatest.empty() && CompareVersions(OKAY_ENGINE_VERSION, g_upLatest) >= 0) ImGui::TextDisabled("You're up to date.");
-                else ImGui::TextDisabled("Updates are checked automatically while the launcher is open.");
-                if (avail && !g_upAvailableNote.empty()) { ImGui::PushTextWrapPos(ImGui::GetContentRegionMax().x - bw - 12.0f); ImGui::TextDisabled("%s", g_upAvailableNote.c_str()); ImGui::PopTextWrapPos(); }
-                const float below = ImGui::GetCursorPosY();
-                ImGui::SetCursorPos(ImVec2(top.x + ImGui::GetContentRegionMax().x - top.x - bw, top.y + (below - top.y - 32.0f) * 0.5f));
-                if (avail) { if (PrimaryButton("Install now", ImVec2(bw, 32))) InstallOffered(g_upAvailable); }
-                else if (!skippedV.empty()) { if (ImGui::Button("Install", ImVec2(bw, 32))) InstallOffered(skippedV); }
-                else if (us == Up_Updated && g_upRelaunchNeeded) {
-                    if (PrimaryButton("Restart now", ImVec2(bw, 32))) { if (EditorRunning()) g_afterEditor = 3; else { if (BeginUpdatedRestart()) running = false; } }
-                }
-                else { ImGui::BeginDisabled(busy); if (ImGui::Button(busy ? "Checking\xE2\x80\xA6" : "Check for updates", ImVec2(bw, 32))) StartUpdateCheck(); ImGui::EndDisabled(); }
-                if (ImGui::GetCursorPosY() < below) { ImGui::SetCursorPosY(below); ImGui::Dummy(ImVec2(0, 0)); }
-                ImGui::EndChild();
-                ImGui::PopStyleVar();
-                ImGui::PopStyleColor();
-            }
-            ImGui::Dummy(ImVec2(0, UiPx(10.0f)));
-            namespace PL = okay::launcherlayout;
-            // Two sections: the releases' notes, and the test builds (dev/versions.json and the newest one's dev/NOTES-DEV.txt).
-            std::vector<DevBuildRow> devRows; std::string devNotes; int devState = 0; std::map<std::string, std::string> relDates; bool testsOn = false;
-            WhatsNewData(devRows, devNotes, devState, relDates, testsOn);
-            int& wnSection = g_wnSection;   // 0 Releases, 1 Test builds (shared with the OkayUI version of the page)
-            {
-                std::vector<Chip> chips(2);
-                chips[0].label = "Releases";
-                chips[1].label = "Test builds";
-                if (testsOn && !devRows.empty()) chips[1].count = (int)devRows.size();
-                const int hit = ChipRow("##wnsect", chips, wnSection, ImGui::GetContentRegionAvail().x);
-                if (hit >= 0) wnSection = hit;
-                ImGui::Dummy(ImVec2(0, UiPx(8.0f)));
-            }
-            static std::set<std::string> s_wnExpanded;   // releases / builds whose notes show in full
-            // Notes as wrapped bullets: a long list shows its first lines and "Show all N notes".
-            auto notesList = [&](const std::string& key, const std::vector<std::string>& lines) {
-                const bool expanded = s_wnExpanded.count(key) != 0;
-                const PL::NotesView nv = PL::NotesShown((int)lines.size(), expanded);
-                ImGui::PushTextWrapPos(0.0f);
-                for (int i = 0; i < nv.shown; ++i) {   // (ImGui::BulletText never wraps: a long note ran off the card, cut at its edge)
-                    ImGui::Bullet();
-                    ImGui::SameLine();
-                    ImGui::BeginGroup();   // the wrapped lines line up under the first one, not under the bullet
-                    ImGui::TextWrapped("%s", lines[(std::size_t)i].c_str());
-                    ImGui::EndGroup();
-                }
-                ImGui::PopTextWrapPos();
-                if (nv.toggle) {
-                    ImGui::Dummy(ImVec2(0, UiPx(2.0f)));
-                    char tl[64];
-                    if (expanded) std::snprintf(tl, sizeof(tl), "Show less##%s", key.c_str());
-                    else std::snprintf(tl, sizeof(tl), "Show all %d notes##%s", (int)lines.size(), key.c_str());
-                    if (FitButton(tl, 0.0f)) { if (expanded) s_wnExpanded.erase(key); else s_wnExpanded.insert(key); }
-                }
-            };
-            auto splitLines = [](const std::string& text) {
-                std::vector<std::string> v;
-                for (std::size_t a = 0; a < text.size();) {
-                    std::size_t e = text.find('\n', a); if (e == std::string::npos) e = text.size();
-                    if (e > a) v.push_back(text.substr(a, e - a));
-                    a = e + 1;
-                }
-                return v;
-            };
-            auto pill = [&](const char* text, ImVec4 col) {
-                ImGui::SameLine(0, UiPx(10.0f));
-                ImVec2 pp = ImGui::GetCursorScreenPos();
-                const ImVec2 ts = ImGui::CalcTextSize(text);
-                pp.y += UiPx(2.0f);
-                ImGui::GetWindowDrawList()->AddRectFilled(pp, ImVec2(pp.x + ts.x + UiPx(14.0f), pp.y + ts.y + UiPx(4.0f)), ImGui::GetColorU32(ImVec4(col.x, col.y, col.z, 0.30f)), (ts.y + UiPx(4.0f)) * 0.5f);
-                ImGui::GetWindowDrawList()->AddText(ImVec2(pp.x + UiPx(7.0f), pp.y + UiPx(2.0f)), ImGui::GetColorU32(ImGuiCol_Text), text);
-                ImGui::Dummy(ImVec2(ts.x + UiPx(14.0f), ts.y));
-            };
-            ImGui::BeginChild("##wnbody", ImVec2(0, std::max(UiPx(120.0f), ImGui::GetContentRegionAvail().y - PageFooterH())), false);
-            if (wnSection == 0) {   // ---- Releases ----
-                if (!g_newsHistory.empty()) {
-                    const NewsRelease& r = g_newsHistory[0];
-                    ImGui::PushID(r.ver.c_str());
-                    ImGui::PushStyleColor(ImGuiCol_ChildBg, cardBg);
-                    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(UiPx(16.0f), UiPx(12.0f)));
-                    ImGui::BeginChild("##rel", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_Borders);
-                    ImGui::SetWindowFontScale(1.12f);
-                    ImGui::TextUnformatted(r.ver.c_str());
-                    ImGui::SetWindowFontScale(1.0f);
-                    pill("Latest", kAccent);
-                    const auto dIt = relDates.find(r.ver);
-                    if (dIt != relDates.end()) { ImGui::SameLine(0, UiPx(10.0f)); ImGui::TextDisabled("%s", dIt->second.c_str()); }
-                    ImGui::Dummy(ImVec2(0, UiPx(2.0f)));
-                    notesList(r.ver, r.lines);
-                    ImGui::EndChild();
-                    ImGui::PopStyleVar();
-                    ImGui::PopStyleColor();
-                    ImGui::PopID();
-                    if (g_newsHistory.size() > 1) {
-                        ImGui::Dummy(ImVec2(0, UiPx(12.0f)));
-                        SectionLabel("EARLIER RELEASES", (int)g_newsHistory.size() - 1);
-                        for (std::size_t i = 1; i < g_newsHistory.size(); ++i) {
-                            const NewsRelease& er = g_newsHistory[i];
-                            ImGui::PushID((int)i);
-                            const auto ed = relDates.find(er.ver);
-                            const std::string head = er.ver + (ed != relDates.end() ? "   " + ed->second : std::string()) + "###rel";
-                            if (ImGui::CollapsingHeader(head.c_str(), 0)) {
-                                ImGui::Indent(UiPx(8.0f));
-                                notesList(er.ver, er.lines);
-                                ImGui::Unindent(UiPx(8.0f));
-                            }
-                            ImGui::PopID();
-                        }
-                    }
-                } else {
-                    EmptyState(kIcoSpark, "No release notes yet", "They appear here once the launcher has checked for updates. You may be offline.", UiPx(30.0f));
-                }
-            } else {   // ---- Test builds ----
-                const PL::TestBuildsView tv = PL::TestBuildsViewOf(testsOn, devState, devRows.size());
-                auto openUpdateSettings = [&]() {
-                    const float bw = FitButtonW("Open update settings", UiPx(160.0f));
-                    ImGui::Dummy(ImVec2(0, UiPx(10.0f)));
-                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - bw) * 0.5f));
-                    if (ImGui::Button("Open update settings", ImVec2(bw, ImGui::GetFrameHeight() + UiPx(8.0f)))) { tab = 4; g_setCatJump = 3; }
-                };
-                if (tv == PL::TestBuildsView::Off) {
-                    EmptyState(kIcoRefresh, "Test builds are off", "Turn on Settings > Behavior > Get test builds to see and get builds made for testing, before they are released.", UiPx(30.0f));
-                    openUpdateSettings();
-                } else if (tv == PL::TestBuildsView::Loading) {
-                    EmptyState(kIcoRefresh, "Looking for test builds\xE2\x80\xA6", "They show here after the next update check.", UiPx(30.0f));
-                } else if (tv == PL::TestBuildsView::Failed) {
-                    EmptyState(kIcoAlert, "Couldn't read the test builds", "The list could not be downloaded or was not signed. Check your connection; the next update check tries again.", UiPx(30.0f));
-                    const float bw = FitButtonW("Check again", UiPx(140.0f));
-                    ImGui::Dummy(ImVec2(0, UiPx(10.0f)));
-                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - bw) * 0.5f));
-                    if (ImGui::Button("Check again", ImVec2(bw, ImGui::GetFrameHeight() + UiPx(8.0f)))) StartUpdateCheck();
-                } else if (tv == PL::TestBuildsView::Empty) {
-                    EmptyState(kIcoRefresh, "No test builds right now", "When a build is made for testing it shows here, newest first.", UiPx(30.0f));
-                } else {
-                    SectionLabel("RECENT TEST BUILDS", (int)devRows.size());
-                    ImGui::Dummy(ImVec2(0, UiPx(4.0f)));
-                    const float W = ImGui::GetContentRegionAvail().x, pad = UiPx(14.0f), lh = ImGui::GetTextLineHeight();
-                    for (std::size_t i = 0; i < devRows.size(); ++i) {
-                        const DevBuildRow& b = devRows[i];
-                        const bool installed = b.version == OKAY_ENGINE_VERSION;
-                        const std::string ver = okayver::WithV(b.version);
-                        const std::string note = b.note.empty() ? std::string("No note was given for this build.") : b.note;
-                        const float noteW = W - 2 * pad;
-                        const float noteH = ImGui::CalcTextSize(note.c_str(), nullptr, false, noteW).y;
-                        const float pillW = installed ? ImGui::CalcTextSize("Installed").x + UiPx(14.0f) : 0.0f;
-                        const PL::BuildRow L = PL::LayoutBuildRow(W, pad, lh, ImGui::CalcTextSize(ver.c_str()).x + 1.0f, pillW, ImGui::CalcTextSize(b.date.c_str()).x, noteH);
-                        ImDrawList* dl = ImGui::GetWindowDrawList();
-                        const ImVec2 o = ImGui::GetCursorScreenPos();
-                        dl->AddRectFilled(o, ImVec2(o.x + W, o.y + L.row.h), ImGui::GetColorU32(cardBg), UiPx(12.0f));
-                        if (installed) dl->AddRect(o, ImVec2(o.x + W, o.y + L.row.h), ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.6f)), UiPx(12.0f), 0, 1.2f);
-                        dl->AddText(ImVec2(o.x + L.version.x, o.y + L.version.y), ImGui::GetColorU32(ImGuiCol_Text), FitText(ver, L.version.w).c_str());
-                        if (installed) {
-                            dl->AddRectFilled(ImVec2(o.x + L.pill.x, o.y + L.pill.y), ImVec2(o.x + L.pill.R(), o.y + L.pill.B()), ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.30f)), lh * 0.5f);
-                            dl->AddText(ImVec2(o.x + L.pill.x + UiPx(7.0f), o.y + L.pill.y), ImGui::GetColorU32(ImGuiCol_Text), "Installed");
-                        }
-                        dl->AddText(ImVec2(o.x + L.date.x, o.y + L.date.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), b.date.c_str());
-                        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(o.x + L.note.x, o.y + L.note.y),
-                                    b.note.empty() ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : ImGui::GetColorU32(ImGuiCol_Text, 0.85f), note.c_str(), nullptr, noteW);
-                        const std::string br = "Branch: " + (b.branch.empty() ? std::string("not given") : okay::testbuild::DisplayBranch(b.branch));
-                        dl->AddText(ImVec2(o.x + L.branch.x, o.y + L.branch.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), FitText(br, L.branch.w).c_str());
-                        ImGui::Dummy(ImVec2(W, L.row.h));
-                        if (i == 0 && !devNotes.empty()) {   // the newest build's own notes (dev/NOTES-DEV.txt)
-                            ImGui::Indent(pad);
-                            ImGui::Dummy(ImVec2(0, UiPx(2.0f)));
-                            ImGui::TextDisabled("What changed in this build");
-                            notesList("dev:" + b.version, splitLines(devNotes));
-                            ImGui::Unindent(pad);
-                        }
-                        ImGui::Dummy(ImVec2(0, UiPx(8.0f)));
-                    }
-                    ImGui::TextDisabled("Test builds can be broken. Settings > Behavior > Get test builds turns them off.");
-                }
-            }
-            ImGui::EndChild();   // ##wnbody
-        } else if (tab == 13 && okay::launcherlayout::OkayUIDrawsPage(tab, okayFrame)) {   // ---- Tips, drawn by OkayUI ----
-#ifdef OKAY_HAVE_OKAYUI
+        } else if (tab == 13) {                           // ---- Tips (an OkayUI screen) ----
             // Same tips (shared/LauncherTips.hpp), tip of the day, category pills and search as the Dear ImGui page below; the
             // differences are listed in docs/ui/own_ui_toolkit.md section 6.
             static okayuiscreens::TipsModel tm;
@@ -16036,583 +15961,686 @@ int main(int argc, char** argv) {
             ImVec2 ra = ImGui::GetContentRegionAvail();
             ra.x = std::max(ra.x, 8.0f); ra.y = std::max(ra.y - 58.0f, 8.0f);   // the footer stays below, pinned by ImGui
             HostOkayPage("##okayui_tips", ra, [&](ImVec2 p, ImVec2 a) { okayuiscreens::DrawTips(tm, ts, p.x, p.y, a.x, a.y); });
-#endif
-        } else if (tab == 13) {                           // ---- Tips ----
-            sectionHeader("Tips", "Shortcuts and tricks for the editor, scripting, building and the launcher.");
-            using launchertips::Tip;   // the words live in shared/LauncherTips.hpp, so the OkayUI page shows the same ones
-            const char* const* kCats = launchertips::kCats;
-            const Tip* kTips = launchertips::kTips;
-            const int nTips = launchertips::kTipCount;
-            static int s_cat = 0;
-            static char s_q[96] = "";
-            static int s_daily = -1;
-            if (s_daily < 0) { std::time_t now = std::time(nullptr); s_daily = (int)((now / 86400) % nTips); }
-            const ImVec4 cardBg = okaytheme::kRaised;
-            // ---- Tip of the day ----
-            {
-                const Tip& t = kTips[s_daily];
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, cardBg);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 12));
-                ImGui::BeginChild("##tipday", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_Borders);
-                const ImVec2 bp = ImGui::GetCursorScreenPos();
-                DrawNavIcon(ImGui::GetWindowDrawList(), kIcoBulb, ImVec2(bp.x + 9, bp.y + 10), ImGui::GetColorU32(kAccent));
-                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 26);
-                ImGui::TextColored(okaytheme::AccentText(kAccent), "Tip of the day  \xC2\xB7  %s", kCats[t.cat]);
-                ImGui::SetWindowFontScale(1.12f);
-                ImGui::TextUnformatted(t.title);
-                ImGui::SetWindowFontScale(1.0f);
-                ImGui::PushTextWrapPos(0.0f);
-                ImGui::TextDisabled("%s", t.body);
-                ImGui::PopTextWrapPos();
-                if (ImGui::SmallButton("Next tip")) s_daily = (s_daily + 1) % nTips;
-                ImGui::EndChild();
-                ImGui::PopStyleVar();
-                ImGui::PopStyleColor();
-            }
-            ImGui::Dummy(ImVec2(0, 10));
-            // ---- Filter: category pills + search ----
-            for (int c = 0; c < 5; ++c) {
-                if (c) ImGui::SameLine(0, 6);
-                const bool on = s_cat == c;
-                if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.55f));
-                if (ImGui::Button(kCats[c])) s_cat = c;
-                if (on) ImGui::PopStyleColor();
-            }
-            ImGui::SameLine(0, 16);
-            ImGui::SetNextItemWidth(std::min(260.0f, ImGui::GetContentRegionAvail().x));
-            if (focusSearch) { ImGui::SetKeyboardFocusHere(); focusSearch = false; }
-            ImGui::InputTextWithHint("##tipq", "Search tips", s_q, sizeof(s_q));
-            ImGui::Dummy(ImVec2(0, 6));
-            std::string q = s_q; for (auto& ch : q) ch = (char)std::tolower((unsigned char)ch);
-            auto lc = [](std::string v) { for (auto& ch : v) ch = (char)std::tolower((unsigned char)ch); return v; };
-            std::vector<int> shown;
-            for (int i = 0; i < nTips; ++i) {
-                if (s_cat && kTips[i].cat != s_cat) continue;
-                if (!q.empty() && lc(kTips[i].title).find(q) == std::string::npos && lc(kTips[i].body).find(q) == std::string::npos) continue;
-                shown.push_back(i);
-            }
-            if (shown.empty()) ImGui::TextDisabled("No tips match \"%s\".", s_q);
-            // Two columns of cards when there's room.
-            const int cols = ImGui::GetContentRegionAvail().x > 760.0f ? 2 : 1;
-            if (ImGui::BeginTable("##tips", cols, ImGuiTableFlags_SizingStretchSame)) {
-                for (int idx : shown) {
-                    const Tip& t = kTips[idx];
-                    ImGui::TableNextColumn();
-                    ImGui::PushID(idx);
-                    ImGui::PushStyleColor(ImGuiCol_ChildBg, cardBg);
-                    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14, 10));
-                    ImGui::BeginChild("##tip", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_Borders);
-                    ImGui::TextDisabled("%s", kCats[t.cat]);
-                    ImGui::TextUnformatted(t.title);
-                    ImGui::PushTextWrapPos(0.0f);
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetColorU32(ImGuiCol_Text, 0.82f));
-                    ImGui::TextUnformatted(t.body);
-                    ImGui::PopStyleColor();
-                    ImGui::PopTextWrapPos();
-                    ImGui::EndChild();
-                    ImGui::PopStyleVar();
-                    ImGui::PopStyleColor();
-                    ImGui::PopID();
-                }
-                ImGui::EndTable();
-            }
         } else if (tab == 1) {                            // ---- Play ----
-            sectionHeader("Play a game", nullptr);
-            DrawOfficialCard();   // the official game, front and centre (hidden until one is published)
+            // The game library (owner 2026-11-28: "revamp and improve the play menu", and "i dont want users to be able to
+            // play anything that wasnt exported"). Only exported games (IsExportedGame) and HTML games are listed; old
+            // favourites, recent entries and stats of anything else stay saved but are not shown. Where things go:
+            // launcher/PageLayout.hpp, "The Play page" (tests/test_launcher_page_layout.cpp).
+            namespace PL = okay::launcherlayout;
+            const float lh = ImGui::GetTextLineHeight();
+            const ImU32 cText = ImGui::GetColorU32(ImGuiCol_Text), cDim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+            const ImU32 cAcc = ImGui::GetColorU32(kAccent);
+            const ImVec4 accLt = okaytheme::AccentText(kAccent);
+            const char* kDash = "\xE2\x80\x94";
+            const char* kDot = "  \xC2\xB7  ";
 
-            // ---- Web games (HTML / JavaScript) -------------------------------
-            // Any folder with an index.html (e.g. a web export) or a loose .html
-            // in the games/community/webgames folders plays in the default browser.
+            // Web games (HTML / JavaScript): a folder with an index.html or a loose .html plays in the default browser.
             static std::vector<fs::path> s_webGames; static bool s_webScanned = false;
             if (!s_webScanned || g_webNeedRescan) { s_webGames = FindWebGames(); s_webScanned = true; g_webNeedRescan = false; g_webGameCount = (int)s_webGames.size(); }
-            if (!s_webGames.empty()) {
-                ImGui::SeparatorText("Web games (HTML / JavaScript)");
-                for (const auto& wg : s_webGames) {
-                    std::string nm = wg.parent_path().filename().string();
-                    if (nm.empty() || nm == "community" || nm == "games" || nm == "webgames")
-                        nm = wg.stem().string();
-                    ImGui::PushID(wg.string().c_str());
-                    ImGui::BeginChild("##wg", ImVec2(0, 48), true, ImGuiWindowFlags_NoScrollbar);
-                    if (ImGui::IsWindowHovered()) {
-                        ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
-                        ImGui::GetWindowDrawList()->AddRectFilled(
-                            wp, ImVec2(wp.x + ws.x, wp.y + ws.y), okaytheme::Ink(10), 3.0f);
-                    }
-                    // A small "JS" tile badge.
-                    ImGui::SetCursorPos(ImVec2(10, 8));
-                    ImVec2 tp = ImGui::GetCursorScreenPos();
-                    ImDrawList* wdl = ImGui::GetWindowDrawList();
-                    wdl->AddRectFilled(tp, ImVec2(tp.x + 32, tp.y + 32),
-                                       okaytheme::WarningFillU32(), 5.0f);           // JS yellow
-                    wdl->AddText(ImVec2(tp.x + 7, tp.y + 8), okaytheme::U32(okaytheme::kDeep), "JS");
-                    ImGui::SetCursorPos(ImVec2(52, 7));
-                    ImGui::BeginGroup();
-                    ImGui::TextUnformatted(nm.c_str());
-                    ImGui::TextDisabled("HTML game \xE2\x80\x94 opens in your browser");
-                    ImGui::EndGroup();
-                    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 88);
-                    ImGui::SetCursorPosY(7);
-                    if (PrimaryButton("Play", ImVec2(okl::FitButtonW("Play", okl::UiPx(84.0f)), okl::UiPx(34.0f)))) {
-                        OpenExternal(wg.string());
-                        Toast("Opening " + nm + " in your browser", 1);
-                    }
-                    if (ImGui::BeginPopupContextWindow("##wgctx", ImGuiPopupFlags_MouseButtonRight)) {
-                        if (ImGui::MenuItem("Play in browser")) { OpenExternal(wg.string()); }
-                        if (ImGui::MenuItem("Show in Explorer")) OpenExternal(wg.parent_path().string());
-                        if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(wg.string().c_str());
-                        ImGui::EndPopup();
-                    }
-                    ImGui::EndChild();
-                    ImGui::PopID();
-                }
-                ImGui::SameLine(); if (ImGui::SmallButton("Rescan web games")) s_webScanned = false;
-                ImGui::Dummy(ImVec2(0, 10));
-            }
-            if (player.empty()) {   // the player program is missing: say so plainly, with the way to get it back
-                EmptyState(kIcoAlert, "The game player is missing", "Games run in OkaySpacePlayer, which should sit next to the launcher. Reinstall this version from Versions to get it back.", UiPx(40.0f));
-                const float bw = FitButtonW("Open Versions", UiPx(160.0f));
-                ImGui::Dummy(ImVec2(0, UiPx(10.0f)));
-                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - bw) * 0.5f));
-                if (PrimaryButton("Open Versions", ImVec2(bw, ImGui::GetFrameHeight() + UiPx(10.0f)))) { tab = 15; g_lastTab = 15; SavePrefs(); }
-            }
-            else if (std::none_of(scenes.begin(), scenes.end(), IsBuiltGame)) {
-                // No *built* games (dev scenes don't count): a friendly card that says
-                // how games get here, with the next step (the editor opens via a project).
-                ImGui::Dummy(ImVec2(0, 18));
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, okaytheme::kRaised);
-                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12.0f);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20, 22));
-                ImGui::BeginChild("noGames", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
-                                  ImGuiWindowFlags_NoScrollbar);
-                {
-                    const float cw = ImGui::GetContentRegionAvail().x;
-                    ImDrawList* dl = ImGui::GetWindowDrawList();
-                    const ImVec2 c0 = ImGui::GetCursorScreenPos();
-                    const ImVec2 ic(c0.x + cw * 0.5f, c0.y + 24);
-                    dl->AddCircleFilled(ic, 24, ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.16f)), 32);
-                    DrawNavIcon(dl, 1, ic, ImGui::GetColorU32(kAccent));
-                    ImGui::Dummy(ImVec2(cw, 56));
-                    auto centered = [&](const char* t, bool dim) {
-                        const float tw = ImGui::CalcTextSize(t).x;
-                        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (cw - tw) * 0.5f));
-                        if (dim) ImGui::TextDisabled("%s", t); else ImGui::TextUnformatted(t);
-                    };
-                    ImGui::SetWindowFontScale(1.15f);
-                    centered("No games in your library yet", false);
-                    ImGui::SetWindowFontScale(1.0f);
-                    ImGui::Dummy(ImVec2(0, 2));
-                    centered("Make one on the Create page and export it with File > Build Game,", true);
-                    centered("or drop a built game (or an .html web game) into the games folder.", true);
-                    ImGui::Dummy(ImVec2(0, 10));
-                    const float b1 = FitButtonW("Create a game", UiPx(150.0f)), b2 = FitButtonW("Open games folder"), b3 = FitButtonW("Refresh", UiPx(90.0f));
-                    const float bh = ImGui::GetFrameHeight() + UiPx(10.0f), bg = UiPx(8.0f);
-                    const bool oneRow = b1 + b2 + b3 + 2 * bg <= cw;   // a narrow card stacks them
-                    const float row = oneRow ? b1 + b2 + b3 + 2 * bg : b1;
-                    const float x0 = ImGui::GetCursorPosX();
-                    ImGui::SetCursorPosX(x0 + std::max(0.0f, (cw - row) * 0.5f));
-                    if (PrimaryButton("Create a game", ImVec2(b1, bh))) tab = 0;
-                    if (oneRow) ImGui::SameLine(0, bg); else ImGui::SetCursorPosX(x0 + std::max(0.0f, (cw - b2) * 0.5f));
-                    if (ImGui::Button("Open games folder", ImVec2(b2, bh))) OpenExternal(g_exeDir);
-                    if (oneRow) ImGui::SameLine(0, bg); else ImGui::SetCursorPosX(x0 + std::max(0.0f, (cw - b3) * 0.5f));
-                    if (ImGui::Button("Refresh", ImVec2(b3, bh))) { scenes = FindScenes(); s_webScanned = false; }
-                }
-                ImGui::EndChild();
-                ImGui::PopStyleVar(2);
-                ImGui::PopStyleColor();
-            } else {
-                auto lower = [](std::string s) {
-                    for (char& c : s) c = (char)std::tolower((unsigned char)c);
-                    return s;
-                };
-                // Toolbar: search + sort + view toggle + folder, all on one row
-                // (the search field flexes to fill whatever is left).
-                if (focusSearch) { ImGui::SetKeyboardFocusHere(); focusSearch = false; }
-                {
-                    const float sortW = 156.0f, viewW = 100.0f, foldW = 92.0f, refW = 84.0f;
-                    float sp = ImGui::GetStyle().ItemSpacing.x;
-                    float searchW = ImGui::GetContentRegionAvail().x - sortW - viewW - foldW - refW - sp * 4.0f;
-                    if (searchW < 150.0f) searchW = 150.0f;
-                    ImGui::SetNextItemWidth(searchW);
-                }
-                ImGui::InputTextWithHint("##playFilter", "Search games...  (Ctrl+F)", playFilter, sizeof(playFilter));
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(156);
-                if (SlateCombo("##playsort", &g_playSort,
-                                 "Favorites first\0Name A\xE2\x80\x93Z\0Recently played\0Most played\0")) SavePrefs();
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sort order");
-                ImGui::SameLine();
-                // List / Grid view toggle (persisted).
-                auto viewBtn = [&](const char* lbl, int v) {
-                    bool on = g_playView == v;
-                    if (on) ImGui::PushStyleColor(ImGuiCol_Button, kAccentDim);
-                    if (ImGui::Button(lbl, ImVec2(49, 0))) { g_playView = v; SavePrefs(); }
-                    if (on) ImGui::PopStyleColor();
-                };
-                viewBtn("List", 0);
-                ImGui::SameLine(0, 2);
-                viewBtn("Grid", 1);
-                ImGui::SameLine();
-                if (ImGui::Button("Folder", ImVec2(okl::FitButtonW("Folder", okl::UiPx(92.0f)), 0))) OpenExternal(g_exeDir);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open the games folder");
-                ImGui::SameLine();
-                if (ImGui::Button("Refresh", ImVec2(okl::FitButtonW("Refresh", okl::UiPx(84.0f)), 0))) scenes = FindScenes();
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rescan for games");
-                ImGui::Dummy(ImVec2(0, 6));
+            static std::map<std::string, bool> s_playInstalled;   // path -> in the community folder (Marketplace, Downloads, a drop)
+            auto refreshPlay = [&]() { scenes = FindScenes(); s_webScanned = false; s_playInstalled.clear(); ForgetExportInfo(); };
 
-                // Collection chips (Steam-style library categories). "All" plus one
-                // per collection; the active one filters the list below.
-                {
-                    auto chip = [&](const char* label, bool active) {
-                        if (active) { ImGui::PushStyleColor(ImGuiCol_Button, kAccentDim);
-                                      ImGui::PushStyleColor(ImGuiCol_Text, okaytheme::Current().onColor); }
-                        bool c = ImGui::Button(label);
-                        if (active) ImGui::PopStyleColor(2);
-                        return c;
-                    };
-                    if (chip("All", g_collFilter.empty())) g_collFilter.clear();
+            // ---- The library: exported games and web games, with what the launcher keeps about each ----
+            LoadPlaytime();
+            std::map<std::string, long> secsByKey;
+            for (const auto& e : g_playtime) secsByKey[e.key] = e.seconds;
+            std::vector<PL::PlayGame> games;
+            auto fillStats = [&](PL::PlayGame& g) {
+                g.favorite = IsFavorite(g.path);
+                const std::size_t rr = RecentRank(g.path);
+                g.recentRank = rr < g_recent.size() ? rr : PL::kPlayNotRecent;
+                g.plays = PlayCount(g.path);
+                g.lastPlayed = LastPlayed(g.path);
+                auto it = secsByKey.find(PlaytimeLabel("game:" + GameTitleFromPath(g.path)));   // SpawnTracked's key
+                g.seconds = it == secsByKey.end() ? 0 : it->second;
+                g.inCollection = g_collFilter.empty() || InCollection(g_collFilter, g.path);
+            };
+            for (const fs::path& sc : scenes) {
+                const ExportInfo& ei = ExportInfoOf(sc);
+                if (!ei.exported) continue;   // a project or a loose scene: not playable here
+                PL::PlayGame g;
+                g.path = sc.string();
+                g.name = ei.title.empty() ? GameTitleFromPath(g.path) : ei.title;
+                auto ins = s_playInstalled.find(g.path);
+                if (ins == s_playInstalled.end()) ins = s_playInstalled.emplace(g.path, !CommunityItemRoot(sc).empty()).first;
+                g.installed = ins->second;
+                g.bytes = ei.sized ? ei.bytes : 0;
+                fillStats(g);
+                games.push_back(g);
+            }
+            for (const fs::path& wg : s_webGames) {
+                PL::PlayGame g;
+                g.path = wg.string(); g.web = true;
+                g.name = wg.parent_path().filename().string();
+                if (g.name.empty() || g.name == "community" || g.name == "games" || g.name == "webgames") g.name = wg.stem().string();
+                fillStats(g);
+                games.push_back(g);
+            }
+            const PL::PlayShelf shelf = (PL::PlayShelf)std::clamp(g_playShelf, 0, (int)PL::PlayShelf::Count - 1);
+            const std::string needle = okay::str::LowerAscii(playFilter);
+            const std::vector<std::size_t> order = PL::PlayOrder(games, g_playSort, shelf, needle);
+
+            // The selected game (by path; the details sheet shows it). Dropped when it leaves the library.
+            static std::string s_playSel;
+            static bool s_playScrollTo = false, s_playDetailsReq = false;
+            static int s_playCols = 1;
+            int sel = -1;
+            for (std::size_t i = 0; i < games.size(); ++i) if (games[i].path == s_playSel) { sel = (int)i; break; }
+            if (sel < 0) s_playSel.clear();
+
+            auto playGame = [&](const PL::PlayGame& g) {
+                if (g.web) { OpenExternal(g.path); RecordPlayed(g.path); SavePrefs(); Toast("Opening " + g.name + " in your browser", 1); return; }
+                if (player.empty()) { Toast("The game player is missing: reinstall this version from Versions.", 2); return; }
+                if (Launch(player, g.path)) { RecordPlayed(g.path); SavePrefs(); Toast("Playing " + g.name); }
+            };
+            auto gameFolder = [&](const PL::PlayGame& g) { const fs::path gp(g.path); return g.web ? gp.parent_path() : ExportInfoOf(gp).root; };
+            auto select = [&](const PL::PlayGame& g) { s_playSel = g.path; };
+            // The game's menu: right-click on a tile, a row or the banner, and "..." in the details.
+            auto gameMenu = [&](const PL::PlayGame& g) {
+                if (ImGui::MenuItem(g.web ? "Play in browser" : "Play", "Enter", false, g.web || !player.empty())) playGame(g);
+                if (ImGui::MenuItem(g.favorite ? "Remove from favourites" : "Add to favourites")) { ToggleFavorite(g.path); SavePrefs(); }
+                if (ImGui::MenuItem("Details")) { s_playSel = g.path; s_playDetailsReq = true; }
+                if (ImGui::BeginMenu("Collections")) {
                     for (auto& kv : g_collections) {
-                        ImGui::SameLine();
-                        char lbl[80]; std::snprintf(lbl, sizeof(lbl), "%s (%d)", kv.first.c_str(), (int)kv.second.size());
-                        if (chip(lbl, g_collFilter == kv.first))
-                            g_collFilter = (g_collFilter == kv.first) ? std::string() : kv.first;
+                        const bool in = InCollection(kv.first, g.path);
+                        if (ImGui::MenuItem(kv.first.c_str(), nullptr, in)) { ToggleInCollection(kv.first, g.path); SavePrefs(); }
                     }
+                    if (!g_collections.empty()) ImGui::Separator();
+                    static char nbuf[48] = "";
+                    ImGui::TextDisabled("New collection");
+                    ImGui::SetNextItemWidth(UiPx(160.0f));
+                    const bool mk = ImGui::InputTextWithHint("##mkcoll", "Name...", nbuf, sizeof(nbuf), ImGuiInputTextFlags_EnterReturnsTrue);
                     ImGui::SameLine();
-                    if (ImGui::SmallButton("+ New collection")) ImGui::OpenPopup("##newcoll");
+                    if ((ImGui::SmallButton("Add") || mk) && nbuf[0]) {
+                        std::string nm = nbuf; for (char& ch : nm) if (ch == '|') ch = '-';   // '|' is the save delimiter
+                        g_collections[nm].push_back(g.path); SavePrefs();
+                        nbuf[0] = '\0';
+                    }
+                    ImGui::EndMenu();
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Open folder")) OpenExternal(gameFolder(g).string());
+                if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(g.path.c_str());
+                if (!g.web && ImGui::MenuItem("Publish to Marketplace...")) { g_pendingPublishTitle = g.name; tab = 7; }   // the Market tab prefills its form
+                if ((g.plays > 0 || g.recentRank != PL::kPlayNotRecent) && ImGui::MenuItem("Forget play history")) {
+                    g_recent.erase(std::remove(g_recent.begin(), g_recent.end(), g.path), g_recent.end());
+                    g_stats.erase(g.path); SavePrefs();
+                    Toast("Forgot the play history of " + g.name, 1);
+                }
+                if (g.installed) {
+                    ImGui::Separator();
+                    ImGui::PushStyleColor(ImGuiCol_Text, okaytheme::Current().danger);
+                    if (ImGui::MenuItem("Remove from library...")) { commRemovePath = CommunityItemRoot(fs::path(g.path)).string(); commRemoveName = g.name; }
+                    ImGui::PopStyleColor();
+                }
+            };
+            // Smooth hover: each game eases toward lit (hovered or selected) and back, about 0.1 s.
+            static std::map<std::string, float> s_playHover;
+            auto ease = [&](const std::string& key, bool lit) {
+                float& t = s_playHover[key];
+                t += ((lit ? 1.0f : 0.0f) - t) * std::min(1.0f, ImGui::GetIO().DeltaTime * 14.0f);
+                if (std::fabs(t - (lit ? 1.0f : 0.0f)) < 0.01f) t = lit ? 1.0f : 0.0f;
+                return t;
+            };
+            // A five-point star (the UI font has no star glyph): filled gold for a favourite, an outline otherwise.
+            auto star = [](ImDrawList* d, ImVec2 c, float R, bool filled, ImU32 col) {
+                ImVec2 pts[10];
+                for (int k = 0; k < 10; ++k) {
+                    const float ang = -1.5707963f + k * 0.62831853f, rr = (k % 2 == 0) ? R : R * 0.45f;
+                    pts[k] = ImVec2(c.x + std::cos(ang) * rr, c.y + std::sin(ang) * rr);
+                }
+                if (filled) d->AddConcavePolyFilled(pts, 10, okaytheme::WarningFillU32());
+                else d->AddPolyline(pts, 10, col, ImDrawFlags_Closed, 1.6f);
+            };
+            // A round favourite button `d` wide at p; true when clicked.
+            auto starButton = [&](const char* id, ImVec2 p, float d, bool fav, float alpha, bool onArt) {
+                ImGui::SetCursorScreenPos(p);
+                const bool clicked = ImGui::InvisibleButton(id, ImVec2(d, d));
+                const bool h = ImGui::IsItemHovered();
+                ImDrawList* d0 = ImGui::GetWindowDrawList();
+                const ImVec2 c(p.x + d * 0.5f, p.y + d * 0.5f);
+                if (onArt) d0->AddCircleFilled(c, d * 0.5f, okaytheme::Shade((int)((h ? 200 : 150) * alpha)), 24);
+                else d0->AddCircleFilled(c, d * 0.5f, h ? okaytheme::Ink(30) : okaytheme::Ink(12), 24);
+                star(d0, c, d * (h ? 0.30f : 0.27f), fav, onArt ? okaytheme::OnColorU32(0.9f * alpha) : okaytheme::TextDimU32());
+                if (h) { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); ImGui::SetTooltip(fav ? "Remove from favourites" : "Add to favourites"); }
+                return clicked;
+            };
+            // Bring the selected item into view after an arrow key (a..b on screen, in the current child).
+            auto scrollIntoView = [&](ImVec2 a, ImVec2 b) {
+                if (!s_playScrollTo) return;
+                s_playScrollTo = false;
+                const float wy = ImGui::GetWindowPos().y, wh = ImGui::GetWindowSize().y, m = UiPx(12.0f);
+                if (a.y < wy + m) ImGui::SetScrollY(std::max(0.0f, ImGui::GetScrollY() - (wy + m - a.y)));
+                else if (b.y > wy + wh - m) ImGui::SetScrollY(ImGui::GetScrollY() + (b.y - (wy + wh - m)));
+            };
+            auto metaLine = [&](const PL::PlayGame& g) {
+                if (g.web) return std::string("Web game") + kDot + "opens in your browser";
+                std::string m = g.lastPlayed > 0 ? "Played " + AgoText(g.lastPlayed) : std::string("Never played");
+                const std::string pt = PL::PlaytimeText(g.seconds);
+                if (!pt.empty()) m += kDot + pt;
+                return m;
+            };
+
+            // ---- Keyboard: arrows move the selection, Enter plays it, Escape lets it go ----
+            if (!order.empty() && !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+                int pos = -1;
+                for (std::size_t k = 0; k < order.size(); ++k) if ((int)order[k] == sel) { pos = (int)k; break; }
+                int dx = 0, dy = 0;
+                if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) dx = -1;
+                if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) dx = 1;
+                if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) dy = -1;
+                if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) dy = 1;
+                if (dx || dy) {
+                    const int np = PL::PlayKeyMove(pos, (int)order.size(), g_playView == 1 ? s_playCols : 1, dx, dy);
+                    if (np >= 0) { sel = (int)order[(std::size_t)np]; s_playSel = games[(std::size_t)sel].path; s_playScrollTo = true; }
+                }
+                if (sel >= 0 && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) playGame(games[(std::size_t)sel]);
+                if (sel >= 0 && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { s_playSel.clear(); sel = -1; }
+            }
+
+            // ---- Header: the title and how many games; search, sort, view, folder, refresh ----
+            int nExported = 0;
+            for (const PL::PlayGame& g : games) if (!g.web) ++nExported;
+            {
+                char cnt[48];
+                std::snprintf(cnt, sizeof(cnt), "%d game%s", (int)games.size(), games.size() == 1 ? "" : "s");
+                sectionHeader("Play", nullptr, games.empty() ? nullptr : cnt);
+            }
+            DrawOfficialCard();   // the official game, front and centre (hidden until one is published)
+            const float TW = ImGui::GetContentRegionAvail().x;
+            const float actH = ImGui::GetFrameHeight() + UiPx(4.0f), gap = UiPx(8.0f);
+            if (!games.empty()) {
+                const char* sortItems = "Favourites first\0Name A\xE2\x80\x93Z\0Recently played\0Most played\0";
+                const float sortW = ImGui::CalcTextSize("Recently played").x + UiPx(58.0f);
+                const float segW = std::ceil(std::max(ImGui::CalcTextSize("List").x, ImGui::CalcTextSize("Grid").x) + UiPx(46.0f));
+                const std::vector<float> bw{sortW, 2 * segW, FitButtonW("Folder"), FitButtonW("Refresh")};
+                const PL::Toolbar tb = PL::LayoutToolbar(TW, UiPx(220.0f), UiPx(560.0f), bw, actH, gap);
+                const ImVec2 o = ImGui::GetCursorScreenPos();
+                ImGui::SetCursorScreenPos(ImVec2(o.x + tb.search.x, o.y + tb.search.y));
+                if (focusSearch) { ImGui::SetKeyboardFocusHere(); focusSearch = false; }
+                SearchPill("##playFilter", "Search your games  (Ctrl+F)", playFilter, sizeof(playFilter), tb.search.w, 0, actH);
+                const float fh = ImGui::GetFrameHeight();
+                ImGui::SetCursorScreenPos(ImVec2(o.x + tb.buttons[0].x, o.y + tb.buttons[0].y + (actH - fh) * 0.5f));
+                ImGui::SetNextItemWidth(tb.buttons[0].w);
+                if (SlateCombo("##playsort", &g_playSort, sortItems)) SavePrefs();
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sort order");
+                {   // List | Grid: one rounded control, the active half lit
+                    ImDrawList* dl = ImGui::GetWindowDrawList();
+                    const ImVec2 a(o.x + tb.buttons[1].x, o.y + tb.buttons[1].y), b(a.x + tb.buttons[1].w, a.y + actH);
+                    dl->AddRectFilled(a, b, okaytheme::Ink(12), actH * 0.5f);
+                    for (int v = 0; v < 2; ++v) {
+                        const ImVec2 sa(a.x + v * segW, a.y), sb(sa.x + segW, b.y);
+                        ImGui::SetCursorScreenPos(sa);
+                        ImGui::PushID(v);
+                        if (ImGui::InvisibleButton("##view", ImVec2(segW, actH)) && g_playView != v) { g_playView = v; SavePrefs(); }
+                        const bool h = ImGui::IsItemHovered(), on = g_playView == v;
+                        ImGui::PopID();
+                        if (on) dl->AddRectFilled(ImVec2(sa.x + 2, sa.y + 2), ImVec2(sb.x - 2, sb.y - 2), ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.30f)), actH * 0.5f - 2);
+                        else if (h) dl->AddRectFilled(ImVec2(sa.x + 2, sa.y + 2), ImVec2(sb.x - 2, sb.y - 2), okaytheme::Ink(16), actH * 0.5f - 2);
+                        const ImU32 col = on ? ImGui::GetColorU32(accLt) : (h ? cText : cDim);
+                        const float gx = sa.x + UiPx(14.0f), gy = sa.y + actH * 0.5f, s = UiPx(5.0f);
+                        if (v == 0) for (int k = -1; k <= 1; ++k) dl->AddRectFilled(ImVec2(gx - s, gy + k * s * 0.9f - 0.8f), ImVec2(gx + s, gy + k * s * 0.9f + 0.8f), col);   // three lines
+                        else for (int k = 0; k < 4; ++k) {                                                                                                                       // four squares
+                            const float qx = gx - s + (k % 2) * (s + 1.0f), qy = gy - s + (k / 2) * (s + 1.0f);
+                            dl->AddRectFilled(ImVec2(qx, qy), ImVec2(qx + s - 1.0f, qy + s - 1.0f), col, 1.0f);
+                        }
+                        dl->AddText(ImVec2(gx + s + UiPx(7.0f), gy - lh * 0.5f), col, v == 0 ? "List" : "Grid");
+                        if (h) { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); ImGui::SetTooltip(v == 0 ? "List view: name, last played, play time, size" : "Grid view: covers"); }
+                    }
+                }
+                ImGui::SetCursorScreenPos(ImVec2(o.x + tb.buttons[2].x, o.y + tb.buttons[2].y));
+                if (ImGui::Button("Folder", ImVec2(tb.buttons[2].w, actH))) OpenExternal(g_exeDir);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open the games folder");
+                ImGui::SetCursorScreenPos(ImVec2(o.x + tb.buttons[3].x, o.y + tb.buttons[3].y));
+                if (ImGui::Button("Refresh", ImVec2(tb.buttons[3].w, actH))) { refreshPlay(); Toast("Library refreshed", 1); }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Look for new games");
+                ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + tb.height + UiPx(12.0f)));
+                ImGui::Dummy(ImVec2(0, 0));
+
+                // Shelves, with how many games each holds.
+                std::vector<Chip> chips((std::size_t)PL::PlayShelf::Count);
+                for (int i = 0; i < (int)PL::PlayShelf::Count; ++i) {
+                    chips[(std::size_t)i].label = PL::PlayShelfName((PL::PlayShelf)i);
+                    chips[(std::size_t)i].count = PL::PlayShelfCount(games, (PL::PlayShelf)i);
+                }
+                if (s_webGames.empty() && shelf != PL::PlayShelf::Web) chips.pop_back();   // no web games: no Web chip
+                const int hit = ChipRow("##playshelves", chips, (int)shelf, TW);
+                if (hit >= 0 && hit != g_playShelf) { g_playShelf = hit; SavePrefs(); }
+                // Collections (Steam-style): All, one chip per collection, + New collection, Delete for the active one.
+                ImGui::Dummy(ImVec2(0, UiPx(2.0f)));
+                {
+                    std::vector<Chip> cc;
+                    cc.push_back(Chip{"All collections"});
+                    int on = 0, k = 1;
+                    for (auto& kv : g_collections) {
+                        Chip c; c.label = kv.first; c.count = (int)kv.second.size(); c.dot = ImGui::GetColorU32(NameColor(kv.first));
+                        if (g_collFilter == kv.first) on = k;
+                        cc.push_back(c); ++k;
+                    }
+                    cc.push_back(Chip{"+ New collection"});
+                    if (!g_collFilter.empty()) cc.push_back(Chip{"Delete this collection"});
+                    const int ch = ChipRow("##playcolls", cc, g_collections.empty() ? -1 : on, TW);
+                    const int newAt = (int)g_collections.size() + 1;
+                    if (ch == 0) g_collFilter.clear();
+                    else if (ch > 0 && ch < newAt) { auto it = g_collections.begin(); std::advance(it, ch - 1); g_collFilter = g_collFilter == it->first ? std::string() : it->first; }
+                    else if (ch == newAt) ImGui::OpenPopup("##newcoll");
+                    else if (ch == newAt + 1) { g_collections.erase(g_collFilter); g_collFilter.clear(); SavePrefs(); Toast("Collection deleted", 1); }
                     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
                     if (ImGui::BeginPopup("##newcoll")) {
                         static char cbuf[48] = "";
                         ImGui::TextDisabled("New collection");
-                        ImGui::SetNextItemWidth(220);
-                        bool ok = ImGui::InputTextWithHint("##cn", "Name...", cbuf, sizeof(cbuf),
-                                                           ImGuiInputTextFlags_EnterReturnsTrue);
+                        ImGui::SetNextItemWidth(UiPx(220.0f));
+                        const bool ok = ImGui::InputTextWithHint("##cn", "Name...", cbuf, sizeof(cbuf), ImGuiInputTextFlags_EnterReturnsTrue);
                         ImGui::SameLine();
                         if ((ImGui::Button("Create") || ok) && cbuf[0]) {
                             std::string nm = cbuf;
-                            for (char& ch : nm) if (ch == '|') ch = '-';   // '|' is the save delimiter
+                            for (char& c2 : nm) if (c2 == '|') c2 = '-';   // '|' is the save delimiter
                             g_collections[nm]; g_collFilter = nm; SavePrefs();
                             cbuf[0] = '\0'; ImGui::CloseCurrentPopup();
                         }
                         ImGui::EndPopup();
                     }
-                    // Manage the active collection: rename-free, but allow delete.
-                    if (!g_collFilter.empty()) {
-                        ImGui::SameLine();
-                        if (ImGui::SmallButton("Delete collection")) {
-                            g_collections.erase(g_collFilter); g_collFilter.clear(); SavePrefs();
-                            Toast("Collection deleted", 1);
-                        }
-                    }
-                    ImGui::Dummy(ImVec2(0, 6));
                 }
-
-                // "Jump back in": a hero card for the most-recently-played game
-                // that still exists on disk (hidden while searching).
-                if (playFilter[0] == '\0' && !player.empty()) {
-                    std::string resume;
-                    for (const auto& rp : g_recent)
-                        if (std::find_if(scenes.begin(), scenes.end(),
-                                [&](const fs::path& s){ return s.string() == rp; }) != scenes.end()) { resume = rp; break; }
-                    if (!resume.empty()) {
-                        fs::path rpath(resume);
-                        std::string rname = rpath.filename().string();
-                        ImGui::BeginChild("resume", ImVec2(0, 66), true, ImGuiWindowFlags_NoScrollbar);
-                        ImGui::SetCursorPos(ImVec2(10, 11));
-                        DrawGameIcon(resume, rname, 44.0f);
-                        ImGui::SameLine();
-                        ImGui::BeginGroup();
-                        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4);
-                        ImGui::TextDisabled("JUMP BACK IN");
-                        ImGui::Text("%s", rname.c_str());
-                        ImGui::EndGroup();
-                        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 100);
-                        ImGui::SetCursorPosY(13.0f);
-                        if (PrimaryButton("Resume", ImVec2(okl::FitButtonW("Resume", okl::UiPx(96.0f)), okl::UiPx(40.0f)))) {
-                            Launch(player, resume); RecordPlayed(resume); SavePrefs();
-                            Toast(std::string("Playing ") + rname);
-                        }
-                        ImGui::EndChild();
-                        ImGui::Dummy(ImVec2(0, 6));
-                    }
-                }
-
-                // Display order: optional favorites-first, then name A–Z.
-                std::vector<std::size_t> order(scenes.size());
-                for (std::size_t i = 0; i < scenes.size(); ++i) order[i] = i;
-                std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-                    if (g_playSort == 0) {
-                        bool fa = IsFavorite(scenes[a].string()), fb = IsFavorite(scenes[b].string());
-                        if (fa != fb) return fa;
-                    } else if (g_playSort == 2) {
-                        std::size_t ra = RecentRank(scenes[a].string()), rb = RecentRank(scenes[b].string());
-                        if (ra != rb) return ra < rb;
-                    } else if (g_playSort == 3) {
-                        int ca = PlayCount(scenes[a].string()), cb = PlayCount(scenes[b].string());
-                        if (ca != cb) return ca > cb;
-                    }
-                    return lower(scenes[a].filename().string()) < lower(scenes[b].filename().string());
-                });
-                // Play shows only *built* games (exported with File > Build Game),
-                // never loose dev scenes.
-                order.erase(std::remove_if(order.begin(), order.end(),
-                    [&](std::size_t idx){ return !IsBuiltGame(scenes[idx]); }), order.end());
-                // Collection filter: keep only games in the active collection.
-                if (!g_collFilter.empty())
-                    order.erase(std::remove_if(order.begin(), order.end(),
-                        [&](std::size_t idx){ return !InCollection(g_collFilter, scenes[idx].string()); }),
-                        order.end());
-
-                std::string needle = lower(playFilter);
-                int shown = 0;
-                // ---- Grid view: big tiles, double-click to play ----
-                if (g_playView == 1) {
-                    const float tileW = 112.0f, tileH = 128.0f;
-                    int cols = (int)(ImGui::GetContentRegionAvail().x / (tileW + 8.0f));
-                    if (cols < 2) cols = 2;
-                    int col = 0;
-                    for (std::size_t oi = 0; oi < order.size(); ++oi) {
-                        std::size_t i = order[oi];
-                        std::string name = scenes[i].filename().string();
-                        if (!needle.empty() && lower(name).find(needle) == std::string::npos)
-                            continue;
-                        ++shown;
-                        std::string path = scenes[i].string();
-                        bool fav = IsFavorite(path);
-                        if (col) ImGui::SameLine();
-                        ImGui::PushID((int)i);
-                        ImGui::BeginChild("gtile", ImVec2(tileW, tileH), true, ImGuiWindowFlags_NoScrollbar);
-                        HoverRing();
-                        ImGui::SetCursorPos(ImVec2((tileW - 64.0f) * 0.5f, 12.0f));
-                        DrawGameIcon(path, name, 64.0f);
-                        std::string nm = name;
-                        if (nm.size() > 13) nm = nm.substr(0, 12) + "..";
-                        ImVec2 nts = ImGui::CalcTextSize(nm.c_str());
-                        ImGui::SetCursorPos(ImVec2((tileW - nts.x) * 0.5f, 88.0f));
-                        ImGui::TextUnformatted(nm.c_str());
-                        ImGui::SetCursorPos(ImVec2((tileW - ImGui::CalcTextSize("2 d ago").x) * 0.5f, 104.0f));
-                        std::string gago = ModifiedAgo(scenes[i]);
-                        if (!gago.empty()) ImGui::TextDisabled("%s", gago.c_str());
-                        bool tileHov = ImGui::IsWindowHovered();
-                        bool overStar = false, overPlay = false;
-                        ImVec2 wmn = ImGui::GetWindowPos();
-                        // Play-count badge, top-left, for games that have been played.
-                        int gpc = PlayCount(path);
-                        if (gpc > 0) {
-                            char cb[16]; std::snprintf(cb, sizeof(cb), "%d\xC3\x97", gpc);
-                            ImVec2 cs = ImGui::CalcTextSize(cb);
-                            ImVec2 bp(wmn.x + 8, wmn.y + 8);
-                            ImDrawList* cdl = ImGui::GetWindowDrawList();
-                            cdl->AddRectFilled(bp, ImVec2(bp.x + cs.x + 10, bp.y + cs.y + 4),
-                                               ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.30f)), 7.0f);
-                            cdl->AddText(ImVec2(bp.x + 5, bp.y + 2), ImGui::GetColorU32(ImGuiCol_Text), cb);
-                        }
-                        if (fav || tileHov) {
-                            // Gold star badge, top-right: filled when favorited, a gray
-                            // outline on hover — and clickable either way to toggle.
-                            ImVec2 fc(wmn.x + tileW - 14.0f, wmn.y + 14.0f);
-                            ImVec2 m = ImGui::GetIO().MousePos;
-                            overStar = (m.x - fc.x) * (m.x - fc.x) + (m.y - fc.y) * (m.y - fc.y) < 10.0f * 10.0f;
-                            float R = overStar ? 7.5f : 6.0f;
-                            ImVec2 pts[10];
-                            for (int k2 = 0; k2 < 10; ++k2) {
-                                float ang = -1.5707963f + k2 * 0.62831853f;
-                                float rr = (k2 % 2 == 0) ? R : R * 0.45f;
-                                pts[k2] = ImVec2(fc.x + std::cos(ang) * rr, fc.y + std::sin(ang) * rr);
-                            }
-                            ImDrawList* sdl = ImGui::GetWindowDrawList();
-                            if (fav)
-                                sdl->AddConcavePolyFilled(pts, 10, okaytheme::WarningFillU32());
-                            else
-                                sdl->AddPolyline(pts, 10, okaytheme::TextDimU32(0.863f), ImDrawFlags_Closed, 1.6f);
-                        }
-                        if (tileHov) {
-                            // Hover play overlay on the icon: dark disc + accent triangle.
-                            // A single click on it plays right away (double-click elsewhere
-                            // on the tile still works).
-                            ImVec2 cc(wmn.x + tileW * 0.5f, wmn.y + 44.0f);
-                            ImVec2 m = ImGui::GetIO().MousePos;
-                            overPlay = (m.x - cc.x) * (m.x - cc.x) + (m.y - cc.y) * (m.y - cc.y) < 17.0f * 17.0f;
-                            ImDrawList* odl = ImGui::GetWindowDrawList();
-                            odl->AddCircleFilled(cc, 16.0f, okaytheme::U32(okaytheme::kDeep, ((overPlay ? 215 : 165) / 255.0f)));
-                            odl->AddCircle(cc, 16.0f, ImGui::GetColorU32(kAccent), 0, overPlay ? 2.2f : 1.4f);
-                            odl->AddTriangleFilled(ImVec2(cc.x - 4.5f, cc.y - 7.0f),
-                                                   ImVec2(cc.x - 4.5f, cc.y + 7.0f),
-                                                   ImVec2(cc.x + 8.0f, cc.y), okaytheme::OnColorU32(0.961f));
-                        }
-                        if (tileHov) {
-                            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                            if (overStar)
-                                ImGui::SetTooltip(fav ? "Unfavorite" : "Favorite");
-                            else
-                                ImGui::SetTooltip("Double-click to play %s", name.c_str());
-                            // MouseClickedCount == 1 so the second click of a fast
-                            // double on the overlay doesn't launch the game twice.
-                            bool click1 = ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
-                                          ImGui::GetIO().MouseClickedCount[ImGuiMouseButton_Left] == 1;
-                            if (overStar && click1) {
-                                ToggleFavorite(path); SavePrefs();
-                            } else if ((overPlay && click1) ||
-                                       (!overStar && !overPlay && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))) {
-                                Launch(player, path);
-                                RecordPlayed(path); SavePrefs();
-                                Toast(std::string("Playing ") + name);
-                            }
-                        }
-                        if (ImGui::BeginPopupContextWindow("gtilectx", ImGuiPopupFlags_MouseButtonRight)) {
-                            if (ImGui::MenuItem("Play")) {
-                                Launch(player, path); RecordPlayed(path); SavePrefs();
-                                Toast(std::string("Playing ") + name);
-                            }
-                            if (ImGui::MenuItem(fav ? "Unfavorite" : "Favorite")) { ToggleFavorite(path); SavePrefs(); }
-                            if (ImGui::MenuItem("Show in Explorer")) OpenExternal(scenes[i].parent_path().string());
-                            if (ImGui::MenuItem("Copy Path")) ImGui::SetClipboardText(path.c_str());
-                            ImGui::EndPopup();
-                        }
-                        ImGui::EndChild();
-                        ImGui::PopID();
-                        if (++col >= cols) col = 0;
-                    }
-                    if (shown == 0)
-                        ImGui::TextDisabled("No games match \"%s\".", playFilter);
-                    else
-                        ImGui::TextDisabled("%d game%s%s", shown, shown == 1 ? "" : "s",
-                                            needle.empty() ? "" : " matching");
-                } else {
-                for (std::size_t oi = 0; oi < order.size(); ++oi) {
-                    std::size_t i = order[oi];
-                    std::string name = scenes[i].filename().string();
-                    if (!needle.empty() && lower(name).find(needle) == std::string::npos)
-                        continue;
-                    ++shown;
-                    std::string path = scenes[i].string();
-                    bool fav = IsFavorite(path);
-                    ImGui::PushID((int)i);
-                    ImGui::BeginChild("game", ImVec2(0, 64), true, ImGuiWindowFlags_NoScrollbar);
-                    HoverRing();
-                    ImGui::SetCursorPos(ImVec2(10, 10));
-                    DrawGameIcon(path, name, 44.0f);
-                    ImGui::SameLine();
-                    ImGui::BeginGroup();
-                    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 3);
-                    ImGui::Text("%s", name.c_str());
-                    if (RecentRank(path) < 3) {
-                        // "recent" as a small accent pill chip next to the name.
-                        ImGui::SameLine(0, 8);
-                        const char* rl = "recent";
-                        ImVec2 rs = ImGui::CalcTextSize(rl);
-                        ImVec2 pp = ImGui::GetCursorScreenPos();
-                        float ph = rs.y + 4.0f, pw = rs.x + 14.0f;
-                        ImDrawList* rdl = ImGui::GetWindowDrawList();
-                        rdl->AddRectFilled(ImVec2(pp.x, pp.y - 1), ImVec2(pp.x + pw, pp.y - 1 + ph),
-                                           ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.20f)),
-                                           ph * 0.5f);
-                        rdl->AddText(ImVec2(pp.x + 7, pp.y + 1), ImGui::GetColorU32(kAccent), rl);
-                        ImGui::Dummy(ImVec2(pw, rs.y));
-                    }
-                    std::string ago = ModifiedAgo(scenes[i]);
-                    std::string sub = scenes[i].parent_path().string();
-                    if (!ago.empty()) sub += "  \xC2\xB7  " + ago;
-                    int pc = PlayCount(path);
-                    if (pc > 0) {
-                        char pb[64];
-                        std::string la = AgoText(LastPlayed(path));
-                        std::snprintf(pb, sizeof(pb), "  \xC2\xB7  played %d\xC3\x97%s%s",
-                                      pc, la.empty() ? "" : "  \xC2\xB7  last ", la.c_str());
-                        sub += pb;
-                    }
-                    ImGui::TextDisabled("%s", sub.c_str());
-                    ImGui::EndGroup();
-                    // Right-aligned: favorite star, Folder, Play.
-                    ImGui::SameLine(ImGui::GetContentRegionAvail().x - (36 + 82 + 80 + 20));
-                    ImGui::SetCursorPosY(12.0f);
-                    if (ImGui::Button("##fav", ImVec2(36, 40))) { ToggleFavorite(path); SavePrefs(); }
-                    {
-                        // Drawn five-point star (the UI font has no ★ glyph):
-                        // filled gold when favorited, gray outline otherwise.
-                        ImVec2 fmn = ImGui::GetItemRectMin(), fmx = ImGui::GetItemRectMax();
-                        ImVec2 fc((fmn.x + fmx.x) * 0.5f, (fmn.y + fmx.y) * 0.5f);
-                        float R = 9.0f;
-                        ImVec2 pts[10];
-                        for (int k = 0; k < 10; ++k) {
-                            float ang = -1.5707963f + k * 0.62831853f;
-                            float rr = (k % 2 == 0) ? R : R * 0.45f;
-                            pts[k] = ImVec2(fc.x + std::cos(ang) * rr, fc.y + std::sin(ang) * rr);
-                        }
-                        ImDrawList* fdl = ImGui::GetWindowDrawList();
-                        if (fav)
-                            fdl->AddConcavePolyFilled(pts, 10, okaytheme::WarningFillU32());
-                        else
-                            fdl->AddPolyline(pts, 10, okaytheme::TextDimU32(),
-                                             ImDrawFlags_Closed, 1.6f);
-                    }
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip(fav ? "Unfavorite" : "Favorite");
-                    ImGui::SameLine();
-                    if (ImGui::Button("Folder", ImVec2(okl::FitButtonW("Folder", okl::UiPx(82.0f)), okl::UiPx(40.0f)))) OpenExternal(scenes[i].parent_path().string());
-                    ImGui::SameLine();
-                    if (PrimaryButton("Play", ImVec2(okl::FitButtonW("Play", okl::UiPx(80.0f)), okl::UiPx(40.0f)))) {
-                        Launch(player, path);
-                        RecordPlayed(path); SavePrefs();
-                        Toast(std::string("Playing ") + name);
-                    }
-                    // Double-click anywhere on the row also plays it.
-                    if (ImGui::IsWindowHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                        Launch(player, path);
-                        RecordPlayed(path); SavePrefs();
-                        Toast(std::string("Playing ") + name);
-                    }
-                    // Right-click anywhere on the row for the usual file actions.
-                    if (ImGui::BeginPopupContextWindow("gamectx", ImGuiPopupFlags_MouseButtonRight)) {
-                        if (ImGui::MenuItem("Play")) {
-                            Launch(player, path); RecordPlayed(path); SavePrefs();
-                            Toast(std::string("Playing ") + name);
-                        }
-                        if (ImGui::MenuItem(fav ? "Unfavorite" : "Favorite")) { ToggleFavorite(path); SavePrefs(); }
-                        if (ImGui::BeginMenu("Collections")) {
-                            for (auto& kv : g_collections) {
-                                bool in = InCollection(kv.first, path);
-                                if (ImGui::MenuItem(kv.first.c_str(), nullptr, in)) {
-                                    ToggleInCollection(kv.first, path); SavePrefs();
-                                }
-                            }
-                            if (!g_collections.empty()) ImGui::Separator();
-                            static char nbuf[48] = "";
-                            ImGui::TextDisabled("New collection");
-                            ImGui::SetNextItemWidth(160);
-                            bool mk = ImGui::InputTextWithHint("##mkcoll", "Name...", nbuf, sizeof(nbuf),
-                                                               ImGuiInputTextFlags_EnterReturnsTrue);
-                            ImGui::SameLine();
-                            if ((ImGui::SmallButton("Add") || mk) && nbuf[0]) {
-                                std::string nm = nbuf; for (char& ch : nm) if (ch == '|') ch = '-';
-                                g_collections[nm].push_back(path); SavePrefs();
-                                nbuf[0] = '\0';
-                            }
-                            ImGui::EndMenu();
-                        }
-                        if (ImGui::MenuItem("Show in Explorer")) OpenExternal(scenes[i].parent_path().string());
-                        if (ImGui::MenuItem("Copy Path")) ImGui::SetClipboardText(path.c_str());
-                        if (ImGui::MenuItem("Publish to Marketplace...")) {
-                            g_pendingPublishTitle = scenes[i].stem().string();   // Market tab prefills + opens its form
-                            tab = 7;
-                        }
-                        ImGui::EndPopup();
-                    }
-                    ImGui::EndChild();
-                    ImGui::PopID();
-                }
-                if (shown == 0)
-                    ImGui::TextDisabled("No games match \"%s\".", playFilter);
-                else {
-                    long totalLaunches = 0;   // lifetime launches across this library
-                    for (const auto& s : scenes) totalLaunches += PlayCount(s.string());
-                    if (totalLaunches > 0)
-                        ImGui::TextDisabled("%d game%s%s  \xC2\xB7  %ld total launch%s", shown,
-                                            shown == 1 ? "" : "s", needle.empty() ? "" : " matching",
-                                            totalLaunches, totalLaunches == 1 ? "" : "es");
-                    else
-                        ImGui::TextDisabled("%d game%s%s", shown, shown == 1 ? "" : "s",
-                                            needle.empty() ? "" : " matching");
-                }
-                }   // end list view
+                ImGui::Dummy(ImVec2(0, UiPx(8.0f)));
             }
+
+            // ---- The body: the library, and the details sheet beside it when a game is selected and there is room ----
+            const float bodyH = std::max(UiPx(160.0f), ImGui::GetContentRegionAvail().y - PageFooterH());
+            const float sheetW = std::clamp(TW * 0.27f, UiPx(290.0f), UiPx(360.0f)), sheetGap = UiPx(16.0f);
+            const PL::SidePanel side = PL::LayoutSidePanel(TW, sheetW, sheetGap, UiPx(900.0f), sel < 0, false);
+
+            // The details of one game: its art, Play, favourite / folder / more, then what the launcher knows about it.
+            auto drawDetails = [&](const PL::PlayGame& g, float w, bool inPopup) {
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                const ImVec2 p0 = ImGui::GetCursorScreenPos();
+                // The art in the popup too (round 7: a picture in an OkayUI popup was drawn under the popup's background; fixed in OkayUI).
+                const float artH = std::floor(w * 0.5625f), r = UiPx(12.0f);
+                DrawGameArt(dl, g.path, g.name, p0, ImVec2(p0.x + w, p0.y + artH), r);
+                if (!inPopup) {
+                    const float cd = UiPx(28.0f);
+                    ImGui::SetCursorScreenPos(ImVec2(p0.x + w - cd - UiPx(8.0f), p0.y + UiPx(8.0f)));
+                    if (RoundIconButton("##closesheet", kRibClose, cd, okaytheme::Shade(150), okaytheme::Shade(210), okaytheme::OnColorU32(0.95f), "Close (Esc)")) s_playSel.clear();
+                }
+                ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + artH + UiPx(14.0f)));
+                ImGui::SetWindowFontScale(1.30f);
+                const std::string nm = FitText(g.name, w);
+                ImGui::TextUnformatted(nm.c_str());
+                ImGui::SetWindowFontScale(1.0f);
+                const fs::path gp(g.path);
+                const ExportInfo* ei = g.web ? nullptr : &ExportInfoOf(gp);
+                std::string kind = g.web ? std::string("HTML game") + kDot + "opens in your browser"
+                                         : std::string(g.installed ? "Installed game" : "Your exported game");
+                if (ei && !ei->version.empty()) kind += kDot + std::string("v") + ei->version;
+                ImGui::TextColored(accLt, "%s", FitText(kind, w).c_str());
+                ImGui::Dummy(ImVec2(0, UiPx(6.0f)));
+                const bool canPlay = g.web || !player.empty();
+                ImGui::BeginDisabled(!canPlay);
+                if (PrimaryButton(g.web ? "Play in browser" : "Play", ImVec2(w, ImGui::GetFrameHeight() + UiPx(16.0f)))) playGame(g);
+                ImGui::EndDisabled();
+                if (!canPlay && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The game player is missing: reinstall this version from Versions.");
+                ImGui::Dummy(ImVec2(0, UiPx(2.0f)));
+                {   // Favourite, Open folder, More
+                    const float bh = ImGui::GetFrameHeight() + UiPx(4.0f), mw = bh;
+                    const float half = std::floor((w - mw - 2 * gap) * 0.5f);
+                    if (ImGui::Button(g.favorite ? "Unfavourite" : "Favourite", ImVec2(half, bh))) { ToggleFavorite(g.path); SavePrefs(); }
+                    ImGui::SameLine(0, gap);
+                    if (ImGui::Button("Open folder", ImVec2(half, bh))) OpenExternal(gameFolder(g).string());
+                    ImGui::SameLine(0, gap);
+                    if (RoundIconButton("##sheetmore", kRibMore, mw, okaytheme::Ink(14), okaytheme::Ink(30), cText, "More")) ImGui::OpenPopup("##sheetctx");
+                    if (ImGui::BeginPopup("##sheetctx")) { gameMenu(g); ImGui::EndPopup(); }
+                }
+                ImGui::Dummy(ImVec2(0, UiPx(10.0f)));
+                // What the launcher knows: label on the left, value on the right.
+                auto row = [&](const char* label, const std::string& value) {
+                    const ImVec2 rp = ImGui::GetCursorScreenPos();
+                    ImDrawList* d = ImGui::GetWindowDrawList();
+                    d->AddText(rp, cDim, label);
+                    const std::string v = FitText(value, std::max(0.0f, w - ImGui::CalcTextSize(label).x - UiPx(16.0f)));
+                    d->AddText(ImVec2(rp.x + w - ImGui::CalcTextSize(v.c_str()).x, rp.y), cText, v.c_str());
+                    ImGui::Dummy(ImVec2(w, lh + UiPx(4.0f)));
+                    d->AddLine(ImVec2(rp.x, rp.y + lh + UiPx(7.0f)), ImVec2(rp.x + w, rp.y + lh + UiPx(7.0f)), okaytheme::Ink(10));
+                    ImGui::Dummy(ImVec2(0, UiPx(4.0f)));
+                };
+                row("Last played", g.lastPlayed > 0 ? AgoText(g.lastPlayed) : std::string("Never"));
+                if (!g.web) row("Play time", g.seconds > 0 ? PL::PlaytimeText(g.seconds) : std::string(kDash));
+                row("Launches", g.plays > 0 ? std::to_string(g.plays) : std::string(kDash));
+                if (!g.web) row("Size on disk", OffBytes((long long)ExportBytes(fs::path(g.path))));
+                {
+                    std::string cs;
+                    for (auto& kv : g_collections) if (InCollection(kv.first, g.path)) cs += (cs.empty() ? "" : ", ") + kv.first;
+                    row("Collections", cs.empty() ? std::string("None") : cs);
+                }
+                ImGui::TextDisabled("Location");
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
+                ImGui::TextWrapped("%s", gameFolder(g).string().c_str());
+                ImGui::PopTextWrapPos();
+                if (g.installed) {
+                    ImGui::Dummy(ImVec2(0, UiPx(8.0f)));
+                    ImGui::PushStyleColor(ImGuiCol_Text, okaytheme::Current().danger);
+                    if (ImGui::Button("Remove from library...", ImVec2(w, 0))) { commRemovePath = CommunityItemRoot(fs::path(g.path)).string(); commRemoveName = g.name; }
+                    ImGui::PopStyleColor();
+                }
+            };
+
+            ImGui::BeginChild("##playbody", ImVec2(side.contentW, bodyH), false);
+            {
+                const float W = ImGui::GetContentRegionAvail().x;
+                if (player.empty() && nExported > 0) {   // the player program is missing: say so, with the way to get it back
+                    ImGui::PushStyleColor(ImGuiCol_Text, okaytheme::Current().warning);
+                    ImGui::TextWrapped("The game player (OkaySpacePlayer) is missing, so games can't start. Reinstall this version from Versions.");
+                    ImGui::PopStyleColor();
+                    if (ImGui::SmallButton("Open Versions")) { tab = 15; g_lastTab = 15; SavePrefs(); }
+                    ImGui::Dummy(ImVec2(0, UiPx(8.0f)));
+                }
+                if (games.empty()) {
+                    if (player.empty()) {
+                        EmptyState(kIcoAlert, "The game player is missing", "Games run in OkaySpacePlayer, which should sit next to the launcher. Reinstall this version from Versions to get it back.", UiPx(40.0f));
+                        const float bw = FitButtonW("Open Versions", UiPx(160.0f));
+                        ImGui::Dummy(ImVec2(0, UiPx(10.0f)));
+                        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - bw) * 0.5f));
+                        if (PrimaryButton("Open Versions", ImVec2(bw, ImGui::GetFrameHeight() + UiPx(10.0f)))) { tab = 15; g_lastTab = 15; SavePrefs(); }
+                    } else {
+                        // No exported games: a friendly card that says how games get here, with the next steps.
+                        ImGui::Dummy(ImVec2(0, UiPx(18.0f)));
+                        ImGui::PushStyleColor(ImGuiCol_ChildBg, okaytheme::kRaised);
+                        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, UiPx(14.0f));
+                        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(UiPx(24.0f), UiPx(26.0f)));
+                        ImGui::BeginChild("noGames", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+                        {
+                            const float cw = ImGui::GetContentRegionAvail().x;
+                            ImDrawList* dl = ImGui::GetWindowDrawList();
+                            const ImVec2 c0 = ImGui::GetCursorScreenPos();
+                            // Three placeholder covers fanned out behind the play icon.
+                            const float tw = UiPx(92.0f), th = std::floor(tw * 0.625f);
+                            const char* fake[3] = {"Your Game", "Next Level", "Big Idea"};
+                            for (int k = 0; k < 3; ++k) {
+                                const float ox = (k - 1) * (tw * 0.72f), oy = k == 1 ? 0.0f : UiPx(10.0f);
+                                const ImVec2 a(c0.x + cw * 0.5f - tw * 0.5f + ox, c0.y + oy);
+                                if (k != 1) DrawCoverPlaceholder(dl, fake[k], a, ImVec2(a.x + tw, a.y + th), UiPx(10.0f));
+                            }
+                            const ImVec2 a1(c0.x + cw * 0.5f - tw * 0.5f, c0.y);
+                            DrawCoverPlaceholder(dl, fake[1], a1, ImVec2(a1.x + tw, a1.y + th), UiPx(10.0f));
+                            const ImVec2 ic(c0.x + cw * 0.5f, c0.y + th * 0.5f);
+                            dl->AddCircleFilled(ic, UiPx(20.0f), cAcc, 32);
+                            dl->AddTriangleFilled(ImVec2(ic.x - UiPx(6.0f), ic.y - UiPx(9.0f)), ImVec2(ic.x - UiPx(6.0f), ic.y + UiPx(9.0f)), ImVec2(ic.x + UiPx(10.0f), ic.y), okaytheme::OnColorU32());
+                            ImGui::Dummy(ImVec2(cw, th + UiPx(22.0f)));
+                            auto centered = [&](const char* t, bool dim) {
+                                const float w = ImGui::CalcTextSize(t).x;
+                                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (cw - w) * 0.5f));
+                                if (dim) ImGui::TextDisabled("%s", t); else ImGui::TextUnformatted(t);
+                            };
+                            ImGui::SetWindowFontScale(1.15f);
+                            centered("No games in your library yet", false);
+                            ImGui::SetWindowFontScale(1.0f);
+                            ImGui::Dummy(ImVec2(0, 2));
+                            centered("Only exported games play here. Open a project on Create and export it with File > Build Game,", true);
+                            centered("or drop an exported game (or an .html web game) onto this window.", true);
+                            ImGui::Dummy(ImVec2(0, UiPx(12.0f)));
+                            const float b1 = FitButtonW("Create a game", UiPx(150.0f)), b2 = FitButtonW("Open games folder"), b3 = FitButtonW("Refresh", UiPx(90.0f));
+                            const float bh = ImGui::GetFrameHeight() + UiPx(10.0f), bg = UiPx(8.0f);
+                            const bool oneRow = b1 + b2 + b3 + 2 * bg <= cw;   // a narrow card stacks them
+                            const float rw = oneRow ? b1 + b2 + b3 + 2 * bg : b1;
+                            const float x0 = ImGui::GetCursorPosX();
+                            ImGui::SetCursorPosX(x0 + std::max(0.0f, (cw - rw) * 0.5f));
+                            if (PrimaryButton("Create a game", ImVec2(b1, bh))) tab = 0;
+                            if (oneRow) ImGui::SameLine(0, bg); else ImGui::SetCursorPosX(x0 + std::max(0.0f, (cw - b2) * 0.5f));
+                            if (ImGui::Button("Open games folder", ImVec2(b2, bh))) OpenExternal(g_exeDir);
+                            if (oneRow) ImGui::SameLine(0, bg); else ImGui::SetCursorPosX(x0 + std::max(0.0f, (cw - b3) * 0.5f));
+                            if (ImGui::Button("Refresh", ImVec2(b3, bh))) refreshPlay();
+                        }
+                        ImGui::EndChild();
+                        ImGui::PopStyleVar(2);
+                        ImGui::PopStyleColor();
+                    }
+                } else {
+                    // ---- Continue playing: the last game played, big (the All shelf, no search, no collection) ----
+                    const int cont = PL::PlayContinueIndex(games);
+                    if (cont >= 0 && shelf == PL::PlayShelf::All && needle.empty() && g_collFilter.empty()) {
+                        const PL::PlayGame& g = games[(std::size_t)cont];
+                        ImGui::SetWindowFontScale(1.7f);
+                        const float titleH = ImGui::GetFontSize();
+                        ImGui::SetWindowFontScale(1.0f);
+                        const float btnH = ImGui::GetFrameHeight() + UiPx(16.0f), r = UiPx(14.0f);
+                        const PL::PlayHero h = PL::LayoutPlayHero(W, UiPx(196.0f), UiPx(26.0f), lh, titleH, FitButtonW("Play", UiPx(150.0f)),
+                                                                  FitButtonW("Details", UiPx(96.0f)), btnH, UiPx(10.0f), UiPx(560.0f));
+                        ImDrawList* dl = ImGui::GetWindowDrawList();
+                        const ImVec2 cp = ImGui::GetCursorScreenPos();
+                        auto at = [&](const PL::Rect& q) { return ImVec2(cp.x + q.x, cp.y + q.y); };
+                        auto end = [&](const PL::Rect& q) { return ImVec2(cp.x + q.R(), cp.y + q.B()); };
+                        ImGui::SetNextItemAllowOverlap();
+                        ImGui::InvisibleButton("##hero", ImVec2(h.hero.w, h.hero.h));
+                        const bool hov = ImGui::IsItemHovered();
+                        if (hov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) playGame(g);
+                        if (ImGui::BeginPopupContextItem("##heroctx")) { gameMenu(g); ImGui::EndPopup(); }
+                        const float t = ease("##hero", hov);
+                        const ImU32 raised = ImGui::GetColorU32(okaytheme::kRaised);
+                        dl->AddRectFilled(at(h.hero), end(h.hero), raised, r);
+                        if (h.artFull) {
+                            DrawGameArt(dl, g.path, g.name, at(h.art), end(h.art), r);
+                            dl->AddRectFilled(at(h.art), end(h.art), okaytheme::Shade(150), r);   // a wash so the text reads on the art
+                        } else {
+                            DrawGameArt(dl, g.path, g.name, at(h.art), end(h.art), r, ImDrawFlags_RoundCornersRight);
+                            const ImU32 clear = ImGui::GetColorU32(okaytheme::WithAlpha(okaytheme::kRaised, 0.0f));
+                            dl->AddRectFilledMultiColor(at(h.art), ImVec2(cp.x + h.art.x + h.art.w * 0.45f, cp.y + h.art.B()), raised, clear, clear, raised);   // the art fades into the card
+                        }
+                        dl->AddRect(at(h.hero), end(h.hero), ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.30f + 0.30f * t)), r, 0, 1.0f + t);
+                        ImGui::SetWindowFontScale(0.82f);
+                        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), at(h.kicker), ImGui::GetColorU32(accLt), "CONTINUE PLAYING");
+                        ImGui::SetWindowFontScale(1.7f);
+                        const std::string tt = FitText(g.name, h.title.w);
+                        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), at(h.title), h.artFull ? okaytheme::OnColorU32() : cText, tt.c_str());
+                        ImGui::SetWindowFontScale(1.0f);
+                        std::string meta = g.lastPlayed > 0 ? "Last played " + AgoText(g.lastPlayed) : std::string("Played before");
+                        if (g.seconds > 0) meta += kDot + PL::PlaytimeText(g.seconds) + " played";
+                        if (g.plays > 0) meta += kDot + std::to_string(g.plays) + (g.plays == 1 ? " launch" : " launches");
+                        dl->AddText(at(h.meta), h.artFull ? okaytheme::OnColorU32(0.8f) : cDim, FitText(meta, h.meta.w).c_str());
+                        ImGui::SetCursorScreenPos(at(h.play));
+                        ImGui::BeginDisabled(player.empty());
+                        if (PrimaryButton("Play", ImVec2(h.play.w, h.play.h))) playGame(g);
+                        ImGui::EndDisabled();
+                        if (h.more.w > 0) {
+                            ImGui::SetCursorScreenPos(at(h.more));
+                            if (ImGui::Button("Details", ImVec2(h.more.w, h.more.h))) { select(g); s_playDetailsReq = true; }
+                        }
+                        ImGui::SetCursorScreenPos(ImVec2(cp.x, cp.y + h.hero.h + UiPx(20.0f)));
+                        ImGui::Dummy(ImVec2(0, 0));
+                    }
+
+                    std::string label = PL::PlayShelfName(shelf);
+                    if (!g_collFilter.empty()) label += kDot + g_collFilter;
+                    for (char& c : label) c = (char)std::toupper((unsigned char)c);
+                    SectionLabel(label.c_str(), (int)order.size());
+                    ImGui::Dummy(ImVec2(0, UiPx(4.0f)));
+
+                    if (order.empty()) {
+                        std::string why;
+                        if (!needle.empty()) why = std::string("Nothing on this shelf matches \"") + playFilter + "\".";
+                        else if (!g_collFilter.empty() && PL::PlayShelfCount(games, PL::PlayShelf::All) == 0) why = "This collection is empty. Right-click a game and pick Collections to add it.";
+                        else switch (shelf) {
+                            case PL::PlayShelf::Favorites: why = "Star a game to keep it here."; break;
+                            case PL::PlayShelf::Recent:    why = "The games you play show up here."; break;
+                            case PL::PlayShelf::Installed: why = "Games you get from the Marketplace or Downloads show up here."; break;
+                            case PL::PlayShelf::Yours:     why = "Your exported games show up here: export a project with File > Build Game."; break;
+                            case PL::PlayShelf::Web:       why = "Drop an .html game onto this window to add it."; break;
+                            default:                       why = "No games here."; break;
+                        }
+                        EmptyState(kIcoSearch, "Nothing here yet", why.c_str(), UiPx(20.0f));
+                        const float bw = FitButtonW("Show all games", UiPx(150.0f));
+                        ImGui::Dummy(ImVec2(0, UiPx(10.0f)));
+                        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (W - bw) * 0.5f));
+                        if (ImGui::Button("Show all games", ImVec2(bw, 0))) { g_playShelf = 0; playFilter[0] = '\0'; g_collFilter.clear(); SavePrefs(); }
+                    } else if (g_playView == 1) {
+                        // ---- Grid: covers; hover lifts the tile and shows Play ----
+                        const PL::Grid grid = PL::FitGrid(W, UiPx(200.0f), UiPx(16.0f), 6);
+                        s_playCols = grid.cols;
+                        const PL::PlayTile T = PL::LayoutPlayTile(grid.cardW, lh, UiPx(12.0f), UiPx(54.0f), UiPx(30.0f));
+                        const float r = UiPx(12.0f);
+                        ImDrawList* dl = ImGui::GetWindowDrawList();
+                        const ImVec2 g0 = ImGui::GetCursorScreenPos();
+                        int n = 0;
+                        for (std::size_t oi : order) {
+                            const PL::PlayGame& g = games[oi];
+                            const PL::Rect cell = PL::GridCell(grid, n++, T.tile.h);
+                            const ImVec2 cp(g0.x + cell.x, g0.y + cell.y);
+                            ImGui::PushID(g.path.c_str());
+                            ImGui::SetCursorScreenPos(cp);
+                            ImGui::SetNextItemAllowOverlap();
+                            ImGui::InvisibleButton("##tile", ImVec2(T.tile.w, T.tile.h));
+                            const bool bgHov = ImGui::IsItemHovered();
+                            if (bgHov && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) select(g);
+                            if (bgHov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) playGame(g);
+                            if (ImGui::BeginPopupContextItem("##ctx")) { select(g); gameMenu(g); ImGui::EndPopup(); }
+                            const bool hov = ImGui::IsMouseHoveringRect(cp, ImVec2(cp.x + T.tile.w, cp.y + T.tile.h)) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+                            const bool isSel = (int)oi == sel;
+                            const float t = ease(g.path, hov || isSel);
+                            const float lift = -UiPx(4.0f) * t;
+                            const ImVec2 a(cp.x, cp.y + lift), b(cp.x + T.tile.w, cp.y + T.tile.h + lift);
+                            if (t > 0.0f) dl->AddRectFilled(ImVec2(a.x + UiPx(2.0f), a.y + UiPx(8.0f)), ImVec2(b.x - UiPx(2.0f), b.y + UiPx(6.0f)), okaytheme::Shade((int)(70 * t)), r);   // the shadow under a lifted tile
+                            CardBackground(dl, a, b, hov);
+                            const ImVec2 ca(a.x + T.cover.x, a.y + T.cover.y), cb(a.x + T.cover.R(), a.y + T.cover.B());
+                            DrawGameArt(dl, g.path, g.name, ca, cb, r, ImDrawFlags_RoundCornersTop);
+                            if (t > 0.0f) dl->AddRectFilled(ca, cb, okaytheme::Shade((int)(60 * t)), r, ImDrawFlags_RoundCornersTop);
+                            if (isSel) dl->AddRect(a, b, cAcc, r, 0, 2.0f);
+                            if (g.web) {   // a small "WEB" pill on the cover
+                                const ImVec2 ts = ImGui::CalcTextSize("WEB");
+                                const ImVec2 pa(ca.x + UiPx(8.0f), cb.y - ts.y - UiPx(12.0f));
+                                dl->AddRectFilled(pa, ImVec2(pa.x + ts.x + UiPx(12.0f), pa.y + ts.y + UiPx(4.0f)), okaytheme::WarningFillU32(0.92f), (ts.y + UiPx(4.0f)) * 0.5f);
+                                dl->AddText(ImVec2(pa.x + UiPx(6.0f), pa.y + UiPx(2.0f)), okaytheme::U32(okaytheme::kDeep), "WEB");
+                            }
+                            if (t > 0.02f) {   // the Play button in the middle of the cover
+                                const ImVec2 pa(a.x + T.play.x, a.y + T.play.y);
+                                ImGui::SetCursorScreenPos(pa);
+                                const bool pc = ImGui::InvisibleButton("##play", ImVec2(T.play.w, T.play.h));
+                                const bool ph = ImGui::IsItemHovered();
+                                const ImVec2 c(pa.x + T.play.w * 0.5f, pa.y + T.play.h * 0.5f);
+                                const float R = T.play.w * 0.5f * (ph ? 1.06f : 1.0f);
+                                dl->AddCircleFilled(ImVec2(c.x, c.y + UiPx(2.0f)), R, okaytheme::Shade((int)(90 * t)), 32);
+                                dl->AddCircleFilled(c, R, ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, t)), 32);
+                                const float s = R * 0.42f;
+                                dl->AddTriangleFilled(ImVec2(c.x - s * 0.7f, c.y - s), ImVec2(c.x - s * 0.7f, c.y + s), ImVec2(c.x + s * 1.05f, c.y), okaytheme::OnColorU32(t));
+                                if (ph) { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); ImGui::SetTooltip("Play %s", g.name.c_str()); }
+                                if (pc) playGame(g);
+                            }
+                            if (g.favorite || t > 0.02f)
+                                if (starButton("##fav", ImVec2(a.x + T.star.x, a.y + T.star.y), T.star.w, g.favorite, g.favorite ? 1.0f : t, true)) { ToggleFavorite(g.path); SavePrefs(); }
+                            const std::string tt = FitText(g.name, T.title.w);
+                            dl->AddText(ImVec2(a.x + T.title.x, a.y + T.title.y), cText, tt.c_str());
+                            dl->AddText(ImVec2(a.x + T.title.x + 0.6f, a.y + T.title.y), cText, tt.c_str());   // faux bold, like the Marketplace cards
+                            dl->AddText(ImVec2(a.x + T.meta.x, a.y + T.meta.y), cDim, FitText(metaLine(g), T.meta.w).c_str());
+                            if (bgHov && !ImGui::IsAnyItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                            if (isSel) scrollIntoView(a, b);
+                            ImGui::PopID();
+                        }
+                        ImGui::SetCursorScreenPos(ImVec2(g0.x, g0.y + PL::GridHeight(grid, n, T.tile.h) + UiPx(14.0f)));
+                        ImGui::Dummy(ImVec2(0, 0));
+                    } else {
+                        // ---- List: name, last played, play time, size; Play on the right ----
+                        s_playCols = 1;
+                        const float rowH = UiPx(64.0f), rowGap = UiPx(6.0f), cg = UiPx(14.0f), pad = UiPx(12.0f), r = UiPx(10.0f);
+                        const float playW = FitButtonW("Play", UiPx(84.0f)), btnH = UiPx(36.0f), starD = UiPx(36.0f);
+                        const float lastW = std::max(UiPx(96.0f), ImGui::CalcTextSize("LAST PLAYED").x * 0.86f), timeW = std::max(UiPx(96.0f), ImGui::CalcTextSize("3 h 20 min").x);
+                        const float sizeW = std::max(UiPx(80.0f), ImGui::CalcTextSize("999.9 MB").x);
+                        const PL::PlayColumns C = PL::LayoutPlayColumns(W, rowH, pad, UiPx(44.0f), lastW, timeW, sizeW, starD + gap + playW, UiPx(170.0f), cg, playW);
+                        ImDrawList* dl = ImGui::GetWindowDrawList();
+                        {   // the column heads
+                            const ImVec2 hp = ImGui::GetCursorScreenPos();
+                            ImGui::SetWindowFontScale(0.82f);
+                            const float fs = ImGui::GetFontSize();
+                            auto head = [&](const PL::Rect& q, const char* t) { dl->AddText(ImGui::GetFont(), fs, ImVec2(hp.x + q.x, hp.y), cDim, t); };
+                            head(C.name, "NAME");
+                            if (C.showLast) head(C.last, "LAST PLAYED");
+                            if (C.showTime) head(C.time, "PLAY TIME");
+                            if (C.showSize) head(C.size, "SIZE");
+                            ImGui::SetWindowFontScale(1.0f);
+                            ImGui::Dummy(ImVec2(W, fs + UiPx(6.0f)));
+                        }
+                        const ImVec2 g0 = ImGui::GetCursorScreenPos();
+                        int n = 0;
+                        for (std::size_t oi : order) {
+                            const PL::PlayGame& g = games[oi];
+                            const ImVec2 rp(g0.x, g0.y + n++ * (rowH + rowGap));
+                            ImGui::PushID(g.path.c_str());
+                            ImGui::SetCursorScreenPos(rp);
+                            ImGui::SetNextItemAllowOverlap();
+                            ImGui::InvisibleButton("##row", ImVec2(W, rowH));
+                            const bool bgHov = ImGui::IsItemHovered();
+                            if (bgHov && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) select(g);
+                            if (bgHov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) playGame(g);
+                            if (ImGui::BeginPopupContextItem("##ctx")) { select(g); gameMenu(g); ImGui::EndPopup(); }
+                            const bool hov = ImGui::IsMouseHoveringRect(rp, ImVec2(rp.x + W, rp.y + rowH)) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+                            const bool isSel = (int)oi == sel;
+                            const float t = ease(g.path, hov);
+                            const ImVec2 ra(rp.x, rp.y), rb(rp.x + W, rp.y + rowH);
+                            dl->AddRectFilled(ra, rb, isSel ? ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.14f + 0.06f * t)) : okaytheme::Ink((int)(9 + 16 * t)), r);
+                            if (isSel) dl->AddRect(ra, rb, ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.6f)), r, 0, 1.5f);
+                            DrawGameArt(dl, g.path, g.name, ImVec2(rp.x + C.icon.x, rp.y + C.icon.y), ImVec2(rp.x + C.icon.R(), rp.y + C.icon.B()), UiPx(8.0f));
+                            // Name (faux bold) and the kind of game under it.
+                            float nx = rp.x + C.name.x;
+                            const float ny = rp.y + rowH * 0.5f - lh - UiPx(1.0f);
+                            std::string nm = FitText(g.name, C.name.w - (g.favorite ? UiPx(18.0f) : 0.0f));
+                            dl->AddText(ImVec2(nx, ny), cText, nm.c_str());
+                            dl->AddText(ImVec2(nx + 0.6f, ny), cText, nm.c_str());
+                            if (g.favorite) star(dl, ImVec2(nx + ImGui::CalcTextSize(nm.c_str()).x + UiPx(11.0f), ny + lh * 0.5f), UiPx(6.0f), true, 0);
+                            std::string sub = g.web ? std::string("Web game") + kDot + "opens in your browser" : std::string(g.installed ? "Installed" : "Your game");
+                            if (!g.web) { const fs::path gp(g.path); const std::string& ver = ExportInfoOf(gp).version; if (!ver.empty()) sub += kDot + std::string("v") + ver; }
+                            if (!C.showLast) sub += kDot + metaLine(g);   // a narrow list: the dropped columns' facts go here
+                            dl->AddText(ImVec2(nx, rp.y + rowH * 0.5f + UiPx(2.0f)), cDim, FitText(sub, C.name.w).c_str());
+                            const float cy = rp.y + (rowH - lh) * 0.5f;
+                            if (C.showLast) dl->AddText(ImVec2(rp.x + C.last.x, cy), g.lastPlayed > 0 ? cText : cDim, g.lastPlayed > 0 ? AgoText(g.lastPlayed).c_str() : "Never");
+                            if (C.showTime) { const std::string pt = PL::PlaytimeText(g.seconds); dl->AddText(ImVec2(rp.x + C.time.x, cy), pt.empty() ? cDim : cText, pt.empty() ? kDash : pt.c_str()); }
+                            if (C.showSize) dl->AddText(ImVec2(rp.x + C.size.x, cy), cDim, g.web ? kDash : OffBytes((long long)ExportBytes(fs::path(g.path))).c_str());
+                            // Favourite, then Play.
+                            const float ax = rp.x + C.actions.x, ay = rp.y + (rowH - btnH) * 0.5f;
+                            if (!C.narrowActions && starButton("##fav", ImVec2(ax, rp.y + (rowH - starD) * 0.5f), starD, g.favorite, 1.0f, false)) { ToggleFavorite(g.path); SavePrefs(); }
+                            ImGui::SetCursorScreenPos(ImVec2(C.narrowActions ? ax : ax + starD + gap, ay));
+                            ImGui::BeginDisabled(!g.web && player.empty());
+                            if (PrimaryButton("Play", ImVec2(playW, btnH))) playGame(g);
+                            ImGui::EndDisabled();
+                            if (isSel) scrollIntoView(ra, rb);
+                            ImGui::PopID();
+                        }
+                        ImGui::SetCursorScreenPos(ImVec2(g0.x, g0.y + n * (rowH + rowGap) + UiPx(8.0f)));
+                        ImGui::Dummy(ImVec2(0, 0));
+                    }
+                    if (!order.empty()) {
+                        long launches = 0; long secs = 0;
+                        for (const PL::PlayGame& g : games) { launches += g.plays; secs += g.seconds; }
+                        std::string foot = std::to_string(order.size()) + (order.size() == 1 ? " game" : " games") + (needle.empty() ? "" : " matching");
+                        if (launches > 0) foot += kDot + std::to_string(launches) + (launches == 1 ? " launch" : " launches") + " in all";
+                        if (secs > 0) foot += kDot + PL::PlaytimeText(secs) + " played";
+                        ImGui::TextDisabled("%s", foot.c_str());
+                        ImGui::TextDisabled("Click a game for its details. Arrow keys move, Enter plays, right-click for more.");
+                    }
+                }
+            }
+            ImGui::EndChild();   // ##playbody
+            if (side.shown && sel >= 0) {
+                ImGui::SameLine(0, sheetGap);
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, okaytheme::kRaised);
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, UiPx(14.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(UiPx(16.0f), UiPx(16.0f)));
+                ImGui::BeginChild("##playsheet", ImVec2(sheetW, bodyH), ImGuiChildFlags_AlwaysUseWindowPadding);
+                drawDetails(games[(std::size_t)sel], ImGui::GetContentRegionAvail().x, false);
+                ImGui::EndChild();
+                ImGui::PopStyleVar(2);
+                ImGui::PopStyleColor();
+                s_playDetailsReq = false;   // the sheet is already showing it
+            } else if (s_playDetailsReq && sel >= 0) {   // a narrow page: the details open over it
+                ImGui::OpenPopup("Game details##play");
+                s_playDetailsReq = false;
+            }
+            if (sel >= 0) {
+                const float pw = std::min(TW, UiPx(420.0f));
+                ImGui::SetNextWindowSize(ImVec2(pw, 0), ImGuiCond_Appearing);
+                ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+                if (ImGui::BeginPopupModal("Game details##play", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+                    drawDetails(games[(std::size_t)sel], pw - 2 * ImGui::GetStyle().WindowPadding.x, true);
+                    ImGui::Dummy(ImVec2(0, UiPx(6.0f)));
+                    if (ImGui::Button("Close", ImVec2(-1, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
+            }
+            removeFromLibraryPopup(refreshPlay);
         } else if (tab == 2) {                            // ---- Community ----
             namespace PL = okay::launcherlayout;
             sectionHeader("Community", "Games and levels the OkaySpace community made. Play them, and share your own.");
@@ -16679,10 +16707,10 @@ int main(int argc, char** argv) {
                 if (bytes >= 1024ull * 1024ull * 1024ull) std::snprintf(sz, sizeof(sz), "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
                 else if (bytes >= 1024ull * 1024ull)      std::snprintf(sz, sizeof(sz), "%.1f MB", bytes / (1024.0 * 1024.0));
                 else                                      std::snprintf(sz, sizeof(sz), "%.0f KB", std::max(1.0, bytes / 1024.0));
-                std::string meta = std::string(IsBuiltGame(scene) ? "Game" : "Scene") + "  \xC2\xB7  " + sz;
+                std::string meta = std::string(IsExportedGame(scene) ? "Game" : "Scene") + "  \xC2\xB7  " + sz;
                 return s_commMeta.emplace(scene.string(), meta).first->second;
             };
-            auto refreshLibrary = [&]() { scenes = FindScenes(); s_commMeta.clear(); };
+            auto refreshLibrary = [&]() { scenes = FindScenes(); s_commMeta.clear(); ForgetExportInfo(); };
 
             // Collect library items (scenes living under community/). One search filters the library and the templates.
             const std::string cneedle = lowerStr(commFilter);
@@ -16738,7 +16766,7 @@ int main(int argc, char** argv) {
                     dl->AddCircleFilled(ic, UiPx(26.0f), ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.18f)), 32);
                     DrawNavIcon(dl, 10, ic, ImGui::GetColorU32(accLt));
                     const char* t1 = "Your library is empty";
-                    const char* t2 = "Drag a game folder, scene, script or model onto this window to add it. A dropped .okayscene plays right away.";
+                    const char* t2 = "Drag a game folder, scene, script or model onto this window to add it. A dropped exported game plays right away.";
                     ImGui::SetWindowFontScale(1.12f);
                     const ImVec2 s1 = ImGui::CalcTextSize(t1);
                     dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p.x + (W - s1.x) * 0.5f, p.y + UiPx(86.0f)), cText, t1);
@@ -16788,13 +16816,14 @@ int main(int argc, char** argv) {
                     ImGui::InvisibleButton("##ccard", ImVec2(cardW, cardH));
                     const bool bgHov = ImGui::IsItemHovered();
                     const bool hov = ImGui::IsMouseHoveringRect(cp, ImVec2(cp.x + cardW, cp.y + cardH)) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
-                    // Double-click plays, right-click opens the item menu.
-                    if (bgHov && !player.empty() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                        Launch(player, cpath); RecordPlayed(cpath); SavePrefs();
+                    // Double-click plays (an exported game only), right-click opens the item menu.
+                    const bool playable = !player.empty() && IsExportedGame(scene);
+                    if (bgHov && playable && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                        if (Launch(player, cpath)) { RecordPlayed(cpath); SavePrefs(); }
                     }
-                    if (bgHov) ImGui::SetTooltip("Double-click to play, right-click for more");
+                    if (bgHov) ImGui::SetTooltip(playable ? "Double-click to play, right-click for more" : "Not an exported game: open it in the editor and Build it to play it");
                     if (ImGui::BeginPopupContextItem("##commctx")) {
-                        if (!player.empty() && ImGui::MenuItem("Play")) { Launch(player, cpath); RecordPlayed(cpath); SavePrefs(); }
+                        if (playable && ImGui::MenuItem("Play")) { if (Launch(player, cpath)) { RecordPlayed(cpath); SavePrefs(); } }
                         if (ImGui::MenuItem("Show in Explorer")) OpenExternal(it.root.string());
                         if (ImGui::MenuItem("Copy Path")) ImGui::SetClipboardText(cpath.c_str());
                         ImGui::Separator();
@@ -16821,11 +16850,11 @@ int main(int argc, char** argv) {
                     const std::vector<PL::Rect> row = PL::LayoutActionRow(lc.actions.w, actH, FitButtonW("Play"), {actH, actH}, UiPx(8.0f));
                     const ImVec2 ra(cp.x + lc.actions.x, cp.y + lc.actions.y);
                     ImGui::SetCursorScreenPos(ImVec2(ra.x + row[0].x, ra.y));
-                    ImGui::BeginDisabled(player.empty());
-                    if (PrimaryButton("Play", ImVec2(row[0].w, actH))) { Launch(player, cpath); RecordPlayed(cpath); SavePrefs(); }
+                    ImGui::BeginDisabled(!playable);
+                    if (PrimaryButton("Play", ImVec2(row[0].w, actH))) { if (Launch(player, cpath)) { RecordPlayed(cpath); SavePrefs(); } }
                     ImGui::EndDisabled();
-                    if (player.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                        ImGui::SetTooltip("Player runtime not found next to the launcher");
+                    if (!playable && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        ImGui::SetTooltip("%s", player.empty() ? "Player runtime not found next to the launcher" : okaylib::NotExportedMessage());
                     {
                         const ImVec2 fp(ra.x + row[1].x, ra.y);
                         ImGui::SetCursorScreenPos(fp);
@@ -16945,34 +16974,7 @@ int main(int argc, char** argv) {
             ImGui::Dummy(ImVec2(0, UiPx(12.0f)));
             ImGui::EndChild();   // ##commbody
 
-            // Confirm before deleting a community game's folder from disk.
-            if (!commRemovePath.empty() && !ImGui::IsPopupOpen("Remove from library?"))
-                ImGui::OpenPopup("Remove from library?");
-            ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
-                                    ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-            if (ImGui::BeginPopupModal("Remove from library?", nullptr,
-                                       ImGuiWindowFlags_AlwaysAutoResize)) {
-                ImGui::Text("Remove \"%s\"?", commRemoveName.c_str());
-                ImGui::TextDisabled("This deletes its folder from disk and can't be undone.");
-                ImGui::Dummy(ImVec2(0, 6));
-                ImGui::PushStyleColor(ImGuiCol_Button, okaytheme::DangerFill());
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, okaytheme::DangerFill());
-                bool doRemove = ImGui::Button("Remove", ImVec2(okl::FitButtonW("Remove", okl::UiPx(110.0f)), 0));
-                ImGui::PopStyleColor(2);
-                if (doRemove) {
-                    std::error_code rec; fs::remove_all(commRemovePath, rec);
-                    Toast(rec ? "Remove failed" : "Removed from library", rec ? 2 : 1);
-                    refreshLibrary();
-                    commRemovePath.clear();
-                    ImGui::CloseCurrentPopup();
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Cancel", ImVec2(okl::FitButtonW("Cancel", okl::UiPx(110.0f)), 0))) {
-                    commRemovePath.clear();
-                    ImGui::CloseCurrentPopup();
-                }
-                ImGui::EndPopup();
-            }
+            removeFromLibraryPopup(refreshLibrary);
             }   // (Your creations)
         } else if (tab == 3) {                            // ---- Account ----
             sectionHeader("Account", nullptr);
@@ -17036,7 +17038,7 @@ int main(int argc, char** argv) {
                     g_acSaveDone = false;
                     okay::thr::UnlockMutex(g_acMutex);
                     if (ok) {
-                        if (saved.avatar != g_acOrig.avatar) { g_avatarCache.erase(saved.avatar); s_myAvatar = saved.avatar; }
+                        if (saved.avatar != g_acOrig.avatar) { DropPictureEverywhere(g_avatarCaches, saved.avatar); s_myAvatar = saved.avatar; }
                         g_acOrig = saved;
                         g_myStatus = saved.status; g_myStatusKnown = true;
                         Toast("Profile saved", 1);
@@ -17051,7 +17053,7 @@ int main(int argc, char** argv) {
                 // Avatar disc: the image when there is one, else the initial on a tint.
                 auto avatarDisc = [&](ImDrawList* d, ImVec2 c, float r, const std::string& url) {
                     ImVec4 av = NameColor(myUser);
-                    if (SDL_Texture* tx = AvatarTexture(url))
+                    if (okay::ui2d::Tex tx = AvatarTexture(url))
                         d->AddImageRounded((ImTextureID)(intptr_t)tx, ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r),
                                            ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, r);
                     else {
@@ -17181,37 +17183,57 @@ int main(int argc, char** argv) {
                         const int games = LibraryGameCount(scenes);
                         float cx = o.x + UiPx(24.0f), cy = o.y + heroH - UiPx(46.0f);
                         const float chipH = UiPx(34.0f);
-                        auto chip = [&](const char* big, const char* subText, float extraW) -> ImVec2 {
-                            const float bw = ImGui::CalcTextSize(big).x, sw = ImGui::CalcTextSize(subText).x;
-                            const float w = std::max(bw * 1.15f, sw) + UiPx(26.0f) + extraW;
-                            d->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + w, cy + chipH), okaytheme::Ink(10), 9.0f);
-                            const float bigH = ImGui::GetFontSize() * 1.1f, smallH = ImGui::GetFontSize() * 0.80f;
-                            const float ty0 = cy + (chipH - bigH - smallH) * 0.5f;
-                            d->AddText(ImGui::GetFont(), bigH, ImVec2(cx + UiPx(12.0f), ty0), cText, big);
-                            d->AddText(ImGui::GetFont(), smallH, ImVec2(cx + UiPx(12.0f), ty0 + bigH), cDim, subText);
-                            const ImVec2 at(cx, cy);
-                            cx += w + UiPx(8.0f);
-                            return at;
-                        };
+                        // The chips are measured first, then fitted to the card (okay::launcherlayout::FitChipRow): at a large UI scale
+                        // the row was wider than the card and the friend code ran off its right edge (round 9). A narrowed chip
+                        // keeps its big line and cuts its small one with "...".
+                        struct ChipSpec { std::string big, sub; float extra; };
+                        std::vector<ChipSpec> specs;
                         char b1[32], b2[32], b3[32], s1[48];
                         std::snprintf(b1, sizeof(b1), "Level %d", lvl);
                         std::snprintf(s1, sizeof(s1), "%d points", pts);
-                        const ImVec2 lc = chip(b1, s1, UiPx(60.0f));
-                        // level progress ring-bar inside the level chip
-                        const float bx = lc.x + UiPx(12.0f) + std::max(ImGui::CalcTextSize(b1).x * 1.15f, ImGui::CalcTextSize(s1).x) + UiPx(10.0f);
-                        d->AddRectFilled(ImVec2(bx, cy + chipH * 0.5f - UiPx(2.0f)), ImVec2(bx + UiPx(50.0f), cy + chipH * 0.5f + UiPx(2.0f)), okaytheme::Ink(24), 2.0f);
-                        d->AddRectFilled(ImVec2(bx, cy + chipH * 0.5f - UiPx(2.0f)), ImVec2(bx + UiPx(50.0f) * prog, cy + chipH * 0.5f + UiPx(2.0f)), acc(1.0f), 2.0f);
                         std::snprintf(b2, sizeof(b2), "%d", (int)achs.size());
-                        chip(b2, achs.size() == 1 ? "achievement" : "achievements", 0);
                         std::snprintf(b3, sizeof(b3), "%d", games);
-                        chip(b3, games == 1 ? "game in library" : "games in library", 0);
+                        specs.push_back({b1, s1, UiPx(60.0f)});
+                        specs.push_back({b2, achs.size() == 1 ? "achievement" : "achievements", 0.0f});
+                        specs.push_back({b3, games == 1 ? "game in library" : "games in library", 0.0f});
                         if (!codeFetched && g_acMutex && !acDemo) {
                             okay::thr::LockMutex(g_acMutex);
                             if (g_acReady) { myCode = g_acCode; codeFetched = true; }
                             okay::thr::UnlockMutex(g_acMutex);
                         }
+                        if (!myCode.empty()) specs.push_back({myCode, "friend code \xC2\xB7 click to copy", 0.0f});
+                        const float bigScale = 1.1f, smallScale = 0.80f, chipPad = UiPx(26.0f), chipGap = UiPx(8.0f);
+                        auto widthAt = [&](const std::string& s, float scale) { return ImGui::CalcTextSize(s.c_str()).x * scale; };
+                        std::vector<float> wantW, minW;
+                        for (const ChipSpec& c : specs) {
+                            const float bw = widthAt(c.big, bigScale), sw = widthAt(c.sub, smallScale);
+                            wantW.push_back(std::max(bw, sw) + chipPad + c.extra);
+                            minW.push_back(bw + chipPad + c.extra);
+                        }
+                        const std::vector<float> chipW = okay::launcherlayout::FitChipRow(wantW, minW, o.x + W - UiPx(24.0f) - cx, chipGap);
+                        std::size_t chipAt = 0;
+                        auto chip = [&](const ChipSpec& c) -> ImVec2 {
+                            const float w = chipAt < chipW.size() ? chipW[chipAt] : wantW[chipAt];
+                            ++chipAt;
+                            d->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + w, cy + chipH), okaytheme::Ink(10), 9.0f);
+                            const float bigH = ImGui::GetFontSize() * bigScale, smallH = ImGui::GetFontSize() * smallScale;
+                            const float ty0 = cy + (chipH - bigH - smallH) * 0.5f;
+                            const std::string sub = okaypanels::HierEllipsize(c.sub, w - chipPad - c.extra, [&](const std::string& s) { return widthAt(s, smallScale); });
+                            d->AddText(ImGui::GetFont(), bigH, ImVec2(cx + UiPx(12.0f), ty0), cText, c.big.c_str());
+                            d->AddText(ImGui::GetFont(), smallH, ImVec2(cx + UiPx(12.0f), ty0 + bigH), cDim, sub.c_str());
+                            const ImVec2 at(cx, cy);
+                            cx += w + chipGap;
+                            return at;
+                        };
+                        const ImVec2 lc = chip(specs[0]);
+                        // level progress bar inside the level chip, at its right end
+                        const float bx = lc.x + chipW[0] - UiPx(14.0f) - UiPx(50.0f);
+                        d->AddRectFilled(ImVec2(bx, cy + chipH * 0.5f - UiPx(2.0f)), ImVec2(bx + UiPx(50.0f), cy + chipH * 0.5f + UiPx(2.0f)), okaytheme::Ink(24), 2.0f);
+                        d->AddRectFilled(ImVec2(bx, cy + chipH * 0.5f - UiPx(2.0f)), ImVec2(bx + UiPx(50.0f) * prog, cy + chipH * 0.5f + UiPx(2.0f)), acc(1.0f), 2.0f);
+                        chip(specs[1]);
+                        chip(specs[2]);
                         if (!myCode.empty()) {
-                            const ImVec2 fc = chip(myCode.c_str(), "friend code \xC2\xB7 click to copy", 0);
+                            const ImVec2 fc = chip(specs[3]);
                             ImGui::SetCursorScreenPos(fc);
                             const float fw = cx - UiPx(8.0f) - fc.x;
                             if (ImGui::InvisibleButton("##copycode", ImVec2(fw, chipH))) { ImGui::SetClipboardText(myCode.c_str()); Toast("Friend code copied", 1); }
@@ -17710,7 +17732,7 @@ int main(int argc, char** argv) {
                 {"Privacy & Safety",     3,           "Who can reach you, what others see, and who you've blocked."},
                 {"Voice & Audio",        kIcoChat,    "Microphone, speakers and voice calls."},
                 {"Crash reports",        kIcoAlert,   "What went wrong when the editor closed unexpectedly."},
-                {"Experimental",         kIcoRefresh, "Try our own code instead of the third-party parts. All off by default."},
+                {"Experimental",         kIcoRefresh, "Switches for new parts of our own code. Each starts on; untick one to turn it off."},
             };
             static const int kSetOrder[] = {0, 1, 7, 8, 2, 3, 4, 10, 5, 9, 6};   // rail order (new pages sit with Chat)
             const int nCats = (int)(sizeof(kSetCats) / sizeof(kSetCats[0]));
@@ -17773,105 +17795,18 @@ int main(int argc, char** argv) {
                 ImGui::Dummy(ImVec2(0, 8));
 
                 if (setCat == 0) {   // ---- Appearance ----
-                    cardBegin("##sc_theme", "THEME");
-                    settingRow("Color theme", "Slate is the default look. Changes apply instantly.", 0.0f, 0.0f, [&](float w) {
-                        // Preview cards: a tiny mock window per theme (top bar, side panel,
-                        // content area, accent strip) — pick by look, not by name.
-                        const okaytheme::Palette kPrevPal[3] = {okaytheme::SlatePalette(), okaytheme::MidnightPalette(), okaytheme::LightPalette()};
-                        struct Prev { ImVec4 bg, panel, text; };
-                        const Prev kThemePrev[3] = {{kPrevPal[0].sunken, kPrevPal[0].raised, kPrevPal[0].text},
-                                                    {kPrevPal[1].sunken, kPrevPal[1].raised, kPrevPal[1].text},
-                                                    {kPrevPal[2].sunken, kPrevPal[2].raised, kPrevPal[2].text}};
-                        const float cw = std::clamp((w - 20.0f) / 3.0f, 84.0f, 132.0f), chh = std::floor(cw * 0.66f);
-                        for (int i = 0; i < 3; ++i) {
-                            if (i) ImGui::SameLine(0, 10);
-                            ImGui::PushID(i);
-                            const ImVec2 sz(cw, chh);
-                            ImVec2 p = ImGui::GetCursorScreenPos();
-                            bool clicked = ImGui::InvisibleButton("##themecard", sz);
-                            bool hov = ImGui::IsItemHovered();
-                            bool cur = (g_themeIndex == i);
-                            ImDrawList* dl = ImGui::GetWindowDrawList();
-                            dl->AddRectFilled(p, ImVec2(p.x + sz.x, p.y + sz.y), ImGui::GetColorU32(kThemePrev[i].bg), 8.0f);
-                            ImU32 pc = ImGui::GetColorU32(kThemePrev[i].panel);
-                            const float sideW = sz.x * 0.26f, bot = sz.y - 22.0f;
-                            dl->AddRectFilled(ImVec2(p.x + 8, p.y + 8),  ImVec2(p.x + sz.x - 8, p.y + 16), pc, 3.0f);
-                            dl->AddRectFilled(ImVec2(p.x + 8, p.y + 21), ImVec2(p.x + 8 + sideW, p.y + bot), pc, 3.0f);
-                            dl->AddRectFilled(ImVec2(p.x + 13 + sideW, p.y + 21), ImVec2(p.x + sz.x - 8, p.y + bot), pc, 3.0f);
-                            dl->AddRectFilled(ImVec2(p.x + 8, p.y + 8),  ImVec2(p.x + 24, p.y + 11), ImGui::GetColorU32(kAccent), 2.0f);
-                            ImVec2 ts = ImGui::CalcTextSize(kThemeNames[i]);
-                            dl->AddText(ImVec2(p.x + (sz.x - ts.x) * 0.5f, p.y + sz.y - 19), ImGui::GetColorU32(kThemePrev[i].text), kThemeNames[i]);
-                            dl->AddRect(p, ImVec2(p.x + sz.x, p.y + sz.y),
-                                        cur ? ImGui::GetColorU32(kAccent)
-                                            : (hov ? ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.6f)) : okaytheme::Ink(26)),
-                                        8.0f, 0, cur ? 2.5f : 1.5f);
-                            if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                            if (clicked && !cur) { g_themeIndex = i; DarkTheme(); SavePrefs(); }
-                            ImGui::PopID();
-                        }
-                    });
-                    rowDivider();
-                    const int accentCount = (int)(sizeof(kAccentPresets) / sizeof(kAccentPresets[0]));
-                    char accDesc[96];
-                    std::snprintf(accDesc, sizeof(accDesc), "Highlights, selection and primary buttons. Current: %s.", kAccentPresets[g_accentIndex].name);
-                    settingRow("Accent color", accDesc, 0.0f, 30.0f, [&](float) {
-                        ImDrawList* dl = ImGui::GetWindowDrawList();
-                        for (int i = 0; i < accentCount; ++i) {
-                            if (i) ImGui::SameLine(0, 10);
-                            ImGui::PushID(i);
-                            ImVec2 p = ImGui::GetCursorScreenPos();
-                            if (ImGui::InvisibleButton("##accent", ImVec2(30, 30))) { ApplyAccent(i); SavePrefs(); }
-                            const bool hov = ImGui::IsItemHovered(), cur = (g_accentIndex == i);
-                            ImVec2 c(p.x + 15, p.y + 15);
-                            if (cur) dl->AddCircle(c, 14.5f, okaytheme::OnColorU32(0.902f), 32, 2.0f);
-                            else if (hov) dl->AddCircle(c, 14.5f, okaytheme::Ink(90), 32, 1.5f);
-                            dl->AddCircleFilled(c, cur ? 11.0f : 12.0f, ImGui::GetColorU32(kAccentPresets[i].col), 32);
-                            if (cur) {   // drawn check on the active swatch
-                                dl->AddLine(ImVec2(c.x - 4.5f, c.y + 0.2f), ImVec2(c.x - 1.5f, c.y + 3.2f), okaytheme::OnColorU32(0.961f), 2.2f);
-                                dl->AddLine(ImVec2(c.x - 1.5f, c.y + 3.2f), ImVec2(c.x + 4.5f, c.y - 3.0f), okaytheme::OnColorU32(0.961f), 2.2f);
-                            }
-                            if (hov) { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); ImGui::SetTooltip("%s", kAccentPresets[i].name); }
-                            ImGui::PopID();
-                        }
-                    });
+                    // The design picker and the person's options (shared/AppearanceUI.hpp, the same controls as the editor's
+                    // Edit > Appearance). Changes apply at once here and in every other open program (appearance.json).
+                    cardBegin("##sc_theme", "DESIGN");
+                    ImGui::PushTextWrapPos(0.0f);   // wrapped (round 9: cut mid-word at 150%)
+                    ImGui::TextDisabled("Pick a design. Every program follows it: the launcher, the editor, the Script Editor, the browser and Visual Script.");
+                    ImGui::PopTextWrapPos();
+                    ImGui::Dummy(ImVec2(0, 4));
+                    if (okayappearance::DesignPicker(ImGui::GetContentRegionAvail().x)) DarkTheme();
                     cardEnd();
 
-                    cardBegin("##sc_ui", "INTERFACE");
-                    settingRow("UI scale", "Make text and controls larger or smaller. Applies when you release the slider.", 220.0f, ImGui::GetFrameHeight(), [&](float w) {
-                        ImGui::SetNextItemWidth(std::min(w, 320.0f));
-                        if (ImGui::SliderFloat("##uiscale", &g_uiScale, 0.8f, 1.6f, "%.2fx"))
-                            ImGui::GetIO().FontGlobalScale = g_uiScale;   // live preview
-                        // Persist + restyle when the drag ends — no separate Apply click.
-                        if (ImGui::IsItemDeactivatedAfterEdit()) { DarkTheme(); SavePrefs(); }
-                    });
-                    if (okayuibackend::SettingRowVisible(okayuibackend::DevMode(std::getenv("OKAY_DEV")))) {   // developer-only: not offered to users until the OkayUI ports are declared ready
-                    rowDivider();
-                    {   // Which toolkit draws the pages that have an OkayUI port (today: What's New). Dear ImGui stays the default.
-                        const char* envBackend = std::getenv("OKAY_UI_BACKEND");
-                        const int src = okayuibackend::Source(envBackend, g_uiBackendSetting, true);
-                        const bool can = okayuibackend::CompiledIn();
-                        char bdesc[300];
-                        std::snprintf(bdesc, sizeof(bdesc), "%s%s", can
-                            ? "OkayUI is the toolkit being built to replace Dear ImGui. Preview: only the What's New page is ported; every other page stays as it is. Applies at once."
-                            : "This build has no OkayUI, so every page uses Dear ImGui.",
-                            src == 2 ? " The OKAY_UI_BACKEND environment variable is set and decides this." : "");
-                        settingRow("UI backend", bdesc, 220.0f, ImGui::GetFrameHeight(), [&](float w) {
-                            ImGui::SetNextItemWidth(std::min(w, 240.0f));
-                            ImGui::BeginDisabled(!can || src == 2);
-                            if (BeginSlateCombo("##uibackend", okayuibackend::Label(g_uiBackend))) {
-                                for (okayuibackend::Backend opt : {okayuibackend::Backend::ImGui, okayuibackend::Backend::OkayUI}) {
-                                    if (ImGui::Selectable(okayuibackend::Label(opt), g_uiBackend == opt) && g_uiBackend != opt) {
-                                        g_uiBackendSetting = okayuibackend::Name(opt);
-                                        ResolveUiBackend();
-                                        SavePrefs();
-                                    }
-                                }
-                                ImGui::EndCombo();
-                            }
-                            ImGui::EndDisabled();
-                        });
-                    }
-                    }   // developer-only row
+                    cardBegin("##sc_ui", "CUSTOMIZE");
+                    if (okayappearance::Customization(ImGui::GetContentRegionAvail().x, true)) DarkTheme();
                     cardEnd();
                 } else if (setCat == 1) {   // ---- Chat & Notifications ----
                     cardBegin("##sc_chat", "CHAT");
@@ -18427,21 +18362,6 @@ int main(int argc, char** argv) {
                             ImGui::TextDisabled("%s", osw::StatusText(stt));
                         });
                     }
-                    {   // the "launch alternative exe" row: the same launcher built on our own UI (OKAY_LAUNCHER_ON_OKAYUI), or the way back from it
-                        const osw::AlternativeExe& alt = osw::Alternative();
-                        std::string altExe;
-                        for (const std::string& n : alt.launcherNames) if (altExe.empty()) altExe = FindExe({n.c_str()});
-                        if (!altExe.empty()) {
-                            rowDivider();
-                            settingRow(alt.label, alt.desc, 150.0f, 30.0f, [&](float) {
-                                if (ImGui::Button("Restart", ImVec2(okl::FitButtonW("Restart", okl::UiPx(130.0f)), okl::UiPx(30.0f))) && !UpdateBlocksLaunch()) {
-                                    // The editor closes when the launcher that started it goes (editor/LauncherWatch.hpp), so it is closed first.
-                                    if (EditorRunning()) Toast("Close the editor first: it closes with this launcher.", 2);
-                                    else if (SpawnTracked(altExe, std::string(), "alt-launcher", "")) running = false;
-                                }
-                            });
-                        }
-                    }
                     cardEnd();
                 } else if (setCat == 9) {   // ---- Crash reports ----
                     RefreshCrashes(ImGui::IsWindowAppearing());
@@ -18730,11 +18650,11 @@ int main(int argc, char** argv) {
                 ImGui::PopStyleColor(2);
                 if (doReset) {
                     g_accentIndex = 0; g_themeIndex = 0; g_uiScale = 1.0f;
+                    okayappearance::Commit(OkayUI::design::Options());   // the default design and options (every program follows)
                     g_minimizeToTray = false; g_closeToTray = true; TrayApplySettings();
-    g_updateOnLaunch = true; g_officialAutoUpdate = true; g_playSort = 0; g_antiCheatMode = 0;
+    g_updateOnLaunch = true; g_officialAutoUpdate = true; g_playSort = 0; g_playShelf = 0; g_antiCheatMode = 0;
                     { okayversions::Settings& vs = okayversions::GlobalSettings(); vs.channel = okayversions::Channel::Latest; vs.keepPrevious = okayversions::kDefaultKeepPrevious; vs.defaultEditor.clear(); vs.testBuilds = false; vs.skippedVersion.clear(); }   // update settings (the versions themselves stay)
-                    ImGui::GetIO().FontGlobalScale = g_uiScale;
-                    ApplyAccent(g_accentIndex);   // re-applies theme + accent
+                    ApplyAccent(g_accentIndex);   // re-applies the design
                     SavePrefs();
                     Toast("Preferences reset", 1);
                     ImGui::CloseCurrentPopup();
@@ -22816,22 +22736,37 @@ int main(int argc, char** argv) {
         StartupUpdateFrame();   // the start-up "Checking for updates" panel (over everything, under the toasts)
         DrawToastOverlay();
 
-#ifdef OKAY_HAVE_OKAYUI
-        if (okayFrame) OkayUIClaimKeyboard();   // before Render: ImGui learns that a hosted OkayUI field has the keyboard
-#endif
+        OkayUI::PopStyleVar(2);
         ImGui::Render();
+        const std::uint64_t tDraw = okay::platform::PerfCounter();
+        okay::StartupMark("[startup] launcher", "first page built");
         okay::pb::SetDrawColor(renderer, 30, 30, 32, 255);
         okay::pb::Clear(renderer);
-        if (g_imguiOwnRender) okay::imguirender::Render(*okay::pb::For(renderer), ImGui::GetDrawData());
-        else ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer);
-#ifdef OKAY_HAVE_OKAYUI
-        if (okayFrame) okay::pb::OkayUIEndFrame(renderer);   // on top of everything ImGui drew, through the same renderer
-#endif
+        okay::imguirender::Render(*okay::pb::For(renderer), ImGui::GetDrawData());
+        // The picture's fingerprint: what OkayUI drew and whether any texture's pixels changed since the last frame.
+        settledPicture.Frame(OkayUI::DrawDataHash(OkayUI::GetDrawData()) ^ (okay::platform::PainterTextureChanges() * 0x9E3779B97F4A7C15ull));
 #ifdef OKAY_ENABLE_TEST_HOOKS
         for (const std::string& shot : testHooks.TakeShots())
             if (!okay::testhooks::SavePicture(*okay::pb::For(renderer), shot)) std::fprintf(stderr, "[test-hook] could not save %s\n", shot.c_str());
 #endif
+        const std::uint64_t tPresent = okay::platform::PerfCounter();
+        okay::StartupMark("[startup] launcher", "first page painted (before its present)");
         okay::pb::Present(renderer);
+        {   // OKAY_PERF_DUMP: every 120 frames, the average ms of each part of the frame (the editor prints the same with its profiler)
+            static const bool dump = std::getenv("OKAY_PERF_DUMP") != nullptr;
+            static double acc[4] = {0, 0, 0, 0}; static int n = 0;
+            if (dump) {
+                const std::uint64_t tEnd = okay::platform::PerfCounter();
+                const double f = 1000.0 / (double)okay::platform::PerfFrequency();
+                acc[0] += (double)(tUi - frameStart) * f; acc[1] += (double)(tDraw - tUi) * f;
+                acc[2] += (double)(tPresent - tDraw) * f; acc[3] += (double)(tEnd - tPresent) * f;
+                if (++n == 120) {
+                    std::printf("[perf] launcher, ms per frame: before the UI %.2f, UI %.2f, draw %.2f, present %.2f\n", acc[0] / n, acc[1] / n, acc[2] / n, acc[3] / n);
+                    std::fflush(stdout); acc[0] = acc[1] = acc[2] = acc[3] = 0; n = 0;
+                }
+            }
+        }
+        okay::StartupMark("[startup] launcher", "interactive (first page drawn)");
         ChatHostFrame(account);
 
         // Cap the frame rate so the launcher never spins the GPU/CPU at full tilt
@@ -22839,15 +22774,28 @@ int main(int argc, char** argv) {
         // fell back to a non-VSync mode. ~60 fps while focused, ~20 fps when the
         // window is in the background. With real VSync the present already took a
         // frame, so the extra delay is ~0 when focused.
+        // While nothing is put in for 0.75 s and the picture has not changed for two frames (no spinner, caret, progress bar,
+        // toast or new message moving), the launcher draws at its background rate (20 fps) even when focused, and that wait ends
+        // at once on any event or finished background job (Backend::WaitEvents, okay::thr::ThreadFinishedHook). A live voice
+        // call or the chat's own window keep the full rate (their audio and frames ride on this loop).
         {
             bool focused = okay::platform::IsActiveForFrameRate(lw::HasInputFocus(window), lw::HasMouseFocus(window), ChatHostFocused());
-            double targetMs = focused ? (1000.0 / 60.0) : (1000.0 / 20.0);
+            const double activeFps = focused ? 60.0 : 20.0;
+            const double sinceEvent = (double)(okay::platform::PerfCounter() - lastEventCounter) / (double)okay::platform::PerfFrequency();
+            const bool mayIdle = !g_voice.Active() && !g_chatHost.shown;
+            const double fps = okay::UiFrameRate(activeFps, 20.0, sinceEvent, mayIdle && settledPicture.Settled());
+            const double targetMs = 1000.0 / fps;
             double elapsed = (double)(okay::platform::PerfCounter() - frameStart) * 1000.0
                            / (double)okay::platform::PerfFrequency();
-            if (elapsed < targetMs) okay::platform::DelayMs((std::uint32_t)(targetMs - elapsed));
+            if (elapsed < targetMs) {
+                if (fps < activeFps) plat->WaitEvents((std::uint32_t)(targetMs - elapsed));   // idle: input ends the wait
+                else okay::platform::DelayMs((std::uint32_t)(targetMs - elapsed));
+            }
         }
+        okay::MemoryReportTick("[memory] launcher", (double)okay::platform::TicksMs() / 1000.0);   // OKAY_MEMORY_REPORT: while it runs
     }
 
+    if (okay::MemoryReportWanted()) okay::EmitMemoryReport("[memory] launcher at exit");   // before anything is freed
     if (!g_staySignedIn) accountPtr->Logout();   // "Stay signed in" was unticked: the next start asks again
     // Remember the window size for next launch.
     ChatHostSaveGeometry();
@@ -22880,12 +22828,12 @@ int main(int argc, char** argv) {
         okay::thr::DestroyMutex(g_dlMutex); g_dlMutex = nullptr;
     }
     if (g_tray) g_tray->Shutdown();   // no stray tray icon after exit
-    if (g_imguiOwnRender) okay::imguirender::Shutdown(*okay::pb::For(renderer), ImGui::GetIO()); else ImGui_ImplSDLRenderer2_Shutdown();
-    if (g_imguiOwnFeed) { g_imguiFeed.Shutdown(ImGui::GetIO()); g_imguiMainWrap.reset(); } else ImGui_ImplSDL2_Shutdown();
+    okay::imguirender::Shutdown(*okay::pb::For(renderer), ImGui::GetIO());
+    g_imguiFeed.Shutdown(ImGui::GetIO());
     ImGui::DestroyContext();
     okay::pb::DestroyRenderer(renderer);   // its painter owns it
     mainWinOwner.reset();   // destroys the main window (after its renderer)
-    sdlSeam->Shutdown();
+    plat->Shutdown();
 #ifdef OKAY_ENABLE_TEST_HOOKS
     return testExitCode;   // 0 unless the test script said `exit N`
 #endif

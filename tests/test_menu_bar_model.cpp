@@ -184,7 +184,7 @@ int main() {
         State s;
         CHECK((Ids(EditMenu(s)) == std::vector<std::string>{
             "edit.undo", "edit.redo", "---", "edit.cut", "edit.copy", "edit.paste", "edit.duplicate", "edit.delete", "---",
-            "edit.selectall", "edit.deselect", "---", "edit.darkmode", "edit.lightmode", "edit.projectsettings"}));
+            "edit.selectall", "edit.deselect", "---", "edit.darkmode", "edit.lightmode", "edit.appearance", "edit.projectsettings"}));
         CHECK(FindId(EditMenu(s), "edit.undo")->label == "Undo");
         // One look choice: Dark Mode / Light Mode. The mode that is on is greyed with a reason; no Preferences menu is left.
         CHECK(FindId(EditMenu(s), "edit.preferences") == nullptr);
@@ -263,7 +263,7 @@ int main() {
     {   // View: the windows (each listed once) and the layouts, then the Scene view's commands, overlays and rendering settings.
         State s;
         const auto v = ViewMenu(s);
-        CHECK((Ids(v) == std::vector<std::string>{"view.panels", "view.tools", "view.layout", "---", "view.frame", "view.isolate", "view.uionly", "---",
+        CHECK((Ids(v) == std::vector<std::string>{"view.panels", "view.tools", "view.layout", "---", "view.frame", "view.isolate", "view.uionly", "view.automation", "---",
                                                   "view.overlays", "view.bookmarks", "---", "view.rendering"}));
         CHECK(FindLabel(v, "Hierarchy")->kind == Kind::Toggle);
         CHECK(FindLabel(v, "Items, Loot & Recipes")->kind == Kind::Toggle);
@@ -280,9 +280,9 @@ int main() {
         CHECK(FindId(ViewMenu(iso), "view.isolate")->enabled);
     }
 
-    {   // Help: docs, shortcuts, updates, bug report, about.
+    {   // Help: docs, shortcuts, updates, bug report, system information, about.
         CHECK((Ids(HelpMenu(State{})) == std::vector<std::string>{
-            "help.scripting", "help.shortcuts", "---", "help.updates", "help.bug", "---", "help.about"}));
+            "help.scripting", "help.shortcuts", "---", "help.updates", "help.bug", "help.sysinfo", "---", "help.about"}));
     }
 
     {   // The checker really finds the old problems: the pre-2026-11-15 File menu listed "Examples" three times and the old View

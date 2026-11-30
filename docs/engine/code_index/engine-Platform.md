@@ -2,7 +2,7 @@
 
 # Code index: engine-Platform
 
-Back to the [code index](../code_index.md). 31 headers, 273 names.
+Back to the [code index](../code_index.md). 32 headers, 316 names.
 
 ## `engine/include/okay/Platform/Account/Account.hpp`
 
@@ -35,7 +35,7 @@ Back to the [code index](../code_index.md). 31 headers, 273 names.
 - `Provider` enum, line 109: Which backend signs players in.
 - `SessionCheck` enum, line 112: How a check of the saved session with the server went (AccountService::CheckSession).
 - `AccountService` class, line 118: A client-side account service. Construct it with a config directory (where a
-- `DefaultConfigDir` function, line 1010: Best-effort per-user config directory for launcher data: %APPDATA%/OkaySpace
+- `DefaultConfigDir` function, line 1011: Best-effort per-user config directory for launcher data: %APPDATA%/OkaySpace
 
 ## `engine/include/okay/Platform/Achievements.hpp`
 
@@ -128,6 +128,51 @@ Back to the [code index](../code_index.md). 31 headers, 273 names.
 - `TakeInviteRequests` function, line 184: Every game asking for the invite window (consumes the requests).
 - `PostJoin` function, line 197: Tell a running game to join 'link'.
 
+## `engine/include/okay/Platform/Hardware.hpp`
+
+- `Isa` enum, line 42: ---- CPU ------------------------------------------------------------------------------------------------------
+- `IsaName` function, line 50: The usual short name ("SSE4.2", "AVX-512F", "x86-64").
+- `CpuidRegs` struct, line 53: The raw cpuid registers the decoder reads, so tests can feed fixed values (no CPU needed).
+- `CpuidDump` struct, line 54
+- `CpuInfo` struct, line 66
+- `DecodeCpuid` function, line 83: Decode a cpuid dump (pure: used by tests with fixed values and by Detect with the real ones).
+- `ReadCpuid` function, line 85: Read the real registers (x86 / x86-64 only; 'valid' stays false elsewhere).
+- `IsaList` function, line 87: The usable instruction sets as text, in Isa order: "SSE SSE2 ... AVX2 SHA". "" when none are known.
+- `MemoryInfo` struct, line 90: ---- Memory, OS, storage --------------------------------------------------------------------------------------
+- `OsInfo` struct, line 95
+- `DriveKind` enum, line 109
+- `DriveKindName` function, line 110
+- `StorageInfo` struct, line 112
+- `QueryStorage` function, line 121: Free / total space and the drive type of the drive that holds 'path' (a folder that exists).
+- `DriveKindFromSysfs` function, line 124: Linux helper, pure (tested): the drive kind from a block device name and its sysfs "rotational" / "removable"
+- `GpuInfo` struct, line 127: ---- GPU and rendering APIs (round H2) ------------------------------------------------------------------------
+- `FeatureLevelName` function, line 139: "11_0", "12_1" for a feature-level code; "" for 0.
+- `GpuVendorName` function, line 141: The vendor's short name for a PCI vendor id ("" when not one we know).
+- `RendererInfo` struct, line 144: The renderer that actually started, filled from its own caps (rhi::Caps, GL strings, the D3D11 device).
+- `RenderApis` struct, line 155
+- `Snapshot` struct, line 164: ---- The snapshot and the one interface ---------------------------------------------------------------------
+- `DetectOptions` struct, line 178
+- `Detect` function, line 185: Run every detector (no caching). Never fails: what cannot be read stays empty / 0 / false.
+- `Current` function, line 189: The process-wide snapshot: detected on the first call (with the GPU part, no folders) and kept. Use from the main
+- `SetCurrent` function, line 191: Replace the process-wide snapshot (a host that detected with folders, or a test with a fake machine).
+- `NoteRenderer` function, line 193: Record the renderer that started (the player and editor call this once a renderer is up).
+- `Has` function, line 195: Shortcut: Current().cpu.Has(i).
+- `LogicalThreads` function, line 198: Cheap single facts, no snapshot needed (okay::platform::CpuCount / SystemRamMB and AssetManager use these).
+- `TotalRamBytes` function, line 199
+- `AvailableRamBytes` function, line 200
+- `Profile` enum, line 204: ---- Performance profile (Low / Medium / High) ---------------------------------------------------------------
+- `ProfileName` function, line 205
+- `ParseProfile` function, line 207: "low" / "medium" / "high" / "0" / "1" / "2" (any case). "auto" and anything else -> false.
+- `ProfilePick` struct, line 209
+- `PickProfile` function, line 214: The automatic choice for a machine (pure; rules in docs/engine/hardware_detection.md "How the profile is picked").
+- `ProfileSource` enum, line 216
+- `ProfileSourceName` function, line 217
+- `ResolvedProfile` struct, line 218
+- `ResolveProfile` function, line 225: Who wins: an OKAY_QUALITY value ("low"/"medium"/"high"; "auto" = the automatic pick) for this run, then the level
+- `SummaryLine` function, line 230: ---- Text for logs and the System Information window ---------------------------------------------------------
+- `Report` function, line 232: Several lines, everything in the snapshot (the editor's Help > System Information and its Copy button).
+- `FormatBytes` function, line 234: "12.0 GB", "512 MB" (binary units, one decimal from 1 GB).
+
 ## `engine/include/okay/Platform/Invites.hpp`
 
 - `GameInvite` struct, line 29
@@ -150,8 +195,8 @@ Back to the [code index](../code_index.md). 31 headers, 273 names.
 
 ## `engine/include/okay/Platform/Messages.hpp`
 
-- `DirectMessage` struct, line 23
-- `Messages` class, line 34
+- `DirectMessage` struct, line 28
+- `Messages` class, line 39
 
 ## `engine/include/okay/Platform/NativeFetch.hpp`
 
@@ -238,16 +283,18 @@ Back to the [code index](../code_index.md). 31 headers, 273 names.
 
 ## `engine/include/okay/Platform/Painter.hpp`
 
-- `PainterKind` enum, line 30
-- `BlendMode` enum, line 31
-- `ScaleMode` enum, line 32
-- `TextureDesc` struct, line 34
-- `Painter` class, line 44
-- `PainterDesc` struct, line 131
-- `CreateSdl2Painter` function, line 139: sdl2: a renderer on an sdl2 window (accelerated, else any), as the player always made one.
-- `WrapSdl2Renderer` function, line 142: sdl2 over a renderer somebody else owns (the editor's and the launcher's). 'sdlRenderer' is an
-- `CreateSdl2SurfacePainter` function, line 145: Headless sdl2 painter: SDL's software renderer on an RGBA surface. For tests and tools that need the
-- `CreateGLPainter` function, line 152: opengl (own code, off by default): a GPU painter on a window of the own backend made with WindowDesc::opengl. It creates the
+- `PainterKind` enum, line 29
+- `BlendMode` enum, line 30
+- `ScaleMode` enum, line 31
+- `TextureDesc` struct, line 33
+- `TextureTally` struct, line 45: What every painter's textures hold now (width * height * 4 bytes each), for the memory report (okay/Core/Memory.hpp). The
+- `PainterTextures` function, line 46
+- `PainterTextureChanges` function, line 49: Goes up whenever any painter makes, frees or uploads into a texture: with OkayUI::DrawDataHash it tells a host whether the
+- `NotePainterTextureChange` function, line 50
+- `CountedTexture` class, line 53: One texture's share of PainterTextures(), held inside the backend's texture record: Count() once the texture exists, and the
+- `Painter` class, line 64
+- `PainterDesc` struct, line 152
+- `CreateGLPainter` function, line 164: opengl (own code, off by default): a GPU painter on a window of the own backend made with WindowDesc::opengl. It creates the
 
 ## `engine/include/okay/Platform/Parties.hpp`
 
@@ -257,47 +304,46 @@ Back to the [code index](../code_index.md). 31 headers, 273 names.
 
 ## `engine/include/okay/Platform/Platform.hpp`
 
-- `BackendKind` enum, line 27
-- `BackendName` function, line 29
-- `ParseBackendName` function, line 30
-- `IsCompiledIn` function, line 35: True when 'k' is compiled in on this build (not that a display exists).
-- `Default` function, line 38: The backend the build selected (OKAY_PLATFORM_BACKEND), falling back to
-- `Get` function, line 41: A backend by kind, or null when it is not compiled in. The instance lives for
-- `DefaultKind` function, line 42
-- `BackendsShutDown` function, line 46: True once a backend instance has been destroyed, which happens only at the very end of the process (static destruction after
-- `Key` enum, line 52: ---- Keys ------------------------------------------------------------------
-- `Mod` enum, line 72
-- `MouseButton` enum, line 74
-- `MouseMask` function, line 76: Bit for a MouseButton in the mask returned by Backend::MouseState.
-- `EventType` enum, line 79: ---- Events ----------------------------------------------------------------
-- `Event` struct, line 103
-- `ValidWindowExtent` function, line 137: A window width or height read from a config file: anything below 1 (zero, negative) or past
-- `FlashMode` enum, line 143: How a window asks for attention (task bar button flash). Stop ends a flash that is running.
-- `CursorShape` enum, line 146: The pointer shapes a UI toolkit asks for (the names follow the common set of system cursors).
-- `WindowDesc` struct, line 148
-- `GLAttributes` struct, line 161
-- `GLCurrent` struct, line 168: What is current for GL on this thread (see Backend::CurrentGL). Opaque to callers.
-- `Window` class, line 177
-- `SampleFormat` enum, line 248: ---- Audio -------------------------------------------------------------------
-- `AudioSpec` struct, line 253
-- `BytesPerSample` function, line 265
-- `AudioDevice` class, line 267
-- `DisplayInfo` struct, line 279: ---- Displays -----------------------------------------------------------------
-- `GamepadAxis` enum, line 290: ---- Game controllers ----------------------------------------------------------
-- `GamepadButton` enum, line 291
-- `Gamepad` class, line 296
-- `InitFlags` struct, line 341: ---- The backend ---------------------------------------------------------------
-- `Backend` class, line 345
-- `WrapSdl2Window` function, line 488: A non-owning Window over an SDL_Window* the app made itself (the bridge that lets window calls move behind the
-- `TranslateSdl2Event` function, line 494: Turn one SDL_Event (passed as 'const SDL_Event*') into a platform Event, for code that still polls SDL itself but
-- `CpuCount` function, line 497: Logical processors and physical memory (megabytes) of this machine; 0 when unknown. No backend needed.
-- `SystemRamMB` function, line 498
-- `TicksMs` function, line 503: ---- Free functions on the default backend ------------------------------------
-- `TicksMs32` function, line 505: Drop-in for SDL_GetTicks(): the same 32-bit millisecond count (wraps after 49 days).
-- `PerfCounter` function, line 506
-- `PerfFrequency` function, line 507
-- `DelayMs` function, line 508
-- `Log` function, line 510: Log one line through the default backend (stderr when there is none).
+- `BackendKind` enum, line 26
+- `BackendName` function, line 28
+- `ParseBackendName` function, line 29
+- `IsCompiledIn` function, line 34: True when 'k' is compiled in on this build (not that a display exists).
+- `Default` function, line 36: The backend of this build. Null only on a platform with no backend written (e.g. macOS).
+- `Get` function, line 39: A backend by kind, or null when it is not compiled in. The instance lives for
+- `DefaultKind` function, line 40
+- `BackendsShutDown` function, line 44: True once a backend instance has been destroyed, which happens only at the very end of the process (static destruction after
+- `Key` enum, line 50: ---- Keys ------------------------------------------------------------------
+- `Mod` enum, line 70
+- `MouseButton` enum, line 72
+- `MouseMask` function, line 74: Bit for a MouseButton in the mask returned by Backend::MouseState.
+- `EventType` enum, line 77: ---- Events ----------------------------------------------------------------
+- `Event` struct, line 101
+- `ValidWindowExtent` function, line 130: A window width or height read from a config file: anything below 1 (zero, negative) or past
+- `FlashMode` enum, line 136: How a window asks for attention (task bar button flash). Stop ends a flash that is running.
+- `CursorShape` enum, line 139: The pointer shapes a UI toolkit asks for (the names follow the common set of system cursors).
+- `WindowDesc` struct, line 141
+- `GLAttributes` struct, line 154
+- `GLCurrent` struct, line 161: What is current for GL on this thread (see Backend::CurrentGL). Opaque to callers.
+- `Window` class, line 170
+- `SampleFormat` enum, line 241: ---- Audio -------------------------------------------------------------------
+- `AudioSpec` struct, line 246
+- `BytesPerSample` function, line 258
+- `AudioDevice` class, line 260
+- `DisplayInfo` struct, line 272: ---- Displays -----------------------------------------------------------------
+- `GamepadAxis` enum, line 283: ---- Game controllers ----------------------------------------------------------
+- `GamepadButton` enum, line 284
+- `Gamepad` class, line 289
+- `InitFlags` struct, line 334: ---- The backend ---------------------------------------------------------------
+- `Backend` class, line 338
+- `CpuCount` function, line 480: Logical processors and physical memory (megabytes) of this machine; 0 when unknown. No backend needed.
+- `SystemRamMB` function, line 481
+- `TicksMs` function, line 486: ---- Free functions on the default backend ------------------------------------
+- `TicksMs32` function, line 488: Drop-in for SDL_GetTicks(): the same 32-bit millisecond count (wraps after 49 days).
+- `PerfCounter` function, line 489
+- `PerfFrequency` function, line 490
+- `DelayMs` function, line 491
+- `WakeMainLoop` function, line 494: WakeWait on the default backend (nothing when there is none). Safe from any thread: a background job calls it when its
+- `Log` function, line 496: Log one line through the default backend (stderr when there is none).
 
 ## `engine/include/okay/Platform/PlayFab/PlayFab.hpp`
 
@@ -326,7 +372,7 @@ Back to the [code index](../code_index.md). 31 headers, 273 names.
 - `LocalListAction` enum, line 169: How the one-time migration of the old PC-only list works. 'marker' is the
 - `ClassifyLocalList` function, line 170
 - `ProfilesViewState` function, line 177: ---- Reading profiles ---------------------------------------------------------
-- `ProfilesGet` function, line 203: The same with the query written by hand ("select=...&id=eq...."). Only Messages,
+- `ProfilesGet` function, line 203: The same with the query written by hand ("select=...&id=eq...."). Only Admin
 
 ## `engine/include/okay/Platform/Profiles.hpp`
 
@@ -338,11 +384,11 @@ Back to the [code index](../code_index.md). 31 headers, 273 names.
 
 ## `engine/include/okay/Platform/Servers.hpp`
 
-- `Server` struct, line 21
-- `Channel` struct, line 22
-- `ChannelMessage` struct, line 23
-- `ServerMember` struct, line 24
-- `Servers` class, line 26
+- `Server` struct, line 22
+- `Channel` struct, line 23
+- `ChannelMessage` struct, line 24
+- `ServerMember` struct, line 25
+- `Servers` class, line 27
 
 ## `engine/include/okay/Platform/Steam/Steam.hpp`
 
@@ -366,6 +412,6 @@ Back to the [code index](../code_index.md). 31 headers, 273 names.
 
 ## `engine/include/okay/Platform/Workshop.hpp`
 
-- `WorkshopItem` struct, line 26
-- `WorkshopReview` struct, line 43
-- `Workshop` class, line 51
+- `WorkshopItem` struct, line 29
+- `WorkshopReview` struct, line 46
+- `Workshop` class, line 54

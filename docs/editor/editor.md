@@ -1,10 +1,19 @@
 # OkaySpace Editor
 
-> **What this is:** A desktop editor built with **Dear ImGui (docking) + SDL2**.
+> **What this is:** The desktop editor (written as **Dear ImGui (docking) + SDL2**; both have since been replaced, see below).
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `editor/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (the SDL2 and Dear ImGui claims against `cmake/OkayPlatform.cmake`, the MinGW toolchain file and
+> `editor/BuildGame.cpp`; the rest of the text was not re-checked).
+>
+> **Since 2026-11-27 SDL2 and Dear ImGui are gone** (`docs/platform/sdl_removal_plan.md`, `docs/ui/own_ui_toolkit.md` section 33).
+> The editor, the launcher and the player run on our own platform layer (`cmake/OkayPlatform.cmake`: Win32/WGL on Windows, X11/GLX on
+> Linux) and the editor is drawn by the UI toolkit (OkayUI); its code still uses Dear ImGui's names through OkayUI's compatibility
+> layer (`okayui/probe`), and the dock layout file is still called `imgui.ini`. So, below: no SDL2 packages are needed;
+> `OKAY_EDITOR_STATIC_SDL` does not exist (the MinGW toolchain's `OKAY_STATIC_SDL` keeps its old name and only links everything
+> statically); an exported game has no `SDL2.dll` (Build Game deletes one left by an older export); `SDL_VIDEODRIVER` does nothing;
+> the player is not an SDL2 program.
 
 A desktop editor built with **Dear ImGui (docking) + SDL2**. It opens
 a real window with **docked** panels (Hierarchy / Scene / **Game** / Inspector /
@@ -33,7 +42,7 @@ The editor is **off by default** (it needs SDL2 + OpenGL dev libs and, at
 configure time, network access to fetch Dear ImGui):
 
 ```bash
-# Debian/Ubuntu: sudo apt-get install libsdl2-dev libgl1-mesa-dev
+# Debian/Ubuntu: sudo apt-get install libx11-dev libxrandr-dev libgl-dev libasound2-dev
 cmake -S . -B build -DOKAY_BUILD_EDITOR=ON
 cmake --build build -j
 ./build/bin/OkayEngine
@@ -381,7 +390,6 @@ name and an output folder and the **Folder** layout (the default) produces:
 
 ```
 <GameName>.exe          the player runtime, renamed
-SDL2.dll                runtime libraries the player needs (Linux: libSDL2-2.0.so.0), nothing else
 <GameName>_Data/
     game.okayscene      the first scene in the build (the other scenes sit beside it)
     game.okayconfig     window, graphics and scene list settings
@@ -506,21 +514,25 @@ Opening a scene starts a fresh undo history, so Ctrl+Z can't carry the previous 
 
 ### Project version and upgrading
 
-`project.okayproj` records the engine version that last saved the project (`engine_version=2.855.0`; new projects have it from the start,
-every save refreshes it, and lines the editor does not know are kept). Opening a project that an older version made, that has no version
-recorded, or that a newer version saved, **asks before anything in the project is touched**:
+`project.okayproj` records two things: the engine version that last saved the project (`engine_version=2.855.0`, refreshed by
+every save) and the **project format** (`project_format=1`), a small number that goes up only when a saved file changes in a way
+an older editor can't read. New projects have both from the start; an older project gets the format line at its next save; lines
+the editor does not know are kept. Opening a project is decided on the **format**, never on the version:
 
-- *This project was made with v2.850.0. This editor is v2.855.0.* **Upgrade project to v2.855.0** makes a complete backup copy next to the
-  project (`<Name> (backup v2.850.0)`), checks every scene and prefab, rewrites only the files that need it and marks the project; if anything
-  fails, everything is put back. **Keep v2.850.x** opens the project, untouched, with that line's editor when the launcher has it installed
-  (otherwise it says how to get it). **Cancel** changes nothing.
-- A project with no version recorded (made before this) offers Upgrade or Cancel. A project saved by a *newer* version offers Cancel, **Open
-  anyway (a backup is made first)** and **Update OkaySpace**.
-- Another patch of the same line (`2.850.0` and `2.850.1`) never asks, and a development build never asks.
+- **The same format** (whatever version saved it: older, newer, a test build, none recorded): it opens. No question, no backup,
+  nothing written. This is every project today: every release so far writes format 1, and a project with no format line is in the
+  format of the version that saved it.
+- **An older format**: the editor asks first. *MyGame uses project format 1. This editor uses format 2.* It lists what the upgrade
+  changes; **Upgrade to format 2** makes a backup copy next to the project, checks every scene and prefab, rewrites what needs it
+  and writes the new format line (if anything fails, everything is put back); **Keep using vX** opens it, untouched, with an
+  installed editor that reads its format; **Not now** changes nothing.
+- **A newer format**, or a format line that can't be read: refused, with the reason, and nothing is changed (**Update OkaySpace**,
+  **Cancel**).
 
-**File > Project Upgrade...** shows both versions, runs the upgrade again, and lists the project's backups with **Restore...**. The status
-bar shows `v2.850.0 (kept)` for a project opened with its own version. Details, the backup layout and the launcher's side:
-[project_upgrade.md](project_upgrade.md).
+**File > Project Upgrade...** shows the project's format, this editor's format and the version that last saved it, upgrades a
+project in an older format, and lists the backup folders next to the project (older editors made one at every update) with their
+size, **Restore...** and **Delete...** (asks first; nothing deletes a backup on its own). The status bar shows `(kept)` for a
+project opened with **Keep**. Details: [project_upgrade.md](project_upgrade.md).
 
 ### Autosave and recovery
 

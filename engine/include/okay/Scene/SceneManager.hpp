@@ -23,6 +23,9 @@ public:
     /// exact-duplicate paths (returns the existing index).
     static int  AddScene(const std::string& path);
     static const std::vector<std::string>& Scenes();
+    /// Point a build-list entry at another file, keeping its index and the active index (Live Updates: the same scene in a newer
+    /// content version). False if the index is out of range.
+    static bool SetScenePath(int index, const std::string& path);
     static int  SceneCount();
     /// The build index of a scene by full path or by name (file stem), or -1.
     static int  IndexOf(const std::string& nameOrPath);

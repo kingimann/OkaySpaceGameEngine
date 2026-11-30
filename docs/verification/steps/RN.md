@@ -8,7 +8,7 @@
   2. Open the **Look Preset** combo and pick a preset (for example Sunset or Night).
   3. Press **Reset** next to it.
 - **See:** the Scene and Game views change sky, fog and post-processing together; Reset returns to plain colour sky, no fog, no post. The line under the preset says "GPU post chain: on" or "off".
-- **Partial:** the Scene view draws through SDL's 2D renderer, so what the GPU chain looks like may differ from a built game (map 38).
+- **Partial:** the Scene view shows the 3D image through the editor's painter (OpenGL, else software), so what the GPU chain looks like may differ from a built game (map 38).
 
 ### V-RN-002 Bloom, tonemap, exposure, vignette
 - **Map:** 2, 26
@@ -60,7 +60,7 @@
 - **Map:** 2
 - **Where:** editor, GameObject menu
 - **Steps:**
-  1. Choose **GameObject > Create Particle System**.
+  1. Choose **GameObject > Effects > Particle System**.
   2. Press Play.
 - **See:** particles are emitted from the object.
 - **Partial:** none known.
@@ -70,7 +70,7 @@
 - **Where:** editor, GameObject menu
 - **Steps:**
   1. Choose **File > New 2D Scene**.
-  2. Choose **GameObject > Create Sprite** and **GameObject > Create Tilemap**.
+  2. Choose **GameObject > 2D Object > Sprite** and **GameObject > 2D Object > Tilemap**.
 - **See:** a sprite and a tilemap object in the 2D Scene view.
 - **Partial:** map area 43 is proposals; expect missing 2D tools.
 

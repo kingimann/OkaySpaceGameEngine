@@ -2,6 +2,8 @@
 // Moved out of compile.cpp unchanged (docs/engine/modularization_plan.md, batch T1).
 #include "compile_internal.hpp"
 
+#include <cstdlib>
+
 namespace okayms {
 namespace compiler {
 Tok keyword(const std::string& text) {
@@ -38,60 +40,108 @@ Tok keyword(const std::string& text) {
     return TIdent;
 }
 
-// value = sig * 10^pow10, written as an IEEE-754 double. A float is that
-// value rounded to 24 significant bits.
-uint64_t ieee_real(unsigned __int128 sig, int pow10, bool neg, bool single) {
-    unsigned __int128 mag = sig;
-    int bexp = 0;
-    if (sig == 0) return neg ? (single ? 0x80000000ull : 0x8000000000000000ull) : 0;
+// The value digits * 10^pow10 (digits: the decimal significand, most significant first, every digit kept), as the
+// nearest IEEE 754 binary64 (or binary32 when single), ties to even: correctly rounded, with subnormals, and infinity
+// past the largest finite value ([lex.fcon] 3: "the nearest representable value"; IEEE 754-2008 5.12.2, 4.3.1).
+// Round 40: before, the significand was cut at 38 digits and scaled by tens in 128 bits (the last bit could be wrong,
+// "1.00000000000000011102230246251565404236316680908203126" read as 1.0), and a value below the smallest normal number
+// read as 0 (4.9e-324 was 0, 1e-310 was 0). Exact big-integer arithmetic: written from the binary64 and binary32 formats.
+uint64_t ieee_from_decimal(const std::string& digits, int pow10, bool single) {
+    const int keep = single ? 23 : 52;          // stored fraction bits
+    const int min_exp = single ? -126 : -1022;  // exponent of the smallest normal number
+    const int sub_unit = min_exp - keep;        // exponent of the smallest subnormal's bit
+    const int max_biased = single ? 255 : 2047;
+    const uint64_t inf = single ? 0x7F800000ull : 0x7FF0000000000000ull;
+    size_t first = 0;
+    while (first < digits.size() && digits[first] == '0') ++first;
+    if (first == digits.size()) return 0;
+    const int nd = static_cast<int>(digits.size() - first);
+    if (nd + pow10 > 400) return inf;  // above 10^400, far past the largest finite value
+    if (nd + pow10 < -400) return 0;   // below 10^-400, far under half the smallest subnormal
+    // A big unsigned integer, little-endian 32-bit words.
+    std::vector<uint32_t> big;
+    auto mul_small = [&](uint32_t m, uint32_t add) {
+        uint64_t carry = add;
+        for (uint32_t& w : big) {
+            carry += static_cast<uint64_t>(w) * m;
+            w = static_cast<uint32_t>(carry);
+            carry >>= 32;
+        }
+        if (carry != 0) big.push_back(static_cast<uint32_t>(carry));
+    };
+    auto bit_length = [&]() {
+        while (!big.empty() && big.back() == 0) big.pop_back();
+        if (big.empty()) return 0;
+        int n = static_cast<int>(big.size() - 1) * 32;
+        for (uint32_t top = big.back(); top != 0; top >>= 1) ++n;
+        return n;
+    };
+    for (size_t k = first; k < digits.size(); ++k) mul_small(10, static_cast<uint32_t>(digits[k] - '0'));
+    // value = big * 2^-shift (inexact: `sticky` holds whether anything below was dropped).
+    int shift = 0;
+    bool sticky = false;
     if (pow10 >= 0) {
-        // Multiplying by ten 300 times does not fit 128 bits: keep the value below 2^123 by moving low bits into the
-        // binary exponent first (the bits dropped are below the 53 kept; rounding can differ in the last place).
-        for (int i = 0; i < pow10; ++i) {
-            while ((mag >> 123) != 0) {
-                mag >>= 1;
-                ++bexp;
-            }
-            mag *= 10u;
-        }
+        for (int k = 0; k < pow10; ++k) mul_small(10, 0);
     } else {
-        for (int i = 0; i < -pow10; ++i) {
-            while (mag < (static_cast<unsigned __int128>(1) << 120)) {
-                mag <<= 1;
-                --bexp;
+        // Divided by 10^-pow10 after a shift left that keeps at least 64 significant bits in the quotient:
+        // floor(floor(x / 10) / 10) is floor(x / 100), so one small division at a time is exact.
+        const int want = 66 + (-pow10) * 34 / 10 + 1 - bit_length();
+        shift = want > 0 ? want : 0;
+        if (shift > 0) {
+            big.insert(big.begin(), static_cast<size_t>(shift / 32), 0u);
+            const int rest = shift % 32;
+            if (rest != 0) {
+                uint32_t carry = 0;
+                for (uint32_t& w : big) {
+                    const uint32_t next = w >> (32 - rest);
+                    w = (w << rest) | carry;
+                    carry = next;
+                }
+                if (carry != 0) big.push_back(carry);
             }
-            mag /= 10u;
+        }
+        for (int k = 0; k < -pow10; ++k) {
+            uint64_t r = 0;
+            for (size_t i = big.size(); i-- > 0;) {
+                r = (r << 32) | big[i];
+                big[i] = static_cast<uint32_t>(r / 10u);
+                r %= 10u;
+            }
+            if (r != 0) sticky = true;
         }
     }
-    int hibit = 127;
-    while (hibit > 0 && ((mag >> hibit) & 1u) == 0) --hibit;
-    const int keep = single ? 23 : 52;
-    const int renorm = hibit - keep;
-    if (renorm > 0) {
-        const unsigned __int128 rest = mag & ((static_cast<unsigned __int128>(1) << renorm) - 1u);
-        mag >>= renorm;
-        bexp += renorm;
-        const unsigned __int128 half = static_cast<unsigned __int128>(1) << (renorm - 1);
-        if (rest > half || (rest == half && (mag & 1u))) ++mag;
-        if ((mag >> (keep + 1)) != 0) {
-            mag >>= 1;
-            ++bexp;
-        }
-    } else if (renorm < 0) {
-        mag <<= -renorm;
-        bexp += renorm;
+    const int len = bit_length();
+    if (len == 0) return 0;
+    // The value is in [2^e, 2^(e+1)) with e = len - 1 - shift. Keep keep + 1 bits for a normal number, fewer for a
+    // subnormal one (its last bit is 2^sub_unit): drop `drop` low bits of big, rounding half to even.
+    const int e = len - 1 - shift;
+    const int drop = e >= min_exp ? len - (keep + 1) : shift + sub_unit;
+    auto bit_at = [&](int i) -> int {
+        if (i < 0 || i / 32 >= static_cast<int>(big.size())) return 0;
+        return static_cast<int>((big[static_cast<size_t>(i / 32)] >> (i % 32)) & 1u);
+    };
+    uint64_t mant = 0;
+    if (drop <= 0) {
+        for (int i = len - 1; i >= 0; --i) mant = (mant << 1) | static_cast<uint64_t>(bit_at(i));
+        mant <<= -drop;
+    } else {
+        for (int i = len - 1; i >= drop; --i) mant = (mant << 1) | static_cast<uint64_t>(bit_at(i));
+        const int half = bit_at(drop - 1);
+        bool below = sticky;
+        for (int i = 0; i < drop - 1 && !below; ++i)
+            if (bit_at(i) != 0) below = true;
+        if (half != 0 && (below || (mant & 1u) != 0)) ++mant;
     }
-    const int bias = single ? 127 : 1023;
-    int encoded = bexp + keep + bias;
-    if (encoded <= 0) return neg ? (single ? 0x80000000ull : 0x8000000000000000ull) : 0;
-    if (encoded >= (single ? 255 : 2047)) {  // too big for the format: infinity (IEEE 754 overflow)
-        if (single) return (neg ? 0x80000000ull : 0) | 0x7F800000ull;
-        return (neg ? 0x8000000000000000ull : 0) | 0x7FF0000000000000ull;
+    // The exponent of mant's lowest bit, then normalized to the format: a carry to keep + 2 bits moves up one.
+    int unit = drop - shift;
+    if (mant >> (keep + 1)) {
+        mant >>= 1;
+        ++unit;
     }
-    const uint64_t mant_mask = single ? 0x7FFFFFull : 0xFFFFFFFFFFFFFull;
-    const uint64_t mant = static_cast<uint64_t>(mag) & mant_mask;
-    if (single) return (neg ? 0x80000000ull : 0) | (static_cast<uint64_t>(encoded) << 23) | mant;
-    return (neg ? 0x8000000000000000ull : 0) | (static_cast<uint64_t>(encoded) << 52) | mant;
+    if (mant < (1ull << keep)) return mant;  // subnormal (or rounded to zero); its exponent field is 0
+    const int biased = unit + keep + (single ? 127 : 1023);
+    if (biased >= max_biased) return inf;
+    return (static_cast<uint64_t>(biased) << keep) | (mant & ((1ull << keep) - 1u));
 }
 
 int hex_digit(char c) {
@@ -145,6 +195,7 @@ bool decode_escape(const std::string& text, size_t* i, unsigned char* out) {
 std::vector<Token> lex(const std::string& text, std::string* error) {
     std::vector<Token> tokens;
     int line = 1;
+    int pack = 0;  // #pragma pack in force: the preprocessor leaves the word __okay_pack_N where it changes
     for (size_t i = 0; i < text.size();) {
         const unsigned char c = static_cast<unsigned char>(text[i]);
         if (std::isspace(c)) {
@@ -154,6 +205,7 @@ std::vector<Token> lex(const std::string& text, std::string* error) {
         }
         Token tok;
         tok.line = line;
+        tok.pack = pack;
         tok.adj = c == '>' && i > 0 && text[i - 1] == '>';
         // An encoding prefix on a string literal ([lex.string]): L"..." and u"..." are UTF-16 (wchar_t is 16 bits on
         // Windows), U"..." UTF-32, u8"..." UTF-8 (the bytes as written).
@@ -165,11 +217,17 @@ std::vector<Token> lex(const std::string& text, std::string* error) {
             str_prefix = 8;
             i += 2;
         }
-        const bool wide_char = (c == 'L' || c == 'u' || c == 'U') && i + 1 < text.size() && text[i + 1] == '\'';
+        // Not after a string prefix: in u"'..." i is at the '"' and the next character is the string's own (Round 33).
+        const bool wide_char = str_prefix == 0 && (c == 'L' || c == 'u' || c == 'U') && i + 1 < text.size() && text[i + 1] == '\'';
         if (str_prefix == 0 && !wide_char && (std::isalpha(c) || c == '_')) {
             size_t j = i + 1;
             while (j < text.size() && (std::isalnum(static_cast<unsigned char>(text[j])) || text[j] == '_')) ++j;
             tok.text = text.substr(i, j - i);
+            if (tok.text.compare(0, 12, "__okay_pack_") == 0) {
+                pack = std::atoi(tok.text.c_str() + 12);
+                i = j;
+                continue;
+            }
             tok.kind = keyword(tok.text);
             if (tok.text == "true" || tok.text == "false") {
                 tok.kind = TNumber;
@@ -180,7 +238,10 @@ std::vector<Token> lex(const std::string& text, std::string* error) {
             tokens.push_back(tok);
             continue;
         }
-        if (std::isdigit(c)) {
+        // .5 and .00074f: a floating literal may start with its point ([lex.fcon] 1, `fractional-constant`; Round 36,
+        // VorbisDecoder.cpp's `.00074f * x`).
+        const bool point_first = c == '.' && i + 1 < text.size() && std::isdigit(static_cast<unsigned char>(text[i + 1]));
+        if (std::isdigit(c) || point_first) {
             int base = 10;
             size_t j = i;
             if (text[i] == '0' && i + 1 < text.size() && (text[i + 1] == 'x' || text[i + 1] == 'X')) {
@@ -244,7 +305,7 @@ std::vector<Token> lex(const std::string& text, std::string* error) {
                     return n == 'f' || n == 'F' || n == 'e' || n == 'E';
                 return true;
             };
-            if (base == 10 && any && suf_l == 0 && !suf_u && j < text.size() && text[j] == '.' &&
+            if (base == 10 && (any || point_first) && suf_l == 0 && !suf_u && j < text.size() && text[j] == '.' &&
                 ((j + 1 < text.size() && std::isdigit(static_cast<unsigned char>(text[j + 1]))) || bare_point())) {
                 real = true;
                 ++j;
@@ -280,10 +341,24 @@ std::vector<Token> lex(const std::string& text, std::string* error) {
             }
             tok.kind = TNumber;
             if (real) {
-                unsigned __int128 sig = value;
-                for (int n = 0; n < frac_digits; ++n) sig *= 10u;
-                sig += frac;
-                tok.number = ieee_real(sig, exp10 - frac_digits, false, as_float);
+                // The significand from the literal's digits again, every one of them (Round 40; Round 34 kept 38 and
+                // before that 19), and the power of ten that goes with it.
+                std::string sig;
+                int scale = 0;
+                bool in_frac = false;
+                for (size_t k = i; k < text.size(); ++k) {
+                    const char c = text[k];
+                    if (c == '\'') continue;
+                    if (c == '.' && !in_frac) {
+                        in_frac = true;
+                        continue;
+                    }
+                    if (!std::isdigit(static_cast<unsigned char>(c))) break;
+                    sig.push_back(c);
+                    if (in_frac) --scale;
+                }
+                (void)frac;
+                tok.number = ieee_from_decimal(sig, exp10 + scale, as_float);
                 tok.real = as_float ? 5 : 6;
             } else {
                 tok.number = value;
@@ -296,12 +371,13 @@ std::vector<Token> lex(const std::string& text, std::string* error) {
                 if (suf_l >= 2) tok.ity = suf_u ? 3 : (fits_ll ? 2 : 3);
                 else if (!suf_u) tok.ity = fits_int ? 0 : (!dec && fits_uint) ? 1 : fits_ll ? 2 : 3;
                 else tok.ity = fits_uint ? 1 : 3;
+                tok.long_lit = suf_l == 1 && tok.ity <= 1;
             }
             i = j;
             tokens.push_back(tok);
             continue;
         }
-        if ((c == 'L' || c == 'u' || c == 'U') && i + 1 < text.size() && text[i + 1] == '\'') {
+        if (wide_char) {
             // L'x', u'x', U'x' ([lex.ccon]): one code point, given as UTF-8 in the source, as an escape, or as \u / \U /
             // \x with any number of hex digits. Own simplification: its value is an int here (wchar_t, char16_t and
             // char32_t are not types of their own in okay-ms either).

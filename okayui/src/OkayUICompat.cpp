@@ -1,9 +1,13 @@
+#include "OkayUI_ContextState.hpp"
 #include <memory>
 #include <vector>
 #include "okay/Graphics/TtfFont.hpp"
 #include "okay/UI/OkayUICompat.hpp"
+#include "okay/Core/Memory.hpp"        // AddMemoryReportCounters
+#include "okay/Platform/Painter.hpp"   // PainterTextures
 #include "okay/UI/OkayUIDock.hpp"
 #include "okay/UI/OkayUIInternals.hpp"
+#include "OkayUIInternal.hpp"   // wrappedTextSize
 
 #include <cmath>
 #include <cstdarg>
@@ -51,7 +55,7 @@ void SetScrollX(float) {}
 
 void SetNextWindowSizeConstraints(Vec2 minSize, Vec2) { ResizableNextWindow(Finite(minSize.x), Finite(minSize.y)); }
 
-void SetItemDefaultFocus() {}
+void SetItemDefaultFocus() { ui_core::defaultFocusHere(); }   // a modal's default button: focused as it appears (Enter presses it)
 void SetNextItemAllowOverlap() {}
 
 } // namespace OkayUI
@@ -60,6 +64,9 @@ namespace OkayUI {
 WindowInfo FindWindowByName(const char* title) {
     WindowInfo w;
     w.found = FindWindowSlot(title, w.pos, w.size, w.focused);
+    if (!w.found && IsWindowDocked(title)) {   // a docked tab never drawn yet (never the chosen one): it exists, as in Dear ImGui
+        if (const WindowRef* r = FindWindowRefByName(title)) { const ImRect rc = r->Rect(); w.found = true; w.pos = rc.Min; w.size = Vec2{rc.Max.x - rc.Min.x, rc.Max.y - rc.Min.y}; }
+    }
     if (w.found) { w.docked = IsWindowDocked(title); std::snprintf(w.Name, sizeof w.Name, "%s", title); w.Pos = w.pos; w.Size = w.size; w.ID = GetID(title); }
     return w;
 }
@@ -210,20 +217,7 @@ const char* FindRenderedTextEnd(const char* text, const char* textEnd) {
     return p;
 }
 
-namespace {
-bool g_ctxCurrent = true;
-}
-Context* CreateContext() { g_ctxCurrent = true; return RefreshContext(); }
-void DestroyContext(Context* ctx) {
-    if (ctx && ctx != RefreshContext()) return;
-    ResetState();
-    g_ctxCurrent = false;
-}
-Context* GetCurrentContext() { return g_ctxCurrent ? RefreshContext() : nullptr; }
-void SetCurrentContext(Context* ctx) {
-    if (!ctx) g_ctxCurrent = false;
-    else if (ctx == RefreshContext()) g_ctxCurrent = true;
-}
+// CreateContext, DestroyContext, GetCurrentContext and SetCurrentContext: OkayUI_Context.cpp.
 
 namespace {
 void SetBase(Theme& t, const unsigned char bg[4], const unsigned char hov[4], const unsigned char down[4], const unsigned char border[4],
@@ -299,13 +293,19 @@ bool DragFloat(const char* label, float* v, float speed, float minV, float maxV,
     nextNum(fmt, flags); return DragFloat(label, v, speed, minV, maxV);
 }
 bool DragInt(const char* label, int* v, float speed, int minV, int maxV, const char* fmt, int flags) { nextNum(fmt, flags); return DragInt(label, v, speed, minV, maxV); }
-Vec2 CalcTextSize(const char* text, const char* textEnd, bool hideAfterHash, float) {
+// With a wrap width, or line breaks in the text: Dear ImGui's measure of the wrapped lines (the widest line, a text line per line).
+Vec2 CalcTextSize(const char* text, const char* textEnd, bool hideAfterHash, float wrapWidth) {
     if (!text) return Vec2{0, 0};
-    char buf[1024]; std::size_t n = textEnd && textEnd >= text ? (std::size_t)(textEnd - text) : std::strlen(text);
-    if (n > sizeof buf - 1) n = sizeof buf - 1;
-    std::memcpy(buf, text, n); buf[n] = 0;
-    if (hideAfterHash) { const char* e = FindRenderedTextEnd(buf); buf[e - buf] = 0; }
-    return CalcTextSize(static_cast<const char*>(buf));
+    // The common call (a whole string, no "##" to hide, no wrap): measured in place. It runs for every label every frame, and the
+    // copy below was a heap allocation for each label longer than 15 bytes.
+    const bool wraps = std::isfinite(wrapWidth) && wrapWidth > 0.0f;
+    if (!wraps && (!textEnd || *textEnd == '\0') && (!hideAfterHash || !std::strstr(text, "##")) && !std::strchr(text, '\n'))
+        return CalcTextSize(text);
+    std::string buf(text, textEnd && textEnd >= text ? (std::size_t)(textEnd - text) : std::strlen(text));
+    if (hideAfterHash) buf.resize((std::size_t)(FindRenderedTextEnd(buf.c_str()) - buf.c_str()));
+    if ((std::isfinite(wrapWidth) && wrapWidth > 0.0f) || buf.find('\n') != std::string::npos)
+        return ui_core::wrappedTextSize(buf.c_str(), std::isfinite(wrapWidth) ? wrapWidth : 0.0f, Style().textScale);
+    return CalcTextSize(buf.c_str());
 }
 bool Combo(const char* label, int* current, const char* zs, int) {
     const char* items[64]; int count = 0;
@@ -322,9 +322,10 @@ bool BeginTable(const char* id, int columns, int flags, Vec2 outerSize, float in
 bool IsMouseHoveringRect(Vec2 mn, Vec2 mx, bool) { return IsMouseHoveringRect(mn, mx); }
 void MergePendingIo(Input& in);   // OkayUI.cpp: IO::AddKeyEvent / AddInputCharacter
 IO& IoRaw();
+namespace { double g_newFrameClock = 0.0; }   // NewFrame's clock: the frame times a platform feed wrote, added up (one per context)
 void NewFrame() {
     Input in = GetFrameInput(); MergePendingIo(in);
-    static double clock = 0.0;
+    double& clock = g_newFrameClock;
     const IO& r = IoRaw();   // a platform feed (shared/ImGuiPlatformFeed.hpp) writes the display size and the frame time here
 
     if (r.DisplaySize.x > 0.0f && r.DisplaySize.y > 0.0f) { in.displayW = r.DisplaySize.x; in.displayH = r.DisplaySize.y; }
@@ -335,7 +336,7 @@ void UpdatePlatformWindows() {}
 void RenderPlatformWindowsDefault() {}
 PlatformIO& GetPlatformIO() { static PlatformIO pio; return pio; }
 bool PlatformClipboardSet(const char* text) { PlatformIO& p = GetPlatformIO(); if (!p.Platform_SetClipboardTextFn) return false; p.Platform_SetClipboardTextFn(nullptr, text); return true; }
-const char* PlatformClipboardGet() { PlatformIO& p = GetPlatformIO(); return p.Platform_GetClipboardTextFn ? p.Platform_GetClipboardTextFn(nullptr) : nullptr; }
+const char* PlatformClipboardGet(bool* installed) { PlatformIO& p = GetPlatformIO(); if (installed) *installed = p.Platform_GetClipboardTextFn != nullptr; return p.Platform_GetClipboardTextFn ? p.Platform_GetClipboardTextFn(nullptr) : nullptr; }
 bool DockContextQueueUndockWindow(Context*, const WindowRef* window) {
     if (!window || !window->Name[0]) return false;
     DockLayout& l = GetDockLayout();
@@ -359,6 +360,11 @@ bool IsPopupOpen(const char* name, int flags) {
     return false;
 }
 bool BeginPopup(const char* id, int) { return BeginPopup(id); }
+bool MenuItem(const char* label, const char* shortcut, bool* p_selected, bool enabled) {
+    if (!MenuItem(label, shortcut, p_selected ? *p_selected : false, enabled)) return false;
+    if (p_selected) *p_selected = !*p_selected;
+    return true;
+}
 void SetKeyboardFocusHere(int) { SetKeyboardFocusHere(); }
 bool RadioButton(const char* label, bool active) { int v = active ? 1 : 0; return RadioButton(label, &v, 1) && !active; }
 bool ColorButton(const char* id, const ImVec4& c, int flags, Vec2 size) { const float rgba[4] = {c.x, c.y, c.z, c.w}; return ColorButton(id, rgba, flags, size.x > 0.0f ? size.x : 0.0f); }
@@ -441,11 +447,25 @@ Font* AddFontTtf(const unsigned char* data, std::size_t size, float px, const ch
     u = *FontDefault(); u.ttf = e->font.get(); u.px = px;
     return &u;
 }
+namespace {
+std::vector<std::vector<unsigned char>>& KeptFontFiles() { static std::vector<std::vector<unsigned char>> keep; return keep; }
+}
+std::size_t UserFontMemoryBytes() {
+    std::size_t n = 0;
+    for (int i = 0; i < g_nTtfs; ++i) if (g_ttfs[i].font) n += g_ttfs[i].font->MemoryBytes();
+    for (const auto& f : KeptFontFiles()) n += f.capacity();
+    return n;
+}
+void AddMemoryReportCounters() {
+    okay::AddMemoryCounter("Textures: every painter (w x h x 4)", [] { return okay::platform::PainterTextures().bytes; });
+    okay::AddMemoryCounter("Fonts: engine TrueType cache", [] { return okay::FontCacheBytes(); });
+    okay::AddMemoryCounter("Fonts: OkayUI fonts (files and glyph atlases)", [] { return UserFontMemoryBytes(); });
+}
 Font* AddFontTtfFile(const char* path, float px) {
     if (!path || !*path) return nullptr;
     FILE* fp = std::fopen(path, "rb");
     if (!fp) return nullptr;
-    static std::vector<std::vector<unsigned char>> keep;   // the bytes of files read here (the font copies them; the key must stay unique per file)
+    auto& keep = KeptFontFiles();   // the bytes of files read here (the font copies them; the key must stay unique per file)
     std::vector<unsigned char> b; unsigned char tmp[4096]; std::size_t n;
     while ((n = std::fread(tmp, 1, sizeof tmp, fp)) > 0 && b.size() < (64u << 20)) b.insert(b.end(), tmp, tmp + n);
     std::fclose(fp);
@@ -459,15 +479,22 @@ void RegisterBase85FontSource(const char* array, const unsigned char* ttf, std::
     if (g_nB85 < 8) g_b85[g_nB85++] = B85{array, ttf, size};
 }
 ImFont* FontAtlasRef::AddFontDefault(const ImFontConfig* cfg) { return Record(FontRequest::Default, 13.0f, nullptr, 0, nullptr, cfg, nullptr); }
+// OkayUI never merges one font into another (text a font lacks is drawn by the fallback font, okay::FontForText), so a MergeMode
+// request is only recorded: loading it would read the file, copy it and bake an atlas that nothing draws (the editor's CJK merge and
+// the launcher's emoji merge held 2 copies of a 10 to 20 MB system font each, for nothing).
+static bool Merging(const ImFontConfig* cfg) { return cfg && cfg->MergeMode; }
 ImFont* FontAtlasRef::AddFontFromMemoryTTF(void* data, int size, float px, const ImFontConfig* cfg, const unsigned short*) {
-    return Record(FontRequest::FromMemoryTTF, px, data, size, nullptr, cfg, size > 0 ? AddFontTtf(static_cast<const unsigned char*>(data), (std::size_t)size, px) : nullptr);
+    return Record(FontRequest::FromMemoryTTF, px, data, size, nullptr, cfg,
+                  size > 0 && !Merging(cfg) ? AddFontTtf(static_cast<const unsigned char*>(data), (std::size_t)size, px) : nullptr);
 }
 ImFont* FontAtlasRef::AddFontFromMemoryCompressedBase85TTF(const char* data, float px, const ImFontConfig* cfg, const unsigned short*) {
     ImFont* made = nullptr;
-    for (int i = 0; i < g_nB85; ++i) if (g_b85[i].array == data) made = AddFontTtf(g_b85[i].ttf, g_b85[i].size, px > 0.0f ? px : (cfg ? cfg->SizePixels : 0.0f));
+    for (int i = 0; i < g_nB85 && !Merging(cfg); ++i) if (g_b85[i].array == data) made = AddFontTtf(g_b85[i].ttf, g_b85[i].size, px > 0.0f ? px : (cfg ? cfg->SizePixels : 0.0f));
     return Record(FontRequest::FromCompressedBase85, px, data, data ? (int)std::strlen(data) : 0, nullptr, cfg, made);
 }
-ImFont* FontAtlasRef::AddFontFromFileTTF(const char* file, float px, const ImFontConfig* cfg, const unsigned short*) { return Record(FontRequest::FromFile, px, nullptr, 0, file, cfg, AddFontTtfFile(file, px)); }
+ImFont* FontAtlasRef::AddFontFromFileTTF(const char* file, float px, const ImFontConfig* cfg, const unsigned short*) {
+    return Record(FontRequest::FromFile, px, nullptr, 0, file, cfg, Merging(cfg) ? nullptr : AddFontTtfFile(file, px));
+}
 void FontAtlasRef::Clear() { g_nFontReqs = 0; g_nFontPool = 0; }
 int FontAtlasRef::FontCount() const { return g_nFontPool + g_nUserFonts; }
 FontAtlasRef* GetFontAtlasRef() { return &g_atlasRef; }
@@ -476,3 +503,18 @@ const FontRequest* FontRequests(int* count) { if (count) *count = g_nFontReqs; r
 
 namespace OkayUI { void ColorConvertHSVtoRGB(float h, float s, float v, float& r, float& g, float& b) { ColorConvertHSVtoRGB(h, s, v, &r, &g, &b); } }
 namespace OkayUI { void Columns(int count, const char*, bool) { Columns(count); } }
+
+// ---- What belongs to one context (OkayUI_ContextState.hpp: each context keeps its own copy of these) ----
+namespace OkayUI {
+OKAYUI_CONTEXT_STATE(
+    OKAYUI_CTX_VAR(g_flagStack),
+    OKAYUI_CTX_VAR(g_flagTop),
+    OKAYUI_CTX_VAR(g_fontBefore),
+    OKAYUI_CTX_VAR(g_fontStack),
+    OKAYUI_CTX_VAR(g_fontTop),
+    OKAYUI_CTX_VAR(g_keyOwner),
+    OKAYUI_CTX_VAR(g_keyOwnerFrame),
+    OKAYUI_CTX_VAR(g_mainViewport),
+    OKAYUI_CTX_VAR(g_newFrameClock),
+    OKAYUI_CTX_VAR(g_store))
+} // namespace OkayUI

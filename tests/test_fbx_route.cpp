@@ -134,8 +134,38 @@ static void EveryFbxGoesToOurReader() {
     std::cout << "  " << read << " read by our reader, " << damaged << " known damaged\n";
 }
 
+
+// Round 8: a picture stored inside a model file is written to the per-user cache (Paths::CacheDir()/embedded/...), never next to the
+// model: importing an .fbx from anywhere (a folder of the person's own, the repository) wrote "<name>_tex0.png" beside it.
+static void EmbeddedPicturesGoToTheCache() {
+    RUN_SUITE("fbx: an embedded picture is written to the cache, not next to the model");
+    const auto stamp = std::to_string((long long)std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs::path src = fs::temp_directory_path() / ("okay_fbx_embedded_src_" + stamp);
+    const fs::path cache = fs::temp_directory_path() / ("okay_fbx_embedded_cache_" + stamp);
+    fs::create_directories(src); fs::create_directories(cache);
+#ifdef _WIN32
+    _putenv_s("LOCALAPPDATA", cache.string().c_str());
+#else
+    setenv("XDG_CACHE_HOME", cache.string().c_str(), 1);
+#endif
+    const fs::path model = src / "cube61_bin.fbx";
+    fs::copy_file(fs::path(OKAY_SOURCE_DIR) / "tests/assets/fbx/legacy/cube61_bin.fbx", model, fs::copy_options::overwrite_existing);
+    okay::Scene sc("embedded");
+    bool ok = false;
+    okay::GameObject* root = okay::ImportModelScene(sc, model.string(), &ok);
+    CHECK(root && ok);
+    int beside = 0, cached = 0;
+    for (const auto& e : fs::directory_iterator(src)) if (e.path() != model) { ++beside; std::cerr << "    beside the model: " << e.path() << "\n"; }
+    for (const auto& e : fs::recursive_directory_iterator(cache))
+        if (e.is_regular_file() && e.path().filename().string().find("_tex") != std::string::npos) ++cached;
+    CHECK(beside == 0);    // nothing written next to the person's file
+    CHECK(cached >= 1);    // the picture is still there for the renderer, in the cache
+    std::error_code ec; fs::remove_all(src, ec); fs::remove_all(cache, ec);
+}
+
 int main() {
     NoUfbxInTheBuild();
     EveryFbxGoesToOurReader();
+    EmbeddedPicturesGoToTheCache();
     TEST_MAIN_RESULT();
 }

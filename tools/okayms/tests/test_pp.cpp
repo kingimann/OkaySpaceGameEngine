@@ -67,9 +67,14 @@ int main() {
         // Not taken: no error.
         const auto s = build("#if 0\n#error never\n#endif\nint entry(void) { return 0; }\n", dir);
         CHECK(tally, s.ok());
-        // A struct layout pragma is not silently ignored.
-        const auto p = build("#pragma pack(push, 1)\nint entry(void) { return 0; }\n", dir);
-        CHECK(tally, !p.ok());
+        // #pragma pack is read (test_com.cpp checks the layouts it gives); a value it cannot honour is an error, never
+        // silently ignored.
+        const auto p = build("#pragma pack(push, 1)\nint entry(void) { return 0; }\n#pragma pack(pop)\n", dir);
+        CHECK(tally, p.ok());
+        const auto q = build("#pragma pack(3)\nint entry(void) { return 0; }\n", dir);
+        CHECK(tally, !q.ok() && q.error.find("pack") != std::string::npos);
+        const auto u = build("#pragma pack(pop)\nint entry(void) { return 0; }\n", dir);
+        CHECK(tally, !u.ok());
     }
     return tally.finish(1);
 }

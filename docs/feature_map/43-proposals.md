@@ -4,7 +4,7 @@ These are new areas the owner did not ask for yet: things a complete engine and 
 The owner decides which to adopt, reorder or drop; the suggested priority is only a starting point. Verified against origin/main as of 2026-11-09 (up to #587 and #585 merged; a number after a part is the PR that added it). The loop and time passes (#581, #585) already build part of 46 (replay), 50.3 (video capture) and 58 (frame statistics); nothing in this file is In flight any more.
 Things that turned out to exist already (world streaming, crash reports, Steam and PlayFab cloud calls, a launcher template gallery, a Git menu, a Terrain scatter button) are Partial or Basic here, not Planned. Numbers 43 to 58 are proposals; sub-area IDs follow the same rules as the rest of the map.
 
-## 43. 2D tools
+## 43. 2D tools (OkayRender)
 
 ### 43.1 Tilemaps and tilesets
 - **System:** Sprites and Tilemaps
@@ -91,7 +91,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** a dark cave level looks the same as a bright one; torches do nothing to sprites
 - **Ask me like:** "add 2D point lights that light sprites"
 
-## 44. Level design and blockout tools
+## 44. Level design and blockout tools (OkayGameplay)
 
 ### 44.1 Blockout and grid placement
 - **System:** Level Design Tools - Grey-box shapes on a grid, a prefab brush and measuring tools for laying out levels.
@@ -181,11 +181,11 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** need a reverb zone for a cave; need a navigation area that costs more
 - **Ask me like:** "add a reverb zone for the cave"
 
-## 45. Open-world streaming and world partition
+## 45. Open-world streaming and world partition (OkayStream)
 
 ### 45.1 Cell authoring and baking
 - **System:** World Streaming - Splits a big world into cells that load and unload as the player moves (mostly planned).
-  Home: `engine/include/okay/Components/WorldStreamer.hpp`, `engine/include/okay/Optimize/StreamingGrid.hpp`, `engine/include/okay/Texture/Stream.hpp`, `engine/include/okay/Audio/AudioStream.hpp`. Entry: `engine/include/okay/Components/WorldStreamer.hpp`. Also called: WorldStreamer, World Partition, level streaming, chunk streaming, StreamingGrid. Fix: One okay/World folder (architecture.md): WorldStreamer, StreamingGrid, Texture/Stream, Audio/AudioStream.
+  Home: `engine/include/okay/Components/WorldStreamer.hpp`, `engine/include/okay/Optimize/StreamingGrid.hpp`, `engine/include/okay/Texture/Stream.hpp`, `engine/include/okay/Audio/AudioStream.hpp`. Entry: `engine/include/okay/Components/WorldStreamer.hpp`. Also called: OkayStream, WorldStreamer, World Partition, level streaming, chunk streaming, StreamingGrid. Fix: One okay/World folder (architecture.md): WorldStreamer, StreamingGrid, Texture/Stream, Audio/AudioStream.
 - **What:** Split one big scene into streaming cells and manage them, so open worlds can be edited as one map.
 - **Parts:**
   - 45.1.1 Streamer component - `Components/WorldStreamer` - streams cells named `<prefix>_<x>_<z>.okayprefab` within a radius of the camera (on `Optimize/StreamingGrid`, through the asset streamer: no hitches, see 27.4); hysteresis between load and unload radius
@@ -266,7 +266,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** pop-in at the edge of fog; far mountains missing
 - **Ask me like:** "generate merged far-distance meshes per cell"
 
-## 46. Replay system
+## 46. Replay system (OkaySim)
 
 ### 46.1 Input recording and playback
 - **System:** Replays - Records a play session and plays it back, including killcams (planned).
@@ -331,7 +331,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** no way to share a replay
 - **Ask me like:** "define a replay file format"
 
-## 47. Mod support
+## 47. Mod support (OkayPlugins)
 
 ### 47.1 Mod loader and content overrides
 - **System:** Mods - Lets players add or replace game content from a Mods folder (planned).
@@ -341,8 +341,8 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
   - 47.1.1 Data-driven content - `Inventory/ItemDatabase`, `Core/DataAsset` - items, recipes and loot tables are text files the game loads; `.okaydata` assets
   - 47.1.2 Asset base folder - `Core/Paths` - one asset base directory with change listeners (#571); no list of search folders
   - 47.1.3 Packed data - `Core/DataPack` - optional obfuscation of shipped data (not security)
-  - 47.1.4 Build integrity manifest - `shared/AntiCheatIntegrity.hpp` - Data/manifest.json lists every shipped file's SHA-256 when anti-cheat is on, which a mod would change
-- **Code:** `Inventory/ItemDatabase`, `Core/DataAsset`, `Core/Paths`, `Core/DataPack`, `shared/AntiCheatIntegrity.hpp`
+  - 47.1.4 Build integrity manifest - `engine/include/okay/AntiCheat/AntiCheatIntegrity.hpp` - Data/manifest.json lists every shipped file's SHA-256 when anti-cheat is on, which a mod would change
+- **Code:** `Inventory/ItemDatabase`, `Core/DataAsset`, `Core/Paths`, `Core/DataPack`, `engine/include/okay/AntiCheat/AntiCheatIntegrity.hpp`
 - **API:** `ItemDatabase::Load`, `DataAsset::Load`, `Paths::SetAssetBaseDir`
 - **Editor:** none
 - **Docs:** `docs/release/packaging.md`, `docs/online/anticheat.md`
@@ -396,7 +396,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** no place to find or install mods
 - **Ask me like:** "add a mod item kind to the Workshop"
 
-## 48. Crash reporting and telemetry
+## 48. Crash reporting and telemetry (OkayDebug)
 
 ### 48.1 Crash reports
 - **System:** Crash Reports and Telemetry
@@ -556,22 +556,22 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **What:** Change game settings (prices, event dates, feature switches) from a server without shipping a new build.
 - **Parts:**
   - 49.4.1 Cvars (merged #571) - `Core/Cvar` - named settings that can be loaded from a file or the command line; no remote source
-  - 49.4.2 Remote fetch - `-` - not built
+  - 49.4.2 Remote source - `shared/ContentLiveConfig.hpp` (Live Updates, 18.11) - a `.okaylive` file in the signed content (key, value, start and end time); `LiveConfig::ApplyTo` sets cvars through `Cvar::Set` (types, ranges, read-only and cheat flags kept); not wired into the player yet
 - **Code:** `Core/Cvar`
 - **API:** `Cvars::Int`, `Cvars::Load`
 - **Editor:** none
 - **Docs:** `docs/engine/core_tools.md`
 - **Tests:** `core_console`
-- **Status:** Planned - cvars exist locally; nothing fetches settings from a server.
-- **Exists today:** Local cvars only.
+- **Status:** Planned - cvars exist locally; the remote source exists and is tested (18.11) but the player does not apply it yet.
+- **Exists today:** Local cvars; `LiveConfig` (signed, scheduled) not wired.
 - **Suggested priority:** Low.
-- **Open:** first step: a signed JSON file fetched at start that sets cvars; falls back to the shipped defaults offline.
+- **Open:** the player loads `LiveConfig` from the verified content and calls `ApplyTo` with the Cvar registry at start-up and at each `NextChange`; offline it keeps the last good content's values.
 - **Related:** 54.3, 49.1
 - **Words:** remote config, feature flags, live ops, server settings, hotfix values
 - **Seen as:** need to tweak a value without an update
 - **Ask me like:** "load cvars from a remote JSON file at startup"
 
-## 50. Capture and media
+## 50. Capture and media (OkayRender)
 
 ### 50.1 Screenshots
 - **System:** Screenshots and Video - Screenshots, photo mode and video recording and playback.
@@ -682,7 +682,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "add a What to look at note to each template"
 
 ### 51.2 Guided tutorials in the editor
-- **System:** Docs
+- **System:** Documentation
 - **What:** Step-by-step lessons inside the editor that highlight the thing to click and check that it was done.
 - **Parts:**
   - 51.2.1 Written guide - `docs/gameplay/making_a_game.md` - first game from an empty editor to a shipped one
@@ -703,7 +703,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "add a guided first lesson that checks my steps"
 
 ### 51.3 Welcome screen and tips
-- **System:** Docs
+- **System:** Documentation
 - **What:** A first-run screen with what to do next, recent projects and tips, and hints shown at the right moment.
 - **Parts:**
   - 51.3.1 Splash and Console welcome - `editor/main.cpp` - a splash screen and a "Welcome to OkaySpace" log line; per-project splash is customizable (25.2)
@@ -724,7 +724,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "add a Getting Started panel to empty projects"
 
 ### 51.4 Contextual help
-- **System:** Docs
+- **System:** Documentation
 - **What:** Open the right documentation page from any component or window.
 - **Parts:**
   - 51.4.1 Help menu - `editor/main.cpp` - Scripting Reference, Keyboard Shortcuts, About; node help in the visual script editor
@@ -744,7 +744,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** I cannot find what a component does
 - **Ask me like:** "add a help button to every component header"
 
-## 52. Simulation extras (cloth, soft bodies, fluids, destruction, crowds)
+## 52. Simulation extras (cloth, soft bodies, fluids, destruction, crowds) (OkayPhysics)
 
 ### 52.1 Cloth and hair
 - **System:** Physics
@@ -846,7 +846,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** a hundred NPCs make the game slow
 - **Ask me like:** "make 200 nav agents run at a steady frame rate"
 
-## 53. Day-night and weather hooks
+## 53. Day-night and weather hooks (OkayWorld)
 
 ### 53.1 Time-of-day events and gameplay
 - **System:** Sky, Weather and Time of Day
@@ -910,11 +910,11 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** have to press Play to see dusk
 - **Ask me like:** "add a time-of-day slider to the Scene view"
 
-## 54. Debug draw, gizmos, dev console and cheats
+## 54. Debug draw, gizmos, dev console and cheats (OkayDebug)
 
 ### 54.1 Debug draw API
-- **System:** Debug Draw and Dev Console - Lines and shapes drawn to show what the game is thinking, component gizmos, and an in-game console for commands.
-  Home: `engine/include/okay/Debug/`, `engine/include/okay/Core/DebugOverlay.hpp`. Entry: `engine/include/okay/Debug/Debug.hpp`. Also called: debug draw, gizmos, dev console, cheats, DebugOverlay. Fix: Move Core/DebugOverlay.hpp into Debug/ with a forwarding header.
+- **System:** Debug Drawing and Console - Lines and shapes drawn to show what the game is thinking, component gizmos, and an in-game console for typing commands and cheats.
+  Home: `engine/include/okay/Debug/`, `engine/include/okay/Core/DebugOverlay.hpp`. Entry: `engine/include/okay/Debug/Debug.hpp`. Also called: OkayDebug, Debug Draw and Dev Console, debug draw, gizmos, dev console, cheats, DebugOverlay. Fix: Move Core/DebugOverlay.hpp into Debug/ with a forwarding header.
 - **What:** Draw lines, boxes, spheres and text in the world from code or scripts for a moment, to see what the game is thinking.
 - **Parts:**
   - 54.1.1 Physics debug records - `Physics/PhysicsDebug` - the physics step records contacts and query rays for the editor overlay when `Collect()` is on
@@ -935,7 +935,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "add a debug draw API and draw_line script builtin"
 
 ### 54.2 Gizmos for components
-- **System:** Debug Draw and Dev Console
+- **System:** Debug Drawing and Console
 - **What:** Components draw their own helper shapes in the Scene view (ranges, directions, areas), selected or always.
 - **Parts:**
   - 54.2.1 Hard-coded gizmos - `editor/main.cpp` - the editor draws helpers for specific components in its own code (selection outline, camera and light shapes under the View option "Gizmos", IK target helpers, spline handles)
@@ -956,7 +956,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "let components draw their own gizmos in the Scene view"
 
 ### 54.3 In-game dev console
-- **System:** Debug Draw and Dev Console
+- **System:** Debug Drawing and Console
 - **What:** A console inside the running game to type commands, change settings and print values.
 - **Parts:**
   - 54.3.1 Console and cvar model (merged #571) - `Core/Console`, `Core/Cvar` - command registry (`help`, `list`, `set`, `get`, `toggle`, `reset`, `history`, `echo`), cvars with ranges and change callbacks, saved persistent values, command-line `--cvar`
@@ -977,13 +977,13 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "add an in-game console toggled with the tilde key"
 
 ### 54.4 Cheats and debug commands
-- **System:** Debug Draw and Dev Console
+- **System:** Debug Drawing and Console
 - **What:** Commands such as god mode, give item, teleport, set time, available in development builds.
 - **Parts:**
   - 54.4.1 Cvar convention - `Core/Cvar` - the docs use `cheat.god` as an example name; no cheat is implemented
-  - 54.4.2 Anti-cheat (different thing) - `Net/AntiCheat` - the "cheat" code in the engine is about detecting cheating players in multiplayer
+  - 54.4.2 Anti-cheat (different thing) - `AntiCheat/AntiCheat` - the "cheat" code in the engine is about detecting cheating players in multiplayer
   - 54.4.3 Command set - `-` - not built
-- **Code:** `Core/Cvar`, `Net/AntiCheat`
+- **Code:** `Core/Cvar`, `AntiCheat/AntiCheat`
 - **API:** `Console::Register`
 - **Editor:** none
 - **Docs:** `docs/engine/core_tools.md`, `docs/online/anticheat.md`
@@ -997,7 +997,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** testing a late level means playing from the start
 - **Ask me like:** "add god, give and teleport console commands for dev builds"
 
-## 55. Script debugging and profiling
+## 55. Script debugging and profiling (OkayScript, OkayProfiler)
 
 ### 55.1 Breakpoints and stepping for text scripts
 - **System:** OkayScript
@@ -1060,7 +1060,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** the Scripts bar is big and I do not know which script
 - **Ask me like:** "show per-script time in the Profiler"
 
-## 56. Platform targets and store packaging
+## 56. Platform targets and store packaging (OkayPackage)
 
 ### 56.1 Desktop packaging
 - **System:** Windows Build and Installer
@@ -1137,7 +1137,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Docs:** -
 - **Tests:** none
 - **Status:** Planned - nothing for consoles exists.
-- **Exists today:** Renderers are software, OpenGL, Direct3D 11 and Direct3D 12 (Windows only); input is SDL.
+- **Exists today:** Renderers are software, OpenGL, Direct3D 11 and Direct3D 12 (Windows only); input and windows are our own `okay::platform` layer (SDL2 left on 2026-11-27).
 - **Suggested priority:** Low - console SDKs are under platform agreements and need dedicated work; listed only for completeness.
 - **Open:** first step: none until the owner decides; keeping platform code behind the `Platform/*` interfaces helps.
 - **Related:** 56.1, 8.2
@@ -1148,7 +1148,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 ## 57. Documentation website
 
 ### 57.1 Static documentation site
-- **System:** Docs
+- **System:** Documentation
 - **What:** A searchable website built from the Markdown docs, with navigation by topic, versions and links.
 - **Parts:**
   - 57.1.1 Markdown docs - `docs/README.md` - 59 Markdown pages in `docs/` grouped by task, with an index
@@ -1169,7 +1169,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "publish the docs folder as a searchable site"
 
 ### 57.2 Generated API reference
-- **System:** Docs
+- **System:** Documentation
 - **What:** Reference pages for C++ and script APIs that are always in step with the code.
 - **Parts:**
   - 57.2.1 Engine API from the binding table - `Script/EngineApi`, `docs/engine_api.md` - one entry per script property and method
@@ -1190,7 +1190,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "generate the builtins reference from the code"
 
 ### 57.3 Docs inside the editor
-- **System:** Docs
+- **System:** Documentation
 - **What:** Search and read documentation without leaving the editor.
 - **Parts:**
   - 57.3.1 Scripting Reference window - `editor/ScriptAssist.cpp` - reference and tutorial for scripts
@@ -1209,7 +1209,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** need a browser to read the manual
 - **Ask me like:** "show docs pages inside the editor"
 
-## 58. Performance budgets and CI perf tests
+## 58. Performance budgets and CI perf tests (OkayProfiler, OkayTest)
 
 ### 58.1 Performance budgets
 - **System:** Performance Checks - Frame-time and size budgets, benchmark scenes and build-size reports.
@@ -1257,7 +1257,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Ask me like:** "add benchmark scenes for objects, lights and agents"
 
 ### 58.3 Performance regression guard in CI
-- **System:** CI
+- **System:** Automatic Checks (CI)
 - **What:** CI compares benchmark results with a baseline and fails or warns when something gets slower.
 - **Parts:**
   - 58.3.1 CI jobs - `.github/workflows/ci.yml` - five jobs run tests, sanitizers, Windows cross-build, export check and web build; none records timings

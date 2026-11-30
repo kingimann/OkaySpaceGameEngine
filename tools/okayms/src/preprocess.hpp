@@ -21,7 +21,9 @@ struct Preprocessor {
     std::vector<std::string> files;
     std::vector<std::pair<int, int>> origin;
 
-    bool defined(const std::string& name) const { return macros.find(name) != macros.end(); }
+    // __has_include counts as defined ([cpp.cond] 6), so `#ifdef __has_include` holds.
+    bool defined(const std::string& name) const { return name == "__has_include" || macros.find(name) != macros.end(); }
+    std::string if_dir_;  // the folder of the file whose #if is being evaluated (for __has_include of a quoted name)
 
     // Integer constant expression for #if / #elif. An undefined name is 0.
     // defined(name) is replaced before macro expansion, as C requires.
@@ -51,6 +53,26 @@ struct Preprocessor {
                     }
                     step += defined(name) ? "1" : "0";
                     i = k;
+                    continue;
+                }
+                if (word == "__has_include") {
+                    // __has_include(<name>) or __has_include("name") ([cpp.cond] 1, 5; Round 35): 1 when the header
+                    // is found the way #include would find it from the file being read, else 0.
+                    size_t k = j;
+                    while (k < raw.size() && raw[k] != '(') ++k;
+                    size_t q1 = raw.find_first_of("\"<", k);
+                    const char close = q1 != std::string::npos && raw[q1] == '"' ? '"' : '>';
+                    const size_t q2 = q1 == std::string::npos ? q1 : raw.find(close, q1 + 1);
+                    size_t r = q2 == std::string::npos ? q2 : raw.find(')', q2);
+                    if (k >= raw.size() || r == std::string::npos) {
+                        *ok = false;
+                        return 0;
+                    }
+                    std::string found;
+                    const std::string name = raw.substr(q1 + 1, q2 - q1 - 1);
+                    find_include(name, close == '"', if_dir_, &found);
+                    step += found.empty() ? "0" : "1";
+                    i = r + 1;
                     continue;
                 }
                 step += word;
@@ -305,6 +327,7 @@ struct Preprocessor {
 
     // The line of the file that is being expanded: what __LINE__ stands for.
     int current_line = 0;
+    int current_file = 0;  // its file (an index of files): what __FILE__ stands for
     std::string expand(const std::string& line, int nest) {
         if (nest > 20) {
             error = "macro expansion is too deep";
@@ -335,6 +358,21 @@ struct Preprocessor {
                 const std::string word = line.substr(i, j - i);
                 if (word == "__LINE__" && macros.find(word) == macros.end()) {
                     out += std::to_string(current_line);
+                    i = j;
+                    continue;
+                }
+                if (word == "__FILE__" && macros.find(word) == macros.end()) {
+                    // The presumed name of the source file, as a string literal ([cpp.predefined] 1; Round 41, before
+                    // "unknown name __FILE__" in the engine tests' CHECK macro).
+                    const std::string name = current_file >= 0 && static_cast<size_t>(current_file) < files.size()
+                                                 ? files[static_cast<size_t>(current_file)]
+                                                 : std::string();
+                    out += '"';
+                    for (char ch : name) {
+                        if (ch == '\\' || ch == '"') out += '\\';
+                        out += ch;
+                    }
+                    out += '"';
                     i = j;
                     continue;
                 }
@@ -507,6 +545,50 @@ struct Preprocessor {
             ++i;
         }
         return out;
+    }
+
+    // #pragma pack: the value in force (0 is the default) and the values saved by push.
+    int pack_now = 0;
+    std::vector<int> pack_saved;
+    bool pragma_pack(const std::string& args) {
+        std::vector<std::string> parts;
+        std::string cur;
+        size_t k = 0;
+        while (k < args.size() && (args[k] == ' ' || args[k] == '\t')) ++k;
+        if (k >= args.size() || args[k] != '(') return false;
+        for (++k; k < args.size() && args[k] != ')'; ++k) {
+            const char c = args[k];
+            if (c == ' ' || c == '\t') continue;
+            if (c == ',') {
+                parts.push_back(cur);
+                cur.clear();
+            } else {
+                cur.push_back(c);
+            }
+        }
+        if (k >= args.size()) return false;
+        if (!cur.empty() || !parts.empty()) parts.push_back(cur);
+        auto value = [](const std::string& t, int* v) {
+            if (t != "1" && t != "2" && t != "4" && t != "8" && t != "16") return false;
+            *v = std::stoi(t);
+            return true;
+        };
+        if (parts.empty()) {
+            pack_now = 0;
+            return true;
+        }
+        if (parts[0] == "push") {
+            pack_saved.push_back(pack_now);
+            if (parts.size() == 1) return true;
+            return parts.size() == 2 && value(parts[1], &pack_now);
+        }
+        if (parts[0] == "pop") {
+            if (parts.size() != 1 || pack_saved.empty()) return false;
+            pack_now = pack_saved.back();
+            pack_saved.pop_back();
+            return true;
+        }
+        return parts.size() == 1 && value(parts[0], &pack_now);
     }
 
     // Files named by '#pragma once' (by the path they were found at).
@@ -737,8 +819,12 @@ struct Preprocessor {
                     size_t b = 0;
                     while (b < expr.size() && (expr[b] == ' ' || expr[b] == '\t')) ++b;
                     expr = expr.substr(b);
+                    // In a group that is skipped, #if and #elif are only counted for nesting; their expressions are
+                    // not evaluated ([cpp.cond] 13; Round 35: OwnLinuxX11.cpp's __has_include in a skipped #else).
+                    const bool evaluate = is_elif ? (!stack.empty() && stack.back().parent && !stack.back().any) : active();
                     bool good = true;
-                    const int64_t value = eval_pp(expr, &good);
+                    if_dir_ = dir;
+                    const int64_t value = evaluate ? eval_pp(expr, &good) : 0;
                     if (!good) {
                         error = error.empty() ? "bad preprocessor expression: #if " + expr : error;
                         --depth;
@@ -778,10 +864,16 @@ struct Preprocessor {
                     if (what.compare(0, 4, "once") == 0) {
                         if (!path_stack.empty()) once_files.insert(path_stack.back());
                     } else if (what.compare(0, 4, "pack") == 0) {
-                        // Ignoring it would change the layout of a struct without a word.
-                        error = "#pragma pack is not supported";
-                        --depth;
-                        return "";
+                        // #pragma pack(n), pack(push[, n]), pack(pop) and pack() (Microsoft's "pack pragma" page: n is 1,
+                        // 2, 4, 8 or 16; a member is aligned to the smaller of n and its own alignment). The value in
+                        // force is handed to the lexer as a marker word on this directive's blank line (__okay_pack_N,
+                        // 0 for the default), and the lexer stamps it on the tokens that follow (Token::pack).
+                        if (!pragma_pack(what.substr(4))) {
+                            error = "bad #pragma pack: " + what;
+                            --depth;
+                            return "";
+                        }
+                        out.insert(out.size() - 1, "__okay_pack_" + std::to_string(pack_now));
                     }
                     // Any other pragma (warning, comment, ...) has no effect on the code made here.
                 } else if (rest.empty() || word("line")) {
@@ -810,6 +902,7 @@ struct Preprocessor {
                 continue;
             }
             current_line = ln;
+            current_file = file;
             // A call of a function-like macro whose arguments go on over the next lines ([cpp.replace] 10: the
             // arguments may span lines): those lines are joined to this one, and each joined line leaves a blank line
             // behind so that every output line keeps its origin.

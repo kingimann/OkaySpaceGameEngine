@@ -92,25 +92,32 @@ release job or the installer build for this change.
 | 16 | Main menu bar clean-up: one Examples, Edit clipboard commands, GameObject categories, View, Help | The bar at the top of `Tools\OkayEngine.exe` | New in this change; see section 16 for what was and was not seen |
 | 17 | Hierarchy right-click menus: Create Child with every category, Add Component, Select Same Type, "Delete 3 Objects" | Right-click in the Hierarchy panel of `Tools\OkayEngine.exe` | New in this change; see section 17 |
 | 87 | Project upgrade and saving fixes | Launcher project cards; File > Project Upgrade...; example `examples\old_project` | Tested headless (project_version, project_upgrade, project_state); the launcher and editor windows not run, Windows not run |
+| ac-bans | Anti-cheat: account, address (IP, CIDR) and device bans, with reason and end time; ban and unban tool | `OkaySpacePlayer.exe --server --cheat-sim-only bans --log bans.txt`, and `--server --ban` / `--unban` / `--bans` (Tools folder) | New 2026-11-29; tested headless on Linux over loopback; Windows, a real network and the Supabase part unverified |
 | ac-cheat-sim | Anti-cheat: watch the server catch a cheater (cheat simulator), ban list, audit log | `OkaySpacePlayer.exe --server --cheat-sim --log cheat_sim.txt` (Tools folder), then open the log | New in this change; tested headless on Linux over loopback; Windows and a real network unverified |
+| ac-detect | OkayAntiCheat: signed rule packs, client detectors (memory patch, injection, memory handles), enforcement levels, developer tools only warned | `OkaySpacePlayer.exe --server --cheat-sim-only rulepack,memory,inject,handle,automation,devtool --log okayac.txt` (Tools folder), then open the log | New in this change; tested on Linux (real probes); the Windows probes are compile-checked only, never run on Windows |
 | active-ragdoll | Active Ragdoll: a character that keeps its balance, stumbles, falls, braces and gets up | Editor: File > Open `examples\active_ragdoll\active_ragdoll.okayscene`, press Play, keys J L U O I F E T G K R P; Add Component > Active Ragdoll | Tests pass on Linux (`active_ragdoll`); the editor and the example were not run on Windows or on a screen |
+| audio-slow-frames | Sound stays smooth at a low frame rate (bug fix) | Built game: Build Settings > Display > Frame rate cap > Custom 5; editor: View > Rendering > Frame rate limit > 5 FPS; scene `examples\spatial_audio` | New in this change; tested headless on Linux only, not heard on a real speaker |
 | boat1 | Water waves, floating things and a boat to drive | `examples\boat\boat_lake.okayscene` (File > Open, Play), **GameObject > Vehicles > Boat**, Add Component > Physics 3D > Buoyancy and Gameplay > Boat Controller, Water Inspector > Style | New in this change; headless tests only, Windows and GPU not run |
 | bs2 | Build Settings: search, Game and Advanced pages, checks, history | Editor: File > Build Settings (Ctrl+B) | New in this change; the editor and player were compile-checked on Linux but not run on Windows |
 | cam-up | Camera rigs and effects (Follow, Orbit, Look At, Group, walls, blends, shake presets, 2D rooms) | File > Open `examples\camera\camera_rigs.okayscene` and `examples\camera\camera_2d_rooms.okayscene`, then Play; GameObject > Camera > Camera Rig | Built and tested headless on Linux only; editor and Windows not run |
 | content-delivery | Downloadable game content: signed models, textures, scripts and data that an exported game fetches (off by default) | `okay-content.exe` in `Tools/`, or `content.okayconfig` / `OKAY_CONTENT_URL` for the player | Built; Linux-tested only |
 | editor-fps | Editor frame-time overlay and speed switches | Editor menu **View > Rendering**: Frame-time overlay, Frame rate limit, Slow down when idle, Viewport resolution, Performance mode. Heavy test scenes: `examples\perf\` | New in this change. Real Direct3D 11 numbers on a Windows machine are unverified; sent back by the owner |
 | fast1 | Fast release: one workflow dispatch, no version-bump PR | GitHub: Actions > "Fast release" > Run workflow (tick dry_run first); a change adds `dist/changelog.d/<id>.txt` | Built and tested offline with fake data; never run on GitHub; off until `FAST_RELEASE_ENABLED=1` |
+| hw | Hardware detection (okay::hw, infrastructure H1-H2): CPU, instruction sets, cores, memory, Windows version, drives, graphics cards, quality profile | Editor: Help > System Information; player: F3, Settings > Quality "(recommended)", `OKAY_QUALITY=low` | Linux-tested only |
 | hygiene1 | Account address and key in one config file; no built programs in git | Nothing to open: build or release as usual, optional key rotation in Supabase | Verified on Linux (tests, configure); no release or Windows run |
 | input | Input upgrade: input playground, rumble patterns, vibration setting, key positions (AZERTY) | Editor: File > Open, `examples\input\input_playground.okayscene`, then Play | Tested headless on Linux; nothing run on Windows or with a real controller or AZERTY keyboard |
-| okayui-apps | The launcher and editor built on OkayUI (OkaySpaceOkayUI / OkayEngineOkayUI), off by default | CMake `OKAY_LAUNCHER_ON_OKAYUI` / `OKAY_EDITOR_ON_OKAYUI`; Settings > Experimental > Run on our own UI | Launcher ran headless on Linux; the editor on OkayUI not built or run yet |
+| names1 | Plain part names: Physics Body instead of Rigidbody3D, Add Part in 14 groups, Basic settings first, Show technical names | Editor > select an object > the Inspector panel | Built and tested headless; not yet seen in a window or on Windows |
 | okayui-freeze | OkayUI Inspector: every component answers clicks again; the slow-frame log | Editor with Settings > Experimental "OkayUI screens" + "OkayUI Inspector" on; `okay_editor_perf.log` beside `OkayEngine.exe` | Fixed and verified on Linux; Windows unverified |
-| okayui-window | OkayUI window mode (editor window and frame run by OkayUI, no Dear ImGui): Scene and Game views, Hierarchy, Inspector, Console, Project, dialogs, menu bar | `OKAY_DEV=1 OKAY_UI_BACKEND=okayui OKAY_UI_HOST=okayui`; steps in the section "OkayUI window mode" | Headless tests only; the editor was never built or started with it |
+| okayui-round10 | OkayUI round 10: smooth edges, sharp text at every size, a status bar inside the window, a Console row that fits | Launcher sidebar and pages; editor status bar, menu bar and Console at 100%, 125% and 150% | Tested headless and by screenshots on Linux; Windows unverified |
 | one-controller | One Player Controller for first and third person; no Humanoid or separate First and Third Person entries | Editor: GameObject > Player, Add Component > Gameplay, File > New Project (First and Third Person) | Tests run on Linux only; not run in a real editor or on Windows |
 | one-input | One input system: one action table and one rebinding store for the built-in controllers, scripts (`action*` and `ia_*`), both Controls screens and local players | Editor: File > Open `examples\input\input_playground.okayscene`, Play, press 6 (station E); or a scene with GameObject > Player and GameObject > UI > Layout & Overlays > Keybind Field (Input Action = Jump) | Tested headless on Linux (30 input, UI and controller suites); nothing run on Windows, in a real editor window or with a real controller |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
+| pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
 | pe1 | Physics: one physics path (our own physics engine core runs every 3D scene), ball and cone-twist joints with drives | Open `examples\physics_engine\physics_engine.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; the editor menus and the feel on Windows are unverified |
+| play-stop-cursor | The mouse pointer comes back after Play > Stop in the editor | Editor Play mode with a first- or third-person controller | Built and tested on Linux (platform test under Xvfb); the Windows part compiled only, not run |
 | pm1 | Physics Material: how a surface feels (14 presets, .okayphysmat files, Physics Surface component) | Open `examples\physics_materials\physics_materials.okayscene` and press Play; or select an object, Add Component > Physics 3D > Physics Surface | Tested headless on Linux; the Inspector rows were compiled, not opened |
+| projfmt | Project format: no upgrade question and no backup copy after an editor update | Open any older project; File > Project Upgrade...; example `examples\old_project` | Tested headless (project_version, project_upgrade, editor_hooks, templates_work); the editor window and Windows not run |
 | pt1 | Physics toys: Conveyor Belt, Force Field, Gravity Zone, Turntable, Moving Platform, Explosion, Breakable | Open `examples\physics_toys\physics_toys.okayscene` and press Play; Add Component > Physics 3D | Tested headless on Linux; menu entry under GameObject not built |
 | pu1 | Physics upgrade: steady towers at any step rate, fast bodies, heavy ropes, callbacks that set speed | Open `examples\physics\physics_upgrade.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; nothing run on Windows or on a screen |
 | security-sec1 | Security plan SEC1: script file paths, update signature status, relay caps, reactions SQL | examples\security_paths\script_paths.okayscene (Play, read Console); Settings > About and Help > About line; SQL and relay are owner steps | Tests on Linux only; editor/launcher lines not run; nothing on Windows or real Supabase |
@@ -135,6 +142,7 @@ release job or the installer build for this change.
 | 15 | One shared inflate (zlib/gzip) decoder: PNG, `.blend`, FBX, `.x`, `.zgl`, 3MF/AMF, HTTP gzip | open a PNG texture; `examples\own_readers\cube_gzip.blend`, `cube_compressed_arrays.fbx` | PNG always on; the readers need their switch; HTTP gzip is Linux only |
 | 15b | Blender reader applies Mirror and Subdivision Surface modifiers (off by default, like the reader) | `OKAY_OWN_BLEND=1`, `examples\own_readers\mirror_subdiv_box.blend` | Tests only (Linux); not run in a Windows editor |
 | 15c | Blender reader: Subdivision Surface options of Blender 2.9+ (UV Smooth, Boundary Smooth keep corners, limit surface, creases by DeRose's rules) | `OKAY_OWN_BLEND=1`, `examples\own_readers\subsurf_options_42.blend` | Tests only (Linux); synthetic file, not written by Blender |
+| okaylink | OkayLink, our own linker (`okay-link`): links MinGW and MSVC objects into Windows EXEs and DLLs; g++ can use it, and `-DOKAY_USE_OKAYLINK=ON` links a MinGW build with it | **not in the release** (a developer tool; releases refuse the switch); from a checkout on Linux, see below | Verified here on Linux under Wine and okay-winrun; the link.exe comparison job has not run yet; never run on real Windows |
 | ci1 | CI and release speed-up: how to tell it worked | GitHub Actions (not in the Windows release) | Unverified until a real CI run |
 
 ---
@@ -1504,19 +1512,73 @@ have, so the page and the clipboard line were not seen. The software renderer wa
 **Steps.**
 1. Copy the folder `examples\old_project` somewhere you can write (for example your Desktop). It is a small project made by an old version (`engine_version=2.1.0`).
 2. In the launcher, open the Projects page and use "Open a project folder" on the copy. The card shows an "older" badge.
-3. The editor opens and asks to upgrade. Press **Upgrade**, wait for "Done", press **Continue**.
+3. The editor opens it without a question (since entry `projfmt`, an older version in the same project format needs no upgrade). Save once (Ctrl+S).
 4. Go back to the launcher window (leave it open the whole time). Within about a second the card's version changes to this editor's version and the "older" badge goes away.
-5. In the editor open **File > Project Upgrade...**. It says "Up to date." Close the editor and press Open on the card again: no question is asked.
+5. In the editor open **File > Project Upgrade...**. It says "Up to date: same project format." Close the editor and press Open on the card again: no question is asked.
 6. Optional: open a scene from another folder (File > Open), then File > Project Upgrade... Before the fix this did nothing or touched the wrong project. It now works on the project shown in the Project panel.
 
-**What you should see.** The card, the "Last saved by" line in the upgrade window and the next Open all agree, with no restart of the launcher. A backup folder "old_project (backup v2.1.0)" appears next to the project.
+**What you should see.** The card, the "Last saved with" line in the upgrade window and the next Open all agree, with no restart of the launcher. No backup folder appears (a backup is made only before a project format upgrade).
 
 **Status.** The version logic is covered by tests that run on the build machine (`test_project_version`, `test_project_upgrade`, `test_project_state`). The launcher and editor windows were not run here and Windows was not run: unverified.
+
+## ac-bans. Anti-cheat: account, address and device bans
+
+What this is: a game server can now ban an **account**, an **address or address range** (IPv4 or IPv6, like
+`198.51.100.0/24`) and a **device** (a machine, found again even after a new disk, on any account). Each ban has a
+reason, who made it and an end time (or none). A banned player is refused with the kind, the reason and the end. The
+device id is made of salted one-way hashes on the player's PC (never the raw serial numbers) and travels only inside the
+encrypted join. Details: `docs/online/anticheat.md`, "Bans: account, address, device".
+
+**1. Watch every kind of ban work (about 30 seconds, nothing leaves your PC).**
+
+1. Open a Command Prompt in the release's `Tools` folder (next to `OkaySpacePlayer.exe`).
+2. Run: `OkaySpacePlayer.exe --server --cheat-sim-only bans --log bans.txt`
+3. Open `bans.txt`. Under `[bans]` you should see these lines, each starting with `ok`:
+   - `account ban refuses the banned account: banned from this server (account ban: aimbot seen by an admin; until ...)`
+   - `another account on the same machine still gets in`, `after the unban the account gets in`
+   - `address range ban refuses everyone from that range, signed in or not: ... (address ban: cheat farm on this network; until ...)`
+   - `device ban refuses the machine even on a new account`, `...and after a new disk (the machine id is the same)`,
+     `another machine with the same CPU model gets in`, `after the unban the machine gets in`
+   - `a ban made during play kicks the player with the reason: ... caught on replay ...`
+   - `a timed ban refuses while it runs`, `...and lets the player in once it has ended`
+   and then `CAUGHT: 12 ban step(s) behaved` and `Result: 1 of 1 cheats caught ... YES`.
+4. The ban file it wrote is named on that line (`.../bans/okay_bans.txt` in a new folder in your temp folder): open it
+   to see what a ban line looks like (identity, made, ends, reason, by).
+
+**2. Ban and unban with the tool (a real server's ban file).**
+
+In the `Tools` folder (or wherever your dedicated server runs; the file is `okay_bans.txt` there):
+
+1. `OkaySpacePlayer.exe --server --ban ip:198.51.100.0/24 --reason "cheat farm" --by me --log out.txt`
+   `out.txt` says `[bans] address ban ip:198.51.100.0/24: until <a week from now>, reason "cheat farm", by me (okay_bans.txt)`.
+   An address ban is timed (7 days) unless you add `--hours 0`; ranges wider than /8 (IPv4) or /16 (IPv6) are refused.
+2. `OkaySpacePlayer.exe --server --ban u:some-account-id --hours 2 --reason "aimbot" --log out.txt` (an account ban for 2 hours).
+3. `OkaySpacePlayer.exe --server --bans --log out.txt` lists both, with their kind, end, who made them and why.
+4. `OkaySpacePlayer.exe --server --unban ip:198.51.100.0/24 --log out.txt` lifts one; `--bans` again shows it gone.
+5. On a running dedicated server with the anti-cheat on (`--anticheat rules.okayac`), every player who joins is printed
+   in its log as `anti-cheat: client 3 can be banned by: u:<account>  ip:<address>  hw:<device id>`. Copy one of those
+   into `--ban` from a second Command Prompt in the same folder: within about 2 seconds the player is kicked with
+   `banned from this server (... ban: <reason>; until ...)`, and is refused if they join again. (The `hw:` part appears
+   only when the game joined with encryption on.)
+
+**3. Platform-wide bans (the owner's step first).** For bans the session-ticket service enforces across every server,
+the owner runs `docs/sql/anticheat_bans.sql` in the Supabase SQL editor (after `anticheat.sql`), then deploys the
+`session-ticket` function again. Admins then add address bans to `ac_ip_bans` and device bans (`hw_parts`) to `ac_bans`
+in the SQL editor; the launcher has no form for those yet.
+
+**What is verified.** `anticheat_hard` (every kind blocks, ends and lifts; IPv4 and IPv6 ranges; the fuzzy device match;
+the `--ban` tool; a live server rereading the file and kicking), `anticheat_backend` (no raw hardware value in a device
+id or in the request to the ticket service; ids differ per game), the simulator's `bans` step, `anticheat_sql`
+(`anticheat_bans.sql` on a local Postgres 16) and `bans_test.ts` (Node 22). All on Linux over loopback.
+**Unverified:** nothing ran on Windows (the Windows machine id and volume serial reading is the existing code, not run
+here); no real network; the SQL never ran on the real Supabase project and the updated Edge function was not deployed or
+run on Deno (only its plain helpers were tested on Node). The game server speaks IPv4, so IPv6 bans matter at the
+ticket service.
 
 ## ac-cheat-sim. Anti-cheat: watch the server catch a cheater (cheat simulator)
 
 What this is: a self-test of the server's anti-cheat. It starts a server on your own machine (nothing goes on the
-network) and a fake "cheating" client, and the cheating client does eight things a modified game would do. You read what
+network) and a fake "cheating" client, and the cheating client does nine things a modified game would do (the ninth, `bans`, is the account, address and device bans: see `ac-bans`). You read what
 the server did. Details: `docs/online/anticheat.md` ("The cheat simulator"), the status table: `docs/online/anticheat.md`.
 
 **How to try it (Windows release).**
@@ -1524,12 +1586,12 @@ the server did. Details: `docs/online/anticheat.md` ("The cheat simulator"), the
 1. Open a Command Prompt in the `Tools` folder of the release (next to `OkaySpacePlayer.exe`).
 2. Run: `OkaySpacePlayer.exe --server --cheat-sim --log cheat_sim.txt`
    (The Windows player has no console window, so the output goes to the file. It needs no game and no scene.)
-3. Wait about a minute. Open `cheat_sim.txt`. You should see eight blocks like
+3. Wait about a minute and a half. Open `cheat_sim.txt`. You should see nine blocks like
    `[speed] the rogue moves 60 units a second where 8 is the limit` followed by `CAUGHT: ...` and
    `the normal client next to it: untouched, still playing`.
 4. Near the end you should see the ban list (a line starting `a:2130706433`), the audit log (lines like
    `2026-11-16T18:31:28Z ban who=3fa9c21b07 ...`; check that no name and no address appears in it) and the last line
-   `Result: 8 of 8 cheats caught, normal players left alone: YES. The server's anti-cheat works.`
+   `Result: 9 of 9 cheats caught, normal players left alone: YES. The server's anti-cheat works.`
 5. To run only some steps: `OkaySpacePlayer.exe --server --cheat-sim-only speed,flood --log cheat_sim.txt`, or set the
    environment variable `OKAY_CHEAT_SIM=speed,flood` and run `OkaySpacePlayer.exe --server --log cheat_sim.txt`.
 6. The files the run wrote are in a new folder named in the first line of the log (`okay_cheatsim_...` in your temp folder).
@@ -1539,9 +1601,55 @@ the server did. Details: `docs/online/anticheat.md` ("The cheat simulator"), the
    folder. `--no-ban-file` and `--no-audit-log` turn them off. A real cheater who gets kicked 3 times, or whose risk
    score passes `detect.banAt`, is refused at the join with "banned from this server".
 
-**What is verified.** The test `anticheat_hard` runs the same code (all eight steps, the files, the no-personal-data check),
-on Linux over loopback. **Unverified:** nothing was run on Windows or on a real network; the `macro` step hands the button presses to the
-detector instead of sending real input packets; the simulator's packets are not encrypted.
+**What is verified.** The test `anticheat_hard` runs the same code (all nine steps, the files, the no-personal-data check),
+on Linux over loopback. **Unverified:** nothing was run on Windows or on a real network; the simulator's cheating packets are not encrypted
+(only the `bans` step uses encrypted, sealed joins). Since 2026-11-29 the `macro` step sends real input packets.
+
+## ac-detect. OkayAntiCheat: rule packs, detectors and enforcement levels
+
+What this is: six more steps of the cheat simulator (see `ac-cheat-sim`). They show the new parts of OkayAntiCheat
+(`docs/online/okay_anticheat.md`, section 12): a signed rules database that can be updated without a new build, the
+detectors running for real inside the program, and what the server does with each finding (log, warn, block, disconnect,
+ban), including the protections: a finding from the player's own computer never bans, and a developer tool is only warned.
+Nothing leaves your computer.
+
+**How to try it (Windows release).**
+
+1. Open a Command Prompt in the `Tools` folder of the release (next to `OkaySpacePlayer.exe`).
+2. Run: `OkaySpacePlayer.exe --server --cheat-sim-only rulepack,memory,inject,handle,automation,devtool --log okayac.txt`
+3. Wait about half a minute and open `okayac.txt`. You should see six blocks, each ending in `CAUGHT` and
+   `the normal client next to it: untouched`:
+   - `[rulepack]`: six `ok` lines: a signed pack (version 2) is taken; a pack changed after signing, an older one and an
+     unsigned one are refused and version 2 stays; after a restart version 2 is still there; version 3 is taken.
+   - `[memory]`: `before the patch: the code in memory matches the program file`, then
+     `detector (real: one byte of this program's own code was changed in memory, then put back): ac.memory.code_patched ...`,
+     `after putting it back: clean again`, then two server lines: the first `-> log (seen 1 of 2 times ...)`, the second
+     `-> disconnect (a client-only finding: capped at disconnect)`, and `the rogue was disconnected ...; never banned on a
+     client finding alone`. If Windows refuses the patch, the line says `simulated` instead.
+   - `[inject]`: `real: 128 KiB of executable memory outside every module`, a `simulated load of okay_sim_cheat.dll`
+     found as `inject.sim_cheat_module`, `server rule pack version 2`, and `the rogue was disconnected`.
+   - `[handle]`: `real: a helper process held this program's memory open` (a second copy of `OkaySpacePlayer.exe` runs for
+     a few seconds), `detector: process.sim_memory_tool access=0x38 holder=<hash> (the holder is sent as a hash, never its
+     name)` and `the rogue was disconnected`. On newer Windows 11 the line may say the handle was hidden and the step was
+     `simulated instead`; that is expected without admin rights.
+   - `[automation]`: `48 presses sent as input packets; macro_pattern x2`, a server line `srv.macro_pattern -> warn`, and
+     `a human-like player pressing the same combo: left alone`.
+   - `[devtool]`: five server lines `devtool.sim_debugger -> warn (a developer, debugging, overlay or input tool: at most a
+     warning ...)` although the pack asks for `ban`, and `the rogue was only warned, 5 times out of 5`.
+4. The last line: `Result: 6 of 6 cheats caught, normal players left alone: YES.` The full run (`--cheat-sim` without
+   `-only`) now has 15 steps and ends `15 of 15`.
+5. Each step's evidence log is a real file: `okay_anticheat_incidents.log` in the step's folder (the folder is named in
+   the first line of the log). Each line is one decision with `"rule"`, `"level"`, `"why"`, the player only as a short
+   `"subject"` tag, and a `"hash"` that chains to the line before.
+6. The rule-pack tool: `okayac-rules.exe check <file>` lists a pack, `okayac-rules.exe verify <file> --key <public key>`
+   checks its signature. Signing needs the owner's key (see `docs/online/okay_anticheat.md` 12.8); try
+   `okayac-rules.exe check ..\docs\online\anticheat_rules_example.txt` on a source checkout.
+
+**What is verified.** `anticheat_hard` runs all 15 steps on Linux (the memory, inject and handle steps use the real Linux
+probes: `/proc/self/maps`, a real patch of the test's own code, a real child holding `/proc/<pid>/mem`), and
+`anticheat_rules`, `anticheat_detectors`, `anticheat_rules_tool` and `anticheat_sql` test the parts. **Unverified:** nothing
+was run on Windows; the Windows probes (handle table, PE section check, VirtualQuery, thread start addresses, driver list)
+are only compile-checked with MinGW; the `inject` step does not load a real DLL and no thread is started on injected code.
 
 ## active-ragdoll. Active Ragdoll: a character that keeps its balance, stumbles, falls, braces and gets up
 
@@ -1572,6 +1680,37 @@ struck part, death goes limp and revive gets up. Scripts: `active_ragdoll("knock
 
 **Honest status.** Tested headless on Linux only (`ctest -R active_ragdoll`). Never run in a real editor window or on Windows.
 Its limbs do not collide with other moving bodies yet, and the get-up uses a helper force (see the guide).
+
+## Sound stays smooth at a low frame rate (bug fix)
+
+**What was wrong.** The game made its sound once a frame and kept only about 71 ms of it waiting for the sound card.
+Below about 14 frames a second the card ran out between frames, so the sound came in short bursts with gaps (at 5 FPS:
+71 ms of sound, then about 130 ms of silence, over and over). The built game, the web build and the editor's Play mode
+all had it. Now one shared piece (`AudioFeed`) keeps more sound waiting when frames are slow (about 0.32 s at 5 FPS,
+never more than 0.5 s) and goes back to about 71 ms when the game is fast again.
+
+**Built game (OkaySpacePlayer).**
+1. Open the editor, open or create a project, and open `examples\spatial_audio\spatial_audio.okayscene` (or any scene
+   with a looping sound: add an Audio Source, give it a sound file, tick Loop and Play On Awake).
+2. File > Build Settings (Ctrl+B) > Display page > **Frame rate cap** > **Custom**, type `5`.
+3. Press **Build & Run**.
+4. Listen. **Expected:** the sound plays smoothly with no gaps, even though the picture updates only 5 times a second.
+   On the old build the same steps give a fast "chopping" of the sound (bursts about 5 times a second).
+5. Put the cap back to Uncapped (or 60) and build again: the sound reacts to the game as quickly as before (no
+   extra delay you can hear).
+
+**Editor Play mode.**
+1. Open the same scene. **View > Rendering > Frame rate limit > 5 FPS (test a slow game)** (new menu entry; 10 FPS is
+   there too).
+2. Press **Play** and listen. **Expected:** smooth sound, no chopping.
+3. Set Frame rate limit back to **Off** when done (the setting is saved).
+
+**Limit.** Frames slower than about a third of a second each (under 3 FPS, for example a long load hitch) can still
+leave a short gap: the waiting sound is capped at 0.5 s so the sound never lags far behind the picture.
+
+**Status.** Tested on Linux, headless: `tests/test_audio_feed.cpp` simulates 200 ms frames and checks the queue never
+runs dry and never holds more than 0.5 s, and that 60 FPS keeps about 71 ms; it also runs the same on the null sound
+device in real time. Not done: listening on a real speaker, and a Windows run.
 
 ## boat1. Water waves, floating things and a boat to drive
 
@@ -1898,6 +2037,39 @@ Test: `ctest -R fix_140_141_142_131` (runs each repro headless: fade at 30, 60 a
 EditorState and files on disk; the quit prompt's state machine; the input field with a real Input feed).
 Not verified on Windows; the editor GUI steps above were not run here (the editor files were only syntax-checked).
 
+## hw. Hardware detection: what this PC is, and the quality profile that fits
+
+**Read this first: built and tested on Linux only. The Windows part (graphics cards through DXGI, Direct3D 11 / 12 checks, the Windows version from the registry, drive types) is compiled but has never run on Windows. Please tell us what it shows on your PC, and anything that looks wrong.** Full text: `docs/engine/hardware_detection.md`.
+
+Nothing here leaves your PC. It is shown on screen and written to the local log only.
+
+**In the editor:**
+
+1. Start the editor. The splash shows a short step "Checking this PC".
+2. Open the **Console** panel. Near the top there is one line starting **"This PC:"** with the processor, cores and threads, memory, Windows version and graphics card, then **"Quality profile Auto would pick: High (auto)"** (or Medium / Low).
+3. Open **Help > System Information**. A window lists:
+   - **Processor:** the name (for example "AMD Ryzen 7 5800X 8-Core Processor"), vendor, "x86-64 program on x86-64", family / model / stepping, physical and logical cores, and the instruction sets (SSE ... AVX2, and AVX-512 if your CPU and Windows have it).
+   - **Memory:** total and free now.
+   - **Operating system:** for example "Windows 11 Pro 24H2", version "10.0.26100", 64-bit, "Run-time code (JIT): allowed", restrictions "none found".
+   - **Storage:** the open project's drive and the editor settings drive: free space, size and type (NVMe SSD, SSD, HDD, USB).
+   - **Graphics:** each graphics card with its video memory, "D3D11 feature level 12_1", "D3D12"; the APIs found (Direct3D 11, Direct3D 12, OpenGL library, Vulkan loader); the renderer in use (Direct3D 11 with its feature level and max texture size).
+   - **Performance profile:** the automatic pick and why ("High (dedicated graphics (NVIDIA with 12.0 GB); 31.9 GB RAM, 16 threads)").
+4. **Copy** puts the whole text on the clipboard (paste it to us). **Detect again** reads everything again (open a project first to see its drive).
+
+**In a game (the player):**
+
+1. Build any 3D example (File > Build Game) and start it.
+2. Press **F3**. Under the renderer line there is a **"hardware:"** line: "profile High (auto) - <your graphics card>, 16 threads, 31.9 GB RAM".
+3. Open the game's **Settings** screen (games made from the menu templates have one). In the **Quality** list, the level that fits your PC says **"(recommended)"**, for example "High (recommended)". Picking a level works as before and is saved; the game is not changed until you pick one (the automatic pick is only a suggestion for now).
+4. **Override for one run:** start the game from a command prompt with `set OKAY_QUALITY=low` then `MyGame.exe` (PowerShell: `$env:OKAY_QUALITY="low"; .\MyGame.exe`). Shadows and effects drop to the Low preset at once; F3 says "profile Low (OKAY_QUALITY; auto would pick High)". Close the game and start it normally: your own saved level is back (the override was not saved). `OKAY_QUALITY=auto` applies the automatic pick for that run; `high` and `medium` work too; any other word is ignored.
+5. If the game has a log file (Build Settings > Game > log file), it has `[hw]` lines: the summary, the instruction sets, the game and saves drives, the quality profile and why, and the renderer.
+
+What to expect if a graphics driver is broken: the game falls back to the software renderer as before, the log says "[hw] renderer: Software" and the profile turns to Low.
+
+Checks without Windows: `ctest -R hardware` (cpuid decoding from fixed register values, the profile pick on 16 made-up PCs, the override order, the run-only level, real detection of the test machine, a detection-cost benchmark), and `ctest -R "display_settings|menu_bar_model|ui_input_guard"`.
+
+Not done yet: the automatic pick is not applied by itself on a game's first run (round H3, needs the owner's OK because it changes how existing games look); engine systems do not yet choose their code paths from it (round H4).
+
 ## hygiene1. Repository hygiene: one account config file, no built programs in git
 
 What changes for you:
@@ -1925,6 +2097,37 @@ What changes for you:
 **What you should see.** The station F text changes as described. Without a controller you still see the strength and key-position lines change.
 
 **Status.** Tested headless on Linux (`input_deep`, `input_playground`; the playground test presses H, 0 and K and renders a software picture). Unverified: Windows, a real controller (rumble was only checked as the request the host takes), a real AZERTY keyboard. No Settings-screen toggle yet.
+
+## names1. Plain part names, Basic settings and the Advanced section
+
+Branch `claude/component-names-1`. Not in a release yet. Guide: [component_names.md](../editor/component_names.md).
+
+Only the words people read change. Class names, the names written in scene, prefab and project files, and script
+names do not change, so old games and saved scenes open and save exactly as before.
+
+1. Open the editor (`Tools\OkayEngine.exe`), make a new 3D scene (File > New 3D Scene) and select the cube.
+2. Look at the part headers in the Inspector panel (the panel's own title is not renamed yet). The parts show plain
+   names: the transform section reads **Position, Rotation & Size**. A script keeps its file name in the header
+   ("Script (Door)"). Hover a header: the tooltip says what the part does, gives an example, and ends
+   with "Technical name: ..." and the old names.
+3. Click **+ Add Part** (was Add Component). The groups on the left are Shapes & Looks, Lights & Camera, Physics,
+   Characters & Movement, Animation, Sound, Effects & Weather, World & Terrain, Screen & Menus (UI), Game Rules
+   (No-Code), Items, Stats & Quests, Online Play, Scripts, Tools & Advanced (plus Recent).
+4. Type `rigidbody` in the search box: **Physics Body** is listed. Type `physics body`: the same row. Type
+   `audio source`: **Sound Player**. Add the Physics Body.
+5. The Physics Body shows five settings (Moves By, Weight, Gravity Strength, Bounciness, Grip) and a closed row
+   **Advanced (all settings)**. Click it: the part's full panel appears. Select another object with a Physics Body: its Advanced row
+   is open too (it is remembered per part type). Close and reopen the editor: still open.
+6. Tick **Show technical names** next to Lock Inspector at the top of the panel: headers, field labels and Add Part show the engine's
+   own names again (Rigidbody3D, gravityScale). Untick it to go back. The choice is saved.
+7. Save the scene, close it and open it again: everything is where it was. Open the `.okayscene` file in a text editor:
+   it still says `Rigidbody3D`, not "Physics Body".
+
+**Checks run for this change** (Linux, headless): see the "Checks" section of
+[component_names.md](../editor/component_names.md) for the tests, their exact counts and the scene byte check.
+
+**Not seen:** the editor was not run in a window for this change and not on Windows; steps 2 to 7 above are what the
+code does, not something a person has clicked through yet.
 
 ## okay-build: our own replacement for CMake (not part of the Windows release; Linux checkout only, off by default)
 
@@ -1978,15 +2181,6 @@ Details: [scripting.md](../scripting/scripting.md#object-references).
 **Status.** Engine tests run on Linux (see the PR). The editor and the Windows build were not run here, so steps 4
 to 6 are unverified on Windows; the same scene file is loaded and played headless by `test_okayscript_object_refs`.
 
-## The launcher (and editor) on our own UI: OkaySpaceOkayUI / OkayEngineOkayUI (off by default)
-
-What it is: the same launcher and editor programs, compiled against OkayUI instead of Dear ImGui (`docs/ui/own_ui_toolkit.md` 6.26). They are extra programs; the normal ones are unchanged.
-
-1. Build: configure CMake with `-DOKAY_LAUNCHER_ON_OKAYUI=ON` (and `-DOKAY_EDITOR_ON_OKAYUI=ON` with `-DOKAY_BUILD_EDITOR=ON`), then build the targets `okayspace-launcher-okayui` and `okay-editor-okayui`. They are written to the same `bin` folder as `OkaySpaceOkayUI` and `OkayEngineOkayUI` (`.exe` on Windows). `scripts/build-windows-dist.sh` copies them into the Windows folder when they were built (the launcher beside `OkaySpace.exe`, the editor in `Tools\`).
-2. Run: double-click `OkaySpaceOkayUI.exe`, or in the normal launcher open Settings > Experimental and press Restart on "Run on our own UI (restart into OkaySpaceOkayUI.exe)" (the row appears only when that file is next to the launcher). In the OkayUI launcher the same page has "Back to the normal UI".
-3. What you should see: the launcher looks like the normal one (same pages, fonts, colours). The start-up text line says "UI drawing: OkayUI frame through okay::platform::Painter (the OkayUI build; Dear ImGui is not in this program)". Starting a project from the OkayUI launcher opens `OkayEngineOkayUI` when it is next to it.
-4. Honest status: the launcher ran only headless on Linux (scripted clicks, pictures looked at); the editor on OkayUI has not been built or run yet; nothing was run on Windows. Report anything that looks or behaves differently from the normal programs.
-
 ## OkayUI Inspector: lower components ignored clicks; the slow-frame log (bug fix, 2026-11-23 report)
 
 The report: "with experimental on, the editor freezes a lot, it's non-responsive".
@@ -2026,16 +2220,44 @@ and compile-checked with MinGW only). If a freeze remains on Windows, the log li
 
 Tests: `ctest -R "okayui_frame_budget|okayui_host$|editor_perf"`.
 
-## OkayUI window mode (off by default; Scene, Game, Hierarchy, Inspector, Console, Project, dialogs)
+## OkayUI round 10: smoother and sharper drawing, and editor fixes at 125% and 150%
 
-What it is: the editor's window, frame and panels run by OkayUI alone, with Dear ImGui not started. It is a dev switch, so three settings are needed.
+**What changed.** Round shapes (circles, rounded corners, ticks, slanted lines, icons) have soft one-pixel edges instead of
+stair steps. Launcher icons grow with the UI scale. Cover art, avatars and chat pictures are smoothed when drawn smaller or
+bigger. Text is baked at the exact size it is drawn, at every size, with slightly darker strokes, and hint text is easier to
+read. Text no longer turns into garbled letters, or disappears, on very busy screens or after many text sizes have been
+shown. In the editor, the status bar at the bottom is fully inside the window, the version, mode and FPS at the top right
+sit on the same line as the menus, and the Console's search box moves to its own row when the panel is narrow.
 
-1. Start the editor (Windows: `OkayEngine.exe`, from a console or a shortcut) with the environment variables `OKAY_DEV=1`, `OKAY_UI_BACKEND=okayui` and `OKAY_UI_HOST=okayui`. Optional: `OKAY_UI_HOST_PROJECT=<a project folder>` (otherwise the current folder is used if it has an `Assets` folder; without a project the Project window and Scene Manager are not offered) and `OKAY_UI_HOST_STATE=<file>` (where the layout is remembered).
-2. You should see: a window titled "OkaySpace Editor (OkayUI window mode)" and, in the console, the line `[okayui-host] window mode on (OKAY_UI_HOST=okayui): OkayUI owns the window; Dear ImGui is not started`. Any other combination of settings opens the normal editor.
-3. Try: the tabs Scene and Game in the middle (the Scene tab shows the scene's meshes; drag with the mouse over the picture to orbit, use the wheel to zoom; Game looks through the main camera; 2D scenes show nothing yet). Hierarchy and Project on the left (click a row to select, `+` adds an object, right-click Duplicate or Delete, type in the search box), Inspector on the right (the selected object's fields; change one and the scene is marked unsaved), the Console along the bottom (it shows the lines the editor logs). Drag a tab to move a panel, click its x to close it; close and reopen the window and the layout comes back.
-4. To see the error and save questions: with an unsaved scene, use the Scene Manager's open-scene button on another scene; "Save changes?" appears (Save, Don't Save, Cancel). A failed action shows "Something went wrong".
-5. Pictures: `OKAYUI_SHOT=file.png` with the headless tests `okayui_hostviews`, `okayui_hostobjects`, `okayui_hostdialogs` writes a picture of the window (software-rendered, 8x8 test font; the real window uses the launcher look). **These are headless renders, not screenshots of the real editor window.**
-6. **Honest status:** the editor program itself was not built or started with this; everything above was run only in headless tests. If something in steps 1 to 4 does not work in the real window, that is a bug to report.
+**Try it (Windows release, after this change ships):**
+
+1. Start the launcher. Look at the sidebar icons (Create, Play, Community ...) and the round avatar at the bottom left.
+   **You should see** smooth round edges, no jagged steps. Open **Settings > Appearance** and drag **UI scale** to 1.50x:
+   the icons get bigger with the text (they used to stay small) and stay smooth.
+2. Start the editor and open `examples\lighting\sunny_day.okayscene` (or any project).
+3. Look at the **bottom status bar** ("proj / sunny_day.okayscene | No selection ... Problems 4 ... Move EDIT 60 FPS
+   v2...."). **You should see** every word whole, all on one line, and none cut at the bottom of the window. Before, the
+   text was cut off at the bottom and the right half sat lower than the left half.
+4. Look at the **top right** of the menu bar: the grey dot, the version, EDIT and the FPS are on the same line as "File
+   Edit GameObject ..." and the "Default" layout button (they used to sit higher).
+5. In the editor open **Edit > Appearance** and set **UI scale** to **1.25x**, then **1.50x**, with the window at about
+   1280 x 800. In the **Console** panel, **you should see** the search box ("Search log") on its own row, and under
+   it the clear button, the category list, the three counters, **Collapse** and the **...** button, all inside the panel.
+   Before, Collapse and **...** ran past the panel's right edge. At 100% everything stays on one row.
+   Now drag the Console narrower (about 400 px wide) at 1.50x: **you should see** the last counters and **Collapse**
+   disappear from the row and show up as check items at the top of the **...** menu; nothing runs past the edge.
+6. In the Scene's toolbar and in check boxes, look at ticks and round buttons: soft edges.
+7. In the launcher, look at a game's wishlist star and the rating stars on store pages: **you should see** a solid star with
+   a soft rim and no lighter lines from its centre to its points. Thin separator lines stay sharp, one pixel wide.
+
+**Verified here (Linux, Xvfb, the own platform backend, OpenGL on Mesa's software rasteriser):** screenshots of the editor
+with `examples/lighting` open at 100%, 125% and 150% before and after, and of the launcher at 100% and 150%. All 60
+`okayui_*` tests pass; `editor_layout` passes.
+
+**Unverified:** everything on Windows (nothing here was built with MinGW or run there), a real GPU, a real display at
+125% or 150% (the scale was set through the appearance file).
+
+Tests: `ctest -R "okayui_|editor_layout"`.
 
 ## one-controller. One Player Controller for first and third person (no Humanoid)
 
@@ -2157,8 +2379,8 @@ Good to know:
 * The model readers (FBX, COLLADA, 3DS ... and since 2026-11-23 also glTF 1.0, OpenGEX, MDL and Quake III maps) are our own code
   by default and do not need a switch. `OKAY_THIRD_PARTY=1` sends them back to Assimp and ufbx.
 * Options chosen only when the program is built are not in this list. Still off on purpose: our own cryptography (owner rule 18),
-  `-DOKAY_OWN_STACK` (a developer switch releases refuse), the Nendo seam, and the extra OkayUI programs (`OKAY_LAUNCHER_ON_OKAYUI` /
-  `OKAY_EDITOR_ON_OKAYUI`, not built by CI yet). `OKAY_UI_DEFAULT_BACKEND` stays `imgui` so that unticking **OkayUI screens** really goes back.
+  `-DOKAY_OWN_STACK` (a developer switch releases refuse), and the Nendo seam. (The launcher and the editor are OkayUI only since
+  2026-11-27: there is no Dear ImGui to go back to.)
 * To add a switch later: add one line to `Items()` in `shared/OwnSwitches.hpp`. A new item starts on for everyone, because
   only the items in `off=` are off.
 
@@ -2166,6 +2388,23 @@ Tested on Linux: the `own_switches` test (no file = all on, `off=wav` = only wav
 all on / all off, an environment variable you set winning, the default reaching the OkayUI screens and Inspector without `OKAY_DEV`,
 items hidden where they cannot work) and the `own_stack` test (the `switches=` part of the line).
 Unverified: the Settings page and the editor menu were compiled but not looked at on a desktop; Windows not run.
+
+## pausemenu-save. The Pause Menu keeps its settings after save and reopen
+
+Before this fix the editor had no rows for four Pause Menu settings, and saving a scene threw them away: the **hint** line, **Show Restart**, **Show Volume** and the
+**Restart Scene**. A game with a Restart button lost it the next time the scene was opened.
+
+What to do (editor, `Tools\OkayEngine.exe`):
+
+1. Open or make a scene, add a **Pause Menu** to an object (Add Part, search "Pause Menu").
+2. In its settings (new rows: they were missing from the editor before) tick **Restart button**, type a scene in **Restart Scene**
+   (for example `main.okayscene`), untick **Volume sliders** and type a **Hint**. On a menu that already has its `PauseMenu UI`, delete
+   `PauseMenu UI` and press **Create Editable Menu UI** so the buttons are made again.
+3. **File > Save**, then close the scene and open it again (**File > Open Scene...**).
+4. You should see the same four settings, and when you press Play and then Escape, the menu shows its Restart button and no volume sliders.
+
+Scenes saved by older versions still open; their Pause Menus get the default values for these four settings.
+Test: `pausemenu_save` (it failed on main before the fix). The editor steps are unverified on Windows.
 
 ## pe1. Physics: one physics path, our own physics engine
 
@@ -2203,6 +2442,26 @@ ragdolls (**Ball** and **Cone Twist** with a drive that holds a pose). Plain exp
 value is kept but does nothing). Unverified: the editor menus, the Inspector fields and the
 look on Windows; everything above was checked headless on Linux by `physics_engine_mode`, `physics_examples` and `physics_one_path`.
 
+## The mouse pointer comes back after Play > Stop
+
+**What changed.** In the editor, a game that captures the mouse (a first-person or third-person controller locks and hides
+it for mouse-look) left the pointer hidden after you pressed **Stop**. The editor hid the system pointer during Play but
+never showed it again, and on Windows locking the mouse also changed Windows' hide/show counter on every call, so one
+"show" was not enough to bring it back. Now Stop always shows the pointer, and the Windows mouse lock only changes that
+counter when the lock really turns on or off.
+
+**Try it (Windows release, after this change ships):**
+
+1. Start the editor and open a scene with a player that has a **FirstPersonController** or **ThirdPersonController**
+   (for example a new project from the first-person template).
+2. Press **Play** and click in the Game view. **You should see** the pointer disappear and the mouse turn the camera.
+3. Press **Esc** to free the pointer if needed, then press **Stop** (or Ctrl+P).
+   **You should see** the mouse pointer right away, over the whole editor. Before, it stayed hidden until you restarted
+   the editor.
+4. Repeat Play and Stop a few times. The pointer must come back every time.
+5. Also try: during Play, click into a text field of the game's UI (if the scene has one). The pointer shows while the
+   field has the keyboard.
+
 ## pm1. Physics Material: how a surface feels
 
 **What it is.** A named material says how a surface feels: grip when still, grip when sliding, bounciness, how two surfaces mix, density, rolling friction, damping
@@ -2221,6 +2480,25 @@ on a pad of that material: it bounces high on Trampoline and Bouncy Ball, hardly
 **Status.** Tested headless on Linux (`tests/test_physics_materials.cpp`: file round trip, presets, ice slides / rubber holds, still grip, bounce height, density to mass, change at run time,
 contact reports the material pair, mud slows). Unverified: the editor (the Physics Surface Inspector row comes from the generic property list; the dropdown of presets and the "+ New material" button are
 NOT built yet: type the name), Windows, the character controller and vehicles do not yet read the ground material.
+
+## projfmt. Project format: no upgrade question and no backup copy after an editor update
+
+**What it is.** Projects now carry a project format number (`project_format=1` in `ProjectSettings/project.okayproj`), separate from the version that last saved them. The editor asks to upgrade only when the FORMAT is older, so an editor update no longer asks, and no longer makes a full "(backup v...)" copy of the project every time. Old projects (no format line) are format 1, worked out from the version that saved them. The old backup folders are kept and listed, and are deleted only when you say so. Design: `docs/editor/project_upgrade.md` (step 1).
+
+**Steps.**
+1. Copy `examples\old_project` somewhere you can write (it was made by `2.1.0`), or use one of your own projects that already has "(backup v...)" folders next to it.
+2. Open it from the launcher ("Open a project folder", or its card).
+3. File > Project Upgrade...
+4. In "Backups next to this project", press **Delete...** on one old backup, then **Cancel**; then **Delete...** again and **Delete**.
+
+**What you should see.**
+- Step 2: the project opens at once. No "Project version" question, and no new "(backup v...)" folder appears next to it.
+- After you save (Ctrl+S), `ProjectSettings\project.okayproj` holds `engine_version=<this version>` and `project_format=1`.
+- Step 3: "Project format 1", "Up to date: same project format. Nothing to upgrade, and no backup is needed.", and the Upgrade button greyed out. Old backup folders are listed with their file count and size.
+- Step 4: Cancel keeps the folder; Delete removes that one folder (the project is untouched). A folder you named "(backup ...)" yourself can't be deleted from here.
+- The launcher card may still show an "older" badge: badges by format are a later step.
+
+**Status.** Tested on the build machine only (`test_project_version`, `test_project_upgrade`, `test_editor_hooks`, `test_templates_work`). The editor window was compiled, not seen; Windows was not run; no real old project of the owner was opened. A project in an older format can't be tried on a release yet: no format bump exists (every release writes format 1), so the upgrade question only appears in the tests.
 
 ## pt1. Physics toys: ready-made physics for no-code games
 
@@ -3121,6 +3399,38 @@ against the same steps done by hand), `blend_reader`, `blend_hostile`, `blend_fi
 **Unverified:** the editor steps (no window opened), anything on Windows, and above all real Blender 2.9+ files: the field
 names and option values are from memory of Blender's file format (a `.blend` file names its fields but does not say
 what the option numbers mean) and no real file with these options was available.
+
+## okaylink. OkayLink, our own linker
+
+OkayLink (`okay-link`, part of okay-ms in `tools/okayms/`) is our own linker: it turns object files and libraries
+into Windows x64 programs and DLLs. Nothing in the release uses it: the release is still linked by MinGW's linker, and
+nothing changes for players. The guide, with what it can and cannot do yet: `docs/platform/okaylink.md`.
+
+**You cannot try it in the Windows release.** It is a developer tool, like the rest of okay-ms, and is not shipped, and
+a release build refuses the switch that would use it (`OKAY_USE_OKAYLINK`). What is missing before a release could use
+it: the engine's Windows tests run with an OkayLink build, the link.exe job, and your approval (the guide's "Switch only
+when"). Until then it is tried from a checkout on Linux with MinGW and Wine:
+
+1. `sh tools/okayms/build.sh`. Among its tests, `test_okaylink` links programs (C, C++ exceptions, thread_local, static
+   constructors, weak symbols, a big object, a static library, a DLL with an EXE that uses it, Windows SDK imports, a DLL
+   variable used without dllimport, resources) with both MinGW's linker and OkayLink and runs each under Wine and
+   okay-winrun. You should see lines like `cxx_exceptions under Wine: GNU ld exit 22, okay-link exit 22, output same`,
+   `auto-import under Wine: GNU ld exit 42, okay-link exit 42 (with GNU's DLL 42), output same`,
+   `resources under Wine: GNU ld exit 3, okay-link exit 3, output same`, and at the end
+   `tests 18, checks passed 229, failed 0`.
+2. g++ with OkayLink as its linker: make a folder with a link named `collect2` to `tools/okayms/build/okay-link`, then
+   `x86_64-w64-mingw32-gcc -B<that folder>/ -o hi.exe hi.c` and `wine hi.exe`. Add `-Wl,--verbose` to see what OkayLink
+   did (which library members it pulled and why). The exact commands are in the guide's "How to try it".
+3. A whole MinGW build linked by OkayLink: after step 1, configure the MinGW cross build with
+   `-DOKAY_USE_OKAYLINK=ON` (cmake prints a warning that it is a developer build), build a program with `ninja -j2`
+   and run it with Wine. Expected: it behaves like the GNU-ld build; `x86_64-w64-mingw32-objdump -p` on it shows linker
+   version 0.1 (GNU ld writes 2.41), which is how you can tell which linker made it. Done here (round 2):
+   `OkaySpacePlayer.exe` linked this way gives the same output as the GNU-ld build for `--help`, for
+   `OKAY_PRINT_STACK_AND_EXIT=1`, and for `game.okayscene --server --cheat-sim` ("8 of 8 cheats caught"), under Wine and
+   okay-winrun.
+4. On Windows with Visual Studio: `pwsh -File tools/okayms/linkcompat/run_linkexe_compat.ps1` links the same programs
+   with link.exe and with OkayLink and compares them. The CI job "OkayLink vs link.exe (not required)" runs this on
+   main. **Not run yet** (no Windows machine here); its first results will be in that job's log.
 
 ## 7s. Sandbox fps: read where the time goes (F3) and the dig-time fix
 

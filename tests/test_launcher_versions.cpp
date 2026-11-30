@@ -797,9 +797,11 @@ int main() {
             const fs::path busyDir = okayver::VersionsDir(launcher) / ".partial-2.9.9-2";
             Put(busyDir / "Tools" / "OkayEngine.exe.part", "being copied");
             CHECK(CleanStale(launcher, std::chrono::minutes(15)) == 0 && fs::exists(busyDir));
-            const auto old = fs::file_time_type::clock::now() - std::chrono::hours(1);
-            for (const fs::path& p : {busyDir / "Tools" / "OkayEngine.exe.part", busyDir / "Tools", busyDir}) fs::last_write_time(p, old);
-            CHECK(CleanStale(launcher, std::chrono::minutes(15)) == 1 && !fs::exists(busyDir) && Complete(launcher, "2.850.1"));
+            // An hour later (the clock moves, not the files: Windows cannot set a folder's time, and fs::last_write_time on
+            // one threw there and stopped this test).
+            const auto later = fs::file_time_type::clock::now() + std::chrono::hours(1);
+            CHECK(CleanStale(launcher, std::chrono::minutes(15), later - std::chrono::hours(1)) == 0 && fs::exists(busyDir));
+            CHECK(CleanStale(launcher, std::chrono::minutes(15), later) == 1 && !fs::exists(busyDir) && Complete(launcher, "2.850.1"));
         }
         // Paths with spaces and unicode all the way (the launcher folder has both).
         CHECK(launcher.string().find(' ') != std::string::npos && launcher.string().find("\xC3\xA4") != std::string::npos);
@@ -1601,6 +1603,98 @@ int main() {
         for (const AvailableRow& r : ahead) CHECK(!Has(r.detail, "older than your test build") && !Has(r.detail, "skipped"));
         const std::vector<AvailableRow> onRelease = AvailableRows(rel, Index{}, "2.903.5", {}, 1500, "");   // a release is running: no test-build words
         for (const AvailableRow& r : onRelease) CHECK(!Has(r.detail, "older than your test build"));
+    }
+
+    // ---- the Browser, Script Editor and Visual Script programs (owner, 2026-11-28: "Browser is not installed") ---------------------------
+    // Updates and the Versions page install them when the version list has them with a checksum; an older list without them is no error.
+    {
+        const char* kTools[] = {"OkaySpaceBrowser.exe", "OkaySpaceScriptEditor.exe", "OkaySpaceVisualScript.exe"};
+        CHECK(std::string(IndexName(Asset::Browser)) == kTools[0] && std::string(IndexName(Asset::ScriptEditor)) == kTools[1] &&
+              std::string(IndexName(Asset::VisualScript)) == kTools[2]);
+        CHECK(DiskName(Asset::Browser) == kTools[0] && IsToolAsset(Asset::VisualScript) && !IsToolAsset(Asset::Player) && !IsToolAsset(Asset::Sdl));
+        auto entryWithTools = [&](const std::string& ver, bool tools, const char* badShaFor = nullptr) {
+            std::string files = FileJson(ver, "OkayEngine.exe") + ", " + FileJson(ver, "OkaySpacePlayer.exe") + ", " + FileJson(ver, "OkaySpace.exe");
+            if (tools)
+                for (const char* n : kTools) {
+                    if (badShaFor && std::string(badShaFor) == n) files += std::string(", \"") + n + "\": {\"size\": 5, \"sha256\": \"\"}";
+                    else files += ", " + FileJson(ver, n);
+                }
+            return "{\"version\": \"" + ver + "\", \"channel\": \"latest\", \"date\": \"2026-11-28\", \"inBucket\": true, \"files\": {" + files + "}}";
+        };
+        const Index withTools = ParseIndex(IndexJson({entryWithTools("2.910.0", true), entryWithTools("2.909.0", false)}, "2.910.0", ""));
+        const Index oneBad = ParseIndex(IndexJson({entryWithTools("2.910.0", true, "OkaySpaceScriptEditor.exe")}, "2.910.0", ""));
+        CHECK(withTools.ok && withTools.Find("2.910.0") && withTools.Find("2.909.0") && oneBad.ok);
+
+        TempDir t;
+        const fs::path launcher = MakeLauncher(t.path, "2.909.0", false);
+
+        // The update: an older list (no tools) plans none; a new one plans all three into Tools/; a repair only the missing ones.
+        CHECK(okayupdater::PlanTools(nullptr, launcher, false).empty());
+        CHECK(okayupdater::PlanTools(withTools.Find("2.909.0"), launcher, false).empty());
+        CHECK(okayupdater::PlanTools(withTools.Find("2.909.0"), launcher, true).empty());
+        std::vector<okayupdater::ToolDownload> plan = okayupdater::PlanTools(withTools.Find("2.910.0"), launcher, false);
+        CHECK(plan.size() == 3);
+        for (std::size_t i = 0; i < plan.size() && i < 3; ++i)
+            CHECK(plan[i].name == kTools[i] && plan[i].dest == launcher / "Tools" / kTools[i] && plan[i].check && plan[i].check->sha256.size() == 64);
+        const std::vector<okayupdater::ToolDownload> bad = okayupdater::PlanTools(oneBad.Find("2.910.0"), launcher, false);
+        CHECK(bad.size() == 2 && bad[0].name == kTools[0] && bad[1].name == kTools[2]);   // no usable checksum: that tool is left out, never fetched unchecked
+
+        // Stage every planned tool from a fake server and commit them (the player's rules): they land in Tools/, checked.
+        Server srv;
+        for (const char* n : kTools) srv.files[kBucket + std::string("v2.910.0/") + n] = Body("2.910.0", n);
+        okayupdater::FetchFn fetch = [&](const std::string& url, const fs::path& to, std::string& err) {
+            const auto it = srv.files.find(url);
+            if (it == srv.files.end()) { err = "404"; return false; }
+            Put(to, it->second);
+            return true;
+        };
+        std::vector<okayupdater::CommitItem> items;
+        for (const okayupdater::ToolDownload& td : plan) {
+            const okayupdater::Outcome st = okayupdater::Stage(td.name, kBucket + std::string("v2.910.0/") + td.name, td.dest, td.check, fetch);
+            CHECK(st.ok);
+            items.push_back({td.name, td.dest, false});
+        }
+        CHECK(okayupdater::CommitAll(items, 1).ok);
+        for (const char* n : kTools) CHECK(Get(launcher / "Tools" / n) == Body("2.910.0", n) && !fs::exists(launcher / "Tools" / (std::string(n) + ".new")));
+        // A damaged download is refused and nothing is replaced.
+        srv.files[kBucket + std::string("v2.910.0/") + kTools[0]] = "MZ not the published file";
+        CHECK(!okayupdater::Stage(kTools[0], kBucket + std::string("v2.910.0/") + kTools[0], plan[0].dest, plan[0].check, fetch).ok);
+        CHECK(Get(launcher / "Tools" / kTools[0]) == Body("2.910.0", kTools[0]) && !fs::exists(launcher / "Tools" / (std::string(kTools[0]) + ".new")));
+
+        // A repair: the tools that are there are kept, the missing one is downloaded. One beside the launcher (not in Tools) is replaced where it is.
+        fs::remove(launcher / "Tools" / kTools[1]);
+        fs::rename(launcher / "Tools" / kTools[2], launcher / kTools[2]);
+        plan = okayupdater::PlanTools(withTools.Find("2.910.0"), launcher, true);
+        CHECK(plan.size() == 1 && plan[0].name == kTools[1] && plan[0].dest == launcher / "Tools" / kTools[1]);
+        plan = okayupdater::PlanTools(withTools.Find("2.910.0"), launcher, false);
+        CHECK(plan.size() == 3 && plan[2].dest == launcher / kTools[2]);
+
+        // The Versions page: a version that lists them installs them into Versions/<v>/Tools; one that does not installs without them.
+        InstallPlan ip = PlanInstall(withTools, "2.910.0", kBucket, fs::path(), false);
+        int toolFiles = 0;
+        for (const PlanFile& f : ip.files) if (IsToolAsset(f.asset)) { ++toolFiles; CHECK(f.verified && f.sha256.size() == 64 && f.urls.size() == 1); }
+        CHECK(ip.ok && toolFiles == 3);
+        Server vs;
+        vs.AddRelease("2.910.0", true, false);
+        for (const char* n : kTools) vs.files[kBucket + std::string("v2.910.0/") + n] = Body("2.910.0", n);
+        Result ir = Install(launcher, ip, {}, MakeIO(vs));
+        CHECK(ir.outcome == Outcome::Installed);
+        for (const char* n : kTools) CHECK(Get(okayver::VersionsDir(launcher) / "2.910.0" / "Tools" / n) == Body("2.910.0", n));
+        ip = PlanInstall(withTools, "2.909.0", kBucket, fs::path(), false);
+        CHECK(ip.ok && ip.files.size() == 2);   // the editor and the player: an older list without the tools is no error
+        ip = PlanInstall(oneBad, "2.910.0", kBucket, fs::path(), false);
+        toolFiles = 0;
+        for (const PlanFile& f : ip.files) if (IsToolAsset(f.asset)) ++toolFiles;
+        CHECK(ip.ok && toolFiles == 2);         // a tool without a usable checksum is left out, the version still installs
+
+        // Keeping the current version on update copies the tools that are there (optional).
+        const CurrentInstall cur = FindCurrentInstall(launcher);
+        CHECK(cur.tools.size() == 2 && cur.tools[0].first == Asset::Browser && cur.tools[1].first == Asset::VisualScript && cur.tools[1].second == launcher / kTools[2]);
+        IO io = MakeIO(vs);
+        CHECK(KeepCurrent(launcher, "2.909.0", cur, 1, false, io).outcome == Outcome::Installed);
+        const fs::path kept = okayver::VersionsDir(launcher) / "2.909.0" / "Tools";
+        CHECK(fs::is_regular_file(kept / kTools[0]) && !fs::exists(kept / kTools[1]) && fs::is_regular_file(kept / kTools[2]));
+        CHECK(FindCurrentInstall(t.path / "none").tools.empty());
     }
 
     TEST_MAIN_RESULT();

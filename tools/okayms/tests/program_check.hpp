@@ -5,6 +5,7 @@
 #pragma once
 
 #include "check.hpp"
+#include "okayms/archive.hpp"
 #include "okayms/coff.hpp"
 #include "okayms/compile.hpp"
 #include "okayms/file_io.hpp"
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <sys/wait.h>
 #include <vector>
@@ -54,8 +56,51 @@ struct ProgramRun {
     // (runtime/eh.c, mem.c and string.c, so the program does not use bump_alloc), and g++ builds the reference with
     // exceptions.
     bool eh = false;
+    // Only okay-ms builds and runs the program (test_com.cpp: a program that includes okay-ms's own COM headers, which
+    // must not be compared with another project's headers, CLAUDE.md rule 24e). The wanted exit code is then the check.
+    bool okay_only = false;
 };
 
+// Reads an archive (a .lib written by okay-lib).
+inline bool load_archive(const std::string& path, okayms::Archive* out) {
+    std::ifstream in(path.c_str(), std::ios::binary);
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const auto a = okayms::read_archive(bytes.data(), bytes.size());
+    if (!a.ok()) return false;
+    *out = a.value;
+    return true;
+}
+// Builds `program` (with stdinc/) at /O0, /O1 and /O2, links it with only `libs` (no import list is given to the
+// linker: the imports come from the libraries), runs it under Wine as <exe_stem><level>.exe and wants exit 0
+// (Round 28's import-library test; Round 41's COM import libraries).
+inline void run_with_libraries(Tally& tally, const std::string& program, const std::vector<okayms::Archive>& libs,
+                               const std::string& exe_stem) {
+    for (int level = 0; level <= 2; ++level) {
+        okayms::CompileInput in;
+        in.source = program;
+        in.opt_level = level;
+        in.optimize = level > 0;
+        in.include_paths.push_back("stdinc");
+        const auto compiled = okayms::compile_c(in);
+        CHECK(tally, compiled.ok());
+        if (!compiled.ok()) {
+            std::fprintf(stderr, "  /O%d: %s\n", level, compiled.error.c_str());
+            continue;
+        }
+        okayms::LinkOptions options;
+        const auto linked = okayms::link_with_libraries({compiled.value.object}, libs, options);
+        CHECK(tally, linked.ok());
+        if (!linked.ok()) {
+            std::fprintf(stderr, "  %s\n", linked.error.c_str());
+            continue;
+        }
+        const std::string exe = exe_stem + std::to_string(level) + ".exe";
+        CHECK(tally, write_bytes(exe, linked.value));
+        const int code = wine_exit(exe);
+        CHECK(tally, code == 0);
+        if (code != 0) std::fprintf(stderr, "  /O%d: exit %d\n", level, code);
+    }
+}
 // Compiles one file of okay-ms's own C runtime (tools/okayms/runtime, read from the folder the tests run in).
 inline bool compile_runtime_file(const std::string& name, okayms::ObjectFile* out) {
     std::string error;
@@ -152,6 +197,7 @@ inline void run_both(const ProgramRun& run, Tally& tally, const std::string& nam
         CHECK(tally, code == want);
         if (code != want) std::fprintf(stderr, "  %s /O%d: okay exit %d, wanted %d\n", name.c_str(), level, code, want);
     }
+    if (run.okay_only) return;
     if (run_shell("command -v x86_64-w64-mingw32-g++ >/dev/null") != 0) {
         std::printf("skipping g++ comparison: MinGW g++ is not installed\n");
         return;
@@ -171,6 +217,21 @@ inline void run_both(const ProgramRun& run, Tally& tally, const std::string& nam
     const int ref = wine_exit(gpp_exe);
     CHECK(tally, ref == want);
     if (ref != want) std::fprintf(stderr, "  g++ exit %d, wanted %d (the test itself is wrong)\n", ref, want);
+}
+
+// Compiles `source` (with the test's own headers) and expects an error that contains `want` (Round 37; shared since
+// Round 40).
+inline void expect_error(Tally& tally, const char* what, const std::string& source, const std::string& want) {
+    okayms::CompileInput in;
+    in.source = source;
+    in.include_paths.push_back("tools/okayms/stdinc");
+    in.include_paths.push_back("stdinc");
+    const auto compiled = okayms::compile_c(in);
+    const bool good = !compiled.ok() && compiled.error.find(want) != std::string::npos;
+    CHECK(tally, good);
+    if (!good)
+        std::fprintf(stderr, "  %s: wanted an error with \"%s\", got %s\n", what, want.c_str(),
+                     compiled.ok() ? "no error" : compiled.error.c_str());
 }
 
 // A bump allocator for the okay-ms side of a program (no C runtime is linked: malloc and free for <vector>, <string>

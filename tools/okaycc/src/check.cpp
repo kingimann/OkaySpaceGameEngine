@@ -47,10 +47,11 @@ public:
                 Decl* d = tu.decls[next].get();
                 if (!d) continue;
                 if (early_.count(d)) continue;
-                if (d->function && d->fromInstance) {
+                if (d->function && d->fromInstance && !(tu.explicitInst.count(d->methodTag))) {
                     waiting.push_back(d);
                     continue;
                 }
+                if (d->function && d->fromInstance) done.insert(d);  // (an explicit instantiation's member)
                 if (d->function) checkFunction(*d);
                 else checkVar(*d);
             }
@@ -73,6 +74,7 @@ public:
                 }
             }
         }
+        finishDynamicInits(tu);
         std::vector<std::unique_ptr<Decl>> kept;
         for (auto& d : tu.decls)
             if (d && (!d->fromInstance || done.count(d.get()))) kept.push_back(std::move(d));
@@ -116,7 +118,7 @@ private:
     // takes a lambda is checked at its first call (deferredAuto_).
     void checkEarly(Decl& d) {
         if (early_.count(&d)) return;
-        if (d.function && !d.fromInstance && d.body && d.type && isAuto(d.type->inner.get()) && d.isInline) {
+        if (d.function && !d.fromInstance && d.body && d.type && isAutoRet(d.type->inner.get()) && d.isInline) {
             early_.insert(&d);
             // One that takes a lambda (a closure parameter, F &&f) is checked when its first
             // call is, after the lambda: f() needs the lambda's own function.
@@ -186,6 +188,7 @@ private:
     struct Sym {
         SharedType type;  // shared with the results that name it (lookup)
         bool func = false;
+        const Expr* constInit = nullptr;  // a const scalar local's constant initializer (captureName)
     };
 
     Diagnostics& diags_;
@@ -213,7 +216,7 @@ private:
     int quiet_ = 0;  // above 0: a probing check that must not report
     void err(int line, int col, const std::string& msg) {
         if (quiet_ > 0) return;
-        diags_.error(file_.empty() ? "t.c" : file_, line, col, msg);
+        diags_.error(file_.empty() ? "t.c" : file_, line, col, msg + (std::getenv("OKDBG") && curFn_ ? " [in " + curFn_->name + " at line " + std::to_string(stmtLine_) + "]" : std::string()));
     }
 
     std::unique_ptr<Type> prim(Type::Kind k) {
@@ -273,6 +276,7 @@ private:
     // auto locals whose initializer has no type until the file is read again with new instances
     // (deduceAuto): until then a use has no type either.
     std::set<std::string> pendingAuto_;
+    std::map<std::string, Decl *> slAuto_;  // globals of "static auto x = e;" locals, typed by slauto:
     ET lookup(const std::string& name, int line, int col, bool quiet = false) {
         if (!pendingAuto_.empty() && instDirty() && pendingAuto_.count(name)) return bad(line, col);
         if (!deferredAuto_.empty()) {
@@ -445,11 +449,17 @@ private:
                 r.type.mut()->unsign = true;            // as the parser spells bool
                 return r;
             }
+            if (e.ty && !e.ty->enumOf.empty()) {
+                // An enumerator: of its enumeration's type ([dcl.enum] p5; the parser's tagEnumerator).
+                r.type = cloneType(*e.ty);
+                return r;
+            }
             if (e.litRank > 0) r.type = prim(Type::Kind::Long);
             else if (!e.litUnsigned && e.ival > 0x7fffffffull) r.type = prim(Type::Kind::Long);
             else r.type = prim(Type::Kind::Int);
-            if (e.litUnsigned || (e.litRank == 0 && e.ival > 0xffffffffull)) r.type.mut()->unsign = true;
+            if (e.litUnsigned || (e.litRank == 0 && e.ival > 0x7fffffffffffffffull)) r.type.mut()->unsign = true;
             if (e.litUnsigned && e.ival > 0xffffffffull) r.type.mut()->kind = Type::Kind::Long;
+            if (e.litRank == 2) r.type.mut()->longLong = true;  // 1LL, 1ULL ([lex.icon] p3)
             r.nullc = e.ival == 0;
             return r;
         case Expr::Kind::Float:
@@ -623,7 +633,7 @@ private:
                         }
                     }
                 }
-                for (const std::string& u : tu_->usingNs) {
+                for (const std::string& u : usingList()) {
                     ET hit2 = lookup(u + "::" + e.text, e.line, e.col, true);
                     if (!hit2.bad) {
                         e.text = u + "::" + e.text;
@@ -668,7 +678,8 @@ private:
             // sizeof(type) has no operand: only its type (it was taken for an error that was not
             // reported, which stopped the check of the arguments after it).
             if (!need(0) && !(e.text == "sizeof" && e.ty)) return bad(e.line, e.col);
-            if (e.text == "!" || e.text == "-" || e.text == "+" || e.text == "~") convertIfNeeded(*e.kids[0]);
+            if (e.text == "!") convertIfNeeded(*e.kids[0], nullptr, Conv::ToBool);
+            else if (e.text == "-" || e.text == "+" || e.text == "~") convertIfNeeded(*e.kids[0]);
             if (e.text == "sizeof") {
                 if (e.ty && hasDecltype(e.ty.get()) && !resolveDecltype(e.ty)) return bad(e.line, e.col);
                 if (e.ty) {
@@ -691,6 +702,29 @@ private:
             if (e.text == "&") {
                 ET inner = checkExpr(*e.kids[0]);
                 if (inner.bad) return bad(e.line, e.col);
+                Expr& k0 = *e.kids[0];
+                if (!inner.lvalue && (k0.kind == Expr::Kind::Assign || k0.kind == Expr::Kind::Pre) && !k0.kids.empty() &&
+                    k0.kids[0] && (k0.kind == Expr::Kind::Pre || (k0.kids.size() == 2 && k0.kids[1]))) {
+                    // &(x = v), &(m[k] = g), &++x: a built-in assignment or prefix ++ is an lvalue,
+                    // its left operand ([expr.ass] p1, [expr.pre.incr] p1). The left operand is
+                    // evaluated once: (p = &x, *p = v, p) with a hidden pointer p.
+                    ET lhs = checkExpr(*k0.kids[0]);
+                    if (!lhs.bad && lhs.lvalue && lhs.type && lhs.type->kind != Type::Kind::Reference &&
+                        lhs.type->kind != Type::Kind::Function) {
+                        std::string ptr = newTemp(*ptrTo(cloneType(*lhs.type)), e, false);
+                        auto setP = eAssignNode(mkName(ptr, e), eUnary("&", std::move(k0.kids[0]), e), e);
+                        k0.kids[0] = eUnary("*", mkName(ptr, e), e);
+                        k0.checked.reset();
+                        auto first = eCommaNode(std::move(setP), std::move(e.kids[0]), e);
+                        auto all = eCommaNode(std::move(first), mkName(ptr, e), e);
+                        e.kind = Expr::Kind::Comma;
+                        e.text.clear();
+                        e.ival = 0;
+                        e.kids = std::move(all->kids);
+                        e.checked.reset();
+                        return checkExprBody(e);
+                    }
+                }
                 if (!inner.lvalue && !(inner.type && inner.type->kind == Type::Kind::Function)) {
                     err(e.line, e.col, "operand of '&' is not an lvalue");
                     return bad(e.line, e.col);
@@ -732,6 +766,7 @@ private:
             // -x, +x and ~x have the promoted type of x (ISO C 6.5.3.3): a long stays long.
             r.type = prim(inner.type->kind == Type::Kind::Long ? Type::Kind::Long : Type::Kind::Int);
             r.type.mut()->unsign = (inner.type->kind == Type::Kind::Long || inner.type->kind == Type::Kind::Int) && inner.type->unsign;
+            r.type.mut()->longLong = inner.type->kind == Type::Kind::Long && inner.type->longLong;  // -1LL is long long
             return r;
         }
         case Expr::Kind::Pre:
@@ -789,7 +824,7 @@ private:
             return checkAssign(e);
         case Expr::Kind::Cond: {
             if (!need(0) || !need(1) || !need(2)) return bad(e.line, e.col);
-            convertIfNeeded(*e.kids[0]);
+            convertIfNeeded(*e.kids[0], nullptr, Conv::ToBool);
             ET c = decay(checkExpr(*e.kids[0]));
             ET a = decay(checkExpr(*e.kids[1]));
             ET b = decay(checkExpr(*e.kids[2]));
@@ -833,7 +868,7 @@ private:
                 e.kids.push_back(std::move(cond));
                 return checkExprBody(e);
             }
-            if (a.type && b.type && a.type->kind == Type::Kind::Struct && sameType(*a.type, *b.type) && !quiet_) {
+            if (a.type && b.type && a.type->kind == Type::Kind::Struct && sameType(*a.type, *b.type) && quiet_ <= quietBase_) {
                 // Two objects of one class, not both lvalues: a branch that is a temporary gets a
                 // name (destroyed after the full expression only if that branch ran, by its flag),
                 // and the result is *(c ? &x : &y) as above.
@@ -859,8 +894,17 @@ private:
                 e.kids.push_back(std::move(cond));
                 return checkExprBody(e);
             }
-            if (a.type && b.type && a.type->kind == Type::Kind::Struct && sameType(*a.type, *b.type) && quiet_) {
+            if (a.type && b.type && a.type->kind == Type::Kind::Struct && sameType(*a.type, *b.type) && quiet_ > quietBase_) {
                 r.type = cloneType(*a.type);  // (a probe: the real check names the temporary, above)
+                return r;
+            }
+            if (a.type && b.type && isIntish(*a.type) && isIntish(*b.type) && a.type->kind == b.type->kind &&
+                a.type->unsign == b.type->unsign && a.type->kind != Type::Kind::Long && sameType(*a.type, *b.type)) {
+                // Two branches of one type (bool and bool, char and char, one enumeration): the
+                // result has that type, unpromoted ([expr.cond] p6: no conversion is needed).
+                // (c ? flag : true was an int, so V{c ? flag : true} called V(int), not V(bool).)
+                r.type = cloneType(*a.type);
+                r.type.mut()->cnst = false;
                 return r;
             }
             if (a.type && b.type && isIntish(*a.type) && isIntish(*b.type)) {
@@ -873,6 +917,7 @@ private:
                 auto rt = prim(al || bl ? Type::Kind::Long : Type::Kind::Int);
                 if (al || bl) rt->unsign = (al && at->unsign) || (bl && bt->unsign);
                 else rt->unsign = (at->kind == Type::Kind::Int && at->unsign) || (bt->kind == Type::Kind::Int && bt->unsign);
+                rt->longLong = (al && at->longLong) || (bl && bt->longLong);  // [conv.rank] p1.4
                 if (rt->kind == Type::Kind::Long)
                     for (int bi = 1; bi <= 2; ++bi) {
                         const Type* t = bi == 1 ? at : bt;
@@ -936,12 +981,60 @@ private:
                 ET from = decay(copyET(aCls ? b : a));
                 if (from.type && convertingTemp(*e.kids[other], *from.type, aCls ? *a.type : *b.type))
                     return checkExprBody(e);
+                // ... or the class branch converts to the other's type by its conversion function
+                // when no constructor converts the other way (g ? g->active : false with an
+                // ActiveFlag that has an explicit constructor and operator bool; [expr.cond] p4.3).
+                if (scalar(aCls ? *b.type : *a.type)) {
+                    Expr& k = *e.kids[aCls ? 1 : 2];
+                    const Expr::Kind before = k.kind;
+                    convertIfNeeded(k);
+                    if (k.kind != before) return checkExprBody(e);
+                }
             }
             if (a.type && b.type && quiet_ && (a.type->kind == Type::Kind::Struct) != (b.type->kind == Type::Kind::Struct)) {
                 // A probe leaves the tree as it is: the result is an object of the class (the real
-                // check converts the other branch, above).
-                r.type = cloneType(a.type->kind == Type::Kind::Struct ? *a.type : *b.type);
+                // check converts the other branch, above), or the scalar when no constructor of the
+                // class takes it and the class converts to it (above: ActiveFlag and bool).
+                const bool aCls = a.type->kind == Type::Kind::Struct;
+                const Type& cls = aCls ? *a.type : *b.type;
+                ET from = decay(copyET(aCls ? b : a));
+                if (from.type && scalar(*from.type) && !convertsByCtor(*from.type, cls) && hasConversionFn(cls)) {
+                    r.type = cloneType(*from.type);
+                    return r;
+                }
+                r.type = cloneType(cls);
                 return r;
+            }
+            if (a.type && b.type && a.type->kind == Type::Kind::Struct && b.type->kind == Type::Kind::Struct &&
+                !sameType(*a.type, *b.type)) {
+                // Two classes, not both lvalues ([expr.cond] p4): the branch that converts to the
+                // other's class does, and the result is a prvalue of that class. A derived object
+                // becomes a copy of its base part (other ? other->tag : std::string() with tag a
+                // TagString derived from std::string), another by a converting constructor
+                // (c ? Fold(x) : std::nullopt for an optional).
+                for (int side = 1; side <= 2; ++side) {
+                    const ET& from = side == 1 ? a : b;
+                    const ET& to = side == 1 ? b : a;
+                    auto& k = e.kids[static_cast<std::size_t>(side)];
+                    const bool derived = derivedFrom(*from.type, *to.type);
+                    if (quiet_) {
+                        if (derived || userConvertible(*to.type, from) || hasConvertingCtor(*to.type, *from.type)) {
+                            r.type = cloneType(*to.type);
+                            return r;
+                        }
+                        continue;
+                    }
+                    if (derived) {
+                        std::string tmp = newTemp(*to.type, e, true);
+                        auto ctor = mkE(Expr::Kind::Call, e);
+                        ctor->kids.push_back(mkName("\x01" "cinit:" + to.type->tag, e));
+                        ctor->kids.push_back(eUnary("&", mkName(tmp, e), e));
+                        ctor->kids.push_back(std::move(k));
+                        k = eCommaNode(withFlag(std::move(ctor), e), mkName(tmp, e), e);
+                        return checkExprBody(e);
+                    }
+                    if (convertingTemp(*k, *from.type, *to.type)) return checkExprBody(e);
+                }
             }
             err(e.line, e.col, "branches of '?:' do not have a common type");
             return bad(e.line, e.col);
@@ -1079,6 +1172,11 @@ private:
         }
         case Expr::Kind::Cast: {
             if (!need(0) || !e.ty) return bad(e.line, e.col);
+            // static_cast<decltype(x) *>(p) ([dcl.type.decltype]): the type of x, worked out here
+            if (hasDecltype(e.ty.get()) && !resolveDecltype(e.ty)) {
+                err(e.line, e.col, "decltype of an expression that has no type");
+                return bad(e.line, e.col);
+            }
             if (e.ty->kind == Type::Kind::Reference && e.ty->rref && e.ty->inner &&
                 e.ty->inner->kind == Type::Kind::Struct && !e.ty->inner->tag.empty()) {
                 // static_cast<T &&>(x) of an object of class T: x as an xvalue ([expr.static.cast]
@@ -1125,7 +1223,19 @@ private:
             }
             // (int)obj for a class with a conversion function: obj.operator int() first
             // ([expr.cast], [class.conv.fct]).
-            if (e.ty->kind != Type::Kind::Struct && e.ty->kind != Type::Kind::Void) convertTo(*e.kids[0], e.ty.get());
+            if (e.ty->kind != Type::Kind::Struct && e.ty->kind != Type::Kind::Void)
+                convertTo(*e.kids[0], e.ty.get(), Conv::Explicit);
+            if (e.ty->kind == Type::Kind::Struct && !e.ty->tag.empty()) {
+                // static_cast<std::string>(w) with W's (explicit) operator std::string ([expr.static.cast]
+                // p4, [class.conv.fct] p2): w.operator std::string(), then the cast of a string.
+                ++quiet_;
+                ET src = decay(checkExpr(*e.kids[0]));
+                --quiet_;
+                const Type* sc = !src.bad && src.type && src.type->kind == Type::Kind::Struct ? canonOf(src.type.get()) : nullptr;
+                const Type* tc = canonOf(e.ty.get());
+                if (sc && tc && sc->tag != tc->tag && !derivedFrom(*sc, *tc))
+                    convertIfNeeded(*e.kids[0], e.ty.get(), Conv::Explicit);
+            }
             ET inner = decay(checkExpr(*e.kids[0]));
             if (inner.bad) return bad(e.line, e.col);
             // (B *)d and (D *)b with B a base after the primary one: the address moves
@@ -1201,6 +1311,7 @@ private:
         std::string rec;                 // with exceptions: the unwinding record (14 longs) of the object
         std::unique_ptr<Type> type;      // set when the declaration still has to be inserted
         Pos2 pos;
+        bool isStatic = false;           // declared static (static storage, no destructor here)
     };
     std::vector<TempInfo> temps_;
     int tempN_ = 0;
@@ -1362,9 +1473,9 @@ private:
         return false;
     }
     // A hidden local of type t, declared before the statement being checked.
-    std::string newTemp(const Type& t, const Expr& at, bool destroy) {
+    std::string newTemp(const Type& t, const Expr& at, bool destroy, const std::string& named = std::string()) {
         TempInfo ti;
-        ti.name = "__ct" + std::to_string(tempN_++);
+        ti.name = named.empty() ? "__ct" + std::to_string(tempN_++) : named;
         ti.type = cloneType(t);
         ti.pos.line = at.line;
         ti.pos.col = at.col;
@@ -1581,6 +1692,13 @@ private:
         const Expr& o = *e.kids[0];
         return o.kind == Expr::Kind::Call || memberOfCall(o);
     }
+    // f()->m, f()->a.b, f(x)->m->n: a member reached from a call through '->' or '.', so
+    // f()->prog->global finds prog's operator-> ([over.ref]).
+    static bool memberOfArrowCall(const Expr& e) {
+        if (e.kind != Expr::Kind::Member || e.kids.size() != 2 || !e.kids[0]) return false;
+        const Expr& o = *e.kids[0];
+        return o.kind == Expr::Kind::Call || memberOfArrowCall(o);
+    }
     static bool simpleOperand(const Expr& e) {
         switch (e.kind) {
         case Expr::Kind::Name: return true;
@@ -1634,10 +1752,12 @@ private:
             // member, [expr.call] p1, [over.call])
             // ... and v[i](args), m[k](args) with the element such an object ([expr.sub], [over.call]),
             // and T{}(args), T()(args), make()(args) on a class temporary (std::hash<T>{}(x)).
+            // ... and (*p)(args), (*static_cast<C *>(o))(args) through a pointer to such an object.
             if (e.kids.empty() || !e.kids[0] ||
                 (e.kids[0]->kind != Expr::Kind::Name && e.kids[0]->kind != Expr::Kind::Member &&
                  e.kids[0]->kind != Expr::Kind::Index && e.kids[0]->kind != Expr::Kind::Comma &&
-                 e.kids[0]->kind != Expr::Kind::Call))
+                 e.kids[0]->kind != Expr::Kind::Call &&
+                 !(e.kids[0]->kind == Expr::Kind::Unary && e.kids[0]->text == "*")))
                 return false;
             op = "operator()";
             break;
@@ -1652,7 +1772,8 @@ private:
         const bool callMember = (e.kind == Expr::Kind::Call && lhs.kind == Expr::Kind::Member && lhs.kids.size() == 2 &&
                                  lhs.kids[0] && (memberOfCall(lhs) || lhs.kids[0]->kind == Expr::Kind::Call)) ||
                                 (e.kind == Expr::Kind::Call &&
-                                 (lhs.kind == Expr::Kind::Index || lhs.kind == Expr::Kind::Comma || lhs.kind == Expr::Kind::Call));
+                                 (lhs.kind == Expr::Kind::Index || lhs.kind == Expr::Kind::Comma || lhs.kind == Expr::Kind::Call ||
+                                  (lhs.kind == Expr::Kind::Unary && lhs.text == "*")));
         if (!simple && e.kind != Expr::Kind::Bin && e.kind != Expr::Kind::Index && e.kind != Expr::Kind::Unary &&
             !callMember &&
             !((e.kind == Expr::Kind::Assign || e.kind == Expr::Kind::Pre || e.kind == Expr::Kind::Post) &&
@@ -1660,6 +1781,9 @@ private:
             return false;  // (*s.begin(), -f(), Name() += x, ++Counter(): operators on a call result)
         if (!simple && lhs.kind != Expr::Kind::Call && lhs.kind != Expr::Kind::Bin && lhs.kind != Expr::Kind::Comma &&
             lhs.kind != Expr::Kind::Unary && lhs.kind != Expr::Kind::Cond && !memberOfCall(lhs) && !callMember &&
+            // *it++, ++it == end: an operator on the result of a class's ++ or -- ([over.match.oper])
+            !((lhs.kind == Expr::Kind::Pre || lhs.kind == Expr::Kind::Post) &&
+              (e.kind == Expr::Kind::Bin || e.kind == Expr::Kind::Unary)) &&
             !((lhs.kind == Expr::Kind::Member || lhs.kind == Expr::Kind::Index) &&
               (e.kind == Expr::Kind::Index || e.kind == Expr::Kind::Assign || e.kind == Expr::Kind::Pre ||
                e.kind == Expr::Kind::Post || e.kind == Expr::Kind::Bin || e.kind == Expr::Kind::Unary)))
@@ -1697,8 +1821,25 @@ private:
                     const Type* pt = f.type->params[0].type.get();
                     while (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
                     if (!pt || pt->kind != Type::Kind::Struct) continue;
+                    if (f.mangled.compare(0, 7, "\x01" "mtmpl:") == 0 && pt->tag.find('\x02') != std::string::npos &&
+                        rc && (pt->tag[0] == '\x02' || (pt->tag.find('<') != std::string::npos &&
+                                                        rc->tag.compare(0, pt->tag.find('<') + 1, pt->tag, 0,
+                                                                        pt->tag.find('<') + 1) == 0))) {
+                        // A member operator template whose parameter is the right operand's class
+                        // template, or a template parameter itself (duration::operator<(const
+                        // duration<R2, P2> &) for d < milliseconds(5000), with <string>'s
+                        // non-member operator< also declared): it deduces, so it is a candidate.
+                        fits = true;
+                        continue;
+                    }
                     const Type* pc = canonOf(pt);
                     if (rc && pc && (rc->tag == pc->tag || derivedFrom(*rc, *pc))) fits = true;
+                    // A parameter class that a converting constructor makes from the right
+                    // operand ([over.best.ics] p4, [class.conv.ctor]): tp + seconds(30) with
+                    // time_point::operator+(const nanoseconds &) and duration's converting
+                    // constructor template, beside a non-member operator+ of <string>.
+                    if (!fits && userConvertible(*f.type->params[0].type, rt)) fits = true;
+                    if (!fits && pc && rc && oneArgCtorTemplate(*pc)) fits = true;
                 }
                 if (!fits) found = false;
             }
@@ -1708,7 +1849,10 @@ private:
                              (e.kind == Expr::Kind::Call && lhs.kind == Expr::Kind::Index) ||
                              (lhs.kind == Expr::Kind::Unary && lhs.text == "*" && !lhs.kids.empty() && lhs.kids[0] &&
                               (lhs.kids[0]->kind == Expr::Kind::Call || lhs.kids[0]->kind == Expr::Kind::Cast ||
-                               lhs.kids[0]->kind == Expr::Kind::Cond));  // *(c ? &x : &y)
+                               lhs.kids[0]->kind == Expr::Kind::Cond ||  // *(c ? &x : &y)
+                               // *f() with f returning a class whose operator* the probe called:
+                               // *(tmp = f(), &tmp.operator*()), an lvalue ((*v.AsMap())[k]).
+                               lhs.kids[0]->kind == Expr::Kind::Comma));
         if (!simple && found && !probe.lvalue && subobjectOfTemp(*e.kids[lhsAt])) {
             // f().m op x: m is a member of the hidden object of f(), destroyed with it at the end
             // of the full expression; the operator is called on m in place, *(.., &tmp.m). (A copy
@@ -1845,6 +1989,8 @@ private:
             if (t.bad || !t.type) return false;
             types.push_back(std::move(t));
             if (types.back().type && types.back().type->kind == Type::Kind::Struct) anyClass = true;
+            // (an operand of an enumeration type finds operator functions too, [over.match.oper] p1)
+            if (types.back().type && !types.back().type->enumOf.empty()) anyClass = true;
         }
         if (!anyClass) return false;
         auto bare = [](const Type* t) {
@@ -1864,9 +2010,20 @@ private:
                     const Type* a = canonOf(at);
                     const Type* b = canonOf(pt);
                     if (!a || !b || (a->tag != b->tag && !derivedFrom(*a, *b))) return false;
+                } else if (!pt->enumOf.empty() || !at->enumOf.empty()) {
+                    // an enumeration parameter takes only its own enumeration; a number parameter
+                    // an unscoped enumeration's value (enumFit)
+                    if (enumFit(*pt, *at) == -1) return false;
                 }
             }
-            return true;
+            // A candidate with no class or enumeration parameter is no operator function for
+            // these operands ([over.match.oper] p3.2).
+            bool own = false;
+            for (std::size_t i = 0; i < arity; ++i) {
+                const Type* pt = bare(fn->params[i].type.get());
+                if (pt && (pt->kind == Type::Kind::Struct || !pt->enumOf.empty())) own = true;
+            }
+            return own;
         };
         std::vector<std::string> names;
         auto addScopes = [&](std::string scope) {
@@ -1879,6 +2036,12 @@ private:
         };
         addScopes(inNs_);
         for (const ET& t : types) {
+            if (t.type && !t.type->enumOf.empty()) {
+                // the enumeration's namespace (argument-dependent lookup, [basic.lookup.argdep] p2)
+                std::size_t cut = t.type->enumOf.rfind("::");
+                if (cut != std::string::npos) addScopes(t.type->enumOf.substr(0, cut));
+                continue;
+            }
             if (!t.type || t.type->kind != Type::Kind::Struct) continue;
             const Type* c = canonOf(t.type.get());
             std::string tag = c ? c->tag : t.type->tag;
@@ -1916,6 +2079,26 @@ private:
                     const Type* pt = cand.fn->params[i].type.get();
                     if (pt && !deduceArg(*pt, types[i], cand, b)) ok = false;
                     if (pt && ok && !hasPlaceholder(*pt) && fitScore(*pt, decay(copyET(types[i]))) < 0) ok = false;
+                    // A parameter of a class template (const basic_string<C> &) takes only a class:
+                    // a number gives no deduction for it ([temp.deduct.call] p4), so x + 1 with x
+                    // of a class that converts to int is no use of operator+(C, const basic_string<C> &).
+                    const Type* pb = bare(pt);
+                    const Type* ab = bare(types[i].type.get());
+                    // (and only an instance of that template, or a class with a base, which may be one)
+                    if (pt && ok && pb && pb->kind == Type::Kind::Struct && !pb->tag.empty() && pb->tag[0] != '\x02' &&
+                        pb->tag.find('\x02') != std::string::npos && pb->tag.find('<') != std::string::npos) {
+                        const Type* ac = ab && ab->kind == Type::Kind::Struct ? canonOf(ab) : nullptr;
+                        if (!ac) {
+                            ok = false;
+                        } else if (ac->base.empty()) {
+                            const std::string name = pb->tag.substr(0, pb->tag.find('<') + 1);
+                            const std::string& at = ac->tag;
+                            const std::size_t lt = at.find('<');
+                            const std::size_t start = lt == std::string::npos ? std::string::npos : at.rfind("::", lt);
+                            const std::size_t from = start == std::string::npos ? 0 : start + 2;
+                            if (lt == std::string::npos || at.compare(from, name.size(), name) != 0) ok = false;
+                        }
+                    }
                 }
                 for (std::size_t i = 0; i < b.size() && ok; ++i)
                     if (!b[i]) ok = false;
@@ -1929,13 +2112,47 @@ private:
 
     // a.*pm and p->*pm with pm a pointer to a data member (T C::*, kept as offset + 1):
     // *(T *)((char *)&a + (long)pm - 1) ([expr.mptr.oper]).
+    // (o.*pf)(args) and (p->*pf)(args) with pf a pointer to member function, R (C::*)(A...): pf is
+    // the address of the parser's __okay_pmf_ function for the member (memberFunctionPointer), so
+    // the call is ((R (*)(C *, A...))pf)(&o or p, args) ([expr.mptr.oper] p6).
+    // The pointer-to-member type T C::* of a checked operand (also through a reference), or null.
+    static const Type* memberPointerOf(const ET& pm) {
+        const Type* pt = pm.type.get();
+        if (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
+        if (pm.bad || !pt || pt->kind != Type::Kind::Pointer || pt->memberOf.empty() || !pt->inner) return nullptr;
+        return pt;
+    }
+    void callMemberFunctionPointer(Expr& e) {
+        Expr& b = *e.kids[0];
+        ++quiet_;
+        ET pm = checkExpr(*b.kids[1]);
+        --quiet_;
+        const Type* pt = memberPointerOf(pm);
+        if (!pt || pt->inner->kind != Type::Kind::Function) return;
+        auto fnT = cloneType(*pt->inner);
+        Param self;
+        self.name = "__pmself";
+        auto cls = prim(Type::Kind::Struct);
+        cls->tag = pt->memberOf;
+        self.type = ptrTo(std::move(cls));
+        fnT->params.insert(fnT->params.begin(), std::move(self));
+        auto cast = mkE(Expr::Kind::Cast, b);
+        cast->ty = ptrTo(std::move(fnT));
+        cast->kids.push_back(std::move(b.kids[1]));
+        std::unique_ptr<Expr> obj = std::move(b.kids[0]);
+        if (b.text == ".*") obj = eUnary("&", std::move(obj), b);
+        std::vector<std::unique_ptr<Expr>> kids;
+        kids.push_back(std::move(cast));
+        kids.push_back(std::move(obj));
+        for (std::size_t i = 1; i < e.kids.size(); ++i) kids.push_back(std::move(e.kids[i]));
+        e.kids = std::move(kids);
+    }
     void rewriteMemberPointer(Expr& e) {
         ++quiet_;
         ET pm = checkExpr(*e.kids[1]);
         --quiet_;
-        const Type* pt = pm.type.get();
-        if (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
-        if (pm.bad || !pt || pt->kind != Type::Kind::Pointer || pt->memberOf.empty() || !pt->inner) {
+        const Type* pt = memberPointerOf(pm);
+        if (!pt) {
             err(e.line, e.col, "the right operand of '" + e.text + "' is not a pointer to a data member");
             return;
         }
@@ -1974,7 +2191,7 @@ private:
     // result is a pointer here (an operator-> that returns another class is not followed further).
     void rewriteArrow(Expr& e) {
         Expr& lhs = *e.kids[0];
-        if (!simpleOperand(lhs) && lhs.kind != Expr::Kind::Call && !memberOfCall(lhs)) return;
+        if (!simpleOperand(lhs) && lhs.kind != Expr::Kind::Call && !memberOfCall(lhs) && !memberOfArrowCall(lhs)) return;
         ++quiet_;
         ET probe = checkExpr(lhs);
         --quiet_;
@@ -2066,14 +2283,29 @@ private:
         e.checked.reset();
         return true;
     }
+    // How an object is converted ([class.conv.fct] p2): implicitly (copy-initialization, an
+    // argument, an operand), contextually to bool (a condition, !, &&, ||, the first operand of
+    // ?:, [conv] p4), or explicitly (a cast). An explicit conversion function counts only for the
+    // last two.
+    enum class Conv { Implicit, ToBool, Explicit };
     // convertIfNeeded, or genericToPointer when the wanted type is a pointer to a function.
-    void convertTo(Expr& e, const Type* want) {
-        if (!genericToPointer(e, want)) convertIfNeeded(e);
+    void convertTo(Expr& e, const Type* want, Conv how = Conv::Implicit) {
+        if (!genericToPointer(e, want)) convertIfNeeded(e, want, how);
     }
-    void convertIfNeeded(Expr& e) {
+    // The class has a conversion function (operator T, [class.conv.fct]).
+    bool hasConversionFn(const Type& cls) {
+        const Type* st = canonOf(&cls);
+        if (!st) return false;
+        for (const Param& f : st->params)
+            if (f.name.compare(0, 9, "operator ") == 0 && !f.mangled.empty()) return true;
+        return false;
+    }
+    void convertIfNeeded(Expr& e, const Type* want = nullptr, Conv how = Conv::Implicit) {
         auto isCall = [](const Expr& x) {
             return x.kind == Expr::Kind::Call || (x.kind == Expr::Kind::Unary && x.text == "*" && !x.kids.empty() &&
-                                                  x.kids[0] && x.kids[0]->kind == Expr::Kind::Call);  // *f(): T&
+                                                  x.kids[0] && x.kids[0]->kind == Expr::Kind::Call) ||  // *f(): T&
+                   // T(args), a temporary of a class (if (std::ofstream(p)) .., [conv] p4)
+                   (x.kind == Expr::Kind::Comma && (x.ival == 7 || x.ival == 9) && !x.text.empty());
         };
         // An operator expression (in >> x in "while (in >> x)") may be an operator call on a class:
         // the probe below rewrites it into one.
@@ -2098,12 +2330,24 @@ private:
         if (probe.bad || !probe.type || probe.type->kind != Type::Kind::Struct || (!probe.lvalue && !call)) return;
         const Type* st = canonOf(probe.type.get());
         if (!st) return;
+        // The conversion function: of those that count here, one whose type is the wanted one
+        // (bool for a condition), else the first ([over.match.conv] p1; the ranking of the others
+        // is not done).
+        if (want && want->kind == Type::Kind::Reference && want->inner) want = want->inner.get();
         const Param* conv = nullptr;
-        for (const Param& f : st->params)
-            if (f.name.compare(0, 9, "operator ") == 0 && !f.mangled.empty()) {
-                conv = &f;
-                break;
-            }
+        const Param* exact = nullptr;
+        for (const Param& f : st->params) {
+            if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty()) continue;
+            if (how == Conv::Implicit && explicitMembers().count(f.mangled)) continue;
+            if (!conv) conv = &f;
+            const Type* rt = f.type ? f.type->inner.get() : nullptr;
+            if (rt && rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+            if (!exact && rt &&
+                ((want && sameType(*rt, *want)) || (!want && how == Conv::ToBool && rt->kind == Type::Kind::Bool)))
+                exact = &f;
+        }
+        if (exact) conv = exact;
+        else if (want && want->kind == Type::Kind::Struct) return;  // a class only from its own conversion
         if (!conv) return;
         auto self = std::make_unique<Expr>();
         self->kind = e.kind;
@@ -2142,6 +2386,78 @@ private:
         x->kids[2] = condAddress(std::move(x->kids[2]));
         return x;
     }
+    // const T &r = e; or T &&r = e; in a block, with e a prvalue of T (or of a scalar type): the
+    // temporary is bound to r and lives as long as r ([class.temporary] p6). r becomes the object
+    // itself, T r = e; (the same for every use: r names that object), and the parser's "dtorref"
+    // at the end of r's block destroys it. Not for a base-class reference to a derived temporary
+    // (it would be sliced) and not at namespace scope or for a static.
+    bool materializeRef(Decl& d) {
+        if (scopes_.size() < 2 || d.isStatic || !d.init || !d.type->inner || (!d.type->inner->cnst && !d.type->rref))
+            return false;
+        const Type* in = d.type->inner.get();
+        if (in->kind == Type::Kind::Function || in->kind == Type::Kind::Array || in->kind == Type::Kind::Void ||
+            in->kind == Type::Kind::Reference)
+            return false;
+        ++quiet_;
+        ET pr = checkExpr(*d.init);
+        --quiet_;
+        if (pr.bad || !pr.type || pr.lvalue || pr.xvalue) return false;
+        const Type* pt = pr.type.get();
+        if (in->kind == Type::Kind::Struct) {
+            const Type* a = canonOf(in);
+            const Type* b = pt->kind == Type::Kind::Struct ? canonOf(pt) : nullptr;
+            if (!a || !b || a->tag != b->tag) return false;
+        } else if (!scalar(*in) || !scalar(*pt)) {
+            return false;
+        }
+        d.type = cloneType(*in);
+        checkVar(d);
+        return true;
+    }
+    // The declared type of the local x in a placeholder call p(&x) ("dtorref:", "dtorptr:"), or null.
+    const Type* localTypeOfAddrArg(const Expr& e) {
+        if (e.kids.size() != 2 || !e.kids[1] || e.kids[1]->kind != Expr::Kind::Unary || e.kids[1]->text != "&" ||
+            e.kids[1]->kids.empty() || !e.kids[1]->kids[0] || e.kids[1]->kids[0]->kind != Expr::Kind::Name)
+            return nullptr;
+        const std::string& rn = e.kids[1]->kids[0]->text;
+        int at = scopeOf(rn);
+        return at >= 0 ? scopes_[static_cast<std::size_t>(at)][rn].type.get() : nullptr;
+    }
+    // e, a call of the placeholder c0 ("dtorauto:", "dtorref:") with an object's address: the
+    // destructor of class cls when it has one, else nothing (the call becomes 0).
+    ET dtorOrNothing(Expr& e, Expr& c0, const Type* cls) {
+        const Param* d = nullptr;
+        if (cls && cls->kind == Type::Kind::Struct)
+            if (const Type* st = canonOf(cls))
+                for (const Param& q : st->params)
+                    if (q.name == "<dtor>" && !q.mangled.empty()) d = &q;
+        if (!d) {
+            e.kind = Expr::Kind::Int;
+            e.ival = 0;
+            e.kids.clear();
+            e.text.clear();
+            return checkExpr(e);
+        }
+        c0.text = d->mangled;
+        return checkCall(e);
+    }
+    // A conditional of two lvalues of one type is an lvalue ([expr.cond] p4): x becomes
+    // *(c ? &a : &b), so a reference can bind to it (T &r = c ? a : b; return c ? a : b; from a
+    // function returning T&).
+    void lvalueCond(std::unique_ptr<Expr>& x) {
+        if (!x || x->kind != Expr::Kind::Cond || x->kids.size() != 3 || !x->kids[1] || !x->kids[2]) return;
+        lvalueCond(x->kids[1]);  // c ? a : d ? b : e
+        lvalueCond(x->kids[2]);
+        ++quiet_;
+        ET a = checkExpr(*x->kids[1]);
+        ET b = checkExpr(*x->kids[2]);
+        --quiet_;
+        if (!a.bad && !b.bad && a.lvalue && b.lvalue && a.type && b.type && sameType(*a.type, *b.type) &&
+            a.type->kind != Type::Kind::Array && a.type->kind != Type::Kind::Function) {
+            Expr& at = *x;
+            x = eUnary("*", condAddress(std::move(x)), at);
+        }
+    }
     ET checkExpr(Expr& e) {
         if (!e.file.empty()) file_ = e.file;
         {
@@ -2168,11 +2484,23 @@ private:
             e.kids[1]->kind == Expr::Kind::Brace)
             braceAssign(e);
         if (e.kind == Expr::Kind::Member && e.text == "->" && e.kids.size() == 2 && e.kids[0]) rewriteArrow(e);
+        if (e.kind == Expr::Kind::Call && !e.kids.empty() && e.kids[0] && e.kids[0]->kind == Expr::Kind::Bin &&
+            (e.kids[0]->text == ".*" || e.kids[0]->text == "->*") && e.kids[0]->kids.size() == 2 &&
+            e.kids[0]->kids[0] && e.kids[0]->kids[1])
+            callMemberFunctionPointer(e);
         if (e.kind == Expr::Kind::Bin && (e.text == ".*" || e.text == "->*") && e.kids.size() == 2 && e.kids[0] &&
             e.kids[1])
             rewriteMemberPointer(e);
         if (!rewriteOperator(e)) rewriteFreeOperator(e);
         ET r = checkExprBody(e);
+        if (r.type && !r.type->enumOf.empty() && !r.bad &&
+            ((e.kind == Expr::Kind::Bin && e.text != ",") ||
+             (e.kind == Expr::Kind::Unary && (e.text == "+" || e.text == "-" || e.text == "~")))) {
+            // A built-in operator on an enumeration's value gives a number of the promoted type,
+            // not the enumeration ([expr.arith.conv], [conv.prom] p3): a | b is an int.
+            r.type.mut()->enumOf.clear();
+            r.lvalue = false;
+        }
         // (an object of a finished class is kept by name: its members are the class's, canonOf)
         markChecked(e, r);
         remember(e, r);
@@ -2181,8 +2509,11 @@ private:
 
     ET checkBin(Expr& e) {
         if (e.kids.size() < 2 || !e.kids[0] || !e.kids[1]) return bad(e.line, e.col);
-        convertIfNeeded(*e.kids[0]);
-        convertIfNeeded(*e.kids[1]);
+        {
+            const Conv how = e.text == "&&" || e.text == "||" ? Conv::ToBool : Conv::Implicit;
+            convertIfNeeded(*e.kids[0], nullptr, how);
+            convertIfNeeded(*e.kids[1], nullptr, how);
+        }
         ET a = decay(checkExpr(*e.kids[0]));
         ET b = decay(checkExpr(*e.kids[1]));
         if (a.bad || b.bad || !a.type || !b.type) return bad(e.line, e.col);
@@ -2217,11 +2548,15 @@ private:
             auto t = prim(xl || yl ? Type::Kind::Long : Type::Kind::Int);
             if (xl || yl) t->unsign = (xl && x.unsign) || (yl && y.unsign);
             else t->unsign = (xi && x.unsign) || (yi && y.unsign);
+            // long long has the greater rank ([conv.rank] p1.4): long + long long is long long,
+            // and unsigned long + long long is unsigned long long ([expr.arith.conv] p1.5.5).
+            t->longLong = (xl && x.longLong) || (yl && y.longLong);
             return t;
         };
         auto promoted = [&](const Type& x) {
             auto t = prim(x.kind == Type::Kind::Long ? Type::Kind::Long : Type::Kind::Int);
             t->unsign = (x.kind == Type::Kind::Long || x.kind == Type::Kind::Int) && x.unsign;
+            t->longLong = x.kind == Type::Kind::Long && x.longLong;
             return t;
         };
         if (op == "+" ) {
@@ -2376,19 +2711,61 @@ private:
         const Type* cls = canonOf(p);
         if (!cls) return false;
         for (const Param& c : cls->params) {
-            if (c.name != "<ctor>" || !c.type || c.type->params.empty() || explicitCtors().count(c.mangled)) continue;
+            if (c.name != "<ctor>" || !c.type || c.type->params.empty() || explicitMembers().count(c.mangled)) continue;
             if (!fitsWithDefaults(*c.type, 1) && c.type->params.size() != 1) continue;
             const Type* a0 = c.type->params[0].type.get();
             if (!a0) continue;
             const Type* a0v = a0->kind == Type::Kind::Reference && a0->inner ? a0->inner.get() : a0;
             if (a0v->kind == Type::Kind::Struct && a0v->tag == cls->tag) continue;  // copy and move
-            if (a0v->kind == Type::Kind::Struct) continue;  // (one conversion only, [over.best.ics] p4)
+            if (a0v->kind == Type::Kind::Struct) {
+                // C(const D &) given a D, or a class derived from D; one conversion only, so not
+                // a D made from the argument by another constructor ([over.best.ics] p4).
+                if (arg.type->kind == Type::Kind::Struct && (sameType(*a0v, *arg.type) || derivedFrom(*arg.type, *a0v)))
+                    return true;
+                continue;
+            }
             if (fitScore(*a0, arg) >= 0) return true;
         }
         return false;
     }
+    // const C& given an object of another class D that a converting constructor of C takes: a
+    // temporary C binds ([dcl.init.ref] p5.4, [over.ics.user]), worse than any standard conversion
+    // ([over.ics.rank] p2). -1 when there is none.
+    int classConversion(const Type& param, const ET& arg) {
+        if (!param.inner || !param.inner->cnst || param.inner->kind != Type::Kind::Struct || !arg.type ||
+            arg.type->kind != Type::Kind::Struct)
+            return -1;
+        const Type* pc = canonOf(param.inner.get());
+        if (pc && (userConvertible(param, arg) || oneArgCtorTemplate(*pc))) return 6;
+        return -1;
+    }
+    // An enumeration on either side of an argument's conversion ([over.ics.scs], [conv.prom] p3,
+    // [conv.integral] p1): a number or another enumeration does not convert to an enumeration; an
+    // unscoped enumeration promotes to int (its underlying type's promotion) and converts to the
+    // other arithmetic types; a scoped one converts to none. -2: no enumeration is involved, or
+    // both are the same one.
+    static int enumFit(const Type& p, const Type& a) {
+        const bool pe = !p.enumOf.empty(), ae = !a.enumOf.empty();
+        if (!pe && !ae) return -2;
+        if (pe && ae && p.enumOf == a.enumOf) return -2;
+        const bool arith = [](const Type& t) {
+            using K = Type::Kind;
+            return t.kind == K::Char || t.kind == K::Short || t.kind == K::Int || t.kind == K::Long ||
+                   t.kind == K::Bool || t.kind == K::Float || t.kind == K::Double;
+        }(pe ? a : p);
+        if (!arith) return -2;
+        if (pe) return -1;
+        if (scopedEnums().count(a.enumOf)) return -1;
+        return p.kind == Type::Kind::Int && !p.unsign && p.enumOf.empty() ? 1 : 4;
+    }
     int fitScore(const Type& param, const ET& arg) {
         if (arg.bad || !arg.type) return 0;
+        {
+            const Type* pv = &param;
+            if (pv->kind == Type::Kind::Reference && pv->inner && (pv->inner->cnst || pv->rref)) pv = pv->inner.get();
+            const int ef = pv->kind == Type::Kind::Reference ? -2 : enumFit(*pv, *arg.type);
+            if (ef != -2) return ef;
+        }
         if (param.kind == Type::Kind::Reference && param.inner && param.rref) {
             // T&& prefers an rvalue or the result of std::move; an lvalue fits only as a last resort
             // (a forwarding reference in a template instance takes it).
@@ -2409,17 +2786,52 @@ private:
             // A temporary binds to const T& ([dcl.init.ref]; const is not tracked, so any T&),
             // worse than to T&&.
             if (!arg.lvalue)
-                return sameType(*param.inner, *arg.type) || derivedFrom(*arg.type, *param.inner) ? 2 : -1;
+                return sameType(*param.inner, *arg.type) || derivedFrom(*arg.type, *param.inner) ? 2 : classConversion(param, arg);
             if (arg.type->cnst && !param.inner->cnst) return -1;  // a const object does not bind to B&
-            if (arg.xvalue) return sameType(*param.inner, *arg.type) ? 2 : -1;  // T& for a moved value: worse than T&&
+            if (arg.xvalue) return sameType(*param.inner, *arg.type) ? 2 : classConversion(param, arg);  // T& for a moved value: worse than T&&
             if (sameType(*param.inner, *arg.type)) return 0;
-            return derivedFrom(*arg.type, *param.inner) ? 1 : -1;
+            return derivedFrom(*arg.type, *param.inner) ? 1 : classConversion(param, arg);
         }
         if (sameType(param, *arg.type)) return 0;
         // A class parameter given an object of a class derived from it: a derived-to-base
         // conversion, of Conversion rank ([over.best.ics] p6).
         if (param.kind == Type::Kind::Struct && arg.type->kind == Type::Kind::Struct && derivedFrom(*arg.type, param))
             return 3;
+        if (param.kind == Type::Kind::Struct && arg.type->kind == Type::Kind::Struct) {
+            // A class parameter given an object of another class: a user-defined conversion (a
+            // converting constructor of the parameter's class that takes the argument, a template
+            // one whose parameter deduces from it, std::function's from a closure, or a conversion
+            // function of the argument's to the class), [over.best.ics] p4, [over.ics.user]; none,
+            // and the candidate is not viable (an initializer_list<H> parameter given a JobOptions,
+            // a shared_ptr<T> given an ActiveFlag).
+            if (convertsByCtor(*arg.type, param)) return 6;
+            if (const Type* ac = canonOf(arg.type.get()))
+                for (const Param& f : ac->params) {
+                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner ||
+                        explicitMembers().count(f.mangled))  // not an implicit conversion ([class.conv.fct] p2)
+                        continue;
+                    const Type* rt = f.type->inner.get();
+                    if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+                    if (rt->kind == Type::Kind::Struct && sameType(*rt, param)) return 6;
+                }
+            return -1;
+        }
+        if (arg.type->kind == Type::Kind::Struct && param.kind != Type::Kind::Struct && param.kind != Type::Kind::Pointer &&
+            param.kind != Type::Kind::Function && param.kind != Type::Kind::Array && param.kind != Type::Kind::Union &&
+            param.kind != Type::Kind::Void) {
+            // A number parameter given an object whose class converts to a number (operator bool,
+            // operator int): a user-defined conversion ([over.ics.user]), the worst rank.
+            if (const Type* ac = canonOf(arg.type.get()))
+                for (const Param& f : ac->params) {
+                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner ||
+                        explicitMembers().count(f.mangled))  // not an implicit conversion ([class.conv.fct] p2)
+                        continue;
+                    const Type* rt = f.type->inner.get();
+                    if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+                    if (rt->kind != Type::Kind::Struct && rt->kind != Type::Kind::Pointer) return 6;
+                }
+            return -1;
+        }
         if (!canAssign(param, arg)) return -1;
         // [over.ics.rank]: a promotion (float to double, a small integer or bool to int) beats a
         // conversion (float to int, int to long, ...).
@@ -2564,6 +2976,24 @@ private:
             if (k) qualifyNames(*k, ns);
     }
 
+    // Of two bindings that both fit, the one that adds less const is better ([over.ics.rank] p3.2.5
+    // and p3.2.6): f(std::string &) for a plain lvalue, f(const std::string &) for a temporary or a
+    // const object, g(int *) for an int * and g(const int *) for a const int *. Counted below one
+    // step of fitScore, so it only breaks ties; a binding the standard forbids (a temporary to a
+    // non-const reference, a const int * to int *) costs more but is not dropped, as const is not
+    // tracked everywhere (const written after the type name).
+    static int cvPenalty(const Type& param, const ET& arg) {
+        if (arg.bad || !arg.type || !param.inner) return 0;
+        if (param.kind == Type::Kind::Reference && !param.rref) {
+            if (!arg.lvalue || arg.xvalue) return param.inner->cnst ? 0 : 3;
+            if (param.inner->cnst == arg.type->cnst) return 0;
+            return param.inner->cnst ? 1 : 3;
+        }
+        if (param.kind == Type::Kind::Pointer && arg.type->kind == Type::Kind::Pointer && arg.type->inner &&
+            param.inner->cnst != arg.type->inner->cnst)
+            return param.inner->cnst ? 1 : 3;
+        return 0;
+    }
     const Param* pickOverload(const std::vector<const Param*>& cands, Expr& call, std::size_t firstArg) {
         std::size_t nargs = call.kids.size() - firstArg;
         std::vector<const Param*> same;
@@ -2599,7 +3029,7 @@ private:
                 if (st == funcTemplateSigs().end()) continue;
                 tsig = &st->second;
                 tb.resize(tsig->names.size());
-                total = 1;  // scores count twice: a template loses only a tie
+                total = 2;  // scores count four times: a template loses only a tie
             }
             std::vector<std::size_t> deduced;  // template parameters scored once deduced
             for (std::size_t i = 0; i < nargs && i < c->type->params.size(); ++i) {
@@ -2640,12 +3070,12 @@ private:
                         break;
                     }
                     if (pt->kind == Type::Kind::Struct || pt->kind == Type::Kind::Array) {
-                        total += isInitListType(pt) ? 0 : 2;
+                        total += isInitListType(pt) ? 0 : 4;
                     } else if (ak->kids.size() > 1) {
                         ok = false;
                         break;
                     } else {
-                        total += 2;
+                        total += 4;
                     }
                     continue;
                 }
@@ -2654,7 +3084,7 @@ private:
                     ok = false;
                     break;
                 }
-                total += 2 * sc;
+                total += 4 * sc + cvPenalty(*c->type->params[i].type, ets[i]);
             }
             for (std::size_t k = 0; tsig && ok && k < tb.size(); ++k)
                 if (!tb[k]) ok = false;  // a parameter no argument deduces: not viable
@@ -2671,7 +3101,7 @@ private:
                 for (std::size_t i : deduced) {
                     auto pt = substType(*c->type->params[i].type, *tsig, targs);
                     int sc = pt ? fitScore(*pt, ets[i]) : 0;
-                    if (sc > 0) total += 2 * sc;
+                    if (sc > 0) total += 4 * sc;
                 }
             }
             if (ok && total < bestScore) {
@@ -2857,7 +3287,7 @@ private:
         }
         const TemplateSig& sig = it->second;
         if (sig.fn->params.size() != e.kids.size() - firstArg) {
-            err(e.line, e.col, "wrong number of arguments");
+            err(e.line, e.col, "wrong number of arguments" + (std::getenv("OKDBG") ? " (member template " + key + ")" : std::string()));
             return {};
         }
         std::vector<std::unique_ptr<Type>> bound(sig.names.size());
@@ -2916,14 +3346,39 @@ private:
         return inst;
     }
 
+    // Whether class 'want' has a constructor of one parameter, not its copy or move constructor,
+    // whose parameter is class 'from' (or a base of it) or a constructor template: a probe's answer
+    // for convertingTemp (which makes the temporary).
+    bool hasConvertingCtor(const Type& want, const Type& from) {
+        const Type* T = canonOf(&want);
+        if (!T || from.kind != Type::Kind::Struct) return false;
+        for (const Param& p : T->params) {
+            if (p.name != "<ctor>" || !p.type || p.type->params.size() != 1 || !p.type->params[0].type ||
+                explicitMembers().count(p.mangled))
+                continue;
+            if (p.mangled.compare(0, 7, "\x01" "mtmpl:") == 0) return true;
+            const Type* pt = p.type->params[0].type.get();
+            if (pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
+            if (pt->kind != Type::Kind::Struct || pt->tag == T->tag) continue;
+            const Type* A = canonOf(pt);
+            const Type* F = canonOf(&from);
+            if (A && F && (A->tag == F->tag || derivedFrom(*F, *A))) return true;
+        }
+        return false;
+    }
     // An argument of another type for a class parameter: if the class has a constructor of one
     // parameter (not its copy constructor) that takes it, the argument becomes T(arg), a temporary.
-    bool convertingTemp(Expr& arg, const Type& from, const Type& want) {
+    // A converting constructor of class 'want' takes a 'from' ([class.conv.ctor]): not the copy
+    // constructor, not an explicit one.
+    bool convertsByCtor(const Type& from, const Type& want) {
         const Type* T = canonOf(&want);
         if (!T || T->kind != Type::Kind::Struct || T->tag.empty()) return false;
         bool ok = false;
         for (const Param& p : T->params) {
             if (p.name != "<ctor>" || !p.type || p.type->params.size() != 1 || !p.type->params[0].type) continue;
+            // (every use is a copy-initialization: an explicit constructor is not a converting one,
+            // [class.conv.ctor] p1, [over.match.copy] p1)
+            if (explicitMembers().count(p.mangled)) continue;
             const Type* pt = p.type->params[0].type.get();
             if (pt->kind == Type::Kind::Reference && pt->inner && pt->inner->kind == Type::Kind::Struct &&
                 pt->inner->tag == T->tag)
@@ -2954,7 +3409,11 @@ private:
                 if (want0 && have && (want0->tag == have->tag || derivedFrom(*have, *want0))) ok = true;
             }
         }
-        if (!ok) return false;
+        return ok;
+    }
+    bool convertingTemp(Expr& arg, const Type& from, const Type& want) {
+        if (!convertsByCtor(from, want)) return false;
+        const Type* T = canonOf(&want);
         std::string tmp = "__cv" + std::to_string(tempN_++);
         auto call = mkE(Expr::Kind::Call, arg);
         call->kids.push_back(mkName("\x01" "ctor:" + T->tag, arg));
@@ -3248,6 +3707,47 @@ private:
             err(e.line, e.col, "a structured binding needs a class or an array");
             return bad(e.line, e.col);
         }
+        auto isStd = [&](const char* name) {
+            const std::string a = std::string("std::") + name + "<", b = std::string(name) + "<";
+            return cs->tag.compare(0, a.size(), a) == 0 || cs->tag.compare(0, b.size(), b) == 0;
+        };
+        auto member = [&](std::unique_ptr<Expr> obj, const char* f) {
+            auto m = mkE(Expr::Kind::Member, e);
+            m->text = ".";
+            m->kids.push_back(std::move(obj));
+            m->kids.push_back(mkName(f, e));
+            return m;
+        };
+        if (isStd("tuple")) {
+            // std::tuple is tuple-like ([dcl.struct.bind] p4, [tuple.helper]): name i is get<i>(e),
+            // in our <tuple> the head of the i-th tail (e.__t.__t.__h for i = 2), an lvalue of
+            // element type that reads and writes the hidden variable's element.
+            std::unique_ptr<Expr> at = mkName(var, e);
+            for (int i = 0; i < index; ++i) at = member(std::move(at), "__t");
+            ++quiet_;
+            ET probeT = checkExpr(*member(cloneExpr(*at), "__h"));
+            --quiet_;
+            if (probeT.bad) {
+                err(e.line, e.col, "too many names in a structured binding");
+                return bad(e.line, e.col);
+            }
+            std::unique_ptr<Expr> h = member(std::move(at), "__h");
+            e.kind = h->kind;
+            e.text = h->text;
+            e.kids = std::move(h->kids);
+            return checkExpr(e);
+        }
+        if (isStd("array")) {
+            // std::array<T, N> is tuple-like too ([array.tuple]): name i is element i.
+            auto idx = mkE(Expr::Kind::Int, e);
+            idx->ival = static_cast<std::uint64_t>(index);
+            e.kind = Expr::Kind::Index;
+            e.text.clear();
+            e.kids.clear();
+            e.kids.push_back(member(mkName(var, e), "__e"));
+            e.kids.push_back(std::move(idx));
+            return checkExpr(e);
+        }
         int k = 0;
         for (const Param& f : cs->params) {
             if (!f.mangled.empty() || !f.type || f.type->kind == Type::Kind::Function || f.name.empty() ||
@@ -3417,6 +3917,18 @@ private:
 
     ET checkCall(Expr& e) {
         if (e.kids.empty() || !e.kids[0]) return bad(e.line, e.col);
+        for (std::size_t i = 1; i < e.kids.size(); ++i) {
+            // T{a, b, ..} of an aggregate that needs brace elision (std::array<float, 4>{x, 0, 0, 0},
+            // made by the parser as a list that knows its type) is a prvalue of type T
+            // ([expr.type.conv] p2), not a braced list: it is built here, so a function template
+            // deduces T from it ([temp.deduct.call] p1) and overloads see its class.
+            Expr* a = e.kids[i].get();
+            if (!a || a->kind != Expr::Kind::Brace || a->ival != 11 || !a->ty) continue;
+            auto want = cloneType(*a->ty);
+            a->ty.reset();
+            a->ival = 0;
+            braceToTemp(*a, *want);
+        }
         if (e.kids[0]->kind == Expr::Kind::Name && e.kids[0]->text == "\x01" "typeid") return checkTypeid(e);
         if (e.kids[0]->kind == Expr::Kind::Name && e.kids[0]->text == "\x01" "dyncast") return checkDyncast(e);
         if (e.kids[0]->kind == Expr::Kind::Name && e.kids[0]->text == "\x01" "zero:" && e.kids.size() == 2 &&
@@ -3480,24 +3992,42 @@ private:
             // function, with &f first. The type decides, so a callee already rewritten counts.
             const Type* ft = nullptr;
             std::unique_ptr<Type> probed;
+            bool probedLvalue = true;
             if (e.kids[0]->kind == Expr::Kind::Name) {
                 int at = scopeOf(e.kids[0]->text);
                 if (at >= 0) ft = scopes_[static_cast<std::size_t>(at)][e.kids[0]->text].type.get();
                 else if (!lamStack_.empty()) ft = nullptr;
-            } else if (e.kids[0]->kind == Expr::Kind::Unary || e.kids[0]->kind == Expr::Kind::Member) {
+            } else if (e.kids[0]->kind == Expr::Kind::Unary || e.kids[0]->kind == Expr::Kind::Member ||
+                       e.kids[0]->kind == Expr::Kind::Call || e.kids[0]->kind == Expr::Kind::Index) {
+                // (also mk(1)(2) with mk returning a lambda, and v[i](args): [expr.call] p1)
                 ++quiet_;
                 ET t = checkExpr(*e.kids[0]);
                 --quiet_;
                 if (!t.bad && t.type) probed = cloneType(*t.type);
+                probedLvalue = t.lvalue;
                 ft = probed.get();
             }
-            if (ft && ft->kind == Type::Kind::Reference && ft->inner) ft = ft->inner.get();
+            if (ft && ft->kind == Type::Kind::Reference && ft->inner) {
+                ft = ft->inner.get();
+                probedLvalue = true;
+            }
             if (ft && ft->kind == Type::Kind::Struct && closureFn_.count(ft->tag)) {
                 const std::string tag = ft->tag;
                 std::string fname = closureFn_[tag];
                 auto obj = std::move(e.kids[0]);
+                std::unique_ptr<Expr> self;
+                if (obj->kind == Expr::Kind::Call && !probedLvalue) {
+                    // A closure that is a call's result (mk(1)(2)): it goes into a hidden local,
+                    // destroyed at the end of the full expression ([class.temporary] p4), and is
+                    // called there.
+                    std::string tmp = newTemp(*ft, e, true);
+                    auto assign = withFlag(eAssignNode(mkName(tmp, e), std::move(obj), e), e);
+                    self = eCommaNode(std::move(assign), eUnary("&", mkName(tmp, e), e), e);
+                } else {
+                    self = eUnary("&", std::move(obj), e);
+                }
                 e.kids[0] = mkName(fname, e);
-                e.kids.insert(e.kids.begin() + 1, eUnary("&", std::move(obj), e));
+                e.kids.insert(e.kids.begin() + 1, std::move(self));
                 if (generic_.count(tag)) {
                     // a generic lambda: the instance for these arguments
                     std::string inst = genericInstance(tag, e);
@@ -3518,9 +4048,10 @@ private:
             }
         }
         if (c0.kind == Expr::Kind::Name && c0.text.compare(0, kTmpl.size(), kTmpl) == 0 && c0.kids.empty() &&
-            scopeOf(c0.text.substr(kTmpl.size())) > 0)
+            tmplQual.empty() && scopeOf(c0.text.substr(kTmpl.size())) > 0)
             c0.text = c0.text.substr(kTmpl.size());  // a local of that name (a lambda) hides the templates
-        if (c0.kind == Expr::Kind::Name && c0.text.compare(0, kTmpl.size(), kTmpl) == 0 && c0.kids.empty() && method_) {
+        if (c0.kind == Expr::Kind::Name && c0.text.compare(0, kTmpl.size(), kTmpl) == 0 && c0.kids.empty() && method_ &&
+            tmplQual.empty()) {  // (N::f names N's template, whatever members the class has)
             // Inside a member function a member of the class hides a namespace function template of
             // the same name ([basic.lookup.unqual], [class.member.lookup]): std::string::find
             // calling find(...) means this->find, not std::find.
@@ -3577,14 +4108,26 @@ private:
                     return checkCall(e);
                 }
                 if (!funcTemplateSigs().count(name)) err(e.line, e.col, "unknown function template '" + name + "'");
-                else err(e.line, e.col, "wrong number of arguments");
+                else err(e.line, e.col, "wrong number of arguments" + (std::getenv("OKDBG") ? " (function template " + name + ")" : std::string()));
                 return bad(e.line, e.col);
             }
             std::vector<ET> argTypes;
             std::vector<bool> braced;  // f({a, b}): the list's first element stands for it below
+            std::set<std::size_t> emptyList;  // f({}): those arguments
             for (std::size_t i = 1; i < e.kids.size(); ++i) {
                 const Expr& k = *e.kids[i];
                 const bool list = k.kind == Expr::Kind::Brace && !k.kids.empty() && k.kids[0];
+                if (k.kind == Expr::Kind::Brace && k.kids.empty()) {
+                    // f({}): an empty list deduces nothing, not even an initializer_list<T>
+                    // ([temp.deduct.call] p1); it initializes a non-deduced parameter (std::vector<Type>
+                    // given {}, Script/EngineApiInternal.hpp's method).
+                    ET none;
+                    none.type = prim(Type::Kind::Void);
+                    argTypes.push_back(std::move(none));
+                    braced.push_back(true);
+                    emptyList.insert(i - 1);
+                    continue;
+                }
                 ++quiet_;
                 ET a = list ? checkExpr(*k.kids[0]) : ET{};
                 --quiet_;
@@ -3615,9 +4158,18 @@ private:
                         const Type* pt = cand.fn->params[i].type.get();
                         if (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
                         std::string elem;
+                        if (pt && isInitListType(pt) && emptyList.count(i)) {
+                            ok = false;
+                            continue;
+                        }
                         if (pt && isInitListType(pt)) {
                             std::size_t lt = pt->tag.find('<');
                             elem = pt->tag.substr(lt + 1, pt->tag.size() - lt - 2);
+                        } else {
+                            // Any other parameter: a non-deduced context (std::vector<Type> given
+                            // {t}); its type comes from elsewhere or is written out, and the list
+                            // initializes it as for an ordinary parameter.
+                            continue;
                         }
                         // (an argument in an instance tag is written with its length first: 2\x02T)
                         std::size_t digits = 0;
@@ -3720,27 +4272,74 @@ private:
                 }
             }
             c0.text = inst;
+        } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "dtorref:") {
+            // The end of a reference local's block: if it was bound to a temporary (which then
+            // became the local itself, materializeRef), that object's destructor; else nothing.
+            const Type* rt = localTypeOfAddrArg(e);
+            return dtorOrNothing(e, c0, rt);
+        } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "dtorptr:") {
+            // The unwinding record of an "auto x = e;" or reference local ([except.ctor] p2): the
+            // address of the destructor of the object the local is (its deduced class, or the
+            // temporary a reference became, materializeRef), or 0: a reference bound to another
+            // object destroys nothing.
+            const Type* rt = localTypeOfAddrArg(e);
+            const Param* dt = nullptr;
+            if (rt && rt->kind == Type::Kind::Struct)
+                if (const Type* st = canonOf(rt))
+                    for (const Param& q : st->params)
+                        if (q.name == "<dtor>" && !q.mangled.empty()) dt = &q;
+            e.kids.clear();
+            e.text.clear();
+            if (!dt) {
+                e.kind = Expr::Kind::Int;
+                e.ival = 0;
+                return checkExpr(e);
+            }
+            auto fn = mkE(Expr::Kind::Name, e);
+            fn->text = dt->mangled;
+            e.kind = Expr::Kind::Cast;
+            e.ty = prim(Type::Kind::Long);
+            e.kids.push_back(std::move(fn));
+            return checkExpr(e);
+        } else if (c0.kind == Expr::Kind::Name && c0.text.compare(0, 8, "\x01" "slauto:") == 0 && e.kids.size() == 2 &&
+                   e.kids[1]) {
+            // static auto x = e; ([dcl.type.auto.deduct] p4, [stmt.dcl] p3): the hidden global
+            // takes e's type (decayed, without the reference) and is copy-initialized from e.
+            const std::string g = c0.text.substr(8);
+            auto it = slAuto_.find(g);
+            int at = scopeOf(g);
+            ET src = decay(checkExpr(*e.kids[1]));
+            if (src.bad || !src.type || it == slAuto_.end() || !it->second || at < 0) return bad(e.line, e.col);
+            std::unique_ptr<Type> t = cloneType(*src.type);
+            if (t->kind == Type::Kind::Reference && t->inner) t = cloneType(*t->inner);
+            t->cnst = false;
+            it->second->type = cloneType(*t);
+            scopes_[static_cast<std::size_t>(at)][g].type = cloneType(*t);
+            std::unique_ptr<Expr> init = std::move(e.kids[1]);
+            e.kids.clear();
+            if (t->kind == Type::Kind::Struct) {
+                e.kind = Expr::Kind::Call;
+                e.kids.push_back(mkName("\x01" "cinit:" + t->tag, e));
+                e.kids.push_back(eUnary("&", mkName(g, e), e));
+                e.kids.push_back(std::move(init));
+                return checkExpr(e);
+            }
+            e.kind = Expr::Kind::Assign;
+            e.text = "=";
+            e.ival = 3;  // an initialization
+            e.kids.push_back(mkName(g, e));
+            e.kids.push_back(std::move(init));
+            return checkExpr(e);
         } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "dtorauto:") {
             // The end of an "auto x = e;" local: its class's destructor, if it has one.
-            const Param* d = nullptr;
+            std::unique_ptr<Type> cls;
             if (e.kids.size() == 2 && e.kids[1]) {
                 ++quiet_;
                 ET a = decay(checkExpr(*e.kids[1]));
                 --quiet_;
-                if (!a.bad && a.type && isPtr(*a.type) && a.type->inner && a.type->inner->kind == Type::Kind::Struct)
-                    if (const Type* st = canonOf(a.type->inner.get()))
-                        for (const Param& q : st->params)
-                            if (q.name == "<dtor>" && !q.mangled.empty()) d = &q;
+                if (!a.bad && a.type && isPtr(*a.type) && a.type->inner) cls = cloneType(*a.type->inner);
             }
-            if (!d) {
-                e.kind = Expr::Kind::Int;
-                e.ival = 0;
-                e.kids.clear();
-                e.text.clear();
-                return checkExpr(e);
-            }
-            c0.text = d->mangled;
-            return checkCall(e);
+            return dtorOrNothing(e, c0, cls.get());
         } else if (c0.kind == Expr::Kind::Name && c0.text.compare(0, 8, "\x01" "dtorif:") == 0) {
             // The destructor of a local of a class used inside its own body: run it if the
             // finished class has one.
@@ -3821,6 +4420,29 @@ private:
                     return checkExpr(e);
                 }
             }
+            if (e.kids.size() == 3 && e.kids[1] && e.kids[2] && e.kids[2]->kind == Expr::Kind::Brace &&
+                e.kids[2]->ival == 5 && it != canonStructs().end() && it->second && isInitListType(it->second.get())) {
+                // std::initializer_list<E> x = {a, b}; ([dcl.init.list] p5-p6): the list is made
+                // from its hidden array and copied into x. The array lives as long as x: for a
+                // static or namespace-scope x it has static storage duration too (a hidden static
+                // local), so the list does not point into the first caller's stack frame
+                // (JavaScript/JsLibNumber.cpp's static initializer_lists).
+                bool persistent = false;
+                const Expr* tgt = e.kids[1].get();
+                if (tgt->kind == Expr::Kind::Unary && tgt->text == "&" && tgt->kids.size() == 1 && tgt->kids[0] &&
+                    tgt->kids[0]->kind == Expr::Kind::Name)
+                    persistent = scopeOf(tgt->kids[0]->text) == 0;
+                auto list = initList(*e.kids[2], *it->second, persistent);
+                if (!list) return bad(e.line, e.col);
+                auto target = eUnary("*", std::move(e.kids[1]), e);
+                e.kind = Expr::Kind::Assign;
+                e.text = "=";
+                e.ival = 3;  // an initialization
+                e.kids.clear();
+                e.kids.push_back(std::move(target));
+                e.kids.push_back(std::move(list));
+                return checkExpr(e);
+            }
             if (e.kids.size() == 3 && e.kids[2] && e.kids[2]->kind == Expr::Kind::Brace && e.kids[2]->ival == 5) {
                 // T{a, b, ...} for a class with an initializer-list constructor ([over.match.list]):
                 // the elements go into a hidden array and the constructor gets
@@ -3829,7 +4451,7 @@ private:
                     if (!c->type || c->type->params.size() != 1 || !c->type->params[0].type) continue;
                     const Type* pt = c->type->params[0].type.get();
                     if (pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
-                    if (!isInitListType(pt)) continue;
+                    if (!isInitListType(pt) || !initListTakes(*pt, *e.kids[2])) continue;
                     auto list = initList(*e.kids[2], *pt);
                     if (!list) return bad(e.line, e.col);
                     e.kids[2] = std::move(list);
@@ -4069,10 +4691,26 @@ private:
             // (okay::CraftingStation finds okay::InventoryInteractable).
             for (std::string sc = inNs_; it == canonStructs().end() && !sc.empty(); sc = outerScope(sc))
                 it = canonStructs().find(sc + "::" + prefix);
-            if (it != canonStructs().end() && it->second) {
+            // C::f() means this->C::f() only for the member function's own class or a base of it
+            // ([class.mfct.non.static] p2, [expr.prim.id.qual]); for any other class C, and when only
+            // a static member of C fits the arguments, it is C's static member function.
+            const Type* self = canonOf(method_);
+            const bool ownOrBase = it != canonStructs().end() && it->second && self &&
+                                   (self->tag == it->second->tag || derivedFrom(*self, *it->second));
+            if (ownOrBase) {
                 std::vector<const Param*> cands;
                 for (const Param& f : it->second->params)
                     if (f.name == fname && !f.mangled.empty() && !isSpecialName(f.name)) cands.push_back(&f);
+                const std::size_t nargs = e.kids.size() - 1;
+                const bool staticToo = scopes_.front().count(it->second->tag + "::" + fname) > 0;
+                if (staticToo) {
+                    bool fits = false;
+                    for (const Param* c : cands)
+                        if (c->type && (c->type->params.size() == nargs || fitsWithDefaults(*c->type, nargs) ||
+                                        (c->type->variadic && nargs >= c->type->params.size())))
+                            fits = true;
+                    if (!fits) cands.clear();
+                }
                 if (!cands.empty()) {
                     const Param* pick = pickOverload(cands, e, 1);
                     if (pick->type) addDefaults(e, *pick->type, 0, it->second->tag);
@@ -4115,7 +4753,7 @@ private:
                         if (target.empty()) return bad(e.line, e.col);
                         // An instance with a deduced return type asked for in this round: its type is
                         // known once the file is read again with it (as for function templates).
-                        if (f.type && isAuto(f.type->inner.get()) && !scopes_.front().count(target) &&
+                        if (f.type && isAutoRet(f.type->inner.get()) && !scopes_.front().count(target) &&
                             !overloads_.count(target))
                             return bad(e.line, e.col);
                     }
@@ -4223,7 +4861,10 @@ private:
                 return bad(e.line, e.col);
             }
         } else if (nargs != fn.params.size()) {
-            err(e.line, e.col, "wrong number of arguments");
+            err(e.line, e.col, "wrong number of arguments" +
+                                   (std::getenv("OKDBG") ? " (" + std::to_string(nargs) + " for " +
+                                                               std::to_string(fn.params.size()) + ": " + exprStr(*e.kids[0]) + ")"
+                                                         : std::string()));
             return bad(e.line, e.col);
         }
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
@@ -4401,7 +5042,7 @@ private:
                 }
             }
             if (fn.params[i].type && !canAssign(*fn.params[i].type, arg)) {
-                err(e.line, e.col, "cannot assign argument" + std::string(getenv("OKDBG") ? " " + typeStr(*fn.params[i].type) + " <- " + (arg.type ? typeStr(*arg.type) : "?") : ""));
+                err(e.line, e.col, "cannot assign argument" + std::string(getenv("OKDBG") ? " " + typeStr(*fn.params[i].type) + " <- " + (arg.type ? typeStr(*arg.type) : "?") + " " + exprStr(*e.kids[i + 1]) : ""));
                 return bad(e.line, e.col);
             }
             if (fn.params[i].type && toBaseSubobject(e.kids[i + 1], arg.type.get(), fn.params[i].type.get()) &&
@@ -4600,7 +5241,7 @@ private:
         // Quat::Euler(v), [over.load].)
         bool plain = it == sc.end() || !it->second.func || !it->second.type || (!d.methodTag.empty() && !d.staticMember) ||
                      d.name.compare(0, 2, "_Z") == 0 || cFile;
-        if (!overloads_.count(d.name) && (plain || sameType(*it->second.type, *d.type))) {
+        if (!overloads_.count(d.name) && (plain || sameSignature(*it->second.type, *d.type))) {
             add(d.name, cloneType(*d.type), true, d.line, d.col);  // C: a conflicting type stays an error
             return;
         }
@@ -4614,7 +5255,7 @@ private:
             set.push_back(std::move(first));
         }
         for (const Param& p : set)
-            if (p.type && sameType(*p.type, *d.type)) {
+            if (p.type && sameSignature(*p.type, *d.type)) {
                 d.name = p.mangled;  // another declaration (or the definition) of one overload
                 if (p.mangled != base) d.asmName = mangleFunc(base, *d.type);
                 add(d.name, cloneType(*d.type), true, d.line, d.col);
@@ -4630,8 +5271,63 @@ private:
         add(d.name, cloneType(*d.type), true, d.line, d.col);
     }
     // A call by name of an overloaded function: choose by the arguments.
+    // f(args) with a using-directive in effect: the functions f of the nominated namespaces join
+    // those of the innermost enclosing namespace that declares f, and overload resolution chooses
+    // among all of them ([namespace.udir] p2, [over.match.funcs]): inside ParseRichText, `using
+    // namespace richtext_detail;` makes richtext_detail::ParseColor(s, style) a candidate beside
+    // an okay::ParseColor(s) of the same file. True when it chose (e's callee is renamed).
+    bool usingOverload(Expr& e, std::string name) {
+        if (!tu_ || usingList().empty() || scopeOf(name) > 0) return false;
+        if (std::size_t cut = name.rfind("::"); cut != std::string::npos) {
+            // (the parser names a function of an enclosing namespace by its qualified name)
+            const std::string pre = name.substr(0, cut);
+            bool enclosing = false;
+            for (std::string sc = inNs_; !sc.empty(); sc = outerScope(sc))
+                if (sc == pre) enclosing = true;
+            if (!enclosing) return false;
+            name = name.substr(cut + 2);
+        }
+        std::vector<std::unique_ptr<Param>> singles;
+        std::vector<const Param*> cands;
+        std::set<std::string> seen;
+        auto addFrom = [&](const std::string& q) {
+            if (!seen.insert(q).second) return false;
+            auto ov = overloads_.find(q);
+            if (ov != overloads_.end()) {
+                for (const Param& p : ov->second) cands.push_back(&p);
+                return true;
+            }
+            auto f = scopes_.front().find(q);
+            if (f == scopes_.front().end() || !f->second.func || !f->second.type) return false;
+            auto one = std::make_unique<Param>();
+            one->name = q;
+            one->mangled = q;
+            one->type = cloneType(*f->second.type);
+            cands.push_back(one.get());
+            singles.push_back(std::move(one));
+            return true;
+        };
+        std::size_t sources = 0;
+        for (std::string sc = inNs_;;) {
+            if (addFrom(sc.empty() ? name : sc + "::" + name)) {
+                ++sources;
+                break;
+            }
+            if (sc.empty()) break;
+            sc = outerScope(sc);
+        }
+        for (const std::string& u : usingList())
+            if (addFrom(u + "::" + name)) ++sources;
+        if (sources < 2) return false;
+        const Param* pick = pickOverload(cands, e, 1);
+        if (!pick) return false;
+        e.kids[0]->text = pick->mangled;
+        return true;
+    }
     void resolveOverload(Expr& e) {
-        if (overloads_.empty() || e.kids.empty() || !e.kids[0] || e.kids[0]->kind != Expr::Kind::Name) return;
+        if (e.kids.empty() || !e.kids[0] || e.kids[0]->kind != Expr::Kind::Name) return;
+        if (usingOverload(e, e.kids[0]->text)) return;
+        if (overloads_.empty()) return;
         std::string name = e.kids[0]->text;
         auto it = overloads_.find(name);
         if (name.find("::") == std::string::npos && scopeOf(name) <= 0 && !inNs_.empty()) {
@@ -4658,8 +5354,9 @@ private:
         if (it == overloads_.end() && tu_ && name.find("::") == std::string::npos && scopeOf(name) < 0) {
             auto ud = tu_->usingDecl.find(name);
             if (ud != tu_->usingDecl.end()) it = overloads_.find(ud->second);
-            for (std::size_t k = 0; it == overloads_.end() && k < tu_->usingNs.size(); ++k)
-                it = overloads_.find(tu_->usingNs[k] + "::" + name);
+            const std::vector<std::string> ul = usingList();
+            for (std::size_t k = 0; it == overloads_.end() && k < ul.size(); ++k)
+                it = overloads_.find(ul[k] + "::" + name);
         }
         if (it == overloads_.end()) return;
         if (scopeOf(name) > 0) return;  // a local of that name hides the functions
@@ -4675,6 +5372,47 @@ private:
         return t && t->kind == Type::Kind::Struct &&
                (t->tag.compare(0, 22, "std::initializer_list<") == 0 || t->tag.compare(0, 17, "initializer_list<") == 0);
     }
+    // Whether each class element of a braced list can become an E ([over.ics.list] p5, [over.best.ics]):
+    // an element of another class X, not derived from E, with no conversion function of its own,
+    // that no constructor of E takes, makes no E. Then the list is not an initializer_list<E> and
+    // the elements are the arguments ([over.match.list] p1.2): std::vector<std::string>{first,
+    // last} of two istream_iterators is the vector of the range. (Conservative: anything not
+    // known to fail fits.)
+    // A constructor template that may take a single argument (a converting one, unless explicit).
+    bool oneArgCtorTemplate(const Type& C) {
+        for (const Param& q : C.params)
+            if (q.name == "<ctor>" && q.mangled.compare(0, 7, "\x01" "mtmpl:") == 0 && q.type &&
+                (q.type->params.size() == 1 || fitsWithDefaults(*q.type, 1)))
+                return true;
+        return false;
+    }
+    bool classElementsFit(const Type& EC, const Expr& list) {
+        if (oneArgCtorTemplate(EC)) return true;
+        for (const auto& k : list.kids) {
+            if (!k || k->kind == Expr::Kind::Brace) continue;
+            ++quiet_;
+            ET t = decay(checkExpr(*k));
+            --quiet_;
+            if (t.bad || !t.type || t.type->kind != Type::Kind::Struct || t.type->tag.empty()) continue;
+            const Type* X = canonOf(t.type.get());
+            if (!X || X->tag == EC.tag || derivedFrom(*X, EC)) continue;
+            bool convFn = false;
+            for (const Param& f : X->params)
+                if (f.name.compare(0, 9, "operator ") == 0) convFn = true;
+            if (convFn) continue;
+            bool takes = false;
+            for (const Param& q : EC.params) {
+                if (q.name != "<ctor>" || !q.type || q.type->params.empty() || !q.type->params[0].type) continue;
+                const Type* a0 = q.type->params[0].type.get();
+                if (a0->kind == Type::Kind::Reference && a0->inner) a0 = a0->inner.get();
+                if (a0->kind != Type::Kind::Struct) continue;
+                const Type* A = canonOf(a0);
+                if (!A || A->tag == X->tag || derivedFrom(*X, *A)) takes = true;
+            }
+            if (!takes) return false;
+        }
+        return true;
+    }
     // Whether a braced list can be an initializer_list<E> argument ([over.ics.list] p5): not when E
     // is a class without constructors (an aggregate) and an element is a number, which no E is made
     // from (v.insert(it, {t, x}) for a vector of {float, float} is the insert of one element).
@@ -4686,6 +5424,7 @@ private:
                 if (f.name == "b_" && f.type && f.type->kind == Type::Kind::Pointer && f.type->inner) E = f.type->inner.get();
         const Type* EC = E && E->kind == Type::Kind::Struct ? canonOf(E) : nullptr;
         if (!EC) return true;
+        if (!classElementsFit(*EC, list)) return false;
         // A constructor that takes one value that is not an E makes an E from a number; the
         // default constructor of an aggregate with default member initializers (Keyframe{float
         // time = 0; ..}) and the copy and move constructors do not.
@@ -4709,7 +5448,9 @@ private:
     // {a, b, ...} as a std::initializer_list<E> (our <initializer_list>: fields b_ and n_): a hidden
     // array E[n] set from the elements and a hidden list pointing at it. Both live to the end of the
     // full expression's statement block, like the temporaries of [dcl.init.list]/6.
-    std::unique_ptr<Expr> initList(Expr& br, const Type& il) {
+    // With persistent, the array is a hidden static local (the list initializes an object of static
+    // storage duration, [dcl.init.list] p6).
+    std::unique_ptr<Expr> initList(Expr& br, const Type& il, bool persistent = false) {
         auto it = canonStructs().find(il.tag);
         const Type* elem = nullptr;
         if (it != canonStructs().end() && it->second)
@@ -4727,6 +5468,7 @@ private:
         arrT->bound = mkE(Expr::Kind::Int, br);
         arrT->bound->ival = n == 0 ? 1 : n;
         std::string arr = newTemp(*arrT, br, false);
+        if (persistent) temps_.back().isStatic = true;
         std::string lst = newTemp(il, br, false);
         std::unique_ptr<Expr> seq;
         auto add = [&](std::unique_ptr<Expr> x) { seq = seq ? eCommaNode(std::move(seq), std::move(x), br) : std::move(x); };
@@ -4789,7 +5531,13 @@ private:
                      std::vector<std::pair<std::string, int>>& used) {
         const Type* referent = sym.type.get();
         if (referent->kind == Type::Kind::Reference && referent->inner) referent = referent->inner.get();
-        if (referent->kind == Type::Kind::Array && referent->inner) how = 2;
+        // An array ([expr.prim.lambda.capture] p10, p15): by reference the closure holds a pointer to
+        // the whole array, T (*)[N] (so sizeof and range-for see the array); by copy it holds a copy
+        // of it, element by element (arrayCopyLen). Else (no known length, or nested arrays) a
+        // pointer to its first element, as before (how 2).
+        if (referent->kind == Type::Kind::Array && referent->inner && (how != 1 || !arrayCopyLen(*referent)) &&
+            (how != 0 || !arrayCopyLen(*referent)))
+            how = 2;
         auto cit = canonStructs().find(tag);
         bool have = false;
         for (const auto& u : used)
@@ -4803,6 +5551,15 @@ private:
             used.emplace_back(name, how);
         }
         return how;
+    }
+    // The length of a one-dimensional array of scalars or pointers with a constant bound (at most
+    // 256 elements), else 0.
+    static std::size_t arrayCopyLen(const Type& a) {
+        if (a.kind != Type::Kind::Array || !a.inner || a.inner->kind == Type::Kind::Array ||
+            a.inner->kind == Type::Kind::Struct || a.inner->kind == Type::Kind::Union || !a.bound ||
+            a.bound->kind != Expr::Kind::Int || a.bound->ival == 0 || a.bound->ival > 256)
+            return 0;
+        return static_cast<std::size_t>(a.bound->ival);
     }
     // How a lambda takes a variable: 1 by reference, 0 by copy, -1 not at all.
     static int captureHow(const LambdaInfo& li, const std::string& name) {
@@ -5094,8 +5851,10 @@ private:
 
     // A name used inside a lambda that is a local of the enclosing function: a capture. By
     // reference it becomes *__self->name (the closure holds a pointer), by copy __self->name.
+    int unevaluated_ = 0;  // inside decltype(..)
+    int quietBase_ = 0;    // quiet_ when the lambda body being checked was met (checkLambda)
     bool captureName(Expr& e) {
-        if (lamStack_.empty() || e.text.empty() || e.text.find("::") != std::string::npos) return false;
+        if (lamStack_.empty() || e.text.empty() || e.text.find("::") != std::string::npos || unevaluated_ > 0) return false;
         LamCtx& lc = lamStack_.back();
         int at = scopeOf(e.text);
         // A local of the function around the outermost lambda, of an enclosing lambda, or of the
@@ -5106,6 +5865,25 @@ private:
         const Sym& sym = scopes_[static_cast<std::size_t>(at)].at(e.text);
         if (sym.func || !sym.type) return false;
         int how = captureHow(*lc.li, e.text);
+        if (how < 0 && sym.constInit && sym.type->cnst && scalar(*sym.type)) {
+            // A const scalar local with a constant initializer is not odr-used where its value is
+            // read ([basic.def.odr] p4, [expr.prim.lambda.capture] p7): the value, no capture.
+            auto v = cloneExpr(*sym.constInit);
+            auto plain = cloneType(*sym.type);
+            plain->cnst = false;
+            e.kind = Expr::Kind::Cast;
+            e.text.clear();
+            e.ty = std::move(plain);
+            e.kids.clear();
+            e.kids.push_back(std::move(v));
+            return true;
+        }
+        if (how < 0 && sym.type->cnst && scalar(*sym.type) && lc.li->mode == 0) {
+            // ... and one whose value is known only when the program runs (constexpr float inf =
+            // numeric_limits<float>::infinity(), which okay-cc does not fold): taken by copy, the
+            // same value (Components/Volume.cpp).
+            how = 0;
+        }
         if (how < 0) {
             err(e.line, e.col, "'" + e.text + "' is not captured by the lambda");
             return false;
@@ -5290,7 +6068,7 @@ private:
         auto it = canonStructs().find(tag);
         if (it == canonStructs().end() || !it->second || !fn.type || !fn.type->inner || fn.type->params.empty()) return;
         auto ret = cloneType(*fn.type->inner);
-        if (isAuto(ret.get())) return;
+        if (isAutoRet(ret.get())) return;
         for (const Param& q : fn.type->params) {  // a generic lambda (auto parameters): none
             const Type* t = q.type.get();
             while (t && (t->kind == Type::Kind::Reference || t->kind == Type::Kind::Pointer) && t->inner) t = t->inner.get();
@@ -5396,6 +6174,41 @@ private:
         }
         return found;
     }
+    // The init-captures of a lambda ([expr.prim.lambda.capture] p6): each hidden variable is declared
+    // where the lambda is, as auto x = e; would be (a class object is copy-constructed from e and
+    // destroyed after the full expression; the closure holds its own copy), and the lambda takes it
+    // by copy. The assignments, in order, or null when there are none (li.inits is then emptied, so
+    // checking the lambda expression again only makes the closure).
+    std::unique_ptr<Expr> initCaptures(LambdaInfo& li, const Expr& at) {
+        std::unique_ptr<Expr> seq;
+        for (auto& ic : li.inits) {
+            if (!ic.second) return nullptr;
+            ET t = decay(checkExpr(*ic.second));
+            if (t.bad || !t.type || t.type->kind == Type::Kind::Void) {
+                if (!t.bad) err(at.line, at.col, "an init-capture needs a value");
+                li.inits.clear();
+                return nullptr;
+            }
+            auto vt = cloneType(*t.type);
+            vt->cnst = false;  // auto drops a top-level const ([dcl.type.auto.deduct])
+            std::unique_ptr<Expr> one;
+            if (vt->kind == Type::Kind::Struct && (needsDtor(*vt) || hasUserCopy(*vt))) {
+                newTemp(*vt, at, true, ic.first);
+                auto ctor = mkE(Expr::Kind::Call, at);
+                ctor->kids.push_back(mkName("\x01" "cinit:" + vt->tag, at));
+                ctor->kids.push_back(eUnary("&", mkName(ic.first, at), at));
+                ctor->kids.push_back(std::move(ic.second));
+                one = withFlag(std::move(ctor), at);
+            } else {
+                newTemp(*vt, at, false, ic.first);  // (a hidden local, declared with the statement's temporaries)
+                if (vt->kind != Type::Kind::Struct) convertTo(*ic.second, vt.get());
+                one = eAssignNode(mkName(ic.first, at), std::move(ic.second), at);
+            }
+            seq = seq ? eCommaNode(std::move(seq), std::move(one), at) : std::move(one);
+        }
+        li.inits.clear();
+        return seq;
+    }
     // The lambda expression: check its body now, inside the enclosing function, then make the
     // closure object: a hidden local whose fields are set from the captured variables.
     ET checkLambda(Expr& e) {
@@ -5405,6 +6218,10 @@ private:
             return bad(e.line, e.col);
         }
         LambdaInfo& li = tu_->lambdas[idx];
+        // [x = e]: the hidden variables get their values first, then the closure is made from them
+        const bool hasInits = !li.inits.empty();
+        std::unique_ptr<Expr> initCaps = initCaptures(li, e);
+        if (hasInits && !initCaps) return bad(e.line, e.col);
         auto cls = prim(Type::Kind::Struct);
         cls->tag = li.tag;
         {
@@ -5420,7 +6237,7 @@ private:
             std::vector<std::pair<std::string, int>> used;
             genericCaptures(li, idx, used);
             closureFn_[li.tag] = d.name;
-            return closureObject(e, li.tag, used);
+            return closureObject(e, li.tag, used, std::move(initCaps));
         }
         std::vector<TempInfo> savedTemps = std::move(temps_);
         temps_.clear();
@@ -5441,7 +6258,14 @@ private:
         }
         loops_ = 0;
         switches_ = 0;
+        // The body is checked once (its function is taken below), also when the lambda expression
+        // is first met in a probe: the rewrites that a probe skips are made in it all the same
+        // (quietBase_; a class result c ? T() : x kept no temporary and was not lowered). Its
+        // messages stay quiet in a probe, as before.
+        const int savedQuietBase = quietBase_;
+        quietBase_ = quiet_;
         if (d.body) checkStmts(*d.body);
+        quietBase_ = savedQuietBase;
         closeLambdaFn(d);
         std::vector<std::pair<std::string, int>> used = std::move(lamStack_.back().used);
         lamStack_.pop_back();
@@ -5455,18 +6279,28 @@ private:
         closureFn_[li.tag] = d.name;
         if (li.mode == 0 && li.caps.empty() && used.empty()) closureToPointer(li.tag, d, e);
         lambdaDecls_.push_back(std::move(li.fn));
-        return closureObject(e, li.tag, used);
+        return closureObject(e, li.tag, used, std::move(initCaps));
     }
     // The closure object of a lambda expression e: a hidden local (or a class temporary, when it
     // owns a class object) whose fields are set from the captured variables.
-    ET closureObject(Expr& e, const std::string& tag, const std::vector<std::pair<std::string, int>>& used) {
+    // The length of closure member 'field' when it is an array (a copy capture of one), else 0.
+    std::size_t fieldIsArray(const std::string& tag, const std::string& field) {
+        auto it = canonStructs().find(tag);
+        if (it == canonStructs().end() || !it->second) return 0;
+        for (const Param& f : it->second->params)
+            if (f.name == field && f.type) return arrayCopyLen(*f.type);
+        return 0;
+    }
+    // 'pre': the init-captures' assignments (initCaptures), run before the fields are set.
+    ET closureObject(Expr& e, const std::string& tag, const std::vector<std::pair<std::string, int>>& used,
+                     std::unique_ptr<Expr> pre = nullptr) {
         const bool owning = closureSpecials(tag, e);
         auto full = cloneType(*canonStructs()[tag]);
         // A closure that owns a class object (a copy capture of a class with a destructor or a copy
         // constructor) is a class temporary like T(args): destroyed after the full expression
         // unless it initializes an object ([class.temporary] p4), which then takes it over.
         std::string tmp = owning ? "__ct" + std::to_string(tempN_++) : newTemp(*full, e, false);
-        std::unique_ptr<Expr> seq;
+        std::unique_ptr<Expr> seq = std::move(pre);
         for (const auto& u : used) {
             auto field = mkE(Expr::Kind::Member, e);
             field->text = ".";
@@ -5480,6 +6314,25 @@ private:
                 as->kids.push_back(mkName("\x01" "cinit:" + ftag, e));
                 as->kids.push_back(eUnary("&", std::move(field), e));
                 as->kids.push_back(mkName(u.first, e));
+            } else if (u.second == 0 && fieldIsArray(tag, u.first)) {
+                // an array captured by copy: each element
+                std::size_t n = fieldIsArray(tag, u.first);
+                for (std::size_t i = 0; i < n; ++i) {
+                    auto at = [&](std::unique_ptr<Expr> base) {
+                        auto x = mkE(Expr::Kind::Index, e);
+                        x->kids.push_back(std::move(base));
+                        auto k = mkE(Expr::Kind::Int, e);
+                        k->ival = i;
+                        x->kids.push_back(std::move(k));
+                        return x;
+                    };
+                    auto f2 = mkE(Expr::Kind::Member, e);
+                    f2->text = ".";
+                    f2->kids.push_back(mkName(tmp, e));
+                    f2->kids.push_back(mkName(u.first, e));
+                    auto one = eAssignNode(at(std::move(f2)), at(mkName(u.first, e)), e);
+                    as = as ? eCommaNode(std::move(as), std::move(one), e) : std::move(one);
+                }
             } else {
                 auto val = u.second == 1 ? eUnary("&", mkName(u.first, e), e) : mkName(u.first, e);
                 as = eAssignNode(std::move(field), std::move(val), e);
@@ -5510,6 +6363,10 @@ private:
         return checkExprBody(e);
     }  // hidden range-for pointers to an array: its length
     static bool isAuto(const Type* t) { return t && t->kind == Type::Kind::Struct && t->tag == "\x03" "auto"; }
+    // A deduced return type: auto, or auto &, const auto & and auto && ([dcl.spec.auto.general] p3).
+    static bool isAutoRet(const Type* t) {
+        return isAuto(t) || (t && t->kind == Type::Kind::Reference && isAuto(t->inner.get()));
+    }
 
     // decltype(e) in a type ([dcl.type.decltype] p1): a name or member access gives its declared
     // type; another lvalue gives a reference to its type, any other expression its type. The
@@ -5562,7 +6419,12 @@ private:
                 return true;
             }
             bool named = t->bound->kind == Expr::Kind::Name || t->bound->kind == Expr::Kind::Member;
+            // An unevaluated operand: a local of the function around a lambda is named, not
+            // captured ([expr.prim.lambda.capture] p7, [basic.def.odr] p4): decltype(perChunk) in a
+            // lambda that captures nothing (Core/Jobs.hpp).
+            ++unevaluated_;
             ET a = checkExpr(*t->bound);
+            --unevaluated_;
             if (a.bad || !a.type) return false;
             bool cnst = t->cnst;
             if (!named && a.lvalue && a.type->kind != Type::Kind::Reference) {
@@ -5608,6 +6470,13 @@ private:
             return true;
         }
         bool hidden = d.name.compare(0, 4, "__rg") == 0;
+        if (hidden && src.type->kind == Type::Kind::Reference && src.type->inner &&
+            src.type->inner->kind == Type::Kind::Array && src.type->inner->inner) {
+            // an array captured by reference in a lambda ([&] { for (auto &v : box) .. })
+            auto inner = cloneType(*src.type->inner);
+            src.type = std::move(inner);
+            src.lvalue = true;
+        }
         if (hidden && src.type->kind == Type::Kind::Array && src.type->inner) {
             // The range is an array: hold a pointer to its first element and remember the length.
             rangeBound_[d.name] = src.type->bound && src.type->bound->kind == Expr::Kind::Int ? src.type->bound->ival : 0;
@@ -5706,25 +6575,23 @@ private:
             err(d.line, d.col, "decltype of an expression that has no type");
             d.type = prim(Type::Kind::Int);
         }
+        if (scopes_.size() == 1 && !d.init && d.name.compare(0, 4, "__sl") == 0 &&
+            (isAuto(d.type.get()) || (d.type->kind == Type::Kind::Pointer && isAuto(d.type->inner.get())))) {
+            // The global of "static auto x = e;" in a function: its type comes from e when the
+            // function's "slauto:" placeholder is checked (the parser's addLocal).
+            slAuto_[d.name] = &d;
+            d.type = prim(Type::Kind::Int);
+            add(d.name, cloneType(*d.type), false, d.line, d.col);
+            return;
+        }
         if (deduceAuto(d)) return;
         if (d.type->kind == Type::Kind::Reference) {
             if (!d.init || !d.type->inner) {
                 err(d.line, d.col, "a reference must be initialized");
             } else {
-                if (d.init->kind == Expr::Kind::Cond && d.init->kids.size() == 3 && d.init->kids[1] &&
-                    d.init->kids[2] && d.type->inner->kind != Type::Kind::Struct) {
-                    // T &r = c ? x : v[i]; with two lvalues of one type: the conditional is an lvalue
-                    // ([expr.cond] p4), *(c ? &x : &v[i]) (a class's is made so in checkExpr).
-                    ++quiet_;
-                    ET a = checkExpr(*d.init->kids[1]);
-                    ET b = checkExpr(*d.init->kids[2]);
-                    --quiet_;
-                    if (!a.bad && !b.bad && a.lvalue && b.lvalue && a.type && b.type && sameType(*a.type, *b.type) &&
-                        a.type->kind != Type::Kind::Array && a.type->kind != Type::Kind::Function) {
-                        Expr& at = *d.init;
-                        d.init = eUnary("*", condAddress(std::move(d.init)), at);
-                    }
-                }
+                // T &r = c ? x : v[i]; (a class's conditional is made an lvalue in checkExpr).
+                if (d.type->inner->kind != Type::Kind::Struct) lvalueCond(d.init);
+                if (materializeRef(d)) return;
                 ET src = checkExpr(*d.init);
                 if (!src.bad && !src.lvalue) err(d.line, d.col, "a reference must bind to an lvalue");
                 if (!src.bad && src.type && !sameType(*d.type->inner, *src.type) && !derivedFrom(*src.type, *d.type->inner))
@@ -5760,9 +6627,19 @@ private:
                 for (auto& k : d.init->kids)
                     if (k && k->kind != Expr::Kind::Brace) convertTo(*k, d.type->inner.get());
             checkBraceKids(*d.init);
+            // const Row kRows[] = {{kVendor, 0x028E, Fam::A}}: a name of a namespace-scope constant
+            // in a braced list at namespace scope is its value, as for a scalar initializer, so the
+            // whole list stays a constant initializer ([basic.start.static] p2, [expr.const]).
+            if (scopes_.size() == 1 && foldConstNames(*d.init)) checkBraceKids(*d.init);
             if (d.type->kind == Type::Kind::Array && d.type->inner && d.type->inner->kind == Type::Kind::Pointer)
                 for (auto& k : d.init->kids)
                     if (k) constantClosurePointer(*k);
+            if (scopes_.size() == 1 && d.type->kind == Type::Kind::Array && d.type->inner && scalar(*d.type->inner)) {
+                bool all = true;
+                for (const auto& k : d.init->kids)
+                    if (k && !isConst(*k)) all = false;
+                if (!all) dynamicInit(d);
+            }
         } else if (d.init && d.init->kind == Expr::Kind::String && d.type->kind == Type::Kind::Array) {
             checkExpr(*d.init);
         } else if (d.init) {
@@ -5778,13 +6655,89 @@ private:
             if (!src.bad && canAssign(*d.type, src) && toBaseSubobject(d.init, src.type.get(), d.type.get()))
                 src = decay(checkExpr(*d.init));
             if (!src.bad && !canAssign(*d.type, src)) err(d.line, d.col, "cannot assign this value");
-            else if (!src.bad && scopes_.size() == 1 && !isConst(*d.init))
+            else if (!src.bad && scopes_.size() == 1 && !isConst(*d.init) && !dynamicInit(d))
                 err(d.line, d.col, "initializer is not a constant");
-            if (!src.bad && scopes_.size() == 1 && isConst(*d.init) && isScalarConst(*d.type) &&
+            if (!src.bad && d.init && scopes_.size() == 1 && isConst(*d.init) && isScalarConst(*d.type) &&
                 (d.type->cnst || d.name.find("::") != std::string::npos))
                 constInits_[d.name] = cloneExpr(*d.init);
         }
         add(d.name, cloneType(*d.type), false, d.line, d.col);
+        if (scopes_.size() > 1 && d.init && d.type->cnst && scalar(*d.type) && d.init->kind != Expr::Kind::Brace &&
+            isConst(*d.init))
+            scopes_.back()[d.name].constInit = d.init.get();
+    }
+
+    // Dynamic initialization ([basic.start.dynamic], [basic.start.static] p2): a variable of
+    // static storage duration whose initializer is not a constant expression here (a call of a
+    // constexpr function, constexpr uint32_t kGlyf = TagOf("glyf"); a global read at run time) is
+    // zero first and gets its value before main, in the order of the definitions, ahead of the
+    // unit's objects with constructors (__okay_init_0<unit>, run before __okay_init_<unit>). A
+    // scalar, or an array of scalars from a flat braced list (a[i] = e for each element). The
+    // statements are checked in the init function (finishDynamicInits).
+    bool dynamicInit(Decl& d) {
+        if (!d.init || !d.type || d.isExtern || d.function) return false;
+        // C has no dynamic initialization (ISO C 6.7.9 p4: a constant expression); a declaration
+        // with no file is read as C, as the messages are.
+        if (d.file.empty() || (d.file.size() >= 2 && d.file.compare(d.file.size() - 2, 2, ".c") == 0)) return false;
+        Expr& at = *d.init;
+        if (d.type->kind == Type::Kind::Array) {
+            if (d.init->kind != Expr::Kind::Brace || !d.type->inner || !scalar(*d.type->inner)) return false;
+            for (const auto& k : d.init->kids)
+                if (!k || k->kind == Expr::Kind::Brace) return false;
+            std::uint64_t i = 0;
+            for (auto& k : d.init->kids) {
+                auto idx = mkE(Expr::Kind::Index, at);
+                idx->kids.push_back(mkName(d.name, at));
+                auto n = mkE(Expr::Kind::Int, at);
+                n->ival = i++;
+                idx->kids.push_back(std::move(n));
+                dynInits_.push_back(eAssignNode(std::move(idx), std::move(k), at));
+            }
+        } else if (scalar(*d.type)) {
+            dynInits_.push_back(eAssignNode(mkName(d.name, at), std::move(d.init), at));
+        } else {
+            return false;
+        }
+        d.init.reset();
+        return true;
+    }
+    std::vector<std::unique_ptr<Expr>> dynInits_;
+    void finishDynamicInits(Tu& tu) {
+        if (dynInits_.empty()) return;
+        Expr at;
+        at.line = dynInits_.front()->line;
+        at.col = dynInits_.front()->col;
+        at.file = dynInits_.front()->file;
+        auto fd = std::make_unique<Decl>();
+        fd->name = "__okay_init_0" + tu.unitSfx;
+        fd->function = true;
+        fd->line = at.line;
+        fd->col = at.col;
+        fd->file = at.file;
+        fd->type = prim(Type::Kind::Function);
+        fd->type->inner = prim(Type::Kind::Void);
+        fd->body = std::make_unique<Stmt>();
+        fd->body->kind = Stmt::Kind::Block;
+        fd->body->line = at.line;
+        fd->body->col = at.col;
+        fd->body->file = at.file;
+        for (auto& x : dynInits_) {
+            auto st = std::make_unique<Stmt>();
+            st->kind = Stmt::Kind::Expr;
+            st->line = x->line;
+            st->col = x->col;
+            st->file = x->file;
+            st->expr = std::move(x);
+            fd->body->stmts.push_back(std::move(st));
+        }
+        dynInits_.clear();
+        addFunction(*fd);
+        checkFunctionNow(*fd);
+        // before the unit's own __okay_init_ (in the object's symbol order and by name)
+        std::size_t at0 = tu.decls.size();
+        for (std::size_t k = 0; k < tu.decls.size(); ++k)
+            if (tu.decls[k] && tu.decls[k]->name == "__okay_init_" + tu.unitSfx) at0 = k;
+        tu.decls.insert(tu.decls.begin() + static_cast<std::ptrdiff_t>(at0), std::move(fd));
     }
 
     void checkFunction(Decl& d) {
@@ -5868,12 +6821,16 @@ private:
         temps_.clear();
         std::vector<LamCtx> savedLam = std::move(lamStack_);
         lamStack_.clear();
-        const int savedLoops = loops_, savedSwitches = switches_, savedQuiet = quiet_;
-        loops_ = switches_ = quiet_ = 0;
+        std::vector<std::string> savedUsing = std::move(blockUsing_);
+        blockUsing_.clear();
+        const int savedLoops = loops_, savedSwitches = switches_, savedQuiet = quiet_, savedBase = quietBase_;
+        loops_ = switches_ = quiet_ = quietBase_ = 0;
         body();
+        blockUsing_ = std::move(savedUsing);
         loops_ = savedLoops;
         switches_ = savedSwitches;
         quiet_ = savedQuiet;
+        quietBase_ = savedBase;
         lamStack_ = std::move(savedLam);
         temps_ = std::move(savedTemps);
         for (auto& sc : outer) scopes_.push_back(std::move(sc));
@@ -5955,7 +6912,7 @@ private:
     }
 
     void checkCond(Expr& e) {
-        convertIfNeeded(e);
+        convertIfNeeded(e, nullptr, Conv::ToBool);
         ET c = decay(checkExpr(e));
         if (!c.bad && c.type && !scalar(*c.type)) err(e.line, e.col, "condition is not a scalar");
     }
@@ -5983,6 +6940,7 @@ private:
                 d->col = t.pos.col;
                 d->file = t.pos.file;
                 d->type = std::move(t.type);
+                d->isStatic = t.isStatic;
                 auto ds = std::make_unique<Stmt>();
                 ds->kind = Stmt::Kind::Decl;
                 ds->line = d->line;
@@ -6127,11 +7085,33 @@ private:
         for (auto& dt : dtors) out.push_back(std::move(dt));
     }
 
-    // The statements of a block, in the scope the caller opened.
+    // The namespaces of the using-directives in force ([namespace.udir] p2), nearest first: those
+    // of the enclosing blocks, innermost first (the parser's "usingns:" statements, blockUsing_,
+    // ended with their block; their names count as declared in a nearer namespace), then those at
+    // namespace scope (the parser's list).
+    // (A copy: a lookup made while one list is walked may ask again.)
+    std::vector<std::string> blockUsing_;
+    std::vector<std::string> usingList() const {
+        if (!tu_) return {};
+        std::vector<std::string> all(blockUsing_.rbegin(), blockUsing_.rend());
+        for (const std::string& u : tu_->usingNs)
+            if (std::find(all.begin(), all.end(), u) == all.end()) all.push_back(u);
+        return all;
+    }
+    // The statements of a block, in the scope the caller opened. Its using-directives end with it.
     void checkStmts(Stmt& block) {
         std::vector<std::unique_ptr<Stmt>> out;
+        const std::size_t usingMark = blockUsing_.size();
         for (auto& st : block.stmts) {
             if (!st) continue;
+            if (st->kind == Stmt::Kind::Expr && st->expr && st->expr->kind == Expr::Kind::Name &&
+                st->expr->text.compare(0, 9, "\x01" "usingns:") == 0) {
+                blockUsing_.push_back(st->expr->text.substr(9));
+                st->kind = Stmt::Kind::Empty;
+                st->expr.reset();
+                out.push_back(std::move(st));
+                continue;
+            }
             std::vector<TempInfo> outer = std::move(temps_);
             temps_.clear();
             checkStmt(*st);
@@ -6144,10 +7124,13 @@ private:
             flushTemps(out, std::move(st), mine);
         }
         block.stmts = std::move(out);
+        blockUsing_.resize(usingMark);
     }
 
     std::set<std::string> voidRv_;  // hidden return values (__rvN) of a void call: dropped
+    int stmtLine_ = 0;  // the line of the statement being checked (for OKDBG messages)
     void checkStmt(Stmt& s) {
+        stmtLine_ = s.line;
         // Kept results (memo_) are only for the statement being checked.
         if (s.kind != Stmt::Kind::Block) {
             memo_.clear();
@@ -6171,6 +7154,26 @@ private:
                 break;
             }
             if (s.expr && s.expr->kind == Expr::Kind::Name && voidRv_.count(s.expr->text)) s.expr.reset();
+            if (ret_->kind == Type::Kind::Reference && isAuto(ret_->inner.get()) && curFn_ && curFn_->type && s.expr) {
+                // auto &f(), const auto &, auto && ([dcl.type.auto.deduct] p4: deduced as for a
+                // reference variable): T& of the returned lvalue's type, const when either is; an
+                // rvalue for auto && gives T&&. Then checked as a written reference return type.
+                ++quiet_;
+                ET raw = checkExpr(*s.expr);
+                --quiet_;
+                if (!raw.bad && raw.type) {
+                    const Type* vt = raw.type.get();
+                    if (vt->kind == Type::Kind::Reference && vt->inner) vt = vt->inner.get();
+                    auto r = prim(Type::Kind::Reference);
+                    r->rref = ret_->rref && (!raw.lvalue || raw.xvalue);
+                    r->inner = cloneType(*vt);
+                    r->inner->cnst = vt->cnst || ret_->inner->cnst;
+                    curFn_->type->inner = std::move(r);
+                    ret_ = curFn_->type->inner.get();
+                    if (scopes_.front().count(curFn_->name))
+                        scopes_.front()[curFn_->name].type = cloneType(*curFn_->type);
+                }
+            }
             if (isAuto(ret_) && curFn_ && curFn_->type) {
                 // A deduced return type ([dcl.spec.auto]): the type of the first return.
                 ET v;
@@ -6220,6 +7223,7 @@ private:
             } else if (!s.expr) {
                 err(s.line, s.col, "return type does not match");
             } else if (ret_->kind == Type::Kind::Reference && ret_->inner) {
+                if (ret_->inner->kind != Type::Kind::Struct) lvalueCond(s.expr);
                 ET v = checkExpr(*s.expr);
                 if (!v.bad && (!v.lvalue || !v.type ||
                                (!sameType(*ret_->inner, *v.type) && !derivedFrom(*v.type, *ret_->inner))))
@@ -6344,8 +7348,34 @@ private:
             temps_.clear();
             if (s.expr) checkCond(*s.expr);
             std::vector<TempInfo> condTemps = std::move(temps_);
+            if (s.expr2) {
+                // The step's temporaries (++i, d = d.parent_path() with a class result) live for one
+                // step ([class.temporary] p4): the step becomes a block of its own, kept in elseS
+                // (unused by a for), { decls; step; dtors }. They were declared before the loop in a
+                // scope the loop had already left (undeclared '__cfN', Core/BuildPipeline.cpp).
+                temps_.clear();
+                checkExpr(*s.expr2);
+                std::vector<TempInfo> stepTemps = std::move(temps_);
+                temps_.clear();
+                if (!stepTemps.empty()) {
+                    auto blk = std::make_unique<Stmt>();
+                    blk->kind = Stmt::Kind::Block;
+                    blk->line = s.line;
+                    blk->col = s.col;
+                    blk->file = s.file;
+                    declareTemps(blk->stmts, stepTemps);
+                    auto es = std::make_unique<Stmt>();
+                    es->kind = Stmt::Kind::Expr;
+                    es->line = s.line;
+                    es->col = s.col;
+                    es->file = s.file;
+                    es->expr = std::move(s.expr2);
+                    blk->stmts.push_back(std::move(es));
+                    for (auto& dt : dtorStmts(stepTemps, s.line, s.col, s.file)) blk->stmts.push_back(std::move(dt));
+                    s.elseS = std::move(blk);
+                }
+            }
             temps_ = std::move(outer);
-            if (s.expr2) checkExpr(*s.expr2);
             ++loops_;
             if (s.body) checkStmt(*s.body);
             --loops_;

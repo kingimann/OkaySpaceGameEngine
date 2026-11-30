@@ -5,7 +5,7 @@ Facts were checked against origin/main as of 2026-11-09: #571 (core wave 4), #57
 The pattern across these areas: the engine-side data layers now exist and are tested; almost none of them is called by the editor, the renderers or the player yet. Each Status line says which. "In flight" now only means a branch or PR that is not on main (Grok's animation work, the updater fix #584, the 2.852.0 release PR #588).
 About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a week or more), then what each one depends on.
 
-## 20. Asset management (Critical)
+## 20. Asset management (OkayAssets) (Critical)
 
 ### 20.1 Asset browser
 - **System:** Project Panel
@@ -141,7 +141,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** blank tiles; slow first open of a folder full of models; stale preview after editing a texture
 - **Ask me like:** "cache asset thumbnails on disk"; "show a waveform thumbnail for audio files"
 
-## 21. Prefab system (Critical)
+## 21. Prefab system (OkayCore) (Critical)
 
 ### 21.1 Reusable objects
 - **System:** Prefabs
@@ -246,7 +246,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** I tweaked one instance and it lost the change after the prefab was edited; Apply overwrote things I did not mean to; no way to see what is different
 - **Ask me like:** "show which fields of this instance differ from its prefab"; "make Revert keep my other overrides"
 
-## 22. Undo/redo & recovery (Critical)
+## 22. Undo/redo & recovery (OkayCore) (Critical)
 
 ### 22.1 Undo history
 - **System:** Undo and Recovery
@@ -354,7 +354,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** saved over the wrong scene; scene file broken and no older copy; too many backup files
 - **Ask me like:** "add File > Restore from Backup"; "keep daily backups for two weeks"
 
-## 23. Profiling & debugging (Critical)
+## 23. Profiling & debugging (OkayProfiler, OkayDebug) (Critical)
 
 ### 23.1 CPU/GPU profiler
 - **System:** Profiler
@@ -463,7 +463,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** thousands of repeated lines; cannot find the object that logged an error; log lost when the editor closes
 - **Ask me like:** "click a console error to select the object"; "filter the console by category"
 
-## 24. Plugin & extension system (Critical)
+## 24. Plugin & extension system (OkayPlugins) (Critical)
 
 ### 24.1 C++ plugins
 - **System:** Editor Plugins
@@ -519,30 +519,36 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Ask me like:** "let plugins add an Inspector section"; "add toolbar buttons from a plugin"
 
 ### 24.3 Custom nodes
-- **System:** Editor Plugins
-- **What:** Add new node types to the visual scripting graph from outside the engine (from a script or a plugin) with their own pins and help text.
+- **System:** Visual Scripting
+- **What:** New node types for the visual scripting graph, with their own pins, category and help: registered in code, or written by the user in a script file in OkayScript, Lua or C# (owner, 2026-11-28: "users can edit nodes and create custom versions of nodes with lua, c# or our okay script"). A built-in or Engine API block's right-click menu has "Make a custom version", which writes the user's own copy as a script; built-in nodes never change.
 - **Parts:**
-  - 24.3.1 Built-in node factory - `VisualScript/Nodes`, `VisualScript/NodeGraph` - `MakeNode(type, args)` builds nodes from a fixed list; no registration from outside
-  - 24.3.2 User functions - `VisualScript/NodesFunctions` - a graph can define functions with inputs and outputs and call them (reusable sub-graphs, not new node types)
-  - 24.3.3 Generated Engine API nodes - `Script/EngineApi`, `docs/engine_api.md` - one node per script property and method, generated from the binding table
-- **Code:** `VisualScript/Nodes`, `VisualScript/NodeGraph`, `VisualScript/NodesFunctions`, `VisualScript/NodesExtra`, `Script/EngineApi`
-- **API:** `vs::MakeNode`, `CallFunctionNode`
-- **Editor:** Visual Script editor node palette
-- **Docs:** `docs/scripting/visual_scripting.md`, `docs/engine_api.md`
-- **Tests:** `vs_nodes`, `vs_types`, `vs_acceptance`
-- **Status:** Planned - nothing lets outside code register a node.
-- **Exists today:** About a dozen node header files plus generated Engine API nodes (a test fails when `docs/engine_api.md` is out of date). Functions give reuse inside one graph.
+  - 24.3.1 Node registry - `VisualScript/VsNodeRegistry` - `RegisterNodeType(type, info, factory)` with the pins (name, type, default), exits, category, help and where it was written; `MakeNode` asks it first (`MakeRegisteredVsNode`), `SignatureFor` reads its pin types, the weapons module's nodes use the same table (`RegisterVsNode`); changed in place on reload, `UnregisterNodeType`, `VsNodeRegistryRevision`
+  - 24.3.2 Script-defined nodes - `VisualScript/VsCustomNodes` - one declaration per language: OkayScript `// @node Title` and Lua `-- @node Title` comment headers above a function (`@category`, `@help`, `@in Name: Type = default`, `@out Name: Type`, `@flow`, `@exits A, B`, `@base Type setting`), C# a `[Node("Title", Category =, Help =, Inputs =, Output =, Flow =, Exits =, Base =)]` attribute on a method of a `Behaviour` class (parameters are the inputs, `= literal` their defaults, the return value the output, `void` a flow node). The type is `Custom.<function>`. Bodies run on the language's own VM (`CreateScriptVM`: `okayscript`, `lua`, `okayscript-next` for C#) with its sandbox and instruction budget, on the graph's object; pure nodes run when read, flow nodes when flow reaches them; several outputs come back as a list (Lua: a table), several exits as the exit's index, name or true / false. A body error stops that node's chain with "custom node '<title>' (<file>): ... line N ..." and the game goes on
+  - 24.3.3 Graph files - `VisualScript/NodeGraph` - a graph names its scripts with `nodelib "<path>"` lines (written relative to the project's `Assets/` folder by the editor, found as written, beside the graph or in a folder above it); a custom node whose type is missing loads as a placeholder (`MakeMissingCustomNode`) that keeps its plugs, wires and typed values, warns, says why when flow reaches it and does not run; the editor draws it as "Missing: <name>" and saves it back unchanged
+  - 24.3.4 Hot reload - `PollCustomNodeScripts` (the Visual Script component and the Visual Script app call it, at most twice a second): a saved script re-registers its nodes, running nodes pick up the new body, the editor's rows, pins, help and checks follow; a deleted script takes its nodes out (graphs keep placeholders)
+  - 24.3.5 Palette, help and place rules - `editor/VisualScriptModel.hpp` (`Registry()` gains a row per custom node, kept in place: `VsSyncCustomDefs`, `VsRegistryRevision`; `FindDef` and the palette caches follow the revision), `editor/VisualScriptCategories.hpp` (the "Custom" topic, section "Your Nodes"), `editor/VisualScriptNodeHelp.hpp` (the node's `@help` plus its language, file and line), `editor/VisualScriptAdvanced.hpp` (always listed), `editor/VisualScriptLevels.hpp` (Basic); the Visual Script app scans the project for scripts that declare nodes (`ScanCustomNodeFolder`)
+  - 24.3.6 Edit node and Make a custom version - `editor/VisualScriptCustomNodes.hpp`, `shared/VisualScriptAppCanvas.cpp` - a custom node's right-click menu has Edit node (opens its script at the definition in the Script Editor, `Config::openScript`); a built-in or Engine API block's has Make a custom version (OkayScript / Lua / C#): a new script in `<project>/Assets/Nodes/` with the same pins named "<title> (custom)", loaded at once, and the block becomes the new node in place (same id, wires and typed values; one undo step). `MakeCustomVersionScript` writes the body: the job itself where the language can (Add, Sub, Mul, And, Or, Not; in C#, an Engine API call on this object), otherwise `@base` so the original node runs first and its result is returned (`return original`). Refused, with the reason: events, functions, Switch, loops, Sequence, Quick and Actions blocks, and in C# more than one output or Any / List / Map / Color pins
+  - 24.3.7 Export - `Core/BuildPipeline` - the build reads a graph's `nodelib` lines (and those of graphs a scene embeds) and ships the scripts with the game
+  - 24.3.8 User functions - `VisualScript/NodesFunctions` - a graph can define functions with inputs and outputs and call them (reusable sub-graphs inside one graph)
+  - 24.3.9 Generated Engine API nodes - `Script/EngineApi`, `docs/engine_api.md` - one node per script property and method, generated from the binding table
+- **Code:** `VisualScript/VsNodeRegistry`, `VisualScript/VsCustomNodes`, `VisualScript/NodeGraph`, `VisualScript/VsTypes`, `Core/BuildPipeline`, `Components/VisualScriptComponent`, `Lua/LuaScriptVM` (a sequence table becomes a list), `editor/VisualScriptModel.hpp`, `editor/VisualScriptCustomNodes.hpp`, `editor/VisualScriptPaletteModel.hpp`, `editor/VisualScriptCategories.hpp`, `editor/VisualScriptNodeHelp.hpp`, `shared/VisualScriptApp*`, `editor/VisualScriptAppHost.cpp`
+- **API:** `vs::RegisterNodeType`, `vs::UnregisterNodeType`, `vs::MakeRegisteredVsNode`, `vs::CustomVsNodeInfo`, `vs::ParseCustomNodeScript`, `vs::LoadCustomNodeScript`, `vs::PollCustomNodeScripts`, `vs::ScanCustomNodeFolder`, `vs::MakeCustomVersionScript`, `NodeGraph::Parse(text, err, graphFile)`, `NodeGraph::MissingNodes`; editor `VsMakeCustomVersion`, `VsCustomVersionRefusal`; app `NodeMenuRows`, `PickNodeMenuRow`, `EditCustomNode`, `MakeCustomVersion`, `ShowPaletteTopic`, `Config::openScript`
+- **Editor:** Visual Script: the Add Block list's Custom topic; a block's right-click menu (Edit node, Make a custom version (OkayScript / Lua / C#)); the Script Editor opens the node's script
+- **Docs:** this page; `docs/scripting/visual_scripting.md`, `docs/engine_api.md`
+- **Tests:** `vs_custom_nodes` (the registry and the editor's rows, an old graph with a missing type, OkayScript / Lua / C# nodes in running graphs, pure and flow nodes and several exits, body errors with the line, hot reload of a running graph and of the editor's row, save and load with the nodelib line, Make a custom version in all three languages giving the same result as the built-in, refusals, the build shipping the scripts, a folder scan), `okayui_visual_script_app` (the Custom topic, Edit node, Make a custom version from the menu and Undo), `vs_categories`, `module_vs_weapons`, `module_registry_threads`, `vs_nodes`, `vs_types`
+- **Status:** Partial - work packages 1, 2 and 3 are done and tested headless on Linux; packages 4 and 5 are open. Unverified: Windows (not built or run there) and the editor's Script Editor hook (not run in a real editor session). "C#" here is the engine's own typed C#-style language (`okayscript-next`), the path C# scripts take on main; the Microsoft .NET runtime (rule 24c) is not on main, so custom nodes do not use it.
+- **Exists today:** About a dozen node header files plus generated Engine API nodes (a test fails when `docs/engine_api.md` is out of date). Functions give reuse inside one graph. The registry, script nodes in three languages, the Custom topic, Edit node and Make a custom version.
 - **Work packages:**
-  1. M - Node registry: `RegisterNodeType(name, factory, pins, help)` consulted by `MakeNode` and the editor palette. Depends on: nothing.
-  2. M - Script-defined nodes: an OkayScript function with a `// @node` header becomes a node. Depends on: package 1.
-  3. S - Palette shows the registered nodes in a "Custom" group with their help text. Depends on: package 1.
-  4. M - Plugin-provided nodes through the C++ plugin ABI (24.1). Depends on: package 1, 24.1 package 3.
+  1. M - Node registry: `RegisterNodeType(name, factory, pins, help)` consulted by `MakeNode` and the editor palette. Done.
+  2. M - Script-defined nodes: an OkayScript, Lua or C# function with a node header or attribute becomes a node. Done.
+  3. S - Palette shows the registered nodes in a "Custom" group with their help text. Done.
+  4. M - Plugin-provided nodes through the C++ plugin ABI (24.1). Depends on: 24.1 package 3 (`RegisterNodeType` is the call a plugin will make).
   5. M - Generate get and set nodes from the property registry (`PropertyDesc` has type, range and tooltip). Depends on: the property registry (on main, #578, 1.19).
-- **Open:** node text format must keep loading old graphs when a custom node type is missing (placeholder node).
-- **Related:** 14.3, 14.4, 24.1, 24.2
-- **Words:** custom node, visual script node, node registry, MakeNode, plugin node, node SDK, Engine API nodes
-- **Seen as:** a graph from a plugin author loads with missing nodes; I want a node for my own system
-- **Ask me like:** "add a node registry so plugins can add nodes"; "turn an OkayScript function into a node"
+- **Open:** a custom node can't wait (a Delay inside its original) or run other chains (loops, Sequence); a pure node with several outputs runs its body once per output read; each custom node has its own copy of its script's variables; C# custom nodes have at most one output (the typed language passes no lists to and from the engine); the OkayScript graph export does not turn custom nodes into text; `nodelib` paths must be relative without `..`
+- **Related:** 14.3, 14.4, 14.7, 14.9, 13.1, 13.2, 13.3, 24.1, 24.2
+- **Words:** custom node, my own node, node registry, MakeNode, plugin node, node SDK, Engine API nodes, @node, [Node], nodelib, make a custom version, edit node, Lua node, C# node, OkayScript node, missing node, placeholder node
+- **Seen as:** a graph loads with "custom node ... is missing"; a custom node's body error names the line; I want a node for my own system; I want to change what a built-in node does
+- **Ask me like:** "add a node registry so plugins can add nodes"; "turn an OkayScript function into a node"; "make a custom version of this node in Lua"
 
 ### 24.4 Plugin SDK
 - **System:** Editor Plugins
@@ -568,7 +574,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** where do I get the headers to build a plugin; plugin built for an older editor breaks
 - **Ask me like:** "add install rules so other projects can link the engine"; "ship an SDK zip with each release"
 
-## 25. Project management (High)
+## 25. Project management (OkayCore) (High)
 
 ### 25.1 Templates
 - **System:** Project Templates and Upgrades - New-project templates, project settings and upgrading old projects to the current version.
@@ -631,16 +637,16 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
   - 25.3.2 Save and import-settings migrations - `Core/SaveGame`, `Core/ImportSettings` - `SaveGame::SetMigration(fromVersion, fn)`; import settings upgrade old layouts on read
   - 25.3.3 Version helpers - `Core/BuildInfo` - `CompareVersions`, `IsCompatible`, `Version()` (merged in #571)
   - 25.3.4 Scene migration steps (#578) - `Scene/SceneMigration` - `MigrateToCurrent(text)` runs registered `N -> N+1` steps on the scene text and writes canonical text, `Register(step)`, `Describe()`, `MigrateThroughEngine` for upgrades that need component classes; a newer or damaged file comes back untouched
-  - 25.3.5 Project upgrade - `editor/ProjectUpgrade`, `editor/ProjectUpgradeUI`, `shared/ProjectVersion` - `engine_version` stamp in `project.okayproj`, the question on open (older / unknown / newer), a verified full backup, all-or-nothing rewrite of scenes and prefabs, Restore (`docs/editor/project_upgrade.md`)
+  - 25.3.5 Project upgrade - `editor/ProjectUpgrade`, `editor/ProjectUpgradeUI`, `shared/ProjectVersion` - the project format number (`project_format=` in `project.okayproj`, separate from the `engine_version` stamp; old projects mapped from their version), the question on open only for an older format (a newer or unreadable one is refused; the same format never asks and makes no backup), a verified backup, all-or-nothing rewrite of scenes and prefabs, Restore, old backup folders listed and deleted only after a yes (`docs/editor/project_upgrade.md`, step 1)
   - 25.3.6 Upgrade report and loss check - `editor/ProjectUpgrade` - `CheckSceneFile` loads the old and the upgraded text and names anything the new file no longer holds (objects, records this version does not know beyond the loader's 256-per-object / 64 KB limits); `<backup>/.okay/upgrade_report.txt` lists versions, files rewritten, every step and every loss; the result window shows "Nothing was lost" or the losses, and a "What changed" list
   - 25.3.7 Old-file corpus - `tests/test_project_upgrade.cpp`, `tests/data/upgrade_corpus` - every `.okayscene` / `.okayprefab` the repository ships (format 1 files written by older editors among them) plus hand-made version 2, newer-records and future files: each must upgrade, load, lose nothing and be stable on a second upgrade; the future file must be refused
 - **Code:** `Scene/SceneSerializer`, `Core/SaveGame`, `Core/ImportSettings`, `Core/BuildInfo`, `Scene/SceneMigration`, `editor/ProjectUpgrade`, `editor/ProjectUpgradeUI`, `shared/ProjectVersion`
 - **API:** `SceneSerializer::kSceneFormatVersion`, `SaveGame::SetMigration`, `BuildInfo::IsCompatible`, `SceneMigration::MigrateToCurrent`, `SceneMigration::Register`, `okayup::UpgradeJob`, `okayup::CheckSceneFile`, `okayup::UpgradeReportText`
-- **Editor:** the version question when a project is opened; File > Project Upgrade... (upgrade again, Restore a backup); example `examples/old_project`
+- **Editor:** the project format question when a project in an older format is opened; File > Project Upgrade... (format, upgrade, Restore or Delete a backup); example `examples/old_project`
 - **Docs:** `docs/engine/scene_serializer.md`, `docs/engine/core_tools.md`, `docs/engine/scene_diff_merge.md`
 - **Tests:** `scene_safe_load`, `structure_version`, `core_audit`, `scene_migration`, `project_upgrade`, `project_version`
-- **Status:** Partial - the project upgrade (stamp, question, backup, rewrite, report, restore) is built and tested headless; the windows were not run on Windows; `.okaymeta` import settings and other data files are upgraded on read only (not by the project upgrade, which rewrites scenes, prefabs and `project.okayproj`).
-- **Exists today:** An old project asks before it is touched, is backed up, upgraded file by file with a report of what changed and what could not be kept, and can be restored from File > Project Upgrade....
+- **Status:** Partial - the project upgrade (format number, stamp, question, backup, rewrite, report, restore, delete) is built and tested headless; incremental backups, the fuller explanation window and the launcher's per-project engine version are not built (`docs/editor/project_upgrade.md` steps 2 to 4); the windows were not run on Windows; `.okaymeta` import settings and other data files are upgraded on read only (not by the project upgrade, which rewrites scenes, prefabs and `project.okayproj`).
+- **Exists today:** An editor update no longer asks or makes a backup: only a project in an older format asks before it is touched, is backed up, upgraded file by file with a report of what changed and what could not be kept, and can be restored from File > Project Upgrade....
 - **Work packages:**
   1. S - Stamp scenes and `project.okayproj` with the engine version that wrote them. Depends on: nothing.
   2. S - Register a step (and a hand-written old-format fixture in `scene_migration`) whenever `kSceneFormatVersion` is bumped; the registry already exists. Depends on: #578 (on main).
@@ -677,15 +683,15 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** I imported an asset pack and cannot tell which version it is; updating a pack overwrites my edits
 - **Ask me like:** "add a package manifest for imported asset packs"
 
-## 26. Shader & material editor (High)
+## 26. Shader & material editor (OkayRender) (High)
 
 ### 26.1 Visual shader graphs
 - **System:** Shaders
 - **What:** Build a surface look by connecting nodes (textures, colours, maths, time) instead of writing shader code.
 - **Parts:**
-  - 26.1.1 Node graph editor (for gameplay logic, reusable canvas) - `editor/VisualScriptEditor.hpp`, `VisualScript/NodeGraph` - not a shader editor today
+  - 26.1.1 Node graph editor (for gameplay logic, reusable canvas) - `shared/VisualScriptAppCanvas.cpp`, `VisualScript/NodeGraph` - not a shader editor today
   - 26.1.2 Shader graph - `-` - not built; the target it will compile to exists: the `.okayshader` surface language (26.3), whose surface block is a list of definitions and output assignments, the shape a graph produces
-- **Code:** `editor/VisualScriptEditor.hpp`, `VisualScript/NodeGraph`
+- **Code:** `shared/VisualScriptAppCanvas.cpp`, `VisualScript/NodeGraph`
 - **API:** none yet
 - **Editor:** none yet
 - **Docs:** `docs/scripting/visual_scripting.md` (logic graphs)
@@ -787,7 +793,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** metal looks like plastic; imported glTF materials look flat; D3D12 view lacks bump detail
 - **Ask me like:** "add a roughness parameter and map"; "make glTF import use the metallic-roughness texture"
 
-## 27. Optimization tools (High)
+## 27. Optimization tools (OkayProfiler) (High)
 
 ### 27.1 LOD generation
 - **System:** Culling and LOD
@@ -897,7 +903,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** hitch when walking into a new area; huge map uses too much memory; loading screen on every area change
 - **Ask me like:** "make the world streamer load cells without hitches"; "split my big scene into streaming cells"
 
-## 28. Version control integration (High)
+## 28. Version control integration (OkayCLI) (High)
 
 ### 28.1 Git integration
 - **System:** Version Control - Git inside the launcher and editor: commit, compare and fix merge conflicts.
@@ -1003,7 +1009,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** scene will not open after a git merge; two people edited the same scene
 - **Ask me like:** "resolve merge conflicts in a scene by object"
 
-## 29. Terrain & world building tools (High)
+## 29. Terrain & world building tools (OkayWorld) (High)
 
 ### 29.1 Terrain sculpting
 - **System:** Terrain and Water
@@ -1110,7 +1116,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** different result every time I press generate; cannot repeat a good world
 - **Ask me like:** "make terrain use the shared noise library"; "generate a dungeon layout from prefabs"
 
-## 30. Character creator (Medium)
+## 30. Character creator (OkayHuman) (Medium)
 
 ### 30.1 Customization
 - **System:** Character Creator
@@ -1214,7 +1220,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** a face model has dozens of sliders and I want presets; no smile when talking
 - **Ask me like:** "add lip sync from dialogue audio using blend shapes"
 
-## 31. Localization tools (Medium)
+## 31. Localization tools (OkayCore) (Medium)
 
 ### 31.1 Translation tables
 - **System:** Localization
@@ -1296,7 +1302,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** German text overflows buttons; I cannot see what my game looks like in Japanese
 - **Ask me like:** "warn me when translated text does not fit its box"
 
-## 32. Accessibility (High)
+## 32. Accessibility (OkayCore) (High)
 
 ### 32.1 Controller navigation
 - **System:** Accessibility - Playing with a controller only, colour-blind options and other help for players with different needs.
@@ -1405,7 +1411,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** pressing a key already used by another action does nothing or steals it; cannot rebind the menu keys
 - **Ask me like:** "build a controls screen with conflict warnings"; "add hold-to-toggle for sprint"
 
-## 33. Automated testing (Critical)
+## 33. Automated testing (OkayTest) (Critical)
 
 ### 33.1 Play-mode tests
 - **System:** Tests and Code Health
@@ -1572,7 +1578,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** have to stop and press Play after a script edit; replaced a texture and the game still shows the old one
 - **Ask me like:** "reload scripts automatically while playing"; "hot reload textures in the running scene"
 
-## 35. Save game framework (High)
+## 35. Save game framework (OkayCore) (High)
 
 ### 35.1 Save slots
 - **System:** Save Games

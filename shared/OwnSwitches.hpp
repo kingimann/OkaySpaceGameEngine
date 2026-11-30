@@ -9,7 +9,7 @@
 //    (Windows: %LOCALAPPDATA%\OkaySpace; elsewhere $XDG_CONFIG_HOME/okayspace or ~/.config/okayspace), so the launcher and the
 //    editor, which sit in different folders, read the same file. Format: a line `off=platform` (ids the person turned off; an item
 //    is on unless it is listed there, so an item added to the table later starts on) and, for older programs, a line
-//    `on=okayui,platform` (the ids that are on). No file, or a file without an `off=` line (written by the old off-by-default
+//    `on=ownrender,platform` (the ids that are on). No file, or a file without an `off=` line (written by the old off-by-default
 //    version, where an id missing from `on=` only meant "never chosen"), means: nothing turned off, everything on.
 //  * At the very top of main(), before anything reads its variable, Startup() sets the environment variable of each
 //    chosen item inside the running program. Programs the launcher starts inherit it.
@@ -18,7 +18,7 @@
 //    listed in OKAY_OWN_SWITCHES_APPLIED (a child program sees which ones its parent set).
 //  * Changes take effect after a restart (each backend is chosen once, on first use), and the screen says so.
 //
-// TO ADD AN ITEM LATER (okay::platform events, own ImGui renderer, the okayui host ...): add ONE line to Items() below.
+// TO ADD AN ITEM LATER (okay::platform events, ...): add ONE line to Items() below.
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -43,36 +43,15 @@ struct Item {
 
 /// The table. Everything here exists on main today and is chosen at run time (compile-time-only options are not listed). Every item is on
 /// unless the person turned it off (see the top). "http" was removed when our own web client became the only one (no curl to switch
-/// back to); an old off=http line is ignored, like off=wav.
+/// back to); an old off=http line is ignored, like off=wav. "okayui" (OkayUI screens) and "inspector" (OkayUI Inspector) were removed
+/// when Dear ImGui left the repository and the editor and the launcher became OkayUI only (2026-11-27), and "platform" and
+/// "ownrender" went with SDL2 (2026-11-27): our own window layer and OkayUI's own drawing are the only ones. Old off= lines for
+/// any of them are ignored.
 inline const std::vector<Item>& Items() {
     static const std::vector<Item> t = {
-        {"okayui",   "OkayUI screens",        "Draw the screens that have an OkayUI version (What's New, the editor Console) with our own toolkit instead of Dear ImGui.", "OKAY_UI_BACKEND",      "okayui", kNeedsOkayUi},
-        {"inspector", "OkayUI Inspector",     "Draw the Inspector's component bodies with our own toolkit (a preview). Needs \"OkayUI screens\" on too; any body that has no OkayUI version, or a newer Dear ImGui one, stays Dear ImGui.", "OKAY_UI_INSPECTOR", "1", kNeedsOkayUi},
-        {"ownrender", "OkayUI own renderer",  "Draw the OkayUI screens with OkayUI's own renderer instead of SDL's geometry calls: Direct3D 11 where the window uses SDL's Direct3D 11 renderer (the Windows default), OpenGL where it uses SDL's OpenGL renderer. Any other frame draws as before.", "OKAY_UI_OWN_RENDER", "1", kNeedsOkayUi},
-        {"browser",  "Browser", "Our own browser: the Browser page in the launcher's sidebar and the OkaySpace Browser program, and web links from chat open in a new tab of the Browser page. Off: links open in the system browser. Needs \"OkayUI screens\" on too.", "OKAY_BROWSER", "1", kNeedsOkayUi},
-        {"platform", "Our own window layer",  "Open windows, read the keyboard and mouse and draw with our own okay::platform backend and OpenGL painter instead of SDL (Linux only; OKAY_OWN_PAINTER=software uses the CPU painter).",               "OKAY_PLATFORM_BACKEND", "own",   kNotWindows},
+        {"browser",  "Browser", "Our own browser: the Browser page in the launcher's sidebar and the OkaySpace Browser program, and web links from chat open in a new tab of the Browser page. Off: links open in the system browser.", "OKAY_BROWSER", "1", kNeedsOkayUi},
     };
     return t;
-}
-
-/// A second program built from the same sources against our own UI (CMake options OKAY_LAUNCHER_ON_OKAYUI / OKAY_EDITOR_ON_OKAYUI, off by default): the
-/// Settings > Experimental page shows a row that restarts into it ("launch alternative exe" action; nothing is switched in a file, the other program is just started).
-/// In the normal program the row offers the OkayUI one; in the OkayUI program (macro OKAY_ON_OKAYUI) it offers the way back.
-struct AlternativeExe {
-    const char* label; const char* desc;
-    std::vector<std::string> launcherNames, editorNames;   // file names to look for next to the running program
-};
-inline const AlternativeExe& Alternative() {
-#ifdef OKAY_ON_OKAYUI
-    static const AlternativeExe a = {"Back to the normal UI (restart into OkaySpace.exe)",
-        "You are running the launcher on our own UI (no Dear ImGui). This starts the normal launcher.",
-        {"OkaySpace.exe", "OkaySpace", "okayspace-launcher"}, {"OkayEngine.exe", "OkayEngine", "okay-editor"}};
-#else
-    static const AlternativeExe a = {"Run on our own UI (restart into OkaySpaceOkayUI.exe)",
-        "Starts the launcher built on our own UI toolkit (OkayUI) instead of Dear ImGui, and closes this one. Only there when OkaySpaceOkayUI sits next to the launcher. The editor follows: OkayEngineOkayUI is started from the launcher's Create page when it is next to it.",
-        {"OkaySpaceOkayUI.exe", "OkaySpaceOkayUI", "okayspace-launcher-okayui"}, {"OkayEngineOkayUI.exe", "OkayEngineOkayUI", "okay-editor-okayui"}};
-#endif
-    return a;
 }
 
 /// What is true on this machine: used to hide items that cannot work here.
@@ -84,9 +63,8 @@ struct Context {
 #if defined(_WIN32)
         c.windows = true;
 #endif
-#if defined(OKAY_HAVE_OKAYUI)
-        c.okayUi = true;
-#endif
+        c.okayUi = true;   // every program draws with OkayUI now (Dear ImGui left with #1375, which also removed OKAY_HAVE_OKAYUI
+                           // from the launcher and the editor: keying this on that macro turned the Browser off everywhere)
         return c;
     }
 };

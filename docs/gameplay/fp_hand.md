@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `gameplay/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (repo paths, code names in backticks, `OKAY_*` variables and links checked against the tree; the text itself was not re-checked).
 
 What you see of your own body in first person, and what other players see. Code: `engine/include/okay/Components/FirstPersonHands.hpp`
 (the settings and presets), `engine/src/Components/Character.cpp` (`PoseOwnerArm`, `PaintFpForearm`, the click swing),

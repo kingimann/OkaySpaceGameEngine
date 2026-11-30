@@ -45,7 +45,7 @@ set_target_properties(okay-uwp-audit PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE
 if(OKAY_BUILD_TESTS)
     # The pure runtime pieces (shader bundle, display, lifecycle, input, paths, audio, backend over a fake host, build runner, audit).
     # NOT linked with okay::engine: UwpPlatform.cpp stands in for Platform.cpp here, exactly as in okay_engine_uwp.
-    add_executable(test_xbox_uwp_runtime tests/test_xbox_uwp_runtime.cpp UwpPlatform.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/Paths.cpp)
+    add_executable(test_xbox_uwp_runtime tests/test_xbox_uwp_runtime.cpp UwpPlatform.cpp ${CMAKE_SOURCE_DIR}/engine/src/Platform/BackendWait.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/Paths.cpp)
     target_include_directories(test_xbox_uwp_runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/engine/include)
     add_test(NAME xbox_uwp_runtime COMMAND test_xbox_uwp_runtime)
     # Xbox content transport: driver timeout / cancel / progress / resume, the okaycontent::Transport adapter and the factory hook, over a fake client.
@@ -62,7 +62,7 @@ if(OKAY_BUILD_TESTS)
     target_include_directories(test_xbox_uwp_padhub PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     add_test(NAME xbox_uwp_padhub COMMAND test_xbox_uwp_padhub)
     # Touch tracking (tap / drag thresholds), text composition and their wiring into the backend over a fake host (XboxTouch.hpp).
-    add_executable(test_xbox_uwp_touch tests/test_xbox_uwp_touch.cpp UwpPlatform.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/Paths.cpp)
+    add_executable(test_xbox_uwp_touch tests/test_xbox_uwp_touch.cpp UwpPlatform.cpp ${CMAKE_SOURCE_DIR}/engine/src/Platform/BackendWait.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/Paths.cpp)
     target_include_directories(test_xbox_uwp_touch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/engine/include)
     add_test(NAME xbox_uwp_touch COMMAND test_xbox_uwp_touch)
     # Round 3 pure pieces: pending saves before suspend, splash model, keyboard layouts, clipboard seam. Header-only, no engine link.

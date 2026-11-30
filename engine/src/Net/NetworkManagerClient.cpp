@@ -5,7 +5,7 @@
 #include "okay/Net/NetworkManager.hpp"
 #include "okay/Net/NetSim.hpp"
 #include "okay/Net/SessionTicket.hpp"
-#include "AntiCheatCrypto.hpp"   // shared/: ed25519 for the host identity (#269)
+#include "okay/AntiCheat/AntiCheatCrypto.hpp"   // ed25519 for the host identity (#269)
 #include "OfficialGame.hpp"      // shared/: SafeRelPath / ResolveInside for network prefab paths
 #include "okay/Components/NetworkPlayerSpawner.hpp"
 #include <cstdio>
@@ -108,7 +108,14 @@ void NetworkManager::ClientTick(float dt) {
                 p.Write(std::string(pk.begin(), pk.end()));
             }
             if (m_keyed) p.Write(kJoinVersion);
-            if (m_resumeToken) WriteU64(p, m_resumeToken);   // rejoining: take our old state back
+            // Live Updates: our versions, after the resume token (0 when we have none, so a server reads them in place).
+            const std::string live = netlive::Line(EffectiveLiveVersions());
+            // The device id (bans, docs/online/anticheat.md "Bans: account, address, device") goes last and only in a
+            // sealed join: it is encrypted under the key exchange, never sent in the clear. An older server ignores it.
+            const bool sendDevice = m_keyed && !deviceId.empty() && deviceId.size() <= 128;
+            if (m_resumeToken || !live.empty() || sendDevice) WriteU64(p, m_resumeToken);   // rejoining: take our old state back
+            if (!live.empty() || sendDevice) p.Write(live);
+            if (sendDevice) p.Write(deviceId);
             // Step 2 of the sealed join goes encrypted; the plaintext Join is pre-handshake.
             SendDatagram(m_serverEp, p.Data(), p.Size(), /*allowEncrypt=*/m_keyed);
             m_joinTimer = 0.5f;
@@ -265,6 +272,20 @@ void NetworkManager::ClientTick(float dt) {
                 if (p.Ok()) m_resumeToken = t;
             }
             m_resumed = p.Ok() && (welcomeFlags & 64) != 0;
+            std::string serverLive;   // bit 7: the server's Live Updates versions (a string) follow
+            if (p.Ok() && (welcomeFlags & 128)) { const std::string l = p.ReadString(); if (p.Ok()) serverLive = l; }
+            if (const std::string why = netlive::RefuseServer(serverLive, EffectiveLiveVersions()); !why.empty() && !m_joined) {
+                // We cannot play on this server: say so and leave (the server may not check; an older one does not).
+                m_joinRejected = true;
+                m_joinRejectReason = why;
+                m_joinTimer = 1e9f;
+                OKAY_WARN("net: not joining: ", why);
+                net::Packet leave(Leave);   // the same Leave Stop() sends, so the server frees the slot at once
+                leave.Write(m_localId);
+                if (m_sessionCookie) WriteU64(leave, m_sessionCookie);
+                SendDatagram(m_serverEp, leave.Data(), leave.Size());
+                continue;
+            }
             if (p.Ok() && (welcomeFlags & 4) && m_hostTickRate > 0.0f) m_hostAuthoritative = true;
             m_hostAcksPawn = m_hostAuthoritative && (welcomeFlags & 8);   // an older 5b host doesn't: follow it instead
             if (!m_joined) m_varSeen.clear();   // a new session: the host numbers its changes afresh

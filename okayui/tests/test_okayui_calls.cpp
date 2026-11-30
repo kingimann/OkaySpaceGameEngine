@@ -195,6 +195,34 @@ int main() {
         CHECK(std::fabs(w[0] + w[1] + w[2] + 2 * gap - total) <= 1.0f);
         CHECK(w[2] >= w[0] && w[2] - w[0] < 3.0f);
     }
+    {   // A negative pushed width is "that far before the right edge" (Dear ImGui's rule): the editor's Inspector pushes -labelColumn and
+        // sizes the Transform's three cells from CalcItemWidth; the cells ran over the labels ("Position" showed as "Pos")
+        Reset(); Sim s(500, 100);
+        float full = 0, pushed = 0, next = 0, nextMinusOne = 0, minusOne = 0, cells = 0, labelX = 0, rowRight = 0;
+        s.Frame([&] {
+            UI::BareNextWindow();
+            if (UI::Begin("w", 0, 0, 500, 100)) {
+                full = UI::CalcItemWidth();
+                UI::PushItemWidth(-150.0f);
+                pushed = UI::CalcItemWidth();
+                UI::SetNextItemWidth(-60.0f); next = UI::CalcItemWidth(); UI::Dummy(0.0f, 0.0f);   // the next item uses the one-shot width up (-1 is not a reset: it is "to the right edge", round 7)
+                UI::SetNextItemWidth(-1.0f); nextMinusOne = UI::CalcItemWidth(); UI::Dummy(0.0f, 0.0f);
+                UI::PushMultiItemsWidths(3, UI::CalcItemWidth());
+                for (int i = 0; i < 3; ++i) { if (i) UI::SameLine(0, 4); float v = 0; UI::DragFloat("##c", &v); cells = UI::GetItemRectMax().x; UI::PopItemWidth(); }
+                UI::SameLine(0, 4); UI::TextUnformatted("Position"); labelX = UI::GetItemRectMax().x;
+                rowRight = UI::GetWindowPos().x + UI::GetWindowContentRegionMax().x;
+                UI::PopItemWidth();
+                UI::PushItemWidth(-1.0f); minusOne = UI::CalcItemWidth(); UI::PopItemWidth();
+            }
+            UI::End();
+        });
+        CHECK(std::fabs(pushed - (full - 150.0f)) <= 1.0f);
+        CHECK(std::fabs(next - (full - 60.0f)) <= 1.0f);
+        CHECK(std::fabs(minusOne - full) <= 1.0f);                   // -1: the whole row, as before
+        CHECK(std::fabs(nextMinusOne - (full - 150.0f - 1.0f)) > 100.0f && nextMinusOne >= full - 2.0f);   // a one-shot -1 too, over the pushed -150
+        CHECK(cells <= rowRight - 140.0f);                           // the cells leave the label column free
+        CHECK(labelX <= rowRight + 0.5f);                            // and the label fits in it
+    }
     {   // FindRenderedTextEnd
         const char* a = "Name##id"; CHECK(UI::FindRenderedTextEnd(a) == a + 4);
         const char* b = "Plain"; CHECK(UI::FindRenderedTextEnd(b) == b + 5);
@@ -209,7 +237,10 @@ int main() {
     {   // context shims
         Reset();
         UI::Context* c = UI::CreateContext();
-        CHECK(c != nullptr && UI::GetCurrentContext() == c && UI::CreateContext() == c);
+        CHECK(c != nullptr && UI::GetCurrentContext() == c);
+        UI::Context* c2 = UI::CreateContext();                    // a second context (test_okayui_contexts tests them); c stays current
+        CHECK(c2 != nullptr && c2 != c && UI::GetCurrentContext() == c);
+        UI::DestroyContext(c2); CHECK(UI::GetCurrentContext() == c);
         UI::SetCurrentContext(nullptr); CHECK(UI::GetCurrentContext() == nullptr);
         UI::SetCurrentContext(reinterpret_cast<UI::Context*>(0x1234)); CHECK(UI::GetCurrentContext() == nullptr);   // a foreign handle is ignored
         UI::SetCurrentContext(c); CHECK(UI::GetCurrentContext() == c);
@@ -286,7 +317,8 @@ int main() {
         });
         const Bitmap b = s.Draw(0, 0, 0);
         CHECK(PixelAt(b, 30, 30) == Rgba(255, 0, 0));                       // inside the hexagon (colours are 0xAABBGGRR)
-        CHECK(PixelAt(b, 49, 30) == Rgba(255, 0, 0));                       // first corner points right: it reaches x = 50
+        CHECK(PixelAt(b, 47, 30) == Rgba(255, 0, 0));                       // first corner points right: it reaches x = 50
+        CHECK(((PixelAt(b, 49, 30) >> 24) & 255u) > 60);                    // (the tip pixel is partly covered: the edge is anti-aliased)
         CHECK(PixelAt(b, 30, 7) == Rgba(0, 0, 0));                          // above the flat top edge (hexagon half height 17.3)
         CHECK(PixelAt(b, 70, 70) == Rgba(0, 0, 0));                         // outline only: the centre is empty
         CHECK(CountNot(b, 50, 50, 100, 100, Rgba(0, 0, 0)) > 20);           // the outline is there
@@ -295,7 +327,7 @@ int main() {
     }
     {   // AddImageQuad / AddImageRounded: geometry and texture coordinates, read from the draw data
         Reset(); Sim s(200, 200);
-        static char dummy; SDL_Texture* tex = reinterpret_cast<SDL_Texture*>(&dummy);
+        static char dummy; OkayUI::Tex tex = reinterpret_cast<OkayUI::Tex>(&dummy);
         auto frame = [&](const std::function<void(const UI::DrawList&)>& f) {
             s.Frame([&] { UI::BareNextWindow(); if (UI::Begin("w", 0, 0, 200, 200)) f(UI::GetWindowDrawList()); UI::End(); });
             return UI::GetDrawData();
@@ -478,7 +510,8 @@ int main() {
         UI::ImGuiID id = UI::GetID("x"); CHECK(id != 0);
         UI::ImTextureID tex = nullptr; CHECK(tex == nullptr);
         static_assert((int)UI::TabItem_SetSelected == (int)UI::Tab_SetSelected && (int)UI::TableColumn_WidthFixed == (int)UI::Col_WidthFixed && UI::TableColumn_WidthStretch == 0 &&
-                      UI::Col_TabSelected == UI::Col_TabActive && UI::StyleVar_FrameBorderSize == UI::StyleVar_BorderSize, "aliases");
+                      UI::Col_TabSelected == UI::Col_TabActive && UI::StyleVar_WindowBorderSize == UI::StyleVar_BorderSize &&
+                      UI::StyleVar_FrameBorderSize != UI::StyleVar_BorderSize, "aliases (FrameBorderSize is its own variable since round 7: it outlines frames)");
     }
     {   // InputText_Password shows one star per byte and never copies; InputText_CharsNoBlank drops typed blanks
         Reset(); Sim s(240, 40);
@@ -553,6 +586,140 @@ int main() {
         CHECK(std::fabs(r5.x - (startX + 150.0f)) < 1.0f && r5.y == r4.y);
         s.Click(CenterX(r1), CenterY(r1), ui); CHECK(clicks == 1);
         s.rdown = true; s.Move(CenterX(r4), CenterY(r4)); s.Frame(ui); s.rdown = false; s.Frames(2, ui);   // right click on an item opens its own popup
+    }
+    {   // Dear ImGui code styles through GetStyle(): the writes are taken in (colours, rounding, padding, border, font scale), the rest stays
+        Reset(); Sim s(300, 200);
+        s.Frame([] {});
+        const UI::ImVec4 dim0 = UI::GetStyleColorVec4(UI::Col_TextDisabled);
+        const float pad0 = UI::Style().windowPadding;
+        UI::StyleInfo& st = UI::GetStyle();
+        st.Colors[UI::Col_Text] = UI::ImVec4(1.0f, 0.0f, 0.0f, 1.0f);
+        st.Colors[UI::Col_FrameBg] = UI::ImVec4(0.0f, 0.5f, 0.0f, 1.0f);
+        st.FrameRounding = 7.0f; st.WindowRounding = 0.0f; st.FrameBorderSize = 0.0f;
+        s.Frame([] {});                                                   // taken in at the frame start
+        UI::ImVec4 t = UI::GetStyleColorVec4(UI::Col_Text), fb = UI::GetStyleColorVec4(UI::Col_FrameBg);
+        CHECK(t.x == 1.0f && t.y == 0.0f && t.z == 0.0f && fb.y > 0.49f && fb.y < 0.51f && fb.x == 0.0f);
+        CHECK(UI::Style().rounding == 7.0f && UI::Style().windowRounding == 0.0f && UI::Style().borderPx == 0.0f);
+        const UI::ImVec4 dim1 = UI::GetStyleColorVec4(UI::Col_TextDisabled);
+        CHECK(dim1.x == dim0.x && dim1.w == dim0.w && UI::Style().windowPadding == pad0);   // fields nobody wrote are left alone
+        UI::GetStyle().WindowPadding = UI::Vec2{14, 12};                    // taken in by the next GetStyle() call too
+        CHECK(UI::GetStyle().WindowPadding.x == 14.0f && UI::Style().windowPadding == 14.0f);
+        const UI::StyleInfo copy = UI::GetStyle();                        // the chat window's way: copy the style, assign it back
+        UI::StyleColorsLight();
+        UI::GetStyle() = copy; s.Frame([] {});
+        t = UI::GetStyleColorVec4(UI::Col_Text); CHECK(t.x == 1.0f && t.y == 0.0f);
+        UI::GetStyle().FrameRounding = std::nanf(""); s.Frame([] {}); CHECK(UI::Style().rounding == 7.0f);   // nonsense is ignored
+        // IO::FontGlobalScale: the text grows with it, and back
+        const float w1 = UI::CalcTextSize("Scaled text").x;
+        UI::GetIO().FontGlobalScale = 1.5f; s.Frame([] {});
+        const float w15 = UI::CalcTextSize("Scaled text").x;
+        CHECK(w15 > w1 * 1.45f && w15 < w1 * 1.55f);
+        UI::GetIO().FontGlobalScale = 1.5f; s.Frame([] {}); CHECK(UI::CalcTextSize("Scaled text").x == w15);   // not applied twice
+        UI::GetIO().FontGlobalScale = 1.0f; s.Frame([] {}); CHECK(UI::CalcTextSize("Scaled text").x == w1);
+        UI::GetIO().FontGlobalScale = -3.0f; s.Frame([] {}); CHECK(UI::CalcTextSize("Scaled text").x == w1);   // out of range: ignored
+        UI::GetIO().FontGlobalScale = 1.0f;
+    }
+    {   // UseImGuiCoordinates: cursor positions from the window's / child's corner (padding included), window size of the innermost child
+        Reset(); Sim s(400, 300);
+        UI::Vec2 p0{}, p1{}, wsz{}, cpos{}, csz{}, after{}, own0{};
+        float winH = 0.0f;
+        auto ui = [&] {
+            UI::SetNextWindowPos({0, 0}); UI::SetNextWindowSize({400, 300});
+            UI::Begin("root", nullptr, UI::Window_NoTitleBar);
+            UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);   // (Dear ImGui's child padding rules, as the launcher uses)
+            p0 = UI::GetCursorPos(); wsz = UI::GetWindowSize();
+            UI::PushStyleVar(UI::StyleVar_WindowPadding, UI::Vec2{28, 20});
+            UI::BeginChild("content", UI::Vec2{0, 0}, UI::Child_AlwaysUseWindowPadding);
+            UI::PopStyleVar();
+            p1 = UI::GetCursorPos(); cpos = UI::GetWindowPos(); csz = UI::GetWindowSize(); winH = UI::GetWindowHeight();
+            UI::SetCursorPosY(winH - 40.0f); after = UI::GetCursorScreenPos();   // a footer pinned 40 px above the child's bottom
+            UI::EndChild();
+            UI::PopStyleVar();
+            UI::End();
+        };
+        UI::UseImGuiCoordinates(false); s.Frames(2, ui); own0 = p0;
+        CHECK(own0.x == 0.0f && own0.y == 0.0f);                          // OkayUI's own rule: from the content corner
+        UI::UseImGuiCoordinates(true); s.Frames(2, ui);
+        CHECK(p0.x > 0.0f && p0.x == p0.y);                              // Dear ImGui's: the window padding
+        CHECK(wsz.x == 400.0f && wsz.y == 300.0f);
+        CHECK(p1.x == 28.0f && p1.y == 20.0f);                            // inside the child: its own padding
+        CHECK(csz.y == winH && csz.y < 300.0f && csz.x < 400.0f && cpos.x > 0.0f);   // the child's rectangle, not the window's
+        CHECK(after.y == cpos.y + winH - 40.0f);
+        UI::UseImGuiCoordinates(false);
+    }
+    {   // CalcTextSize with a wrap width (Dear ImGui's measure): words wrap, a word wider than the line breaks inside it, '\n' breaks
+        Reset(); Sim s(400, 300);
+        s.Frame([] {});
+        const float lh = UI::GetTextLineHeight();
+        const UI::Vec2 one = UI::CalcTextSize("short", nullptr, false, 300.0f);
+        CHECK(one.y == lh && one.x > 0.0f && one.x <= 300.0f);
+        std::string words; while (words.size() < 200) words += "wrapped words ";
+        const UI::Vec2 w = UI::CalcTextSize(words.c_str(), nullptr, false, 150.0f);
+        CHECK(w.y >= 3.0f * lh && w.x <= 150.0f);
+        const std::string xs(200, 'x');
+        const UI::Vec2 x = UI::CalcTextSize(xs.c_str(), nullptr, false, 150.0f);   // one long word: broken inside, never wider than the line
+        CHECK(x.y >= 3.0f * lh && x.x <= 150.0f && x.x > 100.0f);
+        CHECK(UI::CalcTextSize("a\nb\nc").y == 3.0f * lh);
+        CHECK(UI::CalcTextSize(xs.c_str()).y == lh);                        // no wrap width: one line
+    }
+    {   // InputTextMultiline with EnterReturnsTrue + CtrlEnterForNewLine (the launcher's chat composer): typing is no "send", Enter is and
+        // breaks no line, Ctrl+Enter breaks the line
+        Reset(); Sim s(400, 200);
+        char buf[128] = "";
+        int sends = 0;
+        UI::Rect box{};
+        auto ui = [&] {
+            UI::SetNextWindowPos({0, 0}); UI::SetNextWindowSize({400, 200}); UI::Begin("c", nullptr, UI::Window_NoTitleBar);
+            if (UI::InputTextMultiline("##msg", buf, 128, UI::Vec2{300, 60}, UI::InputText_EnterReturnsTrue | UI::InputText_CtrlEnterForNewLine)) ++sends;
+            box = UI::GetItemRect();
+            UI::End();
+        };
+        s.Frames(2, ui);
+        s.Click(box.x + 20, box.y + 20, ui);                                // the box takes the keyboard
+        s.Frames(2, ui);
+        s.text = "hello"; s.Frame(ui); s.Frame(ui);
+        CHECK(std::strcmp(buf, "hello") == 0 && sends == 0);
+        s.ctrl = true; s.edge[Key_Enter] = true; s.Frame(ui); s.ctrl = false; s.Frame(ui);
+        CHECK(std::strchr(buf, '\n') != nullptr && sends == 0);          // Ctrl+Enter: a new line
+        s.edge[Key_Enter] = true; s.Frame(ui); s.Frame(ui);
+        CHECK(sends == 1 && std::strcmp(buf, "hello\n") == 0);           // Enter: sent, no extra line
+        bool focusNext = true;                                              // SetKeyboardFocusHere before the box gives it the keyboard
+        auto ui2 = [&] {
+            UI::SetNextWindowPos({0, 0}); UI::SetNextWindowSize({400, 200}); UI::Begin("c", nullptr, UI::Window_NoTitleBar);
+            UI::InputText("##other", buf, 8);
+            if (focusNext) { UI::SetKeyboardFocusHere(); focusNext = false; }
+            UI::InputTextMultiline("##msg2", buf, 128, UI::Vec2{300, 60});
+            UI::End();
+        };
+        buf[0] = 0; s.Frames(3, ui2);
+        s.text = "x"; s.Frame(ui2); s.Frame(ui2);
+        CHECK(std::strcmp(buf, "x") == 0);
+    }
+    {   // a framed text field starts its text (and its hint) at a pushed FramePadding.x, as Dear ImGui's does (the launcher's search pill
+        // draws its magnifier in that room)
+        Reset(); Sim s(400, 120);
+        char buf[32] = "";
+        auto hintX = [&](float padX) {
+            s.Frame([&] {
+                UI::SetNextWindowPos({0, 0}); UI::SetNextWindowSize({400, 120}); UI::Begin("f", nullptr, UI::Window_NoTitleBar);
+                UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);
+                if (padX >= 0.0f) UI::PushStyleVar(UI::StyleVar_FramePadding, UI::Vec2{padX, 6.0f});
+                UI::SetNextItemWidth(300.0f);
+                UI::InputTextWithHint("##s", "Search", buf, 32);
+                if (padX >= 0.0f) UI::PopStyleVar();
+                UI::PopStyleVar();
+                UI::End();
+            });
+            const Bitmap b = s.Draw(0, 0, 0);
+            int first = -1;   // the leftmost column with hint-coloured text pixels in the field's row band
+            for (int x = 0; x < 400 && first < 0; ++x)
+                for (int y = 10; y < 60 && first < 0; ++y) { const unsigned p = PixelAt(b, x, y); if (((p >> 24) & 255) > 90 && ((p >> 16) & 255) > 90) first = x; }
+            return first;
+        };
+        UI::UseImGuiCoordinates(true);   // (Dear ImGui's rules: the launcher's mode)
+        const int plain = hintX(-1.0f), padded = hintX(30.0f);
+        UI::UseImGuiCoordinates(false);
+        CHECK(plain > 0 && padded > plain + 10);
     }
     TEST_MAIN_RESULT();
 }

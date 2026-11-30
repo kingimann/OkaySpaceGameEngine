@@ -11,6 +11,7 @@
 // Every reader is our own code; no third-party importer is linked (Assimp was removed on 2026-11-24).
 // ---------------------------------------------------------------------------
 #include "okay/Render/Mesh.hpp"
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,13 @@ namespace okay {
 class Scene;
 class GameObject;
 class ModelAnimator;
+
+/// A picture stored inside a model file (an FBX's embedded texture, a glTF image in a buffer or a data URI) is written out once so
+/// the renderer can load it by path. It goes to the per-user cache, Paths::CacheDir()/embedded/<key of the model's path>/
+/// <model stem>_tex<index><ext>, never next to the model: a reader must not write next to the person's file (round 8). The file
+/// is written again only when its bytes changed. Returns the path written, or "" when it could not be written.
+std::string WriteEmbeddedImage(const std::string& modelPath, int index, const std::string& ext,
+                               const unsigned char* data, std::size_t size);
 
 /// Space-separated, lower-case list of extensions this build can import
 /// (".obj .gltf .glb .fbx .stl .ply" always, plus every format whose own reader is switched on).

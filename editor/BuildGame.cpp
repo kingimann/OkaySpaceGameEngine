@@ -6,8 +6,9 @@
 #include "MainShared.hpp"            // g_project, g_xboxExport* (main.cpp)
 #include "Updater.hpp"               // updater::SelfPath / Download / RawUrl / FetchVerified
 #include "AnimatorPreview.hpp"       // apreview::Stop: a build ships the edited scene, not the running one
-#include "AntiCheatIntegrity.hpp"    // Data/manifest.json (opt-in anti-cheat)
+#include "okay/AntiCheat/AntiCheatIntegrity.hpp"    // Data/manifest.json (opt-in anti-cheat)
 #include "BuildSettingsModel.hpp"    // bsm::ExtraFrom, the pre / post build commands, the exclude list
+#include "GameContent.hpp"           // shared/: Live Updates, the content.okayconfig format
 #include "ConsolePanel.hpp"          // ConsoleLog
 #include "LocalizationWindow.hpp"    // CopyLocalizationFiles: strings.okayloc and its fonts go into the build
 #include "ModulesModel.hpp"          // okaymod::Selection / UsedButOff / UsageInScene: Build warns about modules in use but off
@@ -25,6 +26,31 @@ namespace oked {
 // A shipped game is just <Game>.exe (a copy of the player runtime) + a
 // game.okayscene sitting beside it. Double-clicking the exe runs the scene.
 namespace builder {
+
+// Build Settings > Game > Live Updates -> content.okayconfig (shared/GameContent.hpp writes and reads the one format). "" when off.
+std::string LiveUpdatesConfigText(const Options& o) {
+    if (o.liveUrl.empty()) return std::string();
+    okaycontent::GameContentConfig c;
+    c.url = o.liveUrl; c.game = o.liveGame; c.keys = o.liveKeys; c.checkMinutes = o.liveCheckMinutes;
+    static const okaycontent::ApplyWhen kApply[] = {okaycontent::ApplyWhen::NextLaunch, okaycontent::ApplyWhen::Immediately,
+                                                   okaycontent::ApplyWhen::AtLoadingScreen, okaycontent::ApplyWhen::BetweenMatches};
+    c.apply = kApply[o.liveApply < 0 || o.liveApply > 3 ? 0 : o.liveApply];
+    return okaycontent::WriteConfigText(c);
+}
+// What would make the shipped game refuse every update (said in the build report; the build goes on).
+std::vector<std::string> LiveUpdatesProblems(const Options& o) {
+    std::vector<std::string> out;
+    if (o.liveUrl.empty()) return out;
+    if (o.liveUrl.rfind("https://", 0) != 0 && o.liveUrl.rfind("http://", 0) != 0 && o.liveUrl.rfind("file://", 0) != 0)
+        out.push_back("Live Updates: the address must start with https://, http:// or file:// (the game will not look for updates)");
+    if (!okaycontent::detail::IdOk(o.liveGame, 64)) out.push_back("Live Updates: the game id must be 1 to 64 of a-z 0-9 . _ - (the game will not look for updates)");
+    if (o.liveKeys.empty()) out.push_back("Live Updates: no public key, so every update will be refused (signed content only)");
+    else {
+        for (const std::string& k : okaycontent::detail::Split(o.liveKeys, ','))
+            if (!okaycontent::detail::IsLowerHex(okaycontent::Trim(k), 64)) { out.push_back("Live Updates: a public key is not 64 lowercase hex characters"); break; }
+    }
+    return out;
+}
 namespace fs = std::filesystem;
 
 #if defined(_WIN32)
@@ -205,7 +231,7 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
         std::error_code ce;
         fs::remove_all(dir / "Data", ce);
         fs::remove_all(dir / (plan.safeName + "_Data"), ce);
-        for (const char* f : {"game.okayscene", "game.okayconfig", "game.okayprefs"})
+        for (const char* f : {"game.okayscene", "game.okayconfig", "game.okayprefs", "content.okayconfig"})
             fs::remove(dir / f, ce);
         // Drop any *.okayscene left at the root by an older flat-layout build.
         for (auto& e : fs::directory_iterator(dir, ce))
@@ -432,6 +458,17 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
         out << settingsText;
         why[relRoot(data / "game.okayconfig")] = "window, graphics and scene list settings";
     }
+    // 1c) Live Updates: where the shipped game looks for signed content updates. Content stays apart from the programs: it is
+    // downloaded into the player's save folder (content/), never into the game folder, and needs no new build.
+    {
+        const std::string liveText = LiveUpdatesConfigText(opt);
+        if (!liveText.empty()) {
+            std::ofstream lc((data / "content.okayconfig").string(), std::ios::binary | std::ios::trunc);
+            lc << liveText;
+            why[relRoot(data / "content.okayconfig")] = "Live Updates: where the game looks for signed content updates";
+        }
+        for (const std::string& w : LiveUpdatesProblems(opt)) R.r.Warn(w);
+    }
 
     // Optional: obfuscate the shipped scenes + config so they can't be read or
     // edited in a text editor (the player decodes them transparently). Deters
@@ -473,8 +510,8 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
                     fs::perms::others_exec, fs::perm_options::add, ec);
 #endif
 
-    // Bundle the runtime libraries the game needs beside it — most importantly
-    // SDL2.dll on Windows, without which the game won't launch. Look next to the
+    // Bundle the runtime libraries the game needs beside it (the MinGW runtime DLLs on Windows, when the player was not
+    // linked statically; the player has no other library of its own since SDL2 left on 2026-11-27). Look next to the
     // player, then next to the editor (and common subfolders). Nothing else is copied: no editor files,
     // no tools, no symbols.
     {
@@ -482,9 +519,9 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
         fs::path edir = updater::SelfPath().empty() ? fs::path() : fs::path(updater::SelfPath()).parent_path();
         std::vector<fs::path> roots2 = {pdir, edir, edir / "bin", edir.parent_path(), pdir.parent_path()};
 #if defined(_WIN32)
-        const char* libs[] = {"SDL2.dll", "libwinpthread-1.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll"};
+        const std::vector<const char*> libs = {"libwinpthread-1.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll"};
 #else
-        const char* libs[] = {"libSDL2-2.0.so.0"};
+        const std::vector<const char*> libs;
 #endif
         for (const char* lib : libs) {
             for (const fs::path& r2 : roots2) {
@@ -494,7 +531,7 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
                 if (fs::exists(src, fe)) { std::error_code ce; putRuntime(src, lib, "runtime library the player needs", ce); break; }
             }
         }
-        // The licences of the parts written by others that the game carries (runtimes, SDL2, the built-in font):
+        // The licences of the parts written by others that the game carries (runtimes, the built-in font):
         // the release package has the file beside the launcher and beside the editor (scripts/build-windows-dist.sh).
         for (const fs::path& r2 : roots2) {
             if (r2.empty()) continue;
@@ -531,7 +568,7 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
     }
 
     // Data/manifest.json: every shipped file's SHA-256, signed when a key is set up
-    // (shared/AntiCheatIntegrity.hpp). Only written (and only needed) when anti-cheat is on.
+    // (engine/include/okay/AntiCheat/AntiCheatIntegrity.hpp). Only written (and only needed) when anti-cheat is on.
     okayac::BuildManifestResult integrity;
     if (opt.antiCheat) {
         integrity = okayac::WriteBuildManifest(root, gameName, opt.version, okayac::LoadSigningKey(), (okayac::Mode)opt.antiCheat);   // the mode is signed too
@@ -704,6 +741,7 @@ Options OptionsFromSettings(const BuildSettings& g, const ProjectSettings& pr) {
     o.layout = g.layout; o.stripAssets = g.stripAssets; o.compress = g.compress; o.zipAlso = g.zipAfter && g.layout != 2;
     o.buildNumber = g.buildNumber; o.archiveName = g.archiveName;
     o.extra = oked::bsm::ExtraFrom(g); o.excludeList = g.excludeList;
+    o.liveUrl = g.liveUrl; o.liveGame = g.liveGame; o.liveKeys = g.liveKeys; o.liveApply = g.liveApply; o.liveCheckMinutes = g.liveCheckMinutes;
     o.allowCommands = g.allowBuildCommands; o.preCommand = g.preBuildCommand; o.postCommand = g.postBuildCommand;
     return o;
 }
@@ -712,7 +750,7 @@ Options OptionsFromSettings(const BuildSettings& g, const ProjectSettings& pr) {
 // ready-to-build project for a non-desktop target. The editor can't run Emscripten
 // (web) or the Android NDK itself, so it lays down everything those toolchains need
 // and a build script / README with the exact commands. `target`: 1 = Web (WASM +
-// WebGL via Emscripten), 2 = Android (SDL2 + NDK).
+// WebGL via Emscripten), 2 = Android (data only: there is no Android player).
 std::string ExportForPlatform(EditorState& ed, const std::string& outDirAsTyped,
                               const std::string& gameName, const Options& opt, int target) {
     const std::string outDir = okayproj::layout::ResolveInProject(ed.projectDir(), outDirAsTyped);   // relative: inside the project
@@ -794,22 +832,18 @@ std::string ExportForPlatform(EditorState& ed, const std::string& outDirAsTyped,
         return msg;
     }
 
-    // target == 2: ---- Android (SDL2 + NDK) ----
+    // target == 2: ---- Android (data only) ----
     std::ofstream rd((dir / "README.txt").string());
     rd << "OkaySpace - Android export of '" << gameName << "'\n"
           "==============================================\n\n"
           "assets/   your scene + assets, ready to drop into an Android app's\n"
           "          app/src/main/assets/ folder.\n\n"
-          "Building an APK needs Android Studio + the NDK and SDL2's Android project\n"
-          "(the OkaySpace player is C++ on SDL2, which has an official Android port):\n"
-          "  1. Start from SDL2's androidproject template (SDL/build-scripts).\n"
-          "  2. Add the OkaySpace engine + player sources as the app's native code;\n"
-          "     they build against SDL2's Android port.\n"
-          "  3. Copy this 'assets/' folder into app/src/main/assets/.\n"
-          "  4. Build/run from Android Studio (Gradle + NDK).\n\n"
+          "There is no Android player yet: the OkaySpace player runs on our own platform\n"
+          "layer (okay::platform), which has Windows and Linux backends but no Android one.\n"
+          "This folder is the game's data, ready for when it does.\n\n"
           "Config: identifier " << opt.bundleId << ", version " << opt.version << ".\n";
     return "Exported Android data + guide to " + dir.string() + " (" + std::to_string(copied) +
-           " asset(s)). See README.txt - an APK needs Android Studio + the NDK.";
+           " asset(s)). See README.txt: there is no Android player yet.";
 }
 // ---- Dedicated server export ---------------------------------------------------
 // A ready-to-run server folder: the game's data + the player runtime for the
@@ -876,7 +910,7 @@ std::string BuildServer(EditorState& ed, const std::string& outDirAsTyped, const
     } else {
         fs::remove(hostExe, ec);
         for (const char* lib : {"SDL2.dll", "libwinpthread-1.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libSDL2-2.0.so.0"})
-            fs::remove(dir / lib, ec);
+            fs::remove(dir / lib, ec);   // (also what an export made before 2026-11-27 left: SDL2.dll is no longer used)
         auto fetch = [&](const char* asset, const fs::path& dest, std::size_t minBytes) {
             const std::string url = updater::RawUrl("latest", asset);   // the newest release in the releases bucket (never GitHub)
             if (url.empty() || !updater::Download(url, dest.string())) return false;
@@ -890,7 +924,7 @@ std::string BuildServer(EditorState& ed, const std::string& outDirAsTyped, const
                        "(okay-server-linux-x64 from the latest release). Check your connection, or export a Windows server.";
             fetched = "the Linux server runtime";
         } else {
-            if (!fetch("OkaySpacePlayer.exe", bin, 100000) || !fetch("SDL2.dll", dir / "SDL2.dll", 10000))
+            if (!fetch("OkaySpacePlayer.exe", bin, 100000))
                 return "Built the game data to " + dir.string() + ", but couldn't download the Windows runtime.";
             fetched = "the Windows runtime";
         }
@@ -949,9 +983,9 @@ std::string BuildServer(EditorState& ed, const std::string& outDirAsTyped, const
             "PORT=${PORT:-" + portS + "}\n"
             "SUDO=; [ \"$(id -u)\" -ne 0 ] && SUDO=sudo\n"
             "if command -v apt-get >/dev/null; then\n"
-            "  $SUDO apt-get update -qq && $SUDO apt-get install -y -qq libsdl2-2.0-0 libsodium23 >/dev/null || true\n"
+            "  $SUDO apt-get update -qq && $SUDO apt-get install -y -qq libsodium23 >/dev/null || true\n"
             "elif command -v dnf >/dev/null; then\n"
-            "  $SUDO dnf install -y -q SDL2 libsodium >/dev/null || true\n"
+            "  $SUDO dnf install -y -q libsodium >/dev/null || true\n"
             "fi\n"
             "id okayspace >/dev/null 2>&1 || $SUDO useradd --system --home-dir \"$DIR\" --shell /usr/sbin/nologin okayspace\n"
             "chmod +x \"$DIR/" + binName + "\" \"$DIR\"/*.sh\n"
@@ -1010,7 +1044,7 @@ std::string BuildServer(EditorState& ed, const std::string& outDirAsTyped, const
             "#   docker build -t " + slug + "-server .\n"
             "#   docker run -d -p " + portS + ":" + portS + "/udp --restart unless-stopped " + slug + "-server\n"
             "FROM ubuntu:22.04\n"
-            "RUN apt-get update && apt-get install -y --no-install-recommends libsdl2-2.0-0 libsodium23 ca-certificates \\\n"
+            "RUN apt-get update && apt-get install -y --no-install-recommends libsodium23 ca-certificates \\\n"
             "    && rm -rf /var/lib/apt/lists/* && useradd --system --create-home okayspace\n"
             "WORKDIR /srv/game\n"
             "COPY . .\n"
@@ -1084,7 +1118,7 @@ std::string BuildServer(EditorState& ed, const std::string& outDirAsTyped, const
         const std::string fn = e.path().filename().string();
         int cat = CAT_ASSET;
         if (fn == binName) cat = CAT_EXE;
-        else if (ext == ".dll" || ext == ".so" || fn.rfind("libSDL2", 0) == 0) cat = CAT_LIB;
+        else if (ext == ".dll" || ext == ".so" || fn.find(".so.") != std::string::npos) cat = CAT_LIB;
         else if (ext == ".okayscene" || ext == ".okayconfig" || fn == "server.cfg") cat = CAT_DATA;
         rep->files.push_back({fs::relative(e.path(), dir, se).generic_string(), sz, cat});
         rep->catBytes[cat] += sz; rep->total += sz;

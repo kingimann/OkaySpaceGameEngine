@@ -1,31 +1,32 @@
 #pragma once
+#include <cstdint>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <type_traits>
 #include <cstring>
 // ---------------------------------------------------------------------------
-// OkayUI — a tiny immediate-mode UI toolkit that draws THROUGH SDL_Renderer, the
-// very same pipeline Dear ImGui uses in the editor. Because it shares that
-// pipeline it composes cleanly ON TOP of ImGui with no GL/D3D state conflicts,
-// and it is GPU-accelerated by whatever backend SDL selected: Direct3D 11 on
-// Windows, Metal on macOS, OpenGL on Linux.
+// OkayUI — a tiny immediate-mode UI toolkit. It builds each frame's geometry as plain
+// draw data (GetDrawData); a backend draws it: okay::platform::Painter through
+// OkayUI::soft::FrameDrawer (okayui/soft; the apps use okay::pb::OkayUIEndFrame), or
+// one of the render backends (okayui/render: software, OpenGL, Direct3D 11).
 //
 // "No STL": this toolkit's own code uses only fixed-capacity C arrays, C strings,
-// and integer hot/active tracking — no std::vector/std::string/exceptions. Its
-// only dependencies are SDL (for the renderer) and the engine's 8x8 bitmap font.
+// and integer hot/active tracking — no std::vector/std::string/exceptions.
 //
-// v1 scope: OkayUI::Button. Usage each frame:
+// Usage each frame:
 //     OkayUI::BeginFrame(input);                       // latch mouse, reset batch
 //     if (OkayUI::Button(id, x, y, w, h, "Play")) ...  // immediate-mode widget
-//     OkayUI::EndFrame(renderer);                       // flush — AFTER ImGui draws,
-//                                                       // so OkayUI sits on top
+//     OkayUI::EndFrameData(w, h);                       // finish the frame
+//     ... a backend draws GetDrawData() ...
 // ---------------------------------------------------------------------------
-struct SDL_Renderer;
-struct SDL_Texture;
 namespace okay { class TtfFont; }
 
 namespace OkayUI {
+
+/// A host texture: whatever the painter that draws the frame made it as (okay::ui2d::Tex). OkayUI never looks inside;
+/// it passes it through to DrawCmd::texture.
+using Tex = void*;
 
 /// A 2D point or size.
 struct Vec2 {
@@ -89,7 +90,7 @@ struct Input {
     bool        rightDown = false;     // right mouse button held this frame (context menus)
     bool        middleDown = false;    // middle mouse button held this frame (IsMouseDown(2), GetMouseDragDelta(2))
     bool        blocked   = false;     // another layer (e.g. ImGui) owns the mouse -> ignore clicks
-    // Keyboard (for TextField). The host forwards SDL_TEXTINPUT text and key edges
+    // Keyboard (for TextField). The host forwards typed text and key edges
     // only when OkayUI should receive them (e.g. ImGui isn't capturing the keyboard).
     const char* text      = nullptr;   // UTF-8 characters typed this frame, or null
     bool        backspace = false;     // Backspace pressed this frame (delete last char)
@@ -125,40 +126,62 @@ struct Input {
     const char* commit           = nullptr;   // text the input method committed this frame
 };
 
-/// Visual style (colors are RGBA, 0..255). Mutable via Style().
+/// Visual style (colors are RGBA, 0..255). Mutable via Style(). Every value comes from the design in force
+/// (okay/UI/OkayUIDesign.hpp: design::Set, design::ThemeFor); the initial values below are the default design (Graphite, dark).
 struct Theme {
-    unsigned char bg[4]      = { 54,  58,  66, 255};
-    unsigned char bgHover[4] = { 72,  78,  90, 255};
-    unsigned char bgDown[4]  = { 36,  40,  48, 255};
-    unsigned char border[4]  = { 18,  20,  24, 255};
-    unsigned char text[4]    = {236, 239, 245, 255};
-    unsigned char panel[4]   = { 40,  43,  50, 235};   // Panel() background
-    unsigned char track[4]   = { 26,  28,  34, 255};   // Slider/ProgressBar groove
-    unsigned char accent[4]  = { 84, 150, 240, 255};   // fill / handle / checkmark
+    unsigned char bg[4]      = { 44,  44,  50, 255};   // controls (buttons, boxes)
+    unsigned char bgHover[4] = { 74,  74,  79, 255};
+    unsigned char bgDown[4]  = { 30,  30,  34, 255};
+    unsigned char border[4]  = {255, 255, 255,  20};   // hairline
+    unsigned char text[4]    = {237, 237, 241, 255};
+    unsigned char panel[4]   = { 23,  23,  26, 255};   // Panel() background / window body
+    unsigned char track[4]   = { 18,  18,  21, 255};   // Slider/ProgressBar groove
+    unsigned char accent[4]  = {110,  96, 240, 255};   // fill / handle / checkmark
     float borderPx  = 1.0f;
     float textScale = 2.0f;    // 8x8 font cell * scale (2 -> 16px-tall glyphs)
-    float rounding  = 4.0f;    // corner radius (px) for panels/buttons/inputs; 0 = square
-    unsigned char textDim[4] = {150, 155, 166, 255};   // TextDisabled / secondary text
-    unsigned char titleBg[4] = { 36,  40,  48, 255};   // window title bars
-    unsigned char field[4]   = { 26,  28,  34, 255};   // text-field fill
-    float windowRounding = 4.0f;   // window corners
+    float rounding  = 7.0f;    // corner radius (px) for panels/buttons/inputs; 0 = square
+    unsigned char textDim[4] = {163, 164, 173, 255};   // TextDisabled / secondary text
+    unsigned char titleBg[4] = { 18,  18,  21, 255};   // window headers
+    unsigned char field[4]   = { 32,  32,  37, 255};   // text-field fill
+    float windowRounding = 12.0f;  // window corners
     float windowPadding  = 10.0f;  // inside a window, around its content
-    bool  windowShadow   = false;  // soft drop shadow under windows
+    bool  windowShadow   = true;   // soft drop shadow under windows
     bool  caretBlink     = true;   // text caret blinks (off: always visible, for tests and screenshots)
     // Colours beyond the eight fields above (the Col_* ids from Col_TextDisabled up), kept by PushStyleColor / SetStyleColor:
     // colors[id] holds the value and bit `id` of colorSet says it is in force. A bit that is clear means "follow the base fields".
     unsigned char      colors[64][4] = {};
     unsigned long long colorSet = 0;
+    // ---- The rest of the design's tokens (docs/ui/okayui_design.md) ----
+    unsigned char raised[4]      = { 30,  30,  34, 255};   // cards, section headers
+    unsigned char overlay[4]     = { 36,  36,  41, 255};   // popovers, menus, combo lists, dialogs
+    unsigned char textFaint[4]   = {118, 119, 128, 255};   // placeholders, shortcuts, indent guides
+    unsigned char onAccent[4]    = {255, 255, 255, 255};   // text and glyphs on a filled accent
+    unsigned char accentHover[4] = {127, 114, 242, 255};
+    unsigned char focusRing[4]   = {146, 135, 244, 220};   // the ring around the control that has the keyboard
+    unsigned char selection[4]   = {110,  96, 240, 102};   // selected rows, selected text
+    unsigned char ink[4]         = {255, 255, 255, 255};   // the tint for soft hovers (light on dark, dark on light)
+    unsigned char tooltipBg[4]   = {  8,   8,  10, 245};
+    unsigned char tooltipText[4] = {237, 237, 241, 255};
+    unsigned char success[4]     = { 74, 201, 132, 255};
+    unsigned char warning[4]     = {240, 184,  72, 255};
+    unsigned char danger[4]      = {244, 104, 104, 255};
+    float radiusSmall  = 5.0f;    // check boxes, tags
+    float focusRingPx  = 2.0f;
+    int   tabShape     = 0;       // design::TabShape: 0 underline, 1 pill, 2 segmented
+    int   shadowDepth  = 2;       // 0 none .. 3 deep (windows, popovers, toasts)
+    bool  controlBorders = false; // buttons and fields carry an outline
+    float motionMs     = 120.0f;  // hover / press / open transitions (0 or a host with no clock: none)
+    float spacing      = 1.0f;    // density: 0.75 compact, 1 comfortable, 1.3 spacious
+    bool  lightScheme  = false;
+    bool  accentHeaders = false;  // section headers carry an accent bar
 };
 
-/// The OkaySpace launcher's look for game UI: its font (Roboto, smooth TrueType
-/// text instead of the 8x8 bitmap), its "Slate" colours (blue-tinted dark panels,
-/// hairline borders, accent for interactive states), rounder controls, pill tabs,
-/// shadows. The player turns it on; `false` restores the classic look. Needs the
-/// SDL_Renderer path (EndFrame(SDL_Renderer*)).
+/// TrueType text (Roboto, the default in every program) and the design in force (okay/UI/OkayUIDesign.hpp). `false` goes
+/// back to the 8x8 bitmap font (the last fallback; the headless tests use it), with the same design. The name is frozen
+/// (it was the launcher's look first). Needs a backend that reads the atlas (DrawData::atlasTexture).
 void UseLauncherLook(bool on = true);
 bool LauncherLook();
-/// The Slate theme on its own (what UseLauncherLook applies), e.g. to tweak and reapply.
+/// The Slate design (the launcher's look) as a Theme with TrueType metrics, e.g. to tweak and reapply. Frozen name.
 Theme SlateTheme();
 
 /// Latch this frame's input and reset the geometry batch.
@@ -223,24 +246,17 @@ enum InputTextFlags {
     // Real, with the callback overloads of InputText / InputTextWithHint (OkayUICompat.hpp): Up / Down call it while the field
     // has the keyboard (EventKey = KeyId_Up / KeyId_Down), Tab calls it for completion (EventKey = KeyId_Tab).
     InputText_CallbackHistory = 1024, InputText_CallbackCompletion = 2048,
+    // InputTextMultiline: WordWrap breaks long lines at the box's width (no sideways scrolling); NoUndoRedo is accepted (a read-only box has none).
+    InputText_NoUndoRedo = 4096, InputText_WordWrap = 8192,
 };
 bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, unsigned flags = 0);
-
-/// Flush the batched geometry to the renderer. Call AFTER ImGui has rendered so
-/// OkayUI draws on top; the renderer's blend mode is saved and restored so nothing
-/// else is disturbed.
-void EndFrame(SDL_Renderer* renderer);
-/// The drawing half of EndFrame(SDL_Renderer*) alone: draws the frame that EndFrameData already finished through the SDL
-/// renderer (nothing is finished or built here, so the toasts must have been built by EndFrameData(w, h)). For a host that
-/// finishes the frame first and then decides which renderer draws it (OkayUI::render::SdlHost falls back to this one).
-void DrawFinishedFrame(SDL_Renderer* renderer);
 
 // ---- Custom backends (e.g. Direct3D 11, the software rasteriser) --------------
 // The frame's geometry as plain data, valid after the frame's widget calls (call
 // EndFrameData first so the overlay batch is merged in) until the next BeginFrame.
-// It is the same data EndFrame(SDL_Renderer*) draws, so every backend can match it.
+// Every backend draws this same data, so they can be compared.
 //
-// Vertices are `DrawVertex` (20 bytes, identical in layout to SDL_Vertex):
+// Vertices are `DrawVertex` (20 bytes, the same layout as the toolkit's internal batch vertex):
 //   offset 0: float position[2]   offset 8: uint8 color[4] (RGBA)   offset 12: float uv[2]
 // Indices are 32-bit, three per triangle. The index buffer is split into commands
 // (`DrawCmd`): consecutive index ranges that share a clip rectangle and a texture,
@@ -258,8 +274,8 @@ struct DrawCmd {
     int         clipX = 0, clipY = 0, clipW = 0, clipH = 0;   // scissor, pixels, top-left origin
     /// nullptr: untextured (flat colour, ignore uv). DrawData::atlasTexture: the launcher
     /// look's glyph atlas (white pixels, coverage in alpha, multiplied by the vertex colour).
-    /// Anything else is a backend-owned texture (an Image, a fallback font) that only the
-    /// SDL_Renderer backend can resolve.
+    /// FallbackFontOf(texture) != null: a fallback font's atlas. Anything else is a host texture
+    /// (OkayUI::Image), a painter texture passed through as it is.
     const void* texture   = nullptr;
 };
 struct ImDrawData;
@@ -285,6 +301,10 @@ struct DrawData {
     operator ImDrawData*() const;
 };
 DrawData GetDrawData();
+/// A 64-bit fingerprint of what `d` draws (every vertex, index, draw range, clip rectangle and texture handle): equal
+/// fingerprints on two frames mean the same picture, as long as no texture's pixels changed in between. A host uses it to
+/// slow down while nothing on screen changes (the launcher's idle frame rate). About 0.1 ms for a busy launcher page.
+std::uint64_t DrawDataHash(const DrawData& d);
 /// The TrueType font whose glyph atlas a DrawCmd::texture stands for (a fallback font for characters the launcher
 /// look's own font lacks), or null when `texture` is not one. A custom backend uploads that font's atlas itself.
 okay::TtfFont* FallbackFontOf(const void* texture);
@@ -292,10 +312,10 @@ okay::TtfFont* FallbackFontOf(const void* texture);
 int DroppedGeometry();
 
 /// Finalize the frame's interaction state WITHOUT drawing — for custom backends that
-/// submit GetDrawData() themselves instead of calling EndFrame(SDL_Renderer*).
+/// submit GetDrawData() themselves.
 void EndFrameData();
 /// The same, for a backend that knows its output size: also builds the toast messages (Toast()), which
-/// EndFrame(SDL_Renderer*) builds with the renderer's size and EndFrameData() cannot.
+/// EndFrameData() cannot build without a size.
 void EndFrameData(int outputWidth, int outputHeight);
 
 // ---------------------------------------------------------------------------
@@ -497,24 +517,31 @@ int PlotHistogram(const char* label, float (*getter)(void* data, int index), voi
 void LabelText(const char* label, const char* value);
 
 // ---- Images (textured quads) ---------------------------------------------------
-// GPU textures drawn through the same batch. Requires the SDL_Renderer backend
-// (EndFrame); custom GetDrawData backends receive untextured geometry only.
+// Host textures drawn through the same batch: each becomes a DrawCmd whose texture is the host's handle
+// (the painter backend draws it; a backend that ignores textures draws untextured geometry).
 /// Draw a texture at explicit coordinates, tinted by (r,g,b,a) — white = as-is.
-void DrawTexture(SDL_Texture* tex, float x, float y, float w, float h,
+void DrawTexture(Tex tex, float x, float y, float w, float h,
                  unsigned char r = 255, unsigned char g = 255, unsigned char b = 255, unsigned char a = 255);
 /// Auto-layout image `w`*`h` at the cursor.
-void Image(SDL_Texture* tex, float w, float h,
+void Image(Tex tex, float w, float h,
            unsigned char r = 255, unsigned char g = 255, unsigned char b = 255, unsigned char a = 255);
 /// A clickable image button (`id` for identity). Returns true the frame it's clicked.
-bool ImageButton(const char* id, SDL_Texture* tex, float w, float h);
+bool ImageButton(const char* id, Tex tex, float w, float h);
 bool InputText(const char* label, char* buf, int cap, unsigned flags = 0);
 /// A multi-line text box editing the caller's buffer (capacity `cap`, always NUL-terminated), built on OkayUI::CodeEdit without the gutter,
 /// highlighting or auto-indent (okayui/src/OkayUIText.cpp). `size.x` <= 0 fills the width left (less the label), `size.y` <= 0 is five rows.
 /// Enter breaks the line, Tab inserts a tab, the mouse and keys select, copy, cut, paste, undo (Ctrl+Z) and scroll. Returns true on any
 /// frame the text changed. An edit that would not fit in `cap` is cut at a whole character and the editor's undo history restarts.
-/// Flags: InputText_ReadOnly. Text with CRLF, control characters or bad UTF-8 is cleaned the way CodeEdit cleans it (the buffer is
+/// Flags: InputText_ReadOnly, InputText_WordWrap, InputText_EnterReturnsTrue (true on Enter, or on Ctrl+Enter unless
+/// InputText_CtrlEnterForNewLine; that key does not break the line). Text with CRLF, control characters or bad UTF-8 is cleaned the way CodeEdit cleans it (the buffer is
 /// rewritten only when the user edits). The state of up to 16 boxes is kept (by label); the least recently drawn is forgotten.
 bool InputTextMultiline(const char* label, char* buf, int cap, Vec2 size = Vec2{}, unsigned flags = 0);
+/// Scroll the multi-line box of this label (drawn this frame or the last, in the same ID scope as its InputTextMultiline call) to its
+/// last line, as a log view that follows new output does. False when no such box is kept.
+bool ScrollTextBoxToEnd(const char* label);
+/// Dear ImGui's TextLink: the text in the link colour (Col_TextLink), underlined while the pointer is over it, with the hand cursor;
+/// true on the frame it is clicked. One item, laid out like Text.
+bool TextLink(const char* label);
 /// InputText that shows `hint` in a dim colour while the field is empty (a placeholder such as "Search...").
 bool InputTextWithHint(const char* label, const char* hint, char* buf, int cap, unsigned flags = 0);
 /// The next text field drawn takes the keyboard focus (and puts the caret at the end of its text).
@@ -612,6 +639,7 @@ enum ColorEditFlags : int {
     ColorEdit_NoSidePreview = 16, ColorEdit_NoAlphaBar = 32, ColorEdit_Hex = 64, ColorEdit_AlphaPreviewHalf = 128,
     ColorEdit_AlphaBar = 0,       // the alpha bar is on unless ColorEdit_NoAlphaBar: accepted for ported code
     ColorEdit_NoTooltip = 256,    // accepted and ignored: swatches have no tooltip
+    ColorEdit_HDR = 512,          // the channel cells are not held to 0..1: they share the range 0 .. the brightest channel (at least 1, rounded up)
 };
 /// A square swatch showing rgba[0..3] (each 0..1, a checkerboard shows through the alpha) that can be clicked; `size` <= 0 uses the row height.
 bool ColorButton(const char* id, const float rgba[4], float size = 0.0f);
@@ -895,6 +923,10 @@ void BeginCard(const char* id);
 void EndCard();
 /// The fill colour BeginCard uses in the launcher look, from the current theme (RGBA). One rule for the drawing and its tests.
 void CardFillColor(unsigned char out[4]);
+/// The design's chevron (the arrow of trees, headers, combo boxes and menus): two strokes meeting at a point, `size` across, centred
+/// on `c`, pointing right (0), down (1), left (2) or up (3). `thickness` 0: the design's stroke for that size.
+struct DrawList;
+void DrawChevron(const DrawList& dl, Vec2 c, float size, int dir, Color32 col, float thickness = 0.0f);
 /// A list row: avatar, title, dim subtitle, optional right-aligned text. True when clicked.
 bool ListItem(const char* title, const char* subtitle = nullptr, const char* right = nullptr, bool selected = false);
 /// A dim label on the left and its value on the right (stats, settings summaries).
@@ -925,8 +957,9 @@ bool IsDragging();
 ///     Button("slot"); if (BeginDragDropTarget()) { if (const DragPayload* p = AcceptDragDropPayload("ITEM")) use(*(int*)p->data); EndDragDropTarget(); }
 /// The source starts a drag once the pointer has moved a few pixels while pressed on the item before it (call it right after that
 /// item); it returns true every frame of the drag, and the payload (a copy of up to 256 bytes with a type name of up to 32
-/// characters) must be set during it. The target returns true while a drag with a payload is over the item before it and outlines
-/// it; AcceptDragDropPayload returns the payload on the frame the button is released over it (delivery = true), or earlier on every
+/// characters) must be set during it. The target returns true while a drag with a payload is over the item before it;
+/// AcceptDragDropPayload outlines it when the payload is of the asked-for type (Dear ImGui's rule; DragDrop_AcceptNoDrawDefaultRect
+/// leaves the outline out) and returns the payload on the frame the button is released over it (delivery = true), or earlier on every
 /// hover frame with DragDrop_AcceptBeforeDelivery (delivery = false). A null or empty `type` accepts any type. Widgets drawn inside
 /// the source block are drawn in the window, not in a floating box; use SetDragDropPreview(text) for what follows the pointer.
 /// The older int-payload DragSource / DropTarget keep working next to this and share IsDragging().
@@ -1126,7 +1159,7 @@ template <typename T> struct ImVector {
 // OkayUI's own draw data is DrawData / DrawCmd above. These are the same facts in the field names and layout a Dear ImGui renderer expects, built
 // from DrawData on request (`ImDrawData* dd = GetDrawData();` converts, see DrawData::operator ImDrawData*) so such a renderer can run unchanged
 // while the host is moved over to OkayUI's own FrameDrawer. Docs: docs/ui/own_ui_toolkit.md 6.22.
-typedef SDL_Texture* ImTextureID;                    // what AddImage and Image take
+typedef Tex ImTextureID;                    // what AddImage and Image take
 typedef unsigned int ImDrawIdx;                       // 32-bit: OkayUI batches hold more than 65,535 vertices
 struct ImDrawVert { Vec2 pos; Vec2 uv; unsigned col = 0; };   // col is 0xAABBGGRR
 struct ImTextureRect { unsigned short x = 0, y = 0, w = 0, h = 0; };
@@ -1163,6 +1196,9 @@ struct ImDrawCmd {
 };
 struct DrawList {
     bool overlay;
+    /// The dock space host's list (WindowRef::DrawList of a dock node's HostWindow): what is drawn on it goes UNDER the floating windows,
+    /// whenever it is drawn (the editor draws its tab icons on it after every window has ended; they showed through floating windows).
+    bool bottomHost = false;
     void AddLine(Vec2 a, Vec2 b, Color32 col, float thickness = 1.0f) const;
     /// `rounding` is the corner radius in pixels (0 = square; clamped to half the shorter side).
     void AddRect(Vec2 min, Vec2 max, Color32 col, float rounding = 0.0f, float thickness = 1.0f) const;
@@ -1196,15 +1232,15 @@ struct DrawList {
     void AddRectFilled(Vec2 min, Vec2 max, Color32 col, float rounding, int flags) const;
     /// A textured rectangle. Always goes to the main batch, also on the foreground list. The software test backend
     /// skips textured commands.
-    void AddImage(SDL_Texture* tex, Vec2 min, Vec2 max, Vec2 uv0 = Vec2{0.0f, 0.0f}, Vec2 uv1 = Vec2{1.0f, 1.0f},
+    void AddImage(Tex tex, Vec2 min, Vec2 max, Vec2 uv0 = Vec2{0.0f, 0.0f}, Vec2 uv1 = Vec2{1.0f, 1.0f},
                   Color32 tint = 0xffffffffu) const;
     /// A textured four-corner shape (corners in order around the shape, each with its own texture coordinate); convex shapes only (drawn as a
     /// fan from corner 0). Same rules as AddImage (main batch, skipped by the software test backend).
-    void AddImageQuad(SDL_Texture* tex, Vec2 p1, Vec2 p2, Vec2 p3, Vec2 p4, Vec2 uv1 = Vec2{0.0f, 0.0f}, Vec2 uv2 = Vec2{1.0f, 0.0f},
+    void AddImageQuad(Tex tex, Vec2 p1, Vec2 p2, Vec2 p3, Vec2 p4, Vec2 uv1 = Vec2{0.0f, 0.0f}, Vec2 uv2 = Vec2{1.0f, 0.0f},
                       Vec2 uv3 = Vec2{1.0f, 1.0f}, Vec2 uv4 = Vec2{0.0f, 1.0f}, Color32 tint = 0xffffffffu) const;
     /// AddImage with rounded corners (`rounding` in pixels, clamped to half the shorter side; which corners: DrawFlags, 0 = all). The
     /// texture coordinates follow the position inside the rectangle, so the rounded shape cuts the picture.
-    void AddImageRounded(SDL_Texture* tex, Vec2 min, Vec2 max, Vec2 uv0, Vec2 uv1, Color32 tint, float rounding, int flags = 0) const;
+    void AddImageRounded(Tex tex, Vec2 min, Vec2 max, Vec2 uv0, Vec2 uv1, Color32 tint, float rounding, int flags = 0) const;
     /// A regular polygon with `n` corners (3 to 128), the first corner pointing right of the centre, corners going clockwise on screen.
     void AddNgon(Vec2 center, float radius, Color32 col, int n, float thickness = 1.0f) const;
     void AddNgonFilled(Vec2 center, float radius, Color32 col, int n) const;
@@ -1252,7 +1288,7 @@ struct DrawList {
     void PrimWriteVtx(Vec2 pos, Vec2 uv, Color32 col) const;
     void PrimWriteIdx(ImDrawIdx idx) const;
     void PrimVtx(Vec2 pos, Vec2 uv, Color32 col) const;
-    /// The texture the following geometry samples (a stack of 8; PopTexture goes back). The texture is an SDL_Texture the host owns.
+    /// The texture the following geometry samples (a stack of 8; PopTexture goes back). The texture is a painter texture the host owns.
     void PushTexture(const ImTextureRef& tex) const;
     void PopTexture() const;
     mutable unsigned _VtxCurrentIdx = 0;
@@ -1264,7 +1300,7 @@ Vec2 GetFontTexUvWhitePixel();
 /// There is one handle per list, living for the whole program.
 struct DrawListHandle : DrawList {
     bool isNull = false;
-    DrawListHandle(bool isOverlay) { overlay = isOverlay; }
+    DrawListHandle(bool isOverlay, bool isDockHost = false) { overlay = isOverlay; bottomHost = isDockHost; }
     /// So `cond ? GetWindowDrawList() : nullptr` compiles: a handle that converts to a null pointer.
     DrawListHandle(std::nullptr_t) { overlay = false; isNull = true; }
     const DrawListHandle* operator->() const { return this; }
@@ -1371,7 +1407,8 @@ bool IsKeyReleased(KeyId key);
 /// nothing, so ported code compiles: SelectableTextAlign, Alpha.
 /// TextRowHeight is OkayUI's own: the height a line of plain text (Text, TextColored, TextDisabled, TextUnformatted, wrapped lines)
 /// takes in the layout. 0 (the default) is a frame's height, so text lines up with buttons and fields on its row; a value above 0 is
-/// that many pixels (Dear ImGui's text rows: pass GetFontSize() for one text line). A shorter text line that follows a taller item
+/// that many pixels (Dear ImGui's text rows: pass GetFontSize() for one text line), and a value below 0 is the text's own height at
+/// the moment (Dear ImGui's text rows that follow SetWindowFontScale and the text scale). A shorter text line that follows a taller item
 /// on the same line is centred on it.
 /// PopupPadding and PopupWidth are OkayUI's own too, read when a popup or context menu begins: the padding inside it (x, y; default
 /// 6 and 6) and its width (default 160). With a pushed padding the popup is exactly as tall as its content (no item spacing after the
@@ -1383,16 +1420,29 @@ bool IsKeyReleased(KeyId key);
 /// FramedWidgets is OkayUI's own (0 off, the default; anything else on): Checkbox draws Dear ImGui's box (a rounded frame in Col_FrameBg, or
 /// the accent at 45% once ticked, and a tick in Col_CheckMark), and Combo and BeginCombo draw a field in Col_FrameBg with a square arrow
 /// button at its right end (Col_Button, a filled triangle in the text colour) and the text FramePadding.x in.
+/// LabelColumn is OkayUI's own too (0 off, the default): a labelled field that starts a line (a drag, slider, check box, combo, text
+/// or colour field) shows its label in a column at the left, `value` pixels wide (below 1: that share of the row), and the field in
+/// the rest of the row, so every field of a panel starts at the same x (an Inspector's label column). A label longer than the column
+/// is cut with "..."; the item's rectangle covers the label too (a tooltip on the label shows). A field after SameLine, one placed
+/// with SetCursorScreenPos and one with no visible label keep the plain layout. The column is at least 40 pixels and at most 60% of
+/// the row, and is left out when the row is too narrow for it. A labelled field put with SameLine on a row a column field started gets a
+/// row of its own with its label in the column too (round 7: Cast Shadows / Receive Shadows).
+/// FrameBorderSize (Dear ImGui's name; round 7 its own variable, it was BorderSize): the border width as BorderSize does, and while it is
+/// above 0 buttons and fields draw an outline in Col_Border even in a design without outlines on controls (Dear ImGui's frame border).
 enum StyleVar : int {
     StyleVar_Alpha = 0, StyleVar_WindowPadding, StyleVar_WindowRounding, StyleVar_FramePadding, StyleVar_FrameRounding,
     StyleVar_ItemSpacing, StyleVar_ItemInnerSpacing, StyleVar_ChildRounding, StyleVar_BorderSize, StyleVar_ButtonTextAlign,
     StyleVar_SelectableTextAlign, StyleVar_ScrollbarSize, StyleVar_GrabMinSize, StyleVar_TextRowHeight, StyleVar_CellPadding, StyleVar_PopupPadding,
-    StyleVar_PopupWidth, StyleVar_FramedWidgets, StyleVar_COUNT,
+    StyleVar_PopupWidth, StyleVar_FramedWidgets, StyleVar_LabelColumn, StyleVar_FrameBorderSize, StyleVar_COUNT,
     // Names ported code uses for the border sizes (BorderSize sets all three, as before).
-    StyleVar_WindowBorderSize = StyleVar_BorderSize, StyleVar_FrameBorderSize = StyleVar_BorderSize, StyleVar_ChildBorderSize = StyleVar_BorderSize
+    StyleVar_WindowBorderSize = StyleVar_BorderSize, StyleVar_ChildBorderSize = StyleVar_BorderSize
 };
 void PushStyleVar(StyleVar var, float value);
 void PushStyleVar(StyleVar var, Vec2 value);
+/// With StyleVar_LabelColumn: the label column's width for a field that would start a line here (0 when there is none: off, after
+/// SameLine, or a row too narrow). A composite row the host builds itself (three drag cells and a label) puts its label in it with
+/// AlignTextToFramePadding, Text, SameLine(LabelColumnWidth()) and its fields after.
+float LabelColumnWidth();
 void PopStyleVar(int count = 1);
 bool IsMouseHoveringRect(Vec2 min, Vec2 max);
 /// About the window between Begin and End (zeros / false outside one). IsWindowHovered: the pointer is over it and no window above it
@@ -1434,8 +1484,8 @@ struct IO {
     const char* IniFilename = nullptr; const char* LogFilename = nullptr;
     // Host-side fields of Dear ImGui's IO, see docs/ui/own_ui_toolkit.md 6.22.
     int MouseClickedCount[3] = {0, 0, 0};        // clicks in a row at this frame's press (1, 2 = double click), 0 when the button did not go down this frame (left button only)
-    bool KeySuper = false;                       // the Windows / Command key: OkayUI has no such key; always false unless the host sets it
-    float FontGlobalScale = 1.0f;                // accepted; the text scale is Style().textScale
+    bool KeySuper = false;                       // the Windows / Command key: down while KeyId_LeftSuper, KeyId_RightSuper or KeyId_ModSuper is (a platform feed reports them)
+    float FontGlobalScale = 1.0f;                // text drawn this much larger: Style().textScale follows it at the next frame start (0.25 to 4)
     bool ConfigViewportsNoTaskBarIcon = false, ConfigDebugHighlightIdConflicts = true;   // accepted, unused
     struct FontAtlasRef* Fonts = nullptr;        // GetIO() points it at the one atlas (below): font requests are recorded, nothing is loaded
     /// The characters typed this frame (UTF-16 code units, characters above U+FFFF are left out), filled by GetIO() from Input::text. Removing any of
@@ -1451,6 +1501,7 @@ struct IO {
     const char* BackendPlatformName = nullptr, *BackendRendererName = nullptr;
     bool MouseDrawCursor = false;                    // accepted; the host draws the system cursor
     bool WantSetMousePos = false;                    // accepted; OkayUI never asks the host to move the pointer
+    bool NavVisible = false;                         // a keyboard focus ring should show: OkayUI has no keyboard navigation of buttons, so always false
     /// Mouse events as a Dear ImGui host feeds them: applied by the next NewFrame() (the last position and the button state win; a press and release
     /// inside one frame still makes one click).
     void AddMousePosEvent(float x, float y);

@@ -4,7 +4,7 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-20 (moved into `online/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (the file paths and links it names exist on main; the text itself was not re-checked against the code).
 
 Five protections, one section each: what was wrong, what changed, how you see it working, what is not done. Every claim
 about a result says what was run. Nothing here ran on Windows, and nothing ran against the real Supabase project: those
@@ -138,7 +138,7 @@ release: a "freeze"); signing the executables for Windows itself (that is the Au
 launchers in the field never verify anything.
 
 Cryptography note (CLAUDE.md rule 18): no new cryptography was written. Verification and signing go through the existing
-`shared/AntiCheatCrypto.hpp` wrapper (libsodium Ed25519 where libsodium is built in) and the existing `scripts/sign_index.py`;
+`engine/include/okay/AntiCheat/AntiCheatCrypto.hpp` wrapper (libsodium Ed25519 where libsodium is built in) and the existing `scripts/sign_index.py`;
 no private key is in the repository, and the scripts never print the seed.
 
 ## 4. Reactions privacy (SQL)

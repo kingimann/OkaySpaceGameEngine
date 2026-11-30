@@ -951,3 +951,32 @@ Maths helpers.
 | `Mathf.Clamp(value, min, max)` | `Mathf.Clamp/3` | value | value (Number), min (Number), max (Number) | Result (Number) | Keep between min and max. |
 | `Mathf.Lerp(a, b, t)` | `Mathf.Lerp/3` | value | a (Number), b (Number), t (Number) | Result (Number) | Blend from a (t = 0) to b (t = 1). |
 | `Mathf.MoveTowards(current, target, maxDelta)` | `Mathf.MoveTowards/3` | value | current (Number), target (Number), maxDelta (Number) | Result (Number) | Step from current toward target by at most maxDelta. |
+
+## Automation
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Automation.Call(command, params)` | `Automation.Call/2` | step | command (Text), params (Text) | Result (Text) | Run an automation command (its name and its parameters as JSON text) and give its answer as JSON text {ok, data | error}. Only inside a script that the automation command script.run runs; scripts use automation_call(name, params). |
+
+## LiveUpdate
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `LiveUpdate.status` | `LiveUpdate.status` | value | - | status (Text) | Live Updates state: "off", "up-to-date", "checking", "downloading", "ready" (a new version waits), "offline" or "failed". |
+| `LiveUpdate.progress` | `LiveUpdate.progress` | value | - | progress (Number) | How far the content download is, 0 to 1 (1 when nothing is downloading). |
+| `LiveUpdate.version` | `LiveUpdate.version` | value | - | version (Number) | The content version the game shows (0 = only the installed files). |
+| `LiveUpdate.pendingVersion` | `LiveUpdate.pendingVersion` | value | - | pendingVersion (Number) | A downloaded and checked content version waiting to be applied (0 = none). |
+| `LiveUpdate.message` | `LiveUpdate.message` | value | - | message (Text) | The last Live Updates status line, in plain words. |
+| `LiveUpdate.ApplyPending()` | `LiveUpdate.ApplyPending/0` | step | - | Result (Bool) | Call between matches or on a menu: apply a waiting content version now (unless it was published for the next start). True if it was applied. |
+| `LiveUpdate.CheckNow()` | `LiveUpdate.CheckNow/0` | step | - | - | Look for a new content version now (it downloads in the background). |
+| `LiveUpdate.SetInMatch(playing)` | `LiveUpdate.SetInMatch/1` | step | playing (Bool) | - | Tell Live Updates a match is (true) or is not (false) being played; "between-matches" updates wait for false. |
+| `LiveUpdate.GetValue(key)` | `LiveUpdate.GetValue/1` | value | key (Text) | Result (Text) | A live config value now (remote settings and scheduled events), or the fallback when there is none. |
+| `LiveUpdate.GetValue(key, fallback)` | `LiveUpdate.GetValue/2` | value | key (Text), fallback (Text) | Result (Text) | A live config value now (remote settings and scheduled events), or the fallback when there is none. |
+| `LiveUpdate.GetNumber(key)` | `LiveUpdate.GetNumber/1` | value | key (Text) | Result (Number) | A live config number now, or the fallback when there is none or it is not a number. |
+| `LiveUpdate.GetNumber(key, fallback)` | `LiveUpdate.GetNumber/2` | value | key (Text), fallback (Number) | Result (Number) | A live config number now, or the fallback when there is none or it is not a number. |
+| `LiveUpdate.IsOn(key)` | `LiveUpdate.IsOn/1` | value | key (Text) | Result (Bool) | Whether a live feature toggle is on now (1, true, on, yes), or the fallback when it is not set. |
+| `LiveUpdate.IsOn(key, fallback)` | `LiveUpdate.IsOn/2` | value | key (Text), fallback (Bool) | Result (Bool) | Whether a live feature toggle is on now (1, true, on, yes), or the fallback when it is not set. |

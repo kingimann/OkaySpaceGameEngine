@@ -7,7 +7,7 @@
 // feeds it through the exact same texture-upload path.
 //
 // It owns its OWN isolated D3D11 device and renders to an OFFSCREEN target (no
-// swapchain), so it never touches the editor's SDL_Renderer device — mirroring how
+// swapchain), so it never touches the device of the editor's 2D painter (okay::pb) — mirroring how
 // GLRenderer uses an isolated GL context. The whole translation unit is guarded by
 // _WIN32, so the Linux build / headless tests never reference Direct3D.
 // ---------------------------------------------------------------------------
@@ -48,8 +48,8 @@ public:
     /// -1 (the default) = synchronous, for one-off renders.
     void SetReadbackStream(int id);
 
-    /// Build on an EXISTING device + immediate context (e.g. SDL's Direct3D 11
-    /// renderer: SDL_RenderGetD3D11Device). Then RenderToTexture can draw straight
+    /// Build on an EXISTING device + immediate context (e.g. the one a Direct3D 11
+    /// 2D painter presents with). Then RenderToTexture can draw straight
     /// into textures that device presents, with no CPU read-back. Takes its own
     /// references; `device` is an ID3D11Device*.
     bool InitShared(void* device);
@@ -68,10 +68,10 @@ public:
 
     /// The texture behind the render target currently bound on the shared
     /// context (an ID3D11Texture2D*, with a reference you release with
-    /// ReleaseCom), or nullptr. Used to find the D3D texture of an SDL render
-    /// target right after SDL has drawn into it.
+    /// ReleaseCom), or nullptr. Used to find the D3D texture of the editor painter's
+    /// render target right after the painter has drawn into it.
     void* BoundRenderTargetTexture();
-    /// Release a COM object handed out above (or by SDL).
+    /// Release a COM object handed out above.
     static void ReleaseCom(void* unknown);
 
     /// UWP only (OKAY_XBOX_UWP): the folder with the pre-compiled shaders (shaders.manifest + okay3d_*.cso), set before Init().

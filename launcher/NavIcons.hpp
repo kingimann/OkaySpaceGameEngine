@@ -4,13 +4,14 @@
 // Also the launcher's page kit (one copy for every page): the search pill, filter chips, the centred empty state,
 // loading placeholders and the small-caps section label. Where they go is worked out in PageLayout.hpp.
 #include "LauncherShared.hpp"
+#include <initializer_list>
 #include <string>
 
 namespace okl {
 
 // Icon ids past the launcher tabs (0..10), and the round chat-ribbon buttons.
 enum { kIcoBell = 11, kIcoChat = 12, kIcoPanel = 13, kIcoRefresh = 14, kIcoShield = 15, kIcoSpark = 16, kIcoBulb = 17, kIcoGlobe = 18, kIcoAlert = 19, kIcoTerminal = 20,
-       kIcoSearch = 21, kIcoStar = 22, kIcoSort = 23 };
+       kIcoSearch = 21, kIcoStar = 22, kIcoSort = 23, kIcoCode = 24, kIcoNodes = 25 };
 enum { kRibChat, kRibPlay, kRibCheck, kRibClose, kRibMore, kRibStar, kRibStarOn };   // kRibStar: an outline star, kRibStarOn: a filled gold one
 
 void DrawNavIcon(ImDrawList* d, int id, ImVec2 c, ImU32 col);   // line icon `id` centred at c
@@ -68,4 +69,7 @@ void DrawRailDivider(ImVec2 a, ImVec2 b);
 /// A plain button exactly as wide as its label needs (UI-scaled padding), at least `minW`.
 bool FitButton(const char* label, float h, float minW = 0.0f, bool primary = false);
 float FitButtonW(const char* label, float minW = 0.0f);   // the width FitButton will take
+/// The width of buttons side by side (`widths`, with the style's item spacing between them): where a right-aligned row starts
+/// is `right - ButtonRowW({...})`, at any UI scale (round 9: fixed offsets such as `right - 290` pushed rows past the edge at 150%).
+float ButtonRowW(std::initializer_list<float> widths);
 } // namespace okl

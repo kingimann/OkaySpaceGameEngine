@@ -6,11 +6,15 @@
 //   ParseVersion / FormatVersion / CompareVersions   "2.855.0", "v2.855", "dev", "" and garbage, never throwing
 //   LineOf / SameLine / LineLabel                    the release line: the first two numbers ("2.850"); a patch release
 //                                                    (2.850.1) stays on its line
-//   Decide(projectVersion, runningVersion)           Same, SamePatchLine, Older, Newer, Unknown or DevBuild
+//   Decide(projectVersion, runningVersion)           Same, SamePatchLine, Older, Newer, Unknown or DevBuild (words only:
+//                                                    whether a project opens is DecideFormat's)
+//   kProjectFormat / FormatChanges / DecideFormat    the project format: this build's number, the table of changes that
+//                                                    raised it, and Same / Older / Newer for a project
+//   FormatOfVersion / ReadsFormat / NewestReadingFormat   which format a version writes; which installed editor reads one
 //   ResolveKeepTarget                                which installed editor "Keep" starts: the newest of the project's line
 //   ReadProjectStamp / ReadProjectVersion            the `engine_version` line of <project>/project.okayproj
 //   RefreshStamp                                     re-read a remembered stamp (a list that stays open while the editor upgrades)
-//   WriteProjectVersion                              change only that line (every other byte of the file stays)
+//   WriteProjectVersion / WriteProjectFormat         change only that line (every other byte of the file stays)
 //   SetStampInText / FindStampInText                 the same on the text, for callers that write the file whole
 //   KeepUnknownLines                                 lines of an existing file a writer does not know, to carry over
 //   Versions folder helpers                          where the launcher keeps editors of other versions
@@ -18,6 +22,13 @@
 // The stamp is the engine version that LAST WROTE the project: `engine_version=2.855.0`, one line in
 // project.okayproj. Editors that do not know the key ignore it (every reader of that file skips unknown lines), so
 // a stamped project still opens in an older editor. Nothing here prints or throws: functions return text or flags.
+//
+// A second line sits beside it (docs/editor/project_upgrade.md):
+//   project_format=1   the PROJECT FORMAT: a small whole number that only goes up when a saved file changes in a way an
+//                      older editor cannot read. kProjectFormat is this build's; DecideFormat says whether a project opens
+//                      as it is, needs an upgrade, or is too new. Opening a project is decided on this number, never on the
+//                      version. A project with no line (saved before formats were numbered) is in the format the editor
+//                      that last saved it wrote (FormatOfVersion: format 1 for every release so far).
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
@@ -27,14 +38,24 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 #include "ProjectCreate.hpp"
 
 namespace okayver {
 namespace fs = std::filesystem;
 
-/// The key in project.okayproj.
+/// The key in project.okayproj: the version that last saved the project (the name is frozen: older editors write it).
 inline const char* StampKey() { return "engine_version"; }
+/// The key of the project format number.
+inline const char* FormatKey() { return "project_format"; }
+/// The version lines a writer puts at the top of project.okayproj (KeepUnknownLines leaves them to ComposeProjectFile).
+inline bool IsVersionKey(const std::string& key) { return key == StampKey() || key == FormatKey(); }
+
+/// The project format this build reads and writes. Raise it by one only for a change an older editor cannot read, in the
+/// same change as a step in the editor's format steps table (editor/ProjectUpgrade.cpp, BuiltinFormatSteps; a test checks
+/// the two agree). Format 1: every project saved before formats were numbered (scenes okayscene 1 to 3).
+constexpr int kProjectFormat = 1;
 /// The command-line flag that says "the person already chose this version for this project: do not ask".
 inline const char* KeepVersionFlag() { return "--keep-version"; }
 /// The folder, beside the launcher, that holds editors of other versions: <launcher dir>/Versions/<ver>/Tools/<editor>.
@@ -226,6 +247,80 @@ inline Decision Decide(std::string_view projectVersion, std::string_view running
     return c < 0 ? Decision::Older : Decision::Newer;
 }
 
+// ---- the project format -----------------------------------------------------------------------------------------------
+
+/// The project format a `project_format` value says: a whole number from 1 to 1000000; 0 for anything else.
+inline int ParseFormat(std::string_view text) {
+    const std::string_view t = TrimSpace(text);
+    if (t.empty() || t.size() > 7) return 0;
+    int n = 0;
+    for (char c : t) { if (c < '0' || c > '9') return 0; n = n * 10 + (c - '0'); }
+    return n >= 1 && n <= 1000000 ? n : 0;
+}
+
+enum class FormatDecision {
+    Same,     ///< the project is in this editor's format: open it as it is, no question, no backup
+    Older,    ///< an older format: offer the upgrade (never without the person's yes), or keeping the editor that reads it
+    Newer,    ///< a newer format than this editor reads (or an unreadable format line): refuse, nothing is changed
+};
+inline const char* FormatDecisionName(FormatDecision d) {
+    switch (d) { case FormatDecision::Same: return "Same"; case FormatDecision::Older: return "Older"; case FormatDecision::Newer: return "Newer"; }
+    return "?";
+}
+/// What an editor of format `runningFormat` does with a project of format `projectFormat` (0 = unreadable: Newer).
+inline FormatDecision DecideFormat(int projectFormat, int runningFormat) {
+    if (projectFormat <= 0 || projectFormat > runningFormat) return FormatDecision::Newer;
+    return projectFormat == runningFormat ? FormatDecision::Same : FormatDecision::Older;
+}
+
+/// One row of the format table: which change raised the project format to `format`, from which release on.
+struct FormatChange {
+    int format = 0;               ///< the format this change made (2, 3, ...)
+    std::string firstVersion;     ///< the first release that writes it ("2.910.0")
+    std::string summary;          ///< what changes in a project's files, in one plain line (the upgrade question shows it)
+};
+/// The format table: every change that raised the project format, oldest first. A row is added in the change that raises
+/// kProjectFormat, with the release that ships it (docs/editor/project_upgrade.md, "how to bump the format"; a test checks
+/// the table and kProjectFormat agree). Empty: every release so far writes format 1.
+inline const std::vector<FormatChange>& FormatChanges() {
+    static const std::vector<FormatChange> table = {};
+    return table;
+}
+/// The project format the editor of `version` writes, as far as this build knows (1 for every version before the first row
+/// of FormatChanges, and for text that is not a version).
+inline int FormatOfVersion(const std::string& version) {
+    int f = 1;
+    if (!ParseVersion(version).valid) return f;
+    for (const FormatChange& row : FormatChanges()) if (CompareVersions(version, row.firstVersion) >= 0) f = row.format;
+    return f;
+}
+/// What upgrading a project from format `from` to `to` changes, one plain line per format step ("format 1 to 2: ...").
+/// A step this build has no row for still gets a line, so the question never hides a step.
+inline std::vector<std::string> FormatChangeLines(int from, int to) {
+    std::vector<std::string> out;
+    for (int f = from + 1; f <= to; ++f) {
+        std::string what = "no description is recorded for this step.";
+        for (const FormatChange& row : FormatChanges()) if (row.format == f) what = row.summary;
+        out.push_back("format " + std::to_string(f - 1) + " to " + std::to_string(f) + ": " + what);
+    }
+    return out;
+}
+/// Can the editor of `version` open a project of `format` without an upgrade? Only formats this build knows can be
+/// answered: a newer format than kProjectFormat gives false (this launcher can't tell; the editor that wrote it can).
+inline bool ReadsFormat(const std::string& version, int format) {
+    return format >= 1 && format <= kProjectFormat && FormatOfVersion(version) == format;
+}
+/// The newest of `installedVersions` (other than `exclude`, the running editor) that opens a project of `format` without an
+/// upgrade, normalized; "" when none does. The editor's "Keep using vX" starts it.
+inline std::string NewestReadingFormat(const std::vector<std::string>& installedVersions, int format, std::string_view exclude = {}) {
+    std::string best;
+    for (const std::string& v : installedVersions) {
+        if (!ReadsFormat(v, format) || (!exclude.empty() && CompareVersions(v, exclude) == 0)) continue;
+        if (best.empty() || CompareVersions(v, best) > 0) best = NormalizeVersion(v);
+    }
+    return best;
+}
+
 // ---- the stamp in text -----------------------------------------------------------------------------------------------
 
 namespace detail {
@@ -251,23 +346,25 @@ inline bool SplitKeyValue(const std::string& t, LineSpan s, bool first, std::str
 }
 }  // namespace detail
 
-/// The raw value of the `engine_version` line in `text` (the last one if there are several). False when there is none.
-inline bool FindStampInText(const std::string& text, std::string* raw = nullptr) {
+/// The raw value of the `key` line in `text` (the last one if there are several). False when there is none.
+inline bool FindKeyInText(const std::string& text, const std::string& key, std::string* raw = nullptr) {
     bool found = false;
     std::string k, v;
     for (std::size_t pos = 0, n = 0; pos < text.size(); ++n) {
         const detail::LineSpan s = detail::NextLine(text, pos);
-        if (detail::SplitKeyValue(text, s, n == 0, &k, &v) && k == StampKey()) { found = true; if (raw) *raw = v; }
+        if (detail::SplitKeyValue(text, s, n == 0, &k, &v) && k == key) { found = true; if (raw) *raw = v; }
         pos = s.next;
     }
     return found;
 }
+/// The raw value of the `engine_version` line in `text` (the last one if there are several). False when there is none.
+inline bool FindStampInText(const std::string& text, std::string* raw = nullptr) { return FindKeyInText(text, StampKey(), raw); }
 
-/// `text` with its `engine_version` line set to `version` and every other byte as it was: other lines, their order,
-/// their line endings (LF or CRLF), a BOM, a missing final newline. The line sits where the old one was; a text
-/// without one gets it appended (a missing final newline is added first, in the file's own line-ending style); a
-/// second `engine_version` line is dropped. `version` is written as given: pass NormalizeVersion's result.
-inline std::string SetStampInText(const std::string& text, const std::string& version) {
+/// `text` with its `key` line set to `value` and every other byte as it was: other lines, their order, their line endings
+/// (LF or CRLF), a BOM, a missing final newline. The line sits where the old one was; a text without one gets it appended
+/// (a missing final newline is added first, in the file's own line-ending style); a second `key` line is dropped. With
+/// `remove`, every `key` line goes and nothing is added.
+inline std::string SetKeyInText(const std::string& text, const std::string& key, const std::string& value, bool remove = false) {
     const std::string eol = text.find("\r\n") != std::string::npos ? "\r\n" : "\n";
     std::string out;
     out.reserve(text.size() + 32);
@@ -275,28 +372,31 @@ inline std::string SetStampInText(const std::string& text, const std::string& ve
     std::string k;
     for (std::size_t pos = 0, n = 0; pos < text.size(); ++n) {
         const detail::LineSpan s = detail::NextLine(text, pos);
-        const bool ours = detail::SplitKeyValue(text, s, n == 0, &k, nullptr) && k == StampKey();
+        const bool ours = detail::SplitKeyValue(text, s, n == 0, &k, nullptr) && k == key;
+        const bool bom = n == 0 && s.end - s.begin >= 3 && static_cast<unsigned char>(text[s.begin]) == 0xEF &&
+                         static_cast<unsigned char>(text[s.begin + 1]) == 0xBB && static_cast<unsigned char>(text[s.begin + 2]) == 0xBF;
         if (!ours) { out.append(text, s.begin, s.next - s.begin); }
+        else if (remove) { if (bom) out.append("\xEF\xBB\xBF"); }
         else if (!placed) {
             placed = true;
-            if (n == 0 && s.end - s.begin >= 3 && static_cast<unsigned char>(text[s.begin]) == 0xEF &&
-                static_cast<unsigned char>(text[s.begin + 1]) == 0xBB && static_cast<unsigned char>(text[s.begin + 2]) == 0xBF)
-                out.append("\xEF\xBB\xBF");
-            out += std::string(StampKey()) + "=" + version;
+            if (bom) out.append("\xEF\xBB\xBF");
+            out += key + "=" + value;
             out.append(text, s.end, s.next - s.end);   // this line's own ending (or none at the end of the file)
         }
         pos = s.next;
     }
-    if (!placed) {
+    if (!placed && !remove) {
         if (!out.empty() && out.back() != '\n') out += eol;
-        out += std::string(StampKey()) + "=" + version + eol;
+        out += key + "=" + value + eol;
     }
     return out;
 }
+/// SetKeyInText for the `engine_version` line. `version` is written as given: pass NormalizeVersion's result.
+inline std::string SetStampInText(const std::string& text, const std::string& version) { return SetKeyInText(text, StampKey(), version); }
 
 /// The lines of `existing` that a writer does not know, to be appended to the text it is about to write so a newer
 /// editor's keys (and a person's comments) survive a save by this one. `known(key)` says whether the writer owns a
-/// key; lines without '=' (comments) are kept; blank lines and the `engine_version` line are not (the stamp is
+/// key; lines without '=' (comments) are kept; blank lines and the version lines (IsVersionKey) are not (they are
 /// handled apart). Returned with LF endings.
 inline std::string KeepUnknownLines(const std::string& existing, const std::function<bool(const std::string& key)>& known) {
     std::string out, k;
@@ -310,23 +410,27 @@ inline std::string KeepUnknownLines(const std::string& existing, const std::func
         const std::size_t eq = line.find('=');
         if (eq != std::string::npos) {
             k = std::string(TrimSpace(std::string_view(line).substr(0, eq)));
-            if (k == StampKey() || (known && known(k))) continue;
+            if (IsVersionKey(k) || (known && known(k))) continue;
         }
         out += line + "\n";
     }
     return out;
 }
 
-/// The whole text of a project.okayproj a writer is about to save: `generated` (what the writer knows how to write),
-/// the stamp, then every line of `existing` (the file as it is on disk now) the writer does not own. The stamp goes
+/// The whole text of a project.okayproj a writer is about to save: the version lines, `generated` (what the writer knows
+/// how to write), then every line of `existing` (the file as it is on disk now) the writer does not own. The stamp goes
 /// first: `engine_version=<stamp>`; with an empty `stamp` (a development build, which has no version of its own) the
-/// existing line is kept as it is and a file without one gets none. Pass "" for `existing` when there is no file.
+/// existing line is kept as it is and a file without one gets none. Then `project_format=`: the existing line when it
+/// holds a format, else `format` (the writer's own: an editor only saves a project the gate let it open, which is a
+/// project of its format; 0 adds none). Pass "" for `existing` when there is no file.
 inline std::string ComposeProjectFile(const std::string& generated, const std::string& existing, const std::string& stamp,
-                                      const std::function<bool(const std::string& key)>& known) {
+                                      const std::function<bool(const std::string& key)>& known, int format = 0) {
     std::string out;
     std::string raw;
     if (!stamp.empty()) out = std::string(StampKey()) + "=" + stamp + "\n";
     else if (FindStampInText(existing, &raw) && !raw.empty()) out = std::string(StampKey()) + "=" + raw + "\n";
+    const int kept = FindKeyInText(existing, FormatKey(), &raw) ? ParseFormat(raw) : 0;
+    if (kept > 0 || format > 0) out += std::string(FormatKey()) + "=" + std::to_string(kept > 0 ? kept : format) + "\n";
     out += generated;
     const std::string carried = KeepUnknownLines(existing, known);
     if (!carried.empty()) {
@@ -345,6 +449,12 @@ struct Stamp {
     std::string raw;           ///< the line's value as written ("" when there is none)
     std::string version;       ///< the normalized version ("2.855.0"); "" when there is no line or it is not a version
     std::string error;         ///< the file exists but could not be read
+    bool hasFormat = false;    ///< it has a project_format line
+    bool formatUnreadable = false;   ///< it has a project_format line that is not a format number (format is then 0)
+    /// The project format: the line's number; with no line, the format of the editor that last saved it (FormatOfVersion,
+    /// 1 when no version is recorded, and 1 when there is no project.okayproj at all); 0 when the line is unreadable or the
+    /// file exists but can't be read (DecideFormat refuses 0: nothing is opened that can't be judged).
+    int format = 1;
 };
 
 inline std::string ProjectFile(const std::string& projectDir) { return okayproj::SettingsPath(projectDir); }
@@ -355,12 +465,18 @@ inline Stamp ReadProjectStamp(const std::string& projectDir) {
     std::error_code ec;
     if (!fs::exists(path, ec) || fs::is_directory(path, ec)) return st;
     std::string text;
-    if (!okayproj::ReadText(path, text)) { st.error = "Couldn't read \"" + path + "\"."; return st; }
+    if (!okayproj::ReadText(path, text)) { st.error = "Couldn't read \"" + path + "\"."; st.format = 0; return st; }
     st.fileFound = true;
     st.hasKey = FindStampInText(text, &st.raw);
     st.version = NormalizeVersion(st.raw);
+    std::string raw;
+    st.hasFormat = FindKeyInText(text, FormatKey(), &raw);
+    st.format = st.hasFormat ? ParseFormat(raw) : FormatOfVersion(st.version);
+    st.formatUnreadable = st.hasFormat && st.format == 0;
     return st;
 }
+/// The project's format, as ReadProjectStamp works it out.
+inline int ReadProjectFormat(const std::string& projectDir) { return ReadProjectStamp(projectDir).format; }
 
 /// The project's stamped version, normalized; "" when there is none (a project made before versions were recorded),
 /// when the file is missing or unreadable, or when the line is not a version.
@@ -377,21 +493,34 @@ inline bool RefreshStamp(const std::string& projectDir, std::string& cached) {
     return true;
 }
 
+/// Set (or, with `remove`, take away) one `key` line of the project's project.okayproj and change nothing else
+/// (SetKeyInText). A missing file is created holding just that line (nothing is made to remove a line). Written whole
+/// or not at all; a file that would not change is not written.
+inline bool WriteProjectKey(const std::string& projectDir, const std::string& key, const std::string& value, std::string* error = nullptr,
+                            bool remove = false) {
+    const std::string path = ProjectFile(projectDir);
+    std::string old;
+    std::error_code ec;
+    const bool exists = fs::exists(path, ec);
+    if (exists && !okayproj::ReadText(path, old)) { if (error) *error = "Couldn't read \"" + path + "\"."; return false; }
+    if (!exists && remove) return true;
+    const std::string text = SetKeyInText(old, key, value, remove);
+    if (exists && text == old) return true;
+    return okayproj::WriteTextAtomic(path, text, error);
+}
 /// Set the project's `engine_version` and change nothing else in project.okayproj (see SetStampInText). A missing file
 /// is created holding just that line. Written whole or not at all (the existing atomic writer); a file that already
 /// says `version` is not written at all (so a read-only project that is already stamped is fine); a read-only file
 /// that has to change is refused with the reason. `version` must be a version ("v2.855" is stored as "2.855.0").
 inline bool WriteProjectVersion(const std::string& projectDir, const std::string& version, std::string* error = nullptr) {
-    auto fail = [&](const std::string& m) { if (error) *error = m; return false; };
     const std::string norm = NormalizeVersion(version);
-    if (norm.empty()) return fail("\"" + version + "\" is not a version number.");
-    const std::string path = ProjectFile(projectDir);
-    std::string old;
-    std::error_code ec;
-    if (fs::exists(path, ec) && !okayproj::ReadText(path, old)) return fail("Couldn't read \"" + path + "\".");
-    const std::string text = SetStampInText(old, norm);
-    if (text == old) return true;
-    return okayproj::WriteTextAtomic(path, text, error);
+    if (norm.empty()) { if (error) *error = "\"" + version + "\" is not a version number."; return false; }
+    return WriteProjectKey(projectDir, StampKey(), norm, error);
+}
+/// Set the project's `project_format` line to `format` (1 or more) and change nothing else.
+inline bool WriteProjectFormat(const std::string& projectDir, int format, std::string* error = nullptr) {
+    if (format < 1) { if (error) *error = "\"" + std::to_string(format) + "\" is not a project format."; return false; }
+    return WriteProjectKey(projectDir, FormatKey(), std::to_string(format), error);
 }
 
 // ---- where the launcher keeps other versions ---------------------------------------------------------------------------

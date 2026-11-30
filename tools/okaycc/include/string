@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <__okay_minmax>
 #include <__string_view>
 #include <__reverse_iterator>
 namespace std {
@@ -72,6 +73,8 @@ public:
         string t(s);  // s may point into this string
         return *this = t;
     }
+    // [string.cons] p30: from a string_view (the template taking a T that converts to one).
+    string &operator=(string_view v) { return assign(v.data(), v.size()); }
     string &operator=(char c) {
         char one[1] = {c};
         assignChars(one, 1);
@@ -143,6 +146,7 @@ public:
     void pop_back() { p_[--n_] = 0; }
     void reserve(unsigned long n) { release(grow(n)); }
     void shrink_to_fit() {}  // [string.capacity]: a non-binding request; kept as it is
+    unsigned long capacity() const { return cap_ ? cap_ - 1 : 0; }  // (cap_ counts the terminating zero)
     void resize(unsigned long n, char c = 0) {
         release(grow(n));
         for (unsigned long i = n_; i < n; ++i) p_[i] = c;
@@ -191,6 +195,14 @@ public:
     string &assign(string_view v, unsigned long pos, unsigned long n = npos) {
         if (pos > v.size()) pos = v.size();
         return assign(v.data() + pos, v.size() - pos < n ? v.size() - pos : n);
+    }
+    string &assign(string_view v) { return assign(v.data(), v.size()); }
+    // [string.assign] p13: from an iterator range (two pointers, istreambuf_iterators, ..).
+    template <typename It>
+    string &assign(It first, It last) {
+        string t(first, last);
+        swap(t);
+        return *this;
     }
     string &assign(unsigned long n, char c) {
         string t(n, c);
@@ -471,6 +483,8 @@ inline string to_string(unsigned long v) {
     snprintf(b, sizeof(b), "%lu", v);
     return string(b);
 }
+inline string to_string(long long v) { return to_string((long)v); }
+inline string to_string(unsigned long long v) { return to_string((unsigned long)v); }
 inline string to_string(double v) {
     char b[400];
     snprintf(b, sizeof(b), "%f", v);
@@ -484,14 +498,14 @@ inline long stol(const string &s, unsigned long *idx = nullptr, int base = 10) {
     return v;
 }
 inline int stoi(const string &s, unsigned long *idx = nullptr, int base = 10) { return (int)stol(s, idx, base); }
-inline long stoll(const string &s, unsigned long *idx = nullptr, int base = 10) { return stol(s, idx, base); }
+inline long long stoll(const string &s, unsigned long *idx = nullptr, int base = 10) { return stol(s, idx, base); }
 inline unsigned long stoul(const string &s, unsigned long *idx = nullptr, int base = 10) {
     char *end = nullptr;
     unsigned long v = strtoul(s.c_str(), &end, base);
     if (idx) *idx = (unsigned long)(end - s.c_str());
     return v;
 }
-inline unsigned long stoull(const string &s, unsigned long *idx = nullptr, int base = 10) { return stoul(s, idx, base); }
+inline unsigned long long stoull(const string &s, unsigned long *idx = nullptr, int base = 10) { return stoul(s, idx, base); }
 inline double stod(const string &s, unsigned long *idx = nullptr) {
     char *end = nullptr;
     double v = strtod(s.c_str(), &end);

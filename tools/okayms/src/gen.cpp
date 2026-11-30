@@ -146,11 +146,44 @@ bool Gen::gen_addr(const Node& node) {
         }
         const StructDef& def = (*structs)[last_type.struct_id];
         const Field* field = nullptr;
+        // The last of the name: a member hides a base's member of the same name. A member of a virtual base (Round 40)
+        // only when the class's own part has none.
         for (const Field& item : def.fields)
-            if (item.name == node.text) field = &item;
+            if (item.name == node.text && (field == nullptr || field->vb >= 0 || item.vb < 0)) field = &item;
         if (field == nullptr) {
             error = "unknown field " + node.text;
             return false;
+        }
+        if (field->vb >= 0) {
+            // A member of a virtual base (Round 40, [class.mi] 4): where that subobject is depends on the whole object,
+            // so the offset is read from the object's virtual base table: rax + vbptr + table[vb + 1], then the member's
+            // offset in the base. Only rax and a temporary slot are used.
+            if (def.vbptr < 0) {
+                error = "no virtual base table pointer for field " + node.text;
+                return false;
+            }
+            const int slot = spill();
+            b(0x48);  // mov rax, [rax + vbptr]
+            b(0x8B);
+            b(0x80);
+            u32(static_cast<uint32_t>(def.vbptr));
+            b(0x48);  // movsxd rax, dword [rax + 4 * (vb + 1)]
+            b(0x63);
+            b(0x80);
+            u32(static_cast<uint32_t>(4 * (field->vb + 1)));
+            b(0x48);  // add rax, [rbp + slot]
+            b(0x03);
+            b(0x85);
+            disp(slot);
+            --temp_depth;
+            const int rest = def.vbptr + field->vb_rel;
+            if (rest != 0) {
+                b(0x48);  // add rax, imm32
+                b(0x05);
+                u32(static_cast<uint32_t>(rest));
+            }
+            last_type = field->type;
+            return true;
         }
         if (field->offset != 0) {
             b(0x48);
@@ -308,7 +341,7 @@ static Node elide_items(const std::vector<StructDef>* structs, const Type& type,
 // and the same for its members of class type ([class.prop] 1, trivially copyable, as okay-ms can tell it).
 bool Gen::bytes_copyable(int sid) const {
     const StructDef& def = (*structs)[static_cast<size_t>(sid)];
-    if (def.poly) return false;
+    if (def.poly || !def.vbases.empty()) return false;
     for (const Method& m : def.methods) {
         if (m.name == "<dtor>") return false;
         if (m.name == "<ctor>" && m.params.size() == 1 && m.params[0].base == 3 && m.params[0].struct_id == sid &&
@@ -323,6 +356,16 @@ bool Gen::bytes_copyable(int sid) const {
 }
 
 bool Gen::store_init(const Type& type, int offset, const Node& node) {
+    if (node.kind == Node::Block && node.text == "init" && type.array_len < 0 && !(type.base == 3 && type.pointers == 0) &&
+        node.kids.size() <= 1) {
+        // A scalar from braces ([dcl.init.list] 3.10 and 3.11): `T v{};` is value-initialized, zero ([dcl.init] 8), and
+        // `T v{x};` is x. Round 41: `int v{};` (RandomExtras.hpp's ShuffleBag::Draw) gave "initializer does not match".
+        if (node.kids.size() == 1) return store_init(type, offset, node.kids[0]);
+        Node zero;
+        zero.kind = Node::IntLit;
+        zero.type.base = 1;
+        return store_init(type, offset, zero);
+    }
     if (node.kind == Node::Block && node.text == "init") {
         // A scalar item where a member or element is itself an aggregate: the braces were left out (elided).
         bool elided = false;
@@ -404,6 +447,18 @@ bool Gen::store_init(const Type& type, int offset, const Node& node) {
             sret_dest_set = true;
             sret_dest_off = offset;
             return gen_expr(node);
+        }
+        if (node.kind == Node::Call && fits_register(type)) {
+            // A small object returned in rax (`{Color::FromBytes(1, 2, 3), ...}`; Round 34, before "not an address: a
+            // call"): its bytes are stored.
+            if (!gen_expr(node)) return false;
+            const int bytes = std::max(1, size_of(type));
+            if (bytes >= 8) b(0x48);
+            else if (bytes == 2) b(0x66);
+            b(bytes == 1 ? 0x88 : 0x89);  // mov [rbp+offset], al/ax/eax/rax
+            b(0x85);
+            disp(offset);
+            return true;
         }
         if (!gen_addr(node)) return false;
         if (last_type.base == 3 && last_type.pointers == 0 && last_type.struct_id == type.struct_id) {
@@ -541,6 +596,22 @@ bool Gen::gen_stmt(const Node& node) {
         }
         if (!node.kids.empty() && !gen_expr(node.kids[0])) return false;
         if (current != nullptr && !node.kids.empty()) convert(last_type, current->ret);
+        if (current != nullptr && current->sret_small) {
+            // A member function's small class (Round 41): its bytes, in rax, go to the hidden pointer, which is returned.
+            // mov rcx, [rbp+sret]; mov [rcx], al/ax/eax/rax; mov rax, rcx.
+            const int bytes = size_of(current->ret);
+            b(0x48);
+            b(0x8B);
+            b(0x8D);
+            disp(current->sret_off);
+            if (bytes == 2) b(0x66);
+            else if (bytes == 8) b(0x48);
+            b(bytes == 1 ? 0x88 : 0x89);
+            b(0x01);
+            b(0x48);
+            b(0x89);
+            b(0xC8);
+        }
         epilogue();
         return true;
     }

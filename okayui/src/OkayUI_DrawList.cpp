@@ -1,4 +1,7 @@
+#include "OkayUI_ContextState.hpp"
 #include <algorithm>
+#include <string>
+#include <cstring>
 #include <cmath>
 #include "OkayUIInternal.hpp"
 #include "okay/UI/OkayUI.hpp"
@@ -19,18 +22,31 @@ void unpack(Color32 c, unsigned char out[4]) {
 }
 
 // A drawing call of the public draw list: dimming off for its duration, overlay batch for the foreground list.
+// On the dock host's list (bottomHost) the geometry is recorded as the host's own window geometry at the bottom of the stacking order
+// (z 0, as docked content), so reorderWindows puts it under every floating window; the window being built (if any) carries on after it.
+int g_hostListDepth = 0;
 struct ListScope {
-    bool prevRaw, prevOv;
-    explicit ListScope(bool overlay) : prevRaw(g_rawDraw), prevOv(g_toOverlay) { g_rawDraw = true; g_toOverlay = overlay || prevOv; }   // the window list draws where the widgets around it do: in a popup, that is the overlay
-    ~ListScope() { g_rawDraw = prevRaw; g_toOverlay = prevOv; }
+    bool prevRaw, prevOv, counted = false, host = false, hadOpen = false; int prevId = 0; unsigned long long prevZ = 0;
+    explicit ListScope(bool overlay, bool bottomHost = false) : prevRaw(g_rawDraw), prevOv(g_toOverlay) {   // the window list draws where the widgets around it do: in a popup, that is the overlay
+        g_rawDraw = true; g_toOverlay = overlay || prevOv;
+        if (!bottomHost || g_toOverlay) return;
+        counted = true;
+        if (g_hostListDepth++ > 0) return;   // a call inside another call of the same list: already recorded
+        host = true;
+        hadOpen = g_wrecOpen >= 0;
+        if (hadOpen) { prevId = g_wrec[g_wrecOpen].id; prevZ = g_wrec[g_wrecOpen].z; }
+        // Consecutive calls on the host's list share one record: the window record reopened after the last call is dropped while still empty.
+        if (hadOpen && g_wrecOpen == g_nwrec - 1 && g_wrec[g_wrecOpen].i0 == g_ni && g_nwrec >= 2 && g_wrec[g_nwrec - 2].id == kDockHostRecId &&
+            g_wrec[g_nwrec - 2].i1 == g_ni) { --g_nwrec; g_wrecOpen = -1; }
+        if (g_wrecOpen < 0 && g_nwrec >= 1 && g_wrec[g_nwrec - 1].id == kDockHostRecId && g_wrec[g_nwrec - 1].i1 == g_ni) g_wrecOpen = g_nwrec - 1;
+        else wrecBegin(kDockHostRecId, 0);
+    }
+    ~ListScope() {
+        if (counted) --g_hostListDepth;
+        if (host) { wrecEnd(); if (hadOpen) wrecBegin(prevId, prevZ); }
+        g_rawDraw = prevRaw; g_toOverlay = prevOv;
+    }
 };
-
-// cos(pi / n) for n = 3..128, worked out once: the mitre of a regular n-gon's stroke.
-float cosHalfTurn(int n) {
-    static float t[129] = {};
-    if (t[n] == 0.0f) t[n] = SDL_cosf(3.14159265f / (float)n);
-    return t[n];
-}
 
 int circleSegments(float r, int requested) {
     if (requested >= 3) return requested > 128 ? 128 : requested;
@@ -53,36 +69,11 @@ void strokePath(const Vec2* in, int n, bool closed, float th, const unsigned cha
     if (closed && m > 2) { const float dx = p[0].x - p[m - 1].x, dy = p[0].y - p[m - 1].y; if (dx * dx + dy * dy < 1.0e-6f) --m; }
     if (m < 2) { if (m == 1) quad(p[0].x - th * 0.5f, p[0].y - th * 0.5f, th, th, c); return; }
     if (m == 2) closed = false;
-    const float half = th * 0.5f;
-    Vec2 off[kMaxPath];
-    auto segNormal = [&](int a, int b) {
-        float dx = p[b].x - p[a].x, dy = p[b].y - p[a].y;
-        const float l = SDL_sqrtf(dx * dx + dy * dy);
-        return Vec2{ -dy / l, dx / l };
-    };
-    for (int i = 0; i < m; ++i) {
-        const bool hasPrev = closed || i > 0, hasNext = closed || i < m - 1;
-        const Vec2 nb = hasNext ? segNormal(i, (i + 1) % m) : segNormal(i - 1, i);
-        const Vec2 na = hasPrev ? segNormal((i + m - 1) % m, i) : nb;
-        float mx = na.x + nb.x, my = na.y + nb.y;
-        const float ml = SDL_sqrtf(mx * mx + my * my);
-        if (ml < 1.0e-4f) { off[i] = Vec2{ na.x * half, na.y * half }; continue; }   // a U-turn: no mitre
-        mx /= ml; my /= ml;
-        float k = mx * na.x + my * na.y;                  // cos of half the turn angle
-        if (k < 0.34f) k = 0.34f;                         // mitre limit about 3x
-        off[i] = Vec2{ mx * half / k, my * half / k };
-    }
-    const int segs = closed ? m : m - 1;
-    for (int i = 0; i < segs; ++i) {
-        const int j = (i + 1) % m;
-        quadPts(p[i].x + off[i].x, p[i].y + off[i].y, p[j].x + off[j].x, p[j].y + off[j].y,
-                p[j].x - off[j].x, p[j].y - off[j].y, p[i].x - off[i].x, p[i].y - off[i].y, c);
-    }
+    strokePathAA(p, m, closed, th, c);
 }
 
 void fillConvex(const Vec2* p, int n, const unsigned char c[4]) {
-    if (n < 3) return;
-    for (int i = 1; i + 1 < n; ++i) tri(p[0].x, p[0].y, p[i].x, p[i].y, p[i + 1].x, p[i + 1].y, c);
+    fillConvexAA(p, n, c);
 }
 
 // The rounded-rectangle outline as a closed path (corner radius `rad`, arcs of 6 segments).
@@ -103,7 +94,7 @@ int roundedRectPath(Vec2* out, float x0, float y0, float x1, float y1, float rad
             const float PI = 3.14159265f;
             const float a0[4] = { PI, 1.5f * PI, 0.0f, 0.5f * PI };
             for (int k = 0; k < 4; ++k)
-                for (int i = 0; i <= 6; ++i) { const float a = a0[k] + (0.5f * PI) * (float)i / 6.0f; c[k][i] = SDL_cosf(a); s[k][i] = SDL_sinf(a); }
+                for (int i = 0; i <= 6; ++i) { const float a = a0[k] + (0.5f * PI) * (float)i / 6.0f; c[k][i] = std::cos(a); s[k][i] = std::sin(a); }
         }
     };
     static const Arcs A;
@@ -131,21 +122,34 @@ Color32 ColorMulAlpha(Color32 c, float alphaMul) {
 }
 
 // ---- DrawList ---------------------------------------------------------------------------------
+void DrawChevron(const DrawList& dl, Vec2 c, float size, int dir, Color32 col, float thickness) {
+    const float h = size * 0.5f, t = thickness > 0.0f ? thickness : (size < 12.0f ? 1.6f : 2.0f);
+    Vec2 a, m, b;
+    switch (dir & 3) {
+        case 1: a = Vec2{c.x - h, c.y - h * 0.5f}; m = Vec2{c.x, c.y + h * 0.5f}; b = Vec2{c.x + h, c.y - h * 0.5f}; break;
+        case 3: a = Vec2{c.x - h, c.y + h * 0.5f}; m = Vec2{c.x, c.y - h * 0.5f}; b = Vec2{c.x + h, c.y + h * 0.5f}; break;
+        case 2: a = Vec2{c.x + h * 0.5f, c.y - h}; m = Vec2{c.x - h * 0.5f, c.y}; b = Vec2{c.x + h * 0.5f, c.y + h}; break;
+        default: a = Vec2{c.x - h * 0.5f, c.y - h}; m = Vec2{c.x + h * 0.5f, c.y}; b = Vec2{c.x - h * 0.5f, c.y + h}; break;
+    }
+    dl.AddLine(a, m, col, t);
+    dl.AddLine(m, b, col, t);
+}
+
 void DrawList::AddLine(Vec2 a, Vec2 b, Color32 col, float th) const {
     if (!finite2(a) || !finite2(b) || !finite1(th) || th <= 0.0f) return;
-    ListScope s(overlay); unsigned char c[4]; unpack(col, c);
+    ListScope s(overlay, bottomHost); unsigned char c[4]; unpack(col, c);
     line(a.x, a.y, b.x, b.y, th, c);
 }
 
 void DrawList::AddRectFilled(Vec2 mn, Vec2 mx, Color32 col, float rounding) const {
     if (!finite2(mn) || !finite2(mx) || mx.x <= mn.x || mx.y <= mn.y) return;
-    ListScope s(overlay); unsigned char c[4]; unpack(col, c);
+    ListScope s(overlay, bottomHost); unsigned char c[4]; unpack(col, c);
     rrect(mn.x, mn.y, mx.x - mn.x, mx.y - mn.y, finite1(rounding) ? rounding : 0.0f, c);
 }
 
 void DrawList::AddRect(Vec2 mn, Vec2 mx, Color32 col, float rounding, float th) const {
     if (!finite2(mn) || !finite2(mx) || mx.x <= mn.x || mx.y <= mn.y || !finite1(th) || th <= 0.0f) return;
-    ListScope s(overlay); unsigned char c[4]; unpack(col, c);
+    ListScope s(overlay, bottomHost); unsigned char c[4]; unpack(col, c);
     const float w = mx.x - mn.x, h = mx.y - mn.y;
     if (th * 2.0f >= w || th * 2.0f >= h) { quad(mn.x, mn.y, w, h, c); return; }   // the stroke fills the box
     if (!finite1(rounding) || rounding <= 0.5f) {   // four bars, drawn inside the rectangle, no overlap
@@ -163,39 +167,37 @@ void DrawList::AddRect(Vec2 mn, Vec2 mx, Color32 col, float rounding, float th) 
 
 void DrawList::AddRectFilledMultiColor(Vec2 mn, Vec2 mx, Color32 tl, Color32 tr, Color32 br, Color32 bl) const {
     if (!finite2(mn) || !finite2(mx) || mx.x <= mn.x || mx.y <= mn.y) return;
-    ListScope s(overlay); unsigned char a[4], b[4], c[4], d[4];
+    ListScope s(overlay, bottomHost); unsigned char a[4], b[4], c[4], d[4];
     unpack(tl, a); unpack(tr, b); unpack(br, c); unpack(bl, d);
     gradQuad(mn.x, mn.y, mx.x - mn.x, mx.y - mn.y, a, b, c, d);
 }
 
 void DrawList::AddCircleFilled(Vec2 center, float radius, Color32 col, int segments) const {
     if (!finite2(center) || !finite1(radius) || radius <= 0.0f) return;
-    ListScope s(overlay); unsigned char c[4]; unpack(col, c);
-    fillCircle(center.x, center.y, radius, c, circleSegments(radius, segments));
+    ListScope s(overlay, bottomHost); unsigned char c[4]; unpack(col, c);
+    fillCircle(center.x, center.y, radius, c, circleSegments(radius, segments), segments < 3);   // only an automatic count is raised
 }
 
 void DrawList::AddCircle(Vec2 center, float radius, Color32 col, int segments, float th) const {
     if (!finite2(center) || !finite1(radius) || radius <= 0.0f || !finite1(th) || th <= 0.0f) return;
-    ListScope s(overlay); unsigned char c[4]; unpack(col, c);
+    ListScope s(overlay, bottomHost); unsigned char c[4]; unpack(col, c);
     const int n = circleSegments(radius, segments);
     float r = radius - th * 0.5f; if (r < 0.0f) r = 0.0f;   // the stroke sits inside `radius`
-    if (th >= radius) { fillCircle(center.x, center.y, radius, c, n); return; }
-    // A regular polygon's stroke: every mitre is radial, half the thickness over cos(pi / n) long (what strokePath works out per
-    // corner), so the ring is drawn straight from the cached unit points: no sines, cosines or square roots per call.
-    const float* u = unitCircle(n);
-    const float k = cosHalfTurn(n), ro = r + th * 0.5f / k, ri = r - th * 0.5f / k;
-    float px = u[(n - 1) * 2], py = u[(n - 1) * 2 + 1];   // angle 2 pi: the first corner
-    for (int i = 0; i < n; ++i) {
-        const float qx = u[i * 2], qy = u[i * 2 + 1];
-        quadPts(center.x + px * ro, center.y + py * ro, center.x + qx * ro, center.y + qy * ro,
-                center.x + qx * ri, center.y + qy * ri, center.x + px * ri, center.y + py * ri, c);
-        px = qx; py = qy;
-    }
+    // A ring this thick has (almost) no hole: its stroke's inner ramp would reach past the centre and the strip would cover pixels
+    // twice (a translucent colour blended twice, a dark spot). It is a filled circle (round 10 review).
+    if (th >= radius - 0.5f) { fillCircle(center.x, center.y, radius, c, n, segments < 3); return; }
+    // A closed path along the ring's centre line, stroked with the ramp (more corners when the circle is big and the count automatic,
+    // as fillCircle has; a caller's own count is kept).
+    const int cn = segments < 3 && n >= 8 ? smoothSegments(radius, n) : n;
+    Vec2 pts[128];
+    const float* u = unitCircle(cn);
+    for (int i = 0; i < cn; ++i) pts[i] = Vec2{ center.x + r * u[i * 2], center.y + r * u[i * 2 + 1] };
+    strokePath(pts, cn, true, th, c);
 }
 
 void DrawList::AddTriangleFilled(Vec2 a, Vec2 b, Vec2 c3, Color32 col) const {
     if (!finite2(a) || !finite2(b) || !finite2(c3)) return;
-    ListScope s(overlay); unsigned char c[4]; unpack(col, c);
+    ListScope s(overlay, bottomHost); unsigned char c[4]; unpack(col, c);
     tri(a.x, a.y, b.x, b.y, c3.x, c3.y, c);
 }
 
@@ -219,16 +221,19 @@ void DrawList::AddQuad(Vec2 a, Vec2 b, Vec2 c3, Vec2 d, Color32 col, float th) c
 void DrawList::AddPolyline(const Vec2* pts, int count, Color32 col, bool closed, float th) const {
     if (!pts || count < 2 || count > kMaxPath || !finite1(th) || th <= 0.0f) return;
     for (int i = 0; i < count; ++i) if (!finite2(pts[i])) return;
-    ListScope s(overlay); unsigned char c[4]; unpack(col, c);
+    ListScope s(overlay, bottomHost); unsigned char c[4]; unpack(col, c);
     strokePath(pts, count, closed, th, c);
 }
 
 void DrawList::AddPolyline(const Vec2* pts, int count, Color32 col, int flags, float th) const { AddPolyline(pts, count, col, (flags & DrawFlags_Closed) != 0, th); }
 
+// Cut into triangles by clipping ears, then filled as one outline (fillPolyAA): the ramp goes round the outline only, so the cuts
+// between the triangles leave no lighter seams (round 10 review: a star filled as ten triangles showed its spokes).
 void DrawList::AddConcavePolyFilled(const Vec2* pts, int count, Color32 col) const {
     if (!pts || count < 3 || count > kMaxPath) return;
     for (int i = 0; i < count; ++i) if (!finite2(pts[i])) return;
     int idx[kMaxPath]; for (int i = 0; i < count; ++i) idx[i] = i;
+    int tris[3 * kMaxPath], nt = 0;
     float area = 0.0f; for (int i = 0; i < count; ++i) { const Vec2 a = pts[i], b = pts[(i + 1) % count]; area += a.x * b.y - b.x * a.y; }
     const float sgn = area < 0.0f ? -1.0f : 1.0f;
     int n = count, guard = 0;
@@ -246,20 +251,22 @@ void DrawList::AddConcavePolyFilled(const Vec2* pts, int count, Color32 col) con
                 if (cross(a, b, p) >= 0.0f && cross(b, c, p) >= 0.0f && cross(c, a, p) >= 0.0f) inside = true;
             }
             if (inside) continue;
-            const Vec2 tri[3] = {a, b, c};
-            AddConvexPolyFilled(tri, 3, col);
+            tris[nt * 3] = ia; tris[nt * 3 + 1] = ib; tris[nt * 3 + 2] = ic; ++nt;
             for (int j = i; j + 1 < n; ++j) idx[j] = idx[j + 1];
             --n; clipped = true;
         }
         if (!clipped) break;   // degenerate outline: stop rather than loop
     }
-    if (n == 3) { const Vec2 tri[3] = {pts[idx[0]], pts[idx[1]], pts[idx[2]]}; AddConvexPolyFilled(tri, 3, col); }
+    if (n == 3) { tris[nt * 3] = idx[0]; tris[nt * 3 + 1] = idx[1]; tris[nt * 3 + 2] = idx[2]; ++nt; }
+    if (nt == 0) return;
+    ListScope s(overlay, bottomHost); unsigned char c[4]; unpack(col, c);
+    fillPolyAA(pts, count, tris, nt, c);
 }
 
 void DrawList::AddConvexPolyFilled(const Vec2* pts, int count, Color32 col) const {
     if (!pts || count < 3 || count > kMaxPath) return;
     for (int i = 0; i < count; ++i) if (!finite2(pts[i])) return;
-    ListScope s(overlay); unsigned char c[4]; unpack(col, c);
+    ListScope s(overlay, bottomHost); unsigned char c[4]; unpack(col, c);
     fillConvex(pts, count, c);
 }
 
@@ -280,34 +287,34 @@ void DrawList::AddText(Vec2 pos, Color32 col, const char* text, float scale) con
     if (!text || !*text || !finite2(pos)) return;
     if (scale == 0.0f) scale = g_theme.textScale;
     else if (!(scale > 0.0f) || !finite1(scale)) return;
-    ListScope s(overlay); unsigned char c[4]; unpack(col, c);
+    ListScope s(overlay, bottomHost); unsigned char c[4]; unpack(col, c);
+    if (std::strchr(text, '\n')) {   // a line break starts the next line a text line lower (Dear ImGui's AddText), not a '?' glyph
+        float y = pos.y;
+        imguiWrap(text, 1.0e9f, scale, [&](const char* l) { if (l[0]) drawText(pos.x, y, l, scale, c); y += fH() * scale; return 1.0e9f; });
+        return;
+    }
     drawText(pos.x, pos.y, text, scale, c);
 }
 
-void DrawList::AddImage(SDL_Texture* tex, Vec2 mn, Vec2 mx, Vec2 uv0, Vec2 uv1, Color32 tint) const {
+void DrawList::AddImage(Tex tex, Vec2 mn, Vec2 mx, Vec2 uv0, Vec2 uv1, Color32 tint) const {
     if (!tex || !finite2(mn) || !finite2(mx) || mx.x <= mn.x || mx.y <= mn.y) return;
-    ListScope s(false); unsigned char c[4]; unpack(tint, c);   // textured geometry always goes to the main batch
+    ListScope s(false, bottomHost); unsigned char c[4]; unpack(tint, c);   // in the batch the widgets around it use (a popup's: the overlay)
     texQuad(mn.x, mn.y, mx.x - mn.x, mx.y - mn.y, tex, uv0.x, uv0.y, uv1.x, uv1.y, c);
-}
-
-// A textured convex polygon: a fan from point 0, each point with its own texture coordinate.
-static void texPoly(SDL_Texture* tex, const Vec2* p, const Vec2* uv, int n, const unsigned char tint[4]) {
-    if (g_cullRow || n < 3) return;
-    setTexture(tex);
-    if (g_nv + n > kMaxVerts || g_ni + (n - 2) * 3 > kMaxIdx) { noteDrop(); setTexture(g_defTex); return; }
-    const SDL_Color sc = toColor(tint);
-    const int base = g_nv;
-    for (int i = 0; i < n; ++i) {
-        SDL_Vertex v; v.color = sc; v.position.x = p[i].x; v.position.y = p[i].y; v.tex_coord.x = uv[i].x; v.tex_coord.y = uv[i].y;
-        g_verts[g_nv++] = v;
-    }
-    for (int i = 1; i + 1 < n; ++i) { g_idx[g_ni++] = base; g_idx[g_ni++] = base + i; g_idx[g_ni++] = base + i + 1; }
-    setTexture(g_defTex);
 }
 
 Vec2 Font::CalcTextSizeA(float size, float, float, const char* text, const char** remaining) const {
     if (remaining) *remaining = text ? text + std::strlen(text) : nullptr;
     if (!text || !*text || !(size > 0.0f) || !std::isfinite(size)) return Vec2{0, 0};
+    if (g_ttf || ttf) {   // the real glyph advances of the text font, scaled to `size` (the fixed cell width below is the bitmap font's)
+        const float k = size / fH();
+        float best = 0.0f; int lines = 1;
+        std::string ln;
+        for (const char* p = text;; ++p) {
+            if (*p == '\n' || !*p) { best = std::max(best, ln.empty() ? 0.0f : fMeasure(ln.c_str()) * k); ln.clear(); if (!*p) break; ++lines; }
+            else ln += *p;
+        }
+        return Vec2{best, (float)lines * size};
+    }
     const float scale = size / (height > 0 ? (float)height : 8.0f), cw = (float)width * scale;
     float best = 0.0f; int lines = 1, cur = 0;
     for (const char* p = text; *p; ++p) {
@@ -318,11 +325,17 @@ Vec2 Font::CalcTextSizeA(float size, float, float, const char* text, const char*
     return Vec2{best * cw, (float)lines * size};
 }
 
-void DrawList::AddText(const Font* font, float fontSize, Vec2 pos, Color32 col, const char* text, const char* textEnd, float, const ImVec4*) const {
+void DrawList::AddText(const Font* font, float fontSize, Vec2 pos, Color32 col, const char* text, const char* textEnd, float wrapWidth, const ImVec4* clip) const {
     if (!text || !finite1(fontSize) || fontSize <= 0.0f) return;
     char buf[1024]; std::size_t n = textEnd && textEnd >= text ? (std::size_t)(textEnd - text) : std::strlen(text);
     if (n > sizeof buf - 1) n = sizeof buf - 1;
     std::memcpy(buf, text, n); buf[n] = 0;
+    if ((finite1(wrapWidth) && wrapWidth > 0.0f) || std::strchr(buf, '\n')) {   // Dear ImGui's wrapped text: one line under the other, fontSize apart
+        float y = pos.y;
+        const float wrapAt = finite1(wrapWidth) && wrapWidth > 0.0f ? wrapWidth : 1.0e9f;
+        imguiWrap(buf, wrapAt, fontSize / 8.0f, [&](const char* l) { if (l[0]) AddText(font, fontSize, Vec2{pos.x, y}, col, l, nullptr, 0.0f, clip); y += fontSize; return wrapAt; });
+        return;
+    }
     const Font* f = font ? font : GetFont();
     if (f && f->ttf) {   // a user font: draw with it for this call at `fontSize` pixels
         const Font* prev = GetFont(); SetFont(f); const float saved = g_theme.textScale; g_theme.textScale = fontSize / 8.0f;
@@ -349,7 +362,7 @@ static int rectPath(Vec2 mn, Vec2 mx, float rounding, int flags, Vec2* pts) {
                       { mn.x + rounding, mx.y - rounding, 1.57079633f, DrawFlags_RoundCornersBottomLeft, mn.x, mx.y } };
     int n = 0;
     for (const C& c : cs) {
-        if (rounding >= 0.5f && (flags & c.bit)) for (int i = 0; i <= arc; ++i) { const float a = c.a0 + 1.57079633f * (float)i / (float)arc; pts[n++] = Vec2{ c.cx + rounding * SDL_cosf(a), c.cy + rounding * SDL_sinf(a) }; }
+        if (rounding >= 0.5f && (flags & c.bit)) for (int i = 0; i <= arc; ++i) { const float a = c.a0 + 1.57079633f * (float)i / (float)arc; pts[n++] = Vec2{ c.cx + rounding * std::cos(a), c.cy + rounding * std::sin(a) }; }
         else pts[n++] = Vec2{c.px, c.py};
     }
     return n;
@@ -375,14 +388,14 @@ void DrawList::AddText(Vec2 pos, Color32 col, const char* text, const char* text
     AddText(pos, col, static_cast<const char*>(buf), 0.0f);
 }
 
-void DrawList::AddImageQuad(SDL_Texture* tex, Vec2 p1, Vec2 p2, Vec2 p3, Vec2 p4, Vec2 uv1, Vec2 uv2, Vec2 uv3, Vec2 uv4, Color32 tint) const {
+void DrawList::AddImageQuad(Tex tex, Vec2 p1, Vec2 p2, Vec2 p3, Vec2 p4, Vec2 uv1, Vec2 uv2, Vec2 uv3, Vec2 uv4, Color32 tint) const {
     if (!tex || !finite2(p1) || !finite2(p2) || !finite2(p3) || !finite2(p4) || !finite2(uv1) || !finite2(uv2) || !finite2(uv3) || !finite2(uv4)) return;
-    ListScope s(false); unsigned char c[4]; unpack(tint, c);
+    ListScope s(false, bottomHost); unsigned char c[4]; unpack(tint, c);
     const Vec2 p[4] = {p1, p2, p3, p4}, uv[4] = {uv1, uv2, uv3, uv4};
     texPoly(tex, p, uv, 4, c);
 }
 
-void DrawList::AddImageRounded(SDL_Texture* tex, Vec2 mn, Vec2 mx, Vec2 uv0, Vec2 uv1, Color32 tint, float rounding, int flags) const {
+void DrawList::AddImageRounded(Tex tex, Vec2 mn, Vec2 mx, Vec2 uv0, Vec2 uv1, Color32 tint, float rounding, int flags) const {
     if (!tex || !finite2(mn) || !finite2(mx) || !finite2(uv0) || !finite2(uv1) || mx.x <= mn.x || mx.y <= mn.y) return;
     if (!std::isfinite(rounding) || rounding < 0.0f) rounding = 0.0f;
     const float w = mx.x - mn.x, h = mx.y - mn.y;
@@ -405,7 +418,7 @@ void DrawList::AddImageRounded(SDL_Texture* tex, Vec2 mn, Vec2 mx, Vec2 uv0, Vec
         if (flags & c.bit) {
             for (int i = 0; i <= arc; ++i) {
                 const float a = c.a0 + 1.57079633f * (float)i / (float)arc;
-                pts[n++] = Vec2{ c.cx + rounding * SDL_cosf(a), c.cy + rounding * SDL_sinf(a) };
+                pts[n++] = Vec2{ c.cx + rounding * std::cos(a), c.cy + rounding * std::sin(a) };
             }
         } else pts[n++] = Vec2{c.px, c.py};
     }
@@ -414,7 +427,7 @@ void DrawList::AddImageRounded(SDL_Texture* tex, Vec2 mn, Vec2 mx, Vec2 uv0, Vec
         uv[i].x = uv0.x + (uv1.x - uv0.x) * (pts[i].x - mn.x) / w;
         uv[i].y = uv0.y + (uv1.y - uv0.y) * (pts[i].y - mn.y) / h;
     }
-    ListScope s(false); unsigned char c[4]; unpack(tint, c);
+    ListScope s(false, bottomHost); unsigned char c[4]; unpack(tint, c);
     // A fan from the first point is convex-safe for a rounded rectangle, but the first point is on a corner arc: use the centre instead.
     Vec2 fan[4 * 17 + 2]; Vec2 fuv[4 * 17 + 2]; int m = 0;
     fan[m] = Vec2{ (mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f };
@@ -428,16 +441,16 @@ void DrawList::AddNgon(Vec2 center, float radius, Color32 col, int n, float th) 
     if (!finite2(center) || !finite1(radius) || radius < 0.0f || n < 3) return;
     if (n > 128) n = 128;
     Vec2 p[128];
-    for (int i = 0; i < n; ++i) { const float a = 6.28318531f * (float)i / (float)n; p[i] = Vec2{ center.x + radius * SDL_cosf(a), center.y + radius * SDL_sinf(a) }; }
+    for (int i = 0; i < n; ++i) { const float a = 6.28318531f * (float)i / (float)n; p[i] = Vec2{ center.x + radius * std::cos(a), center.y + radius * std::sin(a) }; }
     AddPolyline(p, n, col, true, th);
 }
 static int ellipsePoints(Vec2 c, Vec2 r, float rot, int seg, Vec2* p) {
     if (seg <= 0) seg = 32;
     if (seg < 3) seg = 3;
     if (seg > 128) seg = 128;
-    const float cr = SDL_cosf(rot), sr = SDL_sinf(rot);
+    const float cr = std::cos(rot), sr = std::sin(rot);
     for (int i = 0; i < seg; ++i) {
-        const float a = 6.28318531f * (float)i / (float)seg, ex = r.x * SDL_cosf(a), ey = r.y * SDL_sinf(a);
+        const float a = 6.28318531f * (float)i / (float)seg, ex = r.x * std::cos(a), ey = r.y * std::sin(a);
         p[i] = Vec2{ c.x + ex * cr - ey * sr, c.y + ex * sr + ey * cr };
     }
     return seg;
@@ -457,7 +470,7 @@ void DrawList::AddNgonFilled(Vec2 center, float radius, Color32 col, int n) cons
     if (!finite2(center) || !finite1(radius) || radius < 0.0f || n < 3) return;
     if (n > 128) n = 128;
     Vec2 p[128];
-    for (int i = 0; i < n; ++i) { const float a = 6.28318531f * (float)i / (float)n; p[i] = Vec2{ center.x + radius * SDL_cosf(a), center.y + radius * SDL_sinf(a) }; }
+    for (int i = 0; i < n; ++i) { const float a = 6.28318531f * (float)i / (float)n; p[i] = Vec2{ center.x + radius * std::cos(a), center.y + radius * std::sin(a) }; }
     AddConvexPolyFilled(p, n, col);
 }
 
@@ -476,7 +489,7 @@ void DrawList::PathArcTo(Vec2 center, float radius, float a0, float a1, int segm
     if (n > 128) n = 128;
     for (int i = 0; i <= n; ++i) {
         const float a = a0 + (a1 - a0) * (float)i / (float)n;
-        PathLineTo(Vec2{ center.x + radius * SDL_cosf(a), center.y + radius * SDL_sinf(a) });
+        PathLineTo(Vec2{ center.x + radius * std::cos(a), center.y + radius * std::sin(a) });
     }
 }
 void DrawList::PathRect(Vec2 mn, Vec2 mx, float rounding, int) const {
@@ -499,28 +512,30 @@ void DrawList::PathFillConvex(Color32 col) const {
 
 const DrawListHandle ui_core::g_windowList(false);
 const DrawListHandle ui_core::g_foregroundList(true);
-DrawListHandle::operator DrawList*() const { if (isNull) return nullptr; return const_cast<DrawListHandle*>(overlay ? &g_foregroundList : &g_windowList); }
+const DrawListHandle ui_core::g_dockHostList(false, true);
+const DrawListHandle& GetDockHostDrawList() { return g_dockHostList; }
+DrawListHandle::operator DrawList*() const { if (isNull) return nullptr; return const_cast<DrawListHandle*>(overlay ? &g_foregroundList : (bottomHost ? &g_dockHostList : &g_windowList)); }
 // ---- raw geometry ----
 Vec2 GetFontTexUvWhitePixel() { return Vec2{g_whiteU, g_whiteV}; }
-namespace { SDL_Texture* g_texStack[8]; int g_texTop = 0; }
+namespace { Tex g_texStack[8]; int g_texTop = 0; }
 void DrawList::PrimReserve(int idxCount, int vtxCount) const {
     (void)idxCount; (void)vtxCount;
     _VtxCurrentIdx = (unsigned)(overlay ? g_onv : g_nv);
 }
 void DrawList::PrimWriteVtx(Vec2 pos, Vec2 uv, Color32 col) const {
-    ListScope s(overlay);
-    SDL_Vertex* V = g_toOverlay ? g_ovVerts : g_verts;
+    ListScope s(overlay, bottomHost);
+    BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
     int& nv = g_toOverlay ? g_onv : g_nv;
     if ((g_cullRow && !g_toOverlay)) return;
     if (nv + 1 > kMaxVerts) { noteDrop(); return; }
     unsigned char c[4]; unpack(col, c);
-    SDL_Vertex v; v.color = toColor(c);
+    BatchVertex v; v.color = toColor(c);
     v.position.x = std::isfinite(pos.x) ? pos.x : 0.0f; v.position.y = std::isfinite(pos.y) ? pos.y : 0.0f;
     v.tex_coord.x = std::isfinite(uv.x) ? uv.x : 0.0f; v.tex_coord.y = std::isfinite(uv.y) ? uv.y : 0.0f;
     V[nv++] = v;
 }
 void DrawList::PrimWriteIdx(ImDrawIdx idx) const {
-    ListScope s(overlay);
+    ListScope s(overlay, bottomHost);
     int* I = g_toOverlay ? g_ovIdx : g_idx;
     int& ni = g_toOverlay ? g_oni : g_ni;
     const int nv = g_toOverlay ? g_onv : g_nv;
@@ -533,15 +548,24 @@ void DrawList::PrimVtx(Vec2 pos, Vec2 uv, Color32 col) const {
     PrimWriteVtx(pos, uv, col);
 }
 void DrawList::PushTexture(const ImTextureRef& tex) const {
-    ListScope s(overlay);
+    ListScope s(overlay, bottomHost);
     if (g_texTop < 8) g_texStack[g_texTop++] = tex._TexID;
     bindTexture(tex._TexID);
 }
 void DrawList::PopTexture() const {
-    ListScope s(overlay);
+    ListScope s(overlay, bottomHost);
     if (g_texTop <= 0) return;
     --g_texTop;
     bindTexture(g_texTop > 0 ? g_texStack[g_texTop - 1] : g_defTex);
 }
 
+} // namespace OkayUI
+
+// ---- What belongs to one context (OkayUI_ContextState.hpp: each context keeps its own copy of these) ----
+namespace OkayUI {
+OKAYUI_CONTEXT_STATE(
+    OKAYUI_CTX_VAR(ui_core::g_path),
+    OKAYUI_CTX_VAR(ui_core::g_pathN),
+    OKAYUI_CTX_VAR(g_texStack),
+    OKAYUI_CTX_VAR(g_texTop))
 } // namespace OkayUI

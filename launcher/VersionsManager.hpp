@@ -8,6 +8,7 @@
 // and the hand-off file are launcher/VersionsNet.cpp. See docs/release/launcher_versions.md.
 //
 //   <launcher dir>/Versions/<version>/Tools/OkayEngine.exe, OkaySpacePlayer.exe, SDL2.dll     a complete copy of one release
+//                                          (and OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe when it has them)
 //   <launcher dir>/Versions/<version>/install.txt                                              how it got there (kept / installed)
 //   <launcher dir>/Versions/.partial-*  and  .removing-*                                       scratch folders, never listed
 //
@@ -26,6 +27,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "ProjectVersion.hpp"
@@ -44,17 +46,24 @@ constexpr int kDefaultKeepPrevious = 1;
 
 // ---- the files of a release ----------------------------------------------------------------------------------------------
 
-/// The three files that make a complete copy of a release's Tools folder.
-enum class Asset { Editor, Player, Sdl };
+/// The files that make a complete copy of a release's Tools folder. Asset::Sdl (SDL2.dll) belongs to releases made before
+/// 2026-11-27 only: they still need it beside their exes, and it is installed when the version list has it (or the launcher has
+/// a copy); the current programs use no SDL2.dll.
+/// Browser, ScriptEditor and VisualScript are the programs of their own (OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe,
+/// OkaySpaceVisualScript.exe; the launcher's Create and Browser pages start them, launcher/CommandLine.cpp ToolPrograms). Releases and test
+/// builds list them in versions.json since 2026-11-28; an older list does not, and then they are simply not installed (never an error).
+enum class Asset { Editor, Player, Sdl, Browser, ScriptEditor, VisualScript };
+/// The tool programs above, in the order they are downloaded. Optional: installed only when the version list has them with a checksum.
+inline constexpr Asset kToolAssets[] = {Asset::Browser, Asset::ScriptEditor, Asset::VisualScript};
+/// Every file a release can have, in plan order (the editor and the player first, then SDL2.dll, then the tools).
+inline constexpr Asset kReleaseAssets[] = {Asset::Editor, Asset::Player, Asset::Sdl, Asset::Browser, Asset::ScriptEditor, Asset::VisualScript};
+/// True for the tool programs (kToolAssets).
+constexpr bool IsToolAsset(Asset a) { return a == Asset::Browser || a == Asset::ScriptEditor || a == Asset::VisualScript; }
 const char* IndexName(Asset a);          ///< the name in versions.json and on the server ("OkayEngine.exe")
 std::string DiskName(Asset a);           ///< the name inside Versions/<v>/Tools (the editor uses okayver::EditorExeName())
-/// Windows needs SDL2.dll beside every exe; other platforms use the system library.
-constexpr bool kRequireSdl =
-#if defined(_WIN32)
-    true;
-#else
-    false;
-#endif
+/// Whether a version without SDL2.dll is refused. No longer: the current programs have none, and an older version's copy comes
+/// from the version list when it has one.
+constexpr bool kRequireSdl = false;
 
 // ---- versions.json -------------------------------------------------------------------------------------------------------
 
@@ -302,7 +311,9 @@ std::uint64_t DirectorySize(const fs::path& dir);
 /// Remove scratch folders (.partial-*, .removing-*) left by a crash or a failed delete. Returns how many were removed. A .partial- folder in
 /// which something was written less than `busyFor` ago is left alone: it may be an install, or the update's copy of the current editor
 /// (KeepCurrent, on the update thread), still at work (the page's start-up clean-up used to delete those, and the kept copy never appeared).
-int CleanStale(const fs::path& launcherDir, std::chrono::seconds busyFor = std::chrono::seconds(0));
+/// `now` is the time "ago" counts from (tests pass a later time instead of back-dating folders: Windows cannot set a folder's time).
+int CleanStale(const fs::path& launcherDir, std::chrono::seconds busyFor = std::chrono::seconds(0),
+               fs::file_time_type now = fs::file_time_type::clock::now());
 
 struct RemoveGuards {
     std::string running;                 ///< the version of the editor/launcher in use (the one in Tools/): never removed
@@ -319,6 +330,7 @@ Result Remove(const fs::path& launcherDir, const std::string& version, const Rem
 /// Where the running install's files are (Tools/ first, then beside the launcher).
 struct CurrentInstall {
     fs::path editor, player, sdl;
+    std::vector<std::pair<Asset, fs::path>> tools;   ///< the tool programs that are there (kToolAssets order); a missing one is left out
 };
 CurrentInstall FindCurrentInstall(const fs::path& launcherDir);
 /// Copy the current Tools files into Versions/<currentVersion>/Tools (all or nothing) before an update replaces them.

@@ -267,8 +267,10 @@ void TestScrollY() {
     const unsigned txt = ThemeRgba(UI::Style().text);
     CHECK(CountEq(b0, txt, (int)s.box.x, (int)(s.box.y + s.box.h + 1), (int)(s.box.x + s.box.w), (int)(s.box.y + s.box.h + 5)) == 0);
     // the scroll bar is drawn along the right edge
-    const unsigned acc = ThemeRgba(UI::Style().accent);
-    CHECK(CountEq(b0, acc, (int)(s.box.x + s.box.w - 10), (int)s.box.y, (int)(s.box.x + s.box.w), (int)(s.box.y + s.box.h)) > 20);
+    int barPx = 0;   // the thumb: pixels of the right strip that differ from the row just left of it
+    for (int y = (int)s.box.y; y < (int)(s.box.y + s.box.h); ++y)
+        for (int x = (int)(s.box.x + s.box.w - 10); x < (int)(s.box.x + s.box.w); ++x) if (PixelAt(b0, x, y) != PixelAt(b0, (int)(s.box.x + s.box.w - 14), y)) ++barPx;
+    CHECK(barPx > 20);
     const float firstY = s.firstCell.y;
     // wheel over the box scrolls it
     s.r.Wheel(s.box.x + 100, s.box.y + 100, -2.0f, 5);
@@ -432,6 +434,33 @@ void TestRowBg() {
     // outside a table, or before the first row, it does nothing
     UI::TableSetBgColor(UI::TableBg_RowBg0, UI::RGBA(1, 2, 3));
     UI::TableSetBgColor((UI::TableBgTarget)99, UI::RGBA(1, 2, 3), 99);
+}
+
+// The row under the pointer is lit across all its columns in a data table (striped or sortable); a layout table (no RowBg, not
+// sortable) is not touched.
+void TestRowHover() {
+    RUN_SUITE("tables: the row under the pointer is lit");
+    for (int kind = 0; kind < 2; ++kind) {
+        Rig r; UI::Rect rr[4];
+        r.body = [&] {
+            if (UI::BeginTable("h", 2, kind == 0 ? UI::Table_RowBg : UI::TableFlags(0))) {
+                UI::TableSetupColumn("a"); UI::TableSetupColumn("b");
+                for (int i = 0; i < 4; ++i) { UI::TableNextRow(); UI::TableNextColumn(); UI::Text("cell"); rr[i] = UI::GetItemRect(); UI::TableNextColumn(); UI::Text("x"); }
+                UI::EndTable();
+            }
+        };
+        r.Move(600, 460); r.Frames(3);
+        const Bitmap rest = r.sim.Draw(12, 14, 20);
+        r.Move(rr[2].x + 200, CenterY(rr[2])); r.Frames(2);
+        const Bitmap hov = r.sim.Draw(12, 14, 20);
+        const float farX = rr[2].x + 400;   // far from the pointer, in the second column
+        if (kind == 0) {
+            CHECK(P(hov, farX, CenterY(rr[2])) != P(rest, farX, CenterY(rr[2])));   // the whole row is lit
+            CHECK(P(hov, farX, CenterY(rr[1])) == P(rest, farX, CenterY(rr[1])));   // the row above is not
+        } else {
+            CHECK(P(hov, farX, CenterY(rr[2])) == P(rest, farX, CenterY(rr[2])));
+        }
+    }
 }
 
 // ---- hostile input and a fuzz --------------------------------------------------------------------------------------------
@@ -644,6 +673,7 @@ int main() {
     TestPicture();
     TestSpans();
     TestRowBg();
+    TestRowHover();
     TestFuzz();
     TestRowClipper();
     TEST_MAIN_RESULT();

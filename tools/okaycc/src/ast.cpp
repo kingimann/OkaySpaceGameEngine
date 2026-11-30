@@ -97,6 +97,11 @@ bool finishedClassCopy(const Type& t) {
 }
 
 std::unique_ptr<Type> cloneType(const Type& t, bool withDefaults) {
+    // A copy of a finished class (a variable's, a field's or an expression's class type) keeps its
+    // name and facts only, as pointers to it already did: its members are read from the finished
+    // class (canonOf). A full copy at every object of a class was most of the compiler's memory on
+    // the engine's largest files (a class with a hundred member functions, copied with each value).
+    if (t.kind == Type::Kind::Struct && finishedClassCopy(t)) return classByName(t);
     auto n = std::make_unique<Type>();
     n->kind = t.kind;
     n->tag = t.tag;
@@ -106,6 +111,9 @@ std::unique_ptr<Type> cloneType(const Type& t, bool withDefaults) {
     n->rref = t.rref;
     n->cnst = t.cnst;
     n->memberOf = t.memberOf;
+    n->enumOf = t.enumOf;
+    n->signedChar = t.signedChar;
+    n->longLong = t.longLong;
     n->base = t.base;
     n->nonpod = t.nonpod;
     n->hasVptr = t.hasVptr;
@@ -425,6 +433,9 @@ bool isVoidPtr(const Type& t) {
 }
 bool sameType(const Type& a, const Type& b) {
     if (a.kind != b.kind || a.unsign != b.unsign) return false;
+    if (a.enumOf != b.enumOf) return false;  // two enumerations, or one and its underlying type
+    if (a.kind == Type::Kind::Char && a.signedChar != b.signedChar) return false;  // char, signed char
+    if (a.kind == Type::Kind::Long && a.longLong != b.longLong) return false;      // long, long long
     if (a.kind == Type::Kind::Reference && a.rref != b.rref) return false;
     if (a.kind == Type::Kind::Pointer && a.memberOf != b.memberOf) return false;
     if (a.kind == Type::Kind::Pointer || a.kind == Type::Kind::Array || a.kind == Type::Kind::Reference) {
@@ -447,6 +458,22 @@ bool sameType(const Type& a, const Type& b) {
             if (!a.params[i].type || !b.params[i].type || !sameType(*a.params[i].type, *b.params[i].type))
                 return false;
         }
+    }
+    return true;
+}
+
+// sameType and also the const below the top level: a pointer to const or a reference to const is
+// another type than a pointer or reference to the plain type, so f(const std::string &) and
+// f(std::string &) are two overloads ([over.load] p3; [dcl.fct] p5 drops only the top-level const
+// of a parameter, which sameType already ignores).
+bool sameSignature(const Type& a, const Type& b) {
+    if (!sameType(a, b)) return false;
+    if ((a.kind == Type::Kind::Pointer || a.kind == Type::Kind::Array || a.kind == Type::Kind::Reference) && a.inner &&
+        b.inner)
+        return a.inner->cnst == b.inner->cnst && sameSignature(*a.inner, *b.inner);
+    if (a.kind == Type::Kind::Function) {
+        for (std::size_t i = 0; i < a.params.size(); ++i)
+            if (!sameSignature(*a.params[i].type, *b.params[i].type)) return false;
     }
     return true;
 }

@@ -22,6 +22,7 @@ namespace ui2d = okay::ui2d;
 constexpr int kMaxDim = 16384;
 
 struct STex {
+    okay::platform::CountedTexture counted;   // its share of PainterTextures() (the memory report)
     int w = 0, h = 0;
     std::vector<std::uint8_t> px;
     BlendMode blend = BlendMode::Blend;
@@ -48,7 +49,6 @@ public:
     }
 
     PainterKind Kind() const override { return PainterKind::Software; }
-    void* NativeRenderer() override { return nullptr; }
 
     // ---- target ---------------------------------------------------------------------------
     void OutputSize(int* w, int* h) override { SyncSize(); if (w) *w = m_w; if (h) *h = m_h; }
@@ -103,6 +103,7 @@ public:
         t->px.assign((std::size_t)d.width * (std::size_t)d.height * 4, 0);
         if (rgba) std::memcpy(t->px.data(), rgba, t->px.size());
         m_texs.insert(t);
+        t->counted.Count(t->w, t->h);
         return t;
     }
     bool UpdateTexture(ui2d::Tex tex, const ui2d::Rect* r, const void* rgba, int pitch) override {
@@ -112,6 +113,7 @@ public:
         if (r) rc = *r;
         if (rc.x < 0 || rc.y < 0 || rc.w <= 0 || rc.h <= 0 || rc.x + (long long)rc.w > t->w || rc.y + (long long)rc.h > t->h) return false;
         if (pitch < rc.w * 4) return false;
+        okay::platform::NotePainterTextureChange();
         const std::uint8_t* src = (const std::uint8_t*)rgba;
         for (int y = 0; y < rc.h; ++y)
             std::memcpy(&t->px[((std::size_t)(rc.y + y) * (std::size_t)t->w + (std::size_t)rc.x) * 4], src + (std::size_t)y * (std::size_t)pitch, (std::size_t)rc.w * 4);
@@ -121,6 +123,7 @@ public:
     bool SetRenderTarget(ui2d::Tex tex) override {
         STex* nt = nullptr;
         if (tex) { nt = (STex*)tex; if (!m_texs.count(nt) || !nt->target) return false; }
+        if (nt) okay::platform::NotePainterTextureChange();   // whatever is drawn next changes that texture's pixels
         if (nt == m_target) return true;
         LeaveTarget();
         if (nt) {
@@ -404,10 +407,6 @@ std::unique_ptr<okay::platform::Painter> CreateBitmapPainter(int w, int h) {
 }
 
 std::unique_ptr<okay::platform::Painter> CreateWindowPainter(okay::platform::Window& w, const okay::platform::PainterDesc& d, std::string* err) {
-    if (w.Kind() == okay::platform::BackendKind::Sdl2) {
-        if (err) *err = "an sdl2 window is drawn through SDL_Renderer; the software painter needs a window of the own backend";
-        return nullptr;
-    }
     int dw = 0, dh = 0;
     w.GetDrawableSize(dw, dh);
     if (dw < 1 || dh < 1) { if (err) *err = "the window has no drawable size"; return nullptr; }
@@ -442,7 +441,14 @@ void FrameDrawer::Draw(const DrawData& data) {
         ui2d::Tex tex = nullptr;
         if (c.texture) {
             if (c.texture == data.atlasTexture) { tex = m_atlas; if (!tex) continue; }
-            else if (okay::TtfFont* f = FallbackFontOf(c.texture)) { tex = m_p.FontAtlas(f); if (!tex) continue; }
+            else if (okay::TtfFont* f = FallbackFontOf(c.texture)) {
+                tex = m_p.FontAtlas(f);
+                if (!tex) continue;
+                // The painter keeps one texture per face, shared with the host's own text (UIRenderer draws through FontAtlas too and
+                // leaves the texture's colour and alpha mod at its last text colour): ours is tinted by the vertex colours only.
+                m_p.SetTextureColorMod(tex, 255, 255, 255);
+                m_p.SetTextureAlphaMod(tex, 255);
+            }
             else tex = const_cast<void*>(c.texture);   // a texture the app made on this painter (OkayUI::Image)
         }
         if (c.clipOn) { const ui2d::Rect r{c.clipX, c.clipY, c.clipW, c.clipH}; m_p.SetClipRect(&r); }

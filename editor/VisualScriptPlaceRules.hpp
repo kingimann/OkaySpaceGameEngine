@@ -513,7 +513,7 @@ inline const VsRule kBuiltinRules[] = {
     // ---- Debug
     {"print", "Debug", ""}, {"debug", "Debug", ""}, {"debug_log", "Debug", ""}, {"log", "Debug", ""},
     {"log_*", "Debug", ""}, {"trace", "Debug", ""}, {"assert", "Debug", ""}, {"watch", "Debug", ""},
-    {"Debug.*", "Debug", ""},
+    {"Debug.*", "Debug", ""}, {"automation_call_json", "Debug", ""},   // only works inside the automation command script.run
     // ---- Events and messages
     {"on_key", "Input Events", ""}, {"raise", "Messages & Signals", ""}, {"send_event", "Messages & Signals", ""},
     {"send_message", "Messages & Signals", ""}, {"broadcast_event", "Messages & Signals", ""},
@@ -866,7 +866,7 @@ inline const VsRule kBuiltinRules[] = {
     {"ui_set_radio", "Buttons & Inputs", "Sliders & Toggles"},
     {"ui_dropdown_value", "Buttons & Inputs", "Dropdowns & Text Fields"},
     {"ui_set_dropdown", "Buttons & Inputs", "Dropdowns & Text Fields"}, {"ui_clicked", "Buttons & Inputs", ""},
-    {"ui_hovered", "Buttons & Inputs", ""}, {"ui_is_hovered", "Buttons & Inputs", ""},
+    {"ui_hovered", "Buttons & Inputs", ""}, {"ui_is_hovered", "Buttons & Inputs", ""}, {"ui_selected", "Buttons & Inputs", ""},
     {"ui_pointer_over", "Buttons & Inputs", ""}, {"ui_set_interactable", "Buttons & Inputs", ""},
     {"ui_set_button_ease", "Buttons & Inputs", ""}, {"ui_set_focus", "Buttons & Inputs", ""},
     {"ui_set_search", "Buttons & Inputs", "Pickers & Search"}, {"ui_search_*", "Buttons & Inputs", "Pickers & Search"},
@@ -989,6 +989,8 @@ inline const VsRule kBuiltinRules[] = {
     {"steam_invite", "Steam", "Lobbies & Friends"}, {"steam_presence", "Steam", "Lobbies & Friends"},
     {"steam_get_presence", "Steam", "Lobbies & Friends"}, {"steam_cloud_*", "Steam", "Cloud & Workshop"},
     {"steam_workshop_*", "Steam", "Cloud & Workshop"}, {"steam_*", "Steam", ""},
+    {"live_update_*", "Accounts & Online Saves", "Live Updates"}, {"live_config*", "Accounts & Online Saves", "Live Updates"},
+    {"live_feature", "Accounts & Online Saves", "Live Updates"},
     {"account_*", "Accounts & Online Saves", "Accounts"}, {"pf_error", "Accounts & Online Saves", "Accounts"},
     {"pf_id", "Accounts & Online Saves", "Accounts"}, {"pf_logged_in", "Accounts & Online Saves", "Accounts"},
     {"pf_login*", "Accounts & Online Saves", "Accounts"}, {"pf_register", "Accounts & Online Saves", "Accounts"},
@@ -1056,7 +1058,7 @@ inline const VsRule kApiRules[] = {
     {"Time.RampTimeScale*", "Time & Game Speed", "Game Speed"}, {"Time.paused", "Time & Game Speed", "Pausing"},
     {"Time.PushPause*", "Time & Game Speed", "Pausing"}, {"Time.PopPause*", "Time & Game Speed", "Pausing"},
     {"Time.IsPausedBy*", "Time & Game Speed", "Pausing"}, {"Time.*", "Time & Game Speed", "Clock"},
-    {"Debug.*", "Debug", ""}, {"Audio.*", "Music & Volume", ""}, {"SaveGame.*", "Saving & Loading", "Save Slots"},
+    {"Debug.*", "Debug", ""}, {"Automation.*", "Debug", ""}, {"LiveUpdate.*", "Accounts & Online Saves", "Live Updates"}, {"Audio.*", "Music & Volume", ""}, {"SaveGame.*", "Saving & Loading", "Save Slots"},
     {"Localization.*", "Language & Translation", ""}, {"Sequence.*", "Cutscenes", ""},
     {"PostProcess.*", "Post Effects", ""}, {"Fog.*", "Weather & Fog", ""}, {"Weather.*", "Weather & Fog", ""}, {"Wind.*", "Weather & Fog", ""},
     {"NavMeshAgent.*", "Navigation", ""}, {"GridPathAgent2D.*", "Navigation", "Grid Paths"},

@@ -1,3 +1,4 @@
+#include "OkayUI_ContextState.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -36,10 +37,50 @@ void ResizableNextWindow(float minW, float minH) { g_resizeNext = true; g_resize
 // SetNextWindowBgAlpha: scale the alpha of the body geometry a window just drew (vertices from `from` on); the title bar and the content are drawn after and are not touched.
 static void scaleBodyAlpha(int from, float a) {
     if (!(a >= 0.0f) || a >= 1.0f || g_toOverlay) return;
-    for (int i = from; i < g_nv; ++i) g_verts[i].color.a = (Uint8)(g_verts[i].color.a * a + 0.5f);
+    for (int i = from; i < g_nv; ++i) g_verts[i].color.a = (unsigned char)(g_verts[i].color.a * a + 0.5f);
 }
 
+namespace {
+// A bare window (BareNextWindow) begun while another window is open is a REGION of that window, as a Dear ImGui child window is: the
+// open window is kept, the region lays its items out at (x, y, w, h) clipped to it, and its End gives the window back. This is how the
+// screens drawn into an editor window (a Project Settings section, a whole panel body) work in the editor built on OkayUI, where the
+// editor's window is itself an OkayUI window. Up to 8 deep. The region belongs to the window it is in: same stacking order, same hit tests.
+struct RegionSave { WinEnd we; LayoutState lay; CurWin cur; float baseScale; bool posOverride; };
+RegionSave g_regions[8];
+int g_regionTop = 0;
+bool beginRegion(const char* title, float x, float y, float w, float h) {
+    if (g_regionTop >= 8) return false;
+    RegionSave& r = g_regions[g_regionTop++];
+    r.we = g_we; r.lay = g_lay; r.cur = g_curWin; r.baseScale = g_winBaseScale; r.posOverride = g_posOverride;
+    g_bareNext = false; g_pinNext = false; g_resizeNext = false; g_noTitleNext = false; g_wflagsNext = 0; g_posOverride = false;
+    const int id = hashLabel(title);
+    const unsigned long long z = g_curWin.z;
+    g_curWin = CurWin{true, id, x, y, w, h, false};
+    g_curWin.z = z;
+    if (title) std::snprintf(g_curWin.title, sizeof g_curWin.title, "%s", title);
+    g_we = WinEnd(); g_we.open = true; g_we.region = g_regionTop; g_we.id = id; g_we.x = x; g_we.y = y; g_we.w = w; g_we.h = h;
+    PushClipRect(x, y, w, h);
+    const LayoutState parent = g_lay;
+    g_lay = LayoutState();
+    g_lay.active = true; g_lay.winClip = true; g_lay.seed = id;
+    g_lay.ox = x; g_lay.oy = y; g_lay.cx = x; g_lay.cy = y; g_lay.maxRight = x;
+    g_lay.contentW = w; g_lay.bottom = y + h;
+    g_lay.spacingX = parent.spacingX; g_lay.spacingY = parent.spacingY;
+    g_lay.prevX = x; g_lay.prevY = y;
+    g_lay.winX = x; g_lay.winY = y; g_lay.winW = w; g_lay.winH = h; g_lay.baseX = x; g_lay.baseY = y;   // a region's own window coordinates (UseImGuiCoordinates)
+    return true;
+}
+void endRegion() {
+    ChannelsMergeAll();
+    if (g_lay.winClip) PopClipRect();
+    const RegionSave& r = g_regions[--g_regionTop];
+    g_we = r.we; g_lay = r.lay; g_curWin = r.cur; g_winBaseScale = r.baseScale; g_posOverride = r.posOverride;
+}
+}   // namespace
+void ui_core::regionReset() { g_regionTop = 0; }
+
 bool Begin(const char* title, float x, float y, float w, float h, bool* p_open) {
+    if (g_we.open && g_bareNext && !DockInsideBegin() && g_regionTop < 8) return beginRegion(title, x, y, w, h);   // a bare window inside an open one: a region of it
     g_posOverride = false;             // a SetCursorScreenPos left over from the previous window
     g_lay.seed = 0;                    // hash the window id from a FIXED seed so it (and
     const int id = hashLabel(title);   // every widget id under it) is stable across frames
@@ -84,7 +125,7 @@ bool Begin(const char* title, float x, float y, float w, float h, bool* p_open) 
     // a click on the topmost window under the pointer raises it. NoBringToFront windows stay at the bottom.
     {
         const float bh = *collapsed ? titleH : h;
-        const bool fresh = slot && (slot->lastFrame == 0 || slot->lastFrame + 1 < g_frameCount);
+        const bool fresh = slot && (slot->lastFrame == 0 || (slot->lastFrame == 0 || slot->lastFrame + 1 < g_frameCount));
         if (slot) {
             if (noFront) slot->z = 0;
             else if (slot->z == 0) slot->z = ++g_zCounter;
@@ -152,63 +193,62 @@ bool Begin(const char* title, float x, float y, float w, float h, bool* p_open) 
     const unsigned char* titleCol = pick(*collapsed ? Col_TitleBgCollapsed : (g_focusWin == id ? Col_TitleBgActive : Col_TitleBg), g_theme.titleBg);
     g_winBaseScale = g_theme.textScale;
     if (!g_in.blocked && !hidden && pointIn(g_in.mouseX, g_in.mouseY, wx, wy, w, bodyH)) g_ptrOverWindow = true;
-    g_curWin = CurWin{true, id, wx, wy, w, bodyH, slot != nullptr && slot->lastFrame + 1 < g_frameCount};   // appearing: not drawn on the frame before
+    g_curWin = CurWin{true, id, wx, wy, w, bodyH, slot != nullptr && (slot->lastFrame == 0 || slot->lastFrame + 1 < g_frameCount)};   // appearing: never drawn, or not on the frame before
     g_curWin.z = slot ? slot->z : 0;
+    g_curWin.noNav = (wf & (Window_NoNav | Window_NoNavInputs)) != 0;   // a canvas that keeps Tab and the arrows for itself (the Scene view)
     if (title) std::snprintf(g_curWin.title, sizeof g_curWin.title, "%s", title);
     if (slot) { slot->lastFrame = g_frameCount; if (title) std::snprintf(slot->title, sizeof slot->title, "%s", title); }
     if (!hidden) registerWindowRect(id, g_curWin.z, wx, wy, w, bodyH);
     wrecBegin(id, g_curWin.z);
     g_we = WinEnd(); g_we.open = true; g_we.hidden = hidden; g_we.id = id; g_we.slot = slot ? (int)(slot - g_wins) : -1;
     g_we.autoSize = autoSize; g_we.x = wx; g_we.y = wy; g_we.w = w; g_we.h = h; g_we.titleH = titleH;
+    // Window_MenuBar (Dear ImGui's documented meaning: the window has a menu bar): a row under the title bar is kept for it, the content
+    // starts below it, and BeginMenuBar draws there even when the window calls it after its other content.
+    const float menuBarH = (wf & Window_MenuBar) ? rowH() : 0.0f;
+    g_we.menuBarH = menuBarH;
     if (bare) {
         // A bare window draws no frame at all: the host's own window behind it is the background.
-    } else if (g_look) {   // launcher window: shadow, rounded body with a hairline, slim title bar
+    } else {
+        // The design's window: a shadow as deep as the design asks, a rounded body inside a hairline, and a clean header in the
+        // sunken colour: the title (dimmer when the window does not have focus), a close cross on a round chip that turns the
+        // danger colour under the pointer, and the fold chevron only while the pointer is over its corner (or the window is folded).
         const float wr = g_theme.windowRounding;
         if (!noBg) {
-            if (g_theme.windowShadow) softShadow(wx, wy, w, bodyH, wr);
+            if (g_theme.windowShadow) elevation(wx, wy, w, bodyH, wr, g_theme.shadowDepth);
             rrect(wx, wy, w, bodyH, wr, g_theme.border);
             rrect(wx + 1.0f, wy + 1.0f, w - 2.0f, bodyH - 2.0f, wr > 1.0f ? wr - 1.0f : 0.0f, pick(Col_WindowBg, g_theme.panel));
         }
         scaleBodyAlpha(bodyV0, bgAlpha);
-        if (!noTitle) rrect(wx + 1.0f, wy + 1.0f, w - 2.0f, titleH - 1.0f, wr > 1.0f ? wr - 1.0f : 0.0f, titleCol);
-        if (!noTitle && !*collapsed && titleH > wr) quad(wx + 1.0f, wy + wr, w - 2.0f, titleH - wr, titleCol);
-        if (!noTitle && !*collapsed) quad(wx + 1.0f, wy + titleH - 1.0f, w - 2.0f, 1.0f, g_theme.border);
-        const float s0 = g_theme.textScale;
         if (!noTitle) {
-        if (!noCollapse) chevron(wx + btn * 0.5f, wy + titleH * 0.5f, 9.0f, !*collapsed, overCaret ? g_theme.text : pick(Col_TextDisabled, g_theme.textDim));
-        if (title && *title) drawText(noCollapse ? wx + 10.0f : wx + btn, wy + (titleH - textH()) * 0.5f, VisLabel(title).b, s0, g_theme.text);
+            rrect(wx + 1.0f, wy + 1.0f, w - 2.0f, titleH - 1.0f, wr > 1.0f ? wr - 1.0f : 0.0f, titleCol);
+            if (!*collapsed && titleH > wr) quad(wx + 1.0f, wy + wr, w - 2.0f, titleH - wr, titleCol);
+            if (!*collapsed) quad(wx + 1.0f, wy + titleH - 1.0f, w - 2.0f, 1.0f, g_theme.border);
+            const float s0 = g_theme.textScale;
+            const bool focusedWin = g_focusWin == id;
+            // The title starts at the header's padding (no gap for a fold arrow). The fold chevron shows on the right, before the
+            // close cross, while the pointer is over the header or the window is folded; the fold still answers a click on the
+            // header's left corner as before (behaviour unchanged).
+            const bool overHeader = !g_in.blocked && pointIn(g_in.mouseX, g_in.mouseY, wx, wy, w, titleH);
+            if (!noCollapse && (overHeader || *collapsed))
+                chevron(wx + w - (p_open ? btn : 0.0f) - btn * 0.5f, wy + titleH * 0.5f, 8.0f, !*collapsed, overHeader ? g_theme.text : pick(Col_TextDisabled, g_theme.textDim));
+            if (title && *title)
+                drawText(wx + 12.0f, wy + (titleH - textH()) * 0.5f, VisLabel(title).b, s0, focusedWin ? g_theme.text : g_theme.textDim);
+            if (p_open) {
+                unsigned char tmp[4];
+                const float cr = std::min(btn, titleH) * 0.5f - 5.0f, ccx = closeX + btn * 0.5f, ccy = wy + titleH * 0.5f;
+                const float over = anim(id ^ 0xc105, 0, overClose);
+                if (over > 0.0f && cr > 2.0f) fillCircle(ccx, ccy, cr, withAlpha(g_theme.danger, 0.85f * over, tmp), 24);
+                unsigned char xc[4];
+                xMark(ccx, ccy, 8.0f, mixColor(pick(Col_TextDisabled, g_theme.textDim), g_theme.onAccent, over, xc));
+            }
         }
-        if (p_open && !noTitle) {
-            unsigned char tmp[4];
-            const unsigned char white[4] = {255, 255, 255, 255};
-            if (overClose) rrect(closeX + 5.0f, wy + 5.0f, btn - 10.0f, titleH - 10.0f, 6.0f, withAlpha(white, 0.10f, tmp));
-            xMark(closeX + btn * 0.5f, wy + titleH * 0.5f, 9.0f, overClose ? g_theme.text : pick(Col_TextDisabled, g_theme.textDim));
-        }
-    } else if (!noBg) {
-    Panel(wx, wy, w, bodyH);
-    scaleBodyAlpha(bodyV0, bgAlpha);
-    }
-    if (!g_look && !bare && !noTitle) {
-    // Title bar: round the TOP corners to match the panel, square at the bottom edge
-    // (drawn as a rounded rect, then a square strip fills its lower half flush to body).
-    const float rd = rnd();
-    rrect(wx, wy, w, titleH, rd, titleCol);
-    if (titleH > rd) quad(wx, wy + rd, w, titleH - rd, titleCol);
-    quad(wx, wy + titleH - 2.0f, w, 2.0f, g_theme.accent);
-    const float s = g_theme.textScale;
-    if (!noCollapse) drawText(wx + 8.0f, wy + (titleH - textH()) * 0.5f, *collapsed ? "+" : "-", s, g_theme.text);  // caret
-    if (title && *title) drawText(wx + 8.0f + (noCollapse ? 0.0f : fCharW() * s * 2.0f), wy + (titleH - textH()) * 0.5f, VisLabel(title).b, s, g_theme.text);
-    if (p_open) {
-        const unsigned char* xcol = overClose ? g_theme.accent : g_theme.text;
-        drawText(closeX + (btn - fCharW() * s) * 0.5f, wy + (titleH - textH()) * 0.5f, "x", s, xcol);
-    }
     }
 
     if (*collapsed) { g_lay.active = false; return false; }   // folded: skip content
 
     if (resizable) {   // grip marks: two diagonal strokes in the corner
         const bool gripAct = g_active == (id ^ 0x6f1d), gripHot = g_hot == (id ^ 0x6f1d);
-        const unsigned char* gc = gripAct ? pick(Col_ResizeGripActive, g_theme.accent) : (gripHot ? pick(Col_ResizeGripHovered, g_theme.accent) : pick(Col_ResizeGrip, g_theme.textDim));
+        const unsigned char* gc = gripAct ? pick(Col_ResizeGripActive, g_theme.accent) : (gripHot ? pick(Col_ResizeGripHovered, g_theme.accent) : pick(Col_ResizeGrip, g_theme.textFaint));
         line(wx + w - 4.0f, wy + h - 12.0f, wx + w - 12.0f, wy + h - 4.0f, 1.5f, gc);
         line(wx + w - 4.0f, wy + h - 7.0f, wx + w - 7.0f, wy + h - 4.0f, 1.5f, gc);
     }
@@ -230,14 +270,15 @@ bool Begin(const char* title, float x, float y, float w, float h, bool* p_open) 
     g_lay.active = true;
     g_lay.seed = id;
     g_lay.ox = wx + pad;
-    g_lay.oy = wy + titleH + pad - scrollY;
+    g_lay.oy = wy + titleH + menuBarH + pad - scrollY;
+    g_lay.winX = wx; g_lay.winY = wy; g_lay.winW = w; g_lay.winH = h; g_lay.baseX = wx; g_lay.baseY = wy - scrollY;
     g_lay.cx = g_lay.ox;
     g_lay.cy = g_lay.oy;
     g_lay.maxRight = g_lay.ox;
     g_we.laid = true; g_we.scrolls = flagStyle; g_we.showBar = showBar; g_we.pad = pad; g_we.ox = g_lay.ox; g_we.oy = g_lay.oy;
     g_lay.contentW = w - 2.0f * pad - (showBar ? kScrollbarW : 0.0f);
     g_lay.bottom = wy + h - pad;
-    g_lay.spacingX = g_look ? 9.0f : 8.0f; g_lay.spacingY = g_look ? 8.0f : 6.0f;
+    g_lay.spacingX = (g_look ? 9.0f : 8.0f) * g_theme.spacing; g_lay.spacingY = (g_look ? 8.0f : 6.0f) * g_theme.spacing;   // density
     g_lay.indent = 0.0f;
     g_lay.pendingSameLine = false;
     g_lay.prevX = g_lay.ox; g_lay.prevY = g_lay.oy; g_lay.prevW = 0.0f; g_lay.prevH = 0.0f;
@@ -248,21 +289,20 @@ bool Begin(const char* title, float x, float y, float w, float h, bool* p_open) 
 // With a pushed StyleVar_ScrollbarSize the bar is that wide and the grab sits 2 pixels inside it on every side, fully rounded.
 void ui_core::scrollbarThumb(float sbx, float top, float trackH, float thumbY, float thumbH, bool active, bool over, bool track) {
     const float bw = g_sbSize > 0.0f ? g_sbSize : kScrollbarW;
-    if (track && (!g_look || colorIsSet(Col_ScrollbarBg))) quad(sbx, top, bw, trackH, pick(Col_ScrollbarBg, g_theme.track));
-    if (g_look || g_sbSize > 0.0f) {   // thin rounded thumb, faint until hovered
-        unsigned char tmp[4];
-        const unsigned char white[4] = {255, 255, 255, 255};
-        const unsigned char* tc2 = active ? pick(Col_ScrollbarGrabActive, g_theme.accent) : (over ? pick(Col_ScrollbarGrabHovered, withAlpha(white, 0.26f, tmp)) : pick(Col_ScrollbarGrab, withAlpha(white, 0.14f, tmp)));
-        if (g_sbSize > 0.0f) { const float gw = std::max(1.0f, bw - 4.0f); rrect(sbx + 2.0f, thumbY + 2.0f, gw, thumbH - 4.0f, gw * 0.5f, tc2); }
-        else rrect(sbx + 3.0f, thumbY + 2.0f, kScrollbarW - 5.0f, thumbH - 4.0f, (kScrollbarW - 5.0f) * 0.5f, tc2);
-    } else {
-        const unsigned char* tc = active ? pick(Col_ScrollbarGrabActive, g_theme.text) : (over ? pick(Col_ScrollbarGrabHovered, g_theme.text) : pick(Col_ScrollbarGrab, g_theme.accent));
-        quad(sbx + 1.0f, thumbY, kScrollbarW - 2.0f, thumbH, tc);
-    }
+    if (track && colorIsSet(Col_ScrollbarBg)) quad(sbx, top, bw, trackH, pick(Col_ScrollbarBg, g_theme.track));
+    // A thin overlay thumb: a faint ink pill that is slim at rest and grows (and brightens) under the pointer; the accent while
+    // dragged. It sits at the right of the bar's room, so the layout never moves when it grows.
+    unsigned char tmp[4];
+    const unsigned char* tc2 = active ? pick(Col_ScrollbarGrabActive, g_theme.accent)
+                                      : (over ? pick(Col_ScrollbarGrabHovered, withAlpha(g_theme.ink, 0.34f, tmp)) : pick(Col_ScrollbarGrab, withAlpha(g_theme.ink, 0.18f, tmp)));
+    if (g_sbSize > 0.0f) { const float gw = std::max(1.0f, bw - 4.0f); rrect(sbx + 2.0f, thumbY + 2.0f, gw, thumbH - 4.0f, gw * 0.5f, tc2); return; }
+    const float gw = (over || active) ? kScrollbarW - 3.0f : 4.0f;
+    rrect(sbx + kScrollbarW - 2.0f - gw, thumbY + 2.0f, gw, thumbH - 4.0f, gw * 0.5f, tc2);
 }
 
 bool ui_core::g_dockAware = false, ui_core::g_dockRouted = false;   // SetDockAwareBegin: Begin runs a window of the dock layout as DockBegin; the End that closes it as DockEnd
 void End() {
+    if (g_we.open && g_we.region > 0) { endRegion(); return; }   // the End of a region (a bare window begun inside a window)
     if (g_dockRouted) { g_dockRouted = false; DockEnd(); return; }   // closes a Begin that was run as DockBegin (SetDockAwareBegin); DockEnd calls End again, now plain
     ChannelsMergeAll();   // a channel split left open ends with its window
     if (g_winItemWDepth > 0) { if (g_itemWTop >= g_winItemWDepth) g_itemWTop = g_winItemWDepth - 1; g_winItemWDepth = 0; }
@@ -313,6 +353,7 @@ void End() {
         if (g_we.hidden && g_nwrec > 0 && g_wrec[g_nwrec - 1].id == g_we.id) {   // the measuring frame leaves no trace
             const WinRec& r = g_wrec[--g_nwrec];
             g_nv = r.v0; g_ni = r.i0; g_nspans = r.ns0; g_curClipOn = r.clipOn; g_curClipRect = r.clip; g_curTex = r.tex;
+            fontRunsRewind(false, g_nv); spanLostRewind(g_ni);
         }
         g_we = WinEnd();
     }
@@ -330,46 +371,89 @@ void SetNextWindowPos(Vec2 pos, Cond cond, Vec2 pivot) {
     g_nextWinPos = NextWin{true, pos.x, pos.y, (int)cond, px, py};
 }
 void SetNextWindowSize(Vec2 size, Cond cond) { g_nextWinSize = NextWin{true, size.x, size.y, (int)cond}; }
+void ui_core::clearNextWindowData() { g_nextWinPos.set = g_nextWinSize.set = false; g_nextWinFocus = false; g_nextCollapse = NextCollapse(); g_nextBgAlpha = -1.0f; }
 
 // A window's id is hashed from a fixed seed (as Begin does), whatever widget ids were being built before.
 static int windowId(const char* title) { const auto saved = g_lay.seed; g_lay.seed = 0; const int id = hashLabel(title); g_lay.seed = saved; return id; }
 
+IO& IoRaw();   // OkayUI.cpp: the IO as the host wrote it (ConfigFlags)
 void SetDockAwareBegin(bool on) { g_dockAware = on; }
 bool DockAwareBegin() { return g_dockAware; }
 bool Begin(const char* title, bool* p_open, int flags) {
-    if (g_dockAware && title && *title && !g_dockRouted && !DockInsideBegin() && (GetDockLayout().Contains(title) || DockClosedPending(title))) { g_dockRouted = true; return DockBegin(title, p_open, flags); }
-    if (!title) { g_nextWinPos.set = g_nextWinSize.set = false; g_nextWinFocus = false; g_nextCollapse = NextCollapse(); g_nextBgAlpha = -1.0f; return false; }
+    // Dear ImGui's documented docking rule: with ConfigFlags_DockingEnable set on the IO, a window that sits in the dock layout is drawn docked
+    // by its ordinary Begin (the same routing SetDockAwareBegin(true) asks for).
+    const bool dockAware = g_dockAware || (IoRaw().ConfigFlags & ConfigFlags_DockingEnable) != 0;
+    if (dockAware && title && *title && !g_dockRouted && !DockInsideBegin() && (DockAdoptTitle(title) || DockClosedPending(title))) {
+        if (g_nextWinFocus) { g_nextWinFocus = false; SetWindowFocus(title); }   // SetNextWindowFocus on a docked window: its tab is chosen first
+        g_dockRouted = true; return DockBegin(title, p_open, flags);
+    }
+    if (!title) { clearNextWindowData(); return false; }
     const int id = windowId(title);
     WinSlot* slot = nullptr; bool created = false;
     for (WinSlot& ws : g_wins) if (ws.used && ws.id == id) { slot = &ws; break; }
     if (!slot) for (WinSlot& ws : g_wins) if (!ws.used) { created = true; ws.used = true; ws.id = id; ws.x = 60.0f; ws.y = 60.0f; ws.w = 320.0f; ws.h = 240.0f; ws.sized = true; slot = &ws; break; }
     NextWin np = g_nextWinPos, ns = g_nextWinSize;
     g_nextWinPos.set = g_nextWinSize.set = false;
-    if (np.set && (np.pivX != 0.0f || np.pivY != 0.0f)) {   // SetNextWindowPos with a pivot: move the point of the window that sits at the position
-        const float pw = ns.set ? ns.x : (slot && slot->sized ? slot->w : 320.0f), ph = ns.set ? ns.y : (slot && slot->sized ? slot->h : 240.0f);
-        np.x -= np.pivX * pw; np.y -= np.pivY * ph;
-    }
+    // SetNextWindowPos with a pivot: the point at (pivX, pivY) of the window's size sits at the position. With a slot the size is the one
+    // the window is drawn at this frame, worked out below once it is known; without one, the asked size.
+    const bool pivot = np.set && (np.pivX != 0.0f || np.pivY != 0.0f);
+    if (pivot && !slot) { np.x -= np.pivX * (ns.set ? ns.x : 320.0f); np.y -= np.pivY * (ns.set ? ns.y : 240.0f); }
     bool pin = false;
     if (slot) {
-        const bool appearing = slot->lastFrame + 1 < g_frameCount;      // not drawn on the frame before
+        const bool appearing = (slot->lastFrame == 0 || slot->lastFrame + 1 < g_frameCount);      // not drawn on the frame before
         auto apply = [&](const NextWin& n, bool& init) {
             if (!n.set) return false;
             const bool take = n.cond == Cond_Always || ((n.cond == Cond_Once || n.cond == Cond_FirstUseEver) && !init) || (n.cond == Cond_Appearing && appearing);
             if (take) init = true;
             return take;
         };
-        if (apply(np, slot->posInit)) { slot->x = np.x; slot->y = np.y; pin = (np.cond == Cond_Always); }
-        if (apply(ns, slot->sizeInit)) { slot->w = ns.x; slot->h = ns.y; slot->sized = true; }
+        const bool posTaken = apply(np, slot->posInit);
+        if (posTaken) { slot->x = np.x; slot->y = np.y; pin = (np.cond == Cond_Always); }
+        if (apply(ns, slot->sizeInit)) {
+            slot->w = ns.x; slot->h = ns.y; slot->sized = true;
+            // Dear ImGui's documented rule: an axis of 0 asks for an auto-fit on that axis. The window is measured once (its first frame
+            // is not shown, as an auto-resizing one's), then that axis takes the content's size and the window can be resized as usual.
+            const int fit = (!(ns.x > 0.0f) ? 1 : 0) | (!(ns.y > 0.0f) ? 2 : 0);
+            if (fit) {
+                const bool again = ns.cond == Cond_Always && slot->measured && slot->fitAxes == 0;   // asked every frame: measured once, not hidden again
+                slot->fitAxes = fit; slot->fitW = ns.x > 0.0f ? ns.x : 320.0f; slot->fitH = ns.y > 0.0f ? ns.y : 240.0f;
+                if (!again) slot->measured = false;
+            }
+            else slot->fitAxes = 0;
+        }
+        if (slot->fitAxes && slot->measured) {   // measured: the fitted axes take the content's size, the others what was asked
+            slot->w = (slot->fitAxes & 1) ? slot->autoW : slot->fitW;
+            slot->h = (slot->fitAxes & 2) ? slot->autoH : slot->fitH;
+            // as Dear ImGui's auto-fit, never bigger than the display (it scrolls instead)
+            if (g_dispW > 40.0f) slot->w = std::min(slot->w, g_dispW - 20.0f);
+            if (g_dispH > 40.0f) slot->h = std::min(slot->h, g_dispH - 20.0f);
+            slot->fitAxes = 0;
+        }
+        if (slot->fitAxes) { slot->w = slot->fitW; slot->h = slot->fitH; }   // measuring: laid out at the asked width
         if (created) slot->posInit = slot->sizeInit = true;            // a window that exists has had its first use (FirstUseEver / Once are spent)
         if (flags & Window_NoMove) pin = true;
         if (!slot->sized) { slot->w = 320.0f; slot->h = 240.0f; slot->sized = true; }
+        // The pivot with the size the window is drawn at: an auto-resizing window that was measured takes its content's size in the core
+        // Begin (slot->w / h still hold last frame's, or a SetNextWindowSize that auto-resize overrides). One still to be measured is not
+        // shown this frame; a position kept only once (Once, FirstUseEver, Appearing) is placed again when the measured size is known.
+        const bool autoRes = (flags & Window_AlwaysAutoResize) != 0;
+        const bool measuring = (autoRes && !slot->measured) || slot->fitAxes != 0;
+        const float drawW = autoRes && slot->measured ? slot->autoW : slot->w, drawH = autoRes && slot->measured ? slot->autoH : slot->h;
+        if (posTaken && pivot) {
+            slot->x = np.x - np.pivX * drawW; slot->y = np.y - np.pivY * drawH;
+            slot->pivPending = measuring; slot->pivAtX = np.x; slot->pivAtY = np.y; slot->pivX = np.pivX; slot->pivY = np.pivY;
+        } else if (posTaken) slot->pivPending = false;
+        else if (slot->pivPending && !measuring) {
+            slot->x = slot->pivAtX - slot->pivX * drawW; slot->y = slot->pivAtY - slot->pivY * drawH;
+            slot->pivPending = false;
+        }
     }
     const float x = slot ? slot->x : (np.set ? np.x : 60.0f), y = slot ? slot->y : (np.set ? np.y : 60.0f);
     const float w = slot ? slot->w : (ns.set ? ns.x : 320.0f), h = slot ? slot->h : (ns.set ? ns.y : 240.0f);
     if (g_nextCollapse.set) {   // SetNextWindowCollapsed, with the same conditions as position and size
         const NextCollapse nc = g_nextCollapse; g_nextCollapse = NextCollapse();
         if (slot) {
-            const bool appearing = slot->lastFrame + 1 < g_frameCount;
+            const bool appearing = (slot->lastFrame == 0 || slot->lastFrame + 1 < g_frameCount);
             const bool take = nc.cond == Cond_Always || ((nc.cond == Cond_Once || nc.cond == Cond_FirstUseEver) && !slot->collInit) || (nc.cond == Cond_Appearing && appearing);
             if (take) { *openState(id ^ 0x5c01, false) = nc.value; slot->collInit = true; }
         }
@@ -377,19 +461,29 @@ bool Begin(const char* title, bool* p_open, int flags) {
     g_bgAlphaCore = g_nextBgAlpha; g_nextBgAlpha = -1.0f;
     if (pin) PinNextWindow();
     if (g_nextWinFocus) { g_nextWinFocus = false; SetWindowFocus(title); }
+    if (slot && slot->fitAxes) flags |= Window_AlwaysAutoResize;   // the measuring frame (hidden)
     if (!(flags & (Window_NoResize | Window_AlwaysAutoResize))) ResizableNextWindow(96.0f, 64.0f);
     g_noTitleNext = (flags & Window_NoTitleBar) != 0;
     g_wflagsNext = flags | kWinFlagStyle;
     return Begin(title, x, y, w, h, (flags & Window_NoTitleBar) ? nullptr : p_open);
 }
 
-Vec2 GetWindowPos() { return g_curWin.valid ? Vec2{g_curWin.x, g_curWin.y} : Vec2{0, 0}; }
-Vec2 GetWindowSize() { return g_curWin.valid ? Vec2{g_curWin.w, g_curWin.h} : Vec2{0, 0}; }
-float GetWindowWidth() { return g_curWin.valid ? g_curWin.w : 0.0f; }
-float GetWindowHeight() { return g_curWin.valid ? g_curWin.h : 0.0f; }
+// With UseImGuiCoordinates, inside a child or a popup these are the child's or popup's rectangle, as in Dear ImGui.
+static bool innerWin() { return g_imguiCoords && g_lay.active && g_lay.winW > 0.0f; }
+Vec2 GetWindowPos() { if (innerWin()) return Vec2{g_lay.winX, g_lay.winY}; return g_curWin.valid ? Vec2{g_curWin.x, g_curWin.y} : Vec2{0, 0}; }
+Vec2 GetWindowSize() { if (innerWin()) return Vec2{g_lay.winW, g_lay.winH}; return g_curWin.valid ? Vec2{g_curWin.w, g_curWin.h} : Vec2{0, 0}; }
+float GetWindowWidth() { return GetWindowSize().x; }
+float GetWindowHeight() { return GetWindowSize().y; }
 bool IsWindowHovered() {
-    return g_curWin.valid && !g_in.blocked && pointIn(g_in.mouseX, g_in.mouseY, g_curWin.x, g_curWin.y, g_curWin.w, g_curWin.h)
-           && !coveredByHigher(g_in.mouseX, g_in.mouseY, g_curWin.z, g_curWin.id);
+    if (!g_curWin.valid || g_in.blocked || !pointIn(g_in.mouseX, g_in.mouseY, g_curWin.x, g_curWin.y, g_curWin.w, g_curWin.h)
+        || coveredByHigher(g_in.mouseX, g_in.mouseY, g_curWin.z, g_curWin.id)) return false;
+    // An open menu list, combo list or popup over the pointer (last frame's) is what is hovered, not the window under it, as in Dear ImGui:
+    // the editor's Scene view took the click that picked a View > Panels row and selected the object under it.
+    if (g_popupTop == 0) {
+        for (int i = 0; i < g_ovPrevN; ++i) if (g_ovPrev[i].modal || pointIn(g_in.mouseX, g_in.mouseY, g_ovPrev[i].x, g_ovPrev[i].y, g_ovPrev[i].w, g_ovPrev[i].h)) return false;
+        for (int i = 0; i < g_popPrevN; ++i) if (pointIn(g_in.mouseX, g_in.mouseY, g_popPrev[i].x, g_popPrev[i].y, g_popPrev[i].w, g_popPrev[i].h)) return false;
+    }
+    return true;
 }
 bool IsWindowFocused() { return g_curWin.valid && g_focusWin == g_curWin.id; }
 bool IsWindowAppearing() { return g_curWin.valid && g_curWin.appearing; }
@@ -409,7 +503,7 @@ bool SetWindowSize(const char* title, Vec2 size, Cond cond) {
     if (!title || !*title || !std::isfinite(size.x) || !std::isfinite(size.y)) return false;
     const int id = windowId(title);
     for (WinSlot& ws : g_wins) if (ws.used && ws.id == id) {
-        const bool appearing = ws.lastFrame + 1 < g_frameCount;
+        const bool appearing = (ws.lastFrame == 0 || ws.lastFrame + 1 < g_frameCount);
         const bool take = cond == Cond_Always || (cond == Cond_Appearing && appearing) || ((cond == Cond_Once || cond == Cond_FirstUseEver) && !ws.sizeInit);
         if (!take) return true;   // found, the condition said no
         ws.w = size.x < 1.0f ? 1.0f : (size.x > 1.0e6f ? 1.0e6f : size.x);
@@ -434,6 +528,7 @@ CurrentWindow GetCurrentWindow() {
 }
 void SetWindowFocus(const char* title) {
     if (!title) return;
+    if (DockAdoptTitle(title)) GetDockLayout().SetActive(title);   // a docked window: its tab becomes the chosen one (Dear ImGui's focus of a docked window)
     g_focusWin = windowId(title);
     for (WinSlot& ws : g_wins) if (ws.used && ws.id == g_focusWin && ws.z != 0) ws.z = ++g_zCounter;   // and raise it
 }
@@ -445,7 +540,7 @@ bool SetWindowPos(const char* title, Vec2 pos, Cond cond) {
     if (!title || !*title || !std::isfinite(pos.x) || !std::isfinite(pos.y)) return false;
     const int id = windowId(title);
     for (WinSlot& ws : g_wins) if (ws.used && ws.id == id) {
-        const bool appearing = ws.lastFrame + 1 < g_frameCount;
+        const bool appearing = (ws.lastFrame == 0 || ws.lastFrame + 1 < g_frameCount);
         const bool take = cond == Cond_Always || (cond == Cond_Appearing && appearing) || ((cond == Cond_Once || cond == Cond_FirstUseEver) && !ws.posInit);
         if (!take) return true;
         ws.x = pos.x < -1.0e6f ? -1.0e6f : (pos.x > 1.0e6f ? 1.0e6f : pos.x);
@@ -471,6 +566,8 @@ WindowInfo FindWindowByID(unsigned id) {
         std::snprintf(wi.Name, sizeof wi.Name, "%s", ws.title); wi.Pos = wi.pos; wi.Size = wi.size; wi.ID = (unsigned)ws.id;
         break;
     }
+    if (!wi.found)   // a docked tab never drawn yet: the window table knows it from the dock layout (FindWindowByName does the same)
+        if (const WindowRef* r = FindWindowRefByID(id); r && r->Name[0] && IsWindowDocked(r->Name)) { wi = FindWindowByName(r->Name); wi.ID = id; }
     return wi;
 }
 bool AnyWindowFocused() { return g_focusWin != 0; }
@@ -505,8 +602,16 @@ bool BeginChild(const char* id, float w, float h, bool border) {
 // the content one frame behind (a positive size.y is the smallest height), the other flags are accepted. The Dear ImGui-faithful form below
 // is used while StyleVar_FramedWidgets is pushed.
 static bool beginChildFlagsImGui(const char* id, Vec2 size, int flags);
-bool BeginChild(const char* id, Vec2 size, int childFlags, int /*windowFlags*/) {
-    if (g_framedWidgets) return beginChildFlagsImGui(id, size, childFlags);
+static bool beginChildFlags(const char* id, Vec2 size, int childFlags);
+bool BeginChild(const char* id, Vec2 size, int childFlags, int windowFlags) {
+    const int depth = g_childTop;
+    const bool shown = g_framedWidgets ? beginChildFlagsImGui(id, size, childFlags) : beginChildFlags(id, size, childFlags);
+    // Window_NoNav / Window_NoNavInputs on a child: its controls are left out of the Tab order (the Project panel's tree and tiles keep
+    // the arrow keys for themselves)
+    if (g_childTop == depth + 1 && depth < 8) g_nav.childOff[depth] = (windowFlags & (Window_NoNav | Window_NoNavInputs)) != 0;
+    return shown;
+}
+static bool beginChildFlags(const char* id, Vec2 size, int childFlags) {
     if (!id || !g_lay.active) return false;
     float h = std::isfinite(size.y) ? size.y : 0.0f;
     float w = std::isfinite(size.x) ? size.x : 0.0f;
@@ -579,8 +684,10 @@ static bool beginChildImpl(const char* id, float w, float h, bool border, float 
 
     // Frame + clip to the region.
     if (border) { quad(rx, ry, rw, rh, pick(Col_ChildBg, g_theme.panel)); }
+    else if (g_imguiCoords && trim && !outline && colorIsSet(Col_ChildBg) && g_theme.colors[Col_ChildBg][3] > 0)   // Dear ImGui's rules (UseImGuiCoordinates): a child without a border still fills Col_ChildBg (rounded by ChildRounding)
+        rrect(rx, ry, rw, rh, childRnd(), g_theme.colors[Col_ChildBg]);
     if (outline) {   // a stroked outline (filling under it would cost a whole child's area twice on a CPU rasteriser)
-        const float rd = rnd();
+        const float rd = childRnd();
         if (colorIsSet(Col_ChildBg)) rrect(rx, ry, rw, rh, rd, g_theme.colors[Col_ChildBg]);
         const unsigned char* bc = pick(Col_Border, g_theme.border);
         // one-pixel edges between the corners, and each corner as three short segments of its arc (a fixed table: no sine per frame)
@@ -614,6 +721,7 @@ static bool beginChildImpl(const char* id, float w, float h, bool border, float 
     g_lay.contentW = rw - 2.0f * padX - (reserveBar || *maxSlot > 0.0f ? (g_sbSize > 0.0f ? g_sbSize : kScrollbarW) : 0.0f);
     g_lay.bottom = ry + rh - pad;
     g_lay.oy = ry + pad - *scroll;
+    g_lay.winX = rx; g_lay.winY = ry; g_lay.winW = rw; g_lay.winH = rh; g_lay.baseX = rx; g_lay.baseY = ry - *scroll;
     g_lay.cx = g_lay.ox;
     g_lay.cy = g_lay.oy;
     g_lay.indent = 0.0f;
@@ -655,7 +763,7 @@ void EndChild() {
     if (maxScroll > 0.0f) {
         const float in = c.sbInside ? 1.0f : 0.0f;   // inside the outline: the bar stops one pixel short of each edge
         const float sbx = c.rx + c.rw - c.sbW - in, trackY = c.ry + in, trackH = c.rh - 2.0f * in;
-        if (!g_look || colorIsSet(Col_ScrollbarBg)) quad(sbx, trackY, c.sbW, trackH, pick(Col_ScrollbarBg, g_theme.track));
+        if (colorIsSet(Col_ScrollbarBg)) quad(sbx, trackY, c.sbW, trackH, pick(Col_ScrollbarBg, g_theme.track));
         float frac = viewH / contentH; if (frac > 1.0f) frac = 1.0f;
         float thumbH = frac * trackH; if (thumbH < 16.0f) thumbH = 16.0f;
         float t = maxScroll > 0.0f ? (*c.scroll / maxScroll) : 0.0f;
@@ -679,4 +787,26 @@ void EndChild() {
     g_posOverride = false;
 }
 
+} // namespace OkayUI
+
+// ---- What belongs to one context (OkayUI_ContextState.hpp: each context keeps its own copy of these) ----
+namespace OkayUI {
+OKAYUI_CONTEXT_STATE(
+    OKAYUI_CTX_VAR(ui_core::g_bareNext),
+    OKAYUI_CTX_VAR(g_regions),
+    OKAYUI_CTX_VAR(g_regionTop),
+    OKAYUI_CTX_VAR(g_childAutoSlot),
+    OKAYUI_CTX_VAR(ui_core::g_curWin),
+    OKAYUI_CTX_VAR(ui_core::g_dockAware),
+    OKAYUI_CTX_VAR(ui_core::g_dockRouted),
+    OKAYUI_CTX_VAR(ui_core::g_focusWin),
+    OKAYUI_CTX_VAR(ui_core::g_nextWinPos),
+    OKAYUI_CTX_VAR(ui_core::g_nextWinSize),
+    OKAYUI_CTX_VAR(ui_core::g_noTitleNext),
+    OKAYUI_CTX_VAR(ui_core::g_pinNext),
+    OKAYUI_CTX_VAR(g_resizeMinH),
+    OKAYUI_CTX_VAR(g_resizeMinW),
+    OKAYUI_CTX_VAR(ui_core::g_resizeNext),
+    OKAYUI_CTX_VAR(ui_core::g_we),
+    OKAYUI_CTX_VAR(ui_core::g_wflagsNext))
 } // namespace OkayUI

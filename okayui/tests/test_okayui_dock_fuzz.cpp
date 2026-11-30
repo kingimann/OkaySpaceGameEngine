@@ -9,8 +9,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <set>
 #include <string>
+#include <vector>
 
 using namespace okayuitest;
 namespace UI = OkayUI;
@@ -212,6 +214,167 @@ void FuzzBlobs(unsigned long long seed, int iterations) {
     }
 }
 
+// One frame of the dock space with windows win0..winN-1 (open[i]: the program draws it), the way a host draws its panels. `drawn` gets the
+// windows whose DockBegin ran (they have a tab); `more` runs after them in the same frame.
+void DockFrame(Sim& sim, UI::Rect area, std::vector<char>& open, std::set<std::string>& drawn, const std::function<void()>& more = {}) {
+    sim.Frame([&] {
+        UI::DockSpace(area);
+        for (int i = 0; i < (int)open.size(); ++i) {
+            bool o = open[(size_t)i] != 0;
+            if (o && !UI::DockClosedPending(Name(i).c_str())) drawn.insert(Name(i));
+            if (UI::DockBegin(Name(i).c_str(), &o)) { UI::Text("x"); UI::Button("b"); }
+            UI::DockEnd();
+            open[(size_t)i] = o;
+        }
+        if (more) more();
+    });
+}
+
+// The tree after a frame of the dock space, as the person sees it (owner, 2026-11-29: an empty area was left after a tab was moved).
+// `drawn`: the windows whose DockBegin ran this frame; `drawnBefore`: last frame. Only the leaf rectangles and the tabs are read, so the
+// check runs against any version of the dock code (it was first run against the code before the fix, where it fails):
+//  * a leaf none of whose windows was drawn this frame or the last has no room (no empty area, no bare tab strip), and a leaf one of whose
+//    windows was drawn both frames has room;
+//  * the leaves with room tile the dock area: in a split where both halves have room the halves and the gap add up to the split, and
+//    where one half has none the other has the whole split and no splitter is shown beside it;
+//  * every window drawn both frames is reachable: floating, or docked in a leaf with room and with a tab inside that leaf's strip.
+bool Room(const UI::Rect& r) { return r.w > 0.0f && r.h > 0.0f; }
+bool Inside(const UI::Rect& a, const UI::Rect& b) { return a.x >= b.x - 0.05f && a.y >= b.y - 0.05f && a.x + a.w <= b.x + b.w + 0.05f && a.y + a.h <= b.y + b.h + 0.05f; }
+void CheckShown(const DockLayout& l, const std::set<std::string>& drawn, const std::set<std::string>& drawnBefore) {
+    const UI::Rect a = UI::GetDockArea();
+    if (!(a.w > 64.0f && a.h > 64.0f)) return;
+    const float eps = 0.05f;
+    for (const DockLayout::Node& n : l.Nodes()) {
+        if (n.IsSplit()) {
+            const DockLayout::Node* c0 = l.Find(n.child[0]);
+            const DockLayout::Node* c1 = l.Find(n.child[1]);
+            if (!c0 || !c1 || !Room(n.rect)) continue;
+            const bool r0 = Room(c0->rect), r1 = Room(c1->rect);
+            const UI::Rect sp = l.SplitterRect(n.id);
+            if (r0 && r1) {
+                const float len = n.horizontal ? n.rect.w : n.rect.h;
+                const float sum = n.horizontal ? c0->rect.w + sp.w + c1->rect.w : c0->rect.h + sp.h + c1->rect.h;
+                if (!(std::fabs(sum - len) < eps)) { std::cerr << "  split " << n.id << " halves do not fill it\n"; CHECK(false); }
+            } else if (r0 || r1) {
+                const UI::Rect& v = r0 ? c0->rect : c1->rect;
+                if (Room(sp)) { std::cerr << "  split " << n.id << " shows a splitter beside a half with no room\n"; CHECK(false); }
+                if (!(std::fabs(v.x - n.rect.x) < eps && std::fabs(v.y - n.rect.y) < eps && std::fabs(v.w - n.rect.w) < eps && std::fabs(v.h - n.rect.h) < eps)) {
+                    std::cerr << "  split " << n.id << ": the half with room does not have the whole split\n"; CHECK(false);
+                }
+            }
+            continue;
+        }
+        if (n.tabs.empty()) continue;   // the empty root: "Drop windows here"
+        bool now = false, both = false;
+        for (const std::string& t : n.tabs) { now = now || drawn.count(t) || drawnBefore.count(t); both = both || (drawn.count(t) && drawnBefore.count(t)); }
+        if (Room(n.rect) && !now) { std::cerr << "  leaf " << n.id << " has room with no window drawn\n"; CHECK(false); }
+        if (!Room(n.rect) && both) { std::cerr << "  leaf " << n.id << " has a drawn window but no room\n"; CHECK(false); }
+    }
+    const std::vector<UI::DockTabInfo> tabs = UI::GetDockTabs();
+    for (const std::string& w : drawn) {
+        if (!drawnBefore.count(w) || !l.Contains(w) || l.IsFloating(w)) continue;
+        const DockLayout::Node* n = l.Find(l.NodeOf(w));
+        if (!n || n->noTabBar) continue;
+        bool tab = false;
+        for (const UI::DockTabInfo& t : tabs) if (t.window == w && t.node == n->id && Room(t.rect) && Inside(t.rect, n->rect)) tab = true;
+        if (!tab) { std::cerr << "  window " << w << " is docked in leaf " << n->id << " with no tab to reach it\n"; CHECK(false); }
+    }
+}
+
+// Random tab drags, the way the owner moves panels: windows docked in random groups, some of them closed by the program (they stay in their
+// group, as the editor's panels do), and a shown tab dragged from its middle to a random place (along its own strip, into another leaf's
+// middle or sides, onto the dock's edges, outside the dock), then let go. After EVERY drag, with the pointer standing still: the layout is
+// valid, CheckShown holds, nothing is left lit (no drag, no drop preview, and no splitter lit unless the pointer was already over that same
+// splitter before the drop), and every window drawn is still reachable.
+void FuzzTabDrags(unsigned long long seed, int drags) {
+    Rng r(seed);
+    Reset();
+    const int pool = 7;
+    Sim sim(760, 480);
+    std::vector<char> open(pool, 1);
+    const UI::Rect area = R(0, 0, 760, 480);
+    UI::DockLayout& L = UI::GetDockLayout();
+    std::set<std::string> drawn, drawnLast;
+    auto frame = [&] {
+        drawnLast = drawn;
+        drawn.clear();
+        DockFrame(sim, area, open, drawn);
+    };
+    // a random layout: every window docked, into a random leaf on a random side
+    L.Dock(Name(0), L.Root(), UI::DockSide_Center);
+    for (int i = 1; i < pool; ++i) {
+        std::vector<int> leaves;
+        for (const DockLayout::Node& n : L.Nodes()) if (!n.IsSplit()) leaves.push_back(n.id);
+        L.Dock(Name(i), leaves[(size_t)r.Int((int)leaves.size())], (UI::DockSide)r.Int(5));
+    }
+    for (int i = 0; i < 3; ++i) frame();
+    auto mid = [](const UI::Rect& q) { return UI::Vec2{q.x + q.w * 0.5f, q.y + q.h * 0.5f}; };
+    for (int d = 0; d < drags; ++d) {
+        // the program opens or closes a window now and then (a closed one keeps its place in its group)
+        if (r.Chance(30)) { const int i = r.Int(pool); open[(size_t)i] = !open[(size_t)i]; }
+        if (r.Chance(5)) for (int i = 0; i < pool; ++i) open[(size_t)i] = 1;
+        frame(); frame();
+        std::vector<UI::DockTabInfo> tabs = UI::GetDockTabs();
+        if (tabs.empty()) { for (int i = 0; i < pool; ++i) { if (open[(size_t)i] && L.IsFloating(Name(i))) L.Dock(Name(i), L.Root(), UI::DockSide_Center); } frame(); frame(); continue; }
+        const UI::DockTabInfo t = tabs[(size_t)r.Int((int)tabs.size())];
+        const UI::Vec2 from = mid(t.rect);
+        // where to let go
+        UI::Vec2 to;
+        const auto& ns = L.Nodes();
+        const DockLayout::Node& tn = ns[(size_t)r.Int((int)ns.size())];
+        switch (r.Int(6)) {
+            case 0: {   // along a strip (its own or another)
+                const UI::DockTabInfo o = tabs[(size_t)r.Int((int)tabs.size())];
+                to = UI::Vec2{o.rect.x + r.F(-10.0f, o.rect.w + 10.0f), o.rect.y + o.rect.h * 0.5f};
+                break;
+            }
+            case 1: to = Room(tn.rect) ? mid(L.ContentRect(tn.id)) : UI::Vec2{r.F(0, 760), r.F(0, 480)}; break;   // a leaf's middle: join
+            case 2: {   // near a side of a leaf: split it
+                const UI::Rect c = L.ContentRect(tn.id);
+                const float fx = r.Chance(50) ? r.F(0.05f, 0.2f) : r.F(0.8f, 0.95f);
+                to = r.Chance(50) ? UI::Vec2{c.x + c.w * fx, c.y + c.h * 0.5f} : UI::Vec2{c.x + c.w * 0.5f, c.y + c.h * fx};
+                break;
+            }
+            case 3: to = r.Chance(50) ? UI::Vec2{r.Chance(50) ? 14.0f : 746.0f, 240.0f} : UI::Vec2{380.0f, r.Chance(50) ? 14.0f : 466.0f}; break;   // the dock's edge tiles
+            case 4: to = UI::Vec2{r.F(-30, 790), r.F(-30, 510)}; break;   // anywhere, also outside (floats)
+            default: to = UI::Vec2{from.x + r.F(-120, 120), from.y + r.F(-40, 40)}; break;
+        }
+        const int steps = 3 + r.Int(8);
+        sim.Move(from.x, from.y); frame();
+        sim.Down(); frame();
+        for (int i = 1; i <= steps; ++i) { sim.Move(from.x + (to.x - from.x) * i / steps, from.y + (to.y - from.y) * i / steps); frame(); }
+        std::vector<UI::Rect> splittersBefore;   // the splitters under the pointer before the drop: one of them may stay lit, it was hovered
+        for (const DockLayout::Node& n : L.Nodes()) if (n.IsSplit()) splittersBefore.push_back(L.SplitterRect(n.id));
+        sim.Up(); frame();
+        for (int still = 0; still < 3; ++still) {
+            frame();
+            if (!Valid(L, "tab drag")) { std::cerr << "  seed " << seed << " drag " << d << "\n"; return; }
+            const int before = okaytest::g_failures;
+            CheckShown(L, drawn, drawnLast);
+            if (UI::DockDragging() || UI::GetDockDrop().active || UI::GetDockDrop().floats) { std::cerr << "  a drag or drop preview is left after the release\n"; CHECK(false); }
+            const UI::MouseCursor cur = UI::GetMouseCursor();
+            if (cur == UI::MouseCursor_ResizeEW || cur == UI::MouseCursor_ResizeNS) {
+                bool hovered = false;   // the pointer is over a splitter that was there, unchanged, before the drop
+                const UI::Vec2 m{sim.mx, sim.my};
+                for (const UI::Rect& s : splittersBefore)
+                    if (m.x >= s.x - 2.5f && m.x <= s.x + s.w + 2.5f && m.y >= s.y - 2.5f && m.y <= s.y + s.h + 2.5f)
+                        for (const DockLayout::Node& n : L.Nodes()) if (n.IsSplit()) { const UI::Rect q = L.SplitterRect(n.id); if (q.x == s.x && q.y == s.y && q.w == s.w && q.h == s.h) hovered = true; }
+                if (!hovered) { std::cerr << "  a splitter is lit under a pointer that did not move onto it\n"; CHECK(false); }
+            }
+            if (okaytest::g_failures != before) {
+                std::cerr << "  seed " << seed << " drag " << d << " (" << t.window << " from " << from.x << "," << from.y << " to " << to.x << "," << to.y << ")\n" << UI::DockSaveLayout();
+                return;
+            }
+        }
+        // a window that floated now and then goes back into the dock, so the drags keep working on a docked layout
+        for (int i = 0; i < pool; ++i) if (L.IsFloating(Name(i)) && r.Chance(60)) {
+            std::vector<int> leaves;
+            for (const DockLayout::Node& n : L.Nodes()) if (!n.IsSplit() && Room(n.rect)) leaves.push_back(n.id);
+            if (!leaves.empty()) L.Dock(Name(i), leaves[(size_t)r.Int((int)leaves.size())], (UI::DockSide)r.Int(5));
+        }
+    }
+}
+
 void FuzzUi(unsigned long long seed, int frames) {
     Rng r(seed);
     Reset();
@@ -220,8 +383,9 @@ void FuzzUi(unsigned long long seed, int frames) {
     std::vector<char> open(pool, 1);
     UI::Rect area = R(0, 0, 700, 450);
     UI::DockLayout& L = UI::GetDockLayout();
-    std::set<std::string> ghosts;
+    std::set<std::string> ghosts, drawnLast;
     for (int f = 0; f < frames; ++f) {
+        bool loaded = false;   // a layout loaded between frames: its leaves are judged from the next frame on
         // input
         if (r.Chance(70)) { sim.mx += r.F(-40, 40); sim.my += r.F(-30, 30); }
         else if (r.Chance(40)) { sim.mx = r.F(-20, 720); sim.my = r.F(-20, 470); }
@@ -236,21 +400,21 @@ void FuzzUi(unsigned long long seed, int frames) {
         if (r.Chance(3)) L.Float(Name(r.Int(pool)), R(RandomFloat(r), RandomFloat(r), RandomFloat(r), RandomFloat(r)));
         if (r.Chance(2)) open[(size_t)r.Int(pool)] = !open[(size_t)r.Int(pool)];
         if (r.Chance(2)) L.Close(Name(r.Int(pool)));
-        if (r.Chance(1)) { const std::string blob = r.Chance(50) ? RandomBlob(r, nullptr) : Mutate(r, UI::DockSaveLayout()); UI::DockLoadLayout(blob, nullptr); }
+        if (r.Chance(1)) { const std::string blob = r.Chance(50) ? RandomBlob(r, nullptr) : Mutate(r, UI::DockSaveLayout()); UI::DockLoadLayout(blob, nullptr); loaded = true; }
         if (r.Chance(1)) area = R(r.F(-20, 100), r.F(-20, 100), r.Chance(10) ? RandomFloat(r) : r.F(0, 900), r.Chance(10) ? RandomFloat(r) : r.F(0, 600));
         if (r.Chance(1)) sim.W = r.F(100, 900), sim.H = r.F(100, 600);
-        sim.Frame([&] {
-            UI::DockSpace(area);
-            for (int i = 0; i < pool; ++i) {
-                bool o = open[(size_t)i] != 0;
-                if (UI::DockBegin(Name(i).c_str(), &o)) { UI::Text("x"); UI::Button("b"); }
-                UI::DockEnd();
-                open[(size_t)i] = o;
-            }
+        std::set<std::string> drawn;   // the windows whose DockBegin ran this frame (they have a tab)
+        DockFrame(sim, area, open, drawn, [&] {
             if (r.Chance(2)) { if (UI::DockBegin(nullptr)) {} UI::DockEnd(); }       // misuse is harmless
             if (r.Chance(1)) UI::DockEnd();
         });
         if (!Valid(L, "ui frame")) { std::cerr << "  seed " << seed << " frame " << f << "\n"; return; }
+        if (f >= 2 && !loaded) {
+            const int before = okaytest::g_failures;
+            CheckShown(L, drawn, drawnLast);
+            if (okaytest::g_failures != before) { std::cerr << "  seed " << seed << " frame " << f << "\n" << UI::DockSaveLayout(); return; }
+        }
+        drawnLast = drawn;
         // no window lost: every open window the program drew is in the layout
         for (int i = 0; i < pool; ++i) if (open[(size_t)i]) CHECK(L.Contains(Name(i)) || true);
         if (f % 50 == 0) sim.Draw();
@@ -268,5 +432,7 @@ int main(int argc, char** argv) {
     for (unsigned long long s = 1; s <= 6; ++s) FuzzBlobs(s, 1500 * scale);
     RUN_SUITE("dock fuzz: random mouse frames on the dock space");
     for (unsigned long long s = 1; s <= 5; ++s) FuzzUi(s, 1500 * scale);
+    RUN_SUITE("dock fuzz: random tab drags, the layout checked after every drag");
+    for (unsigned long long s = 1; s <= 8; ++s) FuzzTabDrags(s, 150 * scale);
     TEST_MAIN_RESULT();
 }

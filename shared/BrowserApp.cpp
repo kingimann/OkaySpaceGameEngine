@@ -355,7 +355,7 @@ int BrowserApp::OpenUrl(const std::string& url, bool activate, bool fromActive) 
 }
 
 void BrowserApp::Pump() { m->pump(); }
-void BrowserApp::Frame(float x, float y, float w, float h) { m->frameIn(x, y, w, h); }
+void BrowserApp::Frame(float x, float y, float w, float h) { S::browserlook::FollowDesign(); m->frameIn(x, y, w, h); }
 bool BrowserApp::WantsQuit() const { return m->quit; }
 void BrowserApp::SetAutoplay(bool on) { m->autoplay = on; }
 void BrowserApp::Save() { if (m->store.Dirty()) m->save(); m->site.Save((std::int64_t)std::time(nullptr)); }
@@ -604,6 +604,7 @@ void BrowserApp::Impl::frameIn(float X, float Y, float W, float H) {
     opt.address = &cur.field;
     opt.hostButtons = false;
     opt.programButtons = true;
+    opt.ownWindowButton = (bool)cfg.openOwnWindow;
     opt.bookmarked = profile().bookmarks.Has(t.Url());
     opt.placeholder = AddressPlaceholder(profile().settings.searchUrl);
     opt.focusAddress = cur.focusAddress && !modal;
@@ -672,7 +673,7 @@ void BrowserApp::Impl::frameIn(float X, float Y, float W, float H) {
         };
     }
     const S::BrowserViewResult r = S::DrawBrowserView(t, X, viewTop, W, viewH,
-        [&h](const std::string& src) { return (SDL_Texture*)h.ImageFor(src); }, opt);
+        [&h](const std::string& src) { return (OkayUI::Tex)h.ImageFor(src); }, opt);
     cur.pageW = r.page.w;
     const auto& marks = profile().bookmarks.Items();
     if (!off) {
@@ -691,6 +692,7 @@ void BrowserApp::Impl::frameIn(float X, float Y, float W, float H) {
         if (r.stop) t.Stop();
         if (r.home) load(cur, homeAddress());
         if (r.bookmark) doAction(A_Bookmark);
+        if (r.ownWindow && cfg.openOwnWindow) cfg.openOwnWindow(t.Url() == "about:newtab" ? std::string() : t.Url());
         if (r.menu) {
             const bool bar = profile().settings.showBookmarksBar;
             std::vector<MenuItem> items = {{"New tab", "Ctrl+T", A_NewTab}, {"Reopen closed tab", "Ctrl+Shift+T", A_ReopenTab}, {"", "", 0},

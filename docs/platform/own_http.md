@@ -4,7 +4,7 @@
 >
 > **Status:** combined on 2026-11-20 from 2 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-25 (branch `claude/no-curl-1`: curl removed from every shipped program).
+> **Last checked:** 2026-11-29 (no `libcurl` / `curl_easy` in code outside docs; the `OwnHttp*.hpp` files exist). Before: 2026-11-25 (branch `claude/no-curl-1`: curl removed from every shipped program).
 
 ## Contents
 

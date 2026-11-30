@@ -1,5 +1,7 @@
 // Backend registry and the timer fallbacks of okay::platform.
 #include "okay/Platform/Platform.hpp"
+#include "okay/Platform/Hardware.hpp"
+#include <algorithm>
 #include <atomic>
 #include "Internal.hpp"
 #include <chrono>
@@ -23,45 +25,26 @@
 
 namespace okay::platform {
 
-const char* BackendName(BackendKind k) { return k == BackendKind::Own ? "own" : "sdl2"; }
+const char* BackendName(BackendKind) { return "own"; }
 
 bool ParseBackendName(const char* s, BackendKind& out) {
-    if (!s) return false;
-    if (std::strcmp(s, "sdl2") == 0) { out = BackendKind::Sdl2; return true; }
-    if (std::strcmp(s, "own") == 0)  { out = BackendKind::Own;  return true; }
-    return false;
+    if (!s || std::strcmp(s, "own") != 0) return false;   // "sdl2" named the backend that was deleted on 2026-11-27
+    out = BackendKind::Own;
+    return true;
 }
 
 bool IsCompiledIn(BackendKind k) {
-#ifdef OKAY_PLATFORM_HAVE_SDL2
-    if (k == BackendKind::Sdl2) return true;
-#endif
 #ifdef OKAY_PLATFORM_HAVE_OWN
-    if (k == BackendKind::Own) return true;
-#endif
+    return k == BackendKind::Own;
+#else
+    (void)k;
     return false;
+#endif
 }
 
-BackendKind DefaultKind() {
-    // The build picks the default (OKAY_PLATFORM_BACKEND at configure time). The same
-    // variable at run time overrides it for this process, so one binary can be tried
-    // on either backend; a value that is not "sdl2" or "own" is ignored.
-    static const BackendKind kind = [] {
-#if defined(OKAY_PLATFORM_DEFAULT_OWN)
-        BackendKind k = BackendKind::Own;
-#else
-        BackendKind k = BackendKind::Sdl2;
-#endif
-        BackendKind fromEnv;
-        if (ParseBackendName(std::getenv("OKAY_PLATFORM_BACKEND"), fromEnv)) k = fromEnv;
-        else if (const char* o = std::getenv("OKAY_OWN_PLATFORM")) {   // short switch: 1 / true / yes / on = own
-            const std::string v = o;
-            if (v == "1" || v == "true" || v == "yes" || v == "on") k = BackendKind::Own;
-        }
-        return k;
-    }();
-    return kind;
-}
+// One backend (our own) on every platform, so the build's choice and the OKAY_PLATFORM_BACKEND / OKAY_OWN_PLATFORM
+// variables that chose between two have nothing left to pick.
+BackendKind DefaultKind() { return BackendKind::Own; }
 
 namespace {
 // Set when a backend instance is destroyed. That happens only during static destruction, at the very end of the process (after
@@ -80,26 +63,17 @@ struct BackendHolder {
 bool BackendsShutDown() { return g_backendsGone.load(); }
 
 Backend* Get(BackendKind k) {
-    if (k == BackendKind::Sdl2) {
-#ifdef OKAY_PLATFORM_HAVE_SDL2
-        static BackendHolder inst(CreateSdl2Backend());
-        return inst.p.get();
-#else
-        return nullptr;
-#endif
-    }
 #ifdef OKAY_PLATFORM_HAVE_OWN
+    if (k != BackendKind::Own) return nullptr;
     static BackendHolder inst(CreateOwnBackend());
     return inst.p.get();
 #else
+    (void)k;
     return nullptr;
 #endif
 }
 
-Backend* Default() {
-    if (Backend* b = Get(DefaultKind())) return b;
-    return Get(DefaultKind() == BackendKind::Own ? BackendKind::Sdl2 : BackendKind::Own);
-}
+Backend* Default() { return Get(BackendKind::Own); }
 
 // ---- Backend defaults (shared by both backends) ----------------------------------
 Key Backend::KeyForChar(char c) {
@@ -120,31 +94,10 @@ char Backend::CharForKey(Key k) {
     return 0;
 }
 
-// Written from the Win32 documentation (GetSystemInfo, GlobalMemoryStatusEx) and POSIX sysconf (_SC_NPROCESSORS_ONLN,
-// _SC_PHYS_PAGES, _SC_PAGE_SIZE; the last two are common extensions on Linux and macOS).
-int CpuCount() {
-#if defined(_WIN32)
-    SYSTEM_INFO si; GetSystemInfo(&si);
-    return (int)si.dwNumberOfProcessors;
-#elif defined(__unix__) || defined(__APPLE__)
-    const long n = sysconf(_SC_NPROCESSORS_ONLN);
-    return n > 0 ? (int)n : 0;
-#else
-    return 0;
-#endif
-}
+// One home for these facts: okay::hw (Hardware.cpp, docs/engine/hardware_detection.md).
+int CpuCount() { return hw::LogicalThreads(); }
 
-int SystemRamMB() {
-#if defined(_WIN32)
-    MEMORYSTATUSEX ms; ms.dwLength = sizeof(ms);
-    return GlobalMemoryStatusEx(&ms) ? (int)(ms.ullTotalPhys / (1024ull * 1024ull)) : 0;
-#elif defined(__unix__) || defined(__APPLE__)
-    const long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGE_SIZE);
-    return pages > 0 && size > 0 ? (int)((unsigned long long)pages * (unsigned long long)size / (1024ull * 1024ull)) : 0;
-#else
-    return 0;
-#endif
-}
+int SystemRamMB() { return (int)(hw::TotalRamBytes() / (1024ull * 1024ull)); }
 
 std::vector<DisplayMode> Backend::DisplayModes(int index) {
     std::vector<DisplayMode> out;
@@ -298,10 +251,13 @@ void DelayMs(uint32_t ms) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
-#ifndef OKAY_PLATFORM_HAVE_SDL2
-bool TranslateSdl2Event(const void*, Event&) { return false; }
-std::unique_ptr<Window> WrapSdl2Window(void*) { return nullptr; }   // the real one is in SdlBackend.cpp
-#endif
+// NoteWake, TakeWake and the portable Backend::WaitEvents / WakeWait are in BackendWait.cpp (shared with the Xbox UWP build).
+
+void WakeMainLoop() {
+    NoteWake();
+    if (BackendsShutDown()) return;   // (a worker ending after the backend has gone)
+    if (Backend* b = Default()) b->WakeWait();
+}
 
 void Log(const std::string& line) {
     if (Backend* b = Default()) { b->Log(line); return; }

@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-20 (moved into `online/`, paths and links checked; the text itself was not re-checked against the code).
+> **Last checked:** 2026-11-29 (the file paths and links it names exist on main; the text itself was not re-checked against the code).
 
 Launcher: **Account > Sign-in & security > Your data** (online Supabase accounts only).
 
@@ -63,7 +63,7 @@ Every table in `docs/sql/*.sql` and `docs/online/supabase-backend.md` that refer
 | `admin_log` | `actor`/`target` set to null, names set to `[deleted]` |
 | `ac_bans` | `user_id` set to null; machine-hash bans stay. Account-only bans (no hash) are deleted |
 | `matches` | `reporter` set to null |
-| `community_bans`, `ac_bans`, `forum_section_bans` | `banned_by` set to null (the ban stays, the moderator link goes) |
+| `community_bans`, `ac_bans`, `ac_ip_bans`, `forum_section_bans` | `banned_by` set to null (the ban stays, the moderator link goes; the ban tables' guards let only the service key clear it) |
 | `ac_report_servers` | `added_by` set to null |
 | `reports` | `reviewed_by` set to null (the moderator's review stays, the link to the reviewer goes) |
 
@@ -77,7 +77,7 @@ Every table in `docs/sql/*.sql` and `docs/online/supabase-backend.md` that refer
 `cloud_saves`, `leaderboards`, `player_stats`, `match_players`, `match_tickets`,
 `party_members`, `parties`, `game_sessions`, `ac_reports` (filed by or about
 you), `reports` (user reports you filed, and reports about you or your content;
-their snapshot holds your words), `ac_devices` (machines your account used), `ac_appeals`, `ac_report_servers`, `profiles`; every file under
+their snapshot holds your words), `ac_devices` (machines your account used), `ac_appeals`, `ac_report_servers`, `ac_incidents` (the evidence log a game server account wrote), `profiles`; every file under
 `<your id>/` in the `chat` and `workshop` storage buckets; then the auth user.
 
 **Consequences the launcher warns about:** forum threads you started disappear

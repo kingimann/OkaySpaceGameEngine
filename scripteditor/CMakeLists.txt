@@ -30,7 +30,7 @@ add_executable(okay-script-editor
     ${CMAKE_SOURCE_DIR}/shared/FileDialog.cpp)   # File > Open Folder > Browse...: the system's folder dialog
 target_link_libraries(okay-script-editor PRIVATE okay_script_editor_app okay_ui_soft okay::engine)
 target_compile_features(okay-script-editor PRIVATE cxx_std_17)
-okay_win_version(okay-script-editor "OkaySpace Script Editor" "OkaySpaceScriptEditor.exe")
+okay_win_version(okay-script-editor "OkaySpace Script Editor" "OkaySpaceScriptEditor.exe" ICON "${CMAKE_SOURCE_DIR}/launcher/okayspace.ico")
 set_target_properties(okay-script-editor PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 if(WIN32)
     set_target_properties(okay-script-editor PROPERTIES OUTPUT_NAME "OkaySpaceScriptEditor" WIN32_EXECUTABLE TRUE)
@@ -45,10 +45,9 @@ if(OKAY_BUILD_TESTS AND OKAY_BUILD_OKAYUI_TESTS AND TARGET okay_ui_render AND NO
     target_include_directories(test_okayui_script_ide_app PRIVATE ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/okayui/tests)
     target_compile_definitions(test_okayui_script_ide_app PRIVATE OKAYUI_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/okayui/tests/golden")
     add_test(NAME okayui_script_ide_app COMMAND test_okayui_script_ide_app)
-    set_tests_properties(okayui_script_ide_app PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
-    # The program starts on a project folder, draws a few frames and ends by itself, with no display (SDL's dummy video driver).
+    # The program starts on a project folder, draws a few frames and ends by itself, on a private Xvfb display (skipped without Xvfb).
     add_test(NAME script_editor_program_starts
-             COMMAND okay-script-editor --frames 5 ${CMAKE_SOURCE_DIR}/examples/lua)
-    set_tests_properties(script_editor_program_starts PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy;OKAY_PLATFORM_BACKEND=sdl2"
+             COMMAND sh ${CMAKE_SOURCE_DIR}/tests/run_under_xvfb.sh $<TARGET_FILE:okay-script-editor> --frames 5 ${CMAKE_SOURCE_DIR}/examples/lua)
+    set_tests_properties(script_editor_program_starts PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "OKAY_OWN_PAINTER=software"
                          PASS_REGULAR_EXPRESSION "\\[script-editor\\] settings .*folder .*examples/lua")
 endif()

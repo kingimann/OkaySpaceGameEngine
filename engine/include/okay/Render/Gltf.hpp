@@ -1,4 +1,5 @@
 #pragma once
+#include "okay/Render/ModelImport.hpp"   // WriteEmbeddedImage
 // ---------------------------------------------------------------------------
 // Gltf — a small, self-contained glTF 2.0 mesh importer (.gltf + .glb). Brings
 // real 3D models (exported from Blender, Maya, Sketchfab, etc.) into the engine's
@@ -430,22 +431,15 @@ inline std::string UriDecode(const std::string& s) {
     return out;
 }
 
-// Write already-encoded image bytes (PNG/JPEG, as glTF stores them) to a sidecar
-// file next to the model, named "<model>_texN.<ext>". Returns "" on failure.
+// Write already-encoded image bytes (PNG/JPEG, as glTF stores them) to a file the renderer can load, "<model>_texN.<ext>" in the
+// per-user cache (WriteEmbeddedImage, ModelImport.hpp: never next to the model). Returns "" on failure.
 inline std::string WriteImageSidecar(const GltfDoc& doc, const std::string& modelPath,
                                      int imageIdx, const std::string& mime,
                                      const std::vector<std::uint8_t>& data) {
+    (void)doc;
     if (data.empty()) return {};
-    std::string ext = (mime.find("jpeg") != std::string::npos || mime.find("jpg") != std::string::npos)
-                          ? ".jpg" : ".png";
-    std::string stem = modelPath;
-    if (std::size_t sl = stem.find_last_of("/\\"); sl != std::string::npos) stem = stem.substr(sl + 1);
-    if (std::size_t dot = stem.find_last_of('.'); dot != std::string::npos) stem = stem.substr(0, dot);
-    std::string out = doc.dir + stem + "_tex" + std::to_string(imageIdx) + ext;
-    std::ofstream of(std::filesystem::u8path(out), std::ios::binary);
-    if (!of) return {};
-    of.write((const char*)data.data(), (std::streamsize)data.size());
-    return of ? out : std::string{};
+    const std::string ext = (mime.find("jpeg") != std::string::npos || mime.find("jpg") != std::string::npos) ? ".jpg" : ".png";
+    return WriteEmbeddedImage(modelPath, imageIdx, ext, data.data(), data.size());
 }
 
 // The image index of a mesh's base-color texture (its first primitive's material),

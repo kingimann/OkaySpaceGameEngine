@@ -1,10 +1,10 @@
-# 38. Render backends & GPU
+# 38. Render backends & GPU (OkayRender)
 
 The things that actually put a 3D frame on screen: the OpenGL, Direct3D 11, Direct3D 12 and software renderers, the console renderer, the web path, the shader programs, GPU resources and the frame and present path in the editor and player.
 Covers the backend files of `engine/include/okay/Render` and `engine/src/Render` (`GLRenderer`, `D3D11Renderer`, `D3D12Renderer`, `SoftwareRenderer`, `ConsoleRenderer`, `ShadowSetup`, `Renderer`), about 8k lines, plus the host code that calls them in `editor/main.cpp` and `player/main.cpp`.
 Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11"). What the frame looks like (lights, sky, post effects, materials) stays in area 2. Nothing is open: #574 added GPU timing, render stats and a frame debugger as library code (not called by any renderer yet) and #575 made all four renderers skip children of an inactive parent.
 
-## 38. Render backends & GPU
+## 38. Render backends & GPU (OkayRender)
 
 ### 38.1 Renderer interface and backend selection
 - **System:** Renderer
@@ -32,7 +32,7 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
   Home: `engine/include/okay/Render/`, `engine/src/Render/`. Entry: `engine/include/okay/Render/GLRenderer.hpp`. Also called: GLRenderer, D3D11Renderer, D3D12Renderer, SoftwareRenderer, OpenGL, Direct3D.
 - **What:** The GPU renderer for every platform: an MSAA offscreen render with per-pixel lighting, shadow atlases, a procedural sky and a full post chain.
 - **Parts:**
-  - 38.2.1 Loading and context - `Render/GLRenderer` - `LoadGL(getProc)` resolves modern GL functions at run time (no link-time GL dependency); the host makes a hidden SDL window with a 3.2 compatibility context; shaders are `#version 120`
+  - 38.2.1 Loading and context - `Render/GLRenderer` - `LoadGL(getProc)` resolves modern GL functions at run time (no link-time GL dependency); the host makes a hidden `okay::platform` window with a 3.2 compatibility context (`CreateGLContext`); shaders are `#version 120`
   - 38.2.2 Main pass - `Render/GLRenderer` - depth-tested MSAA target resolved to one sample; up to 16 lights, textures with normal, specular and AO maps, 9 shader modes, fog, reflections, emissive and alpha
   - 38.2.3 Shadows - `Render/GLRenderer`, `Render/ShadowSetup` - sun cascade atlas and a local-light tile atlas, 12-tap filtered compare
   - 38.2.4 Sky and post chain - `Render/GLRenderer` - procedural sky pass, HDR targets, SSAO, bloom, exposure/tonemap/grade/vignette, depth of field, FXAA (the reference for SSAO and depth of field)
@@ -54,11 +54,11 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **System:** Render Backends
 - **What:** The default GPU renderer on Windows: same contract as OpenGL, with an isolated device, optional direct rendering into the editor's own textures and pipelined read-back.
 - **Parts:**
-  - 38.3.1 Device - `Render/D3D11Renderer` - `Init()` makes an isolated device with an offscreen target; `InitShared(device)` builds on SDL's own device
+  - 38.3.1 Device - `Render/D3D11Renderer` - `Init()` makes an isolated device with an offscreen target; `InitShared(device)` builds on an existing device (from SDL's Direct3D renderer; nothing calls it since SDL left on 2026-11-27)
   - 38.3.2 Main pass - `Render/D3D11Renderer` - HLSL compiled at start with d3dcompiler (vs_4_0, ps_4_0), up to 4x MSAA resolved before read-back, lighting, textures, fog and 9 shader modes
   - 38.3.3 Shadows - `Render/D3D11Renderer`, `Render/ShadowSetup` - sun cascades and local tiles from the shared plan, plus a planar ground shadow
   - 38.3.4 Post chain - `Render/D3D11Renderer` - bloom, tonemap, grading, vignette and FXAA, plus an ambient occlusion pass (`SsaoMath.hpp`, compile-checked only, UNVERIFIED on a GPU), plus a depth of field pass (`DofMath.hpp`, same status)
-  - 38.3.5 Zero-copy and pipelined read-back - `Render/D3D11Renderer` - `RenderToTexture` resolves into an SDL texture; `SetReadbackStream(id)` shows the previous frame to avoid a GPU stall
+  - 38.3.5 Zero-copy and pipelined read-back - `Render/D3D11Renderer` - `RenderToTexture` resolves into a shared view texture (unused now: needs `InitShared`); `SetReadbackStream(id)` shows the previous frame to avoid a GPU stall
   - 38.3.6 GPU skinning and sky - `Render/D3D11Renderer` - 256-joint bone palette; procedural sky and clouds
 - **Code:** `Render/D3D11Renderer`
 - **API:** `D3D11Renderer::Init`, `D3D11Renderer::InitShared`, `D3D11Renderer::RenderToTexture`, `D3D11Renderer::SetReadbackStream`, `D3D11Renderer::ReleaseCom`
@@ -66,7 +66,7 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **Docs:** `docs/rendering/rendering.md`, `docs/rendering/lighting.md`
 - **Tests:** -
 - **Status:** Works - read the header, the effect counts in `D3D11Renderer.cpp` (2k lines) and the editor and player call sites; compiled only on Windows (guarded by `_WIN32`) and never run by a ctest
-- **Open:** the new SSAO and depth of field passes have never run on a GPU (only the shared maths is unit tested, `ssao_math`, `dof_math`); no automated runtime test; the editor's direct path falls back to read-back after 5 failures
+- **Open:** the new SSAO and depth of field passes have never run on a GPU (only the shared maths is unit tested, `ssao_math`, `dof_math`); no automated runtime test; the editor's direct path is off since SDL left (no shared device, 38.10.3), so the editor always reads back
 - **Related:** 38.1, 38.8, 38.9, 38.10, 2.3, 2.5
 - **Words:** D3D11, Direct3D 11, DirectX 11, HLSL, shared device, RenderToTexture, readback stream, zero-copy, Windows renderer
 - **Seen as:** Windows-only black view or driver crash; GPU stall in the editor view; ambient occlusion looking wrong or missing on Windows (the pass is unrun)
@@ -138,8 +138,8 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **System:** Web, Mobile and Console Export
 - **What:** How the player runs in a browser: the player is compiled to WebAssembly and uses the software path for 3D; there is no engine WebGL renderer class.
 - **Parts:**
-  - 38.7.1 Web build - `scripts/build-web.sh` - Emscripten, SDL2 from Emscripten's port, scene preloaded as `game.okayscene`; libsodium and the relay are off
-  - 38.7.2 Renderer in the browser - `player/main.cpp` - GPU backend creation is compiled out under `__EMSCRIPTEN__`, so frames use `RenderMeshesSS`; the 2D and UI drawing go through SDL
+  - 38.7.1 Web build - `scripts/build-web.sh` - Emscripten, our own web backend (no SDL2 since 2026-11-27), the game packed beside the player by `scripts/web_package.py`; libsodium and the relay are off
+  - 38.7.2 Renderer in the browser - `player/main.cpp` - GPU backend creation is compiled out under `__EMSCRIPTEN__`, so frames use `RenderMeshesSS`; the 2D and UI drawing go through the OpenGL painter on WebGL 2
   - 38.7.3 CI job - `.github/workflows/ci.yml` - the "WebGL build (Emscripten)" job builds the player with that script
 - **Code:** `scripts/build-web.sh`, `player/main.cpp`
 - **API:** `scripts/build-web.sh <scene>`, Build Game Platform "Web (WebGL / WASM)"
@@ -202,21 +202,21 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **System:** Renderer
 - **What:** The journey from a rendered 3D image to the screen in the editor and the player, including the fallbacks and what is drawn on top.
 - **Parts:**
-  - 38.10.1 Offscreen render and upload - `editor/main.cpp`, `player/main.cpp` - the backend renders to an offscreen target and returns RGBA8; the host uploads it into an SDL streaming texture and draws it under the UI
+  - 38.10.1 Offscreen render and upload - `editor/main.cpp`, `player/main.cpp` - the backend renders to an offscreen target and returns RGBA8; the host uploads it into a streaming painter texture (`platform::TextureDesc::streaming`) and draws it under the UI
   - 38.10.2 Editor view slots - `editor/main.cpp` - `Render3DTexture` serves the Scene view, Game view, Camera Preview and Animation preview with separate textures; supersampling and auto render scale for software
-  - 38.10.3 Windows direct path - `Render/D3D11Renderer` - `RenderToTexture` into the SDL texture with no CPU read-back (not for the Animation preview)
+  - 38.10.3 Windows direct path - `Render/D3D11Renderer` - `RenderToTexture` into the view texture with no CPU read-back (not for the Animation preview); off since SDL left: `g_d3dDirect` needs a shared device and the painters have none
   - 38.10.4 Pipelined read-back - `Render/D3D11Renderer` - one frame of latency in exchange for no GPU stall
   - 38.10.5 Fallback and self-heal - `editor/main.cpp`, `player/main.cpp` - repeated failures drop to software (editor retries after 5 s)
   - 38.10.6 Host-drawn layers - `player/main.cpp` - particles, lines, trails, text and UI are drawn after the 3D image; a half-resolution software depth pass fills the occlusion buffer when particles exist
 - **Code:** `Render/SoftwareRenderer`, `Render/D3D11Renderer`, `editor/main.cpp`, `player/main.cpp`
-- **API:** `Render3DTexture`, `SDL_UpdateTexture`, `SceneOcclusionDepth`, `D3D11Renderer::RenderToTexture`
+- **API:** `Render3DTexture`, `platform::Painter::UpdateTexture`, `SceneOcclusionDepth`, `D3D11Renderer::RenderToTexture`
 - **Editor:** Scene view, Game view, Camera Preview, Animation preview; Stats and Profiler panels show render time
 - **Docs:** -
 - **Tests:** -
 - **Status:** Works - read `Render3DTexture` in `editor/main.cpp` and the player's frame code; no test covers the host paths
-- **Open:** every GPU frame goes through the CPU in the player and in the editor outside the Windows direct path; "GPU" time in the profiler is a synchronous render proxy, not a GPU timer (1.10); no swap chain or vsync control inside the backends
+- **Open:** every GPU frame goes through the CPU in the player and the editor (the Windows direct path is off since SDL left, 38.10.3); "GPU" time in the profiler is a synchronous render proxy, not a GPU timer (1.10); no swap chain or vsync control inside the backends
 - **Related:** 38.1, 38.3, 38.5, 2.7, 15.3, 1.10
-- **Words:** present, swap chain, readback, frame path, SDL texture, view slot, Scene view render, Game view render, supersampling, auto performance
+- **Words:** present, swap chain, readback, frame path, view texture, view slot, Scene view render, Game view render, supersampling, auto performance
 - **Seen as:** a frame of delay in the Scene view; the editor view freezes while the GPU recovers; particles show through walls only with a GPU backend
 - **Ask me like:** "Can the editor view present without reading pixels back on OpenGL?"
 
@@ -239,8 +239,8 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **Ask me like:** "Show draw calls and triangles per frame on a debug overlay"
 
 ### 38.12 Rendering hardware interface (RHI)
-- **System:** RHI - The one set of drawing calls (device, buffers, textures, shaders, pipelines, render passes, command lists) every graphics backend implements, so a rendering feature is written once.
-  Home: `engine/include/okay/Render/RHI/`, `engine/src/Render/RHI/`. Entry: `engine/include/okay/Render/RHI/RHI.hpp`. Also called: rendering hardware interface, graphics abstraction layer, GAL, okay::rhi, render device, command list.
+- **System:** Graphics Interface - One set of drawing commands that OpenGL, Direct3D and the software renderer all understand, so a drawing feature is written once and works on all of them.
+  Home: `engine/include/okay/Render/RHI/`, `engine/src/Render/RHI/`. Entry: `engine/include/okay/Render/RHI/RHI.hpp`. Also called: RHI, rendering hardware interface, graphics abstraction layer, GAL, okay::rhi, render device, command list.
 - **What:** The layer under the renderers: features move onto it one at a time, each proved with a picture test, and each backend's own copy of that feature is deleted in the same change.
 - **Parts:**
   - 38.12.1 Core - `Render/RHI/RHI` - `Device`, `CommandList` (validation, uniform memory, texture state transitions placed before passes), handles, `Caps`, deferred destruction for backends that run ahead

@@ -93,7 +93,7 @@ inline int StyleVar(int v) {
         case ImGuiStyleVar_ItemInnerSpacing: return OkayUI::StyleVar_ItemInnerSpacing;
         case ImGuiStyleVar_ChildRounding: return OkayUI::StyleVar_ChildRounding;
         case ImGuiStyleVar_ChildBorderSize: return OkayUI::StyleVar_BorderSize;
-        case ImGuiStyleVar_FrameBorderSize: return OkayUI::StyleVar_BorderSize;
+        case ImGuiStyleVar_FrameBorderSize: return OkayUI::StyleVar_FrameBorderSize;
         case ImGuiStyleVar_WindowBorderSize: return OkayUI::StyleVar_BorderSize;
         case ImGuiStyleVar_ButtonTextAlign: return OkayUI::StyleVar_ButtonTextAlign;
         case ImGuiStyleVar_SelectableTextAlign: return OkayUI::StyleVar_SelectableTextAlign;

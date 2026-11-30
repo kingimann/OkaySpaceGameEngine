@@ -25,6 +25,7 @@
 #  include <process.h>   // _beginthreadex: starts the thread with the C runtime set up for it (what SDL did), not a bare CreateThread
 #else
 #  include <pthread.h>
+#  include <time.h>      // nanosleep
 #endif
 
 namespace okay::thr {
@@ -106,9 +107,14 @@ struct Thread {
     pthread_t id;
 #endif
 };
+/// Called on a thread made by CreateThread right after its function returns (null = nothing). The editor and the launcher set
+/// it to okay::platform::WakeMainLoop, so a main loop asleep in its idle wait (Backend::WaitEvents) picks a background result
+/// up at once instead of at the next throttled frame.
+inline std::atomic<void (*)()>& ThreadFinishedHook() { static std::atomic<void (*)()> hook{nullptr}; return hook; }
 namespace detail {
 inline void Run(Thread* t) {
     t->status = t->fn(t->data);
+    if (void (*hook)() = ThreadFinishedHook().load()) hook();
     // Finished first; if the owner already detached, nobody will ever wait for us: free the record here.
     if (t->state.exchange(Thread::Finished) == Thread::Detached) delete t;
 }
@@ -153,6 +159,20 @@ inline void DetachThread(Thread* t) {
     pthread_detach(t->id);
 #endif
     if (t->state.exchange(Thread::Detached) == Thread::Finished) delete t;   // it had already ended
+}
+
+// ---- sleep ----
+/// Let the calling thread sleep about `ms` milliseconds (Win32 Sleep, POSIX nanosleep). Any thread may call it.
+inline void SleepMs(int ms) {
+    if (ms <= 0) return;
+#if defined(_WIN32)
+    Sleep(static_cast<DWORD>(ms));
+#else
+    timespec t;
+    t.tv_sec = ms / 1000;
+    t.tv_nsec = static_cast<long>(ms % 1000) * 1000000L;
+    while (nanosleep(&t, &t) != 0) {}
+#endif
 }
 
 } // namespace okay::thr

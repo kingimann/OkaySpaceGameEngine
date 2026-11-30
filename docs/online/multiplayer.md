@@ -4,7 +4,7 @@
 >
 > **Status:** combined on 2026-11-20 from 2 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-20, paths and links against main.
+> **Last checked:** 2026-11-29 (paths and links against main; the "was `docs/...`" names are the old pages; the text was not re-checked).
 
 ## Contents
 
@@ -417,7 +417,7 @@ These always hold, whether or not the anti-cheat is on:
 Add an **Anti-Cheat Config** component next to the Network Manager, set its
 rules in the inspector or in a `.okayac` file, or start a dedicated server
 with `--anticheat rules.okayac`. The full rule list is in
-`engine/include/okay/Net/AntiCheat.hpp`.
+`engine/include/okay/AntiCheat/AntiCheat.hpp`.
 
 - **RPC rate:** the component's default is at most **30 calls per second to
   any one RPC per player** (`maxRpcsPerSecond`; 0 = off). `maxRpcBytes` caps

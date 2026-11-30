@@ -108,7 +108,7 @@ struct StyleInfo {
     float WindowRounding = 0.0f, ChildRounding = 0.0f, FrameRounding = 0.0f;
     float WindowBorderSize = 0.0f, ChildBorderSize = 0.0f, FrameBorderSize = 0.0f;
     float FontScale = 1.0f;                // the theme's text scale (2 = 16 px glyphs), not a multiplier of 1
-    // Style fields OkayUI has no setting for: filled with fixed values so reads compile and give a sensible number (a write is lost, as for the others).
+    // Style fields OkayUI has no setting for: filled with fixed values so reads compile and give a sensible number (a write to them is not used).
     float PopupRounding = 4.0f, PopupBorderSize = 1.0f, GrabMinSize = 10.0f, GrabRounding = 3.0f, TabRounding = 4.0f, TabBorderSize = 0.0f, TabBarBorderSize = 1.0f;
     float TabBarOverlineSize = 0.0f, TabMinWidthBase = 1.0f, TabMinWidthShrink = 80.0f, TabCloseButtonMinWidthSelected = -1.0f, TabCloseButtonMinWidthUnselected = 0.0f;
     float SeparatorTextBorderSize = 1.0f, DockingSeparatorSize = 2.0f;
@@ -121,7 +121,9 @@ struct StyleInfo {
     void ScaleAllSizes(float) {}           // accepted; OkayUI scales through the text scale and the display scale
     ImVec4 Colors[Col_COUNT];              // index with the Col ids
 };
-StyleInfo& GetStyle();   // not const only so `ImGuiStyle& st = GetStyle();` compiles; a write is still lost
+/// One style object per context. A write to Colors, WindowRounding, FrameRounding, WindowPadding.x, the border sizes or FontScale is taken in at
+/// the next GetStyle() call or frame start (as set colours and theme values); a write to the other fields is not used.
+StyleInfo& GetStyle();
 /// Dear ImGui's name for the style type, so `const ImGuiStyle& st = GetStyle();` compiles (read-only, see above).
 typedef StyleInfo ImGuiStyle;
 
@@ -244,6 +246,13 @@ const char* FindRenderedTextEnd(const char* text, const char* textEnd = nullptr)
 /// OkayUI's state (ResetState) and makes GetCurrentContext return null until CreateContext again, SetCurrentContext(null) does the same
 /// without resetting, SetCurrentContext(handle) makes it current. Any other handle is ignored. These exist so host code that guards on
 /// "is there a context" compiles; there is no NewFrame (call BeginFrame with the frame's Input).
+/// Dear ImGui's coordinate rules, for a host that runs Dear ImGui code as a whole program (the launcher on OkayUI). On: GetCursorPos /
+/// SetCursorPos (and their X / Y forms) count from the top-left corner of the innermost window, child or popup, moved by its scroll, so
+/// the first item of a window sits at its padding (Dear ImGui's ImGui::GetCursorPos); GetWindowPos / GetWindowSize / GetWindowWidth /
+/// GetWindowHeight are those of the innermost child or popup, not of the window around it. Off (the default): both count from the
+/// content's corner and the outer window, as OkayUI's own code expects. One setting per context; ResetState turns it off.
+void UseImGuiCoordinates(bool on);
+bool ImGuiCoordinates();
 struct Context;   // defined in OkayUIInternals.hpp
 Context* CreateContext();
 void DestroyContext(Context* ctx = nullptr);
@@ -310,7 +319,7 @@ bool BeginChild(const char* id, Vec2 size, int childFlags = Child_None, int wind
 /// By numeric id (a GetID value): the same child as the one named "##<id>".
 bool BeginChild(unsigned id, Vec2 size, int childFlags = Child_None, int windowFlags = 0);
 /// Dear ImGui's ImageButton: a size vector, uv corners, a background and a tint (uv, background and tint are ignored; the picture fills the button).
-bool ImageButton(const char* id, SDL_Texture* tex, Vec2 size, Vec2 uv0 = Vec2{0, 0}, Vec2 uv1 = Vec2{1, 1}, Vec4 bg = Vec4{}, Vec4 tint = Vec4{1, 1, 1, 1});
+bool ImageButton(const char* id, Tex tex, Vec2 size, Vec2 uv0 = Vec2{0, 0}, Vec2 uv1 = Vec2{1, 1}, Vec4 bg = Vec4{}, Vec4 tint = Vec4{1, 1, 1, 1});
 /// PushClipRect with corners (min, max) and the intersect flag (always intersects).
 void PushClipRect(Vec2 min, Vec2 max, bool intersectWithCurrent);
 /// Finish the frame's drawing calls (Dear ImGui's Render): EndFrameData() without an output size. GetDrawData() then converts to an ImDrawData.
@@ -321,7 +330,7 @@ void Render();
 
 /// A packed colour from a float colour (what GetColorU32(ImVec4) does in Dear ImGui); components are clamped to 0..1.
 Color32 GetColorU32(Vec4 color);
-/// A texture handle as ported code spells it: the SDL texture pointer AddImage takes.
+/// A texture handle as ported code spells it: the painter texture AddImage takes.
 
 /// An id (what GetID returns).
 typedef unsigned ImGuiID;
@@ -429,7 +438,8 @@ PlatformIO& GetPlatformIO();
 /// io.Fonts: Dear ImGui hosts ask the atlas for fonts at start-up. OkayUI loads none here: each Add* call is RECORDED (what, how big, where from) in a
 /// list the host reads with FontRequests(), and returns a stable ImFont* that works with PushFont / PopFont (it is a copy of the default font; the
 /// size asked for is kept in `FontRequest::px`). A host that wants those faces builds them itself (the launcher look's atlas, UseLauncherLook) and
-/// maps the returned pointers. Compressed base-85 TTF data is not decoded.
+/// maps the returned pointers. Compressed base-85 TTF data is not decoded. A MergeMode request (ImFontConfig::MergeMode) is recorded and
+/// loads nothing: OkayUI does not merge fonts (a character the font lacks is drawn by the fallback font), so a merged face would be an unused copy.
 struct FontRequest { enum Kind { Default, FromMemoryTTF, FromCompressedBase85, FromFile } kind = Default; float px = 0.0f; const void* data = nullptr; int dataSize = 0; char file[260] = {0}; bool merge = false; ImFont* font = nullptr; };
 /// ---- Real fonts (a multi-font store) ----
 /// Register a TrueType font from bytes (copied) at a pixel size: the returned Font works with SetFont, PushFont / PopFont and DrawList::AddText(font, size, ...),
@@ -438,6 +448,12 @@ struct FontRequest { enum Kind { Default, FromMemoryTTF, FromCompressedBase85, F
 /// Draw data: the glyph atlas is a fallback-font texture (FallbackFontOf(texture)), uploaded by the backend like the launcher look's fallback fonts.
 Font* AddFontTtf(const unsigned char* data, std::size_t size, float px, const char* name = nullptr);
 Font* AddFontTtfFile(const char* path, float px);
+/// The memory the fonts above hold (their file bytes and glyph atlases, okay::TtfFont::MemoryBytes, and the file bytes
+/// AddFontTtfFile keeps), for the memory report.
+std::size_t UserFontMemoryBytes();
+/// Registers the memory report's counters every OkayUI program has (okay/Core/Memory.hpp): every painter's textures, the engine
+/// font cache and the fonts above. The editor and the launcher call it when OKAY_MEMORY_REPORT is set.
+void AddMemoryReportCounters();
 /// Dear ImGui hosts load the editor's two faces from base-85 compressed arrays. OkayUI has no decoder for that format (the engine dropped it on purpose;
 /// the same fonts ship as our own OKF1 data, decoded by okay::EmbeddedUIFontData). A host maps each array to the decoded TTF bytes once, and
 /// AddFontFromMemoryCompressedBase85TTF(array, px) then registers that font. An array that was not mapped gives the default font (and is recorded).
@@ -492,6 +508,9 @@ void SetNextItemOpen(bool open, Cond cond);
 bool IsPopupOpen(const char* name, int flags);
 /// BeginPopup with window flags (accepted: a popup here has no title bar and fits its content); SetKeyboardFocusHere(offset) (only 0, the next item, is supported).
 bool BeginPopup(const char* id, int windowFlags);
+/// Dear ImGui's toggle row: shows a tick while *p_selected; a click flips it and returns true. (Without this overload the pointer turned into
+/// `selected = true`: every such menu toggle showed a tick and never changed.)
+bool MenuItem(const char* label, const char* shortcut, bool* p_selected, bool enabled = true);
 void SetKeyboardFocusHere(int offset);
 /// Dear ImGui's RadioButton(label, active): a radio that is shown filled when `active`; true on the click.
 bool RadioButton(const char* label, bool active);
@@ -549,8 +568,10 @@ enum TableFlagNames : int {
     Table_PadOuterX = 1 << 14, Table_NoSavedSettings = 1 << 15, Table_Reorderable = 1 << 16
 };
 enum TableColumnExtraFlags : int { TableColumn_NoResize = 64, TableColumn_NoHide = 128 };   // accepted, no effect
-/// Selectable flags: Selectable_DontClosePopups is the default here (0); AllowDoubleClick and AllowOverlap are accepted and change nothing.
-enum SelectableFlagNames : int { Selectable_DontClosePopups = 0, Selectable_AllowDoubleClick = 16, Selectable_AllowOverlap = 32 };
+/// Selectable flags: AllowDoubleClick and AllowOverlap are accepted and change nothing (AllowDoubleClick was 16, the value of OkayUI's
+/// Selectable_Header: a Dear ImGui row asking for double clicks drew as a frame-tall header row). In Dear ImGui's look (StyleVar_FramedWidgets)
+/// a Selectable clicked directly in a popup closes it, as Dear ImGui's does, unless Selectable_DontClosePopups; otherwise it is ignored.
+enum SelectableFlagNames : int { Selectable_DontClosePopups = 1 << 9, Selectable_AllowDoubleClick = 1 << 8, Selectable_AllowOverlap = 32 };
 /// Tree node, colour edit, drag and drop, button and tab bar flags: accepted, no effect, except ColorEdit_DisplayHex (= ColorEdit_Hex), ColorEdit_AlphaPreview
 /// (0, the default) and ColorEdit_Float (accepted; the sliders show 0..1 anyway).
 enum TreeNodeFlagNames : int { TreeNode_AllowOverlap = 1 << 12 };

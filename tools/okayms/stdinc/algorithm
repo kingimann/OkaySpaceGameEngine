@@ -8,8 +8,7 @@
 #include <initializer_list>
 #include <utility>
 namespace std {
-template <typename T> const T &min(const T &a, const T &b) { return b < a ? b : a; }
-template <typename T> const T &max(const T &a, const T &b) { return a < b ? b : a; }
+// The two-argument min and max are in <utility> (Round 38), which this header includes.
 // min({a, b, c}) and max({a, b, c}) ([alg.min.max] 3, 11): the first smallest and the first largest of the list.
 template <typename T> T min(initializer_list<T> list) {
     const T* best = list.begin();
@@ -32,6 +31,22 @@ template <typename T> void swap(T &a, T &b) { T t = a; a = b; b = t; }
 template <typename It, typename V> It find(It first, It last, const V &value) {
     for (; first != last; ++first)
         if (*first == value) return first;
+    return last;
+}
+// adjacent_find ([alg.adjacent.find], Round 38): the first of two neighbours that are equal (or for which pred holds),
+// or last.
+template <typename It> It adjacent_find(It first, It last) {
+    if (first == last) return last;
+    It next = first;
+    for (++next; next != last; ++first, ++next)
+        if (*first == *next) return first;
+    return last;
+}
+template <typename It, typename P> It adjacent_find(It first, It last, P pred) {
+    if (first == last) return last;
+    It next = first;
+    for (++next; next != last; ++first, ++next)
+        if (pred(*first, *next)) return first;
     return last;
 }
 template <typename It, typename P> It find_if(It first, It last, P pred) {
@@ -106,6 +121,21 @@ template <typename It> It min_element(It first, It last) {
     if (first == last) return last;
     for (++first; first != last; ++first)
         if (*first < *best) best = first;
+    return best;
+}
+// With a comparison ([alg.min.max]; Round 36, NetworkManagerServer.cpp's oldest pending join).
+template <typename It, typename Less> It min_element(It first, It last, Less less) {
+    It best = first;
+    if (first == last) return last;
+    for (++first; first != last; ++first)
+        if (less(*first, *best)) best = first;
+    return best;
+}
+template <typename It, typename Less> It max_element(It first, It last, Less less) {
+    It best = first;
+    if (first == last) return last;
+    for (++first; first != last; ++first)
+        if (less(*best, *first)) best = first;
     return best;
 }
 template <typename It> It max_element(It first, It last) {
@@ -227,6 +257,24 @@ template <typename It, typename Less> void stable_sort(It first, It last, Less l
         for (It j = i; j > first && less(*j, *(j - 1)); --j) swap(*j, *(j - 1));
     }
 }
+// stable_partition ([alg.partitions]; Round 33, Scene.cpp): the elements for which pred holds first, both groups in their
+// order. Own way: one pass moves each kept element left over the others by swaps (quadratic, no extra storage). Returns
+// the first element of the second group.
+template <typename It, typename Pred> It stable_partition(It first, It last, Pred pred) {
+    It out = first;
+    for (It it = first; it != last; ++it) {
+        if (!pred(*it)) continue;
+        for (It k = it; k != out; --k) {
+            It prev = k;
+            --prev;
+            auto tmp = std::move(*k);
+            *k = std::move(*prev);
+            *prev = std::move(tmp);
+        }
+        ++out;
+    }
+    return out;
+}
 template <typename It> void stable_sort(It first, It last) {
     for (It i = first + 1; i < last; ++i) {
         for (It j = i; j > first && *j < *(j - 1); --j) swap(*j, *(j - 1));
@@ -272,6 +320,14 @@ template <typename It> It rotate(It first, It middle, It last) {
     reverse(middle, last);
     reverse(first, last);
     return first + (last - middle);
+}
+// mismatch ([mismatch]; Round 33, JsLibNumber.cpp over reverse iterators): the first place where the two ranges differ.
+template <typename It1, typename It2> pair<It1, It2> mismatch(It1 first1, It1 last1, It2 first2) {
+    while (first1 != last1 && *first1 == *first2) {
+        ++first1;
+        ++first2;
+    }
+    return pair<It1, It2>(first1, first2);
 }
 template <typename It1, typename It2> bool equal(It1 first1, It1 last1, It2 first2) {
     for (; first1 != last1; ++first1, ++first2)

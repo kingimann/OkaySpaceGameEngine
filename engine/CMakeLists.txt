@@ -1,6 +1,6 @@
 # ---- okay::crypto as its own static library --------------------------
 # Our own crypto primitives (docs/platform/crypto.md). A separate target so that code which must not
-# link the whole engine (the launcher, shared/AntiCheatCrypto.hpp with -DOKAY_OWN_CRYPTO=ON,
+# link the whole engine (the launcher, engine/include/okay/AntiCheat/AntiCheatCrypto.hpp with -DOKAY_OWN_CRYPTO=ON,
 # the crypto tests, the fuzz targets and the benchmark) can use it alone. okay_engine links it
 # PUBLIC, so everything that links the engine gets it as before. UNREVIEWED; see docs/platform/crypto.md.
 add_library(okay_crypto STATIC
@@ -184,12 +184,7 @@ add_library(okay_engine
     src/Components/LookAtIK.cpp
     src/Components/SpriteRenderer.cpp
     src/Net/UdpSocket.cpp
-    src/Net/AntiCheat.cpp
-    src/Net/CheatDetect.cpp
-    src/Net/AntiCheatLog.cpp
-    src/Net/CheatSim.cpp
     src/Net/SessionTicket.cpp
-    src/Net/ClockCheck.cpp
     src/Components/AntiCheatConfig.cpp
     src/Components/Ragdoll.cpp
     src/Components/RagdollShared.cpp
@@ -204,6 +199,7 @@ add_library(okay_engine
     src/Net/NetworkManagerOnline.cpp
     src/Net/Rollback.cpp
     src/Net/NetworkManagerAuthority.cpp
+    src/Net/NetworkManagerEnforce.cpp
     src/Net/NetworkManagerServer.cpp
     src/Net/NetworkManagerClient.cpp
     src/Net/NetBuildSync.cpp
@@ -222,6 +218,7 @@ add_library(okay_engine
     src/Net/PhotonTransport.cpp
     src/VisualScript/NodeGraph.cpp
     src/VisualScript/VsNodeRegistry.cpp
+    src/VisualScript/VsCustomNodes.cpp
     src/VisualScript/VsTypes.cpp
     src/VisualScript/VsApi.cpp
     src/VisualScript/VsBuiltins.cpp
@@ -301,6 +298,7 @@ add_library(okay_engine
     src/Components/UIDocument.cpp
     src/Components/UILayoutGroup.cpp
     src/Components/UIListView.cpp
+    src/Components/EventSystem.cpp
     src/Components/UIModal.cpp
     src/Components/UIContextMenu.cpp
     src/Components/UIKeybindField.cpp
@@ -367,6 +365,7 @@ add_library(okay_engine
     src/Physics/TriMesh.cpp
     src/Physics/MeshCollider3D.cpp
     src/Audio/AudioMixer.cpp
+    src/Audio/AudioFeed.cpp
     src/Audio/SpatialFx.cpp
     src/Audio/AudioClip.cpp
     src/Audio/AudioDecode.cpp
@@ -525,6 +524,11 @@ add_library(okay_engine
     src/Testing/SceneValidator.cpp
     src/Testing/Regression.cpp
     src/Testing/GoldenImage.cpp
+    src/Automation/Automation.cpp      # the automation command table (okay/Automation/Automation.hpp, docs/engine/automation.md)
+    src/Automation/EngineCommands.cpp  # its engine commands: reflection, scene, components, physics, animation, screenshots, log
+    src/Automation/Mcp.cpp             # the table served over MCP (JSON-RPC 2.0); okay mcp and the editor's link use it
+    src/Automation/ScriptRun.cpp       # script.run: OkayScript, Lua or JavaScript run inside the host, with automation_call
+    src/Automation/Link.cpp            # the editor's automation link: 127.0.0.1 only, a per-session token (okay mcp's bridge)
     src/Render/FbxReader.cpp
     src/Render/FbxScene.cpp
     src/Render/FbxSceneClips.cpp
@@ -568,13 +572,16 @@ set_source_files_properties(src/Graphics/EmbeddedFont.cpp PROPERTIES
     INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../shared)
 # Only BuildInfo.cpp sees the version string, so a version bump recompiles one file.
 set_source_files_properties(src/Core/BuildInfo.cpp PROPERTIES COMPILE_DEFINITIONS "${OKAY_VERSION_DEFINE}")
-# The network layer signs its key exchange with #269's ed25519 (shared/AntiCheatCrypto.hpp)
-# and runs its clock heartbeat (shared/AntiCheatChecks.hpp); the dedicated server
-# files anti-cheat kicks with #270's request builder (shared/AntiCheatBackend.hpp);
-# the relay makes its hello cookies with HmacSha256 (shared/AntiCheatChecks.hpp).
-set_source_files_properties(src/Net/NetworkManager.cpp src/Net/ClockCheck.cpp src/Net/DedicatedServer.cpp
+# The network layer signs its key exchange with #269's ed25519 (okay/AntiCheat/AntiCheatCrypto.hpp)
+# and runs its clock heartbeat (okay/AntiCheat/AntiCheatChecks.hpp); the dedicated server
+# files anti-cheat kicks with #270's request builder (okay/AntiCheat/AntiCheatBackend.hpp);
+# the relay makes its hello cookies with HmacSha256 (okay/AntiCheat/AntiCheatChecks.hpp); the cheat simulator makes
+# made-up device ids with okayac::DeviceId (okay/AntiCheat/AntiCheatHardware.hpp).
+# Those headers include the updater's file helpers (shared/OfficialGame.hpp), hence shared/.
+set_source_files_properties(src/Net/NetworkManager.cpp src/AntiCheat/ClockCheck.cpp src/AntiCheat/CheatSim.cpp src/Net/DedicatedServer.cpp
                             src/Net/RelayServer.cpp src/Net/NetworkManagerSync.cpp src/Net/NetworkManagerAuthority.cpp
-                            src/Net/NetworkManagerServer.cpp src/Net/NetworkManagerClient.cpp PROPERTIES
+                            src/Net/NetworkManagerServer.cpp src/Net/NetworkManagerClient.cpp src/Net/NetworkManagerEnforce.cpp
+                            src/AntiCheat/AntiCheat.cpp PROPERTIES
     INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../shared)
 
 target_compile_features(okay_engine PUBLIC cxx_std_17)
@@ -745,15 +752,9 @@ endif()
 include(${CMAKE_SOURCE_DIR}/cmake/OkayPlatform.cmake)
 okay_add_platform_library()
 target_link_libraries(okay_engine PUBLIC okay_platform)
-# okay::platform::Painter (the 2D drawing surface of a window): the shared part and the sdl2 implementation.
-# The software implementation lives in okayui/soft (okay_ui_soft). Own code, not ready, off by default.
-target_sources(okay_engine PRIVATE src/Platform/Painter.cpp src/Platform/SdlPainter.cpp src/Platform/GLPainter.cpp)
-if(OKAY_PLATFORM_SDL_INCLUDES)
-    target_include_directories(okay_engine PRIVATE ${OKAY_PLATFORM_SDL_INCLUDES})
-endif()
-if(OKAY_PLATFORM_SDL_OPTIONS)
-    set_source_files_properties(src/Platform/SdlPainter.cpp PROPERTIES COMPILE_OPTIONS "${OKAY_PLATFORM_SDL_OPTIONS}")
-endif()
+# okay::platform::Painter (the 2D drawing surface of a window): the shared part and the OpenGL painter (also the web player's,
+# on WebGL 2); the software painter lives in okayui/soft (okay_ui_soft).
+target_sources(okay_engine PRIVATE src/Platform/Painter.cpp src/Platform/GLPainter.cpp)
 
 # The model reader defaults below (OKAY_OWN_<FMT>_DEFAULT) are read by ModelImport.cpp only, so they are put on that one
 # file: switching a reader's default rebuilds one file, not the whole engine. Every model reader is our own (Assimp was
@@ -841,6 +842,35 @@ endforeach()
 # Friendly alias so subprojects can link okay::engine.
 add_library(okay::engine ALIAS okay_engine)
 
+# OkayAntiCheat (docs/online/okay_anticheat.md): one home, engine/include/okay/AntiCheat/ and engine/src/AntiCheat/, and
+# this one library. Core: rules, detectors, ban list and audit log (AntiCheat, CheatDetect, AntiCheatLog); server: the
+# clock check and the cheat simulator (ClockCheck, CheatSim); client and online parts are header-only today
+# (AntiCheatIntegrity/Checks/Hardware/Crypto, TicketClient/TicketJoin, AntiCheatBackend/AdminTools). It is an object
+# library compiled exactly like the engine (same include folders, definitions and options) and linked into okay_engine,
+# so the engine, the player and the dedicated server all carry it. It must not use launcher or editor code: the test
+# anticheat_deps (tests/check_anticheat_deps.cmake) checks the home's includes and the include folders written below.
+add_library(okay_anticheat OBJECT
+    src/AntiCheat/AntiCheat.cpp
+    src/AntiCheat/CheatDetect.cpp
+    src/AntiCheat/AntiCheatLog.cpp
+    src/AntiCheat/CheatSim.cpp
+    src/AntiCheat/ClockCheck.cpp)
+target_include_directories(okay_anticheat PRIVATE $<TARGET_PROPERTY:okay_engine,INCLUDE_DIRECTORIES>)
+target_compile_definitions(okay_anticheat PRIVATE $<TARGET_PROPERTY:okay_engine,COMPILE_DEFINITIONS>)
+target_compile_options(okay_anticheat PRIVATE $<TARGET_PROPERTY:okay_engine,COMPILE_OPTIONS>)
+target_compile_features(okay_anticheat PRIVATE cxx_std_17)
+get_target_property(_ac_pic okay_engine POSITION_INDEPENDENT_CODE)
+if(_ac_pic)
+    set_target_properties(okay_anticheat PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
+target_link_libraries(okay_engine PRIVATE okay_anticheat)
+# The rule-pack keys (okay/AntiCheat/RulePack.hpp): public keys, built into the engine so the player and the server check packs.
+if(OKAY_AC_RULES_KEYS)
+    target_compile_definitions(okay_engine PUBLIC OKAY_AC_RULES_KEYS="${OKAY_AC_RULES_KEYS}")   # (okay_anticheat copies okay_engine's definitions)
+endif()
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/okay_anticheat_includes.txt"
+     CONTENT "$<JOIN:$<TARGET_PROPERTY:okay_anticheat,INCLUDE_DIRECTORIES>,\n>\n")
+
 # 1.1 Loop and time (docs/engine/loop_and_time.md): Time effects + clocks, Game pause reasons /
 # quit guard, the shared GameLoop driver, dice parser. Clock.hpp and RandomExtras'
 # templates are header-only.
@@ -864,6 +894,8 @@ target_sources(okay_engine PRIVATE
     src/Scene/BuiltinProperties.cpp
     src/Scene/BuiltinPropertiesGameplay.cpp
     src/Scene/BuiltinPropertiesUI.cpp
+    src/Scene/DisplayNames.cpp
+    src/Scene/DisplayNamesTable.cpp
 )
 
 # ---- Core runtime foundations: job system, memory arenas, handles and ids, frame pacing ----
@@ -888,7 +920,9 @@ target_sources(okay_engine PRIVATE
 target_sources(okay_engine PRIVATE
     src/Core/FrameRecord.cpp
     src/Core/FrameStats.cpp
+    src/Core/Memory.cpp
     src/Core/FrameOverlay.cpp
+    src/Core/HardwareStartup.cpp   # okay::hw start-up step (docs/engine/hardware_detection.md)
     src/Core/TimeSnapshot.cpp
     src/Core/LoopConsole.cpp
     src/Core/ConsoleHost.cpp
@@ -908,4 +942,4 @@ target_sources(okay_engine PRIVATE
 
 # Which module each engine file belongs to (engine/modules/*/module.okaymodule sources=). Keep this last: it reads the
 # whole source list. Writes okay_modules.tsv in the build folder; the build itself is unchanged.
-okay_modules_group(okay_engine)
+okay_modules_group(okay_engine okay_anticheat)

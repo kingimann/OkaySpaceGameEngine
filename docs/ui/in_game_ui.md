@@ -4,7 +4,7 @@
 >
 > **Status:** combined on 2026-11-20 from 7 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-20, paths and links against main.
+> **Last checked:** 2026-11-29 (paths and links against main; env vars `OKAY_CLASSIC_UI`, `OKAY_UI_FILTER`, `OKAY_UI_QUALITY` and the tests named in the quality section exist; the `docs/*.md` names in Contents are the old page names).
 
 ## Contents
 
@@ -995,7 +995,7 @@ already there, what is new, how to see the difference and what is not done. "In-
 (buttons, panels, text, images, sliders, the UI library), as the player and the editor Game view show it. It does not
 mean the editor's own panels.
 
-Everything below was checked with **headless pictures and numbers from SDL's software renderer on Linux**. Nothing was
+Everything below was checked with **headless pictures and numbers from SDL's software renderer on Linux** (SDL has since left the repository; the shot tests now draw with the UI toolkit's software painter, `okay_ui_soft`). Nothing was
 run in a real editor or player window, on Windows, on the OpenGL or Direct3D 11 drivers of SDL, or on a high-DPI screen.
 Read "Untested" at the end.
 
@@ -1045,7 +1045,7 @@ the scene. A project-wide default in Project Settings or Build Settings is not b
 
 - `engine/src/UI/UIRenderer.cpp`: `EmitMulti`, `SnapToDevice`, `FillUIShadowSoft`, `PackCovDither`, the glyph placement in `DrawTtfText`, the picture downscale choice, `g_uiQuality`.
 - `engine/include/okay/UI/UIFontPolicy.hpp`: `UIQuality`, `UIQualityFor` (environment names).
-- `engine/include/okay/UI/UIImageScale.hpp`, `engine/src/UI/UIImageScale.cpp`: the size rules and the filtered copy; `Painter::LoadTextureSized` (SDL painter and `BatchPainter` implement it; other painters fall back to the full-size picture).
+- `engine/include/okay/UI/UIImageScale.hpp`, `engine/src/UI/UIImageScale.cpp`: the size rules and the filtered copy; `Painter::LoadTextureSized` (the platform `Painter` in `engine/include/okay/Platform/Painter.hpp` and `BatchPainter` implement it; this said "SDL painter" before SDL left; other painters fall back to the full-size picture).
 - `engine/src/Graphics/TtfFont.cpp`, `TtfRaster.cpp`: `ForDeviceSize`, `GlyphForPhase`, `TtfCoverageGamma`, `Face::Kerning`, `Face::Render` with a sub-pixel shift.
 - `engine/include/okay/Scene/Scene.hpp` and `SceneSerializer.cpp`: the `uiQuality` setting.
 

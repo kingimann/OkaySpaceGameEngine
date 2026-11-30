@@ -31,93 +31,84 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(OKAY_BUILD_SANDBOX  "Build the sandbox demo game"       ON)
 option(OKAY_BUILD_TESTS    "Build the unit tests"              ON)
 option(OKAY_BUILD_LAUNCHER "Build the self-updating launcher"  ON)
-option(OKAY_BUILD_EDITOR   "Build the desktop GUI editor (needs SDL2+OpenGL)" OFF)
+option(OKAY_BUILD_EDITOR   "Build the desktop GUI editor" OFF)
 option(OKAY_ENABLE_TEST_HOOKS "Compile scripted input and screenshots (OKAY_TEST_SCRIPT, shared/TestHooks.hpp) into the launcher and editor for headless test runs. Never for a release." OFF)
-option(OKAY_BUILD_PLAYER   "Build the standalone game player runtime (needs SDL2)" OFF)
+option(OKAY_BUILD_PLAYER   "Build the standalone game player runtime" OFF)
 option(OKAY_USE_SODIUM     "Authenticated packet encryption via libsodium"     ON)
 option(OKAY_REQUIRE_SODIUM "RELEASE builds: configuring FAILS unless libsodium is found and OKAY_OWN_CRYPTO is OFF (never silently fall back to our own unreviewed crypto; CLAUDE.md rule 18)" OFF)
 if(OKAY_ENABLE_TEST_HOOKS AND OKAY_REQUIRE_SODIUM)
     message(FATAL_ERROR "OKAY_ENABLE_TEST_HOOKS (scripted input) must never be on in a release build (OKAY_REQUIRE_SODIUM marks one)")
 endif()
 option(OKAY_OWN_CRYPTO    "Network encryption via our OWN okay::crypto instead of libsodium (UNREVIEWED; keep OFF in shipped builds)" OFF)
-# The UI toolkit the launcher and editor use for the screens that have an OkayUI port. Dear ImGui stays the default until
-# OkayUI is proven; a person can still choose OkayUI in Settings, or with the OKAY_UI_BACKEND environment variable.
-set(OKAY_UI_DEFAULT_BACKEND "imgui" CACHE STRING "Which UI toolkit the launcher and editor start with: imgui (default) or okayui (preview)")
-set_property(CACHE OKAY_UI_DEFAULT_BACKEND PROPERTY STRINGS imgui okayui)
-if(NOT OKAY_UI_DEFAULT_BACKEND STREQUAL "imgui" AND NOT OKAY_UI_DEFAULT_BACKEND STREQUAL "okayui")
-    message(FATAL_ERROR "OKAY_UI_DEFAULT_BACKEND must be imgui or okayui (got '${OKAY_UI_DEFAULT_BACKEND}')")
-endif()
-option(OKAY_BUILD_OKAYUI_TESTS "Build the headless OkayUI software backend, its tests (behaviour, golden images, fuzz) and demo (small; needs OKAY_BUILD_TESTS and SDL2)" ON)
+# The launcher and the editor are drawn by OkayUI only (our own UI toolkit; Dear ImGui left the repository on 2026-11-27).
+option(OKAY_BUILD_OKAYUI_TESTS "Build the headless OkayUI software backend, its tests (behaviour, golden images, fuzz) and demo (small; needs OKAY_BUILD_TESTS)" ON)
 # Our own model readers are the DEFAULT since 2026-11-17 (owner: "start switching them so i can test them out") and the ONLY
 # model readers since 2026-11-24: Assimp was removed (branch claude/no-assimp-1; ufbx on 2026-11-23). A file our reader refuses
 # fails the import with the reader's reason. OKAY_OWN_<FMT>=0 switches one format off (it is then not read). NDO stays OFF:
 # that reader is a seam that refuses every file (.ndo is not supported: docs/content/model_readers.md, section Nendo). An existing build folder keeps the old OFF values in its CMakeCache.txt: configure a fresh one.
 # Since 2026-11-23 (owner: "i want our stuff to be on by default, all of them") the last four readers (glTF 1.0, OpenGEX, MDL,
 # Q3BSP), our own WAV decoder (since then the only WAV reader, no switch) and our own HTTP client (Linux; Windows uses WinHTTP) are ON by default too. Still OFF: NDO (a seam
-# that refuses every file), OKAY_OWN_CRYPTO (owner rule 18), OKAY_OWN_STACK (a dogfood switch releases refuse) and the two extra
-# OkayUI programs (OKAY_LAUNCHER_ON_OKAYUI / OKAY_EDITOR_ON_OKAYUI: not built by CI yet; docs/status/own_code_roadmap.md).
-option(OKAY_OWN_COLLADA   "Read .dae with our own Collada reader by default (switched off, .dae is not read; run-time env OKAY_OWN_COLLADA=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_3DS       "Read .3ds with our own 3DS reader by default (switched off, .3ds is not read; run-time env OKAY_OWN_3DS=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_BVH       "Read .bvh motion capture with our own BVH reader by default (run-time env OKAY_OWN_BVH=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_OFF       "Read .off meshes with our own OFF reader by default (run-time env OKAY_OWN_OFF=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_SMD       "Read .smd (Valve Studiomdl Data) with our own SMD reader by default (run-time env OKAY_OWN_SMD=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_MD5       "Read .md5mesh / .md5anim (id Tech 4 / Doom 3) with our own MD5 reader by default (run-time env OKAY_OWN_MD5=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_MS3D       "Read .ms3d (MilkShape 3D) with our own MS3D reader by default (run-time env OKAY_OWN_MS3D=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_ASE       "Read .ase (3ds Max ASCII Scene Export) with our own ASE reader by default (run-time env OKAY_OWN_ASE=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_BLEND     "Read .blend with our own Blender reader by default (switched off, .blend is not read; run-time env OKAY_OWN_BLEND=0/1 and SetImportBackend override)" ON)
+# that refuses every file), OKAY_OWN_CRYPTO (owner rule 18) and OKAY_OWN_STACK (a dogfood switch releases refuse). The launcher and
+# the editor are OkayUI only (2026-11-27; docs/ui/own_ui_toolkit.md sections 31 and 33).
+option(OKAY_OWN_COLLADA   "Read .dae with our own Collada reader (OFF: .dae is not read; run-time env OKAY_OWN_COLLADA=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_3DS       "Read .3ds with our own 3DS reader (OFF: .3ds is not read; run-time env OKAY_OWN_3DS=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_BVH       "Read .bvh motion capture with our own BVH reader (OFF: the format is not read; run-time env OKAY_OWN_BVH=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_OFF       "Read .off meshes with our own OFF reader (OFF: the format is not read; run-time env OKAY_OWN_OFF=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_SMD       "Read .smd (Valve Studiomdl Data) with our own SMD reader (OFF: the format is not read; run-time env OKAY_OWN_SMD=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_MD5       "Read .md5mesh / .md5anim (id Tech 4 / Doom 3) with our own MD5 reader (OFF: the format is not read; run-time env OKAY_OWN_MD5=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_MS3D       "Read .ms3d (MilkShape 3D) with our own MS3D reader (OFF: the format is not read; run-time env OKAY_OWN_MS3D=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_ASE       "Read .ase (3ds Max ASCII Scene Export) with our own ASE reader (OFF: the format is not read; run-time env OKAY_OWN_ASE=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_BLEND     "Read .blend with our own Blender reader (OFF: .blend is not read; run-time env OKAY_OWN_BLEND=0/1 and SetImportBackend override the build value)" ON)
 option(OKAY_OWN_HTTP      "Our own HTTP/1.1 client (system OpenSSL loaded at run time): THE HTTP client on Linux (Windows uses WinHTTP). OFF leaves a Linux build with no HTTP client at all; no program starts curl (docs/platform/own_http.md)" ON)
-option(OKAY_OWN_3MF       "Read .3mf with our own 3MF reader by default (run-time env OKAY_OWN_3MF=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_AMF       "Read .amf with our own AMF reader by default (run-time env OKAY_OWN_AMF=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_X3D       "Read .x3d with our own X3D reader by default (run-time env OKAY_OWN_X3D=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_DXF       "Read .dxf with our own DXF reader by default (run-time env OKAY_OWN_DXF=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_LWO       "Read .lwo with our own LWO reader by default (run-time env OKAY_OWN_LWO=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_MD2       "Read .md2 (Quake II models) with our own MD2 reader by default (run-time env OKAY_OWN_MD2=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_MD3       "Read .md3 (Quake III Arena models) with our own MD3 reader by default (run-time env OKAY_OWN_MD3=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_IRRMESH   "Read .irrmesh (Irrlicht meshes) with our own IRRMESH reader by default (run-time env OKAY_OWN_IRRMESH=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_B3D       "Read .b3d (Blitz3D models) with our own B3D reader by default (run-time env OKAY_OWN_B3D=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_X         "Read .x (DirectX models) with our own X reader by default (run-time env OKAY_OWN_X=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_AC3D     "Read .ac / .acc / .ac3d (AC3D models) with our own AC3D reader by default (run-time env OKAY_OWN_AC3D=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_OGRE     "Read .mesh.xml (OGRE XML meshes) with our own OGRE reader by default (run-time env OKAY_OWN_OGRE=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_XGL      "Read .xgl / .zgl (XGL scenes) with our own XGL reader by default (run-time env OKAY_OWN_XGL=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_IRR      "Read .irr (Irrlicht scenes) with our own IRR reader by default (run-time env OKAY_OWN_IRR=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_NFF      "Read .nff / .enff (Neutral File Format) with our own NFF reader by default (run-time env OKAY_OWN_NFF=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_IQM      "Read .iqm (Inter-Quake Models) with our own IQM reader by default (run-time env OKAY_OWN_IQM=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_COB      "Read .cob (Caligari trueSpace) with our own COB reader by default (run-time env OKAY_OWN_COB=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_NDO      "Read .ndo (Nendo; the reader is a header-only seam and refuses every file) with our own NDO reader by default (run-time env OKAY_OWN_NDO=0/1 and SetImportBackend override)" OFF)
-option(OKAY_OWN_MDC      "Read .mdc (Return to Castle Wolfenstein models) with our own MDC reader by default (run-time env OKAY_OWN_MDC=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_SIB      "Read .sib (Nevercenter Silo; worked out from one sample file) with our own SIB reader by default (run-time env OKAY_OWN_SIB=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_HMP      "Read .hmp (3D GameStudio HMP4, HMP5 and HMP7 terrain) with our own HMP reader by default (run-time env OKAY_OWN_HMP=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_CSM      "Read .csm (Character Studio motion capture) with our own CSM reader by default (run-time env OKAY_OWN_CSM=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_TER      "Read .ter (Terragen terrain) with our own Terragen reader by default (run-time env OKAY_OWN_TER=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_Q3D      "Read .q3o / .q3s (Quick3D) with our own Q3D reader by default (run-time env OKAY_OWN_Q3D=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_RAW      "Read .raw (plain triangle text) with our own RAW reader by default (run-time env OKAY_OWN_RAW=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_PMX      "Read .pmx (MikuMikuDance models) with our own PMX reader by default (run-time env OKAY_OWN_PMX=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_OGREBIN  "Read .mesh (OGRE binary meshes) with our own OGRE binary reader by default (run-time env OKAY_OWN_OGREBIN=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_ZAE      "Read .zae (COLLADA in a ZIP archive) with our own ZAE reader by default (run-time env OKAY_OWN_ZAE=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_XML      "Read .xml (an Irrlicht scene or mesh, COLLADA, XGL or OGRE XML, told apart by the root element) with our own readers by default (run-time env OKAY_OWN_XML=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_LXO      "Read .lxo (Modo objects) with our own LWO reader by default (run-time env OKAY_OWN_LXO=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_OPENGEX  "Read .ogex (Open Game Engine Exchange) with our own OpenGEX reader by default (run-time env OKAY_OWN_OPENGEX=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_MDL      "Read .mdl (Quake 1, Half-Life 1 and 3D GameStudio MDL3 / MDL4 / MDL5 / MDL7 models) with our own MDL reader by default (run-time env OKAY_OWN_MDL=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_Q3BSP    "Read .bsp / .pk3 (Quake III Arena maps) with our own Q3BSP reader by default (run-time env OKAY_OWN_Q3BSP=0/1 and SetImportBackend override)" ON)
-option(OKAY_OWN_GLTF1    "Read glTF 1.0 files (.gltf / .glb of version 1) with our own glTF 1.0 reader by default (without it they are refused; run-time env OKAY_OWN_GLTF1=0/1 and SetImportBackend(\".gltf1\") override)" ON)
-option(OKAY_OWN_LWS      "Read .lws / .mot (LightWave scenes and motions) with our own LWS reader by default (run-time env OKAY_OWN_LWS=0/1 and SetImportBackend override)" ON)
+option(OKAY_OWN_3MF       "Read .3mf with our own 3MF reader (OFF: the format is not read; run-time env OKAY_OWN_3MF=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_AMF       "Read .amf with our own AMF reader (OFF: the format is not read; run-time env OKAY_OWN_AMF=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_X3D       "Read .x3d with our own X3D reader (OFF: the format is not read; run-time env OKAY_OWN_X3D=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_DXF       "Read .dxf with our own DXF reader (OFF: the format is not read; run-time env OKAY_OWN_DXF=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_LWO       "Read .lwo with our own LWO reader (OFF: the format is not read; run-time env OKAY_OWN_LWO=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_MD2       "Read .md2 (Quake II models) with our own MD2 reader (OFF: the format is not read; run-time env OKAY_OWN_MD2=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_MD3       "Read .md3 (Quake III Arena models) with our own MD3 reader (OFF: the format is not read; run-time env OKAY_OWN_MD3=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_IRRMESH   "Read .irrmesh (Irrlicht meshes) with our own IRRMESH reader (OFF: the format is not read; run-time env OKAY_OWN_IRRMESH=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_B3D       "Read .b3d (Blitz3D models) with our own B3D reader (OFF: the format is not read; run-time env OKAY_OWN_B3D=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_X         "Read .x (DirectX models) with our own X reader (OFF: the format is not read; run-time env OKAY_OWN_X=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_AC3D     "Read .ac / .acc / .ac3d (AC3D models) with our own AC3D reader (OFF: the format is not read; run-time env OKAY_OWN_AC3D=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_OGRE     "Read .mesh.xml (OGRE XML meshes) with our own OGRE reader (OFF: the format is not read; run-time env OKAY_OWN_OGRE=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_XGL      "Read .xgl / .zgl (XGL scenes) with our own XGL reader (OFF: the format is not read; run-time env OKAY_OWN_XGL=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_IRR      "Read .irr (Irrlicht scenes) with our own IRR reader (OFF: the format is not read; run-time env OKAY_OWN_IRR=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_NFF      "Read .nff / .enff (Neutral File Format) with our own NFF reader (OFF: the format is not read; run-time env OKAY_OWN_NFF=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_IQM      "Read .iqm (Inter-Quake Models) with our own IQM reader (OFF: the format is not read; run-time env OKAY_OWN_IQM=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_COB      "Read .cob (Caligari trueSpace) with our own COB reader (OFF: the format is not read; run-time env OKAY_OWN_COB=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_NDO      "Read .ndo (Nendo; the reader is a header-only seam and refuses every file) with our own NDO reader (OFF: the format is not read; run-time env OKAY_OWN_NDO=0/1 and SetImportBackend override the build value)" OFF)
+option(OKAY_OWN_MDC      "Read .mdc (Return to Castle Wolfenstein models) with our own MDC reader (OFF: the format is not read; run-time env OKAY_OWN_MDC=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_SIB      "Read .sib (Nevercenter Silo; worked out from one sample file) with our own SIB reader (OFF: the format is not read; run-time env OKAY_OWN_SIB=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_HMP      "Read .hmp (3D GameStudio HMP4, HMP5 and HMP7 terrain) with our own HMP reader (OFF: the format is not read; run-time env OKAY_OWN_HMP=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_CSM      "Read .csm (Character Studio motion capture) with our own CSM reader (OFF: the format is not read; run-time env OKAY_OWN_CSM=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_TER      "Read .ter (Terragen terrain) with our own Terragen reader (OFF: the format is not read; run-time env OKAY_OWN_TER=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_Q3D      "Read .q3o / .q3s (Quick3D) with our own Q3D reader (OFF: the format is not read; run-time env OKAY_OWN_Q3D=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_RAW      "Read .raw (plain triangle text) with our own RAW reader (OFF: the format is not read; run-time env OKAY_OWN_RAW=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_PMX      "Read .pmx (MikuMikuDance models) with our own PMX reader (OFF: the format is not read; run-time env OKAY_OWN_PMX=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_OGREBIN  "Read .mesh (OGRE binary meshes) with our own OGRE binary reader (OFF: the format is not read; run-time env OKAY_OWN_OGREBIN=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_ZAE      "Read .zae (COLLADA in a ZIP archive) with our own ZAE reader (OFF: the format is not read; run-time env OKAY_OWN_ZAE=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_XML      "Read .xml (an Irrlicht scene or mesh, COLLADA, XGL or OGRE XML, told apart by the root element) with our own readers (OFF: the format is not read; run-time env OKAY_OWN_XML=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_LXO      "Read .lxo (Modo objects) with our own LWO reader (OFF: the format is not read; run-time env OKAY_OWN_LXO=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_OPENGEX  "Read .ogex (Open Game Engine Exchange) with our own OpenGEX reader (OFF: the format is not read; run-time env OKAY_OWN_OPENGEX=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_MDL      "Read .mdl (Quake 1, Half-Life 1 and 3D GameStudio MDL3 / MDL4 / MDL5 / MDL7 models) with our own MDL reader (OFF: the format is not read; run-time env OKAY_OWN_MDL=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_Q3BSP    "Read .bsp / .pk3 (Quake III Arena maps) with our own Q3BSP reader (OFF: the format is not read; run-time env OKAY_OWN_Q3BSP=0/1 and SetImportBackend override the build value)" ON)
+option(OKAY_OWN_GLTF1    "Read glTF 1.0 files (.gltf / .glb of version 1) with our own glTF 1.0 reader (OFF: the format is not read; without it they are refused; run-time env OKAY_OWN_GLTF1=0/1 and SetImportBackend(\".gltf1\") override the build value)" ON)
+option(OKAY_OWN_LWS      "Read .lws / .mot (LightWave scenes and motions) with our own LWS reader (OFF: the format is not read; run-time env OKAY_OWN_LWS=0/1 and SetImportBackend override the build value)" ON)
 option(OKAY_BUILD_PLATFORM_SELFTEST "Build okay-platform-selftest: tries the own okay::platform backend (window, input, audio, pad, clipboard) and prints what worked. OFF by default" OFF)
 option(OKAY_BUILD_TOOLS    "Build developer tools (texture generator, ...)"    OFF)
 option(OKAY_BUILD_XBOX_UWP "EXPERIMENTAL, UNVERIFIED Xbox One Developer Mode (UWP) export: its tests, the editor entry and (on a UWP toolchain) the app. platform/xbox_uwp, docs/platform/xbox_uwp.md" OFF)
 
 # ---- One switch to dogfood the whole own stack (docs/status/own_stack_rollout.md) -------------------------------------
-# -DOKAY_OWN_STACK=ON turns on every own backend that is safe to try in a developer or CI build: our own model readers
-# (FBX and every format that has one), our own okay::platform backend as the default (Linux),
-# and OkayUI as the launcher / editor UI default. Each is still an ordinary option or run-time switch underneath and each
-# keeps its third-party fallback. It changes only the build DEFAULTS; the run-time switches (OKAY_OWN_<FMT>=0,
-# OKAY_PLATFORM_BACKEND=sdl2, OKAY_UI_BACKEND=imgui) still win. NOT turned on, ever, by this switch: our own cryptography
-# (owner rule: needs an outside review first). OKAY_OWN_STACK_CRYPTO_TEST=ON (or that variable set to 1 in the environment at
+# -DOKAY_OWN_STACK=ON marks a developer or CI dogfood build (OKAY_OWN_STACK_BUILD) and forces the model reader options in the
+# list below ON, even when a cache says OFF. Our own okay::platform backend and OkayUI need no switch: since 2026-11-27 they are
+# the only ones (SDL2 and Dear ImGui left the repository), and every OKAY_OWN_<FMT> reader is ON by default anyway. It changes
+# only build DEFAULTS; the run-time variables (OKAY_OWN_<FMT>=0) still win. NOT turned on, ever, by this switch: our own
+# cryptography (owner rule: needs an outside review first). OKAY_OWN_STACK_CRYPTO_TEST=ON (or that variable set to 1 in the environment at
 # configure time) additionally turns on OKAY_OWN_CRYPTO, for TEST builds and the CI own-stack job only. Releases refuse both
 # (scripts/check_release_own_stack.sh, called by scripts/build-windows-dist.sh and release.yml).
-option(OKAY_OWN_STACK "Developer/CI dogfood build: own readers, own platform backend and OkayUI by default (never crypto; see docs/status/own_stack_rollout.md). NEVER for releases" OFF)
+option(OKAY_OWN_STACK "Developer/CI dogfood build: marks the build and forces the model reader options ON (never crypto; see docs/status/own_stack_rollout.md). NEVER for releases" OFF)
 option(OKAY_OWN_STACK_CRYPTO_TEST "With OKAY_OWN_STACK: ALSO use our own UNREVIEWED crypto (OKAY_OWN_CRYPTO). Test builds and CI only; releases refuse it" OFF)
-option(OKAY_LAUNCHER_ON_OKAYUI "Also build OkaySpaceOkayUI(.exe): the SAME launcher sources compiled against OkayUI's Dear ImGui compatibility layer (no Dear ImGui). Off by default; docs/ui/own_ui_toolkit.md" OFF)
-option(OKAY_EDITOR_ON_OKAYUI   "Also build OkayEngineOkayUI(.exe): the SAME editor sources compiled against OkayUI's Dear ImGui compatibility layer (no Dear ImGui). Off by default; docs/ui/own_ui_toolkit.md" OFF)
 if(NOT OKAY_OWN_STACK_CRYPTO_TEST AND "$ENV{OKAY_OWN_STACK_CRYPTO_TEST}" STREQUAL "1")
     set(OKAY_OWN_STACK_CRYPTO_TEST ON)
 endif()
@@ -125,14 +116,14 @@ if(OKAY_OWN_STACK_CRYPTO_TEST AND NOT OKAY_OWN_STACK)
     message(FATAL_ERROR "OKAY_OWN_STACK_CRYPTO_TEST needs OKAY_OWN_STACK=ON (it is a test-build extra of the dogfood switch)")
 endif()
 if(OKAY_OWN_STACK)
-    foreach(_f COLLADA 3DS BVH OFF SMD MD5 MS3D ASE BLEND 3MF AMF X3D DXF LWO MD2 MD3 IRRMESH B3D X FBX)
+    foreach(_f COLLADA 3DS BVH OFF SMD MD5 MS3D ASE BLEND 3MF AMF X3D DXF LWO MD2 MD3 IRRMESH B3D X)
         set(OKAY_OWN_${_f} ON)
     endforeach()
     if(OKAY_OWN_STACK_CRYPTO_TEST)
         set(OKAY_OWN_CRYPTO ON)
         message(WARNING "OkaySpace: OKAY_OWN_STACK_CRYPTO_TEST=ON uses our own UNREVIEWED crypto. Test build only: do not ship it")
     endif()
-    message(STATUS "OkaySpace: OKAY_OWN_STACK=ON (dogfood build: own readers, HTTP, platform backend and OkayUI by default; crypto ${OKAY_OWN_CRYPTO})")
+    message(STATUS "OkaySpace: OKAY_OWN_STACK=ON (dogfood build: model reader options forced ON; crypto ${OKAY_OWN_CRYPTO})")
 endif()
 
 if(MSVC)
@@ -155,6 +146,32 @@ set(OKAY_SANITIZE "" CACHE STRING "Build with -fsanitize=<list> (e.g. address,un
 if(OKAY_SANITIZE AND NOT MSVC)
     add_compile_options(-fsanitize=${OKAY_SANITIZE} -fno-sanitize-recover=all -fno-omit-frame-pointer)
     add_link_options(-fsanitize=${OKAY_SANITIZE} -fno-sanitize-recover=all)
+endif()
+
+# ---- OkayLink: our own linker for the MinGW cross build (opt-in, OFF; releases refuse it) ------------------------------
+# -DOKAY_USE_OKAYLINK=ON links every program of a MinGW cross build with okay-link (tools/okayms, docs/platform/okaylink.md)
+# instead of GNU ld: g++ is given -B<build>/okaylink-driver/, where a link named collect2 points at okay-link, and okay-link
+# takes GNU ld's command line under that name. A developer test switch only, until the owner approves the switch (CLAUDE.md
+# rules 17 and 19): a release build (OKAY_REQUIRE_SODIUM=ON) stops here, and scripts/check_release_own_stack.sh refuses it.
+# Build okay-link first: sh tools/okayms/build.sh (or point OKAY_OKAYLINK_PATH at one).
+option(OKAY_USE_OKAYLINK "MinGW cross build: link with our own linker OkayLink instead of GNU ld (developer test; releases refuse it)" OFF)
+set(OKAY_OKAYLINK_PATH "${CMAKE_SOURCE_DIR}/tools/okayms/build/okay-link" CACHE FILEPATH "The okay-link program OKAY_USE_OKAYLINK uses")
+if(OKAY_USE_OKAYLINK)
+    if(NOT MINGW)
+        message(FATAL_ERROR "OKAY_USE_OKAYLINK works only in the MinGW cross build (cmake/mingw-w64-x86_64.toolchain.cmake)")
+    endif()
+    if(OKAY_REQUIRE_SODIUM)
+        message(FATAL_ERROR "OKAY_USE_OKAYLINK must never be on in a release build (OKAY_REQUIRE_SODIUM marks one): releases link with GNU ld")
+    endif()
+    if(NOT EXISTS "${OKAY_OKAYLINK_PATH}")
+        message(FATAL_ERROR "OKAY_USE_OKAYLINK: ${OKAY_OKAYLINK_PATH} does not exist; build it with: sh tools/okayms/build.sh")
+    endif()
+    set(_okay_okaylink_dir "${CMAKE_BINARY_DIR}/okaylink-driver")
+    file(MAKE_DIRECTORY "${_okay_okaylink_dir}")
+    file(REMOVE "${_okay_okaylink_dir}/collect2")
+    file(CREATE_LINK "${OKAY_OKAYLINK_PATH}" "${_okay_okaylink_dir}/collect2" SYMBOLIC)
+    add_link_options("-B${_okay_okaylink_dir}/")
+    message(WARNING "OkaySpace: OKAY_USE_OKAYLINK=ON links with our own linker (${OKAY_OKAYLINK_PATH}). Developer test build only: do not ship it")
 endif()
 
 # Enable testing up front so subdirectories (editor, tests) can register tests.
@@ -245,6 +262,11 @@ set(OKAY_AC_PLAYER_TRUSTED_KEYS "" CACHE STRING "Anti-cheat: the player's truste
 include(${CMAKE_SOURCE_DIR}/cmake/OkayAntiCheatKeys.cmake)
 okay_ac_check_trusted_keys("${OKAY_AC_TRUSTED_KEYS}")          # exactly 64 hex digits per key, or configure fails
 okay_ac_check_trusted_keys("${OKAY_AC_PLAYER_TRUSTED_KEYS}")
+# OkayAntiCheat rule packs (docs/online/okay_anticheat.md section 12.2): the ed25519 PUBLIC keys a remotely updated rule pack
+# must be signed with. Empty = none built in: every pack is refused (the built-in rules stay), except that a build with none
+# takes OKAY_AC_RULES_KEY from the environment (a developer build). Release: the repository variable OKAY_AC_RULES_KEYS.
+set(OKAY_AC_RULES_KEYS "" CACHE STRING "Anti-cheat: ed25519 public keys (hex, comma-separated) that rule packs must be signed with")
+okay_ac_check_trusted_keys("${OKAY_AC_RULES_KEYS}")
 # Signed releases (docs/release/updater.md): the ed25519 PUBLIC keys that must have signed
 # the release index (versions.json.sig) before the launcher or editor will install
 # anything from it: the current key, and during a rotation the next one too.
@@ -252,7 +274,7 @@ okay_ac_check_trusted_keys("${OKAY_AC_PLAYER_TRUSTED_KEYS}")
 # nobody has signed yet; set it once the first signed publish is out).
 set(OKAY_UPDATE_TRUSTED_KEYS "" CACHE STRING "Updater: ed25519 public keys (hex, comma-separated) that must sign versions.json (empty = unsigned feeds still accepted)")
 okay_ac_check_trusted_keys("${OKAY_UPDATE_TRUSTED_KEYS}")      # same rule: exactly 64 hex digits per key, or configure fails
-# The salt of the anti-cheat hardware hash (shared/AntiCheatHardware.hpp): give your
+# The salt of the anti-cheat hardware hash (engine/include/okay/AntiCheat/AntiCheatHardware.hpp): give your
 # deployment its own so its hashes can't be matched with another's. Not a secret.
 set(OKAY_AC_HW_SALT "" CACHE STRING "Anti-cheat: hardware hash salt (empty = the built-in default)")
 if(OKAY_AC_HW_SALT)
@@ -263,11 +285,6 @@ if(OKAY_AC_HW_SALT)
     endif()
     add_compile_definitions(OKAY_AC_HW_SALT="${OKAY_AC_HW_SALT}")
 endif()
-
-# The Dear ImGui *docking-branch* commit the editor (and the editor-model test)
-# builds against; see editor/CMakeLists.txt. Override with -DOKAY_IMGUI_TAG=<ref>.
-set(OKAY_IMGUI_TAG "036bf939b6f8d74ad76bcf926b757c56e68c54ff"
-    CACHE STRING "Dear ImGui git commit/branch to fetch (must be the docking branch)")
 
 # ---- The engine library ----------------------------------------------
 # Engine modules (docs/design/modular_gameplay_contracts.md): read engine/modules/*/module.okaymodule. Stage 0 only groups
@@ -282,9 +299,8 @@ include(${CMAKE_SOURCE_DIR}/cmake/OkayModules.cmake)
 okay_modules_read()
 add_subdirectory(engine)
 
-# ---- OkayUI (SDL_Renderer immediate-mode UI toolkit) -----------------
-# Self-gates on SDL2 (skips quietly if absent). Added before the editor and tests
-# so both can link okay::ui. Only needed by SDL-based hosts and its own test.
+# ---- OkayUI (our own immediate-mode UI toolkit) -----------------------
+# Added before the editor and tests so both can link okay::ui.
 # Skip OkayUI on Emscripten/WebGL: the web player links only okay::engine, and the
 # toolkit includes a Direct3D 11 backend that can't compile to WASM.
 if((OKAY_BUILD_EDITOR OR OKAY_BUILD_PLAYER OR OKAY_BUILD_LAUNCHER OR OKAY_BUILD_TESTS) AND NOT EMSCRIPTEN)
@@ -335,6 +351,13 @@ if(NOT EMSCRIPTEN)
     add_subdirectory(scripteditor)
 endif()
 
+# ---- Visual Script program --------------------------------------------
+# The Visual Script editor in a window of its own (system "Visual Script", shared/VisualScriptApp: the editor shows the same one).
+# On whenever OkayUI is built (it returns quietly otherwise).
+if(NOT EMSCRIPTEN)
+    add_subdirectory(visualscript)
+endif()
+
 # ---- Standalone game player ------------------------------------------
 # The editor's "Build Game" ships this runtime, so build it alongside the editor.
 if(OKAY_BUILD_PLAYER OR OKAY_BUILD_EDITOR)
@@ -363,6 +386,17 @@ if(OKAY_BUILD_CONTENT_TOOL AND NOT EMSCRIPTEN)
     set_target_properties(okay-content PROPERTIES OUTPUT_NAME "okay-content")
 endif()
 
+# ---- okayac-rules: build, sign and check OkayAntiCheat rule packs (docs/online/okay_anticheat.md section 12.2) ----
+# Linked to the engine only for its Ed25519 (libsodium in every release, rule 18); the rest is header-only.
+option(OKAY_BUILD_ACRULES_TOOL "Build the okayac-rules command-line tool" ON)
+if(OKAY_BUILD_ACRULES_TOOL AND NOT EMSCRIPTEN)
+    add_executable(okayac-rules tools/okayac-rules/main.cpp)
+    target_compile_features(okayac-rules PRIVATE cxx_std_17)
+    target_include_directories(okayac-rules PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+    target_link_libraries(okayac-rules PRIVATE okay::engine)
+    set_target_properties(okayac-rules PROPERTIES OUTPUT_NAME "okayac-rules")
+endif()
+
 # ---- okay: the engine's command line (tools/okay-cli) -------------------------
 # new / open / play / run / build / export / test / info / doctor, project / scene / script / vs / asset (wrapping the
 # engine's and editor's own code: Content.cpp), completion, okay engine build (the editor, launcher and player from an
@@ -374,15 +408,21 @@ if(OKAY_BUILD_CLI AND NOT EMSCRIPTEN)
     add_library(okay_cli_lib STATIC tools/okay-cli/Cli.cpp tools/okay-cli/CommandTable.cpp tools/okay-cli/Vc.cpp tools/okay-cli/Engine.cpp tools/okay-cli/Content.cpp
                 tools/okay-cli/Git.cpp tools/okay-cli/Process.cpp
                 tools/okay-cli/CommandInput.cpp tools/okay-cli/CommandJob.cpp   # typed lines (shared with the launcher's page) and okay run inside a window
+                tools/okay-cli/AutomationCli.cpp   # the automation commands that are okay commands (project, assets, checks, build)
                 editor/ProjectBrowser.cpp editor/ProjectUpgrade.cpp)   # the editor's own import and project upgrade, no copy
     target_include_directories(okay_cli_lib PUBLIC ${CMAKE_SOURCE_DIR}/tools/okay-cli
                                PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared)
     target_link_libraries(okay_cli_lib PUBLIC okay::engine)
     target_compile_definitions(okay_cli_lib PRIVATE ${OKAY_VERSION_DEFINE})
-    add_executable(okay_cli tools/okay-cli/main.cpp)
+    # okay mcp / okay automation (tools/okay-cli/Automation.cpp) run the automation commands on the editor's own state with
+    # no window, so the program also builds the editor's EditorState and its automation commands (the editor links them itself).
+    add_executable(okay_cli tools/okay-cli/main.cpp tools/okay-cli/Automation.cpp
+                   editor/AutomationEditor.cpp editor/AutomationVs.cpp editor/AutomationOps.cpp editor/MenuActions.cpp
+                   editor/InspectorModel.cpp editor/EditorState.cpp shared/FileDialog.cpp)
+    target_include_directories(okay_cli PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared)
     target_link_libraries(okay_cli PRIVATE okay_cli_lib)
     if(WIN32)
-        target_link_libraries(okay_cli PRIVATE shell32)
+        target_link_libraries(okay_cli PRIVATE shell32 comdlg32 ole32 user32)   # shared/FileDialog.cpp, as the editor links it
         okay_win_version(okay_cli "OkaySpace command line" "okay.exe")
     endif()
     set_target_properties(okay_cli PROPERTIES OUTPUT_NAME "okay")
@@ -393,30 +433,6 @@ if(OKAY_BUILD_CLI AND NOT EMSCRIPTEN)
         target_include_directories(okay_cli_panel PUBLIC ${CMAKE_SOURCE_DIR}/shared)
         target_link_libraries(okay_cli_panel PUBLIC okay_cli_lib okay_ui)
         target_compile_features(okay_cli_panel PUBLIC cxx_std_17)
-    endif()
-endif()
-
-# ---- Ship SDL2.dll beside the binaries ----
-# Unless fully static (OKAY_STATIC_SDL), the Windows exes link SDL2 dynamically and
-# need SDL2.dll next to them. Copy it into the output bin dir so a build is runnable
-# in place and "Build Game" / packaging can grab it from there.
-if(WIN32 AND NOT OKAY_STATIC_SDL AND DEFINED SDL2_DIR)
-    # SDL2_DIR is .../<triple>/lib/cmake/SDL2; the DLL lives at .../<triple>/bin/SDL2.dll.
-    set(_okay_sdl_dll "")
-    foreach(_up "/../../../bin/SDL2.dll" "/../../bin/SDL2.dll")
-        get_filename_component(_cand "${SDL2_DIR}${_up}" ABSOLUTE)
-        if(EXISTS "${_cand}")
-            set(_okay_sdl_dll "${_cand}")
-            break()
-        endif()
-    endforeach()
-    if(_okay_sdl_dll)
-        add_custom_target(okay_copy_sdl2 ALL
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bin"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_okay_sdl_dll}" "${CMAKE_BINARY_DIR}/bin/"
-            COMMENT "Copying SDL2.dll next to the OkaySpace binaries")
-    else()
-        message(WARNING "SDL2.dll not found at ${_okay_sdl_dll}; ship it manually or use -DOKAY_STATIC_SDL=ON.")
     endif()
 endif()
 

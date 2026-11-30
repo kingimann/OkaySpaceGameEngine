@@ -57,10 +57,27 @@ std::string cxx_type(const Type& type, const std::vector<StructDef>* structs) {
     if (type.pointers > 0) {
         Type inner = type;
         --inner.pointers;
-        return std::string(type.pconst && type.pointers == 1 ? "PEB" : "PEA") + cxx_type(inner, structs);
+        const std::string ptr = type.pconst && type.pointers == 1 ? "PEB" : "PEA";
+        if (inner.pointers == 0 && !inner.pdims.empty()) {
+            // A pointer to an array (Round 39): Y, the number of dimensions, each dimension, then the element type
+            // (numbers in the public decoration form: 1 to 10 as one digit 0 to 9, others as hexadecimal digits A to P
+            // and '@'). Written from the public decoration rules; not compared with MSVC output.
+            auto num = [](long long v) {
+                if (v >= 1 && v <= 10) return std::string(1, static_cast<char>('0' + v - 1));
+                std::string hex;
+                for (unsigned long long u = static_cast<unsigned long long>(v); u != 0; u >>= 4)
+                    hex.insert(hex.begin(), static_cast<char>('A' + (u & 15u)));
+                return hex + "@";
+            };
+            std::string out = ptr + "Y" + num(static_cast<long long>(inner.pdims.size()));
+            for (int d : inner.pdims) out += num(d);
+            inner.pdims.clear();
+            return out + cxx_type(inner, structs);
+        }
+        return ptr + cxx_type(inner, structs);
     }
     if (type.base == 0) return "X";
-    if (type.base == 2) return type.is_bool ? "_N" : type.is_unsigned ? "E" : "D";
+    if (type.base == 2) return type.is_bool ? "_N" : type.is_unsigned ? "E" : type.signed_char ? "C" : "D";
     if (type.base == 4) return type.is_unsigned ? "G" : "F";
     if (type.base == 5) return "M";
     if (type.base == 6) return "N";
@@ -73,13 +90,15 @@ std::string cxx_type(const Type& type, const std::vector<StructDef>* structs) {
     if (type.base == 1 && type.enum_id >= 0 && type.enum_id < static_cast<int>(enum_names().size()))
         return "W4" + enum_names()[static_cast<size_t>(type.enum_id)] + "@@";  // an enumeration of int
     if (type.wide) return type.is_unsigned ? "_K" : "_J";
+    if (type.long_word) return type.is_unsigned ? "K" : "J";  // long and unsigned long (Round 35)
     return type.is_unsigned ? "I" : "H";
 }
 
 // The name part of a decorated name: "f@" for a function f, and the operator code for an operator function
 // ("??H" for operator+, from the public MSVC decoration table: ?4 = ?5 >> ?6 << ?7 ! ?8 == ?9 != ?A [] ?B
 // conversion ?C -> ?D * ?E ++ ?F -- ?G - ?H + ?I & ?K / ?L % ?M < ?N <= ?O > ?P >= ?Q , ?R () ?S ~ ?T ^ ?U |
-// ?V && ?W || ?X *= ?Y += ?Z -= ?_0 /= ?_1 %= ?_2 >>= ?_3 <<= ?_4 &= ?_5 |= ?_6 ^=). The result of an operator
+// ?V && ?W || ?X *= ?Y += ?Z -= ?_0 /= ?_1 %= ?_2 >>= ?_3 <<= ?_4 &= ?_5 |= ?_6 ^=, and ?2 new ?3 delete ?_U new[]
+// ?_V delete[]). The result of an operator
 // is "?" and the code, with no '@' after it.
 std::string name_part(const std::string& name) {
     if (name.compare(0, 8, "operator") != 0 || name.size() == 8) return name + "@";
@@ -92,6 +111,11 @@ std::string name_part(const std::string& name) {
         {"&=", "?_4"}, {"|=", "?_5"}, {"^=", "?_6"}};
     const std::string rest = name.substr(8);
     if (rest.compare(0, 5, " conv") == 0) return "?B";
+    // The allocation functions (Round 42; the same public table: ?2 new, ?3 delete, ?_U new[], ?_V delete[]).
+    if (rest == " new") return "?2";
+    if (rest == " delete") return "?3";
+    if (rest == " new[]") return "?_U";
+    if (rest == " delete[]") return "?_V";
     for (const auto& entry : table)
         if (rest == entry[0]) return entry[1];
     return name + "@";

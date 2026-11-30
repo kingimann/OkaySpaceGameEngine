@@ -5,7 +5,7 @@
 #include "okay/Net/NetworkManager.hpp"
 #include "okay/Net/NetSim.hpp"
 #include "okay/Net/SessionTicket.hpp"
-#include "AntiCheatCrypto.hpp"   // shared/: ed25519 for the host identity (#269)
+#include "okay/AntiCheat/AntiCheatCrypto.hpp"   // ed25519 for the host identity (#269)
 #include "OfficialGame.hpp"      // shared/: SafeRelPath / ResolveInside for network prefab paths
 #include "okay/Components/NetworkPlayerSpawner.hpp"
 #include <cstdio>
@@ -464,6 +464,16 @@ void NetworkManager::Deliver(std::uint32_t from, const std::string& channel,
                              const std::string& data) {
     net::NoteObject(net::ObjectKey(channel, data), channel.size() + data.size(), true);
     if (channel.compare(0, 6, "__req/") == 0) return;   // a request is the server's to handle, never a message
+    if (channel == "__ac/warn") {   // OkayAntiCheat: a warning from the server's anti-cheat, for this player
+        if (m_mode == Mode::Client && from == 0) {
+            m_acWarning = data.substr(0, 300);
+            for (char& c : m_acWarning) if ((unsigned char)c < 0x20 || (unsigned char)c > 0x7e) c = '?';
+            ++m_acWarnings;
+            OKAY_WARN("anti-cheat: ", m_acWarning);
+        }
+        return;
+    }
+    if (channel == "__ac/sig") return;   // a client's finding is the server's to judge, never a game message
     if (channel == "__bld") {   // build mode: what players built, from the server
         if (m_mode == Mode::Client && from == 0) m_buildSync->OnServerMessage(data);
         return;

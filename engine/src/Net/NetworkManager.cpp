@@ -1,7 +1,8 @@
 #include "okay/Net/NetworkManager.hpp"
 #include "okay/Net/NetSim.hpp"
 #include "okay/Net/SessionTicket.hpp"
-#include "AntiCheatCrypto.hpp"   // shared/: ed25519 for the host identity (#269)
+#include "okay/AntiCheat/AntiCheatCrypto.hpp"   // ed25519 for the host identity (#269)
+#include "ContentPolicy.hpp"     // shared/: Live Updates version rules (CheckCompat) for the join
 #include "OfficialGame.hpp"      // shared/: SafeRelPath / ResolveInside for network prefab paths
 #include "okay/Components/NetworkPlayerSpawner.hpp"
 #include <cstdio>
@@ -534,6 +535,7 @@ namespace {
     std::string g_launchJoin;          // pending launcher join (consumed by the next Start)
     bool        g_launchedToJoin = false;
     std::string g_defaultToken, g_defaultName;
+    std::string g_defaultDevice;   // SetDefaultDeviceId
 }
 void NetworkManager::SetLaunchJoin(const std::string& link) {
     g_launchJoin = link;
@@ -544,6 +546,41 @@ bool NetworkManager::LaunchedToJoin() { return g_launchedToJoin; }
 void NetworkManager::SetDefaultIdentity(const std::string& token, const std::string& name) {
     g_defaultToken = token; g_defaultName = name;
 }
+void NetworkManager::SetDefaultDeviceId(const std::string& id) { g_defaultDevice = id; }
+namespace { NetworkManager::LiveVersions g_defaultLive; }
+
+namespace netlive {
+namespace {
+okaycontent::PeerVersions Peer(const NetworkManager::LiveVersions& v) {
+    okaycontent::PeerVersions p; p.game = v.game; p.content = v.content; p.protocol = v.protocol; p.minProtocol = v.minProtocol;
+    return p;
+}
+okaycontent::CompatRules Rules(const NetworkManager::LiveVersions& v) {
+    okaycontent::CompatRules r;
+    r.game = v.gameRule == 1 ? okaycontent::CompatRules::Game::SameMajorMinor : v.gameRule == 2 ? okaycontent::CompatRules::Game::Any : okaycontent::CompatRules::Game::Exact;
+    r.contentBehind = v.contentBehind; r.allowClientAhead = v.allowClientAhead;
+    return r;
+}
+}  // namespace
+std::string Line(const NetworkManager::LiveVersions& v) { return v.enabled ? okaycontent::EncodePeerVersions(Peer(v), Rules(v)) : std::string(); }
+std::string RefuseClient(const NetworkManager::LiveVersions& server, const std::string& clientLine) {
+    if (!server.enabled) return std::string();
+    okaycontent::PeerVersions c; okaycontent::CompatRules ignored;
+    if (!okaycontent::DecodePeerVersions(clientLine, c, ignored))
+        return "This game does not say which game and content version it runs, and the server needs it. Update the game.";
+    const okaycontent::Compat k = okaycontent::CheckCompat(Peer(server), c, Rules(server));
+    return k.Accepts() ? std::string() : k.message;
+}
+std::string RefuseServer(const std::string& serverLine, const NetworkManager::LiveVersions& client) {
+    if (!client.enabled || serverLine.empty()) return std::string();
+    okaycontent::PeerVersions s; okaycontent::CompatRules r;
+    if (!okaycontent::DecodePeerVersions(serverLine, s, r)) return std::string();   // a line we cannot read: the server judged us already
+    const okaycontent::Compat k = okaycontent::CheckCompat(s, Peer(client), r);
+    return k.Accepts() ? std::string() : k.message;
+}
+}  // namespace netlive
+void NetworkManager::SetDefaultLiveVersions(const LiveVersions& v) { g_defaultLive = v; }
+const NetworkManager::LiveVersions& NetworkManager::DefaultLiveVersions() { return g_defaultLive; }
 
 bool NetworkManager::JoinByLink(const std::string& text) {
     JoinLink l;
@@ -563,6 +600,7 @@ bool NetworkManager::JoinByLink(const std::string& text) {
 void NetworkManager::Start() {
     if (m_authToken.empty() && !g_defaultToken.empty()) m_authToken = g_defaultToken;
     if (m_localName == "Player" && !g_defaultName.empty()) m_localName = g_defaultName;
+    if (deviceId.empty() && !g_defaultDevice.empty()) deviceId = g_defaultDevice;
     if (!startName.empty()) m_localName = startName;
     if (!startRoom.empty()) m_localRoom = startRoom;
     // Default the broadcast avatar + remote factory so auto-start works with no
@@ -948,6 +986,7 @@ bool NetworkManager::PeerPosition(std::uint32_t id, Vec3& out) const {
 }
 
 bool NetworkManager::HandleClientRequest(Client& from, const std::string& channel, const std::string& data) {
+    if (channel == "__ac/sig") { AcClientSignal(from.id, data); return true; }   // OkayAntiCheat: a client's finding, never relayed
     if (channel.compare(0, 6, "__req/") != 0) return false;
     auto it = m_requestHandlers.find(channel);
     if (it == m_requestHandlers.end()) return true;

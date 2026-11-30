@@ -50,7 +50,11 @@ std::map<std::string, std::map<std::string, std::unique_ptr<Expr>>>& memberDefau
     return m;
 }
 
-std::set<std::string>& explicitCtors() {
+std::set<std::string>& explicitMembers() {
+    static std::set<std::string> s;
+    return s;
+}
+std::set<std::string>& scopedEnums() {
     static std::set<std::string> s;
     return s;
 }
@@ -152,7 +156,7 @@ std::size_t mangledEnd(const std::string& s, std::size_t j) {
         }
         return k < s.size() ? k + 1 : j;
     }
-    if (std::string("vbchstijlmfd").find(c) != std::string::npos) return j + 1;
+    if (std::string("vbcahstijlmxyfd").find(c) != std::string::npos) return j + 1;
     return j;
 }
 
@@ -290,6 +294,7 @@ std::unique_ptr<Type> typeFromMangle(const std::string& m) {
     case 'v': return make(Type::Kind::Void);
     case 'b': { auto t = make(Type::Kind::Bool); t->unsign = true; return t; }  // as the parser makes bool
     case 'c': return make(Type::Kind::Char);
+    case 'a': { auto t = make(Type::Kind::Char); t->signedChar = true; return t; }
     case 'h': { auto t = make(Type::Kind::Char); t->unsign = true; return t; }
     case 's': return make(Type::Kind::Short);
     case 't': { auto t = make(Type::Kind::Short); t->unsign = true; return t; }
@@ -297,6 +302,8 @@ std::unique_ptr<Type> typeFromMangle(const std::string& m) {
     case 'j': { auto t = make(Type::Kind::Int); t->unsign = true; return t; }
     case 'l': return make(Type::Kind::Long);
     case 'm': { auto t = make(Type::Kind::Long); t->unsign = true; return t; }
+    case 'x': { auto t = make(Type::Kind::Long); t->longLong = true; return t; }
+    case 'y': { auto t = make(Type::Kind::Long); t->unsign = true; t->longLong = true; return t; }
     case 'f': return make(Type::Kind::Float);
     case 'd': return make(Type::Kind::Double);
     default: return nullptr;

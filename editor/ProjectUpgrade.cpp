@@ -80,11 +80,6 @@ bool ReadOnly(const fs::path& p) {
     return !ec && (perm & (fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write)) == fs::perms::none;
 }
 
-std::string Megabytes(std::uint64_t bytes) {
-    const std::uint64_t mb = (bytes + 1024 * 1024 - 1) / (1024 * 1024);
-    return std::to_string(mb) + " MB";
-}
-
 std::string NowUtc() {
     const std::time_t t = std::time(nullptr);
     const std::tm* tmv = std::gmtime(&t);   // the editor's UI thread only: the shared buffer is not shared
@@ -167,6 +162,11 @@ std::string RootKey(const std::string& root) {
     return s;
 }
 
+std::string Megabytes(std::uint64_t bytes) {
+    const std::uint64_t mb = (bytes + 1024 * 1024 - 1) / (1024 * 1024);
+    return std::to_string(mb) + " MB";
+}
+
 // ---- the stamp in project.okayproj ---------------------------------------------------------------------------------------
 
 bool IsKnownProjectKey(const std::string& key) {
@@ -178,7 +178,7 @@ bool IsKnownProjectKey(const std::string& key) {
 std::string ProjectFileText(const std::string& path, const std::string& generated, const std::string& running) {
     std::string existing;
     okayproj::ReadText(path, existing);
-    return okayver::ComposeProjectFile(generated, existing, okayver::NormalizeVersion(running), IsKnownProjectKey);
+    return okayver::ComposeProjectFile(generated, existing, okayver::NormalizeVersion(running), IsKnownProjectKey, okayver::kProjectFormat);
 }
 
 bool StampProject(const std::string& projectDir, const std::string& running, std::string* error) {
@@ -186,7 +186,10 @@ bool StampProject(const std::string& projectDir, const std::string& running, std
     if (v.empty() || projectDir.empty()) return true;
     std::error_code ec;
     if (!fs::exists(okayver::ProjectFile(projectDir), ec)) return true;
-    return okayver::WriteProjectVersion(projectDir, v, error);
+    if (!okayver::WriteProjectVersion(projectDir, v, error)) return false;
+    // A project saved before formats were numbered gets its format line now (this editor opened it, so it is in this
+    // editor's format); a line that is already there is never changed by a save.
+    return okayver::ReadProjectStamp(projectDir).hasFormat || okayver::WriteProjectFormat(projectDir, okayver::kProjectFormat, error);
 }
 
 // ---- the job ----------------------------------------------------------------------------------------------------------------
@@ -475,7 +478,7 @@ struct UpgradeJob::Impl {
         if (!scan) {
             if (Hook("scan", root.string())) return Fail("Couldn't read the project folder: the disk refused.");
             if (opt.projectDir.empty() || !fs::is_directory(root, ec)) return Fail("The project folder \"" + root.string() + "\" isn't there.");
-            if (opt.migrate && okayver::NormalizeVersion(opt.toVersion).empty())
+            if (opt.migrate && opt.toFormat == 0 && okayver::NormalizeVersion(opt.toVersion).empty())
                 return Fail("This editor has no version number of its own (a development build), so there is nothing to upgrade the project to.");
             scan = std::make_unique<fs::recursive_directory_iterator>(root, ec);
             if (ec) return Fail("Couldn't read the project folder \"" + root.string() + "\": " + ec.message());
@@ -571,7 +574,9 @@ struct UpgradeJob::Impl {
             std::string old;
             const bool exists = fs::exists(pf, ec) && !fs::is_directory(pf, ec);
             if (exists && !okayproj::ReadText(pf.string(), old)) return Fail("Couldn't read \"project.okayproj\".");
-            const std::string text = okayver::SetStampInText(exists ? old : opt.legacySettings, to);
+            std::string text = exists ? old : opt.legacySettings;
+            if (!to.empty()) text = okayver::SetStampInText(text, to);   // a development build has no version to write
+            if (opt.toFormat > 0) text = okayver::SetKeyInText(text, okayver::FormatKey(), std::to_string(opt.toFormat));
             if (!exists || text != old) {
                 if (exists && ReadOnly(pf)) return Fail("\"project.okayproj\" is read-only, so the project can't be stamped with the new version. Make it writable and try again. Nothing was changed.");
                 Change c;
@@ -833,6 +838,25 @@ std::vector<BackupInfo> ListBackups(const std::string& projectDir) {
     }
     std::sort(out.begin(), out.end(), [](const BackupInfo& a, const BackupInfo& b) { return a.name < b.name; });
     return out;
+}
+
+bool DeleteBackup(const BackupInfo& backup, const std::string& projectDir, std::string* error) {
+    auto fail = [&](const std::string& m) { if (error) *error = m; return false; };
+    fs::path root = okayproj::Absolute(fs::path(projectDir));
+    if (root.filename().empty()) root = root.parent_path();
+    const fs::path dir = okayproj::Absolute(backup.dir);
+    const std::string prefix = root.filename().string() + " (backup";
+    std::error_code ec;
+    if (projectDir.empty() || backup.dir.empty() || !fs::is_directory(dir, ec)) return fail("The backup folder isn't there any more.");
+    if (RootKey(dir.parent_path().string()) != RootKey(root.parent_path().string()) || RootKey(dir.string()) == RootKey(root.string()) ||
+        dir.filename().string().compare(0, prefix.size(), prefix) != 0)
+        return fail("\"" + dir.string() + "\" isn't a backup of this project, so it was not deleted.");
+    if (!fs::is_regular_file(dir / kManifestRel, ec))
+        return fail("\"" + dir.filename().string() + "\" wasn't made by the editor (it has no backup marker), so it is not deleted from here. Nothing was deleted.");
+    fs::remove_all(dir, ec);
+    if (ec || fs::exists(dir))
+        return fail("Couldn't delete all of \"" + dir.string() + "\"" + (ec ? ": " + ec.message() : std::string()) + ". Some files may be left; delete the rest by hand.");
+    return true;
 }
 
 RestoreResult RestoreBackup(const BackupInfo& backup, const std::string& projectDir, const FailHook& fail) {
@@ -1353,20 +1377,29 @@ void ProjectGate::NoteKeepRequest(const std::string& scene, const std::string& f
     ++revision_;
 }
 
+int ProjectGate::RunningFormat() const { return env_.format > 0 ? env_.format : okayver::kProjectFormat; }
+
+namespace {
+// Why a project's format can't be judged ("" when it can): an unreadable format line, or a project file that can't be read.
+std::string FormatProblem(const okayver::Stamp& st) {
+    if (!st.error.empty()) return st.error + " So its project format can't be checked.";
+    if (st.formatUnreadable) return "Its project format line (project_format=) in project.okayproj isn't a format number.";
+    return "";
+}
+}  // namespace
+
 bool ProjectGate::MayLoad(const std::string& scene, std::string* why) {
     const std::string root = ProjectRootForScene(scene);
     if (root.empty() || IsCleared(root)) return true;
     const okayver::Stamp st = okayver::ReadProjectStamp(root);
-    const okayver::Decision d = okayver::Decide(st.version, env_.running);
-    if (d == okayver::Decision::Same || d == okayver::Decision::SamePatchLine || d == okayver::Decision::DevBuild ||
-        (IsKept(root) && (d == okayver::Decision::Older || d == okayver::Decision::Unknown))) {
-        MarkCleared(root);
-        return true;
-    }
+    const okayver::FormatDecision d = okayver::DecideFormat(st.format, RunningFormat());
+    if (d == okayver::FormatDecision::Same) { MarkCleared(root); return true; }
     if (why) {
-        *why = d == okayver::Decision::Newer ? "This project was last saved by " + okayver::DisplayVersion(st.version) + ", which is newer than this editor, and you haven't chosen how to open it yet."
-             : d == okayver::Decision::Older ? "This project was made with " + okayver::DisplayVersion(st.version) + " and you haven't chosen whether to upgrade it yet."
-                                             : "This project has no version recorded and you haven't chosen whether to upgrade it yet.";
+        const std::string problem = FormatProblem(st);
+        *why = !problem.empty() ? problem
+             : d == okayver::FormatDecision::Newer ? "This project uses project format " + std::to_string(st.format) + ", which is newer than this editor reads (format " +
+                                                    std::to_string(RunningFormat()) + "), and you haven't chosen what to do yet."
+                                                  : "This project uses an older project format (" + std::to_string(st.format) + ") and you haven't chosen whether to upgrade it yet.";
         *why += " Open it from File > Open Project Folder.";
     }
     return false;
@@ -1377,25 +1410,14 @@ void ProjectGate::Open(const std::string& scene, std::function<void()> proceed, 
     const std::string root = ProjectRootForScene(scene);
     if (root.empty() || IsCleared(root)) { if (proceed) proceed(); return; }
     const okayver::Stamp st = okayver::ReadProjectStamp(root);
-    const okayver::Decision d = okayver::Decide(st.version, env_.running);
-    switch (d) {
-        case okayver::Decision::Same:
-        case okayver::Decision::SamePatchLine:   // another patch of this line: formats never change in a patch, so nothing to ask
-        case okayver::Decision::DevBuild:
+    proceed_ = std::move(proceed); cancel_ = std::move(cancel);
+    switch (okayver::DecideFormat(st.format, RunningFormat())) {
+        case okayver::FormatDecision::Same:   // whatever version saved it: no question, no backup, nothing written
             MarkCleared(root);
-            proceed_ = std::move(proceed); cancel_ = std::move(cancel);
             ProceedOrTidy(root, scene);
             return;
-        case okayver::Decision::Older:
-        case okayver::Decision::Unknown:
-            if (IsKept(root)) { MarkCleared(root); proceed_ = std::move(proceed); cancel_ = std::move(cancel); ProceedOrTidy(root, scene); return; }
-            proceed_ = std::move(proceed); cancel_ = std::move(cancel);
-            Ask(d == okayver::Decision::Older ? PromptKind::Older : PromptKind::Unknown, root, scene, st.version);
-            return;
-        case okayver::Decision::Newer:
-            proceed_ = std::move(proceed); cancel_ = std::move(cancel);
-            Ask(PromptKind::Newer, root, scene, st.version);
-            return;
+        case okayver::FormatDecision::Older: Ask(PromptKind::Older, root, scene, st); return;
+        case okayver::FormatDecision::Newer: Ask(PromptKind::Newer, root, scene, st); return;
     }
 }
 
@@ -1404,40 +1426,49 @@ void ProjectGate::Upgrade(const std::string& scene, std::function<void()> done) 
     const std::string root = ProjectRootForScene(scene);
     if (root.empty()) return;
     const okayver::Stamp st = okayver::ReadProjectStamp(root);
+    if (okayver::DecideFormat(st.format, RunningFormat()) != okayver::FormatDecision::Older) return;   // nothing to upgrade, or too new
     proceed_ = std::move(done);
     cancel_ = nullptr;
-    Ask(st.version.empty() ? PromptKind::Unknown : PromptKind::Older, root, scene, st.version);
-    StartJob(true);
+    Ask(PromptKind::Older, root, scene, st);
+    StartJob();
 }
 
-void ProjectGate::Ask(PromptKind k, const std::string& root, const std::string& scene, const std::string& version) {
+void ProjectGate::Ask(PromptKind k, const std::string& root, const std::string& scene, const okayver::Stamp& st) {
     prompt_ = Prompt{};
     prompt_.kind = k;
     prompt_.root = root;
     prompt_.scene = scene;
     prompt_.projectName = fs::path(root).filename().string();
-    prompt_.projectVersion = version;
+    prompt_.projectVersion = st.version;
     prompt_.runningVersion = okayver::NormalizeVersion(env_.running);
-    if (k == PromptKind::Older && env_.launcherDir && !env_.launcherDir().empty())
-        prompt_.keepTarget = okayver::ResolveKeepTarget(version, okayver::InstalledVersions(env_.launcherDir()));
+    prompt_.projectFormat = st.format;
+    prompt_.runningFormat = RunningFormat();
+    if (k == PromptKind::Newer) prompt_.formatProblem = FormatProblem(st);
+    if (k == PromptKind::Older) {
+        prompt_.changes = okayver::FormatChangeLines(st.format, prompt_.runningFormat);
+        if (env_.launcherDir && !env_.launcherDir().empty())
+            prompt_.keepTarget = okayver::NewestReadingFormat(okayver::InstalledVersions(env_.launcherDir()), st.format, prompt_.runningVersion);
+    }
 }
 
-void ProjectGate::StartJob(bool migrate) {
+void ProjectGate::StartJob() {
     Options o;
     o.projectDir = prompt_.root;
     o.fromVersion = prompt_.projectVersion;
     o.toVersion = prompt_.runningVersion;
-    o.migrate = migrate;
+    o.toFormat = prompt_.runningFormat;
     if (env_.legacySettings) o.legacySettings = env_.legacySettings();
     if (env_.outputDirs) o.skipDirs = env_.outputDirs(prompt_.root);
     o.fail = env_.fail;
     o.availableSpace = env_.availableSpace;
     job_ = std::make_unique<UpgradeJob>(std::move(o));
-    const std::string root = prompt_.root, scene = prompt_.scene, name = prompt_.projectName, from = prompt_.projectVersion, run = prompt_.runningVersion;
+    Prompt keep = std::move(prompt_);
     prompt_ = Prompt{};
     prompt_.kind = PromptKind::Working;
-    prompt_.root = root; prompt_.scene = scene; prompt_.projectName = name; prompt_.projectVersion = from; prompt_.runningVersion = run;
-    prompt_.backupOnly = !migrate;
+    prompt_.root = keep.root; prompt_.scene = keep.scene; prompt_.projectName = keep.projectName;
+    prompt_.projectVersion = keep.projectVersion; prompt_.runningVersion = keep.runningVersion;
+    prompt_.projectFormat = keep.projectFormat; prompt_.runningFormat = keep.runningFormat;
+    prompt_.changes = std::move(keep.changes);
 }
 
 void ProjectGate::Finish(bool proceed) {
@@ -1450,10 +1481,10 @@ void ProjectGate::Finish(bool proceed) {
 }
 
 void ProjectGate::KeepVersion() {
-    const std::string ver = prompt_.projectVersion;
     const fs::path launcher = env_.launcherDir ? env_.launcherDir() : fs::path();
-    // "Keep v2.850.x": the newest installed editor of the project's line (a 2.850.0 project keeps 2.850.1 if that is installed)
-    const std::string target = ver.empty() || launcher.empty() ? std::string() : okayver::ResolveKeepTarget(ver, okayver::InstalledVersions(launcher));
+    // "Keep using vX": the newest installed editor that reads the project's format (looked for again: it may have been installed since)
+    const std::string target = launcher.empty() ? std::string()
+                             : okayver::NewestReadingFormat(okayver::InstalledVersions(launcher), prompt_.projectFormat, prompt_.runningVersion);
     if (!target.empty()) {
         Launch l;
         const fs::path exe = okayver::InstalledEditorPath(launcher, target);
@@ -1467,23 +1498,20 @@ void ProjectGate::KeepVersion() {
         return;
     }
     prompt_.kind = PromptKind::NotInstalled;
-    prompt_.message = okayver::LineLabel(ver) + " is not installed. Open the OkaySpace launcher > Versions to install it.";
+    prompt_.message = "No installed editor reads project format " + std::to_string(prompt_.projectFormat) +
+                      (prompt_.projectVersion.empty() ? std::string() : " (" + okayver::DisplayVersion(prompt_.projectVersion) + " last saved it)") +
+                      ". Open the OkaySpace launcher > Versions to install one.";
 }
 
 void ProjectGate::Answer(Choice c) {
     switch (prompt_.kind) {
         case PromptKind::Older:
-            if (c == Choice::Upgrade) StartJob(true);
+            if (c == Choice::Upgrade) StartJob();
             else if (c == Choice::Keep) KeepVersion();
             else if (c == Choice::Cancel) Finish(false);
             return;
-        case PromptKind::Unknown:
-            if (c == Choice::Upgrade) StartJob(true);
-            else if (c == Choice::Cancel) Finish(false);
-            return;
         case PromptKind::Newer:
-            if (c == Choice::OpenAnyway) StartJob(false);
-            else if (c == Choice::UpdateEditor) { update_ = true; Finish(false); }
+            if (c == Choice::UpdateEditor) { update_ = true; Finish(false); }
             else if (c == Choice::Cancel) Finish(false);
             return;
         case PromptKind::NotInstalled:
@@ -1496,8 +1524,8 @@ void ProjectGate::Answer(Choice c) {
         case PromptKind::Done:
             if (c == Choice::Continue) {
                 MarkCleared(prompt_.root);
-                if (prompt_.backupOnly) Finish(true);   // a newer project opened as it is: its folders are left alone too
-                else { const std::string root = prompt_.root, scene = prompt_.scene; ProceedOrTidy(root, scene); }
+                const std::string root = prompt_.root, scene = prompt_.scene;
+                ProceedOrTidy(root, scene);
             }
             return;
         case PromptKind::Tidy:

@@ -95,7 +95,7 @@ void Reap(std::shared_ptr<ChildProcess> child) {
 }
 
 // ---- the command line (Microsoft's "Parsing C command-line arguments") ----
-std::vector<std::string> SplitCommandLine(const std::u16string& line) {
+std::vector<std::string> ParseCommandLine(const std::u16string& line) {
     std::vector<std::string> args;
     size_t i = 0;
     const size_t n = line.size();
@@ -268,7 +268,7 @@ std::vector<std::string> EnvironmentBlock(const void* block, bool wide) {
 
 BOOL CreateProcessCommon(const std::string* appName, const std::u16string& commandLine, DWORD flags, const void* envBlock,
                          const std::string* cwd, const uint8_t* startup, uint8_t* info) {
-    std::vector<std::string> args = SplitCommandLine(commandLine);
+    std::vector<std::string> args = ParseCommandLine(commandLine);
     std::string exe;
     if (appName) {
         exe = LinuxPathFromAnsi(appName->c_str());  // no search and no ".exe" added, as documented

@@ -70,6 +70,7 @@ def normalise(out):
     temporary folder (Wine's prefix has its own, C:\\users\\NAME\\Temp; okay-winrun's is the Linux one, Z:\\tmp)."""
     out = re.sub(rb"[0-9]+(\.[0-9]+)? ?(ms|s|us)\b", b"T", out)
     out = re.sub(rb"(127\.0\.0\.1|localhost|\[::1\]):[0-9]+", rb"\1:PORT", out)
+    out = re.sub(rb"\b(UDP|TCP|port) [0-9]{4,5}\b", rb"\1 PORT", out)
     out = re.sub(rb"(?i)C:[\\/]users[\\/][^\\/\s]+[\\/]Temp", b"TEMP", out)
     out = re.sub(rb"(?i)Z:[\\/]tmp", b"TEMP", out)
     return out

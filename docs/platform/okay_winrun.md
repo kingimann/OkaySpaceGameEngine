@@ -12,7 +12,13 @@ place of Windows' DLLs. It is a developer tool: it is not shipped and not part o
 handling", the documented layouts of CONTEXT, EXCEPTION_RECORD, DISPATCHER_CONTEXT, NT_TIB / TEB fields and
 MEMORY_BASIC_INFORMATION, and each function's own documentation page. Nothing was taken from Wine, ReactOS or any other
 project. Wine is used only as a black box to compare program output with. Each source file says what it was written
-from.
+from. Round 6 added, from the same kind of source: Microsoft's pages on
+CreateProcess, STARTUPINFO and PROCESS_INFORMATION, "Parsing C command-line arguments", GetExitCodeProcess, job objects
+(JOBOBJECT_EXTENDED_LIMIT_INFORMATION), anonymous pipes and PeekNamedPipe, _spawn / _cwait / system, fibers
+(ConvertThreadToFiber, CreateFiberEx, SwitchToFiber and the NT_TIB fields), CreateMutex / ReleaseMutex, OpenThread,
+RtlGetVersion and OSVERSIONINFOEXW, GetVolumePathName, GetDriveType, GetTempFileName, GetKeyState, VkKeyScanEx,
+MapVirtualKeyEx and "Virtual-Key Codes", "Recognized environment variables", and "Format specification fields: scanf and
+wscanf functions"; for the Linux side the man pages of fork, execve, waitpid, pipe2, close_range and process_vm_readv.
 
 ## Use it
 
@@ -182,6 +188,54 @@ import points at a small trap, and if the program calls it, okay-winrun prints
   `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`, as Microsoft documents: `IsFormatSupported` of another format gives `S_FALSE`
   and the mix format as the closest match, and `Initialize` gives `AUDCLNT_E_UNSUPPORTED_FORMAT`. Wine (on ALSA)
   accepts other formats directly (`S_OK`).
+
+## Results (2026-11-30)
+
+- **Round 6: our own editor runs on okay-winrun.** `OkayEngine.exe`, built here from our own source with MinGW
+  (`OKAY_USE_SODIUM=OFF`, so a test build, never a release; Release with `-O1`), runs under okay-winrun on Xvfb
+  (1600x1000, Mesa's software OpenGL) with `OKAY_DEV=1 OKAY_TEST_NO_SIGNIN=1 --dev`. It reaches its main loop and draws:
+  the menu bar, Hierarchy, Scene, Game, Inspector, Console, Problems, Project and Script Editor panels, an untitled scene
+  with its Main Camera, about 5 frames a second. Tried with the mouse and keys (xdotool): the File and GameObject menus
+  open; GameObject > 3D Object > Sphere adds a sphere, drawn in the 3D Scene view with its move gizmo, and the Inspector
+  shows it; Play enters play mode (the green frame, "PLAYING", the Game view) and Stop leaves it, through the editor's
+  save prompts; File > Open Scene..., the path typed in, opens the shipped `examples/lighting/sunny_day.okayscene` (26
+  objects, drawn in the Scene view), and Play draws its Game view; File > Exit > Don't Save ends it with exit code 0.
+  Its log: `platform backend: own`, `own painter: opengl`, `[d3d11] device creation failed` (our
+  `DXGI_ERROR_UNSUPPORTED`; it falls back to OpenGL), `[hw] renderer: OpenGL - llvmpipe`. Screenshots were saved outside
+  the repository. **What it needed** (each written from Microsoft's documentation of the function, our own code):
+  msvcrt's `_environ` data (the crash handler read it: the first run crashed reading the trap behind a missing data
+  import), `CreateMutexA` (the editor's one-instance check), `GetVolumePathNameW`, `GetDriveTypeW`,
+  `GetVolumeNameForVolumeMountPointW`, `DeviceIoControl` (the hardware report's disk check), `GetKeyboardLayout`,
+  `VkKeyScanExW`, `MapVirtualKeyExW` (keys for characters, on entering Play), fibers (`ConvertThreadToFiber`,
+  `CreateFiber`, `SwitchToFiber`, ...: the editor runs the game's tick on a fiber in Play), and `RtlGetVersion` (the
+  hardware report said "Windows 0.0.0"). After those it ran; then every other function it imports was written too, so
+  `okay-winrun --info OkayEngine.exe` says **458 imports, 0 missing** (before: 41 missing): processes, pipes and job
+  objects (Build and run), `OpenThread` (the hang watchdog), `ReadProcessMemory`, `GetTempFileNameW`,
+  `GetLongPathNameW`, `GetSystemDirectoryW`, `system`, and the not-available answers for dbghelp's symbols and
+  `ShellExecuteW`. One bug was found and fixed: `GetKeyState` read the keyboard as the platform reported it, not as the
+  program had read its messages (Microsoft documents the second), so a quick Ctrl+key came with Ctrl already up.
+- **Round 6: more of the engine's Windows test list.** The next 295 tests (`engine_ctest.py --skip-listed` the round 5
+  table), so **495 of the 1,094 tests have now run** (the list grew from 1,074 with main and the editor's own test).
+  Of the 295: **269 built, 268 pass on okay-winrun, and Wine gives the same exit code for all 269**; the one failure
+  (`asset_streaming_stress`, a time budget on this busy machine) fails the same check under Wine. **252 give Wine's exact
+  output**, the other 17 differ only in timings, random numbers, names made from the clock and the Windows name. Three
+  tests found gaps, fixed this round: `recovery` (no `GetExitCodeProcess`: processes were missing), `build_settings`
+  (`system("exit 3")`: no `system`), `own_switches` (no `LOCALAPPDATA`). 26 do not build with MinGW (test code and test
+  link lines, not okay-winrun). Table: `okay_winrun_engine_tests.md`.
+- **Round 6: other processes.** `CreateProcessW` / `A` start a Windows program in a new okay-winrun (command-line
+  parsing, ".exe" and the search order, environment block, folder, standard handles on pipes), with exit codes,
+  `TerminateProcess`, job objects and `_spawn*` / `_cwait`; `system` runs `/bin/sh -c` (there is no `cmd.exe`).
+- **Round 6: the wide `scanf` family** (`swscanf`, `fwscanf`, `wscanf`, `vswscanf`, `vfwscanf`, `vwscanf`; and
+  `vscanf`): `%s`, `%c` and `%[` store wide characters unless written `%hs`, and `%S` / `%C` the other width, as
+  Microsoft documents.
+- **Checks.** New `tools/okaywinrun/crt_tests.sh` (okay-winrun's own; the okay-ms suite belongs to another round of work):
+  `tests/wscan.c` (wide scanf), `tests/kernel.c` (fibers, mutexes from two threads, volumes, drive types, temporary
+  names, `OpenThread`, `RtlGetVersion`, keyboard layout) and `tests/process.c` (a program starting copies of itself:
+  command-line quoting, a pipe for its output, exit codes, the environment block, the folder, a missing program,
+  `TerminateProcess`, a job, `_spawnv`, `_cwait`, `system`, the standard variables), each built twice (msvcrt, static):
+  **6 of 6 runs give Wine's exact output and exit code.** okay-ms's okay-winrun tests (`test_winrun`, `_com`, `_crt`,
+  `_d3d`, `_gui`, run on this branch with `OKAYMS_RUNNER=own`): **all pass** (26, 12, 209, 79 and 4 checks; 41 of 41 crt
+  runs the same as Wine). The whole okay-ms suite was not re-run.
 
 ## Results (2026-11-29)
 
@@ -397,12 +451,14 @@ Not started: nothing of this is written yet. The shader translator is the larges
    conversion, environment, sockets, `bcrypt`, tool help, `WinHttpCrackUrl`.
 3. **Done:** programs built by MinGW's g++: our own C runtime `msvcrt.dll`, and their C++ exceptions.
 4. **Started (rounds 4 and 5):** the engine's Windows test programs, so the Windows test run can also run on Linux:
-   round 5 built the engine library with MinGW and ran its Windows test list with `engine_ctest.py` (Results). Next:
-   the rest of the list (the run was stopped part way, for time), then make it a nightly job.
+   round 5 built the engine library with MinGW and ran its Windows test list with `engine_ctest.py` (Results); round 6
+   ran 295 more (495 of 1,094 in all). Next: the other 599 (the run was stopped part way, for time), then make it a
+   nightly job.
 5. **Started:** windows, input and OpenGL (`user32`, `gdi32`, `opengl32`) on our engine's own platform layer. A MinGW
    OpenGL program runs (window, context, clear, read-back, messages, quit).
    **Player: done (round 3).** The engine's Windows player reaches its main loop and draws a shipped example scene with
-   OpenGL (Results). Next: the editor, then the launcher.
+   OpenGL (Results). **Editor: done (round 6).** It reaches its main loop and draws, opens a shipped example scene and
+   plays it (Results). Next: the launcher, then the editor's Build (it runs compilers through `CreateProcess`).
 6. **Started:** COM itself (our own ole32), sound (WASAPI render through the engine's platform audio), and (round 4)
    our own HLSL compiler and root signatures; (round 5) shader model 5.0 / 5.1 and every engine shader. Next: capture
    (microphone), a Direct3D 11 device that runs shaders on OpenGL (designed above, not built), and the rest.
@@ -411,8 +467,20 @@ Not started: nothing of this is written yet. The shader translator is the larges
 
 ## Not done / unverified
 
-- The C runtime has no `system` or `_spawn*`, no wide `scanf` family, and no locales other than "C". A program that
-  calls a missing function stops with the "does not have yet" message.
+- The C runtime has no locales other than "C". A program that calls a missing function stops with the "does not have
+  yet" message. A wide stream in Unicode mode (`_O_U16TEXT`) is read one byte per character by `fwscanf`.
+- Processes (round 6): only Windows programs start (a Linux program or a `.bat` file gets `ERROR_BAD_EXE_FORMAT`);
+  exit codes keep only their low 8 bits (Linux's); `CREATE_SUSPENDED` starts the program at once; only the three
+  standard handles reach a child; `PeekNamedPipe` gives the byte count but no bytes; process attribute lists are
+  accepted and ignored; `system` uses `/bin/sh`, not `cmd.exe`. Named mutexes are not shared between processes, and an
+  owner that ends without releasing is not detected (no `WAIT_ABANDONED`).
+- Fibers (round 6): a fiber's floating-point state beyond MXCSR and the x87 control word is not switched; fiber local
+  storage (`FlsAlloc`) is not tied to fibers.
+- The editor (round 6), not done or unverified: only on Xvfb with software OpenGL (about 5 frames a second); Ctrl+A in
+  the Open Scene text field did not select the text (in the Hierarchy it selected all objects; not compared with real
+  Windows); Build, Script Editor, the asset import dialogs, the file dialog (`IFileDialog`: our COM has no such class,
+  so the editor's own text box is used), Help links (`ShellExecuteW` opens nothing), the crash report and the hang
+  watchdog were not tried; no sign-in (`OKAY_TEST_NO_SIGNIN=1`) and no launcher (`--dev`).
 - `longjmp` puts the saved registers back but does not run the termination handlers or C++ destructors of the frames
   it leaves (Microsoft's own does).
 - `HeapWalk` shows one region and one block standing for the heap: the host's allocator cannot be walked.
@@ -428,7 +496,7 @@ Not started: nothing of this is written yet. The shader translator is the larges
 - Only x64 programs; no 32-bit, no ARM64.
 - Windows: one message queue for the process (not one per thread); the frame is not drawn (the platform window is the
   client area, with Windows 10's frame sizes kept in every rectangle); child windows are not shown; no raw input, no
-  menus, no GDI drawing beyond bitmaps and `StretchDIBits`. The editor has not been run on it yet.
+  menus, no GDI drawing beyond bitmaps and `StretchDIBits`; one keyboard layout (US English).
 - Round 3, not done or unverified: dropping a file on a window (`WM_DROPFILES`) was not tried with a real drag (Xvfb
   has no file manager; `DragQueryFileW` is checked on a hand-made HDROP); the window icon from `WM_SETICON` was not
   looked at (Xvfb has no title bar); clipboard text was checked inside one program, not with another Linux program;
@@ -459,7 +527,8 @@ Not started: nothing of this is written yet. The shader translator is the larges
   array of structs as type "float" (ours says void, as for a single struct); the test leaves the type of structs out.
   The custom-surface variants were drawn but not compared with anything (Wine's compiler has no overloads); the
   `overload` case is what checks overload choice.
-- Engine unit tests (round 5): 200 of the 1,074 tests in the Windows list were run (189 built, all pass); the other
-  874 were not run (time). 11 of the 200 do not build with MinGW (test code, listed in `okay_winrun_engine_tests.md`).
+- Engine unit tests (rounds 5 and 6): 495 of the 1,094 tests in the Windows list were run (458 built; 457 pass, and the
+  one failure fails under Wine too); the other 599 were not run (time). 37 do not build with MinGW (test code and test
+  link lines, listed in `okay_winrun_engine_tests.md`).
   Tests that need a GPU, a window or the network were not singled out: they ran like the others, and those that ran
   passed.

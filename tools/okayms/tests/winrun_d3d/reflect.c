@@ -44,8 +44,16 @@ int main(int argc, char** argv) {
                 ID3D11ShaderReflectionType* t = var->lpVtbl->GetType(var);
                 D3D11_SHADER_TYPE_DESC td;
                 t->lpVtbl->GetDesc(t, &td);
+                /* A struct's type is not printed: Wine's D3DReflect says "float" for an array of structs. */
                 printf("    %s offset %u size %u class %d type %d rows %u columns %u elements %u\n", vd.Name, vd.StartOffset,
-                       vd.Size, td.Class, td.Type, td.Rows, td.Columns, td.Elements);
+                       vd.Size, td.Class, td.Class == D3D_SVC_STRUCT ? -1 : (int)td.Type, td.Rows, td.Columns, td.Elements);
+                for (UINT m = 0; m < td.Members; ++m) {  /* a struct's members */
+                    ID3D11ShaderReflectionType* mt = t->lpVtbl->GetMemberTypeByIndex(t, m);
+                    D3D11_SHADER_TYPE_DESC md;
+                    mt->lpVtbl->GetDesc(mt, &md);
+                    printf("      member %s offset %u class %d type %d rows %u columns %u\n", t->lpVtbl->GetMemberTypeName(t, m),
+                           md.Offset, md.Class, md.Type, md.Rows, md.Columns);
+                }
             }
         }
         for (UINT i = 0; i < d.InputParameters + d.OutputParameters; ++i) {

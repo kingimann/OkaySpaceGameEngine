@@ -1,5 +1,6 @@
 // Pure tests for the Windows-backend parts that need no Windows: display and DPI maths, icon pixel
-// preparation, the input-method composition state machine and the HID report descriptor parser.
+// preparation, the input-method composition state machine, the HID report descriptor parser and the keyboard and mouse
+// messages (Win32KeyMouse.hpp: keys held only from our own window's messages, released when the focus leaves).
 // Expected values are worked out by hand from the Microsoft and USB HID documents.
 #include "HidParser.hpp"
 #include "Win32Display.hpp"
@@ -9,6 +10,8 @@
 #include "Win32Ime.hpp"
 #include "Win32XInput.hpp"
 #include "Win32Messages.hpp"
+#include "Win32KeyMouse.hpp"
+#include <deque>
 #include "okay/Platform/Platform.hpp"
 #include "okay/Platform/WindowLogic.hpp"
 #include <cstdio>
@@ -484,8 +487,240 @@ static void Win32Msgs() {
     CHECK(MenuCharReply() == (1 << 16));
 }
 
+// ---- Keyboard and mouse messages (Win32KeyMouse.hpp, HeldInput.hpp) ----------------------------------------------
+// lParam of a key message as Microsoft's "Keystroke Message Flags" lay it out: repeat count 1, scan code in bits 16-23,
+// extended in bit 24, previous state in bit 30, transition (1 = going up) in bit 31.
+static int64_t KeyLp(int scan, bool ext, bool prevDown, bool up) {
+    return (int64_t)(1 | ((uint32_t)scan << 16) | (ext ? 1u << 24 : 0u) | (prevDown ? 1u << 30 : 0u) | (up ? 1u << 31 : 0u));
+}
+static uint64_t HiWord(int v) { return (uint64_t)((uint32_t)(uint16_t)(int16_t)v << 16); }
+static int64_t Pt(int x, int y) { return (int64_t)(((uint32_t)(uint16_t)(int16_t)y << 16) | (uint16_t)(int16_t)x); }
+
+// One key message through the same calls the window procedure makes.
+static Event Key1(HeldInput& held, uint32_t msg, int scan, bool ext, bool prevDown, unsigned vkScanEx = 0) {
+    using namespace win32kbm;
+    const int64_t lp = KeyLp(scan, ext, prevDown, msg == kWmKeyUp || msg == kWmSysKeyUp);
+    int s = 0; bool e = false;
+    ScanOf(lp, vkScanEx, s, e);
+    Event base; base.windowId = 7; base.timestampMs = 1000;
+    return KeyEvent(held, msg, s, e, lp, base);
+}
+
+static void KeyboardMouse() {
+    using namespace win32kbm;
+    // Every named key: the set-1 scan code (and extended flag) from Microsoft's keyboard scan code specification gives
+    // a KeyDown with that key, the table holds it, the KeyUp releases it.
+    struct K { int scan; bool ext; Key key; };
+    const K keys[] = {
+        {0x1E, false, Key::A}, {0x30, false, Key::B}, {0x2E, false, Key::C}, {0x20, false, Key::D}, {0x12, false, Key::E},
+        {0x21, false, Key::F}, {0x22, false, Key::G}, {0x23, false, Key::H}, {0x17, false, Key::I}, {0x24, false, Key::J},
+        {0x25, false, Key::K}, {0x26, false, Key::L}, {0x32, false, Key::M}, {0x31, false, Key::N}, {0x18, false, Key::O},
+        {0x19, false, Key::P}, {0x10, false, Key::Q}, {0x13, false, Key::R}, {0x1F, false, Key::S}, {0x14, false, Key::T},
+        {0x16, false, Key::U}, {0x2F, false, Key::V}, {0x11, false, Key::W}, {0x2D, false, Key::X}, {0x15, false, Key::Y},
+        {0x2C, false, Key::Z},
+        {0x02, false, Key::N1}, {0x03, false, Key::N2}, {0x04, false, Key::N3}, {0x05, false, Key::N4}, {0x06, false, Key::N5},
+        {0x07, false, Key::N6}, {0x08, false, Key::N7}, {0x09, false, Key::N8}, {0x0A, false, Key::N9}, {0x0B, false, Key::N0},
+        {0x1C, false, Key::Return}, {0x01, false, Key::Escape}, {0x0E, false, Key::Backspace}, {0x0F, false, Key::Tab},
+        {0x39, false, Key::Space}, {0x0C, false, Key::Minus}, {0x0D, false, Key::Equals}, {0x1A, false, Key::LeftBracket},
+        {0x1B, false, Key::RightBracket}, {0x2B, false, Key::Backslash}, {0x27, false, Key::Semicolon},
+        {0x28, false, Key::Apostrophe}, {0x29, false, Key::Grave}, {0x33, false, Key::Comma}, {0x34, false, Key::Period},
+        {0x35, false, Key::Slash}, {0x3A, false, Key::CapsLock},
+        {0x3B, false, Key::F1}, {0x3C, false, Key::F2}, {0x3D, false, Key::F3}, {0x3E, false, Key::F4}, {0x3F, false, Key::F5},
+        {0x40, false, Key::F6}, {0x41, false, Key::F7}, {0x42, false, Key::F8}, {0x43, false, Key::F9}, {0x44, false, Key::F10},
+        {0x57, false, Key::F11}, {0x58, false, Key::F12},
+        {0x37, true, Key::PrintScreen}, {0x46, false, Key::ScrollLock}, {0x45, false, Key::Pause},
+        {0x52, true, Key::Insert}, {0x47, true, Key::Home}, {0x49, true, Key::PageUp}, {0x53, true, Key::Delete},
+        {0x4F, true, Key::End}, {0x51, true, Key::PageDown}, {0x4D, true, Key::Right}, {0x4B, true, Key::Left},
+        {0x50, true, Key::Down}, {0x48, true, Key::Up},
+        {0x45, true, Key::NumLock}, {0x35, true, Key::KpDivide}, {0x37, false, Key::KpMultiply}, {0x4A, false, Key::KpMinus},
+        {0x4E, false, Key::KpPlus}, {0x1C, true, Key::KpEnter}, {0x4F, false, Key::Kp1}, {0x50, false, Key::Kp2},
+        {0x51, false, Key::Kp3}, {0x4B, false, Key::Kp4}, {0x4C, false, Key::Kp5}, {0x4D, false, Key::Kp6}, {0x47, false, Key::Kp7},
+        {0x48, false, Key::Kp8}, {0x49, false, Key::Kp9}, {0x52, false, Key::Kp0}, {0x53, false, Key::KpPeriod},
+        {0x56, false, Key::NonUsBackslash}, {0x5D, true, Key::Application},
+        {0x1D, false, Key::LCtrl}, {0x2A, false, Key::LShift}, {0x38, false, Key::LAlt}, {0x5B, true, Key::LGui},
+        {0x1D, true, Key::RCtrl}, {0x36, false, Key::RShift}, {0x38, true, Key::RAlt}, {0x5C, true, Key::RGui},
+    };
+    int named = 0, ok = 0;
+    for (const K& k : keys) {
+        HeldInput held;
+        ++named;
+        const Event d = Key1(held, kWmKeyDown, k.scan, k.ext, false);
+        const bool down = d.type == EventType::KeyDown && d.key == k.key && !d.repeat && d.windowId == 7 && held.KeyDown(k.key);
+        const Event u = Key1(held, kWmKeyUp, k.scan, k.ext, true);
+        const bool up = u.type == EventType::KeyUp && u.key == k.key && !held.KeyDown(k.key) && !held.AnyHeld();
+        if (down && up) ++ok; else std::printf("FAIL key scan 0x%02X ext %d\n", k.scan, (int)k.ext);
+    }
+    CHECK(named == 105 && ok == named);   // all 105 named keys of okay::platform::Key
+    // Alt combinations come as WM_SYSKEYDOWN / WM_SYSKEYUP: the same keys.
+    {
+        HeldInput held;
+        CHECK(Key1(held, kWmSysKeyDown, 0x38, false, false).key == Key::LAlt && held.KeyDown(Key::LAlt));
+        const Event f4 = Key1(held, kWmSysKeyDown, 0x3E, false, false);
+        CHECK(f4.type == EventType::KeyDown && f4.key == Key::F4 && held.KeyDown(Key::F4));
+        CHECK(held.HeldMods() == ModAlt);
+        CHECK(Key1(held, kWmSysKeyUp, 0x3E, false, true).type == EventType::KeyUp && !held.KeyDown(Key::F4));
+        Key1(held, kWmKeyUp, 0x38, false, true);
+        CHECK(!held.AnyHeld());
+    }
+    // Held and auto-repeat: Windows repeats WM_KEYDOWN with bit 30 set. A repeat keeps the key held and is marked; the key
+    // stays held between messages; a key that was already down while another program had the focus (bit 30 set, not in
+    // our table) counts as a fresh press.
+    {
+        HeldInput held;
+        const Event first = Key1(held, kWmKeyDown, 0x11, false, false);
+        CHECK(first.key == Key::W && !first.repeat && held.KeyDown(Key::W));
+        for (int i = 0; i < 5; ++i) {
+            const Event rep = Key1(held, kWmKeyDown, 0x11, false, true);
+            CHECK(rep.type == EventType::KeyDown && rep.repeat && held.KeyDown(Key::W));
+        }
+        CHECK(Key1(held, kWmKeyUp, 0x11, false, true).type == EventType::KeyUp && !held.KeyDown(Key::W));
+        const Event late = Key1(held, kWmKeyDown, 0x11, false, true);
+        CHECK(late.type == EventType::KeyDown && !late.repeat && held.KeyDown(Key::W));
+    }
+    // A key-up whose key-down we never saw (Print Screen sends only the key-up): an event, nothing held.
+    {
+        HeldInput held;
+        const Event ps = Key1(held, kWmKeyUp, 0x37, true, true);
+        CHECK(ps.type == EventType::KeyUp && ps.key == Key::PrintScreen && !held.AnyHeld());
+    }
+    // Input injected with only a virtual key (scan code 0): MapVirtualKey's MAPVK_VK_TO_VSC_EX answer is used.
+    {
+        HeldInput held;
+        CHECK(Key1(held, kWmKeyDown, 0, false, false, 0x001E).key == Key::A);
+        CHECK(Key1(held, kWmKeyDown, 0, false, false, 0xE04B).key == Key::Left);
+        CHECK(Key1(held, kWmKeyDown, 0, false, false, 0xE01D).key == Key::RCtrl);
+        CHECK(Key1(held, kWmKeyDown, 0, false, false, 0).key == Key::Unknown);   // nothing to go on
+        CHECK(held.KeyDown(Key::A) && held.KeyDown(Key::Left) && held.KeyDown(Key::RCtrl) && !held.KeyDown(Key::Unknown));
+        int sc = 0; bool ex = true;
+        ScanOf(KeyLp(0x1E, false, false, false), 0xE04B, sc, ex);   // a real scan code wins over the mapped one
+        CHECK(sc == 0x1E && !ex);
+    }
+    // Modifiers, either side, from the held table.
+    {
+        HeldInput held;
+        Key1(held, kWmKeyDown, 0x2A, false, false);   // left Shift
+        Key1(held, kWmKeyDown, 0x1D, true, false);    // right Ctrl
+        CHECK(held.HeldMods() == (ModShift | ModCtrl));
+        Key1(held, kWmKeyDown, 0x5C, true, false);    // right Windows key
+        CHECK(held.HeldMods() == (ModShift | ModCtrl | ModGui));
+        Key1(held, kWmKeyUp, 0x2A, false, true);
+        Key1(held, kWmKeyUp, 0x1D, true, true);
+        Key1(held, kWmKeyUp, 0x5C, true, true);
+        CHECK(held.HeldMods() == 0);
+        // Both Shifts down, the first one let go: Windows sends no key-up for it. When the last one goes up and no Shift is
+        // down any more, Sync releases the other (with its KeyUp), so Shift is not stuck.
+        Key1(held, kWmKeyDown, 0x2A, false, false);
+        Key1(held, kWmKeyDown, 0x36, false, false);
+        CHECK(held.KeyDown(Key::LShift) && held.KeyDown(Key::RShift));
+        Key1(held, kWmKeyUp, 0x36, false, true);
+        std::vector<Event> out;
+        Event base; base.windowId = 7;
+        CHECK(held.Sync(Key::LShift, false, base, out) && !held.Sync(Key::RShift, false, base, out));
+        CHECK(out.size() == 1 && out[0].type == EventType::KeyUp && out[0].key == Key::LShift && held.HeldMods() == 0);
+        CHECK(!held.Sync(Key::LShift, true, base, out) && out.size() == 1);   // really down: left alone
+    }
+    // Mouse buttons: left, right, middle and both side buttons (HIWORD(wParam) = XBUTTON1 / XBUTTON2), position in lParam
+    // (signed: a captured drag goes negative left of the window).
+    {
+        HeldInput held;
+        Event base; base.windowId = 7;
+        struct B { uint32_t down, up; uint64_t wp; int button; };
+        const B bs[] = {{kWmLButtonDown, kWmLButtonUp, 0, MouseLeft}, {kWmRButtonDown, kWmRButtonUp, 0, MouseRight},
+                        {kWmMButtonDown, kWmMButtonUp, 0, MouseMiddle}, {kWmXButtonDown, kWmXButtonUp, HiWord(1), MouseX1},
+                        {kWmXButtonDown, kWmXButtonUp, HiWord(2), MouseX2}};
+        uint32_t want = 0;
+        for (const B& b : bs) {
+            Event e;
+            CHECK(ButtonEvent(held, b.down, b.wp, Pt(-5, 300), base, e));
+            CHECK(e.type == EventType::MouseButtonDown && e.button == b.button && e.x == -5 && e.y == 300 && e.windowId == 7);
+            want |= MouseMask(b.button);
+            CHECK(held.Buttons() == want);
+        }
+        CHECK(held.Buttons() == 0x1F);
+        for (const B& b : bs) {
+            Event e;
+            CHECK(ButtonEvent(held, b.up, b.wp, Pt(10, 20), base, e) && e.type == EventType::MouseButtonUp && e.button == b.button);
+            want &= ~MouseMask(b.button);
+            CHECK(held.Buttons() == want);
+        }
+        Event e;
+        CHECK(!ButtonEvent(held, kWmXButtonDown, HiWord(3), 0, base, e));   // no third side button
+        CHECK(!ButtonEvent(held, kWmMouseMove, 0, 0, base, e) && held.Buttons() == 0);
+    }
+    // Wheel: WHEEL_DELTA (120) per notch, signed; the sideways wheel on x.
+    {
+        Event base, w;
+        CHECK(WheelEvent(kWmMouseWheel, HiWord(120), base, w) && w.type == EventType::MouseWheel && w.wheelY == 1.0f && w.wheelX == 0.0f);
+        CHECK(WheelEvent(kWmMouseWheel, HiWord(-240), base, w) && w.wheelY == -2.0f);
+        CHECK(WheelEvent(kWmMouseWheel, HiWord(30), base, w) && w.wheelY == 0.25f);   // a smooth-scrolling touchpad
+        CHECK(WheelEvent(kWmMouseHWheel, HiWord(120), base, w) && w.wheelX == 1.0f && w.wheelY == 0.0f);
+        CHECK(WheelEvent(kWmMouseHWheel, HiWord(-60), base, w) && w.wheelX == -0.5f);
+        CHECK(!WheelEvent(kWmLButtonDown, HiWord(120), base, w));
+    }
+    // Focus loss releases everything: WM_KILLFOCUS to a window that is not ours, WM_ACTIVATEAPP(FALSE). Each held key and
+    // button gets its KeyUp / MouseButtonUp so event-driven code lets go too; nothing stays held after alt-tab.
+    {
+        CHECK(ReleaseOnFocusMessage(kWmKillFocus, 0, false) && !ReleaseOnFocusMessage(kWmKillFocus, 0x1234, true));
+        CHECK(ReleaseOnFocusMessage(kWmActivateApp, 0, false) && !ReleaseOnFocusMessage(kWmActivateApp, 1, false));
+        CHECK(!ReleaseOnFocusMessage(kWmKeyUp, 0, false));
+        HeldInput held;
+        Key1(held, kWmSysKeyDown, 0x38, false, false);   // Alt (of alt-tab)
+        Key1(held, kWmKeyDown, 0x11, false, false);      // W
+        Key1(held, kWmKeyDown, 0x2A, false, false);      // Shift
+        Event be, base; base.windowId = 7; base.timestampMs = 55;
+        ButtonEvent(held, kWmRButtonDown, 0, 0, base, be);
+        ButtonEvent(held, kWmXButtonDown, HiWord(2), 0, base, be);
+        std::deque<Event> q;
+        CHECK(held.ReleaseAll(base, q) == 5);
+        CHECK(!held.AnyHeld() && held.Buttons() == 0 && held.HeldMods() == 0 && !held.KeyDown(Key::W));
+        CHECK(q.size() == 5 && q[0].type == EventType::KeyUp && q[0].key == Key::W && q[1].key == Key::LShift && q[2].key == Key::LAlt);
+        CHECK(q[3].type == EventType::MouseButtonUp && q[3].button == MouseRight && q[4].button == MouseX2);
+        CHECK(q[0].windowId == 7 && q[0].timestampMs == 55 && !q[0].repeat);
+        CHECK(held.ReleaseAll(base, q) == 0 && q.size() == 5);   // twice (WM_ACTIVATEAPP then WM_KILLFOCUS): once
+        // After the focus comes back, the next key-down is a fresh press even with bit 30 set (the key was held meanwhile).
+        CHECK(!Key1(held, kWmKeyDown, 0x11, false, true).repeat);
+    }
+    // Mouse capture taken by another window: the button-ups go there, so the buttons are released (keys stay).
+    {
+        CHECK(ReleaseButtonsOnCapture(kWmCaptureChanged, 0, 0x100) && ReleaseButtonsOnCapture(kWmCaptureChanged, 0x200, 0x100));
+        CHECK(!ReleaseButtonsOnCapture(kWmCaptureChanged, 0x100, 0x100) && !ReleaseButtonsOnCapture(kWmKillFocus, 0, 0x100));
+        HeldInput held;
+        Event e, base;
+        ButtonEvent(held, kWmLButtonDown, 0, 0, base, e);
+        Key1(held, kWmKeyDown, 0x11, false, false);
+        std::vector<Event> q;
+        CHECK(held.ReleaseButtons(base, q) == 1 && held.Buttons() == 0 && held.KeyDown(Key::W));
+        // Our own ReleaseCapture comes after the last button-up: nothing left to release, no extra MouseButtonUp.
+        q.clear();
+        ButtonEvent(held, kWmLButtonDown, 0, 0, base, e);
+        ButtonEvent(held, kWmLButtonUp, 0, 0, base, e);
+        CHECK(held.ReleaseButtons(base, q) == 0 && q.empty());
+    }
+    // Text stays separate from keys: WM_CHAR / WM_SYSCHAR are not key or button messages and change nothing held.
+    {
+        CHECK(!IsKeyMessage(kWmChar) && !IsKeyMessage(kWmSysChar) && IsKeyMessage(kWmKeyDown) && IsKeyMessage(kWmSysKeyUp));
+        int b = 0; bool d = false;
+        CHECK(!ButtonOf(kWmChar, 'a', b, d));
+    }
+    // Mouse moves: normal mode, the motion since the last position; relative (locked) mode while focused, the move away
+    // from the centre, then back to the centre (and our own re-centring move is no motion); relative but not focused: no
+    // re-centring (never pull the pointer into another program) and no look motion.
+    {
+        Move m = MouseMove(false, true, 110, 95, 200, 150, 100, 100);
+        CHECK(m.emit && m.dx == 10 && m.dy == -5 && !m.recentre && m.accumulate);
+        m = MouseMove(false, false, 110, 95, 200, 150, 100, 100);
+        CHECK(m.emit && m.dx == 10 && !m.recentre && m.accumulate);   // unlocked: unchanged when unfocused
+        m = MouseMove(true, true, 212, 143, 200, 150, 0, 0);
+        CHECK(m.emit && m.dx == 12 && m.dy == -7 && m.recentre && m.accumulate);
+        m = MouseMove(true, true, 200, 150, 200, 150, 212, 143);
+        CHECK(!m.emit && !m.recentre && !m.accumulate);
+        m = MouseMove(true, false, 230, 150, 200, 150, 220, 150);
+        CHECK(m.emit && m.dx == 10 && !m.recentre && !m.accumulate);
+    }
+}
+
 int main() {
-    Display(); Icon(); Ime(); Hid(); HidP(); PadMapT(); WindowLogic(); XInputSlots(); Win32Msgs();
+    Display(); Icon(); Ime(); Hid(); HidP(); PadMapT(); WindowLogic(); XInputSlots(); Win32Msgs(); KeyboardMouse();
     std::printf("platform_win32_pure: %d checks, %d failed\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }

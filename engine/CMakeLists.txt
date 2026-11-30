@@ -131,6 +131,7 @@ add_library(okay_engine
     src/Input/InputDebug.cpp
     src/Input/Haptics.cpp
     src/Input/GamepadInfo.cpp
+    src/Input/DeviceModel.cpp
     src/Input/ControllerMapping.cpp
     src/Input/PadProfiles.cpp
     src/Input/ActionSet.cpp
@@ -207,6 +208,15 @@ add_library(okay_engine
     src/Net/NetDelta.cpp
     src/Net/NetChannels.cpp
     src/Net/NetSim.cpp
+    # OkayLive round 1 (docs/engine/okaylive_plan.md): stream events, simulator, command parser, viewer table, hub.
+    # Pure logic, no network, no renderer: module "stream".
+    src/Stream/StreamEvents.cpp
+    src/Stream/StreamText.cpp
+    src/Stream/StreamCommands.cpp
+    src/Stream/StreamModeration.cpp
+    src/Stream/ViewerTable.cpp
+    src/Stream/SimProvider.cpp
+    src/Stream/StreamHub.cpp
     src/Net/RelayServer.cpp
     src/Net/DedicatedServer.cpp
     src/Net/ServerQuery.cpp

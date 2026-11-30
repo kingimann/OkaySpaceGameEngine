@@ -17,6 +17,10 @@ using namespace ui_core;
 
 void TabBar(const char* const* labels, int count, int* current) {
     if (!g_lay.active || !labels || !current || count <= 0) return;
+    if (const int step = g_nav.tabStep) {   // a controller's LB / RB (okay/UI/OkayUIGamepadNav.hpp): the first tab bar drawn takes it
+        g_nav.tabStep = 0;
+        *current = ((*current + step) % count + count) % count;
+    }
     const float h = rowH();
     // Reserve the full row; lay tabs left-to-right within it.
     float x, y; place(fullW(), h, x, y);
@@ -77,6 +81,7 @@ bool BeginTabBar(const char* id, int tabBarFlags) {
     g_tabBar.cx = x; g_tabBar.tr = x + fullW();
     g_tabBar.sel = tabSelSlot(g_tabBar.id);
     g_tabBar.flags = tabBarFlags;
+    g_tabBar.padStep = g_nav.tabStep; g_nav.tabStep = 0;   // a controller's LB / RB: the first tab bar begun takes it (applied at EndTabBar)
     if (tabBarFlags & TabBar_Reorderable) {   // the order slot of this bar (or the least recently used one)
         TabOrder* slot = nullptr; TabOrder* oldest = &g_tabOrders[0];
         for (TabOrder& t : g_tabOrders) {
@@ -138,7 +143,7 @@ bool BeginTabItem(const char* label, bool* open, int flags) {
         tb.cx = x + w + gap;
         if (tb.nSeen < 32) tb.seen[tb.nSeen++] = id;
     }
-    else { x = tb.cx; tb.cx += w + gap; }
+    else { x = tb.cx; tb.cx += w + gap; if (tb.nSeen < 32) tb.seen[tb.nSeen++] = id; }   // (seen: also the order LB / RB walk)
     if (tb.firstId == 0) tb.firstId = id;
     if (*tb.sel == 0) *tb.sel = id;                  // nothing chosen yet: the first tab
     if (flags & Tab_SetSelected) *tb.sel = id;
@@ -272,6 +277,13 @@ void EndTabBar() {
     }
     // The chosen tab vanished (closed or removed): fall back to the first.
     if (!g_tabBar.seenSel && g_tabBar.firstId != 0) *g_tabBar.sel = g_tabBar.firstId;
+    if (g_tabBar.padStep && g_tabBar.nSeen > 0) {   // LB / RB: the tab before / after the chosen one, in the order drawn (wrapping)
+        int at = 0;
+        for (int i = 0; i < g_tabBar.nSeen; ++i) if (g_tabBar.seen[i] == *g_tabBar.sel) at = i;
+        const int n = g_tabBar.nSeen;
+        *g_tabBar.sel = g_tabBar.seen[((at + g_tabBar.padStep) % n + n) % n];
+        g_tabBar.padStep = 0;
+    }
     if (g_tabBar.ord) {   // forget tabs that were not shown this frame (closed or removed), so no gap is left
         TabOrder& o = *g_tabBar.ord; int k = 0;
         for (int i = 0; i < o.n; ++i) {

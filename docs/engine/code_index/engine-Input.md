@@ -2,7 +2,7 @@
 
 # Code index: engine-Input
 
-Back to the [code index](../code_index.md). 24 headers, 176 names.
+Back to the [code index](../code_index.md). 25 headers, 205 names.
 
 ## `engine/include/okay/Input/ActionEditor.hpp`
 
@@ -52,6 +52,34 @@ Back to the [code index](../code_index.md). 24 headers, 176 names.
 ## `engine/include/okay/Input/Cursor.hpp`
 
 - `Cursor` class, line 8: Mouse-cursor control, mirroring 'Cursor'. Gameplay sets the desired
+
+## `engine/include/okay/Input/DeviceModel.hpp`
+
+- `DeviceKind` enum, line 25
+- `Connection` enum, line 26
+- `DeviceCap` enum, line 29: What a device has. A bit is set when the hardware family has it or the host says it does.
+- `DeviceIdentity` struct, line 35
+- `ConnectionName` function, line 54
+- `ConnectionFromBus` function, line 55
+- `MakerName` function, line 56
+- `ControllerProductName` function, line 58: The model's name as its maker sells it ("DualSense Wireless Controller"); "Generic controller" for one we do not know.
+- `BatteryLabel` function, line 60: "Full", "Medium", "Low", "Empty", "Wired", "Unknown".
+- `StableDeviceId` function, line 62: A hash (StringId::HashOf, folded to 32 bits) of vendor, product, serial (or the name when there is no serial) and the order among identical devices.
+- `IdentifyGamepad` function, line 66: What a host told us about a controller, turned into a DeviceIdentity (stableId and slot are set by DeviceRegistry).
+- `KeyboardMouseDevice` function, line 67
+- `TouchDevice` function, line 68
+- `PromptShape` enum, line 72: ---- Button prompts -------------------------------------------------------------------------------------------------
+- `PromptGlyph` struct, line 73
+- `PromptGlyphFor` function, line 80: The glyph of an Input::PadButton (positional: PadA is the bottom face button) in this style. Xbox: A B X Y; PlayStation:
+- `ActivePromptStyle` function, line 82: The style prompts should use now: the active device's (keyboard and touch give Generic, which a UI shows as keys).
+- `DeviceEventType` enum, line 85: ---- The registry -----------------------------------------------------------------------------------------------------
+- `DeviceEvent` struct, line 86
+- `LivePad` struct, line 93: A controller's controls as they are now, for the live test view.
+- `DeviceRegistry` class, line 101
+- `ControllerRow` struct, line 136: ---- The Controllers page (launcher Settings > Controllers, editor Project Settings > Input > Controllers) ------------
+- `ControllerTestButton` struct, line 143
+- `ControllerPageModel` struct, line 144
+- `BuildControllerPage` function, line 157: The page as it is now. 'selectedId' is the row the person clicked (0: none).
 
 ## `engine/include/okay/Input/GameInput.hpp`
 
@@ -149,13 +177,15 @@ Back to the [code index](../code_index.md). 24 headers, 176 names.
 
 ## `engine/include/okay/Input/PlatformGamepad.hpp`
 
-- `PadRawStick` function, line 18: A raw stick, -1..1 with up as +y. Dead zone, outer zone and curve are applied
-- `ReadPadIdentity` function, line 23: Who a platform pad says it is (ids, name, host type, raw counts) for the classifier.
-- `ReadPadRaw` function, line 32: The pad's numbered axes, buttons and hats as they are now (empty for a backend that has no raw access).
-- `LooksLikeGamepad` function, line 42: A raw joystick worth offering as a controller: sticks and some buttons, or plenty of buttons.
-- `FeedPadAt` function, line 50: Feed one controller's state as player 'player' (pad may be null: empty slot).
-- `FeedPad` function, line 105: Feed this frame's first controller (pad may be null: nothing connected).
-- `PadSet` class, line 115: Up to Input::kMaxGamepads (8) controllers, one per player slot. A pad takes the slot it had
+- `PadRawStick` function, line 20: A raw stick, -1..1 with up as +y. Dead zone, outer zone and curve are applied
+- `ReadPadIdentity` function, line 25: Who a platform pad says it is (ids, name, host type, raw counts) for the classifier.
+- `ReadPadRaw` function, line 34: The pad's numbered axes, buttons and hats as they are now (empty for a backend that has no raw access).
+- `LooksLikeGamepad` function, line 44: A raw joystick worth offering as a controller: sticks and some buttons, or plenty of buttons.
+- `ReadDeviceIdentity` function, line 49: OkayInput stage 2: what the host says about a pad, as a DeviceIdentity (okay/Input/DeviceModel.hpp).
+- `ReadLivePad` function, line 59: The pad's controls now, for the live test view: through 'map' when one drives this pad, else the host's own layout.
+- `FeedPadAt` function, line 93: Feed one controller's state as player 'player' (pad may be null: empty slot).
+- `FeedPad` function, line 148: Feed this frame's first controller (pad may be null: nothing connected).
+- `PadSet` class, line 158: Up to Input::kMaxGamepads (8) controllers, one per player slot. A pad takes the slot it had
 
 ## `engine/include/okay/Input/PlatformKeys.hpp`
 
@@ -165,6 +195,8 @@ Back to the [code index](../code_index.md). 24 headers, 176 names.
 - `AppendExtendedKeys` function, line 88: Add every held extended key to 'down' (the vector given to Input::FeedKeys): F1-F12, Tab, the navigation block,
 - `InputMouseMask` function, line 120: The Input::FeedMouse button mask (bit 0 left, 1 right, 2 middle, 3 and 4 the side buttons) for a platform mouse
 - `InputMouseButton` function, line 130: The Input mouse button (0..4) of a platform MouseButton (an event's 'button'), or -1.
+- `FeedMouseWheelEvent` function, line 144: Feed one MouseWheel event to Input: both axes (the sideways wheel too), in the operating system's own scrolling
+- `GameViewButtons` function, line 155: The mouse buttons a game shown inside a bigger window gets (the editor's Game view), as Input::FeedMouse bits (0 left,
 
 ## `engine/include/okay/Input/PlayerInput.hpp`
 

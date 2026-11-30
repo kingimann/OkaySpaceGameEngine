@@ -95,6 +95,16 @@ enum class EventType {
     TextEditing,       // input method composition: text = UTF-8 being composed ("" = cleared), x = caret in code points. Windows and the Xbox UWP backend (UNVERIFIED there)
     RenderTargetsReset,   // the graphics device lost its render-target contents: draw them again (no backend fires it today)
     RenderDeviceReset,    // the graphics device was lost and made again: every texture must be re-created (no backend fires it today)
+    // ---- App lifecycle (okay/Platform/Lifecycle.hpp decides them; a backend turns its OS callbacks into these). Mobile and the
+    //      Xbox UWP backend fire them; the desktop backends never do (a desktop window only gains and loses focus).
+    AppWillSuspend,    // about to stop: a dialog or the app switcher covers it (Android onPause, iOS applicationWillResignActive). Pause the game
+    AppSuspended,      // in the background (Android onStop, iOS applicationDidEnterBackground, UWP Suspending): save NOW, stop drawing and sound
+    AppWillResume,     // coming back to the front (Android onStart, iOS applicationWillEnterForeground); the surface may still be missing
+    AppResumed,        // in front and active again (Android onResume, iOS applicationDidBecomeActive, UWP Resuming): unpause
+    AppLowMemory,      // the system is short of memory (Android onTrimMemory / onLowMemory, iOS didReceiveMemoryWarning): free caches
+    AppTerminating,    // the system is ending the app (iOS applicationWillTerminate): last chance to save, no frame follows
+    SafeAreaChanged,   // the safe-area insets changed (rotation, a keyboard, a cut-out): read okay::mobile::SafeArea()
+    OrientationChanged,// the screen turned: x = okay::mobile::Orientation as a number (0 portrait, 1 landscape left, 2 upside down, 3 landscape right)
     Other,             // an event the seam has no type for (a backend's internal marker; PollEvent never returns it)
 };
 

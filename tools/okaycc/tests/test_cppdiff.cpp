@@ -344,6 +344,14 @@ int main() {
         engineDiff("tests/progs_cpp_multi/later25_main.cpp", "tests/progs_cpp_multi/later25_def.cpp");
         // Round 40: static locals of functions in two files, one in an inline function of a header.
         engineDiff("tests/progs_cpp_multi/statics40_main.cpp", "tests/progs_cpp_multi/statics40_b.cpp");
+        // Round 40: four of the engine's own unit tests, with the engine files each needs (the closure
+        // tools/okaycc/enginetests.py found); test_browser_css guards the conditional-lvalue fix.
+        engineDiffFiles({"../../tests/test_base64.cpp"});
+        engineDiffFiles({"../../tests/test_brotli.cpp", "../../engine/src/Core/Brotli.cpp"});
+        engineDiffFiles({"../../tests/test_backup.cpp", "../../engine/src/Core/SaveFile.cpp", "../../engine/src/Core/Backup.cpp"});
+        engineDiffFiles({"../../tests/test_browser_css.cpp", "../../engine/src/Browser/Html.cpp",
+                         "../../engine/src/Browser/Encoding.cpp", "../../engine/src/Browser/Layout.cpp",
+                         "../../engine/src/Browser/Css.cpp"});
     }
     if (files == 0) {
         std::fprintf(stderr, "FAIL no programs\n");

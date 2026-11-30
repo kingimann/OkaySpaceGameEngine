@@ -105,6 +105,9 @@ const BASE_HEADERS = { "content-type": "application/json; charset=utf-8", "x-con
                        "x-okay-api-version": CURRENT_VERSION };
 
 function reply(status: number, body: unknown, requestId: string, extra: Record<string, string> = {}): Response {
+  // Every refusal names the gateway, so a client can tell it from Supabase's own 404 for a function that is not deployed
+  // (engine/include/okay/Backend/SupabaseRoutes.hpp GatewayMissing).
+  if (status >= 400 && body && typeof body === "object" && !Array.isArray(body)) body = { ...body, api: "okay-gateway" };
   return new Response(JSON.stringify(body), {
     status, headers: { ...BASE_HEADERS, "cache-control": "no-store", "x-request-id": requestId, ...extra },
   });

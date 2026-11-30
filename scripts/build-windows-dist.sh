@@ -323,6 +323,10 @@ echo
 echo "Built Windows distribution in $OUT_DIR/:"
 find "$OUT_DIR" -type f | sort
 
+# ---- No privileged secret ships (docs/online/okay_gateway.md): only the public URL and the publishable key may be in the
+# programs; a service-role key, management token, gateway key or private key anywhere in the folder stops the build.
+python3 -I scripts/check_shipped_secrets.py "$OUT_DIR" || { echo "ERROR: a privileged secret is in $OUT_DIR (see above); not shipping it." >&2; exit 1; }
+
 # ---- Debug info: ship it separately -------------------------------------------
 # The editor is built with -g so crash offsets resolve to source lines, but the
 # DWARF is ~60 MB of an ~84 MB exe. Move it to Tools/../symbols/OkayEngine.debug

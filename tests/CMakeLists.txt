@@ -3293,6 +3293,13 @@ target_link_libraries(test_input_keyboard_mouse PRIVATE okay::engine)
 target_include_directories(test_input_keyboard_mouse PRIVATE ${CMAKE_SOURCE_DIR}/engine/src/Platform)
 add_test(NAME input_keyboard_mouse COMMAND test_input_keyboard_mouse)
 
+# OkayInput Driver seam (designed, not built; docs/engine/okayinput_driver.md): the protocol message layouts, every check
+# the future driver runs on a request (malformed messages, limits, access, a fuzz loop), and the VirtualPad unavailable
+# and fake backends. Header-only: no engine link.
+add_executable(test_okayinput_driver test_okayinput_driver.cpp)
+target_include_directories(test_okayinput_driver PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME okayinput_driver COMMAND test_okayinput_driver)
+
 # Per-frame input cost: 100 actions, 4 controllers (prints microseconds and allocations per frame; checks 0 allocations)
 add_executable(test_input_bench test_input_bench.cpp)
 target_link_libraries(test_input_bench PRIVATE okay::engine)

@@ -33,7 +33,14 @@ std::string TypeName(const Type& t) {
         case TK::Enum: return "enum"; case TK::Array: return "array";
         case TK::Object: {
             const auto& api = EngineApi::Get();
-            return t.id >= 0 && t.id < (int)api.types.size() ? api.types[(std::size_t)t.id].name : "object";
+            if (t.id >= 0 && t.id < (int)api.types.size()) return api.types[(std::size_t)t.id].name;
+            const auto& cs = EngineApi::CSharp();   // a C#-only type (Collider)
+            return t.id >= 0 && t.id < (int)cs.types.size() ? cs.types[(std::size_t)t.id].name : "object";
+        }
+        case TK::Enumerator: return t.id == 1 ? "Coroutine" : "IEnumerator";
+        case TK::Wait: {
+            static const char* names[] = {"WaitForSeconds", "WaitForSecondsRealtime", "WaitUntil", "WaitWhile", "WaitForEndOfFrame", "WaitForFixedUpdate"};
+            return t.id >= 0 && t.id < 6 ? names[t.id] : "a wait";
         }
         default: return "unknown";
     }
@@ -123,7 +130,7 @@ std::string Suggest(const std::string& name, const std::vector<std::string>& opt
 
 void Checker::Run() {
     if (prog_.classes.empty()) {
-        if (!HasErrors()) Error({1, 1}, "A script needs a class: class Name : Behaviour { ... }");
+        if (!HasErrors()) Error({1, 1}, cs_ ? "A C# script needs a class: public class Name : MonoBehaviour { ... }" : "A script needs a class: class Name : Behaviour { ... }");
         return;
     }
     // The Behaviour class is the component; any others are plain classes the script makes with new.
@@ -133,18 +140,20 @@ void Checker::Run() {
         ClassDecl& c = prog_.classes[i];
         if ((int)i != ClassIndex(c.name)) Error(c.loc, "'" + c.name + "' is declared twice");
         else if (api_.Find(c.name) >= 0) Error(c.loc, "'" + c.name + "' is already an engine type: pick another name");
-        if (c.base == "Behaviour") {
+        if (c.base == "Behaviour" || (cs_ && c.base == "MonoBehaviour")) {   // C#: MonoBehaviour is Behaviour
             if (comp < 0) comp = (int)i;
             else Error(c.loc, "Only one Behaviour class per script: put '" + c.name + "' in its own script");
         } else if (!c.base.empty()) {
             badBase = true;
             if (ClassIndex(c.base) >= 0) Error(c.baseLoc, "Inheritance between classes isn't supported yet");
+            else if (cs_) Error(c.baseLoc, "C# feature 'inheriting from " + c.base + "' isn't supported yet: a script class extends MonoBehaviour" + Suggest(c.base, {"MonoBehaviour", "Behaviour"}));
             else Error(c.baseLoc, "'" + c.base + "' isn't something a script can extend. Scripts extend Behaviour" + Suggest(c.base, {"Behaviour"}));
             if (comp < 0 && ClassIndex(c.base) < 0) comp = (int)i;   // check it as the component anyway
         }
     }
     if (comp < 0) {
-        if (!badBase) Error(prog_.classes[0].loc, "A script class must extend Behaviour: class " + prog_.classes[0].name + " : Behaviour");
+        if (!badBase) Error(prog_.classes[0].loc, cs_ ? "A script class must extend MonoBehaviour: public class " + prog_.classes[0].name + " : MonoBehaviour"
+                                                      : "A script class must extend Behaviour: class " + prog_.classes[0].name + " : Behaviour");
         comp = 0;
     }
     prog_.component = comp;
@@ -228,7 +237,19 @@ void Checker::DeclareMembers(ClassDecl& c) {
         if (!comp && m.isStatic) Error(m.loc, "static members only work in the Behaviour class for now");
         if (!names.insert(m.name).second) Error(m.loc, "'" + m.name + "' is declared twice (methods can't share a name yet)");
         m.retType = m.ret.name == "void" ? Type::Of(TK::Void) : ResolveType(m.ret, false);
+        if (cs_) {
+            m.isCoroutine = m.retType.kind == TK::Enumerator;
+            if (m.isCoroutine && !comp) Error(m.loc, "Coroutines only work in the MonoBehaviour class for now");
+            if (m.isCoroutine && m.isStatic) Error(m.loc, "A coroutine can't be static: it runs on the object");
+            if (comp && CSharpEventSignature(m)) continue;
+        }
         if (comp) CheckLifecycleSignature(m, (int)i);
+    }
+    if (cs_) {   // a property and a field or method of the same name
+        for (PropertyDecl& p : c.props) {
+            if (!names.insert(p.name).second) Error(p.loc, "'" + p.name + "' is declared twice");
+            if (comp && IsSelfMemberName(p.name)) Error(p.loc, "'" + p.name + "' is already the object's own " + p.name + ": pick another name");
+        }
     }
 }
 
@@ -296,6 +317,14 @@ void Checker::CheckField(FieldDecl& f) {
             if (!f.resolved.IsNumeric() && f.resolved.kind != TK::Error) Error(a.loc, "[Range] only works on int or float fields");
         } else if (a.name == "SerializeField") {
             if (f.isPublic) Error(a.loc, "[SerializeField] does nothing on a public field (it's already in the Inspector). Delete it");
+        } else if (cs_ && (a.name == "HideInInspector" || a.name == "NonSerialized")) {
+            continue;   // C#: the Inspector doesn't show it
+        } else if (cs_ && (a.name == "Space" || a.name == "TextArea" || a.name == "Multiline" || a.name == "Min" ||
+                           a.name == "FormerlySerializedAs" || a.name == "Delayed" || a.name == "ColorUsage")) {
+            continue;   // C#: Inspector looks the Inspector doesn't draw yet; the field works
+        } else if (cs_) {
+            Error(a.loc, "C# attribute [" + a.name + "] isn't supported yet. Fields can have [SerializeField], [Header], [Tooltip], [Range], [HideInInspector] and [Space]");
+            continue;
         } else {
             Error(a.loc, "[" + a.name + "] isn't an attribute OkayScript uses. Fields can have [Header], [Tooltip], [Range] and [SerializeField]");
             continue;
@@ -303,7 +332,7 @@ void Checker::CheckField(FieldDecl& f) {
         if (a.name != "SerializeField" && !f.isPublic && !HasAttr(f, "SerializeField"))
             Error(a.loc, "[" + a.name + "] only shows in the Inspector for public fields: make '" + f.name + "' public or delete it");
     }
-    if (f.isConst && f.isPublic) Error(f.loc, "A const can't be public: the Inspector can't change it. Remove `public`");
+    if (f.isConst && f.isPublic && !cs_) Error(f.loc, "A const can't be public: the Inspector can't change it. Remove `public`");
     if (f.init) {
         inFieldInit_ = true;
         scopes_.clear();
@@ -338,7 +367,10 @@ void Checker::CheckMethod(MethodDecl& m) {
         scopes_.back().push_back({p.name, p.resolved, nextSlot_++, p.loc, true});
     }
     maxSlot_ = nextSlot_;
+    if (m.isCoroutine && !MarkYields(*m.body))
+        Error(m.loc, m.name + "() returns IEnumerator but has no yield, so it isn't a coroutine: add yield return null; where it should wait");
     bool completes = CheckBlockBody(*m.body);
+    if (m.isCoroutine) completes = false;   // a coroutine just ends
     if (completes && m.retType.kind != TK::Void && m.retType.kind != TK::Error)
         Error(m.loc, m.name + "() must return a " + TypeName(m.retType) + " on every path");
     PopScope();
@@ -440,9 +472,11 @@ void Check(Program& prog) {
                      [](const ScriptDiagnostic& a, const ScriptDiagnostic& b) { return a.line < b.line; });
 }
 
-std::shared_ptr<Program> Compile(const std::string& src) {
+std::shared_ptr<Program> Compile(const std::string& src, Dialect dialect) {
     auto p = std::make_shared<Program>();
-    std::vector<Token> toks = Lex(src, p->diags);
+    p->dialect = dialect;
+    p->api = dialect == Dialect::CSharp ? &EngineApi::CSharp() : &EngineApi::Get();
+    std::vector<Token> toks = Lex(src, p->diags, dialect == Dialect::CSharp);
     Parse(toks, *p);
     Check(*p);
     return p;

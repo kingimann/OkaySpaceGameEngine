@@ -56,7 +56,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | Templates and example scenes | New Project; the `examples` folder (File > Open Scene) | [7e](docs/try_it/7e-every-template-is-tested-and-what-was-fi.md) |
 | OkayPackage: build a game (Build Settings) | Editor: File > Build Settings (Ctrl+B) (Windows unverified) | [bs2](docs/try_it/bs2-build-settings-search-game-and-advanced-.md) |
 | OkayVisual (Visual Script) | Editor: View > Editors & Tools > Visual Script | [vsclarity](docs/try_it/vsclarity-visual-script-nodes-explain-themselves.md) |
-| OkayScript and C# scripts | A script on an object | [oscript](docs/try_it/oscript-one-table-of-script-functions.md) |
+| OkayScript and C# scripts | A script on an object; C# on our own interpreter: Add Component > Scripts > New C# Script..., `examples\csharp\csharp_scripts.okayscene` (branch `claude2/csharp-own-1`, Windows unverified) | [oscript](docs/try_it/oscript-one-table-of-script-functions.md), [csharp.md](docs/scripting/csharp.md) |
 | OkayPhysics (physics), materials, toys | `examples\physics\...`, `examples\physics_toys\...` | [pe1](docs/try_it/pe1-physics-engine-quality-our-own-engine-core.md), [pt1](docs/try_it/pt1-physics-toys-conveyor-force-field-gravit.md) |
 | Player controller, OkayInput (input) | New Project > First / Third Person; `examples\input\input_playground` | [one-controller](docs/try_it/one-controller-one-player-controller-for-first-and-thir.md), [one-input](docs/try_it/one-input-one-input-system.md) |
 | Cars and boats | New Project > Driving World; `examples\boat\boat_lake` | [vehicle-1](docs/try_it/vehicle-1-open-world-driving-cars-presets-driving-.md), [boat1](docs/try_it/boat1-water-waves-floating-things-and-a-boat-t.md) |

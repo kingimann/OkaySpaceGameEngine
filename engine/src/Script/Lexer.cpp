@@ -49,7 +49,7 @@ std::size_t SkipString(const std::string& src, std::size_t j, int depth, bool& t
     return npos;
 }
 
-std::vector<Token> LexAt(const std::string& src, std::vector<ScriptDiagnostic>& diags, int depth);
+std::vector<Token> LexAt(const std::string& src, std::vector<ScriptDiagnostic>& diags, int depth, bool csharp);
 } // namespace
 
 const char* TokenName(T t) {
@@ -78,13 +78,14 @@ const char* TokenName(T t) {
     }
 }
 
-std::vector<Token> Lex(const std::string& src, std::vector<ScriptDiagnostic>& diags) { return LexAt(src, diags, 0); }
+std::vector<Token> Lex(const std::string& src, std::vector<ScriptDiagnostic>& diags, bool csharp) { return LexAt(src, diags, 0, csharp); }
 
 namespace {
-std::vector<Token> LexAt(const std::string& src, std::vector<ScriptDiagnostic>& diags, int depth) {
+std::vector<Token> LexAt(const std::string& src, std::vector<ScriptDiagnostic>& diags, int depth, bool csharp) {
     std::vector<Token> out;
     std::size_t i = 0;
     int line = 1, col = 1;
+    bool lineStart = true;   // only spaces so far on this line (C#'s # lines start one)
     auto peek = [&](std::size_t o = 0) -> char { return i + o < src.size() ? src[i + o] : '\0'; };
     auto adv = [&]() -> char {
         char c = src[i++];
@@ -94,7 +95,53 @@ std::vector<Token> LexAt(const std::string& src, std::vector<ScriptDiagnostic>& 
     auto err = [&](SrcLoc l, const std::string& m) { diags.push_back({l.line, m, 0, l.col}); };
     while (i < src.size()) {
         char c = peek();
+        if (c == '\n') lineStart = true;
         if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { adv(); continue; }
+        const bool atLineStart = lineStart;
+        lineStart = false;
+        // C# (ECMA-334 6.5, pre-processing directives): #region / #endregion / #pragma only name or tune
+        // parts of the file, so the line is skipped; the conditional ones (#if, #define...) are not supported yet.
+        if (csharp && c == '#' && atLineStart) {
+            SrcLoc at{line, col};
+            std::string dir;
+            adv();
+            while (std::isalpha((unsigned char)peek())) dir += adv();
+            if (dir != "region" && dir != "endregion" && dir != "pragma" && dir != "nullable")
+                err(at, "C# feature '#" + dir + "' isn't supported yet (only #region, #endregion and #pragma lines are)");
+            while (i < src.size() && peek() != '\n') adv();
+            continue;
+        }
+        // C#: 'c' is a char, which scripts don't have yet.
+        if (csharp && c == '\'') {
+            SrcLoc at{line, col};
+            adv();
+            while (i < src.size() && peek() != '\'' && peek() != '\n') { if (peek() == '\\') adv(); if (i < src.size()) adv(); }
+            if (peek() == '\'') adv();
+            err(at, "C# feature 'char' isn't supported yet: use text in double quotes, \"a\"");
+            continue;
+        }
+        // C#: @"verbatim text": no escapes, "" is one quote, may span lines.
+        if (csharp && c == '@' && peek(1) == '"') {
+            Token t;
+            t.loc = {line, col};
+            adv(); adv();
+            bool closed = false;
+            while (i < src.size()) {
+                const char d = adv();
+                if (d == '"') {
+                    if (peek() == '"') { adv(); t.text += '"'; continue; }
+                    closed = true;
+                    break;
+                }
+                if (d != '\r') t.text += d;
+            }
+            if (!closed) err(t.loc, "This text is never closed: add a closing \"");
+            t.type = T::StringLit;
+            out.push_back(std::move(t));
+            continue;
+        }
+        // C#: @name is the name itself (a keyword used as a name).
+        if (csharp && c == '@' && (std::isalpha((unsigned char)peek(1)) || peek(1) == '_')) { adv(); continue; }
         if (c == '/' && peek(1) == '/') { while (i < src.size() && peek() != '\n') adv(); continue; }
         if (c == '/' && peek(1) == '*') {
             SrcLoc at{line, col};
@@ -122,10 +169,18 @@ std::vector<Token> LexAt(const std::string& src, std::vector<ScriptDiagnostic>& 
                 while (std::isdigit((unsigned char)peek())) t.text += adv();
             }
             if (peek() == 'f' || peek() == 'F') { adv(); isFloat = true; }   // 5f is a float, like 5.0
+            else if (csharp && (peek() == 'd' || peek() == 'D' || peek() == 'm' || peek() == 'M')) { adv(); isFloat = true; }   // C#: double and decimal numbers are floats here
+            else if (csharp && (peek() == 'L' || peek() == 'l' || peek() == 'u' || peek() == 'U')) {
+                std::string rest;
+                while (std::isalnum((unsigned char)peek())) rest += adv();
+                err(t.loc, "C# feature 'long / unsigned numbers' isn't supported yet: '" + t.text + rest + "' must be an int (" + t.text + ")");
+            }
             if (std::isalpha((unsigned char)peek()) || peek() == '_') {
                 std::string rest;
                 while (std::isalnum((unsigned char)peek()) || peek() == '_') rest += adv();
-                err(t.loc, "'" + t.text + rest + "' isn't a number. Numbers are written like 5, 2.5 or 2.5f");
+                err(t.loc, "'" + t.text + rest + "' isn't a number. Numbers are written like 5, 2.5 or 2.5f" +
+                           std::string(csharp && (rest[0] == 'x' || rest[0] == 'X' || rest[0] == 'b' || rest[0] == 'B') && t.text == "0"
+                                       ? " (C# feature 'hexadecimal and binary numbers' isn't supported yet)" : ""));
             }
             t.type = isFloat ? T::FloatLit : T::IntLit;
             out.push_back(std::move(t));
@@ -159,6 +214,8 @@ std::vector<Token> LexAt(const std::string& src, std::vector<ScriptDiagnostic>& 
                     switch (e) {
                         case 'n': lit += '\n'; break; case 't': lit += '\t'; break;
                         case '"': lit += '"'; break; case '\\': lit += '\\'; break;
+                        case 'r': if (csharp) { lit += '\r'; break; } [[fallthrough]];
+                        case '\'': if (csharp) { lit += '\''; break; } [[fallthrough]];
                         default: err({line, col - 2}, std::string("'\\") + e + "' isn't an escape OkayScript knows (use \\n, \\t, \\\" or \\\\)");
                     }
                     continue;
@@ -203,7 +260,7 @@ std::vector<Token> LexAt(const std::string& src, std::vector<ScriptDiagnostic>& 
                     out.push_back(std::move(hb));
                     // The { } is on this line, so its tokens and errors only move right.
                     std::vector<ScriptDiagnostic> sub;
-                    std::vector<Token> inner = LexAt(expr, sub, depth + 1);
+                    std::vector<Token> inner = LexAt(expr, sub, depth + 1, csharp);
                     inner.pop_back();   // its End
                     for (Token& k : inner) { k.loc.line = exprLoc.line; k.loc.col += exprLoc.col - 1; out.push_back(std::move(k)); }
                     for (ScriptDiagnostic& g : sub) { g.line = exprLoc.line; g.column += exprLoc.col - 1; diags.push_back(std::move(g)); }
@@ -236,6 +293,8 @@ std::vector<Token> LexAt(const std::string& src, std::vector<ScriptDiagnostic>& 
                     switch (e) {
                         case 'n': t.text += '\n'; break; case 't': t.text += '\t'; break;
                         case '"': t.text += '"'; break; case '\\': t.text += '\\'; break;
+                        case 'r': if (csharp) { t.text += '\r'; break; } [[fallthrough]];
+                        case '\'': if (csharp) { t.text += '\''; break; } [[fallthrough]];
                         default: err({line, col - 2}, std::string("'\\") + e + "' isn't an escape OkayScript knows (use \\n, \\t, \\\" or \\\\)");
                     }
                     continue;
@@ -282,7 +341,8 @@ std::vector<Token> LexAt(const std::string& src, std::vector<ScriptDiagnostic>& 
                 case '<': t.type = T::Lt; break; case '>': t.type = T::Gt; break;
                 case '=': t.type = T::Assign; break;
                 default:
-                    err(t.loc, std::string("'") + c + "' isn't used in OkayScript");
+                    if (csharp) err(t.loc, std::string("C# feature '") + c + "' (bit operators, pointers, ~, ^) isn't supported yet");
+                    else err(t.loc, std::string("'") + c + "' isn't used in OkayScript");
                     adv();
                     continue;
             }

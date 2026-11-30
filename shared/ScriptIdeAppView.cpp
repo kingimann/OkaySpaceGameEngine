@@ -8,6 +8,7 @@
 
 #include "okay/Lua/LuaScriptVM.hpp"             // the bound names and docs for Insert > API Command
 #include "okay/JavaScript/JavaScriptVM.hpp"
+#include "okay/Scripting/CSharpScriptVM.hpp"
 
 namespace scriptide {
 
@@ -209,6 +210,7 @@ std::vector<ApiEntry> ScriptIdeApp::Impl::apiFor(const std::string& language) {
     std::string (*doc)(const std::string&) = nullptr;
     if (language == "lua") { names = okay::LuaScriptVM::CompletionNames(); doc = okay::LuaScriptVM::CompletionDoc; }
     else if (language == "javascript") { names = okay::JavaScriptVM::CompletionNames(); doc = okay::JavaScriptVM::CompletionDoc; }
+    else if (language == "csharp") { names = okay::CSharpScriptVM::CompletionNames(); doc = okay::CSharpScriptVM::CompletionDoc; }
     else names = wordsFor(language).known;
     std::sort(names.begin(), names.end());
     names.erase(std::unique(names.begin(), names.end()), names.end());

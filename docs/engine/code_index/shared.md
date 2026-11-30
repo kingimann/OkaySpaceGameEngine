@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 75 headers, 1034 names.
+Back to the [code index](../code_index.md). 78 headers, 1070 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -66,6 +66,16 @@ Back to the [code index](../code_index.md). 75 headers, 1034 names.
 ## `shared/BrowserPluginCommands.hpp`
 
 - `OwnerOf` function, line 15
+
+## `shared/ChatSeen.hpp`
+
+- `SeenMarks` struct, line 16
+- `SafeUserFileName` function, line 24: An account name as part of a file name (letters, digits, _ - . kept; anything else becomes _).
+- `SeenFile` function, line 26: chat_seen_<account>.cfg in 'dir'.
+- `ReadSeen` function, line 28: The marks in a file (empty when there is none).
+- `WriteSeen` function, line 30: Write the marks (a temporary file, then renamed over the old one). False when it could not be written.
+- `SeenChecksum` function, line 32: A cheap checksum (changed marks give another number).
+- `MergeSeen` function, line 34: Fold 'other' into 'mine': per conversation the newer id, and the higher floor. True when 'mine' changed.
 
 ## `shared/ClaudeConnect.hpp`
 
@@ -357,6 +367,22 @@ Back to the [code index](../code_index.md). 75 headers, 1034 names.
 - `IssueDraft` struct, line 537
 - `MakeIssueDraft` function, line 542: A readable GitHub issue from a report: a short title, the facts in a table, the backtrace and the last Console lines in code blocks,
 
+## `shared/DownloadQueue.hpp`
+
+- `Status` enum, line 24: An item's state. The numbers are the launcher's old ones (0..4) plus Paused.
+- `Finished` function, line 25
+- `InFlight` function, line 26
+- `StatusText` function, line 27
+- `View` struct, line 34: What an item looks like to the UI (a copy, taken under the queue's lock).
+- `SecondsLeft` function, line 45: Seconds left at 'bytesPerSec' (-1 when it cannot be told: size or speed not known).
+- `TimeLeftText` function, line 47: The time left in words: "About 3 min left", "Less than a minute left", "" when not known.
+- `HumanBytes` function, line 49: "12.4 MB" ("--" for 0 or less).
+- `FileNameFromUrl` function, line 51: A file name from a URL (its last path segment, query and fragment stripped, made safe for the file system).
+- `HeadSize` function, line 53: The size the server announces for 'url' (a HEAD request through the HTTP seam; 0 when not known).
+- `ExtractZip` function, line 56: Unpack a .zip into 'destDir' with the system's own tar (Windows 10 and later have it), else PowerShell's Expand-Archive
+- `DefaultFetch` function, line 62
+- `Queue` class, line 64
+
 ## `shared/EditorPanelModels.hpp`
 
 - `ProblemSeverity` enum, line 41
@@ -596,9 +622,14 @@ Back to the [code index](../code_index.md). 75 headers, 1034 names.
 - `ReadHistory` function, line 65: Only the history's keys from a launcher.cfg file (OkayConsole reads the launcher's file; the launcher writes it).
 - `IsFavorite` function, line 66
 - `RecentRank` function, line 67
-- `ReadPlaytime` function, line 70: playtime.txt (key/title/seconds/last): every entry, and as key -> seconds; and the key a title is kept under.
-- `ReadPlaytimeSeconds` function, line 71
-- `PlaytimeLabel` function, line 72
+- `RecordPlay` function, line 71: A play of 'path' at 'now' (unix seconds): first in the recently played list (at most 16 kept), its count one more and its
+- `MergeHistory` function, line 75: Fold the play history another program wrote ('disk', read from launcher.cfg) into 'mine': per game the higher count and the
+- `RecordPlayInFile` function, line 79: Record a play straight in launcher.cfg (OkayConsole, which does not own the file): read it, RecordPlay, write the
+- `PlaytimeKeyFor` function, line 82: The key a game's playtime is kept under ("game:<title>", the launcher's SpawnTracked key).
+- `WritePlaytime` function, line 88: Write every entry (key/title/seconds/last per line; a temporary file, then renamed).
+- `ReadPlaytime` function, line 91: playtime.txt (key/title/seconds/last): every entry, and as key -> seconds; and the key a title is kept under.
+- `ReadPlaytimeSeconds` function, line 92
+- `PlaytimeLabel` function, line 93
 
 ## `shared/HierarchyPanelModel.hpp`
 
@@ -846,6 +877,20 @@ Back to the [code index](../code_index.md). 75 headers, 1034 names.
 - `Base64Decode` function, line 54: Base64 (RFC 4648) of the concatenated lines -> bytes: okay/Core/Base64.hpp's strict padded decoder. False on any
 - `Unpack` function, line 61: The OKF1 blob -> the raw bytes.
 - `DecodeLines` function, line 114: The whole thing: the string-literal lines of an embedded asset -> the raw bytes.
+
+## `shared/OnScreenKeyboard.hpp`
+
+- `KeyKind` enum, line 28: What a key does.
+- `KeyRowChars` function, line 31: The three character rows of the phone keyboard (row 0..2): letters, or digits and symbols. "" past the last row.
+- `PadKey` struct, line 42: One key of the controller's keyboard: what it does, what it types (Char), its words, and where it sits in its row in
+- `PadRows` function, line 48: The keys, row by row (always 5 rows). 'shift' gives capitals, 'symbols' the digits-and-symbols set.
+- `LastCharBytes` function, line 82: The bytes of the last character of a UTF-8 string (1 for ASCII; 0 for "").
+- `PadInput` struct, line 90: This frame's presses for the keyboard (edges and repeats; from the pad and the physical keyboard).
+- `PadResult` enum, line 100
+- `PadKeyboard` class, line 102
+- `KbBox` struct, line 218
+- `PadKeyboardLayout` struct, line 219
+- `LayoutPadKeyboard` function, line 226: The keyboard on a panel at (x, y) w x h: a heading, the field, then the five rows, keys square-ish and centred.
 
 ## `shared/OwnPainter.hpp`
 

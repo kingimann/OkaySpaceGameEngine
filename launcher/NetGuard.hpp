@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>   // std::getenv (ShellSafeUrl)
+#include <cstring>   // std::strchr (ShellSafeUrl)
 #include <string>
 
 #if defined(_WIN32)
@@ -27,6 +29,36 @@
 #endif
 
 namespace okay::netguard {
+
+// URLs reach the browser through a shell command line wrapped in quotes, and many come from other people (chat links, GIFs,
+// stickers, marketplace items). Only let through an http(s) URL made of plain URL characters: nothing that can close the quotes
+// or expand inside them (" ' ` $ \ spaces, control bytes), "%" only as a %XX escape, and no %name% pair that cmd.exe would
+// expand to an environment value. (Moved from launcher/main.cpp, 2026-11-30: the download queue, shared/DownloadQueue.cpp, checks it.)
+inline bool ShellSafeUrl(const std::string& url) {
+    if (url.size() < 8 || url.size() > 4096) return false;
+    if (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) return false;
+    static const char* kOk = "-._~:/?#[]@!*+,;=&()";
+    for (std::size_t i = 0; i < url.size(); ++i) {
+        const unsigned char c = (unsigned char)url[i];
+        if (std::isalnum(c) || std::strchr(kOk, c)) continue;
+        if (c == '%' && i + 2 < url.size() &&
+            std::isxdigit((unsigned char)url[i + 1]) && std::isxdigit((unsigned char)url[i + 2])) continue;
+        return false;
+    }
+    for (std::size_t a = url.find('%'); a != std::string::npos; ) {
+        const std::size_t b = url.find('%', a + 1);
+        if (b == std::string::npos) break;
+        std::string name = url.substr(a + 1, b - a - 1), up;
+        for (char ch : name) up += (char)std::toupper((unsigned char)ch);
+        static const char* kDynamic[] = {"CD", "DATE", "TIME", "RANDOM", "ERRORLEVEL", "CMDEXTVERSION",
+                                         "CMDCMDLINE", "HIGHESTNUMANODENUMBER", "__CD__", "__APPDIR__"};
+        for (const char* dv : kDynamic) if (up == dv) return false;
+        if (!name.empty() && std::getenv(name.c_str())) return false;
+        a = b;
+    }
+    return true;
+}
+
 
 // Sanity cap for a Content-Length value: 1 TiB. Anything above that is a
 // malformed/garbage header, not a real download.

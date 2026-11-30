@@ -125,6 +125,8 @@ constexpr size_t kTebTlsSlots = 0x1480;  // TEB.TlsSlots: 64 pointers
 // A new thread block for the calling thread (stack bounds, ids, its own TLS copies); EnterThreadBlock points GS at it.
 void* NewThreadBlock();
 bool EnterThreadBlock(void* teb);
+// Makes the calling thread (the program's main thread) known to OpenThread (kernel32_threads.cpp).
+void RegisterProgramMainThread();
 // Every image's TLS callbacks with `reason` (1 process attach, 2 thread attach, 3 thread detach).
 void RunTlsCallbacks(uint32_t reason);
 

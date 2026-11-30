@@ -57,6 +57,7 @@ struct Message {
     int64_t lParam;
     uint32_t time;
     int32_t x, y;
+    uint8_t keyVk = 0;  // a key message: the left / right virtual key behind its generic wParam (GetKeyState's state)
 };
 
 struct WindowClass {
@@ -82,7 +83,21 @@ std::deque<Message>& Queue() {
     static std::deque<Message> q;
     return q;
 }
-uint8_t gKeyDown[256];    // by virtual-key code: 0x80 down; bit 0 toggled (GetKeyState's documented bits)
+// Key state by virtual-key code: 0x80 down, bit 0 toggled (GetKeyState's documented bits). gKeyDown follows the
+// keyboard as the platform reports it (GetAsyncKeyState); gKeyState follows the key messages the program has taken
+// from its queue, as Microsoft documents for GetKeyState ("the status ... changes as a thread reads key messages from
+// its message queue"). Round 6: before, GetKeyState read gKeyDown, so a Ctrl+A typed faster than the program's frame
+// came to the program with Ctrl already up again (the editor's text fields lost Ctrl+A).
+uint8_t gKeyDown[256];
+uint8_t gKeyState[256];
+void SetKeyBits(uint8_t* table, uint8_t code, bool down) {
+    if (down) {
+        if (!(table[code] & 0x80)) table[code] ^= 1;
+        table[code] |= 0x80;
+    } else {
+        table[code] &= static_cast<uint8_t>(~0x80);
+    }
+}
 uint32_t gLastMessageTime = 0;
 int gCursorCount = 0;     // ShowCursor's display counter
 void* gCapture = nullptr;
@@ -252,12 +267,8 @@ void Pump() {
                 bool ext = false;
                 ScanOf(e.key, scan, ext);
                 const bool wasDown = (gKeyDown[vk] & 0x80) != 0;
-                auto set = [&](uint8_t code) {
-                    if (down) { if (!(gKeyDown[code] & 0x80)) gKeyDown[code] ^= 1; gKeyDown[code] |= 0x80; }
-                    else gKeyDown[code] &= static_cast<uint8_t>(~0x80);
-                };
-                set(vk);
-                set(GenericVk(vk));
+                SetKeyBits(gKeyDown, vk, down);
+                SetKeyBits(gKeyDown, GenericVk(vk), down);
                 // lParam: repeat count 1, scan code (16-23), extended (24), context Alt (29), previous state (30), up (31).
                 int64_t lp = 1 | (static_cast<int64_t>(scan & 0xFF) << 16) | (ext ? (1ll << 24) : 0);
                 const bool alt = (e.mods & P::ModAlt) != 0;
@@ -266,6 +277,7 @@ void Pump() {
                 if (!down) lp |= 1ll << 31;
                 const uint32_t msg = alt ? (down ? WM_SYSKEYDOWN : WM_SYSKEYUP) : (down ? WM_KEYDOWN : WM_KEYUP);
                 Post(h, msg, GenericVk(vk), static_cast<int64_t>(static_cast<uint32_t>(lp)));
+                Queue().back().keyVk = vk;
                 break;
             }
             case P::EventType::TextInput: {
@@ -494,6 +506,11 @@ BOOL WINAPI PeekMessageW(uint8_t* msg, void* hwnd, uint32_t lo, uint32_t hi, uin
         if (!Matches(*it, hwnd, lo, hi)) continue;
         if (msg) ToMsg(*it, msg);
         gLastMessageTime = it->time;
+        if ((flags & PM_REMOVE) && it->keyVk) {  // the program reads a key message: its key state changes now
+            const bool down = it->message == WM_KEYDOWN || it->message == WM_SYSKEYDOWN;
+            SetKeyBits(gKeyState, it->keyVk, down);
+            SetKeyBits(gKeyState, GenericVk(it->keyVk), down);
+        }
         if (flags & PM_REMOVE) q.erase(it);
         return 1;
     }
@@ -703,7 +720,11 @@ BOOL WINAPI InvalidateRect(void* hwnd, const int32_t*, BOOL) {
 BOOL WINAPI ValidateRect(void*, const int32_t*) { return 1; }
 
 // ---- input state ----
-int16_t WINAPI GetKeyState(int vk) { return static_cast<int16_t>((gKeyDown[vk & 0xFF] & 0x80 ? 0x8000 : 0) | (gKeyDown[vk & 0xFF] & 1)); }
+int16_t WINAPI GetKeyState(int vk) {
+    const uint8_t code = static_cast<uint8_t>(vk & 0xFF);
+    const uint8_t* table = (code >= 1 && code <= 6) ? gKeyDown : gKeyState;  // mouse buttons are not key messages
+    return static_cast<int16_t>((table[code] & 0x80 ? 0x8000 : 0) | (table[code] & 1));
+}
 int16_t WINAPI GetAsyncKeyState(int vk) { return static_cast<int16_t>(gKeyDown[vk & 0xFF] & 0x80 ? 0x8000 : 0); }
 BOOL WINAPI GetCursorPos(int32_t* pt) {
     P::Backend* b = GuiBackend();
@@ -790,6 +811,48 @@ uint32_t WINAPI MapVirtualKeyW(uint32_t code, uint32_t type) {
     }
     return 0;
 }
+
+// Keyboard layouts (round 6): there is one, US English. GetKeyboardLayout gives its HKL, 0x04090409 (the language id
+// 0x0409 in both halves, as Microsoft documents an HKL's low word to be the language). VkKeyScanExW / VkKeyScanW give
+// the virtual key in the low byte and the shift state in the high byte (1 = Shift) of the key that types a character
+// on that layout, -1 when no key does; MapVirtualKeyExW adds MAPVK_VK_TO_VSC_EX (4: the scan code with 0xE0 in the
+// high byte for an extended key) to MapVirtualKeyW's types. The US layout's keys follow Microsoft's "Virtual-Key
+// Codes" page (VK_OEM_1 0xBA ... VK_OEM_7 0xDE).
+void* WINAPI GetKeyboardLayout(DWORD /*thread*/) { return reinterpret_cast<void*>(static_cast<uintptr_t>(0x04090409)); }
+int16_t WINAPI VkKeyScanW(char16_t ch) {
+    if (ch >= u'a' && ch <= u'z') return static_cast<int16_t>(ch - u'a' + 'A');
+    if (ch >= u'A' && ch <= u'Z') return static_cast<int16_t>(0x100 | ch);
+    if (ch >= u'0' && ch <= u'9') return static_cast<int16_t>(ch);
+    struct Pair { char16_t plain, shifted; uint8_t vk; };
+    static const Pair kKeys[] = {
+        {u'1', u'!', '1'}, {u'2', u'@', '2'}, {u'3', u'#', '3'}, {u'4', u'$', '4'}, {u'5', u'%', '5'},
+        {u'6', u'^', '6'}, {u'7', u'&', '7'}, {u'8', u'*', '8'}, {u'9', u'(', '9'}, {u'0', u')', '0'},
+        {u';', u':', 0xBA}, {u'=', u'+', 0xBB}, {u',', u'<', 0xBC}, {u'-', u'_', 0xBD}, {u'.', u'>', 0xBE},
+        {u'/', u'?', 0xBF}, {u'`', u'~', 0xC0}, {u'[', u'{', 0xDB}, {u'\\', u'|', 0xDC}, {u']', u'}', 0xDD},
+        {u'\'', u'"', 0xDE}, {u' ', 0, 0x20}, {u'\t', 0, 0x09}, {u'\r', 0, 0x0D}, {0x1B, 0, 0x1B}, {u'\b', 0, 0x08},
+    };
+    for (const Pair& k : kKeys) {
+        if (ch == k.plain) return static_cast<int16_t>(k.vk);
+        if (k.shifted && ch == k.shifted) return static_cast<int16_t>(0x100 | k.vk);
+    }
+    return -1;
+}
+int16_t WINAPI VkKeyScanExW(char16_t ch, void* /*layout*/) { return VkKeyScanW(ch); }
+int16_t WINAPI VkKeyScanA(char ch) { return VkKeyScanW(static_cast<unsigned char>(ch)); }
+uint32_t WINAPI MapVirtualKeyExW(uint32_t code, uint32_t type, void* /*layout*/) {
+    if (type != 4) return MapVirtualKeyW(code, type);
+    for (int k = 1; k < P::kKeyCount; ++k) {
+        const P::Key key = static_cast<P::Key>(k);
+        const uint8_t vk = VkOf(key);
+        if (!vk || (vk != code && GenericVk(vk) != code)) continue;
+        int scan = 0;
+        bool ext = false;
+        ScanOf(key, scan, ext);
+        return static_cast<uint32_t>(scan) | (ext ? 0xE000u : 0u);
+    }
+    return 0;
+}
+uint32_t WINAPI MapVirtualKeyA(uint32_t code, uint32_t type) { return MapVirtualKeyW(code, type); }
 
 // GetSystemMetrics: the screen size (SM_CXSCREEN 0, SM_CYSCREEN 1, SM_CXVIRTUALSCREEN 78, SM_CYVIRTUALSCREEN 79,
 // SM_CMONITORS 80); frame sizes are 0 (windows have no frame here).
@@ -890,6 +953,12 @@ const Export kUserExports[] = {
     {"user32.dll", "ClipCursor", reinterpret_cast<void*>(&ClipCursor)},
     {"user32.dll", "GetDoubleClickTime", reinterpret_cast<void*>(&GetDoubleClickTime)},
     {"user32.dll", "MapVirtualKeyW", reinterpret_cast<void*>(&MapVirtualKeyW)},
+    {"user32.dll", "MapVirtualKeyA", reinterpret_cast<void*>(&MapVirtualKeyA)},
+    {"user32.dll", "MapVirtualKeyExW", reinterpret_cast<void*>(&MapVirtualKeyExW)},
+    {"user32.dll", "GetKeyboardLayout", reinterpret_cast<void*>(&GetKeyboardLayout)},
+    {"user32.dll", "VkKeyScanW", reinterpret_cast<void*>(&VkKeyScanW)},
+    {"user32.dll", "VkKeyScanA", reinterpret_cast<void*>(&VkKeyScanA)},
+    {"user32.dll", "VkKeyScanExW", reinterpret_cast<void*>(&VkKeyScanExW)},
     {"user32.dll", "GetSystemMetrics", reinterpret_cast<void*>(&GetSystemMetrics)},
     {"user32.dll", "MessageBoxW", reinterpret_cast<void*>(&MessageBoxW)},
     {"user32.dll", "MessageBoxA", reinterpret_cast<void*>(&MessageBoxA)},

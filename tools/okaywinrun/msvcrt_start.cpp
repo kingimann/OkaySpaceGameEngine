@@ -171,10 +171,9 @@ char16_t*** MSABI PWargv() {
     static char16_t** p = Args().wargv.data();
     return &p;
 }
-char*** MSABI PEnviron() {
-    static char** p = Args().envp.data();
-    return &p;
-}
+// _environ (the data) and __p__environ: Linux's own `environ`, which has the same layout (a null-ended array of
+// "NAME=value" strings) and which _putenv's setenv keeps current, as Microsoft documents _environ to be.
+char*** MSABI PEnviron() { return &environ; }
 char16_t*** MSABI PWenviron() {
     static char16_t** p = Args().wenvp.data();
     return &p;
@@ -556,7 +555,7 @@ const Export kStart[] = {
     X("__set_app_type", &SetAppType), X("__getmainargs", &GetMainArgs), X("__wgetmainargs", &WGetMainArgs),
     X("__initenv", &gInitEnv), X("__winitenv", &gWInitEnv), X("_acmdln", &gAcmdln), X("_wcmdln", &gWcmdln),
     X("_fmode", &gFmode), X("_commode", &gCommode), X("__p__fmode", &PFmode), X("__p__commode", &PCommode),
-    X("__p___argc", &PArgc), X("__p___argv", &PArgv), X("__p___wargv", &PWargv), X("__p__environ", &PEnviron),
+    X("__p___argc", &PArgc), X("__p___argv", &PArgv), X("__p___wargv", &PWargv), X("__p__environ", &PEnviron), X("_environ", &environ),
     X("__p__wenviron", &PWenviron), X("__p__acmdln", &PAcmdln), X("__p__wcmdln", &PWcmdln),
     X("_initterm", &InitTerm), X("_initterm_e", &InitTermE), X("__setusermatherr", &SetUserMathErr),
     X("_onexit", &OnExit), X("atexit", &AtExit), X("__dllonexit", &DllOnExit), X("exit", &Exit), X("_exit", &QuickExit),

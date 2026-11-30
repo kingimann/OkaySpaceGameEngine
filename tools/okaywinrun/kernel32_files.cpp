@@ -366,6 +366,10 @@ BOOL WINAPI ReadFile(HANDLE h, void* buffer, DWORD count, DWORD* read, void* /*o
     do n = ::read(fd, buffer, count); while (n < 0 && errno == EINTR);
     if (n < 0) return FailErrno();
     if (read) *read = static_cast<DWORD>(n);
+    if (n == 0 && count > 0) {  // the end of a pipe (its writer gone) is ERROR_BROKEN_PIPE, as documented for pipes
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode)) return Fail(109);
+    }
     return 1;  // the end of the file is a successful read of zero bytes
 }
 
@@ -748,6 +752,20 @@ DWORD WINAPI GetTempPathW(DWORD size, wchar* buffer) {
 }
 
 DWORD WINAPI GetCurrentDirectoryW(DWORD size, wchar* buffer) { return PutWide(WidePathFromLinux(Cwd()), buffer, size); }
+
+// The A forms: the ANSI code page is UTF-8 here (codepage.hpp), so the text is the UTF-8 of the wide form; the sizes
+// count bytes, the terminating zero included when the buffer is too small, as for the W form.
+DWORD WINAPI GetCurrentDirectoryA(DWORD size, char* buffer) {
+    const std::string text = Utf16ToUtf8(WidePathFromLinux(Cwd()).c_str());
+    const DWORD len = static_cast<DWORD>(text.size());
+    if (!buffer || size <= len) return len + 1;
+    std::memcpy(buffer, text.c_str(), len + 1);
+    return len;
+}
+BOOL WINAPI SetCurrentDirectoryA(const char* name) {
+    if (!name) return Fail(kErrorInvalidParameter);
+    return chdir(LinuxPathFromAnsi(name).c_str()) == 0 ? 1 : FailErrno();
+}
 
 BOOL WINAPI SetCurrentDirectoryW(const wchar* name) {
     if (!name) return Fail(kErrorInvalidParameter);
@@ -1360,7 +1378,8 @@ const Export kFiles[] = {
     X("CreateDirectoryA", &CreateDirectoryA),
     X("RemoveDirectoryW", &RemoveDirectoryW), X("GetFullPathNameW", &GetFullPathNameW),
     X("GetTempPathW", &GetTempPathW), X("GetCurrentDirectoryW", &GetCurrentDirectoryW),
-    X("SetCurrentDirectoryW", &SetCurrentDirectoryW), X("GetDiskFreeSpaceExW", &GetDiskFreeSpaceExW),
+    X("SetCurrentDirectoryW", &SetCurrentDirectoryW), X("GetCurrentDirectoryA", &GetCurrentDirectoryA),
+    X("SetCurrentDirectoryA", &SetCurrentDirectoryA), X("GetDiskFreeSpaceExW", &GetDiskFreeSpaceExW),
     X("GetVolumeInformationW", &GetVolumeInformationW), X("GetVolumePathNameW", &GetVolumePathNameW),
     X("GetDriveTypeW", &GetDriveTypeW), X("GetDriveTypeA", &GetDriveTypeA),
     X("GetVolumeNameForVolumeMountPointW", &GetVolumeNameForVolumeMountPointW), X("DeviceIoControl", &DeviceIoControl),

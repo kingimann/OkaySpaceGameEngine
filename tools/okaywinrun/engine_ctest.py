@@ -66,7 +66,13 @@ def winpath(s):
 
 
 def normalise(out):
-    return re.sub(rb"[0-9]+(\.[0-9]+)? ?(ms|s|us)\b", b"T", out)
+    """What is left out of the comparison: timings, local port numbers (each run gets its own from the system) and the
+    temporary folder (Wine's prefix has its own, C:\\users\\NAME\\Temp; okay-winrun's is the Linux one, Z:\\tmp)."""
+    out = re.sub(rb"[0-9]+(\.[0-9]+)? ?(ms|s|us)\b", b"T", out)
+    out = re.sub(rb"(127\.0\.0\.1|localhost|\[::1\]):[0-9]+", rb"\1:PORT", out)
+    out = re.sub(rb"(?i)C:[\\/]users[\\/][^\\/\s]+[\\/]Temp", b"TEMP", out)
+    out = re.sub(rb"(?i)Z:[\\/]tmp", b"TEMP", out)
+    return out
 
 
 def run(runner, t, timeout):
@@ -86,6 +92,20 @@ def run(runner, t, timeout):
     return rc, time.time() - start, out, err
 
 
+def recompare(a):
+    """Rewrites --out's "same output" column from the outputs saved in --logs (after a change to normalise())."""
+    lines = []
+    for line in open(a.out, encoding="utf-8"):
+        f = line.rstrip("\n").split("\t")
+        own, wine = (os.path.join(a.logs, f[0] + x) for x in (".own.out", ".wine.out"))
+        if len(f) == 5 and f[4] and os.path.exists(own) and os.path.exists(wine):
+            o, w = (open(x, "rb").read().split(b"\n--- stderr ---\n")[0] for x in (own, wine))
+            f[4] = "same output" if normalise(o) == normalise(w) else "output differs"
+        lines.append("\t".join(f))
+    open(a.out, "w").write("\n".join(lines) + "\n")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("build")
@@ -101,9 +121,12 @@ def main():
     ap.add_argument("--out", default="engine_ctest.tsv")
     ap.add_argument("--logs", default="engine_ctest_logs")
     ap.add_argument("--batch", type=int, default=8, help="programs built by one ninja call")
+    ap.add_argument("--recompare", action="store_true", help="only compare the saved outputs in --logs again for the tests in --out")
     ap.add_argument("--min-free-gb", type=int, default=3, help="stop when the disk has less free")
     a = ap.parse_args()
     a.build = os.path.abspath(a.build)
+    if a.recompare:
+        return recompare(a)
     tests = [t for t in read_tests(a.build) if t["cmd"][0].endswith(".exe") and not t["disabled"]]
     if a.only:
         tests = [t for t in tests if re.search(a.only, t["name"])]

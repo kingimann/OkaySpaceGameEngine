@@ -20,7 +20,7 @@ export WINEDEBUG=-all
 [ -n "$wine" ] && export WINEPREFIX=${WINEPREFIX:-$work/wine-prefix}
 failed=0; passed=0
 # program, then what its standard input gets
-for entry in "wscan.c|12 stdin-word" "kernel.c|"; do
+for entry in "wscan.c|12 stdin-word" "kernel.c|" "process.c|"; do
     src=${entry%%|*}; input=${entry#*|}
     for build in msvcrt static; do
         flags="-D__USE_MINGW_ANSI_STDIO=0"; [ "$build" = static ] && flags="$flags -static"

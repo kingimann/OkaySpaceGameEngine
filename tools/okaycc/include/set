@@ -121,5 +121,6 @@ public:
         __t.eraseNode(it.it.n);
         return next;
     }
+    void swap(set<K, C> &o) { __t.swapWith(o.__t); }
 };
 }  // namespace std

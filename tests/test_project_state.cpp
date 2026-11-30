@@ -43,6 +43,16 @@ int g_fields = 0, g_values = 0;
         CHECK(same_);                                                   \
     } while (0)
 
+// A member that is deliberately NOT in the project files (a secret, kept per user: editor/BuildSecrets.hpp): changed by the
+// test, and it must read back as the default (test_saved_secrets checks where it is kept instead).
+#define COVERED_NOT_SAVED(a, b, d, field)                               \
+    do {                                                                \
+        g_covered.insert(#field);                                       \
+        ++g_fields;                                                     \
+        CHECK(!Same((a).field, (d).field));                             \
+        CHECK(Same((b).field, (d).field));                              \
+    } while (0)
+
 // The member names a struct declares, read from the header text (so the test cannot fall behind it).
 std::set<std::string> DeclaredFields(const std::string& src, const std::string& structName) {
     std::set<std::string> out;
@@ -273,7 +283,7 @@ int main() {
             COVER(a, b, d, layout); COVER(a, b, d, stripAssets); COVER(a, b, d, compress); COVER(a, b, d, buildNumber);
             COVER(a, b, d, autoBuildNumber); COVER(a, b, d, archiveName);
             COVER(a, b, d, srvTarget); COVER(a, b, d, srvName); COVER(a, b, d, srvPort); COVER(a, b, d, srvMaxPlayers);
-            COVER(a, b, d, srvTick); COVER(a, b, d, srvPassword); COVER(a, b, d, srvAuth); COVER(a, b, d, srvAdvertise);
+            COVER(a, b, d, srvTick); COVERED_NOT_SAVED(a, b, d, srvPassword); COVER(a, b, d, srvAuth); COVER(a, b, d, srvAdvertise);
             COVER(a, b, d, srvPublicAddr); COVER(a, b, d, srvRegion); COVER(a, b, d, srvMaxSpeed); COVER(a, b, d, srvRateLimit);
             COVER(a, b, d, srvKickAfter);
             COVER(a, b, d, timeScale); COVER(a, b, d, maxFixedSteps); COVER(a, b, d, musicVolume); COVER(a, b, d, sfxVolume);

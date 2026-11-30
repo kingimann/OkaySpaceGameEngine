@@ -424,6 +424,9 @@ void FillHardware(const DeviceSpec& d, okay::hw::Snapshot& s);
 /// (NS...UsageDescription) as its body, buttons "Allow" / "Don't Allow". Android: "Allow Game to take pictures and record video?" and
 /// "While using the app" / "Don't allow"; the usage text is not shown by Android (the game shows its own rationale first).
 struct PermissionPrompt { std::string title, body, allow, deny; };
+/// The game's name for a system dialog: the build's product name when the person set one (not the default "MyGame"), else the
+/// project folder's name (trailing separators ignored), else "" (the dialog then says "the game").
+std::string GameDisplayName(const std::string& buildName, const std::string& projectDir);
 PermissionPrompt MakePermissionPrompt(Platform p, okay::mobile::Permission perm, const std::string& gameName, const std::string& usage);
 /// How far the frame is pushed sideways `now` seconds into a vibration that started at `start` and lasts `seconds` (strength 0..1):
 /// a 30 Hz wobble of up to 4 view units, fading out; 0 outside it.

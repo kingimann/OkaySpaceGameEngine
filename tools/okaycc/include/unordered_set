@@ -85,5 +85,6 @@ public:
         __t.eraseNode(it.it.n);
         return next;
     }
+    void swap(unordered_set<K, H, E> &o) { __t.swapWith(o.__t); }
 };
 }  // namespace std

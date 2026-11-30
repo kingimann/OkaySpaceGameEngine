@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 69 headers, 1000 names.
+Back to the [code index](../code_index.md). 70 headers, 1004 names.
 
 ## `shared/AppIcon.hpp`
 
@@ -1045,6 +1045,13 @@ Back to the [code index](../code_index.md). 69 headers, 1000 names.
 - `IsInstalled` function, line 551: True when that editor is there as a file.
 - `InstalledVersions` function, line 558: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
 - `KeepVersionArgs` function, line 574: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
+
+## `shared/SavedSecret.hpp`
+
+- `DropKeyLines` function, line 22: 'text' without its "key=..." lines (any value, either line ending). Every other line is kept as it was, each ending
+- `SaveSecret` function, line 37: Save 'value' to 'file', protected. An empty value removes the file (nothing to keep). False when it could not be saved.
+- `LoadSecret` function, line 44: The secret saved in 'file' ("" when there is none, or it cannot be opened: another Windows user's, a damaged one).
+- `TenorKeyFile` function, line 67: ---- the launcher's Tenor GIF key ----
 
 ## `shared/ScriptIdeApp.hpp`
 

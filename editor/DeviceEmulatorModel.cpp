@@ -1485,6 +1485,14 @@ void FillHardware(const DeviceSpec& d, okay::hw::Snapshot& s) {
     s.renderer = hw::RendererInfo{};   // a phone's GPU renderer, not the editor's
 }
 
+std::string GameDisplayName(const std::string& buildName, const std::string& projectDir) {
+    if (!buildName.empty() && buildName != "MyGame") return buildName;
+    std::string d = projectDir;
+    while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+    const std::size_t cut = d.find_last_of("/\\");
+    return cut == std::string::npos ? d : d.substr(cut + 1);
+}
+
 PermissionPrompt MakePermissionPrompt(Platform p, okay::mobile::Permission perm, const std::string& gameName, const std::string& usage) {
     using P = okay::mobile::Permission;
     const std::string game = gameName.empty() ? std::string("the game") : gameName;

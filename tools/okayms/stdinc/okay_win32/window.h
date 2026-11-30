@@ -569,6 +569,13 @@ OKAY_WIN32_IMPORT BOOL ReleaseCapture(void);
 OKAY_WIN32_IMPORT SHORT GetAsyncKeyState(int key);
 OKAY_WIN32_IMPORT SHORT GetKeyState(int key);
 OKAY_WIN32_IMPORT UINT MapVirtualKeyW(UINT code, UINT map_type);
+// Keyboard layouts (Round 44, engine/src/Platform/OwnWin32.cpp's key for a character), from Microsoft's documentation of
+// GetKeyboardLayout, VkKeyScanW, VkKeyScanExW and MapVirtualKeyExW: the virtual key in the low byte and the shift state
+// in the high byte, or -1 when no key types the character.
+OKAY_WIN32_IMPORT HKL GetKeyboardLayout(DWORD thread_id);
+OKAY_WIN32_IMPORT SHORT VkKeyScanW(WCHAR ch);
+OKAY_WIN32_IMPORT SHORT VkKeyScanExW(WCHAR ch, HKL layout);
+OKAY_WIN32_IMPORT UINT MapVirtualKeyExW(UINT code, UINT map_type, HKL layout);
 OKAY_WIN32_IMPORT UINT GetDoubleClickTime(void);
 OKAY_WIN32_IMPORT int GetSystemMetrics(int index);
 

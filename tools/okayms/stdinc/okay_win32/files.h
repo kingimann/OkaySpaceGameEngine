@@ -151,3 +151,21 @@ OKAY_WIN32_IMPORT BOOL ReadDirectoryChangesW(HANDLE directory, LPVOID buffer, DW
 #define STD_OUTPUT_HANDLE ((DWORD)-11)
 #define STD_ERROR_HANDLE ((DWORD)-12)
 OKAY_WIN32_IMPORT HANDLE GetStdHandle(DWORD which);
+
+// Volumes and devices (Round 44, engine/src/Platform/Hardware.cpp's drive kind), written from Microsoft's documentation
+// of GetVolumePathNameW, GetDriveTypeW (its DRIVE_ results), GetVolumeNameForVolumeMountPointW and DeviceIoControl.
+#define DRIVE_UNKNOWN 0
+#define DRIVE_NO_ROOT_DIR 1
+#define DRIVE_REMOVABLE 2
+#define DRIVE_FIXED 3
+#define DRIVE_REMOTE 4
+#define DRIVE_CDROM 5
+#define DRIVE_RAMDISK 6
+OKAY_WIN32_IMPORT BOOL GetVolumePathNameW(LPCWSTR file_name, LPWSTR volume_path, DWORD size);
+OKAY_WIN32_IMPORT UINT GetDriveTypeW(LPCWSTR root);
+OKAY_WIN32_IMPORT BOOL GetVolumeNameForVolumeMountPointW(LPCWSTR mount_point, LPWSTR volume_name, DWORD size);
+OKAY_WIN32_IMPORT BOOL DeviceIoControl(HANDLE device, DWORD code, LPVOID in, DWORD in_size, LPVOID out, DWORD out_size,
+                                       LPDWORD returned, LPOVERLAPPED overlapped);
+// The space on a disk (Round 44): free to the caller (quota applied), total and free in all, in bytes.
+OKAY_WIN32_IMPORT BOOL GetDiskFreeSpaceExW(LPCWSTR directory, ULARGE_INTEGER* free_to_caller, ULARGE_INTEGER* total,
+                                           ULARGE_INTEGER* free_total);

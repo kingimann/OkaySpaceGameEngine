@@ -618,13 +618,7 @@ bool Parser::free_call(const std::string& name, std::vector<Node> args, Node* ou
         call.text = picked;
         call.kids = std::move(args);
         if (!from_template && !pad_func_defaults(picked, &call.kids)) return false;
-        std::vector<Type> source = known.params;
-        for (size_t i = 0; i < source.size() && i < known.param_ref.size(); ++i)
-            if (known.param_ref[i]) {
-                source[i].pointers -= 1;
-                source[i].is_ref = true;
-            }
-        if (!adjust_args(source, &call.kids)) return false;
+        if (!adjust_args(declared_params(known), &call.kids)) return false;
         *out = known.ret_ref ? reference_result(std::move(call), true, known.ret.rref) : std::move(call);
         return true;
     }
@@ -875,9 +869,21 @@ bool Parser::operator_index(Node* object, Node index, bool* done) {
 // __vnew_C(n) and __vdel_C(p): new C[n] and delete[] p for a class with a constructor or
 // destructor. The block has an 8-byte header holding the count when the destructor must run per
 // element. Built as syntax trees, once per class.
-bool Parser::ensure_vector_helpers(int sid) {
+// Round 44: the names carry the class's index in the file and the functions are local to the object. Before, they were
+// "__vnew_" and the class's name only, and external: two classes of one name in two namespaces (a::Item, b::Item) shared
+// the first one's helper, so new b::Item[3] made a::Item objects in a block of a::Item's size (silent wrong code), and
+// two objects that both made arrays of a class defined the same external name.
+std::string Parser::vector_helper_name(const char* which, int sid) const {
+    return std::string(which) + structs[static_cast<size_t>(sid)].name + "#" + std::to_string(sid);
+}
+
+bool Parser::ensure_vector_helpers(int sid, bool nothrow) {
+    // new (std::nothrow) C[n] (Round 44, [expr.new] 20): its own helper __vnewnt_, which calls the non-throwing
+    // operator new[] and gives back null without constructing anything when it returns null. The class's own operator
+    // new[] and an element aligned to more than 16 bytes still use the throwing forms (own simplification).
+    if (nothrow && !ensure_vector_helpers(sid, false)) return false;
     const StructDef& def = structs[static_cast<size_t>(sid)];
-    const std::string new_name = "__vnew_" + def.name;
+    const std::string new_name = vector_helper_name(nothrow ? "__vnewnt_" : "__vnew_", sid);
     for (const FuncDecl& fn : funcs)
         if (fn.name == new_name) return true;
     const bool cookie = class_needs_dtor(def);
@@ -928,6 +934,7 @@ bool Parser::ensure_vector_helpers(int sid) {
         return b;
     };
     auto push_fn = [&](FuncDecl fn, Node body, std::vector<Local> locals) {
+        fn.is_static = true;
         finish_signature(&fn);
         fn.body = std::move(body);
         fn.locals = std::move(locals);
@@ -942,12 +949,19 @@ bool Parser::ensure_vector_helpers(int sid) {
         FuncDecl fn;
         fn.name = new_name;
         fn.ret = elem_ptr;
-        fn.params.push_back(int_t);
+        // The count is a size_t (Round 44: an int before, so n * sizeof(C) was worked out in 32 bits and a count of
+        // 2^31 / sizeof(C) or more allocated a block too small for its elements). The count kept in front of the
+        // elements for delete[] stays an int.
+        Type count_t;
+        count_t.base = 1;
+        count_t.wide = true;
+        count_t.is_unsigned = true;
+        fn.params.push_back(count_t);
         fn.param_names.push_back("n");
         std::vector<Local> locals;
         Local ln;
         ln.name = "n";
-        ln.type = int_t;
+        ln.type = count_t;
         place_local(&locals, ln);
         Local lr;
         lr.name = "raw";
@@ -965,7 +979,7 @@ bool Parser::ensure_vector_helpers(int sid) {
         // operator new[] (Round 42; its default is malloc), or its aligned form for an element aligned to more than 16
         // bytes ([expr.new] 19); then the count is kept in the 8 bytes just before the first element, in a header as big
         // as the alignment so that the elements stay aligned.
-        alloc.text = global_alloc(over_aligned ? 5 : 1);
+        alloc.text = global_alloc(over_aligned ? 5 : nothrow ? 9 : 1);
         Node bytes = bin(TStar, node_name("n"), lit(size_of(elem)));
         if (cookie) bytes = bin(TPlus, std::move(bytes), lit(cookie_size));
         bool own_new = false;
@@ -984,8 +998,23 @@ bool Parser::ensure_vector_helpers(int sid) {
         if (!own_new) {
             alloc.kids.push_back(std::move(bytes));
             if (over_aligned) alloc.kids.push_back(lit(elem_align));
+            else if (nothrow) alloc.kids.push_back(lit(0));  // the std::nothrow_t argument (not read)
         }
         body.kids.push_back(assign_stmt(node_name("raw"), cast_to(char_ptr, std::move(alloc))));
+        if (nothrow) {
+            Node is_null;
+            is_null.kind = Node::Unary;
+            is_null.op = TNot;
+            is_null.kids.push_back(node_name("raw"));
+            Node give_null;
+            give_null.kind = Node::Return;
+            give_null.kids.push_back(cast_to(elem_ptr, lit(0)));
+            Node test;
+            test.kind = Node::If;
+            test.kids.push_back(std::move(is_null));
+            test.kids.push_back(std::move(give_null));
+            body.kids.push_back(std::move(test));
+        }
         if (cookie) {
             Type int_ptr = int_t;
             int_ptr.pointers = 1;
@@ -993,7 +1022,7 @@ bool Parser::ensure_vector_helpers(int sid) {
             count_at.kind = Node::Unary;
             count_at.op = TStar;
             count_at.kids.push_back(cast_to(int_ptr, bin(TPlus, node_name("raw"), lit(cookie_size - 8))));
-            body.kids.push_back(assign_stmt(std::move(count_at), node_name("n")));
+            body.kids.push_back(assign_stmt(std::move(count_at), cast_to(int_t, node_name("n"))));
         }
         Node base = node_name("raw");
         if (cookie) base = bin(TPlus, std::move(base), lit(cookie_size));
@@ -1014,9 +1043,9 @@ bool Parser::ensure_vector_helpers(int sid) {
         body.kids.push_back(std::move(ret));
         push_fn(std::move(fn), std::move(body), std::move(locals));
     }
-    if (class_needs_dtor(def)) {
+    if (class_needs_dtor(def) && !nothrow) {
         FuncDecl fn;
-        fn.name = "__vdel_" + def.name;
+        fn.name = vector_helper_name("__vdel_", sid);
         fn.ret.base = 0;
         fn.params.push_back(elem_ptr);
         fn.param_names.push_back("p");

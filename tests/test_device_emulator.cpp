@@ -8,6 +8,7 @@
 // device status queue (okay/Core/DeviceStatus.hpp) that carries the events to scripts.
 #include "test_framework.hpp"
 #include "DeviceEmulatorModel.hpp"
+#include "EditorPanelModels.hpp"   // okaypanels::ComboFieldWidth, FitsOnLine (the layout rules the Simulator and Mobile pages use)
 #include "okay/Core/DeviceStatus.hpp"
 #include <cstdio>
 #include <fstream>
@@ -662,6 +663,8 @@ int main() {
         const PermissionPrompt ip = MakePermissionPrompt(Platform::Ios, mo::Permission::Camera, "Racer", "To scan cards");
         CHECK(ip.title == "\"Racer\" would like to access the camera" && ip.body == "To scan cards" && ip.allow == "Allow" && ip.deny == "Don't Allow");
         CHECK(MakePermissionPrompt(Platform::Ios, mo::Permission::Location, "Racer", "").body.find("no usage text") != std::string::npos);
+        CHECK(GameDisplayName("Racer", "/p/CardGame") == "Racer" && GameDisplayName("MyGame", "/p/CardGame/") == "CardGame");
+        CHECK(GameDisplayName("", "C:\\Games\\Kart") == "Kart" && GameDisplayName("MyGame", "").empty());
         const PermissionPrompt ap = MakePermissionPrompt(Platform::Android, mo::Permission::Microphone, "Racer", "ignored");
         CHECK(ap.title == "Allow Racer to record audio?" && ap.body.empty() && ap.allow == "While using the app" && ap.deny == "Don't allow");
         for (int i = 0; i < (int)mo::Permission::Count; ++i) CHECK(!MakePermissionPrompt(Platform::Android, (mo::Permission)i, "", "").title.empty());
@@ -706,6 +709,50 @@ int main() {
         CHECK(!pixels.empty());
         for (const DeviceSpec* d : pixels) CHECK(d->maker == "Google" && d->year == 2019);
         CHECK(PickerOrder("SAMSUNG fold").size() >= 5 && PickerOrder("no such phone at all").empty());
+    }
+
+    {   // Layout: nothing cut short or off the panel's edge at the default panel width (340) and at UI scale 1.5. Text widths use a
+        // simple model (0.56 of the font size a character; our UI font measures about 0.5 for these strings), so this checks the rules
+        // the panels use (okaypanels::ComboFieldWidth, FitsOnLine), not the real glyphs; the headless editor pictures show the real ones.
+        for (float scale : {1.0f, 1.5f}) {
+            const float font = 15.0f * scale, padX = 8.0f * scale, padY = 4.0f * scale, spacing = 8.0f * scale, inner = 6.0f * scale;
+            const float frameH = font + 2.0f * padY, panel = 340.0f * scale - 2.0f * 8.0f * scale;
+            auto width = [&](const std::string& t) { return 0.56f * font * (float)t.size(); };
+            struct ComboCase { std::string label; std::vector<std::string> items; };
+            const std::vector<ComboCase> combos = {
+                {"Safe area", {"Keep UI clear of notches and bars", "Ignore (the game handles its edges)"}},
+                {"On-screen controls", {"None", "Joystick", "Joystick and buttons", "D-pad"}},
+                {"Frame cap", {"30 fps", "60 fps", "Uncapped (the screen's rate)"}},
+                {"Heat", {"Nominal", "Fair", "Serious (hot)", "Critical"}},
+                {"Connection", {"Online (no change)", "Slow 3G", "Offline", "LTE", "WiFi"}},
+                {"Language", {"(the editor's)", "pt-BR"}},
+            };
+            for (const ComboCase& c : combos) {
+                float widest = 0.0f;
+                for (const std::string& it : c.items) widest = std::max(widest, width(it));
+                const float labelW = width(c.label);
+                // On the Mobile page (a wide window, 760) every choice fits whole; in the side panel the field is capped to the room left.
+                const float wide = okaypanels::ComboFieldWidth(widest, padX, frameH, 760.0f * scale, labelW, inner);
+                CHECK(wide >= widest + 2.0f * padX + frameH - 0.01f);
+                const float narrow = okaypanels::ComboFieldWidth(widest, padX, frameH, panel, labelW, inner);
+                CHECK(narrow + labelW + inner <= panel + 0.01f && narrow >= 0.0f);
+            }
+            // The tilt presets wrap onto rows that all stay inside the panel.
+            float x = 0.0f, right = 0.0f;
+            int rows = 1;
+            for (int i = 0; i < kTiltPresetCount; ++i) {
+                const float w = width(TiltPresetName((TiltPreset)i)) + 2.0f * padX;
+                if (i == 0 || !okaypanels::FitsOnLine(x, spacing, w, panel)) { if (i) ++rows; x = w; }
+                else x += spacing + w;
+                right = std::max(right, x);
+            }
+            CHECK(right <= panel + 0.5f && rows >= 2);
+        }
+        CHECK(okaypanels::ComboFieldWidth(100.0f, 8.0f, 20.0f, 1000.0f, 50.0f, 6.0f) == 136.0f);    // longest choice, padding, arrow
+        CHECK(okaypanels::ComboFieldWidth(100.0f, 8.0f, 20.0f, 150.0f, 50.0f, 6.0f) == 94.0f);      // the room left of the label
+        CHECK(okaypanels::ComboFieldWidth(100.0f, 8.0f, 20.0f, 40.0f, 50.0f, 6.0f) == 0.0f);        // never negative
+        CHECK(okaypanels::ImportComboWidth(20.0f, 12.0f, 34.0f, 900.0f, 40.0f, 8.0f) == 160.0f);   // the import panel keeps its 160 floor
+        CHECK(okaypanels::FitsOnLine(100.0f, 8.0f, 50.0f, 158.0f) && !okaypanels::FitsOnLine(100.0f, 8.0f, 51.0f, 158.0f));
     }
 
     TEST_MAIN_RESULT();

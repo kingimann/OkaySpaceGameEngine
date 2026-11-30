@@ -370,6 +370,13 @@ public:
         // has none of GCC's extensions.
         for (const char* name : {"__x86_64__", "__x86_64", "__linux__", "__linux", "__LP64__", "__ELF__"})
             define(name, 1);
+        // The byte order, in the common spelling code tests with #if __BYTE_ORDER__ ==
+        // __ORDER_LITTLE_ENDIAN__ (x86-64 is little-endian; the three orders are told apart by the
+        // digits of 1234 as they lie in memory).
+        define("__ORDER_LITTLE_ENDIAN__", 1234);
+        define("__ORDER_BIG_ENDIAN__", 4321);
+        define("__ORDER_PDP_ENDIAN__", 3412);
+        define("__BYTE_ORDER__", 1234);
     }
     void define(const char* name, unsigned long value) {
         Macro m;
@@ -381,6 +388,21 @@ public:
         m.body.push_back(t);
         macros_[name] = std::move(m);
     }
+
+    // -D name=value: the value's tokens, read as a #define's replacement list (C 6.10.3).
+    void defineText(const std::string& name, const std::string& value) {
+        Macro m;
+        m.name = name;
+        m.file = "<command line>";
+        Lexer lx("<command line>", value, diags_);
+        for (;;) {
+            Token t = lx.next();
+            if (t.kind == Tok::End || t.kind == Tok::Newline) break;
+            m.body.push_back(std::move(t));
+        }
+        macros_[name] = std::move(m);
+    }
+    void undefine(const std::string& name) { macros_.erase(name); }
 
     std::vector<Token> run(const std::string& path) {
         auto ends = [&](const char* sfx) {
@@ -1302,9 +1324,28 @@ private:
 
 }  // namespace
 
+namespace {
+std::vector<std::pair<std::string, std::string>>& cmdDefines() {
+    static std::vector<std::pair<std::string, std::string>> d;
+    return d;
+}
+std::vector<std::string>& cmdUndefines() {
+    static std::vector<std::string> u;
+    return u;
+}
+}  // namespace
+
+void setCommandLineMacros(const std::vector<std::pair<std::string, std::string>>& defines,
+                          const std::vector<std::string>& undefines) {
+    cmdDefines() = defines;
+    cmdUndefines() = undefines;
+}
+
 std::vector<Token> preprocessTokens(FileStore& files, const std::string& path,
                                     const std::vector<std::string>& includePaths, Diagnostics& diags) {
     Preprocessor pp(files, diags, includePaths);
+    for (const auto& d : cmdDefines()) pp.defineText(d.first, d.second);
+    for (const auto& u : cmdUndefines()) pp.undefine(u);
     return pp.run(path);
 }
 

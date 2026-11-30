@@ -15,6 +15,7 @@ std::vector<std::string> Checker::VisibleNames() {
     for (auto& s : scopes_) for (auto& v : s) n.push_back(v.name);
     for (auto& f : cls_->fields) n.push_back(f.name);
     for (auto& m : cls_->methods) n.push_back(m.name);
+    for (auto& p : cls_->props) n.push_back(p.name);
     for (auto& t : api_.types) n.push_back(t.name);
     n.push_back("gameObject"); n.push_back("transform"); n.push_back("enabled");
     return n;
@@ -268,6 +269,12 @@ bool Checker::BindOwnMember(Expr& e) {
         e.bind = f.isStatic ? Bind::StaticField : Bind::Field; e.slot = fi; e.type = f.resolved;
         return true;
     }
+    if (cs_)
+        for (const PropertyDecl& p : cls_->props)
+            if (p.name == e.name) {
+                if (inFieldInit_) { Error(e.loc, "A field's starting value can't use the property '" + e.name + "': set it up in Start()"); return true; }
+                return BindProperty(e, *cls_, false);
+            }
     if (!IsSelfMemberName(e.name)) return false;
     if (RejectOutsideComponent(e.name, e.loc)) return true;
     if (inFieldInit_) { Error(e.loc, "A field's starting value can't use '" + e.name + "' (the object isn't ready yet): set it in Start()"); return true; }
@@ -325,6 +332,7 @@ int Checker::Receiver(Expr& obj, int& typeId) {
 }
 
 void Checker::CheckMember(Expr& e) {
+    if (cs_ && CheckKeyCode(e)) return;
     int typeId = -1;
     int r = Receiver(*e.object, typeId);
     if (r < 0 || BadNullCond(e, r)) return;
@@ -378,6 +386,12 @@ void Checker::CheckMember(Expr& e) {
             e.bind = Bind::ObjField; e.slot = (int)i; e.type = f.resolved;
             return;
         }
+        for (const PropertyDecl& p : k.props)
+            if (p.name == e.name) {
+                if (!p.isPublic && &k != cls_) { Error(e.loc, "'" + e.name + "' is private to " + k.name + ": make it public to use it here"); return; }
+                BindProperty(e, k, true);
+                return;
+            }
         std::vector<std::string> opts = Names(k.fields);
         for (auto& m : k.methods) if (!m.isCtor) opts.push_back(m.name);
         for (auto& m : k.methods)

@@ -245,6 +245,23 @@ public:
         data_[at] = std::move(keep);
         return data_ + at;
     }
+    // insert(pos, std::move(v)) ([vector.modifiers]): v is moved in, not copied (a class holding a
+    // std::unique_ptr has no copy; it went through insert(pos, const T &), whose copy left the
+    // pointer behind: BrowserTab's style sheets were all empty). An rvalue argument is not an
+    // element of this vector ([res.on.arguments] p1.3), so it is moved to the end and turned into place.
+    T *insert(T *pos, T &&v) {
+        unsigned long at = (unsigned long)(pos - data_);
+        push_back(std::move(v));
+        turnEnd(at, 1);
+        return data_ + at;
+    }
+    template <class... A>
+    T *emplace(T *pos, A &&...a) {
+        unsigned long at = (unsigned long)(pos - data_);
+        emplace_back(std::forward<A>(a)...);
+        turnEnd(at, 1);
+        return data_ + at;
+    }
     // insert(pos, n, v) and insert(pos, first, last) ([vector.modifiers]): the new elements go at
     // the end, then turn into place. Two integers are a count and a value ([sequence.reqmts] p14).
     T *insert(T *pos, unsigned long n, const T &v) {

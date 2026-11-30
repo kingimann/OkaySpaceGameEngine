@@ -1,6 +1,7 @@
 #include "okay/Scripting/ScriptVM.hpp"
 #include "okay/Scripting/OkayScriptVM.hpp"
 #include "okay/Scripting/NextScriptVM.hpp"
+#include "okay/Scripting/CSharpScriptVM.hpp"
 #include "okay/Lua/LuaScriptVM.hpp"
 #include "okay/JavaScript/JavaScriptVM.hpp"
 #include <cctype>
@@ -12,6 +13,7 @@ std::vector<std::string> AvailableScriptLanguages() {
         "okayscript",
         "lua",          // our own Lua 5.4 interpreter (okay::lua), not the removed third-party one
         "javascript",   // our own JavaScript engine (okay::js, ECMA-262)
+        "csharp",       // our own C# interpreter (the typed pipeline reading ECMA-334 C#), not .NET or Mono
     };
 }
 
@@ -21,13 +23,12 @@ std::unique_ptr<IScriptVM> CreateScriptVM(const std::string& language) {
     if (language == NextScriptVM::kLanguage) return std::make_unique<NextScriptVM>();
     if (language == LuaScriptVM::kLanguage) return std::make_unique<LuaScriptVM>();
     if (language == JavaScriptVM::kLanguage || language == "js") return std::make_unique<JavaScriptVM>();
+    if (language == CSharpScriptVM::kLanguage || language == "cs") return std::make_unique<CSharpScriptVM>();
     return nullptr;
 }
 
-std::string RemovedScriptLanguageMessage(const std::string& language) {
-    if (language == "csharp" || language == "cs")
-        return "script language '" + language + "' is no longer supported (the Mono C# backend was removed); "
-               "rewrite the script in OkayScript, which has C#-style syntax";
+std::string RemovedScriptLanguageMessage(const std::string& /*language*/) {
+    // "csharp" / "cs" named the removed Mono backend; since 2026-11-30 they run on our own C# interpreter.
     return {};
 }
 
@@ -37,7 +38,7 @@ const char* ScriptLanguageForExtension(const std::string& ext) {
     if (!e.empty() && e[0] != '.') e = "." + e;
     if (e == ".lua") return LuaScriptVM::kLanguage;
     if (e == ".js" || e == ".mjs") return JavaScriptVM::kLanguage;
-    if (e == ".cs") return "cs";
+    if (e == ".cs") return CSharpScriptVM::kLanguage;
     return "okayscript";
 }
 

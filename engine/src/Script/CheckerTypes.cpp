@@ -99,6 +99,7 @@ Type Checker::ResolveType(const TypeRef& t, bool allowVar) {
     }
     if (!t.args.empty() || t.name == "List" || t.name == "Dictionary" || t.name == "KeyValuePair" || t.name == "Func" || t.name == "Action")
         return ResolveGeneric(t);
+    if (cs_) { Type cs; if (CSharpType(t, cs)) return cs; }
     if (t.name == "int") return Type::Of(TK::Int);
     if (t.name == "float") return Type::Of(TK::Float);
     if (t.name == "bool") return Type::Of(TK::Bool);
@@ -174,7 +175,8 @@ void Checker::CheckLifecycleSignature(MethodDecl& m, int) {
         if (m.name != lc[i].name) continue;
         m.lifecycle = (int)i;
         if (m.isStatic) Error(m.loc, m.name + "() can't be static: the engine calls it on each object");
-        if (m.retType.kind != TK::Void) Error(m.loc, m.name + "() must be void: the engine ignores anything it returns");
+        if (m.retType.kind != TK::Void && !(cs_ && m.isCoroutine && m.name == "Start"))   // C#: IEnumerator Start() is a coroutine
+            Error(m.loc, m.name + "() must be void" + std::string(cs_ && m.name != "Start" ? "" : cs_ ? " or IEnumerator" : "") + ": the engine ignores anything it returns");
         if (!m.params.empty()) Error(m.loc, m.name + "() takes no parameters (the engine calls it " + lc[i].when + ")");
     }
 }

@@ -144,8 +144,14 @@ private:
         return m ? off + (al - m) : off;
     }
 
+    // A type's alignment; alignas(N) written on a declaration (Type::alignAs, [dcl.align] p5) makes
+    // it stricter, never weaker.
     static int alignOf(const Type* t) {
         if (!t) return 1;
+        const int a = alignOfType(t);
+        return t->alignAs > a ? t->alignAs : a;
+    }
+    static int alignOfType(const Type* t) {
         switch (t->kind) {
         case Type::Kind::Char: return 1;
         case Type::Kind::Short: return 2;
@@ -1294,7 +1300,23 @@ private:
         if (sz >= 2) return 2;
         return 1;
     }
+    // A width of 3, 5, 6 or 7 bytes (a small class of that size: std::array<std::uint16_t, 3>) is
+    // read and written as pieces of 4, 2 and 1 bytes, the higher bytes in the higher bits (System V
+    // AMD64 ABI 3.2.3: a class of up to 8 bytes travels in one register, little-endian). It was
+    // read and written as its first 4 bytes, so a[2] = .. of a 6-byte array copied as 0.
+    static bool oddWidth(int sz) { return sz == 3 || sz == 5 || sz == 6 || sz == 7; }
+    static int lowPiece(int sz) { return sz >= 4 ? 4 : 2; }
     Operand loadBits(Operand addr, int sz) {
+        if (oddWidth(sz)) {
+            const int lo = lowPiece(sz);
+            Operand a = loadBits(addr, lo);
+            Operand b = loadBits(addAddr(addr, lo), sz - lo);
+            int sh = fresh();
+            emitBin(Inst::Op::Shl, sh, b, Operand::number(8 * lo));
+            int both = fresh();
+            emitBin(Inst::Op::Or, both, a, Operand::vreg(sh));
+            return Operand::vreg(both);
+        }
         int dst = fresh();
         Inst ld;
         ld.op = Inst::Op::Load;
@@ -1306,6 +1328,14 @@ private:
         return Operand::vreg(dst);
     }
     void storeBits(Operand addr, Operand bits, int sz) {
+        if (oddWidth(sz)) {
+            const int lo = lowPiece(sz);
+            storeBits(addr, bits, lo);
+            int hi = fresh();
+            emitBin(Inst::Op::Shr, hi, bits, Operand::number(8 * lo), true);
+            storeBits(addAddr(addr, lo), Operand::vreg(hi), sz - lo);
+            return;
+        }
         Inst st;
         st.op = Inst::Op::Store;
         st.a = addr;
@@ -2707,7 +2737,7 @@ private:
                     if (sy->agg) {
                         Val addr = readName(s.expr->text, s.line, s.col);
                         in.a = loadBits(addr.op, retWidth_);
-                        in.extra = bitWidth(retWidth_);
+                        in.extra = oddWidth(retWidth_) ? 8 : bitWidth(retWidth_);  // (all of a 6-byte class: rax whole)
                         in.uns = true;
                         emit(in);
                         break;
@@ -2718,7 +2748,7 @@ private:
                 // Any other object expression (a temporary, *p, a[i], s.f): its address is lowered.
                 Val v = lowerExpr(*s.expr);
                 in.a = loadBits(v.op, retWidth_);
-                in.extra = bitWidth(retWidth_);
+                in.extra = oddWidth(retWidth_) ? 8 : bitWidth(retWidth_);  // (all of a 6-byte class: rax whole)
                 in.uns = true;
                 emit(in);
                 break;

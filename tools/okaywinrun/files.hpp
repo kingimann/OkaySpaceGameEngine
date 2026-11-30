@@ -16,6 +16,7 @@ struct FileObject : KernelObject {
     bool owns = true;           // closes fd when the last handle goes (false for msvcrt's _get_osfhandle view)
     bool deleteOnClose = false;  // FILE_FLAG_DELETE_ON_CLOSE: the file is removed when the handle closes
     std::string path;            // the Linux path it was opened with (for delete-on-close and information calls)
+    uint64_t shareToken = 0;     // its entry in the sharing table (share.hpp), removed when it closes
     bool Signalled() const override { return true; }  // a file handle is always signalled, as on Windows
     ~FileObject() override;
 };

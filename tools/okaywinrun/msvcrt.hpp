@@ -38,8 +38,10 @@ const char* ErrorText(int msErrno);
 // msvcrt's open flags (_O_* in Microsoft's documentation of _open).
 constexpr int kORdOnly = 0x0000, kOWrOnly = 0x0001, kORdWr = 0x0002, kOAppend = 0x0008, kOCreat = 0x0100,
               kOTrunc = 0x0200, kOExcl = 0x0400, kOText = 0x4000, kOBinary = 0x8000;
-// Opens a Linux path with msvcrt flags; the descriptor, or -1 with Errno() set.
-int OpenFd(const std::string& linuxPath, int msFlags, int permission);
+// Opens a Linux path with msvcrt flags; the descriptor, or -1 with Errno() set. `shflag` is _sopen's share flag
+// (_SH_DENYNO 0x40 for _open and fopen): an open that does not fit the file's other opens fails with EACCES, as
+// Microsoft's _sopen documents (share.hpp).
+int OpenFd(const std::string& linuxPath, int msFlags, int permission, int shflag = 0x40);
 // The Linux descriptor behind a C runtime descriptor (they are the same numbers), or -1 when it is not open.
 bool FdOpen(int fd);
 // Whether a descriptor is in text mode (LF <-> CR LF on write and read, Ctrl+Z ends a read).

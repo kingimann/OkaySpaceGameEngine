@@ -371,7 +371,11 @@ DWORD WINAPI SuspendThread(HANDLE h) {
 
 DWORD WINAPI ResumeThread(HANDLE h) {
     auto t = ThreadOf(h);
-    if (!t) { SetLastErrorValue(kErrorInvalidHandle); return 0xFFFFFFFF; }
+    if (!t) {
+        if (auto r = HandleAs<ResumableObject>(h)) return r->ResumeOnce();  // another process's first thread
+        SetLastErrorValue(kErrorInvalidHandle);
+        return 0xFFFFFFFF;
+    }
     uint32_t before = t->suspendCount.load();
     while (before > 0 && !t->suspendCount.compare_exchange_weak(before, before - 1)) {}
     if (before == 1) FutexWake(&t->suspendCount, INT_MAX);

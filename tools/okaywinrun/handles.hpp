@@ -33,6 +33,11 @@ struct ProcessObject : KernelObject {
     bool Signalled() const override;
     bool NeedsPolling() const override { return true; }
 };
+// The main thread of a process started with CREATE_SUSPENDED (kernel32_process.cpp): ResumeThread on its handle lets
+// the program start. Returns the suspend count before the call.
+struct ResumableObject : KernelObject {
+    virtual uint32_t ResumeOnce() = 0;
+};
 // The pseudo handles of GetCurrentProcess() and GetCurrentThread(): (HANDLE)-1 and (HANDLE)-2, as documented.
 inline void* CurrentProcessPseudoHandle() { return reinterpret_cast<void*>(static_cast<intptr_t>(-1)); }
 inline void* CurrentThreadPseudoHandle() { return reinterpret_cast<void*>(static_cast<intptr_t>(-2)); }

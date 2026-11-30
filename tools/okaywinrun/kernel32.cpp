@@ -3,6 +3,8 @@
 // here); the code is our own. Every function uses the Microsoft x64 calling convention (`ms_abi`), so the program calls
 // it exactly as it would call kernel32.dll on Windows.
 #include "files.hpp"
+#include "handles.hpp"
+#include "share.hpp"
 #include "winrun.hpp"
 
 #include <cerrno>
@@ -38,20 +40,36 @@ HANDLE WINAPI GetStdHandle(DWORD which) {
     return reinterpret_cast<HANDLE>(kConsoleBase + (kStdInput - which));
 }
 
-BOOL WINAPI WriteFile(HANDLE h, const void* data, DWORD count, DWORD* written, void* /*overlapped*/) {
+// WriteFile: at the file pointer, or (an OVERLAPPED on a file) at its offset (share.hpp's OverlappedPosition). A range
+// another handle has locked, or this handle holds a shared lock on, gives ERROR_LOCK_VIOLATION (LockFileEx's rules). A
+// bad handle is ERROR_INVALID_HANDLE; a full disk ERROR_DISK_FULL.
+BOOL WINAPI WriteFile(HANDLE h, const void* data, DWORD count, DWORD* written, void* overlapped) {
     if (written) *written = 0;
     const int fd = FdOfHandle(h);
-    if (fd < 0) return 0;
+    if (fd < 0) { SetLastErrorValue(kErrorInvalidHandle); return 0; }
+    const int64_t at = OverlappedPosition(overlapped, fd);
+    const int64_t pos = at >= 0 ? at : lseek(fd, 0, SEEK_CUR);
+    if (pos >= 0 && RangeLockedAgainst(fd, static_cast<uint64_t>(pos), count, true)) {
+        SetLastErrorValue(33);  // ERROR_LOCK_VIOLATION
+        return 0;
+    }
     const char* p = static_cast<const char*>(data);
     DWORD done = 0;
+    int error = 0;
     while (done < count) {
-        const ssize_t n = write(fd, p + done, count - done);
+        const ssize_t n = at >= 0 ? pwrite(fd, p + done, count - done, at + done) : write(fd, p + done, count - done);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
+        if (n <= 0) { error = n < 0 ? errno : ENOSPC; break; }
         done += static_cast<DWORD>(n);
     }
+    if (at >= 0) lseek(fd, at + done, SEEK_SET);
     if (written) *written = done;
-    return done == count ? 1 : 0;
+    if (done == count) {
+        OverlappedDone(overlapped, 0, done);
+        return 1;
+    }
+    SetLastErrorValue(error == ENOSPC ? 112 : error == EPIPE ? 232 : error == EBADF ? kErrorInvalidHandle : 29);  // DISK_FULL, NO_DATA, WRITE_FAULT
+    return 0;
 }
 
 HANDLE WINAPI GetProcessHeap() { return &gHeapTag; }

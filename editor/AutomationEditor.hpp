@@ -8,8 +8,11 @@
 // the person sees and every edit lands in the editor's own Undo history. ImGui-free, so it is tested headless
 // (tests/test_automation.cpp). Our own code.
 #include "EditorState.hpp"
+#include "okay/Automation/Agent.hpp"
 #include "okay/Automation/Automation.hpp"
 
+#include <functional>
+#include <memory>
 #include <string>
 
 namespace oked::automation {
@@ -33,6 +36,10 @@ public:
     bool ScriptsAllowed() const override;
     /// A notice line in the Console (the editor's log): "Automation ran a script (N lines, lua)".
     void NoteScriptRun(const std::string& language, int lines) override;
+    /// Steps in the editor's undo history (the AI agent's "Undo this run" counts with it).
+    int UndoCount() const override;
+    /// An asset file a command wrote rides on the command's undo step (EditorState::AttachUndoFiles).
+    void RecordFileEdit(const std::string& path, bool hadBefore, const std::string& before, const std::string& after) override;
 
 private:
     okay::editor::EditorState& m_ed;
@@ -88,5 +95,25 @@ bool& PanelFlag();
 void DrawConnectPanel(okay::editor::EditorState& ed, const std::string& exeDir);
 /// Stop the link now (the editor is closing).
 void LinkShutdown();
+/// Every command the editor offers is in the table (the editor's own, and the okay command line's where this program has
+/// it). The link and the AI agent call it before they first use okay::automation::Commands().
+void EnsureEditorCommands();
+/// The editor's AI agent (the AI Agent tab of the Connect to Claude window, AutomationPanel.cpp, draws it): one run at a
+/// time on the editor's own state, so its steps land in the editor's Undo history. ImGui-free.
+struct EditorAgent {
+    std::unique_ptr<EditorHost> host;
+    std::unique_ptr<okay::automation::Agent> agent;
+    okay::automation::AgentSettings settings;   ///< what the panel's controls set (model, limits, ask first, scripts)
+    okay::editor::EditorState* ed = nullptr;
+    /// How the agent reaches the API and finds the key (tests replace them).
+    std::function<std::unique_ptr<okay::automation::AgentTransport>()> makeTransport = &okay::automation::MakeHttpAgentTransport;
+    std::function<std::string(std::string*)> findKey = [](std::string* src) { return okay::automation::AgentApiKey(src); };
+    /// Begin a run of `task` on `ed`. False with `error` (no key, a run going on, an empty task).
+    bool Start(okay::editor::EditorState& ed, const std::string& task, std::string& error);
+    bool Running() const { return agent && agent->Running(); }
+};
+EditorAgent& TheEditorAgent();
+/// Advance the editor's agent (once a frame; LinkFrame calls it), so a run goes on while the window is closed. Never waits.
+void AgentFrame(okay::editor::EditorState& ed);
 
 } // namespace oked::automation

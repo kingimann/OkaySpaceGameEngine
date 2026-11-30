@@ -103,6 +103,22 @@ DWORD WINAPI GetWindowsDirectoryW(char16_t* buffer, DWORD size) { return CopyOut
 DWORD WINAPI GetSystemWindowsDirectoryW(char16_t* buffer, DWORD size) { return CopyOut(u"C:\\windows", buffer, size); }
 DWORD WINAPI GetSystemDirectoryW(char16_t* buffer, DWORD size) { return CopyOut(u"C:\\windows\\system32", buffer, size); }
 
+// ---- the Windows version (round 6): RtlGetVersion fills RTL_OSVERSIONINFOW (or the EX form, by its size field: 276 or
+// 284 bytes) with Windows 10 22H2, 10.0.19045, platform VER_PLATFORM_WIN32_NT (2), no service pack, a workstation
+// (VER_NT_WORKSTATION 1). The same version as the frame sizes okay-winrun gives windows. Microsoft's RtlGetVersion
+// page: it returns STATUS_SUCCESS and always tells the true version (no compatibility shim). ----
+int32_t WINAPI RtlGetVersion(uint8_t* info) {
+    if (!info) return static_cast<int32_t>(0xC000000D);  // STATUS_INVALID_PARAMETER
+    uint32_t size;
+    std::memcpy(&size, info, 4);
+    if (size != 276 && size != 284) return static_cast<int32_t>(0xC000000D);
+    std::memset(info + 4, 0, size - 4);
+    const uint32_t fields[4] = {10, 0, 19045, 2};  // major, minor, build, platform
+    std::memcpy(info + 4, fields, sizeof fields);
+    if (size == 284) info[282] = 1;  // wProductType (after csd[128], two WORD service-pack numbers and wSuiteMask)
+    return 0;
+}
+
 // ---- the user's locale name: from LANG / LC_ALL ("de_DE.UTF-8" -> "de-DE"), en-US for the C locale ----
 std::string LocaleName() {
     const char* v = std::getenv("LC_ALL");
@@ -221,6 +237,7 @@ BOOL WINAPI ReadDirectoryChangesW(HANDLE dir, void*, DWORD, BOOL, DWORD, DWORD*,
 const Export kSystemExports[] = {
     X(IsDebuggerPresent), X(CheckRemoteDebuggerPresent), X(OutputDebugStringA), X(OutputDebugStringW),
     X(GetConsoleMode), X(SetConsoleMode), X(GetWindowsDirectoryW), X(GetSystemWindowsDirectoryW), X(GetSystemDirectoryW),
+    {"ntdll.dll", "RtlGetVersion", reinterpret_cast<void*>(&RtlGetVersion)},
     X(GetUserDefaultLocaleName), X(OpenProcess), X(GetProcessAffinityMask), X(SetProcessAffinityMask),
     X(GetSystemTimeAdjustment), X(SetSystemTime), X(VirtualLock), X(VirtualUnlock), X(GetOverlappedResult),
     X(CancelIoEx), X(ReadDirectoryChangesW),

@@ -46,6 +46,10 @@ int main(void) {
   SetLastError(0); n = GetLongPathNameW(L"no-such-okwr", buf, MAX_PATH); printf("long missing=%lu err=%lu\n", n, GetLastError());
   HANDLE me = OpenThread(THREAD_QUERY_INFORMATION, FALSE, GetCurrentThreadId()); printf("open thread=%d id=%d\n", me != NULL, me && GetThreadId(me) == GetCurrentThreadId()); if (me) CloseHandle(me);
   SetLastError(0); me = OpenThread(THREAD_QUERY_INFORMATION, FALSE, 0x7FFFFFF0); printf("open bad=%d err=%lu\n", me != NULL, GetLastError());
+  typedef LONG (WINAPI *RtlGetVersionFn)(OSVERSIONINFOEXW*);
+  RtlGetVersionFn rgv = (RtlGetVersionFn)(void*)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+  OSVERSIONINFOEXW ov; memset(&ov, 0, sizeof ov); ov.dwOSVersionInfoSize = sizeof ov;
+  LONG st = rgv ? rgv(&ov) : -1; printf("version st=%ld %lu.%lu build>=19041=%d platform=%lu type=%d\n", st, ov.dwMajorVersion, ov.dwMinorVersion, ov.dwBuildNumber >= 19041, ov.dwPlatformId, ov.wProductType);  // the build: 19045 here, 19043 under Wine
   HKL k = GetKeyboardLayout(0); printf("layout=%08llx\n", (unsigned long long)(uintptr_t)k);
   const wchar_t* chars = L"aZ5 ;?[~";
   for (const wchar_t* c = chars; *c; ++c) printf("scan '%lc'=%04x ", *c, (unsigned)(unsigned short)VkKeyScanExW(*c, k));

@@ -168,6 +168,7 @@ import points at a small trap, and if the program calls it, okay-winrun prints
   writes `name:line:col: E5000: ...`.
 - `mktime` normalises the fields it is given, as Microsoft documents (Wine left them as given).
 - `CancelIoEx` with nothing pending fails with `ERROR_NOT_FOUND`, as Microsoft documents (Wine returns TRUE).
+- `RtlGetVersion` says Windows 10.0.19045 (Windows 10 22H2; Wine 9.0 says 10.0.19043).
 - `GetTempFileNameW` ends names in ".TMP", as Microsoft documents (Wine writes ".tmp").
 - `MapVirtualKeyExW(VK_UP, MAPVK_VK_TO_VSC_EX)` gives 0xE048: the arrow keys are extended keys, and Microsoft documents
   the 0xE0 prefix for them (Wine gives 0x48).

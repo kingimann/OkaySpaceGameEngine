@@ -60,20 +60,27 @@ enum class TK : std::uint8_t {
     Lambda,   ///< a lambda whose Func / Action type comes from where it's used (checker only)
     Enumerator, ///< C#: IEnumerator (a coroutine not started yet) and Coroutine (a started one)
     Wait,     ///< C#: new WaitForSeconds(...) and the other wait objects: id = WaitKind
+    // ---- C# only (CheckerCSharpClasses.cpp, CheckerCSharpValues.cpp) ----
+    TypeParam,///< a generic class's or method's type parameter T: id = Program::typeParams index
+    Char,     ///< C#: char (a UTF-32 code at runtime, an int32)
+    TypeInfo, ///< C#: typeof(T) / x.GetType() (the type's name at runtime, a string)
+    MethodGroup, ///< a method's name used as a value (checker only, like Lambda): becomes a delegate where one is expected
 };
 /// What a C# coroutine waits for after `yield return` (TK::Wait's id).
 enum class WaitKind : int { Seconds = 0, Realtime = 1, Until = 2, While = 3, EndOfFrame = 4, FixedUpdate = 5 };
 struct Type {
     TK  kind = TK::Error;
     int id = -1;
-    bool operator==(const Type& o) const { return kind == o.kind && id == o.id; }
+    /// C# generic classes: Program::typeArgLists index of the type arguments (Box<int>), -1 for none.
+    int args = -1;
+    bool operator==(const Type& o) const { return kind == o.kind && id == o.id && args == o.args; }
     bool operator!=(const Type& o) const { return !(*this == o); }
     bool IsNumeric() const { return kind == TK::Int || kind == TK::Float; }
-    static Type Of(TK k) { return Type{k, -1}; }
-    static Type Obj(int apiType) { return Type{TK::Object, apiType}; }
+    static Type Of(TK k) { return Type{k, -1, -1}; }
+    static Type Obj(int apiType) { return Type{TK::Object, apiType, -1}; }
     /// string[] as an engine binding's type (Localization.Languages): the checker
     /// turns it into the program's own array type.
-    static Type ApiStrings() { return Type{TK::Array, -2}; }
+    static Type ApiStrings() { return Type{TK::Array, -2, -1}; }
 };
 
 // ---- Runtime values -------------------------------------------------------
@@ -124,6 +131,8 @@ struct ScriptObj {
     /// C#'s built-in objects (a coroutine, a WaitForSeconds): cls is kNativeCls and this holds the state.
     std::shared_ptr<void> native;
     static constexpr int kNativeCls = -100;
+    /// C# generic classes: the Program::typeArgLists index this object was made with (new Box<int>()), or -1.
+    int targs = -1;
     ~ScriptObj();                ///< frees long chains (linked lists) without deep recursion
 };
 
@@ -143,6 +152,10 @@ struct FuncObj {
     ObjPtr self;                           ///< made inside a plain class's method: that object
     int cls = -1;
     std::string typeName;
+    /// C#: a method used as a delegate (Action a = Jump;): the method index in class `cls` (decl is null).
+    int method = -1;
+    /// C#: a delegate made with += of several: each one in order (decl null, method -1). The last one's result counts.
+    std::vector<std::shared_ptr<FuncObj>> multi;
 };
 
 std::string ValueToString(const Value& v);
@@ -152,6 +165,15 @@ std::string ValueToString(const Value& v);
 struct RuntimeError : std::runtime_error {
     SrcLoc loc;
     RuntimeError(const std::string& m, SrcLoc l) : std::runtime_error(m), loc(l) {}
+    RuntimeError(const std::string& m, SrcLoc l, const char* exceptionType) : std::runtime_error(m), loc(l), exType(exceptionType) {}
+    /// C#: the exception class a catch sees for this error (NullReferenceException...), "" for Exception.
+    std::string exType;
+    /// C#: the exception object the script threw (throw new X("...")), else null.
+    Value thrown;
+    /// Stops the script whatever catches it (an endless loop, endless recursion): catch can't hold it.
+    bool fatal = false;
+    /// The script calls it went through, innermost first ("Enemy.Hit() line 12").
+    std::vector<std::string> stack;
 };
 
 // ---- Engine bindings -------------------------------------------------------
@@ -226,6 +248,7 @@ enum class T : std::uint8_t {
     KwNew, KwThis, KwConst,
     // $"..." (see Lex): InterpBegin, then StringLit parts and InterpHole <tokens> [InterpFormat] InterpHoleEnd, then InterpEnd
     InterpBegin, InterpHole, InterpFormat, InterpHoleEnd, InterpEnd,
+    CharLit,   ///< C#: 'a' (text = the character's UTF-8 bytes)
 };
 struct Token {
     T type = T::End;
@@ -259,6 +282,9 @@ enum class EK : std::uint8_t {
     NullCond,      ///< a chain with ?. in it: lhs = the chain, null if a ?. found null; name = what was null
     ArrayLit,      ///< { a, b } after `T[] x =`: the type comes from the declaration
     Lambda,        ///< x => ..., (a, b) => { ... }: `lambda` holds the parameters and body
+    // C#
+    TypeTest,      ///< x is T [name] / x is null / x is not ... / x as T: sval = "is" or "as", lhs = x, typeArg = T, name = the new variable
+    CharLit,       ///< 'a': ival = the character's code
 };
 
 struct Expr;
@@ -283,6 +309,19 @@ enum class Bind : std::uint8_t {
     StopCoroutine /*StopCoroutine(c) or StopCoroutine("Routine"): slot as above*/,
     StopAllCoroutines,
     NewWait /*new WaitForSeconds(x) ...: member = WaitKind*/,
+    // C# language (CheckerCSharpClasses.cpp, CheckerCSharpValues.cpp)
+    IsType /*x is T (and x is T name: slot = the local, -1 none): member = class index, or -1 - TK for a value type*/,
+    AsType /*x as T: member = class index*/,
+    ClassCast /*(T)x between classes: member = class index (throws InvalidCastException)*/,
+    TypeOfExpr /*typeof(T): sval = the name*/,
+    GetTypeOf /*x.GetType(): object = x*/,
+    DefaultOf /*default(T) / default: type = T*/,
+    MethodRef /*a method used as a delegate: slot = method, member = class; object = the receiver (null: this / static)*/,
+    VirtProp /*obj.P through an interface or a virtual property: found by name on the object's class at runtime*/,
+    ToText /*x.ToString(): object = x (calls an override of ToString on a class)*/,
+    CharAt /*s[i] of a string: object = s, lhs = i*/,
+    TextApi /*a member of a string / char / number value (s.Length, s.ToUpper()...): slot = value api type, member = index*/,
+    ConstValue /*a value the checker worked out (nameof(x), char.MaxValue...): sval / ival / fval by type*/,
 };
 /// Methods of List<T> and Dictionary<K, V> (Bind::CollMethod's member).
 enum class CollOp : std::uint8_t {
@@ -323,12 +362,31 @@ struct Expr {
     bool nullCond = false;          ///< Member/Call reached with ?. (its receiver may be null)
     int prop = -1, propClass = -1;  ///< C#: a property read turned into its getter call (PropertyDecl index, its class)
     std::unique_ptr<LambdaDecl> lambda;   ///< Lambda
+    // ---- C# ----
+    std::string argName;            ///< a named argument, speed: 2 (the parameter's name)
+    bool isOut = false, isRef = false, outDecl = false;   ///< an argument written out x / ref x / out var x (outDecl declares x)
+    bool asText = false;            ///< used as text: a char prints as its letter, a class object through its ToString()
+    bool noVirtual = false;         ///< base.M(): the base class's own method, not an override
+    std::vector<TypeRef> typeArgs;  ///< M<int, string>(...): the type arguments written (typeArg holds the first)
+    int targs = -1;                 ///< checked: Program::typeArgLists index of a generic method's or new Box<T>'s type arguments
+    bool notPattern = false;        ///< x is not null / x is not T
 };
 
 enum class SK : std::uint8_t { Block, Expr, Local, If, While, For, Return, Break, Continue, Switch, Foreach, DoWhile,
-                               Yield /*C#: yield return expr; (expr may be null)*/, YieldBreak /*C#: yield break;*/ };
+                               Yield /*C#: yield return expr; (expr may be null)*/, YieldBreak /*C#: yield break;*/,
+                               Try /*C#: try { then } catches... finally { otherwise }*/,
+                               Throw /*C#: throw expr; (expr null: throw; again inside a catch)*/ };
 struct Stmt;
 using StmtPtr = std::unique_ptr<Stmt>;
+/// C#: one `catch (Type name) { ... }` of a try (no type: it catches every exception).
+struct CatchClause {
+    TypeRef type;
+    std::string name;     ///< may be empty: catch (InvalidOperationException) { }
+    SrcLoc loc, nameLoc;
+    std::unique_ptr<Stmt> body;
+    int cls = -1;         ///< checked: the exception class it catches (-1 = every one)
+    int slot = -1;        ///< checked: the local that holds the exception (-1 = none)
+};
 struct LocalDecl { TypeRef type; std::string name; SrcLoc loc; ExprPtr init; int slot = -1; Type resolved; bool promote = false; };
 /// One `case a: case b: ... statements` group of a switch.
 struct SwitchSection {
@@ -352,6 +410,7 @@ struct Stmt {
     bool promoteReturn = false;
     std::vector<SwitchSection> sections; ///< Switch (expr = the value switched on)
     bool yields = false;                ///< C#: a yield is in here (a coroutine runs it step by step)
+    std::vector<CatchClause> catches;   ///< Try (then = the try block, otherwise = finally)
     // Foreach: locals[0] is the loop variable, expr the array.
 };
 
@@ -363,6 +422,9 @@ struct FieldDecl {
     bool isReadonly = false;   ///< C#: readonly (set only by its starting value or a constructor)
     bool isProperty = false;   ///< C#: an auto-property { get; set; } (a field the Inspector doesn't show)
     bool setterPrivate = false;   ///< C#: { get; private set; } (only the class itself sets it)
+    bool isProtected = false;  ///< C#: protected (the class and the classes derived from it)
+    bool isEvent = false;      ///< C#: event Action<...> Name; (other classes only += and -=)
+    int staticSlot = -1;       ///< C#: static and const fields: the index in the program's static values
     TypeRef type;
     std::string name;
     SrcLoc loc;
@@ -373,7 +435,13 @@ struct FieldDecl {
     bool promote = false;
     bool read = false;
 };
-struct Param { TypeRef type; std::string name; SrcLoc loc; Type resolved; };
+struct Param {
+    TypeRef type; std::string name; SrcLoc loc; Type resolved;
+    ExprPtr def;                         ///< C#: the default value (int count = 1), or null
+    Value defValue;                      ///< checked: that default worked out (it must be fixed)
+    bool isOut = false, isRef = false;   ///< C#: out / ref (copied back to the caller's variable when the method returns)
+    bool isParams = false;               ///< C#: params T[] (the last parameter takes the rest of the values)
+};
 struct LambdaDecl {
     std::vector<Param> params;
     ExprPtr value;                  ///< x => value
@@ -401,6 +469,19 @@ struct MethodDecl {
     int lifecycle = -1;   ///< index into the lifecycle table, -1 = an ordinary method
     bool isCoroutine = false;   ///< C#: returns IEnumerator (calling it makes a coroutine, it doesn't run it)
     int eventArg = -1;    ///< C#: an engine event (OnTriggerEnter...): 0 or 1 parameters; -1 = not one
+    // ---- C# classes (ECMA-334 15.6) ----
+    bool isProtected = false;
+    bool isVirtual = false, isOverride = false, isAbstract = false, isSealed = false;
+    std::vector<std::string> typeParams;      ///< a generic method: T Pick<T>(T a, T b)
+    std::vector<int> typeParamIds;            ///< checked: their Program::typeParams indexes
+    /// A constructor's `: base(...)` (ctorInit 1) or `: this(...)` (2) and its values.
+    int ctorInit = 0;
+    std::vector<ExprPtr> ctorArgs;
+    SrcLoc ctorInitLoc;
+    int ctorTargetCls = -1, ctorTarget = -1;  ///< checked: the constructor it calls first
+    std::string vkey;                         ///< checked: "Name/arity", how overrides find each other
+    bool hasOutParams = false;                ///< checked: some parameter is out or ref (copied back after the call)
+    std::string ownerName;                    ///< checked: the class's name (stack traces)
 };
 /// C#: a property with a body (get / set code), turned into methods get_Name / set_Name.
 struct PropertyDecl {
@@ -428,6 +509,20 @@ struct ClassDecl {
     std::vector<FieldDecl> fields;
     std::vector<MethodDecl> methods;
     std::vector<PropertyDecl> props;   ///< C# only
+    // ---- C# (ECMA-334 15 classes, 16 structs, 18 interfaces) ----
+    std::vector<TypeRef> bases;        ///< everything after ':' (the base class first, then interfaces)
+    bool isInterface = false, isStruct = false, isAbstract = false, isStatic = false, isSealed = false;
+    bool builtin = false;              ///< one of the engine's own classes (Exception...): never "unused"
+    std::vector<std::string> typeParams;   ///< a generic class: class Box<T>
+    std::vector<int> typeParamIds;     ///< checked: their Program::typeParams indexes
+    /// `where T : ...` lines: (type parameter, what it must be).
+    std::vector<std::pair<std::string, TypeRef>> constraints;
+    // checked
+    int baseClass = -1;                ///< the class it derives from (-1: none, or the engine's script base)
+    Type baseType;                     ///< the base class with its type arguments (class D : B<int>)
+    std::vector<int> interfaces;       ///< every interface it implements, also through its bases
+    int fieldOffset = 0;               ///< fields of the base classes come first in an object
+    int fieldCount = 0;                ///< every field of an object, the base classes' too
 };
 
 /// `static` fields' values: one set shared by every object running the same
@@ -452,6 +547,23 @@ struct Program {
     /// Func / Action types: parameter types and result (void for an Action).
     struct FuncSig { std::vector<Type> params; Type ret; };
     std::vector<FuncSig> funcs;
+    // ---- C# ----
+    /// Every generic type parameter (T of class Box<T>, T of method Pick<T>).
+    struct TypeParamInfo { std::string name; int ownerClass = -1; int ownerMethod = -1; int position = 0; int constraint = -1; /*a class or interface*/ };
+    std::vector<TypeParamInfo> typeParams;
+    std::vector<std::vector<Type>> typeArgLists;   ///< Type::args and Expr::targs point here
+    int TypeArgsOf(const std::vector<Type>& args);  ///< the list's index (made on first use)
+    /// Per class: "Name/arity" -> (class, method) of the method an object of that class runs (overrides replace).
+    std::vector<std::unordered_map<std::string, std::pair<int, int>>> vtables;
+    int staticCount = 0;           ///< static and const fields of every class (StaticStore::values)
+    std::vector<std::pair<int, int>> staticFields;  ///< by static slot: (class, field)
+    /// delegate int Op(int a, int b); -> its name and Func type.
+    std::vector<std::pair<std::string, Type>> delegates;
+    struct DelegateDecl { std::string name; TypeRef ret; std::vector<Param> params; SrcLoc loc; };
+    std::vector<DelegateDecl> delegateDecls;
+    /// True when class `d` is class `b`, derives from it or implements it (interfaces).
+    bool IsA(int d, int b) const;
+    int ClassByName(const std::string& n) const;
     int component = -1;            ///< the class that is the component
     std::vector<ScriptDiagnostic> diags;
     Dialect dialect = Dialect::OkayScript;

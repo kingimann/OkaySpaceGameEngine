@@ -2,7 +2,7 @@
 
 # Code index: engine-Platform
 
-Back to the [code index](../code_index.md). 32 headers, 316 names.
+Back to the [code index](../code_index.md). 39 headers, 435 names.
 
 ## `engine/include/okay/Platform/Account/Account.hpp`
 
@@ -150,28 +150,41 @@ Back to the [code index](../code_index.md). 32 headers, 316 names.
 - `GpuVendorName` function, line 141: The vendor's short name for a PCI vendor id ("" when not one we know).
 - `RendererInfo` struct, line 144: The renderer that actually started, filled from its own caps (rhi::Caps, GL strings, the D3D11 device).
 - `RenderApis` struct, line 155
-- `Snapshot` struct, line 164: ---- The snapshot and the one interface ---------------------------------------------------------------------
-- `DetectOptions` struct, line 178
-- `Detect` function, line 185: Run every detector (no caching). Never fails: what cannot be read stays empty / 0 / false.
-- `Current` function, line 189: The process-wide snapshot: detected on the first call (with the GPU part, no folders) and kept. Use from the main
-- `SetCurrent` function, line 191: Replace the process-wide snapshot (a host that detected with folders, or a test with a fake machine).
-- `NoteRenderer` function, line 193: Record the renderer that started (the player and editor call this once a renderer is up).
-- `Has` function, line 195: Shortcut: Current().cpu.Has(i).
-- `LogicalThreads` function, line 198: Cheap single facts, no snapshot needed (okay::platform::CpuCount / SystemRamMB and AssetManager use these).
-- `TotalRamBytes` function, line 199
-- `AvailableRamBytes` function, line 200
-- `Profile` enum, line 204: ---- Performance profile (Low / Medium / High) ---------------------------------------------------------------
-- `ProfileName` function, line 205
-- `ParseProfile` function, line 207: "low" / "medium" / "high" / "0" / "1" / "2" (any case). "auto" and anything else -> false.
-- `ProfilePick` struct, line 209
-- `PickProfile` function, line 214: The automatic choice for a machine (pure; rules in docs/engine/hardware_detection.md "How the profile is picked").
-- `ProfileSource` enum, line 216
-- `ProfileSourceName` function, line 217
-- `ResolvedProfile` struct, line 218
-- `ResolveProfile` function, line 225: Who wins: an OKAY_QUALITY value ("low"/"medium"/"high"; "auto" = the automatic pick) for this run, then the level
-- `SummaryLine` function, line 230: ---- Text for logs and the System Information window ---------------------------------------------------------
-- `Report` function, line 232: Several lines, everything in the snapshot (the editor's Help > System Information and its Copy button).
-- `FormatBytes` function, line 234: "12.0 GB", "512 MB" (binary units, one decimal from 1 GB).
+- `FormFactor` enum, line 166: ---- The device and its power (phones and tablets; Mobile round M1, 2026-11-30) --------------------------------
+- `FormFactorName` function, line 167
+- `IsMobile` function, line 168
+- `GpuClass` enum, line 171: A rough speed class of a phone or tablet GPU (our own reading of the GPU families, not a benchmark).
+- `GpuClassName` function, line 172
+- `GpuClassFromName` function, line 177: The class from the renderer or GPU name a phone reports (GL_RENDERER, MTLDevice.name). Pure; rules in
+- `DeviceInfo` struct, line 179
+- `ThermalState` enum, line 192: The device's heat, in the four steps iOS reports (ProcessInfo.ThermalState); Android's PowerManager thermal status maps onto
+- `ThermalStateName` function, line 193
+- `PowerInfo` struct, line 196: Power facts that change while the game runs (battery level and charging are okay::device::Status, Core/DeviceStatus.hpp).
+- `Snapshot` struct, line 202: ---- The snapshot and the one interface ---------------------------------------------------------------------
+- `DetectOptions` struct, line 218
+- `Detect` function, line 225: Run every detector (no caching). Never fails: what cannot be read stays empty / 0 / false.
+- `Current` function, line 229: The process-wide snapshot: detected on the first call (with the GPU part, no folders) and kept. Use from the main
+- `SetCurrent` function, line 231: Replace the process-wide snapshot (a host that detected with folders, or a test with a fake machine).
+- `NoteRenderer` function, line 233: Record the renderer that started (the player and editor call this once a renderer is up).
+- `Has` function, line 235: Shortcut: Current().cpu.Has(i).
+- `SetPlatformProbe` function, line 241
+- `SetPower` function, line 243: The power facts changed (a thermal or low-power notification): Current().power becomes 'p'.
+- `LogicalThreads` function, line 246: Cheap single facts, no snapshot needed (okay::platform::CpuCount / SystemRamMB and AssetManager use these).
+- `TotalRamBytes` function, line 247
+- `AvailableRamBytes` function, line 248
+- `Profile` enum, line 252: ---- Performance profile (Low / Medium / High) ---------------------------------------------------------------
+- `ProfileName` function, line 253
+- `ParseProfile` function, line 255: "low" / "medium" / "high" / "0" / "1" / "2" (any case). "auto" and anything else -> false.
+- `ProfilePick` struct, line 257
+- `PickProfile` function, line 263: The automatic choice for a machine (pure; rules in docs/engine/hardware_detection.md "How the profile is picked"). A phone or
+- `PickMobileProfile` function, line 266: The rule for phones and tablets (pure; docs/engine/hardware_detection.md "Phones and tablets"): the software renderer, under
+- `ProfileSource` enum, line 268
+- `ProfileSourceName` function, line 269
+- `ResolvedProfile` struct, line 270
+- `ResolveProfile` function, line 277: Who wins: an OKAY_QUALITY value ("low"/"medium"/"high"; "auto" = the automatic pick) for this run, then the level
+- `SummaryLine` function, line 282: ---- Text for logs and the System Information window ---------------------------------------------------------
+- `Report` function, line 284: Several lines, everything in the snapshot (the editor's Help > System Information and its Copy button).
+- `FormatBytes` function, line 286: "12.0 GB", "512 MB" (binary units, one decimal from 1 GB).
 
 ## `engine/include/okay/Platform/Invites.hpp`
 
@@ -193,10 +206,105 @@ Back to the [code index](../code_index.md). 32 headers, 316 names.
 - `Joinable` function, line 239: For the friend list's Join button: shown enabled only when CheckJoinFriend would pass (not blocked).
 - `Invites` class, line 245: game_invites through the signed-in AccountService and OkayBackend's Database (acct_.Db(); round 5), byte for byte what it
 
+## `engine/include/okay/Platform/Lifecycle.hpp`
+
+- `AppPhase` enum, line 29: Created: not started yet. Active: in front, drawing. Inactive: still visible but covered (a system dialog, the app switcher):
+- `LifecyclePending` struct, line 31
+- `Lifecycle` class, line 43
+- `LifecycleEvents` function, line 115: The engine events for what changed, in the order a game should see them: AppWillSuspend (also before AppSuspended when the
+- `AppRunState` class, line 123: What the game loop does with the lifecycle events (the player uses it; pure, tested). Feed every event; read the answers.
+
 ## `engine/include/okay/Platform/Messages.hpp`
 
 - `DirectMessage` struct, line 28
 - `Messages` class, line 39
+
+## `engine/include/okay/Platform/Mobile.hpp`
+
+- `Orientation` enum, line 42: ---- Orientation (the numbers are UICanvas::Orientation's and the simulator's devemu::Orientation) --------------------------
+- `OrientationBits` enum, line 44: Bits of an allow-list: one per Orientation (1 << value).
+- `OrientationBit` function, line 50
+- `OrientationName` function, line 52: "portrait", "landscape_left", "portrait_upside_down", "landscape_right" (the script names, Screen.orientation's).
+- `ParseOrientation` function, line 54: Those names, any case; also "landscape" (left). False for anything else.
+- `ParseOrientationMask` function, line 57: An allow-list from text: names separated by commas or spaces, plus "portrait" (both portraits only when "upside_down" is also
+- `OrientationMaskText` function, line 59: The allow-list as text, in the order above ("portrait,landscape_left,landscape_right"); "" for 0.
+- `ChooseOrientation` function, line 62: Which way the screen should be drawn (pure): the way the device is held when the allow-list has it; else the current one when
+- `Permission` enum, line 65: ---- Permissions ---------------------------------------------------------------------------------------------------------------
+- `PermissionName` function, line 66
+- `ParsePermission` function, line 67
+- `PermissionStatus` enum, line 70: NotDetermined: never asked. Denied: refused, may be asked again. DeniedAlways: refused with "don't ask again" (Android) or
+- `PermissionStatusName` function, line 71
+- `ParsePermissionStatus` function, line 72
+- `Vibration` struct, line 77: ---- Vibration ------------------------------------------------------------------------------------------------------------------
+- `MakeVibration` function, line 86: "100,50,100" (commas or spaces) into a clean vibration: each time 0..5000 ms, at most 64 steps, the whole cut at 5 s, strength
+- `SafeArea` struct, line 92: ---- Safe area -------------------------------------------------------------------------------------------------------------------
+- `SafeAreaFromFractions` function, line 98: From inset fractions (UISafeInsets' kind) for a screen of 'screenW' x 'screenH' pixels (pure). Bad fractions (NaN, negative, a
+- `Services` class, line 104: ---- The seam -------------------------------------------------------------------------------------------------------------------
+- `DesktopServices` class, line 133: The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
+- `SetServices` function, line 172: Install the platform's Services (null = back to the built-in DesktopServices). The caller keeps it alive.
+- `ActiveServices` function, line 173
+- `Desktop` function, line 175: The built-in desktop one (what ActiveServices is when nothing was installed).
+- `Vibrate` function, line 178: ---- The API the engine and scripts call (all on the main thread) --------------------------------------------------------------
+- `CancelVibration` function, line 179
+- `GetPermission` function, line 180
+- `RequestPermission` function, line 181
+- `ShouldShowRationale` function, line 182
+- `RationaleText` function, line 185: The text the game shows before asking (from the project's Mobile settings: the iOS usage description for that permission, which
+- `SetRationaleText` function, line 186
+- `PostPermissionResult` function, line 188: A permission answer from the platform: stored, and posted to the scripts as on_permission_result("camera:granted").
+- `LastPermissionResult` function, line 190: The answer last posted for 'p' (NotDetermined when none came yet).
+- `AllowedOrientations` function, line 193: The allow-list in effect (starts as the project's, kOrientSensor when none) and changing it. LockOrientation(o) = only 'o'.
+- `SetAllowedOrientations` function, line 194
+- `LockOrientation` function, line 195
+- `CurrentOrientation` function, line 198: The orientation the screen is in now (UICanvas: the simulator or the platform sets it; a desktop window wider than tall is
+- `CurrentSafeArea` function, line 200: The safe area of the screen now, in pixels (UISafeInsets times UICanvas; a desktop: the whole window).
+- `Device` function, line 204: The device facts (Hardware's snapshot) and the tier for this machine (Hardware's one quality pick: phones and tablets by
+- `Tier` function, line 205
+- `Thermal` function, line 206
+- `LowPowerMode` function, line 207
+- `BatteryLevel` function, line 209: Battery 0..1 (-1 unknown) and charging: okay::device::Status (the simulator or the platform feeds it).
+- `Charging` function, line 210
+- `KeepScreenOn` function, line 212
+- `KeepScreenOnWanted` function, line 213
+- `OpenAppSettings` function, line 214
+- `ShareText` function, line 215
+- `ShowKeyboard` function, line 218: The on-screen keyboard for a text field (the UI's input fields call these). False when the platform has none (a desktop, where
+- `HideKeyboard` function, line 219
+- `KeyboardWanted` function, line 220
+- `OnPlatformEvent` function, line 227: Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
+- `ResetSession` function, line 231: Everything back to the start (a new Play in the simulator, tests): the desktop services' logs, the allow-list, rationale texts,
+
+## `engine/include/okay/Platform/MobilePower.hpp`
+
+- `PowerInputs` struct, line 21
+- `PowerDecision` struct, line 31
+- `DecidePower` function, line 38
+
+## `engine/include/okay/Platform/MobileSettings.hpp`
+
+- `SafeAreaMode` enum, line 26: Fit: UI Safe Area containers keep clear of notches and bars (the default). Ignore: the safe area is the whole screen (a game that
+- `TouchControlsDefault` enum, line 28: The on-screen controls a new mobile scene starts with (Components/TouchControls.hpp: VirtualJoystick, TouchDPad, TouchButton).
+- `TouchControlsName` function, line 29
+- `PowerSettings` struct, line 32: How the game saves battery (the player's frame pacing reads it through DecidePower, okay/Platform/MobilePower.hpp).
+- `AndroidSettings` struct, line 45
+- `IosSigning` enum, line 63
+- `IosSettings` struct, line 65
+- `Settings` struct, line 85
+- `WriteSettings` function, line 110: The "mobile_*" lines for 's': only those that differ from the defaults ("" for a default Settings).
+- `WriteRuntimeSettings` function, line 114: Only what the game needs while it runs (for game.okayconfig): orientation, safe area, touch controls, battery, tiers,
+- `ApplySettingLine` function, line 117: Apply one key=value line. False for a key that is not a Mobile setting. A value that is not usable keeps the old one and, like a
+- `Issue` struct, line 119
+- `Target` enum, line 124
+- `Validate` function, line 126: Every problem with 's' for building 'target' (Any: both platforms' rules). Empty = fine.
+- `HasErrors` function, line 127
+- `IsValidAndroidPackageId` function, line 130: Pure checks the validation uses (also for the build tools).
+- `IsValidIosBundleId` function, line 131
+- `IsValidAppleTeamId` function, line 132
+- `IsValidAppleVersion` function, line 133
+- `IsValidEnvVarName` function, line 134
+- `AndroidManifestPermissions` function, line 138: The Android manifest permissions for one (Camera -> "android.permission.CAMERA"; Location gives fine and coarse; Notifications
+- `IosUsageKey` function, line 140: The Info.plist key iOS needs before asking ("NSCameraUsageDescription"; "" for Notifications, which needs none).
+- `ApplyAtStart` function, line 144: Put the run-time part into the engine: the orientation allow-list (SetAllowedOrientations), the rationale texts, and the safe
 
 ## `engine/include/okay/Platform/NativeFetch.hpp`
 
@@ -317,33 +425,33 @@ Back to the [code index](../code_index.md). 32 headers, 316 names.
 - `MouseButton` enum, line 72
 - `MouseMask` function, line 74: Bit for a MouseButton in the mask returned by Backend::MouseState.
 - `EventType` enum, line 77: ---- Events ----------------------------------------------------------------
-- `Event` struct, line 101
-- `ValidWindowExtent` function, line 130: A window width or height read from a config file: anything below 1 (zero, negative) or past
-- `FlashMode` enum, line 136: How a window asks for attention (task bar button flash). Stop ends a flash that is running.
-- `CursorShape` enum, line 139: The pointer shapes a UI toolkit asks for (the names follow the common set of system cursors).
-- `WindowDesc` struct, line 141
-- `GLAttributes` struct, line 154
-- `GLCurrent` struct, line 161: What is current for GL on this thread (see Backend::CurrentGL). Opaque to callers.
-- `Window` class, line 170
-- `SampleFormat` enum, line 241: ---- Audio -------------------------------------------------------------------
-- `AudioSpec` struct, line 246
-- `BytesPerSample` function, line 258
-- `AudioDevice` class, line 260
-- `DisplayInfo` struct, line 272: ---- Displays -----------------------------------------------------------------
-- `GamepadAxis` enum, line 283: ---- Game controllers ----------------------------------------------------------
-- `GamepadButton` enum, line 284
-- `Gamepad` class, line 289
-- `InitFlags` struct, line 339: ---- The backend ---------------------------------------------------------------
-- `Backend` class, line 343
-- `CpuCount` function, line 485: Logical processors and physical memory (megabytes) of this machine; 0 when unknown. No backend needed.
-- `SystemRamMB` function, line 486
-- `TicksMs` function, line 491: ---- Free functions on the default backend ------------------------------------
-- `TicksMs32` function, line 493: Drop-in for SDL_GetTicks(): the same 32-bit millisecond count (wraps after 49 days).
-- `PerfCounter` function, line 494
-- `PerfFrequency` function, line 495
-- `DelayMs` function, line 496
-- `WakeMainLoop` function, line 499: WakeWait on the default backend (nothing when there is none). Safe from any thread: a background job calls it when its
-- `Log` function, line 501: Log one line through the default backend (stderr when there is none).
+- `Event` struct, line 111
+- `ValidWindowExtent` function, line 140: A window width or height read from a config file: anything below 1 (zero, negative) or past
+- `FlashMode` enum, line 146: How a window asks for attention (task bar button flash). Stop ends a flash that is running.
+- `CursorShape` enum, line 149: The pointer shapes a UI toolkit asks for (the names follow the common set of system cursors).
+- `WindowDesc` struct, line 151
+- `GLAttributes` struct, line 164
+- `GLCurrent` struct, line 171: What is current for GL on this thread (see Backend::CurrentGL). Opaque to callers.
+- `Window` class, line 180
+- `SampleFormat` enum, line 251: ---- Audio -------------------------------------------------------------------
+- `AudioSpec` struct, line 256
+- `BytesPerSample` function, line 268
+- `AudioDevice` class, line 270
+- `DisplayInfo` struct, line 282: ---- Displays -----------------------------------------------------------------
+- `GamepadAxis` enum, line 293: ---- Game controllers ----------------------------------------------------------
+- `GamepadButton` enum, line 294
+- `Gamepad` class, line 299
+- `InitFlags` struct, line 349: ---- The backend ---------------------------------------------------------------
+- `Backend` class, line 353
+- `CpuCount` function, line 495: Logical processors and physical memory (megabytes) of this machine; 0 when unknown. No backend needed.
+- `SystemRamMB` function, line 496
+- `TicksMs` function, line 501: ---- Free functions on the default backend ------------------------------------
+- `TicksMs32` function, line 503: Drop-in for SDL_GetTicks(): the same 32-bit millisecond count (wraps after 49 days).
+- `PerfCounter` function, line 504
+- `PerfFrequency` function, line 505
+- `DelayMs` function, line 506
+- `WakeMainLoop` function, line 509: WakeWait on the default backend (nothing when there is none). Safe from any thread: a background job calls it when its
+- `Log` function, line 511: Log one line through the default backend (stderr when there is none).
 
 ## `engine/include/okay/Platform/PlayFab/PlayFab.hpp`
 
@@ -382,6 +490,16 @@ Back to the [code index](../code_index.md). 32 headers, 316 names.
 - `ProfileBundle` struct, line 53
 - `Profiles` class, line 78
 
+## `engine/include/okay/Platform/PullAudio.hpp`
+
+- `ByteRing` class, line 21: Lock-free ring for ONE producer thread (Write) and ONE consumer thread (Read). Capacity is rounded up to a power of two.
+- `S16ToF32` function, line 53
+- `F32ToS16` function, line 54
+- `MapChannels` function, line 59: Map one frame of 'srcCh' channels to 'dstCh' channels. mono -> every channel (L/R) , stereo -> mono is the average,
+- `AudioOutputFormat` struct, line 66
+- `PullAudioHost` struct, line 71: The OS side: starts / stops the audio thread that calls PullAudioDevice::Render (Xbox: XboxWasapi.hpp; iOS: the RemoteIO
+- `PullAudioDevice` class, line 78
+
 ## `engine/include/okay/Platform/Servers.hpp`
 
 - `Server` struct, line 22
@@ -403,12 +521,34 @@ Back to the [code index](../code_index.md). 32 headers, 316 names.
 - `ISteamService` class, line 57: Platform service abstraction for Steam features. The engine always links a
 - `CreateSteamService` function, line 198: Create the best available Steam service for this build: the real Steamworks
 
+## `engine/include/okay/Platform/SuspendSave.hpp`
+
+- `SaveLayout` struct, line 34
+- `SaveLayoutFor` function, line 42: 'localDir' = ApplicationData.LocalFolder (any separators, trailing slash or not). Empty in, empty out.
+- `SuspendRemainingMs` function, line 58: Milliseconds from 'nowTicks' to 'deadlineTicks' (both 100 ns DateTime ticks). 0 when past; the fallback when the deadline is 0 (unknown).
+- `FlushBudgetMs` function, line 66: The part of the remaining time the save steps may use: 1 s is kept for the trim and the deferral; with less than 2 s, half.
+- `SuspendStepResult` struct, line 70
+- `SuspendReport` struct, line 77
+- `SuspendFlush` class, line 95
+- `PendingOutcome` enum, line 126
+- `PendingResult` struct, line 128
+- `PendingReport` struct, line 135
+- `PendingSaves` class, line 156
+
+## `engine/include/okay/Platform/SystemWindow.hpp`
+
+- `SystemWindow` class, line 16
+- `MonotonicClock` class, line 39: Milliseconds and nanoseconds since the clock was made (std::chrono::steady_clock).
+- `SystemBackend` class, line 50: The calls such backends answer the same way: our own backend kind, time from a MonotonicClock, no sleeping (the system's
+
 ## `engine/include/okay/Platform/WindowLogic.hpp`
 
-- `UiScaleFromDpi` function, line 10: First-run UI scale for a display of 'dpi' (96 = 100 percent): snapped to a quarter step (1.0, 1.25, 1.5 ...) and
-- `IsActiveForFrameRate` function, line 26: A window that should draw at the full frame rate: it has the keyboard or the mouse (or its chat window does).
-- `NeedsAttentionFlash` function, line 31: The launcher flashes the task bar when it is minimized or has no keyboard focus.
-- `IsBackgroundWindow` function, line 34: The launcher skips drawing its main window while it is hidden or minimized.
+- `SizePx` struct, line 10: A size in pixels (a window, a back buffer). Shared by the app lifecycle (Lifecycle.hpp) and the Xbox display maths.
+- `DipsToPixels` function, line 15: DIPs (device-independent pixels, 1 DIP = 1/96 inch) to pixels: dips * dpi / 96, rounded to the nearest pixel, never below 1
+- `UiScaleFromDpi` function, line 26: First-run UI scale for a display of 'dpi' (96 = 100 percent): snapped to a quarter step (1.0, 1.25, 1.5 ...) and
+- `IsActiveForFrameRate` function, line 42: A window that should draw at the full frame rate: it has the keyboard or the mouse (or its chat window does).
+- `NeedsAttentionFlash` function, line 47: The launcher flashes the task bar when it is minimized or has no keyboard focus.
+- `IsBackgroundWindow` function, line 50: The launcher skips drawing its main window while it is hidden or minimized.
 
 ## `engine/include/okay/Platform/Workshop.hpp`
 

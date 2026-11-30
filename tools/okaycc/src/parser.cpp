@@ -2585,6 +2585,36 @@ private:
         for (Stmt* k : {st.thenS.get(), st.elseS.get(), st.body.get(), st.init.get()})
             if (k) returnsToGoto(*k, lab, p);
     }
+    // An inline function ([dcl.inline]) is checked and kept only if the file uses it, as a member of a
+    // class template instance is (Decl::fromInstance; the checker's used-function closure). Not one
+    // whose return type is deduced (its callers need the type first), nor one with a lambda (the
+    // closure's call is made when its body is checked, and an instance made for the closure,
+    // std::function's holder, is kept by its vtable whether or not the function is).
+    static void markLazyInline(Decl& d) {
+        if (!d.function || !d.body || !d.isInline || !d.type || std::getenv("OKAYCC_EAGER_INLINE")) return;
+        if (d.name == "main" || d.isStatic) return;
+        const Type* r = d.type->inner.get();
+        if (r && r->kind == Type::Kind::Reference) r = r->inner.get();
+        if (r && r->kind == Type::Kind::Struct && !r->tag.empty() && r->tag[0] == '\x03') return;
+        if (holdsLambdaStmt(*d.body)) return;
+        d.fromInstance = true;
+    }
+    static bool holdsLambdaExpr(const Expr& e) {
+        if (e.kind == Expr::Kind::Name && e.text.compare(0, 8, "\x01" "lambda:") == 0) return true;
+        for (const auto& k : e.kids)
+            if (k && holdsLambdaExpr(*k)) return true;
+        return false;
+    }
+    static bool holdsLambdaStmt(const Stmt& st) {
+        for (const Expr* x : {st.expr.get(), st.expr2.get(), st.expr3.get()})
+            if (x && holdsLambdaExpr(*x)) return true;
+        if (st.decl && st.decl->init && holdsLambdaExpr(*st.decl->init)) return true;
+        for (const auto& k : st.stmts)
+            if (k && holdsLambdaStmt(*k)) return true;
+        for (const Stmt* k : {st.thenS.get(), st.elseS.get(), st.body.get(), st.init.get()})
+            if (k && holdsLambdaStmt(*k)) return true;
+        return false;
+    }
     static bool hasReturn(const Stmt& st) {
         if (st.kind == Stmt::Kind::Return) return true;
         for (const auto& k : st.stmts)
@@ -2732,13 +2762,32 @@ private:
             if (q.name == "operator=" && !q.mangled.empty()) return true;
         return false;
     }
+    // Whether cls's copy assignment is deleted and it has no move assignment that is not
+    // ([class.copy.assign] p7): it can be neither copy- nor move-assigned.
+    bool assignDeleted(const Type* cls) const {
+        if (!cls) return false;
+        bool deleted = false, movable = false;
+        for (const Param& q : cls->params) {
+            if (q.name != "operator=" || q.mangled.empty() || !q.type || q.type->params.size() != 1) continue;
+            const Type* a = q.type->params[0].type.get();
+            if (deletedFns_.count(q.mangled)) {
+                if (a && !a->rref) deleted = true;
+            } else if (a && a->kind == Type::Kind::Reference && a->rref) {
+                movable = true;
+            }
+        }
+        return deleted && !movable;
+    }
     void implicitAssign(ClassCtx& c, Type& T, Type* B, const Pos& p) {
         if (hasAssign(&T)) return;
         bool parts = B && hasAssign(B);
+        bool deletedPart = B && assignDeleted(B);
         for (auto& f : ownFields(T)) {
             const Type* ft = f.second;
             while (ft && ft->kind == Type::Kind::Array && ft->inner) ft = ft->inner.get();
             if (ft && ft->kind == Type::Kind::Struct && !ft->tag.empty() && hasAssign(classOf(ft->tag))) parts = true;
+            if (ft && ft->kind == Type::Kind::Struct && !ft->tag.empty() && assignDeleted(classOf(ft->tag)))
+                deletedPart = true;
         }
         if (!parts) return;
         auto refT = [&]() {
@@ -2758,6 +2807,12 @@ private:
         m.mangled = mangleFunc(c.tag + "::operator=", *fn);
         m.type = cloneType(*fn);
         T.params.push_back(std::move(m));
+        if (deletedPart) {
+            // A part that cannot be assigned: the implicit copy assignment is deleted
+            // ([class.copy.assign] p7); recorded, no code made (it called the deleted one).
+            deletedFns_.insert(T.params.back().mangled);
+            return;
+        }
         auto decl = newMethodDecl(c.tag, T.params.back().mangled, *fn, fn->params, p);
         decl->body = memberwiseAssign(T, false, p);
         extras_.push_back(std::move(decl));
@@ -3016,6 +3071,7 @@ private:
         // element (memberwiseInits). (Not made when the base has no copy constructor.)
         {
             bool deletedPart = false;  // a base or member whose copy constructor is deleted
+            bool unmovablePart = false;  // ... and that has no move constructor either
             auto hasCopy = [&](const Type* cls) {
                 if (!cls) return false;
                 bool found = false;
@@ -3026,10 +3082,17 @@ private:
                         a->inner->tag == cls->tag)
                         found = true;
                 }
-                for (const Param& q : cls->params)
-                    if (q.name == "<ctor>" && deletedFns_.count(q.mangled) && q.type && q.type->params.size() == 1 &&
-                        q.type->params[0].type && !q.type->params[0].type->rref)
-                        deletedPart = true;
+                bool deletedCopy = false, movable = false;
+                for (const Param& q : cls->params) {
+                    if (q.name != "<ctor>" || !q.type || q.type->params.size() != 1 || !q.type->params[0].type) continue;
+                    const Type* a = q.type->params[0].type.get();
+                    if (deletedFns_.count(q.mangled) && !a->rref) deletedCopy = true;
+                    if (!deletedFns_.count(q.mangled) && a->kind == Type::Kind::Reference && a->rref && a->inner &&
+                        a->inner->tag == cls->tag)
+                        movable = true;
+                }
+                if (deletedCopy) deletedPart = true;
+                if (deletedCopy && !movable) unmovablePart = true;
                 return found;
             };
             bool userCopy = false;
@@ -3063,7 +3126,29 @@ private:
             // deleted too ([class.copy.ctor] p10); its implicit move constructor is made instead,
             // moving each part (it used to be a copy constructor calling the deleted one).
             const bool asMove = deletedPart;
-            if (!userCopy && parts && ok) {
+            if (!userCopy && parts && ok && unmovablePart) {
+                // A part that can be neither copied nor moved (BasicRuntime<V> with its copy
+                // constructor deleted and no move constructor): the class's implicit copy and move
+                // constructors are deleted ([class.copy.ctor] p10). Recorded as a deleted copy
+                // constructor, so a class that holds this one sees it; no code is made (the made
+                // one called the deleted constructor, a symbol no file defines).
+                std::vector<Param> one;
+                Param op;
+                op.name = "__o";
+                auto refT = ty(Type::Kind::Reference);
+                refT->inner = ty(Type::Kind::Struct);
+                refT->inner->tag = c.tag;
+                refT->inner->cnst = true;
+                op.type = std::move(refT);
+                one.push_back(std::move(op));
+                Param cp;
+                cp.name = "<ctor>";
+                auto fn = fnTypeOf(one);
+                cp.mangled = mangleSpecial(c.tag, "C1", *fn);
+                cp.type = std::move(fn);
+                deletedFns_.insert(cp.mangled);
+                T.params.push_back(std::move(cp));
+            } else if (!userCopy && parts && ok) {
                 CtorDef d;
                 d.pos = p;
                 Param op;
@@ -3509,6 +3594,16 @@ private:
                   }
           }
         }
+        struct LazyMembers {
+            std::vector<std::unique_ptr<Decl>>& extras;
+            std::size_t mark;
+            bool on = false;
+            ~LazyMembers() {
+                if (!on) return;
+                for (std::size_t k = mark; k < extras.size(); ++k)
+                    if (extras[k]) markLazyInline(*extras[k]);
+            }
+        } lazyMembers{extras_, extras_.size()};
         if (!eatP("{")) {
             if (tag.empty()) {
                 err("expected a struct name");
@@ -3540,6 +3635,12 @@ private:
             }
             return cloneType(*it->second);
         }
+        // The member functions defined in the class body are inline ([class.mfct] p1): like those of a
+        // class template instance, each is checked and kept only when this file uses it ([dcl.inline]
+        // p6: an inline function is defined in every file that uses it), so a header's hundreds of
+        // members cost nothing in a file that calls three. Not for a local class, a C file, or a
+        // function whose return type is deduced (its callers need the type first).
+        lazyMembers.on = !cSourceFile(at.file) && bodyDepth_ == 0;
         auto t = ty(isUnion ? Type::Kind::Union : Type::Kind::Struct);
         t->alignAs = alignReq;
         t->tag = tag;
@@ -3905,15 +4006,18 @@ private:
                     if (isKw("noexcept")) skipNoexcept();  // noexcept(true) too
                     else advance();
                 }
+                bool deleted = false;
                 if (isP("=")) {
                     advance();
                     if (!atEnd() && cur().kind == Tok::Int && cur().uval == 0) pure = true;
                     if (isKw("default")) defaulted = true;
+                    if (isKw("delete")) deleted = true;
                     advance();
                 }
                 Param field;
                 field.name = d.name;
                 field.mangled = constMangle(mangleFunc(tag + "::" + d.name, *fieldType), cmethod);
+                if (deleted && d.name == "operator=") deletedFns_.insert(field.mangled);  // C &operator=(const C &) = delete
                 field.cmethod = cmethod;
                 field.type = cloneType(*fieldType);
                 int slot = -1;
@@ -7522,6 +7626,8 @@ private:
             } else {
                 decl->body = parseBody(decl->type ? decl->type->inner.get() : nullptr);
             }
+            // inline void f() {..} in a header: kept only where it is used (markLazyInline)
+            if (inl && !cSourceFile(decl->file) && instFnName_.empty()) markLazyInline(*decl);
             flushBefore(tu);
             tu.decls.push_back(std::move(decl));
             flushExtras(tu);
@@ -11379,6 +11485,9 @@ Tu frontEnd(std::vector<Token> raw, Diagnostics& diags) {
             std::fprintf(stderr, "round %d: %zu requests, dirty %d, %zu diags, parse %.2f s, check %.2f s\n", round,
                          instRequests().size(), instDirty() ? 1 : 0, local.items().size(),
                          double(t1 - t0) / CLOCKS_PER_SEC, double(std::clock() - t1) / CLOCKS_PER_SEC);
+        if (std::getenv("OKAYCC_ROUNDS") && instDirty())
+            for (const Diag& d : local.items())  // (what a round left for the next one)
+                std::fprintf(stderr, "  %s:%d: %s\n", d.file.c_str(), d.line, d.message.c_str());
         if (instDirty() && round < 7) continue;
         for (const Diag& d : local.items()) {
             if (d.warning) diags.warning(d.file, d.line, d.column, d.message);

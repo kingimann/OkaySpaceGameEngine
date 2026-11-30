@@ -31,10 +31,8 @@ struct RegValue {
     RegType type = RegType::String;
     std::string text;            ///< String / ExpandString: UTF-8. Binary: the raw bytes
     std::uint64_t number = 0;    ///< Dword (low 32 bits) / Qword
-    bool operator==(const RegValue& o) const {
-        return LowerName() == o.LowerName() && type == o.type && text == o.text && number == o.number;
-    }
-    std::string LowerName() const;
+    /// The same value: names compared without case (as the registry does), then the type and the data.
+    bool operator==(const RegValue& o) const;
 };
 using RegValues = std::vector<RegValue>;
 

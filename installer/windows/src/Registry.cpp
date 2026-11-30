@@ -37,7 +37,9 @@ static bool ParseRegType(const std::string& s, RegType& out) {
     return false;
 }
 
-std::string RegValue::LowerName() const { return okay::str::LowerAscii(name); }
+bool RegValue::operator==(const RegValue& o) const {
+    return okay::str::LowerAscii(name) == okay::str::LowerAscii(o.name) && type == o.type && text == o.text && number == o.number;
+}
 
 RegValue Sz(std::string name, std::string text) {
     RegValue v;
@@ -58,7 +60,7 @@ RegValue Dword(std::string name, std::uint32_t n) {
 const RegValue* FindValue(const RegValues& values, const std::string& name) {
     const std::string want = okay::str::LowerAscii(name);
     for (const RegValue& v : values)
-        if (v.LowerName() == want) return &v;
+        if (okay::str::LowerAscii(v.name) == want) return &v;
     return nullptr;
 }
 
@@ -81,14 +83,8 @@ static std::string Hex(const std::string& bytes) {
 static bool Unhex(const std::string& h, std::string& out) {
     if (h.size() % 2) return false;
     out.clear();
-    auto nib = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    };
     for (std::size_t i = 0; i < h.size(); i += 2) {
-        const int a = nib(h[i]), b = nib(h[i + 1]);
+        const int a = okay::str::HexDigitValue(h[i]), b = okay::str::HexDigitValue(h[i + 1]);
         if (a < 0 || b < 0) return false;
         out += char((a << 4) | b);
     }

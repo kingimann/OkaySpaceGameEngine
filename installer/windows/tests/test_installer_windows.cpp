@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "okayinstall/Common.hpp"
+#include "TestSupport.hpp"
 #include "okayinstall/Detect.hpp"
 #include "okayinstall/Durable.hpp"
 #include "okayinstall/Operations.hpp"
@@ -36,29 +37,10 @@
 using namespace okayinstall;
 using namespace okayinstall::win;
 
-static int g_fail = 0, g_checks = 0;
-#define CHECK(c) do { ++g_checks; if (!(c)) { ++g_fail; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
-#define CHECK_MSG(c, m) do { ++g_checks; if (!(c)) { ++g_fail; std::printf("FAIL %s:%d: %s (%s)\n", __FILE__, __LINE__, #c, std::string(m).c_str()); } } while (0)
+using namespace okayinstall::test;
 
 // ---- helpers -------------------------------------------------------------------------------------------------------
 
-static void Put(const fs::path& p, const std::string& text) {
-    std::error_code ec;
-    fs::create_directories(p.parent_path(), ec);
-    std::ofstream(p, std::ios::binary) << text;
-}
-static std::string Get(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-}
-static std::string ShaOf(const std::string& text) {
-    const fs::path tmp = fs::temp_directory_path() / ("okayinstall-wsha-" + RandomTag());
-    Put(tmp, text);
-    std::string h;
-    HashFile(tmp, h);
-    fs::remove(tmp);
-    return h;
-}
 // Files under a folder as path -> content (the installer's working files left out).
 static std::map<std::string, std::string> Snapshot(const fs::path& root) {
     std::map<std::string, std::string> out;
@@ -71,27 +53,6 @@ static std::map<std::string, std::string> Snapshot(const fs::path& root) {
     }
     return out;
 }
-
-class FakePlatform : public Platform {
-public:
-    explicit FakePlatform(const fs::path& base) : base_(base) {}
-    Locations Paths() const override {
-        Locations l;
-        l.home = base_ / "home";
-        l.userPrograms = base_ / "home" / "programs";
-        l.systemPrograms = base_ / "opt";
-        l.userData = base_ / "home" / "data";
-        l.systemData = base_ / "varlib";
-        l.forbiddenTrees = {base_ / "sys"};
-        l.forbiddenExact = {l.home, l.systemPrograms, l.userPrograms};
-        return l;
-    }
-    bool IsElevated() const override { return true; }
-    bool CanWrite(const fs::path&) const override { return true; }
-
-private:
-    fs::path base_;
-};
 
 static Manifest MakeManifest(const std::string& version, const std::map<std::string, std::pair<std::string, std::string>>& files) {
     Manifest m;
@@ -119,6 +80,7 @@ struct World {
     Manifest v1, v2;
     explicit World(const std::string& name)
         : base(fs::temp_directory_path() / ("okayinstall-wtest-" + name + "-" + RandomTag())), platform(base) {
+        platform.elevated = true;   // installs for everyone are allowed in these tests
         for (const char* d : {"home/programs", "opt", "sys", "menu-user", "menu-all", "desk-user", "desk-public"})
             fs::create_directories(base / d);
         const std::map<std::string, std::pair<std::string, std::string>> a = {

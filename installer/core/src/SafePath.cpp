@@ -18,6 +18,8 @@ bool No(std::string* why, const char* w) {
     return false;
 }
 
+}  // namespace
+
 bool IsReservedDeviceName(std::string_view part) {
     // The name before the first dot is what Windows checks ("nul.txt" is the device too).
     const std::string stem = okay::str::LowerAscii(std::string(part.substr(0, part.find('.'))));
@@ -28,8 +30,6 @@ bool IsReservedDeviceName(std::string_view part) {
         return true;
     return false;
 }
-
-}  // namespace
 
 bool IsSafeRelative(std::string_view rel, std::string* why) {
     if (rel.empty()) return No(why, "empty path");

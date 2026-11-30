@@ -35,7 +35,7 @@ if(OKAY_BUILD_TESTS AND NOT WIN32)
     # plan, and whole installs / updates / uninstalls / NSIS takeovers through the core with a fake registry and shell,
     # including a failure and a crash at every step.
     add_executable(test_installer_windows tests/test_installer_windows.cpp)
-    target_include_directories(test_installer_windows PRIVATE ${PROJECT_SOURCE_DIR}/engine/include)
+    target_include_directories(test_installer_windows PRIVATE ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/installer/core/tests)
     target_link_libraries(test_installer_windows PRIVATE okayinstall_windows)
     add_test(NAME installer_windows COMMAND test_installer_windows)
     set_tests_properties(installer_windows PROPERTIES TIMEOUT 300)

@@ -11,6 +11,7 @@
 // the "System Error Codes", OpenProcessToken and GetTokenInformation(TokenElevation = 20, TOKEN_ELEVATION is one DWORD).
 // Key names compare without case (ASCII letters), as the registry does. Our own code.
 #include "handles.hpp"
+#include "okay/Core/StringUtil.hpp"
 #include "text.hpp"
 #include "winrun.hpp"
 
@@ -54,12 +55,7 @@ std::map<std::string, Key>& Store() {
     return s;
 }
 
-std::string Lower(const std::string& s) {
-    std::string o = s;
-    for (char& c : o) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-    return o;
-}
-bool SameName(const std::u16string& a, const std::u16string& b) { return Lower(Utf16ToUtf8(a.c_str(), long(a.size()))) == Lower(Utf16ToUtf8(b.c_str(), long(b.size()))); }
+bool SameName(const std::u16string& a, const std::u16string& b) { return okay::str::LowerAscii(Utf16ToUtf8(a.c_str(), long(a.size()))) == okay::str::LowerAscii(Utf16ToUtf8(b.c_str(), long(b.size()))); }
 
 struct KeyObject : KernelObject {
     std::string path;   // lower case, as in Store()
@@ -82,7 +78,7 @@ std::string PathOf(void* h, const char16_t* sub) {
     std::string rest = Utf16ToUtf8(sub);
     while (!rest.empty() && rest.front() == '\\') rest.erase(rest.begin());
     while (!rest.empty() && rest.back() == '\\') rest.pop_back();
-    return rest.empty() ? base : base + "\\" + Lower(rest);
+    return rest.empty() ? base : base + "\\" + okay::str::LowerAscii(rest);
 }
 // The original spelling of each part of `sub` (for the names RegEnumKeyExW gives back).
 std::vector<std::u16string> PartsOf(const char16_t* sub) {
@@ -122,7 +118,7 @@ LONG WINAPI RegCreateKeyExW(void* key, const char16_t* sub, DWORD, char16_t*, DW
     std::string path = base;
     bool created = false;
     for (const std::u16string& part : PartsOf(sub)) {
-        path += "\\" + Lower(Utf16ToUtf8(part.c_str(), long(part.size())));
+        path += "\\" + okay::str::LowerAscii(Utf16ToUtf8(part.c_str(), long(part.size())));
         if (!Store().count(path)) {
             Store()[path].name = part;
             created = true;

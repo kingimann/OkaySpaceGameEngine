@@ -1,7 +1,7 @@
 // The shortcut plan and the fake shell (Shortcuts.hpp says which documentation it follows). Our own code.
 #include "okayinstall/win/Shortcuts.hpp"
 
-#include <fstream>
+#include <cstdlib>
 #include <sstream>
 
 #include "okay/Core/StringUtil.hpp"
@@ -27,13 +27,7 @@ std::string SafeLinkName(const std::string& name) {
         if (!s.empty() && static_cast<unsigned char>(s.back()) >= 0xC0) s.pop_back();
         while (!s.empty() && (s.back() == ' ' || s.back() == '.')) s.pop_back();
     }
-    const std::string lower = okay::str::LowerAscii(s);
-    const std::string stem = lower.substr(0, lower.find('.'));
-    static const char* reserved[] = {"con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
-                                     "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"};
-    for (const char* r : reserved)
-        if (stem == r) return "_" + s;
-    return s;
+    return !s.empty() && IsReservedDeviceName(s) ? "_" + s : s;
 }
 
 static std::string Folded(const fs::path& p) {

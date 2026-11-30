@@ -510,15 +510,18 @@ nightly Windows job (follow-up 4).
 | Test | What it checks | Result |
 |---|---|---|
 | `installer_hardening` (new) | the four bugs; `CheckFiles` (missing, changed, unreadable, extra, leftovers) and `RepairFiles` (a bad download refused, the kept old file, refused and running files), with a failure and a crash at each of the 14 fault points of a two-file repair, then recovery: each file old or new, never lost; long paths (over 260 characters) and unusual names (spaces, accents, CJK, emoji, punctuation, a 250-character part, 30 folders deep) through install, repair and uninstall, and a 255-character name; fuzzing (3000 manifests and records, 1000 lists of installs, 1000 damaged journals: nothing crashes, nothing outside the folder changes, what is accepted is valid and round-trips); a soak of 400 install / update / modify / repair / uninstall rounds with a crash at a random point and a random recovery, after each the folder exactly one valid state | 13021 checks, 0 failed |
-| `installer_fuzz_formats` (new) | 3000 damaged OKPK containers and 3000 with a damaged index (its SHA-256 recomputed so the JSON is reached), hostile trailers at the edges of 64 bits, a 512 MB inflate claim; 9000 damaged `sdks.json` files | 27437 checks, 0 failed |
+| `installer_fuzz_formats` (new) | 3000 damaged OKPK containers and 3000 with a damaged index (its SHA-256 recomputed so the JSON is reached), hostile trailers at the edges of 64 bits, a 512 MB inflate claim; 9000 damaged `sdks.json` files | 28811 checks, 0 failed |
 | `install_verify` | the earlier 169 checks unchanged; a repair cut off half-way then finished by the next one; a step that cannot finish rolled back; an editor version checked against its record (and not when the record disagrees with `versions.json`); schema 1 through the core | 198 checks, 0 failed |
 | `launcher_versions` | the earlier checks unchanged (13 named steps, a failure at each); the record; a crash at every journal point of an install, then the Versions page's recovery (rolled back, or finished after the commit), and the same for a kept copy; a copy changed under the copy refused | 15834 checks, 0 failed |
 | `installer_core`, `installer_download`, `installer_app`, `installer_windows`, `installer_sdk`, `install_manifest`, `update_security`, `installer_core_no_engine` | unchanged | all pass |
 | all of the above under ASan and UBSan (`-fsanitize=address,undefined`, leaks on, halt on error) | | 0 errors, 0 failed |
 
-The longer runs (`OKAY_FUZZ_ROUNDS`, `OKAY_SOAK_ROUNDS`) are listed in the report of this change. MinGW
+A longer run under ASan and UBSan (`OKAY_FUZZ_ROUNDS=20000 OKAY_SOAK_ROUNDS=3000`): `installer_hardening` 20000 manifests and
+records, 6666 lists of installs, 6666 damaged journals and 3000 soak rounds (1066 of them crashed and recovered), 88900 checks, 0
+failed; `installer_fuzz_formats` 20000 rounds each way and 60000 `sdks.json` files, 182628 checks, 0 failed. Most damaged journals
+cannot be read at all, and recovery then keeps them and touches nothing (follow-up 13). MinGW
 (`x86_64-w64-mingw32-g++-win32 -Wall -Wextra`): every changed launcher and core file and the two launcher tests compile with no
-warning. Nothing was run on Windows; the Windows CI job runs `install_verify` and `launcher_versions`, which now run the core's
+warning. Nothing was run on Windows; the nightly Windows tests (`windows-tests.yml`, not run on pull requests) run `install_verify` and `launcher_versions`, which now run the core's
 Windows file code (MoveFileExW, the lock) for the first time.
 
 ## 11. Decisions taken (safe defaults)

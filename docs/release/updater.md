@@ -237,7 +237,7 @@ check and rollback). Results: "All 214 files OK.", "3 files were damaged and hav
 still the older release's: Verify files reports them as changed and Repair brings them to the installed version. That is expected.
 
 **Not verified:** nothing ran on Windows or against the real release server (the core's journal on Windows, `MoveFileExW` and the lock,
-is compiled with MinGW and runs in the Windows CI job's `install_verify` and `launcher_versions`, never on the owner's PC); no release has published a per-file list yet (the first one
+is compiled with MinGW and runs in the nightly Windows tests' `install_verify` and `launcher_versions` (`windows-tests.yml`), never on the owner's PC); no release has published a per-file list yet (the first one
 is the next release made with release.yml). The Versions page buttons were compiled, not clicked. Tested on Linux: the rules with a fake
 install folder and a fake download source, the generator's self-test, and the publish script's refusal of a list for another version.
 

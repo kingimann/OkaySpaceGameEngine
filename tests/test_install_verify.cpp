@@ -114,6 +114,15 @@ struct FakeServer {
     }
 };
 
+// The launcher's repair as VerifyFilesJob sets it up: downloads from `server`, the running launcher's old file kept as OkaySpace.exe.old.
+RepairIO LauncherRepair(FakeServer& server) {
+    RepairIO rio;
+    rio.fetch = server.Fn();
+    rio.backupFor = [](const fs::path& p) { fs::path b = p; b += ".old"; return b; };
+    rio.keepBackup = [](const fs::path& p) { return p.filename() == "OkaySpace.exe"; };
+    return rio;
+}
+
 // A stored (uncompressed) zip, written by hand from the ZIP format's description: local headers, the central directory, the end record.
 std::string StoredZip(const std::map<std::string, std::string>& files) {
     std::string out, cd;
@@ -351,10 +360,7 @@ int main() {
         const Expected e = Parse(ManifestFor(Release()));
         const Report r = Scan(t.path, e);
         FakeServer server;
-        RepairIO rio;
-        rio.fetch = server.Fn();
-        rio.backupFor = [](const fs::path& p) { fs::path b = p; b += ".old"; return b; };
-        rio.keepBackup = [](const fs::path& p) { return p.filename() == "OkaySpace.exe"; };
+        const RepairIO rio = LauncherRepair(server);
         const RepairResult rr = Repair(t.path, e, r, rio);
         CHECK(rr.ok() && Read(t.path / "OkaySpace.exe") == Release()["OkaySpace.exe"] && Read(t.path / "OkaySpace.exe.old") == "MZ damaged launcher");
     }
@@ -496,10 +502,7 @@ int main() {
         CHECK(okayinstall::HasPending(t.path) && !fs::exists(t.path / "OkaySpace.exe"));   // moved aside, the new one not in yet
         // The next Verify files: its repair puts the cut-off step back first, then repairs both files.
         FakeServer server;
-        RepairIO rio;
-        rio.fetch = server.Fn();
-        rio.backupFor = [](const fs::path& p) { fs::path b = p; b += ".old"; return b; };
-        rio.keepBackup = [](const fs::path& p) { return p.filename() == "OkaySpace.exe"; };
+        const RepairIO rio = LauncherRepair(server);
         const RepairResult rr = Repair(t.path, e, Scan(t.path, e), rio);
         CHECK(rr.ok() && rr.repaired.size() == 2 && Scan(t.path, e).bad.empty());
         CHECK(Read(t.path / "OkaySpace.exe.old") == "MZ damaged launcher");

@@ -40,19 +40,6 @@ using namespace okayinstall::test;
 
 namespace {
 
-// A small, repeatable random source (xorshift64*; not for anything secret).
-struct Rng {
-    std::uint64_t s;
-    explicit Rng(std::uint64_t seed) : s(seed ? seed : 0x9E3779B97F4A7C15ull) {}
-    std::uint64_t Next() {
-        s ^= s >> 12;
-        s ^= s << 25;
-        s ^= s >> 27;
-        return s * 0x2545F4914F6CDD1Dull;
-    }
-    std::size_t Below(std::size_t n) { return n ? std::size_t(Next() % n) : 0; }
-    bool Chance(int percent) { return int(Next() % 100) < percent; }
-};
 
 int EnvInt(const char* name, int fallback) {
     const char* v = std::getenv(name);
@@ -395,32 +382,12 @@ void TestUnusualNames() {
 
 // ---- fuzzing ------------------------------------------------------------------------------------------------------------
 
-const char* const kTokens[] = {"1e309", "-1", "18446744073709551616", "99999999999999999999999999", "1.5", "0", "-0", "null",
+const std::vector<std::string> kTokens = {"1e309", "-1", "18446744073709551616", "99999999999999999999999999", "1.5", "0", "-0", "null",
                                "true", "\"\"", "[]", "{}", "\"../x\"", "\"C:/x\"", "\"a\\\\b\"", "\"con\"", "\"\\u0000\"",
                                "\"\\ud800\"", "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[", "\"2.0.0\"", "\"okayspace-install\"", "\"okay-install\"",
                                "\"core\"", "\"editor\"", "4294967296", "9007199254740993", "\"" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "\""};
+const std::vector<std::string> kHuge = {"-1", "18446744073709551616", "99999999999999999999999999"};
 
-std::string Mutate(std::string s, Rng& rng) {
-    const int edits = 1 + int(rng.Below(4));
-    for (int e = 0; e < edits; ++e) {
-        if (s.empty()) { s = kTokens[rng.Below(sizeof kTokens / sizeof *kTokens)]; continue; }
-        const std::size_t at = rng.Below(s.size());
-        switch (rng.Below(7)) {
-        case 0: s[at] = char(s[at] ^ (1u << rng.Below(8))); break;                           // flip a bit
-        case 1: s.resize(at); break;                                                          // truncate
-        case 2: s.erase(at, 1 + rng.Below(16)); break;                                        // drop a few bytes
-        case 3: s.insert(at, s.substr(rng.Below(s.size()), rng.Below(64))); break;            // repeat a piece
-        case 4: s.insert(at, kTokens[rng.Below(sizeof kTokens / sizeof *kTokens)]); break;    // an interesting token
-        case 5: {                                                                             // replace a number with a huge one
-            const std::size_t d = s.find_first_of("0123456789", at);
-            if (d != std::string::npos) s.replace(d, 1, kTokens[rng.Below(3) + 1]);
-            break;
-        }
-        default: s[at] = char(rng.Below(256)); break;                                         // any byte
-        }
-    }
-    return s;
-}
 
 std::string GoodManifestText(int schema) {
     if (schema == 1) {
@@ -457,7 +424,7 @@ void FuzzManifestsAndRecords(int rounds) {
         CHECK_MSG(ParseManifest(s, m, err) || ParseRecord(s, r, err), err);
     }
     for (int i = 0; i < rounds; ++i) {
-        const std::string text = Mutate(seeds[std::size_t(i) % seeds.size()], rng);
+        const std::string text = Mutate(seeds[std::size_t(i) % seeds.size()], rng, kTokens, kHuge);
         Manifest m;
         if (ParseManifest(text, m, err)) {
             ++accepted;
@@ -508,7 +475,7 @@ void FuzzIndex(int rounds) {
     Rng rng(0x5EED0002);
     int ok = 0;
     for (int i = 0; i < rounds; ++i) {
-        Put(IndexFile(folder), Mutate(seed, rng));
+        Put(IndexFile(folder), Mutate(seed, rng, kTokens, kHuge));
         Index idx;
         if (LoadIndex(folder, idx, err)) {
             ++ok;
@@ -555,8 +522,8 @@ void FuzzJournal(int rounds) {
         fs::remove_all(root, ec);
         fs::copy(tmpl, root, fs::copy_options::recursive, ec);
         const int which = int(rng.Below(3));
-        if (which != 1) Put(JournalPath(root), Mutate(plan, rng));
-        if (which != 0) Put(TxnFolder(root) / "state.json", Mutate(state, rng));
+        if (which != 1) Put(JournalPath(root), Mutate(plan, rng, kTokens, kHuge));
+        if (which != 0) Put(TxnFolder(root) / "state.json", Mutate(state, rng, kTokens, kHuge));
         if (rng.Chance(10)) fs::remove(TxnFolder(root) / "state.json", ec);
         TxnHooks hooks;
         const RecoverResult rr = Recover(root, rng.Chance(50) ? RecoverMode::RollBack : RecoverMode::Resume, hooks);

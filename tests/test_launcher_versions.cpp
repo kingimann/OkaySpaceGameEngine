@@ -191,6 +191,19 @@ InstallPlan PlanFor(const Index& idx, const std::string& ver, const fs::path& la
     return PlanInstall(idx, ver, bucket ? kBucket : "", launcher / "Tools" / "SDL2.dll", true);
 }
 
+/// versions.json with 2.850.1 (LTS) and 2.850.0, and a server that has both in the bucket only (one address per file).
+struct TwoReleases {
+    Index idx;
+    Server srv;
+};
+TwoReleases MakeTwoReleases() {
+    TwoReleases r;
+    r.idx = ParseIndex(IndexJson({EntryJson("2.850.1", "lts", true), EntryJson("2.850.0", "latest", true)}, "2.856.0", "2.850.1"));
+    r.srv.AddRelease("2.850.1", true, false);
+    r.srv.AddRelease("2.850.0", true, false);
+    return r;
+}
+
 bool Complete(const fs::path& launcher, const std::string& ver) {
     const fs::path tools = okayver::VersionsDir(launcher) / ver / "Tools";
     return okayver::IsInstalled(launcher, ver) && fs::is_regular_file(tools / "OkaySpacePlayer.exe") && fs::is_regular_file(tools / "SDL2.dll") &&
@@ -639,10 +652,9 @@ int main() {
     {
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.856.0");
-        const Index idx = ParseIndex(IndexJson({EntryJson("2.850.1", "lts", true), EntryJson("2.850.0", "latest", true)}, "2.856.0", "2.850.1"));   // the bucket: one address per file
-        Server srv;
-        srv.AddRelease("2.850.1", true, false);
-        srv.AddRelease("2.850.0", true, false);
+        TwoReleases rel = MakeTwoReleases();   // the bucket: one address per file
+        const Index& idx = rel.idx;
+        Server& srv = rel.srv;
         CHECK(Install(launcher, PlanFor(idx, "2.850.0", launcher), {}, MakeIO(srv)).ok());
         const auto others = Snapshot(okayver::VersionsDir(launcher) / "2.850.0");
         auto Untouched = [&]() {
@@ -1703,10 +1715,9 @@ int main() {
     {
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.856.0");
-        const Index idx = ParseIndex(IndexJson({EntryJson("2.850.1", "lts", true), EntryJson("2.850.0", "latest", true)}, "2.856.0", "2.850.1"));
-        Server srv;
-        srv.AddRelease("2.850.1", true, false);
-        srv.AddRelease("2.850.0", true, false);
+        TwoReleases rel = MakeTwoReleases();
+        const Index& idx = rel.idx;
+        Server& srv = rel.srv;
         CHECK(Install(launcher, PlanFor(idx, "2.850.0", launcher), {}, MakeIO(srv)).ok());
         const fs::path v0 = okayver::VersionsDir(launcher) / "2.850.0";
         // The record lists every file with its size, SHA-256 and the name it is published under; the editor is put in place last.

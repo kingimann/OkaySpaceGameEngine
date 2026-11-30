@@ -22,17 +22,6 @@ using namespace okayinstall::test;
 
 namespace {
 
-struct Rng {
-    std::uint64_t s;
-    explicit Rng(std::uint64_t seed) : s(seed) {}
-    std::uint64_t Next() {
-        s ^= s >> 12;
-        s ^= s << 25;
-        s ^= s >> 27;
-        return s * 0x2545F4914F6CDD1Dull;
-    }
-    std::size_t Below(std::size_t n) { return n ? std::size_t(Next() % n) : 0; }
-};
 
 int Rounds() {
     const char* v = std::getenv("OKAY_FUZZ_ROUNDS");
@@ -40,30 +29,11 @@ int Rounds() {
     return n > 0 ? n : 3000;
 }
 
-const char* const kTokens[] = {"18446744073709551615", "18446744073709551616", "-1", "1e309", "0", "8", "4294967296", "null", "\"deflate\"",
+const std::vector<std::string> kTokens = {"18446744073709551615", "18446744073709551616", "-1", "1e309", "0", "8", "4294967296", "null", "\"deflate\"",
                                "\"store\"", "\"../x\"", "\"a/../../b\"", "\"con\"", "[[[[[[[[[[[[[[[[", "{}", "[]", "\"\\u0000\"",
                                "536870913", "9007199254740993", "\"" "0000000000000000000000000000000000000000000000000000000000000000" "\""};
+const std::vector<std::string> kHuge = {"18446744073709551615", "18446744073709551616", "-1"};
 
-std::string Mutate(std::string s, Rng& rng) {
-    const int edits = 1 + int(rng.Below(4));
-    for (int e = 0; e < edits; ++e) {
-        if (s.empty()) { s = kTokens[rng.Below(sizeof kTokens / sizeof *kTokens)]; continue; }
-        const std::size_t at = rng.Below(s.size());
-        switch (rng.Below(6)) {
-        case 0: s[at] = char(s[at] ^ (1u << rng.Below(8))); break;
-        case 1: s.resize(at); break;
-        case 2: s.erase(at, 1 + rng.Below(16)); break;
-        case 3: s.insert(at, s.substr(rng.Below(s.size()), rng.Below(48))); break;
-        case 4: s.insert(at, kTokens[rng.Below(sizeof kTokens / sizeof *kTokens)]); break;
-        default: {
-            const std::size_t d = s.find_first_of("0123456789", at);
-            if (d != std::string::npos) s.replace(d, 1, kTokens[rng.Below(3)]);
-            else s[at] = char(rng.Below(256));
-        }
-        }
-    }
-    return s;
-}
 
 std::uint64_t Le64(const std::string& s, std::size_t at) {
     std::uint64_t v = 0;
@@ -136,9 +106,9 @@ void FuzzContainer(int rounds) {
     extracted = 0;
     for (int i = 0; i < rounds; ++i) {
         int e = 0;
-        if (Probe(dir, Mutate(good, rng), rawOpened, e)) {}
+        if (Probe(dir, Mutate(good, rng, kTokens, kHuge), rawOpened, e)) {}
         extracted += e;
-        Probe(dir, WithIndex(good, Mutate(index, rng)), indexOpened, extracted);
+        Probe(dir, WithIndex(good, Mutate(index, rng, kTokens, kHuge)), indexOpened, extracted);
     }
     // Hostile trailers: lengths and offsets at the edges of 64 bits.
     const std::uint64_t edges[] = {0, 1, 7, 8, 63, 64, 72, good.size(), good.size() + 1, ~0ull, ~0ull - 7, 1ull << 63};
@@ -185,7 +155,7 @@ void FuzzSdksJson(int rounds) {
     Rng rng(0x5D45);
     int goodReads = 0;
     for (int i = 0; i < rounds; ++i) {
-        const std::string text = Mutate(good, rng);
+        const std::string text = Mutate(good, rng, kTokens, kHuge);
         const sdk::SeamRead r = sdk::ReadSdksJson(text, true);
         if (r.kind == sdk::SeamRead::Kind::Good) {
             ++goodReads;

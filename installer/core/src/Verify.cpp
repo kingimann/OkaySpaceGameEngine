@@ -15,8 +15,6 @@ namespace okayinstall {
 
 namespace {
 
-std::string Lower(std::string_view s) { return FoldNameCase(s); }   // names compared as Windows compares them
-
 bool EndsWith(const std::string& s, const std::string& suffix) {
     return !suffix.empty() && s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
@@ -82,7 +80,7 @@ CheckReport CheckFiles(const fs::path& root, const std::vector<FileEntry>& files
     std::set<std::string> listed;   // lower case: Windows compares names without case
     std::set<std::string> dirs;     // folders that hold listed files ("" = the root)
     for (const FileEntry& f : files) {
-        listed.insert(Lower(f.path));
+        listed.insert(FoldNameCase(f.path));
         const std::size_t s = f.path.rfind('/');
         dirs.insert(s == std::string::npos ? std::string() : f.path.substr(0, s));
     }
@@ -125,7 +123,7 @@ CheckReport CheckFiles(const fs::path& root, const std::vector<FileEntry>& files
         if (cancelled()) { r.cancelled = true; --r.checked; return r; }
         r.bytes += f.size;
         if (!read) { bad(FileState::Unreadable, "it is locked or in use"); continue; }
-        if (Lower(got) != f.sha256) { bad(FileState::Changed, "its contents differ from the release"); continue; }
+        if (FoldNameCase(got) != f.sha256) { bad(FileState::Changed, "its contents differ from the release"); continue; }
         ++r.ok;
     }
     // Extra files: one level in each folder that holds listed files (never a whole tree). Our own leftovers go.
@@ -143,8 +141,8 @@ CheckReport CheckFiles(const fs::path& root, const std::vector<FileEntry>& files
         std::sort(names.begin(), names.end());
         for (const std::string& n : names) {
             const std::string rel = d.empty() ? n : d + "/" + n;
-            if (listed.count(Lower(rel)) || (opt.skipExtra && opt.skipExtra(rel))) continue;
-            if (EndsWith(n, opt.leftoverSuffix) && listed.count(Lower(rel.substr(0, rel.size() - opt.leftoverSuffix.size())))) {
+            if (listed.count(FoldNameCase(rel)) || (opt.skipExtra && opt.skipExtra(rel))) continue;
+            if (EndsWith(n, opt.leftoverSuffix) && listed.count(FoldNameCase(rel.substr(0, rel.size() - opt.leftoverSuffix.size())))) {
                 std::error_code e3;
                 fs::remove(dir / RelPath(n), e3);
                 if (!e3) { r.leftovers.push_back(rel); continue; }

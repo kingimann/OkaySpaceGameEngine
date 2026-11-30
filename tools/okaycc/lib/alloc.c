@@ -11,6 +11,7 @@ struct Blk {
 
 struct Blk *freep;
 struct Blk *heap_lo;
+struct Blk *heap_tail; /* the block with the highest address (next == 0): growing appends after it */
 char *heap_hi;
 int heap_on;
 
@@ -63,6 +64,7 @@ int blk_grow(int n) {
         b->prev = 0;
         b->next = 0;
         heap_lo = b;
+        heap_tail = b;
         heap_hi = (char *)got;
         heap_on = 1;
         blk_insert(b);
@@ -80,14 +82,14 @@ int blk_grow(int n) {
     b->next = 0;
     b->prev = 0;
     if (heap_lo) {
-        struct Blk *tail;
-        tail = heap_lo;
-        while (tail->next) tail = tail->next;
-        tail->next = b;
-        b->prev = tail;
+        /* (it walked the whole block list to find the last one each time: quadratic in the number of
+         * blocks, minutes for a program with a few hundred thousand) */
+        heap_tail->next = b;
+        b->prev = heap_tail;
     } else {
         heap_lo = b;
     }
+    heap_tail = b;
     heap_hi = (char *)got;
     blk_insert(b);
     return 1;
@@ -112,6 +114,7 @@ struct Blk *blk_take(int n) {
         if (rest->next) rest->next->prev = rest;
         b->next = rest;
         b->size = n;
+        if (rest->next == 0) heap_tail = rest;
         blk_insert(rest);
     }
     b->used = 1;
@@ -202,6 +205,7 @@ void free(char *p) {
         b->size = b->size + 32 + n->size;
         b->next = n->next;
         if (b->next) b->next->prev = b;
+        else heap_tail = b;
     }
     prev = b->prev;
     if (prev && !prev->used) {
@@ -209,6 +213,7 @@ void free(char *p) {
         prev->size = prev->size + 32 + b->size;
         prev->next = b->next;
         if (prev->next) prev->next->prev = prev;
+        else heap_tail = prev;
         b = prev;
     }
     blk_insert(b);
@@ -239,6 +244,7 @@ char *realloc(char *p, int n) {
             if (rest->next) rest->next->prev = rest;
             b->next = rest;
             b->size = need;
+            if (rest->next == 0) heap_tail = rest;
             free(blk_mem(rest));
         }
         return p;

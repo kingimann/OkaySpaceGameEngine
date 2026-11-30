@@ -32,5 +32,15 @@ struct Pool {
 template <class T> int Pool<T>::live = 1;
 template <class T> std::string Pool<T>::label = "pool";
 
+// An inline static data member (static inline bool s_frozen = false; in okay/Core/Time.hpp) is one
+// object in the program ([dcl.inline] p6): set through an inline function in one file, read in another.
+struct Clock41 {
+    static inline bool s_frozen = false;
+    static inline float s_scale = 1.0f;
+    static inline const char* s_name = "clock";
+    static void Freeze(bool f) { s_frozen = f; }
+};
+
 int FromB();
+bool FrozenSeenByB();
 float PiB();

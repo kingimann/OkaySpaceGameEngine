@@ -7,3 +7,4 @@ int FromB() {
     return Counter() + (int)geo::scene_build::kName.size() + (int)geo::scene_build::kTable[2];
 }
 float PiB() { return geo::scene_build::kPi * 2.0f; }
+bool FrozenSeenByB() { return Clock41::s_frozen && Clock41::s_scale == 0.5f; }

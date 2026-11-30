@@ -5234,6 +5234,19 @@ private:
         else if (isP("{")) decl->init = parseInitializer();
         if (decl->init) decl->isStatic = true;
         else decl->isExtern = true;
+        if (decl->init && decl->type && !topLevelConst(*decl->type)) {
+            // static inline bool s_frozen = false;: an inline variable, one object in the program
+            // ([dcl.inline] p6, [class.static.data] p4), a weak symbol every file that uses it
+            // defines. It was a local symbol, one per file: Time::SetFrozen inlined into Game.cpp set
+            // Game.cpp's copy and Time.cpp never saw the pause. (A const one stays a constant of
+            // the file; a class with a constructor or destructor is still built in each file.)
+            const Type* ct = decl->type->kind == Type::Kind::Struct && !decl->type->tag.empty() ? classOf(decl->type->tag)
+                                                                                                : nullptr;
+            if (!ct || (!ct->needCtor && !ct->needDtor)) {
+                decl->isStatic = false;
+                decl->isInline = true;
+            }
+        }
         if (decl->init && decl->init->kind != Expr::Kind::Brace && decl->type && decl->type->kind == Type::Kind::Struct &&
             !decl->type->tag.empty() && classOf(decl->type->tag) && !classOf(decl->type->tag)->needDtor &&
             bodyDepth_ == 0) {

@@ -11,5 +11,8 @@ int main() {
     std::printf("%.1f %d\n", geo::scene_build::kTable[1], (int)(&Counter() != nullptr));
     Pool<int>::live *= 3;
     std::printf("%d %s\n", Pool<int>::live, Pool<int>::label.c_str());
+    Clock41::Freeze(true);
+    Clock41::s_scale = 0.5f;
+    std::printf("%d %s\n", (int)FrozenSeenByB(), Clock41::s_name);
     return 0;
 }

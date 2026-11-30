@@ -2,8 +2,7 @@
 
 > **Status (2026-11-30, branch `claude2/lua-js-okay-1`):** Lua is bound to the OkayEngine script API (`Okay.*`), the
 > other engine's names are refused, and the shared debugger and hot reload work. Tested on Linux: `lua_js_debug`
-> (101 checks, 0 failures); `lua_script` / `js_script` last full run had 4 / 1 failures that were test expectations
-> (fixed after, rerun not finished when work stopped). Not run: `starter_script`, `script_ide`, `scripting`, `vs_types`,
+> (101 checks, 0 failures), `lua_script` (172 checks, 0 failures), `js_script` (174 checks, 0 failures). Not run: `starter_script`, `script_ide`, `scripting`, `vs_types`,
 > `examples_work`, `display_names`, `okay_api`, `scripting_examples`, precheck. Unfinished: `setting` lines in the
 > Inspector, okay.js (web) still on the older API, nothing built on Windows.
 

@@ -5872,6 +5872,18 @@ private:
         }
     };
 
+    // The token that closes the template argument list opened by the '<' at lt (a '>', or the '>>'
+    // that closes it with an inner one), or end if none does before end.
+    std::size_t angleEnd(std::size_t lt, std::size_t end) const {
+        int depth = 0;
+        std::size_t gt = lt;
+        for (; gt < end; ++gt) {
+            if (isP(toks_[gt], "<")) ++depth;
+            else if (isP(toks_[gt], ">") && --depth == 0) break;
+            else if (isP(toks_[gt], ">>") && (depth -= 2) <= 0) break;
+        }
+        return gt;
+    }
     bool outOfClassMember(const TDecl& td) {
         if (memberCls_ || td.start >= td.end) return false;
         OutDef od;
@@ -5894,13 +5906,7 @@ private:
             else if (isP(toks_[k], ")")) --paren;
             else if (paren == 0 && (isP(toks_[k], "{") || isP(toks_[k], ";"))) return false;
             if (paren != 0 || toks_[k].kind != Tok::Ident || !isP(toks_[k + 1], "<") || !ctmpl_.count(toks_[k].text)) continue;
-            std::size_t gt = k + 1;
-            int depth = 0;
-            for (; gt < td.end; ++gt) {
-                if (isP(toks_[gt], "<")) ++depth;
-                else if (isP(toks_[gt], ">") && --depth == 0) break;
-                else if (isP(toks_[gt], ">>") && (depth -= 2) <= 0) break;
-            }
+            const std::size_t gt = angleEnd(k + 1, td.end);
             if (gt + 2 >= td.end || !isP(toks_[gt], ">") || !isP(toks_[gt + 1], "::")) continue;
             const std::size_t m = gt + 2;
             std::string member;
@@ -6132,14 +6138,7 @@ private:
             ps.td = td;
             ps.start = td.start;
             ps.skipFrom = i_ + 2;
-            std::size_t gt = i_ + 2;
-            int depth = 0;
-            for (; gt < td.end; ++gt) {
-                if (isP(toks_[gt], "<")) ++depth;
-                else if (isP(toks_[gt], ">") && --depth == 0) break;
-                else if (isP(toks_[gt], ">>") && (depth -= 2) <= 0) break;
-            }
-            ps.skipTo = gt + 1;
+            ps.skipTo = angleEnd(i_ + 2, td.end) + 1;
             partials_[toks_[i_ + 1].text].push_back(ps);
             i_ = td.end;
             return false;

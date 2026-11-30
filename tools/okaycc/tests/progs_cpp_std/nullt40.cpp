@@ -4,6 +4,8 @@
 // to any pointer. alignof and a class declared alignas(..) ([expr.alignof], [dcl.align]).
 #include <cstddef>
 #include <cstdio>
+#include <functional>
+#include <memory>
 #include <type_traits>
 
 static const char* f(int*) { return "int*"; }
@@ -13,6 +15,11 @@ static const char* g(std::nullptr_t) { return "nullptr_t"; }
 static const char* h(const char*) { return "const char*"; }
 template <class T> static int isNull(T) { return std::is_same<T, std::nullptr_t>::value ? 1 : 0; }
 template <class T> static T* keep(T* p) { return p; }
+
+static std::shared_ptr<int> none(bool give) {
+    if (give) return std::make_shared<int>(7);
+    return nullptr;  // through shared_ptr(nullptr_t)
+}
 
 struct alignas(16) Wide {
     char c;
@@ -44,6 +51,11 @@ int main() {
     std::printf("%zu %zu %zu %zu\n", alignof(int), alignof(double), alignof(char), alignof(int*));
     std::printf("%zu %zu %zu %zu\n", alignof(Wide), sizeof(Wide), alignof(Holder), sizeof(Holder));
     std::printf("%zu %zu %zu %zu\n", alignof(Chunk), sizeof(Chunk), alignof(Small), sizeof(Small));
+    std::shared_ptr<int> s1 = none(true), s2 = none(false);
+    std::unique_ptr<int> u = nullptr;
+    std::function<int()> fn = nullptr;
+    std::shared_ptr<int> s3 = x > 2 ? s1 : nullptr;
+    std::printf("%d %d %d %d %d\n", *s1, s2 == nullptr, u == nullptr, fn == nullptr, *s3);
     std::printf("%zu %zu\n", alignof(std::max_align_t), (size_t)offsetof(Holder, w));
     return 0;
 }

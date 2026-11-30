@@ -1067,13 +1067,6 @@ private:
                 const bool aCls = a.type->kind == Type::Kind::Struct;
                 std::size_t other = aCls ? 2 : 1;
                 ET from = decay(copyET(aCls ? b : a));
-                if ((aCls ? b : a).nullptrLit) {
-                    // c ? sp : nullptr: nullptr is a std::nullptr_t for the class's constructors
-                    auto nt = prim(Type::Kind::Pointer);
-                    nt->inner = prim(Type::Kind::Void);
-                    nt->nullT = true;
-                    from.type = std::move(nt);
-                }
                 if (from.type && convertingTemp(*e.kids[other], *from.type, aCls ? *a.type : *b.type))
                     return checkExprBody(e);
                 // ... or the class branch converts to the other's type by its conversion function
@@ -3724,7 +3717,17 @@ private:
         }
         return ok;
     }
-    bool convertingTemp(Expr& arg, const Type& from, const Type& want) {
+    bool convertingTemp(Expr& arg, const Type& fromIn, const Type& want) {
+        // nullptr (a literal the checker types as the integer 0) is a std::nullptr_t for the
+        // class's constructors: return nullptr; and c ? sp : nullptr for a shared_ptr ([conv.ptr] p1)
+        Type nullT;
+        const bool nullLit = arg.kind == Expr::Kind::Int && arg.text == "nullptr";
+        if (nullLit) {
+            nullT.kind = Type::Kind::Pointer;
+            nullT.inner = prim(Type::Kind::Void);
+            nullT.nullT = true;
+        }
+        const Type& from = nullLit ? nullT : fromIn;
         if (!convertsByCtor(from, want)) return false;
         const Type* T = canonOf(&want);
         std::string tmp = "__cv" + std::to_string(tempN_++);

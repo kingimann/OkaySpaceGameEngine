@@ -2,6 +2,7 @@
 # Survey: compile every engine/src/**/*.cpp alone with okay-cc --obj and record
 # the first error of each file. Not part of CI. Needs tools/okaycc/build.sh first.
 # Usage: tools/okaycc/survey.sh [result-file]      (default build/survey/result.txt)
+#        SURVEY_KEEP=dir tools/okaycc/survey.sh   (also keep the objects, for enginetests.sh)
 #        tools/okaycc/survey.sh --needs             (which missing headers each file needs)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -57,8 +58,9 @@ one() {
   local f=$1 o
   o=$(mktemp "$S/o.XXXXXX")
   err=$( (ulimit -t "$CPU" -v "$MEM"; exec "$CC" --obj "$o" "${ENGINC[@]}" -I "$INC" "$f") 2>&1 >/dev/null; echo "rc=$?")
-  rm -f "$o"
   rc=${err##*rc=}; err=$(echo "$err" | grep -v '^rc=' | head -1)
+  # SURVEY_KEEP=dir keeps each object that compiled as dir/<path with / as _>.o (enginetests.sh links them)
+  if [[ -n "${SURVEY_KEEP:-}" && $rc == 0 ]]; then mv "$o" "$SURVEY_KEEP/${f//\//_}.o"; else rm -f "$o"; fi
   if [[ $rc != 0 && -z "$err" ]]; then err="exit $rc (timeout or crash)"; fi
   if [[ -z "$err" ]]; then echo "OK|$f"; else echo "ERR|$f|$err"; fi
 }
@@ -77,6 +79,7 @@ one_shared() {
   if grep -qxF "$f" <<< "$SHARED_FILES"; then ENGINC+=(-I shared); fi
   one "$f"
 }
+[[ -n "${SURVEY_KEEP:-}" ]] && mkdir -p "$SURVEY_KEEP" && export SURVEY_KEEP
 export -f one one_shared; export CC INC CPU MEM S SHARED_FILES; export ENGINC_S="${ENGINC[*]}"
 find engine/src -name '*.cpp' | sort | xargs -P "$JOBS" -I{} bash -c 'ENGINC=($ENGINC_S); one_shared "$1"' _ {} | sort -t'|' -k2,2 > "$OUT"
 echo "total $(wc -l < "$OUT") ok $(grep -c '^OK' "$OUT")"

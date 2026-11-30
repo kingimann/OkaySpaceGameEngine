@@ -3286,6 +3286,13 @@ add_executable(test_input_deep test_input_deep.cpp)
 target_link_libraries(test_input_deep PRIVATE okay::engine)
 add_test(NAME input_deep COMMAND test_input_deep)
 
+# Keyboard and mouse regression suite (OkayInput stage 1, docs/engine/input_plan.md): made-up Windows messages through the
+# backend's pure message code (engine/src/Platform/Win32KeyMouse.hpp) to Input to actions, fed as player/main.cpp feeds them.
+add_executable(test_input_keyboard_mouse test_input_keyboard_mouse.cpp)
+target_link_libraries(test_input_keyboard_mouse PRIVATE okay::engine)
+target_include_directories(test_input_keyboard_mouse PRIVATE ${CMAKE_SOURCE_DIR}/engine/src/Platform)
+add_test(NAME input_keyboard_mouse COMMAND test_input_keyboard_mouse)
+
 # OkayInput Driver seam (designed, not built; docs/engine/okayinput_driver.md): the protocol message layouts, every check
 # the future driver runs on a request (malformed messages, limits, access, a fuzz loop), and the VirtualPad unavailable
 # and fake backends. Header-only: no engine link.

@@ -260,8 +260,8 @@ private:
         std::uint16_t ProductId() const override { return p_->ProductId(); }
         int PowerLevel() const override { return p_->PowerLevel(); }
         bool HasSensor(int k) const override { return p_->HasSensor(k); }
-        virtual int Bus() const { return p_->Bus(); }
-        virtual const char* Serial() const { return p_->Serial(); }
+        int Bus() const override { return p_->Bus(); }
+        const char* Serial() const override { return p_->Serial(); }
     private:
         std::shared_ptr<IosGamepad> p_;
     };

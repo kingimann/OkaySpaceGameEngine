@@ -9,8 +9,9 @@
 // (locationInView:); points become pixels with the view's contentScaleFactor, the same pixels as the drawable.
 //
 // Events: FingerDown / FingerMotion / FingerUp (platform::Event: fingerId, x / y in pixels, fx / fy = 0..1 of the view;
-// a cancelled touch also ends with FingerUp, as on the web backend). Touch and pads then go through the engine's
-// device model (okay/Input/DeviceModel, PR #1462: DeviceRegistry::NoteActive(DeviceKind::Touch)): the backend does that.
+// a cancelled touch also ends with FingerUp, as on the web backend). The game loop feeds them to Input::FeedTouch like
+// every backend's finger events, and the device model (okay/Input/DeviceModel) sees touch as the active device through
+// DeviceRegistry::Tick following Input::LastDevice; nothing here calls it.
 //
 // Written from Apple's UIKit documentation (UITouch, UITouch.Phase, UIResponder touchesBegan / Moved / Ended / Cancelled,
 // UIView.contentScaleFactor). No other project's code.

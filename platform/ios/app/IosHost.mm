@@ -5,7 +5,7 @@
 // Device status and events go where the engine reads them (agreed on issue #422): okay::device::Current() is filled
 // from IosDevice.hpp's report, and on_application_pause / on_low_memory are posted with okay::device::Post
 // (okay/Core/DeviceStatus.hpp, PR #1465). Until #1465 is on main, the __has_include guard leaves those calls out. Touch and
-// pads reach the device model (okay/Input/DeviceModel, PR #1462) through the engine's normal pad and finger paths.
+// pads reach the device model (okay/Input/DeviceModel) through the engine's normal pad and finger paths.
 //
 // Written from Apple's UIKit and Foundation documentation (UIViewController presentation, NSBundle, NSFileManager) and
 // the engine's own headers. No other project's code.

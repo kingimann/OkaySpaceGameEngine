@@ -5,8 +5,8 @@
 // values the framework gives: thumbsticks xAxis / yAxis -1..1 with +y UP, triggers 0..1, buttons pressed) and keeps the
 // pad's identity (vendorName, productCategory, battery). IosGamepad turns that into the engine's pad contract
 // (Platform.hpp: axes -32768..32767 with +y DOWN, triggers 0..32767, the GamepadButton numbering), which the engine's pad
-// set and device model read (Input/PlatformGamepad.hpp, okay/Input/DeviceModel on PR #1462: it takes the identity from
-// Name(), VendorId(), ProductId(), PowerLevel() and, once that PR is merged, Bus() and Serial()).
+// set and device model read (Input/PlatformGamepad.hpp, okay/Input/DeviceModel: it takes the identity from Name(),
+// VendorId(), ProductId(), PowerLevel(), Bus() and Serial()).
 //
 // The GameController framework does not give USB vendor / product ids; productCategory ("DualSense", "Xbox One",
 // "Switch Pro Controller", "MFi") is mapped to the ids of those models so the device model shows the right maker, name and
@@ -134,10 +134,10 @@ public:
     std::uint16_t ProductId() const override { return product_; }
     int PowerLevel() const override { return PowerFromBattery(info_); }
     bool HasSensor(int kind) const override { return info_.hasMotion && (kind == 0 || kind == 1); }
-    // Connection for the device model (Platform.hpp gains Bus() / Serial() in PR #1462; these then override them):
-    // 2 = Bluetooth (every GameController pad but a clamp-on one), 1 = wired (attached to the phone).
-    virtual int Bus() const { return info_.attachedToDevice ? 1 : 2; }
-    virtual const char* Serial() const { return ""; }   // GameController gives no serial number
+    // Connection for the device model (okay/Input/DeviceModel): 2 = Bluetooth (every GameController pad but a clamp-on
+    // one), 1 = USB (attached to the phone's port).
+    int Bus() const override { return info_.attachedToDevice ? 1 : 2; }
+    const char* Serial() const override { return ""; }   // GameController gives no serial number
 
     // The last rumble request, for the host.
     std::uint16_t RumbleLo() const { return rumbleLo_; }

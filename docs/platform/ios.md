@@ -60,8 +60,7 @@ work there). UIKit's callbacks become backend events (`PushLifecycle`, `PushLayo
 Device status and events use the engine's device status (agreed on issue #422): `IosDevice.hpp`'s report fills
 `okay::device::Current()` and the shell posts `on_application_pause` and `on_low_memory` with `okay::device::Post`
 (`okay/Core/DeviceStatus.hpp`, PR #1465, branch `claude2/device-simulator`; guarded with `__has_include` until it is on
-main). Touch and pads go through the engine's normal finger and pad paths to the device model (`okay/Input/DeviceModel`,
-PR #1462); `IosGamepad` gives it the vendor / product ids, name, battery and, once #1462 is merged, `Bus()` / `Serial()`.
+main). Touch and pads go through the engine's normal finger and pad paths to the device model (`okay/Input/DeviceModel`); `IosGamepad` gives it the vendor / product ids, name, battery, `Bus()` and `Serial()`.
 
 ## Metal
 

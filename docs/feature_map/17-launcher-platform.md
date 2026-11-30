@@ -1,4 +1,4 @@
-# 17. Launcher & platform
+# 17. Launcher & platform (OkayLauncher, OkayUpdate, OkaySocial, OkayStore, OkayBrowser, OkayPlatform, OkayHardware)
 
 The OkaySpace launcher (`launcher/`, one 26,450-line `main.cpp` plus `VoiceChat.hpp`) and the online platform it talks to:
 accounts, friends, chat, forums, marketplace, profiles, admin, the official game, Steam and PlayFab. The client code for the
@@ -6,14 +6,14 @@ online services is header-only in `engine/include/okay/Platform`; the server sid
 Functions in `supabase/functions`); every Supabase call site is listed in `docs/platform/okay_backend_audit.md` (17.19). Anything in `shared/` that the launcher, editor and player all use is mapped here too.
 Line numbers below are for `launcher/main.cpp` at version 2.848.0 and drift. Nobody is touching it now.
 
-## 17. Launcher & platform
+## 17. Launcher & platform (OkayLauncher, OkayUpdate, OkaySocial, OkayStore, OkayBrowser, OkayPlatform, OkayHardware)
 
 ### 17.1 Launcher shell and updater
 - **System:**
   - Launcher - The OkaySpace app players open first (`OkaySpace.exe`): projects, the games library with the official game, the multiplayer page and settings. Code: `launcher/main.cpp`, `launcher/CMakeLists.txt`, `launcher/okayspace.rc`, `shared/OkayTheme.hpp`, `shared/Splash.hpp`, `shared/AppIcon.hpp`
-    Home: `launcher/`. Entry: `launcher/main.cpp`. Also called: OkaySpace.exe, launcher app, games library.
+    Home: `launcher/`. Entry: `launcher/main.cpp`. Also called: OkayLauncher, OkaySpace.exe, launcher app, games library.
   - Launcher Updater - Checks for new versions of the launcher, editor and player, downloads them and checks their checksums. Code: `launcher/UpdaterCore.hpp`, `launcher/VersionsManager.cpp`, `launcher/VersionsNet.cpp`, `shared/SelfUpdate.hpp`, `shared/StartupUpdate.hpp`, `shared/UpdateGuard.hpp`, `shared/UpdateSignature.hpp`
-    Home: `shared/SelfUpdate.hpp`, `launcher/VersionsManager.cpp`. Entry: `shared/SelfUpdate.hpp`. Also called: self-updater, SelfUpdate, VersionsManager, versions.json, auto update. Fix: One job in two folders: move launcher/UpdaterCore.hpp (download and verify) next to shared/SelfUpdate.hpp (replace itself).
+    Home: `shared/SelfUpdate.hpp`, `launcher/VersionsManager.cpp`. Entry: `shared/SelfUpdate.hpp`. Also called: OkayUpdate, self-updater, SelfUpdate, VersionsManager, versions.json, auto update. Fix: One job in two folders: move launcher/UpdaterCore.hpp (download and verify) next to shared/SelfUpdate.hpp (replace itself).
 - **What:** The launcher program players double-click (`OkaySpace.exe`): window and sidebar, the pages, settings, notifications, the loading screen, and the self-updater that keeps the launcher, editor and player current.
 - **Parts:**
   - 17.1.1 Window, sidebar and pages - `launcher/main.cpp` - drawn by OkayUI (no Dear ImGui since 2026-11-27, 40.11) in an okay::platform window; tabs Create, Play, Community, Account, Settings, Achievements, Friends, Market, Servers, Forums, Downloads, plus Multiplayer, What's New, Tips and Admin; `main()` starts near L16377, the tab pages from L17892; number keys switch pages
@@ -71,7 +71,7 @@ Line numbers below are for `launcher/main.cpp` at version 2.848.0 and drift. Nob
 
 ### 17.3 Friends, following, parties
 - **System:** Community - Friends, parties, chat and calls, forums, Discord-style community servers and the staff tools that moderate them.
-  Home: `engine/include/okay/Platform/`. Entry: `engine/include/okay/Platform/Friends.hpp`. Also called: Friends, Parties, Forums, Messages, chat, community servers.
+  Home: `engine/include/okay/Platform/`. Entry: `engine/include/okay/Platform/Friends.hpp`. Also called: OkaySocial, Friends, Parties, Forums, Messages, chat, community servers.
 - **What:** Friend lists with online status and what they play, one-way follows, and parties of friends who follow their leader into a match.
 - **Parts:**
   - 17.3.1 Friends - `Platform/Friends` - add by username or short friend code, accept or decline, presence heartbeat ("playing X"), join a friend's relay session, a small activity feed; no-ops when signed out
@@ -139,7 +139,7 @@ Line numbers below are for `launcher/main.cpp` at version 2.848.0 and drift. Nob
 
 ### 17.6 Marketplace and Workshop
 - **System:** Marketplace and Workshop - Browse, share and download games, scenes and templates made by others.
-  Home: `engine/include/okay/Platform/Workshop.hpp`. Entry: `engine/include/okay/Platform/Workshop.hpp`. Also called: Workshop, marketplace, asset store, UGC.
+  Home: `engine/include/okay/Platform/Workshop.hpp`. Entry: `engine/include/okay/Platform/Workshop.hpp`. Also called: OkayStore, Workshop, marketplace, asset store, UGC.
 - **What:** Browse and publish shared games, scenes and templates; each item points to a hosted build and players press Get to download it through the launcher's download manager.
 - **Parts:**
   - 17.6.1 Workshop client - `Platform/Workshop` - items (title, author, kind, download count, URL), reviews, publish; gracefully empty when the table is missing
@@ -374,7 +374,7 @@ Line numbers below are for `launcher/main.cpp` at version 2.848.0 and drift. Nob
 
 ### 17.17 Platform layer (`okay::platform`) and the own backend
 - **System:** Platform Layer - Our own layer between the engine and the operating system: windows, cursor, clipboard, file dialogs, folders and HTTP.
-  Home: `engine/include/okay/Platform/`, `engine/src/Platform/`, `shared/FileDialog.hpp`, `shared/PlatformClipboard.hpp`. Entry: `engine/include/okay/Platform/Platform.hpp`. Also called: own platform, OwnWin32, OwnLinux, BackendKind::Own, SDL backend, OKAY_PLATFORM_DEFAULT_OWN, Own HTTP, OwnHttp, OKAY_OWN_HTTP, NativeHttp, Painter, OwnPainter, OKAY_OWN_PAINTER. Fix: Platform code in shared/ (FileDialog, PlatformClipboard, PlatformDisplays) moves behind okay/Platform (modularization plan, section 1.7).
+  Home: `engine/include/okay/Platform/`, `engine/src/Platform/`, `shared/FileDialog.hpp`, `shared/PlatformClipboard.hpp`. Entry: `engine/include/okay/Platform/Platform.hpp`. Also called: OkayPlatform, own platform, OwnWin32, OwnLinux, BackendKind::Own, SDL backend, OKAY_PLATFORM_DEFAULT_OWN, Own HTTP, OwnHttp, OKAY_OWN_HTTP, NativeHttp, Painter, OwnPainter, OKAY_OWN_PAINTER. Fix: Platform code in shared/ (FileDialog, PlatformClipboard, PlatformDisplays) moves behind okay/Platform (modularization plan, section 1.7).
 - **What:** The seam between the engine and the windowing / OS library, with our own backend as the only one since 2026-11-27 (Linux: X11/GLX, ALSA and evdev through `dlopen`; Windows: Win32/WGL/WASAPI/XInput/HID, compiled with MinGW, not yet run on real Windows; web: the browser page through Emscripten's html5 / WebGL 2 / Web Audio / Gamepad API, not yet run outside CI's web job; macOS: not written); SDL2 is gone from every program, the web player included (`docs/platform/sdl_removal_plan.md`). Not the online services in the same `Platform/` folder. The launcher, editor, player and the OkayUI programs make their windows, read events, play audio, read controllers and draw only through it (OpenGL painter, else the software painter; the desktop player uses the software painter). (History: stages 2 and 3 first moved the player behind the seam with the sdl2 backend as the default.)
 - **Parts:**
   - 17.17.1 Interface - `Platform/Platform` - `Backend`, `Window`, `Event` (incl. touch), `Key` (USB HID numbering = SDL scancodes), `AudioDevice`, `Gamepad`, free timer functions; `Get(kind)`, `Default()` (one backend kind, `Own`; `OKAY_PLATFORM_BACKEND` is kept as a name, always `own`); also `RelativeMouseState`, `ModState`, `KeyForChar`, `BasePath`, `PrefPath`, `PreferredLocales`, `ShowErrorBox`, `Window::SetIcon` / `IsFullscreen` / `RefreshRateHz`
@@ -398,7 +398,7 @@ Line numbers below are for `launcher/main.cpp` at version 2.848.0 and drift. Nob
 
 ### 17.18 Browser: our own web browser (page engine, the browser program, native OkaySpace web games)
 - **System:** Browser - Our own web browser: opens web pages with their styles and scripts, follows links, and plays OkaySpace web games on a page; it is a page in the launcher and its own program (`OkaySpaceBrowser.exe`).
-  Home: `engine/include/okay/Browser/`, `engine/src/Browser/`, `okayui/screens/BrowserView.hpp`, `shared/BrowserHost.hpp`, `shared/BrowserApp.hpp`, `launcher/BrowserPage.hpp`, `browser/`. Entry: `engine/include/okay/Browser/Browser.hpp`. Also called: page viewer, page engine, web view, in-app browser, HTML reader, HTML parser, CSS cascade, BrowserTab, okay::browser, OKAY_BROWSER, okay-game element, okay-browser, OkaySpaceBrowser, OkaySpaceBrowser.exe, browser/, browser program, TabHost, BrowserApp, launcher Browser page, game pack reader, OKWPACK1 reader, PageScripts, page JavaScript, DOM binding, page console.
+  Home: `engine/include/okay/Browser/`, `engine/src/Browser/`, `okayui/screens/BrowserView.hpp`, `shared/BrowserHost.hpp`, `shared/BrowserApp.hpp`, `launcher/BrowserPage.hpp`, `browser/`. Entry: `engine/include/okay/Browser/Browser.hpp`. Also called: OkayBrowser, page viewer, page engine, web view, in-app browser, HTML reader, HTML parser, CSS cascade, BrowserTab, okay::browser, OKAY_BROWSER, okay-game element, okay-browser, OkaySpaceBrowser, OkaySpaceBrowser.exe, browser/, browser program, TabHost, BrowserApp, launcher Browser page, game pack reader, OKWPACK1 reader, PageScripts, page JavaScript, DOM binding, page console.
 - **What:** Step 1 of our own browser (owner, 2026-11-25: an installable browser that runs OkaySpace web games natively first, then later our own JavaScript, WebAssembly and WebGL). A library that reads a page (an HTML reader from the WHATWG parsing chapter, a CSS subset with selectors and the cascade, a layout from CSS 2.1), one tab's navigation (history, cache, same-site rule), an OkayUI view, and the launcher's Browser page: a chat link to one of our own pages (on our own server's address) opens inside the launcher instead of the system browser. `<okay-game>`, `<canvas>`, `<embed>`, `<object>`, `<iframe>` and `<video>` get a laid-out box. Step 2: an `<okay-game src=pack>` box (and the `<canvas>` of a page the web export wrote) gets a Play button; the browser downloads the web export's pack (`OKWPACK1`) into that site's own folder, checks and unpacks it with our own reader and runs it with the player as its own process (`--game-dir`, `--save-dir`). Step 3: the browser program `okay-browser` (`browser/`): a window with an address field, back / forward / reload and the games.
 - **Parts:**
   - 17.18.1 HTML reader - `Browser/Html` - tokenizer (tags, attributes, comments, DOCTYPE, RAWTEXT, RCDATA, character references with the numeric fix-up table), a reduced tree builder (implied html/head/body, `<p>` closed by block tags, `<li>`/`<dd>`/`<dt>`, headings, void elements, scopes, "any other end tag"), limits on input, nodes, depth, attributes and text; no adoption agency, no foster parenting
@@ -480,7 +480,7 @@ Line numbers below are for `launcher/main.cpp` at version 2.848.0 and drift. Nob
 
 ### 17.21 Hardware capability detection (`okay::hw`)
 - **System:** Hardware Detection - One interface every engine system asks for what this PC can do: the processor and its instruction sets, cores, memory, Windows version and restrictions, drives, graphics cards and the rendering APIs, plus the Low / Medium / High quality profile that fits.
-  Home: `engine/src/Platform/Hardware.cpp`. Entry: `engine/include/okay/Platform/Hardware.hpp`. Also called: okay::hw, hardware detection, capability detection, system information, cpuid, GPU detection, VRAM, quality profile, auto quality, OKAY_QUALITY.
+  Home: `engine/src/Platform/Hardware.cpp`. Entry: `engine/include/okay/Platform/Hardware.hpp`. Also called: OkayHardware, okay::hw, hardware detection, capability detection, system information, cpuid, GPU detection, VRAM, quality profile, auto quality, OKAY_QUALITY.
 - **What:** Infrastructure plan system 8, rounds H1 and H2 (owner request 2026-11-29). `okay::hw::Current()` is one snapshot detected at start-up: CPU vendor, brand, family/model/stepping, build and native architecture, 44 instruction-set extensions from cpuid with the OS register-state check (AVX, AVX-512), physical cores and logical threads, hybrid and VM flags; total and available memory; OS name and version (`RtlGetVersion`, registry ProductName / DisplayVersion; Linux os-release), Wine, restrictions (dynamic-code policy, AppContainer / UWP: no JIT); free / total space and drive type (NVMe, SSD, HDD, USB) of named folders; DXGI adapters with dedicated video memory, D3D11 feature level and D3D12 support (Linux: /sys/class/drm); the APIs present; and the renderer that actually started, from its own `rhi::Caps`. `PickProfile` turns it into Low / Medium / High with a reason; `OKAY_QUALITY` overrides it for one run; the player's saved level wins over the automatic pick. The player and editor log `[hw]` lines at start-up, the F3 overlay shows a "hardware:" line, the game's Settings screen marks the recommended level, and the editor has Help > System Information. Local only: nothing leaves the PC; no serials or machine ids (those stay in the anti-cheat collector, 39.6.3). `CpuCount`, `SystemRamMB` and `AssetManager::SystemMemoryBytes` now read it.
 - **Parts:**
   - 17.21.1 CPU, memory, OS, storage (H1) - `engine/src/Platform/Hardware.cpp` - cpuid / XGETBV by inline assembly, `GetLogicalProcessorInformationEx`, `GetActiveProcessorCount`, `GlobalMemoryStatusEx`, `RtlGetVersion`, `IsWow64Process2`, `GetProcessMitigationPolicy`, `TokenIsAppContainer`, `GetDiskFreeSpaceExW`, `IOCTL_STORAGE_QUERY_PROPERTY`; Linux sysfs / procfs / statvfs / uname

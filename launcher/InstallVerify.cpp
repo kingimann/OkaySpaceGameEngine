@@ -19,16 +19,9 @@ namespace okayverify {
 
 namespace {
 
-std::string Lower(std::string s) {
-    for (char& c : s) c = (char)std::tolower((unsigned char)c);
-    return s;
-}
+using okayofficial::Lower;   // (one lower-casing for the list's paths, the same the official game's manifest uses)
 
-bool IsHex64(const std::string& s) {
-    if (s.size() != 64) return false;
-    for (char c : s) if (!std::isxdigit((unsigned char)c)) return false;
-    return true;
-}
+bool IsHex64(const std::string& s) { return s.size() == 64 && s.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos; }
 
 bool EndsWith(const std::string& s, const char* suffix) {
     const std::size_t n = std::char_traits<char>::length(suffix);

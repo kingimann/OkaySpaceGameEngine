@@ -803,7 +803,10 @@ const float* unitCircle(int n) {
 // The wedges a circle of `radius` needs so its rim sags no more than 0.2 px (a 28-gon sags 0.2 px on a 30 px radius): at least
 // `segments`, at most 128.
 int smoothSegments(float radius, int segments) {
-    const int want = (int)std::ceil(3.14159265f * std::sqrt(radius / 0.2f));
+    // Capped while still a float: a huge or infinite radius (a fuzzer's Knob size) must not reach the int conversion, which
+    // is undefined behaviour out of range. A NaN or negative radius asks for no extra wedges.
+    const float w = std::ceil(3.14159265f * std::sqrt(radius / 0.2f));
+    const int want = w >= 128.0f ? 128 : (w > 0.0f ? (int)w : 0);
     return std::min(128, std::max(segments, want));
 }
 // A filled circle: a fan out to a ring half a pixel inside the rim in the full colour, and the ramp ring half a pixel outside it.

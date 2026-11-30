@@ -18,20 +18,20 @@ using namespace okayverify;
 
 namespace {
 
+// A fresh folder under the system temp folder, removed (read-only files included) when the test block ends.
 struct TempDir {
     fs::path path;
-    TempDir() {
-        static int n = 0;
-        path = fs::temp_directory_path() / ("okay_verify_" + std::to_string(++n) + "_" +
-               std::to_string((long long)std::chrono::steady_clock::now().time_since_epoch().count()));
-        std::error_code ec;
-        fs::remove_all(path, ec);
-        fs::create_directories(path, ec);
+    TempDir() : path(fs::temp_directory_path() / ("okay_verify_" + Unique())) { std::error_code ec; fs::create_directories(path, ec); }
+    ~TempDir() { Wipe(path); }
+    static std::string Unique() {
+        static unsigned serial = 0;
+        return std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + "_" + std::to_string(++serial);
     }
-    ~TempDir() {
+    static void Wipe(const fs::path& p) {
         std::error_code ec;
-        for (auto& e : fs::recursive_directory_iterator(path, ec)) fs::permissions(e.path(), fs::perms::owner_all, fs::perm_options::add, ec);
-        fs::remove_all(path, ec);
+        fs::recursive_directory_iterator it(p, ec), end;
+        for (; !ec && it != end; it.increment(ec)) fs::permissions(it->path(), fs::perms::owner_write, fs::perm_options::add, ec);
+        fs::remove_all(p, ec);
     }
 };
 

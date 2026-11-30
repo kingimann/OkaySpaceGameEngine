@@ -56,7 +56,7 @@ bool SendInputSink::Send(const OutEvent* events, std::size_t count) {
     return true;
 }
 
-// ---- Hooks -------------------------------------------------------------------------------------------------------------
+// ---- Hooks ----
 
 namespace {
 
@@ -160,7 +160,7 @@ void Hooks::Stop() {
     g_vo.store(nullptr);
 }
 
-// ---- Crash release -----------------------------------------------------------------------------------------------------
+// ---- Crash release ----
 
 namespace {
 

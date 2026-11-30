@@ -5,12 +5,13 @@
 #include "okay/Input/VirtualOutput.hpp"
 #include "okay/Input/Input.hpp"
 #include "okay/Input/PadRemap.hpp"
+#include "okay/Core/StringUtil.hpp"
 #include <cmath>
 #include <cstdio>
 
 namespace okay::vout {
 
-// ---- Tables ------------------------------------------------------------------------------------------------------------
+// ---- Tables ----
 
 namespace {
 
@@ -77,12 +78,10 @@ const KeyRow* RowFor(char key) {
     return nullptr;
 }
 
-char Lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
-
 } // namespace
 
 char Canon(char key) {
-    key = Lower(key);
+    key = str::LowerAsciiChar(key);
     if (key == '\n') return '\r';
     // The "either side" codes send the left key.
     if (key == Input::KeyShift) return Input::KeyLShift;
@@ -225,7 +224,7 @@ KeyboardRules KeyboardRules::From(const PadRemapProfile& p) {
     return r;
 }
 
-// ---- The controller ----------------------------------------------------------------------------------------------------
+// ---- The controller ----
 
 class VirtualOutput::Lock {
 public:

@@ -11,6 +11,7 @@
 #include "okay/Input/Input.hpp"
 #include "okay/Input/PadRemap.hpp"
 #include "okay/Input/VirtualOutput.hpp"
+#include <cstring>
 #include <set>
 #include <string>
 #include <utility>
@@ -72,15 +73,20 @@ void Tables() {
     CHECK(!WinKeyFor((char)200, wk));
 
     // Every key name Input knows has a Windows key; every row reads back to itself; no two keys share a scan code.
-    const char* names[] = {"space", "up", "down", "left", "right", "enter", "escape", "backspace", "tab", "shift", "ctrl", "alt",
-                           "cmd", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "insert", "delete",
-                           "home", "end", "pageup", "pagedown", "lshift", "rshift", "lctrl", "rctrl", "lalt", "ralt", "minus",
-                           "equals", "leftbracket", "rightbracket", "backslash", "semicolon", "apostrophe", "grave", "comma",
-                           "period", "slash", "kp0", "kp1", "kp2", "kp3", "kp4", "kp5", "kp6", "kp7", "kp8", "kp9", "kpdivide",
-                           "kpmultiply", "kpminus", "kpplus", "kpenter", "kpperiod", "capslock", "printscreen", "scrolllock",
-                           "pause", "numlock", "menu"};
-    int missing = 0;
-    for (const char* n : names) if (!WinKeyFor(Input::KeyFromName(n), wk)) { ++missing; std::cout << "  no Windows key for " << n << "\n"; }
+    // Every key Input has a name for (KeyName / KeyToken reads back through KeyFromName to the same code).
+    int missing = 0, named = 0;
+    for (int c = 1; c < 256; ++c) {
+        const char k = (char)c;
+        const std::string t = KeyToken(k);
+        if (t.empty() || (k >= 'A' && k <= 'Z') || !Input::IsKnownKeyName(t) || Input::KeyFromName(t) != k) continue;
+        // One character: a key only when it is on a key without Shift ('!' is Shift+1, not a key of its own; such symbols
+        // are not sent, see VirtualOutput.hpp). Any other code reads as itself and is not a key.
+        if (t.size() == 1 && !std::strchr("abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./`", t[0])) continue;
+        ++named;
+        if (!WinKeyFor(k, wk)) { ++missing; std::cout << "  no Windows key for " << t << "\n"; }
+    }
+    for (const char* n : {"shift", "ctrl", "alt", "cmd"}) if (!WinKeyFor(Input::KeyFromName(n), wk)) ++missing;
+    CHECK(named == 106);   // the 103 table rows plus the either-side Shift, Ctrl and Alt
     CHECK(missing == 0);
     for (char c = 'a'; c <= 'z'; ++c) CHECK(WinKeyFor(c, wk));
     for (char c = '0'; c <= '9'; ++c) CHECK(WinKeyFor(c, wk));

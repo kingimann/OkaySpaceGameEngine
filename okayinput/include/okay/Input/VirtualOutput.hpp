@@ -50,7 +50,7 @@ namespace vout {
 /// Our tag, put in dwExtraInfo of every event we send ("OKI6"). The hooks ignore events that carry it.
 constexpr std::uintptr_t kTag = 0x4F4B4936u;
 
-// ---- Windows key tables (pure) ---------------------------------------------------------------------------------------
+// ---- Windows key tables (pure) ----
 
 /// A key as Windows knows it: the set 1 make code, whether it carries the E0 (extended) prefix, and the virtual-key code.
 struct WinKey {
@@ -67,7 +67,8 @@ constexpr std::uint16_t LShift = 0xA0, RShift = 0xA1, LControl = 0xA2, RControl 
 /// The Windows key for one of Input's key codes (Input::KeyFromName). False for a code with no key (0, unknown).
 /// Letters and digits are the key at that place on a US keyboard (scan codes are positions, as the engine's own keys).
 /// The "either side" codes (KeyShift, KeyCtrl, KeyAlt, KeyCmd) send the left key. Pause has no plain scan code: it is
-/// sent by its virtual-key code (scan 0).
+/// sent by its virtual-key code (scan 0). A symbol that needs Shift ('!', '|', '~' ...) is not a key of its own and is
+/// not sent (map the unshifted key and Shift instead).
 bool WinKeyFor(char key, WinKey& out);
 /// Back again, for what a hook sees: by scan code and extended flag first (positions), then by virtual-key code.
 /// Pause, and Ctrl+Pause (which Windows reports as VK_CANCEL), are Input::KeyPause. 0 when unknown.
@@ -76,7 +77,7 @@ char KeyFromWin(std::uint16_t vkCode, std::uint16_t scan, bool extended);
 /// (Shift, Ctrl, Alt), so two mappings that send the same Windows key share one held count.
 char Canon(char key);
 
-// ---- Events and sinks ------------------------------------------------------------------------------------------------
+// ---- Events and sinks ----
 
 enum class OutKind : std::uint8_t { KeyDown, KeyUp, ButtonDown, ButtonUp, Move, Wheel };
 struct OutEvent {
@@ -137,7 +138,7 @@ public:
     const char* Name() const override { return "fake (records only, sends nothing)"; }
 };
 
-// ---- The switch --------------------------------------------------------------------------------------------------------
+// ---- The switch ----
 
 /// The flag and the setting that turn virtual output on. Nothing else does: it is off by default.
 constexpr const char* kFlag = "--virtual-output";
@@ -146,7 +147,7 @@ constexpr const char* kEnvVar = "OKAY_INPUT_VIRTUAL_OUTPUT";
 /// `why` says which (for the log line).
 bool OutputRequested(const std::vector<std::string>& args, const char* envValue, std::string* why = nullptr);
 
-// ---- Keyboard rules from a profile -------------------------------------------------------------------------------------
+// ---- Rules from a profile ----
 
 /// What the hooks do with real keys, taken from a profile's keyboard-map / keyboard-block lines.
 struct KeyboardRules {
@@ -157,7 +158,7 @@ struct KeyboardRules {
     static KeyboardRules From(const PadRemapProfile& p);
 };
 
-// ---- The controller ----------------------------------------------------------------------------------------------------
+// ---- The controller ----
 
 /// What a low-level keyboard hook saw (KBDLLHOOKSTRUCT and the message).
 struct HookKey {

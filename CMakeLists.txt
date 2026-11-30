@@ -338,6 +338,14 @@ if(OKAY_BUILD_SANDBOX)
     add_subdirectory(examples)
 endif()
 
+# ---- OkayInstaller, the program ----------------------------------------
+# OkayInstaller.exe (docs/engine/okayinstaller_plan.md stage 3): the window on OkayUI and the unattended command line, over the
+# core and the Windows backend above. After OkayUI, which its window needs (without OkayUI only its library and tests build), and
+# before the editor, whose File > Game Installer... builds games' installers with it (stage 4).
+if(OKAY_BUILD_INSTALLER AND NOT EMSCRIPTEN)
+    add_subdirectory(installer/app)
+endif()
+
 # ---- Desktop GUI editor ----------------------------------------------
 if(OKAY_BUILD_EDITOR)
     add_subdirectory(editor)
@@ -366,13 +374,6 @@ endif()
 # On whenever OkayUI is built (it returns quietly otherwise).
 if(NOT EMSCRIPTEN)
     add_subdirectory(visualscript)
-endif()
-
-# ---- OkayInstaller, the program ----------------------------------------
-# OkayInstaller.exe (docs/engine/okayinstaller_plan.md stage 3): the window on OkayUI and the unattended command line, over the
-# core and the Windows backend above. After OkayUI, which its window needs (without OkayUI only its library and tests build).
-if(OKAY_BUILD_INSTALLER AND NOT EMSCRIPTEN)
-    add_subdirectory(installer/app)
 endif()
 
 # ---- Standalone game player ------------------------------------------

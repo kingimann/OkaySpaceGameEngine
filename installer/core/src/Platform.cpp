@@ -126,7 +126,7 @@ fs::path DefaultRoot(const Platform& p, Scope scope, const Manifest& m, bool sid
     const Locations l = p.Paths();
     const fs::path base = scope == Scope::AllUsers ? l.systemPrograms : l.userPrograms;
     if (base.empty()) return {};
-    fs::path root = base / fs::u8path(m.displayName.empty() ? m.product : m.displayName);
+    fs::path root = base / fs::u8path(!m.installFolder.empty() ? m.installFolder : m.displayName.empty() ? m.product : m.displayName);
     if (sideBySide) root /= fs::u8path(m.version);
     return root;
 }

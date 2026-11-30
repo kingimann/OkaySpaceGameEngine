@@ -280,6 +280,12 @@ JobResult Session::Run(const JobRequest& req) {
             fs::permissions(maint, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add, e2);
 #endif
             log_.Info("the maintenance program is " + PathText(maint));
+            for (const auto& f : env_.maintenanceFiles) {
+                std::string w;
+                const fs::path to = maint.parent_path() / RelPath(f.first);
+                fs::create_directories(to.parent_path(), e2);
+                if (!WriteDurable(to, f.second, w)) log_.Warn("could not write " + PathText(to) + " next to it: " + w);
+            }
         } else {
             log_.Warn("could not copy the maintenance program: " + err);
         }

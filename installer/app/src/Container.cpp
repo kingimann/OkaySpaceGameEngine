@@ -69,6 +69,35 @@ std::string Sha256Hex(const void* data, std::size_t n) {
 
 bool Fail(std::string& err, std::string why) { err = std::move(why); return false; }
 
+std::uint32_t Le32(const unsigned char* p) { return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24); }
+
+// A signed Windows program (Authenticode) carries its signature in the PE "attribute certificate table" at the END of the
+// file, after anything appended to the program, and the signing tool first pads the file to a multiple of 8 bytes
+// (Microsoft, "PE Format": the optional header's data directory entry 4, IMAGE_DIRECTORY_ENTRY_SECURITY, whose
+// VirtualAddress is a FILE offset; "Attribute Certificate Table (Image Only)": 8-byte aligned). So a game developer who
+// signs <Game>-Setup.exe moves our trailer away from the end. This finds that table: true with its file offset and the
+// file offset of the directory entry, when the file is a PE whose certificate table ends exactly at the end of the file.
+bool PeCertificateTable(std::FILE* f, std::uint64_t size, std::uint64_t& certAt, std::uint64_t& entryAt) {
+    unsigned char mz[64];
+    if (size < 512 || !ReadAt(f, 0, mz, sizeof mz) || mz[0] != 'M' || mz[1] != 'Z') return false;
+    const std::uint64_t pe = Le32(mz + 0x3c);
+    unsigned char h[24 + 2];
+    if (pe + sizeof h > size || !ReadAt(f, pe, h, sizeof h) || std::memcmp(h, "PE\0\0", 4) != 0) return false;
+    const unsigned magic = unsigned(h[24]) | (unsigned(h[25]) << 8);
+    // The data directories start 96 (PE32, magic 0x10b) or 112 (PE32+, magic 0x20b) bytes into the optional header, which
+    // follows the 4-byte signature and the 20-byte file header; NumberOfRvaAndSizes is the 4 bytes before them.
+    const std::uint64_t opt = pe + 24;
+    const std::uint64_t dirs = opt + (magic == 0x20b ? 112 : magic == 0x10b ? 96 : 0);
+    if (dirs == opt) return false;
+    unsigned char n[4], e[8];
+    if (!ReadAt(f, dirs - 4, n, 4) || Le32(n) < 5 || !ReadAt(f, dirs + 4 * 8, e, 8)) return false;
+    const std::uint64_t at = Le32(e), len = Le32(e + 4);
+    if (at == 0 || len == 0 || at + len != size || at % 8 != 0) return false;
+    certAt = at;
+    entryAt = dirs + 4 * 8;
+    return true;
+}
+
 bool CopyRange(std::FILE* in, std::uint64_t at, std::uint64_t n, std::FILE* out, okay::crypto::Sha256* sha, std::string& err,
                const std::function<bool()>& cancelled) {
     if (!Seek(in, at)) return Fail(err, "cannot seek in the payload");
@@ -90,14 +119,29 @@ bool Container::Open(const fs::path& file, std::string& err) {
     *this = Container();
     file_ = file;
     std::error_code ec;
-    const std::uint64_t size = fs::file_size(file, ec);
+    std::uint64_t size = fs::file_size(file, ec);   // the container's end (moved before a signature, below)
     if (ec) return Fail(err, "cannot read " + PathText(file) + ": " + ec.message());
     FilePtr f = OpenRead(file);
     if (!f) return Fail(err, "cannot open " + PathText(file));
     if (size < kTrailerBytes + 8) return Fail(err, "no payload in " + PathText(file));
     unsigned char t[kTrailerBytes];
     if (!ReadAt(f.get(), size - kTrailerBytes, t, kTrailerBytes)) return Fail(err, "cannot read " + PathText(file));
-    if (std::memcmp(t, kContainerEnd, 8) != 0) return Fail(err, "no payload in " + PathText(file));
+    if (std::memcmp(t, kContainerEnd, 8) != 0) {
+        // Signed after building: the container ends before the certificate table, followed by at most 7 zero bytes of padding.
+        std::uint64_t certAt = 0, entryAt = 0;
+        bool moved = false;
+        if (PeCertificateTable(f.get(), size, certAt, entryAt)) {
+            for (std::uint64_t pad = 0; pad < 8 && !moved && certAt >= kTrailerBytes + 8 + pad; ++pad) {
+                unsigned char z[8] = {};
+                if (pad && (!ReadAt(f.get(), certAt - pad, z, (std::size_t)pad) || std::memcmp(z, "\0\0\0\0\0\0\0", (std::size_t)pad) != 0)) continue;
+                if (ReadAt(f.get(), certAt - pad - kTrailerBytes, t, kTrailerBytes) && std::memcmp(t, kContainerEnd, 8) == 0) {
+                    size = certAt - pad;
+                    moved = true;
+                }
+            }
+        }
+        if (!moved) return Fail(err, "no payload in " + PathText(file));
+    }
     found_ = true;   // from here on, a problem is a damaged payload
     length_ = Le64(t + 8);
     indexOffset_ = Le64(t + 16);
@@ -236,17 +280,29 @@ bool CopyPrefix(const fs::path& from, std::uint64_t bytes, const fs::path& to, s
     if (!in) return Fail(err, "cannot open " + PathText(from));
     std::error_code ec;
     fs::create_directories(to.parent_path(), ec);
+    // A signed installer: the copy ends before the certificate table, so its directory entry would point past the end.
+    // Clear it in the copy (an unsigned program, as the program part was before signing) instead of leaving a broken one.
+    std::uint64_t certAt = 0, entryAt = 0;
+    const std::uint64_t size = fs::file_size(from, ec);
+    const bool clearCert = !ec && PeCertificateTable(in.get(), size, certAt, entryAt) && certAt >= bytes && entryAt + 8 <= bytes;
     bool ok;
     {
         FilePtr out = OpenWrite(to);
         if (!out) return Fail(err, "cannot write " + PathText(to));
-        ok = CopyRange(in.get(), 0, bytes, out.get(), nullptr, err, {}) && std::fflush(out.get()) == 0;
+        ok = CopyRange(in.get(), 0, bytes, out.get(), nullptr, err, {});
+        if (ok && clearCert) {
+            const unsigned char zero[8] = {};
+            ok = Seek(out.get(), entryAt) && std::fwrite(zero, 1, 8, out.get()) == 8;
+            if (!ok) err = "cannot write " + PathText(to);
+        }
+        ok = ok && std::fflush(out.get()) == 0;
     }
     if (!ok) fs::remove(to, ec);
     return ok;
 }
 
-bool WriteContainer(const fs::path& outPath, const std::vector<WriteEntry>& entries, std::string& err, const fs::path& prefix) {
+bool WriteContainer(const fs::path& outPath, const std::vector<WriteEntry>& entries, std::string& err, const fs::path& prefix,
+                    const CompressFn& compress, const WriteProgressFn& progress) {
     std::error_code ec;
     fs::create_directories(outPath.parent_path(), ec);
     const fs::path tmp = outPath.string() + kTempSuffix;
@@ -272,19 +328,39 @@ bool WriteContainer(const fs::path& outPath, const std::vector<WriteEntry>& entr
             FilePtr in = OpenRead(w.from);
             const std::uint64_t n = fs::file_size(w.from, ec);
             if (!in || ec) { ok = Fail(err, "cannot read " + PathText(w.from)); break; }
-            okay::crypto::Sha256 sha;
-            if (!CopyRange(in.get(), 0, n, out.get(), &sha, err, {})) { ok = false; break; }
-            std::uint8_t d[32];
-            sha.Final(d);
+            std::uint64_t written = n;
+            const char* method = "store";
+            std::string sha256;
+            bool done = false;
+            if (compress && n > 0 && n <= kMaxCompressedWrite) {
+                std::vector<std::uint8_t> raw((std::size_t)n);
+                if (std::fread(raw.data(), 1, raw.size(), in.get()) != raw.size()) { ok = Fail(err, "cannot read " + PathText(w.from)); break; }
+                sha256 = Sha256Hex(raw.data(), raw.size());
+                const std::vector<std::uint8_t> packed = compress(raw.data(), raw.size());
+                const bool smaller = !packed.empty() && packed.size() < raw.size();
+                const std::vector<std::uint8_t>& bytes = smaller ? packed : raw;
+                if (!bytes.empty() && std::fwrite(bytes.data(), 1, bytes.size(), out.get()) != bytes.size()) { ok = Fail(err, "cannot write (is the disk full?)"); break; }
+                written = bytes.size();
+                method = smaller ? "deflate" : "store";
+                done = true;
+            }
+            if (!done) {
+                okay::crypto::Sha256 sha;
+                if (!CopyRange(in.get(), 0, n, out.get(), &sha, err, {})) { ok = false; break; }
+                std::uint8_t d[32];
+                sha.Final(d);
+                sha256 = HexOf(d, 32);
+            }
             json::Value e = json::Value::Obj();
             e.Set("name", json::Value::Str(w.name));
             e.Set("offset", json::Value::Num(double(pos)));
-            e.Set("size", json::Value::Num(double(n)));
+            e.Set("size", json::Value::Num(double(written)));
             e.Set("rawSize", json::Value::Num(double(n)));
-            e.Set("method", json::Value::Str("store"));
-            e.Set("sha256", json::Value::Str(HexOf(d, 32)));
+            e.Set("method", json::Value::Str(method));
+            e.Set("sha256", json::Value::Str(sha256));
             list.Push(std::move(e));
-            pos += n;
+            pos += written;
+            if (progress) progress(list.array.size(), entries.size(), w.name);
         }
         if (ok) {
             json::Value root = json::Value::Obj();

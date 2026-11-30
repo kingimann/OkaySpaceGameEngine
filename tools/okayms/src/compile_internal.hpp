@@ -560,7 +560,21 @@ struct Local {
     // When it was declared: the parser's running count of declared locals (place_local), 0 for one made otherwise.
     // A name read before it (Node::vis) does not mean it (Round 30).
     int seq = 0;
+    // Round 45: the bytes it holds in the frame (its size when it was placed), and whether its lifetime has ended and the
+    // bytes were given back for a later local (Parser::release_local: the end of its block, or of the statement whose
+    // temporary it was). The frame is the deepest offset of all locals, no longer the last one's.
+    int32_t bytes = 0;
+    bool released = false;
 };
+
+// The frame bytes the locals take: the deepest of their offsets (Round 45: later locals can take the bytes of earlier
+// ones whose lifetimes ended, so the last local is not always the deepest).
+inline int locals_extent(const std::vector<Local>& locals) {
+    int used = 0;
+    for (const Local& l : locals)
+        if (-l.offset > used) used = -l.offset;
+    return used;
+}
 
 struct FuncDecl {
     std::string name;
@@ -676,6 +690,7 @@ bool has_effects(const Node& node);
 // optimize.cpp
 bool address_taken(const Node& node, const std::string& name);
 bool modified_in_place(const Node& node, const std::string& name);
+bool ref_bound(const Node& node, const std::string& name, const std::set<std::string>& ref_locals);
 void prop_node(Node* node, std::map<std::string, uint64_t>* known, const std::set<std::string>* shadowed,
                const std::map<std::string, Type>* ltypes);
 void inline_node(Node* node, const std::vector<FuncDecl>& funcs);

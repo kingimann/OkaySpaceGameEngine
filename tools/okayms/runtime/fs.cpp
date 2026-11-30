@@ -12,8 +12,9 @@
 // - The overloads without an error_code report nothing (okay-ms's <filesystem> does not throw filesystem_error).
 // - Permissions are made up from the read-only attribute: 0555 for a read-only file, 0777 otherwise (Windows has no
 //   POSIX permission bits); permissions() can only set or clear the read-only attribute from the write bits.
-// - Symbolic links and other reparse points are reported as what they point at (is_symlink is always false;
-//   canonical does not resolve links), and a directory iterator that is left before its end keeps its search handle.
+// - Symbolic links: status() reports what a link points at; is_symlink, the creation of links, canonical and
+//   weakly_canonical (which follow links) are in fs_links.cpp (Round 45). directory_entry::is_symlink is always false.
+//   A directory iterator that is left before its end keeps its search handle.
 // - equivalent() compares the full path names, not the file identities.
 #include <filesystem>
 #include <string>
@@ -157,14 +158,7 @@ bool is_regular_file(const path& p) {
     error_code ec;
     return is_regular_file(p, ec);
 }
-bool is_symlink(const path& p, error_code& ec) {
-    status(p, ec);
-    return false;
-}
-bool is_symlink(const path& p) {
-    error_code ec;
-    return is_symlink(p, ec);
-}
+// is_symlink is in fs_links.cpp (Round 45).
 
 std::uintmax_t file_size(const path& p, error_code& ec) {
     AttrData a;
@@ -426,29 +420,7 @@ path absolute(const path& p) {
     return absolute(p, ec);
 }
 
-// [fs.op.canonical]: an absolute path with no "." or ".." that names an existing file (links are not followed here).
-path canonical(const path& p, error_code& ec) {
-    const path a = absolute(p, ec);
-    if (ec) return path();
-    if (!exists(a, ec)) {
-        if (!ec) set_error(ec, kErrFileNotFound);
-        return path();
-    }
-    return a.lexically_normal();
-}
-
-// [fs.op.weakly.canonical]: the leading part that exists made canonical, the rest appended and normalized.
-path weakly_canonical(const path& p, error_code& ec) {
-    ec.clear();
-    if (p.empty()) return path();
-    const path a = absolute(p, ec);
-    if (ec) return path();
-    return a.lexically_normal();
-}
-path weakly_canonical(const path& p) {
-    error_code ec;
-    return weakly_canonical(p, ec);
-}
+// canonical and weakly_canonical are in fs_links.cpp (Round 45: they follow symbolic links).
 
 // [fs.op.relative]: weakly_canonical(p).lexically_relative(weakly_canonical(base)).
 path relative(const path& p, const path& base, error_code& ec) {

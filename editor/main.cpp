@@ -969,6 +969,7 @@ static void RunEditorPlayKeyTest(int& failures) {
 #include "InputDebugger.hpp"       // View > Panels > Input: live keys, axes, actions, events, curves
 #include "InputActionsWindow.hpp" // View > Editors & Tools > Input Actions: author a .okayinput asset, live view
 #include "TemplateTable.hpp"        // template title -> scene builder (New Project)
+#include "MobileSettingsPanel.hpp"  // Project Settings > Mobile
 #include "ModulesPanelUI.hpp"      // Project Settings > Modules: which engine modules the project uses
 #include "AutoPerf.hpp"           // Auto for anti-aliasing and VSync (best value for this PC; tested)
 #include "EditorWidgets.hpp"       // accent, category tints, toolbar icons, icon/search buttons
@@ -13490,6 +13491,9 @@ void DrawProjectSettings(EditorState& ed) {
         if (ImGui::CollapsingHeader("Modules")) {   // engine modules this project uses (editor/ModulesPanelUI.hpp)
             static std::string modulesNote;
             if (okaymod::DrawModulesSettings(g_project.modules, ed.scene(), modulesNote)) SaveProjectSettings();
+        }
+        if (ImGui::CollapsingHeader("Mobile")) {   // Android and iOS: orientation, battery, tiers, ids, permissions, signing (okay/Platform/MobileSettings.hpp)
+            if (oked::DrawMobileProjectSettings(g_project.mobile)) SaveProjectSettings();
         }
         if (ImGui::CollapsingHeader("Loading screen")) {   // drawn by OkayUI only (editor/OkayPanels.cpp); edited in place
             okaypanels::LoadingScreenModel lm;

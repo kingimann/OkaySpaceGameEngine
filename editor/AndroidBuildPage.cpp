@@ -91,7 +91,8 @@ void PathLine(const ImVec4& col, const std::string& prefix, const std::string& p
     if (line.find("...") != std::string::npos) Tip(path.c_str());   // the whole path on hover
     CheckRow(prefix.c_str());
 }
-// A path field: while it is not being edited it shows the path shortened in the middle so it fits; a click edits the whole text.
+// A path (or any long one-word value: a variable name) field: while it is not being edited it shows the value shortened in the
+// middle so it fits; a click edits the whole text.
 std::string s_editingPath;   // the label of the path field being edited ("" = none)
 template <std::size_t N> bool PathField(const char* label, char (&buf)[N], const char* hint, const char* tip) {
     if (s_editingPath == label) {
@@ -309,9 +310,9 @@ void DrawAndroidPage(BuildWindowCtx& c) {
     if (andr::ReleaseSigning(m)) {
         mch |= PathField("Keystore file##and", m.android.keystorePath, "C:/keys/upload.jks", "Your release keystore (.jks). Keep it safe: Google Play needs the same key for every update.");
         mch |= Field("Key alias##and", m.android.keyAlias, "upload", "The key's name inside the keystore.");
-        mch |= Field("Store password from##and", m.android.keystorePasswordEnv, "OKAY_ANDROID_KEYSTORE_PASSWORD", "The NAME of the environment variable that holds the keystore password.");
+        mch |= PathField("Store password from##and", m.android.keystorePasswordEnv, "OKAY_ANDROID_KEYSTORE_PASSWORD", "The NAME of the environment variable that holds the keystore password.");
         EnvLine(m.android.keystorePasswordEnv.c_str());
-        mch |= Field("Key password from##and", m.android.keyPasswordEnv, "empty: the store password", "The NAME of the environment variable that holds the key password.");
+        mch |= PathField("Key password from##and", m.android.keyPasswordEnv, "empty: the store password", "The NAME of the environment variable that holds the key password.");
         EnvLine(m.android.keyPasswordEnv.c_str());
     } else {
         PathLine(ImGui::GetStyle().Colors[ImGuiCol_TextDisabled], "Debug keystore: ", oa::DefaultDebugKeystore(home.empty() ? "~" : home), " (made once)");

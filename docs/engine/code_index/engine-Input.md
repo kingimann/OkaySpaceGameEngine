@@ -2,7 +2,7 @@
 
 # Code index: engine-Input
 
-Back to the [code index](../code_index.md). 22 headers, 115 names.
+Back to the [code index](../code_index.md). 27 headers, 228 names.
 
 ## `engine/include/okay/Input/ActionEditor.hpp`
 
@@ -52,6 +52,34 @@ Back to the [code index](../code_index.md). 22 headers, 115 names.
 ## `engine/include/okay/Input/Cursor.hpp`
 
 - `Cursor` class, line 8: Mouse-cursor control, mirroring 'Cursor'. Gameplay sets the desired
+
+## `engine/include/okay/Input/DeviceModel.hpp`
+
+- `DeviceKind` enum, line 25
+- `Connection` enum, line 26
+- `DeviceCap` enum, line 29: What a device has. A bit is set when the hardware family has it or the host says it does.
+- `DeviceIdentity` struct, line 35
+- `ConnectionName` function, line 54
+- `ConnectionFromBus` function, line 55
+- `MakerName` function, line 56
+- `ControllerProductName` function, line 58: The model's name as its maker sells it ("DualSense Wireless Controller"); "Generic controller" for one we do not know.
+- `BatteryLabel` function, line 60: "Full", "Medium", "Low", "Empty", "Wired", "Unknown".
+- `StableDeviceId` function, line 62: A hash (StringId::HashOf, folded to 32 bits) of vendor, product, serial (or the name when there is no serial) and the order among identical devices.
+- `IdentifyGamepad` function, line 66: What a host told us about a controller, turned into a DeviceIdentity (stableId and slot are set by DeviceRegistry).
+- `KeyboardMouseDevice` function, line 67
+- `TouchDevice` function, line 68
+- `PromptShape` enum, line 72: ---- Button prompts -------------------------------------------------------------------------------------------------
+- `PromptGlyph` struct, line 73
+- `PromptGlyphFor` function, line 80: The glyph of an Input::PadButton (positional: PadA is the bottom face button) in this style. Xbox: A B X Y; PlayStation:
+- `ActivePromptStyle` function, line 82: The style prompts should use now: the active device's (keyboard and touch give Generic, which a UI shows as keys).
+- `DeviceEventType` enum, line 85: ---- The registry -----------------------------------------------------------------------------------------------------
+- `DeviceEvent` struct, line 86
+- `LivePad` struct, line 93: A controller's controls as they are now, for the live test view.
+- `DeviceRegistry` class, line 101
+- `ControllerRow` struct, line 136: ---- The Controllers page (launcher Settings > Controllers, editor Project Settings > Input > Controllers) ------------
+- `ControllerTestButton` struct, line 143
+- `ControllerPageModel` struct, line 144
+- `BuildControllerPage` function, line 157: The page as it is now. 'selectedId' is the row the person clicked (0: none).
 
 ## `engine/include/okay/Input/GameInput.hpp`
 
@@ -137,11 +165,40 @@ Back to the [code index](../code_index.md). 22 headers, 115 names.
 
 - `InputRuntime` class, line 13
 
+## `engine/include/okay/Input/PadCapture.hpp`
+
+- `PadCaptureDevice` struct, line 52: Who a captured controller said it was. No serial: a capture is meant to be sent to someone.
+- `PadSample` struct, line 63: A controller's controls at one moment.
+- `PadCaptureEventType` enum, line 74
+- `PadCaptureEvent` struct, line 75
+- `PadCapture` struct, line 84: A whole capture: header, events in order and where it ends.
+- `SamplePad` function, line 99: What a platform pad reports now, and who it says it is.
+- `DescribePad` function, line 100
+- `PadRecorder` class, line 103: Builds a capture frame by frame from up to padcap::kSlots controllers.
+- `ReplayPadState` struct, line 124: The state a ReplayGamepad shows; the PadReplay that made it changes it as the capture plays.
+- `ReplayGamepad` class, line 132: A controller that shows a captured one. Bus() is 4 (virtual): the Controllers page says "Virtual" for it.
+- `PadReplay` class, line 157: Plays a capture into a PadSet: Connect attaches a ReplayGamepad, State changes what it shows, Disconnect removes it.
+- `PadStreamSession` class, line 184: The player's glue (and any host's): capture to a file, or replay one, once per frame before PadSet::Feed.
+
 ## `engine/include/okay/Input/PadProfiles.hpp`
 
 - `PadProfile` struct, line 16
 - `PadEvent` struct, line 38
 - `PadProfiles` class, line 44
+
+## `engine/include/okay/Input/PadRemap.hpp`
+
+- `RemapAxisShape` struct, line 59: One stick's or trigger's own numbers. A has* flag says the block set it; unset ones keep the player's setting.
+- `RemapMatch` enum, line 66
+- `PadRemapEntry` struct, line 68
+- `PadRemapProfile` struct, line 88
+- `ParsePadRemap` function, line 96: False (and 'error' names the line) when the text is not a profile this build reads. Unknown statements go to 'warnings'.
+- `WritePadRemap` function, line 97
+- `PadRawFrame` struct, line 101: One frame of a controller before Input: sticks -1..1 with +y up, triggers 0..1, buttons as Input::PadButton bits
+- `PadFedFrame` struct, line 103: What Input is fed: processed sticks and triggers, buttons with PadLT / PadRT set from the trigger threshold.
+- `RemapControls` function, line 107: The block's button moves, stick swap and inversions (no shaping yet). A trigger used as a button counts as pressed
+- `ProcessRemapped` function, line 110: Everything: RemapControls, then each stick and trigger through the player's settings with the block's numbers in
+- `PadRemaps` class, line 113: The active profiles.
 
 ## `engine/include/okay/Input/PadSlots.hpp`
 
@@ -149,13 +206,15 @@ Back to the [code index](../code_index.md). 22 headers, 115 names.
 
 ## `engine/include/okay/Input/PlatformGamepad.hpp`
 
-- `PadRawStick` function, line 18: A raw stick, -1..1 with up as +y. Dead zone, outer zone and curve are applied
-- `ReadPadIdentity` function, line 23: Who a platform pad says it is (ids, name, host type, raw counts) for the classifier.
-- `ReadPadRaw` function, line 32: The pad's numbered axes, buttons and hats as they are now (empty for a backend that has no raw access).
-- `LooksLikeGamepad` function, line 42: A raw joystick worth offering as a controller: sticks and some buttons, or plenty of buttons.
-- `FeedPadAt` function, line 50: Feed one controller's state as player 'player' (pad may be null: empty slot).
-- `FeedPad` function, line 105: Feed this frame's first controller (pad may be null: nothing connected).
-- `PadSet` class, line 115: Up to Input::kMaxGamepads (8) controllers, one per player slot. A pad takes the slot it had
+- `PadRawStick` function, line 21: A raw stick, -1..1 with up as +y. Dead zone, outer zone and curve are applied
+- `ReadPadIdentity` function, line 26: Who a platform pad says it is (ids, name, host type, raw counts) for the classifier.
+- `ReadPadRaw` function, line 35: The pad's numbered axes, buttons and hats as they are now (empty for a backend that has no raw access).
+- `LooksLikeGamepad` function, line 45: A raw joystick worth offering as a controller: sticks and some buttons, or plenty of buttons.
+- `ReadDeviceIdentity` function, line 50: OkayInput stage 2: what the host says about a pad, as a DeviceIdentity (okay/Input/DeviceModel.hpp).
+- `ReadLivePad` function, line 60: The pad's controls now, for the live test view: through 'map' when one drives this pad, else the host's own layout.
+- `FeedPadAt` function, line 94: Feed one controller's state as player 'player' (pad may be null: empty slot).
+- `FeedPad` function, line 159: Feed this frame's first controller (pad may be null: nothing connected).
+- `PadSet` class, line 169: Up to Input::kMaxGamepads (8) controllers, one per player slot. A pad takes the slot it had
 
 ## `engine/include/okay/Input/PlatformKeys.hpp`
 
@@ -165,6 +224,8 @@ Back to the [code index](../code_index.md). 22 headers, 115 names.
 - `AppendExtendedKeys` function, line 88: Add every held extended key to 'down' (the vector given to Input::FeedKeys): F1-F12, Tab, the navigation block,
 - `InputMouseMask` function, line 120: The Input::FeedMouse button mask (bit 0 left, 1 right, 2 middle, 3 and 4 the side buttons) for a platform mouse
 - `InputMouseButton` function, line 130: The Input mouse button (0..4) of a platform MouseButton (an event's 'button'), or -1.
+- `FeedMouseWheelEvent` function, line 144: Feed one MouseWheel event to Input: both axes (the sideways wheel too), in the operating system's own scrolling
+- `GameViewButtons` function, line 155: The mouse buttons a game shown inside a bigger window gets (the editor's Game view), as Input::FeedMouse bits (0 left,
 
 ## `engine/include/okay/Input/PlayerInput.hpp`
 
@@ -184,3 +245,70 @@ Back to the [code index](../code_index.md). 22 headers, 115 names.
 - `RemapRows` function, line 76: Every action (except 'hidden' ones), in definition order, with its two device columns.
 - `RemapDirectionChoices` function, line 80: The bindings the stick / d-pad direction actions can take, as InputBinding text:
 - `RemapAllConflicts` function, line 89: Every pair of actions that share an input right now.
+
+## `engine/include/okay/Input/VirtualPad.hpp`
+
+- `VirtualPadKind` enum, line 34
+- `VirtualPadAvailability` enum, line 42: Why virtual output cannot be used right now. Each has a plain sentence (VirtualPadReasonText).
+- `VirtualPadReasonText` function, line 53
+- `VirtualPadUnavailable` struct, line 78
+- `VirtualPadError` enum, line 83
+- `VirtualPadCaps` struct, line 93
+- `VirtualPadDesc` struct, line 102
+- `VirtualPadState` struct, line 110: What the virtual device reports. Sticks -1..1, triggers 0..1 (they are axes too), hats 0..7 or -1 = released.
+- `VirtualPadOutput` struct, line 121: What a game sent back to the virtual device. Motors 0..1.
+- `VirtualPadAxisToWire` function, line 130: ---- Conversions to and from the protocol (shared by the fake and the future driver backend) ----------------------
+- `VirtualPadAxisFromWire` function, line 136
+- `VirtualPadToWire` function, line 139
+- `VirtualPadOutputFromWire` function, line 152
+- `VirtualPadCreateRequest` function, line 163
+- `VirtualPad` class, line 181: ---- The interfaces ------------------------------------------------------------------------------------------------
+- `VirtualPadBackend` class, line 192
+- `UnavailableVirtualPadBackend` class, line 216: ---- Unavailable (the default) -------------------------------------------------------------------------------------
+- `FakeVirtualPadBackend` class, line 248: ---- Fake, in memory (tests; the app's UI before the driver exists) ------------------------------------------------
+- `MakeVirtualPadBackend` function, line 429: The backend OkayInput uses. There is no driver backend yet, so this is always "unavailable" with the reason; the
+
+## `engine/include/okay/Input/VirtualPadProtocol.hpp`
+
+- `Kind` enum, line 45: ---- Device kinds --------------------------------------------------------------------------------------------------
+- `KindBit` function, line 51
+- `KindKnown` function, line 52
+- `MsgType` enum, line 55: ---- Message types and IOCTL codes ---------------------------------------------------------------------------------
+- `ControlCode` function, line 76
+- `AccessFor` function, line 80: Queries need a handle opened for reading; anything that creates, changes or removes a device needs read and write.
+- `IoctlFor` function, line 83
+- `TypeForIoctl` function, line 94: The message type an IOCTL code stands for, or 0 for a code that is not ours.
+- `Status` enum, line 103: ---- Status codes --------------------------------------------------------------------------------------------------
+- `MsgHeader` struct, line 126: ---- Layouts -------------------------------------------------------------------------------------------------------
+- `ReplyHeader` struct, line 135
+- `GetVersionRequest` struct, line 141
+- `GetVersionReply` struct, line 142
+- `GetCapsRequest` struct, line 150
+- `CapsFlag` enum, line 151
+- `OutputField` enum, line 156
+- `GetCapsReply` struct, line 165
+- `CreateDeviceRequest` struct, line 177
+- `CreateDeviceReply` struct, line 189
+- `DestroyDeviceRequest` struct, line 195
+- `DestroyDeviceReply` struct, line 200
+- `InputReport` struct, line 202
+- `SubmitInputRequest` struct, line 207
+- `SubmitInputReply` struct, line 213
+- `ReadOutputRequest` struct, line 215
+- `OutputReport` struct, line 220
+- `ReadOutputReply` struct, line 229
+- `RequestSize` function, line 255: Fixed sizes per type (index = MsgType), 0 for an undefined type.
+- `ReplySize` function, line 260
+- `InterfaceGuid` struct, line 270: ---- Labels the driver must use (design section 6.7: visibly virtual, never hidden) --------------------------------
+- `Verdict` struct, line 299
+- `Pass` function, line 303
+- `Fail` function, line 304
+- `CheckCreate` function, line 331: Step 2: the fields of each request, on the private copy.
+- `CheckDestroy` function, line 346
+- `CheckReadOutput` function, line 351
+- `CheckSubmit` function, line 369
+- `ValidateReply` function, line 375: User mode checks the driver's replies too (a driver of another version, or a broken one, must not crash the app).
+- `MakeHeader` function, line 391: ---- Building messages ---------------------------------------------------------------------------------------------
+- `MakeReply` function, line 402
+- `NeutralReport` function, line 410
+- `StatusText` function, line 418: Plain words for a status (logs and the app's explanation line).

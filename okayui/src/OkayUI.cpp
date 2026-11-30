@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include "okay/UI/OkayUI.hpp"
 #include "okay/UI/OkayUIDock.hpp"
+#include "okay/UI/OkayUIGamepadNav.hpp"
 #include "okay/UI/OkayUIInternals.hpp"
 #include "OkayUIInternal.hpp"
 #include "okay/UI/OkayUICompat.hpp"   // BeginTooltip, GetStyle, ListClipper (defined here: they need the private layout state)
@@ -803,7 +804,10 @@ const float* unitCircle(int n) {
 // The wedges a circle of `radius` needs so its rim sags no more than 0.2 px (a 28-gon sags 0.2 px on a 30 px radius): at least
 // `segments`, at most 128.
 int smoothSegments(float radius, int segments) {
-    const int want = (int)std::ceil(3.14159265f * std::sqrt(radius / 0.2f));
+    // Capped while still a float: a huge or infinite radius (a fuzzer's Knob size) must not reach the int conversion, which
+    // is undefined behaviour out of range. A NaN or negative radius asks for no extra wedges.
+    const float w = std::ceil(3.14159265f * std::sqrt(radius / 0.2f));
+    const int want = w >= 128.0f ? 128 : (w > 0.0f ? (int)w : 0);
     return std::min(128, std::max(segments, want));
 }
 // A filled circle: a fan out to a ring half a pixel inside the rim in the full colour, and the ramp ring half a pixel outside it.
@@ -1138,12 +1142,13 @@ void navReveal(float y, float h) {
 }
 // Shared by every kind: is this control in the Tab order here (not disabled, not in a window or child that keeps the keys), and its entry.
 // One the keys just moved to is brought into view (navReveal).
-bool navEntry(int id, NavKind kind, NavEntry& e, float y, float h) {
+bool navEntry(int id, NavKind kind, NavEntry& e, float x, float y, float w, float h) {
     if (!id || g_disCount > 0 || !g_lay.active) return false;
     if (g_popupTop == 0 && g_curWin.valid && g_curWin.noNav) return false;            // a window that keeps the keys for itself
     const int childBase = g_popupTop > 0 ? g_popupStack[g_popupTop - 1].childTop : 0;   // (a popup opened from such a child is not one)
     for (int i = childBase; i < g_childTop && i < 8; ++i) if (g_nav.childOff[i]) return false;   // ... or a child region of one
     e.id = id; e.kind = kind; e.text = kind == NavKind::Text;
+    e.x = x; e.y = y; e.w = w; e.h = h;
     if (g_popupTop > 0) {   // inside a popup or a modal: its own Tab order
         const PopupCtx& c = g_popupStack[g_popupTop - 1];
         e.win = c.id; e.wx = c.x; e.wy = c.y; e.ww = c.w; e.wh = (c.hSlot ? *c.hSlot : 0.0f) + 2.0f * c.padY; e.popup = true;
@@ -1163,17 +1168,68 @@ bool navKeyRepeat(int k) {
     if (g_clock >= g_keyNextRepeat[k]) { g_keyNextRepeat[k] = g_clock + 0.05; return true; }
     return false;
 }
+// Gamepad navigation (okay/UI/OkayUIGamepadNav.hpp): move the focus to the nearest control in a direction. The candidates are
+// last frame's controls in the popup in front, or every control when no popup is open. "Nearest" is our own measure: the gap
+// along the direction plus three times the sideways gap (a control straight ahead wins over a closer one off to the side),
+// with the centre distance as a small tie-break; a control must lie past the focused one's centre in that direction.
+void padNavigate(NavState& n, int cur) {
+    const bool up = n.padNow[0], down = n.padNow[1], left = n.padNow[2], right = n.padNow[3];
+    if (!(up || down || left || right)) return;
+    int front = -1;
+    for (int i = n.nPrev - 1; i >= 0 && front < 0; --i) if (n.prev[i].popup) front = i;
+    const int scopeWin = front >= 0 ? n.prev[front].win : 0;
+    auto inScope = [&](const NavEntry& e) { return front < 0 || (e.popup && e.win == scopeWin); };
+    auto focus = [&](int i) {
+        n.id = n.prev[i].id; n.visible = true; n.reveal = n.id;
+        if (g_focus != 0 && g_focus != n.id) { g_focusLostEnd = g_focus; g_focus = 0; }   // a text field that had the keyboard lets go
+    };
+    if (cur >= 0 && n.visible && inScope(n.prev[cur]) && (left || right) &&
+        (n.prev[cur].kind == NavKind::Value || n.prev[cur].kind == NavKind::Tree)) { n.step = left ? -1 : 1; return; }
+    if (cur < 0 || !inScope(n.prev[cur])) {   // nothing focused here yet: the top-left control
+        int pick = -1;
+        for (int i = 0; i < n.nPrev; ++i) {
+            if (!inScope(n.prev[i])) continue;
+            if (pick < 0 || n.prev[i].y < n.prev[pick].y - 0.5f || (std::fabs(n.prev[i].y - n.prev[pick].y) <= 0.5f && n.prev[i].x < n.prev[pick].x)) pick = i;
+        }
+        if (pick >= 0) focus(pick);
+        return;
+    }
+    if (!n.visible) { n.visible = true; n.reveal = n.id; return; }   // the ring was hidden: show it where it was first
+    const NavEntry& c = n.prev[cur];
+    const float cx = c.x + c.w * 0.5f, cy = c.y + c.h * 0.5f;
+    int best = -1; float bestScore = 0.0f;
+    for (int i = 0; i < n.nPrev; ++i) {
+        const NavEntry& e = n.prev[i];
+        if (i == cur || e.id == c.id || !inScope(e)) continue;
+        const float ex = e.x + e.w * 0.5f, ey = e.y + e.h * 0.5f;
+        float along, side, centre;
+        if (up || down) {
+            if (up ? !(ey < cy - 0.5f) : !(ey > cy + 0.5f)) continue;
+            along = up ? c.y - (e.y + e.h) : e.y - (c.y + c.h);
+            side = std::max(0.0f, std::max(e.x - (c.x + c.w), c.x - (e.x + e.w)));
+            centre = std::fabs(ey - cy);
+        } else {
+            if (left ? !(ex < cx - 0.5f) : !(ex > cx + 0.5f)) continue;
+            along = left ? c.x - (e.x + e.w) : e.x - (c.x + c.w);
+            side = std::max(0.0f, std::max(e.y - (c.y + c.h), c.y - (e.y + e.h)));
+            centre = std::fabs(ex - cx);
+        }
+        const float score = std::max(0.0f, along) + 3.0f * side + 0.05f * centre;
+        if (best < 0 || score < bestScore) { best = i; bestScore = score; }
+    }
+    if (best >= 0) focus(best);
+}
 }   // namespace
 bool navItem(int id, float x, float y, float w, float h, float rad, bool text) {
     NavEntry e;
-    if (!navEntry(id, text ? NavKind::Text : NavKind::Control, e, y, h)) return false;
+    if (!navEntry(id, text ? NavKind::Text : NavKind::Control, e, x, y, w, h)) return false;
     const NavState& n = g_nav;
-    if (n.visible && n.id == id && !text) focusRing(x, y, w, h, rad);   // (a text field draws its own ring while it has the keyboard)
+    if (n.visible && n.id == id && (!text || (n.padOn && g_focus != id))) focusRing(x, y, w, h, rad);   // (a text field draws its own ring while it has the keyboard)
     return n.activate == id && !text;
 }
 int navValue(int id, float x, float y, float w, float h, float rad) {
     NavEntry e;
-    if (!navEntry(id, NavKind::Value, e, y, h)) return 0;
+    if (!navEntry(id, NavKind::Value, e, x, y, w, h)) return 0;
     const NavState& n = g_nav;
     if (!(n.visible && n.id == id)) return 0;
     if (g_active != id) focusRing(x, y, w, h, rad);
@@ -1182,7 +1238,7 @@ int navValue(int id, float x, float y, float w, float h, float rad) {
 bool navRow(int id, float x, float y, float w, float h, float rad, NavKind kind, int* step) {
     if (step) *step = 0;
     NavEntry e;
-    if (!navEntry(id, kind, e, y, h)) return false;
+    if (!navEntry(id, kind, e, x, y, w, h)) return false;
     NavState& n = g_nav;
     if (!(n.visible && n.id == id)) return false;
     (void)x; (void)w; (void)rad;
@@ -1275,6 +1331,19 @@ void navFrameStart() {
         if (n.visible && cur >= 0 && n.prev[cur].id == n.id && (n.prev[cur].kind == NavKind::Value || n.prev[cur].kind == NavKind::Tree) && (left || right))
             n.step = left ? -1 : 1;
     }
+    // Gamepad navigation: this frame's presses (submitted before BeginFrame) move, press and go back.
+    for (int i = 0; i < 8; ++i) { n.padNow[i] = n.padOn && n.padPend[i]; n.padPend[i] = false; }
+    n.tabStep = n.padNow[6] ? -1 : n.padNow[7] ? 1 : 0;
+    if (n.padOn && n.nPrev > 0) {
+        int padCur = -1;
+        for (int i = 0; i < n.nPrev; ++i) if (n.prev[i].id == n.id && n.id != 0) padCur = i;
+        padNavigate(n, padCur);
+        if (n.padNow[4] && n.visible && padCur >= 0 && n.prev[padCur].id == n.id) {   // accept
+            if (n.prev[padCur].text) { g_focus = n.id; g_focusClaimed = true; n.selectAll = n.id; }
+            else n.activate = n.id;
+        }
+    }
+    if (n.padNow[5]) g_in.escape = true;   // back: what Escape does (the host reads GamepadBackPressed for its own pages)
     if (n.visible && n.id != 0 && g_focus == 0 && (edgeOf(KeyId_Space) || edgeOf(KeyId_Enter) || g_in.enter)) n.activate = n.id;
     if (n.visible && g_focus == 0 && (edgeOf(KeyId_Escape) || g_in.escape)) n.visible = false;
     if (n.visible && n.id != 0) g_io.wantCaptureKeyboard = true;   // the keys go to the focused control, not to the program's shortcuts
@@ -2099,7 +2168,13 @@ void drawToasts(float screenW, float screenH) {
         rrect(x, y, w, h, rd, rim);
         rrect(x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, rd > 1.0f ? rd - 1.0f : 0.0f, bgc);
         rrect(x + 1.0f, y + 6.0f, 3.0f, h - 12.0f, 1.5f, dot);
-        fillCircle(x + pad + 4.0f, y + h * 0.5f, 4.0f, dot, 16);
+        if (t.kind == 3) {   // a controller came or went: a little pad of our own drawing (body, d-pad cross, two buttons) instead of the dot
+            const float px = x + pad - 3.0f, py = y + h * 0.5f - 5.0f;
+            rrect(px, py, 16.0f, 10.0f, 4.5f, dot);
+            const unsigned char cut[4] = {bgc[0], bgc[1], bgc[2], dot[3]};
+            quad(px + 2.5f, py + 4.0f, 5.0f, 2.0f, cut); quad(px + 4.0f, py + 2.5f, 2.0f, 5.0f, cut);
+            fillCircle(px + 11.0f, py + 6.0f, 1.3f, cut, 8); fillCircle(px + 13.0f, py + 3.8f, 1.3f, cut, 8);
+        } else fillCircle(x + pad + 4.0f, y + h * 0.5f, 4.0f, dot, 16);
         drawText(x + pad + 18.0f, y + (h - textH()) * 0.5f, t.text, s, txt);
         y -= gap;
     }
@@ -4008,6 +4083,18 @@ static bool ListBox_raw(const char* label, int* current, const char* const* item
 }
 
 
+// ---- Gamepad navigation (okay/UI/OkayUIGamepadNav.hpp; the moves are in navFrameStart / padNavigate) ----
+void SetGamepadNavEnabled(bool on) { g_nav.padOn = on; if (!on) for (bool& b : g_nav.padPend) b = false; }
+bool GamepadNavEnabled() { return g_nav.padOn; }
+void SubmitGamepadNav(const GamepadNav& p) {
+    if (!g_nav.padOn) return;
+    const bool v[8] = {p.up, p.down, p.left, p.right, p.accept, p.back, p.prevTab, p.nextTab};
+    for (int i = 0; i < 8; ++i) g_nav.padPend[i] = g_nav.padPend[i] || v[i];
+}
+bool GamepadBackPressed() { return g_nav.padNow[5]; }
+int GamepadTabStep(bool consume) { const int s = g_nav.tabStep; if (consume) g_nav.tabStep = 0; return s; }
+int GamepadNavFocusId() { return g_nav.visible ? g_nav.id : 0; }
+
 void Toast(const char* text, int kind, float seconds) {
     if (!text || !*text) return;
     if (g_ntoasts == 4) { for (int i = 1; i < 4; ++i) g_toasts[i - 1] = g_toasts[i]; g_ntoasts = 3; }
@@ -4212,6 +4299,7 @@ bool InvisibleButton(const char* id, float w, float h) {
     bool clicked = false;
     if (g_active == wid) { if (g_released) { if (inside) clicked = true; g_active = 0; } }
     else if (inside && g_pressed) g_active = wid;
+    if (g_nav.padOn && navItem(wid, x, y, w, h, rnd())) clicked = true;   // gamepad navigation: custom-drawn buttons are stops too
     return clicked;
 }
 bool IsItemFocused()     { return g_lastId != 0 && g_focus == g_lastId; }          // the last item has the keyboard (a text field)

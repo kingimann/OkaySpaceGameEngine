@@ -1,14 +1,14 @@
-# 13. Scripting
+# 13. Scripting (OkayScript, OkayVM, OkayCode)
 
 Text scripting for games and for the editor: the default OkayScript language (one big VM with several hundred built-in functions), a newer typed C#-style language that is checked before it runs, the Script component that runs them, and the Script Editor.
 Covers `engine/include/okay/Scripting/*`, `engine/include/okay/Script/*`, `engine/src/Scripting/*`, `engine/src/Script/*` (about 11.3k + 7.1k lines), `engine/src/Lua/*` and `engine/include/okay/Lua/*` (our own Lua interpreter, about 6.9k lines), `Components/ScriptComponent`, `docs/scripting*.md` and the Script Editor inside `editor/main.cpp` (about 3k lines plus completion and docs windows).
 Two OkayScript languages exist side by side: id `okayscript` (the default; since #1217 and #1234 it runs on the standalone `okayscript/` library as bytecode, 13.8) and `okayscript-next` (typed, `class Name : Behaviour`, its own checker and tree-walking interpreter in `engine/src/Script/`). OkayScript stays our own language (owner, 2026-11-23, rule 24c); C# and Lua are planned as alternatives next to it, not replacements, and neither is on main yet.
 
-## 13. Scripting
+## 13. Scripting (OkayScript, OkayVM, OkayCode)
 
 ### 13.1 OkayScript VM
 - **System:** OkayScript - The default script language: small text files that make objects do things, with a code editor, debugger and profiler, and the `okayscript` command line that runs a script on its own.
-  Home: `engine/include/okay/Scripting/`, `engine/src/Scripting/`. Entry: `engine/include/okay/Scripting/OkayScriptVM.hpp`. Also called: OkayScriptVM, ScriptVM, .okayscript, scripts, Lua-style script, okayscript command line, okayscript.exe, okayscript/.
+  Home: `engine/include/okay/Scripting/`, `engine/src/Scripting/`. Entry: `engine/include/okay/Scripting/OkayScriptVM.hpp`. Also called: OkayVM, OkayScriptVM, ScriptVM, .okayscript, scripts, Lua-style script, okayscript command line, okayscript.exe, okayscript/.
 - **What:** The default scripting language. A script file is a component: fields are Inspector settings, `Start()` and `Update()` (or `start()`, `update(dt)`) run by name; C#-style and C-style syntax both parse; hundreds of built-in functions drive the scene.
 - **Parts:**
   - 13.1.1 Lexer, parser and runtime - `okayscript/` (13.8), run by `Scripting/OkayScriptVM` - the language core is the engine-independent library; the VM instantiates it for the engine's value and adds scene names, object references, components and coroutines through `EngineHooks`
@@ -97,7 +97,7 @@ Two OkayScript languages exist side by side: id `okayscript` (the default; since
 - **Ask me like:** "work on 13.4.3, show enum fields in the Inspector"; "new scripts should start with a class"
 
 ### 13.5 Script editor: autocomplete, errors, rename, format
-- **System:** Script Editor - The code editor for writing and fixing scripts, as a window in the editor and as its own program (`OkaySpaceScriptEditor.exe`). Home: `shared/ScriptIdeApp.hpp`, `scripteditor/`, `editor/ScriptIde.hpp`, `editor/ScriptEditorAppHost.hpp` Entry: `shared/ScriptIdeApp.hpp` Doc: `docs/feature_map/13-scripting.md` Also called: script IDE, ScriptIdeApp, okay-script-editor, OkaySpaceScriptEditor, OkaySpaceScriptEditor.exe, scripteditor/, Script Editor program, Script Editor (Files), code editor, DrawScriptEditor, DrawScriptEditorApp, ScriptIdeUi
+- **System:** Script Editor - The code editor for writing and fixing scripts, as a window in the editor and as its own program (`OkaySpaceScriptEditor.exe`). Home: `shared/ScriptIdeApp.hpp`, `scripteditor/`, `editor/ScriptIde.hpp`, `editor/ScriptEditorAppHost.hpp` Entry: `shared/ScriptIdeApp.hpp` Doc: `docs/feature_map/13-scripting.md` Also called: OkayCode, script IDE, ScriptIdeApp, okay-script-editor, OkaySpaceScriptEditor, OkaySpaceScriptEditor.exe, scripteditor/, Script Editor program, Script Editor (Files), code editor, DrawScriptEditor, DrawScriptEditorApp, ScriptIdeUi
 - **What:** The built-in code editor (View > Editors & Tools > Script Editor): tabs, syntax colours, inline errors and warnings, autocomplete with docs, outline, rename, find in files, formatting and an external-IDE bridge.
 - **Parts:**
   - 13.5.1 Editor window and tabs - `editor/ScriptEditorAppHost.cpp` (`DrawScriptEditorApp`) - the editor's one Script Editor window (title and flag as before, so saved layouts and the "Scripting" layout keep it) hosts the shared app (13.5.13): one tab per open file or Script component, float or dock; the rest of the editor reaches it through `ScriptEditorOpenFile`, `ScriptEditorShowComponent`, `ScriptEditorUnsavedTitles`, `ScriptEditorSaveAll`, `ScriptEditorUnsavedTexts` / `ScriptEditorRestore` (recovery) and the code buffers (Play compiles what is on screen). The old Dear ImGui `DrawScriptEditor` body (about 2,900 lines of `main.cpp`) and `editor/ScriptIdeUi.*` are deleted (2026-11-26)

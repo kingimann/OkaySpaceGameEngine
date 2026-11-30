@@ -10,6 +10,7 @@
 #include <utility>
 #include <iterator>
 #include <cwchar>
+#include <new>  // ::operator new and delete hold the text (Round 42)
 // <cctype> too: engine files call std::toupper with only <string> included (JsLibNumber.cpp; Round 33), as MSVC's
 // <string> makes it visible.
 #include <cctype>
@@ -207,10 +208,10 @@ class string {
         if (want <= cap_ && data_ != 0) return;
         size_t cap = cap_ < 15 ? 15 : cap_;
         while (cap < want) cap = cap * 2;
-        char* fresh = (char*)malloc(cap + 1);
+        char* fresh = (char*)::operator new(cap + 1);
         for (size_t i = 0; i < size_; ++i) fresh[i] = data_[i];
         fresh[size_] = 0;
-        if (data_) free(data_);
+        if (data_) ::operator delete(data_);
         data_ = fresh;
         cap_ = cap;
     }
@@ -252,7 +253,7 @@ public:
         other.reserve_exact(0);
     }
     ~string() {
-        if (data_) free(data_);
+        if (data_) ::operator delete(data_);
     }
     string& operator=(const string& other) {
         if (this != &other) assign(other.data_, other.size_);
@@ -260,7 +261,7 @@ public:
     }
     string& operator=(string&& other) {
         if (this == &other) return *this;
-        if (data_) free(data_);
+        if (data_) ::operator delete(data_);
         data_ = other.data_;
         size_ = other.size_;
         cap_ = other.cap_;
@@ -284,10 +285,10 @@ public:
         if (n > cap_ || data_ == 0) {
             size_t cap = cap_ < 15 ? 15 : cap_;
             while (cap < n) cap = cap * 2;
-            char* fresh = (char*)malloc(cap + 1);
+            char* fresh = (char*)::operator new(cap + 1);
             for (size_t i = 0; i < n; ++i) fresh[i] = s[i];
             fresh[n] = 0;
-            if (data_) free(data_);
+            if (data_) ::operator delete(data_);
             data_ = fresh;
             cap_ = cap;
         } else {
@@ -430,8 +431,9 @@ public:
         return npos;
     }
     size_t find(char c) const { return find(c, 0); }
-    size_t find(const char* s, size_t pos) const {
-        const size_t n = length_of(s);
+    // The first n characters of s as the text to look for ([string.find] 2; Round 42): a string's own size is used, so a
+    // text with zero bytes in it is found as a whole (before, a string argument was read up to its first zero byte).
+    size_t find(const char* s, size_t pos, size_t n) const {
         if (n > size_) return npos;
         for (size_t i = pos; i + n <= size_; ++i) {
             size_t k = 0;
@@ -440,9 +442,10 @@ public:
         }
         return npos;
     }
+    size_t find(const char* s, size_t pos) const { return find(s, pos, length_of(s)); }
     size_t find(const char* s) const { return find(s, 0); }
-    size_t find(const string& s, size_t pos) const { return find(s.data_, pos); }
-    size_t find(const string& s) const { return find(s.data_, 0); }
+    size_t find(const string& s, size_t pos) const { return find(s.data_, pos, s.size_); }
+    size_t find(const string& s) const { return find(s.data_, 0, s.size_); }
     size_t rfind(char c, size_t pos) const {
         size_t i = pos < size_ ? pos + 1 : size_;
         while (i > 0) {
@@ -453,8 +456,7 @@ public:
     }
     size_t rfind(char c) const { return rfind(c, npos); }
     // The last place at or before pos where s starts ([string.rfind]).
-    size_t rfind(const char* s, size_t pos) const {
-        const size_t n = length_of(s);
+    size_t rfind(const char* s, size_t pos, size_t n) const {
         if (n > size_) return npos;
         size_t i = size_ - n < pos ? size_ - n : pos;
         while (true) {
@@ -465,9 +467,10 @@ public:
             --i;
         }
     }
+    size_t rfind(const char* s, size_t pos) const { return rfind(s, pos, length_of(s)); }
     size_t rfind(const char* s) const { return rfind(s, npos); }
-    size_t rfind(const string& s, size_t pos) const { return rfind(s.data_, pos); }
-    size_t rfind(const string& s) const { return rfind(s.data_, npos); }
+    size_t rfind(const string& s, size_t pos) const { return rfind(s.data_, pos, s.size_); }
+    size_t rfind(const string& s) const { return rfind(s.data_, npos, s.size_); }
     size_t find_first_of(const char* set, size_t pos) const {
         for (size_t i = pos; i < size_; ++i)
             for (size_t k = 0; set[k] != 0; ++k)
@@ -602,9 +605,20 @@ public:
         if (s[i] != 0) return -1;
         return 0;
     }
-    int compare(const string& other) const { return compare(other.data_); }
+    // Two strings compare by their sizes, not up to a zero byte ([string.compare] 1: traits::compare over the shorter
+    // length, then the lengths). Round 42: before, other's text was read up to its first zero, so "a\0b" == "a\0c" and a
+    // string with a zero byte never equalled itself read back from a file (tests/test_backup.cpp's binary backup).
+    int compare(const string& other) const {
+        const size_t n = size_ < other.size_ ? size_ : other.size_;
+        for (size_t i = 0; i < n; ++i) {
+            const unsigned char a = (unsigned char)data_[i];
+            const unsigned char b = (unsigned char)other.data_[i];
+            if (a != b) return a < b ? -1 : 1;
+        }
+        return size_ == other.size_ ? 0 : (size_ < other.size_ ? -1 : 1);
+    }
     int compare(size_t pos, size_t n, const char* s) const { return substr(pos, n).compare(s); }
-    int compare(size_t pos, size_t n, const string& other) const { return substr(pos, n).compare(other.data_); }
+    int compare(size_t pos, size_t n, const string& other) const { return substr(pos, n).compare(other); }
     void swap(string& other) {
         char* d = data_; data_ = other.data_; other.data_ = d;
         size_t s = size_; size_ = other.size_; other.size_ = s;

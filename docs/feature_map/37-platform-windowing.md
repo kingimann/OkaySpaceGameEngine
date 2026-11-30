@@ -1,4 +1,4 @@
-# 37. Platform & windowing
+# 37. Platform & windowing (OkayPlatform)
 
 How the engine meets the operating system. `engine/include/okay/Platform/*` is NOT a windowing layer: it holds the online-service
 clients (accounts, friends, chat, Steam, PlayFab) and two OS helpers (`NativeHttp`, `GameIpc`). The window, DPI, focus, file dialog
@@ -6,7 +6,7 @@ and web shims live in the host programs (`player/main.cpp`, `editor/main.cpp`, `
 `Core/Application`, `Input/Cursor` and `Graphics/TtfFont`. No engine window, DPI or thread API exists. Games copy and paste text through `Core/Clipboard` (`okay::platform` in the player and editor Play mode, a memory clipboard in tests). 37.9 maps the
 online clients, which area 17 also describes. Nothing here is in an open PR.
 
-## 37. Platform & windowing
+## 37. Platform & windowing (OkayPlatform)
 
 ### 37.1 Window, fullscreen and display settings
 - **System:** Display Settings

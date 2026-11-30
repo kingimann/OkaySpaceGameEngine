@@ -26,9 +26,14 @@
 #endif
 #include "okay/Input/PlatformGamepad.hpp"   // controller -> Input (sticks, triggers, rumble), via okay::platform
 #include "okay/Input/InputRuntime.hpp"      // the game's own input asset at start-up
+#include "okay/Input/PadCapture.hpp"        // OkayInput stage 3: --pad-capture / --pad-replay
+#include "okay/Input/PadRemap.hpp"          // controller remapping profiles (input.okayremap)
+#include "okay/Core/Random.hpp"
 #include "okay/Scene/EnsureCamera.hpp"
 #include "okay/Core/SystemCost.hpp"       // F3 second page: ms per system
 #include "okay/Core/FrameOverlay.hpp"     // the F3 overlay text (shared with the editor)
+#include "okay/Core/HardwareStartup.hpp"  // okay::hw: what this PC is and the quality profile, logged at start-up
+#include "okay/Render/RHI/RHI.hpp"        // rhi::Caps of the renderer that started (okay::hw)
 #include "okay/Render/TextureAsset.hpp"   // textures::Pump once a frame
 #include "okay/Core/GameLoop.hpp"        // the per-frame driver (clamp, smoothing, Time, update, quit)
 #include "okay/Core/ConsoleHost.hpp"     // the ` console: typed line, --cvar, standard cvars (game.speed, r.vsync, debug.*)
@@ -61,6 +66,8 @@
 #include "okay/AntiCheat/AntiCheatBackend.hpp"         // ...and the one report a run files about what they found
 #include "okay/AntiCheat/AntiCheatHardware.hpp"        // (with the salted hardware hash)
 #include "okay/AntiCheat/TicketJoin.hpp"                // session tickets: the join gate (okay_tickets.cfg)
+#include "okay/AntiCheat/ClientDetectors.hpp"           // OkayAntiCheat: the client detectors, driven by the rule pack
+#include "okay/AntiCheat/RulePack.hpp"                  // ...the signed, remotely updated rules database
 #ifdef OKAY_HAVE_OKAYUI
 #include "okay/UI/OkayUI.hpp"
 #include "OkayUI_SoftPainter.hpp"   // the software painter of the own platform backend (own code, not ready)
@@ -1174,6 +1181,10 @@ int main(int argc, char** argv) {
                         "A game from the browser (browser/, docs/platform/browser_plan.md):\n"
                         "  --game-dir DIR       run the game in DIR instead of the one beside this program\n"
                         "  --save-dir DIR       write saves and settings in DIR\n\n"
+                        "Controllers (OkayInput, docs/engine/input_plan.md section 13.2):\n"
+                        "  --pad-capture FILE   write every controller's input to FILE (.okaypadcap), with the scene and random seed\n"
+                        "  --pad-replay FILE    play FILE back instead of the real controllers (same seed; warns on another scene)\n"
+                        "  OKAY_PAD_REMAP=FILE  use this remapping profile (.okayremap) instead of <saves>/input.okayremap\n\n"
                         "Build:\n"
                         "  --build-info         print which build this is (version, build number, engine, date) and exit\n\n%s", argv[0], argv[0], okay::DedicatedServerUsage());
             return 0;
@@ -1201,7 +1212,7 @@ int main(int argc, char** argv) {
     for (const char* v : {"join", "connect", "password", "room", "match-players", "match-min", "region",
                           "login", "log", "config", "scene", "port", "name", "max-players", "tick",
                           "status", "run-for", "public-addr", "max-speed", "rate-limit", "kick-after",
-                          "anticheat", "host-key", "game-dir", "save-dir"})
+                          "anticheat", "host-key", "game-dir", "save-dir", "pad-capture", "pad-replay"})
         pcl.Value(v, "VALUE");
     pcl.OptionalValue("find-match", "MODE");
     for (const char* f : {"server", "auth", "no-encryption", "report-kicks", "fixed-tick", "authoritative",
@@ -1584,6 +1595,48 @@ int main(int argc, char** argv) {
     else if (!cfg.startup.empty()) scenePath = contentPath(cfg.startup);
     else scenePath = contentPath("game.okayscene");
 
+    // OkayInput stage 3 and remapping (docs/engine/input_plan.md section 13.2). Set up before the scene loads so the random
+    // seed a capture or replay uses is in place for the scene's own start-up.
+    okay::PadStreamSession padStream;
+    if (!dedicatedServer) {
+        const std::string padCapturePath = !pcl.Get("pad-capture").empty() ? pcl.Get("pad-capture") : std::string(std::getenv("OKAY_PAD_CAPTURE") ? std::getenv("OKAY_PAD_CAPTURE") : "");
+        const std::string padReplayPath = !pcl.Get("pad-replay").empty() ? pcl.Get("pad-replay") : std::string(std::getenv("OKAY_PAD_REPLAY") ? std::getenv("OKAY_PAD_REPLAY") : "");
+        if (!padReplayPath.empty()) {
+            std::string perr;
+            if (!padStream.BeginReplay(padReplayPath, &perr)) {
+                okay::Log::Error("[input] controller replay: ", perr);
+            } else {
+                const okay::PadCapture& cap = padStream.Replay().Capture();
+                if (cap.hasSeed) okay::Random::Shared().Seed(cap.seed);
+                const std::string want = "scene=" + scenePath;
+                if (!cap.note.empty() && cap.note != want) okay::Log::Warning("[input] controller replay was captured with '", cap.note, "', this run has '", want, "'");
+                okay::Log::Info("[input] replaying ", padReplayPath, ": ", cap.events.size(), " records, ", cap.ConnectCount(), " controller(s), ", cap.endFrame, " frames; real controllers are ignored");
+            }
+        } else if (!padCapturePath.empty()) {
+            const std::uint64_t seed = okay::Random::HashSeed(std::to_string(okay::platform::PerfCounter()) + scenePath);
+            okay::Random::Shared().Seed(seed);
+            padStream.BeginCapture(padCapturePath, "scene=" + scenePath, seed);
+            okay::Log::Info("[input] capturing controllers to ", padCapturePath, " (seed ", seed, ")");
+        }
+        // The game's own remapping profile (<data>/Assets/input.okayremap), then the player's (OKAY_PAD_REMAP, else <saves>/input.okayremap).
+        std::string rerr;
+        std::vector<std::string> rwarn;
+        const std::string gameRemap = baseDir + okay::padremap::kProjectRef;
+        if (std::ifstream(gameRemap).good()) {
+            if (okay::PadRemaps::LoadFile(okay::PadRemaps::Game, gameRemap, &rerr, &rwarn)) okay::Log::Info("[input] remapping profile: ", gameRemap);
+            else okay::Log::Error("[input] ", rerr);
+        }
+        const char* userRemapEnv = std::getenv("OKAY_PAD_REMAP");
+        const std::string userRemap = userRemapEnv && *userRemapEnv ? std::string(userRemapEnv) : saveDir + okay::padremap::kUserFile;
+        if (std::ifstream(userRemap).good()) {
+            if (okay::PadRemaps::LoadFile(okay::PadRemaps::User, userRemap, &rerr, &rwarn)) okay::Log::Info("[input] remapping profile: ", userRemap);
+            else okay::Log::Error("[input] ", rerr);
+        } else if (userRemapEnv && *userRemapEnv) {
+            okay::Log::Error("[input] OKAY_PAD_REMAP: cannot open ", userRemap);
+        }
+        for (const std::string& w : rwarn) okay::Log::Warning("[input] remapping profile ", w);
+    }
+
 
     // Persistent prefs (high scores, settings) live in the save folder.
     std::string prefsPath = saveDir + "game.okayprefs";
@@ -1597,6 +1650,9 @@ int main(int argc, char** argv) {
 #endif
     okay::Accessibility::Load();   // the player's saved accessibility choices (text size, contrast, motion, colour filter)
     okay::DisplaySettings::Restore();   // the player's saved fullscreen, vsync and quality apply on the first frame (the watcher below)
+    // What this PC is (CPU, memory, OS, drives, graphics cards) and which quality profile applies: logged as "[hw]" lines and
+    // shown on the F3 overlay. OKAY_QUALITY=low|medium|high|auto sets the level for this run. Nothing leaves the machine.
+    okay::hwstartup::Begin({{"game", baseDir}, {"saves", saveDir}}, true);
     DataAsset::SetBaseDir(baseDir);   // read-only .okaydata assets stay beside the game
     Character::SetAssetBaseDir(baseDir);   // a Character's relative clips file, too
     AntiCheatConfig::SetAssetBaseDir(baseDir);   // a relative anti-cheat rules file (.okayac) is looked for in the data folder
@@ -1879,6 +1935,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<okay::platform::Window> glWindow;   // hidden context window for the GL path
     bool                 glCtx = false;                 // its GL context exists
     bool                 glReady = false, d3dReady = false, d3d12Ready = false;
+    okay::rhi::Caps      glCaps;                         // the GL context's caps once it started (okay::hw)
 #ifndef __EMSCRIPTEN__
     // Build Settings > Graphics > 3D renderer: 1 = only Direct3D 11, 2 = only OpenGL, 3 = software only. Whatever is
     // chosen and cannot start falls back to software, as before.
@@ -1910,10 +1967,23 @@ int main(int argc, char** argv) {
                 if (okay::GLRenderer::LoadGL([](const char* n) -> void* { return okay::platform::Default()->GLProcAddress(n); })) {
                     glRenderer = new okay::GLRenderer();
                     glReady = true;
+                    glCaps = okay::rhi::QueryOpenGLCaps();   // GL_RENDERER / GL_VERSION / limits, for okay::hw (the context is current here)
                 }
                 pb->ReleaseCurrent();
             }
         }
+    }
+#endif
+#ifndef __EMSCRIPTEN__
+    {   // The renderer that will draw (the same order as the frame loop: D3D12, D3D11, OpenGL, else software), for okay::hw.
+        okay::rhi::Caps used;   // default: Software
+#if defined(_WIN32)
+        if (d3d12Ready) { used.backend = okay::rhi::Backend::D3D12; used.deviceName = "Direct3D 12"; used.floatRenderTargets = used.depthTextures = true; }
+        else if (d3dReady) used = okay::rhi::QueryD3D11Caps(d3dRenderer->DeviceForPresent());
+        else
+#endif
+        if (glReady) used = glCaps;
+        okay::hwstartup::NoteRenderer(okay::rhi::ToHardwareInfo(used));
     }
 #endif
     // Reused scratch buffer for GPU downscale/readback (mirrors the editor's path).
@@ -1998,7 +2068,8 @@ int main(int argc, char** argv) {
 
     // Open every connected game controller (up to Input::kMaxGamepads, one per player).
     okay::PadSet pads;
-    pads.OpenAll();
+    if (!padStream.Replaying()) pads.OpenAll();   // a replay plays only the captured controllers
+    std::uint64_t padStreamLastMs = okay::platform::TicksMs(), padStreamFlushMs = padStreamLastMs;
 
     bool running = true;
 #ifdef OKAY_HAVE_OKAYUI
@@ -2102,6 +2173,41 @@ int main(int argc, char** argv) {
     bool cursorReleased = false; // Esc / focus loss freed a game-locked cursor; a click re-locks it
     // Debugger / injected-module / speedhack checks (Windows; idle elsewhere and when off).
     okayac::RuntimeGuard acGuard(acMode, okayac::SystemGuardProbes(acRoot, acHaveManifest ? &acManifest : nullptr), acLog);
+    // OkayAntiCheat (docs/online/okay_anticheat.md section 12): the rules database and the client detectors. The rule pack
+    // is the last good one cached in the save folder, the one shipped in Data/anticheat_rules.okayacrules, or a newer one
+    // from OkayBackend storage (releases/anticheat/rules/<game>.okayacrules, 3 s at most; OKAY_AC_NO_RULES_FETCH=1 skips
+    // it); each is taken only if it is signed by a built-in rule key and newer. Findings are evidence only: logged in
+    // anticheat.log and sent to the server of a multiplayer match, which decides what to do.
+    std::unique_ptr<okayac::RulePackStore> acRules;
+    std::unique_ptr<okayac::ClientScanner> acScanner;
+    int acWarningsShown = 0;
+    if (acMode != okayac::Mode::Off && !dedicatedServer) {
+        // The game's title, worked out here too: gameTitle above only exists outside the web build.
+        const std::string acTitle = !cfg.title.empty() && cfg.title != "OkaySpace Game" ? cfg.title : scene.Name();
+        std::string slug;
+        for (char c : acTitle) {
+            const char l = (char)std::tolower((unsigned char)c);
+            if ((l >= 'a' && l <= 'z') || (l >= '0' && l <= '9')) slug += l;
+            else if (!slug.empty() && slug.back() != '-') slug += '-';
+        }
+        if (slug.size() > 64) slug.resize(64);
+        acRules = std::make_unique<okayac::RulePackStore>(saveDir + "anticheat", slug.empty() ? std::string("default") : slug, okayac::RuleKeys());
+        acRules->Load();
+        std::string shipped;
+        if (okayofficial::ReadText(std::filesystem::u8path(acRoot) / "Data" / "anticheat_rules.okayacrules", shipped, okayac::RulePack::kMaxBytes))
+            acRules->Take(shipped, "the game's Data folder");
+        const char* noFetch = std::getenv("OKAY_AC_NO_RULES_FETCH");
+        if (!(noFetch && *noFetch == '1')) {
+            const auto r = okay::Account::ApiTimed(std::string("/storage/v1/object/public/") + okayac::kRulePackBucket + "/" +
+                                                       okayac::RulePackObjectPath(slug), "GET", std::string(), std::string(), 3);
+            if (r.reached && r.status == 200 && !r.body.empty()) acRules->Take(r.body, "OkayBackend storage");
+        }
+        for (const std::string& l : acRules->LogLines()) acLog("[anti-cheat] rules: " + l);
+        acScanner = std::make_unique<okayac::ClientScanner>(okayac::SystemClientProbes(acRoot, acHaveManifest ? &acManifest : nullptr));
+        if (acHaveManifest) acScanner->SetFiles(okayac::FileRecheck(std::filesystem::u8path(acRoot), acManifest));
+        acLog("[anti-cheat] detectors: " + acScanner->Available() + "; rule pack version " + std::to_string(acRules->Version()) +
+              (acRules->Version() ? "" : " (built-in rules only)"));
+    }
     auto frame = [&]() {
         std::uint64_t fStart = okay::platform::PerfCounter();
         Input::ClearTypedText();                 // collect this frame's typed chars
@@ -2154,8 +2260,8 @@ int main(int argc, char** argv) {
             else if (e.type == ET::WindowFocusLost) { windowFocused = false; cursorReleased = true; }
             // A click in the window gives a released cursor back to the game.
             if (e.type == ET::MouseButtonDown && cursorReleased) cursorReleased = false;
-            if (e.type == ET::GamepadAdded) pads.Add(e.deviceId);
-            if (e.type == ET::GamepadRemoved) pads.Remove(e.deviceId);
+            if (e.type == ET::GamepadAdded && !padStream.Replaying()) pads.Add(e.deviceId);
+            if (e.type == ET::GamepadRemoved && !padStream.Replaying()) pads.Remove(e.deviceId);
             if (keyDown && !e.repeat) {   // a tap shorter than one frame is still a press (the held-key poll below would miss it)
                 std::vector<char> tapped;
                 okay::TapCharsForKey(e.key, [&](char c) { return okay::KeyForLetter(*pb, c); }, tapped);
@@ -2210,6 +2316,18 @@ int main(int argc, char** argv) {
         std::vector<char> down;
         okay::AppendHeldMainKeys(*pb, down);
         okay::AppendExtendedKeys(*pb, down);
+        if (padStream.Capturing() || padStream.Replaying()) {   // --pad-capture / --pad-replay: before the feed, so a replayed pad goes the live way
+            const std::uint64_t nowMs = okay::platform::TicksMs();
+            const bool wasDone = padStream.ReplayFinished();
+            padStream.Frame(pads, (float)(nowMs - padStreamLastMs) / 1000.0f);
+            padStreamLastMs = nowMs;
+            if (!wasDone && padStream.ReplayFinished()) okay::Log::Info("[input] controller replay finished at frame ", padStream.FrameIndex());
+            if (padStream.Capturing() && nowMs - padStreamFlushMs > 5000) {   // every few seconds, so a crash still leaves a capture
+                padStreamFlushMs = nowMs;
+                std::string ferr;
+                if (!padStream.Flush(&ferr)) okay::Log::Error("[input] controller capture: ", ferr);
+            }
+        }
         pads.Feed(down);   // every controller (sticks, triggers, buttons, rumble); the first also types WASD / Space
         if (consoleOpen) down.clear();   // typing in the console does not move the player
         Input::FeedKeys(down);
@@ -2452,6 +2570,16 @@ int main(int argc, char** argv) {
         okay::Prof().BeginFrame();
         onLiveApplied(live.Tick(tick ? measuredDt : 0.0f, unixNow()));   // Live Updates between frames: a finished check, an apply, the live config
         if (!loop.BeginFrame(tick ? (double)measuredDt : 0.0)) running = false;   // false: a PauseMenu / script asked to quit
+        if (acScanner) {   // OkayAntiCheat client detectors: one detector at most per frame; new findings are logged and sent to the server
+            const auto fresh = acScanner->Tick((double)okay::platform::PerfCounter() / (double)okay::platform::PerfFrequency(), acRules->Rules());
+            if (!fresh.empty()) {
+                okay::NetworkManager* nm = scene.FindObjectOfType<okay::NetworkManager>();
+                for (const okayac::Signal& sg : fresh) {
+                    acLog("[anti-cheat] finding: " + sg.rule + " " + sg.evidence);
+                    if (nm) nm->ReportAntiCheatSignal(sg.rule, sg.evidence);
+                }
+            }
+        }
         if (acGuard.Tick()) {   // only ever true in enforce mode
             running = false;
             pb->ShowErrorBox(cfg.title,
@@ -2966,6 +3094,10 @@ int main(int argc, char** argv) {
         if (g_testUI) { okay_testui::Panel(24.0f, 24.0f); okay_testui::Showcase(390.0f, 24.0f); }
         static bool toastDemo = false;   // dev screenshot hook
         if (!toastDemo && std::getenv("OKAY_TESTUI")) { toastDemo = true; OkayUI::Toast("Match found - joining EU 1", 1, 30.0f); OkayUI::Toast("Maya invited you to play", 0, 30.0f); }
+        static int acWarnPoll = 0;   // the server's anti-cheat warned this player: a toast (checked twice a second or so)
+        if (++acWarnPoll % 30 == 0)
+            if (okay::NetworkManager* acNm = scene.FindObjectOfType<okay::NetworkManager>())
+                if (acNm->AntiCheatWarnings() > acWarningsShown) { acWarningsShown = acNm->AntiCheatWarnings(); OkayUI::Toast(acNm->AntiCheatWarning().c_str(), 1, 8.0f); }
         DrawServerBrowserWindow(scene, window);   // net_browser_open(): the in-game "Find a server" window
         DrawMatchmakingBanner(window);            // net_queue_join() / Find match: progress + Cancel
         // F3 performance HUD — a real in-engine use of OkayUI (stat lines, FPS graph, and a scrollable
@@ -3160,6 +3292,11 @@ int main(int argc, char** argv) {
         acFileReport(acGuard.Findings().front().check, all);
     }
 
+    if (padStream.Capturing()) {
+        std::string ferr;
+        if (padStream.Flush(&ferr)) okay::Log::Info("[input] controller capture written (", padStream.Recorder().Capture().events.size(), " records)");
+        else okay::Log::Error("[input] controller capture: ", ferr);
+    }
     AudioMixer::SaveSettings();
     okay::devlog::Stop();
     Prefs::Save(prefsPath); // persist any prefs the game set this session

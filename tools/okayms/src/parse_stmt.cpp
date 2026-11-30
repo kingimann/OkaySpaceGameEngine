@@ -790,6 +790,12 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
         return expect(TRBrace, "'}'");
     }
     if (is(TIdent) && cur().text == "delete") return parse_delete(out);
+    if (is(TColonColon) && at + 1 < tokens.size() && tokens[at + 1].kind == TIdent && tokens[at + 1].text == "delete") {
+        // ::delete p ([expr.delete] 10; Round 43): only the global deallocation functions.
+        next();
+        global_scope_new_ = true;
+        return parse_delete(out);
+    }
     if (is(TBreak) || is(TContinue)) {
         const bool is_break = is(TBreak);
         next();
@@ -841,7 +847,14 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
                 std::vector<Node> cargs;
                 while (!is(TRBrace) && !is(TEnd)) {  // a trailing comma is allowed ([dcl.init] 1)
                     Node a;
-                    if (!parse_expr(1, &a)) return false;
+                    // An item that is itself a braced list (`return {true, {}};` for a struct with a std::string member,
+                    // AppRestart.hpp; Round 42, before "expected an expression") is kept for the constructor or member it
+                    // goes to, as in a declaration ([dcl.init.list] 3, [dcl.init.aggr] 4.2).
+                    if (is(TLBrace)) {
+                        if (!braced_arg(&a)) return false;
+                    } else if (!parse_expr(1, &a)) {
+                        return false;
+                    }
                     cargs.push_back(std::move(a));
                     if (!accept(TComma)) break;
                 }
@@ -1210,9 +1223,16 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
             if (!is(TRBrace)) {
                 do {
                     Node a;
-                    if (!parse_expr(1, &a)) return false;
+                    // An argument that is itself a braced list (`Ray r{{0, 0, 10}, {0, 0, -1}};` for Ray(const Vec3&,
+                    // const Vec3&), tests/test_edit_transform.cpp; Round 42, before "expected an expression") is kept
+                    // for the parameter it goes to, as in a call ([dcl.init.list] 3.7, [over.ics.list]).
+                    if (is(TLBrace)) {
+                        if (!braced_arg(&a)) return false;
+                    } else if (!parse_expr(1, &a)) {
+                        return false;
+                    }
                     ctor_args.push_back(std::move(a));
-                } while (accept(TComma));
+                } while (accept(TComma) && !is(TRBrace));
             }
             if (!expect(TRBrace, "'}'")) return false;
         } else if (!parse_call_args(&ctor_args)) {
@@ -1400,6 +1420,29 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
             init = std::move(list);
         }
         local.type = decl.type;
+        if (has_init && !decl.type.is_array() && init.kind != Node::Block && decl.type.base == 3 &&
+            decl.type.pointers == 0 && decl.type.struct_id >= 0)
+            retype_const_twin(decl.type.struct_id, &init);
+        if (has_init && !decl.type.is_array() && init.kind != Node::Block) {
+            // The initializer must convert to the variable's type (Round 43, [dcl.init] 17.6.3, [over.match.copy]): an
+            // object of an unrelated class was accepted and its bytes copied (`B b = a;`, `int n = a;`), and an explicit
+            // constructor was used for `C c = a;`.
+            if (!class_copy_init_ok(decl.type, init, have_paren_init)) return false;
+            Type from;
+            if (decl.type.base == 3 && decl.type.pointers == 0 && !decl.type.is_ref && decl.type.struct_id >= 0 &&
+                class_object_type(init, &from) &&
+                from.struct_id != decl.type.struct_id && !derives_from(from.struct_id, decl.type.struct_id) &&
+                !converts_by_ctor(decl.type.struct_id, init, from)) {
+                // B b = e; with a conversion function of e's class to B: it makes the B ([over.match.copy] 1.2).
+                if (const Method* cm = conv_to_class(from.struct_id, decl.type.struct_id, true)) {
+                    std::vector<Node> none;
+                    Node converted;
+                    const std::string cname = cm->name;
+                    if (!method_call(&converted, std::move(init), false, cname, {}, &none)) return false;
+                    init = std::move(converted);
+                }
+            }
+        }
         if (!is_static && wants_copy(decl.type, init)) {
             // C x = y; with y an object of the class: the copy constructor.
             ctor_args.push_back(std::move(init));

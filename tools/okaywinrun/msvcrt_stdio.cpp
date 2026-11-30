@@ -493,7 +493,7 @@ int MSABI FseekI64(MsFile* f, int64_t offset, int origin) {
     SyncFlags(*s);
     return r;
 }
-int MSABI Fseek(MsFile* f, long offset, int origin) { return FseekI64(f, offset, origin); }
+int MSABI Fseek(MsFile* f, int32_t offset, int origin) { return FseekI64(f, offset, origin); }  // Microsoft's long: 32 bits
 
 int64_t MSABI FtellI64(MsFile* f) {
     Stream* s = Of(f);
@@ -501,7 +501,7 @@ int64_t MSABI FtellI64(MsFile* f) {
     std::lock_guard<std::recursive_mutex> lock(s->lock);
     return TellStream(*s);
 }
-long MSABI Ftell(MsFile* f) { return static_cast<long>(FtellI64(f)); }
+int32_t MSABI Ftell(MsFile* f) { return static_cast<int32_t>(FtellI64(f)); }
 
 int MSABI Fgetpos(MsFile* f, int64_t* pos) {
     if (!pos) { Errno() = kEINVAL; return -1; }

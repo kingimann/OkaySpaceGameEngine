@@ -12,6 +12,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | 1 item / 2 items" reads wrong | [1.8](01-core-scene.md#18-localization) Localization |
 | 2D enemies cut through walls or cannot find a route on a tilemap | [9.3](09-ai-navigation.md#93-grid-pathfinding-older) Grid pathfinding (older) |
 | 3D looks different in the editor and the player | [2.1](02-rendering-world.md#21-renderers) Renderers |
+| [anti-cheat] rules: accepted version N` and `[anti-cheat] finding: <rule> ...` in `anticheat.log | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
 | [okay] modules: 39 modules, 39 on` in the player log | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |
 | a "Modules" warning on a pushed branch | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |
 | a "Test build of ..." message in the launcher | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
@@ -112,6 +113,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a feature exists in OkayUI but not in the scene UI (or the reverse) | [40.5](40-okayui-library.md#405-how-okayui-relates-to-scene-ui) How OkayUI relates to scene UI |
 | a feature looks different on OpenGL and Direct3D | [38.12](38-render-backends.md#3812-rendering-hardware-interface-rhi) Rendering hardware interface (RHI) |
 | a feature missing on the web build (networking relay, encryption) | [18.2](18-build-export-release.md#182-web-and-mobile-export) Web and mobile export |
+| a feature needs AVX2 or D3D12 and does not know if it is there | [17.21](17-launcher-platform.md#1721-hardware-capability-detection-okayhw) Hardware capability detection (`okay::hw`) |
 | a fence changed height but one post did not | [3.11](03-modeling-import.md#311-guided-creation-templates-parts-safe-regeneration) Guided creation (templates, parts, safe regeneration) |
 | a field does not show in the Inspector | [13.1](13-scripting.md#131-okayscript-vm) OkayScript VM |
 | a fighting game feels laggy | [16.15](16-networking.md#1615-the-easy-layer-one-call-or-one-node-per-action) The easy layer: one call or one node per action |
@@ -126,6 +128,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a function returns nothing | [14.3](14-visual-scripting.md#143-functions-loops-control-flow) Functions, loops, control flow |
 | a game shows old content after a publish | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
 | a game starts the wrong player | [17.13](17-launcher-platform.md#1713-play-page-library-web-games-collections-playtime) Play page: library, web games, collections, playtime |
+| a game that only reads Xbox controllers does not see my remapped pad | [8.8](08-input.md#88-okayinput-driver-virtual-controller-output-designed-not-built) OkayInput Driver: virtual controller output (designed, not built) |
 | a generated node's pins differ from the table | [14.7](14-visual-scripting.md#147-engine-api-nodes) Engine API nodes |
 | a golden image test fails | [12.11](12-ingame-ui.md#1211-ui-renderer-painters-and-batching) UI renderer, painters and batching |
 | a graph loads with "custom node ... is missing | [24.3](20-35-planned.md#243-custom-nodes) Custom nodes |
@@ -244,6 +247,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a public field is missing or reset in the Inspector | [13.4](13-scripting.md#134-script-components-and-script-ui) Script components and script UI |
 | a quest cannot be restarted | [10.3](10-story-cinematics.md#103-quests-and-story-variables) Quests and story variables |
 | a quest never completes after collecting the items | [10.3](10-story-cinematics.md#103-quests-and-story-variables) Quests and story variables |
+| a raid floods my game with commands | [16.16](16-networking.md#1616-okaylive-stream-events-chat-commands-simulator-round-1) OkayLive: stream events, chat commands, simulator (round 1) |
 | a ray hits the shooter's own body | [6.5](06-physics.md#65-queries-and-debug-draw) Queries and debug draw |
 | a ray misses a rotated box | [36.6](36-math-geometry.md#366-geometry-helpers-elsewhere) Geometry helpers elsewhere |
 | a rebinding is forgotten after restart | [8.3](08-input.md#83-input-actions-and-rebinding-ui) Input actions and rebinding UI |
@@ -557,6 +561,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | enemies ignore a ramp | [9.1](09-ai-navigation.md#91-nav-mesh-bake-and-queries) Nav mesh bake and queries |
 | enemies stack on each other | [9.5](09-ai-navigation.md#95-npcs-and-perception) NPCs and perception |
 | enemies walk straight into walls or cannot find a way around | [9.1](09-ai-navigation.md#91-nav-mesh-bake-and-queries) Nav mesh bake and queries |
+| enforce who=<tag> rule=...` in the server audit log | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
 | engine_api.md differs from the code | [13.6](13-scripting.md#136-engine-api-and-generated-docs) Engine API and generated docs |
 | Enter does not submit | [12.3](12-ingame-ui.md#123-input-widgets-slider-toggle-input-field-dropdown-stepper-keybind) Input widgets: slider, toggle, input field, dropdown, stepper, keybind |
 | equipped armor does not show on my imported character | [30.3](20-35-planned.md#303-clothing) Clothing |
@@ -660,6 +665,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | I want a script to drive the editor | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
 | I want an AI agent to build my level | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
 | I want an example plugin to copy | [42.5](42-examples-samples.md#425-editor-plugin-examples) Editor plugin examples |
+| I want my stream chat to play a game on my overlay | [16.16](16-networking.md#1616-okaylive-stream-events-chat-commands-simulator-round-1) OkayLive: stream events, chat commands, simulator (round 1) |
 | I want players to design their character | [30.1](20-35-planned.md#301-customization) Customization |
 | I want to build without CMake | [41.16](41-build-tools-infra.md#4116-our-own-build-tool-and-compilers-off-not-used-by-the-engine-yet) Our own build tool and compilers (off, not used by the engine yet) |
 | I want to change what a built-in node does | [24.3](20-35-planned.md#243-custom-nodes) Custom nodes |
@@ -797,6 +803,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | no way to see what is different | [21.4](20-35-planned.md#214-overrides) Overrides |
 | no way to share a replay | [46.3](43-proposals.md#463-replay-files-and-viewer) Replay files and viewer |
 | no way to take a picture of my game | [50.1](43-proposals.md#501-screenshots) Screenshots |
+| nobody knows what graphics card or Windows version a player has | [17.21](17-launcher-platform.md#1721-hardware-capability-detection-okayhw) Hardware capability detection (`okay::hw`) |
 | nodes do not light up in Play | [9.4](09-ai-navigation.md#94-behavior-trees) Behavior trees |
 | nodes missing from the palette | [14.1](14-visual-scripting.md#141-graph-editor) Graph editor |
 | normal maps look wrong because they are treated as colour | [20.4](20-35-planned.md#204-import-settings) Import settings |
@@ -816,6 +823,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | objects vanish at screen edges | [2.8](02-rendering-world.md#28-culling-and-skinning) Culling and skinning |
 | odd files named `x` or `map` at the repo root | [19.6](19-docs-tests-health.md#196-repository-hygiene) Repository hygiene |
 | okay mcp does not see my open editor | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
+| okay_anticheat_incidents.log` next to a dedicated server | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
 | okayscript: can't read | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
 | OkaySpace crashed" box | [22.3](20-35-planned.md#223-crash-recovery) Crash recovery |
 | OkayUI draws under ImGui or the game | [40.3](40-okayui-library.md#403-backends-and-frame-loop) Backends and frame loop |
@@ -1092,6 +1100,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the game looks blurry on a scaled display | [37.1](37-platform-windowing.md#371-window-fullscreen-and-display-settings) Window, fullscreen and display settings |
 | the game looks different on another machine | [38.1](38-render-backends.md#381-renderer-interface-and-backend-selection) Renderer interface and backend selection |
 | the game pauses (or does not) when minimized | [37.2](37-platform-windowing.md#372-focus-cursor-and-clipboard) Focus, cursor and clipboard |
+| the game picks the wrong quality for a PC | [17.21](17-launcher-platform.md#1721-hardware-capability-detection-okayhw) Hardware capability detection (`okay::hw`) |
 | the game plays faster or slower at 30 and 240 FPS | [6.4](06-physics.md#64-fixed-step-with-render-interpolation-pose-history) Fixed step with render interpolation, pose history |
 | The game refuses to start" after editing a file | [39.4](39-security-anticheat.md#394-client-integrity-signed-manifest-and-launch-check) Client integrity: signed manifest and launch check |
 | the game runs at low FPS in the editor | [2.1](02-rendering-world.md#21-renderers) Renderers |
@@ -1298,6 +1307,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | vibration cannot be turned off by the player | [8.6](08-input.md#86-rumble-and-haptics) Rumble and haptics |
 | View as OkayScript names a node it cannot export | [14.8](14-visual-scripting.md#148-converting-between-graphs-and-scripts) Converting between graphs and scripts |
 | vignette drawn twice | [2.5](02-rendering-world.md#25-post-processing) Post-processing |
+| Virtual controller output" is greyed out in OkayInput | [8.8](08-input.md#88-okayinput-driver-virtual-controller-output-designed-not-built) OkayInput Driver: virtual controller output (designed, not built) |
 | W A S D dead on a Russian keyboard | [8.7](08-input.md#87-input-upgrade-timing-curves-per-player-actions-recording-the-input-panel) Input upgrade: timing, curves, per-player actions, recording, the Input panel |
 | Wait skips | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
 | waiting to be sent" never changes | [17.16](17-launcher-platform.md#1716-crash-reports-launcher-side) Crash reports (launcher side) |

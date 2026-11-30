@@ -9,6 +9,7 @@
 #include "okayms/file_io.hpp"
 #include "okayms/implib.hpp"
 #include "okayms/link.hpp"
+#include "okayms/link_gnu.hpp"
 
 #include <cctype>
 #include <cstdint>
@@ -16,9 +17,14 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace {
 
@@ -68,25 +74,38 @@ bool parse_number(const std::string& text, uint64_t* out) {
     return true;
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
+// What both command lines produce: the link to do.
+struct Job {
     okayms::LinkOptions options;
-    options.entry.clear();  // no /ENTRY: chosen by the linker (link.exe's defaults)
-    std::vector<std::string> inputs;
-    std::vector<std::string> libpaths;
+    std::vector<std::string> inputs;     // objects and libraries, in order
+    std::vector<char> whole;             // per input: link every member (GNU --whole-archive)
+    std::vector<std::string> libpaths;   // where a name without a folder is looked for (link.exe's command line)
     std::string out_path;
     std::string map_path;
     std::string def_path;
     std::string implib_path;
     bool want_map = false;
+    bool verbose = false;
+    bool gnu = false;  // GNU ld's command line: objects and archive members are loaded in command-line order
+};
+
+int run_job(Job& job);
+
+int main_msvc(const std::vector<std::string>& raw_args) {
+    Job job;
+    okayms::LinkOptions& options = job.options;
+    options.entry.clear();  // no /ENTRY: chosen by the linker (link.exe's defaults)
+    std::vector<std::string>& inputs = job.inputs;
+    std::vector<std::string>& libpaths = job.libpaths;
+    std::string& out_path = job.out_path;
+    std::string& map_path = job.map_path;
+    std::string& def_path = job.def_path;
+    std::string& implib_path = job.implib_path;
+    bool& want_map = job.want_map;
     bool have_out = false;
-    std::string verbose_text;
-    std::string warning_text;
 
     std::vector<std::string> args;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
+    for (const std::string& arg : raw_args) {
         if (!arg.empty() && arg[0] == '@') {
             if (!read_response(arg.substr(1), &args)) {
                 fail("cannot read response file " + arg.substr(1));
@@ -117,7 +136,7 @@ int main(int argc, char** argv) {
             continue;
         }
         if (flag == "verbose" || flag.compare(0, 8, "verbose:") == 0) {
-            options.verbose = &verbose_text;
+            job.verbose = true;
             continue;
         }
         if (flag == "noentry") {
@@ -186,6 +205,8 @@ int main(int argc, char** argv) {
             options.no_default_library.push_back(value);
         } else if (key == "defaultlib") {
             inputs.push_back(value.find('.') == std::string::npos ? value + ".lib" : value);
+        } else if (key == "delayload") {
+            options.delay_load.push_back(value);
         } else if (key == "alternatename" && value.find('=') != std::string::npos) {
             options.alternate_names.push_back({value.substr(0, value.find('=')), value.substr(value.find('=') + 1)});
         } else if (key == "base" && parse_number(value, &number)) {
@@ -202,7 +223,8 @@ int main(int argc, char** argv) {
             }
         } else if (key == "version" || key == "pdb" || key == "pdbaltpath" || key == "manifestfile" ||
                    key == "manifestuac" || key == "ignore" || key == "natvis" || key == "ltcg" || key == "guard" ||
-                   key == "opt" || key == "debugtype" || key == "filealign" || key == "merge" || key == "cetcompat") {
+                   key == "opt" || key == "debugtype" || key == "filealign" || key == "merge" || key == "cetcompat" ||
+                   key == "delay") {
             // Accepted; no effect yet (docs/platform/okaylink.md lists them).
         } else {
             fail("unknown flag: " + arg);
@@ -230,6 +252,61 @@ int main(int argc, char** argv) {
         }
     }
     options.library_paths = libpaths;
+    job.whole.assign(inputs.size(), 0);
+    return run_job(job);
+}
+
+int main_gnu(const std::vector<std::string>& args) {
+    const auto parsed = okayms::parse_gnu_link_args(args);
+    if (!parsed.ok()) {
+        fail(parsed.error);
+        return 1;
+    }
+    const okayms::GnuLinkPlan& plan = parsed.value;
+    if (plan.print_help) {
+        std::cout << "okay-link (OkayLink) with GNU ld's command line: okay-link -flavor gnu [options] files...\n"
+                     "The options are GNU ld's for Windows x64 (-o, -L, -l, -shared, --subsystem, --out-implib, ...);\n"
+                     "docs/platform/okaylink.md lists them.\n";
+        return 0;
+    }
+    if (plan.print_version) {
+        std::cout << "OkayLink (okay-link) 2, GNU ld command line (i386pep: Windows x64 only)\n";
+        if (plan.inputs.empty()) return 0;
+    }
+    Job job;
+    job.options = plan.options;
+    for (const okayms::GnuInput& input : plan.inputs) {
+        job.inputs.push_back(input.path);
+        job.whole.push_back(input.whole_archive ? 1 : 0);
+    }
+    job.out_path = plan.out_path;
+    job.map_path = plan.map_path;
+    job.want_map = !plan.map_path.empty();
+    job.def_path = plan.def_path;
+    job.implib_path = plan.implib_path;
+    job.verbose = plan.verbose;
+    job.gnu = true;
+    if (plan.verbose)
+        for (const std::string& note : plan.notes) std::cout << note << "\n";
+    if (job.inputs.empty()) {
+        fail("no input files");
+        return 1;
+    }
+    return run_job(job);
+}
+
+int run_job(Job& job) {
+    okayms::LinkOptions& options = job.options;
+    const std::vector<std::string>& inputs = job.inputs;
+    const std::vector<std::string>& libpaths = job.libpaths;
+    const std::string& out_path = job.out_path;
+    std::string& map_path = job.map_path;
+    const std::string& def_path = job.def_path;
+    std::string& implib_path = job.implib_path;
+    const bool want_map = job.want_map;
+    std::string verbose_text;
+    std::string warning_text;
+    if (job.verbose) options.verbose = &verbose_text;
 
     if (!def_path.empty()) {
         std::string error;
@@ -257,7 +334,11 @@ int main(int argc, char** argv) {
 
     std::vector<okayms::ObjectFile> objects;
     std::vector<okayms::Archive> libraries;
-    for (const std::string& name : inputs) {
+    std::vector<std::string> seen_libraries;  // a library given twice (-lkernel32 ... -lkernel32) is read once
+    std::vector<uint32_t> object_order;       // each object's and library's place on the command line
+    std::vector<uint32_t> library_order;
+    for (size_t index = 0; index < inputs.size(); ++index) {
+        const std::string& name = inputs[index];
         std::string path = name;
         if (!file_exists(path)) {
             bool found = false;
@@ -275,29 +356,59 @@ int main(int argc, char** argv) {
             }
         }
         std::string error;
-        const std::vector<uint8_t> bytes = read_file(path, &error);
+        std::vector<uint8_t> bytes = read_file(path, &error);
         if (!error.empty()) {
             fail(error);
             return 1;
         }
         if (bytes.size() >= 8 && std::memcmp(bytes.data(), "!<arch>\n", 8) == 0) {
-            const auto archive = okayms::read_archive(bytes.data(), bytes.size());
+            const bool whole = index < job.whole.size() && job.whole[index] != 0;
+            bool repeated = false;
+            for (const std::string& seen : seen_libraries) repeated = repeated || seen == path;
+            if (repeated && !whole) continue;
+            seen_libraries.push_back(path);
+            // Members are read when the link needs them (round 3: a small program uses a part of the engine library).
+            auto archive = okayms::read_archive_lazy(std::make_shared<const std::vector<uint8_t>>(std::move(bytes)));
             if (!archive.ok()) {
                 fail(path + ": " + archive.error);
                 return 1;
             }
-            libraries.push_back(archive.value);
+            if (whole) {
+                // GNU --whole-archive: every member that is an object is linked, needed or not.
+                for (okayms::ArchiveMember& member : archive.value.members) {
+                    okayms::decode_member(member);
+                    if (member.is_import || !member.error.empty()) continue;
+                    objects.push_back(member.object);
+                    objects.back().origin = path + "(" + member.name + ")";
+                    object_order.push_back(static_cast<uint32_t>(index));
+                }
+                if (repeated) continue;
+            }
+            libraries.push_back(std::move(archive.value));
             libraries.back().path = path;
+            library_order.push_back(static_cast<uint32_t>(index));
         } else {
-            const auto object = okayms::read_coff(bytes.data(), bytes.size());
+            auto object = okayms::read_coff(bytes.data(), bytes.size());
             if (!object.ok()) {
                 fail(path + ": " + object.error);
                 return 1;
             }
-            objects.push_back(object.value);
+            objects.push_back(std::move(object.value));
             objects.back().origin = path;
+            object_order.push_back(static_cast<uint32_t>(index));
         }
     }
+    if (job.gnu) {
+        options.object_order = std::move(object_order);
+        options.library_order = std::move(library_order);
+    }
+    // Objects compiled with -flto hold GCC's own intermediate code, not machine code: OkayLink cannot link them.
+    for (const okayms::ObjectFile& object : objects)
+        for (const okayms::Section& section : object.sections)
+            if (section.name.compare(0, 9, ".gnu.lto_") == 0) {
+                fail(object.origin + " was compiled with -flto (GCC link-time optimisation): OkayLink cannot link it; build without -flto");
+                return 1;
+            }
 
     if (options.image_name.empty()) {
         const size_t slash = out_path.find_last_of("/\\");
@@ -311,7 +422,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> linked_exports;
     options.exports_out = &linked_exports;
     std::string map_text;
-    const auto image = okayms::link_with_libraries(std::move(objects), libraries, options,
+    const auto image = okayms::link_with_owned_libraries(std::move(objects), std::move(libraries), options,
                                                    map_path.empty() ? nullptr : &map_text);
     if (!verbose_text.empty()) std::cout << verbose_text;
     if (!warning_text.empty()) {
@@ -328,6 +439,10 @@ int main(int argc, char** argv) {
         fail(error);
         return 1;
     }
+#ifndef _WIN32
+    // A program, so it can be started like GNU ld's output (Wine and binfmt runners look at the mode).
+    chmod(out_path.c_str(), 0755);
+#endif
     if (!map_path.empty()) {
         std::ofstream map_out(map_path.c_str());
         if (!map_out) {
@@ -368,4 +483,22 @@ int main(int argc, char** argv) {
         }
     }
     return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::vector<std::string> args;
+    for (int i = 1; i < argc; ++i) args.push_back(argv[i]);
+    const bool gnu = okayms::gnu_program_name(argc > 0 ? argv[0] : "") ||
+                     (args.size() >= 2 && args[0] == "-flavor" && lower_ascii(args[1]) == "gnu");
+    if (gnu) return main_gnu(args);
+    if (args.size() >= 2 && args[0] == "-flavor") {
+        if (lower_ascii(args[1]) != "link") {
+            fail("unknown -flavor " + args[1] + " (gnu or link)");
+            return 1;
+        }
+        args.erase(args.begin(), args.begin() + 2);
+    }
+    return main_msvc(args);
 }

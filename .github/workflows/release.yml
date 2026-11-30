@@ -67,6 +67,8 @@ jobs:
       OKAY_AC_TRUSTED_KEYS: ${{ vars.OKAY_AC_TRUSTED_KEYS }}
       # The updater's trusted signing keys (public; docs/release/updater.md "Signed releases"). Empty = unsigned feeds still accepted.
       OKAY_UPDATE_TRUSTED_KEYS: ${{ vars.OKAY_UPDATE_TRUSTED_KEYS }}
+      # OkayAntiCheat rule-pack keys (public; docs/online/okay_anticheat.md 12.2). Empty = remote rule packs are refused.
+      OKAY_AC_RULES_KEYS: ${{ vars.OKAY_AC_RULES_KEYS }}
       # The account/update server baked into the programs comes from config/public-account.json (docs/online/accounts.md); these
       # optional repository variables override it (empty = use the file).
       # OKAY_REQUIRE_ACCOUNT=1 makes build-windows-dist.sh stop if neither the file nor the variables give both values, so a release never ships offline.
@@ -232,6 +234,10 @@ jobs:
         run: |
           VER=$(cat build-win-dist/VERSION.txt 2>/dev/null || echo dev)
           NAME="OkaySpace-windows-v${VER}"
+          # The per-file list for the launcher's "Verify files": every file of exactly what goes into the zip and the installer (after
+          # signing), published by publish-supabase.sh beside the programs and covered by the signed versions.json.
+          python3 -I scripts/install_manifest.py make --dist build-win-dist --version "$VER" \
+            --package "${NAME}.zip" --package-root "${NAME}/" --out install-manifest.json
           mkdir -p "$NAME"
           cp -r build-win-dist/* "$NAME"/
           zip -r "${NAME}.zip" "$NAME"

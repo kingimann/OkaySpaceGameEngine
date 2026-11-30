@@ -1,9 +1,15 @@
-// OkayLink round 1 (docs/platform/okaylink.md): okay-link links real MinGW objects and libraries, and the results are
+// OkayLink rounds 1 and 2 (docs/platform/okaylink.md): okay-link links real MinGW objects and libraries, and the results are
 // compared with the same program linked by MinGW's own linker (GNU ld): same output and exit code, under Wine and
 // under our okay-winrun. Then the link.exe-style inputs we can make here (COMDAT selections, .drectve, .def exports,
 // /DLL, okay-lib import libraries for Windows SDK DLLs) and the diagnostics (undefined, duplicate, overflow,
 // /VERBOSE, /MAP). MinGW's gcc, g++, ar and ld only make the test inputs and the reference programs; nothing of them
 // is in OkayLink. The test programs are in tools/okayms/linkcompat/ (the link.exe comparison job uses the same ones).
+// Round 2: GNU ld's command line (g++ runs okay-link as its collect2 through -B), GNU auto-import (the runtime
+// pseudo-relocation list), and resources (.rsrc from windres objects, two trees merged).
+// Round 3: --allow-multiple-definition with GNU ld's rule (the first definition in command-line order, an archive member
+// at its archive's place; every use by name goes to it), and delay-loaded imports (/DELAYLOAD, compared with a GNU ld
+// program that uses dlltool's delay-import library), and debug information (DWARF sections and the COFF symbol table
+// kept as GNU ld keeps them, so dbghelp names functions and lines).
 
 #include "check.hpp"
 #include "okayms/archive.hpp"
@@ -11,9 +17,12 @@
 #include "okayms/file_io.hpp"
 #include "okayms/implib.hpp"
 #include "okayms/link.hpp"
+#include "okayms/link_gnu.hpp"
+#include "okayms/link_rsrc.hpp"
 
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -67,6 +76,15 @@ std::string mingw_libs() {
     std::string list;
     for (const char* name : {"libstdc++.a", "libmingw32.a", "libgcc.a", "libgcc_eh.a", "libmoldname.a", "libmingwex.a",
                              "libmsvcrt.a", "libkernel32.a", "libpthread.a", "libadvapi32.a", "libshell32.a", "libuser32.a"})
+        list += " " + mingw_file(name);
+    return list;
+}
+
+// The libraries `gcc` links a C program with (no libstdc++), in its order.
+std::string mingw_c_libs() {
+    std::string list;
+    for (const char* name : {"libmingw32.a", "libgcc.a", "libgcc_eh.a", "libmoldname.a", "libmingwex.a", "libmsvcrt.a",
+                             "libkernel32.a", "libadvapi32.a", "libshell32.a", "libuser32.a"})
         list += " " + mingw_file(name);
     return list;
 }
@@ -156,11 +174,35 @@ void test_mingw_static_library(Tally& tally) {
     // /VERBOSE names the member, the symbol it was pulled for and who wanted it; lib_b.o is never pulled.
     CHECK(tally, has(trace, "libsq.a(lib_a.o) for lib_square, referenced by " + m));
     CHECK(tally, !has(trace, "lib_b.o"));
+    // Round 3: okay-link reads archives lazily (read_archive_lazy): GNU ar's symbol index lists what each member defines,
+    // and a member's object is read only when it is pulled.
+    {
+        std::string error;
+        auto bytes = std::make_shared<const std::vector<uint8_t>>(okayms::read_file(g_dir + "/libsq.a", &error));
+        auto lazy = okayms::read_archive_lazy(bytes);
+        CHECK(tally, lazy.ok() && lazy.value.members.size() == 2 && !lazy.value.index.empty());
+        if (lazy.ok() && lazy.value.members.size() == 2) {
+            bool square_in_a = false;
+            for (const auto& entry : lazy.value.index) square_in_a = square_in_a || (entry.first == "lib_square" && entry.second == 0);
+            CHECK(tally, square_in_a);
+            CHECK(tally, lazy.value.members[0].pending && lazy.value.members[1].pending);
+            okayms::decode_member(lazy.value.members[0]);
+            CHECK(tally, !lazy.value.members[0].pending && lazy.value.members[0].error.empty() &&
+                             !lazy.value.members[0].object.symbols.empty() && lazy.value.members[1].pending);
+        }
+    }
     if (ours != 0) {
         std::fprintf(stderr, "  okay-link: %s\n", trace.c_str());
         return;
     }
     compare_runs(tally, "static library", g_dir, "lib-ref.exe", "lib-our.exe", 25);
+}
+
+// The reference: GNU ld links the test DLL (with dll_lib.def and its import library) and an EXE that uses it, in `dir`.
+bool gnu_reference_dll(const std::string& dir, const std::string& lib, const std::string& main_o) {
+    return sh("x86_64-w64-mingw32-gcc -shared -o " + dir + "/okdll.dll " + lib + " " + src("dll_lib.def") +
+              " -Wl,--out-implib," + dir + "/libokdll.a && x86_64-w64-mingw32-gcc -o " + dir + "/main.exe " + main_o + " " +
+              dir + "/libokdll.a") == 0;
 }
 
 // A DLL of MinGW objects (exports from __declspec(dllexport), which gcc writes as .drectve -export:, and from a .def
@@ -172,13 +214,8 @@ void test_mingw_dll(Tally& tally) {
     if (!compile_mingw(tally, "dll_lib.c", lib) || !compile_mingw(tally, "dll_main.c", main_o)) return;
     const std::string ref = g_dir + "/dll-ref", our = g_dir + "/dll-our";
     sh("rm -rf " + ref + " " + our + " && mkdir -p " + ref + " " + our);
-    CHECK(tally, sh("x86_64-w64-mingw32-gcc -shared -o " + ref + "/okdll.dll " + lib + " " + src("dll_lib.def") +
-                    " -Wl,--out-implib," + ref + "/libokdll.a && x86_64-w64-mingw32-gcc -o " + ref + "/main.exe " +
-                    main_o + " " + ref + "/libokdll.a") == 0);
-    std::string c_libs;
-    for (const char* name : {"libmingw32.a", "libgcc.a", "libgcc_eh.a", "libmoldname.a", "libmingwex.a", "libmsvcrt.a",
-                             "libkernel32.a", "libadvapi32.a", "libshell32.a", "libuser32.a"})
-        c_libs += " " + mingw_file(name);
+    CHECK(tally, gnu_reference_dll(ref, lib, main_o));
+    const std::string c_libs = mingw_c_libs();
     const std::string log = g_dir + "/dll-link.txt";
     const int dll = sh(link_tool() + " /DLL /OUT:" + our + "/okdll.dll /DEF:" + src("dll_lib.def") + " /IMPLIB:" + our +
                        "/okdll.lib " + mingw_file("dllcrt2.o") + " " + mingw_file("crtbegin.o") + " " + lib + c_libs + " " +
@@ -524,6 +561,544 @@ void test_def_exports(Tally& tally) {
         names.push_back(name);
     }
     CHECK(tally, names == (std::vector<std::string>{"alpha", "beta", "cmdline", "gamma", "ticks"}));
+    // Round 2: import by ordinal. The import library has `hidden` as a NONAME member (ordinal 9); an EXE that calls it
+    // gets an import lookup entry with the high bit set and ordinal 9, and runs (the DLL's code returns 3).
+    ObjectFile caller;
+    caller.sections.push_back(code_section({0x48, 0x83, 0xEC, 0x28, 0xE8, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xC3}));
+    Relocation call;
+    call.offset = 5;
+    call.symbol = 0;
+    call.type = okayms::kRelAmd64Rel32;
+    caller.sections[0].relocations.push_back(call);
+    caller.symbols.push_back(make_symbol("hidden", 0, okayms::kClassExternal));
+    caller.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+    const auto caller_coff = okayms::write_coff(caller);
+    CHECK(tally, caller_coff.ok() && okayms::write_file(g_dir + "/ord.obj", caller_coff.value, &error));
+    const int ord = sh(link_tool() + " /OUT:" + g_dir + "/ord.exe " + g_dir + "/ord.obj " + g_dir + "/expdll.lib >" + log + " 2>&1");
+    CHECK(tally, ord == 0);
+    if (ord != 0) std::fprintf(stderr, "  okay-link: %s\n", slurp(log).c_str());
+    CHECK(tally, has(capture(pedump_tool() + " " + g_dir + "/ord.exe"), "import expdll.dll!#9"));
+    if (sh("command -v wine >/dev/null") == 0) {
+        const RunResult r = run_on("wine", g_dir, "ord.exe");
+        CHECK(tally, r.code == 3);
+        std::printf("  import by ordinal under Wine: exit %d\n", r.code);
+    }
+}
+
+// ---- Round 2 ----
+
+// GNU ld's command line, parsed without linking: the options g++ passes, the -l search order, response files, errors.
+void test_gnu_command_line(Tally& tally) {
+    std::printf("gnu_command_line\n");
+    const std::string libs = g_dir + "/gnulibs";
+    sh("mkdir -p " + libs + " && : >" + libs + "/libboth.dll.a && : >" + libs + "/libboth.a && : >" + libs +
+       "/plain.lib && : >" + libs + "/exact.name && : >" + libs + "/main.o && : >" + libs + "/libonlydll.dll");
+    const std::string o = libs + "/main.o";
+    auto parsed = okayms::parse_gnu_link_args(
+        {"-plugin", "/usr/lib/liblto_plugin.so", "-plugin-opt=-pass-through=-lgcc", "-m", "i386pep", "-Bdynamic", "-o",
+         "x.exe", "-L" + libs, o, "--start-group", "-lboth", "-Bstatic", "-lboth", "-lplain", "-l:exact.name",
+         "--end-group", "--subsystem", "windows:6.1", "-e", "Start", "--image-base=0x150000000", "--major-os-version",
+         "6", "--minor-os-version", "1", "--disable-high-entropy-va", "--tsaware", "--stack", "0x400000,0x2000",
+         "--whole-archive", "-lboth", "--no-whole-archive", "-Map=out.map", "-u", "forced", "--gc-sections", "-s"});
+    CHECK(tally, parsed.ok());
+    if (!parsed.ok()) std::fprintf(stderr, "  %s\n", parsed.error.c_str());
+    if (parsed.ok()) {
+        const okayms::GnuLinkPlan& plan = parsed.value;
+        CHECK(tally, plan.out_path == "x.exe" && plan.map_path == "out.map");
+        CHECK(tally, plan.inputs.size() == 6);
+        if (plan.inputs.size() == 6) {
+            CHECK(tally, plan.inputs[0].path == o);
+            CHECK(tally, plan.inputs[1].path == libs + "/libboth.dll.a");  // -Bdynamic: the import library first
+            CHECK(tally, plan.inputs[2].path == libs + "/libboth.a");      // -Bstatic: the static library
+            CHECK(tally, plan.inputs[3].path == libs + "/plain.lib");
+            CHECK(tally, plan.inputs[4].path == libs + "/exact.name");
+            CHECK(tally, plan.inputs[5].whole_archive && !plan.inputs[4].whole_archive);
+        }
+        const okayms::LinkOptions& lo = plan.options;
+        CHECK(tally, lo.subsystem == okayms::kSubsystemWindowsGui && lo.major_subsystem == 6 && lo.minor_subsystem == 1);
+        CHECK(tally, lo.entry == "Start" && lo.image_base == 0x150000000ULL);
+        CHECK(tally, lo.major_operating_system == 6 && lo.minor_operating_system == 1);
+        CHECK(tally, lo.dll_characteristics == (0x0040 | 0x0100 | 0x8000) && lo.exact_dll_characteristics);
+        CHECK(tally, lo.stack_reserve == 0x400000 && lo.stack_commit == 0x2000);
+        CHECK(tally, lo.includes.size() == 1 && lo.includes[0] == "forced");
+    }
+    // A DLL: -shared, its default base, --out-implib, a .def file named as an input.
+    auto dll = okayms::parse_gnu_link_args({"--shared", "-e", "DllMainCRTStartup", "--enable-auto-image-base", "-o",
+                                            "a.dll", o, "exports.def", "--out-implib", "liba.a"});
+    CHECK(tally, dll.ok() && dll.value.options.dll && dll.value.options.image_base == 0x180000000ULL &&
+                     dll.value.implib_path == "liba.a" && dll.value.def_path == "exports.def" &&
+                     dll.value.options.entry == "DllMainCRTStartup");
+    // Clear errors: an unknown option, a missing library, a DLL found by -l, another emulation, a linker script.
+    auto unknown = okayms::parse_gnu_link_args({"--frobnicate", o});
+    CHECK(tally, !unknown.ok() && has(unknown.error, "unknown option --frobnicate"));
+    std::printf("  %s\n", unknown.error.c_str());
+    auto missing = okayms::parse_gnu_link_args({"-L" + libs, "-lnothere", o});
+    CHECK(tally, !missing.ok() && has(missing.error, "-lnothere"));
+    auto direct = okayms::parse_gnu_link_args({"-L" + libs, "-lonlydll", o});
+    CHECK(tally, !direct.ok() && has(direct.error, "linking directly to a DLL"));
+    auto emulation = okayms::parse_gnu_link_args({"-m", "i386pe", o});
+    CHECK(tally, !emulation.ok() && has(emulation.error, "i386pep"));
+    auto script = okayms::parse_gnu_link_args({"-T", "x.ld", o});
+    CHECK(tally, !script.ok() && has(script.error, "linker scripts"));
+    // Response files, GNU's quoting: quotes group, a backslash takes the next character.
+    std::string error;
+    const std::string rsp = "-o 'with space.exe' \"" + o + "\" -L" + libs + " -lplain a\\ b\n";
+    CHECK(tally, okayms::write_file(g_dir + "/args.rsp", std::vector<uint8_t>(rsp.begin(), rsp.end()), &error));
+    const auto words = okayms::expand_gnu_response_files({"first", "@" + g_dir + "/args.rsp", "@/no/such/file"});
+    CHECK(tally, words == (std::vector<std::string>{"first", "-o", "with space.exe", o, "-L" + libs, "-lplain", "a b", "@/no/such/file"}));
+    // The program names that mean "GNU ld's command line".
+    CHECK(tally, okayms::gnu_program_name("/x/collect2") && okayms::gnu_program_name("ld") &&
+                     okayms::gnu_program_name("C:\\t\\x86_64-w64-mingw32-ld.exe") && !okayms::gnu_program_name("okay-link"));
+    // okay-link itself: -flavor gnu, --version, and an unknown option as an error with exit 1.
+    CHECK(tally, has(capture(link_tool() + " -flavor gnu --version"), "GNU ld command line"));
+    CHECK(tally, sh(link_tool() + " -flavor gnu --frobnicate " + o + " >/dev/null 2>&1") == 1);
+}
+
+// Three things the engine's own objects showed (round 2), as small synthetic objects:
+//  1. GNU's .bss: SizeOfRawData holds the size and PointerToRawData is 0, so a 16 MB .bss is larger than the file.
+//  2. GNU's weak-symbol defaults ".weak.<name>.<suffix>" with the same name in two objects are not duplicates.
+//  3. A section that is kept (GCC's shared .rdata with a switch's jump table) refers to the section symbol of a
+//     COMDAT copy that was dropped: the kept copy is used instead of "undefined symbol".
+void test_engine_object_forms(Tally& tally) {
+    std::printf("engine_object_forms\n");
+    ObjectFile big;
+    big.sections.push_back(code_section({0xC3}));
+    Section bss;
+    bss.name = ".bss";
+    bss.virtual_size = 0;
+    bss.characteristics = okayms::kScnCntUninitData | okayms::kScnMemRead | okayms::kScnMemWrite;
+    big.sections.push_back(bss);
+    big.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+    auto bytes = okayms::write_coff(big);
+    CHECK(tally, bytes.ok());
+    if (bytes.ok()) {
+        const uint32_t size = 16u * 1024u * 1024u;
+        std::vector<uint8_t> raw = bytes.value;
+        for (int k = 0; k < 4; ++k) raw[20 + 40 + 16 + k] = static_cast<uint8_t>(size >> (8 * k));  // SizeOfRawData
+        for (int k = 0; k < 4; ++k) raw[20 + 40 + 20 + k] = 0;                                       // PointerToRawData
+        const auto read = okayms::read_coff(raw.data(), raw.size());
+        CHECK(tally, read.ok() && read.value.sections.size() == 2 && read.value.sections[1].virtual_size == size &&
+                         read.value.sections[1].data.empty());
+        if (!read.ok()) std::fprintf(stderr, "  %s\n", read.error.c_str());
+    }
+    // 2: two objects with a weak f whose default is the absolute ".weak.f.same" (0).
+    auto weak_object = [](const std::string& origin, bool with_entry) {
+        ObjectFile object;
+        object.origin = origin;
+        object.sections.push_back(code_section({0xC3}));
+        if (with_entry) object.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+        object.symbols.push_back(make_symbol(".weak.f.same", okayms::kSectionAbsolute, okayms::kClassExternal));
+        Symbol weak = make_symbol("f", 0, okayms::kClassWeakExternal);
+        weak.aux.assign(18, 0);
+        weak.aux[0] = static_cast<uint8_t>(object.symbols.size() - 1);  // tag: the default
+        weak.aux[4] = 2;                                                // search libraries
+        object.symbols.push_back(weak);
+        return object;
+    };
+    auto weak = okayms::link_executable({weak_object("a.o", true), weak_object("b.o", false)}, {});
+    CHECK(tally, weak.ok());
+    if (!weak.ok()) std::fprintf(stderr, "  %s\n", weak.error.c_str());
+    // 3: each object has the COMDAT .text$f (selection any) and a jump table in .rdata pointing into it.
+    auto comdat_with_table = [](const std::string& origin, bool with_entry) {
+        ObjectFile object = comdat_object(origin, "f", {0x90, 0x90, 0x90, 0xC3}, 2);
+        object.sections[0].name = ".text$f";
+        Section table;
+        table.name = ".rdata";
+        table.data.assign(8, 0);
+        table.characteristics = okayms::kScnCntInitData | okayms::kScnMemRead | okayms::kScnAlign8;
+        Relocation r;
+        r.offset = 0;
+        r.symbol = 0;  // the COMDAT's section symbol
+        r.type = okayms::kRelAmd64Rel32;
+        table.relocations.push_back(r);
+        object.sections.push_back(table);
+        if (with_entry) object.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal, 3));
+        return object;
+    };
+    auto tables = okayms::link_executable({comdat_with_table("one.o", true), comdat_with_table("two.o", false)}, {});
+    CHECK(tally, tables.ok());
+    if (!tables.ok()) std::fprintf(stderr, "  %s\n", tables.error.c_str());
+}
+
+// A folder with okay-link under the name collect2: `g++ -B<folder>/` then links with OkayLink. (MinGW's gcc here was
+// built with --with-ld, which -fuse-ld and an "ld" in -B do not override; collect2 is looked for in -B first.)
+std::string driver_dir() {
+    const std::string dir = g_dir + "/driver";
+    sh("mkdir -p " + dir + " && ln -sf " + link_tool() + " " + dir + "/collect2");
+    return dir + "/";
+}
+
+// g++ runs okay-link through -B: a C++ program with exceptions, static (-static) and with libstdc++ and libgcc as
+// DLLs (then typeinfo of the DLL is auto-imported), and the GNU-style map.
+void test_gnu_driver(Tally& tally) {
+    std::printf("gnu_driver\n");
+    const std::string obj = g_dir + "/drv_eh.o";
+    if (!compile_mingw(tally, "eh.cpp", obj)) return;
+    const std::string drv = driver_dir();
+    CHECK(tally, sh("x86_64-w64-mingw32-g++ -static -o " + g_dir + "/drv-ref.exe " + obj) == 0);
+    const std::string log = g_dir + "/drv-link.txt";
+    const int ours = sh("x86_64-w64-mingw32-g++ -B" + drv + " -static -o " + g_dir + "/drv-our.exe " + obj + " -Wl,-Map=" +
+                        g_dir + "/drv-our.map >" + log + " 2>&1");
+    CHECK(tally, ours == 0);
+    if (ours != 0) {
+        std::fprintf(stderr, "  %s\n", slurp(log).c_str());
+        return;
+    }
+    // It really was okay-link: GNU ld's map starts differently; ours has the rows module_sizes.py reads.
+    const std::string map = slurp(g_dir + "/drv-our.map");
+    CHECK(tally, has(map, "Linker script and memory map") && has(map, "drv_eh.o\n"));
+    CHECK(tally, has(capture(pedump_tool() + " " + g_dir + "/drv-our.exe"), "exceptions"));
+    compare_runs(tally, "g++ -B (static)", g_dir, "drv-ref.exe", "drv-our.exe", 22);
+    // libstdc++ and libgcc as DLLs: their import libraries (long form) and auto-imported typeinfo.
+    const std::string ref_dir = g_dir + "/dyn-ref", our_dir = g_dir + "/dyn-our";
+    const std::string gcc_lib = capture("dirname $(x86_64-w64-mingw32-g++ -print-file-name=libstdc++-6.dll)");
+    sh("rm -rf " + ref_dir + " " + our_dir + " && mkdir -p " + ref_dir + " " + our_dir);
+    for (const std::string& dir : {ref_dir, our_dir})
+        sh("cp " + gcc_lib + "/libstdc++-6.dll " + gcc_lib + "/libgcc_s_seh-1.dll " + dir + "/");
+    CHECK(tally, sh("x86_64-w64-mingw32-g++ -o " + ref_dir + "/eh.exe " + obj) == 0);
+    const int dyn = sh("x86_64-w64-mingw32-g++ -B" + drv + " -o " + our_dir + "/eh.exe " + obj + " -Wl,--verbose >" + log + " 2>&1");
+    CHECK(tally, dyn == 0);
+    const std::string trace = slurp(log);
+    CHECK(tally, has(trace, "auto-import _ZT") && has(trace, "runtime pseudo-relocations:"));
+    if (dyn != 0) {
+        std::fprintf(stderr, "  %s\n", trace.c_str());
+        return;
+    }
+    CHECK(tally, has(capture(pedump_tool() + " " + our_dir + "/eh.exe"), "import libstdc++-6.dll!"));
+    const RunResult a = run_on("wine", ref_dir, "eh.exe");
+    const RunResult b = run_on("wine", our_dir, "eh.exe");
+    CHECK(tally, a.code == 22 && b.code == 22 && a.output == b.output);
+    std::printf("  g++ -B (libstdc++ DLL) under Wine: GNU ld exit %d, okay-link exit %d, output %s\n", a.code, b.code,
+                a.output == b.output ? "same" : "DIFFERENT");
+}
+
+// GNU auto-import: a DLL built by g++ through okay-link (-shared, a .def file, --out-implib) and by GNU ld; an EXE that
+// uses the DLL's variable without dllimport, linked with each linker against each import library.
+void test_auto_import(Tally& tally) {
+    std::printf("auto_import\n");
+    const std::string lib = g_dir + "/ai_lib.o", main_o = g_dir + "/ai_main.o";
+    if (!compile_mingw(tally, "dll_lib.c", lib) || !compile_mingw(tally, "autoimport_main.c", main_o)) return;
+    const std::string drv = driver_dir();
+    const std::string ref = g_dir + "/ai-ref", our = g_dir + "/ai-our", mix = g_dir + "/ai-mix";
+    sh("rm -rf " + ref + " " + our + " " + mix + " && mkdir -p " + ref + " " + our + " " + mix);
+    CHECK(tally, gnu_reference_dll(ref, lib, main_o));
+    const std::string log = g_dir + "/ai-link.txt";
+    const int dll = sh("x86_64-w64-mingw32-gcc -B" + drv + " -shared -o " + our + "/okdll.dll " + lib + " " + src("dll_lib.def") +
+                       " -Wl,--out-implib," + our + "/libokdll.a >" + log + " 2>&1");
+    CHECK(tally, dll == 0);
+    const int exe = sh("x86_64-w64-mingw32-gcc -B" + drv + " -o " + our + "/main.exe " + main_o + " " + our +
+                       "/libokdll.a -Wl,--verbose >>" + log + " 2>&1");
+    CHECK(tally, exe == 0);
+    // okay-link's EXE against GNU ld's DLL and import library (GNU's long form, where the variable is a DATA member).
+    sh("cp " + ref + "/okdll.dll " + mix + "/");
+    const int mixed = sh("x86_64-w64-mingw32-gcc -B" + drv + " -o " + mix + "/main.exe " + main_o + " " + ref +
+                         "/libokdll.a >>" + log + " 2>&1");
+    CHECK(tally, mixed == 0);
+    const std::string trace = slurp(log);
+    CHECK(tally, has(trace, "auto-import dll_counter through __imp_dll_counter"));
+    if (dll != 0 || exe != 0 || mixed != 0) {
+        std::fprintf(stderr, "  %s\n", trace.c_str());
+        return;
+    }
+    CHECK(tally, has(capture(pedump_tool() + " " + our + "/main.exe"), "import okdll.dll!dll_counter"));
+    CHECK(tally, has(capture(pedump_tool() + " " + our + "/okdll.dll"), "export dll_plus"));
+    for (const char* runner : {"wine", "own"}) {
+        const RunResult a = run_on(runner, ref, "main.exe");
+        const RunResult b = run_on(runner, our, "main.exe");
+        const RunResult c = run_on(runner, mix, "main.exe");
+        CHECK(tally, a.code == 42 && b.code == 42 && c.code == 42);
+        CHECK(tally, a.output == b.output && a.output == c.output);
+        std::printf("  auto-import under %s: GNU ld exit %d, okay-link exit %d (with GNU's DLL %d), output %s\n",
+                    std::string(runner) == "wine" ? "Wine" : "okay-winrun", a.code, b.code, c.code,
+                    a.output == b.output && a.output == c.output ? "same" : "DIFFERENT");
+        if (a.output != b.output || a.output != c.output)
+            std::fprintf(stderr, "  GNU ld:\n%s\n  okay-link:\n%s\n  mixed:\n%s\n", a.output.c_str(), b.output.c_str(), c.output.c_str());
+    }
+    // --disable-auto-import: the same use is an undefined symbol.
+    const int refused = sh("x86_64-w64-mingw32-gcc -B" + drv + " -o " + our + "/no.exe " + main_o + " " + our +
+                           "/libokdll.a -Wl,--disable-auto-import >" + log + " 2>&1");
+    CHECK(tally, refused != 0 && has(slurp(log), "undefined symbol dll_counter"));
+}
+
+// Resources from windres objects: version information, an icon and a manifest in one, an RCDATA and a string table in
+// another; the merged tree is read back by the program (Wine) and compared resource by resource with GNU ld's image.
+void test_resources(Tally& tally) {
+    std::printf("resources\n");
+    const std::string main_o = g_dir + "/rs_main.o", ver = g_dir + "/rs_version.o", extra = g_dir + "/rs_extra.o";
+    if (!compile_mingw(tally, "rsrc_main.c", main_o)) return;
+    const int rc1 = sh("x86_64-w64-mingw32-windres -I " + g_root + "/launcher -I " + g_root + "/cmake " + src("rsrc_version.rc") +
+                       " -O coff -o " + ver);
+    const int rc2 = sh("x86_64-w64-mingw32-windres " + src("rsrc_extra.rc") + " -O coff -o " + extra);
+    CHECK(tally, rc1 == 0 && rc2 == 0);
+    if (rc1 != 0 || rc2 != 0) return;
+    // Read back from the objects: version (16), manifest (24), the icon (3) and its group (14), RCDATA (10), strings (6).
+    std::string error;
+    const std::vector<uint8_t> bytes = okayms::read_file(ver, &error);
+    const auto object = okayms::read_coff(bytes.data(), bytes.size());
+    CHECK(tally, object.ok());
+    if (object.ok()) {
+        const auto leaves = okayms::read_object_resources(object.value);
+        CHECK(tally, leaves.ok());
+        std::string types;
+        for (const auto& leaf : leaves.value) types += okayms::resource_id_text(leaf.type) + " ";
+        CHECK(tally, has(types, "#16 ") && has(types, "#24 ") && has(types, "#14 ") && has(types, "#3 "));
+    }
+    const std::string objs = " " + main_o + " " + ver + " " + extra;
+    CHECK(tally, sh("x86_64-w64-mingw32-gcc -o " + g_dir + "/rs-ref.exe" + objs) == 0);
+    const std::string log = g_dir + "/rs-link.txt";
+    const int ours = sh("x86_64-w64-mingw32-gcc -B" + driver_dir() + " -o " + g_dir + "/rs-our.exe" + objs + " >" + log + " 2>&1");
+    CHECK(tally, ours == 0);
+    if (ours != 0) {
+        std::fprintf(stderr, "  %s\n", slurp(log).c_str());
+        return;
+    }
+    const std::string facts = capture(pedump_tool() + " " + g_dir + "/rs-our.exe");
+    CHECK(tally, has(facts, "resource #16 #1 #1033") && has(facts, "resource #24 #1 #1033") && has(facts, "resource #10 OKAYDATA"));
+    const std::string compared = capture(pedump_tool() + " --compare " + g_dir + "/rs-ref.exe " + g_dir + "/rs-our.exe");
+    CHECK(tally, has(compared, "facts agree"));
+    if (!has(compared, "facts agree")) std::fprintf(stderr, "  %s\n", compared.c_str());
+    for (const char* runner : {"wine", "own"}) {  // okay-winrun reads resources since round 2 (kernel32_resources.cpp)
+        const RunResult a = run_on(runner, g_dir, "rs-ref.exe");
+        const RunResult b = run_on(runner, g_dir, "rs-our.exe");
+        CHECK(tally, a.code == 3 && b.code == 3 && a.output == b.output && has(b.output, "file 1.2.3") && has(b.output, "OkayLink string"));
+        std::printf("  resources under %s: GNU ld exit %d, okay-link exit %d, output %s\n",
+                    std::string(runner) == "wine" ? "Wine" : "okay-winrun", a.code, b.code, a.output == b.output ? "same" : "DIFFERENT");
+    }
+    // The same leaf in two objects: the first is kept, with a warning naming both.
+    std::string warnings;
+    okayms::ResourceLeaf leaf;
+    leaf.type.id = 10;
+    leaf.name.id = 5;
+    leaf.language.id = 1033;
+    leaf.data = {1, 2, 3};
+    leaf.origin = "first.o";
+    okayms::ResourceLeaf again = leaf;
+    again.data = {9};
+    again.origin = "second.o";
+    const okayms::ObjectFile merged = okayms::build_resource_object({leaf, again}, &warnings);
+    CHECK(tally, has(warnings, "duplicate resource type #10") && has(warnings, "second.o") && has(warnings, "first.o"));
+    const auto back = okayms::read_object_resources(merged);
+    CHECK(tally, back.ok() && back.value.size() == 1 && back.value[0].data == std::vector<uint8_t>({1, 2, 3}));
+}
+
+
+// ---- Round 3 ----
+
+// --allow-multiple-definition. 1: synthetic objects: b.obj has its own pick and refers to it by name (as cl.exe's
+// objects do); the first definition (a.obj's) must be the one used. 2: MinGW objects through g++: main.o, an archive
+// whose member defines pick and value, then another object that defines them again; GNU ld loads the member at the
+// archive's place, so its definitions are the first (exit 127 under GNU ld).
+void test_multiple_definition(Tally& tally) {
+    std::printf("multiple_definition\n");
+    ObjectFile a;
+    a.origin = "a.obj";
+    a.sections.push_back(code_section({0xB8, 0x01, 0, 0, 0, 0xC3}));
+    a.symbols.push_back(make_symbol("pick", 1, okayms::kClassExternal));
+    ObjectFile b;
+    b.origin = "b.obj";
+    b.sections.push_back(code_section({0xB8, 0x02, 0, 0, 0, 0xC3}));
+    Section data;
+    data.name = ".data";
+    data.data = {0, 0, 0, 0, 0, 0, 0, 0, 0xDE, 0xAD, 0xBE, 0xEF, 0x13, 0x57, 0x9B, 0xDF};
+    data.characteristics = okayms::kScnCntInitData | okayms::kScnMemRead | okayms::kScnMemWrite | okayms::kScnAlign8;
+    Relocation r;
+    r.offset = 0;
+    r.symbol = 0;  // pick, b.obj's own
+    r.type = okayms::kRelAmd64Addr64;
+    data.relocations.push_back(r);
+    b.sections.push_back(data);
+    b.symbols.push_back(make_symbol("pick", 1, okayms::kClassExternal));
+    b.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+    auto refused = okayms::link_executable({a, b}, {});
+    CHECK(tally, !refused.ok() && has(refused.error, "duplicate symbol pick"));
+    okayms::LinkOptions options;
+    options.allow_multiple_definitions = true;
+    std::string map;
+    auto linked = okayms::link_executable({a, b}, options, &map);
+    CHECK(tally, linked.ok());
+    if (linked.ok()) {
+        const std::vector<uint8_t> marker = {0xDE, 0xAD, 0xBE, 0xEF, 0x13, 0x57, 0x9B, 0xDF};
+        uint64_t va = 0;
+        for (size_t i = 8; i + marker.size() <= linked.value.size(); ++i)
+            if (std::equal(marker.begin(), marker.end(), linked.value.begin() + static_cast<long>(i))) {
+                for (int k = 7; k >= 0; --k) va = (va << 8) | linked.value[i - 8 + static_cast<size_t>(k)];
+                break;
+            }
+        const size_t at = map.find("public pick ");
+        const uint64_t first = at == std::string::npos ? 0 : std::strtoull(map.c_str() + at + 12, nullptr, 16);
+        CHECK(tally, first != 0 && va == 0x140000000ULL + first);
+        std::printf("  b.obj's use of pick by name: 0x%llx, the first definition (a.obj): 0x%llx\n",
+                    static_cast<unsigned long long>(va), static_cast<unsigned long long>(0x140000000ULL + first));
+    }
+    // 2: through g++, in GNU ld's command-line order.
+    const std::string ma = g_dir + "/muldef_a.o", mb = g_dir + "/muldef_b.o", mm = g_dir + "/muldef_main.o";
+    if (!compile_mingw(tally, "muldef_a.c", ma) || !compile_mingw(tally, "muldef_b.c", mb) ||
+        !compile_mingw(tally, "muldef_main.c", mm))
+        return;
+    const std::string lib = g_dir + "/libmuldef_a.a";
+    CHECK(tally, sh("rm -f " + lib + " && x86_64-w64-mingw32-ar rcs " + lib + " " + ma) == 0);
+    const std::string inputs = " " + mm + " " + lib + " " + mb + " -Wl,--allow-multiple-definition";
+    CHECK(tally, sh("x86_64-w64-mingw32-gcc -o " + g_dir + "/muldef-ref.exe" + inputs) == 0);
+    const std::string log = g_dir + "/muldef-link.txt";
+    const int ours = sh("x86_64-w64-mingw32-gcc -B" + driver_dir() + " -o " + g_dir + "/muldef-our.exe" + inputs + " >" + log + " 2>&1");
+    CHECK(tally, ours == 0);
+    if (ours != 0) {
+        std::fprintf(stderr, "  %s\n", slurp(log).c_str());
+        return;
+    }
+    compare_runs(tally, "--allow-multiple-definition", g_dir, "muldef-ref.exe", "muldef-our.exe", 127);
+}
+
+// /DELAYLOAD: okdll.dll (GNU ld's DLL of dll_lib.c) is loaded on the first call. okay-link's program uses an okay-lib
+// import library (short form) and /DELAYLOAD:okdll.dll; MinGW's libmingwex supplies __delayLoadHelper2. GNU ld's program
+// uses dlltool's delay-import library for the same .def. Both must print the same and exit 48; okay-pedump must list the
+// two functions as delay imports and not as ordinary imports. A data import of a delay-loaded DLL is refused.
+void test_delay_load(Tally& tally) {
+    std::printf("delay_load\n");
+    const std::string lib = g_dir + "/dl_lib.o", main_o = g_dir + "/dl_main.o", dir = g_dir + "/delay";
+    if (!compile_mingw(tally, "dll_lib.c", lib) || !compile_mingw(tally, "delay_main.c", main_o)) return;
+    sh("rm -rf " + dir + " && mkdir -p " + dir);
+    CHECK(tally, sh("x86_64-w64-mingw32-gcc -shared -o " + dir + "/okdll.dll " + lib + " " + src("dll_lib.def")) == 0);
+    const std::string def_text = "LIBRARY okdll.dll\nEXPORTS\n dll_twice\n dll_plus\n dll_counter DATA\n";
+    std::string error;
+    CHECK(tally, okayms::write_file(dir + "/delay.def", std::vector<uint8_t>(def_text.begin(), def_text.end()), &error));
+    const auto def = okayms::parse_def(def_text);
+    CHECK(tally, def.ok());
+    if (!def.ok()) return;
+    const auto archive = okayms::make_import_library(def.value);
+    const auto bytes = archive.ok() ? okayms::write_archive(archive.value) : okayms::Result<std::vector<uint8_t>>::fail("no archive");
+    CHECK(tally, bytes.ok() && okayms::write_file(dir + "/okdll.lib", bytes.value, &error));
+    CHECK(tally, sh("cd " + dir + " && x86_64-w64-mingw32-dlltool --input-def delay.def --output-delaylib libokdll-delay.a "
+                    "--dllname okdll.dll && x86_64-w64-mingw32-gcc -o ref.exe " + main_o + " libokdll-delay.a") == 0);
+    const std::string c_libs = mingw_c_libs();
+    const std::string log = dir + "/link.txt";
+    const int ours = sh(link_tool() + " /DELAYLOAD:OKDLL.dll /VERBOSE /OUT:" + dir + "/our.exe " + mingw_file("crt2.o") + " " +
+                        mingw_file("crtbegin.o") + " " + main_o + " " + dir + "/okdll.lib" + c_libs + " " + mingw_file("crtend.o") +
+                        " >" + log + " 2>&1");
+    CHECK(tally, ours == 0);
+    const std::string trace = slurp(log);
+    CHECK(tally, has(trace, "for __delayLoadHelper2, referenced by /DELAYLOAD:okdll.dll"));
+    if (ours != 0) {
+        std::fprintf(stderr, "  %s\n", trace.c_str());
+        return;
+    }
+    const std::string facts = capture(pedump_tool() + " " + dir + "/our.exe");
+    CHECK(tally, has(facts, "delay-import okdll.dll!dll_twice") && has(facts, "delay-import okdll.dll!dll_plus"));
+    CHECK(tally, !has(facts, "\nimport okdll.dll!"));
+    // GNU ld leaves data directory 13 empty (dlltool's delay-import objects work without it): the delay imports are
+    // notes in the comparison, everything else must agree.
+    const std::string compared = capture(pedump_tool() + " --compare " + dir + "/ref.exe " + dir + "/our.exe");
+    CHECK(tally, has(compared, "facts agree") && has(compared, "note: extra delay-import okdll.dll!dll_twice"));
+    for (const char* runner : {"wine", "own"}) {
+        const RunResult a = run_on(runner, dir, "ref.exe");
+        const RunResult b = run_on(runner, dir, "our.exe");
+        if (std::string(runner) == "own" && a.code == 127) {
+            std::printf("  okay-winrun cannot run the GNU ld delay-load program (exit 127: a missing function); skipped\n");
+            continue;
+        }
+        CHECK(tally, a.code == 48 && b.code == 48 && a.output == b.output);
+        CHECK(tally, has(b.output, "before: not loaded, after: loaded, 42 2 4"));
+        std::printf("  delay-load under %s: GNU ld exit %d, okay-link exit %d, output %s\n",
+                    std::string(runner) == "wine" ? "Wine" : "okay-winrun", a.code, b.code, a.output == b.output ? "same" : "DIFFERENT");
+        if (a.output != b.output) std::fprintf(stderr, "  GNU ld:\n%s\n  okay-link:\n%s\n", a.output.c_str(), b.output.c_str());
+    }
+    // A variable cannot be delay-loaded (its address would be the load thunk's).
+    okayms::Archive implib = archive.value;
+    implib.path = "okdll.lib";
+    ObjectFile user = caller_object("user.obj", "__imp_dll_counter");
+    okayms::LinkOptions options;
+    options.delay_load = {"okdll.dll"};
+    auto refused = okayms::link_with_libraries({user}, {implib}, options);
+    CHECK(tally, !refused.ok() && has(refused.error, "cannot delay-load okdll.dll") && has(refused.error, "dll_counter"));
+    // A /DELAYLOAD DLL nothing imports is a warning (link.exe's LNK4199).
+    okayms::LinkOptions unused;
+    unused.delay_load = {"nothing.dll"};
+    std::string warnings;
+    unused.warnings = &warnings;
+    ObjectFile plain;
+    plain.sections.push_back(code_section({0xC3}));
+    plain.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+    CHECK(tally, okayms::link_with_libraries({plain}, {}, unused).ok() && has(warnings, "/DELAYLOAD:nothing.dll ignored"));
+}
+
+// An unresolved weak function called with REL32 (libstdc++'s tzdb.o: `if (zoneinfo_dir_override) zoneinfo_dir_override()`,
+// linked when all of libstdc++ is, --whole-archive): the weak symbol's default is the absolute 0, which a REL32 from the
+// image cannot reach. GNU ld writes the low 32 bits and links; okay-link refused with "REL32 relocation does not fit"
+// (round 3). Now the same low bits are written.
+void test_weak_undefined_call(Tally& tally) {
+    std::printf("weak_undefined_call\n");
+    ObjectFile object;
+    object.origin = "weakcall.o";
+    Section text = code_section({0xE8, 0, 0, 0, 0, 0xC3});
+    Relocation r;
+    r.offset = 1;
+    r.symbol = 2;  // the weak external
+    r.type = okayms::kRelAmd64Rel32;
+    text.relocations.push_back(r);
+    object.sections.push_back(text);
+    object.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+    object.symbols.push_back(make_symbol(".weak.maybe.entry", okayms::kSectionAbsolute, okayms::kClassExternal));
+    Symbol weak = make_symbol("maybe", 0, okayms::kClassWeakExternal);
+    weak.aux.assign(18, 0);
+    weak.aux[0] = 1;  // the default: .weak.maybe.entry
+    weak.aux[4] = 2;
+    object.symbols.push_back(weak);
+    auto linked = okayms::link_executable({object}, {});
+    CHECK(tally, linked.ok());
+    if (!linked.ok()) {
+        std::fprintf(stderr, "  %s\n", linked.error.c_str());
+        return;
+    }
+    // .text at RVA 0x1000: the field is 0 - (0x140001001 + 4), low 32 bits 0xBFFFEFFB.
+    CHECK(tally, image_contains(linked.value, {0xE8, 0xFB, 0xEF, 0xFF, 0xBF, 0xC3}));
+}
+
+// Debug information (round 3): the program compiled with -gdwarf-4 asks dbghelp for its own functions' names and lines
+// (as the engine's crash handler does). Linked through g++ by GNU ld and by okay-link (DWARF sections kept, COFF symbol
+// table written), both must print the same; with -s both lose the names. Wine only (okay-winrun has no dbghelp).
+void test_debug_info(Tally& tally) {
+    std::printf("debug_info\n");
+    const std::string object = g_dir + "/dwarf_main.o";
+    if (!compile_mingw(tally, "dwarf_main.c", object, "-gdwarf-4")) return;
+    const std::string drv = driver_dir();
+    for (const std::string& strip : {std::string(), std::string(" -s")}) {
+        const std::string ref = "dwarf-ref" + std::string(strip.empty() ? "" : "-s") + ".exe";
+        const std::string our = "dwarf-our" + std::string(strip.empty() ? "" : "-s") + ".exe";
+        CHECK(tally, sh("x86_64-w64-mingw32-gcc" + strip + " -o " + g_dir + "/" + ref + " " + object + " -ldbghelp") == 0);
+        const std::string log = g_dir + "/dwarf-link.txt";
+        const int rc = sh("x86_64-w64-mingw32-gcc -B" + drv + strip + " -o " + g_dir + "/" + our + " " + object + " -ldbghelp >" +
+                          log + " 2>&1");
+        CHECK(tally, rc == 0);
+        if (rc != 0) {
+            std::fprintf(stderr, "  %s\n", slurp(log).c_str());
+            return;
+        }
+        const RunResult a = run_on("wine", g_dir, ref);
+        const RunResult b = run_on("wine", g_dir, our);
+        CHECK(tally, a.code == 7 && b.code == 7 && a.output == b.output);
+        if (strip.empty()) {
+            CHECK(tally, has(b.output, "deep_function: deep_function at dwarf_main.c:12"));
+            CHECK(tally, has(b.output, "main: main at dwarf_main.c:38"));
+            const std::string sections = capture("x86_64-w64-mingw32-objdump -h " + g_dir + "/" + our);
+            CHECK(tally, has(sections, ".debug_info") && has(sections, ".debug_line"));
+        } else {
+            CHECK(tally, has(b.output, "(no name)"));
+        }
+        std::printf("  dbghelp names%s under Wine: GNU ld exit %d, okay-link exit %d, output %s\n", strip.c_str(), a.code, b.code,
+                    a.output == b.output ? "same" : "DIFFERENT");
+        if (a.output != b.output) std::fprintf(stderr, "  GNU ld:\n%s\n  okay-link:\n%s\n", a.output.c_str(), b.output.c_str());
+    }
+    // C++ with -g: GCC writes the DWARF of each inline function as a COMDAT ".debug_frame$<function>"; every piece goes
+    // into the one image section ".debug_frame" (round 3: the editor got thousands of image sections, and Wine refused
+    // to start it). The program still runs like GNU ld's.
+    const std::string cxx = g_dir + "/dwarf_eh.o";
+    if (!compile_mingw(tally, "eh.cpp", cxx, "-g")) return;
+    CHECK(tally, has(capture("x86_64-w64-mingw32-objdump -h " + cxx), ".debug_frame$"));
+    CHECK(tally, sh("x86_64-w64-mingw32-g++ -static -o " + g_dir + "/dwarf-eh-ref.exe " + cxx) == 0);
+    CHECK(tally, sh("x86_64-w64-mingw32-g++ -B" + drv + " -static -o " + g_dir + "/dwarf-eh-our.exe " + cxx) == 0);
+    const std::string sections = capture("x86_64-w64-mingw32-objdump -h " + g_dir + "/dwarf-eh-our.exe");
+    CHECK(tally, has(sections, ".debug_frame") && !has(sections, ".debug_frame$") && !has(sections, ".debug_info$"));
+    compare_runs(tally, "C++ with -g", g_dir, "dwarf-eh-ref.exe", "dwarf-eh-our.exe", 22);
 }
 
 }  // namespace
@@ -537,7 +1112,10 @@ int main(int argc, char** argv) {
     test_diagnostics(tally);
     test_drectve(tally);
     test_def_exports(tally);
-    int tests = 4;
+    test_gnu_command_line(tally);
+    test_engine_object_forms(tally);
+    test_weak_undefined_call(tally);
+    int tests = 7;
     if (sh("command -v x86_64-w64-mingw32-g++ >/dev/null && command -v x86_64-w64-mingw32-ar >/dev/null") != 0) {
         std::printf("skipping the MinGW programs: x86_64-w64-mingw32-g++ is not installed\n");
         return tally.finish(tests);
@@ -553,6 +1131,14 @@ int main(int argc, char** argv) {
     test_mingw_dll(tally);
     test_sdk_import_libraries(tally);
     tests += 9;
+    test_gnu_driver(tally);
+    test_auto_import(tally);
+    test_resources(tally);
+    tests += 3;
+    test_multiple_definition(tally);
+    test_delay_load(tally);
+    test_debug_info(tally);
+    tests += 3;
     const int rc = tally.finish(tests);
     if (rc == 0) sh("rm -rf " + g_dir);
     return rc;

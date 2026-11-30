@@ -604,6 +604,11 @@ struct FuncDecl {
     // thunk_vptr in the object (rcx) and jumps to the function in slot thunk_vslot. -1: not one.
     int thunk_vslot = -1;
     int thunk_vptr = 0;
+    // A declaration whose symbol is written as a weak external ("PE Format", Auxiliary Format 3: Weak Externals) with
+    // this symbol as its alternate (Round 42): the global allocation functions a new- or delete-expression calls
+    // (`operator new` with `malloc` behind it). A definition of the symbol in any object of the program takes its place
+    // ([replacement.functions] 2); without one the call reaches the alternate. Empty: an ordinary external.
+    std::string weak_default;
     // fits: the result type fits a register (fits_register).
     void set_result(bool fits) {
         const ClassResult r = class_result(ret, member, fits);

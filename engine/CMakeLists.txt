@@ -131,6 +131,9 @@ add_library(okay_engine
     src/Input/InputDebug.cpp
     src/Input/Haptics.cpp
     src/Input/GamepadInfo.cpp
+    src/Input/DeviceModel.cpp
+    src/Input/PadCapture.cpp
+    src/Input/PadRemap.cpp
     src/Input/ControllerMapping.cpp
     src/Input/PadProfiles.cpp
     src/Input/ActionSet.cpp
@@ -199,6 +202,7 @@ add_library(okay_engine
     src/Net/NetworkManagerOnline.cpp
     src/Net/Rollback.cpp
     src/Net/NetworkManagerAuthority.cpp
+    src/Net/NetworkManagerEnforce.cpp
     src/Net/NetworkManagerServer.cpp
     src/Net/NetworkManagerClient.cpp
     src/Net/NetBuildSync.cpp
@@ -206,6 +210,15 @@ add_library(okay_engine
     src/Net/NetDelta.cpp
     src/Net/NetChannels.cpp
     src/Net/NetSim.cpp
+    # OkayLive round 1 (docs/engine/okaylive_plan.md): stream events, simulator, command parser, viewer table, hub.
+    # Pure logic, no network, no renderer: module "stream".
+    src/Stream/StreamEvents.cpp
+    src/Stream/StreamText.cpp
+    src/Stream/StreamCommands.cpp
+    src/Stream/StreamModeration.cpp
+    src/Stream/ViewerTable.cpp
+    src/Stream/SimProvider.cpp
+    src/Stream/StreamHub.cpp
     src/Net/RelayServer.cpp
     src/Net/DedicatedServer.cpp
     src/Net/ServerQuery.cpp
@@ -579,7 +592,8 @@ set_source_files_properties(src/Core/BuildInfo.cpp PROPERTIES COMPILE_DEFINITION
 # Those headers include the updater's file helpers (shared/OfficialGame.hpp), hence shared/.
 set_source_files_properties(src/Net/NetworkManager.cpp src/AntiCheat/ClockCheck.cpp src/AntiCheat/CheatSim.cpp src/Net/DedicatedServer.cpp
                             src/Net/RelayServer.cpp src/Net/NetworkManagerSync.cpp src/Net/NetworkManagerAuthority.cpp
-                            src/Net/NetworkManagerServer.cpp src/Net/NetworkManagerClient.cpp PROPERTIES
+                            src/Net/NetworkManagerServer.cpp src/Net/NetworkManagerClient.cpp src/Net/NetworkManagerEnforce.cpp
+                            src/AntiCheat/AntiCheat.cpp PROPERTIES
     INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../shared)
 
 target_compile_features(okay_engine PUBLIC cxx_std_17)
@@ -862,6 +876,10 @@ if(_ac_pic)
     set_target_properties(okay_anticheat PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
 target_link_libraries(okay_engine PRIVATE okay_anticheat)
+# The rule-pack keys (okay/AntiCheat/RulePack.hpp): public keys, built into the engine so the player and the server check packs.
+if(OKAY_AC_RULES_KEYS)
+    target_compile_definitions(okay_engine PUBLIC OKAY_AC_RULES_KEYS="${OKAY_AC_RULES_KEYS}")   # (okay_anticheat copies okay_engine's definitions)
+endif()
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/okay_anticheat_includes.txt"
      CONTENT "$<JOIN:$<TARGET_PROPERTY:okay_anticheat,INCLUDE_DIRECTORIES>,\n>\n")
 
@@ -916,6 +934,7 @@ target_sources(okay_engine PRIVATE
     src/Core/FrameStats.cpp
     src/Core/Memory.cpp
     src/Core/FrameOverlay.cpp
+    src/Core/HardwareStartup.cpp   # okay::hw start-up step (docs/engine/hardware_detection.md)
     src/Core/TimeSnapshot.cpp
     src/Core/LoopConsole.cpp
     src/Core/ConsoleHost.cpp

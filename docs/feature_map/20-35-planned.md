@@ -5,7 +5,7 @@ Facts were checked against origin/main as of 2026-11-09: #571 (core wave 4), #57
 The pattern across these areas: the engine-side data layers now exist and are tested; almost none of them is called by the editor, the renderers or the player yet. Each Status line says which. "In flight" now only means a branch or PR that is not on main (Grok's animation work, the updater fix #584, the 2.852.0 release PR #588).
 About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a week or more), then what each one depends on.
 
-## 20. Asset management (Critical)
+## 20. Asset management (OkayAssets) (Critical)
 
 ### 20.1 Asset browser
 - **System:** Project Panel
@@ -141,7 +141,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** blank tiles; slow first open of a folder full of models; stale preview after editing a texture
 - **Ask me like:** "cache asset thumbnails on disk"; "show a waveform thumbnail for audio files"
 
-## 21. Prefab system (Critical)
+## 21. Prefab system (OkayCore) (Critical)
 
 ### 21.1 Reusable objects
 - **System:** Prefabs
@@ -246,7 +246,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** I tweaked one instance and it lost the change after the prefab was edited; Apply overwrote things I did not mean to; no way to see what is different
 - **Ask me like:** "show which fields of this instance differ from its prefab"; "make Revert keep my other overrides"
 
-## 22. Undo/redo & recovery (Critical)
+## 22. Undo/redo & recovery (OkayCore) (Critical)
 
 ### 22.1 Undo history
 - **System:** Undo and Recovery
@@ -354,7 +354,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** saved over the wrong scene; scene file broken and no older copy; too many backup files
 - **Ask me like:** "add File > Restore from Backup"; "keep daily backups for two weeks"
 
-## 23. Profiling & debugging (Critical)
+## 23. Profiling & debugging (OkayProfiler, OkayDebug) (Critical)
 
 ### 23.1 CPU/GPU profiler
 - **System:** Profiler
@@ -463,7 +463,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** thousands of repeated lines; cannot find the object that logged an error; log lost when the editor closes
 - **Ask me like:** "click a console error to select the object"; "filter the console by category"
 
-## 24. Plugin & extension system (Critical)
+## 24. Plugin & extension system (OkayPlugins) (Critical)
 
 ### 24.1 C++ plugins
 - **System:** Editor Plugins
@@ -574,7 +574,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** where do I get the headers to build a plugin; plugin built for an older editor breaks
 - **Ask me like:** "add install rules so other projects can link the engine"; "ship an SDK zip with each release"
 
-## 25. Project management (High)
+## 25. Project management (OkayCore) (High)
 
 ### 25.1 Templates
 - **System:** Project Templates and Upgrades - New-project templates, project settings and upgrading old projects to the current version.
@@ -683,7 +683,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** I imported an asset pack and cannot tell which version it is; updating a pack overwrites my edits
 - **Ask me like:** "add a package manifest for imported asset packs"
 
-## 26. Shader & material editor (High)
+## 26. Shader & material editor (OkayRender) (High)
 
 ### 26.1 Visual shader graphs
 - **System:** Shaders
@@ -793,7 +793,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** metal looks like plastic; imported glTF materials look flat; D3D12 view lacks bump detail
 - **Ask me like:** "add a roughness parameter and map"; "make glTF import use the metallic-roughness texture"
 
-## 27. Optimization tools (High)
+## 27. Optimization tools (OkayProfiler) (High)
 
 ### 27.1 LOD generation
 - **System:** Culling and LOD
@@ -903,7 +903,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** hitch when walking into a new area; huge map uses too much memory; loading screen on every area change
 - **Ask me like:** "make the world streamer load cells without hitches"; "split my big scene into streaming cells"
 
-## 28. Version control integration (High)
+## 28. Version control integration (OkayCLI) (High)
 
 ### 28.1 Git integration
 - **System:** Version Control - Git inside the launcher and editor: commit, compare and fix merge conflicts.
@@ -1009,7 +1009,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** scene will not open after a git merge; two people edited the same scene
 - **Ask me like:** "resolve merge conflicts in a scene by object"
 
-## 29. Terrain & world building tools (High)
+## 29. Terrain & world building tools (OkayWorld) (High)
 
 ### 29.1 Terrain sculpting
 - **System:** Terrain and Water
@@ -1116,7 +1116,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** different result every time I press generate; cannot repeat a good world
 - **Ask me like:** "make terrain use the shared noise library"; "generate a dungeon layout from prefabs"
 
-## 30. Character creator (Medium)
+## 30. Character creator (OkayHuman) (Medium)
 
 ### 30.1 Customization
 - **System:** Character Creator
@@ -1220,7 +1220,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** a face model has dozens of sliders and I want presets; no smile when talking
 - **Ask me like:** "add lip sync from dialogue audio using blend shapes"
 
-## 31. Localization tools (Medium)
+## 31. Localization tools (OkayCore) (Medium)
 
 ### 31.1 Translation tables
 - **System:** Localization
@@ -1302,7 +1302,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** German text overflows buttons; I cannot see what my game looks like in Japanese
 - **Ask me like:** "warn me when translated text does not fit its box"
 
-## 32. Accessibility (High)
+## 32. Accessibility (OkayCore) (High)
 
 ### 32.1 Controller navigation
 - **System:** Accessibility - Playing with a controller only, colour-blind options and other help for players with different needs.
@@ -1411,7 +1411,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** pressing a key already used by another action does nothing or steals it; cannot rebind the menu keys
 - **Ask me like:** "build a controls screen with conflict warnings"; "add hold-to-toggle for sprint"
 
-## 33. Automated testing (Critical)
+## 33. Automated testing (OkayTest) (Critical)
 
 ### 33.1 Play-mode tests
 - **System:** Tests and Code Health
@@ -1578,7 +1578,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Seen as:** have to stop and press Play after a script edit; replaced a texture and the game still shows the old one
 - **Ask me like:** "reload scripts automatically while playing"; "hot reload textures in the running scene"
 
-## 35. Save game framework (High)
+## 35. Save game framework (OkayCore) (High)
 
 ### 35.1 Save slots
 - **System:** Save Games

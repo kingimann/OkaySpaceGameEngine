@@ -398,7 +398,11 @@ private:
         if (m_full) m_full->on = DisplaySettings::Fullscreen();
         PullDisplay();
         if (m_vsync) m_vsync->on = DisplaySettings::VSync();
-        if (m_quality) m_quality->value = DisplaySettings::Quality();
+        if (m_quality) {
+            m_quality->value = DisplaySettings::Quality();
+            if (m_quality->options.size() == (std::size_t)DisplaySettings::kQualityLevels)   // "High (recommended)" for this PC
+                for (int i = 0; i < DisplaySettings::kQualityLevels; ++i) m_quality->options[(std::size_t)i] = DisplaySettings::QualityOptionLabel(i);
+        }
         const AccessibilitySettings& a = Accessibility::Get();
         if (m_textSize) m_textSize->value = TextSizeIndex(a.textScale);
         if (m_colorFilter) m_colorFilter->value = ColorFilterIndex(a.colorblind);

@@ -19,12 +19,14 @@
 #
 # OKAY_XBOX_OWN_CRYPTO is the Xbox UWP experiment's own-crypto switch (platform/xbox_uwp/engine/CMakeLists.txt, docs/platform/xbox_uwp.md): it is refused
 # in a release exactly like OKAY_OWN_CRYPTO, in the environment, a cache and a -D argument.
-# Refused: the environment variables OKAY_OWN_CRYPTO, OKAY_OWN_STACK_CRYPTO_TEST, OKAY_OWN_STACK and OKAY_XBOX_OWN_CRYPTO set to anything
+# Refused: the environment variables OKAY_OWN_CRYPTO, OKAY_OWN_STACK_CRYPTO_TEST, OKAY_OWN_STACK, OKAY_XBOX_OWN_CRYPTO and OKAY_USE_OKAYLINK set to anything
 # that is not empty, 0, OFF or NO; and the same names set ON/1/TRUE/YES in a cmake cache or on a -D argument.
 # Exit 0 = fine, 1 = refused (the message names what), 2 = bad use.
 set -u
 
-NAMES="OKAY_OWN_CRYPTO OKAY_OWN_STACK_CRYPTO_TEST OKAY_OWN_STACK OKAY_XBOX_OWN_CRYPTO"
+# OKAY_USE_OKAYLINK links the MinGW build with our own linker OkayLink instead of GNU ld (docs/platform/okaylink.md): a
+# developer test switch until the owner approves the switch, so a release refuses it the same way.
+NAMES="OKAY_OWN_CRYPTO OKAY_OWN_STACK_CRYPTO_TEST OKAY_OWN_STACK OKAY_XBOX_OWN_CRYPTO OKAY_USE_OKAYLINK"
 
 is_on() {   # a value that means "on" for CMake
     case "$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')" in
@@ -141,6 +143,10 @@ self_test() {
     expect 1 "-DOKAY_XBOX_OWN_CRYPTO=ON argument"         env -u OKAY_OWN_STACK -u OKAY_OWN_STACK_CRYPTO_TEST -u OKAY_OWN_CRYPTO -u OKAY_XBOX_OWN_CRYPTO bash "$me" -- -DOKAY_XBOX_OWN_CRYPTO=ON
     expect 1 "-D OKAY_XBOX_OWN_CRYPTO:BOOL=ON (space)"    env -u OKAY_OWN_STACK -u OKAY_OWN_STACK_CRYPTO_TEST -u OKAY_OWN_CRYPTO -u OKAY_XBOX_OWN_CRYPTO bash "$me" -- -D OKAY_XBOX_OWN_CRYPTO:BOOL=ON
     expect 0 "-DOKAY_XBOX_OWN_CRYPTO=OFF argument"        env -u OKAY_OWN_STACK -u OKAY_OWN_STACK_CRYPTO_TEST -u OKAY_OWN_CRYPTO -u OKAY_XBOX_OWN_CRYPTO bash "$me" -- -DOKAY_XBOX_OWN_CRYPTO=OFF
+    # our own linker (OKAY_USE_OKAYLINK) is refused in a release like the own-stack switch
+    expect 1 "OKAY_USE_OKAYLINK=ON in the environment"    env OKAY_USE_OKAYLINK=ON bash "$me"
+    expect 1 "-DOKAY_USE_OKAYLINK=ON argument"            env -u OKAY_OWN_STACK -u OKAY_OWN_STACK_CRYPTO_TEST -u OKAY_OWN_CRYPTO -u OKAY_XBOX_OWN_CRYPTO -u OKAY_USE_OKAYLINK bash "$me" -- -DOKAY_USE_OKAYLINK=ON
+    expect 0 "-DOKAY_USE_OKAYLINK=OFF argument"           env -u OKAY_OWN_STACK -u OKAY_OWN_STACK_CRYPTO_TEST -u OKAY_OWN_CRYPTO -u OKAY_XBOX_OWN_CRYPTO -u OKAY_USE_OKAYLINK bash "$me" -- -DOKAY_USE_OKAYLINK=OFF
     expect 0 "OKAY_OWN_CRYPTO=0 is off"                env -u OKAY_XBOX_OWN_CRYPTO -u OKAY_OWN_STACK -u OKAY_OWN_STACK_CRYPTO_TEST OKAY_OWN_CRYPTO=0 bash "$me"
     expect 0 "empty value is off"                      env -u OKAY_XBOX_OWN_CRYPTO -u OKAY_OWN_STACK -u OKAY_OWN_STACK_CRYPTO_TEST OKAY_OWN_CRYPTO= bash "$me"
     expect 1 "-DOKAY_OWN_CRYPTO=ON argument"           env -u OKAY_OWN_STACK -u OKAY_OWN_STACK_CRYPTO_TEST -u OKAY_OWN_CRYPTO -u OKAY_XBOX_OWN_CRYPTO bash "$me" -- -DCMAKE_BUILD_TYPE=Release -DOKAY_OWN_CRYPTO=ON
@@ -170,6 +176,8 @@ self_test() {
     expect 1 "cache with OKAY_OWN_STACK ON"            $cl --cache "$d/own2"
     mk ownx $good OKAY_XBOX_OWN_CRYPTO:BOOL=ON;                     cp "$d/good/build.ninja" "$d/ownx/"
     expect 1 "cache with OKAY_XBOX_OWN_CRYPTO ON"      $cl --cache "$d/ownx"
+    mk ownl $good OKAY_USE_OKAYLINK:BOOL=ON;                        cp "$d/good/build.ninja" "$d/ownl/"
+    expect 1 "cache with OKAY_USE_OKAYLINK ON"         $cl --cache "$d/ownl"
     mk own3 $good OKAY_OWN_STACK_CRYPTO_TEST:BOOL=ON;              cp "$d/good/build.ninja" "$d/own3/"
     expect 1 "cache with OKAY_OWN_STACK_CRYPTO_TEST ON" $cl --cache "$d/own3"
     # a build WITHOUT libsodium: the cache says so

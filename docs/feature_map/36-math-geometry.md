@@ -1,11 +1,11 @@
-# 36. Math & geometry
+# 36. Math & geometry (OkayCore)
 
 The numbers underneath everything: vectors, quaternions, matrices, scalar helpers, easing, bounds and rectangles, the IK solvers' maths, and the geometry helpers (frustum, rays, closest points) that are scattered through rendering, physics and modeling.
 Covers `engine/include/okay/Math` (23 headers, all header-only, about 3.0k lines) plus geometry code in `Render/Culling`, `Render/Lightmap`, `Components/Camera` and `Render/Mesh`.
 Core wave 4 (#571, in 2.849.0) added Mat3, rays, planes, shapes, intersection tests, integer vectors, noise, curves, colour spaces and the `Core/Rng` streams; nothing in this area is open now.
 This area was split out of area 1 so maths can be targeted on its own; it is big enough to stand alone because of #571 and the IK solvers. Docs: `docs/engine/math_geometry.md`, test `math_geometry`.
 
-## 36. Math & geometry
+## 36. Math & geometry (OkayCore)
 
 ### 36.1 Vectors and colours
 - **System:** Math - Vectors, rotations, matrices, bounds, easing, noise and random numbers every system uses.

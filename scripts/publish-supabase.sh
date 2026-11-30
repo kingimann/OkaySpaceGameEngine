@@ -11,6 +11,10 @@
 #   v<ver>/OkaySpace.exe, v<ver>/OkayEngine.exe, v<ver>/OkaySpacePlayer.exe,
 #   v<ver>/OkaySpaceBrowser.exe, v<ver>/OkaySpaceScriptEditor.exe, v<ver>/OkaySpaceVisualScript.exe,
 #   v<ver>/CHANGELOG.txt     the version's files, in their own folder
+#   v<ver>/install-manifest.json  every file of the release with its size and SHA-256 (scripts/install_manifest.py, made by release.yml
+#                            before the zip), for the launcher's "Verify files"; its own size and SHA-256 go into versions.json, so
+#                            the signed index covers it. Optional: without the file (INSTALL_MANIFEST) the release is published as before
+#                            and the launcher's Verify files checks only the programs for it
 #   NOTES.txt                "what's new" bullet lines (the launcher's card)
 #   versions.json            index of every released version with sizes and SHA-256 of OkayEngine.exe,
 #                            OkaySpacePlayer.exe, OkaySpace.exe and the three tool programs (scripts/versions_index.py). The launcher
@@ -37,6 +41,7 @@
 #   OKAY_MAIN_COUNT, OKAY_MAIN_SHA  the build's place on main (scripts/main_position.sh), written into versions.json as mainCount / mainSha
 #                (optional; empty = not known. release.yml sets them for the build and this publish)
 #   DIST_DIR     build output to publish (default build-win-dist)
+#   INSTALL_MANIFEST  the per-file list to publish (default install-manifest.json when it exists; it must name this version)
 #   NOTES_FILE   bullet lines for NOTES.txt (default: this version's block in dist/CHANGELOG.txt, else the last 6 commit subjects)
 #   KEEP         how many non-LTS versions to keep in the bucket (default 3)
 #   SUPABASE_URL project URL (default: the one baked into CMakeLists.txt)
@@ -87,6 +92,17 @@ declare -A SRC=(
     [OkaySpaceScriptEditor.exe]="$DIST_DIR/Tools/OkaySpaceScriptEditor.exe"
     [OkaySpaceVisualScript.exe]="$DIST_DIR/Tools/OkaySpaceVisualScript.exe"
 )
+# The per-file list for "Verify files" (not a program: published and indexed beside them, checked here on its own).
+declare -a EXTRA=()
+INSTALL_MANIFEST="${INSTALL_MANIFEST:-install-manifest.json}"
+if [ -f "$INSTALL_MANIFEST" ]; then
+    mv_ver="$(python3 -I -c 'import json, sys; m = json.load(open(sys.argv[1])); print(m["version"] if m.get("schema") == 1 and m.get("files") else "")' "$INSTALL_MANIFEST" 2>/dev/null || true)"
+    [ "$mv_ver" = "$VER" ] || die "$INSTALL_MANIFEST is not a schema-1 file list for v$VER (it says '${mv_ver}'); make it again with scripts/install_manifest.py"
+    EXTRA+=(install-manifest.json)
+    SRC[install-manifest.json]="$INSTALL_MANIFEST"
+else
+    echo "Note: no $INSTALL_MANIFEST: Verify files will check only the programs of v$VER."
+fi
 for n in "${NAMES[@]}"; do
     f="${SRC[$n]}"
     [ -f "$f" ] || die "missing $f"
@@ -138,7 +154,7 @@ RESP="$(mktemp)"; trap 'rm -f "$RESP"' EXIT
 # ---- Checksums: the updater refuses files without one, so refuse to publish without them -----------------------
 # (runs before DRY_RUN returns and before anything is uploaded; no network)
 PRE=(merge --version "$VER" --channel "$CHANNEL" --repo "$ARCHIVE_REPO" --out "$RESP.preflight")
-for n in "${NAMES[@]}"; do PRE+=(--file "$n=${SRC[$n]}"); done
+for n in "${NAMES[@]}" "${EXTRA[@]}"; do PRE+=(--file "$n=${SRC[$n]}"); done
 python3 scripts/versions_index.py "${PRE[@]}" ||
     die "cannot compute a size and SHA-256 for every file; the launcher would refuse this release"
 rm -f "$RESP.preflight"
@@ -164,6 +180,7 @@ upload() {
 }
 
 for n in "${NAMES[@]}"; do upload "${SRC[$n]}" "v$VER/$n" application/octet-stream 3600; done
+for n in "${EXTRA[@]}"; do upload "${SRC[$n]}" "v$VER/$n" application/json 3600; done
 
 NOTES="$(mktemp)"; trap 'rm -f "$RESP" "$NOTES"' EXIT
 # The launcher's "what's new" card: the prepared notes, else this version's block in dist/CHANGELOG.txt (before 2026-11-23 it
@@ -230,7 +247,7 @@ update_index() {
     [ -n "${OKAY_MAIN_COUNT:-}" ] && args+=(--main-count "$OKAY_MAIN_COUNT")
     [ -n "${OKAY_MAIN_SHA:-}" ] && args+=(--main-sha "$OKAY_MAIN_SHA")
     local fargs=()
-    for n in "${NAMES[@]}"; do args+=(--file "$n=${SRC[$n]}"); fargs+=(--file "$n=${SRC[$n]}"); done
+    for n in "${NAMES[@]}" "${EXTRA[@]}"; do args+=(--file "$n=${SRC[$n]}"); fargs+=(--file "$n=${SRC[$n]}"); done
     python3 scripts/versions_index.py "${args[@]}" || die "versions.json could not be built with a checksum for every file"
     upload "$new" versions.json "application/json" 30
     sign_and_upload_index "$new"

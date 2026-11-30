@@ -1,5 +1,6 @@
 // Backend registry and the timer fallbacks of okay::platform.
 #include "okay/Platform/Platform.hpp"
+#include "okay/Platform/Hardware.hpp"
 #include <algorithm>
 #include <atomic>
 #include "Internal.hpp"
@@ -93,31 +94,10 @@ char Backend::CharForKey(Key k) {
     return 0;
 }
 
-// Written from the Win32 documentation (GetSystemInfo, GlobalMemoryStatusEx) and POSIX sysconf (_SC_NPROCESSORS_ONLN,
-// _SC_PHYS_PAGES, _SC_PAGE_SIZE; the last two are common extensions on Linux and macOS).
-int CpuCount() {
-#if defined(_WIN32)
-    SYSTEM_INFO si; GetSystemInfo(&si);
-    return (int)si.dwNumberOfProcessors;
-#elif defined(__unix__) || defined(__APPLE__)
-    const long n = sysconf(_SC_NPROCESSORS_ONLN);
-    return n > 0 ? (int)n : 0;
-#else
-    return 0;
-#endif
-}
+// One home for these facts: okay::hw (Hardware.cpp, docs/engine/hardware_detection.md).
+int CpuCount() { return hw::LogicalThreads(); }
 
-int SystemRamMB() {
-#if defined(_WIN32)
-    MEMORYSTATUSEX ms; ms.dwLength = sizeof(ms);
-    return GlobalMemoryStatusEx(&ms) ? (int)(ms.ullTotalPhys / (1024ull * 1024ull)) : 0;
-#elif defined(__unix__) || defined(__APPLE__)
-    const long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGE_SIZE);
-    return pages > 0 && size > 0 ? (int)((unsigned long long)pages * (unsigned long long)size / (1024ull * 1024ull)) : 0;
-#else
-    return 0;
-#endif
-}
+int SystemRamMB() { return (int)(hw::TotalRamBytes() / (1024ull * 1024ull)); }
 
 std::vector<DisplayMode> Backend::DisplayModes(int index) {
     std::vector<DisplayMode> out;

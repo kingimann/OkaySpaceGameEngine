@@ -2,8 +2,10 @@
 // and puts are the okay-cl runtime's (tools/okayms/runtime/printf.c); the conversions a program can use are listed
 // there (d i u x X c s f, flags - + 0 space, width, precision, length l ll z j t h). The file functions (fopen, fread,
 // fprintf, ...) and Microsoft's _wfopen are declared here with the C names a Windows C runtime DLL exports (msvcrt.dll
-// has every one of them); okay-ms's own runtime does not define them yet, so a program that calls one links only
-// against a library that does. FILE is opaque. stdin, stdout and stderr are the C runtime's streams 0, 1 and 2, reached
+// has every one of them); okay-ms's own runtime defines most of them (Round 42: runtime/stdio.c has fopen, _wfopen,
+// fclose, fread, fgetc, fgets, ungetc, fseek, ftell, _fseeki64, _ftelli64, rewind, feof, ferror, clearerr, setvbuf,
+// remove, rename, _wremove, _wrename, _fileno, _commit; runtime/printf.c writes to a file with fwrite, fputs, fputc,
+// fprintf and fflush); freopen, fscanf, perror, tmpfile and _fdopen are still only declared. FILE is opaque. stdin, stdout and stderr are the C runtime's streams 0, 1 and 2, reached
 // through __acrt_iob_func (the documented UCRT entry point that gives the address of stream i). remove(path) and rename
 // share their names with the algorithms std::remove(first, last, v); okay-cl tells them apart by the number of
 // arguments (a template that cannot take that many is passed over).

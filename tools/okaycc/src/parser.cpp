@@ -84,6 +84,8 @@ public:
             std::size_t before = i_;
             if (isKw("using")) parseUsing();
             else if (isKw("namespace")) parseNamespace(tu);
+            else if (externTemplate()) {
+            }
             else if (isKw("template")) parseTemplate();
             else if (parseStaticAssert()) {
             }
@@ -691,6 +693,9 @@ private:
             if (it != structs_.end() && it->second) return it->second.get();
             auto mt = memberTypes_.find(u + "::" + name);
             if (mt != memberTypes_.end() && mt->second) return mt->second.get();
+            // (and a namespace's typedef: ed25519::Seed with using namespace okayac;)
+            auto nt = nsTypedefs_.find(u + "::" + name);
+            if (nt != nsTypedefs_.end() && nt->second) return nt->second.get();
         }
         // N::T::m with N::T a namespace's typedef of a class (std::filesystem::file_time_type::clock,
         // a member typedef of a time_point instance): m is looked up in that class ([class.qual]).
@@ -2634,6 +2639,14 @@ private:
             } else if (dm && f.second && f.second->kind == Type::Kind::Array && dm->kind == Expr::Kind::Brace) {
                 // int a[4] = {1, 2}; float m[3][3] = {{1, 0, 0}, ...}: each named element, the rest zero.
                 arrayInit(body->stmts, *eArrow(eName("this", p), f.first, p), f.second, dm, p);
+            } else if (dm && f.second && f.second->kind == Type::Kind::Array && dm->kind == Expr::Kind::String &&
+                       f.second->inner && f.second->inner->kind == Type::Kind::Char) {
+                // char company[128] = "OkaySpace";: the characters, then zeros to the end of the array
+                // ([dcl.init.string] p1, p3), as for a braced list of them.
+                Expr chars;
+                chars.kind = Expr::Kind::Brace;
+                for (char ch : dm->text) chars.kids.push_back(eInt(static_cast<unsigned char>(ch), p));
+                arrayInit(body->stmts, *eArrow(eName("this", p), f.first, p), f.second, &chars, p);
             } else if (dm) {
                 std::unique_ptr<Expr> v;
                 if (dm->kind == Expr::Kind::Brace && f.second && f.second->kind == Type::Kind::Struct) {
@@ -4697,7 +4710,14 @@ private:
             if (eatP("[")) {
                 Mod m;
                 m.kind = Mod::Kind::Arr;
-                if (!isP("]")) {
+                if (protoDepth_ > 0 && !atEnd() && cur().kind == Tok::Ident && protoValueParams_.count(cur().text) &&
+                    i_ + 1 < toks_.size() && isP(toks_[i_ + 1], "]")) {
+                    // char (&dst)[N] in a function template's prototype: N stands for itself, so a
+                    // call deduces it from the array's bound ([temp.deduct.type] p8, the form T[i]).
+                    m.bound = ex(Expr::Kind::Name, cur());
+                    m.bound->text = "\x02" + cur().text;
+                    advance();
+                } else if (!isP("]")) {
                     m.bound = parseAssign();
                     if (m.bound) boundConsts(*m.bound);  // T a[kLines] with kLines a class constant
                 }
@@ -6185,6 +6205,14 @@ private:
     // instantiation definition. The instance is made and every member function of it is kept, used
     // or not (Scripting/OkayScriptVM.cpp: template class okayscript::BasicRuntime<VsValue>;).
     std::set<std::string> explicitInst_;
+    // extern template class X<A>; ([temp.explicit] p2, p11): an explicit instantiation declaration,
+    // which only says another file has the instance's definitions. okay-cc makes the members it uses
+    // in each file as weak symbols anyway, so the declaration is read and left out.
+    bool externTemplate() {
+        if (!isKw("extern") || i_ + 1 >= toks_.size() || !isKwTok(toks_[i_ + 1], "template")) return false;
+        syncSemi();
+        return true;
+    }
     bool explicitInstantiation() {
         if (!(isKw("class") || isKw("struct")) || i_ + 1 >= toks_.size() || toks_[i_ + 1].kind != Tok::Ident) return false;
         std::size_t k = i_ + 1;
@@ -7333,6 +7361,8 @@ private:
             std::size_t before = i_;
             if (isKw("using")) parseUsing();
             else if (isKw("namespace")) parseNamespace(tu);
+            else if (externTemplate()) {
+            }
             else if (isKw("template")) parseTemplate();
             else if (parseStaticAssert()) {
             }
@@ -8759,6 +8789,20 @@ private:
         }
         auto saved = cur();
         expectP("{", "{");
+        // Hidden statements an enclosing statement's expression made so far (the __new<n> local of
+        // "if (f(*new Mesh())) { .. }") belong before that statement, not in this block: they are
+        // kept aside while the block is read (the block's first statement took them, out of the
+        // condition's scope).
+        std::vector<std::unique_ptr<Stmt>> outerPre = std::move(preStmts_);
+        preStmts_.clear();
+        struct RestorePre {
+            std::vector<std::unique_ptr<Stmt>>& pre;
+            std::vector<std::unique_ptr<Stmt>>& outer;
+            ~RestorePre() {
+                for (auto& st : pre) outer.push_back(std::move(st));
+                pre = std::move(outer);
+            }
+        } restorePre{preStmts_, outerPre};
         tscopes_.emplace_back();
         std::size_t localMark = localNames_.size();
         const std::size_t usingMark = usingNs_.size(), blockUsingMark = blockUsing_.size();
@@ -11947,6 +11991,22 @@ static std::vector<Token> threadLocalsAsStatic(const std::vector<Token>& in) {
     return out;
 }
 
+// new (std::nothrow) T[n] ([new.delete], [expr.new] p17): okay-cc's allocation (malloc) gives a null
+// pointer rather than throwing when memory runs out, so the nothrow form is the plain one: the
+// "(std::nothrow)" after "new" is dropped on the token stream.
+static std::vector<Token> dropNothrow(const std::vector<Token>& in) {
+    std::vector<Token> out;
+    out.reserve(in.size());
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        out.push_back(in[i]);
+        if (!word(in[i], "new") || i + 3 >= in.size() || !punct(in[i + 1], "(")) continue;
+        std::size_t j = i + 2;
+        if (j + 1 < in.size() && word(in[j], "std") && punct(in[j + 1], "::")) j += 2;
+        if (j + 1 < in.size() && word(in[j], "nothrow") && punct(in[j + 1], ")")) i = j + 1;
+    }
+    return out;
+}
+
 // friend declarations ([class.friend]) on the token stream. okay-cc does not enforce access, so a
 // friend that only declares (friend class Scene; friend void f(int);) is dropped. A friend function
 // defined in a class at namespace scope (friend bool operator==(A a, A b) { .. }, a "hidden
@@ -12055,6 +12115,7 @@ Tu frontEnd(std::vector<Token> raw, Diagnostics& diags) {
     raw = dropAttributesAndInlineNamespaces(raw);
     raw = expandNamespaceAliases(raw);
     raw = threadLocalsAsStatic(raw);
+    raw = dropNothrow(raw);
     raw = hoistFriends(raw);
     const std::vector<Token> toks = expandPacks(std::move(raw));
     Tu result;

@@ -1037,6 +1037,50 @@ inline unsigned long remove_all(const path &p) {
     if (ec) throw filesystem_error("cannot remove all", p, ec);
     return n;
 }
+// [fs.op.copy] (written from its effects, p4): a file goes to "to" (or into it, when it is a
+// folder) by copy_file; a folder is made at "to" and its entries copied into it when the options say
+// recursive or are none, the deeper folders only when recursive (the standard's internal
+// "in-recursive-copy" bit is the depth here). Symbolic links are followed (copy_symlinks and
+// skip_symlinks are not done).
+inline void __copy_tree(const path &from, const path &to, copy_options opt, error_code &ec, int depth) {
+    file_status f = status(from, ec);
+    if (ec) return;
+    const unsigned int o = (unsigned int)opt;
+    if (f.type() == file_type::directory) {
+        if (!(o & (unsigned int)copy_options::recursive) && !(o == 0 && depth == 0)) return;
+        error_code made;
+        if (!is_directory(to)) create_directory(to, made);
+        if (made) {
+            ec = made;
+            return;
+        }
+        std::vector<std::string> names;
+        std::vector<unsigned char> types;
+        __set(ec, __list_dir(from, names, types));
+        if (ec) return;
+        for (const std::string &name : names) {
+            __copy_tree(from / path(name), to / path(name), opt, ec, depth + 1);
+            if (ec) return;
+        }
+        return;
+    }
+    if (o & (unsigned int)copy_options::directories_only) return;
+    if (is_directory(to)) copy_file(from, to / from.filename(), opt, ec);
+    else copy_file(from, to, opt, ec);
+}
+inline void copy(const path &from, const path &to, copy_options opt, error_code &ec) {
+    ec.clear();
+    __copy_tree(from, to, opt, ec, 0);
+}
+// (the calls name filesystem:: so that the algorithm std::copy, a template of the same name, is not
+// taken for them)
+inline void copy(const path &from, const path &to, error_code &ec) { filesystem::copy(from, to, copy_options::none, ec); }
+inline void copy(const path &from, const path &to, copy_options opt) {
+    error_code ec;
+    filesystem::copy(from, to, opt, ec);
+    if (ec) throw filesystem_error("cannot copy", from, to, ec);
+}
+inline void copy(const path &from, const path &to) { filesystem::copy(from, to, copy_options::none); }
 }  // namespace filesystem
 
 // The file streams opened by a path ([ifstream.cons] p4, [ofstream.cons], [fstream.cons]).

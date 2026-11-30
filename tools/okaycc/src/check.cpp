@@ -768,6 +768,24 @@ private:
             }
             if (e.text == "!") convertIfNeeded(*e.kids[0], nullptr, Conv::ToBool);
             else if (e.text == "-" || e.text == "+" || e.text == "~") convertIfNeeded(*e.kids[0]);
+            if (e.text == "sizeof" && !e.ty && e.kids.size() == 1 && e.kids[0] && e.kids[0]->kind == Expr::Kind::Name &&
+                e.kids[0]->text.find("::") != std::string::npos && scopeOf(e.kids[0]->text) < 0) {
+                // sizeof(C::m) of a non-static data member m ([expr.prim.id] p3: allowed in an
+                // unevaluated operand): the size of m's type.
+                const std::string& qn = e.kids[0]->text;
+                const std::size_t cut = qn.rfind("::");
+                const std::string cls = qn.substr(0, cut), mem = qn.substr(cut + 2);
+                auto it = canonStructs().find(cls);
+                for (std::string sc = inNs_; it == canonStructs().end() && !sc.empty(); sc = outerScope(sc))
+                    it = canonStructs().find(sc + "::" + cls);
+                if (it != canonStructs().end() && it->second)
+                    for (const Param& f : it->second->params)
+                        if (f.name == mem && f.mangled.empty() && f.type && f.type->kind != Type::Kind::Function) {
+                            e.ty = cloneType(*f.type);
+                            e.kids.clear();
+                            break;
+                        }
+            }
             if (e.text == "sizeof") {
                 if (e.ty && hasDecltype(e.ty.get()) && !resolveDecltype(e.ty)) return bad(e.line, e.col);
                 if (e.ty) {
@@ -3145,6 +3163,10 @@ private:
                     if (sig.names[k] == name && k >= given) return false;
             }
         }
+        if (t.kind == Type::Kind::Array && t.bound && t.bound->kind == Expr::Kind::Name && t.bound->text.size() > 1 &&
+            t.bound->text[0] == '\x02')  // T[N] with N a template parameter (the prototype's bound)
+            for (std::size_t k = 0; k < sig.names.size(); ++k)
+                if (t.bound->text.compare(1, std::string::npos, sig.names[k]) == 0 && k >= given) return false;
         if (t.inner && !onlyGiven(*t.inner, sig, given)) return false;
         for (const Param& p : t.params)
             if (p.type && !onlyGiven(*p.type, sig, given)) return false;
@@ -3153,6 +3175,9 @@ private:
     static bool hasPlaceholder(const Type& t) {
         if ((t.kind == Type::Kind::Struct || t.kind == Type::Kind::Union) && t.tag.find('\x02') != std::string::npos)
             return true;
+        if (t.kind == Type::Kind::Array && t.bound && t.bound->kind == Expr::Kind::Name && !t.bound->text.empty() &&
+            t.bound->text[0] == '\x02')
+            return true;  // T[N] with N a value parameter of the template (the prototype's bound)
         if (t.inner && hasPlaceholder(*t.inner)) return true;
         for (const Param& p : t.params)
             if (p.type && hasPlaceholder(*p.type)) return true;
@@ -3551,6 +3576,19 @@ private:
         }
         if (pat.kind == Type::Kind::Reference && pat.inner) return deduceType(*pat.inner, arg, sig, bound);
         if (pat.kind == Type::Kind::Array && pat.inner) {
+            if (arg.kind == Type::Kind::Array && pat.bound && pat.bound->kind == Expr::Kind::Name && arg.bound &&
+                arg.bound->kind == Expr::Kind::Int) {
+                // char (&dst)[N] given a char[8]: N is 8 ([temp.deduct.type] p8, the form T[i]).
+                std::string pn = pat.bound->text;
+                if (!pn.empty() && pn[0] == '\x02') pn = pn.substr(1);
+                for (std::size_t i = 0; i < sig.names.size(); ++i) {
+                    if (sig.names[i] != pn || (i < sig.isType.size() && sig.isType[i])) continue;
+                    auto v = prim(Type::Kind::Struct);
+                    v->tag = "\x05" + std::to_string(arg.bound->ival);
+                    if (!bound[i]) bound[i] = std::move(v);
+                    else if (!sameType(*bound[i], *v)) return false;
+                }
+            }
             if ((arg.kind == Type::Kind::Pointer || arg.kind == Type::Kind::Array) && arg.inner)
                 return deduceType(*pat.inner, *arg.inner, sig, bound);
             return true;
@@ -4566,6 +4604,30 @@ private:
                     if (sc.empty()) break;
                 }
             }
+            if (!tmplQual.empty()) {
+                // N::f(args) where N has an ordinary function f that takes this many arguments and
+                // no template is known to be N's own (templates are kept by their bare name):
+                // N's f ([basic.lookup.qual] p1). std::filesystem::copy(a, b, opts) took the
+                // algorithm std::copy.
+                const std::string q = tmplQual + "::" + name;
+                const std::size_t nargs = e.kids.size() - 1;
+                bool fits = false;
+                auto ov = overloads_.find(q);
+                if (ov != overloads_.end()) {
+                    for (const Param& p : ov->second)
+                        if (p.type && (p.type->params.size() == nargs || fitsWithDefaults(*p.type, nargs))) fits = true;
+                } else {
+                    auto f = scopes_.front().find(q);
+                    if (f != scopes_.front().end() && f->second.func && f->second.type &&
+                        (f->second.type->params.size() == nargs || fitsWithDefaults(*f->second.type, nargs)))
+                        fits = true;
+                }
+                bool ownTemplate = funcTemplateSigs().count(q) > 0;
+                if (fits && !ownTemplate && tmplQual != "std") {
+                    c0.text = q;
+                    return checkCall(e);
+                }
+            }
             // The function templates of this name (name, name#1, ...): the first whose parameter
             // count fits and whose arguments deduce ([temp.over], [temp.deduct.call]).
             std::vector<std::string> keys;
@@ -4666,6 +4728,7 @@ private:
                         std::size_t digits = 0;
                         while (digits < elem.size() && elem[digits] >= '0' && elem[digits] <= '9') ++digits;
                         elem = elem.substr(digits);
+                        if (elem.find('\x02') == std::string::npos) continue;  // initializer_list<std::uint32_t>: nothing to deduce
                         if (elem.size() < 2 || elem[0] != '\x02') {
                             ok = false;
                             continue;
@@ -5066,7 +5129,17 @@ private:
                     if (pt->rref) moveCtor = true;
                     else if (!deletedMembers().count(c->mangled)) lvalueCopy = true;
                 }
-                if (moveCtor && !lvalueCopy) {
+                // return p; of a parameter p taken by value: p is an rvalue for the constructor that
+                // makes the result ([class.copy.elision] p3); the parser names the result __rv<n>.
+                bool returnedParam = false;
+                if (curFn_ && curFn_->type && e.kids[1] && e.kids[1]->kind == Expr::Kind::Unary &&
+                    e.kids[1]->text == "&" && !e.kids[1]->kids.empty() && e.kids[1]->kids[0] &&
+                    e.kids[1]->kids[0]->kind == Expr::Kind::Name && e.kids[1]->kids[0]->text.compare(0, 4, "__rv") == 0 &&
+                    e.kids[2]->kind == Expr::Kind::Name)
+                    for (const Param& prm : curFn_->type->params)
+                        if (prm.name == e.kids[2]->text && prm.type && prm.type->kind == Type::Kind::Struct)
+                            returnedParam = true;
+                if (moveCtor && !lvalueCopy && !returnedParam) {
                     ET a = checkExpr(*e.kids[2]);
                     if (!a.bad && a.lvalue && !a.xvalue && a.type && a.type->kind == Type::Kind::Struct &&
                         a.type->tag == tag) {
@@ -7683,6 +7756,18 @@ private:
             auto ctor = mkE(Expr::Kind::Call, *s.expr);
             ctor->kids.push_back(mkName("\x01" "ctor:" + v.type->tag, *s.expr));
             ctor->kids.push_back(eUnary("&", mkName(tmp, *s.expr), *s.expr));
+            bool byValueParam = false;
+            if (s.expr->kind == Expr::Kind::Name && curFn_ && curFn_->type && scopeOf(s.expr->text) > 0)
+                for (const Param& prm : curFn_->type->params)
+                    if (prm.name == s.expr->text && prm.type && prm.type->kind == Type::Kind::Struct) byValueParam = true;
+            if (byValueParam) {
+                // return p; of a parameter taken by value: an rvalue for the constructor
+                // ([class.copy.elision] p3), so a std::unique_ptr parameter is moved out.
+                Expr& at0 = *s.expr;
+                auto xv = eUnary("*", eUnary("&", std::move(s.expr), at0), at0);
+                xv->ival = 5;
+                s.expr = std::move(xv);
+            }
             ctor->kids.push_back(std::move(s.expr));
             Expr& at = *ctor;
             s.expr = eCommaNode(std::move(ctor), mkName(tmp, at), at);

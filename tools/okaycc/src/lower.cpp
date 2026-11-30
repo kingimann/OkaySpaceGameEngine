@@ -239,6 +239,18 @@ private:
         if (t->kind == Type::Kind::Pointer || t->kind == Type::Kind::Array) return sizeOf(t->inner.get());
         return 0;
     }
+    // A field's step and inner step. A reference member's slot holds the address of its referent
+    // (the checker reads it as *(obj.member)), so it steps like a pointer to the referent: a store
+    // through a bool & member wrote 8 bytes, over the members after the bool (GameLoop's m_steps,
+    // cleared by ScopedFlag's destructor; [dcl.ref]).
+    static int fieldStep(const Type* t) {
+        if (t && t->kind == Type::Kind::Reference && t->inner) return sizeOf(t->inner.get());
+        return valueStep(t);
+    }
+    static int fieldInner(const Type* t) {
+        if (t && t->kind == Type::Kind::Reference && t->inner) return valueStep(t->inner.get());
+        return innerOf(t);
+    }
     static int innerOf(const Type* t) {
         if (!t) return 0;
         if (t->kind == Type::Kind::Pointer || t->kind == Type::Kind::Array) return valueStep(t->inner.get());
@@ -288,8 +300,8 @@ private:
                 f.offset = 0;
                 f.width = sizeOf(p.type.get());
                 if (deep) {
-                    f.step = valueStep(p.type.get());
-                    f.inner = innerOf(p.type.get());
+                    f.step = fieldStep(p.type.get());
+                    f.inner = fieldInner(p.type.get());
                 }
                 f.agg = p.type && (p.type->kind == Type::Kind::Struct || p.type->kind == Type::Kind::Union ||
                                    p.type->kind == Type::Kind::Array);
@@ -339,8 +351,8 @@ private:
             f.offset = off;
             f.width = sizeOf(p.type.get());
             if (deep) {
-                f.step = valueStep(p.type.get());
-                f.inner = innerOf(p.type.get());
+                f.step = fieldStep(p.type.get());
+                f.inner = fieldInner(p.type.get());
             }
             bool nested = p.type && p.type->kind == Type::Kind::Struct;
             bool arr = p.type && p.type->kind == Type::Kind::Array;

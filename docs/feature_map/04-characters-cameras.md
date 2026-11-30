@@ -1,10 +1,10 @@
-# 4. Characters & cameras
+# 4. Characters & cameras (OkayHuman, OkayGameplay)
 
 Everything that makes a body move under player control and everything that frames it: the one Player Controller (first and third person), stances, 2D and 2.5D controllers, shooter, top-down, click-to-move and vehicle controllers, the orbit and first-person cameras and hands, virtual cameras with dolly rails, the camera component, and the blocky customizable Character.
 About 35 headers under `Components/` (most of them header-only and large: `FirstPersonController` 960 lines, `ThirdPersonController` 890, `Platformer25DController` 680) plus `editor/FpHandsWindow.*`; the editor inspectors live in `editor/main.cpp`.
 Pull request #554 ("Integrate owned animation and IK work", landed 2026-11-10) brought the controller panel's animation setup status, the "wire missing animation and IK" step and Play-mode cursor release, and the head and walk jitter work (the `grok/jitter-fix` branch was found on main). Animation and IK pages: 5.
 
-## 4. Characters & cameras
+## 4. Characters & cameras (OkayHuman, OkayGameplay)
 
 ### 4.1 Player Controller
 - **System:** Player Controller - Makes a first- or third-person character that walks, runs, jumps, crouches and swims, ready to drop into a scene.
@@ -189,7 +189,7 @@ Pull request #554 ("Integrate owned animation and IK work", landed 2026-11-10) b
 
 ### 4.9 Blocky Character and customization
 - **System:** Character Creator - The built-in blocky character and its body, colours, hair, clothes and accessories.
-  Home: `engine/include/okay/Components/Character.hpp`. Entry: `engine/include/okay/Components/Character.hpp`. Also called: blocky character, Character, avatar, customization, clothing.
+  Home: `engine/include/okay/Components/Character.hpp`. Entry: `engine/include/okay/Components/Character.hpp`. Also called: OkayHuman, blocky character, Character, avatar, customization, clothing.
 - **What:** The built-in low-poly character with one height slider, colours, hair, clothing and accessories, bound to a 15-bone humanoid skeleton, with an optional editable part rig and the ability to bind any mesh to it.
 - **Parts:**
   - 4.9.1 Proportions, colours and clothing - `Components/Character` - height, skin, shirt, pants, hair; hair styles, beards, shirt and leg styles, belt, jacket, gloves

@@ -101,3 +101,34 @@ begin
   perform t.ok('service key: the ticket function can check', (r->>'banned')::boolean, r::text);
 end $$;
 reset role;
+
+-- An admin deletes their account: the delete-account Edge function (service key) clears banned_by on the bans they issued
+-- (supabase/functions/delete-account, steps ac_bans.banned_by and ac_ip_bans.banned_by). The bans stay; only the link to
+-- the admin goes. The guards used to put the old value back on every update, so the clear did nothing.
+select t.as_service();
+set role service_role;
+update public.ac_ip_bans set banned_by = null where banned_by = '00000000-0000-0000-0000-00000000000a';
+update public.ac_bans set banned_by = null where banned_by = '00000000-0000-0000-0000-00000000000a';
+reset role;
+select set_config('request.jwt.claims', '', false);
+do $$
+begin
+  perform t.ok('delete account: the service key clears banned_by on address bans',
+               not exists (select 1 from public.ac_ip_bans where banned_by = '00000000-0000-0000-0000-00000000000a'));
+  perform t.ok('delete account: the service key clears banned_by on account and device bans',
+               not exists (select 1 from public.ac_bans where banned_by = '00000000-0000-0000-0000-00000000000a'));
+  perform t.ok('delete account: the address bans themselves stay', (select count(*) from public.ac_ip_bans) >= 3);
+  perform t.ok('delete account: a ban on the device stays, still in force',
+               (public.ac_ban_check(null, null, array[repeat('a', 32), repeat('b', 32), repeat('c', 32)], null)->>'banned')::boolean);
+end $$;
+-- An admin still can not rewrite who issued a ban.
+select t.as_user('00000000-0000-0000-0000-00000000000a');
+set role authenticated;
+update public.ac_ip_bans set banned_by = '00000000-0000-0000-0000-0000000001a3' where net = '2001:db8:abcd::/48';
+reset role;
+select set_config('request.jwt.claims', '', false);
+do $$
+begin
+  perform t.ok('delete account: an admin can not set banned_by on an address ban',
+               (select banned_by from public.ac_ip_bans where net = '2001:db8:abcd::/48') is null);
+end $$;

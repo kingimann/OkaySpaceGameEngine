@@ -1,5 +1,5 @@
 #include "okay/Input/Haptics.hpp"
-#include "okay/Core/Prefs.hpp"
+#include "okay/Input/InputHost.hpp"   // storage, accessibility: the host fills them in (stage 4)
 #include "okay/Input/Input.hpp"
 #include <algorithm>
 #include <cctype>
@@ -67,10 +67,10 @@ void InputHaptics::Update(float dt) {
 
 void InputHaptics::SetStrength(float k) {
     g_strength = std::clamp(k, 0.0f, 1.0f);
-    Prefs::SetFloat("input.haptics", g_strength);
+    okayinput::GetStorage().SetFloat("input.haptics", g_strength);
 }
 float InputHaptics::Strength() {
-    if (g_strength < 0.0f) g_strength = Prefs::Has("input.haptics") ? std::clamp(Prefs::GetFloat("input.haptics"), 0.0f, 1.0f) : 1.0f;
+    if (g_strength < 0.0f) g_strength = okayinput::GetStorage().Has("input.haptics") ? std::clamp(okayinput::GetStorage().GetFloat("input.haptics"), 0.0f, 1.0f) : 1.0f;
     return g_strength;
 }
 

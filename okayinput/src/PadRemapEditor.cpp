@@ -1,7 +1,7 @@
 // OkayInput: the remapping editor's model (okay/Input/PadRemapEditor.hpp). Our own code, written from the plan
 // (docs/engine/input_plan.md) and PadRemap's types; no other project's editor.
 #include "okay/Input/PadRemapEditor.hpp"
-#include "okay/Core/Paths.hpp"
+#include "okay/Input/InputHost.hpp"   // making the folder goes through the host's storage (stage 4)
 #include "okay/Core/StringUtil.hpp"
 #include <algorithm>
 #include <cmath>
@@ -83,7 +83,7 @@ bool PadRemapEditor::Save(std::string* error) {
     if (m_block < 0) m_layer = 0;
     const std::string text = WritePadRemap(m_profile);
     const std::size_t slash = m_path.find_last_of("/\\");
-    if (slash != std::string::npos && slash > 0) Paths::EnsureDir(m_path.substr(0, slash));   // the per-user folder may not exist yet
+    if (slash != std::string::npos && slash > 0) okayinput::GetStorage().EnsureDir(m_path.substr(0, slash));   // the per-user folder may not exist yet
     std::ofstream f(m_path, std::ios::binary | std::ios::trunc);
     if (f) f.write(text.data(), (std::streamsize)text.size());
     if (!f) { m_status = "Cannot write " + m_path; if (error) *error = m_status; return false; }

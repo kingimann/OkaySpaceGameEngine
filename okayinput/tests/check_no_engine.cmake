@@ -1,0 +1,25 @@
+# The input core (okayinput/) may include from the engine only these header-only files, which need no engine link: fails
+# otherwise. Its own headers are okay/Input/*.hpp under okayinput/include. scripts/branch_lint.py (check "okayinput")
+# applies the same list. cmake -DDIR=<okayinput> -P check_no_engine.cmake
+set(allowed
+    "okay/Math/Mathf.hpp" "okay/Math/Vec2.hpp" "okay/Core/StringUtil.hpp" "okay/Core/StringId.hpp" "okay/Platform/Gamepad.hpp")
+file(GLOB_RECURSE sources "${DIR}/src/*.cpp" "${DIR}/src/*.hpp" "${DIR}/include/*.hpp")
+set(bad "")
+foreach(f ${sources})
+    file(STRINGS "${f}" lines REGEX "^[ \t]*#[ \t]*include[ \t]*\"")
+    foreach(l ${lines})
+        string(REGEX REPLACE "^[ \t]*#[ \t]*include[ \t]*\"([^\"]+)\".*" "\\1" inc "${l}")
+        if(EXISTS "${DIR}/include/${inc}")
+            continue()   # one of the core's own headers
+        endif()
+        list(FIND allowed "${inc}" at)
+        if(at EQUAL -1)
+            list(APPEND bad "${f}: ${inc}")
+        endif()
+    endforeach()
+endforeach()
+if(bad)
+    string(REPLACE ";" "\n  " text "${bad}")
+    message(FATAL_ERROR "input core includes outside its allowed list:\n  ${text}")
+endif()
+message(STATUS "input core: includes OK (${CMAKE_CURRENT_LIST_FILE})")

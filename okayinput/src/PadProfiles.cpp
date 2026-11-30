@@ -1,6 +1,5 @@
 #include "okay/Input/PadProfiles.hpp"
-#include "okay/Scripting/ScriptUI.hpp"   // the host's toast UI, for connect / disconnect notices
-#include "okay/Core/Prefs.hpp"
+#include "okay/Input/InputHost.hpp"   // storage and the host's toast (the engine shows it with the script UI)
 #include <algorithm>
 #include <cstdio>
 #include <deque>
@@ -38,7 +37,7 @@ void Notify(PadEvent e) {
     st.events.push_back(e);
     if (st.toast) st.toast(e.text);
     // Nobody set a handler: the notice goes to the UI the host installed (OkayUI's toasts in the player and the editor's Play).
-    else if (ScriptUIBridge* ui = GetScriptUI()) ui->Toast(e.text.c_str(), 0, 3.0f);
+    else okayinput::HostToast(e.text);
 }
 }
 
@@ -153,10 +152,10 @@ bool PadProfiles::BeginSetup(int slot) {
 ControllerSetup* PadProfiles::Setup(int slot) { return Ok(slot) ? &S().setup[slot] : nullptr; }
 void PadProfiles::CancelSetup(int slot) { if (Ok(slot)) S().setup[slot].Cancel(); }
 
-void PadProfiles::SaveMapping(const std::string& key, const ControllerMapping& m) { Prefs::SetString(MapKey(key), m.Serialize()); }
+void PadProfiles::SaveMapping(const std::string& key, const ControllerMapping& m) { okayinput::GetStorage().SetString(MapKey(key), m.Serialize()); }
 bool PadProfiles::LoadMapping(const std::string& key, ControllerMapping& out) {
-    if (!Prefs::Has(MapKey(key))) return false;
-    return ControllerMapping::Parse(Prefs::GetString(MapKey(key)), out);
+    if (!okayinput::GetStorage().Has(MapKey(key))) return false;
+    return ControllerMapping::Parse(okayinput::GetStorage().GetString(MapKey(key)), out);
 }
 bool PadProfiles::HasSaved(int slot) { ControllerMapping m; return Ok(slot) && S().pads[slot].present && LoadMapping(S().pads[slot].deviceKey, m); }
 
@@ -174,7 +173,7 @@ bool PadProfiles::SaveSetup(int slot) {
 void PadProfiles::ClearSaved(int slot) {
     if (!Ok(slot) || !S().pads[slot].present) return;
     const std::string key = S().pads[slot].deviceKey;
-    Prefs::Delete(MapKey(key));
+    okayinput::GetStorage().Delete(MapKey(key));
     for (PadProfile& p : S().pads) {
         if (!p.present || p.deviceKey != key) continue;
         if (p.hostMapped) { p.useMapping = false; p.mapSource = MapSource::Builtin; }

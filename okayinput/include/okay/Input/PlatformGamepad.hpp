@@ -9,7 +9,8 @@
 #include "okay/Input/PadProfiles.hpp"
 #include "okay/Input/PadRemap.hpp"
 #include "okay/Input/PadSlots.hpp"
-#include "okay/Platform/Platform.hpp"
+#include "okay/Input/InputHost.hpp"   // okayinput::DeviceBackend: where controllers come from (the engine: platform::Default())
+#include "okay/Platform/Gamepad.hpp"
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -175,7 +176,7 @@ public:
     /// Open every controller that is already plugged in. Pads the host has a layout for come first, so
     /// a plain joystick (a flight stick, a wheel) never takes player 1 from a real gamepad.
     void OpenAll() {
-        platform::Backend* b = platform::Default();
+        okayinput::DeviceBackend* b = okayinput::GetDeviceBackend();
         if (!b) return;
         std::vector<std::unique_ptr<platform::Gamepad>> later;
         for (int i = 0, n = b->GamepadDeviceCount(); i < n; ++i) {
@@ -206,7 +207,7 @@ public:
     }
     /// Open device `index` into a slot; returns the player index or -1.
     int Add(int deviceIndex) {
-        platform::Backend* b = platform::Default();
+        okayinput::DeviceBackend* b = okayinput::GetDeviceBackend();
         if (!b) return -1;
         std::unique_ptr<platform::Gamepad> c = b->OpenGamepad(deviceIndex);
         return Attach(std::move(c));
@@ -236,7 +237,7 @@ public:
     /// Feed every slot (empty ones as disconnected). Player 0 also drives `keys`, and every pad whose remapping block
     /// sends keys adds them to `keys` (the game's own keyboard; PadOutputs keeps the mouse part for the host).
     void Feed(std::vector<char>& keys) {
-        const std::uint64_t now = platform::TicksMs();
+        const std::uint64_t now = okayinput::TicksMs();
         const float dt = m_lastFeedMs && now > m_lastFeedMs ? (float)(now - m_lastFeedMs) / 1000.0f : 0.0f;
         m_lastFeedMs = now;
         Feed(keys, dt);
@@ -270,7 +271,7 @@ private:
         return DeviceKey(g.VendorId(), g.ProductId(), g.RawAxisCount(), g.RawButtonCount(), g.RawHatCount()) + "|" + (g.Name() ? g.Name() : "");
     }
     void Rescan() {
-        platform::Backend* b = platform::Default();
+        okayinput::DeviceBackend* b = okayinput::GetDeviceBackend();
         if (!b) return;
         for (int i = 0, n = b->GamepadDeviceCount(); i < n; ++i) if (b->IsGamepad(i)) Add(i);
     }

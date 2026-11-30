@@ -1,6 +1,6 @@
 // okay.js input: keyboard, mouse and pointer, touch and gamepads, read once per frame the way the engine's Input
 // script type reads them (engine/src/Script/EngineApi_Input.cpp, engine/src/Scripting/ScriptApiCore.cpp,
-// engine/include/okay/Input/Input.hpp): key names ("space", "lshift", "f5", "a", "kp7"), mouse buttons 0 left /
+// okayinput/include/okay/Input/Input.hpp): key names ("space", "lshift", "f5", "a", "kp7"), mouse buttons 0 left /
 // 1 right / 2 middle, GetKeyDown true on the frame of the press, a tap between two frames still seen for one frame,
 // the arrows also reading as W A S D, the game actions Move / Look / Jump / Sprint / Crouch / Fire / Aim / Interact /
 // Reload / Inventory / Pause. Written from the UI Events KeyboardEvent code values, Pointer Events and Gamepad

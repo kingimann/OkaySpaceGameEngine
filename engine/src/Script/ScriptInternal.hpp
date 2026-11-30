@@ -333,6 +333,7 @@ enum class Bind : std::uint8_t {
     TextApi /*a member of a string / char / number value (s.Length, s.ToUpper()...): slot = value api type, member = index*/,
     ConstValue /*a value the checker worked out (nameof(x), char.MaxValue...): sval / ival / fval by type*/,
     AnyCast /*(int)x, (string)x ... of a value of any kind (what Okay.Store.Get gives): checked while playing*/,
+    ApiList /*an OkayEngine API call that gives a list of objects (Okay.Objects.AllTagged): slot = ScriptApis() index*/,
     TimerFn /*Okay.Timer.After / Every with a lambda or a method: member = 0 After, 1 Every; args = seconds, function[, target]*/,
 };
 /// Methods of List<T> and Dictionary<K, V> (Bind::CollMethod's member).

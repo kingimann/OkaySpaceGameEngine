@@ -71,7 +71,9 @@ public class Spinner : Script
   `Objects`, `Transform`, `Physics`, `Input`, `Audio`, `Animation`, `UI`, `Camera`, `Net`, `Timer`, `Events`, `Store`,
   `Scripts`, `Scenes`, `Save`, `Inventory`, `Math`; names in PascalCase (`move_by` is `MoveBy`). The object a call acts
   on is the last value and may be left out (then it is the script's own object). The list is
-  [okay_api.md](okay_api.md) and `scripts/okay_api.json`.
+  [okay_api.md](okay_api.md) and `scripts/okay_api.json`. An object can be given by its name (`"Door"`); a call that
+  gives a list of objects (`Okay.Objects.AllTagged`, `Okay.Physics.OverlapSphere`) gives a `List<GameObject>`; a value of
+  any kind (`Okay.Store.Get`, `Okay.Scripts.Call`) is turned into what you need with a cast, `(int)Okay.Store.Get("coins", 0)`.
 - **Waiting**: `Okay.Timer.After(2f, "Explode")` runs this object's public `Explode()` in two seconds;
   `Okay.Timer.After(2f, () => ...)` and `Okay.Timer.Every(0.5f, Blink)` take a lambda or a method too. They run on
   the scene's scheduler and stop with the object.

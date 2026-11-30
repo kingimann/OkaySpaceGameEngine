@@ -8,6 +8,7 @@
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scripting/ScriptDebug.hpp"
 #include "okay/Scripting/OkayApi.hpp"
+#include "okay/Scripting/ScriptApiRegistry.hpp"
 #include "okay/Core/Log.hpp"
 #include <algorithm>
 #include <cmath>
@@ -1725,6 +1726,29 @@ private:
                     default: return DefaultOfType(e.type);
                 }
             case Bind::DefaultOf: return DefaultOfType(e.type);
+            case Bind::ApiList: {   // C#: Okay.Objects.AllTagged(...) and the overlap queries give a List<GameObject>
+                const ScriptApiEntry& entry = ScriptApis()[(std::size_t)e.slot];
+                std::vector<vs::VsValue> raw;
+                for (std::size_t i = 0; i < entry.params.size(); ++i) {
+                    if (i >= e.args.size()) { raw.push_back(entry.params[i].def); continue; }
+                    const Value v = Eval(*e.args[i]);
+                    if (auto* b = std::get_if<bool>(&v)) raw.push_back(vs::VsValue(*b));
+                    else if (auto* s = std::get_if<std::string>(&v)) raw.push_back(vs::VsValue(*s));
+                    else if (auto* p = std::get_if<Vec3>(&v)) raw.push_back(vs::VsValue(*p));
+                    else if (auto* r = std::get_if<ObjRef>(&v)) raw.push_back(vs::VsValue::Object(r->go));
+                    else raw.push_back(vs::VsValue(AsF(v)));
+                }
+                vs::VsValue got;
+                ctx_.loc = e.loc;
+                try { got = entry.fn(ctx_.self, raw); }
+                catch (const ScriptApiError& err) { throw RuntimeError(std::string("Okay.") + entry.area + "." + e.name + ": " + err.what(), e.loc); }
+                auto list = std::make_shared<ArrayObj>();
+                list->typeName = "List<GameObject>";
+                if (got.IsArray() && got.AsArray())
+                    for (const vs::VsValue& x : *got.AsArray())
+                        if (x.IsObject() && x.AsObjectId()) list->items.push_back(Value{ObjRef{x.AsObjectId(), api_.gameObject}});
+                return Value{std::move(list)};
+            }
             case Bind::TimerFn: {   // C#: a lambda or method on the scene's scheduler (okayapi::After / Every)
                 const float seconds = AsF(Eval(*e.args[0]));
                 const Value fv = Receiver(*e.args[1]);

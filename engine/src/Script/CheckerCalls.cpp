@@ -1,5 +1,6 @@
 // The script checker's calls: engine method overloads and arguments, calls, GetComponent, collection members and LINQ, and new (methods of class Checker, see CheckerInternal.hpp).
 #include "CheckerInternal.hpp"
+#include "okay/Scripting/ScriptApiRegistry.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -329,6 +330,16 @@ void Checker::CheckCall(Expr& e) {
         }
         BindArgs(e, *m);
         e.bind = Bind::ApiStaticMethod; e.slot = typeId; e.member = (int)(m - t.staticMethods.data()); e.type = FromApi(m->ret);
+        if (cs_ && t.name.rfind("Okay.", 0) == 0 && m->ret.kind == TK::Any) {   // C#: a list of objects is a List<GameObject>
+            const auto& all = ScriptApis();
+            for (std::size_t i = 0; i < all.size(); ++i)
+                if (all[i].typedType == t.name && all[i].typedName == e.name && all[i].ret == ScriptApiType::List) {
+                    e.bind = Bind::ApiList;
+                    e.slot = (int)i;
+                    e.type = prog_.GenericOf(TK::List, Type::Obj(api_.gameObject));
+                    break;
+                }
+        }
         return;
     }
     const Type& ot = e.object->type;

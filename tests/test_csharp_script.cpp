@@ -626,7 +626,7 @@ static void EngineAreas() {
         "using Okay;\n"
         "public class Hero : Script\n"
         "{\n"
-        "    public int timerFired, everyCount, hit, luaAnswer, jsAnswer, sent, coins, stored, health = 100, bumps;\n"
+        "    public int timerFired, everyCount, hit, luaAnswer, jsAnswer, sent, coins, stored, health = 100, bumps, tagged, near;\n"
         "    public string heard = \"\", found = \"\", labelText = \"\";\n"
         "    public float startX, delta;\n"
         "    public bool playing, key, lambdaRan, removedOk;\n"
@@ -638,6 +638,8 @@ static void EngineAreas() {
         "        startX = Okay.Transform.Position().x;\n"
         "        Okay.Objects.SetTag(\"Hero\");\n"
         "        found = Okay.Objects.Name(Okay.Objects.FindTagged(\"Hero\"));\n"
+        "        foreach (GameObject g in Okay.Objects.AllTagged(\"Hero\")) tagged++;\n"
+        "        near = Okay.Physics.OverlapSphere(new Vector3(0, 0, 0), 3f).Count;\n"
         "        Okay.Physics.SetVelocity(new Vector3(0, -6, 0));\n"
         "        Okay.Audio.Play();\n"
         "        playing = Okay.Audio.IsPlaying();\n"
@@ -679,6 +681,8 @@ static void EngineAreas() {
     CHECK_NEAR(G("startX").AsFloat(), 2.0f, 1e-3f);
     CHECK(player->tag == "Hero" && G("found").AsString() == "Player");   // Objects
     CHECK(!s.Find("Temp"));
+    CHECK_NEAR(G("tagged").AsFloat(), 1.0f, 1e-6f);   // a list of objects is a List<GameObject>
+    CHECK(G("near").AsFloat() >= 1.0f);                // the floor's collider touches the sphere
     CHECK(body->velocity.y <= -6.0f + 1e-3f);                         // Physics
     CHECK(G("playing").AsBool() && src->IsPlaying());                   // Audio
     CHECK_NEAR(machine->GetFloat("speed"), 3.5f, 1e-4f);                // Animation

@@ -17,6 +17,7 @@
 #include "handles.hpp"
 #include "text.hpp"
 #include "winrun.hpp"
+#include "okay/Core/StringId.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -33,7 +34,9 @@
 #include <mutex>
 #include <pthread.h>
 #include <sched.h>
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
@@ -371,7 +374,11 @@ DWORD WINAPI SuspendThread(HANDLE h) {
 
 DWORD WINAPI ResumeThread(HANDLE h) {
     auto t = ThreadOf(h);
-    if (!t) { SetLastErrorValue(kErrorInvalidHandle); return 0xFFFFFFFF; }
+    if (!t) {
+        if (auto r = HandleAs<ResumableObject>(h)) return r->ResumeOnce();  // another process's first thread
+        SetLastErrorValue(kErrorInvalidHandle);
+        return 0xFFFFFFFF;
+    }
     uint32_t before = t->suspendCount.load();
     while (before > 0 && !t->suspendCount.compare_exchange_weak(before, before - 1)) {}
     if (before == 1) FutexWake(&t->suspendCount, INT_MAX);
@@ -680,11 +687,18 @@ BOOL WINAPI ReleaseSemaphore(HANDLE h, int32_t count, int32_t* previous) {
 // ---- mutexes (Microsoft's CreateMutex / OpenMutex / ReleaseMutex: a mutex is signalled while no thread owns it; the
 // owning thread may wait on it again, and must release it as many times as it acquired it; ReleaseMutex by another
 // thread fails with ERROR_NOT_OWNER). A name is shared inside this process (a second CreateMutex of the same name gives
-// a handle to the same mutex and ERROR_ALREADY_EXISTS), not between processes. An owner that ends without releasing is
-// not detected (no WAIT_ABANDONED). ----
+// a handle to the same mutex and ERROR_ALREADY_EXISTS). Round 7: that a named mutex exists is also seen by other
+// okay-winrun processes of the same Linux user, so a program's "is another copy running?" check works: CreateMutex
+// gives ERROR_ALREADY_EXISTS (and no initial ownership, as documented for an existing mutex) and OpenMutex succeeds
+// while another process holds a handle of that name. Ownership and waiting are not shared between processes: each
+// process's handle is its own mutex. An owner that ends without releasing is not detected (no WAIT_ABANDONED). ----
 struct MutexObject : KernelObject {
     long owner = 0;  // Linux thread id of the owner, 0 when free (under WaitLock)
     int depth = 0;
+    int nameFd = -1;  // the name's lock file, read-locked while this process has the mutex (NameLock below)
+    ~MutexObject() override {
+        if (nameFd >= 0) close(nameFd);  // the lock goes with the descriptor
+    }
     bool Signalled() const override { return depth == 0 || owner == static_cast<long>(syscall(SYS_gettid)); }
     void Acquire() override {
         owner = static_cast<long>(syscall(SYS_gettid));
@@ -700,10 +714,43 @@ std::vector<std::pair<std::u16string, std::weak_ptr<MutexObject>>>& MutexNames()
     return names;
 }
 std::shared_ptr<MutexObject> FindMutex(const std::u16string& name) {
-    for (auto& entry : MutexNames())
-        if (entry.first == name) return entry.second.lock();
+    auto& names = MutexNames();
+    for (size_t i = 0; i < names.size();) {
+        if (names[i].second.expired()) { names.erase(names.begin() + static_cast<long>(i)); continue; }  // all handles closed
+        if (names[i].first == name) return names[i].second.lock();
+        ++i;
+    }
     return nullptr;
 }
+// A named mutex's presence between processes: a file per name in a folder of this Linux user's, holding a shared open
+// file description lock (fcntl F_OFD_SETLK, man 2 fcntl) while a process has the mutex. Taking a write lock first tells
+// whether another process holds one; the write lock is then turned into a read lock in one step (a lock conversion is
+// atomic). The file name is the engine's string hash (okay::StringId::HashOf) of the name's UTF-8 text. Returns the descriptor (or -1 when the
+// folder cannot be used: then the name is only shared inside this process) and whether another process has the name.
+int NameLock(const std::u16string& name, bool create, bool& elsewhere) {
+    elsewhere = false;
+    const std::string dir = "/tmp/okay-winrun-" + std::to_string(getuid());
+    if (mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return -1;
+    struct stat st;
+    if (lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) return -1;
+    const uint64_t h = okay::StringId::HashOf(Utf16ToUtf8(name.c_str()));
+    char file[64];
+    std::snprintf(file, sizeof file, "/mutex-%016llx", static_cast<unsigned long long>(h));
+    const int fd = open((dir + file).c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | (create ? O_CREAT : 0), 0600);
+    if (fd < 0) return -1;
+    struct flock fl;
+    std::memset(&fl, 0, sizeof fl);
+    fl.l_whence = SEEK_SET;
+    fl.l_len = 1;
+    fl.l_type = F_WRLCK;
+    if (fcntl(fd, F_OFD_SETLK, &fl) != 0) elsewhere = true;
+    fl.l_type = F_RDLCK;
+    int r;
+    do r = fcntl(fd, F_OFD_SETLKW, &fl); while (r != 0 && errno == EINTR);
+    if (r != 0) { close(fd); return -1; }
+    return fd;
+}
+
 std::u16string WideFromAnsi(const char* s) {
     std::u16string w;
     if (s) w = Utf8ToUtf16(s);
@@ -719,7 +766,12 @@ HANDLE WINAPI CreateMutexW(void* /*security*/, BOOL initialOwner, const char16_t
         existed = m != nullptr;
         if (!m) {
             m = std::make_shared<MutexObject>();
-            if (name && *name) MutexNames().push_back({std::u16string(name), m});
+            if (name && *name) {
+                bool elsewhere = false;
+                m->nameFd = NameLock(name, true, elsewhere);
+                existed = elsewhere;  // another process has it: ERROR_ALREADY_EXISTS, no initial ownership
+                MutexNames().push_back({std::u16string(name), m});
+            }
         }
     }
     if (initialOwner && !existed) {
@@ -740,6 +792,17 @@ HANDLE WINAPI OpenMutexW(DWORD /*access*/, BOOL /*inherit*/, const char16_t* nam
     {
         std::lock_guard<std::mutex> lock(MutexNamesLock());
         if (name && *name) m = FindMutex(name);
+        if (!m && name && *name) {  // another process's: a mutex of this process's own under that name
+            bool elsewhere = false;
+            const int fd = NameLock(name, false, elsewhere);
+            if (fd >= 0 && elsewhere) {
+                m = std::make_shared<MutexObject>();
+                m->nameFd = fd;
+                MutexNames().push_back({std::u16string(name), m});
+            } else if (fd >= 0) {
+                close(fd);
+            }
+        }
     }
     if (!m) { SetLastErrorValue(kErrorFileNotFound); return nullptr; }
     return NewHandle(m);
